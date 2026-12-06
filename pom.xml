@@ -79,8 +79,6 @@
         <module>asura-postgresql</module>
         <module>asura-pulsar</module>
         <module>asura-quartz</module>
-        <module>asura-rabbitmq</module>
-        <module>asura-rabbitmq-consumer</module>
         <module>asura-rabbitmq-producer</module>
         <module>asura-rate-limit</module>
         <module>asura-redis</module>
