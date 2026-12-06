@@ -17,8 +17,7 @@
     <packaging>pom</packaging>
 
     <modules>
-        <module>asura-admin-client</module>
-        <module>asura-admin-server</module>
+        <module>asura-admin-demos</module>
         <module>asura-ai</module>
         <module>asura-ai-alibaba</module>
         <module>asura-akka</module>

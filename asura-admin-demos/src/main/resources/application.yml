@@ -1,0 +1,3 @@
+spring.application.name: akuma-admin-server
+# server（监控端，8080，默认） / client（被监控端，8081）
+spring.profiles.active: server

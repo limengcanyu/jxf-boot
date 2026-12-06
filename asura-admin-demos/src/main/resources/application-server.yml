@@ -1,0 +1,5 @@
+server:
+  port: 8080
+
+# client 侧的 spring-boot-starter-security 在本模块共享 classpath，
+# 监控端的放行策略见 org.asura.admin.server.config.SecurityPermitAllConfig
