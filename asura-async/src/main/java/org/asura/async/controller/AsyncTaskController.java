@@ -7,8 +7,6 @@ import org.asura.async.utils.ContextUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.util.concurrent.ListenableFuture;
-import org.springframework.util.concurrent.ListenableFutureCallback;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.request.async.WebAsyncTask;
@@ -121,16 +119,18 @@ public class AsyncTaskController {
         logger.debug("controller 执行返回ListenableFuture任务 开始 线程 id: {} name: {}", Thread.currentThread().getId(), Thread.currentThread().getName());
         long currentTimeMillis = System.currentTimeMillis();
 
-        ListenableFuture<String> task4 = asyncTaskWithResultService.task4();
+        CompletableFuture<String> task4 = asyncTaskWithResultService.task4();
         // 为异步结果添加成功回调方法，失败回调方法
-        task4.addCallback(successResult -> {
-            logger.debug("执行返回ListenableFuture任务 成功！");
-        }, ex -> {
-            logger.debug("执行返回ListenableFuture任务 失败！");
-            ex.printStackTrace();
+        task4.whenComplete((successResult, ex) -> {
+            if (ex != null) {
+                logger.debug("执行返回ListenableFuture任务 失败！");
+                ex.printStackTrace();
+            } else {
+                logger.debug("执行返回ListenableFuture任务 成功！");
+            }
         });
-        ListenableFuture<String> task5 = asyncTaskWithResultService.task5();
-        ListenableFuture<String> task6 = asyncTaskWithResultService.task6();
+        CompletableFuture<String> task5 = asyncTaskWithResultService.task5();
+        CompletableFuture<String> task6 = asyncTaskWithResultService.task6();
 
         // 三个任务都调用完成，退出循环等待
         // 异步调用成功，并且在所有任务都完成时程序才返回了结果！
@@ -149,7 +149,7 @@ public class AsyncTaskController {
         logger.debug("controller 执行返回ListenableFuture任务 开始 线程 id: {} name: {}", Thread.currentThread().getId(), Thread.currentThread().getName());
         long currentTimeMillis = System.currentTimeMillis();
 
-        ListenableFuture<String> task4 = asyncTaskWithResultService.task4();
+        CompletableFuture<String> task4 = asyncTaskWithResultService.task4();
 
         final String[] taskResult = {null};
 
@@ -163,21 +163,15 @@ public class AsyncTaskController {
 //            logger.debug("controller 异步任务执行 失败！");
 //            ex.printStackTrace();
 //        });
-        task4.addCallback(new ListenableFutureCallback<String>() {
-            @Override
-            public void onFailure(Throwable ex) {
-                // 异步任务失败，打印异常
+        task4.whenComplete((result, ex) -> {
+            if (ex != null) {
                 logger.debug("controller 执行返回ListenableFuture任务 失败！");
                 ex.printStackTrace();
+                return;
             }
-
-            @Override
-            public void onSuccess(String result) {
-                // 异步任务成功，对结果做些操作
-                logger.debug("controller 执行返回ListenableFuture任务 成功！");
-                taskResult[0] = result;
-                logger.debug("controller 执行返回ListenableFuture任务 结果 task4: {}", taskResult[0]);
-            }
+            logger.debug("controller 执行返回ListenableFuture任务 成功！");
+            taskResult[0] = result;
+            logger.debug("controller 执行返回ListenableFuture任务 结果 task4: {}", taskResult[0]);
         });
 
 //        // 等待异步调用完成

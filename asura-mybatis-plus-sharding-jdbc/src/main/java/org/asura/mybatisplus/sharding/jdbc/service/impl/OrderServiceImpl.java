@@ -1,6 +1,6 @@
 package org.asura.mybatisplus.sharding.jdbc.service.impl;
 
-import com.baomidou.mybatisplus.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.asura.mybatisplus.sharding.jdbc.dao.entity.Order;
 import org.asura.mybatisplus.sharding.jdbc.dao.mapper.OrderMapper;
 import org.asura.mybatisplus.sharding.jdbc.service.OrderService;

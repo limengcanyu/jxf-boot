@@ -1,6 +1,7 @@
 package org.asura.temporal;
 
-import io.temporal.workflow.Promise;
+import io.temporal.activity.ActivityOptions;
+import io.temporal.workflow.CompletablePromise;
 import io.temporal.workflow.Workflow;
 
 import java.time.Duration;
@@ -8,8 +9,11 @@ import java.time.Duration;
 public class OrderWorkflowImpl implements OrderWorkflow {
 
     // ✅ 使用 Workflow.newPromise() 创建 Promise
-    private final Promise<Boolean> refundConfirmation = Workflow.newPromise();
-    private final Promise<Boolean> riskApproval = Workflow.newPromise();
+    private final CompletablePromise<Boolean> refundConfirmation = Workflow.newPromise();
+    private final CompletablePromise<Boolean> riskApproval = Workflow.newPromise();
+
+    private final OrderActivity activity = Workflow.newActivityStub(OrderActivity.class,
+            ActivityOptions.newBuilder().setStartToCloseTimeout(Duration.ofMinutes(5)).build());
 
     private String status = "RUNNING";
 
@@ -28,7 +32,8 @@ public class OrderWorkflowImpl implements OrderWorkflow {
                 status = "WAITING_RISK_APPROVAL";
 
                 // ✅ 等待信号（通过 Promise）
-                Boolean approved = riskApproval.get(Duration.ofMinutes(30));
+                Workflow.await(Duration.ofMinutes(30), riskApproval::isCompleted);
+                Boolean approved = riskApproval.get();
                 if (!Boolean.TRUE.equals(approved)) {
                     status = "RISK_REJECTED";
                     return "FAILED";

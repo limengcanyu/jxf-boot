@@ -19,7 +19,7 @@ public class OrderServiceTest {
 
     @Test
     public void select() {
-        Order order = orderService.selectById(1);
+        Order order = orderService.getById(1);
         System.out.println("---------------------");
     }
 }

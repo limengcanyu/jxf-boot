@@ -2,7 +2,7 @@ package org.asura.elasticsearch;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import org.asura.elasticsearch.entity.Address;
-import org.elasticsearch.client.RestClient;
+import org.asura.elasticsearch.entity.Person;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -27,15 +27,13 @@ class AsuraElasticsearchApplicationTests {
     @Autowired
     ElasticsearchClient elasticsearchClient;
 
-    @Autowired
-    RestClient restClient;
 
     @Test
     void contextLoads() {
         Person person = new Person();
         person.setId("cb7bef");
-        person.setFirstname("Sarah");
-        person.setLastname("Connor");
+        person.setFirstName("Sarah");
+        person.setLastName("Connor");
 
         Address address = new Address();
         address.setCity("Los Angeles");
@@ -44,8 +42,8 @@ class AsuraElasticsearchApplicationTests {
 
         List<Person> friends = new ArrayList<>();
         Person friend = new Person();
-        friend.setFirstname("Kyle");
-        friend.setLastname("Reese");
+        friend.setFirstName("Kyle");
+        friend.setLastName("Reese");
         friends.add(friend);
 
         person.setFriends(friends);

@@ -3,7 +3,7 @@ package org.asura.mybatisplus.druid.multi.datasource.artanis.service.impl;
 import org.asura.mybatisplus.druid.multi.datasource.artanis.dao.entity.SysUser;
 import org.asura.mybatisplus.druid.multi.datasource.artanis.dao.mapper.SysUserMapper;
 import org.asura.mybatisplus.druid.multi.datasource.artanis.service.SysUserService;
-import com.baomidou.mybatisplus.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.springframework.stereotype.Service;
 
 /**

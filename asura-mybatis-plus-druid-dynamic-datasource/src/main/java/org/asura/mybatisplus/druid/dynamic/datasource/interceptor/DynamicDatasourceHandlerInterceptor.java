@@ -4,16 +4,16 @@ import org.asura.mybatisplus.druid.dynamic.datasource.config.DynamicDataSource;
 import org.asura.mybatisplus.druid.dynamic.datasource.config.DynamicDataSourceContextHolder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
-import org.springframework.web.servlet.handler.HandlerInterceptorAdapter;
+import org.springframework.web.servlet.HandlerInterceptor;
 
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 /**
  * 动态数据源拦截器
  */
 @Component
-public class DynamicDatasourceHandlerInterceptor extends HandlerInterceptorAdapter {
+public class DynamicDatasourceHandlerInterceptor implements HandlerInterceptor {
 
     @Autowired
     private DynamicDataSource dynamicDataSource;

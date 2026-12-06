@@ -1,7 +1,7 @@
 package org.asura.mybatisplus.druid.multi.datasource.service;
 
-import com.alibaba.fastjson.JSONObject;
-import com.baomidou.mybatisplus.mapper.EntityWrapper;
+import com.alibaba.fastjson2.JSON;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import org.asura.mybatisplus.druid.multi.datasource.artanis.dao.entity.SysUser;
 import org.asura.mybatisplus.druid.multi.datasource.artanis.service.SysUserService;
 import org.asura.mybatisplus.druid.multi.datasource.samuro.dao.entity.SysCompany;
@@ -33,19 +33,19 @@ public class ServiceTest {
     @Test
     public void select() {
         //阿塔尼斯数据库表
-        EntityWrapper<SysUser> entityWrapper = new EntityWrapper<>();
-        List<SysUser> sysUserList = sysUserService.selectList(entityWrapper);
-        System.out.println("sysUserList: " + JSONObject.toJSONString(sysUserList));
+        QueryWrapper<SysUser> entityWrapper = new QueryWrapper<>();
+        List<SysUser> sysUserList = sysUserService.list(entityWrapper);
+        System.out.println("sysUserList: " + JSON.toJSONString(sysUserList));
 
         //萨穆罗数据库表
-        EntityWrapper<SysCompany> companyEntityWrapper = new EntityWrapper<>();
-        List<SysCompany> companyList = sysCompanyService.selectList(companyEntityWrapper);
-        System.out.println("companyList: " + JSONObject.toJSONString(companyList));
+        QueryWrapper<SysCompany> companyEntityWrapper = new QueryWrapper<>();
+        List<SysCompany> companyList = sysCompanyService.list(companyEntityWrapper);
+        System.out.println("companyList: " + JSON.toJSONString(companyList));
 
         //瓦莉拉数据库表
-        EntityWrapper<SysOrder> orderEntityWrapper = new EntityWrapper<>();
-        List<SysOrder> orderList = sysOrderService.selectList(orderEntityWrapper);
-        System.out.println("orderList: " + JSONObject.toJSONString(orderList));
+        QueryWrapper<SysOrder> orderEntityWrapper = new QueryWrapper<>();
+        List<SysOrder> orderList = sysOrderService.list(orderEntityWrapper);
+        System.out.println("orderList: " + JSON.toJSONString(orderList));
 
     }
 }

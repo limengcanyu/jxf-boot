@@ -18,6 +18,7 @@ package org.asura.kafka;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.kafka.test.EmbeddedKafkaBroker;
+import org.springframework.kafka.test.EmbeddedKafkaKraftBroker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -29,14 +30,12 @@ class EmbeddedKafkaBrokerTests {
 
     @Test
     void testUpDown() {
-        EmbeddedKafkaBroker kafka = new EmbeddedKafkaBroker(1);
+        EmbeddedKafkaBroker kafka = new EmbeddedKafkaKraftBroker(1, 1, "testUpDown");
         kafka.afterPropertiesSet();
-        System.out.println("1 ZookeeperConnectionString: " + kafka.getZookeeperConnectionString());
-        assertThat(kafka.getZookeeperConnectionString()).startsWith("127");
+        System.out.println("1 Brokers: " + kafka.getBrokersAsString());
+        assertThat(kafka.getBrokersAsString()).isNotEmpty();
 
         kafka.destroy();
-        assertThat(kafka.getZookeeperConnectionString()).isNull();
-        System.out.println("2 ZookeeperConnectionString: " + kafka.getZookeeperConnectionString());
     }
 
 }

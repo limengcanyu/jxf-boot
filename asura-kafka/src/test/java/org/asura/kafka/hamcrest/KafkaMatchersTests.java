@@ -17,6 +17,7 @@
 package org.asura.kafka.hamcrest;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.record.TimestampType;
 import org.junit.jupiter.api.Test;
 
@@ -33,7 +34,8 @@ class KafkaMatchersTests {
     @Test
     void testKeyMatcher() {
         ConsumerRecord<String, String> record = new ConsumerRecord<>("topic", 0, 10,
-                1487694048607L, TimestampType.CREATE_TIME, 123L, 2, 3, "key1", "value1");
+                1487694048607L, TimestampType.CREATE_TIME, 123, 3, "key1", "value1",
+                new RecordHeaders(), java.util.Optional.empty());
         assertThat(record, hasKey("key1"));
         assertThat(record, hasValue("value1"));
         assertThat(record, hasPartition(0));
@@ -44,7 +46,8 @@ class KafkaMatchersTests {
     @Test
     void noMatchOnTimestamp() {
         ConsumerRecord<String, String> record = new ConsumerRecord<>("topic", 0, 10,
-                1487694048607L, TimestampType.CREATE_TIME, 123L, 2, 3, "key1", "value1");
+                1487694048607L, TimestampType.CREATE_TIME, 123, 3, "key1", "value1",
+                new RecordHeaders(), java.util.Optional.empty());
 
         assertThatExceptionOfType(AssertionError.class).isThrownBy(() -> assertThat(record, hasTimestamp(123L)))
                 .withMessageContaining(

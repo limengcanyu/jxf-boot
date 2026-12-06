@@ -24,7 +24,7 @@ public class JJwtHsUtils {
     }
 
     public static String creatJWS(TokenEntity tokenEntity) {
-        Claims claims = Jwts.claims();
+        Claims claims = Jwts.claims().build();
 
         claims.put(TokenConst.TENANT_ID, tokenEntity.getTenantId());
         claims.put(TokenConst.COMPANY_ID, tokenEntity.getCompanyId());
@@ -45,9 +45,10 @@ public class JJwtHsUtils {
     public static Claims readJWS(String jwsString) {
         try {
             Jws<Claims> jws = Jwts.parser()
-                    .setSigningKey(getSecretKey())
-                    .parseClaimsJws(jwsString);
-            return jws.getBody();
+                    .verifyWith(getSecretKey())
+                    .build()
+                    .parseSignedClaims(jwsString);
+            return jws.getPayload();
         } catch (JwtException ex) {
             ex.printStackTrace();
             return null;

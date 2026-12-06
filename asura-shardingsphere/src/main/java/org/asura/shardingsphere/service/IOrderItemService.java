@@ -1,7 +1,7 @@
 package org.asura.shardingsphere.service;
 
 import org.asura.shardingsphere.entity.OrderItem;
-import com.baomidou.mybatisplus.extension.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 
 /**
  * <p>

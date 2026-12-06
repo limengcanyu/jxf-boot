@@ -3,7 +3,7 @@ package org.asura.mybatis.plus.service.impl;
 import org.asura.mybatis.plus.entity.User;
 import org.asura.mybatis.plus.mapper.UserMapper;
 import org.asura.mybatis.plus.service.UserService;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.springframework.stereotype.Service;
 
 /**

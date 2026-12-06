@@ -11,7 +11,7 @@ public class SecurityPermitAllConfig {
     @Bean
     protected SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         return http.authorizeHttpRequests((authorizeRequests) -> authorizeRequests.anyRequest().permitAll())
-                .csrf().disable().build();
+                .csrf(csrf -> csrf.disable()).build();
     }
 
 }

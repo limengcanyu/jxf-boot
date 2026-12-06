@@ -1,6 +1,6 @@
 package org.asura.mybatisplus.sharding.jdbc.dao.mapper;
 
-import com.baomidou.mybatisplus.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.asura.mybatisplus.sharding.jdbc.dao.entity.Order;
 import org.springframework.stereotype.Repository;
 

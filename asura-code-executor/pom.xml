@@ -23,6 +23,7 @@
         <dependency>
             <groupId>org.eclipse.jdt</groupId>
             <artifactId>org.eclipse.jdt.core</artifactId>
+            <version>3.47.0</version>
             <scope>compile</scope>
         </dependency>
 
@@ -31,16 +32,19 @@
         <dependency>
             <groupId>com.github.javaparser</groupId>
             <artifactId>javaparser-core</artifactId>
+            <version>3.28.2</version>
         </dependency>
         <dependency>
             <groupId>com.github.javaparser</groupId>
             <artifactId>javaparser-symbol-solver-core</artifactId>
+            <version>3.28.2</version>
         </dependency>
 
         <!-- 可选：SpotBugs（生产级缺陷检测） -->
         <dependency>
             <groupId>com.github.spotbugs</groupId>
             <artifactId>spotbugs</artifactId>
+            <version>4.10.5</version>
             <scope>test</scope> <!-- 非必需，可根据需求改为compile -->
         </dependency>
         <!-- Java代码校验依赖�?结束 -->
@@ -49,12 +53,14 @@
         <dependency>
             <groupId>com.github.ben-manes.caffeine</groupId>
             <artifactId>caffeine</artifactId>
+            <version>3.3.1</version>
         </dependency>
 
         <!-- 工具类（MD5生成�?-->
         <dependency>
             <groupId>commons-codec</groupId>
             <artifactId>commons-codec</artifactId>
+            <version>1.23.0</version>
         </dependency>
 
         <!-- 监控指标 -->
@@ -65,6 +71,7 @@
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-registry-prometheus</artifactId>
+            <version>1.18.0</version>
         </dependency>
     </dependencies>
 

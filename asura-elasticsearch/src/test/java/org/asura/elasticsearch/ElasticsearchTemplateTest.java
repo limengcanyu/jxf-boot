@@ -1,14 +1,15 @@
 package org.asura.elasticsearch;
 
-import com.spring.boot.elasticsearch.entity.CompanySalaryItem;
-import com.spring.boot.elasticsearch.entity.SalaryComputeItem;
-import com.spring.boot.elasticsearch.utils.LocalDateTimeUtils;
-import com.spring.boot.elasticsearch.utils.SearchHitsUtils;
+import org.asura.elasticsearch.entity.CompanySalaryItem;
+import org.asura.elasticsearch.entity.Person;
+import org.asura.elasticsearch.entity.SalaryComputeItem;
+import org.asura.elasticsearch.utils.LocalDateTimeUtils;
+import org.asura.elasticsearch.utils.SearchHitsUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.data.elasticsearch.core.ElasticsearchRestTemplate;
+import org.springframework.data.elasticsearch.client.elc.ElasticsearchTemplate;
 import org.springframework.data.elasticsearch.core.SearchHits;
 import org.springframework.data.elasticsearch.core.mapping.IndexCoordinates;
 import org.springframework.data.elasticsearch.core.query.Criteria;
@@ -31,7 +32,7 @@ import java.util.List;
 public class ElasticsearchTemplateTest {
 
     @Autowired
-    private ElasticsearchRestTemplate elasticsearchRestTemplate;
+    private ElasticsearchTemplate elasticsearchTemplate;
 
     @Test
     public void save() {
@@ -45,10 +46,10 @@ public class ElasticsearchTemplateTest {
 //                .withId(person.getId())
                 .withObject(person)
                 .build();
-        String documentId = elasticsearchRestTemplate.index(indexQuery, IndexCoordinates.of("person"));
+        String documentId = elasticsearchTemplate.index(indexQuery, IndexCoordinates.of("person"));
         log.debug("save Person documentId: {}", documentId);
 
-        person = elasticsearchRestTemplate.get(documentId, Person.class);
+        person = elasticsearchTemplate.get(documentId, Person.class);
         log.debug("query person: {}", person);
 
 
@@ -62,10 +63,10 @@ public class ElasticsearchTemplateTest {
 //                .withId(person.getId())
                 .withObject(person)
                 .build();
-        documentId = elasticsearchRestTemplate.index(indexQuery, IndexCoordinates.of("person"));
+        documentId = elasticsearchTemplate.index(indexQuery, IndexCoordinates.of("person"));
         log.debug("save Person documentId: {}", documentId);
 
-        person = elasticsearchRestTemplate.get(documentId, Person.class);
+        person = elasticsearchTemplate.get(documentId, Person.class);
         log.debug("query person: {}", person);
 
 
@@ -79,10 +80,10 @@ public class ElasticsearchTemplateTest {
 //                .withId(person.getId())
                 .withObject(person)
                 .build();
-        documentId = elasticsearchRestTemplate.index(indexQuery, IndexCoordinates.of("person"));
+        documentId = elasticsearchTemplate.index(indexQuery, IndexCoordinates.of("person"));
         log.debug("save Person documentId: {}", documentId);
 
-        person = elasticsearchRestTemplate.get(documentId, Person.class);
+        person = elasticsearchTemplate.get(documentId, Person.class);
         log.debug("query person: {}", person);
 
     }
@@ -100,10 +101,10 @@ public class ElasticsearchTemplateTest {
         IndexQuery indexQuery = new IndexQueryBuilder()
                 .withObject(salaryComputeItem)
                 .build();
-        String documentId = elasticsearchRestTemplate.index(indexQuery, IndexCoordinates.of("salary_compute_item"));
+        String documentId = elasticsearchTemplate.index(indexQuery, IndexCoordinates.of("salary_compute_item"));
         log.debug("save documentId: {}", documentId);
 
-        salaryComputeItem = elasticsearchRestTemplate.get(documentId, SalaryComputeItem.class);
+        salaryComputeItem = elasticsearchTemplate.get(documentId, SalaryComputeItem.class);
         log.debug("query : {}", salaryComputeItem);
 
     }
@@ -111,7 +112,7 @@ public class ElasticsearchTemplateTest {
     @Test
     public void criteriaQuery() {
         Criteria criteria = Criteria.where("firstName").is("artanis");
-        SearchHits<Person> searchHits = elasticsearchRestTemplate.search(new CriteriaQuery(criteria), Person.class, IndexCoordinates.of("person"));
+        SearchHits<Person> searchHits = elasticsearchTemplate.search(new CriteriaQuery(criteria), Person.class, IndexCoordinates.of("person"));
         log.debug("searchHits: {}", searchHits);
         Person person = searchHits.getSearchHit(0).getContent();
         log.debug("person: {}", person);

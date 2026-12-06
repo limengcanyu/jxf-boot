@@ -7,7 +7,6 @@ import org.asura.shardingsphere.service.IOrderItemService;
 import org.asura.shardingsphere.service.IOrderService;
 import org.asura.shardingsphere.service.IUserService;
 import org.asura.shardingsphere.utils.IDUtils;
-import org.apache.shardingsphere.sharding.algorithm.keygen.SnowflakeKeyGenerateAlgorithm;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -70,12 +69,8 @@ public class IOrderServiceTests {
 
     @Test
     public void keyGenerate() {
-        SnowflakeKeyGenerateAlgorithm algorithm = new SnowflakeKeyGenerateAlgorithm();
         for (int i = 0; i < 10; i++) {
-            Comparable<?> comparable = algorithm.generateKey();
-            if (comparable instanceof Long aLong) {
-                System.out.println(aLong);
-            }
+            System.out.println(IDUtils.generateKey());
         }
     }
 

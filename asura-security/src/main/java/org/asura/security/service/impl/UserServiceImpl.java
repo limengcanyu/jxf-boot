@@ -1,6 +1,6 @@
 package org.asura.security.service.impl;
 
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.asura.security.entity.User;
 import org.asura.security.mapper.UserMapper;
 import org.asura.security.service.UserService;

@@ -1,17 +1,16 @@
 package org.asura.shardingsphere.utils;
 
-import org.apache.shardingsphere.sharding.algorithm.keygen.SnowflakeKeyGenerateAlgorithm;
+import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 
+/**
+ * 雪花 ID 工具（改用 MyBatis-Plus 内置的雪花算法实现）。
+ */
 public class IDUtils {
 
-    private final static SnowflakeKeyGenerateAlgorithm algorithm = new SnowflakeKeyGenerateAlgorithm();
+    private IDUtils() {
+    }
 
     public static Long generateKey() {
-        Comparable<?> comparable = algorithm.generateKey();
-        if (comparable instanceof Long aLong) {
-            return aLong;
-        }
-
-        return null;
+        return IdWorker.getId();
     }
 }

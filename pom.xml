@@ -8,7 +8,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.5.14</version>
+        <version>4.2.0</version>
     </parent>
 
     <groupId>io.github.jiangxingfeng</groupId>
@@ -17,56 +17,43 @@
     <packaging>pom</packaging>
 
     <modules>
-        <module>asura-activiti</module>
-        <module>asura-actuator</module>
         <module>asura-admin-client</module>
         <module>asura-admin-server</module>
         <module>asura-ai</module>
         <module>asura-ai-alibaba</module>
         <module>asura-akka</module>
-        <module>asura-annotation</module>
-        <module>asura-aop</module>
         <module>asura-arthas</module>
         <module>asura-async</module>
         <module>asura-auto-configuration</module>
+        <module>asura-basic-demos</module>
         <module>asura-batch</module>
         <module>asura-bom</module>
         <module>asura-caffeine</module>
         <module>asura-camunda</module>
-        <module>asura-cassandra</module>
-        <module>asura-clickhouse</module>
         <module>asura-code-executor</module>
+        <module>asura-database-samples</module>
         <module>asura-common</module>
         <module>asura-completablefuture</module>
         <module>asura-configuration-processor</module>
         <module>asura-consul</module>
-        <module>asura-couchbase</module>
         <module>asura-custom-starter</module>
         <module>asura-custom-starter-test</module>
         <module>asura-ddd-structure</module>
         <module>asura-disruptor</module>
-        <module>asura-doris</module>
-        <module>asura-easyexcel</module>
         <module>asura-elasticsearch</module>
         <module>asura-example</module>
         <module>asura-fastexcel</module>
         <module>asura-flaw</module>
         <module>asura-flowable</module>
         <module>asura-graphql</module>
-        <module>asura-graphql-java-kickstart</module>
         <module>asura-guava</module>
         <module>asura-hazelcast</module>
-        <module>asura-httpcomponents</module>
         <module>asura-hutool</module>
-        <module>asura-hystrix</module>
+        <module>asura-http-client</module>
         <module>asura-i18n</module>
-        <module>asura-influxdb</module>
         <module>asura-jackson</module>
-        <module>asura-jdbc</module>
         <module>asura-jib</module>
         <module>asura-jkube</module>
-        <module>asura-jooq</module>
-        <module>asura-jpa</module>
         <module>asura-jwt</module>
         <module>asura-kafka</module>
         <module>asura-kafka-streams</module>
@@ -78,6 +65,7 @@
         <module>asura-log</module>
         <module>asura-logstash</module>
         <module>asura-modulith-structure</module>
+        <module>asura-monitor-demos</module>
         <module>asura-mongodb</module>
         <module>asura-multi-datasource-transaction</module>
         <module>asura-mybatis-plus</module>
@@ -87,17 +75,10 @@
         <module>asura-mybatis-plus-sharding-jdbc</module>
         <module>asura-neo4j</module>
         <module>asura-netty</module>
-        <module>asura-netty-client</module>
-        <module>asura-netty-common</module>
-        <module>asura-netty-server</module>
-        <module>asura-okhttp</module>
         <module>asura-poi</module>
-        <module>asura-postgressql</module>
-        <module>asura-prometheus</module>
+        <module>asura-postgresql</module>
         <module>asura-pulsar</module>
         <module>asura-quartz</module>
-        <module>asura-questdb</module>
-        <module>asura-r2dbc</module>
         <module>asura-rabbitmq</module>
         <module>asura-rabbitmq-consumer</module>
         <module>asura-rabbitmq-producer</module>
@@ -106,18 +87,12 @@
         <module>asura-redis-jedis</module>
         <module>asura-redis-reactive</module>
         <module>asura-redisson</module>
-        <module>asura-redisson-client</module>
         <module>asura-redisson-interface</module>
-        <module>asura-redisson-server</module>
-        <module>asura-resilience4j</module>
-        <module>asura-rest-template</module>
+        <module>asura-resilience-demos</module>
         <module>asura-restful</module>
         <module>asura-rocketmq</module>
-        <module>asura-screw</module>
         <module>asura-security</module>
-        <module>asura-sentinel</module>
         <module>asura-shardingsphere</module>
-        <module>asura-shardingsphere-jdbc</module>
         <module>asura-skywalking</module>
         <module>asura-sse</module>
         <module>asura-ssl</module>
@@ -127,8 +102,6 @@
         <module>asura-thrift</module>
         <module>asura-tomcat</module>
         <module>asura-tree</module>
-        <module>asura-undertow</module>
-        <module>asura-validation</module>
         <module>asura-webflux</module>
         <module>asura-webflux-deps</module>
         <module>asura-webmvc-deps</module>
@@ -137,7 +110,12 @@
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <java.version>25</java.version>
+        <!-- 默认跑测试；命令行 -DskipTests / -Dmaven.test.skip=true 可覆盖 -->
+        <skipTests>false</skipTests>
+        <maven.compiler.plugin.version>3.16.0</maven.compiler.plugin.version>
+        <maven.surefire.plugin.version>3.6.1</maven.surefire.plugin.version>
     </properties>
 
     <dependencyManagement>
@@ -160,7 +138,7 @@
 
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-aop</artifactId>
+            <artifactId>spring-boot-starter-aspectj</artifactId>
         </dependency>
 
         <dependency>
@@ -184,13 +162,23 @@
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
-            <version>1.18.46</version>
+            <version>1.18.48</version>
             <optional>true</optional>
         </dependency>
 
         <dependency>
             <groupId>com.alibaba.fastjson2</groupId>
             <artifactId>fastjson2</artifactId>
+        </dependency>
+
+        <!-- Spring Boot 4 默认使用 Jackson 3，项目内仍有大量 Jackson 2 API 用法，显式保留 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.datatype</groupId>
+            <artifactId>jackson-datatype-jsr310</artifactId>
         </dependency>
 
         <dependency>
@@ -225,7 +213,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.15.0</version>
+                <version>${maven.compiler.plugin.version}</version>
                 <configuration>
                     <source>${java.version}</source>
                     <target>${java.version}</target>
@@ -233,7 +221,7 @@
                         <path>
                             <groupId>org.projectlombok</groupId>
                             <artifactId>lombok</artifactId>
-                            <version>1.18.46</version>
+                            <version>1.18.48</version>
                         </path>
                     </annotationProcessorPaths>
                 </configuration>
@@ -243,11 +231,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
-                <version>3.5.5</version>
-                <configuration>
-                    <!-- Skipping Tests -->
-                    <skipTests>true</skipTests>
-                </configuration>
+                <version>${maven.surefire.plugin.version}</version>
             </plugin>
 
             <plugin>

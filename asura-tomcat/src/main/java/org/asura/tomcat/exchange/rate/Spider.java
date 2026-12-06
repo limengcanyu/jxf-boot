@@ -1,146 +1,74 @@
 package org.asura.tomcat.exchange.rate;
 
-import org.apache.http.HttpEntity;
-import org.apache.http.NameValuePair;
-import org.apache.http.client.entity.UrlEncodedFormEntity;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpGet;
-import org.apache.http.client.methods.HttpPost;
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
-import org.apache.http.message.BasicNameValuePair;
-import org.apache.http.util.EntityUtils;
+import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.entity.UrlEncodedFormEntity;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.core5.http.HttpEntity;
+import org.apache.hc.core5.http.NameValuePair;
+import org.apache.hc.core5.http.io.entity.EntityUtils;
+import org.apache.hc.core5.http.message.BasicNameValuePair;
 
-import java.io.IOException;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * <p>Description: 获取网页内容类</p>
+ * <p>Description: 获取网页内容类（HttpClient 5 实现）</p>
  *
  * @author Rock Jiang
- * @version 1.0
+ * @version 1.1
  * @date 2018/7/3 0003
  */
 public class Spider {
 
     /**
-     * GET请求获取网页内容
+     * GET 请求获取网页内容
      *
-     * @param url
-     * @param charset
-     * @return
+     * @param url     目标地址
+     * @param charset 响应字符集，为空时按默认字符集解析
      */
     public static String pickData(String url, Charset charset) {
-        CloseableHttpClient closeableHttpClient = null;
-        CloseableHttpResponse closeableHttpResponse = null;
-
-        try {
+        try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
             HttpGet httpGet = new HttpGet(url);
-            closeableHttpClient = HttpClients.createDefault();
-            closeableHttpResponse = closeableHttpClient.execute(httpGet);
-            HttpEntity httpEntity = closeableHttpResponse.getEntity();
-            String responseEntityStr;
-            if (null == charset) {
-                responseEntityStr = EntityUtils.toString(httpEntity);
-            } else {
-                responseEntityStr = EntityUtils.toString(httpEntity, charset);
-            }
-
-            return responseEntityStr;
-        } catch (IOException e) {
+            return httpClient.execute(httpGet, response -> {
+                HttpEntity entity = response.getEntity();
+                return charset == null ? EntityUtils.toString(entity) : EntityUtils.toString(entity, charset);
+            });
+        } catch (Exception e) {
             return null;
-        } finally {
-            if (closeableHttpResponse != null) {
-                try {
-                    closeableHttpResponse.close();
-                } catch (IOException e) {
-                    System.out.println("可关闭HTTP响应关闭异常！");
-                }
-            }
-
-            if (closeableHttpClient != null) {
-                try {
-                    closeableHttpClient.close();
-                } catch (IOException e) {
-                    System.out.println("可关闭HTTP客户端关闭异常！");
-                }
-            }
         }
     }
 
     /**
-     * POST请求提交表单获取中国银行外汇牌价网页内容
+     * POST 请求提交表单获取中国银行外汇牌价网页内容
      *
-     * @param bocCode
-     * @return
+     * @param bocCode 牌价代码
      */
     public static String getFromBoc(String bocCode) {
         String url = "http://srh.bankofchina.com/search/whpj/search.jsp";
 
-        HttpPost httpPost = new HttpPost(url);
-        //设置请求内容类型为表单
-        httpPost.setHeader("Content-type", "application/x-www-form-urlencoded");
+        try (CloseableHttpClient httpClient = HttpClients.createDefault()) {
+            HttpPost httpPost = new HttpPost(url);
+            httpPost.setHeader("Content-type", "application/x-www-form-urlencoded");
 
-        //设置表单中键值
-        List<NameValuePair> pairs = new ArrayList();
-        //设置页面中牌价选择下拉框的值
-        pairs.add(new BasicNameValuePair("pjname", bocCode));
+            List<NameValuePair> pairs = new ArrayList<>();
+            pairs.add(new BasicNameValuePair("pjname", bocCode));
+            httpPost.setEntity(new UrlEncodedFormEntity(pairs, StandardCharsets.UTF_8));
 
-        //UrlEncodedFormEntity: An entity composed of a list of url-encoded pairs. This is typically useful while sending an HTTP POST request.
-        //UrlEncodedFormEntity: 由url编码的键值对列表组成的一个实体。通常用于发送HTTP POST请求。
-        //使用指定编码中的参数列表创建一个url编码的表单实体
-        UrlEncodedFormEntity urlEncodedFormEntity = new UrlEncodedFormEntity(pairs, Charset.forName("UTF-8"));
-        //设置HTTP POST请求实体
-        httpPost.setEntity(urlEncodedFormEntity);
-
-        CloseableHttpClient closeableHttpClient = null;
-        CloseableHttpResponse closeableHttpResponse = null;
-
-        try {
-            //创建可关闭的HTTP客户端
-            closeableHttpClient = HttpClients.createDefault();
-            //HTTP客户端执行HTTP POST请求，返回可关闭的HTTP响应
-            closeableHttpResponse = closeableHttpClient.execute(httpPost);
-            //从响应中获取响应HTTP实体
-            HttpEntity httpEntity = closeableHttpResponse.getEntity();
-
-            String responseEntityStr = EntityUtils.toString(httpEntity);
-
-            return responseEntityStr;
+            return httpClient.execute(httpPost, response -> EntityUtils.toString(response.getEntity()));
         } catch (Exception e) {
             return null;
-        } finally {
-            if (closeableHttpResponse != null) {
-                try {
-                    closeableHttpResponse.close();
-                } catch (IOException e) {
-                    System.out.println("可关闭HTTP响应关闭异常！");
-                }
-            }
-
-            if (closeableHttpClient != null) {
-                try {
-                    closeableHttpClient.close();
-                } catch (IOException e) {
-                    System.out.println("可关闭HTTP客户端关闭异常！");
-                }
-            }
         }
     }
 
     public static void main(String[] args) {
-        String responseEntityStr;
+//        String bocResponse = getFromBoc("0");
+//        System.out.println("人民币 响应实体字符串：" + bocResponse);
 
-//        responseEntityStr = getFromBoc("0");
-//        System.out.println("人民币 响应实体字符串：" + responseEntityStr);
-//
-//        responseEntityStr = getFromBoc("1316");
-//        System.out.println("美元 响应实体字符串：" + responseEntityStr);
-
-        //获取汇率网－－中国人民银行人民币汇率中间价网页内容
-        responseEntityStr = pickData("https://www.huilv.cc/renminyinhanghuilv.html", Charset.forName("GB2312"));
+        String responseEntityStr = pickData("https://www.huilv.cc/renminyinhanghuilv.html", Charset.forName("GB2312"));
         System.out.println("中国人民银行人民币汇率中间价网页内容: " + responseEntityStr);
     }
 }

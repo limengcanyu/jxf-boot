@@ -1,17 +1,17 @@
 package org.asura.knife4j.controller;
 
 import org.asura.knife4j.common.RestMessage;
-import io.swagger.annotations.Api;
-import io.swagger.annotations.ApiOperation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import io.swagger.v3.oas.annotations.Operation;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-@Api(value = "多方法", tags = "相同URL")
+@Tag(name = "相同URL")
 @RequestMapping("/api/methods")
 @RestController
 public class MethodController {
 
-    @ApiOperation(value = "相同url,不同method", notes = "针对相同url，不同mehtod类型未展示bug")
+    @Operation(summary = "相同url,不同method", description = "针对相同url，不同mehtod类型未展示bug")
     @RequestMapping(value = "/allMethod")
     public RestMessage allMethod() {
         RestMessage r = new RestMessage();

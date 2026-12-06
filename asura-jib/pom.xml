@@ -11,6 +11,10 @@
 
 	<artifactId>asura-jib</artifactId>
 
+	<properties>
+		<jib.skip>true</jib.skip>
+	</properties>
+
 	<dependencies>
 		<dependency>
 			<groupId>org.asura.webmvc.deps</groupId>
@@ -28,6 +32,7 @@
 				<artifactId>jib-maven-plugin</artifactId>
 				<version>3.5.1</version>
 				<configuration>
+					<skip>${jib.skip}</skip>
 					<from>
 						<!-- 基础镜像 -->
 						<image>eclipse-temurin:25.0.3_9-jre-jammy</image>

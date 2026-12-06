@@ -1,7 +1,7 @@
 package org.asura.flaw.service;
 
 import org.asura.flaw.dao.entity.ExampleTable;
-import com.baomidou.mybatisplus.extension.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 
 import java.util.List;
 

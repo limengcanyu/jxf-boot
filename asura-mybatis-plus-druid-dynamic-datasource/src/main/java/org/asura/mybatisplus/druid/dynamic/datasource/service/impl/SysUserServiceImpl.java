@@ -1,6 +1,6 @@
 package org.asura.mybatisplus.druid.dynamic.datasource.service.impl;
 
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.asura.mybatisplus.druid.dynamic.datasource.entity.SysUser;
 import org.asura.mybatisplus.druid.dynamic.datasource.mapper.SysUserMapper;
 import org.asura.mybatisplus.druid.dynamic.datasource.service.SysUserService;

@@ -1,7 +1,7 @@
 package org.asura.mybatisplus.druid.multi.datasource.artanis.dao.mapper;
 
 import org.asura.mybatisplus.druid.multi.datasource.artanis.dao.entity.SysUser;
-import com.baomidou.mybatisplus.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 
 /**
  * <p>

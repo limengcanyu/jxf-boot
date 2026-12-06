@@ -21,9 +21,9 @@
 
         <!-- https://mvnrepository.com/artifact/org.springframework.pulsar/spring-pulsar-spring-boot-starter -->
         <dependency>
-            <groupId>org.springframework.pulsar</groupId>
-            <artifactId>spring-pulsar-spring-boot-starter</artifactId>
-            <version>0.1.0</version>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-pulsar</artifactId>
+            <version>4.2.0</version>
         </dependency>
     </dependencies>
 

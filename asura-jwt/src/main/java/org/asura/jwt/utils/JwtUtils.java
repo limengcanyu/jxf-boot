@@ -5,7 +5,7 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtBuilder;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
-import org.apache.tomcat.util.codec.binary.Base64;
+import java.util.Base64;
 
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
@@ -21,7 +21,7 @@ public class JwtUtils {
      */
     public static SecretKey getSecretKey() {
         // 本地的密码解码
-        byte[] encodedKey = Base64.decodeBase64(JwtConst.JWT_SECRET);
+        byte[] encodedKey = Base64.getDecoder().decode(JwtConst.JWT_SECRET);
 
         // 根据给定的字节数组使用HmacSHA256加密算法构造一个密钥
         return new SecretKeySpec(encodedKey, "HmacSHA256");
@@ -67,8 +67,10 @@ public class JwtUtils {
     public static Claims parseJWT(String jwt) {
         SecretKey key = getSecretKey();  //签名秘钥，和生成的签名的秘钥一模一样
 
-        return Jwts.parser()                        //得到DefaultJwtParser
-                .setSigningKey(key)                 //设置签名的秘钥
-                .parseClaimsJws(jwt).getBody();     //设置需要解析的jwt
+        return Jwts.parser()
+                .verifyWith(key)
+                .build()
+                .parseSignedClaims(jwt)
+                .getPayload();
     }
 }

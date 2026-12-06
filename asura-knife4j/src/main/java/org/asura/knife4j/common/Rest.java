@@ -7,17 +7,17 @@
 
 package org.asura.knife4j.common;
 
-import io.swagger.annotations.ApiModelProperty;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 public class Rest<T> {
 
-    @ApiModelProperty(value = "是否成功")
+    @Schema(description = "是否成功")
     private boolean success = true;
-    @ApiModelProperty(value = "返回对象")
+    @Schema(description = "返回对象")
     private T data;
-    @ApiModelProperty(value = "错误编号")
+    @Schema(description = "错误编号")
     private Integer errCode;
-    @ApiModelProperty(value = "错误信息")
+    @Schema(description = "错误信息")
     private String message;
 
     public boolean isSuccess() {

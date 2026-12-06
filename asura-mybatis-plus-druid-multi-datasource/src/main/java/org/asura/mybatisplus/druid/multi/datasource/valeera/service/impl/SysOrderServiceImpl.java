@@ -3,7 +3,7 @@ package org.asura.mybatisplus.druid.multi.datasource.valeera.service.impl;
 import org.asura.mybatisplus.druid.multi.datasource.valeera.dao.entity.SysOrder;
 import org.asura.mybatisplus.druid.multi.datasource.valeera.dao.mapper.SysOrderMapper;
 import org.asura.mybatisplus.druid.multi.datasource.valeera.service.SysOrderService;
-import com.baomidou.mybatisplus.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.springframework.stereotype.Service;
 
 /**

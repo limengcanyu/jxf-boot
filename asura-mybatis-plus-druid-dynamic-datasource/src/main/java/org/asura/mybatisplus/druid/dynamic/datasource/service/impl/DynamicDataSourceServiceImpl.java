@@ -1,7 +1,7 @@
 package org.asura.mybatisplus.druid.dynamic.datasource.service.impl;
 
 import com.alibaba.druid.pool.DruidDataSource;
-import com.alibaba.druid.spring.boot.autoconfigure.DruidDataSourceBuilder;
+import com.alibaba.druid.spring.boot4.autoconfigure.DruidDataSourceBuilder;
 import org.asura.mybatisplus.druid.dynamic.datasource.service.DynamicDataSourceService;
 import org.springframework.stereotype.Service;
 

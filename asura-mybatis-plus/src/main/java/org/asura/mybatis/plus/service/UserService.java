@@ -1,7 +1,7 @@
 package org.asura.mybatis.plus.service;
 
 import org.asura.mybatis.plus.entity.User;
-import com.baomidou.mybatisplus.extension.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 
 /**
  * <p>

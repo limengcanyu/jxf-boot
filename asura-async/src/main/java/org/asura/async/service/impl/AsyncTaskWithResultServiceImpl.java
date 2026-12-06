@@ -6,9 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
-import org.springframework.scheduling.annotation.AsyncResult;
 import org.springframework.stereotype.Service;
-import org.springframework.util.concurrent.ListenableFuture;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -32,7 +30,7 @@ public class AsyncTaskWithResultServiceImpl implements AsyncTaskWithResultServic
         String result = "耗时: " + (System.currentTimeMillis() - currentTimeMillis) + "ms";
         logger.debug("service 执行返回Future任务 结束 线程 id: {} name: {} {}", Thread.currentThread().getId(), Thread.currentThread().getName(), result);
 
-        return new AsyncResult<>("task1执行完毕");
+        return CompletableFuture.completedFuture("task1执行完毕");
     }
 
     @Async
@@ -46,7 +44,7 @@ public class AsyncTaskWithResultServiceImpl implements AsyncTaskWithResultServic
         String result = "耗时: " + (System.currentTimeMillis() - currentTimeMillis) + "ms";
         logger.debug("service 执行返回Future任务 结束 线程 id: {} name: {} {}", Thread.currentThread().getId(), Thread.currentThread().getName(), result);
 
-        return new AsyncResult<>("task2执行完毕");
+        return CompletableFuture.completedFuture("task2执行完毕");
     }
 
     @Async
@@ -60,12 +58,12 @@ public class AsyncTaskWithResultServiceImpl implements AsyncTaskWithResultServic
         String result = "耗时: " + (System.currentTimeMillis() - currentTimeMillis) + "ms";
         logger.debug("service 执行返回Future任务 结束 线程 id: {} name: {} {}", Thread.currentThread().getId(), Thread.currentThread().getName(), result);
 
-        return new AsyncResult<>("task3执行完毕");
+        return CompletableFuture.completedFuture("task3执行完毕");
     }
 
     @Async
     @Override
-    public ListenableFuture<String> task4() throws InterruptedException {
+    public CompletableFuture<String> task4() throws InterruptedException {
         logger.debug("service 执行返回ListenableFuture任务 开始 线程 id: {} name: {}", Thread.currentThread().getId(), Thread.currentThread().getName());
         long currentTimeMillis = System.currentTimeMillis();
 
@@ -74,12 +72,12 @@ public class AsyncTaskWithResultServiceImpl implements AsyncTaskWithResultServic
         String result = "耗时: " + (System.currentTimeMillis() - currentTimeMillis) + "ms";
         logger.debug("service 执行返回ListenableFuture任务 结束 线程 id: {} name: {} {}", Thread.currentThread().getId(), Thread.currentThread().getName(), result);
 
-        return new AsyncResult<>("task4执行完毕");
+        return CompletableFuture.completedFuture("task4执行完毕");
     }
 
     @Async
     @Override
-    public ListenableFuture<String> task5() throws InterruptedException {
+    public CompletableFuture<String> task5() throws InterruptedException {
         logger.debug("service 执行返回ListenableFuture任务 开始 线程 id: {} name: {}", Thread.currentThread().getId(), Thread.currentThread().getName());
         long currentTimeMillis = System.currentTimeMillis();
 
@@ -88,12 +86,12 @@ public class AsyncTaskWithResultServiceImpl implements AsyncTaskWithResultServic
         String result = "耗时: " + (System.currentTimeMillis() - currentTimeMillis) + "ms";
         logger.debug("service 执行返回ListenableFuture任务 结束 线程 id: {} name: {} {}", Thread.currentThread().getId(), Thread.currentThread().getName(), result);
 
-        return new AsyncResult<>("task5执行完毕");
+        return CompletableFuture.completedFuture("task5执行完毕");
     }
 
     @Async
     @Override
-    public ListenableFuture<String> task6() throws InterruptedException {
+    public CompletableFuture<String> task6() throws InterruptedException {
         logger.debug("service 执行返回ListenableFuture任务 开始 线程 id: {} name: {}", Thread.currentThread().getId(), Thread.currentThread().getName());
         long currentTimeMillis = System.currentTimeMillis();
 
@@ -102,7 +100,7 @@ public class AsyncTaskWithResultServiceImpl implements AsyncTaskWithResultServic
         String result = "耗时: " + (System.currentTimeMillis() - currentTimeMillis) + "ms";
         logger.debug("service 执行返回ListenableFuture任务 结束 线程 id: {} name: {} {}", Thread.currentThread().getId(), Thread.currentThread().getName(), result);
 
-        return new AsyncResult<>("task6执行完毕");
+        return CompletableFuture.completedFuture("task6执行完毕");
     }
 
     @Async

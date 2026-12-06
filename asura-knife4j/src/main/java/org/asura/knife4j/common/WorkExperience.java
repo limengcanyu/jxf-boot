@@ -1,11 +1,10 @@
 package org.asura.knife4j.common;
 
-import io.swagger.annotations.ApiModel;
-import io.swagger.annotations.ApiModelProperty;
+import io.swagger.v3.oas.annotations.media.Schema;
 
-@ApiModel(description = "工作经验")
+@Schema(description = "工作经验")
 public class WorkExperience {
-    @ApiModelProperty(value = "公司",required = true,example = "牛B的公司")
+    @Schema(description = "公司",requiredMode = Schema.RequiredMode.REQUIRED,example = "牛B的公司")
     private String company;
     private String role;
     private String start;

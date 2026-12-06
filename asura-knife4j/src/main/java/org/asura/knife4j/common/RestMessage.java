@@ -1,19 +1,18 @@
 package org.asura.knife4j.common;
 
-import io.swagger.annotations.ApiModel;
-import io.swagger.annotations.ApiModelProperty;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.io.Serializable;
 
-@ApiModel(description = "返回接口类")
+@Schema(description = "返回接口类")
 public class RestMessage implements Serializable {
-    @ApiModelProperty(value = "是否成功")
+    @Schema(description = "是否成功")
     private boolean success = true;
-    @ApiModelProperty(value = "返回对象")
+    @Schema(description = "返回对象")
     private Object data;
-    @ApiModelProperty(value = "错误编号")
+    @Schema(description = "错误编号")
     private Integer errCode;
-    @ApiModelProperty(value = "错误信息")
+    @Schema(description = "错误信息")
     private String message;
 
     public Integer getErrCode() {

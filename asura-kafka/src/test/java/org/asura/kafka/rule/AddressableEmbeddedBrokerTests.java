@@ -26,6 +26,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.test.EmbeddedKafkaBroker;
+import org.springframework.kafka.test.EmbeddedKafkaKraftBroker;
 import org.springframework.kafka.test.utils.KafkaTestUtils;
 import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 
@@ -57,11 +58,8 @@ class AddressableEmbeddedBrokerTests {
     @Test
     void testKafkaEmbedded() {
         assertThat(broker.getBrokersAsString()).isEqualTo("127.0.0.1:" + this.config.kafkaPort);
-        assertThat(broker.getZkPort()).isEqualTo(this.config.zkPort);
         assertThat(broker.getBrokersAsString())
                 .isEqualTo(System.getProperty(EmbeddedKafkaBroker.SPRING_EMBEDDED_KAFKA_BROKERS));
-        assertThat(broker.getZookeeperConnectionString())
-                .isEqualTo(System.getProperty(EmbeddedKafkaBroker.SPRING_EMBEDDED_ZOOKEEPER_CONNECT));
     }
 
     @Test
@@ -89,19 +87,13 @@ class AddressableEmbeddedBrokerTests {
 
         private int kafkaPort;
 
-        private int zkPort;
-
-        @Bean
+        @Bean(destroyMethod = "destroy")
         public EmbeddedKafkaBroker broker() throws IOException {
             ServerSocket ss = ServerSocketFactory.getDefault().createServerSocket(0);
             this.kafkaPort = ss.getLocalPort();
             ss.close();
-            ss = ServerSocketFactory.getDefault().createServerSocket(0);
-            this.zkPort = ss.getLocalPort();
-            ss.close();
 
-            return new EmbeddedKafkaBroker(1, true, TEST_EMBEDDED)
-                    .zkPort(this.zkPort)
+            return new EmbeddedKafkaKraftBroker(1, 1, TEST_EMBEDDED)
                     .kafkaPorts(this.kafkaPort);
         }
 

@@ -3,7 +3,7 @@ package org.asura.batch.processor;
 import org.asura.batch.entity.Person;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.batch.item.ItemProcessor;
+import org.springframework.batch.infrastructure.item.ItemProcessor;
 
 /**
  * <p>Description: item转换接口</p>

@@ -1,7 +1,7 @@
 package org.asura.mybatisplus.druid.multi.datasource.artanis.service;
 
 import org.asura.mybatisplus.druid.multi.datasource.artanis.dao.entity.SysUser;
-import com.baomidou.mybatisplus.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 
 /**
  * <p>

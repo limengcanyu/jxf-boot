@@ -3,7 +3,7 @@ package org.asura.shardingsphere.service.impl;
 import org.asura.shardingsphere.entity.OrderItem;
 import org.asura.shardingsphere.mapper.OrderItemMapper;
 import org.asura.shardingsphere.service.IOrderItemService;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.springframework.stereotype.Service;
 
 /**

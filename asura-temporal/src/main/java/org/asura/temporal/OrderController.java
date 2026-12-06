@@ -2,6 +2,7 @@ package org.asura.temporal;
 
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowOptions;
+import io.temporal.client.WorkflowStub;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -28,7 +29,8 @@ public class OrderController {
                         .setWorkflowId("order-workflow-" + orderId)
                         .build());
 
-        String result = WorkflowClient.execute(workflow::processOrder, orderId, amount);
+        WorkflowClient.start(workflow::processOrder, orderId, amount);
+        String result = WorkflowStub.fromTyped(workflow).getResult(String.class);
         return "订单结果: " + result;
     }
 }

@@ -8,7 +8,7 @@ import org.junit.jupiter.api.Test;
 public class JJwtHsAlgorithmsUtilsTest {
     @Test
     public void creatJWS() {
-        Claims claims = Jwts.claims();
+        Claims claims = Jwts.claims().build();
         claims.put("hello", "world");
 
         String jwsString = JJwtHsUtils.creatJWS(claims);

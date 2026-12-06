@@ -1,6 +1,6 @@
 package org.asura.multi.datasource.transaction.service;
 
-import com.baomidou.mybatisplus.extension.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 import org.asura.multi.datasource.transaction.dao.entity.PlatformSalaryItem;
 
 /**

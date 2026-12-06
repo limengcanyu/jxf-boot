@@ -5,7 +5,6 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jws;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.impl.crypto.RsaProvider;
 import org.junit.jupiter.api.Test;
 
 import java.security.KeyPair;
@@ -19,14 +18,14 @@ public class JJwtRsaAlgorithmsTest {
     private PublicKey getPublicKey() {
         int keySizeInBits = 4096;
         SecureRandom random = new SecureRandom(JwtConst.JWT_SECRET.getBytes());
-        KeyPair keyPair = RsaProvider.generateKeyPair(keySizeInBits, random);
+        KeyPair keyPair = generateKeyPair(keySizeInBits, random);
         return keyPair.getPublic();
     }
 
     private PrivateKey getPrivateKey() {
         int keySizeInBits = 4096;
         SecureRandom random = new SecureRandom(JwtConst.JWT_SECRET.getBytes());
-        KeyPair keyPair = RsaProvider.generateKeyPair(keySizeInBits, random);
+        KeyPair keyPair = generateKeyPair(keySizeInBits, random);
         return keyPair.getPrivate();
     }
 
@@ -35,7 +34,7 @@ public class JJwtRsaAlgorithmsTest {
         Map<String, Object> header = new HashMap<>();
         header.put("kid", "myKeyId");
 
-        Claims claims = Jwts.claims();
+        Claims claims = Jwts.claims().build();
         claims.put("hello", "world");
 
         String jwsString = Jwts.builder()
@@ -48,7 +47,8 @@ public class JJwtRsaAlgorithmsTest {
         try {
             Jws<Claims> jws = Jwts.parser()
                     .setSigningKey(getPublicKey())
-                    .parseClaimsJws(jwsString);
+                    .build()
+                    .parseSignedClaims(jwsString);
             System.out.println("jws: " + jws);
         } catch (JwtException ex) {
             ex.printStackTrace();
@@ -62,10 +62,20 @@ public class JJwtRsaAlgorithmsTest {
 
             Jws<Claims> jws = Jwts.parser()
                     .setSigningKey(getPublicKey())
-                    .parseClaimsJws(jwsString);
+                    .build()
+                    .parseSignedClaims(jwsString);
             System.out.println("jws: " + jws);
         } catch (JwtException ex) {
             ex.printStackTrace();
+        }
+    }
+    private static KeyPair generateKeyPair(int keySizeInBits, SecureRandom random) {
+        try {
+            java.security.KeyPairGenerator generator = java.security.KeyPairGenerator.getInstance("RSA");
+            generator.initialize(keySizeInBits, random);
+            return generator.generateKeyPair();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
         }
     }
 }

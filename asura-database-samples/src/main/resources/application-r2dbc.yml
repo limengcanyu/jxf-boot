@@ -1,0 +1,24 @@
+server:
+  port: 8090
+
+spring:
+  r2dbc:
+    url: r2dbc:postgresql://192.168.242.129/postgres
+    username: postgres
+    password: PassW0rd321
+    # MySQL 版本（换用 jasync 驱动）：
+    # url: r2dbc:mysql://192.168.242.129:3306/artanis?serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    # username: root
+    # password: PassW0rd321
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema-postgre.sql
+      data-locations: classpath:db/data-postgre.sql
+    # schema-locations: classpath:db/schema-mysql.sql
+    # data-locations: classpath:db/data-mysql.sql
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+      - org.springframework.boot.cassandra.autoconfigure.CassandraAutoConfiguration
+      - org.springframework.boot.couchbase.autoconfigure.CouchbaseAutoConfiguration

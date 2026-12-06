@@ -31,6 +31,7 @@ import org.springframework.kafka.test.EmbeddedKafkaBroker;
 import org.springframework.kafka.test.context.EmbeddedKafka;
 import org.springframework.kafka.test.utils.KafkaTestUtils;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -108,7 +109,7 @@ class KafkaTestUtilsTests {
 
         long t1 = System.currentTimeMillis();
         assertThatExceptionOfType(IllegalStateException.class).isThrownBy(() ->
-                KafkaTestUtils.getSingleRecord(consumer, "singleTopic5", 2000L));
+                KafkaTestUtils.getSingleRecord(consumer, "singleTopic5", Duration.ofSeconds(2)));
         assertThat(System.currentTimeMillis() - t1).isGreaterThanOrEqualTo(2000L);
 
         producer.send(new ProducerRecord<>("singleTopic5", 1, "foo"));
@@ -131,7 +132,7 @@ class KafkaTestUtilsTests {
         producer.close();
 
         ConsumerRecord<?, ?> oneRecord = KafkaTestUtils.getOneRecord(broker.getBrokersAsString(), "getOne",
-                "singleTopic3", 0, false, true, 10_000L);
+                "singleTopic3", 0, false, true, Duration.ofSeconds(10));
         assertThat(oneRecord.value()).isEqualTo("foo");
 
         assertThat(KafkaTestUtils.getCurrentOffset(broker.getBrokersAsString(), "getOne", "singleTopic3", 0))
@@ -140,7 +141,7 @@ class KafkaTestUtilsTests {
                 .isEqualTo(1L);
 
         oneRecord = KafkaTestUtils.getOneRecord(broker.getBrokersAsString(), "getOne",
-                "singleTopic3", 0, true, true, 10_000L);
+                "singleTopic3", 0, true, true, Duration.ofSeconds(10));
         assertThat(oneRecord.value()).isEqualTo("foo");
 
         assertThat(KafkaTestUtils.getCurrentOffset(broker.getBrokersAsString(), "getOne", "singleTopic3", 0))
@@ -169,7 +170,7 @@ class KafkaTestUtilsTests {
             }
         }).start();
 
-        ConsumerRecords<Integer, String> records = KafkaTestUtils.getRecords(consumer, 10_000L, 2);
+        ConsumerRecords<Integer, String> records = KafkaTestUtils.getRecords(consumer, Duration.ofSeconds(10), 2);
         assertThat(records.count()).isEqualTo(2);
 
         producer.close();
@@ -209,7 +210,7 @@ class KafkaTestUtilsTests {
             }
         }).start();
 
-        ConsumerRecords<Integer, Person> records = KafkaTestUtils.getRecords(consumer, 10_000L, 3);
+        ConsumerRecords<Integer, Person> records = KafkaTestUtils.getRecords(consumer, Duration.ofSeconds(10), 3);
 //        assertThat(records.count()).isEqualTo(2);
         records.forEach(consumerRecord -> System.out.println("consumerRecord key: " + consumerRecord.key() + " value: " + consumerRecord.value()));
 

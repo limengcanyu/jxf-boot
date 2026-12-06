@@ -1,7 +1,7 @@
 package org.asura.mybatisplus.druid.multi.datasource.valeera.service;
 
 import org.asura.mybatisplus.druid.multi.datasource.valeera.dao.entity.SysOrder;
-import com.baomidou.mybatisplus.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 
 /**
  * <p>

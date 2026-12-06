@@ -1,6 +1,6 @@
 package org.asura.mybatisplus.druid.multi.datasource.samuro.dao.mapper;
 
-import com.baomidou.mybatisplus.mapper.BaseMapper;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import org.asura.mybatisplus.druid.multi.datasource.samuro.dao.entity.SysCompany;
 
 /**

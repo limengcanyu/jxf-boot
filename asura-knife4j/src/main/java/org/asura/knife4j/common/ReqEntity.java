@@ -1,14 +1,14 @@
 package org.asura.knife4j.common;
 
-import io.swagger.annotations.ApiModelProperty;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class ReqEntity {
-    @ApiModelProperty(value = "姓名",required = true)
+    @Schema(description = "姓名",requiredMode = Schema.RequiredMode.REQUIRED)
     private String name;
-    @ApiModelProperty(value = "电话号码",example = "555",required = true)
+    @Schema(description = "电话号码",example = "555",requiredMode = Schema.RequiredMode.REQUIRED)
     private String tel;
 
     private List<WorkExperience> workExperiences=new ArrayList<>();

@@ -1,6 +1,6 @@
 package org.asura.mybatisplus.druid.multi.datasource.samuro.service.impl;
 
-import com.baomidou.mybatisplus.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.asura.mybatisplus.druid.multi.datasource.samuro.dao.mapper.SysCompanyMapper;
 import org.asura.mybatisplus.druid.multi.datasource.samuro.dao.entity.SysCompany;
 import org.asura.mybatisplus.druid.multi.datasource.samuro.service.SysCompanyService;

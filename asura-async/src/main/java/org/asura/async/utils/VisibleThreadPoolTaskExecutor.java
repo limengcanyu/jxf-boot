@@ -3,7 +3,6 @@ package org.asura.async.utils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
-import org.springframework.util.concurrent.ListenableFuture;
 
 import java.util.concurrent.Callable;
 import java.util.concurrent.Future;
@@ -54,15 +53,4 @@ public class VisibleThreadPoolTaskExecutor extends ThreadPoolTaskExecutor {
         return super.submit(task);
     }
 
-    @Override
-    public ListenableFuture<?> submitListenable(Runnable task) {
-        printThreadPoolInfo("submitListenable Runnable task");
-        return super.submitListenable(task);
-    }
-
-    @Override
-    public <T> ListenableFuture<T> submitListenable(Callable<T> task) {
-        printThreadPoolInfo("submitListenable Callable task");
-        return super.submitListenable(task);
-    }
 }

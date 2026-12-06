@@ -5,7 +5,7 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jws;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
-import org.apache.tomcat.util.codec.binary.Base64;
+import java.util.Base64;
 import org.junit.jupiter.api.Test;
 
 import javax.crypto.SecretKey;
@@ -15,7 +15,7 @@ import java.util.Map;
 
 public class JJwtHsAlgorithmsTest {
     private SecretKey getSecretKey() {
-        byte[] encodedKey = Base64.decodeBase64(JwtConst.JWT_SECRET);
+        byte[] encodedKey = Base64.getDecoder().decode(JwtConst.JWT_SECRET);
         return new SecretKeySpec(encodedKey, "HmacSHA256");
     }
 
@@ -24,7 +24,7 @@ public class JJwtHsAlgorithmsTest {
         Map<String, Object> header = new HashMap<>();
         header.put("kid", "myKeyId");
 
-        Claims claims = Jwts.claims();
+        Claims claims = Jwts.claims().build();
         claims.put("hello", "world");
 
         String jwsString = Jwts.builder()
@@ -37,7 +37,8 @@ public class JJwtHsAlgorithmsTest {
         try {
             Jws<Claims> jws = Jwts.parser()
                     .setSigningKey(getSecretKey())
-                    .parseClaimsJws(jwsString);
+                    .build()
+                    .parseSignedClaims(jwsString);
             System.out.println("jws: " + jws);
         } catch (JwtException ex) {
             ex.printStackTrace();
@@ -51,7 +52,8 @@ public class JJwtHsAlgorithmsTest {
 
             Jws<Claims> jws = Jwts.parser()
                     .setSigningKey(getSecretKey())
-                    .parseClaimsJws(jwsString);
+                    .build()
+                    .parseSignedClaims(jwsString);
             System.out.println("jws: " + jws);
         } catch (JwtException ex) {
             ex.printStackTrace();

@@ -1,6 +1,6 @@
 package org.asura.jwt.utils;
 
-import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson2.JSON;
 import org.asura.jwt.constant.JwtConst;
 import org.asura.jwt.constant.TokenConst;
 import org.asura.jwt.entity.TokenEntity;
@@ -8,12 +8,13 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jws;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.impl.crypto.RsaProvider;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.util.Base64Utils;
+import java.util.Base64;
 
 import java.security.KeyFactory;
 import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
@@ -29,14 +30,21 @@ public class JJwtRsaUtils {
 
     public static void genRsaKey() {
         SecureRandom random = new SecureRandom(JwtConst.SECRET_KEY.getBytes());
-        KeyPair keyPair = RsaProvider.generateKeyPair(4096, random);
+        KeyPair keyPair;
+        try {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(4096, random);
+            keyPair = generator.generateKeyPair();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("RSA 密钥生成失败", e);
+        }
 
         byte[] publicKeyBytes = keyPair.getPublic().getEncoded();
         byte[] privateKeyBytes = keyPair.getPrivate().getEncoded();
 
         HashMap<String, String> keyMap = new HashMap<>();
-        keyMap.put("publicKey", Base64Utils.encodeToString(publicKeyBytes));
-        keyMap.put("privateKey", Base64Utils.encodeToString(privateKeyBytes));
+        keyMap.put("publicKey", Base64.getEncoder().encodeToString(publicKeyBytes));
+        keyMap.put("privateKey", Base64.getEncoder().encodeToString(privateKeyBytes));
 
         log.debug("keyMap: {}", JSON.toJSONString(keyMap));
     }
@@ -47,7 +55,7 @@ public class JJwtRsaUtils {
      * @param pubKey base64加密公钥
      */
     public static RSAPublicKey getRSAPublicKey(String pubKey) {
-        X509EncodedKeySpec keySpec = new X509EncodedKeySpec(Base64Utils.decodeFromString(pubKey));
+        X509EncodedKeySpec keySpec = new X509EncodedKeySpec(Base64.getDecoder().decode(pubKey));
         RSAPublicKey publicKey = null;
         try {
             KeyFactory keyFactory = KeyFactory.getInstance("RSA");
@@ -64,7 +72,7 @@ public class JJwtRsaUtils {
      * @param priKey base64加密私钥
      */
     public static RSAPrivateKey getRSAPrivateKey(String priKey) {
-        PKCS8EncodedKeySpec keySpec = new PKCS8EncodedKeySpec(Base64Utils.decodeFromString(priKey));
+        PKCS8EncodedKeySpec keySpec = new PKCS8EncodedKeySpec(Base64.getDecoder().decode(priKey));
         RSAPrivateKey privateKey = null;
 
         try {
@@ -77,7 +85,7 @@ public class JJwtRsaUtils {
     }
 
     public static String creatJWS(String privateKey, TokenEntity tokenEntity) {
-        Claims claims = Jwts.claims();
+        Claims claims = Jwts.claims().build();
 
         claims.put(TokenConst.TENANT_ID, tokenEntity.getTenantId());
         claims.put(TokenConst.COMPANY_ID, tokenEntity.getCompanyId());
@@ -93,9 +101,10 @@ public class JJwtRsaUtils {
     public static Claims readJWS(String publicKey, String jwsString) {
         try {
             Jws<Claims> jws = Jwts.parser()
-                    .setSigningKey(getRSAPublicKey(publicKey))
-                    .parseClaimsJws(jwsString);
-            return jws.getBody();
+                    .verifyWith(getRSAPublicKey(publicKey))
+                    .build()
+                    .parseSignedClaims(jwsString);
+            return jws.getPayload();
         } catch (JwtException ex) {
             ex.printStackTrace();
             return null;
