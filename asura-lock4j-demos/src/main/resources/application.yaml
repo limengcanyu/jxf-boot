@@ -1,0 +1,3 @@
+spring.application.name=spring-boot-lock4j-demos
+# redisson / zookeeper
+spring.profiles.active=redisson

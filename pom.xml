@@ -39,6 +39,7 @@
         <module>asura-custom-starter</module>
         <module>asura-custom-starter-test</module>
         <module>asura-ddd-structure</module>
+        <module>asura-deploy-demos</module>
         <module>asura-disruptor</module>
         <module>asura-elasticsearch</module>
         <module>asura-example</module>
@@ -52,16 +53,13 @@
         <module>asura-http-client</module>
         <module>asura-i18n</module>
         <module>asura-jackson</module>
-        <module>asura-jib</module>
-        <module>asura-jkube</module>
         <module>asura-jwt</module>
         <module>asura-kafka</module>
         <module>asura-kafka-streams</module>
         <module>asura-knife4j</module>
         <module>asura-kubernetes</module>
         <module>asura-liteflow</module>
-        <module>asura-lock4j-redisson</module>
-        <module>asura-lock4j-zookeeper</module>
+        <module>asura-lock4j-demos</module>
         <module>asura-log</module>
         <module>asura-logstash</module>
         <module>asura-modulith-structure</module>
@@ -78,7 +76,6 @@
         <module>asura-poi</module>
         <module>asura-postgresql</module>
         <module>asura-pulsar</module>
-        <module>asura-quartz</module>
         <module>asura-rabbitmq-producer</module>
         <module>asura-rate-limit</module>
         <module>asura-redis</module>
@@ -89,6 +86,7 @@
         <module>asura-resilience-demos</module>
         <module>asura-restful</module>
         <module>asura-rocketmq</module>
+        <module>asura-schedule-demos</module>
         <module>asura-security</module>
         <module>asura-shardingsphere</module>
         <module>asura-skywalking</module>
@@ -103,7 +101,6 @@
         <module>asura-webflux</module>
         <module>asura-webflux-deps</module>
         <module>asura-webmvc-deps</module>
-        <module>asura-xxl-job</module>
     </modules>
 
     <properties>
