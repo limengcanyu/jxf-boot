@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.jiangxingfeng</groupId>
+        <artifactId>asura-boot</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>asura-deploy</artifactId>
+    <name>asura-deploy</name>
+
+    <properties>
+        <!-- 常规构建不产出镜像，需要时 mvn -Djib.skip=false compile -->
+        <jib.skip>true</jib.skip>
+    </properties>
+
+    <!--
+        容器化部署示例合集（应用代码完全相同，区别只在构建插件）：
+        - org.asura.jib     Jib：mvn compile 时顺带产出镜像 tar（受 jib.skip 控制）
+        - org.asura.jkube   Eclipse JKube：mvn k8s:build / k8s:resource 生成镜像与 K8s 清单
+    -->
+    <dependencies>
+        <dependency>
+            <groupId>org.asura.webmvc.deps</groupId>
+            <artifactId>asura-webmvc-deps</artifactId>
+            <version>${project.version}</version>
+            <type>pom</type>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>spring-boot-deploy-${project.version}</finalName>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <mainClass>org.asura.jib.AsuraJibApplication</mainClass>
+                </configuration>
+            </plugin>
+
+            <!-- Jib：镜像构建 -->
+            <plugin>
+                <groupId>com.google.cloud.tools</groupId>
+                <artifactId>jib-maven-plugin</artifactId>
+                <version>3.5.1</version>
+                <configuration>
+                    <skip>${jib.skip}</skip>
+                    <from>
+                        <image>eclipse-temurin:25.0.3_9-jre-jammy</image>
+                    </from>
+                    <to>
+                        <image>rock-boot/spring-boot-deploy:${project.version}</image>
+                    </to>
+                    <container>
+                        <mainClass>org.asura.jib.AsuraJibApplication</mainClass>
+                    </container>
+                    <outputPaths>
+                        <tar>target/${project.artifactId}.tar</tar>
+                        <digest>target/${project.artifactId}.digest</digest>
+                        <imageId>target/${project.artifactId}.id</imageId>
+                        <imageJson>target/${project.artifactId}.json</imageJson>
+                    </outputPaths>
+                </configuration>
+                <executions>
+                    <execution>
+                        <phase>compile</phase>
+                        <goals>
+                            <goal>buildTar</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- JKube：镜像 + Kubernetes 资源描述 -->
+            <plugin>
+                <groupId>org.eclipse.jkube</groupId>
+                <artifactId>kubernetes-maven-plugin</artifactId>
+                <version>1.12.0</version>
+                <configuration>
+                    <buildStrategy>jib</buildStrategy>
+                    <images>
+                        <image>
+                            <name>rock-boot/${project.artifactId}:${project.version}</name>
+                            <alias>spring-boot-deploy</alias>
+                            <build>
+                                <from>eclipse-temurin:25.0.3_9-jre-jammy</from>
+                                <entryPoint>
+                                    <shell>java -jar maven/spring-boot-deploy-${project.version}.jar</shell>
+                                </entryPoint>
+                            </build>
+                        </image>
+                    </images>
+                    <resources>
+                        <controllerName>${project.artifactId}</controllerName>
+                        <name>${project.artifactId}</name>
+                    </resources>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

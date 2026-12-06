@@ -17,14 +17,14 @@
     <packaging>pom</packaging>
 
     <modules>
-        <module>asura-admin-demos</module>
+        <module>asura-admin</module>
         <module>asura-ai</module>
         <module>asura-ai-alibaba</module>
         <module>asura-akka</module>
         <module>asura-arthas</module>
         <module>asura-async</module>
         <module>asura-auto-configuration</module>
-        <module>asura-basic-demos</module>
+        <module>asura-basic</module>
         <module>asura-batch</module>
         <module>asura-bom</module>
         <module>asura-caffeine</module>
@@ -38,7 +38,7 @@
         <module>asura-custom-starter</module>
         <module>asura-custom-starter-test</module>
         <module>asura-ddd-structure</module>
-        <module>asura-deploy-demos</module>
+        <module>asura-deploy</module>
         <module>asura-disruptor</module>
         <module>asura-elasticsearch</module>
         <module>asura-example</module>
@@ -58,11 +58,11 @@
         <module>asura-knife4j</module>
         <module>asura-kubernetes</module>
         <module>asura-liteflow</module>
-        <module>asura-lock4j-demos</module>
+        <module>asura-lock4j</module>
         <module>asura-log</module>
         <module>asura-logstash</module>
         <module>asura-modulith-structure</module>
-        <module>asura-monitor-demos</module>
+        <module>asura-monitor</module>
         <module>asura-mongodb</module>
         <module>asura-multi-datasource-transaction</module>
         <module>asura-mybatis-plus</module>
@@ -82,10 +82,10 @@
         <module>asura-redis-reactive</module>
         <module>asura-redisson</module>
         <module>asura-redisson-interface</module>
-        <module>asura-resilience-demos</module>
+        <module>asura-resilience</module>
         <module>asura-restful</module>
         <module>asura-rocketmq</module>
-        <module>asura-schedule-demos</module>
+        <module>asura-schedule</module>
         <module>asura-security</module>
         <module>asura-shardingsphere</module>
         <module>asura-skywalking</module>
