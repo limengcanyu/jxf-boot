@@ -1,0 +1,97 @@
+package org.asura.camunda.common;
+
+import jakarta.validation.ConstraintViolationException;
+import org.camunda.bpm.engine.OptimisticLockingException;
+import org.camunda.bpm.engine.ProcessEngineException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import java.util.stream.Collectors;
+
+/**
+ * 统一异常出口。原则：
+ * 1. 可预期的业务异常按错误码映射 HTTP 状态，返回可读消息；
+ * 2. 引擎并发冲突单独识别，便于前端提示"刷新重试"；
+ * 3. 其它异常一律兜底 500，只在日志里保留堆栈，不把内部信息返回给调用方。
+ */
+@RestControllerAdvice(basePackages = "org.asura.camunda.api")
+public class GlobalExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    @ExceptionHandler(BizException.class)
+    public ResponseEntity<ApiResponse<Void>> handleBiz(BizException ex) {
+        ErrorCode code = ex.getErrorCode();
+        log.warn("业务异常 code={} message={}", code.code(), ex.getMessage());
+        return ResponseEntity.status(code.status()).body(ApiResponse.fail(code, ex.getMessage()));
+    }
+
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ApiResponse<Void>> handleInvalid(MethodArgumentNotValidException ex) {
+        String detail = ex.getBindingResult().getFieldErrors().stream()
+                .map(e -> e.getField() + " " + e.getDefaultMessage())
+                .collect(Collectors.joining("; "));
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.fail(ErrorCode.INVALID_ARGUMENT, ErrorCode.INVALID_ARGUMENT.message() + "：" + detail));
+    }
+
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ResponseEntity<ApiResponse<Void>> handleConstraint(ConstraintViolationException ex) {
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.fail(ErrorCode.INVALID_ARGUMENT, ex.getMessage()));
+    }
+
+    /**
+     * 同一任务被两个请求同时处理时，引擎抛乐观锁异常。
+     * 这是并发场景下的正常结果，不应报 500。
+     */
+    @ExceptionHandler(OptimisticLockingException.class)
+    public ResponseEntity<ApiResponse<Void>> handleOptimisticLock(OptimisticLockingException ex) {
+        log.warn("引擎乐观锁冲突: {}", ex.getMessage());
+        return ResponseEntity.status(ErrorCode.CONCURRENT_MODIFICATION.status())
+                .body(ApiResponse.fail(ErrorCode.CONCURRENT_MODIFICATION, ErrorCode.CONCURRENT_MODIFICATION.message()));
+    }
+
+    /**
+     * 引擎异常的 message 里通常带"找不到流程定义/实例"，据此降级为 4xx；
+     * 其余按 500 处理，避免把 SQL/内部实现细节暴露出去。
+     */
+    @ExceptionHandler(ProcessEngineException.class)
+    public ResponseEntity<ApiResponse<Void>> handleEngine(ProcessEngineException ex) {
+        String message = ex.getMessage() == null ? "" : ex.getMessage();
+        ErrorCode code = resolveEngineError(message);
+        if (code == ErrorCode.ENGINE_ERROR) {
+            log.error("流程引擎异常: {}", message, ex);
+        } else {
+            log.warn("流程引擎业务异常 code={} message={}", code.code(), message);
+        }
+        return ResponseEntity.status(code.status())
+                .body(ApiResponse.fail(code, code == ErrorCode.ENGINE_ERROR ? code.message() : message));
+    }
+
+    private ErrorCode resolveEngineError(String message) {
+        if (message.contains("no processes deployed with key")
+                || message.contains("Cannot find process definition")
+                || message.contains("Process definition with key")) {
+            return ErrorCode.DEFINITION_NOT_FOUND;
+        }
+        if (message.contains("execution with id") && message.contains("does not exist")) {
+            return ErrorCode.INSTANCE_NOT_FOUND;
+        }
+        if (message.contains("task") && message.contains("does not exist")) {
+            return ErrorCode.TASK_NOT_FOUND;
+        }
+        return ErrorCode.ENGINE_ERROR;
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ApiResponse<Void>> handleUnexpected(Exception ex) {
+        log.error("未预期异常", ex);
+        return ResponseEntity.status(ErrorCode.ENGINE_ERROR.status())
+                .body(ApiResponse.fail(ErrorCode.ENGINE_ERROR, "系统繁忙，请稍后重试"));
+    }
+}

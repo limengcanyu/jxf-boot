@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="Definitions_OrderProcess"
+                  targetNamespace="http://asura.org/camunda">
+
+  <bpmn:message id="Message_OrderCreated" name="orderCreated"/>
+  <bpmn:error id="Error_InvalidOrder" name="订单数据非法" errorCode="INVALID_ORDER"/>
+
+  <bpmn:process id="orderProcess" name="订单履约流程" isExecutable="true" camunda:historyTimeToLive="P90D">
+
+    <!-- 消息启动：由订单系统发送 orderCreated 消息创建实例，businessKey 为订单号 -->
+    <bpmn:startEvent id="order-start" name="订单已创建">
+      <bpmn:outgoing>Flow_order_validate</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MessageDef_OrderCreated" messageRef="Message_OrderCreated"/>
+    </bpmn:startEvent>
+
+    <bpmn:sequenceFlow id="Flow_order_validate" sourceRef="order-start" targetRef="order-validate"/>
+
+    <bpmn:serviceTask id="order-validate" name="校验订单" camunda:delegateExpression="${orderValidate}">
+      <bpmn:incoming>Flow_order_validate</bpmn:incoming>
+      <bpmn:outgoing>Flow_validate_fork</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:boundaryEvent id="error-invalid-order" name="订单非法" attachedToRef="order-validate">
+      <bpmn:outgoing>Flow_invalid_end</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorDef_InvalidOrder" errorRef="Error_InvalidOrder"/>
+    </bpmn:boundaryEvent>
+
+    <bpmn:sequenceFlow id="Flow_invalid_end" sourceRef="error-invalid-order" targetRef="end-invalid"/>
+
+    <bpmn:endEvent id="end-invalid" name="订单已作废">
+      <bpmn:incoming>Flow_invalid_end</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:parallelGateway id="order-fork" name="并行处理">
+      <bpmn:incoming>Flow_validate_fork</bpmn:incoming>
+      <bpmn:outgoing>Flow_fork_warehouse</bpmn:outgoing>
+      <bpmn:outgoing>Flow_fork_finance</bpmn:outgoing>
+    </bpmn:parallelGateway>
+
+    <bpmn:sequenceFlow id="Flow_validate_fork" sourceRef="order-validate" targetRef="order-fork"/>
+    <bpmn:sequenceFlow id="Flow_fork_warehouse" sourceRef="order-fork" targetRef="warehouse-check"/>
+    <bpmn:sequenceFlow id="Flow_fork_finance" sourceRef="order-fork" targetRef="finance-audit"/>
+
+    <bpmn:userTask id="warehouse-check" name="仓库备货" camunda:candidateGroups="warehouse">
+      <bpmn:incoming>Flow_fork_warehouse</bpmn:incoming>
+      <bpmn:outgoing>Flow_warehouse_join</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:userTask id="finance-audit" name="财务审核" camunda:candidateGroups="finance">
+      <bpmn:incoming>Flow_fork_finance</bpmn:incoming>
+      <bpmn:outgoing>Flow_finance_join</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:parallelGateway id="order-join" name="汇总">
+      <bpmn:incoming>Flow_warehouse_join</bpmn:incoming>
+      <bpmn:incoming>Flow_finance_join</bpmn:incoming>
+      <bpmn:outgoing>Flow_join_end</bpmn:outgoing>
+    </bpmn:parallelGateway>
+
+    <bpmn:sequenceFlow id="Flow_warehouse_join" sourceRef="warehouse-check" targetRef="order-join"/>
+    <bpmn:sequenceFlow id="Flow_finance_join" sourceRef="finance-audit" targetRef="order-join"/>
+    <bpmn:sequenceFlow id="Flow_join_end" sourceRef="order-join" targetRef="end-order-done"/>
+
+    <bpmn:endEvent id="end-order-done" name="履约完成">
+      <bpmn:incoming>Flow_join_end</bpmn:incoming>
+    </bpmn:endEvent>
+
+  </bpmn:process>
+</bpmn:definitions>
