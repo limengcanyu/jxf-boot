@@ -53,7 +53,6 @@
         <module>asura-jackson</module>
         <module>asura-jwt</module>
         <module>asura-kafka</module>
-        <module>asura-kafka-streams</module>
         <module>asura-knife4j</module>
         <module>asura-kubernetes</module>
         <module>asura-liteflow</module>

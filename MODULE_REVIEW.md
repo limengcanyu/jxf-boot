@@ -57,7 +57,7 @@ jwt（已完成）、jackson（已完成）、guava（已完成）、hutool（�
 
 ### 4.2 第二批：中间件（引入 Testcontainers）
 
-redis（已完成）、redisson（已完成）、mongodb（已完成）、postgresql（已完成）、rabbitmq（已完成，原 rabbitmq-producer）、kafka、elasticsearch。
+redis（已完成）、redisson（已完成）、mongodb（已完成）、postgresql（已完成）、rabbitmq（已完成，原 rabbitmq-producer）、kafka（已完成，已合并原 kafka-streams）、elasticsearch。
 
 共性问题：测试硬依赖本机中间件；`asura-redisson` 有 7 处异常打印；`asura-http-client` 的 `ResourceServiceImpl` 直接 `printStackTrace`。
 
@@ -135,6 +135,32 @@ p6spy 用 `StdoutLogger` 直接往标准输出打 SQL，测试只有一条"查�
 配置类会构成构造器循环依赖（`Requested bean is currently in creation`），必须拆两个类。
 测试：`RabbitTopologyConfigTest` 3 条 + `IdempotencyStoreTest` 3 条单元，`OrderFlowIT`/`PublishFailureIT`/
 `DeadLetterIT`/`FanoutIT` 共 7 条集成（Testcontainers `rabbitmq:4-management`、`AbstractRabbitIntegrationTest`），全部通过。
+
+`asura-kafka` 处理结果（已合并原 `asura-kafka-streams`，模块数 80 → 79）：原 `asura-kafka` 只有一个
+`KafkaConfig` + `entity/service` 的空壳链路，且**只引了 `spring-kafka` 没引 `spring-boot-kafka`**——
+Boot 4 把 Kafka 自动配置拆成了独立模块，后果是根本没有 `KafkaTemplate`、没有 `@KafkaListener`
+处理基础设施、`spring.kafka.*` 全部不生效，而启动不报任何错（与 mongodb/flyway 同源的拆分坑）。
+`asura-kafka-streams` 则只有一个 `KafkaStreamsConfig`（两个 topic 加一个 `map` → `toUpperCase` 拓扑）
+和一个空测试，比 `asura-kafka` 只多一个 `kafka-streams` 依赖，没有独立价值，已并入
+`asura-kafka` 的 `streams` 包并删除该目录与根 POM 的模块声明。
+
+已重写为：`KafkaTopic`（topic 名唯一出处）+ `KafkaTopicConfig`（`TopicBuilder` 声明订单 3 分区、
+死信与统计各 1 分区）+ `KafkaErrorHandlingConfig`（`DeadLetterPublishingRecoverer` +
+`DefaultErrorHandler`，500ms 退避重试 2 次、`IllegalArgumentException` 不重试、`setCommitRecovered(true)`）+
+`KafkaStreamsConfig`（`@ConditionalOnProperty` 默认关闭）+ `OrderEventPublisher`（`future.get(sendTimeout)`，
+超时/失败/中断抛异常）+ `OrderEventListener`/`DeadLetterListener` + `OrderStatsTopology`（静态 `apply`，
+便于 `TopologyTestDriver` 测）+ `EventTracker` + `OrderEventController` + README。
+配置：`acks=all` + `enable.idempotence=true`、`ack-mode=record`、JSON 序列化且关闭类型头、
+`spring.json.value.default.type` + `trusted.packages`、端口 8096。
+
+**本轮踩到的三个坑（已写进 README 与代码注释）**：① `spring-boot-kafka` 必须显式引入；
+② spring-kafka 4.x 死信默认后缀是 `-dlt` 而非 `.DLT`，常量写错时 broker 自动建了另一个 topic，
+表现为"死信凭空消失"；③ 死信失败原因 header 是 `KafkaHeaders.DLT_EXCEPTION_MESSAGE`（带 `kafka_dlt-` 前缀），
+写 `EXCEPTION_MESSAGE` 永远拿到 null。
+另外集成测试踩到竞态：容器在上下文刷新后才开始消费，不等分区分配就发消息会让用例偶发超时
+（整类跑挂、单跑通过），已用 `ContainerTestUtils.waitForAssignment` 在 `@BeforeEach` 等分配完成。
+测试：`OrderStatsTopologyTest` 2 条单元 + `OrderEventFlowIT` 2 条集成（`@EmbeddedKafka` 进程内 KRaft，
+不用 Testcontainers），连续 3 次全绿。
 
 ### 4.3 第三批：行为与结构
 

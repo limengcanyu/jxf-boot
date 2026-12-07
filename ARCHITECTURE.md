@@ -2,7 +2,7 @@
 
 ## 1. 项目概述
 
-Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支为 `spring-boot-4.x`，当前包含 **80 个子模块**，覆盖依赖管理、Web 接口、数据访问、缓存、消息队列、工作流、可观测性、AI 集成等方向。
+Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支为 `spring-boot-4.x`，当前包含 **79 个子模块**，覆盖依赖管理、Web 接口、数据访问、缓存、消息队列、工作流、可观测性、AI 集成等方向。
 
 每个技术点一个模块、模块内自带可运行的启动类与示例代码，既是技术选型参考，也可作为新项目脚手架的取材来源。
 
@@ -85,8 +85,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-kafka` | spring-kafka 4.x | 生产者/消费者、`KafkaTemplate`、嵌入式 KRaft 测试 |
-| `asura-kafka-streams` | Kafka Streams | 流式聚合示例 |
+| `asura-kafka` | spring-kafka 4.x + Kafka Streams | 声明式建 topic、可靠发送（`acks=all` + 幂等）、手动提交位移、重试与死信、Streams 聚合（合并原 `asura-kafka-streams`） |
 | `asura-rocketmq` | rocketmq-client 5.5 | 生产/消费、顺序消息、事务消息（示例以测试代码为主） |
 | `asura-pulsar` | Spring Pulsar | Pulsar 生产消费示例 |
 | `asura-rabbitmq` | Spring AMQP 4.x | durable 拓扑 + 死信队列、可靠发送（confirm/return）、JSON 转换器、消费幂等、重试与死信、fanout 广播 |

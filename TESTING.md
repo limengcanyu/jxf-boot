@@ -36,11 +36,21 @@
 
 ## 5. 中间件模块的约定
 
-- **容器基类放在 `asura-test`**（以 `test` scope 引入）。当前已提供 `org.asura.test.container.AbstractRedisIntegrationTest`，后续按需补 MySQL / Mongo / Kafka。
+- **容器基类放在 `asura-test`**（以 `test` scope 引入）。当前已提供 `org.asura.test.container.AbstractRedisIntegrationTest` 等基类，后续按需补 MySQL / Mongo / Kafka。
 - **容器必须 JVM 级单例，且不要加 `@Container`**。加了 `@Container` 是"每个测试类启动一次、类结束就停"，而 Spring 的 `ApplicationContext` 是按配置缓存的——第二个测试类会复用指向已停止容器的旧上下文，报 `Connection reset`。基类里用静态字段手动 `start()`，由 Ryuk 在 JVM 退出时回收。
 - 连接信息不写死：基类用 `@DynamicPropertySource` 注入 host/port，禁止在测试里硬编码 `localhost:6379`。
 - Docker 不可用时自动跳过：基类上的 `@Testcontainers(disabledWithoutDocker = true)` 已处理，子类只需 `extends`。
 - 默认不开 integration profile。需要中间件的测试不能拖慢日常 `mvn test`。
+- **Kafka 是唯一例外：用 `@EmbeddedKafka` 而不是 Testcontainers**。spring-kafka-test 自带进程内 KRaft broker，毫秒级启动、不依赖 Docker，比拉一个容器更划算。代价是必须在发消息前等分区分配完成，否则用例会偶发超时：
+  ```java
+  @Autowired KafkaListenerEndpointRegistry registry;
+
+  @BeforeEach
+  void waitUntilListenersAssigned() {
+      ContainerTestUtils.waitForAssignment(registry.getListenerContainer("orderEventsListener"), 3);
+  }
+  ```
+  配套要求：监听器写显式 `id`（`@KafkaListener(id = "orderEventsListener", ...)`），否则容器 id 是自动生成的、测试拿不到；topic 只在一处声明（应用自己的 `TopicBuilder` 配置），不要在 `@EmbeddedKafka(topics = ...)` 里再写一遍，否则两边分区数不一致会静默用错配置。
 
 ## 6. 改动一个模块时的检查清单
 
@@ -67,4 +77,6 @@
 - `asura-rabbitmq`：已整改完成，`RabbitTopologyConfigTest`/`IdempotencyStoreTest`（6 条单元）+
   `OrderFlowIT`/`PublishFailureIT`/`DeadLetterIT`/`FanoutIT`（7 条集成，`rabbitmq:4-management`），
   可作为"失败路径也要测"的参考样例：死信、路由不到、消费幂等都各有断言。
+- `asura-kafka`：已整改完成，`OrderStatsTopologyTest`（2 条单元，`TopologyTestDriver` 不起 broker）+
+  `OrderEventFlowIT`（2 条集成，`@EmbeddedKafka`），可作为"嵌入式 broker 范式"与"等分区分配"的参考样例。
 - 其余模块的空壳测试，随模块优化逐个处理。
