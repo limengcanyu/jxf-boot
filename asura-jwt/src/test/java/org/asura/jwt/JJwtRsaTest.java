@@ -1,81 +1,64 @@
 package org.asura.jwt;
 
-import org.asura.jwt.constant.JwtConst;
 import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.Jws;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.security.KeyPair;
-import java.security.PrivateKey;
-import java.security.PublicKey;
-import java.security.SecureRandom;
-import java.util.HashMap;
-import java.util.Map;
+import java.security.KeyPairGenerator;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * JJWT 原生 API 的 RS256 用法。
+ *
+ * 关键点：签名和验签只能用同一对密钥。原示例每次调用都重新生成密钥，
+ * 导致自己签的令牌自己验不过，属于典型错误，这里用 @BeforeAll 生成一次。
+ */
 class JJwtRsaTest {
-    private PublicKey getPublicKey() {
-        int keySizeInBits = 4096;
-        SecureRandom random = new SecureRandom(JwtConst.JWT_SECRET.getBytes());
-        KeyPair keyPair = generateKeyPair(keySizeInBits, random);
-        return keyPair.getPublic();
+
+    private static KeyPair keyPair;
+
+    @BeforeAll
+    static void generateKeyPair() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        keyPair = generator.generateKeyPair();
     }
 
-    private PrivateKey getPrivateKey() {
-        int keySizeInBits = 4096;
-        SecureRandom random = new SecureRandom(JwtConst.JWT_SECRET.getBytes());
-        KeyPair keyPair = generateKeyPair(keySizeInBits, random);
-        return keyPair.getPrivate();
-    }
-
-    @Test
-    void creatJWS() {
-        Map<String, Object> header = new HashMap<>();
-        header.put("kid", "myKeyId");
-
-        Claims claims = Jwts.claims().build();
-        claims.put("hello", "world");
-
-        String jwsString = Jwts.builder()
-                .setHeader(header)
-                .setClaims(claims)
-                .signWith(getPrivateKey())
+    private String buildToken() {
+        return Jwts.builder()
+                .header().add("kid", "rsa-key").and()
+                .subject("alice")
+                .claim("hello", "world")
+                .signWith(keyPair.getPrivate(), Jwts.SIG.RS256)
                 .compact();
-        System.out.println("jwsString: " + jwsString);
-
-        try {
-            Jws<Claims> jws = Jwts.parser()
-                    .setSigningKey(getPublicKey())
-                    .build()
-                    .parseSignedClaims(jwsString);
-            System.out.println("jws: " + jws);
-        } catch (JwtException ex) {
-            ex.printStackTrace();
-        }
     }
 
     @Test
-    void readJWS() {
-        try {
-            String jwsString = "eyJraWQiOiJteUtleUlkIiwiYWxnIjoiUlM1MTIifQ.eyJoZWxsbyI6IndvcmxkIn0.JNp3TNfYgqJ3iV8Ls0LGD2pP4sLYHwB1eAst1GVNnB8QkgZwc9o7Dutu7r-3NbRerMS3wsmMCXEma_yIqA_vCbNsvCi4XHGxb68dxqfjqha6uiVP__KRXCqdLwyGMkqaNc1faF946O6t5izpeKGtAX8594ZSdFtBE5g-fTBw99ut02osa4xkpmjEGe168Mw1qKQdx3awrBn4uIaKkAEL_-iwROtS-gF3fnyFDgIHxxGPEk8sva3XsEU4GM-h4RQUOVyL097anXfzYayixoTDtzi2F3VgSdSg2GEYTeJqYR00m3FCgrqED1grwHZV-ip7kej91cPbGnliU6fKsZ73QlFLtmaOP_Z4g3YmBnEg5ieySzNKm8gWx93ULSM48F0lrFoqwTj_RM6XQ7w1egwt8c5pT2vNr5r-bgC0szEaooFYzsiKFbY941kB8adDEbujM09lUCQ7Jx3X6NHzzOw4yQRQD-ASoIJzyPgbOxOE-xUk2VbKPEj7n2okJ3LtY7UzOie6X9T3ppswOyQ61DsKbJIrP_5l2C-lJ09k1Ud8XAjyEMYQKnX2xdHAJSkuibYF68DqCgD8LeM35xv4hFb5xCPJ9tu-nypAT0F5Y_ETmnbWdb2Tz0wDkS0x5EypaAUQ7V9vRsQrVNSfZxDSSLJud2SJLsWPEAwozQwldfkaAWE";
+    @DisplayName("私钥签发、公钥验签，载荷正确")
+    void signsWithPrivateKeyAndVerifiesWithPublicKey() {
+        Claims claims = Jwts.parser()
+                .verifyWith(keyPair.getPublic())
+                .build()
+                .parseSignedClaims(buildToken())
+                .getPayload();
 
-            Jws<Claims> jws = Jwts.parser()
-                    .setSigningKey(getPublicKey())
-                    .build()
-                    .parseSignedClaims(jwsString);
-            System.out.println("jws: " + jws);
-        } catch (JwtException ex) {
-            ex.printStackTrace();
-        }
+        assertThat(claims.getSubject()).isEqualTo("alice");
+        assertThat(claims.get("hello", String.class)).isEqualTo("world");
     }
-    private static KeyPair generateKeyPair(int keySizeInBits, SecureRandom random) {
-        try {
-            java.security.KeyPairGenerator generator = java.security.KeyPairGenerator.getInstance("RSA");
-            generator.initialize(keySizeInBits, random);
-            return generator.generateKeyPair();
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
+
+    @Test
+    @DisplayName("令牌被篡改后验签失败")
+    void rejectsTamperedToken() {
+        String token = buildToken();
+
+        assertThatThrownBy(() -> Jwts.parser().verifyWith(keyPair.getPublic()).build()
+                .parseSignedClaims(token + "x"))
+                .isInstanceOf(JwtException.class);
     }
 }

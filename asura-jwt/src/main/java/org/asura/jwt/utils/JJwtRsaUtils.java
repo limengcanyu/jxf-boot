@@ -5,8 +5,6 @@ import org.asura.jwt.constant.JwtConst;
 import org.asura.jwt.constant.TokenConst;
 import org.asura.jwt.entity.TokenEntity;
 import io.jsonwebtoken.Claims;
-import io.jsonwebtoken.Jws;
-import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import lombok.extern.slf4j.Slf4j;
 import java.util.Base64;
@@ -85,29 +83,23 @@ public class JJwtRsaUtils {
     }
 
     public static String creatJWS(String privateKey, TokenEntity tokenEntity) {
-        Claims claims = Jwts.claims().build();
-
-        claims.put(TokenConst.TENANT_ID, tokenEntity.getTenantId());
-        claims.put(TokenConst.COMPANY_ID, tokenEntity.getCompanyId());
-        claims.put(TokenConst.USER_ID, tokenEntity.getUserId());
-        claims.put(TokenConst.LOGIN_UUID, tokenEntity.getLoginUUID());
-
         return Jwts.builder()
-                .setClaims(claims)
-                .signWith(getRSAPrivateKey(privateKey))
+                .claim(TokenConst.TENANT_ID, tokenEntity.getTenantId())
+                .claim(TokenConst.COMPANY_ID, tokenEntity.getCompanyId())
+                .claim(TokenConst.USER_ID, tokenEntity.getUserId())
+                .claim(TokenConst.LOGIN_UUID, tokenEntity.getLoginUUID())
+                .signWith(getRSAPrivateKey(privateKey), Jwts.SIG.RS256)
                 .compact();
     }
 
+    /**
+     * 解析并验签。验签失败抛 JwtException，不返回 null，避免调用方漏判。
+     */
     public static Claims readJWS(String publicKey, String jwsString) {
-        try {
-            Jws<Claims> jws = Jwts.parser()
-                    .verifyWith(getRSAPublicKey(publicKey))
-                    .build()
-                    .parseSignedClaims(jwsString);
-            return jws.getPayload();
-        } catch (JwtException ex) {
-            ex.printStackTrace();
-            return null;
-        }
+        return Jwts.parser()
+                .verifyWith(getRSAPublicKey(publicKey))
+                .build()
+                .parseSignedClaims(jwsString)
+                .getPayload();
     }
 }

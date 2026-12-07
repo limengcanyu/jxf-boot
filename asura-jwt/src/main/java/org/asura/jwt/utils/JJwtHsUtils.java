@@ -1,57 +1,57 @@
 package org.asura.jwt.utils;
 
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
 import org.asura.jwt.constant.JwtConst;
 import org.asura.jwt.constant.TokenConst;
 import org.asura.jwt.entity.TokenEntity;
-import io.jsonwebtoken.*;
 
 import javax.crypto.SecretKey;
-import javax.crypto.spec.SecretKeySpec;
-import java.util.Base64;
+import java.nio.charset.StandardCharsets;
 
+/**
+ * HS256 对称签名工具。
+ *
+ * 说明：密钥直接取 SECRET_KEY 的 UTF-8 字节，不要再做 Base64 解码——
+ * 那会把普通字符串当成 Base64，长度不满足分组要求时直接抛 IllegalArgumentException。
+ * HS256 要求密钥至少 32 字节，JwtConst.SECRET_KEY 已满足。
+ */
 public class JJwtHsUtils {
 
-    private static SecretKey getSecretKey() {
-        byte[] encodedKey = Base64.getDecoder().decode(JwtConst.SECRET_KEY);
-        return new SecretKeySpec(encodedKey, "HmacSHA256");
+    private JJwtHsUtils() {
+    }
+
+    public static SecretKey getSecretKey() {
+        return Keys.hmacShaKeyFor(JwtConst.SECRET_KEY.getBytes(StandardCharsets.UTF_8));
     }
 
     public static String creatJWS(Claims claims) {
         return Jwts.builder()
-                .setClaims(claims)
-                .signWith(getSecretKey(), SignatureAlgorithm.HS256)
+                .claims(claims)
+                .signWith(getSecretKey(), Jwts.SIG.HS256)
                 .compact();
     }
 
     public static String creatJWS(TokenEntity tokenEntity) {
-        Claims claims = Jwts.claims().build();
-
-        claims.put(TokenConst.TENANT_ID, tokenEntity.getTenantId());
-        claims.put(TokenConst.COMPANY_ID, tokenEntity.getCompanyId());
-        claims.put(TokenConst.USER_ID, tokenEntity.getUserId());
-        claims.put(TokenConst.LOGIN_UUID, tokenEntity.getLoginUUID());
-
         return Jwts.builder()
-                .setClaims(claims)
-//                .setId(UUID.randomUUID().toString()) // JWT唯一标识
-//                .setIssuedAt(new Date()) // jwt的签发时间
-//                .setIssuer(JwtConstant.ISSUER) // jwt签发人
-//                .setSubject(JwtConstant.ISSUER) // JWT的主体，即它的所有人，一个json格式的字符串
-//                .setExpiration(new Date())
-                .signWith(getSecretKey())
+                .claim(TokenConst.TENANT_ID, tokenEntity.getTenantId())
+                .claim(TokenConst.COMPANY_ID, tokenEntity.getCompanyId())
+                .claim(TokenConst.USER_ID, tokenEntity.getUserId())
+                .claim(TokenConst.LOGIN_UUID, tokenEntity.getLoginUUID())
+                .signWith(getSecretKey(), Jwts.SIG.HS256)
                 .compact();
     }
 
+    /**
+     * 解析并验签。签名不合法、令牌过期、格式错误都会抛 JwtException，由调用方决定如何响应，
+     * 这里不做 try/catch 吞异常。
+     */
     public static Claims readJWS(String jwsString) {
-        try {
-            Jws<Claims> jws = Jwts.parser()
-                    .verifyWith(getSecretKey())
-                    .build()
-                    .parseSignedClaims(jwsString);
-            return jws.getPayload();
-        } catch (JwtException ex) {
-            ex.printStackTrace();
-            return null;
-        }
+        return Jwts.parser()
+                .verifyWith(getSecretKey())
+                .build()
+                .parseSignedClaims(jwsString)
+                .getPayload();
     }
 }
