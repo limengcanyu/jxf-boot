@@ -52,7 +52,7 @@ jwt（已完成）、jackson（已完成）、guava（已完成）、hutool（�
 
 ### 4.2 第二批：中间件（引入 Testcontainers）
 
-redis（已完成）、redisson（已完成）、mongodb、postgresql、rabbitmq-producer、kafka、elasticsearch。
+redis（已完成）、redisson（已完成）、mongodb（已完成）、postgresql、rabbitmq-producer、kafka、elasticsearch。
 
 共性问题：测试硬依赖本机中间件；`asura-redisson` 有 7 处异常打印；`asura-http-client` 的 `ResourceServiceImpl` 直接 `printStackTrace`。
 
@@ -77,6 +77,17 @@ redis（已完成）、redisson（已完成）、mongodb、postgresql、rabbitmq
 `DemoOrderService`、`RedissonDemoController`。配置去掉 cluster 块，统一走 `spring.data.redis`。
 父 POM 打开 `<parameters>true</parameters>`（SpEL 取参数名的前提）。
 测试：`DistributedLockAspectTest`（4 条纯单元，Mockito）+ 4 个 `*IT` 共 11 条，全部通过。
+
+`asura-mongodb` 处理结果：原模块三份配置互相打架（`MyMongoClientConfiguration` 把库名返回空串、
+`MongoConverterConfig` 用 `InitializingBean` 事后改 `MappingMongoConverter`），实体是 `Document` 裸拼的
+多租户字段，`TransactionServiceImpl` 在单节点 Mongo 上根本跑不起来，另有 20 处硬编码口令。
+已重写为：`MongoConfig`（`MongoCustomConversions` + `MappingMongoConverter` 去 `_class` + 事务管理器）、
+`Product`（`@Version` 乐观锁 + 复合索引）、`ProductRepository`、`ProductService`（分页 + 聚合统计）、
+`InventoryService`（跨文档事务 + 回滚）、`ProductController`、README。
+EasyExcel 依赖与两个 Excel 转换器已删除（导出归 Excel/Poi 模块）。
+**Boot 4 关键变更**：Mongo 配置前缀 `spring.data.mongodb.*` → `spring.mongodb.*`，旧 key 不报错但会被忽略；
+`asura-tomcat`、`asura-multi-datasource-transaction` 的配置已一并修正。
+测试：4 个 `*IT` 共 12 条（Testcontainers **副本集**容器，`AbstractMongoIntegrationTest`），全部通过。
 
 ### 4.3 第三批：行为与结构
 
