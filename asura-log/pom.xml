@@ -29,7 +29,6 @@
 		<dependency>
 			<groupId>io.micrometer</groupId>
 			<artifactId>micrometer-registry-prometheus</artifactId>
-            <version>1.18.0</version>
 		</dependency>
 	</dependencies>
 

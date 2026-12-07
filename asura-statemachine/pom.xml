@@ -30,13 +30,11 @@
         <dependency>
             <groupId>org.springframework.statemachine</groupId>
             <artifactId>spring-statemachine-starter</artifactId>
-            <version>4.0.2</version>
         </dependency>
 
         <dependency>
             <groupId>org.springframework.statemachine</groupId>
             <artifactId>spring-statemachine-core</artifactId>
-            <version>4.0.2</version>
         </dependency>
 
         <dependency>
@@ -48,7 +46,6 @@
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
-            <version>1.18.48</version>
             <optional>true</optional>
         </dependency>
     </dependencies>

@@ -22,7 +22,6 @@
         <dependency>
             <groupId>com.taobao.arthas</groupId>
             <artifactId>arthas-spring-boot-starter</artifactId>
-            <version>4.3.6</version>
             <scope>runtime</scope>
         </dependency>
     </dependencies>
