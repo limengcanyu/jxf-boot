@@ -44,7 +44,7 @@
 
 ### 4.1 第一批：基础工具类（纯单元，风险低）
 
-jwt（已完成）、jackson（已完成）、guava（已完成）、hutool、tree、completablefuture、disruptor、caffeine、rate-limit。
+jwt（已完成）、jackson（已完成）、guava（已完成）、hutool（已完成）、tree、completablefuture、disruptor、caffeine、rate-limit。
 
 共性问题：测试无断言、业务类里用 `System.out.println`、部分 demo main 混在实现类中（如 `JavaCodeValidator`）。
 
@@ -70,7 +70,7 @@ mybatis-plus、mybatis-plus-druid-dynamic-datasource、mybatis-plus-druid-multi-
 
 ### 4.5 待决策：空壳与示例错位
 
-- 仅启动类（12 个）：arthas、graphql、hutool、kubernetes、poi、pulsar、rocketmq、test、thrift、webflux、custom-starter-test、redisson-interface
+- 仅启动类（12 个）：arthas、graphql、kubernetes、poi、pulsar、rocketmq、test、thrift、webflux、custom-starter-test、redisson-interface
 - 示例错位：`asura-rocketmq` 主代码只有一个启动类，35 个测试文件承载全部示例；`asura-poi` 主代码只有启动类
 
 处理方式有三选：补成可运行示例、在文档中标注为占位、直接删除。成本差别很大，需要先定。

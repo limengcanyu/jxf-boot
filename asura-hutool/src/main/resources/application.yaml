@@ -1,3 +1,10 @@
 spring:
   application:
     name: asura-hutool
+server:
+  port: 8080
+
+asura:
+  hutool:
+    # 演示用默认值；生产用环境变量注入，且必须 16/24/32 字节
+    aes-key: ${ASURA_HUTOOL_AES_KEY:asura-demo-key!!}
