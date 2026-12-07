@@ -54,7 +54,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-mybatis-plus-druid-multi-datasource` | Druid | 多数据源配置与事务边界 |
 | `asura-mybatis-plus-sharding-jdbc` | ShardingSphere JDBC | MP + 分库分表（轻量示例） |
 | `asura-shardingsphere` | ShardingSphere 5.5 | 分库分表、读写分离、分布式序列完整示例 |
-| `asura-postgresql` | PostgreSQL 驱动、MP | PostgreSQL 数据类型与 CRUD |
+| `asura-postgresql` | PostgreSQL + MyBatis-Plus | 多租户、逻辑删除、乐观锁、jsonb、幂等导入、事务、Flyway 迁移 |
 | `asura-multi-datasource-transaction` | JDBC、MP | 多数据源下的本地事务与分布式事务边界 |
 | `asura-flaw` | MyBatis-Plus | 典型 CRUD 结构，附 `SQLInjectionUtils` 注入检测 |
 | `asura-ddd-structure` | JDBC、MP | DDD 分层目录结构（domain/application/infrastructure） |

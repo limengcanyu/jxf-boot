@@ -1,64 +1,47 @@
 package org.asura.postgresql.config;
 
 import com.baomidou.mybatisplus.annotation.DbType;
+import com.baomidou.mybatisplus.core.handlers.MetaObjectHandler;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
-import com.baomidou.mybatisplus.extension.plugins.handler.TenantLineHandler;
 import com.baomidou.mybatisplus.extension.plugins.inner.BlockAttackInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.OptimisticLockerInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
-import net.sf.jsqlparser.expression.Expression;
-import net.sf.jsqlparser.expression.StringValue;
-import org.mybatis.spring.annotation.MapperScan;
+import org.asura.postgresql.support.AuditMetaObjectHandler;
+import org.asura.postgresql.support.AsuraTenantLineHandler;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * MybatisPlus Config
+ * MyBatis-Plus 拦截器链。
  *
- * @author rock
- * date 2019/11/19
+ * <p>顺序很重要：多租户必须在分页之前（分页要基于加过租户条件的 SQL 做 count），
+ * 防全表攻击放最后。</p>
  */
-@MapperScan("com.spring.boot.postgres.dao.mapper")
 @Configuration
 public class MybatisPlusConfig {
 
-    /**
-     * MyBatis-Plus 3.5 统一拦截器链：
-     * 攻击 SQL 阻断 → 多租户 → 分页 → 乐观锁
-     */
     @Bean
-    public MybatisPlusInterceptor mybatisPlusInterceptor() {
+    public MybatisPlusInterceptor mybatisPlusInterceptor(AsuraDataProperties properties) {
+        PaginationInnerInterceptor pagination = new PaginationInnerInterceptor(DbType.POSTGRE_SQL);
+        // 硬上限：前端传 size=100000 也不会真的查 10 万行
+        pagination.setMaxLimit(properties.pageMaxLimit());
+        // 页码超出总页数时返回空列表，而不是回到第一页（默认行为容易让人误判）
+        pagination.setOverflow(false);
+
         MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();
-
-        // 攻击 SQL 阻断解析器
-        interceptor.addInnerInterceptor(new BlockAttackInnerInterceptor());
-
-        // 多租户：固定使用租户 tenant_000000，实际场景可从上下文读取
-        interceptor.addInnerInterceptor(new TenantLineInnerInterceptor(new TenantLineHandler() {
-            @Override
-            public Expression getTenantId() {
-                return new StringValue("tenant_000000");
-            }
-
-            @Override
-            public String getTenantIdColumn() {
-                return "tenant_id";
-            }
-
-            @Override
-            public boolean ignoreTable(String tableName) {
-                // 需要跳过的表在这里判断，例如 "user".equals(tableName)
-                return false;
-            }
-        }));
-
-        // 分页
-        interceptor.addInnerInterceptor(new PaginationInnerInterceptor(DbType.POSTGRE_SQL));
-
-        // 乐观锁
+        interceptor.addInnerInterceptor(new TenantLineInnerInterceptor(
+                new AsuraTenantLineHandler(properties.defaultTenantId())));
+        interceptor.addInnerInterceptor(pagination);
         interceptor.addInnerInterceptor(new OptimisticLockerInnerInterceptor());
-
+        // 拦截没有 where 条件的 update/delete，避免一次误操作清空整表
+        interceptor.addInnerInterceptor(new BlockAttackInnerInterceptor());
         return interceptor;
+    }
+
+    /** 自动填充租户与审计时间，见 {@link AuditMetaObjectHandler}。 */
+    @Bean
+    public MetaObjectHandler auditMetaObjectHandler() {
+        return new AuditMetaObjectHandler();
     }
 }

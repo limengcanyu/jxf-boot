@@ -1,0 +1,40 @@
+spring:
+  application:
+    name: asura-postgresql
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://127.0.0.1:5432/asura}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:postgres}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      # 连接池上限要小于数据库 max_connections ÷ 实例数，否则扩容时反而把库压垮
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      minimum-idle: ${DB_MIN_IDLE:2}
+      connection-timeout: 3000
+      # 事务执行上限，防止慢事务长期占连接
+      max-lifetime: 1800000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+server:
+  port: 8094
+
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+    default-fetch-size: 100
+    default-statement-timeout: 30
+  global-config:
+    banner: false
+
+asura:
+  data:
+    page-max-limit: 100
+    default-tenant-id: tenant_000000
+
+logging:
+  level:
+    # 打印执行的 SQL 与参数；生产建议调到 info，或只对慢 SQL 开
+    org.asura.postgresql.mapper: debug

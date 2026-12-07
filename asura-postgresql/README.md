@@ -1,0 +1,116 @@
+# asura-postgresql
+
+PostgreSQL + MyBatis-Plus 的生产级用法：多租户、逻辑删除、乐观锁、自动填充、分页、
+自定义 SQL、jsonb 字段、幂等导入、跨表事务、Flyway 建表脚本。
+
+## 1. 目录结构
+
+```
+org.asura.postgresql
+├── config
+│   ├── AsuraDataProperties       # 单页上限、默认租户
+│   └── MybatisPlusConfig         # 拦截器链：多租户 → 分页 → 乐观锁 → 防全表攻击
+├── support
+│   ├── TenantContext             # 租户上下文（ThreadLocal）
+│   ├── AsuraTenantLineHandler    # 给 SQL 自动补 tenant_id
+│   ├── AuditMetaObjectHandler    # 填充租户、创建/更新时间
+│   ├── AddressTypeHandler        # jsonb <-> Address
+│   └── PageResult                # 对外分页结构
+├── domain/{Company,Employee,Address,IndustryStat}
+├── mapper/{CompanyMapper,EmployeeMapper}
+├── service/{CompanyService,EmployeeService} + 4 个业务异常
+└── web/{CompanyController,EmployeeController,TenantFilter,ApiExceptionHandler}
+```
+
+## 2. 启动
+
+```bash
+docker run -d --name asura-pg -p 5432:5432 \
+  -e POSTGRES_DB=asura -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
+  postgres:16-alpine
+mvn -pl asura-postgresql -am spring-boot:run
+```
+
+端口 8094。表结构由 `db/migration/V1__init.sql` 在启动时自动执行（Flyway），不用手工建表。
+连接串/账号走环境变量：`DB_URL`、`DB_USERNAME`、`DB_PASSWORD`、`DB_POOL_SIZE`。
+
+## 3. 接口
+
+所有请求都可以带 `X-Tenant-Id` 指定租户，不带则用默认租户 `tenant_000000`。
+
+| 场景 | 命令 |
+| :--- | :--- |
+| 新增 | `curl -X POST localhost:8094/companies -H 'Content-Type: application/json' -H 'X-Tenant-Id: t1' -d '{"name":"云储科技","industry":"IT","salaryBudget":1200000.00,"address":{"province":"浙江省","city":"杭州市","street":"文一西路 100 号"}}'` |
+| 查询 | `curl localhost:8094/companies/1 -H 'X-Tenant-Id: t1'` |
+| 分页过滤 | `curl "localhost:8094/companies?industry=IT&keyword=云储&page=1&size=10" -H 'X-Tenant-Id: t1'` |
+| 局部更新 | `curl -X PUT localhost:8094/companies/1 -H 'Content-Type: application/json' -H 'X-Tenant-Id: t1' -d '{"industry":"金融"}'` |
+| 删除（有员工会被拒） | `curl -X DELETE localhost:8094/companies/1 -H 'X-Tenant-Id: t1'` |
+| 行业聚合 | `curl localhost:8094/companies/stats -H 'X-Tenant-Id: t1'` |
+| jsonb 查城市 | `curl localhost:8094/companies/city/杭州市/count -H 'X-Tenant-Id: t1'` |
+| 幂等导入 | `curl -X POST localhost:8094/companies/batch -H 'Content-Type: application/json' -H 'X-Tenant-Id: t1' -d '[{"name":"A","industry":"IT","salaryBudget":1}]'`（重复提交返回 `{"inserted":0}`） |
+| 入职 | `curl -X POST localhost:8094/employees/companies/1 -H 'Content-Type: application/json' -H 'X-Tenant-Id: t1' -d '{"name":"张三","salary":20000}'` |
+| 调动 | `curl -X PUT localhost:8094/employees/1/company/2 -H 'X-Tenant-Id: t1'` |
+
+## 4. 容易踩的坑
+
+**`@MapperScan` 的包名**。原模块写的是 `com.spring.boot.postgres.dao.mapper`，与代码实际包
+`org.asura.postgresql.dao.mapper` 不一致，Mapper 从未注册成功，一调用就报 "Invalid bound statement"。
+包名改了要把这里一起改。
+
+**Boot 4 把自动配置拆成了独立模块**。只引 `flyway-core` 不会自动执行迁移，控制台一条日志都没有，
+表照样不存在；必须同时引 `org.springframework.boot:spring-boot-flyway`。同类情况还有
+`spring-boot-jdbc`、`spring-boot-mongodb` 等，Boot 4 项目里遇到"配置写了但完全不生效"，
+先查对应模块在不在 classpath。
+
+**逻辑删除对 `boolean` 列要显式指定值**。MyBatis-Plus 默认用 0/1 表示未删/已删，
+在 PostgreSQL 上会拼成 `deleted = 1`，直接报 `operator does not exist: boolean = integer`。
+本模块用 `@TableLogic(value = "false", delval = "true")`。
+
+**自定义 SQL 不会自动带逻辑删除条件**。`BaseMapper` 的方法会自动加 `deleted = false`，
+XML 里手写的 SQL 不会，必须自己写，否则删掉的数据还能查出来。
+
+**唯一索引要带 `where deleted = false`**。否则逻辑删除一条记录后，同名记录永远无法再创建，
+提示"重复键"却查不到任何数据，非常难排查。
+
+**`ON CONFLICT` 的推断条件要和唯一索引完全一致**。索引是
+`(tenant_id, name) where deleted = false`，SQL 就必须写
+`on conflict (tenant_id, name) where deleted = false do nothing`，少写 `where` 会报
+"there is no unique or exclusion constraint matching the ON CONFLICT specification"。
+
+**jsonb 写入必须用 `PGobject`**。直接 `setString` 会被当成 varchar，报类型不匹配，
+见 `AddressTypeHandler`。
+
+**多租户和异步**。`TenantContext` 是 ThreadLocal，`@Async`、线程池、定时任务里取不到，
+要么用 TaskDecorator 透传，要么把租户显式作为参数。
+
+**乐观锁返回的是 0 行而不是抛异常**。`updateById` 影响行数为 0 只说明版本对不上，
+业务层必须自己判断并抛冲突，否则会出现"更新成功"的假象。
+
+**分页要有上限**。`PaginationInnerInterceptor#setMaxLimit` 和 `overflow=false` 都设了：
+前者防 `size=100000`，后者让超界页码返回空页而不是偷偷回到第一页。
+
+## 5. 测试
+
+```bash
+mvn -pl asura-postgresql -am verify -Pintegration
+```
+
+20 条集成测试，继承 `AbstractPostgresIntegrationTest`（Testcontainers 起 `postgres:16-alpine`，
+Flyway 自动建表）：
+- `CompanyCrudIT`（9）：主键回填与审计字段、分页过滤、单页上限、乐观锁拦截、逻辑删除后同名重建、自定义 SQL 分页
+- `CompanyQueryIT`（4）：行业聚合、jsonb 按城市查询、`ON CONFLICT` 幂等导入、导入租户来源
+- `EmployeeTransactionIT`（4）：有员工禁止删公司、预算不足整体回滚、目标公司不存在 404、正常调动
+- `TenantIsolationIT`（3）：跨租户不可见、跨租户改不动、缺租户上下文报错
+
+另 `TenantContextTest`（3）是纯单元测试，不需要数据库。
+
+## 6. 上生产前请自查
+
+- 连接池上限 × 实例数 < 数据库 `max_connections`，留 20% 余量。
+- 索引：按实际查询条件建，用 `explain (analyze, buffers)` 验证；本模块的业务索引都带
+  `where deleted = false` 的部分索引，注意查询条件要能命中。
+- 长事务：事务里不要做 HTTP 调用/发消息；设置 `default-statement-timeout` 兜底。
+- 迁移脚本只增不改，改名/删列走"先加新列、双写、再删旧列"。
+- 敏感配置全部走环境变量；`logging.level.*.mapper=debug` 在生产要关掉，SQL 参数里有用户数据。
+- 原模块用的 p6spy（SQL 打点）已移除：它的价值主要是慢 SQL 和参数回放，直接用 MyBatis 的
+  `logging.level` + 数据库侧 `pg_stat_statements` 更省事，也少一层驱动代理。

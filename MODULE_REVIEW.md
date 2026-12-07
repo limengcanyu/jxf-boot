@@ -52,7 +52,7 @@ jwt（已完成）、jackson（已完成）、guava（已完成）、hutool（�
 
 ### 4.2 第二批：中间件（引入 Testcontainers）
 
-redis（已完成）、redisson（已完成）、mongodb（已完成）、postgresql、rabbitmq-producer、kafka、elasticsearch。
+redis（已完成）、redisson（已完成）、mongodb（已完成）、postgresql（已完成）、rabbitmq-producer、kafka、elasticsearch。
 
 共性问题：测试硬依赖本机中间件；`asura-redisson` 有 7 处异常打印；`asura-http-client` 的 `ResourceServiceImpl` 直接 `printStackTrace`。
 
@@ -88,6 +88,21 @@ EasyExcel 依赖与两个 Excel 转换器已删除（导出归 Excel/Poi 模块�
 **Boot 4 关键变更**：Mongo 配置前缀 `spring.data.mongodb.*` → `spring.mongodb.*`，旧 key 不报错但会被忽略；
 `asura-tomcat`、`asura-multi-datasource-transaction` 的配置已一并修正。
 测试：4 个 `*IT` 共 12 条（Testcontainers **副本集**容器，`AbstractMongoIntegrationTest`），全部通过。
+
+`asura-postgresql` 处理结果：原模块 `@MapperScan` 写的是不存在的包 `com.spring.boot.postgres.dao.mapper`、
+Controller/Service 是空实现、实体缺表映射与版本/逻辑删除、`application-dev.properties` 里硬编码数据库口令、
+p6spy 用 `StdoutLogger` 直接往标准输出打 SQL，测试只有一条"查不到就打印"的 `@SpringBootTest`。
+已重写为：`MybatisPlusConfig`（多租户 → 分页（带 maxLimit、overflow=false）→ 乐观锁 → 防全表攻击）、
+`TenantContext` + `TenantFilter`（请求头 `X-Tenant-Id`）+ `AsuraTenantLineHandler`（不再写死租户）、
+`AuditMetaObjectHandler`（租户与审计时间自动填充）、`AddressTypeHandler`（PGobject 写 jsonb）、
+`Company`/`Employee`（`@Version`、`@TableLogic(value="false",delval="true")`、`timestamptz`）、
+`CompanyService`（自定义 SQL 分页、行业聚合、jsonb 城市计数、`ON CONFLICT` 幂等导入、有员工禁止删）、
+`EmployeeService`（预算不足整体回滚）、REST 接口 + RFC 9457 统一异常、Flyway `V1__init.sql`、README。
+**Boot 4 关键变更**：自动配置拆成独立模块，只引 `flyway-core` 不会执行迁移，必须同时引
+`org.springframework.boot:spring-boot-flyway`。移除 p6spy、mybatis-plus-generator/velocity/freemarker，
+配置文件合并为单一 `application.yml`（端口 8094，口令走环境变量）。
+测试：`TenantContextTest` 3 条单元 + 4 个 `*IT` 共 20 条（Testcontainers `postgres:16-alpine` +
+`AbstractPostgresIntegrationTest`），全部通过。
 
 ### 4.3 第三批：行为与结构
 

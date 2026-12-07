@@ -1,5 +1,74 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="org.asura.postgresql.dao.mapper.CompanyMapper">
+<mapper namespace="org.asura.postgresql.mapper.CompanyMapper">
+
+    <resultMap id="companyResult" type="org.asura.postgresql.domain.Company">
+        <id column="id" property="id"/>
+        <result column="tenant_id" property="tenantId"/>
+        <result column="name" property="name"/>
+        <result column="industry" property="industry"/>
+        <result column="salary_budget" property="salaryBudget"/>
+        <result column="address" property="address" typeHandler="org.asura.postgresql.support.AddressTypeHandler"/>
+        <result column="version" property="version"/>
+        <result column="deleted" property="deleted"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+    </resultMap>
+
+    <resultMap id="industryStatResult" type="org.asura.postgresql.domain.IndustryStat">
+        <constructor>
+            <arg column="industry" javaType="java.lang.String"/>
+            <arg column="company_count" javaType="java.lang.Long"/>
+            <arg column="avg_salary" javaType="java.math.BigDecimal"/>
+            <arg column="total_budget" javaType="java.math.BigDecimal"/>
+        </constructor>
+    </resultMap>
+
+    <!--
+      自定义分页 SQL：MyBatis-Plus 只负责拼 limit/offset 和 count，
+      逻辑删除与租户条件要自己写（租户条件会由 TenantLineInnerInterceptor 自动加 tenant_id = ?）。
+    -->
+    <select id="selectPageByIndustry" resultMap="companyResult">
+        select id, tenant_id, name, industry, salary_budget, address, version, deleted, created_at, updated_at
+        from company
+        where deleted = false
+        <if test="industry != null and industry != ''">
+            and industry = #{industry}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            and name like concat('%', #{keyword}, '%')
+        </if>
+        order by id desc
+    </select>
+
+    <select id="statsByIndustry" resultMap="industryStatResult">
+        select industry,
+               count(*)                        as company_count,
+               coalesce(round(avg(salary_budget), 2), 0) as avg_salary,
+               coalesce(sum(salary_budget), 0) as total_budget
+        from company
+        where deleted = false
+        group by industry
+        order by company_count desc, industry
+    </select>
+
+    <select id="countByCity" resultType="long">
+        select count(*)
+        from company
+        where deleted = false
+          and address ->> 'city' = #{city}
+    </select>
+
+    <!--
+      幂等导入：唯一索引冲突时什么也不做。
+      ON CONFLICT 后面的 (tenant_id, name) where deleted = false 要和唯一索引的推断条件完全一致，
+      否则 PostgreSQL 报 "there is no unique or exclusion constraint matching the ON CONFLICT specification"。
+    -->
+    <insert id="insertIgnoreOnConflict">
+        insert into company (tenant_id, name, industry, salary_budget, address)
+        values (#{tenantId}, #{name}, #{industry}, #{salaryBudget},
+                #{address, typeHandler=org.asura.postgresql.support.AddressTypeHandler})
+        on conflict (tenant_id, name) where deleted = false do nothing
+    </insert>
 
 </mapper>
