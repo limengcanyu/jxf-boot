@@ -2,7 +2,7 @@ package org.asura.ai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import jakarta.annotation.Resource;
-import org.asura.ai.common.PageResponse;
+import org.asura.ai.common.dto.PageResponse;
 import org.asura.ai.dto.AdvancedSearchRequest;
 import org.asura.ai.entity.Document;
 import org.asura.ai.mapper.DocumentMapper;

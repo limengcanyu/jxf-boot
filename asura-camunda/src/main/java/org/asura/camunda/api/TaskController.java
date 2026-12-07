@@ -3,7 +3,7 @@ package org.asura.camunda.api;
 import jakarta.validation.Valid;
 import org.asura.camunda.api.dto.CompleteTaskRequest;
 import org.asura.camunda.api.dto.TaskView;
-import org.asura.camunda.common.ApiResponse;
+import org.asura.camunda.api.dto.ApiResponse;
 import org.asura.camunda.common.PageResult;
 import org.asura.camunda.process.WorkflowTaskService;
 import org.springframework.web.bind.annotation.GetMapping;

@@ -3,7 +3,7 @@ package org.asura.camunda.api;
 import jakarta.validation.Valid;
 import org.asura.camunda.api.dto.LeaveSubmitRequest;
 import org.asura.camunda.api.dto.LeaveView;
-import org.asura.camunda.common.ApiResponse;
+import org.asura.camunda.api.dto.ApiResponse;
 import org.asura.camunda.domain.LeaveRequest;
 import org.asura.camunda.domain.LeaveRequestService;
 import org.springframework.web.bind.annotation.GetMapping;

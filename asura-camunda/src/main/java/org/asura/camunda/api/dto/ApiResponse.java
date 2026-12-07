@@ -1,4 +1,6 @@
-package org.asura.camunda.common;
+package org.asura.camunda.api.dto;
+
+import org.asura.camunda.common.ErrorCode;
 
 /**
  * 统一响应体。成功时 code 固定为 OK，失败时返回业务错误码。

@@ -2,7 +2,7 @@ package org.asura.camunda.api;
 
 import org.asura.camunda.api.dto.ActivityView;
 import org.asura.camunda.api.dto.HistoricTaskView;
-import org.asura.camunda.common.ApiResponse;
+import org.asura.camunda.api.dto.ApiResponse;
 import org.asura.camunda.process.HistoryQueryService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;

@@ -2,7 +2,7 @@ package org.asura.camunda.process;
 
 import org.asura.camunda.api.dto.CompleteTaskRequest;
 import org.asura.camunda.api.dto.TaskView;
-import org.asura.camunda.common.BizException;
+import org.asura.camunda.common.exception.BizException;
 import org.asura.camunda.common.ErrorCode;
 import org.asura.camunda.common.PageResult;
 import org.camunda.bpm.engine.IdentityService;
