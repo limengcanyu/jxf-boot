@@ -73,7 +73,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-redis` | Spring Data Redis | `RedisTemplate` 基本读写 |
+| `asura-redis` | Spring Data Redis | 注解缓存、cache-aside（防穿透/击穿）、Lua 限流、幂等、排行榜、失效广播 |
 | `asura-redis-jedis` | Jedis、Redis OM | Jedis 客户端与 Redis OM 对象映射 |
 | `asura-redis-reactive` | Reactive Redis | 响应式 Redis 操作 |
 | `asura-redisson` | Redisson 4.8 | 分布式锁（`RLock`）、信号量、分布式集合、远程服务 |
@@ -167,7 +167,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
 | `asura-thrift` | Apache Thrift | Thrift 服务端示例 |
-| `asura-test` | 无 | 空模块，预留 |
+| `asura-test` | Testcontainers 2.x | 测试基座：Redis 等中间件容器基类（`*IT` 复用） |
 
 ## 3. 依赖管理架构
 
@@ -254,4 +254,4 @@ java -jar asura-redis/target/asura-redis-1.0.0-SNAPSHOT.jar
 
 以下模块目前只有启动类或极少代码（多为框架接入验证），需要示例时优先补这里：
 
-`asura-arthas`、`asura-graphql`、`asura-hutool`、`asura-kubernetes`、`asura-poi`、`asura-pulsar`、`asura-rocketmq`（主代码仅启动类，示例在测试中）、`asura-test`、`asura-thrift`、`asura-webflux`
+`asura-arthas`、`asura-graphql`、`asura-kubernetes`、`asura-poi`、`asura-pulsar`、`asura-rocketmq`（主代码仅启动类，示例在测试中）、`asura-thrift`、`asura-webflux`

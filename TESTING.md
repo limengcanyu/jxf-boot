@@ -36,9 +36,10 @@
 
 ## 5. 中间件模块的约定
 
-- 容器单例：同一容器在多个测试类间复用，`withReuse(true)`。
-- 连接信息不写死：用 Boot 4 的 `@ServiceConnection`，由容器提供 host/port，禁止在测试里硬编码 `localhost:6379`。
-- 镜像版本集中管理，不散落在各模块。
+- **容器基类放在 `asura-test`**（以 `test` scope 引入）。当前已提供 `org.asura.test.container.AbstractRedisIntegrationTest`，后续按需补 MySQL / Mongo / Kafka。
+- **容器必须 JVM 级单例，且不要加 `@Container`**。加了 `@Container` 是"每个测试类启动一次、类结束就停"，而 Spring 的 `ApplicationContext` 是按配置缓存的——第二个测试类会复用指向已停止容器的旧上下文，报 `Connection reset`。基类里用静态字段手动 `start()`，由 Ryuk 在 JVM 退出时回收。
+- 连接信息不写死：基类用 `@DynamicPropertySource` 注入 host/port，禁止在测试里硬编码 `localhost:6379`。
+- Docker 不可用时自动跳过：基类上的 `@Testcontainers(disabledWithoutDocker = true)` 已处理，子类只需 `extends`。
 - 默认不开 integration profile。需要中间件的测试不能拖慢日常 `mvn test`。
 
 ## 6. 改动一个模块时的检查清单
@@ -62,5 +63,5 @@
 ## 8. 当前已知待处理
 
 - `asura-jwt`：已按本规范整改完成，14 个纯单元用例通过，可作为纯单元范式的参考样例。
-- `asura-redis`：6 个用例需要 Redis，应改为 Testcontainers 或标记 `*IT`。
+- `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - 其余模块的空壳测试，随模块优化逐个处理。

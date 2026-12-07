@@ -1,0 +1,88 @@
+# asura-redis
+
+Spring Data Redis 的生产级用法示例：注解缓存、cache-aside（防穿透 / 防击穿）、Lua 原子限流、
+幂等控制、ZSET 排行榜、缓存失效广播。**每个类都是可以直接抄进业务代码的写法**，不是 API 罗列。
+
+## 1. 目录结构
+
+```
+org.asura.redis
+├── config
+│   ├── AsuraRedisProperties     # key 前缀、TTL、重建锁参数、按 cache 名覆盖 TTL
+│   └── RedisConfig              # RedisTemplate / RedisCacheManager / 缓存异常降级 / Pub/Sub 容器
+├── domain/Order                 # 缓存对象（record，JSON 序列化无需 getter）
+├── repository/OrderRepository   # 模拟数据库（带可配置延时，便于观察缓存效果）
+├── service
+│   ├── OrderQueryService        # @Cacheable / @CacheEvict 注解缓存
+│   ├── CacheAsideService        # 手写 cache-aside：空值标记 + 互斥重建
+│   ├── RateLimiterService       # Lua 固定窗口限流（多实例共享计数）
+│   ├── IdempotencyService       # SET NX PX 幂等占位
+│   ├── LeaderboardService       # ZSET 排行榜
+│   └── CacheInvalidationPublisher
+├── listener/CacheInvalidationListener  # 接收失效广播
+└── web/RedisDemoController      # 所有场景的 HTTP 入口
+```
+
+## 2. 启动
+
+```bash
+docker run -d --name asura-redis -p 6379:6379 redis:7-alpine
+mvn -pl asura-redis -am spring-boot:run
+```
+
+Redis 地址通过 `REDIS_HOST` / `REDIS_PORT` 环境变量覆盖，默认 `127.0.0.1:6379`。
+
+## 3. 接口与场景
+
+| 场景 | 命令 | 观察点 |
+| :--- | :--- | :--- |
+| 注解缓存 | `curl localhost:8091/redis/orders/O-1001` 连打两次 | `/orders/O-1001/load-count` 的 `loadCount` 只涨一次 |
+| 主动失效 + 广播 | `curl -X POST localhost:8091/redis/orders/O-1001/evict` | 再查一次 `loadCount` +1 |
+| 防穿透 | `curl localhost:8091/redis/cache-aside/orders/O-404` 连打两次 | 第二次 `loadedInThisRequest=0`，Redis 里多一个 `...:null` key |
+| 防击穿 | 并发压同一个缺失 key | 只有一次回源，其它请求复用重建结果 |
+| 限流 | `curl "localhost:8091/redis/rate-limit?name=demo&limit=3&windowSeconds=10"` 打 4 次 | 第 4 次 429，带 `Retry-After` |
+| 幂等 | `curl -X POST -H "Idempotency-Key: k1" localhost:8091/redis/idempotency/orders` 连打两次 | 第一次 201，第二次 200 且订单号相同；并发时返回 409 |
+| 排行榜 | `curl -X POST "localhost:8091/redis/leaderboard/daily/alice?score=30"` 后 `curl localhost:8091/redis/leaderboard/daily` | 按分数倒序，带名次 |
+
+## 4. 关键设计说明
+
+**key 规范统一走 `RedisKeys`**：`{prefix}:{namespace}:{id}[:{suffix}]`。前缀由 `asura.redis.key-prefix`
+控制，多应用共用一个 db 时才不会互相覆盖。不要在业务里手拼字符串。
+
+**序列化**：key 用 `String`（`redis-cli` 可直接读），value 用 `RedisSerializer.json()`（Spring Data Redis 4 的
+Jackson 3 实现，带类型信息）。**不要用默认的 `JdkSerializationRedisSerializer`**：内容不可读、跨语言不可用，
+且类结构一改就反序列化失败。
+
+**TTL 分两档**：正常缓存走 `asura.redis.caches.<cacheName>`（未配置用 `default-ttl`）；
+防穿透的空值标记走 `null-marker-ttl`（默认 60s），必须显著短于正常缓存，否则数据补上后仍读不到。
+
+**防击穿用 SETNX 互斥 + 双检**：拿不到锁的线程只等待 `rebuild-wait-timeout`（默认 500ms），
+超时后直接回源，而不是无限等待——宁可多打一次库，也不能把线程池耗死。
+
+**限流必须用 Lua**：`INCR` 和 `EXPIRE` 分开写，中间宕机会留下永不过期的计数 key，等于永久封禁。
+脚本见 `src/main/resources/lua/fixed_window.lua`。
+
+**缓存异常降级**：`LoggingCacheErrorHandler` 让 Redis 故障只记日志、回源兜底。默认实现会把异常抛给
+调用方，Redis 抖动直接变接口 500。
+
+**Pub/Sub 只是补充**：Redis Pub/Sub 是"至多一次"投递，实例断线或 Redis 重启会丢消息，
+所以失效广播用于多实例一致性，**TTL 才是最终兜底**。
+
+## 5. 测试
+
+```bash
+mvn -pl asura-redis -am test                  # 单元测试：RedisKeysTest（不连 Redis）
+mvn -pl asura-redis -am verify -Pintegration  # 集成测试：Testcontainers 起 redis:7-alpine
+```
+
+集成测试继承 `org.asura.test.container.AbstractRedisIntegrationTest`，容器是 JVM 级单例，
+Docker 不可用时自动跳过。覆盖：注解缓存命中/TTL/失效、空值标记、并发只回源一次、
+限流配额与隔离、幂等重放、排行榜、广播失效。
+
+## 6. 上生产前请自查
+
+- 集群模式（Cluster）下，Lua 脚本里的多个 key 必须在同一个 slot，否则报 `CROSSSLOT`；本模块脚本只用一个 key，安全。
+- 禁止 `KEYS *`，遍历用 `SCAN`；`hgetall` 大 hash、`smembers` 大 set 都是慢查询来源。
+- 缓存对象要控制大小（建议 < 10KB），大对象考虑拆分或换本地缓存。
+- `RedisTemplate` 是线程安全的，可以单例复用；`RedisConnection` 不要跨线程持有。
+- 密码/SSL 通过 `spring.data.redis.password`、`spring.data.redis.ssl.enabled` 配置，不要写进代码。

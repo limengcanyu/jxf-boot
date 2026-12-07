@@ -52,11 +52,20 @@ jwt（已完成）、jackson（已完成）、guava（已完成）、hutool（�
 
 ### 4.2 第二批：中间件（引入 Testcontainers）
 
-redis、redisson、mongodb、postgresql、rabbitmq-producer、kafka、elasticsearch。
+redis（已完成）、redisson、mongodb、postgresql、rabbitmq-producer、kafka、elasticsearch。
 
 共性问题：测试硬依赖本机中间件；`asura-redisson` 有 7 处异常打印；`asura-http-client` 的 `ResourceServiceImpl` 直接 `printStackTrace`。
 
-需要先在 `asura-test` 放 Redis/MySQL/Mongo 的容器基类。
+`asura-test` 已改造为测试基座（普通 jar，不再是空启动类）：提供 `AbstractRedisIntegrationTest`
+（容器 JVM 级单例 + `@DynamicPropertySource` 注入 + Docker 不可用自动跳过）。后续 Mongo/MySQL/Kafka 基类按同模式补。
+
+`asura-redis` 处理结果：原模块只有 1 个 `RedisConfig` + 6 个 `System.out.println` 测试，没有 service/controller。
+已重写为：`AsuraRedisProperties`（key 前缀/TTL/重建锁参数/按 cache 名覆盖 TTL）、`RedisConfig`（String+JSON 序列化、
+按 cache 名分 TTL 的 `RedisCacheManager`、`LoggingCacheErrorHandler` 降级、Pub/Sub 容器）、`RedisKeys`（key 规范）、
+`OrderQueryService`（注解缓存）、`CacheAsideService`（空值标记防穿透 + SETNX 互斥重建防击穿）、`RateLimiterService`
+（Lua 固定窗口，INCR+PEXPIRE 原子）、`IdempotencyService`（SET NX PX 幂等）、`LeaderboardService`（ZSET）、
+`CacheInvalidationPublisher` + `CacheInvalidationListener`（多实例失效广播）、`RedisDemoController`。
+测试：`RedisKeysTest`（3 条纯单元）+ 6 个 `*IT` 共 17 条（Testcontainers），全部通过。
 
 ### 4.3 第三批：行为与结构
 
