@@ -44,9 +44,11 @@
 
 ### 4.1 第一批：基础工具类（纯单元，风险低）
 
-jwt（已完成）、jackson（已完成）、guava（已完成）、hutool（已完成）、tree（已完成）、completablefuture（已完成）、disruptor（已完成）、caffeine（已完成）、rate-limit。
+jwt（已完成）、jackson（已完成）、guava（已完成）、hutool（已完成）、tree（已完成）、completablefuture（已完成）、disruptor（已完成）、caffeine（已完成）、rate-limit（已删除，见下）。
 
 共性问题：测试无断言、业务类里用 `System.out.println`、部分 demo main 混在实现类中（如 `JavaCodeValidator`）。
+
+`asura-rate-limit` 处理结果：**删除**。它只有 2 个类，基于 Guava `RateLimiter` 做的单机令牌桶，与 `asura-guava`（同一套 Guava 限流）和 `asura-resilience`（Sentinel / Resilience4j 限流）完全重叠；唯一的测试是向 `localhost:8080` 发 100 次 HTTP 请求，没有断言，脱离服务必然失败。
 
 ### 4.2 第二批：中间件（引入 Testcontainers）
 
