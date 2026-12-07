@@ -1,4 +1,4 @@
-package org.asura.rabbitmq.service;
+package org.asura.rabbitmq.service.exception;
 
 /**
  * 消息被 broker 退回：交换机存在但没有队列匹配该路由键。

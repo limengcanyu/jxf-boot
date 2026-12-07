@@ -1,9 +1,9 @@
 package org.asura.rabbitmq.web;
 
 import lombok.extern.slf4j.Slf4j;
-import org.asura.rabbitmq.service.MessageNotRoutableException;
-import org.asura.rabbitmq.service.MessagePublishException;
-import org.asura.rabbitmq.service.OrderNotFoundException;
+import org.asura.rabbitmq.service.exception.MessageNotRoutableException;
+import org.asura.rabbitmq.service.exception.MessagePublishException;
+import org.asura.rabbitmq.service.exception.OrderNotFoundException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.MethodArgumentNotValidException;

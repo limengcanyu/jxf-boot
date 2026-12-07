@@ -8,6 +8,8 @@ import java.util.concurrent.TimeoutException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.rabbitmq.config.AsuraRabbitProperties;
+import org.asura.rabbitmq.service.exception.MessageNotRoutableException;
+import org.asura.rabbitmq.service.exception.MessagePublishException;
 import org.springframework.amqp.AmqpException;
 import org.springframework.amqp.core.MessageDeliveryMode;
 import org.springframework.amqp.rabbit.connection.CorrelationData;

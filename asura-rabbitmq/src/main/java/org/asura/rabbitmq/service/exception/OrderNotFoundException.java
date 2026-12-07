@@ -1,4 +1,4 @@
-package org.asura.rabbitmq.service;
+package org.asura.rabbitmq.service.exception;
 
 /**
  * 订单不存在。

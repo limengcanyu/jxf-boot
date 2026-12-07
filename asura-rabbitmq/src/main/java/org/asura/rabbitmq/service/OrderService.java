@@ -10,6 +10,7 @@ import org.asura.rabbitmq.config.RabbitTopology;
 import org.asura.rabbitmq.domain.Order;
 import org.asura.rabbitmq.domain.OrderMessage;
 import org.asura.rabbitmq.domain.OrderStatus;
+import org.asura.rabbitmq.service.exception.OrderNotFoundException;
 import org.springframework.stereotype.Service;
 
 /**

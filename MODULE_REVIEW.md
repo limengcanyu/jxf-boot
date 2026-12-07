@@ -37,13 +37,24 @@
 2. 立基线：先把现有行为钉成测试（含失败路径）
 3. 修问题：测试从红到绿
 4. 功能优化：向第 1~6 条标准靠拢，测试保持绿
-5. 类结构优化：按第 7 条把包重新归位——横切关注点（多租户、审计、限流）从 `support` 这类杂包抽成独立包，
-   业务异常移到 `service.exception`，请求/响应体移到 `web.dto`，转换器进 `converter`；
-   只移动文件不改行为，移动后必须重跑全部测试。这一步单独提交，便于 review 时只关注结构
-6. 收口：更新本文档与 `ARCHITECTURE.md`，单独提交
+5. **类结构优化（强制，不允许跳过）**：按第 7 条把包重新归位——横切关注点（多租户、审计、限流）从
+   `support` 这类杂包抽成独立包，业务异常移到 `exception`，请求/响应体移到 `dto`，转换器进 `converter`；
+   只移动文件不改行为，移动后必须重跑全部测试。**判定标准是可执行的**：
+
+   ```bash
+   ./scripts/check-module-structure.sh <module>   # 必须输出"合规"
+   ```
+
+   脚本检查三条硬规则：`*Exception` 不得停在 `service`/`web`/`support`/`common` 等通用包（须进 `*.exception`，
+   或待在 `lock`、`tenant` 这类它自己的功能包）；`*Request`/`*Response`/`*Dto`/`*Command` 等不得停在通用包
+   （须进 `*.dto`，`domain`/`entity` 里的领域对象不计）；`*Converter` 须进 `*.converter`。
+   操作顺序固定为"**先跑脚本看违规 → 动手移文件 → 再跑一次到合规**"——不看脚本就等于没做。
+   这一步单独提交，diff 应当只有 `rename` 加 `package`/`import` 行，方便 review 时只关注结构
+6. 收口：更新本文档、`ARCHITECTURE.md` 与模块 README，单独提交
 
 验收：`mvn -pl <module> -am test` 绿、秒级、无新增运行时依赖、行为不变（修 bug 除外）；
-有 `*IT` 的模块还要跑 `mvn -pl <module> -am verify -Pintegration`。
+有 `*IT` 的模块还要跑 `mvn -pl <module> -am verify -Pintegration`；
+`./scripts/check-module-structure.sh <module>` 输出"合规"——这一条不过，第 6 步不许开始。
 
 ## 4. 批次计划
 
@@ -163,6 +174,13 @@ Boot 4 把 Kafka 自动配置拆成了独立模块，后果是根本没有 `Kafk
 不用 Testcontainers），连续 3 次全绿。
 包结构随后按职责收口：业务异常进 `service.exception`，请求体进 `web.dto`；`support` 只留
 `EventTracker` 这一个演示用状态记录（注释已声明不参与业务判断），移动后重跑全部测试通过。
+
+`asura-rabbitmq`、`asura-redis` 已按新的强制结构检查回补：三个异常类移入 `service.exception`、
+`CreateOrderRequest` 移入 `web.dto`、`OrderNotFoundException` 移入 `service.exception`，
+`./scripts/check-module-structure.sh` 对 4.2 已完成的六个模块全部输出"合规"，测试全绿。
+其余模块的结构违规随对应批次处理：全仓当前剩 15 处，分布在 `asura-tomcat`（8，整个文件被注释掉的死代码）、
+`asura-camunda`（2）、`asura-completablefuture`（2）、`asura-ai`（1）、`asura-elasticsearch`（1）、
+`asura-redis-reactive`（1）。清单随时用脚本重新生成。
 
 ### 4.3 第三批：行为与结构
 

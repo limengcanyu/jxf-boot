@@ -1,4 +1,4 @@
-package org.asura.rabbitmq.web;
+package org.asura.rabbitmq.web.dto;
 
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Min;

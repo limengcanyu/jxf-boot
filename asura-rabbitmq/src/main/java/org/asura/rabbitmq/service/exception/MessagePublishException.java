@@ -1,4 +1,4 @@
-package org.asura.rabbitmq.service;
+package org.asura.rabbitmq.service.exception;
 
 /**
  * 消息发送失败：broker 未确认、超时或通道异常。

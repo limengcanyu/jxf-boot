@@ -195,6 +195,29 @@ asura-boot (父 POM，parent = spring-boot-starter-parent 4.2.0)
 
 约定：**不再使用 `-demos`、`-server`、`-consumer` 这类后缀**。同一技术点下的多个示例合并到一个模块，用 profile 或不同启动类区分，不再拆成多个模块。
 
+### 4.1 模块内包结构（强制）
+
+每个模块的包结构按职责归位，**不允许把不相干的类堆在 `support`、`common`、`service` 或根包**。
+改完必须让 `./scripts/check-module-structure.sh <module>` 输出"合规"。
+
+| 包 | 放什么 | 常见错误 |
+| :--- | :--- | :--- |
+| `config` | `@Configuration`、`@ConfigurationProperties`、topic/队列名等常量 | 把转换器、拦截器也塞这里 |
+| `domain` | 领域对象、值对象、枚举 | 混入 Web 请求体 |
+| `service` | 业务服务，方法级异常子包 `service.exception` | 异常类平铺在 `service` 根下 |
+| `web` | 控制器 + `web.dto` + `web.exception`（ProblemDetail 处理器） | 请求体平铺在 `web` 根下 |
+| `converter` | 类型转换器（`*Converter`） | 转换逻辑写进 `config` 或塞进实体 |
+| `support` | 单一用途的支撑组件（限流、幂等、事件记录等） | 变成"什么都往里扔"的杂包 |
+| `tenant` / `lock` / `audit` 等功能包 | 该功能自己的上下文、切面、异常 | —— |
+
+三条硬规则（脚本自动判定）：`*Exception` 进 `*.exception` 或它自己的功能包；
+`*Request`/`*Response`/`*Dto`/`*Command` 进 `*.dto`；`*Converter` 进 `*.converter`。
+
+```bash
+./scripts/check-module-structure.sh                # 全仓
+./scripts/check-module-structure.sh asura-kafka    # 单模块，0 违规才返回 0
+```
+
 ## 5. 核心技术栈版本
 
 | 技术 | 版本 | 说明 |

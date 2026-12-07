@@ -6,6 +6,7 @@ import org.asura.rabbitmq.config.RabbitTopology;
 import org.asura.rabbitmq.domain.Order;
 import org.asura.rabbitmq.service.OrderService;
 import org.asura.rabbitmq.service.ReliablePublisher;
+import org.asura.rabbitmq.web.dto.CreateOrderRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
