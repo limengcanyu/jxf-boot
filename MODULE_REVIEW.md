@@ -1,0 +1,83 @@
+# 模块审计与整改计划
+
+## 1. 目标与判定标准
+
+每个模块的目标是**生产级可用的示例**：别人可以照抄，抄到项目里不出事。
+
+按六条判定，全部满足才算达标：
+
+| # | 维度 | 判定方式 |
+| :--- | :--- | :--- |
+| 1 | 能跑 | 有启动类与配置，`mvn -pl <module> -am package` 通过，多启动类模块显式声明 mainClass |
+| 2 | 无坑 | 示例代码本身无 bug（jwt 的密钥解码、RSA 双密钥那类问题） |
+| 3 | 生产写法 | 异常不吞（无 `printStackTrace`）、业务代码用 slf4j、口令与密钥不硬编码、有超时/重试/分页/资源释放 |
+| 4 | 示例在主代码 | 核心示例不能只存在于测试目录 |
+| 5 | 可测 | `*Test` 无外部依赖且有真实断言，`*IT` 归 integration profile |
+| 6 | 文档一致 | `ARCHITECTURE.md` 的描述与实际代码相符 |
+
+## 2. 现状基线（2026-12-07 扫描，81 个模块）
+
+| 指标 | 数值 | 说明 |
+| :--- | :--- | :--- |
+| 测试文件总数 | 201 | 分布在 74 个模块 |
+| 含断言的测试文件 | 20 | 仅占 10%，其余是 `contextLoads` 或打印 |
+| 仅一个启动类的模块 | 12 | 见 4.5 |
+| 主代码里 `printStackTrace` | 26 处 | 集中在 http-client、redisson、rocketmq、async、netty |
+| 主代码里 `System.out.println` | 约 50 个文件 | 部分是演示 main（可接受），部分是 service/controller（不合格） |
+| 硬编码数据库口令 `PassW0rd321` | 24 处 | 主要在 shardingsphere 各 profile |
+| 明文签名密钥 | 2 处 | `asura-ai`、`asura-security` 的 JWT secret |
+| 无测试模块 | 5 个 | batch、common、custom-starter、custom-starter-test、redisson-interface |
+
+结论：**除 `asura-camunda`（流程行为测试）和 `asura-jwt`（纯单元测试）外，全仓没有可依赖的回归测试**。其余模块一旦改动，只能靠人眼看。
+
+## 3. 单模块作业流程
+
+1. 审计（只读）：列出真 bug、该优化的点、该补测试的点，给出改动范围
+2. 立基线：先把现有行为钉成测试（含失败路径）
+3. 修问题：测试从红到绿
+4. 优化：向六条标准靠拢，测试保持绿
+5. 收口：更新本文档与 `ARCHITECTURE.md`，单独提交
+
+验收：`mvn -pl <module> -am test` 绿、秒级、无新增运行时依赖、行为不变（修 bug 除外）。
+
+## 4. 批次计划
+
+### 4.1 第一批：基础工具类（纯单元，风险低）
+
+jwt（已完成）、jackson、guava、hutool、tree、completablefuture、disruptor、caffeine、rate-limit。
+
+共性问题：测试无断言、业务类里用 `System.out.println`、部分 demo main 混在实现类中（如 `JavaCodeValidator`）。
+
+### 4.2 第二批：中间件（引入 Testcontainers）
+
+redis、redisson、mongodb、postgresql、rabbitmq-producer、kafka、elasticsearch。
+
+共性问题：测试硬依赖本机中间件；`asura-redisson` 有 7 处异常打印；`asura-http-client` 的 `ResourceServiceImpl` 直接 `printStackTrace`。
+
+需要先在 `asura-test` 放 Redis/MySQL/Mongo 的容器基类。
+
+### 4.3 第三批：行为与结构
+
+flowable、statemachine、liteflow、async、schedule、sse、security、modulith-structure、ddd-structure。
+
+共性问题：只测上下文能启动；security 配置里有明文密钥；modulith 的 service 与 listener 用打印代替日志。
+
+### 4.4 第四批：数据访问
+
+mybatis-plus、mybatis-plus-druid-dynamic-datasource、mybatis-plus-druid-multi-datasource、mybatis-plus-sharding-jdbc、shardingsphere、database-samples、batch。
+
+共性问题：口令硬编码、多 profile 复制粘贴、测试依赖本地 MySQL；`asura-batch` 有 10 个类但零测试。
+
+### 4.5 待决策：空壳与示例错位
+
+- 仅启动类（12 个）：arthas、graphql、hutool、kubernetes、poi、pulsar、rocketmq、test、thrift、webflux、custom-starter-test、redisson-interface
+- 示例错位：`asura-rocketmq` 主代码只有一个启动类，35 个测试文件承载全部示例；`asura-poi` 主代码只有启动类
+
+处理方式有三选：补成可运行示例、在文档中标注为占位、直接删除。成本差别很大，需要先定。
+
+## 5. 全局待确认
+
+1. 12 个空壳模块如何处理
+2. 主代码里的 `System.out.println` 是否统一改为 slf4j（演示 main 可保留打印）
+3. 硬编码口令改为「环境变量 + 本地默认值」是否可接受（本地仍能直接跑）
+4. 批次顺序是否按 4.1 → 4.5 执行
