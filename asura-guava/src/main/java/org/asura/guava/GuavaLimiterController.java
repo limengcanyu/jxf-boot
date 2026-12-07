@@ -6,58 +6,40 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * 两种限流写法对照：
+ * 1. 手写 RateLimiter：适合单个接口的临时限制，代码直观但不通用；
+ * 2. @GuavaLimiter 注解：切面统一处理，不同接口不同 key，拒绝时返回 429。
+ */
 @Slf4j
 @RestController
 @RequestMapping("/limit")
 public class GuavaLimiterController {
 
-    /**
-     * 限流策略 ：1秒钟2个请求
-     */
-    private final RateLimiter limiter = RateLimiter.create(2.0);
+    /** 每秒 2 个令牌，只作用于本类的手写示例 */
+    private final RateLimiter manualLimiter = RateLimiter.create(2.0);
 
-    private DateTimeFormatter dtf = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-
-    @GetMapping("/test1")
-    public String testLimiter() {
-        // 500毫秒内，没拿到令牌，就直接进入服务降级
-        boolean tryAcquire = limiter.tryAcquire(500, TimeUnit.MILLISECONDS);
-
-        if (!tryAcquire) {
-            log.warn("进入服务降级，时间{}", LocalDateTime.now().format(dtf));
+    @GetMapping("/manual")
+    public String manual() {
+        // 最多等 500ms，等不到就走降级
+        if (!manualLimiter.tryAcquire(500, TimeUnit.MILLISECONDS)) {
+            log.warn("手写限流命中，返回降级文案");
             return "当前排队人数较多，请稍后再试！";
         }
-
-        log.info("获取令牌成功，时间{}", LocalDateTime.now().format(dtf));
         return "请求成功";
     }
 
-    /**
-     * <a href="http://localhost:8080/limit/test2">...</a>
-     *
-     * @return
-     */
-    @GetMapping("/test2")
-    @GuavaLimiter(key = "limit2", permitsPerSecond = 1, timeout = 500, msg = "当前排队人数较多，请稍后再试！")
-    public String limit2() {
-        log.info("令牌桶limit2获取令牌成功");
+    @GetMapping("/annotated")
+    @GuavaLimiter(key = "limit-annotated", permitsPerSecond = 2, timeout = 500, msg = "当前排队人数较多，请稍后再试！")
+    public String annotated() {
         return "ok";
     }
 
-    /**
-     * <a href="http://localhost:8080/limit/test3">...</a>
-     *
-     * @return
-     */
-    @GetMapping("/test3")
-    @GuavaLimiter(key = "limit3", permitsPerSecond = 2, timeout = 500, msg = "系统繁忙，请稍后再试！")
-    public String limit3() {
-        log.info("令牌桶limit3获取令牌成功");
+    @GetMapping("/custom-msg")
+    @GuavaLimiter(key = "limit-custom", permitsPerSecond = 1, timeout = 200, msg = "系统繁忙，请稍后再试！")
+    public String customMessage() {
         return "ok";
     }
-
 }

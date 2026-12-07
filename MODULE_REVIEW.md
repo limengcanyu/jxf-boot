@@ -44,7 +44,7 @@
 
 ### 4.1 第一批：基础工具类（纯单元，风险低）
 
-jwt（已完成）、jackson（已完成）、guava、hutool、tree、completablefuture、disruptor、caffeine、rate-limit。
+jwt（已完成）、jackson（已完成）、guava（已完成）、hutool、tree、completablefuture、disruptor、caffeine、rate-limit。
 
 共性问题：测试无断言、业务类里用 `System.out.println`、部分 demo main 混在实现类中（如 `JavaCodeValidator`）。
 
