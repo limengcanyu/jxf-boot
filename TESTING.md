@@ -1,0 +1,66 @@
+# Asura Boot 测试范式
+
+## 1. 定位
+
+这份文档规定**改到哪个模块才补哪个模块的测试**，不做全仓一次性铺开。
+
+理由很直接：当前 81 个模块里有 74 个存在测试文件，但绝大多数是 `contextLoads` 的空壳，要么需要本机起 Redis/MySQL 才能过，要么因为示例代码用了过时 API 而直接报错。先把规则定下来，后续每优化一个模块，顺手把它的测试改成合规形态，比一次性大改更稳。
+
+## 2. 两类测试与命名
+
+| 类型 | 命名 | 运行方式 | 允许依赖 |
+| :--- | :--- | :--- | :--- |
+| 单元测试 | `*Test` | `mvn test` | 不允许任何外部依赖：不启 Spring、不连数据库、不起容器 |
+| 集成测试 | `*IT` | `mvn verify -Pintegration` | 允许启用 Spring 上下文、Testcontainers、真实中间件 |
+
+父 POM 已按此约定配置：surefire 默认排除 `**/*IT.java`，`integration` profile 用 failsafe 执行它们。
+
+判断标准：如果一条测试需要 6379 端口活着才能过，它就不是单元测试，改名成 `*IT`。
+
+## 3. 三种写法
+
+**纯单元测试**：对象自己 new，依赖用 Mockito 或手写假实现。用于工具类、算法、转换逻辑、JSON/加解密这类无状态代码。
+
+**集成测试**：`@SpringBootTest` 起真实上下文，中间件用 Testcontainers 提供。用于验证自动配置生效、模板类用法、数据访问映射。
+
+**行为测试**：也是集成测试，但断言的是业务结果而不是"上下文启动成功"。流程类模块（camunda、flowable、statemachine、liteflow）必须用这种。
+
+## 4. 已验证的写法（以 `asura-camunda` 为样板）
+
+`asura-camunda` 的 `LeaveApprovalFlowIT` 和 `OrderProcessIT` 是当前唯一跑通的完整例子，可复用的手法有四条：
+
+1. **异步不 sleep**。异步节点（`asyncBefore`、定时器）在测试里关掉执行器：`camunda.bpm.job-execution.enabled=false`，然后用 `managementService.executeJob(id)` 显式触发。断言落在"作业队列已空"上，不用 `Thread.sleep` 赌时间。
+2. **业务键即幂等键**。每个用例用 UUID 造 `businessKey`，重复提交两次断言返回同一实例、库里只有一条。这比断言"没有抛异常"有意义得多。
+3. **查历史表验证轨迹**。流程结束后查 `HistoricActivityInstance`，断言经过了预期的节点（如 `manager-approve`、`director-approve`、`error-notify`），能抓出"流程跑完了但走错分支"这类问题。
+4. **错误分支要单独测**。`notifyFail=true` 让下游失败，验证 `BpmnError` 被错误边界接住、流程正常收尾而不是卡在重试队列。异常路径不测，等于只测了一半。
+
+## 5. 中间件模块的约定
+
+- 容器单例：同一容器在多个测试类间复用，`withReuse(true)`。
+- 连接信息不写死：用 Boot 4 的 `@ServiceConnection`，由容器提供 host/port，禁止在测试里硬编码 `localhost:6379`。
+- 镜像版本集中管理，不散落在各模块。
+- 默认不开 integration profile。需要中间件的测试不能拖慢日常 `mvn test`。
+
+## 6. 改动一个模块时的检查清单
+
+1. 这个模块的逻辑是否值得测？纯演示、依赖外部不可控系统的（arthas、skywalking、kubernetes）可以只标"示例，无自动化测试"。
+2. 有没有 `contextLoads` 空壳？有就替换成真实断言，或直接删掉。
+3. 新增测试是 `*Test` 还是 `*IT`？按是否依赖外部环境判断，不要为了跑得快把集成逻辑塞进单元测试。
+4. 断言是否落在业务结果上（状态、数量、历史轨迹），而不是"没抛异常"。
+5. 异步/定时/重试路径是否覆盖？至少在一条用例里显式触发。
+6. 失败路径是否覆盖？错误码、边界事件、回滚语义。
+7. 测试能否在干净环境重复跑？不依赖执行顺序、不依赖上一次留下的数据。
+
+## 7. 反模式
+
+- `@SpringBootTest` + 空 `contextLoads`：只证明能启动，成本是每次构建起一遍容器。
+- 硬编码本机端口/账号：换台机器就红。
+- 用 `Thread.sleep` 等异步结果：慢且偶发失败。
+- 只断言正常路径：异常分支恰恰是生产最容易出问题的地方。
+- 为了让测试过而放宽断言：测试失去意义，比没有测试更危险。
+
+## 8. 当前已知待处理
+
+- `asura-jwt`：7 个测试类因 JJWT 新版 claims 不可变而失败，属于示例代码过时，改代码而不是改测试。
+- `asura-redis`：6 个用例需要 Redis，应改为 Testcontainers 或标记 `*IT`。
+- 其余模块的空壳测试，随模块优化逐个处理。
