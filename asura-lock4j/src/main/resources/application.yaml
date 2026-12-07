@@ -1,3 +1,0 @@
-spring.application.name=spring-boot-lock4j
-# redisson / zookeeper
-spring.profiles.active=redisson

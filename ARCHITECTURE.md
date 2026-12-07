@@ -62,8 +62,6 @@ Asura Boot 是一个基于 Spring Boot 的企业级微服务架构模板，包�
 | `asura-redis-jedis` | Jedis | Redis客户端 |
 | `asura-redis-reactive` | Reactive Redis | 响应式Redis |
 | `asura-caffeine` | Caffeine | 本地缓存 |
-| `asura-lock4j-redisson` | Lock4j + Redisson | 分布式锁 |
-| `asura-lock4j-zookeeper` | Lock4j + ZooKeeper | 分布式锁 |
 
 ### 2.7 安全
 

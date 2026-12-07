@@ -58,7 +58,6 @@
         <module>asura-knife4j</module>
         <module>asura-kubernetes</module>
         <module>asura-liteflow</module>
-        <module>asura-lock4j</module>
         <module>asura-log</module>
         <module>asura-logstash</module>
         <module>asura-modulith-structure</module>
