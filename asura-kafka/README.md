@@ -17,11 +17,11 @@ org.asura.kafka
 ├── domain/OrderEvent            # record
 ├── service
 │   ├── OrderEventPublisher      # 同步等发送结果，失败抛异常
-│   └── OrderEventPublishException
+│   └── exception                # OrderEventPublishException
 ├── support/EventTracker         # 内存记录已处理与死信，供接口与测试断言
 ├── listener                     # OrderEventListener / DeadLetterListener
 ├── streams/OrderStatsTopology   # 静态 apply(StreamsBuilder)，便于单测
-└── web                          # OrderEventController + ProblemDetail 异常处理
+└── web                          # OrderEventController + dto + ProblemDetail 异常处理
 ```
 
 原 `asura-kafka-streams` 模块只有一个 `KafkaStreamsConfig` 加一个空测试，已并入本模块的

@@ -1,4 +1,4 @@
-package org.asura.kafka.service;
+package org.asura.kafka.service.exception;
 
 /**
  * 消息没有成功写入 Kafka。

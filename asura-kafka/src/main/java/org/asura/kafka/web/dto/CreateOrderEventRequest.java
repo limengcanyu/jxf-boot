@@ -1,4 +1,4 @@
-package org.asura.kafka.web;
+package org.asura.kafka.web.dto;
 
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Min;

@@ -161,6 +161,8 @@ Boot 4 把 Kafka 自动配置拆成了独立模块，后果是根本没有 `Kafk
 （整类跑挂、单跑通过），已用 `ContainerTestUtils.waitForAssignment` 在 `@BeforeEach` 等分配完成。
 测试：`OrderStatsTopologyTest` 2 条单元 + `OrderEventFlowIT` 2 条集成（`@EmbeddedKafka` 进程内 KRaft，
 不用 Testcontainers），连续 3 次全绿。
+包结构随后按职责收口：业务异常进 `service.exception`，请求体进 `web.dto`；`support` 只留
+`EventTracker` 这一个演示用状态记录（注释已声明不参与业务判断），移动后重跑全部测试通过。
 
 ### 4.3 第三批：行为与结构
 
