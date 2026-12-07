@@ -1,0 +1,109 @@
+package org.asura.jackson;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.asura.jackson.config.JacksonConfig;
+import org.asura.jackson.entity.ApiResult;
+import org.asura.jackson.entity.EmailNotification;
+import org.asura.jackson.entity.Notification;
+import org.asura.jackson.entity.Person;
+import org.asura.jackson.entity.SmsNotification;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.Date;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Jackson 2 配置的行为验证：日期格式、时区、未知字段、多态、泛型。
+ */
+class JacksonConfigTest {
+
+    private ObjectMapper mapper;
+
+    @BeforeEach
+    void setUp() {
+        mapper = new JacksonConfig().objectMapper();
+    }
+
+    @Test
+    @DisplayName("Date 与 LocalDateTime 使用同一时区与同一格式，不出现 8 小时偏差")
+    void serializesDateWithConfiguredTimeZone() throws Exception {
+        Person person = new Person();
+        person.setName("rock");
+        person.setDate(Date.from(Instant.parse("2026-12-07T02:30:00Z")));
+        person.setLocalDateTime(LocalDateTime.of(2026, 12, 7, 10, 30, 0));
+        person.setLocalDate(LocalDate.of(2026, 12, 7));
+        person.setLocalTime(LocalTime.of(10, 30, 0));
+
+        String json = mapper.writeValueAsString(person);
+
+        assertThat(json)
+                .contains("\"date\":\"2026-12-07 10:30:00\"")
+                .contains("\"localDateTime\":\"2026-12-07 10:30:00\"")
+                .contains("\"localDate\":\"2026-12-07\"")
+                .contains("\"localTime\":\"10:30:00\"");
+    }
+
+    @Test
+    @DisplayName("序列化后的报文能原样反序列化回来")
+    void roundTripsPerson() throws Exception {
+        Person person = new Person("rock", Date.from(Instant.parse("2026-12-07T02:30:00Z")),
+                LocalDateTime.of(2026, 12, 7, 10, 30), LocalDate.of(2026, 12, 7), LocalTime.of(10, 30));
+
+        Person parsed = mapper.readValue(mapper.writeValueAsString(person), Person.class);
+
+        assertThat(parsed).isEqualTo(person);
+    }
+
+    @Test
+    @DisplayName("未知字段被忽略，不会让反序列化失败")
+    void ignoresUnknownProperties() throws Exception {
+        Person parsed = mapper.readValue(
+                "{\"name\":\"rock\",\"from\":\"upstream-v2\"}", Person.class);
+
+        assertThat(parsed.getName()).isEqualTo("rock");
+    }
+
+    @Test
+    @DisplayName("多态接口按 type 字段还原成具体类型")
+    void handlesPolymorphicTypes() throws Exception {
+        List<Notification> notifications = List.of(
+                new EmailNotification("订单已发货", "a@b.com", "发货通知"),
+                new SmsNotification("验证码", "13800000000", 2));
+
+        // 注意：直接 writeValueAsString(list) 会按运行时类型序列化，type 字段会丢；
+        // 必须用 writerFor 固定声明类型，多态注解才生效
+        String json = mapper.writerFor(new TypeReference<List<Notification>>() {
+        }).writeValueAsString(notifications);
+        assertThat(json).contains("\"type\":\"email\"").contains("\"type\":\"sms\"");
+
+        List<Notification> parsed = mapper.readValue(json, new TypeReference<List<Notification>>() {
+        });
+        assertThat(parsed).hasSize(2);
+        assertThat(parsed.get(0)).isInstanceOf(EmailNotification.class);
+        assertThat(parsed.get(1)).isInstanceOf(SmsNotification.class);
+        assertThat(parsed.get(1)).isEqualTo(new SmsNotification("验证码", "13800000000", 2));
+    }
+
+    @Test
+    @DisplayName("泛型返回体必须用 TypeReference，才能还原 data 的真实类型")
+    void deserializesGenericPayload() throws Exception {
+        ApiResult<Person> result = ApiResult.ok(new Person("rock", null, null, null, null));
+
+        String json = mapper.writeValueAsString(result);
+        ApiResult<Person> parsed = mapper.readValue(json, new TypeReference<ApiResult<Person>>() {
+        });
+
+        assertThat(parsed.code()).isEqualTo(200);
+        assertThat(parsed.data()).isInstanceOf(Person.class);
+        assertThat(parsed.data().getName()).isEqualTo("rock");
+    }
+}
