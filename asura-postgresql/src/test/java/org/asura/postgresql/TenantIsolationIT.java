@@ -8,7 +8,7 @@ import java.util.UUID;
 import org.asura.postgresql.domain.Company;
 import org.asura.postgresql.mapper.CompanyMapper;
 import org.asura.postgresql.service.CompanyService;
-import org.asura.postgresql.support.TenantContext;
+import org.asura.postgresql.tenant.TenantContext;
 import org.asura.test.container.AbstractPostgresIntegrationTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;

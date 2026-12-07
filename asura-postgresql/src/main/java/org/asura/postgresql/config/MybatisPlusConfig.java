@@ -7,8 +7,8 @@ import com.baomidou.mybatisplus.extension.plugins.inner.BlockAttackInnerIntercep
 import com.baomidou.mybatisplus.extension.plugins.inner.OptimisticLockerInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
-import org.asura.postgresql.support.AuditMetaObjectHandler;
-import org.asura.postgresql.support.AsuraTenantLineHandler;
+import org.asura.postgresql.tenant.AuditMetaObjectHandler;
+import org.asura.postgresql.tenant.AsuraTenantLineHandler;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 

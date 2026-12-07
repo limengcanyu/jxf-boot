@@ -103,6 +103,9 @@ p6spy 用 `StdoutLogger` 直接往标准输出打 SQL，测试只有一条"查�
 配置文件合并为单一 `application.yml`（端口 8094，口令走环境变量）。
 测试：`TenantContextTest` 3 条单元 + 4 个 `*IT` 共 20 条（Testcontainers `postgres:16-alpine` +
 `AbstractPostgresIntegrationTest`），全部通过。
+包结构随后按职责收口：多租户四件套（上下文/过滤器/租户插件/自动填充）统一进 `tenant`，
+类型转换器进 `converter`，业务异常进 `service.exception`，请求体进 `web.dto`，
+不再用一个 `support` 包混装互不相关的类。
 
 ### 4.3 第三批：行为与结构
 

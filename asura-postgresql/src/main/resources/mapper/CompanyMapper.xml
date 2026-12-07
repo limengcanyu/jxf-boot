@@ -8,7 +8,7 @@
         <result column="name" property="name"/>
         <result column="industry" property="industry"/>
         <result column="salary_budget" property="salaryBudget"/>
-        <result column="address" property="address" typeHandler="org.asura.postgresql.support.AddressTypeHandler"/>
+        <result column="address" property="address" typeHandler="org.asura.postgresql.converter.AddressTypeHandler"/>
         <result column="version" property="version"/>
         <result column="deleted" property="deleted"/>
         <result column="created_at" property="createdAt"/>
@@ -67,7 +67,7 @@
     <insert id="insertIgnoreOnConflict">
         insert into company (tenant_id, name, industry, salary_budget, address)
         values (#{tenantId}, #{name}, #{industry}, #{salaryBudget},
-                #{address, typeHandler=org.asura.postgresql.support.AddressTypeHandler})
+                #{address, typeHandler=org.asura.postgresql.converter.AddressTypeHandler})
         on conflict (tenant_id, name) where deleted = false do nothing
     </insert>
 

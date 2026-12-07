@@ -1,4 +1,4 @@
-package org.asura.postgresql.support;
+package org.asura.postgresql.tenant;
 
 /**
  * 当前请求的租户上下文。

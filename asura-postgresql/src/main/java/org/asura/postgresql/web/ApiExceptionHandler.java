@@ -1,9 +1,9 @@
 package org.asura.postgresql.web;
 
-import org.asura.postgresql.service.CompanyHasEmployeesException;
-import org.asura.postgresql.service.CompanyNotFoundException;
-import org.asura.postgresql.service.EmployeeNotFoundException;
-import org.asura.postgresql.service.OptimisticLockConflictException;
+import org.asura.postgresql.service.exception.CompanyHasEmployeesException;
+import org.asura.postgresql.service.exception.CompanyNotFoundException;
+import org.asura.postgresql.service.exception.EmployeeNotFoundException;
+import org.asura.postgresql.service.exception.OptimisticLockConflictException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;

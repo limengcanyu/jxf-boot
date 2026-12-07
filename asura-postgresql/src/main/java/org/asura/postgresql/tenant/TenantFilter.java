@@ -1,4 +1,4 @@
-package org.asura.postgresql.web;
+package org.asura.postgresql.tenant;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -6,7 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import org.asura.postgresql.config.AsuraDataProperties;
-import org.asura.postgresql.support.TenantContext;
+import org.asura.postgresql.tenant.TenantContext;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;

@@ -1,4 +1,4 @@
-package org.asura.postgresql.service;
+package org.asura.postgresql.service.exception;
 
 /**
  * 员工不存在。REST 层映射为 404。

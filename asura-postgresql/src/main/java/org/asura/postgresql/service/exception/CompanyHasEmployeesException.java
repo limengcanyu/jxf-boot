@@ -1,4 +1,4 @@
-package org.asura.postgresql.service;
+package org.asura.postgresql.service.exception;
 
 /**
  * 公司下还有员工，不允许删除。REST 层映射为 409。

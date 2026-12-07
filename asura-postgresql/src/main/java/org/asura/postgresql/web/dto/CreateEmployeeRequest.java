@@ -1,4 +1,4 @@
-package org.asura.postgresql.web;
+package org.asura.postgresql.web.dto;
 
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;

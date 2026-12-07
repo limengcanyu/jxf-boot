@@ -1,4 +1,4 @@
-package org.asura.postgresql.service;
+package org.asura.postgresql.service.exception;
 
 import java.math.BigDecimal;
 

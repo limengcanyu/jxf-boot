@@ -1,4 +1,4 @@
-package org.asura.postgresql.support;
+package org.asura.postgresql.tenant;
 
 import com.baomidou.mybatisplus.extension.plugins.handler.TenantLineHandler;
 import java.util.Set;

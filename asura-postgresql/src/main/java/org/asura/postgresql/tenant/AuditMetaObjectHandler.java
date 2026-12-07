@@ -1,4 +1,4 @@
-package org.asura.postgresql.support;
+package org.asura.postgresql.tenant;
 
 import com.baomidou.mybatisplus.core.handlers.MetaObjectHandler;
 import java.time.OffsetDateTime;

@@ -5,21 +5,27 @@ PostgreSQL + MyBatis-Plus 的生产级用法：多租户、逻辑删除、乐观
 
 ## 1. 目录结构
 
+按"职责单一"分包：租户相关的东西集中在一处，别散在 support 里当杂物间。
+
 ```
 org.asura.postgresql
 ├── config
 │   ├── AsuraDataProperties       # 单页上限、默认租户
 │   └── MybatisPlusConfig         # 拦截器链：多租户 → 分页 → 乐观锁 → 防全表攻击
-├── support
-│   ├── TenantContext             # 租户上下文（ThreadLocal）
+├── tenant                        # 多租户这一件事的全部代码
+│   ├── TenantContext             # ThreadLocal 上下文
+│   ├── TenantFilter              # 从 X-Tenant-Id 写入上下文
 │   ├── AsuraTenantLineHandler    # 给 SQL 自动补 tenant_id
-│   ├── AuditMetaObjectHandler    # 填充租户、创建/更新时间
-│   ├── AddressTypeHandler        # jsonb <-> Address
-│   └── PageResult                # 对外分页结构
+│   └── AuditMetaObjectHandler    # 填充租户与审计时间
+├── converter/AddressTypeHandler  # jsonb <-> Address
 ├── domain/{Company,Employee,Address,IndustryStat}
 ├── mapper/{CompanyMapper,EmployeeMapper}
-├── service/{CompanyService,EmployeeService} + 4 个业务异常
-└── web/{CompanyController,EmployeeController,TenantFilter,ApiExceptionHandler}
+├── service
+│   ├── {CompanyService,EmployeeService}
+│   └── exception/                # 5 个业务异常，与 service 分开
+└── web
+    ├── {CompanyController,EmployeeController,ApiExceptionHandler,PageResult}
+    └── dto/                      # 3 个请求体
 ```
 
 ## 2. 启动

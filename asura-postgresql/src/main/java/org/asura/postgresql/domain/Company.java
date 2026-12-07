@@ -10,7 +10,7 @@ import com.baomidou.mybatisplus.annotation.Version;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import lombok.Data;
-import org.asura.postgresql.support.AddressTypeHandler;
+import org.asura.postgresql.converter.AddressTypeHandler;
 
 /**
  * 公司。

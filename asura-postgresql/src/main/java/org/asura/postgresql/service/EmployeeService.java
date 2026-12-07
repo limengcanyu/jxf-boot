@@ -8,6 +8,10 @@ import org.asura.postgresql.domain.Company;
 import org.asura.postgresql.domain.Employee;
 import org.asura.postgresql.mapper.CompanyMapper;
 import org.asura.postgresql.mapper.EmployeeMapper;
+import org.asura.postgresql.service.exception.CompanyNotFoundException;
+import org.asura.postgresql.service.exception.EmployeeNotFoundException;
+import org.asura.postgresql.service.exception.OptimisticLockConflictException;
+import org.asura.postgresql.service.exception.SalaryBudgetExceededException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
