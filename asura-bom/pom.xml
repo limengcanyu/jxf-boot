@@ -534,20 +534,6 @@
                 <scope>compile</scope>
             </dependency>
 
-            <!-- ==================== lock4j ==================== -->
-
-            <dependency>
-                <groupId>com.baomidou</groupId>
-                <artifactId>lock4j-redisson-spring-boot-starter</artifactId>
-                <version>2.2.7</version>
-            </dependency>
-
-            <dependency>
-                <groupId>com.baomidou</groupId>
-                <artifactId>lock4j-zookeeper-spring-boot-starter</artifactId>
-                <version>2.2.7</version>
-            </dependency>
-
             <!-- ==================== akka ==================== -->
 
             <!-- Source: https://mvnrepository.com/artifact/com.typesafe.akka/akka-actor -->
