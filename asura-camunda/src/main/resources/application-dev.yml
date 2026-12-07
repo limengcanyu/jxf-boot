@@ -31,11 +31,7 @@ camunda:
     database:
       schema-update: true
       type: h2
-    admin-user:
-      id: admin
-      password: admin
-      firstName: Admin
-      lastName: Camunda
+    # 引擎内置账号不启用：Webapp 与 /api 统一使用业务库 users/authorities 中的账号
     filter:
       create: All tasks
 

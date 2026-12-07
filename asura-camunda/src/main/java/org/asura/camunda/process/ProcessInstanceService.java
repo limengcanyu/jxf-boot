@@ -6,6 +6,7 @@ import org.asura.camunda.common.BizException;
 import org.asura.camunda.common.ErrorCode;
 import org.asura.camunda.common.PageResult;
 import org.camunda.bpm.engine.HistoryService;
+import org.camunda.bpm.engine.MismatchingMessageCorrelationException;
 import org.camunda.bpm.engine.RuntimeService;
 import org.camunda.bpm.engine.history.HistoricProcessInstance;
 import org.camunda.bpm.engine.history.HistoricProcessInstanceQuery;
@@ -64,6 +65,36 @@ public class ProcessInstanceService {
                 ? runtimeService.startProcessInstanceByKey(key, variables)
                 : runtimeService.startProcessInstanceByKey(key, businessKey, variables);
         log.info("流程已启动 key={} businessKey={} instance={}", key, businessKey, instance.getId());
+        return toView(instance);
+    }
+
+    /**
+     * 按消息名启动流程，对应 BPMN 里的 message start event（如订单系统的 orderCreated）。
+     * 同样按 businessKey 幂等：同一条业务消息重复投递不会产生第二个实例。
+     */
+    @Transactional
+    public ProcessInstanceView startByMessage(String messageName, String businessKey, Map<String, Object> variables) {
+        Map<String, Object> vars = variables == null ? Collections.emptyMap() : variables;
+        if (businessKey != null && !businessKey.isBlank()) {
+            ProcessInstance existing = runtimeService.createProcessInstanceQuery()
+                    .processInstanceBusinessKey(businessKey)
+                    .singleResult();
+            if (existing != null) {
+                log.info("消息对应实例已存在，幂等返回 message={} businessKey={} instance={}",
+                        messageName, businessKey, existing.getId());
+                return toView(existing);
+            }
+        }
+        ProcessInstance instance;
+        try {
+            instance = businessKey == null || businessKey.isBlank()
+                    ? runtimeService.startProcessInstanceByMessage(messageName, vars)
+                    : runtimeService.startProcessInstanceByMessage(messageName, businessKey, vars);
+        } catch (MismatchingMessageCorrelationException e) {
+            // 没有流程订阅该消息：通常是流程未部署或消息名写错，转成 404 语义
+            throw new BizException(ErrorCode.INSTANCE_NOT_FOUND, "message=" + messageName);
+        }
+        log.info("消息启动流程 message={} businessKey={} instance={}", messageName, businessKey, instance.getId());
         return toView(instance);
     }
 

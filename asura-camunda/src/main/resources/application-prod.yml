@@ -32,10 +32,7 @@ camunda:
       # 生产必须关闭引擎自动建表/升级，升级脚本随版本单独执行
       schema-update: false
       type: mysql
-    # 生产环境不允许通过配置自动创建管理员账号
-    admin-user:
-      id: ""
-      password: ""
+    # 不配置引擎内置账号，身份统一由业务库 users/authorities 提供
     job-execution:
       deployment-aware: true
 

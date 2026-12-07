@@ -96,6 +96,26 @@ class LeaveApprovalFlowIT {
     }
 
     @Test
+    @DisplayName("通知下游失败：BpmnError 落到错误边界，流程正常收尾而不是卡在作业重试")
+    void notifyFailureHandledByBoundaryError() {
+        String businessKey = newKey();
+        LeaveRequestService.SubmitResult result = submit(businessKey, 2);
+
+        completeByAssignee(result.processInstanceId(), "submit-task", "alice", Map.of());
+        runtimeService.setVariable(result.processInstanceId(), "notifyFail", true);
+        completeCandidates(result.processInstanceId(), "manager-approve", Map.of("approved", true));
+
+        executePendingJobs(result.processInstanceId());
+
+        assertThat(runtimeService.createProcessInstanceQuery()
+                .processInstanceId(result.processInstanceId()).count()).isZero();
+        assertThat(historyQueryService.activities(result.processInstanceId()))
+                .extracting(view -> view.activityId())
+                .contains("error-notify");
+        assertThat(leaveRequestService.getByBusinessKey(businessKey).getStatus()).isEqualTo("APPROVED");
+    }
+
+    @Test
     @DisplayName("重复提交同一 businessKey：幂等返回首个流程实例，不重复启动")
     void submitIsIdempotent() {
         String businessKey = newKey();

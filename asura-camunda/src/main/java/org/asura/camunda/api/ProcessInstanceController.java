@@ -77,6 +77,15 @@ public class ProcessInstanceController {
         return ApiResponse.ok();
     }
 
+    /** 消息启动：对应 BPMN 的 message start event，businessKey 幂等 */
+    @PostMapping("/messages/{messageName}/start")
+    @ResponseStatus(HttpStatus.CREATED)
+    public ApiResponse<ProcessInstanceView> startByMessage(@PathVariable String messageName,
+                                                           @RequestParam(required = false) String businessKey,
+                                                           @RequestBody(required = false) Map<String, Object> variables) {
+        return ApiResponse.ok(instanceService.startByMessage(messageName, businessKey, variables));
+    }
+
     /** 外部事件推进流程（如支付回调） */
     @PostMapping("/messages/{messageName}")
     public ApiResponse<Void> correlateMessage(@PathVariable String messageName,
