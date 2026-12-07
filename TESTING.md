@@ -36,7 +36,8 @@
 
 ## 5. 中间件模块的约定
 
-- **容器基类放在 `asura-test`**（以 `test` scope 引入）。当前已提供 `org.asura.test.container.AbstractRedisIntegrationTest` 等基类，后续按需补 MySQL / Mongo / Kafka。
+- **容器基类放在 `asura-test`**（以 `test` scope 引入）。当前已提供 `AbstractRedisIntegrationTest`、`AbstractPostgresIntegrationTest`、`AbstractMongoIntegrationTest`（副本集）、`AbstractRabbitIntegrationTest`、`AbstractElasticsearchIntegrationTest`，后续按需补 MySQL。Kafka 不用容器，见下条的例外说明。
+- **ES 的容器不用 `testcontainers-elasticsearch` 模块**：它就是 `GenericContainer` 的薄封装。在基类里起官方镜像（`discovery.type=single-node` + 关 security），并通过 `@DynamicPropertySource` 注入 `spring.elasticsearch.uris`。镜像大版本要和客户端对齐（本项目客户端 9.x，镜像也用 9.x）。
 - **容器必须 JVM 级单例，且不要加 `@Container`**。加了 `@Container` 是"每个测试类启动一次、类结束就停"，而 Spring 的 `ApplicationContext` 是按配置缓存的——第二个测试类会复用指向已停止容器的旧上下文，报 `Connection reset`。基类里用静态字段手动 `start()`，由 Ryuk 在 JVM 退出时回收。
 - 连接信息不写死：基类用 `@DynamicPropertySource` 注入 host/port，禁止在测试里硬编码 `localhost:6379`。
 - Docker 不可用时自动跳过：基类上的 `@Testcontainers(disabledWithoutDocker = true)` 已处理，子类只需 `extends`。
@@ -80,4 +81,7 @@
   可作为"失败路径也要测"的参考样例：死信、路由不到、消费幂等都各有断言。
 - `asura-kafka`：已整改完成，`OrderStatsTopologyTest`（2 条单元，`TopologyTestDriver` 不起 broker）+
   `OrderEventFlowIT`（2 条集成，`@EmbeddedKafka`），可作为"嵌入式 broker 范式"与"等分区分配"的参考样例。
+- `asura-elasticsearch`：已整改完成，`ProductMappingTest`（3 条单元，只校验注解，不需要 Docker）+
+  `ProductSearchIT`（8 条集成，`AbstractElasticsearchIntegrationTest`），可作为"mapping 契约测试"的参考样例：
+  索引名、Text/Keyword 分工、日期格式都用断言钉住，改错立刻红。
 - 其余模块的空壳测试，随模块优化逐个处理。

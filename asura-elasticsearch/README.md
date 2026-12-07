@@ -1,21 +1,104 @@
-# spring-boot-elasticsearch
+# asura-elasticsearch
 
-## elasticsearch
+Elasticsearch 的生产级用法：索引建模（Text / Keyword 分工）、声明式仓库 + NativeQuery 双轨查询、
+全文检索（多字段权重 + 高亮）、结构化过滤、排序分页、聚合统计。
 
-$ docker run -d --name elasticsearch -p 9200:9200 -p 9300:9300 -e "discovery.type=single-node" elasticsearch:7.6.2
+## 1. 目录结构
 
-$ docker exec -it elasticsearch cat /etc/hosts
+```
+org.asura.elasticsearch
+├── AsuraElasticsearchApplication   # 只启动；@ConfigurationPropertiesScan
+├── config
+│   ├── AsuraElasticsearchProperties # asura.elasticsearch.*：高亮标签、默认页大小、超时
+│   └── ProductIndexInitializer      # 启动时建索引（mapping 来自实体注解，已存在就跳过）
+├── domain/Product                   # @Document + @Setting + @Field，检索/过滤字段分开
+├── repository/ProductRepository     # 派生查询 + @Query 原生 DSL，只放简单场景
+├── service
+│   ├── ProductSearchService         # 写入/搜索/聚合，复杂查询走 NativeQuery
+│   └── exception                    # ProductNotFound / ProductSearch
+└── web
+    ├── ProductController            # 建索引、搜索、查询、删除、统计、手动刷新
+    ├── dto                          # 请求体 + 对外视图（不直接暴露领域对象）
+    └── exception/ApiExceptionHandler # 404 / 400 / 503
+```
 
-http://192.168.31.149:9200
+## 2. 启动
 
-http://localhost:9200
+```bash
+docker run -d --name asura-es -p 9200:9200 \
+  -e discovery.type=single-node -e xpack.security.enabled=false \
+  -e ES_JAVA_OPTS="-Xms512m -Xmx512m" \
+  docker.elastic.co/elasticsearch/elasticsearch:9.2.0
+mvn -pl asura-elasticsearch -am spring-boot:run
+```
 
-## kibana
+端口 8097，集群地址走 `ELASTICSEARCH_URIS`（默认 `http://127.0.0.1:9200`）。
+索引 `asura-products` 在启动时由 `ProductIndexInitializer` 创建，已存在就跳过。
 
-$ docker run -d --name kibana --link elasticsearch:elasticsearch -p 5601:5601 kibana:7.6.2
+## 3. 接口
 
-$ docker exec -it kibana cat /etc/hosts
+| 场景 | 命令 |
+| :--- | :--- |
+| 建索引 | `curl -X POST localhost:8097/api/products -H 'Content-Type: application/json' -d '{"name":"机械键盘","description":"87 键青轴","category":"外设","tags":["键盘"],"price":599,"stock":10}'` |
+| 搜索 | `curl -X POST localhost:8097/api/products/search -H 'Content-Type: application/json' -d '{"keyword":"机械键盘","category":"外设","minPrice":100,"maxPrice":800,"sort":"PRICE_DESC","page":0,"size":10}'` |
+| 按 id 查 | `curl localhost:8097/api/products/{id}` |
+| 统计 | `curl localhost:8097/api/products/stats` |
+| 删除 | `curl -X DELETE localhost:8097/api/products/{id}` |
+| 手动刷新 | `curl -X POST localhost:8097/api/products/refresh` |
 
-http://192.168.31.149:5601
+反馈是实时的：**写完立刻搜不一定能搜到**，ES 默认 1 秒后才可见。测试和“写完要立刻看到”的场景先调 refresh。
 
-http://localhost:5601
+## 4. 容易踩的坑
+
+**Text 和 Keyword 用错，过滤和聚合会静默失效。** `category` 建成 Text 后，`term` 查询拿整串去匹配分词后的词条，
+永远查不到；`terms` 聚合同理。判断标准：会分词检索的用 `Text`，会精确过滤/排序/聚合的用 `Keyword`。
+本模块 `name` 是 Text（检索），`category`/`tags` 是 Keyword（过滤与聚合）。
+
+**`must` 和 `filter` 不是同义词。** `must` 影响相关性得分且不可缓存，`filter` 不影响得分、可缓存。
+关键词放 `must`（要算分），分类/标签/价格放 `filter`（要快）。写反了性能差、排序还乱。
+
+**分页有 10000 条上限。** 深翻页（`from + size > 10000`）会直接报 `result window is too large`，
+要用 `search_after`。请求体的 `size` 也必须有上限，否则一个 `size=10000` 就能把节点打满。
+
+**总数默认不准。** 不给 `track_total_hits` 时，超过 10000 条只返回下界。列表页要显示准确总数就得开，
+但代价是多扫一遍，只在真正需要总数的接口上开。
+
+**索引 mapping 不可变。** 已有字段想从 Text 改 Keyword，`putMapping` 会被拒绝；
+只能新建索引 + `_reindex`。所以本模块把分片/副本放在 `@Setting`、把建索引放在启动器里，
+改动都在可 review 的代码中，而不是指望框架自动迁移。
+
+**时间存 `Instant`，别存 `LocalDateTime`。** 踩过：`LocalDateTime` + `date_optional_time` 在 Spring Data
+Elasticsearch 6.x 里会被写成纯日期 `2026-12-05`，读回来直接
+`Unable to convert value '2026-12-05' to java.time.LocalDateTime`。存 UTC 的 `Instant`（带 `Z`），展示层再转时区。
+
+**别用 `@Document(createIndex = true)` 建生产索引。** 它发生在仓库初始化阶段，失败信息埋在一堆 Bean 创建异常里，
+分不清是连不上还是 mapping 错。显式建索引能打日志、能控制顺序，也方便加 ILM/别名。
+
+**Boot 4 把 ES 自动配置拆成了两个模块**（`spring-boot-elasticsearch` + `spring-boot-data-elasticsearch`），
+好在 starter 都带上了；但如果手工只引 `spring-data-elasticsearch`，就会重演 kafka 那种“配置齐全但不生效”。
+
+## 5. 测试
+
+```bash
+mvn -pl asura-elasticsearch -am test                    # 单元测试，不需要 Docker
+mvn -pl asura-elasticsearch -am verify -Pintegration     # 集成测试，Testcontainers 起 ES 9.2.0
+```
+
+3 条单元测试 + 8 条集成测试：
+
+- `ProductMappingTest`（3）：索引名与分片副本、Text/Keyword 分工、日期格式——防“悄悄改坏 mapping”
+- `ProductSearchIT`（8）：写入读回、关键词命中 + 高亮、分类 + 价格过滤、标签 terms 过滤、
+  价格倒序分页、分类聚合与均价、查不到抛异常、区间参数传反被拒
+
+集成测试继承 `asura-test` 的 `AbstractElasticsearchIntegrationTest`（GenericContainer 起单节点、关 security）。
+
+## 6. 上生产前请自查
+
+- **开 security**：账号密码走环境变量或密钥管理，本模块演示里关掉了 TLS 和认证，别照抄到生产。
+- **至少 3 个节点、副本数 ≥ 1**：单节点 + 0 副本挂一台就全没了，`@Setting` 里的值只是为了让本地跑得动。
+- **写路径不要 refresh**：本模块的 `refresh()` 是给测试和运维用的；生产靠 1 秒的近实时刷新。
+- **中文分词要装插件**：标准分词器把中文按字切，搜索质量和预期差距很大，生产用 IK 等 analyzer 并在 `@Field` 上指定。
+- **聚合结果别在应用里全量拉回**：`terms` 的 `size` 要给上限，超大基数聚合考虑 `composite` 分页。
+- **慢查询要能查**：打开慢日志（`index.search.slowlog.threshold`），否则线上慢了只能猜。
+- **删除是物理删除**：ES 没有事务，删了就是删了；需要软删除就用状态字段，查询时过滤。
+- **别名 + reindex**：改 mapping 的标准姿势是新建索引、`_reindex`、切别名，不要让应用直连物理索引名。

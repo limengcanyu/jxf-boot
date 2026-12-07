@@ -19,25 +19,24 @@
             <type>pom</type>
         </dependency>
 
+        <!-- Boot 4 把 ES 自动配置拆成了 spring-boot-elasticsearch + spring-boot-data-elasticsearch，
+             starter 已经把两个都带上了，不需要再单独引（这点和 kafka/mongodb 不同） -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-elasticsearch</artifactId>
         </dependency>
 
+        <!-- 请求体校验（@Valid + @Min/@Max），返回 400 而不是等到查询层报错 -->
         <dependency>
-            <groupId>co.elastic.clients</groupId>
-            <artifactId>elasticsearch-java</artifactId>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
         <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
-            <artifactId>jackson-databind</artifactId>
-        </dependency>
-
-        <!-- If you get ClassNotFoundException: jakarta.json.spi.JsonProvider -->
-        <dependency>
-            <groupId>jakarta.json</groupId>
-            <artifactId>jakarta.json-api</artifactId>
+            <groupId>io.github.jiangxingfeng</groupId>
+            <artifactId>asura-test</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

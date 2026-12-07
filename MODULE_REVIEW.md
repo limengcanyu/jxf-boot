@@ -68,7 +68,7 @@ jwt（已完成）、jackson（已完成）、guava（已完成）、hutool（�
 
 ### 4.2 第二批：中间件（引入 Testcontainers）
 
-redis（已完成）、redisson（已完成）、mongodb（已完成）、postgresql（已完成）、rabbitmq（已完成，原 rabbitmq-producer）、kafka（已完成，已合并原 kafka-streams）、elasticsearch。
+redis（已完成）、redisson（已完成）、mongodb（已完成）、postgresql（已完成）、rabbitmq（已完成，原 rabbitmq-producer）、kafka（已完成，已合并原 kafka-streams）、elasticsearch（已完成）。
 
 共性问题：测试硬依赖本机中间件；`asura-redisson` 有 7 处异常打印；`asura-http-client` 的 `ResourceServiceImpl` 直接 `printStackTrace`。
 
@@ -178,9 +178,28 @@ Boot 4 把 Kafka 自动配置拆成了独立模块，后果是根本没有 `Kafk
 `asura-rabbitmq`、`asura-redis` 已按新的强制结构检查回补：三个异常类移入 `service.exception`、
 `CreateOrderRequest` 移入 `web.dto`、`OrderNotFoundException` 移入 `service.exception`，
 `./scripts/check-module-structure.sh` 对 4.2 已完成的六个模块全部输出"合规"，测试全绿。
-其余模块的结构违规随对应批次处理：全仓当前剩 15 处，分布在 `asura-tomcat`（8，整个文件被注释掉的死代码）、
-`asura-camunda`（2）、`asura-completablefuture`（2）、`asura-ai`（1）、`asura-elasticsearch`（1）、
-`asura-redis-reactive`（1）。清单随时用脚本重新生成。
+其余模块的结构违规随后逐个处理：本轮已清理完毕——`asura-tomcat` 删掉 8 个整篇被注释的死文件、
+`asura-camunda`（`ApiResponse` → `api.dto`、`BizException` → `common.exception`）、
+`asura-completablefuture`（两个异常进 `common.exception`）、`asura-ai`（`PageResponse` → `common.dto`）、
+`asura-redis-reactive`（删掉整篇注释的 `RedisUtils`）、`asura-elasticsearch`（删掉注释文件 `MyClientConfig`）。
+全仓 `./scripts/check-module-structure.sh` 现在 0 违规。
+
+`asura-elasticsearch` 处理结果：原模块 `@EnableElasticsearchRepositories(basePackages = "com.spring.boot.data.elasticsearch.repository")`
+指向不存在的包（旧工程包名），同时 `application-dev.properties` 又写了 `spring.data.elasticsearch.repositories.enabled=false`，
+两处一起导致仓库永远不生效；`@Document` 里字段没有 `@Field`，靠动态 mapping；配置分散在空的
+`application.properties` 与 `application-dev.properties`（端口 8080、应用名 `spring-boot-elasticsearch`、
+写死的 `localhost:9200`）；遗留 `cert/http_ca.crt`；三个 `@SpringBootTest` 全部连本机 9200 且只打印不断言，
+`utils` 里两个工具类（`SearchHitsUtils` 还带一个没用的 `Class<T>` 参数）没有任何测试。
+已重写为：`Product`（`@Document` + `@Setting` + `@Field`，`name` 用 Text、`category`/`tags` 用 Keyword、
+时间用 `Instant`）+ `ProductIndexInitializer`（显式建索引，已存在则跳过）+ `ProductRepository`
+（派生查询 + `@Query` 原生 DSL）+ `ProductSearchService`（`NativeQuery` 多字段权重、高亮、bool 的
+must/filter 分工、排序分页、`track_total_hits`，聚合走底层 `ElasticsearchClient`）+ `ProductController` +
+`web.dto` + ProblemDetail 异常处理（404/400/503）+ README。
+测试：`ProductMappingTest` 3 条单元（注解契约，防 mapping 被悄悄改坏）+ `ProductSearchIT` 8 条集成
+（Testcontainers `elasticsearch:9.2.0`，新增 `asura-test` 的 `AbstractElasticsearchIntegrationTest`），全部通过。
+**本轮踩到的坑**：`LocalDateTime` + `date_optional_time` 在 Spring Data Elasticsearch 6.x 里会被写成
+纯日期 `2026-12-05`，读回直接 `Unable to convert value`——改存 UTC 的 `Instant`；另外 6.x 的
+`@Document` 已不再有 `shards`/`replicas`，分片副本要用 `@Setting`。
 
 ### 4.3 第三批：行为与结构
 

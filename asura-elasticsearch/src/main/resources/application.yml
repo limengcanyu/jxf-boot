@@ -1,0 +1,31 @@
+spring:
+  application:
+    name: asura-elasticsearch
+  elasticsearch:
+    # Boot 4 里 ES 连接参数仍在 spring.elasticsearch.*（不是 spring.data.elasticsearch.*）
+    uris: ${ELASTICSEARCH_URIS:http://127.0.0.1:9200}
+    connection-timeout: 3s
+    socket-timeout: 10s
+    # 生产开 security 后在这里填账号，别写进代码
+    # username: ${ELASTICSEARCH_USERNAME:}
+    # password: ${ELASTICSEARCH_PASSWORD:}
+  data:
+    elasticsearch:
+      repositories:
+        # 关掉就会连 @Autowired ProductRepository 都注入失败；老模块曾把它设成 false 又开了 @EnableElasticsearchRepositories
+        enabled: true
+
+server:
+  port: 8097
+
+asura:
+  elasticsearch:
+    default-page-size: 10
+    request-timeout: 3s
+    highlight:
+      pre-tag: "<em>"
+      post-tag: "</em>"
+
+logging:
+  level:
+    org.asura.elasticsearch: info
