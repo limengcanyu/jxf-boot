@@ -2,7 +2,7 @@
 
 ## 1. 项目概述
 
-Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支为 `spring-boot-4.x`，当前包含 **82 个子模块**，覆盖依赖管理、Web 接口、数据访问、缓存、消息队列、工作流、可观测性、AI 集成等方向。
+Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支为 `spring-boot-4.x`，当前包含 **81 个子模块**，覆盖依赖管理、Web 接口、数据访问、缓存、消息队列、工作流、可观测性、AI 集成等方向。
 
 每个技术点一个模块、模块内自带可运行的启动类与示例代码，既是技术选型参考，也可作为新项目脚手架的取材来源。
 
@@ -133,7 +133,6 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | :--- | :--- | :--- |
 | `asura-netty` | Netty 4.2 | 服务端/客户端、编解码、心跳 |
 | `asura-disruptor` | LMAX Disruptor | 无锁队列生产消费 |
-| `asura-akka` | Akka 2.8 | Actor、Cluster、Sharding、Akka HTTP |
 | `asura-async` | `@Async`、TransmittableThreadLocal | 异步任务与线程上下文透传 |
 | `asura-completablefuture` | JDK 并发 | 组合式异步、最快返回、聚合 |
 | `asura-code-executor` | Eclipse JDT、JavaParser、SpotBugs | 运行期编译并执行 Java 代码片段 |

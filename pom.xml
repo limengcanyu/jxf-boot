@@ -20,7 +20,6 @@
         <module>asura-admin</module>
         <module>asura-ai</module>
         <module>asura-ai-alibaba</module>
-        <module>asura-akka</module>
         <module>asura-arthas</module>
         <module>asura-async</module>
         <module>asura-auto-configuration</module>
