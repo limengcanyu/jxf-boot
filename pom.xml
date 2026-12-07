@@ -208,6 +208,8 @@
                 <configuration>
                     <source>${java.version}</source>
                     <target>${java.version}</target>
+                    <!-- 保留方法参数名：SpEL（@DistributedLock、@Cacheable key）与 Spring 绑定依赖它 -->
+                    <parameters>true</parameters>
                     <annotationProcessorPaths>
                         <path>
                             <groupId>org.projectlombok</groupId>

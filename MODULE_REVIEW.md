@@ -52,7 +52,7 @@ jwt（已完成）、jackson（已完成）、guava（已完成）、hutool（�
 
 ### 4.2 第二批：中间件（引入 Testcontainers）
 
-redis（已完成）、redisson、mongodb、postgresql、rabbitmq-producer、kafka、elasticsearch。
+redis（已完成）、redisson（已完成）、mongodb、postgresql、rabbitmq-producer、kafka、elasticsearch。
 
 共性问题：测试硬依赖本机中间件；`asura-redisson` 有 7 处异常打印；`asura-http-client` 的 `ResourceServiceImpl` 直接 `printStackTrace`。
 
@@ -66,6 +66,17 @@ redis（已完成）、redisson、mongodb、postgresql、rabbitmq-producer、kaf
 （Lua 固定窗口，INCR+PEXPIRE 原子）、`IdempotencyService`（SET NX PX 幂等）、`LeaderboardService`（ZSET）、
 `CacheInvalidationPublisher` + `CacheInvalidationListener`（多实例失效广播）、`RedisDemoController`。
 测试：`RedisKeysTest`（3 条纯单元）+ 6 个 `*IT` 共 17 条（Testcontainers），全部通过。
+
+`asura-redisson` 处理结果：原模块 5 个类全堆在根包，锁只在 760 行测试类里演示（无断言），
+`HelloServiceImpl` 用 `System.out.println`，配置里写的是 `clusterServersConfig` 但实际连的是单机，
+连接参数与实际部署形态矛盾。已重写为：`DistributedLockService`（tryLock/execute，解锁前校验持有者）、
+`@DistributedLock` + `DistributedLockAspect`（SpEL key，失效即抛 `LockAcquisitionException`）、
+`AsuraLockProperties`（waitTime + leaseTimeSeconds=-1 看门狗）、`RedissonCacheService`（RMapCache 单 key TTL）、
+`RedissonRateLimiterService`（RRateLimiter 令牌桶）、`TaskWorkerRegistrar`（守护线程池 + 关闭注销）、
+`DistributedTaskService`（带超时等待）、`RemoteServiceRegistrar` + `HelloServiceImpl`（日志替代 println）、
+`DemoOrderService`、`RedissonDemoController`。配置去掉 cluster 块，统一走 `spring.data.redis`。
+父 POM 打开 `<parameters>true</parameters>`（SpEL 取参数名的前提）。
+测试：`DistributedLockAspectTest`（4 条纯单元，Mockito）+ 4 个 `*IT` 共 11 条，全部通过。
 
 ### 4.3 第三批：行为与结构
 

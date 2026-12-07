@@ -76,7 +76,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-redis` | Spring Data Redis | 注解缓存、cache-aside（防穿透/击穿）、Lua 限流、幂等、排行榜、失效广播 |
 | `asura-redis-jedis` | Jedis、Redis OM | Jedis 客户端与 Redis OM 对象映射 |
 | `asura-redis-reactive` | Reactive Redis | 响应式 Redis 操作 |
-| `asura-redisson` | Redisson 4.8 | 分布式锁（`RLock`）、信号量、分布式集合、远程服务 |
+| `asura-redisson` | Redisson 4.8 | 分布式锁（模板 + 注解 + 看门狗）、令牌桶限流、`RMapCache`、分布式任务、远程服务 |
 | `asura-redisson-interface` | 无依赖 | Redisson 远程服务共享接口 |
 | `asura-caffeine` | Caffeine 3.3 | 本地缓存、`@Cacheable` 集成 |
 | `asura-hazelcast` | Hazelcast | 集群缓存与分布式 Map/Queue |
