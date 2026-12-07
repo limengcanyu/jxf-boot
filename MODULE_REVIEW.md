@@ -57,7 +57,7 @@ jwt（已完成）、jackson（已完成）、guava（已完成）、hutool（�
 
 ### 4.2 第二批：中间件（引入 Testcontainers）
 
-redis（已完成）、redisson（已完成）、mongodb（已完成）、postgresql（已完成）、rabbitmq（原 rabbitmq-producer）、kafka、elasticsearch。
+redis（已完成）、redisson（已完成）、mongodb（已完成）、postgresql（已完成）、rabbitmq（已完成，原 rabbitmq-producer）、kafka、elasticsearch。
 
 共性问题：测试硬依赖本机中间件；`asura-redisson` 有 7 处异常打印；`asura-http-client` 的 `ResourceServiceImpl` 直接 `printStackTrace`。
 
@@ -111,6 +111,30 @@ p6spy 用 `StdoutLogger` 直接往标准输出打 SQL，测试只有一条"查�
 包结构随后按职责收口：多租户四件套（上下文/过滤器/租户插件/自动填充）统一进 `tenant`，
 类型转换器进 `converter`，业务异常进 `service.exception`，请求体进 `web.dto`，
 不再用一个 `support` 包混装互不相关的类。
+
+`asura-rabbitmq` 处理结果（原 `asura-rabbitmq-producer`，已去掉 `-producer` 后缀，目录/artifactId/包名/
+启动类/`spring.application.name` 全部同步）：原模块 6 个 `@RabbitListener` 全写在启动类里并夹着大段注释代码，
+所有队列 `durable=false, autoDelete=true`（broker 重启丢消息、最后消费者断开队列即删），
+`putRequest2Queue` 改共享 `RabbitTemplate` 的 exchange 造成并发污染且**忽略入参**、永远发硬编码路由，
+配置开了 confirm/returns/mandatory 却没有任何回调（消息静默丢失），默认 JDK 序列化，
+`application-dev.properties` 硬编码 `amqp://admin:admin@…`，端口 8080 与其它模块冲突，
+测试是十几个"发送后打印"且依赖外网 broker，无 README。
+已重写为：`RabbitTopology`（交换机/队列/路由键唯一出处）+ `RabbitTopologyConfig`（全部 durable、
+`deadLetterExchange`/`deadLetterRoutingKey`）+ `RabbitConverterConfig`（JSON + 实体包信任名单）+
+`RabbitTemplateConfig`（给自动配置模板挂 confirm/returns）+ `ReliablePublisher`（UUID messageId、
+`PERSISTENT`、等 confirm future、`!isAck()` 与 `getReturned()!=null` 分别抛异常）+
+`OrderService`/`OrderCreatedListener`/`StockResultListener`（两跳）+ `NoticeListener`（fanout 双队列）+
+`IdempotencyStore`（先查后写、成功才记）+ `OrderController`（POST 建单返回 202）+ ProblemDetail 异常处理 + README。
+依赖上删掉 `spring-boot-starter-integration` 与 `spring-integration-test`，补 `spring-boot-starter-validation`、
+`asura-test`（test）；`asura-test` 新增 `testcontainers-rabbitmq`。
+**本轮测试逼出两个真 bug**：① 幂等检查写在处理之前（`firstSeen`），消费失败重试时被自己判成重复消息直接 ack，
+既不重试也进不了死信队列，等于静默丢失——改成 `isProcessed`/`markProcessed` 两阶段；
+② JSON 转换器的信任名单在 4.2 的 Jackson 3 映射器里是**包名精确 `equals`**，`org.asura.rabbitmq.*`
+这类通配符无效，消息带 `__TypeId__` 时读自己的实体直接抛 `not in the trusted packages`，
+必须原样列出 `org.asura.rabbitmq.domain`。另外转换器 `@Bean` 与"构造器注入 `RabbitTemplate`"写在同一个
+配置类会构成构造器循环依赖（`Requested bean is currently in creation`），必须拆两个类。
+测试：`RabbitTopologyConfigTest` 3 条 + `IdempotencyStoreTest` 3 条单元，`OrderFlowIT`/`PublishFailureIT`/
+`DeadLetterIT`/`FanoutIT` 共 7 条集成（Testcontainers `rabbitmq:4-management`、`AbstractRabbitIntegrationTest`），全部通过。
 
 ### 4.3 第三批：行为与结构
 

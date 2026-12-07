@@ -1,0 +1,41 @@
+package org.asura.rabbitmq.listener;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.asura.rabbitmq.config.RabbitTopology;
+import org.asura.rabbitmq.domain.StockResult;
+import org.asura.rabbitmq.service.OrderService;
+import org.asura.rabbitmq.support.IdempotencyStore;
+import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.amqp.support.AmqpHeaders;
+import org.springframework.messaging.handler.annotation.Header;
+import org.springframework.stereotype.Component;
+
+/**
+ * 订单服务：消费库存结果，推进订单状态。
+ *
+ * <p>这就是"消息驱动"的基本闭环：订单 → 库存 → 结果 → 订单状态，每一步都通过 broker 解耦。</p>
+ */
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class StockResultListener {
+
+    private final OrderService orderService;
+    private final IdempotencyStore idempotencyStore;
+
+    @RabbitListener(queues = RabbitTopology.STOCK_RESULT_QUEUE)
+    public void onStockResult(StockResult result, @Header(AmqpHeaders.MESSAGE_ID) String messageId) {
+        if (idempotencyStore.isProcessed(messageId)) {
+            log.info("重复投递，跳过: messageId={}", messageId);
+            return;
+        }
+        if (result.success()) {
+            orderService.markStockConfirmed(result.orderId());
+        } else {
+            orderService.markStockFailed(result.orderId());
+        }
+        // 处理成功了才记；抛异常的分支不会走到这里
+        idempotencyStore.markProcessed(messageId);
+    }
+}
