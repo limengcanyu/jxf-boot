@@ -1,0 +1,108 @@
+package org.asura.tree.service;
+
+import lombok.extern.slf4j.Slf4j;
+import org.asura.tree.domain.TreeCriteria;
+import org.asura.tree.domain.TreeNode;
+import org.springframework.stereotype.Service;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 树查询：先建树，再按条件剪枝。
+ *
+ * 规则：
+ * - 不传条件返回整棵树；
+ * - 传 folderId 只返回该节点的子树，文件夹自身始终保留；
+ * - name / type 对节点逐个匹配，文件夹只要"自身命中或有命中的后代"就保留，保证层级路径完整；
+ * - 返回的是深拷贝，调用方改结果不会污染原始数据。
+ */
+@Slf4j
+@Service
+public class TreeQueryService {
+
+    private final TreeBuilder builder;
+
+    public TreeQueryService(TreeBuilder builder) {
+        this.builder = builder;
+    }
+
+    public List<TreeNode> query(List<TreeNode> flatNodes, TreeCriteria criteria) {
+        List<TreeNode> forest = builder.build(flatNodes);
+        if (criteria == null || criteria.isEmpty()) {
+            return forest;
+        }
+
+        String name = trimToNull(criteria.getNameKeyword());
+        String type = trimToNull(criteria.getType());
+        String folderId = trimToNull(criteria.getFolderId());
+
+        if (folderId != null) {
+            TreeNode folder = find(forest, folderId);
+            if (folder == null) {
+                log.debug("folderId={} 不存在，返回空结果", folderId);
+                return List.of();
+            }
+            TreeNode filtered = filter(folder, name, type);
+            return filtered == null ? List.of() : List.of(filtered);
+        }
+
+        List<TreeNode> result = new ArrayList<>();
+        for (TreeNode root : forest) {
+            TreeNode filtered = filter(root, name, type);
+            if (filtered != null) {
+                result.add(filtered);
+            }
+        }
+        return result;
+    }
+
+    private TreeNode filter(TreeNode node, String name, String type) {
+        List<TreeNode> keptChildren = new ArrayList<>();
+        for (TreeNode child : node.getChildren()) {
+            TreeNode kept = filter(child, name, type);
+            if (kept != null) {
+                keptChildren.add(kept);
+            }
+        }
+
+        boolean selfMatched = matchesName(node, name) && matchesType(node, type);
+        if (selfMatched || (node.isFolder() && !keptChildren.isEmpty())) {
+            TreeNode copy = TreeBuilder.copyShallow(node);
+            copy.setChildren(keptChildren);
+            return copy;
+        }
+        return null;
+    }
+
+    private boolean matchesName(TreeNode node, String name) {
+        if (name == null) {
+            return true;
+        }
+        return node.getName() != null && node.getName().toLowerCase().contains(name.toLowerCase());
+    }
+
+    private boolean matchesType(TreeNode node, String type) {
+        return type == null || type.equals(node.getType());
+    }
+
+    private TreeNode find(List<TreeNode> nodes, String id) {
+        for (TreeNode node : nodes) {
+            if (id.equals(node.getId())) {
+                return node;
+            }
+            TreeNode found = find(node.getChildren(), id);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private String trimToNull(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim();
+    }
+}
