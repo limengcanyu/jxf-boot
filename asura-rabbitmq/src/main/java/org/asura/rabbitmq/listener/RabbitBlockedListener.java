@@ -1,4 +1,4 @@
-package org.asura.rabbitmq.producer.listener;
+package org.asura.rabbitmq.listener;
 
 import com.rabbitmq.client.BlockedListener;
 import lombok.extern.slf4j.Slf4j;

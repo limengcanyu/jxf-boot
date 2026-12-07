@@ -4,7 +4,7 @@
 
 每个模块的目标是**生产级可用的示例**：别人可以照抄，抄到项目里不出事。
 
-按六条判定，全部满足才算达标：
+按七条判定，全部满足才算达标：
 
 | # | 维度 | 判定方式 |
 | :--- | :--- | :--- |
@@ -14,6 +14,7 @@
 | 4 | 示例在主代码 | 核心示例不能只存在于测试目录 |
 | 5 | 可测 | `*Test` 无外部依赖且有真实断言，`*IT` 归 integration profile |
 | 6 | 文档一致 | `ARCHITECTURE.md` 的描述与实际代码相符 |
+| 7 | 结构清晰 | 包按职责划分：分层包（config/domain/mapper/service/web）为骨架，横切关注点单独成包（如 tenant），业务异常进 `service.exception`、请求体进 `web.dto`，不留 `support` 这类混装包 |
 
 ## 2. 现状基线（2026-12-07 扫描，81 个模块）
 
@@ -35,10 +36,14 @@
 1. 审计（只读）：列出真 bug、该优化的点、该补测试的点，给出改动范围
 2. 立基线：先把现有行为钉成测试（含失败路径）
 3. 修问题：测试从红到绿
-4. 优化：向六条标准靠拢，测试保持绿
-5. 收口：更新本文档与 `ARCHITECTURE.md`，单独提交
+4. 功能优化：向第 1~6 条标准靠拢，测试保持绿
+5. 类结构优化：按第 7 条把包重新归位——横切关注点（多租户、审计、限流）从 `support` 这类杂包抽成独立包，
+   业务异常移到 `service.exception`，请求/响应体移到 `web.dto`，转换器进 `converter`；
+   只移动文件不改行为，移动后必须重跑全部测试。这一步单独提交，便于 review 时只关注结构
+6. 收口：更新本文档与 `ARCHITECTURE.md`，单独提交
 
-验收：`mvn -pl <module> -am test` 绿、秒级、无新增运行时依赖、行为不变（修 bug 除外）。
+验收：`mvn -pl <module> -am test` 绿、秒级、无新增运行时依赖、行为不变（修 bug 除外）；
+有 `*IT` 的模块还要跑 `mvn -pl <module> -am verify -Pintegration`。
 
 ## 4. 批次计划
 
@@ -52,7 +57,7 @@ jwt（已完成）、jackson（已完成）、guava（已完成）、hutool（�
 
 ### 4.2 第二批：中间件（引入 Testcontainers）
 
-redis（已完成）、redisson（已完成）、mongodb（已完成）、postgresql（已完成）、rabbitmq-producer、kafka、elasticsearch。
+redis（已完成）、redisson（已完成）、mongodb（已完成）、postgresql（已完成）、rabbitmq（原 rabbitmq-producer）、kafka、elasticsearch。
 
 共性问题：测试硬依赖本机中间件；`asura-redisson` 有 7 处异常打印；`asura-http-client` 的 `ResourceServiceImpl` 直接 `printStackTrace`。
 

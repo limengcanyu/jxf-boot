@@ -1,6 +1,6 @@
-package org.asura.rabbitmq.producer.controller;
+package org.asura.rabbitmq.controller;
 
-import org.asura.rabbitmq.producer.service.RabbitMQService;
+import org.asura.rabbitmq.service.RabbitMQService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;

@@ -1,6 +1,6 @@
-package org.asura.rabbitmq.producer.service.impl;
+package org.asura.rabbitmq.service.impl;
 
-import org.asura.rabbitmq.producer.service.RabbitMQService;
+import org.asura.rabbitmq.service.RabbitMQService;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;

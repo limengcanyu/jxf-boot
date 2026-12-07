@@ -1,7 +1,7 @@
-package org.asura.rabbitmq.producer;
+package org.asura.rabbitmq;
 
-import org.asura.rabbitmq.producer.entity.User;
-import org.asura.rabbitmq.producer.listener.RabbitConnectionListener;
+import org.asura.rabbitmq.entity.User;
+import org.asura.rabbitmq.listener.RabbitConnectionListener;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.Test;
 import org.springframework.amqp.core.AmqpAdmin;
@@ -17,7 +17,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 
 @Slf4j
 @SpringBootTest
-class AsuraRabbitmqProducerApplicationTests {
+class AsuraRabbitmqApplicationTests {
 
     @Autowired
     private AmqpAdmin amqpAdmin;

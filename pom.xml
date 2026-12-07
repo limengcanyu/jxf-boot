@@ -73,7 +73,7 @@
         <module>asura-poi</module>
         <module>asura-postgresql</module>
         <module>asura-pulsar</module>
-        <module>asura-rabbitmq-producer</module>
+        <module>asura-rabbitmq</module>
         <module>asura-redis</module>
         <module>asura-redis-jedis</module>
         <module>asura-redis-reactive</module>

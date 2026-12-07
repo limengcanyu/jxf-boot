@@ -1,6 +1,6 @@
-package org.asura.rabbitmq.producer;
+package org.asura.rabbitmq;
 
-import org.asura.rabbitmq.producer.entity.User;
+import org.asura.rabbitmq.entity.User;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.boot.SpringApplication;
@@ -10,10 +10,10 @@ import org.springframework.messaging.handler.annotation.SendTo;
 
 @Slf4j
 @SpringBootApplication
-public class AsuraRabbitmqProducerApplication {
+public class AsuraRabbitmqApplication {
 
 	public static void main(String[] args) {
-		ConfigurableApplicationContext applicationContext = SpringApplication.run(AsuraRabbitmqProducerApplication.class, args);
+		ConfigurableApplicationContext applicationContext = SpringApplication.run(AsuraRabbitmqApplication.class, args);
 //        String[] beanDefinitionNames = applicationContext.getBeanDefinitionNames();
 //        for (String name : beanDefinitionNames) {
 //            log.debug(name);

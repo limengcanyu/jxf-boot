@@ -1,4 +1,4 @@
-package org.asura.rabbitmq.producer.config;
+package org.asura.rabbitmq.config;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.*;

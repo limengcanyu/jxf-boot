@@ -89,7 +89,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-kafka-streams` | Kafka Streams | 流式聚合示例 |
 | `asura-rocketmq` | rocketmq-client 5.5 | 生产/消费、顺序消息、事务消息（示例以测试代码为主） |
 | `asura-pulsar` | Spring Pulsar | Pulsar 生产消费示例 |
-| `asura-rabbitmq-producer` | Spring AMQP 4.x | `RabbitTemplate`、交换机/队列声明、监听器 |
+| `asura-rabbitmq` | Spring AMQP 4.x | `RabbitTemplate`、交换机/队列声明、监听器 |
 
 ### 2.8 工作流与调度
 
@@ -191,7 +191,6 @@ asura-boot (父 POM，parent = spring-boot-starter-parent 4.2.0)
 | `-deps` | 依赖聚合 POM | `asura-webmvc-deps` |
 | `-bom` | 版本管理 BOM | `asura-bom` |
 | `-interface` | 跨模块共享接口 | `asura-redisson-interface` |
-| `-producer` | 生产者侧示例 | `asura-rabbitmq-producer` |
 | `-structure` | 工程结构示例 | `asura-ddd-structure` |
 | `-samples` | 同一主题下多种实现合集 | `asura-database-samples` |
 

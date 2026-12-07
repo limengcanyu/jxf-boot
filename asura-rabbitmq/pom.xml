@@ -9,7 +9,7 @@
 		<version>1.0.0-SNAPSHOT</version>
 	</parent>
 
-	<artifactId>asura-rabbitmq-producer</artifactId>
+	<artifactId>asura-rabbitmq</artifactId>
 
 	<dependencies>
 		<dependency>

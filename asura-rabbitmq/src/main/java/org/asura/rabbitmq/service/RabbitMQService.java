@@ -1,4 +1,4 @@
-package org.asura.rabbitmq.producer.service;
+package org.asura.rabbitmq.service;
 
 /**
  * description:

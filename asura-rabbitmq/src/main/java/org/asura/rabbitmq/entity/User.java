@@ -1,4 +1,4 @@
-package org.asura.rabbitmq.producer.entity;
+package org.asura.rabbitmq.entity;
 
 import lombok.Data;
 
