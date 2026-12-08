@@ -203,7 +203,7 @@ must/filter 分工、排序分页、`track_total_hits`，聚合走底层 `Elasti
 
 ### 4.3 第三批：行为与结构
 
-flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async（已完成）、schedule（已完成）、sse（已完成）、security、modulith-structure、ddd-structure。
+flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async（已完成）、schedule（已完成）、sse（已完成）、security（已完成）、modulith-structure、ddd-structure。
 
 共性问题：只测上下文能启动；security 配置里有明文密钥；modulith 的 service 与 listener 用打印代替日志。
 
@@ -376,6 +376,61 @@ curl 验证了 `event:connected`、`id:1 event:order-status data:{...}`、`:keep
 `data: ... \n event: ...`，虽然规范不要求顺序，但和所有示例不一致，读起来别扭；
 `SseEmitter` 支持在 handler 返回前 early send（内部缓存 builder），所以欢迎事件可以同步发；
 测试读 SSE 流必须放独立线程，否则 `readLine()` 会把测试线程挂死。
+
+`asura-security` 处理结果：691 行，起步就起不来——`@MapperScan("com.spring.boot.security.mapper")`
+扫的是不存在的包（本模块包名是 `org.asura.security`），注入 `UserMapper` 时直接
+`NoSuchBeanDefinitionException`，说明这个模块自改包名后**从未被完整启动过**。
+修好扫描包之后，实测暴露的问题比预期严重：
+
+1. **`@PreAuthorize` 全部无效**。控制器上写了 `@PreAuthorize("hasRole('ADMIN')")`，但没有任何
+   `@EnableMethodSecurity`，注解被静默忽略：普通用户打 `/api/test/admin` 返回 200。这是本模块最重的一处。
+2. **未认证回 403 而不是 401**。没配 `authenticationEntryPoint`，Spring Security 用
+   `Http403ForbiddenEntryPoint`，"没带令牌"和"权限不够"对客户端是同一个码。
+3. **CORS 一条都没生效**。`corsConfigurationSource` bean 写了 20 行，但 filter chain 上没 `.cors(...)`，
+   实测带 `Origin` 的预检响应里没有任何 `Access-Control-*` 头。而且它是 `patterns("*")` +
+   `allowCredentials(true)`，本来也不该这么配。
+4. **注册接口能造出空账号**。`@Valid` 加在 `User` 实体上，实体一个约束注解都没有，
+   `{"username":"","password":""}` 返回 200，库里留下 `username=''` 的记录；重复注册回 400（应 409）；
+   注册后**不授任何角色**（关联代码被注释掉），新用户登录成功但处处 403。
+5. **`JwtUtil` 解析两次**（取用户名一次、校验过期一次），`secret.getBytes()` 用平台默认字符集，
+   跨机器部署会签验不一致；没有 `issuer`，别的系统用同一密钥签的令牌也能进。
+6. **`JwtAuthenticationFilter` 标了 `@Component`**：`Filter` 的 bean 会被 Boot 自动注册进 servlet 容器，
+   与 `addFilterBefore` 的那一个并存，执行顺序不再受控。
+7. `GlobalExceptionHandler` 有 `Exception.class` 兜底：实测 `GET /api/nope` 回 500，
+   并把 `No static resource api/nope for request '/api/nope'.` 原样吐给客户端。
+8. `User` 实体同时是 `UserDetails` 和请求体（lombok `@Data`），`toString()` 会打密码哈希；
+   `service` 预置了 interface + impl；`dev` 用文件式 H2 + `sql.init.mode=always`（第二次启动撞主键）；
+   `logging.level.com.spring.boot.security` 包名写错（死配置）；端口 8080，与其它示例冲突。
+
+重写为"JWT + RBAC"：`SecurityProperties`（`@Validated`，密钥 <64 字符启动即失败）+
+`JwtTokenService`（HS512、`requireIssuer`、`clockSkewSeconds`、UTF-8 取字节）+ `JwtAuthenticationFilter`
+（非 bean，失败只挂 request attribute）+ `SecurityProblemWriter`（401/403 统一 problem+json，
+带 `WWW-Authenticate`，区分"过期/无效"）+ `@EnableMethodSecurity`（`/api/users/{username}` 用
+`#username == authentication.name or hasRole('ADMIN')` 做行级授权，`/api/admin/**` 走 URL 规则）+
+持久化与主体分离（`UserAccount` / `UserPrincipal` / `AuthenticatedUser`）+ 注册在同一事务里
+建账号并授 `ROLE_USER`（授不上直接抛，不留无角色账号）+ 请求体全部换成带校验的 record；
+H2 改内存库、`db/schema.sql` + 幂等 `db/data.sql` 种子（alice/admin/禁用 bob）、
+`application-prod.yml` 全走环境变量且 `sql.init.mode=never`；端口 8104；附 130 行演示页。
+
+踩坑（都是实测出来的，不是推测）：
+- **`authenticatedUser` 必须实现 `AuthenticatedPrincipal`**。第一版用普通 record 当 principal，
+  `authentication.name` 取到的是整段 `toString()`（`AbstractAuthenticationToken.getName()` 的
+  取值顺序是 UserDetails → AuthenticatedPrincipal → Principal → toString），
+  于是 `#username == authentication.name` 恒为 false，本人看自己的资料返回 403，日志无异常。
+- **Spring Security 7 会往 authorities 里加 `FACTOR_PASSWORD`**（`FactorGrantedAuthority`，
+  表示"本会话使用密码因子"）。第一版直接把全部 authorities 写进 JWT，令牌里出现
+  `"roles":["ROLE_USER","FACTOR_PASSWORD"]`，前端角色列表多一项。按 `ROLE_` 前缀过滤才干净。
+- **Boot 4 用 Jackson 3（`tools.jackson`）**，自动配置只暴露 `tools.jackson.databind.json.JsonMapper`，
+  注入 `com.fasterxml.jackson.databind.ObjectMapper` 拿不到 bean（该类型只是被其它依赖带上 classpath）。
+- **JWT 的 exp 是秒级 NumericDate**，拿 `Instant.equals` 断言签发值会差几百纳秒，测试要按秒对齐。
+- `GET /api/users`（管理员列表）不能用 `findAll` 后逐行查角色，会变成 N+1；列表只返摘要。
+
+测试：`JwtTokenServiceTest`（5 条单元）+ `RegisterRequestValidationTest`（5 条单元，直接跑
+Bean Validation）+ `AuthIT`（8 条）+ `AuthorizationIT`（8 条），全绿。IT 用 `RANDOM_PORT` +
+JDK `HttpClient` 走完整过滤器链，覆盖了"未知用户与密码错文案完全相同"（防用户名枚举）、
+"过期令牌与坏令牌的 title 不同"、"本人可看自己、看别人 403"（同时证明方法级鉴权生效）、
+"禁用后旧令牌仍可用但无法重新登录"（刻意断言现状）。jar 冒烟核对过 401 的
+`WWW-Authenticate: Bearer`、CORS 预检对允许/未授权来源分别 200/403、禁用账号登录 403 problem+json。
 
 ### 4.4 第四批：数据访问
 

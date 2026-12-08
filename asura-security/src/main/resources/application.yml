@@ -1,32 +1,43 @@
 server:
-  port: 8080
+  port: 8104
 
 spring:
   application:
-    name: security-demo
-  profiles:
-    active: dev # 默认激活开发环境
+    name: asura-security
+  datasource:
+    # 内存库：每次启动都是干净数据。换成文件库（jdbc:h2:file:./data/xxx）再配合
+    # spring.sql.init.mode=always，第二次启动就会撞主键——示例库没必要给自己埋这个坑。
+    url: jdbc:h2:mem:security;MODE=MySQL;DATABASE_TO_UPPER=false;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
   sql:
     init:
-      schema-locations: classpath:db/schema.sql # 初始化数据库脚本
-      mode: always # 总是执行初始化脚本
+      mode: always
+      schema-locations: classpath:db/schema.sql
+      data-locations: classpath:db/data.sql
 
-# MyBatis Plus 配置
 mybatis-plus:
   configuration:
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl # 打印SQL日志
+    map-underscore-to-camel-case: true
   global-config:
+    banner: false
     db-config:
-      id-type: auto # 主键策略
+      id-type: auto
 
-# JWT 配置
-jwt:
-  secret: mySecretKey123456789012345678901234567890123456789012345678901234567890 # 请使用更安全的密钥管理方式
-  expiration: 86400000 # 24小时 (毫秒)
+app:
+  security:
+    jwt:
+      issuer: asura-security
+      # 演示用默认值，77 个字符（HS512 要求 ≥64 字节）。
+      # 生产必须通过环境变量 JWT_SECRET 覆盖，见 application-prod.yml。
+      secret: ${JWT_SECRET:asura-security-dev-only-secret-0123456789-abcdefghijklmnopqrstuvwxyz-ABCDEFGH}
+      ttl: 15m
+      clock-skew: 30s
+    cors:
+      allowed-origins:
+        - http://localhost:5173
 
 logging:
-  pattern:
-    console: ${CONSOLE_LOG_PATTERN:-%clr(%d{yyyy-MM-dd HH:mm:ss.SSS}){faint} %clr(${LOG_LEVEL_PATTERN:-%5p}) %clr(${PID:- }){magenta} %clr(---){faint} %clr([%15.15t]){faint} %clr(%-40.40logger{39}){cyan} %4line %clr(:){faint} %m%n${LOG_EXCEPTION_CONVERSION_WORD:-%wEx}}
   level:
-    com.spring.boot.security: DEBUG
-    org.springframework.security.web: DEBUG
+    org.asura.security: INFO

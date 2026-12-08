@@ -1,24 +1,16 @@
 package org.asura.security.config;
 
-import com.baomidou.mybatisplus.annotation.DbType;
-import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
-import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import org.mybatis.spring.annotation.MapperScan;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-@MapperScan("com.spring.boot.security.mapper") // 扫描Mapper接口
+/**
+ * Mapper 扫描。
+ * <p>
+ * {@code value} 必须写本模块真实的包名。写错时应用不是"扫不到 Mapper 就跳过"，
+ * 而是在注入 {@code UserAccountMapper} 时抛 {@code NoSuchBeanDefinitionException}，
+ * 整个上下文起不来。
+ */
 @Configuration
+@MapperScan("org.asura.security.persist")
 public class MybatisPlusConfig {
-
-    /**
-     * 新的分页插件,一缓和二缓遵循mybatis的规则,需要设置 MybatisConfiguration#useDeprecatedExecutor = false 避免缓存出现问题(该属性会在旧插件移除后一同移除)
-     */
-    @Bean
-    public MybatisPlusInterceptor mybatisPlusInterceptor() {
-        MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();
-        interceptor.addInnerInterceptor(new PaginationInnerInterceptor(DbType.H2)); // 根据实际数据库类型调整
-        return interceptor;
-    }
-
 }

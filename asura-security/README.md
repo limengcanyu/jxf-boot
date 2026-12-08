@@ -1,57 +1,220 @@
-项目结构 (Maven):
-src
-├── main
-│   ├── java
-│   │   └── com
-│   │       └── example
-│   │           └── securitydemo
-│   │               ├── SecurityDemoApplication.java
-│   │               ├── config
-│   │               │   ├── CorsConfig.java
-│   │               │   ├── MybatisPlusConfig.java
-│   │               │   └── SecurityConfig.java
-│   │               ├── controller
-│   │               │   ├── AuthController.java
-│   │               │   └── TestController.java
-│   │               ├── entity
-│   │               │   ├── Role.java
-│   │               │   └── User.java
-│   │               ├── exception
-│   │               │   ├── GlobalExceptionHandler.java
-│   │               │   └── UserNotFoundException.java
-│   │               ├── mapper
-│   │               │   ├── RoleMapper.java
-│   │               │   └── UserMapper.java
-│   │               ├── service
-│   │               │   ├── impl
-│   │               │   │   ├── RoleServiceImpl.java
-│   │               │   │   └── UserServiceImpl.java
-│   │               │   ├── RoleService.java
-│   │               │   └── UserService.java
-│   │               └── util
-│   │                   └── JwtUtil.java
-│   └── resources
-│       ├── application.yml
-│       ├── application-dev.yml
-│       ├── application-prod.yml
-│       └── db
-│           └── schema.sql
-└── test
-└── java
-└── com
-└── example
-└── securitydemo
-└── SecurityDemoApplicationTests.java
+# asura-security
 
-如何运行
-* 确保环境: 安装JDK 17+, Maven 3.x+
-* 创建项目: 使用IDE (如IntelliJ IDEA) 或 start.spring.io 创建一个Maven项目，使用上述 pom.xml 依赖。
-* 复制代码: 将以上代码片段复制到对应的目录和文件中。
-* 构建: 在项目根目录下运行 mvn clean install。
-* 运行: 运行 SecurityDemoApplication 类的 main 方法，或使用 mvn spring-boot:run。
-* 测试:
-  * 访问 http://localhost:8080/h2-console (使用JDBC URL jdbc:h2:mem:testdb) 可以查看H2数据库。
-  * 使用API工具 (如Postman) 测试 /api/auth/register 和 /api/auth/login 接口。
-  * 使用获取到的JWT Token测试 /api/test/user 和 /api/test/admin 接口。
-这个项目提供了一个坚实的基础，您可以根据具体业务需求进行扩展，例如添加更复杂的RBAC模型、OAuth2集成、Redis缓存Token等。
+JWT + RBAC 的完整落地示例：登录拿令牌、带令牌访问、角色控制到"这一行数据能不能看"。
 
+- 端口：**8104**
+- 演示页：`http://localhost:8104/`（登录后可点各个接口，直接看到 200 / 401 / 403 的差别）
+- 演示账号：`alice / password123`（ROLE_USER）、`admin / password123`（ROLE_ADMIN）、
+  `bob / password123`（已禁用，用来验证 403）
+
+## 1. 目录结构
+
+```
+org.asura.security
+├── AsuraSecurityApplication
+├── config/
+│   ├── SecurityProperties      app.security.jwt.* / cors.*，@Validated 启动期校验
+│   ├── SecurityConfig          filter chain、@EnableMethodSecurity、CORS、PasswordEncoder
+│   └── MybatisPlusConfig       @MapperScan（写错包名会导致上下文起不来）
+├── persist/
+│   ├── UserAccount             持久化对象，**不实现 UserDetails**
+│   └── UserAccountMapper       按用户名查、查角色名、授角色、启停
+├── security/
+│   ├── UserPrincipal           登录期主体（含密码哈希，toString 已遮蔽）
+│   ├── AuthenticatedUser       令牌期主体（不含任何密码材料）
+│   ├── JwtTokenService         签发/解析，HS512 + issuer 校验 + 时钟偏移
+│   ├── JwtAuthenticationFilter Bearer 令牌 → SecurityContext
+│   ├── AuthFailure             区分"过期"与"无效"
+│   └── SecurityProblemWriter   过滤器链上的 401/403（problem+json）
+├── service/
+│   ├── AccountService          注册（建账号 + 授默认角色，同一事务）、查询、启停
+│   ├── AccountDetailsService   登录期加载账号与角色
+│   ├── AccountSnapshot         详情视图模型
+│   ├── AccountSummary          列表视图模型（不带角色，避免 N+1）
+│   └── exception/              DuplicateUsernameException、AccountNotFoundException
+└── web/
+    ├── AuthController          /api/auth/login、/register、/me
+    ├── UserController          /api/users/{username}（@PreAuthorize 行级）、/api/users（仅 ADMIN）
+    ├── AdminController         /api/admin/**（URL 级规则保护）
+    ├── dto/                    Login/Register/SetEnabled 请求，Token/User/Me 视图
+    └── exception/              ApiExceptionHandler（RFC 9457，无 Exception 兜底）
+```
+
+## 2. 启动
+
+```bash
+mvn -pl asura-security -am spring-boot:run
+```
+
+H2 内存库 + `db/schema.sql` + `db/data.sql`，启动即有一份可登录的数据，进程退出即清空。
+
+## 3. 接口
+
+### 登录
+
+```bash
+curl -s -X POST localhost:8104/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"alice","password":"password123"}'
+```
+
+```json
+{
+  "accessToken": "eyJhbGciOiJIUzUxMiJ9...",
+  "tokenType": "Bearer",
+  "expiresAt": "2026-12-08T12:38:05.656791Z",
+  "username": "alice",
+  "roles": ["ROLE_USER"]
+}
+```
+
+`expiresAt` 一定要返回：前端能在过期之前换取新令牌，而不是等某个请求突然 401 再猜。
+
+### 注册
+
+```bash
+curl -s -X POST localhost:8104/api/auth/register -H 'Content-Type: application/json' \
+  -d '{"username":"newcomer","password":"password123","email":"n@example.com","fullName":"New"}'
+```
+
+`201` + `{"username":"newcomer","email":"n@example.com","fullName":"New","enabled":true,"roles":["ROLE_USER"]}`
+
+### 带令牌访问
+
+```bash
+TOKEN=...   # 上面的 accessToken
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8104/api/auth/me
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8104/api/users/alice    # 200
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8104/api/users/admin    # 403
+curl -s -H "Authorization: Bearer $TOKEN" localhost:8104/api/users          # 403（仅 ADMIN）
+```
+
+### 管理端
+
+```bash
+ADMIN=$(curl -s -X POST localhost:8104/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"password123"}' | sed -E 's/.*"accessToken":"([^"]+)".*/\1/')
+
+curl -s -H "Authorization: Bearer $ADMIN" localhost:8104/api/users
+curl -s -X PUT localhost:8104/api/admin/users/bob/enabled \
+  -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' -d '{"enabled":false}'
+```
+
+### 错误响应
+
+所有错误都是 `application/problem+json`：
+
+| 场景 | 状态码 | `title` |
+| :--- | :--- | :--- |
+| 没带令牌 | 401 | 未认证（响应头 `WWW-Authenticate: Bearer`） |
+| 令牌过期 | 401 | 凭据已过期 |
+| 令牌被篡改 / 签发方不符 | 401 | 凭据无效（`WWW-Authenticate: Bearer error="invalid_token"`） |
+| 密码错 / 用户不存在 | 401 | 登录失败（两者文案完全相同） |
+| 账号被禁用 | 403 | 账号不可用 |
+| 角色不够 | 403 | 权限不足 |
+| 用户名重复 | 409 | 用户名已存在 |
+| 字段校验失败 | 400 | 参数校验失败（带 `errors` 数组） |
+
+## 4. 容易踩的坑
+
+1. **`@EnableMethodSecurity` 少了，`@PreAuthorize` 会被静默忽略**。改造前这个模块就是这样：
+   `@PreAuthorize("hasRole('ADMIN')")` 写在控制器上，普通用户照样 200。没有警告、没有日志，
+   只有"为什么谁都能进管理员接口"这一个问题。加完它，`/api/users/{username}` 才会真的拦人。
+2. **没写 `-parameters` 编译，`#username` 全部为 null**。方法级 SpEL 靠参数名取值，
+   注解处理器把参数名擦掉之后表达式恒为 false——表现是"本人看自己的资料也 403"。
+   本仓库在根 pom 里统一开了 `-parameters`。
+3. **`authentication.name` 的取值顺序是 UserDetails → AuthenticatedPrincipal → Principal → `toString()`**。
+   令牌认证的 principal 如果是个普通 record（前三种都不沾），`name` 会变成整段 toString，
+   于是 `#username == authentication.name` 永远不成立。**实现 `AuthenticatedPrincipal` 并返回用户名**。
+4. **认证成功后的 authorities 不只包含角色**。Spring Security 7 会追加
+   `FACTOR_PASSWORD`（`FactorGrantedAuthority`），表示"本会话用了密码因子"。
+   直接把它塞进 JWT 的 `roles` 声明，前端拿到的角色列表就多一项 `FACTOR_PASSWORD`。
+   按 `ROLE_` 前缀过滤，或改用 `hasAuthority` 语义。
+5. **只查用户不查角色，就得到"登录成功但处处 403"**。`loadUserByUsername` 必须把角色一起带上；
+   权限集为空时日志里什么都没有，只有一句 403。
+6. **过滤器类不要标 `@Component`**。`Filter` 的 bean 会被 Boot 自动注册到 servlet 容器，
+   与 `addFilterBefore` 里的那一个重复存在，执行顺序也不再由 security 链决定。
+   直接在配置里 `new` 一个实例、只挂进链。
+7. **未认证默认回 403 而不是 401**。不开 formLogin/httpBasic 时，Spring Security 用
+   `Http403ForbiddenEntryPoint`，于是"没登录"和"权限不够"对客户端是同一个状态码。
+   配 `exceptionHandling().authenticationEntryPoint(...)`，并带上 RFC 6750 要求的 `WWW-Authenticate`。
+8. **定义了 `CorsConfigurationSource` bean 不等于 CORS 生效**。必须 `http.cors(...)` 把它接进链；
+   否则响应里一个 `Access-Control-*` 头都没有，跨域前端全程被浏览器拦。
+   本次改造前就是这个状态：bean 写了 20 行，一条都没起作用。
+9. **`allowCredentials(true)` 与 `allowedOrigins("*")` 不能共存**——浏览器直接拒绝。
+   列具体来源；`allowedOriginPatterns("*")` 虽然能跑，但等于任何站点都能带着凭证打你的接口。
+10. **BCrypt 只使用密码前 72 字节**，超出部分静默丢弃。UTF-8 一个汉字 3 字节，
+    100 个汉字的"强密码"实际只有前 24 个字生效。所以 `@Size(max = 64)` 是安全上限，不是随意限制。
+11. **登录失败不能区分"用户不存在"和"密码错"**。`DaoAuthenticationProvider` 默认把
+    `UsernameNotFoundException` 折叠成 `BadCredentialsException`，别自己把它解包回 404。
+12. **校验注解光写不生效**。改造前的注册接口 `@Valid` 加在实体上，实体一个约束注解都没有，
+    于是空用户名、空密码都能注册成功——数据里躺着一个 `username=''` 的账号。
+    请求体用专门的 record（`RegisterRequest`），而不是复用实体。
+13. **`spring.sql.init.mode=always` 配文件式 H2 会脏**。第二次启动撞唯一键、种子用户登不上，
+    只有删掉 `./data` 才好。示例用 `jdbc:h2:mem:...`，每次启动都是干净数据。
+14. **`@ExceptionHandler(Exception.class)` 兜底会把 404 变 500**，还会把内部异常消息原文回给客户端
+    （改造前打到 `/api/nope` 返回 `{"message":"No static resource api/nope for request '/api/nope'."}`）。
+    只翻译自己的业务异常，框架异常交给 `ResponseEntityExceptionHandler`。
+15. **生产不能靠应用启动去建表**。`application-prod.yml` 里 `spring.sql.init.mode=never`，
+    结构变更走 Flyway/Liquibase；否则一次重启就有机会改 schema，回滚时无从对照。
+
+## 5. 鉴权是怎么走的
+
+```
+POST /api/auth/login
+  AuthController → AuthenticationManager → DaoAuthenticationProvider
+      → AccountDetailsService.loadUserByUsername  (查用户 + 查角色)
+      → BCrypt 比对
+  → 签发 JWT {iss, sub, jti, iat, exp, roles}
+  ← 200 {accessToken, expiresAt, roles}
+
+GET /api/users/alice   Authorization: Bearer <token>
+  JwtAuthenticationFilter → 验签 + exp + iss → AuthenticatedUser(sub, roles) → SecurityContext
+  → AuthorizationFilter（URL 规则：/api/** 需认证）
+  → @PreAuthorize("#username == authentication.name or hasRole('ADMIN')")
+      false → AccessDeniedException → ExceptionTranslationFilter → 403 problem+json
+  没有 Authorization 头 → AuthenticationEntryPoint → 401 + WWW-Authenticate
+```
+
+两层规则的划分是刻意的：**URL 级管"这个路径谁能进"（`/api/admin/**`），方法级管"这条数据谁能看"**
+（`#username == authentication.name`）。URL 规则表达不了后者，只能写死在方法上。
+
+## 6. 测试
+
+```bash
+# 单元：10 条（令牌 5 + 请求校验 5），不启 Spring
+mvn -B -pl asura-security -am test
+
+# 集成：16 条，随机端口 + JDK HttpClient 走完整过滤器链，不用 Docker
+mvn -B -pl asura-security -am verify -Pintegration
+```
+
+- `JwtTokenServiceTest`（5 条）：签发-解析往返、过期被拒、换密钥被拒、异地签发方被拒、载荷被篡改被拒。
+  其中"过期"用负 TTL 签，比 `Thread.sleep` 赌时间可靠。
+- `RegisterRequestValidationTest`（5 条）：直接跑 Bean Validation，覆盖空用户名、非法字符、
+  短密码、坏邮箱——这些规则在接口测试里通常只碰到一两条。
+- `AuthIT`（8 条）：登录返令牌与角色、密码错 401、未知用户与密码错**文案完全相同**（防枚举）、
+  禁用账号 403、注册 201 且能立刻用新账号登录并访问自己、重复注册 409、弱密码 400、坏 JSON 400。
+- `AuthorizationIT`（8 条）：无令牌 401 + `WWW-Authenticate`、坏令牌"凭据无效"、过期令牌"凭据已过期"、
+  看自己 200、看别人 403（这条同时证明 `@EnableMethodSecurity` 生效）、普通用户打管理端 403、
+  管理员可列表、**禁用后旧令牌仍有效但无法重新登录**（刻意断言现状，避免误以为禁用能立即踢人）。
+
+## 7. 上生产前请自查
+
+1. **`JWT_SECRET` 必须是真随机**，≥64 字节，走密钥管理（KMS / Vault / Secret Manager），
+   不要进 Git、不要跨环境复用。配置类做了 `@Size(min = 64)`，prod profile 不给默认值——缺了就启动失败。
+2. **令牌有效期**。15 分钟是常见折中；要更长的会话，用"短期 access token + 长期 refresh token"，
+   并且 refresh token 要能吊销（存库、一次性使用、绑定设备指纹）。
+3. **无状态令牌没有"立即失效"**。禁用账号、改角色、改密码之后，旧令牌在过期前都还有效。
+   需要即时生效时：每次请求查一次用户状态（多一次查询），或维护版本号/撤销列表（多一次存储查询）。
+4. **令牌放哪里**。`localStorage` 一次 XSS 就全丢；优先 HttpOnly + Secure + SameSite Cookie
+   （此时必须开 CSRF 保护），或内存 + refresh token。
+5. **`bob` 这类禁用只影响登录**，不给"已在线的会话"做任何处理——上生产要明确这条边界。
+6. **密码策略与限流**。示例只校验长度。生产还需要：弱密码字典、登录失败次数限制/锁定、
+   按 IP 与账号双维度限流（否则撞库只受 CPU 限制）。
+7. **审计日志**：登录成功/失败、权限拒绝、账号启停都要留痕（谁、什么时候、从哪个 IP），
+   但**日志里绝不能出现明文密码或完整令牌**。
+8. **`ddl-auto` 与 `sql.init` 在生产都应为 none/never**，结构变更走迁移脚本并纳入评审。
+9. **方法级鉴权的表达式要能被测试覆盖**。`@PreAuthorize` 写错时不会有编译错误，
+   只会安静地"全放开"或"全拒绝"，所以每个表达式至少要有一条 200 和一条 403 的用例。
+10. **区分认证与授权的前端契约**：401 → 清凭证去登录；403 → 提示无权限，不要跳登录页。
