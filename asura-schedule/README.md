@@ -1,0 +1,174 @@
+# asura-schedule
+
+Quartz 的示例：一个结算批处理任务，覆盖真实项目里最容易出事的四件事——
+任务持久化（重启不丢）、禁止并发重入、失败重试有上限、运维能暂停/补跑。
+
+- 端口：**8102**
+- JobStore：**JDBC**（H2 内存库，`QRTZ_*` 表真实存在）
+- 入口：`GET /api/jobs`、`POST /api/jobs/{jobName}/run-once`、`GET /api/settlements/summary`
+
+## 1. 目录结构
+
+```
+org.asura.schedule
+├── AsuraScheduleApplication        启动类
+├── config/
+│   ├── ScheduleProperties          schedule.settlement.*（cron、批量、重试上限）
+│   └── QuartzJobConfig             ApplicationRunner 里幂等注册任务
+├── domain/                         SettlementRecord（不可变 record）、SettlementStatus
+├── persist/InMemorySettlementRepository  待结算数据（换库只换这个类）
+├── service/
+│   ├── SettlementService           批处理：逐条兜异常、失败计数、超限转 DEAD
+│   ├── SettlementJobAdmin          注册/暂停/恢复/立即执行/状态查询
+│   └── exception/                  SettlementException、JobNotRegisteredException
+├── job/SettlementJob               @DisallowConcurrentExecution + @Async 无关的纯 Quartz Job
+├── support/JobExecutionRecorder    最近执行记录 + 并发计数（供 API 与测试断言）
+└── web/                            Controller + dto + ProblemDetail 处理器
+```
+
+`SettlementService` 是纯业务，完全不认识 Quartz——所以它能脱离调度框架单测（`SettlementServiceTest` 4 条不启 Spring）。
+Job 只做三件事：记开始、调 service、在 `finally` 里记结果。
+
+## 2. 启动
+
+```bash
+mvn -pl asura-schedule -am spring-boot:run
+```
+
+启动约 4 秒。日志里能看到三行，缺一行就说明没生效：
+
+```
+已注册任务 job=asura.settlementJob
+已挂载 cron 触发器 cron=0/2 * * * * ? 下次触发=Tue Dec 08 19:51:14 CST 2026
+结算任务执行完成 job=settlementJob processed=5 trigger=settlementJobTrigger
+```
+
+`QRTZ_JOB_DETAILS`、`QRTZ_TRIGGERS`、`QRTZ_LOCKS` 这些表在 H2 里是真实存在的（`initialize-schema: always` 自动建），
+不是 `RAMJobStore` 的内存结构。
+
+## 3. 接口
+
+### 任务状态
+
+```bash
+curl -s localhost:8102/api/jobs
+```
+
+```json
+{"jobName":"settlementJob","cron":"0/2 * * * * ?","triggerState":"NORMAL",
+ "nextFireTime":"2026-12-08T11:51:20Z","previousFireTime":"2026-12-08T11:51:18Z",
+ "recentExecutions":3,
+ "lastExecution":{"startedAt":"2026-12-08T11:51:18.008314Z","costMillis":147,"processed":2,
+                  "error":null,"workerThread":"asura-schedule_Worker-3"}}
+```
+
+`triggerState` 是 Quartz 自己的状态机：`NORMAL` 正常挂着、`PAUSED` 已暂停、`BLOCKED` 上一轮还在跑
+（`@DisallowConcurrentExecution` 的直接表现）、`NONE` 没挂触发器。看 `BLOCKED` 频繁出现，说明单轮跑得比周期还慢。
+
+### 手动补跑 / 暂停 / 恢复
+
+```bash
+curl -X POST localhost:8102/api/jobs/settlementJob/run-once   # 202
+curl -X POST localhost:8102/api/jobs/settlementJob/pause      # 200，triggerState 变 PAUSED
+curl -X POST localhost:8102/api/jobs/settlementJob/resume     # 200，回到 NORMAL
+```
+
+`run-once` 返回 202：任务已提交给调度器，执行结果要去 `lastExecution` 里看。
+
+### 结算单
+
+```bash
+curl -s 'localhost:8102/api/settlements?status=DEAD'
+curl -s localhost:8102/api/settlements/summary
+curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，方便反复演示
+```
+
+种子数据 6 条，其中 `ORD-1004ERR`、`ORD-1005ERR` 两笔必然失败（模拟通道拒绝对账）。
+`batch-size=5` 时跑三轮的结果：
+
+```json
+{"counts":{"PENDING":0,"DONE":4,"FAILED":0,"DEAD":2},"total":6}
+```
+
+第一轮取 5 条（成功 3、失败 2），第二轮取剩下 1 条成功 + 2 条失败的（成功 1、失败 2 → 转 DEAD），
+第三轮没有可取的（返回空批次）。所以 4 条 DONE、2 条 DEAD、attempts 恰好 3。
+
+### 错误响应
+
+| 场景 | 状态码 | `title` |
+| :--- | :--- | :--- |
+| 任务名不存在 | 404 | 任务不存在 |
+| 无触发器时暂停/恢复 | 404 | 任务不存在 |
+
+## 4. 容易踩的坑
+
+1. **默认 JobStore 是 `RAMJobStore`，重启任务全丢**。`spring.quartz.job-store-type=jdbc` 才有持久化——
+   也是集群的前提。但要注意 `initialize-schema: always` 只适合嵌入式库：MySQL/PG 上表已存在会启动失败，
+   生产应设 `never`，用官方 `tables_*.sql` 走 Flyway/Liquibase 迁移。
+2. **`@Scheduled` 与 Quartz 是两套东西**。`@Scheduled` 轻、但任务定义写在代码里、没有持久化、没法暂停、
+   重启就重来；Quartz 换来的是任务可查、可暂停、可补跑、可集群。只跑一个 `@Scheduled(fixedRate)` 就够的场景，
+   别硬上 Quartz（多 11 张表和一套调度器）。
+3. **`@DisallowConcurrentExecution` 标在 Job 类上，不是配置文件里**。没有它，周期比执行时间短时，
+   两个线程会同时改同一批数据。它还有个副作用很值得知道：执行期间该任务的**所有触发器**状态都是 `BLOCKED`，
+   所以"查状态时看到 BLOCKED"不等于坏了。
+4. **Job 实例由 Quartz 创建，不是 Spring bean**。Boot 用 `SpringBeanJobFactory` 做属性/setter 注入，
+   `@Autowired` 字段或 setter 可以，**构造器注入不行**（会拿到 null 依赖再 NPE）。
+   也正因为如此，Job 必须无状态：任何跨次执行的计数都要落库或放 `JobDataMap`。
+5. **重试次数一定要持久化**。放 Job 字段里，进程一重启就归零，坏数据会被无限重试。
+   本模块把 `attempts` 存在记录上，到 `max-retry` 转 `DEAD`，之后不再被 `findRetryable` 捞起。
+6. **misfire 策略要显式写**。默认是 `SMART_POLICY`，看着聪明实际行为依赖触发器类型；批处理建议
+   `withMisfireHandlingInstructionDoNothing()`——错过就跳过。补跑往往比漏跑更危险：
+   一停机两小时后恢复，补跑会把两小时的数据一次灌给下游。
+7. **批量任务逐条兜异常，别让整批回滚**。一条坏数据抛出去，`processBatch` 后面的记录全不处理，
+   看起来"任务失败了"，实际是"1 条坏数据卡住了 5 条好数据"。
+8. **`triggerJob()` 与 cron 触发是两条路**。手动补跑创建的是一次性 `SimpleTrigger`（日志里是 `MT_xxx`），
+   不影响 cron 的下次触发时间；但它同样受 `@DisallowConcurrentExecution` 约束，会排队。
+9. **停机维护时要 `pause`，不是改 cron 再发版**。改 cron 意味着重新部署，而部署期间正在跑的任务会被硬砍。
+   先 `pause`、等在跑的结束、再发版，是更安全的顺序。
+10. **别把 `spring.quartz.properties` 写成 `quartz.properties` 文件**。两者都生效，但文件在 classpath 上时
+    会覆盖 Boot 的配置项，排障时很容易"改了 yml 没反应"。
+
+## 5. 测试
+
+```bash
+# 单元：4 条，不启 Spring
+mvn -B -pl asura-schedule -am test
+
+# 集成：12 条（3 存储 + 3 执行行为 + 5 HTTP + 1 cron 自动触发），约 12 秒，不需要 Docker
+mvn -B -pl asura-schedule -am verify -Pintegration
+```
+
+- `SettlementServiceTest`（4 条）：坏数据不影响同批其它记录、失败累计到上限转 DEAD 且不再被捞起、
+  `batch-size` 生效、全部结算完后返回空批次。
+- `QuartzJobStoreIT`（3 条）：`QRTZ_JOB_DETAILS` 里有行（证明不是 RAMJobStore）、
+  `auto-register=false` 时只建任务不挂触发器、`SettlementJob` 上确实有 `@DisallowConcurrentExecution`。
+- `ScheduleJobIT`（3 条）：`runOnce` 真的执行（线程名来自 `asura-schedule_Worker`）、
+  **连续触发两次的 `maxConcurrent` 恒为 1**（删掉注解立刻变 2）、暂停后触发被拒、恢复后能跑。
+- `ScheduleApiIT`（5 条）：状态字段齐全、`run-once` 202 后状态里出现执行记录、未知任务 404、
+  暂停/恢复改变 `triggerState`、按状态过滤结算单。
+- `ScheduleTriggerIT`（1 条）：cron 每 1 秒真触发，不做任何手动干预。这条防的是"注册了任务但触发器没生效"——
+  其它用手动触发的测试完全看不出来。
+
+异步等待一律 `Wait.until`，没有 `Thread.sleep` 赌时间；cron 设成凌晨 3 点（测试期不会自动触发），
+只有那条专门验证触发的测试才用 1 秒周期。
+
+## 6. 上生产前请自查
+
+1. **表要先迁移再启动**。`QRTZ_*` 共 11 张表，`initialize-schema` 只适合嵌入式库；
+   生产用 `tables_mysql.sql` / `tables_postgres.sql` 进版本库，升级 Quartz 大版本时核对表结构变更。
+2. **集群要配齐四项**：`jobStore.isClustered=true`、`instanceId=AUTO`、`clusterCheckinInterval`（默认 7500ms）、
+   以及数据库账号对 `QRTZ_LOCKS` 的写权限。少一项的表现是"两个节点同时跑同一个任务"，而不是启动报错。
+3. **线程数按任务类型分池**。`threadPool.threadCount=4` 是 demo 值；短任务可以大，长任务（分钟级）
+   要单独建 Scheduler，否则一个慢任务把线程占满，其它准点任务全部延迟。
+4. **任务必须幂等**。Quartz 保证"至少执行一次"，不是"恰好一次"：misfire、节点重启、
+   集群抢占都可能让同一周期跑两次。用业务唯一键或状态机兜底，别指望调度器。
+5. **时钟要同步**。集群里节点时间差超过 `misfireThreshold` 会互相抢触发。用 NTP，
+   并且把 `misfireThreshold` 设得比正常抖动大。
+6. **`JobExecutionRecorder` 只是内存快照**，重启即清空。生产要把执行结果写表（任务名、开始/结束、耗时、结果）
+   并接指标告警；`processed=0` 连续多轮、`error` 持续非空，都是该告警的信号。
+7. **长任务要能中断**。`@DisallowConcurrentExecution` 保证不重入，但一个卡死的任务会永远占着 `BLOCKED`。
+   给下游调用设超时，必要时用 `scheduler.interrupt(jobKey)` 打断（Job 里要响应 `InterruptedException`）。
+8. **选型**：单机定时 + 少量任务，`@Scheduled` 就够；需要可观测、可暂停、可集群，Quartz；
+   需要分片、失败重试、可视化编排和跨语言执行器，上 XXL-JOB / PowerJob 这类调度中心。
+   本模块原先还留了一个 XXL-JOB 的空壳启动类（无依赖、无示例），已删除——要接 XXL-JOB 是另一件事，
+   需要 `xxl-job-core`、执行器注册与调度中心，不该混在 Quartz 示例里。

@@ -103,4 +103,10 @@
   关键用例是 `voidAsyncFailureIsRecorded`（`@Async void` 抛错后 recorder 里必须出现记录，
   删掉 `AsyncConfigurer` 立刻红）与 `TenantContextTest` 里"先 prime 线程再设租户 → 无装饰器读不到"
   （证明 TTL 只在提交时抓快照，不是全局可见）。
+- `asura-schedule`：已整改完成，`SettlementServiceTest`（4 条单元）+ `QuartzJobStoreIT`（3 条存储契约）+
+  `ScheduleJobIT`（3 条执行行为）+ `ScheduleApiIT`（5 条 HTTP）+ `ScheduleTriggerIT`（1 条 cron 自动触发），
+  可作为"定时任务"的参考样例：**把时间变成可控输入**——用例里 cron 设成凌晨 3 点（测试期不会触发），
+  全部用 `runOnce` 驱动；只有专门验证触发的那一条用 1 秒周期并 `Wait.until`。关键用例是
+  `concurrentTriggersAreSerialized`（连续触发两次，`maxConcurrent` 必须为 1，删掉 `@DisallowConcurrentExecution` 立刻红）
+  与 `jobIsPersistedInQuartzTables`（查 `QRTZ_JOB_DETAILS` 有行，证明不是 `RAMJobStore`）。
 - 其余模块的空壳测试，随模块优化逐个处理。

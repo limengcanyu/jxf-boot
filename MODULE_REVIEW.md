@@ -203,7 +203,7 @@ must/filter 分工、排序分页、`track_total_hits`，聚合走底层 `Elasti
 
 ### 4.3 第三批：行为与结构
 
-flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async（已完成）、schedule、sse、security、modulith-structure、ddd-structure。
+flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async（已完成）、schedule（已完成）、sse、security、modulith-structure、ddd-structure。
 
 共性问题：只测上下文能启动；security 配置里有明文密钥；modulith 的 service 与 listener 用打印代替日志。
 
@@ -319,6 +319,31 @@ IT 约 11 秒，不用 Docker；jar 启动 4 秒，curl 验证了概览并行（
 `orTimeout` 触发的 `exceptionally` 跑在调度线程上，没有 TTL 上下文，租户要在请求线程先取好再传入；
 `clean package` 前若 target 里残留旧的 `application.properties`，它会压过 `application.yml`
 （本次冒烟就打到 8080 才发现）。
+
+`asura-schedule` 处理结果：全模块 52 行——两个 `@SpringBootApplication`（`org.asura.quartz`、`org.asura.xxl.job`）
+加两个 `contextLoads` 空壳，没有任何任务、没有任何调度配置。问题是"挂了个调度模块的名字，什么也没教"：
+（1）`AsuraXxlJobApplication` 是纯占位，pom 里没有 `xxl-job-core`，也没有执行器配置，启动起来什么都不做；
+（2）pom 的 `spring-boot-maven-plugin` 写死 `mainClass` 为 Quartz 那个启动类，另一个启动类永远不能直接运行，
+而两个 `@SpringBootApplication` 同处一个模块本身就说明"这里没有一个真实场景"；
+（3）`application.properties` 只有 `spring.application.name`，Quartz 用默认的 `RAMJobStore`——
+就算补了任务，进程一停也全丢，而这正是定时任务最需要示例的部分；
+（4）没有覆盖任何一个真实痛点：并发重入、失败重试、错过触发（misfire）、运维暂停/补跑；
+（5）测试是 `contextLoads`，连"任务注册成功没有"都不验证。
+
+重写为结算批处理任务：`job-store-type=jdbc` + H2（`initialize-schema=always`，`QRTZ_*` 表真实存在），
+`SettlementJob` 标 `@DisallowConcurrentExecution`，`SettlementService` 逐条兜异常、失败计数落库、
+达到 `max-retry` 转 `DEAD` 不再重试；`SettlementJobAdmin` 提供幂等注册、暂停/恢复、`triggerJob` 补跑与状态查询
+（下次/上次触发时间、最近执行记录、`@DisallowConcurrentExecution` 导致的 `BLOCKED` 态）；
+`JobExecutionRecorder` 记最近 50 次执行与最大并发数，让"跑了没跑、跑了多久"成为可断言事实；
+cron、批量、重试上限、单条模拟耗时全部外置到 `schedule.settlement.*`；错误体 RFC 9457，未知任务 404；端口 8102。
+XXL-JOB 那个空壳启动类删除（无依赖、无示例，接入 XXL-JOB 是另一件事），选型边界写进 README 第 6 节。
+测试：`SettlementServiceTest`（4 条单元）+ `QuartzJobStoreIT`（3 条存储契约：`QRTZ_JOB_DETAILS` 有行、
+无触发器时不挂 cron、注解确实在）+ `ScheduleJobIT`（3 条行为：runOnce 真执行、连续触发 `maxConcurrent` 恒为 1、
+暂停后触发被拒）+ `ScheduleApiIT`（5 条 HTTP）+ `ScheduleTriggerIT`（1 条 cron 真自动触发），全绿，IT 约 12 秒，
+不用 Docker；jar 启动 4 秒，curl 验证了三轮跑完 6 条（4 DONE / 2 DEAD）、暂停 3 秒无新增执行、恢复后补跑、404。
+踩坑补充：`Scheduler` 没有按 `TriggerKey` 取时间的 API，要先 `getTrigger()` 再读；
+任务执行期间该任务的触发器状态是 `BLOCKED` 而不是 `NORMAL`（查状态时极易误判为故障）；
+Job 实例由 Quartz 创建，只支持字段/setter 注入，构造器注入会拿到 null 依赖。
 
 ### 4.4 第四批：数据访问
 
