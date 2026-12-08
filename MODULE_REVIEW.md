@@ -203,7 +203,7 @@ must/filter 分工、排序分页、`track_total_hits`，聚合走底层 `Elasti
 
 ### 4.3 第三批：行为与结构
 
-flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async（已完成）、schedule（已完成）、sse（已完成）、security（已完成）、modulith-structure、ddd-structure。
+flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async（已完成）、schedule（已完成）、sse（已完成）、security（已完成）、modulith-structure（已完成）、ddd-structure。
 
 共性问题：只测上下文能启动；security 配置里有明文密钥；modulith 的 service 与 listener 用打印代替日志。
 
@@ -431,6 +431,45 @@ JDK `HttpClient` 走完整过滤器链，覆盖了"未知用户与密码错文�
 "过期令牌与坏令牌的 title 不同"、"本人可看自己、看别人 403"（同时证明方法级鉴权生效）、
 "禁用后旧令牌仍可用但无法重新登录"（刻意断言现状）。jar 冒烟核对过 401 的
 `WWW-Authenticate: Bearer`、CORS 预检对允许/未授权来源分别 200/403、禁用账号登录 403 problem+json。
+
+`asura-modulith-structure` 处理结果：620 行，`verify()` 能过、6 个测试"全绿"，但全是空壳：
+`UserMapper`/`OrderMapper`/`InventoryMapper` 是 `@Component` 假实现（`selectById` 直接 `new User(userId,"akuma")`，
+`insert` 是空方法）；`OrderServiceImpl.createOrder` 直接 `return 0L`；`OrderEventPublisher`、`InventoryApiService`
+（及 impl）、`CustomException`、`JsonUtil`、`ProductLostEvent` 全是空类/空接口；5 处 `System.out.println` 当日志；
+自造 `R<T>` 响应包装；`GET /create` 用 `@RequestBody`；端口 8080；pom 引了完全没用的
+`spring-cloud-starter-openfeign` 与 hutool，而 `spring-boot-starter-data-jdbc`、H2、`spring-modulith-starter-jdbc`
+虽然引了却没真正用上。
+测试同样是假的：`asyncPlaceOrder(Scenario)` 先自己调 service，再用 `scenario.publish(...)` 发一个同样的事件再等它到达——
+**测的是自己发自己收**；`syncCreateOrder` 用 Java `assert`（默认 JVM 不启用，等于没断言）；`createUser` 无断言；
+`ModulithArchitectureTest` 只 `verify()` + `modules.forEach(System.out::println)`；
+启动类里留着注释掉的代码，注释写着"因为测试会失败所以注释掉"。
+
+重写方案：三个业务模块 user / order / inventory + `shared`（`@ApplicationModule(type = OPEN)`）内核，
+持久化统一用 `JdbcClient`，事件链路是"下单 → 扣库存 → 回写状态"：
+`POST /api/orders` 在事务内 `userApi.requireExists` + 插 PENDING 订单 + 发布 `OrderPlacedEvent`；
+`inventory` 的 listener 用一条 `UPDATE ... WHERE stock >= :q` 扣减并回发 `StockReservedEvent` / `StockShortageEvent`；
+`order` 的 listener 用 `UPDATE ... WHERE status = 'PENDING'` 收口成 CONFIRMED / REJECTED。
+下单返回 **202**（PENDING 未终结），不是 201。事件全部放 `shared` 而不是各模块 `api` 包——
+放各自 `api` 会形成 order ↔ inventory 模块环，`verify()` 当场报 Cycle。端口 8105。
+
+实测踩到的框架行为：
+- **`@ApplicationModuleListener` 上不能再标 `@Transactional`**。它自带 `propagation = REQUIRES_NEW`，
+  再叠一个默认 REQUIRED，Spring Framework 7 在**启动阶段**直接拒绝：
+  `@TransactionalEventListener method must not be annotated with @Transactional unless when declared as REQUIRES_NEW or NOT_SUPPORTED`。
+  这是本模块第一次跑 IT 时全部报错的唯一原因。
+- **`ApplicationModuleIdentifier` 没有 `getName()`**，要取模块名得从 `getBasePackage().getName()` 截最后一段，
+  或直接用 `containsModuleNamed(...)` 断言依赖。
+- `verify()` 只查违规、不查方向：把 `inventory` 反过来依赖 `order` 虽然别扭，但 `verify()` 照样通过，
+  所以测试里额外断言了四条具体依赖关系。
+- `completion-mode: delete` 下投递成功后 `event_publication` 行会被删掉，断言"注册表已清空"等于断言"全部投递成功"；
+  失败时该行变成 `status = 'FAILED'` 并**不会**自动重投（只有重启或手动触发），此时订单停在 PENDING。
+
+测试：`ModulithArchitectureTest`（5 条单元，`verify()` + 模块清单 + `shared` 为 OPEN + 三条依赖方向）+
+`OrderFlowIT`（4 条：202→CONFIRMED 且库存减 2 且注册表清空、下单人不存在 404 且不留订单、`quantity=0` 400、
+商品不存在时事件停在 FAILED 且订单仍 PENDING）+ `OrderRejectedIT`（2 条：库存 0 被拒绝并给出可读原因、
+超量下单不扣成负数），全绿；IT 用 `RANDOM_PORT` + JDK `HttpClient` 走真实端口，`Wait.until` 轮询数据库等事件落地，
+两个 IT 类各用独立 H2 库名。jar 启动 4.7 秒，curl 核对过 PENDING→CONFIRMED（库存 5→3）、
+PENDING→REJECTED（`rejectReason` 带可用数量）、下单人不存在 404、`quantity=0` 400、订单不存在 404。
 
 ### 4.4 第四批：数据访问
 

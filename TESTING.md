@@ -124,4 +124,13 @@
   的 `detail` 必须逐字相同）、`authenticatedUserCannotReadAnotherProfile`（证明 `@EnableMethodSecurity`
   真的生效，删掉注解这条立刻变 200）、`expiredTokenIsUnauthorizedWithExpiredReason` 与
   `malformedTokenIsUnauthorizedWithInvalidTokenReason`（**title 必须不同**，前端据此选择刷新或重登）。
+- `asura-modulith-structure`：已整改完成，`ModulithArchitectureTest`（5 条单元）+ `OrderFlowIT`（4 条）+
+  `OrderRejectedIT`（2 条），可作为"模块化单体"的参考样例：
+  架构测试是**纯单元测试**，`ApplicationModules.of(主类)` 做字节码分析、不启 Spring，成本几十毫秒；
+  但只写 `verify()` 没用——它只查违规不查方向，`inventory` 反过来依赖 `order` 也能过，所以还要断言
+  `getDependencies(...).containsModuleNamed("user")` 为真、`containsModuleNamed("inventory")` 为假。
+  事件链路的 IT 用 `Wait.until` 轮询数据库等状态落地（**不要 `Thread.sleep`**，异步线程的调度不受控）；
+  断言要同时覆盖三件事：订单状态、库存数量、`event_publication` 是否已清空（`completion-mode: delete`
+  下清空即"全部投递成功"）。失败分支那条（商品不存在）**不要断言会重试**——失败事件只是被标成
+  `FAILED` 躺在表里，不自动重投，断言点在"订单仍 PENDING、库存没动"上。
 - 其余模块的空壳测试，随模块优化逐个处理。

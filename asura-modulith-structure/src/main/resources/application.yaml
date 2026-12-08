@@ -1,20 +1,30 @@
+server:
+  port: 8105
+
 spring:
   application:
     name: asura-modulith-structure
+  datasource:
+    # 内存库：每次启动都是干净数据，种子数据由 db/data.sql 幂等插入
+    url: jdbc:h2:mem:modulith;MODE=MySQL;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema.sql
+      data-locations: classpath:db/data.sql
   modulith:
     events:
+      # 投递成功后删除记录。选 keep 可以做审计，但表会一直涨
       completion-mode: delete
-  datasource:
-    driver-class-name: org.h2.Driver
-    url: jdbc:h2:mem:modulithdb;DB_CLOSE_DELAY=-1
-    username: sa
-    password:
-  h2:
-    console:
-      enabled: true
+      jdbc:
+        # 事件发布注册表（event_publication）由 Modulith 自动建表
+        schema-initialization:
+          enabled: true
 
 logging:
   level:
+    org.asura.modulith.structure: INFO
     org.springframework.modulith: INFO
-    com.example.modulith: INFO
-
