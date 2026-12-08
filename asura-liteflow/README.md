@@ -1,0 +1,149 @@
+# asura-liteflow
+
+LiteFlow 2.16 的编排示例：下单链路（校验 → 计价 → 折扣分支 → 扣库存 → 支付 → 并行通知/审计）。
+流程写在规则文件里，Java 只负责"每个节点做什么"。
+
+- 端口：**8100**
+- 规则文件：`src/main/resources/config/flow.el.xml`
+- 入口：`POST /api/orders/place`
+
+## 1. 目录结构
+
+```
+org.asura.liteflow
+├── AsuraLiteflowApplication      启动类（注册 PaymentProperties）
+├── config/PaymentProperties      支付限额配置（demo.payment.single-limit）
+├── domain/                       OrderContext / StockItem / Coupon / PlaceOrderResult
+├── persist/InMemoryStockRepository  库存存储（换数据库只换这个类）
+├── service/
+│   ├── PricingService            计价规则（纯函数，可直接单测）
+│   ├── StockService              查货、扣减、补偿
+│   ├── PaymentGateway            支付渠道（超限额拒付）
+│   ├── OrderFlowService          唯一接触 FlowExecutor 的地方
+│   └── exception/                OrderFlowException 及 4 个子类
+├── flow/                         9 个 LiteFlow 组件，一个节点一个类
+└── web/                          Controller + dto + ProblemDetail 处理器
+```
+
+**组件只做三件事**：从 `OrderContext` 取数、调 service、把结果写回上下文。规则全在 service 里，
+这样计价逻辑可以脱离 LiteFlow 单测（`PricingServiceTest` 4 条不启 Spring）。
+
+## 2. 启动
+
+```bash
+mvn -pl asura-liteflow -am spring-boot:run
+```
+
+启动约 4 秒，无外部依赖。
+
+## 3. 接口
+
+### 下单
+
+```bash
+curl -s -X POST localhost:8100/api/orders/place \
+  -H 'Content-Type: application/json' \
+  -d '{"skuId":"SKU-1","quantity":4,"couponCode":"SAVE50"}'
+```
+
+```json
+{"orderNo":"SO-20261208191938-1768","skuId":"SKU-1","skuName":"机械键盘","quantity":4,
+ "originalAmount":400.00,"discountAmount":50.00,"payableAmount":350.00,
+ "executedNodes":["validate","price","vip","coupon","stock","payment","notify","audit"],
+ "costMillis":2}
+```
+
+`executedNodes` 是这条链真实走过的节点顺序——排查"为什么没打折"时先看它，比翻日志快。
+
+### 预置数据
+
+| SKU | 商品 | 单价 | 库存 |
+| :--- | :--- | :--- | :--- |
+| SKU-1 | 机械键盘 | 100.00 | 10 |
+| SKU-2 | 4K 显示器 | 3999.00 | 3 |
+| SKU-3 | 鼠标垫 | 50.00 | 0 |
+
+### 错误响应
+
+| 场景 | 状态码 | `title` | 附加字段 |
+| :--- | :--- | :--- | :--- |
+| 库存不足 | 409 | 库存不足 | `skuId` / `required` / `available` |
+| 支付超限 | 409 | 支付被拒 | `amount` / `singleLimit` |
+| 商品不存在、未知优惠券 | 400 | 下单失败 | — |
+| 缺字段、字段越界 | 400 | 参数校验失败 | `errors` |
+| JSON 坏掉 | 400 | 请求体格式错误 | — |
+| 组件自己崩了 | 500 | 流程执行失败 | — |
+
+### 规则文件
+
+```xml
+<chain name="orderPlaceChain">
+    THEN(
+        validate,
+        price,
+        IF(vip, vipDiscount, coupon),
+        stock,
+        payment,
+        WHEN(notify, audit)
+    );
+</chain>
+```
+
+改流程只改这个文件：加节点、换顺序、把 `WHEN` 改回串行，都不用动 Java。
+
+## 4. 容易踩的坑
+
+1. **`rollback()` 只对有副作用的节点才有意义**。`stock` 扣了库存就必须能在支付失败时还回去；
+   `price` 只算了个数，不需要 rollback。别给每个组件都写个空 `rollback()` 充数。
+2. **并行节点里共享上下文必须线程安全**。`WHEN` 是真并行（本项目走虚拟线程，日志里能看到 `virtual-72`），
+   `OrderContext.executedNodes` 用 `CopyOnWriteArrayList`，普通 `ArrayList` 会丢记录。
+3. **`IF` 的条件节点必须是 `NodeBooleanComponent`**，并且在条件节点里不要改业务数据——它只负责分流。
+   `processBoolean()` 返回 `true` 走第一个分支。
+4. **业务规则的异常要在组件里抛，不要在组件里 catch 后返回默认值**。链的失败语义靠异常传递；
+   吞掉异常会让 `LiteflowResponse.isSuccess()` 变成 true，重试和补偿全部失灵。
+5. **失败要分清 400/409/500**。库存不足、支付超限是"现在不能做"（409），参数错是 400，
+   组件自己 NPE 才是 500。`OrderFlowService.translate()` 负责这件事，别让 NPE 伪装成"参数错误"。
+6. **Boot 4 的 Jackson 3 对 record 里的原始类型字段很敏感**：请求体少一个 `int`/`boolean` 字段，
+   直接报 `Cannot map null into type boolean`，而它被包装成"请求体无法解析"，指向 JSON 而不是"缺字段"。
+   请求体一律用包装类型 + `@NotNull`（本模块改造前就是这样踩的）。
+7. **`@ExceptionHandler(Exception.class)` 兜底会把框架的 400 变成 500**。只翻译自己的异常，
+   框架异常交给 `ResponseEntityExceptionHandler`。
+8. **规则文件名后缀 `.el.xml` 决定解析方式**。写成 `flow.xml` 会被当成普通 XML（组件式）解析，
+   EL 表达式直接报错。改 `liteflow.rule-source` 时一定要带对后缀。
+9. **`print-execution-log` 默认开着**，每跑一条链刷一串控制台日志。示例里关掉，改用自己的结构化日志。
+10. **不要在组件里互相注入、互相调用**。节点之间只通过上下文通信；组件 A 调组件 B 会让流程藏进代码，
+    规则文件不再可信。
+
+## 5. 测试
+
+```bash
+# 单元：4 条，不启 Spring
+mvn -B -pl asura-liteflow -am test
+
+# 集成：11 条（6 条链路行为 + 5 条 HTTP），约 8 秒，不需要 Docker
+mvn -B -pl asura-liteflow -am verify -Pintegration
+```
+
+- `OrderFlowIT`（6 条）：普通下单的节点顺序与金额、VIP 分支不打券、券满门槛才生效、
+  库存不足不扣成负数、**支付被拒后库存回到 3 且下一单仍能扣**、商品不存在在 `validate` 就拦下。
+- `OrderApiIT`（5 条）：200 契约、库存不足 409 带 `available`、支付被拒 409 带 `singleLimit`、
+  缺字段 400 指向字段、坏 JSON 400 而不是 500。
+- `PricingServiceTest`（4 条）：原价、VIP 九折、券门槛、未知券报错。
+
+最有价值的是 `paymentRejectedRollsBackStock`：它是第 4 节第 1 条坑的回归测试——
+删掉 `StockComponent.rollback()`，这条立即红。
+
+## 6. 上生产前请自查
+
+1. `InMemoryStockRepository` 换成数据库，扣减改成 `UPDATE ... WHERE available >= ?` + 判断影响行数，
+   不要在应用里"先查再改"。
+2. 组件里的 `rollback()` 是**同步补偿**，不是事务。涉及多库/多服务时，回滚本身也会失败，
+   需要补偿重试表或 Saga 编排，别把 LiteFlow 的 rollback 当成分布式事务。
+3. 链路执行默认在调用线程上同步跑（除 `WHEN`）。慢节点要配 `liteflow.thread-executor` 或拆成异步任务，
+   否则一个下游超时会拖垮整个接口。
+4. 规则文件从 `classpath` 改成配置中心/DB（`liteflow.rule-source` 支持多种来源），
+   并确认改规则后 `flowExecutor.reloadRule()` 的生效范围——热更新不该需要重启。
+5. 组件里不要写业务规则的判断链（`if (amount > 300) ...`），一律下沉到 service；
+   测试用 service，不用伪造成"跑一条链看看"。
+6. 需要"某节点失败继续走"时用 `isContinueOnError()`，需要"失败走兜底"时用 `@FallbackCmp`，
+   两者都会掩盖错误，必须在日志和监控里留痕。

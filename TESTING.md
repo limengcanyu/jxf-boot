@@ -93,4 +93,8 @@
   `OrderApiIT`（9 条 HTTP 行为），可作为"状态机回归测试"的参考样例：核心用例是 `stateSurvivesAcrossRequests`
   ——每个请求都会重新 `acquire` 状态机，若 `restore()` 是空实现，第二次 `PAY` 会被接受，这条立刻红；
   其余覆盖终态拒绝、`allowedEvents` 由转移表推导、未知事件 400、缺字段 400。
+- `asura-liteflow`：已整改完成，`PricingServiceTest`（4 条单元）+ `OrderFlowIT`（6 条链路行为）+
+  `OrderApiIT`（5 条 HTTP），可作为"编排框架行为测试"的参考样例：把规则下沉到 service 后规则可单测，
+  链路只断言"跑了哪些节点、算出什么金额"；关键用例是 `paymentRejectedRollsBackStock`——
+  支付被拒后断言库存回到原值、且下一单仍能扣，删掉 `rollback()` 立即红。
 - 其余模块的空壳测试，随模块优化逐个处理。

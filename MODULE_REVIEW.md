@@ -203,7 +203,7 @@ must/filter 分工、排序分页、`track_total_hits`，聚合走底层 `Elasti
 
 ### 4.3 第三批：行为与结构
 
-flowable（已完成）、statemachine（已完成）、liteflow、async、schedule、sse、security、modulith-structure、ddd-structure。
+flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async、schedule、sse、security、modulith-structure、ddd-structure。
 
 共性问题：只测上下文能启动；security 配置里有明文密钥；modulith 的 service 与 listener 用打印代替日志。
 
@@ -262,6 +262,28 @@ flowable（已完成）、statemachine（已完成）、liteflow、async、sched
 jar 启动 3 秒，curl 走完创建→PAY→重复 PAY(409 带 allowedEvents)→SHIP/DELIVER/COMPLETE→完成后 CANCEL(409)。
 踩坑补充：spring-statemachine 4.x **不再自动注册 `StateMachineService`**（3.x 有），必须自己 `@Bean`
 `DefaultStateMachineService`；`Transition` 上没有 `getEvent()`，事件要从 `getTrigger().getEvent()` 取。
+
+`asura-liteflow` 处理结果：原模块 82 行、3 个打印组件（`ACmp/BCmp/CCmp`）+ 一条 `THEN(a,b,c)`，
+`@PostConstruct` 里 execute 一次且**不看返回值**，测试只有一个 `contextLoads`，`HELP.md` 还是 Boot 3.0.1 的链接。
+问题是"能跑但什么也没教"：
+（1）`System.out.println` 当业务输出，跑完没有任何结果可断言，链路失败也看不出来；
+（2）启动即执行一次 demo 流程，既污染启动日志又掩盖"链在哪用"；
+（3）组件里直接写业务，规则与编排糊在一起，改一处要跑整条链才知道有没有坏；
+（4）没有任何失败路径：没有异常、没有 rollback、没有错误响应，"编排框架"最值钱的部分全缺；
+（5）`contextLoads` 空壳，pom 里也没有测试依赖。
+
+重写为一条真实的下单链路：`THEN(validate, price, IF(vip, vipDiscount, coupon), stock, payment, WHEN(notify, audit))`。
+组件只做"取上下文 → 调 service → 回写"，计价/库存/支付规则全部下沉到 service（`PricingService` 可脱离框架单测）；
+`OrderContext` 用 `CopyOnWriteArrayList` 收集执行轨迹（`WHEN` 走虚拟线程真并行，普通集合会丢记录）；
+`StockComponent` 实现 `rollback()`，支付超限时把库存还回去；失败按语义分档（库存不足/支付被拒 409、
+参数错 400、组件崩 500），错误体 RFC 9457 且带 `available`/`singleLimit` 等字段；端口 8100。
+测试：`PricingServiceTest`（4 条单元）+ `OrderFlowIT`（6 条链路行为：节点顺序、VIP 分支、券门槛、
+库存不足、支付被拒后库存回到 3、未知 SKU 早拦截）+ `OrderApiIT`（5 条 HTTP），全绿，IT 约 8 秒，不用 Docker；
+jar 启动 4 秒，curl 验证了普通/VIP/满减三条成功路径与库存不足、支付超限两条失败路径，
+日志里能看到 `virtual-xx` 线程并行执行 notify/audit 以及 `链路失败，库存已回滚`。
+踩坑补充：Boot 4 的 Jackson 3 默认 `FAIL_ON_NULL_FOR_PRIMITIVES`，record 请求体里少一个 `int`/`boolean`
+字段会整体报 `Cannot map null into type boolean`，被包装成"请求体无法解析"——请求体一律用包装类型 + `@NotNull`；
+`liteflow.rule-source` 的后缀决定解析方式，`.el.xml` 才按 EL 解析；`IF` 的条件节点必须是 `NodeBooleanComponent`。
 
 ### 4.4 第四批：数据访问
 

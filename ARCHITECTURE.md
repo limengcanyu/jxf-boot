@@ -96,7 +96,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | :--- | :--- | :--- |
 | `asura-flowable` | Flowable 8 | BPMN 部署与审批流转（请假审批：经理 → HR → 归档）、JavaDelegate/ExecutionListener、历史轨迹与流程图片（端口 8098） |
 | `asura-camunda` | Camunda 7.24 | 流程引擎、Webapp、REST API |
-| `asura-liteflow` | LiteFlow | 规则/组件编排 |
+| `asura-liteflow` | LiteFlow 2.16 | 规则/组件编排（下单链路：串行 + IF 分支 + WHEN 并行 + rollback 补偿，端口 8100） |
 | `asura-statemachine` | Spring StateMachine 4 | 订单状态机（创建→支付→发货→送达→完成，含取消/退款；可执行事件由转移表推导，端口 8099） |
 | `asura-schedule` | Spring Quartz | Quartz 定时任务；XXL-Job 侧仅占位（未引入 `xxl-job-core`） |
 | `asura-temporal` | Temporal SDK 1.41 | 工作流定义、Activity、Worker |
