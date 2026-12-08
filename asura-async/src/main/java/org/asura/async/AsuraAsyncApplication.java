@@ -2,23 +2,14 @@ package org.asura.async;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.context.ApplicationContext;
-import org.springframework.scheduling.annotation.EnableAsync;
 
-
-//@EnableScheduling
-@EnableAsync
+/**
+ * 异步示例：@Async 并行取数、上下文跨线程传递、void 异步的异常兜底、超时降级。
+ */
 @SpringBootApplication
 public class AsuraAsyncApplication {
 
     public static void main(String[] args) {
-        ApplicationContext context = SpringApplication.run(AsuraAsyncApplication.class, args);
-        String[] beanDefinitionNames = context.getBeanDefinitionNames();
-        for (String beanDefinitionName : beanDefinitionNames) {
-            if (beanDefinitionName.toLowerCase().contains("task")) {
-                System.out.println("beanDefinitionName: " + beanDefinitionName);
-            }
-        }
+        SpringApplication.run(AsuraAsyncApplication.class, args);
     }
-
 }

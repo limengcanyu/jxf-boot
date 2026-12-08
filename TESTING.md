@@ -97,4 +97,10 @@
   `OrderApiIT`（5 条 HTTP），可作为"编排框架行为测试"的参考样例：把规则下沉到 service 后规则可单测，
   链路只断言"跑了哪些节点、算出什么金额"；关键用例是 `paymentRejectedRollsBackStock`——
   支付被拒后断言库存回到原值、且下一单仍能扣，删掉 `rollback()` 立即红。
+- `asura-async`：已整改完成，`TenantContextTest`（4 条单元）+ `AsyncBehaviorIT`（3 条行为）+
+  `AsyncApiIT`（5 条 HTTP）+ `AsyncDegradeIT`（1 条降级），可作为"异步与线程池透传"的参考样例：
+  并发、超时、异常这三种"偶尔才出问题"的场景全部可用 `Wait.until` 与计时断言钉住，不启容器、不用 sleep。
+  关键用例是 `voidAsyncFailureIsRecorded`（`@Async void` 抛错后 recorder 里必须出现记录，
+  删掉 `AsyncConfigurer` 立刻红）与 `TenantContextTest` 里"先 prime 线程再设租户 → 无装饰器读不到"
+  （证明 TTL 只在提交时抓快照，不是全局可见）。
 - 其余模块的空壳测试，随模块优化逐个处理。

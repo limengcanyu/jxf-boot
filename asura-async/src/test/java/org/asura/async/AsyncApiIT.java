@@ -1,0 +1,79 @@
+package org.asura.async;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * HTTP 层：租户头是否透传到工作线程、异步受理是否返回 202。
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+class AsyncApiIT {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Test
+    @DisplayName("请求头里的租户会被带进每个异步任务的工作线程")
+    void tenantHeaderReachesWorkers() throws Exception {
+        mockMvc.perform(get("/api/orders/{orderNo}/overview", "SO-100")
+                        .header("X-Tenant-Id", "tenant-abc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.customer.tenant").value("tenant-abc"))
+                .andExpect(jsonPath("$.stock.tenant").value("tenant-abc"))
+                .andExpect(jsonPath("$.shipping.tenant").value("tenant-abc"))
+                .andExpect(jsonPath("$.customer.workerThread").value(org.hamcrest.Matchers.startsWith("asura-async-")));
+    }
+
+    @Test
+    @DisplayName("没有租户头时用 public 兜底，不出现 null 泄漏给下游")
+    void defaultTenantWhenHeaderMissing() throws Exception {
+        mockMvc.perform(get("/api/orders/{orderNo}/overview", "SO-101"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.stock.tenant").value("public"));
+    }
+
+    @Test
+    @DisplayName("异步审计立刻返回 202，不等落库")
+    void auditReturnsAccepted() throws Exception {
+        mockMvc.perform(post("/api/orders/{orderNo}/audit", "SO-102")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason":"客户投诉复核","operator":"ops-1"}""")
+                        .header("X-Tenant-Id", "tenant-x"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.orderNo").value("SO-102"))
+                .andExpect(jsonPath("$.acceptedAt").isNotEmpty());
+    }
+
+    @Test
+    @DisplayName("审计原因缺失时返回 400 并指出字段")
+    void auditWithoutReasonIsRejected() throws Exception {
+        mockMvc.perform(post("/api/orders/{orderNo}/audit", "SO-103")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason":"  "}"""))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0]").value(org.hamcrest.Matchers.containsString("reason")));
+    }
+
+    @Test
+    @DisplayName("请求体不是合法 JSON 时返回 400，而不是 500")
+    void malformedBodyIsRejected() throws Exception {
+        mockMvc.perform(post("/api/orders/{orderNo}/audit", "SO-104")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{bad"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("请求体格式错误"));
+    }
+}

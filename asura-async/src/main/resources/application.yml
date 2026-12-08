@@ -1,0 +1,30 @@
+server:
+  port: 8101
+
+spring:
+  application:
+    name: asura-async
+  mvc:
+    problemdetails:
+      enabled: true
+
+async:
+  pool:
+    # 有界队列 + AbortPolicy：宁可快速失败，也不要堆积到 OOM
+    core-size: 4
+    max-size: 8
+    queue-capacity: 100
+    thread-name-prefix: asura-async-
+    keep-alive: 60s
+  downstream:
+    # 模拟三个下游的耗时，改成 0ms 就能看到"并行几乎无收益"的对照
+    customer-delay: 60ms
+    stock-delay: 90ms
+    shipping-delay: 120ms
+    # 物流允许慢一点，但不能拖垮整个页面
+    shipping-timeout: 5s
+
+logging:
+  level:
+    root: INFO
+    org.asura.async: INFO

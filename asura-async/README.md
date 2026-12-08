@@ -1,0 +1,161 @@
+# asura-async
+
+Spring `@Async` 的示例：订单概览页并行取三个下游（用户 / 库存 / 物流），物流超时只降级这一块；
+另加一个"异步审计"演示 `@Async void` 的异常如何被兜住。
+
+- 端口：**8101**
+- 入口：`GET /api/orders/{orderNo}/overview?skuId=SKU-1`、`POST /api/orders/{orderNo}/audit`
+- 无外部依赖，不用 Docker
+
+## 1. 目录结构
+
+```
+org.asura.async
+├── AsuraAsyncApplication            启动类
+├── config/
+│   ├── AsyncProperties              async.pool.* / async.downstream.*（record，带默认值）
+│   ├── AsyncExecutorConfig          线程池 bean（有界队列 + AbortPolicy + TaskDecorator）
+│   └── AsyncConfigurerConfig        AsyncConfigurer：指定执行器 + 未捕获异常处理器
+├── support/
+│   ├── TenantContext                TransmittableThreadLocal 存租户
+│   ├── TenantTaskDecorator          提交任务时抓快照（TtlRunnable）
+│   └── AsyncFailureRecorder         记录 @Async void 的异常（可断言）
+├── domain/                          CustomerInfo / StockLevel / ShippingStatus / OrderOverview
+├── service/
+│   ├── DownstreamGateway            3 个 @Async 方法，模拟下游
+│   ├── OrderOverviewService         allOf(...).join() 聚合 + 物流 orTimeout 降级
+│   └── AuditService                 @Async void，orderNo 以 FAIL 结尾则抛异常（演示用）
+└── web/                             Controller + dto + ProblemDetail 处理器
+```
+
+`DownstreamGateway` 单独成类不是分层洁癖：**`@Async` 靠代理生效**，同类内部调用会退化成同步执行。
+旧实现把调用方和被调用方写在一个类里，注释还老实写着"本类中其它异步方法不会异步执行"，最后靠 sleep 掩盖。
+
+## 2. 启动
+
+```bash
+mvn -pl asura-async -am spring-boot:run
+```
+
+启动约 4 秒。线程池参数会打在启动日志里，改配置后先看这一行确认生效：
+
+```
+异步线程池已配置 core=4 max=8 queue=100 prefix=asura-async-
+```
+
+## 3. 接口
+
+### 订单概览（并行 + 降级）
+
+```bash
+curl -s -H 'X-Tenant-Id: acme' \
+  'localhost:8101/api/orders/ORD-1/overview?skuId=SKU-1'
+```
+
+```json
+{"orderNo":"ORD-1",
+ "customer":{"customerId":"C-ORD-1","name":"张三","tenant":"acme","workerThread":"asura-async-1"},
+ "stock":{"skuId":"SKU-1","available":42,"tenant":"acme","workerThread":"asura-async-2"},
+ "shipping":{"status":"运输中","degraded":false,"tenant":"acme","workerThread":"asura-async-3"},
+ "costMillis":130}
+```
+
+三个字段里都带 `tenant` 与 `workerThread`，不是给前端看的：它们是**排查异步问题的第一现场**——
+租户没传过去、任务没跑到池里，一眼就能看出来。`costMillis` 同理，
+默认配置（60/90/120ms）下约 130ms，说明是并行取最大而不是三者相加（270ms）。
+
+### 异步审计（202 + 后台执行）
+
+```bash
+curl -s -X POST -H 'Content-Type: application/json' -H 'X-Tenant-Id: acme' \
+  -d '{"reason":"客户投诉复核","operator":"ops-1"}' \
+  localhost:8101/api/orders/ORD-1/audit
+```
+
+```json
+{"orderNo":"ORD-1","acceptedAt":"2026-12-08T11:34:08.982757Z"}
+```
+
+返回 **202** 而不是 200：任务还没做完，别让调用方以为已经落库。
+`reason` 必填（`@NotBlank`），把校验放在入口，后台任务就不用再判空。
+
+### 错误响应
+
+| 场景 | 状态码 | `title` | 附加字段 |
+| :--- | :--- | :--- | :--- |
+| 缺 `reason`、超 128 字 | 400 | 参数校验失败 | `errors` |
+| JSON 坏掉 | 400 | 请求体格式错误 | — |
+| 线程池满（队列 100 用尽） | 503 | 异步任务被拒绝 | — |
+
+503 是这套配置的核心取舍：队列**有界 + `AbortPolicy`**，池满时立刻抛 `TaskRejectedException`，
+翻译成"服务繁忙，请稍后重试"。而不是无限队列——那只是把失败从"现在"推迟到"OOM 那一刻"。
+
+## 4. 容易踩的坑
+
+1. **`TransmittableThreadLocal` 自己不会跨线程池**。它只保证"线程池提交任务时能抓快照"，
+   前提是你真的在提交处包了 `TtlRunnable`。本模块靠 `TenantTaskDecorator` 做这件事；
+   手动 `new Thread()`、或另一个没装装饰器的池，照样拿不到上下文。旧实现只声明了 TTL 就在
+   接口里返回"上下文已传递"，实际一直是 null。
+2. **`@Async` 的异常默认只打一行日志**。`Future`/`CompletableFuture` 的异常调用方 `join()` 时能拿到，
+   但 `void` 方法的异常没有任何返回值可接——必须配 `AsyncUncaughtExceptionHandler`，否则就是"任务没执行，
+   但没人知道"。
+3. **Spring Framework 7 不再自动发现 `AsyncUncaughtExceptionHandler` 类型的 bean**。只声明一个 handler
+   bean 是不生效的（本项目实测：改了配置仍红），必须实现 `AsyncConfigurer` 的
+   `getAsyncUncaughtExceptionHandler()`。想确认自己有没有踩到，就看 `@Async void` 方法抛错后
+   你的 recorder 里有没有东西。
+4. **`AsyncConfigurer.getAsyncExecutor()` 返回哪个池，决定了"没写名字的 `@Async`"跑在哪**。
+   本模块所有 `@Async` 都显式写了 `@Async("asyncTaskExecutor")`，不依赖"容器里恰好只有一个 Executor"。
+5. **队列容量和 `CallerRunsPolicy` 是一对坑**。旧实现 `maxPoolSize=200 + queueCapacity=10 + CallerRunsPolicy`：
+   池一满就把任务回压到 Tomcat 请求线程上执行，接口看起来没报错，实际是"异步变同步、还抢了 Web 线程"。
+6. **`spring.task.execution.*` 只管 Boot 自带的那个执行器**，对自定义 `ThreadPoolTaskExecutor` 完全无效。
+   旧配置在 dev profile 里写了 4 行 `spring.task.execution.*`，和自定义池毫无关系，纯死配置。
+7. **`@ConfigurationProperties` 和 `@Value` 混用等于白写**。类上标了 `async.task` 前缀、字段却用
+   `@Value("${corePoolSize: 10}")`，改 `async.task.core-pool-size` 不会生效，改 `corePoolSize` 才会——
+   而这个名字跟前缀毫无关系。统一用 record + 前缀，一处改全处生效。
+8. **降级体跑在调度线程上**。`orTimeout` 超时后执行 `exceptionally` 的是 `CompletableFuture` 的延时调度线程，
+   那里没有 TTL 上下文，`TenantContext.get()` 只会拿到 null。要在请求线程先取好租户再传进去
+   （`ShippingStatus.unavailable(orderNo, tenant)` 就是这么来的），否则降级数据会丢掉租户。
+9. **别用 `while (!future.isDone()) Thread.sleep(1000)` 等异步结果**。白等一个轮询间隔，
+   还把线程钉死一秒起步。用 `allOf(...).join()`，或者 `future.get(timeout, unit)`。
+10. **日志包名写错，debug 一条都打不出来**。旧实现写的是 `logging.level.com.spring.boot=DEBUG`，
+    而代码里是 `org.asura.async`，等于全程 INFO。调异步问题时先把包名和级别核对一遍。
+
+## 5. 测试
+
+```bash
+# 单元：4 条，不启 Spring
+mvn -B -pl asura-async -am test
+
+# 集成：9 条（3 行为 + 5 HTTP + 1 降级），约 11 秒，不需要 Docker
+mvn -B -pl asura-async -am verify -Pintegration
+```
+
+- `TenantContextTest`（4 条）：TTL 的语义边界。关键一条是"先 prime 线程再设租户 → 无装饰器读不到"，
+  证明 TTL 只在**建线程/提交任务的那一刻**抓快照，不是"设了就全局可见"。
+- `AsyncBehaviorIT`（3 条）：租户进到每个 worker 且线程名前缀是 `asura-async-`；
+  三下游并行总耗时 < 500ms（串行需要 270ms 起步）；**`@Async void` 抛错被 recorder 接住**。
+- `AsyncApiIT`（5 条）：租户头透传到三个字段、无头时 `public` 兜底、审计 202、
+  缺 `reason` 400 并指出字段、坏 JSON 400 而不是 500。
+- `AsyncDegradeIT`（1 条）：物流 500ms / 超时 100ms → 只降级物流字段，整体 < 450ms，
+  且降级体保留了请求线程的租户。
+
+全部等待都用 `Wait.until`（`asura-test`），没有一处 `Thread.sleep` 赌时间——
+异步测试里 sleep 短了会偶发红、长了拖慢构建，是最典型的反模式。
+
+## 6. 上生产前请自查
+
+1. **线程池要按下游 SLA 定，不是按 CPU 核数**。这里的 4/8 只是为了 demo 可观测；
+   真实项目按"峰值并发 × 单任务耗时"估，并且不同下游分池——一个慢下游不该把核心业务的线程吃干。
+2. **`AsyncUncaughtExceptionHandler` 里要接告警**，`AsyncFailureRecorder` 只是把异常留在内存里给测试用。
+   生产环境换成日志 + 指标 + 告警平台，并带上方法名与参数摘要（参数里的敏感字段先脱敏）。
+3. **异步任务不能依赖请求作用域**。`TenantContext` 是手写的 TTL，不是万能的；
+   `RequestContextHolder`、`SecurityContext`、`@RequestScope` bean 在池线程里都拿不到，
+   要么显式传参，要么用装饰器一起带过去。
+4. **异步 + 事务是两件事**。`@Async` 方法不在调用方事务里，`@Transactional` 也不会跨线程传播；
+   需要"提交后再生效"用 `TransactionalEventListener(phase = AFTER_COMMIT)`，别在异步方法里假设数据已提交。
+5. **优雅关闭要配**。`waitForTasksToCompleteOnShutdown(true) + awaitTerminationSeconds(10)`
+   能少丢一批任务，但超过 10 秒的仍会被砍——长任务需要落库/落队列续跑，不能只靠线程池。
+6. **别把 `@Async` 当消息队列用**。进程重启、池满拒绝、任务丢失都没有重试与持久化；
+   需要可靠性时用 MQ 或 `JobRunr`/`Spring Batch`，`@Async` 只适合"丢了也不影响正确性"的旁路任务。
+7. **202 要配查询入口**。既然告诉调用方"已受理"，就得能查"处理完了没"，
+   否则前端只能轮询猜。本模块省掉了这层，真实项目里补一个任务状态表。

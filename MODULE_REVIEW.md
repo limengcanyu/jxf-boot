@@ -203,7 +203,7 @@ must/filter 分工、排序分页、`track_total_hits`，聚合走底层 `Elasti
 
 ### 4.3 第三批：行为与结构
 
-flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async、schedule、sse、security、modulith-structure、ddd-structure。
+flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async（已完成）、schedule、sse、security、modulith-structure、ddd-structure。
 
 共性问题：只测上下文能启动；security 配置里有明文密钥；modulith 的 service 与 listener 用打印代替日志。
 
@@ -284,6 +284,41 @@ jar 启动 4 秒，curl 验证了普通/VIP/满减三条成功路径与库存不
 踩坑补充：Boot 4 的 Jackson 3 默认 `FAIL_ON_NULL_FOR_PRIMITIVES`，record 请求体里少一个 `int`/`boolean`
 字段会整体报 `Cannot map null into type boolean`，被包装成"请求体无法解析"——请求体一律用包装类型 + `@NotNull`；
 `liteflow.rule-source` 的后缀决定解析方式，`.el.xml` 才按 EL 解析；`IF` 的条件节点必须是 `NodeBooleanComponent`。
+
+`asura-async` 处理结果：859 行里"异步"基本是名义上的，十个方法 `task1`~`task9` 命名无语义、
+方法体大段重复，真正的问题都在细节里：
+（1）`doReturnFutureResultTask` 与 `doReturnListenableFutureResultTask` 用 `while (!future.isDone()) Thread.sleep(1000)`
+忙等结果，白等一个轮询间隔还把线程钉死；
+（2）`capResult` 用 `final String[] taskResult` 接回调值却从不读取，一半代码被注释掉；
+（3）`e.printStackTrace()` 吞日志，线上只能看到堆栈不知道是哪个任务；
+（4）`SyncTaskServiceImpl` 的 logger 用错类（`AsyncTaskWithoutResultServiceImpl.class`），日志归属全错；
+（5）`@EnableScheduling` 被注释掉、`ScheduledTaskServiceImpl` 里只有 `System.out.println`，定时任务从来不执行；
+（6）`ContextUtils` 声明了 `TransmittableThreadLocal`，但 `@Async` 用的执行器没装 TTL 装饰器，
+`/doTransmittableThreadLocal` 返回"已传递"实际一直是 null——**最典型的假实现**；
+（7）`DefaultAsyncTaskConfig` 上 `@ConfigurationProperties(prefix = "async.task")` 与字段上的 `@Value("${corePoolSize: 10}")` 混用，
+改带前缀的配置毫无效果；`maxPoolSize=200 + queueCapacity=10 + CallerRunsPolicy` 一满就把任务回压到 Tomcat 线程，
+异步变同步还抢 Web 线程；dev profile 里的 4 行 `spring.task.execution.*` 只作用于 Boot 自带执行器，与自定义池无关，是死配置；
+（8）`@EnableAsync` 在配置类与启动类重复声明；
+（9）`logging.level.com.spring.boot=DEBUG` 包名写错，所有 `logger.debug` 打不出来；
+（10）端口 8080、`contextLoads` 空壳测试、过期 `HELP.md`、字段注入。
+
+重写为"订单概览并行取三个下游 + 物流超时降级"，另加"异步审计 `@Async void` + 未捕获异常记录"。
+线程池参数收进 `AsyncProperties`（record，带默认值），执行器改成有界队列 + `AbortPolicy` +
+`TenantTaskDecorator` + 优雅关闭；上下文透传靠 `TtlRunnable` 在提交处抓快照，不再只声明 TTL 就算完；
+未捕获异常走 `AsyncConfigurer` + `AsyncFailureRecorder`（可直接断言）；`OrderOverviewService` 用
+`allOf(...).join()` 聚合，物流 `orTimeout` 后在请求线程预先捕获的租户上降级，核心数据失败就让它失败；
+接口返回体里带 `tenant` 与 `workerThread`，把"异步到底有没有生效"变成可观测字段；
+错误体 RFC 9457，线程池满 503、坏 JSON 400、缺 `reason` 400 带 `errors`；端口 8101。
+测试：`TenantContextTest`（4 条单元）+ `AsyncBehaviorIT`（3 条行为：租户进 worker、三下游并行 < 500ms、
+`@Async void` 异常被记录）+ `AsyncApiIT`（5 条 HTTP）+ `AsyncDegradeIT`（1 条降级），全绿，
+IT 约 11 秒，不用 Docker；jar 启动 4 秒，curl 验证了概览并行（`costMillis` 约 130ms，串行需 270ms 以上）、
+审计 202、`ORD-FAIL` 的异常记录、坏 JSON 400、空 `reason` 400、物流降级（`degraded=true` 且整体 117ms）。
+踩坑补充：**Spring Framework 7 不再从容器里自动发现 `AsyncUncaughtExceptionHandler` 类型的 bean**，
+只声明 handler 不生效，必须实现 `AsyncConfigurer` 的 `getAsyncUncaughtExceptionHandler()`（字节码确认
+`AbstractAsyncConfiguration` 只有来自 `AsyncConfigurer` 的两个 supplier）；
+`orTimeout` 触发的 `exceptionally` 跑在调度线程上，没有 TTL 上下文，租户要在请求线程先取好再传入；
+`clean package` 前若 target 里残留旧的 `application.properties`，它会压过 `application.yml`
+（本次冒烟就打到 8080 才发现）。
 
 ### 4.4 第四批：数据访问
 
