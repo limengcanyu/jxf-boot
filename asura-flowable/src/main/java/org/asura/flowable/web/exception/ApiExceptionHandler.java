@@ -1,0 +1,86 @@
+package org.asura.flowable.web.exception;
+
+import org.asura.flowable.service.exception.WorkflowException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * 统一异常处理，错误体走 RFC 7807（{@link ProblemDetail}）。
+ *
+ * <p>业务异常自己带着错误码和状态，这里不按异常类型写 switch，
+ * 新增一个异常子类不需要改处理器。错误码放在 {@code properties.code}，客户端按码判断，不要按文案判断。
+ */
+@RestControllerAdvice
+public class ApiExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+    @ExceptionHandler(WorkflowException.class)
+    public ResponseEntity<ProblemDetail> handleWorkflow(WorkflowException e) {
+        log.warn("流程操作失败: code={}, message={}", e.getCode(), e.getMessage());
+        return build(e, e.getStatus(), e.getMessage());
+    }
+
+    /**
+     * 参数校验失败：把字段错误摊平成 {字段: 提示}，前端可以直接标红对应输入框。
+     * 注意不能强转 FieldError——校验不通过的错误也可能是全局的 {@code ObjectError}。
+     */
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ProblemDetail> handleValidation(MethodArgumentNotValidException e) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        e.getBindingResult().getAllErrors().forEach(error -> {
+            String field = error instanceof FieldError fieldError
+                    ? fieldError.getField()
+                    : error.getObjectName();
+            errors.put(field, error.getDefaultMessage());
+        });
+        log.warn("参数校验失败: {}", errors);
+        return build(null, HttpStatus.BAD_REQUEST, "参数校验失败", problem ->
+                problem.setProperty("errors", errors));
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<ProblemDetail> handleIllegalArgument(IllegalArgumentException e) {
+        log.warn("请求参数不合法: {}", e.getMessage());
+        return build(null, HttpStatus.BAD_REQUEST, e.getMessage(), problem ->
+                problem.setProperty("code", "INVALID_REQUEST"));
+    }
+
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ProblemDetail> handleUnexpected(Exception e) {
+        log.error("未预期的异常", e);
+        return build(null, HttpStatus.INTERNAL_SERVER_ERROR, "系统内部错误，请稍后重试",
+                problem -> problem.setProperty("code", "INTERNAL_ERROR"));
+    }
+
+    private ResponseEntity<ProblemDetail> build(WorkflowException source, HttpStatus status, String detail) {
+        return build(source, status, detail, problem -> {
+        });
+    }
+
+    private ResponseEntity<ProblemDetail> build(WorkflowException source,
+                                                HttpStatus status,
+                                                String detail,
+                                                java.util.function.Consumer<ProblemDetail> customizer) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
+        problem.setTitle(status.getReasonPhrase());
+        if (source != null) {
+            problem.setProperty("code", source.getCode());
+        }
+        customizer.accept(problem);
+        return ResponseEntity.status(status)
+                .header(HttpHeaders.CONTENT_TYPE, "application/problem+json")
+                .body(problem);
+    }
+}

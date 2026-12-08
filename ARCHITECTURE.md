@@ -94,7 +94,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-flowable` | Flowable 8 | BPMN 流程部署、任务流转 |
+| `asura-flowable` | Flowable 8 | BPMN 部署与审批流转（请假审批：经理 → HR → 归档）、JavaDelegate/ExecutionListener、历史轨迹与流程图片（端口 8098） |
 | `asura-camunda` | Camunda 7.24 | 流程引擎、Webapp、REST API |
 | `asura-liteflow` | LiteFlow | 规则/组件编排 |
 | `asura-statemachine` | Spring StateMachine 4 | 订单状态机 |

@@ -203,9 +203,32 @@ must/filter 分工、排序分页、`track_total_hits`，聚合走底层 `Elasti
 
 ### 4.3 第三批：行为与结构
 
-flowable、statemachine、liteflow、async、schedule、sse、security、modulith-structure、ddd-structure。
+flowable（已完成）、statemachine、liteflow、async、schedule、sse、security、modulith-structure、ddd-structure。
 
 共性问题：只测上下文能启动；security 配置里有明文密钥；modulith 的 service 与 listener 用打印代替日志。
+
+`asura-flowable` 处理结果：原模块是 21 个引擎 API 的薄封装（529 行的 `ProcessServiceImpl` 一个类包全部），
+8 条基线测试只有 2 条能过。实测出的真 bug：
+（1）BPMN 结束节点挂 `ScriptExecutionListener` + groovy，classpath 里没有脚本引擎，
+任何流程走到结束节点必抛 `Can't find scripting engine for 'groovy'`；
+（2）BPMN 缺 `BPMNDiagram` 图形信息，`ProcessDiagramGenerator` 抛 `NullPointerException: flowNodeGraphicInfo is null`，
+取图接口永远 500；
+（3）历史任务的审批意见永远为空——原实现查 `HistoricDetailQuery` 再空转一圈，意见实际在 comment 表；
+（4）`TaskDTO.candidateUsers/candidateGroups` 永远是空列表，候选组没从 identity link 里取；
+（5）`getProcessInstance` 只查运行时表，流程一结束就报"实例不存在"，且 `endTime` 恒为 null；
+（6）分页参数不校验，`page=0` 直接算出负偏移量；
+（7）三个 `*NotFoundException` 定义了却从不抛出，错误码靠 `ProcessException` 手写字符串；
+（8）`toByteArray` 里 catch 后吞异常返回空数组，取图失败时前端只拿到 0 字节。
+
+重写后：服务按职责拆成 `ProcessInstanceService`／`WorkflowTaskService`／`ProcessDefinitionService`／
+`ProcessHistoryService`／`ProcessDiagramService`（不再有 interface + impl，遵循本仓"不预置接口"的结论），
+转换收敛到 `converter.WorkflowViewConverter`；BPMN 补全 BPMN DI 图形信息，业务动作改 `delegateExpression`
+绑 Spring Bean；错误体换成 RFC 7807（`ProblemDetail`），业务异常自带错误码与 HTTP 状态；
+请求体改 record + jakarta 校验，`action` 非法返回 400；部署前先解析 BPMN，脏 XML 不落库；
+端口统一到 8098，H2 控制台只在 dev profile。测试：`PageResultTest`／`TaskActionTest`（7 条单元）+
+`FlowableProcessIT`（10 条行为）+ `ProcessApiIT`（6 条 HTTP），全绿，IT 约 15 秒，不依赖容器。
+踩坑补充：历史实例状态是小写字符串（`completed` / `cancelled`），人工终止是 `cancelled` 而不是 `terminated`；
+`HistoricTaskInstanceQuery` 会返回仍在办的节点；手写 `process-definition-location-prefix` 会拼出空文件名导致启动失败。
 
 ### 4.4 第四批：数据访问
 
