@@ -89,4 +89,8 @@
   可作为"流程行为测试"与"不要用 `@WebMvcTest` 切片"的参考样例：流程用内存 H2，不需要容器；
   断言落在轨迹（`HistoricActivityInstance`）、变量、实例状态上；HTTP 层只测状态码、错误码和错误体，
   切片测试缺 Jackson/引擎时会退化成 mock 自证。
+- `asura-statemachine`：已整改完成，`OrderTest`/`OrderStatusTest`/`OrderViewTest`（5 条单元）+
+  `OrderApiIT`（9 条 HTTP 行为），可作为"状态机回归测试"的参考样例：核心用例是 `stateSurvivesAcrossRequests`
+  ——每个请求都会重新 `acquire` 状态机，若 `restore()` 是空实现，第二次 `PAY` 会被接受，这条立刻红；
+  其余覆盖终态拒绝、`allowedEvents` 由转移表推导、未知事件 400、缺字段 400。
 - 其余模块的空壳测试，随模块优化逐个处理。

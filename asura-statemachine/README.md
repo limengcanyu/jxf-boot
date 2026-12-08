@@ -1,0 +1,159 @@
+# asura-statemachine
+
+Spring StateMachine 4 的订单状态机示例：一个订单从创建到完成/取消/退款的流转，全部由状态机驱动，
+业务代码里不写任何 `if (status == ...)` 判断。
+
+- 端口：**8099**
+- 任务：`OrderStateMachineService`
+- 转移表：`OrderStateMachineConfig`（全模块唯一一处）
+
+## 1. 目录结构
+
+```
+org.asura.statemachine
+├── AsuraStatemachineApplication      启动类
+├── config/OrderStateMachineConfig    状态机定义：状态、终态、7 条转移、StateMachineService Bean
+├── domain/                           Order(record) / OrderStatus / OrderEvent
+├── persist/
+│   ├── InMemoryOrderRepository       订单存储（换 JPA 只换这个类）
+│   └── OrderStateMachinePersister    状态机 restore/persist，把状态机对齐到订单表
+├── service/
+│   ├── OrderStateMachineService      创建、查询、可执行事件、发送事件
+│   └── exception/                    OrderException 及 4 个子类（404/409/400）
+└── web/
+    ├── OrderController               4 个端点
+    ├── dto/                          CreateOrderRequest / TransitionRequest / OrderView / OrderEventView
+    └── exception/ApiExceptionHandler ProblemDetail 错误响应
+```
+
+职责边界：`domain` 不依赖 Spring；`persist` 只管读写，不判断业务；`web` 只管协议转换；状态机只在 service 里被驱动。
+
+## 2. 启动
+
+```bash
+mvn -pl asura-statemachine -am spring-boot:run
+# 或
+mvn -pl asura-statemachine -am -DskipTests=true package
+java -jar asura-statemachine/target/asura-statemachine-1.0.0-SNAPSHOT.jar
+```
+
+启动约 3 秒，无外部依赖（订单存在内存里，重启即清空）。
+
+## 3. 接口
+
+| 方法 | 路径 | 说明 | 成功码 |
+| :--- | :--- | :--- | :--- |
+| POST | `/api/orders` | 创建订单，`orderNo` 必填且唯一 | 201 + `Location` |
+| GET | `/api/orders` | 订单列表 | 200 |
+| GET | `/api/orders/{orderId}` | 订单详情（含 `statusDescription`） | 200 |
+| GET | `/api/orders/{orderId}/events` | **当前可执行的事件** | 200 |
+| POST | `/api/orders/{orderId}/events` | 发送事件，body `{"event":"PAY"}` | 200 |
+
+### 创建订单
+
+```bash
+curl -s -X POST localhost:8099/api/orders \
+  -H 'Content-Type: application/json' \
+  -d '{"orderNo":"SO-1001","createdBy":"alice","remark":"加急"}'
+```
+
+```json
+{"orderId":"9eb37327-...","orderNo":"SO-1001","status":"CREATED","statusDescription":"已创建",
+ "createdBy":"alice","remark":"加急","createdAt":"2026-12-08T11:05:34Z","updatedAt":"2026-12-08T11:05:34Z"}
+```
+
+`orderId` 是服务端生成的 UUID。请求体里带 `orderId` 会被忽略——客户端给的标识不可信。
+
+### 查询可执行事件
+
+```bash
+curl -s localhost:8099/api/orders/$OID/events
+# [{"event":"PAY","description":"支付"},{"event":"CANCEL","description":"取消"}]
+```
+
+这个接口直接由转移表推导（`stateMachine.getTransitions()` 过滤源状态），前端据此渲染按钮，不用再抄一份状态字典。
+
+### 发送事件
+
+```bash
+curl -s -X POST localhost:8099/api/orders/$OID/events \
+  -H 'Content-Type: application/json' -d '{"event":"PAY"}'
+```
+
+### 错误响应
+
+全部是 `application/problem+json`。非法流转会带上"现在还能做什么"：
+
+```bash
+curl -s -X POST localhost:8099/api/orders/$OID/events \
+  -H 'Content-Type: application/json' -d '{"event":"PAY"}'   # 已支付订单再支付
+```
+
+```json
+{"detail":"订单当前状态 PAID 不允许执行 PAY","status":409,"title":"状态流转不被允许",
+ "currentStatus":"PAID","rejectedEvent":"PAY","allowedEvents":["SHIP","CANCEL","REFUND"]}
+```
+
+| 场景 | 状态码 | `title` |
+| :--- | :--- | :--- |
+| 订单不存在 | 404 | 业务处理失败 |
+| 非法流转 / 终态后再发事件 | 409 | 状态流转不被允许 |
+| 订单号重复 | 409 | 业务处理失败 |
+| 未知事件、字段校验失败、JSON 坏掉 | 400 | — |
+
+### 状态转移
+
+```
+CREATED --PAY--> PAID --SHIP--> SHIPPED --DELIVER--> DELIVERED --COMPLETE--> COMPLETED(终态)
+CREATED --CANCEL--> CANCELLED(终态)
+PAID    --CANCEL--> CANCELLED(终态)
+PAID    --REFUND--> REFUNDED(终态)
+```
+
+## 4. 容易踩的坑
+
+1. **`restore()` 必须真的恢复状态**。`StateMachinePersister.restore` 若直接 `return stateMachine`，状态机永远从 `CREATED` 开始，表现为"已发货的订单还能再支付一次"。正确做法是 `resetStateMachine`：
+   ```java
+   StateMachineContext<OrderStatus, OrderEvent> context =
+           new DefaultStateMachineContext<>(savedStatus, null, null, null);
+   stateMachine.getStateMachineAccessor().doWithAllRegions(access -> access.resetStateMachine(context));
+   ```
+2. **spring-statemachine 4.x 不自动注册 `StateMachineService`**（3.x 有）。用 `@EnableStateMachineFactory` 后仍需自己声明：
+   ```java
+   @Bean
+   StateMachineService<OrderStatus, OrderEvent> stateMachineService(StateMachineFactory<OrderStatus, OrderEvent> factory) {
+       return new DefaultStateMachineService<>(factory);
+   }
+   ```
+3. **必须 `releaseStateMachine`**。`acquireStateMachine(id)` 会在工厂里缓存实例，用完不释放就是一次一个的内存泄漏。放在 `finally` 里。
+4. **不要在业务层重建状态**。曾经的做法是按目标状态硬编码事件链（`SHIPPED` 就重放 `PAY` + `SHIP`），等于把转移表抄进代码，改一处漏一处；状态本来就是持久化字段，直接读订单即可。
+5. **`@EnableStateMachineFactory` 而不是 `@EnableStateMachine`**。单例状态机只能服务一个业务实体，第二个订单会串状态。
+6. **终态用 `.end(...)` 声明**。到达终态后状态机自动停止，后续 `sendEvent` 返回 `false`，天然拒绝"完成后取消"。
+7. **不要开 `@ExceptionHandler(Exception.class)` 兜底**。它会把 Spring 自己的 400/405/415 全变成 500——本模块改造前的基线测试就是这么红的（缺 query 参数返回 500）。只翻译业务异常，框架异常交给 `ResponseEntityExceptionHandler`。
+8. **事件放请求体，不放 query**。它是写操作的核心指令，需要校验、需要出现在访问日志里；`?event=XXX` 还容易被浏览器历史/代理记录下来。
+9. **不要为每个事件开一个端点**。`/pay`、`/ship`、`/cancel`… 六个端点和 `/{id}/events` 完全重复，加一个状态就要改 URL、改测试、改前端三处。
+10. **状态机上不要挂 `@Transactional` 却连数据库都没有**。示例里没有事务边界，照抄到真实项目要自己加上，并确认状态变更和业务写入在同一个事务里。
+
+## 5. 测试
+
+```bash
+# 单元：5 条，不启 Spring
+mvn -B -pl asura-statemachine -am test
+
+# 集成：9 条 HTTP 行为，走 8099 端口同等路径，约 11s，不需要 Docker
+mvn -B -pl asura-statemachine -am verify -Pintegration
+```
+
+- `OrderApiIT`（9 条）：201 + 忽略客户端 orderId、未知订单 404、非法流转 409 带 `allowedEvents`、终态拒绝、`statusDescription`、跨请求状态持久（重复 PAY 必须 409）、可执行事件列表、未知事件 400、缺 `orderNo` 400。
+- `OrderTest` / `OrderStatusTest` / `OrderViewTest`（5 条）：record 不可变、枚举解析大小写不敏感、视图映射。
+
+关键一条是 `stateSurvivesAcrossRequests`：它是第 4 节第 1 条坑的回归测试——如果 `restore()` 退回空实现，这条会红。
+
+## 6. 上生产前请自查
+
+1. `InMemoryOrderRepository` 换成真正的持久化（JPA / MyBatis），并给 `orderNo` 加唯一索引——内存版本的去重只在单实例内有效。
+2. 状态变更与业务写入需要事务。当前没有 `@Transactional`，因为示例没有数据源；真接数据库时加在 service 的 `sendEvent` 上。
+3. 多实例部署要把 `StateMachineContext` 持久化到共享存储（`StateMachinePersist` + Redis/JPA），否则 A 实例的状态机不知道 B 实例改过状态；单实例下"状态放订单表 + 每次 restore"已经够用。
+4. `sendEvent` 目前不幂等：同一个事件重复提交，第二次是 409 而不是"静默成功"。对外 API 建议让调用方带幂等键。
+5. 事件发送前没有鉴权。真实场景要校验"谁能发货""谁能退款"，这一步应放在 service 入口，而不是控制器里。
+6. 需要审计轨迹（谁在什么时候推进了状态）时，在 `persist` 里追加一张状态流水表，而不是去翻应用日志。

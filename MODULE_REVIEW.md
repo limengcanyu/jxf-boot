@@ -203,7 +203,7 @@ must/filter 分工、排序分页、`track_total_hits`，聚合走底层 `Elasti
 
 ### 4.3 第三批：行为与结构
 
-flowable（已完成）、statemachine、liteflow、async、schedule、sse、security、modulith-structure、ddd-structure。
+flowable（已完成）、statemachine（已完成）、liteflow、async、schedule、sse、security、modulith-structure、ddd-structure。
 
 共性问题：只测上下文能启动；security 配置里有明文密钥；modulith 的 service 与 listener 用打印代替日志。
 
@@ -229,6 +229,39 @@ flowable（已完成）、statemachine、liteflow、async、schedule、sse、sec
 `FlowableProcessIT`（10 条行为）+ `ProcessApiIT`（6 条 HTTP），全绿，IT 约 15 秒，不依赖容器。
 踩坑补充：历史实例状态是小写字符串（`completed` / `cancelled`），人工终止是 `cancelled` 而不是 `terminated`；
 `HistoricTaskInstanceQuery` 会返回仍在办的节点；手写 `process-definition-location-prefix` 会拼出空文件名导致启动失败。
+
+`asura-statemachine` 处理结果：模块只有 741 行，缺陷不在崩溃层，而在"看起来能跑但教错用法"。
+基线 9 条旧测试全绿却毫无价值（`@SpringBootTest` 却命名为 `*Test`、`contextLoads` 空壳），
+新写的 `OrderApiIT` 5 条全红，钉住的真问题：
+（1）`InMemoryStateMachinePersister.restore()` 直接 `return stateMachine`，什么都没恢复，持久化是伪实现，
+状态机每次请求都从 `CREATED` 开始，表现为"已发货的订单还能再支付"；
+（2）`replayEvents()` 用硬编码事件链重建状态（`SHIPPED` 就重放 `PAY` + `SHIP`），把转移表抄进了业务代码，
+且与订单表形成两份事实来源；
+（3）`getOrderById` 返回 null（控制器手工 404），`handleEvent` 对缺失订单抛 `IllegalArgumentException`（400），
+同一件事两种语义；
+（4）控制器直接收 `@RequestBody Order`，客户端可以传 `orderId`/`status`/时间戳，
+`createOrder` 只在 `orderId` 为空时才生成，等于允许伪造主键；
+（5）6 个 `POST /{id}/pay|ship|deliver|complete|cancel|refund` 端点与通用 `/{id}/events` 完全重复，
+新增状态要同时改 URL、转移表、测试；
+（6）`@ExceptionHandler(Exception.class)` 一把梭兜底，把 Spring 自己的 400（缺参数）变成 500——
+基线里"对不存在订单发事件"拿到 500 就是这个原因；
+（7）`@Transactional` 到处都是却没有数据源，误导抄用者；`OrderEvent.REVERT` 声明但无转移使用；
+`OrderStatusUtil` 用 try/catch 判有效性；`management.endpoints.web.exposure.include: '*'` 没有 actuator 依赖；
+（8）pom 覆盖 `<groupId>org.asura.statemachine</groupId>`（全仓唯一）、重复引入 `spring-statemachine-core`、
+本地声明已被 BOM 管理的版本属性、多余 lombok 及其 `spring-boot-maven-plugin` exclude。
+
+重写后：包结构按 4.1 归位（`web` / `web/dto` / `web/exception` / `domain` / `persist` / `service` / `config`）；
+`Order` 改 record 存 `OrderStatus` 枚举，订单表是唯一事实来源；`OrderStateMachinePersister` 真正实现
+`resetStateMachine`；服务去接口化，用 `StateMachineService.acquire/release` 管理实例（`finally` 里释放，
+避免工厂缓存泄漏）；转移表只在 `OrderStateMachineConfig` 出现一次，终态用 `.end(...)` 声明，
+`allowedEvents` 由 `getTransitions()` 过滤源状态推导；端点收敛到 4 个（创建 201 + `Location`、详情、
+可执行事件、发送事件），事件改 JSON body；错误体换 RFC 7807，`allowedEvents` 直接进 409 响应，
+不再有 `Exception` 兜底；pom 去掉 groupId 覆盖、重复依赖、版本属性与 lombok；端口 8099，
+删掉无 actuator 的死配置。测试：`OrderTest`/`OrderStatusTest`/`OrderViewTest`（5 条单元）+
+`OrderApiIT`（9 条 HTTP 行为，含"跨请求状态持久"这条伪持久化的回归用例），全绿，IT 约 11 秒，不用 Docker；
+jar 启动 3 秒，curl 走完创建→PAY→重复 PAY(409 带 allowedEvents)→SHIP/DELIVER/COMPLETE→完成后 CANCEL(409)。
+踩坑补充：spring-statemachine 4.x **不再自动注册 `StateMachineService`**（3.x 有），必须自己 `@Bean`
+`DefaultStateMachineService`；`Transition` 上没有 `getEvent()`，事件要从 `getTrigger().getEvent()` 取。
 
 ### 4.4 第四批：数据访问
 
