@@ -203,7 +203,7 @@ must/filter 分工、排序分页、`track_total_hits`，聚合走底层 `Elasti
 
 ### 4.3 第三批：行为与结构
 
-flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async（已完成）、schedule（已完成）、sse、security、modulith-structure、ddd-structure。
+flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async（已完成）、schedule（已完成）、sse（已完成）、security、modulith-structure、ddd-structure。
 
 共性问题：只测上下文能启动；security 配置里有明文密钥；modulith 的 service 与 listener 用打印代替日志。
 
@@ -344,6 +344,38 @@ XXL-JOB 那个空壳启动类删除（无依赖、无示例，接入 XXL-JOB 是
 踩坑补充：`Scheduler` 没有按 `TriggerKey` 取时间的 API，要先 `getTrigger()` 再读；
 任务执行期间该任务的触发器状态是 `BLOCKED` 而不是 `NORMAL`（查状态时极易误判为故障）；
 Job 实例由 Quartz 创建，只支持字段/setter 注入，构造器注入会拿到 null 依赖。
+
+`asura-sse` 处理结果：599 行，SSE 的骨架是有的（注册表、超时、回调），但缺的正是上线才会暴露的部分：
+（1）`SseService` 里 `Executors.newCachedThreadPool()` 裸建线程池，无界、永不关闭，每条广播都往里丢任务，
+客户端一多就是线程爆炸；
+（2）欢迎消息用字符串拼 JSON（`"{\"sessionId\":\"" + sessionId + "\"..."`），clientId 带引号就坏；
+（3）**没有任何心跳**——Nginx 默认 60 秒读超时会把空闲连接掐掉，而服务端仍认为自己有几十个活跃连接；
+（4）没有 `Last-Event-ID` 补发：断线重连后错过的事件永远拿不回来，只能整页刷新；
+（5）事件 id 用 UUID，无法表达"从这个之后"；
+（6）`GlobalExceptionHandler` 有 `@ExceptionHandler(Exception.class)` 兜底，把框架 400/405 变 500，
+且把内部异常 message 直接回给客户端；
+（7）`SseSession` 用 lombok `@Data` 且把 `SseEmitter` 塞进模型层；`SseEvent.retry` 字段从未使用；
+（8）pom 覆盖 `<groupId>org.asura.sse</groupId>`（全仓唯一），引入 lombok 与一个用不上的 actuator；
+（9）端口 8080；测试 `SseServiceTest` 是 `@SpringBootTest` 却命名 `*Test`（违反 TESTING.md），
+用 `latch.await(5s)` 赌时间，且只数连接数、不验证收到的内容。
+
+重写为"订单状态推送"：`ClientConnection`（record）+ `ConnectionRegistry`（按 session/channel/clientId 查，
+注销幂等）+ `EventReplayBuffer`（全局单调 id + 有界缓冲）+ `SseHeartbeat`（定时发 `: keep-alive`，
+写失败即注销）+ `SseBroadcaster`（建连发 `connected`、发布、`Last-Event-ID` 补发、主动断开）；
+发送统一走 `SseEmitter.event().data(object, APPLICATION_JSON)`，交给 Jackson 序列化；
+不建私有线程池，发送在调用线程完成；错误体 RFC 9457，只翻译业务异常；
+心跳/超时/缓冲深度/CORS 全部外置到 `sse.*`；端口 8103；重写了一个 130 行的演示页
+（`EventSource` + `addEventListener('order-status')`，说明 `EventSource` 不能自定义请求头、
+断线自动重连会带 `Last-Event-ID`）。
+测试：`EventReplayBufferTest`/`ConnectionRegistryTest`（7 条单元）+ `SseStreamIT`（5 条真连接：
+随机端口 + JDK `HttpClient` 读流，覆盖欢迎事件、业务推送、频道隔离、心跳、断线补发）+
+`SseApiIT`（8 条 HTTP），全绿，IT 约 9 秒，不用 Docker；jar 启动 3 秒，
+curl 验证了 `event:connected`、`id:1 event:order-status data:{...}`、`:keep-alive`，
+以及客户端断开后由心跳把死连接清掉（`connections` 从 1 变 0）。
+踩坑补充：`SseEmitter.event()` 的字段顺序由**调用顺序**决定，先 `data()` 后 `name()` 会输出成
+`data: ... \n event: ...`，虽然规范不要求顺序，但和所有示例不一致，读起来别扭；
+`SseEmitter` 支持在 handler 返回前 early send（内部缓存 builder），所以欢迎事件可以同步发；
+测试读 SSE 流必须放独立线程，否则 `readLine()` 会把测试线程挂死。
 
 ### 4.4 第四批：数据访问
 

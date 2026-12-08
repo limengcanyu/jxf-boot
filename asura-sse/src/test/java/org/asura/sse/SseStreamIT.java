@@ -1,0 +1,147 @@
+package org.asura.sse;
+
+import org.asura.sse.service.OrderEventService;
+import org.asura.sse.support.ConnectionRegistry;
+import org.asura.sse.support.EventReplayBuffer;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 真连接上的 SSE 行为：欢迎事件、业务推送、心跳、断线补发。
+ * <p>
+ * 用随机端口起真实容器，用 JDK HttpClient 读流——这些正是 MockMvc 测不出来的部分。
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "sse.timeout=20s",
+        "sse.heartbeat-interval=300ms",
+        "sse.replay-buffer-size=50"
+})
+class SseStreamIT {
+
+    private static final String CHANNEL = OrderEventService.CHANNEL;
+
+    @LocalServerPort
+    private int port;
+
+    @Autowired
+    private ConnectionRegistry registry;
+
+    @Autowired
+    private EventReplayBuffer replayBuffer;
+
+    @Autowired
+    private OrderEventService orderEventService;
+
+    @BeforeEach
+    void setUp() {
+        registry.clear();
+        replayBuffer.clear();
+        orderEventService.reset();
+    }
+
+    @Test
+    @DisplayName("连接建立后立即收到 connected 事件，带 sessionId 与心跳间隔")
+    void connectSendsWelcomeEvent() throws Exception {
+        try (SseTestClient client = SseTestClient.open(port, "c-welcome", null, CHANNEL)) {
+            assertThat(client.statusCode()).isEqualTo(200);
+            assertThat(client.contentType()).startsWith("text/event-stream");
+
+            SseTestClient.Block welcome = client.awaitBlock(block -> "connected".equals(block.event()),
+                    Duration.ofSeconds(5));
+
+            assertThat(welcome.data()).contains("\"clientId\":\"c-welcome\"");
+            assertThat(welcome.data()).contains("\"heartbeatMillis\":300");
+            assertThat(registry.size()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    @DisplayName("订单状态变更推给订阅了 orders 频道的连接，带事件 id 与结构化数据")
+    void orderStatusIsPushedToSubscriber() throws Exception {
+        try (SseTestClient client = SseTestClient.open(port, "c-push", null, CHANNEL)) {
+            client.awaitBlock(block -> "connected".equals(block.event()), Duration.ofSeconds(5));
+
+            updateStatus("ORD-1", "PAID");
+
+            SseTestClient.Block event = client.awaitBlock(
+                    block -> "order-status".equals(block.event()), Duration.ofSeconds(5));
+
+            assertThat(event.id()).isEqualTo("1");
+            assertThat(event.data()).contains("\"orderNo\":\"ORD-1\"").contains("\"status\":\"PAID\"");
+        }
+    }
+
+    @Test
+    @DisplayName("没订阅该频道的连接收不到，避免把别人的订单推给无关页面")
+    void connectionWithoutChannelDoesNotReceiveChannelEvents() throws Exception {
+        try (SseTestClient other = SseTestClient.open(port, "c-alerts", null, "alerts")) {
+            other.awaitBlock(block -> "connected".equals(block.event()), Duration.ofSeconds(5));
+
+            updateStatus("ORD-1", "SHIPPED");
+
+            // 等一个心跳，证明连接活着、只是没有该频道的事件
+            SseTestClient.Block next = other.nextBlock(Duration.ofSeconds(5));
+            assertThat(next.comment()).as("收到的是心跳注释，而不是 order-status").isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("心跳按间隔发出注释行，中间层不会把空闲连接掐掉")
+    void heartbeatKeepsConnectionAlive() throws Exception {
+        try (SseTestClient client = SseTestClient.open(port, "c-heartbeat", null, CHANNEL)) {
+            client.awaitBlock(block -> "connected".equals(block.event()), Duration.ofSeconds(5));
+
+            SseTestClient.Block beat = client.awaitBlock(SseTestClient.Block::comment, Duration.ofSeconds(5));
+            assertThat(beat.comment()).isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("断线重连带 Last-Event-ID，能补上断线期间错过的事件")
+    void replayMissedEventsOnReconnect() throws Exception {
+        long lastSeen;
+        try (SseTestClient first = SseTestClient.open(port, "c-replay", null, CHANNEL)) {
+            first.awaitBlock(block -> "connected".equals(block.event()), Duration.ofSeconds(5));
+            updateStatus("ORD-1", "PAID");
+            SseTestClient.Block received = first.awaitBlock(
+                    block -> "order-status".equals(block.event()), Duration.ofSeconds(5));
+            lastSeen = Long.parseLong(received.id());
+        }
+
+        // 断线期间发生的事件：没人收，但进了回放缓冲
+        updateStatus("ORD-1", "SHIPPED");
+
+        try (SseTestClient reconnected = SseTestClient.open(port, "c-replay", lastSeen, CHANNEL)) {
+            reconnected.awaitBlock(block -> "connected".equals(block.event()), Duration.ofSeconds(5));
+            SseTestClient.Block replayed = reconnected.awaitBlock(
+                    block -> "order-status".equals(block.event()), Duration.ofSeconds(5));
+
+            assertThat(replayed.id()).isEqualTo(String.valueOf(lastSeen + 1));
+            assertThat(replayed.data()).contains("\"status\":\"SHIPPED\"");
+        }
+    }
+
+    private void updateStatus(String orderNo, String status) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(
+                        URI.create("http://localhost:" + port + "/api/orders/" + orderNo + "/status"))
+                .header("Content-Type", "application/json")
+                .timeout(Duration.ofSeconds(5))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"status\":\"" + status + "\",\"remark\":\"test\"}"))
+                .build();
+        HttpResponse<String> response = HttpClient.newHttpClient()
+                .send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as("改状态应成功：%s", response.body()).isEqualTo(200);
+    }
+}

@@ -1,0 +1,216 @@
+package org.asura.sse.service;
+
+import org.asura.sse.config.SseProperties;
+import org.asura.sse.domain.SseEvent;
+import org.asura.sse.service.exception.ClientNotFoundException;
+import org.asura.sse.support.ClientConnection;
+import org.asura.sse.support.ConnectionRegistry;
+import org.asura.sse.support.EventReplayBuffer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Service;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * SSE 的核心：建连接、发事件、断线补发。
+ * <p>
+ * 几个关键决定：
+ * <ul>
+ *   <li><b>不自己建线程池</b>。旧实现每次广播都往 {@code Executors.newCachedThreadPool()} 里丢任务，
+ *       线程数无上限、永不关闭，客户端一多就是线程爆炸。SSE 的 {@code send()} 只是写入容器缓冲区，
+ *       在调用线程上做就够了；真要削峰，得有界队列 + 明确的拒绝策略。</li>
+ *   <li><b>发送失败立刻注销</b>。SSE 没有"连接还活着吗"的探测接口，唯一可靠的信号就是写失败。
+ *       漏掉这一步，死连接会一直留在内存里，消息发进去石沉大海。</li>
+ *   <li><b>事件 id 单调递增</b>，浏览器断线重连时带 {@code Last-Event-ID}，服务端从缓冲里补。</li>
+ * </ul>
+ */
+@Service
+public class SseBroadcaster {
+
+    private static final Logger log = LoggerFactory.getLogger(SseBroadcaster.class);
+
+    private final ConnectionRegistry registry;
+    private final EventReplayBuffer replayBuffer;
+    private final SseProperties properties;
+
+    public SseBroadcaster(ConnectionRegistry registry, EventReplayBuffer replayBuffer, SseProperties properties) {
+        this.registry = registry;
+        this.replayBuffer = replayBuffer;
+        this.properties = properties;
+    }
+
+    /**
+     * 建立连接。
+     *
+     * @param clientId    业务侧的客户端标识（用户、设备、订单页），同一 client 可开多条连接
+     * @param channel     初始订阅的频道，可为空
+     * @param lastEventId 浏览器重连时带的 {@code Last-Event-ID}，为 null 表示首次连接
+     */
+    public SseEmitter connect(String clientId, String channel, Long lastEventId) {
+        String sessionId = UUID.randomUUID().toString();
+        SseEmitter emitter = new SseEmitter(properties.timeout().toMillis());
+        ClientConnection connection = ClientConnection.open(sessionId, clientId, channel, emitter);
+
+        // 三个回调都会触发注销，重复注销必须是幂等的
+        emitter.onCompletion(() -> drop(sessionId, "completed"));
+        emitter.onTimeout(() -> {
+            drop(sessionId, "timeout");
+            emitter.complete();
+        });
+        emitter.onError(error -> drop(sessionId, "error: " + error.getMessage()));
+
+        registry.add(connection);
+
+        // 欢迎事件带上 sessionId 与心跳间隔：前端可以据此决定多久没收到东西就该重连
+        send(connection, new SseEvent(0L, null, "connected", new ConnectedPayload(
+                sessionId, clientId, properties.heartbeatInterval().toMillis()), java.time.Instant.now()));
+
+        if (lastEventId != null) {
+            replay(connection, lastEventId);
+        }
+
+        log.info("SSE 连接建立 clientId={} sessionId={} channel={} lastEventId={} 当前连接数={}",
+                clientId, sessionId, channel, lastEventId, registry.size());
+        return emitter;
+    }
+
+    /**
+     * 发布一条事件：先入回放缓冲，再发给匹配的连接。返回事件本身，调用方可拿到 id 做审计。
+     */
+    public PublishOutcome publish(String channel, String type, Object payload) {
+        SseEvent event = replayBuffer.next(channel, type, payload);
+        List<ClientConnection> targets = registry.byChannel(channel);
+        int delivered = 0;
+        for (ClientConnection connection : targets) {
+            if (send(connection, event)) {
+                delivered++;
+            }
+        }
+        log.info("发布事件 id={} channel={} type={} 目标={} 送达={}",
+                event.id(), channel, type, targets.size(), delivered);
+        return new PublishOutcome(event, targets.size(), delivered);
+    }
+
+    /**
+     * 断线补发。缓冲里已经不存在的部分补不回来——这是"尽力而为"，不是消息队列。
+     */
+    public int replay(ClientConnection connection, long lastEventId) {
+        List<SseEvent> missed = replayBuffer.after(lastEventId).stream()
+                .filter(event -> connection.subscribedTo(event.channel()))
+                .toList();
+        int replayed = 0;
+        for (SseEvent event : missed) {
+            if (send(connection, event)) {
+                replayed++;
+            }
+        }
+        log.info("断线补发 sessionId={} lastEventId={} 补发={}", connection.sessionId(), lastEventId, replayed);
+        return replayed;
+    }
+
+    public void subscribe(String clientId, String channel) {
+        List<ClientConnection> connections = registry.byClientId(clientId);
+        if (connections.isEmpty()) {
+            throw new ClientNotFoundException(clientId);
+        }
+        connections.forEach(connection -> connection.channels().add(channel));
+        log.info("客户端 {} 订阅频道 {}（影响 {} 条连接）", clientId, channel, connections.size());
+    }
+
+    public void unsubscribe(String clientId, String channel) {
+        List<ClientConnection> connections = registry.byClientId(clientId);
+        if (connections.isEmpty()) {
+            throw new ClientNotFoundException(clientId);
+        }
+        connections.forEach(connection -> connection.channels().remove(channel));
+        log.info("客户端 {} 退订频道 {}（影响 {} 条连接）", clientId, channel, connections.size());
+    }
+
+    /**
+     * 主动断开某个客户端的全部连接。
+     */
+    public int disconnect(String clientId) {
+        List<ClientConnection> connections = registry.byClientId(clientId);
+        connections.forEach(connection -> close(connection.sessionId()));
+        return connections.size();
+    }
+
+    /**
+     * 心跳：发 SSE 注释行（{@code : keep-alive}）。浏览器不会触发 message 事件，
+     * 但代理和负载均衡会因此认为连接还活着，不会按空闲超时掐断。
+     *
+     * @return 成功心跳的连接数
+     */
+    public int heartbeat() {
+        int alive = 0;
+        for (ClientConnection connection : registry.all()) {
+            try {
+                connection.emitter().send(SseEmitter.event().comment("keep-alive"));
+                alive++;
+            } catch (IOException | IllegalStateException ex) {
+                // 写失败就是连接已死，直接清掉，别等下一次超时
+                drop(connection.sessionId(), "heartbeat failed");
+            }
+        }
+        return alive;
+    }
+
+    private boolean send(ClientConnection connection, SseEvent event) {
+        try {
+            // 先 id、event，最后 data：字段顺序由调用顺序决定，先声明元信息读起来更接近规范示例
+            SseEmitter.SseEventBuilder builder = SseEmitter.event();
+            if (event.id() > 0) {
+                builder.id(Long.toString(event.id()));
+            }
+            if (event.type() != null && !event.type().isBlank()) {
+                builder.name(event.type());
+            }
+            builder.data(event.payload(), MediaType.APPLICATION_JSON);
+            connection.emitter().send(builder);
+            return true;
+        } catch (IOException | IllegalStateException ex) {
+            log.debug("发送失败，注销连接 sessionId={} 原因={}", connection.sessionId(), ex.getMessage());
+            drop(connection.sessionId(), "send failed");
+            return false;
+        }
+    }
+
+    private void drop(String sessionId, String reason) {
+        ClientConnection removed = registry.remove(sessionId);
+        if (removed != null) {
+            log.info("连接注销 sessionId={} clientId={} 原因={} 剩余={}",
+                    sessionId, removed.clientId(), reason, registry.size());
+        }
+    }
+
+    private void close(String sessionId) {
+        registry.bySessionId(sessionId).ifPresent(connection -> {
+            registry.remove(sessionId);
+            try {
+                connection.emitter().complete();
+            } catch (IllegalStateException ex) {
+                log.debug("关闭连接时状态已失效 sessionId={}", sessionId);
+            }
+        });
+    }
+
+    /**
+     * 欢迎事件的数据体。
+     */
+    public record ConnectedPayload(String sessionId, String clientId, long heartbeatMillis) {
+    }
+
+    /**
+     * 发布结果。
+     *
+     * @param targets   命中的连接数
+     * @param delivered 实际送达的连接数（差值是发送失败的，已被注销）
+     */
+    public record PublishOutcome(SseEvent event, int targets, int delivered) {
+    }
+}

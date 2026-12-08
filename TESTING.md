@@ -109,4 +109,10 @@
   全部用 `runOnce` 驱动；只有专门验证触发的那一条用 1 秒周期并 `Wait.until`。关键用例是
   `concurrentTriggersAreSerialized`（连续触发两次，`maxConcurrent` 必须为 1，删掉 `@DisallowConcurrentExecution` 立刻红）
   与 `jobIsPersistedInQuartzTables`（查 `QRTZ_JOB_DETAILS` 有行，证明不是 `RAMJobStore`）。
+- `asura-sse`：已整改完成，`EventReplayBufferTest`/`ConnectionRegistryTest`（7 条单元）+
+  `SseStreamIT`（5 条真连接）+ `SseApiIT`（8 条 HTTP），可作为"流式接口"的参考样例：
+  用 `@SpringBootTest(webEnvironment = RANDOM_PORT)` 起真实容器，JDK `HttpClient` 读流，
+  **读流放独立线程**（`SseTestClient` 的 reader），否则 `readLine()` 会把测试线程挂死；
+  等待一律带超时断言。关键用例是 `replayMissedEventsOnReconnect`（断线后带 `Last-Event-ID` 重连，
+  必须只补到错过的那条、不重复已收到的）。
 - 其余模块的空壳测试，随模块优化逐个处理。
