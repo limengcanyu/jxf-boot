@@ -203,7 +203,7 @@ must/filter 分工、排序分页、`track_total_hits`，聚合走底层 `Elasti
 
 ### 4.3 第三批：行为与结构
 
-flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async（已完成）、schedule（已完成）、sse（已完成）、security（已完成）、modulith-structure（已完成）、ddd-structure。
+flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async（已完成）、schedule（已完成）、sse（已完成）、security（已完成）、modulith-structure（已完成）、ddd-structure（已完成）。
 
 共性问题：只测上下文能启动；security 配置里有明文密钥；modulith 的 service 与 listener 用打印代替日志。
 
@@ -470,6 +470,60 @@ JDK `HttpClient` 走完整过滤器链，覆盖了"未知用户与密码错文�
 超量下单不扣成负数），全绿；IT 用 `RANDOM_PORT` + JDK `HttpClient` 走真实端口，`Wait.until` 轮询数据库等事件落地，
 两个 IT 类各用独立 H2 库名。jar 启动 4.7 秒，curl 核对过 PENDING→CONFIRMED（库存 5→3）、
 PENDING→REJECTED（`rejectReason` 带可用数量）、下单人不存在 404、`quantity=0` 400、订单不存在 404。
+
+`asura-ddd-structure` 处理结果：这是本批唯一**启动即崩**的模块。`NoClassDefFoundError:
+com/baomidou/mybatisplus/core/injector/methods/SelectOne`，报错信息却是
+`Property 'sqlSessionFactory' or 'sqlSessionTemplate' are required`——用 `grep` 才对上：
+引用方是 `mybatis-plus-join-core-1.5.9` 里的 `com.github.yulichang.method.mp.SelectOne`，
+而 MP 3.5.19 的 `mybatis-plus-core` 已删掉该类（`javap`/解包确认 core jar 内无 `SelectOne.class`），
+`MybatisPlusJoinAutoConfiguration` 注册的 `MPJSqlInjector` 在创建 `sqlSessionFactory` 时加载它，直接炸。
+10 条集成测试全红，全是被这一个问题挡住。
+
+其余审计问题：Mapper 是 `@Component` 假实现（`selectById` 返回 `new User(userId,"akuma")`、`insert` 是空方法）；
+`OrderServiceImpl.createOrder` 直接 `return 0L`；`OrderEventPublisher`、`InventoryApiService`(+impl)、
+`CustomException`、`JsonUtil`、`ProductLostEvent` 全是空类/空接口；5 处 `System.out.println`；
+控制器用 `@RequestBody` 接 `GET /create`、一个 `PUT /{action}` 五连端点、`DELETE /orders/{id}`（订单业务上不可删）；
+应用层直连 `*RepositoryImpl`，把 MP 的 `IPage` 与自造的 `ApiResponse` 泄漏到上层；领域服务标 `@Service` + `@Transactional`
+（Spring 污染领域层）；领域规则抛 `IllegalArgumentException`/`IllegalStateException` 且文案是英文；
+`GlobalExceptionHandler` 带 `Exception.class` 兜底（404 变 500）；租户插件从 `X-Tenant-Id` 取租户且不校验，
+既不是安全机制又误导读者；`Inventory.create` 不校验数量非负；端口 8080；pom 引 `mybatis-plus-join`、
+`mybatis-plus-generator` + freemarker、`mybatis-plus-boot-starter-test`、compile scope 的 `mysql-connector-j`，
+外加注释掉的 dynamic-datasource 死代码；测试命名 `*IntegrationTest`（跑在 surefire 里）、用 `@TestMethodOrder` +
+静态字段串场、注入 `com.fasterxml.jackson.databind.ObjectMapper`（Boot 4 已经没有这个 bean，修好启动后会立刻报第二个错）、
+`DatabaseTest` 把 `COUNT(*)` 映射成 `Boolean` 还 `System.out.println` 出来。
+
+重写为三个限界上下文，每个上下文固定四层：
+`domain/`（聚合、值对象、仓储接口、领域异常，**零 Spring 依赖**）+ `application/`（`*Service` + `dto/*Command`，
+事务边界全在这层）+ `infrastructure/persistence/`（`*Entity` + `*Mapper extends BaseMapper` + `converter/*Converter`
++ `*RepositoryImpl`）+ `web/`（控制器 + `web/dto/*Request,*Response`）。跨上下文只走
+`user/api/UserApi#requireActive` 与 `inventory/api/InventoryApi`（`requireProduct`/`reserve`/`release`/`confirmShipment`，
+返回嵌套 `ProductSnapshot` record），不互传聚合。错误统一 RFC 9457，`shared/exception` 下
+`DomainException` → `ResourceNotFoundException`(404)/`ConflictException`(409)/`BadRequestException`(400)，
+没有 `Exception.class` 兜底。分页用自建 `shared/model/PageResult<T>`。端口 8106，H2 `MODE=MySQL`。
+
+业务链路：下单在**一个事务**里 `requireActive` → 逐行 `requireProduct` 拍下单价与名称 → `Order.place` →
+逐行 `reserve` → 保存；`ship` 用 `confirmShipment` 把占用转成实减，`cancel` 用 `release` 退回占用，
+只有 PENDING/CONFIRMED 能取消。持久化用 `@Version` 乐观锁 + `OptimisticLockerInnerInterceptor`，
+`updateById` 返回 0 直接 409；订单保存是"读回实体 → 覆盖 → `updateById`"，订单行整体 delete + 重插；
+`search` 分页时用一次 `in(orderIds)` 取回整页订单行，避免 N+1。
+
+实测踩到的坑：
+- **删了 `resources/mapper/*.xml` 不等于删干净**。没 `clean` 的话 `target/classes/mapper/InventoryMapper.xml`
+  还在，MP 默认 `mapper-locations` 照样加载它，报 `Cannot find class: ...persistence.entity.InventoryEntity`
+  （老包名），看起来像新代码写错了，实际上是被旧构建产物盖住。
+- **`LambdaQueryWrapper` 在 3.5.19 上没有 `limit()` 方法**，`selectOne` 多行会抛异常；
+  唯一键查询写成 `selectList(...).stream().findFirst()`。
+- 参数校验失败的 `detail` 是概括文案（"请求参数校验未通过"），逐字段原因在 `errors` 数组里，
+  IT 断言要落在 `errors` 上——只断言 `detail` 会误以为校验没生效。
+- `PageResult.map` 里直接 `new PageResult<>(items.stream().map(mapper).toList(), ...)` 会因为
+  `? extends R` 的通配捕获推不出类型参数，得先把映射结果落成 `List<R>` 局部变量。
+
+测试：`OrderTest`（7 条单元，状态机 + 总价 + 取消规则 + 按商品聚合释放量）+ `InventoryTest`（6 条：占用/释放/
+发货边界）+ `UserTest`（5 条：用户名/邮箱/手机号校验、禁用后 active 检查）+ `OrderFlowIT`（7 条真 HTTP）+
+`UserApiIT`（6 条，含"禁用用户下单 404"），全绿。IT 不用 `@TestMethodOrder`：每条用例建自己的商品
+（`k1`..`k7`），单跑一条也成立；两个 IT 类各用独立 H2 库名。jar 启动 9.3 秒，curl 核对过
+下单 201（798.00、p1 占用 2）、confirm/pay/ship 三段状态、发货后 `quantity` 5→3 且 `reserved` 归零、
+已发货取消 409（detail 带"SHIPPED（已发货）"）、库存 0 下单 409、未知用户 404、错邮编 400、未知路由 404。
 
 ### 4.4 第四批：数据访问
 

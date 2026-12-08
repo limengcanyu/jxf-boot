@@ -133,4 +133,12 @@
   断言要同时覆盖三件事：订单状态、库存数量、`event_publication` 是否已清空（`completion-mode: delete`
   下清空即"全部投递成功"）。失败分支那条（商品不存在）**不要断言会重试**——失败事件只是被标成
   `FAILED` 躺在表里，不自动重投，断言点在"订单仍 PENDING、库存没动"上。
+- `asura-ddd-structure`：已整改完成，`OrderTest`（7 条）+ `InventoryTest`（6 条）+ `UserTest`（5 条）+
+  `OrderFlowIT`（7 条）+ `UserApiIT`（6 条），可作为"分层聚合"的参考样例：领域测试直接 `new` 聚合，
+  不启 Spring（这也是判断"分层是否真的分层"的最快办法——领域类一旦 `@Autowired` 就测不动了）；
+  IT 走真实 HTTP，但**每条用例建自己的商品**（`k1`..`k7`）而不是用 `@TestMethodOrder` 串场，
+  顺序打乱、单跑一条都成立。关键用例是 `shippingDeductsStockAndCompletingClosesOrder`
+  （发货后 `quantity` 实减、`reservedQuantity` 归零，删掉 `confirmShipment` 立刻红）与
+  `UserApiIT.disabledUserCannotPlaceOrder`（跨上下文校验生效）。参数校验失败时 `detail` 只是概括文案，
+  逐字段原因在 `errors` 数组里，断言要落在 `errors` 上。
 - 其余模块的空壳测试，随模块优化逐个处理。

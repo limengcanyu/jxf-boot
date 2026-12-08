@@ -1,19 +1,18 @@
 package org.asura.ddd.structure.order.domain.repository;
 
-import org.asura.ddd.structure.order.domain.model.aggregate.Order;
+import org.asura.ddd.structure.order.domain.model.Order;
+import org.asura.ddd.structure.order.domain.model.OrderStatus;
+import org.asura.ddd.structure.shared.model.PageResult;
 
-import java.util.List;
 import java.util.Optional;
 
 public interface OrderRepository {
 
-    Order save(Order order);
-
     Optional<Order> findById(String id);
 
-    List<Order> findByUserId(String userId);
+    /** 新增或更新（含订单行）。 */
+    Order save(Order order);
 
-    List<Order> findByUserIdAndStatus(String userId, String status);
-
-    void deleteById(String id);
+    /** 按用户与状态分页；两个条件都可为空。 */
+    PageResult<Order> search(String userId, OrderStatus status, int page, int size);
 }

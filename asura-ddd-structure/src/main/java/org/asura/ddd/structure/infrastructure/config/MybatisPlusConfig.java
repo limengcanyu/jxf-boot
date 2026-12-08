@@ -2,67 +2,34 @@ package org.asura.ddd.structure.infrastructure.config;
 
 import com.baomidou.mybatisplus.annotation.DbType;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
-import com.baomidou.mybatisplus.extension.plugins.handler.TenantLineHandler;
 import com.baomidou.mybatisplus.extension.plugins.inner.OptimisticLockerInnerInterceptor;
 import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
-import com.baomidou.mybatisplus.extension.plugins.inner.TenantLineInnerInterceptor;
-import net.sf.jsqlparser.expression.Expression;
-import net.sf.jsqlparser.expression.LongValue;
-import org.asura.ddd.structure.infrastructure.context.TenantContextHolder;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+/**
+ * MyBatis-Plus 装配。
+ * <p>
+ * 三个插件都是必须的：分页（否则 {@code selectPage} 会退化成全表查询）、
+ * 乐观锁（否则"读—改—写"会互相覆盖）、分页方言要显式给（H2 与 MySQL 的 LIMIT 语法不同）。
+ * <p>
+ * 这里不再挂租户插件：本模块讲的是分层，多租户在 {@code asura-postgresql} 里演示，
+ * 而且"从请求头取租户 ID 且不校验"的写法会让人以为它是安全机制。
+ */
 @Configuration
 @MapperScan({
-    "org.asura.ddd.structure.user.infrastructure.persistence.mapper",
-    "org.asura.ddd.structure.order.infrastructure.persistence.mapper",
-    "org.asura.ddd.structure.inventory.infrastructure.persistence.mapper"
+        "org.asura.ddd.structure.user.infrastructure.persistence",
+        "org.asura.ddd.structure.order.infrastructure.persistence",
+        "org.asura.ddd.structure.inventory.infrastructure.persistence"
 })
 public class MybatisPlusConfig {
+
     @Bean
     public MybatisPlusInterceptor mybatisPlusInterceptor() {
         MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();
-
-        // 添加租户插件
-        TenantLineInnerInterceptor tenantInterceptor = new TenantLineInnerInterceptor();
-        tenantInterceptor.setTenantLineHandler(customTenantHandler());
-        interceptor.addInnerInterceptor(tenantInterceptor);
-
-        // 添加分页插件
         interceptor.addInnerInterceptor(new PaginationInnerInterceptor(DbType.H2));
-
-        // 添加乐观锁插件
         interceptor.addInnerInterceptor(new OptimisticLockerInnerInterceptor());
-
         return interceptor;
     }
-
-    @Bean
-    public TenantLineHandler customTenantHandler() {
-        return new TenantLineHandler() {
-
-            @Override
-            public Expression getTenantId() {
-                Long tenantId = TenantContextHolder.getCurrentTenantId();
-                // 处理租户ID为空的情况（默认使用0作为公共租户）
-                if (tenantId == null) {
-                    tenantId = 0L;
-                }
-                return new LongValue(tenantId);
-            }
-
-            @Override
-            public String getTenantIdColumn() {
-                return "tenant_id";
-            }
-
-            @Override
-            public boolean ignoreTable(String tableName) {
-                // 可以配置忽略的表（如系统配置表）
-                return false;
-            }
-        };
-    }
-
 }

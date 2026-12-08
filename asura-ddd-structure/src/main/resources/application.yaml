@@ -1,25 +1,26 @@
+server:
+  port: 8106
+
 spring:
   application:
     name: asura-ddd-structure
   datasource:
-    url: jdbc:h2:mem:ddd_structure;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    url: jdbc:h2:mem:ddd_structure;MODE=MySQL;DB_CLOSE_DELAY=-1
     driver-class-name: org.h2.Driver
     username: sa
-    password:
-  h2:
-    console:
-      enabled: true
-      path: /h2-console
+    password: ""
   sql:
     init:
       mode: always
-      schema-locations: classpath:db/mysql-schema.sql
-      data-locations: classpath:db/mysql-data.sql
+      schema-locations: classpath:db/schema.sql
+      data-locations: classpath:db/data.sql
 
-server:
-  port: 8080
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
 
 logging:
   level:
-    org.asura.ddd.structure: DEBUG
-    org.springframework.jdbc: DEBUG
+    org.asura.ddd.structure: INFO

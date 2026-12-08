@@ -1,0 +1,107 @@
+package org.asura.ddd.structure.order;
+
+import org.asura.ddd.structure.order.domain.exception.IllegalOrderTransitionException;
+import org.asura.ddd.structure.order.domain.model.Order;
+import org.asura.ddd.structure.order.domain.model.OrderItem;
+import org.asura.ddd.structure.order.domain.model.OrderStatus;
+import org.asura.ddd.structure.order.domain.model.ShippingAddress;
+import org.asura.ddd.structure.shared.exception.BadRequestException;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * 订单聚合的规则。
+ * <p>
+ * 纯单元测试：聚合本身不依赖 Spring 与数据库，所以这里直接 new 出来验证——
+ * 这也是把业务规则放在聚合里的好处，一条规则一个用例，跑完不到 0.1 秒。
+ */
+class OrderTest {
+
+    private static final ShippingAddress ADDRESS =
+            new ShippingAddress("浙江省", "杭州市", "西湖区", "文三路 100 号", "310000");
+
+    @Test
+    void totalAmountIsComputedFromLines() {
+        Order order = Order.place("u1", ADDRESS, List.of(
+                OrderItem.create("p1", "机械键盘", new BigDecimal("399.00"), 2),
+                OrderItem.create("p3", "鼠标", new BigDecimal("99.00"), 1)));
+
+        assertThat(order.totalAmount()).isEqualByComparingTo(new BigDecimal("897.00"));
+        assertThat(order.status()).isEqualTo(OrderStatus.PENDING);
+    }
+
+    @Test
+    void statusGoesThroughTheWholeLifecycle() {
+        Order order = newOrder();
+
+        order.confirm();
+        order.pay();
+        order.ship();
+        order.complete();
+
+        assertThat(order.status()).isEqualTo(OrderStatus.COMPLETED);
+    }
+
+    @Test
+    void cannotSkipSteps() {
+        Order order = newOrder();
+
+        assertThatThrownBy(order::pay)
+                .isInstanceOf(IllegalOrderTransitionException.class)
+                .hasMessageContaining("PENDING")
+                .hasMessageContaining("PAID");
+    }
+
+    @Test
+    void cannotCancelAfterShipping() {
+        Order order = newOrder();
+        order.confirm();
+        order.pay();
+        order.ship();
+
+        assertThatThrownBy(order::cancel)
+                .isInstanceOf(IllegalOrderTransitionException.class)
+                .hasMessageContaining("已发货");
+    }
+
+    @Test
+    void cancelIsAllowedBeforeShipping() {
+        Order order = newOrder();
+        order.confirm();
+
+        order.cancel();
+
+        assertThat(order.status()).isEqualTo(OrderStatus.CANCELLED);
+    }
+
+    @Test
+    void emptyOrderIsRejected() {
+        assertThatThrownBy(() -> Order.place("u1", ADDRESS, List.of()))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("至少要有一个商品");
+    }
+
+    @Test
+    void stockReleasesAreGroupedByProduct() {
+        Order order = Order.place("u1", ADDRESS, List.of(
+                OrderItem.create("p1", "机械键盘", new BigDecimal("399.00"), 2),
+                OrderItem.create("p1", "机械键盘", new BigDecimal("399.00"), 3),
+                OrderItem.create("p3", "鼠标", new BigDecimal("99.00"), 1)));
+
+        assertThat(order.stockReleases())
+                .extracting(Order.StockRelease::productId, Order.StockRelease::quantity)
+                .containsExactly(
+                        org.assertj.core.groups.Tuple.tuple("p1", 5),
+                        org.assertj.core.groups.Tuple.tuple("p3", 1));
+    }
+
+    private Order newOrder() {
+        return Order.place("u1", ADDRESS,
+                List.of(OrderItem.create("p1", "机械键盘", new BigDecimal("399.00"), 2)));
+    }
+}
