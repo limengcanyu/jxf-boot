@@ -1,5 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
@@ -11,55 +12,59 @@
     <groupId>org.asura.custom.starter</groupId>
     <artifactId>asura-custom-starter</artifactId>
 
-
     <dependencies>
-        <dependency>
-            <groupId>org.asura.webmvc.deps</groupId>
-            <artifactId>asura-webmvc-deps</artifactId>
-            <version>${project.version}</version>
-            <type>pom</type>
-        </dependency>
-
+        <!-- starter 只需要自动配置与 Spring 核心：不引 web、不引 validation。
+             引入 webmvc-deps 会把整个 Servlet 栈强加给只用这个 starter 的服务，
+             而 starter 的职责是"提供能力"，不是"决定别人的技术栈"。 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-autoconfigure</artifactId>
         </dependency>
 
-        <dependency>
-            <groupId>org.projectlombok</groupId>
-            <artifactId>lombok</artifactId>
-            <optional>true</optional>
-        </dependency>
-
+        <!-- 生成 META-INF/spring-autoconfigure-metadata.properties（条件求值顺序），编译期生效 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-autoconfigure-processor</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <!-- 生成配置元数据（IDE 补全 acme.*）。与上面的区别：这个给 @ConfigurationProperties 用 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-configuration-processor</artifactId>
             <optional>true</optional>
         </dependency>
     </dependencies>
 
     <build>
         <plugins>
+            <!-- 父 POM 已声明 annotationProcessorPaths（只含 lombok），一旦声明，
+                 classpath 上的 processor 就不再被自动发现，必须显式追加。
+                 版本省略：由 spring-boot-dependencies 的 dependencyManagement 解析。 -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.16.0</version>
                 <configuration>
-                    <source>25</source>
-                    <target>25</target>
                     <annotationProcessorPaths>
                         <path>
-                            <groupId>org.projectlombok</groupId>
-                            <artifactId>lombok</artifactId>
-                            <version>1.18.48</version>
+                            <groupId>org.springframework.boot</groupId>
+                            <artifactId>spring-boot-configuration-processor</artifactId>
+                            <version>${spring-boot.version}</version>
+                        </path>
+                        <path>
+                            <groupId>org.springframework.boot</groupId>
+                            <artifactId>spring-boot-autoconfigure-processor</artifactId>
+                            <version>${spring-boot.version}</version>
                         </path>
                     </annotationProcessorPaths>
                 </configuration>
             </plugin>
+
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
+                    <!-- 库模块不打可执行 jar -->
                     <skip>true</skip>
                 </configuration>
             </plugin>

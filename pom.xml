@@ -105,6 +105,9 @@
         <!-- 默认跑测试；命令行 -DskipTests / -Dmaven.test.skip=true 可覆盖 -->
         <skipTests>false</skipTests>
         <maven.compiler.plugin.version>3.16.0</maven.compiler.plugin.version>
+        <!-- 与 <parent> 里的 spring-boot-starter-parent 版本保持一致：
+             annotationProcessorPaths 里的 path 不支持从 dependencyManagement 解析版本，只能引用属性 -->
+        <spring-boot.version>4.2.0</spring-boot.version>
         <maven.surefire.plugin.version>3.6.1</maven.surefire.plugin.version>
     </properties>
 

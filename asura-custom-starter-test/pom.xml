@@ -1,5 +1,5 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
@@ -10,6 +10,7 @@
 
     <groupId>org.asura.custom.starter.test</groupId>
     <artifactId>asura-custom-starter-test</artifactId>
+    <description>asura-custom-starter 的使用方示例：演示装配、开关与覆盖</description>
 
     <dependencies>
         <dependency>
@@ -19,6 +20,7 @@
             <type>pom</type>
         </dependency>
 
+        <!-- 使用方只依赖 starter 本身，不依赖它的内部实现类 -->
         <dependency>
             <groupId>org.asura.custom.starter</groupId>
             <artifactId>asura-custom-starter</artifactId>
@@ -27,7 +29,7 @@
 
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-autoconfigure</artifactId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
     </dependencies>
 

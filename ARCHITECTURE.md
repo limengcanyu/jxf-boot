@@ -25,8 +25,8 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-basic` | Spring 基础能力 | 自定义注解、AOP 切面、参数校验（三个启动类，profile 切换） |
 | `asura-configuration-processor` | Spring Boot 配置元数据 | 自定义 `@ConfigurationProperties` 的 IDE 提示生成 |
 | `asura-auto-configuration` | `spring-boot-autoconfigure` | 自定义自动配置类示例 |
-| `asura-custom-starter` | `spring-boot-autoconfigure` | 自定义 starter（`AcmeProperties`/`AcmeService`） |
-| `asura-custom-starter-test` | 引用 `asura-custom-starter` | 验证自定义 starter 生效 |
+| `asura-custom-starter` | `spring-boot-autoconfigure` | 可复用 starter 骨架：`@AutoConfiguration` + record 配置 + `acme.enabled` 开关 + 配置元数据，只依赖 autoconfigure 不引 web |
+| `asura-custom-starter-test` | 引用 `asura-custom-starter` | starter 的使用方示例：`ObjectProvider` 取可选 Bean、`ProblemDetail` 错误体、开关关闭返回 503（端口 8092） |
 | `asura-example` | TLog、Knife4j | 通用示例：文件上传、UUIDv7、ULID、日志切面 |
 
 ### 2.3 Web 与接口层
@@ -276,4 +276,4 @@ java -jar asura-redis/target/asura-redis-1.0.0-SNAPSHOT.jar
 以下模块目前只有启动类或极少代码（多为框架接入验证），需要示例时优先补这里：
 
 `asura-graphql`、`asura-kubernetes`、`asura-poi`、`asura-pulsar`、`asura-rocketmq`（主代码仅启动类，示例在测试中）、`asura-thrift`、`asura-webflux`
-（`asura-arthas` 已于 4.5 补成可运行示例，故从本清单移除）
+（`asura-arthas` 已于 4.5 补成可运行示例、`asura-custom-starter` 与 `asura-custom-starter-test` 已成对补成生产级示例，故从本清单移除）

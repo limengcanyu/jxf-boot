@@ -975,7 +975,7 @@ tasklet 单测用 `ChunkContexts.forStep(...)` 造 `StepExecution`，不起 Spri
 处理方式已定：**每个模块开工前先确认"删除还是补示例"，不删除就补成生产级代码示例**，走与 4.2~4.4 相同的六步。
 
 实测清单（按目录名重数过；原写"12 个"不准——`asura-test` 是 pom 聚合模块、`asura-redisson-interface` 已有接口，都不属于这一类）：**9 个**——
-arthas（已完成）、custom-starter-test、graphql、kubernetes、poi、pulsar、rocketmq、thrift、webflux。
+arthas（已完成）、custom-starter + custom-starter-test（已完成，成对处理）、graphql、kubernetes、poi、pulsar、rocketmq、thrift、webflux。
 
 示例错位 2 个：`asura-rocketmq`（35 个测试文件承载全部示例，主代码只有启动类）、`asura-poi`（主代码只有启动类），排在最后处理。
 
@@ -1015,6 +1015,56 @@ arthas（已完成）、custom-starter-test、graphql、kubernetes、poi、pulsa
 2 件报 39.98 无折扣、5 件小计 69.97 → 15% → 59.48；数量 0 → 400 + `lines[0].quantity`；空 lines → 400；
 `/actuator/arthas` 返回 configMap；`sc -d` / `tt -t`（89.96ms）/ `trace`（`simulateLatency` 99.17%）/ `stack` / `thread -n 1` 均实测有输出。
 `./scripts/check-module-structure.sh asura-arthas` 输出"合规"。
+
+#### asura-custom-starter + asura-custom-starter-test
+
+这对模块按"一起补"处理：starter 是**可复用能力的骨架**，test 模块是**它的使用方**。
+两边分开看都不成立——starter 的装配契约要靠使用方验证，使用方的写法又反过来约束 starter 的开关设计。
+
+原状：`AcmeAutoConfiguration` 用 `@Configuration` 裸类 + `AutoConfiguration.imports` 手写注册；
+`AcmeProperties` 是 Lombok `@Data` 可变 POJO，`checkLocation`/`loginTimeout` 两个字段，零校验；
+`AcmeService` 只有一个 `print()` 返回 `this.toString()`；pom 依赖 `asura-webmvc-deps`（一个 `pom` 类型的
+聚合依赖，会把整个 `spring-boot-starter-web` 塞给使用者）。test 模块只有一个把 `@RestController` 和
+`@SpringBootApplication` 写在同一个类里的启动类，`@Resource` 字段注入，`/print` 直接回显 `toString()`，
+端口 8080 与 `asura-admin` 冲突，**零测试**。
+
+重写方案：
+
+- starter 只依赖 `spring-boot-autoconfigure`，去掉 `asura-webmvc-deps` 与 lombok。
+- `AcmeProperties` 改 record + `@DefaultValue`，校验放在紧凑构造器里（不引 Bean Validation，
+  避免把 Hibernate Validator 强加给使用者），非法值启动即失败并点名属性。
+- `AcmeService` 给一个**确定可断言**的能力：`sign(payload)` 做 HMAC-SHA256 返回 hex、
+  `locationAllowed(host)` 做同源/子域判定、`describe()` 只读摘要（不回显密钥）。
+- 条件装配三段式：`@AutoConfiguration` + `@ConditionalOnProperty(acme.enabled)` + `@ConditionalOnMissingBean`，
+  开关放在 `@Bean` 方法上而不是类上。
+- 补 `spring-boot-configuration-processor` / `spring-boot-autoconfigure-processor` 与
+  `additional-spring-configuration-metadata.json`，IDE 能补全 `acme.*`。
+- test 模块重构成 `web` / `web.dto` / `support.exception`，三个端点（`/info`、`/sign`、`/location`），
+  `ObjectProvider<AcmeService>` 取可选 Bean，错误统一 `ProblemDetail`（400 参数、503 能力未启用），端口改 8092。
+
+实测踩坑（4 条已写进两份 README，这里列影响最大的三条）：
+
+1. **父 POM 声明 `annotationProcessorPaths` 后 classpath 上的 processor 全部失效**。根 `pom.xml` 为 lombok
+   声明了该配置，导致 `spring-boot-configuration-processor` 即使作为 optional 依赖存在也不会运行，
+   打出的 jar 里既没有 `spring-configuration-metadata.json` 也没有 `spring-autoconfigure-metadata.properties`。
+   且 `path` 省略 `<version>` 时被填充成 lombok 的 `1.18.48`（报 `Could not find artifact ...:jar:1.18.48`），
+   只能在根 POM 定义 `<spring-boot.version>` 属性显式引用。
+2. **`@ConditionalOnProperty` 写在类上会连带干掉 `@EnableConfigurationProperties`**。`--acme.enabled=false`
+   启动直接失败：`Parameter 1 of constructor in ...AcmeController required a bean of type '...AcmeProperties'
+   that could not be found.` 开关下移到 `@Bean` 方法后，属性类无条件注册，`configprops` 里也始终能看到 `acme.*`。
+3. **开关关掉后使用方必须用 `ObjectProvider`**：`@Autowired` 会让"关功能"变成"起不来"，开关也就没有意义。
+   `AcmeDisabledIT` 第一条用例专门钉住这一点（容器起来、`AcmeService` 不在、`AcmeProperties` 还在）。
+
+测试：starter 14 条单元（`AcmePropertiesTest` 3 / `AcmeServiceTest` 7 / `AcmeAutoConfigurationTest` 4，
+后者用 `ApplicationContextRunner` 只建最小上下文、不启动应用不绑端口）+ test 模块 7 条集成
+（`AcmeApiIT` 4 / `AcmeDisabledIT` 3，RANDOM_PORT 真发 HTTP）。**14 单元 + 7 集成全绿**。
+签名期望值由 Python `hmac.new(b"demo-secret", b"payload=order-1", sha256)` 独立算出，不从被测实现里抄。
+
+冒烟（jar，端口 8092）：启动 2.727s；`/info` 返回 `loginTimeout=2000ms`、`apiKeyConfigured=true`；
+`/sign` 的签名与 Python 结果 `4a5c64df…40434` 逐字符一致；空 payload → 400 `payload 不能为空`；
+`/location?host=api.acme.example.com` 放行、`host=evil.com` 拒绝；`--acme.enabled=false` 起在 8093，
+`/info` 仍报配置、`/sign` → 503 `acme 能力未启用（acme.enabled=false）`。
+`./scripts/check-module-structure.sh asura-custom-starter asura-custom-starter-test` 两个模块均输出"合规"。
 
 ## 5. 全局待确认
 
