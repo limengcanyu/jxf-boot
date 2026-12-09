@@ -527,7 +527,7 @@ com/baomidou/mybatisplus/core/injector/methods/SelectOne`，报错信息却是
 
 ### 4.4 第四批：数据访问
 
-mybatis-plus（已完成）、mybatis-plus-druid-dynamic-datasource（已完成）、mybatis-plus-druid-multi-datasource（已完成）、mybatis-plus-sharding-jdbc（已完成）、shardingsphere（已完成）、database-samples、batch。
+mybatis-plus（已完成）、mybatis-plus-druid-dynamic-datasource（已完成）、mybatis-plus-druid-multi-datasource（已完成）、mybatis-plus-sharding-jdbc（已完成）、shardingsphere（已完成）、database-samples（已完成）、batch（已完成）。
 
 共性问题：口令硬编码、多 profile 复制粘贴、测试依赖本地 MySQL；`asura-batch` 有 10 个类但零测试。
 
@@ -904,6 +904,71 @@ Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一�
 `create` 返回 `id=1001`、`PUT` 改名成功、`PUT` 撞种子 email 409、重复 email 409、非法 body 400（三个字段错误）、
 `DELETE` 204、删除后 404。
 `./scripts/check-module-structure.sh asura-database-samples` 输出"合规"。
+
+#### asura-batch
+
+原状是**在 Boot 4 下根本起不来**：主代码 474 行、零测试，`mvn package` 能过，jar 一启动就
+`APPLICATION FAILED TO START`，根因 `No qualifying bean of type 'org.springframework.jdbc.core.JdbcTemplate'`——
+`spring-boot-starter-batch` 只带 `spring-batch-core` + `spring-jdbc` 类库，而 Boot 4 把
+`DataSourceAutoConfiguration` / `JdbcTemplateAutoConfiguration` 拆进了独立模块 `spring-boot-jdbc`（由
+`spring-boot-starter-jdbc` 引入），本模块没有这个依赖。加依赖后能起（14.06s），三个 job 都跑得通——
+**这是本轮最重要的事实：模块不是"写法旧"，是坏的**。
+
+其它病灶：
+
+- `GET /launch/{jobName}` 用 GET 触发写操作，浏览器预取/链接预览就会把 job 跑一遍；未知 job 返回 200 + `status:error`。
+- `JobParameters` 只有 `time=System.currentTimeMillis()`，重复触发每次都跑，`people` 表累积重复数据（实测第二次导入后 10 行）。
+- `taskletJob` 删写死的 `./target/test-outputs/test-dir` 下所有文件，目录不存在只 warn 然后"成功"空跑；
+  `taskletStepJob` 的三个 tasklet 完全同构、只打 debug 日志。
+- `Person` 是可变 POJO + 手写 getter/setter；`@Autowired` 字段注入；`throws Exception` 泛化。
+- `JobLauncherController.http` 放在 `src/main/java` 里；`HELP.md` 只有三个 GET 示例；
+  `application.properties` 里 `logging.level.root=WARN` + `org.springframework.web=DEBUG`（批处理里无意义）+ 自定义 logback pattern。
+
+重写方案：**Spring Batch 6.1 的三种作业形态 + HTTP 触发与执行历史查询**。端口保持 8071，
+全内嵌 HSQLDB（业务表 + `BATCH_*` 元数据表同库），零外部依赖，启动 3.5 秒。
+
+- 依赖：`asura-webmvc-deps`(pom) + `spring-boot-starter-batch` + **`spring-boot-starter-jdbc`（新增，修启动）** + `hsqldb`。
+- 包结构：`domain/Person`（record + 构造校验）、`domain/repository/PersonRepository`、`infrastructure/jdbc/JdbcPersonRepository`、
+  `config/{BatchConfiguration, BatchProperties, BatchRepositoryConfiguration, BatchJobExplorerFactoryBean}`、
+  `job/person`（注意**不能叫 `job/import`，`import` 是 Java 关键字**）、`job/pipeline` + `job/pipeline/support`、
+  `job/cleanup`、`service/JobService` + `service/dto`、`support/exception`、`web` + `web/dto`。
+- 三个 job：`importPersonJob`（chunk=3，CSV→大写→JDBC 批量写，`faultTolerant().skip(...)` + SkipListener + 结束汇总）、
+  `numberPipelineJob`（生成→乘 2→求和，文件传数据、`ExecutionContext` 传计数、promotion listener 提升 `total`）、
+  `cleanupJob`（只删 `*.tmp`，删除数进 step 上下文）。
+- REST：`GET /api/jobs`、`POST /api/jobs/{name}/launch`（body 可省，服务端生成 UUID）、`GET /api/jobs/{name}/executions`、
+  `GET /api/jobs/executions/{id}`、`GET /api/persons`；错误体 RFC 9457，未知 job 404、非法 runId 400 带字段错误、同 runId 409。
+- 选型：**不用 `@StepScope` + `jobParameters` 绑定输入文件**（手工装配 step 时容易踩代理），输入走 `BatchProperties.inputFile`，
+  IT 用 `@TestPropertySource` 覆盖；reader 用自定义 `FieldSetMapper` lambda（record 无无参构造，不能用 `BeanWrapperFieldSetMapper`）；
+  writer 用显式 lambda 参数映射（不依赖 record 属性反射）。
+
+实测踩坑（10 条已写进 README，这里列影响最大的六条）：
+
+1. **Boot 4 的 batch 配置项只剩两个**：`spring.batch.job.enabled`、`spring.batch.job.name`（从 `spring-boot-batch` 的
+   `spring-configuration-metadata.json` 核实），`spring.batch.jdbc.initialize-schema` 已不存在。
+2. **默认装出来的是内存仓库**（`ResourcelessJobRepository`）：库里只有 `PERSON` 表、没有 `BATCH_*`，
+   三次不同 runId 的启动 `executionId` 全是 1、`/executions` 只返回 1 条。这是"id 看起来写错了"的真因。
+3. **`setDatabaseType("HSQLDB")` 不接受**，正确值是 **`"HSQL"`**；`BATCH_*` 表要自己初始化——
+   `spring.sql.init.schema-locations` 加 `classpath:org/springframework/batch/core/schema-hsqldb.sql`（在 `spring-batch-core` jar 内）。
+4. **`JdbcJobExplorerFactoryBean` 装出来的 DAO 少一层依赖**：`GET /api/jobs/executions/{id}` 对已存在的执行 500，
+   堆栈 `NullPointerException: ... "this.jobInstanceDao" is null`（`JdbcJobExecutionDao:335`），而列表接口正常。
+   `createJobExecutionDao()` 是 protected 扩展点，子类补 `setJobInstanceDao(...)` 即通。所以现象是"列表能查、单条 500"。
+5. **跳过策略写错异常类型等于没写**：`FlatFileItemReader` 会把 `FieldSetMapper` 抛的 `IllegalArgumentException`
+   包装成 `FlatFileParseException`，只 `skip(IllegalArgumentException.class)` 时 `PersonImportSkipIT` 首跑 job 直接 FAILED
+   （`NonSkippableReadException`）。两个都声明后才 COMPLETED，且被跳过的行不计 readCount（读 2 / 写 2 / 跳过 1）。
+6. **`DefaultBatchConfiguration` 没有 `jobExplorer()`**：只有 `jobRepository()` / `jobOperator()` / `getJobRegistry()` 等，
+   `JobExplorer` 必须自己定义；`JobExecution` 也没有 `getJobId()`，job 名要从 `getJobInstance().getJobName()` 取。
+
+另有一条不是坑但要知道：**`executionId` 从 0 开始**（HSQLDB 的 `BATCH_*_SEQ` 初值是 0），客户端别把 0 当"未执行"。
+
+测试：7 个单元类 19 条（`PersonTest` 5 / `LaunchCommandTest` 4 / `PersonItemProcessorTest` 2 / 三个 tasklet 各 2 / `WorkDirCleanupTaskletTest` 2），
+tasklet 单测用 `ChunkContexts.forStep(...)` 造 `StepExecution`，不起 Spring；
+4 个 IT 类 15 条（`PersonImportJobIT` 4 / `PersonImportSkipIT` 1 / `PipelineJobIT` 1 / `JobApiIT` 9），
+各用独立 HSQLDB 库名与工作目录，`JobApiIT` 走 RANDOM_PORT 真发 HTTP。**19 单元 + 15 集成全绿**。
+
+冒烟（jar，端口 8071，启动 3.56s）：`/api/jobs` 三个 job；`importPersonJob` → executionId=0、COMPLETED、读 5 写 5、
+`/api/persons` 5 行全大写；同 runId 409；`numberPipelineJob` → `summary.txt` 为 `count=10` / `total=110`；
+`cleanupJob` 删掉 `a.tmp`、三个产物文件留着；`/executions` 1 条、`/executions/0` 200；未知 job 404、非法 runId 400、未知执行 404。
+`./scripts/check-module-structure.sh asura-batch` 输出"合规"。
 
 ### 4.5 待决策：空壳与示例错位
 

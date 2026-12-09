@@ -1,0 +1,202 @@
+# asura-batch
+
+**三种作业形态各写一遍**：chunk 模式（CSV → 转换 → 批量写库，带跳过策略）、tasklet 流水线（三步、用文件传数据、用
+`ExecutionContext` 传计数）、单 tasklet（清理临时文件）。三个 job 都通过 HTTP 触发，执行记录落进 Spring Batch 的
+`BATCH_*` 元数据表，可以按 id 查回来。
+
+端口 `8071`，业务表和批处理元数据表都在内嵌 HSQLDB 内存库里，**不依赖任何外部服务**，启动 3.5 秒左右。
+
+这个模块要回答的不是"Spring Batch 怎么配"，而是**批处理里那几件容易做错的事，到底错在哪**：
+
+- job 用 GET 触发，浏览器预取和爬虫会真的把它跑一遍；
+- `JobParameters` 每次随机，重复触发就把同一批数据导入两遍，而且看不出来；
+- 跳过策略写了 `skip(IllegalArgumentException.class)`，脏行却仍然让整个 job FAILED；
+- step 之间把中间结果放进静态字段或单例，重启和并发就错；
+- 跑完之后除了日志什么都没有，`/executions` 查到的记录还只有一条。
+
+## 1. 它演示了什么
+
+| job | 形态 | 做什么 | 实测 |
+| --- | --- | --- | --- |
+| `importPersonJob` | chunk（`chunk-size=3`） | 读 `sample-data.csv` → 姓名转大写 → 写 `person` 表；`faultTolerant().skip(...)` + `SkipListener` | 读 5 / 写 5 / 跳过 0，COMPLETED |
+| `numberPipelineJob` | 三个 tasklet 串联 | 生成 1..10 → 每行乘 2 → 求和；`ExecutionContext` 传计数，`total` 提升到 job 级 | COMPLETED，`total=110` |
+| `cleanupJob` | 单 tasklet | 只删工作目录下的 `*.tmp`，其余保留，删除数记进 step 上下文 | COMPLETED，删 1 个、三个流水线文件留着 |
+
+配套钉住的四件事，都在 IT 里：
+
+- **`runId` 是幂等键**：同 job + 同 `runId` 第二次启动返回 409；换一个 `runId` 就再导一遍，`person` 表变 10 行。
+  守住"不重复导入"的是调用方每次传同一个 `runId`，不是 Spring Batch。
+- **跳过策略要写对异常类型**：`FlatFileItemReader` 会把 `FieldSetMapper` 抛的 `IllegalArgumentException`
+  包装成 `FlatFileParseException`，只声明前者不生效。用例 `skipsBadRowAndKeepsGoing` 钉的就是这条。
+- **step 级上下文活不过 step**：`total` 只有被 `ExecutionContextPromotionListener` 提升到 job 级，
+  才能在 job 结束后从 `JobExecution` 里读回来。
+- **执行记录必须落库**：默认装配出来的是内存版 `JobRepository`，`/executions` 只返回一条、`executionId` 恒为 0。
+  本模块显式接 `JdbcJobRepositoryFactoryBean`，`BATCH_*` 表跟着建出来。
+
+## 2. 目录结构
+
+```
+asura-batch/src/main/java/org/asura/batch/
+├── AsuraBatchApplication.java
+├── config/
+│   ├── BatchConfiguration.java          三个 job + 五个 step + reader/processor/writer/listener
+│   ├── BatchProperties.java             work-dir / input-file / chunk-size / skip-limit / generate-count
+│   ├── BatchRepositoryConfiguration.java JobRepository + JobExplorer 接 JDBC
+│   └── BatchJobExplorerFactoryBean.java  修补 explorer 的 DAO 装配（见第 6 节第 6 条）
+├── domain/
+│   ├── Person.java                      record + 构造校验
+│   └── repository/PersonRepository.java find/count 契约
+├── infrastructure/jdbc/JdbcPersonRepository.java
+├── job/
+│   ├── person/                          读 CSV 那一路：processor、skip listener、job 结束汇总
+│   ├── pipeline/                        三个 tasklet + WorkFiles（共用文件名）
+│   └── cleanup/                         WorkDirCleanupTasklet
+├── service/JobService.java              启动与查询，把 4 个 Batch 受检异常翻成 HTTP 语义
+├── service/dto/LaunchCommand.java
+├── support/exception/                   ApiException 家族（404 / 409）
+└── web/                                 JobController、PersonController、ApiExceptionHandler + dto
+
+src/main/resources/
+├── application.yaml                     端口 8071、job.enabled=false、两个 schema 脚本、asura.batch.*
+├── db/schema.sql                        业务表 person
+└── sample-data.csv                      5 行 3 列
+```
+
+## 3. 触发方式与 `runId`
+
+```bash
+# 由服务端生成 runId
+curl -X POST localhost:8071/api/jobs/importPersonJob/launch
+
+# 自己指定：同一个 runId 就是"同一次运行"，重复启动会被拒绝
+curl -X POST localhost:8071/api/jobs/importPersonJob/launch \
+     -H 'Content-Type: application/json' -d '{"runId":"order-2026-12-09"}'
+```
+
+`spring.batch.job.enabled=false`，所以启动时不会自动跑任何 job。三个 job 全部走 HTTP。
+
+`runId` 的字符集限定为 `[A-Za-z0-9_-]{1,64}`，在 `LaunchCommand` 的构造里校验，HTTP 层同时用 `@Pattern` 挡一遍。
+不卡的话，带空格的 `runId` 会被拼进 identifying parameters，"同一次运行"就变成两次。
+
+## 4. 启动与接口
+
+```bash
+mvn -pl asura-batch -am -DskipTests package
+java -jar asura-batch/target/asura-batch-1.0.0-SNAPSHOT.jar
+```
+
+```
+Started AsuraBatchApplication in 3.56 seconds
+```
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/jobs` | 已注册的 job 名，按名字排序 |
+| POST | `/api/jobs/{name}/launch` | 触发一次；body 可省略 |
+| GET | `/api/jobs/{name}/executions` | 该 job 的执行记录，按 `executionId` 倒序，最多 20 条 |
+| GET | `/api/jobs/executions/{id}` | 单条执行详情（含各 step 累加的读写跳过计数） |
+| GET | `/api/persons` | 导入结果 |
+
+一轮实测（这一组命令按顺序跑）：
+
+```
+GET  /api/jobs                        → [{"name":"cleanupJob"},{"name":"importPersonJob"},{"name":"numberPipelineJob"}]
+POST /api/jobs/importPersonJob/launch → executionId=0 status=COMPLETED read=5 write=5 skip=0
+GET  /api/persons                     → JILL/24 JOE/31 JUSTIN/19 JANE/45 JOHN/38（全大写）
+POST 同 runId 再启动                   → 409
+POST /api/jobs/numberPipelineJob/launch → executionId=1 COMPLETED，summary.txt = count=10 / total=110
+POST /api/jobs/cleanupJob/launch      → executionId=2 COMPLETED，a.tmp 消失、三个产物文件还在
+GET  /api/jobs/importPersonJob/executions → 1 条（executionId=0）
+GET  /api/jobs/executions/0           → 200，字段与列表一致
+POST /api/jobs/nope/launch            → 404 {"detail":"job 不存在：nope"}
+POST runId=bad id!                    → 400，body 里带 {"runId":"runId 只能是字母、数字、下划线、短横线，长度 1~64"}
+GET  /api/jobs/executions/99          → 404
+```
+
+注意 `executionId` 从 **0** 开始：HSQLDB 的 `BATCH_*_SEQ` 初值是 0，Batch 取序列值直接当 id，不做偏移。
+换成序列从 1 开始的库（MySQL 自增）就是 1 起。这不是 bug，但客户端别把 0 当"未执行"。
+
+## 5. 三种形态各自的关键写法
+
+**chunk 模式**：参数映射用显式 lambda，不用 `BeanPropertyItemSqlParameterSourceProvider`——后者靠反射按属性名
+取值，record 的访问器叫 `firstName()` 而不是 `getFirstName()`，依赖它"恰好支持 record"不如把映射写清楚。
+reader 同理，`BeanWrapperFieldSetMapper` 要求无参构造，record 没有。
+
+**tasklet 流水线**：三步之间不共享 Java 对象，只通过文件（数据）和 `ExecutionContext`（计数）通信。
+计数键名定义在各自的 tasklet 上（`GenerateNumbersTasklet.COUNT_KEY` 等），避免两处字符串对不上。
+取输入文件走 `BatchProperties.inputFile`，**没有用 `@StepScope` + `jobParameters` 绑定**——那个组合在
+手工装配 step 时容易踩到代理问题，而本模块需要"测试时换一个 CSV"这种能力，配置项更直接。
+
+**提升 job 级变量**：`summarizeNumbersStep` 上挂 `ExecutionContextPromotionListener`，只提升 `total` 一个键。
+step 结束时不提升，这个键就随着 step 上下文一起没了。
+
+## 6. 容易踩的坑（全部本轮实测）
+
+1. **模块在 Boot 4 下根本启动不了**。报 `No qualifying bean of type 'org.springframework.jdbc.core.JdbcTemplate'`。
+   原因：`spring-boot-starter-batch` 只带 `spring-batch-core` + `spring-jdbc` 类库，而 Boot 4 把
+   `DataSourceAutoConfiguration` / `JdbcTemplateAutoConfiguration` 拆到了独立模块 `spring-boot-jdbc`，
+   要由 `spring-boot-starter-jdbc` 引进来。加依赖后启动 14s 成功。
+2. **包名 `job.import` 不合法**：`import` 是 Java 关键字，`package x.job.import;` 直接编译失败，改成 `job.person`。
+3. **Boot 4 的 batch 配置项只剩两个**：`spring.batch.job.enabled` 和 `spring.batch.job.name`（从
+   `spring-boot-batch` 的 `spring-configuration-metadata.json` 核实）。`spring.batch.jdbc.initialize-schema` 已不存在。
+4. **默认装配出来的是内存仓库**：`ResourcelessJobRepository`，库里只有 `PERSON` 表、没有 `BATCH_*`，
+   三次不同 `runId` 的启动返回的 `executionId` 全是 1，`/executions` 只返回 1 条。这是"id 看起来写错了"的真因。
+5. **`setDatabaseType("HSQLDB")` 会抛异常**：`'HSQLDB' is an unsupported database type`，正确值是 **`"HSQL"`**。
+   异常信息会把合法值列出来（`DERBY,DB2,...,HSQL,H2,...`），"HSQLDB" 不在其中。
+6. **`JdbcJobExplorerFactoryBean` 装出来的 DAO 少一层依赖**：`getJobExecution(id)` 抛
+   `NullPointerException: ... "this.jobInstanceDao" is null`（`JdbcJobExecutionDao:335`），而列表接口正常。
+   父类的 `createJobExecutionDao()` 是 protected 扩展点，`BatchJobExplorerFactoryBean` 拿到 DAO 后
+   补上 `setJobInstanceDao(...)` 就通了。所以现象是"列表能查、单条 500"，别去怀疑 `id` 传错。
+7. **元数据表要自己初始化**：`spring.sql.init.schema-locations` 里加上
+   `classpath:org/springframework/batch/core/schema-hsqldb.sql`（脚本在 `spring-batch-core` jar 内）。
+   加完 `BATCH_JOB_INSTANCE` / `BATCH_JOB_EXECUTION` / `BATCH_JOB_EXECUTION_PARAMS` /
+   `BATCH_STEP_EXECUTION` / `BATCH_STEP_EXECUTION_CONTEXT` 全部建出，`executionId` 才会递增。
+8. **默认配置类没有 `jobExplorer()`**：`DefaultBatchConfiguration` 只提供 `jobRepository()` / `jobOperator()` /
+   `getJobRegistry()` / `getTransactionManager()` 等，`JobExplorer` 必须自己定义。
+9. **跳过策略写错异常类型等于没写**：见第 1 节。第一次跑 `PersonImportSkipIT` 时 job 直接 FAILED，
+   日志是 `NonSkippableReadException` ← `FlatFileParseException` ← `IllegalArgumentException`。
+10. **`JobExecution` 没有 `getJobId()`**：job 名要从 `execution.getJobInstance().getJobName()` 取。
+
+## 7. 测试
+
+```bash
+# 单元测试（19 条，不启 Spring、不建库）
+mvn -pl asura-batch -am test
+#   PersonTest 5 / LaunchCommandTest 4 / PersonItemProcessorTest 2
+#   GenerateNumbersTaskletTest 2 / ScaleNumbersTaskletTest 2 / SummarizeTaskletTest 2
+#   WorkDirCleanupTaskletTest 2
+
+# 集成测试（15 条，真起上下文、真跑 job、真发 HTTP）
+mvn -pl asura-batch -am verify -Pintegration
+#   PersonImportJobIT 4 / PersonImportSkipIT 1 / PipelineJobIT 1 / JobApiIT 9
+```
+
+tasklet 的单测不需要 Spring：`ChunkContexts.forStep("...")` 造一个 `StepExecution` 就够，因为 tasklet 只通过
+`chunkContext.getStepContext().getStepExecution().getExecutionContext()` 和框架交互。
+
+四个 IT 各用一个独立的 HSQLDB 库名（`it_import` / `it_skip` / `it_pipeline` / `it_api`）和工作目录，
+`PersonImportJobIT` 在 `@BeforeEach` 里清 `person` 表——不这样做，上下文缓存会让上一个用例的数据串进来。
+
+`JobApiIT` 用 `webEnvironment = RANDOM_PORT` 起真容器、JDK `HttpClient` 打真实端口，不用 `@WebMvcTest`：
+切片拿不到 Jackson 3 的序列化和 `ProblemDetail` 支持，错误体断言会退化成 mock 自证。
+
+关键用例：
+
+- `skipsBadRowAndKeepsGoing`：删掉 `skip(FlatFileParseException.class)`，job 立刻变 FAILED。
+- `runsThreeStepsAndPromotesTotalToJobScope`：删掉 promotion listener，`total` 读不到。
+- `rejectsSameRunIdTwice` / `differentRunIdImportsAgain`：一对用例说明 `runId` 是幂等键、不是去重键。
+- `returnsExecutionById` / `unknownExecutionIsNotFound`：钉住第 6 节第 6 条那个 NPE。
+
+## 8. 上生产前要补的
+
+- **换持久化数据库**：现在元数据表和业务表都在内存库，重启即清空。生产要换成 MySQL/PostgreSQL，
+  `schema-locations` 换成对应的 `schema-mysql.sql`，`setDatabaseType("MYSQL")`，并把 `spring.sql.init.mode`
+  交给 Flyway/Liquibase 管。
+- **`JobLauncher` 换异步**：现在同步执行，HTTP 请求会一直等到 job 结束。长 job 要换成
+  `TaskExecutorJobLauncher`，接口改成"返回 executionId + 轮询查询"，否则容易触发网关超时。
+- **`runId` 由业务生成**：示例里可以手填，生产里应该由业务单号/日期分片生成，才能保证"同一次运行"稳定。
+- **并发与多实例**：同一 job 在多实例上同时触发，靠 `BATCH_JOB_EXECUTION` 的唯一约束只能兜住"同参数"，
+  不同参数会并行跑。需要的话加上 `@DisallowConcurrentExecution` 那类思路的分区/加锁策略。
+- **失败告警**：`/executions` 只提供查询，生产要接 `JobExecutionListener` 把 FAILED 推到告警通道。
+- **大文件与分区**：现在单线程 chunk。百万行级别要拆 `Partitioner` + 多线程 step，或者先落中间表再批处理。
+- **`executionId` 从 0 起**：如果前端用它做"是否存在"的判断，记得 0 是合法 id。

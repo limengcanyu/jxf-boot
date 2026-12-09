@@ -73,6 +73,12 @@
 - 为了让测试过而放宽断言：测试失去意义，比没有测试更危险。
 
 ## 8. 当前已知待处理
+- `asura-batch`：已整改完成，7 个单元类 19 条 + 4 个 IT 类 15 条，可作为"批处理"的参考样例：
+  tasklet 单测用 `ChunkContexts.forStep(...)` 造一个 `StepExecution` 就够（tasklet 只认 `ExecutionContext`），不起 Spring；
+  IT 各自用独立 HSQLDB 库名与工作目录，`JobApiIT` 走 RANDOM_PORT 真发 HTTP。关键用例是
+  `skipsBadRowAndKeepsGoing`（`FlatFileItemReader` 把 mapper 异常包成 `FlatFileParseException`，只跳过
+  `IllegalArgumentException` 时 job 直接 FAILED）与 `runsThreeStepsAndPromotesTotalToJobScope`
+  （删掉 `ExecutionContextPromotionListener`，job 级就读不到 `total`）。
 
 - `asura-jwt`：已按本规范整改完成，14 个纯单元用例通过，可作为纯单元范式的参考样例。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。

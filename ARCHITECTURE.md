@@ -59,7 +59,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-flaw` | MyBatis-Plus | 典型 CRUD 结构，附 `SQLInjectionUtils` 注入检测 |
 | `asura-ddd-structure` | MyBatis-Plus 3.5、H2 | DDD 分层：user/order/inventory 三上下文，domain 零框架依赖、跨上下文只走 api、乐观锁 + problem+json（端口 8106） |
 | `asura-modulith-structure` | Spring Modulith 2.2、JdbcClient、H2 | 下单→扣库存→回写状态：user/order/inventory 三模块 + OPEN shared 内核，事件发布注册表保证不丢（端口 8105） |
-| `asura-batch` | Spring Batch 6 | 批处理 Job/Step/Reader/Writer、HSQLDB 元数据 |
+| `asura-batch` | Spring Batch 6.1 | chunk / tasklet 流水线 / 单 tasklet 三种形态，HTTP 触发，执行记录落 `BATCH_*` 表 |
 
 ### 2.5 NoSQL
 
