@@ -1,0 +1,130 @@
+package org.asura.arthas;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * HTTP 契约：报价的三档折扣、字段校验、诊断自检接口。
+ *
+ * <p>**排除 arthas 自动配置**：测试 JVM 里 attach agent 既慢又没有断言价值，
+ * 而 {@code ArthasConfiguration} 不提供 {@code arthas.enabled} 开关，只能用
+ * {@code spring.autoconfigure.exclude} 关掉。断言的是业务接口，不是 agent。
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "spring.autoconfigure.exclude=com.alibaba.arthas.spring.ArthasConfiguration,"
+                + "com.alibaba.arthas.spring.endpoints.ArthasEndPointAutoConfiguration"
+})
+class QuoteApiIT {
+
+    private static final JsonMapper MAPPER = JsonMapper.builder().build();
+
+    private final HttpClient client = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
+
+    @LocalServerPort
+    int port;
+
+    @Test
+    void quotesTwoItemsWithoutDiscount() throws Exception {
+        JsonNode body = post("/api/orders/quote",
+                "{\"lines\":[{\"sku\":\"A-1\",\"unitPriceCents\":1999,\"quantity\":2}]}");
+
+        assertThat(body.get("itemCount").asInt()).isEqualTo(2);
+        assertThat(body.get("discountPercent").asInt()).isZero();
+        assertThat(body.get("totalCents").asLong()).isEqualTo(3998);
+        assertThat(body.get("totalYuan").asString()).isEqualTo("39.98");
+    }
+
+    @Test
+    void quotesFiveItemsWithFifteenPercent() throws Exception {
+        JsonNode body = post("/api/orders/quote", """
+                {"lines":[{"sku":"A-1","unitPriceCents":1999,"quantity":3},
+                          {"sku":"B-2","unitPriceCents":500,"quantity":2}]}
+                """);
+
+        assertThat(body.get("subtotalCents").asLong()).isEqualTo(6997);
+        assertThat(body.get("discountPercent").asInt()).isEqualTo(15);
+        assertThat(body.get("totalCents").asLong()).isEqualTo(5948);
+    }
+
+    @Test
+    void rejectsZeroQuantityWithFieldError() throws Exception {
+        HttpResponse<String> response = send(HttpRequest.newBuilder(uri("/api/orders/quote"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        "{\"lines\":[{\"sku\":\"A-1\",\"unitPriceCents\":1999,\"quantity\":0}]}")));
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(response.headers().firstValue("Content-Type").orElse(""))
+                .startsWith("application/problem+json");
+        JsonNode problem = MAPPER.readTree(response.body());
+        assertThat(problem.get("lines[0].quantity").asString()).contains("quantity");
+    }
+
+    @Test
+    void rejectsEmptyLines() throws Exception {
+        HttpResponse<String> response = send(HttpRequest.newBuilder(uri("/api/orders/quote"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"lines\":[]}")));
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(MAPPER.readTree(response.body()).get("lines").asString()).contains("lines");
+    }
+
+    @Test
+    void exposesDiagnosticsStateWithoutTunnelServer() throws Exception {
+        JsonNode body = get("/api/diagnostics/state");
+
+        assertThat(body.get("applicationName").asString()).isEqualTo("asura-arthas");
+        assertThat(body.get("agentId").asString()).isEqualTo("asura-arthas-demo");
+        assertThat(body.get("telnetPort").asInt()).isEqualTo(3658);
+        assertThat(body.get("httpPort").asInt()).isEqualTo(8563);
+        assertThat(body.get("tunnelEnabled").asBoolean()).isFalse();
+        assertThat(body.get("tunnelServer").isNull()).isTrue();
+    }
+
+    @Test
+    void pings() throws Exception {
+        JsonNode body = get("/api/diagnostics/ping");
+
+        assertThat(body.get("pong").asBoolean()).isTrue();
+        assertThat(body.get("applicationName").asString()).isEqualTo("asura-arthas");
+    }
+
+    private JsonNode get(String path) throws Exception {
+        HttpResponse<String> response = send(HttpRequest.newBuilder(uri(path)).GET());
+        assertThat(response.statusCode()).isEqualTo(200);
+        return MAPPER.readTree(response.body());
+    }
+
+    private JsonNode post(String path, String body) throws Exception {
+        HttpResponse<String> response = send(HttpRequest.newBuilder(uri(path))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)));
+        assertThat(response.statusCode()).isEqualTo(200);
+        return MAPPER.readTree(response.body());
+    }
+
+    private URI uri(String path) {
+        return URI.create("http://localhost:" + port + path);
+    }
+
+    private HttpResponse<String> send(HttpRequest.Builder builder) throws IOException, InterruptedException {
+        return client.send(builder.timeout(Duration.ofSeconds(10)).build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+}

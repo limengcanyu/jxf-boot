@@ -1,0 +1,80 @@
+package org.asura.arthas.service;
+
+import java.util.List;
+
+import org.asura.arthas.config.DemoProperties;
+import org.asura.arthas.domain.Money;
+import org.asura.arthas.domain.OrderLine;
+import org.asura.arthas.domain.Quote;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * 定价规则：三档折扣（0 / 10% / 15%），边界值必须踩一遍——
+ * 5 件和 4 件的差别就是"有没有 15% 折扣"，写错 {@code >=} 只有边界用例能发现。
+ */
+class PricingServiceTest {
+
+    private final PricingService pricingService = new PricingService(new DemoProperties(0));
+
+    @Test
+    void appliesNoDiscountBelowThreeItems() {
+        Quote quote = pricingService.quote(List.of(new OrderLine("A-1", new Money(1999), 2)));
+
+        assertThat(quote.itemCount()).isEqualTo(2);
+        assertThat(quote.discountPercent()).isZero();
+        assertThat(quote.subtotal().cents()).isEqualTo(3998);
+        assertThat(quote.total().cents()).isEqualTo(3998);
+    }
+
+    @Test
+    void appliesTenPercentAtThreeItems() {
+        Quote quote = pricingService.quote(List.of(new OrderLine("A-1", new Money(1000), 3)));
+
+        assertThat(quote.discountPercent()).isEqualTo(10);
+        assertThat(quote.total().cents()).isEqualTo(2700);
+    }
+
+    @Test
+    void appliesFifteenPercentAtFiveItems() {
+        Quote quote = pricingService.quote(List.of(
+                new OrderLine("A-1", new Money(1999), 3),
+                new OrderLine("B-2", new Money(500), 2)));
+
+        assertThat(quote.itemCount()).isEqualTo(5);
+        assertThat(quote.discountPercent()).isEqualTo(15);
+        assertThat(quote.subtotal().cents()).isEqualTo(6997);
+        assertThat(quote.total().cents()).isEqualTo(5948);
+    }
+
+    @Test
+    void countsItemsAcrossLinesNotLines() {
+        // 两行各 2 件 → 4 件，落在 10% 档，而不是按"两行"算成 0 折扣
+        Quote quote = pricingService.quote(List.of(
+                new OrderLine("A-1", new Money(1000), 2),
+                new OrderLine("B-2", new Money(1000), 2)));
+
+        assertThat(quote.discountPercent()).isEqualTo(10);
+        assertThat(quote.total().cents()).isEqualTo(3600);
+    }
+
+    @Test
+    void rejectsEmptyLines() {
+        assertThatThrownBy(() -> pricingService.quote(List.of()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("至少需要一行");
+        assertThatThrownBy(() -> pricingService.quote(null))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void discountPercentIsPureFunction() {
+        assertThat(pricingService.discountPercent(1)).isZero();
+        assertThat(pricingService.discountPercent(3)).isEqualTo(10);
+        assertThat(pricingService.discountPercent(4)).isEqualTo(10);
+        assertThat(pricingService.discountPercent(5)).isEqualTo(15);
+        assertThat(pricingService.discountPercent(100)).isEqualTo(15);
+    }
+}

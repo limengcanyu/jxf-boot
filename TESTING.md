@@ -73,6 +73,11 @@
 - 为了让测试过而放宽断言：测试失去意义，比没有测试更危险。
 
 ## 8. 当前已知待处理
+- `asura-arthas`：已整改完成，3 个单元类 14 条 + 1 个 IT 6 条，可作为"被诊断服务"的参考样例：
+  单元测试只测能算错的地方（折扣三档的 2/3/4/5 件边界、跨行累计件数、`percentOff` 向上取整、拒绝路径）；
+  `QuoteApiIT` 在 `properties` 里用 `spring.autoconfigure.exclude` 排掉 `ArthasConfiguration` 与
+  `ArthasEndPointAutoConfiguration`——starter 没有 `arthas.enabled` 开关，不排除的话测试 JVM 也会 attach agent，
+  既慢又没有断言价值。关键用例是 `exposesDiagnosticsStateWithoutTunnelServer`（钉住"默认不连外部地址"）。
 - `asura-batch`：已整改完成，7 个单元类 19 条 + 4 个 IT 类 15 条，可作为"批处理"的参考样例：
   tasklet 单测用 `ChunkContexts.forStep(...)` 造一个 `StepExecution` 就够（tasklet 只认 `ExecutionContext`），不起 Spring；
   IT 各自用独立 HSQLDB 库名与工作目录，`JobApiIT` 走 RANDOM_PORT 真发 HTTP。关键用例是

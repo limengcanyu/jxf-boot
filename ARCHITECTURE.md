@@ -117,7 +117,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-log` | Micrometer、Logback | 请求耗时指标、慢请求告警、敏感数据脱敏 |
 | `asura-logstash` | logstash-logback-encoder | JSON 日志输出到 Logstash |
 | `asura-skywalking` | SkyWalking Toolkit | 链路埋点与 TraceId 日志 |
-| `asura-arthas` | Arthas Spring Boot Starter | 线上诊断接入 |
+| `asura-arthas` | Arthas Spring Boot Starter 4.3.6 | 被诊断对象 + `sc/tt/trace/stack/thread` 命令清单，agent 端口只绑 127.0.0.1 |
 
 ### 2.11 容错与限流
 
@@ -275,4 +275,5 @@ java -jar asura-redis/target/asura-redis-1.0.0-SNAPSHOT.jar
 
 以下模块目前只有启动类或极少代码（多为框架接入验证），需要示例时优先补这里：
 
-`asura-arthas`、`asura-graphql`、`asura-kubernetes`、`asura-poi`、`asura-pulsar`、`asura-rocketmq`（主代码仅启动类，示例在测试中）、`asura-thrift`、`asura-webflux`
+`asura-graphql`、`asura-kubernetes`、`asura-poi`、`asura-pulsar`、`asura-rocketmq`（主代码仅启动类，示例在测试中）、`asura-thrift`、`asura-webflux`
+（`asura-arthas` 已于 4.5 补成可运行示例，故从本清单移除）

@@ -970,16 +970,55 @@ tasklet 单测用 `ChunkContexts.forStep(...)` 造 `StepExecution`，不起 Spri
 `cleanupJob` 删掉 `a.tmp`、三个产物文件留着；`/executions` 1 条、`/executions/0` 200；未知 job 404、非法 runId 400、未知执行 404。
 `./scripts/check-module-structure.sh asura-batch` 输出"合规"。
 
-### 4.5 待决策：空壳与示例错位
+### 4.5 第五批：空壳模块（逐模块处理中）
 
-- 仅启动类（12 个）：arthas、graphql、kubernetes、poi、pulsar、rocketmq、test、thrift、webflux、custom-starter-test、redisson-interface
-- 示例错位：`asura-rocketmq` 主代码只有一个启动类，35 个测试文件承载全部示例；`asura-poi` 主代码只有启动类
+处理方式已定：**每个模块开工前先确认"删除还是补示例"，不删除就补成生产级代码示例**，走与 4.2~4.4 相同的六步。
 
-处理方式有三选：补成可运行示例、在文档中标注为占位、直接删除。成本差别很大，需要先定。
+实测清单（按目录名重数过；原写"12 个"不准——`asura-test` 是 pom 聚合模块、`asura-redisson-interface` 已有接口，都不属于这一类）：**9 个**——
+arthas（已完成）、custom-starter-test、graphql、kubernetes、poi、pulsar、rocketmq、thrift、webflux。
+
+示例错位 2 个：`asura-rocketmq`（35 个测试文件承载全部示例，主代码只有启动类）、`asura-poi`（主代码只有启动类），排在最后处理。
+
+#### asura-arthas
+
+原状是**能启动但没有任何可诊断的东西**：主代码 1 个类（`@SpringBootApplication` + `@RestController` 挤在同一个类里，
+只有一个返回字符串的 `/hello`），零有效测试（`contextLoads` 空壳），`HELP.md` 复制的是 Arthas 3.6.x 的部署说明。
+
+真正的病灶在配置：`arthas.tunnel-server` 写死成 `ws://47.75.156.201:7777/ws`（一个不可控的公网地址），
+`arthas.agent-id` 写死成 `hsehdfsfghhwertyfad`；`HELP.md` 里的端口写 8081，实际 8091。实测启动 9.75s，其中一大截花在连那个 tunnel 上。
+
+重写方案：定位为**一个"等着被诊断"的普通服务**——模块不提供诊断能力，提供被诊断对象 + 可直接照抄的命令清单。
+端口 8091，启动 4.57s。
+
+- 业务侧：`domain/Money`（record，分为单位，`percentOff` 向上取整到分）、`OrderLine`（构造校验）、`Quote`；
+  `PricingService` 拆成 `quote`（循环累加）与 `discountPercent`（纯函数）两层，让 `trace` 能看出慢在哪一层。
+- 接口：`POST /api/orders/quote`（三档折扣 ≥3 件 10%、≥5 件 15%）、`GET /api/diagnostics/ping`、
+  `GET /api/diagnostics/state`（agent-id / 端口 / tunnel 是否启用）；错误体 ProblemDetail，字段错误平铺。
+- 配置全部外置：`ARTHAS_AGENT_ID` / `ARTHAS_TELNET_PORT` / `ARTHAS_HTTP_PORT` / `ARTHAS_TUNNEL_SERVER`，
+  tunnel 默认空 = 只本地 attach；端口实测只监听 127.0.0.1。
+- 自己声明 `ArthasSettings`（`@ConfigurationProperties("arthas")` record）而不是注入 starter 的 `ArthasProperties`：
+  后者是可变 POJO、元数据无默认值，测试排除自动配置后还会缺 bean。
+- `asura.arthas-demo.latency-millis` 默认 0，演示时设 40，`trace` 会显示 `simulateLatency` 占 99.17%（84ms / 2 行）。
+
+实测踩坑（7 条已写进 README，这里列影响最大的三条）：
+
+1. **starter 没有 `arthas.enabled` 开关**。关掉只能 `spring.autoconfigure.exclude` 同时排除
+   `ArthasConfiguration` 与 `ArthasEndPointAutoConfiguration`——只排前一个，端点还在找配置。测试靠这个把 attach 挡在测试 JVM 之外。
+2. **默认不连 tunnel 后启动从 9.75s 降到 4.57s**，且 `3658`/`8563` 只绑 127.0.0.1；远程诊断必须显式配 tunnel 或端口转发。
+3. **`watch` 带 OGNL 表达式在裸 telnet 注入下拿不到输出**（引号被行输入吞掉），`sc` / `tt` / `trace` / `stack` / `thread` 都正常。
+   README 已标注"表达式命令建议在 webconsole 里跑"，并给出其余五条命令的真实输出。
+
+测试：3 个单元类 14 条（`MoneyTest` 4 / `OrderLineTest` 4 / `PricingServiceTest` 6，覆盖折扣三档边界 2/3/4/5 件、
+跨行累计件数、向上取整、数量 0 与空行）+ 1 个 IT 6 条（`QuoteApiIT`，RANDOM_PORT 真发 HTTP，排除 arthas 自动配置）。**14 单元 + 6 集成全绿**。
+
+冒烟（jar，端口 8091，`ASURA_DEMO_LATENCY_MS=40`）：`/state` 返回 agent-id 与端口且 `tunnelEnabled=false`；
+2 件报 39.98 无折扣、5 件小计 69.97 → 15% → 59.48；数量 0 → 400 + `lines[0].quantity`；空 lines → 400；
+`/actuator/arthas` 返回 configMap；`sc -d` / `tt -t`（89.96ms）/ `trace`（`simulateLatency` 99.17%）/ `stack` / `thread -n 1` 均实测有输出。
+`./scripts/check-module-structure.sh asura-arthas` 输出"合规"。
 
 ## 5. 全局待确认
 
-1. 12 个空壳模块如何处理
+1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
 2. 主代码里的 `System.out.println` 是否统一改为 slf4j（演示 main 可保留打印）
 3. 硬编码口令改为「环境变量 + 本地默认值」是否可接受（本地仍能直接跑）
 4. 批次顺序是否按 4.1 → 4.5 执行
