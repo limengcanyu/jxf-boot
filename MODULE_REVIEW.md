@@ -620,9 +620,60 @@ XML 联表的地址计数 alice=2 / carol=0、审计日志带 `operatorId` 与�
 tenant_b 仍是 1；`@DS` 接口在 tenant_a 头下仍返回 platform；`hacker` 404；开 `tenant_c` 201 且带 1 条种子；
 删 `tenant_c` 后 404；删 `tenant_a` 400；`/druid/index.html` 200。
 
+#### asura-mybatis-plus-druid-multi-datasource
+
+原 751 行 / 24 个 Java 文件（含 3 个测试），三个"魔兽角色"命名的库（artanis / samuro / valeera），
+每个库都是一套 `dao/entity + dao/mapper + service + service/impl`，全是 `IService`/`ServiceImpl` 空壳 + `BaseMapper` 空接口，
+零业务方法。真正致命的四处：
+
+- `@MapperScan` 与切面 pointcut 都写着改名前的 `com.spring.boot.mybatisplus...`，**一个 Mapper 都扫不到、切面永不生效**。
+  改名前只改了包名，注解里的字符串忘了改——这类"字符串里的包名"在 79 个模块里是系统性问题。
+- 手写 `@Bean("sqlSessionFactory")` 的 `MybatisSqlSessionFactoryBean`，与 MP starter 的自动配置重叠，
+  两个 `SqlSessionFactory` 抢同一个 `@Primary` 数据源，Mapper 绑到哪个取决于装配顺序。
+- 三个 `@Controller`（不是 `@RestController`）全是空类，注释写着"阿塔尼斯""萨穆罗""瓦莱拉"，唯一的输出是 `System.out.println`。
+- `DBContextHolder` 只 `set` 不 `remove`；`DataSourceSwitchAspect` 的 `@Before` 里先 `println` 再切库，
+  连"切完怎么恢复"都没考虑。
+- 配置指向内网 MySQL（`localhost:3306/artanis` 等三个库），口令 `.Gaohang,321`，端口 8081 与 `asura-admin` 的 client profile 冲突。
+
+重写方向：换成正式的三库业务（**用户库 / 公司库 / 订单库**），端口 **8109**，三个 H2 内存库开箱即跑。
+保留 `AbstractRoutingDataSource` 这条路线（与上一个模块的 `dynamic-datasource` starter 形成对照），
+但把切库从"切 Mapper"上移到"切 service 方法"：`@UseDataSource(USER|COMPANY|ORDER)` 标在 service 上，
+`DataSourceAspect` 固定 `@Order(Ordered.HIGHEST_PRECEDENCE)`，保证**先切库、再开事务**。
+上下文改成 ThreadLocal 栈（`push`/`poll`/`callWith`），嵌套调用能回到外层库并有用例覆盖。
+分层按 4.1：`datasource`（枚举、注解、上下文、路由数据源、切面、逐库初始化）/ `config`（三个 Druid 池 + 路由数据源、MP 拦截器）/
+`domain`（`User`/`Company`/`Order`/`OrderItem` record + 仓储接口）/ `infrastructure/persistence`（按库分包）/ `service` / `web`。
+业务上把"多数据源"这件事讲成可执行的结论：单库多表用本地事务；跨库读直接分别查；
+跨库写拆成两个本地事务 + 失败补偿（`OrderPlacementService`）；事务内切库**无效**，用 `CrossDatabaseTxDemo` 做成反面用例。
+
+实测踩到的坑：
+- **Spring 7 下 `@annotation(useDataSource)` 参数绑定直接炸。** advice 写成
+  `(ProceedingJoinPoint, UseDataSource)` 时运行期抛
+  `Required to bind 2 arguments, but only bound 1 (JoinPointMatch was NOT bound in invocation)`；
+  编译已带 `-parameters`（`javap` 能看到 `MethodParameters`），显式补 `argNames` 也无效。
+  最终改成单形参 `(ProceedingJoinPoint)` + `MethodSignature` 反射取注解，顺带支持"注解在接口、实现在子类"。
+- **事务内切库的报错不是"写错库"，而是"表不存在"。** 事务已经把默认库连接绑到线程上，
+  `runWith(ORDER, ...)` 之后 SQL 仍打在用户库，H2 报 `t_order` 找不到。这条被写成两条 IT：
+  一条断言异常信息里有 `t_order`，一条断言整段事务回滚（演示用户没留下）。
+- **`target/classes` 里的旧 mapper XML 会阴人。** 删掉 `src/main/resources/mapper` 后没 clean，
+  旧 XML 仍被扫到，启动报 `ClassNotFoundException: ...artanis.dao.entity.SysUser`。改目录结构必须 `clean`。
+- **Druid 默认 `testWhileIdle=true` 但没 `validationQuery`**，每个池启动刷一条
+  `ERROR ... testWhileIdle is true, validationQuery not set`，补 `validation-query: SELECT 1` 才安静。
+- **乐观锁要手动带版本号。** `updateById` 的实体不 `setVersion(当前版本)` 时，
+  `OptimisticLockerInnerInterceptor` 拼不出 `where version = ?`，等于没锁。
+- 分页方言不能自动探测（探测只拿默认库），必须显式 `new PaginationInnerInterceptor(DbType.H2)`。
+
+测试：`DataSourceContextTest`（5 条：栈式进出、异常路径恢复、空栈 poll 无害）+ `OrderItemTest`/`OrderTest`/`UserTest`
+（13 条：金额计算与归一、金额与订单行不符、空订单行、取消幂等、字段校验）+ `MultiDataSourceRoutingIT`
+（5 条：三库各读各的、订单聚合带订单行、上下文用完即清、嵌套调用回到外层库）+ `OrderPlacementIT`
+（4 条：成功下单、单号重复触发补偿、用户/公司不存在零副作用）+ `OrderTransactionIT`
+（3 条：事务内切库打到绑定连接、整段回滚、取消幂等且版本自增）+ `OrderApiIT`
+（11 条：三库读、跨库 detail、201+Location、409/400/404、取消幂等）。18 单元 + 23 集成全绿，
+每个 IT 用独立内存库名互不污染。冒烟（jar 启动 4.5 秒）：三库列表正常、`/api/orders/1/detail` 三库组装正确、
+下单 201 带 `Location`、重复单号 409 且 alice 的下单计数仍是 1（补偿生效）、未知订单 404。
+
 ### 4.4 第四批：数据访问
 
-mybatis-plus（已完成）、mybatis-plus-druid-dynamic-datasource（已完成）、mybatis-plus-druid-multi-datasource、mybatis-plus-sharding-jdbc、shardingsphere、database-samples、batch。
+mybatis-plus（已完成）、mybatis-plus-druid-dynamic-datasource（已完成）、mybatis-plus-druid-multi-datasource（已完成）、mybatis-plus-sharding-jdbc、shardingsphere、database-samples、batch。
 
 共性问题：口令硬编码、多 profile 复制粘贴、测试依赖本地 MySQL；`asura-batch` 有 10 个类但零测试。
 

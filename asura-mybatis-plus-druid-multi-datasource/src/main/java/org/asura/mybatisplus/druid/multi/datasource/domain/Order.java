@@ -1,0 +1,76 @@
+package org.asura.mybatisplus.druid.multi.datasource.domain;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Instant;
+import java.util.List;
+
+/**
+ * 订单聚合，住在订单库。订单头 {@code t_order} 与订单行 {@code t_order_item} 同库，
+ * 所以它们的写入可以放进同一个本地事务。
+ *
+ * @param version 乐观锁版本号，取消订单时用 {@code @Version} 语义防止并发覆盖
+ */
+public record Order(Long id,
+                    String orderNo,
+                    Long userId,
+                    Long companyId,
+                    BigDecimal amount,
+                    OrderStatus status,
+                    List<OrderItem> items,
+                    Instant createdAt,
+                    Integer version) {
+
+    public Order {
+        if (orderNo == null || orderNo.isBlank()) {
+            throw new IllegalArgumentException("orderNo 不能为空");
+        }
+        if (userId == null || companyId == null) {
+            throw new IllegalArgumentException("userId 与 companyId 不能为空");
+        }
+        if (items == null || items.isEmpty()) {
+            throw new IllegalArgumentException("订单至少需要一个订单行");
+        }
+        items = List.copyOf(items);
+        BigDecimal expected = totalOf(items);
+        if (amount == null) {
+            amount = expected;
+        }
+        if (amount.compareTo(expected) != 0) {
+            throw new IllegalArgumentException("amount 与订单行合计不一致：" + amount + " != " + expected);
+        }
+        if (status == null) {
+            status = OrderStatus.CREATED;
+        }
+    }
+
+    public static BigDecimal totalOf(List<OrderItem> items) {
+        return items.stream()
+                .map(OrderItem::subtotal)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)
+                .setScale(2, RoundingMode.HALF_UP);
+    }
+
+    /**
+     * 新建订单，金额由订单行算出，不信任调用方传的值。
+     */
+    public static Order create(String orderNo, Long userId, Long companyId, List<OrderItem> items) {
+        return new Order(null, orderNo, userId, companyId, totalOf(items), OrderStatus.CREATED,
+                items, Instant.now(), null);
+    }
+
+    public boolean isCancelled() {
+        return status == OrderStatus.CANCELLED;
+    }
+
+    /**
+     * 取消订单。已取消的订单再次取消是幂等的，不做状态跳转。
+     */
+    public Order cancel() {
+        if (isCancelled()) {
+            return this;
+        }
+        return new Order(id, orderNo, userId, companyId, amount, OrderStatus.CANCELLED,
+                items, createdAt, version);
+    }
+}

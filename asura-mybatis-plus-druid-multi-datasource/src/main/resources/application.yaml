@@ -1,0 +1,41 @@
+server:
+  port: 8109
+
+spring:
+  application:
+    name: asura-mybatis-plus-druid-multi-datasource
+
+# 三个库各一个 Druid 池，key 与 Database 枚举的 key() 一一对应
+asura:
+  datasource:
+    user:
+      url: jdbc:h2:mem:userdb;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+      driver-class-name: org.h2.Driver
+      username: sa
+      password:
+      initial-size: 2
+      min-idle: 2
+      max-active: 8
+      validation-query: SELECT 1
+    company:
+      url: jdbc:h2:mem:companydb;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+      driver-class-name: org.h2.Driver
+      username: sa
+      password:
+      initial-size: 2
+      min-idle: 2
+      max-active: 8
+      validation-query: SELECT 1
+    order:
+      url: jdbc:h2:mem:orderdb;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+      driver-class-name: org.h2.Driver
+      username: sa
+      password:
+      initial-size: 2
+      min-idle: 2
+      max-active: 8
+      validation-query: SELECT 1
+
+logging:
+  level:
+    org.asura.mybatisplus.druid.multi.datasource: INFO

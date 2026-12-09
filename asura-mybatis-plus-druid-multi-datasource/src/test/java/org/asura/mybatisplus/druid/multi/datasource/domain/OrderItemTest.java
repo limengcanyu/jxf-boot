@@ -1,0 +1,46 @@
+package org.asura.mybatisplus.druid.multi.datasource.domain;
+
+import java.math.BigDecimal;
+
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+class OrderItemTest {
+
+    @Test
+    void subtotalMultipliesQuantityAndKeepsTwoDecimals() {
+        OrderItem item = new OrderItem("机械键盘", 3, new BigDecimal("199.9"));
+
+        assertThat(item.subtotal()).isEqualByComparingTo("599.70");
+    }
+
+    @Test
+    void priceIsNormalizedToTwoDecimals() {
+        OrderItem item = new OrderItem("鼠标垫", 1, new BigDecimal("30.005"));
+
+        assertThat(item.price()).isEqualByComparingTo("30.01");
+    }
+
+    @Test
+    void rejectsNonPositiveQuantity() {
+        assertThatThrownBy(() -> new OrderItem("键盘", 0, BigDecimal.ONE))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("quantity");
+    }
+
+    @Test
+    void rejectsNegativePrice() {
+        assertThatThrownBy(() -> new OrderItem("键盘", 1, new BigDecimal("-1")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("price");
+    }
+
+    @Test
+    void rejectsBlankProductName() {
+        assertThatThrownBy(() -> new OrderItem(" ", 1, BigDecimal.ONE))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("productName");
+    }
+}

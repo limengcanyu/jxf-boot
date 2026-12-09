@@ -160,4 +160,17 @@
   上限用例单列一类——它会把租户数顶到上限，混在一起会污染同上下文的其他用例。
   池指标断言要看 `pool.max=8`、`pool.idle>=1`：`getDataSources()` 给的是 `ItemDataSource` 包装，
   不对 `getRealDataSource()` 解包就永远拿到 `-1`。
+- `asura-mybatis-plus-druid-multi-datasource`：已整改完成，`DataSourceContextTest`（5 条单元）+
+  `OrderItemTest`/`OrderTest`/`UserTest`（13 条）+ `MultiDataSourceRoutingIT`（5 条）+ `OrderPlacementIT`（4 条）+
+  `OrderTransactionIT`（3 条）+ `OrderApiIT`（11 条），可作为"多数据源与事务边界怎么验"的参考样例。
+  关键用例不是"切库后能查到"，而是**事务边界**：`switchingDataSourceInsideTransactionStillHitsTheBoundConnection`
+  在 `@Transactional` 里 `runWith(ORDER, ...)` 写订单，断言异常信息里含 `t_order`——因为连接已经被默认库绑住，
+  第二条 SQL 打在用户库上，表根本不存在；`theWholeTransactionRolledBackSoNothingWasWritten` 再断言整段回滚，
+  证明"切库失败"不是"脏写"。跨库写用 `duplicateOrderNoRollsBackUserCounter` 验补偿：第二次下单先 +1 再 -1，
+  计数净变化为 0；零副作用用 `unknownUserFailsBeforeAnyWrite`（校验在写之前）。
+  `nestedServiceCallRestoresOuterDatabase` 是栈式上下文的回归点：外层 `runWith(COMPANY)` 里调用户库 service，
+  返回后必须仍是 COMPANY——上下文用单值而不是栈就会红。
+  四个 IT 类用独立 H2 库名（`it_route_*` / `it_place_*` / `it_tx_*` / `it_api_*`），可以单跑也可以一起跑。
+  注意 advice 不要用 `@annotation(x)` 绑形参，Spring 7 下会抛 `JoinPointMatch was NOT bound`，
+  改单形参 + `MethodSignature` 反射取注解。
 - 其余模块的空壳测试，随模块优化逐个处理。
