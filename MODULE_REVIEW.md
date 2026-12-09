@@ -970,7 +970,7 @@ tasklet 单测用 `ChunkContexts.forStep(...)` 造 `StepExecution`，不起 Spri
 `cleanupJob` 删掉 `a.tmp`、三个产物文件留着；`/executions` 1 条、`/executions/0` 200；未知 job 404、非法 runId 400、未知执行 404。
 `./scripts/check-module-structure.sh asura-batch` 输出"合规"。
 
-### 4.5 第五批：空壳模块（逐模块处理中）
+### 4.5 第五批：空壳模块（已完结）
 
 处理方式已定：**每个模块开工前先确认"删除还是补示例"，不删除就补成生产级代码示例**，走与 4.2~4.4 相同的六步。
 
@@ -979,7 +979,7 @@ arthas（已完成）、custom-starter + custom-starter-test（已完成，成�
 
 示例错位已清零：原有的 `asura-rocketmq` 把 35 个 Apache 官方 examples 直接搬到了测试目录（`public static` main 方法，surefire 永远不会执行），已随重写全部删除。
 
-处理进度：arthas、custom-starter + custom-starter-test、graphql、pulsar、rocketmq 已补成可运行示例；**kubernetes、poi、thrift 已删除**，剩余 1 个（webflux）。
+处理进度：**9 个全部处置完毕（剩余 0）**。arthas、custom-starter + custom-starter-test、graphql、pulsar、rocketmq、webflux 补成可运行示例；kubernetes、poi、thrift 删除。`ARCHITECTURE.md` 7.3 待补清单随之清空。
 
 #### asura-arthas
 
@@ -1265,6 +1265,61 @@ broker 用 `FixedHostPortGenericContainer` 固定 10911（`brokerIP1=127.0.0.1` 
 `status=SHIPPED`、`totalAmount=233.30`（PAID 不重复累加）、审计 3 条；F7001 直接 SHIPPED → 3 条 warn 后
 `asura-orders-dlq` 的 `msgInCounter` 由 1 变 2；重发 E6001 seq=1 → `billingDropped=1`、`auditDropped=1` 且状态不变；
 `/actuator/health` 200。`./scripts/check-module-structure.sh asura-pulsar asura-test` 输出"合规"。
+
+#### asura-webflux
+
+原状：主代码只有 1 个类，`@RestController` 和 `@SpringBootApplication` 挤在同一个文件里，唯一接口固定返回字符串
+`echo service`；`SampleSubscriber` 继承 `BaseSubscriber`、用 `System.out` 打印（没有 slf4j），且全仓无任何调用点；
+测试是空壳 `contextLoads`；`application.properties` 为空。属于"能启动、什么都证明不了"的典型。
+
+重写方案：定位为**响应式服务端范例**——机房温控监控，端口 8130。选这四个演示点，是因为它们恰好是
+"用了 WebFlux 但写法还是 MVC"时最容易出错的地方：
+
+- **SSE 流式推送**：控制器直接返回 `Flux<ServerSentEvent<SensorReadingResponse>>`，不碰 `SseEmitter`。
+  `take(limit)` 收尾，`default-max-events=10` / `max-events-limit=100` 双重封顶。
+- **多播 + 每订阅者独立背压**：每机房一个 `Sinks.many().multicast().directBestEffort()`，生产者由
+  `Flux.interval` 驱动（`@PostConstruct` 起、`@PreDestroy` 停）；每个订阅者挂
+  `onBackpressureBuffer(8, 丢弃回调, DROP_LATEST)`，丢弃数走 `/api/stats`。
+- **并行聚合 + 超时降级**：`Mono.zip(温度, 告警数)` 后统一 `timeout(200ms)`，超时返回
+  `RoomSummary.degraded()` 并标 `source=DEGRADED`。三个机房刻意配成三种情况，其中 `sh-1` 的下游耗时 800ms
+  **必然超过 200ms**——这让降级分支在测试里真的被执行，而不是永远停在 happy path。
+- **阻塞调用隔离**：`Mono.fromCallable(...).subscribeOn(Schedulers.boundedElastic())`，响应体把线程名带出来，
+  能直接看到它跑在 `boundedElastic-*` 而不是 `reactor-http-nio-*`。
+
+分层：`config`（`WebfluxProperties` record + 紧凑构造器校验）→ `domain`（4 个 record）→ `service`
+（`RoomCatalog` / `ReadingStream` / `RoomAggregator` / `DiagnosisService`）→ `web`（2 个控制器 + `ProblemDetail` 处理器 + 5 个 dto）。
+`service` 不写 interface + impl：一个实现、没有第二个实现、没有跨模块 SPI。
+
+实测踩坑（4 条影响最大的）：
+
+1. **`onBackpressureBuffer(int, Consumer, BufferOverflowStrategy)` 的回调参数是被丢弃的元素**（`Consumer<? super T>`），
+   不是无参回调。先写成 `dropped::incrementAndGet` 方法引用直接编译失败：
+   "无法将 `AtomicLong.incrementAndGet` 应用到 `SensorReading`"。正确写法 `dropped -> this.dropped.incrementAndGet()`。
+2. **reactor-test 3.8 之后没有 `AssertSubscriber`**。测背压必须能"只请求 1 条然后停住"，
+   `StepVerifier` 做不到，`BaseSubscriber.request(long)` 又是 `protected`。最终自己包了一个
+   `RecordingSubscriber extends BaseSubscriber` 把请求时机暴露出来（`requestMore(n)`）。
+3. **`take(n)` 收尾在上游表现为 cancel**。最初 `/api/stats` 的计数器叫 `canceled`，结果"正常取满 10 条"
+   和"客户端主动断开"计入同一个数，从数字上根本分不开。改成 `totalSubscriptions` / `closedSubscriptions` /
+   `activeSubscribers` 三个数——服务端本来就无法区分这两种结束方式，不如不猜。
+4. **本地环回很难触发背压**。普通 `curl` 测不出丢弃（Netty 写缓冲 + 客户端 recv 缓冲全吸收）。实测要
+   Python 建连接后**完全一个字节都不读**，把 `interval-millis` 压到 5ms、`max=20000`，5 秒内 `dropped`
+   从 0 涨到 14；客户端断开后 `activeSubscribers` 归 0。第一次试的时候还因为 `default-max-events=10`
+   只推了 10 条就正常结束，`dropped` 一直是 0，差点误判成"背压没生效"。
+
+测试：单元 36 条（`SensorReadingTest` 5 / `RoomProfileTest` 3 / `RoomSummaryTest` 2 / `WebfluxPropertiesTest` 3 /
+`RoomCatalogTest` 5 / `ReadingStreamTest` 6 / `RoomAggregatorTest` 8 / `DiagnosisServiceTest` 4）+ 集成 9 条
+（`StreamApiIT`）。**36 单元 + 9 集成全绿**，集成约 10 秒，不需要容器。
+关键用例：`dropsOldestFreeWhenSubscriberStopsRequesting`（零请求推 20 条，断言 `dropped == 12`，
+再 `requestMore(1)` 断言拿到的是最早那条，证明丢的是尾巴）、`degradesWhenDownstreamExceedsTimeout`
+（`sh-1` 必降级；把 `timeout` 删掉立刻红）、`runsBlockingCallOffTheEventLoop`（线程名必须是 `boundedElastic`）。
+IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采样压快，靠 `WebClient`
+`bodyToFlux(...)` 真实解码 SSE，计数断言一律用差值。
+
+冒烟（jar，端口 8130）：启动 2.934s；`/api/rooms` 三机房、`nj-1` 聚合 `LIVE`、`nj-2` 过热 `alertCount=4`、
+`sh-1` **243ms 返回 `DEGRADED`**（不会等到 800ms）；`/api/rooms/nj-1/diagnose` 返回
+`threadName=boundedElastic-1`、`onEventLoop=false`；`curl -sN .../stream?max=3` 3 帧后正常收尾；
+未知机房 404 + `code=ROOM_NOT_FOUND`。`./scripts/check-module-structure.sh asura-webflux` 输出"合规"。
+
 
 ## 5. 全局待确认
 

@@ -1,0 +1,23 @@
+server:
+  port: 8130
+
+spring:
+  application:
+    name: asura-webflux
+
+asura:
+  webflux:
+    interval-millis: 100
+    buffer-size: 8
+    downstream-timeout-millis: 200
+    default-max-events: 10
+    max-events-limit: 100
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always

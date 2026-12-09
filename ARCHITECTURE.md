@@ -40,7 +40,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-ssl` | HttpsUrlConnection、RestTemplate | 单向/双向 SSL、自定义 `SSLContext` |
 | `asura-i18n` | `MessageSource` | 国际化配置、`I18nEnum` 与业务异常消息 |
 | `asura-jackson` | Jackson 2.x | 序列化/反序列化定制、参数名模块 |
-| `asura-webflux` | Spring WebFlux | 响应式 Web 示例 |
+| `asura-webflux` | Spring WebFlux | **响应式服务端范例**：SSE 流式推送 + 每订阅者独立背压（丢弃可观测）+ `Mono.zip` 并行聚合与超时降级 + 阻塞调用 `boundedElastic` 隔离 |
 | `asura-graphql` | Spring GraphQL 2.1（MVC） | schema 驱动 + 双向 `@BatchMapping` 解 N+1、分页上限、错误扩展码，端口 8100 |
 
 ### 2.4 数据访问与 ORM
@@ -270,7 +270,8 @@ java -jar asura-redis/target/asura-redis-1.0.0-SNAPSHOT.jar
 
 ### 7.3 待补示例的模块
 
-以下模块目前只有启动类或极少代码（多为框架接入验证），需要示例时优先补这里：
+**当前无待补模块。** 4.5 已把审计出的 9 个空壳模块全部处置完毕：`asura-arthas`、`asura-custom-starter` +
+`asura-custom-starter-test`、`asura-graphql`、`asura-pulsar`、`asura-rocketmq`、`asura-webflux` 补成可运行/生产级示例；
+`asura-kubernetes`、`asura-poi`、`asura-thrift` 直接删除。逐模块的原状实测、重写方案与取舍理由见 `MODULE_REVIEW.md` 4.5。
 
-`asura-webflux`
-（`asura-arthas`、`asura-custom-starter` + `asura-custom-starter-test`、`asura-graphql`、`asura-pulsar`、`asura-rocketmq` 已于 4.5 补成可运行/生产级示例，故从本清单移除；`asura-kubernetes`、`asura-poi`、`asura-thrift` 已于 4.5 删除，原因见 `MODULE_REVIEW.md` 4.5）
+新增模块若只有启动类、或只有"跑通框架"的空壳代码，请回到本清单登记，并按 `MODULE_REVIEW.md` 第 3 节六步流程整改。

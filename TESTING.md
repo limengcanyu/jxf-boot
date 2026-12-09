@@ -251,3 +251,13 @@
   **测试数据的长度要跟 DDL 对齐**，`it-<uuid>@example.com` 是 51 字符，`VARCHAR(50)` 上首跑就红 11 条，改列宽或缩短邮箱都行，
   但必须有一处明确约束。
 - 其余模块的空壳测试，随模块优化逐个处理。
+- `asura-webflux`：已整改完成，可作为"响应式/背压"场景的参考样例。36 条单元 + 9 条 `StreamApiIT`
+  （无容器，真起 Netty + `RANDOM_PORT`）。三个值得复用的手法：①**测背压要能"只请求 n 条然后停住"**，
+  reactor-test 3.8 之后没有 `AssertSubscriber` 了，`BaseSubscriber.request(long)` 又是 `protected`，
+  自己包一个 `RecordingSubscriber`（`requestMore(n)`）即可——`StepVerifier` 做不了这件事；零请求推 20 条、
+  缓冲 8，断言 `dropped == 12`，再 `requestMore(1)` 断言拿到最早那条，才能证明丢的是尾巴不是开头；
+  ②**降级分支要靠配置逼出来，不靠 sleep**：把某个机房的下游耗时配成超时阈值的 4 倍，`StepVerifier` 自然等到降级，
+  删掉 `timeout` 那条用例立刻红；③**IT 里压参数换速度**：`@SpringBootTest(properties = "asura.webflux.interval-millis=10")`
+  把采样从 100ms 压到 10ms，"推 10 条""上限 100 条"这类用例从十几秒降到一两秒。
+  另外记一条实测：**本地环回用普通 `curl` 测不出背压丢弃**（Netty 写缓冲 + 客户端 recv 缓冲全吸收），
+  要复现必须让接收端真停住（建连后一个字节都不读）。
