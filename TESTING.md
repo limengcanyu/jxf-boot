@@ -141,4 +141,14 @@
   （发货后 `quantity` 实减、`reservedQuantity` 归零，删掉 `confirmShipment` 立刻红）与
   `UserApiIT.disabledUserCannotPlaceOrder`（跨上下文校验生效）。参数校验失败时 `detail` 只是概括文案，
   逐字段原因在 `errors` 数组里，断言要落在 `errors` 上。
+- `asura-mybatis-plus`：已整改完成，`UserTest`（6 条）+ `AddressTest`（2 条）+ `PageResultTest`（2 条）+
+  `UserCrudIT`（9 条真 HTTP）+ `MapperGuardIT`（3 条），可作为"框架插件怎么验"的参考样例。
+  关键点在**不要只验业务终点，要验插件真的挂上了**：`MapperGuardIT.updateWithoutWhereIsBlocked` 直接调
+  `Mapper.update(entity, Wrappers.<UserEntity>update())`，断到 `MybatisPlusException` 上——删掉配置里那行
+  `BlockAttackInnerInterceptor` 立刻红；`logicalDeleteHidesRowButKeepsIt` 用 `JdbcClient` 绕过 MP 直查
+  `deleted=1`，证明是"标记删除"而不是"真删"（只看 `findById` 为空会被真删蒙混过去）。
+  该异常被 mybatis-spring 包成 `MyBatisSystemException`，断言要写 `hasRootCauseInstanceOf`。
+  `UserCrudIT` 每条用例造自己的用户（`kate`..`rita`），涉及种子数据的断言一律带 `keyword` 过滤，
+  不依赖执行顺序；两个 IT 类用独立 H2 库名（`mp_user_crud` / `mp_guard`）。
+  校验失败的逐字段文案在 `errors` 数组里，`detail` 只是概括；自动填充要断言"请求没传时间但响应有值"。
 - 其余模块的空壳测试，随模块优化逐个处理。

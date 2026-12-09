@@ -525,11 +525,67 @@ com/baomidou/mybatisplus/core/injector/methods/SelectOne`，报错信息却是
 下单 201（798.00、p1 占用 2）、confirm/pay/ship 三段状态、发货后 `quantity` 5→3 且 `reserved` 归零、
 已发货取消 409（detail 带"SHIPPED（已发货）"）、库存 0 下单 409、未知用户 404、错邮编 400、未知路由 404。
 
+#### asura-mybatis-plus
+
+原 903 行 / 26 个 Java 文件 / 3 个空壳 mapper XML，**实测启动即崩**：`@MapperScan` 指的是改名前的包
+`com.spring.boot.mybatis.plus.mapper`，扫不到任何 Mapper → `NoSuchBeanDefinitionException: DataChangeLogMapper`
+（`--spring.datasource.url=jdbc:mysql://127.0.0.1:1/artanis` 复现，日志 `/tmp/mp-old.log`）。顺着启动不了往下查，
+其余问题：
+
+- 配置层：`application.yml` 指向内网 `192.168.242.129` + 明文口令；SQL 带 `artanis.` 库名前缀；
+  `META-INF/spring.factories` 把普通 `@Configuration` 当自动配置注册（Boot 3 起只认 `AutoConfiguration.imports`，
+  这份文件从未生效）；`spy.properties`(p6spy) 对应的依赖根本不存在；`allow-circular-references: true`。
+- 插件层：开了 `IllegalSQLInnerInterceptor`（生产上会误伤正常 SQL）；`MybatisPlusConfig` 注入了
+  `DataChangeLogService` 却从不使用；`DataChangeInterceptor` 靠"SQL 文本是否含表名"防递归，
+  且 `getParameterValue(Date)` 里给的是 `new Date()` 而不是参数值——审计记的时间是假的。
+- 鉴权/审计层：`AuthFilter` 每请求塞死数据（U001/南风不竞）且**从不 remove ThreadLocal**（线程复用后污染下一个请求）；
+  `AuthInterceptor` 只打日志；`LogAspect` 的 pointcut 写 `com.spring.boot.mybatis.plus..` 永不命中，
+  真命中时还会把异常包成 `RuntimeException`，把 400/404 全变 500。
+- 业务层：`IService`/`ServiceImpl` 全空壳（`com.baomidou.mybatisplus.spring.service`）；`UserController` 提供
+  `GET /user/save|update|query|delete` 四个**带副作用的 GET**，参数写死 id=6 与 "rock"；
+  `AddressController`、`DataChangeLogController` 是空类；`UserAddressVO` 定义了没人用；`t_address` 表压根没建。
+- 测试层：只有空的 `contextLoads`；`MybatisPlusGenerator` 是 test 下的 `main`，`modulePath` 指向不存在的
+  `spring-boot-mybatis-plus`。
+
+重写为"用户 + 地址 + 审计"三块：`domain`（`User` 聚合自带状态流转、仓储接口内含 `UserSummary` record 投影，
+零 MyBatis import）/ `infrastructure/persistence`（`@TableName` 实体带 `@Version`/`@TableLogic`、
+`BaseMapper` + 一份联表 XML、`converter`、仓储实现里钳分页参数）/ `audit`（`OperatorContext` ThreadLocal +
+`OncePerRequestFilter` 读 `X-Operator-Id`/`X-Operator-Name` 并 `finally` 清理 + `@Intercepts` 拦 `Executor.update`
+落库操作人、语句类型、最终 SQL）/ `config`（`@MapperScan` 指向新包、分页 + 乐观锁 + 防全表更新三个拦截器、
+`MetaObjectHandler` 填 `createdAt`/`updatedAt`）。端口 **8107**（8080 是 admin 监控端，8081 被 `asura-admin`
+的 client profile 占着）。依赖从 `asura-mybatis-plus-deps` 改为精确声明，只留 MP starter + extension + jsqlparser
++ validation + H2(runtime)：deps 里那个 `mybatis-plus-join-boot-starter` 是全仓无人使用、且在 MP 3.5.19 下
+一启动就 `NoClassDefFoundError: ...methods/SelectOne` 的元凶（ddd 模块已踩过）。
+
+实测踩到的坑：
+- **同名不同扩展名的配置文件并存，旧的赢**。写完 `application.yaml` 没删旧 `application.yml`，两个都进 jar，
+  启动报 `Cannot load driver class: com.mysql.cj.jdbc.Driver`——旧 MySQL 配置压过了新配置，日志里看不出源。
+- **`statement.getBoundSql(null)` 拿到的是半截 SQL**：`INSERT INTO t_user ( id, created_at, updated_at )`，
+  缺列缺 `WHERE`。必须传 `invocation.getArgs()[1]`，才拿到完整的
+  `UPDATE t_user SET username=?, age=?, ... WHERE id=? AND version=? AND deleted=0`。
+- **XML 落错目录编译期无感**：落在 `src/main/java/...` 下，`mapper-locations: classpath*:mapper/**/*.xml`
+  加载不到，运行期才 `BindingException: Invalid bound statement (not found): ...selectSummaryPage`。
+- **HTTP 头里的中文必乱码**：`X-Operator-Name: 测试员` 落库成 `æµè¯å`（Tomcat 按 ISO-8859-1 解头）。
+  示例里这个头只演示"操作人从哪来"，真实项目应从认证上下文取。
+- **`BlockAttackInnerInterceptor` 的异常被 mybatis-spring 包了一层**：直接调 Mapper 拿到的是
+  `MyBatisSystemException`，断言要写 `hasRootCauseInstanceOf(MybatisPlusException.class)`。
+
+测试：`UserTest`（6 条单元：注册初始状态/用户名长度/年龄邮箱校验/重复禁用冲突/禁用后不可作为 active/
+改资料不动用户名）+ `AddressTest`（2 条）+ `PageResultTest`（2 条：向上取整、`map` 保留分页元数据）+
+`UserCrudIT`（9 条真 HTTP：201 带雪花 id 与自动填充时间、重名 409、校验失败 400 且 `errors` 含逐字段文案、
+`PUT` 版本 0→1、重复禁用 409 再启用、逻辑删除后 204→404 且列表查不到、关键字+状态分页、
+XML 联表的地址计数 alice=2 / carol=0、审计日志带 `operatorId` 与完整 `INSERT INTO t_user`）+
+`MapperGuardIT`（3 条安全网：无 WHERE 更新被拦、逻辑删除后行仍在但 `deleted=1`、版本从 0 起）。
+22 条全绿。冒烟（jar 启动 3.9 秒）：列表 `total=3`、新建 `dave` 201、重名 409、校验 400、禁用两次 409、
+`DELETE` 后 404、地址子资源 201、未知用户 404、错手机号 400。
+
 ### 4.4 第四批：数据访问
 
-mybatis-plus、mybatis-plus-druid-dynamic-datasource、mybatis-plus-druid-multi-datasource、mybatis-plus-sharding-jdbc、shardingsphere、database-samples、batch。
+mybatis-plus（已完成）、mybatis-plus-druid-dynamic-datasource、mybatis-plus-druid-multi-datasource、mybatis-plus-sharding-jdbc、shardingsphere、database-samples、batch。
 
 共性问题：口令硬编码、多 profile 复制粘贴、测试依赖本地 MySQL；`asura-batch` 有 10 个类但零测试。
+
+`asura-mybatis-plus` 已作为本批第一个模块收口（见上），并把依赖从 `asura-mybatis-plus-deps` 摘成精确声明；deps pom 里的 `mybatis-plus-join-boot-starter`、compile scope 的 `mybatis-plus-generator`/`freemarker`/`mysql-connector-j` 仍未清，留给后续四个数据源模块一起处理。
 
 ### 4.5 待决策：空壳与示例错位
 

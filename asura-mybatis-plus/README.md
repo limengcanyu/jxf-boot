@@ -1,0 +1,159 @@
+# asura-mybatis-plus
+
+MyBatis-Plus 3.5 在 Spring Boot 4 下的完整用法样例。一个能跑起来的用户/地址服务，把"插件到底怎么配、什么时候会静默失效"演示清楚：
+
+- 分页插件（`PaginationInnerInterceptor`）+ XML 联表分页一次性取回聚合结果
+- 乐观锁（`@Version`）+ 逻辑删除（`@TableLogic`）+ 自动填充（`MetaObjectHandler`）
+- 防全表更新（`BlockAttackInnerInterceptor`）—— 只在缺少 WHERE 时拦，正常业务无感
+- SQL 审计：`@Intercepts` 拦 `Executor.update`，把操作人、语句类型、最终 SQL 落库
+- 数据落 H2 内存库（`MODE=MySQL`），删掉 H2 依赖换成 MySQL 驱动即可上真库
+
+## 1. 目录结构
+
+```
+src/main/java/org/asura/mybatis/plus/
+├── AsuraMybatisPlusApplication.java
+├── config/MybatisPlusConfig.java          # @MapperScan + 三个拦截器 + 自动填充
+├── domain/                                # 零框架依赖：不 import 任何 MyBatis 类型
+│   ├── User.java                          # 聚合根：注册/改资料/禁用/启用，规则都在这里
+│   ├── Address.java
+│   ├── UserStatus.java
+│   └── repository/                        # 仓储接口（含 record 投影：UserSummary、Entry）
+├── infrastructure/persistence/            # 框架相关全部收在这一层
+│   ├── entity/                            # @TableName 实体，带 @Version / @TableLogic
+│   ├── mapper/                            # BaseMapper 子类 + XML 对应的方法声明
+│   ├── converter/                         # 实体 ↔ 领域对象
+│   └── *RepositoryImpl.java               # 仓储实现，事务边界在这里
+├── audit/                                 # Operator + ThreadLocal + Filter + MyBatis 拦截器
+├── service/                               # 用例编排，跨聚合操作
+│   ├── dto/                               # *Command：服务层入参，不是 Web 请求体
+│   └── exception/UserNotFoundException.java
+├── support/                               # PageResult + support/exception 下的 ApiException 家族
+└── web/                                   # Controller + web/dto + ApiExceptionHandler（RFC 9457）
+```
+
+`domain` 里没有 `com.baomidou` 的 import，`entity` 不往外暴露——`UserConverter` 是唯一出入口。这样换 ORM 只动 `infrastructure`。
+
+## 2. 启动
+
+```bash
+export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
+mvn -B -pl asura-mybatis-plus -am -DskipTests=true clean package
+java -jar asura-mybatis-plus/target/asura-mybatis-plus-1.0.0-SNAPSHOT.jar
+```
+
+端口 **8107**（8080 是 admin 监控端，8081 已被 `asura-admin` 的 client profile 占用）。启动约 3.9 秒，H2 内存库，`db/schema.sql` + `db/data.sql` 自动执行。
+
+种子数据：`alice`（2 条地址）、`bob`（1 条地址）、`carol`（`DISABLED`，0 条地址）。
+
+换 MySQL：
+
+```yaml
+spring:
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/asura?serverTimezone=Asia/Shanghai
+    username: asura
+    password: ${DB_PASSWORD}     # 别写在 yaml 里
+  sql:
+    init:
+      mode: never                # 生产库不要每次启动跑 schema.sql
+```
+
+## 3. 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/users` | 建用户，201。`username` 唯一，重复 409 |
+| GET | `/api/users/{id}` | 详情，不存在 404 |
+| GET | `/api/users?keyword=&status=&page=&size=` | 分页，关键字模糊匹配用户名/邮箱 |
+| GET | `/api/users/summaries?keyword=&page=&size=` | XML 联表 + `GROUP BY` 统计每人地址数 |
+| PUT | `/api/users/{id}` | 改年龄/邮箱，`version` 自增 |
+| POST | `/api/users/{id}/disable` | 禁用，已禁用 409 |
+| POST | `/api/users/{id}/enable` | 启用 |
+| DELETE | `/api/users/{id}` | 逻辑删除，204；之后 `GET` 返回 404 |
+| POST | `/api/users/{userId}/addresses` | 加地址，201 |
+| GET | `/api/users/{userId}/addresses` | 地址列表 |
+| GET | `/api/audit-logs?page=&size=` | 审计日志，按时间倒序 |
+
+冒烟：
+
+```bash
+curl -s -X POST localhost:8107/api/users \
+  -H 'Content-Type: application/json' \
+  -H 'X-Operator-Id: ops-1' \
+  -d '{"username":"dave","age":28,"email":"dave@example.com"}'
+
+curl -s 'localhost:8107/api/users?keyword=dave&status=ACTIVE'
+curl -s 'localhost:8107/api/users/summaries?keyword=alice'   # alice 的 addressCount 为 2
+curl -s 'localhost:8107/api/audit-logs?size=10'
+```
+
+错误统一为 `application/problem+json`：`type` / `title` / `status` / `detail` / `instance`，参数校验失败额外带 `errors` 数组（每项含 `field`、`message`）。
+
+## 4. 分层与边界
+
+一条写请求的完整路径：
+
+```
+UserController（@Valid 只做格式校验）
+  → UserService（业务规则：唯一用户名、状态流转；@Transactional）
+    → UserRepository（接口，domain 层）
+      → UserRepositoryImpl（转换 + 调用 Mapper）
+        → UserMapper（BaseMapper<Entity> + XML 里的 selectSummaryPage）
+```
+
+几条约定：
+
+- **实体不进 Web 层**。`UserEntity` 带 `@TableName`、`@TableLogic`，返回给前端的是 `UserResponse`。
+- **请求体、Command、实体三套类型分开**。`CreateUserRequest` 只管格式（`@NotBlank`、`@Email`），`CreateUserCommand` 是服务层契约，`UserEntity` 是存储结构。三合一之后必然出现"前端能改 `version`"这种漏洞。
+- **业务规则写在领域对象里**。`User.disable()` 自己抛 `ConflictException`，服务层不重复判断状态。
+- **`service` 不放接口 + impl**。单实现 + CGLIB 代理，接口只会让 `@Transactional` 的调用链更难读。
+
+## 5. 事务与并发
+
+- `UserService`、`AddressService` 的写方法标 `@Transactional`，读方法不开事务（H2/MySQL 下没有实际收益）。
+- 更新靠 `@Version` 乐观锁。`updateById` 返回 0 行 = 版本已被别人改掉，转 409，绝不静默成功。
+- 唯一用户名靠数据库唯一索引兜底，Service 里的预检查只是为了给友好文案；两个请求同时通过预检查时，`DuplicateKeyException` 一样转 409。
+- 逻辑删除由 `@TableLogic` 自动追加 `deleted = 0`。**手写 XML 必须自己带上这个条件**，插件不会改写你的 SQL 文本。
+
+## 6. 容易踩的坑
+
+**1. 同名不同扩展名的配置文件并存，旧的赢。**
+写完 `application.yaml` 没删旧 `application.yml`，两个都打进 jar，启动报 `Cannot load driver class: com.mysql.cj.jdbc.Driver`——因为 `application.yml` 里的旧 MySQL 配置生效了。日志里看不出来源，只能 `unzip -l` 看 jar 里到底有几个 `application.*`。
+
+**2. `getBoundSql(null)` 拿到的是半截 SQL。**
+审计拦截器里想记录最终 SQL，传 `null` 得到的是 `INSERT INTO t_user ( id, created_at, updated_at )`——缺列、缺 `WHERE`。必须传 `invocation.getArgs()[1]`（真实参数对象），才能拿到 `UPDATE t_user SET username=?, age=?, ... WHERE id=? AND version=? AND deleted=0`。
+
+**3. XML 放错目录，报 `Invalid bound statement`。**
+`mapper-locations: classpath*:mapper/**/*.xml` 只认 `src/main/resources/mapper/`。文件落在 `src/main/java/...` 下时编译期无感，运行时才 `BindingException: Invalid bound statement (not found): ...selectSummaryPage`。
+
+**4. HTTP 头里的中文会乱码。**
+`X-Operator-Name: 测试员` 落库成 `æµè¯å`——Tomcat 按 ISO-8859-1 解请求头。示例里这个头只演示"操作人从哪来"，真实项目应当从认证上下文取。要传中文得显式 `new String(bytes, UTF_8)` 或干脆改放到请求体。
+
+**5. `spring.factories` 注册的配置类在 Boot 3+ 是死的。**
+老代码把普通 `@Configuration` 写进 `META-INF/spring.factories` 想当自动配置用，Boot 3 起只认 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`，那份文件从来没被读过。示例模块直接把配置类留在 `config` 包，由启动类扫描。
+
+**6. `BlockAttackInnerInterceptor` 抛的是 `MybatisPlusException` 的包装。**
+直接调 Mapper 时拿到的是 `org.mybatis.spring.MyBatisSystemException`，真正原因在 rootCause。断言要写 `hasRootCauseInstanceOf(MybatisPlusException.class)`。
+
+## 7. 测试
+
+```bash
+mvn -B -pl asura-mybatis-plus -am test                                  # 单元 10 条
+mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成 12 条
+```
+
+- `domain/UserTest`（6）、`domain/AddressTest`（2）、`support/PageResultTest`（2）：纯单元，不起 Spring，测领域规则与分页元数据换算。
+- `web/UserCrudIT`（9）：真开端口，覆盖 201/409/400/404/204、自动填充、版本自增、逻辑删除后不可见、关键字+状态分页、XML 联表的地址计数、审计日志内容。
+- `infrastructure/MapperGuardIT`（3）：没有 HTTP 入口可走的安全网——无 WHERE 更新被拦、逻辑删除后行仍在但 `deleted=1`、版本号从 0 起。
+
+每个 IT 用独立的 H2 库名（`mp_user_crud`、`mp_guard`），互不污染；用例自己造数据，涉及种子数据的断言带关键字过滤，不依赖执行顺序。
+
+## 8. 上生产前请自查
+
+- 删掉 `spring.sql.init`，schema 交给 Flyway/Liquibase 管理。
+- 唯一索引、`deleted`、`version` 三个列必须有；逻辑删除 + 唯一索引组合要考虑"删了还能重建同名"（加 `deleted_at` 进联合唯一键，或删后重命名）。
+- `mybatis-plus.configuration.log-impl` 别在生产开 `StdOutImpl`，用日志框架的 mapper 级 DEBUG。
+- 审计表会一直涨，按时间分区或定期归档，别让它拖慢主库。
+- 分页 `size` 要设上限（示例在 `*RepositoryImpl` 里钳到 200，`page` 最小 1），否则 `?size=100000` 直接把库拖死。
+- 操作人身份从认证上下文取，不要信任客户端传来的 `X-Operator-Id`。

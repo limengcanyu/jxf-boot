@@ -48,7 +48,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
 | `asura-database-samples` | JDBC / JPA / jOOQ / R2DBC | 数据访问方式合集，按 profile 切换，默认 H2 可直接启动 |
-| `asura-mybatis-plus` | MyBatis-Plus 3.5.19 | MP 基础用法、`FastAutoGenerator` 代码生成 |
+| `asura-mybatis-plus` | MyBatis-Plus 3.5.19、H2 | MP 完整用法：分页 + 乐观锁 + 逻辑删除 + 自动填充 + 联表 XML 分页 + SQL 审计拦截器；domain 零 ORM 依赖，无 WHERE 更新被拦（端口 8107） |
 | `asura-mybatis-plus-deps` | MyBatis-Plus 全家桶 | 依赖聚合 POM |
 | `asura-mybatis-plus-druid-dynamic-datasource` | Druid、dynamic-datasource | 动态数据源切换 |
 | `asura-mybatis-plus-druid-multi-datasource` | Druid | 多数据源配置与事务边界 |
