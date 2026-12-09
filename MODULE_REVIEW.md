@@ -553,9 +553,8 @@ com/baomidou/mybatisplus/core/injector/methods/SelectOne`，报错信息却是
 `OncePerRequestFilter` 读 `X-Operator-Id`/`X-Operator-Name` 并 `finally` 清理 + `@Intercepts` 拦 `Executor.update`
 落库操作人、语句类型、最终 SQL）/ `config`（`@MapperScan` 指向新包、分页 + 乐观锁 + 防全表更新三个拦截器、
 `MetaObjectHandler` 填 `createdAt`/`updatedAt`）。端口 **8107**（8080 是 admin 监控端，8081 被 `asura-admin`
-的 client profile 占着）。依赖从 `asura-mybatis-plus-deps` 改为精确声明，只留 MP starter + extension + jsqlparser
-+ validation + H2(runtime)：deps 里那个 `mybatis-plus-join-boot-starter` 是全仓无人使用、且在 MP 3.5.19 下
-一启动就 `NoClassDefFoundError: ...methods/SelectOne` 的元凶（ddd 模块已踩过）。
+的 client profile 占着）。依赖统一走 `asura-mybatis-plus-deps`（本轮同时把它收口成纯 MP 聚合，见下），模块自己只留
+validation + H2(runtime)。
 
 实测踩到的坑：
 - **同名不同扩展名的配置文件并存，旧的赢**。写完 `application.yaml` 没删旧 `application.yml`，两个都进 jar，
@@ -585,7 +584,19 @@ mybatis-plus（已完成）、mybatis-plus-druid-dynamic-datasource、mybatis-pl
 
 共性问题：口令硬编码、多 profile 复制粘贴、测试依赖本地 MySQL；`asura-batch` 有 10 个类但零测试。
 
-`asura-mybatis-plus` 已作为本批第一个模块收口（见上），并把依赖从 `asura-mybatis-plus-deps` 摘成精确声明；deps pom 里的 `mybatis-plus-join-boot-starter`、compile scope 的 `mybatis-plus-generator`/`freemarker`/`mysql-connector-j` 仍未清，留给后续四个数据源模块一起处理。
+`asura-mybatis-plus` 已作为本批第一个模块收口（见上）。同时把 `asura-mybatis-plus-deps` 改造成真正可用的公共依赖模块，
+后续四个数据源模块直接引用即可：
+
+- 只留三个构件：`mybatis-plus-spring-boot4-starter`、`mybatis-plus-extension`、`mybatis-plus-jsqlparser`。
+  第三个不能省——MP 3.5.9 起四个 `InnerInterceptor` 的实现都在 jsqlparser 包里，缺它不是报错而是分页静默失效。
+- 删掉 `mybatis-plus-join-boot-starter`（全仓零引用 + 依赖 MP 3.5.19 已删的 `SelectOne`，ddd 模块崩溃元凶），
+  bom 里的同名条目一并删除。
+- 删掉 compile 作用域的 `mybatis-plus-generator` + `freemarker`（只有代码生成工具用，需要的人自己声明 test 作用域）
+  与 `mysql-connector-j`（驱动按库选，不该由聚合 POM 强加）。
+- 顺带清掉 `asura-shardingsphere`、`asura-ai`、`asura-flaw` 里与 deps 重复的 extension/jsqlparser 声明，
+  三个模块 `clean compile` 通过，证明"只引 deps 就够"。
+- 放入界面的判断：`DbType` 依库而异（H2 / MySQL / ShardingSphere），且多数模块已有自己的 `MybatisPlusConfig`，
+  做自动配置会造成两个 `MybatisPlusInterceptor` 重复加分页，所以 deps 只聚合依赖、不注入 bean，模板写在 README 里。
 
 ### 4.5 待决策：空壳与示例错位
 

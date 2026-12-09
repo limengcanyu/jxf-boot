@@ -13,60 +13,59 @@
     <artifactId>asura-mybatis-plus-deps</artifactId>
     <packaging>pom</packaging>
 
+    <name>asura-mybatis-plus-deps</name>
+    <description>
+        MyBatis-Plus 依赖聚合：接入 MP 的模块只引这一个即可。
+        只放「跑 MP 必需且与具体数据库无关」的构件，其余按需由模块自己声明，理由写在 pom 末尾的注释里。
+    </description>
+
     <dependencies>
+        <!-- 核心：自动配置、SqlSessionFactory、BaseMapper/IService、条件构造器、@Version/@TableLogic -->
         <dependency>
             <groupId>com.baomidou</groupId>
             <artifactId>mybatis-plus-spring-boot4-starter</artifactId>
-            <scope>compile</scope>
         </dependency>
 
+        <!--
+            MybatisPlusInterceptor（装配分页/乐观锁/防全表改删的统一入口）、IService/ServiceImpl 在这里。
+            starter 3.5.19 不再传递它，但几乎每个模块的 MybatisPlusConfig 都要 new 这个类，所以带上。
+        -->
         <dependency>
             <groupId>com.baomidou</groupId>
             <artifactId>mybatis-plus-extension</artifactId>
-            <scope>compile</scope>
         </dependency>
 
-        <dependency>
-            <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-generator</artifactId>
-            <scope>compile</scope>
-        </dependency>
-
+        <!--
+            插件实现：Pagination / OptimisticLocker / BlockAttack / IllegalSQL 四个 InnerInterceptor
+            全在 jsqlparser 包里（MP 3.5.9 起拆出来的独立模块，starter 不传递）。
+            缺了它的典型症状不是报错，而是分页参数被忽略、一页查出全表。
+        -->
         <dependency>
             <groupId>com.baomidou</groupId>
             <artifactId>mybatis-plus-jsqlparser</artifactId>
-            <scope>compile</scope>
-        </dependency>
-
-        <dependency>
-            <groupId>com.baomidou</groupId>
-            <artifactId>mybatis-plus-boot-starter-test</artifactId>
-            <scope>test</scope>
-        </dependency>
-
-<!--        <dependency>-->
-<!--            <groupId>com.baomidou</groupId>-->
-<!--            <artifactId>dynamic-datasource-spring-boot3-starter</artifactId>
-            <version>4.6.0</version>-->
-<!--            <scope>compile</scope>-->
-<!--        </dependency>-->
-
-        <dependency>
-            <groupId>com.github.yulichang</groupId>
-            <artifactId>mybatis-plus-join-boot-starter</artifactId>
-            <scope>compile</scope>
-        </dependency>
-
-        <dependency>
-            <groupId>org.freemarker</groupId>
-            <artifactId>freemarker</artifactId>
-            <scope>compile</scope>
-        </dependency>
-
-        <dependency>
-            <groupId>com.mysql</groupId>
-            <artifactId>mysql-connector-j</artifactId>
         </dependency>
     </dependencies>
 
+    <!--
+        刻意不放的东西（每一条都是踩出来的）：
+
+        1. mybatis-plus-generator + freemarker
+           只有代码生成工具用，而且是 compile 作用域——一旦放进聚合 POM，所有下游都继承。
+           需要生成器的模块自己声明 test 作用域，例：asura-mybatis-plus-sharding-jdbc。
+
+        2. mysql-connector-j
+           驱动是「运行时按库选」的东西。塞进聚合 POM 会让跑 H2 的示例也拖上 MySQL 驱动，
+           还会把版本泄漏给所有下游。真连 MySQL 的模块自己声明 runtime。
+
+        3. mybatis-plus-join-boot-starter
+           全仓零引用，且 1.5.9 依赖 MP 3.5.19 已删除的 SelectOne，一进 classpath 就可能
+           NoClassDefFoundError: ...methods/SelectOne。要联表就写 XML，
+           见 asura-mybatis-plus 的 resources/mapper/UserMapper.xml。
+
+        4. dynamic-datasource-spring-boot-starter
+           动态数据源是 asura-mybatis-plus-druid-dynamic-datasource 自己的事，不该成为全仓默认。
+
+        5. mybatis-plus-boot-starter-test
+           test 作用域本来就不传递给下游，放在聚合 POM 里等于只对聚合 POM 自己生效（而它没有测试）。
+    -->
 </project>

@@ -15,7 +15,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-bom` | 统一管理全部第三方依赖版本，import 各类官方 BOM | pom |
 | `asura-webmvc-deps` | 聚合 Spring WebMVC 相关依赖 | pom |
 | `asura-webflux-deps` | 聚合 Spring WebFlux / Reactor 相关依赖 | pom |
-| `asura-mybatis-plus-deps` | 聚合 MyBatis-Plus 全家桶（含动态数据源、代码生成） | pom |
+| `asura-mybatis-plus-deps` | 聚合 MyBatis-Plus 依赖（starter + extension + jsqlparser），接入 MP 的模块只引这一个 | pom |
 
 ### 2.2 公共基础
 
@@ -49,7 +49,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | :--- | :--- | :--- |
 | `asura-database-samples` | JDBC / JPA / jOOQ / R2DBC | 数据访问方式合集，按 profile 切换，默认 H2 可直接启动 |
 | `asura-mybatis-plus` | MyBatis-Plus 3.5.19、H2 | MP 完整用法：分页 + 乐观锁 + 逻辑删除 + 自动填充 + 联表 XML 分页 + SQL 审计拦截器；domain 零 ORM 依赖，无 WHERE 更新被拦（端口 8107） |
-| `asura-mybatis-plus-deps` | MyBatis-Plus 全家桶 | 依赖聚合 POM |
+| `asura-mybatis-plus-deps` | MyBatis-Plus 3.5.19 | MP 依赖聚合：starter + extension + jsqlparser；不含驱动、代码生成器与 join（下游模块按需自加） |
 | `asura-mybatis-plus-druid-dynamic-datasource` | Druid、dynamic-datasource | 动态数据源切换 |
 | `asura-mybatis-plus-druid-multi-datasource` | Druid | 多数据源配置与事务边界 |
 | `asura-mybatis-plus-sharding-jdbc` | ShardingSphere JDBC | MP + 分库分表（轻量示例） |

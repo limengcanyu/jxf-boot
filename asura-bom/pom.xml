@@ -366,14 +366,6 @@
                 <version>4.6.0</version>
             </dependency>
 
-            <!-- Source: https://mvnrepository.com/artifact/com.github.yulichang/mybatis-plus-join-boot-starter -->
-            <dependency>
-                <groupId>com.github.yulichang</groupId>
-                <artifactId>mybatis-plus-join-boot-starter</artifactId>
-                <version>1.5.9</version>
-                <scope>compile</scope>
-            </dependency>
-
             <!-- Source: https://mvnrepository.com/artifact/org.freemarker/freemarker -->
             <dependency>
                 <groupId>org.freemarker</groupId>
