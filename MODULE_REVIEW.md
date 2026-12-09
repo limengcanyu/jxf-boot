@@ -1321,10 +1321,79 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 未知机房 404 + `code=ROOM_NOT_FOUND`。`./scripts/check-module-structure.sh asura-webflux` 输出"合规"。
 
 
+### 4.6 遗留缺陷清理
+
+4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
+
+处理进度：redis-reactive 已修（详见下）。
+
+#### asura-redis-reactive
+
+原状：`config/RedisConfig` 的 `RedisSerializationContext` 只设了 `key` 和 `value` 两个槽位，
+`hashKey`/`hashValue` 留空；配置写的是 Boot 3 之前的 `spring.redis.*`，并且硬编码
+`spring.redis.host=192.168.31.149`；`application.properties` 与 `application-dev.properties` 内容几乎完全重复；
+端口 8080 与本项目 `asura-admin` 冲突；主代码除启动类和 `RedisConfig` 外只有一个 Lombok `@Data` 的 `User`；
+测试是空壳 `contextLoads`。
+
+复现（先不改代码，直接跑起来打一次）：打包启动正常，`Started ... in 5.07s`，但只要碰 Hash 就 500——
+`java.lang.IllegalStateException: Cannot serialize value of type java.lang.Long without a serializer`，
+栈顶在 `DefaultReactiveHashOperations.rawHashValue`。**编译期完全看不出来，只有真发一次 HSET 才暴露。**
+顺带更正一条旧记录：本项目文档里原写的 `HashKey SerializationPair must not be null` 是 Spring Data Redis 旧版的措辞，
+4.2 上实际抛的是上面这条，照旧消息去搜会搜不到。
+
+重写方案：定位为**响应式栈的对照范例**（与 `asura-redis` 的命令式栈成对），端口 8131，业务取"登录会话 + 活跃榜 + 资料缓存"：
+
+- **Hash 存会话**（`putAll` → `expire` → `ZINCRBY`，三步用 `then` 串行），**ZSet 存活跃榜**（`ZINCRBY` / `REVRANGE WITHSCORES`），
+  **Value 存资料**（Cache-Aside，`switchIfEmpty` + `Mono.defer` + `boundedElastic` 回源）。
+- 序列化四件套一次设齐；**删掉**原来的 `CacheManager` bean——`RedisCacheWriter` 是阻塞实现，
+  在 WebFlux 应用里注册它等于给 event loop 留了个可阻塞入口，且本模块没有任何 `@Cacheable` 用到它。
+- 配置改 `spring.data.redis.*`，host/port 走 `REDIS_HOST`/`REDIS_PORT` 环境变量 + 本地默认值 `localhost:6380`；
+  两份重复的 properties 合并成一个 `application.yml`。
+- 登出时分数减到 0 就 `ZREM` 摘掉条目，避免 ZSet 攒"分数为 0 的僵尸"。
+
+实测踩坑（5 条最花时间的）：
+
+1. **`opsForHash().entries()` 在 Spring Data Redis 4 里返回 `Flux<Map.Entry>`，不再是 `Mono<Map>`**。
+   原来"判空用 `filter` 不用 `switchIfEmpty`"的经验直接失效——空 key 现在是空 Flux，`switchIfEmpty` 又能用了。
+   需要整体时 `collectMap(Map.Entry::getKey, Map.Entry::getValue)` 收拢。
+2. **另外四处签名变化**：`reverseRangeWithScores(key, Range<Long>)` 取代 `(start, end)`；
+   ZSet 基数叫 `size(key)` 不是 `zCard(key)`；`delete` 返回 `Mono<Long>` 不是 `Mono<Boolean>`；
+   `getExpire` 返回 `Mono<Duration>`，且**永不过期时给 `Duration.ZERO`**（`toSeconds()` 得 0，不是 -1），
+   key 不存在才是空 Mono。这一条不实测就会写出 `ttlSeconds: 0` 这种错值。
+3. **改配置必须 `clean`**：删掉 `application.properties` 换成 `application.yml` 后只跑 `package`，
+   服务仍起在 **8080**、并沿用旧 properties 里写死的 `192.168.31.149`——`target/classes` 里的残留文件优先级高于 yml。
+   差点把数据写进别人的 Redis。
+4. **`keys()` 回来的是完整 key**：`/api/sessions` 一开始返回 `asura:session:u1`，把内部 key 结构暴露给调用方。
+   剥前缀用的"空前缀"必须与真实 key 走同一个构造函数，长度差一位就是每个 id 少首字母。
+5. **集成测试里 `bodyValue(String)` 不带 `Content-Type`**：期望 400 拿到的是 **415**，
+   请求先撞在媒体类型协商上，校验逻辑根本没执行。
+
+测试：16 条单元（`UserSessionTest` 6 / `SessionKeysTest` 4 / `SessionPropertiesTest` 4 / `LoginRequestTest` 2
++ 原 `contextLoads` 已删）+ 11 条 `SessionApiIT`（继承 `asura-test` 的 `AbstractRedisIntegrationTest`，
+`redis:7-alpine` 容器）。**全绿**，集成约 11 秒。
+关键用例：`cachesProfileAfterFirstReadAndEvictsOnDemand`（用 `template.hasKey` 断言"写回缓存"，删掉写缓存那行立刻红）、
+`logoutRemovesSessionAndRankingEntry`（用 `ZSCORE` 断言为 null，只做过滤不删条目时这条会红）。
+
+冒烟（jar，端口 8131，Redis 6380）：启动 5.544s；登录 201、原始 Hash 三字段、在线列表返回裸 `u1`、
+排行榜 `score=1.0`、资料首次回源并写入 `{"@class":"...UserProfile",...}`、`stats` 为
+`{"sessionCount":1,"rankingSize":1,"ttlSeconds":-1}`、少字段 400 且 body 为 `INVALID_ARGUMENT`、
+登出 204 后 `ZSCORE asura:ranking u1` 为 nil、再读 404。`./scripts/check-module-structure.sh asura-redis-reactive` 输出"合规"。
+
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
-2. 主代码里的 `System.out.println` 是否统一改为 slf4j（演示 main 可保留打印）
-3. 硬编码口令改为「环境变量 + 本地默认值」是否可接受（本地仍能直接跑）
-4. 批次顺序是否按 4.1 → 4.5 执行
+2. 主代码里的 `System.out.println`——已定：**按用途分两类处理，不搞一刀切**。
+   全仓主代码共 116 处、分布在 28 个文件 / 10 个模块（`asura-tomcat` 9 个文件最多，其次 `asura-fastexcel` 7、`asura-code-executor` 3）。
+   ①**诊断/追踪类**（想知道"走到哪一步了"）一律改 slf4j 并给级别，因为 `System.out` 在容器里不走日志框架、
+   没有时间戳、没法按级别过滤、也和 traceId 关联不上；②**本身就是程序输出**的保留 `System.out`：
+   `main` 演示方法、CLI 工具的终端输出、以及 `asura-code-executor` 这类"捕获用户代码 stdout"的场景——
+   改成 slf4j 反而是错的，它要的就是原始标准输出。
+   上述 10 个模块多未进 4.x 整改，按 `MODULE_REVIEW.md` 第 3 节流程走到时逐处判定，不在全仓做批量替换。
+3. 硬编码口令改为「环境变量 + 本地默认值」——已定：**可接受，作为标准写法**。
+   前提是三条同时满足：①默认值必须是本地能直接跑的（`localhost`、项目占用的端口），不能是别人的内网 IP；
+   ②README 里点名哪些值是演示用的；③凭据类（密码、token、secret）不给默认值，缺失即启动失败。
+   反例就是 `asura-redis-reactive` 原来的 `spring.redis.host=192.168.31.149`——默认值指向一台别人机器，
+   本地跑不起来还会把数据写过去。已按此规范改为 `REDIS_HOST`/`REDIS_PORT` + `localhost:6380`。
+4. 批次顺序是否按 4.1 → 4.5 执行——已按此执行完毕，4.5 已完结，新增 4.6 承接遗留缺陷
 5. Excel 能力归属——已定：统一 `asura-fastexcel`（4.5 删除 `asura-poi`），POI 仅作为其传递依赖存在
