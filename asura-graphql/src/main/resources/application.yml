@@ -1,0 +1,25 @@
+server:
+  port: 8100
+
+spring:
+  application:
+    name: asura-graphql
+  graphql:
+    path: /graphql
+    # 浏览器里直接调试：http://localhost:8100/graphiql
+    graphiql:
+      enabled: true
+    schema:
+      # GET /graphql/schema 返回打印出来的 SDL，方便确认实际生效的 schema
+      printer:
+        enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  level:
+    org.asura.graphql: DEBUG

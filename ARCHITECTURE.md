@@ -41,7 +41,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-i18n` | `MessageSource` | 国际化配置、`I18nEnum` 与业务异常消息 |
 | `asura-jackson` | Jackson 2.x | 序列化/反序列化定制、参数名模块 |
 | `asura-webflux` | Spring WebFlux | 响应式 Web 示例 |
-| `asura-graphql` | Spring GraphQL（WebFlux） | GraphQL 查询示例 |
+| `asura-graphql` | Spring GraphQL 2.1（MVC） | schema 驱动 + 双向 `@BatchMapping` 解 N+1、分页上限、错误扩展码，端口 8100 |
 
 ### 2.4 数据访问与 ORM
 
@@ -275,5 +275,5 @@ java -jar asura-redis/target/asura-redis-1.0.0-SNAPSHOT.jar
 
 以下模块目前只有启动类或极少代码（多为框架接入验证），需要示例时优先补这里：
 
-`asura-graphql`、`asura-kubernetes`、`asura-poi`、`asura-pulsar`、`asura-rocketmq`（主代码仅启动类，示例在测试中）、`asura-thrift`、`asura-webflux`
-（`asura-arthas` 已于 4.5 补成可运行示例、`asura-custom-starter` 与 `asura-custom-starter-test` 已成对补成生产级示例，故从本清单移除）
+`asura-kubernetes`、`asura-poi`、`asura-pulsar`、`asura-rocketmq`（主代码仅启动类，示例在测试中）、`asura-thrift`、`asura-webflux`
+（`asura-arthas`、`asura-custom-starter` + `asura-custom-starter-test`、`asura-graphql` 已于 4.5 补成可运行/生产级示例，故从本清单移除）

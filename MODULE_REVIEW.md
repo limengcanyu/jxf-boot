@@ -975,7 +975,7 @@ tasklet 单测用 `ChunkContexts.forStep(...)` 造 `StepExecution`，不起 Spri
 处理方式已定：**每个模块开工前先确认"删除还是补示例"，不删除就补成生产级代码示例**，走与 4.2~4.4 相同的六步。
 
 实测清单（按目录名重数过；原写"12 个"不准——`asura-test` 是 pom 聚合模块、`asura-redisson-interface` 已有接口，都不属于这一类）：**9 个**——
-arthas（已完成）、custom-starter + custom-starter-test（已完成，成对处理）、graphql、kubernetes、poi、pulsar、rocketmq、thrift、webflux。
+arthas（已完成）、custom-starter + custom-starter-test（已完成，成对处理）、graphql（已完成）、kubernetes、poi、pulsar、rocketmq、thrift、webflux。
 
 示例错位 2 个：`asura-rocketmq`（35 个测试文件承载全部示例，主代码只有启动类）、`asura-poi`（主代码只有启动类），排在最后处理。
 
@@ -1065,6 +1065,53 @@ arthas（已完成）、custom-starter + custom-starter-test（已完成，成�
 `/location?host=api.acme.example.com` 放行、`host=evil.com` 拒绝；`--acme.enabled=false` 起在 8093，
 `/info` 仍报配置、`/sign` → 503 `acme 能力未启用（acme.enabled=false）`。
 `./scripts/check-module-structure.sh asura-custom-starter asura-custom-starter-test` 两个模块均输出"合规"。
+
+#### asura-graphql
+
+原状是**"启动成功"的假象**：主代码只有 `@SpringBootApplication`，`application.properties` 是空的，
+测试是 `contextLoads` 空壳，`HELP.md` 是 Boot 3.0.1 的模板。实测 `java -jar` 打出
+`Started AsuraGraphqlApplication in 1.759 seconds`——但 **8080 端口根本没有监听**：
+`spring-boot-starter-graphql` 不带 web 容器，pom 里的 `spring-webflux` 又是 `test` scope，
+所以既没有 schema、也没有 `/graphql` 端点，那行 "Started" 只是骗人的。
+
+重写方案：定位为**书库 GraphQL 服务**，重点演示 GraphQL 上生产的两个真问题（N+1、错误码），
+端口 8100，实测启动 3.212s（含 Tomcat）。
+
+- `graphql/schema.graphqls`：`Query`（book/books/author/authors/stats）、`Mutation`（addBook）、
+  `Author.books`、`Book.author`、`BookPage`、`Stats`、`input AddBookInput`。
+- 分层：`domain`（`Author`/`Book`/`BookPage` record，构造校验）→ `repository`（内存实现，带调用计数）→
+  `service`（分页上限 20、authorId 存在性校验）→ `api`（`@QueryMapping`/`@MutationMapping`）。
+- **N+1 双向消解**：`AuthorBooksResolver` 与 `BookAuthorResolver` 都用 `@BatchMapping` 返回
+  `Map<父对象, 子>`；父对象是 record（自带 equals/hashCode）才能按值匹配。
+- **把 N+1 变成可断言的指标**：`Stats` 暴露 `bookBatchCalls`/`bookSingleCalls`/`authorBatchCalls`/`authorSingleCalls`。
+- 错误处理：`GraphQlExceptionResolver extends DataFetcherExceptionResolverAdapter`，把
+  `GraphQlApiException` 与 `IllegalArgumentException` 翻成带 `extensions.code` 的 `GraphQLError`
+  （`AUTHOR_NOT_FOUND`/`BOOK_NOT_FOUND`/`INVALID_INPUT`），因为 GraphQL 的错误响应默认是 HTTP 200。
+- 调试端点：`/graphiql`（307 → `?path=/graphql`）、`/graphql/schema`（打印后的 SDL）。
+
+实测踩坑（6 条已写进 README，这里列影响最大的四条）：
+
+1. **只有 `starter-graphql` 时没有 web 容器**：`Started` 日志照打，端口不监听，`/graphql` 连不上。
+   补 `asura-webmvc-deps` 才有 Tomcat。
+2. **非空字段 + 业务异常 = 两条错误**。`addBook: Book!` 返回 null 时，除了 `AUTHOR_NOT_FOUND` 还会跟一条
+   `The field at path '/addBook' was declared as a non null type ...` 的规范错误。把可能因输入失败的字段
+   （`books`、`addBook`）改成可空后，只剩一条错误且 `data.addBook = null`。
+3. **`stats` 与 `authors` 同请求并行求值，`stats` 先算完**：`{ authors { books } stats { bookBatchCalls } }`
+   读到 0，不是没批量而是还没发生；观测必须在批量查询之后再发一次 `stats`。
+4. **首版 `StatsResponse` 漏了 `authorBatchCalls`**：反方向的 `Book.author` 批量在指标上完全看不见
+   （`authorSingleCalls` 一直是 0，像"根本没查"），补上后才看得到那 1 次批量调用。
+   另外 `spring-graphql-test` 2.1.0 已移除 `GraphQlTester.create(GraphQlSource)`，故 IT 改为原生 `HttpClient`。
+
+测试：单元 20 条（`InMemoryBookRepositoryTest` 7 / `InMemoryAuthorRepositoryTest` 3 / `LibraryServiceTest` 10，
+覆盖分页上界与下界、页码越界、批量与单条计数分离、空集合不计、字段三类校验、group-by、去重）
++ 集成 13 条（`GraphQlApiIT`，RANDOM_PORT 真发 HTTP）。**20 单元 + 13 集成全绿**。
+关键用例 `batchesAuthorBooks`/`batchesBookAuthors` 断言的是执行前后计数差值为 1，换成 `@SchemaMapping` 会立刻变成 3 而红。
+
+冒烟（jar，端口 8100）：`book(id:"b1")` 返回 1972/4500/卡尔维诺；`books(page:2,size:3)` total=8、items=3 本；
+`books(size:99)` → 一条 `INVALID_INPUT` 且 `data.books=null`；`books{author}` 后 `authorBatchCalls=1`、
+`authors{books}` 后 `bookBatchCalls=1`；mutation 新增返回 id 且能再查到；`book(id:"nope")` → `BOOK_NOT_FOUND` 且 `data` 不为 null；
+`/graphql/schema` 200 含 SDL、`/graphiql` 307、非 JSON body 400、`/actuator/health` 200。
+`./scripts/check-module-structure.sh asura-graphql` 输出"合规"。
 
 ## 5. 全局待确认
 

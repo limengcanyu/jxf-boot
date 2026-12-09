@@ -1,0 +1,50 @@
+package org.asura.graphql.repository;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.util.List;
+
+import org.asura.graphql.domain.Author;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+class InMemoryAuthorRepositoryTest {
+
+    private InMemoryAuthorRepository repository;
+
+    @BeforeEach
+    void setUp() {
+        repository = new InMemoryAuthorRepository();
+        repository.save(new Author("a1", "甲", "中国"));
+        repository.save(new Author("a2", "乙", "日本"));
+    }
+
+    @Test
+    @DisplayName("批量取只计一次，单条取计 single")
+    void separatesBatchAndSingleCounters() {
+        List<Author> authors = repository.findByIdIn(List.of("a1", "a2"));
+        repository.findById("a1");
+
+        assertThat(authors).hasSize(2);
+        assertThat(repository.batchCalls()).isEqualTo(1);
+        assertThat(repository.singleCalls()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("空集合不算批量调用，返回空列表")
+    void doesNotCountEmptyBatch() {
+        assertThat(repository.findByIdIn(List.of())).isEmpty();
+
+        assertThat(repository.batchCalls()).isZero();
+    }
+
+    @Test
+    @DisplayName("existsById 不进入计数：它不该污染 stats")
+    void existsByIdDoesNotCount() {
+        assertThat(repository.existsById("a1")).isTrue();
+        assertThat(repository.existsById("nope")).isFalse();
+
+        assertThat(repository.singleCalls()).isZero();
+    }
+}

@@ -1,0 +1,64 @@
+# 书库示例的 GraphQL schema。
+# 约定：字段名与 Java record 的组件名一一对应，@QueryMapping/@MutationMapping 负责把它们接起来。
+
+type Query {
+    "按 id 查一本书，查不到返回 null 并把 BOOK_NOT_FOUND 放进 errors"
+    book(id: ID!): Book
+
+    "offset 分页。size 上限 20，避免 size=100000 把内存打满。返回可空：参数非法时只产生一条 INVALID_INPUT 错误"
+    books(page: Int = 1, size: Int = 3): BookPage
+
+    "按 id 查作者"
+    author(id: ID!): Author
+
+    "全部作者。author.books 走批量加载，不会 N+1"
+    authors: [Author!]!
+
+    "运行期统计：用来观察 N+1 是否真的被消掉了"
+    stats: Stats!
+}
+
+type Mutation {
+    "新增一本书。authorId 不存在时返回 AUTHOR_NOT_FOUND。返回可空，理由同上"
+    addBook(input: AddBookInput!): Book
+}
+
+type Author {
+    id: ID!
+    name: String!
+    country: String!
+    "该作者的全部作品。由 @BatchMapping 一次性批量取，不是每个作者查一次"
+    books: [Book!]!
+}
+
+type Book {
+    id: ID!
+    title: String!
+    year: Int!
+    priceCents: Int!
+    author: Author!
+}
+
+type BookPage {
+    items: [Book!]!
+    total: Int!
+    page: Int!
+    size: Int!
+}
+
+"仓储层的调用计数，用于验证批量加载与分页行为"
+type Stats {
+    totalBooks: Int!
+    bookBatchCalls: Int!
+    bookSingleCalls: Int!
+    "作者批量加载次数（Book.author 反方向）。与 authorSingleCalls 分开计，才能看出 N+1 是否被消掉"
+    authorBatchCalls: Int!
+    authorSingleCalls: Int!
+}
+
+input AddBookInput {
+    title: String!
+    authorId: ID!
+    year: Int!
+    priceCents: Int!
+}
