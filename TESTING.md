@@ -173,4 +173,17 @@
   四个 IT 类用独立 H2 库名（`it_route_*` / `it_place_*` / `it_tx_*` / `it_api_*`），可以单跑也可以一起跑。
   注意 advice 不要用 `@annotation(x)` 绑形参，Spring 7 下会抛 `JoinPointMatch was NOT bound`，
   改单形参 + `MethodSignature` 反射取注解。
+- `asura-mybatis-plus-sharding-jdbc`：已整改完成，`OrderTest`（6 条单元）+ `PageResultTest`（3 条）+
+  `OrderConverterTest`（3 条）+ `ShardingRoutingIT`（8 条）+ `OrderApiIT`（8 条）+ `ShardTransactionIT`（1 条），
+  可作为"分片行为怎么验"的参考样例。分片的不确定性决定了断言必须落在**行数差值和 SQL 落点**上，不能断言绝对值：
+  三个 IT 共享一个 Spring 上下文和一份内存库，`before` 快照 + 差值才是可重复的。
+  `insertLandsOnDatabaseByUserIdAndTableByOrderId` 用 userId 1..4 铺满 4 张物理表，断言每个库增量 2、合计 4；
+  `snowflakeIdIsGeneratedByShardingLayerAndBackfilled` 断言返回 id 是 19 位——MP 侧用的是 `IdType.AUTO`，
+  id 只能由分片层 keyGenerator 生成并经 generated keys 回填，这条过了就说明"MP 没越过分片层自己造主键"。
+  `paginationMergesTotalFromAllShards` 把 `total` 与 `count()` 对齐，`countAggregatesEveryPhysicalTable` 再把
+  `count()` 与四张物理表行数之和对齐，两跳才证明归并没错。
+  `exceptionInsideLocalTransactionRollsBackEveryPhysicalDatabase` 验证事务边界：LOCAL 事务下跨库两写后抛异常，
+  两个库行数都不变——但这只说明"异常能回滚"，提交阶段的两库先后 commit 仍是风险，注释里写清楚了没开 XA。
+  坑：`BlockAttackInnerInterceptor` 抛的是 `MybatisSystemException` 包着 `MybatisPlusException`，
+  文案为 `Failed to process, Error SQL: ...`，断言别去匹配 `Prohibition`（第一版就是这么红的）。
 - 其余模块的空壳测试，随模块优化逐个处理。

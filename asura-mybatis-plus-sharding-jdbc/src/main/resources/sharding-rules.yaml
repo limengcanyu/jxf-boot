@@ -1,0 +1,40 @@
+# 分片规则。物理数据源由 Spring 的 Druid 池提供（见 application.yaml），这里只写规则。
+#
+# 列名全大写是 H2 的缘故：H2 把未加引号的标识符统一转大写，而 ShardingSphere 用物理列名
+# 校验 Inline 表达式里的列名，写成小写会直接报
+#   "Inline sharding algorithms expression 't_order_${order_id % 2}' and sharding column 'ORDER_ID' do not match"
+# 换 MySQL 时把 ORDER_ID/USER_ID 改回 order_id/user_id 即可。
+databaseName: sharding_db
+rules:
+  - !SHARDING
+    tables:
+      t_order:
+        actualDataNodes: ds_${0..1}.t_order_${0..1}
+        tableStrategy:
+          standard:
+            shardingColumn: ORDER_ID
+            shardingAlgorithmName: t_order_inline
+        keyGenerateStrategy:
+          column: ORDER_ID
+          keyGeneratorName: snowflake
+    defaultDatabaseStrategy:
+      standard:
+        shardingColumn: USER_ID
+        shardingAlgorithmName: database_inline
+    defaultTableStrategy:
+      none:
+    shardingAlgorithms:
+      database_inline:
+        type: INLINE
+        props:
+          algorithm-expression: ds_${USER_ID % 2}
+      t_order_inline:
+        type: INLINE
+        props:
+          algorithm-expression: t_order_${ORDER_ID % 2}
+    keyGenerators:
+      snowflake:
+        type: SNOWFLAKE
+props:
+  # 打开后每条逻辑 SQL 都会打印成"落到哪个库哪张表"的实际 SQL，排查分片问题先看它
+  sql-show: true

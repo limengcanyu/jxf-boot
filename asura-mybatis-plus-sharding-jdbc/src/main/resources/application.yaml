@@ -1,0 +1,40 @@
+server:
+  port: 8110
+
+spring:
+  application:
+    name: asura-mybatis-plus-sharding-jdbc
+
+# 物理库由 Spring 管（每个分片一个 Druid 池），分片规则在 sharding-rules.yaml。
+# 注意：H2 连接串不要加 DATABASE_TO_LOWER=TRUE——ShardingSphere 5.5 读 H2 元数据时按大写
+# schema 名过滤，lower 之后表会被判成不存在，启动直接 TableNotFoundException。
+asura:
+  sharding:
+    database-name: sharding_db
+    rules: sharding-rules.yaml
+    schema: db/schema.sql
+    data-sources:
+      ds_0:
+        url: jdbc:h2:mem:sharding_0;MODE=MySQL;DB_CLOSE_DELAY=-1
+        driver-class-name: org.h2.Driver
+        username: sa
+        password:
+        initial-size: 2
+        min-idle: 2
+        max-active: 8
+        validation-query: SELECT 1
+      ds_1:
+        url: jdbc:h2:mem:sharding_1;MODE=MySQL;DB_CLOSE_DELAY=-1
+        driver-class-name: org.h2.Driver
+        username: sa
+        password:
+        initial-size: 2
+        min-idle: 2
+        max-active: 8
+        validation-query: SELECT 1
+
+logging:
+  level:
+    org.asura.mybatisplus.sharding.jdbc: INFO
+    # ShardingSphere 的 SQL 日志（sql-show: true 时打印改写后的真实 SQL）
+    ShardingSphere-SQL: INFO

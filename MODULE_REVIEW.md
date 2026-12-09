@@ -525,6 +525,26 @@ com/baomidou/mybatisplus/core/injector/methods/SelectOne`，报错信息却是
 下单 201（798.00、p1 占用 2）、confirm/pay/ship 三段状态、发货后 `quantity` 5→3 且 `reserved` 归零、
 已发货取消 409（detail 带"SHIPPED（已发货）"）、库存 0 下单 409、未知用户 404、错邮编 400、未知路由 404。
 
+### 4.4 第四批：数据访问
+
+mybatis-plus（已完成）、mybatis-plus-druid-dynamic-datasource（已完成）、mybatis-plus-druid-multi-datasource（已完成）、mybatis-plus-sharding-jdbc（已完成）、shardingsphere、database-samples、batch。
+
+共性问题：口令硬编码、多 profile 复制粘贴、测试依赖本地 MySQL；`asura-batch` 有 10 个类但零测试。
+
+`asura-mybatis-plus` 已作为本批第一个模块收口（见下）。同时把 `asura-mybatis-plus-deps` 改造成真正可用的公共依赖模块，
+后续四个数据源模块直接引用即可：
+
+- 只留三个构件：`mybatis-plus-spring-boot4-starter`、`mybatis-plus-extension`、`mybatis-plus-jsqlparser`。
+  第三个不能省——MP 3.5.9 起四个 `InnerInterceptor` 的实现都在 jsqlparser 包里，缺它不是报错而是分页静默失效。
+- 删掉 `mybatis-plus-join-boot-starter`（全仓零引用 + 依赖 MP 3.5.19 已删的 `SelectOne`，ddd 模块崩溃元凶），
+  bom 里的同名条目一并删除。
+- 删掉 compile 作用域的 `mybatis-plus-generator` + `freemarker`（只有代码生成工具用，需要的人自己声明 test 作用域）
+  与 `mysql-connector-j`（驱动按库选，不该由聚合 POM 强加）。
+- 顺带清掉 `asura-shardingsphere`、`asura-ai`、`asura-flaw` 里与 deps 重复的 extension/jsqlparser 声明，
+  三个模块 `clean compile` 通过，证明"只引 deps 就够"。
+- 放入界面的判断：`DbType` 依库而异（H2 / MySQL / ShardingSphere），且多数模块已有自己的 `MybatisPlusConfig`，
+  做自动配置会造成两个 `MybatisPlusInterceptor` 重复加分页，所以 deps 只聚合依赖、不注入 bean，模板写在 README 里。
+
 #### asura-mybatis-plus
 
 原 903 行 / 26 个 Java 文件 / 3 个空壳 mapper XML，**实测启动即崩**：`@MapperScan` 指的是改名前的包
@@ -671,25 +691,73 @@ tenant_b 仍是 1；`@DS` 接口在 tenant_a 头下仍返回 platform；`hacker`
 每个 IT 用独立内存库名互不污染。冒烟（jar 启动 4.5 秒）：三库列表正常、`/api/orders/1/detail` 三库组装正确、
 下单 201 带 `Location`、重复单号 409 且 alice 的下单计数仍是 1（补偿生效）、未知订单 404。
 
-### 4.4 第四批：数据访问
+#### asura-mybatis-plus-sharding-jdbc
 
-mybatis-plus（已完成）、mybatis-plus-druid-dynamic-datasource（已完成）、mybatis-plus-druid-multi-datasource（已完成）、mybatis-plus-sharding-jdbc、shardingsphere、database-samples、batch。
+原 1 个启动类 + `dao/entity` + `service`/`service.impl` + 一个只有 resultMap 的 `mapper/OrderMapper.xml` +
+`sql/artanis.sql`，**分片从来没真正生效过**：`application-dev.properties` 写的是
+`sharding.jdbc.datasource.*` / `sharding.jdbc.config.sharding.*` 这套 3.x/4.x 时代的键，而 5.4 之后
+ShardingSphere 已经没有 Spring Boot Starter（`shardingsphere-jdbc` 里只剩 driver 和工厂类），
+这些键没有任何消费者，数据源退化成 Hikari 单库直连，两条 Inline 表达式只是躺在那儿。
+其余同批共性问题它全占：端口 8080（与 admin 冲突）、`spring.profiles.active=dev` 写死在 properties、
+明文口令 `.Gaohang,321` + `localhost:3306`、`typeAliasesPackage` 指向改名前的
+`com.spring.boot.mybatisplus.sharding.jdbc.dao.entity`（包不存在）、`global-config.field-strategy` 是 3.x 废弃写法、
+`mybatis-plus-generator` + `freemarker` 在 compile 作用域、`MpGenerator2` 把代码生成器当测试类。
 
-共性问题：口令硬编码、多 profile 复制粘贴、测试依赖本地 MySQL；`asura-batch` 有 10 个类但零测试。
+重写方案：
 
-`asura-mybatis-plus` 已作为本批第一个模块收口（见上）。同时把 `asura-mybatis-plus-deps` 改造成真正可用的公共依赖模块，
-后续四个数据源模块直接引用即可：
+- 依赖收口到 `asura-webmvc-deps` + `asura-mybatis-plus-deps`（都是 pom 型），删掉模块里与 deps 重复的
+  MP/extension/jsqlparser、generator/freemarker 和 `mysql-connector-j`。BOM 新增 6 条 dependencyManagement
+  （`shardingsphere-sharding-core`、`-standalone-mode-core`、`-standalone-mode-repository-memory`、
+  `-authority-simple`、`-parser-sql-engine-mysql` 全部 5.5.3，以及裸 `com.alibaba:druid` 1.2.28，
+  原来 BOM 只管理 `druid-spring-boot-4-starter`）。
+- 数据源改为 Java API 组装：Spring 按 `asura.sharding.*` 建两个 Druid 物理池 → 直连跑 `db/schema.sql` →
+  `YamlShardingSphereDataSourceFactory.createDataSource(物理池, 规则 YAML)` 产出逻辑库并标 `@Primary`。
+  YAML 里只写规则，不写 `dataSources`。
+- 分层按 4.1 表格重排：`domain`（`Order` record + 自校验 + `OrderRepository`）/ `infrastructure.persistence`
+  （entity/mapper/converter/RepositoryImpl）/ `service` / `web` + `web/dto`，删 `service` 接口与 impl、删 XML。
+- 补一个 `ShardInspectionService` 直连物理表计数（`GET /api/orders/shards`），把"每条落在哪"变成可观察的。
+- 端口 8110，配置改 `application.yaml` + `sharding-rules.yaml`，H2 内存库，无外部依赖。
 
-- 只留三个构件：`mybatis-plus-spring-boot4-starter`、`mybatis-plus-extension`、`mybatis-plus-jsqlparser`。
-  第三个不能省——MP 3.5.9 起四个 `InnerInterceptor` 的实现都在 jsqlparser 包里，缺它不是报错而是分页静默失效。
-- 删掉 `mybatis-plus-join-boot-starter`（全仓零引用 + 依赖 MP 3.5.19 已删的 `SelectOne`，ddd 模块崩溃元凶），
-  bom 里的同名条目一并删除。
-- 删掉 compile 作用域的 `mybatis-plus-generator` + `freemarker`（只有代码生成工具用，需要的人自己声明 test 作用域）
-  与 `mysql-connector-j`（驱动按库选，不该由聚合 POM 强加）。
-- 顺带清掉 `asura-shardingsphere`、`asura-ai`、`asura-flaw` 里与 deps 重复的 extension/jsqlparser 声明，
-  三个模块 `clean compile` 通过，证明"只引 deps 就够"。
-- 放入界面的判断：`DbType` 依库而异（H2 / MySQL / ShardingSphere），且多数模块已有自己的 `MybatisPlusConfig`，
-  做自动配置会造成两个 `MybatisPlusInterceptor` 重复加分页，所以 deps 只聚合依赖、不注入 bean，模板写在 README 里。
+实测踩坑（全部在本轮逐个试出来的）：
+
+- **Driver 模式走不通**：`jdbc:shardingsphere:classpath:` 启动报
+  `SPI-00001: No implementation class load from SPI 'ShardingSphereModeConfigurationURLLoader'`，
+  本地所有 5.5.3 构件里都找不到实现，也没有 `mode-standalone` 这个 artifact → 改用
+  `YamlShardingSphereDataSourceFactory.createDataSource(Map<String,DataSource>, byte[])`。
+  依次补齐的 SPI 依赖：`sharding-core`（缺则 `ShardingStrategyConfiguration` ClassNotFound）、
+  `standalone-mode-core`（缺则 `ContextManagerBuilder`）、`standalone-mode-repository-memory`（缺则
+  `StandalonePersistRepository`，规则里 `mode.repository.type: Memory`）、`authority-simple`（缺则
+  `PrivilegeProvider` `ALL_PERMITTED`）、`parser-sql-engine-mysql`（缺则执行 SQL 时
+  `DialectSQLParserFacade`；注意 `shardingsphere-parser-sql-mysql` 没有 5.5.3 版本）。
+- **物理池不能用 Hikari**：`StorageUnit` 构造时取标准属性里的 `url` 直接 `.toString()`，
+  Hikari 的 `jdbcUrl` 被判成非标准属性 → `NullPointerException`。Druid 与 `org.h2.jdbcx.JdbcDataSource` 都正常。
+- **H2 连接串不能带 `DATABASE_TO_LOWER=TRUE`**：带上之后 ShardingSphere 按大写 schema 名过滤元数据，
+  得到 `schemas=[sharding_db]` 但 `tables=[]`，执行时 `TableNotFoundException`。全仓其它模块的 H2 串都带，
+  抄过来必然踩雷，本模块刻意不带并写在 yaml 注释里。
+- **H2 标识符大写，分片表达式必须大写**：`shardingColumn: ORDER_ID`、`t_order_${ORDER_ID % 2}`，
+  写小写报 "Inline sharding algorithms expression ... and sharding column 'ORDER_ID' do not match"。
+- **DDL 必须先直连物理库执行完**：ShardingSphere 建数据源时要读物理元数据，表不存在启动即失败。
+- **MP 主键映射必须给列名**：`@TableId(value = "order_id", type = IdType.AUTO)`。只写 `type` 时 MP 生成
+  `SELECT id, order_no ...` → `Unknown column 'id'`。用 `AUTO` 而非默认 `ASSIGN_ID`，是为了让 MP 不往
+  INSERT 里塞自己造的雪花 ID，把主键让给分片层 keyGenerator（实测雪花 ID 经 generated keys 回填成功）。
+- **无分库键就广播**：`selectById` / `updateById` 只有 `order_id`（分表键），SQL 日志里能看到同时打
+  `ds_0 ::: UPDATE t_order_0 ...` 与 `ds_1 ::: UPDATE t_order_0 ...`，容量评估要算这份放大。
+- **`BlockAttackInnerInterceptor` 的文案**是 `Failed to process, Error SQL: UPDATE t_order`，
+  外面还包了 `MyBatisSystemException`，断言只能匹配内层这段。
+
+测试：`OrderTest`（6 条）、`PageResultTest`（3 条）、`OrderConverterTest`（3 条）纯单元；
+`ShardingRoutingIT`（8 条：插入落点、雪花 id 回填、带分片键查询、无分片键广播、分页归并、count 归并、
+主键更新、全表 update 被拦）+ `OrderApiIT`（8 条：201+Location、409、400 带 errors、404、分页 total 与
+count 一致、按 user 查、分布四表合计等于 count、取消幂等）+ `ShardTransactionIT`（1 条：事务内跨库两写后
+抛异常，两个库行数都不变）。**12 单元 + 17 集成全绿**。路由类断言一律用"前后行数差值"：三个 IT 共享
+Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一个自己的坑——`delta("ds_0")` 按库名取差值，
+而 map 的 key 是 `ds_0.t_order_0` 这种"库.表"格式，返回恒为 0，第一版两条断言直接红；
+改成 `rowsOf(ds)` 显式累加两张表。
+
+冒烟（jar 启动 5.2 秒，端口 8110）：下单 201 且 `Location` 里的 19 位雪花 ID 正常、重复单号 409、
+金额非法 400 且 `errors` 三个字段齐、未知 id 404、`/api/orders/shards` 四表合计等于 count、
+`page?current=1&size=2` 返回 `total=4, pages=2`、重复取消仍 `CANCELLED`。
+`./scripts/check-module-structure.sh asura-mybatis-plus-sharding-jdbc` 输出"合规"。
 
 ### 4.5 待决策：空壳与示例错位
 

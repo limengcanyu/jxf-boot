@@ -1,0 +1,161 @@
+# asura-mybatis-plus-sharding-jdbc
+
+**MyBatis-Plus + ShardingSphere JDBC 分库分表示例**。2 个物理库（`ds_0` / `ds_1`）× 2 张物理表
+（`t_order_0` / `t_order_1`），分库键 `user_id`、分表键 `order_id`，主键由分片层的雪花算法生成。
+
+这个模块要讲的不是"怎么开分片"，而是**开了分片之后 MyBatis-Plus 有哪些东西会悄悄失效或被改写**：
+主键策略、`selectById` 的广播、分页的归并、全表 update 的放大、以及一个 `@Transactional` 到底管住了几个库。
+每一条都在 IT 里用 SQL 日志或行数差值钉住了。
+
+端口 `8110`，两个 H2 内存库，启动约 5.2 秒。
+
+## 1. 它演示了什么
+
+| 场景 | 做法 | 实测结论 |
+| --- | --- | --- |
+| 写入落点 | `user_id` 定库、`order_id` 定表，全是 Inline 表达式 | `userId=1 → ds_1.t_order_0`、`2 → ds_0.t_order_1`，4 条记录正好铺满 4 张表 |
+| 主键生成 | MP 用 `IdType.AUTO`，不自己造 ID | 19 位雪花 ID 由 ShardingSphere `SNOWFLAKE` keyGenerator 生成，经 generated keys 回填 |
+| 带分片键查询 | `WHERE user_id = ?` | 只打一个库，SQL 不变 |
+| 不带分片键查询 | `WHERE order_no = ?` | 广播成 `ds_0` 与 `ds_1` 各一条 `UNION ALL` |
+| 主键查询/更新 | `WHERE order_id = ?` | **缺分库键 → 广播到两个库**，每个库里再按 `order_id` 定位到一张表 |
+| 分页 | `PaginationInnerInterceptor` | `total` / `pages` 由各分片归并得出，与 `count()` 一致 |
+| 全表 update | 无 where 的 `update` | 被 `BlockAttackInnerInterceptor` 拦住，不会放大成 4 个物理表 |
+| 跨库写 + 异常 | `@Transactional` 里写两个库再抛异常 | LOCAL 事务下两个库都回滚，但提交阶段仍是两次独立 commit |
+
+## 2. 目录结构
+
+```
+org/asura/mybatisplus/sharding/jdbc
+├── config/
+│   ├── ShardingProperties          asura.sharding.* 配置绑定（库名 / 规则文件 / DDL / 物理库列表）
+│   ├── ShardingDataSourceConfiguration
+│   │       PhysicalDataSourceRegistry（建 Druid 池 + 建表）
+│   │       → YamlShardingSphereDataSourceFactory.createDataSource(物理池, 规则 YAML) → @Primary DataSource
+│   └── PersistenceConfig           @MapperScan + 分页/防全表更新拦截器
+├── support/
+│   ├── PhysicalDataSourceRegistry  物理连接池 + 执行 db/schema.sql + 按表计数（给巡检用）
+│   └── exception/                  ApiException / ResourceNotFoundException / ConflictException
+├── domain/                         Order（record，自校验）、OrderStatus、PageResult、OrderRepository
+├── infrastructure/persistence/
+│   ├── entity/OrderEntity          @TableName("t_order") + @TableId(value = "order_id")
+│   ├── mapper/OrderMapper          BaseMapper，无 XML
+│   ├── converter/OrderConverter
+│   └── OrderRepositoryImpl
+├── service/
+│   ├── OrderService                下单 / 查询 / 分页 / 取消（刻意不加 @Transactional）
+│   ├── ShardInspectionService      直连物理表计数，观察分片分布
+│   ├── ShardTransactionService     跨库两写 + 抛异常，演示事务边界
+│   └── dto/                        CreateOrderCommand、ShardTableStat
+└── web/                            OrderController + dto + ApiExceptionHandler
+```
+
+资源三个：`application.yaml`（端口与物理库）、`sharding-rules.yaml`（分片规则）、`db/schema.sql`（物理表 DDL）。
+
+## 3. 启动与接口
+
+```bash
+mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -DskipTests=true package
+java -jar asura-mybatis-plus-sharding-jdbc/target/asura-mybatis-plus-sharding-jdbc-1.0.0-SNAPSHOT.jar
+```
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/orders` | 下单，成功 `201` + `Location: /api/orders/{id}`；单号重复 `409`，校验失败 `400`（`errors` 带字段） |
+| GET | `/api/orders/{id}` | 按主键查（会广播），不存在 `404` |
+| GET | `/api/orders?userId=` | 带分片键查，只打一个库 |
+| GET | `/api/orders/page?current=1&size=2` | 分页，`total` 由各分片归并 |
+| GET | `/api/orders/count` | 跨分片 count |
+| GET | `/api/orders/shards` | 4 张物理表各自的行数（巡检端口） |
+| POST | `/api/orders/{id}/cancel` | 取消，幂等（重复取消仍返回 `CANCELLED`） |
+
+冒烟一轮：
+
+```bash
+curl -s -XPOST localhost:8110/api/orders -H 'Content-Type: application/json' \
+  -d '{"orderNo":"A-1","userId":1,"amount":12.50}' -i
+curl -s 'localhost:8110/api/orders/shards'
+curl -s 'localhost:8110/api/orders/page?current=1&size=2'
+```
+
+## 4. 分片怎么接进来的
+
+ShardingSphere **5.4 之后没有 Spring Boot Starter 了**，`shardingsphere-jdbc` 这个 jar 里只剩
+`ShardingSphereDriver` 和三个工厂类。`jdbc:shardingsphere:classpath:` 这条 Driver 路径在本仓库试过，
+启动就报 `SPI-00001: No implementation class load from SPI 'ShardingSphereModeConfigurationURLLoader'`，
+本地任何 5.5.3 构件里都找不到该实现，所以 Driver 模式放弃。
+
+最终走的是 Java API：
+
+1. Spring 按 `asura.sharding.data-sources.*` 建两个 **Druid** 池（为什么必须 Druid 见第 6 节）；
+2. 用 `ScriptUtils` 在物理池上把 `db/schema.sql` 跑一遍（表和索引先存在，ShardingSphere 才有元数据可读）；
+3. `YamlShardingSphereDataSourceFactory.createDataSource(物理池 Map, rules 字节)` 组装出逻辑数据源，
+   标 `@Primary` 交给 MyBatis-Plus。
+
+也就是说：**物理池由 Spring 建，YAML 里只写规则**。YAML 内嵌 `dataSources` 的写法在 5.5.3 上会因为反射重建
+pool properties 而 NPE，不要用。
+
+必需依赖（BOM 里已管版本）：`shardingsphere-jdbc`、`shardingsphere-sharding-core`、
+`shardingsphere-standalone-mode-core`、`shardingsphere-standalone-mode-repository-memory`、
+`shardingsphere-authority-simple`、`shardingsphere-parser-sql-engine-mysql`、`com.alibaba:druid`。
+少任何一个，启动或执行 SQL 时都会以 SPI-00001 的形式报出来。
+
+## 5. 事务边界
+
+- 单条写入落在单库单表 → 普通本地事务，`@Transactional` 正常。
+- 跨库写：模块里 `ShardTransactionService` 写 `ds_1` 和 `ds_0` 各一条后抛异常，IT 断言**两个库行数都不变**。
+  这说明 LOCAL 事务能把异常场景挨个回滚掉。
+- 但 LOCAL 事务**不是 2PC**：提交阶段是两个库先后 commit，进程在中间没了就是部分成功。
+  真要在分片层保证原子性得配 `transaction.type: XA`，代价是全链路两阶段提交。
+- `asura-mybatis-plus-sharding-jdbc` 的定位是"最小可跑集成"，所以**没有**引入 Seata / XA，只在 README 与测试注释里说清楚边界。
+
+## 6. 容易踩的坑（都是本轮实测出来的）
+
+1. **物理池不能用 Hikari**。`StorageUnit` 构造时取
+   `dataSourcePoolProperties.getConnectionPropertySynonyms().getStandardProperties().get("url")` 并直接 `.toString()`；
+   Hikari 的 `jdbcUrl` 被判为非标准属性，map 里没有 `url` 键 → `NullPointerException`。
+   Druid 和 `org.h2.jdbcx.JdbcDataSource` 都能被正确识别，这里统一用 Druid。
+2. **H2 连接串绝不能带 `DATABASE_TO_LOWER=TRUE`**。带上之后 ShardingSphere 读 H2 元数据按大写 schema 名过滤，
+   得到 `schemas=[sharding_db]` 但 `tables=[]`，执行时 `TableNotFoundException`。
+   本模块刻意不带（其它模块的 H2 串都带，抄过来就踩雷）。
+3. **H2 标识符是大写，分片表达式必须写大写**。`shardingColumn: ORDER_ID`、
+   `actualDataNodes: ds_${0..1}.t_order_${0..1}`、表达式 `t_order_${ORDER_ID % 2}`，
+   写成小写会报 "Inline sharding algorithms expression ... and sharding column 'ORDER_ID' do not match"。
+   换 MySQL 时要改回小写。
+4. **MP 的 `@TableId` 必须显式给列名**：`@TableId(value = "order_id", type = IdType.AUTO)`。
+   只写 `type = IdType.AUTO` 时 MP 生成 `SELECT id, order_no ...`，直接 `Unknown column 'id'`。
+   用 `AUTO` 而不是默认 `ASSIGN_ID`，是为了让 MP 不往 INSERT 里塞自己造的雪花 ID，
+   把主键生成交给分片层的 keyGenerator。
+5. **DDL 必须先直连物理库执行**。ShardingSphere 建数据源时要读物理元数据，表不存在会在启动阶段就炸。
+6. **`updateById` / `selectById` 会广播**：只有 `order_id`（分表键）没有 `user_id`（分库键）时，
+   SQL 会同时打到 `ds_0` 和 `ds_1`，每个库里再按 `order_id` 定位到具体表。做容量评估时要算上这份放大。
+7. **`BlockAttackInnerInterceptor` 的异常文案**是 `Failed to process, Error SQL: UPDATE t_order`，
+   外面还包了一层 `MyBatisSystemException`，断言只能匹配内层这段文字。
+
+## 7. 测试
+
+```bash
+# 单元测试（12 条，不启 Spring）
+mvn -B -pl asura-mybatis-plus-sharding-jdbc -am test
+#   OrderTest 6 / PageResultTest 3 / OrderConverterTest 3
+
+# 集成测试（17 条，起 Spring、真实分片、真实 HTTP）
+mvn -B -pl asura-mybatis-plus-sharding-jdbc -am verify -Pintegration
+#   ShardingRoutingIT 8 / OrderApiIT 8 / ShardTransactionIT 1
+```
+
+- 路由类断言一律用"前后行数差值"（`before` 快照），因为这些用例共享同一个 Spring 上下文和同一份内存库；
+  单条断言绝对值会在跑第二条时失效。
+- 三个 IT 各自用独立的库名（`it_route_0/1`、`it_api_0/1`），但 `ShardingRoutingIT` 与 `ShardTransactionIT`
+  配置相同，会复用同一个上下文，所以 transaction 那条也只能用差值。
+- `OrderApiIT` 用 `RANDOM_PORT` + `HttpApi` 打真实 HTTP，覆盖 201/409/400/404/分页/取消幂等/分布接口。
+
+## 8. 上生产前要补的
+
+- **分片键与容量规划**：`user_id % 2` 只是演示，生产要用一致性哈希或按时间/租户预分片，并且提前算好扩容路径。
+- **分布式主键的时钟回拨**：`SNOWFLAKE` 默认依赖机器时钟，回拨会抛错或重复，要接 workerId 分配。
+- **跨库查询**：本模块只用 `order_no` 做过广播，生产里 `IN` 大列表、`JOIN`、聚合都会放大成 N 倍扫描，
+  要么约束查询必须带分片键，要么落宽表 / ES。
+- **事务**：跨库写要按业务选 Seata AT/TCC 或本地消息表 + 对账，不要指望 LOCAL 事务。
+- **分页深翻**：`LIMIT offset, size` 在分片下每片都要取 offset+size 行，深翻页需要游标或二次查询。
+- **监控**：ShardingSphere 的 `sql-show` 只能用于开发，生产要接慢 SQL 与路由命中率指标。
+- **`asura-shardingsphere` 模块**：那边是"配置大全 + 加密算法"，与本模块的"最小可跑集成"边界要写清楚，避免两份示例互相打架。

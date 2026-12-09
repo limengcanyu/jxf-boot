@@ -318,6 +318,12 @@
                 <scope>compile</scope>
             </dependency>
 
+            <dependency>
+                <groupId>com.alibaba</groupId>
+                <artifactId>druid</artifactId>
+                <version>1.2.28</version>
+            </dependency>
+
             <!-- ==================== mybatis-plus ==================== -->
 
             <!-- Source: https://mvnrepository.com/artifact/com.baomidou/mybatis-plus-spring-boot3-starter -->
@@ -687,6 +693,41 @@
             <dependency>
                 <groupId>org.apache.shardingsphere</groupId>
                 <artifactId>shardingsphere-jdbc</artifactId>
+                <version>5.5.3</version>
+            </dependency>
+
+            <!-- 分片规则实现：shardingsphere-jdbc 只含 driver 与 infra，分片能力要单独引入 -->
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-sharding-core</artifactId>
+                <version>5.5.3</version>
+            </dependency>
+
+            <!-- 单机模式：提供 ContextManagerBuilder 实现，缺了它 Driver 模式创建数据源直接 SPI-00001 -->
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-standalone-mode-core</artifactId>
+                <version>5.5.3</version>
+            </dependency>
+
+            <!-- 单机模式的元数据仓库（内存）：没有它报 StandalonePersistRepository SPI-00001 -->
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-standalone-mode-repository-memory</artifactId>
+                <version>5.5.3</version>
+            </dependency>
+
+            <!-- 默认权限实现（ALL_PERMITTED）：缺了它报 PrivilegeProvider SPI-00001 -->
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-authority-simple</artifactId>
+                <version>5.5.3</version>
+            </dependency>
+
+            <!-- MySQL 方言 parser：缺了它执行 SQL 时报 DialectSQLParserFacade SPI-00001（H2 跑 MySQL 模式也要） -->
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-parser-sql-engine-mysql</artifactId>
                 <version>5.5.3</version>
             </dependency>
 
