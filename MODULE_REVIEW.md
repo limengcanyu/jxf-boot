@@ -975,11 +975,11 @@ tasklet 单测用 `ChunkContexts.forStep(...)` 造 `StepExecution`，不起 Spri
 处理方式已定：**每个模块开工前先确认"删除还是补示例"，不删除就补成生产级代码示例**，走与 4.2~4.4 相同的六步。
 
 实测清单（按目录名重数过；原写"12 个"不准——`asura-test` 是 pom 聚合模块、`asura-redisson-interface` 已有接口，都不属于这一类）：**9 个**——
-arthas（已完成）、custom-starter + custom-starter-test（已完成，成对处理）、graphql（已完成）、kubernetes（已删除）、poi（已删除）、pulsar、rocketmq、thrift、webflux。
+arthas（已完成）、custom-starter + custom-starter-test（已完成，成对处理）、graphql（已完成）、kubernetes（已删除）、poi（已删除）、pulsar（已完成）、rocketmq（已完成）、thrift、webflux。
 
-示例错位 1 个：`asura-rocketmq`（35 个测试文件承载全部示例，主代码只有启动类），排在最后处理。（原并列的 `asura-poi` 已删除，见下。）
+示例错位已清零：原有的 `asura-rocketmq` 把 35 个 Apache 官方 examples 直接搬到了测试目录（`public static` main 方法，surefire 永远不会执行），已随重写全部删除。
 
-处理进度：arthas、custom-starter + custom-starter-test、graphql、pulsar 已补成可运行示例；**kubernetes、poi 已删除**，剩余 3 个（rocketmq、thrift、webflux）。
+处理进度：arthas、custom-starter + custom-starter-test、graphql、pulsar、rocketmq 已补成可运行示例；**kubernetes、poi 已删除**，剩余 2 个（thrift、webflux）。
 
 #### asura-arthas
 
@@ -1144,6 +1144,64 @@ pom 里唯一的实质内容是 `io.kubernetes:client-java` 依赖，但没有�
 `authors{books}` 后 `bookBatchCalls=1`；mutation 新增返回 id 且能再查到；`book(id:"nope")` → `BOOK_NOT_FOUND` 且 `data` 不为 null；
 `/graphql/schema` 200 含 SDL、`/graphiql` 307、非 JSON body 400、`/actuator/health` 200。
 `./scripts/check-module-structure.sh asura-graphql` 输出"合规"。
+
+#### asura-rocketmq
+
+原状是**示例全在测试目录、主代码只有一个启动类**：主代码是 `AsuraRocketmqApplication` 加一个空的
+`application.properties`；测试目录 35 个文件全是 Apache RocketMQ 官方 examples 的搬运
+（`simple`/`batch`/`broadcasting`/`filter`/`order`/`schedule`/`transaction` 各含
+`SyncProducer`/`AsyncProducer`/`OnewayProducer`/`Consumer` 等），每个类都是 `public static void main`，
+硬编码 `192.168.81.129:9876`。surefire 只跑 `*Test`，这些类从来没被执行过，也就从来没被验证过。
+
+处理：**删除全部 35 个示例与空壳测试**，按「运单轨迹」领域重写为生产级示例，端口 8125。
+
+演示四个与「不丢、不乱」直接相关的能力：
+
+- **顺序发送**：`WaybillQueueSelector` 按运单号 `floorMod(hashCode, size)` 固定队列。
+  这是顺序消息容易被漏掉的一半——broker 只保证「同一队列内」按 offset 投递，生产者随机选队列时
+  同一运单的消息散到 4 个队列，消费端照样乱序。
+- **顺序消费**：`ParcelTraceListener implements MessageListenerOrderly`。失败分两类：可重试错误返回
+  `SUSPEND_CURRENT_QUEUE_A_MOMENT`（返回 `SUCCESS` 等于吞消息），毒消息记错误日志后跳过
+  （否则一条坏消息堵死整条队列）。
+- **tag 过滤**：一个 topic 三个 tag（`TRACE` / `ALERT` / `REMINDER`）。轨迹消费者订阅 `TRACE`，
+  告警消费者订阅 `ALERT || REMINDER`；过滤在 broker 端完成，两个消费组各管各的位点。
+- **延迟消息**：`setDelayTimeLevel(3)` = 10 秒，超时提醒现在发、到点才可见，替代定时扫表。
+
+判重是这版的核心设计：`TraceProjection.apply` 把「判重 + 追加」放进同一个
+`ConcurrentHashMap.compute`（时间线不可变，`lastSequence` 自带），依据是 `sequence` 而不是 `msgId`——
+业务方重复提交时 msgId 不同，只有序号能识别「这条我已经有了」。重复（序号相等）与乱序（序号更小）
+分开计数：重复是正常的重投，乱序说明生产者或队列映射出了问题。
+
+装配方式：**不用 `rocketmq-spring-boot-starter`**。2.x 的自动配置还写在 `META-INF/spring.factories`，
+Boot 4 只认 `AutoConfiguration.imports`，用它会出现「依赖在、Bean 不在」。改为裸 `rocketmq-client` 5.5.1
+加 `RocketMqConfig` 里的三个 `@Bean`（`@Configuration(proxyBeanMethods = false)` +
+`@EnableConfigurationProperties` + `destroyMethod = "shutdown"`）。
+
+实测踩坑（都已写进 README 第 6 节）：
+
+- **`brokerIP1`**：不配或配成容器 IP，broker 把容器内 `172.x` 注册到 NameServer，宿主机客户端连不上，
+  现象是发送超时而不是明显的连接拒绝。
+- **NameServer 的 DNS 名**：`docker run --name rmq-namesrv` 只提供 `rmq-namesrv`，不是 `namesrv`。
+  broker 配置写 `namesrvAddr=namesrv:9876` 却没加 `--network-alias namesrv`，broker 起得来、日志打印
+  `boot success`，但注册失败，客户端发消息报 **`No route info for this topic`**——看着像 topic 没建，
+  实际是 broker 没注册上。第一次冒烟就栽在这里，5 条轨迹全 503。
+- **Testcontainers 固定端口**：`withCreateContainerCmdModifier` 里 `new HostConfig()` 覆盖会丢掉
+  Testcontainers 设置好的网络配置，容器起得来但不在自建网络里，症状同样是 `No route info`。
+  改用 `FixedHostPortGenericContainer.withFixedExposedPort(10911, 10911)` 后通过。
+- **消费者先于 topic 存在**：消费者启动时 topic 还没有，订阅关系不会立即建立，要等一个 rebalance
+  周期（约 20 秒）。IT 里先用 `mqadmin updateTopic` 建好 topic，否则每个用例凭空慢半分钟。
+- **延迟级别只有 1~18**，超出被 broker 直接拒绝，配置类在构造期校验。
+
+测试与冒烟：**47 单元 + 12 集成**（`TraceOrderingIT` 8 条同运单轨迹同队列且按序、重复序号被忽略、
+ALERT 不进时间线；`DelayedReminderIT` 提醒刚发出不可见、约 10 秒后到达且 `deliveryDelayMillis ≥ 9s`；
+`ParcelApiIT` 202/400/404 边界）。冒烟实测：启动 4.964s，5 条轨迹顺序完整、ALERT 与 REMINDER
+分别入箱、REMINDER 实测延迟 10518ms。
+
+`asura-test` 新增 `AbstractRocketMqIntegrationTest`：自建网络 + namesrv + broker 两个容器，
+broker 用 `FixedHostPortGenericContainer` 固定 10911（`brokerIP1=127.0.0.1` 的前提），
+容器启动后 `mqadmin updateTopic` 预建带随机后缀的 topic。
+
+`./scripts/check-module-structure.sh asura-rocketmq` 输出"合规"。
 
 #### asura-pulsar
 

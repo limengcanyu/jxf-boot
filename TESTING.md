@@ -104,6 +104,17 @@
   ③**检查死信用 `PulsarAdmin.getStats` + `peekMessages`，不要另起消费者**——订阅不存在的 topic 会让 broker
   把 schema 登记成消费者声明的类型，之后投递端换 schema 就被拒。关键用例是
   `shouldNotMarkFailedEventAsAccepted` / `shouldRetryFailedEventOnRedelivery`，钉住"业务失败不能被记为已处理"。
+- `asura-rocketmq`：已整改完成，可作为"双容器 + 固定端口"场景的参考样例。47 条单元 + 12 条 `*IT`
+  （`apache/rocketmq:5.3.1`，容器基类在 `asura-test` 的 `AbstractRocketMqIntegrationTest`）。
+  三个值得复用的手法：①**broker 用 `FixedHostPortGenericContainer` 固定 10911**——`brokerIP1` 写的是
+  `127.0.0.1`，宿主端口必须真映射到容器 10911；用 `withCreateContainerCmdModifier` 里 `new HostConfig()`
+  覆盖会丢掉 Testcontainers 的网络配置，容器能起但不在自建网络里，症状是发送报 `No route info for this topic`
+  （不是连接失败，很容易误判成 topic 没建）；②**启动前用 `mqadmin updateTopic` 预建 topic**，
+  否则消费者启动时拉不到路由，要等一个 rebalance 周期（约 20 秒）才开始消费，每个用例凭空慢半分钟；
+  ③**延迟消息的断言要"先断不出现、再等到出现"**，只断言最终出现无法区分"延迟生效"和"根本没延迟"。
+  关键用例是 `shouldConsumeInOrderAndPinToSameQueue`（同运单 8 条的 queueId 集合大小为 1，且序号
+  `containsExactly(1..8)`）与 `shouldDeliverReminderOnlyAfterDelay`（发出后立即不可见，
+  且 `deliveryDelayMillis >= 9s`）。
 - `asura-jwt`：已按本规范整改完成，14 个纯单元用例通过，可作为纯单元范式的参考样例。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-rabbitmq`：已整改完成，`RabbitTopologyConfigTest`/`IdempotencyStoreTest`（6 条单元）+
