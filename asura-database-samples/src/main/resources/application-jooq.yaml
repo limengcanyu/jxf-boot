@@ -1,0 +1,13 @@
+# 实现三：jOOQ（DSL 拼 SQL，类型安全）
+spring:
+  datasource:
+    url: jdbc:h2:mem:asura_db;MODE=MySQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration
+      - org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration
+      - org.springframework.boot.data.jdbc.autoconfigure.DataJdbcRepositoriesAutoConfiguration
+      - org.springframework.boot.r2dbc.autoconfigure.R2dbcAutoConfiguration
+      - org.springframework.boot.data.r2dbc.autoconfigure.DataR2dbcRepositoriesAutoConfiguration

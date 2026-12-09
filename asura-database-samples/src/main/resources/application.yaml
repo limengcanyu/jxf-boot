@@ -1,0 +1,20 @@
+server:
+  port: 8112
+
+spring:
+  application:
+    name: asura-database-samples
+  profiles:
+    # 四选一：jdbc / jpa / jooq / r2dbc，切 profile 就换一整套数据访问实现
+    active: jdbc
+  sql:
+    init:
+      # 四种实现共用同一份建表脚本与种子数据；每个 profile 只会有一个初始化器在跑
+      # （切到某个 profile 时会关掉其它数据访问的自动配置）
+      mode: always
+      schema-locations: classpath:db/schema.sql
+      data-locations: classpath:db/data.sql
+
+logging:
+  level:
+    org.asura.database: INFO

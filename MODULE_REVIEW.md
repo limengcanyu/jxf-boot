@@ -829,6 +829,82 @@ Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一�
 `ds_write`/`ds_read` 各 4 条；加密规格库内存 `HXqZ08n4dx5s4a+sBKNLKQ==`（明文 `13500009999`）。
 `./scripts/check-module-structure.sh asura-shardingsphere` 输出"合规"。
 
+#### asura-database-samples
+
+原状是**能启动、零接口、零查询**：主代码 80 行（启动类 19 行 + 空 POJO `SysUser` 15 行），
+11 个 profile 配置文件覆盖 cassandra / couchbase / influxdb / questdb / doris / clickhouse / jdbc / jpa / jooq / r2dbc。
+`mvn package` 成功、jar 能启动（8.8 秒，端口 8081），但 `GET /` 与 `GET /api/users` 全 404——
+11 个 profile 里有 6 个（cassandra / couchbase / influxdb / questdb / doris / clickhouse）**只有配置文件、没有任何代码**，
+靠 `spring.autoconfigure.exclude` 关掉自动配置来"让启动不炸"。也就是说这 6 个 profile 的唯一作用是"配置存在"，不演示任何东西。
+
+其它病灶：
+
+- 明文口令 `PassW0rd321` / `Gaohang321` / `influx.password=123` / `spring.datasource.password=password`；
+  内网 IP `192.168.242.129`，早已不通。
+- `jdbc:h2:~/testdb` 直接写到用户 home，实测跑一次就在 `~` 下留了 `testdb.mv.db`（已清理）。
+- 端口 8081 与 `asura-admin-client` 冲突。
+- 两个测试：`contextLoads` 空壳；`MySQLTests` 指向内网 MySQL 且 `@Disabled`——两条都不产生任何信号。
+- `SysUser` 无人引用，是死代码。
+
+重写方案：**同一张表、同一个领域模型，四种数据访问方式各写一遍，切 profile 换实现**。
+端口 8112，四套全用内嵌 H2，零外部依赖。
+
+- 依赖收窄为 `asura-webmvc-deps` + `data-jdbc` + `data-jpa` + `jooq` + `data-r2dbc` + `validation` + `h2` + `r2dbc-h2`；
+  删掉 cassandra / couchbase / influxdb / questdb / mysql / r2dbc-postgresql / jasync 全部依赖——
+  没有代码的 profile 不配留在依赖里。
+- 分层：`domain/User`（record + 构造校验）、`domain/repository/{UserRepository, ReactiveUserRepository}`（两套契约）、
+  `service/{UserService, ReactiveUserService}`（按 profile 二选一）、`service/dto`、`support/IdGenerator`、
+  `support/exception`、`infrastructure/{jdbc,jpa,jooq,r2dbc}`、`web` + `web/dto` + `ApiExceptionHandler`。
+- 两套仓储契约是**真实约束**，不是懒：响应式返回 `Mono/Flux`，写操作返回 `Mono<Long>`（`rowsUpdated()` 给 `Long`），
+  阻塞契约返回 `int`/`List`/`Optional`。合并只能在调用方 `block()`，把响应式又退化成阻塞。
+  同理两个 service、两个 controller，`@Profile` 二选一。
+- 主键统一由 `IdGenerator`（`AtomicLong`，1000 起）生成，不用数据库自增：否则四套的差异会变成
+  "四种取回生成键的写法"，而本模块要讲的是数据访问方式本身。种子数据用 1~3，不与 1000+ 撞。
+- 统一 URL：阻塞三套 `/api/users`（列表 / count / 按 id / POST 201+Location / PUT / DELETE 204）；
+  r2dbc `/api/reactive/users`（同语义，`Mono`/`Flux`）；另有 `GET /api/engine` 返回当前 profile。
+- 错误体统一 RFC 9457 `ProblemDetail`：字段校验错误平铺成顶层属性，404/409 走业务异常，
+  `DataIntegrityViolationException` 翻译成 409 兜住唯一索引。
+- 建表与种子走 `spring.sql.init`，四种实现共用 `db/schema.sql` + `db/data.sql`；每个 profile 只有一个初始化器在跑。
+- `jpa` 用 `ddl-auto: validate`（映射与 DDL 不一致启动即失败），`open-in-view: false`。
+
+实测踩坑（10 条已写进 README，这里列影响最大的）：
+
+1. **Boot 4 的自动配置包名全搬了**。`spring.autoconfigure.exclude` 要写
+   `org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration`、
+   `org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration` 等，
+   Boot 3 的 `...autoconfigure.jdbc.*` 照抄就 `ClassNotFoundException`。类名是从 jar 里 `unzip -l | grep AutoConfiguration.class` 核实的。
+2. **R2DBC 的 H2 URL 是另一套语法**：`r2dbc:h2:mem:///asura_db?options=DB_CLOSE_DELAY=-1`，
+   三斜杠定库名、参数走 `options`，拼 JDBC 风格的分号参数不生效。
+3. **`JdbcClient` 没有 `query(Class<T>, RowMapper<T>)` 重载**，照 `JdbcTemplate` 的习惯写编译期就红；
+   改成 `.query(JdbcUserRepository::mapRow)`。
+4. **`rowsUpdated()` 返回 `Long`**，`Mono<Integer>` 编译不过，响应式写操作全改 `Mono<Long>`。
+5. **`email VARCHAR(50)` 装不下测试邮箱**：`it-<uuid>@example.com` 51 字符、r2dbc 版 57 字符，首跑
+   `Tests run: 25, Failures: 1, Errors: 10` 全是 `Value too long`。列宽放到 120，领域对象补同长度校验。
+6. **响应式测试不能靠 `@Transactional` 回滚**：信号是异步的，事务边界跟不上 `StepVerifier`。
+   `R2dbcEngineIT` 改 `@BeforeEach` 删 `id >= 1000` 的行——不清理时 `expectNext(1L,2L,3L).verifyComplete()`
+   会被上一个用例留下的 `1001` 打破（这是那 1 条 Failure 的真因）。
+7. **不是所有数据库错误都能翻译**。唯一约束（23505）R2DBC 会翻成 `R2dbcDataIntegrityViolationException`，
+   `@ExceptionHandler(DataIntegrityViolationException.class)` 接得住（实测 409）；
+   但 H2 的值超长（22001）没有 SQLState 映射，抛 `UncategorizedR2dbcException` 直穿 500。
+   所以长度/格式校验必须做在领域层，不能指望异常处理器兜底。
+8. **`PUT` 撞唯一索引要靠 DDL 兜**：服务层的"新 email 是否存在"预检查不到"改成别人的 email"这种情况
+   （改的是自己那一行）。这条专门补了一个 IT：409 + 原记录不被改掉。
+9. **重打包必须 `clean`**：`target/classes` 里的旧 `application-*.yml` 会被打进 jar，只 `package` 会用到上一版配置
+   （实测过一次：r2dbc 仍去连已删除的 postgres 配置）。
+10. **Spring MVC 直接返回 `Mono`/`Flux` 可行**，不必引 WebFlux：`ReactiveUserController` 跑在 Servlet 容器上，
+    四套探活与 CRUD 结果完全一致。
+
+测试：3 个单元类 10 条（`UserTest` 5 / `IdGeneratorTest` 1 / `CreateUserRequestTest` 4）；
+5 个 IT 类 27 条（`AbstractUserRepositoryIT` 提供 5 条通用用例，`JdbcEngineIT` / `JpaEngineIT` / `JooqEngineIT`
+各继承一遍；`R2dbcEngineIT` 5 条用 `StepVerifier` 断言信号序列；`UserApiIT` 7 条走 RANDOM_PORT 真发 HTTP）。
+**10 单元 + 27 集成全绿**；原 `contextLoads` 空壳与 `MySQLTests` 已删除。
+
+冒烟（jar，端口 8112，四套逐个 `--spring.profiles.active` 启停）：
+启动 jdbc 3.8s / jpa 9.2s / jooq 4.6s / r2dbc 3.8s；四套完全一致——
+`create` 返回 `id=1001`、`PUT` 改名成功、`PUT` 撞种子 email 409、重复 email 409、非法 body 400（三个字段错误）、
+`DELETE` 204、删除后 404。
+`./scripts/check-module-structure.sh asura-database-samples` 输出"合规"。
+
 ### 4.5 待决策：空壳与示例错位
 
 - 仅启动类（12 个）：arthas、graphql、kubernetes、poi、pulsar、rocketmq、test、thrift、webflux、custom-starter-test、redisson-interface

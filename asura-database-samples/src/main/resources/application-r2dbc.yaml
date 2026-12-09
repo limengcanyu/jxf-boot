@@ -1,0 +1,15 @@
+# 实现四：R2DBC（非阻塞，Mono/Flux 全链路）
+spring:
+  r2dbc:
+    # H2 的 R2DBC URL：三斜杠 + 库名，参数走 options（分号分隔），不能用 JDBC 的 ;KEY=VALUE 直接拼
+    url: r2dbc:h2:mem:///asura_db?options=DB_CLOSE_DELAY=-1
+    username: sa
+    password:
+  autoconfigure:
+    # 关掉所有 JDBC 侧自动配置：否则 DataSource 一旦被建出来，JPA/jOOQ 会跟着起来
+    exclude:
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+      - org.springframework.boot.data.jdbc.autoconfigure.DataJdbcRepositoriesAutoConfiguration
+      - org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration
+      - org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration
+      - org.springframework.boot.jooq.autoconfigure.JooqAutoConfiguration

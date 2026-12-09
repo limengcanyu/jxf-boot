@@ -12,10 +12,9 @@
     <artifactId>asura-database-samples</artifactId>
 
     <!--
-        数据库访问示例合集，通过 spring.profiles.active 切换：
-        jdbc / jpa / jooq / r2dbc / cassandra / couchbase / influxdb / questdb / doris / clickhouse
-        默认 profile 为 jdbc（内嵌 H2，无需外部数据库即可启动）。
-        各 profile 通过 spring.autoconfigure.exclude 关掉其它数据源的自动配置，避免启动时互相干扰。
+        同一张表、同一个领域模型，用四种数据访问方式各写一遍，切 profile 换实现：
+        jdbc（JdbcClient）/ jpa（Spring Data JPA）/ jooq（jOOQ DSL）/ r2dbc（响应式 R2DBC）。
+        四种都用内嵌 H2（内存库），零外部依赖即可启动。
     -->
     <dependencies>
         <dependency>
@@ -25,7 +24,7 @@
             <type>pom</type>
         </dependency>
 
-        <!-- JDBC / JPA / jOOQ -->
+        <!-- 三种阻塞式访问 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-jdbc</artifactId>
@@ -38,48 +37,49 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-jooq</artifactId>
         </dependency>
-        <dependency>
-            <groupId>com.h2database</groupId>
-            <artifactId>h2</artifactId>
-        </dependency>
 
-        <!-- R2DBC -->
+        <!-- 响应式访问 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-r2dbc</artifactId>
         </dependency>
-        <dependency>
-            <groupId>org.postgresql</groupId>
-            <artifactId>r2dbc-postgresql</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>com.github.jasync-sql</groupId>
-            <artifactId>jasync-r2dbc-mysql</artifactId>
-        </dependency>
 
-        <!-- NoSQL / 时序库 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-data-cassandra</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-data-couchbase</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.influxdb</groupId>
-            <artifactId>influxdb-java</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>org.questdb</groupId>
-            <artifactId>questdb</artifactId>
+            <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
+        <!-- 同一个 H2：JDBC 驱动与 R2DBC 驱动 -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.r2dbc</groupId>
+            <artifactId>r2dbc-h2</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>io.projectreactor</groupId>
             <artifactId>reactor-test</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
 
 </project>

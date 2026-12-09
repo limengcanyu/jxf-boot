@@ -1,0 +1,254 @@
+# asura-database-samples
+
+**同一张表、同一个领域模型，用四种数据访问方式各写一遍**：`JdbcClient`、Spring Data JPA、jOOQ、R2DBC。
+换一个 profile 就换一整套实现，控制器、服务、领域对象、建表脚本、种子数据一行不动。
+
+这个模块要回答的问题不是"JPA 怎么配"，而是**同一件事换四种写法，到底差在哪、又会在哪里不一致**。
+差别都落在具体位置上，不是抽象的风格偏好：
+
+- 写操作返回什么：`JdbcClient`/JPA/jOOQ 给 `int`，R2DBC 的 `rowsUpdated()` 给 `Long`；
+- 事务怎么写：三套阻塞实现用 `@Transactional`，R2DBC 得用 `TransactionalOperator`，所以本模块的响应式路径**不用声明式事务**；
+- 异常怎么翻：阻塞侧 Spring 用 SQL 状态码翻译成 `DataAccessException` 家族，R2DBC 只翻译已注册的 SQLState，
+  未映射的（如 H2 的"值超长"22001）会变成 `UncategorizedR2dbcException` 直接穿透到 500；
+- 主键怎么取回：交给数据库自增，四种写法各自取回生成键的方式都不同。
+  所以本模块把主键交给 `IdGenerator`，让差异只留在"数据访问方式"这一层。
+
+端口 `8112`，四套全部用内嵌 H2，**不依赖任何外部服务**，启动 3.8 ~ 9.2 秒。
+
+## 1. 它演示了什么
+
+| profile | 实现 | 关键写法 | 实测 |
+| --- | --- | --- | --- |
+| `jdbc` | `spring-boot-starter-data-jdbc` 的 `JdbcClient` | 手写 SQL + 方法引用做行映射 | 启动 3.8s，CRUD 全通 |
+| `jpa` | Spring Data JPA + Hibernate | 实体映射 + `JpaRepository` + 派生查询 | 启动 9.2s（Hibernate 元模型），CRUD 全通 |
+| `jooq` | jOOQ DSL | 用 `DSL` 拼类型安全的 SQL | 启动 4.6s，CRUD 全通 |
+| `r2dbc` | Spring Data R2DBC + `DatabaseClient` | `Mono/Flux` 全链路，`StepVerifier` 断言 | 启动 3.8s，CRUD 全通 |
+
+四套的 HTTP 行为逐条实测一致（同一组 curl，只换端口上的 profile）：
+
+```
+engine=200  list=200  create=201  put=200  put409=409  dup409=409  bad400=400  del=204  after=404
+```
+
+配套钉住的四件事，都在 IT 里：
+
+- **行为契约可以共用一套用例**：`AbstractUserRepositoryIT` 是抽象基类，三个阻塞子类继承它、各挂一个 profile。
+  某一套实现行为跑偏，对应子类就红——这是"四种写法有没有差异"最硬的证据。
+- **响应式接口不能冒充阻塞接口**：`ReactiveUserRepository` 与 `UserRepository` 是两套契约，
+  合并只能在调用方 `block()`，把响应式又退化回阻塞。连"影响行数"的类型都不一样（`Long` vs `int`）。
+- **Spring MVC 直接返回 `Mono`/`Flux` 是可行的**：`ReactiveUserController` 跑在 Servlet 容器上，
+  没有引入 WebFlux，Mono/Flux 由 MVC 的 ReactiveAdapter 桥接。响应式数据访问不必捆绑响应式 Web 栈。
+- **唯一约束是最后一道闸，不是第一道**：`create` 里"先查 email 再插"在并发下拦不住，
+  两道闸都要有——应用层预检给 409，DDL 唯一索引兜底再翻成 409（`DataIntegrityViolationException` 处理器）。
+
+## 2. 目录结构
+
+```
+org/asura/database
+├── AsuraDatabaseSamplesApplication
+├── domain/
+│   ├── User                        record + 构造校验（id/name/age/email 长度）
+│   └── repository/
+│       ├── UserRepository          阻塞契约：返回值是 int / List / Optional
+│       └── ReactiveUserRepository  响应式契约：Mono/Flux，写操作返回 Mono<Long>
+├── service/
+│   ├── UserService                 @Profile("!r2dbc")
+│   ├── ReactiveUserService         @Profile("r2dbc")
+│   └── dto/CreateUserCommand       服务层入参，与 web 层请求体解耦
+├── infrastructure/
+│   ├── jdbc/JdbcUserRepository     JdbcClient + 方法引用行映射
+│   ├── jpa/                        UserEntity / UserJpaRepository / JpaUserRepository
+│   ├── jooq/JooqUserRepository     DSL.using(configuration)
+│   └── r2dbc/R2dbcUserRepository   DatabaseClient + 按列序号取值
+├── support/
+│   ├── IdGenerator                 AtomicLong，从 1000 起
+│   └── exception/                  ApiException / ResourceNotFoundException / ConflictException
+└── web/
+    ├── UserController              /api/users
+    ├── ReactiveUserController      /api/reactive/users
+    ├── EngineController            /api/engine
+    ├── ApiExceptionHandler         ProblemDetail（400/404/409/500）
+    └── dto/                        CreateUserRequest / UserResponse
+```
+
+配置与 SQL：
+
+```
+resources/
+├── application.yaml                端口 8112、默认 profile、统一 sql.init
+├── application-{jdbc,jpa,jooq,r2dbc}.yaml
+└── db/schema.sql + db/data.sql     四种实现共用一份表结构与种子
+```
+
+## 3. 四套实现怎么切换
+
+```bash
+# 换 profile 就换实现，代码一行不动
+java -jar asura-database-samples/target/asura-database-samples-*.jar --spring.profiles.active=jdbc
+java -jar asura-database-samples/target/asura-database-samples-*.jar --spring.profiles.active=jpa
+java -jar asura-database-samples/target/asura-database-samples-*.jar --spring.profiles.active=jooq
+java -jar asura-database-samples/target/asura-database-samples-*.jar --spring.profiles.active=r2dbc
+```
+
+切过去之后先打 `GET /api/engine` 确认，它直接读 `Environment.getActiveProfiles()`：
+
+```json
+{"engine":"r2dbc","profiles":["r2dbc"]}
+```
+
+profile 之间靠 `spring.autoconfigure.exclude` 隔离。**这不是可选优化，是必要条件**：
+四个 starter 都在 classpath 上，谁都不会自动让位。`r2dbc` 那套尤其要关掉
+`DataSourceAutoConfiguration`——`DataSource` 一旦被建出来，JPA 和 jOOQ 会跟着起来，
+然后各自去建自己的连接工厂，上下文里同时住着两套数据访问。
+
+| profile | 关掉的自动配置 |
+| --- | --- |
+| `jdbc` | HibernateJpa / DataJpaRepositories / Jooq / R2dbc / DataR2dbcRepositories |
+| `jpa` | DataJdbcRepositories / Jooq / R2dbc / DataR2dbcRepositories |
+| `jooq` | HibernateJpa / DataJpaRepositories / DataJdbcRepositories / R2dbc / DataR2dbcRepositories |
+| `r2dbc` | DataSource / DataJdbcRepositories / HibernateJpa / DataJpaRepositories / Jooq |
+
+类全名按 Boot 4.2 的包路径写（`org.springframework.boot.jdbc.autoconfigure.*`、
+`org.springframework.boot.hibernate.autoconfigure.*`、`org.springframework.boot.data.jpa.autoconfigure.*`、
+`org.springframework.boot.jooq.autoconfigure.*`、`org.springframework.boot.r2dbc.autoconfigure.*`、
+`org.springframework.boot.data.r2dbc.autoconfigure.*`）。Boot 3 的包名（`...autoconfigure.jdbc.DataSourceAutoConfiguration`）
+在 Boot 4 里已经搬走，照抄旧教程启动就 `ClassNotFoundException`。
+
+## 4. 启动与接口
+
+```bash
+mvn -q -pl asura-database-samples -am -DskipTests clean package
+java -jar asura-database-samples/target/asura-database-samples-1.0.0-SNAPSHOT.jar
+```
+
+阻塞三套（`jdbc` / `jpa` / `jooq`）挂 `/api/users`：
+
+| 方法 | 路径 | 返回 |
+| --- | --- | --- |
+| GET | `/api/users` | 200，用户列表 |
+| GET | `/api/users/count` | 200，总数 |
+| GET | `/api/users/{id}` | 200 / 404 |
+| POST | `/api/users` | 201 + `Location: /api/users/{id}` / 400 / 409 |
+| PUT | `/api/users/{id}` | 200 / 400 / 404 / 409 |
+| DELETE | `/api/users/{id}` | 204 / 404 |
+
+`r2dbc` 挂 `/api/reactive/users`，同一组语义，返回 `Mono`/`Flux`（`count` 也返回 `Mono<Long>`）。
+路径分开是为了让"同一请求打到两套实现"在 curl 里看得见，不是为了绕开冲突。
+
+另有 `GET /api/engine`，四套 profile 下都挂在同一个路径，返回当前生效的 profile。
+`count` 跟着各自主路径走：阻塞侧 `/api/users/count`，r2dbc 下 `/api/reactive/users/count`。
+
+错误体统一是 RFC 9457 `ProblemDetail`：
+
+```json
+{"title":"Bad Request","status":400,"detail":"请求参数校验失败","name":"name 不能为空","age":"age 不能大于 150"}
+```
+
+## 5. 四种写法各差在哪
+
+**`jdbc`：`JdbcClient` 是 Boot 3.2 起对 `JdbcTemplate` 的收敛版，不是新 API。**
+
+```java
+return jdbcClient.sql("SELECT id, name, age, email FROM sys_user ORDER BY id")
+        .query(JdbcUserRepository::mapRow)
+        .list();
+```
+
+没有 SQL 字符串拼接、没有 `RowMapper` 匿名类，行映射是一个静态方法。注意它**没有
+`query(Class<T>, RowMapper<T>)` 这种重载**，返回值由 `query(RowMapper)` 决定，写成两个参数编译不过。
+
+**`jpa`：表由 `schema.sql` 建，`ddl-auto` 用 `validate`。**
+
+`validate` 会拿实体映射去核对真实表结构，不一致就在启动时失败。比 `none` 安全：
+`none` 下字段名写错只会在第一次查询时炸，`update` 下则会让 Hibernate 悄悄改表——示例里两种都不该出现。
+`open-in-view` 关掉，避免"视图层还在拿 Session"这种隐式懒加载。
+
+**`jooq`：`DSLContext` 由 Boot 自动装配，仓储里只需要拼查询。**
+
+```java
+return dsl.select(USER.ID, USER.NAME, USER.AGE, USER.EMAIL)
+        .from(USER)
+        .orderBy(USER.ID)
+        .fetch(JooqUserRepository::mapRecord);
+```
+
+**`r2dbc`：取值按列序号，不按列名。**
+
+```java
+private static User mapRow(Row row, RowMetadata metadata) {
+    return new User(row.get(0, Long.class), row.get(1, String.class),
+            row.get(2, Integer.class), row.get(3, String.class));
+}
+```
+
+R2DBC 驱动的列名大小写由数据库决定，H2 给的是大写（`ID`、`NAME`）。按名字取要写 `row.get("ID", ...)`，
+换 MySQL 可能又变成小写；按序号取与方言无关。这是 R2DBC 与 JDBC 最实际的差异之一。
+
+## 6. 容易踩的坑（全部本轮实测）
+
+1. **R2DBC 的 H2 URL 与 JDBC 不是一套语法**。JDBC 是 `jdbc:h2:mem:asura_db;MODE=MySQL;DB_CLOSE_DELAY=-1`，
+   R2DBC 必须是 `r2dbc:h2:mem:///asura_db?options=DB_CLOSE_DELAY=-1`——三斜杠定库名，参数走 `options`，
+   分号拼 JDBC 风格参数会连不上或参数被忽略。
+2. **`rowsUpdated()` 返回 `Long`**，不是 `Integer`。响应式契约的 `insert`/`update`/`deleteById` 因此都是 `Mono<Long>`，
+   与阻塞契约的 `int` 不同——想统一成同一个接口就必须装箱拆箱，反而失真。
+3. **`JdbcClient` 没有 `query(Class<T>, RowMapper<T>)`**，第一版照 `JdbcTemplate` 的习惯写，编译期就红。
+4. **`DataIntegrityViolationException` 必须单独处理**。`PUT` 把 email 改成别人占用的值时，
+   服务层的"新 email 是否存在"预检查不到（它查的是别人的行，改的是自己的行），
+   最终由唯一索引拦下。不翻译就是 500，翻译成 409 才是对的。
+5. **不是所有数据库错误都能翻译**。R2DBC 会把唯一约束（23505）翻成 `R2dbcDataIntegrityViolationException`，
+   但 H2 的"值超长"（22001）没有映射，抛 `UncategorizedR2dbcException`，`@ExceptionHandler(DataIntegrityViolationException.class)` 接不到。
+   所以长度/格式校验必须在领域层做完，不能指望异常处理器兜住。
+6. **响应式测试不能用 `@Transactional` 回滚**。信号是异步的，事务边界跟不上 `StepVerifier`；
+   `R2dbcEngineIT` 用 `@BeforeEach` 删掉自己造的行（`id >= 1000`），只留种子 1~3，
+   断言"总数"才是确定的。
+7. **`email VARCHAR(50)` 装不下测试邮箱**。UUID 拼出来的 `it-<uuid>@example.com` 是 51 字符，
+   r2dbc 版前缀更长到 57，首跑红了 11 条。列宽统一放到 `VARCHAR(120)`，领域对象加同样的长度校验，
+   两边对齐后再也没有"改环境下就红"的情况。
+8. **响应式里"先查后写"没有事务包裹**。`ReactiveUserService.create` 的查询与写入之间是空的，
+   并发下两个请求可能同时通过预检，最终靠唯一索引兜底。真要用响应式事务得引 `TransactionalOperator`，
+   本模块不引，写进了第 8 节的待补清单。
+9. **重打包必须 `clean`**。`target/classes` 里的旧 `application-*.yml` 会被打进 jar，
+   只 `package` 会用到上一版配置——本轮实测过一次：r2dbc 仍去连已经被删掉的 postgres 配置。
+10. **`spring.sql.init` 在每个 profile 下只有一个初始化器在跑**，因为其它数据访问的自动配置已经关掉。
+    这不代表脚本可以不做幂等：`schema.sql` 第一行就是 `DROP TABLE IF EXISTS`，
+    同一个 JVM 里多个测试上下文共用库名时才不会撞主键。
+
+## 7. 测试
+
+```bash
+# 单元测试（10 条，不启 Spring）
+mvn -B -pl asura-database-samples -am test
+#   UserTest 5 / IdGeneratorTest 1 / CreateUserRequestTest 4
+
+# 集成测试（27 条，真起 Spring、真连 H2、真发 HTTP）
+mvn -B -pl asura-database-samples -am verify -Pintegration
+#   JdbcEngineIT 5 / JpaEngineIT 5 / JooqEngineIT 5  （继承 AbstractUserRepositoryIT 的 5 条）
+#   R2dbcEngineIT 5 / UserApiIT 7
+```
+
+**10 单元 + 27 集成全绿。**
+
+- 三个阻塞子类**只写 `@ActiveProfiles` 与独立库名**，用例全部继承 `AbstractUserRepositoryIT`：
+  种子可见、建读删、更新重写字段、重复 email 冲突、不存在 404。用例只有一份，实现有四套，
+  跑偏的那套会单独红。
+- `R2dbcEngineIT` 用 `StepVerifier` 断言**信号序列**而不是 `block()` 后的值：
+  404 必须是 `onError(ResourceNotFoundException)`，不能是先发空值再 complete——这两者在调用方是两种 bug。
+- `UserApiIT` 走 `RANDOM_PORT` + 手写 `HttpApi`（`java.net.http`），断言状态码、`Location` 头、
+  `ProblemDetail` 里的字段级错误，以及"PUT 撞唯一索引返回 409 且原记录没被改掉"。
+- 原模块的 `contextLoads` 空壳已删除：`*Test` 不允许启 Spring（TESTING.md 第 2 节），
+  启动验证由 5 个 IT 覆盖，比"上下文能起来"有意义得多。
+
+## 8. 上生产前要补的
+
+- **响应式事务**：`ReactiveUserService.create` 目前是"预检 + 写入"两步无事务，
+  生产要用 `TransactionalOperator` 包起来，或改成数据库层的 `INSERT ... ON CONFLICT`。
+- **换真实数据库**：H2 只是为了零依赖启动。接 MySQL/PostgreSQL 要换 `schema.sql` 的类型与索引写法
+  （`VARCHAR` 长度、`BIGINT` vs `BIGSERIAL`），并把 `MODE=MySQL` 去掉——它的字符串比较、类型转换行为与真 MySQL 不完全一致。
+- **分页**：现在 `findAll` 返回全表。真实列表要分页，四套的分页写法完全不同
+  （`JdbcClient` 手写 `LIMIT/OFFSET`、JPA 的 `Pageable`、jOOQ 的 `limit().offset()`、R2DBC 的 `Pageable` + `Page`），
+  这是"同接口不同能力"最典型的一处，值得单独写一节。
+- **连接池**：R2DBC 默认 `ConnectionPool`，阻塞侧用 Hikari 默认值。生产要按并发配 `initial-size`/`max-size`，
+  并在 `close` 阶段确认池被正确关闭（示例里靠进程退出）。
+- **并发下的版本控制**：`sys_user` 没有 `version` 列，两个请求同时 `PUT` 会互相覆盖。
+  要么加乐观锁列，要么用 `UPDATE ... WHERE id = ? AND version = ?`。
+- **观测**：没有接 Micrometer 的 SQL 指标，也没有慢查询日志。真项目里这比"写法优雅"重要。

@@ -1,0 +1,18 @@
+# 实现二：Spring Data JPA（实体映射 + 方法名查询）
+spring:
+  datasource:
+    url: jdbc:h2:mem:asura_db;MODE=MySQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password:
+  jpa:
+    open-in-view: false
+    hibernate:
+      # 表由 db/schema.sql 建，这里用 validate：映射与 DDL 不一致会启动失败，比 none 更安全
+      ddl-auto: validate
+    show-sql: false
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.data.jdbc.autoconfigure.DataJdbcRepositoriesAutoConfiguration
+      - org.springframework.boot.jooq.autoconfigure.JooqAutoConfiguration
+      - org.springframework.boot.r2dbc.autoconfigure.R2dbcAutoConfiguration
+      - org.springframework.boot.data.r2dbc.autoconfigure.DataR2dbcRepositoriesAutoConfiguration

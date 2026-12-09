@@ -1,0 +1,125 @@
+package org.asura.database;
+
+import java.util.UUID;
+
+import org.asura.database.domain.User;
+import org.asura.database.service.ReactiveUserService;
+import org.asura.database.service.dto.CreateUserCommand;
+import org.asura.database.support.exception.ConflictException;
+import org.asura.database.support.exception.ResourceNotFoundException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.r2dbc.core.DatabaseClient;
+import org.springframework.test.context.TestPropertySource;
+
+import reactor.test.StepVerifier;
+
+/**
+ * R2DBC 实现：用 {@code StepVerifier} 断言信号序列，而不是 {@code block()} 后断言值。
+ *
+ * <p>响应式测试的重点在"什么时候发信号"：404 必须是 {@code onError(ResourceNotFoundException)}，
+ * 而不是先发一个空值再结束。
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@ActiveProfiles("r2dbc")
+@TestPropertySource(properties = {
+        "spring.r2dbc.url=r2dbc:h2:mem:///it_r2dbc?options=DB_CLOSE_DELAY=-1"
+})
+class R2dbcEngineIT {
+
+    @Autowired
+    ReactiveUserService userService;
+
+    @Autowired
+    DatabaseClient databaseClient;
+
+    /**
+     * 响应式用例无法靠 {@code @Transactional} 回滚（块内信号是异步的），所以在每个用例前清掉
+     * 用例自己造的数据，只留 {@code data.sql} 的 1~3 三条种子，保证断言里"总数"是确定的。
+     */
+    @BeforeEach
+    void resetRows() {
+        databaseClient.sql("DELETE FROM sys_user WHERE id >= 1000").then().block();
+    }
+
+    @Test
+    void seededRowsAreVisible() {
+        StepVerifier.create(userService.findAll().map(User::id))
+                .expectNext(1L, 2L, 3L)
+                .verifyComplete();
+
+        StepVerifier.create(userService.count())
+                .expectNextMatches(count -> count >= 3L)
+                .verifyComplete();
+    }
+
+    @Test
+    void createThenReadThenDelete() {
+        String email = "it-r2dbc-" + UUID.randomUUID() + "@example.com";
+
+        StepVerifier.create(userService.create(new CreateUserCommand("韩梅", 25, email)))
+                .assertNext(created -> {
+                    org.assertj.core.api.Assertions.assertThat(created.id()).isGreaterThan(1000L);
+                    org.assertj.core.api.Assertions.assertThat(created.name()).isEqualTo("韩梅");
+                    org.assertj.core.api.Assertions.assertThat(created.email()).isEqualTo(email);
+                })
+                .verifyComplete();
+
+        long createdId = userService.findAll()
+                .filter(user -> email.equals(user.email()))
+                .map(User::id)
+                .blockFirst();
+
+        StepVerifier.create(userService.require(createdId))
+                .assertNext(found -> org.assertj.core.api.Assertions.assertThat(found.email()).isEqualTo(email))
+                .verifyComplete();
+
+        StepVerifier.create(userService.delete(createdId))
+                .verifyComplete();
+
+        StepVerifier.create(userService.require(createdId))
+                .expectError(ResourceNotFoundException.class)
+                .verify();
+    }
+
+    @Test
+    void updateRewritesFields() {
+        String email = "it-upd-" + UUID.randomUUID() + "@example.com";
+        User created = userService.create(new CreateUserCommand("原名字", 20, email)).block();
+
+        StepVerifier.create(userService.update(created.id(), new CreateUserCommand("新名字", 21, email)))
+                .assertNext(updated -> {
+                    org.assertj.core.api.Assertions.assertThat(updated.id()).isEqualTo(created.id());
+                    org.assertj.core.api.Assertions.assertThat(updated.name()).isEqualTo("新名字");
+                    org.assertj.core.api.Assertions.assertThat(updated.age()).isEqualTo(21);
+                })
+                .verifyComplete();
+
+        StepVerifier.create(userService.update(999_999L, new CreateUserCommand("无人", 20, "nobody@example.com")))
+                .expectError(ResourceNotFoundException.class)
+                .verify();
+    }
+
+    @Test
+    void duplicateEmailFailsWithConflict() {
+        String email = "it-dup-" + UUID.randomUUID() + "@example.com";
+        userService.create(new CreateUserCommand("张一", 21, email)).block();
+
+        StepVerifier.create(userService.create(new CreateUserCommand("张二", 22, email)))
+                .expectError(ConflictException.class)
+                .verify();
+    }
+
+    @Test
+    void missingRowFailsWithNotFound() {
+        StepVerifier.create(userService.require(999_999L))
+                .expectError(ResourceNotFoundException.class)
+                .verify();
+        StepVerifier.create(userService.delete(999_999L))
+                .expectError(ResourceNotFoundException.class)
+                .verify();
+    }
+}
