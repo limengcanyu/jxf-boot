@@ -1,5 +1,6 @@
 package org.asura.ai.service.impl;
 
+import jakarta.annotation.PostConstruct;
 import jakarta.annotation.Resource;
 import org.asura.ai.entity.ConversationMemory;
 import org.asura.ai.mapper.ConversationMemoryMapper;
@@ -7,11 +8,13 @@ import org.asura.ai.service.RAGService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.chat.prompt.PromptTemplate;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
 import org.springframework.ai.vectorstore.VectorStore;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,8 +35,15 @@ public class RAGServiceImpl implements RAGService {
     @Resource
     private VectorStore vectorStore;
 
+    /**
+     * 没有配置模型（{@code spring.ai.model.chat=none} 或没有 key）时这里是空的，应用仍要能启动。
+     * 用 {@code ObjectProvider} 而不是直接注入，是为了让"没有模型"成为一种可运行的正常状态。
+     */
     @Resource
-    private ChatClient.Builder chatClientBuilder;
+    private ObjectProvider<ChatModel> chatModelProvider;
+
+    /** 构建一次复用：ChatClient 是线程安全的，原来每次提问都 build 一遍纯属浪费 */
+    private ChatClient chatClient;
 
     @Resource
     private ConversationMemoryMapper conversationMemoryMapper;
@@ -71,6 +81,41 @@ public class RAGServiceImpl implements RAGService {
             如果知识库中没有相关信息，请回答"根据知识库内容，我无法回答这个问题。"
             """;
 
+    @PostConstruct
+    void initChatClient() {
+        ChatModel chatModel = chatModelProvider.getIfAvailable();
+        if (chatModel == null) {
+            logger.warn("没有可用的 ChatModel（spring.ai.model.chat=none），问答接口将只返回检索结果");
+            return;
+        }
+        this.chatClient = ChatClient.builder(chatModel).build();
+        logger.info("已装配 ChatModel: {}", chatModel.getClass().getSimpleName());
+    }
+
+    /**
+     * 把检索结果和问题拼成提示词交给模型；模型不可用时降级为"只回检索片段"，
+     * 这样没有 API key 也能把整条链路跑通、看到召回质量。
+     */
+    private String answer(String documentContent, String conversationHistory, String question) {
+        if (chatClient == null) {
+            return "【未配置模型】没有可用的 ChatModel，请设置 DEEPSEEK_API_KEY 后重试。\n\n"
+                    + "本次检索到的知识库片段：\n" + documentContent;
+        }
+        String template = conversationHistory == null ? RAG_PROMPT_TEMPLATE : RAG_CONTEXT_PROMPT_TEMPLATE;
+        Map<String, Object> params = new java.util.HashMap<>();
+        params.put("document_content", documentContent);
+        params.put("question", question);
+        if (conversationHistory != null) {
+            params.put("conversation_history", conversationHistory);
+        }
+        Prompt prompt = new PromptTemplate(template).create(params);
+        String answer = chatClient.prompt(prompt).call().content();
+        if (answer == null) {
+            throw new IllegalStateException("模型返回了空内容");
+        }
+        return answer;
+    }
+
     /**
      * 回答用户问题（无上下文）
      * 从向量存储中检索相关文档，构建提示词并调用大语言模型
@@ -88,14 +133,7 @@ public class RAGServiceImpl implements RAGService {
                 documentContent.append(doc.getText()).append("\n\n");
             }
 
-            PromptTemplate promptTemplate = new PromptTemplate(RAG_PROMPT_TEMPLATE);
-            Map<String, Object> params = Map.of(
-                    "document_content", documentContent.toString(),
-                    "question", question
-            );
-            Prompt prompt = promptTemplate.create(params);
-
-            String answer = chatClientBuilder.build().prompt(prompt).call().content();
+            String answer = answer(documentContent.toString(), null, question);
             logger.info("问答完成，问题: {}, 回答长度: {}", question.length() > 30 ? question.substring(0, 30) + "..." : question, answer.length());
             return answer;
         } catch (Exception e) {
@@ -133,15 +171,7 @@ public class RAGServiceImpl implements RAGService {
                 documentContent.append(doc.getText()).append("\n\n");
             }
 
-            PromptTemplate promptTemplate = new PromptTemplate(RAG_CONTEXT_PROMPT_TEMPLATE);
-            Map<String, Object> params = Map.of(
-                    "conversation_history", conversationHistory.toString(),
-                    "document_content", documentContent.toString(),
-                    "question", question
-            );
-            Prompt prompt = promptTemplate.create(params);
-
-            String answer = chatClientBuilder.build().prompt(prompt).call().content();
+            String answer = answer(documentContent.toString(), conversationHistory.toString(), question);
 
             saveConversationMemory(conversationId, "user", question);
             saveConversationMemory(conversationId, "assistant", answer);

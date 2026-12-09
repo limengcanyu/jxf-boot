@@ -1325,7 +1325,7 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 
 4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
 
-处理进度：redis-reactive 已修（详见下）。
+处理进度：redis-reactive、ai 已修（详见下）。
 
 #### asura-redis-reactive
 
@@ -1378,6 +1378,66 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 排行榜 `score=1.0`、资料首次回源并写入 `{"@class":"...UserProfile",...}`、`stats` 为
 `{"sessionCount":1,"rankingSize":1,"ttlSeconds":-1}`、少字段 400 且 body 为 `INVALID_ARGUMENT`、
 登出 204 后 `ZSCORE asura:ranking u1` 为 nil、再读 404。`./scripts/check-module-structure.sh asura-redis-reactive` 输出"合规"。
+
+
+#### asura-ai
+
+原状：45 个 java 文件、看起来最"完整"的模块，**实际上根本起不来**。第一次打包启动就挂在
+
+```
+BeanDefinitionOverrideException: Invalid bean definition with name 'vectorStore'
+```
+
+`VectorStoreConfig` 自建了 `vectorStore` bean，`spring-ai-starter-vector-store-redis` 的自动配置也注册同名 bean，
+Boot 4 默认禁止覆盖。而那条依赖本来也装不起来——它要 `EmbeddingModel`，DeepSeek 只有对话接口。
+
+除启动崩溃外，测试是 9 条 `@WebMvcTest` 全红，报 `No qualifying bean of type 'JwtTokenProvider'`。
+
+修完 bean 冲突后继续实测，又逐步撞出一串"从来没跑通"的证据：
+
+| 现象 | 根因 |
+| --- | --- |
+| 启动抛 `DeepSeek API key must be set` | `spring.ai.model.chat` 默认就去装配 DeepSeek；写 `${DEEPSEEK_API_KEY:}` 也一样（属性存在但为空） |
+| 所有文档查询 500，`object not found: TITLE` | `Document` 有 `title`/`author`，`documents` 表没有这两列 |
+| 按文档取块 `Invalid bound statement` | `DocumentChunkMapper.selectByDocumentId` 只有声明，没 XML 也没注解 |
+| 带 conversationId 提问 `Invalid bound statement` | `ConversationMemoryMapper.selectByConversationId/deleteByConversationId` 同上 |
+| `/api/auth/me` 返回 bcrypt 哈希 | `User.password` 没有写保护 |
+| `/actuator/health` 永远 401 | JWT filter 自己抢着回 401，`permitAll()` 形同虚设 |
+| 问什么都返回固定前 5 条 | 中文按空格切词只得到整句，得分全 0，且不看分数直接取 topK |
+| 删文档后还能被检索到 | `deleteDocument` 只删 `documents` 一行，chunk 与索引没动 |
+| 9 条 Web 切片测试全红 | `JwtAuthenticationFilter` 是 `Filter`，被 `@WebMvcTest` 捞进容器，而 `JwtTokenProvider` 不在切片里 |
+
+整改内容：
+
+- **启动**：删掉 `spring-boot-starter-data-redis`（零使用）、`spring-ai-starter-vector-store-redis`（装不起来且撞名）、
+  `spring-ai-starter-model-chat-memory-repository-jdbc`（零使用）；`spring.ai.model.chat` 默认 `none`，
+  问答接口降级为"只回检索片段"——**没有任何外部依赖也能把整条链路跑完**，这是"示例"该有的样子。
+- **安全**：filter 不再抢着 401，改由 `authorizeHttpRequests` 判定，401 body 由 `authenticationEntryPoint` 统一；
+  actuator 健康检查放行；硬编码的 3 个测试 token 加开关（`asura.ai.security.test-token-enabled`，默认关）；
+  `User.password` 改成 `WRITE_ONLY`。
+- **数据一致性**：上传时把文档主键传进 `processAndStore(file, documentId)`，切块后 chunk 表与索引**共用同一个 id**；
+  删文档改成"清索引 → 清 chunk → 删文档"；补 `title`/`author` 两列与种子数据。
+- **检索**：打分改三层（整串命中 + 空白/标点切词 + 中文二元组），0 分不返回；内存实现改名
+  `KeywordMatchingVectorStore`，不再冒充"向量"。
+- **大字段**：`documents.content` 加 `@JsonIgnore`，新增 `GET /api/documents/{id}/content` 返回 `text/plain`。
+- **其他**：`printStackTrace`/`assert`/平台默认编码（`new String(bytes)`）全部清掉；两份自动解析重复的 `chatClientBuilder.build()`
+  改成 `@PostConstruct` 构建一次；`DocumentCategoryMapper` 两个没人调用的死方法删除（名字不能和实现对不上）；
+  三个 `.http` 从 `src/main/java` 移到模块根的 `http/`。
+
+配置：新增 `asura-ai/src/main/resources/application.yaml`（原文件就叫 `.yaml`，就地重写），
+端口 8080 → **8132**（8080 是 `asura-admin`），`mybatis-plus` 的 `log-impl` 从 `StdOutImpl` 换成 `Slf4jImpl`，
+`jwt.secret` 走 `JWT_SECRET` + 本地默认值，删掉指向不存在 starter 的 `spring.ai.zhipuai` 配置。
+
+测试：27 条全绿（`DocumentControllerTest` 10 / `RAGControllerTest` 4 / `KeywordVectorStoreTest` 5 /
+`DocumentChunkSplitTest` 5 / `JwtAuthenticationFilterTest` 3）。原 9 条测试不只是"缺 bean"，断言本身也和接口对不上：
+`GET /api/documents` 返回的是 `PageResponse` 不是数组、全量在 `/all`、`POST /search` 走的是 `advancedSearch`、
+上传的两个重载参数不同。全部按真实契约重写，并补了 4 条新用例（全文端点 2 条、分页包装 1 条、高级搜索 body 解析 1 条）。
+
+冒烟（jar，端口 8132，HSQLDB）：启动 4.7~7.0s；无 token 401 JSON；注册 → 登录 → 分页（种子 5 条，`title`/`author` 正常带出）
+→ 上传 txt（切块）→ `GET /{id}/content` 返回原文 → 详情不含 `content` → 高级搜索按 keyword+author 命中
+→ RAG `机器学习和深度学习的关系` 召回正确的 chunk → 带 conversationId 问答落库 → 清会话 204
+→ 删文档 204 后全文 404 → `/api/auth/me` 不含 password → 登出后旧 token 401。
+`./scripts/check-module-structure.sh asura-ai` 输出"合规"。
 
 
 ## 5. 全局待确认

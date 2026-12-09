@@ -1,8 +1,8 @@
 ### RAG问答
-# curl -X POST http://localhost:8080/api/rag/ask
+# curl -X POST http://localhost:8132/api/rag/ask
 #  -H "Content-Type: application/json"
 #  -d '{"question":"What is machine learning?"}'
-POST http://localhost:8080/api/rag/ask
+POST http://localhost:8132/api/rag/ask
 Content-Type: application/json
 
 {
@@ -10,10 +10,10 @@ Content-Type: application/json
 }
 
 ### RAG问答
-# curl -X POST http://localhost:8080/api/rag/ask
+# curl -X POST http://localhost:8132/api/rag/ask
 #  -H "Content-Type: application/json"
 #  -d '{"question":"What is machine learning?"}'
-POST http://localhost:8080/api/rag/ask
+POST http://localhost:8132/api/rag/ask
 Content-Type: application/json
 
 {
@@ -21,10 +21,10 @@ Content-Type: application/json
 }
 
 ### RAG问答
-# curl -X POST http://localhost:8080/api/rag/ask
+# curl -X POST http://localhost:8132/api/rag/ask
 #  -H "Content-Type: application/json"
 #  -d '{"question":"What is machine learning?"}'
-POST http://localhost:8080/api/rag/ask
+POST http://localhost:8132/api/rag/ask
 Content-Type: application/json
 
 {
@@ -32,10 +32,10 @@ Content-Type: application/json
 }
 
 ### RAG问答
-# curl -X POST http://localhost:8080/api/rag/ask
+# curl -X POST http://localhost:8132/api/rag/ask
 #  -H "Content-Type: application/json"
 #  -d '{"question":"What is machine learning?"}'
-POST http://localhost:8080/api/rag/ask
+POST http://localhost:8132/api/rag/ask
 Content-Type: application/json
 
 {

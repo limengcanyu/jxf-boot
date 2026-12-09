@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS documents (
     id VARCHAR(36) PRIMARY KEY,
     filename VARCHAR(255) NOT NULL,
     original_filename VARCHAR(255) NOT NULL,
+    title VARCHAR(255),
+    author VARCHAR(100),
     file_type VARCHAR(100) NOT NULL,
     file_size BIGINT NOT NULL,
     content CLOB,

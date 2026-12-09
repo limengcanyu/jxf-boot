@@ -269,3 +269,15 @@
   ③**"清理干净了吗"断言 Redis 里的真实状态**（`ZSCORE` 为 null），而不是断言接口返回列表里看不到——
   只做过滤、不删条目时后者照样通过，测不出问题。
   另记一条实测：WebClient 的 `bodyValue(String)` **不会自动带 `Content-Type`**，期望 400 的用例会先撞上 415。
+
+- `asura-ai`：Web 切片 + 纯单元两层，共 27 条，不启 Spring Boot 全上下文。三条值得记住的：
+  ①**`@WebMvcTest` 会把 `Filter` 类型的 `@Component` 一起捞进容器**。`JwtAuthenticationFilter` 因此被加载，
+  而它的依赖 `JwtTokenProvider` 不在切片里，整批用例报 `No qualifying bean`（不是断言失败，是上下文起不来）。
+  处理是 `@MockitoBean` 掉 provider + `@AutoConfigureMockMvc(addFilters = false)`，认证本来也不是这一层的测试目标。
+  ②**`MultipartFile` 不能用对象相等去 stub**。Spring 会把请求里的 part 重新包装，
+  测试里造的实例和进 controller 的不是同一个，`when(service.uploadDocument(file, null))` 永远匹配不上、静默返回 null。
+  必须用 `any()` / `isNull()` 匹配器。
+  ③**切块这类纯函数单独测边界**，别指望端到端跑一遍。`DocumentChunkSplitTest` 直接断言"短文本一块 / 长文本带 80 字重叠 /
+  优先在换行断 / 换行太靠前就不切"，这四条里有三条是端到端看不出来的。
+  另外 `JwtAuthenticationFilterTest` 用 `MockHttpServletRequest` + `MockFilterChain` 验证"测试 token 开关默认关闭"，
+  这类安全开关必须有测试兜住，否则一次误改就是生产漏洞。

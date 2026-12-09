@@ -5,6 +5,7 @@ import org.asura.ai.common.dto.PageResponse;
 import org.asura.ai.dto.AdvancedSearchRequest;
 import org.asura.ai.entity.Document;
 import org.asura.ai.service.DocumentService;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -87,6 +88,20 @@ public class DocumentController {
             return ResponseEntity.notFound().build();
         }
         return ResponseEntity.ok(document);
+    }
+
+    /**
+     * 读取文档全文（纯文本）
+     * @param id 文档ID
+     * @return 全文；不存在返回404
+     */
+    @GetMapping(value = "/{id}/content", produces = MediaType.TEXT_PLAIN_VALUE)
+    public ResponseEntity<String> getDocumentContent(@PathVariable String id) {
+        String content = documentService.getDocumentContent(id);
+        if (content == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok(content);
     }
 
     /**

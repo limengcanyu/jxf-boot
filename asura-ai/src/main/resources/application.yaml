@@ -1,5 +1,6 @@
 server:
-  port: 8080
+  # 8132：8080 被 asura-admin 占用，不要抢
+  port: 8132
 
 spring:
   application:
@@ -9,20 +10,13 @@ spring:
       enabled: true
       max-file-size: 50MB
       max-request-size: 50MB
-  data:
-    redis:
-      host: localhost
-      port: 6379
-      password:
-      database: 0
   ai:
-    zhipuai:
-      api-key: ${ZHIPUAI_API_KEY}
-    deepseek:
-      api-key: ${DEEPSEEK_API_KEY}
-    vectorstore:
-      redis:
-        index-name: document-embeddings
+    model:
+      # Spring AI 2.x 用 spring.ai.model.chat 选择对话模型；默认（matchIfMissing）会去装 DeepSeek，
+      # 没有 key 时直接抛 "DeepSeek API key must be set" 把应用带崩。默认设为 none，
+      # 问答接口降级为"只回检索片段"（见 RAGServiceImpl#answer）。
+      # 要真接模型：设 SPRING_AI_MODEL_CHAT=deepseek 且 SPRING_AI_DEEPSEEK_API_KEY=sk-xxx。
+      chat: ${SPRING_AI_MODEL_CHAT:none}
   datasource:
     driver-class-name: org.hsqldb.jdbcDriver
     url: jdbc:hsqldb:mem:asura_ai_agent;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
@@ -37,9 +31,21 @@ spring:
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    # 原来是 StdOutImpl，SQL 直接打到标准输出：绕过日志框架、没有级别、线上关不掉
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
   mapper-locations: classpath:mapper/*.xml
 
+logging:
+  level:
+    org.asura.ai.mapper: info
+
 jwt:
-  secret: asura-ai-secret-key-256-bit-minimum-length-for-hs256-algorithm
+  # 默认值只够本地跑，线上必须用 JWT_SECRET 覆盖
+  secret: ${JWT_SECRET:asura-ai-demo-secret-key-256-bit-minimum-length-for-hs256}
   expiration: 86400000
+
+asura:
+  ai:
+    security:
+      # 打开后 json 里的 "asura-ai-test-token" 可直接冒充 testuser 访问，仅限本地联调
+      test-token-enabled: false

@@ -47,7 +47,8 @@ public class VectorStoreInitializer implements ApplicationRunner {
             metadata.put("documentId", chunk.getDocumentId());
             metadata.put("chunkIndex", chunk.getChunkIndex());
             
-            Document doc = new Document(chunk.getContent(), metadata);
+            // 用表主键当向量库里的 id：与上传时写入的 id 一致，检索命中后能按 id 回查同一行
+            Document doc = new Document(chunk.getId(), chunk.getContent(), metadata);
             documents.add(doc);
         }
 

@@ -5,10 +5,13 @@ import jakarta.annotation.Resource;
 import org.asura.ai.common.dto.PageResponse;
 import org.asura.ai.dto.AdvancedSearchRequest;
 import org.asura.ai.entity.Document;
+import org.asura.ai.entity.DocumentChunk;
+import org.asura.ai.mapper.DocumentChunkMapper;
 import org.asura.ai.mapper.DocumentMapper;
 import org.asura.ai.service.DocumentProcessingService;
 import org.asura.ai.service.DocumentService;
 import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.ai.vectorstore.VectorStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -18,10 +21,12 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * 文档服务实现类
@@ -40,6 +45,12 @@ public class DocumentServiceImpl implements DocumentService {
 
     @Resource
     private DocumentProcessingService documentProcessingService;
+
+    @Resource
+    private DocumentChunkMapper documentChunkMapper;
+
+    @Resource
+    private VectorStore vectorStore;
 
     /**
      * 上传文档
@@ -74,9 +85,10 @@ public class DocumentServiceImpl implements DocumentService {
         document.setUpdatedAt(LocalDateTime.now());
 
         documentMapper.insert(document);
-        documentProcessingService.processAndStore(file);
+        // 传主键下去：切出来的块要能指回这份文档，否则检索命中后无法回溯来源
+        int chunks = documentProcessingService.processAndStore(file, document.getId());
 
-        logger.info("上传文档成功: {}", document.getOriginalFilename());
+        logger.info("上传文档成功: {}，切出 {} 块", document.getOriginalFilename(), chunks);
         return document;
     }
 
@@ -171,14 +183,36 @@ public class DocumentServiceImpl implements DocumentService {
     }
 
     /**
+     * 读取文档全文：优先按块序号拼接（与检索用的是同一份内容），没有块时退回 documents.content
+     */
+    @Override
+    public String getDocumentContent(String id) {
+        List<DocumentChunk> chunks = documentChunkMapper.selectByDocumentId(id);
+        if (!chunks.isEmpty()) {
+            return chunks.stream()
+                    .sorted(Comparator.comparing(DocumentChunk::getChunkIndex))
+                    .map(DocumentChunk::getContent)
+                    .collect(Collectors.joining("\n\n"));
+        }
+        Document document = documentMapper.selectById(id);
+        return document == null ? null : document.getContent();
+    }
+
+    /**
      * 删除文档
      * @param id 文档ID
      */
     @Override
     @Transactional
     public void deleteDocument(String id) {
+        // 原来只删 documents 一行，块和向量都留在原地：删完还能被 RAG 检索到，属于脏数据
+        List<DocumentChunk> chunks = documentChunkMapper.selectByDocumentId(id);
+        if (!chunks.isEmpty()) {
+            vectorStore.delete(chunks.stream().map(DocumentChunk::getId).toList());
+            documentChunkMapper.deleteByDocumentId(id);
+        }
         documentMapper.deleteById(id);
-        logger.info("删除文档: {}", id);
+        logger.info("删除文档: {}，同时清理 {} 个块", id, chunks.size());
     }
 
     /**

@@ -1,5 +1,6 @@
 package org.asura.ai.entity;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
@@ -18,6 +19,8 @@ public class User {
 
     private String username;
 
+    /** 密码哈希：只允许反序列化进来（注册/改密），任何接口都不把它吐出去 */
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
     private String password;
 
     private String email;
