@@ -1,0 +1,47 @@
+server:
+  port: 8120
+
+spring:
+  application:
+    name: asura-pulsar
+
+  pulsar:
+    client:
+      service-url: ${PULSAR_SERVICE_URL:pulsar://127.0.0.1:6650}
+    admin:
+      service-url: ${PULSAR_ADMIN_URL:http://127.0.0.1:8080}
+    producer:
+      # 批量攒消息能显著提高吞吐，代价是最多延迟 batching-max-publish-delay
+      batching-enabled: true
+      # 消息体是 JSON，LZ4 压缩比高、CPU 开销低
+      compression-type: LZ4
+      # 不设上限的话 broker 卡住时发送线程会一直挂着
+      send-timeout: 5s
+
+    consumer:
+      subscription:
+        # Earliest：新订阅从头消费。订单事件不能丢，宁可多消费一遍（有幂等兜底）
+        initial-position: earliest
+
+asura:
+  pulsar:
+    order-topic: persistent://public/default/asura-orders
+    dead-letter-topic: persistent://public/default/asura-orders-dlq
+    # 订阅名就是位点存储的键：改名等于新建订阅，会从头消费
+    billing-subscription: asura-billing
+    audit-subscription: asura-audit
+    listener:
+      # 没有可用的 broker 时置 false，应用仍能启动（只是收不到消息）
+      auto-startup: ${PULSAR_LISTENER_ENABLED:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+logging:
+  level:
+    # Pulsar 客户端会按连接、按 topic 打大量 INFO，本地调试时太吵
+    org.apache.pulsar: warn
+    org.asura.pulsar: info

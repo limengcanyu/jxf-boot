@@ -96,6 +96,14 @@
   使用方自定义 Bean 时让位、非法配置启动失败并点名属性；`AcmeServiceTest` 的签名期望值由 Python `hmac` 独立算出。
   使用方侧 7 条 IT，`AcmeDisabledIT` 的关键用例是 `contextStartsWithoutAcmeServiceButKeepsProperties`
   （钉住"开关关掉应用仍能起来"）与 `signReturnsServiceUnavailable`（503 而非 500）。
+- `asura-pulsar`：已整改完成，可作为"消息中间件 + Testcontainers"的参考样例。40 条单元 + 12 条 `*IT`
+  （`apachepulsar/pulsar:3.3.2` standalone，容器基类在 `asura-test` 的 `AbstractPulsarIntegrationTest`，
+  镜像约 440MB、首次启动 30~60 秒，故容器是 JVM 级单例）。三个值得复用的手法：①**topic 名带随机后缀**
+  （`@DynamicPropertySource` 注册 `asura.pulsar.order-topic`），本地反复跑不会读到上一次的位点；
+  ②**计数断言一律用差值**（`billing.droppedCount() - before`），同一 Spring 上下文里的其他 IT 会让计数增长；
+  ③**检查死信用 `PulsarAdmin.getStats` + `peekMessages`，不要另起消费者**——订阅不存在的 topic 会让 broker
+  把 schema 登记成消费者声明的类型，之后投递端换 schema 就被拒。关键用例是
+  `shouldNotMarkFailedEventAsAccepted` / `shouldRetryFailedEventOnRedelivery`，钉住"业务失败不能被记为已处理"。
 - `asura-jwt`：已按本规范整改完成，14 个纯单元用例通过，可作为纯单元范式的参考样例。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-rabbitmq`：已整改完成，`RabbitTopologyConfigTest`/`IdempotencyStoreTest`（6 条单元）+

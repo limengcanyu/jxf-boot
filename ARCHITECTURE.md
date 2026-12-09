@@ -87,7 +87,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | :--- | :--- | :--- |
 | `asura-kafka` | spring-kafka 4.x + Kafka Streams | 声明式建 topic、可靠发送（`acks=all` + 幂等）、手动提交位移、重试与死信、Streams 聚合（合并原 `asura-kafka-streams`） |
 | `asura-rocketmq` | rocketmq-client 5.5 | 生产/消费、顺序消息、事务消息（示例以测试代码为主） |
-| `asura-pulsar` | Spring Pulsar | Pulsar 生产消费示例 |
+| `asura-pulsar` | Spring Pulsar | **多订阅与消费语义范例**：一个 topic 两个订阅（Shared/Exclusive）、幂等折叠、原生死信 |
 | `asura-rabbitmq` | Spring AMQP 4.x | durable 拓扑 + 死信队列、可靠发送（confirm/return）、JSON 转换器、消费幂等、重试与死信、fanout 广播 |
 
 ### 2.8 工作流与调度
@@ -273,5 +273,5 @@ java -jar asura-redis/target/asura-redis-1.0.0-SNAPSHOT.jar
 
 以下模块目前只有启动类或极少代码（多为框架接入验证），需要示例时优先补这里：
 
-`asura-pulsar`、`asura-rocketmq`（主代码仅启动类，示例在测试中）、`asura-thrift`、`asura-webflux`
-（`asura-arthas`、`asura-custom-starter` + `asura-custom-starter-test`、`asura-graphql` 已于 4.5 补成可运行/生产级示例，故从本清单移除；`asura-kubernetes`、`asura-poi` 已于 4.5 删除，原因见 `MODULE_REVIEW.md` 4.5）
+`asura-rocketmq`（主代码仅启动类，示例在测试中）、`asura-thrift`、`asura-webflux`
+（`asura-arthas`、`asura-custom-starter` + `asura-custom-starter-test`、`asura-graphql`、`asura-pulsar` 已于 4.5 补成可运行/生产级示例，故从本清单移除；`asura-kubernetes`、`asura-poi` 已于 4.5 删除，原因见 `MODULE_REVIEW.md` 4.5）

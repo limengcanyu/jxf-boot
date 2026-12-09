@@ -10,6 +10,7 @@
     </parent>
 
     <artifactId>asura-pulsar</artifactId>
+    <description>Pulsar 消息：同一 topic 多订阅、Shared/Exclusive 两种消费语义、重试后进死信</description>
 
     <dependencies>
         <dependency>
@@ -19,10 +20,25 @@
             <type>pom</type>
         </dependency>
 
-        <!-- https://mvnrepository.com/artifact/org.springframework.pulsar/spring-pulsar-spring-boot-starter -->
+        <!-- spring-pulsar：PulsarTemplate + @PulsarListener 自动配置 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-pulsar</artifactId>
+        </dependency>
+
+        <!-- 单元测试不启动 Spring、不连 broker；*IT 用 PulsarContainer -->
+        <dependency>
+            <groupId>io.github.jiangxingfeng</groupId>
+            <artifactId>asura-test</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- Boot 4 把 MockMvc 的测试自动配置拆到了独立模块，不在 starter-test 里 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-webmvc-test</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

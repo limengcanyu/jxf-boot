@@ -979,7 +979,7 @@ arthas（已完成）、custom-starter + custom-starter-test（已完成，成�
 
 示例错位 1 个：`asura-rocketmq`（35 个测试文件承载全部示例，主代码只有启动类），排在最后处理。（原并列的 `asura-poi` 已删除，见下。）
 
-处理进度：arthas、custom-starter + custom-starter-test、graphql 已补成可运行示例；**kubernetes、poi 已删除**，剩余 4 个。
+处理进度：arthas、custom-starter + custom-starter-test、graphql、pulsar 已补成可运行示例；**kubernetes、poi 已删除**，剩余 3 个（rocketmq、thrift、webflux）。
 
 #### asura-arthas
 
@@ -1144,6 +1144,53 @@ pom 里唯一的实质内容是 `io.kubernetes:client-java` 依赖，但没有�
 `authors{books}` 后 `bookBatchCalls=1`；mutation 新增返回 id 且能再查到；`book(id:"nope")` → `BOOK_NOT_FOUND` 且 `data` 不为 null；
 `/graphql/schema` 200 含 SDL、`/graphiql` 307、非 JSON body 400、`/actuator/health` 200。
 `./scripts/check-module-structure.sh asura-graphql` 输出"合规"。
+
+#### asura-pulsar
+
+原状是纯空壳：`HELP.md`、`pom.xml`（`asura-webmvc-deps` + `spring-boot-starter-pulsar`）、启动类、
+空 `application.properties`、空壳 `contextLoads`。全仓无其他模块引用它。
+
+重写方案：定位为**"Pulsar 消费语义"范例**——一个 topic 挂两个互不影响的订阅，服务端端口 8120。
+
+- 业务：订单事件流。`OrderEvent(orderId, sequence, type, amount, occurredAtEpochMilli)`，
+  `OrderEventType` 四态（CREATED/PAID/SHIPPED/CANCELLED）。
+- 两个订阅：`billing`（**Shared**，多实例分摊，容忍乱序）+ `audit`（**Exclusive**，单实例保序）。
+  两者各自维护游标，都收到全量——这是 Pulsar 相对队列模型最本质的区别。
+- 幂等：`BilledOrder` 自带 `lastSequence`，"判断重复 + 折叠状态"放在同一个 `ConcurrentHashMap.compute` 里，
+  失败时 map 与序号都不推进。生产等价物是 `(order_id, sequence)` 唯一索引 + `update ... where last_sequence < ?`。
+- 失败处理：`negativeAckRedeliveryDelay=500ms` + 原生 `DeadLetterPolicy(maxRedeliverCount=2)`，用尽后 broker 转死信。
+- 发送：显式 `Schema.JSON`、key=订单号、同步发送，失败包成 `OrderPublishException` → 503。
+- 接口：`POST /api/orders`（202）、`GET /api/orders[/{id}]`、`GET /api/audit`、`GET /api/stats`、`DELETE /api/views`。
+- 配置全部外置：`PULSAR_SERVICE_URL` / `PULSAR_ADMIN_URL` / `PULSAR_LISTENER_ENABLED`，topic 与订阅名走 `asura.pulsar.*`（构造器校验）。
+
+实测踩坑（4 条影响最大的）：
+
+1. **`@PulsarListener(consumerCustomizer = "...")` 要的是 `PulsarListenerConsumerBuilderCustomizer`**，
+   不是 `ConsumerBuilderCustomizer`。两者方法签名完全一样，类型不对会在创建 listener bean 时报
+   `Bean named 'billingConsumerCustomizer' is expected to be of type ... but was actually of type ...$$Lambda`。
+2. **Spring 的 `DefaultPulsarConsumerErrorHandler` + `PulsarDeadLetterPublishingRecoverer` 在测试里静默失败**：
+   重试间隔生效（说明 handler 在跑，500ms/300ms 三次尝试可见）、destination 解析出正确 topic、
+   消息却没落地、**没有任何日志**；同样代码 `java -jar` 手工跑是成功的。单独探测证明
+   `PulsarTemplate` 直接发该 topic 成功（`PROBE 成功: 5:0:-1`），排除 topic 本身问题，故改用原生死信策略，测试随即稳定。
+3. **不要用消费者去探测 DLQ**：订阅一个还不存在的 topic 时 broker 会把 schema 登记成消费者声明的类型，
+   之后投递端换 schema 就被拒。死信检查改用 `PulsarAdmin.getStats` + `peekMessages`（只读，不改 topic 状态）。
+4. **Pulsar 默认 `negativeAckRedeliveryDelay` 是 60 秒**，不配的话"重试 2 次"在测试里表现为"只试了一次"就静默，
+   看起来像消息丢了。测试里必须显式压到毫秒级，否则每个失败用例要等一分钟。
+
+另外两条设计层面的坑（已写进 README）：`Schema.JSON` 的 ObjectMapper 没注册 JavaTimeModule，时间字段只能用 long 毫秒戳；
+`subscriptionInitialPosition=earliest` 只对**新建订阅**生效，重启应用不会重放历史消息，内存视图重启后是空的。
+
+测试：单元 40 条（`BilledOrderTest` 7 / `OrderEventTest` 6 / `IdempotencyStoreTest` 6 / `BillingProjectionTest` 7 /
+`AuditTrailTest` 5 / `PulsarTopicsTest` 4 / `PlaceOrderRequestValidationTest` 5）+ 集成 12 条
+（`OrderFlowIT` 2 / `DuplicateEventIT` 2 / `DeadLetterIT` 3 / `OrderApiIT` 5）。**40 单元 + 12 集成全绿**，
+集成约 30 秒（含容器启动）。关键用例 `shouldNotMarkFailedEventAsAccepted` 与 `shouldRetryFailedEventOnRedelivery`
+锁住了"失败不能被记为已处理"这条，正是原设计（先写幂等表再处理业务）的 bug。
+计数断言全部用差值（`billing.droppedCount() - before`），避免同上下文其他测试影响。
+
+冒烟（jar，端口 8120，standalone 容器映射 16650/18080）：启动 5.526s；E6001 发 CREATED→PAID→SHIPPED 后
+`status=SHIPPED`、`totalAmount=233.30`（PAID 不重复累加）、审计 3 条；F7001 直接 SHIPPED → 3 条 warn 后
+`asura-orders-dlq` 的 `msgInCounter` 由 1 变 2；重发 E6001 seq=1 → `billingDropped=1`、`auditDropped=1` 且状态不变；
+`/actuator/health` 200。`./scripts/check-module-structure.sh asura-pulsar asura-test` 输出"合规"。
 
 ## 5. 全局待确认
 
