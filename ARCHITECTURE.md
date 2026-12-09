@@ -2,7 +2,7 @@
 
 ## 1. 项目概述
 
-Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支为 `spring-boot-4.x`，当前包含 **77 个子模块**，覆盖依赖管理、Web 接口、数据访问、缓存、消息队列、工作流、可观测性、AI 集成等方向。
+Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支为 `spring-boot-4.x`，当前包含 **76 个子模块**，覆盖依赖管理、Web 接口、数据访问、缓存、消息队列、工作流、可观测性、AI 集成等方向。
 
 每个技术点一个模块、模块内自带可运行的启动类与示例代码，既是技术选型参考，也可作为新项目脚手架的取材来源。
 
@@ -163,7 +163,6 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-thrift` | Apache Thrift | Thrift 服务端示例 |
 | `asura-test` | Testcontainers 2.x | 测试基座：Redis 等中间件容器基类（`*IT` 复用） |
 
 ## 3. 依赖管理架构
@@ -273,5 +272,5 @@ java -jar asura-redis/target/asura-redis-1.0.0-SNAPSHOT.jar
 
 以下模块目前只有启动类或极少代码（多为框架接入验证），需要示例时优先补这里：
 
-`asura-thrift`、`asura-webflux`
-（`asura-arthas`、`asura-custom-starter` + `asura-custom-starter-test`、`asura-graphql`、`asura-pulsar`、`asura-rocketmq` 已于 4.5 补成可运行/生产级示例，故从本清单移除；`asura-kubernetes`、`asura-poi` 已于 4.5 删除，原因见 `MODULE_REVIEW.md` 4.5）
+`asura-webflux`
+（`asura-arthas`、`asura-custom-starter` + `asura-custom-starter-test`、`asura-graphql`、`asura-pulsar`、`asura-rocketmq` 已于 4.5 补成可运行/生产级示例，故从本清单移除；`asura-kubernetes`、`asura-poi`、`asura-thrift` 已于 4.5 删除，原因见 `MODULE_REVIEW.md` 4.5）

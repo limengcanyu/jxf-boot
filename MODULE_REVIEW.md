@@ -975,11 +975,11 @@ tasklet 单测用 `ChunkContexts.forStep(...)` 造 `StepExecution`，不起 Spri
 处理方式已定：**每个模块开工前先确认"删除还是补示例"，不删除就补成生产级代码示例**，走与 4.2~4.4 相同的六步。
 
 实测清单（按目录名重数过；原写"12 个"不准——`asura-test` 是 pom 聚合模块、`asura-redisson-interface` 已有接口，都不属于这一类）：**9 个**——
-arthas（已完成）、custom-starter + custom-starter-test（已完成，成对处理）、graphql（已完成）、kubernetes（已删除）、poi（已删除）、pulsar（已完成）、rocketmq（已完成）、thrift、webflux。
+arthas（已完成）、custom-starter + custom-starter-test（已完成，成对处理）、graphql（已完成）、kubernetes（已删除）、poi（已删除）、pulsar（已完成）、rocketmq（已完成）、thrift（已删除）、webflux。
 
 示例错位已清零：原有的 `asura-rocketmq` 把 35 个 Apache 官方 examples 直接搬到了测试目录（`public static` main 方法，surefire 永远不会执行），已随重写全部删除。
 
-处理进度：arthas、custom-starter + custom-starter-test、graphql、pulsar、rocketmq 已补成可运行示例；**kubernetes、poi 已删除**，剩余 2 个（thrift、webflux）。
+处理进度：arthas、custom-starter + custom-starter-test、graphql、pulsar、rocketmq 已补成可运行示例；**kubernetes、poi、thrift 已删除**，剩余 1 个（webflux）。
 
 #### asura-arthas
 
@@ -1097,6 +1097,22 @@ pom 里唯一的实质内容是 `io.kubernetes:client-java` 依赖，但没有�
 仓库里没有其他模块依赖 `asura-kubernetes`（`grep -rn asura-kubernetes --include=pom.xml` 仅命中它自己与根 `<modules>`），
 删除后根 pom 的 `<module>` 同步移除，`ARCHITECTURE.md` 模块表、7.3 待补清单、模块总数（79 → 78）一并更新。
 需要 Kubernetes 客户端时，按本项目约定应该是"在真正用它的模块里引 `client-java`"，而不是单独立一个空壳。
+
+#### asura-thrift（已删除）
+
+删除依据（2026-12-09 实测）：模块总共 9 个文件，去掉 `target/` 只有 4 个——
+`AsuraThriftApplication`（13 行，纯 `@SpringBootApplication`）、空的 `application.properties`、
+空壳 `contextLoads`，加一个 pom。`java -jar` 实测启动 3.618s，`Tomcat started on port 8080`，
+`GET /` 返回 404、`/actuator/mappings` 也是 404（没引 actuator）——**跑起来是个空的 Web 服务，一行 thrift 代码都没有**。
+
+最要命的是名不副实：pom 引了 `org.apache.thrift:libthrift`，但全仓 `grep -rn org.apache.thrift --include=*.java`
+除本模块外零命中、本模块内部也零命中。Thrift 是 RPC 框架，与服务端的 Tomcat 容器无关，
+留着它等于对外宣称"这里有 Thrift 示例"，实际打开是 404。这也是这一批里唯一一个"名字与实现完全脱节"的模块。
+
+删除范围：`asura-thrift/` 整个目录、根 pom 的 `<module>asura-thrift</module>`、
+`asura-bom` 里 `org.apache.thrift:libthrift:0.25.0` 的版本条目（没有任何模块使用它，保留就是死配置）。
+`ARCHITECTURE.md` 模块表 2.16 一行、7.3 待补清单、模块总数（77 → 76）一并更新。
+`asura-thrift` 没有被任何模块依赖（`grep -rn asura-thrift --include=pom.xml` 仅命中它自己与根 `<modules>`），删除不影响其它模块编译。
 
 #### asura-graphql
 

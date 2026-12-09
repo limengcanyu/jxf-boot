@@ -88,7 +88,6 @@
         <module>asura-statemachine</module>
         <module>asura-temporal</module>
         <module>asura-test</module>
-        <module>asura-thrift</module>
         <module>asura-tomcat</module>
         <module>asura-tree</module>
         <module>asura-webflux</module>
