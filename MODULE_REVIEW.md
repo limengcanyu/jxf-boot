@@ -578,9 +578,51 @@ XML 联表的地址计数 alice=2 / carol=0、审计日志带 `operatorId` 与�
 22 条全绿。冒烟（jar 启动 3.9 秒）：列表 `total=3`、新建 `dave` 201、重名 409、校验 400、禁用两次 409、
 `DELETE` 后 404、地址子资源 201、未知用户 404、错手机号 400。
 
+#### asura-mybatis-plus-druid-dynamic-datasource
+
+原 466 行 / 14 个文件，问题不在"写得糙"，而在**根本不能上生产**：
+
+- `DynamicDataSource` 在构造函数里 `new DruidDataSource` 并硬编码 `192.168.31.128:3306` + 明文口令
+  `Gaohang321`，Spring 生命周期之外建池，拿不到配置也进不了监控。
+- 拦截器直接用请求参数 `tenantId` **拼 JDBC URL** 再建池：`url.replace("schema_name", tenantId)`。
+  等于把"连哪个库"交给调用方，也没有任何数量上限，刷几个请求就能把堆和连接打满。
+- `DynamicDataSourceContextHolder` 只在 `preHandle` 里 set，**从不 remove**，Tomcat 线程复用后串库。
+- `@MapperScan("com.spring.boot.mybatisplus...")` 是改名前的包，启动即扫不到 Mapper；
+  两个 Controller 一个是空的（`@RequestMapping("//sys-user")` 双斜杠），另一个 `/alita` 里 `System.out.println` 打实体；
+  启动类把 200 多个 Bean 名和 Druid 初始化栈全打到控制台。
+- `SysUserService`/`ServiceImpl` 是 `IService` 空壳，`DynamicDataSourceService` 返回一个写死 alita 库的数据源，
+  被注释掉的 `@DynamicSwitchDataSource` 说明作者试过注解方案但没跑通。
+- 测试只有一条 `getById(1)` 的 `System.out.println`，`CodeGenerator` 是 test 目录下的 `main`。
+
+重写方向：换成 `dynamic-datasource-spring-boot4-starter`（`@DS` + `DynamicRoutingDataSource`），
+把"哪些库存在"收进 `TenantRegistry`，外部输入只做**查表**不参与构造连接串；三个 H2 内存库
+（platform / tenant_a / tenant_b）开箱即跑，端口 **8108**。分层按 4.1：`domain`（`TenantUser` record + 仓储接口）/
+`infrastructure/persistence`（实体、Mapper、converter、仓储实现）/ `tenant`（上下文、过滤器、注册表、建表、引导）/
+`service`（当前库 CRUD、`@DS` 固定库、租户运维）/ `web`。运行时 `POST /api/tenants` 可以真的开一个新库：
+建池 → `addDataSource` → 建表灌种子，任一步失败回滚并关池；`DELETE` 会移除并关闭，内置库禁止删除。
+
+实测踩到的坑：
+- **池指标全是 -1**。`DynamicRoutingDataSource#getDataSources()` 的值是 `ItemDataSource` 包装，
+  `instanceof DruidDataSource` 永远不成立，必须 `getRealDataSource()` 再读。冒烟时第一次调 `/api/tenants`
+  就看到三行 `-1`，否则这个问题会一直藏着。
+- **`spring.sql.init` 只作用主数据源**，多库场景下每个库都会 `Table "t_user" not found`；
+  需要启动时遍历 `getDataSources()` 逐库建表（`TenantBootstrap` + `TenantSchema`），新开租户也走同一方法。
+- **`List.of(new String[]{...})` 会被当成 varargs** 推断成 `List<String>`，`switch` 表达式里赋值给
+  `List<String[]>` 直接编译失败，要写 `List.<String[]>of(...)`。
+- `@DS` 只能加在被代理调用到的方法上，同类内部 `this.method()` 会失效；事务内再 push 新 key 也无效
+  （连接已绑定）——这两条写进了 README 的边界章节，不写成测试（断言"bug 存在"的用例维护成本高于文档）。
+
+测试：`TenantContextTest`（5 条：嵌套 push/poll、`callWith` 恢复、异常也恢复）+ `TenantUserTest`（1 条）+
+`TenantRoutingIT`（7 条：三库隔离、缺头落主库、写入只落当前库、未知租户 404、`@DS` 压过请求头、
+上下文不泄漏、20 个并发任务各查各库）+ `TenantAdminIT`（6 条：开库带表带种子、重复 409、非法 key 400、
+下线后 404、内置不可删、列表里的人数与池指标）+ `TenantLimitIT`（1 条：上限 409，单列一类避免污染）。
+20 条全绿。冒烟（jar 启动 16.6 秒）：默认 platform 2 人、tenant_a 3 人、tenant_b 1 人；写入 tenant_a 后
+tenant_b 仍是 1；`@DS` 接口在 tenant_a 头下仍返回 platform；`hacker` 404；开 `tenant_c` 201 且带 1 条种子；
+删 `tenant_c` 后 404；删 `tenant_a` 400；`/druid/index.html` 200。
+
 ### 4.4 第四批：数据访问
 
-mybatis-plus（已完成）、mybatis-plus-druid-dynamic-datasource、mybatis-plus-druid-multi-datasource、mybatis-plus-sharding-jdbc、shardingsphere、database-samples、batch。
+mybatis-plus（已完成）、mybatis-plus-druid-dynamic-datasource（已完成）、mybatis-plus-druid-multi-datasource、mybatis-plus-sharding-jdbc、shardingsphere、database-samples、batch。
 
 共性问题：口令硬编码、多 profile 复制粘贴、测试依赖本地 MySQL；`asura-batch` 有 10 个类但零测试。
 

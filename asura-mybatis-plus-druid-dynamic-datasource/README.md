@@ -1,10 +1,161 @@
-# spring-boot-mybatisplus-druid-dynamic-datasource
+# asura-mybatis-plus-druid-dynamic-datasource
 
-## 查看启动后加载的所有Bean
+多租户按库隔离的完整示例：请求进来带 `X-Tenant-Id`，后面的 MyBatis-Plus 操作自动落到对应租户的库，业务代码里看不到"数据源"三个字。
 
-    http://localhost:8081/actuator/beans
+- `dynamic-datasource-spring-boot4-starter` 负责路由和 `@DS` 注解
+- Druid 连接池 + 监控页（`/druid/index.html`）
+- 三个 H2 内存库模拟 `platform` / `tenant_a` / `tenant_b`，运行时可再开新租户库
+- 关键约束都做成了可验证的行为：未知租户 404、数量上限、内置库不可删、线程上下文进出成对
 
+## 1. 目录结构
 
-http://www.mokezhan.com/52044.html
+```
+src/main/java/org/asura/mybatisplus/druid/dynamic/datasource/
+├── AsuraDruidDynamicDatasourceApplication.java
+├── config/
+│   ├── PersistenceConfig.java        # 只有 @MapperScan
+│   ├── TenantProperties.java         # asura.tenant.*：header、primary、上限、连接模板
+│   └── DruidMonitorConfig.java       # StatViewServlet + WebStatFilter（dynamic 下不会自动挂）
+├── tenant/                           # 切库的全部机制都收在这里
+│   ├── TenantContext.java            # 对 DynamicDataSourceContextHolder 的封装（栈 + callWith）
+│   ├── TenantFilter.java             # 读头、校验、push、finally poll
+│   ├── TenantRegistry.java           # 白名单、建池、加/删数据源、池指标
+│   ├── TenantSchema.java             # 给一个库建表 + 灌种子（幂等）
+│   ├── TenantBootstrap.java          # 启动时初始化配置里声明的库
+│   └── exception/                    # 未知租户 / 重复 / 非法 key / 超上限
+├── domain/                           # 零框架依赖
+│   ├── TenantUser.java               # record，带 tenantTag 用于证明"确实切过去了"
+│   └── repository/TenantUserRepository.java
+├── infrastructure/persistence/       # 实体、Mapper、converter、仓储实现
+├── service/                          # TenantUserService（当前库）、PlatformUserService（@DS）、TenantAdminService
+│   ├── dto/                          # *Command、TenantSummary
+│   └── exception/UserNotFoundException.java
+├── support/exception/ApiException.java
+└── web/                              # 三个 Controller + web/dto + ApiExceptionHandler
+```
 
-https://github.com/trey-tao/spring-dynamic-datasource-demo
+## 2. 启动
+
+```bash
+export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
+mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -DskipTests=true clean package
+java -jar asura-mybatis-plus-druid-dynamic-datasource/target/asura-mybatis-plus-druid-dynamic-datasource-1.0.0-SNAPSHOT.jar
+```
+
+端口 **8108**。启动约 16 秒（三个 Druid 池 + 监控页注册），日志里会看到：
+
+```
+{dataSource-1,platform} inited
+dynamic-datasource initial loaded [3] datasource,primary datasource named [platform]
+已初始化租户库：[platform, tenant_a, tenant_b]
+```
+
+初始数据：`platform` 2 人（admin/ops）、`tenant_a` 3 人（alice/bob/carol）、`tenant_b` 1 人（dave）。
+
+## 3. 接口
+
+| 方法 | 路径 | 说明 |
+| :--- | :--- | :--- |
+| GET | `/api/users` | 当前租户的用户列表 |
+| GET | `/api/users/{id}` | 详情，不存在 404 |
+| GET | `/api/users/count` | 当前租户人数 |
+| POST | `/api/users` | 新增，201，落当前租户库 |
+| GET | `/api/platform/users` | 固定读平台库（`@DS` 演示） |
+| GET | `/api/tenants` | 全部租户 + 每库人数 + Druid 池指标 |
+| POST | `/api/tenants` | 运行时开一个租户库，201 |
+| DELETE | `/api/tenants/{key}` | 下线租户库，204；内置库 400 |
+
+```bash
+curl -s localhost:8108/api/users                                   # platform
+curl -s -H 'X-Tenant-Id: tenant_a' localhost:8108/api/users        # 3 人，tenantTag 全是 tenant_a
+curl -s -H 'X-Tenant-Id: tenant_b' localhost:8108/api/users/count  # {"count":1}
+
+# @DS 优先级：头里是 tenant_a，这里仍读平台库
+curl -s -H 'X-Tenant-Id: tenant_a' localhost:8108/api/platform/users
+
+# 运行时开租户
+curl -s -X POST localhost:8108/api/tenants \
+  -H 'Content-Type: application/json' \
+  -d '{"key":"tenant_c","displayName":"C 公司"}'
+curl -s -H 'X-Tenant-Id: tenant_c' localhost:8108/api/users
+```
+
+错误统一 `application/problem+json`。过滤器层的未知租户（MVC 之前）也返回同样的结构，不会漏成 HTML 错误页。
+
+## 4. 切库是怎么发生的
+
+```
+请求 → TenantFilter（读 X-Tenant-Id，校验存在 → push 到线程栈）
+     → Controller → Service → Repository → Mapper
+     → DynamicRoutingDataSource.determineDataSource() 读栈顶 key
+     → 从对应 Druid 池取连接
+     → 响应返回，Filter 的 finally 里 poll
+```
+
+要点：
+
+- 仓储和 Mapper 完全不感知租户。切库发生在"拿连接"那一刻，对上层透明。
+- 上下文是**栈**不是单值：`TenantContext.callWith` 可以嵌套，退出时自动回到外层，异常也回。
+- 没有头时落到 `asura.tenant.primary`（同时要求与 `spring.datasource.dynamic.primary` 一致，启动时校验）。
+- `@DS("platform")` 通过 AOP 在方法前后 push/poll，优先级高于请求头。它只能加在**被代理调用**的方法上：同一个类里 `this.method()` 不经过代理，注解会失效。
+
+## 5. 事务与异步的边界
+
+- `TenantUserService.create` 标 `@Transactional`：事务在**当前租户库**上开启，因为 Filter 已经把 key 放好了。
+- **事务内再 push 另一个 key 不生效**：连接在事务开启时就绑定了，中途换 key 只是改了栈顶，拿到的还是旧连接。要跨库写，只能在事务外分开做。
+- **异步线程不继承上下文**：`@Async`、`CompletableFuture` 里 `TenantContext.current()` 是 null。正确做法是提交任务前把 key 取出来，在任务里 `callWith(key, ...)`。
+- 定时任务同理，用 `runWith` 显式指定，不要依赖"上一次请求留下的值"。
+
+## 6. 运行时开租户
+
+`POST /api/tenants` 的完整流程：校验 key → 查重 → 查上限 → 按模板建池 → `addDataSource` → 建表灌种子。任何一步失败都会回滚（移除数据源 + 关闭池），不会留下半开的连接。
+
+几条刻意的设计：
+
+- **外部输入不参与拼 JDBC URL**。原实现是 `url = "jdbc:mysql://.../" + tenantId`，等于让调用方决定连哪个库；现在只能命中 `asura.tenant.url-template` 里的 `{tenant}` 占位，账号密码来自配置。
+- **key 有格式约束**（`^[a-z][a-z0-9_]{2,31}$`）与数量上限（`asura.tenant.max-tenants`），防止有人靠请求把池开满。
+- **内置库不可删**，避免 primary 被删掉后整站查不到数据。
+
+## 7. 容易踩的坑
+
+**1. `@MapperScan` 指向改名前的包。**
+原代码写的是 `com.spring.boot.mybatisplus...mapper`，扫不到任何 Mapper，启动即 `NoSuchBeanDefinitionException`。这类错误不会提示"包名不对"，只会说某个 Mapper 没有 bean。
+
+**2. `spring.sql.init` 只对主数据源执行。**
+用 `dynamic-datasource` 时它不会遍历每个库，漏了建表就会在第一次查询时报 `Table "t_user" not found`。所以有 `TenantBootstrap` + `TenantSchema`，启动时对每个库幂等地建表灌种子，新开的租户也走同一个方法。
+
+**3. 池指标全是 -1。**
+`DynamicRoutingDataSource#getDataSources()` 返回的是 `ItemDataSource` 包装，直接 `instanceof DruidDataSource` 永远不成立。必须 `getRealDataSource()` 再取 `active/idle/max`。这个坑在冒烟时立刻暴露：租户列表里所有池都是 `-1`。
+
+**4. `strict: false` 时未知 key 静默落主库。**
+不报错、不告警，数据写进了 platform 库，等发现时已经污染。本模块设 `strict: true`，并且 Filter 在 push 前先查存在性，两道防线。
+
+**5. ThreadLocal 不清理会串库。**
+原实现只在 `preHandle` 里 set，从不 remove。Tomcat 线程复用后，一个没带租户头的请求会读到上一个租户的数据。现在用 Filter + `finally poll()` 放在最外层，测试里专门有 `contextDoesNotLeakBetweenRequests` 守着。
+
+**6. Druid 监控页在 dynamic 下要手动注册。**
+主数据源不是 Druid 自动配置建的，`spring.datasource.druid.stat-view-servlet.*` 不一定生效。`DruidMonitorConfig` 显式注册 `StatViewServlet`（本示例限定 `127.0.0.1`）。
+
+## 8. 测试
+
+```bash
+mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am test              # 单元 6 条
+mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am verify -Pintegration  # 集成 14 条
+```
+
+- `tenant/TenantContextTest`（5）：嵌套 push/poll、`callWith` 恢复、异常也恢复、`runWith`。
+- `domain/TenantUserTest`（1）：`create` 不带 id、保留 tag。
+- `TenantRoutingIT`（7）：三库隔离、缺头落主库、写入只落当前库、未知租户 404、`@DS` 压过请求头、上下文不泄漏、20 个并发任务各查各库。
+- `TenantAdminIT`（6）：开库带表带种子、重复 409、非法 key 400、下线后 404、内置不可删、租户列表的人数与池指标。
+- `TenantLimitIT`（1）：上限 409。单独一个类，因为它会把租户数顶到上限，和别的用例共享上下文会互相污染。
+
+每个 IT 类用独立 H2 库前缀（`it_route_*` / `it_admin_*` / `it_limit_*`），顺序打乱、单跑一条都成立。
+
+## 9. 上生产前请自查
+
+- 口令与连接串从环境变量/密钥管理取，别写进 yaml；租户库连接信息最好加密存储。
+- `/druid/*` 必须加鉴权或只在内网暴露，`allow` 列表别配 `*`。
+- 每个租户一个池，池的 `max-active` 要按"租户数 × 单池上限"核算总量，别把数据库连接打满。
+- 租户库的建表/升级交给 Flyway/Liquibase，不要在应用启动时跑 DDL。
+- 异步任务、消息消费、定时任务都要显式带上租户 key，不要依赖线程上下文"应该还在"。
+- 删除租户库是危险操作，真实系统应改为"标记停用 + 延迟物理删除"，并保留审计。

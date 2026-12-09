@@ -1,0 +1,62 @@
+server:
+  port: 8108
+
+spring:
+  application:
+    name: asura-druid-dynamic-datasource
+  datasource:
+    dynamic:
+      # 没有租户上下文时落到这个库
+      primary: platform
+      # 关键：strict=true 时未知 key 直接抛异常；false 会静默落主库，事故就是这么来的
+      strict: true
+      datasource:
+        platform:
+          url: jdbc:h2:mem:platform;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+          driver-class-name: org.h2.Driver
+          username: sa
+          password: ""
+        tenant_a:
+          url: jdbc:h2:mem:tenant_a;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+          driver-class-name: org.h2.Driver
+          username: sa
+          password: ""
+        tenant_b:
+          url: jdbc:h2:mem:tenant_b;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+          driver-class-name: org.h2.Driver
+          username: sa
+          password: ""
+      druid:
+        initial-size: 1
+        min-idle: 1
+        max-active: 8
+        max-wait: 3000
+        validation-query: SELECT 1
+        test-while-idle: true
+        test-on-borrow: false
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+
+# 运行时开租户用的模板：只允许换库名，账号密码不来自外部输入
+asura:
+  tenant:
+    header: X-Tenant-Id
+    # 必须与 spring.datasource.dynamic.primary 一致，启动时会校验
+    primary: platform
+    max-tenants: 8
+    builtin:
+      - platform
+      - tenant_a
+      - tenant_b
+    url-template: jdbc:h2:mem:{tenant};MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+
+logging:
+  level:
+    org.asura.mybatisplus.druid.dynamic.datasource: INFO

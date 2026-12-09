@@ -151,4 +151,13 @@
   `UserCrudIT` 每条用例造自己的用户（`kate`..`rita`），涉及种子数据的断言一律带 `keyword` 过滤，
   不依赖执行顺序；两个 IT 类用独立 H2 库名（`mp_user_crud` / `mp_guard`）。
   校验失败的逐字段文案在 `errors` 数组里，`detail` 只是概括；自动填充要断言"请求没传时间但响应有值"。
+- `asura-mybatis-plus-druid-dynamic-datasource`：已整改完成，`TenantContextTest`（5 条单元）+ `TenantUserTest`（1 条）+
+  `TenantRoutingIT`（7 条）+ `TenantAdminIT`（6 条）+ `TenantLimitIT`（1 条），可作为"线程上下文类机制怎么验"的参考样例。
+  关键用例不是"查到数据"而是"没串库"：`contextDoesNotLeakBetweenRequests` 先请求 tenant_a 再不带头，断言落回
+  primary——Filter 少一个 `finally poll` 立刻红；`concurrentCallsStayInTheirOwnDatabase` 用 8 线程 20 个任务交替
+  `callWith` 两个库，断言每条数据的 `tenantTag` 与任务自己的 key 一致；`dsAnnotationWinsOverRequestHeader`
+  验证 `@DS` 通过 AOP push/poll 压过请求头。三个 IT 类用独立 H2 前缀（`it_route_*` / `it_admin_*` / `it_limit_*`），
+  上限用例单列一类——它会把租户数顶到上限，混在一起会污染同上下文的其他用例。
+  池指标断言要看 `pool.max=8`、`pool.idle>=1`：`getDataSources()` 给的是 `ItemDataSource` 包装，
+  不对 `getRealDataSource()` 解包就永远拿到 `-1`。
 - 其余模块的空壳测试，随模块优化逐个处理。
