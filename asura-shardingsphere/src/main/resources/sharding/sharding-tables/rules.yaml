@@ -1,0 +1,49 @@
+# 单库分表：ds_0 下的 t_order / t_order_item 各拆成 _0 / _1；t_address / t_customer 不分片，直接单表。
+#
+# 注意 5.5 的规则类里已经没有 broadcastTables 字段了（5.x 早期有），广播表是独立规则 !BROADCAST，
+# 只在"分库分表"那套规格里用。
+#
+# 大小写提醒：H2 会把未加引号的标识符转成大写，所以 shardingColumn 与表达式里的列名必须写大写
+# （ORDER_ID）。换 MySQL 时改回小写。
+databaseName: sharding_db
+
+mode:
+  type: Standalone
+  repository:
+    type: Memory
+
+rules:
+  - !SHARDING
+    tables:
+      t_order:
+        actualDataNodes: ds_0.t_order_${0..1}
+        tableStrategy:
+          standard:
+            shardingColumn: ORDER_ID
+            shardingAlgorithmName: t_order_inline
+      t_order_item:
+        actualDataNodes: ds_0.t_order_item_${0..1}
+        # 与 t_order 同分片键，才能在绑定表的关联查询里避免笛卡尔积
+        tableStrategy:
+          standard:
+            shardingColumn: ORDER_ID
+            shardingAlgorithmName: t_order_item_inline
+    bindingTables:
+      - t_order,t_order_item
+    shardingAlgorithms:
+      t_order_inline:
+        type: INLINE
+        props:
+          algorithm-expression: t_order_${ORDER_ID % 2}
+      t_order_item_inline:
+        type: INLINE
+        props:
+          algorithm-expression: t_order_item_${ORDER_ID % 2}
+
+  # 不分片的表交给单表规则，否则执行时 TableNotFoundException
+  - !SINGLE
+    tables:
+      - "*.*"
+
+props:
+  sql-show: true

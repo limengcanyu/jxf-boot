@@ -1,0 +1,28 @@
+# 读写分离：一个逻辑数据源 readwrite_ds，写走 ds_write，读按负载均衡选 ds_read。
+# 其余表走单表规则（!SINGLE），落在 readwrite_ds 下。
+databaseName: sharding_db
+
+mode:
+  type: Standalone
+  repository:
+    type: Memory
+
+rules:
+  - !READWRITE_SPLITTING
+    # 5.5 里这个字段叫 dataSourceGroups，写成 dataSources 会 "Cannot create property=dataSources"
+    dataSourceGroups:
+      readwrite_ds:
+        writeDataSourceName: ds_write
+        readDataSourceNames:
+          - ds_read
+        loadBalancerName: round_robin
+    loadBalancers:
+      round_robin:
+        type: ROUND_ROBIN
+
+  - !SINGLE
+    tables:
+      - "*.*"
+
+props:
+  sql-show: true

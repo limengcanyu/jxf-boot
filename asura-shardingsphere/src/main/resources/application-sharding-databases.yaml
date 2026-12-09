@@ -1,0 +1,17 @@
+# 规格二：分库。两个库，t_order / t_order_item 按 user_id 选库，库内不分表。
+asura:
+  sharding:
+    rule-set: sharding-databases
+    data-sources:
+      ds_0:
+        url: jdbc:h2:mem:ss_dbs_0;MODE=MySQL;DB_CLOSE_DELAY=-1
+        driver-class-name: org.h2.Driver
+        username: sa
+        password:
+        validation-query: SELECT 1
+      ds_1:
+        url: jdbc:h2:mem:ss_dbs_1;MODE=MySQL;DB_CLOSE_DELAY=-1
+        driver-class-name: org.h2.Driver
+        username: sa
+        password:
+        validation-query: SELECT 1

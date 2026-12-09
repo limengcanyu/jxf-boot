@@ -731,6 +731,34 @@
                 <version>5.5.3</version>
             </dependency>
 
+            <!-- 读写分离规则实现：!READWRITE_SPLITTING 的规则类在这个包里 -->
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-readwrite-splitting-core</artifactId>
+                <version>5.5.3</version>
+            </dependency>
+
+            <!-- 广播表规则实现：!BROADCAST（5.x 早期是 sharding 规则里的 broadcastTables 字段） -->
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-broadcast-core</artifactId>
+                <version>5.5.3</version>
+            </dependency>
+
+            <!-- 单表规则实现：!SINGLE，用来放"不参与分片"的普通表 -->
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-single-core</artifactId>
+                <version>5.5.3</version>
+            </dependency>
+
+            <!-- 加密规则实现：!ENCRYPT 的规则类在这个包里 -->
+            <dependency>
+                <groupId>org.apache.shardingsphere</groupId>
+                <artifactId>shardingsphere-encrypt-core</artifactId>
+                <version>5.5.3</version>
+            </dependency>
+
             <dependency>
                 <groupId>org.apache.thrift</groupId>
                 <artifactId>libthrift</artifactId>

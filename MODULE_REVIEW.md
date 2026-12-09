@@ -527,7 +527,7 @@ com/baomidou/mybatisplus/core/injector/methods/SelectOne`，报错信息却是
 
 ### 4.4 第四批：数据访问
 
-mybatis-plus（已完成）、mybatis-plus-druid-dynamic-datasource（已完成）、mybatis-plus-druid-multi-datasource（已完成）、mybatis-plus-sharding-jdbc（已完成）、shardingsphere、database-samples、batch。
+mybatis-plus（已完成）、mybatis-plus-druid-dynamic-datasource（已完成）、mybatis-plus-druid-multi-datasource（已完成）、mybatis-plus-sharding-jdbc（已完成）、shardingsphere（已完成）、database-samples、batch。
 
 共性问题：口令硬编码、多 profile 复制粘贴、测试依赖本地 MySQL；`asura-batch` 有 10 个类但零测试。
 
@@ -758,6 +758,76 @@ Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一�
 金额非法 400 且 `errors` 三个字段齐、未知 id 404、`/api/orders/shards` 四表合计等于 count、
 `page?current=1&size=2` 返回 `total=4, pages=2`、重复取消仍 `CANCELLED`。
 `./scripts/check-module-structure.sh asura-mybatis-plus-sharding-jdbc` 输出"合规"。
+
+#### asura-shardingsphere
+
+原 1624 行 / 7 个 profile YAML / 7 份建表 SQL / 10 个测试文件，**配置和代码两边都失效**：
+
+- 7 套 YAML 全是 5.0~5.3 的 `spring.shardingsphere.*` 扁平格式（`spring.shardingsphere.datasource.names`、
+  `rules.sharding.tables.*.actual-data-nodes`、`mode.repository.type: File`）。5.5.3 的规则是
+  `databaseName:` + `rules: - !SHARDING` 的标签式 YAML，**这套配置在 5.5.3 下根本不会被读取**，
+  不会报错，只会静默按单库跑。
+- 全部指向内网 MySQL `192.168.136.135` / `192.168.242.128`，口令 `PassW0rd321` 明文，P6Spy 驱动。
+- `logback.xml` 依赖 SkyWalking 的 `GRPCLogClientAppender`；`@MapperScan` 指向改名前的包
+  `com.spring.boot.shardingsphere.mapper`，扫不到任何 Mapper。
+- 实体是空壳（`User` 只有 `userId`，其余字段全注释）；旧 DDL 有语法错：
+  `CREATE TABLE ds-1.t_address ds.t_address;`（少 `LIKE`）。
+
+重写方案：**一套代码 + 五个 profile**，端口 8111，包名保持 `org.asura.shardingsphere` 以兼容历史引用。
+
+- 规格收窄到 5 套：`sharding-tables`、`sharding-databases`、`sharding-databases-tables`、
+  `readwrite-splitting`、`encrypt`。原来的 `sharding-auto-tables`（已知 bug：不能按 `ds-${user_id % 2}` 分库）
+  与 `mixed-feature`（七个特性混在一起，讲不清任何一条）删掉。
+- 规则与 DDL 跟着 profile 走：`sharding/<规格>/rules.yaml` + `schema.sql`，分库规格用
+  `schema-ds_0.sql` / `schema-ds_1.sql`（registry 优先取带库名的脚本）。
+- 领域对象四类：`Order` / `OrderItem`（分片表）、`Address`（广播表）、`Customer`（加密列 `mobile`）。
+- 分层：`config`（`ShardingProperties` / `ShardingDataSourceConfiguration` / `PersistenceConfig`）、
+  `support`（`PhysicalDataSourceRegistry` + 三个异常）、`domain` + `domain/repository`、
+  `infrastructure/persistence`（entity / mapper / converter / RepositoryImpl）、`service` + `service/dto`、
+  `web` + `web/dto` + `ApiExceptionHandler`。
+- 接口：订单 CRUD + 分页 + 取消、地址（广播表）、客户（加密）、`GET /api/shards/info`（规格 + 物理库 +
+  每张物理表行数，直接读 `DatabaseMetaData`，不预设表名）。
+
+实测踩坑（12 条已写进 README 与对应 `rules.yaml` 注释，这里列影响最大的）：
+
+1. **`!SHARDING` 没有 `broadcastTables` 字段**，写它 `Cannot create property=broadcastTables`；
+   广播表是独立规则 `!BROADCAST`，要额外引 `shardingsphere-broadcast-core`。
+2. **没在规则里出现的表会 `TableNotFoundException`**，必须交给 `!SINGLE tables: "*.*"`
+   （引 `shardingsphere-single-core`）。
+3. **`!READWRITE_SPLITTING` 的字段是 `dataSourceGroups`**，写 `dataSources` 报
+   `Cannot create property=dataSources`。
+4. **AES 必须给 `digest-algorithm-name`**（`MD5`），只给 `aes-key-value` 报
+   `digest-algorithm-name can not be null or empty`；key 必须 16/24/32 字节。
+5. **`!BROADCAST` / `!SINGLE` 没有 keyGenerator**，`IdType.AUTO` 直接
+   `NULL not allowed for column "ORDER_ID"`；四张表统一改 `IdType.ASSIGN_ID`，雪花由 MP 生成。
+6. **加密密文列要用双引号按小写建**：`"mobile_cipher" VARCHAR(256)`。改写后的 SQL 是
+   `INSERT ... ("mobile_cipher")`（带引号小写），H2 把裸标识符折成 `MOBILE_CIPHER`，
+   两者对不上就 `Column "mobile_cipher" not found`——这个坑只在 H2 上露头，MySQL 上没有。
+7. **H2 标识符大写**：`shardingColumn` 与 Inline 表达式必须大写（`USER_ID` / `ORDER_ID`）；
+   连接串不能带 `DATABASE_TO_LOWER=TRUE`。物理池必须 Druid，Hikari 的 `jdbcUrl` 让 `StorageUnit` NPE。
+8. **分片键超出物理表范围会打到不存在的表**：`WHERE order_id = -1` 算成 `t_order_-1`，
+   报 `TableNotFoundException` 而非"记录不存在"；查不存在的记录要用范围内的 id。
+9. **雪花 ID 末位不可控**：MP 的 sequence 带抖动，同一毫秒内连续 4 条可能全落一张表（实测出现过 0:4）。
+   第一版 IT 断言"两张物理表都非空"因此随机红，改成"总量等于插入条数 + 两张表都存在"。
+
+另外把逻辑库名做成了配置项：装配时用 `asura.sharding.database-name` 替换掉规则文件里的 `databaseName`。
+否则 7 个集成测试上下文在同一个 JVM 里撞同一个逻辑库名（memory repository 是静态单例）。
+
+测试：7 个单元类 24 条（`OrderTest` 6 / `PageResultTest` 3 / `OrderConverterTest` 3 / `CustomerConverterTest` 2 /
+`ShardingPropertiesTest` 4 / `ShardingDataSourceConfigurationTest` 2 / `CreateOrderRequestTest` 4）；
+7 个 IT 类 26 条（`ShardingTableRoutingIT` 7 / `ShardingDatabaseRoutingIT` 3 /
+`ShardingDatabaseTableRoutingIT` 2 / `ReadWriteSplittingIT` 3 / `ReadWriteSplittingRoutingIT` 1 /
+`EncryptColumnIT` 3 / `OrderApiIT` 7）。**24 单元 + 26 集成全绿**。
+
+`ReadWriteSplittingRoutingIT` 是这轮唯一"反着断言"的用例：把 `ds_read` 指向另一个空库，
+写入成功、按 id 查询却 `ResourceNotFoundException`——只有这样才能排除"读写都打主库"却让
+"写完读得到"通过的可能。
+
+冒烟（jar，端口 8111，五套逐个 `--spring.profiles.active` 启停）：启动 4.7 ~ 5.7 秒；
+四套分片/读写规格下单 `201 201 201 201`、地址 201、客户 201、按手机号 200、`/api/shards/info` 正常；
+分布分别是 `t_order_0=2/t_order_1=2`、`ds_0.t_order=2/ds_1.t_order=2`、2 库 × 2 表每格 1 条、
+`ds_write`/`ds_read` 各 4 条；加密规格库内存 `HXqZ08n4dx5s4a+sBKNLKQ==`（明文 `13500009999`）。
+`./scripts/check-module-structure.sh asura-shardingsphere` 输出"合规"。
 
 ### 4.5 待决策：空壳与示例错位
 

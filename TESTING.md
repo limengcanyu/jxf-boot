@@ -186,4 +186,18 @@
   两个库行数都不变——但这只说明"异常能回滚"，提交阶段的两库先后 commit 仍是风险，注释里写清楚了没开 XA。
   坑：`BlockAttackInnerInterceptor` 抛的是 `MybatisSystemException` 包着 `MybatisPlusException`，
   文案为 `Failed to process, Error SQL: ...`，断言别去匹配 `Prohibition`（第一版就是这么红的）。
+- `asura-shardingsphere`：已整改完成，7 个单元类 24 条 + 7 个 IT 类 26 条，可作为"同一份代码跑多套分片规则"的参考样例。
+  它的特殊之处是**一个模块里住着五种运行时形态**，所以每个 IT 类用 `@ActiveProfiles` 换规格名、用
+  `@TestPropertySource` 换 H2 库名与 `asura.sharding.database-name`——只换 profile 不换库名会撞上下文缓存，
+  七个测试类挤在同一个 JVM 里还会撞 ShardingSphere 的逻辑库名（memory repository 是静态单例，所以库名做成了配置项）。
+  断言仍然落在**行数差值**上：`ShardCounts.snapshot` 取物理表行数快照，`delta` 精确匹配"库.表"、
+  `deltaSum` 按片段累加——`delta("ds_0")` 这种单键查法在第一版里恒返回 0，和 sharding-jdbc 模块踩的是同一个坑。
+  `ReadWriteSplittingRoutingIT` 是唯一"反着断言"的用例：把 `ds_read` 换成一个空库，写入成功、按 id 查询抛
+  `ResourceNotFoundException`——写入后读不到，才排除掉"读写都打主库"的假象；同库两池的那个类只负责证明"写完读得到"。
+  `EncryptColumnIT` 直接拿 `PhysicalDataSourceRegistry` 里的物理 `DataSource` 查 `"mobile_cipher"`，
+  绕开 ShardingSphere 才看得到密文；走逻辑数据源永远只会拿到解密后的明文。
+  两条实测坑：**雪花主键的末位不可控**（同一毫秒连续 4 条可能全落一张表，实测出现过 0:4），
+  所以不能断言"两张物理表都非空"，只能断言"两表都存在且增量之和等于插入条数"；
+  **分片键超出物理表范围**（`order_id = -1`）会算成 `t_order_-1` 并抛 `TableNotFoundException`，
+  验"记录不存在"必须用范围内的 id。
 - 其余模块的空壳测试，随模块优化逐个处理。

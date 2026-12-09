@@ -1,0 +1,11 @@
+# 规格一：单库分表。只有 ds_0，t_order / t_order_item 按 order_id 拆成 _0 / _1 两张。
+asura:
+  sharding:
+    rule-set: sharding-tables
+    data-sources:
+      ds_0:
+        url: jdbc:h2:mem:ss_tables;MODE=MySQL;DB_CLOSE_DELAY=-1
+        driver-class-name: org.h2.Driver
+        username: sa
+        password:
+        validation-query: SELECT 1

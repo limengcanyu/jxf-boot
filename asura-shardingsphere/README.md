@@ -1,0 +1,185 @@
+# asura-shardingsphere
+
+**ShardingSphere 5.5.3 JDBC 的五套规则示例**：一套代码 + 五个 profile，分别演示只分表、只分库、
+分库又分表、读写分离、字段加密。
+
+这个模块要讲的不是"分片怎么写 YAML"，而是 **5.4 之后 ShardingSphere 不再提供 Spring Boot Starter
+之后该怎么接**：物理连接池归 Spring 管、规则归 ShardingSphere 的 YAML 管、两边用
+`YamlShardingSphereDataSourceFactory` 拼起来；以及 5.5.3 的规则字段名和网上大量 5.0~5.3 的教程
+**已经不一样了**，直接抄配置会在启动时炸在 "Cannot create property=xxx" 上。
+
+端口 `8111`，全 H2 内存库，启动 4.7 ~ 5.7 秒。
+
+## 1. 它演示了什么
+
+| 规格 | 物理布局 | 实测结论 |
+| --- | --- | --- |
+| `sharding-tables` | 1 库 × 2 表，`order_id` 定表 | 4 单 → `t_order_0=2` / `t_order_1=2` |
+| `sharding-databases` | 2 库，`user_id` 定库 | 4 单 → `ds_0.t_order=2` / `ds_1.t_order=2`；广播表 `t_address` 两库各 1 条 |
+| `sharding-databases-tables` | 2 库 × 2 表，`user_id` 定库、`order_id` 定表 | 4 单铺满 2 库 × 2 表（每格 1 条） |
+| `readwrite-splitting` | 1 库两池：`ds_write` / `ds_read` | 写走 write 池、读走 read 池；把 read 池换成空库后查询立刻查不到，证明路由真的生效 |
+| `encrypt` | 1 库，`mobile` 逻辑列 → `mobile_cipher` 密文列 | 库内存 `HXqZ08n4dx5s4a+sBKNLKQ==`；`WHERE mobile = ?` 改写后仍能命中 |
+
+配套要讲的四件事，都在 IT 里钉住了：
+
+- **主键由谁生成**：`!BROADCAST` / `!SINGLE` 没有 keyGenerator，所以四张表统一用 MyBatis-Plus 的
+  `IdType.ASSIGN_ID`。雪花由分片层生成的写法在 `asura-mybatis-plus-sharding-jdbc` 里演示。
+- **不分片的表怎么办**：用 `!SINGLE tables: "*.*"` 兜底，否则执行时报 `TableNotFoundException`。
+- **广播表怎么写**：独立规则 `!BROADCAST`（不是 `!SHARDING` 的一个字段），写一份、每个物理库各落一条。
+- **逻辑库名可配置**：`asura.sharding.database-name` 会覆盖规则文件里的 `databaseName`，同一 JVM 里
+  跑多个上下文不会撞同名逻辑库（集成测试就是这么隔离的）。
+
+## 2. 目录结构
+
+```
+org/asura/shardingsphere
+├── AsuraShardingSphereApplication
+├── config/
+│   ├── ShardingProperties            asura.sharding.* 绑定（库名 / 规格名 / 规则文件 / DDL / 物理库）
+│   ├── ShardingDataSourceConfiguration  物理池 → 规则 YAML → 逻辑数据源
+│   └── PersistenceConfig             MapperScan + 分页插件 + 全表更新拦截
+├── support/
+│   ├── PhysicalDataSourceRegistry    Druid 池、执行 DDL、按库统计物理表行数
+│   └── exception/                    ApiException / ResourceNotFoundException / ConflictException
+├── domain/
+│   ├── Order / OrderItem / Address / Customer / OrderStatus / PageResult
+│   └── repository/                   四个仓储接口
+├── infrastructure/persistence/
+│   ├── entity/ mapper/ converter/    四套 Entity / Mapper / Converter
+│   └── *RepositoryImpl               仓储实现（MyBatis-Plus，无 XML）
+├── service/
+│   ├── OrderService / AddressService / CustomerService / ShardInfoService
+│   └── dto/                          CreateOrderCommand / CreateAddressCommand / CreateCustomerCommand
+└── web/
+    ├── OrderController / AddressController / CustomerController / ShardController
+    ├── ApiExceptionHandler           ProblemDetail
+    └── dto/                          Request / Response / PageResponse / ShardInfoResponse
+```
+
+规则与建表脚本按规格分目录，跟着 profile 走：
+
+```
+resources/
+├── application.yaml                  端口 8111、默认 profile、逻辑库名
+├── application-{五套规格}.yaml        每套自带物理库（H2 连接串）与 rule-set
+└── sharding/<规格>/rules.yaml         规则
+    sharding/<规格>/schema.sql         建表（分库规格用 schema-ds_0.sql / schema-ds_1.sql）
+```
+
+`schema-<dsName>.sql` 优先于 `schema.sql`：分库规格里两库的建表语句可以不同（比如只有某一库有广播表）。
+
+## 3. 五套规格怎么切换
+
+```bash
+# 换 profile 就换规格，代码一行不动
+java -jar asura-shardingsphere.jar --spring.profiles.active=sharding-databases
+```
+
+`application.yaml` 里 `spring.profiles.active` 默认 `sharding-tables`。每个 profile 只声明两件事：
+
+```yaml
+asura:
+  sharding:
+    rule-set: sharding-databases          # 决定默认读 sharding/sharding-databases/rules.yaml
+    data-sources:                          # 物理库，key 必须与 rules.yaml 里的引用一致
+      ds_0:
+        url: jdbc:h2:mem:ss_dbs_0;MODE=MySQL;DB_CLOSE_DELAY=-1
+```
+
+规则文件与建表脚本的路径由 `rule-set` 推导，也可以显式写 `asura.sharding.rules` / `schema` 覆盖。
+
+## 4. 启动与接口
+
+```bash
+mvn -B -pl asura-shardingsphere -am -DskipTests=true package
+java -jar asura-shardingsphere/target/asura-shardingsphere-1.0.0-SNAPSHOT.jar \
+     --spring.profiles.active=sharding-tables
+```
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/orders` | 下单，`Location` 指回详情 |
+| GET | `/api/orders/{id}` | 按主键查（分表规格下直接命中单张物理表） |
+| GET | `/api/orders?userId=` | 按用户查（分库规格下命中单库） |
+| GET | `/api/orders/page?current=&size=` | 分页，`total` 由各分片归并 |
+| GET | `/api/orders/count` | 总行数（跨全部物理表） |
+| POST | `/api/orders/{id}/cancel` | 取消，幂等；已支付拒绝 |
+| DELETE | `/api/orders/{id}` | 删除，`204` |
+| POST / GET | `/api/addresses` | 广播表：写一份，每个库各一条 |
+| POST | `/api/customers` | 客户，加密规格下手机号以密文落库 |
+| GET | `/api/customers?mobile=` | 按手机号查，加密规格下改写为密文等值查询 |
+| GET | `/api/shards/info` | 当前规格、物理库列表、每张物理表的行数 |
+
+`/api/shards/info` 是这个模块的"照妖镜"：每张物理表的行数直接查 `DatabaseMetaData` + `COUNT(*)`，
+表名不预设，换规格不用改代码。
+
+## 5. 规则是怎么接进来的
+
+5.4 之后没有 starter，装配只有三步（`ShardingDataSourceConfiguration`）：
+
+1. `PhysicalDataSourceRegistry` 用 Druid 建好每个物理库的池，跑一遍 DDL；
+2. 读 classpath 上的规则 YAML，把里面的 `databaseName` 换成配置值；
+3. `YamlShardingSphereDataSourceFactory.createDataSource(物理池 Map, 规则字节)` 得到逻辑 `DataSource`，
+   标 `@Primary` 给 MyBatis-Plus 用。
+
+规则 YAML 里**只写规则不写 dataSources**：5.5 若把 `dataSources` 写进规则，它会用反射重建池属性，
+Hikari 的 `jdbcUrl` 直接让 `StorageUnit` NPE。
+
+## 6. 容易踩的坑（全部是本轮实测出来的）
+
+1. **5.0~5.3 的 `spring.shardingsphere.*` 扁平配置在 5.5.3 下完全不生效**。新格式是
+   `databaseName:` + `rules: - !SHARDING`，YAML 标签式规则。原模块那 7 套旧配置就是这么静默失效的。
+2. **`!SHARDING` 没有 `broadcastTables` 字段**。写它会 `Cannot create property=broadcastTables`；
+   广播表是独立规则 `!BROADCAST`，需要 `shardingsphere-broadcast-core`。
+3. **没在规则里出现的表会 `TableNotFoundException`**，必须交给 `!SINGLE tables: "*.*"`，
+   需要 `shardingsphere-single-core`。
+4. **`!READWRITE_SPLITTING` 的字段叫 `dataSourceGroups`**，写成 `dataSources` 报
+   `Cannot create property=dataSources`。
+5. **AES 加密必须给 `digest-algorithm-name`**（如 `MD5`），只给 `aes-key-value` 报
+   `digest-algorithm-name can not be null or empty`；key 必须 16 / 24 / 32 字节。
+6. **`!BROADCAST` / `!SINGLE` 都没有 keyGenerator**。主键只能应用侧生成，所以这里的 Entity 统一
+   `IdType.ASSIGN_ID`；照抄 `IdType.AUTO` 会得到 `NULL not allowed for column "ORDER_ID"`。
+7. **H2 标识符折成大写**。`shardingColumn` 与 Inline 表达式必须写 `USER_ID` / `ORDER_ID`；
+   连接串不能带 `DATABASE_TO_LOWER=TRUE`（ShardingSphere 按大写 schema 名读元数据，加了解析出来表是空的）。
+8. **加密密文列在建表时要用双引号按小写建**：`"mobile_cipher" VARCHAR(256)`。改写后的 SQL 是
+   `INSERT ... ("mobile_cipher")`（带引号小写），而 H2 会把裸标识符折成 `MOBILE_CIPHER`，
+   两者对不上就 `Column "mobile_cipher" not found`。同一个坑在 MySQL 上不存在，只在 H2 上露头。
+9. **H2 不支持 `CREATE TABLE x (LIKE y)`**（MySQL 模式也不行），DDL 得写全。
+10. **分片键落在物理表范围外会打到不存在的表**：`WHERE order_id = -1` 会算成 `t_order_-1`，
+    报 `TableNotFoundException` 而不是"记录不存在"。查不存在的记录请用**范围内的 id**。
+11. **雪花 ID 的末位不可控**：MyBatis-Plus 的 sequence 带抖动，同一毫秒内连续 4 条可能全落一张表
+    （实测出现过 0:4）。拿它断言"两张表都被写满"会随机红；要断言分布就用可控的分片键（`user_id`）。
+12. **`target/classes` 里的旧 `logback.xml` 不清 `target` 仍会被打进 jar**。原模块的 `logback.xml` 依赖
+    SkyWalking 的 `GRPCLogClientAppender`，删依赖不删文件，启动就 `ClassNotFoundException`。
+
+## 7. 测试
+
+```bash
+# 单元测试（24 条，不启 Spring）
+#   OrderTest 6 / PageResultTest 3 / OrderConverterTest 3 / CustomerConverterTest 2
+#   ShardingPropertiesTest 4 / ShardingDataSourceConfigurationTest 2 / CreateOrderRequestTest 4
+mvn -B -pl asura-shardingsphere -am test
+
+# 集成测试（26 条，起 Spring、真实分片、真实 H2、真实 HTTP）
+#   ShardingTableRoutingIT 7 / ShardingDatabaseRoutingIT 3 / ShardingDatabaseTableRoutingIT 2
+#   ReadWriteSplittingIT 3 / ReadWriteSplittingRoutingIT 1 / EncryptColumnIT 3 / OrderApiIT 7
+mvn -B -pl asura-shardingsphere -am verify -Pintegration
+```
+
+同一个 JVM 里跑 7 个集成测试类，会起 7 个 Spring 上下文，各自用不同的 `database-name` 与不同的 H2 库名，
+互不干扰。行数断言一律用"前后差值"，因为它们共享同一份内存库。
+
+`ReadWriteSplittingRoutingIT` 单独把 read 池指向一个**空库**：写入正常、查询查不到，才真正证明
+"读被路由到了副本"，否则"读写都打主库"也能让"写完读得到"通过。
+
+## 8. 上生产前要补的
+
+- **规则用动态配置**：这里规则是打包进 jar 的 YAML，改规则要重启。生产接 ZooKeeper / Nacos 的
+  `mode.repository`，至少把 `Standalone` 换掉。
+- **`!SINGLE` 通配改成显式列表**：`*.*` 省事，但线上每加一张表都要重新确认路由，不如列出来。
+- **分布式事务**：跨库写仍是两次独立提交，需要 BASE 事务（Seata）或按 `user_id` 把相关表绑到同一个库。
+- **读写分离要处理延迟**：这里两个池指向同一个 H2 库，所以"写完立刻读得到"；真实主从需要
+  强制走主库的开关（刚写完的请求读主库）。
+- **加密的密钥管理**：`aes-key-value` 写死在 YAML 里只能用于演示，生产必须进 KMS / 配置中心，
+  并且要规划密钥轮换（换 key 需要重刷存量密文）。
+- **`/api/shards/info` 要关掉**：它把物理库名和每张表的行数直接吐出来，线上是信息泄露面。

@@ -1,0 +1,11 @@
+# 规格五：字段加密。单库，t_customer.mobile 是逻辑列，物理列只有 mobile_cipher。
+asura:
+  sharding:
+    rule-set: encrypt
+    data-sources:
+      ds_0:
+        url: jdbc:h2:mem:ss_enc;MODE=MySQL;DB_CLOSE_DELAY=-1
+        driver-class-name: org.h2.Driver
+        username: sa
+        password:
+        validation-query: SELECT 1

@@ -1,0 +1,58 @@
+# 分库分表：user_id 选库、order_id 选表；t_order 与 t_order_item 绑定（同分片键），
+# t_address 广播到两个库，t_customer 只在 ds_0。
+databaseName: sharding_db
+
+mode:
+  type: Standalone
+  repository:
+    type: Memory
+
+rules:
+  - !SHARDING
+    tables:
+      t_order:
+        actualDataNodes: ds_${0..1}.t_order_${0..1}
+        databaseStrategy:
+          standard:
+            shardingColumn: USER_ID
+            shardingAlgorithmName: db_inline
+        tableStrategy:
+          standard:
+            shardingColumn: ORDER_ID
+            shardingAlgorithmName: t_order_inline
+      t_order_item:
+        actualDataNodes: ds_${0..1}.t_order_item_${0..1}
+        databaseStrategy:
+          standard:
+            shardingColumn: USER_ID
+            shardingAlgorithmName: db_inline
+        tableStrategy:
+          standard:
+            shardingColumn: ORDER_ID
+            shardingAlgorithmName: t_order_item_inline
+    bindingTables:
+      - t_order,t_order_item
+    shardingAlgorithms:
+      db_inline:
+        type: INLINE
+        props:
+          algorithm-expression: ds_${USER_ID % 2}
+      t_order_inline:
+        type: INLINE
+        props:
+          algorithm-expression: t_order_${ORDER_ID % 2}
+      t_order_item_inline:
+        type: INLINE
+        props:
+          algorithm-expression: t_order_item_${ORDER_ID % 2}
+
+  - !BROADCAST
+    tables:
+      - t_address
+
+  - !SINGLE
+    tables:
+      - "*.*"
+
+props:
+  sql-show: true
