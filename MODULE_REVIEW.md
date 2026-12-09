@@ -100,7 +100,7 @@ redis（已完成）、redisson（已完成）、mongodb（已完成）、postgr
 已重写为：`MongoConfig`（`MongoCustomConversions` + `MappingMongoConverter` 去 `_class` + 事务管理器）、
 `Product`（`@Version` 乐观锁 + 复合索引）、`ProductRepository`、`ProductService`（分页 + 聚合统计）、
 `InventoryService`（跨文档事务 + 回滚）、`ProductController`、README。
-EasyExcel 依赖与两个 Excel 转换器已删除（导出归 Excel/Poi 模块）。
+EasyExcel 依赖与两个 Excel 转换器已删除（当时导出归 Excel/Poi 模块；4.5 删掉 `asura-poi` 后统一归 `asura-fastexcel`）。
 **Boot 4 关键变更**：Mongo 配置前缀 `spring.data.mongodb.*` → `spring.mongodb.*`，旧 key 不报错但会被忽略；
 `asura-tomcat`、`asura-multi-datasource-transaction` 的配置已一并修正。
 测试：4 个 `*IT` 共 12 条（Testcontainers **副本集**容器，`AbstractMongoIntegrationTest`），全部通过。
@@ -975,11 +975,11 @@ tasklet 单测用 `ChunkContexts.forStep(...)` 造 `StepExecution`，不起 Spri
 处理方式已定：**每个模块开工前先确认"删除还是补示例"，不删除就补成生产级代码示例**，走与 4.2~4.4 相同的六步。
 
 实测清单（按目录名重数过；原写"12 个"不准——`asura-test` 是 pom 聚合模块、`asura-redisson-interface` 已有接口，都不属于这一类）：**9 个**——
-arthas（已完成）、custom-starter + custom-starter-test（已完成，成对处理）、graphql（已完成）、kubernetes（已删除）、poi、pulsar、rocketmq、thrift、webflux。
+arthas（已完成）、custom-starter + custom-starter-test（已完成，成对处理）、graphql（已完成）、kubernetes（已删除）、poi（已删除）、pulsar、rocketmq、thrift、webflux。
 
-示例错位 2 个：`asura-rocketmq`（35 个测试文件承载全部示例，主代码只有启动类）、`asura-poi`（主代码只有启动类），排在最后处理。
+示例错位 1 个：`asura-rocketmq`（35 个测试文件承载全部示例，主代码只有启动类），排在最后处理。（原并列的 `asura-poi` 已删除，见下。）
 
-处理进度：arthas、custom-starter + custom-starter-test、graphql 已补成可运行示例；**kubernetes 已删除**，剩余 5 个。
+处理进度：arthas、custom-starter + custom-starter-test、graphql 已补成可运行示例；**kubernetes、poi 已删除**，剩余 4 个。
 
 #### asura-arthas
 
@@ -1068,6 +1068,22 @@ arthas（已完成）、custom-starter + custom-starter-test（已完成，成�
 `/info` 仍报配置、`/sign` → 503 `acme 能力未启用（acme.enabled=false）`。
 `./scripts/check-module-structure.sh asura-custom-starter asura-custom-starter-test` 两个模块均输出"合规"。
 
+#### asura-poi（已删除）
+
+删除依据（2026-12-09 实测）：主代码 13 行、只有 `@SpringBootApplication`；`application.properties` 为空；
+所谓"示例在测试里"，指的只有一个 `ReadAliyun` 测试类，内容是硬编码
+`E:/VSCodeProjects/jxf-docs/数据库设计/公有云采集数据库设计v1.0 - 2021-03-09.xlsx` 的个人 Windows 路径，
+单元格读取逻辑全部被注释掉，方法体只 `System.out.println(path)`——在 macOS 上第一步 `new File(path)` 就必然
+`FileNotFoundException`，既跑不起来也没有可迁移的逻辑。
+
+`asura-poi` 的依赖（`poi` + `poi-ooxml` 6.0.0）并不因此消失：`asura-fastexcel` 依赖的
+`cn.idev.excel:fastexcel:1.3.0` 已经传递引入 `poi` 与 `poi-ooxml` 6.0.0，`asura-bom` 里那两个版本条目
+（`org.apache.poi:poi` / `poi-ooxml` 6.0.0）正好用于对齐，因此 BOM 条目**保留**，只删模块。
+
+选型结论（用户决定）：**Excel 导入导出统一落在 `asura-fastexcel`**，不再单独维护 POI 模块。
+需要 POI 原生 API（例如 Word/PPT 处理）时，应在真正使用它的模块里显式引入并说明理由，
+而不是再立一个"空壳等示例"的模块。
+
 #### asura-kubernetes（已删除）
 
 删除依据（2026-12-09 实测）：主代码 13 行、只有 `@SpringBootApplication`；
@@ -1135,3 +1151,4 @@ pom 里唯一的实质内容是 `io.kubernetes:client-java` 依赖，但没有�
 2. 主代码里的 `System.out.println` 是否统一改为 slf4j（演示 main 可保留打印）
 3. 硬编码口令改为「环境变量 + 本地默认值」是否可接受（本地仍能直接跑）
 4. 批次顺序是否按 4.1 → 4.5 执行
+5. Excel 能力归属——已定：统一 `asura-fastexcel`（4.5 删除 `asura-poi`），POI 仅作为其传递依赖存在

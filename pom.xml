@@ -68,7 +68,6 @@
         <module>asura-mybatis-plus-sharding-jdbc</module>
         <module>asura-neo4j</module>
         <module>asura-netty</module>
-        <module>asura-poi</module>
         <module>asura-postgresql</module>
         <module>asura-pulsar</module>
         <module>asura-rabbitmq</module>
