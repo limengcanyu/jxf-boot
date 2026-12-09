@@ -975,9 +975,11 @@ tasklet 单测用 `ChunkContexts.forStep(...)` 造 `StepExecution`，不起 Spri
 处理方式已定：**每个模块开工前先确认"删除还是补示例"，不删除就补成生产级代码示例**，走与 4.2~4.4 相同的六步。
 
 实测清单（按目录名重数过；原写"12 个"不准——`asura-test` 是 pom 聚合模块、`asura-redisson-interface` 已有接口，都不属于这一类）：**9 个**——
-arthas（已完成）、custom-starter + custom-starter-test（已完成，成对处理）、graphql（已完成）、kubernetes、poi、pulsar、rocketmq、thrift、webflux。
+arthas（已完成）、custom-starter + custom-starter-test（已完成，成对处理）、graphql（已完成）、kubernetes（已删除）、poi、pulsar、rocketmq、thrift、webflux。
 
 示例错位 2 个：`asura-rocketmq`（35 个测试文件承载全部示例，主代码只有启动类）、`asura-poi`（主代码只有启动类），排在最后处理。
+
+处理进度：arthas、custom-starter + custom-starter-test、graphql 已补成可运行示例；**kubernetes 已删除**，剩余 5 个。
 
 #### asura-arthas
 
@@ -1065,6 +1067,20 @@ arthas（已完成）、custom-starter + custom-starter-test（已完成，成�
 `/location?host=api.acme.example.com` 放行、`host=evil.com` 拒绝；`--acme.enabled=false` 起在 8093，
 `/info` 仍报配置、`/sign` → 503 `acme 能力未启用（acme.enabled=false）`。
 `./scripts/check-module-structure.sh asura-custom-starter asura-custom-starter-test` 两个模块均输出"合规"。
+
+#### asura-kubernetes（已删除）
+
+删除依据（2026-12-09 实测）：主代码 13 行、只有 `@SpringBootApplication`；
+`application.properties` 为空；唯一测试是空壳 `contextLoads`；`HELP.md` 是 Boot 3.0.1 模板。
+`java -jar` 实测启动 3.388s、Tomcat 占 8080，但**日志里 0 条 Mapping**——一个端点都没有。
+
+pom 里唯一的实质内容是 `io.kubernetes:client-java` 依赖，但没有任何代码使用它，
+既不是"Kubernetes 客户端示例"，也不是"部署到 K8s 的示例"。保留它只会让 78 个模块里多一个
+"看着像能力、实际是空目录"的诱导项。
+
+仓库里没有其他模块依赖 `asura-kubernetes`（`grep -rn asura-kubernetes --include=pom.xml` 仅命中它自己与根 `<modules>`），
+删除后根 pom 的 `<module>` 同步移除，`ARCHITECTURE.md` 模块表、7.3 待补清单、模块总数（79 → 78）一并更新。
+需要 Kubernetes 客户端时，按本项目约定应该是"在真正用它的模块里引 `client-java`"，而不是单独立一个空壳。
 
 #### asura-graphql
 
