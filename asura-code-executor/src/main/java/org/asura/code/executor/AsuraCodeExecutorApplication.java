@@ -1,47 +1,51 @@
 package org.asura.code.executor;
 
-import io.micrometer.core.instrument.Metrics;
 import lombok.extern.slf4j.Slf4j;
+import org.asura.code.executor.config.CodeExecutorProperties;
 import org.asura.code.executor.util.SystemUtils;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.event.EventListener;
+
 
 @Slf4j
 @SpringBootApplication
+@EnableConfigurationProperties(CodeExecutorProperties.class)
 public class AsuraCodeExecutorApplication {
 
     public static void main(String[] args) {
-        // 检查JDK环境
         if (!SystemUtils.isJdkEnvironment()) {
-            log.error("❌ 当前运行环境为JRE，无编译能力，请切换至JDK运行！");
+            log.error("当前是 JRE 环境，没有 javac，无法编译代码；请换 JDK 25 运行");
             System.exit(1);
         }
-
-        // 启动应用
         SpringApplication.run(AsuraCodeExecutorApplication.class, args);
     }
 
     /**
-     * 应用启动完成后执行
+     * 启动完成后把"当前处于什么状态"说清楚。
+     *
+     * <p>原来这里把 {@code http://localhost:8080} 写死在日志里——端口改了日志还说 8080。
+     * 现在只打印开关状态和真实的执行边界，地址交给 {@code server.port}。
      */
     @EventListener(ApplicationReadyEvent.class)
-    public void onApplicationReady() {
-        log.info("========================================");
-        log.info("✅ Java代码上传运行系统启动成功！");
-        log.info("📌 进程ID: {}", SystemUtils.getProcessId());
-        log.info("🌐 访问地址: http://localhost:8080");
-        log.info("🔧 接口文档: /api/java/execute/upload (文件上传)");
-        log.info("🔧 接口文档: /api/java/execute/code (文本提交)");
-        log.info("📊 监控指标: /actuator/prometheus");
-        log.info("========================================");
+    public void onApplicationReady(ApplicationReadyEvent event) {
+        // @EventListener 方法只能有一个参数，就是事件本身；容器从事件里拿
+        var context = event.getApplicationContext();
+        CodeExecutorProperties properties = context.getBean(CodeExecutorProperties.class);
+        String port = context.getEnvironment().getProperty("local.server.port",
+                context.getEnvironment().getProperty("server.port", "?"));
 
-        // 打印系统信息
-        log.info("系统信息:\n{}", SystemUtils.getSystemInfo());
-
-        // 记录启动指标
-        Metrics.counter("java.code.application.start").increment();
+        log.info("asura-code-executor 已启动，Web 端口 {}，进程 {}", port, SystemUtils.getProcessId());
+        if (properties.enabled()) {
+            log.warn("代码执行接口已开启（POST /api/java/execute/code | /upload），"
+                    + "超时 {}，输出上限 {} 字符。这不是安全沙箱，不要在生产环境对外暴露。",
+                    properties.timeout(), properties.maxOutputBytes());
+        } else {
+            log.info("代码执行接口未开启（asura.code-executor.enabled=false），仅健康检查可用");
+        }
+        log.info("JVM 参数：{}", SystemUtils.getJvmArgs());
     }
 
 }

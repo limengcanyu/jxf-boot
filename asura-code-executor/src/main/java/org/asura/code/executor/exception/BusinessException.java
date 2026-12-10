@@ -1,20 +1,17 @@
 package org.asura.code.executor.exception;
 
-import lombok.Data;
-import lombok.EqualsAndHashCode;
-
 /**
- * 业务异常
+ * 业务异常。
+ *
+ * <p>原来标了 {@code @Data}，等于给一个异常类生成全套 setter——异常一旦抛出就不该再改。
+ * 现在只保留 {@code code} 的 getter。
  */
-@EqualsAndHashCode(callSuper = true)
-@Data
 public class BusinessException extends RuntimeException {
 
-    private int code;
+    private final int code;
 
     public BusinessException(String message) {
-        super(message);
-        this.code = 500;
+        this(message, 500);
     }
 
     public BusinessException(String message, int code) {
@@ -27,4 +24,7 @@ public class BusinessException extends RuntimeException {
         this.code = 500;
     }
 
+    public int getCode() {
+        return code;
+    }
 }

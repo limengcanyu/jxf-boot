@@ -170,6 +170,8 @@
   就能断言"谁处理了、回了什么、连接还活着没有"。这个模块的两个真实故障——
   回包后误关连接导致长连接第二次静默失败、非法报文打断整条 pipeline——
   都是靠 `EmbeddedChannel` 一条断言钉住的，起服务看日志只能靠猜。
+- `asura-code-executor`：已整改完成，`ClassNameResolverTest`(12) + `JavaCodeValidatorTest`(9) + `JavaSourceRunnerTest`(6) + `CodeExecutorPropertiesTest`(4) 单元，`ExecuteEndpointIT`(7) + `ExecuteDisabledIT`(2) 集成。可作**必须真跑外部进程 + 开关关闭态**的参考样例：
+  子进程那几条断言不能 mock——编译要真 `javac`、超时要真 `destroyForcibly`、截断要真过管道，mock 掉 `ProcessBuilder` 只能证明"调用了 start"；`Thread.currentThread().isAlive()` 和随后再打一次接口，才证明被杀的是子进程而不是 JVM。`ExecuteDisabledIT` 用默认配置断言`/code` 返回 **404**，这一条同时钉住了"开关真的生效"和"兜底异常处理器没把 `NoResourceFoundException` 吞成 500"——整改前这里正是 500。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

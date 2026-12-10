@@ -2322,6 +2322,85 @@ heartbeat 日志：`定时任务线程的 Locale：zh_CN（线程 scheduled-i18n
 `printf 'not-a-json\n' | nc 127.0.0.1 9100` 触发 `JsonMessageDecoder` 打
 `非法消息，丢弃：not-a-json`，连接不崩。
 
+#### asura-code-executor
+
+原状：`main` 下 8 个类、`test` 下 12 个类共 3888 行，唯一一条 `@Test` 是 `contextLoads`；
+没有 README。pom 中文注释是乱码（`<!-- Java代码校验依赖?开?-->`）。
+
+- **两个接口都是空壳**：`POST /api/java/execute/code` 与 `/upload` 读完参数、解析完类名，
+  直接 `return ResultDTO.success("")`。提交 `System.out.println("HELLO-FROM-EXECUTOR")`
+  拿回 `{"code":200,"msg":"操作成功","data":""}`，服务端日志里这行字出现 **0 次**——
+  代码从来没被执行过。
+- **真正干活的类全部零引用**：`JavaCodeExecutor`（1103 行）、`JavaCodeFormatter`（59 行）、
+  `JavaCodeValidator`（354 行）在 main 代码里没有任何地方调用。
+- **进程内执行方案的三个死结**：`System.setOut/System.setErr` 全局劫持输出（两个请求互相污染）；
+  JUL root logger 的 handler 也是全局的；`future.cancel(true)` 杀不掉卡在 `while(true)` 的线程，
+  `finally` 不执行，整个应用的 `System.out` 永久指向那个 Buffer，从此日志全丢；
+  提交 `System.exit` 直接关掉 Web 应用。
+- **配置绑错类型**：`allow-keywords: false` / `deny-keywords: false` 在 YAML 里是布尔字面量，
+  绑到 `String` 变成字符串 `"false"`，任何含 `false` 的源码都被拒；`allowKeywords` 从头到尾没人读。
+- **测试目录是实验场**：`*Example`/`MainMethodTest`/`SafeStringJavaCompiler*` 等 12 个类，
+  surefire 基本 0 条。
+- 其余：`ResultDTO` 是可变 POJO 但无调用方碰 setter；`BusinessException` 标 `@Data`；
+  `GetSystemInfo` 把 8080 写死在日志里；兜底异常处理器把 `e.getMessage()` 回给调用方，
+  `IllegalArgumentException` body 写 400 而 HTTP 是 200。
+
+处置：
+- **执行改到子进程**：新增 `core/JavaSourceRunner`。`Files.createTempDirectory("asura-code-")`
+  → 写 `类名.java` → `java.home/bin/javac -encoding UTF-8 -nowarn -d workDir` →
+  `java.home/bin/java -Xmx64m -XX:ActiveProcessorCount=1 -cp workDir 主类` → 清理目录。
+- **输出必须一边跑一边读**：`capture()` 用 `CompletableFuture` 起线程 `readLimited()`，
+  主线程同时 `waitFor(timeout)`；超时 `destroyForcibly()` + 再等 2 秒取残留输出。
+  先 `waitFor` 再读流，遇到输出超 64KB 管道满会直接死锁。
+- `readLimited()` 按**字符**读（`InputStreamReader(UTF-8)`），超 `maxOutputBytes` 继续读但丢弃，
+  末尾追加 `...（输出超过 N 字符，已截断）`；按字节截断会把汉字切成半个。
+- `scrub()` 把临时目录前缀从 javac 报错里抹掉：`/var/folders/.../asura-code-123/Typ.java:1`
+  → `Typ.java:1`。
+- `JavaCodeValidator` 重写为 javaparser AST 检查，返回 `List<String>`；注释写明这是黑名单、
+  挡不住恶意代码，真正隔离靠子进程 + 默认不开启。语法错误只保留"第几行第几列 + 期望什么"，
+  把 JavaParser 的 `Problem stacktrace` 截掉（原来一屏全是解析器堆栈）。
+- 新增 `config/CodeExecutorProperties`（record：`enabled` 默认 false、`timeout` 10s、
+  `maxOutputBytes` 16384、`maxSourceBytes` 65536，compact constructor 兜底）；删 `java.runner.security.*`。
+- controller 挂 `@ConditionalOnProperty(prefix="asura.code-executor", name="enabled", havingValue="true")`，
+  两个接口统一走一条 `execute(source, className, channel)`：大小检查 → 类名解析 → 校验 →
+  运行 → 成功 `ResultDTO.success(result)` / 失败 `ResultDTO.of(400, "编译失败"/"执行失败", result)`。
+- `ResultDTO` / `ExecuteResult` 改 record；`BusinessException` 去 `@Data`、`code` 改 `final`。
+- `GlobalExceptionHandler` 每类异常都成对定 body code 与 HTTP 状态码：新增
+  `NoResourceFoundException` → 404（开关关闭时路径没有映射，原来被兜底吞成 500）、
+  `IllegalArgumentException` → 400、上传超限 → 413；兜底只回 `requestId`，不再回 `e.getMessage()`。
+- `ClassNameResolver.resolveFromFileName` 拒空类名（只传 `.java` 能过 `endsWith` 检查，
+  切出来是空串，接着会去创建 `.java` 文件）；源码上限改成按 UTF-8 字节数与
+  `max-source-bytes` 对齐（原来拿 `length()` 字符数比字节数，中文源码被提前拒）。
+- 删 `JavaCodeExecutor`、`JavaCodeFormatter`、`enums/CodeType`、`HELP.md` 和测试目录 12 个类；
+  pom 删 `org.eclipse.jdt.core`、`caffeine`、`commons-codec`、`spotbugs`、
+  `javaparser-symbol-solver-core`，加 `spring-boot-configuration-processor`(optional) 并
+  **整份重写** `annotationProcessorPaths`（含 lombok），加 `spring-boot-restclient` /
+  `spring-boot-resttestclient`(test)。
+- `application.yaml` 重写：`server.port: ${SERVER_PORT:8170}`、multipart 256KB、
+  `management.endpoints.web.exposure.include: health,info,metrics`；新增 `application-dev.yaml`
+  （`enabled: true`、`timeout: 5s`）。
+- 新增 `JavaSourceRunnerTest`(6) + `JavaCodeValidatorTest`(9) + `ClassNameResolverTest`(12) +
+  `CodeExecutorPropertiesTest`(4) + `ExecuteEndpointIT`(7) + `ExecuteDisabledIT`(2)；写 8 节 README。
+
+实测（`--spring.profiles.active=dev`，8170）：
+- 正常执行 → `{"code":200,"data":{"success":true,"output":"HELLO-FROM-EXECUTOR\n第二行 中文\n","elapsedMs":3181}}`，
+  中文不乱码。
+- 类型错误 `int x = "abc"` → `{"code":400,"msg":"编译失败","data":{"compileError":"Typ.java:1: 错误: 不兼容的类型: String无法转换为int..."}}`，
+  **路径已抹掉**（原来是 `/var/folders/.../asura-code-1925164456097108130/Typ.java:1`）。
+- 死循环 → 3 秒超时后返回 `执行超时（3 秒），子进程已被强制结束`（wall time 4.3 秒 = 3 秒超时 + 1.3 秒编译），
+  随后 `/actuator/health` 仍 `{"status":"UP"}`，`ps` 里无 `-Xmx64m` 残留、无 `asura-code-*` 临时目录残留。
+- 输出 5000 行 → 回传 16407 字符（上限 16384 + 提示语），结尾 `...（输出超过 16384 字符，已截断）`。
+- `System.exit(0)` → `源码未通过校验：禁止调用 System.exit`（HTTP 200 / body 400）；
+  `Runtime.getRuntime().exec("ls")` → `禁止调用 Runtime.getRuntime`。
+- 语法错误消息从一屏解析器堆栈缩到 300 字符内的 `(line 1,col 64) Parse error. Found ";"...`。
+- 默认 profile（`enabled=false`）→ `/api/java/execute/code` 返回 **HTTP 404** +
+  `{"code":404,"msg":"接口不存在或未开启：api/java/execute/code"}`，日志里 0 条 ERROR；健康检查仍 UP。
+- `spring-configuration-metadata.json` 已生成：1 group / 4 属性，`enabled`(Boolean,false)、
+  `timeout`(Duration,"10s")、`max-output-bytes`(Integer,16384)、`max-source-bytes`(Integer,65536)。
+- `mvn test` 31 条全绿；`verify -Pintegration` 9 条全绿。
+- 踩坑：`@EventListener(ApplicationReadyEvent.class)` 的方法只能有一个参数（事件本身），
+  写成 `onApplicationReady(ApplicationContext)` 启动即崩 `IllegalStateException: argument type mismatch`。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
