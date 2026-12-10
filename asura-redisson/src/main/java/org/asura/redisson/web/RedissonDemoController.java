@@ -4,11 +4,14 @@ import org.asura.redisson.cache.RedissonCacheService;
 import org.asura.redisson.demo.DemoOrderService;
 import org.asura.redisson.executor.DistributedTaskService;
 import org.asura.redisson.interfaces.HelloService;
+import org.asura.redisson.interfaces.dto.HelloReply;
+import org.asura.redisson.interfaces.dto.HelloRequest;
 import org.asura.redisson.lock.DistributedLockService;
 import org.asura.redisson.lock.LockAcquisitionException;
 import org.asura.redisson.rate.RedissonRateLimiterService;
 import org.redisson.api.RedissonClient;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -119,10 +122,31 @@ public class RedissonDemoController {
 
     /** 远程服务：通过 Redis 调用注册了 HelloService 的实例。 */
     @GetMapping("/remote/hello")
-    public Map<String, Object> remoteHello(@RequestParam(defaultValue = "asura") String name) {
-        String reply = redissonClient.getRemoteService().get(HelloService.class)
-                .hello(Map.of("name", name));
-        return Map.of("reply", reply);
+    public HelloReply remoteHello(@RequestParam(defaultValue = "asura") String name,
+                                  @RequestParam(defaultValue = "1") int repeat) {
+        return remoteService().hello(new HelloRequest(name, repeat));
+    }
+
+    /** 远程服务的存活探测：返回服务端时刻与客户端时刻，差值是两端时钟偏差的粗估。 */
+    @GetMapping("/remote/ping")
+    public Map<String, Object> remotePing() {
+        long before = System.currentTimeMillis();
+        long server = remoteService().ping();
+        long after = System.currentTimeMillis();
+        return Map.of("serverTime", server,
+                "clientTime", after,
+                "roundTripMillis", after - before,
+                "clockSkewMillis", server - (before + after) / 2);
+    }
+
+    private HelloService remoteService() {
+        return redissonClient.getRemoteService().get(HelloService.class);
+    }
+
+    /** 契约参数在 DTO 紧凑构造器里校验，越界应当回 400 而不是让异常穿过框架变 500。 */
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<ProblemDetail> handleInvalidArgument(IllegalArgumentException e) {
+        return ResponseEntity.badRequest().body(ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, e.getMessage()));
     }
 
     @ExceptionHandler(LockAcquisitionException.class)

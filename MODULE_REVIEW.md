@@ -1325,7 +1325,7 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 
 4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
 
-处理进度：redis-reactive、ai、mybatis-plus 已修（详见下）。
+处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修（详见下）。
 
 #### asura-redis-reactive
 
@@ -1470,6 +1470,78 @@ ASCII 头写入 201 → 落库 `kate`。`./scripts/check-module-structure.sh asu
 
 留了一条边界没做：经过不解码头的网关时仍会再乱一次，这层还原只兜住"自家客户端直连"。README 里已写明操作人名字
 应当从认证上下文取、头里只放 id。
+
+#### asura-redisson-interface
+
+原状：整个模块只有一个文件——`HelloService`，一个方法 `String hello(Map<String, Object> map)`。
+被 `asura-redisson` 当远程服务契约用。模块的存在理由（契约必须独立于服务端实现）没有写在任何地方，
+接口本身是**反面教材**：`Map<String, Object>` 当参数，键名靠约定，客户端写错 `"nmae"` 编译期无事、
+服务端 `getOrDefault("name", "unknown")` 静默返回默认值，接口 200、数据是错的。
+
+重写：
+- `HelloService` 两个方法：`HelloReply hello(HelloRequest)` 与 `long ping()`（第二个方法用来证明"一个接口多个方法都能远程调"）
+- `dto/HelloRequest`（record，紧凑构造器校验：`name` 非空并 `strip`、`repeat` 限 1~10，另给 `HelloRequest.of(name)`）
+- `dto/HelloReply`（record：`text` + `servedBy` 实例标识 + `servedAt` `Instant`）
+- 接口 Javadoc 写清四条契约约束（只能是接口、参数要能被 codec 处理、不许出现服务端特有类型、方法必须可重复执行）
+- 新增 README：为什么必须单独成模块、三条硬约束、实测踩坑、上生产前要补的
+
+联动改 `asura-redisson`：`HelloServiceImpl` 实现新签名（`repeat` 拼接、`instanceId` 从 `${INSTANCE_ID}` 注入）、
+`RedissonDemoController` 改调用并新增 `GET /redisson/remote/ping`（返回服务端时刻、往返耗时、时钟偏差粗估）、
+`RedissonConfig` 给 codec 显式装配带 `JavaTimeModule` 的 ObjectMapper、`application-redisson.yml` 加 `asura.redisson.instance-id`。
+
+实测踩坑（这条是本轮最有价值的发现）：
+- **DTO 里一个 `Instant` 字段，能让整条远程服务通道废掉，而调用方只看到"超时"。**
+  把 `RedissonConfig` 临时改回 `new JsonJacksonCodec()`，`RemoteServiceIT` 四条全红，服务端抛的是
+  `InvalidDefinitionException: Java 8 date/time type java.time.Instant not supported by default`
+  （`through reference chain: RemoteServiceResponse["result"]->HelloReply["servedAt"]`）；
+  但客户端拿到的是 `RemoteServiceTimeoutException: No response after 30000ms`，
+  后续连返回值只有 `long` 的 `ping()` 都报 `No ACK response after 1000ms`。
+  一次序列化失败把整条通道打成不可用，客户端日志里没有根因。
+- **`asura.redisson.instance-id` 一开始写在 `spring:` 块里**（缩进 2 空格），成了 `spring.redisson.instance-id`，
+  测试断言 `servedBy` 拿到的是 `@Value` 的默认值 `local` 而不是配置里的 `asura-redisson-local`——
+  属性名对、层级错，Spring 不会报错。
+- **参数越界回 500**：`IllegalArgumentException` 从 DTO 构造器抛出后直接穿过框架。补了 `@ExceptionHandler`
+  映射到 `400` + `ProblemDetail`。
+
+测试：接口模块新增 `HelloRequestTest` 5 条（默认 repeat、`strip`、空白名、null 名、repeat 越界）；
+`asura-redisson` 新增 `RemoteServiceIT` 4 条（DTO 全字段往返含 `Instant`、`repeat` 生效、`ping` 返回服务端时钟、
+8 路并发调用不串结果）。`asura-redisson` 合计 4 单元 + 15 集成全绿。
+
+冒烟（jar，端口 8093，Redis 6380）：
+`GET /redisson/remote/hello?name=asura&repeat=2` →
+`{"text":"hello asura hello asura","servedBy":"asura-redisson-local","servedAt":"2026-12-10T00:59:22.385763Z"}`
+（时间是 ISO 字符串，说明 `WRITE_DATES_AS_TIMESTAMPS` 已关）；
+`GET /redisson/remote/ping` → `{"roundTripMillis":16,"clockSkewMillis":1,...}`；
+`?repeat=99` → 400 `{"detail":"repeat 必须在 1~10 之间，实际 99"}`。
+启动 4.4~4.7s。`./scripts/check-module-structure.sh asura-redisson asura-redisson-interface` 输出"合规"。
+
+顺带修的端口冲突：`asura-redisson` 与 `asura-custom-starter-test` 都写了 8092。实测证据——先用 8092 起一个实例，
+再起第二个：`Web server failed to start. Port 8092 was already in use.` 已把 `asura-redisson` 改到 **8093**。
+
+#### asura-test
+
+原状：7 个 Testcontainers 容器基类 + `Wait`，被 9 个模块的 22 个 `*IT` 继承、`Wait` 被 16 个文件引用。
+没有 README，没有自测。属于"大家都在用、但没人知道它到底怎么用"的基础设施。
+
+处置：它不是示例模块、不该去补业务代码，该补的是**契约文档 + 一致性**。三处动：
+- **补 README**（8 节）：模块解决什么（环境依赖/等异步/容器生命周期）、目录结构、三步用法、
+  七个基类各自注入什么属性（表格）、两个关键设计（JVM 级单例为什么不能加 `@Container`、
+  `disabledWithoutDocker` 为什么是"跳过"而不是"失败"）、实测踩坑、自测说明、上生产前要补的。
+- **`AbstractRedisIntegrationTest` 补日志**：另 6 个基类都有 `log.error("xxx 容器启动失败，测试将连接本地 ...")`，
+  只有 Redis 那个 `catch` 是空的。有 Docker 但镜像拉不下来时，测试会悄悄连 `127.0.0.1:6379`，
+  外部只看到一堆 `Connection refused`，没有那行日志根本查不到真实原因。
+- **补 `WaitTest`** 4 条：条件已成立立刻返回、真在轮询（计数 ≥ 2）而不是查一次、
+  超时抛 `AssertionError` 且消息含毫秒数与自定义文案、线程被中断时抛 `IllegalStateException` 而不是死循环。
+
+结论性判断（实测过、不改）：
+- **Kafka 不需要容器基类**。一开始以为"7 个中间件都有基类、唯独缺 Kafka"是缺口，看了 `asura-kafka` 的
+  `OrderEventFlowIT` 才确认它用 `@EmbeddedKafka`（进程内 KRaft）——启动比容器快、不占 Docker 资源，
+  是刻意的选择，不该被"统一"掉。
+- **容器基类自身不写自测**。测它们等于测 Testcontainers；它们的正确性由使用方模块的 IT 兜住——
+  任一基类注入错属性，对应的 22 个 IT 会立刻红。
+
+遗留：没有 MySQL 容器基类。`asura-mybatis-plus-*` 那几个模块用 H2 的 MySQL 兼容模式跑，
+真 MySQL 方言（`ON DUPLICATE KEY UPDATE`、字符集、锁行为）测不出来，已写进 README 第 8 节。
 
 ## 5. 全局待确认
 

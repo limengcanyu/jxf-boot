@@ -1,0 +1,133 @@
+# asura-test
+
+测试基座。给各模块的 `*IT` 提供两样东西：**Testcontainers 容器基类**（不用本机装 Redis/PostgreSQL/MongoDB…）
+和一个**轮询等待工具**（不用 `Thread.sleep` 等异步结果）。
+
+它不是示例模块，没有业务代码、也不打可执行 jar，以 `test` scope 被十几个模块引入。
+
+## 1. 这个模块解决什么
+
+集成测试最容易烂在三个地方，这里对每个都给了固定答案：
+
+1. **环境依赖**：测试要求本机装着 Redis、MySQL、Kafka，换台机器就跑不了。→ 容器基类把"要什么中间件"压进代码。
+2. **等异步结果**：消息消费、缓存失效这类断言天然滞后，于是到处 `Thread.sleep(2000)`——慢了不一定过、快了就红。
+   → `Wait.until(...)` 轮询到条件成立，超时给明确文案。
+3. **容器生命周期**：每个测试类各起一份容器，跑一轮测试十分钟；或者容器停了上下文还指着它，报 `Connection reset`。
+   → 容器是 **JVM 级单例**，整个测试 JVM 共用一份。
+
+## 2. 目录结构
+
+```
+asura-test/src/main/java/org/asura/test/
+├── Wait.java                                轮询等待
+└── container/
+    ├── AbstractRedisIntegrationTest.java          redis:7-alpine
+    ├── AbstractPostgresIntegrationTest.java       postgres:16-alpine
+    ├── AbstractMongoIntegrationTest.java          mongo:7（单节点副本集）
+    ├── AbstractElasticsearchIntegrationTest.java  elasticsearch:9.2.0（单节点、关安全）
+    ├── AbstractRabbitIntegrationTest.java         rabbitmq:4-management
+    ├── AbstractPulsarIntegrationTest.java         apachepulsar/pulsar:3.3.2
+    └── AbstractRocketMqIntegrationTest.java       apache/rocketmq:5.3.1（namesrv + broker 两容器）
+```
+
+## 3. 怎么用
+
+引入依赖（`test` scope）：
+
+```xml
+<dependency>
+    <groupId>io.github.jiangxingfeng</groupId>
+    <artifactId>asura-test</artifactId>
+    <version>${project.version}</version>
+    <scope>test</scope>
+</dependency>
+```
+
+然后继承基类、加 `@SpringBootTest`，**不要**自己写容器：
+
+```java
+@SpringBootTest
+class OrderCacheIT extends AbstractRedisIntegrationTest {
+
+    @Autowired OrderCacheService cache;
+
+    @Test
+    void cachedOrderExpires() {
+        Wait.until(() -> cache.get("order-1") == null, Duration.ofSeconds(5), "缓存没有被清掉");
+    }
+}
+```
+
+## 4. 每个基类注入什么
+
+| 基类 | 镜像 | 注入的属性 |
+|---|---|---|
+| `AbstractRedisIntegrationTest` | `redis:7-alpine` | `spring.data.redis.host` / `.port` |
+| `AbstractPostgresIntegrationTest` | `postgres:16-alpine` | `spring.datasource.url` / `.username` / `.password` / `.driver-class-name`（库 `asura_test`，账号 `asura/asura`） |
+| `AbstractMongoIntegrationTest` | `mongo:7` | `spring.mongodb.uri`（副本集，库 `asura_test`） |
+| `AbstractElasticsearchIntegrationTest` | `elasticsearch:9.2.0` | `spring.elasticsearch.uris`（单节点、`xpack.security` 关闭、`-Xms512m`） |
+| `AbstractRabbitIntegrationTest` | `rabbitmq:4-management` | `spring.rabbitmq.host` / `.port` / `.username` / `.password` |
+| `AbstractPulsarIntegrationTest` | `apachepulsar/pulsar:3.3.2` | `spring.pulsar.client.service-url` / `spring.pulsar.admin.service-url`，另有 `httpServiceUrl()` 给排查用 |
+| `AbstractRocketMqIntegrationTest` | `apache/rocketmq:5.3.1` | `asura.rocketmq.namesrv-addr` / `asura.rocketmq.trace-topic`，另有 `namesrvAddr()` |
+
+Kafka 是唯一的例外：`asura-kafka` 用 `spring-kafka-test` 的 `@EmbeddedKafka`（进程内 KRaft），不走容器。
+理由写在那个模块的 IT 里——Kafka 的嵌入式 broker 启动比容器快、且不占 Docker 资源，没必要统一。
+
+## 5. 两个关键设计
+
+**容器用静态字段手动 `start()`，不加 `@Container`。**
+`@Container` 的语义是"每个测试类前启动、类结束就停"。而 Spring 的 `ApplicationContext` 是**按配置缓存的**：
+第二个测试类即使拿到新容器，也可能复用第一个类建好的老上下文（里面存着旧端口），于是报 `Connection reset`。
+写成静态字段 + 手动 start，整个 JVM 只有一份容器，上下文缓存也不会指向死掉的端口。
+容器由 Testcontainers 的 Ryuk 在 JVM 退出时回收，不需要写 `@AfterAll` 手动停。
+
+**`@Testcontainers(disabledWithoutDocker = true)` + 启动失败返回 null。**
+没有 Docker 的环境（CI 跑纯单元测试、同事本地）应该是**跳过**而不是失败——一个业务用例的失败要能说明业务坏了，
+不能是因为没装 Docker。所以基类的 `startContainer()` 内部 catch 住异常、记一条 `log.error`，让属性退化到本地默认端口；
+正常情况下扩展会先跳过整个类。**日志不能省**：有 Docker 但镜像拉不下来时，测试会悄悄连本地端口，
+外部只看到一堆 `Connection refused`，没有那行日志就查不到真实原因。
+
+**超时后再补查一次是故意的。** 循环每 50ms 检查一轮，退出前那一刻可能刚好错过条件成立，
+所以超时之后无条件再查一次——减少"其实成了却报超时"的误判。真正超时的情况依然会抛，文案里带毫秒数与自定义信息。
+
+## 6. 实测踩过的坑
+
+**1. Redis 基类原来静默吞异常。** 另外六个基类都有 `log.error("xxx 容器启动失败，测试将连接本地 ...")`，
+只有 Redis 那个 `catch` 是空的。本地没 Redis 时表现为 `Unable to connect to Redis`，看不出"其实容器没起来"。
+已补齐日志。
+
+**2. RocketMQ 的 topic 必须带随机后缀。** `TRACE_TOPIC` 用 `System.nanoTime()` 的 36 进制拼后缀。
+反复跑同一个 topic 会读到上一次的消费位点，表现为"第一次跑通过、第二次跑一条消息都没消费到"。
+
+**3. 容器名只给最后的 DNS 名。** RocketMQ broker 的 `broker.conf` 里要写 namesrv 地址，
+用 `docker run --name rocketmq-namesrv` 起的容器，只有 `rocketmq-namesrv` 这个名字能被解析；
+如果 broker 里写的是别的别名（比如 `namesrv`），必须显式 `--network-alias`，否则 broker 启动日志报连不上 namesrv、
+容器却一直是 running，从外面完全看不出问题。
+
+**4. 别用 `withCreateContainerCmdModifier` 改 HostConfig。** 想映射固定端口时 `new HostConfig()` 会把
+Testcontainers 已经配好的网络一起覆盖掉，容器起来了但不在预期网络里，两边互相看不见。
+
+## 7. 测试
+
+`WaitTest` 4 条（`src/test/java/org/asura/test/WaitTest.java`）：条件已成立立刻返回、真在轮询而不是查一次、
+超时抛 `AssertionError` 且消息含毫秒数与自定义文案、线程被中断时抛 `IllegalStateException` 而不是死循环。
+
+容器基类本身不写自测——测它们等于测 Testcontainers。它们的正确性由**使用方模块的 IT** 兜住：
+`asura-redis` 6 个、`asura-redis-reactive` 1 个、`asura-redisson` 4 个、`asura-postgresql` 4 个、`asura-mongodb` 4 个、
+`asura-elasticsearch` 1 个、`asura-rabbitmq` 4 个、`asura-pulsar` 1 个、`asura-rocketmq` 1 个基类继承点，
+任一基类注入错属性，那些 IT 会立刻红。
+
+跑本模块测试：
+
+```
+mvn -B -pl asura-test -am test
+```
+
+## 8. 上生产前要补的
+
+- **镜像版本靠自觉对齐**。基类里写的是 `redis:7-alpine`、`postgres:16-alpine` 这类具体版本，
+  但和 `docker-compose`、部署环境用的版本是两处维护，容易漂。真要防漂，把镜像名提到父 POM 的 `properties` 里统一引用。
+- **没有 MySQL 基类**。`asura-mybatis-plus-*` 那几个模块用 H2 的 MySQL 兼容模式跑，
+  真要验证 MySQL 方言（`ON DUPLICATE KEY UPDATE`、字符集、锁行为），H2 是测不出来的，需要补一个 `AbstractMysqlIntegrationTest`。
+- **容器是串行共享的**。`mvn -T` 并行构建时，多个模块若同时继承同一个基类，会在各自的 JVM 里各起一份容器——
+  共享只在同一个 JVM 内成立。当前仓库不用 `-T`，暂不冲突。

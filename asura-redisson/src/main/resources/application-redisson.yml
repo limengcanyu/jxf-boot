@@ -1,5 +1,5 @@
 server:
-  port: 8092
+  port: 8093
 
 spring:
   data:
@@ -10,3 +10,7 @@ spring:
       # 这里保留 Boot 自己的客户端配置，避免两个客户端的行为不一致
       timeout: 3s
       connect-timeout: 3s
+asura:
+  redisson:
+    # 远程服务返回的实例标识：多实例部署时用它确认"这次调用被谁接走了"
+    instance-id: ${INSTANCE_ID:asura-redisson-local}

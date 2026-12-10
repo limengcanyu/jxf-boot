@@ -23,7 +23,7 @@ org.asura.redisson
 │   └── SumTask                 # 可序列化任务
 ├── remote
 │   ├── RemoteServiceRegistrar  # 把 HelloService 注册成远程服务
-│   └── HelloServiceImpl
+│   └── HelloServiceImpl        # 接口与 DTO 来自 asura-redisson-interface
 ├── demo/DemoOrderService       # @DistributedLock 示例
 └── web/RedissonDemoController
 ```
@@ -35,18 +35,20 @@ docker run -d --name asura-redisson-redis -p 6379:6379 redis:7-alpine
 mvn -pl asura-redisson -am spring-boot:run
 ```
 
-端口 8092（`asura-redis` 用 8091，避免同时启动冲突）。Redis 地址用 `REDIS_HOST` / `REDIS_PORT` 覆盖。
+端口 **8093**（原 8092 与 `asura-custom-starter-test` 撞了，已改；`asura-redis` 用 8091）。
+Redis 地址用 `REDIS_HOST` / `REDIS_PORT` 覆盖，默认 `127.0.0.1:6379`。
 
 ## 3. 接口
 
 | 场景 | 命令 | 观察点 |
 | :--- | :--- | :--- |
-| 注解锁 | 并发 `curl -X POST localhost:8092/redisson/lock/orders/O-1/pay` | 同一订单串行；不同订单号可并行 |
-| 抢占式锁 | `curl -X POST "localhost:8092/redisson/lock/try?name=job-1&waitMillis=0"` | 拿不到返回 409，不阻塞 |
-| 分布式 Map | `curl -X POST "localhost:8092/redisson/cache/demo/k1?value=v1&ttlSeconds=30"` | 返回 `ttlMillis`；GET 带命中与剩余 TTL |
-| 令牌桶 | `curl "localhost:8092/redisson/rate-limit?name=api&permits=3&windowSeconds=10"` | 超过配额返回 429 |
-| 分布式任务 | `curl -X POST "localhost:8092/redisson/tasks/sum?from=1&to=100"` | 返回 taskId 与结果 5050 |
-| 远程服务 | `curl "localhost:8092/redisson/remote/hello?name=asura"` | 通过 Redis 调用到注册的实例 |
+| 注解锁 | 并发 `curl -X POST localhost:8093/redisson/lock/orders/O-1/pay` | 同一订单串行；不同订单号可并行 |
+| 抢占式锁 | `curl -X POST "localhost:8093/redisson/lock/try?name=job-1&waitMillis=0"` | 拿不到返回 409，不阻塞 |
+| 分布式 Map | `curl -X POST "localhost:8093/redisson/cache/demo/k1?value=v1&ttlSeconds=30"` | 返回 `ttlMillis`；GET 带命中与剩余 TTL |
+| 令牌桶 | `curl "localhost:8093/redisson/rate-limit?name=api&permits=3&windowSeconds=10"` | 超过配额返回 429 |
+| 分布式任务 | `curl -X POST "localhost:8093/redisson/tasks/sum?from=1&to=100"` | 返回 taskId 与结果 5050 |
+| 远程服务 | `curl "localhost:8093/redisson/remote/hello?name=asura&repeat=2"` | 通过 Redis 调用到注册的实例，返回文本/实例 id/服务端时刻 |
+| 远程探测 | `curl "localhost:8093/redisson/remote/ping"` | 服务端时刻与往返耗时；`clockSkewMillis` 是两端时钟偏差的粗估 |
 
 ## 4. 关键设计说明
 
@@ -65,11 +67,22 @@ mvn -pl asura-redisson -am spring-boot:run
 **worker 线程池必须可关闭**。`Executors.newFixedThreadPool` 默认非守护线程，测试/JVM 退出会卡住；
 `TaskWorkerRegistrar` 用守护线程 + `@PreDestroy deregisterWorkers()`，否则 Redis 里会残留已死实例的 worker 记录。
 
-**编解码器换成 JSON**。Redisson 默认 Kryo，写进 Redis 是二进制，线上排障只能靠猜；
-`JsonJacksonCodec` 可读、可用 `redis-cli` 核对。代价是任务/缓存对象需要无参构造 + setter（或用 record + `@JsonCreator`）。
+**编解码器换成 JSON，并且必须自己装 JavaTimeModule**。Redisson 默认 Kryo，写进 Redis 是二进制，线上排障只能靠猜；
+`JsonJacksonCodec` 可读、可用 `redis-cli` 核对。但 `new JsonJacksonCodec()` 内部是**裸的 ObjectMapper**——
+`Instant`/`LocalDateTime` 一个都不认识，序列化直接抛 `InvalidDefinitionException`。
+所以 `RedissonConfig` 自己构了一个 ObjectMapper：注册 `JavaTimeModule`、关掉 `WRITE_DATES_AS_TIMESTAMPS`
+（否则写进 Redis 的是浮点秒数）。这条是远程服务踩出来的，见下一段。
 
-**远程服务不是 RPC 替代品**。它没有超时重试、没有负载均衡策略，消息在 Redis 里排队，Redis 挂了全断。
-只适合少量内部方法调用，对外接口仍应用 HTTP/gRPC。
+**远程服务的失败模式是"超时"，不是"报错"**。DTO 里有一个 `Instant` 字段没被 codec 支持，服务端抛了
+`InvalidDefinitionException`，但异常没有回到调用方——客户端等 30 秒拿到 `RemoteServiceTimeoutException`，
+之后连 `ping()` 都报 `No ACK response after 1000ms`。一次序列化失败把整条通道打成不可用，
+日志里只有"超时"两个字。所以远程服务的契约必须有集成测试兜住（`RemoteServiceIT`），不能只写单元测试。
+
+**契约放在 `asura-redisson-interface` 模块**。接口和 DTO 单独一个模块，调用方只依赖它，
+不用把服务端实现、Web 层、数据库驱动一起拉进来。设计约束和踩坑记录都在那个模块的 README 里。
+
+**远程服务不是 RPC 替代品**。它没有服务发现、没有负载均衡策略、不保证"恰好执行一次"（调用方超时会重发），
+消息在 Redis 里排队，Redis 挂了全断。只适合少量内部方法调用，对外接口仍应用 HTTP/gRPC。
 
 ## 5. 测试
 
@@ -79,7 +92,10 @@ mvn -pl asura-redisson -am verify -Pintegration  # 集成：Testcontainers 起 r
 ```
 
 集成测试覆盖：并发互斥（最大并发数=1）、等待超时失败、可重入、异常释放、缓存 TTL 与独立过期、
-令牌桶配额、任务序列化执行。容器基类见 `asura-test`。
+令牌桶配额、任务序列化执行、远程服务 DTO 字段往返与并发调用。容器基类见 `asura-test`。
+
+当前规模：4 条单元（`DistributedLockAspectTest`）+ 15 条集成（`DistributedLockIT` 4、`RedissonCacheIT` 3、
+`RedissonRateLimiterIT` 3、`DistributedTaskIT` 1、`RemoteServiceIT` 4）。
 
 ## 6. 上生产前请自查
 

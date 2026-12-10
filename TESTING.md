@@ -291,3 +291,24 @@
   ②**编码还原这类工具必须测"不该改的没改"**。只断言"`测试员` 还原成功"会漏掉一整类回归：
   换用默认的替换动作后，纯 ASCII 和 latin-1 值会被改成一串 `?` 而测试照样绿。
   `HeaderTextTest` 单独钉住"非法 UTF-8 原样返回"，用 `caf + (char) 0xE9` 这种不是合法 UTF-8 起始字节的输入。
+
+- `asura-test`：测试基座本身，4 条单元（`WaitTest`）。两条值得记住的：
+  ①**基类的容器必须是 JVM 级单例、不能加 `@Container`**。`@Container` 是"每个测试类起一份、类结束就停"，
+  而 Spring 的 `ApplicationContext` 按配置缓存——第二个测试类复用旧上下文时，里面的端口指向已经停掉的容器，
+  报出来的是一句莫名的 `Connection reset`。写成静态字段手动 `start()`，Ryuk 负责回收。
+  ②**"没有 Docker 就跳过"要靠扩展，不能只靠 `try/catch` 兜底**。`startContainer()` 里 catch 住异常返回 null、
+  属性退化到本地端口，只是让失败变成另一种失败（`Connection refused`）；真正让测试"跳过而不是红"的是
+  `@Testcontainers(disabledWithoutDocker = true)`。两者都要有，且 catch 里必须留 `log.error`，
+  否则"有 Docker 但镜像拉不下来"这条路径上没有任何线索。
+  另记一条判断：`asura-kafka` 用 `@EmbeddedKafka`（进程内 KRaft）而不用容器，是刻意的——启动更快、不占 Docker，
+  不该为了"七个基类统一步调"硬加一个 Kafka 基类。
+
+- `asura-redisson` + `asura-redisson-interface`：远程服务的契约与实现分两个模块，测试也分两层——
+  契约模块 5 条 DTO 单测（`HelloRequestTest`，校验规则在紧凑构造器里，客户端和服务端共用同一份），
+  服务模块 4 条 `RemoteServiceIT`（真经 Redis 发出去、由注册的实例执行、结果编码回来）。
+  最值得记的一条：**远程调用的失败模式是超时，不是报错**。DTO 里一个 `Instant` 字段没被 codec 支持，
+  服务端抛 `InvalidDefinitionException`，但这个异常不回到调用方——客户端等 30 秒拿 `RemoteServiceTimeoutException`，
+  之后连返回 `long` 的 `ping()` 都报 `No ACK response`。一次序列化失败废掉整条通道，日志里只有"超时"。
+  所以远程服务契约必须有**覆盖 DTO 每个字段**的集成测试；只测"能调通"不够，要断言 `servedAt` 这类字段往返不丢。
+  另一条：`@Value` 配的属性写在 YAML 里层级错了（本该顶层 `asura:`，写进 `spring:` 下），Spring 不报错，
+  只是悄悄用默认值——断言里带一个"配置确实生效"的具体值，才能发现这类问题。

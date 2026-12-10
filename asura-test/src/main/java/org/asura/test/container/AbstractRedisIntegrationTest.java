@@ -1,5 +1,7 @@
 package org.asura.test.container;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.GenericContainer;
@@ -26,6 +28,8 @@ public abstract class AbstractRedisIntegrationTest {
 
     protected static final int REDIS_PORT = 6379;
 
+    private static final Logger log = LoggerFactory.getLogger(AbstractRedisIntegrationTest.class);
+
     /** JVM 内共享，故意不加 @Container（见类注释）。 */
     private static final GenericContainer<?> REDIS = startContainer();
 
@@ -36,7 +40,9 @@ public abstract class AbstractRedisIntegrationTest {
             container.start();
             return container;
         } catch (RuntimeException e) {
-            // Docker 不可用：返回 null，由 @Testcontainers(disabledWithoutDocker = true) 跳过测试
+            // Docker 不可用：返回 null 兜底，正常情况下由 @Testcontainers(disabledWithoutDocker = true) 跳过测试。
+            // 但要留日志：万一是有 Docker 而镜像拉不下来，测试会悄悄连本地 6379，只看到一堆 Connection refused 却查不到原因。
+            log.error("Redis 容器启动失败，测试将连接本地 {}", REDIS_PORT, e);
             return null;
         }
     }
