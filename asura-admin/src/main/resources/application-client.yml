@@ -1,22 +1,37 @@
 server:
-  port: 8081
+  port: 8159
 
 spring:
   application:
-    name: akuma-admin-client
+    name: asura-admin-client
   boot:
     admin:
       client:
-        url: http://localhost:8080  # 服务端地址
+        url: ${ADMIN_SERVER_URL:http://localhost:8158}
+        # 注册时用自己的账号密码；监控端那套是控制台登录用的，两者不同
+        username: ${ADMIN_USER:admin}
+        password: ${ADMIN_PASSWORD:asura}
+        instance:
+          # 显式声明对外地址，避免在不同网络环境下上报 127.0.0.1 让监控端连不上
+          service-url: ${CLIENT_SERVICE_URL:http://localhost:8159}
+          management-base-url: ${CLIENT_SERVICE_URL:http://localhost:8159}
 
 management:
   endpoints:
     web:
       exposure:
-        include: "*"  # 暴露所有端点
+        # 只开控制台真正用得到的四项。
+        # 加 beans / configprops / threaddump / env / heapdump 等于把内部结构交出去：
+        # 监控端一旦没鉴权，这些端点就是匿名可读的。
+        include: health,info,metrics,loggers
   endpoint:
     health:
-      show-details: always  # 显示健康详情
+      show-details: always
   info:
     env:
-      enabled: true  # 启用环境信息
+      enabled: true
+
+info:
+  app:
+    name: ${spring.application.name}
+    description: 被 Spring Boot Admin 监控的示例应用

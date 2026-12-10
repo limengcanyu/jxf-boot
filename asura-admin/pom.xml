@@ -12,12 +12,16 @@
     <artifactId>asura-admin</artifactId>
 
     <!--
-        Spring Boot Admin 示例合集（监控端与被监控端必须分两个进程启动）：
-        - org.asura.admin.server  @EnableAdminServer，默认 8080，profile=server（默认）
-        - org.asura.admin.client  注册到服务端，默认 8081，profile=client
-        先起 server，再用 spring.profiles.active=client 起 client。
-        client 侧带 spring-boot-starter-security，合并后它会对 server 也生效，
-        故在 application-server.yml 里排除 SecurityAutoConfiguration，保持 server 无登录页的原有行为。
+        Spring Boot Admin 示例合集。监控端与被监控端的依赖完全不同（前者要 admin-server，
+        后者要 admin-client），但拆成两个模块会让"同一套东西的两面"散在仓库两处，
+        因此保持一个模块、打两个 jar：
+
+        - 监控端 org.asura.admin.server.AsuraAdminServerApplication，端口 8158
+          -> asura-admin-<version>.jar
+        - 被监控端 org.asura.admin.client.AsuraAdminClientApplication，端口 8159
+          -> asura-admin-<version>-client.jar
+
+        先起监控端，再起被监控端，浏览器打开 http://localhost:8158（admin/asura）。
     -->
     <dependencies>
         <dependency>
@@ -44,6 +48,12 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-restclient</artifactId>
         </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -51,9 +61,28 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <!-- 默认 execution 继承自父 POM，产出监控端 jar -->
                 <configuration>
                     <mainClass>org.asura.admin.server.AsuraAdminServerApplication</mainClass>
                 </configuration>
+                <executions>
+                    <!--
+                        同一个模块里有两个入口类，java -jar 只能跑一个，
+                        所以额外打一个带 client classifier 的可执行 jar。
+                        监控端：asura-admin-<version>.jar
+                        被监控端：asura-admin-<version>-client.jar
+                    -->
+                    <execution>
+                        <id>repackage-client</id>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                        <configuration>
+                            <classifier>client</classifier>
+                            <mainClass>org.asura.admin.client.AsuraAdminClientApplication</mainClass>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

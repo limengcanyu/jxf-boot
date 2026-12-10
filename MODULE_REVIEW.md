@@ -2128,6 +2128,47 @@ prod（8157，启动 4.93 秒）：**7 个端点**、`/actuator/env` 返回 404�
 自查时发现 `DemoHealthIndicator` 用 `Instant.EPOCH` 算 uptime，减出来是 Unix 时间戳
 （`1796894886s`），改成记录启动时间后为 `15s`。
 
+#### asura-admin
+
+原状：2 个启动类、4 个类、3 个配置文件、2 条 `contextLoads`。
+
+- **"被监控端"其实是一个完整的监控端**。只有一个启动类 `AsuraAdminServerApplication`
+  带 `@EnableAdminServer`，靠 `--spring.profiles.active=client` 起第二个进程，
+  而 profile 换不掉类上的注解。实测 8159 端口上 `<title>Spring Boot Admin</title>`、
+  `/instances` 返回 200 —— 两个监控端。`AsuraAdminClientApplication` 从未被当作入口使用
+  （pom 的 `mainClass` 只指 server）。
+- **被监控端也挂着默认登录页**。共享 pom 里的 `spring-boot-starter-security` 对两边都生效，
+  client 侧被 401 挡住。症状：注册成功、状态 UP，但控制台上**只有 `health` 一个端点**，
+  因为 `/actuator` 索引 401，SBA 探测不到其余端点。
+- **`management.endpoints.web.exposure.include: "*"`**：实测被监控端上报 **12 个端点**，
+  含 `beans` `configprops` `threaddump` `sbom` `env` `mappings` `scheduledtasks`。
+- **监控端零鉴权**。`SecurityPermitAllConfig` 的 `anyRequest().permitAll()` 让 8158 完全敞开，
+  而它把上面那 12 个端点原样代理出来；`/instances` 还会返回被监控端的
+  `diskSpace.details.path`（本机绝对路径）、磁盘容量、SSL 证书链。
+- `spring.application.name` 是 `akuma-admin-server` / `akuma-admin-client`（旧项目名残留）；
+  端口 8080 / 8081 与既有模块冲突。
+
+处置：
+- 两个角色各用一个启动类，profile 写死在各自的 `main` 里，不再靠外部参数猜；
+  pom 加一个 `classifier=client` 的 repackage execution，打第二个 jar
+  `asura-admin-<version>-client.jar`。
+- 监控端配 HTTP Basic（`AdminServerSecurityConfig`，默认 `admin`/`asura`，可用
+  `ADMIN_USER`/`ADMIN_PASSWORD` 覆盖）；放行静态资源与 `POST /instances`（注册接口带的是
+  被监控端自己的凭据，走 CSRF 会 403，实例永远注册不上）。
+- 被监控端加 `@Order(HIGHEST_PRECEDENCE)` 的 `permitAll` 链，并排除
+  `UserDetailsServiceAutoConfiguration`（只为了不再打印那句误导人的 "Using generated
+  security password"）。
+- 被监控端端点收敛到 `health,info,metrics,loggers`；新增 `DemoController` 与
+  `asura.admin.client.hello` 计数器，让控制台的 Metrics 页有东西可看。
+- `spring.application.name` 改 `asura-admin` / `asura-admin-client`；端口改 8158 / 8159。
+- 新增 `AdminServerSecurityIT`(4)、`AdminClientRegistrationIT`(4)，删两条 `contextLoads`。
+- 写 8 节 README。
+
+实测：`mvn test` 0 条；`verify -Pintegration` 8 条全绿。冒烟：监控端 8158 启动 8.66 秒，
+匿名 `/` 与 `/instances` 均 401，带凭据 `name=asura-admin-client`、`status=UP`、
+端点 `['loggers','health','metrics','info']`；被监控端 8159 启动 8.47 秒，首页 404
+（不再是监控端）、`/api/hello/rock` 返回 record、`asura.admin.client.hello` 计数 2.0。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

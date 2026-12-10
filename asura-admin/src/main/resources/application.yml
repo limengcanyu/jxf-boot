@@ -1,3 +1,10 @@
-spring.application.name: akuma-admin-server
-# server（监控端，8080，默认） / client（被监控端，8081）
-spring.profiles.active: server
+spring:
+  application:
+    name: asura-admin
+  # profile（server / client）由各自的启动类设定，见启动类的 main 方法。
+  # 这里不写默认值：两个 jar 的角色是固定的，不该靠外部参数猜。
+  boot:
+    admin:
+      client:
+        username: ${ADMIN_USER:admin}
+        password: ${ADMIN_PASSWORD:asura}

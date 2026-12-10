@@ -1,5 +1,16 @@
 server:
-  port: 8080
+  port: 8158
 
-# client 侧的 spring-boot-starter-security 在本模块共享 classpath，
-# 监控端的放行策略见 org.asura.admin.server.config.SecurityPermitAllConfig
+spring:
+  security:
+    user:
+      # 控制台的登录账号。改成环境变量再上线，别把默认值带到生产。
+      name: ${ADMIN_USER:admin}
+      password: ${ADMIN_PASSWORD:asura}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # 监控端自己只需要健康与信息；它给别人看的端点是从被监控端转发的
+        include: health,info
