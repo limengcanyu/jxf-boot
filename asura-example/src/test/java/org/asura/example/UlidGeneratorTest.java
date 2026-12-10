@@ -1,0 +1,62 @@
+package org.asura.example;
+
+import org.junit.jupiter.api.Test;
+
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** {@link UlidGenerator} 的纯单元测试：长度、时区换算、时间往返。 */
+class UlidGeneratorTest {
+
+    @Test
+    void generates26CharUlid() {
+        String ulid = UlidGenerator.generate();
+        assertEquals(26, ulid.length(), "ULID 的固定长度是 26 个 Crockford Base32 字符");
+        assertTrue(UlidGenerator.isValid(ulid));
+    }
+
+    @Test
+    void fixedTimeRoundTripsInDefaultZone() {
+        LocalDateTime time = LocalDateTime.of(2024, 1, 1, 8, 0, 0);
+        String ulid = UlidGenerator.generate(time);
+
+        assertEquals(time, UlidGenerator.parse(ulid), "同一时区下时间应精确还原到毫秒");
+    }
+
+    @Test
+    void sameInstantInDifferentZonesProducesSameUlid() {
+        // 北京时间 2024-01-01 08:00 与 UTC 2024-01-01 00:00 是同一时刻
+        String fromChina = UlidGenerator.generate(LocalDateTime.of(2024, 1, 1, 8, 0), UlidGenerator.DEFAULT_ZONE);
+        String fromUtc = UlidGenerator.generate(LocalDateTime.of(2024, 1, 1, 0, 0), ZoneId.of("UTC"));
+
+        assertEquals(fromChina.substring(0, 10), fromUtc.substring(0, 10),
+                "ULID 前 10 位是时间戳，同一时刻必须一致");
+    }
+
+    @Test
+    void parsesIntoRequestedZone() {
+        String ulid = UlidGenerator.generate(LocalDateTime.of(2024, 1, 1, 0, 0), ZoneId.of("UTC"));
+        LocalDateTime newYork = UlidGenerator.parse(ulid, ZoneId.of("America/New_York"));
+
+        // 2024-01-01 00:00 UTC = 2023-12-31 19:00 EST
+        assertEquals(LocalDateTime.of(2023, 12, 31, 19, 0), newYork);
+    }
+
+    @Test
+    void parseInstantReturnsUtcSameAsParse() {
+        String ulid = UlidGenerator.generate(LocalDateTime.of(2024, 1, 1, 8, 0), UlidGenerator.DEFAULT_ZONE);
+
+        // 北京时间 2024-01-01 08:00 == UTC 2024-01-01 00:00
+        assertEquals("2024-01-01T00:00:00Z", UlidGenerator.parseInstant(ulid).toString());
+    }
+
+    @Test
+    void rejectsMalformedUlid() {
+        assertFalse(UlidGenerator.isValid("too-short"));
+        assertFalse(UlidGenerator.isValid("IIIIIIIIIIIIIIIIIIIIIIIIII"));
+    }
+}

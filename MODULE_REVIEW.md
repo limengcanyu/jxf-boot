@@ -1325,7 +1325,7 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 
 4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
 
-处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j、temporal 已修（详见下）。
+处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j、temporal、example 已修（详见下）。
 
 #### asura-redis-reactive
 
@@ -1671,6 +1671,47 @@ curl 连打 `/ratelimiter/limiter1` 5 次 → 200/200/200/429/429；连打熔断
 小额订单 `PAID`、含 `fail` 订单 `WAITING_REFUND_CONFIRM` → 发 `confirmRefund:true` → `REFUND_INITIATED`、
 5000 元订单 `WAITING_RISK_APPROVAL` → `approveRisk:true` → `PAID`、`approveRisk:false` → `RISK_REJECTED`、
 空 `orderId` → 400。`./scripts/check-module-structure.sh asura-temporal` → 合规。
+
+#### asura-example
+
+原状：`logback.xml` 用 tlog 的 `AspectLogbackEncoder`；`LogAspect` 的 `@Component` 被注释、切点写的是
+`com.spring.boot.example..*`（作者旧包名），切面从未生效，异常分支还用 `log.info` 打堆栈；
+`FileUploadController` 直接拿 `getOriginalFilename()` 拼路径、异常 `printStackTrace()`；
+`file.upload-dir` 硬编码 `/Users/rock/IdeaProjects`；端口 8091 与 `asura-arthas`、`asura-redis` 冲突；
+另有一个名为 `application---.properties` 的文件（永远不会被加载）；测试是空壳 `contextLoads`。
+
+全仓回归报 1 个错误，根因比"配置写错"深一层：
+
+`NoClassDefFoundError: Could not initialize class org.slf4j.MarkerFactory`
+→ `NoSuchFieldError: AspectLogbackLayout does not have member field 'java.util.Map defaultConverterMap'`。
+
+tlog 2.0.0 的 `AspectLogbackLayout` 继承的是 logback 1.4 的 `PatternLayoutBase`，本项目跑 logback 1.6.6，
+该基类已把 `defaultConverterMap` 字段换成 `getDefaultConverterSupplierMap()` 抽象方法。tlog 最新版就是 2.0.0，
+没有修复版本——**只要保留 tlog 的 logback 增强，这个模块在 logback 1.6 上永远起不来**。
+
+处置：
+- 删 `tlog-all-spring-boot-starter` 依赖与 `asura-bom` 里的版本管理（全仓仅此一处使用）。
+- 删 `logback.xml` 与 `application---.properties`，改为 `logback-spring.xml`（console appender，
+  `%X{traceId:--}`，不写 `%pid`——Boot 4 的 logback 不注册该转换词）。
+- 新增 `TraceIdFilter`：上游带 `X-Trace-Id` 则沿用，否则用 ULID 生成；写 MDC + 回写响应头；
+  `finally` 里 `MDC.remove`（Tomcat 线程复用，不清会串号）。
+- `LogAspect` 启用 `@Component`、切点改 `org.asura.example..*Controller.*(..)`、异常改 `log.error`、
+  参数用 `Arrays.toString`（原来 `arg.toString()` 遇 null 参数会 NPE）。
+- `FileUploadController` 新增 `safeName()`：同时按 `/` 与 `\` 切分（macOS 上 `Paths.get().getFileName()`
+  不认 `\`），过滤控制字符，`resolve` 后再校验 `startsWith(uploadRoot)`；异常改 `log.error`。
+- `AppConfig` 线程池 `50/200/500 + CallerRunsPolicy` → `4/8/200 + AbortPolicy`；去掉手动 `initialize()`。
+- 配置：端口 8144、`spring.application.name` 改 `asura-example`、`file.upload-dir` 改
+  `${FILE_UPLOAD_DIR:${java.io.tmpdir}/asura-uploads}`；删掉 pom 里没用到的 `knife4j-...version` 属性。
+- `UlidGenerator.isValid` 补 Crockford Base32 正则（`Ulid.from("IIII...")` 不抛异常，只靠 try/catch
+  会把 `I/L/O/U` 判成合法）；新增 `parseInstant` 统一 UTC 口径（原来 ULID 返回北京时间、UUID v7 返回 UTC）。
+- 删两个工具类的 `main` 演示方法与空壳测试，新增 `UuidV7UtilsTest`(5) + `UlidGeneratorTest`(6) +
+  `FileUploadControllerTest`(8，`@TempDir` + `MockMultipartFile`) + `ExampleControllerTest`(3)。
+- 写 8 节 README。
+
+实测：`mvn test` 22 条绿。启动 3.41 秒；curl `/example/hello` 返回 `X-Trace-Id` 且日志同一 traceId；
+带 `X-Trace-Id: my-custom-trace-123` 请求时日志与响应头都沿用该值；`/example/id/uuid7`、`/example/id/ulid`
+时间口径同为 UTC；上传 `../../etc/passwd` 落盘为 `<uuid>_passwd`，未逃出上传目录；空文件 400；多文件 207 逻辑正确；
+`/doc.html`、`/v3/api-docs`、`/swagger-ui/index.html` 均 200。`./scripts/check-module-structure.sh asura-example` → 合规。
 
 ## 5. 全局待确认
 

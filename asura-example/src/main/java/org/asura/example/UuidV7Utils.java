@@ -2,11 +2,15 @@ package org.asura.example;
 
 import com.fasterxml.uuid.Generators;
 
-import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.util.UUID;
 import java.time.Instant;
+import java.util.UUID;
 
+/**
+ * UUID v7 工具：48 位毫秒时间戳 + 版本位 + 随机位，生成即有序，适合做数据库主键。
+ *
+ * <p>原类里带一个 {@code main} 演示方法，用 {@code System.out} 打印示例值；
+ * 现在由 {@code UuidV7UtilsTest} 覆盖同样的场景，演示代码删掉。
+ */
 public class UuidV7Utils {
 
     /**
@@ -63,24 +67,4 @@ public class UuidV7Utils {
             return false; // 格式错误
         }
     }
-
-    public static void main(String[] args) {
-        // 生成 UUID v7 对象
-        UUID uuid = UuidV7Utils.generate();
-        System.out.println("UUID v7 对象: " + uuid);
-
-        // 生成 UUID v7 字符串
-        String uuidStr = UuidV7Utils.generateString();
-        System.out.println("UUID v7 字符串: " + uuidStr); // 示例：018e9b1a-2d3e-7f8a-9b0c-1d2e3f4a5b6c
-
-        // 解析生成时间
-        Instant generateTime = UuidV7Utils.parseInstant(uuid);
-        System.out.println("生成时间（UTC）: " + generateTime); // 示例：2024-09-06T10:15:30.123Z
-
-        Instant utcInstant = UuidV7Utils.parseInstant(uuid);
-        LocalDateTime chinaTime = LocalDateTime.ofInstant(utcInstant, ZoneId.of("Asia/Shanghai"));
-        System.out.println("生成时间（中国区）: " + chinaTime);
-    }
-
 }
-

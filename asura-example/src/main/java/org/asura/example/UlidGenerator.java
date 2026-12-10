@@ -7,6 +7,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.Instant;
+import java.util.regex.Pattern;
 
 /**
  * ULID生成工具类
@@ -65,9 +66,30 @@ public class UlidGenerator {
     }
 
     /**
-     * 验证ULID格式是否合法
+     * Crockford Base32 字母表：去掉了 I、L、O、U 四个易混淆字符。
+     */
+    private static final Pattern ULID_PATTERN = Pattern.compile("[0-9A-HJKMNP-TV-Z]{26}");
+
+    /**
+     * 解析 ULID 内嵌的毫秒时间戳，返回 UTC 的 {@link Instant}。
+     *
+     * <p>{@link #parse(String)} 返回的是本地时区的 {@code LocalDateTime}，
+     * 拿去做接口返回值会和 UUID v7 的 UTC 口径对不上。
+     */
+    public static Instant parseInstant(String ulid) {
+        return Instant.ofEpochMilli(Ulid.from(ulid).getTime());
+    }
+
+    /**
+     * 验证 ULID 格式是否合法。
+     *
+     * <p>必须先按字母表校验：{@code Ulid.from("IIII...")} 在 ulid-creator 里不会抛异常，
+     * 只靠 try/catch 会把一堆非法输入判成合法。
      */
     public static boolean isValid(String ulid) {
+        if (ulid == null || !ULID_PATTERN.matcher(ulid).matches()) {
+            return false;
+        }
         try {
             Ulid.from(ulid);
             return true;
@@ -75,29 +97,4 @@ public class UlidGenerator {
             return false;
         }
     }
-
-
-    public static void main(String[] args) {
-        // 1. 使用默认中国时区生成ULID（最常用）
-        String defaultUlid = UlidGenerator.generate();
-        System.out.println("默认中国时区ULID：" + defaultUlid);
-        LocalDateTime defaultTime = UlidGenerator.parse(defaultUlid);
-        System.out.println("解析为中国时间：" + defaultTime);
-
-        // 2. 基于指定中国时间生成ULID
-        LocalDateTime chinaTime = LocalDateTime.of(2024, 1, 1, 8, 0, 0);
-        String chinaUlid = UlidGenerator.generate(chinaTime);
-        System.out.println("指定中国时间生成的ULID：" + chinaUlid);
-
-        // 3. 使用UTC时区生成ULID
-        LocalDateTime utcTime = LocalDateTime.of(2024, 1, 1, 0, 0, 0);
-        String utcUlid = UlidGenerator.generate(utcTime, ZoneId.of("UTC"));
-        System.out.println("UTC时区生成的ULID：" + utcUlid);
-
-        // 4. 将ULID解析为纽约时间
-        LocalDateTime newYorkTime = UlidGenerator.parse(utcUlid, ZoneId.of("America/New_York"));
-        System.out.println("解析为纽约时间：" + newYorkTime);
-    }
-
 }
-

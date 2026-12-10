@@ -27,7 +27,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-auto-configuration` | `spring-boot-autoconfigure` | 自定义自动配置类示例 |
 | `asura-custom-starter` | `spring-boot-autoconfigure` | 可复用 starter 骨架：`@AutoConfiguration` + record 配置 + `acme.enabled` 开关 + 配置元数据，只依赖 autoconfigure 不引 web |
 | `asura-custom-starter-test` | 引用 `asura-custom-starter` | starter 的使用方示例：`ObjectProvider` 取可选 Bean、`ProblemDetail` 错误体、开关关闭返回 503（端口 8092） |
-| `asura-example` | TLog、Knife4j | 通用示例：文件上传、UUIDv7、ULID、日志切面 |
+| `asura-example` | Knife4j / SpringDoc | 通用示例：UUID v7 与 ULID、文件上传（防路径穿越）、traceId 贯穿的日志切面（端口 8144） |
 
 ### 2.3 Web 与接口层
 

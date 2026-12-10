@@ -1,5 +1,7 @@
 package org.asura.example;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -8,92 +10,112 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
+/**
+ * 文件上传示例。
+ *
+ * <p>原实现有两类问题：一是 {@code e.printStackTrace()} 把异常打到 stdout、丢了日志框架（容器里查不到）；
+ * 二是文件名直接用 {@code file.getOriginalFilename()} 拼路径，客户端传 {@code ../../etc/passwd}
+ * 就能写到目录外。现在统一走 {@link #safeName(String)} 清洗，并且落盘用 {@code resolve} 之后再校验
+ * 结果仍在根目录内。
+ */
 @RestController
 public class FileUploadController {
 
-    // 从配置文件中获取文件存储目录
-    @Value("${file.upload-dir:uploads}")
-    private String uploadDir;
+    private static final Logger log = LoggerFactory.getLogger(FileUploadController.class);
 
+    private final Path uploadRoot;
+
+    public FileUploadController(@Value("${file.upload-dir:${java.io.tmpdir}/asura-uploads}") String uploadDir) {
+        this.uploadRoot = Paths.get(uploadDir).toAbsolutePath().normalize();
+    }
+
+    /** 单文件上传。 */
     @PostMapping("/upload")
     public ResponseEntity<String> uploadFile(@RequestParam("file") MultipartFile file) {
         if (file.isEmpty()) {
             return ResponseEntity.badRequest().body("请选择要上传的文件");
         }
-
         try {
-            // 生成唯一的文件名
-            String fileName = UUID.randomUUID().toString() + "_" + file.getOriginalFilename();
-            Path uploadPath = Paths.get(uploadDir);
-
-            // 检查上传目录是否存在，不存在则创建
-            if (!Files.exists(uploadPath)) {
-                Files.createDirectories(uploadPath);
-            }
-
-            // 构建文件存储路径
-            Path filePath = uploadPath.resolve(fileName);
-            file.transferTo(filePath);
-
-            return ResponseEntity.ok("文件上传成功，文件名: " + fileName);
+            String storedName = store(file);
+            return ResponseEntity.ok("文件上传成功，文件名: " + storedName);
         } catch (IOException e) {
-            e.printStackTrace();
+            log.error("文件上传失败，原始文件名={}", file.getOriginalFilename(), e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("文件上传失败");
         }
     }
 
+    /** 多文件上传，部分失败返回 207。 */
     @PostMapping("/upload-multiple")
     public ResponseEntity<Map<String, Object>> uploadMultipleFiles(@RequestParam("files") MultipartFile[] files) {
-        Map<String, Object> response = new HashMap<>();
-        List<String> uploadedFiles = new ArrayList<>();
-        List<String> failedFiles = new ArrayList<>();
-
         if (files == null || files.length == 0) {
             return ResponseEntity.badRequest().body(Map.of("message", "请选择要上传的文件"));
         }
 
-        Path uploadPath = Paths.get(uploadDir);
-        try {
-            // 检查上传目录是否存在，不存在则创建
-            if (!Files.exists(uploadPath)) {
-                Files.createDirectories(uploadPath);
+        List<String> uploadedFiles = new ArrayList<>();
+        List<String> failedFiles = new ArrayList<>();
+        for (MultipartFile file : files) {
+            if (file.isEmpty()) {
+                failedFiles.add(file.getOriginalFilename());
+                continue;
             }
-
-            for (MultipartFile file : files) {
-                if (file.isEmpty()) {
-                    failedFiles.add(file.getOriginalFilename());
-                    continue;
-                }
-
-                try {
-                    // 生成唯一的文件名
-                    String fileName = UUID.randomUUID() + "_" + file.getOriginalFilename();
-                    Path filePath = uploadPath.resolve(fileName);
-                    file.transferTo(filePath);
-                    uploadedFiles.add(fileName);
-                } catch (IOException e) {
-                    failedFiles.add(file.getOriginalFilename());
-                }
+            try {
+                uploadedFiles.add(store(file));
+            } catch (IOException e) {
+                log.error("文件上传失败，原始文件名={}", file.getOriginalFilename(), e);
+                failedFiles.add(file.getOriginalFilename());
             }
-
-            response.put("uploadedFiles", uploadedFiles);
-            response.put("failedFiles", failedFiles);
-            if (failedFiles.isEmpty()) {
-                return ResponseEntity.ok(response);
-            } else {
-                return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT).body(response);
-            }
-        } catch (IOException e) {
-            response.put("message", "文件上传失败，创建目录时出错");
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
         }
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("uploadedFiles", uploadedFiles);
+        response.put("failedFiles", failedFiles);
+        return failedFiles.isEmpty()
+                ? ResponseEntity.ok(response)
+                : ResponseEntity.status(HttpStatus.MULTI_STATUS).body(response);
     }
 
+    /**
+     * 落盘并返回实际存储名。
+     *
+     * @throws IOException 目录创建或写文件失败
+     */
+    String store(MultipartFile file) throws IOException {
+        Files.createDirectories(uploadRoot);
+        String storedName = UUID.randomUUID() + "_" + safeName(file.getOriginalFilename());
+        Path target = uploadRoot.resolve(storedName).normalize();
+        if (!target.startsWith(uploadRoot)) {
+            // resolve 之后仍要校验，避免符号链接或特殊字符绕过
+            throw new IllegalArgumentException("非法文件名: " + file.getOriginalFilename());
+        }
+        file.transferTo(target);
+        return storedName;
+    }
+
+    /**
+     * 只保留文件名本身，去掉任何目录成分和控制字符，防止路径穿越。
+     */
+    static String safeName(String originalFilename) {
+        if (originalFilename == null || originalFilename.isBlank()) {
+            return "unnamed";
+        }
+        // 不能只靠 Paths.get().getFileName()：在 Linux/macOS 上 '\\' 不是分隔符，
+        // 客户端传来 Windows 路径时整串会被当成一个文件名
+        String name = originalFilename;
+        int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+        if (slash >= 0) {
+            name = name.substring(slash + 1);
+        }
+        name = name.replaceAll("[*?\"<>|\\p{Cntrl}]", "_").trim();
+        return name.isBlank() || ".".equals(name) || "..".equals(name) ? "unnamed" : name;
+    }
 }
