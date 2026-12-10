@@ -113,7 +113,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-monitor` | Actuator、Micrometer、Prometheus | 健康检查、指标暴露与 Prometheus 注册表 |
+| `asura-monitor` | Actuator、Micrometer、Prometheus | 端点暴露策略（`dev` 全开 20 个 / `prod` 只留 `health,info,metrics,prometheus`）、自定义 `HealthIndicator` 与 `InfoContributor`、业务指标（端口 8156） |
 | `asura-log` | Micrometer、Logback | 请求耗时指标（`http.request.*`）、慢请求事件告警、按 key 脱敏的请求日志；`request.monitor.*` 配置（端口 8155） |
 | `asura-logstash` | logstash-logback-encoder | JSON 日志输出到 Logstash（TCP）；`dev` 只打控制台，`prd` 才发 Logstash，MDC 的 `traceId` 作为顶层字段（端口 8154） |
 | `asura-skywalking` | SkyWalking Toolkit | 链路埋点与 TraceId 日志 |

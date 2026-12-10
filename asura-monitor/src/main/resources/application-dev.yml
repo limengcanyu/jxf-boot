@@ -1,0 +1,20 @@
+# 本地开发：所有端点都开，值也不脱敏，看得清楚最重要。
+management:
+  endpoints:
+    web:
+      exposure:
+        include: "*"
+  endpoint:
+    health:
+      show-details: always
+    env:
+      show-values: always
+    configprops:
+      show-values: always
+  info:
+    env:
+      enabled: true
+
+logging:
+  level:
+    org.asura.monitor: debug

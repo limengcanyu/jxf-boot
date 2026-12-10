@@ -144,6 +144,11 @@
   直接断言数值单位（602ms 必须是 0.602 秒，不是 602）；"日志里到底写了什么"用
   logback `ListAppender` 抓日志行来断言（状态码对不对、密码有没有出现）。
   只看接口返回值测不出这两类问题——它们错的时候接口一样返回 200。
+- `asura-monitor`：已整改完成，`ProdExposureIT`(3) + `DemoEndpointsIT`(5)，全在 `verify`
+  阶段（本模块没有能脱离 Spring 测的东西）。可作**配置差异**的参考样例：同一份代码用
+  `@SpringBootTest(properties = "spring.profiles.active=prod")` 起第二个上下文，
+  直接断言"prod 下 `/actuator/env` 是 404、dev 下是 200"——这类"某个 profile 千万别开"的约定，
+  靠 review 记不住，靠一条断言才守得住。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

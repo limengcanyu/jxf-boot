@@ -1,0 +1,9 @@
+spring:
+  application:
+    name: asura-monitor
+  profiles:
+    # dev：端点全开，本地方便看；prod：只留需要的，详情不外露。
+    active: ${PROFILE:dev}
+
+server:
+  port: 8156

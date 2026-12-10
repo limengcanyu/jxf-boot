@@ -1,0 +1,18 @@
+# 生产视角：只暴露"给机器看"的那几个端点。env / configprops / beans / threaddump
+# 这类内部结构端点一律不开——它们会把磁盘路径、Bean 名、线程栈、全部配置项交出去。
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      # 未认证只能看到 {"status":"UP"}，组件详情要授权后才给
+      show-details: when-authorized
+    env:
+      show-values: never
+    configprops:
+      show-values: never
+  info:
+    env:
+      enabled: true

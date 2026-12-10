@@ -2087,6 +2087,47 @@ dev 启动 2.97 秒、`level=debug` 能打出日志、假 Logstash 没有新增�
 慢请求日志级别 WARN；伪造 `X-Forwarded-For: 9.9.9.9` 后日志仍是真实地址；
 `http_request_active` 回到 0。
 
+#### asura-monitor
+
+原状：2 个启动类、6 个类、5 个配置文件、1 条 `contextLoads`。
+
+- **一个模块两个 `@SpringBootApplication`**：`org.asura.actuator.AsuraActuatorApplication` 与
+  `org.asura.prometheus.AsuraPrometheusApplication`，而 `spring-boot-maven-plugin` 的
+  `mainClass` 只指前者。后者既不是入口，也没被任何组件扫描覆盖——整个 `org.asura.prometheus`
+  包是死代码，还占着 8091 端口（与 `asura-arthas`、`asura-redis` 冲突）。
+- **`management.endpoints.web.exposure.include: "*"`**：实测一次暴露 **20 个端点**，
+  含 `beans` `conditions` `configprops` `env` `mappings` `threaddump` `scheduledtasks` `sbom`。
+- **`management.endpoint.health.show-details: always`**：实测 `/actuator/health` 把
+  `diskSpace.details.path = /Users/rock/IdeaProjects/jxf-boot/asura-monitor/.`、磁盘总容量/剩余、
+  SSL 证书链全部返回给匿名调用者。
+- **示例接口返回明文密码**：`/userInfo/selectUserInfo` → `{"password":"123456",...}`。
+  `@RequestMapping` 不限方法；`/companyInfo/selectUserInfo` 路径写的是 `selectUserInfo` 却返回公司信息。
+- `logging.pattern.console` 又是带 `%4line` 的 Boot 2 模板（本仓库第四次）；
+  三个不同名字的 `spring.application.name`（`spring-boot-monitor` / `asura-actuator` /
+  `spring-boot-prometheus`）；`application-instance1/2.yml` 只有一行端口，与既有模块冲突。
+
+处置：
+- 删 `org.asura.prometheus` 与 `org.asura.actuator` 两个包，统一到 `org.asura.monitor`
+  （与模块名一致），启动类 `AsuraMonitorApplication`。
+- 端点暴露拆成 dev / prod 两套：dev 全开 20 个、值可见；prod 只留
+  `health,info,metrics,prometheus`、`show-details: when-authorized`、`show-values: never`。
+- 新增 `DemoHealthIndicator`（`/actuator/health` 的 `demo` 组件）与 `MonitorInfoContributor`
+  （让 `/actuator/info` 不再是空的）——这两个才是"actuator 示例"该演示的东西。
+- `DemoController` 合并原来两个 controller，注册 `asura.monitor.query` Counter 与
+  `asura.monitor.query.duration` Timer；路径改 `/api/company/{id}`、`/api/user/{id}`。
+- `UserInfoDTO` 删 `password` 字段，两个 DTO 改 record。
+- 删 5 个旧配置文件，统一 `application.yml` + `application-dev.yml` + `application-prod.yml`，端口 8156。
+- 新增 `ProdExposureIT`(3)、`DemoEndpointsIT`(5)，删 `contextLoads`。
+- 写 8 节 README。
+
+实测：`mvn test` 0 条（本模块没有能脱离 Spring 测的东西）；`verify -Pintegration` 8 条全绿。
+冒烟 dev（8156，启动 5.71 秒）：20 个端点、`health.components.demo` 有内容、`/actuator/info` 非空；
+prod（8157，启动 4.93 秒）：**7 个端点**、`/actuator/env` 返回 404、
+`health` 只有 `{"groups":["liveness","readiness"],"status":"UP"}`、`/api/user/1` 无 `password`；
+`/actuator/prometheus` 里 `asura_monitor_query_total{type="company"} 1.0`。
+自查时发现 `DemoHealthIndicator` 用 `Instant.EPOCH` 算 uptime，减出来是 Unix 时间戳
+（`1796894886s`），改成记录启动时间后为 `15s`。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

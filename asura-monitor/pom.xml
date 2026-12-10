@@ -12,10 +12,8 @@
     <artifactId>asura-monitor</artifactId>
 
     <!--
-        可观测性示例合集：
-        - org.asura.actuator    Actuator 端点暴露
-        - org.asura.prometheus  Micrometer + Prometheus 指标
-        profile 切换：actuator(8080) / prometheus(8091) / instance1(8081)，默认 actuator。
+        可观测性示例：Actuator 端点暴露策略（dev / prod 两套）、自定义健康检查、
+        自定义 /actuator/info 内容、Micrometer 指标。
     -->
     <dependencies>
         <dependency>
@@ -32,6 +30,19 @@
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-registry-prometheus</artifactId>
         </dependency>
+
+        <!-- TestRestTemplate 在 Boot 4 里是独立模块，且依赖 spring-boot-restclient 的
+             RestTemplateBuilder；只引 resttestclient 会在建上下文时报 NoClassDefFoundError -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-restclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -40,7 +51,7 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
-                    <mainClass>org.asura.actuator.AsuraActuatorApplication</mainClass>
+                    <mainClass>org.asura.monitor.AsuraMonitorApplication</mainClass>
                 </configuration>
             </plugin>
         </plugins>
