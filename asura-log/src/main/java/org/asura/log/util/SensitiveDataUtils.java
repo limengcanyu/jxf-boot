@@ -1,68 +1,110 @@
 package org.asura.log.util;
 
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
 import jakarta.servlet.http.HttpServletRequest;
 import org.apache.commons.lang3.StringUtils;
-import java.util.regex.Pattern;
 
 /**
- * 敏感数据处理工具类
+ * 请求日志的脱敏与客户端 IP 解析。
+ *
+ * <p>这里踩过的坑值得记一笔：原来的做法是把参数 {@code Map.toString()} 成
+ * {@code {password=123456, ...}}，再用正则 {@code (password|pwd|...)[:=].*?} 去替换。
+ * 因为 {@code .*?} 是惰性的、后面的引号又是可选的，正则只吃到 {@code password=} 就停，
+ * 替换成 {@code password=***}，真正的值 {@code 123456} 原样留在后面。
+ * 实测日志是 {@code 参数:{password=***123456, ...}}——看起来脱敏了，密码是明文。
+ *
+ * <p>所以现在改成**按 key 判断、在拼接之前就把值换掉**，不再事后扫字符串。
  */
-public class SensitiveDataUtils {
-    // 敏感字段正则（匹配键值对中的敏感key）
-    private static final Pattern SENSITIVE_FIELD_PATTERN = Pattern.compile(
-            "(password|pwd|secret|token|mobile|phone|idcard|cardNo|bankCard)[:=][\"']?.*?[\"']?");
+public final class SensitiveDataUtils {
 
-    // 手机号脱敏（保留前3后4）
-    private static final Pattern MOBILE_PATTERN = Pattern.compile("(1[3-9]\\d{9})");
+	/** 命中这些 key 的参数，值整个换成 {@code ***}。 */
+	private static final Set<String> SENSITIVE_KEYS = Set.of(
+			"password", "passwd", "pwd", "secret", "token", "accesstoken", "refreshtoken",
+			"mobile", "phone", "tel", "idcard", "idno", "cardno", "bankcard");
 
-    // 身份证脱敏（保留前6后4）
-    private static final Pattern IDCARD_PATTERN = Pattern.compile("(\\d{6})\\d{8}(\\d{4})");
+	private static final Pattern MOBILE = Pattern.compile("(?<!\\d)(1[3-9]\\d)\\d{4}(\\d{4})(?!\\d)");
 
-    /**
-     * 对字符串中的敏感信息进行脱敏
-     */
-    public static String desensitize(String content) {
-        if (StringUtils.isBlank(content)) return "";
+	private static final Pattern ID_CARD = Pattern.compile("(?<!\\d)(\\d{6})\\d{8}(\\d{3}[\\dXx])(?!\\d)");
 
-        // 1. 脱敏敏感字段值
-        String result = SENSITIVE_FIELD_PATTERN.matcher(content)
-                .replaceAll(match -> match.group(1) + "=***");
+	private static final Pattern EMAIL = Pattern.compile("([A-Za-z0-9._%+-])[A-Za-z0-9._%+-]*(@[A-Za-z0-9.-]+)");
 
-        // 2. 脱敏手机号
-        result = MOBILE_PATTERN.matcher(result)
-                .replaceAll(match -> match.group().replaceAll("(\\d{3})\\d{4}(\\d{4})", "$1****$2"));
+	/** 参数串最长留这么多字符，避免一条日志几十 KB。 */
+	private static final int MAX_LENGTH = 500;
 
-        // 3. 脱敏身份证号
-        result = IDCARD_PATTERN.matcher(result)
-                .replaceAll("$1********$2");
+	private SensitiveDataUtils() {
+	}
 
-        // 限制长度，避免日志过大
-        return StringUtils.abbreviate(result, 2000);
-    }
+	/**
+	 * 把请求参数脱敏后拼成 {@code k=v, k=v}。
+	 *
+	 * <p>用 {@link TreeMap} 排序，保证同样的参数每次打印顺序一致，日志才好比对。
+	 */
+	public static String desensitizeParams(Map<String, String> params) {
+		if (params == null || params.isEmpty()) {
+			return "{}";
+		}
+		String joined = new TreeMap<>(params).entrySet().stream()
+			.map(entry -> entry.getKey() + "=" + mask(entry.getKey(), entry.getValue()))
+			.collect(Collectors.joining(", ", "{", "}"));
+		return StringUtils.abbreviate(joined, MAX_LENGTH + 2);
+	}
 
-    /**
-     * 获取客户端真实IP（处理代理场景）
-     */
-    public static String getClientIp(HttpServletRequest request) {
-        String ip = request.getHeader("X-Forwarded-For");
-        if (isInvalidIp(ip)) {
-            ip = request.getHeader("Proxy-Client-IP");
-        }
-        if (isInvalidIp(ip)) {
-            ip = request.getHeader("WL-Proxy-Client-IP");
-        }
-        if (isInvalidIp(ip)) {
-            ip = request.getRemoteAddr();
-        }
-        // 多级代理取第一个IP
-        if (ip != null && ip.contains(",")) {
-            ip = ip.split(",")[0].trim();
-        }
-        return ip;
-    }
+	/**
+	 * 对一段自由文本做兜底脱敏（手机号、身份证、邮箱）。
+	 *
+	 * <p>只处理"值出现在意料之外的字段里"这种情况；已知的敏感 key 应该走
+	 * {@link #desensitizeParams(Map)}。
+	 */
+	public static String desensitize(String content) {
+		if (StringUtils.isBlank(content)) {
+			return "";
+		}
+		String result = MOBILE.matcher(content).replaceAll("$1****$2");
+		result = ID_CARD.matcher(result).replaceAll("$1********$2");
+		result = EMAIL.matcher(result).replaceAll("$1***$2");
+		return StringUtils.abbreviate(result, MAX_LENGTH);
+	}
 
-    private static boolean isInvalidIp(String ip) {
-        return StringUtils.isBlank(ip) || "unknown".equalsIgnoreCase(ip);
-    }
+	/**
+	 * 取客户端 IP。
+	 *
+	 * @param trustForwardedHeaders 是否信任 {@code X-Forwarded-For}。默认 false：
+	 *   任何客户端都能伪造这个头，无条件信任等于允许别人往日志里写任意 IP。
+	 *   只有在前面确实有自己的反向代理时才该打开。
+	 */
+	public static String getClientIp(HttpServletRequest request, boolean trustForwardedHeaders) {
+		if (trustForwardedHeaders) {
+			String forwarded = request.getHeader("X-Forwarded-For");
+			if (StringUtils.isNotBlank(forwarded) && !"unknown".equalsIgnoreCase(forwarded)) {
+				// 多级代理时最左边是真实客户端
+				String first = forwarded.split(",")[0].trim();
+				if (isSafeIpLiteral(first)) {
+					return first;
+				}
+			}
+		}
+		return request.getRemoteAddr();
+	}
+
+	/** 只放行"看起来像 IP"的字符，防止把换行、空格之类塞进日志。 */
+	private static boolean isSafeIpLiteral(String candidate) {
+		return candidate.length() <= 45 && candidate.matches("[0-9a-fA-F.:\\[\\]]+");
+	}
+
+	private static String mask(String key, String value) {
+		if (value == null) {
+			return "null";
+		}
+		if (SENSITIVE_KEYS.contains(key.toLowerCase(Locale.ROOT))) {
+			return "***";
+		}
+		return desensitize(value);
+	}
+
 }
-

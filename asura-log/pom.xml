@@ -19,16 +19,29 @@
 			<type>pom</type>
 		</dependency>
 
-		<!-- 监控指标核心�?-->
+		<!-- 指标核心 -->
 		<dependency>
 			<groupId>io.micrometer</groupId>
 			<artifactId>micrometer-core</artifactId>
 		</dependency>
 
-		<!-- Prometheus指标导出（可选，用于监控系统集成�?-->
+		<!-- Prometheus 导出，/actuator/prometheus 需要它 -->
 		<dependency>
 			<groupId>io.micrometer</groupId>
 			<artifactId>micrometer-registry-prometheus</artifactId>
+		</dependency>
+
+		<!-- TestRestTemplate 在 Boot 4 里是独立模块，且依赖 spring-boot-restclient 的
+		     RestTemplateBuilder；只引 resttestclient 会在建上下文时报 NoClassDefFoundError -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-restclient</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-resttestclient</artifactId>
+			<scope>test</scope>
 		</dependency>
 	</dependencies>
 

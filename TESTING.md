@@ -139,6 +139,11 @@
   "真发出去"用 `ServerSocket` 起个假 Logstash 收一行 JSON 来测——不必装 Logstash 容器。
   这类中间件地址配错时会静默失效（appender 报 `No destination was configured` 后完全不通，
   应用照常启动），只有端到端发一次才看得见。
+- `asura-log`：已整改完成，`SensitiveDataUtilsTest`(9) + `RequestMetricsTest`(5) +
+  `RequestMonitorIT`(6)。可作**指标与日志内容**的参考样例：指标用 `SimpleMeterRegistry`
+  直接断言数值单位（602ms 必须是 0.602 秒，不是 602）；"日志里到底写了什么"用
+  logback `ListAppender` 抓日志行来断言（状态码对不对、密码有没有出现）。
+  只看接口返回值测不出这两类问题——它们错的时候接口一样返回 200。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

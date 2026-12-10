@@ -2042,6 +2042,51 @@ dev 启动 2.97 秒、`level=debug` 能打出日志、假 Logstash 没有新增�
 非法级别与 `count=0` 均 400，`/actuator/health` 为 `UP`。
 `./scripts/check-module-structure.sh asura-logstash` → 合规。
 
+#### asura-log
+
+原状：8 个类、1 条 `contextLoads`、2 个配置文件。
+
+- **脱敏只换了 key，没换值**。参数 `Map.toString()` 后用正则
+  `(password|pwd|...)[:=].*?["']?` 替换；`.*?` 惰性、引号可选，正则只吃到 `password=` 就停。
+  实测日志 `参数:{password=***123456, ...}`——有掩码痕迹、密码明文。身份证同理输出成
+  `idcard=***110101199****78888`，掩码位置是错的。
+- **指标单位错了 1000 倍**。`Timer.record(Duration.ofSeconds((long) costMs))`：
+  实测 602ms 的请求在 Prometheus 上是 `_sum 602.0`（秒），亚毫秒请求被 `(long)` 截成 0 丢失。
+- **异常请求日志写 200**。`afterCompletion` 里直读 `response.getStatus()`，
+  实测用户拿到 500、日志写 `状态:200`。
+- **`ThreadLocal` 存开始时间**：异步请求二次 dispatch 换线程读不到，但 `finally` 仍然
+  `decrement`，活跃请求数会变负。
+- `logging.file.name=/var/log/spring-boot-log/...` 普通用户无权限，启动时抛一屏
+  `FileNotFoundException` 堆栈；`logging.level.com.spring.boot=DEBUG` 与
+  `logging.level.com.example.monitor=INFO` 两个包名都不存在；`application-dev.properties`
+  里中文注释已乱码成 `## ??????`；`application.properties` 没有 `server.port`（落 8080）。
+- 无条件信任 `X-Forwarded-For`，实测伪造头后日志 `IP:9.9.9.9`；慢请求用 `log.error`；
+  `/delay?delayMs=` 无上限；`spring.application.name=spring-boot-log`、
+  指标 tag 写死 `request-monitor-demo`。
+
+处置：
+- `SensitiveDataUtils` 重写：按 key 判断，在拼接前把值换掉（`TreeMap` 保证顺序稳定），
+  非敏感字段再做手机号/身份证/邮箱兜底掩码；`getClientIp(request, trustForwarded)` 默认不信任
+  XFF，开启时只取第一段并校验"像不像 IP"。
+- `RequestMetrics` 改成接收纳秒、`Timer.record(nanos, NANOSECONDS)`，Timer 按接口缓存。
+- 拦截器开始时间挪到 request attribute；状态码异常时兜底 500；`afterCompletion` 先取
+  attribute 再决定是否参与统计。
+- `SlowRequestEvent` 改 record（不再继承 `ApplicationEvent`）；告警级别 ERROR → WARN。
+- `WebConfig` 构造器注入两个配置项；`TestMonitorController` 给 `delayMs` 加 0~5000 校验、
+  返回 `Map.of`。
+- 配置重写：`spring.application.name=asura-log`、端口 8155，删手工 `logging.pattern.*`、
+  删 `/var/log`、删两个不存在的包名、删乱码；指标 tag 与 `spring.application.name` 一致。
+- 新增 `SensitiveDataUtilsTest`(9)、`RequestMetricsTest`(5)、`RequestMonitorIT`(6)。
+- 写 8 节 README。
+
+实测：`mvn test` 14 条全绿；`verify -Pintegration` 6 条 IT 全绿。
+冒烟（8155，启动 5.03 秒，**0 条 ERROR**）：
+`参数:{age=20, mobile=***, name=test, password=***}`、`{idcard=***, username=zhang}`；
+`/api/test/delay?delayMs=600` → `_sum 0.606827026`（修复前 602.0）；
+异常请求 HTTP 500、日志 `状态:500`（修复前 200）；
+慢请求日志级别 WARN；伪造 `X-Forwarded-For: 9.9.9.9` 后日志仍是真实地址；
+`http_request_active` 回到 0。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
