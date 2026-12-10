@@ -1,0 +1,136 @@
+package org.asura.common.vo;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 动态列导出的三个纯函数：取列、拼表头、拼数据行。
+ */
+class DynamicFieldObjectRespVOTest {
+
+    private static DynamicFieldObjectQuantityRespVO quantity(String bodyNumber, Integer quantity) {
+        DynamicFieldObjectQuantityRespVO vo = new DynamicFieldObjectQuantityRespVO();
+        vo.setBodyNumber(bodyNumber);
+        vo.setQuantity(quantity);
+        return vo;
+    }
+
+    private static DynamicFieldObjectRespVO row(String project, String stage, String identifier,
+                                                DynamicFieldObjectQuantityRespVO... quantities) {
+        DynamicFieldObjectRespVO vo = new DynamicFieldObjectRespVO();
+        vo.setProject(project);
+        vo.setStage(stage);
+        vo.setIdentifier(identifier);
+        vo.setBiwSysVehicleBomQuantityList(new ArrayList<>(List.of(quantities)));
+        return vo;
+    }
+
+    private static List<DynamicFieldObjectRespVO> twoRows() {
+        return List.of(
+                row("project001", "stage001", "bli001",
+                        quantity("biw001", 1), quantity("biw003", 3), quantity("biw002", 2)),
+                row("project002", "stage002", "bli002",
+                        quantity("biw001", 5), quantity("biw002", 6)));
+    }
+
+    @Test
+    @DisplayName("取列：跨行去重并按字典序排序")
+    void dynamicFieldListDeduplicatesAndSorts() {
+        assertThat(DynamicFieldObjectRespVO.getDynamicFieldList(twoRows()))
+                .containsExactly("biw001", "biw002", "biw003");
+    }
+
+    @Test
+    @DisplayName("取列：上游为 null 或空时返回空列表")
+    void dynamicFieldListHandlesNullAndEmpty() {
+        assertThat(DynamicFieldObjectRespVO.getDynamicFieldList(null)).isEmpty();
+        assertThat(DynamicFieldObjectRespVO.getDynamicFieldList(List.of())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("取列：明细为空的行走跳过，不参与取列")
+    void dynamicFieldListSkipsRowWithoutDetails() {
+        DynamicFieldObjectRespVO empty = row("project003", "stage003", "bli003");
+        empty.getBiwSysVehicleBomQuantityList().clear();
+
+        assertThat(DynamicFieldObjectRespVO.getDynamicFieldList(List.of(twoRows().get(0), empty)))
+                .containsExactly("biw001", "biw002", "biw003");
+    }
+
+    @Test
+    @DisplayName("取列：返回的列表可以继续追加，空与非空两种输入行为一致")
+    void dynamicFieldListResultIsMutableInBothBranches() {
+        List<String> withData = DynamicFieldObjectRespVO.getDynamicFieldList(twoRows());
+        List<String> emptyData = DynamicFieldObjectRespVO.getDynamicFieldList(null);
+
+        assertThat(withData).isInstanceOf(ArrayList.class);
+        assertThat(emptyData).isInstanceOf(ArrayList.class);
+    }
+
+    @Test
+    @DisplayName("表头：前三列固定为项目/阶段/标识，之后按传入顺序追加动态列")
+    void headAppendsDynamicColumnsAfterFixedThree() {
+        List<List<String>> head = DynamicFieldObjectRespVO.getHead(List.of("biw003", "biw001"));
+
+        assertThat(head).containsExactly(
+                List.of("项目"), List.of("阶段"), List.of("标识"),
+                List.of("biw003"), List.of("biw001"));
+    }
+
+    @Test
+    @DisplayName("表头：没有动态列时只有三列")
+    void headWithNullDynamicFieldList() {
+        assertThat(DynamicFieldObjectRespVO.getHead(null))
+                .containsExactly(List.of("项目"), List.of("阶段"), List.of("标识"));
+    }
+
+    @Test
+    @DisplayName("数据行：按动态列顺序取值，该行没有的列填空串")
+    void dataAlignsValuesToDynamicColumns() {
+        List<List<Object>> data = DynamicFieldObjectRespVO.getData(
+                List.of("biw001", "biw002", "biw003"), twoRows());
+
+        assertThat(data).hasSize(2);
+        assertThat(data.get(0)).containsExactly("project001", "stage001", "bli001", 1, 2, 3);
+        assertThat(data.get(1)).containsExactly("project002", "stage002", "bli002", 5, 6, "");
+    }
+
+    @Test
+    @DisplayName("数据行：上游为 null 时返回空表而不是抛 NPE")
+    void dataWithNullRowList() {
+        assertThat(DynamicFieldObjectRespVO.getData(List.of("biw001"), null)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("数据行：动态列为 null 时返回空表而不是抛 NPE")
+    void dataWithNullDynamicFieldList() {
+        assertThat(DynamicFieldObjectRespVO.getData(null, twoRows())).hasSize(2);
+        assertThat(DynamicFieldObjectRespVO.getData(null, twoRows()).get(0))
+                .containsExactly("project001", "stage001", "bli001");
+    }
+
+    @Test
+    @DisplayName("数据行：同一行里重复的零件号先到先得，不覆盖也不丢整行")
+    void dataWithDuplicateBodyNumberKeepsFirst() {
+        List<DynamicFieldObjectRespVO> rows = List.of(
+                row("project001", "stage001", "bli001", quantity("biw001", 1), quantity("biw001", 99)));
+
+        assertThat(DynamicFieldObjectRespVO.getData(List.of("biw001"), rows).get(0))
+                .containsExactly("project001", "stage001", "bli001", 1);
+    }
+
+    @Test
+    @DisplayName("数据行：数量为 null 的格子填空串")
+    void dataWithNullQuantity() {
+        List<DynamicFieldObjectRespVO> rows = List.of(
+                row("project001", "stage001", "bli001", quantity("biw001", null)));
+
+        assertThat(DynamicFieldObjectRespVO.getData(List.of("biw001"), rows).get(0))
+                .containsExactly("project001", "stage001", "bli001", "");
+    }
+}

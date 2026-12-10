@@ -9,6 +9,7 @@ import jakarta.validation.Valid;
 import org.asura.common.util.HttpUtils;
 import org.asura.common.vo.DynamicFieldObjectPageReqVO;
 import org.asura.common.vo.DynamicFieldObjectRespVO;
+import org.asura.fastexcel.sample.DynamicColumnSampleData;
 import org.asura.fastexcel.vo.FixedFieldObjectRespVO;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -39,11 +40,10 @@ public class ExportController {
         response.addHeader("Content-Disposition", "attachment;filename=" + HttpUtils.encodeUtf8("动态导出.xlsx"));
         response.setContentType("application/vnd.ms-excel;charset=UTF-8");
 
-        List<DynamicFieldObjectRespVO> biwSysVehicleBomPageReqVOList = DynamicFieldObjectRespVO.getBiwSysVehicleBomRespVOList();
-        List<String> dynamicFieldList = DynamicFieldObjectRespVO.getDynamicFieldList(biwSysVehicleBomPageReqVOList);
+        List<DynamicFieldObjectRespVO> rows = DynamicColumnSampleData.biwSysVehicleBomRows();
+        List<String> dynamicFieldList = DynamicFieldObjectRespVO.getDynamicFieldList(rows);
         List<List<String>> head = DynamicFieldObjectRespVO.getHead(dynamicFieldList);
-        List<List<Object>> data = DynamicFieldObjectRespVO.getData(dynamicFieldList, biwSysVehicleBomPageReqVOList);
-        System.out.println();
+        List<List<Object>> data = DynamicFieldObjectRespVO.getData(dynamicFieldList, rows);
 
         try (ExcelWriter excelWriter = FastExcelFactory.write(response.getOutputStream())
                 .autoCloseStream(false)

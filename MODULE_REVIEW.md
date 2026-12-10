@@ -1835,6 +1835,57 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
 `HTTP_PORT=18080` 重启后日志为 `on ports 8146 (https), 18080 (http)`，两个端口都返回
 `hello ssl`。`./scripts/check-module-structure.sh asura-ssl` → 合规。
 
+### 4.7 收尾批：公共与基础设施（进行中）
+
+4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程：`TESTING.md` 的已整改清单没有它们，
+`README.md` 也没有，测试基本只有"上下文能启动"一条。按规模与问题密度分三档，一次一个模块：
+
+1. 小：`asura-common`（本节）、`asura-auto-configuration`、`asura-configuration-processor`、
+   `asura-consul`、`asura-logstash`、`asura-log`
+2. 中：`asura-monitor`、`asura-admin`、`asura-deploy`、`asura-i18n`、`asura-netty`、`asura-code-executor`
+3. 大：`asura-tomcat`（28 个类、20 处 `System.out`）、`asura-fastexcel`（21 个类、20 处）、
+   `asura-basic`、`asura-restful`、`asura-skywalking`、`asura-ai-alibaba`
+
+`asura-restful` 与 `asura-ai-alibaba` 在 `7a5a818` 里修到能跑，但文档里没有段落，走到时一并补记。
+`asura-code-executor` 的 51 处 `System.out` 多数属于"捕获用户代码的标准输出"，按第 5 节第 2 条保留，
+只把诊断类改 slf4j。
+
+#### asura-common
+
+原状：5 个类、0 个测试，唯一的下游是 `asura-fastexcel`。
+
+- `DynamicFieldObjectRespVO` 是 VO，却塞了 4 个静态方法，其中 `getBiwSysVehicleBomRespVOList()`
+  硬编码 `project001`/`biw001` 两行假数据、占该类一半篇幅，还留着 4 行注释掉的死代码；
+  `ExportController` 的"示例导出"按钮就是拿它当数据源。
+- `getData` 是三个纯函数里唯一不判空的：`getDynamicFieldList` 和 `getHead` 都做了保护，
+  传 `null` 直接 NPE。同一个类里两种风格。
+- 返回列表可变性分裂：有数据走 `stream().toList()`（不可变），没数据走 `new ArrayList<>()`（可变）。
+  调用方追加一列时，会随"有没有数据"随机抛 `UnsupportedOperationException`。
+- `HttpUtils.encodeUtf8` 直接用 `URLEncoder.encode`，空格编码成 `+`；它被用来拼
+  `Content-Disposition` 的文件名，带空格的中文名下载下来会多出加号。
+- `org.asura.common.entity.User`（`name` + `age`）全仓零引用，`implements java.io.Serializable`
+  用全限定名内联写、没有 `serialVersionUID`。
+
+处置：
+- 三个纯函数统一判空（空进空出），`getData` 补 `rows`/`dynamicFieldList`/行内明细/数量四层 `null` 保护。
+- `getDynamicFieldList` 统一用 `Collectors.toCollection(ArrayList::new)`，两条路径都返回可变列表。
+- 重复零件号明确"先到先得"，`toMap` 加合并函数 + `LinkedHashMap` 保序，行为写进 Javadoc。
+- `HttpUtils` 改 `final` + 私有构造，`Objects.requireNonNull(value, "value")`，
+  `encodeUtf8` 把 `+` 换回 `%20`，类注释写清"这不是 form 编码"。
+- 演示数据 `getBiwSysVehicleBomRespVOList()` 移到 `asura-fastexcel` 的
+  `sample.DynamicColumnSampleData.biwSysVehicleBomRows()`，`ExportController` 改调用点，
+  顺带删掉那里的空 `System.out.println()`。
+- 删 `User` 与 `entity` 包。
+- 新增 `DynamicFieldObjectRespVOTest`(11) + `HttpUtilsTest`(4)，纯单元、不启 Spring；
+  其中 5 条在修之前是红的（两个 NPE、返回类型分裂、`+` 编码、`null` 异常信息）。
+- 写 8 节 README（原来没有）。
+
+实测：`mvn -pl asura-common -am clean test` → 15 条全绿、0.20 秒。修之前同一组测试是
+3 失败 + 2 错误。`asura-fastexcel` 带 `-am` 重新打包通过；起服务（`--server.port=8150`）
+3.56 秒启动，`curl -o export.xlsx /export/export-excel` 得到 4289 字节的合法 OOXML，
+解开看 `sheet1` 表头是 `项目/阶段/标识/biw001~biw004` 七列，两行数据第二行的 `biw004` 为空，
+`Content-Disposition` 里中文名编码正确。`./scripts/check-module-structure.sh asura-common asura-fastexcel` → 两个模块都合规。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

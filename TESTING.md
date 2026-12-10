@@ -4,7 +4,7 @@
 
 这份文档规定**改到哪个模块才补哪个模块的测试**，不做全仓一次性铺开。
 
-理由很直接：当前 81 个模块里有 74 个存在测试文件，但绝大多数是 `contextLoads` 的空壳，要么需要本机起 Redis/MySQL 才能过，要么因为示例代码用了过时 API 而直接报错。先把规则定下来，后续每优化一个模块，顺手把它的测试改成合规形态，比一次性大改更稳。
+理由很直接：绝大多数模块虽然有测试文件，但大多只是 `contextLoads` 的空壳，要么需要本机起 Redis/MySQL 才能过，要么因为示例代码用了过时 API 而直接报错。先把规则定下来，后续每优化一个模块，顺手把它的测试改成合规形态，比一次性大改更稳。
 
 ## 2. 两类测试与命名
 
@@ -116,6 +116,9 @@
   `containsExactly(1..8)`）与 `shouldDeliverReminderOnlyAfterDelay`（发出后立即不可见，
   且 `deliveryDelayMillis >= 9s`）。
 - `asura-jwt`：已按本规范整改完成，14 个纯单元用例通过，可作为纯单元范式的参考样例。
+- `asura-common`：已整改完成，`DynamicFieldObjectRespVOTest`（11 条）+ `HttpUtilsTest`（4 条），全绿 0.2 秒，
+  可作为**公共库纯函数**的参考样例：`null` 入参、空集合、返回列表可变性、重复键合并规则、编码边界
+  （中文、空格、保留字符、`null`）各有一条；库模块不需要 `*IT`，也就没有容器和端口。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

@@ -21,7 +21,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-common` | 无外部依赖 | 公共类：`HttpUtils`、`User`、`DynamicFieldObject` |
+| `asura-common` | 无外部依赖（主代码零第三方 import） | 动态列表格的数据载体与三个纯函数（取列 / 表头 / 数据行）、`HttpUtils.encodeUtf8`；演示数据已移出到 `asura-fastexcel` |
 | `asura-basic` | Spring 基础能力 | 自定义注解、AOP 切面、参数校验（三个启动类，profile 切换） |
 | `asura-configuration-processor` | Spring Boot 配置元数据 | 自定义 `@ConfigurationProperties` 的 IDE 提示生成 |
 | `asura-auto-configuration` | `spring-boot-autoconfigure` | 自定义自动配置类示例 |
