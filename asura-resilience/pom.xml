@@ -32,6 +32,14 @@
             <groupId>io.github.resilience4j</groupId>
             <artifactId>resilience4j-spring-boot4</artifactId>
         </dependency>
+        <!-- TestRestTemplate 由 spring-boot-resttestclient 提供，它内部依赖
+             spring-boot-restclient 的 RestTemplateBuilder；Boot 4 把两者拆成了独立模块，
+             只引 resttestclient 会在建上下文时报 NoClassDefFoundError: RestTemplateBuilder -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-restclient</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-resttestclient</artifactId>
@@ -45,7 +53,7 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
-                    <mainClass>org.asura.resilience4j.AsuraResilience4jApplication</mainClass>
+                    <mainClass>org.asura.AsuraResilienceApplication</mainClass>
                 </configuration>
             </plugin>
         </plugins>

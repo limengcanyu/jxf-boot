@@ -123,7 +123,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-resilience` | Sentinel、Resilience4j 2.x | 限流、熔断、降级、隔离（每类一个启动类，profile 切换） |
+| `asura-resilience` | Sentinel、Resilience4j 2.x | 限流/舱壁/熔断/重试/超时五件套：单一启动类 + profile 切换两套实现；拒绝时 429、熔断时 503（端口 8142） |
 
 ### 2.12 并发与高性能
 

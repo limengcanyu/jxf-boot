@@ -1325,7 +1325,7 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 
 4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
 
-处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client 已修（详见下）。
+处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience 已修（详见下）。
 
 #### asura-redis-reactive
 
@@ -1575,6 +1575,34 @@ ASCII 头写入 201 → 落库 `kate`。`./scripts/check-module-structure.sh asu
 启动 `Started AsuraHttpClientApplication in 4.989 seconds`，Tomcat 日志 `ports 9527 (https), 8082 (http)`；
 curl 验过 6 个端点，含 `/resource/file?path=../../etc/hosts` 返回 `400 {"error":"路径越界，只允许读取 .../jxf-boot 之下的文件"}`。
 `./scripts/check-module-structure.sh asura-http-client` → 合规。
+
+#### asura-resilience
+
+原状：sentinel 与 resilience4j 各有一个 `@SpringBootApplication`（`AsuraSentinelApplication`、
+`AsuraResilience4jApplication`），都按 8080 默认端口启动，谁先起谁占坑；两个测试都是空 `contextLoads`，
+其中一个还用 `new TestRestTemplate()` 硬连 `http://localhost:8080`、10 个并发请求打完只 `System.out.println`，
+一条断言都没有。测试目录里另有 6 个带 `main` 方法的 Sentinel 规则演示类。
+
+全仓回归报 1 个错误：`NoClassDefFoundError: ClientHttpRequestFactoryBuilder`——`TestRestTemplate` 无参构造
+在 Boot 4 需要 `spring-boot-http-client`，而模块只引了 `spring-boot-resttestclient`。
+
+处置：
+- **合并启动类**为 `org.asura.AsuraResilienceApplication`，profile 决定演示 sentinel 还是 resilience4j；
+  端口 8142。
+- **补 `ResilienceExceptionHandler`**：`RequestNotPermitted`/`BulkheadFullException` → 429，
+  `CallNotPermittedException`/`TimeoutException` → 503，用 `ProblemDetail` 输出。
+  原代码完全没有异常映射，限流拒绝直接冒成 500，调用方会误判成服务故障。
+- **补上 `backendA` 熔断配置**：controller 里 `@CircuitBreaker(name = "backendA")` 一直在用，
+  但 YAML 里该实例被注释掉了，resilience4j 静默按默认配置（`minimumNumberOfCalls = 100`）创建，
+  于是"连打几次就该熔断"的演示永远不熔断。
+- **测试重写**：删两个空壳与 6 个 main demo；新增 `RecordFailurePredicateTest`（3 条单元）、
+  `Resilience4jConfigIT`（5 条，YAML 与 `*Registry` 的契约）、`ResilienceApiIT`（3 条，429/503 语义）、
+  `SentinelFlowControlIT`（3 条，RANDOM_PORT 真打限流）。
+- pom 补 `spring-boot-restclient`（test scope），写 8 节 README。
+
+实测：`mvn test` 3 条绿；`mvn verify -Pintegration` 11 条绿。启动 5.17 秒。
+curl 连打 `/ratelimiter/limiter1` 5 次 → 200/200/200/429/429；连打熔断端点 8 次 → 500×3 后全是 503。
+`./scripts/check-module-structure.sh asura-resilience` → 合规。
 
 ## 5. 全局待确认
 

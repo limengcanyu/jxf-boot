@@ -67,8 +67,18 @@ resilience4j.circuitbreaker:
 #      ignoreExceptions:
 #        - org.asura.resilience4j.exception.BusinessException
   instances:
-#    backendA:
-#      baseConfig: default
+    # controller 里 @CircuitBreaker(name = "backendA") 一直在用 backendA，但这里原本被注释掉了。
+    # resilience4j 遇到未声明的实例名会静默创建一个默认配置实例（minimumNumberOfCalls=100），
+    # 于是"连打几次就该熔断"的示例永远不熔断——配置与代码脱节，是隐蔽缺陷。
+    backendA:
+      registerHealthIndicator: true
+      slidingWindowType: COUNT_BASED
+      slidingWindowSize: 5
+      minimumNumberOfCalls: 3
+      permittedNumberOfCallsInHalfOpenState: 1
+      waitDurationInOpenState: 3s
+      failureRateThreshold: 50
+      eventConsumerBufferSize: 10
     backendB:
       registerHealthIndicator: true
       slidingWindowType: TIME_BASED # 滑动窗口类型，熔断器关闭时用来记录调用结果，取值有基于计数器(COUNT_BASED)和基于时间(TIME_BASED)。
