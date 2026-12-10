@@ -117,6 +117,8 @@
   且 `deliveryDelayMillis >= 9s`）。
 - `asura-jwt`：已按本规范整改完成，14 个纯单元用例通过，可作为纯单元范式的参考样例。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
+- `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
+  可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。
 - `asura-rabbitmq`：已整改完成，`RabbitTopologyConfigTest`/`IdempotencyStoreTest`（6 条单元）+
   `OrderFlowIT`/`PublishFailureIT`/`DeadLetterIT`/`FanoutIT`（7 条集成，`rabbitmq:4-management`），
   可作为"失败路径也要测"的参考样例：死信、路由不到、消费幂等都各有断言。

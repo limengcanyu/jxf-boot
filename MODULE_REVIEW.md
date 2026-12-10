@@ -1325,7 +1325,7 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 
 4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
 
-处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j、temporal、example、multi-datasource-transaction 已修（详见下）。
+处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j、temporal、example、multi-datasource-transaction、redis-jedis 已修（详见下）。
 
 #### asura-redis-reactive
 
@@ -1760,6 +1760,46 @@ tlog 2.0.0 的 `AspectLogbackLayout` 继承的是 logback 1.4 的 `PatternLayout
 写入后抛异常 500 且表里查不到该行；跨库成功 200；跨库失败 500 且 MySQL 表与 Mongo 集合都没有该条；
 改名 200 + 改名回滚 500，最终名称停在改名后的值、`version` 由 0 变 1（第二次更新被回滚）。
 `./scripts/check-module-structure.sh asura-multi-datasource-transaction` → 合规。
+
+#### asura-redis-jedis
+
+原状：`redis-om-spring 2.0.10` 做文档仓库，但 `om` 包里的 `@RestController`、`@Configuration`、
+`@EnableRedisDocumentRepositories` **全被注释掉了**——323 行代码一个 bean 都没注册，路由一个都不存在。
+配置写死 `spring.redis.host=192.168.242.129`、`port=6381`（Boot 3 之前的 `spring.redis.*` 前缀），
+注释里的示例地址还是 8080。测试只有一条空壳 `contextLoads`。
+
+全仓回归报 1 个错误，但根因比"配置过期"深一层，是**上游依赖的硬不兼容**：
+
+`NoClassDefFoundError: redis/clients/jedis/JedisSentineled`
+→ `RedisModulesClient.<init>` 在 Sentinel 分支里直接 `new JedisSentineled(...)`。
+
+把 jedis 钉回 7.4.1（该类还在）之后变成另一头：
+
+`NoSuchMethodError: DefaultJedisClientConfig$Builder.autoNegotiateProtocol(boolean)`
+→ Spring Data Redis 4.2 的 `JedisConnectionFactory` 要的是 jedis 8 的 API。
+
+两条路都堵死：jedis 8 缺 `JedisSentineled`，jedis 7 缺 `autoNegotiateProtocol`。
+Maven Central 上 `redis-om-spring` 的 latest 就是 2.0.10，没有修复版本。
+
+处置：
+- 删 `om` 包全部代码与 `redis-om-spring` 依赖（既然 `om` 的注解本来就被注释掉，删除不损失任何实际功能）。
+- 模块回到"换驱动"这一个主题：pom 排除 `lettuce-core`、引入 `jedis`，业务代码一行不动——
+  `RedisTemplate` 面向的是 `RedisConnectionFactory` 抽象。
+- 新增 `config/RedisConfig`：序列化四件套一次设齐，value 用
+  `GenericJacksonJsonRedisSerializer`（Jackson 3），类型信息用 `BasicPolymorphicTypeValidator`
+  白名单限定到 `org.asura.redis.jedis` / `java.util` / `java.lang`。
+- 新增 `service/CounterService`：自增与固定窗口限流都用 Lua，避免 `INCR` 与 `EXPIRE` 之间断连导致
+  key 永久无 TTL、窗口再不复位。
+- 新增 `service/CacheService`、`controller/RedisController`（六个显式接口）、`dto/CacheEntry`。
+- 配置改 `spring.data.redis.*`，host/port 走 `${REDIS_HOST}`/`${REDIS_PORT}`，端口 8133。
+- 测试：删空壳 `contextLoads`，新增 `CounterKeyTest`(4) 与 `RedisDemoIT`(9)。
+- 写 8 节 README。
+
+实测：`mvn test` 4 条绿，`mvn verify -Pintegration` 9 条绿。依赖树确认只剩 `redis.clients:jedis:8.0.2`
+（`lettuce-core` 已排除）。启动 4.05 秒；curl 实测计数器 1→2→3 且 `ttl` 恒为 60、限流四次返回
+`200 200 200 429`、缓存写入 200 / 读回 `rock` / 未命中 404 / 删除 `{"deleted":true}`；
+redis-cli 里 key 为 `asura:counter:smoke`、`asura:counter:limit:smoke`，`ttl` 59，
+删除后 `asura:cache:user:1` 已不存在。`./scripts/check-module-structure.sh asura-redis-jedis` → 合规。
 
 ## 5. 全局待确认
 
