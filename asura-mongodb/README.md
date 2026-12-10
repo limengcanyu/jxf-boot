@@ -44,7 +44,7 @@ mvn -pl asura-mongodb -am spring-boot:run
 ## 4. 关键设计说明
 
 **Boot 4 改了配置前缀**：Mongo 从 `spring.data.mongodb.*` 改为 `spring.mongodb.*`。
-用旧 key 不报错，只是静默连默认的 `localhost:27017`——本模块和 `asura-tomcat`、
+用旧 key 不报错，只是静默连默认的 `localhost:27017`——本模块和
 `asura-multi-datasource-transaction` 都已改正。
 
 **不要继承 `AbstractMongoClientConfiguration`**。Boot 已自动配置 `MongoClient`，

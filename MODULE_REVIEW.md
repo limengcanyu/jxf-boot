@@ -1837,14 +1837,15 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
 
 ### 4.7 收尾批：公共与基础设施（进行中）
 
-4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程：`TESTING.md` 的已整改清单没有它们，
+4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，
 `README.md` 也没有，测试基本只有"上下文能启动"一条。按规模与问题密度分三档，一次一个模块：
 
 1. 小：`asura-common`（本节）、`asura-auto-configuration`、`asura-configuration-processor`、
    `asura-consul`、`asura-logstash`、`asura-log`
 2. 中：`asura-monitor`、`asura-admin`、`asura-deploy`、`asura-i18n`、`asura-netty`、`asura-code-executor`
-3. 大：`asura-tomcat`（28 个类、20 处 `System.out`）、`asura-fastexcel`（21 个类、20 处）、
-   `asura-basic`、`asura-restful`、`asura-skywalking`、`asura-ai-alibaba`
+3. 大：`asura-fastexcel`（21 个类、20 处 `System.out`）、`asura-basic`、`asura-restful`、
+   `asura-skywalking`、`asura-ai-alibaba`
+   （原定的 `asura-tomcat` 已整模块删除，理由见本节末尾）
 
 `asura-restful` 与 `asura-ai-alibaba` 在 `7a5a818` 里修到能跑，但文档里没有段落，走到时一并补记。
 `asura-code-executor` 的 51 处 `System.out` 多数属于"捕获用户代码的标准输出"，按第 5 节第 2 条保留，
@@ -2401,11 +2402,47 @@ heartbeat 日志：`定时任务线程的 Locale：zh_CN（线程 scheduled-i18n
 - 踩坑：`@EventListener(ApplicationReadyEvent.class)` 的方法只能有一个参数（事件本身），
   写成 `onApplicationReady(ApplicationContext)` 启动即崩 `IllegalStateException: argument type mismatch`。
 
+#### asura-tomcat（已删除）
+
+**决策**：整模块删除，不做整改。
+
+删除前盘点（实测）：28 个主类 + 4 个测试类（`AsuraTomcatApplicationTests`、`KafkaTests`、
+`TreeNodeTests`、`ValidationServiceTests`），内容分两块——Filter/Interceptor/RequestWrapper
+定制演示（`AuthFilter`、`AuthHandlerInterceptor`、`PostBodyReaderRequestWrapper`、`MyCorsConfiguration`），
+和三个汇率抓取源（`BocExchanger`、`HuiLvExchanger`、`IP138Exchanger` + `Spider`）。
+
+删得掉的理由：
+
+- **没有任何模块依赖它**。全仓 `grep asura-tomcat` 只有根 POM 的 `<module>` 一行，
+  `asura-bom` 里也没登记。
+- **内容与 asura-webmvc 系列重叠**：Filter / Interceptor / RequestWrapper 三件套在
+  `asura-restful`、`asura-basic` 里都有更完整的示例；汇率抓取是三个外部网站的结构化解析，
+  跟仓库"以 Spring Boot 技术点为单位"的定位无关，且站点改版就失效。
+- **整改成本最高、收益最低**：28 个类里 20 处 `System.out`（全仓 48 处里它一家占 20 处、9 个文件），
+  按第 5 节第 2 条逐处判定要改 20 处，改完仍是三个爬虫演示。
+
+处置：
+
+- 删 `asura-tomcat/` 整目录（含 `post-request.http`、两份 `application*.properties`）。
+- 根 `pom.xml` 去掉 `<module>asura-tomcat</module>`。
+- `ARCHITECTURE.md` 删掉模块表里那一行。
+- `MODULE_REVIEW.md`：4.7 批大档清单去掉它；第 5 节第 2 条的 `System.out` 统计按删除后实测改写。
+- `asura-mongodb/README.md` 里"本模块和 `asura-tomcat`、`asura-multi-datasource-transaction`
+  都已改正"这句去掉已删模块。
+
+实测：模块数 **76 → 75**，构建单元 **77 → 76**（父 POM + 75 模块）。
+`mvn -B -DskipTests=true clean package` 全仓 **BUILD SUCCESS**（4:2x）；
+全仓 `mvn -B -fae -Dmaven.test.failure.ignore=true test` → **161 个测试类 / 698 条用例，
+0 失败 0 错误 0 跳过，BUILD SUCCESS（4:42）**。
+主代码 `System.out` 从 48 处 / 20 文件 / 7 模块降到 **28 处 / 11 文件 / 6 模块**。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
 2. 主代码里的 `System.out.println`——已定：**按用途分两类处理，不搞一刀切**。
-   全仓主代码共 116 处、分布在 28 个文件 / 10 个模块（`asura-tomcat` 9 个文件最多，其次 `asura-fastexcel` 7、`asura-code-executor` 3）。
+   删除 `asura-tomcat` 后，全仓主代码共 28 处、分布在 11 个文件 / 6 个模块
+   （`asura-fastexcel` 7 个文件最多，其次 `asura-example`、`asura-temporal`、`asura-hazelcast`、`asura-resilience`、`asura-code-executor`）。
+   删除前是 48 处 / 20 个文件 / 7 个模块，`asura-tomcat` 一家占 20 处 / 9 个文件。
    ①**诊断/追踪类**（想知道"走到哪一步了"）一律改 slf4j 并给级别，因为 `System.out` 在容器里不走日志框架、
    没有时间戳、没法按级别过滤、也和 traceId 关联不上；②**本身就是程序输出**的保留 `System.out`：
    `main` 演示方法、CLI 工具的终端输出、以及 `asura-code-executor` 这类"捕获用户代码 stdout"的场景——

@@ -143,7 +143,6 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-hutool` | Hutool 5.8 | 工具库接入 |
 | `asura-tree` | 无外部依赖 | 树结构查询、路径计算、VO 生成 |
 | `asura-fastexcel` | FastExcel 1.3（内含 POI 6） | **Excel 导入导出统一入口**：动态列、字段校验、大数据量流式导出 |
-| `asura-tomcat` | 内嵌 Tomcat | Filter/Interceptor/RequestWrapper 定制，附汇率抓取示例 |
 
 ### 2.14 AI 集成
 
