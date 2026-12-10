@@ -281,3 +281,13 @@
   优先在换行断 / 换行太靠前就不切"，这四条里有三条是端到端看不出来的。
   另外 `JwtAuthenticationFilterTest` 用 `MockHttpServletRequest` + `MockFilterChain` 验证"测试 token 开关默认关闭"，
   这类安全开关必须有测试兜住，否则一次误改就是生产漏洞。
+
+- `asura-mybatis-plus`：15 条单元 + 13 条集成（`UserCrudIT` 10 + `MapperGuardIT` 3），真起端口跑完整
+  Controller → Service → 仓储 → H2 链路。两条值得记住的：
+  ①**要发非 ASCII 头值，JDK 的 `HttpClient` 帮不上忙**——它按规范校验头值，遇到中文直接
+  `IllegalArgumentException: invalid header value`，连请求都出不去。`HttpApi` 因此兜不住这类用例，
+  只能裸 `Socket` 手写请求头字节（`sendRawUtf8Header`），并加 `Connection: close` 让 `readAllBytes()` 能返回。
+  这也说明"中文别放请求头"不是洁癖，是生态共识。
+  ②**编码还原这类工具必须测"不该改的没改"**。只断言"`测试员` 还原成功"会漏掉一整类回归：
+  换用默认的替换动作后，纯 ASCII 和 latin-1 值会被改成一串 `?` 而测试照样绿。
+  `HeaderTextTest` 单独钉住"非法 UTF-8 原样返回"，用 `caf + (char) 0xE9` 这种不是合法 UTF-8 起始字节的输入。

@@ -127,8 +127,15 @@ UserController（@Valid 只做格式校验）
 **3. XML 放错目录，报 `Invalid bound statement`。**
 `mapper-locations: classpath*:mapper/**/*.xml` 只认 `src/main/resources/mapper/`。文件落在 `src/main/java/...` 下时编译期无感，运行时才 `BindingException: Invalid bound statement (not found): ...selectSummaryPage`。
 
-**4. HTTP 头里的中文会乱码。**
-`X-Operator-Name: 测试员` 落库成 `æµè¯å`——Tomcat 按 ISO-8859-1 解请求头。示例里这个头只演示"操作人从哪来"，真实项目应当从认证上下文取。要传中文得显式 `new String(bytes, UTF_8)` 或干脆改放到请求体。
+**4. HTTP 头里的中文会乱码——已在过滤器里还原。**
+`X-Operator-Name: 测试员` 原样传进来，落库成 `æµ‹è¯•å‘˜`。根因不是本项目写错，而是 HTTP 头按规范只允许 ASCII，
+Servlet 容器一律按 ISO-8859-1 解码头值：客户端塞进去的 UTF-8 字节被逐个当成 latin-1 字符，就成了那串乱码。
+`HeaderText.decode()` 把它反过来做一遍——按 ISO-8859-1 取回原始字节，再用 `CodingErrorAction.REPORT`
+严格按 UTF-8 解码；解不开就原样返回，所以纯 ASCII 和本来就是 latin-1 的值不会被改成问号。
+`OperatorContextFilter` 里两个头都过这一层，`auditLogKeepsChineseOperatorName` 用裸 socket 发 UTF-8 头验证过
+（JDK 的 `HttpClient` 会直接拒发非 ASCII 头值，集成测试只能绕开它）。
+即便如此，**生产上仍不建议用请求头传中文**：这层还原只解决了自家客户端，经过任何不解码头的网关都可能再乱一次，
+操作人名字应当从认证上下文取，头里只放 id。
 
 **5. `spring.factories` 注册的配置类在 Boot 3+ 是死的。**
 老代码把普通 `@Configuration` 写进 `META-INF/spring.factories` 想当自动配置用，Boot 3 起只认 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`，那份文件从来没被读过。示例模块直接把配置类留在 `config` 包，由启动类扫描。

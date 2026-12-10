@@ -584,8 +584,8 @@ validation + H2(runtime)。
   `UPDATE t_user SET username=?, age=?, ... WHERE id=? AND version=? AND deleted=0`。
 - **XML 落错目录编译期无感**：落在 `src/main/java/...` 下，`mapper-locations: classpath*:mapper/**/*.xml`
   加载不到，运行期才 `BindingException: Invalid bound statement (not found): ...selectSummaryPage`。
-- **HTTP 头里的中文必乱码**：`X-Operator-Name: 测试员` 落库成 `æµè¯å`（Tomcat 按 ISO-8859-1 解头）。
-  示例里这个头只演示"操作人从哪来"，真实项目应从认证上下文取。
+- **HTTP 头里的中文必乱码**：`X-Operator-Name: 测试员` 落库成 `æµ‹è¯•å‘˜`（Tomcat 按 ISO-8859-1 解头）。
+  当时选择文档说明；**已在 4.6 修掉**，见 `#### asura-mybatis-plus`（4.6）。
 - **`BlockAttackInnerInterceptor` 的异常被 mybatis-spring 包了一层**：直接调 Mapper 拿到的是
   `MyBatisSystemException`，断言要写 `hasRootCauseInstanceOf(MybatisPlusException.class)`。
 
@@ -1325,7 +1325,7 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 
 4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
 
-处理进度：redis-reactive、ai 已修（详见下）。
+处理进度：redis-reactive、ai、mybatis-plus 已修（详见下）。
 
 #### asura-redis-reactive
 
@@ -1439,6 +1439,37 @@ Boot 4 默认禁止覆盖。而那条依赖本来也装不起来——它要 `Em
 → 删文档 204 后全文 404 → `/api/auth/me` 不含 password → 登出后旧 token 401。
 `./scripts/check-module-structure.sh asura-ai` 输出"合规"。
 
+
+#### asura-mybatis-plus
+
+原状：4.2 整改时把"`X-Operator-Name: 测试员` 落库成 `æµ‹è¯•å‘˜`"当已知限制写进 README（第 6 节第 4 条），
+处置方式是"文档说明 + 建议改放请求体"。本轮改为真修。
+
+实测复现（jar，端口 8107，HSQLDB）：`POST /api/users` 带 `X-Operator-Name: 测试员` → 201；
+`GET /api/audit-logs?size=3` 返回 `"operatorName": "\u00e6\u00b5\u008b\u00e8\u00af\u0095\u00e5\u0091\u0098"`，
+即 `æµ‹è¯•å‘˜`。不是本项目读错了头，而是 HTTP 头规范只允许 ASCII、Servlet 容器一律按 ISO-8859-1 解码，
+客户端塞进去的 UTF-8 字节被逐个当成 latin-1 字符。
+
+修法：新增 `audit/HeaderText`（包私有 `final class`，静态 `decode(String)`），把字符串按 ISO-8859-1
+取回原始字节，再用 `CodingErrorAction.REPORT` 严格按 UTF-8 解码；`CharacterCodingException` 时原样返回。
+用 `REPORT` 而不是默认的替换动作是关键——否则本来就是 latin-1 的值会被改成一串 `?`，纯 ASCII 也会被误伤。
+`OperatorContextFilter` 里 `X-Operator-Id` 与 `X-Operator-Name` 两个头都过这一层。
+
+实测踩坑：
+- **JDK 的 `HttpClient` 拒发非 ASCII 头值**（`IllegalArgumentException: invalid header value`），
+  所以集成测试不能复用现有 `HttpApi`，只能裸 `Socket` 手写请求行与头字节再读回响应。
+  这也从侧面证明"中文不该放头里"。
+- 还原后要再确认 ASCII 路径没被改坏：`kate` 落库仍是 `kate`，`ops-1` 仍是 `ops-1`。
+
+测试：新增 `HeaderTextTest` 5 条单元（ASCII 原样 / 中文还原 / 中英混排 / 非法 UTF-8 原样返回 / null 与空串），
+`UserCrudIT` 新增 `auditLogKeepsChineseOperatorName` 1 条集成（裸 socket 发 UTF-8 头 → 审计日志读到 `测试员`）。
+模块合计 15 单元 + 13 集成全绿。
+
+冒烟（jar，端口 8107）：启动 5.472s；中文头写入 201 → 审计日志 `operatorName` 为 `测试员`、`operatorId` 为 `ops-zh`；
+ASCII 头写入 201 → 落库 `kate`。`./scripts/check-module-structure.sh asura-mybatis-plus` 输出"合规"。
+
+留了一条边界没做：经过不解码头的网关时仍会再乱一次，这层还原只兜住"自家客户端直连"。README 里已写明操作人名字
+应当从认证上下文取、头里只放 id。
 
 ## 5. 全局待确认
 

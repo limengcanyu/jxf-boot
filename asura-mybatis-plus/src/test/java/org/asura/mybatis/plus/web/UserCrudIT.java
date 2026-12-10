@@ -6,6 +6,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.TestPropertySource;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -133,6 +137,49 @@ class UserCrudIT {
                 .contains("\"operatorId\":\"ops-1\"")
                 .contains("\"commandType\":\"INSERT\"")
                 .contains("INSERT INTO t_user");
+    }
+
+    /**
+     * 中文操作人必须原样落库。
+     *
+     * <p>这条只能用裸 socket 发：JDK 的 HttpClient 会拒绝含非 ASCII 的头值，
+     * 而浏览器/curl 会老老实实把 UTF-8 字节塞进去——容器再按 ISO-8859-1 解成乱码。
+     * 要覆盖"服务端能还原"这件事，就得绕过 JDK 客户端的校验。
+     */
+    @Test
+    void auditLogKeepsChineseOperatorName() throws Exception {
+        String payload = body("zh_cn", 30, "zh_cn@example.com");
+        sendRawUtf8Header("POST", "/api/users", payload, "X-Operator-Name", "测试员");
+
+        HttpApi.Response logs = new HttpApi(port).get("/api/audit-logs?size=50");
+
+        assertThat(logs.status()).isEqualTo(200);
+        assertThat(logs.json().get("items").toString())
+                .contains("\"operatorName\":\"测试员\"")
+                .contains("\"operatorId\":\"ops-zh\"");
+    }
+
+    /** 裸 socket 发一个带非 ASCII 头值的请求；不解析响应，只让服务端把请求走完 */
+    private void sendRawUtf8Header(String method, String path, String body,
+                                   String headerName, String headerValue) throws IOException {
+        byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream request = new ByteArrayOutputStream();
+        request.writeBytes((method + " " + path + " HTTP/1.1\r\n").getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes(("Host: localhost:" + port + "\r\n").getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes("Content-Type: application/json\r\n".getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes("Connection: close\r\n".getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes("X-Operator-Id: ops-zh\r\n".getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes((headerName + ": ").getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes(headerValue.getBytes(StandardCharsets.UTF_8));
+        request.writeBytes("\r\n".getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes(("Content-Length: " + bodyBytes.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes(bodyBytes);
+
+        try (Socket socket = new Socket("localhost", port)) {
+            socket.getOutputStream().write(request.toByteArray());
+            socket.getOutputStream().flush();
+            socket.getInputStream().readAllBytes();
+        }
     }
 
     private String body(String username, int age, String email) {

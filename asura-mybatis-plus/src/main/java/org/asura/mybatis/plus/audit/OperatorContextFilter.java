@@ -16,6 +16,9 @@ import java.io.IOException;
  * <p>
  * 这只是示例：真实系统里操作人来自认证后的 SecurityContext，请求头可被任意伪造。
  * 保留这个过滤器是为了让"审计日志里能写清是谁做的"这条链路可跑通。
+ * <p>
+ * 头值里的中文由 {@link HeaderText} 还原——容器按 ISO-8859-1 解头，不还原就会把
+ * {@code 测试员} 落库成 {@code æµ‹è¯•å‘˜}。
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 10)
@@ -24,8 +27,9 @@ public class OperatorContextFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-        String id = request.getHeader("X-Operator-Id");
-        String name = request.getHeader("X-Operator-Name");
+        // 头值一律经过 HeaderText 还原：容器按 ISO-8859-1 解头，中文会变成 æµ‹è¯•å‘˜
+        String id = HeaderText.decode(request.getHeader("X-Operator-Id"));
+        String name = HeaderText.decode(request.getHeader("X-Operator-Name"));
         try {
             if (id != null && !id.isBlank()) {
                 OperatorContext.set(new Operator(id, name == null || name.isBlank() ? id : name));
