@@ -1325,7 +1325,9 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 
 4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
 
-处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j、temporal、example、multi-datasource-transaction、redis-jedis、ssl 已修（详见下）。此时 12 个失败模块已全部处理完毕。
+处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j、temporal、example、multi-datasource-transaction、redis-jedis、ssl 全部修完（详见下）。
+
+复跑验证：`mvn -B -fae -Dmaven.test.failure.ignore=true test` → **77 个构建单元全部 SUCCESS**，6 分 56 秒，**596 条测试、0 失败、0 错误**（修复前是 543 条 / 38 个错误 / 12 个模块）。唯一一条 `[ERROR]` 是 `asura-logstash` 的 surefire fork 退出慢告警（`Surefire is going to kill self fork JVM`），该模块本身 SUCCESS、测试全通过。
 
 #### asura-redis-reactive
 
