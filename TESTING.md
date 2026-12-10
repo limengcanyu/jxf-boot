@@ -164,6 +164,12 @@
   properties 直接按 UTF-8 读出来断言 key 集合一致、不含问号——这三份文件坏掉的时候，
   接口照样返回 200，只是内容是 `??`，启动校验也是绿的；语言优先级用 `MockHttpServletRequest`
   覆盖参数/请求头/`q=0`/默认值，比起服务 curl 更准。
+- `asura-netty`：已整改完成，`JsonUtilsTest`(5) + `NameRouteHandlerTest`(7) + `NettyPropertiesTest`(5)
+  单元，`NettyRoundTripIT`(4) 集成。可作**`EmbeddedChannel` 测 pipeline** 的参考样例：
+  路由责任链不用开端口、不用等网络，`EmbeddedChannel` 里 `writeInbound` 一条消息，
+  就能断言"谁处理了、回了什么、连接还活着没有"。这个模块的两个真实故障——
+  回包后误关连接导致长连接第二次静默失败、非法报文打断整条 pipeline——
+  都是靠 `EmbeddedChannel` 一条断言钉住的，起服务看日志只能靠猜。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

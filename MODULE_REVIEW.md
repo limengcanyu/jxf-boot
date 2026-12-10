@@ -2262,6 +2262,66 @@ prod（8157，启动 4.93 秒）：**7 个端点**、`/actuator/env` 返回 404�
 `/actuator/metrics/i18n.enum.resolve` 13 次调用、总耗时 3.48ms。
 heartbeat 日志：`定时任务线程的 Locale：zh_CN（线程 scheduled-i18n-task）`。
 
+#### asura-netty
+
+原状：16 个类、1 个 `application.yml`、1 条 `contextLoads` + 4 个 `public static void main` 的假测试
+（`NettyClientTests`、`NettyServer8091/8092/8093Tests`，surefire 一条都不跑，其中一个还连
+`192.168.242.129:6000`），没有 README。
+
+- **长连接第二次起是假成功**。服务端 `NettyServerHandler` 每条回完就 `ctx.close()`，
+  客户端第二次往后都在往已关闭的 channel 写，`writeAndFlush` 的失败 future 没人看，
+  `/sendMessage2` 无条件返回"发送消息成功"。实测连打 5 次，服务端处理条数 5 → 5，
+  **一条都没收到**，接口 5 次全绿，客户端也没打任何异常日志。
+- **`closeChannel` 是"等别人关"**：`ch.closeFuture().sync()` 要等对端关闭才返回，
+  自己从不调 `close()`。对端不关就永久挂住。
+- **服务端端口写死** `static final int PORT = 8023`，而 `NettyProperties` 里的
+  `netty.port` 只有客户端在读——改 yml 服务端毫无反应。`netty.host` 同理，客户端
+  `NettyClientUtilsService` 用的还是硬编码常量。
+- **三个 handler 90% 重复**：`NettyServerHandler1/2/3` 各 60 行，差别只有
+  `acceptInboundMessage` 里比的那个名字；且三份都对同一条报文做一次 `json2Object`，
+  报文不合法时抛 `RuntimeException` 直接打断 pipeline，后面的 handler 一个都收不到。
+- `NettyProperties` 是 `@Data` 扁平类，无默认值、无校验；三个 `EventLoopGroup` bean
+  （boss / worker / client `group`）类型相同，靠字段名兜底才能注入对；线程没命名，
+  日志里只有 `ntLoopGroup-4-2`。
+- `NettyClientUtilsService.getChannel()` 吞 `InterruptedException` 不恢复中断标志。
+- `getUser()` 从三个名字里 `new Random().nextInt(3)` 随机挑，同一个接口调两次结果不同。
+- `application.yml`：`logging.level.com.spring.boot`（这个包不存在）、抄 Boot 2 的 console
+  pattern（`%pid` 实测输出为空）、无 `server.port`（默认 8080）、`netty.host/port` 扁平混用。
+- `JsonUtils` 抛裸 `RuntimeException`，日志只有一句 `"object to json exception"`。
+- pom 里的 `spring-boot-configuration-processor` 没加 `optional`、没进
+  `annotationProcessorPaths`，元数据从来没生成；`jakarta.annotation-api` 是多余依赖。
+
+处置：
+- `NettyProperties` 改 record，拆成 `netty.server.*` 与 `netty.client.*`（客户端端口不写时跟随服务端），
+  端口越界在构造时就抛；服务端 `bind` 用配置端口。
+- 三个 handler 合并成一个 `NameRouteHandler`（构造传期望名字，`fallback()` 兜底），
+  路由规则变成 `NettyServerInitializer` 里三行；JSON 解析前移到 `JsonMessageDecoder`，
+  非法报文 `warn` 后丢弃，不再打断 pipeline。
+- 服务端回包后**不再关连接**，关连接交给发起方；`NettyClientHandler` 用
+  `AttributeKey<CompletableFuture>` 接管回包，`channelInactive` 时 `completeExceptionally`，
+  不再让 HTTP 线程挂着。
+- 删 `NettyClientBootstrap`（static channel）与 `NettyClientUtilsService`，合成
+  `NettyClientConnection`：`sendPersistent`（长连接，失败重连一次）+ `sendTemporary`（用完即关），
+  两者都返回服务端回包原文，超时 3 秒抛 `TimeoutException`。
+- 接口改 `/netty/send` 与 `/netty/send/persistent`，`name` 变成显式参数（默认张三），
+  返回 `SendResult(mode, name, reply)`。
+- `EventLoopGroup` 全部加线程名 + 方法参数注入 + `@Qualifier`；`NettyServerBootstrap`
+  不再持 static channel，改暴露 `channel()`。
+- `JsonUtils` 改 `toJson/fromJson`，抛 `IllegalArgumentException` 并把报文带进消息。
+- `application.yml` 重写：删无效 logging 段、`server.port: 8165`、配置分组。
+- pom：`configuration-processor` 加 `optional` 并**整份重写** `annotationProcessorPaths`
+  （含 lombok，覆盖式声明）；删 `jakarta.annotation-api`；加 `spring-boot-restclient` +
+  `spring-boot-resttestclient` 测试依赖。
+- 删 5 个假测试，新增 `JsonUtilsTest`(5) + `NameRouteHandlerTest`(7) + `NettyPropertiesTest`(5)
+  + `NettyRoundTripIT`(4)；写 8 节 README。
+
+实测：`mvn test` 17 条全绿；`verify -Pintegration` 4 条全绿。
+临时连接三个名字都拿到 `{"name":"张三","age":21,"address":"上海市宝山区"}`；
+长连接连发 3 次全成功，日志里 `已连接服务端` 只出现 1 次（真的复用了同一条连接）；
+`--netty.server.port=9100 --netty.client.port=9100` 后监听与连接都在 9100；
+`printf 'not-a-json\n' | nc 127.0.0.1 9100` 触发 `JsonMessageDecoder` 打
+`非法消息，丢弃：not-a-json`，连接不崩。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

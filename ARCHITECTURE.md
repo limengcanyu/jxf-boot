@@ -129,7 +129,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-netty` | Netty 4.2 | 服务端/客户端、编解码、心跳 |
+| `asura-netty` | Netty 4.2 | 服务端 + 客户端闭环：pipeline 责任链按 `name` 路由、临时/长连接两种发送、等回包不假成功（Web 8165 / TCP 8023） |
 | `asura-disruptor` | LMAX Disruptor | 无锁队列生产消费 |
 | `asura-async` | `@Async`、TransmittableThreadLocal | 并行取数 + 超时降级、线程上下文透传、`void` 异步异常记录（端口 8101） |
 | `asura-completablefuture` | JDK 并发 | 组合式异步、最快返回、聚合 |

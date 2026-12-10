@@ -1,9 +1,25 @@
+spring:
+  application:
+    name: asura-netty
+
+# 原来这里抄了一段 Boot 2 的 console pattern：%pid 已经是废弃占位符（实测输出为空），
+# %line 每次调用栈取行号、%wEx 也不必要。删掉，用 Boot 的默认格式。
 logging:
   level:
-    com.spring.boot: debug
-  pattern:
-    console: ${CONSOLE_LOG_PATTERN:-%clr(%d{${LOG_DATEFORMAT_PATTERN:-yyyy-MM-dd HH:mm:ss.SSS}}){faint} %clr(${LOG_LEVEL_PATTERN:-%5p}) %clr(${PID:- }){magenta} %clr(---){faint} %clr([%15.15t]){faint} %clr(%-40.40logger{39}){cyan} %line %clr(:){faint} %m%n${LOG_EXCEPTION_CONVERSION_WORD:-%wEx}}
+    # 原来是 com.spring.boot —— 这个包不存在，等于这行从来没生效过
+    org.asura.netty: info
 
 netty:
-  host: 127.0.0.1
-  port: 8023
+  server:
+    port: ${NETTY_PORT:8023}
+  client:
+    host: ${NETTY_HOST:127.0.0.1}
+    # 不写就跟着 server.port 走（同一个应用里自连自）
+    port: ${NETTY_CLIENT_PORT:${netty.server.port}}
+
+server:
+  port: ${SERVER_PORT:8165}
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
