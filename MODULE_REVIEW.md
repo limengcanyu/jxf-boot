@@ -1886,6 +1886,44 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
 解开看 `sheet1` 表头是 `项目/阶段/标识/biw001~biw004` 七列，两行数据第二行的 `biw004` 为空，
 `Content-Disposition` 里中文名编码正确。`./scripts/check-module-structure.sh asura-common asura-fastexcel` → 两个模块都合规。
 
+#### asura-auto-configuration
+
+原状：2 个类、1 条 `contextLoads`。模块的全部意义是演示"自定义自动配置"，但：
+
+- 注册写在 `META-INF/spring.factories` 的 `EnableAutoConfiguration` 键下。**Boot 3 起这个键不再被
+  `AutoConfigurationImportSelector` 读取**，Boot 4 更不可能，于是自动配置类从来没被加载过，也不报错。
+- `OtherAutoConfiguration` 是空 `@Configuration`，一个 Bean 都不提供，起了也看不出差别；
+  `@Configuration` 而非 `@AutoConfiguration`，不参与自动配置排序。
+- 自动配置类与启动类同在 `org.asura.auto.configuration` 下，被 `@SpringBootApplication` 的组件扫描
+  顺带扫到——本模块自己跑起来看着正常，正是这一点把上面两个问题都盖住了。
+- `main` 里 `for` 遍历全部 bean 名 `System.out.println`，273 行诊断输出。
+- `application.properties` 空文件，端口落回 8080，与 `asura-admin` 冲突。
+
+处置：
+- 注册改到 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`，
+  删 `spring.factories`。
+- 包结构拆开：启动类与 Controller 进 `app`，自动配置 / 属性 / Bean 留 `other`。`other` 在扫描范围外，
+  `OtherGreeter` 还能被装配上就只能是自动配置生效。
+- `OtherAutoConfiguration` 改 `@AutoConfiguration` + `@EnableConfigurationProperties` +
+  `@ConditionalOnProperty(matchIfMissing = true)` + `@ConditionalOnMissingBean`。
+- 新增 `OtherProperties`（record 构造绑定，`@DefaultValue` 给默认值）与 `OtherGreeter`（无任何 Spring 注解）。
+- 新增 `OtherController`：注入 `ObjectProvider<OtherGreeter>`，开关关闭时返回 503 而不是启动失败。
+- `main` 的 bean 列表打印换成一行 `log.info`（bean 总数 + `OtherGreeter` 是否装配）。
+- 端口 8151，`asura.other.greeting=Hi`。
+- 测试：删 `AsuraAutoConfigurationApplicationTests`，新增 `OtherAutoConfigurationTest`(6) +
+  `AutoConfigurationRegistrationTest`(4)。
+- 写 8 节 README。
+
+实测：先跑探针确认旧写法确实失效——用只有 `@EnableAutoConfiguration` 的空配置起上下文，
+`containsBeanDefinition("otherAutoConfiguration")` 为 **false**，`spring.factories` 确实不生效。
+改完 `mvn test` 10 条全绿、3.3 秒；`AutoConfigurationRegistrationTest` 的第三条走真实
+`AutoConfigurationImportSelector`，只开自动配置也能装配出 `OtherGreeter`。
+启动 2.83 秒，日志 `bean 总数 273，OtherGreeter 是否由自动配置装配：true`；
+`/other/greet?name=asura` → `Hi, asura`、无参 → `Hi, world`、
+`/other/properties` → `OtherProperties[enabled=true, greeting=Hi]`。
+加 `--asura.other.enabled=false` 重启：bean 总数降到 270，服务照常启动，两个接口都返回 503
+与说明文字。`./scripts/check-module-structure.sh asura-auto-configuration` → 合规。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

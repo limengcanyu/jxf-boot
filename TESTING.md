@@ -119,6 +119,11 @@
 - `asura-common`：已整改完成，`DynamicFieldObjectRespVOTest`（11 条）+ `HttpUtilsTest`（4 条），全绿 0.2 秒，
   可作为**公共库纯函数**的参考样例：`null` 入参、空集合、返回列表可变性、重复键合并规则、编码边界
   （中文、空格、保留字符、`null`）各有一条；库模块不需要 `*IT`，也就没有容器和端口。
+- `asura-auto-configuration`：已整改完成，`OtherAutoConfigurationTest`（6 条，`ApplicationContextRunner`）
+  + `AutoConfigurationRegistrationTest`（4 条，真起上下文），可作为**自动配置**的参考样例：
+  条件注解能证明"条件写对了"，证明不了"注册文件写对了"——后者要么读 `AutoConfiguration.imports`，
+  要么用只有 `@EnableAutoConfiguration` 的空配置起一次上下文；自动配置类还要放在启动类扫描范围外，
+  否则组件扫描会替它兜底，测试永远绿。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。
