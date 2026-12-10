@@ -61,6 +61,13 @@
 		<!--            <artifactId>neo4j-ogm-embedded-native-types</artifactId>-->
 		<!--            <version>5.2.0</version>-->
 		<!--        </dependency>-->
-	</dependencies>
+	        <!-- 容器基类（Testcontainers），提供 AbstractNeo4jIntegrationTest -->
+        <dependency>
+            <groupId>io.github.jiangxingfeng</groupId>
+            <artifactId>asura-test</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
 
 </project>

@@ -67,7 +67,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | :--- | :--- | :--- |
 | `asura-mongodb` | Spring Data MongoDB | 文档建模、Decimal128 金额、分页、聚合统计、乐观锁、副本集事务 |
 | `asura-elasticsearch` | Spring Data Elasticsearch 6.x | 索引建模（Text/Keyword）、仓库 + NativeQuery、高亮搜索、过滤排序分页、聚合统计 |
-| `asura-neo4j` | Spring Data Neo4j、OGM | 图数据建模与遍历查询 |
+| `asura-neo4j` | Spring Data Neo4j 8 | 图数据建模：三种关系方向（OUTGOING/INCOMING）、三层链式关系、派生查询；集成测试用 Testcontainers 起真实 Neo4j 5 |
 
 ### 2.6 缓存与分布式
 

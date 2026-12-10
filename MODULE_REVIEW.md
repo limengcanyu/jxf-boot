@@ -1325,7 +1325,7 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 
 4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
 
-处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience 已修（详见下）。
+处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j 已修（详见下）。
 
 #### asura-redis-reactive
 
@@ -1603,6 +1603,31 @@ curl 验过 6 个端点，含 `/resource/file?path=../../etc/hosts` 返回 `400 
 实测：`mvn test` 3 条绿；`mvn verify -Pintegration` 11 条绿。启动 5.17 秒。
 curl 连打 `/ratelimiter/limiter1` 5 次 → 200/200/200/429/429；连打熔断端点 8 次 → 500×3 后全是 503。
 `./scripts/check-module-structure.sh asura-resilience` → 合规。
+
+#### asura-neo4j
+
+原状：启动类上写着 `@EnableNeo4jRepositories(basePackages = "com.spring.boot.data.neo4j.repository")`
+与 `@EntityScan(basePackages = "com.spring.boot.neo4j.entity")`——作者旧项目的包名，本仓库是 `org.asura.neo4j.*`。
+后果是六个 Repository 全不是 bean，上下文却能正常启动（SDN 连接是懒的），只在注入时炸。
+配置 `spring.neo4j.uri=bolt://192.168.203.132:7687` 指向别人的内网机器。
+测试类是一份 9 个方法的手动脚本：依赖执行顺序、`findById(25L)`/`deleteById(7L)` 依赖库里已有数据、
+只有 `System.out.println` 和 Java `assert` 关键字（surefire 默认不开 `-ea`）。
+
+全仓回归报 9 个错误（同一个 `CityRepository` 缺 bean）。
+
+处置：
+- 启动类改成 `org.asura.neo4j.repository`，去掉多余的 `@EntityScan`。
+- 配置改 `${NEO4J_URI:bolt://localhost:7687}` + 用户名/口令环境变量。
+- **新增 `asura-test` 的 `AbstractNeo4jIntegrationTest`**（Testcontainers `neo4j:5.26`，
+  JVM 级单例、`disabledWithoutDocker = true`），并在 `asura-test/pom.xml` 补 `testcontainers-neo4j`。
+- 删 9 条脚本式测试，改写为 `ActorRelationshipsTest`（4 条单元）+
+  `Neo4jRepositoryIT`（6 条集成，`@BeforeEach` 清库、自造数据、JUnit 断言）。
+- 写 8 节 README。
+
+实测：`mvn test` 4 条绿；`mvn verify -Pintegration` 6 条绿（首次 38 秒，含拉镜像）。
+覆盖到原脚本想验证但验证不了的点：`@GeneratedValue` 回填、`findOneByNameAndState` 命中与未命中、
+`LIVED_IN` 的 INCOMING 方向、`ACTED_IN` 的 OUTGOING 方向、Node1→Node2→Node3 三层链、
+改名后旧名查不到、`deleteAll` 清空。`./scripts/check-module-structure.sh asura-neo4j` → 合规。
 
 ## 5. 全局待确认
 
