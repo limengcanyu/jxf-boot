@@ -156,7 +156,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-deploy` | jib-maven-plugin、k8s-maven-plugin | 容器镜像构建（jib）与 K8s 资源生成（jkube） |
+| `asura-deploy` | jib-maven-plugin 3.5.1、kubernetes-maven-plugin 1.12.0 | 容器镜像构建与 K8s 清单生成，单一入口（端口 8160） |
 | `asura-consul` | Spring Cloud Consul | 配置中心（KV 读配置 + watch 热更新）与服务注册；`spring.config.import` 只写 `consul:`，地址交给 `spring.cloud.consul.*`（端口 8153） |
 
 ### 2.16 其它

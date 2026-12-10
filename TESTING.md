@@ -154,6 +154,11 @@
   起两个上下文（监控端随机端口 + 被监控端指过去），再从一端的接口断言另一端的表现。
   这个模块的两种故障——被监控端拿错启动类跑（自己也是监控端）、被监控端被默认登录页挡住
   （注册 UP 但只有一个端点）——单上下文测试全都测不出来，只有两边都真起来才暴露。
+- `asura-deploy`：已整改完成，`DeployProfilesIT`(2)，全在 `verify` 阶段。可作**同一份代码跑多套
+  profile** 的参考样例：一个测试里用 `SpringApplicationBuilder` 起两个独立上下文（一个 dev
+  一个 prd），断言接口回显的字段跟着变。不用 `@SpringBootTest` + `@ActiveProfiles` 是因为
+  一个类只能配一个 profile。镜像与 K8s 清单不在 IT 里测——它们依赖 Docker daemon 和 registry，
+  CI 上不一定有。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

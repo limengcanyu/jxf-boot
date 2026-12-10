@@ -2169,6 +2169,42 @@ prod（8157，启动 4.93 秒）：**7 个端点**、`/actuator/env` 返回 404�
 端点 `['loggers','health','metrics','info']`；被监控端 8159 启动 8.47 秒，首页 404
 （不再是监控端）、`/api/hello/rock` 返回 record、`asura.admin.client.hello` 计数 2.0。
 
+#### asura-deploy
+
+原状：2 个启动类、2 个内容完全相同的 `HelloController`、3 个配置文件、2 条 `contextLoads`。
+
+- **JKube 的配置一直是错的，`k8s:resource` 从来跑不通**：`<resources>` 里写了
+  `<name>${project.artifactId}</name>`，而 `ResourceConfig` 没有 `name` 字段，
+  一执行就报 `Cannot find 'name' in class ... ResourceConfig`。模块号称演示
+  "生成 K8s 清单"，那条命令从来没成功过。
+- **只生成 Deployment，不生成 Service**。JKube 只在能推断出端口时才加 Service，
+  而端口在 `application.properties` 里。修好上一个错之后实测 BUILD SUCCESS，
+  但清单里只有一个 Deployment——Pod 起着、集群内外都访问不到。
+- **`env.current` 是死配置**：`application-dev.properties` / `application-prd.properties`
+  各一行，但没有任何代码读它，profile 配没配对从外部完全看不出来。
+- 两套应用代码（`org.asura.jib` / `org.asura.jkube`）字面重复，差别只在 pom 里的插件。
+- `finalName` 是 `spring-boot-deploy-*`，镜像名 `rock-boot/...`（旧项目名）；
+  `server.port=8080` 与既有模块冲突。
+- **生成的清单里 SCM 地址是假的**：`https://github.com/spring-projects/spring-boot/asura-boot/asura-deploy`，
+  因为根 POM 没有 `<scm>`，从 `spring-boot-starter-parent` 继承来的。
+
+处置：
+- 合并成 `org.asura.deploy` 单一包，一个启动类、一个 `HelloController`；
+  `HelloController` 回显 `env.current`，让 profile 生效与否能从外部看见。
+- 修 JKube：删掉非法的 `name`、显式声明 Service（`ports/port` 嵌套）、
+  用 `env` 传 `PROFILE` 与 `SERVER_PORT`、`alias` 改 `asura-deploy`。
+- 根 POM 补 `<scm>` 与 `<url>`，修掉全仓继承的错误仓库地址。
+- 基础镜像参数化 `${jib.base.image}`，配 `docker://` 前缀可走本地缓存（见踩坑）。
+- `finalName`、镜像名改 `asura-*`；端口改 8160。
+- 新增 `DeployProfilesIT`(2)，删两条 `contextLoads`。
+- 写 8 节 README。
+
+实测：`mvn test` 0 条；`verify -Pintegration` 2 条全绿。
+`mvn -Djib.skip=false -Djib.base.image=docker://eclipse-temurin:25.0.3_9-jre-jammy compile`
+产出 136M 的 `asura-deploy.tar`，`docker load` + `docker run -p 8163:8160 -e PROFILE=prd
+-e TZ=Asia/Shanghai` 后 `/hello` 返回 `{"env":"prd","at":"2026-12-10T18:15:59+08:00"}`；
+`mvn k8s:resource` 生成 Deployment + Service 两份清单，env 与端口都在。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

@@ -16,6 +16,20 @@
     <version>1.0.0-SNAPSHOT</version>
     <packaging>pom</packaging>
 
+    <!--
+        必须显式声明。不写的话 <scm> 从 spring-boot-starter-parent 继承，
+        JKube 生成 K8s 清单时会把它拼成
+        https://github.com/spring-projects/spring-boot/asura-boot/asura-deploy，
+        一个不存在的仓库地址被写进 Deployment 注解里。
+    -->
+    <name>asura-boot</name>
+    <url>https://github.com/limengcanyu/jxf-boot</url>
+    <scm>
+        <url>https://github.com/limengcanyu/jxf-boot</url>
+        <connection>scm:git:git@github.com:limengcanyu/jxf-boot.git</connection>
+        <developerConnection>scm:git:git@github.com:limengcanyu/jxf-boot.git</developerConnection>
+    </scm>
+
     <modules>
         <module>asura-admin</module>
         <module>asura-ai</module>
