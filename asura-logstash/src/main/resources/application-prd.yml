@@ -1,4 +1,8 @@
 logging:
   config: classpath:logback-spring-prd.xml
   level:
-    com.spring.boot: debug
+    org.asura.logstash: info
+
+# Logstash 地址由环境变量注入，也可以在启动参数里覆盖：
+#   --logging.config=classpath:logback-spring-prd.xml 只是选配置，
+#   真正决定往哪发的是 LOGSTASH_HOST / LOGSTASH_PORT（见 logstash.xml）。

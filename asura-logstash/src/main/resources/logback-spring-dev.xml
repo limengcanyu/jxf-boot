@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration>
-    <include resource="org/springframework/boot/logging/logback/base.xml"/>
+    <!--
+      不用 base.xml：boot 4 的 base.xml 注释里写着"为兼容 Boot 1.1 而保留"，
+      它除了 CONSOLE 还会挂一个 FILE appender 往 ${java.io.tmpdir}/spring.log 写。
+      这里只要控制台。
+    -->
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
 
     <root level="INFO">
         <appender-ref ref="CONSOLE"/>

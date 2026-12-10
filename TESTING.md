@@ -134,6 +134,11 @@
   "看起来刷新了"都骗得过纯单元测试。测试侧两个坑：`@DynamicPropertySource` 注入的属性对
   `spring.config.import` 不可见（须 `System.setProperty`）；`ConsulContainer` 不要追加
   `withConsulCommand`，默认已带 `agent -dev`。
+- `asura-logstash`：已整改完成，`LogstashEncoderTest`(3) + `LogstashAppenderIT`(2) +
+  `LogstashControllerTest`(4)。可作**日志通道**的参考样例：编码格式用纯单元测（字段名对不对），
+  "真发出去"用 `ServerSocket` 起个假 Logstash 收一行 JSON 来测——不必装 Logstash 容器。
+  这类中间件地址配错时会静默失效（appender 报 `No destination was configured` 后完全不通，
+  应用照常启动），只有端到端发一次才看得见。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

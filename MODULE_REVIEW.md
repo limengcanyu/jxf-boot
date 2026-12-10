@@ -2004,6 +2004,44 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
 `spring.config.import` 不可见，必须 `System.setProperty`；`ConsulContainer.withConsulCommand("agent -dev …")`
 会在容器里起第二个 agent，报 8300 端口占用，直接用默认构造。
 
+#### asura-logstash
+
+原状：2 个类、1 条 `contextLoads`、6 个资源文件。
+
+- **唯一的功能从来没跑通过**：`/printLog` 只打一句 `log.debug`，root level 是 INFO，
+  接口返回 200、日志里一个字都没有。而"想开 DEBUG"写的 `logging.level.com.spring.boot: debug`
+  包名根本不存在（本模块是 `org.asura.logstash`），等于没开。
+- **`LOGSTASH_HOST` 默认值 `"${DOCKER_HOST:-192.168.193.138}"`**：`DOCKER_HOST` 的值形如
+  `tcp://127.0.0.1:2375`，拼出来是 `tcp://127.0.0.1:2375:5000`。实测报
+  `Invalid destination 'tcp://127.0.0.1:2375:5000': unparseable port`，紧接着
+  `No destination was configured` —— appender 整个废掉、一条日志发不出，而应用照常启动。
+  不设 `DOCKER_HOST` 时落到 `192.168.193.138`（作者内网），必然 `Connect timed out` 且每 25 秒重连。
+- `spring.profiles.active: prd` 硬编码，默认就走发 Logstash 的分支。
+- `application.yml` 没有 `server.port`，落回 8080；`@RequestMapping` 不限方法。
+- 两个 logback 配置都 include `base.xml`（注释自称"为兼容 Boot 1.1 保留"），它多挂一个
+  FILE appender 往 `${java.io.tmpdir}/spring.log` 写，随后又被自己的 `<root>` 覆盖掉——
+  引入了用不上的东西。`HELP.md` 是 Initializr 残留，链接指向 Boot 2.6.7。
+
+处置：
+- `LOGSTASH_HOST` 默认 `localhost`，删掉 `DOCKER_HOST` 兜底；`reconnectionDelay` 30 秒 → 5 秒。
+- 默认 profile 改 `dev`（只打控制台），`prd` 才挂 LOGSTASH；端口 8154。
+- `logging.level` 包名改 `org.asura.logstash`（dev 下给 debug）。
+- logback 改用 `defaults.xml` + `console-appender.xml`，不再 include `base.xml`。
+- `LogstashController` 重写：`@GetMapping`、默认 INFO、`level`/`count` 参数（非法值 400，
+  count 上限 1000）、MDC 写 `traceId` 并作为响应字段返回、返回 `LogRecord` record。
+- 删 `HELP.md`、删 `contextLoads`。
+- 新增 `LogstashEncoderTest`(3)、`LogstashAppenderIT`(2)、`LogstashControllerTest`(4)。
+- 写 8 节 README。
+
+实测：`mvn test` 7 条全绿；`mvn verify -Pintegration` 2 条 IT 全绿。
+冒烟（`PROFILE=prd LOGSTASH_HOST=127.0.0.1 LOGSTASH_PORT=15600` + python 假 Logstash）：
+启动 5.12 秒、端口 8154，`/printLog?level=warn&count=2` 返回
+`{"level":"WARN","count":2,"traceId":"ef33b9a6a4024919"}`，假 Logstash 收到两行 JSON，
+`"level":"WARN"`、`"traceId":"ef33b9a6a4024919"` 都在顶层。
+dev 启动 2.97 秒、`level=debug` 能打出日志、假 Logstash 没有新增连接（确认 profile 隔离）。
+非法级别与 `count=0` 均 400，`/actuator/health` 为 `UP`。
+`./scripts/check-module-structure.sh asura-logstash` → 合规。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

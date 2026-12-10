@@ -1,0 +1,120 @@
+# asura-logstash
+
+把日志以 JSON 发到 Logstash（TCP），顺带演示 MDC 里的 traceId 怎么变成可搜索的字段。
+
+## 1. 这个模块解决什么问题
+
+Spring Boot 默认往控制台打人类可读的文本，ELK 那边要的是结构化 JSON。`logstash-logback-encoder` 提供 `LogstashEncoder`，把一条日志编码成一行 JSON：
+
+```json
+{"@timestamp":"2026-12-10T17:14:55.464+08:00","@version":"1","message":"第 1 / 2 条日志","logger_name":"org.asura.logstash.LogstashController","thread_name":"http-nio-8154-exec-1","level":"WARN","level_value":30000,"traceId":"ef33b9a6a4024919"}
+```
+
+`traceId` 来自 MDC，作为**顶层字段**输出——不是拼进 message。这样 Logstash 里可以直接 `traceId: "ef33b9a6a4024919"` 检出整条链路的日志。
+
+## 2. 运行
+
+默认 `dev` profile：只打控制台，**不连 Logstash**。
+
+```bash
+mvn -pl asura-logstash -am clean package -DskipTests=true
+java -jar asura-logstash/target/asura-logstash-1.0.0-SNAPSHOT.jar
+```
+
+端口 8154，试一下：
+
+```bash
+curl "http://localhost:8154/printLog"                    # 一条 INFO
+curl "http://localhost:8154/printLog?level=warn&count=3" # 三条 WARN
+```
+
+要真的发到 Logstash：
+
+```bash
+PROFILE=prd LOGSTASH_HOST=10.0.0.7 LOGSTASH_PORT=5000 \
+  java -jar asura-logstash/target/asura-logstash-1.0.0-SNAPSHOT.jar
+```
+
+不想装 Logstash 也能验证，随便起个 TCP 端口就行：
+
+```bash
+python3 -c "import socket;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(('127.0.0.1',15600));s.listen(1);c,_=s.accept();print(c.makefile().readline())"
+```
+
+## 3. 接口
+
+| 方法 | 路径 | 参数 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/printLog` | `level`（默认 `info`）、`count`（默认 `1`，1~1000） | 打 `count` 条指定级别的日志，返回本次 traceId |
+| `GET` | `/actuator/health` | - | 健康检查 |
+
+```bash
+curl "http://localhost:8154/printLog?level=warn&count=2"
+# {"level":"WARN","count":2,"traceId":"ef33b9a6a4024919"}
+```
+
+返回的 `traceId` 就是写进 MDC 的那个值。拿到 Logstash 里搜它，能捞出同一次请求的所有日志。
+
+非法级别、`count` 越界都返回 **400**，不会静默什么都不打。
+
+## 4. 类与约定
+
+| 文件 | 职责 |
+| --- | --- |
+| `AsuraLogstashApplication` | 启动类 |
+| `LogstashController` | `/printLog`：选级别、写 MDC、返回 traceId |
+| `logstash.xml` | 只定义 `LOGSTASH` appender，不定义 root |
+| `logback-spring-dev.xml` | 只挂 CONSOLE |
+| `logback-spring-prd.xml` | 挂 CONSOLE + LOGSTASH |
+
+约定：
+
+- **appender 定义和 root 绑定分开**。`logstash.xml` 里没有 `<root>`，挂不挂由 profile 决定——这样"要不要发 Logstash"是显式选择，不是靠地址填错碰运气；
+- **地址只从环境变量来**，默认 `localhost:5000`。不要在 XML 里写具体 IP；
+- **`dev` 是默认 profile**。本地起服务不该因为连不上 Logstash 而刷一堆重连日志；
+- **MDC 键名用 `traceId`**，与 `asura-*` 其他模块保持一致。
+
+## 5. 关键实现说明
+
+**`base.xml` 不用了。** Boot 4 的 `org/springframework/boot/logging/logback/base.xml` 注释里自己写着"为兼容 Boot 1.1 而保留"，它除 CONSOLE 外还挂一个 FILE appender 往 `${java.io.tmpdir}/spring.log` 写。原来 dev/prd 都 include 它，然后又在自己的 `<root>` 里只写 CONSOLE——FILE 被覆盖掉，等于引入了一个用不上的 appender。现在直接用 `defaults.xml` + `console-appender.xml`。
+
+**`reconnectionDelay` 从默认 30 秒改成 5 秒。** 默认值在调试时太长：Logstash 没起来要先等半分钟才重连，容易误判成"日志丢了"。
+
+**接口默认打 INFO 而不是 DEBUG。** 原来只有一句 `log.debug(...)`，而 root level 是 INFO，接口返回 200、日志里什么都没有——这个模块唯一的功能从来没跑通过，而且看不出来。默认 INFO 至少让人一敲就能看到效果。
+
+**`count` 有上限。** 不然 `/printLog?count=100000000` 就是一个免费的日志炸弹。
+
+## 6. 配置项
+
+| 配置 | 默认值 | 说明 |
+| --- | --- | --- |
+| `server.port` | `8154` | HTTP 端口 |
+| `PROFILE` / `spring.profiles.active` | `dev` | `dev` 只打控制台，`prd` 额外发 Logstash |
+| `LOGSTASH_HOST` | `localhost` | Logstash 地址 |
+| `LOGSTASH_PORT` | `5000` | Logstash TCP 端口 |
+| `logging.level.org.asura.logstash` | dev `debug` / prd `info` | 本模块日志级别 |
+
+## 7. 测试
+
+```bash
+mvn -pl asura-logstash -am test                # 7 条单元
+mvn -pl asura-logstash -am verify -Pintegration # + 2 条 IT
+```
+
+| 测试 | 条数 | 测什么 |
+| --- | --- | --- |
+| `LogstashEncoderTest` | 3 | 编码结果是一行 JSON、字段名是 Logstash 认识的（`@timestamp`/`level`/`level_value`/`logger_name`）、MDC 是顶层字段、异常进 `stack_trace` 而不是拼进 message |
+| `LogstashAppenderIT` | 2 | 开一个真 `ServerSocket` 当 Logstash，加载 `logstash.xml`，断言 JSON 真的发出来了（含 `traceId`）；地址配置不合法时 appender 不会"看起来挂上了" |
+| `LogstashControllerTest` | 4 | 接口契约：默认 INFO 且返回 16 位 traceId、级别条数可指定、非法级别 400、count 越界 400 |
+
+`LogstashAppenderIT` 不依赖 Logstash 容器——`LogstashTcpSocketAppender` 要的只是一个能收字节的 socket。这是这个模块最该有的测试：地址拼错时 appender 会静默失效，只有真发一次才知道。
+
+## 8. 踩过的坑
+
+1. **`LOGSTASH_HOST = ${DOCKER_HOST:-192.168.193.138}` 是个定时炸弹。** `DOCKER_HOST` 的值形如 `tcp://127.0.0.1:2375`，拼出来是 `tcp://127.0.0.1:2375:5000`，appender 报 `Invalid destination ... unparseable port`，随后直接 `No destination was configured` —— **appender 整个废掉，一条日志都发不出去，而应用照常启动**，只有启动时一行 ERROR。任何在 Docker/CI 环境（`DOCKER_HOST` 常被设置）里跑这个模块的人都会中招。
+2. **默认地址写死内网 IP。** `192.168.193.138` 是作者自己的内网地址，别人跑起来必然 `Connect timed out`，每 25 秒重连一次刷屏。
+3. **`spring.profiles.active: prd` 硬编码。** 默认就启用发 Logstash 的配置，本地起服务第一件事就是连不存在的地址。
+4. **`logging.level.com.spring.boot: debug` 包名不存在。** 想开本模块的 DEBUG 却写成别人的包，于是 `/printLog` 的 `log.debug` 永远不输出。正确是 `org.asura.logstash`。
+5. **`@RequestMapping("/printLog")` 不限方法。** POST/PUT/DELETE 全都能进来打日志。用 `@GetMapping` 明确。
+6. **`application.yml` 没有 `server.port`。** 落回 8080，和 `asura-admin` 撞。
+7. **新建 `LoggerContext` 没有 MDCAdapter。** 单元测试里自己 new 一个 `LoggerContext` 去编码日志时，`LogstashEncoder` 读 MDC 会 NPE（`mdcAdapter is null`）。要么 `ctx.setMDCAdapter(new LogbackMDCAdapter())`，要么直接 `event.setMDCPropertyMap(...)`。

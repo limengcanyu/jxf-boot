@@ -19,10 +19,30 @@
 			<type>pom</type>
 		</dependency>
 
-		<!-- https://mvnrepository.com/artifact/net.logstash.logback/logstash-logback-encoder -->
+		<!-- 版本由 asura-bom 统一管理（9.0） -->
 		<dependency>
 			<groupId>net.logstash.logback</groupId>
 			<artifactId>logstash-logback-encoder</artifactId>
+		</dependency>
+
+		<dependency>
+			<groupId>io.github.jiangxingfeng</groupId>
+			<artifactId>asura-test</artifactId>
+			<version>${project.version}</version>
+			<scope>test</scope>
+		</dependency>
+
+		<!-- TestRestTemplate 在 Boot 4 里是独立模块；它内部要用 spring-boot-restclient 的
+		     RestTemplateBuilder，只引 resttestclient 会在建上下文时报 NoClassDefFoundError。 -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-restclient</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-resttestclient</artifactId>
+			<scope>test</scope>
 		</dependency>
 	</dependencies>
 

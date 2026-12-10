@@ -115,7 +115,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | :--- | :--- | :--- |
 | `asura-monitor` | Actuator、Micrometer、Prometheus | 健康检查、指标暴露与 Prometheus 注册表 |
 | `asura-log` | Micrometer、Logback | 请求耗时指标、慢请求告警、敏感数据脱敏 |
-| `asura-logstash` | logstash-logback-encoder | JSON 日志输出到 Logstash |
+| `asura-logstash` | logstash-logback-encoder | JSON 日志输出到 Logstash（TCP）；`dev` 只打控制台，`prd` 才发 Logstash，MDC 的 `traceId` 作为顶层字段（端口 8154） |
 | `asura-skywalking` | SkyWalking Toolkit | 链路埋点与 TraceId 日志 |
 | `asura-arthas` | Arthas Spring Boot Starter 4.3.6 | 被诊断对象 + `sc/tt/trace/stack/thread` 命令清单，agent 端口只绑 127.0.0.1 |
 

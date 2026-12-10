@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 测试用：把生产配置 logstash.xml 原样挂到 root 上，验证它本身能发出 JSON。 -->
+<configuration>
+    <include resource="logstash.xml"/>
+
+    <root level="DEBUG">
+        <appender-ref ref="LOGSTASH"/>
+    </root>
+</configuration>
