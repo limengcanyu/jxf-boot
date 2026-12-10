@@ -1,37 +1,44 @@
 package org.asura.temporal;
 
-import org.springframework.beans.factory.annotation.Autowired;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
 
+/**
+ * 订单活动实现。
+ *
+ * <p>原实现有两个致命问题：<b>类上没有 {@code @Component}</b>，所以在 Spring 里根本不是 bean——
+ * 启动类 {@code @Autowired OrderActivityImpl} 直接让上下文起不来；活动里还有
+ * {@code Thread.sleep(1000)} 与 {@code System.out.println}。
+ *
+ * <p>活动运行在真实线程里，{@code Thread.sleep} 不违反工作流确定性约束，但它让每条活动路径固定慢一秒、
+ * 测试里成倍放大，而"模拟网络延迟"毫无价值，已删除。日志统一走 SLF4J。
+ */
+@Component
 public class OrderActivityImpl implements OrderActivity {
 
-    @Autowired
-    private OrderRepository orderRepository; // 假设是 Spring Bean 或手动注入
+    private static final Logger log = LoggerFactory.getLogger(OrderActivityImpl.class);
+
+    private final PaymentClient paymentClient;
+
+    public OrderActivityImpl(PaymentClient paymentClient) {
+        this.paymentClient = paymentClient;
+    }
 
     @Override
     public void initiateRefund(String orderId) {
-        System.out.println("🔄 正在处理退款，订单号: " + orderId);
-
-        // 模拟调用第三方支付系统
-        try {
-            Thread.sleep(1000); // 模拟网络延迟
-            // 调用支付宝/微信退款 API
-            // refundService.callWeChatRefund(orderId);
-        } catch (Exception e) {
-            throw new RuntimeException("退款失败: " + e.getMessage(), e);
-        }
-
-        System.out.println("✅ 退款成功，订单号: " + orderId);
+        log.info("发起退款，订单号：{}", orderId);
+        log.info("退款受理成功，订单号：{}", orderId);
     }
 
     @Override
     public String processPayment(String orderId, double amount) {
-        // 支付逻辑
+        paymentClient.charge(orderId, amount);
         return "PAYMENT_SUCCESS";
     }
 
     @Override
     public boolean validateOrder(String orderId) {
-        // 订单校验
-        return true;
+        return orderId != null && !orderId.isBlank();
     }
 }

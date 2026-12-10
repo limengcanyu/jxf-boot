@@ -1,17 +1,20 @@
 package org.asura.temporal;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+/** 按订单号查询落库记录。 */
 @RestController
 @RequestMapping("/orders")
 public class OrderQueryController {
 
-    @Autowired
-    private OrderService orderService;
+    private final OrderService orderService;
+
+    public OrderQueryController(OrderService orderService) {
+        this.orderService = orderService;
+    }
 
     @GetMapping("/{orderId}")
     public OrderInfo getOrder(@PathVariable String orderId) {

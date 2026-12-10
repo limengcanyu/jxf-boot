@@ -660,6 +660,13 @@
                 <version>1.41.1</version>
             </dependency>
 
+            <!-- 进程内测试服务端，TestWorkflowEnvironment 所在构件；版本必须与 temporal-sdk 一致 -->
+            <dependency>
+                <groupId>io.temporal</groupId>
+                <artifactId>temporal-testing</artifactId>
+                <version>1.41.1</version>
+            </dependency>
+
             <dependency>
                 <groupId>net.logstash.logback</groupId>
                 <artifactId>logstash-logback-encoder</artifactId>

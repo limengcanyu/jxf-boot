@@ -1325,7 +1325,7 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 
 4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
 
-处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j 已修（详见下）。
+处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j、temporal 已修（详见下）。
 
 #### asura-redis-reactive
 
@@ -1628,6 +1628,49 @@ curl 连打 `/ratelimiter/limiter1` 5 次 → 200/200/200/429/429；连打熔断
 覆盖到原脚本想验证但验证不了的点：`@GeneratedValue` 回填、`findOneByNameAndState` 命中与未命中、
 `LIVED_IN` 的 INCOMING 方向、`ACTED_IN` 的 OUTGOING 方向、Node1→Node2→Node3 三层链、
 改名后旧名查不到、`deleteAll` 清空。`./scripts/check-module-structure.sh asura-neo4j` → 合规。
+
+#### asura-temporal
+
+原状：14 个类平铺在 `org.asura.temporal`。启动类 `@MapperScan("com.spring.boot.temporal")` 是作者旧包名，
+扫描为空；`@Autowired OrderActivityImpl` 想注入的活动实现**类上根本没有 `@Component`**；
+`main` 里手动建 `WorkerFactory` 并 `System.out.println("✅ ...")`；`OrderActivityImpl.initiateRefund` 里
+`Thread.sleep(1000)` + emoji 输出；`server.port: 8080` 与本项目 `asura-admin` 冲突。
+测试是一条空壳 `contextLoads`——**这个模块从来没有真正启动过**。
+
+全仓回归报 1 个错误（`No qualifying bean of type OrderActivityImpl`）。
+
+修的过程中被两个更底层的问题挡住，都是"只有真跑起来才会暴露"的：
+
+1. `schema.sql` 里的 `ON UPDATE CURRENT_TIMESTAMP` 是 MySQL 专有语法，H2（dev 默认库）直接语法错误；
+2. 换成 `DATETIME` 后仍报 `Unknown data type: "DATETIME"`——H2 2.x 已移除该别名。
+
+处置：
+- `OrderActivityImpl` 加 `@Component`，改构造器注入；删 `Thread.sleep` 与 `System.out`，日志走 SLF4J。
+- 启动类 `@MapperScan` 改 `org.asura.temporal`，队列名提取为常量，`System.out` 改 log。
+- 删空的 `OrderRepository`（`@Mapper` 空接口，纯脚手架残留）；`OrderService` 接口 + `OrderServiceImpl`
+  按本仓库约定合并为单一 `OrderService` 类；状态更新改用 `UpdateWrapper.set(...)` 只写需要改的列。
+- `PaymentClient` 去掉 `Math.random()`（同一订单号两次结果不同，无法断言）与 emoji `System.out`，
+  改成由订单号决定成败（含 `fail` 即失败），并新增 `exception/PaymentFailedException`。
+- `OrderWorkflowImpl`：活动补 `RetryOptions(maximumAttempts=2)`——**不设上限时 Temporal 默认无限重试**，
+  支付被拒会永远走不到退款分支；`Workflow.await` 的返回值不再丢弃，超时判定为 `RISK_TIMEOUT`；
+  支付改为真正调用活动，不再硬编码 `throw new RuntimeException("Payment failed")`。
+- `OrderController` 由"启动后同步 `getResult()`"改为返回 `202` + `workflowId`——原写法会把 Tomcat
+  工作线程钉在等信号上最多 30 分钟。
+- `@QueryMethod` 补 `name = "status"`：默认注册名是方法名 `getStatus`，HTTP 层查的是 `status`，
+  原来查状态必报 `Unknown query type: status`。
+- `application.yml`：端口 8143、`spring.application.name` 改 `asura-temporal`、凭据全部占位符化、
+  `log-impl` 由 `StdOutImpl` 改 `Slf4jImpl`；`schema.sql` 改 H2/MySQL 都支持的写法。
+- `asura-bom` 补 `temporal-testing` 版本管理（原来只管理 `temporal-sdk`，模块里不写版本会报
+  "dependency version is missing"）。
+- 删空壳测试，新增 `PaymentClientTest`（5 条）、`OrderActivityImplTest`（4 条）、
+  `OrderWorkflowTest`（5 条，`TestWorkflowEnvironment` 进程内跑真实信号/查询语义）。
+- 写 8 节 README。
+
+实测：`mvn test` 14 条绿，不需要 Temporal server、不需要容器。起 `temporalio/temporal:latest`
+开发服务器后应用 `Started ... in 4.94s`、Worker 注册成功；curl 五条路径全通——
+小额订单 `PAID`、含 `fail` 订单 `WAITING_REFUND_CONFIRM` → 发 `confirmRefund:true` → `REFUND_INITIATED`、
+5000 元订单 `WAITING_RISK_APPROVAL` → `approveRisk:true` → `PAID`、`approveRisk:false` → `RISK_REJECTED`、
+空 `orderId` → 400。`./scripts/check-module-structure.sh asura-temporal` → 合规。
 
 ## 5. 全局待确认
 

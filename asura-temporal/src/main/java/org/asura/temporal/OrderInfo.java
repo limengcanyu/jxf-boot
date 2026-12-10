@@ -20,12 +20,8 @@ public class OrderInfo {
 
     private String reason; // 失败原因
 
-    @TableField(fill = FieldFill.INSERT)
+    // 没有 MetaObjectHandler 时 fill 不会生效，时间由 service 显式赋值（DDL 里也有默认值兜底）
     private LocalDateTime createTime;
 
-    @TableField(fill = FieldFill.INSERT_UPDATE)
     private LocalDateTime updateTime;
-
-    @TableField(exist = false)
-    private boolean exists;
 }

@@ -1,9 +1,10 @@
 server:
-  port: 8080
+  # 8143 是为了避开 asura-admin 占用的 8080
+  port: 8143
 
 spring:
   application:
-    name: spring-boot-temporal
+    name: asura-temporal
 
   # 根据 profile 切换数据库
   profiles:
@@ -18,8 +19,9 @@ spring:
   datasource:
     url: jdbc:h2:mem:orderdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
     driver-class-name: org.h2.Driver
-    username: sa
-    password: password
+    # 密码用占位符，别把任何环境的凭据写死在仓库里
+    username: ${H2_USERNAME:sa}
+    password: ${H2_PASSWORD:}
   h2:
     console:
       enabled: true
@@ -27,7 +29,8 @@ spring:
 
 mybatis-plus:
   configuration:
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    # 原先是 StdOutImpl，SQL 直接灌 stdout；改走 SLF4J，由 logback 统一控制
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
   mapper-locations: classpath:mapper/*.xml
 
 ---
@@ -37,12 +40,13 @@ spring:
     activate:
       on-profile: prod
   datasource:
-    url: jdbc:mysql://localhost:3306/orderdb?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
-    username: root
-    password: yourpassword
+    url: ${DB_URL:jdbc:mysql://localhost:3306/orderdb?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
     driver-class-name: com.mysql.cj.jdbc.Driver
 
 mybatis-plus:
   configuration:
-    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    # 原先是 StdOutImpl，SQL 直接灌 stdout；改走 SLF4J，由 logback 统一控制
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
   mapper-locations: classpath:mapper/*.xml

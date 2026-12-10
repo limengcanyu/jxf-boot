@@ -49,6 +49,12 @@
 			<groupId>io.temporal</groupId>
 			<artifactId>temporal-sdk</artifactId>
 		</dependency>
+		<!-- TestWorkflowEnvironment：进程内测试服务，工作流测试不需要起 temporal server 或容器 -->
+		<dependency>
+			<groupId>io.temporal</groupId>
+			<artifactId>temporal-testing</artifactId>
+			<scope>test</scope>
+		</dependency>
 	</dependencies>
 
 </project>
