@@ -23,7 +23,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | :--- | :--- | :--- |
 | `asura-common` | 无外部依赖（主代码零第三方 import） | 动态列表格的数据载体与三个纯函数（取列 / 表头 / 数据行）、`HttpUtils.encodeUtf8`；演示数据已移出到 `asura-fastexcel` |
 | `asura-basic` | Spring 基础能力 | 自定义注解、AOP 切面、参数校验（三个启动类，profile 切换） |
-| `asura-configuration-processor` | Spring Boot 配置元数据 | 自定义 `@ConfigurationProperties` 的 IDE 提示生成 |
+| `asura-configuration-processor` | Spring Boot 配置元数据 | `spring-boot-configuration-processor` 生成 `spring-configuration-metadata.json`（须在 pom 的 `annotationProcessorPaths` 里显式追加）；record 属性 + 线程池参数可验证（端口 8152） |
 | `asura-auto-configuration` | `spring-boot-autoconfigure` | 自定义自动配置示例：`AutoConfiguration.imports` 注册 + record 属性 + `@ConditionalOnProperty`/`@ConditionalOnMissingBean`；自动配置包刻意放在启动类扫描范围外（端口 8151） |
 | `asura-custom-starter` | `spring-boot-autoconfigure` | 可复用 starter 骨架：`@AutoConfiguration` + record 配置 + `acme.enabled` 开关 + 配置元数据，只依赖 autoconfigure 不引 web |
 | `asura-custom-starter-test` | 引用 `asura-custom-starter` | starter 的使用方示例：`ObjectProvider` 取可选 Bean、`ProblemDetail` 错误体、开关关闭返回 503（端口 8092） |

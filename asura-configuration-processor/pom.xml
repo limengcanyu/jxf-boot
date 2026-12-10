@@ -18,6 +18,41 @@
 			<version>${project.version}</version>
 			<type>pom</type>
 		</dependency>
+
+		<!-- 编译期生成 META-INF/spring-configuration-metadata.json，IDE 里才有 processor.* /
+		     async.task.* 的补全。optional：不传给使用方的运行时 classpath。 -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-configuration-processor</artifactId>
+			<optional>true</optional>
+		</dependency>
 	</dependencies>
+
+	<build>
+		<plugins>
+			<!-- 父 POM 只在 pluginManagement 里配了它，子模块不声明就不会 repackage，
+			     打出来的 jar 没有主清单，java -jar 直接报 "no main manifest attribute" -->
+			<plugin>
+				<groupId>org.springframework.boot</groupId>
+				<artifactId>spring-boot-maven-plugin</artifactId>
+			</plugin>
+			<!-- 父 POM 已经声明了 annotationProcessorPaths（只含 lombok）。一旦声明，
+			     classpath 上的 processor 就不再被自动发现，必须在这里显式追加，
+			     否则依赖加了也不会生成元数据——这一步最容易被漏掉。 -->
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-compiler-plugin</artifactId>
+				<configuration>
+					<annotationProcessorPaths>
+						<path>
+							<groupId>org.springframework.boot</groupId>
+							<artifactId>spring-boot-configuration-processor</artifactId>
+							<version>${spring-boot.version}</version>
+						</path>
+					</annotationProcessorPaths>
+				</configuration>
+			</plugin>
+		</plugins>
+	</build>
 
 </project>

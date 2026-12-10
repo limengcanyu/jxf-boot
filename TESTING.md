@@ -124,6 +124,10 @@
   条件注解能证明"条件写对了"，证明不了"注册文件写对了"——后者要么读 `AutoConfiguration.imports`，
   要么用只有 `@EnableAutoConfiguration` 的空配置起一次上下文；自动配置类还要放在启动类扫描范围外，
   否则组件扫描会替它兜底，测试永远绿。
+- `asura-configuration-processor`：已整改完成，`PropertiesBindingTest`（4 条）+ `AsyncTaskConfigTest`（2 条）
+  + `ConfigurationMetadataTest`（4 条），全绿 1.1 秒，可作为**编译期产物**的参考样例：
+  元数据没生成时编译和启动都不报错，只有读一眼 `META-INF/spring-configuration-metadata.json`
+  才知道 processor 跑没跑——这类"静默失效"的东西必须有一条测试盯着。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

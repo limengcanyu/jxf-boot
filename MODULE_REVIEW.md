@@ -1924,6 +1924,47 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
 加 `--asura.other.enabled=false` 重启：bean 总数降到 270，服务照常启动，两个接口都返回 503
 与说明文字。`./scripts/check-module-structure.sh asura-auto-configuration` → 合规。
 
+#### asura-configuration-processor
+
+原状：3 个类、1 条 `contextLoads`。模块名字叫 configuration-processor，但模块里**根本没引**
+`spring-boot-configuration-processor`，也没生成过 `META-INF/spring-configuration-metadata.json`——
+"IDE 补全"这个唯一卖点从来不存在。
+
+- `DefaultAsyncTaskConfig` 同时用 `@ConfigurationProperties(prefix="async.task")` 和
+  `@Value("${corePoolSize: 10}")`。`@Value` 的键是顶层的 `corePoolSize`，没有前缀，绑的是一个不存在的
+  属性；它先注入，随后 `@ConfigurationProperties` 绑定把它覆盖——靠后处理器顺序才能"看起来正常"。
+- `ProcessorConfig` 与 `DefaultAsyncTaskConfig` 都是 `@Configuration` + `@ConfigurationProperties`，
+  配置类会被 CGLIB 代理并提前实例化，绑定发生在它被用来解析 `@Bean` 之后。
+- `@EnableConfigurationProperties` 被注释掉，重复注释了两遍。
+- 四个线程池参数（core/max/queue/prefix）**没有任何消费者**，没有线程池，也没有任务。
+- `application.properties` 抄了 Boot 2 的 `logging.pattern.console`，带 `%clr`/`%pid`/`%wEx`；
+  还有一条 `logging.level.com.spring.boot=DEBUG`，包名不存在；端口落回 8080。
+- 启动类身兼 `@RestController`，`@RequestMapping` 未指定方法。
+- pom 没有 `spring-boot-maven-plugin`，打出来的 jar 没有 `Main-Class`，`java -jar` 直接失败。
+
+处置：
+- pom 加 `spring-boot-configuration-processor`（optional），并在 `maven-compiler-plugin` 的
+  `annotationProcessorPaths` 里显式追加——父 POM 已声明该列表（只含 lombok），一旦声明就不再从
+  classpath 自动发现处理器，不追加则依赖白加、编译不报错。
+- 加 `spring-boot-maven-plugin`，恢复可执行 jar。
+- `ProcessorConfig` → `ProcessorProperties`、`DefaultAsyncTaskConfig` → `AsyncTaskProperties`，
+  都改 record + `@DefaultValue`，删干净 `@Value` 与 `@Configuration`、删 `@Data`。
+- 新增 `AsyncTaskConfig`：用绑定结果建 `ThreadPoolTaskExecutor`（Bean 名 `asuraTaskExecutor`），
+  四个参数终于有人读。
+- 启动类去掉 `@RestController`，加 `@EnableConfigurationProperties`；拆出 `IndexController`、`TaskController`
+  （`/task/pool` 看参数、`/task/run?count=N` 看线程名，`count` 越界 400）。
+- 配置：端口 8152，删自定义 log pattern 与无效 logger，线程池值改 kebab-case。
+- 测试：删 `contextLoads`，新增 `PropertiesBindingTest`(4) + `AsyncTaskConfigTest`(2) +
+  `ConfigurationMetadataTest`(4)。
+- 写 8 节 README。
+
+实测：`mvn clean compile` 后 `target/classes/META-INF/spring-configuration-metadata.json` 有 2 个 group、
+5 个属性，`processor.name` 的 `defaultValue` 为 `"asura"`、`async.task.max-pool-size` 为 `200`。
+`mvn test` 10 条全绿、1.1 秒。jar 的 `MANIFEST` 里 `Main-Class` 是 `JarLauncher`、`Start-Class` 是本模块主类；
+启动 2.69 秒，`/getProcessorName` → `rock`，`/task/pool` → `core=50 max=60 queue=200 prefix=samuro- active=0`，
+`/task/run?count=3` → `["samuro-1","samuro-2","samuro-3"]`，`count=0` → 400。日志里没有 `%pid` 相关报错。
+`./scripts/check-module-structure.sh asura-configuration-processor` → 合规。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
