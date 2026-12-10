@@ -128,6 +128,12 @@
   + `ConfigurationMetadataTest`（4 条），全绿 1.1 秒，可作为**编译期产物**的参考样例：
   元数据没生成时编译和启动都不报错，只有读一眼 `META-INF/spring-configuration-metadata.json`
   才知道 processor 跑没跑——这类"静默失效"的东西必须有一条测试盯着。
+- `asura-consul`：已整改完成，`AsuraConsulIT`（4 条集成，`AbstractConsulIntegrationTest` 起
+  `hashicorp/consul:1.20`），全绿 10 秒，可作为**配置中心**的参考样例：配置是否真从 Consul 来、
+  改 KV 后是否真的热更新、服务是否真的注册到 catalog，三件事各有一条断言——本地默认值和
+  "看起来刷新了"都骗得过纯单元测试。测试侧两个坑：`@DynamicPropertySource` 注入的属性对
+  `spring.config.import` 不可见（须 `System.setProperty`）；`ConsulContainer` 不要追加
+  `withConsulCommand`，默认已带 `agent -dev`。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

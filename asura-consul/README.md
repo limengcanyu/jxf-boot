@@ -1,0 +1,152 @@
+# asura-consul
+
+Spring Cloud Consul 的两件事：配置中心（KV 读配置 + 热更新）与服务注册发现。
+
+## 1. 这个模块解决什么问题
+
+用 Consul 做配置中心，最容易踩的不是代码，是**配置的连接地址写错了地方**：
+
+```yaml
+spring:
+  config:
+    import: "consul:localhost:8500"   # 地址写在这里
+  cloud:
+    consul:
+      host: localhost
+      port: 8500                      # 再写一遍，而且这一份不生效
+```
+
+`consul:` 后面带了 `host:port`，`ConsulConfigDataLocationResolver` 就以它为准，`spring.cloud.consul.host/port` 对**配置读取**和**健康检查**全部失效。表现是：改 `spring.cloud.consul.port` 没反应，请求还是打原来的地址，而且不报配置错误——只报一个莫名奇妙的 `config data resource ... cannot be found`。
+
+本模块原来就是这么写的，实测确认了这一点。正确写法是 import 只写 `consul:`，地址全部交给 `spring.cloud.consul.*`：
+
+```yaml
+spring:
+  config:
+    import: "consul:"
+  cloud:
+    consul:
+      host: ${CONSUL_HOST:localhost}
+      port: ${CONSUL_PORT:8500}
+```
+
+## 2. 运行前提
+
+需要一个 Consul：
+
+```bash
+docker run -d --name asura-consul -p 8500:8500 hashicorp/consul:1.20
+```
+
+写入配置（KV 路径 = `prefixes[0]` / `default-context` / `data-key`，即 `config/asura-consul/data`）：
+
+```bash
+curl -X PUT -d 'app:
+  name: from-consul
+  env: prod' http://localhost:8500/v1/kv/config/asura-consul/data
+```
+
+然后：
+
+```bash
+mvn -pl asura-consul -am clean package -DskipTests=true
+java -jar asura-consul/target/asura-consul-1.0.0-SNAPSHOT.jar
+```
+
+端口 8153。Consul 不在默认地址时用环境变量：`CONSUL_HOST=10.0.0.5 CONSUL_PORT=8501 java -jar ...`。
+
+**没有 Consul 时应用起不来**——这是刻意的。原来的 `optional:consul:...` 会让应用静默降级成"全是默认值"，看起来一切正常，实际什么配置都没读到。
+
+## 3. 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/config` | 返回 `{"appName":"...","env":"..."}`，值来自 Consul |
+| `GET` | `/actuator/health` | 健康检查，Consul discovery 用它做心跳 |
+
+```bash
+curl http://localhost:8153/config
+# {"appName":"from-consul","env":"prod"}
+```
+
+验证热更新（不用重启）：
+
+```bash
+curl -X PUT -d 'app:
+  name: hot-reloaded
+  env: staging' http://localhost:8500/v1/kv/config/asura-consul/data
+sleep 3 && curl http://localhost:8153/config
+# {"appName":"hot-reloaded","env":"staging"}
+```
+
+启第二个实例，看服务发现：
+
+```bash
+java -jar asura-consul/target/asura-consul-1.0.0-SNAPSHOT.jar --server.port=8154
+curl -s http://localhost:8500/v1/catalog/service/asura-consul | grep -E 'ServiceName|ServicePort'
+# 两个实例，端口 8153 / 8154
+```
+
+## 4. 类与约定
+
+| 类 | 职责 |
+| --- | --- |
+| `AsuraConsulApplication` | 启动类 |
+| `controller/ConfigController` | 读 `app.name` / `app.env`，返回 JSON |
+
+约定：
+
+- **import 里只写 `consul:`**，地址一律走 `spring.cloud.consul.host/port`；
+- **不写 `optional:`**，连不上就让它启动失败，不要静默降级；
+- `instance-id` 用 `${spring.application.name}-${random.uuid}`，硬编码 id 多实例会互相覆盖；
+- `service-name` 统一（本模块是 `asura-consul`），多实例靠 `instance-id` 区分——这样 catalog 里才是"一个服务两个实例"，服务发现才有意义；
+- `@RefreshScope` 不能打在 record 上（CGLIB 代理不了 final 类），要热更新的 Bean 用普通类 + `@Value`。
+
+## 5. 关键实现说明
+
+**`@RefreshScope` 是热更新的开关。** Consul 的 KV watch（`watch.delay: 1000`）检测到变化后触发刷新，`@RefreshScope` 的 Bean 会被销毁重建，下次调用重新解析 `@Value`。没有这个注解，注入值在启动时就固定了，改 KV 只能重启。
+
+**默认值写成"未配置"而不是 `dev`。** `@Value("${app.env:dev}")` 在没读到 Consul 时会返回 `dev`，看起来像正常配置；写成"未配置"一眼就能看出是没读到。
+
+**健康检查走 actuator。** `management.endpoints.web.exposure.include: health,info,refresh`，Consul 的 service check 默认打 `/actuator/health`，返回非 200 会被标成 critical。
+
+**多实例不需要两个 profile 文件。** 原来 `application-instance1.yml` / `instance2.yml` 跟主配置重复了 90%，只有 `server.port` 和 `instance-id` 不同。现在 `instance-id` 带 `${random.uuid}`，端口用命令行参数覆盖即可，两个文件删掉。
+
+**groupId 统一。** 原来是 `org.asura.consul`，全仓唯一的例外，改为继承父 POM 的 `io.github.jiangxingfeng`。
+
+## 6. 配置项
+
+| 配置 | 默认值 | 说明 |
+| --- | --- | --- |
+| `server.port` | `8153` | HTTP 端口 |
+| `CONSUL_HOST` / `spring.cloud.consul.host` | `localhost` | Consul 地址 |
+| `CONSUL_PORT` / `spring.cloud.consul.port` | `8500` | Consul HTTP 端口 |
+| `spring.cloud.consul.config.prefixes` | `config` | KV 根路径 |
+| `spring.cloud.consul.config.default-context` | `asura-consul` | KV 二级路径（= 应用名） |
+| `spring.cloud.consul.config.data-key` | `data` | KV 里的 key 名 |
+| `spring.cloud.consul.config.watch.delay` | `1000` | 轮询间隔（毫秒） |
+
+## 7. 测试
+
+```bash
+mvn -pl asura-consul -am verify -Pintegration
+```
+
+4 条 `AsuraConsulIT`，10 秒（Testcontainers 起 `hashicorp/consul:1.20`，本地不用装 Consul）：
+
+| 用例 | 断言 |
+| --- | --- |
+| `configComesFromConsul` | `/config` 返回的是 KV 里的 `from-consul`/`prod`，不是默认值 |
+| `serviceIsRegistered` | Consul catalog 里有 `asura-consul`，`ServicePort` 等于当前实例端口 |
+| `healthIsUp` | `/actuator/health` 是 `UP` |
+| `configReloadsAfterKvChange` | 改 KV 后 30 秒内 `/config` 变成新值，无需重启 |
+
+这个模块没有纯单元测试：它全部的价值都在"和真 Consul 交互"，mock 掉 Consul 等于什么都没测。`mvn test` 阶段 0 条，`mvn verify -Pintegration` 跑 IT。
+
+## 8. 踩过的坑
+
+1. **`consul:localhost:8500` 会让 `spring.cloud.consul.*` 失效。** 实测：改 `spring.cloud.consul.port=18500` 后请求仍打 `8500`，健康检查和注册全部失败。改成 `consul:` 才由 `spring.cloud.consul.port` 控制。
+2. **`@DynamicPropertySource` 对 `spring.config.import` 无效。** 它通过 `ApplicationContextInitializer` 注入，而 config data 在 `EnvironmentPostProcessor` 阶段就解析完了。症状是 `config data resource ... cannot be found`，看起来像 KV 没数据，其实是连到了错误的地址。测试里必须用 `System.setProperty`（优先级高于 `application.yml`）。见 `AbstractConsulIntegrationTest`。
+3. **`ConsulContainer.withConsulCommand("agent -dev ...")` 会起两个 agent。** 容器默认命令已经带 `agent -dev -client 0.0.0.0`，再追加一次报 `listen tcp 127.0.0.1:8300: bind: address already in use`。直接用默认构造即可。
+4. **`optional:` 会让失败变成静默。** 连不上 Consul 时应用照常启动、`/config` 返回默认值，最容易被当成"功能正常"。
+5. **`@RefreshScope` + record 不行。** `@RefreshScope` 靠 CGLIB 代理，record 是 final 类。需要热更新的 Bean 用普通类。

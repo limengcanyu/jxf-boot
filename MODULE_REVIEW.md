@@ -1965,6 +1965,45 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
 `/task/run?count=3` → `["samuro-1","samuro-2","samuro-3"]`，`count=0` → 400。日志里没有 `%pid` 相关报错。
 `./scripts/check-module-structure.sh asura-configuration-processor` → 合规。
 
+#### asura-consul
+
+原状：2 个类、1 条 `contextLoads`、3 个配置文件。
+
+- `spring.config.import: "optional:consul:localhost:8500"`——地址直接钉在 import 里，
+  于是 `spring.cloud.consul.host/port` 对配置读取、健康检查、服务注册全部失效。实测：
+  传 `--spring.cloud.consul.port=18500` 后请求仍打 `localhost:8500`，注册直接失败、应用起不来，
+  报的却是 `config data resource ... cannot be found`，看不出是地址问题。
+- `optional:` 让"连不上 Consul"变成静默降级：配置读不到就用默认值，看起来一切正常。
+- `application.yml` 没有 `server.port`，落回 8080；两个 profile 文件写 8081/8082，
+  分别和 `asura-admin-client`、`asura-http-client` 撞。
+- `application-instance1.yml` / `instance2.yml` 与主配置重复 90%，只有 `server.port` 与 `instance-id` 不同，
+  且 `instance-id` 硬编码 `custom-service-id1/2`，多实例会互相覆盖。
+- `service-name` 写成 `asura-consul-instance1/2`——两个"服务"而不是一个服务的两个实例，服务发现演示不成立。
+- `ConfigController` 返回 HTML 片段（`<br/>`），默认值写 `dev`（读不到配置时会被当成真实值）。
+- `groupId` 是 `org.asura.consul`，全仓唯一例外。
+- 注释里的 KV 路径写 `demo-service`，实际是 `asura-consul`。
+
+处置：
+- import 改 `"consul:"`（去掉地址与 `optional:`），地址统一 `spring.cloud.consul.host/port`
+  + `CONSUL_HOST`/`CONSUL_PORT` 环境变量。
+- 删两个 profile 文件；`instance-id` 改 `${spring.application.name}-${random.uuid}`，
+  `service-name` 统一 `asura-consul`，多实例用 `--server.port=8154` 起第二个。
+- `ConfigController` 返回 `ConfigView` record，默认值改"未配置"。
+- 端口 8153，groupId 归到父 POM。
+- 新增 `AbstractConsulIntegrationTest`（`asura-test`）与 `AsuraConsulIT`(4)；
+  删 `contextLoads`——`mvn test` 阶段 0 条，全部价值都在和真 Consul 交互。
+- 写 8 节 README。
+
+实测：`mvn verify -Pintegration` 4 条全绿、10.26 秒（Testcontainers 起 `hashicorp/consul:1.20`）。
+冒烟：`CONSUL_PORT=18500` 启动 4.29 秒，`/config` → `{"appName":"from-consul","env":"prod"}`，
+`/actuator/health` → `UP`，Consul catalog 里是 `('asura-consul', 8153, 'asura-consul-ab4bb06…')`；
+改 KV 后 5 秒内 `/config` 变成 `{"appName":"hot-reloaded","env":"staging"}`。
+`./scripts/check-module-structure.sh asura-consul asura-test` → 两个模块都合规。
+
+两个测试侧的新坑（已写进 `asura-test/README.md`）：`@DynamicPropertySource` 对
+`spring.config.import` 不可见，必须 `System.setProperty`；`ConsulContainer.withConsulCommand("agent -dev …")`
+会在容器里起第二个 agent，报 8300 端口占用，直接用默认构造。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

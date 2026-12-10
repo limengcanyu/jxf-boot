@@ -29,7 +29,8 @@ asura-test/src/main/java/org/asura/test/
     ├── AbstractElasticsearchIntegrationTest.java  elasticsearch:9.2.0（单节点、关安全）
     ├── AbstractRabbitIntegrationTest.java         rabbitmq:4-management
     ├── AbstractPulsarIntegrationTest.java         apachepulsar/pulsar:3.3.2
-    └── AbstractRocketMqIntegrationTest.java       apache/rocketmq:5.3.1（namesrv + broker 两容器）
+    ├── AbstractRocketMqIntegrationTest.java       apache/rocketmq:5.3.1（namesrv + broker 两容器）
+    └── AbstractConsulIntegrationTest.java         hashicorp/consul:1.20
 ```
 
 ## 3. 怎么用
@@ -73,6 +74,7 @@ class OrderCacheIT extends AbstractRedisIntegrationTest {
 | `AbstractRabbitIntegrationTest` | `rabbitmq:4-management` | `spring.rabbitmq.host` / `.port` / `.username` / `.password` |
 | `AbstractPulsarIntegrationTest` | `apachepulsar/pulsar:3.3.2` | `spring.pulsar.client.service-url` / `spring.pulsar.admin.service-url`，另有 `httpServiceUrl()` 给排查用 |
 | `AbstractRocketMqIntegrationTest` | `apache/rocketmq:5.3.1` | `asura.rocketmq.namesrv-addr` / `asura.rocketmq.trace-topic`，另有 `namesrvAddr()` |
+| `AbstractConsulIntegrationTest` | `hashicorp/consul:1.20` | `spring.cloud.consul.host` / `.port`，另有 `consulHttpUrl()` 供直接读写 KV。**用 `System.setProperty` 注入**：`spring.config.import` 在 `EnvironmentPostProcessor` 阶段解析，`@DynamicPropertySource` 太晚看不到 |
 
 Kafka 是唯一的例外：`asura-kafka` 用 `spring-kafka-test` 的 `@EmbeddedKafka`（进程内 KRaft），不走容器。
 理由写在那个模块的 IT 里——Kafka 的嵌入式 broker 启动比容器快、且不占 Docker 资源，没必要统一。

@@ -1,29 +1,39 @@
+server:
+  port: 8153
+
+spring:
+  application:
+    name: asura-consul
+
+  # 关键：import 里只写 consul:，不要写 localhost:8500。
+  # 一旦写成 consul:localhost:8500，地址就被钉死在这里，
+  # spring.cloud.consul.host/port 对配置读取和健康检查全部失效（实测改端口不生效）。
+  config:
+    import: "consul:"
+
+  cloud:
+    consul:
+      host: ${CONSUL_HOST:localhost}
+      port: ${CONSUL_PORT:8500}
+      config:
+        enabled: true
+        format: YAML
+        # KV 路径：config/asura-consul/data
+        prefixes:
+          - config
+        default-context: ${spring.application.name}
+        data-key: data
+        watch:
+          # 监听 KV 变化并触发刷新，@RefreshScope 的 Bean 会重建
+          enabled: true
+          delay: 1000
+      discovery:
+        # 多实例用端口区分，硬编码 id 会互相覆盖
+        instance-id: ${spring.application.name}-${random.uuid}
+        service-name: ${spring.application.name}
+
 management:
   endpoints:
     web:
       exposure:
         include: health,info,refresh
-
-spring:
-  application:
-    name: asura-consul
-  config:
-    import: "optional:consul:localhost:8500"
-  cloud:
-    consul:
-      host: localhost
-      port: 8500
-      # 配置中心核心配置
-      config:
-        enabled: true
-        format: YAML
-        default-context: ${spring.application.name}
-        data-key: data
-        watch:
-          # 开启配置自动刷新
-          enabled: true
-          # 每秒检查一次
-          delay: 1000
-        prefixes:
-          # Consul KV 路径：/config/demo-service/data
-          - config
