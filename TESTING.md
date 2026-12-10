@@ -159,6 +159,11 @@
   一个 prd），断言接口回显的字段跟着变。不用 `@SpringBootTest` + `@ActiveProfiles` 是因为
   一个类只能配一个 profile。镜像与 K8s 清单不在 IT 里测——它们依赖 Docker daemon 和 registry，
   CI 上不一定有。
+- `asura-i18n`：已整改完成，`MessageBundleTest`(5) + `LangParameterLocaleResolverTest`(8) 单元，
+  `I18nEndpointsIT`(8) 集成。可作**资源文件本身也要测**与**语言解析规则**的参考样例：
+  properties 直接按 UTF-8 读出来断言 key 集合一致、不含问号——这三份文件坏掉的时候，
+  接口照样返回 200，只是内容是 `??`，启动校验也是绿的；语言优先级用 `MockHttpServletRequest`
+  覆盖参数/请求头/`q=0`/默认值，比起服务 curl 更准。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

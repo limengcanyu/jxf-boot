@@ -2205,6 +2205,63 @@ prod（8157，启动 4.93 秒）：**7 个端点**、`/actuator/env` 返回 404�
 -e TZ=Asia/Shanghai` 后 `/hello` 返回 `{"env":"prd","at":"2026-12-10T18:15:59+08:00"}`；
 `mvn k8s:resource` 生成 Deployment + Service 两份清单，env 与端口都在。
 
+#### asura-i18n
+
+原状：16 个类、3 个配置文件、3 个 properties、1 条 `contextLoads`、有 `HELP.md`。
+
+- **`messages_zh_CN.properties` 整份是问号**。`file` 命令显示 `ASCII text`、272 字节，
+  连注释都是 `????`。`?lang=zh-CN` 实测返回 `{"data":"状态：?? | 类型：??"}`，
+  带参数是 `??pay???????20260107001`，列表是 `["??","??","??{0}???????{1}"]`。
+  模块名字叫 i18n，中文一个都出不来。而启动校验一直是"所有枚举编码校验通过"——
+  `isCodeValid()` 只判断"文案 != code"，`??` 也通过。
+- **`messages_en_US.properties` 是空文件**（只有一行注释），英文全靠 `messages.properties` 兜底。
+- **`@Around` 拦不住 static 方法**：切点是 `execution(* I18nEnumUtils.getDesc(..)) ||
+  execution(* I18nEnum.getDesc(..))`，两者都是 `static` / 接口 default 方法，
+  Spring AOP 基于代理只能拦实例方法。实测 DEBUG 级别连打 3 次 `/enum-desc`，耗时日志 0 条。
+- **自定义 `MessageSource` 盖掉全部 `spring.messages.*`**：手写 `ReloadableResourceBundleMessageSource`
+  写死 `classpath:i18n/messages` 与 `cacheSeconds(3600)`。实测传
+  `--spring.messages.basename=file:/tmp/i18n/messages` 毫无反应；dev 的 `cache-duration: 0s` 从未生效。
+- **`NonWebI18nConfig` 的 threadFactory 设错位置**：`setThreadFactory(runnable -> { new Thread(runnable);
+  LocaleContextHolder.setLocale(...) })` —— lambda 在**创建线程的线程**上执行，设的是调用方的
+  `ThreadLocal`，新线程根本没设。且整个模块没有一个 `@Scheduled` / `@Async` 方法，"非 Web 环境国际化"没有消费者。
+- `getDesc(Locale)` 先 `withLocale(locale, this::getDesc)` 再 `return this.getDesc()`，
+  返回时 Locale 已被还原，指定语言完全无效。
+- `application.yml` 里 `spring.mvc.content negotiation` 是无效键（正确是 `contentnegotiation`）；
+  `spring.application.name: spring-boot-i18n`；无 `server.port`，默认 8080 实测被另一个项目的
+  surefire 进程占用，启动直接 `Port 8080 was already in use`。
+- 死代码：`I18nConfig.stringHttpMessageConverter`（bean 名 `customStringHttpMessageConverter`，MVC 不会用）、
+  `ResponseContentTypeInterceptor`（硬编码 `application/json;charset=UTF-8`，错误页也变 JSON）、
+  `NonWebI18nConfig.TestI18nUtil`（测试工具放 main 里）。
+- `Result` 是可变 POJO（100+ 行 getter/setter，没人调 setter）；`BusinessException` 构造只接受
+  `CommonErrorEnum` 而字段类型是 `I18nEnum`。
+
+处置：
+- 重写三份资源：默认 en、en_US 补全、zh_CN 改真中文；三者 key 集合同步。
+- 删掉自定义 `MessageSource`，只留 `LocaleResolver`；抽出新类 `LangParameterLocaleResolver`
+  （`lang` 参数 → `Accept-Language` → 默认 en，`q=0` 跳过，只比语言部分），不再在 resolver 里设 `LocaleContextHolder`。
+- 删 `aspect` 包，新增 `startup/EnumCodeValidator`（`ApplicationRunner`，缺文案抛 `IllegalStateException`）
+  与 `I18nEnum.isCodeValid` 的问号排除。
+- `I18nEnumUtils` 重写：Micrometer `Timer`（`i18n.enum.resolve`）+ `ObjectProvider<MeterRegistry>` 可选注入，
+  无 actuator 时不计时；`getDescList` 统一走 `getDesc`；`withLocale` 保留。
+- `Result` 改 record + 静态工厂；`BusinessException` 构造参数改 `I18nEnum`。
+- `NonWebI18nConfig` 重写：`wrap()` 把 `setLocale` 放进新线程 `run()` 第一行；`ThreadPoolTaskExecutor`
+  必须手动 `initialize()`；显式提供 `ThreadPoolTaskScheduler` bean（否则 `@Scheduled` 走 Spring 自建的
+  `scheduling-1`，threadFactory 根本没参与）；新增演示用 `heartbeat()`。
+- 新增 `service/AsyncI18nService`（`@Async` + `withLocale`），controller 新增 `/enum-desc-async`。
+- `application.yml` 重写：`basename: i18n/messages`（不能带 `classpath:`）、`use-code-as-default-message: false`、
+  `server.port: ${SERVER_PORT:8164}`、删无效键、暴露 `health,info,metrics`；删 `HELP.md` 与 `starter-quartz`（无消费者）。
+- 新增 `MessageBundleTest`(5) + `LangParameterLocaleResolverTest`(8) + `I18nEndpointsIT`(8)，删 `contextLoads`。
+- 写 8 节 README。
+
+实测：`mvn test` 13 条全绿；`verify -Pintegration` 8 条全绿。
+`/enum-desc` → `状态：Success | 类型：Payment`，`?lang=zh-CN` → `状态：成功 | 类型：支付`，
+`Accept-Language: zh-CN,zh;q=0.9,en;q=0.8` → 中文，`/enum-desc-param?...&lang=zh-CN` →
+`操作pay成功，订单号：20260107001 | 支付金额：99 元`，`/enum-exception?lang=zh-CN` →
+`{"code":500,"msg":"参数格式错误"}`，`/enum-desc-list?lang=zh-CN` → `["成功","失败","操作{0}成功，订单号：{1}"]`，
+`/enum-desc-async?lang=zh-CN` → `异步线程返回：成功`。
+`/actuator/metrics/i18n.enum.resolve` 13 次调用、总耗时 3.48ms。
+heartbeat 日志：`定时任务线程的 Locale：zh_CN（线程 scheduled-i18n-task）`。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

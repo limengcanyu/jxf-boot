@@ -1,24 +1,14 @@
 package org.asura.i18n.utils;
 
-
 /**
- * 统一返回结果类
+ * 统一返回结构。
+ *
+ * <p>原来是一个带 getter/setter 的可变类，但它从来没人 set 过——所有实例都由
+ * {@code success} / {@code error} 两个静态工厂一次性建好。改成 record 之后
+ * 天然不可变，也少了几十行样板。
  */
-public class Result<T> {
-    private int code;
-    private String msg;
-    private T data;
+public record Result<T>(int code, String msg, T data) {
 
-    // 构造器
-    public Result() {}
-
-    public Result(int code, String msg, T data) {
-        this.code = code;
-        this.msg = msg;
-        this.data = data;
-    }
-
-    // 静态构建方法
     public static <T> Result<T> success(T data) {
         return new Result<>(200, "success", data);
     }
@@ -27,29 +17,4 @@ public class Result<T> {
         return new Result<>(code, msg, null);
     }
 
-    // Getter & Setter
-    public int getCode() {
-        return code;
-    }
-
-    public void setCode(int code) {
-        this.code = code;
-    }
-
-    public String getMsg() {
-        return msg;
-    }
-
-    public void setMsg(String msg) {
-        this.msg = msg;
-    }
-
-    public T getData() {
-        return data;
-    }
-
-    public void setData(T data) {
-        this.data = data;
-    }
 }
-

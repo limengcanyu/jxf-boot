@@ -1,0 +1,120 @@
+# asura-i18n
+
+枚举文案的国际化示例：`?lang=zh-CN` / `Accept-Language` 切语言、`MessageFormat` 占位符、业务异常也跟着语言走、以及「非 Web 线程怎么拿到正确的 Locale」。
+
+## 1. 这个模块解决什么问题
+
+业务代码里到处是 `BusinessStatusEnum.SUCCESS.getDesc()`，文案要跟着请求的语言变。这个模块给出可以直接抄的最小实现：
+
+- 枚举实现 `I18nEnum`，`getDesc()` 自动按当前请求的 Locale 取文案
+- 语言来源两级：`?lang=zh-CN` 参数优先，其次 `Accept-Language`，都没有用 `en`
+- 支持 `{0}` `{1}` 占位符（`getDescWithArgs`）与批量取（`getDescList`）
+- 启动时校验每个枚举的编码在资源文件里真的有文案
+- `@Async` 线程、`@Scheduled` 定时线程里也能拿到指定语言
+
+> 这个模块在 4.7 批整改前基本是坏的：中文资源整份是乱码问号、英文资源是空文件、切语言不生效、耗时切面从来没拦到过任何调用。下面每一条都有对应的测试。
+
+## 2. 运行
+
+```bash
+mvn -pl asura-i18n -am -DskipTests=true clean package
+java -jar asura-i18n/target/asura-i18n-1.0.0-SNAPSHOT.jar
+# 端口 8164，默认 profile 无（`cache-duration: 3600s`）；开发时加 --spring.profiles.active=dev 让资源改动即时生效
+```
+
+## 3. 接口与端点
+
+| 接口 | 作用 |
+| --- | --- |
+| `GET /enum-desc` | 当前语言下两个枚举的描述 |
+| `GET /enum-desc-param?operate=&orderNo=&amount=` | 带占位符的文案 |
+| `GET /enum-desc-list` | 批量取描述 |
+| `GET /enum-exception` | 抛业务异常，验证异常提示也国际化 |
+| `GET /enum-desc-lang?lang=` | 显式指定语言，不影响当前请求 |
+| `GET /enum-desc-async` | 在 `@Async` 线程里取文案 |
+| `GET /actuator/metrics/i18n.enum.resolve` | 文案解析耗时（Micrometer Timer） |
+
+```bash
+curl -s "http://localhost:8164/enum-desc"
+# {"code":200,"msg":"success","data":"状态：Success | 类型：Payment"}
+
+curl -s "http://localhost:8164/enum-desc?lang=zh-CN"
+# {"code":200,"msg":"success","data":"状态：成功 | 类型：支付"}
+
+curl -s "http://localhost:8164/enum-desc-param?operate=pay&orderNo=20260107001&amount=99&lang=zh-CN"
+# {"code":200,"msg":"success","data":"操作pay成功，订单号：20260107001 | 支付金额：99 元"}
+
+curl -s "http://localhost:8164/enum-exception?lang=zh-CN"
+# {"code":500,"msg":"参数格式错误","data":null}
+
+curl -s "http://localhost:8164/actuator/metrics/i18n.enum.resolve"
+# {"measurements":[{"statistic":"COUNT","value":13.0},{"statistic":"TOTAL_TIME","value":0.003484607},...],"name":"i18n.enum.resolve"}
+```
+
+## 4. 类与约定
+
+```
+org.asura.i18n
+├── enums/        I18nEnum（接口默认方法）、BusinessStatusEnum、BusinessTypeEnum、CommonErrorEnum
+├── config/       I18nConfig（LocaleResolver bean）、LangParameterLocaleResolver、NonWebI18nConfig
+├── startup/      EnumCodeValidator（启动校验编码）
+├── service/      AsyncI18nService（@Async 取文案）
+├── utils/        I18nEnumUtils（静态入口 + Timer）、Result（record）
+├── exception/    BusinessException、GlobalExceptionHandler
+└── controller/   EnumI18nController
+```
+
+约定：
+
+- 枚举实现 `I18nEnum`，`getMessageCode()` 返回资源 key，不要自己拼文案
+- 资源 key 统一 `enum.<域>.<值>`，带参数的加 `.param` 后缀
+- 三份资源文件（默认 / en_US / zh_CN）的 key 必须完全一致，有测试在查
+
+## 5. 关键实现说明
+
+**为什么 `spring.messages.basename` 不能带 `classpath:` 前缀**：`MessageSourceAutoConfiguration` 的 `ResourceBundleCondition` 会把它拼成 `classpath*:classpath:i18n/messages.properties` 做存在性检查，检查不过就整个自动配置被跳过，容器里只剩一个空的 `DelegatingMessageSource`，所有文案都取不到。写 `i18n/messages` 才对。
+
+**为什么不用自定义 `MessageSource`**：原 `I18nConfig` 手写 `ReloadableResourceBundleMessageSource` 写死了 `classpath:i18n/messages` 与 `cacheSeconds(3600)`，把 `spring.messages.*` 全部盖掉——传 `--spring.messages.basename=...` 毫无反应，dev 的 `cache-duration: 0s` 从来没生效。现在只留 `LocaleResolver` bean。
+
+**为什么耗时统计用 Micrometer 而不是切面**：原 `I18nMonitorAspect` 的切点是 `execution(* I18nEnumUtils.getDesc(..)) || execution(* I18nEnum.getDesc(..))`，两个都是 static / default 方法，Spring AOP 基于代理只能拦实例方法。实测 DEBUG 级别连打三次接口，一条耗时日志都没有。现在用 `Timer.record(...)`，没有 actuator 时 `MeterRegistry` 注入为空，只是不计时。
+
+**静态方法怎么拿到 `MessageSource`**：枚举常量不能注入容器，所以 `I18nEnumUtils` 用「单例把自己放进静态字段」的方式（`@PostConstruct` 里 `instance = this`）。容器没启动时 `instance` 为 null，原样返回 code，不抛异常。
+
+**非 Web 线程的 Locale**：`LocaleContextHolder` 底层是不可继承的 `ThreadLocal`。正确做法两种，本模块用第一种：
+
+- 显式把 Locale 当参数传，在任务内部 `I18nEnumUtils.withLocale` 包一层（`AsyncI18nService`）
+- 用 inheritable context：只对**新建**线程有效，线程池线程是复用的，会继承到上一个任务的残留 Locale，不可靠
+
+`NonWebI18nConfig.wrap(runnable, name)` 把 `LocaleContextHolder.setLocale(...)` 放进新线程的 `run()` 第一行——不能在 `setThreadFactory` 的 lambda 里直接设，那个 lambda 是在**创建线程的线程**上执行的，设的是调用方的 ThreadLocal。
+
+## 6. 配置项
+
+| 配置 | 默认 | 说明 |
+| --- | --- | --- |
+| `server.port` | `8164` | 可用 `SERVER_PORT` 覆盖 |
+| `spring.messages.basename` | `i18n/messages` | 不能带 `classpath:` 前缀 |
+| `spring.messages.cache-duration` | `3600s` | dev profile 为 `0s` |
+| `spring.messages.use-code-as-default-message` | `false` | 缺 key 直接报错，不静默返回 code |
+| `asura.i18n.heartbeat-ms` | `60000` | 演示用定时任务间隔 |
+| `management.endpoints.web.exposure.include` | `health,info,metrics` | 让耗时指标可见 |
+
+## 7. 测试
+
+```bash
+mvn -B -pl asura-i18n -am test                 # 13 条单元
+mvn -B -pl asura-i18n -am verify -Pintegration # +8 条集成
+```
+
+- `MessageBundleTest`（5）——直接读三份 properties：key 集合一致、没有问号、中文资源确实是中文、英文与默认一致、占位符没丢索引
+- `LangParameterLocaleResolverTest`（8）——`MockHttpServletRequest` 覆盖参数优先、`Accept-Language` 顺序、`q=0` 跳过、默认值、空白返回 null、`zh-TW` 落到 `zh_CN`、畸形 `q` 不抛异常
+- `I18nEndpointsIT`（8）——默认英文、`?lang=` 中文、请求头中文、占位符填充无残留、批量列表、异常提示跟随语言、显式语言、`@Async` 线程
+
+## 8. 踩过的坑
+
+1. **中文资源整份是问号**。`file` 命令显示 `ASCII text`、272 字节，连注释都是 `????`。而启动校验一直是「全部通过」，因为 `isCodeValid()` 只判断「文案 != code」，`??` 也通过。现在 `isCodeValid` 额外排除全问号，`MessageBundleTest` 直接对文件断言。
+2. **`basename: classpath:i18n/messages` 让整个自动配置失效**。表现为启动即 `NoSuchMessageException`，堆栈里是 `DelegatingMessageSource.getMessage`。
+3. **`ThreadPoolTaskExecutor not initialized`**。`AsyncConfigurer` 返回的 executor 不是 Spring bean，容器不会替它调 `afterPropertiesSet()`，必须自己 `initialize()`。漏了这行，第一次调 `@Async` 报 `IllegalStateException`，被异常处理器兜成「系统繁忙」，看起来像业务错误。
+4. **不提供 `TaskScheduler` bean 时 `@Scheduled` 用的是 Spring 自建的 `scheduling-1`**。实测补上之前，日志里打的是 `scheduling-1` 加 JVM 默认的 `zh_CN_#Hans`——`@Scheduled` 根本没走这个类配的 threadFactory。现在显式提供 `ThreadPoolTaskScheduler`，日志里是 `scheduled-i18n-task` / `zh_CN`。
+5. **`getDesc(Locale)` 原来先恢复 Locale 再取文案**：`withLocale(locale, this::getDesc)` 之后 `return this.getDesc()`，取文案时 Locale 已经被还原，指定语言完全无效。
+6. **`Locale.getDefault()` 在本机是 `zh_CN_#Hans`**（JDK 21+ CLDR 的 script 扩展），资源仍能正常回退到 `messages_zh_CN`。而 `Locale.of("zh","CN").toString()` 是 `zh_CN`，测试断言看的是后者。
+7. **8080 可能被别的项目占着**。原模块没有 `server.port`，实测被另一个项目的 surefire 进程占用，启动直接 `Port 8080 was already in use`。现在固定 8164。

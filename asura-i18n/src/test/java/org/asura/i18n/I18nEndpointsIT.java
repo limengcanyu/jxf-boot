@@ -1,0 +1,111 @@
+package org.asura.i18n;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.resttestclient.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.ResponseEntity;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 端到端：中英文切换、占位符、异常、异步线程。
+ *
+ * <p>这 7 个用例覆盖的正是原模块全部失效的地方——中文资源是问号、英文全靠兜底、
+ * 切换语言不生效、异常永远英文、异步线程拿不到语言。
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "spring.profiles.active=dev")
+@AutoConfigureTestRestTemplate
+class I18nEndpointsIT {
+
+    @Autowired
+    private TestRestTemplate rest;
+
+    @Test
+    @DisplayName("不指定语言时默认英文")
+    void defaultIsEnglish() {
+        assertThat(body(get("/enum-desc", null)))
+                .contains("\"data\":\"状态：Success | 类型：Payment\"");
+    }
+
+    @Test
+    @DisplayName("?lang=zh-CN 真的能出中文")
+    void langParameterReturnsChinese() {
+        assertThat(body(get("/enum-desc?lang=zh-CN", null)))
+                .contains("\"data\":\"状态：成功 | 类型：支付\"");
+    }
+
+    @Test
+    @DisplayName("Accept-Language 也能切换，不需要 lang 参数")
+    void acceptLanguageHeaderWorks() {
+        String result = body(get("/enum-desc", "zh-CN,zh;q=0.9,en;q=0.8"));
+
+        assertThat(result).contains("\"data\":\"状态：成功 | 类型：支付\"");
+    }
+
+    @Test
+    @DisplayName("占位符按当前语言填充，且不出现 {} 残留")
+    void placeholderIsFilled() {
+        String zh = body(get("/enum-desc-param?operate=pay&orderNo=20260107001&amount=99&lang=zh-CN", null));
+
+        assertThat(zh).contains("操作pay成功，订单号：20260107001 | 支付金额：99 元");
+        assertThat(zh).doesNotContain("{0}", "{1}");
+
+        assertThat(body(get("/enum-desc-param?operate=pay&orderNo=20260107001&amount=99&lang=en", null)))
+                .contains("Operation pay succeeded, orderNo: 20260107001 | Payment amount: 99 USD");
+    }
+
+    @Test
+    @DisplayName("批量取描述时每条都按当前语言")
+    void descListUsesCurrentLocale() {
+        String zh = body(get("/enum-desc-list?lang=zh-CN", null));
+
+        assertThat(zh).contains("\"成功\"", "\"失败\"", "操作{0}成功，订单号：{1}");
+        assertThat(zh).doesNotContain("Success", "Failed");
+    }
+
+    @Test
+    @DisplayName("业务异常的提示也跟随语言")
+    void exceptionMessageIsLocalized() {
+        assertThat(body(get("/enum-exception?lang=zh-CN", null)))
+                .contains("\"code\":500", "参数格式错误");
+        assertThat(body(get("/enum-exception?lang=en", null)))
+                .contains("Parameter format error");
+    }
+
+    @Test
+    @DisplayName("显式指定语言不影响请求本身，且确实用了指定语言")
+    void explicitLocaleIsHonored() {
+        assertThat(body(get("/enum-desc-lang?lang=zh-CN", null))).contains("指定语言 zh_CN：失败");
+        assertThat(body(get("/enum-desc-lang?lang=en", null))).contains("指定语言 en：Failed");
+        // 不传 lang 时走默认语言，不能 NPE（原来是 Locale.of(null) 直接炸）
+        assertThat(body(get("/enum-desc-lang", null))).contains("指定语言 en：Failed");
+    }
+
+    @Test
+    @DisplayName("@Async 线程里也能取到正确语言的文案")
+    void asyncThreadKeepsLocale() {
+        assertThat(body(get("/enum-desc-async?lang=zh-CN", null))).contains("异步线程返回：成功");
+        assertThat(body(get("/enum-desc-async?lang=en", null))).contains("异步线程返回：Success");
+    }
+
+    private ResponseEntity<String> get(String path, String acceptLanguage) {
+        HttpHeaders headers = new HttpHeaders();
+        if (acceptLanguage != null) {
+            headers.set(HttpHeaders.ACCEPT_LANGUAGE, acceptLanguage);
+        }
+        return rest.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+    }
+
+    /** 只看响应体：/enum-exception 会返回非 2xx 状态码，其余接口是 200。 */
+    private static String body(ResponseEntity<String> response) {
+        assertThat(response.getBody()).isNotNull();
+        return response.getBody();
+    }
+}

@@ -19,10 +19,20 @@
             <type>pom</type>
         </dependency>
 
-        <!-- 定时任务 -->
+        <!-- 定时任务用 @Scheduled，spring-context 自带，不需要 quartz；
+             原来这里的 starter-quartz 从头到尾没有一个消费者，顺带删掉。 -->
+
+        <!-- TestRestTemplate 在 Boot 4 里拆成独立模块，且依赖 spring-boot-restclient
+             的 RestTemplateBuilder；只引 resttestclient 会在建上下文时报 NoClassDefFoundError -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-quartz</artifactId>
+            <artifactId>spring-boot-restclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

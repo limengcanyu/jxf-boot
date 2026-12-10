@@ -38,7 +38,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-http-client` | RestTemplate、OkHttp 5 | HTTP 调用示例：单一启动类同开 HTTPS 9527 + 明文 8082；`Resource` 三种读法与路径穿越拦截；`TestRestTemplate` 集成验证（端口 9527/8082） |
 | `asura-sse` | Spring MVC SSE | 订单状态推送：连接注册、心跳保活、发送失败即注销、Last-Event-ID 断线补发（端口 8103） |
 | `asura-ssl` | HttpsUrlConnection、RestTemplate | 单向 TLS：服务端自签 p12 + 客户端独立信任库校验、可选并行明文端口；反向断言证明证书校验未被绕过（端口 8146） |
-| `asura-i18n` | `MessageSource` | 国际化配置、`I18nEnum` 与业务异常消息 |
+| `asura-i18n` | `MessageSource`、Micrometer | `I18nEnum` 文案按 `?lang=` → `Accept-Language` → `en` 取；占位符、异常提示、`@Async`/`@Scheduled` 线程都跟随语言（端口 8164） |
 | `asura-jackson` | Jackson 2.x | 序列化/反序列化定制、参数名模块 |
 | `asura-webflux` | Spring WebFlux | **响应式服务端范例**：SSE 流式推送 + 每订阅者独立背压（丢弃可观测）+ `Mono.zip` 并行聚合与超时降级 + 阻塞调用 `boundedElastic` 隔离 |
 | `asura-graphql` | Spring GraphQL 2.1（MVC） | schema 驱动 + 双向 `@BatchMapping` 解 N+1、分页上限、错误扩展码，端口 8100 |
