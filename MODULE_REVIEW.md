@@ -1325,7 +1325,7 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 
 4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
 
-处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j、temporal、example、multi-datasource-transaction、redis-jedis 已修（详见下）。
+处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j、temporal、example、multi-datasource-transaction、redis-jedis、ssl 已修（详见下）。此时 12 个失败模块已全部处理完毕。
 
 #### asura-redis-reactive
 
@@ -1800,6 +1800,38 @@ Maven Central 上 `redis-om-spring` 的 latest 就是 2.0.10，没有修复版�
 `200 200 200 429`、缓存写入 200 / 读回 `rock` / 未命中 404 / 删除 `{"deleted":true}`；
 redis-cli 里 key 为 `asura:counter:smoke`、`asura:counter:limit:smoke`，`ttl` 59，
 删除后 `asura:cache:user:1` 已不存在。`./scripts/check-module-structure.sh asura-redis-jedis` → 合规。
+
+#### asura-ssl
+
+原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制
+`setEnabledProtocols(new String[]{"TLSv1"})`（TLSv1 早已被 JDK 的 `jdk.tls.disabledAlgorithms` 禁用），
+外面再包一层 `catch (Exception e) { e.printStackTrace(); }` 把异常吞掉；`SslConfigure` 无条件挂
+8080 明文 connector，与 `asura-admin` 冲突且关不掉；`application.properties` 里口令 `123456` 明文、
+自定义 `logging.pattern.console` 带 `%clr`/`%pid`/`%wEx`；`keystore.p12` 是 2019 年签的
+`CN=rock`、无 SAN 的证书；测试是 `@SpringBootTest`（默认 MOCK，<b>不起服务器</b>）去请求
+`https://localhost:8443/echo`。
+
+全仓回归报 1 个错误：`java.net.ConnectException: Connection refused`——测试压根没起服务，
+它测的不是"HTTPS 能不能用"，而是"这台机器上有没有人刚好在 8443 起服务"。
+
+处置：
+- 重新生成证书：`CN=localhost`，`SAN=dns:localhost,ip:127.0.0.1`，10 年有效，口令 `changeit`；
+  另建只含证书的 `truststore.p12`，与含私钥的 `keystore.p12` 分开。
+- 新增 `config/SslConfig`：从信任库建 `SSLContext`，替换"信任一切"。
+- 重写 `HttpsClientRequestFactory`：注入 `SSLContext`、删掉强制 `TLSv1`、删掉吞异常的 try-catch，
+  `prepareConnection` 直接 `throws IOException`。
+- `SslConfigure` 的 HTTP 端口改 `asura.ssl.http-port`（默认 0 = 不挂 connector）。
+- 配置：端口 8443 → 8146，`key-store-password` 改环境变量占位符，删自定义 log pattern。
+- 测试：删 `AsuraSslApplicationTests`，新增 `SslConfigureTest`(2) 与 `HttpsEchoIT`(2)——
+  后者用 `webEnvironment = RANDOM_PORT` + `@LocalServerPort` 真起 Tomcat。
+- 写 8 节 README（原来只有 10 行，端口还是 8443）。
+
+实测：`mvn test` 2 条绿，`mvn verify -Pintegration` 2 条绿——其中第二条是**反向断言**：
+JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了。启动 3.38 秒，
+`Tomcat started on port 8146 (https)`；`curl -k` 200、`curl --cacert` 200、
+不带 `--cacert` 时 `exit=60`（`SSL certificate problem`）、明文打 8146 返回 400、8080 无监听。
+`HTTP_PORT=18080` 重启后日志为 `on ports 8146 (https), 18080 (http)`，两个端口都返回
+`hello ssl`。`./scripts/check-module-structure.sh asura-ssl` → 合规。
 
 ## 5. 全局待确认
 
