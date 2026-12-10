@@ -312,3 +312,9 @@
   所以远程服务契约必须有**覆盖 DTO 每个字段**的集成测试；只测"能调通"不够，要断言 `servedAt` 这类字段往返不丢。
   另一条：`@Value` 配的属性写在 YAML 里层级错了（本该顶层 `asura:`，写进 `spring:` 下），Spring 不报错，
   只是悄悄用默认值——断言里带一个"配置确实生效"的具体值，才能发现这类问题。
+- `asura-http-client`：已整改完成，20 条测试（7 + 5 + 5 纯单元 + 3 集成），可作为"HTTP 客户端 + TestRestTemplate"的参考样例。
+  关键点有三个：①Boot 4 的 `TestRestTemplate` 要用 `spring-boot-resttestclient` +
+  `@AutoConfigureTestRestTemplate` + `webEnvironment = RANDOM_PORT` 三件套才注册 bean，缺一个就是
+  `No qualifying bean of type TestRestTemplate`；②应用默认开 HTTPS + 自签证书，集成测试要加
+  `properties = "server.ssl.enabled=false"`，否则 PKIX 直接失败；③`FileTest` 原来带 `@SpringBootTest`
+  且硬编码作者本机 D 盘路径，改成 `@TempDir` 后变纯单元，耗时从 3.4s 降到 0.09s。

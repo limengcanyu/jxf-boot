@@ -24,10 +24,23 @@
             <artifactId>spring-boot-starter-cache</artifactId>
         </dependency>
 
-        <!-- https://mvnrepository.com/artifact/com.hazelcast/hazelcast -->
+        <!-- 核心库只提供 HazelcastInstance 的 API；负责把它注册成 Spring bean 的是 hazelcast-spring，
+             少了它启动直接报 No qualifying bean of type com.hazelcast.core.HazelcastInstance -->
         <dependency>
             <groupId>com.hazelcast</groupId>
             <artifactId>hazelcast</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.hazelcast</groupId>
+            <artifactId>hazelcast-spring</artifactId>
+        </dependency>
+
+        <!-- Boot 4 把各技术的自动配置从 spring-boot-autoconfigure 拆成了独立模块。
+             以前 HazelcastAutoConfiguration 在 autoconfigure 里，现在要显式引这个模块，
+             否则 spring.hazelcast.config 不会有人读，HazelcastInstance 也不会成为 bean。 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-hazelcast</artifactId>
         </dependency>
     </dependencies>
 

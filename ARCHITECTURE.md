@@ -35,7 +35,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | :--- | :--- | :--- |
 | `asura-restful` | Spring MVC、Knife4j | RESTful 接口规范、统一响应、接口文档与 MockMvc 测试 |
 | `asura-knife4j` | Knife4j（OpenAPI 3） | 接口文档集成与分组配置 |
-| `asura-http-client` | RestTemplate、OkHttp 5 | HTTP 调用示例，含 HTTPS 证书校验/跳过校验测试 |
+| `asura-http-client` | RestTemplate、OkHttp 5 | HTTP 调用示例：单一启动类同开 HTTPS 9527 + 明文 8082；`Resource` 三种读法与路径穿越拦截；`TestRestTemplate` 集成验证（端口 9527/8082） |
 | `asura-sse` | Spring MVC SSE | 订单状态推送：连接注册、心跳保活、发送失败即注销、Last-Event-ID 断线补发（端口 8103） |
 | `asura-ssl` | HttpsUrlConnection、RestTemplate | 单向/双向 SSL、自定义 `SSLContext` |
 | `asura-i18n` | `MessageSource` | 国际化配置、`I18nEnum` 与业务异常消息 |

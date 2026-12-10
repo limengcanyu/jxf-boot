@@ -1,69 +1,82 @@
 package org.asura.okhttp;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.ApplicationContext;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
-import org.springframework.util.ResourceUtils;
-import org.springframework.web.context.ContextLoader;
-import org.springframework.web.context.support.ServletContextResource;
 
-import jakarta.servlet.ServletContext;
-import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * <p>
+ * Spring {@code Resource} 五种读法的对照测试：classpath / 文件系统 / 输入流 / 资源加载器。
  *
- * </p>
- *
- * @author rock.jxf
- * @date 2020/11/21 19:19
+ * <p>原先这里带 {@code @SpringBootTest}，其中两条把证书路径硬编码成作者本机的
+ * {@code D:/IdeaProjects-MyProject/...}，换机器必然 FileNotFound。现在改成纯单元测试，
+ * 外部文件用 JUnit 的 {@code @TempDir} 现场生成，不再依赖任何绝对路径，也不再启动 Spring。
  */
-@SpringBootTest
-public class FileTest {
-    @Autowired
-    private ApplicationContext applicationContext;
+class FileTest {
+
+    private static final String CERT = "client/ds.crt";
 
     @Test
     void classPathResource() throws IOException {
-        ClassPathResource classPathResource = new ClassPathResource("client/ds.crt");
-        InputStream inputStream = classPathResource.getInputStream();
-        System.out.println(new String(inputStream.readAllBytes()));
+        ClassPathResource resource = new ClassPathResource(CERT);
+        assertCertificate(resource);
     }
 
     @Test
-    void fileSystemResource() throws IOException {
-        FileSystemResource fileSystemResource = new FileSystemResource("D:/IdeaProjects-MyProject/rock-boot/spring-boot-okhttp/src/main/resources/client/ds.crt");
-        InputStream inputStream = fileSystemResource.getInputStream();
-        System.out.println(new String(inputStream.readAllBytes()));
+    void fileSystemResource(@TempDir Path tempDir) throws IOException {
+        Path certFile = writeTempCert(tempDir);
+        FileSystemResource resource = new FileSystemResource(certFile);
+        assertCertificate(resource);
     }
 
     @Test
-    void inputStreamResource() throws IOException {
-        InputStreamResource inputStreamResource = new InputStreamResource(new FileInputStream("D:/IdeaProjects-MyProject/rock-boot/spring-boot-okhttp/src/main/resources/client/ds.crt"));
-        InputStream inputStream = inputStreamResource.getInputStream();
-        System.out.println(new String(inputStream.readAllBytes()));
+    void inputStreamResource(@TempDir Path tempDir) throws IOException {
+        Path certFile = writeTempCert(tempDir);
+        try (InputStream in = new FileInputStream(certFile.toFile())) {
+            assertCertificate(new InputStreamResource(in));
+        }
     }
 
     @Test
-    void applicationContext() throws IOException {
-        Resource resource = applicationContext.getResource("classpath:client/ds.crt");
-//        Resource resource = applicationContext.getResource("file:D:/IdeaProjects-MyProject/rock-boot/spring-boot-okhttp/src/main/resources/client/ds.crt");
-        InputStream inputStream = resource.getInputStream();
-        System.out.println(new String(inputStream.readAllBytes()));
+    void resourceLoader() throws IOException {
+        Resource resource = new DefaultResourceLoader().getResource("classpath:" + CERT);
+        assertCertificate(resource);
     }
 
     @Test
-    void getFile() throws IOException {
-        File file = ResourceUtils.getFile("classpath:client/ds.crt");
-        InputStream inputStream = new FileInputStream(file);
-        System.out.println(new String(inputStream.readAllBytes()));
+    void fileSystemResourceKnowsFilePath(@TempDir Path tempDir) throws IOException {
+        Path certFile = writeTempCert(tempDir);
+        FileSystemResource resource = new FileSystemResource(certFile);
+        assertTrue(resource.exists());
+        assertTrue(resource.isFile());
+        assertTrue(resource.getPath().endsWith("ds.crt"));
+    }
+
+    private Path writeTempCert(Path tempDir) throws IOException {
+        // 内容与 classpath:client/ds.crt 一致，保证两条分支读的是同一份素材
+        String pem = new String(new ClassPathResource(CERT).getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        Path certFile = tempDir.resolve("ds.crt");
+        Files.writeString(certFile, pem, StandardCharsets.UTF_8);
+        return certFile;
+    }
+
+    private void assertCertificate(Resource resource) throws IOException {
+        assertTrue(resource.exists(), "证书文件必须存在");
+        String content = new String(resource.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertFalse(content.isBlank(), "证书内容不能为空");
+        assertTrue(content.contains("BEGIN CERTIFICATE"), "应当是 PEM 格式证书");
     }
 }

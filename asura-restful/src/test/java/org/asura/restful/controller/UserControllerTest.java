@@ -1,6 +1,6 @@
 package org.asura.restful.controller;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.asura.restful.dto.request.UserCreateRequest;
 import org.asura.restful.dto.request.UserUpdateRequest;
 import org.junit.jupiter.api.MethodOrderer;

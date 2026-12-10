@@ -1325,7 +1325,7 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 
 4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
 
-处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修（详见下）。
+处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client 已修（详见下）。
 
 #### asura-redis-reactive
 
@@ -1542,6 +1542,39 @@ ASCII 头写入 201 → 落库 `kate`。`./scripts/check-module-structure.sh asu
 
 遗留：没有 MySQL 容器基类。`asura-mybatis-plus-*` 那几个模块用 H2 的 MySQL 兼容模式跑，
 真 MySQL 方言（`ON DUPLICATE KEY UPDATE`、字符集、锁行为）测不出来，已写进 README 第 8 节。
+
+#### asura-http-client
+
+原状：一个模块里塞了两个 `@SpringBootApplication`（`AsuraOkhttpApplication`、`AsuraRestTemplateApplication`），
+都抢 9527 端口，起一个另一个必然绑定失败；`ResourceService` 是多余接口 + 实现，三个方法里两个把作者本机路径
+写死成 `D:/IdeaProjects-MyProject/...`，异常处理只有 `e.printStackTrace()` 然后返回字符串 `"null"`；
+`JdController` 上挂 `@SuppressWarnings("all")`、自己 `new ObjectMapper()` 只为打日志、
+`random.nextInt(1)` 让性别永远是"男"；测试目录里躺着三个带 `main` 方法的 demo（`HttpDemo`、`HttpsDemo`），
+外加一个空的 `AsuraOkhttpApplicationTests`；配置里证书口令明文。
+
+全仓回归的 5 个错误全在这一个模块：`RestTemplateTest` 3 条报 `No qualifying bean of type TestRestTemplate`，
+`FileTest` 2 条报 `FileNotFound D:/IdeaProjects-MyProject/.../ds.crt`。
+
+处置：
+- **合并启动类**为 `org.asura.AsuraHttpClientApplication`，一个应用扫描 `org.asura`，okhttp 与 restTemplate
+  两组示例共存。双端口改成 `ServletWebServerFactory.addAdditionalConnectors` + `asura.http.*` 配置驱动，
+  明文端口从 8080 挪到 8082（8080 归 `asura-admin`）。
+- **`ResourceService` 去掉接口**（按本仓库架构规则），三个方法改成 `readFromClassPath` / `readFromResourceLoader`
+  / `readFromFileSystem`，全部参数化；文件系统那条限定在 `asura.resource.root` 之下，`../` 穿越直接 400；
+  读取失败抛异常而不是返回 `"null"`。
+- **`JdController` 修三处**：`nextInt(1)`/`nextInt(2)` → `nextInt(数组长度)`；删掉只为打日志的 `new ObjectMapper()`；
+  去掉 `@SuppressWarnings("all")`，补 `@RequestMapping("/okhttp")` 前缀避免与其他示例端点撞。
+- **`RestTemplateTest`** 补 `@AutoConfigureTestRestTemplate` + `webEnvironment = RANDOM_PORT` +
+  `properties = "server.ssl.enabled=false"`（应用默认 HTTPS 自签，不关 SSL 会被 PKIX 拦下）。
+- **`FileTest`** 去掉 `@SpringBootTest`，两条硬编码 D 盘路径改成 `@TempDir` 现场生成，变成纯单元测试
+  （耗时 3.4s → 0.09s）。
+- **删**两个 demo 类和空壳 `AsuraOkhttpApplicationTests`；证书口令改 `${SSL_KEYSTORE_PASSWORD:...}`。
+- 补 `ResourceServiceTest`（7 条）+ `OkHttpClientUtilTest`（5 条）两条纯单元，写 8 节 README。
+
+实测：`mvn -pl asura-http-client -am test` → **20 条全绿**（7 + 5 + 5 + 3）。
+启动 `Started AsuraHttpClientApplication in 4.989 seconds`，Tomcat 日志 `ports 9527 (https), 8082 (http)`；
+curl 验过 6 个端点，含 `/resource/file?path=../../etc/hosts` 返回 `400 {"error":"路径越界，只允许读取 .../jxf-boot 之下的文件"}`。
+`./scripts/check-module-structure.sh asura-http-client` → 合规。
 
 ## 5. 全局待确认
 

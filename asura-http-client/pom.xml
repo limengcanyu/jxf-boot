@@ -53,7 +53,7 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
-                    <mainClass>org.asura.okhttp.AsuraOkhttpApplication</mainClass>
+                    <mainClass>org.asura.AsuraHttpClientApplication</mainClass>
                 </configuration>
             </plugin>
         </plugins>

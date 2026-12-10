@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: 8141
   servlet:
     context-path: /api
 
@@ -9,8 +9,11 @@ spring:
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai
-    serialization:
-      write-dates-as-timestamps: false
+    # 原来这里写 serialization.write-dates-as-timestamps: false。
+    # Jackson 3 的 SerializationFeature 里已经没有这个常量了（日期配置移到 DateTimeFeature），
+    # 留着会在启动时炸在 jacksonJsonFactory 上：No enum constant
+    # tools.jackson.databind.SerializationFeature.write-dates-as-timestamps。
+    # Jackson 3 默认就不把日期写成时间戳，这一行直接不要。
 
 knife4j:
   enable: true

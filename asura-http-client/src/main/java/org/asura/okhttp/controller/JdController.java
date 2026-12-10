@@ -1,117 +1,99 @@
 package org.asura.okhttp.controller;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.asura.okhttp.model.User;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.web.bind.annotation.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 
 /**
- * controller
+ * OkHttp 演示用服务端：提供几种典型请求形态，供客户端示例调用。
  *
+ * <p>原实现有三处明显缺陷，都已修掉：
+ * <ul>
+ *   <li>{@code random.nextInt(1)} 永远返回 0，性别只会是"男"；{@code nextInt(2)} 让"座右铭"永远取不到第三条。
+ *       改成 {@code nextInt(数组长度)}；</li>
+ *   <li>自己 {@code new ObjectMapper()} 只是为了打一行日志，既绕开了 Spring 注入的 JSON 实现，
+ *       又让日志多一次序列化开销，直接打对象即可；</li>
+ *   <li>类上挂 {@code @SuppressWarnings("all")} 把所有告警一起压掉，已移除。</li>
+ * </ul>
  */
-@Slf4j
 @RestController
-@SuppressWarnings("all")
+@RequestMapping("/okhttp")
 public class JdController {
 
-    private static final String[] GENDER_ARR;
+    private static final Logger log = LoggerFactory.getLogger(JdController.class);
 
-    private static final String[] MOTTO_ARR;
+    private static final String[] GENDERS = {"男", "女"};
 
-    /** 使用jaskson作为json转换器 */
-    private ObjectMapper jacksonMapper = new ObjectMapper();
+    private static final String[] MOTTOS = {"我是一只小小小小鸟~嗷嗷！", "蚂蚁牙黑！", "我爱她轰轰烈烈不会忘~"};
 
-    /** 使用安全的随机数类 */
-    private SecureRandom random = new SecureRandom();
+    /** 安全的随机数发生器。 */
+    private final SecureRandom random = new SecureRandom();
 
-    static {
-        GENDER_ARR = new String[]{"男", "女"};
-        MOTTO_ARR = new String[]{"我是一只小小小小鸟~嗷嗷！", "蚂蚁牙黑！", "我爱她轰轰烈烈不会忘~"};
-    }
-
-    /**
-     * https://localhost:9527/get/test
-     *
-     * 用于get方法测试
-     *
-     * @date 2019/6/10 9:52
-     */
+    /** GET 带查询参数，返回一个随机填充的用户对象。 */
     @GetMapping("/get/test")
-    public User getOneController(@RequestParam("name") String name) throws JsonProcessingException {
-        int age = random.nextInt(100);
-        String gender = GENDER_ARR[random.nextInt(1)];
-        String motto = MOTTO_ARR[random.nextInt(2)];
-        User user = User.builder().name(name).age(age).gender(gender).motto(motto).build();
-        log.info("getOneController - return -> {}", jacksonMapper.writeValueAsString(user));
+    public User getOne(@RequestParam("name") String name) {
+        User user = User.builder()
+                .name(name)
+                .age(random.nextInt(100))
+                .gender(GENDERS[random.nextInt(GENDERS.length)])
+                .motto(MOTTOS[random.nextInt(MOTTOS.length)])
+                .build();
+        log.info("GET /okhttp/get/test 返回 {}", user);
         return user;
     }
 
-    /**
-     * 用于post方法测试one
-     *
-     * @date 2019/6/10 9:52
-     */
+    /** POST JSON 请求体。 */
     @PostMapping("/post/test/one")
-    public String postOneController(@RequestBody User user) {
-        log.info("postOneController - return -> {}", user);
+    public String postOne(@RequestBody User user) {
+        log.info("POST /okhttp/post/test/one 收到 {}", user);
         return user.toString();
     }
 
-    /**
-     * 用于post方法测试two
-     *
-     * @date 2019/6/10 9:52
-     */
+    /** POST 表单参数。 */
     @PostMapping("/post/test/two")
-    public String postTwoController(@RequestParam("platform") String platform, String name, String subject) {
-        String result = platform + " ^_^ " +  name + " ^_^ " + subject;
-        log.info("postTwoController - return -> {}", result);
+    public String postTwo(@RequestParam("platform") String platform,
+                          @RequestParam(required = false) String name,
+                          @RequestParam(required = false) String subject) {
+        String result = platform + " ^_^ " + name + " ^_^ " + subject;
+        log.info("POST /okhttp/post/test/two 返回 {}", result);
         return result;
     }
 
-    /**
-     * 用于post方法测试three
-     *
-     * @date 2019/6/10 9:52
-     */
+    /** POST 裸文本流。 */
     @PostMapping("/post/test/three")
-    public String postThreeController(InputStream is) throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        int i;
-        while ((i = is.read()) != -1) {
-            baos.write(i);
-        }
-        String result = "流转换为字符串后\t" + baos.toString();
-        log.info("postThreeController - return -> {}", result);
+    public String postThree(InputStream is) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        is.transferTo(buffer);
+        String result = buffer.toString(StandardCharsets.UTF_8);
+        log.info("POST /okhttp/post/test/three 收到 {} 字节", buffer.size());
         return result;
     }
 
-    /**
-     * 用于post方法测试four
-     *
-     * 注:单个文件的话，形参处直接使用MultipartFile即可
-     *
-     * @date 2019/6/10 9:52
-     */
+    /** POST 多文件上传。 */
     @PostMapping("/post/test/four")
-    public String postFourController(@RequestParam("fileName") MultipartFile[] files) throws IOException {
+    public String postFour(@RequestParam("fileName") MultipartFile[] files) {
         StringBuilder sb = new StringBuilder(128);
         for (MultipartFile file : files) {
-            sb.append("\nfile.getName()").append(" = ").append(file.getName());
-            sb.append("\nfile.getContentType()").append(" = ").append(file.getContentType());
-            sb.append("\nfile.getOriginalFilename()").append(" = ").append(file.getOriginalFilename());
-            // 文件大小单位默认为字节
-            sb.append("\nfile.getSize()").append(" = ").append(file.getSize()).append("B");
-            sb.append("\n");
+            sb.append("\nfile.getName() = ").append(file.getName())
+                    .append("\nfile.getContentType() = ").append(file.getContentType())
+                    .append("\nfile.getOriginalFilename() = ").append(file.getOriginalFilename())
+                    .append("\nfile.getSize() = ").append(file.getSize()).append('B')
+                    .append('\n');
         }
-        log.info("postFourController - return -> {}", sb);
+        log.info("POST /okhttp/post/test/four 收到 {} 个文件", files.length);
         return sb.toString();
     }
 }
