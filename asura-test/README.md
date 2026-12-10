@@ -23,7 +23,9 @@ asura-test/src/main/java/org/asura/test/
 └── container/
     ├── AbstractRedisIntegrationTest.java          redis:7-alpine
     ├── AbstractPostgresIntegrationTest.java       postgres:16-alpine
+    ├── AbstractMySQLIntegrationTest.java          mysql:8.4
     ├── AbstractMongoIntegrationTest.java          mongo:7（单节点副本集）
+    ├── AbstractMySQLMongoIntegrationTest.java     mysql:8.4 + mongo:7 副本集（跨库事务用）
     ├── AbstractElasticsearchIntegrationTest.java  elasticsearch:9.2.0（单节点、关安全）
     ├── AbstractRabbitIntegrationTest.java         rabbitmq:4-management
     ├── AbstractPulsarIntegrationTest.java         apachepulsar/pulsar:3.3.2
@@ -64,7 +66,9 @@ class OrderCacheIT extends AbstractRedisIntegrationTest {
 |---|---|---|
 | `AbstractRedisIntegrationTest` | `redis:7-alpine` | `spring.data.redis.host` / `.port` |
 | `AbstractPostgresIntegrationTest` | `postgres:16-alpine` | `spring.datasource.url` / `.username` / `.password` / `.driver-class-name`（库 `asura_test`，账号 `asura/asura`） |
+| `AbstractMySQLIntegrationTest` | `mysql:8.4` | `spring.datasource.url` / `.username` / `.password`（库 `asura_test`，账号 `asura/asura`） |
 | `AbstractMongoIntegrationTest` | `mongo:7` | `spring.mongodb.uri`（副本集，库 `asura_test`） |
+| `AbstractMySQLMongoIntegrationTest` | 上面两个 | 两个都注入；给跨 MySQL/MongoDB 事务的模块用 |
 | `AbstractElasticsearchIntegrationTest` | `elasticsearch:9.2.0` | `spring.elasticsearch.uris`（单节点、`xpack.security` 关闭、`-Xms512m`） |
 | `AbstractRabbitIntegrationTest` | `rabbitmq:4-management` | `spring.rabbitmq.host` / `.port` / `.username` / `.password` |
 | `AbstractPulsarIntegrationTest` | `apachepulsar/pulsar:3.3.2` | `spring.pulsar.client.service-url` / `spring.pulsar.admin.service-url`，另有 `httpServiceUrl()` 给排查用 |
@@ -114,7 +118,8 @@ Testcontainers 已经配好的网络一起覆盖掉，容器起来了但不在�
 
 容器基类本身不写自测——测它们等于测 Testcontainers。它们的正确性由**使用方模块的 IT** 兜住：
 `asura-redis` 6 个、`asura-redis-reactive` 1 个、`asura-redisson` 4 个、`asura-postgresql` 4 个、`asura-mongodb` 4 个、
-`asura-elasticsearch` 1 个、`asura-rabbitmq` 4 个、`asura-pulsar` 1 个、`asura-rocketmq` 1 个基类继承点，
+`asura-elasticsearch` 1 个、`asura-rabbitmq` 4 个、`asura-pulsar` 1 个、`asura-rocketmq` 1 个、
+`asura-multi-datasource-transaction` 1 个（双容器基类）继承点，
 任一基类注入错属性，那些 IT 会立刻红。
 
 跑本模块测试：
@@ -127,7 +132,8 @@ mvn -B -pl asura-test -am test
 
 - **镜像版本靠自觉对齐**。基类里写的是 `redis:7-alpine`、`postgres:16-alpine` 这类具体版本，
   但和 `docker-compose`、部署环境用的版本是两处维护，容易漂。真要防漂，把镜像名提到父 POM 的 `properties` 里统一引用。
-- **没有 MySQL 基类**。`asura-mybatis-plus-*` 那几个模块用 H2 的 MySQL 兼容模式跑，
-  真要验证 MySQL 方言（`ON DUPLICATE KEY UPDATE`、字符集、锁行为），H2 是测不出来的，需要补一个 `AbstractMysqlIntegrationTest`。
+- **MySQL 基类已补，但老的 `asura-mybatis-plus-*` 还在用 H2。** `AbstractMySQLIntegrationTest`（`mysql:8.4`）
+  是给 `asura-multi-datasource-transaction` 写的，那几个模块要不要迁过来还没定；H2 的 MySQL 兼容模式验不了
+  `ON DUPLICATE KEY UPDATE`、字符集、锁行为。
 - **容器是串行共享的**。`mvn -T` 并行构建时，多个模块若同时继承同一个基类，会在各自的 JVM 里各起一份容器——
   共享只在同一个 JVM 内成立。当前仓库不用 `-T`，暂不冲突。

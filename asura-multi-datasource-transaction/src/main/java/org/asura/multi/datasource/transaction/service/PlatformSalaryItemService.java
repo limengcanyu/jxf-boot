@@ -1,0 +1,81 @@
+package org.asura.multi.datasource.transaction.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import org.asura.multi.datasource.transaction.dao.entity.PlatformSalaryItem;
+import org.asura.multi.datasource.transaction.dao.mapper.PlatformSalaryItemMapper;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 薪资项定义表的服务。
+ *
+ * <p>原实现是 {@code IPlatformSalaryItemService} 接口 + {@code PlatformSalaryItemServiceImpl}，
+ * 只有一份实现、没有第二个实现者，按本仓库约定合并成一个类。
+ *
+ * <p>更重要的是修了一个 <b>{@code @Transactional} 的经典错误</b>：原 {@code addItem()} 是这样写的——
+ * <pre>
+ * &#64;Transactional(rollbackFor = Exception.class)
+ * public boolean addItem() throws Exception {
+ *     try {
+ *         save(item);
+ *         throw new Exception();
+ *     } catch (Exception e) {
+ *         e.printStackTrace();   // 异常在这里被吞掉
+ *     }
+ *     return true;               // 方法正常返回，事务照常提交
+ * }
+ * </pre>
+ * 方法自己把异常吃掉了，Spring 看到的是"正常返回"，于是照常提交——**回滚从来没生效过**。
+ * 现在失败路径直接把异常抛出去，由 {@code @Transactional} 决定回滚。
+ */
+@Service
+public class PlatformSalaryItemService extends ServiceImpl<PlatformSalaryItemMapper, PlatformSalaryItem> {
+
+    /** 写入一条薪资项，正常提交。 */
+    @Transactional(rollbackFor = Exception.class)
+    public PlatformSalaryItem create(String itemCode, String itemName) {
+        PlatformSalaryItem item = new PlatformSalaryItem();
+        item.setItemCode(itemCode);
+        item.setItemName(itemName);
+        save(item);
+        // 回读一次：create_time / version / is_active 都是数据库默认值，
+        // 直接用内存里的对象返回会是一串 null，看起来像没写进去
+        return getById(item.getId());
+    }
+
+    /**
+     * 写入后立刻抛异常，用来验证事务确实回滚。
+     *
+     * @throws IllegalStateException 每次都抛，调用方应按失败处理
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void createAndFail(String itemCode, String itemName) {
+        create(itemCode, itemName);
+        throw new IllegalStateException("模拟业务失败：写入后抛异常，事务应回滚");
+    }
+
+    /** 按 itemCode 改名。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void rename(String itemCode, String newName) {
+        PlatformSalaryItem item = getByItemCode(itemCode);
+        item.setItemName(newName);
+        updateById(item);
+    }
+
+    /**
+     * 改名后抛异常，用来验证更新也被回滚。
+     *
+     * @throws IllegalStateException 每次都抛
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void renameAndFail(String itemCode, String newName) {
+        rename(itemCode, newName);
+        throw new IllegalStateException("模拟业务失败：更新后抛异常，事务应回滚");
+    }
+
+    /** 按 itemCode 查询，找不到返回 {@code null}。 */
+    public PlatformSalaryItem getByItemCode(String itemCode) {
+        return getOne(Wrappers.<PlatformSalaryItem>lambdaQuery().eq(PlatformSalaryItem::getItemCode, itemCode));
+    }
+}

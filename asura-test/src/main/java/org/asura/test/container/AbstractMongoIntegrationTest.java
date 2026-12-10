@@ -43,6 +43,11 @@ public abstract class AbstractMongoIntegrationTest {
         }
     }
 
+    /** 供需要同时连 MySQL 与 MongoDB 的组合基类复用；容器已在类初始化时启动。 */
+    protected static MongoDBContainer mongo() {
+        return MONGO;
+    }
+
     @DynamicPropertySource
     static void mongoProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.mongodb.uri",

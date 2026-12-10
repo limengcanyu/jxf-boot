@@ -55,7 +55,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-mybatis-plus-sharding-jdbc` | ShardingSphere 5.5.3、Druid | MP 跑在分库分表上：2 库 × 2 表、user_id 定库 / order_id 定表、雪花 id 由分片层生成回填、无分库键查询广播、分页与 count 归并、全表 update 被拦（端口 8110） |
 | `asura-shardingsphere` | ShardingSphere 5.5.3、Druid | 五套规则一套代码：只分表 / 只分库 / 分库分表 / 读写分离 / 字段加密，切 profile 即换规格；规则 YAML 与物理池分离装配、广播表、`!SINGLE` 兜底、逻辑库名可配置（端口 8111） |
 | `asura-postgresql` | PostgreSQL + MyBatis-Plus | 多租户、逻辑删除、乐观锁、jsonb、幂等导入、事务、Flyway 迁移 |
-| `asura-multi-datasource-transaction` | JDBC、MP | 多数据源下的本地事务与分布式事务边界 |
+| `asura-multi-datasource-transaction` | JDBC、MP、MongoDB | 跨 MySQL + MongoDB 的跨库事务：两个事务管理器、`@MultiTransactional` 切面统一开启/逆序提交/全量回滚（非 2PC，端口 8145） |
 | `asura-flaw` | MyBatis-Plus | 典型 CRUD 结构，附 `SQLInjectionUtils` 注入检测 |
 | `asura-ddd-structure` | MyBatis-Plus 3.5、H2 | DDD 分层：user/order/inventory 三上下文，domain 零框架依赖、跨上下文只走 api、乐观锁 + problem+json（端口 8106） |
 | `asura-modulith-structure` | Spring Modulith 2.2、JdbcClient、H2 | 下单→扣库存→回写状态：user/order/inventory 三模块 + OPEN shared 内核，事件发布注册表保证不丢（端口 8105） |

@@ -1325,7 +1325,7 @@ IT 用 `@SpringBootTest(properties = "asura.webflux.interval-millis=10")` 把采
 
 4.5 收口时留下的几条历史问题，按"能实测复现的先修"排序推进。这一批不含空壳模块，都是**已经写了代码但跑不对**的地方。
 
-处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j、temporal、example 已修（详见下）。
+处理进度：redis-reactive、ai、mybatis-plus、redisson-interface、test 已修；全仓回归暴露的 12 个失败模块正在按顺序收拾，flaw、hazelcast、restful、ai-alibaba、http-client、resilience、neo4j、temporal、example、multi-datasource-transaction 已修（详见下）。
 
 #### asura-redis-reactive
 
@@ -1712,6 +1712,54 @@ tlog 2.0.0 的 `AspectLogbackLayout` 继承的是 logback 1.4 的 `PatternLayout
 带 `X-Trace-Id: my-custom-trace-123` 请求时日志与响应头都沿用该值；`/example/id/uuid7`、`/example/id/ulid`
 时间口径同为 UTC；上传 `../../etc/passwd` 落盘为 `<uuid>_passwd`，未逃出上传目录；空文件 400；多文件 207 逻辑正确；
 `/doc.html`、`/v3/api-docs`、`/swagger-ui/index.html` 均 200。`./scripts/check-module-structure.sh asura-example` → 合规。
+
+#### asura-multi-datasource-transaction
+
+原状：5 个 service 接口 + 5 个 impl，其中 `MongoService`/`EmployeeService` 两层都是纯转发（一行调用，
+没有第二个实现者）；`MultiTransactionStaticAop` 与 `MultiTransactionAop` 语义重复且前者从未注册，是死代码；
+`addItem()` 在 `@Transactional` 里写成 `try { save(); throw } catch { printStackTrace() }`——
+**异常被自己吃掉，Spring 看到的是正常返回，回滚从来没生效过**；`AggregateService` 在方法末尾硬编码
+`throw new Exception()`，成功路径根本不存在；`MysqlService` 手动 `getTransaction/commit/rollback`，
+外层已有事务时会把外层一起提交；`@MapperScan` 写的是作者旧项目包
+`com.spring.boot.multi.datasource.transaction.dao.mapper`，扫描结果为空；`application-dev.properties`
+指向 `192.168.81.129` 的内网 MySQL/Mongo、口令 `.PassW0rd,321` 明文进版本库、端口 8080 与 `asura-admin` 冲突、
+`logging.pattern.console` 带 `%clr`/`%pid`（Boot 4 的 logback 不注册 `%pid`）、URL 套了 `jdbc:p6spy:` 前缀
+却没有任何 p6spy 配置；`schema-mysql.sql` 带 `artanis.` 库前缀；测试是 3 条 `@SpringBootTest` 空壳。
+
+全仓回归报 3 个错误，根因都是 `No qualifying bean of type PlatformSalaryItemMapper`——即上面那条 `@MapperScan`。
+
+处置：
+- service 层：删 5 个接口 + 5 个 impl，合并成 4 个类——`PlatformSalaryItemService`（`ServiceImpl`，
+  `create`/`createAndFail`/`rename`/`renameAndFail`/`getByItemCode`）、`MysqlService`、`MongoService`
+  （原 `MongoServiceImpl` + `EmployeeService`）、`AggregateService`。
+- 事务切面：删 `MultiTransactionStaticAop`，重写 `MultiTransactionAop`——按注解名单依次开启、
+  **逆序**提交/回滚、捕获 `Throwable`、开启阶段失败也回滚已开启的、名单为空直接放过。
+  `AggregateService.aggregate(itemCode, failAfter)` 把"硬编码抛异常"改成显式参数，成功与回滚两条路都能演示。
+- 事务传播：`MysqlService` 去掉手写 `getTransaction`，改 `@Transactional`（默认 `REQUIRED`），
+  嵌套时参与外层；`create` 失败路径直接抛 `IllegalStateException`，不再 catch。
+- 配置：`@MapperScan` 改 `org.asura.multi.datasource.transaction.dao.mapper`；端口 8145；
+  全部改 `${DB_URL}` / `${DB_USERNAME}` / `${DB_PASSWORD}` / `${MONGO_URI}` 占位符，默认值指向本机；
+  删 `logging.pattern.console`（交给 logback-spring 默认）；删 p6spy 与代码生成器
+  （`mybatis-plus-generator`/`velocity`/`freemarker`）四处没用上的依赖与对应版本属性。
+- `MybatisPlusConfig`：`TenantLineInnerInterceptor` / `IllegalSQLInnerInterceptor` / `BlockAttackInnerInterceptor`
+  三个 `@Bean` 声明了却从未 `addInnerInterceptor`，租户插件的 `ignoreTable()` 还恒返回 `false`
+  （表里没有 `tenant_id` 列，打开注释即 Unknown column）——已删除，只留分页与乐观锁。
+- `schema-mysql.sql` 去掉 `artanis.` 库前缀，`item_code` 加唯一索引（`getByItemCode` 用 `getOne`，重复会抛异常）。
+- 控制器：`/addItem`、`/updateItem` 两个 `@RequestMapping`（等于什么方法都收）拆成 8 个显式接口；
+  查询改 `ResponseEntity`，查不到返回 404（原来 200 + 空 body）；`create` 落库后回读一次，
+  否则 `create_time`/`version`/`is_active` 在响应里全是 `null`。
+- `asura-test`：新增 `AbstractMySQLIntegrationTest`（`mysql:8.4`）与 `AbstractMySQLMongoIntegrationTest`
+  （Java 单继承，继承前者后通过 `AbstractMongoIntegrationTest.mongo()` 触发后者类初始化拉起副本集容器，
+  两个 `@DynamicPropertySource` 方法名不同可共存），pom 补 `testcontainers-mysql`。
+- 测试：删空壳 `AsuraMultiDatasourceTransactionApplicationTests`，新增 `MultiTransactionAopTest`(6)
+  与 `AsuraMultiDatasourceTransactionIT`(8)。
+- 写 8 节 README。
+
+实测：`mvn test` 6 条绿，`mvn verify -Pintegration` 8 条绿（含"跨库写失败两个库都回滚"）。
+启动 4.66 秒，curl 七条路径：写入 200 且响应带 `createTime`/`version`；查询命中 200；查不到 404；
+写入后抛异常 500 且表里查不到该行；跨库成功 200；跨库失败 500 且 MySQL 表与 Mongo 集合都没有该条；
+改名 200 + 改名回滚 500，最终名称停在改名后的值、`version` 由 0 变 1（第二次更新被回滚）。
+`./scripts/check-module-structure.sh asura-multi-datasource-transaction` → 合规。
 
 ## 5. 全局待确认
 
