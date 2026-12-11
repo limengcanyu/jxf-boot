@@ -188,6 +188,15 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-restful`：已整改完成，`PageSupportTest`(7) + `UserControllerTest`(12) + `OrderControllerTest`(11) 单元，
+  `AsuraRestfulIT`(9) 集成。可作**"用例之间不许有顺序依赖"**的参考样例：
+  整改前两个 controller 测试用 `@TestMethodOrder` + `static String createdUserId` 串成一条链，
+  单跑第 2 条直接 404，而且第 6 条把 `HTTP 200 + body code 204` 这个自相矛盾的行为写进了断言。
+  现在每条用例 `@BeforeEach` 自建独享数据（用户名带 UUID 后缀避开唯一约束），顺序随意、可单跑。
+  `PageSupportTest` 把分页的每个边界单独钉住——越界、末页不满、`page=Integer.MAX_VALUE` 溢出、
+  `page<1`——这类纯函数边界用集成测试撞太慢，且撞不全。
+  `AsuraRestfulIT` 只测 MockMvc 测不到的：`/v3/api-docs` 能不能生成（整改前 500 `NoSuchMethodError`）、
+  `createdAt` 的实际字面量格式、404/405/415 的真实状态码、actuator 是否被收紧。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

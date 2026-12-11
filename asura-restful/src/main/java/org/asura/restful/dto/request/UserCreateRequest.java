@@ -5,7 +5,15 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
 @Schema(description = "创建用户请求")
 public class UserCreateRequest {
 
@@ -31,95 +39,4 @@ public class UserCreateRequest {
     @Size(max = 50, message = "昵称长度不能超过50")
     @Schema(description = "昵称", example = "张三")
     private String nickname;
-
-    public UserCreateRequest() {}
-
-    public UserCreateRequest(String username, String email, String phone, String password, String nickname) {
-        this.username = username;
-        this.email = email;
-        this.phone = phone;
-        this.password = password;
-        this.nickname = nickname;
-    }
-
-    public static UserCreateRequestBuilder builder() {
-        return new UserCreateRequestBuilder();
-    }
-
-    public static class UserCreateRequestBuilder {
-        private String username;
-        private String email;
-        private String phone;
-        private String password;
-        private String nickname;
-
-        public UserCreateRequestBuilder username(String username) {
-            this.username = username;
-            return this;
-        }
-
-        public UserCreateRequestBuilder email(String email) {
-            this.email = email;
-            return this;
-        }
-
-        public UserCreateRequestBuilder phone(String phone) {
-            this.phone = phone;
-            return this;
-        }
-
-        public UserCreateRequestBuilder password(String password) {
-            this.password = password;
-            return this;
-        }
-
-        public UserCreateRequestBuilder nickname(String nickname) {
-            this.nickname = nickname;
-            return this;
-        }
-
-        public UserCreateRequest build() {
-            return new UserCreateRequest(username, email, phone, password, nickname);
-        }
-    }
-
-    public String getUsername() {
-        return username;
-    }
-
-    public void setUsername(String username) {
-        this.username = username;
-    }
-
-    public String getEmail() {
-        return email;
-    }
-
-    public void setEmail(String email) {
-        this.email = email;
-    }
-
-    public String getPhone() {
-        return phone;
-    }
-
-    public void setPhone(String phone) {
-        this.phone = phone;
-    }
-
-    public String getPassword() {
-        return password;
-    }
-
-    public void setPassword(String password) {
-        this.password = password;
-    }
-
-    public String getNickname() {
-        return nickname;
-    }
-
-    public void setNickname(String nickname) {
-        this.nickname = nickname;
-    }
 }

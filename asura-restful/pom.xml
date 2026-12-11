@@ -20,16 +20,33 @@
             <type>pom</type>
         </dependency>
 
+        <!-- 替代原来的 knife4j-openapi3-jakarta-spring-boot-starter。
+             knife4j 4.5.0 是针对 springdoc 2.x 编译的，它把这个模块传递依赖里的
+             springdoc 顶到 3.2.1 后，/v3/api-docs 直接 NoSuchMethodError
+             （SpringDocConfigProperties.getGroupConfigs 已改签名）。
+             版本交给父 POM / asura-bom 管理，不要在这里写 -->
         <dependency>
-            <groupId>com.github.xiaoymin</groupId>
-            <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
         </dependency>
-            <dependency>
+
+        <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-webmvc-test</artifactId>
             <scope>test</scope>
         </dependency>
-</dependencies>
+        <!-- TestRestTemplate 在 Boot 4 拆成独立模块，且依赖 spring-boot-restclient 的 RestTemplateBuilder -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-restclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
 
     <build>
         <plugins>

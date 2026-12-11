@@ -1,0 +1,181 @@
+# asura-restful
+
+一个能跑通的 RESTful 接口骨架：**统一响应体 + 统一异常出口 + 分页 + OpenAPI 文档 + 规范的状态码**。用户和订单两组资源，内存存储，没有数据库。
+
+## 1. 这个模块解决什么问题
+
+写 CRUD 接口时最容易"看起来能跑、实际处处是坑"的几件事，这里各摆一个正确写法：
+
+- 分页参数越界不该是 500——翻过最后一页是正常操作；
+- 统一响应体里 `code` 和 HTTP 状态码必须一致，`HTTP 200 + body code 204` 这种组合会让前端两套判断逻辑打架；
+- `LocalDateTime` 的序列化格式不受 `spring.jackson.date-format` 控制；
+- 异常兜底写 `@ExceptionHandler(Exception.class)` 会把 404 / 405 / 415 全变成 500；
+- OpenAPI 文档要能被真正生成，光有 `/doc.html` 静态页不算。
+
+模块是"参考实现"，不是通用框架。
+
+> 整改前的三个实测故障：
+>
+> 1. `GET /api/users?page=999&size=10`（列表只有 2 条）返回 `{"code":500,"message":"系统内部错误"}`，
+>    日志里是 `IllegalArgumentException: fromIndex(9980) > toIndex(0)` at `UserServiceImpl:92`。
+>    `Math.max(0, fromIndex)` 只夹了下界，上界没人管。
+> 2. `/api/v3/api-docs` 返回 500，`NoSuchMethodError: SpringDocConfigProperties.getGroupConfigs()`。
+>    根因是 `knife4j-openapi3-jakarta-spring-boot-starter:4.5.0`——它针对 springdoc 2.x 编译，
+>    却把传递依赖里的 springdoc 拉到了 3.2.1，方法签名对不上。`/api/doc.html` 静态页 200，但拉不到数据。
+> 3. 配置里写着 `spring.jackson.date-format: yyyy-MM-dd HH:mm:ss`，接口实际返回
+>    `"createdAt":"2026-12-11T10:10:09.75517"`。这个配置只作用于 `java.util.Date`。
+
+## 2. 运行
+
+```bash
+mvn -pl asura-restful -am -DskipTests=true clean package
+java -jar asura-restful/target/asura-restful-1.0.0-SNAPSHOT.jar
+# 端口 8141，context-path 是 /api，所以所有路径都带 /api 前缀
+```
+
+Swagger UI：<http://localhost:8141/api/swagger-ui/index.html>
+
+## 3. 接口
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /users?page=&size=&sortBy=&sortDir=` | 分页列表，`size` 上限 100 |
+| `GET /users/{id}` | 详情，不存在 404 |
+| `POST /users` | 创建，成功 201；用户名或邮箱重复 400 |
+| `PUT /users/{id}` | 局部更新，字段非空才改 |
+| `DELETE /users/{id}` | 删除，成功 200 + `data: null` |
+| `GET /orders?...` | 同上，另支持 `sortBy=orderNo/status/totalAmount` |
+| `POST /orders` | 创建，订单号 `ORD+yyyyMMdd+6 位流水`，初始状态待支付 |
+| `PATCH /orders/{id}/status?status=` | 状态流转，已完成/已取消的订单不允许再改 |
+| `GET /health` | 服务标识 + 版本 + 服务器时间 |
+| `GET /actuator/health` | 真实健康状态（`actuator`，只暴露 health/info） |
+| `GET /v3/api-docs` | OpenAPI 3.1 文档 |
+
+```bash
+# 创建用户
+curl -s -X POST http://localhost:8141/api/users \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"zhangsan","email":"z@example.com","password":"password123"}'
+# {"code":201,"message":"created","data":{"id":"...","nickname":"zhangsan","status":1,
+#   "createdAt":"2026-12-11 10:51:17","updatedAt":"2026-12-11 10:51:17"},"timestamp":...}
+
+# 翻过最后一页：200 + 空列表（整改前是 500）
+curl -s "http://localhost:8141/api/users?page=999&size=10"
+# {"code":200,"message":"success","data":{"data":[],"page":999,"size":10,"total":2,"pages":1}}
+
+# 路径不存在：404 而不是 500
+curl -s http://localhost:8141/api/nope
+# {"code":404,"message":"接口不存在: /nope",...}
+```
+
+## 4. 类与约定
+
+```
+org.asura.restful
+├── AsuraRestfulApplication
+├── config/
+│   ├── OpenApiConfig           文档元信息 + server url（端口与 context-path 都取配置）
+│   └── WebConfig               CORS，允许来源从 asura.restful.cors.allowed-origins 读
+├── controller/
+│   ├── UserController          /users
+│   ├── OrderController         /orders
+│   └── HealthController        /health，内部 record HealthInfo
+├── dto/
+│   ├── request/                三个 @Data + @Builder 的可变入参（要绑定表单，不能是 record）
+│   └── response/               四个 record 出参：ApiResponse / PageResponse / UserResponse / OrderResponse
+├── entity/                     User / Order，@Data + @Builder
+├── exception/
+│   ├── BusinessException       带 int code，四个静态工厂
+│   └── GlobalExceptionHandler  业务异常 / 校验 / 404 / 405 / 415 / 500
+├── service/                    UserService / OrderService + impl
+└── support/
+    └── PageSupport             分页下标的唯一出口
+```
+
+约定：
+
+- **返回 `ResponseEntity<ApiResponse<T>>`**，状态码用 `ResponseEntity` 显式给，body 里的 `code` 与之一致。
+- **出参用 record**（不可变，无 builder 样板）；**入参用 class + `@Data`**（Spring 需要无参构造 + setter 做数据绑定）。
+- **异常只抛 `BusinessException`**，不要在 controller 里自己拼错误响应。
+- **`support/` 放纯函数工具**，不注入 Spring。
+
+## 5. 关键实现说明
+
+**分页只在一个地方算下标**
+
+`PageSupport.slice(list, page, size)`：用 `long` 算 `from`，`from >= size` 直接返回 `List.of()`，页码小于 1 按第一页。两个 service 都调它，不再各写一份 `subList`。
+
+**排序的比较器必须是正序基准**
+
+`comparator(sortBy, sortDir)` 里每个分支返回**正序**比较器，最后统一 `"asc".equalsIgnoreCase(sortDir) ? by : by.reversed()`。写成"默认分支已经 `reversed()`、再按方向翻一次"的话，`?sortBy=未知字段&sortDir=asc` 会和改动前结果相反。
+
+**订单号用当天流水号，不用时间戳**
+
+原来 `System.currentTimeMillis() + new Random()`，每次 `new Random()` 且同毫秒内可撞号。现在 `AtomicInteger` 流水 + 跨天归零，`ORD20261211000001`，测试里连建 20 单断言无重复。
+
+**`LocalDateTime` 靠 `@JsonFormat`**
+
+`spring.jackson.date-format` 只对 `java.util.Date` 生效；`LocalDateTime` 走 `JavaTimeModule`，默认输出 ISO（带 `T` 和小数秒）。所以格式写在 record 组件上：`@JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")`。`HealthInfo.timestamp` 同样处理。
+
+**异常兜底不能一把抓**
+
+`@ExceptionHandler(Exception.class)` 会把 `NoResourceFoundException`（路径不存在）、`HttpRequestMethodNotSupportedException`（405）、`HttpMediaTypeNotSupportedException`（415）全部变成 500 + 一整段堆栈。这三类现在各有分支，返回对应状态码。
+
+`NoResourceFoundException` 是 Spring 6.1 引入的——静态资源找不到时抛这个，而不是返回 404。Boot 3.2 之前的老代码里它可能没被显式处理，升级后就会集体出现"所有 404 变 500"。
+
+**`HttpStatus.valueOf` 会二次抛异常**
+
+`BusinessException` 的 `code` 如果不在 `HttpStatus` 枚举里（比如 999），`HttpStatus.valueOf(999)` 抛 `IllegalArgumentException`，从一个异常变成另一个异常。`GlobalExceptionHandler.toStatus()` 用 `HttpStatus.resolve()` + 兜底 500。
+
+**OpenAPI：knife4j 换成官方 springdoc**
+
+pom 里删掉 `knife4j-openapi3-jakarta-spring-boot-starter`，改成 `springdoc-openapi-starter-webmvc-ui`（版本由父 POM / `asura-bom` 管，子 pom 不写 `version`）。knife4j 4.5.0 编译时对的是 springdoc 2.x 的 `SpringDocConfigProperties`，而它自己把 springdoc 顶到 3.2.1，于是 `/v3/api-docs` 直接 `NoSuchMethodError`。knife4j 的增强 UI 也一并没了，用官方 `swagger-ui`。
+
+**`/health/detail` 删了**
+
+它返回的 `components` 是硬编码的 `{"memory":"OK","storage":"OK","network":"OK"}`——内存打满也回 OK。假的健康检查比没有更危险。真实状态交给 `/actuator/health`，`show-details: never` 避免对匿名请求吐磁盘路径；业务 `/health` 只回服务标识。
+
+## 6. 配置项
+
+| 配置 | 默认 | 说明 |
+| --- | --- | --- |
+| `server.port` | `8141` | 可用 `SERVER_PORT` 覆盖 |
+| `server.servlet.context-path` | `/api` | 所有接口（含 actuator、api-docs）都带这个前缀 |
+| `asura.restful.cors.allowed-origins` | `*` | **生产必须收紧到具体域名** |
+| `asura.restful.version` | `1.0.0` | `/health` 里回显 |
+| `spring.jackson.time-zone` | `Asia/Shanghai` | 影响 `Date` 与部分时区转换 |
+| `management.endpoints.web.exposure.include` | `health,info` | 不暴露 env/beans/heapdump |
+| `management.endpoint.health.show-details` | `never` | 不向匿名请求吐磁盘路径 |
+| `springdoc.swagger-ui.path` | `/swagger-ui.html` | 实际 UI 在 `/swagger-ui/index.html` |
+| `logging.level.org.asura.restful` | `DEBUG` | 生产改 `INFO` |
+
+已删除 `knife4j.enable` / `knife4j.setting.language` / `knife4j.cors.enable` 三段——换掉 starter 之后它们不再有任何作用。
+
+## 7. 测试
+
+```bash
+mvn -B -pl asura-restful -am test                 # 31 条单元
+mvn -B -pl asura-restful -am verify -Pintegration # + 9 条集成
+```
+
+| 测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `PageSupportTest` | 7 | 首页、末页不满、页码越界、页码极大不溢出、页码 < 1、空源、不改原列表 |
+| `UserControllerTest` | 12 | 创建/查/改/删、用户名重复、邮箱重复、字段级校验、越界分页、用户名改 1 字符被拒、状态 99 被拒 |
+| `OrderControllerTest` | 11 | 创建、20 单订单号不重复、金额为 0 被拒、备注 201 字被拒、越界分页、size>100 被拒、状态流转、非法状态、删除 |
+| `AsuraRestfulIT` | 9 | api-docs 能生成且含 3 组路径、swagger-ui 可访问、越界分页 200、日期格式、404、405、415、actuator 收紧、/health 无假明细 |
+| `AsuraRestfulApplicationTests` | 1 | 上下文加载 |
+
+两个 controller 测试**不再用 `@TestMethodOrder` + `static` 字段**：整改前靠 `static String createdUserId` 把 7 条用例串成一条链，单跑第 2 条直接 404，而第 6 条还把 `HTTP 200 + body code 204` 这个矛盾行为写进了断言。现在每条用例 `@BeforeEach` 自建独享数据（用户名带 UUID 后缀避开唯一约束），顺序随意。
+
+## 8. 踩过的坑
+
+- **`Math.max(0, fromIndex)` 只夹了一半**：上界不夹，`subList(9980, 0)` 直接抛异常。
+- **`(page - 1) * size` 用 `int` 会溢出**：`page=Integer.MAX_VALUE` 时变负数，`subList` 再抛 `IndexOutOfBounds`。
+- **`spring.jackson.date-format` 不管 `LocalDateTime`**：必须 `@JsonFormat`。
+- **knife4j 4.5.0 + springdoc 3.x 是 `NoSuchMethodError`**：两个依赖的编译基线不同，且它顶版本。
+- **`@ExceptionHandler(Exception.class)` 吃掉 404/405/415**：路径拼错被报成"系统内部错误"。
+- **`HttpStatus.valueOf` 对未知 code 抛异常**：异常处理器自己炸了就是 500 无响应体。
+- **`ResponseEntity.ok(ApiResponse.noContent())`**：HTTP 200 + body 204，前端两套判断都会错。
+- **`TestRestTemplate` 用 `String` 当 body 会发 `text/plain`**：`@RequestBody` 拿不到，返回 415。要自己塞 `HttpHeaders`。
+- **Boot 4 的 `TestRestTemplate` 在 `org.springframework.boot.resttestclient`**：需引 `spring-boot-resttestclient` + `spring-boot-restclient`，并加 `@AutoConfigureTestRestTemplate`。

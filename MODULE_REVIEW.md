@@ -1843,11 +1843,12 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
 1. 小：`asura-common`（本节）、`asura-auto-configuration`、`asura-configuration-processor`、
    `asura-consul`、`asura-logstash`、`asura-log`
 2. 中：`asura-monitor`、`asura-admin`、`asura-deploy`、`asura-i18n`、`asura-netty`、`asura-code-executor`
-3. 大：`asura-fastexcel`（已完成）、`asura-basic`（已完成）、`asura-restful`、
+3. 大：`asura-fastexcel`（已完成）、`asura-basic`（已完成）、`asura-restful`（已完成）、
    `asura-skywalking`、`asura-ai-alibaba`
    （原定的 `asura-tomcat` 已整模块删除，理由见本节末尾）
 
 `asura-restful` 与 `asura-ai-alibaba` 在 `7a5a818` 里修到能跑，但文档里没有段落，走到时一并补记。
+`asura-restful` 已补记（见下），且当时只修到"应用能启动"——OpenAPI 文档 500 没人发现，本轮才挖出来。
 `asura-code-executor` 的 51 处 `System.out` 多数属于"捕获用户代码的标准输出"，按第 5 节第 2 条保留，
 只把诊断类改 slf4j。
 
@@ -2573,6 +2574,68 @@ heartbeat 日志：`定时任务线程的 Locale：zh_CN（线程 scheduled-i18n
   非法 JSON → 400 `请求体格式不正确，需要合法的 JSON`；不存在的路径 → 404 `接口不存在：nope`。
 - `mvn test` 12 条全绿；`verify -Pintegration` 13 条全绿。
 - 结构检查 `./scripts/check-module-structure.sh asura-basic` → 合规。
+
+#### asura-restful
+
+**原状**：22 个主类、2164 行；端口 8141 + `context-path: /api`；3 个测试类
+（`AsuraRestfulApplicationTests` + `OrderControllerTest` + `UserControllerTest`）；无 README。
+全部 DTO 与实体的 builder/getter/setter 是手写样板，`User`/`Order`/4 个 request/4 个 response 合计约 1400 行。
+
+**问题（实测确认）**：
+
+- **分页越界 → 500**。`GET /api/users?page=999&size=10`（列表只有 2 条）返回
+  `{"code":500,"message":"系统内部错误，请稍后重试"}`，日志
+  `IllegalArgumentException: fromIndex(9980) > toIndex(0)` at `UserServiceImpl:92`。
+  `Math.max(0, fromIndex)` 只夹下界，上界没人管；`(page - 1) * size` 用 `int` 算，页码极大时还会溢出成负数。
+- **OpenAPI 文档 500**。`/v3/api-docs` 404、`/api/v3/api-docs` **500**，日志
+  `NoSuchMethodError: SpringDocConfigProperties.getGroupConfigs()`。根因：`knife4j-openapi3-jakarta-spring-boot-starter:4.5.0`
+  针对 springdoc 2.x 编译，却把传递依赖里的 springdoc 顶到 3.2.1。`/api/doc.html` 静态页 200，拉不到数据。
+- **日期格式不生效**。配置写了 `spring.jackson.date-format: yyyy-MM-dd HH:mm:ss`，实测
+  `"createdAt":"2026-12-11T10:10:09.75517"`——这个配置只作用于 `java.util.Date`。
+- **DELETE 返回 200 + body `code` 204**（`ResponseEntity.ok(ApiResponse.noContent())`），
+  测试还把这个矛盾固化进了断言（`status().isOk()` + `jsonPath("$.code").value(204)`）。
+- **`@ExceptionHandler(Exception.class)` 一把抓**：路径不存在、方法不支持、Content-Type 不对全被兜成 500。
+- **`HealthController`** 自己实现 `/health` 与 actuator 重复；`/health/detail` 的 `components` 是硬编码
+  `{"memory":"OK","storage":"OK","network":"OK"}` 假数据；`HealthResponse` 是 60 行手写内部类。
+- **`dto/request/PageRequest.java` 零引用**死代码。
+- **`UserUpdateRequest.username` 只有 `@Size(max=50)`**（create 是 3~50），能把用户名改成 1 个字符；
+  `status` 无范围约束可写 99；`OrderCreateRequest.remark` 无长度上限。
+- **`generateOrderNo`** 用 `System.currentTimeMillis()` + 每次 `new Random()`，同毫秒可撞号。
+- **CORS 硬编码** `allowedOrigins("*") + allowedHeaders("*")`。
+- **测试强耦合**：`@TestMethodOrder` + `static String createdOrderId/createdUserId`，单跑第 2 条会 404。
+
+**处置**：
+
+- `pom.xml`：删 `knife4j-openapi3-jakarta-spring-boot-starter`，改 `springdoc-openapi-starter-webmvc-ui`（不写 version，走 BOM）；
+  补 `spring-boot-restclient` / `spring-boot-resttestclient`(test) 供集成测试用。
+- 新增 `support/PageSupport`：`long` 算下标，`from >= size` 返回空列表，页码 < 1 按第一页。
+- 两个 service 都改调 `PageSupport.slice`；排序比较器抽成一个方法，基准一律正序、方向由 `sortDir` 翻。
+- `generateOrderNo` 改 `AtomicInteger` 当天流水（跨天归零），`ORD + yyyyMMdd + 6 位`。
+- `entity/User`、`entity/Order` 与三个 request DTO 改 lombok `@Data @Builder`；
+  删 `PageRequest`；`UserUpdateRequest` 补 `@Size(min=3)`、`status` 补 `@Min(0)@Max(1)`、`remark` 补 `@Size(max=200)`；
+  补 `@DecimalMin("0.01")` 到订单金额。
+- 4 个 response DTO 改 record：`ApiResponse`（删 5 个无人调用的静态工厂）、`PageResponse`（只有 `of`）、
+  `UserResponse`/`OrderResponse`；`LocalDateTime` 字段加 `@JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")`。
+- `HealthController` 删 `/health/detail` 与假 `components`，只回服务标识，`HealthInfo` 改内部 record。
+- `GlobalExceptionHandler` 补 404/405/415 分支，`toStatus` 用 `HttpStatus.resolve` 兜底 500；
+  `BusinessException.code` 改 `int`，删无用的 `unauthorized`。
+- `WebConfig` 的 CORS 来源改读 `asura.restful.cors.allowed-origins`；
+  `OpenApiConfig` 的 server url 由 `server.port` + `server.servlet.context-path` 拼出，不再硬编码 `/api`。
+- `application.yaml` 删失效的 `knife4j.*` 三段，补 `asura.restful.*`、actuator 收紧、`springdoc.*`。
+- 重写两个 controller 测试（去 `@TestMethodOrder` + 静态字段，`@BeforeEach` 自建独享数据），
+  新增 `PageSupportTest`（7）与 `AsuraRestfulIT`（9）。
+
+**实测结论**：
+
+- `GET /api/users?page=999&size=10` → **200** `{"data":[],"page":999,"size":10,"total":2,"pages":1}`。
+- `/api/v3/api-docs` → **200**，`openapi 3.1.0`、6 个 path、`servers: [http://localhost:8141/api]`；
+  `/api/swagger-ui/index.html` → 200；日志 0 异常。
+- 创建用户 → `201`，`"createdAt":"2026-12-11 10:51:17"`（格式生效），响应体无 `password`。
+- 订单连建两单 → `ORD20261211000001` / `ORD20261211000002`。
+- 删除 → HTTP 200 + `{"code":200,"data":null}`；`/api/nope` → 404；`POST /api/health` → 405。
+- `mvn test` 31 条全绿；`verify -Pintegration` 40 条全绿（31 + 9）。
+- 结构检查 `./scripts/check-module-structure.sh asura-restful` → 合规。
+- 主代码 2164 → 1196 行（净减 968）。
 
 ## 5. 全局待确认
 

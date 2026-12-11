@@ -1,0 +1,134 @@
+package org.asura.restful;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.resttestclient.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 端到端集成测试：真起 Tomcat（8141，context-path /api），走真实 HTTP。
+ *
+ * <p>只测 MockMvc 测不到的东西——OpenAPI 文档生成、Jackson 的实际序列化格式、
+ * 全局异常出口的 HTTP 状态码。
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@AutoConfigureTestRestTemplate
+class AsuraRestfulIT {
+
+    @Autowired
+    private TestRestTemplate restTemplate;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @Test
+    @DisplayName("OpenAPI 文档能生成（整改前 /v3/api-docs 500：NoSuchMethodError getGroupConfigs）")
+    void apiDocsIsAvailable() throws Exception {
+        ResponseEntity<String> response = restTemplate.getForEntity("/v3/api-docs", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode doc = objectMapper.readTree(response.getBody());
+        assertThat(doc.get("openapi").asText()).startsWith("3.");
+        // users / orders / health 三组均已注册
+        assertThat(doc.get("paths").toString()).contains("/users").contains("/orders").contains("/health");
+        assertThat(doc.get("info").get("title").asText()).isEqualTo("Asura RESTful API");
+    }
+
+    @Test
+    @DisplayName("swagger-ui 静态页可访问")
+    void swaggerUiIsAvailable() {
+        ResponseEntity<String> response = restTemplate.getForEntity("/swagger-ui/index.html", String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    @DisplayName("分页越界返回 200 + 空列表（整改前 500）")
+    void pageOutOfRangeDoesNotFail() {
+        ResponseEntity<String> response =
+                restTemplate.getForEntity("/users?page=999&size=10", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).contains("\"data\":[]");
+    }
+
+    @Test
+    @DisplayName("LocalDateTime 按 yyyy-MM-dd HH:mm:ss 输出（整改前是 ISO 带 T 和小数秒）")
+    void dateTimeIsFormatted() throws Exception {
+        // TestRestTemplate 拿 String 当 body 会以 text/plain 发出去，服务端 `@RequestBody` 拿不到，
+        // 必须显式给 Content-Type
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        restTemplate.postForEntity("/users",
+                new HttpEntity<>("{\"username\":\"ituser\",\"email\":\"it@example.com\",\"password\":\"password123\"}",
+                        headers),
+                String.class);
+
+        ResponseEntity<String> response = restTemplate.getForEntity("/users?page=1&size=10", String.class);
+        JsonNode createdAt = objectMapper.readTree(response.getBody())
+                .get("data").get("data").get(0).get("createdAt");
+
+        assertThat(createdAt.asText()).matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}");
+    }
+
+    @Test
+    @DisplayName("请求体 Content-Type 不是 JSON 返回 415（原来被兜成 500）")
+    void wrongContentTypeReturns415() {
+        ResponseEntity<String> response = restTemplate.postForEntity("/users", "not json", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(response.getBody()).contains("\"code\":415");
+    }
+
+    @Test
+    @DisplayName("不存在的路径返回 404（整改前被兜成 500）")
+    void unknownPathReturns404() {
+        ResponseEntity<String> response = restTemplate.getForEntity("/no-such-endpoint", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody()).contains("\"code\":404");
+    }
+
+    @Test
+    @DisplayName("请求方法不支持返回 405（整改前被兜成 500）")
+    void wrongMethodReturns405() {
+        ResponseEntity<String> response = restTemplate.postForEntity("/health", null, String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(response.getBody()).contains("\"code\":405");
+    }
+
+    @Test
+    @DisplayName("actuator 只暴露 health/info，且不吐磁盘路径")
+    void actuatorIsRestricted() {
+        ResponseEntity<String> health = restTemplate.getForEntity("/actuator/health", String.class);
+        assertThat(health.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(health.getBody()).contains("\"status\":\"UP\"");
+        assertThat(health.getBody()).doesNotContain("diskSpace");
+
+        // env 端点未暴露，应当 404
+        ResponseEntity<String> env = restTemplate.getForEntity("/actuator/env", String.class);
+        assertThat(env.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    @DisplayName("业务接口的 /health 只回服务标识，不再有假的 components 明细")
+    void healthEndpointIsHonest() {
+        ResponseEntity<String> response = restTemplate.getForEntity("/health", String.class);
+        JsonNode body = objectMapper.readTree(response.getBody());
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(body.get("data").get("service").asText()).isEqualTo("asura-restful");
+        assertThat(body.get("data").has("components")).isFalse();
+    }
+}

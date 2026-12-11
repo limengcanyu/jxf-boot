@@ -7,6 +7,7 @@ spring:
   application:
     name: asura-restful
   jackson:
+    # 只对 java.util.Date 生效；LocalDateTime 的格式化靠 DTO 上的 @JsonFormat
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai
     # 原来这里写 serialization.write-dates-as-timestamps: false。
@@ -15,12 +16,30 @@ spring:
     # tools.jackson.databind.SerializationFeature.write-dates-as-timestamps。
     # Jackson 3 默认就不把日期写成时间戳，这一行直接不要。
 
-knife4j:
-  enable: true
-  setting:
-    language: zh_cn
-  cors:
-    enable: true
+asura:
+  restful:
+    # 生产必须收紧到具体域名
+    cors:
+      allowed-origins: "*"
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # 只暴露健康检查，别把 env/beans/heapdump 也放出去
+        include: health,info
+  endpoint:
+    health:
+      # 不对匿名请求暴露磁盘路径等细节
+      show-details: never
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
 
 logging:
   level:
