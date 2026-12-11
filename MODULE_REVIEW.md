@@ -1838,7 +1838,8 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，
-`README.md` 也没有，测试基本只有"上下文能启动"一条。按规模与问题密度分三档，一次一个模块：
+`README.md` 也没有，测试基本只有"上下文能启动"一条。按规模与问题密度分三档，一次一个模块。
+**这 17 个已在本批全部完成**，下面这份清单保留原样，作为当时的起点记录：
 
 1. 小：`asura-common`（本节）、`asura-auto-configuration`、`asura-configuration-processor`、
    `asura-consul`、`asura-logstash`、`asura-log`
