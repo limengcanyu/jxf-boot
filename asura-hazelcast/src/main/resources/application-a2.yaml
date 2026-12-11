@@ -1,0 +1,21 @@
+server:
+  # 双节点里的第 2 个。与 a1 唯一的区别是 HTTP 端口；
+  # Hazelcast 侧靠 auto-increment 拿到 5702，再通过 member-list 找到 5701。
+  port: 8182
+
+spring:
+  application:
+    name: asura-hazelcast-a2
+  hazelcast:
+    config: classpath:config/my-hazelcast-cluster.yaml
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  level:
+    org.asura.hazelcast: DEBUG
+    com.hazelcast: WARN

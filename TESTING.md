@@ -224,6 +224,25 @@
   MockMvc 下必然 404，只能在 `RANDOM_PORT` 的 IT 里断言；`docHtmlResourcesReachable` 还会从
   `doc.html` 里正则抠出真实带 hash 的 `webjars/js/app.*.js` 再请求一次，
   用来区分"静态页在"和"静态页引用的资源也在"。
+- `asura-hazelcast`：已整改完成，`CounterServiceTest`(5) + `CounterControllerTest`(5) 单元，
+  `HazelcastContextIT`(3) + `ClusterShareIT`(3) 集成。可作**"测分布式语义、别让假分布式变假绿"**的参考样例：
+  ①**最危险的是"每个用例都绿"**。单机配置下两个进程各自是独立集群，所有接口返回 200、日志全正常，
+  漏掉的只有"B 读不到 A 写的值"——而没有任何用例跨节点读，就永远发现不了。所以必须有 `ClusterShareIT`：
+  两个实例、A 写、B 读，断言值相同但 `member` 不同；单机 `size=1` 这个状态本身也要断言，它是"没连上"的唯一信号。
+  ②**测试不能抢应用的端口**。`Hazelcast.newHazelcastInstance()` 无参调用会去抢默认 5701，开发机上和真在跑的实例
+  必然冲突，表现为"谁先跑谁成功、后跑的失败"。单元测试用 67xx、集群测试用 68xx，都配随机集群名并关掉组播与
+  TCP-IP 发现，才与真机隔离。
+  ③**集群组建是异步的，禁止 `Thread.sleep` 后直接断言**。先轮询 `getMembers().size() == 2` 再往下走；
+  IT 里用的是 `awaitTrue(condition, timeout)` 这种带超时的轮询，超时抛 `AssertionError` 而不是让断言随机失败。
+  ④**原子性要用并发数字钉住**：两个节点各 `merge` 100 次、结果必须是 200。只测"能加一"的话，
+  把 `merge` 换成 `get` + `set` 也照样绿，而那正是丢计数的写法。
+  ⑤**405 是刻意断言的**：整改前 `@RequestMapping` 不带 method，GET 打到自增接口会真的把计数加一。
+  `methodIsDeclared` 断言 405，钉的是"方法上声明了 method"这件事，不是"路径存在"。
+  ⑥**多入口模块的测试必须指定 `classes`**：模块里有 3 个 `@SpringBootApplication`（主类 + 模拟两个节点），
+  不写 `@SpringBootTest(classes = AsuraHazelcastApplication.class)` 就报
+  "Found multiple @SpringBootConfiguration annotated classes"。
+  ⑦**删资源文件后跑测试前必须 `clean`**：`target/classes` 里残留的 `application-dev.properties`
+  会把 `server.port` 覆盖回 8080，表现为一个跟代码毫无关系的"端口被占"。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

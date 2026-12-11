@@ -19,11 +19,6 @@
             <type>pom</type>
         </dependency>
 
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-cache</artifactId>
-        </dependency>
-
         <!-- 核心库只提供 HazelcastInstance 的 API；负责把它注册成 Spring bean 的是 hazelcast-spring，
              少了它启动直接报 No qualifying bean of type com.hazelcast.core.HazelcastInstance -->
         <dependency>
@@ -42,8 +37,13 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-hazelcast</artifactId>
         </dependency>
-    </dependencies>
 
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
 
     <build>
         <plugins>

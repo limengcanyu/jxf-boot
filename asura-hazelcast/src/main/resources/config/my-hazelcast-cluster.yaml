@@ -1,0 +1,29 @@
+# Hazelcast 5.7 双节点配置。
+#
+# 两个进程用同一份文件：端口 auto-increment 让第一个拿 5701、第二个落到 5702，
+# member-list 让它们互相发现，组成一个两成员集群。
+# 这是本模块唯一能证明"分布式"跑得起来的配置 —— 单机配置下两个进程是两个互不相干的集群。
+hazelcast:
+  cluster-name: asura-cluster
+
+  network:
+    port:
+      # 5701 被占就顺延到 5702，最多试 100 个口
+      auto-increment: true
+      port-count: 100
+      port: 5701
+    join:
+      multicast:
+        enabled: false
+      tcp-ip:
+        # 不用组播：本机回环地址上组播经常被系统关掉，显式列成员更可控
+        enabled: true
+        member-list:
+          - 127.0.0.1:5701
+          - 127.0.0.1:5702
+
+  map:
+    default:
+      # 双节点时开 1 个备份：任一节点挂掉，数据还在另一个节点上
+      backup-count: 1
+      time-to-live-seconds: 0

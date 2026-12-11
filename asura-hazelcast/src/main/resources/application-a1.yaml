@@ -1,0 +1,21 @@
+server:
+  # 双节点里的第 1 个。两个进程用同一份集群配置，端口由 Hazelcast 自动顺延（5701 / 5702），
+  # 所以这里只区分 HTTP 端口，不需要给每个节点单独写 Hazelcast 配置。
+  port: 8181
+
+spring:
+  application:
+    name: asura-hazelcast-a1
+  hazelcast:
+    config: classpath:config/my-hazelcast-cluster.yaml
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  level:
+    org.asura.hazelcast: DEBUG
+    com.hazelcast: WARN

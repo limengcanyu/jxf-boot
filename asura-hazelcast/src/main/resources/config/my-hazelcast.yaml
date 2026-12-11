@@ -1,11 +1,13 @@
-# Hazelcast 5.x 配置。
+# Hazelcast 5.7 单机配置。
 #
-# 原来这份文件是 hazelcast-default.xml 的整份转写（300 多行，含 executor-service、
-# cp-subsystem、sql、metrics 等），在 5.7 上启动直接报 "4 schema violations found"——
-# 模板是 4.x 时代的，字段已经对不上 5.x 的 schema。
-# 演示模块只需要三件事：集群名、端口、不主动找别的节点，剩下的交给默认值。
+# 这份文件只管"一个独立实例"：既不组播探测，也不连固定成员，适合单进程跑通接口。
+# 要验证真正的分布式语义（A 节点写、B 节点读）用 my-hazelcast-cluster.yaml。
+#
+# 历史：这份文件曾是 hazelcast-default.xml 的整份转写（300 多行，含 executor-service、
+# cp-subsystem、sql、metrics），在 5.7 上启动报 "4 schema violations found" ——
+# 模板是 4.x 时代的。演示只需要集群名、端口、发现方式三件事。
 hazelcast:
-  cluster-name: dev
+  cluster-name: asura-single
 
   network:
     port:
@@ -13,8 +15,6 @@ hazelcast:
       port-count: 100
       port: 5701
     join:
-      # 单机演示：既不组播探测也不去连固定成员，起一个独立实例。
-      # 要跑双节点（下面 a1 / a2 两个 profile），把 tcp-ip 打开、member-list 写上两个地址即可。
       multicast:
         enabled: false
       tcp-ip:
@@ -22,7 +22,7 @@ hazelcast:
 
   map:
     default:
-      # 备份副本数：单机时没有第二台机器可放备份，0 表示不复制
+      # 单机没有第二个成员可放备份，0 表示不复制
       backup-count: 0
-      # 0 表示永不过期，过期时间在代码里按 key 单独设更灵活
+      # 0 表示永不过期
       time-to-live-seconds: 0

@@ -2893,18 +2893,82 @@ jar 里只有一堆 `spring-ai-autoconfigure-*`，没有 `spring-ai-model`。
 `asura-restful` 已改用官方 springdoc，不受影响；`asura-example` 虽引了 knife4j starter 但没开
 `knife4j.enable`，行为不变。
 
+### 4.9 主代码 System.out 收尾：asura-hazelcast（已完成）
+
+第 5 节第 2 条要求"逐处判定、不做批量替换"。实测全仓主代码 `grep System\.out` 后，**真实调用只剩下
+`asura-hazelcast` 的 2 处**（`MathController` 行 58/60），其余全是注释或 Javadoc 里的字样。所以这条
+遗留项实际收敛成"整改 `asura-hazelcast` 一个模块"。
+
+但改这两行时发现：删掉 `System.out` 之后，这个模块就什么都不剩了——它本来也没有任何分布式语义。
+于是按第 3 节流程整体整改，借这个模块把"假分布式"这个坑讲清楚。
+
+#### asura-hazelcast
+
+**整改前**：175 行、3 个 `@SpringBootApplication`、端口 8080/8081/8082。
+
+- `MathController`：`@RequestMapping("/math/computePiDecimal")` **不带 method**，等于任何 HTTP 方法
+  都命中同一个方法；方法体半段是注释掉的 `CacheManager` 死代码，剩下 2 个 `System.out` 负责
+  "打印从缓存里读到了什么"；Javadoc 里写着 `localhost:8080` 和一段对不上的输出示例。
+- `MathService`：`computePiDecimal(int i)` 的实体是 `int result = i + 1`——既不是圆周率也不是计算。
+  `hazelcastInstance` 注入了只用来 `put`、从不 `get`；类上 import 了 `@Cacheable` 却没用，模块也没有
+  `@EnableCaching`。
+- **核心问题：演示不出分布式。** `my-hazelcast.yaml` 里 `tcp-ip.enabled: false` 且
+  `multicast.enabled: false`，A1/A2 两个进程各自是**独立集群**，`size` 永远是 1。也就是说这个模块
+  名义上演示 Hazelcast，实际上两个进程各写各的本地 map，所有接口都返回 200，日志全正常——只有
+  跨节点读才会露馅，而原代码从不跨节点读。
+- 配置：`application.properties` 只有一行 `spring.profiles.active=dev`；
+  `spring.application.name=spring-boot-hazelcast` 与包名不符；`logging.level.com.spring.boot=DEBUG`
+  指着一个不存在的包；a1/a2 里配了 `spring.cache.caffeine.spec` 但模块没引 Caffeine。
+- A1/A2 用 `System.setProperty("spring.profiles.active", ...)` 改 JVM 全局属性。
+- 测试只有 `HazelcastContextIT` 一个；README 两行，只有一个 Hazelcast 官网链接。
+
+**整改内容**：
+
+- 业务模型从"假圆周率"换成**分布式计数器**，让分布式语义可验证：
+  `CounterService` 用 `IMap.merge(name, 1L, Long::sum)`（分区线程上原子执行，避免 check-then-act 丢计数），
+  提供 `increment/get/reset/snapshot/localMemberId/clusterName/memberCount`，`MAP_NAME = "counters"`。
+- `CounterController`：`POST /api/counters/{name}/increment`、`GET /api/counters/{name}`、
+  `DELETE /api/counters/{name}`、`GET /api/counters`，**每个方法显式声明 method**。
+- `ClusterController`：`GET /api/cluster` 返回 `ClusterResponse(cluster, size, local, members)`，
+  用来一眼看出"到底组没组成集群"。
+- DTO `CounterResponse(name, value, member, cluster)`——**值相同、member 不同**即证明是分布式读。
+- 端口 8080 → **8180**（单机）；双节点 **8181 / 8182**。
+- 新增 `config/my-hazelcast-cluster.yaml`：`tcp-ip.enabled: true`、
+  `member-list: 127.0.0.1:5701/5702`、`auto-increment` 顺延端口、`backup-count: 1`、
+  集群名 `asura-cluster`。单机的 `my-hazelcast.yaml` 保留，写明"只跑通接口、不演示分布式"。
+- A1/A2 改 `new SpringApplication(...).setAdditionalProfiles("a1"/"a2")`，不再改 JVM 全局属性。
+- pom 删 `spring-boot-starter-cache`（模块不演示 Spring Cache 抽象），加 `spring-boot-webmvc-test`。
+- `README.md` 重写（8 节）、新增 `HELP.md`（双节点判定顺序 + 排查表）。
+- 测试从 1 个变 4 个：`CounterServiceTest`(5)、`CounterControllerTest`(5)、
+  `HazelcastContextIT`(3)、`ClusterShareIT`(3)。
+
+**实测结论**：
+
+- `mvn test` 10 条全绿；`verify -Pintegration` 16 条全绿（10 + 6）；结构检查合规。
+- 单机 8180：health UP、`/api/cluster` 的 `size=1`、自增 1→2、清零回 0、未知计数器返回 0 而不是 404、
+  GET 打到只接受 POST 的自增接口返回 **405**（整改前会命中同一个方法并真的把计数加一）。
+- 双节点：`size=2`，`members` 两边一致。**A1 自增到 2，A2 读到 2 且 `member` 不同
+  （`2afc91ab` → `e86f5172`）**；A2 自增到 3，A1 立刻读到 3；`GET /api/counters` 两边都是 `{"demo":3}`。
+- 踩到一个真实坑：删掉 `application.properties` 后只跑 `mvn package`（没 clean），`target/classes` 里
+  旧的 `application-dev.properties` 还在，把 `server.port` 覆盖回 8080，报"Port 8080 already in use"。
+  已写进 README 第 8 节和 HELP 排查表。
+
+**第 5 节第 2 条的裁决**：`System.out` 这条到此收口——主代码真实调用 **0 处**，剩下的 7 处全是注释或
+Javadoc 里的字样（叙述"整改前这里是 `System.out`"），不影响运行。判定原则不变：诊断/追踪类必须走 slf4j；
+`asura-code-executor` 那种"捕获用户代码 stdout"的场景保留 `System.out` 是对的，改 slf4j 反而是错的。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
-2. 主代码里的 `System.out.println`——已定：**按用途分两类处理，不搞一刀切**。
-   删除 `asura-tomcat` 后，全仓主代码共 28 处、分布在 11 个文件 / 6 个模块
-   （`asura-fastexcel` 7 个文件最多，其次 `asura-example`、`asura-temporal`、`asura-hazelcast`、`asura-resilience`、`asura-code-executor`）。
-   删除前是 48 处 / 20 个文件 / 7 个模块，`asura-tomcat` 一家占 20 处 / 9 个文件。
-   ①**诊断/追踪类**（想知道"走到哪一步了"）一律改 slf4j 并给级别，因为 `System.out` 在容器里不走日志框架、
+2. 主代码里的 `System.out.println`——已定，**已收口，见 4.9**。
+   当前实测口径：全仓主代码 `grep System\.out` 剩 **7 处 / 7 个文件 / 6 个模块**，
+   全部是注释或 Javadoc 里的字样（`asura-basic`、`asura-code-executor`、`asura-example`、
+   `asura-hazelcast` 2 处、`asura-resilience`、`asura-temporal` 各 1 处，内容都是"整改前这里是 `System.out`"
+   这类叙述），**真实调用 0 处**。原条目记的"28 处 / 11 文件 / 6 模块"是 4.7 批以前的数字，已过期。
+   判定原则不变：①**诊断/追踪类**一律改 slf4j 并给级别，因为 `System.out` 在容器里不走日志框架、
    没有时间戳、没法按级别过滤、也和 traceId 关联不上；②**本身就是程序输出**的保留 `System.out`：
    `main` 演示方法、CLI 工具的终端输出、以及 `asura-code-executor` 这类"捕获用户代码 stdout"的场景——
-   改成 slf4j 反而是错的，它要的就是原始标准输出。
-   上述 10 个模块多未进 4.x 整改，按 `MODULE_REVIEW.md` 第 3 节流程走到时逐处判定，不在全仓做批量替换。
+   改成 slf4j 反而是错的，它要的就是原始标准输出。后续模块走到第 3 节流程时仍按此逐处判定，不做批量替换。
 3. 硬编码口令改为「环境变量 + 本地默认值」——已定：**可接受，作为标准写法**。
    前提是三条同时满足：①默认值必须是本地能直接跑的（`localhost`、项目占用的端口），不能是别人的内网 IP；
    ②README 里点名哪些值是演示用的；③凭据类（密码、token、secret）不给默认值，缺失即启动失败。
