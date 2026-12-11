@@ -40,8 +40,8 @@ public class AsuraCodeExecutorApplication {
         log.info("asura-code-executor 已启动，Web 端口 {}，进程 {}", port, SystemUtils.getProcessId());
         if (properties.enabled()) {
             log.warn("代码执行接口已开启（POST /api/java/execute/code | /upload），"
-                    + "超时 {}，输出上限 {} 字符。这不是安全沙箱，不要在生产环境对外暴露。",
-                    properties.timeout(), properties.maxOutputBytes());
+                    + "运行超时 {}、编译超时 {}，输出上限 {} 字符。这不是安全沙箱，不要在生产环境对外暴露。",
+                    properties.timeout(), properties.compileTimeout(), properties.maxOutputBytes());
         } else {
             log.info("代码执行接口未开启（asura.code-executor.enabled=false），仅健康检查可用");
         }

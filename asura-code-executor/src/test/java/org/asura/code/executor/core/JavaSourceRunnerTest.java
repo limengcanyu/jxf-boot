@@ -16,8 +16,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 @DisplayName("JavaSourceRunner：子进程编译执行")
 class JavaSourceRunnerTest {
 
+    /**
+     * 编译预算给足 60 秒：这些用例要断言的几乎都是"运行阶段"的行为，
+     * 让 javac 冷启动与运行超时各用各的预算，整仓并行构建时也不会把"编译慢"混进来。
+     */
     private static JavaSourceRunner runner(Duration timeout, int maxOutput) {
-        return new JavaSourceRunner(new CodeExecutorProperties(true, timeout, maxOutput, 65536));
+        return runner(timeout, Duration.ofSeconds(60), maxOutput);
+    }
+
+    private static JavaSourceRunner runner(Duration timeout, Duration compileTimeout, int maxOutput) {
+        return new JavaSourceRunner(new CodeExecutorProperties(true, timeout, compileTimeout, maxOutput, 65536));
     }
 
     @Test
@@ -105,10 +113,68 @@ class JavaSourceRunnerTest {
 
         assertThat(result.success()).isFalse();
         assertThat(result.output()).contains("执行超时");
-        // 2 秒超时 + 最多 2 秒补读 + 编译时间，留足余量但不能无限等
+        // 2 秒运行超时 + 最多 2 秒补读 + 编译时间，留足余量但不能无限等
         assertThat(costMs).isLessThan(15_000);
         // 这只测试本身还能继续跑，说明被杀的是子进程而不是 JVM
         assertThat(Thread.currentThread().isAlive()).isTrue();
+    }
+
+    @Test
+    @DisplayName("运行超时很短时报的是执行超时，且用的是运行预算而不是编译预算")
+    void runTimeoutUsesRunBudgetNotCompileBudget() {
+        // 编译给 60 秒、运行只给 1 秒，线程睡 3 秒必然被运行超时杀掉。
+        // 整改前编译与运行共用一个 timeout，机器满载时 javac 冷启动就超过 1 秒，
+        // 返回的是"编译超时"，而调用方以为自己在测"执行超时"。
+        //
+        // 这里刻意不断言"被杀之前打印的内容还在"：1 秒预算下 JVM 冷启动可能还没跑到第一条
+        // println，残留输出有没有取决于机器负载。超时分支会尽力带回 partial（见 capture()），
+        // 但那属于"尽力而为"，不该进断言。
+        ExecuteResult result = runner(Duration.ofSeconds(1), Duration.ofSeconds(60), 16384).run("Sleepy", """
+                public class Sleepy {
+                    public static void main(String[] args) throws Exception {
+                        Thread.sleep(3000);
+                    }
+                }
+                """);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.output()).contains("执行超时（1 秒）").doesNotContain("编译超时");
+    }
+
+    @Test
+    @DisplayName("编译预算独立后，运行超时再短也不会掐断编译")
+    void compileBudgetIsIndependent() {
+        // 运行 1 秒、编译 60 秒，程序本身瞬间结束：只要编译没被误杀就一定成功。
+        // 这条在整仓并行构建时才有区分度——正是原来 killOnTimeout 偶发失败的那个场景。
+        ExecuteResult result = runner(Duration.ofSeconds(1), Duration.ofSeconds(60), 16384).run("Quick", """
+                public class Quick {
+                    public static void main(String[] args) {
+                        System.out.println("QUICK-OK");
+                    }
+                }
+                """);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.output()).contains("QUICK-OK");
+    }
+
+    @Test
+    @DisplayName("编译预算被调到极小值时，死在编译阶段而不是执行阶段")
+    void tinyCompileBudgetFailsAtCompileStage() {
+        // 编译只给 1 毫秒，javac 无论如何来不及；运行给 20 秒。
+        // 如果编译阶段误用运行预算，这里会正常编译并打印 COMPILED，这条断言就有区分度。
+        ExecuteResult result = runner(Duration.ofSeconds(20), Duration.ofMillis(1), 16384).run("Comp", """
+                public class Comp {
+                    public static void main(String[] args) {
+                        System.out.println("COMPILED");
+                    }
+                }
+                """);
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.output()).contains("编译超时").contains("1 毫秒").doesNotContain("COMPILED");
+        // 编译超时不等于编译报错：调用方不该看到一个"语法错误"的假消息
+        assertThat(result.compileError()).isNull();
     }
 
     @Test

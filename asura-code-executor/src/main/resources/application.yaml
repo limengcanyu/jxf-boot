@@ -18,8 +18,12 @@ asura:
     # 默认关闭：打开之后这两个接口能执行任意 Java 代码，等于把 RCE 入口挂在 Web 上。
     # dev profile 已打开，生产环境不要开。
     enabled: ${CODE_EXECUTOR_ENABLED:false}
-    # 编译 + 运行的总时长上限，超时直接 destroyForcibly 子进程
+    # 运行阶段的时长上限，超时直接 destroyForcibly 子进程（不含编译）
     timeout: 10s
+    # 编译阶段的时长上限，与运行超时各自独立：
+    # javac 冷启动在负载高的机器上要好几秒，这段耗时不代表提交的代码"能跑多久"，
+    # 合成一个预算会把"编译慢"误报成"执行超时"
+    compile-timeout: 30s
     # 回传的输出上限（字符），超出截断
     max-output-bytes: 16384
     # 允许提交的源码大小上限（字符）

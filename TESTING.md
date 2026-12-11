@@ -550,9 +550,17 @@
   而上下文照样能起（SDN 连接懒加载），极易误判成依赖缺失；②测试必须 `@BeforeEach` 清库 + 自造数据，
   原脚本靠执行顺序和库里已有 id（`findById(25L)`）才跑得通；③继承 `asura-test` 的
   `AbstractNeo4jIntegrationTest` 即可，容器是 JVM 级单例，无需在每个类里 `@Container`。
-- **待修（负载敏感的 flaky）**：`asura-code-executor` 的 `JavaSourceRunnerTest.killOnTimeout`
-  在整仓并行构建时会偶发失败，报"编译超时（2 秒）"而用例断言的是"执行超时"。根因是
+- **已修的负载敏感 flaky**：`asura-code-executor` 的 `JavaSourceRunnerTest.killOnTimeout` 曾
+  在整仓并行构建时偶发失败，报"编译超时（2 秒）"而用例断言的是"执行超时"。根因是
   `properties.timeout()` 同时被当作**编译超时**和**执行超时**：用例传 2 秒，机器满载时 `javac`
-  冷启动就要 2 秒以上，于是还没进入执行阶段就超时了。单模块复跑 31 条全绿，说明不是逻辑错。
-  修法是把编译超时独立出来，给一个与执行超时无关的下限（例如 30 秒）——编译的是用户提交的源码，
-  本来就不该占用"执行超时"这个预算。归入 `asura-code-executor` 的整改项，不在测试里放宽断言了事。
+  冷启动就要 2 秒以上，还没进入执行阶段就被判成超时。单模块复跑全绿，所以它是"只在满载时现形"。
+  修法：`CodeExecutorProperties` 新增 `compileTimeout`（默认 30s，与 `timeout` 各自独立兜底），
+  `JavaSourceRunner.capture()` 增加第三个参数收"这一阶段的预算"，编译传 `compileTimeout`、
+  运行传 `timeout`。**没有**在测试里放宽断言——放宽容差会让这条用例失去意义，而根因在代码里。
+  钉住修法的两条用例：`compileBudgetIsIndependent`（运行 1s、编译 60s，程序瞬间结束必须成功）与
+  `tinyCompileBudgetFailsAtCompileStage`（编译 1ms、运行 20s，必须死在编译阶段），
+  后者若编译误用运行预算就会正常输出，立刻变红。
+  顺带修掉一个文案问题：`toSeconds()` 会把 1ms 的配置显示成"编译超时（0 秒）"，看起来像没配置，
+  改成 `formatLimit()`：不足 1 秒显示毫秒。真机实测 `--asura.code-executor.compile-timeout=1ms`
+  → `编译超时（1 毫秒）`，`--asura.code-executor.timeout=2s` 跑 sleep 5s → `执行超时（2 秒）`、wall time 3.3s
+  （差的 1.3 秒就是编译，没被算进运行预算）。

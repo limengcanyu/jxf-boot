@@ -28,7 +28,7 @@ java -jar asura-code-executor/target/asura-code-executor-1.0.0-SNAPSHOT.jar
 
 # 打开接口
 java -jar asura-code-executor/target/asura-code-executor-1.0.0-SNAPSHOT.jar --spring.profiles.active=dev
-# 端口 8170；dev profile 里 enabled=true、timeout=5s
+# 端口 8170；dev profile 里 enabled=true、timeout=5s（编译另有 30s 的独立预算）
 ```
 
 需要 **JDK** 而不是 JRE：编译要调 `javac`。启动时 `SystemUtils.isJdkEnvironment()` 会检查，缺 `javac` 直接退出并说明原因。
@@ -88,7 +88,11 @@ org.asura.code.executor
 
 **输出必须一边跑一边读**
 
-`ProcessBuilder` 的管道缓冲区通常 64KB。先 `waitFor` 再读流，遇到输出多的程序双方互等直接死锁。所以 `capture()` 里用 `CompletableFuture` 起一个线程 `readLimited()`，主线程同时 `waitFor(timeout)`。
+`ProcessBuilder` 的管道缓冲区通常 64KB。先 `waitFor` 再读流，遇到输出多的程序双方互等直接死锁。所以 `capture()` 里用 `CompletableFuture` 起一个线程 `readLimited()`，主线程同时 `waitFor(阶段自己的超时)`。
+
+**编译超时与运行超时是两个预算**
+
+`capture()` 的第三个参数就是这个阶段的超时上限：编译传 `compile-timeout`（默认 30s），运行传 `timeout`（默认 10s）。两者共用一个预算会出一个很隐蔽的错：把 `timeout` 调到 2 秒再跑一个死循环，机器满载时 `javac` 冷启动就要 2 秒以上，于是返回的其实是"编译超时"，而调用方以为自己在测"执行超时"。编译的是调用方提交的源码，它的耗时与"这段代码能跑多久"没有关系，不该占用那份预算。
 
 **按字符而不是字节截断**
 
@@ -111,7 +115,8 @@ org.asura.code.executor
 | 配置 | 默认 | 说明 |
 | --- | --- | --- |
 | `asura.code-executor.enabled` | `false` | 是否注册执行接口 |
-| `asura.code-executor.timeout` | `10s` | 编译 + 运行总时长上限 |
+| `asura.code-executor.timeout` | `10s` | **运行阶段**的时长上限，不含编译 |
+| `asura.code-executor.compile-timeout` | `30s` | 编译阶段上限，与运行超时各自独立 |
 | `asura.code-executor.max-output-bytes` | `16384` | 输出字符上限，超出截断 |
 | `asura.code-executor.max-source-bytes` | `65536` | 提交源码的字节上限 |
 | `spring.servlet.multipart.max-file-size` | `256KB` | 上传文件上限 |

@@ -2399,11 +2399,30 @@ heartbeat 日志：`定时任务线程的 Locale：zh_CN（线程 scheduled-i18n
 - 语法错误消息从一屏解析器堆栈缩到 300 字符内的 `(line 1,col 64) Parse error. Found ";"...`。
 - 默认 profile（`enabled=false`）→ `/api/java/execute/code` 返回 **HTTP 404** +
   `{"code":404,"msg":"接口不存在或未开启：api/java/execute/code"}`，日志里 0 条 ERROR；健康检查仍 UP。
-- `spring-configuration-metadata.json` 已生成：1 group / 4 属性，`enabled`(Boolean,false)、
-  `timeout`(Duration,"10s")、`max-output-bytes`(Integer,16384)、`max-source-bytes`(Integer,65536)。
+- `spring-configuration-metadata.json` 已生成：1 group / 5 属性，`enabled`(Boolean,false)、
+  `timeout`(Duration,"10s")、`compile-timeout`(Duration,"30s")、`max-output-bytes`(Integer,16384)、
+  `max-source-bytes`(Integer,65536)。
 - `mvn test` 31 条全绿；`verify -Pintegration` 9 条全绿。
 - 踩坑：`@EventListener(ApplicationReadyEvent.class)` 的方法只能有一个参数（事件本身），
   写成 `onApplicationReady(ApplicationContext)` 启动即崩 `IllegalStateException: argument type mismatch`。
+
+**补记：编译超时与运行超时拆开（4.10 收尾时发现的负载敏感 flaky）**
+
+- 现象：`JavaSourceRunnerTest.killOnTimeout` 单模块复跑全绿，整仓并行构建时偶发失败，
+  报"编译超时（2 秒）"而用例断言的是"执行超时"。
+- 根因：`capture()` 内部统一用 `properties.timeout()` 做 `waitFor`，编译与运行共用一个预算。
+  用例把 `timeout` 调成 2 秒后，机器满载时 `javac` 冷启动就超过 2 秒，还没进入执行阶段就被判超时。
+  **根因在代码而非测试**，所以没有放宽断言。
+- 处置：`CodeExecutorProperties` 新增 `compileTimeout`（`compile-timeout`，默认 30s，独立兜底）；
+  `capture(process, limit, timeLimit)` 收"这一阶段的预算"，编译传 `compileTimeout`、运行传 `timeout`；
+  错误消息分别用各自的时长，并新增 `formatLimit()`——`toSeconds()` 会把 1ms 显示成"0 秒"，像没配置。
+- 配置：`application.yaml` / README 配置表同步；启动日志改成"运行超时 X、编译超时 Y"。
+- 测试：31 → 35 条单元（新增 `runTimeoutUsesRunBudgetNotCompileBudget`、
+  `compileBudgetIsIndependent`、`tinyCompileBudgetFailsAtCompileStage`，以及 properties 的
+  `fallbackCompileTimeout`）；集成 9 条不变，仍全绿。
+- 真机：`--asura.code-executor.compile-timeout=1ms` + 运行 60s → `编译超时（1 毫秒）`、34ms 返回，
+  代码没跑；`--asura.code-executor.timeout=2s` 跑 `Thread.sleep(5000)` → `执行超时（2 秒）`、
+  wall time 3.3 秒（差的 1.3 秒是编译，未计入运行预算）。
 
 #### asura-tomcat（已删除）
 

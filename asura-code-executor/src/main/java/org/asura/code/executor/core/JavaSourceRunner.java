@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -77,9 +78,11 @@ public class JavaSourceRunner {
                     .redirectErrorStream(true)
                     .start();
 
-            Captured compile = capture(javac, properties.maxOutputBytes());
+            // 编译用独立的预算：javac 冷启动的耗时与提交的业务逻辑无关，不能吃掉"能跑多久"的额度
+            Captured compile = capture(javac, properties.maxOutputBytes(), properties.compileTimeout());
             if (compile.timedOut()) {
-                return ExecuteResult.failed("编译超时（" + properties.timeout().toSeconds() + " 秒）", elapsedMs(start));
+                return ExecuteResult.failed(
+                        "编译超时（" + formatLimit(properties.compileTimeout()) + "）", elapsedMs(start));
             }
             if (javac.exitValue() != 0) {
                 return ExecuteResult.compileFailed(scrub(compile.text(), workDir), elapsedMs(start));
@@ -98,10 +101,10 @@ public class JavaSourceRunner {
                     .redirectErrorStream(true)
                     .start();
 
-            Captured run = capture(java, properties.maxOutputBytes());
+            Captured run = capture(java, properties.maxOutputBytes(), properties.timeout());
             if (run.timedOut()) {
                 return ExecuteResult.failed(
-                        "执行超时（" + properties.timeout().toSeconds() + " 秒），子进程已被强制结束", elapsedMs(start));
+                        "执行超时（" + formatLimit(properties.timeout()) + "），子进程已被强制结束", elapsedMs(start));
             }
             String output = scrub(run.text(), workDir);
             if (java.exitValue() != 0) {
@@ -122,12 +125,15 @@ public class JavaSourceRunner {
      *
      * <p>必须一边跑一边读：子进程输出超过管道缓冲区（通常 64KB）就会堵住，
      * 如果先 {@code waitFor} 再读流，双方互相等，直接死锁。
+     *
+     * @param limit          输出保留上限（字符）
+     * @param timeLimit      这一阶段允许的最长耗时，编译与运行各自传入自己的预算
      */
-    private Captured capture(Process process, int limit) {
+    private Captured capture(Process process, int limit, Duration timeLimit) {
         CompletableFuture<Captured> reader =
                 CompletableFuture.supplyAsync(() -> readLimited(process.getInputStream(), limit));
         try {
-            boolean finished = process.waitFor(properties.timeout().toMillis(), TimeUnit.MILLISECONDS);
+            boolean finished = process.waitFor(timeLimit.toMillis(), TimeUnit.MILLISECONDS);
             if (!finished) {
                 process.destroyForcibly();
                 process.waitFor(2, TimeUnit.SECONDS);
@@ -187,6 +193,17 @@ public class JavaSourceRunner {
     private static String toolPath(String tool) {
         Path candidate = Path.of(System.getProperty("java.home"), "bin", tool);
         return Files.isExecutable(candidate) ? candidate.toString() : tool;
+    }
+
+    /**
+     * 超时时长的可读写法。
+     *
+     * <p>不能只用 {@code toSeconds()}：配置允许写 {@code 500ms}、{@code 1ms}（测试里就在用），
+     * 直接取秒会显示成"编译超时（0 秒）"，看起来像是没配置。
+     */
+    private static String formatLimit(Duration limit) {
+        long millis = limit.toMillis();
+        return millis < 1000 ? millis + " 毫秒" : limit.toSeconds() + " 秒";
     }
 
     private static long elapsedMs(long startNanos) {
