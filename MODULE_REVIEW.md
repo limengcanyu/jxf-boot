@@ -3112,6 +3112,55 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
 - 启动期校验：`ASURA_HUTOOL_AES_KEY=short` → exit 1 + `AES 密钥必须是 16/24/32 字节，当前 5 字节`；
   `ASURA_HUTOOL_WORKER_ID=32` → exit 1 + `asura.hutool.worker-id 必须在 0~31 之间，当前 32`。
 
+#### asura-jackson
+
+**审计发现（模块起 Tomcat 却一个接口都没有，真实问题在"两套 JSON 栈"）**：
+
+- **端口 8080，但没有任何 controller**。模块引了 `asura-webmvc-deps`（含 `starter-web`），启动会占端口，
+  却只有 `config` / `entity` / `consts`——"能不能配好"全靠读代码和单测判断，没有可运行的证据。
+- **README 的核心论断没有验证**。原文说"HTTP 层用 Jackson 3、本模块的 `ObjectMapper` 不参与"，
+  但没有任何接口能证明这件事，也没说清"想让两者一致该怎么做"。
+- **`Date` 与 `LocalDateTime` 在两条链路上格式不同**（实测）：HTTP 层给 `2026-12-07T10:30:00`，
+  `ObjectMapper` 给 `2026-12-07 10:30:00`。原因是 `spring.jackson.date-format` **只对 `java.util.Date`
+  生效**，不管 JSR-310。更严重的是反方向：`/mapper/*` 的输出原样 POST 回 `/http/*` 会 **400**。
+- **Jackson 的异常消息直接外泄**：空请求体时 message 里带
+  `public org.asura.jackson.dto.Person org.asura.jackson.controller.JacksonDemoController.echoPerson(...)`
+  完整方法签名；日期解析失败时带 `through reference chain: ...Person["date"]` 和 `byte offset: #22`。
+- `entity/` 包名不准确（是报文对象，不是持久化实体）；`application.properties` + `application-dev.properties`
+  两个文件只为了设一个端口；`DateTimeConstants` 留着 `Description:`/`@author`/`Date 2020/05/16` 的模板残骸。
+- 注释里写了三条"这样做会错"（`ApiResult.class` 退化、`writeValueAsString(list)` 丢 `type`、
+  `@JsonIgnoreProperties` 可收紧），一条都没测。
+
+**整改内容**：
+
+- 端口 8080 → **8184**；两个 `properties` 合并为单个 `application.yaml`。
+- **补 5 个接口**，把"两条链路"变成可对比的东西：`/api/jackson/http/person`（Jackson 3）、
+  `/mapper/person`（Jackson 2，`text/plain`）、`/http/notifications`、`/http/api-result`、
+  `POST /http/person`（反序列化回显）。
+- **新增 `config/JacksonHttpConfig`**：`JsonMapperBuilderCustomizer` + `SimpleModule`，把 HTTP 层的
+  `LocalDateTime`/`LocalDate`/`LocalTime` 换成与 Jackson 2 相同的格式。整改后两个接口输出**逐字符相同**，
+  且 `/mapper/person` 的输出能原样回灌给 `POST /http/person`（200）。
+- **新增 `exception/GlobalExceptionHandler`**：只拦 `HttpMessageNotReadableException`，裁掉
+  ` at [Source: ...]`、剥掉 `(error: ...)` 外层、空 body 换固定文案"请求体不能为空"。
+- `entity/` → `dto/`（`git mv` 保留历史）；新增 `dto/SampleData` 提供固定样例，便于两次 curl 逐字符比对；
+  新增 `dto/ApiErrorResponse`。
+- `DateTimeConstants` 改 `final` + 私有构造器，清掉模板残骸。
+- pom 加 `spring-boot-webmvc-test`；`JacksonWiringIT` 去掉已不存在的 `@ActiveProfiles("dev")`。
+- `README.md` 29 行重写为 8 节，第 8 节 8 条坑全部来自实测。
+- 测试 2 类 6 条 → **3 类 21 条**（20 单元 + 1 集成）。
+
+**实测结论**：
+
+- 整改前：`/http/person` 的 `localDateTime` 是 `2026-12-07T10:30:00`，`/mapper/person` 是
+  `2026-12-07 10:30:00`；把后者 POST 给前者 → 400 `Text '2026-12-07 10:30:00' could not be parsed at index 10`。
+- 整改后：两者逐字符相同；回灌 POST → 200；`notifications` 输出 `type`；`api-result` 的 `data` 保持对象。
+- 错误消息：空 body → `{"error":"bad-request","message":"请求体不能为空"}`（不含方法签名）；
+  坏 JSON → 只留 `Unexpected character ('o' (code 111)): was expecting double-quote to start property name`；
+  非法日期 → `Failed to parse Date value 'not-a-date': Unparseable date: "not-a-date"`。
+- 输入边界（写进测试钉住）：`date` 只认 `yyyy-MM-dd HH:mm:ss`，标准 ISO `2026-12-07T02:30:00Z` → 400；
+  `localTime` 少秒 `10:30` → 400 `could not be parsed at index 5`；未知字段 → 200。
+- 模块内 20 条单测 + 1 条 `JacksonWiringIT` 全绿；结构检查合规。
+
 ### 4.11 早期批次剩余模块
 
 | 模块 | 现状 | 下一步 |
@@ -3119,7 +3168,7 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
 | `asura-caffeine` | 已完成，见 4.10 | — |
 | `asura-disruptor` | 已完成，见 4.10 | — |
 | `asura-hutool` | 已完成，见 4.10 | — |
-| `asura-jackson` | 177 行、2 个测试类、端口 8080、README 29 行 | 待整改 |
+| `asura-jackson` | 已完成，见 4.10 | — |
 | `asura-tree` | 391 行、2 个测试类、端口 8080、README 51 行 | 待整改 |
 
 ## 5. 全局待确认

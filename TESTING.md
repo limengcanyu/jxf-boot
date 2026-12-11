@@ -272,6 +272,25 @@
   测试要分别覆盖，并说明"`...1234` 能遮但不能过校验"这个差异，否则后人会以为其中一个是 bug。
   ⑤**启动期校验用 `new Service(props)` 直接测**，不需要起容器：把 `aes-key` 设成过短、
   `worker-id` 设成 32，断言抛 `IllegalStateException` 且消息里有配置项名。
+- `asura-jackson`：已整改完成，`JacksonConfigTest`(10) + `JacksonHttpLayerTest`(10) 单元，
+  `JacksonWiringIT`(1) 集成，共 21 条。
+  可作**"同一份数据两条链路，测试要断言它们相等"**的参考样例：
+  ①**"两套栈是否一致"要用逐字符相等断言**，不能各测各的。`assertThat(viaHttp).isEqualTo(viaMapper)`
+  一条顶十条——任何一边改了格式它都会挂，而分别断言"包含 `2026-12-07 10:30:00`"的话，
+  两边一起退化成 ISO 也发现不了（本模块整改前就是这样）。
+  ②**再加一条"输出能回灌给输入"的用例**：把 `/mapper/person` 的响应当 body POST 给 `/http/person`，
+  断言 200。这条比逐字符相等更贴近真实故障——上游就是拿序列化结果当报文发过来的。
+  ③**反向断言比正向断言更值钱**。`rawClassLosesGenericType`（`ApiResult.class` → `data` 是
+  `LinkedHashMap`）、`plainWriteDropsTypeField`（直接 `writeValueAsString(list)` 丢了 `type`）
+  钉住的都是"做了会错"的做法。这类断言平时看不出价值，等有人"顺手简化"掉
+  `writerFor(TypeReference)` 时立刻生效。
+  ④**错误消息要断言"不含什么"**。`emptyBodyGivesReadableError` 除了断言 400 和"请求体不能为空"，
+  还断言 body 里 `doesNotContain("org.asura")`、`doesNotContain("echoPerson")`——
+  否则 Jackson 默认消息里的完整方法签名会静默存在，测试全绿但实现细节一直在外泄。
+  同理坏 JSON 那条断 `doesNotContain("byte offset")`。
+  ⑤**配置带来的输入限制要写成断言并加注释**。`dateRejectsIsoInput` 断言标准 ISO 输入返回 400，
+  注释里写明"这是 `spring.jackson.date-format` 的代价"——不写就会有人当成 bug "修"掉，
+  一改就把线上报文的兼容性破坏掉。
 - `asura-hazelcast`：已整改完成，`CounterServiceTest`(5) + `CounterControllerTest`(5) 单元，
   `HazelcastContextIT`(3) + `ClusterShareIT`(3) 集成。可作**"测分布式语义、别让假分布式变假绿"**的参考样例：
   ①**最危险的是"每个用例都绿"**。单机配置下两个进程各自是独立集群，所有接口返回 200、日志全正常，

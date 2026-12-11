@@ -1,4 +1,4 @@
-package org.asura.jackson.entity;
+package org.asura.jackson.dto;
 
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;

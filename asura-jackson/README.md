@@ -1,29 +1,143 @@
 # asura-jackson
 
-Jackson 2 的**非 HTTP** 用法示例：消息体、缓存值、第三方 SDK 报文。
+Spring Boot 4 有两套 JSON 栈：HTTP 层是 Jackson 3（`tools.jackson`），应用代码里常用的还是 Jackson 2
+（`com.fasterxml.jackson`）。本模块把两者各自的配置方式、以及**怎么让它们输出一致**做成能跑起来的对照。
 
-## 为什么单独说明
+## 1. 这个模块解决什么问题
 
-Spring Boot 4 起 HTTP 层默认使用 Jackson 3（`tools.jackson`），`@RestController` 的出入参不再由 `com.fasterxml.jackson.databind.ObjectMapper` 处理。
-本模块的 `ObjectMapper` 是给应用代码显式注入用的，例如 MQ 序列化、Redis 缓存、签名校验；它不会影响接口的 JSON 行为。
+升级到 Boot 4 之后，最常见的两个误区：
 
-HTTP 层的格式统一用 `spring.jackson.*` 配置（见 `application-dev.properties`）。如果 HTTP 也要用这里的规则，正确做法是实现 `JsonMapperBuilderCustomizer`，而不是往容器里放一个 Jackson 2 的 `ObjectMapper`。
+- **以为配了 `spring.jackson.*` 就管所有 JSON。** 它只管 HTTP 层；`@Autowired ObjectMapper`（Jackson 2）
+  不读这些属性，日期格式、时区、未知字段策略全是默认值。
+- **以为往容器里注册一个 Jackson 2 的 `ObjectMapper` 就能改接口输出。** 改不了——MVC 用的是自动配置的
+  Jackson 3，要改必须走 `JsonMapperBuilderCustomizer`。
 
-## 覆盖内容
+光看文档很难判断"到底哪一层在生效"。本模块让同一份数据走两条链路，输出放在两个接口上直接对比；
+再补上 customizer 让它们对齐。第 8 节是实测踩到的坑，包括一个会把你自己两个接口搞得不兼容的。
 
-- 日期时间：`Date`、`LocalDateTime`、`LocalDate`、`LocalTime` 统一格式与 `Asia/Shanghai` 时区
-- 未知字段：默认忽略，避免上游加字段导致反序列化失败
-- 多态：`Notification` 按 `type` 字段还原为 `EmailNotification` / `SmsNotification`；序列化集合时必须 `writerFor(TypeReference)` 固定声明类型，否则 `type` 字段会丢
-- 泛型：`ApiResult<T>` 必须用 `TypeReference` 反序列化，否则 `data` 会退化成 `LinkedHashMap`
-- record 与全参构造：依赖 `ParameterNamesModule`
-
-## 测试
-
-- `JacksonConfigTest`：纯单元，毫秒级，覆盖格式、时区、未知字段、多态、泛型
-- `JacksonWiringIT`：验证容器里的 Bean 确实带自定义配置，`mvn verify -Pintegration` 执行
-
-## 运行
+## 2. 运行
 
 ```bash
-mvn -pl asura-jackson -am spring-boot:run
+mvn -pl asura-jackson -am clean package
+java -jar asura-jackson/target/asura-jackson-1.0.0-SNAPSHOT.jar
 ```
+
+端口 **8184**，无外部依赖。
+
+## 3. 接口
+
+全部在 `/api/jackson` 下。
+
+| 接口 | 方法 | 说明 |
+| --- | --- | --- |
+| `/http/person` | GET | 返回 `Person`，由 **Jackson 3**（HTTP 层）序列化 |
+| `/mapper/person` | GET | 同一份 `Person`，由 **Jackson 2** `ObjectMapper` 序列化后以 `text/plain` 原样输出 |
+| `/http/notifications` | GET | 多态集合，观察 `type` 字段 |
+| `/http/api-result` | GET | 泛型返回体 `ApiResult<Person>`，观察 `data` 是否保持对象 |
+| `/http/person` | POST | 提交 `Person` 报文原样回显，观察反序列化的格式要求 |
+
+两条链路对齐后，`/http/person` 与 `/mapper/person` 的输出**逐字符相同**：
+
+```json
+{"name":"rock","date":"2026-12-07 10:30:00","localDateTime":"2026-12-07 10:30:00","localDate":"2026-12-07","localTime":"10:30:00"}
+```
+
+报文读不出来时返回 400 + `{"error":"bad-request","message":"..."}`。
+
+## 4. 类与约定
+
+```
+config/JacksonConfig        Jackson 2 的 ObjectMapper，供应用代码注入（MQ、缓存、签名）
+config/JacksonHttpConfig    JsonMapperBuilderCustomizer，把 HTTP 层的 java.time 格式对齐到 Jackson 2
+consts/DateTimeConstants    三个格式，两条链路共用
+dto/Person, Notification…   报文对象；SampleData 提供固定样例，便于两次 curl 逐字符对比
+dto/ApiResult               泛型返回体
+controller/JacksonDemoController  5 个接口 = 两条链路 + 多态 + 泛型 + 反序列化
+exception/GlobalExceptionHandler  把 HttpMessageNotReadableException 收敛成可读的 400
+```
+
+约定：
+
+- **`dto` 而非 `entity`**：这些是报文对象，不是持久化实体。
+- **`/mapper/*` 必须返回 `String` + `text/plain`**：返回对象的话 Spring 会再用 Jackson 3 序列化一遍，
+  就看不到 Jackson 2 的真实输出了。
+- **格式常量只放一处**（`DateTimeConstants`），两条链路引用同一批字符串。
+
+## 5. 关键实现说明
+
+**两套栈的分工**：HTTP 层（`@RestController` 出入参）由 Boot 自动配置的 Jackson 3 处理，规则来自
+`spring.jackson.*`；`JacksonConfig` 里的 `ObjectMapper` 是 Jackson 2 实例，只在应用代码显式注入时用到。
+两者互不影响——注入的那个不会参与 MVC。
+
+**HTTP 层怎么改**：实现 `JsonMapperBuilderCustomizer`，往 `JsonMapper.Builder` 里注册一个
+`SimpleModule`，给 `LocalDateTime` / `LocalDate` / `LocalTime` 换上指定 `DateTimeFormatter` 的
+序列化器与反序列化器。这是 Boot 4 里唯一正确的入口。
+
+**关掉时间戳**：Jackson 2 侧 `disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)`，
+否则 `Date` 会输出毫秒数。HTTP 层由 `spring.jackson.date-format` 一并处理。
+
+**多态**：`Notification` 是 sealed interface，靠 `@JsonTypeInfo` + `@JsonSubTypes` 用 `type` 字段区分。
+序列化集合时类型擦除会让 `type` 消失，必须 `writerFor(TypeReference<List<Notification>>)` 固定声明类型。
+
+**泛型**：`ApiResult<T>` 反序列化必须 `TypeReference`，否则 `data` 退化成 `LinkedHashMap`。
+
+## 6. 配置项
+
+| 配置 | 作用域 | 值 | 说明 |
+| --- | --- | --- | --- |
+| `server.port` | — | `8184` | |
+| `spring.jackson.time-zone` | HTTP 层 | `Asia/Shanghai` | 只影响 `Date` 这类带时区的类型 |
+| `spring.jackson.date-format` | HTTP 层 | `yyyy-MM-dd HH:mm:ss` | **只对 `java.util.Date` 生效** |
+| `spring.jackson.deserialization.fail-on-unknown-properties` | HTTP 层 | `false` | 上游加字段不炸 |
+
+Jackson 2 的 `ObjectMapper` 不读上表，它在 `JacksonConfig` 里写死同一套规则。
+
+## 7. 测试
+
+```bash
+mvn -pl asura-jackson -am test          # 20 条单元
+mvn -pl asura-jackson verify -Pintegration   # + JacksonWiringIT
+```
+
+- `JacksonConfigTest`（10，纯单元）：日期格式与时区、往返、未知字段忽略与按需收紧、多态、泛型，
+  以及 3 条**钉住错误做法**的反向断言——误用 `ApiResult.class` 会让 `data` 变 `LinkedHashMap`；
+  直接 `writeValueAsString(list)` 会丢 `type`；`Date` 只认配置格式、ISO-8601 反而解析失败。
+- `JacksonHttpLayerTest`（10，MockMvc）：两条链路输出逐字符相同、`/mapper/person` 的输出能原样回灌给
+  `/http/person`、多态与泛型的 HTTP 表现、未知字段、空 body 与坏 JSON 的错误消息里不带包名/方法签名/字节偏移、
+  `Date` 与 `LocalTime` 的输入边界。
+- `JacksonWiringIT`（1，集成）：确认容器里注入的是自定义过的 `ObjectMapper`，不是 Boot 默认实例。
+
+## 8. 踩过的坑
+
+1. **`spring.jackson.date-format` 只管 `java.util.Date`，不管 `LocalDateTime`。** 配了它之后，
+   同一份数据两条链路分别输出 `2026-12-07 10:30:00` 和 `2026-12-07T10:30:00`——一个空格、一个 `T`。
+   更严重的是反方向：把 `/mapper/person` 的输出原样 POST 给 `/http/person` 会 **400**，
+   因为 Jackson 3 只认 ISO-8601。本模块自己两个接口都不兼容，这就是"两套栈没对齐"的真实后果。
+2. **对齐必须写 `JsonMapperBuilderCustomizer`。** 往容器里注册 Jackson 2 的 `ObjectMapper` 改不了
+   HTTP 输出（实测：加 customizer 前是 ISO、加了才变空格）。`spring.jackson` 里也没有配 JSR-310 格式的键。
+3. **格式即契约，配严了输入容忍度就下降。** 把 `LocalDateTime` 定为 `yyyy-MM-dd HH:mm:ss` 后，
+   `"10:30"`（少秒）、`"2026-12-07"`（只有日期）都会被拒，报 `could not be parsed at index 5`。
+   这是可接受的——但要让调用方知道，否则他们会以为是服务端 bug。
+4. **设了 `date-format`，`java.util.Date` 就只认那个格式。** 上游发标准 `2026-12-07T02:30:00Z` 会 400，
+   报 `Unparseable date`。要同时兼容两种输入，得自己写 deserializer——多数时候更划算的做法是
+   **不要用 `java.util.Date`**，统一用 `LocalDateTime` + ISO-8601。
+5. **Jackson 的异常消息默认会泄露实现细节。** 空请求体时 message 里是
+   `Required request body is missing: public org.asura.jackson.dto.Person org.asura.jackson.controller.JacksonDemoController.echoPerson(...)`
+   ——完整包名、类名、方法签名；日期解析失败时带 `through reference chain: org.asura.jackson.dto.Person["date"]`
+   和 `byte offset: #22`。这些对调用方没用，对外还是信息泄露。`GlobalExceptionHandler` 里做了裁剪：
+   截掉 ` at [Source: ...]`、剥掉 `(error: ...)` 外层、空 body 换成固定文案。
+6. **`writeValueAsString(list)` 会丢多态 `type` 字段。** 它按运行时类型序列化，而 `@JsonTypeInfo` 标在
+   `Notification` 接口上、实现类没有，于是 `type` 不输出。反序列化那边拿到没有 `type` 的报文会直接失败。
+   必须 `writerFor(new TypeReference<List<Notification>>() {})`。
+7. **`readValue(json, ApiResult.class)` 让 `data` 变成 `LinkedHashMap`。** 这不是报错，是静默降级：
+   你拿到 `code=200`、`data` 里也有值，但 `data instanceof Person` 是 false。之后 `getName()` 直接
+   `ClassCastException`，且报错位置离真正的原因很远。
+8. **record 的反序列化依赖 `ParameterNamesModule`。** record 只有全参构造、没有 setter，Jackson 只能靠
+   构造器参数名绑定；不注册这个模块，`@JsonCreator` 又没有的话，`Notification` 这类 record 无法反序列化。
+   `JacksonConfig` 里那行 `registerModule(new ParameterNamesModule())` 就是为它准备的。
+
+## 版本
+
+Jackson 2 由 `asura-bom` 管理，HTTP 层的 Jackson 3 由 Spring Boot 4 管理。本模块同时引
+`jackson-databind`（2.x）、`jackson-module-parameter-names`、`jackson-datatype-jsr310`——
+它们只在 `JacksonConfig` 里用，不会被 MVC 采到。

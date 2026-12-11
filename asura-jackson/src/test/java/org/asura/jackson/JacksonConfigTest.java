@@ -1,13 +1,15 @@
 package org.asura.jackson;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 import org.asura.jackson.config.JacksonConfig;
-import org.asura.jackson.entity.ApiResult;
-import org.asura.jackson.entity.EmailNotification;
-import org.asura.jackson.entity.Notification;
-import org.asura.jackson.entity.Person;
-import org.asura.jackson.entity.SmsNotification;
+import org.asura.jackson.dto.ApiResult;
+import org.asura.jackson.dto.EmailNotification;
+import org.asura.jackson.dto.Notification;
+import org.asura.jackson.dto.Person;
+import org.asura.jackson.dto.SmsNotification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -17,9 +19,11 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Jackson 2 配置的行为验证：日期格式、时区、未知字段、多态、泛型。
@@ -105,5 +109,61 @@ class JacksonConfigTest {
         assertThat(parsed.code()).isEqualTo(200);
         assertThat(parsed.data()).isInstanceOf(Person.class);
         assertThat(parsed.data().getName()).isEqualTo("rock");
+    }
+
+    @Test
+    @DisplayName("误用 ApiResult.class 反序列化：data 退化成 LinkedHashMap，泛型信息丢光")
+    void rawClassLosesGenericType() throws Exception {
+        // 这条断言的意义在于"钉住错误做法"：改成 TypeReference 之后，data 才是 Person
+        Object raw = mapper.readValue(
+                "{\"code\":200,\"message\":\"OK\",\"data\":{\"name\":\"rock\"}}", ApiResult.class);
+
+        assertThat(((ApiResult<?>) raw).data()).isInstanceOf(LinkedHashMap.class);
+    }
+
+    @Test
+    @DisplayName("直接序列化集合会丢多态 type 字段，必须 writerFor 固定声明类型")
+    void plainWriteDropsTypeField() throws Exception {
+        List<Notification> notifications = List.of(new SmsNotification("验证码", "13800000000", 2));
+
+        // 按运行时类型序列化：SmsNotification 上没有 @JsonTypeInfo，type 不会输出
+        String wrong = mapper.writeValueAsString(notifications);
+        assertThat(wrong).doesNotContain("\"type\"");
+
+        String right = mapper.writerFor(new TypeReference<List<Notification>>() {
+        }).writeValueAsString(notifications);
+        assertThat(right).contains("\"type\":\"sms\"");
+    }
+
+    @Test
+    @DisplayName("未知字段默认忽略，但可以按需对某个 mapper 收紧")
+    void unknownPropertiesCanBeTightenedPerMapper() throws Exception {
+        ObjectMapper strict = mapper.copy().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+
+        assertThatThrownBy(() -> strict.readValue("{\"name\":\"rock\",\"from\":\"v2\"}", Person.class))
+                .isInstanceOf(UnrecognizedPropertyException.class);
+    }
+
+    @Test
+    @DisplayName("Date 只接受配置的格式，标准 ISO-8601 反而解析不了")
+    void dateAcceptsOnlyConfiguredFormat() throws Exception {
+        Person parsed = mapper.readValue("{\"date\":\"2026-12-07 10:30:00\"}", Person.class);
+        assertThat(parsed.getDate()).isNotNull();
+
+        // 设了 date-format 之后，标准 ISO 输入会被拒——这是"格式化输出"换来的代价
+        assertThatThrownBy(() -> mapper.readValue("{\"date\":\"2026-12-07T02:30:00Z\"}", Person.class))
+                .hasMessageContaining("Unparseable date");
+    }
+
+    @Test
+    @DisplayName("关闭 WRITE_DATES_AS_TIMESTAMPS 后 Date 输出字符串而不是毫秒数")
+    void dateIsWrittenAsString() throws Exception {
+        Person person = new Person();
+        person.setDate(Date.from(Instant.parse("2026-12-07T02:30:00Z")));
+
+        String json = mapper.writeValueAsString(person);
+
+        assertThat(json).contains("\"date\":\"2026-12-07 10:30:00\"");
+        assertThat(json).doesNotContain("\"date\":1765");
     }
 }

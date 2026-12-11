@@ -39,7 +39,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-sse` | Spring MVC SSE | 订单状态推送：连接注册、心跳保活、发送失败即注销、Last-Event-ID 断线补发（端口 8103） |
 | `asura-ssl` | HttpsUrlConnection、RestTemplate | 单向 TLS：服务端自签 p12 + 客户端独立信任库校验、可选并行明文端口；反向断言证明证书校验未被绕过（端口 8146） |
 | `asura-i18n` | `MessageSource`、Micrometer | `I18nEnum` 文案按 `?lang=` → `Accept-Language` → `en` 取；占位符、异常提示、`@Async`/`@Scheduled` 线程都跟随语言（端口 8164） |
-| `asura-jackson` | Jackson 2.x | 序列化/反序列化定制、参数名模块 |
+| `asura-jackson` | Jackson 2.x（应用层）+ Jackson 3（HTTP 层） | 两套 JSON 栈的分工与对齐：`ObjectMapper` 供应用代码注入、`JsonMapperBuilderCustomizer` 改 HTTP 层；`spring.jackson.date-format` 只管 `java.util.Date`，不给 JSR-310 配格式时两条链路差一个 `T` 且互相不认对方的输出；多态 `type` 与泛型 `TypeReference`、异常消息裁剪（端口 8184） |
 | `asura-webflux` | Spring WebFlux | **响应式服务端范例**：SSE 流式推送 + 每订阅者独立背压（丢弃可观测）+ `Mono.zip` 并行聚合与超时降级 + 阻塞调用 `boundedElastic` 隔离 |
 | `asura-graphql` | Spring GraphQL 2.1（MVC） | schema 驱动 + 双向 `@BatchMapping` 解 N+1、分页上限、错误扩展码，端口 8100 |
 

@@ -1,0 +1,14 @@
+spring:
+  application:
+    name: asura-jackson
+
+  # 只作用于 HTTP 层（Boot 4 自带的 Jackson 3）。注入到应用代码里的 Jackson 2 ObjectMapper
+  # 由 JacksonConfig 单独配置，不读这些属性。
+  jackson:
+    time-zone: Asia/Shanghai
+    date-format: yyyy-MM-dd HH:mm:ss
+    deserialization:
+      fail-on-unknown-properties: false
+
+server:
+  port: 8184

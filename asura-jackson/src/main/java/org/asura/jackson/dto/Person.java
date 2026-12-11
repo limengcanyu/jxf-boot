@@ -1,4 +1,4 @@
-package org.asura.jackson.entity;
+package org.asura.jackson.dto;
 
 import lombok.AllArgsConstructor;
 import lombok.Data;
