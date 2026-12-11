@@ -206,6 +206,15 @@
   `statusIsAgentMissingWithoutAgent` 用 `Assumptions.assumeTrue` 跳过而非失败——
   同一套测试在挂了 agent 的 CI 里也能跑，这是"环境相关断言"的正确写法。
   `AsuraSkywalkingIT` 遍历四个路径断言每个响应都带 `X-Trace-Id` 且值不为空、不为 `Ignored_Trace`。
+- `asura-ai-alibaba`：已整改完成，`CalculatorTest`(11) + `TextVectorizerTest`(8) + `MemoryServiceImplTest`(7) +
+  `VectorStoreServiceImplTest`(8) + `AgentServiceImplTest`(7) + `ChatServiceImplTest`(1) + `AiApiTest`(13) 单元，
+  `AsuraAiAlibabaIT`(9) 集成。可作**"测降级路径 + 测外部 Key 缺失"**的参考样例：
+  `VectorStoreServiceImplTest` 钉住"分数必须按相似度降序、不相关的必须被过滤"——
+  整改前 query 参数被直接丢弃、向量是 `Math.random()` 生成的，遍历全表也能"返回结果"，
+  只断言"有返回"永远发现不了。`AsuraAiAlibabaIT` 钉住"没有 API Key 时应用能起来、
+  对话类接口是 503 而不是 500"，因为 `ObjectProvider.getIfAvailable()` 在 bean 创建失败时抛异常而非返回 null，
+  这个 500 只会出现在真实启动里。两个测试类都加 `@ActiveProfiles("local")`，
+  否则 CI 上没有 Key 时整个套件起不来。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

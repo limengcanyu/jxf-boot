@@ -1,22 +1,22 @@
-
 package org.asura.ai.alibaba.dto.request;
-
-import jakarta.validation.constraints.NotEmpty;
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Data;
-import lombok.NoArgsConstructor;
 
 import java.util.List;
 
-@Data
-@Builder
-@NoArgsConstructor
-@AllArgsConstructor
-public class EmbeddingRequest {
+import jakarta.validation.constraints.NotEmpty;
 
-    @NotEmpty(message = "文本列表不能为空")
-    private List<String> texts;
+/**
+ * 向量生成请求。
+ *
+ * @param texts 待转向量的文本
+ * @param model 模型名，仅作为响应回显
+ */
+public record EmbeddingRequest(
+        @NotEmpty(message = "文本列表不能为空") List<String> texts,
+        String model) {
 
-    private String model = "text-embedding-v1";
+    public static final String DEFAULT_MODEL = "local-hash-256";
+
+    public EmbeddingRequest {
+        model = (model == null || model.isBlank()) ? DEFAULT_MODEL : model;
+    }
 }

@@ -1,97 +1,87 @@
-
 package org.asura.ai.alibaba.controller;
 
 import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.ai.alibaba.dto.request.ChatRequest;
 import org.asura.ai.alibaba.dto.response.ChatResponse;
 import org.asura.ai.alibaba.service.ChatService;
 import org.asura.ai.alibaba.service.MemoryService;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * 对话接口。
+ *
+ * <p>去掉了两处 {@code (ChatServiceImpl) chatService} 强转——那说明接口少声明了方法。
+ */
 @Slf4j
 @RestController
 @RequestMapping("/api/ai/chat")
-@RequiredArgsConstructor
 public class ChatController {
 
     private final ChatService chatService;
     private final MemoryService memoryService;
 
+    public ChatController(ChatService chatService, MemoryService memoryService) {
+        this.chatService = chatService;
+        this.memoryService = memoryService;
+    }
+
     /**
-     * 基础对话接口
-     * 
-     * @param request 对话请求对象，包含用户消息和模型参数
-     * @return 返回AI生成的对话响应
+     * 一次性对话，服务端新建会话，响应里带回 conversationId。
+     *
+     * @param request 请求
+     * @return 响应
      */
     @PostMapping
-    public ResponseEntity<ChatResponse> chat(@Valid @RequestBody ChatRequest request) {
-        log.info("Received chat request: {}", request.getMessage());
-        ChatResponse response = chatService.chat(request);
-        return ResponseEntity.ok(response);
+    public ChatResponse chat(@Valid @RequestBody ChatRequest request) {
+        log.debug("收到对话请求: {}", request.message());
+        return chatService.chat(request);
     }
 
     /**
-     * 流式对话接口（GET方式）
-     * 
-     * @param message 用户消息内容
-     * @return 返回AI生成的文本响应内容
-     */
-    @GetMapping("/stream")
-    public ResponseEntity<String> chatStream(@RequestParam String message) {
-        log.info("Received stream chat request: {}", message);
-        ChatRequest request = ChatRequest.builder().message(message).build();
-        ChatResponse response = chatService.chat(request);
-        return ResponseEntity.ok(response.getContent());
-    }
-
-    /**
-     * 带对话记忆的对话接口（POST方式）
-     * 
-     * @param conversationId 会话ID，用于关联对话历史
-     * @param request 对话请求对象，包含用户消息
-     * @return 返回带有上下文理解的AI响应
+     * 带记忆的对话。
+     *
+     * @param conversationId 会话 ID
+     * @param request        请求
+     * @return 响应
      */
     @PostMapping("/memory/{conversationId}")
-    public ResponseEntity<ChatResponse> chatWithMemory(
-            @PathVariable String conversationId,
-            @Valid @RequestBody ChatRequest request) {
-        log.info("Received chat request with memory: conversationId={}, message={}", conversationId, request.getMessage());
-        ChatResponse response = ((org.asura.ai.alibaba.service.impl.ChatServiceImpl) chatService)
-                .chatWithMemory(request, conversationId, true);
-        return ResponseEntity.ok(response);
+    public ChatResponse chatWithMemory(@PathVariable String conversationId,
+                                       @Valid @RequestBody ChatRequest request) {
+        log.debug("收到带记忆的对话请求: conversationId={}", conversationId);
+        return chatService.chatWithMemory(request, conversationId, true);
     }
 
     /**
-     * 带对话记忆的对话接口（GET方式）
-     * 
-     * @param conversationId 会话ID，用于关联对话历史
-     * @param message 用户消息内容
-     * @return 返回带有上下文理解的AI响应
+     * 带记忆的对话（GET 便于浏览器直接试）。
+     *
+     * @param conversationId 会话 ID
+     * @param message        用户消息
+     * @return 响应
      */
     @GetMapping("/memory/{conversationId}")
-    public ResponseEntity<ChatResponse> chatWithMemoryGet(
-            @PathVariable String conversationId,
-            @RequestParam String message) {
-        log.info("Received chat request with memory (GET): conversationId={}, message={}", conversationId, message);
-        ChatRequest request = ChatRequest.builder().message(message).build();
-        ChatResponse response = ((org.asura.ai.alibaba.service.impl.ChatServiceImpl) chatService)
-                .chatWithMemory(request, conversationId, true);
-        return ResponseEntity.ok(response);
+    public ChatResponse chatWithMemoryGet(@PathVariable String conversationId,
+                                          @RequestParam String message) {
+        ChatRequest request = new ChatRequest(message, null, null, null, conversationId);
+        return chatService.chatWithMemory(request, conversationId, true);
     }
 
     /**
-     * 清除指定会话的对话记忆
-     * 
-     * @param conversationId 会话ID
-     * @return 返回空响应，成功状态码
+     * 清除会话记忆，返回是否真的删掉了记录。
+     *
+     * @param conversationId 会话 ID
+     * @return 是否删除
      */
     @DeleteMapping("/memory/{conversationId}")
-    public ResponseEntity<Void> clearMemory(@PathVariable String conversationId) {
-        log.info("Clearing memory for conversationId={}", conversationId);
-        memoryService.delete(conversationId);
-        return ResponseEntity.ok().build();
+    public boolean clearMemory(@PathVariable String conversationId) {
+        log.debug("清除会话记忆: conversationId={}", conversationId);
+        return memoryService.delete(conversationId);
     }
 }

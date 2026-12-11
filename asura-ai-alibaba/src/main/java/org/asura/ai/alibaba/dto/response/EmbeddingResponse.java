@@ -1,24 +1,13 @@
-
 package org.asura.ai.alibaba.dto.response;
-
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Data;
-import lombok.NoArgsConstructor;
 
 import java.util.List;
 
-@Data
-@Builder
-@NoArgsConstructor
-@AllArgsConstructor
-public class EmbeddingResponse {
-
-    private List<List<Double>> embeddings;
-
-    private String model;
-
-    private Integer totalTokens;
-
-    private Integer dimension;
+/**
+ * 向量生成响应。
+ *
+ * @param embeddings 每段文本一个向量，已 L2 归一化
+ * @param model      生成方式标识
+ * @param dimension  向量维度
+ */
+public record EmbeddingResponse(List<List<Double>> embeddings, String model, int dimension) {
 }

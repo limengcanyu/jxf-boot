@@ -1,101 +1,83 @@
-
 package org.asura.ai.alibaba.controller;
 
-import lombok.RequiredArgsConstructor;
+import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.ai.alibaba.dto.request.ChatRequest;
+import org.asura.ai.alibaba.dto.response.AgentInfoResponse;
 import org.asura.ai.alibaba.dto.response.ChatResponse;
 import org.asura.ai.alibaba.service.AgentService;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
-import java.util.Map;
-import java.util.UUID;
-
+/**
+ * 智能代理接口。
+ *
+ * <p>新增 {@code @Valid}：{@code ChatRequest.message} 一直标着 {@code @NotBlank}，
+ * 但这个 controller 从来没加过 {@code @Valid}，空消息会一路走到模型调用才报错
+ * （实测返回 500 + {@code "text cannot be null or empty"}）。
+ */
 @Slf4j
 @RestController
 @RequestMapping("/api/ai/agent")
-@RequiredArgsConstructor
 public class AgentController {
 
     private final AgentService agentService;
 
+    public AgentController(AgentService agentService) {
+        this.agentService = agentService;
+    }
+
     /**
-     * 智能代理基础对话接口
-     * 
-     * @param request 对话请求对象，包含用户消息和会话ID
-     * @return 返回AI代理生成的对话响应
+     * 纯对话。
+     *
+     * @param request 请求
+     * @return 响应
      */
     @PostMapping("/chat")
-    public ResponseEntity<ChatResponse> chat(@RequestBody ChatRequest request) {
-        String conversationId = request.getConversationId();
-        if (conversationId == null || conversationId.isEmpty()) {
-            conversationId = UUID.randomUUID().toString();
-        }
-        
-        log.info("[AGENT API] Chat request: conversationId={}, message={}", conversationId, request.getMessage());
-        
-        String response = agentService.chat(request.getMessage(), conversationId);
-        
-        return ResponseEntity.ok(ChatResponse.builder()
-                .content(response)
-                .model(request.getModel())
-                .conversationId(conversationId)
-                .build());
+    public ChatResponse chat(@Valid @RequestBody ChatRequest request) {
+        String conversationId = request.conversationId();
+        String content = agentService.chat(request.message(), conversationId);
+        return new ChatResponse(content, request.model(), null, conversationId);
     }
 
     /**
-     * 带工具调用的智能代理对话接口
-     * 
-     * @param request 对话请求对象，包含用户消息和会话ID
-     * @return 返回AI代理生成的对话响应（可能包含工具调用结果）
+     * 带工具路由的对话。
+     *
+     * @param request 请求
+     * @return 响应
      */
     @PostMapping("/chat/tools")
-    public ResponseEntity<ChatResponse> chatWithTools(@RequestBody ChatRequest request) {
-        String conversationId = request.getConversationId();
-        if (conversationId == null || conversationId.isEmpty()) {
-            conversationId = UUID.randomUUID().toString();
-        }
-        
-        log.info("[AGENT API] Tool-enabled chat request: conversationId={}, message={}", conversationId, request.getMessage());
-        
-        String response = agentService.chatWithTools(request.getMessage(), conversationId);
-        
-        return ResponseEntity.ok(ChatResponse.builder()
-                .content(response)
-                .model(request.getModel())
-                .conversationId(conversationId)
-                .build());
+    public ChatResponse chatWithTools(@Valid @RequestBody ChatRequest request) {
+        String conversationId = request.conversationId();
+        String content = agentService.chatWithTools(request.message(), conversationId);
+        return new ChatResponse(content, request.model(), null, conversationId);
     }
 
     /**
-     * 获取智能代理服务信息
-     * 
-     * @return 返回代理的名称、版本、功能描述和可用工具列表
-     */
-    @GetMapping("/info")
-    public ResponseEntity<Map<String, Object>> getAgentInfo() {
-        return ResponseEntity.ok(agentService.getAgentInfo());
-    }
-
-    /**
-     * 智能代理对话接口（GET方式）
-     * 
-     * @param conversationId 会话ID
-     * @param message 用户消息内容
-     * @return 返回AI代理生成的对话响应
+     * GET 形式，便于浏览器直接试。
+     *
+     * @param conversationId 会话 ID
+     * @param message        用户消息
+     * @return 响应
      */
     @GetMapping("/chat/{conversationId}")
-    public ResponseEntity<ChatResponse> chatGet(
-            @PathVariable String conversationId,
-            @RequestParam String message) {
-        log.info("[AGENT API] GET chat: conversationId={}, message={}", conversationId, message);
-        
-        String response = agentService.chat(message, conversationId);
-        
-        return ResponseEntity.ok(ChatResponse.builder()
-                .content(response)
-                .conversationId(conversationId)
-                .build());
+    public ChatResponse chatGet(@PathVariable String conversationId, @RequestParam String message) {
+        String content = agentService.chat(message, conversationId);
+        return new ChatResponse(content, ChatRequest.DEFAULT_MODEL, null, conversationId);
+    }
+
+    /**
+     * 能力与工具自述，含 mock 标记。
+     *
+     * @return 清单
+     */
+    @GetMapping("/info")
+    public AgentInfoResponse info() {
+        return agentService.getAgentInfo();
     }
 }

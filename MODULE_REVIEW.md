@@ -1835,7 +1835,7 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
 `HTTP_PORT=18080` 重启后日志为 `on ports 8146 (https), 18080 (http)`，两个端口都返回
 `hello ssl`。`./scripts/check-module-structure.sh asura-ssl` → 合规。
 
-### 4.7 收尾批：公共与基础设施（进行中）
+### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，
 `README.md` 也没有，测试基本只有"上下文能启动"一条。按规模与问题密度分三档，一次一个模块：
@@ -1844,11 +1844,13 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
    `asura-consul`、`asura-logstash`、`asura-log`
 2. 中：`asura-monitor`、`asura-admin`、`asura-deploy`、`asura-i18n`、`asura-netty`、`asura-code-executor`
 3. 大：`asura-fastexcel`（已完成）、`asura-basic`（已完成）、`asura-restful`（已完成）、
-   `asura-skywalking`（已完成）、`asura-ai-alibaba`
+   `asura-skywalking`（已完成）、`asura-ai-alibaba`（已完成）
    （原定的 `asura-tomcat` 已整模块删除，理由见本节末尾）
 
 `asura-restful` 与 `asura-ai-alibaba` 在 `7a5a818` 里修到能跑，但文档里没有段落，走到时一并补记。
 `asura-restful` 已补记（见下），且当时只修到"应用能启动"——OpenAPI 文档 500 没人发现，本轮才挖出来。
+`asura-ai-alibaba` 也已补记（见下），情况更糟：`7a5a818` 修到的"能跑"在升级 Boot 4 / spring-ai 2.1.0
+时又坏了，`NoClassDefFoundError: ChatModel` 一直没人发现，模块在本轮之前**根本起不来**。
 `asura-code-executor` 的 51 处 `System.out` 多数属于"捕获用户代码的标准输出"，按第 5 节第 2 条保留，
 只把诊断类改 slf4j。
 
@@ -2707,6 +2709,108 @@ heartbeat 日志：`定时任务线程的 Locale：zh_CN（线程 scheduled-i18n
 - `GET /api/users/999` → **404**；`GET //hello` → **404**；`GET /api/users/async/failure` → 500 带原因。
 - `mvn test` 29 条全绿；`verify -Pintegration` 38 条全绿（29 + 9）。
 - 结构检查 `./scripts/check-module-structure.sh asura-skywalking` → 合规。
+
+#### asura-ai-alibaba
+
+**原状**：35 个主类、1896 行；端口 8080（被本机 java 进程 19040 常驻占用）；`src/test` 只有一个
+`contextLoads`；无 README，`HELP.md` 是一份全指向 `localhost:8080` 的 curl 清单。
+
+**最关键的问题：模块根本跑不起来。** 用 `AI_DASHSCOPE_API_KEY=dummy java -jar ... --server.port=8176`
+启动，日志停在：
+
+```
+Failed to introspect Class [org.asura.ai.alibaba.config.AgentConfig]
+Caused by: java.lang.NoClassDefFoundError: org/springframework/ai/chat/model/ChatModel
+```
+
+`mvn dependency:tree` 确认根因：`spring-ai-alibaba-starter-dashscope:2.1.0.1` →
+`spring-ai-alibaba-autoconfigure-dashscope` → `spring-ai-alibaba-dashscope` 被标 **optional**，
+它下面全部传递依赖（`spring-ai-model` / `spring-ai-client-chat` / `spring-ai-commons`）都不进 classpath。
+jar 里只有一堆 `spring-ai-autoconfigure-*`，没有 `spring-ai-model`。
+说明 `7a5a818` 修到"能跑"之后，升级 Boot 4 / spring-ai 2.1.0 时又坏了，一直没人发现。
+
+**其余问题（全部实测确认）**：
+
+- **`/api/ai/embedding/store` 缺 `texts` → 500**，并把 NPE 原文漏给客户端：
+  `{"error":"Internal Server Error","message":"Cannot invoke \"java.util.List.size()\" because \"texts\" is null"}`。
+  原因是 `@RequestBody Map<String,Object>` 直接强转。
+- **`/api/ai/embedding/search` 的 query 完全无效**：`?query=香蕉` 返回全部三条
+  （`["北京的天气怎么样","上海今天下雨吗","Spring AI 是什么"]`）。`RedisVectorStoreServiceImpl.search`
+  把 query 打条日志就扔掉，取 `members` 前 topK 个返回。
+- **向量是 `Math.random()` 生成的**，`totalTokens=0`，`dimension` 硬编码 1024 且从不使用。
+- **计算器算错**：`"帮我计算 1-2-3"` → `1-2-3 = 2.00`（应 -4）；`"计算 -5+3"` → `"计算错误，请检查表达式"`
+  （负数触发 `NumberFormatException`）。按 `+ - * /` 顺序 split 再递归，左结合被破坏。
+- **`ScriptEngineManager().getEngineByName("JavaScript")`**：Java 15+ 已移除 Nashorn，返回 null，
+  后面紧跟 NPE，而且这个私有方法无人调用。
+- **`/hello` → 500** 且吐 `"No static resource hello for request '/hello'."`（`Exception.class` 兜底吞掉
+  `NoResourceFoundException`）。
+- **`/api/ai/agent/chat` 空 message → 500** `"text cannot be null or empty"`（controller 漏 `@Valid`，
+  `@NotBlank` 是纯装饰）。
+- **`/api/ai/image/generate` → 200 + `{"images":[],"prompt":"一只猫","resolution":null}`**，
+  `/api/ai/speech/tts` → 200 + 100 个零字节的 Base64（`"AAAA…=="`）。未实现却假装成功。
+- **Jackson 3 丢字段默认值**：`ImageRequest.resolution` 默认 `"1024x1024"`，实测回 `null`；
+  `ChatResponse.model` 也是 null。`-parameters` 编出的全参构造器反序列化，`@Data + @AllArgsConstructor`
+  的字段初始值不走。
+- **`ChatController` 两处强制向下转型**：`((ChatServiceImpl) chatService).chatWithMemory(...)`，
+  因为接口没声明该方法。
+- **`ChatResponse.conversationId` 在 `/api/ai/chat` 里永远 null**（builder 少写字段），客户端拿不到 id 无法续聊。
+- **`MemoryServiceImpl` 是假 Redis**：`storageType` 字段写 REDIS 但数据全在 `ConcurrentHashMap`；
+  `@PostConstruct` 里 `getConnection().ping()` **不关闭连接**；
+  `computeIfAbsent(...new ArrayList<>()).add()` 对 `ArrayList` 非线程安全；`trimHistory` 用 `put` 换掉 list 引用，
+  并发写会丢。
+- **死代码**：`AgentConfig.weatherTool()/calculatorTool()/vectorStoreTool()` 三个方法没有 `@Bean`，
+  `AgentTool` record 无人使用；`AiConfig` 空类；`@EnableAsync` 但模块内无 `@Async`。
+- **`AgentServiceImpl.callWeatherTool`** 返回硬编码 `"Weather for 北京: Sunny, 25 degrees Celsius"`
+  （中文提问回英文，且未标 mock）；`spring.ai.agent.tools` 配置块无人读取（无 `@ConfigurationProperties`）。
+- **`spring.autoconfigure.exclude` 排除了 `ElasticsearchVectorStoreAutoConfiguration`**——本模块没引 Elasticsearch。
+- **`GlobalExceptionHandler` 放在 `config` 包**，只有两个 handler。
+
+**处置**：
+
+- pom 显式声明 `spring-ai-alibaba-dashscope` + `spring-ai-model` + `spring-ai-client-chat` 绕开 optional；
+  补 springdoc 与 `spring-boot-webmvc-test`/`restclient`/`resttestclient`。
+- 端口改 **8176**。
+- 新增 `support/ResilientStore`：Redis 优先、失败永久降级内存（`volatile Type` + `fallback()`），
+  覆盖 string / list（左推、trim、range）/ set；`ping()` 用 try-with-resources 关连接。这是替代"假 Redis"的核心。
+- 新增 `support/TextVectorizer`：中文单字 + 相邻二字组、英文数字整词，定长桶哈希带符号，L2 归一化，
+  维度由配置给（默认 256），确定性替代 `Math.random()`。
+- 新增 `support/CosineSimilarity`（零向量/长度不等返 0 不返 NaN）、`support/Calculator`
+  （递归下降 expr→term→unary→primary，支持括号与一元负号，正确左结合）。
+- `entity` 三个类全改 record，`VectorDocument` 从 service 内部类移出；6 个 request / 10 个 response 全改 record，
+  默认值写进紧凑构造器（同时修掉 Jackson 3 丢默认值）。
+- 新建 `exception/` 包，`GlobalExceptionHandler` 从 `config` 移入，补 404/405/415/400×4 分支，500 只回固定文案。
+- `AiConfig` 只注册 `ResilientStore`，**故意不声明 `ChatClient`/`ChatModel`**；新增 `AiProperties`；删 `AgentConfig`。
+- 7 个 service 接口重写：`chatWithMemory` 提到 `ChatService`（消灭向下转型）、
+  `RedisVectorStoreService` 改名 `VectorStoreService`、`MemoryService` 加 `delete`/`storageType`。
+- 7 个实现重写：记忆存 JSON list、向量按真余弦排序 + namespace 清洗进 key 前缀、
+  `ChatServiceImpl` 用 `ObjectProvider` 懒取 `ChatClient` 并回填 `conversationId`/`totalTokens`、
+  Agent 走关键词路由并标 mock、图像/语音固定抛 501。
+- `application.yaml` 重写：8176、排除 8 个用不到的 dashscope 自动配置、Redis 走 `REDIS_HOST`/`REDIS_PORT`、
+  `asura.ai.*` 配置、actuator 只暴露 health/info；文件末尾加 `local` profile，再排除 Chat 与 Embedding 两个，
+  实现"无 Key 也能启动"。
+- `README.md` 新写（8 节），`HELP.md` 从 8080 的 curl 清单重写为冒烟脚本 + 排查表。
+- 新增测试 56 单元 + 9 集成。
+
+**实测结论**：
+
+- `mvn test` 56 条全绿；`verify -Pintegration` 65 条全绿（56 + 9）；`clean package` 成功。
+- 真机启动（`--spring.profiles.active=local`，本机 Redis 在线）：`/api/health` →
+  `{"status":"UP","service":"asura-ai-alibaba","version":"1.0.0-SNAPSHOT","dashscope":"MISSING","memoryStore":"REDIS","vectorStore":"REDIS"}`。
+- 检索是真的：写入三条后 `?query=北京天气` → `count:2`，`北京今天天气晴` 0.6831、
+  `上海明天有雨` 0.1260，降序且不相关被过滤（整改前 `?query=香蕉` 也返回全部三条）。
+- Redis 落盘是真的：`redis-cli --scan --pattern "*asura*"` 能看到
+  `asura:vector:smoke:ids` 与 `asura:vector:smoke:doc:<uuid>`。
+- 计算器：`帮我算 1-2-3` → `1-2-3 = -4`；`计算 -5+3` → `-5+3 = -2`。
+- 错误分支：缺 `texts` → `400 {"code":400,"message":"文本列表不能为空"}`；`/hello` → 404；
+  空 message → 400；图像/语音 → 501；无 Key 对话 → 503（**不是 500**）。
+- 结构检查 `./scripts/check-module-structure.sh asura-ai-alibaba` → 合规。
+
+**遗留（写进 README 的明确局限）**：
+
+- **真实模型链路从未验证**。全程只有 dummy key，`/api/ai/chat`、`/api/ai/chat/memory/*`、`/api/ai/agent/chat`
+  在真实 key 下的行为（尤其 `totalTokens` 取值、`system + user` 两条消息 DashScope 是否接受）没有证据。
+- **无 Key 时必须用 `local` profile 才能启动**，这是 dashscope starter 的硬约束（自动配置在 key 空时抛异常），
+  不是模块设计选择。`/api/health` 的 `dashscope: MISSING` 只在 local 档下有意义。
 
 ## 5. 全局待确认
 

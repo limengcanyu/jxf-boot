@@ -1,107 +1,126 @@
-
 package org.asura.ai.alibaba.service.impl;
 
-import lombok.RequiredArgsConstructor;
+import java.util.List;
+import java.util.UUID;
+
 import lombok.extern.slf4j.Slf4j;
 import org.asura.ai.alibaba.dto.request.ChatRequest;
 import org.asura.ai.alibaba.dto.response.ChatResponse;
 import org.asura.ai.alibaba.entity.ConversationMemory;
+import org.asura.ai.alibaba.exception.BusinessException;
 import org.asura.ai.alibaba.service.ChatService;
 import org.asura.ai.alibaba.service.MemoryService;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.prompt.Prompt;
-import org.springframework.ai.chat.prompt.PromptTemplate;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
-
+/**
+ * 对话实现。
+ *
+ * <p>两个关键改动：
+ * <ul>
+ *   <li>{@code ChatClient} 延迟获取。原来注入 {@code ChatClient.Builder} 每次请求都
+ *       {@code build()} 一个新实例，而且没有 Key 时整个应用起不来；</li>
+ *   <li>响应里回填 {@code conversationId} 与 {@code totalTokens}。原来 builder 少写一个字段，
+ *       客户端拿到 {@code conversationId=null}，续聊根本无从下手。</li>
+ * </ul>
+ */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ChatServiceImpl implements ChatService {
 
-    private final ChatClient.Builder chatClientBuilder;
+    private static final int HISTORY_LIMIT = 10;
+
+    private static final String SYSTEM_PROMPT = """
+            你是 asura-boot 演示项目里的对话助手。回答要简洁，用中文。
+            下面是本会话已有的对话，请据此理解上下文；没有历史时按新会话处理。
+            """;
+
+    private final ObjectProvider<ChatClient.Builder> clientBuilderProvider;
+    private final ObjectProvider<ChatModel> chatModelProvider;
     private final MemoryService memoryService;
 
-    private static final int DEFAULT_HISTORY_LIMIT = 10;
+    public ChatServiceImpl(ObjectProvider<ChatClient.Builder> clientBuilderProvider,
+                           ObjectProvider<ChatModel> chatModelProvider,
+                           MemoryService memoryService) {
+        this.clientBuilderProvider = clientBuilderProvider;
+        this.chatModelProvider = chatModelProvider;
+        this.memoryService = memoryService;
+    }
 
-    /**
-     * 基础对话实现
-     * 创建新会话并调用带记忆的对话方法
-     * 
-     * @param request 对话请求
-     * @return 对话响应
-     */
     @Override
     public ChatResponse chat(ChatRequest request) {
-        String conversationId = UUID.randomUUID().toString();
+        String conversationId = (request.conversationId() == null || request.conversationId().isBlank())
+                ? UUID.randomUUID().toString()
+                : request.conversationId();
         return chatWithMemory(request, conversationId, true);
     }
 
-    /**
-     * 带历史记录的对话实现
-     * 将传入的历史记录保存到记忆服务后调用带记忆的对话方法
-     * 
-     * @param request 对话请求
-     * @param history 历史消息列表
-     * @return 对话响应
-     */
     @Override
-    public ChatResponse chatWithHistory(ChatRequest request, java.util.List<?> history) {
-        String conversationId = UUID.randomUUID().toString();
-        history.forEach(h -> memoryService.save(conversationId, "user", h.toString()));
-        return chatWithMemory(request, conversationId, true);
-    }
-
-    /**
-     * 带对话记忆的核心对话方法
-     * 从记忆服务获取历史记录，构建带上下文的prompt，调用AI模型生成响应
-     * 
-     * @param request 对话请求
-     * @param conversationId 会话ID
-     * @param saveMemory 是否保存本次对话到记忆
-     * @return 对话响应
-     */
     public ChatResponse chatWithMemory(ChatRequest request, String conversationId, boolean saveMemory) {
-        log.info("Processing chat request with memory: conversationId={}, message={}", conversationId, request.getMessage());
+        ChatClient client = requireClient();
+        String history = formatHistory(memoryService.getHistory(conversationId, HISTORY_LIMIT));
 
-        List<ConversationMemory> history = memoryService.getHistory(conversationId, DEFAULT_HISTORY_LIMIT);
+        var modelResponse = client.prompt()
+                .system(SYSTEM_PROMPT + "\n对话历史：\n" + (history.isEmpty() ? "（无）" : history))
+                .user(request.message())
+                .call()
+                .chatResponse();
 
-        StringBuilder historyBuilder = new StringBuilder();
-        for (ConversationMemory memory : history) {
-            historyBuilder.append(memory.getRole()).append(": ").append(memory.getContent()).append("\n");
+        String content = modelResponse.getResult() == null || modelResponse.getResult().getOutput() == null
+                ? ""
+                : modelResponse.getResult().getOutput().getText();
+        Long totalTokens = null;
+        if (modelResponse.getMetadata() != null && modelResponse.getMetadata().getUsage() != null) {
+            Integer value = modelResponse.getMetadata().getUsage().getTotalTokens();
+            totalTokens = value == null ? null : value.longValue();
         }
-
-        String template = """
-                你是一个乐于助人的AI助手。
-                请根据以下对话历史理解上下文并回答问题。
-
-                对话历史:
-                {history}
-
-                用户问题:
-                {question}
-                """;
-
-        PromptTemplate promptTemplate = new PromptTemplate(template);
-        Map<String, Object> params = Map.of(
-                "history", historyBuilder.toString(),
-                "question", request.getMessage()
-        );
-        Prompt prompt = promptTemplate.create(params);
-
-        String content = chatClientBuilder.build().prompt(prompt).call().content();
 
         if (saveMemory) {
-            memoryService.save(conversationId, "user", request.getMessage());
-            memoryService.save(conversationId, "assistant", content);
+            memoryService.save(conversationId, ConversationMemory.ROLE_USER, request.message());
+            memoryService.save(conversationId, ConversationMemory.ROLE_ASSISTANT, content);
         }
 
-        return ChatResponse.builder()
-                .content(content)
-                .model(request.getModel())
-                .build();
+        log.debug("对话完成 - conversationId={}, model={}, tokens={}", conversationId, request.model(), totalTokens);
+        return new ChatResponse(content, request.model(), totalTokens, conversationId);
+    }
+
+    /**
+     * 取 ChatClient。
+     *
+     * <p>{@code ObjectProvider.getIfAvailable()} 在 bean 定义存在但创建失败时<b>会抛异常</b>，
+     * 不是返回 null——空 Key 场景下 {@code chatClientBuilder} 就是因为缺 {@code ChatModel}
+     * 创建失败，直接把 503 变成 500。所以这里必须连取 bean 的动作一起包住。
+     */
+    private ChatClient requireClient() {
+        try {
+            ChatClient.Builder builder = clientBuilderProvider.getIfAvailable();
+            if (builder != null) {
+                return builder.build();
+            }
+        } catch (Exception e) {
+            log.debug("ChatClient.Builder 不可用: {}", e.getMessage());
+        }
+        try {
+            ChatModel chatModel = chatModelProvider.getIfAvailable();
+            if (chatModel != null) {
+                return ChatClient.create(chatModel);
+            }
+        } catch (Exception e) {
+            log.debug("ChatModel 不可用: {}", e.getMessage());
+        }
+        throw BusinessException.unavailable("未配置 AI_DASHSCOPE_API_KEY，模型接口不可用");
+    }
+
+    private String formatHistory(List<ConversationMemory> history) {
+        if (history.isEmpty()) {
+            return "";
+        }
+        StringBuilder builder = new StringBuilder();
+        for (ConversationMemory memory : history) {
+            builder.append(memory.role()).append(": ").append(memory.content()).append('\n');
+        }
+        return builder.toString();
     }
 }

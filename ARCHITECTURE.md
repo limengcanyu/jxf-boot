@@ -149,7 +149,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
 | `asura-ai` | Spring AI 2.1、MyBatis-Plus、HSQLDB、Tika | RAG 骨架：文档上传→解析排块→chunk 表与索引双写→检索拼提示词调模型；无 API key 时降级为"只回检索片段"，不接外部依赖也能启动；JWT 登录/登出（token 立即失效）、健康检查放行（端口 8132） |
-| `asura-ai-alibaba` | Spring AI Alibaba 2.1（DashScope） | 通义千问接入、对话与工具调用 |
+| `asura-ai-alibaba` | Spring AI Alibaba 2.1（DashScope）、Redis | 通义千问对话 + 关键词路由工具调用（天气/计算器/向量检索）；向量检索走本地哈希向量 + 余弦相似度，不依赖模型；会话记忆与向量文档有 Redis 就持久化、连不上自动降级内存并在 `/api/health` 上报实际存储介质；向量、计算器、接口清单在无 Key 时照常可用，图像/语音固定 501 不回空壳（端口 8176） |
 
 ### 2.15 部署与运维
 

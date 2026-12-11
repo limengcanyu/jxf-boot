@@ -1,30 +1,20 @@
-
 package org.asura.ai.alibaba.dto.response;
-
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Data;
-import lombok.NoArgsConstructor;
 
 import java.util.List;
 
-@Data
-@Builder
-@NoArgsConstructor
-@AllArgsConstructor
-public class SpeechToTextResponse {
+/**
+ * 语音识别响应。
+ *
+ * @param text     识别文本
+ * @param segments 分段信息
+ */
+public record SpeechToTextResponse(String text, List<Segment> segments) {
 
-    private String text;
-
-    private List<Segment> segments;
-
-    @Data
-    @Builder
-    @NoArgsConstructor
-    @AllArgsConstructor
-    public static class Segment {
-        private String text;
-        private Double startTime;
-        private Double endTime;
+    /**
+     * @param text      片段文本
+     * @param startTime 起始秒
+     * @param endTime   结束秒
+     */
+    public record Segment(String text, Double startTime, Double endTime) {
     }
 }

@@ -1,0 +1,276 @@
+# asura-ai-alibaba
+
+演示 Spring AI Alibaba（DashScope）的**接入姿势**、**没有 API Key 时怎么办**，以及**向量检索怎么才算真的检索**。对话、向量、工具路由、对话记忆各自是一个可独立验证的点，其中向量与工具不依赖任何外部服务。
+
+## 1. 这个模块解决什么问题
+
+Spring AI 的坑集中在"看起来跑通了，其实没跑"：
+
+- 依赖传递断了一截，编译能过、启动就 `NoClassDefFoundError`；
+- 没有 API Key 时，starter 的自动配置直接把整个应用顶死，连健康检查都起不来；
+- 向量检索接口能返回结果，但 query 参数根本没参与计算；
+- 图像、语音接口返回 200 + 空数组，客户端以为成功了；
+- "已经持久化到 Redis"这句话，代码里其实写的是 `ConcurrentHashMap`。
+
+模块给每个问题一个可验证的答案。最值得看的是 `/api/health`（存储介质是真的还是假的）、`/api/ai/embedding/search`（打分排序是不是真的）和 `/api/ai/agent/chat/tools`（计算器算得对不对）。
+
+> **本机实测的结论**（Java 25 + Spring Boot 4.2 + spring-ai-alibaba 2.1.0.1 + Redis 7）：
+> `spring-ai-alibaba-starter-dashscope` 把 `spring-ai-alibaba-dashscope` 标成 `optional`，
+> 它下面的 `spring-ai-model` / `spring-ai-client-chat` / `spring-ai-commons` 全都不进 classpath。
+> 表现是编译通过、打 jar 成功，**一启动就** `NoClassDefFoundError: org/springframework/ai/chat/model/ChatModel`。
+> 必须显式再声明这三个坐标，见第 5 节。
+
+整改前：35 个主类 1896 行，`src/test` 只有 `contextLoads` 一个空壳；端口 8080（被本机 java 进程占着）；没有 README，`HELP.md` 是一份全指向 `localhost:8080` 的 curl 清单；模块**根本起不来**。
+
+## 2. 运行
+
+```bash
+mvn -pl asura-ai-alibaba -am -DskipTests=true clean package
+
+# 无 Key 演示档：向量检索、计算器、接口清单、健康检查全部可用，对话类接口返回 503
+java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.0.0-SNAPSHOT.jar \
+     --spring.profiles.active=local
+
+# 真实模型：必须给 Key，否则启动阶段就失败
+AI_DASHSCOPE_API_KEY=sk-xxxx \
+java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.0.0-SNAPSHOT.jar
+```
+
+端口 **8176**。原来写 8080，本机被 `jxf-cloud/services/athena-order-service` 的 surefire 进程（PID 19040）常驻占用。
+
+**没有 `local` profile 就起不来，这不是设计选择**。dashscope starter 的 `DashScopeChatAutoConfiguration`、`DashScopeAudioSpeechAutoConfiguration` 等在 `api-key` 为空时直接抛 `IllegalArgumentException: DashScope API key must be set`，一个都没法懒加载。`application.yaml` 里排除 8 个本模块用不到的自动配置，`local` profile 再额外排除 Chat 与 Embedding 两个（见第 6 节）。
+
+Redis 可选。`localhost:6379` 连得上就用 Redis，连不上降级内存，两种都能启动，区别只在 `/api/health` 的 `memoryStore` 字段和进程重启后数据是否还在。
+
+## 3. 接口
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/health` | 服务名、版本、`dashscope` 三态、两个存储介质 |
+| `POST /api/ai/chat` | 单轮对话，回填 `conversationId` |
+| `POST /api/ai/chat/memory/{id}` | 带记忆的多轮对话 |
+| `GET /api/ai/chat/memory/{id}?message=` | 同上，浏览器可直接试 |
+| `DELETE /api/ai/chat/memory/{id}` | 清空会话，返回是否真的删掉了 |
+| `POST /api/ai/embedding` | 生成向量（本地哈希，不调模型） |
+| `POST /api/ai/embedding/store` | 写入向量库，`namespace` 真的参与 key 前缀 |
+| `GET /api/ai/embedding/search?query=&topK=&namespace=` | 余弦相似度检索，按分数倒序 |
+| `POST /api/ai/agent/chat` | Agent 对话，无工具 |
+| `POST /api/ai/agent/chat/tools` | 关键词路由到工具，命中就直接返回工具结果 |
+| `GET /api/ai/agent/chat/{id}?message=` | 同上，GET 形式 |
+| `GET /api/ai/agent/info` | 能力与工具清单，工具带 `mock` 标记 |
+| `POST /api/ai/image/generate` | 固定 501 |
+| `POST /api/ai/speech/tts`、`/stt` | 固定 501 |
+| `GET /actuator/health` | 真实健康状态（只暴露 health/info） |
+| `GET /v3/api-docs` | OpenAPI 文档 |
+
+实测（`--spring.profiles.active=local`，Redis 在线）：
+
+```bash
+curl -s http://localhost:8176/api/health
+# {"status":"UP","service":"asura-ai-alibaba","version":"1.0.0-SNAPSHOT",
+#  "dashscope":"MISSING","memoryStore":"REDIS","vectorStore":"REDIS"}
+
+curl -s -X POST http://localhost:8176/api/ai/embedding/store -H 'Content-Type: application/json' \
+     -d '{"texts":["北京今天天气晴","Spring Boot 自动配置","上海明天有雨"],"namespace":"smoke"}'
+# {"count":3,"namespace":"smoke"}
+
+curl -s "http://localhost:8176/api/ai/embedding/search?query=北京天气&namespace=smoke"
+# {"query":"北京天气","topK":5,"count":2,"results":[
+#   {"id":"6e4f…","content":"北京今天天气晴","score":0.6831},
+#   {"id":"5dc9…","content":"上海明天有雨","score":0.1260}]}
+# 整改前：?query=香蕉 也返回全部三条，分数一个都没有
+
+curl -s -X POST http://localhost:8176/api/ai/agent/chat/tools -H 'Content-Type: application/json' \
+     -d '{"message":"帮我算 1-2-3"}'
+# {"content":"1-2-3 = -4","model":"qwen-max","totalTokens":null,"conversationId":null}
+# 整改前：1-2-3 = 2.00
+
+curl -s -X POST http://localhost:8176/api/ai/embedding/store -H 'Content-Type: application/json' -d '{}'
+# {"code":400,"message":"文本列表不能为空"}
+# 整改前：500，并把 NPE 原文 "Cannot invoke \"java.util.List.size()\" because \"texts\" is null" 吐给客户端
+
+curl -s -o /dev/null -w "%{http_code}\n" -X POST http://localhost:8176/api/ai/image/generate \
+     -H 'Content-Type: application/json' -d '{"prompt":"猫"}'
+# 501  整改前是 200 + {"images":[],"prompt":"一只猫","resolution":null}
+
+curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8176/hello
+# 404  整改前是 500 + "No static resource hello for request '/hello'."
+```
+
+完整的冒烟脚本（含每步预期输出）在 `HELP.md`。
+
+## 4. 类与约定
+
+```
+org.asura.ai.alibaba
+├── AsuraAiAlibabaApplication   只做启动
+├── config/
+│   ├── AiConfig                只注册 ResilientStore 一个 bean
+│   └── AiProperties            @ConfigurationProperties("asura.ai")，record
+├── controller/                 6 个：Agent / Chat / Embedding / Health / Image / Speech
+├── dto/
+│   ├── request/                6 个 record，默认值写在紧凑构造器
+│   └── response/               10 个 record
+├── entity/                     ConversationMemory / VectorDocument / VectorMatch，全 record
+├── exception/                  BusinessException + GlobalExceptionHandler
+├── service/                    7 个接口
+│   └── impl/                   7 个实现
+└── support/
+    ├── ResilientStore          Redis 优先、失败永久降级内存
+    ├── TextVectorizer          中文单字 + 二字组哈希，确定性
+    ├── CosineSimilarity        点积 / 模长，零向量返 0 不返 NaN
+    └── Calculator              递归下降求值，支持括号与一元负号
+```
+
+约定：
+
+- **出入参一律 record**，默认值写在紧凑构造器里，不写 `@Data + @Builder`（原因见第 5 节）。
+- **存储只走 `ResilientStore`**，业务代码不碰 `StringRedisTemplate`，这样"降级"只有一处实现。
+- **接口里不出现 Redis 字样**：`RedisVectorStoreService` 已改名 `VectorStoreService`，`VectorMatch` 取代内部类。
+- **未实现的接口抛 501**，不返回空壳成功。
+
+## 5. 关键实现说明
+
+**`spring-ai-alibaba-starter-dashscope` 的 optional 传递**
+
+`mvn dependency:tree` 里只有一堆 `spring-ai-autoconfigure-*`，没有 `spring-ai-model`。原因是 `spring-ai-alibaba-autoconfigure-dashscope` 把 `spring-ai-alibaba-dashscope` 声明为 `optional`，optional 的传递依赖不会再往下传。修法是在本模块显式声明：
+
+```xml
+<dependency>
+  <groupId>com.alibaba.cloud.ai</groupId>
+  <artifactId>spring-ai-alibaba-dashscope</artifactId>
+</dependency>
+<dependency>
+  <groupId>org.springframework.ai</groupId>
+  <artifactId>spring-ai-model</artifactId>
+</dependency>
+<dependency>
+  <groupId>org.springframework.ai</groupId>
+  <artifactId>spring-ai-client-chat</artifactId>
+</dependency>
+```
+
+版本由 BOM 管理，不写 `<version>`。少任何一个，症状都是启动时 `Failed to introspect Class [AgentConfig]` + `NoClassDefFoundError: ChatModel`。
+
+**`ResilientStore`：启动 ping 一次，运行期失败即永久降级**
+
+```java
+if (redisTemplate != null && ping()) { type = Type.REDIS; } else { type = Type.MEMORY; }
+```
+
+`ping()` 用 try-with-resources 关连接（整改前 `getConnection().ping()` 每启动一次泄漏一个连接）。之后每次读写都是 `if (type == REDIS) { try {…} catch (Exception e) { fallback(e); } }`，`fallback` 把 `volatile Type` 改成 MEMORY 并打一条 WARN，**不重试、不回切**。
+
+覆盖 `set/get/delete`、`pushList/trimList/rangeList`、`addToSet/removeFromSet/members` 三类结构，正好够对话记忆（list）和向量文档（set + string）用。降级是"单向"的：Redis 恢复后进程仍走内存，重启才会重新 ping。这是有意为之——回切会让两次请求之间的数据凭空消失，比一直用内存更难查。
+
+**对话记忆存 JSON list，不存 Java 对象**
+
+`MemoryServiceImpl` 把整个会话序列化成一个 JSON 数组存进 `asura:memory:{conversationId}`，`trimList` 靠 `LTRIM` 而不是"读出来改完塞回去"。整改前的写法是 `computeIfAbsent(...new ArrayList<>()).add()` 再 `memoryStore.put(...)`，前者对 `ArrayList` 非线程安全，后者把 list 引用换掉，并发写时对方的追加直接丢。
+
+**`TextVectorizer`：确定性哈希，不是随机数**
+
+中文按单字 + 相邻二字组切，英文数字按整词，每个 token 用 `hash & 0x7fffffff % DIMENSION` 落桶并带符号累加，最后 L2 归一化。同样的文本永远得到同样的向量，`北京天气` 与 `北京今天天气晴` 的相似度 0.68、与 `上海明天有雨` 只有 0.13——这个区分度足够演示"检索是检索而不是遍历"。
+
+整改前是 `Math.random()` 生成向量，`totalTokens=0`，`dimension` 硬编码 1024 且从不使用。那种实现下任何算法都排不出有意义的顺序。
+
+**`Calculator`：递归下降，不是按运算符 split**
+
+```
+expr   := term (('+'|'-') term)*
+term   := unary (('*'|'/') unary)*
+unary  := '-' unary | primary
+primary:= number | '(' expr ')'
+```
+
+整改前按 `+ - * /` 顺序 split 再递归求值，等于强制右结合：`1-2-3` 算成 `1-(2-3)=2`；而且 `Double.parseDouble("-5")` 在给 `-5+3` 切出空串片段时抛 `NumberFormatException`，被兜底成"计算错误，请检查表达式"。现在 `1-2-3 = -4`、`-5+3 = -2`，除零和非法字符抛 `IllegalArgumentException`，由调用方转成一句人话。
+
+**Jackson 3 + `-parameters` 会吃掉字段初始值**
+
+`ImageRequest.resolution` 默认 `"1024x1024"`，实测接口回 `null`。原因是 Boot 4 的 Jackson 3 优先用 `-parameters` 编出来的全参构造器反序列化，`@Data` 的字段初始值走的是无参构造器，根本轮不到。`@Builder` 加 `@Builder.Default` 能救 builder，救不了反序列化。统一改 record + 紧凑构造器后默认值稳定生效。
+
+**`ObjectProvider.getIfAvailable()` 在 bean 创建失败时抛异常**
+
+想让无 Key 时 `/api/ai/chat` 返回 503，直觉写法是 `chatClientBuilder.getIfAvailable()` 拿不到就返 503。实际在 bean 定义存在但创建失败（缺 `ChatModel`）时它抛 `UnsatisfiedDependencyException`，503 变成 500。
+
+```java
+private ChatClient requireClient() {
+    try {
+        return builder.getIfAvailable();   // 取 bean 的动作也要包在 try 里
+    } catch (Exception e) {
+        throw new BusinessException(HttpStatus.SERVICE_UNAVAILABLE, "未配置 AI_DASHSCOPE_API_KEY");
+    }
+}
+```
+
+**未实现的功能必须返回 501**
+
+图像和语音是纯占位。整改前 `/api/ai/image/generate` 返回 `200 + {"images":[]}`，`/api/ai/speech/tts` 返回 200 + 100 个零字节的 Base64（`"AAAA…=="`），客户端拿不到任何错误信号。现在 `ImageServiceImpl` / `SpeechServiceImpl` 直接抛 501，`/api/ai/agent/info` 里这两项标 `NOT_IMPLEMENTED`，天气工具标 `mock: true`。
+
+**`conversationId` 必须回填**
+
+`ChatResponse` 的 builder 少写了一个字段，`/api/ai/chat` 永远返回 `conversationId: null`，客户端没法续聊。现在 service 层生成 id 后原样带出来，`totalTokens` 也从 `getMetadata().getUsage().getTotalTokens()` 取（`Integer`，无 Key 时为 null）。
+
+## 6. 配置项
+
+| 配置 | 默认 | 说明 |
+| --- | --- | --- |
+| `server.port` | `8176` | 原来 8080，被本机进程占用 |
+| `spring.ai.dashscope.api-key` | 空 | 来自 `AI_DASHSCOPE_API_KEY`，空则必须用 `local` profile |
+| `spring.ai.dashscope.chat.options.model` | `qwen-max` | |
+| `spring.ai.dashscope.chat.options.temperature` | `0.7` | |
+| `spring.ai.dashscope.chat.options.max-tokens` | `2048` | |
+| `spring.data.redis.host` / `port` | `localhost:6379` | 支持 `REDIS_HOST` / `REDIS_PORT`，连不上降级内存 |
+| `spring.data.redis.timeout` / `connect-timeout` | `1s` | 太短会误判降级，太长会让启动卡住 |
+| `asura.ai.version` | `1.0.0-SNAPSHOT` | `/api/health` 回显 |
+| `asura.ai.memory.max-history` | `50` | 单会话保留消息数，超出丢最早 |
+| `asura.ai.vector.dimension` | `256` | 哈希向量维度，改了历史向量全部失效 |
+| `management.endpoints.web.exposure.include` | `health,info` | 不暴露 env/beans |
+| `logging.level.org.asura.ai.alibaba` | `DEBUG` | 生产改 `INFO` |
+
+`spring.autoconfigure.exclude` 排除了 8 个 dashscope 自动配置：`AudioSpeech`、`AudioTranscription`、`Image`、`Video`、`Rag`、`Rerank`、`Agent`、`MultimodalEmbedding`。`local` profile 再排除 `DashScopeChatAutoConfiguration` 与 `DashScopeEmbeddingAutoConfiguration`。
+
+整改前还排除了 `ElasticsearchVectorStoreAutoConfiguration`——本模块根本没引 Elasticsearch。
+
+## 7. 测试
+
+```bash
+mvn -B -pl asura-ai-alibaba -am test                 # 56 条
+mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 9 条
+```
+
+| 测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `CalculatorTest` | 11 | 左结合、一元负号、括号嵌套、小数、除零、非法字符、空串 |
+| `TextVectorizerTest` | 8 | 同文本同向量、维度固定、L2 归一化、空串零向量、中英混合 |
+| `MemoryServiceImplTest` | 7 | 追加、trim 上限、删除返回值、未知会话返回空、存储介质上报 |
+| `VectorStoreServiceImplTest` | 8 | 写入计数、namespace 隔离、排序正确、topK 截断、空库返回空、分数过滤 |
+| `AgentServiceImplTest` | 7 | 三个工具路由、`帮我算` 命中、天气 mock 标注、无命中落回对话 |
+| `ChatServiceImplTest` | 1 | 无 `ChatClient` 时抛 503 |
+| `AiApiTest` | 13 | 400 五类、404、405、415、501 两个、health 字段、info 的 mock 标记 |
+| `AsuraAiAlibabaApplicationTests` | 1 | 上下文加载 |
+| `AsuraAiAlibabaIT` | 9 | 真启动：health、store→search 端到端、计算器两个算式、501、404、无 Key 503 |
+
+`VectorStoreServiceImplTest` 和 `AsuraAiAlibabaIT` 是这一批里最值得抄的：前者钉住"分数必须按相似度降序，不相关的必须被过滤"，后者钉住"没有 API Key 时应用能起来，且对话类接口是 503 不是 500"——这两条正好是整改前最容易假装通过的地方。
+
+单测和 IT 都加 `@ActiveProfiles("local")`，否则 CI 上没有 Key 时整个测试套件起不来。
+
+## 8. 踩过的坑
+
+- **`spring-ai-alibaba-dashscope` 是 optional**：编译过、打包过、启动 `NoClassDefFoundError: ChatModel`。必须显式声明 3 个坐标。
+- **dashscope 自动配置强制要 Key**：`DashScopeAudioSpeechAutoConfiguration` 等 11 个类在 key 空时抛异常，一个用不到的语音配置也能顶死整个应用。
+- **`ObjectProvider.getIfAvailable()` 会抛异常**：bean 定义在、创建失败时不返回 null，503 会变成 500。
+- **Jackson 3 + `-parameters` 丢字段初始值**：`@Data`/`@Builder` 都救不了反序列化，用 record + 紧凑构造器。
+- **`@RequestBody Map<String,Object>` 强转**：少个字段就是 NPE，而且 NPE 原文会漏给客户端。
+- **`@NotBlank` 不生效**：controller 漏了 `@Valid`，校验注解是纯装饰。
+- **`Exception.class` 兜底吞 `NoResourceFoundException`**：路径写错被报成 500"系统内部错误"，`/hello` 就是这么来的。
+- **向量用 `Math.random()`**：看着有结果，实际是随机排序，任何算法都验不出来。
+- **检索接口把 query 扔掉**：只打了一条日志，然后取 `members` 前 topK 个。`?query=香蕉` 返回全部三条。
+- **`namespace` 读了不用**：所有数据挤在一个 key 空间里。
+- **按运算符 split 求值**：`1-2-3` 得 2，`-5+3` 直接抛异常。
+- **`ScriptEngineManager.getEngineByName("JavaScript")`**：Java 15 起没有 Nashorn，返回 null 后紧跟 NPE，而且是个没人调用的私有方法。
+- **假持久化**：`storageType` 字段写 REDIS，数据全在 `ConcurrentHashMap`，重启就没了。
+- **`getConnection().ping()` 不关连接**：每启动一次泄漏一个。
+- **`computeIfAbsent(...new ArrayList<>()).add()`**：对 `ArrayList` 非线程安全，高并发下会丢消息。
+- **`trimHistory` 用 `put` 换 list 引用**：并发追加的那条会凭空消失。
+- **未实现功能返回 200 + 空壳**：图像回空数组、语音回零字节 Base64，客户端无法感知失败。
+- **`((ChatServiceImpl) chatService).chatWithMemory(...)`**：接口没声明方法，controller 里硬转实现类。
+- **端口 8080 被占**：本机一个 surefire 进程常驻，改 8176。
