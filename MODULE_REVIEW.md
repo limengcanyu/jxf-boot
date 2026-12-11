@@ -2812,6 +2812,87 @@ jar 里只有一堆 `spring-ai-autoconfigure-*`，没有 `spring-ai-model`。
 - **无 Key 时必须用 `local` profile 才能启动**，这是 dashscope starter 的硬约束（自动配置在 key 空时抛异常），
   不是模块设计选择。`/api/health` 的 `dashscope: MISSING` 只在 local 档下有意义。
 
+### 4.8 knife4j 版本冲突收尾
+
+第 5 节第 6 条留的问题：`asura-bom` 同时管着 `knife4j-openapi3-jakarta-spring-boot-starter:4.5.0`
+和 `springdoc-openapi-starter-webmvc-ui:3.2.1`，当时推测 `asura-knife4j` 会踩与 `asura-restful`
+相同的坑，但没验证。本轮把它验证到底，同时把模块按第 3 节流程整改。
+
+#### asura-knife4j
+
+**原状**：405 行、9 个类；端口 8080（被本机进程占用）；`src/test` 只有 `contextLoads`；
+`README.md` 两行，只写着"访问 http://localhost:8080/doc.html"。
+
+**问题（实测确认）**：
+
+- **`knife4j.enable=true` 时 `/v3/api-docs` 必然 500**，且是运行期错误，启动完全正常：
+
+  ```
+  NoSuchMethodError: 'java.util.List org.springdoc.core.properties.SpringDocConfigProperties.getGroupConfigs()'
+  ```
+
+  `javap` 定位到 `Knife4jOpenApiCustomizer.addOrderExtension()` 里的
+  `invokevirtual ... getGroupConfigs:()Ljava/util/List;`，而 springdoc 3.2.1 的签名是
+  `()Ljava/util/Set;`。返回类型属于方法描述符，`invokevirtual` 在链接期就失败。
+  `customise()` 第一句是 `if (!isEnable) return`，所以默认 false 时整段增强早返回——
+  这就是"平时看着好好的、一开就炸"的原因。
+- **第 6 条里"升级 knife4j"这个选项不成立**：Maven Central 上该 artifact 最新就是 **4.5.0**，
+  没有 `4.6.0`，也没有任何声明支持 springdoc 3.x 的版本。
+- **配置实际只有一个 `dev` 档**：`application.properties` 全文一行 `spring.profiles.active=dev`，
+  真正配置在 `application-dev.properties`；`spring.application.name=spring-boot-knife4j` 与包名不符。
+- **`logging.level.com.spring.boot.knife4j=DEBUG`** 指向一个不存在的包，这条从来没生效。
+- **`springdoc.swagger-ui.enabled=false` 会打断 knife4j UI**：为消掉两条启动 WARN 而关掉 swagger-ui，
+  `/v3/api-docs/swagger-config` 直接 404（该端点随 swagger-ui 装配），UI 页面能打开但列表为空。
+- **两个字段完全相同的信封类并存**：`Rest<T>` 与 `RestMessage`（`data` 是 `Object`），
+  前者还带一套没有出处的 `errCode=8200`，`Rest.java` 顶部留着 knife4j 官方 demo 的
+  "Zhejiang BYCDAO Technology" 版权头。
+- **`@RequestMapping("/allMethod")` 不带 method**：所有 HTTP 方法都命中同一个方法，
+  而它要演示的"相同 url 不同 method"根本没有第二个方法，演示是空的。
+- **`@Parameter` 全部挂在方法上**：文档里参数不归属任何位置，显示成方法级孤立参数；
+  `puttest(String code)` 不写 `@RequestParam`，能跑但文档里没有这个参数。
+- **`ApiResponseController` 的 POST 与 PUT 两段代码完全相同**（复制粘贴），入参 `rr` 收进来直接丢掉，
+  返回写死"阿里妈妈/董事长/2011/2018"。
+- **`reqbody` / `reqbody1` / `reqbody2`** 三个方法名不带任何信息；`TestController` 用 Guava
+  `ImmutableMap` 只为拼一个三键 map。
+- **无异常出口**：500 回 Boot 默认体（`timestamp/status/error/path`），与业务响应两套结构。
+
+**处置**：
+
+- 端口改 **8177**。
+- 配置合并为 `application.yaml`，删掉 `application.properties` + `application-dev.properties` 两个文件；
+  `knife4j.enable: false` 显式写死并留注释说明原因；`springdoc.swagger-ui.enabled: true` 显式写死
+  并留注释说明**不能关**；日志级别改 `org.asura.knife4j`。
+- pom 显式声明 `springdoc-openapi-starter-webmvc-ui`（让"版本由 BOM 决定"可见），
+  补 `spring-boot-webmvc-test`/`restclient`/`resttestclient`。
+- `common` 包 → `dto`；`Rest` + `RestMessage` 合并为泛型 `ApiResult<T>`（`ok`/`fail` 两个工厂，
+  业务码 0 表示成功）；`ReqEntity` → `PersonRequest` 并补 `@NotBlank`；
+  `SwaggerConfiguration` → `OpenApiConfig`，`servers.url` 从 `server.port` 拼。
+- `MethodController` 在同一路径 `/api/methods/profile` 上挂 GET/POST/PUT/DELETE 四个方法，
+  真正演示"同 url 多 method"。
+- `TestController` 重写为五种绑定各一个方法（`@PathVariable`/`@RequestParam`/`@RequestHeader`/
+  `@RequestBody`/`@ModelAttribute`），`@Parameter` 全部移到参数上，删 Guava。
+- `ApiResponseController` 两个方法都返回真实入参，PUT 增加一条业务校验走 400 统一出口。
+- 新增 `exception/` 包，补 400/404/405/415/500 分支，500 只回固定文案。
+- `README.md` 重写（8 节），`knife4j.enable` 这条限制写在开头引用块里。
+- 新增测试 11 单元 + 6 集成。
+
+**实测结论**：
+
+- `mvn test` 11 条全绿；`verify -Pintegration` 17 条全绿（11 + 6）；结构检查合规。
+- 默认配置真机启动：`/v3/api-docs` 200、`/doc.html` 200、`/v3/api-docs/swagger-config` 200。
+- `--knife4j.enable=true` 重启后 `/v3/api-docs` **500**，日志抛上述 `NoSuchMethodError`——
+  整改后复验一次，确认这是上游版本问题，不是本模块配置能绕开的。
+- 同路径四个 method 各返回自己的名字（`GET`/`POST`/`PUT`/`DELETE`）；文档里该路径下
+  `.get/.post/.put/.delete` 四个键都在。
+- 状态码：缺字段 400、乱路径 404、GET 打到只接受 POST 的接口 405、`text/plain` 415，
+  全部返回 `ApiResult` 结构而不是 Boot 默认体。
+
+**第 5 节第 6 条的裁决**：三个候选里，**"升级 knife4j"不存在可行版本**（最新 4.5.0），
+**"删除模块"没必要**（UI 部分完全可用，且 `asura-restful` 用的是官方 swagger-ui，两者不重复），
+所以采取第四条路：**保留 knife4j 的 UI、关掉它的服务端增强，把这个边界写成可验证的文档**。
+`asura-restful` 已改用官方 springdoc，不受影响；`asura-example` 虽引了 knife4j starter 但没开
+`knife4j.enable`，行为不变。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
@@ -2831,13 +2912,11 @@ jar 里只有一堆 `spring-ai-autoconfigure-*`，没有 `spring-ai-model`。
    本地跑不起来还会把数据写过去。已按此规范改为 `REDIS_HOST`/`REDIS_PORT` + `localhost:6380`。
 4. 批次顺序是否按 4.1 → 4.5 执行——已按此执行完毕，4.5 已完结，新增 4.6 承接遗留缺陷
 5. Excel 能力归属——已定：统一 `asura-fastexcel`（4.5 删除 `asura-poi`），POI 仅作为其传递依赖存在
-6. `asura-knife4j` 与 knife4j/springdoc 版本冲突——**未验证，本轮未处理**。
-   `asura-bom` 里同时管着 `knife4j-openapi3-jakarta-spring-boot-starter:4.5.0` 和
-   `springdoc-openapi-starter-webmvc-ui:3.2.1`。`asura-restful` 实测证明这两者不能共存：
-   knife4j 4.5.0 按 springdoc 2.x 编译，把传递依赖顶到 3.x 后 `/v3/api-docs` 直接
-   `NoSuchMethodError: SpringDocConfigProperties.getGroupConfigs()`。`asura-knife4j` 是
-   专门演示 knife4j 的模块，大概率踩同一个坑，但它不在 4.7 批范围内。走到时需要决定：
-   升级 knife4j（4.6.0+ 才支持 springdoc 3.x）、或整体换官方 springdoc、或删除该模块。
+6. `asura-knife4j` 与 knife4j/springdoc 版本冲突——已定，见 **4.8**。
+   `asura-restful` 早已换官方 springdoc，不受影响。`asura-knife4j` 实测确实踩同一个坑，但**只在
+   `knife4j.enable=true` 时触发**（默认 false 时增强早返回，`/v3/api-docs` 与 `/doc.html` 都正常）。
+   原条目里"升级 knife4j 到 4.6.0+"这个选项**不存在**：Maven Central 上该 artifact 最新就是 4.5.0。
+   最终裁决：保留 UI、关掉服务端增强，把边界写进 README 并用测试钉住。
 7. SkyWalking agent 对 Spring Framework 6/7 的适配——**上游限制，只能等**。
    agent 9.8.0 的 Spring MVC 插件最高 `5.x`，Boot 4 上实测 `NOT_INSTRUMENTED`
    （见 `#### asura-skywalking`）。升级 agent 后应重新验证 `/api/trace` 是否变成 `TRACED`。

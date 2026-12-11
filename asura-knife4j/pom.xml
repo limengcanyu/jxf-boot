@@ -19,16 +19,39 @@
             <type>pom</type>
         </dependency>
 
+        <!-- knife4j 4.5.0 的服务端增强（Knife4jOpenApiCustomizer）按 springdoc 2.x 编译，
+             调用 SpringDocConfigProperties.getGroupConfigs()Ljava/util/List;，
+             而 springdoc 3.2.1 里该方法已改成返回 Set。
+             所以 knife4j.enable 必须保持 false：UI 仍可用，增强一开 /v3/api-docs 就 NoSuchMethodError。
+             详见 README 第 5 节 -->
         <dependency>
             <groupId>com.github.xiaoymin</groupId>
             <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
         </dependency>
 
-        <!-- javax.validation.constraints Exception -->
-<!--        <dependency>-->
-<!--            <groupId>javax.validation</groupId>-->
-<!--            <artifactId>validation-api</artifactId>-->
-<!--        </dependency>-->
+        <!-- 显式声明：knife4j 传递的是 springdoc 2.x 的坐标，靠 BOM 顶到 3.2.1 才与 Boot 4 兼容。
+             写在这里是为了让"版本由谁决定"一眼可见，不要在这加 <version> -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- TestRestTemplate 在 Boot 4 拆成独立模块，且依赖 spring-boot-restclient 的 RestTemplateBuilder -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-restclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
 </project>

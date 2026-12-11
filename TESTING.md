@@ -215,6 +215,15 @@
   对话类接口是 503 而不是 500"，因为 `ObjectProvider.getIfAvailable()` 在 bean 创建失败时抛异常而非返回 null，
   这个 500 只会出现在真实启动里。两个测试类都加 `@ActiveProfiles("local")`，
   否则 CI 上没有 Key 时整个套件起不来。
+- `asura-knife4j`：已整改完成，`ApiDocsTest`(10) 单元 + `AsuraKnife4jIT`(6) 集成。
+  可作**"给文档端点本身写测试"**的参考样例：`sameUrlIsSplitByHttpMethod` 断言的不是
+  "`/api/methods/profile` 这个路径存在"，而是"这个路径下 `get`/`post`/`put`/`delete` 四个键都在"。
+  只断言路径存在的话，退回成单个不带 method 的 `@RequestMapping` 也能过——而那正是整改前的状态，
+  一个 url 只挂一个方法，"同 url 多 method"的演示是空的。
+  另一条边界：`/doc.html` 与 `/webjars/**` 是静态资源，在 DispatcherServlet 映射之外，
+  MockMvc 下必然 404，只能在 `RANDOM_PORT` 的 IT 里断言；`docHtmlResourcesReachable` 还会从
+  `doc.html` 里正则抠出真实带 hash 的 `webjars/js/app.*.js` 再请求一次，
+  用来区分"静态页在"和"静态页引用的资源也在"。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

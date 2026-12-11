@@ -34,7 +34,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
 | `asura-restful` | Spring MVC、springdoc | RESTful 接口规范：统一响应体、统一异常出口（400/404/405/415/500）、`PageSupport` 分页越界返回空列表、`@JsonFormat` 修 `LocalDateTime`；文档换掉 knife4j（4.5.0 与 springdoc 3.x 不兼容导致 `/v3/api-docs` 500）改用官方 springdoc（端口 8141，context-path `/api`） |
-| `asura-knife4j` | Knife4j（OpenAPI 3） | 接口文档集成与分组配置 |
+| `asura-knife4j` | Knife4j 4.5.0（OpenAPI 3）、springdoc 3.2.1 | 演示 knife4j 在 Boot 4 上的可用边界：UI（`/doc.html`）与服务端增强分开看——`knife4j.enable=true` 时 `Knife4jOpenApiCustomizer` 按 springdoc 2.x 的方法描述符调用 `getGroupConfigs()`，`/v3/api-docs` 必然 `NoSuchMethodError`，故保持 false 只用 UI；同 url 四 method、五种参数绑定、`@ApiResponses`/`@Schema` 用法各一例（端口 8177） |
 | `asura-http-client` | RestTemplate、OkHttp 5 | HTTP 调用示例：单一启动类同开 HTTPS 9527 + 明文 8082；`Resource` 三种读法与路径穿越拦截；`TestRestTemplate` 集成验证（端口 9527/8082） |
 | `asura-sse` | Spring MVC SSE | 订单状态推送：连接注册、心跳保活、发送失败即注销、Last-Event-ID 断线补发（端口 8103） |
 | `asura-ssl` | HttpsUrlConnection、RestTemplate | 单向 TLS：服务端自签 p12 + 客户端独立信任库校验、可选并行明文端口；反向断言证明证书校验未被绕过（端口 8146） |

@@ -1,61 +1,77 @@
 package org.asura.knife4j.controller;
 
-import com.google.common.collect.ImmutableMap;
-import org.asura.knife4j.common.ReqEntity;
-import org.asura.knife4j.common.RestMessage;
-import io.swagger.v3.oas.annotations.tags.Tag;
-import io.swagger.v3.oas.annotations.Parameter;
-import io.swagger.v3.oas.annotations.Parameters;
-import io.swagger.v3.oas.annotations.Operation;
-import org.springframework.web.bind.annotation.*;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
-@Tag(name = "测试用例")
+import jakarta.validation.Valid;
+
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import org.asura.knife4j.dto.ApiResult;
+import org.asura.knife4j.dto.PersonRequest;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 演示五种参数绑定方式在文档里的差异，这是 OpenAPI 生成最容易出错的地方。
+ *
+ * <p>整改前的问题：{@code @Parameter} 全部写在方法上而不是参数上（文档里参数挂不到具体位置，
+ * 显示成一个方法级的孤立参数）；{@code puttest(String code)} 没写 {@code @RequestParam}，
+ * 靠隐式绑定也能跑，但文档里没有这个参数；{@code reqbody} / {@code reqbody1} / {@code reqbody2}
+ * 三个名字不带任何信息；还有一处 {@code ImmutableMap}（Guava）只为拼一个三键 map。
+ */
+@Tag(name = "参数绑定", description = "@PathVariable / @RequestParam / @RequestHeader / @RequestBody / @ModelAttribute")
 @RestController
 @RequestMapping("/api/test")
 public class TestController {
 
-    @Operation(summary = "puttest", description = "puttest测试说明2")
-    @PutMapping(value = "/puttest")
-    @Parameter(name = "code", description = "code")
-    public RestMessage puttest(String code) {
-        return new RestMessage(code);
+    @Operation(summary = "路径参数", description = "GET /api/test/path/{id}，参数位置 path")
+    @GetMapping("/path/{id}")
+    public ApiResult<Map<String, Object>> path(
+            @Parameter(description = "资源 ID", example = "42", in = ParameterIn.PATH)
+            @PathVariable Long id) {
+        return ApiResult.ok(Map.of("id", id));
     }
 
-    @Operation(summary = "deletetest", description = "deletetest测试说明2")
-    @DeleteMapping(value = "/deletetest")
-    @Parameter(name = "code", description = "code")
-    public RestMessage deletetest(@RequestParam(value = "code") String code) {
-        return new RestMessage(code);
+    @Operation(summary = "查询参数", description = "GET /api/test/query?keyword=&page=&size=，参数位置 query")
+    @GetMapping("/query")
+    public ApiResult<Map<String, Object>> query(
+            @Parameter(description = "关键词", example = "knife4j") @RequestParam String keyword,
+            @Parameter(description = "页码，从 1 开始", example = "1") @RequestParam(defaultValue = "1") int page,
+            @Parameter(description = "每页条数", example = "10") @RequestParam(defaultValue = "10") int size) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("keyword", keyword);
+        body.put("page", page);
+        body.put("size", size);
+        return ApiResult.ok(body);
     }
 
-    @PostMapping("/reqbody")
-    @Operation(summary = "RequestBody接口类型", description = "RequestBody测试接口,实体类型")
-    public RestMessage reqbody(@RequestBody ReqEntity reqEntity) {
-        return new RestMessage(reqEntity);
+    @Operation(summary = "请求头", description = "GET /api/test/header，参数位置 header")
+    @GetMapping("/header")
+    public ApiResult<Map<String, Object>> header(
+            @Parameter(description = "调用方标识", example = "demo-client", in = ParameterIn.HEADER)
+            @RequestHeader("X-Client-Id") String clientId) {
+        return ApiResult.ok(Map.of("clientId", clientId));
     }
 
-    @PostMapping("/reqbody2")
-    @Operation(summary = "RequestBody接口类型2", description = "RequestBody测试接口2-string类型")
-    public RestMessage reqbody2(@RequestBody String reqEntity) {
-        return new RestMessage(reqEntity);
+    @Operation(summary = "JSON 请求体", description = "POST /api/test/body，application/json")
+    @PostMapping("/body")
+    public ApiResult<PersonRequest> body(@Valid @RequestBody PersonRequest request) {
+        return ApiResult.ok(request);
     }
 
-    @PostMapping("/reqbody1")
-    @Operation(summary = "ModelAttribute", description = "ModelAttribute类型参数")
-    public RestMessage reqbody1(@ModelAttribute ReqEntity reqEntity) {
-        return new RestMessage(reqEntity);
-    }
-
-    @PostMapping("/reqbody3")
-    @Operation(summary = "header参数", description = "header参数")
-    @Parameters({
-            @Parameter(name = "code", description = "code"),
-            @Parameter(name = "headerparam", description = "headerparam"),
-            @Parameter(name = "page", description = "page"),
-            @Parameter(name = "page1", description = "page1")
-    })
-    public RestMessage reqbody3(@RequestHeader(value = "headerparam") String headerparam, @RequestParam(value = "code") String code,
-                                @RequestParam(value = "page") int page, @RequestParam(value = "page1") Long page1) {
-        return new RestMessage(ImmutableMap.of("code", code, "header", headerparam, "page", page, "page1", page1));
+    @Operation(summary = "表单绑定", description = "POST /api/test/form，application/x-www-form-urlencoded")
+    @PostMapping("/form")
+    public ApiResult<PersonRequest> form(@Valid @ModelAttribute PersonRequest request) {
+        return ApiResult.ok(request);
     }
 }
