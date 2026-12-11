@@ -239,6 +239,21 @@
   "空 body + 200 还是 404"这种差异——而这正是整改前的问题所在。
   ⑤**`recordStats` 是开关，要用测试钉住**：关掉后 `requestCount` 必须为 0，否则"监控里全是 0"
   会被误判成"没流量"。
+- `asura-disruptor`：已整改完成，`MessageProcessingTest`(3) + `DisruptorConfigTest`(3) +
+  `DisruptorPipelineTest`(3) + `DisruptorControllerTest`(4) 单元，共 13 条。
+  可作**"并发/时序类测试怎么写才不 flaky"**的参考样例：
+  ①**别对"第几次被拒"做假设**。原用例是"buffer 4、发 4 条、第 5 条必被拒"，它隐含"消费者一个字都没取走"
+  这个前提——消费者可能在两次 publish 之间取走第一条、让一个槽提前释放，慢机器上就偶发失败。
+  现在是一路发到抛异常为止，只断言"确实被拒了，且被拒前写入不超过环容量"。
+  ②**"异常后链路不中断"要单独测**。Disruptor 默认的 `FatalExceptionHandler` 会让消费者线程直接退出，
+  之后消息全堆积且接口看不出来。用例让第 3 条消息抛异常，断言 4/5/6 仍被消费——
+  只测"正常路径全消费"发现不了这个默认行为。
+  ③**429 走真机很难构造**（1024 的环、消费又是纯计数，压不满）。把断言拆成两半：
+  `bufferFullMapsTo429` 直接调 handler 验证映射规则，`rejectsWhenFull` 用 buffer 4 验证缓冲区真的会满。
+  这比写一个"并发压测然后期待 429"的用例稳定得多。
+  ④**配置校验值得测**：环大小非 2 的幂不会抛异常，只会让 `sequence & (size-1)` 取到错的槽，
+  表现为偶发丢消息。`DisruptorConfigTest` 直接调 `messageDisruptor(...)` 断言启动失败，
+  不需要起 Spring。
 - `asura-hazelcast`：已整改完成，`CounterServiceTest`(5) + `CounterControllerTest`(5) 单元，
   `HazelcastContextIT`(3) + `ClusterShareIT`(3) 集成。可作**"测分布式语义、别让假分布式变假绿"**的参考样例：
   ①**最危险的是"每个用例都绿"**。单机配置下两个进程各自是独立集群，所有接口返回 200、日志全正常，

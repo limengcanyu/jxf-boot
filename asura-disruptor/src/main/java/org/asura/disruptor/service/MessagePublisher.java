@@ -1,17 +1,17 @@
 package org.asura.disruptor.service;
 
+import java.util.concurrent.atomic.AtomicLong;
+
 import com.lmax.disruptor.RingBuffer;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.disruptor.event.MessageEvent;
+import org.asura.disruptor.exception.BufferFullException;
 import org.springframework.stereotype.Service;
-
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 消息发布入口。
  *
- * 用 tryPublishEvent 而不是 next()：next() 在环满时会一直自旋等待，
+ * <p>用 {@code tryPublishEvent} 而不是 {@code next()}：{@code next()} 在环满时会一直自旋等待，
  * 请求线程被拖住，QPS 一高就把 Tomcat 线程池耗尽。满了直接拒绝，让调用方决定重试还是降级。
  */
 @Slf4j
@@ -38,13 +38,17 @@ public class MessagePublisher {
 
         if (!published) {
             log.warn("环形缓冲区已满，拒绝消息 id={} type={}", id, type);
-            throw new RejectedExecutionException("Disruptor 缓冲区已满，拒绝消息 type=" + type);
+            throw new BufferFullException("Disruptor 缓冲区已满，拒绝消息 type=" + type);
         }
         return id;
     }
 
     public long remainingCapacity() {
         return ringBuffer.remainingCapacity();
+    }
+
+    public int bufferSize() {
+        return ringBuffer.getBufferSize();
     }
 
     private record Outbound(long id, String type, String payload, long receivedAt) {

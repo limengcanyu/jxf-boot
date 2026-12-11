@@ -3011,12 +3011,58 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
   `goods/100` 200、`goods/9999` 404；手动缓存 PUT→GET 200→DELETE→GET 404；
   `DELETE /api/cache/noSuchCache` 返回 `{"error":"cache-not-configured","cache":"noSuchCache"}` + **404**。
 
+#### asura-disruptor
+
+**审计发现**：
+
+- **端口 8080**，本机跑不起来。
+- **429 是从 JDK 的 `RejectedExecutionException` 硬 catch 出来的**。这个异常同时被线程池、
+  `TaskExecutor`、`CompletableFuture` 使用，`catch` 的边界很容易慢慢扩大，把无关的拒绝也吞成 429。
+- **空 `type` 能进环**。消费端只能看到一条无类型消息，统计里既不算成功也不算失败。
+- **`/stats` 返回裸 `Map`**，字段名靠字符串拼，没有类型约束。
+- **`PublishRequest` 是 controller 里的嵌套 record**，与其他模块"请求体放 `dto`"的约定不一致；
+  controller 还在 `web/` 包。
+- **`DisruptorProperties` 标 `@Component`**，bean 注册依赖包扫描路径。
+- **`rejectsWhenFull` 有真实的时序假设**：写死"buffer 4、发 4 条、第 5 条必被拒"。消费者可能在两次
+  publish 之间取走第一条、让一个槽提前释放，慢机器上会偶发失败。
+- 无接口层测试（202/400/429 三个状态码一个都没测）。
+
+**整改内容**：
+
+- 端口 8080 → **8179**；`application.properties` 合并为 `application.yaml`。
+- 新增 `exception/BufferFullException`，`MessagePublisher` 改抛它；
+  新增 `exception/GlobalExceptionHandler`：`BufferFullException` → **429**、
+  `IllegalArgumentException` → **400**，不拦 `Exception`。
+- controller 手工校验 `type` 非空（不引 validation：`asura-webmvc-deps` 只带 `starter-web`，
+  标 `@NotBlank` 也不生效，反而误导）。
+- 新增 `dto/PublishRequest`、`dto/DisruptorStatsResponse`、`dto/ErrorResponse`；
+  `/stats` 从裸 `Map` 改为 record。
+- `web/` → `controller/`；`DisruptorProperties` 去 `@Component`，改由
+  `DisruptorConfig` 的 `@EnableConfigurationProperties` 引入。
+- `DisruptorConfig` 的环大小校验补注释说明"为什么必须是 2 的幂"（`sequence & (size-1)` 取下标）。
+- `MessagePublisher` 增加 `bufferSize()`，供 `/stats` 返回真实环大小。
+- `rejectsWhenFull` 改为"一路发到被拒为止"，只断言"发生了拒绝且写入不超过环容量"，去掉时序假设。
+- 新增 `consumerExceptionDoesNotStopPipeline`（3 号消息抛异常，4/5/6 仍被消费）。
+- pom 加 `spring-boot-webmvc-test`；`README.md` 59 行重写为 8 节。
+- 测试 5 条 → **13 条**。
+
+**实测结论**：
+
+- `mvn test` 13 条全绿；结构检查合规。
+- 真机 8179：`POST /api/disruptor/messages` → 202 + `{"id":1,"status":"accepted"}`；
+  空 type → 400 + `{"error":"bad-request","message":"type 不能为空"}`；
+  `type=fail` 后 `/stats` 为 `{"processed":1,"failed":1,"remainingCapacity":1024,"bufferSize":1024}`；
+  随机路径 404。启动日志确认 `Disruptor 启动完成 bufferSize=1024 waitStrategy=SLEEPING`。
+- 429 的真机路径没构造出来（消费太快，1024 的环压不满），由
+  `DisruptorControllerTest.bufferFullMapsTo429` 直接验证映射规则、
+  `DisruptorPipelineTest.rejectsWhenFull` 验证缓冲区真的会满。
+
 ### 4.11 早期批次剩余模块
 
 | 模块 | 现状 | 下一步 |
 | --- | --- | --- |
 | `asura-caffeine` | 已完成，见 4.10 | — |
-| `asura-disruptor` | 344 行、2 个测试类、端口 8080、README 59 行 | 待整改 |
+| `asura-disruptor` | 已完成，见 4.10 | — |
 | `asura-hutool` | 165 行、1 个测试类、端口 8080、README 32 行 | 待整改 |
 | `asura-jackson` | 177 行、2 个测试类、端口 8080、README 29 行 | 待整改 |
 | `asura-tree` | 391 行、2 个测试类、端口 8080、README 51 行 | 待整改 |

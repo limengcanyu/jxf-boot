@@ -3,11 +3,16 @@ package org.asura.disruptor.config;
 import lombok.Getter;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.stereotype.Component;
 
+/**
+ * Disruptor 的可调项。
+ *
+ * <p>不标 {@code @Component}：由 {@link DisruptorConfig} 上的 {@code @EnableConfigurationProperties}
+ * 显式引入。用 {@code @Component} + 组件扫描时，"它是不是 bean"取决于包扫描路径，
+ * 换个启动类或加了扫描限制就悄悄失效。
+ */
 @Getter
 @Setter
-@Component
 @ConfigurationProperties(prefix = "asura.disruptor")
 public class DisruptorProperties {
 
