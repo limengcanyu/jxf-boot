@@ -2436,6 +2436,74 @@ heartbeat 日志：`定时任务线程的 Locale：zh_CN（线程 scheduled-i18n
 0 失败 0 错误 0 跳过，BUILD SUCCESS（4:42）**。
 主代码 `System.out` 从 48 处 / 20 文件 / 7 模块降到 **28 处 / 11 文件 / 6 模块**。
 
+#### asura-fastexcel
+
+**原状**：23 个 java 文件、主代码 1883 行；`src/test` 只有一个 `contextLoads`；无 README；
+`application.yml` 只有 `spring.application.name`，没有 `server.port`（默认 8080，被本机另一个项目占着）。
+主代码 `System.out` 20 处，分布在 7 个文件。
+
+**问题（全部实测确认）**：
+
+- **两个接口是空壳**：`GET /api/excel/hello` 返回 `ResponseEntity.badRequest().body("hello")`，
+  `POST /api/excel/upload` 收了文件直接 `badRequest("hello")`——实测 HTTP 400，body 是 `hello`。
+- **`uploadFullConfigBom` 恒 400**：controller 里留了一段"模拟动态列校验错误"的调试代码，
+  `forEach` 把每行的 `partNumber` 置成 `null` 再校验，而 `OrderExcelDynamicColumnVO.partNumber`
+  带 `@NotBlank`——传任何合法文件都返回
+  `Excel数据校验失败：第1行：动态列[样车编号1]：[零件号]必填项未填写`。
+- **行号少 1**：`rowNum` 直接取 `context.readRowHolder().getRowIndex()`（0-based，表头占 0），
+  数据在 Excel 第 2 行却提示"第1行"，用户按提示去看的是表头。
+- **每次上传把整份解析结果打进日志**：`doAfterAllAnalysed` 里 `log.info(JSONUtil.toJsonPrettyStr(resultList))`。
+- **每行打一行 stdout** `开始解析第N行`，外加一句 `if (key.endsWithIgnoreCase("prototypeNumber")) System.out.println();` 的空打印。
+- **校验器手工建工厂**：`Validation.buildDefaultValidatorFactory()` + `addShutdownHook`，
+  不认 Spring 的 `MessageInterpolator` 与 Locale；错误行数写死"到 2 条就 return"；`HashMap` 存行号顺序不稳。
+- **响应里塞映射元数据**：`*Able` 接口上的 4 个 `getXxx()` 被 Jackson 当 bean 属性序列化，
+  实测每条记录多出 `fieldNameToIndexName` / `headToIndexName` / `indexNameToHead` / `indexNameToIndexValue`。
+- **导出三处**：`@Valid DynamicFieldObjectPageReqVO` 参数从头到尾没用；
+  `Content-Type: application/vnd.ms-excel`（.xls 老类型）但产出 xlsx；`Content-Disposition` 只给百分号编码的 `filename=`。
+- **失败回 `e.getMessage()`**：把类名、路径直接交给调用方。
+- **7 个死代码类 570+ 行**（精确 grep 零引用）：`ReflectionFieldSetter`、`ReflectCacheUtil`、
+  `ExcelDataAnalysisEventListener`、`FieldNameMapGenerator`、`SchemaFieldMapGenerator`、
+  `DynamicExcelReaderUtil`、`OrderExcelDataVO`（继承 `ExcelDataVO` 又重复声明同名字段遮蔽父类）。
+  `FastFieldSetter` 里还有 `main()` + 内部 `Parent/Child` + 100 万次赋值基准。
+- **pom 没声明 `spring-boot-starter-validation`**：依赖树里能看见，是经 `asura-common` 传递进来的。
+
+**处置**：
+
+- 新增 `config/FastExcelProperties`（record，`max-rows` 50000 / `max-error-rows` 20，非正数兜底）、
+  `dto/ImportResult`（record，内嵌 `Row<T,D>`）、`service/ExcelImportService`（统一 sheet 0 + 表头 1 行 + try-with-resources）、
+  `exception/GlobalExceptionHandler`（`IllegalArgumentException`→400、`MaxUploadSizeExceededException`→413、
+  `NoResourceFoundException`→404、兜底 500 只回固定文案）、`sample/FixedColumnSampleData`。
+- 重写 `ExcelDataGenericAnalysisEventListener`：`getRowIndex() + 1`；删全部 `System.out`/`System.err`；
+  `doAfterAllAnalysed` 只 `log.debug` 行数；`onException` 改 `log.warn`；加 `maxRows` 上限。
+- 重写 `GenericExcelDataValidator`：改 `@Component`，注入容器里的 `jakarta.validation.Validator`；
+  `LinkedHashMap` 保序；错误上限可配；消息格式 `Excel 数据校验失败：\nExcel 第N行：...`，超限追加说明。
+- 重写 `ExcelUploadController`：删 `/hello` 与 `/upload` 两个空壳；删"模拟校验错误"那段；返回 `ImportResult`。
+- 重写 `ExportController`：删无用参数；改 xlsx 正式 MIME；`filename` + `filename*` 双头；示例数据改 `FixedColumnSampleData.rows()`。
+- 两个 `*Able` 的 4 个映射方法加 `@JsonIgnore`；`FixedFieldObjectRespVO` 去掉静态工厂。
+- `FastFieldSetter` 精简到 195 行，并补上"文本 → 数字"的类型转换（批量赋值路径原来缺这层，单元测试一跑就抛
+  `Can not set java.lang.Integer field ... to java.lang.String`）。
+- `application.yml` 补 `server.port: ${SERVER_PORT:8173}`、multipart 32MB、两个上限、端点收敛 `health,info,metrics`。
+- pom 显式声明 `spring-boot-starter-validation`、`spring-boot-configuration-processor`(optional)、
+  `spring-boot-restclient`/`spring-boot-resttestclient`(test)。
+- 删 7 个死代码类；删 `FastFieldSetter` 里的 `main()` 与实验内部类。
+
+**实测结论**：
+
+- 导出：`Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`，
+  `Content-Disposition: attachment;filename="export.xlsx";filename*=UTF-8''%E5%8A%A8%E6%80%81%E5%AF%BC%E5%87%BA.xlsx`；
+  读回 `sheet1`（表头 `项目/阶段/标识/biw001..biw004` + 2 行）与 `sheet2`（`project001/stage001/bli001` 等 2 行）。
+- 导入正常：`{"fileName":"upload_ok.xlsx","rowCount":2,"rows":[{"rowNum":2,...},{"rowNum":3,...}]}`，
+  响应里已无元数据四坨；空单元格不生成动态列明细。
+- BOM 导入：HTTP 200，`fixedColumn.partNumber=6608107027`，`dynamic.partNumber` 已由固定列回填——**原恒 400 的接口通了**。
+- 缺固定列 → `{"code":400,"msg":"Excel 缺少必填固定列：阶段"}`；
+  固定列空值 → `{"code":400,"msg":"Excel 数据校验失败：\nExcel 第2行：阶段为必填项，未填写"}`（行号已修正）。
+- 非 Excel → `仅支持 Excel 文件（.xls / .xlsx），收到的是：dummy.txt`；
+  `--asura.fastexcel.max-rows=1` 导 2 行 → `数据行超过上限 1 行，请拆分后分批导入`。
+- 旧空壳接口 → `{"code":404,"msg":"接口不存在：api/excel/upload"}`。
+- 日志污染检查：`开始解析第` 计数 0、`读取数据如下` 计数 0。
+- `mvn test` 16 条全绿；`verify -Pintegration` 10 条全绿（`ExcelImportIT` 7 + `ExportIT` 3）。
+- 结构检查 `./scripts/check-module-structure.sh asura-fastexcel` → 合规。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

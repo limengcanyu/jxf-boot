@@ -172,6 +172,14 @@
   都是靠 `EmbeddedChannel` 一条断言钉住的，起服务看日志只能靠猜。
 - `asura-code-executor`：已整改完成，`ClassNameResolverTest`(12) + `JavaCodeValidatorTest`(9) + `JavaSourceRunnerTest`(6) + `CodeExecutorPropertiesTest`(4) 单元，`ExecuteEndpointIT`(7) + `ExecuteDisabledIT`(2) 集成。可作**必须真跑外部进程 + 开关关闭态**的参考样例：
   子进程那几条断言不能 mock——编译要真 `javac`、超时要真 `destroyForcibly`、截断要真过管道，mock 掉 `ProcessBuilder` 只能证明"调用了 start"；`Thread.currentThread().isAlive()` 和随后再打一次接口，才证明被杀的是子进程而不是 JVM。`ExecuteDisabledIT` 用默认配置断言`/code` 返回 **404**，这一条同时钉住了"开关真的生效"和"兜底异常处理器没把 `NoResourceFoundException` 吞成 500"——整改前这里正是 500。
+- `asura-fastexcel`：已整改完成，`GenericExcelDataValidatorTest`(6) + `FastFieldSetterTest`(6) +
+  `FastExcelPropertiesTest`(3) 单元，`ExcelImportIT`(7) + `ExportIT`(3) 集成。可作**"文件进、文件出"端到端**的参考样例：
+  测试用的 xlsx 不当二进制夹具提交，`XlsxFixtures` 用 FastExcel 现场写字节流再上传，
+  读回来也用同一个库——改一列只要改一行 `List.of(...)`，diff 里看得见改了什么。
+  `ExportIT` 连响应头一起断言（xlsx 正式 MIME、`filename` 与 `filename*` 双写），
+  并把产出读回来核对两个 sheet 的表头与行数——只断言 200 的话，导出一个空文件同样能过。
+  `ExcelImportIT` 用 `properties = "asura.fastexcel.max-rows=100"` 起独立上下文，
+  在不改主配置的前提下钉住"超限必须拒绝而不是静默截断"。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

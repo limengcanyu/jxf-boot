@@ -142,7 +142,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-guava` | Guava 33.8 | 集合、缓存、限流器 |
 | `asura-hutool` | Hutool 5.8 | 工具库接入 |
 | `asura-tree` | 无外部依赖 | 树结构查询、路径计算、VO 生成 |
-| `asura-fastexcel` | FastExcel 1.3（内含 POI 6） | **Excel 导入导出统一入口**：动态列、字段校验、大数据量流式导出 |
+| `asura-fastexcel` | FastExcel 1.3（内含 POI 6） | **Excel 导入导出统一入口**：由 `ExcelFixedColumnAble` / `ExcelDynamicColumnAble` 声明列映射，SAX 流式解析 → JSR-380 逐行校验 → 结构化 JSON；行数上限 50000、错误回显上限 20 行；导出 xlsx 双 sheet 并给 `filename*` 中文文件名（端口 8173） |
 
 ### 2.14 AI 集成
 

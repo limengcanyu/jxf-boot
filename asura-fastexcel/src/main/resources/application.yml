@@ -1,3 +1,28 @@
+server:
+  port: ${SERVER_PORT:8173}
+
 spring:
   application:
     name: asura-fastexcel
+  servlet:
+    multipart:
+      # 一份几万行的 xlsx 大约几 MB，给到 32MB 足够；再大就该走异步导入而不是同步解析
+      max-file-size: 32MB
+      max-request-size: 32MB
+
+asura:
+  fastexcel:
+    # 单次导入的最大数据行，超过直接拒绝（结果要攒在内存里）
+    max-rows: 50000
+    # 校验失败时最多回显多少行的错误
+    max-error-rows: 20
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+logging:
+  level:
+    org.asura.fastexcel: INFO
