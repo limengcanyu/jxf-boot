@@ -5,7 +5,7 @@ spring:
     active: dev
 
 server:
-  port: 8080
+  port: 8186
 
 # 流程引擎通用配置（各环境共享）
 camunda:

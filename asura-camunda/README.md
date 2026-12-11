@@ -1,311 +1,155 @@
-# Spring Boot Camunda 工作流示例项目
+# asura-camunda
 
-本项目是一个集成Camunda工作流引擎的Spring Boot应用示例，展示了完整的工作流开发实践。
+审批流：业务单据 + 流程引擎，两条真实流程（请假审批、订单履约）配一套 REST。
 
-## 项目特性
+## 1. 这个模块解决什么问题
 
-- **Spring Boot 3.2.2** - 最新版本的Spring Boot框架
-- **Camunda BPM 7.21.0** - 强大的工作流引擎
-- **请假流程示例** - 完整的业务流程演示
-- **统一响应格式** - 标准化API响应
-- **接口分离设计** - 服务层接口与实现分离
-- **H2内存数据库** - 开箱即用，便于测试
-- **Camunda Web应用** - 内置流程管理界面
+"提交一个单子，按规则走几级审批，驳回要能停、超时要能升级、每一步留下痕迹"——这类需求手写状态机会越写越烂：加签、转办、回退、超时升级、历史轨迹，每加一个都要改表结构和分支判断。
 
-## 技术栈
+Camunda 把这些交给 BPMN：流程怎么走写在图里，Java 只处理"节点上要干的业务事"。本模块演示四件在生产里绕不开的事：
 
-- **后端框架**: Spring Boot 3.2.2
-- **工作流引擎**: Camunda BPM 7.21.0
-- **数据库**: H2 (开发/测试), MySQL (生产可选)
-- **安全框架**: Spring Security
-- **构建工具**: Maven 3.9.5
-- **Java版本**: JDK 17+
+- **业务表与流程实例的双写**在同一个事务里，不出现"单子建了、流程没起"；
+- **提交幂等**：同一个 `businessKey` 重复提交返回首个实例，不起两个流程；
+- **下游通知失败不能卡死流程**：用 `BpmnError` 落到错误边界，而不是让作业无限重试；
+- **引擎级审计**：任务创建/完成的日志与 Micrometer 计数，按流程实例可串起来查。
 
-## 项目结构
+## 2. 运行
 
-```
-springboot-camunda-demo/
-├── src/main/java/com/example/camundademo/
-│   ├── CamundaDemoApplication.java          # 主启动类
-│   ├── config/                              # 配置类
-│   │   ├── CamundaConfig.java              # Camunda配置
-│   │   └── SecurityConfig.java             # 安全配置
-│   ├── controller/                          # 控制器层
-│   │   └── WorkflowController.java         # 工作流控制器
-│   ├── dto/                                # 数据传输对象
-│   │   ├── ApiResult.java                  # 统一响应结果
-│   │   ├── ProcessDefinitionDTO.java       # 流程定义DTO
-│   │   ├── ProcessInstanceDTO.java         # 流程实例DTO
-│   │   ├── TaskDTO.java                    # 任务DTO
-│   │   ├── LeaveRequestDTO.java            # 请假申请DTO
-│   │   ├── StartProcessRequestDTO.java     # 启动流程请求DTO
-│   │   └── CompleteTaskRequestDTO.java     # 完成任务请求DTO
-│   ├── service/                            # 服务层
-│   │   ├── IWorkflowService.java           # 工作流服务接口
-│   │   ├── impl/
-│   │   │   └── WorkflowServiceImpl.java    # 工作流服务实现
-│   │   ├── LeaveApprovedDelegate.java      # 请假批准委托
-│   │   └── LeaveRejectedDelegate.java      # 请假拒绝委托
-│   └── entity/                             # 实体类（预留）
-├── src/main/resources/
-│   ├── processes/                          # BPMN流程文件
-│   │   └── leave-process.bpmn             # 请假流程定义
-│   └── application.yml                     # 应用配置
-├── pom.xml                                 # Maven配置
-└── README.md                               # 项目说明
-```
-
-## 🚀 快速开始指南
-
-## 一分钟启动
+端口 **8186**。默认 `dev` profile：H2 内存库，启动即用，无需装数据库。
 
 ```bash
-# 1. 进入项目目录
-cd springboot-camunda-demo
+# 第一次先装依赖
+mvn -pl asura-camunda -am install -DskipTests
 
-# 2. 启动应用
-./mvnw spring-boot:run
+# 开发态启动
+mvn -pl asura-camunda spring-boot:run
 
-# 3. 等待启动完成后，运行测试
-./execute-workflow-demo.sh
+# 或打包后启动
+mvn -pl asura-camunda -am clean package
+java -jar asura-camunda/target/asura-camunda-1.0.0-SNAPSHOT.jar
 ```
 
-## 🔧 如果遇到问题
+示例账号在 `src/main/resources/db/security-data.sql`，四个用户 **admin / manager / director / worker**，密码统一 **`pass123`**（BCrypt）。`admin` 额外有 `ROLE_WORKFLOW_ADMIN`。
 
-### 端口被占用
-```bash
-# 终止占用8080端口的进程
-lsof -ti :8080 | xargs kill -9
+三个入口：
 
-# 然后重新启动
-./mvnw spring-boot:run
-```
+- API：`http://localhost:8186/api/...`
+- Camunda Webapp：`http://localhost:8186/camunda`
+- H2 控制台：`http://localhost:8186/h2-console`（JDBC URL `jdbc:h2:mem:camunda`，用户 `sa`，密码空）
 
-### Java版本问题
-```bash
-# 检查Java版本（需要17+）
-java -version
+## 3. 接口
 
-# 如果版本不对，设置JAVA_HOME
-export JAVA_HOME=/path/to/java-17
-```
+五组，全部返回 `ApiResponse<T>`：
 
-## 🌐 访问地址
+| 组 | 路径 | 说明 |
+| --- | --- | --- |
+| 流程定义 | `GET /api/definitions`、`GET /api/definitions/{key}/latest`、`PUT /api/definitions/{id}/suspend`、`PUT /api/definitions/{id}/activate`、`POST /api/definitions/deploy`、`DELETE /api/definitions/deployments/{deploymentId}` | 列表、取最新版本、挂起/激活、按 BPMN 字符串部署、撤销部署 |
+| 流程实例 | `POST /api/instances`、`GET /api/instances`、`GET /api/instances/{id}`、`GET /api/instances/{id}/variables`、`PUT /api/instances/{id}/suspend`、`PUT /api/instances/{id}/activate`、`DELETE /api/instances/{id}`、`POST /api/instances/messages/{name}/start`、`POST /api/instances/messages/{name}`、`POST /api/instances/signals/{name}` | 启动、分页查询、变量、挂起/激活、删除、消息启动、消息关联、广播信号 |
+| 任务 | `GET /api/tasks`、`GET /api/tasks/{taskId}/variables`、`POST /api/tasks/{taskId}/claim?userId=`、`/unclaim`、`/delegate?userId=`、`/resolve`、`/complete` | 待办列表（`assignee` / `candidateUser` / `candidateGroup` / `processDefinitionKey` / `processInstanceId`，配 `page`/`size`）、认领、释放、转办、解决、完成 |
+| 历史 | `GET /api/history/instances/{id}/activities`、`/instances/{id}/tasks`、`/statistics/duration` | 活动轨迹、历史任务、耗时统计 |
+| 业务入口 | `POST /api/leave`、`GET /api/leave/{businessKey}` | 提交请假单（同时启动流程）、按业务号查单据状态 |
 
-- **API测试**: http://localhost:8080/api/workflow/definitions
-- **管理界面**: http://localhost:8080/camunda (admin/admin)
-- **数据库控制台**: http://localhost:8080/h2-console
-
-## 📋 核心API
+提交请假单：
 
 ```bash
-# 启动请假流程
-curl -X POST http://localhost:8080/api/workflow/instances/leave/start \
-  -H "Content-Type: application/json" \
-  -d '{"applicant":"张三","leaveType":"年假","days":3,"reason":"测试"}'
-
-# 查看待办任务
-curl http://localhost:8080/api/workflow/tasks
-
-# 查看特定用户任务
-curl http://localhost:8080/api/workflow/tasks/assignee/manager
+curl -s -X POST localhost:8186/api/leave \
+  -H 'Content-Type: application/json' \
+  -d '{"businessKey":"LV-1001","applicant":"张三","leaveDays":5,"reason":"年假"}'
 ```
 
-## 📚 详细文档
+`leaveDays` 决定分支：`> 3` 天在经理审批后还要走总监。返回体里的 `idempotent` 说明这次是新建还是命中了已有单据。
 
-查看 [DEPLOYMENT.md](doc/DEPLOYMENT.md) 获取完整的部署和故障排除指南。
+### 流程实际怎么走
 
-## 工作流示例 - 请假流程
+`leave-approval.bpmn`（key `leaveApproval`）四个节点，前三个是用户任务：
 
-### 流程说明
+1. **确认申请**（`submit-task`，`assignee = ${applicant}`）——申请人自己核对，不是审批环节，所以按 `assignee=张三` 查得到，按 `candidateGroup` 查不到；
+2. **经理审批**（`manager-approve`，`candidateGroups = managers`）——候选组形式，用 `?candidateGroup=managers` 查，要先 `claim` 才能 `complete`；
+3. **总监审批**（`director-approve`，`candidateGroups = directors`）——只在 `leaveDays > 3` 时进入。
 
-项目包含一个完整的请假流程示例，流程步骤如下：
+「经理审批」挂着 24 小时定时边界事件（`timer-manager-timeout`），超时走 `timeout-escalation` 升级，不会让单子永远躺在待办里。
 
-1. **提交申请** - 员工提交请假申请
-2. **经理审批** - 经理审核请假申请
-3. **天数判断** - 根据请假天数决定审批路径
-   - ≤3天：经理可直接审批
-   - >3天：需要总监审批
-4. **总监审批** - 长期请假需总监审批
-5. **系统处理** - 自动处理批准/拒绝逻辑
-6. **流程结束** - 完成审批流程
+`order-process.bpmn`（key `orderProcess`）走并行网关：`仓库备货`（`warehouse`）与 `财务审核`（`finance`）同时生成，两边都完成实例才结束。
 
-### API接口
+任务创建时 `TaskAssignmentListener` 兜底补 `dueDate`（+2 天）与优先级 50，BPMN 里没写到期时间也不会出现无期限待办。
 
-#### 启动请假流程
-```http
-POST /workflow/instances/leave/start
-Content-Type: application/json
+## 4. 类与约定
 
-{
-    "applicant": "张三",
-    "leaveType": "年假",
-    "startDate": "2024-08-25",
-    "endDate": "2024-08-27",
-    "days": 3,
-    "reason": "家庭聚会",
-    "phone": "13800138000",
-    "urgency": 2
-}
-```
+| 包 | 内容 |
+| --- | --- |
+| `api/` | 5 个 controller + `dto/`（`ApiResponse`、`PageResult`、各类 View 与 Request） |
+| `process/` | `ProcessDefinitionService` / `ProcessInstanceService` / `WorkflowTaskService` / `HistoryQueryService`，引擎操作都收在这层 |
+| `domain/` | `LeaveRequest` 实体、`LeaveRequestRepository`、`LeaveRequestService`（提交、结单、按业务号查） |
+| `delegate/` | `ApprovalNotifyDelegate`、`OrderValidateDelegate`、`TimeoutEscalationDelegate`——挂在 BPMN 节点上的业务动作 |
+| `listener/` | `TaskAssignmentListener`（分配规则）、`LeaveStatusListener`（流程结束回写单据状态） |
+| `config/` | `SecurityConfig`（账号来自业务库 `users`/`authorities`）、`CamundaAuditPlugin`（引擎级审计） |
+| `common/` | `ApiResponse`、`PageResult`、`ErrorCode`、`BizException`、`GlobalExceptionHandler` |
 
-#### 查询待办任务
-```http
-GET /workflow/tasks/assignee/manager
-```
+约定：
 
-#### 完成任务
-```http
-POST /workflow/tasks/{taskId}/complete
-Content-Type: application/json
+- **引擎对象不出接口**。`ProcessInstance`、`Task`、`HistoricActivityInstance` 一律转成 `ProcessInstanceView` / `TaskView` / `ActivityView` 再返回——直接序列化引擎类型会把一大坨内部字段漏给调用方，且升级引擎版本就改契约。
+- 流程 key 写成常量，`LeaveRequestService.PROCESS_KEY = "leaveApproval"`，不散落在各处字符串里。
+- 业务状态（`APPROVED` / `REJECTED`）由流程监听器回写，不由 controller 决定。
 
-{
-    "variables": {
-        "approved": true,
-        "comment": "同意请假"
-    },
-    "comment": "审批通过"
-}
-```
+## 5. 关键实现说明
 
-## 核心功能
+**提交是幂等的，靠 `businessKey` 去重。** `LeaveRequestService.submit` 先按业务号查，命中就返回已有单据与首个 `processInstanceId`，`idempotent=true`；没命中才建单并启流程。少了这一步，前端重试或消息重投就会起两个流程，待办里出现两条一样的单子。
 
-### 1. 流程定义管理
-- 查询所有流程定义
-- 根据Key查询流程定义
-- 挂起/激活流程定义
+**建单和启流程在同一个 `@Transactional` 里。** 建单成功、`runtimeService.startProcessInstanceByKey` 失败时整体回滚，不留下"有单子但没流程"的死数据——这种数据人工修起来比报错麻烦得多。
 
-### 2. 流程实例管理
-- 启动流程实例
-- 查询流程实例
-- 删除流程实例
+**下游通知失败用 `BpmnError` 落到错误边界。** 通知类 delegate 抛 `BpmnError` 而不是普通异常：普通异常会被当成"作业失败"，引擎按退避策略反复重试，流程卡在同一个节点上；落到边界事件则由 BPMN 里的补偿路径收尾。`LeaveApprovalFlowIT` 里有一条专门钉这个行为。
 
-### 3. 任务管理
-- 查询所有任务
-- 根据分配人查询任务
-- 根据候选用户查询任务
-- 完成任务
-- 分配/取消分配任务
+**审计插件是"追加"不是"替换"。** `CamundaAuditPlugin` 通过 `customHistoryEventHandlers` 挂自己的 handler；如果直接 `setHistoryEventHandler`，引擎默认的 DB 历史处理器就被顶掉了，`/api/history/*` 立刻查不到东西。插件同时打 Micrometer 计数器，任务完成量与耗时能直接进 Prometheus。
 
-### 4. 历史记录查询
-- 查询历史流程实例
-- 查询历史任务
-- 流程追踪
+**`deployment-aware: true`。** 多实例部署时必须开，否则 A 实例会去抢 B 实例部署的作业，表现为"任务莫名被别的节点执行"。
 
-## 配置说明
+**消息关联失败翻译成业务异常。** `correlateMessage` 找不到匹配的流程实例时抛 `MismatchingMessageCorrelationException`，`ProcessInstanceService` 把它转成 `BizException`，前端拿到的是可读的 4xx，而不是 500 加一串引擎堆栈。
 
-### 数据库配置
-```yaml
-spring:
-  datasource:
-    driver-class-name: org.h2.Driver
-    url: jdbc:h2:mem:camunda;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
-    username: sa
-    password: ""
-```
+## 6. 配置项
 
-### Camunda配置
-```yaml
-camunda:
-  bpm:
-    admin-user:
-      id: admin
-      password: admin
-    database:
-      schema-update: true
-    history-level: full
-    authorization:
-      enabled: false
-```
+`application.yml`（各环境共享）：
 
-## 开发指南
+| 键 | 值 | 说明 |
+| --- | --- | --- |
+| `server.port` | `8186` | 本模块端口 |
+| `spring.profiles.active` | `dev` | 默认走 H2 内存库 |
+| `camunda.bpm.history-level` | `full` | 审计要完整历史；只要节点不留明细可改 `audit`，数据量差一个量级 |
+| `camunda.bpm.authorization.enabled` | `false` | 审批人由 BPMN 与监听器决定，不用引擎自带授权 |
+| `camunda.bpm.job-execution.deployment-aware` | `true` | 多实例部署必须开 |
+| `camunda.bpm.job-execution.core-pool-size` / `max-pool-size` / `queue-capacity` | `4` / `16` / `256` | 作业执行器线程与队列 |
+| `camunda.bpm.job-execution.lock-time-in-millis` | `300000` | 作业锁 5 分钟，节点崩溃后由其他实例接管 |
+| `camunda.bpm.auto-deployment.resource-patterns` | `classpath*:/processes/**/*.bpmn` | 启动时自动部署 BPMN |
 
-### 添加新的工作流程
+`application-dev.yml`：H2 内存库（`jdbc:h2:mem:camunda`）、`ddl-auto: create-drop`、启动时执行 `db/security-schema.sql` 与 `db/security-data.sql` 建账号表、开放 `/h2-console`、`management.endpoints.web.exposure.include: health,info,metrics`。
 
-1. **创建BPMN文件**
-   - 在 `src/main/resources/processes/` 目录下创建新的 `.bpmn` 文件
-   - 使用Camunda Modeler设计流程图
+`application-prod.yml` 演示切换到 MySQL（`DB_HOST` / `DB_PORT` / `DB_NAME` 环境变量）。
 
-2. **创建服务任务委托类**
-   ```java
-   @Component("yourDelegate")
-   public class YourDelegate implements JavaDelegate {
-       @Override
-       public void execute(DelegateExecution execution) throws Exception {
-           // 业务逻辑处理
-       }
-   }
-   ```
+## 7. 测试
 
-3. **扩展服务接口**
-   - 在 `IWorkflowService` 接口中添加新方法
-   - 在 `WorkflowServiceImpl` 中实现具体逻辑
-
-4. **添加控制器接口**
-   - 在 `WorkflowController` 中添加新的REST接口
-
-### 自定义配置
-
-#### 切换到MySQL数据库
-```yaml
-spring:
-  datasource:
-    driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://localhost:3306/camunda?useSSL=false&allowPublicKeyRetrieval=true
-    username: root
-    password: your_password
-```
-
-#### 启用邮件通知
-```yaml
-app:
-  workflow:
-    notification:
-      enabled: true
-      from: noreply@yourcompany.com
-```
-
-## 测试
-
-### 运行单元测试
 ```bash
-./mvnw test
+mvn -pl asura-camunda -am verify -Pintegration
 ```
 
-### 手动测试流程
-1. 启动应用
-2. 使用Postman或curl调用API接口
-3. 在Camunda Tasklist中查看和处理任务
-4. 在Camunda Cockpit中监控流程执行
+3 个类 8 条，都是**行为测试**——断言"流程走完没、单据状态对不对"，不是"上下文能启动"：
 
-## 常见问题
+- `AsuraCamundaApplicationTests`（1 条）：上下文能起。
+- `LeaveApprovalFlowIT`（5 条）：请假 2 天经理通过后结束且单据 `APPROVED`；请假 5 天经理通过后还要总监；经理驳回直接 `REJECTED`；通知下游失败时 `BpmnError` 落到错误边界、流程正常收尾而不是卡在作业重试；同一 `businessKey` 重复提交幂等返回首个实例。
+- `OrderProcessIT`（2 条）：订单消息启动后并行网关同时生成仓库与财务两个任务、全部完成实例结束；同一订单重复投递消息幂等。
 
-### Q: 如何查看流程图？
-A: 访问 http://localhost:8080/app，使用admin/admin登录，在Cockpit中可以查看已部署的流程图。
+## 8. 踩过的坑
 
-### Q: 如何修改数据库连接？
-A: 修改 `application.yml` 中的数据源配置，并添加相应的数据库驱动依赖。
+**① 端口曾是 8080，和一堆示例模块撞。** 本模块在 4.1/4.2 批只做了包结构调整，端口没动，一直是全仓唯一还占 8080 的启动模块之一。现已改为 **8186**。
 
-### Q: 如何添加新的用户？
-A: 在 `SecurityConfig.java` 中的 `userDetailsService()` 方法中添加新用户。
+**② 这份 README 曾经整篇和代码对不上。** 旧版本 310 行，里面的包名 `com.example.camundademo`、类名 `CamundaDemoApplication` / `WorkflowController` / `IWorkflowService`、接口路径 `/workflow/instances/leave/start`、请求体的 `leaveType` / `startDate` / `phone` / `urgency`、启动命令 `./mvnw`（仓库里根本没有 `mvnw`）——全是模板内容，照它一行都跑不通。现按真实代码重写；如果在别处看到 `/workflow/...` 这类路径，那是旧文档的残留。
 
-### Q: 流程实例启动失败怎么办？
-A: 检查BPMN文件是否正确部署，查看应用日志获取详细错误信息。
+**③ 账号不是 `admin/admin`。** Webapp 登录用的是业务库 `users` 表里的四个账号，密码统一 `pass123`。旧文档写 `admin/admin`，照它登录会一直失败。
 
-## 参考文档
+**④ 那 4 条 BCrypt 密文原本和注释里的 `pass123` 对不上，谁登录都进不去。** 库里存的是 `$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy`（常见示例值，对应口令并不是 `pass123`），而 `SecurityConfig` 用的是裸 `BCryptPasswordEncoder`——它不剥 `{bcrypt}` 前缀，会把 `{bcrypt}$2a$...` 整串当密文比对。两个错误叠在一起，表现是"密码怎么试都是 401/302"。现在编码器换成 `PasswordEncoderFactories.createDelegatingPasswordEncoder()`（认 `{id}` 前缀，将来换算法只改数据不动代码），密文换成 `pass123` 的真实 hash，注释与数据一致。
 
-- [Camunda官方文档](https://docs.camunda.org/manual/7.21/)
-- [Spring Boot官方文档](https://spring.io/projects/spring-boot)
-- [BPMN 2.0规范](https://www.omg.org/spec/BPMN/2.0/)
+**⑤ 错误响应一度全变成 302 跳登录页。** `/error` 之前要求认证，而容器会把 401/404 通过 `sendError` 转成 ERROR dispatch 再进一次 `/error`，于是"没带凭据""路径不存在"都被改写成 302 → `/login`，curl 拿到 302 极易当成成功。修法：web 链放开 `/error`，api 链显式指定 `BasicAuthenticationEntryPoint`（`realmName` 是必填项，漏了启动直接报 `realmName must be specified`）。
 
-## 许可证
+**⑥ 少传必填参数曾被报成"系统繁忙"。** `MissingServletRequestParameterException` 落到 `Exception` 兜底，返回 500 + `WF-500-001 系统繁忙，请稍后重试`，调用方会去查服务端日志，实际是自己少传了个参数。现在补了两个 handler：缺参、参数类型不匹配统一按 400 + `WF-400-001` 返回具体参数名。
 
-本项目采用MIT许可证，详见LICENSE文件。
+**⑦ `history-level` 不要随手改小。** 改成 `audit` 后 `/api/history/instances/{id}/activities` 还能用，但变量级的明细会消失——排查"这个节点为什么没走到"时就没有依据了。要省空间，先把 `full` 用到真出问题。
 
-## 贡献
-
-欢迎提交Issue和Pull Request来完善这个项目。
-
----
-
-**联系方式**: 如有问题，请通过GitHub Issues联系。
+**⑧ H2 内存库每次重启都清空。** `ddl-auto: create-drop` + `mem:` 意味着重启后流程实例、历史、账号全部重建。想留住数据做连续调试，换成文件库（`jdbc:h2:file:./data/camunda`）或直接用 `prod` profile 连 MySQL。

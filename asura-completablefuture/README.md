@@ -27,9 +27,14 @@ List<T> results = orchestrator.parallel(tasks, Duration.ofSeconds(2));
 
 ## 运行
 
+端口 **8187**。
+
 ```bash
-mvn -pl asura-completablefuture -am spring-boot:run
-curl http://localhost:8080/api/products/1
+# 第一次先装依赖（-am 只能配 install/package，配 spring-boot:run 会把根聚合 pom 也带进来）
+mvn -pl asura-completablefuture -am install -DskipTests
+mvn -pl asura-completablefuture spring-boot:run
+
+curl http://localhost:8187/api/products/1
 ```
 
 返回体里的 `costMillis` 约 100ms；把三个调用改成串行约 240ms。

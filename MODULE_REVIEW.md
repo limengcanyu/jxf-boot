@@ -3236,6 +3236,72 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
 | `asura-jackson` | 已完成，见 4.10 | — |
 | `asura-tree` | 已完成，见 4.10 | — |
 
+### 4.12 端口清退与 asura-camunda 口径校正（已完成）
+
+4.11 收口后全仓只剩 `asura-camunda`、`asura-completablefuture` 两个启动模块还占着 8080，
+4.1/4.2 批只给它们做过包结构调整，端口从没动过——两个模块同时起必然有一个失败。
+本批只做端口迁移与口径校正，**不等同于走完第 3 节六步流程**（`asura-camunda` 仍缺独立整改段落，
+日后要正式整改需按六步重走）。
+
+#### 端口
+
+| 模块 | 原端口 | 现端口 | 备注 |
+| --- | --- | --- | --- |
+| `asura-camunda` | 8080 | **8186** | H2 内存库 + Camunda Webapp，无需外部依赖 |
+| `asura-completablefuture` | 8080 | **8187** | 纯内存，启动 ~3 秒 |
+
+8080 至此无模块占用。端口变化同步到根 `README.md`、`ARCHITECTURE.md`（2.13 节两行）、两个模块自己的 README。
+
+#### asura-camunda：README 与代码完全脱节
+
+旧 `README.md` 310 行，**没有一行能跑通**：
+
+- 包名写 `com.example.camundademo`，真实是 `org.asura.camunda`；主类 `CamundaDemoApplication` 真实是 `AsuraCamundaApplication`；
+- 类名 `WorkflowController` / `IWorkflowService` / `WorkflowServiceImpl` / `ProcessDefinitionDTO` 在代码里**都不存在**；
+- 接口路径写 `POST /workflow/instances/leave/start`，真实是 `POST /api/leave`；请求体写 `leaveType` / `startDate` / `endDate` / `phone` / `urgency`，
+  真实 `LeaveSubmitRequest` 只有 `businessKey` / `applicant` / `leaveDays` / `reason`；
+- 三条命令全写 `./mvnw`——仓库根**没有 mvnw**，一行都执行不了；
+- 账号写 `admin/admin`，真实是 `admin` / `manager` / `director` / `worker` + 密码 `pass123`（BCrypt）。
+
+已按真实代码重写为 8 节：解决什么问题、运行、接口（5 组全列）、类与约定、关键实现说明、
+配置项、测试、踩过的坑。其中"流程实际怎么走"一节按 BPMN 原文写清了三个用户任务的分配方式
+（`确认申请` 是 `assignee=${applicant}`，`经理审批`/`总监审批` 是 `candidateGroups`），
+不写清楚会出现"按 `?assignee=manager` 查不到经理待办"的误判。
+
+#### asura-camunda：真机验证暴露的三个 bug
+
+这三个问题**只有真机起服务、真发请求才会暴露**——8 条测试全绿时它们一个都没露头，因为 IT 直接调 service 层。
+
+1. **示例账号一条都登不上**。`security-data.sql` 注释写"密码均为 `pass123`"，但存的
+   `$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy` 是常见示例值、并不对应 `pass123`；
+   同时 `SecurityConfig` 用的是裸 `BCryptPasswordEncoder`，它不剥 `{bcrypt}` 前缀，把整串当密文比对。
+   两个错误叠加，表现为任何账号任何口令都认证失败。改为 `PasswordEncoderFactories.createDelegatingPasswordEncoder()`
+   （认 `{id}` 前缀，换算法只改数据）+ 换成 `pass123` 的真实 hash，注释与数据一致。
+2. **所有错误响应都被改写成 302 跳登录页**。`/error` 在 web 链里要求认证，容器把 401/404 通过 `sendError`
+   转成 ERROR dispatch 再进一次 `/error`，于是"没带凭据""路径不存在"全变成 `302 → /login`，
+   外部调用方拿到 302 极易误判成功。修法：web 链放开 `/error`，api 链显式指定 `BasicAuthenticationEntryPoint`
+   （`realmName` 必填，漏了启动直接 `realmName must be specified`）。
+3. **少传必填参数被报成"系统繁忙"**。`MissingServletRequestParameterException` 落到 `Exception` 兜底，
+   返回 500 + `WF-500-001`。补两个 handler（缺参、`MethodArgumentTypeMismatchException`）统一按
+   400 + `WF-400-001` 返回具体参数名。
+
+#### 验证
+
+- 单元 + 集成：`mvn -pl asura-camunda -am verify -Pintegration` → 3 类 8 条全绿（未放宽任何断言）。
+- 真机 8186（`java -jar`，12.8 秒起）：正确密码 200、错密码 401、无凭据 401、不存在路径 404（修复前是 302/302/302）；
+  完整走一遍 5 天请假：提交（`idempotent=false`）→ 重复提交返回**同一 processInstanceId**（`idempotent=true`）
+  → 确认申请（assignee=张三）→ 经理审批（`candidateGroup=managers`，`dueDate` 已自动 +2 天）→ 总监审批（directors）
+  → 单据状态 `APPROVED` → 历史活动轨迹完整；`statistics/duration?definitionKey=leaveApproval` 返回 `averageSeconds`。
+  缺参 → 400「缺少必填参数：definitionKey」，`page=abc` → 400「参数格式不正确：page」。
+- 真机 8187（completablefuture）：`GET /api/products/1` 返回三路聚合结果，`costMillis: 107`。
+
+#### asura-completablefuture
+
+README 43 行，内容基本准确，仅两处与实测不符，已改：`curl` 端口 8080 → 8187；
+启动命令 `mvn -pl ... -am spring-boot:run` → 先 `-am install -DskipTests` 再单独 `spring-boot:run`
+（`-am` 配 `spring-boot:run` 会把根聚合 pom 拉进执行范围，报 `Unable to find a suitable main class`）。
+其 `web/` 目录尚未按约定改为 `controller/`，留待正式整改时一并处理。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

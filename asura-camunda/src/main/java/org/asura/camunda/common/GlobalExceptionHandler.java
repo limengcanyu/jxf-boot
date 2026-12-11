@@ -9,8 +9,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 import java.util.stream.Collectors;
 
@@ -45,6 +47,25 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleConstraint(ConstraintViolationException ex) {
         return ResponseEntity.badRequest()
                 .body(ApiResponse.fail(ErrorCode.INVALID_ARGUMENT, ex.getMessage()));
+    }
+
+    /**
+     * 少传必填的查询参数。原先落到 Exception 兜底，返回 500「系统繁忙」，
+     * 调用方拿着 5xx 去查服务端，实际是自己少传了一个参数。
+     */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMissingParam(MissingServletRequestParameterException ex) {
+        log.warn("缺少必填参数 name={}", ex.getParameterName());
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.fail(ErrorCode.INVALID_ARGUMENT, "缺少必填参数：" + ex.getParameterName()));
+    }
+
+    /** 参数类型对不上（例如 page=abc），同样是调用方错误，按 400 返回。 */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiResponse<Void>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        log.warn("参数类型不匹配 name={} value={}", ex.getName(), ex.getValue());
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.fail(ErrorCode.INVALID_ARGUMENT, "参数格式不正确：" + ex.getName()));
     }
 
     /**

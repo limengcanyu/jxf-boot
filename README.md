@@ -52,7 +52,7 @@ grep -rE "^\s+port:" asura-*/src/main/resources/application*.y*ml
 
 几个要点：
 
-- `asura-camunda`、`asura-completablefuture` 仍是 **8080**，这两个别和其他模块同时起。
+- **8080 现在没有模块使用**：最后两个（`asura-camunda` 8186、`asura-completablefuture` 8187）已迁走。8080 还起不来，多半是本机别的项目占着。
 - **8081** 常被本机 Docker 占用，**6379** 常被本地 Redis 容器占用，新模块别挑这两个。
 - 上面这条命令捞出来的 5672 / 6379 / 8120 之类是中间件端口（RabbitMQ / Redis / Pulsar），不是 Web 端口。
 

@@ -95,7 +95,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
 | `asura-flowable` | Flowable 8 | BPMN 部署与审批流转（请假审批：经理 → HR → 归档）、JavaDelegate/ExecutionListener、历史轨迹与流程图片（端口 8098） |
-| `asura-camunda` | Camunda 7.24 | 流程引擎、Webapp、REST API |
+| `asura-camunda` | Camunda 7.24 | 流程引擎、Webapp、REST API；请假审批与订单履约两条 BPMN，业务表与流程实例同事务双写、按 `businessKey` 幂等、`BpmnError` 落错误边界、引擎级审计插件（端口 8186） |
 | `asura-liteflow` | LiteFlow 2.16 | 规则/组件编排（下单链路：串行 + IF 分支 + WHEN 并行 + rollback 补偿，端口 8100） |
 | `asura-statemachine` | Spring StateMachine 4 | 订单状态机（创建→支付→发货→送达→完成，含取消/退款；可执行事件由转移表推导，端口 8099） |
 | `asura-schedule` | Spring Quartz | 结算批处理：JDBC JobStore、禁止重入、失败重试转 DEAD、暂停/补跑（端口 8102） |
@@ -132,7 +132,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-netty` | Netty 4.2 | 服务端 + 客户端闭环：pipeline 责任链按 `name` 路由、临时/长连接两种发送、等回包不假成功（Web 8165 / TCP 8023） |
 | `asura-disruptor` | LMAX Disruptor 4.0 | 进程内内存队列：`ProducerType.MULTI` 多生产者、`tryPublishEvent` 满则 429 不卡请求线程、环大小 2 的幂启动校验、消费异常记日志后继续（端口 8179） |
 | `asura-async` | `@Async`、TransmittableThreadLocal | 并行取数 + 超时降级、线程上下文透传、`void` 异步异常记录（端口 8101） |
-| `asura-completablefuture` | JDK 并发 | 组合式异步、最快返回、聚合 |
+| `asura-completablefuture` | JDK 并发（虚拟线程） | 组合式异步、最快返回、聚合；自定义执行器（`ArrayBlockingQueue` + `CallerRunsPolicy`）、超时与取消统一收口（端口 8187） |
 | `asura-code-executor` | JavaParser、子进程（`javac`/`java`） | 提交源码 → AST 黑名单校验 → 子进程编译运行 → 回 stdout；超时强杀（编译与运行各自独立预算，`compile-timeout` 默认 30s 不占用 `timeout`）、输出按字符截断、默认关闭（端口 8170） |
 
 ### 2.13 工具与数据处理

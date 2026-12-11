@@ -9,8 +9,9 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.UserDetailsService;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.authentication.www.BasicAuthenticationEntryPoint;
 import org.springframework.security.provisioning.JdbcUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
 
@@ -35,7 +36,14 @@ public class SecurityConfig {
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth.anyRequest().hasRole("WORKFLOW_USER"))
-                .httpBasic(Customizer.withDefaults());
+                // 显式指定 401 入口：不指定时两条链的 entry point 会合并成一个
+                // DelegatingAuthenticationEntryPoint，默认兜底是表单登录的 /login 重定向，
+                // 外部调用方拿到 302 会误以为调用成功。
+                .httpBasic(basic -> {
+                    BasicAuthenticationEntryPoint entryPoint = new BasicAuthenticationEntryPoint();
+                    entryPoint.setRealmName("asura-camunda");
+                    basic.authenticationEntryPoint(entryPoint);
+                });
         return http.build();
     }
 
@@ -43,6 +51,9 @@ public class SecurityConfig {
     @Order(2)
     public SecurityFilterChain webFilterChain(HttpSecurity http) throws Exception {
         http.authorizeHttpRequests(auth -> auth
+                        // /error 必须放开：容器把 4xx/5xx 通过 sendError 转成 ERROR dispatch，
+                        // 再次进来若还要认证，就会把"401 未认证""404 路径不存在"统统变成 302 跳登录页。
+                        .requestMatchers("/error").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/h2-console/**").permitAll()
                         .anyRequest().authenticated())
@@ -56,8 +67,14 @@ public class SecurityConfig {
         return new JdbcUserDetailsManager(dataSource);
     }
 
+    /**
+     * 用 DelegatingPasswordEncoder 而不是裸 BCryptPasswordEncoder：
+     * 库里存的是带 {id} 前缀的密文（{bcrypt}$2a$...），裸 BCrypt 不会剥前缀，
+     * 会把 "{bcrypt}$2a$..." 整串当密文比对，任何密码都认证失败。
+     * 换成它之后，将来换算法只改数据前缀，代码不动。
+     */
     @Bean
     public PasswordEncoder passwordEncoder() {
-        return new BCryptPasswordEncoder();
+        return PasswordEncoderFactories.createDelegatingPasswordEncoder();
     }
 }
