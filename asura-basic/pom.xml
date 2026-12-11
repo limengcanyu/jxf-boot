@@ -12,11 +12,10 @@
     <artifactId>asura-basic</artifactId>
 
     <!--
-        Spring 基础能力示例合集：
-        - org.asura.annotation  自定义注解 + 审计
-        - org.asura.aop         @Aspect 切面（Controller / Service 多种写法）
-        - org.asura.validation  参数校验 + 全局异常
-        profile 切换示例：annotation(8080) / aop(8081) / validation(8082)，默认 aop。
+        Spring 基础能力示例合集，三组演示跑在同一个进程（8174）里：
+        - org.asura.basic.audit       自定义注解 + 审计切面
+        - org.asura.basic.aop         @Aspect 切面的四种写法与执行顺序
+        - org.asura.basic.validation  两层参数校验 + 统一异常出口
     -->
     <dependencies>
         <dependency>
@@ -29,6 +28,17 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
+        <!-- TestRestTemplate 在 Boot 4 拆成独立模块，还要 restclient 提供 RestTemplateBuilder -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-restclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -37,7 +47,7 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
-                    <mainClass>org.asura.aop.AsuraAopApplication</mainClass>
+                    <mainClass>org.asura.basic.AsuraBasicApplication</mainClass>
                 </configuration>
             </plugin>
         </plugins>

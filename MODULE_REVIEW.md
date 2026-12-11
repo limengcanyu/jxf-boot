@@ -1843,7 +1843,7 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
 1. 小：`asura-common`（本节）、`asura-auto-configuration`、`asura-configuration-processor`、
    `asura-consul`、`asura-logstash`、`asura-log`
 2. 中：`asura-monitor`、`asura-admin`、`asura-deploy`、`asura-i18n`、`asura-netty`、`asura-code-executor`
-3. 大：`asura-fastexcel`（21 个类、20 处 `System.out`）、`asura-basic`、`asura-restful`、
+3. 大：`asura-fastexcel`（已完成）、`asura-basic`（已完成）、`asura-restful`、
    `asura-skywalking`、`asura-ai-alibaba`
    （原定的 `asura-tomcat` 已整模块删除，理由见本节末尾）
 
@@ -2503,6 +2503,76 @@ heartbeat 日志：`定时任务线程的 Locale：zh_CN（线程 scheduled-i18n
 - 日志污染检查：`开始解析第` 计数 0、`读取数据如下` 计数 0。
 - `mvn test` 16 条全绿；`verify -Pintegration` 10 条全绿（`ExcelImportIT` 7 + `ExportIT` 3）。
 - 结构检查 `./scripts/check-module-structure.sh asura-fastexcel` → 合规。
+
+#### asura-basic
+
+**原状**：21 个 java 文件、主代码 563 行；三个 `@SpringBootApplication`（`org.asura.annotation` / `org.asura.aop` /
+`org.asura.validation`），想用 `--spring.profiles.active` 切换；三份 profile properties + 一份 `application.properties`
+（默认 `aop`）；`src/test` 三个 `contextLoads`；无 README。
+
+**问题（实测确认）**：
+
+- **两个演示根本跑不起来**。`spring-boot-maven-plugin` 的 `mainClass` 只能配一个（`AsuraAopApplication`），
+  profile 换的是配置不是启动类。实测 `java -jar --spring.profiles.active=annotation` 起的是
+  `AsuraAopApplication`、端口按 8080、扫 `org.asura.aop`——`org.asura.annotation` 的组件一个都不注册，
+  且 8080 被本机另一项目占用，直接 `Port 8080 was already in use` 启动失败。
+- **AOP 演示是死的**：`SampleController.compute` 真实实现只有 `throw new Exception()`，
+  调 service 那行被注释掉。实测 `GET /compute` 恒 500，`ServiceAspect` / `ServiceMethodAspect` 永不触发。
+- **四个切面同一个 `@Order(-100)`**：演示"执行顺序"却没有任何确定的顺序。
+- **四个切面全是 `log.debug`，root 是 INFO**：整改前跑完整流程日志里 0 条切面输出。
+- **`@Before` 方法声明 `String` 返回值**：`ControllerMethodAspect.doComputeBeforeAdvice`，返回值被 Spring 丢弃。
+- **`OperationalTypeConst`**：int + 中文串成对散落，`getOperationalTypeName(9)` 返回空串；
+  注解 `type()` 是 `int`，写错数字不报错。
+- **`MysqlServiceImpl.addRecord`** 里 `sleep(3)` 只为了让"超过 3 秒"告警出现，异常时 `e.printStackTrace()`
+  且吞掉中断标志。
+- **`BeanValidatorImpl` 收了 `groups` 却不用**：`validator.validate(object)` 不传分组，
+  所有分组约束静默失效。
+- **`PersonService.save(@Valid Person)`**：`@Valid` 在接口方法参数上是装饰，没有任何校验发生。
+- **`GlobalExceptionHandler` 三个 handler 都 `return String`**：HTTP 恒 200、body 是纯文本。
+- **`Person` 的 `@Max/@Min` 没有 message**：越界时返回英文。
+- **三份 profile properties 抄 Boot 2 的 console pattern**（`%clr`/`%pid`/`%wEx`），
+  `logging.level.com.spring.boot=DEBUG` 包名写错（实际是 `org.asura`），配了永不生效。
+- `org.asura.annotation` 包里没有任何 controller：起了服务也没有一个能点的 URL。
+
+**处置**：
+
+- 合并成一个 `org.asura.basic.AsuraBasicApplication`（8174），删三个启动类，`mainClass` 改指它；
+  三份 profile properties 与 `application.properties` 合并成 `application.yml`。
+- 包重排为 `audit` / `aop` / `validation` / `dto`；
+  `OperationalTypeConst` → 枚举 `OperationalType`（ADD/UPDATE/DELETE + `label()`），注解 `type()` 改枚举；
+  `MultiTransactionStaticAop` → `OperationalAuditAspect`（名字与行为不符：不多事务、非静态）。
+- 审计切面：debug → info；`costTimeLogging` 四个重复分支合并成"结束方式 + 阈值"一次判断；
+  慢阈值 1000ms。
+- `AuditTargetServiceImpl`：拆 `addRecord`/`updateRecord`/`slowRecord`（1200ms），
+  去掉无意义的 3 秒睡眠；中断时 `Thread.currentThread().interrupt()` 后抛异常。
+- 新增 `AuditController`（`/audit/add|update|slow`）——原来没有任何入口。
+- 四个切面改名 `ControllerLayerAspect` / `ControllerMethodAspect` / `ServiceLayerAspect` /
+  `ServiceMethodAspect`，`@Order` 分成 -100（层）与 -50（方法）；
+  `@Before` 返回值改 void；删掉注释掉的 Redis 死代码与"事务之前生效"的错误注释。
+- `SampleController` 改 `/aop/compute` 真调 service、加 `/aop/compute/error` 走异常链路。
+- `BeanValidatorImpl` 按是否有 groups 分两条路，groups 真的传下去；
+  `PersonServiceImpl.save` 传 `Default.class + Create.class`；`PersonService.save` 去掉 `@Valid`。
+- `Person` 补 `@Max/@Min` 中文 message，`id` 加 `Create` 组的 `@Null`。
+- `WebValidationExceptionHandler`（原 `GlobalExceptionHandler`）改返回 `ResponseEntity<ApiResult>`，
+  补 `HttpMessageNotReadableException`→400、`NoResourceFoundException`→404、兜底 500 固定文案。
+- 新增 `dto/ApiResult`（record）。
+- 新增测试 12 单元 + 13 集成；pom 补 `spring-boot-restclient` / `spring-boot-resttestclient`(test)。
+
+**实测结论**：
+
+- 单一入口：`Started AsuraBasicApplication ... Tomcat started on port 8174`，三组演示同时可用。
+- `/audit/add` → `{"code":200,...,"data":"success"}`，日志
+  `操作审计 方法：addRecord 类型：新增 正常结束，耗时 1 毫秒`；`/audit/slow` 额外一条
+  `耗时超过 1000 毫秒（1204）` 的 WARN。
+- `/aop/compute` 日志顺序固定为
+  `L1 around 前置 → L1 before → L2 around 前置 → L2 参数 → S1 进入 → S2 进入 → S2 返回 → S1 返回 →
+  L2 返回 → L2 around 返回值 → L1 返回 → L1 around 返回值`；
+  `/aop/compute/error` → HTTP 500 `{"code":500,"msg":"服务器内部错误"}`，S1 与 L1 的 AfterThrowing 都触发。
+- `/validation/validate` 空对象 → 400 `名称不能为空；年龄不能为空`；
+  `/validation/save` 空对象 → 400 同上，带 id 的新增 → 400 `新增时不能指定 id`；
+  非法 JSON → 400 `请求体格式不正确，需要合法的 JSON`；不存在的路径 → 404 `接口不存在：nope`。
+- `mvn test` 12 条全绿；`verify -Pintegration` 13 条全绿。
+- 结构检查 `./scripts/check-module-structure.sh asura-basic` → 合规。
 
 ## 5. 全局待确认
 

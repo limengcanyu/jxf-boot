@@ -1,0 +1,99 @@
+package org.asura.basic.validation;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.resttestclient.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@AutoConfigureTestRestTemplate
+@DisplayName("两层校验：Controller 层与 Service 层")
+class ValidationEndpointIT {
+
+    @Autowired
+    private TestRestTemplate rest;
+
+    private HttpEntity<String> json(String body) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        return new HttpEntity<>(body, headers);
+    }
+
+    @Test
+    @DisplayName("Controller 层：空对象返回 400，msg 里是中文约束提示")
+    void controllerLayerRejects() {
+        var response = rest.postForEntity("/validation/validate", json("{}"), Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().get("code")).isEqualTo(400);
+        assertThat(response.getBody().get("msg").toString())
+                .contains("名称不能为空")
+                .contains("年龄不能为空");
+    }
+
+    @Test
+    @DisplayName("Controller 层：合法对象原样返回")
+    void controllerLayerAccepts() {
+        var response = rest.postForEntity("/validation/validate",
+                json("{\"name\":\"张三\",\"age\":30}"), Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(((Map<?, ?>) response.getBody().get("data")).get("name")).isEqualTo("张三");
+    }
+
+    @Test
+    @DisplayName("Service 层：不带 @Valid，校验靠 service 自己调，失败也是 400")
+    void serviceLayerValidates() {
+        var response = rest.postForEntity("/validation/save", json("{}"), Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().get("msg").toString()).contains("名称不能为空");
+    }
+
+    @Test
+    @DisplayName("Service 层：新增时传 id 会被分组约束挡住")
+    void serviceLayerUsesCreateGroup() {
+        var response = rest.postForEntity("/validation/save",
+                json("{\"id\":\"caller-supplied\",\"name\":\"张三\",\"age\":30}"), Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().get("msg")).isEqualTo("新增时不能指定 id");
+    }
+
+    @Test
+    @DisplayName("Service 层：合法对象返回成功")
+    void serviceLayerAccepts() {
+        var response = rest.postForEntity("/validation/save",
+                json("{\"name\":\"张三\",\"age\":30}"), Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(response.getBody().get("data")).isEqualTo("保存成功");
+    }
+
+    @Test
+    @DisplayName("非法 JSON 不把 Jackson 的原始报错甩给调用方")
+    void malformedJson() {
+        var response = rest.postForEntity("/validation/validate", json("{not-json"), Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().get("msg")).isEqualTo("请求体格式不正确，需要合法的 JSON");
+    }
+
+    @Test
+    @DisplayName("不存在的路径是 404，不是 500")
+    void notFound() {
+        var response = rest.getForEntity("/no-such-endpoint", Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(404);
+        assertThat(response.getBody().get("code")).isEqualTo(404);
+    }
+}

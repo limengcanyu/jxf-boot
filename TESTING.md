@@ -180,6 +180,14 @@
   并把产出读回来核对两个 sheet 的表头与行数——只断言 200 的话，导出一个空文件同样能过。
   `ExcelImportIT` 用 `properties = "asura.fastexcel.max-rows=100"` 起独立上下文，
   在不改主配置的前提下钉住"超限必须拒绝而不是静默截断"。
+- `asura-basic`：已整改完成，`OperationalTypeTest`(3) + `BeanValidatorTest`(8) 单元，
+  `AuditAspectIT`(3) + `AspectOrderIT`(3) + `ValidationEndpointIT`(7) 集成。可作**"产出就是日志"**的参考样例：
+  审计切面与 AOP 演示的价值全在日志里，接口返回 200 什么也证明不了（整改前四个切面都是 debug，
+  请求照样 200，日志 0 条）。用 `OutputCaptureExtension` + `CapturedOutput` 直接断言
+  "哪条日志先出现、谁在谁前面"，`@Order` 是否真的生效一目了然。
+  `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
+  只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
+  不写断言下次改代码还会踩。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

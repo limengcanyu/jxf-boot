@@ -1,0 +1,19 @@
+server:
+  port: ${SERVER_PORT:8174}
+
+spring:
+  application:
+    name: asura-basic
+
+# 三组演示都在同一个进程里：/audit/**（自定义注解 + 审计切面）、
+# /aop/**（四种切面写法与执行顺序）、/validation/**（两层校验）
+logging:
+  level:
+    # 切面日志用 debug：代码里不写死级别，靠配置决定演示时打不打
+    org.asura.basic: DEBUG
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics

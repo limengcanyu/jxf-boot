@@ -22,7 +22,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
 | `asura-common` | 无外部依赖（主代码零第三方 import） | 动态列表格的数据载体与三个纯函数（取列 / 表头 / 数据行）、`HttpUtils.encodeUtf8`；演示数据已移出到 `asura-fastexcel` |
-| `asura-basic` | Spring 基础能力 | 自定义注解、AOP 切面、参数校验（三个启动类，profile 切换） |
+| `asura-basic` | Spring 基础能力 | 三组演示共用一个启动类：自定义注解 + 审计切面（枚举类型、慢调用告警）、四种 AOP 通知与 `@Order` 顺序、两层参数校验（含分组语义）与统一异常出口（端口 8174） |
 | `asura-configuration-processor` | Spring Boot 配置元数据 | `spring-boot-configuration-processor` 生成 `spring-configuration-metadata.json`（须在 pom 的 `annotationProcessorPaths` 里显式追加）；record 属性 + 线程池参数可验证（端口 8152） |
 | `asura-auto-configuration` | `spring-boot-autoconfigure` | 自定义自动配置示例：`AutoConfiguration.imports` 注册 + record 属性 + `@ConditionalOnProperty`/`@ConditionalOnMissingBean`；自动配置包刻意放在启动类扫描范围外（端口 8151） |
 | `asura-custom-starter` | `spring-boot-autoconfigure` | 可复用 starter 骨架：`@AutoConfiguration` + record 配置 + `acme.enabled` 开关 + 配置元数据，只依赖 autoconfigure 不引 web |
