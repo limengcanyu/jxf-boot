@@ -254,6 +254,24 @@
   ④**配置校验值得测**：环大小非 2 的幂不会抛异常，只会让 `sequence & (size-1)` 取到错的槽，
   表现为偶发丢消息。`DisruptorConfigTest` 直接调 `messageDisruptor(...)` 断言启动失败，
   不需要起 Spring。
+- `asura-hutool`：已整改完成，`HutoolDemoServiceTest`(15) 纯单元 + `HutoolDemoControllerTest`(12)
+  接口，共 27 条。
+  可作**"第三方工具库不报错但答案是错的"**的参考样例：
+  ①**验证「脏输入被静默修正」要先探边界再写断言**。`DateUtil.parse("2026-13-45")` 不带格式时
+  不抛异常，返回 2027-02-14；带格式参数才抛 `DateException`。这类行为不能靠读文档确定，
+  值得先用 jshell 或一个 `main` 方法把 `2026-13-45`、`2026-02-30`、`abc`、`""`、`" 2026-12-01"`、
+  `"2026-1-1"` 全试一遍，再决定断言写"抛异常"还是"返回某个值"。同模块的
+  `rejectsMaskingInvalidMobile` 也是这么来的（`mobilePhone("123")` 返回 `"123"`）。
+  ②**异常类型要单独确认**，不要假设它是 `IllegalArgumentException`。`DateException`、
+  `CryptoException` 都是 `RuntimeException` 的直接子类，全局 handler 按 IAE 拦不住 → 变成 500。
+  所以接口测试里必须有一条 `expect(status().isBadRequest())` 钉住"这是 4xx 不是 5xx"。
+  ③**脱敏失败也不能漏原值**。`maskRejectsInvalidMobile` 除了断言 400，还断言响应体
+  `not(containsString("123"))`——否则错误消息里带出原值，脱敏就白做了。
+  ④**正确性边界和容错边界是两回事**。同一个身份证号：`/mask` 用形状校验（脏数据也要遮），
+  `/validate?type=citizen-id` 用 `isCitizenId`（算校验位，脏数据判 false）。
+  测试要分别覆盖，并说明"`...1234` 能遮但不能过校验"这个差异，否则后人会以为其中一个是 bug。
+  ⑤**启动期校验用 `new Service(props)` 直接测**，不需要起容器：把 `aes-key` 设成过短、
+  `worker-id` 设成 32，断言抛 `IllegalStateException` 且消息里有配置项名。
 - `asura-hazelcast`：已整改完成，`CounterServiceTest`(5) + `CounterControllerTest`(5) 单元，
   `HazelcastContextIT`(3) + `ClusterShareIT`(3) 集成。可作**"测分布式语义、别让假分布式变假绿"**的参考样例：
   ①**最危险的是"每个用例都绿"**。单机配置下两个进程各自是独立集群，所有接口返回 200、日志全正常，

@@ -3057,13 +3057,68 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
   `DisruptorControllerTest.bufferFullMapsTo429` 直接验证映射规则、
   `DisruptorPipelineTest.rejectsWhenFull` 验证缓冲区真的会满。
 
+#### asura-hutool
+
+**审计发现（全是"接口 200、结果却是错的"这一种）**：
+
+- **端口 8080**；controller 在 `web/`、返回裸 `Map`；路径没有 `/api` 前缀。
+- **脏日期被静默修正**。`daysBetween` 用 `DateUtil.parse(start)` 不带格式，是宽松解析：
+  `2026-13-45` 被滚成 `2027-02-14` 而不报错，`/days` 返回 `{"days":69}` 且 200。
+  调用方拿到一个毫无意义的数字，且看不出输入有问题。
+- **非法日期是 500**。`abc` 让 `DateUtil.parse` 抛 `DateException`，它是 `RuntimeException`
+  的直接子类、**不是** `IllegalArgumentException`，全局兜底接不住 → 500。
+- **脱敏对非法输入原样返回**。`DesensitizedUtil.mobilePhone` 只在长度正好 11 时替换中间四位；
+  `/mask?mobile=123` 返回 `{"mobile":"123"}` + 200——脱敏没做，还告诉调用方成功了。
+  上游若把身份证误传进来，18 位号码会原样回显。
+- **未知校验类型静默兜底**。`"email".equalsIgnoreCase(type) ? isEmail : isMobile`，
+  `type=emial` 得到 200 + `false`，看起来像"格式不合法"，实际是参数名拼错。
+- **`/summary` 双重编码**：返回 `{"json":"{\"orderNo\":...}"}`，客户端还得再 parse 一次。
+- **雪花机器号硬编码 `1/1`**，多实例部署必然发重复 ID；`orderNo` 前缀也写死。
+- **`SecureUtil.aes(key)` 读不出模式**（等价 ECB），`@Value` 散注配置。
+- 无接口层测试。
+
+**整改内容**：
+
+- 端口 8080 → **8183**；`web/` → `controller/`；路径统一 `/api/hutool/*`；
+  7 个接口全部改为返回 `dto/` 下的 record，不再返回 `Map`。
+- **日期严格解析**：`DateUtil.parse(value, "yyyy-MM-dd")`，并把 `DateException` 显式转成
+  `IllegalArgumentException`，由新增的 `exception/GlobalExceptionHandler`（只拦 IAE）返回 400。
+- **脱敏前先校验**：`maskMobile` 用 `Validator.isMobile` 卡形状，非法直接 400；异常消息不带原值。
+  `maskIdCard` 只校验"15 位 / 17 位+X"的形状，**故意不用** `Validator.isCitizenId`——
+  后者算校验位，校验位错的历史数据会被拒，而脱敏的职责是遮住、不是判真假。
+- **校验类型白名单**：`validate` 改成 `switch`，只认 `mobile`/`email`/`citizen-id`，其它 400；
+  新增 `citizen-id` 走 `isCitizenId`，严格校验放在这里而不是脱敏里。
+- `/summary` 直接返回 `OrderSummary` 对象；新增 `/summary/json` 用 `text/plain` 输出 Hutool 的结果，
+  保留"对比两种序列化器"的演示点而不引入双重编码。
+- 新增 `config/HutoolProperties`（`aes-key`/`worker-id`/`datacenter-id`/`order-no-prefix`），
+  启动类 `@EnableConfigurationProperties` 引入；密钥长度、节点号 0~31、前缀非空在构造器里校验，
+  **配错就启动失败**（实测 exit 1）。
+- `SecureUtil.aes(key)` → `new AES(Mode.ECB, Padding.PKCS5Padding, key)`，让"同明文同密文"成为
+  代码写明的契约。
+- pom 加 `spring-boot-webmvc-test`；`README.md` 32 行重写为 8 节。
+- 测试 1 个类 7 条 → **2 个类 27 条**（15 单元 + 12 接口）。
+
+**实测结论**：
+
+- `mvn test` 27 条全绿；结构检查合规。
+- 真机 8183：`/order-no` → `{"orderNo":"SO2131341814010089472"}`；
+  `/mask?mobile=13812345678` → `{"masked":"138****5678"}`；
+  `/mask?mobile=123` → 400 `{"error":"bad-request","message":"mobile 不是合法的中国大陆手机号"}`；
+  `/mask/id-card?idCard=110101199003071234`（校验位错）→ 200 正常遮住；
+  `/validate?type=emial` → 400；`/validate?type=citizen-id&value=...1234` → `valid:false`；
+  `/summary` → `{"orderNo":"SO1","mobileMasked":"138****5678"}`（对象，非字符串）；
+  `/summary/json` → `Content-Type: text/plain` + 同样的 JSON 文本；
+  `/days?start=2026-13-45` → 400；`/days?start=abc` → 400；倒序 → `{"days":6}`；随机路径 404。
+- 启动期校验：`ASURA_HUTOOL_AES_KEY=short` → exit 1 + `AES 密钥必须是 16/24/32 字节，当前 5 字节`；
+  `ASURA_HUTOOL_WORKER_ID=32` → exit 1 + `asura.hutool.worker-id 必须在 0~31 之间，当前 32`。
+
 ### 4.11 早期批次剩余模块
 
 | 模块 | 现状 | 下一步 |
 | --- | --- | --- |
 | `asura-caffeine` | 已完成，见 4.10 | — |
 | `asura-disruptor` | 已完成，见 4.10 | — |
-| `asura-hutool` | 165 行、1 个测试类、端口 8080、README 32 行 | 待整改 |
+| `asura-hutool` | 已完成，见 4.10 | — |
 | `asura-jackson` | 177 行、2 个测试类、端口 8080、README 29 行 | 待整改 |
 | `asura-tree` | 391 行、2 个测试类、端口 8080、README 51 行 | 待整改 |
 
