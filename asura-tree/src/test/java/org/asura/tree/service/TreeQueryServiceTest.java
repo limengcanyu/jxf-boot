@@ -94,4 +94,21 @@ class TreeQueryServiceTest {
         assertThat(source).filteredOn(n -> n.getId().equals("root01"))
                 .extracting(TreeNode::getName).containsExactly("根节点01");
     }
+
+    @Test
+    @DisplayName("非 folder 类型的容器下有命中子节点时必须保留，否则整棵子树被丢")
+    void keepsNonFolderContainerWhenDescendantMatches() {
+        List<TreeNode> flat = List.of(
+                new TreeNode("root01", "根节点01", "folder", null),
+                new TreeNode("plan01", "计划01", "plan", "root01"),
+                new TreeNode("file01", "文件01", "file", "plan01"));
+
+        List<TreeNode> result = service.query(flat, TreeCriteria.of(null, null, "file"));
+
+        assertThat(result).hasSize(1);
+        assertThat(result.get(0).getId()).isEqualTo("root01");
+        assertThat(result.get(0).getChildren()).extracting(TreeNode::getId).containsExactly("plan01");
+        assertThat(result.get(0).getChildren().get(0).getChildren())
+                .extracting(TreeNode::getId).containsExactly("file01");
+    }
 }

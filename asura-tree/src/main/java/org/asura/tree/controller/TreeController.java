@@ -1,4 +1,4 @@
-package org.asura.tree.web;
+package org.asura.tree.controller;
 
 import org.asura.tree.domain.TreeCriteria;
 import org.asura.tree.domain.TreeNode;

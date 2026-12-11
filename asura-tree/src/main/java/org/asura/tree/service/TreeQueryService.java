@@ -13,9 +13,10 @@ import java.util.List;
  *
  * 规则：
  * - 不传条件返回整棵树；
- * - 传 folderId 只返回该节点的子树，文件夹自身始终保留；
- * - name / type 对节点逐个匹配，文件夹只要"自身命中或有命中的后代"就保留，保证层级路径完整；
- * - 返回的是深拷贝，调用方改结果不会污染原始数据。
+ * - 传 folderId 只返回该节点的子树，子树根自身始终保留；
+ * - name / type 对节点逐个匹配，"自身命中或有命中后代"的节点保留，保证层级路径完整；
+ * - 返回的节点全部是新建的（{@link TreeBuilder#build} 入口即逐个复制），调用方改结果不会污染入参；
+  注意"无条件查询"分支直接返回建好的森林、没有再拷一层，这是刻意的，不是漏写。
  */
 @Slf4j
 @Service
@@ -66,8 +67,11 @@ public class TreeQueryService {
             }
         }
 
+        // 保留条件只看"自身命中或有命中后代"，不看节点类型。
+        // 早先写的是 node.isFolder() && !keptChildren.isEmpty()，用 type=="folder" 判断"是不是容器"，
+        // 于是 plan / checklist 这类也带子节点的类型一旦不命中条件，它后面命中的子孙会被整枝丢掉。
         boolean selfMatched = matchesName(node, name) && matchesType(node, type);
-        if (selfMatched || (node.isFolder() && !keptChildren.isEmpty())) {
+        if (selfMatched || !keptChildren.isEmpty()) {
             TreeNode copy = TreeBuilder.copyShallow(node);
             copy.setChildren(keptChildren);
             return copy;

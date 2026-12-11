@@ -2957,7 +2957,7 @@ jar 里只有一堆 `spring-ai-autoconfigure-*`，没有 `spring-ai-model`。
 Javadoc 里的字样（叙述"整改前这里是 `System.out`"），不影响运行。判定原则不变：诊断/追踪类必须走 slf4j；
 `asura-code-executor` 那种"捕获用户代码 stdout"的场景保留 `System.out` 是对的，改 slf4j 反而是错的。
 
-### 4.10 4.1 批的口径补齐（进行中）
+### 4.10 4.1 批的口径补齐（已完成）
 
 4.1 批（基础工具类）当年只用一份清单记了"xxx（已完成）"，没有逐模块的 `####` 段，也没在
 `TESTING.md` 留样例。核对下来，这批里 5 个模块还停在早期状态：`asura-caffeine`、`asura-disruptor`、
@@ -3161,7 +3161,52 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
   `localTime` 少秒 `10:30` → 400 `could not be parsed at index 5`；未知字段 → 200。
 - 模块内 20 条单测 + 1 条 `JacksonWiringIT` 全绿；结构检查合规。
 
-### 4.11 早期批次剩余模块
+#### asura-tree
+
+**审计发现（一个丢数据的真 bug，比配置问题严重得多）**：
+
+- **剪枝会丢掉整枝子孙**。`TreeQueryService.filter` 的保留条件是
+  `selfMatched || (node.isFolder() && !keptChildren.isEmpty())`——用 `type == "folder"` 判断"是不是容器"。
+  于是 `plan`、`checklist`、`template` 这类**带子节点但 type 不是 folder** 的节点，一旦自身不命中条件，
+  它后面命中的子孙会被整枝丢掉。用 `root01 > plan01(plan) > file01(file)` 查 `type=file`，修复前返回 **0 个节点**。
+- 端口 8080；`web/` 目录；`properties` 而非 yaml；无异常出口，坏 JSON 走 Spring 默认响应，
+  里面带完全限定类名、`byte offset`、空 body 时甚至带 controller 的完整方法签名。
+- `TreeDemoData` 里 `new TreeNode("file02", "风险01", "risk", "folder02")` 的 id 前缀与 type 不一致。
+- `TreeNode` 上有个 `isFolder()` 派生方法：没有调用点（剪枝已不再用它），但会被 Jackson 当属性序列化出去，
+  接口平白多一个 `folder` 字段。
+- 没有任何接口层测试，剪枝语义全靠读代码判断。
+
+**整改内容**：
+
+- **修剪枝 bug**：条件改为 `selfMatched || !keptChildren.isEmpty()`，不看类型。先写测试再改代码：
+  新增 `keepsNonFolderContainerWhenDescendantMatches`，修复前报 `Expected size: 1 but was: 0`。
+- 端口 8080 → **8185**；`properties` → `application.yaml`（`logging.level.org.asura.tree: DEBUG`）。
+- `web/` → `controller/`（`git mv` 保留历史，包名同步改）。
+- 新增 `exception/GlobalExceptionHandler`（只拦 `HttpMessageNotReadableException`，与 jackson 同款裁剪逻辑）
+  与 `dto/ApiErrorResponse`。
+- `TreeDemoData` 的 `file02` → `risk01`，并补类注释说明"刻意放了 type 不是 folder 的容器"。
+- 删掉 `TreeNode.isFolder()`：无调用点，且会把派生属性漏到响应里。整改后节点序列化只剩
+  `id / name / type / parentId / children` 五个字段（实测确认）。
+- pom 加 `spring-boot-webmvc-test`；`README.md` 51 行重写为 9 节。
+- 测试 2 类 14 条 → **3 类 24 条**（新增 `TreeControllerTest` 10 条）。
+
+**实测结论**：
+
+- `GET /api/tree/demo` → 3 个根（`root01/root02/root03`）；`root01.children = [folder01]`，
+  `folder01.children = [template01, file01, folder0101]`（`Collator(CHINA)` 按中文名排序，模版01 排第一）。
+- `POST /query {"type":"file"}` → 返回 `root01 > folder01 > file01` 完整路径 + 根节点 `root03`；
+  这条正是修复前返回 0 个节点的场景。
+- 坏 JSON → `{"error":"bad-request","message":"Unexpected character ('o' (code 111)): was expecting double-quote to start property name"}` + 400，
+  不含包名与字节偏移；空 body / `null` body → `请求体不能为空` + 400；未知路径 → 404。
+- 输入边界（已写进测试钉住）：body 传 `null` 是 400 而不是"无条件"（`@RequestBody` 是 `required=true`，
+  表达无条件要传 `{}`）；`{"folderId":123}` **不会 400**，Jackson 默认把数字强转成字符串后查出空数组。
+- 模块内 24 条全绿；结构检查合规。
+
+### 4.11 早期批次剩余模块（已全部收口）
+
+4.10 收口后，第 4 章再无未进入第 3 节流程的模块。唯一没有出现在本文档的目录 `asura-webflux-deps`
+是聚合 pom（只集中声明 WebFlux 相关依赖供其它模块 import），无主类、无端口、不产出可执行 jar，
+不属于需要整改的模块。
 
 | 模块 | 现状 | 下一步 |
 | --- | --- | --- |
@@ -3169,7 +3214,7 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
 | `asura-disruptor` | 已完成，见 4.10 | — |
 | `asura-hutool` | 已完成，见 4.10 | — |
 | `asura-jackson` | 已完成，见 4.10 | — |
-| `asura-tree` | 391 行、2 个测试类、端口 8080、README 51 行 | 待整改 |
+| `asura-tree` | 已完成，见 4.10 | — |
 
 ## 5. 全局待确认
 

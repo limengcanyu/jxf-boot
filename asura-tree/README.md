@@ -1,51 +1,136 @@
 # asura-tree
 
-扁平列表 ↔ 多根树：建树 + 组合条件查询。
+扁平列表 ↔ 多根树：建树、组合条件查询、剪枝。
 
-## 结构
+## 1. 这个模块解决什么问题
 
-| 类 | 职责 |
-| --- | --- |
-| `domain/TreeNode` | 节点：id、name、type、parentId、children |
-| `domain/TreeCriteria` | 查询条件：nameKeyword（模糊）、folderId（子树）、type（精确） |
-| `service/TreeBuilder` | 扁平列表建树，处理孤儿、重复 id、环 |
-| `service/TreeQueryService` | 先建树再剪枝，返回深拷贝 |
-| `web/TreeController` | `GET /api/tree/demo`、`POST /api/tree/query` |
+后端几乎每个管理系统都有树：菜单、组织架构、物料分类、检查项分组。它们的输入都是数据库里的一维列表（`id / parent_id`），前端要的是嵌套结构。这中间有四件容易出错的事：
 
-## 建树的三个坑
+- 列表里的父节点被删了，子节点成了孤儿；
+- 同一批数据里出现重复 id；
+- 父子关系成环，遍历直接栈溢出；
+- 只命中一个叶子节点时，前端拿不到从根到叶的路径，菜单渲染不出来。
 
-1. **父节点不存在**：数据删了一半很常见。这里把这类节点按根节点保留，不静默丢弃。
-2. **重复 id**：`Collectors.toMap` 遇到重复 key 会直接抛 `IllegalStateException`。这里 `putIfAbsent` 保留第一个并打 warn。
-3. **父子成环**：任何遍历都会栈溢出。这里建树时逐节点向上走父链，步数超过节点总数就抛 `IllegalArgumentException`。
+本模块把这四件事各写一遍可用实现，并给出两条取数路径：一次拉全树前端本地过滤，或服务端过滤只回命中分支。
 
-排序用 `Collator.getInstance(Locale.CHINA)` 按拼音，而不是 `String.compareTo` 的码点序——码点序下"乙"会排在"甲"前面。
-
-## 查询语义
-
-- 不传条件：返回完整森林。
-- `folderId`：只返回该节点子树，文件夹自身保留。
-- `nameKeyword` / `type`：逐个节点匹配；文件夹只要自身命中**或有命中的后代**就保留，保证前端拿到的路径是完整的。
-- 返回结果是深拷贝，调用方修改不会污染源数据。
-
-## 调用
+## 2. 运行
 
 ```bash
 mvn -pl asura-tree -am spring-boot:run
+```
 
-curl http://localhost:8080/api/tree/demo
-curl -X POST http://localhost:8080/api/tree/query \
+端口 **8185**。演示数据固定 3 个根节点、10 个节点。
+
+## 3. 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/tree/demo` | 完整森林，不做任何过滤 |
+| POST | `/api/tree/query` | 按条件过滤，body 为 `TreeCriteria` |
+
+`TreeCriteria` 三个条件都可选，同时给出时取交集：
+
+```json
+{ "nameKeyword": "检查单", "folderId": "root02", "type": "checklist" }
+```
+
+```bash
+curl -s localhost:8185/api/tree/demo
+
+curl -s -X POST localhost:8185/api/tree/query \
   -H 'Content-Type: application/json' \
   -d '{"nameKeyword":"检查单"}'
 ```
 
-## 与旧实现的关系
+部分命中的返回仍带完整父级路径：
 
-原模块有 `tongyi`、`tongyi2`、`doubao`、`custom` 四套并存实现（含一份 `return null` 的半成品），现已合并为上面这一套，`custom` 与三个 demo main 一并删除。
+```json
+[{"id":"root02","name":"根节点02","type":"folder","parentId":null,
+  "children":[{"id":"folder02","name":"文件夹02","type":"folder","parentId":"root02",
+    "children":[{"id":"checklist02","name":"检查单02","type":"checklist","parentId":"folder02","children":[]}]}]}]
+```
 
-## 测试
+请求体读不出来时统一 400：
+
+```json
+{ "error": "bad-request", "message": "Unexpected character ('}' (code 125)): ..." }
+```
+
+## 4. 类与约定
+
+| 类 | 职责 |
+| --- | --- |
+| `domain/TreeNode` | 节点：`id / name / type / parentId / children` |
+| `domain/TreeCriteria` | 查询条件：`nameKeyword`（模糊）、`folderId`（子树）、`type`（精确） |
+| `service/TreeBuilder` | 扁平列表建树，处理孤儿、重复 id、环；按中文名排序 |
+| `service/TreeQueryService` | 先建树再剪枝，返回深拷贝 |
+| `service/TreeDemoData` | 固定演示数据 |
+| `controller/TreeController` | 上面两个接口 |
+| `exception/GlobalExceptionHandler` | 只拦 `HttpMessageNotReadableException`，裁剪 Jackson 原始消息 |
+| `dto/ApiErrorResponse` | `error` + `message` 两字段 |
+
+约定：
+
+- **`parentId` 为 `null` 就是根节点**，没有单独的 `isRoot` 字段，避免两处状态可能不一致。
+- **`type` 只是标签，不表示"有没有子节点"**。`template`、`plan` 这类节点下面同样可以挂子节点，剪枝时不能用 `type == "folder"` 判断是不是容器——这正是第 8 节那个 bug 的成因。原实现上有个 `isFolder()` 派生方法，整改时删掉了：它既没有调用点，还会被 Jackson 当成属性序列化出去，让接口平白多一个 `folder` 字段。
+- 返回的是深拷贝，调用方随便改，源数据不受影响。
+
+## 5. 关键实现说明
+
+**建树是"逐个挂载"而不是"按序扫描"。** 先把所有节点放进 `LinkedHashMap`，再遍历一次把自己的引用塞进父节点的 `children`。这样不要求输入按父在前、子在后排列。
+
+**孤儿按根节点保留。** 父 id 在表里找不到的节点不会静默丢弃，而是当作根节点返回。理由：数据删了一半是最常见的线上状态，静默丢数据会让用户以为"东西没了"，而显示成一个孤立分支至少能看见。
+
+**重复 id 用 `putIfAbsent` 保留第一个并打 warn。** `Collectors.toMap` 默认遇到重复 key 直接抛 `IllegalStateException`，一条脏数据能让整个接口 500。
+
+**环检测靠父链步数上限。** 建树时不做事前检测，而是在挂载时沿父链向上走；步数超过节点总数就说明绕回来了，抛 `IllegalArgumentException`。
+
+**排序用 `Collator.getInstance(Locale.CHINA)`，不用 `String.compareTo`。** 码点序下"乙"（U+4E59）会排在"甲"（U+7532）前面，中文用户一眼就看出不对。实测 demo 数据排序结果是"模版01、文件01、文件夹0101"。
+
+**剪枝保留条件是 `selfMatched || !keptChildren.isEmpty()`。** 不看节点类型、不看有没有 `type=folder`，只要有命中后代就保留自己，从而保住完整路径。
+
+## 6. 配置项
+
+`src/main/resources/application.yaml`：
+
+| 键 | 值 | 说明 |
+| --- | --- | --- |
+| `server.port` | `8185` | 本模块独占端口 |
+| `spring.application.name` | `asura-tree` | |
+| `logging.level.org.asura.tree` | `DEBUG` | 方便观察建树与剪枝过程 |
+
+没有自定义 `@ConfigurationProperties`：这个模块没有需要外部调整的参数，排序规则与根节点判定都是代码里写死的语义。
+
+## 7. 测试
 
 ```bash
 mvn -pl asura-tree -am test
 ```
 
-纯单元测试 13 条：建树容错 5 条、查询语义 8 条。
+3 个类 24 条，全绿：
+
+- `TreeBuilderTest`（5 条）——建树容错：正常嵌套、孤儿保留、重复 id、成环、中文排序。
+- `TreeQueryServiceTest`（9 条）——查询语义：无条件、按名称、按类型、按子树、条件交集、深拷贝，以及那条第 8 节的剪枝回归用例。
+- `TreeControllerTest`（10 条）——接口契约：完整树结构、字段集合、空条件、`null` body、按名称过滤带路径、未知 `folderId`、坏 JSON、空请求体、数字字段、未知路径。
+
+## 8. 踩过的坑
+
+**① 剪枝把整枝子孙丢掉了（真 bug，已修）。** 原实现用 `node.isFolder()`（即 `type == "folder"`）判断"是不是容器"：
+
+```java
+boolean keep = selfMatched || (node.isFolder() && !keptChildren.isEmpty());
+```
+
+于是 `type` 不是 `folder` 但带子节点的节点（`plan`、`checklist`、`template`），一旦自身不命中条件，它后面命中的子孙就被整枝砍掉。用 `root01 > plan01(plan) > file01(file)` 查 `type=file` 时，修复前返回 **0 个节点**。改成 `selfMatched || !keptChildren.isEmpty()` 后返回完整路径。回归用例：`keepsNonFolderContainerWhenDescendantMatches`。
+
+**② `@RequestBody` 收到 JSON `null` 会 400，不是"无条件"。** body 内容为 `null` 时，Spring 与"没给 body"同样处理（`required=true`），抛 `HttpMessageNotReadableException`。想表达"不过滤"必须传 `{}`，不能传 `null`。测试 `nullBodyIsRejected` 钉住这个行为。
+
+**③ Jackson 默认把数字强转成字符串。** 传 `{"folderId":123}` 不会 400，而是变成 `folderId="123"` 然后查不到、返回空数组。这是 `ALLOW_COERCION_OF_SCALARS` 默认开启的效果，属于全局 JSON 行为，本模块没有为它单独收紧——一旦收紧会影响仓库里所有模块。测试 `numericFolderIdIsCoerced` 把这个现状钉住：哪天变成 400，那是行为变更，需要显式决定。
+
+**④ 返回 `TreeNode` 会直接暴露可写集合。** `children` 是 `ArrayList`，如果把建树结果直接返回给外部，调用方 `add` 一次就污染了缓存/单例里的源数据。`TreeQueryService` 一律返回深拷贝。
+
+**⑤ `target/classes` 里的旧 `application.properties` 会盖掉新配置。** 从 `properties` 换成 `yaml` 后不 `clean` 直接跑，端口仍是 8080，因为两份配置文件同时存在于 classpath。改资源文件后必须 `mvn clean package`。
+
+## 9. 与旧实现的关系
+
+原模块曾有 `tongyi`、`tongyi2`、`doubao`、`custom` 四套并存实现（其中一份是 `return null` 的半成品），现已合并为上面这一套，`custom` 与三个 demo 的 `main` 方法一并删除。
