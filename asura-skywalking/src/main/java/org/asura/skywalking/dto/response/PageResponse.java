@@ -1,58 +1,27 @@
 package org.asura.skywalking.dto.response;
 
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Data;
-import lombok.NoArgsConstructor;
+import io.swagger.v3.oas.annotations.media.Schema;
+import org.asura.skywalking.support.PageSupport;
 
 import java.util.List;
 
 /**
- * 分页响应DTO
+ * 分页响应。
+ *
+ * <p>{@code pages} 的计算原来写 {@code (int) Math.ceil((double) total / pageSize)}：
+ * {@code pageSize=0} 时 {@code total/0} 是 {@code Infinity}，强转成 int 得到
+ * {@code 2147483647}——实测 {@code ?pageSize=0} 返回 {@code "pages":2147483647}。
+ * 现在统一走 {@link PageSupport#pageCount}，size 非正回 0。
  */
-@Data
-@Builder
-@NoArgsConstructor
-@AllArgsConstructor
-public class PageResponse<T> {
+@Schema(description = "分页响应")
+public record PageResponse<T>(
+        @Schema(description = "当前页数据") List<T> data,
+        @Schema(description = "页码，从 1 开始") Integer pageNum,
+        @Schema(description = "每页数量") Integer pageSize,
+        @Schema(description = "总记录数") Long total,
+        @Schema(description = "总页数") Integer pages) {
 
-    /**
-     * 数据列表
-     */
-    private List<T> data;
-
-    /**
-     * 当前页码
-     */
-    private Integer pageNum;
-
-    /**
-     * 每页数量
-     */
-    private Integer pageSize;
-
-    /**
-     * 总记录数
-     */
-    private Long total;
-
-    /**
-     * 总页数
-     */
-    private Integer pages;
-
-    /**
-     * 创建分页响应
-     */
-    public static <T> PageResponse<T> of(List<T> data, Integer pageNum, Integer pageSize, Long total) {
-        int pages = (int) Math.ceil((double) total / pageSize);
-        return PageResponse.<T>builder()
-                .data(data)
-                .pageNum(pageNum)
-                .pageSize(pageSize)
-                .total(total)
-                .pages(pages)
-                .build();
+    public static <T> PageResponse<T> of(List<T> data, int pageNum, int pageSize, long total) {
+        return new PageResponse<>(data, pageNum, pageSize, total, PageSupport.pageCount(total, pageSize));
     }
-
 }

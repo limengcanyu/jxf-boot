@@ -116,7 +116,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-monitor` | Actuator、Micrometer、Prometheus | 端点暴露策略（`dev` 全开 20 个 / `prod` 只留 `health,info,metrics,prometheus`）、自定义 `HealthIndicator` 与 `InfoContributor`、业务指标（端口 8156） |
 | `asura-log` | Micrometer、Logback | 请求耗时指标（`http.request.*`）、慢请求事件告警、按 key 脱敏的请求日志；`request.monitor.*` 配置（端口 8155） |
 | `asura-logstash` | logstash-logback-encoder | JSON 日志输出到 Logstash（TCP）；`dev` 只打控制台，`prd` 才发 Logstash，MDC 的 `traceId` 作为顶层字段（端口 8154） |
-| `asura-skywalking` | SkyWalking Toolkit | 链路埋点与 TraceId 日志 |
+| `asura-skywalking` | SkyWalking Toolkit 9.8 | 接入方式（`-javaagent`）+ 埋点 API（`@Trace`/`ActiveSpan`/`Wrapper`）+ `TraceIds` 三态自检（`AGENT_MISSING`/`NOT_INSTRUMENTED`/`TRACED`）与 `X-Trace-Id` 响应头。**agent 9.8 的 Spring MVC 插件只到 5.x，Boot 4 上自动埋点不生效，实测状态为 `NOT_INSTRUMENTED`**（端口 8175） |
 | `asura-arthas` | Arthas Spring Boot Starter 4.3.6 | 被诊断对象 + `sc/tt/trace/stack/thread` 命令清单，agent 端口只绑 127.0.0.1 |
 
 ### 2.11 容错与限流

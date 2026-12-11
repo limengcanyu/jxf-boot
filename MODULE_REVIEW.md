@@ -1844,7 +1844,7 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
    `asura-consul`、`asura-logstash`、`asura-log`
 2. 中：`asura-monitor`、`asura-admin`、`asura-deploy`、`asura-i18n`、`asura-netty`、`asura-code-executor`
 3. 大：`asura-fastexcel`（已完成）、`asura-basic`（已完成）、`asura-restful`（已完成）、
-   `asura-skywalking`、`asura-ai-alibaba`
+   `asura-skywalking`（已完成）、`asura-ai-alibaba`
    （原定的 `asura-tomcat` 已整模块删除，理由见本节末尾）
 
 `asura-restful` 与 `asura-ai-alibaba` 在 `7a5a818` 里修到能跑，但文档里没有段落，走到时一并补记。
@@ -2637,6 +2637,77 @@ heartbeat 日志：`定时任务线程的 Locale：zh_CN（线程 scheduled-i18n
 - 结构检查 `./scripts/check-module-structure.sh asura-restful` → 合规。
 - 主代码 2164 → 1196 行（净减 968）。
 
+#### asura-skywalking
+
+**原状**：15 个主类、942 行；端口 8081；`src/test` 只有一个 `contextLoads`；`HELP.md` 里全是
+`E:\dev-tools\apache-skywalking-apm-10.1.0\...` 这类只在某台 Windows 上成立的路径；无 README。
+
+**问题（实测确认）**：
+
+- **8081 被本机 Docker 占着**。`lsof` 显示 `com.docke` 监听 `127.0.0.1:8081`，而 Java 绑的是
+  `*:8081`（IPv6 通配），两者能同时 LISTEN：`curl localhost:8081` 走 IPv6 打到 Java，
+  显式打 `127.0.0.1:8081` 打到 Docker。比直接端口冲突更难查。
+- **启动类自己挂 `@RestController` + `@RequestMapping("/")`**，方法上 `@GetMapping("/hello")`。
+  实测 `GET //hello` 抛 `NoResourceFoundException: No static resource hello for request '//hello'`，
+  再被兜底 handler 变成 **500**。
+- **业务异常与校验失败都返回 `HttpStatus.OK`**：`GET /api/users/999` 实测
+  `HTTP 200 + {"code":404,"message":"用户不存在，ID: 999"}`。
+- **分页三处越界**：`?pageNum=999` → 500（`subList(9980, 2)`）；`?pageNum=0` → 500（负下标）；
+  `?pageSize=0` → `"pages":2147483647`（`Math.ceil(1/0)=Infinity` 强转 int）。
+- **日期是 ISO 格式**：`"createdAt":"2026-12-11T11:19:51.35358"`，与文档里的
+  `yyyy-MM-dd HH:mm:ss` 不符（`spring.jackson.date-format` 不管 `LocalDateTime`）。
+- **`asyncGetUser` 三处写错**：`allOf(...).join()` 抛的是 `CompletionException`（unchecked），
+  而 catch 写的是 `InterruptedException | ExecutionException | TimeoutException`，接不住；
+  `join()` 之后又 `get(6, SECONDS)`；catch 里对 `ExecutionException`/`TimeoutException`
+  也调 `Thread.currentThread().interrupt()`，给正常结束的线程打中断标记。
+- **`BusinessException` 自己声明 `private final String message`**，遮蔽 `Throwable.getMessage()`；
+  另一个构造函数默认 `code = -1`，`-1` 不是合法 HTTP 状态。
+- **`AppConfig`**：线程名 `"async-task-" + thread.getId()`（`getId()` 已 deprecated、且是 JVM 全局序号）；
+  裸 `ThreadPoolExecutor` 作 bean，容器关闭不 shutdown；标了 `@EnableAsync` 但模块内无 `@Async`。
+- `vo/User` 是实体却放在 `vo` 包，且 `UserResponse.fromVo()` 让 DTO 反过来依赖实体。
+
+**处置**：
+
+- 端口改 **8175**（4.7 批下一个空闲口）。
+- 启动类只做启动；`/hello`、`/health` 移进 `controller`，新增 `HealthController`
+  （`/api/health`、`/api/trace`）。
+- 新增 `support/PageSupport`（`slice` + `pageCount`，`long` 计算、size 非正回 0）；
+  controller 上给 `pageNum` 加 `@Min(1)`、`pageSize` 加 `@Min(1)@Max(100)`。
+- `GlobalExceptionHandler` 改成按状态码返回，补 `NoResourceFoundException`(404)、
+  `HttpRequestMethodNotSupported`(405)、`HttpMediaTypeNotSupported`(415)、
+  `HandlerMethodValidationException`(400)、`HttpMessageNotReadable`(400) 分支。
+- 3 个 response DTO 改 record，`LocalDateTime` 加 `@JsonFormat`；`vo/User` → `entity/User`；
+  新增 `converter/UserConverter`。
+- `BusinessException` 删遮蔽字段与 `code=-1` 构造，工厂统一成 400/404/500。
+- `AppConfig` → `AsyncConfig`：`ThreadPoolTaskExecutor`（容器负责 shutdown）、
+  线程名自增、删 `@EnableAsync`、`setWaitForTasksToCompleteOnShutdown(true)`。
+- `asyncGetUser` 重写：只 `join()` 一次、catch `CompletionException`、
+  只对 `InterruptedException` 恢复中断标志；新增 `/api/users/async/failure` 演示失败链路。
+- service 层补 `@Trace(operationName=...)`、`ActiveSpan.tag/error`；
+  构造注入替代字段 `@Autowired`。
+- `logback.xml` 去掉 `scan="true"`、删硬编码 `/tmp/skywalking-logs` 的 file appender 与死掉的 `fileLogger`。
+- `HELP.md` 重写为 macOS/Docker 版（从镜像取 agent、BanyanDB+OAP+UI 起服务端、agent 参数）。
+- 新增 `support/TraceIds`（三态）+ `TraceIdResponseFilter`（`X-Trace-Id` 响应头）。
+- 新增测试 29 单元 + 9 集成。
+
+**实测结论**：
+
+- **agent 9.8.0 不支持 Spring Framework 6/7 的自动埋点**。用官方镜像
+  `apache/skywalking-java-agent:9.8.0-java21` 取出 agent，挂 `-javaagent` 启动：
+  应用正常起来（`Started ... in 5.872 seconds`），`/api/trace` 返回
+  `{"traceId":"N/A","spanId":-1,"tracing":"NOT_INSTRUMENTED"}`，
+  `skywalking-api.log` 里 37 条 `is not activated`，witness class
+  `org.springframework.beans.annotation.AnnotationBeanUtils` /
+  `org.springframework.web.servlet.view.xslt.AbstractXsltView` 均不存在；
+  `plugins/` 里 Spring MVC 插件最高只到 `apm-springmvc-annotation-5.x-plugin`。
+  **这不是配置问题**，只能等 agent 出 6.x/7.x 插件。
+- 无 agent：`tracing=AGENT_MISSING`、`traceId=N/A`、`spanId=-1`，接口全部正常。
+- 有 agent + collector 不可达：接口仍全部正常（`users=200`、`async=200`），agent 不拖累应用。
+- `?pageNum=999` → 200 + `{"data":[],"pageNum":999,...}`；`?pageNum=0` → 400；`?pageSize=0` → 400。
+- `GET /api/users/999` → **404**；`GET //hello` → **404**；`GET /api/users/async/failure` → 500 带原因。
+- `mvn test` 29 条全绿；`verify -Pintegration` 38 条全绿（29 + 9）。
+- 结构检查 `./scripts/check-module-structure.sh asura-skywalking` → 合规。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
@@ -2656,3 +2727,13 @@ heartbeat 日志：`定时任务线程的 Locale：zh_CN（线程 scheduled-i18n
    本地跑不起来还会把数据写过去。已按此规范改为 `REDIS_HOST`/`REDIS_PORT` + `localhost:6380`。
 4. 批次顺序是否按 4.1 → 4.5 执行——已按此执行完毕，4.5 已完结，新增 4.6 承接遗留缺陷
 5. Excel 能力归属——已定：统一 `asura-fastexcel`（4.5 删除 `asura-poi`），POI 仅作为其传递依赖存在
+6. `asura-knife4j` 与 knife4j/springdoc 版本冲突——**未验证，本轮未处理**。
+   `asura-bom` 里同时管着 `knife4j-openapi3-jakarta-spring-boot-starter:4.5.0` 和
+   `springdoc-openapi-starter-webmvc-ui:3.2.1`。`asura-restful` 实测证明这两者不能共存：
+   knife4j 4.5.0 按 springdoc 2.x 编译，把传递依赖顶到 3.x 后 `/v3/api-docs` 直接
+   `NoSuchMethodError: SpringDocConfigProperties.getGroupConfigs()`。`asura-knife4j` 是
+   专门演示 knife4j 的模块，大概率踩同一个坑，但它不在 4.7 批范围内。走到时需要决定：
+   升级 knife4j（4.6.0+ 才支持 springdoc 3.x）、或整体换官方 springdoc、或删除该模块。
+7. SkyWalking agent 对 Spring Framework 6/7 的适配——**上游限制，只能等**。
+   agent 9.8.0 的 Spring MVC 插件最高 `5.x`，Boot 4 上实测 `NOT_INSTRUMENTED`
+   （见 `#### asura-skywalking`）。升级 agent 后应重新验证 `/api/trace` 是否变成 `TRACED`。

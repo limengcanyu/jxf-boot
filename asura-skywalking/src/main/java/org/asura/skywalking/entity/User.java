@@ -1,4 +1,4 @@
-package org.asura.skywalking.vo;
+package org.asura.skywalking.entity;
 
 import lombok.AllArgsConstructor;
 import lombok.Builder;

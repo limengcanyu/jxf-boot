@@ -1,95 +1,111 @@
 package org.asura.skywalking.service.impl;
 
-import lombok.extern.slf4j.Slf4j;
+import org.apache.skywalking.apm.toolkit.trace.ActiveSpan;
 import org.apache.skywalking.apm.toolkit.trace.RunnableWrapper;
 import org.apache.skywalking.apm.toolkit.trace.SupplierWrapper;
+import org.apache.skywalking.apm.toolkit.trace.Trace;
+import org.asura.skywalking.config.AsyncConfig;
+import org.asura.skywalking.converter.UserConverter;
 import org.asura.skywalking.dto.request.UserCreateRequest;
 import org.asura.skywalking.dto.request.UserQueryRequest;
 import org.asura.skywalking.dto.request.UserUpdateRequest;
 import org.asura.skywalking.dto.response.PageResponse;
 import org.asura.skywalking.dto.response.UserResponse;
+import org.asura.skywalking.entity.User;
 import org.asura.skywalking.exception.BusinessException;
 import org.asura.skywalking.service.MyUserService;
-import org.asura.skywalking.vo.User;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.asura.skywalking.support.PageSupport;
+import org.asura.skywalking.support.TraceIds;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.stream.Collectors;
 
 /**
- * 用户服务实现类
+ * 用户服务（内存存储）。
+ *
+ * <p>三类 SkyWalking toolkit API 的用法都集中在这里：
+ * <ul>
+ *   <li>{@link Trace}：给方法起一个看得懂的 operationName，UI 里不再是一串 lambda 名字；</li>
+ *   <li>{@link ActiveSpan}：往当前 span 上打业务标签，无 agent 时是 no-op，不抛异常；</li>
+ *   <li>{@code SupplierWrapper} / {@code RunnableWrapper}：把当前链路上下文带到线程池线程里。</li>
+ * </ul>
  */
-@Slf4j
 @Service
 public class MyUserServiceImpl implements MyUserService {
 
-    @Autowired
-    private Executor asyncTaskExecutor;
+    private static final Logger log = LoggerFactory.getLogger(MyUserServiceImpl.class);
 
-    /**
-     * 模拟数据库存储
-     */
-    private final Map<Long, User> userStorage = new ConcurrentHashMap<>();
+    private final Map<Long, User> userStorage = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicLong idGenerator = new AtomicLong(1);
+    private final Executor asyncTaskExecutor;
+
+    /** 构造注入：原来两个字段各自 {@code @Autowired}，@Qualifier 都没法写 */
+    public MyUserServiceImpl(@Qualifier(AsyncConfig.EXECUTOR_NAME) Executor asyncTaskExecutor) {
+        this.asyncTaskExecutor = asyncTaskExecutor;
+    }
 
     @Override
+    @Trace(operationName = "UserService/createUser")
     public UserResponse createUser(UserCreateRequest request) {
-        log.info("创建用户: username={}, email={}", request.getUsername(), request.getEmail());
+        log.info("创建用户: username={}, email={}, traceId={}",
+                request.getUsername(), request.getEmail(), TraceIds.current());
 
-        // 检查邮箱是否已存在
-        if (userStorage.values().stream()
-                .anyMatch(user -> request.getEmail().equals(user.getEmail()))) {
+        if (existsByEmail(request.getEmail(), null)) {
+            // 失败也要在链路上留痕：ActiveSpan.error 让 UI 里这个 span 标红并带上原因
+            ActiveSpan.error("邮箱已存在: " + request.getEmail());
             throw BusinessException.duplicate("邮箱", request.getEmail());
         }
 
-        Long userId = idGenerator.getAndIncrement();
+        LocalDateTime now = LocalDateTime.now();
+        long userId = idGenerator.getAndIncrement();
         User user = User.builder()
                 .id(userId)
                 .username(request.getUsername())
                 .email(request.getEmail())
                 .phone(request.getPhone())
-                .createdAt(LocalDateTime.now())
-                .updatedAt(LocalDateTime.now())
+                .createdAt(now)
+                .updatedAt(now)
                 .build();
-
         userStorage.put(userId, user);
+
+        // 业务标签：UI 里能按 tag 搜索，比在 message 里拼字符串可靠
+        ActiveSpan.tag("biz.userId", String.valueOf(userId));
+        ActiveSpan.tag("biz.username", request.getUsername());
+
         log.info("用户创建成功: id={}", userId);
-
-        return UserResponse.fromVo(user);
+        return UserConverter.toResponse(user);
     }
 
     @Override
+    @Trace(operationName = "UserService/getUserById")
     public UserResponse getUserById(Long id) {
-        log.info("查询用户: id={}", id);
-        User user = userStorage.get(id);
-        if (user == null) {
-            throw BusinessException.notFound("用户", id);
-        }
-        return UserResponse.fromVo(user);
+        log.debug("查询用户: id={}", id);
+        return UserConverter.toResponse(find(id));
     }
 
     @Override
+    @Trace(operationName = "UserService/updateUser")
     public UserResponse updateUser(Long id, UserUpdateRequest request) {
         log.info("更新用户: id={}", id);
-        User user = userStorage.get(id);
-        if (user == null) {
-            throw BusinessException.notFound("用户", id);
-        }
+        User user = find(id);
 
-        // 更新非空字段
         if (request.getUsername() != null) {
             user.setUsername(request.getUsername());
         }
-        if (request.getEmail() != null) {
-            // 检查新邮箱是否与其他用户冲突
-            if (userStorage.values().stream()
-                    .anyMatch(u -> !u.getId().equals(id) && request.getEmail().equals(u.getEmail()))) {
+        if (request.getEmail() != null && !request.getEmail().equals(user.getEmail())) {
+            if (existsByEmail(request.getEmail(), id)) {
+                ActiveSpan.error("邮箱已被占用: " + request.getEmail());
                 throw BusinessException.duplicate("邮箱", request.getEmail());
             }
             user.setEmail(request.getEmail());
@@ -99,116 +115,145 @@ public class MyUserServiceImpl implements MyUserService {
         }
         user.setUpdatedAt(LocalDateTime.now());
 
-        userStorage.put(id, user);
         log.info("用户更新成功: id={}", id);
-
-        return UserResponse.fromVo(user);
+        return UserConverter.toResponse(user);
     }
 
     @Override
+    @Trace(operationName = "UserService/deleteUser")
     public void deleteUser(Long id) {
         log.info("删除用户: id={}", id);
-        User user = userStorage.remove(id);
-        if (user == null) {
+        if (userStorage.remove(id) == null) {
             throw BusinessException.notFound("用户", id);
         }
-        log.info("用户删除成功: id={}", id);
     }
 
     @Override
+    @Trace(operationName = "UserService/queryUsers")
     public PageResponse<UserResponse> queryUsers(UserQueryRequest request) {
-        log.info("分页查询用户: username={}, email={}, pageNum={}, pageSize={}",
-                request.getUsername(), request.getEmail(), request.getPageNum(), request.getPageSize());
+        int pageNum = request.getPageNum() == null ? 1 : request.getPageNum();
+        int pageSize = request.getPageSize() == null ? 10 : request.getPageSize();
+        log.debug("分页查询用户: username={}, email={}, pageNum={}, pageSize={}",
+                request.getUsername(), request.getEmail(), pageNum, pageSize);
 
-        List<User> allUsers = userStorage.values().stream()
-                .filter(user -> {
-                    if (request.getUsername() != null && !request.getUsername().isEmpty()) {
-                        if (!user.getUsername().contains(request.getUsername())) {
-                            return false;
-                        }
-                    }
-                    if (request.getEmail() != null && !request.getEmail().isEmpty()) {
-                        if (!user.getEmail().contains(request.getEmail())) {
-                            return false;
-                        }
-                    }
-                    return true;
-                })
-                .sorted((u1, u2) -> u2.getCreatedAt().compareTo(u1.getCreatedAt()))
-                .collect(Collectors.toList());
+        List<User> matched = userStorage.values().stream()
+                .filter(u -> blankOrContains(request.getUsername(), u.getUsername()))
+                .filter(u -> blankOrContains(request.getEmail(), u.getEmail()))
+                // nullsFirst 再 reversed 等于 nullsLast：演示数据里可能有没设时间的对象，
+                // 直接 comparing 会在 null 上抛 NPE
+                .sorted(Comparator.comparing(User::getCreatedAt,
+                        Comparator.nullsFirst(Comparator.<LocalDateTime>naturalOrder())).reversed())
+                .toList();
 
-        long total = allUsers.size();
-        int pageNum = request.getPageNum();
-        int pageSize = request.getPageSize();
-        int fromIndex = (pageNum - 1) * pageSize;
-        int toIndex = Math.min(fromIndex + pageSize, allUsers.size());
-
-        List<UserResponse> pageData = allUsers.subList(fromIndex, toIndex)
-                .stream()
-                .map(UserResponse::fromVo)
-                .collect(Collectors.toList());
-
-        return PageResponse.of(pageData, pageNum, pageSize, total);
+        // 下标交给 PageSupport：页码越界回空列表，不再 subList 抛异常变 500
+        List<UserResponse> rows = PageSupport.slice(matched, pageNum, pageSize).stream()
+                .map(UserConverter::toResponse)
+                .toList();
+        return PageResponse.of(rows, pageNum, pageSize, matched.size());
     }
 
+    /**
+     * 异步合并三个任务的结果。
+     *
+     * <p>整改前的写法有三处问题：
+     * <ol>
+     *   <li>{@code allOf(...).join()} 抛的是 {@code CompletionException}（unchecked），
+     *       而 catch 只接 {@code InterruptedException | ExecutionException | TimeoutException}，
+     *       任务失败时异常直接穿透 → 500 且没有一条自己的日志；</li>
+     *   <li>{@code join()} 已经等完了，后面再 {@code get(6, SECONDS)} 是多余的等待；</li>
+     *   <li>catch 里对 {@code ExecutionException} / {@code TimeoutException} 也执行
+     *       {@code Thread.currentThread().interrupt()}——中断标志只该在真的被中断时设置，
+     *       给一个正常返回的线程打上中断标记，会让后续的 IO 莫名抛
+     *       {@code ClosedByInterruptException}。</li>
+     * </ol>
+     */
     @Override
+    @Trace(operationName = "UserService/asyncGetUser")
     public List<UserResponse> asyncGetUser() {
-        log.info("异步获取用户列表");
+        log.info("异步获取用户列表, 当前 traceId={}", TraceIds.current());
 
-        // 异步有结果返回 - 使用SupplierWrapper进行SkyWalking追踪
-        CompletableFuture<List<User>> future1 = CompletableFuture.supplyAsync(
+        CompletableFuture<List<User>> first = CompletableFuture.supplyAsync(
                 new SupplierWrapper<>(() -> {
-                    log.debug("执行异步任务1");
+                    // 有 agent 时这里的 traceId 与上面那行相同——上下文被 Wrapper 带过来了
+                    log.debug("异步任务1 执行, traceId={}", TraceIds.current());
                     return List.of(
-                            User.builder().id(1L).username("asura").email("asura@example.com").build(),
-                            User.builder().id(2L).username("alice").email("alice@example.com").build()
-                    );
+                            user(1L, "asura"), user(2L, "alice"));
                 }),
-                asyncTaskExecutor
-        );
+                asyncTaskExecutor);
 
-        CompletableFuture<List<User>> future2 = CompletableFuture.supplyAsync(
+        CompletableFuture<List<User>> second = CompletableFuture.supplyAsync(
                 new SupplierWrapper<>(() -> {
-                    log.debug("执行异步任务2");
+                    log.debug("异步任务2 执行, traceId={}", TraceIds.current());
                     return List.of(
-                            User.builder().id(3L).username("artanis").email("artanis@example.com").build(),
-                            User.builder().id(4L).username("bob").email("bob@example.com").build()
-                    );
+                            user(3L, "artanis"), user(4L, "bob"));
                 }),
-                asyncTaskExecutor
-        );
+                asyncTaskExecutor);
 
-        // 异步无结果返回 - 使用RunnableWrapper进行SkyWalking追踪
-        CompletableFuture<Void> future3 = CompletableFuture.runAsync(
-                new RunnableWrapper(() -> {
-                    log.debug("执行异步任务3（无返回结果）");
-                    List<User> userList3 = List.of(User.builder().id(5L).username("akuma").build());
-                    log.debug("userList3: {}", userList3);
-                }),
-                asyncTaskExecutor
-        );
-
-        // 等待所有任务完成
-        CompletableFuture.allOf(future1, future2, future3).join();
+        CompletableFuture<Void> sideEffect = CompletableFuture.runAsync(
+                new RunnableWrapper(() -> log.debug("异步任务3 执行（无返回值）, traceId={}", TraceIds.current())),
+                asyncTaskExecutor);
 
         try {
-            List<User> userList1 = new ArrayList<>(future1.get(6, TimeUnit.SECONDS));
-            List<User> userList2 = future2.get(6, TimeUnit.SECONDS);
-
-            log.debug("userList1: {}", userList1);
-            log.debug("userList2: {}", userList2);
-
-            userList1.addAll(userList2);
-
-            return userList1.stream()
-                    .map(UserResponse::fromVo)
-                    .collect(Collectors.toList());
-
-        } catch (InterruptedException | ExecutionException | TimeoutException e) {
-            log.error("异步任务执行失败", e);
-            Thread.currentThread().interrupt();
-            throw new RuntimeException("异步任务执行失败", e);
+            CompletableFuture.allOf(first, second, sideEffect).join();
+            List<User> merged = new ArrayList<>(first.join());
+            merged.addAll(second.join());
+            return merged.stream().map(UserConverter::toResponse).toList();
+        } catch (CompletionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            ActiveSpan.error(cause);
+            log.error("异步任务执行失败", cause);
+            throw BusinessException.internalError("异步任务执行失败");
         }
     }
 
+    @Override
+    @Trace(operationName = "UserService/asyncGetUserWithFailure")
+    public List<UserResponse> asyncGetUserWithFailure() {
+        log.info("异步失败链路演示, 当前 traceId={}", TraceIds.current());
+
+        CompletableFuture<String> failing = CompletableFuture.supplyAsync(
+                new SupplierWrapper<>(() -> {
+                    throw new IllegalStateException("模拟下游服务超时");
+                }),
+                asyncTaskExecutor);
+
+        try {
+            CompletableFuture.allOf(failing).join();
+            return List.of();
+        } catch (CompletionException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            ActiveSpan.error(cause);
+            log.error("异步任务执行失败，已转成业务异常", cause);
+            throw BusinessException.internalError("异步任务执行失败: " + cause.getMessage());
+        }
+    }
+
+    private User find(Long id) {
+        User user = userStorage.get(id);
+        if (user == null) {
+            ActiveSpan.error("用户不存在: " + id);
+            throw BusinessException.notFound("用户", id);
+        }
+        return user;
+    }
+
+    private boolean existsByEmail(String email, Long excludeId) {
+        return userStorage.values().stream()
+                .anyMatch(u -> email.equals(u.getEmail()) && !u.getId().equals(excludeId));
+    }
+
+    private static boolean blankOrContains(String keyword, String value) {
+        return keyword == null || keyword.isEmpty() || (value != null && value.contains(keyword));
+    }
+
+    private static User user(long id, String username) {
+        return User.builder()
+                .id(id)
+                .username(username)
+                .email(username + "@example.com")
+                .build();
+    }
 }

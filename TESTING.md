@@ -197,6 +197,15 @@
   `page<1`——这类纯函数边界用集成测试撞太慢，且撞不全。
   `AsuraRestfulIT` 只测 MockMvc 测不到的：`/v3/api-docs` 能不能生成（整改前 500 `NoSuchMethodError`）、
   `createdAt` 的实际字面量格式、404/405/415 的真实状态码、actuator 是否被收紧。
+- `asura-skywalking`：已整改完成，`PageSupportTest`(9) + `TraceIdsTest`(4) + `MyUserControllerTest`(15) 单元，
+  `AsuraSkywalkingIT`(9) 集成。可作**"测降级路径"**的参考样例：
+  这个模块的正常路径（链路真的采到）在本机跑不出来——agent 9.8 的 Spring MVC 插件只到 5.x，
+  Boot 4 上实测是 `NOT_INSTRUMENTED`。所以测试全部围绕"没采到时怎么办"：
+  `TraceIdsTest` 钉住 `TraceContext.traceId()` 无 agent 时返回**空串而不是 null**、
+  `Ignored_Trace` 不能当 traceId 对外暴露，以及 `ActiveSpan`/`SupplierWrapper` 在 no-op 状态下不抛异常。
+  `statusIsAgentMissingWithoutAgent` 用 `Assumptions.assumeTrue` 跳过而非失败——
+  同一套测试在挂了 agent 的 CI 里也能跑，这是"环境相关断言"的正确写法。
+  `AsuraSkywalkingIT` 遍历四个路径断言每个响应都带 `X-Trace-Id` 且值不为空、不为 `Ignored_Trace`。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
 - `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
   可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。

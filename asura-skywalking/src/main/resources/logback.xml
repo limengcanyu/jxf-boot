@@ -1,41 +1,35 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<configuration scan="true" scanPeriod=" 5 seconds">
+<!--
+  整改说明：
+  1. 去掉 scan="true"。打进 fat jar 后配置在 jar 内，logback 无法监视它，
+     每次启动都会刷两条 "Missing watchable .xml or .properties files" 的 WARN。
+  2. 删掉 skywalking-file appender 和 fileLogger —— 前者路径硬编码
+     /tmp/skywalking-logs/...，后者没有任何 logger 使用，是纯死配置。
+  3. Pattern 里的 %X{tid} 由 agent 注入；没有 agent 时渲染成 "N/A"。
+-->
+<configuration>
 
+    <!-- 控制台：本机跑、看演示输出 -->
     <appender name="skywalking-console" class="ch.qos.logback.core.ConsoleAppender">
         <encoder class="ch.qos.logback.core.encoder.LayoutWrappingEncoder">
             <layout class="org.apache.skywalking.apm.toolkit.log.logback.v1.x.mdc.TraceIdMDCPatternLogbackLayout">
-                <Pattern>SkyWalking STDOUT %d{yyyy-MM-dd HH:mm:ss.SSS} [%X{tid}] [%thread] %-5level %logger{36} %-4line: -%msg%n</Pattern>
+                <Pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%X{tid}] [%thread] %-5level %logger{36} - %msg%n</Pattern>
             </layout>
         </encoder>
     </appender>
 
-    <!-- SkyWalking Trace Log 使用该appender -->
+    <!-- 直接把日志送进 OAP（11800），无需 Logstash/Filebeat。
+         没有 agent、或 collector 不可达时它自己吞掉，不影响应用 -->
     <appender name="skywalking-grpc" class="org.apache.skywalking.apm.toolkit.log.logback.v1.x.log.GRPCLogClientAppender">
         <encoder class="ch.qos.logback.core.encoder.LayoutWrappingEncoder">
             <layout class="org.apache.skywalking.apm.toolkit.log.logback.v1.x.mdc.TraceIdMDCPatternLogbackLayout">
-                <Pattern>SkyWalking GRPC %d{yyyy-MM-dd HH:mm:ss.SSS} [%X{tid}] [%thread] %-5level %logger{36} %-4line: -%msg%n</Pattern>
-            </layout>
-        </encoder>
-    </appender>
-
-    <appender name="skywalking-file" class="ch.qos.logback.core.FileAppender">
-        <file>/tmp/skywalking-logs/logback/spring-boot-skywalking.log</file>
-        <encoder class="ch.qos.logback.core.encoder.LayoutWrappingEncoder">
-            <layout class="org.apache.skywalking.apm.toolkit.log.logback.v1.x.TraceIdPatternLogbackLayout">
-                <Pattern>SkyWalking FILE [%sw_ctx] [%level] %d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %logger:%line - %msg%n</Pattern>
+                <Pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} [%X{tid}] [%thread] %-5level %logger{36} - %msg%n</Pattern>
             </layout>
         </encoder>
     </appender>
 
     <root level="INFO">
-        <appender-ref ref="skywalking-grpc"/>
         <appender-ref ref="skywalking-console"/>
-
-        <!-- 添加此行日志文件才有内容输出 -->
-        <!--        <appender-ref ref="skywalking-file"/>-->
+        <appender-ref ref="skywalking-grpc"/>
     </root>
-
-    <logger name="fileLogger" level="INFO">
-        <appender-ref ref="skywalking-file"/>
-    </logger>
 </configuration>
