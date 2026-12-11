@@ -224,6 +224,21 @@
   MockMvc 下必然 404，只能在 `RANDOM_PORT` 的 IT 里断言；`docHtmlResourcesReachable` 还会从
   `doc.html` 里正则抠出真实带 hash 的 `webjars/js/app.*.js` 再请求一次，
   用来区分"静态页在"和"静态页引用的资源也在"。
+- `asura-caffeine`：已整改完成，`CaffeineCacheConfigTest`(4) + `UserCacheServiceTest`(3) +
+  `CacheMonitorControllerTest`(3) + `BizDataControllerTest`(7) 单元，`CacheAnnotationIT`(5) 集成。
+  可作**"缓存类测试别被常量骗过去"**的参考样例：
+  ①**`CacheStats.hitRate()` 在零请求时返回 1.0**，不是 0、不是 NaN。监控测试必须在"一次请求都没有"的
+  缓存上断言，否则永远发现不了"刚启动显示 100% 命中"这个误导。构造这个前提只能手工 `new` 一个
+  `CacheManager`——走 `@SpringBootTest` 的话上下文被别的测试类复用，缓存里早就有数据了。
+  ②**`unless = "#result == null"` 要根据"存不存在查不到的情况"来测**。原仓储用 `computeIfAbsent`
+  给任何 id 都造用户，于是这条 unless 从没生效过、也测不出来。先用 `store.get()` 让"查不到"真实存在，
+  再断言"同一个不存在的 id 查两次，回源计数是 2"——停在 1 就说明空值被缓存了。
+  ③**共享上下文的缓存测试必须先重置**。`@BeforeEach` 里清缓存 + 归零 `loadCount` + 恢复被
+  `@CacheEvict` 删掉的数据，三件事缺一不可，否则断言成立与否取决于用例执行顺序。
+  ④**接口层的 404 要用 MockMvc 测**，`@SpringBootTest(webEnvironment = NONE)` 测不到
+  "空 body + 200 还是 404"这种差异——而这正是整改前的问题所在。
+  ⑤**`recordStats` 是开关，要用测试钉住**：关掉后 `requestCount` 必须为 0，否则"监控里全是 0"
+  会被误判成"没流量"。
 - `asura-hazelcast`：已整改完成，`CounterServiceTest`(5) + `CounterControllerTest`(5) 单元，
   `HazelcastContextIT`(3) + `ClusterShareIT`(3) 集成。可作**"测分布式语义、别让假分布式变假绿"**的参考样例：
   ①**最危险的是"每个用例都绿"**。单机配置下两个进程各自是独立集群，所有接口返回 200、日志全正常，
@@ -462,3 +477,9 @@
   而上下文照样能起（SDN 连接懒加载），极易误判成依赖缺失；②测试必须 `@BeforeEach` 清库 + 自造数据，
   原脚本靠执行顺序和库里已有 id（`findById(25L)`）才跑得通；③继承 `asura-test` 的
   `AbstractNeo4jIntegrationTest` 即可，容器是 JVM 级单例，无需在每个类里 `@Container`。
+- **待修（负载敏感的 flaky）**：`asura-code-executor` 的 `JavaSourceRunnerTest.killOnTimeout`
+  在整仓并行构建时会偶发失败，报"编译超时（2 秒）"而用例断言的是"执行超时"。根因是
+  `properties.timeout()` 同时被当作**编译超时**和**执行超时**：用例传 2 秒，机器满载时 `javac`
+  冷启动就要 2 秒以上，于是还没进入执行阶段就超时了。单模块复跑 31 条全绿，说明不是逻辑错。
+  修法是把编译超时独立出来，给一个与执行超时无关的下限（例如 30 秒）——编译的是用户提交的源码，
+  本来就不该占用"执行超时"这个预算。归入 `asura-code-executor` 的整改项，不在测试里放宽断言了事。

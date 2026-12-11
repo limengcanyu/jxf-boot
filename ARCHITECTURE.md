@@ -78,7 +78,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-redis-reactive` | Spring Data Redis 4（Reactive） | 响应式栈对照版：序列化上下文四件套（漏 hashKey/hashValue 只在真发 HSET 时才炸）、Hash 会话 + ZSet 活跃榜 + Value 缓存旁路的 `Mono`/`Flux` 写法、有顺序依赖的写用 `then` 串、`Mono.zip` 合并多往返、阻塞回源走 `boundedElastic`（端口 8131） |
 | `asura-redisson` | Redisson 4.8 | 分布式锁（模板 + 注解 + 看门狗）、令牌桶限流、`RMapCache`、分布式任务、远程服务 |
 | `asura-redisson-interface` | 无依赖（仅 JDK） | Redisson 远程服务共享契约：`HelloService` + 类型化 DTO（record 自校验），调用方只依赖它、不引入服务端实现 |
-| `asura-caffeine` | Caffeine 3.3 | 本地缓存、`@Cacheable` 集成 |
+| `asura-caffeine` | Caffeine 3.3 | 四个缓存空间各自策略（`SimpleCacheManager` 逐个建）、`@Cacheable`/`@CachePut`/`@CacheEvict`、原生 `Cache#get(key,loader)` 单飞、命中率监控（端口 8178） |
 | `asura-hazelcast` | Hazelcast 5.7 | 分布式计数器：`IMap.merge` 原子自增、双节点 `tcp-ip` 组集群（A 写 B 读、`member` 区分节点）、`/api/cluster` 看成员数；单机 8180、双节点 8181+8182（5701/5702） |
 
 ### 2.7 消息队列

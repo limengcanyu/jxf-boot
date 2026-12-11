@@ -2957,6 +2957,70 @@ jar 里只有一堆 `spring-ai-autoconfigure-*`，没有 `spring-ai-model`。
 Javadoc 里的字样（叙述"整改前这里是 `System.out`"），不影响运行。判定原则不变：诊断/追踪类必须走 slf4j；
 `asura-code-executor` 那种"捕获用户代码 stdout"的场景保留 `System.out` 是对的，改 slf4j 反而是错的。
 
+### 4.10 4.1 批的口径补齐（进行中）
+
+4.1 批（基础工具类）当年只用一份清单记了"xxx（已完成）"，没有逐模块的 `####` 段，也没在
+`TESTING.md` 留样例。核对下来，这批里 5 个模块还停在早期状态：`asura-caffeine`、`asura-disruptor`、
+`asura-hutool`、`asura-jackson`、`asura-tree`——共同特征是端口都还是 **8080**（本机被一个常驻
+surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 个类。按"一次一个"逐个补齐。
+
+#### asura-caffeine
+
+**审计发现（都是真问题，不是风格问题）**：
+
+- **端口 8080**，本机跑不起来。
+- **监控在零请求时显示"命中率 100%"**。`CacheStats.hitRate()` 在 `requestCount == 0` 时返回
+  **1.0**，`CacheMonitorController` 直接乘 100，于是刚启动、一次请求都没有的缓存看起来"完美命中"。
+  这个数字比不显示更危险——它让人以为缓存工作得很好。
+- **404 分支永远走不到**。`UserRepository.findById` 用 `computeIfAbsent`，任何 id 都能造出一个用户，
+  于是"查不到"不存在，`@Cacheable(unless = "#result == null")` 从没生效过，接口也不可能返回 404。
+  README 里"不缓存空值"这条要点是空的。
+- **缓存名写错是 500**。`BizDataServiceImpl#cache()` 抛 `IllegalStateException`，走全局兜底变成 500。
+  调用方传错参数，看起来像服务端崩了。
+- **商品缓存没有可观测的回源**。`getGoodsById` 在 service 里直接 `new GoodsDTO(...)`，
+  没有数据源，"命中没命中"只能靠看日志猜。
+- `CaffeineCacheProperties` 标 `@Component`，bean 注册依赖包扫描路径。
+- 四个业务空间名只在注解里以字面量出现，yaml 漏配一个要到运行期才炸。
+- 无接口层测试（controller 的分支一个都没测）。
+
+**整改内容**：
+
+- 端口 8080 → **8178**。
+- `CacheMonitorController`：`requestCount == 0` 时 `hitRate` 返回 **0**，不再透出 Caffeine 的 1.0；
+  百分比抽成 `percent()` 保留两位小数。
+- `UserRepository.findById` 改为 `store.get()`（查不到返回 `null`），构造器预置 2 个用户；
+  `@Component` → `@Repository`。让 404 与 `unless` 同时成为可测行为。
+- 新增 `repository/GoodsRepository`（预置 2 个商品 + `loadCount`），`getGoodsById` 改为回源查询。
+- 新增 `exception/CacheNotConfiguredException` + `exception/GlobalExceptionHandler`：
+  缓存名不存在 → **404** + `CacheErrorResponse(error, cache)`，不再 500。handler 只处理这一类异常，
+  不拦 `Exception`——演示模块里 500 应该继续是 500。
+- `BizDataController`、`CacheMonitorController` 从 `web/` 移到 `controller/`，与其余模块统一。
+- `getUser` / `getGoods` 返回 `ResponseEntity`，`null` → 404，不再"空 body + 200"。
+- `CaffeineCacheConfig` 加 `@EnableConfigurationProperties(CaffeineCacheProperties.class)`，
+  `CaffeineCacheProperties` 去掉 `@Component`；四个空间做成常量并要求启动时全部存在，
+  缺哪个就在启动时报哪个。
+- pom 加 `spring-boot-webmvc-test`（test scope），供接口层测试用。
+- `README.md` 从 66 行重写为 8 节。
+- 测试 8 条 → **22 条**（17 单元 + 5 集成）。
+
+**实测结论**：
+
+- `mvn test` 17 条全绿；`verify -Pintegration` 22 条全绿（17 + 5）；结构检查合规。
+- 真机 8178：`/api/monitor/caches` 启动后四个空间 `hitRate` 全是 **0.0**（修复前是 100.0）；
+  查 `users/1` 两次后 `requestCount=3`、`hitCount=1`、`hitRate=33.33`；`users/9999` 返回 **404**；
+  `goods/100` 200、`goods/9999` 404；手动缓存 PUT→GET 200→DELETE→GET 404；
+  `DELETE /api/cache/noSuchCache` 返回 `{"error":"cache-not-configured","cache":"noSuchCache"}` + **404**。
+
+### 4.11 早期批次剩余模块
+
+| 模块 | 现状 | 下一步 |
+| --- | --- | --- |
+| `asura-caffeine` | 已完成，见 4.10 | — |
+| `asura-disruptor` | 344 行、2 个测试类、端口 8080、README 59 行 | 待整改 |
+| `asura-hutool` | 165 行、1 个测试类、端口 8080、README 32 行 | 待整改 |
+| `asura-jackson` | 177 行、2 个测试类、端口 8080、README 29 行 | 待整改 |
+| `asura-tree` | 391 行、2 个测试类、端口 8080、README 51 行 | 待整改 |
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

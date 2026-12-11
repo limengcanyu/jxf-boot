@@ -28,6 +28,14 @@
             <groupId>com.github.ben-manes.caffeine</groupId>
             <artifactId>caffeine</artifactId>
         </dependency>
+
+        <!-- 接口层的 404 分支要用 MockMvc 钉住；Boot 4 把 @AutoConfigureMockMvc
+             拆到了 spring-boot-webmvc-test，webmvc-deps 里不带测试依赖 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
 </project>

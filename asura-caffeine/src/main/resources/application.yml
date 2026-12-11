@@ -3,7 +3,8 @@ spring:
     name: asura-caffeine
 
 server:
-  port: 8080
+  # 8178：原来的 8080 被本机一个常驻的 surefire 进程占着，起不来
+  port: 8178
 
 caffeine:
   cache:
