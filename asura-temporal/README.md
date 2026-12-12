@@ -22,7 +22,7 @@ docker run -d --name asura-temporal-server -p 7233:7233 -p 8233:8233 \
 
 ```bash
 mvn -pl asura-temporal -am clean package -DskipTests=true
-java -jar asura-temporal/target/asura-temporal-1.2.0-SNAPSHOT.jar
+java -jar asura-temporal/target/asura-temporal-1.2.0.jar
 ```
 
 默认 `dev` profile 用 H2 内存库（`jdbc:h2:mem:orderdb`），`schema.sql` 自动建表；`prod` profile 走 MySQL，连接信息全部用环境变量注入。

@@ -52,7 +52,7 @@ asura-webflux
 
 ```bash
 mvn -B -pl asura-webflux -am -DskipTests=true package
-java -jar asura-webflux/target/asura-webflux-1.2.0-SNAPSHOT.jar
+java -jar asura-webflux/target/asura-webflux-1.2.0.jar
 ```
 
 不需要 Docker、不需要中间件，纯内存 + 真 Netty。

@@ -39,7 +39,7 @@ src/main/java/org/asura/mybatisplus/druid/dynamic/datasource/
 ```bash
 export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
 mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -DskipTests=true clean package
-java -jar asura-mybatis-plus-druid-dynamic-datasource/target/asura-mybatis-plus-druid-dynamic-datasource-1.2.0-SNAPSHOT.jar
+java -jar asura-mybatis-plus-druid-dynamic-datasource/target/asura-mybatis-plus-druid-dynamic-datasource-1.2.0.jar
 ```
 
 端口 **8108**。启动约 16 秒（三个 Druid 池 + 监控页注册），日志里会看到：

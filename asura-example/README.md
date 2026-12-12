@@ -15,7 +15,7 @@
 
 ```bash
 mvn -pl asura-example -am clean package -DskipTests=true
-java -jar asura-example/target/asura-example-1.2.0-SNAPSHOT.jar
+java -jar asura-example/target/asura-example-1.2.0.jar
 ```
 
 默认 profile `example`，端口 `8144`。上传目录默认落在 `${java.io.tmpdir}/asura-uploads`。

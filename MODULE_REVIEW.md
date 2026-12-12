@@ -3883,7 +3883,7 @@ mvn -B versions:set -DnewVersion=1.1.0 -DprocessAllModules -DgenerateBackupPoms=
 - 后续开发从 **`1.2.0-SNAPSHOT`** 起。`@project.version@` 的方案让配置和接口自动跟着走，
   切版本后不需要再挨个改模块配置，只需要同步文档里的 jar 产物名。
   **已执行**：pom 切到 `1.2.0-SNAPSHOT`，60 个 md 里 87 处 `xxx-1.1.0.jar` 改为
-  `xxx-1.2.0-SNAPSHOT.jar`；本节表格里的 `asura-tree-1.1.0.jar` 是当时的验证记录，保留不改。
+  `xxx-1.2.0.jar`；本节表格里的 `asura-tree-1.1.0.jar` 是当时的验证记录，保留不改。
 
 ### 4.21 接上 GitHub Actions（已完成，实际运行结果见 4.22）
 

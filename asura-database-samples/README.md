@@ -117,7 +117,7 @@ profile 之间靠 `spring.autoconfigure.exclude` 隔离。**这不是可选优�
 
 ```bash
 mvn -q -pl asura-database-samples -am -DskipTests clean package
-java -jar asura-database-samples/target/asura-database-samples-1.2.0-SNAPSHOT.jar
+java -jar asura-database-samples/target/asura-database-samples-1.2.0.jar
 ```
 
 阻塞三套（`jdbc` / `jpa` / `jooq`）挂 `/api/users`：

@@ -48,7 +48,7 @@ JWT 签发与验签的工具库：HS256 对称签名、RS256 非对称签名各�
 
 ```bash
 mvn -pl asura-jwt -am install -DskipTests
-java -jar asura-jwt/target/asura-jwt-1.2.0-SNAPSHOT.jar
+java -jar asura-jwt/target/asura-jwt-1.2.0.jar
 ```
 
 测试 5 个类 14 条，全部是纯单元，秒级：
