@@ -40,55 +40,55 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-ssl` | HttpsUrlConnection、RestTemplate | 单向 TLS：服务端自签 p12 + 客户端独立信任库校验、可选并行明文端口；反向断言证明证书校验未被绕过（端口 8146） |
 | `asura-i18n` | `MessageSource`、Micrometer | `I18nEnum` 文案按 `?lang=` → `Accept-Language` → `en` 取；占位符、异常提示、`@Async`/`@Scheduled` 线程都跟随语言（端口 8164） |
 | `asura-jackson` | Jackson 2.x（应用层）+ Jackson 3（HTTP 层） | 两套 JSON 栈的分工与对齐：`ObjectMapper` 供应用代码注入、`JsonMapperBuilderCustomizer` 改 HTTP 层；`spring.jackson.date-format` 只管 `java.util.Date`，不给 JSR-310 配格式时两条链路差一个 `T` 且互相不认对方的输出；多态 `type` 与泛型 `TypeReference`、异常消息裁剪（端口 8184） |
-| `asura-webflux` | Spring WebFlux | **响应式服务端范例**：SSE 流式推送 + 每订阅者独立背压（丢弃可观测）+ `Mono.zip` 并行聚合与超时降级 + 阻塞调用 `boundedElastic` 隔离 |
+| `asura-webflux` | Spring WebFlux | **响应式服务端范例**：SSE 流式推送 + 每订阅者独立背压（丢弃可观测）+ `Mono.zip` 并行聚合与超时降级 + 阻塞调用 `boundedElastic` 隔离（端口 8130） |
 | `asura-graphql` | Spring GraphQL 2.1（MVC） | schema 驱动 + 双向 `@BatchMapping` 解 N+1、分页上限、错误扩展码，端口 8100 |
 
 ### 2.4 数据访问与 ORM
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-database-samples` | JdbcClient / JPA / jOOQ / R2DBC | 同一套 CRUD 四种实现，profile 切换，全 H2 内存库 |
+| `asura-database-samples` | JdbcClient / JPA / jOOQ / R2DBC | 同一套 CRUD 四种实现，profile 切换，全 H2 内存库（端口 8112） |
 | `asura-mybatis-plus` | MyBatis-Plus 3.5.19、H2 | MP 完整用法：分页 + 乐观锁 + 逻辑删除 + 自动填充 + 联表 XML 分页 + SQL 审计拦截器；domain 零 ORM 依赖，无 WHERE 更新被拦（端口 8107） |
 | `asura-mybatis-plus-deps` | MyBatis-Plus 3.5.19 | MP 依赖聚合：starter + extension + jsqlparser；不含驱动、代码生成器与 join（下游模块按需自加） |
 | `asura-mybatis-plus-druid-dynamic-datasource` | Druid、dynamic-datasource | 多租户按库隔离：请求头选库、`@DS` 优先级、运行时可开/删租户库、未知租户 404、Druid 池指标（端口 8108） |
 | `asura-mybatis-plus-druid-multi-datasource` | Druid | 固定多数据源：注解选库、事务内不切库、跨库写靠补偿（端口 8109） |
 | `asura-mybatis-plus-sharding-jdbc` | ShardingSphere 5.5.3、Druid | MP 跑在分库分表上：2 库 × 2 表、user_id 定库 / order_id 定表、雪花 id 由分片层生成回填、无分库键查询广播、分页与 count 归并、全表 update 被拦（端口 8110） |
 | `asura-shardingsphere` | ShardingSphere 5.5.3、Druid | 五套规则一套代码：只分表 / 只分库 / 分库分表 / 读写分离 / 字段加密，切 profile 即换规格；规则 YAML 与物理池分离装配、广播表、`!SINGLE` 兜底、逻辑库名可配置（端口 8111） |
-| `asura-postgresql` | PostgreSQL + MyBatis-Plus | 多租户、逻辑删除、乐观锁、jsonb、幂等导入、事务、Flyway 迁移 |
+| `asura-postgresql` | PostgreSQL + MyBatis-Plus | 多租户、逻辑删除、乐观锁、jsonb、幂等导入、事务、Flyway 迁移（端口 8094） |
 | `asura-multi-datasource-transaction` | JDBC、MP、MongoDB | 跨 MySQL + MongoDB 的跨库事务：两个事务管理器、`@MultiTransactional` 切面统一开启/逆序提交/全量回滚（非 2PC，端口 8145） |
-| `asura-flaw` | MyBatis-Plus | 典型 CRUD 结构，附 `SQLInjectionUtils` 注入检测 |
+| `asura-flaw` | MyBatis-Plus | 典型 CRUD 结构，附 `SQLInjectionUtils` 注入检测（端口 8140） |
 | `asura-ddd-structure` | MyBatis-Plus 3.5、H2 | DDD 分层：user/order/inventory 三上下文，domain 零框架依赖、跨上下文只走 api、乐观锁 + problem+json（端口 8106） |
 | `asura-modulith-structure` | Spring Modulith 2.2、JdbcClient、H2 | 下单→扣库存→回写状态：user/order/inventory 三模块 + OPEN shared 内核，事件发布注册表保证不丢（端口 8105） |
-| `asura-batch` | Spring Batch 6.1 | chunk / tasklet 流水线 / 单 tasklet 三种形态，HTTP 触发，执行记录落 `BATCH_*` 表 |
+| `asura-batch` | Spring Batch 6.1 | chunk / tasklet 流水线 / 单 tasklet 三种形态，HTTP 触发，执行记录落 `BATCH_*` 表（端口 8071） |
 
 ### 2.5 NoSQL
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-mongodb` | Spring Data MongoDB | 文档建模、Decimal128 金额、分页、聚合统计、乐观锁、副本集事务 |
-| `asura-elasticsearch` | Spring Data Elasticsearch 6.x | 索引建模（Text/Keyword）、仓库 + NativeQuery、高亮搜索、过滤排序分页、聚合统计 |
+| `asura-mongodb` | Spring Data MongoDB | 文档建模、Decimal128 金额、分页、聚合统计、乐观锁、副本集事务（端口 8093，与 `asura-redisson` 共用） |
+| `asura-elasticsearch` | Spring Data Elasticsearch 6.x | 索引建模（Text/Keyword）、仓库 + NativeQuery、高亮搜索、过滤排序分页、聚合统计（端口 8097） |
 | `asura-neo4j` | Spring Data Neo4j 8 | 图数据建模：三种关系方向（OUTGOING/INCOMING）、三层链式关系、派生查询；集成测试用 Testcontainers 起真实 Neo4j 5（端口 8193，无 REST 接口） |
 
 ### 2.6 缓存与分布式
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-redis` | Spring Data Redis | 注解缓存、cache-aside（防穿透/击穿）、Lua 限流、幂等、排行榜、失效广播 |
+| `asura-redis` | Spring Data Redis | 注解缓存、cache-aside（防穿透/击穿）、Lua 限流、幂等、排行榜、失效广播（端口 8091，与 `asura-arthas` 共用） |
 | `asura-redis-jedis` | Jedis | 把 Redis 驱动从 Lettuce 换成 Jedis：只改 pom、业务不动；Lua 原子计数与固定窗口限流、对象缓存（端口 8133） |
 | `asura-redis-reactive` | Spring Data Redis 4（Reactive） | 响应式栈对照版：序列化上下文四件套（漏 hashKey/hashValue 只在真发 HSET 时才炸）、Hash 会话 + ZSet 活跃榜 + Value 缓存旁路的 `Mono`/`Flux` 写法、有顺序依赖的写用 `then` 串、`Mono.zip` 合并多往返、阻塞回源走 `boundedElastic`（端口 8131） |
-| `asura-redisson` | Redisson 4.8 | 分布式锁（模板 + 注解 + 看门狗）、令牌桶限流、`RMapCache`、分布式任务、远程服务 |
+| `asura-redisson` | Redisson 4.8 | 分布式锁（模板 + 注解 + 看门狗）、令牌桶限流、`RMapCache`、分布式任务、远程服务（端口 8093，与 `asura-mongodb` 共用） |
 | `asura-redisson-interface` | 无依赖（仅 JDK） | Redisson 远程服务共享契约：`HelloService` + 类型化 DTO（record 自校验），调用方只依赖它、不引入服务端实现 |
 | `asura-caffeine` | Caffeine 3.3 | 四个缓存空间各自策略（`SimpleCacheManager` 逐个建）、`@Cacheable`/`@CachePut`/`@CacheEvict`、原生 `Cache#get(key,loader)` 单飞、命中率监控（端口 8178） |
-| `asura-hazelcast` | Hazelcast 5.7 | 分布式计数器：`IMap.merge` 原子自增、双节点 `tcp-ip` 组集群（A 写 B 读、`member` 区分节点）、`/api/cluster` 看成员数；单机 8180、双节点 8181+8182（5701/5702） |
+| `asura-hazelcast` | Hazelcast 5.7 | 分布式计数器：`IMap.merge` 原子自增、双节点 `tcp-ip` 组集群（A 写 B 读、`member` 区分节点）、`/api/cluster` 看成员数（端口：单机 8180，双节点 8181 + 8182，集群间 5701/5702） |
 
 ### 2.7 消息队列
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-kafka` | spring-kafka 4.x + Kafka Streams | 声明式建 topic、可靠发送（`acks=all` + 幂等）、手动提交位移、重试与死信、Streams 聚合（合并原 `asura-kafka-streams`） |
-| `asura-rocketmq` | rocketmq-client 5.5 | **顺序与分流范例**：按运单固定队列的顺序发送 + `MessageListenerOrderly` 顺序消费、单 topic 三 tag 过滤、延迟消息 |
-| `asura-pulsar` | Spring Pulsar | **多订阅与消费语义范例**：一个 topic 两个订阅（Shared/Exclusive）、幂等折叠、原生死信 |
-| `asura-rabbitmq` | Spring AMQP 4.x | durable 拓扑 + 死信队列、可靠发送（confirm/return）、JSON 转换器、消费幂等、重试与死信、fanout 广播 |
+| `asura-kafka` | spring-kafka 4.x + Kafka Streams | 声明式建 topic、可靠发送（`acks=all` + 幂等）、手动提交位移、重试与死信、Streams 聚合（合并原 `asura-kafka-streams`）（端口 8096） |
+| `asura-rocketmq` | rocketmq-client 5.5 | **顺序与分流范例**：按运单固定队列的顺序发送 + `MessageListenerOrderly` 顺序消费、单 topic 三 tag 过滤、延迟消息（端口 8125） |
+| `asura-pulsar` | Spring Pulsar | **多订阅与消费语义范例**：一个 topic 两个订阅（Shared/Exclusive）、幂等折叠、原生死信（端口 8120） |
+| `asura-rabbitmq` | Spring AMQP 4.x | durable 拓扑 + 死信队列、可靠发送（confirm/return）、JSON 转换器、消费幂等、重试与死信、fanout 广播（端口 8095） |
 
 ### 2.8 工作流与调度
 
@@ -107,7 +107,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | :--- | :--- | :--- |
 | `asura-security` | Spring Security 7 | JWT 登录（HS512 + issuer 校验）、URL 级与方法级双重鉴权、401/403 分开返回 problem+json（端口 8104） |
 | `asura-jwt` | JJWT 0.13、java-jwt、jwks-rsa | JWT 签发/校验、JWKS 公钥校验；HS256 与 RS256 各一套工具类，claim 名走常量（端口 8189，`dev` profile） |
-| `asura-admin` | Spring Boot Admin 4.1.6 | 监控端（8158，HTTP Basic）与被监控端（8159），一个模块打两个 jar |
+| `asura-admin` | Spring Boot Admin 4.1.6 | 监控端与被监控端一个模块打两个 jar（端口：监控端 8158 走 HTTP Basic，被监控端 8159） |
 
 ### 2.10 可观测性
 
@@ -117,7 +117,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-log` | Micrometer、Logback | 请求耗时指标（`http.request.*`）、慢请求事件告警、按 key 脱敏的请求日志；`request.monitor.*` 配置（端口 8155） |
 | `asura-logstash` | logstash-logback-encoder | JSON 日志输出到 Logstash（TCP）；`dev` 只打控制台，`prd` 才发 Logstash，MDC 的 `traceId` 作为顶层字段（端口 8154） |
 | `asura-skywalking` | SkyWalking Toolkit 9.8 | 接入方式（`-javaagent`）+ 埋点 API（`@Trace`/`ActiveSpan`/`Wrapper`）+ `TraceIds` 三态自检（`AGENT_MISSING`/`NOT_INSTRUMENTED`/`TRACED`）与 `X-Trace-Id` 响应头。**agent 9.8 的 Spring MVC 插件只到 5.x，Boot 4 上自动埋点不生效，实测状态为 `NOT_INSTRUMENTED`**（端口 8175） |
-| `asura-arthas` | Arthas Spring Boot Starter 4.3.6 | 被诊断对象 + `sc/tt/trace/stack/thread` 命令清单，agent 端口只绑 127.0.0.1 |
+| `asura-arthas` | Arthas Spring Boot Starter 4.3.6 | 被诊断对象 + `sc/tt/trace/stack/thread` 命令清单，agent 只绑 `127.0.0.1`（端口 8091，与 `asura-redis` 共用；Arthas agent 3658 / 8563） |
 
 ### 2.11 容错与限流
 
@@ -129,7 +129,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-netty` | Netty 4.2 | 服务端 + 客户端闭环：pipeline 责任链按 `name` 路由、临时/长连接两种发送、等回包不假成功（Web 8165 / TCP 8023） |
+| `asura-netty` | Netty 4.2 | 服务端 + 客户端闭环：pipeline 责任链按 `name` 路由、临时/长连接两种发送、等回包不假成功（端口 8165，TCP 8023） |
 | `asura-disruptor` | LMAX Disruptor 4.0 | 进程内内存队列：`ProducerType.MULTI` 多生产者、`tryPublishEvent` 满则 429 不卡请求线程、环大小 2 的幂启动校验、消费异常记日志后继续（端口 8179） |
 | `asura-async` | `@Async`、TransmittableThreadLocal | 并行取数 + 超时降级、线程上下文透传、`void` 异步异常记录（端口 8101） |
 | `asura-completablefuture` | JDK 并发（虚拟线程） | 组合式异步、最快返回、聚合；自定义执行器（`ArrayBlockingQueue` + `CallerRunsPolicy`）、超时与取消统一收口（端口 8187） |
