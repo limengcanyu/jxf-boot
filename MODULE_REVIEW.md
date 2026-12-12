@@ -3885,7 +3885,7 @@ mvn -B versions:set -DnewVersion=1.1.0 -DprocessAllModules -DgenerateBackupPoms=
   **已执行**：pom 切到 `1.2.0-SNAPSHOT`，60 个 md 里 87 处 `xxx-1.1.0.jar` 改为
   `xxx-1.2.0-SNAPSHOT.jar`；本节表格里的 `asura-tree-1.1.0.jar` 是当时的验证记录，保留不改。
 
-### 4.21 接上 GitHub Actions（已完成，首次运行待观察）
+### 4.21 接上 GitHub Actions（已完成，实际运行结果见 4.22）
 
 #### 起由
 
@@ -3943,10 +3943,103 @@ mvn -B versions:set -DnewVersion=1.1.0 -DprocessAllModules -DgenerateBackupPoms=
 | 模拟干净环境 | 移走 `~/.m2` 里全部 1.2.0-SNAPSHOT 目录后：装 bom → `-N verify` 三项检查全过 |
 | 干净环境全量编译 | `mvn -B -ntp -fae -DskipTests clean verify`：76 模块 SUCCESS，4 分 12 秒 |
 | 干净环境单测 | `mvn -B -ntp -fae test`：180 类 / 909 条，零失败 |
-| CI 真实运行 | **未验证**——本地没有 `gh`，看不到 Actions 结果，首次 push 后以 GitHub 上的运行为准 |
+| CI 真实运行 | 见 4.22：连红三轮后修到全绿 |
 
 第一次运行最可能暴露的不是代码问题，而是环境差异：容器内存不够（pulsar standalone 建议 512M+）、
 镜像拉取超时、runner 磁盘不够。真红了就按日志改 workflow，不改测试断言。
+
+### 4.22 让 CI 真正跑绿：四个坑（已完成）
+
+4.21 只写了 workflow，验证一栏写的是"未验证"。实际推上去之后，`full` job 连红三次，
+每次原因都不同，且都不是代码逻辑问题。
+
+#### 第一二次：Maven Central 429
+
+现象：`structure` job 绿，`full` job 在"全量 verify"步骤退出码 1，
+check-run annotation 只有一句 `Process completed with exit code 1`，没有模块信息。
+公开仓库的 job 日志端点返回 `403 Must have admin rights to Repository.`，本地也没有 `gh`。
+
+处置第一步不是改代码，而是**让失败原因可被 API 读到**：失败摘要步骤除写 Step Summary 外，
+再把 `[ERROR]` 行聚成一条 `::error::` annotation。annotation 是 check-run 的一部分，
+匿名 API 就能读，不必登进网页翻 76 个模块的日志。
+
+第二次运行暴露出真因：
+
+```
+maven-failsafe-plugin:pom:3.6.1 ... status code: 429, reason phrase: Too Many Requests
+```
+
+runner 出口 IP 共享，被 Central 限流，插件 pom 解析失败，verify 直接中断。
+处置：新增 `.github/maven-settings.xml`，把 central 指向 Google 托管的
+`maven-central.storage-download.googleapis.com`（内容与 Central 一致、无 429），
+两个 job 都在 `setup-java` 之前写进 `~/.m2/settings.xml`。镜像只改 `central`，
+pom 里显式声明的其他仓库不受影响。
+
+顺手把 `actions/checkout@v4 → v5`、`actions/setup-java@v4 → v5`（annotation 明确提示 v4 已停止更新）。
+
+#### 第三次：RocketMQ broker 没注册完就发消息
+
+镜像修好后第一次真正跑到测试，红了 9 条：
+
+| 模块 | 用例 | 报错 |
+| :--- | :--- | :--- |
+| asura-rocketmq | `TraceOrderingIT`（3 条）、`DelayedReminderIT`（2 条） | `TracePublish 发送轨迹失败 ... namesrv=127.0.0.1:32801` |
+| asura-rocketmq | `ParcelApiIT`（2 条） | 同上，连带断言不符 |
+| asura-redis | `OrderCacheIT.shouldHitCacheOnSecondRead` | `expected: 1 but was: 2` |
+
+RocketMQ 这 7 条的根因：`AbstractRocketMqIntegrationTest` 里 broker 的 `waitingFor`
+只等日志 `boot success`，此时进程起来了但**还没把自己注册进 NameServer**，
+客户端拿到空路由，发送直接抛异常。本地两者间隔不到 1 秒，从来没暴露。
+
+处置：`broker.start()` 之后轮询 `mqadmin clusterList -n namesrv:9876`，
+直到输出里出现 `broker-a`（上限 2 分钟）。把"路由就绪"从时序猜测变成显式条件。
+
+#### 第四次：Spring Data Redis 4.2 的缓存写入是异步的
+
+第 4 次运行已经全绿，但 asura-redis 这条是偶发，不能就这么算完。
+本地把整个模块连跑五轮，五轮全红；单独跑 `OrderCacheIT` 三轮全绿——说明是测试之间互相污染。
+
+直接在 `@BeforeEach` 里加断言（`clear()` 之后立刻 `KEYS` 必须为空），把问题钉死在源头，
+拿到证据：
+
+```
+RedisCacheManager，残留=[asura:cache:order::O-1001]
+```
+
+`clear()` 明明调用了，条目还在。用一次性诊断类验证时序：
+
+| 时刻 | `KEYS *order*` |
+| :--- | :--- |
+| `cache.put()` 后 | `[asura:cache:order::X-DIAG]` |
+| `cache.clear()` 后立刻 | `[asura:cache:order::X-DIAG]` ← 还在 |
+| 再等 1 秒 | `[]` |
+
+结论：**Spring Data Redis 4.2 的 `RedisCacheWriter` 默认异步写**，
+`clear()`/`evict()`/`put()` 提交后台任务就返回。这一条同时解释了前面所有"偶发"：
+前一个测试的缓存还没清完，下一个测试就开始读了。
+
+这不是测试问题，落到业务上是真隐患：`@CacheEvict` 之后紧接着读会读到旧值，
+`OrderQueryService` 注释里承诺的"主动失效，避免读到旧值"实际不成立。
+
+处置：`RedisConfig` 改用
+`RedisCacheWriter.create(factory, c -> c.immediateWrites(true))`。
+缓存操作本来就是单条 Redis 命令，同步写的开销可以忽略。
+`OrderCacheIT` 保留那条"清空后不得有残留"的断言作为防回归——这个开关一旦被误删，
+问题当场钉在配置上，而不是退化成 `loadCount` 的偶发不等。
+
+#### 验证
+
+| 项 | 结果 |
+| --- | :--- |
+| CI 第 4 次运行（`a0dd585`，RocketMQ 就绪修复） | **success**，`structure` 与 `full` 两个 job 全绿 |
+| CI 第 5 次运行（`a90a7f1`，缓存同步写修复） | **success** |
+| 本地 `asura-redis` 整套连跑 5 轮 | 17 条 × 5 轮全绿（改之前 5 轮 5 红） |
+| 本地 `asura-rocketmq` IT | 12 条全绿，日志出现"broker 已注册进 NameServer" |
+| 本地全量 `verify -Pintegration`（1.2.0 基线） | 302 类 / 1474 条零失败，37 分 08 秒 |
+| 本地 UTC 时区复现尝试 | `TZ=UTC LANG=en_US.UTF-8` 下 180 类 / 909 条全绿，排除时区/编码因素 |
+
+遗留：`upload-artifact@v4` 仍在 Node 20 弃用警告里（功能正常，等 GitHub 给 v5 再升）；
+`AutoConfigureTestRestTemplate` 被 Boot 4.2 标记为 `for removal`，属下游待办。
 
 ## 5. 全局待确认
 
