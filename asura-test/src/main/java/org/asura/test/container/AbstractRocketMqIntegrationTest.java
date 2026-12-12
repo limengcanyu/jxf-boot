@@ -115,8 +115,42 @@ public abstract class AbstractRocketMqIntegrationTest {
                     .waitingFor(Wait.forLogMessage(".*boot success.*", 1)
                             .withStartupTimeout(Duration.ofMinutes(3)));
             broker.start();
+            awaitBrokerRegistered(broker);
 
             return new RocketMqCluster(network, namesrv, broker);
+        }
+
+        /**
+         * 等 broker 真的注册进 NameServer。
+         *
+         * <p>{@code boot success} 只说明 broker 进程起来了，它还要向 NameServer 注册才会出现在路由里。
+         * 本地这两步的间隔通常不到 1 秒，一直没暴露出来；CI 的 runner 更慢，客户端拿着空路由去发送
+         * 直接抛 {@code 发送轨迹失败}，在报告里表现成一堆跟断言毫无关系的 ERROR。</p>
+         */
+        private static void awaitBrokerRegistered(GenericContainer<?> broker) {
+            long deadline = System.currentTimeMillis() + Duration.ofMinutes(2).toMillis();
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    Container.ExecResult result = broker.execInContainer("sh", "mqadmin", "clusterList",
+                            "-n", "namesrv:" + NAMESRV_PORT);
+                    if (result.getExitCode() == 0 && result.getStdout().contains("broker-a")) {
+                        log.info("RocketMQ broker 已注册进 NameServer");
+                        return;
+                    }
+                } catch (java.io.IOException e) {
+                    log.debug("查集群信息失败，一秒后重试", e);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("等待 broker 注册被中断", e);
+                }
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("等待 broker 注册被中断", e);
+                }
+            }
+            throw new IllegalStateException("2 分钟内 broker 没有注册进 NameServer");
         }
 
         String namesrvAddr() {
