@@ -30,6 +30,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # runner 出口 IP 共享，直连 Central 常被 429 限流（插件 pom 拉不到就整个构建中断）。
+      # 镜像只改 central 的地址，原因写在 .github/maven-settings.xml 里。
+      - name: 配置 Maven 镜像
+        run: |
+          mkdir -p ~/.m2
+          cp .github/maven-settings.xml ~/.m2/settings.xml
+
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -54,6 +61,11 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
+
+      - name: 配置 Maven 镜像
+        run: |
+          mkdir -p ~/.m2
+          cp .github/maven-settings.xml ~/.m2/settings.xml
 
       # runner 默认磁盘约 14G，Testcontainers 要拉 pulsar(441M)、rocketmq(370M)、
       # ES(1.44G)、mongo(875M)、mysql(810M)、neo4j(598M) 等镜像，再加上 m2 与各模块 target，

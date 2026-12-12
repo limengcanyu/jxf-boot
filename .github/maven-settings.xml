@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  CI 专用 Maven 设置。
+
+  为什么需要：GitHub Actions 的 runner 出口 IP 是共享的，直接访问
+  repo.maven.apache.org 经常被限流（status code 429 Too Many Requests），
+  一次 429 就会让 maven-failsafe-plugin 这类插件解析失败，整个 verify 中断——
+  表现为"构建红了但所有测试都过"，与代码无关。
+
+  这里把 central 走 Google 的公开镜像（与 Central 内容一致、无 429）。
+  镜像只影响 central；pom 里显式声明的其他仓库不受影响。
+
+  若哪天该镜像不可用，删掉 <mirrors> 段落即回到直连 Central。
+-->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"
+          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.2.0 https://maven.apache.org/xsd/settings-1.2.0.xsd">
+  <mirrors>
+    <mirror>
+      <id>google-maven-central</id>
+      <name>Google 托管的 Maven Central 镜像</name>
+      <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+      <mirrorOf>central</mirrorOf>
+    </mirror>
+  </mirrors>
+</settings>
