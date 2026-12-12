@@ -29,7 +29,7 @@ public class HealthController {
     private final String version;
 
     public HealthController(@Value("${spring.application.name:unknown}") String applicationName,
-                            @Value("${asura.skywalking.version:1.0.0}") String version) {
+                            @Value("${asura.skywalking.version:unknown}") String version) {
         this.applicationName = applicationName;
         this.version = version;
     }

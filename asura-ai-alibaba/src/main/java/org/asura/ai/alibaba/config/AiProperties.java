@@ -13,7 +13,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public record AiProperties(String version, Memory memory, Vector vector) {
 
     public AiProperties {
-        version = (version == null || version.isBlank()) ? "1.0.0-SNAPSHOT" : version;
+        version = (version == null || version.isBlank()) ? "unknown" : version;
         memory = memory == null ? new Memory(50) : memory;
         vector = vector == null ? new Vector(256) : vector;
     }

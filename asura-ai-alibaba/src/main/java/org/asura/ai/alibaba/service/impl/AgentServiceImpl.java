@@ -7,6 +7,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import lombok.extern.slf4j.Slf4j;
+import org.asura.ai.alibaba.config.AiProperties;
 import org.asura.ai.alibaba.dto.request.ChatRequest;
 import org.asura.ai.alibaba.dto.response.AgentInfoResponse;
 import org.asura.ai.alibaba.entity.VectorMatch;
@@ -44,10 +45,13 @@ public class AgentServiceImpl implements AgentService {
 
     private final ChatService chatService;
     private final VectorStoreService vectorStoreService;
+    /** 对外展示的版本号：来自 asura.ai.version，落版时由 Maven 资源过滤注入，不在这里写死 */
+    private final AiProperties properties;
 
-    public AgentServiceImpl(ChatService chatService, VectorStoreService vectorStoreService) {
+    public AgentServiceImpl(ChatService chatService, VectorStoreService vectorStoreService, AiProperties properties) {
         this.chatService = chatService;
         this.vectorStoreService = vectorStoreService;
+        this.properties = properties;
     }
 
     @Override
@@ -71,7 +75,7 @@ public class AgentServiceImpl implements AgentService {
     public AgentInfoResponse getAgentInfo() {
         return new AgentInfoResponse(
                 "Asura AI Agent",
-                "1.0.0",
+                properties.version(),
                 "基于 Spring AI 的演示代理：关键词路由 + 本地工具，工具结果不经过模型改写",
                 List.of(
                         new AgentInfoResponse.Capability("对话", "AVAILABLE", "依赖 AI_DASHSCOPE_API_KEY，未配置时返回 503"),

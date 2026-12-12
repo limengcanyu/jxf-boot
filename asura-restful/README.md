@@ -141,7 +141,7 @@ pom 里删掉 `knife4j-openapi3-jakarta-spring-boot-starter`，改成 `springdoc
 | `server.port` | `8141` | 可用 `SERVER_PORT` 覆盖 |
 | `server.servlet.context-path` | `/api` | 所有接口（含 actuator、api-docs）都带这个前缀 |
 | `asura.restful.cors.allowed-origins` | `*` | **生产必须收紧到具体域名** |
-| `asura.restful.version` | `1.0.0` | `/health` 里回显 |
+| `asura.restful.version` | `@project.version@` | `/health` 与 OpenAPI 文档版本；package 时注入，当前为 `1.1.0-SNAPSHOT` |
 | `spring.jackson.time-zone` | `Asia/Shanghai` | 影响 `Date` 与部分时区转换 |
 | `management.endpoints.web.exposure.include` | `health,info` | 不暴露 env/beans/heapdump |
 | `management.endpoint.health.show-details` | `never` | 不向匿名请求吐磁盘路径 |

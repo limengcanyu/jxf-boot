@@ -170,7 +170,7 @@ org.asura.skywalking
 | 配置 | 默认 | 说明 |
 | --- | --- | --- |
 | `server.port` | `8175` | 原来 8081，与本机 Docker 撞地址族 |
-| `asura.skywalking.version` | `1.0.0` | `/api/health` 回显 |
+| `asura.skywalking.version` | `@project.version@` | `/api/health` 回显；package 时注入，当前为 `1.1.0-SNAPSHOT` |
 | `management.endpoints.web.exposure.include` | `health,info` | 不暴露 env/beans |
 | `management.endpoint.health.show-details` | `never` | 不向匿名请求吐磁盘路径 |
 | `logging.level.org.asura.skywalking` | `DEBUG` | 生产改 `INFO` |

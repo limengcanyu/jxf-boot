@@ -3768,6 +3768,74 @@ C 档两处的细节：
 | 全仓 `mvn test` | 180 个测试类 / 909 条用例，零失败（原 187 / 916，各减 7） |
 | `mvn -N verify` | 三个检查全部执行并 SUCCESS |
 
+### 4.19 版本号收口：从"落版时手改"改成"package 时注入"（已完成）
+
+#### 起由
+
+评估 1.1.0 是否具备落版条件时，按"模块一致性 + 文档一致性无欠账"的口径扫了一遍，
+版本号是最先露馅的：`grep 1.0.0` 在文档和代码里点名了 6 处，而项目版本已经是 `1.1.0-SNAPSHOT`。
+
+4.15 落版 1.0.0 时替换过 74 处，但替换靠正则匹配 `xxx-1.0.0.jar`，漏了两类：
+
+- **带 classifier 的产物名**：`asura-admin/README.md` 里 `asura-admin-1.0.0-client.jar`——
+  同一段代码上一行 `asura-admin-1.1.0-SNAPSHOT.jar` 改对了，下一行没动，照着 README 跑会找不到 jar。
+- **`HELP.md`**：`asura-ai-alibaba` 的两处（进程排查命令、实测响应体）。
+
+#### 散落的 6 处
+
+| 位置 | 原值 | 性质 |
+| :--- | :--- | :--- |
+| `asura-ai-alibaba/application.yaml` | `asura.ai.version: 1.0.0-SNAPSHOT` | 配置 |
+| `asura-skywalking/application.yml` | `asura.skywalking.version: 1.0.0` | 配置 |
+| `asura-restful` HealthController | `@Value("${asura.restful.version:1.0.0}")` | 代码默认值 |
+| `asura-skywalking` HealthController | `@Value("${asura.skywalking.version:1.0.0}")` | 代码默认值 |
+| `asura-restful` OpenApiConfig | `.version("1.0.0")` | 写死在文档元数据里 |
+| `asura-ai-alibaba` `AiProperties` | 默认值 `1.0.0-SNAPSHOT` | 代码默认值 |
+
+另外 `AgentServiceImpl.getAgentInfo()` 返回的 agent 版本也是写死的 `"1.0.0"`，连配置都不看。
+
+问题不在于"这次没改全"，而在于**每次落版都要改 6 处**，注定漏。所以这次不逐个同步成
+`1.1.0-SNAPSHOT`，而是换来源。
+
+#### 改法
+
+三个模块的 `application.y*ml` 里写 `version: @project.version@`，靠 spring-boot-starter-parent
+自带的对 `application*.y*ml` 的资源过滤注入。用 `@` 而不是 `${}` 是关键：这些文件里还有
+`${REDIS_HOST:localhost}` 这类运行时占位符，`${}` 分隔符会被 Maven 先吃掉，运行时拿到的就是空值。
+`@` 是 Spring Boot parent 专门为此选的分隔符。
+
+Java 侧的默认值一律改成 `unknown`，不再写具体版本号：
+
+- `HealthController` 的 `@Value("${...:unknown}")`：配置缺失时宁可回显 `unknown`，
+  也不要回显一个看起来像真的版本号——这和各种"假健康检查"是同一个毛病。
+- `OpenApiConfig` 把版本改成构造器注入，与 `/health` 同源，避免"文档写 1.0.0、接口写别的"。
+- `AgentServiceImpl` 构造器加 `AiProperties`，`getAgentInfo()` 用 `properties.version()`。
+  测试同步改成传 `new AiProperties("1.1.0-test", ...)`，并新增一条断言
+  `assertThat(info.version()).isEqualTo("1.1.0-test")`——把"版本来自配置"钉住，
+  谁再写死字面量这条立刻红。
+
+#### 验证
+
+| 项 | 结果 |
+| --- | :--- |
+| `target/classes` 里的注入结果 | 三个模块都是 `version: 1.1.0-SNAPSHOT` |
+| 三模块 `mvn test` | restful 30 / skywalking 28 / ai-alibaba 55，全绿 |
+| restful 真机 | `/api/health` 回显 `1.1.0-SNAPSHOT`；`/api/v3/api-docs` 的 `info.version` 同为 `1.1.0-SNAPSHOT` |
+| skywalking 真机 | `/api/health` 回显 `1.1.0-SNAPSHOT`，`tracing=AGENT_MISSING` 不变 |
+| ai-alibaba 真机（`--spring.profiles.active=local`） | `/api/health` 与 `/api/ai/agent/info` 都回显 `1.1.0-SNAPSHOT` |
+| 全仓 `mvn -B verify -Pintegration` | BUILD SUCCESS，76 个模块、302 个测试类 / 1474 条用例（含 IT）零失败，三个结构检查全过，28 分 33 秒 |
+
+顺带确认一件事：`asura-ai-alibaba` 不带 `local` profile 启动会直接失败
+（`DashScope API key must be set`），这是既有行为、README 里已写明"无 Key 演示档要用 local"，
+不是本次改动引入的。
+
+#### 约定
+
+- 模块对外回显的版本号**只能有一个来源**：`application.y*ml` 里的 `@project.version@`。
+  Java 里的默认值写 `unknown`，不要在 `@Value` 或 `new` 里写字面版本。
+- 落版时只需 `mvn versions:set`，配置与接口自动跟着变；文档里的实测响应体仍需手工同步
+  （它是"当时跑出来什么样"的记录，不能被注入）。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

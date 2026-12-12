@@ -10,7 +10,8 @@ spring:
 
 asura:
   skywalking:
-    version: 1.0.0
+    # 项目版本：package 时由 Maven 资源过滤注入 @project.version@，不要写死
+    version: @project.version@
 
 management:
   endpoints:

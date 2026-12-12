@@ -39,7 +39,8 @@ class AgentServiceImplTest {
         vectorStore.addDocuments("default", List.of(
                 new VectorDocument(null, "杭州西湖门票价格", TextVectorizer.vectorize("杭州西湖门票价格", 128), null)));
 
-        agentService = new AgentServiceImpl(chatService, vectorStore);
+        agentService = new AgentServiceImpl(chatService, vectorStore,
+                new AiProperties("1.1.0-test", null, new AiProperties.Vector(128)));
     }
 
     @Test
@@ -95,5 +96,7 @@ class AgentServiceImplTest {
                 .satisfies(tool -> assertThat(tool.mock()).isFalse());
         assertThat(info.capabilities()).anySatisfy(capability ->
                 assertThat(capability.status()).isEqualTo("NOT_IMPLEMENTED"));
+        // 版本号来自配置而不是写死在实现里：落版改 pom 后这里会跟着变
+        assertThat(info.version()).isEqualTo("1.1.0-test");
     }
 }

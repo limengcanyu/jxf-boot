@@ -18,6 +18,9 @@ spring:
 
 asura:
   restful:
+    # 项目版本：package 时由 Maven 资源过滤注入 @project.version@，不要写死。
+    # 好处是落版只改 pom，/health 与 OpenAPI 文档自动跟着变。
+    version: @project.version@
     # 生产必须收紧到具体域名
     cors:
       allowed-origins: "*"

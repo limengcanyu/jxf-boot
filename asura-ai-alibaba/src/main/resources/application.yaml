@@ -52,7 +52,8 @@ logging:
 
 asura:
   ai:
-    version: 1.0.0-SNAPSHOT
+    # 项目版本：package 时由 Maven 资源过滤注入 @project.version@，不要写死
+    version: @project.version@
     memory:
       # 每个会话最多保留的消息条数，超出后丢最早的
       max-history: 50

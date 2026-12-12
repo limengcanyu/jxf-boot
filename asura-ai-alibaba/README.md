@@ -67,7 +67,7 @@ Redis 可选。`localhost:6379` 连得上就用 Redis，连不上降级内存，
 
 ```bash
 curl -s http://localhost:8176/api/health
-# {"status":"UP","service":"asura-ai-alibaba","version":"1.0.0",
+# {"status":"UP","service":"asura-ai-alibaba","version":"1.1.0-SNAPSHOT",
 #  "dashscope":"MISSING","memoryStore":"REDIS","vectorStore":"REDIS"}
 
 curl -s -X POST http://localhost:8176/api/ai/embedding/store -H 'Content-Type: application/json' \
@@ -217,7 +217,7 @@ private ChatClient requireClient() {
 | `spring.ai.dashscope.chat.options.max-tokens` | `2048` | |
 | `spring.data.redis.host` / `port` | `localhost:6379` | 支持 `REDIS_HOST` / `REDIS_PORT`，连不上降级内存 |
 | `spring.data.redis.timeout` / `connect-timeout` | `1s` | 太短会误判降级，太长会让启动卡住 |
-| `asura.ai.version` | `1.0.0` | `/api/health` 回显 |
+| `asura.ai.version` | `@project.version@` | `/api/health` 回显；package 时由资源过滤注入，当前为 `1.1.0-SNAPSHOT` |
 | `asura.ai.memory.max-history` | `50` | 单会话保留消息数，超出丢最早 |
 | `asura.ai.vector.dimension` | `256` | 哈希向量维度，改了历史向量全部失效 |
 | `management.endpoints.web.exposure.include` | `health,info` | 不暴露 env/beans |

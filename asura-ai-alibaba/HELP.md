@@ -18,7 +18,7 @@ redis-cli -p 6379 ping
 如果 8176 有残留进程：
 
 ```bash
-ps -eo pid,command | grep "asura-ai-alibaba-1.0.0" | grep -v grep
+ps -eo pid,command | grep "asura-ai-alibaba-1.1.0-SNAPSHOT" | grep -v grep
 kill -9 <pid>
 ```
 
@@ -79,7 +79,7 @@ done
 
 ```
 --- health
-{"status":"UP","service":"asura-ai-alibaba","version":"1.0.0","dashscope":"MISSING","memoryStore":"REDIS","vectorStore":"REDIS"}
+{"status":"UP","service":"asura-ai-alibaba","version":"1.1.0-SNAPSHOT","dashscope":"MISSING","memoryStore":"REDIS","vectorStore":"REDIS"}
 
 --- 写入向量
 {"count":3,"namespace":"smoke"}
