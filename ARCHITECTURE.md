@@ -264,7 +264,7 @@ mvn -B -DskipTests=true clean package
 mvn -B -pl asura-redis -am -DskipTests=true package
 
 # 运行某个示例
-java -jar asura-redis/target/asura-redis-1.1.0-SNAPSHOT.jar
+java -jar asura-redis/target/asura-redis-1.1.0.jar
 ```
 
 注意两点：

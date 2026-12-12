@@ -28,12 +28,12 @@ Spring AI 的坑集中在"看起来跑通了，其实没跑"：
 mvn -pl asura-ai-alibaba -am -DskipTests=true clean package
 
 # 无 Key 演示档：向量检索、计算器、接口清单、健康检查全部可用，对话类接口返回 503
-java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.1.0-SNAPSHOT.jar \
+java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.1.0.jar \
      --spring.profiles.active=local
 
 # 真实模型：必须给 Key，否则启动阶段就失败
 AI_DASHSCOPE_API_KEY=sk-xxxx \
-java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.1.0-SNAPSHOT.jar
+java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.1.0.jar
 ```
 
 端口 **8176**。原来写 8080，本机被 `jxf-cloud/services/athena-order-service` 的 surefire 进程（PID 19040）常驻占用。
@@ -67,7 +67,7 @@ Redis 可选。`localhost:6379` 连得上就用 Redis，连不上降级内存，
 
 ```bash
 curl -s http://localhost:8176/api/health
-# {"status":"UP","service":"asura-ai-alibaba","version":"1.1.0-SNAPSHOT",
+# {"status":"UP","service":"asura-ai-alibaba","version":"1.1.0",
 #  "dashscope":"MISSING","memoryStore":"REDIS","vectorStore":"REDIS"}
 
 curl -s -X POST http://localhost:8176/api/ai/embedding/store -H 'Content-Type: application/json' \
@@ -217,7 +217,7 @@ private ChatClient requireClient() {
 | `spring.ai.dashscope.chat.options.max-tokens` | `2048` | |
 | `spring.data.redis.host` / `port` | `localhost:6379` | 支持 `REDIS_HOST` / `REDIS_PORT`，连不上降级内存 |
 | `spring.data.redis.timeout` / `connect-timeout` | `1s` | 太短会误判降级，太长会让启动卡住 |
-| `asura.ai.version` | `@project.version@` | `/api/health` 回显；package 时由资源过滤注入，当前为 `1.1.0-SNAPSHOT` |
+| `asura.ai.version` | `@project.version@` | `/api/health` 回显；package 时由资源过滤注入，当前为 `1.1.0` |
 | `asura.ai.memory.max-history` | `50` | 单会话保留消息数，超出丢最早 |
 | `asura.ai.vector.dimension` | `256` | 哈希向量维度，改了历史向量全部失效 |
 | `management.endpoints.web.exposure.include` | `health,info` | 不暴露 env/beans |

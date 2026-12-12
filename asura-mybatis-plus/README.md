@@ -38,7 +38,7 @@ src/main/java/org/asura/mybatis/plus/
 ```bash
 export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
 mvn -B -pl asura-mybatis-plus -am -DskipTests=true clean package
-java -jar asura-mybatis-plus/target/asura-mybatis-plus-1.1.0-SNAPSHOT.jar
+java -jar asura-mybatis-plus/target/asura-mybatis-plus-1.1.0.jar
 ```
 
 端口 **8107**（8080 是 admin 监控端，8081 已被 `asura-admin` 的 client profile 占用）。启动约 3.9 秒，H2 内存库，`db/schema.sql` + `db/data.sql` 自动执行。

@@ -3778,7 +3778,7 @@ C 档两处的细节：
 4.15 落版 1.0.0 时替换过 74 处，但替换靠正则匹配 `xxx-1.0.0.jar`，漏了两类：
 
 - **带 classifier 的产物名**：`asura-admin/README.md` 里 `asura-admin-1.0.0-client.jar`——
-  同一段代码上一行 `asura-admin-1.1.0-SNAPSHOT.jar` 改对了，下一行没动，照着 README 跑会找不到 jar。
+  同一段代码上一行 `asura-admin-1.1.0.jar` 改对了，下一行没动，照着 README 跑会找不到 jar。
 - **`HELP.md`**：`asura-ai-alibaba` 的两处（进程排查命令、实测响应体）。
 
 #### 散落的 6 处
@@ -3835,6 +3835,53 @@ Java 侧的默认值一律改成 `unknown`，不再写具体版本号：
   Java 里的默认值写 `unknown`，不要在 `@Value` 或 `new` 里写字面版本。
 - 落版时只需 `mvn versions:set`，配置与接口自动跟着变；文档里的实测响应体仍需手工同步
   （它是"当时跑出来什么样"的记录，不能被注入）。
+
+### 4.20 落版 1.1.0：tag `v1.1.0`（已完成）
+
+4.19 的体检结论是"模块一致性、文档一致性、全量测试（含集成）三项无欠账"，
+用户拍板落版，于是把 `1.1.0-SNAPSHOT` 落成 `1.1.0`。
+
+这个版本**没有新功能模块**，内容是四件事：4.16 骨架包收口、4.17 凭据审计、4.18 空壳测试清零、
+4.19 版本号收口，加上把三项结构检查接进 `verify`。所以 tag 说明写的是"工程纪律版本"。
+
+#### 版本号
+
+```bash
+mvn -B versions:set -DnewVersion=1.1.0 -DprocessAllModules -DgenerateBackupPoms=false
+```
+
+76 个 pom 一次改完，`SNAPSHOT` 清零（`grep -rn SNAPSHOT --include=pom.xml .` 为 0）。
+三个 groupId 与根 pom 不同的模块（`asura-bom`、两个 `-deps`）也确认改到。
+
+#### 文档同步
+
+`*.md` 里 `1.1.0-SNAPSHOT` 共 93 处。分两类处理：
+
+- **产物名 87 处**（60 个文件）：`xxx-1.1.0-SNAPSHOT.jar` 批量替换为 `xxx-1.1.0.jar`。
+  这次比 4.15 多扫了一遍**带 classifier 的写法**——上一轮就是漏了
+  `asura-admin-1.1.0-SNAPSHOT-client.jar` 才被 4.19 抓出来。
+- **手工 6 处**：`README.md` 的版本声明（改为"版本 `1.1.0`（tag `v1.1.0`）"）、
+  `PROJECT_CONTEXT.md` 的 pom 片段、`asura-ai-alibaba` 的实测响应体两处（`/api/health` 回显）、
+  三个 README 配置表里"当前为 `1.1.0-SNAPSHOT`"的说明。
+
+**保留不改的 9 处**：本节 4.15~4.19 里的 `1.1.0-SNAPSHOT` 是当时的叙述
+（"pom 切到 `1.1.0-SNAPSHOT`"、"当前为 1.1.0-SNAPSHOT"），是历史记录，改了反而失真。
+
+#### 验证
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 全仓测试（含 IT） | `mvn -B -fae -Dmaven.test.failure.ignore=true verify -Pintegration`（落版前） | 302 类 / 1474 条，零失败，28 分 33 秒，三个结构检查全过 |
+| 全仓打包 | `mvn -B -fae -DskipTests clean package` | 76 模块 SUCCESS，5 分 53 秒；产物名 `asura-tree-1.1.0.jar`、`asura-admin-1.1.0-client.jar` |
+| 真机冒烟（tree） | `java -jar asura-tree/target/asura-tree-1.1.0.jar` | 8185 起，`GET /api/tree/demo` 200 |
+| 真机冒烟（restful） | `java -jar asura-restful/target/asura-restful-1.1.0.jar` | `/api/health` 回显 `"version":"1.1.0"` |
+| jar 内配置 | `unzip -p ... BOOT-INF/classes/application.yaml` | `version: 1.1.0`，4.19 的资源过滤在正式版上同样生效 |
+
+#### tag 与后续
+
+- tag：`v1.1.0`（annotated）。
+- 后续开发从 **`1.2.0-SNAPSHOT`** 起。`@project.version@` 的方案让配置和接口自动跟着走，
+  切版本后不需要再挨个改模块配置，只需要同步文档里的 jar 产物名。
 
 ## 5. 全局待确认
 

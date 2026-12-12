@@ -82,7 +82,7 @@ curl -X POST localhost:8071/api/jobs/importPersonJob/launch \
 
 ```bash
 mvn -pl asura-batch -am -DskipTests package
-java -jar asura-batch/target/asura-batch-1.1.0-SNAPSHOT.jar
+java -jar asura-batch/target/asura-batch-1.1.0.jar
 ```
 
 ```

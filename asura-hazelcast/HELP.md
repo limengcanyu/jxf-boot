@@ -7,7 +7,7 @@
 ```bash
 cd /Users/rock/IdeaProjects/jxf-boot
 mvn -pl asura-hazelcast -am -DskipTests=true clean package
-java -jar asura-hazelcast/target/asura-hazelcast-1.1.0-SNAPSHOT.jar > /tmp/hz-8180.log 2>&1 &
+java -jar asura-hazelcast/target/asura-hazelcast-1.1.0.jar > /tmp/hz-8180.log 2>&1 &
 ```
 
 等日志出现 `Tomcat started on port 8180` 后：
@@ -37,7 +37,7 @@ curl -s -o /dev/null -w "%{http_code}\n" localhost:8180/api/counters/smoke/incre
 
 ```bash
 cd /Users/rock/IdeaProjects/jxf-boot
-JAR=asura-hazelcast/target/asura-hazelcast-1.1.0-SNAPSHOT.jar
+JAR=asura-hazelcast/target/asura-hazelcast-1.1.0.jar
 
 java -Dloader.main=org.asura.hazelcast.AsuraHazelcastApplicationA1 -cp $JAR \
      org.springframework.boot.loader.launch.PropertiesLauncher > /tmp/hz-a1.log 2>&1 &

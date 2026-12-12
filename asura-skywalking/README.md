@@ -32,13 +32,13 @@
 mvn -pl asura-skywalking -am -DskipTests=true clean package
 
 # 不挂 agent（默认，埋点全部 no-op）
-java -jar asura-skywalking/target/asura-skywalking-1.1.0-SNAPSHOT.jar
+java -jar asura-skywalking/target/asura-skywalking-1.1.0.jar
 
 # 挂 agent
 java -javaagent:/path/to/skywalking-agent/skywalking-agent.jar \
      -Dskywalking.agent.service_name=asura-skywalking \
      -Dskywalking.collector.backend_service=127.0.0.1:11800 \
-     -jar asura-skywalking/target/asura-skywalking-1.1.0-SNAPSHOT.jar
+     -jar asura-skywalking/target/asura-skywalking-1.1.0.jar
 ```
 
 端口 **8175**。原来写的是 8081，而本机 8081 被 Docker 占着（`com.docke` 监听 `127.0.0.1:8081`）——
@@ -170,7 +170,7 @@ org.asura.skywalking
 | 配置 | 默认 | 说明 |
 | --- | --- | --- |
 | `server.port` | `8175` | 原来 8081，与本机 Docker 撞地址族 |
-| `asura.skywalking.version` | `@project.version@` | `/api/health` 回显；package 时注入，当前为 `1.1.0-SNAPSHOT` |
+| `asura.skywalking.version` | `@project.version@` | `/api/health` 回显；package 时注入，当前为 `1.1.0` |
 | `management.endpoints.web.exposure.include` | `health,info` | 不暴露 env/beans |
 | `management.endpoint.health.show-details` | `never` | 不向匿名请求吐磁盘路径 |
 | `logging.level.org.asura.skywalking` | `DEBUG` | 生产改 `INFO` |

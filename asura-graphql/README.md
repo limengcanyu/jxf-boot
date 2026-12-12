@@ -41,7 +41,7 @@ src/main/resources/graphql/schema.graphqls
 
 ```bash
 mvn -B -pl asura-graphql -am -DskipTests clean package
-java -jar asura-graphql/target/asura-graphql-1.1.0-SNAPSHOT.jar
+java -jar asura-graphql/target/asura-graphql-1.1.0.jar
 ```
 
 实测 `Started ... in 3.212 seconds`、`Tomcat started on port 8100`。
