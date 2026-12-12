@@ -3885,6 +3885,69 @@ mvn -B versions:set -DnewVersion=1.1.0 -DprocessAllModules -DgenerateBackupPoms=
   **已执行**：pom 切到 `1.2.0-SNAPSHOT`，60 个 md 里 87 处 `xxx-1.1.0.jar` 改为
   `xxx-1.2.0-SNAPSHOT.jar`；本节表格里的 `asura-tree-1.1.0.jar` 是当时的验证记录，保留不改。
 
+### 4.21 接上 GitHub Actions（已完成，首次运行待观察）
+
+#### 起由
+
+1.1.0 把三项结构检查、909 条单测、565 条集成测试都做出来了，但全部只在本地生效：
+仓库里没有 `.github`，也没有任何 CI 配置。对开源仓库来说，这等于"作者说他跑过"——
+别人 clone 下来能不能构建、测试是不是真绿，没有任何可验证的证据。
+
+#### 两个 job
+
+| Job | 内容 | 为什么单独拆 |
+| :--- | :--- | :--- |
+| `structure` | 装 bom + `mvn -N -DskipTests verify` | 三项检查几十秒出结果，包结构坏了不必等 76 个模块编译完 |
+| `full` | 装 bom + `mvn -fae verify -Pintegration` | 单测 + Testcontainers 集成，覆盖 `structure` 的全部内容 |
+
+五个决策：
+
+1. **只跑 ubuntu runner**。Testcontainers 需要 Docker，ubuntu runner 原生带；
+   macOS runner 没有 Docker，集成测试只能跳过，跑它没有意义。
+2. **`full` 不加 `-Dmaven.test.failure.ignore=true`**。本地为了"一次看全部失败"会加它，
+   但那个参数会让 `BUILD SUCCESS` 掩盖红灯，CI 里加就等于白跑。改用 `-fae`：
+   某模块红了继续跑完其它模块，最终退出码仍是失败。
+3. **腾磁盘**。runner 默认约 14G 可用，集成测试要拉 pulsar(441M)、rocketmq(370M)、
+   ES(1.44G)、mongo(875M)、mysql(810M)、neo4j(598M) 等镜像，再加 m2 与 76 个 target，
+   不腾地方很容易半路 `No space left on device`。删 dotnet/android SDK/ghc/CodeQL 可释放 20G 左右。
+4. **失败时把用例摘要写进 Step Summary**。`-fae` 下日志很长，翻 76 个模块的日志找失败用例
+   很费劲；summary 里直接列出 `Tests run: ... Failures: N` 的行。
+5. **上传 surefire/failsafe 的 txt 报告**（保留 7 天），失败时可下载查看单条用例的堆栈。
+
+#### 撞出来的真问题：新 clone 构建不了
+
+写 workflow 时按"本地能过"直接抄命令，`structure` job 第一条就卡住：
+根 pom `import` 了 `org.asura.bom:asura-bom:${project.version}`，这个坐标不在任何远程仓库，
+空 `~/.m2` 状态下 Maven **读根 pom** 就失败（`Non-resolvable import POM`），
+`clean`、`-N validate` 全部起不来。
+
+本地一直没暴露，是因为 1.0/1.1/1.2 每个版本都在本机 install 过一遍。真实影响：
+**任何人 clone 这个仓库，第一条命令都是死的**，README 里"跑一个模块"的第 1 步也跟着不成立。
+
+处置（本轮只做文档，不动依赖结构）：
+
+- workflow 里加"安装 asura-bom"步骤，两个 job 的第一步；
+- `README.md` 新增「第一次构建」一节，明说这是 clone 后的第一条命令，并解释为什么；
+- `ARCHITECTURE.md` 第 6 节同样补上，并在第 3 节说明 **bom 为什么不能继承根 pom**
+  （根 import bom、bom 继承根 = 解析成环）。
+
+彻底解法（记入待办，1.2.x 再评估）：把根 pom 的 version 管理内联、bom 改为独立的发布物，
+或者引入 flatten-maven-plugin 让 `revision` 属性生效。两者都要动根 pom 的依赖结构，
+不适合和"接 CI"混在一次改动里。
+
+#### 验证
+
+| 项 | 结果 |
+| --- | :--- |
+| YAML 语法 | `yaml.safe_load` 通过，两个 job、步骤数核对 |
+| 模拟干净环境 | 移走 `~/.m2` 里全部 1.2.0-SNAPSHOT 目录后：装 bom → `-N verify` 三项检查全过 |
+| 干净环境全量编译 | `mvn -B -ntp -fae -DskipTests clean verify`：76 模块 SUCCESS，4 分 12 秒 |
+| 干净环境单测 | `mvn -B -ntp -fae test`：180 类 / 909 条，零失败 |
+| CI 真实运行 | **未验证**——本地没有 `gh`，看不到 Actions 结果，首次 push 后以 GitHub 上的运行为准 |
+
+第一次运行最可能暴露的不是代码问题，而是环境差异：容器内存不够（pulsar standalone 建议 512M+）、
+镜像拉取超时、runner 磁盘不够。真红了就按日志改 workflow，不改测试断言。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

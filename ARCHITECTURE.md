@@ -179,6 +179,10 @@ asura-boot (父 POM，parent = spring-boot-starter-parent 4.2.0)
             └── 以 asura-boot 为 parent，从 asura-bom 继承版本
 ```
 
+`asura-bom` 是独立 POM（groupId `org.asura.bom`，不继承根 pom）：根 pom 反过来 `import` 它。
+这个方向不能反——若 bom 继承根、根又 import bom，Maven 解析时就成环了。副作用是
+**空本地仓库必须先 `install` 一次 bom**，见第 6 节。
+
 ## 4. 模块命名规范
 
 | 后缀 | 含义 | 示例 |
@@ -255,6 +259,17 @@ asura-boot (父 POM，parent = spring-boot-starter-parent 4.2.0)
 | JJWT | 0.13.0 | JWT |
 
 ## 6. 构建与运行
+
+**第一次构建先装 bom。** 根 pom 用 `import` 引入 `org.asura.bom:asura-bom:${project.version}`，
+这个坐标不发布到远程仓库，空 `~/.m2` 状态下 Maven 读根 pom 就会失败
+（`Non-resolvable import POM`），连 `clean` 都跑不起来：
+
+```bash
+mvn -B -f asura-bom/pom.xml install -DskipTests
+```
+
+这也是为什么 `asura-bom` 不继承根 pom（它一旦继承，就会和根 pom 的 import 形成循环）。
+代价是"新 clone 多一步"，CI 的 workflow 第一步同样是它。
 
 ```bash
 # 全量构建（跳过测试）

@@ -1,5 +1,8 @@
 # jxf-boot
 
+[![CI](https://github.com/limengcanyu/jxf-boot/actions/workflows/ci.yml/badge.svg?branch=spring-boot-4.x)](https://github.com/limengcanyu/jxf-boot/actions/workflows/ci.yml)
+[![release](https://img.shields.io/badge/release-v1.1.0-blue)](https://github.com/limengcanyu/jxf-boot/releases/tag/v1.1.0)
+
 Spring Boot 4 多模块示例仓库：**75 个模块，一个技术点一个模块**。绝大多数是能直接启动的独立应用，各起各的端口、互不依赖；少数是纯库或依赖聚合包（`asura-bom`、`asura-common`、`asura-webmvc-deps`、`asura-webflux-deps`、`asura-custom-starter`、`asura-mybatis-plus-deps`、`asura-redisson-interface`、`asura-test`），只被别的模块引用。要对比的东西（两套 JSON 栈、三种消息中间件、四种缓存）就各开一个模块。
 
 - Java **25**，Maven 3.9+，Spring Boot **4.2.0**，版本 `1.2.0-SNAPSHOT`（上一版发布为 tag `v1.1.0`）
@@ -15,10 +18,24 @@ Spring Boot 4 多模块示例仓库：**75 个模块，一个技术点一个模�
 
 每个模块都有自己的 `README.md`。可启动模块 8~9 节：这个模块解决什么问题 / 运行 / 接口 / 类与约定 / 关键实现说明 / 配置项 / 测试 / 踩过的坑；纯库与依赖聚合包 3~5 节（解决什么问题 / 怎么用 / 里面有什么 / 踩过的坑）——它们没有“运行”和“接口”可写。
 
+## 第一次构建
+
+仓库根 pom 用 `import` 引入了 `org.asura.bom:asura-bom:1.2.0-SNAPSHOT`（统一管理 Spring Cloud、
+Spring Cloud Alibaba、各中间件客户端的版本）。这个坐标只存在于本仓库、没有发布到任何远程仓库，
+所以**新 clone 之后第一条命令必须是它**，否则 Maven 在读根 pom 的阶段就会报
+`Non-resolvable import POM`——还没开始编译，什么都构建不了：
+
+```bash
+mvn -f asura-bom/pom.xml install -DskipTests
+```
+
+装完之后根 pom 才能解析，下面的单模块命令、全仓 `mvn verify` 才成立。CI 的 workflow 里
+也是先做这一步（`.github/workflows/ci.yml` 的"安装 asura-bom"）。
+
 ## 跑一个模块
 
 ```bash
-# 1) 第一次先把依赖装进本地仓库（-am 会带上被依赖的模块）
+# 1) 把依赖装进本地仓库（-am 会带上被依赖的模块；前提是上面那步已经做过）
 mvn -pl asura-jackson -am install -DskipTests
 
 # 2) 之后单独启动；有 devtools 的模块改完代码自动重启
@@ -68,6 +85,16 @@ mvn -B -fae -Dmaven.test.failure.ignore=true test  # 全仓，8 分钟左右
 
 `verify` 阶段还会自动跑三个结构检查（骨架包黑名单、文档端口对账、空壳测试），在 macOS / Linux 上默认生效，
 只改文档时用 `-Dstructure.check.skip=true` 跳过。
+
+这三件事在 GitHub Actions 上也跑（`.github/workflows/ci.yml`）：
+
+| Job | 内容 | 触发 |
+| :--- | :--- | :--- |
+| `structure` | 装 bom + 三项结构检查，几十秒出结果 | 每次 push / PR |
+| `full` | 全量 `verify -Pintegration`（单测 + Testcontainers 集成，失败时上传报告） | 每次 push / PR |
+
+CI 用 ubuntu runner：它有原生 Docker，Testcontainers 的集成测试能真跑；本地 macOS 上
+`-Pintegration` 也能跑，但需要 Docker Desktop 在运行。
 
 当前基线：**180 个测试类 / 909 条用例**。全仓命令带 `-fae` 时 `BUILD SUCCESS` 不代表全绿，要另查：
 
