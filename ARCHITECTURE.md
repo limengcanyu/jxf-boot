@@ -200,19 +200,29 @@ asura-boot (父 POM，parent = spring-boot-starter-parent 4.2.0)
 | :--- | :--- | :--- |
 | `config` | `@Configuration`、`@ConfigurationProperties`、topic/队列名等常量 | 把转换器、拦截器也塞这里 |
 | `domain` | 领域对象、值对象、枚举 | 混入 Web 请求体 |
-| `service` | 业务服务，方法级异常子包 `service.exception` | 异常类平铺在 `service` 根下 |
-| `web` | 控制器 + `web.dto` + `web.exception`（ProblemDetail 处理器） | 请求体平铺在 `web` 根下 |
+| `service` | 业务服务 | 把异常类平铺在 `service` 根下，或单设 `service.exception` |
+| `exception` | 业务异常，**统一放模块根** | 分散到 `support.exception`、`service.exception` |
+| `dto` / `web.dto` | 请求体、响应体、分页结果 | 请求体平铺在 `web` 根下 |
+| `controller` / `web` | 控制器、`@RestControllerAdvice`（`web.exception`） | 目录叫 `api`、包声明却留在 `common` |
 | `converter` | 类型转换器（`*Converter`） | 转换逻辑写进 `config` 或塞进实体 |
-| `support` | 单一用途的支撑组件（限流、幂等、事件记录等） | 变成"什么都往里扔"的杂包 |
-| `tenant` / `lock` / `audit` 等功能包 | 该功能自己的上下文、切面、异常 | —— |
+| `util` / `testsupport` | 无状态工具、测试辅助 | 二者混用 `util` 与 `utils`；工具类堆进 `support` |
+| `tenant` / `lock` / `audit` / `connection` 等功能包 | 该功能自己的上下文、切面、异常、注册表 | —— |
 
 三条硬规则（脚本自动判定）：`*Exception` 进 `*.exception` 或它自己的功能包；
 `*Request`/`*Response`/`*Dto`/`*Command` 进 `*.dto`；`*Converter` 进 `*.converter`。
 
+另有一条包名黑名单规则：**禁止 `support`、`common`、`api` 三个包**（`api` 只在该包内出现
+`*Controller` 时报错——DDD 结构用 `api/` 放对外接口是正解，不误伤）。`asura-common` 自己的
+根包 `org.asura.common` 是模块包根，不受此限。
+
 ```bash
-./scripts/check-module-structure.sh                # 全仓
+./scripts/check-module-structure.sh                # 全仓（按文件名判包）
 ./scripts/check-module-structure.sh asura-kafka    # 单模块，0 违规才返回 0
+./scripts/check-skeleton-packages.sh --strict      # 全仓（按包名判包），有命中返回 1
 ```
+
+两个脚本分工：前者查"这个类有没有放进它该在的包"，后者查"这个包该不该存在"。
+1.1.0 周期已把黑名单清零（71 个模块 0 处命中），`--strict` 可直接接进构建。
 
 ## 5. 核心技术栈版本
 

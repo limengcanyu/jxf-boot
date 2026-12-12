@@ -14,7 +14,7 @@
 | 4 | 示例在主代码 | 核心示例不能只存在于测试目录 |
 | 5 | 可测 | `*Test` 无外部依赖且有真实断言，`*IT` 归 integration profile |
 | 6 | 文档一致 | `ARCHITECTURE.md` 的描述与实际代码相符 |
-| 7 | 结构清晰 | 包按职责划分：分层包（config/domain/mapper/service/web）为骨架，横切关注点单独成包（如 tenant），业务异常进 `service.exception`、请求体进 `web.dto`，不留 `support` 这类混装包 |
+| 7 | 结构清晰 | 包按职责划分：分层包（config/domain/service/web/controller）为骨架，横切关注点单独成包（如 tenant），业务异常统一进模块根 `exception`、请求体进 `dto` 或 `web.dto`，不留 `support`/`common`/`api` 这类混装包（`./scripts/check-skeleton-packages.sh` 自动判定） |
 
 ## 2. 现状基线（2026-12-07 扫描，81 个模块）
 
@@ -3537,6 +3537,109 @@ mvn -B versions:set -DnewVersion=1.0.0 -DprocessAllModules -DgenerateBackupPoms=
   在它之后改代码会让"tag 指向的代码"和"能构建出 1.0.0 的代码"对不上。
   **已执行**：pom 切到 `1.1.0-SNAPSHOT`，各 README / ARCHITECTURE / HELP 里 74 处
   `xxx-1.0.0.jar` 改成本版的产物名；本节表格里的 `asura-tree-1.0.0.jar` 是当时的验证记录，保留不改。
+
+### 4.16 骨架包收口：support / common / api 清零（已完成）
+
+#### 问题
+
+第 7 条要求"不留 `support` 这类混装包"，但这一条从来没有可执行的判定——`check-module-structure.sh`
+按**文件名**判包（`*Exception` 进 `exception`、`*Request` 进 `dto`、`*Converter` 进 `converter`），
+查不出"这个包本身就不该存在"。4.12 整改 camunda 时那个 `api/` 包，就是靠人眼看出来的。
+
+扫全仓的实际分布（71 个有主代码的模块）：
+
+| 包名 | 命中模块 | 类数 |
+| :--- | ---: | ---: |
+| `support` | 15 | 72 |
+| `common` | 3（camunda、ai、asura-common 自身根包） | 7 |
+| `api` | 3（graphql 放 Controller，ddd/modulith 放对外接口） | —— |
+| `service.exception` | 11 | 33 |
+
+同一件事还有第三种状态：异常类散在三处——`support.exception`（13 个模块 37 个类）、
+`service.exception`（11 个模块 33 个类）、模块根 `exception`（4.12/4.13 整改过的模块）。
+第 7 条原文写的是"业务异常进 `service.exception`"，而 4.12、4.13 两批实际用的是模块根
+`exception`，文档与代码早就对不上了。
+
+#### 决策
+
+三件事一起定：
+
+1. **业务异常统一进模块根 `exception`**，不再单设 `service.exception`。理由：异常是这个模块
+   对外契约的一部分（`@RestControllerAdvice` 与调用方都要看），挂在 `service` 下面会让人以为
+   "只有 service 层能抛"；而且 `web.exception` 里已经有 ProblemDetail 处理器这个先例——
+   横切的东西放在根上，比塞进某一层里更容易找。
+2. **做包名黑名单，不做全量白名单**。70 多个模块的骨架差异很大（`listener`/`job`/`delegate`/
+   `process`/`streams` 各有各的道理），白名单会制造大量假阳性；只禁三个"任何模块都不该有"的包。
+3. **`api` 包不无条件禁**。`asura-ddd-structure`、`asura-modulith-structure` 用 `api/` 放对外接口
+   是 DDD 的正解，禁掉等于逼人改对的代码。规则改成"`api` 包里出现 `*Controller` 才报"——
+   说明这一层该叫 `controller`（`asura-graphql` 正是这样，6 个类里有 2 个是 Controller）。
+
+#### 改了什么
+
+| 动作 | 数量 |
+| :--- | ---: |
+| `support/exception/*` → 模块根 `exception/`（13 个模块） | 37 个类 |
+| `service/exception/*` → 模块根 `exception/`（11 个模块） | 33 个类 |
+| `support/` 下非异常类归位（`util` / `service` / `config` / `tenant` / `connection` 等） | 32 个类 |
+| `asura-graphql` 的 `api/` → `controller/` | 8 个文件 |
+| `asura-camunda` 的 `common/` → 根（`ErrorCode`）与 `dto/`（`PageResult`） | 2 个类 |
+| `asura-ai` 的 `common/dto/` → `dto/` | 1 个类 |
+| 测试辅助类（`HttpApi`、`SecurityTestClient`、`ChunkContexts` 等）→ `testsupport/` | 13 个类 |
+| 改 `package` 行 / `import` 的文件 | 约 210 个 |
+| 删除空目录 | 50 余个 |
+
+非异常类的去向按职责定，不是"统一扔 util"：`TenantContext`/`TenantTaskDecorator` 进 `tenant`
+（第 7 条举的例子就是这个）、`PhysicalDataSourceRegistry` 进 `config`、SSE 的四个组件
+（`ConnectionRegistry`/`ClientConnection`/`EventReplayBuffer`/`SseHeartbeat`）进 `connection`、
+`PageResult` 进 `service.dto`、`PageSupport`/`TraceIds`/`Calculator` 这类无状态工具进 `util`。
+
+#### 撞出的四件事
+
+1. **测试类必须跟着主类走**。测试测的是同包可见性（`package-private` 方法、`static` 工具），
+   主类挪包后测试留在原包会直接编译失败——`CalculatorTest` 就是这一条暴露出来的。
+   处理：按"被测类在新包里的位置"迁测试文件，`package` 同步改。
+2. **目录与包声明不一致有 4 处**，其中 camunda 的 `GlobalExceptionHandler` 最典型：文件在
+   `exception/` 目录，`package` 却写着 `org.asura.camunda.common`（4.12 挪目录时漏改声明）。
+   Java 编译不报错、IDE 不提示，只有做"包路径一致性"检查才看得出来。已加为常规检查项。
+3. **`asura-common` 的根包就叫 `org.asura.common`**，被黑名单误伤。判定规则补成"父目录下
+   没有任何 `.java` 的 `common` 目录视为模块根包，不报"——这一条同样适用于任何以后出现的
+   同名模块。
+4. **"目录叫 `web/`、`api/`，包声明却是别的"这类不一致会让脚本失效**：黑名单按目录名扫，
+   包声明按文件名判，两边不一致时两个脚本都查不到。所以第 2 件事必须单独立项检查。
+
+#### 脚本
+
+新增 `scripts/check-skeleton-packages.sh`：
+
+```bash
+./scripts/check-skeleton-packages.sh                # 报告模式，退出码恒 0
+./scripts/check-skeleton-packages.sh --strict       # 有命中返回 1，可进 CI
+./scripts/check-skeleton-packages.sh asura-sse      # 只看指定模块
+```
+
+首跑 30 处命中（约 20 个模块），支持包清完后降到 21 处，全部清完后 0 处：
+
+```
+骨架包检查通过：71 个模块无禁止包。
+```
+
+#### 验证
+
+| 项 | 结果 |
+| --- | :--- |
+| `mvn -B -fae -DskipTests install` | BUILD SUCCESS（含 testCompile） |
+| 全仓 `mvn -B -fae -Dmaven.test.failure.ignore=true test` | 187 类 916 条，零失败 |
+| `./scripts/check-skeleton-packages.sh --strict` | 71 个模块 0 处命中，退出码 0 |
+| `./scripts/check-module-structure.sh`（全仓） | 0 违规 |
+| 包声明与目录一致性（自检脚本） | 0 处不一致 |
+
+#### 约定
+
+- 新模块的业务异常一律放模块根 `exception/`，不要再建 `service.exception`、`support.exception`。
+- 4.12、4.13 两节里写的 `service.exception` 是当时的记录，保留原文不改；本条生效后以本节的
+  约定为准，第 7 条的表述也已同步改过。
+- 改包结构的提交里只做 rename + `package`/`import`，不夹带行为改动，便于 `git log --follow`
+  追历史。
 
 ## 5. 全局待确认
 

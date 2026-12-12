@@ -75,6 +75,9 @@
 8. 包结构是否合规？跑 `./scripts/check-module-structure.sh <module>`，必须输出"合规"（见 `ARCHITECTURE.md` 第 4.1 节）。
 9. 端口改了吗？改了就跑 `./scripts/check-doc-ports.sh`，它会比对代码里的 `server.port` 与 `ARCHITECTURE.md`
    模块表的标注，两个方向都查（缺标注 / 标注过期）。端口是全仓最容易漂的信息，靠人记必然漏。
+10. 挪过包吗？挪完跑 `./scripts/check-skeleton-packages.sh --strict`（禁止 `support`/`common`/`api`）
+   与包路径一致性检查。挪包的连带影响有三处：测试类与被测主类同包可见性（不跟着走就编译失败）、
+   `package` 声明与目录不一致（编译不报错，最难发现）、测试辅助类失去归属（统一进 `testsupport`）。
 
 ## 7. 反模式
 
