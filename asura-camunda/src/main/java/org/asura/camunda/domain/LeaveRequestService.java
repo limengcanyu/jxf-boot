@@ -1,6 +1,6 @@
 package org.asura.camunda.domain;
 
-import org.asura.camunda.common.exception.BizException;
+import org.asura.camunda.exception.BizException;
 import org.asura.camunda.common.ErrorCode;
 import org.camunda.bpm.engine.RuntimeService;
 import org.camunda.bpm.engine.runtime.ProcessInstance;

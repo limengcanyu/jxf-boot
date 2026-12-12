@@ -1,8 +1,8 @@
 package org.asura.camunda.process;
 
-import org.asura.camunda.api.dto.ActivityView;
-import org.asura.camunda.api.dto.HistoricTaskView;
-import org.asura.camunda.common.exception.BizException;
+import org.asura.camunda.dto.ActivityView;
+import org.asura.camunda.dto.HistoricTaskView;
+import org.asura.camunda.exception.BizException;
 import org.asura.camunda.common.ErrorCode;
 import org.camunda.bpm.engine.HistoryService;
 import org.camunda.bpm.engine.history.HistoricActivityInstance;

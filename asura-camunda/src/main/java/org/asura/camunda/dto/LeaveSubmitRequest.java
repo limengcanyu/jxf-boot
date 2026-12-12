@@ -1,4 +1,4 @@
-package org.asura.camunda.api.dto;
+package org.asura.camunda.dto;
 
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;

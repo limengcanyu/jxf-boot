@@ -1,7 +1,7 @@
-package org.asura.camunda.api;
+package org.asura.camunda.controller;
 
-import org.asura.camunda.api.dto.ProcessDefinitionView;
-import org.asura.camunda.api.dto.ApiResponse;
+import org.asura.camunda.dto.ProcessDefinitionView;
+import org.asura.camunda.dto.ApiResponse;
 import org.asura.camunda.common.PageResult;
 import org.asura.camunda.process.ProcessDefinitionService;
 import org.springframework.security.access.prepost.PreAuthorize;

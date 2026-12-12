@@ -1,8 +1,8 @@
 package org.asura.camunda.process;
 
-import org.asura.camunda.api.dto.CompleteTaskRequest;
-import org.asura.camunda.api.dto.TaskView;
-import org.asura.camunda.common.exception.BizException;
+import org.asura.camunda.dto.CompleteTaskRequest;
+import org.asura.camunda.dto.TaskView;
+import org.asura.camunda.exception.BizException;
 import org.asura.camunda.common.ErrorCode;
 import org.asura.camunda.common.PageResult;
 import org.camunda.bpm.engine.IdentityService;

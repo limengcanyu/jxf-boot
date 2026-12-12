@@ -1,6 +1,6 @@
 package org.asura.camunda;
 
-import org.asura.camunda.api.dto.CompleteTaskRequest;
+import org.asura.camunda.dto.CompleteTaskRequest;
 import org.asura.camunda.domain.LeaveRequest;
 import org.asura.camunda.domain.LeaveRequestService;
 import org.asura.camunda.process.HistoryQueryService;

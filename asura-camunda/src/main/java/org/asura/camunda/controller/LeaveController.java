@@ -1,9 +1,9 @@
-package org.asura.camunda.api;
+package org.asura.camunda.controller;
 
 import jakarta.validation.Valid;
-import org.asura.camunda.api.dto.LeaveSubmitRequest;
-import org.asura.camunda.api.dto.LeaveView;
-import org.asura.camunda.api.dto.ApiResponse;
+import org.asura.camunda.dto.LeaveSubmitRequest;
+import org.asura.camunda.dto.LeaveView;
+import org.asura.camunda.dto.ApiResponse;
 import org.asura.camunda.domain.LeaveRequest;
 import org.asura.camunda.domain.LeaveRequestService;
 import org.springframework.web.bind.annotation.GetMapping;

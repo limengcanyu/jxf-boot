@@ -1,4 +1,4 @@
-package org.asura.camunda.api.dto;
+package org.asura.camunda.dto;
 
 public record ProcessDefinitionView(
         String id,

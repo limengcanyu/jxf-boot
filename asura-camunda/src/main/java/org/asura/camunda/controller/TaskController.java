@@ -1,9 +1,9 @@
-package org.asura.camunda.api;
+package org.asura.camunda.controller;
 
 import jakarta.validation.Valid;
-import org.asura.camunda.api.dto.CompleteTaskRequest;
-import org.asura.camunda.api.dto.TaskView;
-import org.asura.camunda.api.dto.ApiResponse;
+import org.asura.camunda.dto.CompleteTaskRequest;
+import org.asura.camunda.dto.TaskView;
+import org.asura.camunda.dto.ApiResponse;
 import org.asura.camunda.common.PageResult;
 import org.asura.camunda.process.WorkflowTaskService;
 import org.springframework.web.bind.annotation.GetMapping;

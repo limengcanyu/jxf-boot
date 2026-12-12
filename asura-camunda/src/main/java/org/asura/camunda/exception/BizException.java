@@ -1,4 +1,4 @@
-package org.asura.camunda.common.exception;
+package org.asura.camunda.exception;
 
 import org.asura.camunda.common.ErrorCode;
 

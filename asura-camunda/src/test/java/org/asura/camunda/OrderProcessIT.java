@@ -1,7 +1,7 @@
 package org.asura.camunda;
 
-import org.asura.camunda.api.dto.CompleteTaskRequest;
-import org.asura.camunda.api.dto.ProcessInstanceView;
+import org.asura.camunda.dto.CompleteTaskRequest;
+import org.asura.camunda.dto.ProcessInstanceView;
 import org.asura.camunda.process.ProcessInstanceService;
 import org.asura.camunda.process.WorkflowTaskService;
 import org.camunda.bpm.engine.RuntimeService;

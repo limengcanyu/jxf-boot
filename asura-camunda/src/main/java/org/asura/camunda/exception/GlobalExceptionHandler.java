@@ -1,8 +1,8 @@
 package org.asura.camunda.common;
 
 import jakarta.validation.ConstraintViolationException;
-import org.asura.camunda.api.dto.ApiResponse;
-import org.asura.camunda.common.exception.BizException;
+import org.asura.camunda.dto.ApiResponse;
+import org.asura.camunda.exception.BizException;
 import org.camunda.bpm.engine.OptimisticLockingException;
 import org.camunda.bpm.engine.ProcessEngineException;
 import org.slf4j.Logger;
@@ -23,7 +23,7 @@ import java.util.stream.Collectors;
  * 2. 引擎并发冲突单独识别，便于前端提示"刷新重试"；
  * 3. 其它异常一律兜底 500，只在日志里保留堆栈，不把内部信息返回给调用方。
  */
-@RestControllerAdvice(basePackages = "org.asura.camunda.api")
+@RestControllerAdvice(basePackages = "org.asura.camunda.controller")
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);

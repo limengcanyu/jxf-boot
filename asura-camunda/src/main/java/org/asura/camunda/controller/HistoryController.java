@@ -1,8 +1,8 @@
-package org.asura.camunda.api;
+package org.asura.camunda.controller;
 
-import org.asura.camunda.api.dto.ActivityView;
-import org.asura.camunda.api.dto.HistoricTaskView;
-import org.asura.camunda.api.dto.ApiResponse;
+import org.asura.camunda.dto.ActivityView;
+import org.asura.camunda.dto.HistoricTaskView;
+import org.asura.camunda.dto.ApiResponse;
 import org.asura.camunda.process.HistoryQueryService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
