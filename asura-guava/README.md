@@ -33,7 +33,7 @@ public String annotated() {
 
 ```bash
 mvn -pl asura-guava -am spring-boot:run
-curl -i http://localhost:8080/limit/annotated
+curl -i http://localhost:8188/limit/annotated
 ```
 
 ## 测试

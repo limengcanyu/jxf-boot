@@ -14,7 +14,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | :--- | :--- | :--- |
 | `asura-bom` | 统一管理全部第三方依赖版本，import 各类官方 BOM | pom |
 | `asura-webmvc-deps` | 聚合 Spring WebMVC 相关依赖 | pom |
-| `asura-webflux-deps` | 聚合 Spring WebFlux / Reactor 相关依赖 | pom |
+| `asura-webflux-deps` | 聚合 Spring WebFlux 依赖（只放 compile 依赖：pom 类型依赖传不出 `test` scope，`reactor-test` 由使用方自引） | pom |
 | `asura-mybatis-plus-deps` | 聚合 MyBatis-Plus 依赖（starter + extension + jsqlparser），接入 MP 的模块只引这一个 | pom |
 
 ### 2.2 公共基础
@@ -67,7 +67,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | :--- | :--- | :--- |
 | `asura-mongodb` | Spring Data MongoDB | 文档建模、Decimal128 金额、分页、聚合统计、乐观锁、副本集事务 |
 | `asura-elasticsearch` | Spring Data Elasticsearch 6.x | 索引建模（Text/Keyword）、仓库 + NativeQuery、高亮搜索、过滤排序分页、聚合统计 |
-| `asura-neo4j` | Spring Data Neo4j 8 | 图数据建模：三种关系方向（OUTGOING/INCOMING）、三层链式关系、派生查询；集成测试用 Testcontainers 起真实 Neo4j 5 |
+| `asura-neo4j` | Spring Data Neo4j 8 | 图数据建模：三种关系方向（OUTGOING/INCOMING）、三层链式关系、派生查询；集成测试用 Testcontainers 起真实 Neo4j 5（端口 8193，无 REST 接口） |
 
 ### 2.6 缓存与分布式
 
@@ -106,7 +106,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
 | `asura-security` | Spring Security 7 | JWT 登录（HS512 + issuer 校验）、URL 级与方法级双重鉴权、401/403 分开返回 problem+json（端口 8104） |
-| `asura-jwt` | JJWT 0.13、java-jwt、jwks-rsa | JWT 签发/校验、JWKS 公钥校验 |
+| `asura-jwt` | JJWT 0.13、java-jwt、jwks-rsa | JWT 签发/校验、JWKS 公钥校验；HS256 与 RS256 各一套工具类，claim 名走常量（端口 8189，`dev` profile） |
 | `asura-admin` | Spring Boot Admin 4.1.6 | 监控端（8158，HTTP Basic）与被监控端（8159），一个模块打两个 jar |
 
 ### 2.10 可观测性
@@ -139,7 +139,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-guava` | Guava 33.8 | 集合、缓存、限流器 |
+| `asura-guava` | Guava 33.8 | 集合、缓存、限流器（端口 8188） |
 | `asura-hutool` | Hutool 5.8 | 发号（雪花，机器号可配）、脱敏、格式校验（类型白名单）、AES 字段加密（显式 ECB）、日期差；入参不合法的几种"Hutool 不报错但答案是错的"情况都在 service 收口（端口 8183） |
 | `asura-tree` | 无外部依赖 | **扁平列表 ↔ 多根树**：逐个挂载建树（孤儿保留为根、重复 id 保留首个、父链步数上限检环）；`Collator(CHINA)` 中文名排序；组合条件剪枝，保留条件是"自身命中或有命中后代"——不按 `type == folder` 判断容器，否则 `plan`/`checklist` 这类带子节点但类型不是 folder 的节点会整枝丢子树；返回深拷贝（端口 8185） |
 | `asura-fastexcel` | FastExcel 1.3（内含 POI 6） | **Excel 导入导出统一入口**：由 `ExcelFixedColumnAble` / `ExcelDynamicColumnAble` 声明列映射，SAX 流式解析 → JSR-380 逐行校验 → 结构化 JSON；行数上限 50000、错误回显上限 20 行；导出 xlsx 双 sheet 并给 `filename*` 中文文件名（端口 8173） |
@@ -183,7 +183,7 @@ asura-boot (父 POM，parent = spring-boot-starter-parent 4.2.0)
 
 | 后缀 | 含义 | 示例 |
 | :--- | :--- | :--- |
-| `-deps` | 依赖聚合 POM | `asura-webmvc-deps` |
+| `-deps` | 依赖聚合 POM | `asura-webmvc-deps`、`asura-webflux-deps` |
 | `-bom` | 版本管理 BOM | `asura-bom` |
 | `-interface` | 跨模块共享接口 | `asura-redisson-interface` |
 | `-structure` | 工程结构示例 | `asura-ddd-structure` |

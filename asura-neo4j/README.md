@@ -25,6 +25,9 @@ mvn -pl asura-neo4j -am clean package -DskipTests=true
 java -jar asura-neo4j/target/asura-neo4j-1.0.0-SNAPSHOT.jar
 ```
 
+端口 **8193**（`SERVER_PORT` 可覆盖）。这个模块没有 REST 接口，端口只为和其它模块保持一致的启动方式；
+数据全靠 SDN Repository，验证要跑 `Neo4jRepositoryIT`（Testcontainers 起 Neo4j）。
+
 ## 3. 实体与关系
 
 | 实体 | 关系 | 方向 | 说明 |

@@ -1,6 +1,6 @@
 # jxf-boot
 
-Spring Boot 4 多模块示例仓库：**75 个模块，一个技术点一个模块**。绝大多数是能直接启动的独立应用，各起各的端口、互不依赖；少数是纯库（`asura-bom`、`asura-common`、`asura-jwt`、`asura-webmvc-deps` 这类），只被别的模块引用。要对比的东西（两套 JSON 栈、三种消息中间件、四种缓存）就各开一个模块。
+Spring Boot 4 多模块示例仓库：**75 个模块，一个技术点一个模块**。绝大多数是能直接启动的独立应用，各起各的端口、互不依赖；少数是纯库或依赖聚合包（`asura-bom`、`asura-common`、`asura-webmvc-deps`、`asura-webflux-deps`、`asura-custom-starter`、`asura-mybatis-plus-deps`、`asura-redisson-interface`、`asura-test`），只被别的模块引用。要对比的东西（两套 JSON 栈、三种消息中间件、四种缓存）就各开一个模块。
 
 - Java **25**，Maven 3.9+，Spring Boot **4.2.0**，版本 `1.0.0-SNAPSHOT`
 - 一个反直觉的点先说明：Boot 4 的 **HTTP 层用 Jackson 3（`tools.jackson`）**，而应用代码里手写的 `ObjectMapper` 仍是 Jackson 2（`com.fasterxml.jackson`），两套互不影响。要对齐它们的格式，见 `asura-jackson`。
@@ -13,7 +13,7 @@ Spring Boot 4 多模块示例仓库：**75 个模块，一个技术点一个模�
 | `MODULE_REVIEW.md` | 每个模块**改了什么、为什么改、实测结果**：第 3 节是六步流程，第 4 节按批次逐模块记录，第 5 节是全局决策 |
 | `TESTING.md` | 测试怎么写：单元 / 集成 / 行为三类怎么选，各模块可抄的样例，以及反模式 |
 
-单个模块的说明在 `asura-xxx/README.md`，统一 8~9 节：这个模块解决什么问题 / 运行 / 接口 / 类与约定 / 关键实现说明 / 配置项 / 测试 / 踩过的坑。
+每个模块都有自己的 `README.md`。可启动模块 8~9 节：这个模块解决什么问题 / 运行 / 接口 / 类与约定 / 关键实现说明 / 配置项 / 测试 / 踩过的坑；纯库与依赖聚合包 3~5 节（解决什么问题 / 怎么用 / 里面有什么 / 踩过的坑）——它们没有“运行”和“接口”可写。
 
 ## 跑一个模块
 
@@ -43,18 +43,20 @@ mvn -pl asura-jackson -am spring-boot:run   # ← 会失败
 
 ## 端口
 
-**同时只能起一个占同一端口的模块**，所以绝大多数模块都改成了自己的端口，没有全局规律，按批次分配：
+**同时只能起一个占同一端口的模块**，所以每个模块都有自己的端口号，没有全局规律，按批次往后加（当前最大 8193）。
 
 ```bash
 # 查全仓端口分配
-grep -rE "^\s+port:" asura-*/src/main/resources/application*.y*ml
+grep -rnE "^\s*port:|server\.port" asura-*/src/main/resources/application*
 ```
 
 几个要点：
 
-- **8080 现在没有模块使用**：最后两个（`asura-camunda` 8186、`asura-completablefuture` 8187）已迁走。8080 还起不来，多半是本机别的项目占着。
+- **8080 全仓无人占用**。最后迁走的一批：`asura-camunda` 8186、`asura-completablefuture` 8187、`asura-guava` 8188、`asura-jwt` 8189、`asura-neo4j` 8193。8080 起不来，多半是本机别的项目占着。
 - **8081** 常被本机 Docker 占用，**6379** 常被本地 Redis 容器占用，新模块别挑这两个。
-- 上面这条命令捞出来的 5672 / 6379 / 8120 之类是中间件端口（RabbitMQ / Redis / Pulsar），不是 Web 端口。
+- 命令捞出来的 5672 / 6379 之类可能是中间件端口（RabbitMQ / Redis），不是 Web 端口；`port: ${SERVER_PORT:81xx}` 里冒号后面才是默认值。
+- **有三对模块共用一个端口**（早期分配，不会同时启动）：`8091`（`asura-arthas` / `asura-redis`）、`8093`（`asura-mongodb` / `asura-redisson`）、`8100`（`asura-graphql` / `asura-liteflow`）。非要同时跑，用 `--server.port=` 临时覆盖。
+- 新建模块取号从 **8194** 起，并在模块 README 里写明端口。
 
 ## 测试
 
