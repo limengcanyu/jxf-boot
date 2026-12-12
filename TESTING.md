@@ -52,6 +52,12 @@
 - 连接信息不写死：基类用 `@DynamicPropertySource` 注入 host/port，禁止在测试里硬编码 `localhost:6379`。
 - Docker 不可用时自动跳过：基类上的 `@Testcontainers(disabledWithoutDocker = true)` 已处理，子类只需 `extends`。
 - 默认不开 integration profile。需要中间件的测试不能拖慢日常 `mvn test`。
+- **缓存类测试要确认写入是同步的**。Spring Data Redis 4.2 的 `RedisCacheWriter` 默认异步写，
+  `clear()`/`evict()`/`put()` 提交后台任务就返回：`clear()` 之后立刻 `KEYS` 还能查到条目，1 秒后才空。
+  症状是"回源次数差一"的偶发红灯，单跑绿、整套跑红。本项目在 `RedisConfig` 里用
+  `RedisCacheWriter.create(factory, c -> c.immediateWrites(true))` 关掉了；
+  测试侧在 `@BeforeEach` 清完缓存后加一条"不得有残留"的断言，开关被误删时当场报出来。
+  同一条对生产也成立：`@CacheEvict` 之后紧接着读会读到旧值。
 - **Kafka 是唯一例外：用 `@EmbeddedKafka` 而不是 Testcontainers**。spring-kafka-test 自带进程内 KRaft broker，毫秒级启动、不依赖 Docker，比拉一个容器更划算。代价是必须在发消息前等分区分配完成，否则用例会偶发超时：
   ```java
   @Autowired KafkaListenerEndpointRegistry registry;
