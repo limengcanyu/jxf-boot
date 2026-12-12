@@ -1,8 +1,8 @@
 package org.asura.completablefuture.service;
 
 import lombok.extern.slf4j.Slf4j;
-import org.asura.completablefuture.common.exception.AsyncTaskException;
-import org.asura.completablefuture.common.exception.AsyncTimeoutException;
+import org.asura.completablefuture.exception.AsyncTaskException;
+import org.asura.completablefuture.exception.AsyncTimeoutException;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 

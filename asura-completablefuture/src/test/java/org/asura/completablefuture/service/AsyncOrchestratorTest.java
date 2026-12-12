@@ -1,7 +1,7 @@
 package org.asura.completablefuture.service;
 
-import org.asura.completablefuture.common.exception.AsyncTaskException;
-import org.asura.completablefuture.common.exception.AsyncTimeoutException;
+import org.asura.completablefuture.exception.AsyncTaskException;
+import org.asura.completablefuture.exception.AsyncTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;

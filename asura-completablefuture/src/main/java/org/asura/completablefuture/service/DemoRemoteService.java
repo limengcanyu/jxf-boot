@@ -1,5 +1,8 @@
 package org.asura.completablefuture.service;
 
+import org.asura.completablefuture.dto.Product;
+import org.asura.completablefuture.dto.Review;
+import org.asura.completablefuture.dto.Stock;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -10,14 +13,6 @@ import java.util.List;
 @Service
 public class DemoRemoteService {
 
-    public record Product(Long id, String name, int price) {
-    }
-
-    public record Stock(Long productId, int available) {
-    }
-
-    public record Review(String user, int score) {
-    }
 
     public Product queryProduct(Long productId) {
         sleep(80);
