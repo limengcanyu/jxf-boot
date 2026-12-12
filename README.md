@@ -64,7 +64,7 @@ mvn -B -pl <module> -am verify -Pintegration       # 集成测试（Testcontaine
 mvn -B -fae -Dmaven.test.failure.ignore=true test  # 全仓，8 分钟左右
 ```
 
-当前基线：**185 个测试类 / 912 条用例**。全仓命令带 `-fae` 时 `BUILD SUCCESS` 不代表全绿，要另查：
+当前基线：**187 个测试类 / 916 条用例**。全仓命令带 `-fae` 时 `BUILD SUCCESS` 不代表全绿，要另查：
 
 ```bash
 grep -E "Tests run:.*(Failures: [1-9]|Errors: [1-9])" <log>
