@@ -12,7 +12,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 作用 | 打包方式 |
 | :--- | :--- | :--- |
-| `asura-bom` | 统一管理全部第三方依赖版本，import 各类官方 BOM | pom |
+| `asura-bom` | 对外发布的版本清单，版本管理继承自根 pom | pom |
 | `asura-webmvc-deps` | 聚合 Spring WebMVC 相关依赖 | pom |
 | `asura-webflux-deps` | 聚合 Spring WebFlux 依赖（只放 compile 依赖：pom 类型依赖传不出 `test` scope，`reactor-test` 由使用方自引） | pom |
 | `asura-mybatis-plus-deps` | 聚合 MyBatis-Plus 依赖（starter + extension + jsqlparser），接入 MP 的模块只引这一个 | pom |
@@ -168,20 +168,26 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 ```
 asura-boot (父 POM，parent = spring-boot-starter-parent 4.2.0)
-    ├── asura-bom (统一版本管理，import Spring Cloud / Cloud Alibaba / Spring AI /
-    │              Spring Modulith / Spring Boot Admin / springdoc / Testcontainers 等官方 BOM)
+    ├── <dependencyManagement>：全部第三方版本（Spring Cloud / Cloud Alibaba / Spring AI /
+    │                          Spring Modulith / Spring Boot Admin / springdoc / Testcontainers 等）
     │
+    ├── asura-bom           (对外发布的版本清单，继承本 pom，不重复声明版本)
     ├── asura-webmvc-deps   (WebMVC 依赖聚合)
     ├── asura-webflux-deps  (WebFlux 依赖聚合)
     ├── asura-mybatis-plus-deps (MyBatis-Plus 依赖聚合)
     │
     └── 业务模块 (asura-restful, asura-redis, ...)
-            └── 以 asura-boot 为 parent，从 asura-bom 继承版本
+            └── 以 asura-boot 为 parent，版本由父 pom 的 dependencyManagement 决定
 ```
 
-`asura-bom` 是独立 POM（groupId `org.asura.bom`，不继承根 pom）：根 pom 反过来 `import` 它。
-这个方向不能反——若 bom 继承根、根又 import bom，Maven 解析时就成环了。副作用是
-**空本地仓库必须先 `install` 一次 bom**，见第 6 节。
+**版本管理集中在根 pom，`asura-bom` 只是它的导出物。**
+
+方向必须是"父自身完整、子继承父"。反过来（根 pom `import` `asura-bom`）有两个死结：
+子必须先存在于本地或远程仓库，否则 Maven 读根 pom 就报 `Non-resolvable import POM`——
+clone 下来第一条命令都是死的；而如果 bom 同时又继承根 pom，解析直接成环。
+
+换成现在这个结构后：clone 即可构建；`asura-bom` 的版本号跟着根 pom 走，
+切版本不必再带 `-DprocessAllModules`。
 
 ## 4. 模块命名规范
 
@@ -260,16 +266,7 @@ asura-boot (父 POM，parent = spring-boot-starter-parent 4.2.0)
 
 ## 6. 构建与运行
 
-**第一次构建先装 bom。** 根 pom 用 `import` 引入 `org.asura.bom:asura-bom:${project.version}`，
-这个坐标不发布到远程仓库，空 `~/.m2` 状态下 Maven 读根 pom 就会失败
-（`Non-resolvable import POM`），连 `clean` 都跑不起来：
-
-```bash
-mvn -B -f asura-bom/pom.xml install -DskipTests
-```
-
-这也是为什么 `asura-bom` 不继承根 pom（它一旦继承，就会和根 pom 的 import 形成循环）。
-代价是"新 clone 多一步"，CI 的 workflow 第一步同样是它。
+**第一次构建不需要任何前置。** 根 pom 自带完整版本管理，`clone` 之后直接构建：
 
 ```bash
 # 全量构建（跳过测试）
@@ -293,14 +290,14 @@ java -jar asura-redis/target/asura-redis-1.2.0-SNAPSHOT.jar
 
 1. 在父 POM 的 `<modules>` 中按字母序插入新模块
 2. 创建模块目录和 `pom.xml`，以 `asura-boot` 为 parent
-3. 依赖优先从 `asura-bom` 取版本，不写死 `<version>`
+3. 依赖版本由根 pom 的 `<dependencyManagement>` 决定，模块里不写 `<version>`
 4. 编写启动类与示例代码，配置放 `src/main/resources`
 5. 如模块内有多个启动类，必须在 `spring-boot-maven-plugin` 中显式配置 `<mainClass>`
 
 ### 7.2 版本管理
 
-- 所有第三方依赖版本统一在 `asura-bom` 中维护
-- 升级 Boot / Cloud 大版本时，先改 `asura-bom`，再逐模块修编译
+- 所有第三方依赖版本统一在根 pom 的 `<dependencyManagement>` 里维护；`asura-bom` 继承它，不再单独维护一份
+- 升级 Boot / Cloud 大版本时，先改根 pom 的版本管理，再逐模块修编译
 - 升级后跑一次全量 `clean package` 验证
 
 ### 7.3 待补示例的模块

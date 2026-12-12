@@ -4041,6 +4041,55 @@ RedisCacheManager，残留=[asura:cache:order::O-1001]
 遗留：`upload-artifact@v4` 仍在 Node 20 弃用警告里（功能正常，等 GitHub 给 v5 再升）；
 `AutoConfigureTestRestTemplate` 被 Boot 4.2 标记为 `for removal`，属下游待办。
 
+### 4.23 拆掉 bom 的循环依赖：根 pom 自包含（已完成）
+
+#### 起由
+
+4.21 记下过一个坑：根 pom `import` 了 `org.asura.bom:asura-bom:${project.version}`，
+而 bom 只存在于本仓库，于是**空 `~/.m2` 状态下 Maven 读根 pom 就失败**，
+任何人 clone 下来第一条命令都是死的。当时只补了文档（"先 install bom"）和 CI 里的装 bom 步骤，
+结构没动，记为 1.2.x 待办。
+
+#### 三个候选方案
+
+| 方案 | 问题 |
+| :--- | :--- |
+| 根 pom 内联版本管理，bom 仍独立（不继承根） | 两份版本清单要人工保持一致，切版本还得两边改 |
+| 引入 flatten-maven-plugin 走 `revision` | 解决的是"版本号重复"，不是"import 一个尚未发布的 POM"，不对症 |
+| 根 pom 不 import，bom 继承根 pom | **选它**：父自身完整、子继承父，无环、无重复 |
+
+第三种还顺带解决了一件事：bom 以前是独立 POM，版本号写死，切版本必须
+`versions:set -DprocessAllModules`；现在它继承根 pom 的 `project.version`，跟着走。
+
+#### 改了什么
+
+| 文件 | 改动 |
+| :--- | :--- |
+| `pom.xml` | `<dependencyManagement>` 从"import asura-bom"换成 bom 原来的全部内容（848 行 → 1231 行）；顶部留注释说明为什么方向是这个 |
+| `asura-bom/pom.xml` | 从 848 行缩到 40 行：`<parent>` 指向根 pom，保留对外 groupId `org.asura.bom`，删掉整个 `<dependencyManagement>`（继承父的） |
+| `.github/workflows/ci.yml` | 两个 job 各删掉"安装 asura-bom"步骤 |
+| `README.md` | 「第一次构建」改成"clone 下来直接 `mvn -B -DskipTests verify`"，并解释方向为什么不能反 |
+| `ARCHITECTURE.md` | 第 3 节的依赖架构图重画（版本管理在根 pom，bom 是导出物）、第 6 节删掉"先装 bom"、7.1/7.2 的版本维护位置改成根 pom |
+
+`asura-bom` 的 `groupId` 与根 pom 不同是刻意保留的——它是对外坐标，将来真要发布也不受影响；
+Maven 允许子模块覆盖 `groupId`。
+
+#### 验证
+
+| 项 | 结果 |
+| --- | :--- |
+| XML 合法性 | `pom.xml` 与 `asura-bom/pom.xml` 均通过 `ElementTree` 解析 |
+| **模拟全新 clone** | 移走 `~/.m2` 里全部 asura 构件（5 个 1.2.0-SNAPSHOT 目录）后，`mvn -N -DskipTests validate` **0.7 秒成功**（改动前这一步必失败） |
+| 根模块结构检查 | 同环境下 `mvn -N -DskipTests verify`：三项检查全过，23.5 秒 |
+| 全仓编译 | `mvn -B -ntp -fae -DskipTests verify`：76 模块成功 |
+| 全仓单测 | 见 4.24 |
+| CI | 见 4.24 |
+
+#### 回滚方式
+
+改动前的两个 pom 备份在 `/tmp/pom.xml.bak`、`/tmp/bom-pom.xml.bak`；
+移走的本地构件在 `/tmp/m2-backup-selfcontained`。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

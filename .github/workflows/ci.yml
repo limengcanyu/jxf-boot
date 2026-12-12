@@ -44,12 +44,6 @@ jobs:
           cache: maven
           cache-dependency-path: '**/pom.xml'
 
-      # 根 pom 用 import 引入了 org.asura.bom:asura-bom:${project.version}，
-      # 这个坐标不在任何远程仓库里，必须先装进本地仓库，否则 Maven 在读根 pom 时就失败。
-      # 新 clone 的用户也会踩这一下，处理方式见 ARCHITECTURE.md「第一次构建」。
-      - name: 安装 asura-bom
-        run: mvn -B -ntp -f asura-bom/pom.xml install -DskipTests
-
       # -N 只构建根模块：三项检查在根 pom 的 verify 阶段，几十秒出结果，
       # 不用等 76 个模块编译完才知道包结构有没有坏。
       - name: 结构检查
@@ -82,9 +76,6 @@ jobs:
           java-version: '25'
           cache: maven
           cache-dependency-path: '**/pom.xml'
-
-      - name: 安装 asura-bom
-        run: mvn -B -ntp -f asura-bom/pom.xml install -DskipTests
 
       # -fae：某个模块红了也继续跑完，一次拿到全部失败清单，不用修一个推一次。
       # 不加 -Dmaven.test.failure.ignore=true：那样 BUILD SUCCESS 会掩盖红灯。

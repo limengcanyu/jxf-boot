@@ -20,17 +20,16 @@ Spring Boot 4 多模块示例仓库：**75 个模块，一个技术点一个模�
 
 ## 第一次构建
 
-仓库根 pom 用 `import` 引入了 `org.asura.bom:asura-bom:1.2.0-SNAPSHOT`（统一管理 Spring Cloud、
-Spring Cloud Alibaba、各中间件客户端的版本）。这个坐标只存在于本仓库、没有发布到任何远程仓库，
-所以**新 clone 之后第一条命令必须是它**，否则 Maven 在读根 pom 的阶段就会报
-`Non-resolvable import POM`——还没开始编译，什么都构建不了：
+根 pom 自带全部依赖版本管理（Spring Cloud、Spring Cloud Alibaba、各中间件客户端都在
+`<dependencyManagement>` 里），**clone 下来直接就能构建，不需要先装任何东西**：
 
 ```bash
-mvn -f asura-bom/pom.xml install -DskipTests
+mvn -B -DskipTests verify     # 全仓编译 + 三项结构检查
 ```
 
-装完之后根 pom 才能解析，下面的单模块命令、全仓 `mvn verify` 才成立。CI 的 workflow 里
-也是先做这一步（`.github/workflows/ci.yml` 的"安装 asura-bom"）。
+`asura-bom` 是对外发布的版本清单，它继承根 pom、不再反向被根 pom `import`——
+这个方向不能反：父 `import` 子时，子必须先存在于本地或远程仓库，否则任何人 clone
+之后连"读根 pom"这一步都过不了。细节见 `ARCHITECTURE.md` 第 3 节。
 
 ## 跑一个模块
 
