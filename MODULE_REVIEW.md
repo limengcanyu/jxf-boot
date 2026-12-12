@@ -4080,10 +4080,11 @@ Maven 允许子模块覆盖 `groupId`。
 | --- | :--- |
 | XML 合法性 | `pom.xml` 与 `asura-bom/pom.xml` 均通过 `ElementTree` 解析 |
 | **模拟全新 clone** | 移走 `~/.m2` 里全部 asura 构件（5 个 1.2.0-SNAPSHOT 目录）后，`mvn -N -DskipTests validate` **0.7 秒成功**（改动前这一步必失败） |
+| **真 clone + 空仓库** | `git clone --depth 1` 到 `/tmp/clone-test`，配 `-Dmaven.repo.local=/tmp/m2-empty`（完全空），`mvn -N -DskipTests validate` **14 秒成功** |
 | 根模块结构检查 | 同环境下 `mvn -N -DskipTests verify`：三项检查全过，23.5 秒 |
 | 全仓编译 | `mvn -B -ntp -fae -DskipTests verify`：76 模块成功 |
-| 全仓单测 | 见 4.24 |
-| CI | 见 4.24 |
+| 全仓单测 | `mvn -B -ntp -fae test`：180 类 / 909 条全绿，7 分 00 秒 |
+| CI（`52387b8`） | **success**：两个 job 全绿，`full` 跑的是含 1474 条集成测试的全量 `verify` |
 
 #### 回滚方式
 
