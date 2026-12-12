@@ -3236,12 +3236,13 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
 | `asura-jackson` | 已完成，见 4.10 | — |
 | `asura-tree` | 已完成，见 4.10 | — |
 
-### 4.12 端口清退与 asura-camunda 口径校正（已完成）
+### 4.12 端口清退与 asura-camunda 收口（六步走完）
 
 4.11 收口后全仓只剩 `asura-camunda`、`asura-completablefuture` 两个启动模块还占着 8080，
 4.1/4.2 批只给它们做过包结构调整，端口从没动过——两个模块同时起必然有一个失败。
-本批做端口迁移、README 口径校正、真机暴露缺陷修复与 HTTP 层测试补齐，**仍不等同于走完第 3 节六步流程**：
-`asura-camunda` 的包结构、配置外置、依赖梳理尚未按六步重走；`asura-completablefuture` 只改了端口与 README。
+本批把 `asura-camunda` 从"从未进入六步流程"补到**六步走完**：审计 → 立基线（HTTP 层测试）→
+修问题（真机暴露的 4 个 bug）→ 结构归位 → 依赖与配置审计 → 收口。`asura-completablefuture` 只改了
+端口与 README，仍未走六步（`web/` 目录未改为 `controller/`）。
 
 #### 端口
 
@@ -3312,6 +3313,37 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
 **反向验证**：临时移除 `webFilterChain` 里的 `/error` 放行后重跑，`missingCredentialsReturns401` 与
 `wrongPasswordReturns401` 立刻变红（401 被改写成 302），恢复后 9 条全绿。说明这组用例确实在钉住行为，
 不是"能跑就行"的装饰。
+
+#### 包结构归位（第 5 步）
+
+改动前 `/api` 同时放 controller 与 `dto/`，`GlobalExceptionHandler` 在 `/common` 下。`api` 不在第 1 节
+第 7 条认可的骨架包名里，`common` 又是典型的混装包。按标准归位，**只移文件与改 package/import，行为不变**：
+
+| 原位置 | 新位置 |
+| --- | --- |
+| `api/*Controller.java`（5 个） | `controller/` |
+| `api/dto/*.java`（10 个） | `dto/` |
+| `common/GlobalExceptionHandler` | `exception/` |
+| `common/exception/BizException` | `exception/` |
+| `common/` 剩余 | `ErrorCode`、`PageResult`（通用值对象） |
+
+连带必须改的一处：`GlobalExceptionHandler` 上的 `@RestControllerAdvice(basePackages = "org.asura.camunda.api")`
+改为 `"org.asura.camunda.controller"`。包改名而 basePackages 不改不会编译报错、不会启动失败，只会让异常
+处理器静默失效——接口退回 Spring 默认错误体。这条已写进模块 README 第 8 节。
+
+`./scripts/check-module-structure.sh asura-camunda` 在移动前后都是"合规"（脚本只查三类硬规则，
+这里的问题属于第 7 条的骨架约定，脚本查不出）。
+
+#### 依赖与配置审计
+
+- **删掉 `spring-security-test`**：全模块测试没有一个 `@WithMockUser` / `SecurityMockMvc`，认证走真实
+  Basic 请求，这个 test 依赖从头到尾没被引用。
+- **配置外置已达标**，不需要改：`application-prod.yml` 的 `DB_USER` / `DB_PASSWORD` 无默认值（缺失即启动失败），
+  只有 host/port/db 有本地默认；`ddl-auto: validate`、`sql.init.mode: never`、`h2.console: false`、
+  `open-in-view: false` 都已就位。
+- **分页已有上限**：三个分页接口都把 `size` 归一到 `[1, 100]`，`page` 归一到 `>= 1`；耗时统计的
+  `sampleSize` 归一到 `[1, 1000]`。
+- 主代码 `System.out` / `printStackTrace` 均为 0 处。
 
 #### 验证
 

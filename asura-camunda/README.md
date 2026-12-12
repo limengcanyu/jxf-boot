@@ -77,13 +77,15 @@ curl -s -X POST localhost:8186/api/leave \
 
 | 包 | 内容 |
 | --- | --- |
-| `api/` | 5 个 controller + `dto/`（`ApiResponse`、`PageResult`、各类 View 与 Request） |
+| `controller/` | 5 个 controller，只做参数接收、分页归一（`size` 上限 100）与结果包装 |
+| `dto/` | `ApiResponse`、`PageResult` 与各类 View / Request（`LeaveSubmitRequest`、`CompleteTaskRequest`…） |
 | `process/` | `ProcessDefinitionService` / `ProcessInstanceService` / `WorkflowTaskService` / `HistoryQueryService`，引擎操作都收在这层 |
 | `domain/` | `LeaveRequest` 实体、`LeaveRequestRepository`、`LeaveRequestService`（提交、结单、按业务号查） |
 | `delegate/` | `ApprovalNotifyDelegate`、`OrderValidateDelegate`、`TimeoutEscalationDelegate`——挂在 BPMN 节点上的业务动作 |
 | `listener/` | `TaskAssignmentListener`（分配规则）、`LeaveStatusListener`（流程结束回写单据状态） |
 | `config/` | `SecurityConfig`（账号来自业务库 `users`/`authorities`）、`CamundaAuditPlugin`（引擎级审计） |
-| `common/` | `ApiResponse`、`PageResult`、`ErrorCode`、`BizException`、`GlobalExceptionHandler` |
+| `exception/` | `GlobalExceptionHandler`、`BizException` |
+| `common/` | `ErrorCode`、`PageResult` 这类通用值对象 |
 
 约定：
 
@@ -152,4 +154,8 @@ mvn -pl asura-camunda -am verify -Pintegration
 
 **⑦ `history-level` 不要随手改小。** 改成 `audit` 后 `/api/history/instances/{id}/activities` 还能用，但变量级的明细会消失——排查"这个节点为什么没走到"时就没有依据了。要省空间，先把 `full` 用到真出问题。
 
-**⑧ H2 内存库每次重启都清空。** `ddl-auto: create-drop` + `mem:` 意味着重启后流程实例、历史、账号全部重建。想留住数据做连续调试，换成文件库（`jdbc:h2:file:./data/camunda`）或直接用 `prod` profile 连 MySQL。
+**⑧ 包移走了，`@RestControllerAdvice(basePackages = ...)` 必须跟着改。** 这个注解按包名限定 advice
+的生效范围，包改名后不改它既不会编译报错、也不会启动失败，只是异常处理静默失效——接口开始返回
+Spring 默认错误体，排查时容易误以为是新包的问题。
+
+**⑨ H2 内存库每次重启都清空。** `ddl-auto: create-drop` + `mem:` 意味着重启后流程实例、历史、账号全部重建。想留住数据做连续调试，换成文件库（`jdbc:h2:file:./data/camunda`）或直接用 `prod` profile 连 MySQL。
