@@ -3430,6 +3430,62 @@ README 43 行，内容基本准确，仅两处与实测不符，已改：`curl` 
 - `./scripts/check-module-structure.sh asura-completablefuture`：合规。
 - 真机 8187：`GET /api/products/1` 返回三路聚合，`costMillis` 107。
 
+### 4.14 仓库门面体检：README 的三条承诺与代码对账（已完成）
+
+4.13 收尾后，全仓在"模块是否走完六步"上不再有欠账，于是回头核对根 `README.md` 许下的三条承诺：
+「8080 没有模块使用」「纯库只有那四五个」「每个模块 README 统一 8~9 节」。结论是三条都有偏差。
+
+#### 怎么查的
+
+写了个一次性脚本（没进仓库），三个判断：
+
+1. 扫每个模块 `src/main/resources/application*`，同时认三种写法：`port: 8080`、`port: ${SERVER_PORT:8173}`、
+   `server.port=8080`。**只认纯数字会漏掉一大半**——多数模块用占位符，第一遍扫出 60 个有端口，
+   补上占位符后是 65 个。
+2. 判断"会不会真起 Web 容器"：pom 里有 `spring-boot-starter-web/webflux/graphql` 或 `asura-*-deps`，
+   且有 `*Application` 类。
+3. 两者相减：有 web、有启动类、却没有 `server.port` 的，就是真会落到 Boot 默认 8080 的模块。
+
+#### 查出的四件事
+
+**① `asura-guava` 和 `asura-jwt` 还占着 8080。** 前者是 `application.properties` 里硬编码，后者在
+`application-dev.properties` 里——两个模块都不在"最近迁移批次"里，被漏了。改为 **8188** / **8189**。
+顺带发现 `asura-jwt` 有 `@SpringBootApplication` 和 web 依赖，**它不是纯库**，根 README 把它列进纯库清单是错的。
+
+**② `asura-neo4j` 才是真正会落 8080 的那个。** 有 web 依赖、有启动类、配置里一行 `server.port` 都没有。
+它没有 REST 接口，所以没人注意过——但只要 `java -jar` 起一次，就占 8080。加 `server.port=${SERVER_PORT:8193}`。
+
+**③ 四个模块没有 README**：`asura-bom`、`asura-jwt`、`asura-webflux-deps`、`asura-webmvc-deps`。
+根 README 说"每个模块的说明在 asura-xxx/README.md"，这四个是例外。已补，按"纯库 3~5 节"写
+（解决什么问题 / 怎么用 / 里面有什么 / 踩过的坑），不硬凑"运行""接口"两节。
+
+**④ `asura-webflux-deps` 是个孤岛。** 全仓除了根 pom 的 module 列表，没有任何模块引它——
+两个响应式模块各自直接引 `spring-boot-starter-webflux` + `reactor-test`。让它有使用者：
+`asura-webflux`、`asura-redis-reactive` 改为引 `asura-webflux-deps`。
+
+#### 改动过程中撞出的一个 Maven 事实
+
+把 `reactor-test` 一起放进 `asura-webflux-deps` 后，`asura-webflux` 测试编译报
+`程序包reactor.test不存在`。原因：**`<type>pom</type>` 的依赖不是"父 pom"，Maven 展开它的
+`<dependencies>` 时会丢掉 `test` / `provided` scope**。
+
+所以 `asura-webflux-deps` 只保留 `spring-boot-starter-webflux`（compile），`reactor-test` 由使用方自引。
+`asura-webmvc-deps` 没踩到坑纯属运气——它里面只有一条 compile 依赖。这条已写进
+`asura-webflux-deps/README.md` 和 ARCHITECTURE 的模块清单，避免下次有人"顺手"把测试依赖塞进 deps 包。
+
+#### 没做的事：三对模块的端口仍然共用
+
+体检还查出三对同号：`8091`（`asura-arthas` / `asura-redis`）、`8093`（`asura-mongodb` / `asura-redisson`）、
+`8100`（`asura-graphql` / `asura-liteflow`）。它们不会同时启动，改号要连带改 30 多处 README 引用，
+收益只是"数字唯一"，性价比不高。所以**不挪，改为在根 README 里明写**这三对共用情况，
+并给出 `--server.port=` 的临时覆盖办法。这比假装没冲突诚实。
+
+#### 验证
+
+- `asura-webflux` 36 条、`asura-redis-reactive` 16 条全绿（依赖替换后）。
+- 全仓回归：187 类 916 条，零失败；`asura-neo4j` 加端口后仍能构建。
+- `asura-neo4j` README 补了端口说明与"没有 REST 接口"的提醒。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
