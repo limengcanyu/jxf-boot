@@ -23,7 +23,7 @@ Spring 的三件基础设施在同一个进程里各演示一遍：**自定义�
 
 ```bash
 mvn -pl asura-basic -am -DskipTests=true clean package
-java -jar asura-basic/target/asura-basic-1.0.0.jar
+java -jar asura-basic/target/asura-basic-1.1.0-SNAPSHOT.jar
 # 端口 8174，三组演示都在这个进程里
 ```
 

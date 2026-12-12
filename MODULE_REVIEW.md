@@ -3535,6 +3535,8 @@ mvn -B versions:set -DnewVersion=1.0.0 -DprocessAllModules -DgenerateBackupPoms=
 - tag：`v1.0.0`（annotated，说明写了这个版本包含什么）。
 - 后续开发从 **`1.1.0-SNAPSHOT`** 起，不要再在 `1.0.0` 上直接加提交——tag 是只读快照，
   在它之后改代码会让"tag 指向的代码"和"能构建出 1.0.0 的代码"对不上。
+  **已执行**：pom 切到 `1.1.0-SNAPSHOT`，各 README / ARCHITECTURE / HELP 里 74 处
+  `xxx-1.0.0.jar` 改成本版的产物名；本节表格里的 `asura-tree-1.0.0.jar` 是当时的验证记录，保留不改。
 
 ## 5. 全局待确认
 

@@ -55,7 +55,7 @@ org/asura/mybatisplus/sharding/jdbc
 
 ```bash
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -DskipTests=true package
-java -jar asura-mybatis-plus-sharding-jdbc/target/asura-mybatis-plus-sharding-jdbc-1.0.0.jar
+java -jar asura-mybatis-plus-sharding-jdbc/target/asura-mybatis-plus-sharding-jdbc-1.1.0-SNAPSHOT.jar
 ```
 
 | 方法 | 路径 | 说明 |
