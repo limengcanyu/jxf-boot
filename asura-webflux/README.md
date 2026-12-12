@@ -38,7 +38,7 @@ asura-webflux
 │   ├── ReadingStream                   多播热流 + 背压 + 生产循环
 │   ├── RoomAggregator                  并行聚合 + 超时降级
 │   └── DiagnosisService                阻塞调用挪到 boundedElastic
-├── support/exception/RoomNotFoundException
+├── exception/RoomNotFoundException
 └── web/
     ├── StreamController                SSE 流 + 运行时统计
     ├── RoomController                  机房列表、详情、聚合、诊断

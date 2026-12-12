@@ -11,7 +11,7 @@
 | 暴露能力 | `POST /api/acme/sign` 返回算法名+签名+原文长度 | `GET /print` 返回 `acmeService.print()` |
 | 错误响应 | RFC 9457 `ProblemDetail`，业务码分开（400/503） | 无异常处理，全 500 |
 | 配置可见性 | `GET /api/acme/info` 只说 apiKey 是否配置 | 直接把配置打印出来 |
-| 包结构 | `web` / `web.dto` / `support.exception` | 控制器、异常、DTO 全塞在启动类里 |
+| 包结构 | `web` / `web.dto` / `exception` | 控制器、异常、DTO 全塞在启动类里 |
 | 端口 | 8092（避开 8080 admin、8091 arthas） | 8080，和 admin 冲突 |
 
 ## 2. 目录结构
@@ -23,7 +23,7 @@ src/main/java/org/asura/custom/starter/test/
 │   ├── AcmeController.java                  # ObjectProvider 取 Bean，三点端点
 │   ├── ApiExceptionHandler.java             # ProblemDetail 统一错误体
 │   └── dto/{SignRequest,SignResponse,AcmeInfoResponse,LocationCheckResponse}
-└── support/exception/{ApiException,AcmeDisabledException}
+└── exception/{ApiException,AcmeDisabledException}
 src/main/resources/application.yml
 ```
 

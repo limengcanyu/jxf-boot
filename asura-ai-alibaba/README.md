@@ -113,13 +113,10 @@ org.asura.ai.alibaba
 │   └── response/               10 个 record
 ├── entity/                     ConversationMemory / VectorDocument / VectorMatch，全 record
 ├── exception/                  BusinessException + GlobalExceptionHandler
-├── service/                    7 个接口
-│   └── impl/                   7 个实现
-└── support/
-    ├── ResilientStore          Redis 优先、失败永久降级内存
-    ├── TextVectorizer          中文单字 + 二字组哈希，确定性
-    ├── CosineSimilarity        点积 / 模长，零向量返 0 不返 NaN
-    └── Calculator              递归下降求值，支持括号与一元负号
+├── service/                    9 个接口（含 ResilientStore、TextVectorizer）
+│   └── impl/                   9 个实现
+└── util/{CosineSimilarity,Calculator}
+                                点积 / 模长（零向量返 0 不返 NaN）；递归下降求值
 ```
 
 约定：

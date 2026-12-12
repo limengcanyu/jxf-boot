@@ -16,12 +16,12 @@ org.asura.async
 │   ├── AsyncProperties              async.pool.* / async.downstream.*（record，带默认值）
 │   ├── AsyncExecutorConfig          线程池 bean（有界队列 + AbortPolicy + TaskDecorator）
 │   └── AsyncConfigurerConfig        AsyncConfigurer：指定执行器 + 未捕获异常处理器
-├── support/
+├── tenant/                          横切关注点单独成包（第 7 条举的例子）
 │   ├── TenantContext                TransmittableThreadLocal 存租户
-│   ├── TenantTaskDecorator          提交任务时抓快照（TtlRunnable）
-│   └── AsyncFailureRecorder         记录 @Async void 的异常（可断言）
+│   └── TenantTaskDecorator          提交任务时抓快照（TtlRunnable）
 ├── domain/                          CustomerInfo / StockLevel / ShippingStatus / OrderOverview
 ├── service/
+│   ├── AsyncFailureRecorder         记录 @Async void 的异常（可断言）
 │   ├── DownstreamGateway            3 个 @Async 方法，模拟下游
 │   ├── OrderOverviewService         allOf(...).join() 聚合 + 物流 orTimeout 降级
 │   └── AuditService                 @Async void，orderNo 以 FAIL 结尾则抛异常（演示用）

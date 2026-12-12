@@ -21,7 +21,7 @@ GraphQL over HTTP 的**可运行范例**：schema 驱动、双向批量加载（
 ```
 src/main/java/org/asura/graphql/
 ├── AsuraGraphqlApplication.java
-├── api/                             # schema 与 Java 的接缝
+├── controller/                      # schema 与 Java 的接缝（Resolver 与 Controller 同层）
 │   ├── LibraryQueryController.java  # @QueryMapping：book/books/author/authors/stats
 │   ├── LibraryMutationController.java # @MutationMapping：addBook
 │   ├── AuthorBooksResolver.java     # @BatchMapping：Author.books（一次批量）
@@ -33,7 +33,7 @@ src/main/java/org/asura/graphql/
 ├── domain/{Author,Book,BookPage}
 ├── repository/{InMemoryAuthorRepository,InMemoryBookRepository}
 ├── service/{LibraryService, dto/AddBookCommand}
-└── support/exception/{GraphQlApiException,AuthorNotFoundException,BookNotFoundException}
+└── exception/{GraphQlApiException,AuthorNotFoundException,BookNotFoundException}
 src/main/resources/graphql/schema.graphqls
 ```
 

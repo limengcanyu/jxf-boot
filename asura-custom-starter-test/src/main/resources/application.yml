@@ -16,11 +16,11 @@ management:
         include: health,info,configprops
 
 # acme.* 全部来自 asura-custom-starter 的 AcmeProperties。
-# api-key 在示例里写死，生产必须从环境变量或密钥管理服务注入：
-#   acme.api-key: ${ACME_API_KEY}
+# api-key 默认值是演示值，可用环境变量覆盖；生产必须从环境变量或密钥管理服务注入（不要沿用 demo-secret）：
+#   acme.api-key: ${ACME_API_KEY:demo-secret}
 acme:
   enabled: true
   base-url: https://acme.example.com
-  api-key: demo-secret
+  api-key: ${ACME_API_KEY:demo-secret}
   check-location: true
   login-timeout: 2s

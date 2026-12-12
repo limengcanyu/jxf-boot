@@ -107,7 +107,7 @@ org.asura.admin.client
 
 | 配置 | 默认值 | 说明 |
 | --- | --- | --- |
-| `ADMIN_USER` / `ADMIN_PASSWORD` | `admin` / `asura` | 控制台登录账号，同时也是被监控端注册用的凭据 |
+| `ADMIN_USER` / `ADMIN_PASSWORD` | `admin` / `asura` | 控制台登录账号，同时也是被监控端注册用的凭据；默认值是演示值，生产必须用环境变量覆盖 |
 | `ADMIN_SERVER_URL` | `http://localhost:8158` | 被监控端要注册到哪个监控端 |
 | `CLIENT_SERVICE_URL` | `http://localhost:8159` | 被监控端上报给监控端的地址 |
 | `server.port`（server） | 8158 | 监控端端口 |

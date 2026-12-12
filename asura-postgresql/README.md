@@ -39,6 +39,8 @@ mvn -pl asura-postgresql -am spring-boot:run
 
 端口 8094。表结构由 `db/migration/V1__init.sql` 在启动时自动执行（Flyway），不用手工建表。
 连接串/账号走环境变量：`DB_URL`、`DB_USERNAME`、`DB_PASSWORD`、`DB_POOL_SIZE`。
+`DB_PASSWORD` 的默认值是 `postgres`——那是 `postgres` 官方镜像的默认口令，只为本地演示开箱即跑，
+生产环境必须用环境变量覆盖。
 
 ## 3. 接口
 

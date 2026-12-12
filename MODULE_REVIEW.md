@@ -3646,6 +3646,66 @@ mvn -B versions:set -DnewVersion=1.0.0 -DprocessAllModules -DgenerateBackupPoms=
 - 改包结构的提交里只做 rename + `package`/`import`，不夹带行为改动，便于 `git log --follow`
   追历史。
 
+### 4.17 凭据配置审计与 README 对账（已完成）
+
+#### 起由
+
+第 5 节第 3 条早就定了"硬编码口令改为环境变量 + 本地默认值"，但从没全仓对过账；
+4.16 把包结构翻了一遍之后，各模块 README 的目录树也停在了旧包名上——第 6 条"文档一致"需要一次实际核对。
+
+#### 凭据扫描：78 处，分三档
+
+扫描口径：`asura-*/src/main/resources` 下所有 `*.yml` / `*.yaml` / `*.properties` 里
+`password` / `secret` / `token` / `api-key` / `*-key` 这类键。
+
+| 档 | 判定 | 处置 |
+| :--- | :--- | :--- |
+| A 公开默认值 | `postgres`（官方镜像默认）、`guest`（broker 自带的演示账号）、`changeit`（keystore 通行演示口令）、H2 空口令 | 保留，README 必须点名"仅本地演示" |
+| B 自编演示值 | `asura-admin` 的 `ADMIN_PASSWORD:asura`、`asura-neo4j` 的 `NEO4J_PASSWORD:asura-neo4j`、`asura-ai` / `asura-security` 的 `JWT_SECRET` 长串 | 保留，README 加"演示值，生产必须覆盖"（`asura-ai` 原来就写了，另两处补上） |
+| C 违例 | `asura-http-client` 的 keystore 口令（真实个人口令）、`asura-custom-starter-test` 的 `api-key: demo-secret`（裸写，没走环境变量） | 当场改 |
+
+C 档两处的细节：
+
+- `asura-http-client` 的 `server.ssl.key-store-password` 默认值是一个"看起来就是真口令"的字符串，
+  `key-alias` 里还带着作者名。证书是仓库自带的演示自签证书，口令必须与 keystore 一致，
+  所以不能只改配置——用 `keytool` 重新生成了一份：`CN=localhost`、`SAN=localhost/127.0.0.1`、
+  10 年有效期、别名 `asura-demo`、口令 `changeit`，并用 `-exportcert` 同步覆盖了 `client/ds.crt`
+  （那是示例接口返回的素材，内容必须与新证书一致）。
+- `asura-custom-starter-test` 的 `acme.api-key` 改成 `${ACME_API_KEY:demo-secret}`。
+  注释里原来写"生产必须从环境变量注入"却把值裸着写，现在是能跑又统一。
+
+#### README 与代码对账
+
+4.16 之后有 27 个模块 README 的目录树还在写 `support/`、`common/`、`api/`、`service/exception`。
+逐个按新结构改写（不是简单全局替换——每个类去了哪个包要按 4.16 的迁移表写），例如：
+
+| 模块 | 旧 | 新 |
+| :--- | :--- | :--- |
+| `asura-async` | `support/{TenantContext,TenantTaskDecorator,AsyncFailureRecorder}` | `tenant/` 两件套 + `service/AsyncFailureRecorder` |
+| `asura-sse` | `support/{ClientConnection,ConnectionRegistry,EventReplayBuffer,SseHeartbeat}` | `connection/` 四件套 |
+| `asura-graphql` | `api/` + `support/exception/` | `controller/` + `exception/` |
+| `asura-ai` | `common/dto/PageResponse` | 并入 `dto/` |
+| `asura-camunda` | 包表里 `common/` 一行 | 改成 `dto/` + "`ErrorCode` 在模块根" |
+
+保留不改的三类：`asura-common` 自己的根包（模块名）、`asura-ddd-structure` / `asura-modulith-structure`
+的 `api/`（DDD 合法用法）、以及"别把东西扔进 `support/`"这类**作为反例叙述**的句子。
+
+#### 验证
+
+| 项 | 结果 |
+| --- | :--- |
+| `asura-http-client` 测试 | 20 条全绿（`RestTemplateTest` 3、`FileTest` 5、`OkHttpClientUtilTest` 5、`ResourceServiceTest` 7） |
+| `asura-http-client` 真机 | HTTPS 9527 + 明文 8082 都起来，`GET /resource/classpath` 两个端口都 200；`openssl s_client` 看到新证书 `CN=localhost, O=asura-boot` |
+| `asura-custom-starter-test` 测试 | 14 条全绿 |
+| 全仓 `mvn -B -DskipTests verify` | BUILD SUCCESS，结构检查（骨架包 + 端口）仍全过 |
+
+#### 约定
+
+- 新模块的凭据一律写 `${ENV:演示值}` 或 `${ENV}`（后者缺失即启动失败，用于凭据类），
+  并在 README 配置表里注明"演示值 / 生产必须覆盖"。
+- 仓库里不放"看起来像真口令"的字符串：演示证书用 `changeit`，演示账号用 `demo-*` 前缀，
+  不出现个人姓名或常用口令组合。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

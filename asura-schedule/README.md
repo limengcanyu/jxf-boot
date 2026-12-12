@@ -20,9 +20,9 @@ org.asura.schedule
 ├── service/
 │   ├── SettlementService           批处理：逐条兜异常、失败计数、超限转 DEAD
 │   ├── SettlementJobAdmin          注册/暂停/恢复/立即执行/状态查询
-│   └── exception/                  SettlementException、JobNotRegisteredException
+│   └── JobExecutionRecorder        最近执行记录 + 并发计数（供 API 与测试断言）
+├── exception/                      SettlementException、JobNotRegisteredException
 ├── job/SettlementJob               @DisallowConcurrentExecution + @Async 无关的纯 Quartz Job
-├── support/JobExecutionRecorder    最近执行记录 + 并发计数（供 API 与测试断言）
 └── web/                            Controller + dto + ProblemDetail 处理器
 ```
 

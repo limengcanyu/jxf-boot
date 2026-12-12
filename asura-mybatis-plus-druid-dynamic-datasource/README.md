@@ -30,7 +30,7 @@ src/main/java/org/asura/mybatisplus/druid/dynamic/datasource/
 ├── service/                          # TenantUserService（当前库）、PlatformUserService（@DS）、TenantAdminService
 │   ├── dto/                          # *Command、TenantSummary
 │   └── exception/UserNotFoundException.java
-├── support/exception/ApiException.java
+├── exception/ApiException.java
 └── web/                              # 三个 Controller + web/dto + ApiExceptionHandler
 ```
 

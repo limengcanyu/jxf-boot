@@ -88,8 +88,7 @@ org.asura.restful
 │   ├── BusinessException       带 int code，四个静态工厂
 │   └── GlobalExceptionHandler  业务异常 / 校验 / 404 / 405 / 415 / 500
 ├── service/                    UserService / OrderService + impl
-└── support/
-    └── PageSupport             分页下标的唯一出口
+└── util/PageSupport           分页下标的唯一出口
 ```
 
 约定：
@@ -97,7 +96,7 @@ org.asura.restful
 - **返回 `ResponseEntity<ApiResponse<T>>`**，状态码用 `ResponseEntity` 显式给，body 里的 `code` 与之一致。
 - **出参用 record**（不可变，无 builder 样板）；**入参用 class + `@Data`**（Spring 需要无参构造 + setter 做数据绑定）。
 - **异常只抛 `BusinessException`**，不要在 controller 里自己拼错误响应。
-- **`support/` 放纯函数工具**，不注入 Spring。
+- **`util/` 放纯函数工具**，不注入 Spring。
 
 ## 5. 关键实现说明
 

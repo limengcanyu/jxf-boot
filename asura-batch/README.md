@@ -53,7 +53,7 @@ asura-batch/src/main/java/org/asura/batch/
 │   └── cleanup/                         WorkDirCleanupTasklet
 ├── service/JobService.java              启动与查询，把 4 个 Batch 受检异常翻成 HTTP 语义
 ├── service/dto/LaunchCommand.java
-├── support/exception/                   ApiException 家族（404 / 409）
+├── exception/                           ApiException 家族（404 / 409）
 └── web/                                 JobController、PersonController、ApiExceptionHandler + dto
 
 src/main/resources/

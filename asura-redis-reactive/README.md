@@ -37,9 +37,8 @@ asura-redis-reactive
 │   ├── SessionService             Hash 读写 + TTL + 排行榜加减分
 │   ├── RankingService             ZSet 前 N 名
 │   └── ProfileService             Value 缓存旁路
-├── support/
-│   ├── SessionKeys                key 的唯一构造点
-│   └── exception/SessionNotFoundException
+├── SessionKeys                    key 的唯一构造点（模块根，跨包共用）
+├── exception/SessionNotFoundException
 └── web/
     ├── SessionController          登录/查/登出/在线列表/原始 Hash/统计
     ├── RankingController          排行榜、单人分数、资料缓存、缓存失效

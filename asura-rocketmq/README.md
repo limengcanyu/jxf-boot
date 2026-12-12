@@ -40,11 +40,10 @@ src/main/java/org/asura/rocketmq/
 │   ├── ParcelTracePublisher.java    同步发送 + 显式选队列 + 只认 SEND_OK
 │   ├── TraceProjection.java         判重 + 追加，compute 里一次做完
 │   └── AlertInbox.java              告警收件箱
-├── support/
-│   ├── WaybillQueueSelector.java    运单号 → 固定队列
-│   ├── TraceCodec.java              JSON 编解码（Spring 容器里的 Jackson 3）
-│   ├── MessageTags.java             三个 tag 与两个订阅表达式
-│   └── exception/                   5 个业务异常
+├── service/WaybillQueueSelector.java 运单号 → 固定队列
+├── util/TraceCodec.java             JSON 编解码（Spring 容器里的 Jackson 3）
+├── MessageTags.java                 三个 tag 与两个订阅表达式（模块根常量）
+├── exception/                       5 个业务异常
 └── web/
     ├── ParcelController.java        /api/parcels/**、/api/alerts、/api/stats
     ├── ApiExceptionHandler.java     ProblemDetail：400 / 404 / 503

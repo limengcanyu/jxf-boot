@@ -36,7 +36,7 @@ org/asura/mybatisplus/druid/multi/datasource
 ├── infrastructure/persistence/ 按库分包的 entity / mapper / converter / RepositoryImpl
 ├── service/                    UserService、CompanyService、OrderService、OrderPlacementService
 │   └── CrossDatabaseTxDemo     反面样例：事务内切库
-├── support/exception/          ApiException 及 404/409/400 子类
+├── exception/                  ApiException 及 404/409/400 子类
 └── web/                        三个 Controller + web/dto + ApiExceptionHandler
 ```
 

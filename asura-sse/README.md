@@ -16,7 +16,7 @@ org.asura.sse
 │   ├── SseProperties               sse.timeout / heartbeat-interval / replay-buffer-size
 │   └── SseConfig                   CORS（allowed-origins 可配）
 ├── domain/                         SseEvent、OrderStatus、OrderStatusEvent
-├── support/
+├── connection/                     连接侧的全部状态与定时器（横切关注点单独成包）
 │   ├── ClientConnection            一条连接（sessionId + channels + emitter）
 │   ├── ConnectionRegistry          连接注册表（按 session / channel / clientId 查）
 │   ├── EventReplayBuffer           事件回放缓冲（Last-Event-ID 补发的数据来源）

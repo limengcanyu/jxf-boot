@@ -37,10 +37,9 @@ org/asura/shardingsphere
 ├── config/
 │   ├── ShardingProperties            asura.sharding.* 绑定（库名 / 规格名 / 规则文件 / DDL / 物理库）
 │   ├── ShardingDataSourceConfiguration  物理池 → 规则 YAML → 逻辑数据源
-│   └── PersistenceConfig             MapperScan + 分页插件 + 全表更新拦截
-├── support/
-│   ├── PhysicalDataSourceRegistry    Druid 池、执行 DDL、按库统计物理表行数
-│   └── exception/                    ApiException / ResourceNotFoundException / ConflictException
+│   ├── PersistenceConfig             MapperScan + 分页插件 + 全表更新拦截
+│   └── PhysicalDataSourceRegistry    Druid 池、执行 DDL、按库统计物理表行数
+├── exception/                        ApiException / ResourceNotFoundException / ConflictException
 ├── domain/
 │   ├── Order / OrderItem / Address / Customer / OrderStatus / PageResult
 │   └── repository/                   四个仓储接口

@@ -19,7 +19,7 @@ org.asura.rabbitmq
 │   ├── OrderService               # 落库（示例用内存）后发事件
 │   ├── ReliablePublisher          # 发消息并等 confirm，路由不到/被拒就抛异常
 │   └── *Exception                 # OrderNotFound / MessagePublish / MessageNotRoutable
-├── support/IdempotencyStore       # messageId 去重，先查后写、成功才记
+├── service/IdempotencyStore       # messageId 去重，先查后写、成功才记
 ├── listener                       # OrderCreated / StockResult / Notice
 └── web                            # OrderController + ProblemDetail 异常处理
 ```
@@ -33,6 +33,7 @@ mvn -pl asura-rabbitmq -am spring-boot:run
 
 端口 8095，管理台 `http://localhost:15672`（guest/guest）。
 连接参数走环境变量：`RABBITMQ_HOST`、`RABBITMQ_PORT`、`RABBITMQ_USERNAME`、`RABBITMQ_PASSWORD`、`RABBITMQ_VHOST`。
+`RABBITMQ_PASSWORD` 的默认值 `guest` 是 broker 自带的演示账号，只在本地容器里成立，生产必须覆盖。
 
 交换机、队列、绑定在启动时由 `RabbitTopologyConfig` 声明，不用手工建。
 

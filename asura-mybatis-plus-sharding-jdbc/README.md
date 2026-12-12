@@ -31,10 +31,9 @@ org/asura/mybatisplus/sharding/jdbc
 │   ├── ShardingDataSourceConfiguration
 │   │       PhysicalDataSourceRegistry（建 Druid 池 + 建表）
 │   │       → YamlShardingSphereDataSourceFactory.createDataSource(物理池, 规则 YAML) → @Primary DataSource
-│   └── PersistenceConfig           @MapperScan + 分页/防全表更新拦截器
-├── support/
 │   ├── PhysicalDataSourceRegistry  物理连接池 + 执行 db/schema.sql + 按表计数（给巡检用）
-│   └── exception/                  ApiException / ResourceNotFoundException / ConflictException
+│   └── PersistenceConfig           @MapperScan + 分页/防全表更新拦截器
+├── exception/                      ApiException / ResourceNotFoundException / ConflictException
 ├── domain/                         Order（record，自校验）、OrderStatus、PageResult、OrderRepository
 ├── infrastructure/persistence/
 │   ├── entity/OrderEntity          @TableName("t_order") + @TableId(value = "order_id")

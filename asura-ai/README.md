@@ -26,8 +26,7 @@ asura-ai
 ├── config/          SecurityConfig（JWT 过滤链、健康检查放行）、VectorStoreConfig（内存索引）
 ├── controller/      auth / documents / rag / categories / admin
 ├── domain?          没有独立 domain 层，实体兼作响应体（见第 8 节）
-├── dto/             AdvancedSearchRequest
-├── common/dto/      PageResponse
+├── dto/             AdvancedSearchRequest、PageResponse
 ├── entity/          User / Document / DocumentChunk / ConversationMemory / ...
 ├── mapper/          MyBatis-Plus Mapper（一部分走 XML，一部分走注解）
 ├── security/        JwtTokenProvider、JwtAuthenticationFilter、UserDetailsServiceImpl

@@ -25,10 +25,9 @@ src/main/java/org/asura/mybatis/plus/
 │   ├── converter/                         # 实体 ↔ 领域对象
 │   └── *RepositoryImpl.java               # 仓储实现，事务边界在这里
 ├── audit/                                 # Operator + ThreadLocal + Filter + MyBatis 拦截器
+├── exception/                             # ApiException 家族 + UserNotFoundException
 ├── service/                               # 用例编排，跨聚合操作
-│   ├── dto/                               # *Command：服务层入参，不是 Web 请求体
-│   └── exception/UserNotFoundException.java
-├── support/                               # PageResult + support/exception 下的 ApiException 家族
+│   └── dto/                               # *Command 与 PageResult：服务层出入参，不是 Web 请求体
 └── web/                                   # Controller + web/dto + ApiExceptionHandler（RFC 9457）
 ```
 
@@ -150,7 +149,7 @@ mvn -B -pl asura-mybatis-plus -am test                                  # 单元
 mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成 12 条
 ```
 
-- `domain/UserTest`（6）、`domain/AddressTest`（2）、`support/PageResultTest`（2）：纯单元，不起 Spring，测领域规则与分页元数据换算。
+- `domain/UserTest`（6）、`domain/AddressTest`（2）、`service/dto/PageResultTest`（2）：纯单元，不起 Spring，测领域规则与分页元数据换算。
 - `web/UserCrudIT`（9）：真开端口，覆盖 201/409/400/404/204、自动填充、版本自增、逻辑删除后不可见、关键字+状态分页、XML 联表的地址计数、审计日志内容。
 - `infrastructure/MapperGuardIT`（3）：没有 HTTP 入口可走的安全网——无 WHERE 更新被拦、逻辑删除后行仍在但 `deleted=1`、版本号从 0 起。
 

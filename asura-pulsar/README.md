@@ -36,9 +36,8 @@ src/main/java/org/asura/pulsar/
 │   ├── OrderEventPublisher.java       # 同步发送、JSON schema、key=订单号
 │   ├── BillingProjection.java         # 幂等 + 状态机折叠
 │   └── AuditTrail.java                # 去重追加，快照不可变
-├── support/
-│   ├── IdempotencyStore.java          # 按序号水位去重
-│   └── exception/{OrderEventRejectedException,OrderPublishException,OrderNotFoundException}
+├── service/IdempotencyStore.java      # 按序号水位去重（与上面三个 service 同层）
+├── exception/{OrderEventRejectedException,OrderPublishException,OrderNotFoundException}
 └── web/
     ├── OrderController.java
     ├── ApiExceptionHandler.java       # ProblemDetail，发送失败映射 503
@@ -151,7 +150,7 @@ mvn -B -pl asura-pulsar -am verify -Pintegration
 | --- | --- |
 | `domain/BilledOrderTest` | 金额只计一次、状态机、重复序号返回自身、非法跳转 |
 | `domain/OrderEventTest` | 结构校验；金额故意不在结构层校验，留给消费端 |
-| `support/IdempotencyStoreTest` | 重复/迟到丢弃、水位不回退、计数 |
+| `service/IdempotencyStoreTest` | 重复/迟到丢弃、水位不回退、计数 |
 | `service/BillingProjectionTest` | 折叠、重复丢弃、**失败事件不被记为已处理**、乱序 |
 | `service/AuditTrailTest` | 顺序、去重、快照不可变 |
 | `config/PulsarTopicsTest` | 配置为空、死信 topic 与业务 topic 相同 |

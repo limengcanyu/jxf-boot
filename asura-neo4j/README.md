@@ -55,7 +55,7 @@ java -jar asura-neo4j/target/asura-neo4j-1.1.0-SNAPSHOT.jar
 | --- | --- | --- |
 | `spring.neo4j.uri` | `${NEO4J_URI:bolt://localhost:7687}` | bolt 地址 |
 | `spring.neo4j.authentication.username` | `${NEO4J_USERNAME:neo4j}` | 用户名 |
-| `spring.neo4j.authentication.password` | `${NEO4J_PASSWORD:asura-neo4j}` | 口令，与 README 第 2 节的容器一致 |
+| `spring.neo4j.authentication.password` | `${NEO4J_PASSWORD:asura-neo4j}` | 口令，与 README 第 2 节的演示容器一致；生产必须覆盖 |
 
 ## 6. 关键实现说明
 

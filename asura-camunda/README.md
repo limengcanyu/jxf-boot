@@ -85,7 +85,7 @@ curl -s -X POST localhost:8186/api/leave \
 | `listener/` | `TaskAssignmentListener`（分配规则）、`LeaveStatusListener`（流程结束回写单据状态） |
 | `config/` | `SecurityConfig`（账号来自业务库 `users`/`authorities`）、`CamundaAuditPlugin`（引擎级审计） |
 | `exception/` | `GlobalExceptionHandler`、`BizException` |
-| `common/` | `ErrorCode`、`PageResult` 这类通用值对象 |
+| `dto/` | `PageResult`、`ApiResponse` 等出入参与通用值对象；`ErrorCode` 放在模块根，异常与错误码同处看得见 |
 
 约定：
 

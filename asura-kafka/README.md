@@ -17,8 +17,8 @@ org.asura.kafka
 ├── domain/OrderEvent            # record
 ├── service
 │   ├── OrderEventPublisher      # 同步等发送结果，失败抛异常
-│   └── exception                # OrderEventPublishException
-├── support/EventTracker         # 内存记录已处理与死信，供接口与测试断言
+│   └── EventTracker             # 内存记录已处理与死信，供接口与测试断言
+├── exception/OrderEventPublishException
 ├── listener                     # OrderEventListener / DeadLetterListener
 ├── streams/OrderStatsTopology   # 静态 apply(StreamsBuilder)，便于单测
 └── web                          # OrderEventController + dto + ProblemDetail 异常处理

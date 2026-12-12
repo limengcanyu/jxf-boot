@@ -97,10 +97,8 @@ org.asura.skywalking
 ├── entity/User                  原 vo/User
 ├── exception/                   BusinessException + GlobalExceptionHandler
 ├── service/                     MyUserService(+Impl)，埋点写在这一层
-└── support/
-    ├── PageSupport              分页下标 + 总页数
-    ├── TraceIds                 traceId 三态读取，唯一出口
-    └── TraceIdResponseFilter    给每个响应加 X-Trace-Id
+├── util/{PageSupport,TraceIds}  分页下标；traceId 三态读取的唯一出口
+└── web/TraceIdResponseFilter    给每个响应加 X-Trace-Id
 ```
 
 约定：

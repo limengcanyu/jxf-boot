@@ -60,9 +60,8 @@ org/asura/database
 │   ├── jpa/                        UserEntity / UserJpaRepository / JpaUserRepository
 │   ├── jooq/JooqUserRepository     DSL.using(configuration)
 │   └── r2dbc/R2dbcUserRepository   DatabaseClient + 按列序号取值
-├── support/
-│   ├── IdGenerator                 AtomicLong，从 1000 起
-│   └── exception/                  ApiException / ResourceNotFoundException / ConflictException
+├── util/IdGenerator                AtomicLong，从 1000 起
+├── exception/                      ApiException / ResourceNotFoundException / ConflictException
 └── web/
     ├── UserController              /api/users
     ├── ReactiveUserController      /api/reactive/users

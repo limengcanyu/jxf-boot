@@ -50,7 +50,8 @@ curl -sk "https://localhost:9527/template/getRequestParam?id=9"
 | --- | --- | --- |
 | `server.port` | `9527` | HTTPS 主端口 |
 | `server.ssl.key-store` | `classpath:server/dsstore.p12` | 演示用自签证书库 |
-| `server.ssl.key-store-password` | `${SSL_KEYSTORE_PASSWORD:...}` | 演示库口令，可用环境变量覆盖，生产必须替换证书 |
+| `server.ssl.key-store-password` | `${SSL_KEYSTORE_PASSWORD:changeit}` | 演示库口令（`changeit`），可用环境变量覆盖，生产必须替换证书 |
+| `server.ssl.key-alias` | `asura-demo` | 演示证书别名，`keytool -exportcert` 可从库中导出 `client/ds.crt` |
 | `asura.http.enabled` | `true` | 是否再开一个明文端口 |
 | `asura.http.port` | `8082` | 明文端口，避开 asura-admin 占用的 8080 |
 | `asura.resource.root` | `.`（工作目录） | `/resource/file` 的允许读取根目录 |
