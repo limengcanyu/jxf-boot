@@ -25,7 +25,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.profiles.active=resilience4j")
+        properties = {
+                "spring.profiles.active=resilience4j",
+                // 主代码示例配置是"3 次/秒"，测试却要连发 5 次请求断言第 4 次被拒——
+                // 判据因此依赖"5 次 HTTP 请求在 1 秒内发完"。这个前提在带 JaCoCo 插桩的
+                // 2 核 CI runner 上不成立：第 4 次请求到达时窗口已刷新，得到 200，
+                // 报 expected 429 but was 200（run 48970363515）。
+                // 把限流窗口拉到 10 秒，判据变成"10 秒内超过 3 次"，与机器快慢无关，
+                // 断言的语义（超额必须 429 而不是 500）没有放宽。主代码的示例配置不动。
+                "resilience4j.ratelimiter.configs.default.limitRefreshPeriod=10s"
+        })
 @AutoConfigureTestRestTemplate
 class ResilienceApiIT {
 
