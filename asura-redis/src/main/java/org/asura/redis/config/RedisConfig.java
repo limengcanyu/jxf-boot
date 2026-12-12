@@ -11,6 +11,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.cache.RedisCacheConfiguration;
 import org.springframework.data.redis.cache.RedisCacheManager;
+import org.springframework.data.redis.cache.RedisCacheWriter;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.listener.ChannelTopic;
@@ -72,7 +73,13 @@ public class RedisConfig implements CachingConfigurer {
         Map<String, RedisCacheConfiguration> perCache = new HashMap<>();
         properties.getCaches().forEach((name, ttl) -> perCache.put(name, defaults.entryTtl(ttl)));
 
-        return RedisCacheManager.builder(factory)
+        // 必须打开 immediateWrites：Spring Data Redis 4.2 的缓存写入默认是异步的，
+        // clear()/evict() 提交后台任务就返回，紧跟着的 get 还能读到旧值——@CacheEvict 之后
+        // 紧接着读就会读到旧数据（本类注释里"避免读到旧值"的承诺会失效），测试里则表现为
+        // 一条条"回源次数不对"的偶发红灯。缓存操作本身是单条 Redis 命令，同步写的开销可以忽略。
+        RedisCacheWriter writer = RedisCacheWriter.create(factory, it -> it.immediateWrites(true));
+
+        return RedisCacheManager.builder(writer)
                 .cacheDefaults(defaults)
                 .withInitialCacheConfigurations(perCache)
                 .build();

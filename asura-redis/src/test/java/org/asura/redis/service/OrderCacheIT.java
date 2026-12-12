@@ -42,6 +42,12 @@ class OrderCacheIT extends AbstractRedisIntegrationTest {
     @BeforeEach
     void setUp() {
         cacheManager.getCache("order").clear();
+        // 防回归：Spring Data Redis 4.2 的缓存写入默认异步，RedisConfig 用 immediateWrites(true)
+        // 关掉了。这个开关一旦被误删，清空就会晚一拍，后续 loadCount 断言会偶发"少回源一次"，
+        // 看起来像业务逻辑错。这里当场验证，把问题钉在配置改动上。
+        assertThat(stringRedisTemplate.keys(keys.prefix() + ":cache:order::*"))
+                .as("缓存清空后仍有残留，检查 RedisConfig 的 immediateWrites 是否被去掉")
+                .isEmpty();
         stringRedisTemplate.delete(keys.value("order", "O-1001"));
         orderRepository.resetLoadCount();
     }
@@ -50,6 +56,11 @@ class OrderCacheIT extends AbstractRedisIntegrationTest {
     @DisplayName("第二次读取命中缓存，不再回源")
     void shouldHitCacheOnSecondRead() {
         Order first = orderQueryService.get("O-1001");
+        // 先把"缓存确实写进去了"钉住：写失败会被 errorHandler 吞掉，
+        // 只看 loadCount 的话会表现成"三次回源"，看不出是哪一步坏的。
+        assertThat(cacheManager.getCache("order").get("O-1001"))
+                .as("第一次读取没有把结果写进缓存")
+                .isNotNull();
         Order second = orderQueryService.get("O-1001");
 
         assertThat(first.id()).isEqualTo("O-1001");
@@ -73,6 +84,10 @@ class OrderCacheIT extends AbstractRedisIntegrationTest {
     void shouldReloadAfterEviction() {
         orderQueryService.get("O-1001");
         orderQueryService.evict("O-1001");
+        // 同上：evict 失败同样会被吞成"第二轮还命中"，先确认缓存真的被删掉了。
+        assertThat(cacheManager.getCache("order").get("O-1001"))
+                .as("evict 之后缓存条目还在")
+                .isNull();
         orderQueryService.get("O-1001");
 
         assertThat(orderRepository.loadCount()).isEqualTo(2);
