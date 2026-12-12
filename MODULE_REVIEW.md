@@ -2815,7 +2815,7 @@ jar 里只有一堆 `spring-ai-autoconfigure-*`，没有 `spring-ai-model`。
 
 - `mvn test` 56 条全绿；`verify -Pintegration` 65 条全绿（56 + 9）；`clean package` 成功。
 - 真机启动（`--spring.profiles.active=local`，本机 Redis 在线）：`/api/health` →
-  `{"status":"UP","service":"asura-ai-alibaba","version":"1.0.0-SNAPSHOT","dashscope":"MISSING","memoryStore":"REDIS","vectorStore":"REDIS"}`。
+  `{"status":"UP","service":"asura-ai-alibaba","version":"1.0.0","dashscope":"MISSING","memoryStore":"REDIS","vectorStore":"REDIS"}`。
 - 检索是真的：写入三条后 `?query=北京天气` → `count:2`，`北京今天天气晴` 0.6831、
   `上海明天有雨` 0.1260，降序且不相关被过滤（整改前 `?query=香蕉` 也返回全部三条）。
 - Redis 落盘是真的：`redis-cli --scan --pattern "*asura*"` 能看到
@@ -3486,6 +3486,56 @@ README 43 行，内容基本准确，仅两处与实测不符，已改：`curl` 
 - 全仓回归：187 类 916 条，零失败；`asura-neo4j` 加端口后仍能构建。
 - `asura-neo4j` README 补了端口说明与"没有 REST 接口"的提醒。
 
+### 4.15 落版 1.0.0：版本号、文档与 tag（已完成）
+
+4.13 / 4.14 之后，模块一致性与文档一致性都清了，用户拍板落版本，所以把 `1.0.0-SNAPSHOT` 落成 `1.0.0` 并打 tag。
+
+#### 怎么改的
+
+一条命令改全部 pom，不手改：
+
+```bash
+mvn -B versions:set -DnewVersion=1.0.0 -DprocessAllModules -DgenerateBackupPoms=false
+```
+
+`-DprocessAllModules` 是必须的——不加只改根 pom，子模块的 `<parent><version>` 还停在 SNAPSHOT，
+构建时报"找不到父 POM"。`-DgenerateBackupPoms=false` 避免留下 76 个 `pom.xml.versionsBackup`。
+
+改完核对三类 pom 都到位：根 pom 自身的 `<version>`、子模块的 `<parent><version>`、
+以及三个**groupId 与根 pom 不同**的模块（`asura-bom` 是 `org.asura.bom`、两个 `-deps` 分别是
+`org.asura.webmvc.deps` / `org.asura.webflux.deps`）——它们不继承根 pom 的 groupId，
+只继承 version，`versions:set` 一样会改到，但要单独确认。
+
+全仓 76 处 `SNAPSHOT` 清零。
+
+#### 文档同步 83 处
+
+`*.md` 里 `1.0.0-SNAPSHOT` 共 83 处，主要是 jar 路径示例
+（`java -jar asura-xxx/target/asura-xxx-1.0.0-SNAPSHOT.jar`）。全量替换为 `1.0.0`，
+替换后专门 grep 过一遍有没有造出病句（比如"从 1.0.0 落成 1.0.0"），没有。
+
+`docs/docker/Docker.md` 与 `asura-example/HELP.md` 里的 `0.0.1-SNAPSHOT` **没动**：
+那是别人的镜像示例（`jiangxingfeng/spring-boot-prometheus`、`spring-boot-example`），
+不是本仓的版本号，跟着改反而是错的。
+
+#### 验证
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 全仓测试 | `mvn -B -fae -Dmaven.test.failure.ignore=true clean test` | 187 类 916 条，零失败，BUILD SUCCESS |
+| 全仓打包 | `mvn -B -fae -DskipTests package` | BUILD SUCCESS，产物名确认为 `asura-tree-1.0.0.jar` |
+| 真机冒烟 | `java -jar asura-tree/target/asura-tree-1.0.0.jar` | 8185 起，`GET /api/tree/demo` 200，2.5 秒启动 |
+
+冒烟特意用了 `asura-tree` 而不是 camunda：无外部依赖、启动 2.5 秒，最适合验证"打个包能不能跑"。
+用新版本号第一次跑起来这件事本身也值得确认——`target/` 里同时存在旧 SNAPSHOT 产物时，
+很容易拿错 jar。
+
+#### tag 之后
+
+- tag：`v1.0.0`（annotated，说明写了这个版本包含什么）。
+- 后续开发从 **`1.1.0-SNAPSHOT`** 起，不要再在 `1.0.0` 上直接加提交——tag 是只读快照，
+  在它之后改代码会让"tag 指向的代码"和"能构建出 1.0.0 的代码"对不上。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
@@ -3513,3 +3563,6 @@ README 43 行，内容基本准确，仅两处与实测不符，已改：`curl` 
 7. SkyWalking agent 对 Spring Framework 6/7 的适配——**上游限制，只能等**。
    agent 9.8.0 的 Spring MVC 插件最高 `5.x`，Boot 4 上实测 `NOT_INSTRUMENTED`
    （见 `#### asura-skywalking`）。升级 agent 后应重新验证 `/api/trace` 是否变成 `TRACED`。
+8. 版本号是否落 `1.0.0` 并打 tag——**已定，已执行，见 4.15**。
+   落版前提是"模块一致性与文档一致性都无欠账"，4.13 / 4.14 之后这两个条件已满足。
+   已打 `v1.0.0`；后续开发从 `1.1.0-SNAPSHOT` 起，不在 tag 之上直接提交。

@@ -27,7 +27,7 @@ bean 总数 273，OtherGreeter 是否由自动配置装配：true
 
 ```bash
 mvn -pl asura-auto-configuration -am clean package -DskipTests=true
-java -jar asura-auto-configuration/target/asura-auto-configuration-1.0.0-SNAPSHOT.jar
+java -jar asura-auto-configuration/target/asura-auto-configuration-1.0.0.jar
 ```
 
 端口 8151。

@@ -25,7 +25,7 @@
 
 ```bash
 mvn -B -pl asura-deploy -am -DskipTests=true clean package
-java -jar asura-deploy/target/asura-deploy-1.0.0-SNAPSHOT.jar
+java -jar asura-deploy/target/asura-deploy-1.0.0.jar
 curl http://localhost:8160/hello
 # {"env":"dev","at":"2026-12-10T18:02:37.591294+08:00"}
 ```
@@ -38,7 +38,7 @@ mvn -B -pl asura-deploy -Djib.skip=false compile
 # 产物：target/asura-deploy.tar（约 136M，含 JRE 基础镜像层）
 
 docker load -i asura-deploy/target/asura-deploy.tar
-docker run --rm -p 8161:8160 -e PROFILE=prd -e TZ=Asia/Shanghai asura/asura-deploy:1.0.0-SNAPSHOT
+docker run --rm -p 8161:8160 -e PROFILE=prd -e TZ=Asia/Shanghai asura/asura-deploy:1.0.0
 curl http://localhost:8161/hello
 # {"env":"prd","at":"2026-12-10T18:15:59.794721682+08:00"}
 ```
@@ -85,7 +85,7 @@ spec:
   template:
     spec:
       containers:
-      - image: asura/asura-deploy:1.0.0-SNAPSHOT
+      - image: asura/asura-deploy:1.0.0
         name: asura-deploy
         env:
         - {name: PROFILE, value: prd}

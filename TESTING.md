@@ -73,6 +73,8 @@
 6. 失败路径是否覆盖？错误码、边界事件、回滚语义。
 7. 测试能否在干净环境重复跑？不依赖执行顺序、不依赖上一次留下的数据。
 8. 包结构是否合规？跑 `./scripts/check-module-structure.sh <module>`，必须输出"合规"（见 `ARCHITECTURE.md` 第 4.1 节）。
+9. 端口改了吗？改了就跑 `./scripts/check-doc-ports.sh`，它会比对代码里的 `server.port` 与 `ARCHITECTURE.md`
+   模块表的标注，两个方向都查（缺标注 / 标注过期）。端口是全仓最容易漂的信息，靠人记必然漏。
 
 ## 7. 反模式
 

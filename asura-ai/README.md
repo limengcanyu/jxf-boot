@@ -43,7 +43,7 @@ http/                IDE 直接可跑的请求样例（不在 src 下，不会�
 
 ```bash
 mvn -B -pl asura-ai -am -DskipTests=true clean package
-java -jar asura-ai/target/asura-ai-1.0.0-SNAPSHOT.jar
+java -jar asura-ai/target/asura-ai-1.0.0.jar
 ```
 
 不需要任何环境变量。要看健康检查：
@@ -57,7 +57,7 @@ curl localhost:8132/actuator/health   # {"groups":["liveness","readiness"],"stat
 ```bash
 SPRING_AI_MODEL_CHAT=deepseek \
 SPRING_AI_DEEPSEEK_API_KEY=sk-xxx \
-java -jar asura-ai/target/asura-ai-1.0.0-SNAPSHOT.jar
+java -jar asura-ai/target/asura-ai-1.0.0.jar
 ```
 
 不接模型时问答接口照样可用，只是回答里带一段"未配置模型 + 检索到的片段"。
