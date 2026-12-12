@@ -3240,8 +3240,8 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
 
 4.11 收口后全仓只剩 `asura-camunda`、`asura-completablefuture` 两个启动模块还占着 8080，
 4.1/4.2 批只给它们做过包结构调整，端口从没动过——两个模块同时起必然有一个失败。
-本批只做端口迁移与口径校正，**不等同于走完第 3 节六步流程**（`asura-camunda` 仍缺独立整改段落，
-日后要正式整改需按六步重走）。
+本批做端口迁移、README 口径校正、真机暴露缺陷修复与 HTTP 层测试补齐，**仍不等同于走完第 3 节六步流程**：
+`asura-camunda` 的包结构、配置外置、依赖梳理尚未按六步重走；`asura-completablefuture` 只改了端口与 README。
 
 #### 端口
 
@@ -3268,9 +3268,9 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
 （`确认申请` 是 `assignee=${applicant}`，`经理审批`/`总监审批` 是 `candidateGroups`），
 不写清楚会出现"按 `?assignee=manager` 查不到经理待办"的误判。
 
-#### asura-camunda：真机验证暴露的三个 bug
+#### asura-camunda：真机验证暴露的四个 bug
 
-这三个问题**只有真机起服务、真发请求才会暴露**——8 条测试全绿时它们一个都没露头，因为 IT 直接调 service 层。
+这四个问题**只有真机起服务、真发请求才会暴露**——8 条测试全绿时它们一个都没露头，因为 IT 直接调 service 层。
 
 1. **示例账号一条都登不上**。`security-data.sql` 注释写"密码均为 `pass123`"，但存的
    `$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy` 是常见示例值、并不对应 `pass123`；
@@ -3284,15 +3284,44 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
 3. **少传必填参数被报成"系统繁忙"**。`MissingServletRequestParameterException` 落到 `Exception` 兜底，
    返回 500 + `WF-500-001`。补两个 handler（缺参、`MethodArgumentTypeMismatchException`）统一按
    400 + `WF-400-001` 返回具体参数名。
+4. **请求体不是合法 JSON 也是 500**。`HttpMessageNotReadableException` 同样落到兜底。补一个 handler
+   返回 400 + `WF-400-001`「请求体格式不正确」，且消息里不回包名、字段路径与 byte offset。
+
+#### HTTP 层测试补齐（本批新增）
+
+上面三个 bug 在 8 条 IT 全绿时一个都没暴露，根因是 IT 直接注入 service 调方法、不经过 Tomcat。
+补 `HttpApiIT` 9 条，`webEnvironment = RANDOM_PORT`，用 JDK 自带 `HttpClient` 发真请求：
+
+| 用例 | 钉住的行为 |
+| --- | --- |
+| `missingCredentialsReturns401` / `wrongPasswordReturns401` | 未认证与密码错误都是 401，且不带 `Location`、不创建会话 |
+| `validCredentialsListDefinitions` | `admin/pass123` 能登录，两个 BPMN 已自动部署 |
+| `unknownPathReturns404` | 未知路径是 404，不被错误页改写成 302 |
+| `missingRequiredParamReturns400` / `badParamTypeReturns400` | 缺参与类型错按 400 返回并点名参数 |
+| `malformedJsonReturns400WithoutInternals` | 坏 JSON 是 400，响应里没有包名与 byte offset |
+| `repeatedSubmitReturnsSameInstance` | 同 `businessKey` 两次提交返回同一流程实例，`idempotent` false → true |
+| `fullLeaveChainOverHttpEndsApproved` | 提交 → 确认申请 → 经理（claim 后 complete）→ 总监 → 单据 `APPROVED` |
+
+两个刻意的选择：①**不用 `TestRestTemplate`，用 JDK `HttpClient` 并设 `Redirect.NEVER`**——
+跟随重定向会把"401 被改写成 302 跳登录页"这类 bug 静默吃掉，测试反而变绿；
+②**独立 H2 库名 `jdbc:h2:mem:camunda-http`**，否则与同 JVM 内其它 IT 共用 `jdbc:h2:mem:camunda` 会串数据。
+
+唯一不走 HTTP 的地方：流程末尾的「通过通知」是 `asyncBefore` 节点，测试关掉了 job executor，
+用 `ManagementService.executeJob` 显式推进——这一段与 `LeaveApprovalFlowIT` 手法一致。
+
+**反向验证**：临时移除 `webFilterChain` 里的 `/error` 放行后重跑，`missingCredentialsReturns401` 与
+`wrongPasswordReturns401` 立刻变红（401 被改写成 302），恢复后 9 条全绿。说明这组用例确实在钉住行为，
+不是"能跑就行"的装饰。
 
 #### 验证
 
-- 单元 + 集成：`mvn -pl asura-camunda -am verify -Pintegration` → 3 类 8 条全绿（未放宽任何断言）。
+- 单元 + 集成：`mvn -pl asura-camunda -am verify -Pintegration` -> 4 类 16 条全绿（未放宽任何断言）。
 - 真机 8186（`java -jar`，12.8 秒起）：正确密码 200、错密码 401、无凭据 401、不存在路径 404（修复前是 302/302/302）；
   完整走一遍 5 天请假：提交（`idempotent=false`）→ 重复提交返回**同一 processInstanceId**（`idempotent=true`）
   → 确认申请（assignee=张三）→ 经理审批（`candidateGroup=managers`，`dueDate` 已自动 +2 天）→ 总监审批（directors）
   → 单据状态 `APPROVED` → 历史活动轨迹完整；`statistics/duration?definitionKey=leaveApproval` 返回 `averageSeconds`。
-  缺参 → 400「缺少必填参数：definitionKey」，`page=abc` → 400「参数格式不正确：page」。
+  缺参 → 400「缺少必填参数：definitionKey」，`page=abc` → 400「参数格式不正确：page」，
+  坏 JSON → 400「请求体格式不正确」（响应里无包名、无 byte offset）。
 - 真机 8187（completablefuture）：`GET /api/products/1` 返回三路聚合结果，`costMillis: 107`。
 
 #### asura-completablefuture

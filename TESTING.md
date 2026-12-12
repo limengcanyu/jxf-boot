@@ -27,12 +27,18 @@
 
 ## 4. 已验证的写法（以 `asura-camunda` 为样板）
 
-`asura-camunda` 的 `LeaveApprovalFlowIT` 和 `OrderProcessIT` 是当前唯一跑通的完整例子，可复用的手法有四条：
+`asura-camunda` 的 `LeaveApprovalFlowIT`（service 层）、`OrderProcessIT` 与 `HttpApiIT`（HTTP 层）是当前最完整的例子，可复用的手法有五条：
 
 1. **异步不 sleep**。异步节点（`asyncBefore`、定时器）在测试里关掉执行器：`camunda.bpm.job-execution.enabled=false`，然后用 `managementService.executeJob(id)` 显式触发。断言落在"作业队列已空"上，不用 `Thread.sleep` 赌时间。
 2. **业务键即幂等键**。每个用例用 UUID 造 `businessKey`，重复提交两次断言返回同一实例、库里只有一条。这比断言"没有抛异常"有意义得多。
 3. **查历史表验证轨迹**。流程结束后查 `HistoricActivityInstance`，断言经过了预期的节点（如 `manager-approve`、`director-approve`、`error-notify`），能抓出"流程跑完了但走错分支"这类问题。
 4. **错误分支要单独测**。`notifyFail=true` 让下游失败，验证 `BpmnError` 被错误边界接住、流程正常收尾而不是卡在重试队列。异常路径不测，等于只测了一半。
+5. **外加一层 HTTP 测试，别把"service 层过了"当成"接口过了"**。`HttpApiIT` 用 `webEnvironment = RANDOM_PORT`
+   真起 Tomcat，9 条覆盖认证 401、未知路径 404、缺参/类型错/坏 JSON 400、幂等、5 天全链路。三个要点：
+   ① 用 JDK `HttpClient` 并设 `Redirect.NEVER`——默认跟随重定向会把"401 被改写成 302 跳登录页"这类 bug
+   静默吃掉，测试反而变绿；② 用独立 H2 库名（`jdbc:h2:mem:camunda-http`），否则和同 JVM 内其它 IT
+   共用 `jdbc:h2:mem:camunda` 会串数据；③ 流程末尾 `asyncBefore` 的通知节点仍用 `ManagementService.executeJob`
+   推进，这是唯一不走 HTTP 的地方。
 
 ## 5. 中间件模块的约定
 

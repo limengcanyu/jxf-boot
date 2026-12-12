@@ -8,6 +8,7 @@ import org.camunda.bpm.engine.ProcessEngineException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -58,6 +59,18 @@ public class GlobalExceptionHandler {
         log.warn("缺少必填参数 name={}", ex.getParameterName());
         return ResponseEntity.badRequest()
                 .body(ApiResponse.fail(ErrorCode.INVALID_ARGUMENT, "缺少必填参数：" + ex.getParameterName()));
+    }
+
+    /**
+     * 请求体不是合法 JSON，或字段类型与 DTO 对不上。
+     * 原先落到 Exception 兜底返回 500「系统繁忙」，把"请求写错了"报成"服务端坏了"。
+     * 消息里不回包名、字段路径与 byte offset——那是给攻击者的线索，对调用方也没帮助。
+     */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNotReadable(HttpMessageNotReadableException ex) {
+        log.warn("请求体无法解析: {}", ex.getMostSpecificCause().getMessage());
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.fail(ErrorCode.INVALID_ARGUMENT, "请求体格式不正确"));
     }
 
     /** 参数类型对不上（例如 page=abc），同样是调用方错误，按 400 返回。 */
