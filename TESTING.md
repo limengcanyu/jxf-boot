@@ -27,7 +27,7 @@
 
 ## 4. 已验证的写法（以 `asura-camunda` 为样板）
 
-`asura-camunda` 的 `LeaveApprovalFlowIT`（service 层）、`OrderProcessIT` 与 `HttpApiIT`（HTTP 层）是当前最完整的例子，可复用的手法有五条：
+`asura-camunda` 的 `LeaveApprovalFlowIT`（service 层）、`OrderProcessIT` 与 `HttpApiIT`（HTTP 层）是当前最完整的例子，可复用的手法有六条：
 
 1. **异步不 sleep**。异步节点（`asyncBefore`、定时器）在测试里关掉执行器：`camunda.bpm.job-execution.enabled=false`，然后用 `managementService.executeJob(id)` 显式触发。断言落在"作业队列已空"上，不用 `Thread.sleep` 赌时间。
 2. **业务键即幂等键**。每个用例用 UUID 造 `businessKey`，重复提交两次断言返回同一实例、库里只有一条。这比断言"没有抛异常"有意义得多。
@@ -39,6 +39,10 @@
    静默吃掉，测试反而变绿；② 用独立 H2 库名（`jdbc:h2:mem:camunda-http`），否则和同 JVM 内其它 IT
    共用 `jdbc:h2:mem:camunda` 会串数据；③ 流程末尾 `asyncBefore` 的通知节点仍用 `ManagementService.executeJob`
    推进，这是唯一不走 HTTP 的地方。
+6. **并发收益要用"延迟差"钉住，别只断言结果对不对**。`asura-completablefuture` 的三路下游延迟固定为
+   80/100/60ms，串行 240ms、并行约 110ms，所以断言 `costMillis < 240`——把 `parallel` 换成三次顺序调用，
+   结果字段一模一样、功能"看起来正常"，但这条会立刻红。这是"实现方式"能否被测试守住的典型例子：
+   没有固定延迟差就只能靠 `Thread.sleep` 赌，那种测试不可信。
 
 ## 5. 中间件模块的约定
 
