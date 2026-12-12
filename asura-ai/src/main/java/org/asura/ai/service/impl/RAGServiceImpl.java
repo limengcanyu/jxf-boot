@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -154,6 +155,10 @@ public class RAGServiceImpl implements RAGService {
     public String askWithContext(String question, String conversationId) {
         try {
             List<ConversationMemory> history = conversationMemoryMapper.selectByConversationId(conversationId);
+            // 复制一份再排序：mapper 返回值可能不可变（List.of 之类），
+            // 直接 sort 会抛 UnsupportedOperationException，被外层 catch 吞成"查询失败: null"，
+            // 表现为"一旦有历史记录就答不出来"。null 也一并兜住。
+            history = history == null ? new ArrayList<>() : new ArrayList<>(history);
             history.sort(Comparator.comparing(ConversationMemory::getCreatedAt));
 
             StringBuilder conversationHistory = new StringBuilder();
