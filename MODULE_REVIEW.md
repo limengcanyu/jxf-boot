@@ -3883,7 +3883,7 @@ mvn -B versions:set -DnewVersion=1.1.0 -DprocessAllModules -DgenerateBackupPoms=
 - 后续开发从 **`1.2.0-SNAPSHOT`** 起。`@project.version@` 的方案让配置和接口自动跟着走，
   切版本后不需要再挨个改模块配置，只需要同步文档里的 jar 产物名。
   **已执行**：pom 切到 `1.2.0-SNAPSHOT`，60 个 md 里 87 处 `xxx-1.1.0.jar` 改为
-  `xxx-1.2.0.jar`；本节表格里的 `asura-tree-1.1.0.jar` 是当时的验证记录，保留不改。
+  `xxx-1.2.0-SNAPSHOT.jar`；本节表格里的 `asura-tree-1.1.0.jar` 是当时的验证记录，保留不改。
 
 ### 4.21 接上 GitHub Actions（已完成，实际运行结果见 4.22）
 
@@ -4090,6 +4090,55 @@ Maven 允许子模块覆盖 `groupId`。
 
 改动前的两个 pom 备份在 `/tmp/pom.xml.bak`、`/tmp/bom-pom.xml.bak`；
 移走的本地构件在 `/tmp/m2-backup-selfcontained`。
+
+### 4.24 落版 1.2.0：tag `v1.2.0`（已完成）
+
+4.23 验证完"真 clone + 空仓库能构建"、CI 连续两次 success 之后，用户拍板落版，
+把 `1.2.0-SNAPSHOT` 落成 `1.2.0`。
+
+这个版本同样**没有新功能模块**，内容是 4.21~4.23 三节：接上 CI、把它跑绿（含三个真修复）、
+拆掉 bom 循环依赖。tag 说明写的是"工程可靠性版本"。
+
+#### 版本号
+
+```bash
+mvn -B versions:set -DnewVersion=1.2.0 -DgenerateBackupPoms=false
+```
+
+76 个 pom 一次改完，`SNAPSHOT` 清零。与 4.20 的差别：**这次不需要 `-DprocessAllModules`**，
+因为 4.23 之后 `asura-bom` 不再有独立 `<version>`，跟着父 pom 走。这正是拆环的附带收益。
+
+#### 文档同步
+
+`*.md` 里 `1.2.0-SNAPSHOT` 共 82 处，分两类：
+
+- **产物名 77 处**（60 个文件）：`-1.2.0-SNAPSHOT` 批量替换为 `-1.2.0`，
+  带 classifier 的写法一并覆盖。
+- **手工 5 处**：`README.md` 版本行、`PROJECT_CONTEXT.md` 的 pom 片段、
+  `asura-ai-alibaba/HELP.md` 里 `ps` 命令的进程名过滤串。
+
+**保留不改的 5 处**：4.20~4.23 节里的 `1.2.0-SNAPSHOT` 是当时的叙述（历史记录）。
+
+> 一个操作坑：批量替换 `-1.2.0-SNAPSHOT` 时，4.20 节"60 个 md 里 87 处改为
+> `xxx-1.2.0-SNAPSHOT.jar`"这行也被命中，改成了 `xxx-1.3.0-SNAPSHOT.jar`，
+> 与原文矛盾。已按原文改回。**批量替换后必须回读历史叙述段落**，
+> 4.20 记过"漏 classifier"，这次是反向的坑——历史记录里的旧版本号本身就该留着。
+
+#### 验证
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 全仓打包 | `mvn -B -fae -DskipTests clean package` | 76 模块 SUCCESS，4 分 43 秒；产物 `asura-tree-1.2.0.jar`、`asura-restful-1.2.0.jar` |
+| 真机冒烟（restful） | `java -jar asura-restful-1.2.0.jar` | 8141 起，`/api/health` 回显 `"version":"1.2.0"` |
+| OpenAPI 版本 | `GET /api/v3/api-docs` | `info.version = 1.2.0` |
+| jar 内配置 | `unzip -p ... BOOT-INF/classes/application.yaml` | `version: 1.2.0`，4.19 的资源过滤在正式版上生效 |
+| 真机冒烟（tree） | `java -jar asura-tree-1.2.0.jar` | 8185 起，`GET /api/tree/demo` 正常返回树结构 |
+
+#### tag 与后续
+
+- tag：`v1.2.0`（annotated，说明包含 CI 三个修复与 bom 拆环的摘要）。
+- 推 tag 后 CI 会跟着跑一次全量 `verify`。
+- 后续开发从 `1.3.0-SNAPSHOT` 起，文档产物名同步改为 `-1.3.0-SNAPSHOT.jar`（60 个文件 76 处）。
 
 ## 5. 全局待确认
 

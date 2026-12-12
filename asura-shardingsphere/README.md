@@ -91,7 +91,7 @@ asura:
 
 ```bash
 mvn -B -pl asura-shardingsphere -am -DskipTests=true package
-java -jar asura-shardingsphere/target/asura-shardingsphere-1.2.0.jar \
+java -jar asura-shardingsphere/target/asura-shardingsphere-1.3.0-SNAPSHOT.jar \
      --spring.profiles.active=sharding-tables
 ```
 
