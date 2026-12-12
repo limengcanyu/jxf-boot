@@ -1,4 +1,4 @@
-package org.asura.completablefuture.common.exception;
+package org.asura.completablefuture.exception;
 
 /**
  * 异步任务超时。单列一个类型，调用方可以只对超时做降级。

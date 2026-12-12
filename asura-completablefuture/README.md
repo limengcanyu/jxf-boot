@@ -9,7 +9,13 @@
 | `config/AsyncExecutorConfig` | 虚拟线程执行器 + 有界平台线程池两个 Bean |
 | `service/AsyncOrchestrator` | `call` / `parallel` / `anyOf` / `serial` 四种编排 |
 | `service/DemoRemoteService` | 模拟三个下游调用（80ms / 100ms / 60ms） |
-| `web/AggregationController` | `GET /api/products/{id}` 并行聚合 |
+| `controller/AggregationController` | `GET /api/products/{id}` 并行聚合 |
+| `dto/` | `Product` / `Stock` / `Review` / `ProductDetail`——响应体与下游数据结构 |
+| `exception/` | `AsyncTaskException` / `AsyncTimeoutException`，都保留原始 cause |
+
+包结构按职责分层：`controller` 只做路由与组装，`service` 放编排，`dto` 放数据结构，`exception` 单独成包。
+本模块**不提供统一异常出口**：它是纯编排示例，异常按 Boot 默认处理（`AsyncTaskException` 会变成 500）。
+需要统一错误码的，看 `asura-camunda` 的 `exception/GlobalExceptionHandler`。
 
 ```java
 List<T> results = orchestrator.parallel(tasks, Duration.ofSeconds(2));
@@ -42,7 +48,13 @@ curl http://localhost:8187/api/products/1
 ## 测试
 
 ```bash
-mvn -pl asura-completablefuture -am test
+mvn -pl asura-completablefuture test
 ```
 
-纯单元测试 10 条，约 2.5 秒：返回值、异常传播、超时中断、并行顺序、并行失败、整体超时、最快成功、跳过失败、全部失败、串行依赖。
+单元测试 14 条，约 3 秒：
+
+- `AsyncOrchestratorTest`（10 条）：返回值、异常传播、超时中断、并行顺序、并行失败、整体超时、最快成功、跳过失败、全部失败、串行依赖。
+- `AggregationControllerTest`（2 条）：三块数据顺序正确；`costMillis < 240ms`，串行实现会立刻变红。
+- `AsyncExecutorConfigTest`（2 条）：虚拟线程执行器提交的任务 `isVirtual()` 为真；平台线程池核心 8 / 最大 32 / 队列 200 / `CallerRunsPolicy`——这些参数被改成无界队列或 `AbortPolicy`，系统在压力下就不是反压而是 OOM 或丢任务。
+
+HTTP 层用 `mvn -pl asura-completablefuture -am verify -Pintegration`，`AggregationApiIT` 3 条：字段名与顺序稳定、`costMillis` 反映并行、路径参数非数字返回 400（不是 500）。

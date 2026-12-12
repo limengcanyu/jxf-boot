@@ -1,10 +1,11 @@
-package org.asura.completablefuture.web;
+package org.asura.completablefuture.controller;
 
+import org.asura.completablefuture.dto.Product;
+import org.asura.completablefuture.dto.ProductDetail;
+import org.asura.completablefuture.dto.Review;
+import org.asura.completablefuture.dto.Stock;
 import org.asura.completablefuture.service.AsyncOrchestrator;
 import org.asura.completablefuture.service.DemoRemoteService;
-import org.asura.completablefuture.service.DemoRemoteService.Product;
-import org.asura.completablefuture.service.DemoRemoteService.Review;
-import org.asura.completablefuture.service.DemoRemoteService.Stock;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -30,13 +31,12 @@ public class AggregationController {
         this.remote = remote;
     }
 
-    public record ProductDetail(Product product, Stock stock, List<Review> reviews, long costMillis) {
-    }
-
     @GetMapping("/{id}")
     public ProductDetail detail(@PathVariable Long id) {
         long start = System.currentTimeMillis();
 
+        // 三个下游返回类型不同，parallel 只接受同类型任务，因此统一按 Object 收、
+        // 再按提交顺序取——顺序由 parallel 保证（结果与完成先后无关），最后由 ProductDetail 落地类型
         List<Supplier<Object>> tasks = List.of(
                 () -> remote.queryProduct(id),
                 () -> remote.queryStock(id),

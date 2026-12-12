@@ -3361,7 +3361,74 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
 README 43 行，内容基本准确，仅两处与实测不符，已改：`curl` 端口 8080 → 8187；
 启动命令 `mvn -pl ... -am spring-boot:run` → 先 `-am install -DskipTests` 再单独 `spring-boot:run`
 （`-am` 配 `spring-boot:run` 会把根聚合 pom 拉进执行范围，报 `Unable to find a suitable main class`）。
-其 `web/` 目录尚未按约定改为 `controller/`，留待正式整改时一并处理。
+结构整改已在 **4.13** 完成（`web/` → `controller/`，`common/exception` → `exception/`，响应体抽到 `dto/`）。
+
+### 4.13 asura-completablefuture 六步收口（已完成）
+
+全仓最后一个没走六步的模块。7 个主类 529 行，底子不差：执行器配置、超时与取消的处理都是对的，
+10 条测试也有真断言。问题集中在结构与覆盖面上。
+
+#### 审计结论
+
+**没有真 bug。** 逐条看过 `supply` / `call` / `parallel` / `anyOf` / `serial` 与两个执行器：
+
+- `supply` 自己持有执行线程引用、取消时补 `interrupt()`——避开 `supplyAsync` + `cancel(true)` 不中断的坑；
+- `parallel` 用 `allOf(...).get(timeout)` 做整体超时，超时/失败/中断三条路径都 `cancelAll`；
+- `anyOf` 没用 `CompletableFuture.anyOf`（它会把"第一个失败"当成结果），而是 `whenComplete` 挑第一个成功，
+  `remaining` 计数只在全部失败时收口；
+- `ioExecutor` 的核心 8 / 最大 32 / `ArrayBlockingQueue(200)` / `CallerRunsPolicy` 四项参数互相配套，
+  队列有界才谈得上反压。
+
+结构问题四条：`web/` 目录名不在第 7 条骨架里；`common/exception/` 是 `common` 下的混装包；
+`ProductDetail` 这个响应体以内部 record 形式写在 controller 里；`Product` / `Stock` / `Review`
+作为下游数据结构挂在 `DemoRemoteService` 内部，导致 controller 要 `import service.DemoRemoteService.Product`
+这种方向倒错的引用。
+
+覆盖问题：`AggregationController` 与两个执行器一条测试都没有，HTTP 层完全没测。
+
+#### 结构归位（第 5 步）
+
+| 原位置 | 新位置 |
+| --- | --- |
+| `web/AggregationController` | `controller/` |
+| `common/exception/AsyncTaskException`、`AsyncTimeoutException` | `exception/` |
+| `AggregationController.ProductDetail`（内部 record） | `dto/ProductDetail` |
+| `DemoRemoteService.Product/Stock/Review`（内部 record） | `dto/Product`、`dto/Stock`、`dto/Review` |
+
+最后一条是顺手修掉的方向问题：把下游数据结构放进 `dto` 后，依赖方向变成
+`controller → service → dto`，controller 不再反向引用 service 的内部类型。
+
+#### 保留 `List<Object>` + 按位置取
+
+聚合接口三路返回类型不同（`Product` / `Stock` / `List<Review>`），而 `parallel` 的签名是
+`List<Supplier<T>>`——同类型。给异构并行单独造一套 API 不值得，所以保持"按 `Object` 收、按提交顺序取"，
+在代码里写明顺序由 `parallel` 保证（结果与完成先后无关），最终由 `ProductDetail` 落地类型。
+这是取舍不是遗漏。
+
+#### 测试（第 2 步 + 第 3 步）
+
+10 条 → 17 条，**新增的 7 条全是"能算错的地方"**：
+
+| 测试类 | 条数 | 钉住什么 |
+| --- | --- | --- |
+| `AsyncOrchestratorTest` | 10（原有） | 返回值、异常 cause、超时中断、并行顺序、并行失败、整体超时、最快成功、跳过失败、全部失败、串行依赖 |
+| `AggregationControllerTest` | 2（新增） | 三块数据顺序正确；`costMillis < 240ms`——串行实现必然 ≥ 240ms，立刻变红 |
+| `AsyncExecutorConfigTest` | 2（新增） | 虚拟线程执行器提交的任务 `isVirtual()` 为真；平台线程池四项参数（队列改成无界、拒绝策略改成 `AbortPolicy` 都会红） |
+| `AggregationApiIT` | 3（新增） | 字段名与顺序稳定（改 record 字段名立刻红）、`costMillis` 反映并行、路径参数非数字返回 400 而不是 500 |
+
+`costMillis < 240` 这条是值钱的一条：它是"并行是否真的并行了"的唯一可观测证据，而且不依赖 sleep 猜测——
+三个下游的延迟是固定的 80/100/60ms。
+
+#### 明确不做的事
+
+**不补统一异常出口。** 本模块定位是编排写法示例，异常按 Boot 默认处理；需要错误码规范的看
+`asura-camunda` 的 `exception/GlobalExceptionHandler`。README 里写明了这一点，避免读者以为"每个模块都必须有"。
+
+#### 验证
+
+- `mvn -pl asura-completablefuture verify -Pintegration`：4 类 17 条全绿（14 单元 + 3 集成）。
+- `./scripts/check-module-structure.sh asura-completablefuture`：合规。
+- 真机 8187：`GET /api/products/1` 返回三路聚合，`costMillis` 107。
 
 ## 5. 全局待确认
 
