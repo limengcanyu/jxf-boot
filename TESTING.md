@@ -80,6 +80,8 @@
    `package` 声明与目录不一致（编译不报错，最难发现）、测试辅助类失去归属（统一进 `testsupport`）。
    这两条已随 `verify` 自动执行（根 pom 的 `structure-check-*` profile），`mvn install`
    跑通即代表检查通过；只改文档时用 `-Dstructure.check.skip=true` 跳过。
+11. 加了测试吗？跑 `./scripts/check-empty-tests.sh`：`@Test` 方法体里除注释外一个语句都没有就报
+   （不限于方法名叫 `contextLoads`）。这条也随 `verify` 自动执行，理由见第 7 节第一条反模式。
 
 ## 7. 反模式
 
@@ -494,7 +496,16 @@
   否则 `expectNext(1L,2L,3L).verifyComplete()` 会被上一个用例的残留打破；
   **测试数据的长度要跟 DDL 对齐**，`it-<uuid>@example.com` 是 51 字符，`VARCHAR(50)` 上首跑就红 11 条，改列宽或缩短邮箱都行，
   但必须有一处明确约束。
-- 其余模块的空壳测试，随模块优化逐个处理。
+- **空壳测试已清零（`@SpringBootTest` + 空 `contextLoads`）**：全仓扫出 7 个，全部是脚手架生成的
+  `Asura*ApplicationTests`，逐个核对后删除而非改写——所在模块都已有
+  `@SpringBootTest(webEnvironment = RANDOM_PORT)` 的真 IT（`AsuraKnife4jIT`、`AsuraSkywalkingIT`、
+  `AsuraRestfulIT`、`AspectOrderIT`/`AuditAspectIT`/`ValidationEndpointIT`、`ExportIT`/`ExcelImportIT`、
+  `AsuraAiAlibabaIT`、camunda 的三个流程 IT），空壳只是把同一个上下文在 `test` 阶段再起一遍、不带任何断言。
+  删掉的 7 个类：camunda、knife4j、skywalking、restful、basic、fastexcel、ai-alibaba 各一个。
+  连带影响：这 7 个模块 `mvn test` 现在 0 条用例（camunda 的 test 阶段耗时从十几秒降到 2 秒），
+  **验证命令是 `mvn -pl <module> verify -Pintegration`**，不要因为 `mvn test` 是绿的就以为改对了。
+  口径已固化成 `scripts/check-empty-tests.sh --strict`（判据是"`@Test` 方法体里除注释外没有任何语句"，
+  不看方法名），随 `verify` 自动执行；反向验证过：临时放回一个空 `contextLoads` 立刻红。
 - `asura-webflux`：已整改完成，可作为"响应式/背压"场景的参考样例。36 条单元 + 9 条 `StreamApiIT`
   （无容器，真起 Netty + `RANDOM_PORT`）。三个值得复用的手法：①**测背压要能"只请求 n 条然后停住"**，
   reactor-test 3.8 之后没有 `AssertSubscriber` 了，`BaseSubscriber.request(long)` 又是 `protected`，

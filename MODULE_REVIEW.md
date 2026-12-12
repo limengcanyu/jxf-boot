@@ -3706,6 +3706,68 @@ C 档两处的细节：
 - 仓库里不放"看起来像真口令"的字符串：演示证书用 `changeit`，演示账号用 `demo-*` 前缀，
   不出现个人姓名或常用口令组合。
 
+### 4.18 空壳测试清零（已完成）
+
+#### 起由
+
+`TESTING.md` 第 8 节最后一条"其余模块的空壳测试，随模块优化逐个处理"，是那一节里唯一没有定论的。
+逐模块优化从 4.1 做到 4.13，确实每做一个模块就顺手改了它的测试，但"还剩哪些"从来没人清点过。
+
+#### 清点
+
+全仓 320 个测试文件、71 个有测试的模块，按"`@SpringBootTest` + 方法体为空的 `contextLoads`"筛，
+命中 7 个，全是脚手架生成的 `Asura*ApplicationTests`：
+
+| 模块 | 同模块已有的真 IT |
+| :--- | :--- |
+| `asura-camunda` | `HttpApiIT`（RANDOM_PORT 起 Tomcat）、`LeaveApprovalFlowIT`、`OrderProcessIT` |
+| `asura-knife4j` | `AsuraKnife4jIT`（断言 `/v3/api-docs` 真能生成） |
+| `asura-skywalking` | `AsuraSkywalkingIT`（断言 `/api/trace` 自报 `AGENT_MISSING`） |
+| `asura-restful` | `AsuraRestfulIT` |
+| `asura-basic` | `AspectOrderIT`、`AuditAspectIT`、`ValidationEndpointIT` |
+| `asura-fastexcel` | `ExportIT`、`ExcelImportIT` |
+| `asura-ai-alibaba` | `AsuraAiAlibabaIT` |
+
+所以处置是**全部删除，不改成"有断言的上下文测试"**。理由：这 7 个模块的 IT 已经真起上下文并断言业务结果，
+把空壳改成"断言某个 bean 存在"仍然要在 `test` 阶段起一遍容器（camunda 一次十几秒），
+而它的价值已经被 IT 覆盖——`TESTING.md` 第 7 节第一条反模式说的就是这个。
+
+#### 代价与约定
+
+删掉后这 7 个模块在 `mvn test` 下 0 条用例，surefire 静默跳过、构建照旧绿。这会带来一个真实风险：
+改完 camunda 的流程定义，`mvn test` 秒过，看起来像"没问题"。
+所以 `TESTING.md` 第 8 节那条改写成了明确提示：**这些模块的验证命令是 `mvn -pl <module> verify -Pintegration`**。
+
+#### 把口径固化成脚本
+
+新增 `scripts/check-empty-tests.sh`：扫 `asura-*/src/test` 下所有 `.java`，
+找带 `@Test` 注解、方法体里除注释外一个语句都没有的方法。判据不看方法名——
+`contextLoads` 只是最常见的写法，空方法叫什么名字都一样没价值。
+
+写这个脚本踩了两个坑，都是"正则看着对、实际误判"：
+
+1. **注释里的 `}` 会打断方法体判断**。`asura-tree` 的 `nullBodyIsRejected` 方法开头是两行注释，
+   其中一句写着"请传 `{}`"，按括号深度扫时被当成方法体结束，于是一个有 3 条断言的方法被报成空壳。
+   修法：整行注释先跳过，不参与括号计数。
+2. **`@DisplayName` 会盖掉 `@Test`**。最初往上找"最近一个注解"判断是不是 `@Test`，
+   而实际写法是 `@Test` 在上、`@DisplayName` 在下，结果每条带 `@DisplayName` 的用例都被跳过——
+   这属于"假绿"：脚本不报错，但其实什么也没查。修法：遍历整个注解块，只要块里出现过 `@Test` 就算。
+
+#### 接进 verify
+
+根 `pom.xml` 的 `exec-maven-plugin` 加第三个 execution `check-empty-tests`，与骨架包、端口对账同级，
+同样受 `structure.check.skip` 控制。反向验证：临时放回一个空 `contextLoads` 的测试类，
+`mvn -N verify` 退出码 1 并指出文件与行号；删除后恢复 SUCCESS。
+
+#### 验证
+
+| 项 | 结果 |
+| --- | :--- |
+| `./scripts/check-empty-tests.sh --strict` | 扫描 320 个测试文件，0 命中 |
+| 7 个模块 `mvn test` | BUILD SUCCESS，剩余用例全绿（basic 55 / fastexcel 15 / knife4j 10 / restful 30 / skywalking 28 / ai-alibaba 55；camunda 无 test 阶段用例） |
+| 全仓 `mvn test` | 180 个测试类 / 909 条用例，零失败（原 187 / 916，各减 7） |
+| `mvn -N verify` | 三个检查全部执行并 SUCCESS |
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

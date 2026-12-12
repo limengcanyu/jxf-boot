@@ -219,15 +219,17 @@ asura-boot (父 POM，parent = spring-boot-starter-parent 4.2.0)
 ./scripts/check-module-structure.sh                # 全仓（按文件名判包）
 ./scripts/check-module-structure.sh asura-kafka    # 单模块，0 违规才返回 0
 ./scripts/check-skeleton-packages.sh --strict      # 全仓（按包名判包），有命中返回 1
+./scripts/check-empty-tests.sh --strict           # 全仓（@Test 方法体为空），有命中返回 1
 ```
 
-两个脚本分工：前者查"这个类有没有放进它该在的包"，后者查"这个包该不该存在"。
-1.1.0 周期已把黑名单清零（71 个模块 0 处命中）。
+脚本分工：`check-module-structure.sh` 查"这个类有没有放进它该在的包"；
+`check-skeleton-packages.sh` 查"这个包该不该存在"；`check-empty-tests.sh` 查"这条测试有没有断言"。
+1.1.0 周期已把三项清零：黑名单 71 个模块 0 命中，空壳测试 320 个测试文件 0 命中。
 
-**两个脚本已接进 `verify`**：根 `pom.xml` 里 `structure-check-mac` / `structure-check-unix`
-两个 profile 按操作系统自动激活，`check-skeleton-packages.sh --strict` 与 `check-doc-ports.sh`
-在根模块各跑一次（`inherited=false`，不会 75 个模块各跑一遍）。所以 `mvn verify`、`mvn install`
-默认就会拦下这两个问题，不需要额外记命令。
+**三个检查已接进 `verify`**：根 `pom.xml` 里 `structure-check-mac` / `structure-check-unix`
+两个 profile 按操作系统自动激活，`check-skeleton-packages.sh --strict`、`check-doc-ports.sh`
+与 `check-empty-tests.sh --strict` 在根模块各跑一次（`inherited=false`，不会 75 个模块各跑一遍）。
+所以 `mvn verify`、`mvn install` 默认就会拦下这三类问题，不需要额外记命令。
 
 - 只改文档、想跳过：`-Dstructure.check.skip=true`。
 - Windows：`os family` 不是 mac/unix，两个 profile 都不激活，构建照旧。

@@ -12,7 +12,7 @@ Spring Boot 的 HTTPS 示例：服务端挂自签证书，客户端用独立信�
 ## 2. 运行前提
 
 仓库里已经带了 `keystore.p12`（服务端私钥 + 证书）与 `truststore.p12`（只有证书），
-口令都是 `changeit`，可以直接跑：
+口令都是 `changeit`（Java 生态的通用演示口令，只为本地开箱即跑），可以直接跑：
 
 ```bash
 mvn -pl asura-ssl -am clean package -DskipTests=true
