@@ -78,6 +78,8 @@
 10. 挪过包吗？挪完跑 `./scripts/check-skeleton-packages.sh --strict`（禁止 `support`/`common`/`api`）
    与包路径一致性检查。挪包的连带影响有三处：测试类与被测主类同包可见性（不跟着走就编译失败）、
    `package` 声明与目录不一致（编译不报错，最难发现）、测试辅助类失去归属（统一进 `testsupport`）。
+   这两条已随 `verify` 自动执行（根 pom 的 `structure-check-*` profile），`mvn install`
+   跑通即代表检查通过；只改文档时用 `-Dstructure.check.skip=true` 跳过。
 
 ## 7. 反模式
 

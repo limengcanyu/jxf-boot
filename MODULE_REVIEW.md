@@ -3623,6 +3623,11 @@ mvn -B versions:set -DnewVersion=1.0.0 -DprocessAllModules -DgenerateBackupPoms=
 骨架包检查通过：71 个模块无禁止包。
 ```
 
+脚本已接进 `verify`：根 pom 的 `structure-check-mac` / `structure-check-unix` 两个 profile
+按 OS 自动激活（Maven 的 os family 里 macOS 是 `mac`、Linux 是 `unix`，一个 activation 只能写一个，
+所以拆成两个，配置共用 `pluginManagement` 里的一份），`inherited=false` 保证只在根模块跑一次。
+跳过用 `-Dstructure.check.skip=true`——`-P` 关不掉条件激活的 profile，这一点实测过。
+
 #### 验证
 
 | 项 | 结果 |

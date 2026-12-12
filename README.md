@@ -66,6 +66,9 @@ mvn -B -pl <module> -am verify -Pintegration       # 集成测试（Testcontaine
 mvn -B -fae -Dmaven.test.failure.ignore=true test  # 全仓，8 分钟左右
 ```
 
+`verify` 阶段还会自动跑两个结构检查（骨架包黑名单、文档端口对账），在 macOS / Linux 上默认生效，
+只改文档时用 `-Dstructure.check.skip=true` 跳过。
+
 当前基线：**187 个测试类 / 916 条用例**。全仓命令带 `-fae` 时 `BUILD SUCCESS` 不代表全绿，要另查：
 
 ```bash

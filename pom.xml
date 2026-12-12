@@ -119,6 +119,10 @@
              annotationProcessorPaths 里的 path 不支持从 dependencyManagement 解析版本，只能引用属性 -->
         <spring-boot.version>4.2.0</spring-boot.version>
         <maven.surefire.plugin.version>3.6.1</maven.surefire.plugin.version>
+        <!-- 结构检查脚本的执行器：只在根模块跑一次，见 <profiles> 里的 structure-check -->
+        <exec.maven.plugin.version>3.5.0</exec.maven.plugin.version>
+        <!-- 结构检查默认开；-Dstructure.check.skip=true 可跳过（比如只改文档时） -->
+        <structure.check.skip>false</structure.check.skip>
     </properties>
 
     <dependencyManagement>
@@ -211,6 +215,50 @@
     </dependencies>
 
     <build>
+        <pluginManagement>
+            <plugins>
+                <!-- 结构检查执行器：配置写在 management 里，由 structure-check-mac / -unix
+                     两个 profile 激活。inherited=false 保证只在根模块跑一次（否则 75 个模块各跑一遍）。 -->
+                <plugin>
+                    <groupId>org.codehaus.mojo</groupId>
+                    <artifactId>exec-maven-plugin</artifactId>
+                    <version>${exec.maven.plugin.version}</version>
+                    <inherited>false</inherited>
+                    <executions>
+                        <execution>
+                            <id>check-skeleton-packages</id>
+                            <phase>verify</phase>
+                            <goals>
+                                <goal>exec</goal>
+                            </goals>
+                            <configuration>
+                                <skip>${structure.check.skip}</skip>
+                                <executable>bash</executable>
+                                <arguments>
+                                    <argument>${project.basedir}/scripts/check-skeleton-packages.sh</argument>
+                                    <argument>--strict</argument>
+                                </arguments>
+                            </configuration>
+                        </execution>
+                        <execution>
+                            <id>check-doc-ports</id>
+                            <phase>verify</phase>
+                            <goals>
+                                <goal>exec</goal>
+                            </goals>
+                            <configuration>
+                                <skip>${structure.check.skip}</skip>
+                                <executable>bash</executable>
+                                <arguments>
+                                    <argument>${project.basedir}/scripts/check-doc-ports.sh</argument>
+                                </arguments>
+                            </configuration>
+                        </execution>
+                    </executions>
+                </plugin>
+            </plugins>
+        </pluginManagement>
+
         <plugins>
             <!-- https://mvnrepository.com/artifact/org.apache.maven.plugins/maven-compiler-plugin -->
             <plugin>
@@ -290,6 +338,46 @@
                                 </goals>
                             </execution>
                         </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+
+        <!-- 结构检查：Unix 环境下随 verify 自动生效，不需要人记命令。
+             Maven 的 os family 里 macOS 是 mac、Linux 是 unix，一个 activation 只能写一个，
+             所以拆成两个 profile，共用 pluginManagement 里的同一份配置。
+             Windows 上两者都不激活，构建照旧。 -->
+        <profile>
+            <id>structure-check-mac</id>
+            <activation>
+                <os>
+                    <family>mac</family>
+                </os>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <inherited>false</inherited>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+
+        <profile>
+            <id>structure-check-unix</id>
+            <activation>
+                <os>
+                    <family>unix</family>
+                </os>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <inherited>false</inherited>
                     </plugin>
                 </plugins>
             </build>

@@ -222,7 +222,16 @@ asura-boot (父 POM，parent = spring-boot-starter-parent 4.2.0)
 ```
 
 两个脚本分工：前者查"这个类有没有放进它该在的包"，后者查"这个包该不该存在"。
-1.1.0 周期已把黑名单清零（71 个模块 0 处命中），`--strict` 可直接接进构建。
+1.1.0 周期已把黑名单清零（71 个模块 0 处命中）。
+
+**两个脚本已接进 `verify`**：根 `pom.xml` 里 `structure-check-mac` / `structure-check-unix`
+两个 profile 按操作系统自动激活，`check-skeleton-packages.sh --strict` 与 `check-doc-ports.sh`
+在根模块各跑一次（`inherited=false`，不会 75 个模块各跑一遍）。所以 `mvn verify`、`mvn install`
+默认就会拦下这两个问题，不需要额外记命令。
+
+- 只改文档、想跳过：`-Dstructure.check.skip=true`。
+- Windows：`os family` 不是 mac/unix，两个 profile 都不激活，构建照旧。
+- 注意 `-P` 关不掉条件激活的 profile，要跳过只能用上面那个属性。
 
 ## 5. 核心技术栈版本
 
