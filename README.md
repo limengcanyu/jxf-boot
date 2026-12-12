@@ -80,6 +80,8 @@ grep -rnE "^\s*port:|server\.port" asura-*/src/main/resources/application*
 mvn -B -pl <module> -am test                       # 单元测试，秒级
 mvn -B -pl <module> -am verify -Pintegration       # 集成测试（Testcontainers 起中间件）
 mvn -B -fae -Dmaven.test.failure.ignore=true test  # 全仓，8 分钟左右
+mvn -B verify -Pcoverage -Pintegration             # 全量 + 覆盖率，约 1 小时
+./scripts/coverage-summary.sh                      # 覆盖率汇总：全局数字 + 按模块排序
 ```
 
 `verify` 阶段还会自动跑三个结构检查（骨架包黑名单、文档端口对账、空壳测试），在 macOS / Linux 上默认生效，
@@ -89,13 +91,15 @@ mvn -B -fae -Dmaven.test.failure.ignore=true test  # 全仓，8 分钟左右
 
 | Job | 内容 | 触发 |
 | :--- | :--- | :--- |
-| `structure` | 装 bom + 三项结构检查，几十秒出结果 | 每次 push / PR |
-| `full` | 全量 `verify -Pintegration`（单测 + Testcontainers 集成，失败时上传报告） | 每次 push / PR |
+| `structure` | 三项结构检查，几十秒出结果 | 每次 push / PR |
+| `full` | 全量 `verify -Pintegration -Pcoverage`（单测 + Testcontainers 集成 + 覆盖率门槛，失败时上传报告） | 每次 push / PR |
 
 CI 用 ubuntu runner：它有原生 Docker，Testcontainers 的集成测试能真跑；本地 macOS 上
 `-Pintegration` 也能跑，但需要 Docker Desktop 在运行。
 
-当前基线：**180 个测试类 / 909 条用例**。全仓命令带 `-fae` 时 `BUILD SUCCESS` 不代表全绿，要另查：
+当前基线：**180 个测试类 / 909 条用例**；全量口径（含集成）**302 类 / 1474 条**，
+行覆盖率 **76.43%**。覆盖率为什么有两个口径、门槛怎么抬，见 `TESTING.md` 第 9 节。
+全仓命令带 `-fae` 时 `BUILD SUCCESS` 不代表全绿，要另查：
 
 ```bash
 grep -E "Tests run:.*(Failures: [1-9]|Errors: [1-9])" <log>

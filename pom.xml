@@ -123,6 +123,9 @@
         <exec.maven.plugin.version>3.5.0</exec.maven.plugin.version>
         <!-- 结构检查默认开；-Dstructure.check.skip=true 可跳过（比如只改文档时） -->
         <structure.check.skip>false</structure.check.skip>
+        <!-- 覆盖率采集：0.8.14 起官方支持 Java 25，0.8.16 支持到 Java 27。
+             默认不采（会拖慢 10% 左右），-Pcoverage 才开。 -->
+        <jacoco.version>0.8.16</jacoco.version>
     </properties>
 
     <dependencyManagement>
@@ -1100,6 +1103,13 @@
                         </execution>
                     </executions>
                 </plugin>
+
+                <!-- 覆盖率：具体绑定写在 <profiles> 的 coverage 里，这里只统一定版本 -->
+                <plugin>
+                    <groupId>org.jacoco</groupId>
+                    <artifactId>jacoco-maven-plugin</artifactId>
+                    <version>${jacoco.version}</version>
+                </plugin>
             </plugins>
         </pluginManagement>
 
@@ -1179,6 +1189,54 @@
                                 <goals>
                                     <goal>integration-test</goal>
                                     <goal>verify</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+
+        <!-- 覆盖率：mvn verify -Pcoverage（要含集成测试就再加 -Pintegration）
+             不放进默认构建的原因：jacoco agent 会让测试慢 10% 左右，
+             而日常改一个模块时没人看覆盖率。CI 的 full job 会带它。
+             单测与集成测试各写一份 exec，verify 阶段合并后再出报告。 -->
+        <profile>
+            <id>coverage</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.jacoco</groupId>
+                        <artifactId>jacoco-maven-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>prepare-agent</id>
+                                <goals>
+                                    <goal>prepare-agent</goal>
+                                </goals>
+                                <!-- 若有人已在命令行传了 argLine，@{} 这个 late-binding 写法能保留它 -->
+                                <configuration>
+                                    <argLine>@{argLine} -Xmx1g</argLine>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>prepare-agent-integration</id>
+                                <goals>
+                                    <goal>prepare-agent-integration</goal>
+                                </goals>
+                                <!-- 单测与集成测试写同一个 exec，agent 默认 append。
+                                     两个 goal 都往 argLine 属性写，后执行的会覆盖前一个；
+                                     让它们指向同一文件后，这个覆盖就不再影响数据落到哪。 -->
+                                <configuration>
+                                    <destFile>${project.build.directory}/jacoco.exec</destFile>
+                                    <append>true</append>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>report</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>report</goal>
                                 </goals>
                             </execution>
                         </executions>

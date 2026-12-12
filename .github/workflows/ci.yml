@@ -50,9 +50,10 @@ jobs:
         run: mvn -B -ntp -N -DskipTests verify
 
   full:
-    name: 全量验证（单测 + 集成测试）
+    name: 全量验证（单测 + 集成测试 + 覆盖率）
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # 本地带插桩跑是 1 小时 02 分，runner 的 2 核比本机慢，留足余量
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@v5
 
@@ -79,10 +80,38 @@ jobs:
 
       # -fae：某个模块红了也继续跑完，一次拿到全部失败清单，不用修一个推一次。
       # 不加 -Dmaven.test.failure.ignore=true：那样 BUILD SUCCESS 会掩盖红灯。
-      - name: 全量 verify（含集成测试）
+      # -Pcoverage：单测与集成测试的数据写同一个 jacoco.exec，verify 阶段出报告。
+      - name: 全量 verify（含集成测试，采集覆盖率）
         run: |
           set -o pipefail
-          mvn -B -ntp -fae verify -Pintegration 2>&1 | tee /tmp/verify.log
+          mvn -B -ntp -fae verify -Pintegration -Pcoverage 2>&1 | tee /tmp/verify.log
+
+      # 覆盖率不进 Maven 的失败判定（技术原因见 TESTING.md 第 9 节），
+      # 而由脚本统一算全局数字：一是能按模块排出"谁只有浅层测试"，
+      # 二是门槛值集中在一个地方，抬门槛时只改这里。
+      - name: 覆盖率汇总
+        if: success()
+        run: |
+          chmod +x scripts/coverage-summary.sh
+          ./scripts/coverage-summary.sh --min-lines 50 --verbose | tee /tmp/cov.txt
+          {
+            echo "### 覆盖率（单测 + 集成测试）"
+            echo '```'
+            cat /tmp/cov.txt
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
+          # 护栏，不是目标：1.3.0 起点是 76.43%，这里留一个多点的余量容忍
+          # 执行顺序带来的抖动。只许往上抬，抬之前先看 MODULE_REVIEW 第 4.25 节。
+          ./scripts/coverage-summary.sh --fail-under 75
+
+      - name: 上传覆盖率数据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: '*/target/site/jacoco/jacoco.xml'
+          retention-days: 7
+          if-no-files-found: ignore
 
       # 失败时把"哪个模块、哪条用例"直接写进 Summary。
       # 76 个模块的日志在网页上翻起来很费劲，而 Summary 会留在运行页顶部。
