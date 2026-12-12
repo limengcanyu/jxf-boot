@@ -1,6 +1,6 @@
 package org.asura.batch.web;
 
-import org.asura.batch.support.exception.ApiException;
+import org.asura.batch.exception.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;

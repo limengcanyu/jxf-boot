@@ -5,7 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.List;
 import org.asura.webflux.domain.RoomProfile;
-import org.asura.webflux.support.exception.RoomNotFoundException;
+import org.asura.webflux.exception.RoomNotFoundException;
 import org.junit.jupiter.api.Test;
 
 class RoomCatalogTest {

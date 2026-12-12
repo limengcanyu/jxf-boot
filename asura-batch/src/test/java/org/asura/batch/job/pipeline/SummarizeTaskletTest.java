@@ -5,8 +5,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
-import org.asura.batch.job.pipeline.support.WorkFiles;
-import org.asura.batch.support.ChunkContexts;
+import org.asura.batch.job.pipeline.WorkFiles;
+import org.asura.batch.testsupport.ChunkContexts;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.batch.core.scope.context.ChunkContext;

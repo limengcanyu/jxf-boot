@@ -1,7 +1,7 @@
 package org.asura.redis.config;
 
 import org.asura.redis.listener.CacheInvalidationListener;
-import org.asura.redis.support.RedisKeys;
+import org.asura.redis.RedisKeys;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.cache.annotation.CachingConfigurer;
 import org.springframework.cache.annotation.EnableCaching;

@@ -12,9 +12,9 @@ import org.asura.ai.alibaba.config.AiProperties;
 import org.asura.ai.alibaba.entity.VectorDocument;
 import org.asura.ai.alibaba.entity.VectorMatch;
 import org.asura.ai.alibaba.service.VectorStoreService;
-import org.asura.ai.alibaba.support.CosineSimilarity;
-import org.asura.ai.alibaba.support.ResilientStore;
-import org.asura.ai.alibaba.support.TextVectorizer;
+import org.asura.ai.alibaba.util.CosineSimilarity;
+import org.asura.ai.alibaba.service.ResilientStore;
+import org.asura.ai.alibaba.service.TextVectorizer;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 

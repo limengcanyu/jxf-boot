@@ -5,7 +5,7 @@ import org.asura.mybatis.plus.domain.UserStatus;
 import org.asura.mybatis.plus.service.UserService;
 import org.asura.mybatis.plus.service.dto.CreateUserCommand;
 import org.asura.mybatis.plus.service.dto.UpdateUserCommand;
-import org.asura.mybatis.plus.support.PageResult;
+import org.asura.mybatis.plus.service.dto.PageResult;
 import org.asura.mybatis.plus.web.dto.CreateUserRequest;
 import org.asura.mybatis.plus.web.dto.UpdateUserRequest;
 import org.asura.mybatis.plus.web.dto.UserResponse;

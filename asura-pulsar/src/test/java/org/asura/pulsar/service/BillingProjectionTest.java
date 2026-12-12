@@ -7,7 +7,7 @@ import java.math.BigDecimal;
 import org.asura.pulsar.domain.OrderEvent;
 import org.asura.pulsar.domain.OrderEventType;
 import org.asura.pulsar.domain.OrderStatus;
-import org.asura.pulsar.support.exception.OrderEventRejectedException;
+import org.asura.pulsar.exception.OrderEventRejectedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

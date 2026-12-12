@@ -10,7 +10,7 @@ import javax.sql.DataSource;
 import org.asura.shardingsphere.domain.Customer;
 import org.asura.shardingsphere.service.CustomerService;
 import org.asura.shardingsphere.service.dto.CreateCustomerCommand;
-import org.asura.shardingsphere.support.PhysicalDataSourceRegistry;
+import org.asura.shardingsphere.config.PhysicalDataSourceRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;

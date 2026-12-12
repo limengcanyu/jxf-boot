@@ -6,7 +6,7 @@ import org.asura.mybatisplus.druid.multi.datasource.datasource.Database;
 import org.asura.mybatisplus.druid.multi.datasource.datasource.UseDataSource;
 import org.asura.mybatisplus.druid.multi.datasource.domain.Company;
 import org.asura.mybatisplus.druid.multi.datasource.domain.repository.CompanyRepository;
-import org.asura.mybatisplus.druid.multi.datasource.support.exception.ResourceNotFoundException;
+import org.asura.mybatisplus.druid.multi.datasource.exception.ResourceNotFoundException;
 import org.springframework.stereotype.Service;
 
 @Service

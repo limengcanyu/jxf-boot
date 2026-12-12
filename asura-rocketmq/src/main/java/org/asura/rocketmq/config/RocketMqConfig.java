@@ -5,7 +5,7 @@ import org.apache.rocketmq.client.exception.MQClientException;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.asura.rocketmq.listener.ParcelAlertListener;
 import org.asura.rocketmq.listener.ParcelTraceListener;
-import org.asura.rocketmq.support.MessageTags;
+import org.asura.rocketmq.MessageTags;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;

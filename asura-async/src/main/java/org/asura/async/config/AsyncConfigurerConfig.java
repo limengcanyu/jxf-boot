@@ -1,6 +1,6 @@
 package org.asura.async.config;
 
-import org.asura.async.support.AsyncFailureRecorder;
+import org.asura.async.service.AsyncFailureRecorder;
 import org.springframework.aop.interceptor.AsyncUncaughtExceptionHandler;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Configuration;

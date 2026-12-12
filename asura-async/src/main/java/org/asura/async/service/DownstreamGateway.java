@@ -5,7 +5,7 @@ import org.asura.async.config.AsyncProperties;
 import org.asura.async.domain.CustomerInfo;
 import org.asura.async.domain.ShippingStatus;
 import org.asura.async.domain.StockLevel;
-import org.asura.async.support.TenantContext;
+import org.asura.async.tenant.TenantContext;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 

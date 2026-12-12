@@ -5,7 +5,7 @@ import java.util.List;
 import org.asura.shardingsphere.domain.Customer;
 import org.asura.shardingsphere.domain.repository.CustomerRepository;
 import org.asura.shardingsphere.service.dto.CreateCustomerCommand;
-import org.asura.shardingsphere.support.exception.ResourceNotFoundException;
+import org.asura.shardingsphere.exception.ResourceNotFoundException;
 import org.springframework.stereotype.Service;
 
 /**

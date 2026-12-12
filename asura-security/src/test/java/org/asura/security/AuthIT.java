@@ -1,6 +1,6 @@
 package org.asura.security;
 
-import org.asura.security.support.SecurityTestClient;
+import org.asura.security.testsupport.SecurityTestClient;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

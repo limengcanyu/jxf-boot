@@ -1,7 +1,7 @@
 package org.asura.sse.web.exception;
 
-import org.asura.sse.service.exception.ClientNotFoundException;
-import org.asura.sse.service.exception.OrderNotFoundException;
+import org.asura.sse.exception.ClientNotFoundException;
+import org.asura.sse.exception.OrderNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;

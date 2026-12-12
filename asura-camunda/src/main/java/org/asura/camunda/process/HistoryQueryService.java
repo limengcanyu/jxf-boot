@@ -3,7 +3,7 @@ package org.asura.camunda.process;
 import org.asura.camunda.dto.ActivityView;
 import org.asura.camunda.dto.HistoricTaskView;
 import org.asura.camunda.exception.BizException;
-import org.asura.camunda.common.ErrorCode;
+import org.asura.camunda.ErrorCode;
 import org.camunda.bpm.engine.HistoryService;
 import org.camunda.bpm.engine.history.HistoricActivityInstance;
 import org.camunda.bpm.engine.history.HistoricProcessInstance;

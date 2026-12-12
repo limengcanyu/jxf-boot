@@ -1,6 +1,6 @@
 package org.asura.camunda.exception;
 
-import org.asura.camunda.common.ErrorCode;
+import org.asura.camunda.ErrorCode;
 
 /**
  * 业务异常。只用于可预期、需要返回给调用方的场景；

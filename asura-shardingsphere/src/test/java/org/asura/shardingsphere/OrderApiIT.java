@@ -1,6 +1,6 @@
 package org.asura.shardingsphere;
 
-import org.asura.shardingsphere.support.HttpApi;
+import org.asura.shardingsphere.testsupport.HttpApi;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;

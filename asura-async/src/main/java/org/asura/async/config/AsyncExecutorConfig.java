@@ -1,6 +1,6 @@
 package org.asura.async.config;
 
-import org.asura.async.support.TenantTaskDecorator;
+import org.asura.async.tenant.TenantTaskDecorator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;

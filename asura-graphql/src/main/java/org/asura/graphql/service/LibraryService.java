@@ -5,15 +5,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.asura.graphql.api.dto.StatsResponse;
+import org.asura.graphql.controller.dto.StatsResponse;
 import org.asura.graphql.domain.Author;
 import org.asura.graphql.domain.Book;
 import org.asura.graphql.domain.BookPage;
 import org.asura.graphql.repository.InMemoryAuthorRepository;
 import org.asura.graphql.repository.InMemoryBookRepository;
 import org.asura.graphql.service.dto.AddBookCommand;
-import org.asura.graphql.support.exception.AuthorNotFoundException;
-import org.asura.graphql.support.exception.BookNotFoundException;
+import org.asura.graphql.exception.AuthorNotFoundException;
+import org.asura.graphql.exception.BookNotFoundException;
 import org.springframework.stereotype.Service;
 
 /**

@@ -5,7 +5,7 @@ import java.util.List;
 
 import org.asura.shardingsphere.config.ShardingProperties;
 import org.asura.shardingsphere.service.dto.ShardTableStat;
-import org.asura.shardingsphere.support.PhysicalDataSourceRegistry;
+import org.asura.shardingsphere.config.PhysicalDataSourceRegistry;
 import org.springframework.stereotype.Service;
 
 /**

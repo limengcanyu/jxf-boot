@@ -1,6 +1,6 @@
 package org.asura.ai.alibaba.config;
 
-import org.asura.ai.alibaba.support.ResilientStore;
+import org.asura.ai.alibaba.service.ResilientStore;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;

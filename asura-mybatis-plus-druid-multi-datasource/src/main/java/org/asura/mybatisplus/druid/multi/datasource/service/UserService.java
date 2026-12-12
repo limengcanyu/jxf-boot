@@ -6,7 +6,7 @@ import org.asura.mybatisplus.druid.multi.datasource.datasource.Database;
 import org.asura.mybatisplus.druid.multi.datasource.datasource.UseDataSource;
 import org.asura.mybatisplus.druid.multi.datasource.domain.User;
 import org.asura.mybatisplus.druid.multi.datasource.domain.repository.UserRepository;
-import org.asura.mybatisplus.druid.multi.datasource.support.exception.ResourceNotFoundException;
+import org.asura.mybatisplus.druid.multi.datasource.exception.ResourceNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 

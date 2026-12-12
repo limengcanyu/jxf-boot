@@ -1,6 +1,6 @@
 package org.asura.schedule;
 
-import org.asura.schedule.support.JobExecutionRecorder;
+import org.asura.schedule.service.JobExecutionRecorder;
 import org.asura.test.Wait;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

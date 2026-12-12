@@ -8,7 +8,7 @@ import javax.sql.DataSource;
 
 import org.apache.shardingsphere.driver.api.yaml.YamlShardingSphereDataSourceFactory;
 
-import org.asura.shardingsphere.support.PhysicalDataSourceRegistry;
+import org.asura.shardingsphere.config.PhysicalDataSourceRegistry;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;

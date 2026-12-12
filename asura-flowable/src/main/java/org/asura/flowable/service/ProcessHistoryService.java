@@ -1,7 +1,7 @@
 package org.asura.flowable.service;
 
 import org.asura.flowable.converter.WorkflowViewConverter;
-import org.asura.flowable.service.exception.ProcessInstanceNotFoundException;
+import org.asura.flowable.exception.ProcessInstanceNotFoundException;
 import org.asura.flowable.web.dto.ActivityView;
 import org.asura.flowable.web.dto.TaskHistoryView;
 import org.flowable.engine.HistoryService;

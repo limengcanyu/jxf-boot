@@ -3,7 +3,7 @@ package org.asura.mybatisplus.druid.multi.datasource.web;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import org.asura.mybatisplus.druid.multi.datasource.support.exception.ApiException;
+import org.asura.mybatisplus.druid.multi.datasource.exception.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;

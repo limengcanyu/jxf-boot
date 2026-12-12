@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.asura.mybatisplus.sharding.jdbc.service.dto.ShardTableStat;
-import org.asura.mybatisplus.sharding.jdbc.support.PhysicalDataSourceRegistry;
+import org.asura.mybatisplus.sharding.jdbc.config.PhysicalDataSourceRegistry;
 import org.springframework.stereotype.Service;
 
 /**

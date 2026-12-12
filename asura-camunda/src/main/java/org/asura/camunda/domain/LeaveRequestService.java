@@ -1,7 +1,7 @@
 package org.asura.camunda.domain;
 
 import org.asura.camunda.exception.BizException;
-import org.asura.camunda.common.ErrorCode;
+import org.asura.camunda.ErrorCode;
 import org.camunda.bpm.engine.RuntimeService;
 import org.camunda.bpm.engine.runtime.ProcessInstance;
 import org.slf4j.Logger;

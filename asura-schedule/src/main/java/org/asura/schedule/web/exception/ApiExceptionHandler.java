@@ -1,6 +1,6 @@
 package org.asura.schedule.web.exception;
 
-import org.asura.schedule.service.exception.JobNotRegisteredException;
+import org.asura.schedule.exception.JobNotRegisteredException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;

@@ -1,6 +1,6 @@
 package org.asura.ai.controller;
 
-import org.asura.ai.common.dto.PageResponse;
+import org.asura.ai.dto.PageResponse;
 import org.asura.ai.dto.AdvancedSearchRequest;
 import org.asura.ai.entity.Document;
 import org.asura.ai.security.JwtTokenProvider;

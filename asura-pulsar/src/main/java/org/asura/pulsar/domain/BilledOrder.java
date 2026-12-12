@@ -1,7 +1,7 @@
 package org.asura.pulsar.domain;
 
 import java.math.BigDecimal;
-import org.asura.pulsar.support.exception.OrderEventRejectedException;
+import org.asura.pulsar.exception.OrderEventRejectedException;
 
 /**
  * 记账视图里的订单，由事件流折叠出来。

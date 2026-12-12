@@ -1,6 +1,6 @@
 package org.asura.ddd.structure.order;
 
-import org.asura.ddd.structure.support.HttpApi;
+import org.asura.ddd.structure.testsupport.HttpApi;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;

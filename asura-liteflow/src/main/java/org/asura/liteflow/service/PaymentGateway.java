@@ -1,7 +1,7 @@
 package org.asura.liteflow.service;
 
 import org.asura.liteflow.config.PaymentProperties;
-import org.asura.liteflow.service.exception.PaymentRejectedException;
+import org.asura.liteflow.exception.PaymentRejectedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;

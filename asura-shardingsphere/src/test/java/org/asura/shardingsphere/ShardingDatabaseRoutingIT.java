@@ -13,7 +13,7 @@ import org.asura.shardingsphere.service.ShardInfoService;
 import org.asura.shardingsphere.service.dto.CreateAddressCommand;
 import org.asura.shardingsphere.service.dto.CreateCustomerCommand;
 import org.asura.shardingsphere.service.dto.CreateOrderCommand;
-import org.asura.shardingsphere.support.ShardCounts;
+import org.asura.shardingsphere.testsupport.ShardCounts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

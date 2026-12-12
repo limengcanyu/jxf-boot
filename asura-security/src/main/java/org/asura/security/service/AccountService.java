@@ -2,8 +2,8 @@ package org.asura.security.service;
 
 import org.asura.security.persist.UserAccount;
 import org.asura.security.persist.UserAccountMapper;
-import org.asura.security.service.exception.AccountNotFoundException;
-import org.asura.security.service.exception.DuplicateUsernameException;
+import org.asura.security.exception.AccountNotFoundException;
+import org.asura.security.exception.DuplicateUsernameException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;

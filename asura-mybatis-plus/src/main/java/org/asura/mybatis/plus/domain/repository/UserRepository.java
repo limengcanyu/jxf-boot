@@ -2,7 +2,7 @@ package org.asura.mybatis.plus.domain.repository;
 
 import org.asura.mybatis.plus.domain.User;
 import org.asura.mybatis.plus.domain.UserStatus;
-import org.asura.mybatis.plus.support.PageResult;
+import org.asura.mybatis.plus.service.dto.PageResult;
 
 import java.util.Optional;
 

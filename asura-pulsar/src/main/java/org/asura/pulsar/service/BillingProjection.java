@@ -33,7 +33,7 @@ public class BillingProjection {
     /**
      * 应用一个事件。重复或迟到的事件直接返回，不产生任何副作用。
      *
-     * @throws org.asura.pulsar.support.exception.OrderEventRejectedException 业务校验失败，
+     * @throws org.asura.pulsar.exception.OrderEventRejectedException 业务校验失败，
      *         异常会一路抛到监听容器，由错误处理决定重试还是进死信
      */
     public void apply(OrderEvent event) {

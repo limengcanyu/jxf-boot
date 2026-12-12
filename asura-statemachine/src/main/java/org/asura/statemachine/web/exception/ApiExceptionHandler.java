@@ -1,7 +1,7 @@
 package org.asura.statemachine.web.exception;
 
-import org.asura.statemachine.service.exception.IllegalTransitionException;
-import org.asura.statemachine.service.exception.OrderException;
+import org.asura.statemachine.exception.IllegalTransitionException;
+import org.asura.statemachine.exception.OrderException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;

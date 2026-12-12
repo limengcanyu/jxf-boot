@@ -2,7 +2,7 @@ package org.asura.redis.service;
 
 import org.asura.redis.domain.Order;
 import org.asura.redis.repository.OrderRepository;
-import org.asura.redis.support.RedisKeys;
+import org.asura.redis.RedisKeys;
 import org.asura.test.container.AbstractRedisIntegrationTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;

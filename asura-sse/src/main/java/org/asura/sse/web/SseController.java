@@ -1,9 +1,9 @@
 package org.asura.sse.web;
 
 import org.asura.sse.service.SseBroadcaster;
-import org.asura.sse.support.ConnectionRegistry;
-import org.asura.sse.support.EventReplayBuffer;
-import org.asura.sse.support.SseHeartbeat;
+import org.asura.sse.connection.ConnectionRegistry;
+import org.asura.sse.connection.EventReplayBuffer;
+import org.asura.sse.connection.SseHeartbeat;
 import org.asura.sse.web.dto.DisconnectView;
 import org.asura.sse.web.dto.SseStatsView;
 import org.asura.sse.web.dto.SubscribeRequest;

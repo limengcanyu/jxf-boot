@@ -1,7 +1,7 @@
 package org.asura.mybatis.plus.web;
 
 import org.asura.mybatis.plus.service.AuditLogService;
-import org.asura.mybatis.plus.support.PageResult;
+import org.asura.mybatis.plus.service.dto.PageResult;
 import org.asura.mybatis.plus.web.dto.AuditLogResponse;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;

@@ -2,7 +2,7 @@ package org.asura.async;
 
 import org.asura.async.domain.OrderOverview;
 import org.asura.async.service.OrderOverviewService;
-import org.asura.async.support.TenantContext;
+import org.asura.async.tenant.TenantContext;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

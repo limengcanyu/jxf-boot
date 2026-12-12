@@ -2,8 +2,8 @@ package org.asura.liteflow.service;
 
 import org.asura.liteflow.domain.StockItem;
 import org.asura.liteflow.persist.InMemoryStockRepository;
-import org.asura.liteflow.service.exception.InsufficientStockException;
-import org.asura.liteflow.service.exception.InvalidOrderException;
+import org.asura.liteflow.exception.InsufficientStockException;
+import org.asura.liteflow.exception.InvalidOrderException;
 import org.springframework.stereotype.Service;
 
 /**

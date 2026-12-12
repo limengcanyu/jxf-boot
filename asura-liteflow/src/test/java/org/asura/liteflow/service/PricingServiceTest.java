@@ -1,7 +1,7 @@
 package org.asura.liteflow.service;
 
 import org.asura.liteflow.domain.StockItem;
-import org.asura.liteflow.service.exception.InvalidOrderException;
+import org.asura.liteflow.exception.InvalidOrderException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

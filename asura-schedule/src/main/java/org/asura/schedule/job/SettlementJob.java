@@ -1,7 +1,7 @@
 package org.asura.schedule.job;
 
 import org.asura.schedule.service.SettlementService;
-import org.asura.schedule.support.JobExecutionRecorder;
+import org.asura.schedule.service.JobExecutionRecorder;
 import org.quartz.DisallowConcurrentExecution;
 import org.quartz.Job;
 import org.quartz.JobExecutionContext;

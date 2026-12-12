@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.asura.webflux.domain.Diagnosis;
-import org.asura.webflux.support.exception.RoomNotFoundException;
+import org.asura.webflux.exception.RoomNotFoundException;
 import org.junit.jupiter.api.Test;
 import reactor.test.StepVerifier;
 

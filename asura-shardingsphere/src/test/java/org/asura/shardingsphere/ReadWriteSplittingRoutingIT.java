@@ -6,7 +6,7 @@ import java.util.UUID;
 import org.asura.shardingsphere.domain.Order;
 import org.asura.shardingsphere.service.OrderService;
 import org.asura.shardingsphere.service.dto.CreateOrderCommand;
-import org.asura.shardingsphere.support.exception.ResourceNotFoundException;
+import org.asura.shardingsphere.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;

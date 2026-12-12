@@ -2,7 +2,7 @@ package org.asura.redis.reactive.service;
 
 import org.asura.redis.reactive.config.SessionProperties;
 import org.asura.redis.reactive.domain.RankingEntry;
-import org.asura.redis.reactive.support.SessionKeys;
+import org.asura.redis.reactive.SessionKeys;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.data.domain.Range;

@@ -1,8 +1,8 @@
 package org.asura.sse;
 
 import org.asura.sse.service.OrderEventService;
-import org.asura.sse.support.ConnectionRegistry;
-import org.asura.sse.support.EventReplayBuffer;
+import org.asura.sse.connection.ConnectionRegistry;
+import org.asura.sse.connection.EventReplayBuffer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

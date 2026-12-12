@@ -1,7 +1,7 @@
 package org.asura.mybatis.plus.service;
 
 import org.asura.mybatis.plus.domain.repository.AuditLogRepository;
-import org.asura.mybatis.plus.support.PageResult;
+import org.asura.mybatis.plus.service.dto.PageResult;
 import org.springframework.stereotype.Service;
 
 @Service

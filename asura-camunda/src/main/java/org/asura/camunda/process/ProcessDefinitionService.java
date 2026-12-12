@@ -2,8 +2,8 @@ package org.asura.camunda.process;
 
 import org.asura.camunda.dto.ProcessDefinitionView;
 import org.asura.camunda.exception.BizException;
-import org.asura.camunda.common.ErrorCode;
-import org.asura.camunda.common.PageResult;
+import org.asura.camunda.ErrorCode;
+import org.asura.camunda.dto.PageResult;
 import org.camunda.bpm.engine.RepositoryService;
 import org.camunda.bpm.engine.repository.Deployment;
 import org.camunda.bpm.engine.repository.ProcessDefinition;

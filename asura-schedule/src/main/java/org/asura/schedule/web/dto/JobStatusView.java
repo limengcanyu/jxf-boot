@@ -1,7 +1,7 @@
 package org.asura.schedule.web.dto;
 
 import org.asura.schedule.service.SettlementJobAdmin;
-import org.asura.schedule.support.JobExecutionRecorder;
+import org.asura.schedule.service.JobExecutionRecorder;
 
 import java.time.Instant;
 import java.util.List;

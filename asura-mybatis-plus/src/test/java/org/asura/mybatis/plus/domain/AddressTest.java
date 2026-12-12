@@ -1,6 +1,6 @@
 package org.asura.mybatis.plus.domain;
 
-import org.asura.mybatis.plus.support.exception.BadRequestException;
+import org.asura.mybatis.plus.exception.BadRequestException;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;

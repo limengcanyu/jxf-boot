@@ -11,8 +11,8 @@ import org.asura.mybatis.plus.infrastructure.persistence.converter.UserConverter
 import org.asura.mybatis.plus.infrastructure.persistence.entity.UserEntity;
 import org.asura.mybatis.plus.infrastructure.persistence.mapper.UserMapper;
 import org.asura.mybatis.plus.infrastructure.persistence.mapper.UserSummaryRow;
-import org.asura.mybatis.plus.support.PageResult;
-import org.asura.mybatis.plus.support.exception.ConflictException;
+import org.asura.mybatis.plus.service.dto.PageResult;
+import org.asura.mybatis.plus.exception.ConflictException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Repository;
 

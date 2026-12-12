@@ -2,7 +2,7 @@ package org.asura.camunda.controller;
 
 import org.asura.camunda.dto.ProcessDefinitionView;
 import org.asura.camunda.dto.ApiResponse;
-import org.asura.camunda.common.PageResult;
+import org.asura.camunda.dto.PageResult;
 import org.asura.camunda.process.ProcessDefinitionService;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;

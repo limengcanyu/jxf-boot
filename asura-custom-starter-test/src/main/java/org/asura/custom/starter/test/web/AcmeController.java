@@ -2,7 +2,7 @@ package org.asura.custom.starter.test.web;
 
 import org.asura.custom.starter.autoconfigure.AcmeProperties;
 import org.asura.custom.starter.service.AcmeService;
-import org.asura.custom.starter.test.support.exception.AcmeDisabledException;
+import org.asura.custom.starter.test.exception.AcmeDisabledException;
 import org.asura.custom.starter.test.web.dto.AcmeInfoResponse;
 import org.asura.custom.starter.test.web.dto.LocationCheckResponse;
 import org.asura.custom.starter.test.web.dto.SignRequest;

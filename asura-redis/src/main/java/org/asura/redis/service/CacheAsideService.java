@@ -1,7 +1,7 @@
 package org.asura.redis.service;
 
 import org.asura.redis.config.AsuraRedisProperties;
-import org.asura.redis.support.RedisKeys;
+import org.asura.redis.RedisKeys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.RedisTemplate;

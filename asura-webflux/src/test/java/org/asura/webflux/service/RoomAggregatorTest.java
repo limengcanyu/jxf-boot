@@ -7,7 +7,7 @@ import java.util.concurrent.TimeoutException;
 import org.asura.webflux.config.WebfluxProperties;
 import org.asura.webflux.domain.RoomProfile;
 import org.asura.webflux.domain.RoomSummary;
-import org.asura.webflux.support.exception.RoomNotFoundException;
+import org.asura.webflux.exception.RoomNotFoundException;
 import org.junit.jupiter.api.Test;
 import reactor.test.StepVerifier;
 

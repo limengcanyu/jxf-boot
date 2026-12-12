@@ -1,7 +1,7 @@
 package org.asura.pulsar.domain;
 
 import java.math.BigDecimal;
-import org.asura.pulsar.support.exception.OrderEventRejectedException;
+import org.asura.pulsar.exception.OrderEventRejectedException;
 
 /**
  * 订单事件，Pulsar 消息体就是它的 JSON 序列化结果。

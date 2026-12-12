@@ -4,7 +4,7 @@ import org.asura.schedule.config.ScheduleProperties;
 import org.asura.schedule.domain.SettlementRecord;
 import org.asura.schedule.domain.SettlementStatus;
 import org.asura.schedule.persist.InMemorySettlementRepository;
-import org.asura.schedule.service.exception.SettlementException;
+import org.asura.schedule.exception.SettlementException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;

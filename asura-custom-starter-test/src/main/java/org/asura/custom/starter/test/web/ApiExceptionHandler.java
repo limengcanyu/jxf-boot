@@ -1,6 +1,6 @@
 package org.asura.custom.starter.test.web;
 
-import org.asura.custom.starter.test.support.exception.ApiException;
+import org.asura.custom.starter.test.exception.ApiException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;

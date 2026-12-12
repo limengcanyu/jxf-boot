@@ -1,6 +1,6 @@
 package org.asura.mybatisplus.druid.multi.datasource;
 
-import org.asura.mybatisplus.druid.multi.datasource.support.HttpApi;
+import org.asura.mybatisplus.druid.multi.datasource.testsupport.HttpApi;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;

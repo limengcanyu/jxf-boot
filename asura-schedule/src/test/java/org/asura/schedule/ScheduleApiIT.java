@@ -2,7 +2,7 @@ package org.asura.schedule;
 
 import org.asura.schedule.domain.SettlementStatus;
 import org.asura.schedule.persist.InMemorySettlementRepository;
-import org.asura.schedule.support.JobExecutionRecorder;
+import org.asura.schedule.service.JobExecutionRecorder;
 import org.asura.test.Wait;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;

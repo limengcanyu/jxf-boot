@@ -2,7 +2,7 @@ package org.asura.mybatisplus.druid.dynamic.datasource;
 
 import org.asura.mybatisplus.druid.dynamic.datasource.domain.TenantUser;
 import org.asura.mybatisplus.druid.dynamic.datasource.service.TenantUserService;
-import org.asura.mybatisplus.druid.dynamic.datasource.support.HttpApi;
+import org.asura.mybatisplus.druid.dynamic.datasource.testsupport.HttpApi;
 import org.asura.mybatisplus.druid.dynamic.datasource.tenant.TenantContext;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

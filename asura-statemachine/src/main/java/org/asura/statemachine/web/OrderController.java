@@ -4,7 +4,7 @@ import jakarta.validation.Valid;
 import org.asura.statemachine.domain.Order;
 import org.asura.statemachine.domain.OrderEvent;
 import org.asura.statemachine.service.OrderStateMachineService;
-import org.asura.statemachine.service.exception.UnknownEventException;
+import org.asura.statemachine.exception.UnknownEventException;
 import org.asura.statemachine.web.dto.CreateOrderRequest;
 import org.asura.statemachine.web.dto.OrderEventView;
 import org.asura.statemachine.web.dto.OrderView;

@@ -11,7 +11,7 @@ import org.asura.ai.alibaba.entity.VectorDocument;
 import org.asura.ai.alibaba.entity.VectorMatch;
 import org.asura.ai.alibaba.service.EmbeddingService;
 import org.asura.ai.alibaba.service.VectorStoreService;
-import org.asura.ai.alibaba.support.TextVectorizer;
+import org.asura.ai.alibaba.service.TextVectorizer;
 import org.springframework.stereotype.Service;
 
 /**

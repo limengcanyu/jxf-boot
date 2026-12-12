@@ -1,6 +1,6 @@
 package org.asura.mybatisplus.sharding.jdbc;
 
-import org.asura.mybatisplus.sharding.jdbc.support.HttpApi;
+import org.asura.mybatisplus.sharding.jdbc.testsupport.HttpApi;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;

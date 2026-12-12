@@ -1,6 +1,6 @@
 package org.asura.webflux.web;
 
-import org.asura.webflux.support.exception.RoomNotFoundException;
+import org.asura.webflux.exception.RoomNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;

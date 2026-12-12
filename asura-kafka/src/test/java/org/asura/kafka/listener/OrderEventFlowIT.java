@@ -7,7 +7,7 @@ import java.time.Duration;
 import org.asura.kafka.config.KafkaTopic;
 import org.asura.kafka.domain.OrderEvent;
 import org.asura.kafka.service.OrderEventPublisher;
-import org.asura.kafka.support.EventTracker;
+import org.asura.kafka.service.EventTracker;
 import org.asura.test.Wait;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;

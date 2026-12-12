@@ -1,6 +1,6 @@
 package org.asura.mybatisplus.druid.dynamic.datasource.web;
 
-import org.asura.mybatisplus.druid.dynamic.datasource.support.exception.ApiException;
+import org.asura.mybatisplus.druid.dynamic.datasource.exception.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.ProblemDetail;

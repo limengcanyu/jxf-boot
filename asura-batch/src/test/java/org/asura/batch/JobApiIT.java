@@ -1,6 +1,6 @@
 package org.asura.batch;
 
-import org.asura.batch.support.HttpApi;
+import org.asura.batch.testsupport.HttpApi;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

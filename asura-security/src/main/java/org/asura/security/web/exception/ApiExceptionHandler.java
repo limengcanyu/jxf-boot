@@ -1,7 +1,7 @@
 package org.asura.security.web.exception;
 
-import org.asura.security.service.exception.AccountNotFoundException;
-import org.asura.security.service.exception.DuplicateUsernameException;
+import org.asura.security.exception.AccountNotFoundException;
+import org.asura.security.exception.DuplicateUsernameException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;

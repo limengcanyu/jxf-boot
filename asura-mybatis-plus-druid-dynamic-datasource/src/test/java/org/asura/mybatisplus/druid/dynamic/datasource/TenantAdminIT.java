@@ -1,6 +1,6 @@
 package org.asura.mybatisplus.druid.dynamic.datasource;
 
-import org.asura.mybatisplus.druid.dynamic.datasource.support.HttpApi;
+import org.asura.mybatisplus.druid.dynamic.datasource.testsupport.HttpApi;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;

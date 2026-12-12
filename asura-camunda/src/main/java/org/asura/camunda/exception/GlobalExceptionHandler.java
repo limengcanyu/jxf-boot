@@ -1,8 +1,8 @@
-package org.asura.camunda.common;
+package org.asura.camunda.exception;
 
 import jakarta.validation.ConstraintViolationException;
+import org.asura.camunda.ErrorCode;
 import org.asura.camunda.dto.ApiResponse;
-import org.asura.camunda.exception.BizException;
 import org.camunda.bpm.engine.OptimisticLockingException;
 import org.camunda.bpm.engine.ProcessEngineException;
 import org.slf4j.Logger;

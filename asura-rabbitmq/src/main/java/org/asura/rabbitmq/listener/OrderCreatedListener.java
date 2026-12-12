@@ -6,7 +6,7 @@ import org.asura.rabbitmq.config.RabbitTopology;
 import org.asura.rabbitmq.domain.OrderMessage;
 import org.asura.rabbitmq.domain.StockResult;
 import org.asura.rabbitmq.service.ReliablePublisher;
-import org.asura.rabbitmq.support.IdempotencyStore;
+import org.asura.rabbitmq.service.IdempotencyStore;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.amqp.support.AmqpHeaders;
 import org.springframework.messaging.handler.annotation.Header;

@@ -1,6 +1,6 @@
 package org.asura.database.web;
 
-import org.asura.database.support.exception.ApiException;
+import org.asura.database.exception.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;

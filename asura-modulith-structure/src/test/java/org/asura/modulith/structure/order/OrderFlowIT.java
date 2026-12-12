@@ -1,6 +1,6 @@
 package org.asura.modulith.structure.order;
 
-import org.asura.modulith.structure.support.ModulithTestApi;
+import org.asura.modulith.structure.testsupport.ModulithTestApi;
 import org.asura.test.Wait;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

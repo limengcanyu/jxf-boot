@@ -4,7 +4,7 @@ import jakarta.validation.Valid;
 import org.asura.camunda.dto.CompleteTaskRequest;
 import org.asura.camunda.dto.TaskView;
 import org.asura.camunda.dto.ApiResponse;
-import org.asura.camunda.common.PageResult;
+import org.asura.camunda.dto.PageResult;
 import org.asura.camunda.process.WorkflowTaskService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;

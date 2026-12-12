@@ -9,7 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.asura.ai.alibaba.config.AiProperties;
 import org.asura.ai.alibaba.entity.ConversationMemory;
 import org.asura.ai.alibaba.service.MemoryService;
-import org.asura.ai.alibaba.support.ResilientStore;
+import org.asura.ai.alibaba.service.ResilientStore;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 

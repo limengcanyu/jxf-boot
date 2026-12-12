@@ -3,7 +3,7 @@ package org.asura.security;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.asura.security.config.SecurityProperties;
-import org.asura.security.support.SecurityTestClient;
+import org.asura.security.testsupport.SecurityTestClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

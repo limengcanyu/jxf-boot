@@ -1,7 +1,7 @@
 package org.asura.skywalking.dto.response;
 
 import io.swagger.v3.oas.annotations.media.Schema;
-import org.asura.skywalking.support.PageSupport;
+import org.asura.skywalking.util.PageSupport;
 
 import java.util.List;
 

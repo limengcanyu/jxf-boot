@@ -3,7 +3,7 @@ package org.asura.mybatisplus.druid.dynamic.datasource.service;
 import org.asura.mybatisplus.druid.dynamic.datasource.domain.TenantUser;
 import org.asura.mybatisplus.druid.dynamic.datasource.domain.repository.TenantUserRepository;
 import org.asura.mybatisplus.druid.dynamic.datasource.service.dto.CreateUserCommand;
-import org.asura.mybatisplus.druid.dynamic.datasource.service.exception.UserNotFoundException;
+import org.asura.mybatisplus.druid.dynamic.datasource.exception.UserNotFoundException;
 import org.asura.mybatisplus.druid.dynamic.datasource.tenant.TenantContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;

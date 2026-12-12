@@ -2,10 +2,10 @@ package org.asura.sse.service;
 
 import org.asura.sse.config.SseProperties;
 import org.asura.sse.domain.SseEvent;
-import org.asura.sse.service.exception.ClientNotFoundException;
-import org.asura.sse.support.ClientConnection;
-import org.asura.sse.support.ConnectionRegistry;
-import org.asura.sse.support.EventReplayBuffer;
+import org.asura.sse.exception.ClientNotFoundException;
+import org.asura.sse.connection.ClientConnection;
+import org.asura.sse.connection.ConnectionRegistry;
+import org.asura.sse.connection.EventReplayBuffer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;

@@ -6,7 +6,7 @@ import org.asura.batch.domain.Person;
 import org.asura.batch.domain.repository.PersonRepository;
 import org.asura.batch.service.JobService;
 import org.asura.batch.service.dto.LaunchCommand;
-import org.asura.batch.support.exception.JobLaunchConflictException;
+import org.asura.batch.exception.JobLaunchConflictException;
 import org.asura.batch.web.dto.JobExecutionResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;

@@ -6,7 +6,7 @@ import java.util.List;
 
 import org.asura.ai.alibaba.config.AiProperties;
 import org.asura.ai.alibaba.entity.ConversationMemory;
-import org.asura.ai.alibaba.support.ResilientStore;
+import org.asura.ai.alibaba.service.ResilientStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

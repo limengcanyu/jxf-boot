@@ -5,7 +5,7 @@ import com.yomahub.liteflow.core.NodeComponent;
 import org.asura.liteflow.domain.OrderContext;
 import org.asura.liteflow.domain.StockItem;
 import org.asura.liteflow.service.StockService;
-import org.asura.liteflow.service.exception.InvalidOrderException;
+import org.asura.liteflow.exception.InvalidOrderException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

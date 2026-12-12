@@ -1,6 +1,6 @@
 package org.asura.redis.service;
 
-import org.asura.redis.support.RedisKeys;
+import org.asura.redis.RedisKeys;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;

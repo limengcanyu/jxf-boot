@@ -1,6 +1,6 @@
 package org.asura.mybatis.plus.domain;
 
-import org.asura.mybatis.plus.support.exception.BadRequestException;
+import org.asura.mybatis.plus.exception.BadRequestException;
 
 import java.time.LocalDateTime;
 import java.util.regex.Pattern;

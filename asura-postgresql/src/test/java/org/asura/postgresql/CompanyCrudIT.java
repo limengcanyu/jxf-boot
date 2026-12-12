@@ -11,7 +11,7 @@ import java.util.UUID;
 import org.asura.postgresql.domain.Address;
 import org.asura.postgresql.domain.Company;
 import org.asura.postgresql.mapper.CompanyMapper;
-import org.asura.postgresql.service.exception.CompanyNotFoundException;
+import org.asura.postgresql.exception.CompanyNotFoundException;
 import org.asura.postgresql.service.CompanyService;
 import org.asura.postgresql.web.PageResult;
 import org.asura.postgresql.tenant.TenantContext;

@@ -7,7 +7,7 @@ import org.asura.restful.dto.response.UserResponse;
 import org.asura.restful.entity.User;
 import org.asura.restful.exception.BusinessException;
 import org.asura.restful.service.UserService;
-import org.asura.restful.support.PageSupport;
+import org.asura.restful.util.PageSupport;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;

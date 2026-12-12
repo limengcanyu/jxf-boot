@@ -4,7 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.kafka.config.KafkaTopic;
 import org.asura.kafka.domain.OrderEvent;
-import org.asura.kafka.support.EventTracker;
+import org.asura.kafka.service.EventTracker;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.messaging.handler.annotation.Header;

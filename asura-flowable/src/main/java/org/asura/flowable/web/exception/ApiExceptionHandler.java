@@ -1,6 +1,6 @@
 package org.asura.flowable.web.exception;
 
-import org.asura.flowable.service.exception.WorkflowException;
+import org.asura.flowable.exception.WorkflowException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;

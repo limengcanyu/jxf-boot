@@ -4,7 +4,7 @@ import jakarta.validation.Valid;
 import org.asura.camunda.dto.ProcessInstanceView;
 import org.asura.camunda.dto.StartProcessRequest;
 import org.asura.camunda.dto.ApiResponse;
-import org.asura.camunda.common.PageResult;
+import org.asura.camunda.dto.PageResult;
 import org.asura.camunda.process.ProcessInstanceService;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;

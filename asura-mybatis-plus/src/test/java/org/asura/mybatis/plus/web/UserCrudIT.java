@@ -1,6 +1,6 @@
 package org.asura.mybatis.plus.web;
 
-import org.asura.mybatis.plus.support.HttpApi;
+import org.asura.mybatis.plus.testsupport.HttpApi;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;

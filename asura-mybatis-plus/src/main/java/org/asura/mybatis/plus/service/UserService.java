@@ -5,9 +5,9 @@ import org.asura.mybatis.plus.domain.UserStatus;
 import org.asura.mybatis.plus.domain.repository.UserRepository;
 import org.asura.mybatis.plus.service.dto.CreateUserCommand;
 import org.asura.mybatis.plus.service.dto.UpdateUserCommand;
-import org.asura.mybatis.plus.service.exception.UserNotFoundException;
-import org.asura.mybatis.plus.support.PageResult;
-import org.asura.mybatis.plus.support.exception.ConflictException;
+import org.asura.mybatis.plus.exception.UserNotFoundException;
+import org.asura.mybatis.plus.service.dto.PageResult;
+import org.asura.mybatis.plus.exception.ConflictException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 

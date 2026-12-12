@@ -3,7 +3,7 @@ package org.asura.skywalking.controller;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.asura.skywalking.dto.response.CommonResponse;
-import org.asura.skywalking.support.TraceIds;
+import org.asura.skywalking.util.TraceIds;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;

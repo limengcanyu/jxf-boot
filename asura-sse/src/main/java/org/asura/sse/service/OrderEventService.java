@@ -2,7 +2,7 @@ package org.asura.sse.service;
 
 import org.asura.sse.domain.OrderStatus;
 import org.asura.sse.domain.OrderStatusEvent;
-import org.asura.sse.service.exception.OrderNotFoundException;
+import org.asura.sse.exception.OrderNotFoundException;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;

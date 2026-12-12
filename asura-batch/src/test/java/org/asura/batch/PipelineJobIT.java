@@ -6,7 +6,7 @@ import java.nio.file.Path;
 import java.util.stream.IntStream;
 
 import org.asura.batch.job.pipeline.SummarizeTasklet;
-import org.asura.batch.job.pipeline.support.WorkFiles;
+import org.asura.batch.job.pipeline.WorkFiles;
 import org.asura.batch.service.JobService;
 import org.asura.batch.service.dto.LaunchCommand;
 import org.asura.batch.web.dto.JobExecutionResponse;

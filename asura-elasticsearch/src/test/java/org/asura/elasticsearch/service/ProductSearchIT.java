@@ -10,7 +10,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import org.asura.elasticsearch.domain.Product;
 import org.asura.elasticsearch.repository.ProductRepository;
-import org.asura.elasticsearch.service.exception.ProductNotFoundException;
+import org.asura.elasticsearch.exception.ProductNotFoundException;
 import org.asura.elasticsearch.web.dto.ProductHit;
 import org.asura.elasticsearch.web.dto.ProductSearchRequest;
 import org.asura.elasticsearch.web.dto.SearchPage;

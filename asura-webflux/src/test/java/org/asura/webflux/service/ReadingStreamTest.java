@@ -6,7 +6,7 @@ import org.asura.webflux.config.WebfluxProperties;
 import org.asura.webflux.domain.SensorReading;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import org.asura.webflux.support.RecordingSubscriber;
+import org.asura.webflux.testsupport.RecordingSubscriber;
 
 /**
  * 不起 Spring：直接 new 出服务，用 {@link ReadingStream#publish} 手工推数据，

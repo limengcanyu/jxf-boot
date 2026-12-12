@@ -3,7 +3,7 @@ package org.asura.shardingsphere.web;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import org.asura.shardingsphere.support.exception.ApiException;
+import org.asura.shardingsphere.exception.ApiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;

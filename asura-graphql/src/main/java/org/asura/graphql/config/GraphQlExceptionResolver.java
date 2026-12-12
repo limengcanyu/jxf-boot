@@ -2,7 +2,7 @@ package org.asura.graphql.config;
 
 import java.util.Map;
 
-import org.asura.graphql.support.exception.GraphQlApiException;
+import org.asura.graphql.exception.GraphQlApiException;
 import org.springframework.graphql.execution.DataFetcherExceptionResolverAdapter;
 import org.springframework.graphql.execution.ErrorType;
 import org.springframework.stereotype.Component;

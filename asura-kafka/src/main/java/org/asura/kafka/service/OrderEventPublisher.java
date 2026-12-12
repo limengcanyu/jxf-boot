@@ -8,7 +8,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.asura.kafka.config.AsuraKafkaProperties;
 import org.asura.kafka.config.KafkaTopic;
 import org.asura.kafka.domain.OrderEvent;
-import org.asura.kafka.service.exception.OrderEventPublishException;
+import org.asura.kafka.exception.OrderEventPublishException;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Service;

@@ -1,7 +1,7 @@
 package org.asura.elasticsearch.web.exception;
 
-import org.asura.elasticsearch.service.exception.ProductNotFoundException;
-import org.asura.elasticsearch.service.exception.ProductSearchException;
+import org.asura.elasticsearch.exception.ProductNotFoundException;
+import org.asura.elasticsearch.exception.ProductSearchException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
