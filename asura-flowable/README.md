@@ -47,7 +47,7 @@ asura-flowable
 ```bash
 # 在仓库根目录
 mvn -pl asura-flowable -am -DskipTests=true package
-java -jar asura-flowable/target/asura-flowable-1.1.0.jar
+java -jar asura-flowable/target/asura-flowable-1.2.0-SNAPSHOT.jar
 ```
 
 - 端口 **8098**，默认 profile `dev`（内存 H2，`localhost:8098/h2-console`）。

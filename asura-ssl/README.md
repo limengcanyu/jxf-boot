@@ -16,7 +16,7 @@ Spring Boot 的 HTTPS 示例：服务端挂自签证书，客户端用独立信�
 
 ```bash
 mvn -pl asura-ssl -am clean package -DskipTests=true
-java -jar asura-ssl/target/asura-ssl-1.1.0.jar
+java -jar asura-ssl/target/asura-ssl-1.2.0-SNAPSHOT.jar
 ```
 
 要重新生成（证书 10 年有效，`CN=localhost`，SAN 含 `localhost` 与 `127.0.0.1`）：

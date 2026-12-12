@@ -54,7 +54,7 @@ asura-redis-reactive
 docker run -d --name asura-redis-reactive -p 6380:6379 redis:7-alpine
 
 mvn -B -pl asura-redis-reactive -am -DskipTests=true clean package
-java -jar asura-redis-reactive/target/asura-redis-reactive-1.1.0.jar
+java -jar asura-redis-reactive/target/asura-redis-reactive-1.2.0-SNAPSHOT.jar
 ```
 
 连接参数走环境变量：`REDIS_HOST` / `REDIS_PORT`，默认 `localhost:6380`。

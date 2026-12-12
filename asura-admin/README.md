@@ -23,10 +23,10 @@ README 第 8 节列了几处踩坑，都是实测出来的。
 mvn -B -pl asura-admin -am -DskipTests=true clean package
 
 # 监控端，8158
-java -jar asura-admin/target/asura-admin-1.1.0.jar
+java -jar asura-admin/target/asura-admin-1.2.0-SNAPSHOT.jar
 
 # 被监控端，8159（另开一个终端）
-java -jar asura-admin/target/asura-admin-1.1.0-client.jar
+java -jar asura-admin/target/asura-admin-1.2.0-SNAPSHOT-client.jar
 ```
 
 浏览器打开 <http://localhost:8158>，用户名 `admin`、密码 `asura`（环境变量

@@ -36,7 +36,7 @@ org.asura.ddd.structure
 ```bash
 mvn -pl asura-ddd-structure -am spring-boot:run
 # 或
-java -jar asura-ddd-structure/target/asura-ddd-structure-1.1.0.jar
+java -jar asura-ddd-structure/target/asura-ddd-structure-1.2.0-SNAPSHOT.jar
 ```
 
 H2 内存库（`jdbc:h2:mem:ddd_structure;MODE=MySQL`），启动时执行 `db/schema.sql` + `db/data.sql`：
