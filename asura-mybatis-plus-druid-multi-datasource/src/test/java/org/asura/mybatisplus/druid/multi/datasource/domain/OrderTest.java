@@ -59,4 +59,29 @@ class OrderTest {
 
         assertThat(cancelled.cancel()).isSameAs(cancelled);
     }
+
+    @Test
+    void rejectsBlankOrderNo() {
+        assertThatThrownBy(() -> Order.create(" ", 1L, 2L, items()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("orderNo");
+    }
+
+    @Test
+    void rejectsMissingUserOrCompany() {
+        assertThatThrownBy(() -> Order.create("SO-1", null, 2L, items()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("userId");
+        assertThatThrownBy(() -> Order.create("SO-1", 1L, null, items()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("companyId");
+    }
+
+    @Test
+    void defaultsStatusToCreatedWhenNull() {
+        Order order = new Order(7L, "SO-1", 1L, 2L, null, null, items(), null, 0);
+
+        assertThat(order.status()).isEqualTo(OrderStatus.CREATED);
+        assertThat(order.isCancelled()).isFalse();
+    }
 }

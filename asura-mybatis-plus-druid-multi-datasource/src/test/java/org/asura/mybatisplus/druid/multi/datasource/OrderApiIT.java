@@ -105,6 +105,23 @@ class OrderApiIT {
     }
 
     @Test
+    void rejectsMalformedJsonWithBadRequest() {
+        HttpApi.Response response = api.post("/api/orders", "{not-json");
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(response.isProblemJson()).isTrue();
+        assertThat(response.json().get("detail").asString()).isEqualTo("请求参数不合法");
+    }
+
+    @Test
+    void rejectsNonNumericPathIdWithBadRequest() {
+        HttpApi.Response response = api.get("/api/orders/abc");
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(response.isProblemJson()).isTrue();
+    }
+
+    @Test
     void rejectsEmptyItemsWithFieldError() {
         HttpApi.Response response = api.post("/api/orders", """
                 {"orderNo": "SO-API-BAD", "userId": 1, "companyId": 1, "items": []}

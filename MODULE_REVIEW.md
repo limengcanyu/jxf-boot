@@ -4368,6 +4368,49 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.43 asura-mybatis-plus-druid-multi-datasource：16.03% → 99.53%（已完成）
+
+38 个 main 类里只有三个领域模型的校验被 18 条测试盖到；切库切面、路由数据源、建库脚本、
+三个仓储实现、四个服务、三个控制器、异常翻译表全是 0。新增 20 个测试类、**83 条**，
+单测 18 → 101 条：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `DataSourceAspectTest` | 4 | `AspectJProxyFactory`（必须 `setProxyTargetClass(true)`）：注解方法在目标库上下文执行、异常也出栈、嵌套回外层库；**注解解析不到时抛 `IllegalStateException` 而不是静默用默认库** |
+| `RoutingDataSourceTest` / `DataSourceConfigTest` | 3+2 | 无当前库落默认用户库、压栈的库决定连接；三个物理池都是 `DruidDataSource`，路由池按序装配 |
+| `DataSourceInitializerTest` | 2 | 用真实 H2 执行 `db/*.sql`：三个库各自建表 + 种子数据；重复执行可重入（脚本自带 DROP） |
+| `PersistenceConfigTest` | 2 | 分页 → 乐观锁 → 防全表更新 的顺序；**分页方言显式 H2**，不依赖自动探测 |
+| `UserServiceTest` / `OrderServiceTest` / `CompanyServiceTest` | 5+7+2 | 计数 +1 影响 0 行 → 404；订单号重复 → 409 且不写库；**金额由订单行算出**；取消幂等不碰库；乐观锁 0 行 → 409；取消成功重读最新状态 |
+| `OrderPlacementServiceTest` | 3 | 校验 → 计数 → 下单的顺序（`InOrder`）；订单写失败补偿计数并重抛；校验阶段失败不碰计数 |
+| `CrossDatabaseTxDemoTest` | 1 | 两条 SQL 都执行、第二条在 ORDER 上下文、抛异常后上下文清空 |
+| `OrderRepositoryImplTest` / `UserRepositoryImplTest` / `CompanyRepositoryImplTest` | 6+4+2 | 头表拿到自增 id 再逐行插明细；行表按 `order_id` 聚合；**`updateStatus` 只带 id/status/version**；计数增减返回行数；未命中不查明细 |
+| `OrderConverterTest` / `UserConverterTest` / `CompanyConverterTest` | 4+2+1 | 新建订单 `version` null → 0（DB 默认值对 MP 不生效）；`order_count` null → 0；实体 getter/setter 往返 |
+| `OrderControllerTest` / `UserControllerTest` / `CompanyControllerTest` | 5+2+1 | 列表/详情映射、跨库详情三段组装、**下单 201 + Location 且金额来自订单行**、取消返回最新状态 |
+| `ApiExceptionHandlerTest` | 6 | 400/404/409 按异常自带状态；字段校验 `errors` 只留首条；**坏 JSON / 缺参 / 类型不匹配 → 400**；方法不支持 → 405；未知异常 500 不泄漏内部信息 |
+| `CreateOrderRequestTest` / `CreateOrderCommandTest` / `CompanyTest` / `ApiExceptionsTest` / `DatabaseTest` | 2+4+3+4+2 | 请求→命令映射且命令里没有金额字段；命令的防御性拷贝；公司编码校验；四个异常的 HTTP 语义；枚举 key 与 `asura.datasource.*` 对齐 |
+| `AsuraDruidMultiDatasourceApplicationTest` | 1 | 上下文加载、`@Primary` 是路由数据源、初始化器与控制器在 |
+
+覆盖率 **420/422 = 99.53%**，只剩启动类 `main` 两行。IT 23 → 25 条，新增坏 JSON 与
+非数字路径参数各一条 400 断言。
+
+**修掉一个真实缺陷：框架侧客户端错误又被兜底成 500。** `ApiExceptionHandler` 只有
+`Exception` 兜底，于是 `POST /api/orders` 传坏 JSON、`GET /api/orders/abc`（Long 路径参数
+类型不对）、对只声明 GET 的接口发 PUT，全部 500 +“服务内部错误”。已补
+`handleBadRequest`（`HttpMessageNotReadableException` / `MissingServletRequestParameterException` /
+`MethodArgumentTypeMismatchException` → 400）与 `handleMethodNotSupported`（405）；
+`@Valid` 字段校验、领域 `IllegalArgumentException`、`ApiException` 的处理不变。
+
+**这层测试的三个要点**：
+
+1. **金额一致性是构造器强校验，夹具必须自洽**。`Order` 会校验 `amount == Σ subtotal`，
+   用“头表 259 + 单行 199”的夹具会在转换时直接抛 `IllegalArgumentException`——
+   这不是产品 bug，是测试数据写错了，第一轮 5 条失败全来自这里。
+2. **切面用 `AspectJProxyFactory` 才测得动**，且 `setProxyTargetClass(true)` 必加；
+   `resolveAnnotation` 是私有方法，用 `ReflectionTestUtils.invokeMethod` 传一个 mock
+   `ProceedingJoinPoint` 就能覆盖“找不到注解”的兜底分支。
+3. **建库脚本用真 H2 跑**，不 mock `DataSource`：表名、列名、方言（`GREATEST`、
+   `AUTO_INCREMENT`）写错只有真执行才暴露，也顺带验证了重复启动可重入。
+
 ### 4.42 asura-i18n：15.94% → 99.06%（已完成）
 
 15 个 main 类里只有 `LangParameterLocaleResolver` 和资源文件被 13 条测试摸到；
