@@ -7,6 +7,9 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -54,6 +57,27 @@ public class ApiExceptionHandler {
     public ResponseEntity<ProblemDetail> handleIllegalArgument(IllegalArgumentException e) {
         log.warn("请求参数不合法: {}", e.getMessage());
         return build(null, HttpStatus.BAD_REQUEST, e.getMessage(), problem ->
+                problem.setProperty("code", "INVALID_REQUEST"));
+    }
+
+    /**
+     * 缺必填参数、参数类型对不上（比如 {@code page=abc}）。
+     *
+     * <p>这两类原来落在最后的 {@code Exception} 兜底里，对外变成 500——调用方会当成服务故障去重试和告警，
+     * 实际只是请求本身写错了。必须显式给 400。</p>
+     */
+    @ExceptionHandler({MissingServletRequestParameterException.class, MethodArgumentTypeMismatchException.class})
+    public ResponseEntity<ProblemDetail> handleMalformedParameter(Exception e) {
+        log.warn("请求参数缺失或类型不匹配: {}", e.getMessage());
+        return build(null, HttpStatus.BAD_REQUEST, e.getMessage(), problem ->
+                problem.setProperty("code", "INVALID_REQUEST"));
+    }
+
+    /** 请求体不是合法 JSON、或字段类型对不上。同样不能落到 500。 */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ProblemDetail> handleUnreadableBody(HttpMessageNotReadableException e) {
+        log.warn("请求体无法解析: {}", e.getMessage());
+        return build(null, HttpStatus.BAD_REQUEST, "请求体不是合法 JSON 或字段类型不匹配", problem ->
                 problem.setProperty("code", "INVALID_REQUEST"));
     }
 
