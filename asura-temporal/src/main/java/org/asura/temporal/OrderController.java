@@ -38,11 +38,25 @@ public class OrderController {
 
     @PostMapping
     public ResponseEntity<Map<String, Object>> createOrder(@RequestBody Map<String, Object> request) {
-        String orderId = (String) request.get("orderId");
+        // 不强转：JSON 里 orderId 可能写成数字、amount 可能写成字符串，
+        // 直接 (String)/(Number) 强转是 ClassCastException → 500，本该是 400
+        Object rawOrderId = request.get("orderId");
+        String orderId = rawOrderId == null ? null : rawOrderId.toString();
         if (orderId == null || orderId.isBlank()) {
             return ResponseEntity.badRequest().body(Map.of("error", "orderId 不能为空"));
         }
-        double amount = request.containsKey("amount") ? ((Number) request.get("amount")).doubleValue() : 0.0;
+
+        double amount = 0.0;
+        Object rawAmount = request.get("amount");
+        if (rawAmount != null) {
+            try {
+                amount = rawAmount instanceof Number number
+                        ? number.doubleValue()
+                        : Double.parseDouble(rawAmount.toString().trim());
+            } catch (NumberFormatException e) {
+                return ResponseEntity.badRequest().body(Map.of("error", "amount 不是合法数字"));
+            }
+        }
 
         orderService.createOrder(orderId, amount);
 
