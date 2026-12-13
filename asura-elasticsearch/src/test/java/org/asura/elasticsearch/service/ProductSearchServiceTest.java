@@ -1,0 +1,294 @@
+package org.asura.elasticsearch.service;
+
+import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch._types.aggregations.Aggregate;
+import co.elastic.clients.elasticsearch._types.aggregations.AvgAggregate;
+import co.elastic.clients.elasticsearch._types.aggregations.Buckets;
+import co.elastic.clients.elasticsearch._types.aggregations.StringTermsAggregate;
+import co.elastic.clients.elasticsearch._types.aggregations.StringTermsBucket;
+import co.elastic.clients.elasticsearch.core.SearchResponse;
+import org.asura.elasticsearch.config.AsuraElasticsearchProperties;
+import org.asura.elasticsearch.domain.Product;
+import org.asura.elasticsearch.exception.ProductNotFoundException;
+import org.asura.elasticsearch.exception.ProductSearchException;
+import org.asura.elasticsearch.web.dto.ProductHit;
+import org.asura.elasticsearch.web.dto.ProductSearchRequest;
+import org.asura.elasticsearch.web.dto.SearchPage;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.elasticsearch.client.elc.NativeQuery;
+import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
+import org.springframework.data.elasticsearch.core.IndexOperations;
+import org.springframework.data.elasticsearch.core.SearchHit;
+import org.springframework.data.elasticsearch.core.SearchHits;
+import org.springframework.data.elasticsearch.core.query.Query;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 商品检索服务，不连 ES。
+ *
+ * <p>重点在搜索这一层：分页默认值、价格区间反了要拒、排序映射、高亮打平、以及聚合的异常包装。
+ * 这些逻辑错了，ES 照样返回 200，只是结果不对——比报错更难发现。
+ */
+class ProductSearchServiceTest {
+
+    private final ElasticsearchOperations operations = mock(ElasticsearchOperations.class);
+    private final ElasticsearchClient client = mock(ElasticsearchClient.class);
+    private final AsuraElasticsearchProperties properties = new AsuraElasticsearchProperties(
+            new AsuraElasticsearchProperties.Highlight("<em>", "</em>"), 10, Duration.ofSeconds(3));
+
+    private final ProductSearchService service = new ProductSearchService(operations, client, properties);
+
+    private static Product product(String id, String name) {
+        Product p = new Product();
+        p.setId(id);
+        p.setName(name);
+        p.setCategory("phone");
+        p.setPrice(1999.0);
+        p.setStock(3);
+        p.setTags(List.of("新品"));
+        p.setCreatedAt(Instant.parse("2026-01-01T00:00:00Z"));
+        return p;
+    }
+
+    private static ProductSearchRequest request(Integer page, Integer size, ProductSearchRequest.SortOption sort) {
+        return new ProductSearchRequest(null, null, null, null, null, sort, page, size);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static SearchHits<Product> hitsOf(SearchHit<Product>... items) {
+        SearchHits<Product> hits = mock(SearchHits.class);
+        when(hits.getSearchHits()).thenReturn(List.of(items));
+        when(hits.getTotalHits()).thenReturn((long) items.length);
+        return hits;
+    }
+
+    @Test
+    @DisplayName("写入返回 ES 落库后的文档")
+    void indexDelegatesToSave() {
+        Product p = product("p1", "手机");
+        when(operations.save(p)).thenReturn(p);
+
+        assertThat(service.index(p)).isSameAs(p);
+    }
+
+    @Test
+    @DisplayName("批量写入把 Iterable 收成 List")
+    void indexAllCollects() {
+        Product a = product("p1", "手机");
+        Product b = product("p2", "耳机");
+        when(operations.save(List.of(a, b))).thenReturn(List.of(a, b));
+
+        assertThat(service.indexAll(List.of(a, b))).containsExactly(a, b);
+    }
+
+    @Test
+    @DisplayName("查不到抛 ProductNotFoundException，而不是返回 null 让上层空指针")
+    void getMissingThrows() {
+        when(operations.get("nope", Product.class)).thenReturn(null);
+
+        assertThatThrownBy(() -> service.get("nope"))
+                .isInstanceOf(ProductNotFoundException.class)
+                .hasMessageContaining("nope");
+    }
+
+    @Test
+    @DisplayName("删除与刷新直接落到 operations")
+    void deleteAndRefresh() {
+        IndexOperations indexOps = mock(IndexOperations.class);
+        when(operations.indexOps(Product.class)).thenReturn(indexOps);
+
+        service.delete("p1");
+        service.refresh();
+
+        verify(operations).delete("p1", Product.class);
+        verify(indexOps).refresh();
+    }
+
+    @Test
+    @DisplayName("没传 size 用配置里的默认条数，页码从 0 起")
+    @SuppressWarnings("unchecked")
+    void searchUsesDefaultPageSize() {
+        SearchHits<Product> hits = hitsOf();
+        when(operations.search(any(Query.class), eq(Product.class))).thenReturn(hits);
+
+        SearchPage<ProductHit> page = service.search(request(null, null, null));
+
+        assertThat(page.size()).isEqualTo(10);
+        assertThat(page.page()).isZero();
+        assertThat(page.content()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("minPrice > maxPrice 直接拒绝，不让 ES 跑一个永远空的查询")
+    void rejectsInvertedPriceRange() {
+        ProductSearchRequest bad = new ProductSearchRequest(
+                null, null, null, 100.0, 10.0, null, 0, 10);
+
+        assertThatThrownBy(() -> service.search(bad))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("minPrice");
+    }
+
+    @Test
+    @DisplayName("命中映射成 ProductView，高亮片段打平，得分原样带出")
+    @SuppressWarnings("unchecked")
+    void searchMapsHits() {
+        SearchHit<Product> hit = mock(SearchHit.class);
+        when(hit.getContent()).thenReturn(product("p1", "手机"));
+        when(hit.getHighlightFields()).thenReturn(Map.of(
+                "name", List.of("<em>手机</em>"),
+                "description", List.of("一款<em>手机</em>")));
+        when(hit.getScore()).thenReturn(1.5f);
+        SearchHits<Product> hits = hitsOf(hit);
+        when(operations.search(any(Query.class), eq(Product.class))).thenReturn(hits);
+
+        SearchPage<ProductHit> page = service.search(request(0, 10, ProductSearchRequest.SortOption.RELEVANCE));
+
+        assertThat(page.content()).hasSize(1);
+        ProductHit row = page.content().get(0);
+        assertThat(row.product().id()).isEqualTo("p1");
+        assertThat(row.product().tags()).containsExactly("新品");
+        assertThat(row.highlights()).containsExactlyInAnyOrder("<em>手机</em>", "一款<em>手机</em>");
+        assertThat(row.score()).isEqualTo(1.5f);
+        assertThat(page.total()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("没有高亮字段时给空列表，不给 null")
+    @SuppressWarnings("unchecked")
+    void searchWithoutHighlightsGivesEmptyList() {
+        SearchHit<Product> hit = mock(SearchHit.class);
+        when(hit.getContent()).thenReturn(product("p1", "手机"));
+        when(hit.getHighlightFields()).thenReturn(Map.of());
+        SearchHits<Product> hits = hitsOf(hit);
+        when(operations.search(any(Query.class), eq(Product.class))).thenReturn(hits);
+
+        assertThat(service.search(request(0, 10, null)).content().get(0).highlights()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("排序映射：PRICE_ASC / PRICE_DESC / NEWEST 落到查询上，RELEVANCE 不加排序")
+    @SuppressWarnings("unchecked")
+    void sortMapping() {
+        SearchHits<Product> hits = hitsOf();
+        when(operations.search(any(Query.class), eq(Product.class))).thenReturn(hits);
+        ArgumentCaptor<Query> captor = ArgumentCaptor.forClass(Query.class);
+
+        service.search(request(0, 10, ProductSearchRequest.SortOption.PRICE_ASC));
+        service.search(request(0, 10, ProductSearchRequest.SortOption.PRICE_DESC));
+        service.search(request(0, 10, ProductSearchRequest.SortOption.NEWEST));
+        service.search(request(0, 10, ProductSearchRequest.SortOption.RELEVANCE));
+        verify(operations, org.mockito.Mockito.times(4)).search(captor.capture(), eq(Product.class));
+
+        List<Query> queries = captor.getAllValues();
+        assertThat(sortOf(queries.get(0))).isEqualTo(Sort.by(Sort.Order.asc("price")));
+        assertThat(sortOf(queries.get(1))).isEqualTo(Sort.by(Sort.Order.desc("price")));
+        assertThat(sortOf(queries.get(2))).isEqualTo(Sort.by(Sort.Order.desc("createdAt")));
+        // RELEVANCE 不显式加排序，交给 ES 按 _score
+        assertThat(queries.get(3).getSort()).isNull();
+    }
+
+    private static Sort sortOf(Query query) {
+        return ((NativeQuery) query).getSort();
+    }
+
+    @Test
+    @DisplayName("聚合统计：分类计数与均价都从 ES 响应里取出来")
+    @SuppressWarnings("unchecked")
+    void statsReadsAggregations() throws IOException {
+        StringTermsBucket b1 = mock(StringTermsBucket.class);
+        co.elastic.clients.elasticsearch._types.FieldValue key1 =
+                mock(co.elastic.clients.elasticsearch._types.FieldValue.class);
+        when(key1.stringValue()).thenReturn("phone");
+        when(b1.key()).thenReturn(key1);
+        when(b1.docCount()).thenReturn(7L);
+
+        StringTermsBucket b2 = mock(StringTermsBucket.class);
+        co.elastic.clients.elasticsearch._types.FieldValue key2 =
+                mock(co.elastic.clients.elasticsearch._types.FieldValue.class);
+        when(key2.stringValue()).thenReturn("book");
+        when(b2.key()).thenReturn(key2);
+        when(b2.docCount()).thenReturn(3L);
+
+        @SuppressWarnings("unchecked")
+        Buckets<StringTermsBucket> buckets = mock(Buckets.class);
+        when(buckets.array()).thenReturn(List.of(b1, b2));
+        StringTermsAggregate terms = mock(StringTermsAggregate.class);
+        when(terms.buckets()).thenReturn(buckets);
+
+        AvgAggregate avg = mock(AvgAggregate.class);
+        when(avg.value()).thenReturn(1599.5);
+
+        Aggregate termsAgg = mock(Aggregate.class);
+        when(termsAgg.sterms()).thenReturn(terms);
+        Aggregate avgAgg = mock(Aggregate.class);
+        when(avgAgg.avg()).thenReturn(avg);
+
+        SearchResponse<Product> response = mock(SearchResponse.class);
+        when(response.aggregations()).thenReturn(Map.of("byCategory", termsAgg, "avgPrice", avgAgg));
+        when(client.search(any(Function.class), eq(Product.class))).thenReturn(response);
+
+        ProductSearchService.CategoryStats stats = service.stats();
+
+        assertThat(stats.byCategory()).containsExactly(
+                Map.entry("phone", 7L), Map.entry("book", 3L));
+        assertThat(stats.averagePrice()).isEqualTo(1599.5);
+    }
+
+    @Test
+    @DisplayName("聚合查询 IO 失败包成 ProductSearchException，不把 IOException 漏到接口层")
+    @SuppressWarnings("unchecked")
+    void statsWrapsIoFailure() throws IOException {
+        when(client.search(any(Function.class), eq(Product.class))).thenThrow(new IOException("boom"));
+
+        assertThatThrownBy(() -> service.stats())
+                .isInstanceOf(ProductSearchException.class)
+                .hasMessageContaining("聚合统计失败");
+    }
+
+    @Test
+    @DisplayName("空索引时 avg 桶返回 NaN，对外归一成 0 而不是把 NaN 序列化成 null")
+    @SuppressWarnings("unchecked")
+    void statsNormalizesNaNForEmptyIndex() throws IOException {
+        StringTermsAggregate terms = mock(StringTermsAggregate.class);
+        @SuppressWarnings("unchecked")
+        Buckets<StringTermsBucket> empty = mock(Buckets.class);
+        when(empty.array()).thenReturn(List.of());
+        when(terms.buckets()).thenReturn(empty);
+
+        AvgAggregate avg = mock(AvgAggregate.class);
+        when(avg.value()).thenReturn(Double.NaN);
+
+        Aggregate termsAgg = mock(Aggregate.class);
+        when(termsAgg.sterms()).thenReturn(terms);
+        Aggregate avgAgg = mock(Aggregate.class);
+        when(avgAgg.avg()).thenReturn(avg);
+
+        SearchResponse<Product> response = mock(SearchResponse.class);
+        when(response.aggregations()).thenReturn(Map.of("byCategory", termsAgg, "avgPrice", avgAgg));
+        when(client.search(any(Function.class), eq(Product.class))).thenReturn(response);
+
+        ProductSearchService.CategoryStats stats = service.stats();
+
+        assertThat(stats.byCategory()).isEmpty();
+        assertThat(stats.averagePrice()).isZero();
+    }
+}

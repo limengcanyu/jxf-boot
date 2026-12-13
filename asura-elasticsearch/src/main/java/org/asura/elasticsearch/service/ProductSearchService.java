@@ -136,6 +136,10 @@ public class ProductSearchService {
             response.aggregations().get("byCategory").sterms().buckets().array()
                     .forEach(bucket -> byCategory.put(bucket.key().stringValue(), bucket.docCount()));
             double averagePrice = response.aggregations().get("avgPrice").avg().value();
+            if (Double.isNaN(averagePrice)) {
+                // 没有文档时 avg 桶的 value 是 NaN，JSON 序列化出来是 null，前端拿到会渲染成空白
+                averagePrice = 0;
+            }
             return new CategoryStats(byCategory, averagePrice);
         } catch (IOException e) {
             throw new ProductSearchException("聚合统计失败", e);

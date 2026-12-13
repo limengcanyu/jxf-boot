@@ -38,6 +38,13 @@
             <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
+
+        <!-- Web 层切片（@WebMvcTest）：Boot 4 把这块测试支持拆成了独立模块 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
 </project>
