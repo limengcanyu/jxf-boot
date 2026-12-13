@@ -4368,6 +4368,36 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.33 asura-kafka：65.05% → 98.06%（已完成）
+
+16 个类 560 行，只有拓扑测试一个单测。缺口正好在"发消息、收消息、返回码"这条主链上：
+`OrderEventController` 0/8、`ApiExceptionHandler` 2/14、`OrderEventPublisher` 10/17。新增 5 个类 23 条：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `OrderEventPublisherTest` | 4 | 以 orderId 为 key 发到 `asura.order.events` 并读分区/位移；超时、broker 失败、中断三条失败路径都转成 `OrderEventPublishException`，中断要恢复线程标记 |
+| `OrderEventControllerTest` | 6 | 202 + 事件回显、orderId 空白时生成 36 位 UUID、校验失败 400、投递失败 **503**（不是 500）、两个查询端点 |
+| `ApiExceptionHandlerTest` | 4 | 三条语义分开：503 可重试 / 400 改请求 / 500 且不泄露内部异常文本 |
+| `OrderEventListenerTest` | 6 | 正常事件入已处理；数量 ≤ 0 必须抛异常而不是吞掉；死信记录原因、缺失时回落 `unknown`、不自动重放 |
+| `KafkaStreamsConfigTest` | 1 | Bean 方法真把拓扑挂到 builder（describe 里同时出现输入与输出 topic） |
+
+全仓回归：76 模块 BUILD SUCCESS，**1290 条单测零失败**（4.32 时 1267 条，本轮 +23）。
+模块 101/103，**只剩启动类 `main` 2 行**。
+
+**两个构造上的坑**：
+
+- `MethodArgumentNotValidException` 不能用 mock 拼：处理器会直接读 `getBindingResult()`，
+  mock 出来的空 BindingResult 会把分支绕过去。必须 `BeanPropertyBindingResult` + `rejectValue`，
+  而且 target 要是**真有该属性**的对象（record 即可）——`new Object()` 会在 `rejectValue` 里
+  因"属性不可读"直接抛 `NotReadablePropertyException`，测试根本没走到被测代码。
+- `KafkaTemplate#send` 返回 `CompletableFuture`，Mockito 直接 mock 这个接口比构造真实 future 简单，
+  但 `get(timeout, unit)` 的参数要精确匹配（`2_000L, MILLISECONDS`），否则 stub 不生效、
+  会走真实 future 的 `get` 阻塞到超时。
+
+**没有改生产代码**：这个模块的异常语义（503/400/500 三分）本来就是对的，
+`KafkaTopic.ORDER_EVENTS_DLT` 与 spring-kafka 4.x 的 `-dlt` 默认后缀也一致——都属于此前已修好的状态，
+本轮只是把约定钉成可回归的断言。
+
 ### 4.32 asura-http-client：64.67% → 98.20%（已完成）
 
 模块只有 8 个类 703 行，但缺口正好落在"演示端点无人测"上：`JdController` 5/32、`ResourceController` 3/7、
