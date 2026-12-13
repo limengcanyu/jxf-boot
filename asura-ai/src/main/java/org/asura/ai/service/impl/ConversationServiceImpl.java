@@ -44,6 +44,9 @@ public class ConversationServiceImpl implements ConversationService {
     @Override
     public List<ConversationMemory> getConversationHistory(String conversationId) {
         List<ConversationMemory> history = conversationMemoryMapper.selectByConversationId(conversationId);
+        // 与 RAGServiceImpl 同源的问题：不能直接对 mapper 返回的集合排序，
+        // 不可变实现会抛 UnsupportedOperationException；这里没有 catch，会直接 500。
+        history = history == null ? new ArrayList<>() : new ArrayList<>(history);
         history.sort(Comparator.comparing(ConversationMemory::getCreatedAt));
         logger.info("查询会话 {} 的历史记录，共 {} 条", conversationId, history.size());
         return history;
