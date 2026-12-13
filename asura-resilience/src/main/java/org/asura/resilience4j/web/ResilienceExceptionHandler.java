@@ -38,8 +38,10 @@ public class ResilienceExceptionHandler {
         return detail;
     }
 
+    // 参数必须是 Exception 而不是 RuntimeException：TimeoutException 是受检异常，
+    // 用 RuntimeException 接不住，处理超时时会在这里二次抛错，503 根本返回不出去
     @ExceptionHandler({CallNotPermittedException.class, TimeoutException.class})
-    public ProblemDetail handleServiceUnavailable(RuntimeException e) {
+    public ProblemDetail handleServiceUnavailable(Exception e) {
         log.warn("下游不可用或超时：{}", e.getMessage());
         ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, "依赖服务暂时不可用");
         detail.setTitle("Service Unavailable");
