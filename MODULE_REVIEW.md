@@ -4368,6 +4368,53 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.37 asura-security：13.53% → 99.25%（已完成）
+
+安全模块的缺口不在"有没有测试"，而在**测的都是哪一层**：原来只有 JWT 签发/解析 5 条、
+注册请求校验 5 条，真正的判定逻辑（谁能登录、401 与 403 怎么分、令牌坏在哪一步）全在
+`AuthIT` / `AuthorizationIT` 里 —— 那 16 条要起服务器、连库，日常 `test` 阶段跑不到。
+
+补测按"纯逻辑优先"推进，新增 15 个测试类、**66 条**，全部在 surefire 阶段：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `AccountServiceTest` | 9 | 密码落库前必被 BCrypt 编码；重名不写库不授角色；角色行缺失直接失败（不留"能登录但处处 403"的账号） |
+| `AccountDetailsServiceTest` | 3 | 角色必须随用户一起装载；禁用标志原样交给 `DaoAuthenticationProvider` |
+| `JwtAuthenticationFilterTest` | 7 | 无头/非 Bearer 放行；有效令牌落上下文；过期与篡改只挂 attribute、**不写响应**；`Bearer` 大小写不敏感；空令牌算无效 |
+| `SecurityProblemWriterTest` | 4 | 401 必带 `WWW-Authenticate`；有失败原因时 `error="invalid_token"`；403 不带该头 |
+| `SecurityConfigTest` | 7 | BCrypt 编码器；认证管理器三条路径（通过/密码错/禁用）；CORS 只挂 `/api/**`、带凭证不用 `*`、暴露 `WWW-Authenticate`；`@EnableMethodSecurity` 在位 |
+| `SecurityPropertiesTest` | 7 | `clockSkew` 默认 30 秒且显式 0 不被覆盖；CORS 来源为空回落 localhost；密钥短于 64 字符在启动期就报错 |
+| `SecurityFilterChainContextTest` | 2 | 起真实上下文：JWT 过滤器在 `AuthorizationFilter` 之前；链唯一 |
+| `SecurityErrorResponseTest` | 3 | MockMvc 触发 EntryPoint / AccessDeniedHandler 两个 lambda：401 与 403 的 problem+json 形状 |
+| `AuthControllerTest` | 6 | **只把 `ROLE_` 开头的权限写进令牌**（丢掉 Spring Security 7 的 `FACTOR_PASSWORD`）；认证异常原样抛出；`/me` 两条 principal 路径 |
+| `UserControllerTest` / `AdminControllerTest` | 2 + 2 | 委托与映射；启停后返回库里回读的状态 |
+| `ApiExceptionHandlerTest` | 7 | 重名 409、找不到 404、密码错 401、禁用 403；坏 JSON 400；校验失败列出 `field: message` |
+| `UserPrincipalTest` | 3 | `toString` 不含密码哈希；三个 non-expired 标志恒真；`AuthenticatedUser.getName` |
+| `AsuraSecurityApplicationTest` | 3 | `@MapperScan` 指向真实 `persist` 包（写错只有启动时炸） |
+
+`JwtTokenServiceTest` 另补 1 条：不带 `roles` claim 的令牌解析出**空列表而不是 null**——
+否则下游 stream 立刻 NPE，表现为"登录成功但任何接口 500"。
+
+覆盖率 **264/266 = 99.25%**，剩启动类 `main` 两行，按全仓口径不测。
+
+**生产代码零改动**。这个模块的 `ApiExceptionHandler` 本来就是正确形态：继承
+`ResponseEntityExceptionHandler`、没有 `Exception.class` 兜底、坏 JSON 与字段校验各有专门文案。
+4.35 修 `asura-postgresql` 时列的"25 个模块兜底把 400 抬成 500"，这里正好是反向参照。
+
+写这一层踩到的四个坑，后续模块可直接复用：
+
+1. **STATELESS 下 `@WithMockUser` 不生效**。`SecurityContextHolderFilter` 只从 repository 取上下文，
+   无状态时 repository 是空的，holder 里放什么都没人读 —— 表现是"明明注入了 USER，请求却回 401"。
+   要测已认证请求只能带真实令牌（`JwtTokenService` 就在上下文里，签发一条即可）。
+2. **`formLogin` 关闭后 `UsernamePasswordAuthenticationFilter` 不在链上**，但 `addFilterBefore`
+   仍按它的 order 插入。断言顺序时不能拿它当锚点，用 `AuthorizationFilter` 做"后置锚点"。
+3. **Spring Security 7 的 `CorsConfiguration.getMaxAge()` 返回秒数（`Long`）**，不再是 `Duration`。
+4. **`@PreAuthorize` 在纯单测里不生效**（没有代理）。控制器单测只测方法体与映射，
+   "自己 vs ADMIN"的判定交给 `AuthorizationIT`，不重复。
+
+**已知设计取舍（不是缺陷）**：禁用账号后已签发的令牌在过期前仍有效 —— 无状态令牌的固有代价，
+要"立即踢下线"必须引入撤销列表或每请求查库。注释已写明，未改。
+
 ### 4.36 asura-example 拆分：整个模块删除，能力归位（已完成）
 
 `asura-example` 是个"什么都有"的示例模块：8 个类里混了有序 ID 工具、traceId 过滤器、

@@ -93,4 +93,24 @@ class JwtTokenServiceTest {
 
         assertThatThrownBy(() -> service.parse(tampered)).isInstanceOf(JwtException.class);
     }
+
+    @Test
+    void tokenWithoutRolesClaimYieldsEmptyRoles() {
+        // 外部系统（或早期版本）签发的令牌可能没有 roles claim：解析要返回空列表而不是 null，
+        // 否则下游 stream 立刻 NPE，表现为"登录成功但任何接口 500"
+        String token = Jwts.builder()
+                .issuer(ISSUER)
+                .subject("alice")
+                .id("no-roles")
+                .issuedAt(new Date())
+                .expiration(Date.from(Instant.now().plus(Duration.ofMinutes(5))))
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)), Jwts.SIG.HS512)
+                .compact();
+
+        JwtToken parsed = service(Duration.ofMinutes(15)).parse(token);
+
+        assertThat(parsed.subject()).isEqualTo("alice");
+        assertThat(parsed.roles()).isNotNull().isEmpty();
+        assertThat(parsed.tokenId()).isEqualTo("no-roles");
+    }
 }
