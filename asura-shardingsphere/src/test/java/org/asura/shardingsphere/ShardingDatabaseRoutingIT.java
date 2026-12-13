@@ -13,13 +13,15 @@ import org.asura.shardingsphere.service.ShardInfoService;
 import org.asura.shardingsphere.service.dto.CreateAddressCommand;
 import org.asura.shardingsphere.service.dto.CreateCustomerCommand;
 import org.asura.shardingsphere.service.dto.CreateOrderCommand;
+import org.asura.shardingsphere.testsupport.AbstractShardingSphereIT;
 import org.asura.shardingsphere.testsupport.ShardCounts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -28,12 +30,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 @ActiveProfiles("sharding-databases")
-@TestPropertySource(properties = {
-        "asura.sharding.database-name=it_dbs_db",
-        "asura.sharding.data-sources.ds_0.url=jdbc:h2:mem:it_dbs_0;MODE=MySQL;DB_CLOSE_DELAY=-1",
-        "asura.sharding.data-sources.ds_1.url=jdbc:h2:mem:it_dbs_1;MODE=MySQL;DB_CLOSE_DELAY=-1"
-})
-class ShardingDatabaseRoutingIT {
+class ShardingDatabaseRoutingIT extends AbstractShardingSphereIT {
+
+    @DynamicPropertySource
+    static void shardingSphereProperties(DynamicPropertyRegistry registry) {
+        registerDatabaseName(registry, "it_dbs_db");
+        registerDataSource(registry, "ds_0", "it_dbs_0");
+        registerDataSource(registry, "ds_1", "it_dbs_1");
+    }
+
 
     @Autowired
     OrderService orderService;

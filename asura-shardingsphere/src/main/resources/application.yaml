@@ -15,8 +15,8 @@ asura:
     # 逻辑库名。装配时会用它替换掉 rules.yaml 里的 databaseName，
     # 所以规则文件里的同名项只是"单独看文件时的默认值"，不必两边手工对齐。
     database-name: sharding_db
-    # 物理 H2 连接串不要加 DATABASE_TO_LOWER=TRUE —— ShardingSphere 5.5 读 H2 元数据时按大写
-    # schema 名过滤，加了解析出来表是空的。
+    # 物理库是真实 MySQL（见各 profile 的 DB_* URL），本地起库：
+    # docker run -d --name asura-ss-mysql -e MYSQL_ROOT_PASSWORD=PassW0rd321 -p 3306:3306 mysql:8.4
 
 logging:
   level:

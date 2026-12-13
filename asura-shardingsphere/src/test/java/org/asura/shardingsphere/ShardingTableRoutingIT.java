@@ -13,12 +13,14 @@ import org.asura.shardingsphere.service.dto.CreateOrderCommand;
 import org.asura.shardingsphere.testsupport.ShardCounts;
 import org.asura.shardingsphere.exception.ConflictException;
 import org.asura.shardingsphere.exception.ResourceNotFoundException;
+import org.asura.shardingsphere.testsupport.AbstractShardingSphereIT;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -28,11 +30,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 @ActiveProfiles("sharding-tables")
-@TestPropertySource(properties = {
-        "asura.sharding.database-name=it_tables_db",
-        "asura.sharding.data-sources.ds_0.url=jdbc:h2:mem:it_tables;MODE=MySQL;DB_CLOSE_DELAY=-1"
-})
-class ShardingTableRoutingIT {
+class ShardingTableRoutingIT extends AbstractShardingSphereIT {
+
+    @DynamicPropertySource
+    static void shardingSphereProperties(DynamicPropertyRegistry registry) {
+        registerDatabaseName(registry, "it_tables_db");
+        registerDataSource(registry, "ds_0", "it_tables");
+    }
+
 
     @Autowired
     OrderService orderService;
@@ -69,7 +74,7 @@ class ShardingTableRoutingIT {
         Order placed = orderService.place(new CreateOrderCommand(orderNo(), 21L, new BigDecimal("5.00")));
 
         assertThat(placed.id()).isNotNull().isGreaterThan(1_000_000_000_000_000_000L);
-        // 带分片键的查询直接命中单张物理表；时间戳精度可能被 H2 截断，所以不比较整个对象
+        // 带分片键的查询直接命中单张物理表；时间戳精度可能被数据库截断，所以不比较整个对象
         Order found = orderService.require(placed.id());
         assertThat(found.orderNo()).isEqualTo(placed.orderNo());
         assertThat(found.status()).isEqualTo(placed.status());

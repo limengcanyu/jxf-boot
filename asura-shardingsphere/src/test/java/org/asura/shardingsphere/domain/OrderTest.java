@@ -65,4 +65,17 @@ class OrderTest {
         assertThat(order.withId(99L).orderNo()).isEqualTo("SO-6");
         assertThatCode(() -> order.withId(null)).doesNotThrowAnyException();
     }
+
+    @Test
+    void rejectsMissingStatusAndSupportsWithId() {
+        assertThatThrownBy(() -> new Order(1L, 1L, "SO-4", BigDecimal.ONE, null,
+                java.time.LocalDateTime.of(2026, 1, 1, 0, 0)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("订单状态");
+
+        Order cancelled = new Order(1L, 1L, "SO-4", BigDecimal.ONE, OrderStatus.CANCELLED,
+                java.time.LocalDateTime.of(2026, 1, 1, 0, 0));
+        assertThat(cancelled.isCancelled()).isTrue();
+        assertThat(cancelled.withId(2L).id()).isEqualTo(2L);
+    }
 }

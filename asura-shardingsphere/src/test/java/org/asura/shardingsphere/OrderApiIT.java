@@ -1,12 +1,14 @@
 package org.asura.shardingsphere;
 
 import org.asura.shardingsphere.testsupport.HttpApi;
+import org.asura.shardingsphere.testsupport.AbstractShardingSphereIT;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -15,11 +17,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("sharding-tables")
-@TestPropertySource(properties = {
-        "asura.sharding.database-name=it_api_db",
-        "asura.sharding.data-sources.ds_0.url=jdbc:h2:mem:it_api;MODE=MySQL;DB_CLOSE_DELAY=-1"
-})
-class OrderApiIT {
+class OrderApiIT extends AbstractShardingSphereIT {
+
+    @DynamicPropertySource
+    static void shardingSphereProperties(DynamicPropertyRegistry registry) {
+        registerDatabaseName(registry, "it_api_db");
+        registerDataSource(registry, "ds_0", "it_api");
+    }
+
 
     @LocalServerPort
     int port;

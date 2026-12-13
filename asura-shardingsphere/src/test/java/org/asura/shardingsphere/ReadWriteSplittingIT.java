@@ -10,28 +10,33 @@ import org.asura.shardingsphere.service.OrderService;
 import org.asura.shardingsphere.service.ShardInfoService;
 import org.asura.shardingsphere.service.dto.CreateCustomerCommand;
 import org.asura.shardingsphere.service.dto.CreateOrderCommand;
+import org.asura.shardingsphere.testsupport.AbstractShardingSphereIT;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * 读写分离规格（同库两池）：写走 ds_write、读走 ds_read，写完立刻读得到。
  *
- * <p>两个池指向同一个 H2 内存库，这是为了演示路由能力而不是复制延迟。
+ * <p>两个池指向同一个 MySQL 库，这是为了演示路由能力而不是复制延迟。
  * "读真的走了副本"用隔壁 {@link ReadWriteSplittingRoutingIT}（副本换成空库）来证明。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 @ActiveProfiles("readwrite-splitting")
-@TestPropertySource(properties = {
-        "asura.sharding.database-name=it_rw_same_db",
-        "asura.sharding.data-sources.ds_write.url=jdbc:h2:mem:it_rw_same;MODE=MySQL;DB_CLOSE_DELAY=-1",
-        "asura.sharding.data-sources.ds_read.url=jdbc:h2:mem:it_rw_same;MODE=MySQL;DB_CLOSE_DELAY=-1"
-})
-class ReadWriteSplittingIT {
+class ReadWriteSplittingIT extends AbstractShardingSphereIT {
+
+    @DynamicPropertySource
+    static void shardingSphereProperties(DynamicPropertyRegistry registry) {
+        registerDatabaseName(registry, "it_rw_same_db");
+        registerDataSource(registry, "ds_write", "it_rw_same");
+        registerDataSource(registry, "ds_read", "it_rw_same");
+    }
+
 
     @Autowired
     OrderService orderService;

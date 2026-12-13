@@ -485,7 +485,7 @@
   两个库行数都不变——但这只说明"异常能回滚"，提交阶段的两库先后 commit 仍是风险，注释里写清楚了没开 XA。
   坑：`BlockAttackInnerInterceptor` 抛的是 `MybatisSystemException` 包着 `MybatisPlusException`，
   文案为 `Failed to process, Error SQL: ...`，断言别去匹配 `Prohibition`（第一版就是这么红的）。
-- `asura-shardingsphere`：已整改完成，7 个单元类 24 条 + 7 个 IT 类 26 条，可作为"同一份代码跑多套分片规则"的参考样例。
+- `asura-shardingsphere`：已整改完成，16 个单元类 120 条 + 7 个 IT 类 26 条（MySQL 8.4 + Testcontainers），可作为"同一份代码跑多套分片规则"的参考样例。
   它的特殊之处是**一个模块里住着五种运行时形态**，所以每个 IT 类用 `@ActiveProfiles` 换规格名、用
   `@TestPropertySource` 换 H2 库名与 `asura.sharding.database-name`——只换 profile 不换库名会撞上下文缓存，
   七个测试类挤在同一个 JVM 里还会撞 ShardingSphere 的逻辑库名（memory repository 是静态单例，所以库名做成了配置项）。

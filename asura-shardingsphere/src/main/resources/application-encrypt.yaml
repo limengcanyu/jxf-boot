@@ -4,8 +4,8 @@ asura:
     rule-set: encrypt
     data-sources:
       ds_0:
-        url: jdbc:h2:mem:ss_enc;MODE=MySQL;DB_CLOSE_DELAY=-1
-        driver-class-name: org.h2.Driver
-        username: sa
-        password:
+        url: ${DB_SS_ENC_URL:jdbc:mysql://127.0.0.1:3306/asura_ss_enc?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+        driver-class-name: com.mysql.cj.jdbc.Driver
+        username: ${DB_USERNAME:root}
+        password: ${DB_PASSWORD:PassW0rd321}
         validation-query: SELECT 1

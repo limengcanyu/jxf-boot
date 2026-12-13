@@ -8,7 +8,7 @@
 `YamlShardingSphereDataSourceFactory` 拼起来；以及 5.5.3 的规则字段名和网上大量 5.0~5.3 的教程
 **已经不一样了**，直接抄配置会在启动时炸在 "Cannot create property=xxx" 上。
 
-端口 `8111`，全 H2 内存库，启动 4.7 ~ 5.7 秒。
+端口 `8111`，物理库是真实 MySQL 8.4（本机 Docker），每个规格一套 database，启动前要先有库。
 
 ## 1. 它演示了什么
 
@@ -60,7 +60,7 @@ org/asura/shardingsphere
 ```
 resources/
 ├── application.yaml                  端口 8111、默认 profile、逻辑库名
-├── application-{五套规格}.yaml        每套自带物理库（H2 连接串）与 rule-set
+├── application-{五套规格}.yaml        每套自带物理库（MySQL 连接串）与 rule-set
 └── sharding/<规格>/rules.yaml         规则
     sharding/<规格>/schema.sql         建表（分库规格用 schema-ds_0.sql / schema-ds_1.sql）
 ```
@@ -82,10 +82,20 @@ asura:
     rule-set: sharding-databases          # 决定默认读 sharding/sharding-databases/rules.yaml
     data-sources:                          # 物理库，key 必须与 rules.yaml 里的引用一致
       ds_0:
-        url: jdbc:h2:mem:ss_dbs_0;MODE=MySQL;DB_CLOSE_DELAY=-1
+        url: jdbc:mysql://127.0.0.1:3306/asura_ss_dbs_0?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+        username: root
+        password: PassW0rd321
 ```
 
 规则文件与建表脚本的路径由 `rule-set` 推导，也可以显式写 `asura.sharding.rules` / `schema` 覆盖。
+连接串带 `createDatabaseIfNotExist=true`，账号要有 `CREATE` 权限（本地 root 即可），首次启动自动建库。
+
+本地起库（不建库也行，连接串会自己建，但要有实例）：
+
+```bash
+docker run -d --name asura-mysql -p 3306:3306 \
+  -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
+```
 
 ## 4. 启动与接口
 
@@ -138,12 +148,14 @@ Hikari 的 `jdbcUrl` 直接让 `StorageUnit` NPE。
    `digest-algorithm-name can not be null or empty`；key 必须 16 / 24 / 32 字节。
 6. **`!BROADCAST` / `!SINGLE` 都没有 keyGenerator**。主键只能应用侧生成，所以这里的 Entity 统一
    `IdType.ASSIGN_ID`；照抄 `IdType.AUTO` 会得到 `NULL not allowed for column "ORDER_ID"`。
-7. **H2 标识符折成大写**。`shardingColumn` 与 Inline 表达式必须写 `USER_ID` / `ORDER_ID`；
-   连接串不能带 `DATABASE_TO_LOWER=TRUE`（ShardingSphere 按大写 schema 名读元数据，加了解析出来表是空的）。
-8. **加密密文列在建表时要用双引号按小写建**：`"mobile_cipher" VARCHAR(256)`。改写后的 SQL 是
-   `INSERT ... ("mobile_cipher")`（带引号小写），而 H2 会把裸标识符折成 `MOBILE_CIPHER`，
-   两者对不上就 `Column "mobile_cipher" not found`。同一个坑在 MySQL 上不存在，只在 H2 上露头。
-9. **H2 不支持 `CREATE TABLE x (LIKE y)`**（MySQL 模式也不行），DDL 得写全。
+7. **列名大小写跟物理库走**。MySQL 的列是小写，`shardingColumn` 与 Inline 表达式就必须写
+   `order_id` / `user_id`；照抄 H2 时代的大写会报
+   "Inline sharding algorithms expression ... and sharding column 'order_id' do not match"。
+8. **元数据查表要同时传 catalog 和 schema**。MySQL 把"库"放在 catalog、`getSchema()` 返回 null，
+   只传 schema 会跨到同实例的其他库，别的规格建的表就漏进来了（`/api/shards/info` 会去数一张
+   本库不存在的表）。`PhysicalDataSourceRegistry.listTables` 两个都传。
+9. **SQL 里标识符用反引号**。MySQL 默认不开 `ANSI_QUOTES`，`SELECT "mobile"` 是字符串常量，
+   不是列名——`EncryptColumnIT` 原来用双引号查密文列，MySQL 上直接"查得到"一行假数据。
 10. **分片键落在物理表范围外会打到不存在的表**：`WHERE order_id = -1` 会算成 `t_order_-1`，
     报 `TableNotFoundException` 而不是"记录不存在"。查不存在的记录请用**范围内的 id**。
 11. **雪花 ID 的末位不可控**：MyBatis-Plus 的 sequence 带抖动，同一毫秒内连续 4 条可能全落一张表
@@ -154,19 +166,26 @@ Hikari 的 `jdbcUrl` 直接让 `StorageUnit` NPE。
 ## 7. 测试
 
 ```bash
-# 单元测试（24 条，不启 Spring）
-#   OrderTest 6 / PageResultTest 3 / OrderConverterTest 3 / CustomerConverterTest 2
-#   ShardingPropertiesTest 4 / ShardingDataSourceConfigurationTest 2 / CreateOrderRequestTest 4
-mvn -B -pl asura-shardingsphere -am test
+# 单元测试（120 条，不启 Spring、不连库）
+#   领域/异常/转换器/仓储/服务/三个控制器 + ShardController / 配置 / 两个加密算法 / main
+mvn -B -pl asura-shardingsphere -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（26 条，起 Spring、真实分片、真实 H2、真实 HTTP）
+# 集成测试（26 条，起 Spring、真实分片、Testcontainers 的 mysql:8.4、真实 HTTP）
 #   ShardingTableRoutingIT 7 / ShardingDatabaseRoutingIT 3 / ShardingDatabaseTableRoutingIT 2
 #   ReadWriteSplittingIT 3 / ReadWriteSplittingRoutingIT 1 / EncryptColumnIT 3 / OrderApiIT 7
 mvn -B -pl asura-shardingsphere -am verify -Pintegration
 ```
 
-同一个 JVM 里跑 7 个集成测试类，会起 7 个 Spring 上下文，各自用不同的 `database-name` 与不同的 H2 库名，
-互不干扰。行数断言一律用"前后差值"，因为它们共享同一份内存库。
+同一个 JVM 里跑 7 个集成测试类，会起 7 个 Spring 上下文，各自用不同的 `database-name` 与不同的 MySQL 库名，
+互不干扰。行数断言一律用"前后差值"，因为它们共享同一个容器实例。
+
+容器是 JVM 级单例（`AbstractShardingSphereIT`）：`mysql:8.4` + root + `MYSQL_ROOT_HOST=%`
+（`createDatabaseIfNotExist` 要建库权限）+ `--innodb-use-native-aio=0`（macOS 上多容器并发会抢 AIO 槽）。
+**跑完必须销毁测试容器**，只清 Testcontainers 打的标签，别碰自己的库：
+
+```bash
+docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
+```
 
 `ReadWriteSplittingRoutingIT` 单独把 read 池指向一个**空库**：写入正常、查询查不到，才真正证明
 "读被路由到了副本"，否则"读写都打主库"也能让"写完读得到"通过。
@@ -177,7 +196,7 @@ mvn -B -pl asura-shardingsphere -am verify -Pintegration
   `mode.repository`，至少把 `Standalone` 换掉。
 - **`!SINGLE` 通配改成显式列表**：`*.*` 省事，但线上每加一张表都要重新确认路由，不如列出来。
 - **分布式事务**：跨库写仍是两次独立提交，需要 BASE 事务（Seata）或按 `user_id` 把相关表绑到同一个库。
-- **读写分离要处理延迟**：这里两个池指向同一个 H2 库，所以"写完立刻读得到"；真实主从需要
+- **读写分离要处理延迟**：这里两个池指向同一个 MySQL 库，所以"写完立刻读得到"；真实主从需要
   强制走主库的开关（刚写完的请求读主库）。
 - **加密的密钥管理**：`aes-key-value` 写死在 YAML 里只能用于演示，生产必须进 KMS / 配置中心，
   并且要规划密钥轮换（换 key 需要重刷存量密文）。

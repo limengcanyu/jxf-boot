@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 下单请求体的 Bean Validation 约束：接口层先挡住非法入参，别等落到 H2 才报约束错。
+ * 下单请求体的 Bean Validation 约束：接口层先挡住非法入参，别等落到数据库才报约束错。
  */
 class CreateOrderRequestTest {
 

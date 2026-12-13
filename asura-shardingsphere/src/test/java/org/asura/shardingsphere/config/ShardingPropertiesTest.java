@@ -42,9 +42,35 @@ class ShardingPropertiesTest {
     void physicalDataSourceHasSaneDefaults() {
         ShardingProperties.PhysicalDataSource dataSource = new ShardingProperties.PhysicalDataSource();
 
-        assertThat(dataSource.getDriverClassName()).isEqualTo("org.h2.Driver");
+        assertThat(dataSource.getDriverClassName()).isEqualTo("com.mysql.cj.jdbc.Driver");
         assertThat(dataSource.getMaxActive()).isEqualTo(8);
         assertThat(dataSource.getValidationQuery()).isEqualTo("SELECT 1");
         assertThat(new ShardingProperties().getDataSources()).isEmpty();
+    }
+
+    @Test
+    void physicalDataSourceSettersRoundTrip() {
+        ShardingProperties properties = new ShardingProperties();
+        properties.setDatabaseName("it_custom");
+        assertThat(properties.getDatabaseName()).isEqualTo("it_custom");
+
+        ShardingProperties.PhysicalDataSource dataSource = new ShardingProperties.PhysicalDataSource();
+        dataSource.setDriverClassName("com.mysql.cj.jdbc.Driver");
+        dataSource.setUrl("jdbc:mysql://127.0.0.1:3306/demo");
+        dataSource.setUsername("root");
+        dataSource.setPassword("secret");
+        dataSource.setInitialSize(2);
+        dataSource.setMinIdle(3);
+        dataSource.setMaxActive(9);
+        dataSource.setValidationQuery("SELECT 2");
+
+        assertThat(dataSource.getDriverClassName()).isEqualTo("com.mysql.cj.jdbc.Driver");
+        assertThat(dataSource.getUrl()).isEqualTo("jdbc:mysql://127.0.0.1:3306/demo");
+        assertThat(dataSource.getUsername()).isEqualTo("root");
+        assertThat(dataSource.getPassword()).isEqualTo("secret");
+        assertThat(dataSource.getInitialSize()).isEqualTo(2);
+        assertThat(dataSource.getMinIdle()).isEqualTo(3);
+        assertThat(dataSource.getMaxActive()).isEqualTo(9);
+        assertThat(dataSource.getValidationQuery()).isEqualTo("SELECT 2");
     }
 }

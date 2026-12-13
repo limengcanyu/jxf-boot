@@ -11,11 +11,13 @@ import org.asura.shardingsphere.domain.Customer;
 import org.asura.shardingsphere.service.CustomerService;
 import org.asura.shardingsphere.service.dto.CreateCustomerCommand;
 import org.asura.shardingsphere.config.PhysicalDataSourceRegistry;
+import org.asura.shardingsphere.testsupport.AbstractShardingSphereIT;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -27,11 +29,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 @ActiveProfiles("encrypt")
-@TestPropertySource(properties = {
-        "asura.sharding.database-name=it_enc_db",
-        "asura.sharding.data-sources.ds_0.url=jdbc:h2:mem:it_enc;MODE=MySQL;DB_CLOSE_DELAY=-1"
-})
-class EncryptColumnIT {
+class EncryptColumnIT extends AbstractShardingSphereIT {
+
+    @DynamicPropertySource
+    static void shardingSphereProperties(DynamicPropertyRegistry registry) {
+        registerDatabaseName(registry, "it_enc_db");
+        registerDataSource(registry, "ds_0", "it_enc");
+    }
+
 
     @Autowired
     CustomerService customerService;
@@ -75,7 +80,7 @@ class EncryptColumnIT {
 
     private String rawColumn(String column, Long customerId) throws SQLException {
         DataSource physical = registry.asDataSourceMap().get("ds_0");
-        String sql = "SELECT \"" + column + "\" FROM t_customer"
+        String sql = "SELECT `" + column + "` FROM t_customer"
                 + (customerId == null ? " WHERE 1 = 0" : " WHERE customer_id = ?");
         try (Connection connection = physical.getConnection();
                 PreparedStatement statement = connection.prepareStatement(sql)) {

@@ -12,7 +12,7 @@ CREATE TABLE t_order_0 (
     order_no   VARCHAR(64) NOT NULL,
     amount     DECIMAL(12, 2) NOT NULL,
     status     VARCHAR(16) NOT NULL,
-    created_at TIMESTAMP NOT NULL
+    created_at DATETIME(6) NOT NULL
 );
 CREATE TABLE t_order_1 (
     order_id   BIGINT PRIMARY KEY,
@@ -20,7 +20,7 @@ CREATE TABLE t_order_1 (
     order_no   VARCHAR(64) NOT NULL,
     amount     DECIMAL(12, 2) NOT NULL,
     status     VARCHAR(16) NOT NULL,
-    created_at TIMESTAMP NOT NULL
+    created_at DATETIME(6) NOT NULL
 );
 
 CREATE TABLE t_order_item_0 (

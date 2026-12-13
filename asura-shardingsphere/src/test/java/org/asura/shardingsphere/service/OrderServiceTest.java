@@ -1,0 +1,129 @@
+package org.asura.shardingsphere.service;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+
+import org.asura.shardingsphere.domain.Order;
+import org.asura.shardingsphere.domain.OrderStatus;
+import org.asura.shardingsphere.domain.PageResult;
+import org.asura.shardingsphere.domain.repository.OrderRepository;
+import org.asura.shardingsphere.exception.ConflictException;
+import org.asura.shardingsphere.exception.ResourceNotFoundException;
+import org.asura.shardingsphere.service.dto.CreateOrderCommand;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class OrderServiceTest {
+
+    @Mock
+    OrderRepository orderRepository;
+
+    @InjectMocks
+    OrderService orderService;
+
+    @Test
+    void placeRejectsDuplicateOrderNoBeforeInsert() {
+        when(orderRepository.findByOrderNo("SO-1")).thenReturn(Optional.of(order(1L, OrderStatus.CREATED)));
+
+        assertThatThrownBy(() -> orderService.place(new CreateOrderCommand("SO-1", 1L, BigDecimal.ONE)))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("SO-1");
+        verify(orderRepository, never()).save(any());
+    }
+
+    @Test
+    void placeInsertsWhenOrderNoIsFree() {
+        when(orderRepository.findByOrderNo("SO-2")).thenReturn(Optional.empty());
+        when(orderRepository.save(any(Order.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0, Order.class).withId(88L));
+
+        Order saved = orderService.place(new CreateOrderCommand("SO-2", 2L, new BigDecimal("2.00")));
+
+        assertThat(saved.id()).isEqualTo(88L);
+        assertThat(saved.status()).isEqualTo(OrderStatus.CREATED);
+    }
+
+    @Test
+    void requireTranslatesMissingRowTo404() {
+        when(orderRepository.findById(9L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> orderService.require(9L))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessageContaining("9");
+    }
+
+    @Test
+    void pageRejectsNonPositivePaging() {
+        assertThatThrownBy(() -> orderService.page(0, 10))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("页码");
+        assertThatThrownBy(() -> orderService.page(1, 0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("页码");
+        verify(orderRepository, never()).page(anyLong(), anyLong());
+    }
+
+    @Test
+    void pageDelegatesValidArguments() {
+        PageResult<Order> page = new PageResult<>(List.of(order(1L, OrderStatus.CREATED)), 1, 2, 5);
+        when(orderRepository.page(2, 5)).thenReturn(page);
+
+        assertThat(orderService.page(2, 5)).isSameAs(page);
+    }
+
+    @Test
+    void cancelWritesThenReReads() {
+        Order created = order(3L, OrderStatus.CREATED);
+        Order cancelled = order(3L, OrderStatus.CANCELLED);
+        when(orderRepository.findById(3L)).thenReturn(Optional.of(created), Optional.of(cancelled));
+
+        assertThat(orderService.cancel(3L).status()).isEqualTo(OrderStatus.CANCELLED);
+        verify(orderRepository).updateStatus(3L, OrderStatus.CANCELLED);
+    }
+
+    @Test
+    void deleteRequiresTheRowFirst() {
+        when(orderRepository.findById(4L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> orderService.delete(4L)).isInstanceOf(ResourceNotFoundException.class);
+        verify(orderRepository, never()).deleteById(any());
+    }
+
+    @Test
+    void deleteRemovesExistingRow() {
+        when(orderRepository.findById(5L)).thenReturn(Optional.of(order(5L, OrderStatus.CREATED)));
+
+        orderService.delete(5L);
+
+        verify(orderRepository).deleteById(eq(5L));
+    }
+
+    @Test
+    void listAndCountDelegate() {
+        List<Order> orders = List.of(order(1L, OrderStatus.CREATED));
+        when(orderRepository.findByUserId(7L)).thenReturn(orders);
+        when(orderRepository.count()).thenReturn(12L);
+
+        assertThat(orderService.listByUser(7L)).isSameAs(orders);
+        assertThat(orderService.count()).isEqualTo(12L);
+    }
+
+    private static Order order(Long id, OrderStatus status) {
+        return new Order(id, 1L, "SO-" + id, BigDecimal.ONE, status, LocalDateTime.of(2026, 1, 1, 0, 0));
+    }
+}

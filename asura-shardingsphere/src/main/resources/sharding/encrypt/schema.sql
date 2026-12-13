@@ -10,7 +10,7 @@ CREATE TABLE t_order (
     order_no   VARCHAR(64) NOT NULL,
     amount     DECIMAL(12, 2) NOT NULL,
     status     VARCHAR(16) NOT NULL,
-    created_at TIMESTAMP NOT NULL
+    created_at DATETIME(6) NOT NULL
 );
 
 CREATE TABLE t_order_item (
@@ -30,7 +30,7 @@ CREATE TABLE t_address (
 CREATE TABLE t_customer (
     customer_id   BIGINT PRIMARY KEY,
     name          VARCHAR(64) NOT NULL,
-    -- 密文列必须带双引号按小写建：ShardingSphere 改写后的 SQL 写成 "mobile_cipher"（带引号小写），
-    -- 而 H2 会把不加引号的标识符折成大写 MOBILE_CIPHER，两者对不上就 Column "mobile_cipher" not found
-    "mobile_cipher" VARCHAR(256) NOT NULL
+    -- 列名必须和 ShardingSphere 改写后的标识符一致：MySQL 按声明原样保留小写，
+    -- 而且方言用反引号，不需要 H2 时代那种双引号小写技巧
+    mobile_cipher VARCHAR(256) NOT NULL
 );

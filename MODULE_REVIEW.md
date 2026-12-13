@@ -4368,6 +4368,51 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.47 asura-shardingsphere：22.49% → 95.39%（已完成）
+
+七条 IT 把分片行为覆盖得不错，但单测口径下只有 24 条（`Order` / `PageResult` / 三个 Converter /
+`CreateOrderRequest` / 两个配置类），四个服务、四个仓储、四个控制器、加密算法、异常表全是 0。
+新增 22 个测试类、**96 条**，单测 24 → 120 条：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `WebApiTest` | 15 | 四个控制器：201 + `Location`、字段校验的 `errors`、409/404、`/count` 返回裸数字、分页 `total`/`pages`、**类型不匹配 400 "id 参数格式不对"**、未预期异常只回"服务内部错误"、`/api/shards/info` 的规则名/库列表/表行数 |
+| `OrderServiceTest` | 9 | 单号重复先拦、分页参数非正直接拒、404 翻译、取消只对未支付生效且终态幂等不写库、删除透传 |
+| `CustomerServiceTest` / `AddressServiceTest` | 4+2 | 加密规格下按手机号查、查不到 404；地址按用户查、空列表 |
+| `ShardInfoServiceTest` | 2 | 巡检结果按物理库顺序拼装、未知库上抛、空库返回空列表 |
+| `OrderRepositoryImplTest` / `CustomerRepositoryImplTest` | 9+5 | 插入 id 由分片层/雪花回填、`selectCount` 为 null 归零、按单号/手机号等值查、加密列往返 |
+| `AddressRepositoryImplTest` / `OrderItemRepositoryImplTest` | 3+3 | 广播表写入、按订单查条目、空结果 |
+| `PhysicalDataSourceRegistryTest` | 8 | 建池失败带库名并关掉已建池、未知库不碰 JDBC、数行数读第一列、SQL 异常包装、**元数据查表同时用 catalog 与 schema**、`close` 逐个关池 |
+| `PersistenceConfigTest` / `ShardingPropertiesTest` | 2+5（原 4 条加 1 条字段往返） | 分页拦截器在防全表更新之前、方言 MySQL；默认路径推导、物理库字段往返 |
+| `IntegerEncryptAlgorithmTest` / `DateEncryptAlgorithmTest` | 3+4 | 乘 25 加 2022 往返、日期平移 30 年 5 月 21 天、非 Number/非 Date 返回 null、元数据能力位 |
+| `ApiExceptionTest` / 五个领域类 / `PageResponseTest` / main | 2+22+1+1 | 状态码与文案、`Order` 空状态拒绝与 `withId`、分页响应映射、`main` 静态 mock |
+
+覆盖率 **476/499 = 95.39%**。剩 23 行集中在 `PhysicalDataSourceRegistry.create` 的建池 + 建表成功路径、
+`ShardingDataSourceConfiguration` 的 Bean 方法——必须有真库，由 IT 覆盖，不在单测里造假。
+
+**同批：H2 → 真实 MySQL 8.4（每个规格一套 database）+ Testcontainers IT。** 改动：
+
+- `pom.xml`：去 `h2`，加 `mysql-connector-j`（runtime）、`asura-test`（test）、`spring-boot-webmvc-test`（test）。
+- 五个 `application-<规格>.yaml`：URL 改 `jdbc:mysql://127.0.0.1:3306/asura_ss_<规格>?createDatabaseIfNotExist=true...`，
+  账号走 `DB_USERNAME`/`DB_PASSWORD`；读写分离两池同库（演示路由，不是真主从）。
+- 五个 `rules.yaml`：`ORDER_ID`/`USER_ID` 全部改小写——MySQL 列名就是小写，写成大写会让 Inline 表达式对不上分片列。
+- 六个 schema：`TIMESTAMP` → `DATETIME(6)`；加密规格的 `"mobile_cipher"` 双引号列改成普通小写列。
+- `PersistenceConfig` 分页方言 `DbType.H2` → `DbType.MYSQL`（真缺陷：方言错了，分页按 H2 语法改写）。
+- 新增 `testsupport/AbstractShardingSphereIT`：JVM 级单例 `mysql:8.4`（root + `MYSQL_ROOT_HOST=%` +
+  `--innodb-use-native-aio=0`），`registerDataSource(registry, 名字, 库名)` 自动拼连接串，Docker 不可用回落本机 3306。
+- 七个 IT 全部改继承基座，各自 `@DynamicPropertySource` 指定独立库名，互不串数据。
+
+**同批修掉的真实缺陷（MySQL 才暴露）**：`PhysicalDataSourceRegistry.listTables` 只传 schema、把 catalog 写成 null
+——MySQL 的 `getSchema()` 返回 null，"库"在 catalog 里，于是元数据查询跨到了同实例的其他库，
+`/api/shards/info` 会去数别的规格建的同名表（`it_enc.t_order`、`it_dbt_0.t_customer`），
+报 `Table 'it_xxx.t_order' doesn't exist`。改成 catalog + schema 都传，任何库上都只看到自己。
+
+踩坑记录（可复用）：① `DruidDataSource.getConnection()` 返回 `DruidPooledConnection`，
+mock `java.sql.Connection` 用 `thenReturn` 会运行期 `WrongTypeOfReturnValue`，得 mock `DruidPooledConnection`；
+② MySQL 默认不开 `ANSI_QUOTES`，`SELECT "mobile"` 是字符串常量不是列名，IT 里查密文列必须用反引号；
+③ 同一 JVM 跑多个 IT 时所有库都在一个实例里，"按库统计"只要元数据范围写错就会串库，库名隔离挡不住；
+④ `ShardingPropertiesTest` 里断言过 `org.h2.Driver`，换库时容易漏（这次红了一次）。
+
 ### 4.46 asura-mybatis-plus-sharding-jdbc：20.48% → 95.22%（已完成）
 
 原先把分片行为全压在三个 IT 上，单测只有 `Order` / `PageResult` / `OrderConverter` 共 12 条；

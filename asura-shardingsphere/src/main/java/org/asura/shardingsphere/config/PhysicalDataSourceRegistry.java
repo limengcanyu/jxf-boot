@@ -104,7 +104,10 @@ public class PhysicalDataSourceRegistry implements AutoCloseable {
     }
 
     /**
-     * 列出某个物理库里当前 schema 下的所有表（H2 里默认是 PUBLIC）。
+     * 列出某个物理库里的所有表。
+     *
+     * <p>MySQL 把「库」放在 catalog 而不是 schema，{@code getSchema()} 返回 null；只传 schema 会让
+     * 元数据查询跨到同实例的其他库上去，表名从别的库漏进来。两个都传，哪种数据库都只看到自己。
      */
     public List<String> listTables(String dataSourceName) {
         DruidDataSource dataSource = dataSources.get(dataSourceName);
@@ -112,9 +115,10 @@ public class PhysicalDataSourceRegistry implements AutoCloseable {
             throw new IllegalArgumentException("未知的物理库：" + dataSourceName);
         }
         try (Connection connection = dataSource.getConnection()) {
+            String catalog = connection.getCatalog();
             String schema = connection.getSchema();
             try (ResultSet resultSet = connection.getMetaData()
-                    .getTables(null, schema, "%", new String[] {"TABLE"})) {
+                    .getTables(catalog, schema, "%", new String[] {"TABLE"})) {
                 List<String> tables = new ArrayList<>();
                 while (resultSet.next()) {
                     tables.add(resultSet.getString("TABLE_NAME").toLowerCase());
