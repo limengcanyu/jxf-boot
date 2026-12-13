@@ -4368,6 +4368,44 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.39 asura-statemachine：14.63% → 99.02%（已完成）
+
+205 行里只有 30 行有单测：两个枚举的 `parse`、`Order.withStatus`、`OrderView.from`。
+状态机本身（转移表、持久化、acquire/release）全部只在 `OrderApiIT` 里跑过，
+`test` 阶段等于没测。新增 10 个测试类、**41 条**：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `OrderStateMachineServiceTest` | 10 | **起真上下文用真状态机**：CREATED 只有 PAY/CANCEL；PAY 后落库；非法流转带上下文；终态拒绝一切；取消/退款两条出口 |
+| `OrderStateMachinePersisterTest` | 4 | `restore` 真的调用 `resetStateMachine` 并恢复库里的状态；`persist` 只改状态；订单不存在时两边都显式失败/不动 |
+| `OrderStateMachineAllowedEventsTest` | 1 | mock 出"无 trigger 的转移"，验证被跳过而不是 NPE，且 release 一定执行 |
+| `InMemoryOrderRepositoryTest` | 4 | `findAll` 按创建时间排序；`updateStatus` 不动业务字段；缺失订单返回空 |
+| `OrderControllerTest` | 6 | 201 + Location；事件串大小写不敏感；未知事件在控制器拦下、不打到 service |
+| `ApiExceptionHandlerTest` | 4 | 409 带 currentStatus/rejectedEvent/allowedEvents；404/409/400 各归其位；errors 是 field→message |
+| `OrderExceptionsTest` | 4 | 四条异常各自的状态码；`allowedEvents` 是不可变副本 |
+| `OrderEventTest` / `RequestValidationTest` / `AsuraStatemachineApplicationTest` | 3 + 3 + 2 | 事件解析；DTO 约束；启动类契约 |
+
+覆盖率 **203/205 = 99.02%**，只剩启动类 `main` 两行。
+
+**为什么 service 用真状态机而不是 mock**：这个类的全部价值就是"转移表 + 持久化 +
+acquire/release"三者协作。mock 掉状态机之后，测的只是"我调用了 sendEvent"，
+转移表配错、restore 退化成空实现都发现不了——而后者正是这个模块曾经的真实缺陷
+（注释里写着"旧实现里 restore 直接 return"）。所以这里起 `@SpringBootTest`，
+用唯一订单号隔离用例；只有"无 trigger 转移"这种配置里造不出来的边界才用 mock。
+
+**修掉一个潜在 NPE**：`allowedEvents` 里 `.map(t -> t.getTrigger().getEvent())` 假设每条转移
+都带事件。当前转移表确实如此，但一旦加入定时转移或内部转移（`getTrigger()` 为 null），
+查询"可执行事件"的接口就会 500。已改成显式判空再过滤，并用 mock 出无 trigger 的转移钉住。
+
+**写这层踩到的两个坑**：
+
+1. **`StateMachineAccessor.doWithAllRegions` 收的是 `Consumer<StateMachineAccess>`**，
+   不是 `StateMachineFunction`（4.x 里没有这个类）。要用 `doAnswer` 执行传入的 consumer，
+   才能让 persister 的 lambda 体把真实 context 交给 mock，进而断言 `resetStateMachine` 的参数。
+2. **不要在 `thenReturn(...)` 的参数里继续 stub 别的 mock**。`when(machine.getTransitions())
+   .thenReturn(List.of(transition(...), ...))` 会抛 `UnfinishedStubbingException` ——
+   先把列表建好，再单独 stub。
+
 ### 4.38 asura-basic：12.93% → 95.36%（已完成）
 
 这个模块的覆盖率低得很"整齐"：三组演示（aop / audit / validation）**每一行都是 0**，

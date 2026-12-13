@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -100,8 +101,9 @@ public class OrderStateMachineService {
     private List<OrderEvent> allowedEvents(StateMachine<OrderStatus, OrderEvent> machine, OrderStatus status) {
         return machine.getTransitions().stream()
                 .filter(transition -> transition.getSource() != null && transition.getSource().getId() == status)
-                .map(transition -> transition.getTrigger().getEvent())
-                .filter(event -> event != null)
+                // 不是每条转移都由事件触发（定时/内部转移没有 trigger），直接取 getTrigger().getEvent() 会 NPE
+                .map(transition -> transition.getTrigger() == null ? null : transition.getTrigger().getEvent())
+                .filter(Objects::nonNull)
                 .distinct()
                 .toList();
     }
