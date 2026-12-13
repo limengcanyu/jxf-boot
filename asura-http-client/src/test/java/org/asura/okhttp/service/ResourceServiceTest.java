@@ -73,4 +73,40 @@ class ResourceServiceTest {
     void exposesNormalizedRoot() {
         assertEquals(root.toAbsolutePath().normalize(), service.getResourceRoot());
     }
+
+    @Test
+    void wrapsIoFailureAsIllegalState() {
+        // exists() 说存在、真正打开却失败：这是"磁盘/权限/句柄"问题，属于服务端故障，不能当 404
+        org.springframework.core.io.Resource broken =
+                new org.springframework.core.io.AbstractResource() {
+                    @Override
+                    public boolean exists() {
+                        return true;
+                    }
+
+                    @Override
+                    public java.io.InputStream getInputStream() throws java.io.IOException {
+                        throw new java.io.IOException("设备忙");
+                    }
+
+                    @Override
+                    public String getDescription() {
+                        return "broken";
+                    }
+                };
+        org.springframework.core.io.ResourceLoader loader =
+                new org.springframework.core.io.DefaultResourceLoader() {
+                    @Override
+                    public org.springframework.core.io.Resource getResource(String location) {
+                        return broken;
+                    }
+                };
+        ResourceService brokenService = new ResourceService(loader, root.toString());
+
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> brokenService.readFromResourceLoader("classpath:whatever"));
+
+        assertTrue(e.getMessage().contains("读取资源失败"));
+        assertTrue(e.getCause() instanceof java.io.IOException);
+    }
 }

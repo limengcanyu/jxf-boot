@@ -4368,6 +4368,32 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.32 asura-http-client：64.67% → 98.20%（已完成）
+
+模块只有 8 个类 703 行，但缺口正好落在"演示端点无人测"上：`JdController` 5/32、`ResourceController` 3/7、
+`OkHttpClientUtil` 的证书分支。新增 4 个测试类 + 扩 2 个，从 20 条到 38 条（+18）：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `JdControllerTest` | 8 | 五种请求形态：GET 查询参数（跑 20 次钉住"年龄<100、性别取自候选集"的随机上界缺陷）、POST JSON、POST 表单（必填 + 可缺省）、裸文本流、多文件元信息；缺参一律 400 |
+| `ResourceControllerTest` | 4 | 三端点路由、缺省 location、`IllegalArgumentException` → 400 + `error` 文案 |
+| `AsuraHttpClientApplicationTest` | 3 | 明文附加端口开关：开时 connector 端口/scheme/secure 都对，关时不挂 |
+| `OkHttpClientUtilTest` | +3（共 7） | 真实 CA（`client/ds.crt`）建校验客户端并复用、空参数抛错、反射取 trust-all `X509TrustManager` 验证三个方法 |
+| `ResourceServiceTest` | +1（共 8） | `exists()` 为 true 但 `getInputStream()` 抛 IOException → `IllegalStateException`（服务端故障，不能当 404） |
+
+全仓回归：76 模块 BUILD SUCCESS，**1267 条单测零失败**（4.31 时 1249 条，本轮 +18）。
+模块 164/167，剩余 3 行：启动类 `main` 2 行、`httpsHelper` 里"TrustManagerFactory 返回的不是单个 X509"的防御分支 1 行——
+后者要 mock 静态工厂才能触发，不值得。
+
+**测试写法上踩的坑（值得记）**：`MockMvcBuilders.standaloneSetup` 默认的 `StringHttpMessageConverter`
+用 ISO-8859-1 写响应，中文全变 `"??"`。只 `setMessageConverters(StringHttpMessageConverter(UTF_8))`
+会让 `@ResponseBody` 返回对象的端点 406；两个都保留且 **String 在前** 才既支持中文文本又支持 JSON
+（Jackson 在后时仍能写对象，String 在前时字符串不会被 JSON 序列化成带引号的形式）。
+线上 Boot 强制 UTF-8，所以这是纯测试侧的问题，不该改生产代码去迁就。
+
+**没有改生产代码**：这个模块没有发现真缺陷。`JdController` 注释里记的三个历史缺陷（随机上界、
+多余 ObjectMapper、SuppressWarnings）已在此前修过，本轮只是把"随机上界"补上可验证的断言。
+
 ### 4.31 asura-redisson：63.8% → 99.18%（已完成）
 
 全仓单测口径分布出来后按覆盖率升序挑的第五个模块（asura-test 5.2% 是测试工具模块，单独看）。
