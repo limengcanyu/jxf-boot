@@ -62,12 +62,15 @@ class AspectOrderIT {
     @Test
     @DisplayName("service 抛异常时，Service 与 Controller 两组 AfterThrowing 都被触发")
     void afterThrowingOnBothLayers(CapturedOutput output) {
-        var response = rest.getForEntity("/aop/compute/error", Map.class);
+        var response = rest.getForEntity("/aop/compute/error?tenantId=t&companyId=c&salaryMonth=m", Map.class);
 
         assertThat(response.getStatusCode().value()).isEqualTo(500);
         assertThat(response.getBody().get("msg")).isEqualTo("服务器内部错误");
 
         assertThat(output).contains("[AOP-S1] ServiceLayer 抛异常");
         assertThat(output).contains("[AOP-L1] ControllerLayer 抛异常");
+        // 方法级切面同样要看到异常：切点是 compute*(..)，两个端点签名一致
+        assertThat(output).contains("[AOP-S2] SampleService.compute 抛异常");
+        assertThat(output).contains("[AOP-L2] compute 抛异常 tenantId=t");
     }
 }

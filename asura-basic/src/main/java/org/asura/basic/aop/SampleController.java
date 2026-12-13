@@ -34,9 +34,17 @@ public class SampleController {
         return ApiResult.ok(sampleService.compute());
     }
 
-    /** 异常链路的入口：service 抛异常 → Controller 与 Service 两组 AfterThrowing 都会打 */
+    /**
+     * 异常链路的入口：service 抛异常 → Controller 与 Service 两组 AfterThrowing 都会打。
+     * <p>
+     * 三个参数不是装饰：{@link ControllerMethodAspect} 的切点带 {@code args(tenantId, companyId, salaryMonth)}，
+     * 签名对不上就不会被增强 —— 之前这里的 {@code computeError()} 没有参数，
+     * 于是"方法级切面也能看到异常"这件事从未真正演示过。
+     */
     @GetMapping("/compute/error")
-    public ApiResult<String> computeError() {
+    public ApiResult<String> computeError(@RequestParam String tenantId,
+                                          @RequestParam String companyId,
+                                          @RequestParam String salaryMonth) {
         return ApiResult.ok(sampleService.computeAndFail());
     }
 }

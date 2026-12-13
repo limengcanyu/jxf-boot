@@ -96,4 +96,15 @@ class ValidationEndpointIT {
         assertThat(response.getStatusCode().value()).isEqualTo(404);
         assertThat(response.getBody().get("code")).isEqualTo(404);
     }
+
+    @Test
+    @DisplayName("缺少必填查询参数是 400 并点名哪个参数，不是 500")
+    void missingRequiredParameter() {
+        // 修复前这条会落到 Exception 兜底：HTTP 500 +「服务器内部错误」，调用方会当服务故障重试
+        var response = rest.getForEntity("/aop/compute?tenantId=t1", Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().get("code")).isEqualTo(400);
+        assertThat(response.getBody().get("msg")).isEqualTo("缺少必填参数：companyId");
+    }
 }

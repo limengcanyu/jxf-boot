@@ -1,0 +1,138 @@
+package org.asura.basic.validation;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.ConstraintViolationException;
+import jakarta.validation.Validation;
+import java.lang.reflect.Method;
+import java.util.Set;
+import org.asura.basic.dto.ApiResult;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.core.MethodParameter;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.mock.http.MockHttpInputMessage;
+import org.springframework.validation.BindException;
+import org.springframework.validation.BeanPropertyBindingResult;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
+
+/**
+ * 统一出口的六条分支：四种 400 + 404 + 500 兜底。
+ *
+ * <p>每一条都对应一种真实请求：字段校验失败、查询参数绑定失败、方法参数约束、
+ * body 不是 JSON、路径不存在、以及"剩下的都没接住"。状态码错一位，调用方就会走错重试路径。</p>
+ */
+class WebValidationExceptionHandlerTest {
+
+    private final WebValidationExceptionHandler handler = new WebValidationExceptionHandler();
+
+    private static BeanPropertyBindingResult bindingResultWith(String field, String message) {
+        BeanPropertyBindingResult bindingResult = new BeanPropertyBindingResult(new Person(), "person");
+        bindingResult.rejectValue(field, "invalid", message);
+        return bindingResult;
+    }
+
+    @Test
+    @DisplayName("@Valid @RequestBody 失败 → 400，多条错误用分号拼接")
+    void methodArgumentNotValid() throws Exception {
+        Method method = PersonController.class.getMethod("validate", Person.class);
+        BeanPropertyBindingResult bindingResult = bindingResultWith("name", "名称不能为空");
+        bindingResult.rejectValue("age", "invalid", "年龄不能为空");
+        var exception = new MethodArgumentNotValidException(new MethodParameter(method, 0), bindingResult);
+
+        ResponseEntity<ApiResult<Void>> response = handler.handleMethodArgumentNotValid(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().code()).isEqualTo(400);
+        assertThat(response.getBody().msg()).isEqualTo("名称不能为空；年龄不能为空");
+    }
+
+    @Test
+    @DisplayName("表单/查询参数绑定失败 → 400，与 body 校验同一个出口形状")
+    void bindException() {
+        BindException exception = new BindException(bindingResultWith("age", "年龄不能为空"));
+
+        ResponseEntity<ApiResult<Void>> response = handler.handleBind(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().msg()).isEqualTo("年龄不能为空");
+    }
+
+    @Test
+    @DisplayName("方法参数上的约束失败 → 400，消息来自 ConstraintViolation")
+    void constraintViolation() {
+        Set<ConstraintViolation<Person>> violations =
+                Validation.buildDefaultValidatorFactory().getValidator().validate(new Person());
+        ConstraintViolationException exception = new ConstraintViolationException(violations);
+
+        ResponseEntity<ApiResult<Void>> response = handler.handleConstraintViolation(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().msg()).contains("名称不能为空").contains("年龄不能为空");
+    }
+
+    @Test
+    @DisplayName("body 不是合法 JSON → 400，且不把 Jackson 的原始报文回给调用方")
+    void notReadable() {
+        HttpMessageNotReadableException exception = new HttpMessageNotReadableException(
+                "JSON parse error: Unexpected character", new MockHttpInputMessage(new byte[0]));
+
+        ResponseEntity<ApiResult<Void>> response = handler.handleNotReadable(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().msg()).isEqualTo("请求体格式不正确，需要合法的 JSON");
+        assertThat(response.getBody().msg()).doesNotContain("Jackson").doesNotContain("Unexpected");
+    }
+
+    @Test
+    @DisplayName("缺少必填参数 → 400 并点名缺哪个，而不是兜底 500")
+    void missingParameter() {
+        var exception = new org.springframework.web.bind.MissingServletRequestParameterException("tenantId", "String");
+
+        ResponseEntity<ApiResult<Void>> response = handler.handleMissingParameter(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().code()).isEqualTo(400);
+        assertThat(response.getBody().msg()).isEqualTo("缺少必填参数：tenantId");
+    }
+
+    @Test
+    @DisplayName("参数类型不匹配 → 400 并点名哪个参数")
+    void typeMismatch() {
+        var exception = new org.springframework.web.method.annotation.MethodArgumentTypeMismatchException(
+                "abc", Integer.class, "page", null, new NumberFormatException("For input string: abc"));
+
+        ResponseEntity<ApiResult<Void>> response = handler.handleTypeMismatch(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().msg()).isEqualTo("参数格式不正确：page");
+    }
+
+    @Test
+    @DisplayName("路径不存在 → 404，并带上请求路径（不是兜底 500）")
+    void notFound() {
+        NoResourceFoundException exception = new NoResourceFoundException(HttpMethod.GET, "api/nope", "No static resource api/nope.");
+
+        ResponseEntity<ApiResult<Void>> response = handler.handleNotFound(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody().code()).isEqualTo(404);
+        assertThat(response.getBody().msg()).contains("api/nope");
+    }
+
+    @Test
+    @DisplayName("兜底 → 500，只给固定文案，堆栈留在日志里")
+    void fallback() {
+        ResponseEntity<ApiResult<Void>> response = handler.handleOthers(new IllegalStateException("内部细节"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertThat(response.getBody().code()).isEqualTo(500);
+        assertThat(response.getBody().msg()).isEqualTo("服务器内部错误");
+        assertThat(response.getBody().msg()).doesNotContain("内部细节");
+    }
+}

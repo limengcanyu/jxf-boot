@@ -10,8 +10,10 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindException;
 import org.springframework.validation.ObjectError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.stream.Collectors;
@@ -61,6 +63,25 @@ public class WebValidationExceptionHandler {
         // 异常消息里有原始报文的片段和 Jackson 的类名，不给调用方看
         log.warn("请求体无法解析：{}", e.getMessage());
         return ResponseEntity.badRequest().body(ApiResult.fail(400, "请求体格式不正确，需要合法的 JSON"));
+    }
+
+    /**
+     * 缺少必填的请求参数，例如 {@code /aop/compute} 只传了 {@code tenantId}。
+     * <p>
+     * 这类异常不显式接住会落到下面的 {@code Exception} 兜底，变成 500"服务器内部错误"，
+     * 调用方会当服务故障去重试和告警 —— 实际只是请求写错了。
+     */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiResult<Void>> handleMissingParameter(MissingServletRequestParameterException e) {
+        return ResponseEntity.badRequest()
+                .body(ApiResult.fail(400, "缺少必填参数：" + e.getParameterName()));
+    }
+
+    /** 参数类型对不上，例如 {@code ?page=abc} 要求 int */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiResult<Void>> handleTypeMismatch(MethodArgumentTypeMismatchException e) {
+        return ResponseEntity.badRequest()
+                .body(ApiResult.fail(400, "参数格式不正确：" + e.getName()));
     }
 
     /** 路径不存在。不单独接住会被兜底处理器吞成 500 */

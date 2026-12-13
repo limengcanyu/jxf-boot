@@ -4368,6 +4368,52 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.38 asura-basic：12.93% → 95.36%（已完成）
+
+这个模块的覆盖率低得很"整齐"：三组演示（aop / audit / validation）**每一行都是 0**，
+只有两个纯工具类（`OperationalType`、`BeanValidatorImpl`）有单测。原因是所有行为都写在
+controller、切面、异常处理器里，而验证它们的三个 IT 要起服务器 —— `test` 阶段一条都不跑。
+
+补测按"能不能不起容器"分层，新增 10 个测试类、**38 条**：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `ApiResultTest` | 3 | 统一响应体：成功码固定 200、失败码由调用方给且 data 恒为 null |
+| `AspectAdviceUnitTest` | 5 | 用 `AspectJProxyFactory` 手工织入四个切面，验证 12 条通知都真的执行；`args(...)` 绑定的参数值可见 |
+| `OperationalAuditAspectTest` | 5 | 正常/异常/慢三条分支；`name` 留空回落"声明类.方法名"；异常原样重抛；>1000ms 才 warn |
+| `AuditTargetServiceImplTest` | 3 | 被中断时抛 `IllegalStateException` 且**恢复中断标志**（整改前只 printStackTrace） |
+| `AuditControllerTest` / `SampleEndpointsTest` | 3 + 4 | 控制器只做委托，不吞异常、不改写返回值 |
+| `PersonServiceImplTest` | 2 | **Default + Create 两组一起传**（单传 Create 会让 @NotNull 全跳过） |
+| `PersonControllerTest` | 3 | 保存失败时 HTTP 400 与 body.code 400 成对出现 |
+| `WebValidationExceptionHandlerTest` | 8 | 六条分支：三种 400 + 坏 JSON + 404 + 500 兜底，外加本轮新增的两条 |
+| `AsuraBasicApplicationTest` | 2 | 只有一个入口，扫描包覆盖三组演示 |
+
+覆盖率 **144/151 = 95.36%**。剩余 7 行不是"没测"而是测不到：启动类 `main` 3 行，
+以及四个切面里的 `@Pointcut` 方法体各 1 行 —— 切点方法只被 AspectJ 解析注解时读取，
+JVM 从不调用它，任何测试都进不去。
+
+**修掉两个真缺陷**：
+
+1. **缺必填参数 / 参数类型不对 → 500**。`/aop/compute?tenantId=t1` 少传 `companyId` 时抛
+   `MissingServletRequestParameterException`，被 `Exception` 兜底变成 500「服务器内部错误」，
+   调用方会当服务故障去重试和告警。已补 `handleMissingParameter` 与 `handleTypeMismatch`
+   两个 handler，返回 400 并点名是哪个参数；`ValidationEndpointIT` 加一条端到端用例钉住。
+   这是 4.35 记录的"25 个模块兜底把 400 抬成 500"在本模块的实例。
+2. **细粒度切面的 `@AfterThrowing` 永远不会触发**。两个方法级切面的切点是 `compute(..)`，
+   而异常端点叫 `computeError()`、service 的异常方法叫 `computeAndFail()`，都匹配不上；
+   类注释却写着"Controller 与 Service 两组 AfterThrowing 都会打"。已把切点改成 `compute*(..)`，
+   并给 `computeError` 补上与 `compute` 一致的三参数（`args(...)` 绑定要求签名对得上）。
+   `AspectOrderIT` 补两条断言，现在"方法级切面也能看到异常"是真的。
+
+**写这层踩到的三个坑**：
+
+1. **`@Pointcut` 方法体在 JaCoCo 里永远是红行**，别为它设计测试；`@Around` 之类的通知方法可以正常覆盖。
+2. **`AspectJProxyFactory` 必须 `setProxyTargetClass(true)`**：切点是按具体类写的，
+   JDK 动态代理生成的是接口实现类，切点匹配不上、通知静默不执行。
+3. **单测不加载 `application.yml`**。模块把 `org.asura.basic` 配成 DEBUG 才让切面日志可见，
+   纯单测里必须 `logger.setLevel(DEBUG)` + Logback `ListAppender`，否则断言日志时一片空白 ——
+   这不是切面没执行，是级别没开。
+
 ### 4.37 asura-security：13.53% → 99.25%（已完成）
 
 安全模块的缺口不在"有没有测试"，而在**测的都是哪一层**：原来只有 JWT 签发/解析 5 条、

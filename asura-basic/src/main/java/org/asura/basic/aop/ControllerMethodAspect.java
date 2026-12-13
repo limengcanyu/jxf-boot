@@ -18,6 +18,11 @@ import org.springframework.stereotype.Component;
  * {@code @Before} 的返回值 Spring 直接丢弃，看着像"能改返回值"其实什么也不做。改回 void。
  *
  * <p>{@code @Order(-50)}：在 {@link ControllerLayerAspect}（-100）里面，进的时候后执行。
+ *
+ * <p>切点是 {@code compute*(..)} 而不是 {@code compute(..)}：正常与异常两个端点
+ * （{@code /aop/compute} 与 {@code /aop/compute/error}）参数签名一致，
+ * 都要能被同一组通知拦住 —— 只写 {@code compute} 时，异常端点的 {@code @AfterThrowing}
+ * 永远不会触发，注释里"两组切面都会看到异常"就成了空话。
  */
 @Slf4j
 @Component
@@ -25,7 +30,7 @@ import org.springframework.stereotype.Component;
 @Order(-50)
 public class ControllerMethodAspect {
 
-    @Pointcut("execution(* org.asura.basic.aop.SampleController.compute(..))")
+    @Pointcut("execution(* org.asura.basic.aop.SampleController.compute*(..))")
     private void computeMethod() {
     }
 

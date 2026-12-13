@@ -9,14 +9,19 @@ import org.aspectj.lang.annotation.Pointcut;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
-/** 细粒度切面：只拦 {@link SampleService#compute()} */
+/**
+ * 细粒度切面：拦 {@code SampleService} 的 {@code compute*} 两个方法。
+ * <p>
+ * 写成 {@code compute(..)} 时只覆盖正常路径，异常方法 {@code computeAndFail} 的
+ * {@code @AfterThrowing} 永远不会触发——演示里那条通知等于不存在。
+ */
 @Slf4j
 @Component
 @Aspect
 @Order(-50)
 public class ServiceMethodAspect {
 
-    @Pointcut("execution(* org.asura.basic.aop.SampleService.compute(..))")
+    @Pointcut("execution(* org.asura.basic.aop.SampleService.compute*(..))")
     private void computeMethod() {
     }
 
