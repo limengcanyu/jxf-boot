@@ -4207,6 +4207,86 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 | 全量口径全仓 | 302 类 / 1474 条，SUCCESS，71 个模块出报告，全局 76.43%，耗时 1 小时 02 分 |
 | guava 修复 | 带插桩连跑 5 轮全绿；无插桩 3 轮全绿 |
 
+### 4.26 逐模块补测试：asura-ai 从 20.44% 到 92.23%（已完成）
+
+#### 起由
+
+4.25 的门槛 75% 是全局平均分，靠 `asura-hutool` 97%、`asura-jackson` 96% 这类模块撑着，
+掩盖了真正该看的东西：`asura-ai` 866 行代码只有 20.44%，是唯一一个"行数过百且覆盖不足 25%"的模块。
+而且它是一个完整业务模块（认证、文档、RAG、会话、分类五条链），不是脚手架——薄在这里，
+意味着改它的时候没有任何东西能拦住回归。
+
+#### 推进顺序
+
+按全量口径的行覆盖率升序，一次只做一个服务/一条链，每组单测跑绿再提交：
+
+| 轮次 | 提交 | 覆盖面 | 模块行覆盖 |
+| :--- | :--- | :--- | ---: |
+| 1 | `206fc4a3` | `JwtTokenProvider`、`AuthServiceImpl`（密码用真 BCryptEncoder(4)，不 mock） | 20.44% → 33.49% |
+| 2 | `0974ad7d` | `RAGServiceImpl` | → 42.10% |
+| 3 | `2909aa53` | `CategoryServiceImpl` + `DocumentCategory` 树结构 | → 49.54% |
+| 4 | `0b49abc3` | `ConversationServiceImpl` | → 54.17% |
+| 5 | `db9ea849` | `SecurityConfigTest`：真实过滤链上的五条规则 | → 60.00% |
+| 6 | `4adc92b7` | `DocumentServiceImpl`（上传/分页/读全文/删除/两种搜索） | → 72.57% |
+| 7 | `5d247866` | `DocumentProcessingServiceImpl`（切块规则 + 表与向量双写） | → 78.63% |
+| 8 | `54eda7e4` | `GlobalExceptionHandler`、`OperationLogServiceImpl` | → 84.23% |
+| 9 | `791da8bc` | 分类/会话控制器、`UserDetailsServiceImpl`、`VectorStoreInitializer` | → 89.71% |
+| 10 | `badda577` | 管理/认证控制器 | → **92.23%**（807/875） |
+
+测试类从 10 个 61 条涨到 21 个 133 条。
+
+#### 补测试挖出来的四个真缺陷
+
+| 缺陷 | 后果 | 修法 |
+| :--- | :--- | :--- |
+| `RAGServiceImpl.askWithContext` / `ConversationServiceImpl.getConversationHistory` 直接对 mapper 返回的 list 排序 | 不可变实现抛 `UnsupportedOperationException`；前者的 `catch (Exception)` 把它吞成"查询失败: null"，后者直接 500 | 复制成 `new ArrayList<>(history)` 再排序 |
+| `DocumentCategory` 没有 `children` 字段 | `/api/categories/tree` 实际返回根节点扁平列表，子分类算完就丢 | 加 `@TableField(exist = false) List<DocumentCategory> children`，`buildTree` 里挂载 |
+| `AdvancedSearchRequest.categoryId` 是 `Long`，`Document.categoryId` 是 `String` | 拼出 `category_id = 123`；MySQL 隐式转换还能跑（索引失效），PostgreSQL 直接 `operator does not exist: character varying = bigint` | DTO 字段改 `String`，与实体对齐 |
+| `AdminController` 的 `@PathVariable Long id`，`User.id` 是 `String` | 按 id 查/删用户永远失败：uuid 形态的 id 直接 400，数字串查不到人 | 改 `String` |
+
+#### 这轮踩到的三个写法坑（都写进了测试注释）
+
+1. **`@WebMvcTest` + STATELESS 链，`@WithMockUser` 一定 401**。链用 `NullSecurityContextRepository`，
+   注解塞进 `SecurityContextHolder` 的上下文读不到。
+2. **`JwtAuthenticationFilter` 会被自动配置当普通 Servlet Filter 排在 Security 链之前跑一遍**。
+   那一遍设的认证随即被链首的 `SecurityContextHolderFilter` 清空；进到链内又因为
+   `OncePerRequestFilter` 的"已执行"标记被跳过，结果是任何合法令牌都 401。
+   解法：`MockMvcBuilders.webAppContextSetup(ctx).apply(springSecurity())`，只保留链内那份，
+   用真实 `Authorization` 头驱动。
+3. **纯单测里 `LambdaQueryWrapper` 要先预热列名缓存**（`TableInfoHelper.initTableInfo`），
+   否则抛 `can not find lambda cache for this entity`；`SqlSessionTemplate.selectList` 是泛型方法，
+   Mockito 要写成 `<Document>selectList(...)`，不然 `thenReturn(List<Document>)` 推不出来。
+
+#### 剩下的
+
+| 项 | 说明 |
+| :--- | :--- |
+| `PageResponse` 48% | DTO 的 setter 没人调，属结构性缺口，不为数字硬凑 |
+| `DataSourceConfig`（1 行）、`AsuraAiAgentApplication`（3 行） | 启动类与配置类，靠集成测试覆盖 |
+| `/api/admin/users` 的 `page`/`size` 声明了却不用 | 直接 `selectList(null)` 返回全表。改成真分页会把"返回全表"变成"返回一页"，属接口语义变更，未动 |
+
+#### 验证
+
+| 项 | 结果 |
+| :--- | :--- |
+| 模块单测 | `mvn -pl asura-ai -am verify -Pcoverage`：133 条全绿 |
+| 模块行覆盖 | 20.44% → **92.23%**（807/875） |
+| 全仓单测 | 64 个模块 / 1015 条，零失败，BUILD SUCCESS（见 4.27） |
+
+### 4.27 全仓回归：1015 条单测零失败（已完成）
+
+补完 `asura-ai` 之后跑一次全仓单测，确认 DTO 字段类型、控制器签名这些改动没有波及其他模块：
+
+| 项 | 结果 |
+| :--- | :--- |
+| 命令 | `mvn -B test`（76 模块，不插桩） |
+| 结果 | BUILD SUCCESS，64 个模块有测试执行 |
+| 测试数 | **1015 条**，失败 0、错误 0、跳过 0 |
+| 对比 4.24 的 909 条 | +106 条，全部来自本轮 `asura-ai` 新增的 10 个测试类 |
+
+覆盖率门槛暂不动。CI 的全量口径（含 `*IT`）要 100 分钟左右，本轮改动对全局的增量
+要等那次跑完才有真值；先按"只许抬不许降"的规则留着 75，等 CI 结果出来再按实际数字抬。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
