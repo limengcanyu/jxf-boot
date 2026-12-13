@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 结算逻辑的纯单元测试：不启 Spring、不碰 Quartz。
@@ -85,5 +86,40 @@ class SettlementServiceTest {
         assertThat(result.empty()).isTrue();
         assertThat(result.succeeded()).isZero();
         assertThat(repository.countByStatuses(java.util.Set.of(SettlementStatus.DONE))).isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("线程被中断：转成 IllegalStateException 且保留中断标志，不吞掉")
+    void interruptedRunKeepsInterruptFlag() {
+        SettlementService slow = new SettlementService(repository, new ScheduleProperties(
+                new ScheduleProperties.Settlement("settlementJob", "0/2 * * * * ?", 5, 3, Duration.ofSeconds(30), false)));
+        Thread.currentThread().interrupt();
+        try {
+            assertThatThrownBy(slow::processBatch)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("被中断");
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    @DisplayName("重置：结算过的记录恢复成种子 PENDING")
+    void resetRestoresSeedData() {
+        service.processBatch(10);
+        service.reset();
+
+        assertThat(repository.countByStatuses(java.util.Set.of(SettlementStatus.PENDING))).isEqualTo(6);
+    }
+
+    @Test
+    @DisplayName("统计值不能为负，picked=0 即空批次")
+    void batchResultValidation() {
+        assertThatThrownBy(() -> new SettlementService.BatchResult(-1, 0, 0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不能为负");
+        assertThat(new SettlementService.BatchResult(0, 0, 0).empty()).isTrue();
+        assertThat(new SettlementService.BatchResult(1, 0, 1).empty()).isFalse();
     }
 }

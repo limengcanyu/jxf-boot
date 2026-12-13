@@ -1,6 +1,7 @@
 package org.asura.schedule;
 
 import org.asura.schedule.job.SettlementJob;
+import org.asura.schedule.testsupport.AbstractScheduleIT;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.quartz.DisallowConcurrentExecution;
@@ -9,6 +10,8 @@ import org.quartz.Scheduler;
 import org.quartz.TriggerKey;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -19,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 这里关掉 cron，只验证注册与存储——让它和时间无关，永不偶发红。
  */
 @SpringBootTest(properties = "schedule.settlement.auto-register=false")
-class QuartzJobStoreIT {
+class QuartzJobStoreIT extends AbstractScheduleIT {
 
     @Autowired
     private Scheduler scheduler;
@@ -52,5 +55,10 @@ class QuartzJobStoreIT {
     @DisplayName("任务类标注了 @DisallowConcurrentExecution——去掉它，批处理就会重入")
     void jobDisallowsConcurrentExecution() {
         assertThat(SettlementJob.class.isAnnotationPresent(DisallowConcurrentExecution.class)).isTrue();
+    }
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        register(registry, "it_schedule_store");
     }
 }

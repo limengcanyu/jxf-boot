@@ -29,10 +29,11 @@
             <artifactId>spring-boot-starter-jdbc</artifactId>
         </dependency>
 
-        <!-- 演示用内存库：QRTZ_* 表在库里真实存在，不是 RAMJobStore -->
+        <!-- 真实 MySQL：QRTZ_* 表在库里真实存在，不是 RAMJobStore；
+             IT 由 Testcontainers 起同版本实例，见 testsupport/AbstractScheduleIT -->
         <dependency>
-            <groupId>com.h2database</groupId>
-            <artifactId>h2</artifactId>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
             <scope>runtime</scope>
         </dependency>
 

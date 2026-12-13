@@ -2,10 +2,13 @@ package org.asura.schedule;
 
 import org.asura.schedule.service.JobExecutionRecorder;
 import org.asura.test.Wait;
+import org.asura.schedule.testsupport.AbstractScheduleIT;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import java.time.Duration;
 
@@ -20,7 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "schedule.settlement.cron=0/1 * * * * ?",
         "schedule.settlement.per-record-millis=10"
 })
-class ScheduleTriggerIT {
+class ScheduleTriggerIT extends AbstractScheduleIT {
 
     @Autowired
     private JobExecutionRecorder recorder;
@@ -34,5 +37,10 @@ class ScheduleTriggerIT {
         JobExecutionRecorder.JobExecution execution = recorder.recent("settlementJob").getFirst();
         assertThat(execution.error()).isNull();
         assertThat(execution.processed()).isPositive();
+    }
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        register(registry, "it_schedule_trigger");
     }
 }

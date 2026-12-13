@@ -5,10 +5,13 @@ import org.asura.schedule.persist.InMemorySettlementRepository;
 import org.asura.schedule.service.JobExecutionRecorder;
 import org.asura.test.Wait;
 import org.junit.jupiter.api.BeforeEach;
+import org.asura.schedule.testsupport.AbstractScheduleIT;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -29,7 +32,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "schedule.settlement.per-record-millis=20"
 })
 @AutoConfigureMockMvc
-class ScheduleApiIT {
+class ScheduleApiIT extends AbstractScheduleIT {
 
     @Autowired
     private MockMvc mockMvc;
@@ -132,5 +135,10 @@ class ScheduleApiIT {
                 throw new IllegalStateException(ex);
             }
         }, Duration.ofSeconds(5), "等待第 " + expected + " 次执行完成");
+    }
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        register(registry, "it_schedule_api");
     }
 }

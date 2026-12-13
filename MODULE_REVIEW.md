@@ -345,6 +345,27 @@ XXL-JOB 那个空壳启动类删除（无依赖、无示例，接入 XXL-JOB 是
 任务执行期间该任务的触发器状态是 `BLOCKED` 而不是 `NORMAL`（查状态时极易误判为故障）；
 Job 实例由 Quartz 创建，只支持字段/setter 注入，构造器注入会拿到 null 依赖。
 
+**1.3.0 收尾（本轮）**：H2 换成真实 MySQL，单测 4 → 64 条，行覆盖 27.11% → 100%。
+
+- **H2 → MySQL 8.4**：pom 去 `h2`、加 `mysql-connector-j`（runtime）；`application.yml` 改
+  `jdbc:mysql://127.0.0.1:3306/asura_schedule?createDatabaseIfNotExist=true...`，账号走 `${DB_USERNAME:root}`。
+  `initialize-schema: always` 保留，Quartz 按数据库类型选 `tables_mysql_innodb.sql`——真建表，不是"像 MySQL"。
+- **IT 基座**：新增 `testsupport/AbstractScheduleIT`，单例 `mysql:8.4`，静态块里显式 `start()` 后建
+  `it_schedule_store` / `it_schedule_api` / `it_schedule_job` / `it_schedule_trigger` 四个库，四类 IT 各绑一个。
+  **必须一上下文一库**：Quartz 建表脚本开头是 `DROP TABLE`，共库时后启动的上下文会把前一个的任务表删掉。
+  容器不用 `@Container` 注解：建库要发生在 Spring 解析 `@DynamicPropertySource` 之前，注解顺序保证不了。
+  12 条 IT 在 MySQL 上全绿，跑完按固定步骤清 `label=org.testcontainers=true` 容器。
+- **单测 4 → 64 条**，新增 11 个测试类：`SettlementRecordTest` / `SettlementStatusTest` /
+  `InMemorySettlementRepositoryTest` / `JobExecutionRecorderTest` / `SettlementJobAdminTest`（mock Scheduler，
+  覆盖"任务/触发器不存在、Scheduler 异常翻译、autoRegister 开关"全部分支）/ `SettlementJobTest`（成功与失败路径，
+  断言 `refireImmediately=false`）/ `JobControllerTest` + `SettlementControllerTest`（`@WebMvcTest`）/
+  `ApiExceptionHandlerTest` / `ScheduleViewsTest` / `QuartzJobConfigTest` + 启动类。
+- **覆盖率**：**284/284 = 100%**（`verify -Pcoverage`，`-Dtest='!*IT'`）。
+- **踩坑两条**：① 测试类里写一个 `void status()` 方法会**遮蔽静态导入的 `MockMvcResultMatchers.status()`**，
+  `.andExpect(status().isOk())` 直接编译报"无法取消引用 void"；改名或全限定都能解决，最终改成全限定。
+  ② 基类若用 `@Testcontainers` + `@Container`，容器在 `beforeAll` 才启动，而 `@DynamicPropertySource`
+  更早执行——`MYSQL.isRunning()` 恒为 false，建库静默跳过。改成静态块显式 `start()` 才可靠。
+
 `asura-sse` 处理结果：599 行，SSE 的骨架是有的（注册表、超时、回调），但缺的正是上线才会暴露的部分：
 （1）`SseService` 里 `Executors.newCachedThreadPool()` 裸建线程池，无界、永不关闭，每条广播都往里丢任务，
 客户端一多就是线程爆炸；

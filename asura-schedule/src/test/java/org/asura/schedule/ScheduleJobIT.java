@@ -7,10 +7,13 @@ import org.asura.schedule.service.SettlementService;
 import org.asura.schedule.service.JobExecutionRecorder;
 import org.asura.test.Wait;
 import org.junit.jupiter.api.BeforeEach;
+import org.asura.schedule.testsupport.AbstractScheduleIT;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import java.time.Duration;
 import java.util.List;
@@ -29,7 +32,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "schedule.settlement.cron=0 0 3 * * ?",
         "schedule.settlement.per-record-millis=60"
 })
-class ScheduleJobIT {
+class ScheduleJobIT extends AbstractScheduleIT {
 
     @Autowired
     private SettlementJobAdmin admin;
@@ -95,5 +98,10 @@ class ScheduleJobIT {
                 Duration.ofSeconds(5), "恢复后手动触发应能执行");
         List<JobExecutionRecorder.JobExecution> executions = recorder.recent("settlementJob");
         assertThat(executions).hasSize(1);
+    }
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        register(registry, "it_schedule_job");
     }
 }

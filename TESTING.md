@@ -402,8 +402,9 @@
   关键用例是 `voidAsyncFailureIsRecorded`（`@Async void` 抛错后 recorder 里必须出现记录，
   删掉 `AsyncConfigurer` 立刻红）与 `TenantContextTest` 里"先 prime 线程再设租户 → 无装饰器读不到"
   （证明 TTL 只在提交时抓快照，不是全局可见）。
-- `asura-schedule`：已整改完成，`SettlementServiceTest`（4 条单元）+ `QuartzJobStoreIT`（3 条存储契约）+
+- `asura-schedule`：已整改完成，64 条单元（覆盖管理器全部分支、Job 两条路径、两个 Controller、DTO 与配置）+ `QuartzJobStoreIT`（3 条存储契约，真 MySQL）+
   `ScheduleJobIT`（3 条执行行为）+ `ScheduleApiIT`（5 条 HTTP）+ `ScheduleTriggerIT`（1 条 cron 自动触发），
+  全部 IT 由 `AbstractScheduleIT` 起单例 `mysql:8.4`、一上下文一库（Quartz 建表会 DROP TABLE，共库会互踩），
   可作为"定时任务"的参考样例：**把时间变成可控输入**——用例里 cron 设成凌晨 3 点（测试期不会触发），
   全部用 `runOnce` 驱动；只有专门验证触发的那一条用 1 秒周期并 `Wait.until`。关键用例是
   `concurrentTriggersAreSerialized`（连续触发两次，`maxConcurrent` 必须为 1，删掉 `@DisallowConcurrentExecution` 立刻红）

@@ -4,7 +4,7 @@ Quartz 的示例：一个结算批处理任务，覆盖真实项目里最容易�
 任务持久化（重启不丢）、禁止并发重入、失败重试有上限、运维能暂停/补跑。
 
 - 端口：**8102**
-- JobStore：**JDBC**（H2 内存库，`QRTZ_*` 表真实存在）
+- JobStore：**JDBC**（真实 MySQL 8.4，`QRTZ_*` 表真实存在）
 - 入口：`GET /api/jobs`、`POST /api/jobs/{jobName}/run-once`、`GET /api/settlements/summary`
 
 ## 1. 目录结构
@@ -26,16 +26,19 @@ org.asura.schedule
 └── web/                            Controller + dto + ProblemDetail 处理器
 ```
 
-`SettlementService` 是纯业务，完全不认识 Quartz——所以它能脱离调度框架单测（`SettlementServiceTest` 4 条不启 Spring）。
+`SettlementService` 是纯业务，完全不认识 Quartz——所以它能脱离调度框架单测（`SettlementServiceTest` 7 条不启 Spring）。
 Job 只做三件事：记开始、调 service、在 `finally` 里记结果。
 
 ## 2. 启动
 
+先起库（`application.yml` 默认连本机 3306 的 `asura_schedule`，账号 `root/PassW0rd321`）：
+
 ```bash
+docker run -d --name asura-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
 mvn -pl asura-schedule -am spring-boot:run
 ```
 
-启动约 4 秒。日志里能看到三行，缺一行就说明没生效：
+启动约 4 ~ 5 秒（含 Quartz 建表）。日志里能看到三行，缺一行就说明没生效：
 
 ```
 已注册任务 job=asura.settlementJob
@@ -43,8 +46,8 @@ mvn -pl asura-schedule -am spring-boot:run
 结算任务执行完成 job=settlementJob processed=5 trigger=settlementJobTrigger
 ```
 
-`QRTZ_JOB_DETAILS`、`QRTZ_TRIGGERS`、`QRTZ_LOCKS` 这些表在 H2 里是真实存在的（`initialize-schema: always` 自动建），
-不是 `RAMJobStore` 的内存结构。
+`QRTZ_JOB_DETAILS`、`QRTZ_TRIGGERS`、`QRTZ_LOCKS` 这些表在 MySQL 里是真实存在的（`initialize-schema: always` 用
+Quartz 官方的 `tables_mysql_innodb.sql` 自动建），不是 `RAMJobStore` 的内存结构。
 
 ## 3. 接口
 
@@ -131,15 +134,27 @@ curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，�
 ## 5. 测试
 
 ```bash
-# 单元：4 条，不启 Spring
-mvn -B -pl asura-schedule -am test
+# 单元：64 条，不启 Spring、不连库
+mvn -B -pl asura-schedule -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：12 条（3 存储 + 3 执行行为 + 5 HTTP + 1 cron 自动触发），约 12 秒，不需要 Docker
-mvn -B -pl asura-schedule -am verify -Pintegration
+# 集成：12 条（3 存储 + 3 执行行为 + 5 HTTP + 1 cron 自动触发）
+# 真起 Spring、真连 Testcontainers 的 mysql:8.4、真建 QRTZ_* 表
+mvn -B -pl asura-schedule -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-- `SettlementServiceTest`（4 条）：坏数据不影响同批其它记录、失败累计到上限转 DEAD 且不再被捞起、
-  `batch-size` 生效、全部结算完后返回空批次。
+容器是一个 JVM 级单例（`testsupport/AbstractScheduleIT`），启动后建
+`it_schedule_store` / `it_schedule_api` / `it_schedule_job` / `it_schedule_trigger` 四个库，
+每个 Spring 上下文一个——Quartz 建表脚本会 `DROP TABLE`，共库会让后启动的上下文把前一个的任务表删掉。
+**跑完必须销毁测试容器**（只清 Testcontainers 标签，别碰自己的库）：
+
+```bash
+docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
+```
+
+单元测试 64 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译）、
+`Job` 成功与失败两条路径、四个 DTO 转换、两个 Controller 的 HTTP 契约、`ScheduleProperties` 默认值与启动注册器。
+`SettlementServiceTest`（7 条）：坏数据不影响同批其它记录、失败累计到上限转 DEAD 且不再被捞起、
+`batch-size` 生效、全部结算完后返回空批次、线程中断保留标志、reset 恢复种子、统计值非法拒绝。
 - `QuartzJobStoreIT`（3 条）：`QRTZ_JOB_DETAILS` 里有行（证明不是 RAMJobStore）、
   `auto-register=false` 时只建任务不挂触发器、`SettlementJob` 上确实有 `@DisallowConcurrentExecution`。
 - `ScheduleJobIT`（3 条）：`runOnce` 真的执行（线程名来自 `asura-schedule_Worker`）、
@@ -154,7 +169,7 @@ mvn -B -pl asura-schedule -am verify -Pintegration
 
 ## 6. 上生产前请自查
 
-1. **表要先迁移再启动**。`QRTZ_*` 共 11 张表，`initialize-schema` 只适合嵌入式库；
+1. **表要先迁移再启动**。`QRTZ_*` 共 11 张表，`initialize-schema` 只适合示例/测试库；
    生产用 `tables_mysql.sql` / `tables_postgres.sql` 进版本库，升级 Quartz 大版本时核对表结构变更。
 2. **集群要配齐四项**：`jobStore.isClustered=true`、`instanceId=AUTO`、`clusterCheckinInterval`（默认 7500ms）、
    以及数据库账号对 `QRTZ_LOCKS` 的写权限。少一项的表现是"两个节点同时跑同一个任务"，而不是启动报错。

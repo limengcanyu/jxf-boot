@@ -1,0 +1,217 @@
+package org.asura.schedule.service;
+
+import org.asura.schedule.config.ScheduleProperties;
+import org.asura.schedule.exception.JobNotRegisteredException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.quartz.JobKey;
+import org.quartz.Scheduler;
+import org.quartz.SchedulerException;
+import org.quartz.Trigger;
+import org.quartz.TriggerKey;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Date;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 任务管理：幂等注册、手动触发、暂停/恢复、状态查询，以及 Scheduler 抛异常时的翻译。
+ * <p>
+ * 全部 mock Scheduler：这些分支（任务不存在、触发器不存在、调度器异常）在真库 IT 里很难稳定构造。
+ */
+class SettlementJobAdminTest {
+
+    private Scheduler scheduler;
+    private JobExecutionRecorder recorder;
+    private SettlementJobAdmin admin;
+
+    @BeforeEach
+    void setUp() {
+        scheduler = mock(Scheduler.class);
+        recorder = new JobExecutionRecorder();
+        admin = new SettlementJobAdmin(scheduler, properties(true), recorder);
+    }
+
+    @Test
+    @DisplayName("jobKey 固定为 settlementJob/asura")
+    void jobKeyUsesConfiguredName() {
+        assertThat(admin.jobKey()).isEqualTo(JobKey.jobKey("settlementJob", "asura"));
+    }
+
+    @Test
+    @DisplayName("require 只放行本模块注册的任务名")
+    void requireRejectsForeignJobName() throws SchedulerException {
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(true);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(false);
+
+        assertThat(admin.require("settlementJob").jobName()).isEqualTo("settlementJob");
+        assertThatThrownBy(() -> admin.require("otherJob"))
+                .isInstanceOf(JobNotRegisteredException.class)
+                .hasMessageContaining("otherJob");
+    }
+
+    @Test
+    @DisplayName("首次注册：任务与 cron 触发器都写进 JobStore")
+    void ensureRegisteredCreatesJobAndTrigger() throws SchedulerException {
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(false);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(false);
+
+        admin.ensureRegistered();
+
+        verify(scheduler).addJob(any(), any(Boolean.class));
+        verify(scheduler).scheduleJob(any(Trigger.class));
+    }
+
+    @Test
+    @DisplayName("重复注册幂等：已存在就不再 addJob / scheduleJob")
+    void ensureRegisteredIsIdempotent() throws SchedulerException {
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(true);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(true);
+
+        admin.ensureRegistered();
+
+        verify(scheduler, never()).addJob(any(), any(Boolean.class));
+        verify(scheduler, never()).scheduleJob(any(Trigger.class));
+    }
+
+    @Test
+    @DisplayName("autoRegister=false：只留任务定义，不挂触发器")
+    void autoRegisterFalseSkipsTrigger() throws SchedulerException {
+        admin = new SettlementJobAdmin(scheduler, properties(false), recorder);
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(false);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(false);
+
+        admin.ensureRegistered();
+
+        verify(scheduler).addJob(any(), any(Boolean.class));
+        verify(scheduler, never()).scheduleJob(any(Trigger.class));
+    }
+
+    @Test
+    @DisplayName("Scheduler 异常翻译成 IllegalStateException，不把 checked 异常抛给调用方")
+    void schedulerFailureWrapped() throws SchedulerException {
+        when(scheduler.checkExists(any(JobKey.class))).thenThrow(new SchedulerException("db down"));
+
+        assertThatThrownBy(() -> admin.ensureRegistered())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("注册任务失败")
+                .hasCauseInstanceOf(SchedulerException.class);
+    }
+
+    @Test
+    @DisplayName("runOnce：任务存在才触发，否则 404")
+    void runOnceChecksExistence() throws SchedulerException {
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(true);
+        admin.runOnce();
+        verify(scheduler).triggerJob(admin.jobKey());
+
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(false);
+        assertThatThrownBy(() -> admin.runOnce()).isInstanceOf(JobNotRegisteredException.class);
+    }
+
+    @Test
+    @DisplayName("runOnce 的调度器异常同样翻译")
+    void runOnceFailureWrapped() throws SchedulerException {
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(true);
+        org.mockito.Mockito.doThrow(new SchedulerException("x")).when(scheduler).triggerJob(any(JobKey.class));
+
+        assertThatThrownBy(() -> admin.runOnce())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("触发任务失败");
+    }
+
+    @Test
+    @DisplayName("pause / resume 作用于触发器；触发器不存在时 404")
+    void pauseAndResumeRequireTrigger() throws SchedulerException {
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(true);
+
+        admin.pause();
+        admin.resume();
+
+        verify(scheduler).pauseTrigger(any(TriggerKey.class));
+        verify(scheduler).resumeTrigger(any(TriggerKey.class));
+
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(false);
+        assertThatThrownBy(() -> admin.pause()).isInstanceOf(JobNotRegisteredException.class);
+        assertThatThrownBy(() -> admin.resume()).isInstanceOf(JobNotRegisteredException.class);
+    }
+
+    @Test
+    @DisplayName("pause / resume 的调度器异常翻译")
+    void pauseResumeFailureWrapped() throws SchedulerException {
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(true);
+        org.mockito.Mockito.doThrow(new SchedulerException("x")).when(scheduler).pauseTrigger(any(TriggerKey.class));
+        org.mockito.Mockito.doThrow(new SchedulerException("x")).when(scheduler).resumeTrigger(any(TriggerKey.class));
+
+        assertThatThrownBy(() -> admin.pause()).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("暂停任务失败");
+        assertThatThrownBy(() -> admin.resume()).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("恢复任务失败");
+    }
+
+    @Test
+    @DisplayName("状态查询：带触发器时给出 TriggerState 与上下次触发时间")
+    void statusWithTrigger() throws SchedulerException {
+        Trigger trigger = mock(Trigger.class);
+        Date next = Date.from(Instant.parse("2026-01-01T00:00:00Z"));
+        Date previous = Date.from(Instant.parse("2025-12-31T23:59:00Z"));
+        when(trigger.getNextFireTime()).thenReturn(next);
+        when(trigger.getPreviousFireTime()).thenReturn(previous);
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(true);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(true);
+        when(scheduler.getTriggerState(any(TriggerKey.class))).thenReturn(Trigger.TriggerState.PAUSED);
+        when(scheduler.getTrigger(any(TriggerKey.class))).thenReturn(trigger);
+
+        SettlementJobAdmin.JobStatus status = admin.status();
+
+        assertThat(status.triggerState()).isEqualTo("PAUSED");
+        assertThat(status.nextFireTime()).isEqualTo(next.toInstant());
+        assertThat(status.previousFireTime()).isEqualTo(previous.toInstant());
+        assertThat(status.recentExecutions()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("状态查询：没有触发器时 state=NONE、时间为 null")
+    void statusWithoutTrigger() throws SchedulerException {
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(true);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(false);
+
+        SettlementJobAdmin.JobStatus status = admin.status();
+
+        assertThat(status.triggerState()).isEqualTo("NONE");
+        assertThat(status.nextFireTime()).isNull();
+        assertThat(status.previousFireTime()).isNull();
+    }
+
+    @Test
+    @DisplayName("状态查询：任务本身不存在直接 404")
+    void statusRejectsMissingJob() throws SchedulerException {
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(false);
+
+        assertThatThrownBy(() -> admin.status()).isInstanceOf(JobNotRegisteredException.class);
+    }
+
+    @Test
+    @DisplayName("状态查询的调度器异常翻译")
+    void statusFailureWrapped() throws SchedulerException {
+        when(scheduler.checkExists(any(JobKey.class))).thenThrow(new SchedulerException("x"));
+
+        assertThatThrownBy(() -> admin.status())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("查询任务状态失败");
+    }
+
+    private static ScheduleProperties properties(boolean autoRegister) {
+        return new ScheduleProperties(new ScheduleProperties.Settlement(
+                "settlementJob", "0/2 * * * * ?", 5, 3, Duration.ZERO, autoRegister));
+    }
+}
