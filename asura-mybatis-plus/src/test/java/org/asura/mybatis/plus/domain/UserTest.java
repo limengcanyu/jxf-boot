@@ -75,4 +75,75 @@ class UserTest {
         assertThat(user.email()).isEqualTo("alice2@example.com");
         assertThat(user.username()).isEqualTo("alice");
     }
+
+    @Test
+    void changeProfileRejectsInvalidAgeAndEmail() {
+        User user = User.register("alice", 28, "alice@example.com");
+
+        assertThatThrownBy(() -> user.changeProfile(151, "alice@example.com"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("1~150");
+        assertThatThrownBy(() -> user.changeProfile(28, ""))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("邮箱格式");
+        assertThat(user.age()).isEqualTo(28);
+    }
+
+    @Test
+    void enableIsRejectedWhenAlreadyActiveAndWorksWhenDisabled() {
+        User user = User.register("alice", 28, "alice@example.com");
+
+        assertThatThrownBy(user::enable)
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("已处于正常状态");
+
+        user.disable();
+        assertThat(user.status()).isEqualTo(UserStatus.DISABLED);
+
+        user.enable();
+        assertThat(user.status()).isEqualTo(UserStatus.ACTIVE);
+    }
+
+    @Test
+    void requireActivePassesForActiveUser() {
+        User user = User.register("alice", 28, "alice@example.com");
+
+        user.requireActive();
+
+        assertThat(user.status()).isEqualTo(UserStatus.ACTIVE);
+    }
+
+    @Test
+    void disablingTouchesUpdatedAt() {
+        User user = User.register("alice", 28, "alice@example.com");
+        var before = user.updatedAt();
+
+        user.disable();
+
+        assertThat(user.updatedAt()).isAfterOrEqualTo(before);
+    }
+
+    @Test
+    void equalityIsByIdOnly() {
+        User first = User.reconstruct(1L, "alice", 28, "alice@example.com", UserStatus.ACTIVE, 0L, null, null);
+        User sameId = User.reconstruct(1L, "bob", 30, "bob@example.com", UserStatus.DISABLED, 3L, null, null);
+        User otherId = User.reconstruct(2L, "alice", 28, "alice@example.com", UserStatus.ACTIVE, 0L, null, null);
+
+        assertThat(first).isEqualTo(sameId).hasSameHashCodeAs(sameId);
+        assertThat(first).isNotEqualTo(otherId).isNotEqualTo(null).isNotEqualTo("alice");
+    }
+
+    @Test
+    void reconstructKeepsAllPersistedFields() {
+        var created = java.time.LocalDateTime.of(2024, 5, 1, 10, 0);
+        var updated = created.plusDays(1);
+
+        User user = User.reconstruct(9L, "alice", 28, "alice@example.com", UserStatus.DISABLED, 7L, created, updated);
+
+        assertThat(user.id()).isEqualTo(9L);
+        assertThat(user.version()).isEqualTo(7L);
+        assertThat(user.status()).isEqualTo(UserStatus.DISABLED);
+        assertThat(user.createdAt()).isEqualTo(created);
+        assertThat(user.updatedAt()).isEqualTo(updated);
+    }
 }

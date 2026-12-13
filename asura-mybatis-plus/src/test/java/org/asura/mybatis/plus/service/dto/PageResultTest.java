@@ -26,4 +26,20 @@ class PageResultTest {
         assertThat(mapped.size()).isEqualTo(2);
         assertThat(mapped.total()).isEqualTo(6);
     }
+
+    @Test
+    void zeroOrNegativeSizeReportsZeroPagesInsteadOfDividingByZero() {
+        assertThat(new PageResult<>(List.of(), 1, 0, 10).pages()).isZero();
+        assertThat(new PageResult<>(List.of(), 1, -5, 10).pages()).isZero();
+    }
+
+    @Test
+    void itemsAreDefensivelyCopied() {
+        List<String> mutable = new java.util.ArrayList<>(List.of("a"));
+
+        PageResult<String> result = new PageResult<>(mutable, 1, 10, 1);
+        mutable.add("b");
+
+        assertThat(result.items()).containsExactly("a");
+    }
 }

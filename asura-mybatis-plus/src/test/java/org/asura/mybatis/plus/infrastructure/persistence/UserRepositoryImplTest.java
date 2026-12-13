@@ -1,0 +1,222 @@
+package org.asura.mybatis.plus.infrastructure.persistence;
+
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import org.asura.mybatis.plus.domain.User;
+import org.asura.mybatis.plus.domain.UserStatus;
+import org.asura.mybatis.plus.domain.repository.UserRepository;
+import org.asura.mybatis.plus.exception.ConflictException;
+import org.asura.mybatis.plus.infrastructure.persistence.entity.UserEntity;
+import org.asura.mybatis.plus.infrastructure.persistence.mapper.UserMapper;
+import org.asura.mybatis.plus.infrastructure.persistence.mapper.UserSummaryRow;
+import org.asura.mybatis.plus.service.dto.PageResult;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DuplicateKeyException;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 仓储实现的行为契约。
+ * <p>
+ * 全是 mock Mapper 的纯单测：这里要钉住的是"服务层依赖的语义"——唯一键冲突翻译成 409、
+ * 版本条件落空翻译成 409、分页参数被夹到安全区间——而不是 SQL 长什么样。
+ * SQL 对不对由 {@code UserCrudIT} 在真实 MySQL 上验证。
+ */
+class UserRepositoryImplTest {
+
+    private final UserMapper userMapper = mock(UserMapper.class);
+
+    private final UserRepositoryImpl repository = new UserRepositoryImpl(userMapper);
+
+    @Test
+    void insertAssignsIdAndReadsBackFilledTimestamps() {
+        when(userMapper.insert(any(UserEntity.class))).thenAnswer(invocation -> {
+            UserEntity entity = invocation.getArgument(0);
+            entity.setId(5L);
+            entity.setCreatedAt(LocalDateTime.of(2024, 5, 1, 10, 0));
+            entity.setUpdatedAt(LocalDateTime.of(2024, 5, 1, 10, 0));
+            return 1;
+        });
+        when(userMapper.selectById(5L)).thenAnswer(invocation -> {
+            UserEntity entity = new UserEntity();
+            entity.setId(5L);
+            entity.setUsername("alice");
+            entity.setAge(28);
+            entity.setEmail("alice@example.com");
+            entity.setStatus("ACTIVE");
+            entity.setVersion(0L);
+            return entity;
+        });
+
+        User saved = repository.save(User.register("alice", 28, "alice@example.com"));
+
+        assertThat(saved.id()).isEqualTo(5L);
+        assertThat(saved.version()).isZero();
+    }
+
+    @Test
+    void duplicateUsernameBecomesConflict() {
+        when(userMapper.insert(any(UserEntity.class))).thenThrow(new DuplicateKeyException("uk_user_username"));
+
+        assertThatThrownBy(() -> repository.save(User.register("alice", 28, "alice@example.com")))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("alice");
+    }
+
+    @Test
+    void updateCopiesFieldsOntoTheLoadedEntity() {
+        UserEntity existing = entity(1L, "alice", 28, 3L);
+        when(userMapper.selectById(1L)).thenReturn(existing);
+        when(userMapper.updateById(existing)).thenReturn(1);
+
+        User user = User.reconstruct(1L, "alice", 30, "alice2@example.com", UserStatus.ACTIVE, 3L,
+                LocalDateTime.of(2024, 1, 1, 0, 0), LocalDateTime.of(2024, 1, 1, 0, 0));
+
+        repository.save(user);
+
+        // 必须是"先读回再改"：直接 new 一个只带主键的实体，@Version 条件会失效
+        assertThat(existing.getAge()).isEqualTo(30);
+        assertThat(existing.getEmail()).isEqualTo("alice2@example.com");
+        assertThat(existing.getVersion()).isEqualTo(3L);
+        verify(userMapper).updateById(existing);
+    }
+
+    @Test
+    void updateOfDeletedRowBecomesConflict() {
+        when(userMapper.selectById(1L)).thenReturn(null);
+
+        assertThatThrownBy(() -> repository.save(user(1L)))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("并发删除");
+        verify(userMapper, never()).updateById(any(UserEntity.class));
+    }
+
+    @Test
+    void optimisticLockFailureBecomesConflict() {
+        UserEntity existing = entity(1L, "alice", 28, 3L);
+        when(userMapper.selectById(1L)).thenReturn(existing);
+        when(userMapper.updateById(existing)).thenReturn(0);
+
+        assertThatThrownBy(() -> repository.save(user(1L)))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("并发修改");
+    }
+
+    @Test
+    void findByIdReturnsEmptyWhenMissing() {
+        when(userMapper.selectById(404L)).thenReturn(null);
+
+        assertThat(repository.findById(404L)).isEmpty();
+    }
+
+    @Test
+    void findByUsernameTakesFirstMatch() {
+        when(userMapper.selectList(any())).thenReturn(List.of(entity(2L, "alice", 28, 0L)));
+
+        assertThat(repository.findByUsername("alice")).get()
+                .extracting(User::id)
+                .isEqualTo(2L);
+
+        when(userMapper.selectList(any())).thenReturn(List.of());
+        assertThat(repository.findByUsername("nobody")).isEmpty();
+    }
+
+    @Test
+    void searchClampsPageAndSize() {
+        when(userMapper.selectPage(any(Page.class), any())).thenAnswer(invocation -> {
+            Page<UserEntity> request = invocation.getArgument(0);
+            request.setRecords(List.of(entity(1L, "alice", 28, 0L)));
+            request.setTotal(1);
+            return request;
+        });
+
+        PageResult<User> result = repository.search("a", UserStatus.ACTIVE, 0, 999);
+
+        ArgumentCaptor<Page<UserEntity>> captor = pageCaptor();
+        verify(userMapper).selectPage(captor.capture(), any());
+        assertThat(captor.getValue().getCurrent()).isEqualTo(1);
+        assertThat(captor.getValue().getSize()).isEqualTo(200);
+        assertThat(result.items()).hasSize(1);
+        assertThat(result.total()).isEqualTo(1);
+        assertThat(result.page()).isEqualTo(1);
+    }
+
+    @Test
+    void searchAcceptsMissingFilters() {
+        when(userMapper.selectPage(any(Page.class), any())).thenAnswer(invocation -> {
+            Page<UserEntity> request = invocation.getArgument(0);
+            request.setRecords(List.of());
+            return request;
+        });
+
+        assertThat(repository.search(null, null, 1, 20).items()).isEmpty();
+    }
+
+    @Test
+    void deleteByIdReportsWhetherAnyRowWasTouched() {
+        when(userMapper.deleteById(1L)).thenReturn(1);
+        when(userMapper.deleteById(2L)).thenReturn(0);
+
+        assertThat(repository.deleteById(1L)).isTrue();
+        assertThat(repository.deleteById(2L)).isFalse();
+    }
+
+    @Test
+    void searchSummariesMapsJoinRows() {
+        when(userMapper.selectSummaryPage(any(Page.class), eq("ali"))).thenAnswer(invocation -> {
+            Page<UserSummaryRow> request = invocation.getArgument(0);
+            request.setRecords(List.of(summaryRow(1L, "alice", 28, 2L)));
+            request.setTotal(1);
+            return request;
+        });
+
+        PageResult<UserRepository.UserSummary> result = repository.searchSummaries("ali", 1, 10);
+
+        assertThat(result.items()).singleElement().satisfies(summary -> {
+            assertThat(summary.username()).isEqualTo("alice");
+            assertThat(summary.addressCount()).isEqualTo(2L);
+        });
+        assertThat(result.total()).isEqualTo(1);
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static ArgumentCaptor<Page<UserEntity>> pageCaptor() {
+        return (ArgumentCaptor) ArgumentCaptor.forClass(Page.class);
+    }
+
+    private static User user(Long id) {
+        return User.reconstruct(id, "alice", 30, "alice2@example.com", UserStatus.ACTIVE, 3L,
+                LocalDateTime.of(2024, 1, 1, 0, 0), LocalDateTime.of(2024, 1, 1, 0, 0));
+    }
+
+    private static UserEntity entity(Long id, String username, int age, long version) {
+        UserEntity entity = new UserEntity();
+        entity.setId(id);
+        entity.setUsername(username);
+        entity.setAge(age);
+        entity.setEmail(username + "@example.com");
+        entity.setStatus("ACTIVE");
+        entity.setVersion(version);
+        entity.setDeleted(0);
+        return entity;
+    }
+
+    private static UserSummaryRow summaryRow(Long id, String username, int age, long count) {
+        UserSummaryRow row = new UserSummaryRow();
+        row.setId(id);
+        row.setUsername(username);
+        row.setAge(age);
+        row.setAddressCount(count);
+        return row;
+    }
+}

@@ -1,10 +1,10 @@
 package org.asura.mybatis.plus.web;
 
 import org.asura.mybatis.plus.testsupport.HttpApi;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.test.context.TestPropertySource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -19,11 +19,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>
  * 每条用例造自己的数据，不依赖执行顺序；涉及种子数据的断言一律带过滤条件
  * （比如 summaries 用 keyword 只取目标用户），避免"别的用例插了行把目标挤出第一页"。
+ * <p>
+ * 跑在 Testcontainers 起的真实 MySQL 上：JSON 中文、{@code LIKE CONCAT('%',?,'%')}、
+ * 联表分页的 count 语句都得按 MySQL 的语义验证一遍。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@TestPropertySource(properties =
-        "spring.datasource.url=jdbc:h2:mem:mp_user_crud;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1")
-class UserCrudIT {
+class UserCrudIT extends AbstractMySQLIntegrationTest {
 
     @LocalServerPort
     int port;

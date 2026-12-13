@@ -4368,6 +4368,55 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.44 asura-mybatis-plus：21.51% → 100%（已完成）
+
+41 个 main 类里只有 `HeaderText`、`User`、`Address`、`PageResult` 被 4 条单测摸到；分页/乐观锁/逻辑删除的装配、
+三个仓储实现、三个服务、三个控制器、异常翻译、审计拦截器全是 0。新增 16 个测试类、**112 条**，单测 4 → 116 条：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `UserControllerTest` | 14 | `@WebMvcTest` 切片：注册 201 + Command 解析、字段校验 400 且 `errors` 三字段、坏 JSON 400、详情 404、`/api/users/abc` 400 而不是 500、关键字+状态+分页透传、未知枚举 400、联表统计、更新、禁用/启用、重复禁用 409、删除 204、PATCH 405 |
+| `UserRepositoryImplTest` | 12 | 插入后回读拿雪花 id 与填充时间；唯一键 `DuplicateKeyException` → 409；**更新必须"先读回再改"**（版本条件才生效）；并发删除 / 乐观锁 0 行 → 409；分页 page 0、size 999 被夹到 1/200；逻辑删除返回行数；联表投影映射 |
+| `UserServiceTest` | 11 | 先查重再插入（重复不落库）、用户名非法仍走领域校验、404、分页与统计透传、改资料、状态切换、禁用再禁用 409、删除命中/未命中 |
+| `UserTest` / `AddressTest` | 12 / 6 | 补齐 `enable` 幂等冲突、非法年龄/邮箱、`requireActive`、`equals/hashCode` 只认 id、重建保留持久化字段；地址的手机号/详细地址/收货人三类校验 |
+| `AuditLogInterceptorTest` | 6 | 用真实 `MappedStatement`（自制 `SqlSource`）而不是 mock：非用户 Mapper、用户 SELECT 不记；INSERT/UPDATE 记操作人、表名、语句类型、压平空白后的 SQL；无操作人时两列为空；超 1000 字符截断；**审计写入自身再进拦截器时靠 ThreadLocal 不再递归** |
+| `OperatorContextFilterTest` / `OperatorContextTest` | 5 / 3 | 头还原后写上下文、缺展示名退化成 id、空 id 不设、链抛异常也清 ThreadLocal；ThreadLocal 不跨线程 |
+| `AuditLogRepositoryImplTest` / `AddressRepositoryImplTest` | 2 / 2 | 实体 → `Entry`/领域对象映射、分页下限、插入回填 id |
+| `UserConverterTest` / `AddressConverterTest` | 3 / 2 | 新建实体 `version=0`、`deleted=0`；`copy` 不覆盖 id/version/deleted；转换器不自己造时间 |
+| `ApiExceptionHandlerTest` | 5 | 404/409/400 的标题与 detail、字段校验压平成 `errors`、**坏 JSON 保持 400 而不是 500**（类上没有 `Exception` 兜底） |
+| `MybatisPlusConfigTest` | 4 | 三个插件都在且**分页方言是 MySQL**；`strictInsertFill` 填两个时间、已有值不覆盖、`updateFill` 只填空值（`TableInfo` 需先 `initTableInfo` 注册，否则 NPE） |
+| `AddressControllerTest` / `AuditLogControllerTest` | 4 / 2 | 地址归属于路径 userId、手机号 400、列表、未知用户 404；审计默认 1/20 与显式分页 |
+| `WebDtosTest` / `PageResultTest` / `UserStatusTest` / `ApiExceptionsTest` / `AsuraMybatisPlusApplicationTest` | 4 / 4 / 2 / 3 / 1 | 四个响应 `from` 逐字段；分页防除零与防御性拷贝；状态名是落库契约；异常族语义；`main` 静态 mock 验证 |
+
+覆盖率 **437/437 = 100%**（21.51% → 100%，+78.49pt）。IT 仍是 13 条（`UserCrudIT` 10 + `MapperGuardIT` 3）。
+
+**按用户要求把 H2 换成真实 MySQL，并顺带修掉两个真缺陷：**
+
+1. **分页方言写死 H2**。`PaginationInnerInterceptor(DbType.H2)` 在 MySQL 上 LIMIT 恰好还能跑，
+   但 count 优化与翻页参数走的是 H2 分支，换库场景属于"看着正常、边界处出错"。改为 `DbType.MYSQL`，
+   单测直接断言 `getDbType()`。
+2. **`db/schema-mysql.sql` / `data-mysql.sql` 是错的**：建的是 `artanis.sys_user`、`artanis.data_change_log`，
+   与本模块的 `t_user`/`t_address`/`t_audit_log` 完全无关（明显是从别的项目抄来的残留）。
+   真按 README"删掉 H2 换 MySQL 驱动即可"操作，初始化会直接失败。已删除这两份脚本，
+   让 `schema.sql`/`data.sql` 成为唯一的、MySQL 可执行的 DDL/DML（`CREATE INDEX`、`AUTO_INCREMENT`、
+   `TIMESTAMP` 均为 MySQL 合法语法）。
+
+配置层面：`pom` 去掉 `com.h2database:h2`，加 `com.mysql:mysql-connector-j`（runtime）；
+`application.yaml` 改为 `${DB_URL:jdbc:mysql://127.0.0.1:3306/asura?createDatabaseIfNotExist=true...}` +
+`${DB_USERNAME}` / `${DB_PASSWORD}`，Hikari 连接池上限与超时也一并显式化；两个 IT 不再用
+`@TestPropertySource` 指 H2 内存库，改为 `extends AbstractMySQLIntegrationTest`（`asura-test` 提供的
+JVM 级单例 `mysql:8.4` 容器），Docker 不可用时整类跳过，CI 与本地同一套行为。
+
+**这层测试的三个要点**：
+
+1. **`strictInsertFill` 离开 Spring 会 NPE**：它要去 `TableInfoHelper` 缓存里查字段是否声明了 `fill`，
+   所以纯单测必须先 `TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), UserEntity.class)`。
+   这个坑也解释了为什么"只靠 `@SpringBootTest` 才绿"的填充逻辑一旦被单测碰到就红。
+2. **`strictUpdateFill` 只在字段为空时填**：实体从库里读回来时 `updated_at` 有值，MP 不会覆盖，
+   时间以领域对象自己算的为准。第一版断言"更新后时间变新"直接失败——是实现语义，不是 bug，测试按真实语义写。
+3. **MP 3.5.19 的 `BaseMapper` 有重载**：`insert(T)` / `insert(Collection<T>)`、`updateById(T)` / `updateById(Collection<T>)`，
+   `any()` 会报"引用不明确"，mock 必须写 `any(UserEntity.class)`。
+
 ### 4.43 asura-mybatis-plus-druid-multi-datasource：16.03% → 99.53%（已完成）
 
 38 个 main 类里只有三个领域模型的校验被 18 条测试盖到；切库切面、路由数据源、建库脚本、

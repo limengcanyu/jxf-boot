@@ -14,7 +14,7 @@ import java.util.Map;
 /**
  * 集成测试用的极简 HTTP 客户端。
  * <p>
- * 不用 MockMvc：要验证的是"请求真的穿过 Controller → Service → 仓储 → H2"，
+ * 不用 MockMvc：要验证的是"请求真的穿过 Controller → Service → 仓储 → MySQL"，
  * 真开端口才能覆盖 Jackson 反序列化、参数校验、MyBatis 动态 SQL 与异常映射。
  */
 public class HttpApi {

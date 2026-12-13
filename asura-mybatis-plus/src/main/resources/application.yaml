@@ -5,13 +5,19 @@ spring:
   application:
     name: asura-mybatis-plus
   datasource:
-    # 示例默认 H2 内存库；接 MySQL 时改为 jdbc:mysql://... 并去掉 MODE=MySQL
-    url: jdbc:h2:mem:asura_mp;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
-    driver-class-name: org.h2.Driver
-    username: sa
-    password: ""
+    # 默认连本地 MySQL 8（见模块 README 的 docker run），连接信息全部可用环境变量覆盖。
+    # 不用 H2 内存库：分页方言、乐观锁、逻辑删除、XML 联表都得在真实库上验证才算数
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/asura?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false&rewriteBatchedStatements=true}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      minimum-idle: ${DB_MIN_IDLE:2}
+      connection-timeout: 3000
   sql:
     init:
+      # 示例库：每次启动重建三张表并灌种子数据；生产请关掉，改用 Flyway/Liquibase
       mode: always
       schema-locations: classpath:db/schema.sql
       data-locations: classpath:db/data.sql
