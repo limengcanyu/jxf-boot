@@ -831,6 +831,33 @@ Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一�
 
 #### asura-database-samples
 
+**1.3.0 收尾（本轮）**：H2 换成真实 MySQL，单测补齐到 79 条，行覆盖 100%。
+
+- **H2 → MySQL 8.4**：`pom` 去 `h2` / `r2dbc-h2`，加 `mysql-connector-j` 与 `io.asyncer:r2dbc-mysql`（均 runtime）；
+  四个 profile 的 URL 分别改 `jdbc:mysql://127.0.0.1:3306/asura_samples?...` 与
+  `r2dbc:mysql://127.0.0.1:3306/asura_samples?sslMode=DISABLED&serverZoneId=Asia/Shanghai`，账号走 `${DB_USERNAME:root}`。
+  没有 `MODE=MySQL` 这种"像 MySQL"的开关了，行为就是真库行为。
+- **IT 基座**：新增 `testsupport/AbstractDatabaseIT`，JVM 级单例 `mysql:8.4`（root + `MYSQL_ROOT_HOST=%` +
+  `--innodb-use-native-aio=0`），启动后建 `it_jdbc` / `it_jpa` / `it_jooq` / `it_r2dbc` / `it_api` 五个库，
+  对外只给 `jdbcUrl(db)` / `r2dbcUrl(db)` / `registerJdbc` / `registerR2dbc`。6 个 IT 类全部删掉 `@TestPropertySource`，
+  改为 `@DynamicPropertySource` 指向独立库——**同一实例多库隔离**，比多个容器快，也避免 `DROP TABLE` 互踩。
+  27 条 IT 在 MySQL 上全绿（含 R2DBC），跑完按固定步骤清 `label=org.testcontainers=true` 容器。
+- **单测 10 → 79 条**，新增 11 个测试类：`ApiExceptionTest` / `ApiExceptionHandlerTest` /
+  `UserServiceTest` / `ReactiveUserServiceTest`（StepVerifier）/ `UserApiTest` + `ReactiveUserApiTest`（`@WebMvcTest`）/
+  `JdbcUserRepositoryTest` / `JpaUserRepositoryTest` + `UserEntityTest` / `R2dbcUserRepositoryTest` /
+  `JooqUserRepositoryTest`（jOOQ `MockConnection` + 自定义 `InMemoryProvider`）/ `EngineControllerTest` /
+  `AsuraDatabaseSamplesApplicationTest`。仓储层用 mock 钉 SQL 与参数，不启 Spring 也不连库，单测仍是秒级。
+- **覆盖率**：6.91% → **246/246 = 100%**（`verify -Pcoverage`，`-Dtest='!*IT'`）。唯一"行明细有 mi 但计数 100%"的是
+  `R2dbcUserRepository` 第 88 行（`fetch().one()` 的链式调用行，Jacoco 归到上一条）。
+- **踩坑四条**：① `@WebMvcTest` 下返回 `Mono/Flux` 的响应是异步的，断言前要 `asyncStarted()` + `asyncDispatch`，
+  但 Bean Validation 的 400 是同步返回，不能也走 async；② `@WebMvcTest` 会读到 `application.yaml` 的
+  `spring.profiles.active=jdbc`，`/api/engine` 因此返回 `jdbc` 而不是 `default`，要单独造一个空 profile 的用例；
+  ③ `DatabaseClient` 的 `map(Function)` 与 `map(BiFunction)` 是两个重载，`count` 走 BiFunction，
+  mock 时只桩 Function 会拿到 `null` 并 NPE；④ jOOQ `DSL.table("sys_user")` 默认不渲染引号，
+  `MockConnection` 收到的 SQL 与真库（反引号）不同，断言要按实际渲染结果写。
+
+以下是 1.2.x 周期的重写记录（H2 方案已被上面这轮替换，保留作为演进过程）。
+
 原状是**能启动、零接口、零查询**：主代码 80 行（启动类 19 行 + 空 POJO `SysUser` 15 行），
 11 个 profile 配置文件覆盖 cassandra / couchbase / influxdb / questdb / doris / clickhouse / jdbc / jpa / jooq / r2dbc。
 `mvn package` 成功、jar 能启动（8.8 秒，端口 8081），但 `GET /` 与 `GET /api/users` 全 404——
@@ -847,9 +874,9 @@ Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一�
 - `SysUser` 无人引用，是死代码。
 
 重写方案：**同一张表、同一个领域模型，四种数据访问方式各写一遍，切 profile 换实现**。
-端口 8112，四套全用内嵌 H2，零外部依赖。
+端口 8112，四套共用同一个库结构与种子数据（H2 已按 1.3.0 收尾改为 MySQL）。
 
-- 依赖收窄为 `asura-webmvc-deps` + `data-jdbc` + `data-jpa` + `jooq` + `data-r2dbc` + `validation` + `h2` + `r2dbc-h2`；
+- 依赖收窄为 `asura-webmvc-deps` + `data-jdbc` + `data-jpa` + `jooq` + `data-r2dbc` + `validation`（1.2.x 时点用 `h2` + `r2dbc-h2`，1.3.0 已换 MySQL 驱动）；
   删掉 cassandra / couchbase / influxdb / questdb / mysql / r2dbc-postgresql / jasync 全部依赖——
   没有代码的 profile 不配留在依赖里。
 - 分层：`domain/User`（record + 构造校验）、`domain/repository/{UserRepository, ReactiveUserRepository}`（两套契约）、
@@ -894,7 +921,7 @@ Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一�
 10. **Spring MVC 直接返回 `Mono`/`Flux` 可行**，不必引 WebFlux：`ReactiveUserController` 跑在 Servlet 容器上，
     四套探活与 CRUD 结果完全一致。
 
-测试：3 个单元类 10 条（`UserTest` 5 / `IdGeneratorTest` 1 / `CreateUserRequestTest` 4）；
+测试（1.2.x 时点）：3 个单元类 10 条（`UserTest` 5 / `IdGeneratorTest` 1 / `CreateUserRequestTest` 4）；
 5 个 IT 类 27 条（`AbstractUserRepositoryIT` 提供 5 条通用用例，`JdbcEngineIT` / `JpaEngineIT` / `JooqEngineIT`
 各继承一遍；`R2dbcEngineIT` 5 条用 `StepVerifier` 断言信号序列；`UserApiIT` 7 条走 RANDOM_PORT 真发 HTTP）。
 **10 单元 + 27 集成全绿**；原 `contextLoads` 空壳与 `MySQLTests` 已删除。

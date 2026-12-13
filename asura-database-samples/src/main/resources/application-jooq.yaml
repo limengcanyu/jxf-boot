@@ -1,9 +1,9 @@
 # 实现三：jOOQ（DSL 拼 SQL，类型安全）
 spring:
   datasource:
-    url: jdbc:h2:mem:asura_db;MODE=MySQL;DB_CLOSE_DELAY=-1
-    username: sa
-    password:
+    url: jdbc:mysql://127.0.0.1:3306/asura_samples?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
   autoconfigure:
     exclude:
       - org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration

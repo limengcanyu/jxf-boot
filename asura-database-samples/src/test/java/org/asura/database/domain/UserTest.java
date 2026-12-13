@@ -46,4 +46,13 @@ class UserTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("邮箱");
     }
+
+    @Test
+    void rejectsTooLongEmail() {
+        String email = "a".repeat(110) + "@example.com";
+
+        assertThatThrownBy(() -> new User(1L, "张三", 30, email))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("120");
+    }
 }

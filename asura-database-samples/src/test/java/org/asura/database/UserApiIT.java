@@ -1,12 +1,14 @@
 package org.asura.database;
 
+import org.asura.database.testsupport.AbstractDatabaseIT;
 import org.asura.database.testsupport.HttpApi;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -15,8 +17,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("jdbc")
-@TestPropertySource(properties = "spring.datasource.url=jdbc:h2:mem:it_api;MODE=MySQL;DB_CLOSE_DELAY=-1")
-class UserApiIT {
+class UserApiIT extends AbstractDatabaseIT {
+
+    @DynamicPropertySource
+    static void databaseProperties(DynamicPropertyRegistry registry) {
+        registerJdbc(registry, "it_api");
+    }
 
     @LocalServerPort
     int port;

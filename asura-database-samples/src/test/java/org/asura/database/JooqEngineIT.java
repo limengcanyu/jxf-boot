@@ -1,12 +1,19 @@
 package org.asura.database;
 
+import org.asura.database.testsupport.AbstractDatabaseIT;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * jOOQ 实现：DSL 拼出来的 SQL 与实际执行的 SQL 一致。
+ * jOOQ 实现：DSL 拼出来的 SQL 与实际执行的 SQL 一致（方言由 DataSource 自动探测，MySQL 上生成反引号）。
  */
 @ActiveProfiles("jooq")
-@TestPropertySource(properties = "spring.datasource.url=jdbc:h2:mem:it_jooq;MODE=MySQL;DB_CLOSE_DELAY=-1")
 class JooqEngineIT extends AbstractUserRepositoryIT {
+
+    @DynamicPropertySource
+    static void databaseProperties(DynamicPropertyRegistry registry) {
+        registerJdbc(registry, "it_jooq");
+    }
+
 }

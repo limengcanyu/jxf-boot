@@ -5,6 +5,7 @@ import java.util.UUID;
 import org.asura.database.domain.User;
 import org.asura.database.service.UserService;
 import org.asura.database.service.dto.CreateUserCommand;
+import org.asura.database.testsupport.AbstractDatabaseIT;
 import org.asura.database.exception.ConflictException;
 import org.asura.database.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
@@ -19,9 +20,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *
  * <p>同一组用例在三个 profile 下各跑一遍：只要某一套实现的行为跑偏，对应的子类就会红。
  * 这是"四种写法到底有没有差异"最直接的证据——接口相同就一直绿，接口相同但行为不同就会红。
+ * 三个子类各自用自己的 MySQL database（见 {@link AbstractDatabaseIT}），互不删表。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-abstract class AbstractUserRepositoryIT {
+abstract class AbstractUserRepositoryIT extends AbstractDatabaseIT {
 
     @Autowired
     UserService userService;

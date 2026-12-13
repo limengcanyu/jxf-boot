@@ -9,20 +9,24 @@
 - 写操作返回什么：`JdbcClient`/JPA/jOOQ 给 `int`，R2DBC 的 `rowsUpdated()` 给 `Long`；
 - 事务怎么写：三套阻塞实现用 `@Transactional`，R2DBC 得用 `TransactionalOperator`，所以本模块的响应式路径**不用声明式事务**；
 - 异常怎么翻：阻塞侧 Spring 用 SQL 状态码翻译成 `DataAccessException` 家族，R2DBC 只翻译已注册的 SQLState，
-  未映射的（如 H2 的"值超长"22001）会变成 `UncategorizedR2dbcException` 直接穿透到 500；
+  未映射的会变成 `UncategorizedR2dbcException` 直接穿透到 500；
 - 主键怎么取回：交给数据库自增，四种写法各自取回生成键的方式都不同。
   所以本模块把主键交给 `IdGenerator`，让差异只留在"数据访问方式"这一层。
 
-端口 `8112`，四套全部用内嵌 H2，**不依赖任何外部服务**，启动 3.8 ~ 9.2 秒。
+端口 `8112`，四套都连本机真实 MySQL 8.4（同一实例、同一个 `asura_samples` 库）。启动前先起库：
+
+```bash
+docker run -d --name asura-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
+```
 
 ## 1. 它演示了什么
 
 | profile | 实现 | 关键写法 | 实测 |
 | --- | --- | --- | --- |
-| `jdbc` | `spring-boot-starter-data-jdbc` 的 `JdbcClient` | 手写 SQL + 方法引用做行映射 | 启动 3.8s，CRUD 全通 |
-| `jpa` | Spring Data JPA + Hibernate | 实体映射 + `JpaRepository` + 派生查询 | 启动 9.2s（Hibernate 元模型），CRUD 全通 |
-| `jooq` | jOOQ DSL | 用 `DSL` 拼类型安全的 SQL | 启动 4.6s，CRUD 全通 |
-| `r2dbc` | Spring Data R2DBC + `DatabaseClient` | `Mono/Flux` 全链路，`StepVerifier` 断言 | 启动 3.8s，CRUD 全通 |
+| `jdbc` | `spring-boot-starter-data-jdbc` 的 `JdbcClient` | 手写 SQL + 方法引用做行映射 | CRUD 全通 |
+| `jpa` | Spring Data JPA + Hibernate | 实体映射 + `JpaRepository` + 派生查询 | CRUD 全通（`ddl-auto=validate` 顺带校验映射） |
+| `jooq` | jOOQ DSL | 用 `DSL` 拼类型安全的 SQL | CRUD 全通 |
+| `r2dbc` | Spring Data R2DBC + `DatabaseClient` | `Mono/Flux` 全链路，`StepVerifier` 断言 | CRUD 全通 |
 
 四套的 HTTP 行为逐条实测一致（同一组 curl，只换端口上的 profile）：
 
@@ -180,22 +184,22 @@ private static User mapRow(Row row, RowMetadata metadata) {
 }
 ```
 
-R2DBC 驱动的列名大小写由数据库决定，H2 给的是大写（`ID`、`NAME`）。按名字取要写 `row.get("ID", ...)`，
-换 MySQL 可能又变成小写；按序号取与方言无关。这是 R2DBC 与 JDBC 最实际的差异之一。
+R2DBC 驱动的列名大小写由数据库决定：MySQL 给的是小写（`id`、`name`），换成别的库可能是大写。
+按名字取就得跟着库改代码；按序号取与方言无关。这是 R2DBC 与 JDBC 最实际的差异之一。
 
 ## 6. 容易踩的坑（全部本轮实测）
 
-1. **R2DBC 的 H2 URL 与 JDBC 不是一套语法**。JDBC 是 `jdbc:h2:mem:asura_db;MODE=MySQL;DB_CLOSE_DELAY=-1`，
-   R2DBC 必须是 `r2dbc:h2:mem:///asura_db?options=DB_CLOSE_DELAY=-1`——三斜杠定库名，参数走 `options`，
-   分号拼 JDBC 风格参数会连不上或参数被忽略。
+1. **R2DBC 与 JDBC 是两套驱动、两套 URL**。JDBC 是 `jdbc:mysql://...`（`mysql-connector-j`），
+   R2DBC 是 `r2dbc:mysql://...`（`io.asyncer:r2dbc-mysql`），参数也不通用（R2DBC 用 `sslMode=DISABLED`，
+   没有 `createDatabaseIfNotExist`）。所以 IT 里先统一建库，再分别注入两种 URL。
 2. **`rowsUpdated()` 返回 `Long`**，不是 `Integer`。响应式契约的 `insert`/`update`/`deleteById` 因此都是 `Mono<Long>`，
    与阻塞契约的 `int` 不同——想统一成同一个接口就必须装箱拆箱，反而失真。
 3. **`JdbcClient` 没有 `query(Class<T>, RowMapper<T>)`**，第一版照 `JdbcTemplate` 的习惯写，编译期就红。
 4. **`DataIntegrityViolationException` 必须单独处理**。`PUT` 把 email 改成别人占用的值时，
    服务层的"新 email 是否存在"预检查不到（它查的是别人的行，改的是自己的行），
    最终由唯一索引拦下。不翻译就是 500，翻译成 409 才是对的。
-5. **不是所有数据库错误都能翻译**。R2DBC 会把唯一约束（23505）翻成 `R2dbcDataIntegrityViolationException`，
-   但 H2 的"值超长"（22001）没有映射，抛 `UncategorizedR2dbcException`，`@ExceptionHandler(DataIntegrityViolationException.class)` 接不到。
+5. **不是所有数据库错误都能翻译**。R2DBC 会把唯一约束翻成 `R2dbcDataIntegrityViolationException`，
+   但未注册的 SQLState 仍会抛 `UncategorizedR2dbcException`，`@ExceptionHandler(DataIntegrityViolationException.class)` 接不到。
    所以长度/格式校验必须在领域层做完，不能指望异常处理器兜住。
 6. **响应式测试不能用 `@Transactional` 回滚**。信号是异步的，事务边界跟不上 `StepVerifier`；
    `R2dbcEngineIT` 用 `@BeforeEach` 删掉自己造的行（`id >= 1000`），只留种子 1~3，
@@ -210,22 +214,34 @@ R2DBC 驱动的列名大小写由数据库决定，H2 给的是大写（`ID`、`
    只 `package` 会用到上一版配置——本轮实测过一次：r2dbc 仍去连已经被删掉的 postgres 配置。
 10. **`spring.sql.init` 在每个 profile 下只有一个初始化器在跑**，因为其它数据访问的自动配置已经关掉。
     这不代表脚本可以不做幂等：`schema.sql` 第一行就是 `DROP TABLE IF EXISTS`，
-    同一个 JVM 里多个测试上下文共用库名时才不会撞主键。
+    同一个 JVM 里多个测试上下文共用库名时才不会撞主键——IT 直接给每个上下文分一个 database，双保险。
+11. **MySQL 的 `getSchema()` 返回 null**，"库"在 catalog 里。任何按库枚举元数据的代码都要同时传 catalog 和 schema，
+    否则会跨到同实例的其他库（这个坑在 `asura-shardingsphere` 已经踩过一次）。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（10 条，不启 Spring）
-mvn -B -pl asura-database-samples -am test
-#   UserTest 5 / IdGeneratorTest 1 / CreateUserRequestTest 4
+# 单元测试（79 条，不启 Spring、不连库）
+mvn -B -pl asura-database-samples -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+#   领域/异常/请求体 8；两个 Service 18；两个 Controller 14；四个仓储 25；配置/启动类 4
+#   仓储用 mock（JdbcClient / JpaRepository / DatabaseClient 链）和 jOOQ 自带 MockConnection，
+#   钉住"发了什么 SQL、按什么参数、怎么映射回来"，不靠真库
 
-# 集成测试（27 条，真起 Spring、真连 H2、真发 HTTP）
-mvn -B -pl asura-database-samples -am verify -Pintegration
+# 集成测试（27 条，真起 Spring、真连 Testcontainers 的 mysql:8.4、真发 HTTP）
+mvn -B -pl asura-database-samples -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 #   JdbcEngineIT 5 / JpaEngineIT 5 / JooqEngineIT 5  （继承 AbstractUserRepositoryIT 的 5 条）
 #   R2dbcEngineIT 5 / UserApiIT 7
 ```
 
-**10 单元 + 27 集成全绿。**
+**79 单元 + 27 集成全绿，行覆盖 246/246 = 100%。**
+
+容器是 JVM 级单例（`AbstractDatabaseIT`）：`mysql:8.4` + root + `MYSQL_ROOT_HOST=%` +
+`--innodb-use-native-aio=0`，启动后统一建 `it_jdbc` / `it_jpa` / `it_jooq` / `it_r2dbc` / `it_api` 五个库。
+**跑完必须销毁测试容器**（只清 Testcontainers 标签，别碰自己的库）：
+
+```bash
+docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
+```
 
 - 三个阻塞子类**只写 `@ActiveProfiles` 与独立库名**，用例全部继承 `AbstractUserRepositoryIT`：
   种子可见、建读删、更新重写字段、重复 email 冲突、不存在 404。用例只有一份，实现有四套，
@@ -241,8 +257,8 @@ mvn -B -pl asura-database-samples -am verify -Pintegration
 
 - **响应式事务**：`ReactiveUserService.create` 目前是"预检 + 写入"两步无事务，
   生产要用 `TransactionalOperator` 包起来，或改成数据库层的 `INSERT ... ON CONFLICT`。
-- **换真实数据库**：H2 只是为了零依赖启动。接 MySQL/PostgreSQL 要换 `schema.sql` 的类型与索引写法
-  （`VARCHAR` 长度、`BIGINT` vs `BIGSERIAL`），并把 `MODE=MySQL` 去掉——它的字符串比较、类型转换行为与真 MySQL 不完全一致。
+- **库与账号隔离**：示例用 root + 同一个 `asura_samples`，生产要给每个应用单独账号、只授权自己的库，
+  并把 `createDatabaseIfNotExist` 从连接串上去掉（建库属于运维动作，不该由应用启动时做）。
 - **分页**：现在 `findAll` 返回全表。真实列表要分页，四套的分页写法完全不同
   （`JdbcClient` 手写 `LIMIT/OFFSET`、JPA 的 `Pageable`、jOOQ 的 `limit().offset()`、R2DBC 的 `Pageable` + `Page`），
   这是"同接口不同能力"最典型的一处，值得单独写一节。

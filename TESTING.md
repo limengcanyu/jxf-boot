@@ -499,9 +499,9 @@
   所以不能断言"两张物理表都非空"，只能断言"两表都存在且增量之和等于插入条数"；
   **分片键超出物理表范围**（`order_id = -1`）会算成 `t_order_-1` 并抛 `TableNotFoundException`，
   验"记录不存在"必须用范围内的 id。
-- `asura-database-samples`：已整改完成，3 个单元类 10 条 + 5 个 IT 类 27 条，可作为"同一套业务用例跑多种数据访问实现"的参考样例。
+- `asura-database-samples`：已整改完成，79 条单元 + 5 个 IT 类 27 条（MySQL/Testcontainers），行覆盖 100%，可作为"同一套业务用例跑多种数据访问实现"的参考样例。
   它的手法是**用例只写一份**：`AbstractUserRepositoryIT` 放 5 条通用用例（种子可见 / 建读删 / 更新 / 重复 email 冲突 /
-  不存在 404），`JdbcEngineIT`、`JpaEngineIT`、`JooqEngineIT` 只写 `@ActiveProfiles` 和一个独立 H2 库名就继承下来，
+  不存在 404），`JdbcEngineIT`、`JpaEngineIT`、`JooqEngineIT` 只写 `@DynamicPropertySource` 指向 `it_jdbc` / `it_jpa` / `it_jooq` 独立库就继承下来，
   行为跑偏的那套实现会单独红。响应式单独一套：`R2dbcEngineIT` 用 `StepVerifier` 断言信号序列，
   404 必须是 `onError(ResourceNotFoundException)` 而不是"先发空值再 complete"——这两种在调用方是两种 bug。
   两条实测坑：**响应式用例不能用 `@Transactional` 回滚**（信号异步，事务边界跟不上），要在 `@BeforeEach` 里删自己造的行，

@@ -5,6 +5,7 @@ import java.util.UUID;
 import org.asura.database.domain.User;
 import org.asura.database.service.ReactiveUserService;
 import org.asura.database.service.dto.CreateUserCommand;
+import org.asura.database.testsupport.AbstractDatabaseIT;
 import org.asura.database.exception.ConflictException;
 import org.asura.database.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,7 +14,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.r2dbc.core.DatabaseClient;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import reactor.test.StepVerifier;
 
@@ -25,10 +27,12 @@ import reactor.test.StepVerifier;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 @ActiveProfiles("r2dbc")
-@TestPropertySource(properties = {
-        "spring.r2dbc.url=r2dbc:h2:mem:///it_r2dbc?options=DB_CLOSE_DELAY=-1"
-})
-class R2dbcEngineIT {
+class R2dbcEngineIT extends AbstractDatabaseIT {
+
+    @DynamicPropertySource
+    static void databaseProperties(DynamicPropertyRegistry registry) {
+        registerR2dbc(registry, "it_r2dbc");
+    }
 
     @Autowired
     ReactiveUserService userService;

@@ -1,9 +1,9 @@
 # 实现二：Spring Data JPA（实体映射 + 方法名查询）
 spring:
   datasource:
-    url: jdbc:h2:mem:asura_db;MODE=MySQL;DB_CLOSE_DELAY=-1
-    username: sa
-    password:
+    url: jdbc:mysql://127.0.0.1:3306/asura_samples?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
   jpa:
     open-in-view: false
     hibernate:
