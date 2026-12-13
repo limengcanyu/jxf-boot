@@ -3,7 +3,9 @@ package org.asura.i18n;
 import org.asura.i18n.config.LangParameterLocaleResolver;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.util.Locale;
 
@@ -79,6 +81,33 @@ class LangParameterLocaleResolverTest {
     void malformedQualityDoesNotBlowUp() {
         assertThat(resolve(null, null, "Accept-Language", "zh-CN;q=abc,en"))
                 .isEqualTo(Locale.of("zh", "CN"));
+    }
+
+    @Test
+    @DisplayName("Accept-Language 里全是支持不了的语言时回落默认 en")
+    void unsupportedHeaderFallsBackToDefault() {
+        assertThat(resolve(null, null, "Accept-Language", "ja-JP,ko;q=0.8"))
+                .isEqualTo(LangParameterLocaleResolver.DEFAULT_LOCALE);
+    }
+
+    @Test
+    @DisplayName("分段里除 q= 以外的参数不影响匹配")
+    void otherSegmentsAreIgnored() {
+        assertThat(resolve(null, null, "Accept-Language", "zh-CN;level=1;charset=utf-8,en"))
+                .isEqualTo(Locale.of("zh", "CN"));
+    }
+
+    @Test
+    @DisplayName("setLocale 是空实现：不写 session 也不写 ThreadLocal")
+    void setLocaleIsNoOp() {
+        LocaleContextHolder.setLocale(Locale.ENGLISH);
+        try {
+            resolver.setLocale(new MockHttpServletRequest(), new MockHttpServletResponse(), Locale.of("zh", "CN"));
+
+            assertThat(LocaleContextHolder.getLocale()).isEqualTo(Locale.ENGLISH);
+        } finally {
+            LocaleContextHolder.resetLocaleContext();
+        }
     }
 
     private Locale resolve(String paramName, String paramValue, String headerName, String headerValue) {

@@ -80,6 +80,15 @@ class I18nEndpointsIT {
     }
 
     @Test
+    @DisplayName("缺必填参数是 400 而不是 500，文案跟着语言走")
+    void missingParameterIsBadRequest() {
+        assertThat(body(get("/enum-desc-param?operate=pay&orderNo=1", null)))
+                .contains("\"code\":400", "Parameter format error");
+        assertThat(body(get("/enum-desc-param?operate=pay&orderNo=1", "zh-CN")))
+                .contains("\"code\":400", "参数格式错误");
+    }
+
+    @Test
     @DisplayName("显式指定语言不影响请求本身，且确实用了指定语言")
     void explicitLocaleIsHonored() {
         assertThat(body(get("/enum-desc-lang?lang=zh-CN", null))).contains("指定语言 zh_CN：失败");

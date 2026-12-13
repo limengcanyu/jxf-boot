@@ -4368,6 +4368,49 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.42 asura-i18n：15.94% → 99.06%（已完成）
+
+15 个 main 类里只有 `LangParameterLocaleResolver` 和资源文件被 13 条测试摸到；
+真正的核心 `I18nEnumUtils`（44 行）、`I18nEnum` 默认方法、六端点控制器、异常处理器、
+非 Web 线程配置全是 0。新增 11 个测试类（含一个测试支撑类）、**53 条**，单测 13 → 66 条：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `utils/I18nEnumUtilsTest` | 12 | 未初始化时原样返回 code（不抛）；缺 key 吞异常回 code；`Locale.ROOT` 按英文取；有 `MeterRegistry` 时走 Timer 且计数为 1；`getDescList` 对 null/空列表/含 null 元素三种情况；`withLocale` 正常/异常都恢复原 Locale，两参为 null 抛 NPE |
+| `enums/I18nEnumTest` | 9 | `getDesc` 跟 `LocaleContextHolder` 走；占位符填充不留 `{}`；**`getDesc(Locale)` 真的按指定语言取且不污染调用线程**；code 为 null 抛 NPE；三个真实枚举每个常量都 `isCodeValid`；缺 key / 抛异常 / 问号乱码都判无效；三个枚举 code 与资源 key 一一对应 |
+| `controller/EnumI18nControllerTest` | 8 | 六个端点直接调用（`@Async` 无代理即同步）：中英文拼接、三参数占位符、批量列表、抛出的异常带 `PARAM_ERROR`、`?lang` 只作用于本次调用、null/不支持语言回落 en、异步取文案、`success` 结构 |
+| `config/NonWebI18nConfigTest` | 5 | **任务真正执行的线程**里 Locale 是 zh_CN（scheduler 与 async 各一条），线程名分别是 `scheduled-i18n-task` / `async-i18n-task`；不污染调用线程；`heartbeat` 可安全调用；`AsyncConfigurer` 返回已初始化的 `ThreadPoolTaskExecutor` |
+| `startup/EnumCodeValidatorTest` | 4 | 文案齐全时通过；**工具类未初始化 → 所有 code 视为缺失，启动抛 `IllegalStateException`**；`findMissing` 对真实枚举为空、对坏枚举输出「类名.常量 -> code」 |
+| `exception/GlobalExceptionHandlerTest` | 4 | 业务异常按 Locale 重新取文案并保留业务码；未知异常 500 通用文案；**坏 JSON/缺参/类型不匹配 → 400**；方法不支持 → 405 |
+| `LangParameterLocaleResolverTest`（扩展） | 8 → 11 | 只含不支持语言时回落 en；`;level=1` 这类非 q 分段忽略；`setLocale` 空实现不写 ThreadLocal |
+| `service/AsyncI18nServiceTest` | 2 | 显式 Locale 生效（zh/en），执行完恢复原 Locale |
+| `exception/BusinessExceptionTest` | 2 | 默认 500、显式业务码优先，message 随 Locale |
+| `utils/ResultTest` / `config/I18nConfigTest` / `AsuraI18nApplicationTest` | 2+1+1 | record 工厂；`localeResolver` bean 类型；上下文加载 + 四个关键 bean 都在 |
+| `support/I18nTestSupport` | — | 反射灌/清 `instance`、`resolveTimer`；可选用 `SimpleMeterRegistry` 或 mock `MessageSource` 装配 |
+
+覆盖率 **210/212 = 99.06%**，只剩启动类 `main` 两行。IT 7 → 9 条，新增“缺必填参数是 400 而不是 500”。
+
+**修掉一个真实缺陷：客户端错误被兜底成 500。** `GlobalExceptionHandler` 只有
+`@ExceptionHandler(Exception.class)`，于是 `/enum-desc-param` 不传 `amount`、`amount=abc`、
+对只声明 GET 的接口发 POST，全部返回 `code:500` + “系统繁忙”。调用方会当服务端故障重试，
+但问题在请求本身。已补 `handleBadRequest`（`HttpMessageNotReadableException` /
+`MissingServletRequestParameterException` / `MethodArgumentTypeMismatchException` → 400，
+文案取 `CommonErrorEnum.PARAM_ERROR`）与 `handleMethodNotSupported`（405，带被拒方法名）；
+真正的未知异常仍 500，仍只给通用文案。
+
+**这层测试的三个要点**：
+
+1. **静态单例必须能"拆掉"再断言**。`I18nEnumUtils` 把容器实例和 Timer 都存在静态字段里，
+   单测拿不到容器。用反射 `set(null)` 就能精确复现“容器没起来时原样返回 code”，
+   同一个手法还能让 `EnumCodeValidator` 走进“全部缺失 → 启动失败”分支——否则那条
+   `IllegalStateException` 永远测不到。
+2. **Timer 分支要用真实的 `SimpleMeterRegistry`**，`ObjectProvider` 用
+   `DefaultListableBeanFactory#getBeanProvider` 造（空工厂给 null，注册单例后给实例），
+   不用 mock 也不用起容器。
+3. **线程工厂的断言必须落在任务线程里**。`setThreadFactory(runnable -> ...)` 的 lambda 在
+   “创建线程的那个线程”上跑，在 lambda 里断言会永远通过；把 `LocaleContextHolder.getLocale()`
+   采到 `AtomicReference` 里、在任务内部取，才是真正验证本模块卖点。
+
 ### 4.41 asura-rabbitmq：15.91% → 98.89%（已完成）
 
 23 个 main 类里只有拓扑声明与幂等存储有单测，最该测的 `ReliablePublisher`（等 confirm、判退回）、
