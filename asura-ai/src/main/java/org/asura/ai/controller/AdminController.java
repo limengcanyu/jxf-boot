@@ -29,8 +29,10 @@ public class AdminController {
         return ResponseEntity.ok(users);
     }
 
+    // 主键类型跟着实体走：User.id 是 String，早先这里写 Long，客户端拿真实 id（uuid 形态）
+    // 直接 400 类型转换失败，数字串则查不到人
     @GetMapping("/users/{id}")
-    public ResponseEntity<User> getUserById(@PathVariable Long id) {
+    public ResponseEntity<User> getUserById(@PathVariable String id) {
         User user = userMapper.selectById(id);
         if (user != null) {
             return ResponseEntity.ok(user);
@@ -39,7 +41,7 @@ public class AdminController {
     }
 
     @DeleteMapping("/users/{id}")
-    public ResponseEntity<Void> deleteUser(@PathVariable Long id) {
+    public ResponseEntity<Void> deleteUser(@PathVariable String id) {
         if (userMapper.selectById(id) != null) {
             userMapper.deleteById(id);
             return ResponseEntity.noContent().build();
