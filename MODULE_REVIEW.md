@@ -4368,6 +4368,40 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.31 asura-redisson：63.8% → 99.18%（已完成）
+
+全仓单测口径分布出来后按覆盖率升序挑的第五个模块（asura-test 5.2% 是测试工具模块，单独看）。
+基线 155/243，缺口集中在 Web 层、锁、任务、缓存、限流五块。新增 58 条，模块单测 4 → 62 条：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `RedissonDemoControllerTest` | 12 | `@WebMvcTest` 切片 mock 6 个依赖（含 `RedissonClient`）；200 / 404 / 409 / 429 四条路径、`tryLock` 的 finally 解锁、`remotePing` 时间差 |
+| `DistributedLockServiceTest` | 10 | 租期归一化、`isLocked` / `forceUnlock` 透传、非法 key 拒绝 |
+| `DistributedTaskServiceTest` | 6 | 成功 / 超时 / 中断 / 远端异常 / 无 cause 的 `ExecutionException`；中断必须恢复标记 |
+| `TaskWorkerRegistrarTest` | 5 | 注册传 `WorkerOptions`、注销顺序、**Redis 已挂时停机不抛异常**、未注册就停机不 NPE |
+| `RedissonCacheServiceTest` | 9 | TTL 三段校验、cacheName 空白拒绝、类型不符快速失败、TTL 的 -1/-2 透传、`readAllMap` 为 null |
+| `RedissonRateLimiterServiceTest` | 5 | 每次先 `trySetRate` 再 `tryAcquire`、令牌耗尽仍返回快照、permits/window 四条非法入参 |
+| `DistributedLockAspectTest` | 5（+1） | 补一条：SpEL 解析出 null key 必须立刻失败，不能拿空 key 去抢锁 |
+| `SumTaskTest` / `DemoOrderServiceTest` / `AsuraLockPropertiesTest` | 3 + 3 + 4 | 反序列化路径（无参构造 + setter）、区间边界、中断快速失败；锁参数默认值与 -1 语义 |
+
+全仓回归：76 模块 BUILD SUCCESS，**1249 条单测零失败**（4.30 时 1191 条，本轮 +58）。
+模块整体 241/243，**只剩启动类 `main` 的 2 行**。
+
+**修一个真缺陷**：`DistributedLockService.toMillis` 只判了 `null`，其余原样 `duration.toMillis()`。
+但 Redisson 只认 `-1` 作为"启用看门狗"的哨兵值，而 `Duration.ofSeconds(-1).toMillis()` 是 **-1000**——
+`DemoOrderService` 与 controller 都按文档传 `Duration.ofSeconds(-1)`，实际传给 Redisson 是 -1000ms，
+看门狗从未生效，锁会按固定负租期处理。已改成任何负数/null 都归一成 -1，并让测试直接断言
+`tryLock(anyLong(), eq(-1L), eq(MILLISECONDS))`。
+
+**三条踩坑**：
+
+- `RedissonClient.getExecutorService(String)` 返回的是 `RScheduledExecutorService`，不是 `RExecutorService`。
+  用后者 mock 会在 `thenReturn` 处报"参数不匹配"，且报错信息指向 `RScheduledExecutorService`，容易以为是泛型问题。
+- `RedissonClient.getMapCache(String)` 是 `<K,V>` 泛型方法，Mockito 推断成 `<Object,Object>`，
+  必须写 `redissonClient.<String,Object>getMapCache(...)` 才能 `thenReturn` 回 `RMapCache<String,Object>`。
+- `deregisterWorkers()` 是 `void`，`when(...)` 编译不过（"此处不允许使用空类型"），只能 `doThrow(...).when(...)`。
+- 启动类的 `main` 不测，这是全仓统一口径：那两行只是 `SpringApplication.run`，测它等于测框架。
+
 ### 4.30 asura-modulith-structure：67.92% → 98.11%（已完成，提交 `9eb7ac1f`）
 
 这个模块不是"结构校验工具"，而是 **Spring Modulith 三模块示例**（user / inventory / order + 事件驱动），

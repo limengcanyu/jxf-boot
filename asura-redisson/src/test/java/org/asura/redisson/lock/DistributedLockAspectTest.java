@@ -86,6 +86,20 @@ class DistributedLockAspectTest {
         verify(lockService).tryLock(eq("DemoTarget#pay"), any(), any());
     }
 
+    @Test
+    @DisplayName("表达式解析出 null/空白 key 时立刻失败，不能拿空 key 去抢锁")
+    void shouldRejectResolvedBlankKey() throws Throwable {
+        ProceedingJoinPoint joinPoint = joinPoint("pay", new Class<?>[]{String.class}, new Object[]{null});
+        DistributedLock annotation = annotation("#orderId", 1, 1);
+
+        assertThatThrownBy(() -> aspect.around(joinPoint, annotation))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("key 为空");
+
+        verify(lockService, never()).tryLock(anyString(), any(), any());
+        verify(joinPoint, never()).proceed();
+    }
+
     private ProceedingJoinPoint joinPoint(String methodName, Class<?>[] parameterTypes, Object[] args) throws Exception {
         Method method = DemoTarget.class.getMethod(methodName, parameterTypes);
         MethodSignature signature = mock(MethodSignature.class);

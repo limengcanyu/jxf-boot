@@ -98,7 +98,9 @@ public class DistributedLockService {
     }
 
     private long toMillis(Duration duration) {
-        if (duration == null) {
+        // Redisson 只认 -1 作为“启用看门狗”，任何负数租期都归一成 -1：
+        // Duration.ofSeconds(-1).toMillis() 是 -1000，直接传下去看门狗不会生效
+        if (duration == null || duration.isNegative()) {
             return -1;
         }
         return duration.toMillis();
