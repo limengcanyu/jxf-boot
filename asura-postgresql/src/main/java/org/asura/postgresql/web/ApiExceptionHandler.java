@@ -4,11 +4,15 @@ import org.asura.postgresql.exception.CompanyHasEmployeesException;
 import org.asura.postgresql.exception.CompanyNotFoundException;
 import org.asura.postgresql.exception.EmployeeNotFoundException;
 import org.asura.postgresql.exception.OptimisticLockConflictException;
+import org.asura.postgresql.exception.SalaryBudgetExceededException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -26,7 +30,8 @@ public class ApiExceptionHandler {
         return problem(HttpStatus.NOT_FOUND, "资源不存在", e.getMessage());
     }
 
-    @ExceptionHandler({CompanyHasEmployeesException.class, OptimisticLockConflictException.class})
+    @ExceptionHandler({CompanyHasEmployeesException.class, OptimisticLockConflictException.class,
+            SalaryBudgetExceededException.class})
     public ProblemDetail handleConflict(RuntimeException e) {
         return problem(HttpStatus.CONFLICT, "操作冲突", e.getMessage());
     }
@@ -44,6 +49,26 @@ public class ApiExceptionHandler {
                 .reduce((a, b) -> a + "; " + b)
                 .orElse("参数不合法");
         return problem(HttpStatus.BAD_REQUEST, "参数校验失败", detail);
+    }
+
+    /**
+     * 请求本身不合法（缺必填参数、参数类型不对、JSON 解析失败）。
+     *
+     * <p>这三类是客户端的问题，必须回 400。若落到下面的 {@code Exception.class} 兜底，
+     * 客户端会以为服务端坏了，日志里也会混入大量"假告警"。</p>
+     */
+    @ExceptionHandler({MissingServletRequestParameterException.class,
+            MethodArgumentTypeMismatchException.class,
+            HttpMessageNotReadableException.class})
+    public ProblemDetail handleBadRequest(Exception e) {
+        String detail = switch (e) {
+            case MissingServletRequestParameterException missing ->
+                    "缺少必填参数: " + missing.getParameterName();
+            case MethodArgumentTypeMismatchException mismatch ->
+                    "参数类型不正确: " + mismatch.getName();
+            default -> "请求体格式不正确";
+        };
+        return problem(HttpStatus.BAD_REQUEST, "请求参数不合法", detail);
     }
 
     @ExceptionHandler(Exception.class)

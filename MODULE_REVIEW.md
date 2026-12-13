@@ -4368,6 +4368,57 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.35 asura-postgresql：5.10% → 98.53%（已完成）
+
+这个模块原来只有 5 个 `*IT`（公司 CRUD、条件查询、员工事务、租户隔离）和 1 个 3 条的
+`TenantContextTest`，走 `-DskipITs` 的单测口径是 **10/196 = 5.10%**。
+先纠正一个口径问题：第一次跑出 70.41% 是假象——jacoco 默认 `append=true`，
+`target/site/jacoco/jacoco.exec` 里混进了历史 IT 的数据，**报单测数字前必须删 target**。
+
+**数据库选型按用户要求改为真实 PostgreSQL 18**：`AbstractPostgresIntegrationTest` 的镜像
+`postgres:16-alpine` → `postgres:18-alpine`（本机已有该镜像）。实测容器 2.6s 起，
+Flyway 打印 `PostgreSQL 18.7`，`CompanyCrudIT` 9 条通过。不用 H2：这个模块的价值全在
+jsonb、`ON CONFLICT`、布尔逻辑删除、`timestamptz` 这些 PG 特有行为上，H2 一条都验证不了。
+
+新增 8 个类 73 条（模块单测 3 → 76 条）：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `CompanyServiceTest` | 12 | 单页上限 `1..100` 夹取、`page<1` 归 1、空白 industry/keyword 转 null、`updateById==0` → 409 而不是静默成功、有员工时禁止删、导入缺租户上下文直接拒绝、只统计真正插入的行 |
+| `EmployeeServiceTest` | 8 | 员工/目标公司不存在的先后顺序、乐观锁冲突、**预算不足时 update 已执行过一次**（所以必须有事务）、预算刚好等于薪资允许调动 |
+| `CompanyControllerTest` | 15 | 201/200/204 全端点、`@Digits` 拦 1.234、分页默认 1/10、`page=abc` 与坏 JSON 必须 400、`/stats` 与 `/{id}` 路由不撞、批量导入空数组 |
+| `EmployeeControllerTest` | 5 | 两个路径变量绑定、入职校验、预算不足 409 |
+| `ApiExceptionHandlerTest` | 9 | 五类映射的状态码与文案；`detail` 不泄露唯一索引名和内网地址 |
+| `TenantFilterTest` | 6 | header 优先、空白回落默认租户、**下游抛异常也清理 ThreadLocal**、覆盖旧租户 |
+| `AddressTypeHandlerTest` | 7 | 写入必须是 `PGobject(type=jsonb)`、不得用 `setString`、null/空白读成 null、三种 `getNullableResult` 全覆盖 |
+| `AuditMetaObjectHandlerTest` | 6 | 有/无/空白上下文、业务已给值不被覆盖、`strictUpdateFill` 只填 null |
+| `AsuraTenantLineHandlerTest` / `MybatisPlusConfigTest` / `AsuraPostgresApplicationTest` | 4 / 5 / 4 | 租户值随上下文变、只忽略 flyway 表、拦截器顺序与分页参数、`@MapperScan` 指向真实 mapper 包 |
+
+模块 201/204，**只剩启动类 `main` 3 行**（全仓统一口径：不测 `SpringApplication.run`）。
+
+**修掉一个真缺陷（测试直接撞出来的）**：`ApiExceptionHandler` 只有 `Exception.class` 兜底，
+但 `SalaryBudgetExceededException` 根本没进 `handleConflict` 的列表——员工调动预算不足
+返回的是 **500「服务内部错误」**，而不是 409。同一处还缺三类客户端错误：
+缺必填 `@RequestParam`、`page=abc` 类型不匹配、请求体坏 JSON，全部被抬成 500。
+已补：`handleConflict` 加入 `SalaryBudgetExceededException`；新增 `handleBadRequest` 处理
+`MissingServletRequestParameterException` / `MethodArgumentTypeMismatchException` /
+`HttpMessageNotReadableException`，统一 400 + 「请求参数不合法」。
+这是 4.29 那 25 个模块横切待办里的第 2 个（flowable 之后），仍按逐个模块推进，不批量改。
+
+**三个测试写法上的结论**：
+
+- `@WebMvcTest` 会加载 `Filter`，本模块的 `TenantFilter` 构造器要 `AsuraDataProperties`，
+  只加 `@EnableConfigurationProperties` 还不够——启动类的 `@MapperScan` 会把 mapper 拉进来，
+  报 `Property 'sqlSessionFactory' or 'sqlSessionTemplate' are required`。最终用
+  `@ContextConfiguration(classes = {Controller, ApiExceptionHandler})` 收敛成最小上下文，
+  Filter 由 `TenantFilterTest` 单独覆盖。
+- MyBatis-Plus 3.5.9+ 的 `getParamNameValuePairs()` 是懒解析，直接取是空 Map，必须先
+  `getSqlSegment()`；而且 `getSqlSegment()` 在未初始化 `TableInfo` 时返回的是**属性名**
+  （`companyId`）而不是列名（`company_id`）。断言条件时按属性名写，别按列名写。
+- `strictUpdateFill` **只填空值**：实体上已带 `updatedAt` 时不会刷新。所以更新用的 patch 对象
+  要显式不设该字段（本模块的 `CompanyService.update`/`EmployeeService.transfer` 都是这样），
+  否则"更新时间永远不变"。已在 `AuditMetaObjectHandlerTest` 里把这个行为钉住。
+
 ### 4.34 asura-mongodb：66.95% → 98.31%（已完成）
 
 4 个 IT（都要 Docker + 副本集）之下的单测是空的，所以 Web 层、服务层、领域对象全在裸奔。

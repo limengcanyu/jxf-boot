@@ -29,7 +29,7 @@ public abstract class AbstractPostgresIntegrationTest {
 
     private static PostgreSQLContainer startContainer() {
         try {
-            PostgreSQLContainer container = new PostgreSQLContainer(DockerImageName.parse("postgres:16-alpine"))
+            PostgreSQLContainer container = new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"))
                     .withDatabaseName(DATABASE)
                     .withUsername(USERNAME)
                     .withPassword(PASSWORD);
