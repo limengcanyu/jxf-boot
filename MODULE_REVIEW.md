@@ -4287,6 +4287,55 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 覆盖率门槛暂不动。CI 的全量口径（含 `*IT`）要 100 分钟左右，本轮改动对全局的增量
 要等那次跑完才有真值；先按"只许抬不许降"的规则留着 75，等 CI 结果出来再按实际数字抬。
 
+### 4.28 再推四个模块：temporal / camunda / resilience / elasticsearch（已完成）
+
+`asura-ai` 收口后按"单测口径最低"继续往下，一次一个模块、绿了就提交：
+
+| 模块 | 提交 | 新增 | 单测口径 |
+| :--- | :--- | :--- | :--- |
+| `asura-temporal` | `55ee55cb` | 14 条 | 44.37% → **80.79%**（122/151） |
+| `asura-camunda` | `afd07b6b` | 25 条 | 0% → **57.37%**（331/577） |
+| `asura-resilience` | `a881572a` | 7 条 | 0% → **59.80%**（61/102） |
+| `asura-elasticsearch` | `2b0ca251` | 29 条 | 0% → **98.68%**（149/151） |
+
+这四个模块此前单测口径都是"0% + 靠 IT 兜底"，问题在于 IT 要 Docker（Temporal/Camunda/ES 实例），
+本地和 PR 上都跑不全；能脱离中间件的部分补成单测，回归才轮得动。
+
+四个模块落完后跑了一次全仓 `mvn -B test`：76 模块 BUILD SUCCESS，**1087 条单测零失败**
+（4.27 时是 1015 条，本轮 +72 条），合并后的改动没有波及其他模块。
+
+**两个真缺陷**：
+
+1. `asura-temporal` 的 `OrderController` 用 `(String) request.get("orderId")`、`(Number) request.get("amount")` 取值。
+   Jackson 把 JSON 数字解析成 `Integer`/`Double`，强转 `String`、把 `Integer` 当 `Number` 再 `longValue` 之外的类型
+   直接 `ClassCastException` → 500。改成宽松解析（`toString()` + `instanceof Number`），非法金额返回 400。
+2. `asura-resilience` 的 `handleServiceUnavailable(RuntimeException)` 声明要处理超时，但它自己接不住受检的
+   `TimeoutException`——超时真发生时兜底处理器自己被跳过，503 反而不出去。参数放到 `Exception`。
+
+**一个注释与实现不符**：`ProductSearchService.CategoryStats` 的 Javadoc 写"没有文档时 ES 返回 NaN 或 null，
+这里归一成 0"，代码直接取 `avg().value()`。空索引时对外就是 `NaN`，序列化后变 `null`。
+已在 `stats()` 里补归一，并加了一条空索引的用例钉住。
+
+**踩坑记录**（写测试时反复踩到的）：
+
+- Mockito 禁止在 `thenReturn(...)` 的参数里再调 `when(...)`：`thenReturn(hitsOf(hit))` 里的 `hitsOf` 自己
+  在 stub，会报 `UnfinishedStubbing`，要先算到局部变量再传。
+- ES 的聚合类型在 9.x 里是 `StringTermsAggregate` + `Buckets<T>`，不是老版本的 `StringTerms`/
+  `StringTermsBucketContainer`；直接照着旧例子写编译不过。
+- `NativeQuery.getSort()` 在没显式加排序时返回 `null`，不是 `Sort.unsorted()`，断言要按 null 写。
+- `Map.of` 的迭代顺序不保证，断言高亮片段列表要用 `containsExactlyInAnyOrder`。
+- `assertThatThrownBy(...).doesNotThrowAnyException()` 自相矛盾（camunda 那轮踩到），正向断言用
+  `assertThatCode(...)`。
+- 模块没引 `spring-boot-webmvc-test` 时 `@WebMvcTest` 直接找不到包（Boot 4 把测试支持拆成了独立模块），
+  `asura-elasticsearch/pom.xml` 已补。
+
+**故意没测的部分**：`asura-resilience` 里五个演示 controller 是"故意抛异常/故意睡 3 秒"的教学代码，
+断言它们的行为等于给演示代码加维护负担；`asura-camunda`/`asura-temporal` 的成功路径依赖真实
+工作流引擎（动态代理/流程定义），留给 IT。这条线是"覆盖率为发现缺陷服务"，不是"为凑数字而测"。
+
+`asura-elasticsearch` 剩余 2 行是启动类，`asura-temporal` 剩余 29 行是 `TemporalConfig` 与启动类，
+`asura-resilience`/`asura-camunda` 剩余主要在 5 个演示 controller 与引擎胶水代码——都不值得为数字去写。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
