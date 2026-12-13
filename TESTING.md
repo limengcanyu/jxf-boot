@@ -36,8 +36,8 @@
 5. **外加一层 HTTP 测试，别把"service 层过了"当成"接口过了"**。`HttpApiIT` 用 `webEnvironment = RANDOM_PORT`
    真起 Tomcat，9 条覆盖认证 401、未知路径 404、缺参/类型错/坏 JSON 400、幂等、5 天全链路。三个要点：
    ① 用 JDK `HttpClient` 并设 `Redirect.NEVER`——默认跟随重定向会把"401 被改写成 302 跳登录页"这类 bug
-   静默吃掉，测试反而变绿；② 用独立 H2 库名（`jdbc:h2:mem:camunda-http`），否则和同 JVM 内其它 IT
-   共用 `jdbc:h2:mem:camunda` 会串数据；③ 流程末尾 `asyncBefore` 的通知节点仍用 `ManagementService.executeJob`
+   静默吃掉，测试反而变绿；② 每个 IT 类用自己的 MySQL 库（`it_camunda_*`），并配 `reuseForks=false`——
+   Camunda 的"表是否存在"探测带 JVM 级缓存，同 JVM 连第二个库会误判已建表；③ 流程末尾 `asyncBefore` 的通知节点仍用 `ManagementService.executeJob`
    推进，这是唯一不走 HTTP 的地方。
 6. **并发收益要用"延迟差"钉住，别只断言结果对不对**。`asura-completablefuture` 的三路下游延迟固定为
    80/100/60ms，串行 240ms、并行约 110ms，所以断言 `costMillis < 240`——把 `parallel` 换成三次顺序调用，
@@ -500,6 +500,13 @@
   所以不能断言"两张物理表都非空"，只能断言"两表都存在且增量之和等于插入条数"；
   **分片键超出物理表范围**（`order_id = -1`）会算成 `t_order_-1` 并抛 `TableNotFoundException`，
   验"记录不存在"必须用范围内的 id。
+- `asura-camunda`：已整改完成（1.3.0），109 条单元 + 3 个 IT 类 16 条（MySQL 8.4/Testcontainers），行覆盖 576/576 = 100%，
+  可作为"引擎类模块换真实库"的参考样例。基座 `AbstractCamundaIT` 用单例容器、静态块显式 `start()`（建库早于
+  `@DynamicPropertySource`），三个 IT 类各绑 `it_camunda_flow/order/http` 独立库；`camunda.bpm.database.schema`
+  必须显式设成当前库名，否则 MySQL 的 catalog/schema 分离会让引擎扫到别的库而跳过建表。
+  安全链单独用 `@WebMvcTest` + 探针控制器测：`/api/**` 未认证是 401 + `WWW-Authenticate`、缺角色 403、
+  非 API 路径 302 `/login`、`/error` 放行；`@WebMvcTest` 不带 `@EnableWebSecurity`，切片里要自己加一个
+  `@TestConfiguration @EnableWebSecurity`，否则 `HttpSecurity` 没有 bean、上下文起不来。
 - `asura-database-samples`：已整改完成，79 条单元 + 5 个 IT 类 27 条（MySQL/Testcontainers），行覆盖 100%，可作为"同一套业务用例跑多种数据访问实现"的参考样例。
   它的手法是**用例只写一份**：`AbstractUserRepositoryIT` 放 5 条通用用例（种子可见 / 建读删 / 更新 / 重复 email 冲突 /
   不存在 404），`JdbcEngineIT`、`JpaEngineIT`、`JooqEngineIT` 只写 `@DynamicPropertySource` 指向 `it_jdbc` / `it_jpa` / `it_jooq` 独立库就继承下来，
@@ -664,7 +671,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    不要卡在现值上——那会让 CI 变成抽奖。
 2. **抬门槛前先把薄弱的补上**，而不是先改数字。当前最该动的是 `asura-ai`（866 行，20.44%），
    其余低于 60% 的只剩 `asura-test`(5.20%，测试支撑库，被别的模块继承才有执行，结构性偏低)、
-   `asura-temporal`(44.37%)、`asura-camunda`(55.11%)、`asura-resilience`(58.82%)。
+   `asura-temporal`(44.37%)、`asura-resilience`(58.82%)。`asura-camunda` 已从 19.93% 补到 100%（1.3.0）。
 
 ### 加了覆盖率之后暴露的第一个问题：时间敏感测试
 

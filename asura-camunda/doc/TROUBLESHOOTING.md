@@ -163,11 +163,13 @@ grep -A3 -B3 "devtools" pom.xml
 
 ## 🗃️ 数据库问题
 
-### H2数据库无法访问
+### MySQL 连不上
 ```bash
-# 重置H2数据库
-rm -rf ~/camunda*
-./mvnw spring-boot:run
+# 确认端口与账号（密码默认 PassW0rd321，可用 DB_PASSWORD 覆盖）
+mysql -h127.0.0.1 -P3306 -uroot -p -e "SELECT 1;"
+
+# 实在要重置：删库后重启，Camunda 会重建 ACT_* 表
+mysql -h127.0.0.1 -uroot -p -e "DROP DATABASE IF EXISTS asura_camunda;"
 ```
 
 ### 数据不一致

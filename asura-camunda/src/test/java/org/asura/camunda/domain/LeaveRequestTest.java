@@ -25,6 +25,19 @@ class LeaveRequestTest {
     }
 
     @Test
+    @DisplayName("JPA 用的无参构造器可用，字段保持未初始化")
+    void jpaConstructor() throws Exception {
+        var constructor = LeaveRequest.class.getDeclaredConstructor();
+        constructor.setAccessible(true);
+
+        LeaveRequest request = constructor.newInstance();
+
+        assertThat(request.getBusinessKey()).isNull();
+        assertThat(request.getStatus()).isNull();
+        assertThat(request.getId()).isNull();
+    }
+
+    @Test
     @DisplayName("启动流程后转 RUNNING 并记下实例 id")
     void markRunningUpdatesStatusAndInstance() {
         LeaveRequest request = new LeaveRequest("bk-1", "rock", 3, null);

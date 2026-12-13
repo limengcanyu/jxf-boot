@@ -15,7 +15,12 @@ Camunda 把这些交给 BPMN：流程怎么走写在图里，Java 只处理"节�
 
 ## 2. 运行
 
-端口 **8186**。默认 `dev` profile：H2 内存库，启动即用，无需装数据库。
+端口 **8186**。默认 `dev` profile 连**本机真实 MySQL 8**（库名 `asura_camunda`，首次启动自动建库建表），需要先有可用的 MySQL 实例；容器化起库：
+
+```bash
+docker run -d --name asura-mysql -p 3306:3306 \
+  -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
+```
 
 ```bash
 # 第一次先装依赖
@@ -35,7 +40,6 @@ java -jar asura-camunda/target/asura-camunda-1.3.0-SNAPSHOT.jar
 
 - API：`http://localhost:8186/api/...`
 - Camunda Webapp：`http://localhost:8186/camunda`
-- H2 控制台：`http://localhost:8186/h2-console`（JDBC URL `jdbc:h2:mem:camunda`，用户 `sa`，密码空）
 
 ## 3. 接口
 
@@ -114,7 +118,7 @@ curl -s -X POST localhost:8186/api/leave \
 | 键 | 值 | 说明 |
 | --- | --- | --- |
 | `server.port` | `8186` | 本模块端口 |
-| `spring.profiles.active` | `dev` | 默认走 H2 内存库 |
+| `spring.profiles.active` | `dev` | 默认连本机 MySQL |
 | `camunda.bpm.history-level` | `full` | 审计要完整历史；只要节点不留明细可改 `audit`，数据量差一个量级 |
 | `camunda.bpm.authorization.enabled` | `false` | 审批人由 BPMN 与监听器决定，不用引擎自带授权 |
 | `camunda.bpm.job-execution.deployment-aware` | `true` | 多实例部署必须开 |
@@ -122,21 +126,33 @@ curl -s -X POST localhost:8186/api/leave \
 | `camunda.bpm.job-execution.lock-time-in-millis` | `300000` | 作业锁 5 分钟，节点崩溃后由其他实例接管 |
 | `camunda.bpm.auto-deployment.resource-patterns` | `classpath*:/processes/**/*.bpmn` | 启动时自动部署 BPMN |
 
-`application-dev.yml`：H2 内存库（`jdbc:h2:mem:camunda`）、`ddl-auto: create-drop`、启动时执行 `db/security-schema.sql` 与 `db/security-data.sql` 建账号表、开放 `/h2-console`、`management.endpoints.web.exposure.include: health,info,metrics`。
+`application-dev.yml`：MySQL（`jdbc:mysql://127.0.0.1:3306/asura_camunda?createDatabaseIfNotExist=true`，账号 `${DB_USERNAME:root}` / `${DB_PASSWORD:PassW0rd321}`）、`camunda.bpm.database.type: mysql` + `schema-update: true`（引擎自动建 `ACT_*` 表）、JPA `ddl-auto: create-drop`、启动时执行 `db/security-schema.sql` 与 `db/security-data.sql`（`INSERT IGNORE`，重复启动幂等）、`management.endpoints.web.exposure.include: health,info,metrics`。
 
-`application-prod.yml` 演示切换到 MySQL（`DB_HOST` / `DB_PORT` / `DB_NAME` 环境变量）。
+`application-prod.yml` 同为 MySQL，但 `schema-update: false`、`sql.init.mode: never`、`ddl-auto: validate`——建表交给迁移脚本，启动只校验。
 
 ## 7. 测试
 
 ```bash
-mvn -pl asura-camunda -am verify -Pintegration
+# 单元测试（109 条，行覆盖 576/576 = 100%）
+mvn -pl asura-camunda -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 集成测试（3 个类 16 条，Testcontainers 起 MySQL 8.4）
+mvn -pl asura-camunda -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-3 个类 8 条，都是**行为测试**——断言"流程走完没、单据状态对不对"，不是"上下文能启动"：
+集成测试靠 Testcontainers 自己起 `mysql:8.4`，不需要本机 MySQL；跑完记得清理容器（只清 Testcontainers 标签，不动自己的库）：
 
-- `AsuraCamundaApplicationTests`（1 条）：上下文能起。
+```bash
+docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
+```
+
+3 个类 16 条，都是**行为测试**——断言"流程走完没、单据状态对不对"，不是"上下文能启动"：
+
 - `LeaveApprovalFlowIT`（5 条）：请假 2 天经理通过后结束且单据 `APPROVED`；请假 5 天经理通过后还要总监；经理驳回直接 `REJECTED`；通知下游失败时 `BpmnError` 落到错误边界、流程正常收尾而不是卡在作业重试；同一 `businessKey` 重复提交幂等返回首个实例。
 - `OrderProcessIT`（2 条）：订单消息启动后并行网关同时生成仓库与财务两个任务、全部完成实例结束；同一订单重复投递消息幂等。
+- `HttpApiIT`（9 条）：HTTP 契约——Basic 认证、发起/审批/查询、错误码与状态码。
+
+> 引擎"表是否存在"的探测带 JVM 级缓存，同一 JVM 连第二个库会误判已建表。故本模块 surefire 配了 `reuseForks=false`，每个 IT 类独立 fork、各起一个容器与库。
 
 ## 8. 踩过的坑
 
@@ -158,4 +174,6 @@ mvn -pl asura-camunda -am verify -Pintegration
 的生效范围，包改名后不改它既不会编译报错、也不会启动失败，只是异常处理静默失效——接口开始返回
 Spring 默认错误体，排查时容易误以为是新包的问题。
 
-**⑨ H2 内存库每次重启都清空。** `ddl-auto: create-drop` + `mem:` 意味着重启后流程实例、历史、账号全部重建。想留住数据做连续调试，换成文件库（`jdbc:h2:file:./data/camunda`）或直接用 `prod` profile 连 MySQL。
+**⑨ MySQL 下 Camunda 的 schema 探测会串库。** MySQL 元数据里 schema 为 null、库名在 catalog；`camunda.bpm.database.schema` 不显式指定时，引擎查 `ACT_GE_PROPERTY` 可能扫到同实例的其它库，误判"表已存在"而跳过建表，启动报 `Table 'xxx.ACT_GE_PROPERTY' doesn't exist`。解法：把 `camunda.bpm.database.schema` 设成当前库名（本模块在 `application-dev.yml` 与 IT 基类里都这么配）。
+
+**⑩ JPA 的 `ddl-auto: create-drop` 只清业务表。** `ACT_*` 由 Camunda 自己的 schema 管理，重启后历史与运行实例仍在；想彻底重来要连库一起删（`DROP DATABASE asura_camunda`）。

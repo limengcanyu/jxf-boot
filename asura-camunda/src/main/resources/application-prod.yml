@@ -22,10 +22,6 @@ spring:
     init:
       mode: never
 
-  h2:
-    console:
-      enabled: false
-
 camunda:
   bpm:
     database:

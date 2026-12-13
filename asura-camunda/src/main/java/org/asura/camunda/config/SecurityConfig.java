@@ -55,7 +55,6 @@ public class SecurityConfig {
                         // 再次进来若还要认证，就会把"401 未认证""404 路径不存在"统统变成 302 跳登录页。
                         .requestMatchers("/error").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
-                        .requestMatchers("/h2-console/**").permitAll()
                         .anyRequest().authenticated())
                 .formLogin(Customizer.withDefaults())
                 .headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()));

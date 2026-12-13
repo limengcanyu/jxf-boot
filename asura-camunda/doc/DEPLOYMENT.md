@@ -24,7 +24,7 @@
 - ✅ Service层接口与实现分离
 - ✅ 统一的API响应格式
 - ✅ Web管理界面
-- ✅ H2内存数据库
+- ✅ MySQL 8（dev/prod），集成测试用 Testcontainers 起同版本实例
 
 ---
 
@@ -269,18 +269,18 @@ chown $(whoami) mvnw
 
 ### 问题6: 数据库连接问题
 
-**现象**: H2数据库连接失败
+**现象**: `Communications link failure` / `Access denied for user 'root'`
 
 **解决方案**:
 ```bash
-# 检查H2控制台
-curl http://localhost:8080/h2-console
+# 确认本机 MySQL 在 3306 且能登录
+mysql -h127.0.0.1 -uroot -pPassW0rd321 -e "SELECT VERSION();"
 
-# 如果无法访问，检查应用配置
-cat src/main/resources/application.yml
+# 检查连接配置（库名、账号、密码都可用环境变量覆盖）
+grep -n "jdbc:mysql" asura-camunda/src/main/resources/application-dev.yml
 
-# 重置H2数据库（删除临时文件）
-rm -rf ~/camunda*
+# 想彻底重来：删库后重启，引擎会重新建 ACT_* 表
+mysql -h127.0.0.1 -uroot -pPassW0rd321 -e "DROP DATABASE IF EXISTS asura_camunda;"
 ```
 
 ---
@@ -454,13 +454,12 @@ curl -X POST http://localhost:8080/api/workflow/tasks/{TASK_ID}/complete \
    - 组管理
    - 权限配置
 
-### H2数据库控制台
+### MySQL 命令行
 
-#### 访问地址
-- **URL**: http://localhost:8080/h2-console
-- **JDBC URL**: jdbc:h2:mem:camunda
-- **用户名**: sa
-- **密码**: (留空)
+#### 连接方式
+```bash
+mysql -h127.0.0.1 -P3306 -uroot -pPassW0rd321 asura_camunda
+```
 
 #### 常用查询
 ```sql
@@ -617,7 +616,7 @@ SELECT * FROM ACT_GE_BYTEARRAY WHERE NAME_ LIKE '%error%';
 ### 项目相关
 - **项目结构**: 遵循标准Spring Boot项目结构
 - **编码规范**: Java 17标准，使用Spring Boot最佳实践
-- **数据库**: H2内存数据库（开发），支持MySQL（生产）
+- **数据库**: MySQL 8（开发与生产同构，仅 schema 管理方式不同）
 
 ### 常用命令速查
 

@@ -2,12 +2,15 @@ package org.asura.camunda;
 
 import org.camunda.bpm.engine.ManagementService;
 import org.camunda.bpm.engine.runtime.Job;
+import org.asura.camunda.testsupport.AbstractCamundaIT;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -31,16 +34,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 于是安全链（认证方式、401 与 302 的区别、{@code /error} 的放行）和"异常到状态码"的映射
  * 一条都没被验证到。实测中这三处同时出过问题，而 8 条 service 层用例全绿。
  *
- * <p>用独立 H2 库名，避免与其它 IT 共用 {@code jdbc:h2:mem:camunda} 造成数据串扰。
+ * <p>每个 IT 类一个独立 MySQL 库（见 {@link AbstractCamundaIT}），避免 Camunda 建表与 JPA 重建表互相拆台。
  */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
-                "camunda.bpm.job-execution.enabled=false",
-                "spring.datasource.url=jdbc:h2:mem:camunda-http;DB_CLOSE_DELAY=-1"
+                "camunda.bpm.job-execution.enabled=false"
         })
 @ActiveProfiles("dev")
-class HttpApiIT {
+class HttpApiIT extends AbstractCamundaIT {
 
     private static final HttpClient CLIENT = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NEVER)
@@ -231,5 +233,10 @@ class HttpApiIT {
 
     private static String encode(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        register(registry, "it_camunda_http");
     }
 }

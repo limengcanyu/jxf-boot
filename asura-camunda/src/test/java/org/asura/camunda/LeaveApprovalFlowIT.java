@@ -11,11 +11,14 @@ import org.camunda.bpm.engine.TaskService;
 import org.camunda.bpm.engine.runtime.Job;
 import org.camunda.bpm.engine.runtime.ProcessInstance;
 import org.camunda.bpm.engine.task.Task;
+import org.asura.camunda.testsupport.AbstractCamundaIT;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import java.util.List;
 import java.util.Map;
@@ -30,7 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(properties = "camunda.bpm.job-execution.enabled=false")
 @ActiveProfiles("dev")
-class LeaveApprovalFlowIT {
+class LeaveApprovalFlowIT extends AbstractCamundaIT {
 
     @Autowired
     private LeaveRequestService leaveRequestService;
@@ -164,5 +167,10 @@ class LeaveApprovalFlowIT {
         List<Job> jobs = managementService.createJobQuery().processInstanceId(instanceId).list();
         jobs.forEach(job -> managementService.executeJob(job.getId()));
         assertThat(managementService.createJobQuery().processInstanceId(instanceId).count()).isZero();
+    }
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        register(registry, "it_camunda_flow");
     }
 }

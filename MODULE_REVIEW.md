@@ -877,6 +877,34 @@ Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一�
   mock 时只桩 Function 会拿到 `null` 并 NPE；④ jOOQ `DSL.table("sys_user")` 默认不渲染引号，
   `MockConnection` 收到的 SQL 与真库（反引号）不同，断言要按实际渲染结果写。
 
+#### asura-camunda
+
+**1.3.0 收尾（本轮）**：H2 换成真实 MySQL，单测 25 → 109 条，IT 16 条，行覆盖 19.93% → 100%。
+
+- **H2 → MySQL 8.4**：pom 去 `h2`；`application-dev.yml` 整体重写为
+  `jdbc:mysql://127.0.0.1:3306/asura_camunda?createDatabaseIfNotExist=true...`，账号 `${DB_USERNAME:root}` /
+  `${DB_PASSWORD:PassW0rd321}`；`camunda.bpm.database.type: mysql` + `schema-update: true`，删掉 H2 控制台配置。
+  `db/security-data.sql` 的 `INSERT` 改 `INSERT IGNORE`，重复启动不再因主键冲突失败。
+  `SecurityConfig` 里 `/h2-console/**` 的放行一并删除——库都换了，再留这条只是白开一个路径。
+- **IT 基座**：新增 `testsupport/AbstractCamundaIT`，JVM 级单例 `mysql:8.4`，静态块显式 `start()`（建库必须早于
+  `@DynamicPropertySource`），`register(registry, db)` 里按需 `CREATE DATABASE IF NOT EXISTS` 并注入
+  `camunda.bpm.database.schema = db`；三个 IT 类各绑 `it_camunda_flow` / `it_camunda_order` / `it_camunda_http`。
+  16 条 IT 全绿（Leave 5 / Order 2 / Http 9），跑完按固定步骤清 `label=org.testcontainers=true` 容器。
+- **单测 25 → 109 条**：新增 `ProcessDefinitionServiceTest` / `ProcessInstanceServiceTest` / `WorkflowTaskServiceTest` /
+  `HistoryQueryServiceTest` / `ControllersTest` / `GlobalExceptionHandlerTest` / `CamundaAuditPluginTest` /
+  `DtoTest` / `SecurityConfigTest` / 启动类测试，并给 `LeaveRequestTest` 补 JPA 无参构造器。
+  引擎查询一律 `mock(..., RETURNS_SELF)` 钉链式调用，不启引擎、不连库，整轮单测仍是秒级。
+- **覆盖率**：**576/576 = 100%**（`verify -Pcoverage`，`-Dtest='!*IT'`）。安全链用 `@WebMvcTest` + 探针控制器覆盖：
+  401 + `WWW-Authenticate: Basic realm="asura-camunda"`、角色不足 403、非 API 路径 302 `/login`、`/error` 放行。
+- **踩坑三条**：① MySQL 的元数据 schema 为 null、库名在 catalog，`camunda.bpm.database.schema` 不显式指定时，
+  引擎查 `ACT_GE_PROPERTY` 会扫到同实例其它库，误判"表已存在"而跳过建表，启动报
+  `Table 'it_camunda_order.ACT_GE_PROPERTY' doesn't exist`；② 即使设了 schema，同 JVM 起第二个引擎连另一个库仍失败
+  （Camunda 7 的探测带 JVM 级缓存/静态状态），故模块 surefire 配 `reuseForks=false`，每个 IT 类独立 fork、各起容器；
+  ③ `@WebMvcTest` 切片不带 `@EnableWebSecurity`，`HttpSecurity` 没有 bean、上下文直接起不来，要在切片里补一个
+  `@TestConfiguration @EnableWebSecurity`。
+- **写法坑**：Mockito 的 `thenReturn(instance(...))` 里再调 mock 工厂会触发 `UnfinishedStubbing`，工厂调用必须先落到
+  局部变量；Camunda 的 `Authentication` 与 Spring Security 的同名类极易导错，`getUserId()` 只有前者有。
+
 以下是 1.2.x 周期的重写记录（H2 方案已被上面这轮替换，保留作为演进过程）。
 
 原状是**能启动、零接口、零查询**：主代码 80 行（启动类 19 行 + 空 POJO `SysUser` 15 行），

@@ -7,11 +7,14 @@ import org.asura.camunda.process.WorkflowTaskService;
 import org.camunda.bpm.engine.RuntimeService;
 import org.camunda.bpm.engine.TaskService;
 import org.camunda.bpm.engine.task.Task;
+import org.asura.camunda.testsupport.AbstractCamundaIT;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import java.util.Map;
 import java.util.UUID;
@@ -23,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(properties = "camunda.bpm.job-execution.enabled=false")
 @ActiveProfiles("dev")
-class OrderProcessIT {
+class OrderProcessIT extends AbstractCamundaIT {
 
     private static final String MESSAGE = "orderCreated";
 
@@ -86,5 +89,10 @@ class OrderProcessIT {
         assertThat(task).as("任务 %s 应存在", taskDefinitionKey).isNotNull();
         workflowTaskService.claim(task.getId(), userId);
         workflowTaskService.complete(task.getId(), new CompleteTaskRequest(Map.of(), "处理完成"));
+    }
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        register(registry, "it_camunda_order");
     }
 }
