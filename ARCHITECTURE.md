@@ -49,7 +49,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-database-samples` | JdbcClient / JPA / jOOQ / R2DBC | 同一套 CRUD 四种实现，profile 切换，全 H2 内存库（端口 8112） |
 | `asura-mybatis-plus` | MyBatis-Plus 3.5.19、MySQL 8 | MP 完整用法：分页 + 乐观锁 + 逻辑删除 + 自动填充 + 联表 XML 分页 + SQL 审计拦截器；domain 零 ORM 依赖，无 WHERE 更新被拦（端口 8107） |
 | `asura-mybatis-plus-deps` | MyBatis-Plus 3.5.19 | MP 依赖聚合：starter + extension + jsqlparser；不含驱动、代码生成器与 join（下游模块按需自加） |
-| `asura-mybatis-plus-druid-dynamic-datasource` | Druid、dynamic-datasource | 多租户按库隔离：请求头选库、`@DS` 优先级、运行时可开/删租户库、未知租户 404、Druid 池指标（端口 8108） |
+| `asura-mybatis-plus-druid-dynamic-datasource` | Druid、dynamic-datasource、MySQL 8 | 多租户按库隔离（一个实例、每租户一个 database）：请求头选库、`@DS` 优先级、运行时可开/删租户库、未知租户 404、Druid 池指标（端口 8108） |
 | `asura-mybatis-plus-druid-multi-datasource` | Druid、MySQL 8 | 固定多数据源：三个物理库、注解选库、事务内不切库、跨库写靠补偿（端口 8109） |
 | `asura-mybatis-plus-sharding-jdbc` | ShardingSphere 5.5.3、Druid | MP 跑在分库分表上：2 库 × 2 表、user_id 定库 / order_id 定表、雪花 id 由分片层生成回填、无分库键查询广播、分页与 count 归并、全表 update 被拦（端口 8110） |
 | `asura-shardingsphere` | ShardingSphere 5.5.3、Druid | 五套规则一套代码：只分表 / 只分库 / 分库分表 / 读写分离 / 字段加密，切 profile 即换规格；规则 YAML 与物理池分离装配、广播表、`!SINGLE` 兜底、逻辑库名可配置（端口 8111） |

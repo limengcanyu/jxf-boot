@@ -1,10 +1,12 @@
 package org.asura.mybatisplus.druid.dynamic.datasource;
 
+import org.asura.mybatisplus.druid.dynamic.datasource.testsupport.AbstractTenantIT;
 import org.asura.mybatisplus.druid.dynamic.datasource.testsupport.HttpApi;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import java.util.Map;
 
@@ -13,15 +15,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * 租户数量上限单独一类：它会一直注册到上限，放在别的类里会污染同上下文的其他用例。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@TestPropertySource(properties = {
-        "spring.datasource.dynamic.datasource.platform.url=jdbc:h2:mem:it_limit_platform;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "spring.datasource.dynamic.datasource.tenant_a.url=jdbc:h2:mem:it_limit_a;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "spring.datasource.dynamic.datasource.tenant_b.url=jdbc:h2:mem:it_limit_b;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "asura.tenant.url-template=jdbc:h2:mem:it_limit_{tenant};MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "asura.tenant.max-tenants=5"
-})
-class TenantLimitIT {
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "asura.tenant.max-tenants=5")
+class TenantLimitIT extends AbstractTenantIT {
+
+    @DynamicPropertySource
+    static void datasources(DynamicPropertyRegistry registry) {
+        registerTenantDataSources(registry, "it_limit");
+    }
+
 
     @LocalServerPort
     int port;

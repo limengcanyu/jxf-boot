@@ -4368,6 +4368,53 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.45 asura-mybatis-plus-druid-dynamic-datasource：5.78% → 100%（已完成）
+
+34 个 main 类里只有领域 `TenantUser` 和 `TenantContext` 被 6 条测试摸到；租户注册表、建库脚本、
+过滤器、三个服务、仓储、三个控制器、异常表全是 0。新增 15 个测试类、**62 条**，单测 6 → 68 条：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `TenantRegistryTest` | 12 | 用真实 `DynamicRoutingDataSource` 装 mock 池：拒绝非路由数据源/未定义 primary；key 白名单（null、2 位、数字开头、大写、超长）；重复 409；超上限 409；建池 URL 只换 `{tenant}` 不拼用户输入；**建表失败回滚后路由里不再有这个库**；内置库拒删；池指标从 `ItemDataSource` 的 realDataSource 取 |
+| `TenantSchemaTest` | 3 | mock JDBC 验证三个内置库的种子条数（2/3/1）、运行时租户的 `owner` 种子与 tag、库里有数据时不再重复灌 |
+| `TenantFilterTest` | 6 | 头选库、缺头/空白落 primary、未知租户 404 problem+json 且不进业务链路、业务抛异常也清上下文、`/druid` `/actuator` `/favicon.ico` 跳过 |
+| `TenantPropertiesTest` / `TenantBootstrapTest` | 3+1 | 内置白名单（**空配置与 null key 都不能 NPE**）、启动时逐库建表 |
+| `TenantUserServiceTest` / `PlatformUserServiceTest` / `TenantAdminServiceTest` | 5+1+3 | tag 取自上下文、无上下文拒绝写、404；逐库统计人数且用完即清；开库摘要与 pool 指标；下线透传 |
+| `TenantUserRepositoryImplTest` / `TenantUserConverterTest` | 4+2 | 自增 id 回填、命中/未命中、`selectCount`；实体与领域对象往返不丢字段 |
+| `WebApiTest` | 9 | 三个控制器：列表/计数/详情、201、404/204、字段校验 `errors`、`pool.max` 嵌套结构 |
+| `ApiExceptionHandlerTest` | 4 | 404/400 映射、`errors` 结构、**字段错误没有默认提示时兜底“非法值”** |
+| `DruidMonitorConfigTest` / `PersistenceConfigTest` | 2+1 | `/druid/*` 注册参数、Mapper 扫描包 |
+| `AsuraDruidDynamicDatasourceApplicationTest` | 1 | 静态 mock `SpringApplication.run` 覆盖 `main` |
+
+覆盖率 **277/277 = 100%**。IT 14 条保持全绿。
+
+**同批：H2 换成真实 MySQL（一个实例 + 每租户一个 database）。** 这个模块的“多租户”本来就是
+同实例多库，所以不是三个容器，而是一个 `mysql:8.4` 容器 + 按 dataset 区分库名
+（`it_route_platform` / `it_admin_tenant_a` / `it_limit_cap_one`）。用 **root** 起池：
+运行时开租户要 `CREATE DATABASE`，业务账号没有这个权限。改动：
+
+- `pom.xml`：去 `com.h2database:h2`，加 `mysql-connector-j`（runtime）、`asura-test` 与
+  `spring-boot-webmvc-test`（test，后者给 `@WebMvcTest` 用）。
+- `application.yaml`：三个库改 `DB_PLATFORM_URL` / `DB_TENANT_A_URL` / `DB_TENANT_B_URL`，
+  运行时模板改 `DB_TENANT_URL_TEMPLATE`（默认 `jdbc:mysql://127.0.0.1:3306/{tenant}?...`），
+  账号走 `DB_USERNAME`/`DB_PASSWORD`。
+- `db/schema.sql`：`CREATE UNIQUE INDEX IF NOT EXISTS`（H2 方言）改成建表内联 `UNIQUE KEY`——
+  MySQL 不支持 `CREATE INDEX IF NOT EXISTS`，这条脚本在真库上直接报语法错。
+- 新增 `testsupport/AbstractTenantIT`：JVM 级单例容器，`registerTenantDataSources(registry, dataset)`
+  一次注入三库连接 + `asura.tenant.*` 的 url-template **与账号**。
+- 三个 IT 删除 `@TestPropertySource` 的 H2 URL，改 `extends AbstractTenantIT` + 各自 dataset。
+
+**修掉一个真实缺陷：`isBuiltin(null)` 会 NPE。** `List.of(...).contains(null)` 直接抛 NPE，
+而 `TenantRegistry.remove(key)` 在 key 为 null 时会先走 exists 检查——目前碰巧被挡住，
+但这个白名单方法本身不该依赖调用顺序，已改成 `builtin != null && key != null && ...`。
+
+踩坑记录（可复用）：① 运行时装库用的是 `asura.tenant.username/password`，只注入
+`spring.datasource.dynamic.*` 的账号会 1045 Access denied——两套配置各管一段；
+② macOS 上同时跑多个 MySQL 容器时 InnoDB 报 `io_setup() failed with EAGAIN`，
+容器起不来，基座里加 `--innodb-use-native-aio=0` 才稳；③ 中途 kill 构建会留下孤儿容器占满资源，
+**每轮 IT 结束固定 `docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")`**，
+只清测试标签，不动 `asura-mysql` 等用户容器。
+
 ### 4.44 asura-mybatis-plus：21.51% → 100%（已完成）
 
 41 个 main 类里只有 `HeaderText`、`User`、`Address`、`PageResult` 被 4 条单测摸到；分页/乐观锁/逻辑删除的装配、

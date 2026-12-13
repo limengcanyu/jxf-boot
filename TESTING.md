@@ -51,6 +51,11 @@
 - **容器必须 JVM 级单例，且不要加 `@Container`**。加了 `@Container` 是"每个测试类启动一次、类结束就停"，而 Spring 的 `ApplicationContext` 是按配置缓存的——第二个测试类会复用指向已停止容器的旧上下文，报 `Connection reset`。基类里用静态字段手动 `start()`，由 Ryuk 在 JVM 退出时回收。
 - 连接信息不写死：基类用 `@DynamicPropertySource` 注入 host/port，禁止在测试里硬编码 `localhost:6379`。
 - Docker 不可用时自动跳过：基类上的 `@Testcontainers(disabledWithoutDocker = true)` 已处理，子类只需 `extends`。
+- **跑完必须销毁测试容器（固定步骤）**。每一轮 IT 结束执行
+  `docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")`，只清带 Testcontainers
+  标签的容器，绝不碰 `asura-mysql`、`yc-*`、`yichen-*` 等业务容器。中途 kill 构建会留下孤儿容器，
+  占满 Docker 内存与 InnoDB AIO，症状是后面的 MySQL 容器起不来（`io_setup() failed with EAGAIN`）。
+  同一症状的预防手段是多容器模块在基座里加 `.withCommand("mysqld", "--innodb-use-native-aio=0")`。
 - 默认不开 integration profile。需要中间件的测试不能拖慢日常 `mvn test`。
 - **缓存类测试要确认写入是同步的**。Spring Data Redis 4.2 的 `RedisCacheWriter` 默认异步写，
   `clear()`/`evict()`/`put()` 提交后台任务就返回：`clear()` 之后立刻 `KEYS` 还能查到条目，1 秒后才空。

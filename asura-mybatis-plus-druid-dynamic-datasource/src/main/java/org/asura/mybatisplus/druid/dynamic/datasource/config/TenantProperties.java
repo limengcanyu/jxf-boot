@@ -22,6 +22,7 @@ public record TenantProperties(
         String password) {
 
     public boolean isBuiltin(String key) {
-        return builtin != null && builtin.contains(key);
+        // List.of(...).contains(null) 会抛 NPE，请求头缺失时也会走到这里
+        return builtin != null && key != null && builtin.contains(key);
     }
 }

@@ -2,13 +2,15 @@ package org.asura.mybatisplus.druid.dynamic.datasource;
 
 import org.asura.mybatisplus.druid.dynamic.datasource.domain.TenantUser;
 import org.asura.mybatisplus.druid.dynamic.datasource.service.TenantUserService;
+import org.asura.mybatisplus.druid.dynamic.datasource.testsupport.AbstractTenantIT;
 import org.asura.mybatisplus.druid.dynamic.datasource.testsupport.HttpApi;
 import org.asura.mybatisplus.druid.dynamic.datasource.tenant.TenantContext;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -26,13 +28,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 路由行为的真 HTTP 测试：切库、隔离、{@code @DS} 优先级、未知租户、上下文不泄漏、并发不串库。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@TestPropertySource(properties = {
-        "spring.datasource.dynamic.datasource.platform.url=jdbc:h2:mem:it_route_platform;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "spring.datasource.dynamic.datasource.tenant_a.url=jdbc:h2:mem:it_route_a;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "spring.datasource.dynamic.datasource.tenant_b.url=jdbc:h2:mem:it_route_b;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "asura.tenant.url-template=jdbc:h2:mem:it_route_{tenant};MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"
-})
-class TenantRoutingIT {
+class TenantRoutingIT extends AbstractTenantIT {
+
+    @DynamicPropertySource
+    static void datasources(DynamicPropertyRegistry registry) {
+        registerTenantDataSources(registry, "it_route");
+    }
+
 
     @LocalServerPort
     int port;

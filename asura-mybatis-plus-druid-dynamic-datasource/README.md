@@ -4,7 +4,7 @@
 
 - `dynamic-datasource-spring-boot4-starter` 负责路由和 `@DS` 注解
 - Druid 连接池 + 监控页（`/druid/index.html`）
-- 三个 H2 内存库模拟 `platform` / `tenant_a` / `tenant_b`，运行时可再开新租户库
+- 三个真实 MySQL 库 `platform` / `tenant_a` / `tenant_b`，运行时可再开新租户库（`CREATE DATABASE` + 建表 + 种子）
 - 关键约束都做成了可验证的行为：未知租户 404、数量上限、内置库不可删、线程上下文进出成对
 
 ## 1. 目录结构
@@ -42,7 +42,18 @@ mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -DskipTests=true clea
 java -jar asura-mybatis-plus-druid-dynamic-datasource/target/asura-mybatis-plus-druid-dynamic-datasource-1.3.0-SNAPSHOT.jar
 ```
 
-端口 **8108**。启动约 16 秒（三个 Druid 池 + 监控页注册），日志里会看到：
+端口 **8108**。启动前需要一台 MySQL 8（三个库不存在会自动建）：
+
+```bash
+docker run -d --name asura-mysql -e MYSQL_ROOT_PASSWORD=PassW0rd321 \
+  -p 3306:3306 mysql:8.4 --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+```
+
+连接串可用 `DB_PLATFORM_URL` / `DB_TENANT_A_URL` / `DB_TENANT_B_URL` 覆盖，
+运行时开库的模板是 `DB_TENANT_URL_TEMPLATE`（默认 `jdbc:mysql://127.0.0.1:3306/{tenant}?...`）。
+账号密码走 `DB_USERNAME` / `DB_PASSWORD`，默认 `root` / `PassW0rd321`。
+
+启动日志里会看到：
 
 ```
 {dataSource-1,platform} inited
@@ -139,17 +150,36 @@ curl -s -H 'X-Tenant-Id: tenant_c' localhost:8108/api/users
 ## 8. 测试
 
 ```bash
-mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am test              # 单元 6 条
-mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am verify -Pintegration  # 集成 14 条
+# 单元 68 条：不连数据库
+mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -Dtest='!*IT' \
+  -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 集成 14 条：Testcontainers 起一个 mysql:8.4，每类用独立库前缀
+mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -Dtest='*IT' \
+  -Dsurefire.failIfNoSpecifiedTests=false test
 ```
+
+单测行覆盖 **277/277 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
 
 - `tenant/TenantContextTest`（5）：嵌套 push/poll、`callWith` 恢复、异常也恢复、`runWith`。
 - `domain/TenantUserTest`（1）：`create` 不带 id、保留 tag。
+- `tenant/TenantRegistryTest`（12）：拒绝非路由数据源/未定义 primary；key 白名单；重复 409；超上限 409；建池 URL 只换库名；建表失败回滚；内置库不可删；池指标取 Druid 真池。
+- `tenant/TenantSchemaTest`（3）：三个内置库的种子条数、运行时租户的 `owner` 种子、已有数据不重复灌。
+- `tenant/TenantFilterTest`（6）：请求头选库、缺头落主库、未知租户 404 problem+json、异常也清上下文、`/druid` 等路径跳过。
+- `tenant/TenantPropertiesTest` / `TenantBootstrapTest`（3+1）：内置白名单（含空配置不 NPE）、启动时逐库建表。
+- `service/*Test`（5+2+3）：上下文取 tag、没有上下文拒绝写、逐库统计人数、开库摘要。
+- `infrastructure/persistence/*Test`（4+2）：自增 id 回填、命中/未命中、字段往返。
+- `web/WebApiTest`（9）：三个控制器的状态码、problem+json、字段校验 errors。
+- `web/ApiExceptionHandlerTest`（4）：404/400 映射、`errors` 结构、缺省提示兜底。
+- `config/DruidMonitorConfigTest` / `PersistenceConfigTest`（2+1）：监控页与 Mapper 扫描。
+- `AsuraDruidDynamicDatasourceApplicationTest`（1）：`main` 委托给 `SpringApplication`。
 - `TenantRoutingIT`（7）：三库隔离、缺头落主库、写入只落当前库、未知租户 404、`@DS` 压过请求头、上下文不泄漏、20 个并发任务各查各库。
 - `TenantAdminIT`（6）：开库带表带种子、重复 409、非法 key 400、下线后 404、内置不可删、租户列表的人数与池指标。
 - `TenantLimitIT`（1）：上限 409。单独一个类，因为它会把租户数顶到上限，和别的用例共享上下文会互相污染。
 
-每个 IT 类用独立 H2 库前缀（`it_route_*` / `it_admin_*` / `it_limit_*`），顺序打乱、单跑一条都成立。
+IT 基座 `AbstractTenantIT` 起一个 `mysql:8.4` 容器（root 账号，因为运行时开库要 `CREATE DATABASE`），
+每个 IT 类用独立库前缀（`it_route_*` / `it_admin_*` / `it_limit_*`），顺序打乱、单跑一条都成立；
+Docker 不可用时整类跳过。
 
 ## 9. 上生产前请自查
 

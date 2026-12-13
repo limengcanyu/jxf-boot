@@ -12,20 +12,20 @@ spring:
       strict: true
       datasource:
         platform:
-          url: jdbc:h2:mem:platform;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
-          driver-class-name: org.h2.Driver
-          username: sa
-          password: ""
+          url: ${DB_PLATFORM_URL:jdbc:mysql://127.0.0.1:3306/platform?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+          driver-class-name: com.mysql.cj.jdbc.Driver
+          username: ${DB_USERNAME:root}
+          password: ${DB_PASSWORD:PassW0rd321}
         tenant_a:
-          url: jdbc:h2:mem:tenant_a;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
-          driver-class-name: org.h2.Driver
-          username: sa
-          password: ""
+          url: ${DB_TENANT_A_URL:jdbc:mysql://127.0.0.1:3306/tenant_a?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+          driver-class-name: com.mysql.cj.jdbc.Driver
+          username: ${DB_USERNAME:root}
+          password: ${DB_PASSWORD:PassW0rd321}
         tenant_b:
-          url: jdbc:h2:mem:tenant_b;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
-          driver-class-name: org.h2.Driver
-          username: sa
-          password: ""
+          url: ${DB_TENANT_B_URL:jdbc:mysql://127.0.0.1:3306/tenant_b?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+          driver-class-name: com.mysql.cj.jdbc.Driver
+          username: ${DB_USERNAME:root}
+          password: ${DB_PASSWORD:PassW0rd321}
       druid:
         initial-size: 1
         min-idle: 1
@@ -52,10 +52,10 @@ asura:
       - platform
       - tenant_a
       - tenant_b
-    url-template: jdbc:h2:mem:{tenant};MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
-    driver-class-name: org.h2.Driver
-    username: sa
-    password: ""
+    url-template: ${DB_TENANT_URL_TEMPLATE:jdbc:mysql://127.0.0.1:3306/{tenant}?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
 
 logging:
   level:
