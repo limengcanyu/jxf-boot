@@ -4417,7 +4417,7 @@ JVM 级单例 `mysql:8.4` 容器），Docker 不可用时整类跳过，CI 与�
 3. **MP 3.5.19 的 `BaseMapper` 有重载**：`insert(T)` / `insert(Collection<T>)`、`updateById(T)` / `updateById(Collection<T>)`，
    `any()` 会报"引用不明确"，mock 必须写 `any(UserEntity.class)`。
 
-### 4.43 asura-mybatis-plus-druid-multi-datasource：16.03% → 99.53%（已完成）
+### 4.43 asura-mybatis-plus-druid-multi-datasource：16.03% → 99.76%（已完成）
 
 38 个 main 类里只有三个领域模型的校验被 18 条测试盖到；切库切面、路由数据源、建库脚本、
 三个仓储实现、四个服务、三个控制器、异常翻译表全是 0。新增 20 个测试类、**83 条**，
@@ -4427,8 +4427,8 @@ JVM 级单例 `mysql:8.4` 容器），Docker 不可用时整类跳过，CI 与�
 | :--- | :--- | :--- |
 | `DataSourceAspectTest` | 4 | `AspectJProxyFactory`（必须 `setProxyTargetClass(true)`）：注解方法在目标库上下文执行、异常也出栈、嵌套回外层库；**注解解析不到时抛 `IllegalStateException` 而不是静默用默认库** |
 | `RoutingDataSourceTest` / `DataSourceConfigTest` | 3+2 | 无当前库落默认用户库、压栈的库决定连接；三个物理池都是 `DruidDataSource`，路由池按序装配 |
-| `DataSourceInitializerTest` | 2 | 用真实 H2 执行 `db/*.sql`：三个库各自建表 + 种子数据；重复执行可重入（脚本自带 DROP） |
-| `PersistenceConfigTest` | 2 | 分页 → 乐观锁 → 防全表更新 的顺序；**分页方言显式 H2**，不依赖自动探测 |
+| `DataSourceInitializerTest` | 2 | mock `DataSource` 抓住下发的 SQL：三个库各跑自己那份脚本；某个库连不上时抛异常而不伪装成功（真库落地由 `DataSourceInitializerIT` 负责） |
+| `PersistenceConfigTest` | 2 | 分页 → 乐观锁 → 防全表更新 的顺序；**分页方言显式 MySQL**，不依赖自动探测 |
 | `UserServiceTest` / `OrderServiceTest` / `CompanyServiceTest` | 5+7+2 | 计数 +1 影响 0 行 → 404；订单号重复 → 409 且不写库；**金额由订单行算出**；取消幂等不碰库；乐观锁 0 行 → 409；取消成功重读最新状态 |
 | `OrderPlacementServiceTest` | 3 | 校验 → 计数 → 下单的顺序（`InOrder`）；订单写失败补偿计数并重抛；校验阶段失败不碰计数 |
 | `CrossDatabaseTxDemoTest` | 1 | 两条 SQL 都执行、第二条在 ORDER 上下文、抛异常后上下文清空 |
@@ -4437,9 +4437,11 @@ JVM 级单例 `mysql:8.4` 容器），Docker 不可用时整类跳过，CI 与�
 | `OrderControllerTest` / `UserControllerTest` / `CompanyControllerTest` | 5+2+1 | 列表/详情映射、跨库详情三段组装、**下单 201 + Location 且金额来自订单行**、取消返回最新状态 |
 | `ApiExceptionHandlerTest` | 6 | 400/404/409 按异常自带状态；字段校验 `errors` 只留首条；**坏 JSON / 缺参 / 类型不匹配 → 400**；方法不支持 → 405；未知异常 500 不泄漏内部信息 |
 | `CreateOrderRequestTest` / `CreateOrderCommandTest` / `CompanyTest` / `ApiExceptionsTest` / `DatabaseTest` | 2+4+3+4+2 | 请求→命令映射且命令里没有金额字段；命令的防御性拷贝；公司编码校验；四个异常的 HTTP 语义；枚举 key 与 `asura.datasource.*` 对齐 |
-| `AsuraDruidMultiDatasourceApplicationTest` | 1 | 上下文加载、`@Primary` 是路由数据源、初始化器与控制器在 |
+| `AsuraDruidMultiDatasourceApplicationTest` | 1 | 静态 mock `SpringApplication.run`，只验证 `main` 把启动类交出去 |
+| `AsuraDruidMultiDatasourceApplicationIT` | 1 | 真实 MySQL 下上下文加载、`@Primary` 是路由数据源、初始化器与控制器在 |
+| `DataSourceInitializerIT` | 3 | 三个库各自建表 + 种子计数；公司库查 `t_user` 报 `BadSqlGrammarException`（三库真隔离）；重复执行幂等 |
 
-覆盖率 **420/422 = 99.53%**，只剩启动类 `main` 两行。IT 23 → 25 条，新增坏 JSON 与
+覆盖率 **421/422 = 99.76%**（单测口径），只剩启动类的一行类声明。IT 29 条，含坏 JSON 与
 非数字路径参数各一条 400 断言。
 
 **修掉一个真实缺陷：框架侧客户端错误又被兜底成 500。** `ApiExceptionHandler` 只有
@@ -4457,8 +4459,32 @@ JVM 级单例 `mysql:8.4` 容器），Docker 不可用时整类跳过，CI 与�
 2. **切面用 `AspectJProxyFactory` 才测得动**，且 `setProxyTargetClass(true)` 必加；
    `resolveAnnotation` 是私有方法，用 `ReflectionTestUtils.invokeMethod` 传一个 mock
    `ProceedingJoinPoint` 就能覆盖“找不到注解”的兜底分支。
-3. **建库脚本用真 H2 跑**，不 mock `DataSource`：表名、列名、方言（`GREATEST`、
-   `AUTO_INCREMENT`）写错只有真执行才暴露，也顺带验证了重复启动可重入。
+3. **建库脚本要真跑一遍**：早年用 H2 的 MySQL 兼容模式，`AUTO_INCREMENT`、中文种子数据、
+   唯一键这些差异恰好会被兼容模式打掩护；现在改成 Testcontainers 起真 MySQL 跑（见下段）。
+
+**同批：H2 全部换成真实 MySQL。** 模块原来靠三个 H2 内存库“假装”三库，问题是 H2 的
+`MODE=MySQL` 会把方言差异吃掉，且 `DbType.H2` 的分页方言在真库上是错的。改动：
+
+- `pom.xml` 去掉 `com.h2database:h2`，加 `com.mysql:mysql-connector-j`（runtime）与
+  `io.github.jiangxingfeng:asura-test`（test）。
+- `application.yaml` 三个连接串改 `${DB_USER_URL|DB_COMPANY_URL|DB_ORDER_URL:jdbc:mysql://127.0.0.1:3306/asura_xxx?createDatabaseIfNotExist=true...}`，
+  driver 换 `com.mysql.cj.jdbc.Driver`，账号密码走 `DB_USERNAME`/`DB_PASSWORD`；Druid 的
+  `initial-size`/`validation-query` 等参数保持原样。
+- `PersistenceConfig` 的分页方言 `DbType.H2` → `DbType.MYSQL`（**真缺陷**：在 MySQL 上生成的是 H2 的 `limit ? offset ?` 变体）。
+- 新增 `AbstractMultiDataSourceIT`：`@Testcontainers(disabledWithoutDocker = true)` + 静态起**三个**
+  `mysql:8.4` 容器（`asura_it` 库），`registerDataSources(registry, dataset)` 注入三组连接并加
+  `asura.test.dataset=<dataset>` 强制每个 IT 类独立上下文、启动时重跑建表脚本；容器起不来时回落到本机
+  `127.0.0.1:3306`，保证有本地库时也能跑。
+- `AsuraDruidMultiDatasourceApplicationTest`（H2 上下文）与 `DataSourceInitializerTest`（H2 真跑脚本）
+  按测试范式拆开：前者拆成“静态 mock 的 `main` 单测 + 真库 `ApplicationIT`”，后者拆成
+  “mock 抓 SQL 的单测 + 真库 `DataSourceInitializerIT`”。
+- 顺手修掉一个隐患：原 `DataSourceInitializerTest` 用 H2 的 `MODE=MySQL`，删掉 H2 后它连不上，
+  这条用例本身就是在提醒“脚本只验证了 H2 语法”；现在真假两层各司其职。
+
+踩坑记录（可复用）：① Testcontainers 2.x 的 `MySQLContainer` **不是泛型**，写 `MySQLContainer<?>` 编译不过；
+② 用 mock 的 `Statement` 跑 `ScriptUtils` 必须 `getMoreResults()` 返 `false`、`getUpdateCount()` 返 `-1`，
+否则 `executeSqlScript` 里那个 `while` 会死循环（表现为 `mvn` 卡住不报错）；
+③ 三个容器串行启动约 2~6 分钟，是这批 IT 的主要耗时，单模块复跑建议只挑需要的类。
 
 ### 4.42 asura-i18n：15.94% → 99.06%（已完成）
 

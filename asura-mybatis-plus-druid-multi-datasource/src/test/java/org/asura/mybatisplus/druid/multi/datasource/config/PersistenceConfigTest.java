@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 拦截器顺序不能乱：分页在内、乐观锁与防全表更新在外；方言必须显式指定 H2。
+ * 拦截器顺序不能乱：分页在内、乐观锁与防全表更新在外；方言必须显式指定 MySQL。
  */
 class PersistenceConfigTest {
 
@@ -32,12 +32,12 @@ class PersistenceConfigTest {
     }
 
     @Test
-    @DisplayName("分页方言显式指定 H2，不依赖自动探测（多数据源下探测只会拿默认库）")
-    void paginationDialectIsH2() {
+    @DisplayName("分页方言显式指定 MySQL，不依赖自动探测（多数据源下探测只会拿默认库）")
+    void paginationDialectIsMysql() {
         MybatisPlusInterceptor interceptor = new PersistenceConfig().mybatisPlusInterceptor();
 
         PaginationInnerInterceptor pagination = (PaginationInnerInterceptor) interceptor.getInterceptors().get(0);
-        assertThat(pagination.getDbType()).isEqualTo(DbType.H2);
+        assertThat(pagination.getDbType()).isEqualTo(DbType.MYSQL);
     }
 
 }

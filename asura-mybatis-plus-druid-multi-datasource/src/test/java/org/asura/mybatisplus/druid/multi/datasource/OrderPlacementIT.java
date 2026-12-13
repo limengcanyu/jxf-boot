@@ -11,10 +11,12 @@ import org.asura.mybatisplus.druid.multi.datasource.service.UserService;
 import org.asura.mybatisplus.druid.multi.datasource.service.dto.CreateOrderCommand;
 import org.asura.mybatisplus.druid.multi.datasource.exception.ConflictException;
 import org.asura.mybatisplus.druid.multi.datasource.exception.ResourceNotFoundException;
+import org.asura.mybatisplus.druid.multi.datasource.testsupport.AbstractMultiDataSourceIT;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -23,12 +25,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * 跨库下单：成功路径、失败后的补偿、校验失败不产生任何副作用。
  */
 @SpringBootTest
-@TestPropertySource(properties = {
-        "asura.datasource.user.url=jdbc:h2:mem:it_place_user;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "asura.datasource.company.url=jdbc:h2:mem:it_place_company;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "asura.datasource.order.url=jdbc:h2:mem:it_place_order;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"
-})
-class OrderPlacementIT {
+class OrderPlacementIT extends AbstractMultiDataSourceIT {
+
+    @DynamicPropertySource
+    static void datasources(DynamicPropertyRegistry registry) {
+        registerDataSources(registry, "placement");
+    }
+
 
     @Autowired
     OrderPlacementService placementService;

@@ -1,59 +1,88 @@
 package org.asura.mybatisplus.druid.multi.datasource.datasource;
 
-import org.h2.jdbcx.JdbcDataSource;
+import java.sql.Connection;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+
+import javax.sql.DataSource;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.ApplicationArguments;
-import org.springframework.jdbc.core.JdbcTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
- * 建表脚本逐库执行：三个库各有自己的表，重复启动可重入（脚本里先 DROP）。
+ * 逐库跑建表脚本：用 mock 的 {@link DataSource} 抓住真正下发的 SQL，
+ * 不需要数据库就能验证“三个库各跑自己那份脚本”。
  *
- * <p>用真实 H2 而不是 mock {@code DataSource}：脚本写错、表名写错这类问题
- * 只有真执行一次才暴露。
+ * <p>脚本能不能在真库上落地由 {@code DataSourceInitializerIT} 负责。
  */
 class DataSourceInitializerTest {
 
-    private static JdbcDataSource h2(String name) {
-        JdbcDataSource dataSource = new JdbcDataSource();
-        dataSource.setURL("jdbc:h2:mem:" + name + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
-        dataSource.setUser("sa");
-        return dataSource;
+    private record Recorder(DataSource dataSource, List<String> sqls) {
+    }
+
+    private static Recorder recorder() {
+        List<String> sqls = new ArrayList<>();
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        try {
+            when(dataSource.getConnection()).thenReturn(connection);
+            when(connection.getAutoCommit()).thenReturn(true);
+            when(connection.createStatement()).thenReturn(statement);
+            // ScriptUtils 用 getMoreResults()/getUpdateCount() 判断是否还有结果集，默认值会死循环
+            when(statement.getMoreResults()).thenReturn(false);
+            when(statement.getUpdateCount()).thenReturn(-1);
+            when(statement.execute(anyString())).thenAnswer(invocation -> {
+                sqls.add(invocation.getArgument(0));
+                return false;
+            });
+        }
+        catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        return new Recorder(dataSource, sqls);
     }
 
     @Test
-    @DisplayName("run 之后每个库都有自己的表和种子数据")
-    void initializesEveryDatabase() {
-        JdbcDataSource user = h2("init_user");
-        JdbcDataSource company = h2("init_company");
-        JdbcDataSource order = h2("init_order");
+    @DisplayName("run 依次初始化用户库、公司库、订单库，各自执行自己的脚本")
+    void runsEveryDatabaseScript() throws Exception {
+        Recorder user = recorder();
+        Recorder company = recorder();
+        Recorder order = recorder();
 
-        new DataSourceInitializer(user, company, order).run(mock(ApplicationArguments.class));
+        new DataSourceInitializer(user.dataSource(), company.dataSource(), order.dataSource())
+                .run(mock(ApplicationArguments.class));
 
-        assertThat(new JdbcTemplate(user).queryForObject("select count(*) from t_user", Integer.class))
-                .isEqualTo(3);
-        assertThat(new JdbcTemplate(company).queryForObject("select count(*) from t_company", Integer.class))
-                .isEqualTo(2);
-        assertThat(new JdbcTemplate(order).queryForObject("select count(*) from t_order_item", Integer.class))
-                .isEqualTo(2);
+        assertThat(user.sqls()).anyMatch(sql -> sql.contains("t_user"));
+        assertThat(user.sqls()).noneMatch(sql -> sql.contains("t_company") || sql.contains("t_order_item"));
+        assertThat(company.sqls()).anyMatch(sql -> sql.contains("t_company"));
+        assertThat(company.sqls()).noneMatch(sql -> sql.contains("t_user"));
+        assertThat(order.sqls()).anyMatch(sql -> sql.contains("t_order_item"));
+        assertThat(order.sqls()).noneMatch(sql -> sql.contains("t_user"));
+
+        verify(user.dataSource()).getConnection();
+        verify(company.dataSource()).getConnection();
+        verify(order.dataSource()).getConnection();
     }
 
     @Test
-    @DisplayName("重复执行不会因为表已存在而失败（脚本自带 DROP）")
-    void isIdempotent() {
-        JdbcDataSource user = h2("init_user_again");
-        JdbcDataSource company = h2("init_company_again");
-        JdbcDataSource order = h2("init_order_again");
-        DataSourceInitializer initializer = new DataSourceInitializer(user, company, order);
+    @DisplayName("某个库连不上时抛异常，不会伪装成初始化成功")
+    void failsWhenDatabaseIsUnreachable() throws Exception {
+        Recorder broken = recorder();
+        when(broken.dataSource().getConnection()).thenThrow(new java.sql.SQLException("boom"));
 
-        initializer.run(mock(ApplicationArguments.class));
-        initializer.run(mock(ApplicationArguments.class));
+        DataSourceInitializer initializer =
+                new DataSourceInitializer(broken.dataSource(), recorder().dataSource(), recorder().dataSource());
 
-        assertThat(new JdbcTemplate(user).queryForObject("select count(*) from t_user", Integer.class))
-                .isEqualTo(3);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> initializer.run(mock(ApplicationArguments.class)))
+                .hasStackTraceContaining("boom");
     }
-
 }

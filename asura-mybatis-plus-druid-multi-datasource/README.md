@@ -6,7 +6,15 @@
 这个模块想讲清楚的不是“怎么配多数据源”，而是多数据源最容易出错的那件事：
 **Spring 的一个事务只绑定一个连接，切库必须发生在事务开启之前**。本模块把这条规则变成了可断言的测试。
 
-端口 `8109`，三个 H2 内存库，启动约 4.5 秒。
+端口 `8109`，三个物理 MySQL 库。启动前需要一台 MySQL 8（同一个实例、三个库名即可）：
+
+```bash
+docker run -d --name asura-mysql -e MYSQL_ROOT_PASSWORD=PassW0rd321 \
+  -p 3306:3306 mysql:8.4 --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+```
+
+默认连 `asura_user` / `asura_company` / `asura_order` 三个库（`createDatabaseIfNotExist=true`，首次启动自动创建），
+`DB_USER_URL` / `DB_COMPANY_URL` / `DB_ORDER_URL` 可整体替换连接串。
 
 ## 1. 它演示了什么
 
@@ -156,17 +164,19 @@ RoutingDataSource.getConnection()  ← 读上下文，返回用户库连接
    改完 XML 目录结构一定要 `clean`。
 6. **乐观锁要带版本号。** `updateById` 的实体必须 `setVersion(当前版本)`，
    否则 `OptimisticLockerInnerInterceptor` 拼不出 `where version = ?`，等于没锁。
-7. **分页方言不能靠自动探测。** 多数据源下探测只会拿默认库，必须显式 `new PaginationInnerInterceptor(DbType.H2)`。
+7. **分页方言不能靠自动探测。** 多数据源下探测只会拿默认库，必须显式 `new PaginationInnerInterceptor(DbType.MYSQL)`。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（18 条，不启 Spring）
-mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am test
+# 单元测试（101 条，不连数据库）
+mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（23 条，起 Spring / 真实 HTTP）
-mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am verify -Pintegration
+# 集成测试（29 条，起真实 MySQL 容器 / Spring / 真实 HTTP）
+mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
+
+单测行覆盖 **421/422 = 99.76%**（`verify -Pcoverage`，排除 `*IT`）。
 
 | 测试 | 条数 | 覆盖 |
 | --- | --- | --- |
@@ -176,9 +186,12 @@ mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am verify -Pintegration
 | `OrderPlacementIT` | 4 | 成功下单、单号重复触发补偿、用户/公司不存在时零副作用 |
 | `OrderTransactionIT` | 3 | 事务内切库打到绑定连接、整段回滚、取消幂等且版本自增 |
 | `OrderApiIT` | 11 | 三库读、跨库 detail、201+Location、409/400/404、取消幂等 |
+| `DataSourceInitializerIT` | 3 | 逐库建表+种子计数、三库隔离（公司库查 `t_user` 报错）、重复执行幂等 |
+| `AsuraDruidMultiDatasourceApplicationIT` | 1 | 真实 MySQL 下上下文可起、`@Primary` 是路由数据源 |
 
-每个 IT 用独立的内存库名（`it_route_*` / `it_place_*` / `it_tx_*` / `it_api_*`），
-互不污染，可以单跑也可以一起跑。
+IT 基座 `AbstractMultiDataSourceIT` 用 Testcontainers 起 **三个** `mysql:8.4` 容器（`asura_it` 库），
+Docker 不可用时整类跳过；每个 IT 类再通过 `asura.test.dataset=<类名>` 拿到独立 Spring 上下文，
+启动时重跑建表脚本，互不污染，可以单跑也可以一起跑。
 
 ## 8. 上生产前要补的
 

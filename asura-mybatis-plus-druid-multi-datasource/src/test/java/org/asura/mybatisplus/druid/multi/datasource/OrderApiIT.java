@@ -1,11 +1,13 @@
 package org.asura.mybatisplus.druid.multi.datasource;
 
+import org.asura.mybatisplus.druid.multi.datasource.testsupport.AbstractMultiDataSourceIT;
 import org.asura.mybatisplus.druid.multi.datasource.testsupport.HttpApi;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -13,12 +15,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * HTTP 层：三个库的读、跨库读组装、跨库写下单、错误码。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@TestPropertySource(properties = {
-        "asura.datasource.user.url=jdbc:h2:mem:it_api_user;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "asura.datasource.company.url=jdbc:h2:mem:it_api_company;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "asura.datasource.order.url=jdbc:h2:mem:it_api_order;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"
-})
-class OrderApiIT {
+class OrderApiIT extends AbstractMultiDataSourceIT {
+
+    @DynamicPropertySource
+    static void datasources(DynamicPropertyRegistry registry) {
+        registerDataSources(registry, "api");
+    }
+
 
     @LocalServerPort
     int port;

@@ -6,10 +6,12 @@ import org.asura.mybatisplus.druid.multi.datasource.domain.Order;
 import org.asura.mybatisplus.druid.multi.datasource.service.CompanyService;
 import org.asura.mybatisplus.druid.multi.datasource.service.OrderService;
 import org.asura.mybatisplus.druid.multi.datasource.service.UserService;
+import org.asura.mybatisplus.druid.multi.datasource.testsupport.AbstractMultiDataSourceIT;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -17,12 +19,13 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 路由的基础行为：三个服务各自打自己的库、上下文用完即清、嵌套调用能回到外层库。
  */
 @SpringBootTest
-@TestPropertySource(properties = {
-        "asura.datasource.user.url=jdbc:h2:mem:it_route_user;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "asura.datasource.company.url=jdbc:h2:mem:it_route_company;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "asura.datasource.order.url=jdbc:h2:mem:it_route_order;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"
-})
-class MultiDataSourceRoutingIT {
+class MultiDataSourceRoutingIT extends AbstractMultiDataSourceIT {
+
+    @DynamicPropertySource
+    static void datasources(DynamicPropertyRegistry registry) {
+        registerDataSources(registry, "routing");
+    }
+
 
     @Autowired
     UserService userService;

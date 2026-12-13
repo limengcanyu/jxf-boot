@@ -11,10 +11,12 @@ import org.asura.mybatisplus.druid.multi.datasource.service.CrossDatabaseTxDemo;
 import org.asura.mybatisplus.druid.multi.datasource.service.OrderService;
 import org.asura.mybatisplus.druid.multi.datasource.service.UserService;
 import org.asura.mybatisplus.druid.multi.datasource.service.dto.CreateOrderCommand;
+import org.asura.mybatisplus.druid.multi.datasource.testsupport.AbstractMultiDataSourceIT;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -23,12 +25,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * 事务边界：单库事务能回滚，事务内切库不生效，乐观锁能拦住并发取消。
  */
 @SpringBootTest
-@TestPropertySource(properties = {
-        "asura.datasource.user.url=jdbc:h2:mem:it_tx_user;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "asura.datasource.company.url=jdbc:h2:mem:it_tx_company;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
-        "asura.datasource.order.url=jdbc:h2:mem:it_tx_order;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1"
-})
-class OrderTransactionIT {
+class OrderTransactionIT extends AbstractMultiDataSourceIT {
+
+    @DynamicPropertySource
+    static void datasources(DynamicPropertyRegistry registry) {
+        registerDataSources(registry, "tx");
+    }
+
 
     @Autowired
     CrossDatabaseTxDemo crossDatabaseTxDemo;
