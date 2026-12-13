@@ -4368,6 +4368,49 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.40 asura-sse：14.07% → 98.89%（已完成）
+
+23 个 main 类里只有三块在被单测碰到：`ConnectionRegistry`、`EventReplayBuffer`、`ClientConnection`。
+真正容易出事的三个地方——**发送失败不注销、回放不按频道过滤、心跳线程被异常静默停掉**——
+以前只有 `SseStreamIT` 用真连接跑过，`test` 阶段一片空白。新增 14 个测试类、**59 条**：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `SseBroadcasterTest` | 14 | 建连接注册+欢迎事件（断言 id/event 行与心跳间隔）；`Last-Event-ID` 只补该 id 之后；补发按频道过滤，全局事件人人有份；发布 target/delivered 区分；**写失败的连接当场注销**；onCompletion/onTimeout/onError 三个回调都注销且重复注销不炸；`complete()` 抛 `IllegalStateException` 被吞 |
+| `OrderEventServiceTest` | 5 | 种子数据排序；查不到抛 404 异常；改状态先落库再按 `orders/order-status` 推；不存在的订单一条都不推；`reset` 复原 |
+| `SseHeartbeatTest` | 4 | 按间隔反复心跳；**心跳抛异常后调度继续**（`scheduleAtFixedRate` 的静默停止坑）；`stop` 与 `ContextClosedEvent` 都能停 |
+| `ClientConnectionTest` | 4 | 空白频道不写入集合；`subscribedTo` 区分全局/精确/大小写/空白；并发增删 `channels` 不炸 |
+| `SseConfigTest` | 2 | 只对 `/api/events/**` 放开，GET/POST/DELETE/OPTIONS + `maxAge=3600`；来源取配置 |
+| `SsePropertiesTest` | 4 | 全 null 兜默认；显式值保留；缓冲 `<=0` 归一 100；空来源回 `*` |
+| `SseControllerTest` | 4 | 建流透传 clientId/channel/lastEventId；订阅/退订 204；断开回执；统计六项各取各的源（`onlineClient` 按 clientId 去重） |
+| `OrderControllerTest` | 3 | 列表映射；详情透传 404；改状态回事件 id 与送达数 |
+| `ApiExceptionHandlerTest` | 4 | 两个 404 标题；校验失败列 `field: message`；坏 JSON/错枚举保持 400 |
+| `ViewRecordsTest` / `RequestValidationTest` / `DomainModelTest` / `BusinessExceptionsTest` / `AsuraSseApplicationTest` / `ConnectionRegistryTest` | 4+2+3+2+2+2 | 视图字段搬运；频道与状态约束（含 64/200 边界值）；枚举顺序与事件记录值相等；异常文案；启动类契约；`all()` 是快照、`clear()` 清空 |
+
+覆盖率 **267/270 = 98.89%**，只剩启动类 `main` 三行（与 security/statemachine 同属不可覆盖的固定缺口）。
+
+**本轮没有改生产代码**：23 个类逐个读完，`ApiExceptionHandler` 是正确形态
+（刻意不写 `Exception` 兜底，框架 400 原样保留），心跳、注销、回放的边界都由测试钉住了。
+两处观察到但没动的地方，记在这里备查：`SseController.connect` 的 `channel` 没有长度限制
+（订阅接口限 64 字符，两处口径不一致，但无害）；`OrderEventService.updateStatus` 收到 `null` 状态时
+由 `ConcurrentHashMap.put` 抛 NPE，HTTP 入口有 `@NotNull` 挡着，只有绕过控制器直接调 service 才会遇到。
+
+**写这层踩到的三个坑**：
+
+1. **`SseEmitter` 没有 handler 时，`earlySendAttempts` 就是现成的"客户端收到了什么"探针**。
+   每次 `send` 都暂存在这个 `LinkedHashSet` 里，反射取出来既能断言业务数据体，
+   也能把各段拼回 `id:/event:/data:` 的线上文本——不必为了断言内容起 MockMvc 或真连接。
+   回调同理：Spring 7 把 `onCompletion/onTimeout/onError` 的回调存成 `completionCallback` /
+   `timeoutCallback` / `errorCallback` 字段，反射调用即可走完"超时→注销→complete"的全链路。
+2. **别用字符串当 payload**。`send` 里 `builder.data(payload, APPLICATION_JSON)` 会把对象本身塞进
+   `dataToSend`，而元信息（`id:`、`event:`、`data:` 前缀）是以 `String` 形式塞进同一个集合的。
+   一开始用 `"A"` 当数据体，再按"非 String 即 payload"过滤，结果把数据全滤掉了，
+   断言只剩欢迎事件。改成小 record 做数据体后，过滤规则才成立——这也更接近真实用法（对象交给 Jackson）。
+3. **换 emitter 要换整条连接，不能只换字段**。连接是 record，`emitter` 不可变；
+   想模拟"表里还在、通道已断"，要拿原 `sessionId` 重新 `registry.add(ClientConnection.open(...))`
+   覆盖同一条目——注意 `connect` 里三个回调闭包捕获的是**建连时那个** emitter，
+   所以超时路径要单独用原始 emitter 的回调字段来触发。
+
 ### 4.39 asura-statemachine：14.63% → 99.02%（已完成）
 
 205 行里只有 30 行有单测：两个枚举的 `parse`、`Order.withStatus`、`OrderView.from`。

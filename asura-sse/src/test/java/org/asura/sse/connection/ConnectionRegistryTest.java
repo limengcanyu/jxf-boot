@@ -56,4 +56,33 @@ class ConnectionRegistryTest {
         assertThat(registry.byClientId("c2")).hasSize(1);
         assertThat(registry.channelCount()).isEqualTo(1);
     }
+
+    @Test
+    @DisplayName("all() 是快照：要么在遍历前拷好，要么改到一半就 ConcurrentModificationException")
+    void allReturnsSnapshot() {
+        ConnectionRegistry registry = new ConnectionRegistry();
+        registry.add(connection("s1", "c1", "orders"));
+        registry.add(connection("s2", "c2", "alerts"));
+
+        var snapshot = registry.all();
+        assertThat(snapshot).extracting(ClientConnection::sessionId).containsExactlyInAnyOrder("s1", "s2");
+
+        registry.add(connection("s3", "c3", "orders"));
+        assertThat(snapshot).as("快照不随后续注册变化").hasSize(2);
+    }
+
+    @Test
+    @DisplayName("clear() 清空全部连接（测试隔离与运维重置都用它）")
+    void clearRemovesEverything() {
+        ConnectionRegistry registry = new ConnectionRegistry();
+        registry.add(connection("s1", "c1", "orders"));
+        registry.add(connection("s2", "c2", "alerts"));
+
+        registry.clear();
+
+        assertThat(registry.size()).isZero();
+        assertThat(registry.all()).isEmpty();
+        assertThat(registry.channelCount()).isZero();
+        assertThat(registry.byClientId("c1")).isEmpty();
+    }
 }
