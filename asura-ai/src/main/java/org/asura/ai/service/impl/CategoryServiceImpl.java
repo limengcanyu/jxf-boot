@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -53,6 +54,7 @@ public class CategoryServiceImpl implements CategoryService {
                 .filter(c -> c.getParentId() == null || c.getParentId().isEmpty())
                 .collect(Collectors.toList());
 
+        rootCategories.sort(SORT_ORDER);
         buildTree(rootCategories, childrenMap);
         return rootCategories;
     }
@@ -60,15 +62,21 @@ public class CategoryServiceImpl implements CategoryService {
     private void buildTree(List<DocumentCategory> categories, Map<String, List<DocumentCategory>> childrenMap) {
         for (DocumentCategory category : categories) {
             List<DocumentCategory> children = childrenMap.getOrDefault(category.getId(), new ArrayList<>());
-            children.sort((a, b) -> {
-                if (a.getSortOrder() == null && b.getSortOrder() == null) return 0;
-                if (a.getSortOrder() == null) return 1;
-                if (b.getSortOrder() == null) return -1;
-                return a.getSortOrder().compareTo(b.getSortOrder());
-            });
+            children.sort(SORT_ORDER);
+            // 挂到父节点上——原来只排序不挂载，子分类算完就丢了，
+            // /api/categories/tree 实际返回的是一层根节点列表。
+            category.setChildren(children);
             buildTree(children, childrenMap);
         }
     }
+
+    /** 同级排序：sortOrder 升序，未填的排最后。 */
+    private static final Comparator<DocumentCategory> SORT_ORDER = (a, b) -> {
+        if (a.getSortOrder() == null && b.getSortOrder() == null) return 0;
+        if (a.getSortOrder() == null) return 1;
+        if (b.getSortOrder() == null) return -1;
+        return a.getSortOrder().compareTo(b.getSortOrder());
+    };
 
     @Override
     public DocumentCategory getCategoryById(String id) {
