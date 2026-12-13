@@ -1,4 +1,4 @@
-package org.asura.example;
+package org.asura.common.util;
 
 import org.junit.jupiter.api.Test;
 

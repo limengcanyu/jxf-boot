@@ -1,5 +1,7 @@
-package org.asura.example;
+package org.asura.restful.controller;
 
+import org.asura.common.util.UlidGenerator;
+import org.asura.common.util.UuidV7Utils;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
@@ -11,10 +13,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** {@link ExampleController} 的纯单元测试：三个接口的返回结构。 */
-class ExampleControllerTest {
+/** {@link IdExampleController} 的纯单元测试：三个接口的返回结构。 */
+class IdExampleControllerTest {
 
-    private final ExampleController controller = new ExampleController();
+    private final IdExampleController controller = new IdExampleController();
 
     @Test
     void helloReturnsFormattedTimestamp() {

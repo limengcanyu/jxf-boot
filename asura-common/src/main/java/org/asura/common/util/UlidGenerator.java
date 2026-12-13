@@ -1,4 +1,4 @@
-package org.asura.example;
+package org.asura.common.util;
 
 import com.github.f4b6a3.ulid.Ulid;
 import com.github.f4b6a3.ulid.UlidCreator;
@@ -13,7 +13,11 @@ import java.util.regex.Pattern;
  * ULID生成工具类
  * 默认使用中国时区（Asia/Shanghai），同时支持指定其他时区
  */
-public class UlidGenerator {
+public final class UlidGenerator {
+
+    private UlidGenerator() {
+        // 工具类，禁止实例化
+    }
 
     /**
      * 默认时区：中国时区（Asia/Shanghai，UTC+8）

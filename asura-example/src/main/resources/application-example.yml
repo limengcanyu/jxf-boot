@@ -1,3 +1,0 @@
-server:
-  # 原来写 8091，与 asura-arthas、asura-redis 冲突
-  port: 8144

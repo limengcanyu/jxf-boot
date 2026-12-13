@@ -1,4 +1,4 @@
-package org.asura.example;
+package org.asura.common.util;
 
 import com.fasterxml.uuid.Generators;
 
@@ -11,7 +11,11 @@ import java.util.UUID;
  * <p>原类里带一个 {@code main} 演示方法，用 {@code System.out} 打印示例值；
  * 现在由 {@code UuidV7UtilsTest} 覆盖同样的场景，演示代码删掉。
  */
-public class UuidV7Utils {
+public final class UuidV7Utils {
+
+    private UuidV7Utils() {
+        // 工具类，禁止实例化
+    }
 
     /**
      * 生成 UUID v7（基于当前毫秒时间戳，有序）

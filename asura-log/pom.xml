@@ -12,6 +12,12 @@
 	<artifactId>asura-log</artifactId>
 
 	<dependencies>
+		<!-- 通用工具：traceId 用 ULID 生成 -->
+		<dependency>
+			<groupId>io.github.jiangxingfeng</groupId>
+			<artifactId>asura-common</artifactId>
+			<version>${project.version}</version>
+		</dependency>
 		<dependency>
 			<groupId>org.asura.webmvc.deps</groupId>
 			<artifactId>asura-webmvc-deps</artifactId>

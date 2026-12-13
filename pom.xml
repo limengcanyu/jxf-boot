@@ -54,7 +54,6 @@
         <module>asura-deploy</module>
         <module>asura-disruptor</module>
         <module>asura-elasticsearch</module>
-        <module>asura-example</module>
         <module>asura-fastexcel</module>
         <module>asura-flaw</module>
         <module>asura-flowable</module>

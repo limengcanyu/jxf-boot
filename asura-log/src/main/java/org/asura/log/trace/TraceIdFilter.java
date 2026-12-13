@@ -1,9 +1,10 @@
-package org.asura.example;
+package org.asura.log.trace;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.asura.common.util.UlidGenerator;
 import org.slf4j.MDC;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -15,12 +16,12 @@ import java.io.IOException;
 /**
  * 给每个请求分配 traceId，写进 MDC 并回写到响应头。
  *
- * <p>这个模块原来靠 tlog 做全链路日志，但 tlog 2.0.0 的 logback 增强类与 logback 1.6
- * 二进制不兼容（见 {@code logback-spring.xml} 的注释），tlog 也没有更新版本。
- * 需求本身很简单——"同一请求的所有日志能串起来"——用 MDC 三行代码就能做到，
- * 还省掉一个会随 logback 升级反复踩坑的依赖。
+ * <p>不用 tlog：tlog 2.0.0 的 logback 增强类与 logback 1.6 二进制不兼容，也没有更新版本。
+ * 需求本身只是"同一请求的所有日志能串起来"，MDC 三行就够，还省掉一个会随 logback 升级
+ * 反复踩坑的依赖。traceId 用 ULID：26 字符、可按时间排序，比 UUID 短且能看出生成时刻。
  *
- * <p>{@code logback-spring.xml} 里用 {@code %X{traceId:-}} 取值，没有 traceId 时显示 {@code -}。
+ * <p>使用方只要在自己的 logback pattern 里写 {@code %X{traceId:-}} 即可，没有 traceId 时显示 {@code -}。
+ * 引用本模块（asura-log）就会自动注册，无需额外配置。
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)

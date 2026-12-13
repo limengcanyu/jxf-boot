@@ -1,4 +1,4 @@
-package org.asura.example;
+package org.asura.restful.controller;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -106,9 +106,41 @@ class FileUploadControllerTest {
     }
 
     @Test
+    void singleUploadReturns500WhenDiskFails() {
+        // 磁盘满/无权限时 transferTo 抛 IOException，接口要回 500 且不泄露路径
+        ResponseEntity<String> response = controller.uploadFile(brokenFile("file", "a.txt"));
+
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
+        assertEquals("文件上传失败", response.getBody());
+    }
+
+    @Test
+    void multipleUploadKeepsSuccessfulOnesWhenOneFails() {
+        MockMultipartFile ok = new MockMultipartFile("files", "ok.txt", "text/plain", "ok".getBytes());
+
+        ResponseEntity<Map<String, Object>> response = controller.uploadMultipleFiles(
+                new MockMultipartFile[]{ok, brokenFile("files", "broken.txt")});
+
+        assertEquals(HttpStatus.MULTI_STATUS, response.getStatusCode());
+        assertEquals(1, ((List<?>) response.getBody().get("uploadedFiles")).size(),
+                "已成功的文件不能因为另一个失败而被回滚");
+        assertEquals(List.of("broken.txt"), response.getBody().get("failedFiles"));
+    }
+
+    @Test
     void multipleUploadRejectsEmptyArray() {
         ResponseEntity<Map<String, Object>> response = controller.uploadMultipleFiles(new MockMultipartFile[0]);
 
         assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+    }
+
+    /** 模拟落盘失败：transferTo 直接抛 IOException。 */
+    private static MockMultipartFile brokenFile(String fieldName, String filename) {
+        return new MockMultipartFile(fieldName, filename, "text/plain", "x".getBytes()) {
+            @Override
+            public void transferTo(Path dest) throws IOException {
+                throw new IOException("disk full");
+            }
+        };
     }
 }

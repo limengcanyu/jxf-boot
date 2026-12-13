@@ -1,5 +1,7 @@
-package org.asura.example;
+package org.asura.restful.controller;
 
+import org.asura.common.util.UlidGenerator;
+import org.asura.common.util.UuidV7Utils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,9 +20,9 @@ import java.util.Map;
  */
 @RestController
 @RequestMapping("/example")
-public class ExampleController {
+public class IdExampleController {
 
-    private static final Logger log = LoggerFactory.getLogger(ExampleController.class);
+    private static final Logger log = LoggerFactory.getLogger(IdExampleController.class);
 
     private static final DateTimeFormatter FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 

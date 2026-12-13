@@ -13,6 +13,12 @@
     <artifactId>asura-restful</artifactId>
 
     <dependencies>
+        <!-- 有序 ID 工具（UUID v7 / ULID），来自 asura-common -->
+        <dependency>
+            <groupId>io.github.jiangxingfeng</groupId>
+            <artifactId>asura-common</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <dependency>
             <groupId>org.asura.webmvc.deps</groupId>
             <artifactId>asura-webmvc-deps</artifactId>

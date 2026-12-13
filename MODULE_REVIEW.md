@@ -4368,6 +4368,42 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.36 asura-example 拆分：整个模块删除，能力归位（已完成）
+
+`asura-example` 是个"什么都有"的示例模块：8 个类里混了有序 ID 工具、traceId 过滤器、
+多个 controller、线程池配置和切面。它的问题不是写得差，而是**放错了地方**：
+`UlidGenerator` / `UuidV7Utils` 是可复用工具却锁在一个演示模块里，别的模块想用得先引一个可执行 jar；
+`TraceIdFilter` 属于日志横切，放在演示模块里没人知道有这能力。
+
+拆分前后的对应关系：
+
+| 原文件 | 去处 | 处理 |
+| :--- | :--- | :--- |
+| `UlidGenerator` + `UlidGeneratorTest`(6) | `asura-common` → `org.asura.common.util` | 搬，`asura-common` 补 `ulid-creator` 依赖 |
+| `UuidV7Utils` + `UuidV7UtilsTest`(5) | `asura-common` → `org.asura.common.util` | 搬，补 `java-uuid-generator` 依赖 |
+| `TraceIdFilter` | `asura-log` → `org.asura.log.trace` | 搬 + 新写 5 条测试；traceId 改用 `UlidGenerator`（26 字符、可按时间排序） |
+| `FileUploadController` + `FileUploadControllerTest`(8) | `asura-restful` → `org.asura.restful.controller` | 搬，路径穿越防护与 `@TempDir` 测试原样保留 |
+| `ExampleController` + `ExampleControllerTest`(3) | `asura-restful`，改名 `IdExampleController` | 搬，三个端点变 `/api/example/*`（restful 有 context-path） |
+| `LogAspect` | **删除** | `asura-basic` 的 `ControllerMethodAspect` 已演示同一件事（`@Around` + 出入参 + 异常走 `log.error`），再搬一份是重复 |
+| `AppConfig`（异步线程池） | **删除** | `asura-async` 的 `AsyncExecutorConfig` 已把 core/max/queue/prefix/`AbortPolicy` 做成可配置项，示例里的硬编码是它的退化版 |
+| 启动类 / `application*.yml` / `logback-spring.xml` / `Dockerfile` / `HELP.md` / `README.md` | 随模块删除 | 端口 8144 释放 |
+
+**删除，不是"先留着"**：根 `pom.xml` 的 `<modules>` 去掉 `asura-example`，目录整体移除。
+`asura-bom` 本来就没收录它，`asura-deploy` 也没引用它的镜像。
+
+依赖方向：`asura-log`、`asura-restful` 各新增一条对 `asura-common` 的依赖（都是库，无循环）。
+`asura-common` 从"零第三方 import"变成"只多两个 ID 库"，这是它作为工具模块的本职。
+顺带删掉 `asura-example` 里 **完全没用到** 的 `fastjson2` 依赖。
+
+测试与文档：原 22 条全部随代码搬走并跑通（common 26、log 19、restful 41），
+新增 `TraceIdFilterTest` 5 条，**总数 +5 不减少**。
+`ARCHITECTURE.md` 的模块表删掉 example 行、把能力写进 common / log / restful 三行；
+`TESTING.md` 里"文件 IO 与文件名安全测试参考样例"从 example 指到 `asura-restful` 的
+`FileUploadControllerTest`。
+
+**没做的事**：没有新建 `asura-web-basics` 之类的模块。仓库刚把 webmvc 相关能力收敛成 BOM，
+再为一个上传示例开新模块是反方向；`asura-restful` 本身就是"Web 接口规范"示例，扩容比新建更合适。
+
 ### 4.35 asura-postgresql：5.10% → 98.53%（已完成）
 
 这个模块原来只有 5 个 `*IT`（公司 CRUD、条件查询、员工事务、租户隔离）和 1 个 3 条的

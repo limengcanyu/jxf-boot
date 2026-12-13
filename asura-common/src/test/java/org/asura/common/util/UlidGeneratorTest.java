@@ -1,4 +1,4 @@
-package org.asura.example;
+package org.asura.common.util;
 
 import org.junit.jupiter.api.Test;
 
@@ -58,5 +58,20 @@ class UlidGeneratorTest {
     void rejectsMalformedUlid() {
         assertFalse(UlidGenerator.isValid("too-short"));
         assertFalse(UlidGenerator.isValid("IIIIIIIIIIIIIIIIIIIIIIIIII"));
+    }
+
+    @Test
+    void rejectsOverflowWhenFirstCharAbove7() {
+        // 26 个字符都合法，但 ULID 是 128 位塞进 130 位 Base32，首位只能 0-7；
+        // 8 开头属于溢出，ulid-creator 会抛 IllegalArgumentException，必须判成非法
+        assertFalse(UlidGenerator.isValid("8ZZZZZZZZZZZZZZZZZZZZZZZZZ"));
+    }
+
+    @Test
+    void rejectsIllegalAlphabet() {
+        // I / L / O / U 不在 Crockford 字母表里，ULID 里不会出现
+        assertFalse(UlidGenerator.isValid("01ARZ3NDEKTSV4RRFFQ69G5FAI"));
+        assertFalse(UlidGenerator.isValid("too-short"));
+        assertFalse(UlidGenerator.isValid(null));
     }
 }

@@ -220,7 +220,8 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
-- `asura-restful`：已整改完成，`PageSupportTest`(7) + `UserControllerTest`(12) + `OrderControllerTest`(11) 单元，
+- `asura-restful`：已整改完成，`PageSupportTest`(7) + `UserControllerTest`(12) + `OrderControllerTest`(11) + `FileUploadControllerTest`(8) + `IdExampleControllerTest`(3) 单元，
+  `FileUploadControllerTest` 用 `@TempDir` + `MockMultipartFile`，可作为"文件 IO 与文件名安全测试"的参考样例，
   `AsuraRestfulIT`(9) 集成。可作**"用例之间不许有顺序依赖"**的参考样例：
   整改前两个 controller 测试用 `@TestMethodOrder` + `static String createdUserId` 串成一条链，
   单跑第 2 条直接 404，而且第 6 条把 `HTTP 200 + body code 204` 这个自相矛盾的行为写进了断言。
@@ -586,7 +587,6 @@
   与 `spring-boot-restclient`，缺后者会报 `NoClassDefFoundError: RestTemplateBuilder`。
 - `asura-neo4j`：已整改完成，4 条纯单元 + 6 条集成，可作为"图数据库 + 容器基类"的参考样例。
 - `asura-temporal`：已整改完成，14 条纯单元（含 5 条 `TestWorkflowEnvironment` 进程内工作流测试），可作为"工作流/长流程 + 不启外部服务测试"的参考样例。
-- `asura-example`：已整改完成，22 条纯单元（含 8 条 `@TempDir` + `MockMultipartFile` 的上传测试），可作为"文件 IO 与文件名安全测试"的参考样例。
   关键点：①`@EnableNeo4jRepositories` 的包名写错不会报错，只表现为 `No qualifying bean`，
   而上下文照样能起（SDN 连接懒加载），极易误判成依赖缺失；②测试必须 `@BeforeEach` 清库 + 自造数据，
   原脚本靠执行顺序和库里已有 id（`findById(25L)`）才跑得通；③继承 `asura-test` 的

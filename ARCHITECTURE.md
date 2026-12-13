@@ -21,19 +21,18 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-common` | 无外部依赖（主代码零第三方 import） | 动态列表格的数据载体与三个纯函数（取列 / 表头 / 数据行）、`HttpUtils.encodeUtf8`；演示数据已移出到 `asura-fastexcel` |
+| `asura-common` | 仅两个 ID 库（ulid-creator、java-uuid-generator） | 动态列表格的数据载体与三个纯函数（取列 / 表头 / 数据行）、`HttpUtils.encodeUtf8`、有序 ID 工具 `UlidGenerator`（Crockford Base32，可反解时间）与 `UuidV7Utils`（48 位毫秒时间戳 + 随机位，生成即有序） |
 | `asura-basic` | Spring 基础能力 | 三组演示共用一个启动类：自定义注解 + 审计切面（枚举类型、慢调用告警）、四种 AOP 通知与 `@Order` 顺序、两层参数校验（含分组语义）与统一异常出口（端口 8174） |
 | `asura-configuration-processor` | Spring Boot 配置元数据 | `spring-boot-configuration-processor` 生成 `spring-configuration-metadata.json`（须在 pom 的 `annotationProcessorPaths` 里显式追加）；record 属性 + 线程池参数可验证（端口 8152） |
 | `asura-auto-configuration` | `spring-boot-autoconfigure` | 自定义自动配置示例：`AutoConfiguration.imports` 注册 + record 属性 + `@ConditionalOnProperty`/`@ConditionalOnMissingBean`；自动配置包刻意放在启动类扫描范围外（端口 8151） |
 | `asura-custom-starter` | `spring-boot-autoconfigure` | 可复用 starter 骨架：`@AutoConfiguration` + record 配置 + `acme.enabled` 开关 + 配置元数据，只依赖 autoconfigure 不引 web |
 | `asura-custom-starter-test` | 引用 `asura-custom-starter` | starter 的使用方示例：`ObjectProvider` 取可选 Bean、`ProblemDetail` 错误体、开关关闭返回 503（端口 8092） |
-| `asura-example` | Knife4j / SpringDoc | 通用示例：UUID v7 与 ULID、文件上传（防路径穿越）、traceId 贯穿的日志切面（端口 8144） |
 
 ### 2.3 Web 与接口层
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-restful` | Spring MVC、springdoc | RESTful 接口规范：统一响应体、统一异常出口（400/404/405/415/500）、`PageSupport` 分页越界返回空列表、`@JsonFormat` 修 `LocalDateTime`；文档换掉 knife4j（4.5.0 与 springdoc 3.x 不兼容导致 `/v3/api-docs` 500）改用官方 springdoc（端口 8141，context-path `/api`） |
+| `asura-restful` | Spring MVC、springdoc | RESTful 接口规范：统一响应体、统一异常出口（400/404/405/415/500）、`PageSupport` 分页越界返回空列表、`@JsonFormat` 修 `LocalDateTime`；文档换掉 knife4j（4.5.0 与 springdoc 3.x 不兼容导致 `/v3/api-docs` 500）改用官方 springdoc；另有文件上传（单/多文件、防路径穿越、部分失败返 207）与有序 ID 示例端点 `/example/id/*`（端口 8141，context-path `/api`） |
 | `asura-knife4j` | Knife4j 4.5.0（OpenAPI 3）、springdoc 3.2.1 | 演示 knife4j 在 Boot 4 上的可用边界：UI（`/doc.html`）与服务端增强分开看——`knife4j.enable=true` 时 `Knife4jOpenApiCustomizer` 按 springdoc 2.x 的方法描述符调用 `getGroupConfigs()`，`/v3/api-docs` 必然 `NoSuchMethodError`，故保持 false 只用 UI；同 url 四 method、五种参数绑定、`@ApiResponses`/`@Schema` 用法各一例（端口 8177） |
 | `asura-http-client` | RestTemplate、OkHttp 5 | HTTP 调用示例：单一启动类同开 HTTPS 9527 + 明文 8082；`Resource` 三种读法与路径穿越拦截；`TestRestTemplate` 集成验证（端口 9527/8082） |
 | `asura-sse` | Spring MVC SSE | 订单状态推送：连接注册、心跳保活、发送失败即注销、Last-Event-ID 断线补发（端口 8103） |
@@ -114,7 +113,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
 | `asura-monitor` | Actuator、Micrometer、Prometheus | 端点暴露策略（`dev` 全开 20 个 / `prod` 只留 `health,info,metrics,prometheus`）、自定义 `HealthIndicator` 与 `InfoContributor`、业务指标（端口 8156） |
-| `asura-log` | Micrometer、Logback | 请求耗时指标（`http.request.*`）、慢请求事件告警、按 key 脱敏的请求日志；`request.monitor.*` 配置（端口 8155） |
+| `asura-log` | Micrometer、Logback | 请求耗时指标（`http.request.*`）、慢请求事件告警、按 key 脱敏的请求日志、**traceId 贯穿**（`TraceIdFilter`：无上游时生成 ULID、有 `X-Trace-Id` 则沿用、finally 清 MDC）；`request.monitor.*` 配置（端口 8155） |
 | `asura-logstash` | logstash-logback-encoder | JSON 日志输出到 Logstash（TCP）；`dev` 只打控制台，`prd` 才发 Logstash，MDC 的 `traceId` 作为顶层字段（端口 8154） |
 | `asura-skywalking` | SkyWalking Toolkit 9.8 | 接入方式（`-javaagent`）+ 埋点 API（`@Trace`/`ActiveSpan`/`Wrapper`）+ `TraceIds` 三态自检（`AGENT_MISSING`/`NOT_INSTRUMENTED`/`TRACED`）与 `X-Trace-Id` 响应头。**agent 9.8 的 Spring MVC 插件只到 5.x，Boot 4 上自动埋点不生效，实测状态为 `NOT_INSTRUMENTED`**（端口 8175） |
 | `asura-arthas` | Arthas Spring Boot Starter 4.3.6 | 被诊断对象 + `sc/tt/trace/stack/thread` 命令清单，agent 只绑 `127.0.0.1`（端口 8091，与 `asura-redis` 共用；Arthas agent 3658 / 8563） |
