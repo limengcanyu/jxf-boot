@@ -1,0 +1,177 @@
+package org.asura.mongodb.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
+import org.asura.mongodb.domain.Product;
+import org.asura.mongodb.repository.ProductRepository;
+import org.bson.Document;
+import org.bson.types.Decimal128;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.aggregation.Aggregation;
+import org.springframework.data.mongodb.core.aggregation.AggregationResults;
+
+/**
+ * 商品服务：分页参数夹取、三级查询分支、聚合结果的三形态转换。
+ *
+ * <p>这里不用 {@code verify} 断言分页参数，而是用 {@code thenAnswer} 把入参记下来。
+ * 原因是 repository 接口上存在多个同名重载，verify 与 stub 很容易落到不同重载上
+ * （表现为 "zero interactions" 但实际调用过），捕获入参更可靠。
+ */
+class ProductServiceTest {
+
+    private final ProductRepository repository = mock(ProductRepository.class);
+    private final MongoTemplate mongoTemplate = mock(MongoTemplate.class);
+    private final ProductService service = new ProductService(repository, mongoTemplate);
+
+    private final AtomicReference<Pageable> lastPageable = new AtomicReference<>();
+
+    private void stubFindAll(Page<Product> page) {
+        when(repository.findAll(any(Pageable.class))).thenAnswer(inv -> {
+            lastPageable.set(inv.getArgument(0));
+            return page;
+        });
+    }
+
+    @Test
+    @DisplayName("create 会清空入参 id，避免调用方指定 id 覆盖已有文档")
+    void createClearsId() {
+        Product input = new Product("键盘", "外设", new BigDecimal("599.00"), 10, List.of("hot"));
+        input.setId("client-supplied");
+        when(repository.save(input)).thenAnswer(inv -> {
+            Product p = inv.getArgument(0);
+            p.setId("generated");
+            return p;
+        });
+
+        Product saved = service.create(input);
+
+        assertThat(saved.getId()).isEqualTo("generated");
+    }
+
+    @Test
+    @DisplayName("get 不存在时抛 ProductNotFoundException（带 404 注解）")
+    void getMissingThrows() {
+        when(repository.findById("missing")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.get("missing"))
+                .isInstanceOf(ProductService.ProductNotFoundException.class)
+                .hasMessageContaining("missing");
+    }
+
+    @Test
+    @DisplayName("search 无条件：走 findAll，价格倒序")
+    void searchWithoutFilters() {
+        Page<Product> page = new PageImpl<>(List.of());
+        stubFindAll(page);
+
+        Page<Product> returned = service.search(null, null, 0, 10);
+
+        assertThat(returned).isSameAs(page);
+        assertThat(lastPageable.get().getSort()).isEqualTo(Sort.by(Sort.Direction.DESC, "price"));
+    }
+
+    @Test
+    @DisplayName("search 只有分类：走 findByCategory")
+    void searchByCategoryOnly() {
+        Page<Product> page = new PageImpl<>(List.of());
+        when(repository.findByCategory(eq("外设"), any(Pageable.class))).thenAnswer(inv -> {
+            lastPageable.set(inv.getArgument(1));
+            return page;
+        });
+
+        assertThat(service.search("外设", null, 0, 10)).isSameAs(page);
+        assertThat(lastPageable.get().getSort()).isEqualTo(Sort.by(Sort.Direction.DESC, "price"));
+    }
+
+    @Test
+    @DisplayName("search 分类 + 最低价：走派生查询")
+    void searchByCategoryAndMinPrice() {
+        BigDecimal minPrice = new BigDecimal("100");
+        Page<Product> page = new PageImpl<>(List.of());
+        when(repository.findByCategoryAndPriceGreaterThanEqual(eq("外设"), eq(minPrice), any(Pageable.class)))
+                .thenAnswer(inv -> {
+                    lastPageable.set(inv.getArgument(2));
+                    return page;
+                });
+
+        assertThat(service.search("外设", minPrice, 0, 10)).isSameAs(page);
+        assertThat(lastPageable.get()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("空白分类按“无条件”处理，不查 category=\"\"")
+    void blankCategoryFallsBackToAll() {
+        Page<Product> page = new PageImpl<>(List.of());
+        stubFindAll(page);
+
+        assertThat(service.search("   ", new BigDecimal("1"), 0, 10)).isSameAs(page);
+        assertThat(lastPageable.get()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("page 负数夹到 0，size 夹到 1..100")
+    void pageAndSizeAreClamped() {
+        stubFindAll(new PageImpl<>(List.of()));
+
+        service.search(null, null, -5, 0);
+        assertThat(lastPageable.get().getPageNumber()).isZero();
+        assertThat(lastPageable.get().getPageSize()).isEqualTo(1);
+
+        service.search(null, null, 3, 5000);
+        assertThat(lastPageable.get().getPageNumber()).isEqualTo(3);
+        assertThat(lastPageable.get().getPageSize()).isEqualTo(100);
+    }
+
+    @Test
+    @DisplayName("按标签查询直接透传")
+    void findByTag() {
+        when(repository.findByTagsContaining("hot")).thenReturn(List.of());
+
+        assertThat(service.findByTag("hot")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("聚合：Decimal128 / Double / null 三种均价都要能转成 BigDecimal")
+    void statsHandlesAllAvgPriceShapes() {
+        @SuppressWarnings("unchecked")
+        AggregationResults<Document> results = mock(AggregationResults.class);
+        when(results.getMappedResults()).thenReturn(List.of(
+                new Document("_id", "外设").append("productCount", 2).append("totalStock", 15)
+                        .append("avgPrice", new Decimal128(new BigDecimal("599.50"))),
+                new Document("_id", "家具").append("productCount", 1).append("totalStock", 3)
+                        .append("avgPrice", 1899.0d),
+                new Document("_id", "赠品").append("productCount", 1).append("totalStock", 0)
+                        .append("avgPrice", null),
+                // 驱动版本不同时 $avg 可能直接给 BigDecimal，这条分支同样要走通
+                new Document("_id", "图书").append("productCount", 1).append("totalStock", 5)
+                        .append("avgPrice", new BigDecimal("59.90"))));
+        when(mongoTemplate.aggregate(any(Aggregation.class), eq("product"), eq(Document.class)))
+                .thenReturn(results);
+
+        List<ProductService.CategoryStats> stats = service.statsByCategory();
+
+        assertThat(stats).hasSize(4);
+        assertThat(stats.get(0).category()).isEqualTo("外设");
+        assertThat(stats.get(0).productCount()).isEqualTo(2);
+        assertThat(stats.get(0).totalStock()).isEqualTo(15);
+        assertThat(stats.get(0).avgPrice()).isEqualByComparingTo("599.50");
+        assertThat(stats.get(1).avgPrice()).isEqualByComparingTo("1899.0");
+        assertThat(stats.get(2).avgPrice()).isEqualByComparingTo("0");
+        assertThat(stats.get(3).avgPrice()).isEqualByComparingTo("59.90");
+    }
+}

@@ -26,6 +26,12 @@
 
         <!-- 测试基座：MongoDB 副本集容器基类（事务依赖副本集） -->
         <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
             <groupId>io.github.jiangxingfeng</groupId>
             <artifactId>asura-test</artifactId>
             <version>${project.version}</version>

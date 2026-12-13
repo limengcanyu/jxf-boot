@@ -4368,6 +4368,33 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.34 asura-mongodb：66.95% → 98.31%（已完成）
+
+4 个 IT（都要 Docker + 副本集）之下的单测是空的，所以 Web 层、服务层、领域对象全在裸奔。
+新增 4 个类 27 条（原有单测 0 → 28 条，含 IT 里的 1 条）：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `ProductServiceTest` | 9 | 三级查询分支（无条件 / 分类 / 分类+最低价）、空白分类回退、**page 负数夹 0、size 夹 1..100**、聚合的 Decimal128 / Double / BigDecimal / null 四种均价 |
+| `InventoryServiceTest` | 6 | 数量 ≤ 0 在查库前拦截、源不存在、库存不足、**目标不存在时源已扣减（确认 save 过一次，回滚靠事务）**、成功与"全部转走"边界 |
+| `ProductControllerTest` | 10 | 创建/查询/列表/标签/统计/转移六个端点；分页默认值；`minPrice` 按 BigDecimal 绑定、`minPrice=abc` → 400；缺参 400 |
+| `ProductTest` | 3 | 构造器自动填 `createdAt`、无参+setter 能完整还原（Mongo 反序列化路径）、`@Version` 必须是可空 Long |
+
+全仓回归：76 模块 BUILD SUCCESS，**1318 条单测零失败**（4.33 时 1290 条，本轮 +28）。
+模块 116/118，**只剩启动类 `main` 2 行**。
+
+**两个测试写法上的结论**：
+
+- 服务层不要用 `verify(repository).findAll(any(Pageable.class))` 断言分页参数。repository 接口上有多个同名重载，
+  verify 与 stub 容易落到不同重载，表现为"zero interactions"但实际调用过（本轮先踩了一次）。
+  改用 `thenAnswer` 把入参记进 `AtomicReference` 再断言，既不受重载影响，也能一次断言多个字段。
+- 列表接口返回 `Page<Product>`，**standalone MockMvc 会 500**：序列化 Page 依赖 Spring Data 的 Jackson 模块，
+  standalone 里没有。改用 `@WebMvcTest`（pom 补 `spring-boot-webmvc-test`），顺带证明了分页结构真能序列化。
+  另外 Spring Data 4 的 Page JSON 结构已不是 `pageable.pageNumber`，不要再按旧结构断言。
+
+**没有改生产代码**：库存转移的"回滚"只能靠副本集上的 `InventoryTransactionIT` 验证，
+单测只钉住"失败前不会写目标文档"和"边界允许转走全部库存"这两条业务约定。
+
 ### 4.33 asura-kafka：65.05% → 98.06%（已完成）
 
 16 个类 560 行，只有拓扑测试一个单测。缺口正好在"发消息、收消息、返回码"这条主链上：
