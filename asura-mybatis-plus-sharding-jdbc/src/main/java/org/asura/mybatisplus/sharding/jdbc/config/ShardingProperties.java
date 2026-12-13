@@ -73,7 +73,7 @@ public class ShardingProperties {
 
         private String url;
 
-        private String driverClassName = "org.h2.Driver";
+        private String driverClassName = "com.mysql.cj.jdbc.Driver";
 
         private String username;
 

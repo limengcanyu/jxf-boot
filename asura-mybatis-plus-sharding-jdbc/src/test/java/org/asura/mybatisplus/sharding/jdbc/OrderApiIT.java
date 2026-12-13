@@ -1,11 +1,13 @@
 package org.asura.mybatisplus.sharding.jdbc;
 
+import org.asura.mybatisplus.sharding.jdbc.testsupport.AbstractShardingIT;
 import org.asura.mybatisplus.sharding.jdbc.testsupport.HttpApi;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -13,11 +15,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * HTTP 层：下单、查询、分页、取消、错误码、分片落点。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@TestPropertySource(properties = {
-        "asura.sharding.data-sources.ds_0.url=jdbc:h2:mem:it_api_0;MODE=MySQL;DB_CLOSE_DELAY=-1",
-        "asura.sharding.data-sources.ds_1.url=jdbc:h2:mem:it_api_1;MODE=MySQL;DB_CLOSE_DELAY=-1"
-})
-class OrderApiIT {
+class OrderApiIT extends AbstractShardingIT {
+
+    @DynamicPropertySource
+    static void shardingProperties(DynamicPropertyRegistry registry) {
+        registerShardingDataSources(registry, "it_api");
+    }
 
     @LocalServerPort
     int port;

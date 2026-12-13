@@ -1,5 +1,6 @@
 package org.asura.mybatisplus.sharding.jdbc;
 
+import org.asura.mybatisplus.sharding.jdbc.testsupport.AbstractShardingIT;
 import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,7 +21,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -31,11 +33,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>断言用"前后差值"而不是绝对值，因为这些用例共享同一个 Spring 上下文和同一份内存库。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
-@TestPropertySource(properties = {
-        "asura.sharding.data-sources.ds_0.url=jdbc:h2:mem:it_route_0;MODE=MySQL;DB_CLOSE_DELAY=-1",
-        "asura.sharding.data-sources.ds_1.url=jdbc:h2:mem:it_route_1;MODE=MySQL;DB_CLOSE_DELAY=-1"
-})
-class ShardingRoutingIT {
+class ShardingRoutingIT extends AbstractShardingIT {
+
+    @DynamicPropertySource
+    static void shardingProperties(DynamicPropertyRegistry registry) {
+        registerShardingDataSources(registry, "it_route");
+    }
 
     @Autowired
     OrderService orderService;

@@ -4368,6 +4368,47 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.46 asura-mybatis-plus-sharding-jdbc：20.48% → 95.22%（已完成）
+
+原先把分片行为全压在三个 IT 上，单测只有 `Order` / `PageResult` / `OrderConverter` 共 12 条；
+配置类、服务层、控制器、仓储在单测口径里基本是 0。新增 12 个测试类、**49 条**，单测 12 → 61 条：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `WebApiTest` | 12 | 201 + `Location`、409、400 的 `errors` 三个字段、404/400 的 `detail`、**未预期异常只回"服务内部错误"不泄漏原始文案**、分页 `total`/`pages`、`/shards` 四张表、`count` 返回裸数字、取消幂等 |
+| `OrderRepositoryImplTest` | 8 | 插入时 id 必须为 null（否则分片层没机会生成雪花 ID）、mock `IPage` 验证归并后的 total、`selectCount` 返回 null 归零、`updateStatus` 只补 id+status |
+| `OrderServiceTest` | 7 | 单号重复先拦再写、查重命中才插、404 翻译、取消只在非终态时写库、终态幂等不写 |
+| `PhysicalDataSourceRegistryTest` | 6 | 建池失败带库名、未知库名不碰 JDBC、数行数读取第一列、JDBC 异常包装、close 逐个关池、建表失败报哪个库 |
+| `ShardingDataSourceConfigurationTest` | 3 | 物理库 Bean 透传失败、逻辑库从 classpath 规则建出来（用空规则文件，不连库）、规则文件缺失抛 IOException |
+| `ShardingPropertiesTest` / `PersistenceConfigTest` | 3+1 | 默认值与规则文件对齐、驱动默认 `com.mysql.cj.jdbc.Driver`；分页拦截器在防全表更新之前，方言是 MySQL |
+| `CreateOrderCommandTest` / `OrderStatusTest` / `AsuraShardingJdbcApplicationTest` | 4+1+1 | 三个必填参数的边界；只有 CANCELLED 是终态；`main` 静态 mock |
+
+覆盖率 **279/293 = 95.22%**。剩下 14 行全在 `PhysicalDataSourceRegistry` 的"建池成功 + 建表成功"路径，
+必须有真库，交给 IT；单测用 mock 的 Druid 连接守住了数行数、关池、建表失败三个分支。
+
+**同批：H2 换成真实 MySQL（一个实例、两个 database）。** 分片节点 `ds_0` / `ds_1` 落在同一实例的
+`asura_shard_0` / `asura_shard_1`，这与"两台机器"在分片层等价，规则文件不用改。改动：
+
+- `pom.xml`：去 `h2`，加 `mysql-connector-j`（runtime）、`asura-test`（test）、`spring-boot-webmvc-test`（test）。
+- `application.yaml`：两个物理库改 `${DB_SHARD_0_URL:...asura_shard_0?createDatabaseIfNotExist=true...}`，
+  账号走 `DB_USERNAME`/`DB_PASSWORD`，驱动 `com.mysql.cj.jdbc.Driver`。
+- `sharding-rules.yaml`：列名从 `ORDER_ID`/`USER_ID` 全部改小写——MySQL 的列就是小写，
+  写成大写会报 "Inline sharding algorithms expression ... and sharding column 'order_id' do not match"。
+- `db/schema.sql`：`CREATE INDEX IF NOT EXISTS`（H2 方言）改成建表内联 `KEY`；时间列 `TIMESTAMP` → `DATETIME(6)`。
+- `PersistenceConfig` 分页方言 `DbType.H2` → `DbType.MYSQL`（真缺陷：方言错了，分页改写按 H2 语法生成）；
+  `ShardingProperties.PhysicalDataSource` 的默认驱动同步改掉。
+- 新增 `testsupport/AbstractShardingIT`：JVM 级单例 `mysql:8.4`（root + `MYSQL_ROOT_HOST=%`，
+  因为 `createDatabaseIfNotExist` 要 CREATE 权限；`--innodb-use-native-aio=0` 防 macOS 多容器 AIO 抢槽），
+  `registerShardingDataSources(registry, dataset)` 按 dataset 起 `it_route_0/1`、`it_api_0/1`、`it_tx_0/1`。
+- 三个 IT 删掉 `@TestPropertySource` 的 H2 串，改 `extends AbstractShardingIT`。
+
+踩坑记录（可复用）：① `DruidDataSource.getConnection()` 返回的是 `DruidPooledConnection`，
+单测 mock 必须用它，mock `java.sql.Connection` 会编译不过；② 用"连不上的 URL"测建池失败会挂住——
+Druid 后台建连线程一直重试，`getConnection()` 默认无限等；改成"不存在的驱动"，`init()` 立刻抛
+`SQLException`，用例秒过且不留线程；③ 分片规则里的列名大小写跟物理库走，H2 大写、MySQL 小写，
+这条从 H2 迁过来必踩；④ IT 资源要按 dataset 分库名，否则同实例下三个 IT 互相看到对方的表，
+"前后差值"断言会串数。
+
 ### 4.45 asura-mybatis-plus-druid-dynamic-datasource：5.78% → 100%（已完成）
 
 34 个 main 类里只有领域 `TenantUser` 和 `TenantContext` 被 6 条测试摸到；租户注册表、建库脚本、

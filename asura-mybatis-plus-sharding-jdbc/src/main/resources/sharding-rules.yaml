@@ -1,9 +1,7 @@
 # 分片规则。物理数据源由 Spring 的 Druid 池提供（见 application.yaml），这里只写规则。
 #
-# 列名全大写是 H2 的缘故：H2 把未加引号的标识符统一转大写，而 ShardingSphere 用物理列名
-# 校验 Inline 表达式里的列名，写成小写会直接报
-#   "Inline sharding algorithms expression 't_order_${order_id % 2}' and sharding column 'ORDER_ID' do not match"
-# 换 MySQL 时把 ORDER_ID/USER_ID 改回 order_id/user_id 即可。
+# 列名必须与物理库里的真实列名大小写一致：ShardingSphere 用物理列名校验 Inline 表达式，
+# 写成 ORDER_ID 会报 "Inline sharding algorithms expression ... and sharding column 'order_id' do not match"。
 databaseName: sharding_db
 rules:
   - !SHARDING
@@ -12,14 +10,14 @@ rules:
         actualDataNodes: ds_${0..1}.t_order_${0..1}
         tableStrategy:
           standard:
-            shardingColumn: ORDER_ID
+            shardingColumn: order_id
             shardingAlgorithmName: t_order_inline
         keyGenerateStrategy:
-          column: ORDER_ID
+          column: order_id
           keyGeneratorName: snowflake
     defaultDatabaseStrategy:
       standard:
-        shardingColumn: USER_ID
+        shardingColumn: user_id
         shardingAlgorithmName: database_inline
     defaultTableStrategy:
       none:
@@ -27,11 +25,11 @@ rules:
       database_inline:
         type: INLINE
         props:
-          algorithm-expression: ds_${USER_ID % 2}
+          algorithm-expression: ds_${user_id % 2}
       t_order_inline:
         type: INLINE
         props:
-          algorithm-expression: t_order_${ORDER_ID % 2}
+          algorithm-expression: t_order_${order_id % 2}
     keyGenerators:
       snowflake:
         type: SNOWFLAKE

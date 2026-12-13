@@ -7,7 +7,7 @@
 主键策略、`selectById` 的广播、分页的归并、全表 update 的放大、以及一个 `@Transactional` 到底管住了几个库。
 每一条都在 IT 里用 SQL 日志或行数差值钉住了。
 
-端口 `8110`，两个 H2 内存库，启动约 5.2 秒。
+端口 `8110`，两个真实 MySQL 库（同一实例的 `asura_shard_0` / `asura_shard_1`），一个 Docker 实例即可跑起来。
 
 ## 1. 它演示了什么
 
@@ -52,10 +52,18 @@ org/asura/mybatisplus/sharding/jdbc
 
 ## 3. 启动与接口
 
+先起一个 MySQL（两个库由连接串的 `createDatabaseIfNotExist` 自动创建，所以账号要有 CREATE 权限）：
+
+```bash
+docker run -d --name asura-sharding-mysql -e MYSQL_ROOT_PASSWORD=PassW0rd321 -p 3306:3306 mysql:8.4
+```
+
 ```bash
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -DskipTests=true package
 java -jar asura-mybatis-plus-sharding-jdbc/target/asura-mybatis-plus-sharding-jdbc-1.3.0-SNAPSHOT.jar
 ```
+
+连接串与账号都可以覆盖：`DB_SHARD_0_URL`、`DB_SHARD_1_URL`、`DB_USERNAME`、`DB_PASSWORD`。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -113,13 +121,13 @@ pool properties 而 NPE，不要用。
    `dataSourcePoolProperties.getConnectionPropertySynonyms().getStandardProperties().get("url")` 并直接 `.toString()`；
    Hikari 的 `jdbcUrl` 被判为非标准属性，map 里没有 `url` 键 → `NullPointerException`。
    Druid 和 `org.h2.jdbcx.JdbcDataSource` 都能被正确识别，这里统一用 Druid。
-2. **H2 连接串绝不能带 `DATABASE_TO_LOWER=TRUE`**。带上之后 ShardingSphere 读 H2 元数据按大写 schema 名过滤，
-   得到 `schemas=[sharding_db]` 但 `tables=[]`，执行时 `TableNotFoundException`。
-   本模块刻意不带（其它模块的 H2 串都带，抄过来就踩雷）。
-3. **H2 标识符是大写，分片表达式必须写大写**。`shardingColumn: ORDER_ID`、
-   `actualDataNodes: ds_${0..1}.t_order_${0..1}`、表达式 `t_order_${ORDER_ID % 2}`，
-   写成小写会报 "Inline sharding algorithms expression ... and sharding column 'ORDER_ID' do not match"。
-   换 MySQL 时要改回小写。
+2. **分片规则里的列名必须和物理库里的真实列名同大小写**。MySQL 的列是小写，
+   所以 `shardingColumn: order_id`、表达式 `t_order_${order_id % 2}`、`ds_${user_id % 2}`。
+   写成 `ORDER_ID` 会报 "Inline sharding algorithms expression ... and sharding column 'order_id' do not match"；
+   H2 时代反过来（必须大写），从 H2 迁过来最容易漏改。
+3. **MySQL 不支持 `CREATE INDEX IF NOT EXISTS`**。`db/schema.sql` 里索引改成了建表内联的 `KEY`，
+   否则第二个物理库执行建表脚本时直接语法错误。时间列用 `DATETIME(6)` 存 `Instant`，
+   避免 `TIMESTAMP` 的时区换算在分片归并后被复制一次。
 4. **MP 的 `@TableId` 必须显式给列名**：`@TableId(value = "order_id", type = IdType.AUTO)`。
    只写 `type = IdType.AUTO` 时 MP 生成 `SELECT id, order_no ...`，直接 `Unknown column 'id'`。
    用 `AUTO` 而不是默认 `ASSIGN_ID`，是为了让 MP 不往 INSERT 里塞自己造的雪花 ID，
@@ -133,19 +141,29 @@ pool properties 而 NPE，不要用。
 ## 7. 测试
 
 ```bash
-# 单元测试（12 条，不启 Spring）
-mvn -B -pl asura-mybatis-plus-sharding-jdbc -am test
-#   OrderTest 6 / PageResultTest 3 / OrderConverterTest 3
+# 单元测试（61 条，不启 Spring、不碰数据库）
+mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（17 条，起 Spring、真实分片、真实 HTTP）
-mvn -B -pl asura-mybatis-plus-sharding-jdbc -am verify -Pintegration
+# 集成测试（17 条，Testcontainers 起 mysql:8.4，真实分片、真实 HTTP）
+mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 #   ShardingRoutingIT 8 / OrderApiIT 8 / ShardTransactionIT 1
+
+# 覆盖率（行覆盖 279/293 = 95.22%）
+mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
 ```
 
-- 路由类断言一律用"前后行数差值"（`before` 快照），因为这些用例共享同一个 Spring 上下文和同一份内存库；
+单测分布：`OrderTest` 6、`OrderStatusTest` 1、`PageResultTest` 3、`CreateOrderCommandTest` 4、
+`OrderConverterTest` 3、`OrderRepositoryImplTest` 8、`OrderServiceTest` 7、`ShardInspectionServiceTest` 2、
+`ShardTransactionServiceTest` 1、`WebApiTest` 12、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
+`PhysicalDataSourceRegistryTest` 6、`ShardingDataSourceConfigurationTest` 3、`AsuraShardingJdbcApplicationTest` 1。
+
+剩下 14 行未覆盖的全是 `PhysicalDataSourceRegistry` 的"建池成功 + 建表成功"路径——那必须有真库，
+由 `*IT` 验证；单测用 mock 的 Druid 连接守住数行数、关池、建表失败这几个分支。
+
+- 路由类断言一律用"前后行数差值"（`before` 快照），因为这些用例共享同一个 Spring 上下文和同一个容器库；
   单条断言绝对值会在跑第二条时失效。
-- 三个 IT 各自用独立的库名（`it_route_0/1`、`it_api_0/1`），但 `ShardingRoutingIT` 与 `ShardTransactionIT`
-  配置相同，会复用同一个上下文，所以 transaction 那条也只能用差值。
+- 三个 IT 各自用独立的库名（`it_route_0/1`、`it_api_0/1`、`it_tx_0/1`），互不干扰；容器是 JVM 级单例，
+  由 `AbstractShardingIT` 统一启动，Docker 不可用时回落到本机 3306。
 - `OrderApiIT` 用 `RANDOM_PORT` + `HttpApi` 打真实 HTTP，覆盖 201/409/400/404/分页/取消幂等/分布接口。
 
 ## 8. 上生产前要补的

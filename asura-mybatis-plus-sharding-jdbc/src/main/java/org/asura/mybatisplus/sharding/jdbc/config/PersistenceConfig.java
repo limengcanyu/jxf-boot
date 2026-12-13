@@ -23,7 +23,7 @@ public class PersistenceConfig {
     public MybatisPlusInterceptor mybatisPlusInterceptor() {
         MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();
         // 分页方言要和物理库一致，ShardingSphere 再按它做归并改写
-        interceptor.addInnerInterceptor(new PaginationInnerInterceptor(DbType.H2));
+        interceptor.addInnerInterceptor(new PaginationInnerInterceptor(DbType.MYSQL));
         // 全表 update/delete 直接拦掉：分片后一条全表写会放大成 N 个库 × M 张表
         interceptor.addInnerInterceptor(new BlockAttackInnerInterceptor());
         return interceptor;
