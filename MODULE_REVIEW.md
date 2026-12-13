@@ -4336,6 +4336,38 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 `asura-elasticsearch` 剩余 2 行是启动类，`asura-temporal` 剩余 29 行是 `TemporalConfig` 与启动类，
 `asura-resilience`/`asura-camunda` 剩余主要在 5 个演示 controller 与引擎胶水代码——都不值得为数字去写。
 
+### 4.29 asura-flowable：70.66% → 95.35%（已完成，提交 `ddfc54c2`）
+
+这个模块起点比其他"0%"模块高，因为 delegate/listener 已经被 IT 带出来了；缺口集中在三个 service、
+三个 controller 和异常处理器上。新增 70 条（模块单测从 7 条到 77 条）：
+
+| 测试类 | 条数 | 覆盖的行为 |
+| :--- | :--- | :--- |
+| `WorkflowTaskServiceTest` | 15 | 分页校验前置、9 个查询条件的落点、claimed 双向、签收冲突 → 409、action → `approved` 变量、委派意见前缀 |
+| `ProcessDefinitionServiceTest` | 11 | BPMN **真解析**：合法 / 脏 XML / 无 process / 非 executable 四条路径，部署失败 → 400，挂起激活的状态守卫 |
+| `ProcessInstanceServiceTest` | 12 | 运行中与历史表回退、变量读写、已结束实例操作 → 409 而非 404、终止默认原因 |
+| `ProcessDiagramServiceTest` | 7 | 空流 / NPE / IOException 都包成 500，实例图把活动节点传给生成器 |
+| `FlowableWebApiTest` | 25 | 201 + Location、204、ProblemDetail 的 `code`、字段错误摊平、图像接口 `image/png` |
+
+全仓回归：76 模块 BUILD SUCCESS，**1157 条单测零失败**（4.28 时 1087 条，本轮 +70）。
+
+`ProcessDefinitionService.deploy` 是这次唯一没 mock 解析器的地方：`BpmnXMLConverter` 是纯 POJO，
+传真实 XML 就能走到四个分支，比 mock 出 `BpmnModel` 更接近线上行为。
+
+**修一个缺陷（`ddfc54c2` 含）**：`ApiExceptionHandler` 里挂了 `@ExceptionHandler(Exception.class)` 兜底，
+但它抢在 Spring 默认处理之前，把三类"请求本身写错"也变成了 500：
+
+- 缺必填 `@RequestParam`（`MissingServletRequestParameterException`）
+- 参数类型不匹配（`page=abc` → `MethodArgumentTypeMismatchException`）
+- 请求体不是合法 JSON（`HttpMessageNotReadableException`）
+
+调用方看到 500 会当服务故障去重试和告警，实际只是请求写错。已补两个显式 handler 返回
+400 + `INVALID_REQUEST`，并用三条用例钉住。
+
+**横切发现（未动，列为待办）**：全仓有 25 个模块挂了 `@ExceptionHandler(Exception.class)` 兜底，
+其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
+不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
