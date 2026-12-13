@@ -4368,6 +4368,56 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.41 asura-rabbitmq：15.91% → 98.89%（已完成）
+
+23 个 main 类里只有拓扑声明与幂等存储有单测，最该测的 `ReliablePublisher`（等 confirm、判退回）、
+三个监听器、异常翻译表全是 0。新增 15 个测试类、**61 条**：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `ReliablePublisherTest` | 7 | ack 后才返回，消息头写 messageId + PERSISTENT；nack → 异常；确认超时按 `publish-timeout` 抛出；confirm future 异常完成保留 cause；`AmqpException` 包装；**ack 但被退回 → `MessageNotRoutableException`**；等待被中断时保留中断标志 |
+| `OrderControllerWebTest` | 7 | `@WebMvcTest`：下单 202；字段非法 400 且列 `field: message`；**坏 JSON 400**；**缺必填参数 400**；**方法不支持 405**；订单不存在 404；广播成功回 messageId、失败 503 |
+| `ApiExceptionHandlerTest` | 7 | 404/503（两种发布异常）/400（校验、坏 JSON、缺参、类型不匹配）/405/500 通用文案不泄漏细节；detail 为 null 时回落标题 |
+| `OrderServiceTest` | 5 | 先落库再发 `order.created`，消息体是 `OrderMessage` 而非实体；发布失败向上抛；查不到 404；库存结果推进状态、未知订单安静跳过；clear |
+| `OrderCreatedListenerTest` | 4 | 成功发库存结果并记幂等键；重复投递跳过；非法数量抛异常且不标记；发结果失败不标记（重试能重跑） |
+| `StockResultListenerTest` | 4 | 成功/失败各推进对应状态；重复跳过；状态推进异常时不落幂等键 |
+| `NoticeListenerTest` | 3 | 邮件/推送各记一份；`received()` 是不可变副本；clear |
+| `OrderControllerTest` | 3 | 直接调控制器：202 注解、详情透传 404、广播走 fanout 空路由键 |
+| `RabbitTopologyConfigTest` | +5 | 四条绑定（订单/死信/库存/fanout）的交换机-队列-路由键；12 个常量两两不重复 |
+| `RabbitTemplateConfigTest` | 2 | 必须开 mandatory；confirm/returns 回调真的注册且三条路径可安全执行（含 correlation 为 null） |
+| `RabbitConverterConfigTest` | 3 | 用 Jackson JSON 而非 JDK 序列化；`org.asura.rabbitmq.domain` 在可信包内、消息原样往返；写出 `__TypeId__` |
+| `AsuraRabbitPropertiesTest` | 2 | `bindOrCreate` 走真实绑定，验证 `@DefaultValue("3s")` 生效；`500ms`/`3s` 解析 |
+| `DomainModelTest` / `BusinessExceptionsTest` / `AsuraRabbitmqApplicationTest` / `IdempotencyStoreTest` | 3+3+2+1 | `withStatus` 不可变更新；异常文案与 cause；启动类扫配置；**过期记录按 24h 清理** |
+
+覆盖率 **178/180 = 98.89%**，只剩启动类 `main` 两行。
+
+**修掉一个真实缺陷：框架的客户端错误被兜底成 500。** `ApiExceptionHandler` 只有
+`@ExceptionHandler(Exception.class)` 兜底，于是坏 JSON、缺必填查询参数、路径参数类型不对、
+请求方法不支持全部返回 500 + "服务内部错误"。调用方看到 500 会以为服务端故障而重试，
+但问题在请求本身，重试多少次都一样。已补两条映射：`HttpMessageNotReadableException` /
+`MissingServletRequestParameterException` / `MethodArgumentTypeMismatchException` → 400，
+`HttpRequestMethodNotSupportedException` → 405；真正的未知异常仍然 500，但对外只给通用文案。
+`OrderControllerWebTest` 里这四条用例就是回归闸门。
+
+另外给 `pom.xml` 补了 `spring-boot-webmvc-test`（test scope）：Boot 4 把 `@WebMvcTest` 从
+`starter-test` 拆了出去，不引入就编译不过。
+
+**写这层踩到的四个坑**：
+
+1. **`ArgumentCaptor` 不能用来接 `doAnswer` 里的实参**。在 answer 中 `captor.capture(...)` 之后
+   再 `getValue()`，会抛 `MockitoException: No argument value was captured!`——captor 只在
+   `verify()` 里生效。要留存实参就用 `AtomicReference` 自己接。
+2. **`@ResponseStatus` 的 `code()` 反射读不到别名**。注解上写的是 `@ResponseStatus(HttpStatus.ACCEPTED)`，
+   但直接 `getAnnotation(ResponseStatus.class).code()` 返回默认值 500（`value`/`code` 的别名关系
+   由 Spring 合成注解解决，原生反射看不到）。断言要读 `value()`。
+3. **Boot 4 的 `Binder.bind(...)` 在完全没有配置项时返回 empty**，`@DefaultValue` 根本没机会生效；
+   测默认值必须用 `bindOrCreate`。`MapConfigurationPropertySource` 也不再是 core `PropertySource`，
+   直接 `new Binder(new MapConfigurationPropertySource(map))` 即可（可变参数构造器）。
+4. **`@WebMvcTest` 跑过的控制器方法，JaCoCo 可能仍报未覆盖**。同一次构建里 `create`/`broadcast`
+   的行是绿的，只有 `get` 的行是红的，而 `verify(orderService).require("ghost")` 又确实通过。
+   不去猜原因，直接补一个不起 MVC 的 `OrderControllerTest` 调用控制器方法——行覆盖立刻正常，
+   顺带把"202 注解"和"fanout 空路由键"这两件 MVC 断言不方便表达的事也钉住了。
+
 ### 4.40 asura-sse：14.07% → 98.89%（已完成）
 
 23 个 main 类里只有三块在被单测碰到：`ConnectionRegistry`、`EventReplayBuffer`、`ClientConnection`。

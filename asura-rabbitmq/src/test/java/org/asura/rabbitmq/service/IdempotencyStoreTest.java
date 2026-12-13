@@ -2,8 +2,12 @@ package org.asura.rabbitmq.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * 幂等存储的纯单元测试。
@@ -40,5 +44,21 @@ class IdempotencyStoreTest {
         store.markProcessed(null);
         store.markProcessed("  ");
         assertThat(store.size()).isZero();
+    }
+
+    @Test
+    @DisplayName("超过 24 小时的记录会被清理：内存实现不能无限长")
+    @SuppressWarnings("unchecked")
+    void staleEntriesArePurged() {
+        Map<String, Instant> processed = (Map<String, Instant>) ReflectionTestUtils.getField(store, "processed");
+        processed.put("stale", Instant.now().minus(java.time.Duration.ofHours(25)));
+        processed.put("fresh", Instant.now());
+        // 把 lastPurge 拨回 11 分钟前，下一次查询就会触发清理
+        ReflectionTestUtils.setField(store, "lastPurge",
+                new AtomicLong(System.currentTimeMillis() - java.time.Duration.ofMinutes(11).toMillis()));
+
+        assertThat(store.isProcessed("another")).isFalse();
+
+        assertThat(processed).doesNotContainKey("stale").containsKey("fresh");
     }
 }
