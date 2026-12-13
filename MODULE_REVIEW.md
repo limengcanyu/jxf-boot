@@ -4368,6 +4368,33 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 其中多数没有处理上面三类异常——同一份缺陷在别处大概率也存在。这次只改 `asura-flowable` 一个，
 不批量改：每个模块的兜底文案和错误码形状不同，得逐个模块按自己的语义补，避免一改 25 处引入新的行为差异。
 
+### 4.30 asura-modulith-structure：67.92% → 98.11%（已完成，提交 `9eb7ac1f`）
+
+这个模块不是"结构校验工具"，而是 **Spring Modulith 三模块示例**（user / inventory / order + 事件驱动），
+之前判断有误。缺口集中在 user 模块、库存与订单的数据访问、结算监听器和异常处理器。新增 34 条：
+
+| 测试类 | 条数 | 要点 |
+| :--- | :--- | :--- |
+| `UserRepositoryTest` + `InventoryRepositoryTest` | 4 + 3 | **跑真实 H2**（`MODE=MySQL`），复用 `db/schema.sql` 同一份 DDL |
+| `UserServiceTest` | 6 | 重名前置拦截、显示名留空回落用户名、插入后查不到显式报错 |
+| `InventoryServiceTest` | 6 | 库存不足返回 `reserved=false` 而不是抛异常——抛异常会让事件监听器反复重投 |
+| `OrderSettlementListenerTest` | 4 | 只从 `PENDING` 迁移、拒绝原因带"需要多少/可用多少" |
+| `ModulithWebApiTest` | 7 | 201、字段校验 `errors` 列表、坏 JSON 400、404/409 |
+| `ApiExceptionHandlerTest` | 4 | 四类业务异常的状态与标题 |
+
+全仓回归：76 模块 BUILD SUCCESS，**1191 条单测零失败**（4.29 时 1157 条，本轮 +34）。
+
+**这一层的写法选择**：两个 repository 不 mock `JdbcClient`。SQL 拼错、列名写错、自增主键取不到，
+mock 一个都发现不了，而这是数据访问层唯一的价值。真实 H2 每个用例一个独立库（URL 带随机后缀），
+建表直接跑 `classpath:db/schema.sql`，和线上同一份 DDL——这也是 4.29 那个"400 被抬成 500"缺陷
+在别处没被发现的原因：那些模块的 web 层从来没有跑过真实 HTTP 语义。
+
+**这个模块的异常处理器是正确形态的参照**：继承 `ResponseEntityExceptionHandler`、没有
+`Exception.class` 兜底，坏 JSON 与字段校验都有专门文案。后续给 4.29 那 25 个模块补 400 时，
+可以直接照这个形状改。
+
+剩余 4 行：启动类 2 行 + 两个 repository 的"主键为 null"防御分支各 1 行，不测。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
