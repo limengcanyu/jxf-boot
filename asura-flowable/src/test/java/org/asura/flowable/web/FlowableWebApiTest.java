@@ -129,6 +129,16 @@ class FlowableWebApiTest {
     }
 
     @Test
+    @DisplayName("GET /api/tasks/{id}：返回任务详情")
+    void getTask() throws Exception {
+        when(taskService.get("t1")).thenReturn(taskView("t1"));
+
+        mvc.perform(get("/api/tasks/t1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.taskId").value("t1"));
+    }
+
+    @Test
     @DisplayName("任务不存在 → 404 + 业务错误码")
     void taskMissingBecomes404() throws Exception {
         when(taskService.get("nope")).thenThrow(new TaskNotFoundException("nope"));
@@ -223,6 +233,17 @@ class FlowableWebApiTest {
     }
 
     @Test
+    @DisplayName("GET /api/process-definitions/{id}：返回定义详情")
+    void getDefinition() throws Exception {
+        when(definitionService.get("pd-1")).thenReturn(new ProcessDefinitionView(
+                "pd-1", "leave", "请假流程", 1, null, "dep-1", "leave.bpmn20.xml", false, NOW));
+
+        mvc.perform(get("/api/process-definitions/pd-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.processDefinitionId").value("pd-1"));
+    }
+
+    @Test
     @DisplayName("部署成功是 201，Location 指向新定义")
     void deployReturnsCreatedWithLocation() throws Exception {
         when(definitionService.deploy(any())).thenReturn(definitionView("pd-9"));
@@ -275,6 +296,16 @@ class FlowableWebApiTest {
     }
 
     // ---------------- 流程实例 ----------------
+
+    @Test
+    @DisplayName("GET /api/process-instances/{id}/variables：返回变量表")
+    void getInstanceVariables() throws Exception {
+        when(instanceService.getVariables("pi-1")).thenReturn(Map.of("days", 2));
+
+        mvc.perform(get("/api/process-instances/pi-1/variables"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.days").value(2));
+    }
 
     @Test
     @DisplayName("发起实例是 201，Location 指向实例，body 带状态")

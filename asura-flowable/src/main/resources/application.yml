@@ -5,7 +5,7 @@ spring:
   application:
     name: asura-flowable
   profiles:
-    # 默认走 dev（内存 H2），线上用 --spring.profiles.active=prod 并把数据源指向真实库
+    # 默认走 dev（本机真实 MySQL），线上用 --spring.profiles.active=prod 并把数据源指向真实库
     default: dev
 
 flowable:

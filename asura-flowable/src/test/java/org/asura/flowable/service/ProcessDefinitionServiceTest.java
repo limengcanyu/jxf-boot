@@ -244,4 +244,16 @@ class ProcessDefinitionServiceTest {
         service.activate("pd-2");
         verify(repositoryService).activateProcessDefinitionById(eq("pd-2"), eq(true), eq(null));
     }
+
+    @Test
+    @DisplayName("按 id 取定义：存在时转成视图")
+    void getById() {
+        ProcessDefinition definition = mock(ProcessDefinition.class);
+        when(query.singleResult()).thenReturn(definition);
+        ProcessDefinitionView view = new ProcessDefinitionView(
+                "pd-1", "leave", "请假流程", 1, null, "dep-1", "leave.bpmn20.xml", false, null);
+        when(converter.toView(definition)).thenReturn(view);
+
+        assertThat(service.get("pd-1")).isEqualTo(view);
+    }
 }

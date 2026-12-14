@@ -29,9 +29,10 @@
             <artifactId>flowable-spring-boot-starter</artifactId>
         </dependency>
 
+        <!-- 真实 MySQL：dev 连本机库，IT 由 Testcontainers 起同版本实例 -->
         <dependency>
-            <groupId>com.h2database</groupId>
-            <artifactId>h2</artifactId>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
             <scope>runtime</scope>
         </dependency>
 
@@ -40,6 +41,27 @@
             <artifactId>spring-boot-webmvc-test</artifactId>
             <scope>test</scope>
         </dependency>
+
+        <!-- Testcontainers 基座（MySQLContainer）与 Wait.until -->
+        <dependency>
+            <groupId>io.github.jiangxingfeng</groupId>
+            <artifactId>asura-test</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
+
+    <build>
+        <plugins>
+            <!-- Flowable 引擎的库表探测在同一 JVM 内连第二个库时会误判，测试类各自 fork -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <reuseForks>false</reuseForks>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
 
 </project>

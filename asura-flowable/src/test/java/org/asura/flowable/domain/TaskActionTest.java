@@ -11,6 +11,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 class TaskActionTest {
 
     @Test
+    @DisplayName("动作码：approve/reject")
+    void codes() {
+        org.assertj.core.api.Assertions.assertThat(TaskAction.APPROVE.getCode()).isEqualTo("approve");
+        org.assertj.core.api.Assertions.assertThat(TaskAction.REJECT.getCode()).isEqualTo("reject");
+    }
+
+    @Test
     @DisplayName("approve / reject 解析成对应动作，并带上 BPMN 需要的 approved 取值")
     void parseKnownActions() {
         assertThat(TaskAction.fromCode("approve")).contains(TaskAction.APPROVE);

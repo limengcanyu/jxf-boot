@@ -383,9 +383,9 @@
 - `asura-elasticsearch`：已整改完成，`ProductMappingTest`（3 条单元，只校验注解，不需要 Docker）+
   `ProductSearchIT`（8 条集成，`AbstractElasticsearchIntegrationTest`），可作为"mapping 契约测试"的参考样例：
   索引名、Text/Keyword 分工、日期格式都用断言钉住，改错立刻红。
-- `asura-flowable`：已整改完成，`PageResultTest`/`TaskActionTest`（7 条单元）+ `FlowableProcessIT`（10 条行为）+
-  `ProcessApiIT`（6 条 HTTP，`@SpringBootTest` + `@AutoConfigureMockMvc` 全上下文），
-  可作为"流程行为测试"与"不要用 `@WebMvcTest` 切片"的参考样例：流程用内存 H2，不需要容器；
+- `asura-flowable`：已整改完成，110 条单元 + `FlowableProcessIT`（10 条行为）+
+  `ProcessApiIT`（6 条 HTTP，`@SpringBootTest` + `@AutoConfigureMockMvc` 全上下文），行覆盖 100%，
+  可作为"流程行为测试"与"不要用 `@WebMvcTest` 切片"的参考样例：真实 MySQL 由 Testcontainers 提供；
   断言落在轨迹（`HistoricActivityInstance`）、变量、实例状态上；HTTP 层只测状态码、错误码和错误体，
   切片测试缺 Jackson/引擎时会退化成 mock 自证。
 - `asura-statemachine`：已整改完成，`OrderTest`/`OrderStatusTest`/`OrderViewTest`（5 条单元）+

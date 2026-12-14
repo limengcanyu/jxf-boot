@@ -267,4 +267,48 @@ class WorkflowTaskServiceTest {
 
         verify(taskService).setAssignee("t1", "carol");
     }
+
+    @Test
+    @DisplayName("按 id 取任务：存在返回视图，不存在 404")
+    void getById() {
+        Task existing = task("t-1", "pi-1");
+        when(query.singleResult()).thenReturn(existing);
+        when(converter.toView(existing)).thenReturn(view("t-1"));
+
+        assertThat(service.get("t-1").taskId()).isEqualTo("t-1");
+
+        when(query.singleResult()).thenReturn(null);
+        assertThatThrownBy(() -> service.get("missing")).isInstanceOf(TaskNotFoundException.class);
+    }
+
+    @Test
+    @DisplayName("取任务变量前先确认任务存在")
+    void getVariablesRequiresTask() {
+        Task existing = task("t-1", "pi-1");
+        when(query.singleResult()).thenReturn(existing);
+        when(taskService.getVariables("t-1")).thenReturn(Map.of("approved", true));
+
+        assertThat(service.getVariables("t-1")).containsEntry("approved", true);
+
+        when(query.singleResult()).thenReturn(null);
+        assertThatThrownBy(() -> service.getVariables("missing")).isInstanceOf(TaskNotFoundException.class);
+    }
+
+    @Test
+    @DisplayName("签收 assignee 全是空白同样 400；转办同样")
+    void blankAssigneeRejected() {
+        assertThatThrownBy(() -> service.claim("t-1", "   ")).isInstanceOf(InvalidRequestException.class);
+        assertThatThrownBy(() -> service.assign("t-1", "   ")).isInstanceOf(InvalidRequestException.class);
+    }
+
+    @Test
+    @DisplayName("签收成功：确认任务存在后调用引擎 claim")
+    void claimSucceeds() {
+        Task existing = task("t-1", "pi-1");
+        when(query.singleResult()).thenReturn(existing);
+
+        service.claim("t-1", "alice");
+
+        verify(taskService).claim("t-1", "alice");
+    }
 }

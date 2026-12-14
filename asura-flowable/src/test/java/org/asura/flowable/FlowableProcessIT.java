@@ -19,7 +19,10 @@ import org.flowable.engine.TaskService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.asura.flowable.testsupport.AbstractFlowableIT;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -35,7 +38,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * 审批意见有没有落盘。执行器在 application.yml 里关掉，流程全程同步推进，不用 sleep。
  */
 @SpringBootTest
-class FlowableProcessIT {
+class FlowableProcessIT extends AbstractFlowableIT {
+
+    @DynamicPropertySource
+    static void datasource(DynamicPropertyRegistry registry) {
+        register(registry, "it_flowable_process");
+    }
 
     private static final String PROCESS_KEY = "leaveApproval";
 

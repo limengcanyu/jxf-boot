@@ -905,6 +905,28 @@ Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一�
 - **写法坑**：Mockito 的 `thenReturn(instance(...))` 里再调 mock 工厂会触发 `UnfinishedStubbing`，工厂调用必须先落到
   局部变量；Camunda 的 `Authentication` 与 Spring Security 的同名类极易导错，`getUserId()` 只有前者有。
 
+#### asura-flowable
+
+**1.3.0 收尾（本轮）**：H2 换成真实 MySQL，单测 77 → 110 条，IT 16 条，行覆盖 64.37% → 100%。
+
+- **H2 → MySQL 8.4**：pom 去 `h2`、加 `mysql-connector-j`（runtime）与 `asura-test`（test）；
+  `application-dev.yml` 改连 `jdbc:mysql://127.0.0.1:3306/asura_flowable?createDatabaseIfNotExist=true...`，
+  账号 `${DB_USERNAME:root}` / `${DB_PASSWORD:PassW0rd321}`，删掉 `spring.h2.console`。
+  `application.yml` 的注释同步改口径；Flowable 的 `database-schema-update: true` 保留，引擎自动建 `ACT_*` 表。
+- **IT 基座**：新增 `testsupport/AbstractFlowableIT`，JVM 级单例 `mysql:8.4`，静态块显式 `start()`，
+  `register(registry, db)` 里建库并注入 datasource；`FlowableProcessIT` / `ProcessApiIT` 各绑
+  `it_flowable_process` / `it_flowable_api`。16 条 IT 在 MySQL 上全绿，跑完按固定步骤清容器。
+  模块 surefire 配 `reuseForks=false`：同一 JVM 内起第二个引擎连另一个库时，库表探测会误判。
+- **单测 77 → 110 条**：新增 `WorkflowViewConverterTest`（状态字符串小写映射、businessKey 运行/历史回退、
+  候选人组过滤）、`ProcessHistoryServiceTest`（意见按任务聚合、实例不存在 404）、`FlowableConfigTest`
+  （字体可用/回退/兜底三条分支）、`FlowablePropertiesTest`、`ProcessStatusTest`、`LeaveDelegatesTest`、启动类测试；
+  给 `WorkflowTaskServiceTest` 补 get/getVariables/签收成功/空白 assignee，给 `ProcessDefinitionServiceTest` 补按 id 查询，
+  给 `FlowableWebApiTest` 补三个 GET 端点。转换器全部用 mock 的引擎查询（`RETURNS_SELF`）钉住，不启引擎也不连库。
+- **覆盖率**：**623/623 = 100%**（`verify -Pcoverage`，`-Dtest='!*IT'`）。
+- **写法坑**：Mockito 的 `thenReturn(task(...))` / `thenReturn(comment(...))` 会在上一个 stub 未完成时再进 mock，
+  抛 `UnfinishedStubbing`，工厂调用必须先落到局部变量；`HistoricProcessInstance.getState()` 返回小写
+  （`active/completed/cancelled/...`），直接大写 switch 会全部落到 default，被 `WorkflowViewConverterTest` 钉住。
+
 以下是 1.2.x 周期的重写记录（H2 方案已被上面这轮替换，保留作为演进过程）。
 
 原状是**能启动、零接口、零查询**：主代码 80 行（启动类 19 行 + 空 POJO `SysUser` 15 行），

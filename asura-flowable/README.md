@@ -38,7 +38,7 @@ asura-flowable
 │       └── exception/ApiExceptionHandler.java RFC 7807 统一错误体
 └── src/main/resources
     ├── application.yml                        端口 8098、Flowable 通用配置
-    ├── application-dev.yml                    内存 H2 + H2 控制台（仅 dev）
+    ├── application-dev.yml                    本机真实 MySQL（仅 dev）
     └── processes/leave-approval.bpmn20.xml    请假审批流程（含 BPMNDiagram 图形信息）
 ```
 
@@ -50,7 +50,12 @@ mvn -pl asura-flowable -am -DskipTests=true package
 java -jar asura-flowable/target/asura-flowable-1.3.0-SNAPSHOT.jar
 ```
 
-- 端口 **8098**，默认 profile `dev`（内存 H2，`localhost:8098/h2-console`）。
+- 端口 **8098**，默认 profile `dev` 连本机真实 MySQL（库名 `asura_flowable`，首次启动自动建库建 `ACT_*` 表）。没有可用实例时先起一个：
+
+  ```bash
+  docker run -d --name asura-mysql -p 3306:3306 \
+    -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
+  ```
 - 启动时会自动部署 `classpath*:/processes/` 下的 BPMN，无需手工部署。
 - 启动日志里 `流程图字体设置为 宋体` 表示字体可用；没有中文字体时会 WARN 并回退。
 
@@ -142,14 +147,20 @@ curl -s -o leave.png localhost:8098/api/process-instances/<id>/diagram
 ## 5. 测试
 
 ```bash
-# 单元测试（7 条，无 Spring、毫秒级）
-mvn -B -pl asura-flowable -am test
+# 单元测试（110 条，无 Spring 上下文、秒级）
+mvn -B -pl asura-flowable -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（16 条，完整上下文 + 内存 H2，约 15 秒）
-mvn -B -pl asura-flowable -am verify -Pintegration
+# 集成测试（16 条，完整上下文 + Testcontainers MySQL 8.4，约 1.5 分钟）
+mvn -B -pl asura-flowable -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 跑完清理测试容器（只清 Testcontainers 标签，不动自己的库）
+docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-- `PageResultTest`（5 条）：分页换算、first/last、参数越界。
+单测行覆盖 **623/623 = 100%**。集成测试不需要本机 MySQL，Testcontainers 自己起库；两个 IT 类各绑
+`it_flowable_process` / `it_flowable_api` 独立库，并配 `reuseForks=false`（同 JVM 连第二个库时引擎的库表探测会误判）。
+
+- `PageResultTest`（5 条）：分页换算、first/last、参数越界；`WorkflowViewConverterTest` 覆盖状态映射与 businessKey 回退。
 - `TaskActionTest`（2 条）：动作码解析，未知码返回空。
 - `FlowableProcessIT`（10 条）：全流程通过、经理驳回、意见落库、候选组、结束实例可查、
   人工终止、流程图片、挂起后不可发起、分页越界。断言落在业务结果上（轨迹、变量、状态），不是"没抛异常"。
@@ -160,8 +171,8 @@ mvn -B -pl asura-flowable -am verify -Pintegration
 ## 6. 上生产前请自查
 
 - `flowable.database-schema-update` 改成 `false`，表结构交给 Flyway/Liquibase 管。
-- `application-dev.yml` 不要带进生产（H2 控制台只用于本地看表）。
-- 数据库换成 MySQL/PostgreSQL，并给 `ACT_RU_*` / `ACT_HI_*` 表建立与查询条件匹配的索引。
+- `application-dev.yml` 不要带进生产（里面是本机 root 账号与 `createDatabaseIfNotExist`）。
+- 生产环境同样接 MySQL/PostgreSQL，但要给 `ACT_RU_*` / `ACT_HI_*` 表建立与查询条件匹配的索引。
 - 待办查询涉及多条件组合时，确认查询走的是索引而不是全表扫描。
 - 流程图片在容器里需要中文字体（`asura.flowable.diagram.font-family`），否则中文节点名画不出来。
 - 生产上需要异步节点时打开 `async-executor-activate`，并配置 `flowable.process.async.executor.*`
