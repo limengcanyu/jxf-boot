@@ -2859,6 +2859,44 @@ IT 2 条（`GuavaLimitFlowIT`）复跑全绿。本模块不碰数据库/MQ/Redis
 不起真端口），仍按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`
 并确认残留为 0。
 
+#### asura-ssl 补测（1.3.0）：单测 2 → 11 条，行覆盖 35.29% → 100%
+
+原状：只有 `SslConfigureTest`(2) 与 `HttpsEchoIT`(2)。行覆盖 12/34 = 35.29%、分支 2/4，
+缺口全在"安全相关、但没人当业务代码"的地方：`SslConfig.sslContext`（9 行，客户端的信任库）、
+`HttpsClientRequestFactory.prepareConnection`（7 行，唯一真正把 SSLContext 装上连接的地方）、
+`RestConfig.restTemplate`（2 行）、启动类（4 行）。也就是说：**模块整改掉的那个安全问题，
+本身一行测试都没有**——把 `SslConfig` 换回"信任一切"的空 TrustManager，测试照样全绿。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 单测 2 → **11 条**；IT 2 条不变；行覆盖 35.29% → **34/34 = 100%**（分支 4/4） |
+| 主代码改动 | 无 |
+| 新增测试类 | `configure/SslConfigTest`(3)、`configure/HttpsClientRequestFactoryTest`(2)、`configure/RestConfigTest`(1)、`AsuraSslApplicationTest`(3) |
+| 未覆盖 | 无 |
+
+三条值得记下来的：
+
+1. **"信任一切"的写法能通过所有只断言非 null 的测试**。`SslConfigTest` 因此分两头钉：
+   正向断言上下文可用（`TLS` 协议、`SSLEngine` 的启用协议里没有 `TLSv1/SSLv3`），
+   反向断言**口令错误、信任库缺失都必须抛 `IOException`**——静默返回一个空上下文或退回默认信任库，
+   都是把"只信任这张证书"悄悄换成了别的东西。
+2. **`SSLContext#getSocketFactory()` 每次调用返回新实例**。第一版用 `isSameAs(context.getSocketFactory())`
+   断言连接上装的就是它，直接红（两个 `SSLSocketFactoryImpl@...` 不相等）。改成"类型相同 + 不是
+   `HttpsURLConnection.getDefaultSSLSocketFactory()` 那一份"，才算钉住"装的是我传进去的上下文"。
+   同时断言 `HostnameVerifier` 仍是默认实例——这一段最容易被"顺手放宽主机名校验"改坏。
+3. **`prepareConnection` 是 `protected` 且声明在 Spring 的包里**，测试放同包也调不到。
+   用测试内的私有子类开一个 `prepare(...)` 口子暴露出来，比反射干净；顺带把"明文连接不进 if 分支"
+   这条也走通——只测 HTTPS 一侧的话，把 `instanceof` 写成无条件强转照样绿，而那条分支正是
+   "非 HTTPS 流量会不会被踩坏"的唯一守卫。
+
+`RestConfigTest` 取的是 `RestTemplate` 内部的 `requestFactory` 与它持有的 `sslContext`，
+断言二者分别是 `HttpsClientRequestFactory` 与注入的那个上下文：默认 `RestTemplate`
+一样能发 HTTPS 请求，只断言 bean 非 null 是发现不了回退的。
+
+IT 2 条（`HttpsEchoIT`）复跑全绿。本模块**不启任何容器**（`RANDOM_PORT` 真起 Tomcat、真 TLS 握手），
+仍按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`
+并确认残留为 0。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

@@ -467,9 +467,14 @@
   两个参考样例：①**Lua 与 TTL 必须跑真 Redis**——mock 能证明调用了 `execute`，证明不了脚本语法和过期时间；
   ②**"调用形状"也能单测**——KEYS 带没带前缀、ARGV 是秒还是毫秒、脚本 `getResultType` 是不是 `Long`、
   四个序列化位置各是什么类型，这些 mock 下全能钉住，而且错了在真 Redis 上一样错。
-- `asura-ssl`：已整改完成，`SslConfigureTest`（2 条单元）+ `HttpsEchoIT`（2 条集成，`RANDOM_PORT` 真起 Tomcat），
+- `asura-ssl`：已整改完成，11 条纯单元（行覆盖 34/34 = 100%，分支 4/4）+ `HttpsEchoIT`（2 条集成，`RANDOM_PORT` 真起 Tomcat），
   可作为**反向断言**的参考样例：除了"配了信任库能通"，还要断言"默认信任库必须握手失败"——
-  只有正向 200 的话，"信任所有证书"的写法同样能过。
+  只有正向 200 的话，"信任所有证书"的写法同样能过。单元侧守的是同一类回退：
+  `SslConfigTest` 要求口令错/信任库缺失时抛 `IOException`（不是给个空上下文），
+  `RestConfigTest` 用反射断言 `RestTemplate` 里那个 `SSLContext` 就是注入的那个
+  ——默认 `RestTemplate` 也能发 HTTPS，只断言"bean 非 null"发现不了回退。
+  另一条小坑：`SSLContext#getSocketFactory()` 每次调用返回**新实例**，断言要落在类型与
+  "不是 JDK 默认那一份"上，`isSameAs` 必然失败。
 - `asura-rabbitmq`：已整改完成，`RabbitTopologyConfigTest`/`IdempotencyStoreTest`（6 条单元）+
   `OrderFlowIT`/`PublishFailureIT`/`DeadLetterIT`/`FanoutIT`（7 条集成，`rabbitmq:4-management`），
   可作为"失败路径也要测"的参考样例：死信、路由不到、消费幂等都各有断言。

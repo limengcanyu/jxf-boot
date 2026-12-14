@@ -96,17 +96,27 @@ public void checkServerTrusted(X509Certificate[] certs, String authType) {
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ssl -am test                  # 2 条纯单元
-mvn -B -pl asura-ssl -am verify -Pintegration  # 2 条集成
+mvn -B -pl asura-ssl -am test                  # 11 条纯单元
+mvn -B -pl asura-ssl -am -Dtest='*IT' test     # 2 条集成，真起 Tomcat 做 TLS 握手
 ```
+
+11 条单元 + 2 条集成，单测行覆盖 **34/34 = 100%**（分支 4/4）：
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
-| `SslConfigureTest` | 2 | 纯单元 | `http-port=0` 不挂 connector、配置了端口时挂一个且端口/scheme 正确 |
+| `configure/SslConfigureTest` | 2 | 纯单元 | `http-port=0` 不挂 connector、配置了端口时挂一个且端口/scheme 正确 |
+| `configure/SslConfigTest` | 3 | 纯单元 | 用 `truststore.p12` 造出 TLS 上下文、启用的协议里没有 TLSv1/SSLv3；口令错、信任库缺失都必须抛 `IOException` |
+| `configure/HttpsClientRequestFactoryTest` | 2 | 纯单元 | HTTPS 连接装上传进来的 socket factory 且 HostnameVerifier 保持默认；明文连接原样走父类（分支两条都踩到） |
+| `configure/RestConfigTest` | 1 | 纯单元 | `RestTemplate` 用的是 `HttpsClientRequestFactory`，且它持有的正是注入进来的 `SSLContext` |
+| `AsuraSslApplicationTest` | 3 | 纯单元 | 启动类同时是控制器、`/echo` 返回明文、`main` 原样委托 |
 | `HttpsEchoIT` | 2 | 集成 | 用信任库访问自签 HTTPS 返回 200；JDK 默认信任库握手必须失败 |
 
 第二条集成测试是**反向断言**：它证明"证书校验没有被关掉"。只有正向的 200 是不够的——
 原实现那种"信任一切"的写法同样能拿到 200。
+
+单元测试守的是**同一类回退**：`SslConfigTest` 断言口令错误时炸掉（而不是返回一个空上下文），
+`RestConfigTest` 断言 `RestTemplate` 内部那个 `SSLContext` 就是注入的那个（默认 `RestTemplate`
+也能发 HTTPS，只断言"bean 不是 null"根本发现不了回退）。
 
 ## 8. 踩过的坑
 
