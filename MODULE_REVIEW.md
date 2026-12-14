@@ -927,6 +927,30 @@ Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一�
   抛 `UnfinishedStubbing`，工厂调用必须先落到局部变量；`HistoricProcessInstance.getState()` 返回小写
   （`active/completed/cancelled/...`），直接大写 switch 会全部落到 default，被 `WorkflowViewConverterTest` 钉住。
 
+#### asura-ddd-structure
+
+**1.3.0 收尾（本轮）**：H2 换成真实 MySQL，单测 18 → 116 条，IT 13 条，行覆盖 24.93% → 100%。
+
+- **H2 → MySQL 8.4**：pom 去 `h2`、加 `mysql-connector-j`（runtime）与 `asura-test`（test）；
+  `application.yaml` 从 `jdbc:h2:mem:ddd_structure;MODE=MySQL` 改为
+  `jdbc:mysql://127.0.0.1:3306/asura_ddd?createDatabaseIfNotExist=true...`，账号走 `${DB_USERNAME:root}` /
+  `${DB_PASSWORD:PassW0rd321}`；`db/schema.sql` 四张表补 `ENGINE=InnoDB / utf8mb4`；
+  删掉从未被引用的 `db/mysql-schema.sql`、`db/mysql-data.sql`（列与实体对不上，留着只会误导）。
+- **一个真实缺陷**：`MybatisPlusConfig` 里分页插件写的是 `new PaginationInnerInterceptor(DbType.H2)`。
+  H2 下看不出问题，换到 MySQL 后 count 与 limit 的拼接方言不对。已改 `DbType.MYSQL`，并由
+  `MybatisPlusConfigTest` 钉住两个插件的注册顺序（分页在前、乐观锁在后）。
+- **IT 基座**：两个 IT 从各自的 `@TestPropertySource(jdbc:h2:mem:...)` 改为 `extends AbstractMySQLIntegrationTest`，
+  容器由基类统一起（JVM 级单例 `mysql:8.4`），13 条 IT 全绿，跑完按固定步骤清容器。
+- **单测 18 → 116 条**：新增三个应用服务测试（跨模块编排、409/404 分支）、三个仓储测试
+  （插入/更新分流、乐观锁影响 0 行转 409、分页参数收敛）、三个 Controller 测试（请求体到命令的翻译、
+  视图里的 `available` / `subtotal`）、三个 converter 与四个实体测试、`ApiExceptionHandlerTest`（4 类领域异常 + 校验错误 + 不可读请求体）、
+  `PageResultTest`、启动类测试；领域层补了 `reconstruct`、状态机非法迁移、值对象全部校验分支。
+- **覆盖率**：**714/714 = 100%**（`verify -Pcoverage`，`-Dtest='!*IT'`）。
+- **写法坑**：`BaseMapper.insert` / `updateById` 有重载，`argThat(...)` 与 lambda 一起用会报
+  "对 insert 的引用不明确"，改成 `ArgumentCaptor` 捕获后断言字段；`aryEq` 不在 `ArgumentMatchers`
+  而在 `AdditionalMatchers`，静态 mock 直接传同一个数组实例更省事；启动类的隐式构造器算在
+  `@SpringBootApplication` 那行，不 `new` 一次就永远差 1 行。
+
 以下是 1.2.x 周期的重写记录（H2 方案已被上面这轮替换，保留作为演进过程）。
 
 原状是**能启动、零接口、零查询**：主代码 80 行（启动类 19 行 + 空 POJO `SysUser` 15 行），

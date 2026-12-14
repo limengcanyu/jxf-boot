@@ -79,6 +79,60 @@ class InventoryTest {
                 .hasMessageContaining("必须为正数");
     }
 
+    @Test
+    void createRejectsBadFields() {
+        assertThatThrownBy(() -> Inventory.create(" ", "机械键盘", BigDecimal.ONE, 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("商品 ID 不能为空");
+        assertThatThrownBy(() -> Inventory.create("p1", " ", BigDecimal.ONE, 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("商品名称不能为空");
+        assertThatThrownBy(() -> Inventory.create("p1", "机械键盘", null, 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("单价不能为负数");
+        assertThatThrownBy(() -> Inventory.create("p1", "机械键盘", new BigDecimal("-0.01"), 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("单价不能为负数");
+        assertThatThrownBy(() -> Inventory.create("p1", "机械键盘", BigDecimal.ONE, -1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("初始库存不能为负数");
+    }
+
+    @Test
+    void restockAddsToQuantityAndLeavesReservation() {
+        Inventory inventory = inventory(5);
+        inventory.reserve(2);
+
+        inventory.restock(3);
+
+        assertThat(inventory.quantity()).isEqualTo(8);
+        assertThat(inventory.reservedQuantity()).isEqualTo(2);
+        assertThat(inventory.available()).isEqualTo(6);
+    }
+
+    @Test
+    void confirmShipmentCannotExceedReserved() {
+        Inventory inventory = inventory(5);
+        inventory.reserve(1);
+
+        assertThatThrownBy(() -> inventory.confirmShipment(2))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("确认数量超过已占用");
+    }
+
+    @Test
+    void reconstructKeepsAllFields() {
+        Inventory inventory = Inventory.reconstruct("i1", "p1", "机械键盘", new BigDecimal("399.00"),
+                10, 3, java.time.Instant.parse("2026-01-01T00:00:00Z"),
+                java.time.Instant.parse("2026-01-02T00:00:00Z"));
+
+        assertThat(inventory.id()).isEqualTo("i1");
+        assertThat(inventory.quantity()).isEqualTo(10);
+        assertThat(inventory.reservedQuantity()).isEqualTo(3);
+        assertThat(inventory.available()).isEqualTo(7);
+        assertThat(inventory.createdAt()).isBefore(inventory.updatedAt());
+    }
+
     private Inventory inventory(int quantity) {
         return Inventory.create("p1", "机械键盘", new BigDecimal("399.00"), quantity);
     }

@@ -18,7 +18,7 @@ CREATE TABLE t_user (
     version            BIGINT       NOT NULL,
     created_at         TIMESTAMP    NOT NULL,
     updated_at         TIMESTAMP    NOT NULL
-);
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE t_inventory (
     id                VARCHAR(36)    PRIMARY KEY,
@@ -30,7 +30,7 @@ CREATE TABLE t_inventory (
     version           BIGINT         NOT NULL,
     created_at        TIMESTAMP      NOT NULL,
     updated_at        TIMESTAMP      NOT NULL
-);
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE t_order (
     id                      VARCHAR(36)    PRIMARY KEY,
@@ -45,7 +45,7 @@ CREATE TABLE t_order (
     version                 BIGINT         NOT NULL,
     created_at              TIMESTAMP      NOT NULL,
     updated_at              TIMESTAMP      NOT NULL
-);
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE t_order_item (
     id           VARCHAR(36)    PRIMARY KEY,
@@ -54,7 +54,7 @@ CREATE TABLE t_order_item (
     product_name VARCHAR(128)   NOT NULL,
     unit_price   DECIMAL(18, 2) NOT NULL,
     quantity     INT            NOT NULL
-);
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE INDEX idx_order_user_id ON t_order (user_id);
 CREATE INDEX idx_order_status ON t_order (status);

@@ -100,6 +100,70 @@ class OrderTest {
                         org.assertj.core.groups.Tuple.tuple("p3", 1));
     }
 
+    @Test
+    void placeRejectsMissingUserAddressAndEmptyLines() {
+        assertThatThrownBy(() -> Order.place("  ", ADDRESS,
+                List.of(OrderItem.create("p1", "机械键盘", new BigDecimal("399.00"), 1))))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("下单人不能为空");
+        assertThatThrownBy(() -> Order.place("u1", null,
+                List.of(OrderItem.create("p1", "机械键盘", new BigDecimal("399.00"), 1))))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("收货地址不能为空");
+    }
+
+    @Test
+    void reconstructKeepsStoredState() {
+        Order order = Order.place("u1", ADDRESS,
+                List.of(OrderItem.create("p1", "机械键盘", new BigDecimal("399.00"), 1)));
+        Order restored = Order.reconstruct(order.id(), "u1", ADDRESS, OrderStatus.PAID,
+                order.items(), order.createdAt(), order.updatedAt());
+
+        assertThat(restored.status()).isEqualTo(OrderStatus.PAID);
+        assertThat(restored.id()).isEqualTo(order.id());
+        assertThat(restored.totalAmount()).isEqualByComparingTo("399.00");
+    }
+
+    @Test
+    void onlyCompletedAndCancelledAreTerminal() {
+        assertThat(OrderStatus.COMPLETED.isTerminal()).isTrue();
+        assertThat(OrderStatus.CANCELLED.isTerminal()).isTrue();
+        assertThat(OrderStatus.PENDING.isTerminal()).isFalse();
+        assertThat(OrderStatus.SHIPPED.isTerminal()).isFalse();
+    }
+
+    @Test
+    void orderItemRejectsBadFields() {
+        assertThatThrownBy(() -> OrderItem.create(" ", "机械键盘", BigDecimal.ONE, 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("商品 ID 不能为空");
+        assertThatThrownBy(() -> OrderItem.create("p1", " ", BigDecimal.ONE, 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("商品名称不能为空");
+        assertThatThrownBy(() -> OrderItem.create("p1", "机械键盘", null, 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("单价不能为负数");
+        assertThatThrownBy(() -> OrderItem.create("p1", "机械键盘", new BigDecimal("-1"), 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("单价不能为负数");
+        assertThatThrownBy(() -> OrderItem.create("p1", "机械键盘", BigDecimal.ONE, 0))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("数量必须为正数");
+    }
+
+    @Test
+    void shippingAddressRequiresTextAndSixDigitZip() {
+        assertThatThrownBy(() -> new ShippingAddress(" ", "杭州市", "西湖区", "文三路 100 号", "310000"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("省份不能为空");
+        assertThatThrownBy(() -> new ShippingAddress("浙江省", "杭州市", "西湖区", "文三路 100 号", "3100"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("邮编应为 6 位数字");
+        assertThatThrownBy(() -> new ShippingAddress("浙江省", "杭州市", "西湖区", "文三路 100 号", null))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("邮编应为 6 位数字");
+    }
+
     private Order newOrder() {
         return Order.place("u1", ADDRESS,
                 List.of(OrderItem.create("p1", "机械键盘", new BigDecimal("399.00"), 2)));

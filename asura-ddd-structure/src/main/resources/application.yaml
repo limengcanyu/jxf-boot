@@ -5,12 +5,20 @@ spring:
   application:
     name: asura-ddd-structure
   datasource:
-    url: jdbc:h2:mem:ddd_structure;MODE=MySQL;DB_CLOSE_DELAY=-1
-    driver-class-name: org.h2.Driver
-    username: sa
-    password: ""
+    # 默认连本地 MySQL 8（见 README 的 docker run），连接信息全部可用环境变量覆盖。
+    # 不用 H2 内存库：乐观锁的 update ... where version = ?、唯一约束冲突、分页方言
+    # 在 H2 与 MySQL 上行为并不一致，示例代码必须跑在与生产同一类库上
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/asura_ddd?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      minimum-idle: ${DB_MIN_IDLE:2}
+      connection-timeout: 3000
   sql:
     init:
+      # 示例库：每次启动重建四张表并灌种子数据；生产请关掉，改用 Flyway/Liquibase
       mode: always
       schema-locations: classpath:db/schema.sql
       data-locations: classpath:db/data.sql

@@ -1,10 +1,10 @@
 package org.asura.ddd.structure.order;
 
 import org.asura.ddd.structure.testsupport.HttpApi;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.test.context.TestPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -15,9 +15,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 否则单跑某一条就会因为"前置用例没执行"而红，这种测试等于没有。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@TestPropertySource(properties =
-        "spring.datasource.url=jdbc:h2:mem:ddd_order_flow;MODE=MySQL;DB_CLOSE_DELAY=-1")
-class OrderFlowIT {
+class OrderFlowIT extends AbstractMySQLIntegrationTest {
 
     private static final String ADDRESS = """
             {"province":"浙江省","city":"杭州市","district":"西湖区","detail":"文三路 100 号","zipCode":"310000"}""";

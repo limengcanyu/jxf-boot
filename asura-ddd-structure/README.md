@@ -1,6 +1,6 @@
 # asura-ddd-structure
 
-用 MyBatis-Plus + H2 演示 **DDD 分层结构**：三个限界上下文（user / order / inventory），
+用 MyBatis-Plus + MySQL 8 演示 **DDD 分层结构**：三个限界上下文（user / order / inventory），
 每个上下文内部固定分 `domain` / `application` / `infrastructure` / `web` 四层，
 依赖方向只有一条：`web → application → domain`，`infrastructure` 实现 `domain` 定义的仓储接口。
 `domain` 包里没有任何 Spring、MyBatis 的 import——这一条是本模块所有取舍的出发点。
@@ -39,7 +39,14 @@ mvn -pl asura-ddd-structure -am spring-boot:run
 java -jar asura-ddd-structure/target/asura-ddd-structure-1.3.0-SNAPSHOT.jar
 ```
 
-H2 内存库（`jdbc:h2:mem:ddd_structure;MODE=MySQL`），启动时执行 `db/schema.sql` + `db/data.sql`：
+默认连本地真实 MySQL（库名 `asura_ddd`，连接信息可用 `DB_URL`/`DB_USERNAME`/`DB_PASSWORD` 覆盖），
+启动时执行 `db/schema.sql` + `db/data.sql` 重建四张表。没有实例时先起一个：
+
+```bash
+docker run -d --name asura-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
+```
+
+种子数据：
 2 个用户（`u1` alice、`u2` bob）+ 3 个商品（`p1` 机械键盘 399.00 库存 5、`p2` 显示器 1299.00 库存 0、`p3` 鼠标 99.00 库存 100）。
 
 ## 3. 接口
@@ -151,13 +158,24 @@ inventoryApi.reserve(pid, qty);                                // 占用；不�
 ## 7. 测试
 
 ```bash
-mvn -pl asura-ddd-structure -am test               # 18 条单元
-mvn -pl asura-ddd-structure -am verify -Pintegration # + 13 条集成
+# 单元测试（116 条，不启 Spring、秒级）——行覆盖 714/714 = 100%
+mvn -B -pl asura-ddd-structure -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 集成测试（13 条，Testcontainers 起真实 MySQL 8.4，约 30 秒）
+mvn -B -pl asura-ddd-structure -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 跑完清测试容器（只清 Testcontainers 标签，不动自己的库）
+docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-- `OrderTest`（7）——聚合状态机与总价计算，纯 `new`，不启 Spring。
-- `InventoryTest`（6）——占用/释放/发货三件套的边界：超量占用、超量释放、0 数量。
-- `UserTest`（5）——值对象校验（用户名、邮箱、手机号）与"禁用后不能过 active 检查"。
+- `OrderTest`（12）——聚合状态机、总价计算、订单行与地址校验，纯 `new`，不启 Spring。
+- `InventoryTest`（10）——占用/释放/发货三件套的边界：超量占用、超量释放、0 数量。
+- `UserTest`（10）——值对象校验（用户名、邮箱、手机号）与"禁用后不能过 active 检查"。
+- `*ServiceTest`（8/7/7）——应用层编排：跨模块调用顺序、事务失败即不落库、409/404 分支。
+- `*RepositoryImplTest`（6/8/8）——仓储的插入/更新分流与乐观锁影响 0 行转 409。
+- `*ControllerTest`（4/4/4）——请求体到命令的翻译、视图字段（含 `available`、`subtotal`）。
+- `*ConverterTest` + `*EntityTest`——主从表字段互转一个不丢。
+- `ApiExceptionHandlerTest`（6）——四类领域异常与校验错误的状态码。
 - `OrderFlowIT`（7）——真实 HTTP：下单占库存、发货扣减、取消退回、库存不足 409、商品/用户不存在 404、
   数量 0 被参数校验拦下（400）、按用户分页查询。
 - `UserApiIT`（6）——注册 201、用户名/邮箱重复 409、非法邮箱 400、未知用户 404、

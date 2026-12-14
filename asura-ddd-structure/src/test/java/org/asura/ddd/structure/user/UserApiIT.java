@@ -1,18 +1,16 @@
 package org.asura.ddd.structure.user;
 
 import org.asura.ddd.structure.testsupport.HttpApi;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.test.context.TestPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /** 用户接口：注册、唯一性、校验、禁用后能否继续下单。 */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@TestPropertySource(properties =
-        "spring.datasource.url=jdbc:h2:mem:ddd_user_api;MODE=MySQL;DB_CLOSE_DELAY=-1")
-class UserApiIT {
+class UserApiIT extends AbstractMySQLIntegrationTest {
 
     private static final String ADDRESS = """
             {"province":"浙江省","city":"杭州市","district":"西湖区","detail":"文三路 100 号","zipCode":"310000"}""";
