@@ -214,4 +214,40 @@ class MyUserControllerTest {
                 .andExpect(jsonPath("$.message").value(
                         org.hamcrest.Matchers.containsString("模拟下游服务超时")));
     }
+
+    @Test
+    @DisplayName("/api/trace 自报链路状态：没挂 agent 时 traceId 是 N/A、tracing 是 AGENT_MISSING")
+    void traceEndpointReportsStatus() throws Exception {
+        mockMvc.perform(get("/api/trace"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.traceId").value("N/A"))
+                .andExpect(jsonPath("$.data.tracing").value("AGENT_MISSING"));
+    }
+
+    @Test
+    @DisplayName("路径参数类型不对（/api/users/abc）返回 400，不是 500")
+    void pathVariableTypeMismatch() throws Exception {
+        mockMvc.perform(get("/api/users/abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value("参数类型错误: id"));
+    }
+
+    @Test
+    @DisplayName("请求体不是合法 JSON 返回 400 固定文案")
+    void malformedJson() throws Exception {
+        mockMvc.perform(post("/api/users")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("请求体格式错误，请检查 JSON 结构"));
+    }
+
+    @Test
+    @DisplayName("方法不支持（POST /api/trace）返回 405")
+    void methodNotSupported() throws Exception {
+        mockMvc.perform(post("/api/trace"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.code").value(405));
+    }
 }

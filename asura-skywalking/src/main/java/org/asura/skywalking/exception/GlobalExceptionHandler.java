@@ -93,7 +93,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<CommonResponse<Void>> handleNoResource(NoResourceFoundException e) {
         log.warn("路径不存在: {} {}", e.getHttpMethod(), e.getResourcePath());
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                .body(CommonResponse.error(404, "接口不存在: /" + e.getResourcePath()));
+                .body(CommonResponse.error(404, "接口不存在: " + withLeadingSlash(e.getResourcePath())));
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
@@ -121,5 +121,19 @@ public class GlobalExceptionHandler {
     private HttpStatusCode toStatus(int code) {
         HttpStatusCode status = HttpStatus.resolve(code);
         return status != null ? status : HttpStatus.INTERNAL_SERVER_ERROR;
+    }
+
+    /**
+     * 补齐前导斜杠。
+     *
+     * <p>{@code NoResourceFoundException.getResourcePath()} 的返回值有没有前导斜杠取决于抛它的位置：
+     * 静态资源处理器给的是 {@code /hello}，其它路径给的是 {@code hello}。直接拼 {@code "/" + path}
+     * 会让前者变成 {@code //hello}——整改前实测 {@code GET //hello} 的 404 消息就是双斜杠。
+     */
+    private static String withLeadingSlash(String path) {
+        if (path == null || path.isEmpty()) {
+            return "/";
+        }
+        return path.startsWith("/") ? path : "/" + path;
     }
 }

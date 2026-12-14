@@ -2750,6 +2750,44 @@ IT 2 条（`AsuraJwtContextIT`，`@SpringBootTest(RANDOM_PORT)`，用真实 `app
 IT 6 条（`AsuraKnife4jIT`）复跑全绿。本模块无数据库/MQ/Redis，**不启任何容器**，
 按固定步骤清理后 `label=org.testcontainers=true` 残留为 0。
 
+#### asura-skywalking 补测（1.3.0）：单测 28 → 83 条，行覆盖 82.64% → 96.64%
+
+原状：`PageSupportTest`(9) + `TraceIdsTest`(4) + `MyUserControllerTest`(15) 共 28 条，
+行覆盖 219/265 = 82.64%、分支 28/68。缺口集中在"只有真跑起来才会走到"的地方：
+服务层的更新/删除/异步失败分支、`GlobalExceptionHandler` 十个 handler 里的五个、
+链路状态三态的后两态、404 消息的拼装。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 单测 28 → **83 条**；IT 9 条不变；行覆盖 82.64% → **259/268 = 96.64%**（分支 64/74） |
+| 主代码改动 | `GlobalExceptionHandler.handleNoResource` 的 404 消息改为归一化前导斜杠（修 `//hello` 的双斜杠），新增私有方法 `withLeadingSlash` |
+| 新增测试类 | `service/impl/MyUserServiceImplTest`(15)、`exception/GlobalExceptionHandlerTest`(12)、`exception/BusinessExceptionTest`(4)、`util/TraceIdsStateTest`(6)、`converter/UserConverterTest`(3)、`controller/HealthControllerTest`(3)、`controller/MyUserControllerUnitTest`(5)、`AsuraSkywalkingApplicationTest`(3) |
+| 扩写 | `controller/MyUserControllerTest` 15→19 |
+| 未覆盖 | `MyUserServiceImpl:201-208`（`asyncGetUser` 的 `catch (CompletionException)`）、`224-225`（`asyncGetUserWithFailure` 的成功返回） |
+
+四条值得记下来的：
+
+1. **404 消息原来是双斜杠**。`NoResourceFoundException.getResourcePath()` 有没有前导斜杠取决于抛它的位置：
+   静态资源处理器给 `/hello`，其它路径给 `hello`。原代码无条件 `"/" + path`，于是 `GET //hello` 的响应是
+   `接口不存在: //hello`——一个纯粹因为"拼接前没归一化"产生的脏消息。改成 `withLeadingSlash` 后
+   两种入参都产出 `/hello`，空路径退回 `/`，三条用例分别钉住。
+2. **三种链路状态原本只测到一种**。surefire 没挂 agent，`TraceContext.traceId()` 恒为空串，
+   所以 `NOT_INSTRUMENTED` 和 `TRACED` 两条分支从来没跑过。用 `mockStatic(TraceContext)`
+   把 `Ignored_Trace` / 真实 id / 空白串 / `spanId` 抛异常四种返回造出来，才真正验证了
+   "`Ignored_Trace` 绝不对外暴露"这条最容易被忽略的约定——它看起来"有 traceId"，
+   实际在 SkyWalking UI 里搜不到任何东西。
+3. **线程池拒绝不会被 `catch (CompletionException)` 接住**。`CompletableFuture.supplyAsync` 里
+   `executor.execute` 抛出的 `RejectedExecutionException` 是**同步**冒出来的，不进 future；
+   服务方法的 catch 只覆盖"任务内部失败"，于是拒绝场景最终由兜底 handler 变成 500「系统内部错误」，
+   而不是"异步任务执行失败"。用例 `asyncGetUserDoesNotHideExecutorRejection` 把这个现状钉住：
+   将来谁把拒绝也转成业务异常，它会先红。
+4. **剩下 9 行只能靠改主代码才到得了**：`asyncGetUser` 的三个任务都是硬编码的成功 lambda，
+   `asyncGetUserWithFailure` 的 supplier 必然抛异常。没有用反射或 `Assumptions` 去伪造，
+   直接在 README 里写明理由——"为了 100% 去改生产代码"和"为了 100% 去写假测试"都比留白更糟。
+
+IT 9 条（`AsuraSkywalkingIT`）复跑全绿。本模块不碰数据库/MQ/Redis，**不启任何容器**，
+按固定步骤清理后 `label=org.testcontainers=true` 残留为 0。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

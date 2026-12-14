@@ -183,21 +183,46 @@ agent 侧的配置不在这个文件里——它是 JVM 参数，见 `HELP.md`�
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-skywalking -am test                 # 29 条
-mvn -B -pl asura-skywalking -am verify -Pintegration # + 9 条
+# 纯单元（含 MockMvc，不启真实端口）：83 条
+mvn -B -ntp -pl asura-skywalking -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
+# 覆盖率：259/268 = 96.64%（分支 64/74）
+mvn -B -ntp -pl asura-skywalking -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage -o
+# 集成（RANDOM_PORT 真容器）：9 条
+mvn -B -ntp -pl asura-skywalking -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `PageSupportTest` | 9 | 首页/末页/越界/页码 0 与负数/极大页码溢出/size 非正/总页数除零 |
-| `TraceIdsTest` | 4 | 永不返回空或 `Ignored_Trace`、状态与值一致、无 agent 时 `AGENT_MISSING`、埋点 API 全 no-op 不抛异常 |
-| `MyUserControllerTest` | 15 | CRUD、邮箱重复 400、字段校验、404、分页三种边界、415、`//hello` 404、异步成功与失败 |
+| `controller/MyUserControllerTest` | 19 | CRUD、邮箱重复 400、字段校验、404、分页三种边界、415、`//hello` 404、异步成功与失败、`/api/trace` 三态、路径参数类型错 400、坏 JSON 400、405 |
+| `controller/MyUserControllerUnitTest` | 5 | 控制器自己决定的状态码（创建 201）、分页参数组装成 `UserQueryRequest`、删除返回空 data |
+| `controller/HealthControllerTest` | 3 | 服务名/版本来自注入值、`tracing` 与 `TraceIds.status()` 一致、未配置时回落 `unknown` |
+| `service/impl/MyUserServiceImplTest` | 15 | 创建（id 自增、时间戳）、邮箱重复、查不到 404、更新四个分支（用户名/邮箱改成新值/邮箱改成自己的/邮箱被别人占）、删除成功与 404、分页过滤与默认值、异步合并与失败链路、线程池拒绝 |
+| `exception/GlobalExceptionHandlerTest` | 12 | 十个 handler 各自的状态码 + body code + 文案、未知业务码降级 500、404 消息的单/双斜杠与空路径 |
+| `exception/BusinessExceptionTest` | 4 | 四个工厂方法的状态码与消息拼装 |
+| `util/TraceIdsStateTest` | 6 | `mockStatic(TraceContext)` 造出 `Ignored_Trace` / 真实 traceId / 空白串 / `spanId` 抛异常；MDC 兜底与占位符过滤 |
+| `util/TraceIdsTest` | 4 | 永不返回空或 `Ignored_Trace`、状态与值一致、无 agent 时 `AGENT_MISSING`、埋点 API 全 no-op 不抛异常 |
+| `util/PageSupportTest` | 9 | 首页/末页/越界/页码 0 与负数/极大页码溢出/size 非正/总页数除零 |
+| `converter/UserConverterTest` | 3 | null 入参返回 null、六个字段一一对应、空实体映射出全 null |
+| `AsuraSkywalkingApplicationTest` | 3 | `@SpringBootApplication` 且没留控制器注解、构造器、`main` 传参 |
 | `AsuraSkywalkingIT` | 9 | `/api/trace` 三态、每个响应带 `X-Trace-Id`、api-docs、404/405、分页边界、日期格式、actuator 收紧、无 agent 时异步照常 |
-| `AsuraSkywalkingApplicationTests` | 1 | 上下文加载 |
 
 `TraceIdsTest` 是这一批里最值得抄的：它断言的是"**没有 agent 时**"的行为，
 `statusIsAgentMissingWithoutAgent` 用 `Assumptions.assumeTrue` 跳过而不是失败——
 所以同一套测试在挂了 agent 的 CI 里也能跑。
+
+### 未覆盖的 9 行，以及为什么不去硬造
+
+`MyUserServiceImpl:201-208` 是 `asyncGetUser` 的 `catch (CompletionException)` 块，
+`224-225` 是 `asyncGetUserWithFailure` 里 `join()` 成功后的 `return List.of()`。两者都只能靠改主代码才到得了：
+
+- 前者要求"线程池里的任务真的抛异常"，但三个任务都是硬编码的成功 lambda；
+- 后者要求"那个必然抛 `IllegalStateException` 的 supplier 不抛"。
+
+顺带钉住一个反直觉的现状：**线程池直接拒绝时，`RejectedExecutionException` 是从
+`CompletableFuture.supplyAsync` 同步冒出来的**，`catch (CompletionException)` 接不到它，
+最终由兜底 handler 变成 500「系统内部错误」——所以"异步任务执行失败"这句文案只覆盖任务内部失败。
+`MyUserServiceImplTest.asyncGetUserDoesNotHideExecutorRejection` 把这个行为钉住了，
+将来若改成"拒绝也转业务异常"，这条会先红。
 
 ## 8. 踩过的坑
 

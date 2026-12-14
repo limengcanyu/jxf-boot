@@ -301,8 +301,8 @@
   `page<1`——这类纯函数边界用集成测试撞太慢，且撞不全。
   `AsuraRestfulIT` 只测 MockMvc 测不到的：`/v3/api-docs` 能不能生成（整改前 500 `NoSuchMethodError`）、
   `createdAt` 的实际字面量格式、404/405/415 的真实状态码、actuator 是否被收紧。
-- `asura-skywalking`：已整改完成，`PageSupportTest`(9) + `TraceIdsTest`(4) + `MyUserControllerTest`(15) 单元，
-  `AsuraSkywalkingIT`(9) 集成。可作**"测降级路径"**的参考样例：
+- `asura-skywalking`：已整改完成，83 条纯单元（行覆盖 96.64%，分支 64/74）+ 9 条集成（无容器，RANDOM_PORT 真容器）。
+  可作**"测降级路径"**与**"给不可达分支写清理由"**的参考样例：
   这个模块的正常路径（链路真的采到）在本机跑不出来——agent 9.8 的 Spring MVC 插件只到 5.x，
   Boot 4 上实测是 `NOT_INSTRUMENTED`。所以测试全部围绕"没采到时怎么办"：
   `TraceIdsTest` 钉住 `TraceContext.traceId()` 无 agent 时返回**空串而不是 null**、
@@ -310,6 +310,13 @@
   `statusIsAgentMissingWithoutAgent` 用 `Assumptions.assumeTrue` 跳过而非失败——
   同一套测试在挂了 agent 的 CI 里也能跑，这是"环境相关断言"的正确写法。
   `AsuraSkywalkingIT` 遍历四个路径断言每个响应都带 `X-Trace-Id` 且值不为空、不为 `Ignored_Trace`。
+  补测时新增的两条经验：①三种链路状态可以用 `mockStatic(TraceContext)` 全造出来
+  （`Ignored_Trace` → `NOT_INSTRUMENTED`、真实 id → `TRACED`、空白串 → `AGENT_MISSING`、`spanId` 抛异常 → `-1`），
+  否则 surefire 里永远只走到 `AGENT_MISSING` 一种；②剩下 9 行未覆盖（`asyncGetUser` 的
+  `catch (CompletionException)` 块、`asyncGetUserWithFailure` 的成功返回）**只能靠改主代码才到得了**——
+  任务都是硬编码的成功 lambda、失败接口的 supplier 必然抛异常，所以文档里直接写明理由而不是用
+  `Assumptions` 或反射去伪造。顺带钉住一个反直觉现状：线程池直接拒绝时 `RejectedExecutionException`
+  从 `supplyAsync` 同步冒出，`catch (CompletionException)` 接不住，"异步任务执行失败"的文案有覆盖盲区。
 - `asura-ai-alibaba`：已整改完成，`CalculatorTest`(11) + `TextVectorizerTest`(8) + `MemoryServiceImplTest`(7) +
   `VectorStoreServiceImplTest`(8) + `AgentServiceImplTest`(7) + `ChatServiceImplTest`(1) + `AiApiTest`(13) 单元，
   `AsuraAiAlibabaIT`(9) 集成。可作**"测降级路径 + 测外部 Key 缺失"**的参考样例：
