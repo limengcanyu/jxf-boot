@@ -2233,6 +2233,40 @@ IT 11 条全绿（`Resilience4jConfigIT` 5、`ResilienceApiIT` 3、`SentinelFlow
 （Sentinel 走进程内规则，resilience4j 是纯内存实现），跑完仍按固定步骤确认
 `docker ps -a --filter "label=org.testcontainers=true"` 残留 0。
 
+#### asura-multi-datasource-transaction 补测（1.3.0）：单测 6 → 37 条，行覆盖 27.56% → 100%
+
+先修了一处**整改时漏掉的真缺陷**：`MultiTransactionDynamicAop` 仍然标着 `@Component` + `@Aspect`、切同一注解，
+和 `MultiTransactionAop` 并存。`MultiTransactionAop` 的注释里写着"现在只保留动态版，其余两个删除"——
+注释和代码正好反着，实际是动态版一直活在容器里。后果是每个 `@MultiTransactional` 方法都被两个切面各开一轮事务，
+第二轮的 status 只是一个"参与已有事务"的空壳，提交/回滚顺序完全错乱，而且这种错误不会报错，只会表现为
+"偶尔回滚不干净"。已删除该文件（它自己还有两处问题：`getBean` 抛异常时已开启的事务不回滚；
+回滚循环用 `ObjectUtils.isEmpty(deque.peek())` 判断，deque 里放的是非空 Map，条件恒为 false）。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `PlatformSalaryItemServiceTest`(7)、`PlatformSalaryItemControllerTest`(10)、`AggregateServiceTest`(7)、`MongoServiceTest`(3)、`DataSourceConfigTest`(3)、`AsuraMultiDatasourceTransactionApplicationTest`(1)；`MultiTransactionAopTest` 6 → 7 |
+| 断言重点 | `create` 必须回读（不然 `create_time`/`version`/`is_active` 全是 null）、插入 0 行不假装成功、失败路径异常必须冒出去、跨库写"先 MySQL 后 Mongo"、`rename` 编码不存在给明确异常 |
+| 顺手修的缺陷 | `rename` 对不存在的编码原来是 NPE（`getByItemCode` 返回 null 直接解引用），改成抛 `IllegalArgumentException("薪资项不存在：xxx")` |
+| 口径变化 | 单测 6 → **37 条**；IT 8 条不变；行覆盖 35/127 → **129/129 = 100%**（分母下降是因为删掉了重复切面的 21 行） |
+
+三个只有真跑才会撞上的坑：
+
+1. **MyBatis-Plus 3.5.19 的 `getOne` 是两个参数**。`ServiceImpl` 在这版已改成 `AbstractRepository`，
+   `getOne(wrapper)` 实际调 `mapper.selectOne(wrapper, true)`。单测里按旧签名
+   `when(mapper.selectOne(any()))` stub，会静默不命中、返回 null，表现成"查不到数据"，
+   而不是报错——`rename` 的 NPE 就是这么被"验证"出来的。
+2. **纯单测里 `lambdaQuery()` 需要先装 TableInfo 缓存**，否则抛
+   `can not find lambda cache for this entity`。`@BeforeEach` 里
+   `TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), Entity.class)`
+   一句即可，不连库。
+3. **"一条转发 + 必然抛异常"的方法在覆盖率上永远是坑**。`createAndFail` / `renameAndFail` 的
+   controller 方法体只有一条语句，方法尾指令（return）在抛异常时永远执行不到，jacoco 记为整行未覆盖。
+   拆出一条"服务不抛时端点正常返回"的用例才真正覆盖到位——顺带也钉住了"端点只转发、不自己编造响应"。
+
+IT 8 条在真库上全绿（MySQL 8.4 + Mongo 7 副本集，20 秒），跑完执行
+`docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")` 清掉 4 个容器，
+残留 0，用户的 13 个容器（`yc-*`、`yichen-cloud-*`）未动。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

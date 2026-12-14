@@ -55,10 +55,18 @@ public class PlatformSalaryItemService extends ServiceImpl<PlatformSalaryItemMap
         throw new IllegalStateException("模拟业务失败：写入后抛异常，事务应回滚");
     }
 
-    /** 按 itemCode 改名。 */
+    /**
+     * 按 itemCode 改名。
+     *
+     * @throws IllegalArgumentException 编码不存在时抛出——原实现直接解引用查询结果，
+     *                                  传一个不存在的编码会得到 NullPointerException，日志里看不出是"没这条数据"
+     */
     @Transactional(rollbackFor = Exception.class)
     public void rename(String itemCode, String newName) {
         PlatformSalaryItem item = getByItemCode(itemCode);
+        if (item == null) {
+            throw new IllegalArgumentException("薪资项不存在：" + itemCode);
+        }
         item.setItemName(newName);
         updateById(item);
     }

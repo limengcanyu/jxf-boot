@@ -119,18 +119,29 @@ public boolean addItem() throws Exception {
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-multi-datasource-transaction -am test                  # 6 条纯单元
-mvn -B -pl asura-multi-datasource-transaction -am verify -Pintegration  # 8 条集成
+mvn -B -pl asura-multi-datasource-transaction -am test                  # 37 条纯单元，约 6 秒
+mvn -B -pl asura-multi-datasource-transaction -am verify -Pintegration  # 8 条集成，需要 Docker
 ```
+
+**行覆盖 129/129 = 100%。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
+（MySQL 8.4 + Mongo 7 副本集，JVM 级单例，Docker 不可用时跳过）。DDL 用 `@Sql` 执行
+`db/schema-mysql.sql`，每个用例前 `delete from` + `dropCollection` 清场。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
-| `MultiTransactionAopTest` | 6 | 纯单元 | 全部提交、逆序提交、失败全回滚、第二个管理器取不到时回滚已开启的、未配置管理器时直接放过、回滚自身报错不覆盖业务异常 |
+| `MultiTransactionAopTest` | 7 | 纯单元 | 全部提交、逆序提交、失败全回滚、第二个管理器取不到时回滚已开启的、未配置管理器时直接放过、回滚自身报错不覆盖业务异常、切点方法可调用 |
+| `PlatformSalaryItemServiceTest` | 7 | 纯单元 | 回读而非返回入参、插入 0 行时不假装成功、失败路径异常必须冒出去、改名走 `updateById` 并保留 version、编码不存在给明确异常、查询条件带编码 |
+| `PlatformSalaryItemControllerTest` | 10 | 纯单元 | 各端点转发、两个 rollback 端点纯转发、异常不被 catch、`get` 命中 200 / 未命中 404 |
+| `AggregateServiceTest` | 7 | 纯单元 | 跨库写的先后顺序、`failAfter` 抛异常、批量写 3 行 + 1 文档、空数组只写 Mongo、MysqlService 只碰 MySQL |
+| `MongoServiceTest` | 3 | 纯单元 | 集合名、文档里的租户/公司/月份维度、`count` 查的集合 |
+| `DataSourceConfigTest` | 3 | 纯单元 | 两个事务管理器包的是传入的数据源/工厂、分页按 MySQL 方言 + 乐观锁插件已挂 |
+| `AsuraMultiDatasourceTransactionApplicationTest` | 1 | 纯单元 | `main` 把启动类交给 `SpringApplication.run` |
 | `AsuraMultiDatasourceTransactionIT` | 8 | 集成 | 写入提交、写入回滚、改名回滚、只写 MySQL、只写 Mongo、跨库提交、跨库回滚、批量写 |
 
-集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`（MySQL 8.4 + Mongo 7 副本集，
-JVM 级单例，Docker 不可用时跳过）。DDL 用 `@Sql` 执行 `db/schema-mysql.sql`，
-每个用例前 `delete from` + `dropCollection` 清场。
+**单测与 IT 的分工**：事务是否真的两头一起回滚，只有 IT 能证（Mongo 事务依赖副本集）；
+单测只盯"编排顺序"（哪个管理器先开、先提交）与"方法体自己干了什么"（异常有没有被吞、是否回读）。
+补测时踩到一个覆盖率假象：`createAndFail` / `renameAndFail` 这类"只有一条转发语句、且必然抛异常"的方法，
+方法尾指令永远执行不到，覆盖率会一直显示未覆盖——拆出一条"服务不抛时端点正常返回"的用例才算覆盖到位。
 
 ## 8. 踩过的坑
 

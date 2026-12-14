@@ -22,11 +22,14 @@ import java.util.Map;
  * 多数据源事务切面：按 {@link MultiTransactional#transactionManager()} 里列出的名字，
  * 依次向每个事务管理器开启事务，方法正常返回才全部提交，抛异常则全部回滚。
  *
- * <p>原实现有三个版本同时存在：{@code MultiTransactionAop}（固定写死 MySQL + Mongo 两个管理器）、
+ * <p>原实现有三个版本同时存在：固定写死两个管理器的 `MultiTransactionAop`、
  * {@code MultiTransactionDynamicAop}（按注解参数动态取）、{@code MultiTransactionStaticAop}（被注释掉）。
- * **前两个都标了 {@code @Component} 和 {@code @Aspect}、切的是同一个注解**——每调一次被注解的方法，
+ * 动态版与写死版**都标了 {@code @Component} 和 {@code @Aspect}、切的是同一个注解**——每调一次被注解的方法，
  * 就会在同一个线程里嵌套开启两轮事务，第二个切面拿到的是参与已有事务的 status，提交/回滚语义完全错乱。
- * 现在只保留动态版，其余两个删除。
+ *
+ * <p>第一次整改只删了被注释掉的静态版，动态版一直留到现在（2026-12 复核时才发现它还注册在容器里）。
+ * 现在只保留本类，动态版已删除——它自己还有两处更严重的毛病：`getBean` 抛异常时已开启的事务不回滚，
+ * 回滚循环用 {@code ObjectUtils.isEmpty(deque.peek())} 判断，deque 里放的是非空 Map，条件恒为 false。
  *
  * <p>开启顺序 = 注解里的书写顺序，提交/回滚按<b>逆序</b>（后开的先关），与资源嵌套顺序一致。
  */
