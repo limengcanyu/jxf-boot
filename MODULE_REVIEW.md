@@ -2297,6 +2297,39 @@ IT 8 条在真库上全绿（MySQL 8.4 + Mongo 7 副本集，20 秒），跑完�
 IT 11 条在 `redis:7-alpine` 上全绿（12.7 秒），跑完清掉 2 个 testcontainers 容器、残留 0，
 用户的 13 个容器未动。
 
+#### asura-log 补测（1.3.0）：单测 19 → 46 条，行覆盖 42.76% → 100%
+
+原有 19 条单测把三件最危险的事钉住了（单位、脱敏、状态码），但没有一条走到拦截器本体：
+`RequestMonitorInterceptor` 47 行里只覆盖了构造器和 `preHandle`，`afterCompletion` 整段、
+`TestMonitorController` 8 个端点、`WebConfig` 的注册、慢请求事件链路全是空的。
+本轮**不改主代码**，只补"放错位置就会红"的断言。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `RequestMonitorInterceptorTest`(10)、`TestMonitorControllerTest`(8)、`WebConfigTest`(3)、`SlowRequestHandlerTest`(2)、`AsuraLogApplicationTest`(1)；`SensitiveDataUtilsTest` 9 → 12 |
+| 断言重点 | 异步二次 `preHandle` 只 `incrementActiveRequests` 一次；无开始时间的子请求 `verifyNoInteractions`；异常 + 状态 200 → 记 500 且 `failed=true`；异常 + 显式 400 → 保留 400 且不算失败；事件只在超阈值时发且 `params` 已脱敏；`recordRequest` 抛异常时 `decrementActiveRequests` 仍被调用 |
+| 口径变化 | 单测 19 → **46 条**；IT 6 条不变；行覆盖 62/145 → **145/145 = 100%** |
+
+三处只有真正写测试才会撞上的点：
+
+1. **`WebConfig.addInterceptors` 没有公开的读接口**。`InterceptorRegistry.getInterceptors()` 与
+   `InterceptorRegistration.getInterceptor()` 都是 `protected`，想断言"注册了什么、排除了什么"
+   只能读私有字段：`ReflectionTestUtils.getField(registry, "registrations")`，再读每条的
+   `includePatterns` / `excludePatterns`。这不是好写法，但它守着一条真实事故级配置——
+   少了 `/actuator/**` 的排除，Prometheus 每次抓取都会被自己统计一遍，耗时曲线和慢请求告警一起失真。
+   代码里已经注明"升级 Spring 时失败优先怀疑框架改名"。
+2. **"好"分支和"坏"分支要分别造事件**。`SlowRequestHandler` 用 `String.format("%.2f", ...)`，
+   612.3 必须打成 `612.30ms`；这条断言只在 WARN 级别成立，所以要同时断言 `event.getLevel() == WARN`——
+   改成 ERROR 会污染错误率、触发"接口错误率上升"的假告警。
+3. **线程中断分支要用"先置中断标记"的方式进**。`delay` 的 `catch (InterruptedException)` 无法靠
+   `delayMs` 自然触发，`Thread.currentThread().interrupt()` 之后调 `delay(10)` 会立刻抛
+   `InterruptedException` 走 503 分支；断言完必须 `Thread.interrupted()` 清标记，
+   否则同一个 surefire 线程后续用例会莫名超时。
+
+IT 6 条（`RequestMonitorIT`，`TestRestTemplate` + 随机端口）复跑全绿。本模块**不启任何容器**，
+所以本轮没有可清理的 testcontainers 资源；期间执行标准清理命令时清到的两个容器属于同时段另一个
+`jxf-cloud` 构建（`athena-component-reliable-message`），已发现并在报告里说明，未再触碰该构建新建的容器。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

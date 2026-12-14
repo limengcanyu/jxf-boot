@@ -102,6 +102,32 @@ class SensitiveDataUtilsTest {
 	}
 
 	@Test
+	@DisplayName("自由文本兜底：身份证、邮箱一起盖掉")
+	void masksIdCardAndEmailInFreeText() {
+		String actual = SensitiveDataUtils.desensitize("证件 110101199003078888 邮箱 zhang.san@example.com");
+
+		assertThat(actual).doesNotContain("110101199003078888", "zhang.san@example.com");
+		assertThat(actual).contains("110101********8888");
+		assertThat(actual).containsPattern("z\\*\\*\\*@example\\.com");
+	}
+
+	@Test
+	@DisplayName("空白内容返回空串，不返回 null")
+	void blankContentBecomesEmpty() {
+		assertThat(SensitiveDataUtils.desensitize(null)).isEmpty();
+		assertThat(SensitiveDataUtils.desensitize("   ")).isEmpty();
+	}
+
+	@Test
+	@DisplayName("超长参数串截断到上限，单条日志不会被撑爆")
+	void abbreviatesLongParams() {
+		String actual = SensitiveDataUtils.desensitizeParams(Map.of("remark", "x".repeat(2000)));
+
+		assertThat(actual.length()).isLessThanOrEqualTo(502);
+		assertThat(actual).endsWith("...");
+	}
+
+	@Test
 	@DisplayName("X-Forwarded-For 里塞非 IP 内容时不采用，退回 remoteAddr")
 	void rejectsNonIpForwardedValue() {
 		HttpServletRequest request = mock(HttpServletRequest.class);

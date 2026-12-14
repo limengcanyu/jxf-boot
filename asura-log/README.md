@@ -102,17 +102,25 @@ curl -s http://localhost:8155/actuator/prometheus | grep http_request
 ## 7. 测试
 
 ```bash
-mvn -pl asura-log -am test                 # 14 条单元
-mvn -pl asura-log -am verify -Pintegration # + 6 条 IT
+mvn -pl asura-log -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # 46 条单元
+mvn -pl asura-log -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test    # + 6 条 IT
 ```
+
+纯单元行覆盖 **145/145 = 100%**（jacoco 只看 `src/main`，IT 不计入这一口径）。本模块不依赖任何容器。
 
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
-| `SensitiveDataUtilsTest` | 9 | 密码/手机号/身份证/token 的值整个消失；key 大小写不敏感；顺序稳定；`X-Forwarded-For` 默认不信任、开启后只取第一段、塞非 IP 内容时拒绝 |
+| `RequestMonitorInterceptorTest` | 10 | 异步二次 `preHandle` 只计一次活跃数；没有开始时间的子请求直接跳过；异常时响应码 200 按 500 记、已显式 4xx 则保留；慢请求才发事件、事件里带的是脱敏参数；指标抛异常也一定减活跃数；`X-Forwarded-For` 默认不信任 |
+| `SensitiveDataUtilsTest` | 12 | 密码/手机号/身份证/token 的值整个消失；key 大小写不敏感；顺序稳定；自由文本兜底（手机号/身份证/邮箱）；空白内容返回空串；超长串截断；`X-Forwarded-For` 只取第一段、塞非 IP 内容时拒绝 |
+| `TestMonitorControllerTest` | 8 | `delayMs` 越界 400、边界内正常返回、线程被中断时 503 且归还中断标记；异常端点开关；敏感参数不回显 |
 | `RequestMetricsTest` | 5 | 602ms 记成 0.602 秒（不是 602）；亚毫秒不丢；同一接口累加；只有失败才计异常；活跃数进出成对 |
+| `TraceIdFilterTest` | 5 | 无上游 `X-Trace-Id` 时生成 ULID 并回写；上游透传沿用；空白当没传；链路抛异常也清 MDC；每个请求 ID 不同 |
+| `WebConfigTest` | 3 | 注册的是同一个拦截器实例；`/**` 含入、`/actuator/**` 与 `/error` 排除；阈值/信任开关从配置注入 |
+| `SlowRequestHandlerTest` | 2 | 事件四个字段原样可读；慢请求打 WARN 且耗时保留两位小数 |
+| `AsuraLogApplicationTest` | 1 | `main` 把启动类交给 `SpringApplication.run`（mock 静态方法，不起端口） |
 | `RequestMonitorIT` | 6 | 端到端：耗时单位、慢请求是 WARN、异常请求日志写 500、活跃数归零、密码不进日志、`delayMs` 越界 400 |
 
-`RequestMonitorIT` 用 `ListAppender` 直接抓拦截器和告警器的日志行来断言——这类"日志内容对不对"的事，只测返回值是测不到的。
+两处分工需要说明：`RequestMonitorInterceptor` 与 `SlowRequestHandler` 的日志用 logback `ListAppender` 抓日志行来断言——"日志里到底写了什么"只测返回值测不到；`WebConfig.addInterceptors` 的注册结果 Spring 没给公开读接口（`getInterceptors()` 是 protected），用 `ReflectionTestUtils` 读 `registrations` / `includePatterns` / `excludePatterns` 字段，升级 Spring 后若失败应优先怀疑框架改名。
 
 ## 8. 踩过的坑
 
