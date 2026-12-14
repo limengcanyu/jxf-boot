@@ -152,7 +152,9 @@
   ③**检查死信用 `PulsarAdmin.getStats` + `peekMessages`，不要另起消费者**——订阅不存在的 topic 会让 broker
   把 schema 登记成消费者声明的类型，之后投递端换 schema 就被拒。关键用例是
   `shouldNotMarkFailedEventAsAccepted` / `shouldRetryFailedEventOnRedelivery`，钉住"业务失败不能被记为已处理"。
-- `asura-rocketmq`：已整改完成，可作为"双容器 + 固定端口"场景的参考样例。47 条单元 + 12 条 `*IT`
+- `asura-rocketmq`：已整改完成，101 条纯单元（行覆盖 284/295 = 96.27%，剩 8 行是消费者启动成功后的
+  日志与返回、只有真 broker 才走得到，另 3 行是 `main`）+ 12 条 `*IT`；可作为"双容器 + 固定端口"
+  与"**用 mock 的 producer/consumer 钉住发送语义**"的参考样例。
   （`apache/rocketmq:5.3.1`，容器基类在 `asura-test` 的 `AbstractRocketMqIntegrationTest`）。
   三个值得复用的手法：①**broker 用 `FixedHostPortGenericContainer` 固定 10911**——`brokerIP1` 写的是
   `127.0.0.1`，宿主端口必须真映射到容器 10911；用 `withCreateContainerCmdModifier` 里 `new HostConfig()`
@@ -163,6 +165,14 @@
   关键用例是 `shouldConsumeInOrderAndPinToSameQueue`（同运单 8 条的 queueId 集合大小为 1，且序号
   `containsExactly(1..8)`）与 `shouldDeliverReminderOnlyAfterDelay`（发出后立即不可见，
   且 `deliveryDelayMillis >= 9s`）。
+  单测侧值得复用的四点：①**只有 `SEND_OK` 才算发送成功**——`FLUSH_DISK_TIMEOUT` 这类状态码以前被当成功，
+  调用方完全不知道消息可能丢，这条断言（`nonSendOkIsFailure`）比任何接口用例都值钱；
+  ②**顺序消费者的返回值是两个坑**：业务失败返回 `SUCCESS` 等于吞消息、毒消息返回 `SUSPEND` 会堵死整条队列，
+  `ParcelTraceListenerTest` 把四条分支各钉一遍；③**`DefaultMQProducer.send` 有 12 个重载**，
+  `any(), any()` 会同时匹配返回 void 与返回 `SendResult` 的两个三参版本，必须写全
+  `any(Message.class), any(MessageQueueSelector.class), any(Object.class)`；`SendResult` 也没有四参构造器
+  （`(SendStatus, msgId, offsetMsgId, MessageQueue, offset)`），漏一个 id 断言会拿到 null；
+  ④**消费者 `start()` 在 namesrv 不可达时真会抛**，断言"能看出连的哪个 namesrv"必须遍历整条 cause 链。
 - `asura-jwt`：已按本规范整改完成，14 个纯单元用例通过，可作为纯单元范式的参考样例。
 - `asura-common`：已整改完成，`DynamicFieldObjectRespVOTest`（11 条）+ `HttpUtilsTest`（4 条），全绿 0.2 秒，
   可作为**公共库纯函数**的参考样例：`null` 入参、空集合、返回列表可变性、重复键合并规则、编码边界

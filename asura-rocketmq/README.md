@@ -163,14 +163,33 @@ producer.send(message, WaybillQueueSelector.INSTANCE, trace.waybillNo());
 ## 7. 测试
 
 ```bash
-# 单元：不启 Spring、不连 broker
-mvn -B -pl asura-rocketmq -am test
+# 单元 101 条：不启 Spring、不连 broker
+mvn -B -pl asura-rocketmq -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：起 namesrv + broker 两个容器（首次拉镜像 370MB，broker 约 15 秒）
-mvn -B -pl asura-rocketmq -am verify -Pintegration
+# 集成 12 条：起 namesrv + broker 两个容器（首次拉镜像 370MB，broker 约 15 秒）
+mvn -B -pl asura-rocketmq -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-47 个单元测试 + 12 个集成测试。集成测试覆盖：
+行覆盖 **284/295 = 96.27%**。未覆盖的 11 行分两类，都不是漏测：
+
+- `RocketMqConfig:57-60 / 75-78`——消费者**启动成功**之后的日志与返回。名字服务不可达时
+  `start()` 会直接抛异常，走不到这几行；要走到就必须有真实 broker，由 `*IT` 覆盖。
+  单测反过来只钉"namesrv 不可达就快速失败"，避免组件悄悄起一个永远收不到消息的消费者。
+- `AsuraRocketmqApplication:7,10-11`——长驻进程入口，测试里调用会留下不退出的 JVM。
+
+| 单测类 | 条数 | 钉住的是什么 |
+| :--- | :--- | :--- |
+| `ParcelTracePublisherTest` | 9 | 只有 `SEND_OK` 才回执；`FLUSH_DISK_TIMEOUT` 当失败；tag/key/delayLevel 写对；失败带运单号与 namesrv；被中断恢复中断标记 |
+| `ParcelTraceListenerTest` | 5 | 新轨迹 SUCCESS、重复也 SUCCESS、毒消息跳过不堵队列、业务失败 SUSPEND、一条坏消息不影响后一条 |
+| `ParcelAlertListenerTest` | 6 | ALERT/REMINDER 分流；重投延迟压到 10 秒级；未知 tag 重投；解析失败重投；订阅表达式 `ALERT \|\| REMINDER` |
+| `ParcelControllerTest` | 10 | 三个写接口都是 202 且 tag 对应；EXCEPTION 与 `/traces` 互斥（双向）；列表/详情/告警/计数 |
+| `ApiExceptionHandlerTest` | 6 | 400/404/503 的划分；校验错误逐条拼接；503 不泄露 namesrv |
+| `ResponseMappingTest` | 9 | 六个响应 DTO 的字段映射；地点去空白；时间缺省取当前；统计字段顺序 |
+| `RocketMqConfigTest` | 3 | 生产者 group/namesrv/超时/重试次数确实生效；namesrv 不可达时消费者快速失败 |
+| `ModuleExceptionTest` | 4 | 异常消息带运单号等定位要素，根因不被吞 |
+| 既有 7 个类 | 49 | `ParcelTrace` 校验、`ParcelTimeline` 不可变、判重与乱序计数、队列选择、配置绑定、请求校验、编解码往返 |
+
+集成测试（容器基类在 `asura-test` 的 `AbstractRocketMqIntegrationTest`）：
 
 | 用例 | 验证点 |
 | --- | --- |
@@ -179,6 +198,20 @@ mvn -B -pl asura-rocketmq -am verify -Pintegration
 | `ParcelApiIT` | 202/400/404 的边界：EXCEPTION 走 `traces` 被拒、非 EXCEPTION 走 `alerts` 被拒、序号 0 被拒 |
 
 测试约定：每个用例用自己的运单号，计数断言一律用「前后差值」——上一轮的消息可能还在路上。
+
+写单元测试时撞到的四个坑（都跟 RocketMQ 客户端 API 的形状有关）：
+
+1. **`DefaultMQProducer.send` 有 12 个重载**，`any(), any()` 会同时匹配
+   `send(Message, MessageQueue, SendCallback)`（返回 void）与 `send(Message, MessageQueueSelector, Object)`
+   （返回 `SendResult`），报"对 send 的引用不明确"外加"此处不允许使用'空'类型"。
+   必须写全 `any(Message.class), any(MessageQueueSelector.class), any(Object.class)`。
+2. **`SendResult` 没有四参构造器**：`(SendStatus, String msgId, String offsetMsgId, MessageQueue, long)`，
+   第二个和第三个都是 id，少了它编译能过（换成 `setMsgId` 那条路），但断言 msgId 会拿到 null。
+3. **`DefaultMQPushConsumer` 只有 `getSubscription()`**，没有 `subscriptions()`；
+   订阅表达式要按 `Map<topic, tagExpression>` 断言。
+4. **消费者 `start()` 在 namesrv 不可达时会真抛异常**（`RemotingConnectException` 包在中层异常里）。
+   这本身是有价值的断言，但断言"消息里能看出连的是哪个 namesrv"必须遍历整条 cause 链，
+   顶层异常消息只有一句 `connect to 127.0.0.1:9876 failed`。
 
 ## 8. 上生产前要补的
 

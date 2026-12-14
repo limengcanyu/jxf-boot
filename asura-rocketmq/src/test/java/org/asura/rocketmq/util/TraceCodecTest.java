@@ -2,14 +2,19 @@ package org.asura.rocketmq.util;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.asura.rocketmq.domain.ParcelTrace;
 import org.asura.rocketmq.domain.TraceStatus;
 import org.asura.rocketmq.exception.TraceDecodeException;
+import org.asura.rocketmq.exception.TraceEncodeException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import org.asura.rocketmq.MessageTags;
 
@@ -65,5 +70,29 @@ class TraceCodecTest {
         MessageExt incomplete = message("{\"waybillNo\":\"WB-1\"}".getBytes(StandardCharsets.UTF_8));
 
         assertThatThrownBy(() -> codec.decode(incomplete)).isInstanceOf(TraceDecodeException.class);
+    }
+
+    @Test
+    @DisplayName("序列化失败抛 TraceEncodeException，带运单号")
+    void shouldWrapEncodeFailure() {
+        ObjectMapper failing = mock(ObjectMapper.class);
+        when(failing.writeValueAsBytes(any()))
+                .thenThrow(JacksonException.wrapWithPath(new RuntimeException("boom"), (Object) "trace", "sequence"));
+        TraceCodec broken = new TraceCodec(failing);
+
+        assertThatThrownBy(() -> broken.encode(
+                new ParcelTrace("WB-1", 1, TraceStatus.PICKED_UP, "南阳", 1_700_000_000_000L)))
+                .isInstanceOf(TraceEncodeException.class)
+                .hasMessageContaining("WB-1");
+    }
+
+    @Test
+    @DisplayName("tag 不是 TRACE 也能解码：body 与 tag 是两条独立的信道")
+    void decodesRegardlessOfTag() {
+        ParcelTrace trace = new ParcelTrace("WB-1", 2, TraceStatus.EXCEPTION, "南阳", 1_700_000_000_000L);
+        MessageExt alert = message(codec.encode(trace));
+        alert.setTags(MessageTags.ALERT);
+
+        assertThat(codec.decode(alert)).isEqualTo(trace);
     }
 }

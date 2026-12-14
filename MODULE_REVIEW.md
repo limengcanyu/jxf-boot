@@ -2407,6 +2407,46 @@ IT 10 条（`ExcelImportIT` 7 + `ExportIT` 3）复跑全绿。本模块**不启�
 IT 4 条（`NettyRoundTripIT`，端口 19023 避开本机 8023）复跑全绿。本模块**不启任何容器**，
 `docker ps -a --filter "label=org.testcontainers=true" -q` 全程为 0，未触碰用户容器。
 
+#### asura-rocketmq 补测（1.3.0）：单测 47 → 101 条，行覆盖 38.98% → 96.27%
+
+原状：47 条单测、115/295 行能跑到，缺口恰好全在"消息链路上真正会出事的地方"——
+`RocketMqConfig` 25 行、`ParcelTracePublisher` 32 行、两个消费者 43 行、控制器 28 行、
+异常处理器 22 行，以及 16 行响应 DTO 映射。这些地方一旦错，现象是"接口 202 但消息没到"
+或"告警永远收不到"，日志里看不出来。本轮**不改主代码**。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `service/ParcelTracePublisherTest`(9)、`listener/ParcelTraceListenerTest`(5)、`listener/ParcelAlertListenerTest`(6)、`web/ParcelControllerTest`(10)、`web/ApiExceptionHandlerTest`(6)、`web/dto/ResponseMappingTest`(9)、`config/RocketMqConfigTest`(3)、`exception/ModuleExceptionTest`(4)；`TraceCodecTest` 4 → 6 |
+| 断言重点 | 只有 `SEND_OK` 算发送成功（`FLUSH_DISK_TIMEOUT` 必须抛）；消息 tag/key/延迟级别写对；顺序消费四条分支（新/重复/毒消息/业务失败）；告警按 tag 分流且重投延迟 10 秒级；三个写接口都是 202 且 tag 对应；EXCEPTION 与 `/traces` 双向互斥；503 不泄露 namesrv；地点去空白 |
+| 口径变化 | 单测 47 → **101 条**；IT 12 条不变；行覆盖 115/295 → **284/295 = 96.27%** |
+
+四处只有动手写才会遇到的坑：
+
+1. **`DefaultMQProducer.send` 有 12 个重载**。`when(producer.send(any(Message.class), any(), any()))`
+   同时匹配 `send(Message, MessageQueue, SendCallback)`（void）与 `send(Message, MessageQueueSelector, Object)`
+   （`SendResult`），编译报"对 send 的引用不明确"+"此处不允许使用'空'类型"。必须写全三个实参类型；
+   `verify(...)` 里同理。
+2. **`SendResult` 没有四参构造器**：`(SendStatus, String msgId, String offsetMsgId, MessageQueue, long)`。
+   按旧记忆写 `(status, msgId, queue, offset)` 直接编译失败；少了 offsetMsgId 则只能 `setMsgId(null)` 绕，
+   断言 msgId 时才发现是 null。
+3. **`DefaultMQPushConsumer` 只有 `getSubscription()`**（`Map<topic, tagExpression>`），没有 `subscriptions()`。
+   订阅表达式断言要按 map 取值，"ALERT || REMINDER" 里那个 `||` 少一个空格 broker 也能接受，
+   但客户端拼 `TRACE*` 就永远收不到——所以这条断言值得写死。
+4. **消费者 `start()` 在 namesrv 不可达时真会抛**（`RemotingConnectException` 被包在中层异常里）。
+   这反而让 `RocketMqConfig` 可以在**没有 broker**的情况下测：生产者 bean 的 group/namesrv/超时/重试
+   都能直接读，消费者则断言"启动期快速失败、异常里能看出连的是哪个 namesrv"。断言后者要遍历整条
+   cause 链，顶层消息只有 `connect to 127.0.0.1:9876 failed`。
+
+未覆盖的 11 行分两类：`RocketMqConfig:57-60 / 75-78` 是消费者启动成功后的 log 与 return，
+只有真实 broker 才走得到（由 3 个 `*IT` 覆盖；单测只钉"不可达就失败"）；
+`AsuraRocketmqApplication:7,10-11` 是 `main`，长驻入口不测。
+
+IT 12 条（`TraceOrderingIT` 3 + `DelayedReminderIT` 2 + `ParcelApiIT` 7，`apache/rocketmq:5.3.1`
+namesrv + broker 双容器、broker 固定宿主端口 10911）复跑全绿。本轮容器处理如实记录：
+开跑前快照 34 个容器（无 rocketmq），跑完 JVM 退出时 ryuk 已把本轮两个容器与自建网络一起回收，
+`docker ps -a --filter ancestor=apache/rocketmq:5.3.1` 为空；同时段另有构建在使用
+`mysql:8.4` + 自己的 ryuk 会话（`testcontainers-ryuk-f58d4f47-...`），**未触碰**。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制
