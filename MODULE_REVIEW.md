@@ -2052,6 +2052,32 @@ Maven Central 上 `redis-om-spring` 的 latest 就是 2.0.10，没有修复版�
 redis-cli 里 key 为 `asura:counter:smoke`、`asura:counter:limit:smoke`，`ttl` 59，
 删除后 `asura:cache:user:1` 已不存在。`./scripts/check-module-structure.sh asura-redis-jedis` → 合规。
 
+#### asura-redis-jedis 收尾（1.3.0）：单测 4 → 33 条，行覆盖 5.19% → 100%
+
+这个模块 1.2.x 时只有 4 条 key 前缀测试，其余 73 行全靠 `RedisDemoIT`——单测口径 5.19%（4/77）。
+不是"没测"，是"只有真 Redis 才测得到"。这一轮把能在 mock 下钉住的部分全部补上，主代码一行没改。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `CounterServiceTest`(9)、`CacheServiceTest`(5)、`RedisControllerTest`(10)、`RedisConfigTest`(4)、`AsuraRedisJedisApplicationTest`(1) |
+| 覆盖重点 | Lua 调用的 KEYS/ARGV 顺序与单位、脚本 `getResultType()` 必须是 `Long`、null 返回值兜底、四个序列化位置、HTTP 状态码与 429/404/400 分支 |
+| 口径变化 | 单测 4 → **33 条**；行覆盖 4/77 = 5.19% → **77/77 = 100%**；IT 9 条不变（`redis:7-alpine`） |
+
+这一轮真正值得记的是三个"看起来能测、其实测不到"的陷阱：
+
+1. **varargs 长度不同就是不同的桩**。`StringRedisTemplate.execute(script, keys, args...)` 是个可变参数方法，
+   `stubExecute(1L)`（一个 ARGV）对自增有效，对限流（两个 ARGV）完全无效——mock 返回 `null`，
+   `tryAcquire` 于是恒返回 false。断言"放行"的用例直接红，但红的原因跟业务无关。
+2. **`getValueSerializer()` 的静态类型是 `RedisSerializer<?>`**，直接 `serialize(new CacheEntry(...))` 编译不过；
+   要转成 `RedisSerializer<Object>` 才能既编译又真实测到 JSON 内容。
+3. **standalone MockMvc 下返回 `String` 会丢中文**：`StringHttpMessageConverter` 默认字符集不是 UTF-8，
+   `jsonPath("$").value("张三")` 读到的是 `??`。这条不是代码缺陷，是测试写法问题——要么改 ASCII 断言，要么显式设 `characterEncoding`。
+
+顺带钉住一条业务约定：`CacheEntry.ttlSeconds` 缺失时返回 **400**，不给默认值。缺 TTL 的写入几乎总是漏传，
+静默当 0 处理等于"写进去立刻消失"，比报错难查得多。
+
+容器：`RedisDemoIT` 起 `redis:7-alpine`，本轮跑完 `docker ps -a --filter "label=org.testcontainers=true"` 为 0。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

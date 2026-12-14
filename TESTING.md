@@ -381,8 +381,11 @@
   ⑦**删资源文件后跑测试前必须 `clean`**：`target/classes` 里残留的 `application-dev.properties`
   会把 `server.port` 覆盖回 8080，表现为一个跟代码毫无关系的"端口被占"。
 - `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
-- `asura-redis-jedis`：已整改完成，`CounterKeyTest`（4 条单元）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`），
-  可作为"Lua 脚本与 TTL 必须跑真 Redis"的参考样例：mock 能证明调用了 `execute`，证明不了脚本语法和过期时间。
+- `asura-redis-jedis`：已整改完成，33 条单元（`CacheServiceTest` 5 / `CounterServiceTest` 9 / `RedisControllerTest` 10 /
+  `RedisConfigTest` 4 / `CounterKeyTest` 4 / 启动类，单测行覆盖 100%）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`）。
+  两个参考样例：①**Lua 与 TTL 必须跑真 Redis**——mock 能证明调用了 `execute`，证明不了脚本语法和过期时间；
+  ②**"调用形状"也能单测**——KEYS 带没带前缀、ARGV 是秒还是毫秒、脚本 `getResultType` 是不是 `Long`、
+  四个序列化位置各是什么类型，这些 mock 下全能钉住，而且错了在真 Redis 上一样错。
 - `asura-ssl`：已整改完成，`SslConfigureTest`（2 条单元）+ `HttpsEchoIT`（2 条集成，`RANDOM_PORT` 真起 Tomcat），
   可作为**反向断言**的参考样例：除了"配了信任库能通"，还要断言"默认信任库必须握手失败"——
   只有正向 200 的话，"信任所有证书"的写法同样能过。

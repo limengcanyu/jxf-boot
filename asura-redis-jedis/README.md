@@ -107,13 +107,17 @@ Redis 里只要能写数据，就能触发 `new` 链。这里用 `BasicPolymorph
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-redis-jedis -am test                  # 4 条纯单元
+mvn -B -pl asura-redis-jedis -am test                  # 33 条纯单元，行覆盖 100%
 mvn -B -pl asura-redis-jedis -am verify -Pintegration  # 9 条集成
 ```
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
 | `CounterKeyTest` | 4 | 纯单元 | key 前缀、计数器与限流 key 不冲突、缓存前缀独立、两个前缀互不包含 |
+| `CounterServiceTest` | 9 | 纯单元 | KEYS/ARGV 顺序与单位、脚本返回类型是 `Long`、null 返回值兜底（自增→0、限流→拒绝）、TTL 的 -1/-2 归零 |
+| `CacheServiceTest` | 5 | 纯单元 | key 自动带前缀、`set` 带 TTL、命中/未命中、`delete` 返回 false/null 都当 false |
+| `RedisControllerTest` | 10 | 纯单元（standalone MockMvc） | 各接口状态码与字段名、限流 429 不退化成 200、缓存未命中 404、缺 `ttlSeconds` 返回 400 |
+| `RedisConfigTest` | 4 | 纯单元 | key/hashKey 用字符串、value/hashValue/default 三处都是 JSON、写进 Redis 是带 `@class` 的 JSON 且能读回原类型 |
 | `RedisDemoIT` | 9 | 集成 | 自增从 1 开始、TTL 只在首次设置、限流前 3 放行第 4 拒、key 带前缀、reset 后重来、对象缓存类型不丢、缓存 TTL、删除后读不到、两个模板序列化差异 |
 
 集成测试继承 `asura-test` 的 `AbstractRedisIntegrationTest`（`redis:7-alpine`，JVM 级单例，
