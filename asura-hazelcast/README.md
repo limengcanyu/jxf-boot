@@ -145,7 +145,7 @@ org.asura.hazelcast
 ## 7. 测试
 
 ```bash
-# 单元：10 条
+# 单元：18 条（行覆盖 47/47 = 100%，分支 2/2）
 mvn -B -pl asura-hazelcast -am test
 
 # 集成：6 条（surefire 默认排除 *IT.java，必须走 verify + integration profile）
@@ -155,9 +155,16 @@ mvn -B -pl asura-hazelcast verify -Pintegration
 | 测试 | 条数 | 形态 | 覆盖什么 |
 | --- | --- | --- | --- |
 | `CounterServiceTest` | 5 | 纯单元，编程式配置起一个 Hazelcast 实例 | 自增从 1 开始、不存在读 0、清零后读 0、快照、单机集群视图 |
-| `CounterControllerTest` | 5 | `@SpringBootTest` + MockMvc | 接口契约、405、未知计数器返回 0 |
+| `CounterControllerTest` | 6 | `@SpringBootTest` + MockMvc | 接口契约、快照接口、405、未知计数器返回 0 |
+| `AsuraHazelcastApplicationTest` | 3 | 纯单元 | 主类注解、构造器、`main` 原样委托 |
+| `AsuraHazelcastNodeApplicationsTest` | 4 | 纯单元，`mockConstruction` 拦 `SpringApplication` | A1/A2 各自追加 `a1`/`a2` profile、args 原样传给 `run`、两节点各建各的实例 |
 | `HazelcastContextIT` | 3 | `@SpringBootTest` 真上下文 | 配置文件被加载（集群名是 `asura-single`）、计数真的落进 IMap、单机成员数为 1 |
 | `ClusterShareIT` | 3 | 编程式起两个实例 | 两成员集群、A 写 B 读、`merge` 原子性（100 + 100 = 200） |
+
+两个节点启动类用 `mockConstruction(SpringApplication.class)` 在"真启动"之前拦下来：
+断言 `setAdditionalProfiles("a1"/"a2")` 被调用、`run(args)` 收到原样的 args。真跑起来会去抢 5701/5702，
+在开发机上就是在和用户自己起的进程抢端口；而这条断言恰好也是"别改回
+`System.setProperty("spring.profiles.active", ...)`"的守卫——那种写法在同 JVM 里跑两个节点会互相覆盖。
 
 `ClusterShareIT` 用端口段 **68xx**、`CounterServiceTest` 用 **67xx**，都关掉组播和 TCP-IP 发现，集群名带随机 UUID。目的只有一个：测试不能去抢本机真在跑的 5701/5702，否则谁先跑谁成功、后跑的失败，属于最难查的一类 flaky。
 

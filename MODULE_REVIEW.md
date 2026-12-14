@@ -2929,6 +2929,42 @@ JDK 默认信任库必须握手失败，能通就说明证书校验被绕过了�
 `HTTP_PORT=18080` 重启后日志为 `on ports 8146 (https), 18080 (http)`，两个端口都返回
 `hello ssl`。`./scripts/check-module-structure.sh asura-ssl` → 合规。
 
+#### asura-hazelcast 补测（1.3.0）：单测 10 → 18 条，行覆盖 76.60% → 100%
+
+原状：`CounterServiceTest`(5) + `CounterControllerTest`(5) 共 10 条，行覆盖 36/47 = 76.60%（分支 2/2），
+IT 6 条（`HazelcastContextIT` 3 + `ClusterShareIT` 3）。缺口只有两处，却都不小：
+三个启动类共 10 行（主类 2 + A1 4 + A2 4）、`CounterController.snapshot()` 1 行。
+其中 A1/A2 那 8 行是本模块整改的核心之一——"别用 `System.setProperty` 改 profile"这条约定，
+之前一行测试都没有。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 单测 10 → **18 条**；IT 6 条不变；行覆盖 76.60% → **47/47 = 100%**（分支 2/2） |
+| 主代码改动 | 无 |
+| 新增测试类 | `AsuraHazelcastApplicationTest`(3)、`AsuraHazelcastNodeApplicationsTest`(4) |
+| 扩写 | `controller/CounterControllerTest` 5→6（补快照接口） |
+| 未覆盖 | 无 |
+
+三条值得记下来的：
+
+1. **启动类不能靠"真跑一次"来覆盖**。A1/A2 会去连 5701/5702，开发机上就是在和用户自己的实例抢端口，
+   而且抢输了会顺延端口、测试表现成"偶发失败"。改用 `mockConstruction(SpringApplication.class)`
+   把构造拦下来，断言 `setAdditionalProfiles("a1"/"a2")` 与 `run(args)`——顺带把"两个节点各建各的实例"
+   也钉住（同 JVM 里连续跑两个 main，实例不能复用）。
+2. **这条断言守的是一个已修掉的坑**。原来两个节点用 `System.setProperty("spring.profiles.active", ...)`：
+   JVM 全局属性、后跑的覆盖先跑的、打包成 jar 也没法用 `--spring.profiles.active` 反制。
+   现在改成 `setAdditionalProfiles`，测试直接盯这个方法名——换成 `setDefaultProperties` 之类同样能"生效"的写法时，
+   语义已经从"追加"变成了"可被覆盖"，而只有这条断言会红。
+3. **快照接口原来唯一没被 HTTP 层验证过**。`CounterServiceTest` 测了 service 层的 `snapshot()`，
+   但控制器的 `GET /api/counters` 一行没测；补的用例先按 key 累加（`snap-a` 两次、`snap-b` 一次）
+   再断言 `$.snap-a == 2`、`$.snap-b == 1`，顺带证明返回的是"按 key 的当前值"而不是条目数。
+
+IT 6 条（`HazelcastContextIT` 3 + `ClusterShareIT` 3）复跑全绿。本模块**不启容器**（Hazelcast 是进程内实例，
+用 67xx/68xx 端口段与随机集群名和真机隔离）；仍按固定步骤执行
+`docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，
+本次清掉 2 个带该标签的容器（不属于本模块的 IT，是同时段其它构建留下的），残留为 0，未触碰用户自己的
+`asura-mysql`/`yc-*`/`yichen-*` 等容器。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

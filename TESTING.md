@@ -429,7 +429,8 @@
   ⑤**同一份 handler 要在多个模块复用同一套断言**。tree 与 jackson 的 `GlobalExceptionHandler` 逻辑一致，
   两边都断 `doesNotContain("org.asura")` / `doesNotContain("byte offset")` / `doesNotContain("query(")`，
   并断言空 body 归一成"请求体不能为空"。抽公共断言之前先在两处各写一遍，等真的第三次出现再抽。
-- `asura-hazelcast`：已整改完成，`CounterServiceTest`(5) + `CounterControllerTest`(5) 单元，
+- `asura-hazelcast`：已整改完成，18 条单元（`CounterServiceTest` 5 + `CounterControllerTest` 6 +
+  `AsuraHazelcastApplicationTest` 3 + `AsuraHazelcastNodeApplicationsTest` 4，行覆盖 47/47 = 100%）+
   `HazelcastContextIT`(3) + `ClusterShareIT`(3) 集成。可作**"测分布式语义、别让假分布式变假绿"**的参考样例：
   ①**最危险的是"每个用例都绿"**。单机配置下两个进程各自是独立集群，所有接口返回 200、日志全正常，
   漏掉的只有"B 读不到 A 写的值"——而没有任何用例跨节点读，就永远发现不了。所以必须有 `ClusterShareIT`：
@@ -448,6 +449,10 @@
   "Found multiple @SpringBootConfiguration annotated classes"。
   ⑦**删资源文件后跑测试前必须 `clean`**：`target/classes` 里残留的 `application-dev.properties`
   会把 `server.port` 覆盖回 8080，表现为一个跟代码毫无关系的"端口被占"。
+  ⑧**双节点启动类用 `mockConstruction(SpringApplication.class)` 测**：真跑会去抢 5701/5702，
+  与开发机上真在跑的实例冲突；拦下来断言 `setAdditionalProfiles("a1"/"a2")` 与 `run(args)`，
+  既不必起服务，又顺手守住"别改回 `System.setProperty("spring.profiles.active", ...)`"——后者是 JVM 全局属性，
+  同 JVM 里跑两个节点会互相覆盖。
 - `asura-guava`：已整改完成，14 条单元（行覆盖 43/43 = 100%，分支 8/8）+ `GuavaLimitFlowIT`（2 条，MockMvc，无容器），
   可作为**"时间敏感的限流用例怎么写得确定"**的参考样例：①断言"被限流"不能靠"连打几次总会打空"——
   速率 2 个/秒、最多等 500ms 时，再生周期恰好等于等待上限，连打十几次仍然次次放行；

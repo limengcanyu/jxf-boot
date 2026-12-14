@@ -78,6 +78,22 @@ class CounterControllerTest {
     }
 
     @Test
+    @DisplayName("快照接口列出全部计数器，值是按 key 的当前计数")
+    void snapshotListsAllCounters() throws Exception {
+        mockMvc.perform(delete("/api/counters/snap-a")).andExpect(status().isOk());
+        mockMvc.perform(delete("/api/counters/snap-b")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/counters/snap-a/increment")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/counters/snap-a/increment")).andExpect(status().isOk());
+        mockMvc.perform(post("/api/counters/snap-b/increment")).andExpect(status().isOk());
+
+        // 多节点时这张表里会有别的节点写入的 key，这里只能断言本节点写进去的两条
+        mockMvc.perform(get("/api/counters"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.snap-a").value(2))
+                .andExpect(jsonPath("$.snap-b").value(1));
+    }
+
+    @Test
     @DisplayName("GET 打到只接受 POST 的自增接口返回 405，不是被同一个方法接住")
     void methodIsDeclared() throws Exception {
         // 整改前 @RequestMapping 不带 method，GET 也会进到同一个方法把计数加一
