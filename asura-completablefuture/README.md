@@ -48,13 +48,20 @@ curl http://localhost:8187/api/products/1
 ## 测试
 
 ```bash
-mvn -pl asura-completablefuture test
+mvn -pl asura-completablefuture -am test            # 单元：25 条，行覆盖 127/127 = 100%
+mvn -pl asura-completablefuture -am -Dtest='*IT' test  # 集成：3 条
 ```
 
-单元测试 14 条，约 3 秒：
+单元测试 25 条：
 
-- `AsyncOrchestratorTest`（10 条）：返回值、异常传播、超时中断、并行顺序、并行失败、整体超时、最快成功、跳过失败、全部失败、串行依赖。
+- `AsyncOrchestratorTest`（15 条）：返回值、异常传播、超时中断、并行顺序、并行失败、整体超时、最快成功、跳过失败、全部失败、串行依赖，加上四条"边角语义"——空任务列表立刻拒绝、等待中被中断（并行/单任务各一条）、提交后开跑前被取消的任务直接跳过、两个都瞬间成功时只会有一个赢家。
 - `AggregationControllerTest`（2 条）：三块数据顺序正确；`costMillis < 240ms`，串行实现会立刻变红。
-- `AsyncExecutorConfigTest`（2 条）：虚拟线程执行器提交的任务 `isVirtual()` 为真；平台线程池核心 8 / 最大 32 / 队列 200 / `CallerRunsPolicy`——这些参数被改成无界队列或 `AbortPolicy`，系统在压力下就不是反压而是 OOM 或丢任务。
+- `AsyncExecutorConfigTest`（3 条）：虚拟线程执行器提交的任务 `isVirtual()` 为真；平台线程池核心 8 / 最大 32 / 队列 200 / `CallerRunsPolicy`——这些参数被改成无界队列或 `AbortPolicy`，系统在压力下就不是反压而是 OOM 或丢任务；线程名带 `asura-io-` 序号且是守护线程。
+- `DemoRemoteServiceTest`（2 条）：三路下游正常返回；被中断时转 `IllegalStateException` 并**回填中断标记**（吞掉中断等于让上层把"被取消"看成"正常结束"）。
+- `AsuraCompletablefutureApplicationTest`（3 条）：注解、构造器、`main` 原样委托。
+
+中断类用例统一写成"起一个线程跑、主线程 100ms 后 interrupt、join 后断言异常类型与 cause"，
+不用 `Thread.sleep` 断言时序；两个"瞬间成功"的用例靠一个当场执行任务的 inline `ExecutorService`
+把时序固定成"注册回调时 future 已完成"，才确定性覆盖到"赢家已有人选"的分支。
 
 HTTP 层用 `mvn -pl asura-completablefuture -am verify -Pintegration`，`AggregationApiIT` 3 条：字段名与顺序稳定、`costMillis` 反映并行、路径参数非数字返回 400（不是 500）。

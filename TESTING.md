@@ -520,6 +520,13 @@
   关键用例是 `voidAsyncFailureIsRecorded`（`@Async void` 抛错后 recorder 里必须出现记录，
   删掉 `AsyncConfigurer` 立刻红）与 `TenantContextTest` 里"先 prime 线程再设租户 → 无装饰器读不到"
   （证明 TTL 只在提交时抓快照，不是全局可见）。
+- `asura-completablefuture`：已整改完成，25 条纯单元（行覆盖 127/127 = 100%，分支 24/24）+
+  `AggregationApiIT`（3 条 HTTP），可作为**"中断/取消/竞速这三类边界怎么写"**的参考样例：
+  ①中断类用例统一"起线程跑、主线程 100ms 后 `interrupt`、`join` 后断言异常类型与 cause"，
+  不靠 `Thread.sleep` 赌时序；②"提交后开跑前被取消"用一个单线程池 + 占位任务把第二个任务堵在队列里，
+  `cancel(true)` 后再放行，断言业务代码一次都没被调用；③要覆盖"赢家已有人选"这条分支，
+  得让两个 future 在注册回调前都已完成——用当场执行任务的 inline `ExecutorService` 才能确定性做到，
+  换成真线程池就是抽奖。
 - `asura-schedule`：已整改完成，64 条单元（覆盖管理器全部分支、Job 两条路径、两个 Controller、DTO 与配置）+ `QuartzJobStoreIT`（3 条存储契约，真 MySQL）+
   `ScheduleJobIT`（3 条执行行为）+ `ScheduleApiIT`（5 条 HTTP）+ `ScheduleTriggerIT`（1 条 cron 自动触发），
   全部 IT 由 `AbstractScheduleIT` 起单例 `mysql:8.4`、一上下文一库（Quartz 建表会 DROP TABLE，共库会互踩），

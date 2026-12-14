@@ -2965,6 +2965,46 @@ IT 6 条（`HazelcastContextIT` 3 + `ClusterShareIT` 3）复跑全绿。本模�
 本次清掉 2 个带该标签的容器（不属于本模块的 IT，是同时段其它构建留下的），残留为 0，未触碰用户自己的
 `asura-mysql`/`yc-*`/`yichen-*` 等容器。
 
+#### asura-completablefuture 补测（1.3.0）：单测 14 → 25 条，行覆盖 85.04% → 100%
+
+原状：`AsyncOrchestratorTest`(10) + `AggregationControllerTest`(2) + `AsyncExecutorConfigTest`(2) 共 14 条，
+行覆盖 108/127 = 85.04%、分支 20/24；IT `AggregationApiIT` 3 条。缺口全在边界上：
+`parallel` 与 `await` 的 `InterruptedException` 分支（4+2 行）、`anyOf` 的空列表守卫、`supply` 里
+"任务还没开跑就被取消"的早退（2 行）、`DemoRemoteService` 的中断转译（3 行）、
+`AsyncExecutorConfig` 的线程工厂（3 行）、启动类（3 行）。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 单测 14 → **25 条**；IT 3 条不变；行覆盖 85.04% → **127/127 = 100%**（分支 24/24） |
+| 主代码改动 | 无 |
+| 新增测试类 | `service/DemoRemoteServiceTest`(2)、`AsuraCompletablefutureApplicationTest`(3) |
+| 扩写 | `service/AsyncOrchestratorTest` 10→15、`config/AsyncExecutorConfigTest` 2→3 |
+| 未覆盖 | 无 |
+
+四条值得记下来的：
+
+1. **中断不是"超时"的同义词，必须分别断言**。`parallel` 与 `await` 都有
+   `catch (InterruptedException)`：取消其他任务、`Thread.currentThread().interrupt()` 回填、再抛
+   `AsyncTaskException("…被中断")`。用例写成"另起线程跑任务、主线程 100ms 后 `interrupt`、`join` 后断言消息与 cause"——
+   只要有人把这两个 catch 合并进"失败"分支，`hasMessageContaining("被中断")` 立刻红，
+   而"只看会不会抛异常"的写法发现不了。
+2. **"提交后开跑前被取消"要人为制造排队**。`supply` 里的 `future.isCancelled()` 早退只有在任务还躺在队列里时才踩得到：
+   用一个单线程池先塞一个占位任务把线程占住，`cancel(true)` 排队中的任务，再放行占位任务，
+   最后用一次 `submit(() -> {}).get()` 确认队列已排空，断言业务代码一次都没被调用。
+   顺带覆盖了 `whenComplete` 里 `runner` 为 null 的那个分支（取消发生在设置执行线程之前）。
+3. **"赢家已有人选"这条分支只能靠固定时序覆盖**。`anyOf` 里 `if (winner.complete(value))` 的 false 分支，
+   要求第二个成功回调在赢家已定之后才执行；真线程池下 `cancelOthers` 通常已经把第二个任务取消掉
+   （错误回调走的是另一条分支），于是永远踩不到。用一个"当场执行任务"的 inline `ExecutorService`
+   让两个 future 在注册回调之前都已完成，第二个回调必然走 false 分支——确定性，且不依赖机器速度。
+   注意 inline 执行器下 `cancel` 对已完成 future 是 no-op，这正是需要的语义。
+4. **`DemoRemoteService` 的中断转译要连着中断标记一起断言**。这段 `catch` 若不回填
+   `Thread.currentThread().interrupt()`，上层看到的是"任务正常结束"，超时语义就断了；
+   用例在中断线程里读 `isInterrupted()` 再断言为 true，比只看异常类型多守一道。
+
+IT 3 条（`AggregationApiIT`）复跑全绿。本模块**不启容器**（起 `RANDOM_PORT` 真上下文，下游用写死的延迟模拟），
+仍按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，
+残留为 0。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

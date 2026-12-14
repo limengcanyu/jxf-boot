@@ -45,4 +45,20 @@ class AsyncExecutorConfigTest {
             executor.shutdown();
         }
     }
+
+    @Test
+    @DisplayName("平台线程池的线程名带序号、且是守护线程")
+    void ioExecutorNamesAndDaemonizesThreads() throws Exception {
+        ThreadPoolExecutor executor = (ThreadPoolExecutor) config.ioExecutor();
+        try {
+            Future<String> name = executor.submit(() -> Thread.currentThread().getName());
+            Future<Boolean> daemon = executor.submit(() -> Thread.currentThread().isDaemon());
+
+            assertThat(name.get()).startsWith("asura-io-");
+            // 守护线程：应用关闭时不该被这个池拖住（destroyMethod = shutdown 只管优雅停机）
+            assertThat(daemon.get()).isTrue();
+        } finally {
+            executor.shutdown();
+        }
+    }
 }
