@@ -160,19 +160,41 @@ curl /v3/api-docs  → 500
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-knife4j -am test                 # 11 条
-mvn -B -pl asura-knife4j -am verify -Pintegration # + 6 条
+# 纯单元（含 MockMvc，不启真实端口）：37 条
+mvn -B -ntp -pl asura-knife4j -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
+# 覆盖率：119/119 = 100%（分支 4/4）
+mvn -B -ntp -pl asura-knife4j -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage -o
+# 集成（RANDOM_PORT 真容器）：6 条
+mvn -B -ntp -pl asura-knife4j -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `ApiDocsTest` | 10 | api-docs 生成、同 url 四 method 都在、swagger-config、四种参数绑定、校验 400、业务异常状态码、404/405/415 |
-| `AsuraKnife4jIT` | 6 | 真容器：api-docs、swagger-config、doc.html 与 webjars 可取、四 method 独立、actuator 收紧 |
-| `AsuraKnife4JApplicationTests` | 1 | 上下文加载 |
+| `controller/ApiDocsTest` | 12 | api-docs 生成、同 url 四 method 都在、swagger-config、四种参数绑定、校验 400、业务异常状态码、404/405/415、PUT 回显且不覆盖自带工作经历、坏 JSON 400 固定文案 |
+| `exception/GlobalExceptionHandlerTest` | 8 | 七个 handler 各自的状态码 + 信封 code + 文案；校验异常的两个分支（有字段错误 / 无字段错误） |
+| `exception/BusinessExceptionTest` | 3 | `badRequest` / `notFound` 的状态码与消息、通用构造器不丢 cause 为 null 的事实 |
+| `dto/ApiResultTest` | 5 | `ok` / `fail` 两个工厂、默认值（`success=true`）、四个 setter、`ok(null)` |
+| `dto/WorkExperienceTest` | 3 | 全参构造、无参构造 + setter、空实例 |
+| `dto/PersonRequestTest` | 3 | `workExperiences` 默认是空列表而非 null、三个 setter、显式置 null 可复现 |
+| `AsuraKnife4jApplicationTest` | 3 | `@SpringBootApplication`、构造器、`main` 把主类与 args 原样传给 `SpringApplication.run` |
+| `AsuraKnife4jIT` | 6 | 真容器：api-docs、swagger-config、doc.html 与 webjars 可取、四 method 独立、actuator 收紧、doc.html 引用的 JS 能取到 |
 
 `ApiDocsTest.sameUrlIsSplitByHttpMethod` 是这个模块最该抄的一条：它断言的不是"路径存在"，而是"这个路径下 get/post/put/delete 四个键都存在"。只断言路径存在的话，退回成单个 `@RequestMapping` 也能过——而这正是整改前的状态。
 
 `AsuraKnife4jIT.docHtmlResourcesReachable` 从 `doc.html` 里正则抠出 `webjars/js/app.*.js` 再请求一次，用来区分"静态页在"和"静态页引用的资源也在"。
+
+本模块不碰数据库/MQ/Redis，**不需要 Testcontainers**，跑完不会有 `label=org.testcontainers=true` 的容器残留。
+
+补测时踩到的两个点：
+
+1. **`HttpMessageNotReadableException` 没有单参构造器**。它要求 `(String message, HttpInputMessage)` 或
+   `(String, Throwable, HttpInputMessage)` 成对给；纯单元只想验证出口行为时，把 `HttpInputMessage` 传 null 即可
+   （handler 只读 message）。同理 `HttpMediaTypeNotSupportedException` 用 `(MediaType, List<MediaType>)`，
+   `NoResourceFoundException` 用 `(HttpMethod, String, String)`。
+2. **`MethodArgumentNotValidException` 能纯单测造出来**：`BeanPropertyBindingResult` + 手搓 `FieldError`
+   + `new MethodParameter(带 1 个参数的方法, 0)`。注意 `MethodParameter(method, 0)` 要求该方法确实有第 0 个参数，
+   拿 `String.class.getMethod("equals", Object.class)` 这种"借来的方法"最省事；无字段错误的场景直接给空 bindingResult，
+   正好覆盖"请求参数不合法"的兜底分支。
 
 ## 8. 踩过的坑
 

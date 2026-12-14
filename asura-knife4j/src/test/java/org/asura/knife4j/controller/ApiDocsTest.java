@@ -154,4 +154,31 @@ class ApiDocsTest {
                 .andExpect(status().isMethodNotAllowed())
                 .andExpect(jsonPath("$.code").value(405));
     }
+
+    @Test
+    @DisplayName("更新成功也回显入参；自带工作经历时不再补示例（不覆盖用户数据）")
+    void updateEchoesRequestBodyWithoutOverridingExperiences() throws Exception {
+        String json = """
+                {"name":"王五","tel":"13700000000",
+                 "workExperiences":[{"company":"某公司","role":"架构师","start":"2020-01","end":"2024-06"}]}""";
+
+        mockMvc.perform(put("/api/response/person").contentType(MediaType.APPLICATION_JSON).content(json))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.name").value("王五"))
+                .andExpect(jsonPath("$.data.workExperiences.length()").value(1))
+                .andExpect(jsonPath("$.data.workExperiences[0].company").value("某公司"))
+                .andExpect(jsonPath("$.data.workExperiences[0].role").value("架构师"));
+    }
+
+    @Test
+    @DisplayName("请求体不是合法 JSON：400 且提示固定文案，不把 Jackson 的栈信息吐给前端")
+    void malformedJsonReturnsFixedMessage() throws Exception {
+        mockMvc.perform(post("/api/test/body")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value("请求体格式不正确"));
+    }
 }

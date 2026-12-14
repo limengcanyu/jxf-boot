@@ -2715,6 +2715,41 @@ IT 2 条（`AsuraJwtContextIT`，`@SpringBootTest(RANDOM_PORT)`，用真实 `app
 **不启任何容器**；按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`
 后确认残留为 0（清理到 2 个属于同时段其它构建的容器，均为 testcontainers 标签，未触碰用户自己的容器）。
 
+#### asura-knife4j 补测（1.3.0）：单测 10 → 37 条，行覆盖 78.15% → 100%
+
+原状：只有 `ApiDocsTest`（10 条，`@SpringBootTest` + MockMvc）+ `AsuraKnife4jIT`（6 条，RANDOM_PORT），
+行覆盖 93/119 = 78.15%、分支 2/4。缺口全在"没人当它是业务代码"的地方：DTO 的 getter/setter、
+`ApiResult` 的四个 setter、`BusinessException.notFound`、`GlobalExceptionHandler` 的
+`handleUnreadable` / `handleOther`、`ApiResponseController.update` 的成功分支、启动类 main。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 单测 10 → **37 条**；IT 6 条不变；行覆盖 78.15% → **119/119 = 100%**（分支 4/4） |
+| 主代码改动 | 无（补测确认行为正确） |
+| 新增测试类 | `dto/ApiResultTest`(5)、`dto/WorkExperienceTest`(3)、`dto/PersonRequestTest`(3)、`exception/BusinessExceptionTest`(3)、`exception/GlobalExceptionHandlerTest`(8)、`AsuraKnife4jApplicationTest`(3) |
+| 扩写 | `controller/ApiDocsTest` 10→12 |
+| 顺带修文档 | README 第 7 节里列了一个根本不存在的 `AsuraKnife4JApplicationTests`，已删 |
+
+三条值得记下来的：
+
+1. **异常出口是"两处写入"的结构，只断言一半等于没测**。HTTP 状态由 `ResponseEntity.status` 给，
+   业务码由 `ApiResult.fail` 写，两条各自独立——只断言 400 时，把 `ApiResult.fail(500, ...)` 写错也能过。
+   `GlobalExceptionHandlerTest` 每条都同时断言状态、`success=false`、code、message 四元组。
+2. **`HttpMessageNotReadableException` 没有单参构造器**（`(String, HttpInputMessage)` 或
+   `(String, Throwable, HttpInputMessage)`），纯单测只想验证出口行为时把 `HttpInputMessage` 传 null 即可。
+   `MethodArgumentNotValidException` 则能用 `BeanPropertyBindingResult` + 手搓 `FieldError` +
+   `new MethodParameter(String.class.getMethod("equals", Object.class), 0)` 完全离线造出来；
+   给一个空 bindingResult 就顺手覆盖了"没有字段错误 → 请求参数不合法"的兜底分支，不必去 MockMvc 里造类级约束。
+3. **`withSampleExperience` 是"补默认值"而不是"覆盖"**。用一个自带 `workExperiences` 的 PUT 请求钉住：
+   响应里只有用户那一条（`length()==1`），没有被示例数据顶掉。这类"温柔的覆盖"最容易在重构时被写成无条件赋值，
+   而接口测试只看 `name` 回显是发现不了的。
+
+另外 `PersonRequest.workExperiences` 的默认空列表也被单独钉住：控制器里 `getWorkExperiences().isEmpty()`
+直接依赖它非 null，默认值一旦被删成 null，空数组场景就是 NPE。
+
+IT 6 条（`AsuraKnife4jIT`）复跑全绿。本模块无数据库/MQ/Redis，**不启任何容器**，
+按固定步骤清理后 `label=org.testcontainers=true` 残留为 0。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

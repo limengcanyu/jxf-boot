@@ -319,11 +319,17 @@
   对话类接口是 503 而不是 500"，因为 `ObjectProvider.getIfAvailable()` 在 bean 创建失败时抛异常而非返回 null，
   这个 500 只会出现在真实启动里。两个测试类都加 `@ActiveProfiles("local")`，
   否则 CI 上没有 Key 时整个套件起不来。
-- `asura-knife4j`：已整改完成，`ApiDocsTest`(10) 单元 + `AsuraKnife4jIT`(6) 集成。
-  可作**"给文档端点本身写测试"**的参考样例：`sameUrlIsSplitByHttpMethod` 断言的不是
+- `asura-knife4j`：已整改完成，37 条纯单元（行覆盖 100%，分支 4/4）+ 6 条集成（无容器，RANDOM_PORT 真容器）。
+  可作**"给文档端点本身写测试"**与**"异常出口纯单测"**的参考样例：`sameUrlIsSplitByHttpMethod` 断言的不是
   "`/api/methods/profile` 这个路径存在"，而是"这个路径下 `get`/`post`/`put`/`delete` 四个键都在"。
   只断言路径存在的话，退回成单个不带 method 的 `@RequestMapping` 也能过——而那正是整改前的状态，
-  一个 url 只挂一个方法，"同 url 多 method"的演示是空的。
+  一个 url 只挂一个方法，"同 url 多 method"的演示是空的。异常出口侧的关键点：①`GlobalExceptionHandler`
+  的七个 handler 全部纯单测覆盖，每条同时断言"HTTP 状态"和"信封 code"，两者分别由 `ResponseEntity.status`
+  与 `ApiResult.fail` 写入，改一处忘另一处时状态码和业务码会互相矛盾；②`HttpMessageNotReadableException`
+  没有单参构造器（必须 `(String, HttpInputMessage)` 成对），`MethodArgumentNotValidException` 可用
+  `BeanPropertyBindingResult` + 手搓 `FieldError` + `new MethodParameter(带 1 个参数的方法, 0)` 纯单测造出，
+  空 bindingResult 正好覆盖"无字段错误"的兜底文案；③`PersonRequest.workExperiences` 默认值必须是空列表而非 null，
+  控制器里的 `getWorkExperiences().isEmpty()` 依赖这一点，测试把这个契约钉住。
   另一条边界：`/doc.html` 与 `/webjars/**` 是静态资源，在 DispatcherServlet 映射之外，
   MockMvc 下必然 404，只能在 `RANDOM_PORT` 的 IT 里断言；`docHtmlResourcesReachable` 还会从
   `doc.html` 里正则抠出真实带 hash 的 `webjars/js/app.*.js` 再请求一次，
