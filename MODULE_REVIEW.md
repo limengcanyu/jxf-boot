@@ -998,6 +998,30 @@ Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一�
 - **IT 结果**：21 条全绿，容器已清（`docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")`
   → 0 个；用户容器 `yc-*` / `yichen-*` 未动）。
 
+#### asura-temporal
+
+**1.3.0 收尾（本轮）**：H2 换成真实 MySQL，单测 28 → 35 条（行覆盖 80.8% → 100%），新增 5 条 IT。
+
+- **H2 → MySQL 8.4**：pom 去 `h2`、`mysql-connector-j` 改成 runtime、补 `asura-test` +
+  `spring-boot-webmvc-test`（Boot 4 的 starter-test 不再自带 MockMvc）；配置删掉 `dev` profile 与
+  `/h2-console`，默认数据源直接连 `jdbc:mysql://127.0.0.1:3306/asura_temporal?createDatabaseIfNotExist=true...`，
+  `prod` profile 只保留"`sql.init.mode=never`"这一条差异。
+- **`schema.sql` 从"删表重建"改成"幂等建表"**：原来是 `DROP TABLE IF EXISTS` + 两条独立
+  `CREATE INDEX`。配 H2 内存库时看着没问题（每次都是新库），换真库后每次启动都把订单清空；
+  两条独立 `CREATE INDEX` 重复执行还会报 `Duplicate key name`。现在是一个 `CREATE TABLE IF NOT EXISTS`
+  带内联 `INDEX` + `ENGINE=InnoDB / utf8mb4`，`spring.sql.init.mode=always` 才敢开。
+- **新增 `OrderApiIT`（5 条）**：`@SpringBootTest` + `@AutoConfigureMockMvc` + `@MockitoBean WorkflowClient`，
+  跑在 Testcontainers 上。验"落库 + 启动工作流"两步：`workflowId` 必须是 `order-workflow-<orderId>`、
+  任务队列必须是 `order-task-queue`、`amount` 按 `DECIMAL(10,2)` 存取、数字 `orderId` 不抛
+  `ClassCastException`、非法金额 400 且不启动流程、查不存在的订单返回 200 + 空 body。
+- **单测补到 100%（151/151）**：`TemporalConfigTest`（`serviceStubs` + `workflowClient`，只建通道不发请求，
+  用完 `shutdownNow()` 收线程池）、`AsuraTemporalApplicationTest`（`main` 用
+  `mockConstruction(SpringApplication.class)` + `mockStatic(WorkerFactory.class)` 覆盖，钉住
+  "注册工作流 + 活动 + `factory.start()`"）、`OrderControllerTest` 补成功路径 3 条（数字金额、
+  字符串金额去空格、缺省 0）。
+- **为什么没把工作流测试挪去 IT**：`TestWorkflowEnvironment` 是进程内测试服务，跑真实语义但不需要
+  docker 与 7233 端口，留在 `*Test` 才对；只有"必须连真库"的那部分才升成 `*IT`。
+
 以下是 1.2.x 周期的重写记录（H2 方案已被上面这轮替换，保留作为演进过程）。
 
 原状是**能启动、零接口、零查询**：主代码 80 行（启动类 19 行 + 空 POJO `SysUser` 15 行），

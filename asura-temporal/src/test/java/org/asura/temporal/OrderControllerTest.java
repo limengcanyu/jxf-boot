@@ -1,6 +1,7 @@
 package org.asura.temporal;
 
 import io.temporal.client.WorkflowClient;
+import io.temporal.client.WorkflowOptions;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -9,7 +10,11 @@ import java.util.HashMap;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * 下单接口的参数校验，不启 Spring。
@@ -66,5 +71,55 @@ class OrderControllerTest {
         } catch (Throwable t) {
             return t;
         }
+    }
+
+    @Test
+    void successfulPathPersistsThenStartsWorkflowAndReturns202() {
+        WorkflowClient client = mock(WorkflowClient.class);
+        OrderWorkflow stub = mock(OrderWorkflow.class);
+        when(client.newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class)))
+                .thenReturn(stub);
+        OrderService service = mock(OrderService.class);
+        OrderController unit = new OrderController(client, service);
+
+        // amount 是 JSON 数字 → Number 分支
+        ResponseEntity<Map<String, Object>> res = unit.createOrder(Map.of("orderId", "o-1", "amount", 12.3));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(res.getBody())
+                .containsEntry("orderId", "o-1")
+                .containsEntry("workflowId", "order-workflow-o-1")
+                .containsEntry("status", "ACCEPTED");
+        verify(service).createOrder("o-1", 12.3);
+        // 工作流只"启动"不等待结果：进程内 start 会立刻调用 stub 上的方法
+        verify(stub).processOrder("o-1", 12.3);
+    }
+
+    @Test
+    void amountAsStringIsTrimmedAndParsed() {
+        WorkflowClient client = mock(WorkflowClient.class);
+        when(client.newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class)))
+                .thenReturn(mock(OrderWorkflow.class));
+        OrderService service = mock(OrderService.class);
+        OrderController unit = new OrderController(client, service);
+
+        ResponseEntity<Map<String, Object>> res = unit.createOrder(Map.of("orderId", "o-2", "amount", " 7.5 "));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        verify(service).createOrder("o-2", 7.5);
+    }
+
+    @Test
+    void missingAmountDefaultsToZero() {
+        WorkflowClient client = mock(WorkflowClient.class);
+        when(client.newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class)))
+                .thenReturn(mock(OrderWorkflow.class));
+        OrderService service = mock(OrderService.class);
+        OrderController unit = new OrderController(client, service);
+
+        ResponseEntity<Map<String, Object>> res = unit.createOrder(Map.of("orderId", "o-3"));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        verify(service).createOrder("o-3", 0.0);
     }
 }

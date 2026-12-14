@@ -98,7 +98,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-liteflow` | LiteFlow 2.16 | 规则/组件编排（下单链路：串行 + IF 分支 + WHEN 并行 + rollback 补偿，端口 8100） |
 | `asura-statemachine` | Spring StateMachine 4 | 订单状态机（创建→支付→发货→送达→完成，含取消/退款；可执行事件由转移表推导，端口 8099） |
 | `asura-schedule` | Spring Quartz、MySQL 8 | 结算批处理：JDBC JobStore（真实 MySQL，IT 用 Testcontainers）、禁止重入、失败重试转 DEAD、暂停/补跑（端口 8102） |
-| `asura-temporal` | Temporal SDK 1.41 | 订单工作流：小额直付、大额人工风控、支付失败转退款确认；Signal 推进、Query 读状态（端口 8143） |
+| `asura-temporal` | Temporal SDK 1.41、MySQL 8 | 订单工作流：小额直付、大额人工风控、支付失败转退款确认；Signal 推进、Query 读状态（端口 8143） |
 
 ### 2.9 安全
 

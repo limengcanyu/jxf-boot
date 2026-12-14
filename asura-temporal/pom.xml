@@ -30,18 +30,11 @@
 			<artifactId>mybatis-plus-spring-boot4-starter</artifactId>
 		</dependency>
 
-		<!-- H2 Database (开发测�? -->
-		<dependency>
-			<groupId>com.h2database</groupId>
-			<artifactId>h2</artifactId>
-			<scope>runtime</scope>
-		</dependency>
-
-		<!-- MySQL Driver (生产) -->
-		<!-- https://mvnrepository.com/artifact/com.mysql/mysql-connector-j -->
+		<!-- MySQL Driver：开发与生产都连真实库，运行时才需要 -->
 		<dependency>
 			<groupId>com.mysql</groupId>
 			<artifactId>mysql-connector-j</artifactId>
+			<scope>runtime</scope>
 		</dependency>
 
 		<!-- Temporal SDK -->
@@ -53,6 +46,21 @@
 		<dependency>
 			<groupId>io.temporal</groupId>
 			<artifactId>temporal-testing</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<!-- MockMvc 测试支持：Boot 4 的 starter-test 不再自带 -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-webmvc-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<!-- Testcontainers 基类（AbstractMySQLIntegrationTest） -->
+		<dependency>
+			<groupId>io.github.jiangxingfeng</groupId>
+			<artifactId>asura-test</artifactId>
+			<version>${project.version}</version>
 			<scope>test</scope>
 		</dependency>
 	</dependencies>

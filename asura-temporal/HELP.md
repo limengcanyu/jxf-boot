@@ -53,11 +53,11 @@ curl -X POST http://localhost:8080/workflow/order-workflow-ORDER123fail/signal/c
 
 
 测试流程
-1. 启动应用（H2）
+1. 启动应用（本地 MySQL）
 mvn spring-boot:run
-访问 H2 控制台：http://localhost:8080/h2-console
+数据库：`docker run -d --name asura-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4`
 
-JDBC URL: jdbc:h2:mem:orderdb
+表结构由 `schema.sql` 自动建（幂等，不会清数据）；端口是 8143，不是 8080。
 
 2. 创建订单
 

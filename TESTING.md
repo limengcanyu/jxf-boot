@@ -607,7 +607,15 @@
   这类配置写错了运行时不会报错；③`TestRestTemplate` 在 Boot 4 需要同时引 `spring-boot-resttestclient`
   与 `spring-boot-restclient`，缺后者会报 `NoClassDefFoundError: RestTemplateBuilder`。
 - `asura-neo4j`：已整改完成，4 条纯单元 + 6 条集成，可作为"图数据库 + 容器基类"的参考样例。
-- `asura-temporal`：已整改完成，14 条纯单元（含 5 条 `TestWorkflowEnvironment` 进程内工作流测试），可作为"工作流/长流程 + 不启外部服务测试"的参考样例。
+- `asura-temporal`：已整改完成，35 条纯单元（行覆盖 100%）+ 5 条 `OrderApiIT`，可作为"工作流/长流程 +
+  不启外部服务测试"的参考样例。
+  关键点：①工作流语义用官方的 `TestWorkflowEnvironment`（进程内测试服务）跑，信号/查询/活动重试都是真实语义，
+  **不需要 docker、不需要 7233 端口**，所以留在 `*Test`；②落库那一段必须走真库（`OrderApiIT` +
+  `@MockitoBean WorkflowClient`）：`UpdateWrapper` 手写列名和 `@TableField("`status`")` 的反引号，
+  参数名错一个字母时 mock 单测全绿、真库直接 500；③启动类的 `main` 用 `mockConstruction(SpringApplication.class)`
+  + `mockStatic(WorkerFactory.class)` 覆盖，顺手钉住"注册工作流与活动 + `factory.start()`"——
+  少一行 `start()` 进程照样起、接口照样能调，只是所有工作流都没人消费。
+- `asura-neo4j`：已整改完成，4 条纯单元 + 6 条集成，可作为"图数据库 + 容器基类"的参考样例。
   关键点：①`@EnableNeo4jRepositories` 的包名写错不会报错，只表现为 `No qualifying bean`，
   而上下文照样能起（SDN 连接懒加载），极易误判成依赖缺失；②测试必须 `@BeforeEach` 清库 + 自造数据，
   原脚本靠执行顺序和库里已有 id（`findById(25L)`）才跑得通；③继承 `asura-test` 的
@@ -645,8 +653,9 @@
 
 这个差距本身是结论：**本仓库的验证重心在集成测试，不在单测**。多数中间件模块的主代码
 （连接、自动配置、模板封装）只在真实容器里才会被执行，单测口径下它们是 0%——
-`asura-elasticsearch`、`asura-temporal`、`asura-ddd-structure`（旧快照）的单测口径都很低，
-因为过去测试几乎全是 `*IT`；1.3.0 已把后者逐个补到 100%。所以：
+`asura-elasticsearch` 的单测口径很低，因为过去测试几乎全是 `*IT`；
+`asura-temporal`、`asura-ddd-structure`、`asura-modulith-structure`、`asura-security`、`asura-flowable`
+在 1.3.0 都已从低位补到 100%。所以：
 
 - **不要拿单测口径的数字评价模块质量**，它衡量的是"不依赖外部世界的部分被覆盖了多少"。
 - 门槛与趋势判断用全量口径（含 IT）。CI 的 `full` job 就是全量。
@@ -679,7 +688,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    不要卡在现值上——那会让 CI 变成抽奖。
 2. **抬门槛前先把薄弱的补上**，而不是先改数字。当前最该动的是 `asura-ai`（866 行，20.44%），
    其余低于 60% 的只剩 `asura-test`(5.20%，测试支撑库，被别的模块继承才有执行，结构性偏低)、
-   `asura-temporal`(44.37%)、`asura-resilience`(58.82%)。`asura-camunda` 已从 19.93% 补到 100%（1.3.0）。
+   `asura-resilience`(58.82%)。`asura-camunda` 已从 19.93%、`asura-temporal` 已从 44.37% 补到 100%（1.3.0）。
 
 ### 加了覆盖率之后暴露的第一个问题：时间敏感测试
 
