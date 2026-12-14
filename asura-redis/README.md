@@ -71,13 +71,36 @@ Jackson 3 实现，带类型信息）。**不要用默认的 `JdkSerializationRe
 ## 5. 测试
 
 ```bash
-mvn -pl asura-redis -am test                  # 单元测试：RedisKeysTest（不连 Redis）
-mvn -pl asura-redis -am verify -Pintegration  # 集成测试：Testcontainers 起 redis:7-alpine
+mvn -pl asura-redis -am test -Dtest='!*IT'                  # 单元测试 84 条，不连 Redis、不启容器
+mvn -pl asura-redis -am test -Dtest='*IT'                   # 集成测试 17 条，Testcontainers 起 redis:7-alpine
+mvn -pl asura-redis -am verify -Pcoverage -Dtest='!*IT'     # 单元覆盖率，行覆盖 323/323 = 100%
 ```
+
+单元测试全部用 mock（`StringRedisTemplate` / `RedisTemplate` / `ValueOperations`），
+按"生产上会怎么错"组织，而不是按类：
+
+| 测试类 | 条数 | 卡住的行为 |
+| :--- | :--- | :--- |
+| `RedisKeysTest` | 9 | key 前缀、命名空间、空值标记 key、频道名 |
+| `AsuraRedisPropertiesTest` | 5 | 默认 TTL 30m、空值标记 60s、重建锁 5s、等待 500ms |
+| `RedisConfigTest` | 5 | `RedisTemplate` 的 key/value 序列化、`StringRedisTemplate`、缓存管理器 |
+| `CacheAsideServiceTest` | 11 | 命中不拿锁；未命中拿锁后双检；回源为空写 60s 空值标记；锁被占时等待复用、见空值标记即返回、超时降级、中断降级 |
+| `IdempotencyServiceTest` | 7 | 首次 `tryBegin` 为 true；重复请求拿结果；未完成返回空；`release` 解 key |
+| `RateLimiterServiceTest` | 7 | 固定窗口计数、超限拒绝、`Retry-After` 至少 1 秒、不同 key 隔离 |
+| `LeaderboardServiceTest` | 6 | 加分/名次/前十/TTL |
+| `CacheInvalidationPublisherTest` | 3 | 广播体里带 namespace + id |
+| `CacheInvalidationListenerTest` | 4 | 收到消息逐条 `evict`、空消息忽略 |
+| `OrderRepositoryTest` | 6 | 种子数据、缺失 id 返回 empty、回源计数、save 覆盖、延迟、中断抛错并保留标记 |
+| `OrderQueryServiceTest` | 3 | 查不到抛 `OrderNotFoundException` |
+| `RedisDemoControllerTest` | 16 | 404 而非 500；限流 429 + `Retry-After`；幂等 201/200/409；`markDone` 失败要释放 key |
+| 启动类 | 2 | `main` 委托、`/hello` 写 3 秒 key |
 
 集成测试继承 `org.asura.test.container.AbstractRedisIntegrationTest`，容器是 JVM 级单例，
 Docker 不可用时自动跳过。覆盖：注解缓存命中/TTL/失效、空值标记、并发只回源一次、
 限流配额与隔离、幂等重放、排行榜、广播失效。
+
+> 跑完 IT 记得清容器：`docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`。
+> 只清带 testcontainers 标签的，别碰自己的 `yc-*` / `yichen-*`。
 
 ## 6. 上生产前请自查
 

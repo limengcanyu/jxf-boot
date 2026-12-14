@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -81,11 +82,13 @@ public class RedisDemoController {
         int before = orderRepository.loadCount();
         Optional<Order> order = cacheAsideService.getOrLoad("order", id,
                 () -> orderRepository.findById(id));
-        return Map.of(
-                "found", order.isPresent(),
-                "order", order.orElse(null),
-                "loadedInThisRequest", orderRepository.loadCount() - before,
-                "loadCount", orderRepository.loadCount());
+        // Map.of 不接受 null：查不到时 "order" 为 null 会直接抛 NPE，把 404 语义变成 500
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("found", order.isPresent());
+        body.put("order", order.orElse(null));
+        body.put("loadedInThisRequest", orderRepository.loadCount() - before);
+        body.put("loadCount", orderRepository.loadCount());
+        return body;
     }
 
     /** 固定窗口限流：同一 name 超出 limit 返回 429 + Retry-After。 */

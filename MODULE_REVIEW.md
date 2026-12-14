@@ -2109,6 +2109,37 @@ Mock 的用法上有一条值得记：`OrderOverviewService` 的降级分支不�
 容器：三个 IT 都不需要 Docker（纯 Spring Boot 上下文），本轮跑完
 `docker ps -a --filter "label=org.testcontainers=true"` 仍为 0。
 
+#### asura-redis 收尾（1.3.0）：单测 4 → 84 条，行覆盖 → 100%（含一处真实 NPE）
+
+这个模块原来只有 `RedisKeysTest` 4 条，17 个类里 11 个是业务逻辑（缓存旁路、幂等、限流、排行榜、广播失效），
+全部零覆盖。本轮的取舍是：**不按类补，按"生产上会怎么错"补**。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `AsuraRedisPropertiesTest`(5)、`RedisConfigTest`(5)、`CacheInvalidationListenerTest`(4)、`OrderRepositoryTest`(6)、`CacheAsideServiceTest`(11)、`IdempotencyServiceTest`(7)、`LeaderboardServiceTest`(6)、`RateLimiterServiceTest`(7)、`CacheInvalidationPublisherTest`(3)、`OrderQueryServiceTest`(3)、`RedisDemoControllerTest`(16)、启动类(2)，`RedisKeysTest` 扩到 9 |
+| 断言重点 | 空值标记用 `null-marker-ttl`（60s）而不是 `default-ttl`（30m）；`setIfAbsent` 拿不到锁时"等一轮再复用"、超时降级回源、中断也降级但要保留中断标记；幂等 `release` 必须被调用（否则 key 卡到 TTL 结束）；广播先 evict 再 publish（顺序反了别的实例会回源读旧值） |
+| 口径变化 | 单测 4 → **84 条**；IT 6 类 17 条不变；行覆盖 8/323 → **323/323 = 100%** |
+
+**修掉一处真实缺陷**：`RedisDemoController.cacheAside` 原来用 `Map.of("found", ..., "order", order.orElse(null), ...)`——
+`Map.of` 不接受 null，订单不存在时直接 NPE，把"查不到"从 200 + `found:false` 变成 500。
+改成 `LinkedHashMap` 逐项 put，并补了 `cacheAsideMissStillReturns200` 卡住这个语义。
+
+三个踩到的坑：
+
+1. **Spring Data Redis 4.x 的缓存 API 变了**。`RedisCacheManager#getCacheConfiguration(name)`、`RedisCacheConfiguration#getTtl()`
+   都被移除，`getCacheConfigurations()` / `getCacheNames()` 还是懒填充的——首次 `getCache(name)` 之前读到的是空。
+   单测遂只断言 `getCache("order")` 非空，**TTL 交给 `OrderCacheIT` 在真 Redis 上验**（过期与否只有 Redis 看得见）。
+   `RedisMessageListenerContainer` 也没有 `getListeners()`，改断言 `getConnectionFactory` / `isRunning`。
+2. **`Duration.ZERO` 测不出超时降级**。`awaitRebuild` 的 `while (now < deadline)` 一次都不进，`Thread.sleep` 与尾部
+   `return null` 全不执行，覆盖率上那几行永远红。改成 30ms（> 轮询 20ms）让它真睡一轮再超时。
+3. **`void` 方法不能用 `when(...).thenThrow(...)`**。`IdempotencyService.markDone` 是 void，写成 `when(...)` 直接编译失败
+   （"此处不允许使用空类型"），必须 `doThrow(...).when(mock).markDone(...)`。
+
+集成测试 6 类（`CacheAsideIT` 4 / `CacheInvalidationIT` 1 / `IdempotencyIT` 3 / `LeaderboardIT` 2 / `OrderCacheIT` 4 /
+`RateLimiterIT` 3，共 17 条，走 `AbstractRedisIntegrationTest` + `redis:7-alpine`）全绿，
+跑完已执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，
+残留 0，用户的 13 个容器（`yc-*`、`yichen-cloud-*`）未动。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

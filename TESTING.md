@@ -380,7 +380,14 @@
   "Found multiple @SpringBootConfiguration annotated classes"。
   ⑦**删资源文件后跑测试前必须 `clean`**：`target/classes` 里残留的 `application-dev.properties`
   会把 `server.port` 覆盖回 8080，表现为一个跟代码毫无关系的"端口被占"。
-- `asura-redis`：已整改完成，`RedisKeysTest`（单元）+ 6 个 `*IT`（Testcontainers），可作为容器基座范式的参考样例。
+- `asura-redis`：已整改完成，84 条单元（`RedisKeysTest` 9 / `AsuraRedisPropertiesTest` 5 / `RedisConfigTest` 5 /
+  `CacheInvalidationListenerTest` 4 / `OrderRepositoryTest` 6 / `CacheAsideServiceTest` 11 / `IdempotencyServiceTest` 7 /
+  `LeaderboardServiceTest` 6 / `RateLimiterServiceTest` 7 / `CacheInvalidationPublisherTest` 3 / `OrderQueryServiceTest` 3 /
+  `RedisDemoControllerTest` 16 / 启动类，行覆盖 323/323 = 100%）+ 6 个 `*IT`（17 条，`redis:7-alpine`），
+  可作为容器基座范式的参考样例。三条值得抄的经验：①**缓存策略的分支要按"错了会怎样"写断言**——
+  空值标记必须走短 TTL（写回 30 分钟等于把不存在的订单钉死半小时），锁被占用时必须"等待后复用"而不是"重复回源"；
+  ②**超时降级不要用 `Duration.ZERO` 测**——循环体一次都不进，等于没测 sleep 与尾部兜底，用 30ms 让它真等一轮；
+  ③Mockito 对 `void` 方法只能用 `doThrow(...).when(mock).method(...)`，`when(...)` 形式编译期就报"不允许使用空类型"。
 - `asura-redis-jedis`：已整改完成，33 条单元（`CacheServiceTest` 5 / `CounterServiceTest` 9 / `RedisControllerTest` 10 /
   `RedisConfigTest` 4 / `CounterKeyTest` 4 / 启动类，单测行覆盖 100%）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`）。
   两个参考样例：①**Lua 与 TTL 必须跑真 Redis**——mock 能证明调用了 `execute`，证明不了脚本语法和过期时间；
