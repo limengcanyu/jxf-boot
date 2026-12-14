@@ -5,14 +5,20 @@ spring:
   application:
     name: asura-modulith-structure
   datasource:
-    # 内存库：每次启动都是干净数据，种子数据由 db/data.sql 幂等插入
-    url: jdbc:h2:mem:modulith;MODE=MySQL;DB_CLOSE_DELAY=-1
-    driver-class-name: org.h2.Driver
-    username: sa
-    password: ""
+    # 默认连本地 MySQL 8（见 README 的 docker run），连接信息全部可用环境变量覆盖。
+    # 不用 H2 内存库：Modulith 的事件注册表建表脚本按平台选，H2 与 MySQL 的 DDL 并不相同
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/asura_modulith?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      minimum-idle: ${DB_MIN_IDLE:2}
+      connection-timeout: 3000
   sql:
     init:
       mode: always
+      # 示例库：每次启动重建业务表并幂等灌种子数据；生产请交给 Flyway/Liquibase
       schema-locations: classpath:db/schema.sql
       data-locations: classpath:db/data.sql
   modulith:

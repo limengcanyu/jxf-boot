@@ -951,6 +951,29 @@ Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一�
   而在 `AdditionalMatchers`，静态 mock 直接传同一个数组实例更省事；启动类的隐式构造器算在
   `@SpringBootApplication` 那行，不 `new` 一次就永远差 1 行。
 
+#### asura-modulith-structure
+
+**1.3.0 收尾（本轮）**：H2 换成真实 MySQL，单测 5 → 57 条，IT 13 条，行覆盖 46.7% → 100%。
+
+- **H2 → MySQL 8.4**：pom 去 `h2`、加 `mysql-connector-j`（runtime）；`application.yaml` 从
+  `jdbc:h2:mem:modulith;MODE=MySQL` 改为 `jdbc:mysql://127.0.0.1:3306/asura_modulith?createDatabaseIfNotExist=true...`，
+  账号走 `${DB_USERNAME:root}` / `${DB_PASSWORD:PassW0rd321}`；`db/schema.sql` 三张表补 `ENGINE=InnoDB / utf8mb4`
+  （脚本本身是 `CREATE TABLE IF NOT EXISTS`，多个上下文共用一个库也安全）。
+- **一个真库才暴露的坑**：Modulith 的 v2 建表脚本建的是**大写表名 `EVENT_PUBLICATION`**，H2 大小写不敏感所以一直没发现；
+  换到 Linux 上的 MySQL 后 `SELECT COUNT(*) FROM event_publication` 直接 `BadSqlGrammar`。两个断言已改大写，
+  并在 README 的"生产自查"里写清楚。
+- **仓储测试下沉**：`InventoryRepositoryTest` / `UserRepositoryTest` 原来各自 `new JdbcDataSource()` 起 H2 内存库，
+  已改名为 `*IT` 并跑在共用的 Testcontainers 实例上；商品 ID、用户名一律随机后缀现场造
+  （整库被同轮其它 IT 共用，写死 1 号商品或 `alice` 会互相踩）。
+- **单测 5 → 57 条**：新增 `OrderServiceTest`（同步校验 → 落 PENDING → 事务内发事件，用户不存在时一行不写）、
+  `OrderControllerTest`、`StockReservationListenerTest`（成功/缺货/商品不存在必须抛出去）、
+  三个仓储的 mock 单测（参数绑定、主键回填、列映射顺序、`count` 为 null 不能当 1）、启动类测试。
+  仓储单测与仓储 IT 分工：IT 验"SQL 在真库上跑得通"，单测验"参数名绑错/影响 0 行当成功"这类逻辑错误。
+- **覆盖率**：**212/212 = 100%**（`verify -Pcoverage`，`-Dtest='!*IT'`）。
+- **写法坑**：`JdbcClient` 的 `StatementSpec` / `MappedQuerySpec` 要用 `mock` 显式声明泛型再 stub，
+  否则 `when(spec.query(Integer.class)).thenReturn(mapped)` 推断不出类型；
+  `GeneratedKeyHolder` 的 `getKey()` 在 `getKeyList()` 为空时返回 null，正好用来覆盖"取不到自增主键"分支。
+
 以下是 1.2.x 周期的重写记录（H2 方案已被上面这轮替换，保留作为演进过程）。
 
 原状是**能启动、零接口、零查询**：主代码 80 行（启动类 19 行 + 空 POJO `SysUser` 15 行），

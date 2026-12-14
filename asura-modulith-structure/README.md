@@ -4,7 +4,12 @@
 
 演示业务的骨架是下单：校验用户（同步）→ 落 PENDING 订单并发布事件（异步）→ 库存模块扣减并回发结果事件 → 订单模块据结果改成 CONFIRMED 或 REJECTED。
 
-端口 **8105**，内存 H2 + `JdbcClient`，不依赖任何外部中间件，`java -jar` 起来即可验证。
+端口 **8105**，`JdbcClient` + 本地真实 MySQL（库名 `asura_modulith`），不需要任何中间件以外的组件；
+没有可用实例时先起一个：
+
+```bash
+docker run -d --name asura-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
+```
 
 ## 1. 目录结构
 
@@ -158,20 +163,32 @@ order.OrderSettlementListener
 ## 7. 测试
 
 ```bash
-mvn -pl asura-modulith-structure -am test                 # 单元 5 条，约 4 秒
-mvn -pl asura-modulith-structure -am verify -Pintegration # 集成 6 条，约 11 秒
+# 单元 57 条（不连库、不启完整上下文），行覆盖 212/212 = 100%
+mvn -B -pl asura-modulith-structure -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 集成 13 条（Testcontainers 起真实 MySQL 8.4）
+mvn -B -pl asura-modulith-structure -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 跑完清测试容器（只清 Testcontainers 标签，不动自己的库）
+docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
 - 单元 `ModulithArchitectureTest`（5）：`verify()`、模块清单恰好四个、`shared` 为 OPEN、`order` 依赖 `user` 且不依赖 `inventory`、`inventory` 不依赖 `order`。不启 Spring。
+- 单元 `OrderRepositoryTest` / `UserRepositoryTest` / `InventoryRepositoryTest`：钉 SQL 的参数绑定、主键回填、列映射顺序，以及"计数为 null 不能当 1"这类异常数据下的坑。
+- 单元 `StockReservationListenerTest`（3）：扣减成功回"已锁定"、不足回"缺多少"、商品不存在必须把异常抛出去（事件才会停在注册表等重投）。
 - 集成 `OrderFlowIT`（4）：202 → CONFIRMED、库存真的减 2、注册表清空；下单人不存在 404 且不留订单；`quantity=0` 400；商品不存在时事件停在 `FAILED`、订单仍 PENDING。
 - 集成 `OrderRejectedIT`（2）：库存 0 被拒绝且给出可读原因；超量下单不把库存扣成负数。
+- 集成 `InventoryRepositoryIT`（3）/ `UserRepositoryIT`（4）：仓储 SQL 在真库上的行为——`stock >= :quantity`
+  条件真的挡住超扣、自增主键真的能取回、查不到时返回空 Optional。
 
-集成测试都用 `Wait.until` 轮询数据库等事件落地，**没有 `Thread.sleep`**；两个 IT 类各自用独立的 H2 内存库名，互不污染。
+集成测试都用 `Wait.until` 轮询数据库等事件落地，**没有 `Thread.sleep`**。所有 IT 共用一个 Testcontainers 实例，
+商品/用户名一律带随机后缀现场造，写死 1 号商品或 `alice` 会和别的用例撞。
 
 ## 8. 上生产前请自查
 
 - `event_publication` 会随业务量增长。`completion-mode: delete` 已配置为投递成功即删除；需要审计轨迹时改 `keep` 并配归档任务，别让它无限涨。
 - 失败事件目前靠重启或手动触发重投。生产建议接 `spring.modulith.events.republish-outstanding-events-on-restart=true`，或写一个定时任务扫 `status = 'FAILED'` 并告警。
-- 内存 H2 只用于演示，换成真实数据库时确认事件表 DDL 由迁移工具（Flyway/Liquibase）管理，而不是靠 `schema-initialization` 在启动时建表。
+- 事件表 DDL 目前靠 `spring.modulith.events.jdbc.schema-initialization` 启动时建。生产要关掉它，改由 Flyway/Liquibase 管；
+  另外注意 Modulith 建的是大写表名 `EVENT_PUBLICATION`，Linux 上的 MySQL 表名大小写敏感，手写 SQL 时别写小写。
 - 监听器线程池是 Modulith 默认的。下单量大时要显式配 `TaskExecutor` 的队列容量，否则高峰会把事件堆在内存队列里。
 - 跨模块只走 `api` 接口和事件，不要让 `order` 去 join `product` 表——那是最容易悄悄长出来的隐性耦合。

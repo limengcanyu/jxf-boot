@@ -424,8 +424,9 @@
   的 `detail` 必须逐字相同）、`authenticatedUserCannotReadAnotherProfile`（证明 `@EnableMethodSecurity`
   真的生效，删掉注解这条立刻变 200）、`expiredTokenIsUnauthorizedWithExpiredReason` 与
   `malformedTokenIsUnauthorizedWithInvalidTokenReason`（**title 必须不同**，前端据此选择刷新或重登）。
-- `asura-modulith-structure`：已整改完成，`ModulithArchitectureTest`（5 条单元）+ `OrderFlowIT`（4 条）+
-  `OrderRejectedIT`（2 条），可作为"模块化单体"的参考样例：
+- `asura-modulith-structure`：已整改完成，57 条单元（行覆盖 100%）+ `OrderFlowIT`（4 条）+
+  `OrderRejectedIT`（2 条）+ 两个仓储 IT（3 + 4 条，跑在 Testcontainers 起的真实 MySQL 上），
+  可作为"模块化单体"的参考样例：
   架构测试是**纯单元测试**，`ApplicationModules.of(主类)` 做字节码分析、不启 Spring，成本几十毫秒；
   但只写 `verify()` 没用——它只查违规不查方向，`inventory` 反过来依赖 `order` 也能过，所以还要断言
   `getDependencies(...).containsModuleNamed("user")` 为真、`containsModuleNamed("inventory")` 为假。
@@ -637,8 +638,8 @@
 
 这个差距本身是结论：**本仓库的验证重心在集成测试，不在单测**。多数中间件模块的主代码
 （连接、自动配置、模板封装）只在真实容器里才会被执行，单测口径下它们是 0%——
-`asura-elasticsearch`、`asura-modulith-structure`、`asura-flowable` 的单测口径都是 0%，
-因为测试几乎全是 `*IT`。所以：
+`asura-elasticsearch`、`asura-temporal`、`asura-ddd-structure`（旧快照）的单测口径都很低，
+因为过去测试几乎全是 `*IT`；1.3.0 已把后者逐个补到 100%。所以：
 
 - **不要拿单测口径的数字评价模块质量**，它衡量的是"不依赖外部世界的部分被覆盖了多少"。
 - 门槛与趋势判断用全量口径（含 IT）。CI 的 `full` job 就是全量。

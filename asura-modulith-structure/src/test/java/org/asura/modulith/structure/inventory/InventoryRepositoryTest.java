@@ -1,70 +1,77 @@
 package org.asura.modulith.structure.inventory;
 
-import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
-import java.util.UUID;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
- * 库存表访问，跑真实 H2。
+ * 库存仓储的 SQL 拼装与参数绑定（不连库）。
  *
- * <p>核心是一条 SQL：{@code UPDATE ... WHERE stock >= :quantity}。用"先查再改"会超卖，
- * 这里直接对数据库验证两件事——够的时候扣、不够的时候一行都不改。
+ * <p>SQL 到底能不能在真库上跑由 {@code InventoryRepositoryIT} 负责；这里钉的是另一类错误：
+ * 参数名写错（{@code :id} 绑成了 {@code :productId}）、返回值语义反了（影响 0 行当成成功）。
  */
 class InventoryRepositoryTest {
 
-    private InventoryRepository repository;
     private JdbcClient jdbc;
+    private JdbcClient.StatementSpec spec;
+    private InventoryRepository repository;
 
     @BeforeEach
     void setUp() {
-        JdbcDataSource dataSource = new JdbcDataSource();
-        dataSource.setURL("jdbc:h2:mem:stock-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
-        dataSource.setUser("sa");
-        dataSource.setPassword("");
-        new ResourceDatabasePopulator(new ClassPathResource("db/schema.sql")).execute(dataSource);
-        jdbc = JdbcClient.create(dataSource);
-        jdbc.sql("INSERT INTO product (id, name, stock) VALUES (1, '机械键盘', 5), (2, '售罄显示器', 0)").update();
+        jdbc = mock(JdbcClient.class);
+        spec = mock(JdbcClient.StatementSpec.class);
+        when(jdbc.sql(anyString())).thenReturn(spec);
+        when(spec.param(anyString(), any())).thenReturn(spec);
         repository = new InventoryRepository(jdbc);
     }
 
     @Test
-    @DisplayName("库存够：扣减成功，库存真的少了")
-    void decreaseWhenEnough() {
+    @DisplayName("扣减：quantity 与 id 两个参数都绑上，返回影响行数")
+    void decreaseBindsBothParameters() {
+        when(spec.update()).thenReturn(1);
+
         assertThat(repository.decrease(1L, 3)).isEqualTo(1);
-        assertThat(repository.findStock(1L)).contains(2);
-
-        // 刚好扣到 0 也算成功
-        assertThat(repository.decrease(1L, 2)).isEqualTo(1);
-        assertThat(repository.findStock(1L)).contains(0);
+        verify(spec).param("quantity", 3);
+        verify(spec).param("id", 1L);
     }
 
     @Test
-    @DisplayName("库存不够 / 商品不存在：影响 0 行，库存不被扣成负数")
-    void decreaseWhenNotEnough() {
-        assertThat(repository.decrease(1L, 6)).isZero();
-        assertThat(repository.findStock(1L)).contains(5);
+    @DisplayName("扣减失败（库存不足/不存在）返回 0，由上层决定是缺货还是商品不存在")
+    void decreaseReturnsZeroWhenNoRowMatched() {
+        when(spec.update()).thenReturn(0);
 
-        assertThat(repository.decrease(2L, 1)).isZero();
-        assertThat(repository.findStock(2L)).contains(0);
-
-        assertThat(repository.decrease(999L, 1)).isZero();
+        assertThat(repository.decrease(1L, 99)).isZero();
     }
 
     @Test
-    @DisplayName("stock 与 name 分别查，缺字段时返回空 Optional")
-    void findStockAndName() {
-        assertThat(repository.findStock(1L)).contains(5);
-        assertThat(repository.findName(1L)).contains("机械键盘");
+    @DisplayName("查库存：列映射成 Integer，查不到返回空 Optional")
+    void findStockMapsOptional() {
+        @SuppressWarnings("unchecked")
+        JdbcClient.MappedQuerySpec<Integer> mapped = mock(JdbcClient.MappedQuerySpec.class);
+        when(spec.query(Integer.class)).thenReturn(mapped);
+        when(mapped.optional()).thenReturn(Optional.of(5));
 
-        assertThat(repository.findStock(999L)).isEmpty();
-        assertThat(repository.findName(999L)).isEmpty();
+        assertThat(repository.findStock(1L)).contains(5);
+    }
+
+    @Test
+    @DisplayName("查名称：查不到返回空 Optional")
+    void findNameMapsOptional() {
+        @SuppressWarnings("unchecked")
+        JdbcClient.MappedQuerySpec<String> mapped = mock(JdbcClient.MappedQuerySpec.class);
+        when(spec.query(String.class)).thenReturn(mapped);
+        when(mapped.optional()).thenReturn(Optional.empty());
+
+        assertThat(repository.findName(404L)).isEmpty();
     }
 }

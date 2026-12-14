@@ -1,6 +1,7 @@
 package org.asura.modulith.structure.order;
 
 import org.asura.modulith.structure.testsupport.ModulithTestApi;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
 import org.asura.test.Wait;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -22,9 +23,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 用 {@code Wait.until} 轮询数据库，不用 {@code Thread.sleep}——事件是异步线程处理的，
  * 睡固定时间要么慢要么偶发红。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.datasource.url=jdbc:h2:mem:modulith-order-flow;MODE=MySQL;DB_CLOSE_DELAY=-1")
-class OrderFlowIT {
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class OrderFlowIT extends AbstractMySQLIntegrationTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
@@ -129,11 +129,14 @@ class OrderFlowIT {
         return jdbc.sql("SELECT COUNT(*) FROM " + table).query(Long.class).single();
     }
 
+    /**
+     * 表名必须大写：MySQL 在 Linux 上按表名大小写敏感，Modulith 的建表脚本就是大写。
+     */
     private long unsettledEvents() {
-        return jdbc.sql("SELECT COUNT(*) FROM event_publication").query(Long.class).single();
+        return jdbc.sql("SELECT COUNT(*) FROM EVENT_PUBLICATION").query(Long.class).single();
     }
 
     private long failedEvents() {
-        return jdbc.sql("SELECT COUNT(*) FROM event_publication WHERE status = 'FAILED'").query(Long.class).single();
+        return jdbc.sql("SELECT COUNT(*) FROM EVENT_PUBLICATION WHERE STATUS = 'FAILED'").query(Long.class).single();
     }
 }

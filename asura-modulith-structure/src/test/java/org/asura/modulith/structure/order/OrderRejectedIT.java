@@ -1,6 +1,7 @@
 package org.asura.modulith.structure.order;
 
 import org.asura.modulith.structure.testsupport.ModulithTestApi;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
 import org.asura.test.Wait;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,9 +21,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 监听器就会把它当成故障反复重投，订单永远停在 PENDING。这里用业务结果表达，
  * 监听器照常把结果事件发出去，订单得以收口。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.datasource.url=jdbc:h2:mem:modulith-order-rejected;MODE=MySQL;DB_CLOSE_DELAY=-1")
-class OrderRejectedIT {
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class OrderRejectedIT extends AbstractMySQLIntegrationTest {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
 

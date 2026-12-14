@@ -47,9 +47,11 @@
             <scope>test</scope>
         </dependency>
 
+        <!-- 不再用 H2 冒充 MySQL：事件注册表的建表脚本、AUTO_INCREMENT、TIMESTAMP 行为
+             都得在真实库上验证 -->
         <dependency>
-            <groupId>com.h2database</groupId>
-            <artifactId>h2</artifactId>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
             <scope>runtime</scope>
         </dependency>
 
