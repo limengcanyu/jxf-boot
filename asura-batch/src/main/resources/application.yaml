@@ -12,17 +12,23 @@ spring:
   sql:
     init:
       mode: always
-      # 业务表 + Spring Batch 的元数据表（BATCH_*）：后者用 Batch 自带的 HSQLDB 脚本，
-      # 不写进 db/schema.sql 是因为这份脚本归 Spring Batch 维护，升级版本时要跟着换。
+      # 业务表 + Spring Batch 的元数据表（BATCH_*）：后者是 Batch 自带 schema-mysql.sql 的副本，
+      # 唯一改动是 CREATE TABLE 加了 IF NOT EXISTS —— mode=always 每次启动都执行，
+      # 原脚本重复建表会直接报 "Table already exists"。
       schema-locations:
         - classpath:db/schema.sql
-        - classpath:org/springframework/batch/core/schema-hsqldb.sql
+        - classpath:db/batch-schema.sql
   datasource:
-    # 内嵌 HSQLDB 内存库：Batch 的元数据表（BATCH_*）和业务表 person 都在这里，
-    # 进程退出即消失，不需要外部数据库。
-    url: jdbc:hsqldb:mem:asura_batch
-    username: sa
-    password:
+    # 真实 MySQL：Batch 的元数据表（BATCH_*）和业务表 person 都在 asura_batch 库里。
+    # 早先用内嵌 HSQLDB，进程一退执行记录全丢；换成真库后执行历史才是可查的。
+    # 本机起库：docker run -d --name asura-batch-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/asura_batch?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&characterEncoding=utf8}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 3000
 
 asura:
   batch:

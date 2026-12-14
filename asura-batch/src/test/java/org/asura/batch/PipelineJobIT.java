@@ -4,12 +4,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.stream.IntStream;
-
 import org.asura.batch.job.pipeline.SummarizeTasklet;
 import org.asura.batch.job.pipeline.WorkFiles;
 import org.asura.batch.service.JobService;
 import org.asura.batch.service.dto.LaunchCommand;
 import org.asura.batch.web.dto.JobExecutionResponse;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.batch.core.repository.explore.JobExplorer;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,11 +26,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:hsqldb:mem:it_pipeline",
         "asura.batch.work-dir=target/it-work/pipeline",
         "asura.batch.generate-count=10"
 })
-class PipelineJobIT {
+class PipelineJobIT extends AbstractMySQLIntegrationTest {
 
     @Autowired
     JobService jobService;

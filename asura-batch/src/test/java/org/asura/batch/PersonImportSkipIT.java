@@ -1,15 +1,17 @@
 package org.asura.batch;
 
 import java.util.UUID;
-
 import org.asura.batch.domain.Person;
 import org.asura.batch.domain.repository.PersonRepository;
 import org.asura.batch.service.JobService;
 import org.asura.batch.service.dto.LaunchCommand;
 import org.asura.batch.web.dto.JobExecutionResponse;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.TestPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,17 +29,28 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:hsqldb:mem:it_skip",
         "asura.batch.input-file=classpath:person-with-bad-rows.csv",
         "asura.batch.work-dir=target/it-work/skip"
 })
-class PersonImportSkipIT {
+class PersonImportSkipIT extends AbstractMySQLIntegrationTest {
 
     @Autowired
     JobService jobService;
 
     @Autowired
     PersonRepository personRepository;
+
+    @Autowired
+    JdbcClient jdbcClient;
+
+    /**
+     * 四个 IT 共用同一个容器与同一个库（asura_test），person 表的状态会在类之间串。
+     * 断言"只剩两行"之前必须先清干净，否则谁先跑谁影响谁。
+     */
+    @BeforeEach
+    void clearPersonTable() {
+        jdbcClient.sql("DELETE FROM person").update();
+    }
 
     @Test
     void skipsBadRowAndKeepsGoing() {

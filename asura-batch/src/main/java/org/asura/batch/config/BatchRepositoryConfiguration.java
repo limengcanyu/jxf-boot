@@ -20,7 +20,12 @@ import org.springframework.transaction.PlatformTransactionManager;
  *
  * <p>这里继承 {@link DefaultBatchConfiguration} 并重写 {@code jobRepository()}，Boot 的
  * {@code BatchAutoConfiguration} 因为"容器里已有 DefaultBatchConfiguration"而自动让位。
- * 元数据表由 {@code spring.sql.init} 执行 Spring Batch 自带的 {@code schema-hsqldb.sql} 建立。
+ * 元数据表由 {@code spring.sql.init} 执行 {@code db/schema.sql} + {@code db/batch-schema.sql} 建立。
+ *
+ * <p>{@code setDatabaseType} 必须和数据源方言一致。早先接 HSQLDB 时写的是 {@code "HSQL"}，
+ * 换到 MySQL 后忘了改，症状是每次启动 job 都报
+ * {@code Column count doesn't match value count at row 1}——
+ * {@code BATCH_*_SEQ} 表的取号语句是按方言拼的，方言错了拼出来的 SQL 列数对不上。
  */
 @Configuration
 public class BatchRepositoryConfiguration extends DefaultBatchConfiguration {
@@ -45,7 +50,7 @@ public class BatchRepositoryConfiguration extends DefaultBatchConfiguration {
         JdbcJobRepositoryFactoryBean factory = new JdbcJobRepositoryFactoryBean();
         factory.setDataSource(dataSource);
         factory.setTransactionManager(transactionManager);
-        factory.setDatabaseType("HSQL");
+        factory.setDatabaseType("MYSQL");
         try {
             factory.afterPropertiesSet();
             return factory.getObject();

@@ -4,7 +4,8 @@
 `ExecutionContext` 传计数）、单 tasklet（清理临时文件）。三个 job 都通过 HTTP 触发，执行记录落进 Spring Batch 的
 `BATCH_*` 元数据表，可以按 id 查回来。
 
-端口 `8071`，业务表和批处理元数据表都在内嵌 HSQLDB 内存库里，**不依赖任何外部服务**，启动 3.5 秒左右。
+端口 `8071`，业务表和批处理元数据表（`BATCH_*`）都在**真实 MySQL 8**（库 `asura_batch`）里，执行历史重启不丢。
+早先这套跑在内嵌 HSQLDB 上，进程一退记录全清——"执行记录要能查"这件事在内存库里等于没做到。
 
 这个模块要回答的不是"Spring Batch 怎么配"，而是**批处理里那几件容易做错的事，到底错在哪**：
 
@@ -58,7 +59,8 @@ asura-batch/src/main/java/org/asura/batch/
 
 src/main/resources/
 ├── application.yaml                     端口 8071、job.enabled=false、两个 schema 脚本、asura.batch.*
-├── db/schema.sql                        业务表 person
+├── db/schema.sql                        业务表 person（MySQL，幂等）
+├── db/batch-schema.sql                  Spring Batch 元数据表（schema-mysql.sql 副本 + IF NOT EXISTS）
 └── sample-data.csv                      5 行 3 列
 ```
 
@@ -81,9 +83,14 @@ curl -X POST localhost:8071/api/jobs/importPersonJob/launch \
 ## 4. 启动与接口
 
 ```bash
+# 先起一个 MySQL（本机已有就跳过；库 asura_batch 不存在会自动建）
+docker run -d --name asura-batch-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
+
 mvn -pl asura-batch -am -DskipTests package
 java -jar asura-batch/target/asura-batch-1.3.0-SNAPSHOT.jar
 ```
+
+默认连 `127.0.0.1:3306/asura_batch`，账号 `root` / `PassW0rd321`；换库改 `DB_URL` / `DB_USERNAME` / `DB_PASSWORD`。
 
 ```
 Started AsuraBatchApplication in 3.56 seconds
@@ -113,8 +120,9 @@ POST runId=bad id!                    → 400，body 里带 {"runId":"runId 只�
 GET  /api/jobs/executions/99          → 404
 ```
 
-注意 `executionId` 从 **0** 开始：HSQLDB 的 `BATCH_*_SEQ` 初值是 0，Batch 取序列值直接当 id，不做偏移。
-换成序列从 1 开始的库（MySQL 自增）就是 1 起。这不是 bug，但客户端别把 0 当"未执行"。
+上面的 `executionId` 是 HSQLDB 时代的读数（`BATCH_*_SEQ` 初值 0，所以从 0 起）。
+换到 MySQL 后（`schema-mysql.sql` 的 `*_SEQ` 也是从 0 起，取号语句 `ID = ID + 1`）同样从 **0** 开始，
+客户端别把 0 当"未执行"。真机上跑一次就能确认当前值。
 
 ## 5. 三种形态各自的关键写法
 
@@ -141,14 +149,18 @@ step 结束时不提升，这个键就随着 step 上下文一起没了。
    `spring-boot-batch` 的 `spring-configuration-metadata.json` 核实）。`spring.batch.jdbc.initialize-schema` 已不存在。
 4. **默认装配出来的是内存仓库**：`ResourcelessJobRepository`，库里只有 `PERSON` 表、没有 `BATCH_*`，
    三次不同 `runId` 的启动返回的 `executionId` 全是 1，`/executions` 只返回 1 条。这是"id 看起来写错了"的真因。
-5. **`setDatabaseType("HSQLDB")` 会抛异常**：`'HSQLDB' is an unsupported database type`，正确值是 **`"HSQL"`**。
-   异常信息会把合法值列出来（`DERBY,DB2,...,HSQL,H2,...`），"HSQLDB" 不在其中。
+5. **`setDatabaseType` 必须和数据源方言一致**：`'HSQLDB'` 不被接受，HSQLDB 的正确值是 `"HSQL"`；
+   MySQL 用 `"MYSQL"`。写错不会在启动时报错，而是在**第一次启动 job** 时抛
+   `Column count doesn't match value count at row 1`——`BATCH_*_SEQ` 的取号语句是按方言拼的，
+   方言错了拼出来的列数对不上。这条是换 MySQL 时实测踩到的。
 6. **`JdbcJobExplorerFactoryBean` 装出来的 DAO 少一层依赖**：`getJobExecution(id)` 抛
    `NullPointerException: ... "this.jobInstanceDao" is null`（`JdbcJobExecutionDao:335`），而列表接口正常。
    父类的 `createJobExecutionDao()` 是 protected 扩展点，`BatchJobExplorerFactoryBean` 拿到 DAO 后
    补上 `setJobInstanceDao(...)` 就通了。所以现象是"列表能查、单条 500"，别去怀疑 `id` 传错。
-7. **元数据表要自己初始化**：`spring.sql.init.schema-locations` 里加上
-   `classpath:org/springframework/batch/core/schema-hsqldb.sql`（脚本在 `spring-batch-core` jar 内）。
+7. **元数据表要自己初始化**：`spring.sql.init.schema-locations` 指向以 Spring Batch 自带脚本为底稿的
+   `db/batch-schema.sql`（原脚本在 `spring-batch-core` jar 内，MySQL 用 `schema-mysql.sql`）。
+   底稿要改成 `CREATE TABLE IF NOT EXISTS`：`sql.init.mode=always` 每次启动都执行，原脚本重复建表直接报
+   `Table already exists`。
    加完 `BATCH_JOB_INSTANCE` / `BATCH_JOB_EXECUTION` / `BATCH_JOB_EXECUTION_PARAMS` /
    `BATCH_STEP_EXECUTION` / `BATCH_STEP_EXECUTION_CONTEXT` 全部建出，`executionId` 才会递增。
 8. **默认配置类没有 `jobExplorer()`**：`DefaultBatchConfiguration` 只提供 `jobRepository()` / `jobOperator()` /
@@ -174,8 +186,10 @@ mvn -pl asura-batch -am verify -Pintegration
 tasklet 的单测不需要 Spring：`ChunkContexts.forStep("...")` 造一个 `StepExecution` 就够，因为 tasklet 只通过
 `chunkContext.getStepContext().getStepExecution().getExecutionContext()` 和框架交互。
 
-四个 IT 各用一个独立的 HSQLDB 库名（`it_import` / `it_skip` / `it_pipeline` / `it_api`）和工作目录，
-`PersonImportJobIT` 在 `@BeforeEach` 里清 `person` 表——不这样做，上下文缓存会让上一个用例的数据串进来。
+四个 IT 统一继承 `asura-test` 的 `AbstractMySQLIntegrationTest`（Testcontainers `mysql:8.4`，JVM 级单例容器），
+各自用不同的工作目录。容器只有一个、库只有一个（`asura_test`），所以 `person` 表要在 `@BeforeEach` 里 `DELETE`——
+这正是内存库时代"每个 IT 一个独立库名"掩盖掉的问题：换成共享容器后，谁先跑谁影响谁。
+跑完按固定步骤清容器：`docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`。
 
 `JobApiIT` 用 `webEnvironment = RANDOM_PORT` 起真容器、JDK `HttpClient` 打真实端口，不用 `@WebMvcTest`：
 切片拿不到 Jackson 3 的序列化和 `ProblemDetail` 支持，错误体断言会退化成 mock 自证。
@@ -189,9 +203,8 @@ tasklet 的单测不需要 Spring：`ChunkContexts.forStep("...")` 造一个 `St
 
 ## 8. 上生产前要补的
 
-- **换持久化数据库**：现在元数据表和业务表都在内存库，重启即清空。生产要换成 MySQL/PostgreSQL，
-  `schema-locations` 换成对应的 `schema-mysql.sql`，`setDatabaseType("MYSQL")`，并把 `spring.sql.init.mode`
-  交给 Flyway/Liquibase 管。
+- **建表脚本交给迁移工具**：现在靠 `spring.sql.init.mode=always` 每次启动跑幂等脚本，生产应换成
+  Flyway/Liquibase 管版本（`db/batch-schema.sql` 升级 Spring Batch 时要跟着 diff 一次）。
 - **`JobLauncher` 换异步**：现在同步执行，HTTP 请求会一直等到 job 结束。长 job 要换成
   `TaskExecutorJobLauncher`，接口改成"返回 executionId + 轮询查询"，否则容易触发网关超时。
 - **`runId` 由业务生成**：示例里可以手填，生产里应该由业务单号/日期分片生成，才能保证"同一次运行"稳定。

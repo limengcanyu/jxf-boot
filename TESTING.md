@@ -115,9 +115,20 @@
   `QuoteApiIT` 在 `properties` 里用 `spring.autoconfigure.exclude` 排掉 `ArthasConfiguration` 与
   `ArthasEndPointAutoConfiguration`——starter 没有 `arthas.enabled` 开关，不排除的话测试 JVM 也会 attach agent，
   既慢又没有断言价值。关键用例是 `exposesDiagnosticsStateWithoutTunnelServer`（钉住"默认不连外部地址"）。
-- `asura-batch`：已整改完成，7 个单元类 19 条 + 4 个 IT 类 15 条，可作为"批处理"的参考样例：
+- `asura-batch`：8 个单元类 41 条 + 4 个 IT 类 17 条（1.3.0 起 IT 跑在 Testcontainers MySQL 上），
+  合并口径行覆盖 **319/325 = 98.15%**，可作为"批处理"的参考样例：
   tasklet 单测用 `ChunkContexts.forStep(...)` 造一个 `StepExecution` 就够（tasklet 只认 `ExecutionContext`），不起 Spring；
-  IT 各自用独立 HSQLDB 库名与工作目录，`JobApiIT` 走 RANDOM_PORT 真发 HTTP。关键用例是
+  IT 统一继承 `AbstractMySQLIntegrationTest`，共用一个容器和一个库（`asura_test`），靠 `@BeforeEach` 删表隔离，
+  `JobApiIT` 走 RANDOM_PORT 真发 HTTP。三条值得记住的：
+  ①**`setDatabaseType("HSQL")` 换库时必须跟着改**。数据源换 MySQL 而方言还是 `HSQL` 时，启动不报错，
+  第一次 `launch` 才抛 `Column count doesn't match value count at row 1`——`BATCH_*_SEQ` 的取号语句按方言拼，
+  方言错了拼出来的列数就对不上。这类"配置与方言绑定"的默认值，换库清单里必须单列一条。
+  ②**Spring Batch 自带的建表脚本不能直接拿来跑在 `sql.init.mode=always` 下**。原脚本是裸 `CREATE TABLE`，
+  第二次启动就 `Table already exists`；把它复制成 `db/batch-schema.sql`、逐条加 `IF NOT EXISTS` 才幂等。
+  代价是升级 Spring Batch 时要 diff 一次，所以文件头写了来源和改动。
+  ③**内存库时代的"每个 IT 一个独立库名"是假隔离**。换成一个共享容器后，`person` 表的数据会在四个 IT 之间串，
+  `findAll()` 断言"只剩两行"随时会红。改成 `@BeforeEach DELETE FROM person` 才是真隔离。
+  关键用例是
   `skipsBadRowAndKeepsGoing`（`FlatFileItemReader` 把 mapper 异常包成 `FlatFileParseException`，只跳过
   `IllegalArgumentException` 时 job 直接 FAILED）与 `runsThreeStepsAndPromotesTotalToJobScope`
   （删掉 `ExecutionContextPromotionListener`，job 级就读不到 `total`）。

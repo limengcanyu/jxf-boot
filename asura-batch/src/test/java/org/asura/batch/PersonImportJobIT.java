@@ -1,13 +1,13 @@
 package org.asura.batch;
 
 import java.util.UUID;
-
 import org.asura.batch.domain.Person;
 import org.asura.batch.domain.repository.PersonRepository;
+import org.asura.batch.exception.JobLaunchConflictException;
 import org.asura.batch.service.JobService;
 import org.asura.batch.service.dto.LaunchCommand;
-import org.asura.batch.exception.JobLaunchConflictException;
 import org.asura.batch.web.dto.JobExecutionResponse;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,10 +26,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 @SpringBootTest
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:hsqldb:mem:it_import",
         "asura.batch.work-dir=target/it-work/import"
 })
-class PersonImportJobIT {
+class PersonImportJobIT extends AbstractMySQLIntegrationTest {
 
     @Autowired
     JobService jobService;

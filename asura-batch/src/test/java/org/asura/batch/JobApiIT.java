@@ -1,6 +1,7 @@
 package org.asura.batch;
 
 import org.asura.batch.testsupport.HttpApi;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -19,10 +20,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @TestPropertySource(properties = {
-        "spring.datasource.url=jdbc:hsqldb:mem:it_api",
         "asura.batch.work-dir=target/it-work/api"
 })
-class JobApiIT {
+class JobApiIT extends AbstractMySQLIntegrationTest {
 
     @LocalServerPort
     int port;
@@ -121,5 +121,25 @@ class JobApiIT {
         assertThat(response.status()).isEqualTo(200);
         assertThat(response.json()).hasSize(5);
         assertThat(response.json().get(0).get("firstName").asString()).isEqualTo("JILL");
+    }
+
+    @Test
+    void listsExecutionsForJob() {
+        api.post("/api/jobs/importPersonJob/launch", "{\"runId\":\"api-list\"}");
+
+        HttpApi.Response response = api.get("/api/jobs/importPersonJob/executions");
+
+        assertThat(response.status()).isEqualTo(200);
+        // 至少这一次执行在列表里；同库里还有别的用例跑过的记录，所以不断言总数
+        assertThat(response.json().findValuesAsString("runId")).contains("api-list");
+        assertThat(response.json().get(0).get("executionId").asLong()).isPositive();
+    }
+
+    @Test
+    void executionsOfUnknownJobIsNotFound() {
+        HttpApi.Response response = api.get("/api/jobs/nope/executions");
+
+        assertThat(response.status()).isEqualTo(404);
+        assertThat(response.text("detail")).contains("nope");
     }
 }

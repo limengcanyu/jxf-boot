@@ -1163,6 +1163,36 @@ tasklet 单测用 `ChunkContexts.forStep(...)` 造 `StepExecution`，不起 Spri
 `cleanupJob` 删掉 `a.tmp`、三个产物文件留着；`/executions` 1 条、`/executions/0` 200；未知 job 404、非法 runId 400、未知执行 404。
 `./scripts/check-module-structure.sh asura-batch` 输出"合规"。
 
+#### asura-batch 收尾（1.3.0）：HSQLDB 换真实 MySQL
+
+上面那段是 1.2.x 周期把模块从"Boot 4 起不来"修到能跑的结果，当时选的是全内嵌 HSQLDB（零外部依赖）。
+1.3.0 的口径是"内存库不许冒充数据库"，这个模块跟着换。
+
+改动与踩坑：
+
+| 项 | 内容 |
+| :--- | :--- |
+| 依赖 | 去 `hsqldb`，加 `mysql-connector-j`(runtime) + `asura-test`(test) |
+| 数据源 | `${DB_URL:jdbc:mysql://127.0.0.1:3306/asura_batch?...}`，账号走 `DB_USERNAME`/`DB_PASSWORD` |
+| 业务表 | `db/schema.sql` 去 `DROP TABLE IF EXISTS person`（真库上就是"每次启动清空导入结果"），改 `CREATE TABLE IF NOT EXISTS` + `AUTO_INCREMENT` |
+| 元数据表 | 新增 `db/batch-schema.sql`：Spring Batch 6.1.0 `schema-mysql.sql` 的副本，逐条加 `IF NOT EXISTS`——`sql.init.mode=always` 每次启动都执行，原脚本第二次直接 `Table already exists` |
+| **最隐蔽的一条** | `setDatabaseType("HSQL")` 写死在 `BatchRepositoryConfiguration` 里。数据源换 MySQL 后启动正常，**第一次 launch 才炸**：`Column count doesn't match value count at row 1`——`BATCH_*_SEQ` 的取号语句按方言拼，方言错了列数对不上。改成 `"MYSQL"` |
+| IT | 四个 IT 改为 `extends AbstractMySQLIntegrationTest`（Testcontainers `mysql:8.4`），去掉各自的 `jdbc:hsqldb:mem:*`；`PersonImportSkipIT` 补 `@BeforeEach DELETE FROM person`——共享容器下"每个 IT 一个独立库名"的假隔离不再成立 |
+
+测试与验证：
+
+| 项 | 结果 |
+| :--- | :--- |
+| 单元测试 | 19 → **41 条**（新增 `JobServiceTest` 6 / `ApiExceptionHandlerTest` 4 / `JobExecutionResponseTest` 6 / `ApiExceptionTest` 3 / `AsuraBatchApplicationTest` 2 / `PersonSkipListenerTest` 1） |
+| 集成测试 | 15 → **17 条**（`JobApiIT` 补执行列表与未知 job 两个用例） |
+| 覆盖率 | 合并口径（单测 + IT）**319/325 = 98.15%**；未覆盖的 6 行全是 `afterPropertiesSet()` / DAO 装配失败的兜底 `throw`，只有基础设施故障才走得到 |
+| 容器清理 | 每轮跑完 `docker ps -a --filter "label=org.testcontainers=true"` 为 0，用户容器未动 |
+| 结构/端口校验 | `check-module-structure.sh asura-batch` 合规；`check-doc-ports.sh` 通过 |
+
+本轮补测试时钉住的一个框架行为：`new StepExecution(name, jobExecution)` **不会**把自己加进
+`jobExecution.getStepExecutions()`，必须显式 `addStepExecutions(...)`；否则断言"多个 step 计数累加"时读到 0，
+而业务代码看起来完全正常。
+
 ### 4.5 第五批：空壳模块（已完结）
 
 处理方式已定：**每个模块开工前先确认"删除还是补示例"，不删除就补成生产级代码示例**，走与 4.2~4.4 相同的六步。
