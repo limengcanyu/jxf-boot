@@ -2330,6 +2330,43 @@ IT 6 条（`RequestMonitorIT`，`TestRestTemplate` + 随机端口）复跑全绿
 所以本轮没有可清理的 testcontainers 资源；期间执行标准清理命令时清到的两个容器属于同时段另一个
 `jxf-cloud` 构建（`athena-component-reliable-message`），已发现并在报告里说明，未再触碰该构建新建的容器。
 
+#### asura-fastexcel 补测（1.3.0）：单测 15 → 66 条，行覆盖 26.47% → 99.26%
+
+这个模块的价值全在"文件进、文件出"，而原有 15 条单测只覆盖了校验器、反射赋值和配置兜底——
+**真正做宽表拆窄表的监听器 74 行、两个控制器 56 行、异常处理器 9 行一行没测**。
+本轮**不改主代码**，把解析/导出/异常三条链路补齐。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `ExcelDataGenericAnalysisEventListenerTest`(9)、`ExcelImportServiceTest`(4)、`ExcelUploadControllerTest`(7)、`ExportControllerTest`(4)、`ExcelColumnVoContractTest`(6)、`GlobalExceptionHandlerTest`(4)、`SampleDataTest`(2)、`ImportResultTest`(1)、`AsuraFastexcelApplicationTest`(1)；`FastFieldSetterTest` 6 → 18、`GenericExcelDataValidatorTest` 6 → 7 |
+| 断言重点 | 表头缺固定列 → 整份拒掉且列出缺哪几列；表头 `null` 当空列名；空单元格不生成明细；行号 = `rowIndex + 1`；超行上限立刻抛；导出响应头是 xlsx 正式 MIME + `filename`/`filename*` 双写；VO 四张映射表互逆且值域对齐 |
+| 口径变化 | 单测 15 → **66 条**；IT 10 条不变；行覆盖 108/408 → **405/408 = 99.26%** |
+
+四处只有动手写才会遇到的坑：
+
+1. **`MockMultipartFile` 的 `originalFilename` 传 `null` 会被替换成空串**，于是
+   `checkFile` 的 `fileName == null` 分支永远进不去、测试反而断言到"仅支持 Excel 文件"。
+   要覆盖这条分支只能用 `mock(MultipartFile.class)` 显式 `thenReturn(null)`。
+2. **导出的动态列名在表头行，不在数据行**。`XlsxFixtures.read(bytes, "sheet1")` 默认
+   `headRowNumber=1` 会跳过表头，于是"表里有没有 biw001 这列"只能靠再读一次
+   `headRowNumber=0` 取表头断言——第一版把断言写在数据行的 values 上，红得很莫名其妙。
+3. **`NoResourceFoundException` 在 Spring 7 是三个参数**：`(HttpMethod, String message, String resourcePath)`，
+   `getResourcePath()` 取的是**第三个**。按旧签名 `(HttpMethod, String)` 写会直接编译失败；
+   把路径写到第二个参数上，断言会拿到 `"接口不存在：<我传的 message>"`。
+4. **`AnalysisContext` 能 mock，`ReadRowHolder` 不能**（要真实行号）。直接
+   `new ReadRowHolder(rowIndex, RowTypeEnum.DATA, null, null)` 更省事，也不必为监听器起 FastExcel。
+
+剩 3 行不可达，写进 README 而不是硬凑：
+
+- `FastFieldSetter:22` 是工具类的隐式默认构造器（全静态方法、从不实例化，JaCoCo 记在类声明行上）；
+- `FastFieldSetter:185-186` 是 `getFieldValue` 兜 `IllegalAccessException` 的分支——`initClassFields`
+  已经 `setAccessible(true)`，成功则 `Field.get` 不会失败，失败时抛的是 `InaccessibleObjectException`
+  （RuntimeException），JDK 17+ 单 classpath 下走不到。**这两行不是"没测"，而是走不到**，
+  反过来也说明这个 catch 在 JDK 17+ 是死代码，留给下次改主代码时一起处理。
+
+IT 10 条（`ExcelImportIT` 7 + `ExportIT` 3）复跑全绿。本模块**不启任何容器**，
+`docker ps -a --filter "label=org.testcontainers=true" -q` 全程为 0，未触碰用户容器。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

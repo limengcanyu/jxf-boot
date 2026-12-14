@@ -146,18 +146,30 @@ Excel 取出来的每一格都是字符串，而 `OrderExcelFixedColumnVO` 里 `
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-fastexcel -am test                            # 16 条单元（含 contextLoads）
-mvn -B -pl asura-fastexcel -am verify -Pintegration            # 10 条集成
+mvn -B -pl asura-fastexcel -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test  # 66 条单元
+mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # + 10 条集成
 ```
+
+纯单元行覆盖 **405/408 = 99.26%**（jacoco 只看 `src/main`）：剩 3 行不可达，见下方说明。本模块不依赖任何容器。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `GenericExcelDataValidatorTest` | 6 | 干净数据放过、单字段缺失、多字段缺失、动态列必填、错误行数上限、行号顺序 |
-| `FastFieldSetterTest` | 6 | String / Long / Integer 赋值、批量赋值、字段不存在、目标为空、字段名为空 |
+| `ExcelDataGenericAnalysisEventListenerTest` | 9 | 表头分固定列/动态列、缺固定列整份拒掉、表头 null 不炸、固定列按名取、空单元格不生成明细、行号按 Excel 计、超行上限、空行跳过、BOM 模板展开 |
+| `FastFieldSetterTest` | 18 | String/Long/Integer/Double/Boolean/BigDecimal 转换、空文本置 null、基本类型收 null 保留默认值、父类字段、批量赋值、未知字段报错、record final 字段拒绝、缓存清理 |
+| `ExcelUploadControllerTest` | 7 | 两个模板的结果映射、空文件/无文件名/非 Excel 前置拒绝、后缀大小写、IOException 透传 |
+| `ExcelImportServiceTest` | 4 | 两个模板读真 xlsx（现场造字节流）、行号、空单元格、缺固定列、取流失败 |
+| `ExcelColumnVoContractTest` | 6 | 四张映射表互逆、字段名都落在索引键集里、getter/setter 往返 |
+| `ExportControllerTest` | 4 | xlsx 正式 MIME、`filename` + `filename*` 双写、两个 sheet 读回、取流/写入失败的分支 |
+| `GlobalExceptionHandlerTest` | 4 | 400/413/404/500 与 `@ResponseStatus` 成对、兜底不回显内部消息 |
+| `GenericExcelDataValidatorTest` | 7 | 干净数据放过、单/多字段缺失、动态列必填、错误行数上限、行号顺序、无错不抛 |
 | `FastExcelPropertiesTest` | 3 | 显式值保留、非正数兜底默认 |
-| `ExcelImportIT` | 7 | 正常导入、行号是 Excel 行号、缺固定列、空值校验、BOM 导入（原来恒 400）、非 Excel、行数超限、旧空壳接口已消失 |
+| `SampleDataTest` | 2 | 导出演示的 2+2 行与 biw001~biw004 动态列 |
+| `ImportResultTest` | 1 | `fileName / rowCount / rows` 三层契约 |
+| `AsuraFastexcelApplicationTest` | 1 | `main` 交给 `SpringApplication.run`（mock 静态方法，不起端口） |
+| `ExcelImportIT` | 7 | 正常导入、行号是 Excel 行号、缺固定列、空值校验、BOM 导入、非 Excel、行数超限 |
 | `ExportIT` | 3 | Content-Type、中文文件名双头、双 sheet 读回并对表头与数据 |
-| `AsuraFastexcelApplicationTests` | 1 | 上下文能起来 |
+
+为什么停在 99.26%：`FastFieldSetter` 第 22 行是工具类的隐式默认构造器（全静态方法、从不实例化，JaCoCo 记在类声明行上）；第 185-186 行是 `getFieldValue` 里兜 `IllegalAccessException` 的分支——`initClassFields` 已经 `setAccessible(true)`，成功则 `Field.get` 不会失败，失败时抛的是 `InaccessibleObjectException`（RuntimeException），JDK 17+ 单 classpath 下走不到这两行。
 
 `ExcelImportIT` 的 xlsx 是现场造的（`XlsxFixtures` 用 FastExcel 写字节流再上传），不放 `src/test/resources` 里的二进制夹具——打开 diff 看不见改了什么，加一列还得找工具重新生成。
 

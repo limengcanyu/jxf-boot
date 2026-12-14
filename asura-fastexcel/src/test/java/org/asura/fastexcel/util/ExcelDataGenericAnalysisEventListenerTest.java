@@ -1,0 +1,190 @@
+package org.asura.fastexcel.util;
+
+import cn.idev.excel.context.AnalysisContext;
+import cn.idev.excel.enums.RowTypeEnum;
+import cn.idev.excel.read.metadata.holder.ReadRowHolder;
+import org.asura.fastexcel.vo.ExcelDataVO;
+import org.asura.fastexcel.vo.ExcelDynamicColumnVO;
+import org.asura.fastexcel.vo.ExcelFixedColumnVO;
+import org.asura.fastexcel.vo.OrderExcelDynamicColumnVO;
+import org.asura.fastexcel.vo.OrderExcelFixedColumnVO;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * 宽表拆窄表的核心：固定列按表头名认列，其余列全部变成 {@code (head, value)} 明细。
+ *
+ * <p>两条最容易漏的边界：**表头缺固定列要整份拒掉**（否则后面每一行的该字段都是空，
+ * 用户以为导入成功）；**空单元格不生成明细**（否则每行都挂一串 null 明细，行数翻几倍）。
+ */
+@DisplayName("ExcelDataGenericAnalysisEventListener：宽表拆窄表")
+class ExcelDataGenericAnalysisEventListenerTest {
+
+    private final List<ExcelDataVO<ExcelFixedColumnVO, ExcelDynamicColumnVO>> rows = new ArrayList<>();
+
+    private final ExcelDataGenericAnalysisEventListener<ExcelFixedColumnVO, ExcelDynamicColumnVO> listener =
+            new ExcelDataGenericAnalysisEventListener<>(rows, new ExcelFixedColumnVO(),
+                    new ExcelDynamicColumnVO(), 100);
+
+    private static AnalysisContext contextAt(int rowIndex) {
+        AnalysisContext context = mock(AnalysisContext.class);
+        ReadRowHolder holder = new ReadRowHolder(rowIndex, RowTypeEnum.DATA, null, null);
+        when(context.readRowHolder()).thenReturn(holder);
+        return context;
+    }
+
+    private static Map<Integer, String> head(String... cells) {
+        Map<Integer, String> head = new HashMap<>();
+        for (int i = 0; i < cells.length; i++) {
+            head.put(i, cells[i]);
+        }
+        return head;
+    }
+
+    private static Map<Integer, String> rowOf(String... cells) {
+        Map<Integer, String> row = new HashMap<>();
+        for (int i = 0; i < cells.length; i++) {
+            row.put(i, cells[i]);
+        }
+        return row;
+    }
+
+    private void readHead(String... cells) {
+        listener.invokeHeadMap(head(cells), contextAt(0));
+    }
+
+    @Test
+    @DisplayName("表头里认得出的进固定列，认不出的按列顺序排成动态列")
+    void splitsHeadIntoTfixedAndDynamic() {
+        readHead("项目", "阶段", "标识", "备注", "biw001", "biw002");
+
+        assertThat(listener.getDynamicColumnHeads()).containsExactly(
+                Map.entry(4, "biw001"), Map.entry(5, "biw002"));
+    }
+
+    @Test
+    @DisplayName("表头缺固定列就整份拒掉，并指出缺了哪几列")
+    void rejectsHeadMissingFixedColumns() {
+        assertThatThrownBy(() -> readHead("项目", "阶段", "biw001"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Excel 缺少必填固定列")
+                .hasMessageContaining("标识")
+                .hasMessageContaining("备注");
+    }
+
+    @Test
+    @DisplayName("表头单元格为 null 时当空列名处理，不抛 NPE")
+    void toleratesNullHeadCell() {
+        readHead("项目", "阶段", "标识", "备注", null);
+
+        assertThat(listener.getDynamicColumnHeads()).containsExactly(Map.entry(4, ""));
+    }
+
+    @Test
+    @DisplayName("一行数据：固定列按表头名取，动态列只取有值的单元格，行号按 Excel 计")
+    void buildsFixedAndDynamicColumns() {
+        readHead("项目", "阶段", "标识", "备注", "biw001", "biw002");
+
+        listener.invoke(rowOf("project001", "stage001", "bli001", "备注一", "1", "  "), contextAt(1));
+
+        assertThat(rows).hasSize(1);
+        ExcelDataVO<ExcelFixedColumnVO, ExcelDynamicColumnVO> row = rows.get(0);
+        assertThat(row.getRowNum()).as("表头是第 1 行，第一条数据是第 2 行").isEqualTo(2);
+        assertThat(row.getFixedColumn().getProject()).isEqualTo("project001");
+        assertThat(row.getFixedColumn().getStage()).isEqualTo("stage001");
+        assertThat(row.getFixedColumn().getIdentifier()).isEqualTo("bli001");
+        assertThat(row.getFixedColumn().getRemark()).isEqualTo("备注一");
+
+        assertThat(row.getDynamicColumns()).singleElement().satisfies(dynamic -> {
+            assertThat(dynamic.getColumnName()).isEqualTo("biw001");
+            assertThat(dynamic.getColumnValue()).isEqualTo("1");
+            assertThat(dynamic.getProject()).as("动态列要带上所属项目/阶段").isEqualTo("project001");
+            assertThat(dynamic.getStage()).isEqualTo("stage001");
+        });
+    }
+
+    @Test
+    @DisplayName("空行、全空白行不产生数据行")
+    void skipsEmptyRows() {
+        readHead("项目", "阶段", "标识", "备注");
+
+        listener.invoke(new HashMap<>(), contextAt(1));
+        listener.invoke(rowOf("  ", " ", null, ""), contextAt(2));
+
+        assertThat(rows).isEmpty();
+    }
+
+    @Test
+    @DisplayName("超过行数上限立刻拒绝，不把整份表读完再报错")
+    void rejectsWhenExceedingMaxRows() {
+        ExcelDataGenericAnalysisEventListener<ExcelFixedColumnVO, ExcelDynamicColumnVO> limited =
+                new ExcelDataGenericAnalysisEventListener<>(rows, new ExcelFixedColumnVO(),
+                        new ExcelDynamicColumnVO(), 1);
+        limited.invokeHeadMap(head("项目", "阶段", "标识", "备注"), contextAt(0));
+
+        limited.invoke(rowOf("p1", "s1", "i1", "r1"), contextAt(1));
+
+        assertThatThrownBy(() -> limited.invoke(rowOf("p2", "s2", "i2", "r2"), contextAt(2)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("数据行超过上限 1 行");
+        assertThat(rows).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("解析结束只记规模，不再把整份结果打进日志")
+    void doAfterAllAnalysedKeepsRowsUntouched() {
+        readHead("项目", "阶段", "标识", "备注");
+        listener.invoke(rowOf("p1", "s1", "i1", "r1"), contextAt(1));
+
+        listener.doAfterAllAnalysed(contextAt(1));
+
+        assertThat(rows).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("解析异常原样抛出，带行号的提示只是日志")
+    void onExceptionRethrows() {
+        IllegalStateException boom = new IllegalStateException("格式损坏");
+
+        assertThatThrownBy(() -> listener.onException(boom, contextAt(3))).isSameAs(boom);
+    }
+
+    @Test
+    @DisplayName("BOM 模板：动态列是「样车编号」，值取是否使用零件")
+    void buildsBomDynamicColumns() {
+        List<ExcelDataVO<OrderExcelFixedColumnVO, OrderExcelDynamicColumnVO>> bomRows = new ArrayList<>();
+        ExcelDataGenericAnalysisEventListener<OrderExcelFixedColumnVO, OrderExcelDynamicColumnVO> bomListener =
+                new ExcelDataGenericAnalysisEventListener<>(bomRows, new OrderExcelFixedColumnVO(),
+                        new OrderExcelDynamicColumnVO(), 100);
+        bomListener.invokeHeadMap(head("序号", "PSS", "FG", "POS", "层级", "零件号", "零件英文名称",
+                "零件中文名称", "用量", "样车001", "样车002"), contextAt(0));
+
+        bomListener.invoke(rowOf("1", "050", "2600", "020", "1", "6608107027", "EXPANSION TANK ASSY",
+                "膨胀水壶总成", "2", "Y", ""), contextAt(1));
+
+        assertThat(bomListener.getDynamicColumnHeads()).containsExactly(Map.entry(9, "样车001"),
+                Map.entry(10, "样车002"));
+        assertThat(bomRows).singleElement().satisfies(row -> {
+            assertThat(row.getFixedColumn().getSerialNumber()).isEqualTo(1L);
+            assertThat(row.getFixedColumn().getUsageQuantity()).isEqualTo(2);
+            assertThat(row.getFixedColumn().getPartChineseName()).isEqualTo("膨胀水壶总成");
+            assertThat(row.getDynamicColumns()).singleElement().satisfies(dynamic -> {
+                assertThat(dynamic.getPrototypeNumber()).isEqualTo("样车001");
+                assertThat(dynamic.getPartUsedFlag()).isEqualTo("Y");
+                assertThat(dynamic.getPartNumber()).isEqualTo("6608107027");
+                assertThat(dynamic.getUsageQuantity()).isEqualTo(2);
+            });
+        });
+    }
+
+}

@@ -154,4 +154,14 @@ class GenericExcelDataValidatorTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Excel 第3行");
     }
+
+    @Test
+    @DisplayName("没有任何错误时不抛异常，正常导入")
+    void noErrorsDoesNotThrow() {
+        List<ExcelDataVO<ExcelFixedColumnVO, ExcelDynamicColumnVO>> rows = List.of(
+                row(2, "P1", "S1", "ID-1"),
+                row(3, "P2", "S2", "ID-2"));
+
+        validatorWith(20).validateAndThrow(rows);
+    }
 }

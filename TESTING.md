@@ -223,14 +223,19 @@
   都是靠 `EmbeddedChannel` 一条断言钉住的，起服务看日志只能靠猜。
 - `asura-code-executor`：已整改完成，`ClassNameResolverTest`(12) + `JavaCodeValidatorTest`(9) + `JavaSourceRunnerTest`(6) + `CodeExecutorPropertiesTest`(4) 单元，`ExecuteEndpointIT`(7) + `ExecuteDisabledIT`(2) 集成。可作**必须真跑外部进程 + 开关关闭态**的参考样例：
   子进程那几条断言不能 mock——编译要真 `javac`、超时要真 `destroyForcibly`、截断要真过管道，mock 掉 `ProcessBuilder` 只能证明"调用了 start"；`Thread.currentThread().isAlive()` 和随后再打一次接口，才证明被杀的是子进程而不是 JVM。`ExecuteDisabledIT` 用默认配置断言`/code` 返回 **404**，这一条同时钉住了"开关真的生效"和"兜底异常处理器没把 `NoResourceFoundException` 吞成 500"——整改前这里正是 500。
-- `asura-fastexcel`：已整改完成，`GenericExcelDataValidatorTest`(6) + `FastFieldSetterTest`(6) +
-  `FastExcelPropertiesTest`(3) 单元，`ExcelImportIT`(7) + `ExportIT`(3) 集成。可作**"文件进、文件出"端到端**的参考样例：
-  测试用的 xlsx 不当二进制夹具提交，`XlsxFixtures` 用 FastExcel 现场写字节流再上传，
-  读回来也用同一个库——改一列只要改一行 `List.of(...)`，diff 里看得见改了什么。
-  `ExportIT` 连响应头一起断言（xlsx 正式 MIME、`filename` 与 `filename*` 双写），
-  并把产出读回来核对两个 sheet 的表头与行数——只断言 200 的话，导出一个空文件同样能过。
-  `ExcelImportIT` 用 `properties = "asura.fastexcel.max-rows=100"` 起独立上下文，
-  在不改主配置的前提下钉住"超限必须拒绝而不是静默截断"。
+- `asura-fastexcel`：已整改完成，66 条纯单元（行覆盖 405/408 = 99.26%，3 行不可达）+ 10 条集成
+  （`ExcelImportIT` 7 + `ExportIT` 3），可作为**"文件进、文件出"端到端**的参考样例。关键点：
+  ①宽表拆窄表的核心是监听器——"表头缺固定列整份拒掉"和"空单元格不生成明细"这两条必须单独钉住，
+  前者漏了每行该字段都是空、用户以为导入成功，后者漏了每行挂一串 null 明细、行数翻几倍；
+  ②监听器的 `AnalysisContext` 可以直接 `mock`，`ReadRowHolder` 用真实构造器 `new ReadRowHolder(rowIndex,
+  RowTypeEnum.DATA, null, null)`，不必起 FastExcel；③行号要断言成"Excel 里看得见的行号"
+  （`rowIndex + 1`），报"第 1 行"时用户看到的是表头；④导出要连响应头一起断言（xlsx 正式 MIME、
+  `filename` 与 `filename*` 双写），并把产出读回来核对两个 sheet 的表头与行数——只断言 200 的话，
+  导出一个空文件同样能过；⑤VO 的四张映射表（head→indexName、indexName→head、indexName→index、
+  fieldName→indexName）要断言**互逆且值域对齐**，漏一行代码解析时那一列永远读到空字符串而接口照样 200。
+  测试用的 xlsx 不当二进制夹具提交：`XlsxFixtures` 用 FastExcel 现场写字节流再上传、读回来也用同一个库，
+  改一列只要改一行 `List.of(...)`；`ExcelImportIT` 用 `properties = "asura.fastexcel.max-rows=100"`
+  起独立上下文，在不改主配置的前提下钉住"超限必须拒绝而不是静默截断"。
 - `asura-basic`：已整改完成，`OperationalTypeTest`(3) + `BeanValidatorTest`(8) 单元，
   `AuditAspectIT`(3) + `AspectOrderIT`(3) + `ValidationEndpointIT`(7) 集成。可作**"产出就是日志"**的参考样例：
   审计切面与 AOP 演示的价值全在日志里，接口返回 200 什么也证明不了（整改前四个切面都是 debug，
