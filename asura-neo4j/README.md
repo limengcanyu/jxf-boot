@@ -76,17 +76,31 @@ java -jar asura-neo4j/target/asura-neo4j-1.3.0-SNAPSHOT.jar
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-neo4j -am test                     # 4 条纯单元
-mvn -B -pl asura-neo4j -am verify -Pintegration     # 6 条集成（Testcontainers）
+# 纯单元：26 条，不需要 Docker
+mvn -B -pl asura-neo4j -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 集成：6 条，Testcontainers 起 neo4j:5.26
+mvn -B -pl asura-neo4j -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-| 测试类 | 条数 | 类型 | 覆盖 |
-| --- | --- | --- | --- |
-| `ActorRelationshipsTest` | 4 | 纯单元 | 关系集合首次初始化、重复关系去重、ACTED_IN 与 DIRECTED 互不干扰、同一城市共享节点 |
-| `Neo4jRepositoryIT` | 6 | 集成 | 主键回填、派生查询命中与未命中、三种方向的关系跨类型持久化、三层链式关系、改名后旧名消失、`deleteAll` 清空 |
+行覆盖 **54/56 = 96.43%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+未覆盖的 2 行是 `AsuraNeo4jApplication:16-17`，即 `main`——长驻入口不测。
 
-集成测试继承 `asura-test` 的 `AbstractNeo4jIntegrationTest`：容器是 JVM 级单例（不加 `@Container`，
-否则第二个测试类会复用指向已停容器的上下文），Docker 不可用时 `disabledWithoutDocker = true` 跳过而不是失败。
+| 测试类 | 条数 | 覆盖 |
+| --- | --- | --- |
+| `entity/ActorTest` | 6 | 两个构造器、三个 setter、`equals/hashCode` 把关系集合算进去（右侧多一个 City 就不再相等）、`toString` 带名字 |
+| `entity/ActorRelationshipsTest` | 4 | 关系集合首次懒初始化、重复关系去重、ACTED_IN 与 DIRECTED 方向独立、同一城市共享节点 |
+| `entity/MovieAndCityTest` | 5 | `Movie` 无参构造 + setter（SDN 读取路径）、全参构造 `id` 留给数据库、`City` 的 protected 无参构造、以 `name + state` 为业务唯一键 |
+| `entity/NodeChainTest` | 6 | `Node1`/`Node2` 无参构造、`Node2.addNode3` 懒初始化与去重、`Node1` 挂两个 `Node2` 不互相覆盖且不连带初始化 `Node3` 集合、改名后相等性跟着变 |
+| `AsuraNeo4jApplicationTest` | 5 | `@EnableNeo4jRepositories` 的 `basePackages` 恰好是 `org.asura.neo4j.repository`、六个 Repository 都在扫描范围内、事务管理与自动配置注解在位、主类可实例化 |
+
+| 集成测试类 | 条数 | 容器 | 覆盖 |
+| --- | --- | --- | --- |
+| `repository/Neo4jRepositoryIT` | 6 | `neo4j:5.26` | 主键回填、派生查询命中与未命中、三种方向的关系跨类型持久化、三层链式关系、改名后旧名消失、`deleteAll` 清空 |
+
+IT 继承 `asura-test` 的 `AbstractNeo4jIntegrationTest`：容器是 JVM 级单例（不加 `@Container`，
+否则第二个测试类会复用指向已停容器的上下文），Docker 不可用时 `disabledWithoutDocker = true` 跳过而不是失败；
+每个用例 `@BeforeEach` 清六张表，数据全靠用例自造，不依赖库里已有内容。
 
 ## 8. 踩过的坑
 
@@ -99,3 +113,10 @@ mvn -B -pl asura-neo4j -am verify -Pintegration     # 6 条集成（Testcontaine
 - **首次跑 IT 要拉 `neo4j:5.26` 镜像**（约 600MB），6 条用例首次耗时 38 秒，之后稳定在十几秒。
 - **`deleteAll()` 会连关系一起删**，所以 `@BeforeEach` 里按 `Actor → Movie → City` 的顺序清，
   顺序反了也不会报错，但语义上先删关系端更清楚。
+- **`@Data` 会把关系集合编进 `equals/hashCode`**：这在图模块里不是小事——同一个节点"关系加载前"与
+  "关系加载后"不相等，放进 `HashSet` 再查就查不到。单测专门钉住这一条，避免以后有人手写
+  `equals` 时漏掉关系字段、或者反过来以为它不参与比较。
+- **无参构造器不能省**：SDN 读节点走的是"无参构造 + setter"，`City` 的 `protected City()` 看着像冗余，
+  删掉就会在容器测试里报实例化失败，而单测（`new City(name, state)`）照样全绿。
+- **`Node1:22-23` / `Node2:22-23` 这两个空构造器容易被覆盖率漏掉**：不写 `new Node1()` 就永远是 0 覆盖，
+  和"这行没法测"看起来一样，其实是缺一条用例。

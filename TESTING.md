@@ -691,7 +691,6 @@
   看起来像"查不到"；③纯单测里 `lambdaQuery()` 需要先 `TableInfoHelper.initTableInfo(...)`，
   否则报 `can not find lambda cache for this entity`；④"只有一条转发语句且必然抛异常"的方法，
   方法尾指令永远执行不到，覆盖率会一直显示未覆盖，要单独拆一条"服务不抛时端点正常返回"的用例。
-- `asura-neo4j`：已整改完成，4 条纯单元 + 6 条集成，可作为"图数据库 + 容器基类"的参考样例。
 - `asura-temporal`：已整改完成，35 条纯单元（行覆盖 100%）+ 5 条 `OrderApiIT`，可作为"工作流/长流程 +
   不启外部服务测试"的参考样例。
   关键点：①工作流语义用官方的 `TestWorkflowEnvironment`（进程内测试服务）跑，信号/查询/活动重试都是真实语义，
@@ -709,11 +708,17 @@
   ③`top(0)` 一类"非正数走默认值"的分支最容易绕过上限配置（原写法只对正数 `Math.min`，传 0 直接取 10 条），
   单测要同时覆盖 0、负数、超大值三种入参；④`thenReturn(helper())` 里 helper 自带 stubbing 会
   `UnfinishedStubbingException`，先建局部变量再 `thenReturn`。
-- `asura-neo4j`：已整改完成，4 条纯单元 + 6 条集成，可作为"图数据库 + 容器基类"的参考样例。
+- `asura-neo4j`：已整改完成，26 条纯单元（行覆盖 96.43%，只剩 `main` 两行）+ 6 条集成
+  （`neo4j:5.26`），可作为"图数据库实体 + 容器基类"的参考样例。
   关键点：①`@EnableNeo4jRepositories` 的包名写错不会报错，只表现为 `No qualifying bean`，
   而上下文照样能起（SDN 连接懒加载），极易误判成依赖缺失；②测试必须 `@BeforeEach` 清库 + 自造数据，
   原脚本靠执行顺序和库里已有 id（`findById(25L)`）才跑得通；③继承 `asura-test` 的
-  `AbstractNeo4jIntegrationTest` 即可，容器是 JVM 级单例，无需在每个类里 `@Container`。
+  `AbstractNeo4jIntegrationTest` 即可，容器是 JVM 级单例，无需在每个类里 `@Container`；
+  ④`@Data` 把关系集合编进了 `equals/hashCode`——同一节点"关系加载前"与"加载后"不相等，
+  所以断言相等性时要连关系字段一起看，这条最容易在改 `equals` 时被悄悄改坏；
+  ⑤无参构造器（含 `City` 的 `protected City()`）删不掉：SDN 读节点走"无参构造 + setter"，
+  删了单测照样绿、只有容器测试会报实例化失败；⑥`Node1:22-23`/`Node2:22-23` 这种空构造器
+  不写 `new Node1()` 就永远是 0 覆盖，别误当成"不可测代码"。
 - **已修的负载敏感 flaky**：`asura-code-executor` 的 `JavaSourceRunnerTest.killOnTimeout` 曾
   在整仓并行构建时偶发失败，报"编译超时（2 秒）"而用例断言的是"执行超时"。根因是
   `properties.timeout()` 同时被当作**编译超时**和**执行超时**：用例传 2 秒，机器满载时 `javac`

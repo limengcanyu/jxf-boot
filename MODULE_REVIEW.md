@@ -2447,6 +2447,45 @@ namesrv + broker 双容器、broker 固定宿主端口 10911）复跑全绿。�
 `docker ps -a --filter ancestor=apache/rocketmq:5.3.1` 为空；同时段另有构建在使用
 `mysql:8.4` + 自己的 ryuk 会话（`testcontainers-ryuk-f58d4f47-...`），**未触碰**。
 
+#### asura-neo4j 补测（1.3.0）：单测 4 → 26 条，行覆盖 42.86% → 96.43%
+
+原状：4 条单测、24/56 行能跑到。这个模块没有 service、没有 controller，主代码 13 个类
+全是实体 + Repository 接口，所以缺口的分布很集中：`Actor` 的构造器与 setter 组合、`Movie`/`City`
+的读取路径、`Node1`/`Node2` 的空构造器，以及启动类上那条写错过包名的
+`@EnableNeo4jRepositories`。这些地方出错的症状都不是异常，而是**关系静默丢失**或
+**`No qualifying bean`**，日志里看不出因果。本轮**不改主代码**。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `entity/ActorTest`(6)、`entity/MovieAndCityTest`(5)、`entity/NodeChainTest`(6)、`AsuraNeo4jApplicationTest`(5) |
+| 断言重点 | `equals/hashCode` 把关系集合算进去（右侧多一个 City 就不再相等）；`Movie`/`City`/`Node1`/`Node2` 的无参构造都能走通（SDN 读取路径）；`Node1` 挂两个 `Node2` 不互相覆盖、且不连带初始化 `Node3` 集合；`@EnableNeo4jRepositories` 的 `basePackages` 恰好等于 `org.asura.neo4j.repository`，六个 Repository 都在扫描范围内 |
+| 口径变化 | 单测 4 → **26 条**；IT 6 条不变；行覆盖 24/56 → **54/56 = 96.43%** |
+
+三条只有写到这个模块才会注意的事：
+
+1. **`@Data` 把关系集合编进了 `equals/hashCode`**。图模块里这不是风格问题：同一个节点
+   "关系加载前"与"关系加载后"不相等，塞进 `HashSet` 再 `contains` 就查不到。用例专门构造
+   "两者同名，右侧多加一个 City"来钉住这一条——以后有人手写 `equals` 省掉关系字段，
+   或者反过来以为它不参与比较，都会立刻红。
+2. **无参构造器一个都不能删**。`City` 的 `protected City()` 看着像冗余（业务代码只用
+   `new City(name, state)`），但 SDN 读节点走的是"无参构造 + setter"，删掉之后纯单测照样全绿，
+   只有 `Neo4jRepositoryIT` 会在容器里报实例化失败。同理 `Node1`/`Node2` 的空构造器不写
+   `new Node1()` 就永远是 0 覆盖，容易被误当成"这行不可测"。
+3. **`@EnableNeo4jRepositories` 的包名写错不会报错**。原实现写的是作者旧项目的
+   `com.spring.boot.*`，实体和 Repository 一个都没扫到，症状只有注入时的 `No qualifying bean`，
+   而上下文本身能正常启动（SDN 连接是懒的），极易误判成"依赖没引"。用例直接读注解的
+   `basePackages()` 与 `basePackageClasses()`，把"看起来正常、实际扫不到"这条路堵死。
+
+未覆盖的 2 行是 `AsuraNeo4jApplication:16-17`，即 `main`，长驻入口不测。
+
+IT 6 条（`Neo4jRepositoryIT`，`neo4j:5.26` 单容器，复用 `asura-test` 的
+`AbstractNeo4jIntegrationTest`）复跑全绿，耗时 76 秒（首次拉镜像之外的主要时间在 Neo4j 启动）。
+容器处理如实记录：开跑前快照 34 个容器（其中 `testcontainers-ryuk-5c917f1a-...` 属于同时段
+另一构建），跑完本轮只多出 `optimistic_gates`(neo4j:5.26) 与自己的 ryuk
+（`testcontainers-ryuk-ab11c438-...`），逐个 `docker rm -f` 后
+`docker ps -a --filter "label=org.testcontainers=true"` 计数为 0；用户容器（`asura-mysql`、
+`yc-*`、`yichen-*`）状态未变。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制
