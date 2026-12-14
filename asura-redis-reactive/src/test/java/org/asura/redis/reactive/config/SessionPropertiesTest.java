@@ -34,6 +34,23 @@ class SessionPropertiesTest {
     }
 
     @Test
+    void rejectsBlankPrefixAtConstruction() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new SessionProperties(" ", Duration.ofMinutes(1), 10))
+                .withMessageContaining("key-prefix 不能为空");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new SessionProperties(null, Duration.ofMinutes(1), 10))
+                .withMessageContaining("key-prefix 不能为空");
+    }
+
+    @Test
+    void rejectsNegativeTtl() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new SessionProperties("asura", Duration.ofSeconds(-1), 10))
+                .withMessageContaining("session-ttl 必须为正数");
+    }
+
+    @Test
     void rejectsNonPositiveTtlAndSize() {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> new SessionProperties("asura", Duration.ZERO, 10));

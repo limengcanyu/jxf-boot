@@ -177,14 +177,41 @@ ZSet 里，`ZCARD` 越滚越大，而排行榜又得靠 `score > 0` 把它们过
 ## 7. 测试
 
 ```bash
-# 单元：不启 Spring，纯对象
+# 单元：不启 Spring，纯对象，63 条
 mvn -B -pl asura-redis-reactive -am test
 
-# 集成：起 redis:7-alpine 容器（基类在 asura-test 的 AbstractRedisIntegrationTest）
+# 集成：起 redis:7-alpine 容器（基类在 asura-test 的 AbstractRedisIntegrationTest），11 条
 mvn -B -pl asura-redis-reactive -am verify -Pintegration
 ```
 
-16 条单元 + 11 条 `SessionApiIT`。值得复用的手法：
+**行覆盖 191/191 = 100%。** 单测全部是 mock 掉 `ReactiveRedisTemplate` 的纯对象测试，
+Redis 命令一条不发；真链路（序列化、TTL、ZSet 计分）由 `SessionApiIT` 在容器上证。
+
+| 测试类 | 条数 | 类型 | 覆盖 |
+| --- | --- | --- | --- |
+| `SessionServiceTest` | 13 | 纯单元 | `putAll → expire → zincr` 的订阅顺序、Hash 收拢成会话、查不到抛 404、登出减到 0 才摘成员、在线用户剥前缀并排序、stats 的 -1/-2 TTL 翻译 |
+| `RankingServiceTest` | 5 | 纯单元 | 名次从 1 开始、分数 ≤ 0 过滤且不留空档、`top` 入参被 `ranking-size` 封顶、未上榜补 0 分 |
+| `ProfileServiceTest` | 5 | 纯单元 | 命中缓存不回源、未命中才回源并按 TTL 写回、类型不符报 `ClassCastException`、evict 把删除计数翻成布尔 |
+| `SessionControllerTest` | 7 | 纯单元 | 登录/查询/登出/在线列表/原始 Hash/统计的 DTO 映射，错误向上冒 |
+| `RankingControllerTest` | 4 | 纯单元 | 榜单、单用户分数、资料、缓存失效的映射 |
+| `ApiExceptionHandlerTest` | 2 | 纯单元 | 404 + `SESSION_NOT_FOUND`、400 + `INVALID_ARGUMENT` 的 `ProblemDetail` |
+| `DtoMappingTest` | 5 | 纯单元 | 四个 `of` 的字段位置、`UserProfile` 的入参校验 |
+| `RedisReactiveConfigTest` | 3 | 纯单元 | 四个序列化槽位齐全、key 明文可读 |
+| `SessionPropertiesTest` | 6 | 纯单元 | 前缀去冒号、空白/负数 TTL/非正 size 拒绝 |
+| `UserSessionTest` / `SessionKeysTest` / `LoginRequestTest` / `AsuraRedisReactiveApplicationTest` | 6+4+2+1 | 纯单元 | Hash 往返、key 拼接、请求体校验、启动类 |
+| `SessionApiIT` | 11 | 集成 | 真 Redis 上的登录/查询/登出/榜单/资料缓存/TTL 与序列化 |
+
+三个补测时的发现，都已改进主代码或断言方式：
+
+1. **`top(0)` 会越过 `ranking-size` 上限**（已修）。原写法 `requested <= 0 ? 10 : Math.min(requested, size)`
+   只对正数封顶，传 `top=0` 就直接按 10 条取。现在是 `Math.min(requested <= 0 ? 10 : requested, size)`。
+2. **响应式里"创建 publisher" ≠ "发送命令"**。`logout` 里 `template.opsForZSet().incrementScore(...)`
+   在组装期就求值，会话不存在时它只是没被订阅；所以 `verify(never())` 这类断言对响应式方法是错的，
+   要断言真正有副作用的 `delete` 没被调用。
+3. **`thenReturn(tuple(...))` 会抛 `UnfinishedStubbingException`**。`tuple(...)` 里自己带 `when(...)`，
+   嵌套 stubbing 冲突；先把 tuple 建成局部变量再 `thenReturn`。
+
+IT 侧值得复用的手法：
 
 - **每个用例用带随机后缀的 userId**：容器是 JVM 级单例，多个用例共享同一个 Redis，
   用固定 id 会互相踩；随机后缀让用例之间天然隔离，也不必在每个用例前 `FLUSHDB`。

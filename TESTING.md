@@ -675,6 +675,15 @@
   参数名错一个字母时 mock 单测全绿、真库直接 500；③启动类的 `main` 用 `mockConstruction(SpringApplication.class)`
   + `mockStatic(WorkerFactory.class)` 覆盖，顺手钉住"注册工作流与活动 + `factory.start()`"——
   少一行 `start()` 进程照样起、接口照样能调，只是所有工作流都没人消费。
+- `asura-redis-reactive`：已整改完成，63 条纯单元（行覆盖 100%）+ 11 条 `SessionApiIT`（redis:7-alpine），
+  可作为"响应式 Redis + WebFlux"的参考样例。
+  关键点：①**幂等顺序要靠 `then` 串，不能 `flatMap`**——"写 Hash → 设 TTL → 加分"三步有依赖，
+  `flatMap` 会并发；单测里把 mock 的每次调用记进 list，再断言顺序，是唯一能钉住它的办法；
+  ②**"创建 publisher" ≠ "发送命令"**：`template.opsForZSet().incrementScore(...)` 在组装期就求值，
+  分支不执行时只是没被订阅，所以 `verify(never())` 对响应式方法不成立，要断言真正有副作用的命令；
+  ③`top(0)` 一类"非正数走默认值"的分支最容易绕过上限配置（原写法只对正数 `Math.min`，传 0 直接取 10 条），
+  单测要同时覆盖 0、负数、超大值三种入参；④`thenReturn(helper())` 里 helper 自带 stubbing 会
+  `UnfinishedStubbingException`，先建局部变量再 `thenReturn`。
 - `asura-neo4j`：已整改完成，4 条纯单元 + 6 条集成，可作为"图数据库 + 容器基类"的参考样例。
   关键点：①`@EnableNeo4jRepositories` 的包名写错不会报错，只表现为 `No qualifying bean`，
   而上下文照样能起（SDN 连接懒加载），极易误判成依赖缺失；②测试必须 `@BeforeEach` 清库 + 自造数据，

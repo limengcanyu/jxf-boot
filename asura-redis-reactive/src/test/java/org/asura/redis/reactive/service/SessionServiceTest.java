@@ -1,0 +1,253 @@
+package org.asura.redis.reactive.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.asura.redis.reactive.SessionKeys;
+import org.asura.redis.reactive.config.SessionProperties;
+import org.asura.redis.reactive.domain.SessionStats;
+import org.asura.redis.reactive.domain.UserSession;
+import org.asura.redis.reactive.exception.SessionNotFoundException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.ReactiveHashOperations;
+import org.springframework.data.redis.core.ReactiveRedisTemplate;
+import org.springframework.data.redis.core.ReactiveZSetOperations;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
+
+/**
+ * 会话服务的响应式单测：Redis 操作全部 mock，只验证"发了几条命令、按什么顺序、结果怎么翻译"。
+ *
+ * <p>响应式服务最容易被写坏的不是逻辑，而是<b>订阅顺序</b>：`flatMap` 换成 `then`、少一个 `then`
+ * 都会让"写 Hash → 设 TTL → 加分"变成并发或漏执行，而 mock 单测恰好能把顺序钉住。
+ */
+class SessionServiceTest {
+
+    private ReactiveRedisTemplate<String, Object> template;
+
+    private ReactiveHashOperations<String, Object, Object> hashOps;
+
+    private ReactiveZSetOperations<String, Object> zSetOps;
+
+    private SessionService service;
+
+    private List<String> calls;
+
+    @BeforeEach
+    @SuppressWarnings("unchecked")
+    void setUp() {
+        template = mock(ReactiveRedisTemplate.class);
+        hashOps = mock(ReactiveHashOperations.class);
+        zSetOps = mock(ReactiveZSetOperations.class);
+        when(template.opsForHash()).thenReturn(hashOps);
+        when(template.opsForZSet()).thenReturn(zSetOps);
+
+        SessionProperties properties = new SessionProperties("asura", Duration.ofMinutes(30), 100);
+        service = new SessionService(template, new SessionKeys(properties), properties);
+        calls = new ArrayList<>();
+    }
+
+    @Test
+    @DisplayName("login 按 putAll → expire → 排行榜加分的顺序执行，顺序错了就会写出没有 TTL 的会话")
+    void loginRunsStepsInOrder() {
+        when(hashOps.putAll(anyString(), any()))
+                .thenReturn(Mono.fromRunnable(() -> calls.add("putAll")).thenReturn(true));
+        when(template.expire(anyString(), eq(Duration.ofMinutes(30))))
+                .thenReturn(Mono.fromRunnable(() -> calls.add("expire")).thenReturn(true));
+        when(zSetOps.incrementScore(anyString(), anyString(), anyDouble()))
+                .thenReturn(Mono.fromRunnable(() -> calls.add("zincr")).thenReturn(1.0));
+
+        StepVerifier.create(service.login("u1", "张三", "10.0.0.1"))
+                .assertNext(session -> {
+                    assertThat(session.userId()).isEqualTo("u1");
+                    assertThat(session.username()).isEqualTo("张三");
+                    assertThat(session.loginAtEpochMilli()).isPositive();
+                })
+                .verifyComplete();
+
+        assertThat(calls).containsExactly("putAll", "expire", "zincr");
+    }
+
+    @Test
+    @DisplayName("login 写的 Hash 字段与 key 都对得上，TTL 用的是配置值")
+    void loginWritesConfiguredKeyAndTtl() {
+        when(hashOps.putAll(anyString(), any())).thenReturn(Mono.just(true));
+        when(template.expire(anyString(), any())).thenReturn(Mono.just(true));
+        when(zSetOps.incrementScore(anyString(), anyString(), anyDouble())).thenReturn(Mono.just(1.0));
+
+        service.login("u1", "张三", "10.0.0.1").block();
+
+        verify(hashOps).putAll(eq("asura:session:u1"), any());
+        verify(template).expire("asura:session:u1", Duration.ofMinutes(30));
+        verify(zSetOps).incrementScore("asura:ranking", "u1", 1.0);
+    }
+
+    @Test
+    @DisplayName("find 把 Flux<Entry> 收成 Map 后还原会话")
+    void findCollectsEntriesIntoSession() {
+        when(hashOps.entries("asura:session:u1")).thenReturn(Flux.just(
+                Map.entry((Object) "username", (Object) "张三"),
+                Map.entry((Object) "ip", (Object) "10.0.0.1"),
+                Map.entry((Object) "loginAt", (Object) 1796816469114L)));
+
+        StepVerifier.create(service.find("u1"))
+                .assertNext(session -> {
+                    assertThat(session.username()).isEqualTo("张三");
+                    assertThat(session.loginAtEpochMilli()).isEqualTo(1796816469114L);
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("find 查不到抛 SessionNotFoundException，而不是返回空对象")
+    void findFailsWithNotFoundWhenKeyMissing() {
+        when(hashOps.entries("asura:session:u404")).thenReturn(Flux.empty());
+
+        StepVerifier.create(service.find("u404"))
+                .expectError(SessionNotFoundException.class)
+                .verify();
+    }
+
+    @Test
+    @DisplayName("logout 删 Hash、排行榜减分，减到 0 时把成员从 ZSet 摘掉")
+    void logoutRemovesZeroScoreMember() {
+        when(hashOps.size("asura:session:u1")).thenReturn(Mono.just(3L));
+        when(template.delete("asura:session:u1")).thenReturn(Mono.just(1L));
+        when(zSetOps.incrementScore("asura:ranking", "u1", -1.0)).thenReturn(Mono.just(0.0));
+        when(zSetOps.remove("asura:ranking", "u1")).thenReturn(Mono.just(1L));
+
+        StepVerifier.create(service.logout("u1")).verifyComplete();
+
+        verify(template).delete("asura:session:u1");
+        verify(zSetOps).remove("asura:ranking", "u1");
+    }
+
+    @Test
+    @DisplayName("logout 时分数还剩正数，就不动 ZSet 成员")
+    void logoutKeepsMemberWithPositiveScore() {
+        when(hashOps.size("asura:session:u1")).thenReturn(Mono.just(3L));
+        when(template.delete("asura:session:u1")).thenReturn(Mono.just(1L));
+        when(zSetOps.incrementScore("asura:ranking", "u1", -1.0)).thenReturn(Mono.just(2.0));
+
+        StepVerifier.create(service.logout("u1")).verifyComplete();
+
+        verify(zSetOps, never()).remove(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("logout 一个没有会话的用户报不存在，且不删 key")
+    void logoutFailsWhenSessionMissing() {
+        when(hashOps.size("asura:session:u404")).thenReturn(Mono.just(0L));
+        // 注意：incrementScore 的 publisher 是在组装期（调用 service.logout 时）创建的，
+        // 会话不存在时它不会被订阅，所以这里只能断言"没有真的执行"，不能断言"没被调用"。
+        // publisher 与 command 的区别，正是响应式测试最容易搞错的地方。
+        when(zSetOps.incrementScore(anyString(), anyString(), anyDouble())).thenReturn(Mono.just(0.0));
+
+        StepVerifier.create(service.logout("u404"))
+                .expectError(SessionNotFoundException.class)
+                .verify();
+
+        verify(template, never()).delete(anyString());
+    }
+
+    @Test
+    @DisplayName("onlineUserIds 剥掉 key 前缀并按字典序排好")
+    void onlineUserIdsStripsPrefixAndSorts() {
+        when(template.keys("asura:session:*")).thenReturn(Flux.just(
+                "asura:session:u3", "asura:session:u1", "asura:session:u2"));
+
+        StepVerifier.create(service.onlineUserIds())
+                .expectNext("u1", "u2", "u3")
+                .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("stats 一次聚合三个指标；ttl 为 ZERO 时翻译成 -1（永不过期）")
+    void statsTranslatesZeroTtlToMinusOne() {
+        when(template.keys("asura:session:*")).thenReturn(Flux.just("asura:session:u1", "asura:session:u2"));
+        when(zSetOps.size("asura:ranking")).thenReturn(Mono.just(2L));
+        when(template.getExpire("asura:ranking")).thenReturn(Mono.just(Duration.ZERO));
+
+        StepVerifier.create(service.stats())
+                .assertNext(stats -> {
+                    assertThat(stats.sessionCount()).isEqualTo(2L);
+                    assertThat(stats.rankingSize()).isEqualTo(2L);
+                    assertThat(stats.ttlSeconds()).isEqualTo(-1L);
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("stats 里 key 不存在时 ttl 翻译成 -2，ZSet 为空时 size 补 0")
+    void statsTranslatesMissingToMinusTwo() {
+        when(template.keys("asura:session:*")).thenReturn(Flux.empty());
+        when(zSetOps.size("asura:ranking")).thenReturn(Mono.empty());
+        when(template.getExpire("asura:ranking")).thenReturn(Mono.empty());
+
+        StepVerifier.create(service.stats())
+                .assertNext(stats -> {
+                    assertThat(stats.sessionCount()).isZero();
+                    assertThat(stats.rankingSize()).isZero();
+                    assertThat(stats.ttlSeconds()).isEqualTo(-2L);
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("stats 剩余 TTL 按秒返回")
+    void statsReportsRemainingSeconds() {
+        when(template.keys("asura:session:*")).thenReturn(Flux.just("asura:session:u1"));
+        when(zSetOps.size("asura:ranking")).thenReturn(Mono.just(1L));
+        when(template.getExpire("asura:ranking")).thenReturn(Mono.just(Duration.ofSeconds(90)));
+
+        StepVerifier.create(service.stats())
+                .assertNext(stats -> {
+                    assertThat(stats.sessionCount()).isEqualTo(1L);
+                    assertThat(stats.ttlSeconds()).isEqualTo(90L);
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("rawHash 返回原始字段，值仍是 Redis 里存的类型")
+    void rawHashReturnsUntouchedFields() {
+        when(hashOps.entries("asura:session:u1")).thenReturn(Flux.just(
+                Map.entry((Object) "username", (Object) "张三"),
+                Map.entry((Object) "ip", (Object) "10.0.0.1"),
+                Map.entry((Object) "loginAt", (Object) 1000L)));
+
+        StepVerifier.create(service.rawHash("u1"))
+                .assertNext(fields -> {
+                    assertThat(fields).hasSize(3);
+                    assertThat(fields.get("loginAt")).isEqualTo(1000L);
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("stats 返回的是值对象，不是三元组塞进 Map")
+    void statsReturnsValueObject() {
+        when(template.keys(anyString())).thenReturn(Flux.empty());
+        when(zSetOps.size(anyString())).thenReturn(Mono.just(0L));
+        when(template.getExpire(anyString())).thenReturn(Mono.empty());
+
+        SessionStats stats = service.stats().block();
+
+        assertThat(stats).isNotNull();
+        assertThat(stats.ttlSeconds()).isEqualTo(-2L);
+    }
+}

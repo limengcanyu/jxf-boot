@@ -30,9 +30,15 @@ public class RankingService {
         this.properties = properties;
     }
 
-    /** 前 N 名，按分数从高到低。分数小于等于 0 的（登出减分减到 0 的）不展示。 */
+    /**
+     * 前 N 名，按分数从高到低。分数小于等于 0 的（登出减分减到 0 的）不展示。
+     *
+     * <p>{@code requested} 来自 query 参数，所以两条限制都要有：非正数按 10 条兜底，
+     * 任何入参都要再被 {@code ranking-size} 封顶。原写法只在 {@code requested > 0} 分支取 min，
+     * 传 {@code top=0} 时会直接返回 10 条，越过配置上限。
+     */
     public Flux<RankingEntry> top(int requested) {
-        int limit = requested <= 0 ? 10 : Math.min(requested, properties.rankingSize());
+        int limit = Math.min(requested <= 0 ? 10 : requested, properties.rankingSize());
 
         // Spring Data Redis 4 用 Range<Long> 表达下标区间，不再接受 (start, end) 两个参数
         return template.opsForZSet().reverseRangeWithScores(keys.ranking(), Range.closed(0L, (long) (limit - 1)))

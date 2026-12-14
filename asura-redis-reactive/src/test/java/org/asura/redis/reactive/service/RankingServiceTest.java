@@ -1,0 +1,137 @@
+package org.asura.redis.reactive.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.time.Duration;
+import org.asura.redis.reactive.SessionKeys;
+import org.asura.redis.reactive.config.SessionProperties;
+import org.asura.redis.reactive.domain.RankingEntry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.Range;
+import org.springframework.data.redis.core.ReactiveRedisTemplate;
+import org.springframework.data.redis.core.ReactiveZSetOperations;
+import org.springframework.data.redis.core.ZSetOperations.TypedTuple;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
+
+/**
+ * 活跃榜的单测：名次从 1 开始、分数 ≤ 0 的成员不展示、请求条数按配置封顶。
+ *
+ * <p>最后一个点最容易漏：`requested` 来自 query 参数，用户传 10000 就会把整个 ZSet 拉出来，
+ * 所以必须用配置里的 `ranking-size` 兜住。
+ */
+class RankingServiceTest {
+
+    private ReactiveRedisTemplate<String, Object> template;
+
+    private ReactiveZSetOperations<String, Object> zSetOps;
+
+    private RankingService service;
+
+    @BeforeEach
+    @SuppressWarnings("unchecked")
+    void setUp() {
+        template = mock(ReactiveRedisTemplate.class);
+        zSetOps = mock(ReactiveZSetOperations.class);
+        when(template.opsForZSet()).thenReturn(zSetOps);
+
+        SessionProperties properties = new SessionProperties("asura", Duration.ofMinutes(30), 2);
+        service = new RankingService(template, new SessionKeys(properties), properties);
+    }
+
+    @Test
+    @DisplayName("名次从 1 开始，分数原样带出")
+    void topNumbersEntriesFromOne() {
+        TypedTuple<Object> first = tuple("u1", 3.0);
+        TypedTuple<Object> second = tuple("u2", 2.0);
+        when(zSetOps.reverseRangeWithScores(eq("asura:ranking"), any()))
+                .thenReturn(Flux.just(first, second));
+
+        StepVerifier.create(service.top(5))
+                .assertNext(entry -> {
+                    assertThat(entry.rank()).isEqualTo(1L);
+                    assertThat(entry.userId()).isEqualTo("u1");
+                    assertThat(entry.score()).isEqualTo(3.0);
+                })
+                .assertNext(entry -> {
+                    assertThat(entry.rank()).isEqualTo(2L);
+                    assertThat(entry.userId()).isEqualTo("u2");
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("分数 ≤ 0 的成员被过滤，但不能因此在名次里留出空档")
+    void topFiltersNonPositiveScoresWithoutGaps() {
+        TypedTuple<Object> first = tuple("u1", 3.0);
+        TypedTuple<Object> zero = tuple("gone", 0.0);
+        TypedTuple<Object> third = tuple("u3", 1.0);
+        when(zSetOps.reverseRangeWithScores(eq("asura:ranking"), any()))
+                .thenReturn(Flux.just(first, zero, third));
+
+        StepVerifier.create(service.top(10))
+                .assertNext(entry -> assertThat(entry.rank()).isEqualTo(1L))
+                .assertNext(entry -> {
+                    assertThat(entry.rank()).isEqualTo(2L);
+                    assertThat(entry.userId()).isEqualTo("u3");
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("requested ≤ 0 时按 10 条兜底，但都要被 ranking-size 封顶")
+    void topClampsRequestedCount() {
+        when(zSetOps.reverseRangeWithScores(eq("asura:ranking"), any())).thenReturn(Flux.empty());
+
+        service.top(0).then().block();
+        service.top(-5).then().block();
+        service.top(10_000).then().block();
+
+        // 配置 ranking-size = 2，三种入参最后都只能取 [0, 1]——用户传 10000 不该把整个 ZSet 拉出来
+        verify(zSetOps, times(3)).reverseRangeWithScores("asura:ranking", Range.closed(0L, 1L));
+    }
+
+    @Test
+    @DisplayName("score 没上过榜时补 0，rank 默认 0（不是 1，没有名次就是没有）")
+    void ofDefaultsToZeroScore() {
+        when(zSetOps.score("asura:ranking", "u404")).thenReturn(Mono.empty());
+
+        StepVerifier.create(service.of("u404"))
+                .assertNext(entry -> {
+                    assertThat(entry.userId()).isEqualTo("u404");
+                    assertThat(entry.score()).isZero();
+                    assertThat(entry.rank()).isZero();
+                })
+                .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("score 查得到时原样返回")
+    void ofReturnsStoredScore() {
+        when(zSetOps.score("asura:ranking", "u1")).thenReturn(Mono.just(7.5));
+
+        StepVerifier.create(service.of("u1"))
+                .assertNext(entry -> assertThat(entry.score()).isEqualTo(7.5))
+                .verifyComplete();
+
+        verify(zSetOps).score(anyString(), eq("u1"));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static TypedTuple<Object> tuple(Object value, double score) {
+        TypedTuple<Object> tuple = mock(TypedTuple.class);
+        when(tuple.getValue()).thenReturn(value);
+        when(tuple.getScore()).thenReturn(score);
+        return tuple;
+    }
+}

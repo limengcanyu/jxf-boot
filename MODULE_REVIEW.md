@@ -2267,6 +2267,36 @@ IT 8 条在真库上全绿（MySQL 8.4 + Mongo 7 副本集，20 秒），跑完�
 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")` 清掉 4 个容器，
 残留 0，用户的 13 个容器（`yc-*`、`yichen-cloud-*`）未动。
 
+#### asura-redis-reactive 补测（1.3.0）：单测 16 → 63 条，行覆盖 27.23% → 100%
+
+这个模块的 11 条 `SessionApiIT` 已经把真链路跑过（序列化、TTL、ZSet 计分、缓存回源），
+缺的是"每条响应式链在什么条件下发哪几条命令"。补测时挖出一个真缺陷：
+
+**`top(0)` 绕过 `ranking-size` 上限。** 原写法 `int limit = requested <= 0 ? 10 : Math.min(requested, size)`——
+只有 `requested > 0` 才和配置取 min，传 `top=0` 直接按 10 条取。配置写 `ranking-size: 5` 时，
+`GET /api/ranking?top=0` 会返回 10 条，越过了"排行榜只保留 5 条"的意图。改成
+`Math.min(requested <= 0 ? 10 : requested, size)`，测试同时覆盖 0、负数、10000 三种入参。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `SessionServiceTest`(13)、`RankingServiceTest`(5)、`ProfileServiceTest`(5)、`SessionControllerTest`(7)、`RankingControllerTest`(4)、`ApiExceptionHandlerTest`(2)、`DtoMappingTest`(5)、`RedisReactiveConfigTest`(3)、`AsuraRedisReactiveApplicationTest`(1)；`SessionPropertiesTest` 4 → 6 |
+| 断言重点 | `putAll → expire → zincr` 的订阅顺序；缓存命中不回源；登出减到 0 才摘 ZSet 成员；stats 的 `Duration.ZERO → -1`、空 Mono → `-2`；四个序列化槽位齐全 |
+| 口径变化 | 单测 16 → **63 条**；IT 11 条不变；行覆盖 52/191 → **191/191 = 100%** |
+
+三处"只有写过响应式测试才知道"的坑：
+
+1. **`verify(never())` 对响应式方法不成立**。`logout` 里 `template.opsForZSet().incrementScore(...)`
+   在**组装期**就求值了——会话不存在时它只是没被订阅，命令并不会发出。所以"没有会话时不该改排行榜"
+   这条断言只能落在真正有副作用的 `delete` 上。publisher 与 command 的区别，是响应式测试最容易搞错的地方。
+2. **`thenReturn(tuple(...))` 抛 `UnfinishedStubbingException`**。`tuple(...)` 内部自己也 `when(...)`，
+   Mockito 不允许嵌套 stubbing；先把 tuple 建成局部变量再交给 `thenReturn`。
+3. **顺序只能靠"记录调用"来断言**。三条命令都用 `Mono.fromRunnable(() -> calls.add("putAll")).thenReturn(...)`，
+   订阅完成后 `assertThat(calls).containsExactly("putAll", "expire", "zincr")`。
+   把任意一个 `then` 改成 `flatMap`，这条断言立刻红——这是唯一能防住"并发写导致会话没有 TTL"的办法。
+
+IT 11 条在 `redis:7-alpine` 上全绿（12.7 秒），跑完清掉 2 个 testcontainers 容器、残留 0，
+用户的 13 个容器未动。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制
