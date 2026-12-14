@@ -2486,6 +2486,45 @@ IT 6 条（`Neo4jRepositoryIT`，`neo4j:5.26` 单容器，复用 `asura-test` �
 `docker ps -a --filter "label=org.testcontainers=true"` 计数为 0；用户容器（`asura-mysql`、
 `yc-*`、`yichen-*`）状态未变。
 
+#### asura-pulsar 补测（1.3.0）：单测 40 → 82 条，行覆盖 51.63% → 97.56%
+
+原状：40 条单测，127/246 行能跑到。缺口全在"接口与装配"这一圈：控制器 31 行、异常处理器 19 行、
+发送器 18 行、两个消费者 16 行、消费者配置 7 行、6 行响应 DTO 映射、3 个异常各 2 行。这些地方错起来
+都不是异常，而是**静默降级**：发布接口返回 200 让调用方以为业务已完成、`schemaType` 退化成 BYTES
+让消费端拿到 `byte[]`、`subscriptionType` 写成 Exclusive 让第二个实例抢不到订阅、`ackMode` 从 RECORD
+改回默认 BATCH 让一批里第 3 条失败导致前 2 条一起重投。本轮**不改主代码**。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `web/OrderControllerTest`(8)、`web/ApiExceptionHandlerTest`(5)、`web/dto/ResponseMappingTest`(4)、`service/OrderEventPublisherTest`(5)、`listener/OrderListenersTest`(5)、`config/PulsarConsumerConfigTest`(3)、`exception/ModuleExceptionTest`(4)、`AsuraPulsarApplicationTest`(3)；`BilledOrderTest` 7 → 12 |
+| 断言重点 | 发布返 202 且请求被翻成领域事件；`/audit` 按订单号去重、记账视图缺单时用 `initial` 兜底；503 不泄露 broker 地址；发送走配置里的 topic、schema 是 JSON、key 是订单号、失败不计数；注解层面的 Shared/Exclusive 与 `AckMode.RECORD`；负确认 500ms 与死信策略来自配置 |
+| 口径变化 | 单测 40 → **82 条**；IT 12 条不变；行覆盖 127/246 → **240/246 = 97.56%** |
+
+四处只有动手写才会遇到的坑：
+
+1. **`@PulsarListener.subscriptionType()` 返回的是数组**（`SubscriptionType[]`），
+   `isEqualTo(SubscriptionType.Shared)` 直接编译不过，要 `containsExactly(...)`；`topics()` 同理。
+   这类"注解属性断言"最容易写成想当然，而它恰恰是唯一能钉住"扩容语义没被改坏"的地方。
+2. **`Schema.JSON(OrderEvent.class).getSchemaInfo().getName()` 是空串**，不能拿类名当断言。
+   要断言的是 `getSchemaInfo().getType() == SchemaType.JSON`——BYTES 退化的判据也在类型上。
+3. **`DeadLetterPolicy` 与负确认延迟都得捕获后断言**：`ConsumerBuilder` 的两个方法都是链式的，
+   mock 时若不让它们返回自身，链上第二步就 NPE，报错位置看着像配置类写错。
+4. **`MethodArgumentNotValidException` 可以纯单测构造**：`(MethodParameter, BindingResult)`，
+   用 `BeanPropertyBindingResult` 加手搓的 `FieldError` 塞进去即可，不必启 MockMvc；
+   但 `MethodParameter` 的 index 必须落在方法形参范围内。
+
+未覆盖的 6 行分两类：`AsuraPulsarApplication:23-24` 是 `main`；
+`BilledOrder:47,50,53,55` 是三元表达式里 `: illegal(...)` 那四行——单跑 `BilledOrderTest`
+（12 条、12 次非法跳转断言）后这四行依旧是 0，而 `illegal` 方法体所在行被覆盖 12 次，
+即异常确实抛了，是 JaCoCo 把"抛异常的调用"归到被调方法所在行导致的归因假象，不是没测到。
+
+IT 12 条（`OrderFlowIT` 2 + `DuplicateEventIT` 2 + `DeadLetterIT` 3 + `OrderApiIT` 5，
+`apachepulsar/pulsar:3.3.2` standalone 单容器）复跑全绿。容器处理如实记录：开跑前快照 33 个容器
+（无 pulsar、无 ryuk），跑完 `label=org.testcontainers=true` 计数为 0、
+`docker ps -a --filter ancestor=apachepulsar/pulsar:3.3.2` 为空，ryuk 随 JVM 退出已回收本轮容器；
+本轮**没有执行任何 `docker rm`**。快照对比只少一个 `athena-drill-mysql`(mysql:8.4)，
+属同时段另一构建自行收掉的，未触碰；用户容器（`asura-mysql`、`yc-*`、`yichen-*`）状态未变。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

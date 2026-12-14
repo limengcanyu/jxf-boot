@@ -93,4 +93,54 @@ class BilledOrderTest {
         assertThatThrownBy(() -> shipped.apply(event(4, OrderEventType.CANCELLED, "10.00")))
                 .isInstanceOf(OrderEventRejectedException.class);
     }
+
+    @Test
+    @DisplayName("已下单的订单不接受第二个 CREATED：金额只能确定一次")
+    void shouldRejectSecondCreated() {
+        BilledOrder created = BilledOrder.initial("A1").apply(event(1, OrderEventType.CREATED, "10.00"));
+
+        assertThatThrownBy(() -> created.apply(event(2, OrderEventType.CREATED, "10.00")))
+                .isInstanceOf(OrderEventRejectedException.class)
+                .hasMessageContaining("CREATED");
+    }
+
+    @Test
+    @DisplayName("还没下单就支付：报当前状态 NEW，而不是静默接受")
+    void shouldRejectPaidBeforeCreated() {
+        assertThatThrownBy(() -> BilledOrder.initial("A1").apply(event(1, OrderEventType.PAID, "10.00")))
+                .isInstanceOf(OrderEventRejectedException.class)
+                .hasMessageContaining("NEW");
+    }
+
+    @Test
+    @DisplayName("重复支付被拒绝：PAID 只接受一次")
+    void shouldRejectDoublePaid() {
+        BilledOrder paid = BilledOrder.initial("A1")
+                .apply(event(1, OrderEventType.CREATED, "10.00"))
+                .apply(event(2, OrderEventType.PAID, "10.00"));
+
+        assertThatThrownBy(() -> paid.apply(event(3, OrderEventType.PAID, "10.00")))
+                .isInstanceOf(OrderEventRejectedException.class)
+                .hasMessageContaining("PAID");
+    }
+
+    @Test
+    @DisplayName("只下单就发货：必须经过支付")
+    void shouldRejectShippedBeforePaid() {
+        BilledOrder created = BilledOrder.initial("A1").apply(event(1, OrderEventType.CREATED, "10.00"));
+
+        assertThatThrownBy(() -> created.apply(event(2, OrderEventType.SHIPPED, null)))
+                .isInstanceOf(OrderEventRejectedException.class)
+                .hasMessageContaining("CREATED");
+    }
+
+    @Test
+    @DisplayName("未下单直接取消是允许的，状态终结为 CANCELLED")
+    void shouldAllowCancelBeforeCreated() {
+        BilledOrder cancelled = BilledOrder.initial("A1").apply(event(1, OrderEventType.CANCELLED, "10.00"));
+
+        assertThat(cancelled.status()).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(cancelled.lastSequence()).isEqualTo(1);
+        assertThat(cancelled.totalAmount()).as("没下过单，不该凭空出现金额").isEqualByComparingTo("0");
+    }
 }

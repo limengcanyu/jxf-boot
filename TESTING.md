@@ -144,7 +144,8 @@
   使用方自定义 Bean 时让位、非法配置启动失败并点名属性；`AcmeServiceTest` 的签名期望值由 Python `hmac` 独立算出。
   使用方侧 7 条 IT，`AcmeDisabledIT` 的关键用例是 `contextStartsWithoutAcmeServiceButKeepsProperties`
   （钉住"开关关掉应用仍能起来"）与 `signReturnsServiceUnavailable`（503 而非 500）。
-- `asura-pulsar`：已整改完成，可作为"消息中间件 + Testcontainers"的参考样例。40 条单元 + 12 条 `*IT`
+- `asura-pulsar`：已整改完成，82 条单元（行覆盖 240/246 = 97.56%，剩 2 行是 `main`、
+  4 行是 JaCoCo 对"抛异常的调用"的归因假象）+ 12 条 `*IT`，可作为"消息中间件 + Testcontainers"的参考样例。
   （`apachepulsar/pulsar:3.3.2` standalone，容器基类在 `asura-test` 的 `AbstractPulsarIntegrationTest`，
   镜像约 440MB、首次启动 30~60 秒，故容器是 JVM 级单例）。三个值得复用的手法：①**topic 名带随机后缀**
   （`@DynamicPropertySource` 注册 `asura.pulsar.order-topic`），本地反复跑不会读到上一次的位点；
@@ -152,6 +153,12 @@
   ③**检查死信用 `PulsarAdmin.getStats` + `peekMessages`，不要另起消费者**——订阅不存在的 topic 会让 broker
   把 schema 登记成消费者声明的类型，之后投递端换 schema 就被拒。关键用例是
   `shouldNotMarkFailedEventAsAccepted` / `shouldRetryFailedEventOnRedelivery`，钉住"业务失败不能被记为已处理"。
+  还有两个这轮补测时才发现值得钉住的点：④**注解属性要单独断言**——`@PulsarListener` 的
+  `subscriptionType` 写成 Exclusive 会把"可扩容"变成"第二个实例抢不到订阅"，`ackMode` 从 `RECORD`
+  改回默认 `BATCH` 会让一批里第 3 条失败导致前 2 条一起重投，两者都不编译报错、不启动失败，
+  只能读注解值（注意 `subscriptionType()` 返回的是数组）；⑤**发送语义用 mock 的 `SendMessageBuilder` 钉**——
+  topic 来自配置、schema 必须是 JSON 而非 BYTES、消息 key 是订单号，三条都属于"发出去没报错、
+  下游收不到或收错"的静默故障。
 - `asura-rocketmq`：已整改完成，101 条纯单元（行覆盖 284/295 = 96.27%，剩 8 行是消费者启动成功后的
   日志与返回、只有真 broker 才走得到，另 3 行是 `main`）+ 12 条 `*IT`；可作为"双容器 + 固定端口"
   与"**用 mock 的 producer/consumer 钉住发送语义**"的参考样例。

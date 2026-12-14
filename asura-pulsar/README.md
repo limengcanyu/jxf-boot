@@ -137,28 +137,43 @@ builder.negativeAckRedeliveryDelay(500, TimeUnit.MILLISECONDS)
 ## 7. 测试
 
 ```bash
-# 单元：不启 Spring、不连 broker
-mvn -B -pl asura-pulsar -am test
+# 纯单元：82 条，不启 Spring、不连 broker
+mvn -B -pl asura-pulsar -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：起 apachepulsar/pulsar:3.3.2 容器（首次约 30~60 秒，镜像约 440MB）
-mvn -B -pl asura-pulsar -am verify -Pintegration
+# 集成：12 条，起 apachepulsar/pulsar:3.3.2 容器（首次 30~60 秒，镜像约 440MB）
+mvn -B -pl asura-pulsar -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-实测：**40 单元 + 12 集成全绿**（集成约 30 秒，含容器启动）。
+行覆盖 **240/246 = 97.56%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+未覆盖的 6 行：`AsuraPulsarApplication:23-24` 是 `main`；
+`BilledOrder:47,50,53,55` 是三元表达式里 `: illegal(...)` 那四行——异常确实抛了
+（`illegal` 方法体第 61 行被覆盖 12 次），但 JaCoCo 把"抛异常的调用"归到被调方法所在行，
+这四行于是永远显示 0，属于归因假象。
 
-| 文件 | 覆盖 |
-| --- | --- |
-| `domain/BilledOrderTest` | 金额只计一次、状态机、重复序号返回自身、非法跳转 |
-| `domain/OrderEventTest` | 结构校验；金额故意不在结构层校验，留给消费端 |
-| `service/IdempotencyStoreTest` | 重复/迟到丢弃、水位不回退、计数 |
-| `service/BillingProjectionTest` | 折叠、重复丢弃、**失败事件不被记为已处理**、乱序 |
-| `service/AuditTrailTest` | 顺序、去重、快照不可变 |
-| `config/PulsarTopicsTest` | 配置为空、死信 topic 与业务 topic 相同 |
-| `web/PlaceOrderRequestValidationTest` | 请求形状校验（`Validator`，不启 Spring） |
-| `listener/OrderFlowIT` | 端到端折叠到 SHIPPED、两个订阅各收一份 |
-| `listener/DuplicateEventIT` | 重复投递、迟到事件（计数用差值，避免顺序依赖） |
-| `listener/DeadLetterIT` | 重试用尽进死信、死信保留原 key、失败不留半成品 |
-| `web/OrderApiIT` | 202/404/400、统计接口 |
+| 测试类 | 条数 | 覆盖 |
+| --- | --- | --- |
+| `domain/OrderEventTest` | 6 | 结构校验（谁、第几件、什么事、时间戳）；金额故意不在结构层校验，留给消费端 |
+| `domain/BilledOrderTest` | 12 | 金额只计一次、完整状态机、重复/迟到序号返回自身、四类非法跳转（重复下单、未下单就支付、重复支付、越过支付发货）、未下单直接取消 |
+| `service/IdempotencyStoreTest` | 6 | 重复与迟到丢弃、水位不回退、计数 |
+| `service/BillingProjectionTest` | 7 | 折叠、重复丢弃、**失败事件不被记为已处理**、乱序 |
+| `service/AuditTrailTest` | 5 | 顺序、去重、快照不可变 |
+| `service/OrderEventPublisherTest` | 5 | 返回 broker 的 messageId、topic 来自配置、schema 是 JSON 而非 BYTES、消息 key 是订单号、发送失败包成 `OrderPublishException` 且不计数 |
+| `config/PulsarTopicsTest` | 4 | 配置为空、死信 topic 与业务 topic 相同 |
+| `config/PulsarConsumerConfigTest` | 3 | 负确认延迟 500ms（不是默认 60 秒）、死信策略的最大重投次数与目标 topic 都来自配置 |
+| `listener/OrderListenersTest` | 5 | 两个消费者的注解契约（Shared/Exclusive、`AckMode.RECORD`、审计侧不挂错误处理器）、业务失败原样抛出、审计去重 |
+| `web/OrderControllerTest` | 8 | 202 而非 200、请求到领域事件的翻译、列表排序、单订单视图、404、`/audit` 去重与 `initial` 兜底、统计、清空视图 |
+| `web/ApiExceptionHandlerTest` | 5 | 400/404/503 与标题、多字段错误拼接、默认文案、503 不泄露 broker 地址 |
+| `web/PlaceOrderRequestValidationTest` | 5 | 请求形状校验（`Validator`，不启 Spring） |
+| `web/dto/ResponseMappingTest` | 4 | 枚举输出用名字而不是序号、事件轨迹映射、空轨迹不给 null |
+| `exception/ModuleExceptionTest` | 4 | 三个异常的消息语义与 cause 保留、都是非受检 |
+| `AsuraPulsarApplicationTest` | 3 | `@ConfigurationPropertiesScan` 在位（record 否则不成 bean）、包层级、可实例化 |
+
+| 集成测试类 | 条数 | 覆盖 |
+| --- | --- | --- |
+| `listener/OrderFlowIT` | 2 | 端到端折叠到 SHIPPED、两个订阅各收一份 |
+| `listener/DuplicateEventIT` | 2 | 重复投递、迟到事件（计数用差值，避免顺序依赖） |
+| `listener/DeadLetterIT` | 3 | 重试用尽进死信、死信保留原 key、失败不留半成品 |
+| `web/OrderApiIT` | 5 | 202/404/400、统计接口 |
 
 集成测试的 topic 名带随机后缀，本地反复跑不会读到上一次的位点。
 
