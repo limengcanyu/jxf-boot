@@ -245,8 +245,15 @@
   长连接保持，测试里"连发两条只有一次 connect"就是这条规则的守卫；
   ⑤应用启动测试必须用 `.run("--netty.server.port=...")` 而不是 `.properties(...)`，
   后者优先级低于 `application.yml`，会静默回落 8023 撞上本机实例。
-- `asura-code-executor`：已整改完成，`ClassNameResolverTest`(12) + `JavaCodeValidatorTest`(9) + `JavaSourceRunnerTest`(6) + `CodeExecutorPropertiesTest`(4) 单元，`ExecuteEndpointIT`(7) + `ExecuteDisabledIT`(2) 集成。可作**必须真跑外部进程 + 开关关闭态**的参考样例：
+- `asura-code-executor`：已整改完成，71 条单元（行覆盖 254/272 = 93.38%，剩下 18 行是要注入故障才走得到的防御分支）+ `ExecuteEndpointIT`(7) + `ExecuteDisabledIT`(2) 集成。可作**必须真跑外部进程 + 开关关闭态**的参考样例：
   子进程那几条断言不能 mock——编译要真 `javac`、超时要真 `destroyForcibly`、截断要真过管道，mock 掉 `ProcessBuilder` 只能证明"调用了 start"；`Thread.currentThread().isAlive()` 和随后再打一次接口，才证明被杀的是子进程而不是 JVM。`ExecuteDisabledIT` 用默认配置断言`/code` 返回 **404**，这一条同时钉住了"开关真的生效"和"兜底异常处理器没把 `NoResourceFoundException` 吞成 500"——整改前这里正是 500。
+  补测时发现的两个"看着能测其实测不了"的点，别再试第二次：①**进程内改 `java.io.tmpdir` 无效**——
+  JDK 的 `TempFileHelper` 在初始化时就把 tmpdir 缓存了，改属性之后 `Files.createTempDirectory` 照样成功，
+  所以"删临时目录时 `dir == null` 的早退分支"构造不出来（顺带说明：这类分支只能靠代码复核，别硬凑用例）；
+  ②**"打断时刚好停在运行阶段"是竞态**，写出来就是本模块历史上那个负载敏感 flaky 的翻版，
+  覆盖 4 行防御代码换来偶发红灯不划算。另一条值得保留的单测手法：`main` 里那个 JRE 兜底分支会执行
+  `System.exit(1)`，不能测；能测的是另一半——用 `mockStatic(SpringApplication.class)` 钉住
+  "探到 JDK 之后确实调了 `SpringApplication.run(主类, args)`"，然后断言传进去的参数和类都对。
 - `asura-fastexcel`：已整改完成，66 条纯单元（行覆盖 405/408 = 99.26%，3 行不可达）+ 10 条集成
   （`ExcelImportIT` 7 + `ExportIT` 3），可作为**"文件进、文件出"端到端**的参考样例。关键点：
   ①宽表拆窄表的核心是监听器——"表头缺固定列整份拒掉"和"空单元格不生成明细"这两条必须单独钉住，

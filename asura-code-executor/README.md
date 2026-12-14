@@ -127,20 +127,43 @@ org.asura.code.executor
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-code-executor -am test        # 31 条单元
-mvn -B -pl asura-code-executor -am verify -Pintegration   # 9 条集成
+# 纯单元：71 条（其中 JavaSourceRunnerTest 会起真子进程，类约 15 秒）
+mvn -B -pl asura-code-executor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 集成：9 条，起真实 Web 服务（随机端口），不启任何容器
+mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-| 测试类 | 条数 | 覆盖什么 |
+行覆盖 **254/272 = 93.38%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+未覆盖的 18 行全是"构造不出来"或"故意不测"的分支，见本节末尾。
+
+| 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `JavaSourceRunnerTest` | 6 | 正常输出、编译失败抹路径、package 类、截断、死循环超时、非零退出 |
-| `JavaCodeValidatorTest` | 9 | 干净源码放过、四类黑名单、语法错误消息长度、多违规去重 |
-| `ClassNameResolverTest` | 12 | 文件名去后缀、非 `.java`、`.java` 空名、源码取类名、带 package |
-| `CodeExecutorPropertiesTest` | 4 | 显式值保留、三类兜底 |
-| `ExecuteEndpointIT` | 7 | 真跑起来、语法错误、`System.exit`、超时后接口仍可用、空源码、上传 `.java`、拒非 `.java` |
+| `core/JavaSourceRunnerTest` | 10 | 正常输出（含中文）、编译失败抹路径、package 类、输出截断、死循环超时、运行预算与编译预算互不侵占、非零退出、非法类名回结构化失败 |
+| `core/JavaCodeValidatorTest` | 10 | 干净源码放过、方法/类型两类黑名单（含全限定名）、语法错误消息长度、多违规去重 |
+| `util/ClassNameResolverTest` | 12 | 文件名去后缀、非 `.java`、`.java` 空名、源码取类名、带 package |
+| `util/SystemUtilsTest` | 5 | 进程 ID 与 RuntimeMXBean 一致、JVM 参数、JDK 环境探测、系统信息字段完整 |
+| `config/CodeExecutorPropertiesTest` | 5 | 显式值保留、三类兜底 |
+| `controller/JavaCodeExecuteControllerTest` | 13 | 文本/文件两条入口的全部早退分支：空白源码、UTF-8 字节数与字符数的差别、校验拦截、编译失败与运行失败的文案区分、上传的空/非 `.java`/超限/读流失败 |
+| `exception/GlobalExceptionHandlerTest` | 7 | 业务码与 HTTP 状态码成对、404 未开启、兜底只回 requestId 且不外泄异常消息 |
+| `dto/ResponseModelTest` | 4 | `ResultDTO` 三个工厂、requestId 唯一、`BusinessException` 三种构造 |
+| `AsuraCodeExecutorApplicationTest` | 5 | 启动类注解、`main` 委托给 `SpringApplication.run`、就绪日志的开关两态与端口取值 |
+
+| 集成测试类 | 条数 | 覆盖 |
+| --- | --- | --- |
+| `ExecuteEndpointIT` | 7 | 真跑起来、语法错误、`System.exit` 被拦、超时后接口仍可用、空源码、上传 `.java`、拒非 `.java` |
 | `ExecuteDisabledIT` | 2 | 默认关闭时 `/code` 返回 404、健康检查仍 UP |
 
-`JavaSourceRunnerTest` 起真子进程，单条 1~3 秒，整个测试类约 15 秒。
+未覆盖的 18 行分三类，都是"要注入故障才能走"的防御分支：
+
+- `JavaSourceRunner`：读残留输出、捕获线程中断、读流失败、删临时目录失败——12 行。
+  构造它们要么改 `java.io.tmpdir`（JDK 在 `TempFileHelper` 初始化时就缓存了，进程内改属性无效），
+  要么靠"打断时刚好停在运行阶段"的竞态。后者正是本模块历史上那个负载敏感 flaky 的成因，
+  用测试去覆盖它等于把 flaky 引回来，收益为负。
+- `SystemUtils:36-37`：`javax.tools.JavaCompiler` 找不到的分支。在 JDK 上跑测试永远进不去，
+  要进就是换 JRE，而那时整个模块已经不成立了。
+- `AsuraCodeExecutorApplication:20-21`：JRE 兜底分支里执行 `System.exit(1)`。测它就是关掉测试 JVM，
+  故意不测；`main` 的另一半（探到 JDK 后启动上下文）用 mock 的 `SpringApplication.run` 钉住了。
 
 ## 8. 踩过的坑
 

@@ -192,4 +192,14 @@ class JavaSourceRunnerTest {
         assertThat(result.success()).isFalse();
         assertThat(result.output()).contains("before").contains("IllegalStateException");
     }
+
+    @Test
+    @DisplayName("类名里带路径分隔符时，写源文件就失败，报「执行器启动失败」而不是抛异常")
+    void invalidClassNameFailsAsStartupError() {
+        ExecuteResult result = runner(Duration.ofSeconds(20), 16384).run("bad/Name", "public class A { }");
+
+        assertThat(result.success()).isFalse();
+        assertThat(result.output()).startsWith("执行器启动失败");
+        assertThat(result.compileError()).isNull();
+    }
 }

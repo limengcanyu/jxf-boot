@@ -89,4 +89,14 @@ class JavaCodeValidatorTest {
         assertThat(problems).hasSize(2);
         assertThat(String.join("|", problems)).contains("System.exit").contains("Runtime");
     }
+
+    @Test
+    @DisplayName("全限定类型名也能识别：new java.io.FileOutputStream(...) 不能靠简名绕过")
+    void blockFullyQualifiedType() {
+        List<String> problems = validator.validate(
+                "public class A { void m() throws Exception { Object o = new java.io.FileOutputStream(\"a.txt\"); } }");
+
+        assertThat(problems).singleElement()
+                .satisfies(p -> assertThat(p.toString()).contains("禁止使用类型").contains("FileOutputStream"));
+    }
 }

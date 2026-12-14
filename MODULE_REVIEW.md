@@ -2525,6 +2525,50 @@ IT 12 条（`OrderFlowIT` 2 + `DuplicateEventIT` 2 + `DeadLetterIT` 3 + `OrderAp
 本轮**没有执行任何 `docker rm`**。快照对比只少一个 `athena-drill-mysql`(mysql:8.4)，
 属同时段另一构建自行收掉的，未触碰；用户容器（`asura-mysql`、`yc-*`、`yichen-*`）状态未变。
 
+#### asura-code-executor 补测（1.3.0）：单测 35 → 71 条，行覆盖 54.04% → 93.38%
+
+原状：35 条单测，147/272 行能跑到。缺口最大的是控制器 38 行、异常处理器 16 行、启动类 18 行、
+`SystemUtils` 20 行——**一个类都没被测过**，因为它既不在"核心执行"里（`JavaSourceRunner`
+已经有 6 条真子进程用例），也不在"校验"里。而这几个类恰恰是接口契约所在：源码大小按字符比
+还是按字节比、编译失败与运行失败要不要给不同文案、兜底异常会不会把内部消息回给调用方。
+本轮**不改主代码**。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `controller/JavaCodeExecuteControllerTest`(13)、`exception/GlobalExceptionHandlerTest`(7)、`util/SystemUtilsTest`(5)、`AsuraCodeExecutorApplicationTest`(5)、`dto/ResponseModelTest`(4)；`JavaSourceRunnerTest` 6 → 10、`JavaCodeValidatorTest` 9 → 10 |
+| 断言重点 | UTF-8 **字节数**与字符数的差别（40 个汉字 = 120 字节）、校验不通过时不启动子进程、编译失败与执行失败两种文案、上传的四种拒绝分支、兜底只回 requestId 且不含异常消息、`main` 委托给 `SpringApplication.run` |
+| 口径变化 | 单测 35 → **71 条**；IT 9 条不变；行覆盖 147/272 → **254/272 = 93.38%** |
+
+三条值得记下来的：
+
+1. **`SystemUtils` 这种"日志辅助类"最容易零覆盖**。它没有被任何核心流程调用，只在启动日志里出现一次，
+   所以既不会在集成测试里被顺手跑到，也不会在补核心逻辑时被想起来。补它是纯收益：5 条用例
+   覆盖 20 行，其中 `isJdkEnvironment()` 是启动类的第一道门——JRE 环境下整个模块的核心能力直接不成立。
+2. **控制器要按"早退分支"逐条列举**，而不是只测 happy path。这里的四条早退（空白源码、超字节数、
+   校验不过、上传后缀不对）都必须在**启动子进程之前**返回，否则每次误提交都要付一次 javac 的成本；
+   `verify(runner, never()).run(...)` 正是钉这件事的唯一方式。
+3. **`main` 里的 JRE 分支不能测**。它执行 `System.exit(1)`，测它就是关掉测试 JVM。
+   拆开来测：能测的是另一半——`mockStatic(SpringApplication.class)` 断言"探到 JDK 之后
+   确实调了 `SpringApplication.run(主类, args)`"，顺带把传进去的类钉住。
+
+两个"试过但不该再试"的方向：
+
+- **进程内改 `java.io.tmpdir` 无效**。JDK 的 `TempFileHelper` 在类初始化时就把 tmpdir 缓存了，
+  改属性之后 `Files.createTempDirectory` 照样成功——想覆盖"删临时目录时 `dir == null` 的早退分支"
+  根本构造不出来（实测那次用例跑出来是"子进程退出码 1"，说明临时目录建得好好的）。
+- **"打断时刚好停在运行阶段"是竞态**。想覆盖 `capture()` 里 `InterruptedException` 那 4 行，
+  就得先跑完编译、再在运行阶段精确打断；一旦机器满载、编译慢过等待时间，打断就落在编译阶段，
+  返回的是"编译超时"。这正是本模块历史上 `killOnTimeout` 那个负载敏感 flaky 的成因，
+  用测试去覆盖它等于把 flaky 引回来。
+
+未覆盖的 18 行分三类：`JavaSourceRunner` 12 行（读残留输出、线程中断、读流失败、删目录失败）、
+`SystemUtils:36-37`（`javax.tools.JavaCompiler` 找不到，在 JRE 上才成立）、
+`AsuraCodeExecutorApplication:20-21`（`System.exit(1)` 兜底）。
+
+IT 9 条（`ExecuteEndpointIT` 7 + `ExecuteDisabledIT` 2，起真实 Web 服务、随机端口）复跑全绿，
+本模块**不启任何容器**：`docker ps -a --filter "label=org.testcontainers=true"` 全程为 0，
+未触碰任何容器（含用户自己的 `asura-mysql`、`yc-*`、`yichen-*`）。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制
