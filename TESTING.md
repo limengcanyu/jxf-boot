@@ -417,10 +417,14 @@
   `OrderApiIT`（9 条 HTTP 行为），可作为"状态机回归测试"的参考样例：核心用例是 `stateSurvivesAcrossRequests`
   ——每个请求都会重新 `acquire` 状态机，若 `restore()` 是空实现，第二次 `PAY` 会被接受，这条立刻红；
   其余覆盖终态拒绝、`allowedEvents` 由转移表推导、未知事件 400、缺字段 400。
-- `asura-liteflow`：已整改完成，`PricingServiceTest`（4 条单元）+ `OrderFlowIT`（6 条链路行为）+
+- `asura-liteflow`：已整改完成，66 条单元（9 个节点各测“该留痕/不该留痕”、计价与券规则、库存仓储、
+  支付网关、流程服务接缝、控制器、异常处理器、启动类，行覆盖 300/300 = 100%）+ `OrderFlowIT`（6 条链路行为）+
   `OrderApiIT`（5 条 HTTP），可作为"编排框架行为测试"的参考样例：把规则下沉到 service 后规则可单测，
   链路只断言"跑了哪些节点、算出什么金额"；关键用例是 `paymentRejectedRollsBackStock`——
   支付被拒后断言库存回到原值、且下一单仍能扣，删掉 `rollback()` 立即红。
+  节点单测的做法值得抄：节点取上下文走 LiteFlow 的 Slot，`spy(new XxxComponent(dep))` 之后
+  `doReturn(context).when(component).getContextBean(OrderContext.class)`，就能脱离引擎直接调 `process()`；
+  验的不是"跑通了"，而是"失败路径上**没有**留痕"（库存没扣成不能打已扣标记，否则回滚会凭空加库存）。
 - `asura-async`：已整改完成，34 条单元（配置默认值、线程池参数、`AsyncConfigurer` 两个返回值、
   未捕获异常记录、下游模拟、聚合降级、控制器与异常处理器，单测行覆盖 100%）+ `AsyncBehaviorIT`（3 条行为）+
   `AsyncApiIT`（5 条 HTTP）+ `AsyncDegradeIT`（1 条降级），可作为"异步与线程池透传"的参考样例：

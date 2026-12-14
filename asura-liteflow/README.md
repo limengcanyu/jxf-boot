@@ -117,18 +117,42 @@ curl -s -X POST localhost:8100/api/orders/place \
 ## 5. 测试
 
 ```bash
-# 单元：4 条，不启 Spring
-mvn -B -pl asura-liteflow -am test
+# 单元：66 条，不启 Spring、不需要 Docker，行覆盖 300/300 = 100%
+mvn -B -pl asura-liteflow -am test -Dtest='!*IT'
 
 # 集成：11 条（6 条链路行为 + 5 条 HTTP），约 8 秒，不需要 Docker
-mvn -B -pl asura-liteflow -am verify -Pintegration
+mvn -B -pl asura-liteflow -am test -Dtest='*IT'
 ```
+
+单元按"一个节点一组"组织，每个节点都测两件事：成功时**留痕**、失败时**不留痕**。
+
+| 测试类 | 条数 | 卡住的行为 |
+| :--- | :--- | :--- |
+| `PricingServiceTest`（原有） | 4 | 原价、VIP 九折、券门槛、未知券报错 |
+| `ValidateComponentTest` | 4 | 数量 0/负数/100 件都拒；商品不存在报 400 而不是 409；通过时带回商品名 |
+| `PriceComponentTest` | 2 | 原价 = 单价×数量并同时写成应付初值；商品消失不能算出 0 元 |
+| `CouponComponentTest` | 4 | 满 300 减 50；未达门槛减 0 不报错；没传券减 0；未知券 400 |
+| `VipComponentTest` | 2 | 条件节点也留痕；true/false 分别走 VIP 折扣与优惠券 |
+| `VipDiscountComponentTest` | 1 | 九折：200 减 20 |
+| `StockComponentTest` | 4 | 扣减成功打标记；**库存不足不能打标记**；回滚只还一次；没扣过回滚是空操作 |
+| `PaymentComponentTest` | 2 | 成功留痕；超限抛出触发回滚且不留 payment 痕 |
+| `NotifyComponentTest` / `AuditComponentTest` | 1 + 1 | 只留痕、不改金额 |
+| `OrderFlowServiceTest` | 6 | 成功组装结果；上下文必须作为第三个参数传给引擎；业务异常原样抛（不抹成 500）；非业务异常包成 500 并保留 cause；无 cause 也不 NPE |
+| `OrderFlowControllerTest` | 3 | 200 契约、vip/券码透传、库存不足异常向上抛 |
+| `ApiExceptionHandlerTest` | 5 | 409 带 skuId/限额；4xx 标题「下单失败」、5xx「流程执行失败」；校验错误按字段去重；坏 JSON 400 |
+| `InMemoryStockRepositoryTest` | 6 | 扣减要么全成要么不成；扣到 0 允许、再扣失败；restore/reset |
+| `StockServiceTest` / `PaymentGatewayTest` | 4 + 3 | 不存在商品 vs 库存不足的状态码区别；刚好等于限额放行（`>` 不是 `>=`） |
+| `OrderContextTest` / `CouponTest` / `StockItemTest` / 两个 DTO / `PaymentPropertiesTest` / 启动类 | 5 + 3 + 1 + 1 + 1 + 2 + 1 | 折扣累加且应付不为负、轨迹是快照、券码大小写不敏感、`vip` 为 null 当 false、限额兜底 5000 |
+
+节点单测的关键手法：节点从 LiteFlow 的 Slot 取上下文，`spy(new XxxComponent(dep))` 后
+`doReturn(context).when(component).getContextBean(OrderContext.class)`，就能脱离引擎直接调 `process()`。
+
+集成测试：
 
 - `OrderFlowIT`（6 条）：普通下单的节点顺序与金额、VIP 分支不打券、券满门槛才生效、
   库存不足不扣成负数、**支付被拒后库存回到 3 且下一单仍能扣**、商品不存在在 `validate` 就拦下。
 - `OrderApiIT`（5 条）：200 契约、库存不足 409 带 `available`、支付被拒 409 带 `singleLimit`、
   缺字段 400 指向字段、坏 JSON 400 而不是 500。
-- `PricingServiceTest`（4 条）：原价、VIP 九折、券门槛、未知券报错。
 
 最有价值的是 `paymentRejectedRollsBackStock`：它是第 4 节第 1 条坑的回归测试——
 删掉 `StockComponent.rollback()`，这条立即红。

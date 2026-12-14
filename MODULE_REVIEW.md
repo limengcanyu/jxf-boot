@@ -2169,6 +2169,34 @@ Mock 的用法上有一条值得记：`OrderOverviewService` 的降级分支不�
 `asura-redis`/`asura-postgresql`/`asura-mongodb` 等模块的 IT 当场红。覆盖率口径上把这个模块标注为
 "结构性偏低，由契约守卫 + 使用方 IT 共同保证"，不列入 100% 目标。
 
+#### asura-liteflow 补测（1.3.0）：单测 4 → 66 条，行覆盖 10.67% → 100%
+
+原来只有 `PricingServiceTest` 4 条，9 个流程节点、库存仓储、支付网关、流程服务、控制器、异常处理器全是零覆盖。
+本模块的特殊性在于：链路已经被 `OrderFlowIT` 跑过，但 IT 走不到的是**每个节点的失败分支**——
+"库存没扣成却打了已扣标记""支付失败仍留 payment 痕迹"这类 bug，只有把节点单独拎出来才测得到。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | 9 个节点测试（validate/price/coupon/vip/vipDiscount/stock/payment/notify/audit）、`OrderFlowServiceTest`、`OrderFlowControllerTest`、`ApiExceptionHandlerTest`、`InMemoryStockRepositoryTest`、`StockServiceTest`、`PaymentGatewayTest`、`OrderContextTest`、`CouponTest`、`StockItemTest`、两个 DTO、`PaymentPropertiesTest`、启动类 |
+| 断言重点 | 失败路径**不留痕**（库存不足不打已扣标记，否则回滚凭空加库存；支付被拒不留 payment 态）；业务异常原样抛、非业务异常才包 500；券码大小写不敏感、未达门槛减 0 不报错；支付限额用 `>` 不是 `>=` |
+| 口径变化 | 单测 4 → **66 条**；IT 11 条不变；行覆盖 32/300 → **300/300 = 100%** |
+
+节点脱离引擎的做法：节点通过 `getContextBean(OrderContext.class)` 从 LiteFlow 的 Slot 取上下文，
+`spy(new XxxComponent(dep))` 后 `doReturn(context).when(component).getContextBean(OrderContext.class)`
+即可直接调 `process()` / `processBoolean()`，不需要起 Spring、不需要跑引擎。
+
+两个 Mockito 坑：
+
+1. **varargs 的第三个参数取回来类型不定**。`FlowExecutor.execute2Resp(String, Object, Object...)`
+   在 `thenAnswer` 里 `invocation.getArgument(2, Object[].class)` 会抛
+   `Cannot cast OrderContext to Object[]`——Mockito 对"只有一个 varargs 实参"会直接返回那个对象。
+   稳妥写法是读 `getRawArguments()[2]`，再判 `instanceof Object[]` 两种都兼容。
+2. **`ObjectArrayAssert` 没有 `first()`**。`assertThat(captor.getValue()).hasSize(1).first()` 编译不过，
+   得单独 `assertThat(captor.getValue()[0])`。同理 `jsonPath(...).value(x).orDoesNotExist()` 也不成立。
+
+IT 11 条（`OrderFlowIT` 6 + `OrderApiIT` 5）全绿，不需要 Docker，跑完确认
+`docker ps -a --filter "label=org.testcontainers=true"` 为 0。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制
