@@ -42,11 +42,19 @@ org.asura.security
 
 ## 2. 启动
 
+需要一个真实 MySQL（本机 Docker 一行起一个）：
+
 ```bash
+docker run -d --name asura-mysql -p 3306:3306 \
+  -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
+
 mvn -pl asura-security -am spring-boot:run
 ```
 
-H2 内存库 + `db/schema.sql` + `db/data.sql`，启动即有一份可登录的数据，进程退出即清空。
+默认连 `jdbc:mysql://127.0.0.1:3306/asura_security`（`createDatabaseIfNotExist=true`，
+库不存在自动建），账号 `root` / `PassW0rd321`，可用 `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` 覆盖。
+`db/schema.sql` 建三张表（InnoDB + utf8mb4），`db/data.sql` 用 `INSERT ... SELECT ... WHERE NOT EXISTS`
+灌种子账号——两个脚本都幂等，重启、反复启动都不会撞主键，也不会把已注册的账号冲掉。
 
 ## 3. 接口
 
@@ -150,8 +158,11 @@ curl -s -X PUT localhost:8104/api/admin/users/bob/enabled \
 12. **校验注解光写不生效**。改造前的注册接口 `@Valid` 加在实体上，实体一个约束注解都没有，
     于是空用户名、空密码都能注册成功——数据里躺着一个 `username=''` 的账号。
     请求体用专门的 record（`RegisterRequest`），而不是复用实体。
-13. **`spring.sql.init.mode=always` 配文件式 H2 会脏**。第二次启动撞唯一键、种子用户登不上，
-    只有删掉 `./data` 才好。示例用 `jdbc:h2:mem:...`，每次启动都是干净数据。
+13. **`spring.sql.init.mode=always` 只有在脚本幂等时才安全**。内存库换进程就干净，真实库不会：
+    第二次启动如果脚本还是裸 `INSERT`，直接撞唯一键、种子账号登不上；反过来脚本用
+    `INSERT ... SELECT ... WHERE NOT EXISTS`，重复执行就只是"什么都不做"。所以本模块的
+    `db/schema.sql`（`CREATE TABLE IF NOT EXISTS`）和 `db/data.sql` 都按幂等写，
+    本地库被反复启动、被多个测试上下文共用都不会出事。
 14. **`@ExceptionHandler(Exception.class)` 兜底会把 404 变 500**，还会把内部异常消息原文回给客户端
     （改造前打到 `/api/nope` 返回 `{"message":"No static resource api/nope for request '/api/nope'."}`）。
     只翻译自己的业务异常，框架异常交给 `ResponseEntityExceptionHandler`。
@@ -182,20 +193,30 @@ GET /api/users/alice   Authorization: Bearer <token>
 ## 6. 测试
 
 ```bash
-# 单元：10 条（令牌 5 + 请求校验 5），不启 Spring
-mvn -B -pl asura-security -am test
+# 单元：77 条，不启 Spring、不连数据库，行覆盖 266/266 = 100%
+mvn -B -ntp -pl asura-security -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：16 条，随机端口 + JDK HttpClient 走完整过滤器链，不用 Docker
-mvn -B -pl asura-security -am verify -Pintegration
+# 集成：21 条，Testcontainers 起 mysql:8.4，随机端口 + JDK HttpClient 走完整过滤器链
+mvn -B -ntp -pl asura-security -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 跑完必须清掉测试容器（只清 testcontainers 标签，别动自己的库）
+docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
+
+- `SecurityFilterChainAssemblyTest`（4 条）：直接 `new HttpSecurity` 把链 build 出来，断言能构建、
+  JWT 过滤器在 `AuthorizationFilter` 之前、表单登录/Basic/登出确实被关掉、CORS 只挂 `/api/**`
+  且带凭证时不用通配符。这段代码编译期不会报错，只有真 build 一次才知道写法在 Spring Security 7 里还成立。
+- `AuthIT` / `AuthorizationIT` / `SecurityFilterChainContextIT` / `SecurityErrorResponseIT`
+  都 `extends AbstractMySQLIntegrationTest`：容器是 JVM 级单例，四个类共用同一个库，
+  种子数据靠 `data.sql` 的幂等写法保证"跑几遍都一样"。
 
 - `JwtTokenServiceTest`（5 条）：签发-解析往返、过期被拒、换密钥被拒、异地签发方被拒、载荷被篡改被拒。
   其中"过期"用负 TTL 签，比 `Thread.sleep` 赌时间可靠。
 - `RegisterRequestValidationTest`（5 条）：直接跑 Bean Validation，覆盖空用户名、非法字符、
   短密码、坏邮箱——这些规则在接口测试里通常只碰到一两条。
-- `AuthIT`（8 条）：登录返令牌与角色、密码错 401、未知用户与密码错**文案完全相同**（防枚举）、
+- `AuthIT`（8 条，真库 + 随机端口）：登录返令牌与角色、密码错 401、未知用户与密码错**文案完全相同**（防枚举）、
   禁用账号 403、注册 201 且能立刻用新账号登录并访问自己、重复注册 409、弱密码 400、坏 JSON 400。
-- `AuthorizationIT`（8 条）：无令牌 401 + `WWW-Authenticate`、坏令牌"凭据无效"、过期令牌"凭据已过期"、
+- `AuthorizationIT`（8 条，与 `AuthIT` 共用同一个容器）：无令牌 401 + `WWW-Authenticate`、坏令牌"凭据无效"、过期令牌"凭据已过期"、
   看自己 200、看别人 403（这条同时证明 `@EnableMethodSecurity` 生效）、普通用户打管理端 403、
   管理员可列表、**禁用后旧令牌仍有效但无法重新登录**（刻意断言现状，避免误以为禁用能立即踢人）。
 
@@ -215,6 +236,8 @@ mvn -B -pl asura-security -am verify -Pintegration
 7. **审计日志**：登录成功/失败、权限拒绝、账号启停都要留痕（谁、什么时候、从哪个 IP），
    但**日志里绝不能出现明文密码或完整令牌**。
 8. **`ddl-auto` 与 `sql.init` 在生产都应为 none/never**，结构变更走迁移脚本并纳入评审。
+   注意本模块的表名是 `users` / `roles` / `user_roles`——`users` 在 PostgreSQL 里是保留字，
+   迁到 Postgres 必须加引号，MySQL 下正常。
 9. **方法级鉴权的表达式要能被测试覆盖**。`@PreAuthorize` 写错时不会有编译错误，
    只会安静地"全放开"或"全拒绝"，所以每个表达式至少要有一条 200 和一条 403 的用例。
 10. **区分认证与授权的前端契约**：401 → 清凭证去登录；403 → 提示无权限，不要跳登录页。

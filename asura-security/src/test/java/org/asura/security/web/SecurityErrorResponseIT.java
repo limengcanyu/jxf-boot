@@ -13,6 +13,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.web.servlet.MockMvc;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
 
 /**
  * 过滤器链拒绝请求时的响应形状。
@@ -24,7 +25,7 @@ import org.springframework.test.web.servlet.MockMvc;
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-class SecurityErrorResponseTest {
+class SecurityErrorResponseIT extends AbstractMySQLIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;

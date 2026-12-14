@@ -5,12 +5,16 @@ spring:
   application:
     name: asura-security
   datasource:
-    # 内存库：每次启动都是干净数据。换成文件库（jdbc:h2:file:./data/xxx）再配合
-    # spring.sql.init.mode=always，第二次启动就会撞主键——示例库没必要给自己埋这个坑。
-    url: jdbc:h2:mem:security;MODE=MySQL;DATABASE_TO_UPPER=false;DB_CLOSE_DELAY=-1
-    driver-class-name: org.h2.Driver
-    username: sa
-    password: ""
+    # 默认连本地真实 MySQL（库不存在时自动建）。schema.sql / data.sql 都是幂等写法，
+    # 反复启动不会撞主键；换库只改环境变量，不改代码。
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/asura_security?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 3000
   sql:
     init:
       mode: always

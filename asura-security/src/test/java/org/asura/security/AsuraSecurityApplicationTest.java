@@ -1,8 +1,12 @@
 package org.asura.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mockStatic;
 
 import java.lang.reflect.Modifier;
+import org.mockito.MockedStatic;
+import org.springframework.boot.SpringApplication;
 import org.asura.security.config.MybatisPlusConfig;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -43,5 +47,24 @@ class AsuraSecurityApplicationTest {
         assertThat(scan.value()).containsExactly("org.asura.security.persist");
         assertThat(org.asura.security.persist.UserAccountMapper.class.getPackageName())
                 .isEqualTo(scan.value()[0]);
+    }
+
+    @Test
+    @DisplayName("main 只是把参数交给 SpringApplication.run，自己不掺业务逻辑")
+    void mainDelegatesToSpringApplication() {
+        try (MockedStatic<SpringApplication> staticRun = mockStatic(SpringApplication.class)) {
+            AsuraSecurityApplication.main(new String[]{"--server.port=0"});
+
+            staticRun.verify(() -> SpringApplication.run(any(Class.class), any(String[].class)));
+        }
+    }
+
+    @Test
+    @DisplayName("配置类可以被实例化（隐式构造器没有变成 private）")
+    void configClassesAreInstantiable() {
+        // 隐式构造器记在类声明那一行，不 new 一次覆盖率永远差 1 行
+        assertThat(new AsuraSecurityApplication()).isNotNull();
+        assertThat(new MybatisPlusConfig()).isNotNull();
+        assertThat(new org.asura.security.config.SecurityConfig()).isNotNull();
     }
 }

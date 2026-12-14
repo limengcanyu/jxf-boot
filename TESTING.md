@@ -415,11 +415,18 @@
   **读流放独立线程**（`SseTestClient` 的 reader），否则 `readLine()` 会把测试线程挂死；
   等待一律带超时断言。关键用例是 `replayMissedEventsOnReconnect`（断线后带 `Last-Event-ID` 重连，
   必须只补到错过的那条、不重复已收到的）。
-- `asura-security`：已整改完成，`JwtTokenServiceTest`（5 条单元）+ `RegisterRequestValidationTest`
-  （5 条单元）+ `AuthIT`（8 条）+ `AuthorizationIT`（8 条），可作为"认证授权"的参考样例：
+- `asura-security`：已整改完成，77 条单元（行覆盖 100%）+ 21 条 IT（`AuthIT` 8 / `AuthorizationIT` 8 /
+  `SecurityFilterChainContextIT` 2 / `SecurityErrorResponseIT` 3），可作为"认证授权"的参考样例：
+  **四个起上下文的测试全部跑在 Testcontainers 起的真实 MySQL 上**，共用一个库，
+  所以种子数据必须幂等（`INSERT ... SELECT ... WHERE NOT EXISTS`）——内存库换进程就干净，真库不会。
   单元层用**负 TTL 直接签一个过期令牌**验证过期分支，不等真实时间；校验规则单独跑
   `Validation.buildDefaultValidatorFactory()`，不启 Spring。IT 用 `RANDOM_PORT` + JDK `HttpClient`
   走完整过滤器链（401/403 的差异只有经过容器才成立，MockMvc 不经过过滤器顺序处理）。
+  装配那段最容易"编译过、运行错"的代码（`securityFilterChain(...)` 里十几个 builder 调用）
+  由 `SecurityFilterChainAssemblyTest` 直接 `new HttpSecurity` build 出来钉住：不启 Spring、不连库，
+  但真的把过滤器链装配了一遍。踩过的坑都在这条路上：Spring Security 7 的
+  `AuthorizeHttpRequestsConfigurer` 会从容器里取 `PathPatternRequestMatcher.Builder`，
+  用 mock 的 `ApplicationContext` 会一路 NPE，得给一个注册了该 bean 的 `GenericApplicationContext`。
   三个必测项：`wrongPasswordIsRejectedAsUnauthorizedWithoutLeakingUserExistence`（防用户名枚举，两种失败
   的 `detail` 必须逐字相同）、`authenticatedUserCannotReadAnotherProfile`（证明 `@EnableMethodSecurity`
   真的生效，删掉注解这条立刻变 200）、`expiredTokenIsUnauthorizedWithExpiredReason` 与

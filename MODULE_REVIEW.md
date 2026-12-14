@@ -974,6 +974,30 @@ Spring 上下文与内存库，断言绝对值第二条就废。这里踩过一�
   否则 `when(spec.query(Integer.class)).thenReturn(mapped)` 推断不出类型；
   `GeneratedKeyHolder` 的 `getKey()` 在 `getKeyList()` 为空时返回 null，正好用来覆盖"取不到自增主键"分支。
 
+#### asura-security
+
+**1.3.0 收尾（本轮）**：H2 换成真实 MySQL，单测 10 → 77 条（行覆盖 100%），IT 21 条。
+
+- **H2 → MySQL 8.4**：pom 去 `h2`、补 `asura-test`（test）；`application.yml` 从
+  `jdbc:h2:mem:security` 改为 `jdbc:mysql://127.0.0.1:3306/asura_security?createDatabaseIfNotExist=true...`，
+  账号走 `${DB_USERNAME:root}` / `${DB_PASSWORD:PassW0rd321}`；`db/schema.sql` 三张表补 `InnoDB / utf8mb4`
+  （`user_roles` 有外键，必须 InnoDB）。
+- **幂等脚本从"可选"变成"必须"**：`schema.sql` 本来就是 `CREATE TABLE IF NOT EXISTS`，
+  `data.sql` 本来就用 `INSERT ... SELECT ... WHERE NOT EXISTS`——在 H2 内存库上这只是好习惯，
+  换到真实库后它是"反复启动不炸"的唯一保证，注释里也改掉了"内存库"的措辞。
+- **两个上下文测试改名并下沉**：`SecurityFilterChainContextTest` → `SecurityFilterChainContextIT`、
+  `SecurityErrorResponseTest` → `SecurityErrorResponseIT`，与 `AuthIT` / `AuthorizationIT` 一起
+  `extends AbstractMySQLIntegrationTest`。命名按仓库约定：起 Spring 上下文的就是 IT，别再混在单测里。
+- **单测补到 100%（266/266）**：新增 `SecurityFilterChainAssemblyTest`（4 条）——直接 `new HttpSecurity`
+  把链 build 出来，覆盖 `securityFilterChain(...)` 整段（原来只靠上下文测试间接覆盖，改名 IT 后单测口径
+  掉到 91.7%）；启动类测试补 `main` 委托与隐式构造器两行（`mockStatic(SpringApplication.class)`）。
+- **写法坑（Spring Security 7）**：手工 build 链需要三个共享对象——`ServletContext`、
+  `ApplicationContext`、`PathPatternRequestMatcher.Builder`；`ApplicationContext` 用 mock 会在
+  `getBeanNamesForType(ResolvableType)`、`getBeanProvider(...)`、`PathPatternRequestMatcherBuilderFactoryBean`
+  上连续 NPE，换成一个注册了 builder bean 的 `GenericApplicationContext` 才通。
+- **IT 结果**：21 条全绿，容器已清（`docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")`
+  → 0 个；用户容器 `yc-*` / `yichen-*` 未动）。
+
 以下是 1.2.x 周期的重写记录（H2 方案已被上面这轮替换，保留作为演进过程）。
 
 原状是**能启动、零接口、零查询**：主代码 80 行（启动类 19 行 + 空 POJO `SysUser` 15 行），

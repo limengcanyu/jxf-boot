@@ -11,6 +11,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
 
 /**
  * 登录与注册。
@@ -19,7 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 不经过 Spring Security 的默认 403。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class AuthIT {
+class AuthIT extends AbstractMySQLIntegrationTest {
 
     @LocalServerPort
     private int port;

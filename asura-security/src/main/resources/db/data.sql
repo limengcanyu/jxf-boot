@@ -1,5 +1,6 @@
 -- 种子数据用 "INSERT ... SELECT ... WHERE NOT EXISTS" 保持幂等：
--- 同一个内存库被多个测试上下文复用时，重复执行不会撞唯一键。
+-- 同一个真实库被应用启动、多个测试上下文复用时，重复执行不会撞唯一键
+-- （MySQL 没有 H2 那种"换进程就干净"的特性）。
 -- 两个账号的明文密码都是 password123，哈希由 BCrypt(cost=10) 生成。
 
 INSERT INTO roles (name, description)

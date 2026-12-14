@@ -12,6 +12,7 @@ import org.springframework.security.web.FilterChainProxy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import jakarta.servlet.Filter;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
 
 /**
  * 装配起来的过滤器链是否真的按设计工作。
@@ -21,7 +22,7 @@ import jakarta.servlet.Filter;
  * 具体放行/拒绝规则交给 {@code AuthorizationIT} 端到端验证。</p>
  */
 @SpringBootTest
-class SecurityFilterChainContextTest {
+class SecurityFilterChainContextIT extends AbstractMySQLIntegrationTest {
 
     @Autowired
     private SecurityFilterChain securityFilterChain;

@@ -104,7 +104,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-security` | Spring Security 7 | JWT 登录（HS512 + issuer 校验）、URL 级与方法级双重鉴权、401/403 分开返回 problem+json（端口 8104） |
+| `asura-security` | Spring Security 7、MySQL 8 | JWT 登录（HS512 + issuer 校验）、URL 级与方法级双重鉴权、401/403 分开返回 problem+json（端口 8104） |
 | `asura-jwt` | JJWT 0.13、java-jwt、jwks-rsa | JWT 签发/校验、JWKS 公钥校验；HS256 与 RS256 各一套工具类，claim 名走常量（端口 8189，`dev` profile） |
 | `asura-admin` | Spring Boot Admin 4.1.6 | 监控端与被监控端一个模块打两个 jar（端口：监控端 8158 走 HTTP Basic，被监控端 8159） |
 

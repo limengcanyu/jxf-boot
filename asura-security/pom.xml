@@ -51,18 +51,19 @@
             <scope>runtime</scope>
         </dependency>
 
-        <!-- 演示库：内存 H2，每次启动都是干净数据 -->
-        <dependency>
-            <groupId>com.h2database</groupId>
-            <artifactId>h2</artifactId>
-            <scope>runtime</scope>
-        </dependency>
-
-        <!-- 生产 profile 用，运行时才需要 -->
+        <!-- 运行时才需要；演示库与生产库都是 MySQL -->
         <dependency>
             <groupId>com.mysql</groupId>
             <artifactId>mysql-connector-j</artifactId>
             <scope>runtime</scope>
+        </dependency>
+
+        <!-- Testcontainers 基类（AbstractMySQLIntegrationTest） -->
+        <dependency>
+            <groupId>io.github.jiangxingfeng</groupId>
+            <artifactId>asura-test</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
         </dependency>
 
         <dependency>

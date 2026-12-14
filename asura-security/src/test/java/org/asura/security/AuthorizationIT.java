@@ -17,6 +17,7 @@ import java.util.Date;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
 
 /**
  * 授权：URL 级规则（/api/admin/**）+ 方法级规则（@PreAuthorize）。
@@ -25,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 这条区分一错，前端就无法决定"去登录"还是"提示无权限"。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class AuthorizationIT {
+class AuthorizationIT extends AbstractMySQLIntegrationTest {
 
     @LocalServerPort
     private int port;
