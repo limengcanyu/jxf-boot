@@ -196,4 +196,40 @@ class RAGServiceImplTest {
         });
         return list;
     }
+
+    // ------------------------------------------------------------ 异常分支
+
+    @Test
+    @DisplayName("模型返回 null 内容：抛 IllegalStateException，由外层转成\"查询失败\"")
+    void nullModelAnswerIsRejected() {
+        when(modelProvider.getIfAvailable()).thenReturn(chatModel);
+        when(chatModel.getOptions()).thenReturn(ChatOptions.builder().build());
+        when(chatModel.call(any(Prompt.class))).thenReturn(
+                new ChatResponse(List.of(new Generation(new AssistantMessage((String) null)))));
+        service.initChatClient();
+
+        // ask() 内部 catch 住并拼成"查询失败: 模型返回了空内容"
+        assertThat(service.ask("问题")).contains("查询失败").contains("模型返回了空内容");
+    }
+
+    @Test
+    @DisplayName("带上下文时检索失败同样降级为\"查询失败\"，且不落库")
+    void contextQueryFailureIsWrapped() {
+        when(memoryMapper.selectByConversationId("c-9")).thenReturn(new ArrayList<>());
+        when(vectorStore.similaritySearch(any(SearchRequest.class)))
+                .thenThrow(new IllegalStateException("vector store down"));
+
+        assertThat(service.askWithContext("问题", "c-9"))
+                .contains("查询失败").contains("vector store down");
+        org.mockito.Mockito.verify(memoryMapper, never()).insert(any(ConversationMemory.class));
+    }
+
+    @Test
+    @DisplayName("历史记录为 null 时不 NPE，按无历史处理")
+    void nullHistoryIsTreatedAsEmpty() {
+        withChatModel("收到。");
+        when(memoryMapper.selectByConversationId("c-null")).thenReturn(null);
+
+        assertThat(service.askWithContext("问题", "c-null")).isEqualTo("收到。");
+    }
 }

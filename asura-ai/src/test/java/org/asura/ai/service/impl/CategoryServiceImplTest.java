@@ -132,4 +132,16 @@ class CategoryServiceImplTest {
         c.setSortOrder(sortOrder);
         return c;
     }
+
+    @Test
+    @DisplayName("getAllCategories / getCategoryById 直接委托给 mapper")
+    void readsDelegateToMapper() {
+        DocumentCategory c = category("c-9", "合同", null, 9);
+        when(categoryMapper.selectList(isNull())).thenReturn(new ArrayList<>(List.of(c)));
+        when(categoryMapper.selectById("c-9")).thenReturn(c);
+
+        assertThat(service.getAllCategories()).containsExactly(c);
+        assertThat(service.getCategoryById("c-9")).isSameAs(c);
+        assertThat(service.getCategoryById("missing")).isNull();
+    }
 }

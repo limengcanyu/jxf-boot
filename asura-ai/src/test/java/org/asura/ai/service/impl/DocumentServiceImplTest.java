@@ -349,4 +349,15 @@ class DocumentServiceImplTest {
         c.setContent(content);
         return c;
     }
+
+    @Test
+    @DisplayName("getAllDocuments 直接全表查（不分页）")
+    void getAllDocumentsQueriesTable() {
+        java.util.List<org.asura.ai.entity.Document> all =
+                java.util.List.of(new org.asura.ai.entity.Document());
+        org.mockito.Mockito.when(documentMapper.selectList(org.mockito.ArgumentMatchers.isNull()))
+                .thenReturn(all);
+
+        assertThat(service.getAllDocuments()).isSameAs(all);
+    }
 }

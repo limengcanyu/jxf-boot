@@ -3,6 +3,7 @@ package org.asura.ai.controller;
 import org.asura.ai.entity.DocumentCategory;
 import org.asura.ai.security.JwtTokenProvider;
 import org.asura.ai.service.CategoryService;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -118,5 +119,18 @@ class CategoryControllerTest {
                 .andExpect(status().isNoContent());
 
         verify(categoryService).deleteCategory("c-1");
+    }
+
+    @Test
+    @DisplayName("按 id 查得到返回 200，查不到返回 404")
+    void getByIdDistinguishesFoundFromMissing() throws Exception {
+        when(categoryService.getCategoryById("c-1")).thenReturn(category("c-1", "技术"));
+        when(categoryService.getCategoryById("missing")).thenReturn(null);
+
+        mvc.perform(get("/api/categories/c-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("技术"));
+        mvc.perform(get("/api/categories/missing"))
+                .andExpect(status().isNotFound());
     }
 }

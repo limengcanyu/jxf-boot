@@ -220,4 +220,55 @@ class DocumentProcessingServiceImplTest {
                 .containsEntry(DocumentProcessingServiceImpl.META_DOCUMENT_ID, "doc-5")
                 .containsEntry(DocumentProcessingServiceImpl.META_CHUNK_INDEX, 0);
     }
+
+    // ---------- 分支路由 ----------
+
+    @Test
+    @DisplayName("docx 走 Tika：内容按文本解析出来，并补上 filename 元数据")
+    void officeBranchUsesTika() {
+        // Tika 按内容而非扩展名识别，纯文本换个 docx 后缀也能解析，正好验证路由而不是真去造 OOXML
+        MockMultipartFile docx = new MockMultipartFile(
+                "file", "合同.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "甲方乙方".getBytes());
+
+        List<Document> parsed = service.processFile(docx);
+
+        assertThat(parsed).hasSize(1);
+        assertThat(parsed.get(0).getText()).contains("甲方乙方");
+        assertThat(parsed.get(0).getMetadata()).containsEntry("filename", "合同.docx");
+    }
+
+    @Test
+    @DisplayName("pdf 走 PDFBox：空白页解析出来，且不抛异常")
+    void pdfBranchUsesPdfBox() throws IOException {
+        byte[] bytes;
+        try (org.apache.pdfbox.pdmodel.PDDocument doc = new org.apache.pdfbox.pdmodel.PDDocument();
+             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            doc.addPage(new org.apache.pdfbox.pdmodel.PDPage());
+            doc.save(out);
+            bytes = out.toByteArray();
+        }
+        MockMultipartFile pdf = new MockMultipartFile("file", "空白.pdf", "application/pdf", bytes);
+
+        assertThat(service.processFile(pdf)).isNotNull();
+    }
+
+    @Test
+    @DisplayName("坏 pdf：解析器抛异常而不是静默返回空，上传接口能看见失败")
+    void brokenPdfFailsLoudly() {
+        MockMultipartFile pdf = new MockMultipartFile("file", "坏文件.pdf", "application/pdf", "not a pdf".getBytes());
+
+        assertThatThrownBy(() -> service.processFile(pdf)).isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
+    @DisplayName("解析器返回空列表（不是空字符串）：直接返回 0，不落表")
+    void emptyParseResultStoresNothing() {
+        DocumentProcessingServiceImpl spied = spy(service);
+        doReturn(List.of()).when(spied).processFile(any(MultipartFile.class));
+
+        assertThat(spied.processAndStore(file("none.txt", ""), "doc-6")).isZero();
+        verify(chunkMapper, never()).insert(any(DocumentChunk.class));
+        verify(vectorStore, never()).add(anyList());
+    }
 }

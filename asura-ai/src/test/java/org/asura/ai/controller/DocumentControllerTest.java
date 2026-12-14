@@ -5,12 +5,14 @@ import org.asura.ai.dto.AdvancedSearchRequest;
 import org.asura.ai.entity.Document;
 import org.asura.ai.security.JwtTokenProvider;
 import org.asura.ai.service.DocumentService;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -18,6 +20,7 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -162,5 +165,50 @@ class DocumentControllerTest {
                         .contentType("application/json")
                         .content("{\"filename\":\"b.txt\"}"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("批量上传：多文件一次性交给 service，返回列表长度与文件数一致")
+    void batchUploadPassesAllFiles() throws Exception {
+        MockMultipartFile a = new MockMultipartFile("files", "a.txt", "text/plain", "a".getBytes());
+        MockMultipartFile b = new MockMultipartFile("files", "b.txt", "text/plain", "b".getBytes());
+        when(documentService.batchUploadDocuments(any(), isNull()))
+                .thenReturn(List.of(document(), document()));
+
+        mockMvc.perform(multipart("/api/documents/upload/batch").file(a).file(b))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2));
+
+        ArgumentCaptor<List<MultipartFile>> captor = ArgumentCaptor.forClass(List.class);
+        verify(documentService).batchUploadDocuments(captor.capture(), isNull());
+        assertThat(captor.getValue()).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("更新成功返回 200 与库里那份，而不是请求体")
+    void updateReturnsStoredDocument() throws Exception {
+        Document stored = document();
+        stored.setTitle("改过的标题");
+        when(documentService.updateDocument(eq("doc-1"), any(Document.class))).thenReturn(stored);
+
+        mockMvc.perform(put("/api/documents/doc-1")
+                        .contentType("application/json")
+                        .content("{\"title\":\"改过的标题\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.title").value("改过的标题"));
+    }
+
+    @Test
+    @DisplayName("关键字搜索走分页，keyword 原样透传（不 trim、不转义）")
+    void keywordSearchPassesThrough() throws Exception {
+        when(documentService.searchDocuments("100% 合同", 1, 5))
+                .thenReturn(new PageResponse<>(List.of(document()), 1L, 1, 5));
+
+        mockMvc.perform(get("/api/documents/search")
+                        .param("keyword", "100% 合同")
+                        .param("page", "1")
+                        .param("size", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value("doc-1"));
     }
 }

@@ -225,4 +225,15 @@ class AuthServiceImplTest {
         user.setEmail(email);
         return user;
     }
+
+    @Test
+    @DisplayName("getCurrentUser：从 SecurityContext 取用户名再回表，不缓存")
+    void getCurrentUserReadsFromSecurityContext() {
+        authenticateAs("alice");
+        User stored = userWith("alice", "hash", "alice@example.com");
+        org.mockito.Mockito.when(userMapper.selectByUsername("alice")).thenReturn(stored);
+
+        assertThat(service.getCurrentUser()).isSameAs(stored);
+        org.mockito.Mockito.verify(userMapper).selectByUsername("alice");
+    }
 }

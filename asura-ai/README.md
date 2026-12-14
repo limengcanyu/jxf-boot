@@ -2,7 +2,8 @@
 
 一个 RAG 问答服务的**骨架示例**：文档上传 → 解析切块 → 落库 + 进检索索引 → 提问时先检索再拼提示词。
 
-端口 `8132`，HSQLDB 内存库（启动即建表灌种子数据），无外部依赖即可跑起来。
+端口 `8132`，数据落在**本机真实 MySQL 8**（库名 `asura_ai`，启动时按 `db/schema.sql` + `db/data.sql` 建表灌种子，脚本幂等）。
+需要先有一个 MySQL（本机 Docker 起一个即可，见第 3 节），不再用内存库冒充数据库。
 
 先说清楚边界：**这里的"向量库"是内存里的关键词匹配，不是真向量检索**。
 原因写在下面第 6 节第 1 条。把它当"RAG 的骨架 + Spring AI 的接线示例"看，不要当"向量检索范例"。
@@ -33,19 +34,34 @@ asura-ai
 ├── service/ + impl/ 业务
 └── resources/
     ├── application.yaml
-    ├── db/          schema-hsqldb.sql / data-hsqldb.sql
+    ├── db/          schema.sql / data.sql（MySQL 方言，幂等）
     └── mapper/      Document / User / OperationLog 的 XML
 http/                IDE 直接可跑的请求样例（不在 src 下，不会打进 jar）
 ```
 
 ## 3. 启动
 
+先起一个 MySQL（本机已有 MySQL 直接跳过；没有就用 Docker）：
+
+```bash
+docker run -d --name asura-ai-mysql -p 3306:3306 \
+  -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
+```
+
+再打包启动：
+
 ```bash
 mvn -B -pl asura-ai -am -DskipTests=true clean package
 java -jar asura-ai/target/asura-ai-1.3.0-SNAPSHOT.jar
 ```
 
-不需要任何环境变量。要看健康检查：
+默认连 `127.0.0.1:3306/asura_ai`（库不存在会自动建），账号 `root` / `PassW0rd321`。
+换库改环境变量即可：`DB_URL` / `DB_USERNAME` / `DB_PASSWORD`。
+
+同步注意：`spring.sql.init.mode=always`，每次启动都会执行 `db/schema.sql` 和 `db/data.sql`，
+两个脚本都写成幂等（`CREATE TABLE IF NOT EXISTS` + `INSERT IGNORE`），重启不会清数据、也不会重复灌种子。
+
+要看健康检查：
 
 ```bash
 curl localhost:8132/actuator/health   # {"groups":["liveness","readiness"],"status":"UP"}
@@ -109,7 +125,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" localhost:8132/api/auth/logout
 每一块既进 `document_chunks` 表，也进索引，两边用**同一个 id**。这样检索命中后能按 id 回查原文，
 删文档时也能凭 id 精确地把索引里的条目清掉。
 
-**大字段不要跟着列表走。** `documents.content` 是 CLOB，`@JsonIgnore` 掉，
+**大字段不要跟着列表走。** `documents.content` 是 LONGTEXT，`@JsonIgnore` 掉，
 单独开 `GET /{id}/content`（`text/plain`）。否则一次分页查询可能带出几百 KB 正文。
 
 **密码字段只进不出。** `@JsonProperty(access = WRITE_ONLY)`：注册/改密能传进来，

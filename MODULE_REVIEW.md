@@ -4466,6 +4466,59 @@ CI 卡 `--fail-under 75`（现值 76.43%，留 1.4 个点容忍执行顺序抖�
 | 模块行覆盖 | 20.44% → **92.23%**（807/875） |
 | 全仓单测 | 64 个模块 / 1015 条，零失败，BUILD SUCCESS（见 4.27） |
 
+### 4.26.1 asura-ai 收尾（1.3.0）：HSQLDB 换真实 MySQL，覆盖率 92.23% → 100%
+
+#### 为什么这轮必须换库
+
+`asura-ai` 的 mapper XML 通篇是 MySQL 方言（`LIMIT #{offset}, #{size}`、`CONCAT('%',#{keyword},'%')`、
+`ORDER BY timestamp`），数据源却挂在 HSQLDB 内存库上。HSQLDB 方言宽容，于是这套 SQL **从没在真库上跑过一次**，
+4.26 的 92.23% 全是 mock 出来的"服务层覆盖"，对 SQL 正确性零保证。
+
+换到真实 MySQL 8 后一次暴露三处缺陷，都是"只在真库才报"的类型：
+
+| 缺陷 | 内存库为什么掩盖了它 | 修法 |
+| :--- | :--- | :--- |
+| 建表脚本用 `CLOB` 类型 | HSQLDB 有 `CLOB`；MySQL 8 不认 | 文本列统一 `TEXT` / `LONGTEXT` |
+| `conversation_memory` 少收尾 `);` | HSQLDB 容忍脚本末尾缺分号 | 补齐 |
+| `operation_log` 表压根没建 | 没有 IT，`selectByUserId` / `selectByOperation` 从没被真执行过 | 补建表 + `idx_operation_log_user` / `idx_operation_log_op` |
+
+#### 改动
+
+| 文件 | 改动 |
+| :--- | :--- |
+| `pom.xml` | 去 `hsqldb`；加 `mysql-connector-j`(runtime) + `asura-test`(test) |
+| `application.yaml` | 数据源改 `${DB_URL:jdbc:mysql://127.0.0.1:3306/asura_ai?...}`，账号走 `DB_USERNAME`/`DB_PASSWORD`；`sql.init.mode=always`，脚本指向 `db/schema.sql` / `db/data.sql` |
+| `db/schema-hsqldb.sql` → `db/schema.sql` | MySQL 方言重写：六张表统一 `InnoDB`+`utf8mb4`，`CREATE TABLE IF NOT EXISTS`，补 `operation_log`，补 `idx_documents_created_at`、`idx_chunks_document(document_id,chunk_index)`、`idx_memory_conversation(conversation_id,created_at)` |
+| `db/data-hsqldb.sql` → `db/data.sql` | 改 `INSERT IGNORE` 多行 VALUES，固定主键（`doc-001…005`、`chunk-001…010`），重启不重复灌 |
+| `mapper/DocumentMapperIT`（新增） | 5 条，`extends AbstractMySQLIntegrationTest`，真 MySQL 上验 `searchByKeyword`/`countByKeyword`/`selectByPage`/`countByCategory` + `UserMapper`/`OperationLogMapper` |
+
+#### 单测补到 100%
+
+92.23% 剩下的 68 行分两类补：
+
+| 类别 | 补法 |
+| :--- | :--- |
+| 结构性缺口（DTO setter、实体 setter/getter、启动类隐式构造器） | `PageResponseTest`、`EntitySerializationTest`（顺带钉住 `Document.content` 不序列化、`User.password` 只进不出）、`AsuraAiAgentApplicationTest`（`main` 委托 + `@MapperScan` 包名） |
+| 真分支（pdf/office 解析、401 三种成因、模型返回 null、检索失败降级、分页/批量上传/更新成功分支） | 分别补进已有测试类；pdf 用 PDFBox 现场造一个空白页 PDF，docx 用"纯文本换后缀"让 Tika 按内容识别 |
+
+结果：**166 条单测 / 875 行 = 100.00%**，比 4.26 的 133 条 +33 条。
+
+#### IT 隔离的坑
+
+`selectByPage` 没有 keyword 过滤，最初用"全局最新 3 条"做断言：单独跑绿、整类跑红——
+同容器里别的用例在 `@BeforeEach` 造的数据按 `created_at` 插队进来。
+修法：每个用例先插一个专属 `DocumentCategory`（`cat-kwXXXX`），文档挂在它下面，
+`selectByPage` / `countByCategory` 都按这个 `categoryId` 收窄范围。5 条全绿。
+
+#### 验证
+
+| 项 | 结果 |
+| :--- | :--- |
+| 模块单测 | 166 条全绿，`LINE 875/875 = 100.00%` |
+| 模块 IT | `DocumentMapperIT` 5 条全绿（Testcontainers `mysql:8.4`，37s） |
+| 容器清理 | 跑完 `docker ps -a --filter "label=org.testcontainers=true"` 为 0，用户容器（`asura-mysql`/`yc-*`/`yichen-*`）未动 |
+| 结构/端口校验 | `check-module-structure.sh asura-ai` 合规；`check-doc-ports.sh` 通过 |
+
 ### 4.27 全仓回归：1015 条单测零失败（已完成）
 
 补完 `asura-ai` 之后跑一次全仓单测，确认 DTO 字段类型、控制器签名这些改动没有波及其他模块：

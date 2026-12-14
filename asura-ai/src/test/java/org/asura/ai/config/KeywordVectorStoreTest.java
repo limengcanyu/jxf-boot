@@ -1,5 +1,6 @@
 package org.asura.ai.config;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
@@ -68,5 +69,46 @@ class KeywordVectorStoreTest {
     @Test
     void emptyStoreReturnsEmptyList() {
         assertThat(store.similaritySearch(SearchRequest.builder().query("任意").topK(5).build())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("按过滤表达式删除是空实现：不抛异常、也不误删数据")
+    void deleteByFilterExpressionIsNoop() {
+        store.add(List.of(new Document("保留我")));
+
+        store.delete((org.springframework.ai.vectorstore.filter.Filter.Expression) null);
+
+        assertThat(store.similaritySearch(org.springframework.ai.vectorstore.SearchRequest.builder()
+                .query("保留").topK(5).build())).isNotEmpty();
+    }
+
+    @Test
+    @DisplayName("空查询/空白查询得 0 分，不会命中任何文档")
+    void blankQueryMatchesNothing() {
+        store.add(List.of(new Document("人工智能白皮书")));
+
+        assertThat(store.similaritySearch(org.springframework.ai.vectorstore.SearchRequest.builder()
+                .query("   ").topK(5).build())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("标点分隔的词逐个参与打分，空片段被跳过")
+    void punctuationSeparatedWordsAreScoredIndividually() {
+        store.add(List.of(new Document("机器学习和人工智能的关系")));
+
+        // 逗号+空格切出两个词，其中一个是空片段
+        assertThat(store.similaritySearch(org.springframework.ai.vectorstore.SearchRequest.builder()
+                .query("机器学习,  人工智能").topK(5).build())).isNotEmpty();
+    }
+
+    @Test
+    @DisplayName("前导标点切出的空片段被跳过，同义词也算命中")
+    void skipsEmptyTokenAndScoresSynonyms() {
+        store.add(List.of(new Document("人工智能白皮书")));
+
+        // ",AI" 以逗号开头：切出 ["", "AI"]，第一个空片段走 continue；
+        // "AI" 在正文里不存在，但同义词表映射到"人工智能"，靠这一条加分才命中
+        assertThat(store.similaritySearch(org.springframework.ai.vectorstore.SearchRequest.builder()
+                .query(",AI").topK(5).build())).isNotEmpty();
     }
 }

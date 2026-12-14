@@ -18,15 +18,22 @@ spring:
       # 要真接模型：设 SPRING_AI_MODEL_CHAT=deepseek 且 SPRING_AI_DEEPSEEK_API_KEY=sk-xxx。
       chat: ${SPRING_AI_MODEL_CHAT:none}
   datasource:
-    driver-class-name: org.hsqldb.jdbcDriver
-    url: jdbc:hsqldb:mem:asura_ai_agent;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
-    username: sa
-    password:
+    # 默认连本地真实 MySQL（库不存在自动建）。早先是内存 HSQLDB：进程一退数据就没了，
+    # 而 mapper 里写的却是 MySQL 方言（LIMIT offset,size / CONCAT），等于从没在真库上验证过。
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/asura_ai?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 3000
   sql:
     init:
+      # schema.sql / data.sql 都是幂等写法（IF NOT EXISTS / INSERT IGNORE），重复执行不清数据
       mode: always
-      schema-locations: classpath:db/schema-hsqldb.sql
-      data-locations: classpath:db/data-hsqldb.sql
+      schema-locations: classpath:db/schema.sql
+      data-locations: classpath:db/data.sql
 
 mybatis-plus:
   configuration:

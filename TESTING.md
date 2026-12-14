@@ -553,7 +553,8 @@
   只做过滤、不删条目时后者照样通过，测不出问题。
   另记一条实测：WebClient 的 `bodyValue(String)` **不会自动带 `Content-Type`**，期望 400 的用例会先撞上 415。
 
-- `asura-ai`：Web 切片 + 纯单元两层，共 27 条，不启 Spring Boot 全上下文。三条值得记住的：
+- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**166 条单测 / 875 行 = 100%**（1.3.0 从 20.44% 补上来），
+  另有 `DocumentMapperIT` 5 条跑在 Testcontainers MySQL 上。三条值得记住的：
   ①**`@WebMvcTest` 会把 `Filter` 类型的 `@Component` 一起捞进容器**。`JwtAuthenticationFilter` 因此被加载，
   而它的依赖 `JwtTokenProvider` 不在切片里，整批用例报 `No qualifying bean`（不是断言失败，是上下文起不来）。
   处理是 `@MockitoBean` 掉 provider + `@AutoConfigureMockMvc(addFilters = false)`，认证本来也不是这一层的测试目标。
@@ -564,6 +565,16 @@
   优先在换行断 / 换行太靠前就不切"，这四条里有三条是端到端看不出来的。
   另外 `JwtAuthenticationFilterTest` 用 `MockHttpServletRequest` + `MockFilterChain` 验证"测试 token 开关默认关闭"，
   这类安全开关必须有测试兜住，否则一次误改就是生产漏洞。
+
+  ④（1.3.0 换真实库时新增）**内存库会替你兜住 SQL 错误，所以"测试全绿"不等于"SQL 能跑"**。
+  `asura-ai` 原来用 HSQLDB，mapper XML 里写的却是 MySQL 方言（`LIMIT #{offset}, #{size}`、`CONCAT('%',#{kw},'%')`），
+  换到真实 MySQL 后一次暴露三处：`CLOB` 不是 MySQL 类型（改 `TEXT`/`LONGTEXT`）、
+  建表脚本最后一张表少了收尾 `);`（HSQLDB 宽容、MySQL 直接语法错）、
+  以及 `operation_log` 表压根没建而 `OperationLogMapper` 一直在查它（一查就 `BadSqlGrammar`）。
+  口径固定：**mapper XML 用什么方言，测试就必须跑在什么库上**，H2/HSQLDB 只适合当"语法无关"的纯单元替身。
+  ⑤**没有 keyword 过滤的分页查询，不能拿"全局最新 N 条"做断言**。`selectByPage` 只按 `created_at DESC` 排，
+  单独跑绿、整类跑红——别的用例在 `@BeforeEach` 里造的数据插队了。修法是每个用例先插一个专属分类，
+  再用 `categoryId` 把查询范围圈住；靠"用例之间互不干扰"的默契，在共享容器下迟早失效。
 
 - `asura-mybatis-plus`：15 条单元 + 13 条集成（`UserCrudIT` 10 + `MapperGuardIT` 3），真起端口跑完整
   Controller → Service → 仓储 → H2 链路。两条值得记住的：
@@ -686,9 +697,9 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 1. **只许抬，不许降**。门槛低于现值 1~2 个点即可，留出执行顺序带来的抖动余量，
    不要卡在现值上——那会让 CI 变成抽奖。
-2. **抬门槛前先把薄弱的补上**，而不是先改数字。当前最该动的是 `asura-ai`（866 行，20.44%），
-   其余低于 60% 的只剩 `asura-test`(5.20%，测试支撑库，被别的模块继承才有执行，结构性偏低)、
-   `asura-resilience`(58.82%)。`asura-camunda` 已从 19.93%、`asura-temporal` 已从 44.37% 补到 100%（1.3.0）。
+2. **抬门槛前先把薄弱的补上**，而不是先改数字。`asura-ai` 已从 20.44% 补到 100%（1.3.0），
+   当前低于 60% 的只剩 `asura-test`(5.20%，测试支撑库，被别的模块继承才有执行，结构性偏低)、
+   `asura-resilience`(58.82%)、`asura-batch`（下轮待换真实库）。`asura-camunda` 已从 19.93%、`asura-temporal` 已从 44.37% 补到 100%（1.3.0）。
 
 ### 加了覆盖率之后暴露的第一个问题：时间敏感测试
 
