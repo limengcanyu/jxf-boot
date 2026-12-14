@@ -215,12 +215,19 @@
   properties 直接按 UTF-8 读出来断言 key 集合一致、不含问号——这三份文件坏掉的时候，
   接口照样返回 200，只是内容是 `??`，启动校验也是绿的；语言优先级用 `MockHttpServletRequest`
   覆盖参数/请求头/`q=0`/默认值，比起服务 curl 更准。
-- `asura-netty`：已整改完成，`JsonUtilsTest`(5) + `NameRouteHandlerTest`(7) + `NettyPropertiesTest`(5)
-  单元，`NettyRoundTripIT`(4) 集成。可作**`EmbeddedChannel` 测 pipeline** 的参考样例：
-  路由责任链不用开端口、不用等网络，`EmbeddedChannel` 里 `writeInbound` 一条消息，
-  就能断言"谁处理了、回了什么、连接还活着没有"。这个模块的两个真实故障——
-  回包后误关连接导致长连接第二次静默失败、非法报文打断整条 pipeline——
-  都是靠 `EmbeddedChannel` 一条断言钉住的，起服务看日志只能靠猜。
+- `asura-netty`：已整改完成，56 条纯单元（行覆盖 188/190 = 98.95%，仅 `main` 未测）+ 4 条集成
+  （`NettyRoundTripIT`，端口 19023），可作为**用 `EmbeddedChannel` 测 Netty pipeline** 与
+  **连接生命周期（复用/重连/必关）** 的参考样例。关键点：①`EmbeddedChannel` 不能直接吃
+  `ChannelInitializer`——要 `new EmbeddedChannel()` 后 `mock(SocketChannel.class)`，让 `pipeline()`
+  返回真实 pipeline，再直接调 `initChannel`，否则 pipeline 里只剩 tail、断言拿到空列表；
+  ②Netty 4.2 的 `checkException()` 返回 `void`（4.1 是泛型），用 `assertThatCode(channel::checkException)`；
+  `readInbound()/readOutbound()` 是 `<T> T`，直接喂 `assertThat` 会撞重载歧义，先落成 `Object`；
+  ③连接管理靠 mock `Channel` 钉语义：`Attribute.set` 是 void（用 `doAnswer`），`thenReturn(helper())`
+  里再 stubbing 会 `UnfinishedStubbing`（用 `mock(ChannelFuture.class, invocation -> ...)`）；
+  ④**回包后不关连接**是这个模块最容易复发的问题——临时连接的 `/netty/send` 靠调用方关、
+  长连接保持，测试里"连发两条只有一次 connect"就是这条规则的守卫；
+  ⑤应用启动测试必须用 `.run("--netty.server.port=...")` 而不是 `.properties(...)`，
+  后者优先级低于 `application.yml`，会静默回落 8023 撞上本机实例。
 - `asura-code-executor`：已整改完成，`ClassNameResolverTest`(12) + `JavaCodeValidatorTest`(9) + `JavaSourceRunnerTest`(6) + `CodeExecutorPropertiesTest`(4) 单元，`ExecuteEndpointIT`(7) + `ExecuteDisabledIT`(2) 集成。可作**必须真跑外部进程 + 开关关闭态**的参考样例：
   子进程那几条断言不能 mock——编译要真 `javac`、超时要真 `destroyForcibly`、截断要真过管道，mock 掉 `ProcessBuilder` 只能证明"调用了 start"；`Thread.currentThread().isAlive()` 和随后再打一次接口，才证明被杀的是子进程而不是 JVM。`ExecuteDisabledIT` 用默认配置断言`/code` 返回 **404**，这一条同时钉住了"开关真的生效"和"兜底异常处理器没把 `NoResourceFoundException` 吞成 500"——整改前这里正是 500。
 - `asura-fastexcel`：已整改完成，66 条纯单元（行覆盖 405/408 = 99.26%，3 行不可达）+ 10 条集成

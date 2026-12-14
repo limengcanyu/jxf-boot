@@ -58,6 +58,19 @@ class JsonUtilsTest {
     }
 
     @Test
+    @DisplayName("序列化失败也抛 IllegalArgumentException，异常里带对象内容")
+    void toJsonFailureCarriesValue() {
+        // 自引用对象：Jackson 会报 "Direct self-reference leading to cycle"，
+        // 这条路径原来被包成裸 RuntimeException，外层只能看到一句 "object to json exception"
+        SelfReferring cyclic = new SelfReferring();
+
+        assertThatThrownBy(() -> JsonUtils.toJson(cyclic))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("序列化失败")
+                .hasMessageContaining("SelfReferring");
+    }
+
+    @Test
     @DisplayName("withAddress 不改原对象")
     void withAddressIsCopy() {
         UserMessage original = new UserMessage("王五", 21);
@@ -67,5 +80,13 @@ class JsonUtilsTest {
         assertThat(original.address()).isNull();
         assertThat(withAddress.address()).isEqualTo("上海市宝山区");
         assertThat(withAddress.name()).isEqualTo("王五");
+    }
+
+    /** 只为触发序列化失败 */
+    public static final class SelfReferring {
+
+        public SelfReferring getSelf() {
+            return this;
+        }
     }
 }

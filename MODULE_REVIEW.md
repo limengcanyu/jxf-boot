@@ -2367,6 +2367,46 @@ IT 6 条（`RequestMonitorIT`，`TestRestTemplate` + 随机端口）复跑全绿
 IT 10 条（`ExcelImportIT` 7 + `ExportIT` 3）复跑全绿。本模块**不启任何容器**，
 `docker ps -a --filter "label=org.testcontainers=true" -q` 全程为 0，未触碰用户容器。
 
+#### asura-netty 补测（1.3.0）：单测 17 → 56 条，行覆盖 29.47% → 98.95%
+
+原状：17 条单测、56/190 行能跑到。缺口集中在**连接生命周期**和**启停接线**——
+`NettyClientConnection` 125 行、`NettyServerBootstrap`/`NettyServerConfig`/`NettyClientConfig`
+三件套 114 行、`NettyClientController` 73 行几乎全空。这几处恰好是本模块过去两个真实故障
+（长连接第二次起静默失败、改 yml 端口无效）的所在地，所以本轮**不改主代码**，只把语义钉进测试。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `client/NettyClientHandlerTest`(6)、`client/NettyClientConnectionTest`(7)、`client/NettyClientInitializerTest`(2)、`client/NettyClientConfigTest`(1)、`server/NettyServerInitializerTest`(3)、`server/NettyServerBootstrapTest`(3)、`server/NettyServerConfigTest`(2)、`server/JsonMessageDecoderTest`(3)、`server/NameRouteHandlerFailureTest`(3)、`controller/NettyClientControllerTest`(5)、`dto/SendResultTest`(2)、`AsuraNettyApplicationTest`(1)；`JsonUtilsTest` 5 → 6 |
+| 断言重点 | 临时连接失败也必关；长连接复用（连发两条只有一次 `connect`）；发送失败/连不上各重连一次；启动连不上只 warn；超时 504 / 打断 503 且保留中断标记 / 断连 502 带根因；关服务端后端口**真的能重新 bind**；pipeline 顺序 + 张三赵四各走自己那条；回写失败与链路异常都关连接 |
+| 口径变化 | 单测 17 → **56 条**；IT 4 条不变；行覆盖 56/190 → **188/190 = 98.95%** |
+
+五处只有动手写才会遇到的坑：
+
+1. **`new EmbeddedChannel(new XxxInitializer())` 不会执行 `initChannel`**。这条最坑：断言
+   `pipeline.toMap()` 得到空列表，看起来像 initializer 没有 addLast。实际是 `ChannelInitializer`
+   在 handlerAdded 时把 channel 强转成 `SocketChannel`，`EmbeddedChannel` 不是，转换失败后
+   初始化中断。正确姿势：`new EmbeddedChannel()` → `mock(SocketChannel.class)` 且
+   `when(socket.pipeline()).thenReturn(channel.pipeline())` → 直接 `initializer.initChannel(socket)`
+   （protected，同包可见）。改完立刻就能看到 6 个 handler 按序排列。
+2. **Netty 4.2 把 `checkException()` 改成了 `void`**（4.1 是 `<T extends Throwable> T`）。
+   `assertThat(channel.checkException()).isNull()` 报"此处不允许使用'空'类型"；换成
+   `assertThatCode(channel::checkException).doesNotThrowAnyException()`，语义还更准。
+3. **`readInbound()`/`readOutbound()` 的 `<T> T` 会撞 assertThat 重载**：`IntPredicate` 与
+   `Predicate<T>` 都匹配，空值断言直接歧义报错。必须 `Object o = channel.readInbound();` 再断言。
+4. **`Attribute.set(...)` 是 `void`，`when(...)` 用不了**：模拟"设置等待者时立刻完成"只能
+   `doAnswer(...).when(pending).set(any())`。另外 `thenReturn(connected(channel))` 里 helper 自己
+   再 `when(...)` 会抛 `UnfinishedStubbingException`——改成 `mock(ChannelFuture.class, invocation -> ...)`
+   这种 Answer 写法，`sync()` 返回 mock 自身、`channel()` 返回目标 channel。
+5. **`SpringApplicationBuilder.properties(...)` 优先级低于 `application.yml`**：本模块 yml 里就有
+   `netty.server.port`，测试传 properties 会静默回落到 8023，撞上开发者本机在跑的实例（表现为
+   `expected: 50096 but was: 8023`）。要用 `.run("--netty.server.port=...")` 命令行参数。
+
+未覆盖的 2 行是 `AsuraNettyApplication:13-14`（`main`）：调用它会在测试 JVM 里留下一个不退出
+的 Spring 上下文与 Netty 线程，只能靠杀进程收场，所以不测。其余 188 行全覆盖。
+
+IT 4 条（`NettyRoundTripIT`，端口 19023 避开本机 8023）复跑全绿。本模块**不启任何容器**，
+`docker ps -a --filter "label=org.testcontainers=true" -q` 全程为 0，未触碰用户容器。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制
