@@ -190,7 +190,13 @@
   `any(Message.class), any(MessageQueueSelector.class), any(Object.class)`；`SendResult` 也没有四参构造器
   （`(SendStatus, msgId, offsetMsgId, MessageQueue, offset)`），漏一个 id 断言会拿到 null；
   ④**消费者 `start()` 在 namesrv 不可达时真会抛**，断言"能看出连的哪个 namesrv"必须遍历整条 cause 链。
-- `asura-jwt`：已按本规范整改完成，14 个纯单元用例通过，可作为纯单元范式的参考样例。
+- `asura-jwt`：已整改完成，40 条纯单元（行覆盖 97.87%）+ 2 条集成（无容器，`@SpringBootTest` 真起上下文），
+  可作为**加密/签名工具类**的参考样例。关键点：①常量类里的 `static final` 字面量会被 javac 内联，
+  测试"读过"并不会触发静态初始化，覆盖静态块必须碰非编译期常量（`JWT_ID`）；
+  ②`ttl=0` 签出的令牌永远解析不过，核对 claims 只能从 `ExpiredJwtException.getClaims()` 里取；
+  ③`getRSAPublicKey/getRSAPrivateKey` 吞异常返回 null，必须再断言下游 `readJWS`/`creatJWS`
+  抛 `IllegalArgumentException`，否则测的是"静默放行"；④安全向的断言值得写：换密钥签的令牌抛
+  `SignatureException`、RS256 令牌送进 HS256 解析器被拒（算法混淆防护）。
 - `asura-common`：已整改完成，`DynamicFieldObjectRespVOTest`（11 条）+ `HttpUtilsTest`（4 条），全绿 0.2 秒，
   可作为**公共库纯函数**的参考样例：`null` 入参、空集合、返回列表可变性、重复键合并规则、编码边界
   （中文、空格、保留字符、`null`）各有一条；库模块不需要 `*IT`，也就没有容器和端口。

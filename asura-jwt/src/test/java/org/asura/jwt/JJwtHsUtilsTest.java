@@ -4,12 +4,18 @@ import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
+import io.jsonwebtoken.security.SignatureException;
 import org.asura.jwt.constant.TokenConst;
 import org.asura.jwt.entity.TokenEntity;
 import org.asura.jwt.utils.JJwtHsUtils;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import javax.crypto.SecretKey;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
 import java.time.Instant;
 import java.util.Date;
 
@@ -72,5 +78,34 @@ class JJwtHsUtilsTest {
 
         assertThatThrownBy(() -> JJwtHsUtils.readJWS(token))
                 .isInstanceOf(ExpiredJwtException.class);
+    }
+
+    @Test
+    @DisplayName("换了密钥签的令牌验不过——密钥不能被替换成任意串")
+    void rejectsTokenSignedWithAnotherKey() {
+        SecretKey otherKey = Keys.hmacShaKeyFor(
+                "AnotherSecretKeyAnotherSecretKeyAnotherSecretKey".getBytes(StandardCharsets.UTF_8));
+        String token = Jwts.builder()
+                .claim(TokenConst.USER_ID, "user-1")
+                .signWith(otherKey, Jwts.SIG.HS256)
+                .compact();
+
+        assertThatThrownBy(() -> JJwtHsUtils.readJWS(token))
+                .isInstanceOf(SignatureException.class);
+    }
+
+    @Test
+    @DisplayName("RS256 令牌送到 HS256 解析器被拒（算法混淆防护）")
+    void rejectsRsaToken() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair keyPair = generator.generateKeyPair();
+        String token = Jwts.builder()
+                .claim(TokenConst.USER_ID, "user-1")
+                .signWith(keyPair.getPrivate(), Jwts.SIG.RS256)
+                .compact();
+
+        assertThatThrownBy(() -> JJwtHsUtils.readJWS(token))
+                .isInstanceOf(JwtException.class);
     }
 }

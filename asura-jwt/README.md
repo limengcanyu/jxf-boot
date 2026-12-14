@@ -51,19 +51,53 @@ mvn -pl asura-jwt -am install -DskipTests
 java -jar asura-jwt/target/asura-jwt-1.3.0-SNAPSHOT.jar
 ```
 
-测试 5 个类 14 条，全部是纯单元，秒级：
+### 4.1 纯单元测试（40 条，秒级，不起容器）
+
+```bash
+mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
+mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage -o
+```
+
+行覆盖 **92/94 = 97.87%**（分支 2/2）。未覆盖的 2 行是 `JJwtRsaUtils:36-37`——`genRsaKey()`
+里 `KeyPairGenerator.getInstance("RSA")` 的 `NoSuchAlgorithmException` 分支，JDK 一定提供 RSA 实现，
+写出来也只能靠 mock 静态方法骗过去，属于"永远走不到"的防御代码，不测。
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `JJwtHsUtilsTest` | 4 | `TokenEntity` 往返四个业务字段、`Claims` 往返、篡改抛 `JwtException`、过期抛 `ExpiredJwtException` |
-| `JJwtHsTest` | 4 | 签发后验签并能读 header、篡改失败、换一把密钥验签失败、过期抛异常 |
+| `JJwtHsUtilsTest` | 6 | `TokenEntity` / `Claims` 往返、篡改抛异常、过期抛 `ExpiredJwtException`、换密钥签的令牌被 `SignatureException` 拒、RS256 令牌送到 HS256 解析器被拒 |
+| `JJwtHsTest` | 4 | JJWT 原生 HS256：签发后能读 header、篡改失败、换密钥失败、过期抛异常 |
 | `JJwtRsaUtilsTest` | 2 | base64 私钥签发 + 公钥验签后四个字段一致、篡改抛异常 |
+| `JJwtRsaUtilsKeyMaterialTest` | 7 | 非法公钥/私钥时 `getRSAXxxKey` 返回 null 且下游 `readJWS`/`creatJWS` 抛 `IllegalArgumentException`、合法密钥解析出同模数的公私钥、`genRsaKey()` 能生成 4096 位密钥对 |
 | `JJwtRsaTest` | 2 | 现生成的密钥对做私签公验、篡改后验签失败 |
-| `JwtUtilsTest` | 2 | 旧写法 `createJWT` / `parseJWT` 往返（含自定义声明）、过期抛异常 |
+| `JwtUtilsTest` | 6 | 旧写法往返、过期抛异常、负 ttl 不写 `exp`、ttl=0 即签即过期、密钥派生与 `JJwtHsUtils` 一致（交叉验证） |
+| `JwtConstTest` | 4 | 静态初始化生成合法 UUID 作 jti、`SECRET_KEY` 与 `JWT_SECRET` 同串且 ≥32 字节、时间常量是毫秒且刷新令牌更长寿、私有构造器不可实例化 |
+| `TokenConstTest` | 2 | 五个 claim 名字面量、类可实例化 |
+| `TokenEntityTest` | 4 | builder 全字段、无参构造 + setter、`equals/hashCode/toString`、空实例字段为 null |
+| `AsuraJwtApplicationTest` | 3 | 带 `@SpringBootApplication`、构造器无副作用、`main` 把主类与 args 原样传给 `SpringApplication.run` |
+
+### 4.2 集成测试（2 条，不启容器）
 
 ```bash
-mvn -pl asura-jwt test
+mvn -pl asura-jwt -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 ```
+
+| 测试类 | 条数 | 覆盖 |
+| --- | --- | --- |
+| `AsuraJwtContextIT` | 2 | `@SpringBootTest(RANDOM_PORT)` 用真实 `application.properties` 启动，断言应用名与激活的 dev profile；启动后 HS256 令牌往返可用 |
+
+模块没有任何外部依赖（无数据库、无 MQ、无 Redis），所以**不需要 Testcontainers**，跑完也不会有
+`label=org.testcontainers=true` 的容器残留。
+
+### 4.3 补测时踩到的三个点
+
+1. **常量类的静态初始化容易被 JaCoCo 漏算**：`JwtConst` 里全是 `static final` 字面量，引用处被 javac
+   内联，测试"读过 `SECRET_KEY`"并不会触发类初始化。要覆盖静态初始化块，必须碰一下非编译期常量
+   （`JWT_ID`）；`jjwt` 相关的初始化错误全靠这行才测得出来。
+2. **ttl=0 的令牌永远解析不过**：`createJWT(id, issuer, subject, 0)` 会把 `exp` 写成等于 `iat`，
+   解析时直接 `ExpiredJwtException`。要核对 claims 只能从异常对象里 `getClaims()` 取，别指望正常返回。
+3. **`getRSAPublicKey/getRSAPrivateKey` 吞异常返回 null**：传入"合法 Base64 但不是 RSA 密钥"
+   的字符串，方法本身不抛；必须再断言下游 `readJWS`/`creatJWS` 抛 `IllegalArgumentException`，
+   否则就等于在测一个"静默放行"的实现。
 
 ## 5. 与别的模块的边界
 

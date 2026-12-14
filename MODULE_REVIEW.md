@@ -2678,6 +2678,43 @@ IT 9 条（`StreamApiIT`，RANDOM_PORT + 真 Netty）复跑全绿，本模块**�
 IT 6 条（`QuoteApiIT`，RANDOM_PORT 真发 HTTP，`properties` 里排除 arthas 两个自动配置类）复跑全绿，
 本模块**不启任何容器**：`docker ps -a --filter "label=org.testcontainers=true"` 全程为 0，未触碰任何容器。
 
+#### asura-jwt 补测（1.3.0）：单测 14 → 40 条，行覆盖 73.40% → 97.87%
+
+原状：5 个测试类 14 条，全部只走"快乐路径 + 篡改/过期"三种情况，行覆盖 73.40%；
+缺口集中在 `JJwtRsaUtils`（25/44）与启动类、常量类。补测后新增 4 个测试类、扩 2 个，
+再加 1 个上下文 IT。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 单测 14 → **40 条**；新增 IT 2 条；行覆盖 73.40% → **92/94 = 97.87%**（分支 2/2） |
+| 主代码改动 | 无（补测过程中确认主代码行为正确，不为了覆盖率改实现） |
+| 新增测试类 | `constant/JwtConstTest`(4)、`constant/TokenConstTest`(2)、`entity/TokenEntityTest`(4)、`utils/JJwtRsaUtilsKeyMaterialTest`(7)、`AsuraJwtApplicationTest`(3)、`AsuraJwtContextIT`(2) |
+| 扩写 | `JJwtHsUtilsTest` 4→6、`JwtUtilsTest` 2→6 |
+| 未覆盖 | `JJwtRsaUtils:36-37`（`getInstance("RSA")` 的 `NoSuchAlgorithmException` 分支，JDK 必然有 RSA 实现，只能靠 mock 静态方法硬造） |
+
+三条值得记下来的：
+
+1. **常量类的静态初始化会被 JaCoCo 记成"没覆盖"**。`JwtConst` 全是 `static final` 字面量，
+   引用处被 javac 内联，所以哪怕测试里写着 `JwtConst.SECRET_KEY`，类初始化块也不会跑；
+   只有 `JWT_ID = UUID.randomUUID()` 这种非编译期常量才会生成 `<clinit>`。补一行读 `JWT_ID`，
+   才真正覆盖到"静态块里能崩的东西"（比如以后有人加了 `Paths.get(...)`）。
+2. **`ttl=0` 的令牌是"即签即过期"**。`JwtUtils.createJWT(..., 0L)` 满足 `ttlMillis >= 0`，会写 `exp == iat`，
+   解析必然抛 `ExpiredJwtException`——原本想断言"exp 等于 iat"，只能从异常对象里 `getClaims()` 取。
+   这条顺便证明负 ttl 的分支（不写 `exp`，永不过期）是真分支，不是摆设。
+3. **RSA 密钥读取的两个 catch 分支把异常吞成 null**，这是本模块最危险的地方：调用方拿到 null 继续往 JJWT 传，
+   报错信息已经和"密钥格式不对"毫无关系。用例用"合法 Base64 但不是 RSA 密钥"的串同时断言
+   `getRSAPublicKey/getRSAPrivateKey` 返回 null **且** 下游 `readJWS`/`creatJWS` 抛
+   `IllegalArgumentException`——只断言前者，等于在为一个静默放行的实现背书。
+
+另外两条安全向断言补进了 `JJwtHsUtilsTest`：换一把密钥签的令牌解析抛 `SignatureException`、
+RS256 令牌送进 HS256 解析器被拒（算法混淆）；`JJwtRsaUtilsKeyMaterialTest.parsesValidKeyPair`
+则把"公私钥同模数"钉住——只断言 `isNotNull()` 时，把公钥私钥传反了也照样绿。
+
+IT 2 条（`AsuraJwtContextIT`，`@SpringBootTest(RANDOM_PORT)`，用真实 `application.properties`
+即 dev profile 启动，断言应用名 + 激活 profile + HS256 往返）复跑全绿。本模块无外部依赖，
+**不启任何容器**；按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`
+后确认残留为 0（清理到 2 个属于同时段其它构建的容器，均为 testcontainers 标签，未触碰用户自己的容器）。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制
