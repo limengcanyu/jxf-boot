@@ -2078,6 +2078,37 @@ redis-cli 里 key 为 `asura:counter:smoke`、`asura:counter:limit:smoke`，`ttl
 
 容器：`RedisDemoIT` 起 `redis:7-alpine`，本轮跑完 `docker ps -a --filter "label=org.testcontainers=true"` 为 0。
 
+#### asura-async 收尾（1.3.0）：单测 4 → 34 条，行覆盖 5.44% → 100%
+
+1.2.x 时这个模块只有 `TenantContextTest` 4 条（TTL 语义），147 行里只覆盖 8 行（5.44%），
+其余靠三个 IT 在容器里跑。这一轮把"不启容器也能钉住"的部分全部补上，主代码未改。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `AsyncPropertiesTest`(2)、`AsyncExecutorConfigTest`(4)、`AsyncConfigurerConfigTest`(2)、`AsyncFailureRecorderTest`(3)、`AuditServiceTest`(2)、`DownstreamGatewayTest`(4)、`OrderOverviewServiceTest`(4)、`OrderOverviewControllerTest`(7)、`ApiExceptionHandlerTest`(1)、`AsuraAsyncApplicationTest`(1) |
+| 覆盖重点 | 线程池必须"有界队列 + AbortPolicy"、装饰器真的把租户带进池、`AsyncConfigurer` 的两个返回值、聚合只降级物流、控制器 `finally` 清租户、坏 JSON 400、池满 503 |
+| 口径变化 | 单测 4 → **34 条**；行覆盖 8/147 = 5.44% → **147/147 = 100%**；IT 9 条不变（3 行为 + 5 HTTP + 1 降级） |
+
+几个"删了就绿、上线才炸"的点，这一轮都用断言钉住了：
+
+1. **`finally` 里的 `TenantContext.clear()`**。删掉之后所有单测照样通过，只有并发压测才会看到
+   A 的请求读到 B 的租户——所以断言必须写成"请求处理完 `TenantContext.get()` 为 null"，
+   而且在 service 的 `thenAnswer` 里再断言"处理期间确实是 `tenant-a`"，两头都卡住。
+2. **`AsyncConfigurer` 的两个返回值**。Spring Framework 7 不再自动发现 `AsyncUncaughtExceptionHandler`
+   bean，只认 `getAsyncUncaughtExceptionHandler()`；把返回值删了，`@Async void` 的异常就静默了。
+   单测直接调 handler 并断言 recorder 里出现 `方法名 -> 异常类型: 消息`。
+3. **线程池参数被改回默认值**。默认是 `LinkedBlockingQueue`（无界）+ `CallerRunsPolicy`，
+   线上表现是"CPU 不高、接口越来越慢"，监控上看不出异常。断言 `remainingCapacity == 7`、
+   `getRejectedExecutionHandler() instanceof AbortPolicy` 比读代码可靠。
+4. **`DownstreamGateway.sleep` 的中断分支**。先 `Thread.currentThread().interrupt()` 再调用，
+   断言抛 `IllegalStateException` 且中断标记仍为 true——静默返回一份假数据比抛错危险得多。
+
+Mock 的用法上有一条值得记：`OrderOverviewService` 的降级分支不要去等真超时（5 秒），
+用 `CompletableFuture.failedFuture(...)` 直接触发，语义一样、耗时 0，也不会偶发红。
+
+容器：三个 IT 都不需要 Docker（纯 Spring Boot 上下文），本轮跑完
+`docker ps -a --filter "label=org.testcontainers=true"` 仍为 0。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

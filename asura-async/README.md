@@ -123,12 +123,28 @@ curl -s -X POST -H 'Content-Type: application/json' -H 'X-Tenant-Id: acme' \
 ## 5. 测试
 
 ```bash
-# 单元：4 条，不启 Spring
+# 单元：34 条，行覆盖 100%，不启 Spring
 mvn -B -pl asura-async -am test
 
 # 集成：9 条（3 行为 + 5 HTTP + 1 降级），约 11 秒，不需要 Docker
 mvn -B -pl asura-async -am verify -Pintegration
 ```
+
+单元测试按"一层一个类"铺开，全部不启容器：
+
+| 测试类 | 条数 | 覆盖 |
+| --- | --- | --- |
+| `AsyncPropertiesTest` | 2 | `pool`/`downstream` 缺省时的默认值、配了值不被覆盖 |
+| `AsyncExecutorConfigTest` | 4 | 核心/最大线程数、有界队列、Abort 拒绝策略、keepAlive、线程名前缀、装饰器真的把租户带进池 |
+| `AsyncConfigurerConfigTest` | 2 | 返回注入的执行器；未捕获异常真的交到 `AsyncFailureRecorder` |
+| `AsyncFailureRecorderTest` | 3 | 记录内容含方法名/异常类型/消息、`snapshot` 只读、累积与清空 |
+| `AuditServiceTest` | 2 | 正常单号不抛、`FAIL` 结尾必须抛（否则 handler 收不到） |
+| `DownstreamGatewayTest` | 4 | 三个下游返回的租户与线程名、线程中断时抛错并保留中断标记 |
+| `OrderOverviewServiceTest` | 4 | 正常聚合、只降级物流、降级体保留请求线程租户、核心数据失败不降级 |
+| `OrderOverviewControllerTest` | 7 | 视图字段映射、`finally` 清租户、缺省租户与 skuId、审计 202、空原因 400、坏 JSON 400 |
+| `ApiExceptionHandlerTest` | 1 | 线程池满映射 503 而不是 500 |
+| `TenantContextTest` | 4 | TTL 语义边界（见下） |
+| `AsuraAsyncApplicationTest` | 1 | 启动类 main |
 
 - `TenantContextTest`（4 条）：TTL 的语义边界。关键一条是"先 prime 线程再设租户 → 无装饰器读不到"，
   证明 TTL 只在**建线程/提交任务的那一刻**抓快照，不是"设了就全局可见"。
