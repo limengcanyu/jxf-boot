@@ -448,6 +448,12 @@
   "Found multiple @SpringBootConfiguration annotated classes"。
   ⑦**删资源文件后跑测试前必须 `clean`**：`target/classes` 里残留的 `application-dev.properties`
   会把 `server.port` 覆盖回 8080，表现为一个跟代码毫无关系的"端口被占"。
+- `asura-guava`：已整改完成，14 条单元（行覆盖 43/43 = 100%，分支 8/8）+ `GuavaLimitFlowIT`（2 条，MockMvc，无容器），
+  可作为**"时间敏感的限流用例怎么写得确定"**的参考样例：①断言"被限流"不能靠"连打几次总会打空"——
+  速率 2 个/秒、最多等 500ms 时，再生周期恰好等于等待上限，连打十几次仍然次次放行；
+  单测用 `ReflectionTestUtils.setField` 换成一个 `RateLimiter.create(0.0001)` 的实例（且先空取一次用掉
+  Guava `SmoothBursty` 白给的第一个令牌）才真正进得了拒绝分支；②IT 里则用"最多循环 N 次、一旦 429 就停，
+  期间每次断言 200"的写法，既不依赖机器速度，也不放过"永远 200"的错误实现。
 - `asura-redis`：已整改完成，84 条单元（`RedisKeysTest` 9 / `AsuraRedisPropertiesTest` 5 / `RedisConfigTest` 5 /
   `CacheInvalidationListenerTest` 4 / `OrderRepositoryTest` 6 / `CacheAsideServiceTest` 11 / `IdempotencyServiceTest` 7 /
   `LeaderboardServiceTest` 6 / `RateLimiterServiceTest` 7 / `CacheInvalidationPublisherTest` 3 / `OrderQueryServiceTest` 3 /

@@ -39,7 +39,22 @@ curl -i http://localhost:8188/limit/annotated
 ## 测试
 
 ```bash
-mvn -pl asura-guava -am test
+mvn -pl asura-guava -am test                              # 单元测试，不起 Spring
+mvn -pl asura-guava -am test -Dtest='*IT'                 # 集成测试，MockMvc 真走切面
 ```
 
-纯单元测试，不启动 Spring：注册表语义 3 条、切面行为 3 条、异常映射 1 条。
+14 条单元 + 2 条集成，单测行覆盖 **43/43 = 100%**（分支 8/8）：
+
+| 测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `GuavaRateLimiterRegistryTest` | 3 | 同 key 复用桶、不同 key 独立、二次传不同速率不改已建桶 |
+| `GuavaLimiterAopTest` | 4 | 放行、拒绝（消息取注解 `msg`）、key 缺省按 `类名#方法名`、无注解时直通且不建桶 |
+| `GuavaLimiterControllerTest` | 3 | 手写限流的放行/降级两条路、注解方法体本身只返回 ok |
+| `RateLimitExceptionHandlerTest` | 1 | 429 + `Retry-After` + 统一 JSON 体 |
+| `AsuraGuavaApplicationTest` | 3 | 注解齐全、构造器无副作用、`main` 原样委托 |
+| `GuavaLimitFlowIT` | 2 | 注解接口打满后 HTTP 层真的是 429（异常能穿过 AOP 代理被 advice 接住）、手写限流接口恒 200 |
+
+**这里有个专门的坑**：想断言"被限流"时，别用"连着打几次总会打空"这种写法。手写示例是 2 个/秒、
+每次最多等 500ms，而令牌再生周期恰好也是 500ms——连打十几次都会等到令牌，拒绝分支永远进不去。
+单测里直接换一个 `RateLimiter.create(0.0001)` 的实例（先空取一次用掉 Guava 给第一个请求的"白给令牌"），
+确定性地造出"桶干涸"；IT 里则用"最多 N 次、一旦 429 就停、期间每次断言 200"的写法，不依赖机器速度。

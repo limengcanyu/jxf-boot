@@ -31,6 +31,11 @@ class GuavaLimiterAopTest {
         public String withoutKey() {
             return "ok";
         }
+
+        /** 没有 @GuavaLimiter：切面必须原样放行，且不能凭空建桶。 */
+        public String plain() {
+            return "plain";
+        }
     }
 
     @Test
@@ -57,6 +62,19 @@ class GuavaLimiterAopTest {
 
         aop.around(pointcutFor("handle"));
         assertThat(registry.size()).as("显式 key 与缺省 key 各自成桶").isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("方法上没有注解时直接放行，不建桶")
+    void bypassesMethodsWithoutAnnotation() throws Throwable {
+        ProceedingJoinPoint joinPoint = mock(ProceedingJoinPoint.class);
+        MethodSignature signature = mock(MethodSignature.class);
+        when(signature.getMethod()).thenReturn(Sample.class.getMethod("plain"));
+        when(joinPoint.getSignature()).thenReturn(signature);
+        when(joinPoint.proceed()).thenReturn("plain");
+
+        assertThat(aop.around(joinPoint)).isEqualTo("plain");
+        assertThat(registry.size()).as("无注解不该产生令牌桶").isZero();
     }
 
     private ProceedingJoinPoint pointcutFor(String methodName) throws Throwable {

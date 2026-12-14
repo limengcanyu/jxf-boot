@@ -2826,6 +2826,39 @@ IT 2 条（`OrderEventFlowIT`）复跑全绿。本模块用 `@EmbeddedKafka` 的
 不测 broker 版本行为，进程内 broker 更快且不占 Docker）；仍按固定步骤执行
 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，残留为 0。
 
+#### asura-guava 补测（1.3.0）：单测 7 → 14 条，行覆盖 69.77% → 100%
+
+原状：`GuavaRateLimiterRegistryTest`(3) + `GuavaLimiterAopTest`(3) + `RateLimitExceptionHandlerTest`(1) 共 7 条，
+行覆盖 30/43 = 69.77%、分支 5/8，且**没有任何 IT**（这个模块的限流全靠 Spring AOP 与 `@RestControllerAdvice` 协作，
+纯单测等于把最关键的"异常能不能穿过代理"整个跳过）。缺口：`GuavaLimiterController` 8 行、
+启动类 3 行、切面里"方法没有注解"的直通分支 1 行。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 单测 7 → **14 条**；新增 IT 2 条；行覆盖 69.77% → **43/43 = 100%**（分支 8/8） |
+| 主代码改动 | 无 |
+| 新增测试类 | `GuavaLimiterControllerTest`(3)、`AsuraGuavaApplicationTest`(3)、`GuavaLimitFlowIT`(2) |
+| 扩写 | `GuavaLimiterAopTest` 3→4（补"无注解直通且不建桶"） |
+| 依赖调整 | pom 加 `spring-boot-webmvc-test`（test 作用域）：Boot 4 把 `@AutoConfigureMockMvc` 从 starter-test 拆了出去，只引 webmvc 起步依赖的模块拿不到这个类 |
+
+三条值得记下来的：
+
+1. **"连打几次总会打空"的断言在这里永远不成立**。手写示例是 `RateLimiter.create(2.0)` + `tryAcquire(500, MILLISECONDS)`：
+   令牌再生周期正好 500ms，等于每次都能等到令牌——真跑 12 次全返回「请求成功」，拒绝分支一行都没执行。
+   这不是"阈值没调好"，是判据本身选错了：等一个"恰好等于上限"的窗口，唯一确定的结果是"永远成功"。
+   改成注入 `RateLimiter.create(0.0001)`（500ms 内绝无可能产出令牌）后确定性进入降级分支。
+2. **Guava 的 `SmoothBursty` 会给第一个请求免费放行**。换了 0.0001/s 的桶之后第一次调用**仍然成功**，
+   因为新建桶的 `nextFreeTicketMicros = now`，不欠时间账。必须先在测试里 `tryAcquire()` 空取一次把这颗令牌用掉，
+   否则这条用例会在"看起来应该被拒"的地方反而绿过去——这跟上面第 1 条叠加，就是两次假绿。
+3. **单测分别验证了"切面会抛"和"处理器会转 429"，中间那层没人管**。切面是 Spring 生成的代理，
+   异常从代理里冒出来时如果被包成别的类型或吞掉，HTTP 表现就不再是 429。`GuavaLimitFlowIT` 用 MockMvc
+   真走一遍：连打到 429 为止、断言 `Retry-After: 1`、`Content-Type: application/json`、body 里 `code:429` 与注解 `msg`；
+   第二个用例反向钉住"手写限流接口永远 200"——它走的是请求体文案降级，不该变成错误码。
+
+IT 2 条（`GuavaLimitFlowIT`）复跑全绿。本模块不碰数据库/MQ/Redis，**不启任何容器**（MockMvc 走 mock 环境，
+不起真端口），仍按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`
+并确认残留为 0。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制
