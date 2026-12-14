@@ -2788,6 +2788,44 @@ IT 6 条（`AsuraKnife4jIT`）复跑全绿。本模块无数据库/MQ/Redis，**
 IT 9 条（`AsuraSkywalkingIT`）复跑全绿。本模块不碰数据库/MQ/Redis，**不启任何容器**，
 按固定步骤清理后 `label=org.testcontainers=true` 残留为 0。
 
+#### asura-kafka 补测（1.3.0）：单测 25 → 40 条，行覆盖 81.55% → 100%
+
+原状：`OrderEventListenerTest`(6) + `OrderEventControllerTest`(6) + `ApiExceptionHandlerTest`(4) +
+`OrderEventPublisherTest`(4) + `OrderEventPublishExceptionTest`(2) + `OrderStatsTopologyTest`(2) +
+`KafkaStreamsConfigTest`(1) 共 25 条，行覆盖 84/103 = 81.55%、分支 12/12；
+IT 是 `OrderEventFlowIT` 2 条（`@EmbeddedKafka` 进程内 KRaft）。缺口很集中，且全在"没人当它是业务代码"的地方：
+四个配置/启动类的 Bean 方法（`KafkaTopicConfig` 4 行、`KafkaErrorHandlingConfig` 9 行）、
+启动类 main（3 行）、`EventTracker.clear()`（3 行）。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 单测 25 → **40 条**；IT 2 条不变；行覆盖 81.55% → **103/103 = 100%**（分支 12/12） |
+| 主代码改动 | 无（补测确认行为正确） |
+| 新增测试类 | `config/KafkaTopicConfigTest`(3)、`config/KafkaErrorHandlingConfigTest`(4)、`service/EventTrackerTest`(5)、`AsuraKafkaApplicationTest`(3) |
+| 未覆盖 | 无 |
+
+三条值得记下来的：
+
+1. **配置类最该测的恰恰是"配错了不报错"的那几项**。`DefaultErrorHandler` 没有 recoverer 就只会打日志跳过
+   （消息静默丢失），忘了 `setCommitRecovered` 就会重启后无限重放同一条毒消息——两种错都不会让任何测试变红。
+   而这些状态不是公开 API（`isCommitRecovered` 是 `protected`，`recoverer`/`backOff` 藏在
+   `failureTracker` 里），只能 `ReflectionTestUtils.getField(handler, "failureTracker")` 再往里取一层，
+   断言 `recoverer` 是 `DeadLetterPublishingRecoverer`、`backOff` 是 `FixedBackOff(500, 2)`、`commitRecovered=true`。
+2. **"不重试"要正反两面一起断言**。`addNotRetryableExceptions` 内部登记的值是"可重试 = false"，
+   所以 `removeClassification(IllegalArgumentException.class)` 返回 `FALSE` 才算登记成功；
+   只断言这一条的话，"把所有异常都设成不重试"的实现同样能过——于是再断言未登记的
+   `TimeoutException` 返回 `null`（保持默认分类）。
+3. **lambda 形态的重试监听器不真调一次就永远是未覆盖行**，而它恰好是排查死信的唯一下手处
+   （`topic/partition/offset/deliveryAttempt/cause`）。从 `failureTracker` 里取 `retryListeners`，
+   直接 `failedDelivery(record, ex, 2)` 调一次并断言不抛异常即可。
+   `EventTracker` 那边补的是"读出的是快照"：`List.copyOf` 之后 `add` 必须抛
+   `UnsupportedOperationException`，否则接口返回的列表被下游改一下就能污染断言依据。
+
+IT 2 条（`OrderEventFlowIT`）复跑全绿。本模块用 `@EmbeddedKafka` 的进程内 KRaft broker，
+**不启任何容器**（这是 `TESTING.md` 里"中间件一律 Testcontainers"的已知例外：测试的是"发得出、收得到、失败进死信"，
+不测 broker 版本行为，进程内 broker 更快且不占 Docker）；仍按固定步骤执行
+`docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，残留为 0。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

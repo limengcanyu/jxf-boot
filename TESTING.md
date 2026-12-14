@@ -467,8 +467,12 @@
 - `asura-rabbitmq`：已整改完成，`RabbitTopologyConfigTest`/`IdempotencyStoreTest`（6 条单元）+
   `OrderFlowIT`/`PublishFailureIT`/`DeadLetterIT`/`FanoutIT`（7 条集成，`rabbitmq:4-management`），
   可作为"失败路径也要测"的参考样例：死信、路由不到、消费幂等都各有断言。
-- `asura-kafka`：已整改完成，`OrderStatsTopologyTest`（2 条单元，`TopologyTestDriver` 不起 broker）+
-  `OrderEventFlowIT`（2 条集成，`@EmbeddedKafka`），可作为"嵌入式 broker 范式"与"等分区分配"的参考样例。
+- `asura-kafka`：已整改完成，40 条单元（`OrderStatsTopologyTest` 用 `TopologyTestDriver` 不起 broker，
+  `KafkaErrorHandlingConfigTest`/`KafkaTopicConfigTest` 用反射与直接调用钉住"配错也不报错"的配置）+
+  `OrderEventFlowIT`（2 条集成，`@EmbeddedKafka`），单测行覆盖 100%（分支 12/12），
+  可作为"嵌入式 broker 范式"、"等分区分配"与**配置类怎么测**的参考样例：`DefaultErrorHandler`
+  的 recoverer/backOff/commitRecovered 不是公开 API，用 `ReflectionTestUtils` 取 `failureTracker` 再断言；
+  "某异常不重试"用 `removeClassification(...)` 返回 `FALSE` 验证，并同时断言未登记的异常为 `null`。
 - `asura-elasticsearch`：已整改完成，35 条单元（`ProductMappingTest` 3 条只校验注解、`ProductSearchServiceTest`
   17 条 mock 住 ES 客户端、`ProductControllerTest`、`ProductIndexInitializerTest`、启动类，单测行覆盖 100%）+
   `ProductSearchIT`（8 条集成，`AbstractElasticsearchIntegrationTest`）。两个参考样例：

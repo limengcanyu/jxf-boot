@@ -93,10 +93,35 @@ mvn -pl asura-kafka -am test                    # 单元测试，不需要 Docke
 mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broker
 ```
 
-2 条单元测试 + 2 条集成测试：
+40 条单元测试 + 2 条集成测试，单测行覆盖 **103/103 = 100%**（分支 12/12）：
 
-- `OrderStatsTopologyTest`（2）：用 `TopologyTestDriver` 直接喂数据，按商品累计件数；`itemName` 为空归 `unknown`
-- `OrderEventFlowIT`（2）：正常事件被消费；非法事件重试后进死信且不算处理成功
+| 测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `config/KafkaErrorHandlingConfigTest` | 4 | 死信转投器、500ms×2 退避、`commitRecovered`、`IllegalArgumentException` 不重试、重试监听器日志 |
+| `config/KafkaTopicConfigTest` | 3 | 三个 topic 的名字/分区数/副本数，死信名与 `-dlt` 后缀一致 |
+| `service/EventTrackerTest` | 5 | 按 orderId 去重、死信不去重、`clear()` 两个表都清、读出快照不可变、空表返回空列表 |
+| `web/OrderEventControllerTest` | 6 | POST 202、orderId 缺省补 UUID、校验 400、投递失败 503、两个 GET |
+| `web/ApiExceptionHandlerTest` | 4 | RFC 9457 三个 handler 的 status/title/detail |
+| `listener/OrderEventListenerTest` | 6 | 正常入账、`quantity<=0` 抛业务异常、`tracker` 只记成功、死信监听 reason 兜底 `unknown` |
+| `service/OrderEventPublisherTest` | 4 | 以 orderId 为 key 发送、超时/写入失败/中断三种失败都转 `OrderEventPublishException` |
+| `config/KafkaStreamsConfigTest` | 1 | `orderStatsStream` 真把拓扑挂进 `StreamsBuilder` |
+| `streams/OrderStatsTopologyTest` | 2 | `TopologyTestDriver` 直接喂数据，按商品累计件数；`itemName` 为空归 `unknown` |
+| `exception/OrderEventPublishExceptionTest` | 2 | 两个构造器（带/不带 cause） |
+| `AsuraKafkaApplicationTest` | 3 | 注解齐全、构造器无副作用、`main` 原样委托 |
+
+集成测试：
+
+| 测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `listener/OrderEventFlowIT` | 2 | 正常事件被消费；非法事件重试后进死信且不算处理成功 |
+
+配置类这几条是"配错也不报错、只是消息静默丢失"的地方，所以不写成"拿到非 null 的 Bean"：
+`DefaultErrorHandler` 的内部状态不是公开 API，用 `ReflectionTestUtils` 取出 `failureTracker`
+再断言 `recoverer` 是 `DeadLetterPublishingRecoverer`、`backOff` 是 `FixedBackOff(500, 2)`、
+`commitRecovered=true`；"不重试"用 `removeClassification(IllegalArgumentException.class)` 返回
+`FALSE` 来验证（登记进去的值本身就是"可重试 = false"），再顺手断言没登记过的异常是 `null`，
+防止有人把所有异常一棍子打成不重试。重试监听器是个 lambda，不真调一次
+`failedDelivery(record, ex, 2)` 就永远覆盖不到——而现在 `warn` 里的位移与次数是排查死信的唯一线索。
 
 Kafka 的集成测试**没有**继承 `asura-test` 里的 `AbstractKafkaIntegrationTest`（也不存在这个类），
 用的是 `@EmbeddedKafka` 的进程内 KRaft broker：不依赖 Docker，比 Testcontainers 快，是
