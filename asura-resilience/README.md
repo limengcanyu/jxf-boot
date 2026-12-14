@@ -93,16 +93,34 @@ java -jar asura-resilience/target/asura-resilience-1.3.0-SNAPSHOT.jar --spring.p
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-resilience -am test              # 3 条纯单元
-mvn -B -pl asura-resilience -am verify -Pintegration   # 11 条集成
+mvn -B -pl asura-resilience -am test                  # 29 条纯单元，约 5 秒
+mvn -B -pl asura-resilience -am test -Dtest='*IT'     # 11 条集成，不需要 Docker
 ```
+
+**行覆盖 100/102 = 98.04%。** 剩 2 行是 `TimelimiterController` 里的 `catch (InterruptedException)`，
+`CompletableFuture.cancel(true)` 并不中断供给线程，业务路径上不可达，不列入目标。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
+| `ResilienceExceptionHandlerTest` | 4 | 纯单元 | 限流/舱壁满 → 429、熔断/超时 → 503、`ProblemDetail` 的 `retryAfterSeconds`、未知异常不接管 |
 | `RecordFailurePredicateTest` | 3 | 纯单元 | 业务异常不算失败、技术异常算失败、业务异常子类一并排除 |
+| `TestServiceTest` | 3 | 纯单元 | Sentinel 业务方法的成功路径、参数拼装、异常透传 |
+| `RateLimiterControllerTest` | 2 | 纯单元 | 三个限流端点的方法体返回文案与"占号"行为 |
+| `BulkheadControllerTest` | 2 | 纯单元 | 舱壁端点返回文案、fallback（private，反射调）文案 |
+| `RetryControllerTest` | 2 | 纯单元 | 重试端点最终成功/最终失败的返回值 |
+| `TimelimiterControllerTest` | 4 | 纯单元 | 正常分支睡满 3 秒给结果、fallback 立刻返回、`cancel` 只标记结果不中断线程 |
+| `CircuitbreakerControllerTest` | 3 | 纯单元 | 无 fallback 端点抛异常、fallback 文案、带 fallback 端点"只有正常结果"（无切面时异常直接冒） |
+| `SentinelConfigTest` | 4 | 纯单元 | `sayHello` QPS=2、熔断异常数 2 / `timeWindow` 1（`int`）、`sentinelResourceAspect` Bean 非空 |
+| `TestControllerTest` | 1 | 纯单元 | `/hello/{name}` 的参数透传 |
+| `AsuraResilienceApplicationTest` | 1 | 纯单元 | 启动类 `main` 可被调用 |
 | `Resilience4jConfigIT` | 5 | 集成 | YAML 与 `*Registry` 的契约：限流阈值、熔断窗口与自定义判定器、舱壁、重试间隔、超时 |
 | `ResilienceApiIT` | 3 | 集成 | 限流 429、熔断 503、带 fallback 的端点返回兜底文案 |
 | `SentinelFlowControlIT` | 3 | 集成 | 规则真的加载、单请求通过、10 并发至少 1 个被 blockHandler 拦下 |
+
+**单测与 IT 的分工要说清**：五个演示 controller 的行为全靠注解 + 切面，直接 `new` 出来调用时
+切面不在场——异常原样冒出、fallback 不触发。所以单测断的是"方法体自己干什么"，
+"保护策略真的生效"只能由三个 IT 证。写测试时按"结果只可能是正常结果 + 失败次数区间"来断言，
+不要断言"一定是兜底文案"，否则每轮随机红。
 
 ## 8. 踩过的坑
 

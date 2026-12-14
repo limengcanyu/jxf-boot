@@ -2197,6 +2197,42 @@ Mock 的用法上有一条值得记：`OrderOverviewService` 的降级分支不�
 IT 11 条（`OrderFlowIT` 6 + `OrderApiIT` 5）全绿，不需要 Docker，跑完确认
 `docker ps -a --filter "label=org.testcontainers=true"` 为 0。
 
+#### asura-resilience 补测（1.3.0）：单测 3 → 29 条，行覆盖 19.61% → 98.04%
+
+这个模块的保护行为其实早被 `Resilience4jConfigIT` / `ResilienceApiIT` / `SentinelFlowControlIT` 11 条集成
+真跑过（限流 429、熔断 503、fallback 文案、Sentinel 规则加载），缺的是另一半——**注解不在场时，
+对象自己的行为**。这是本模块补测时唯一需要先想清楚的事：五个演示 controller 的 `@RateLimiter`、
+`@CircuitBreaker` 全靠 AOP 切面生效，纯对象调用它们测到的是"没有保护时会发生什么"。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | 五个 controller（bulkhead/ratelimiter/retry/timelimiter/circuitbreaker）、`SentinelConfigTest`、`TestControllerTest`、`AsuraResilienceApplicationTest`；原有 `ResilienceExceptionHandlerTest` 4、`TestServiceTest` 3、`RecordFailurePredicateTest` 3 保留 |
+| 断言重点 | 限流拒绝映射 429、熔断/超时映射 503、`ProblemDetail` 带 `retryAfterSeconds`；`SentinelConfig` 规则数值（QPS=2、异常数 2、timeWindow=1）；fallback 文案与"后端真跑完才给正常结果" |
+| 口径变化 | 单测 3 → **29 条**；IT 11 条不变；行覆盖 20/102 → **100/102 = 98.04%** |
+
+三处必须改测试写法的地方，都不是笔误，是对框架的误解：
+
+1. **fallback 是 private 的**。Resilience4j 切面靠反射调用，方法本身不对外暴露，
+   测试里只能 `ReflectionTestUtils.invokeMethod(controller, "xxxFallBack", ex)` 来断言兜底文案。
+2. **纯对象调用没有切面，异常会直接冒出来**。`circuitBreakerWithFallbackMethod()` 内部随机抛
+   `Exception("服务异常2")`，直接调它时 fallback **不会**被触发——第一版按"结果只能是正常/熔断文案"写，
+   每轮随机红。改成"返回的只可能是「正常结果」，失败次数在 0~40 之间"，把 fallback 的真实触发
+   明确交给 `ResilienceApiIT`。这条区别值得留档：单测证的是方法体，切面行为只能由 IT 证。
+3. **`DegradeRule.getTimeWindow()` 返回 `int`**。断言写 `isEqualTo(1.0)` 报 `expected 1.0 but was 1`，
+   改成 `isEqualTo(1)`。
+
+剩下的 2 行（`TimelimiterController` 的 `catch (InterruptedException)` 与 `throw new RuntimeException`）
+是真的不可达：`CompletableFuture.cancel(true)` 只标记结果，**不会 interrupt 供给线程**，标注为
+"只有 JVM 强制中断线程才走"，不列入 100% 目标。为它专门写了一个 `cancelOnlyMarksResult` 用例把这个结论钉住，
+避免后来人以为 cancel 能省掉那 3 秒。
+
+`backendEventuallyReturnsResult` 是全模块唯一真等的用例（`get(5, SECONDS)`，实际 3 秒），
+其余用例都避开 `join()`，单测总耗时仍在 5 秒内。
+
+IT 11 条全绿（`Resilience4jConfigIT` 5、`ResilienceApiIT` 3、`SentinelFlowControlIT` 3），三个类都不需要 Docker
+（Sentinel 走进程内规则，resilience4j 是纯内存实现），跑完仍按固定步骤确认
+`docker ps -a --filter "label=org.testcontainers=true"` 残留 0。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

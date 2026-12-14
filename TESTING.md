@@ -650,11 +650,14 @@
   `No qualifying bean of type TestRestTemplate`；②应用默认开 HTTPS + 自签证书，集成测试要加
   `properties = "server.ssl.enabled=false"`，否则 PKIX 直接失败；③`FileTest` 原来带 `@SpringBootTest`
   且硬编码作者本机 D 盘路径，改成 `@TempDir` 后变纯单元，耗时从 3.4s 降到 0.09s。
-- `asura-resilience`：已整改完成，3 条纯单元 + 11 条集成，可作为"保护策略"的参考样例。
-  关键有三点：①被限流必须是 429、被熔断必须是 503，不能都冒成 500，`ResilienceApiIT` 直接断言状态码序列；
+- `asura-resilience`：已整改完成，29 条纯单元（行覆盖 98.04%）+ 11 条集成，可作为"保护策略"的参考样例。
+  关键有四点：①被限流必须是 429、被熔断必须是 503，不能都冒成 500，`ResilienceApiIT` 直接断言状态码序列；
   ②resilience4j 的"配置契约"值得单测——`Resilience4jConfigIT` 从 `*Registry` 反查阈值，
   这类配置写错了运行时不会报错；③`TestRestTemplate` 在 Boot 4 需要同时引 `spring-boot-resttestclient`
-  与 `spring-boot-restclient`，缺后者会报 `NoClassDefFoundError: RestTemplateBuilder`。
+  与 `spring-boot-restclient`，缺后者会报 `NoClassDefFoundError: RestTemplateBuilder`；
+  ④**注解类行为单测测不到切面**：直接 `new` 出来的 controller 调 `@CircuitBreaker` 方法，异常会原样冒出、
+  fallback 不触发，只能用"方法体本身的行为"做断言，切面效果交给 IT；fallback 是 `private`，
+  断言兜底文案要 `ReflectionTestUtils.invokeMethod`。
 - `asura-neo4j`：已整改完成，4 条纯单元 + 6 条集成，可作为"图数据库 + 容器基类"的参考样例。
 - `asura-temporal`：已整改完成，35 条纯单元（行覆盖 100%）+ 5 条 `OrderApiIT`，可作为"工作流/长流程 +
   不启外部服务测试"的参考样例。
@@ -738,7 +741,8 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 2. **抬门槛前先把薄弱的补上**，而不是先改数字。`asura-ai` 已从 20.44% 补到 100%（1.3.0），
    当前低于 60% 的只剩 `asura-test`(5.60%，测试支撑库，可执行行几乎都在"起容器+注入属性"里，
    结构性偏低，口径由 `ContainerBaseContractTest` 契约守卫 + 使用方 IT 共同保证)、
-   `asura-resilience`(58.82%)、`asura-batch`（下轮待换真实库）。`asura-camunda` 已从 19.93%、`asura-temporal` 已从 44.37% 补到 100%（1.3.0）。
+   `asura-batch`（下轮待换真实库）。`asura-camunda` 已从 19.93%、`asura-temporal` 已从 44.37%、
+   `asura-resilience` 已从 19.61% 补到 98.04%（剩余 2 行为不可达的 `InterruptedException` 分支）（1.3.0）。
 
 ### 加了覆盖率之后暴露的第一个问题：时间敏感测试
 
