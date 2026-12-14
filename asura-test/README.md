@@ -115,10 +115,18 @@ Testcontainers 已经配好的网络一起覆盖掉，容器起来了但不在�
 
 ## 7. 测试
 
-`WaitTest` 4 条（`src/test/java/org/asura/test/WaitTest.java`）：条件已成立立刻返回、真在轮询而不是查一次、
-超时抛 `AssertionError` 且消息含毫秒数与自定义文案、线程被中断时抛 `IllegalStateException` 而不是死循环。
+`WaitTest` 5 条（`src/test/java/org/asura/test/WaitTest.java`）：条件已成立立刻返回、真在轮询而不是查一次、
+超时抛 `AssertionError` 且消息含毫秒数与自定义文案、线程被中断时抛 `IllegalStateException` 而不是死循环、
+零超时也要先查一次（`Duration.ZERO` 时循环体不执行，靠循环外那次兜底检查救回来）。
 
-容器基类本身不写自测——测它们等于测 Testcontainers。它们的正确性由**使用方模块的 IT** 兜住：
+`ContainerBaseContractTest` 5 条（`src/test/java/org/asura/test/container/`）：**不启动任何容器**，
+只扫 `target/classes` 下的 class 文件用反射查约定——扫到 11 个基类、命名与 `public abstract`、
+`@Testcontainers(disabledWithoutDocker = true)` 都在、字段没有 `@Container`、
+容器是静态单例（RocketMQ 那种"两个容器封进内部类"也算）。
+新增基类时它会自动纳入；故意写错一条（比如 `disabledWithoutDocker = false`）立刻红。
+
+这不是"测 Testcontainers"：断言的是**我们自己的写法约定**，而"镜像能不能拉起来、端口注入对不对"
+仍然由使用方模块的 IT 兜住：
 `asura-redis` 6 个、`asura-redis-reactive` 1 个、`asura-redisson` 4 个、`asura-postgresql` 4 个、`asura-mongodb` 4 个、
 `asura-elasticsearch` 1 个、`asura-rabbitmq` 4 个、`asura-pulsar` 1 个、`asura-rocketmq` 1 个、
 `asura-multi-datasource-transaction` 1 个（双容器基类）继承点，

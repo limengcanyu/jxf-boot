@@ -60,4 +60,17 @@ class WaitTest {
             Thread.interrupted();
         }
     }
+
+    @Test
+    void zeroTimeoutStillChecksOnceBeforeFailing() {
+        AtomicInteger calls = new AtomicInteger();
+
+        // 循环条件一次都不满足，必须靠循环外那次检查救回来，而不是"0ms 就直接判超时"
+        Wait.until(() -> {
+            calls.incrementAndGet();
+            return true;
+        }, Duration.ZERO, "第一次检查就该成立");
+
+        assertThat(calls.get()).isEqualTo(1);
+    }
 }

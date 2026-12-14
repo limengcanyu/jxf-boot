@@ -2140,6 +2140,35 @@ Mock 的用法上有一条值得记：`OrderOverviewService` 的降级分支不�
 跑完已执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，
 残留 0，用户的 13 个容器（`yc-*`、`yichen-cloud-*`）未动。
 
+#### asura-test 补测（1.3.0）：Wait 100%，11 个容器基类改用契约守卫
+
+这个模块 250 行可执行代码，原覆盖 5.20%（14 行），缺口全在 11 个容器基类——它们的行几乎都在
+"静态块里 start 容器 + `@DynamicPropertySource` 注入属性"里，单测要覆盖就得拉 mongo/es/rocketmq/pulsar，
+一轮几分钟，而这些行本来就被使用方的 IT 真实跑过。于是分两半处理：
+
+| 项 | 内容 |
+| :--- | :--- |
+| `Wait` | 补第 5 条：`Duration.ZERO` 时循环体一次不进，必须靠循环外那次兜底检查返回；行覆盖 **14/14 = 100%** |
+| 容器基类 | 新增 `ContainerBaseContractTest` 5 条，**不初始化类**（`Class.forName(name, false, loader)`），反射查约定：数量 11、`public abstract` + 命名、`@Testcontainers(disabledWithoutDocker=true)`、字段无 `@Container`、容器是静态单例（内部类封装也算） |
+| 口径变化 | 单测 4 → **10 条**；行覆盖 14/250 = 5.60%（容器基类 236 行仍不计，见下） |
+
+守卫里三条判断，都是"删了不会红、换台机器才炸"的：
+
+1. **`disabledWithoutDocker` 必须 true**。少一处，没有 Docker 的机器上就是失败而不是跳过。
+   组合基类 `AbstractMySQLMongoIntegrationTest` 自己不声明注解（单继承，靠父类），所以用 `getAnnotation` 而不是 `getDeclaredAnnotation`。
+2. **字段不许带 `@Container`**。`@Container` 是"类级启停"，而 Spring 的上下文按配置缓存，
+   第二个测试类会复用指向已停容器的老上下文，报一句莫名的 `Connection reset`。
+3. **容器必须静态单例，且允许封在内部类里**。`AbstractRocketMqIntegrationTest` 的 namesrv + broker 包在私有静态内部类
+   `RocketMqCluster` 里，内部字段是实例字段——所以只要求"外层持有者 static"，不要求内部字段 static。
+
+反向验证过守卫有效性：把 `AbstractRedisIntegrationTest` 的 `disabledWithoutDocker` 改成 `false`，
+`everyBaseClassSkipsWithoutDocker` 立刻红并指名 `AbstractRedisIntegrationTest`，改回即绿。
+
+为什么不再往下榨这 236 行：要继续就得在 `asura-test` 自己起全套容器（约 3–5 分钟/轮），
+等于把 11 个使用方模块的 IT 再跑一遍；而且基类的正确性已经有更强的证据——任一基类注入错属性，
+`asura-redis`/`asura-postgresql`/`asura-mongodb` 等模块的 IT 当场红。覆盖率口径上把这个模块标注为
+"结构性偏低，由契约守卫 + 使用方 IT 共同保证"，不列入 100% 目标。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

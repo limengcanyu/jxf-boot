@@ -612,7 +612,7 @@
   换用默认的替换动作后，纯 ASCII 和 latin-1 值会被改成一串 `?` 而测试照样绿。
   `HeaderTextTest` 单独钉住"非法 UTF-8 原样返回"，用 `caf + (char) 0xE9` 这种不是合法 UTF-8 起始字节的输入。
 
-- `asura-test`：测试基座本身，4 条单元（`WaitTest`）。两条值得记住的：
+- `asura-test`：测试基座本身，10 条单元（`WaitTest` 5 + `ContainerBaseContractTest` 5）。三条值得记住的：
   ①**基类的容器必须是 JVM 级单例、不能加 `@Container`**。`@Container` 是"每个测试类起一份、类结束就停"，
   而 Spring 的 `ApplicationContext` 按配置缓存——第二个测试类复用旧上下文时，里面的端口指向已经停掉的容器，
   报出来的是一句莫名的 `Connection reset`。写成静态字段手动 `start()`，Ryuk 负责回收。
@@ -620,6 +620,14 @@
   属性退化到本地端口，只是让失败变成另一种失败（`Connection refused`）；真正让测试"跳过而不是红"的是
   `@Testcontainers(disabledWithoutDocker = true)`。两者都要有，且 catch 里必须留 `log.error`，
   否则"有 Docker 但镜像拉不下来"这条路径上没有任何线索。
+  ③**基类的约定用反射守，不用真容器**。11 个基类的可执行行几乎都在"起容器 + 注入属性"里，
+  单测跑一遍要拉 mongo/es/rocketmq/pulsar，几分钟起步，而这些行本来就被使用方的 IT 真实执行过。
+  `ContainerBaseContractTest` 扫 `target/classes/org/asura/test/container` 下的 class 文件
+  （`Class.forName(name, false, loader)`，**不初始化**，否则静态块直接 start 容器），断言五条约定：
+  数量 11、`public abstract` 且命名 `Abstract*IntegrationTest`、`@Testcontainers(disabledWithoutDocker = true)`
+  （组合基类用 `getAnnotation` 走继承）、字段不带 `@Container`、容器必须是静态单例（内部类封装也算）。
+  校验过"守卫真的会红"：把 Redis 基类的 `disabledWithoutDocker` 改成 false，立刻报
+  `AbstractRedisIntegrationTest 的 disabledWithoutDocker 必须是 true`。
   另记一条判断：`asura-kafka` 用 `@EmbeddedKafka`（进程内 KRaft）而不用容器，是刻意的——启动更快、不占 Docker，
   不该为了"七个基类统一步调"硬加一个 Kafka 基类。
 
@@ -724,7 +732,8 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 1. **只许抬，不许降**。门槛低于现值 1~2 个点即可，留出执行顺序带来的抖动余量，
    不要卡在现值上——那会让 CI 变成抽奖。
 2. **抬门槛前先把薄弱的补上**，而不是先改数字。`asura-ai` 已从 20.44% 补到 100%（1.3.0），
-   当前低于 60% 的只剩 `asura-test`(5.20%，测试支撑库，被别的模块继承才有执行，结构性偏低)、
+   当前低于 60% 的只剩 `asura-test`(5.60%，测试支撑库，可执行行几乎都在"起容器+注入属性"里，
+   结构性偏低，口径由 `ContainerBaseContractTest` 契约守卫 + 使用方 IT 共同保证)、
    `asura-resilience`(58.82%)、`asura-batch`（下轮待换真实库）。`asura-camunda` 已从 19.93%、`asura-temporal` 已从 44.37% 补到 100%（1.3.0）。
 
 ### 加了覆盖率之后暴露的第一个问题：时间敏感测试
