@@ -164,14 +164,36 @@ Mono.fromCallable(() -> jdbcQuery())            // 懒执行
 ## 7. 测试
 
 ```bash
-# 单元：不启 Spring、不连网络，时间由测试控制
-mvn -B -pl asura-webflux -am test
+# 单元 65 条：不启 Spring、不连网络
+mvn -B -pl asura-webflux -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：真起 Netty（RANDOM_PORT），全部走真实 HTTP
-mvn -B -pl asura-webflux -am verify -Pintegration
+# 集成 9 条：真起 Netty（RANDOM_PORT），全部走真实 HTTP
+mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-36 条单元 + 9 条 `StreamApiIT`。几个值得复用的手法：
+行覆盖 **165/166 = 99.40%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+唯一未覆盖的是 `ReadingStream` 第 79 行那句 `log.debug`，原因见本节末尾。
+
+| 测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `service/RoomAggregatorTest` | 8 | 快机房 LIVE、过热按超出阈值的度数算告警、慢机房降级、超时阈值真的生效、未知机房在订阅前就抛 |
+| `service/ReadingStreamTest` | 6 | 多播到每个订阅者、机房之间互不串流、背压丢尾（20 条 / 缓冲 8 / 丢 12）、活跃订阅计数、停止时 complete、无订阅时 publish 不炸 |
+| `service/ReadingStreamProducerTest` | 5 | `start()` 后每个机房都在推、采样值在基准 ±1.5 且一位小数、`stop()` 真的 dispose、重复 stop 幂等、停机后 publish 无害 |
+| `service/DiagnosisServiceTest` | 4 | 阻塞调用跑在 `boundedElastic-*` 而不是 `reactor-http-nio-*`、耗时被 1000ms 截断、未知机房直接抛 |
+| `service/RoomCatalogTest` | 5 | 三个机房的配置、`find` 空结果、`require` 抛 `RoomNotFoundException`、`all()` 排序 |
+| `web/RoomControllerTest` | 7 | `degradedExpected` 由「机房下游耗时 vs 全局超时」算出、单机房详情、聚合结果与配置表名称合并、降级 source 不被改写成 LIVE、诊断映射 |
+| `web/StreamControllerTest` | 6 | SSE 帧带 `id`/`event`、`max=0` 取默认 10、`max` 超限截到 100、正常 `max`、未知机房在订阅前拒掉、stats 计数 |
+| `web/ApiExceptionHandlerTest` | 3 | 404 + `ROOM_NOT_FOUND`、400 + `INVALID_ARGUMENT`、两个码不同 |
+| `web/dto/ResponseMappingTest` | 4 | 四个 DTO 的 `of` 逐字段对应（每个字段值互不相同，错位立刻暴露） |
+| `config/WebfluxPropertiesTest` | 3 | 三个正数校验与 max-events 关系 |
+| `domain/*Test` | 10 | 机房/采样/聚合结果三条记录的校验与降级判定 |
+| `AsuraWebfluxApplicationTest` | 4 | 两个注解、构造器无副作用、`main` 委托 `SpringApplication.run` |
+
+| 集成测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `StreamApiIT` | 9 | 真 HTTP 拉 SSE、默认与上限条数、未知机房 404、机房列表、LIVE 与 DEGRADED 两条摘要、诊断落在弹性线程、订阅计数归零 |
+
+三个值得复用的手法：
 
 - **不用 `Thread.sleep` 造慢**：`RoomAggregatorTest` 里的慢机房靠 `RoomProfile.sensorLatencyMillis` 直接配成
   800ms，超时配 200ms，`StepVerifier` 自然等到降级。把 timeout 删掉或用 10 秒，断言立刻红。
@@ -179,8 +201,19 @@ mvn -B -pl asura-webflux -am verify -Pintegration
   （缓冲 8 条，丢 12 条），再 `requestMore(1)` 断言拿到的是最早那条——证明丢的是尾巴不是开头。
 - **IT 里把采样间隔压到 10ms**：`@SpringBootTest(properties = "asura.webflux.interval-millis=10")`，
   "默认推 10 条""上限 100 条"这类用例从十几秒降到一两秒。
-- **计数断言用差值**：`after.totalSubscriptions() - before.totalSubscriptions()`，
-  同一 Spring 上下文里其他用例的订阅不影响结果。
+
+补测时踩到的两个坑（写下来省得下次再踩）：
+
+- **跨线程收集必须用 `CopyOnWriteArrayList`**。`start()` 的生产循环跑在 parallel 调度线程上，
+  断言跑在测试线程上；用 `ArrayList` 会在"测试正在遍历、生产者正在 add"时抛
+  `ConcurrentModificationException`——只跟时序有关，本机不复现、CI 上偶发。
+  另外断言前先 `stop()`：数据还在变的时候，任何"条数/内容"的结论都不成立。
+- **`ReadingStream:79` 的 `log.debug` 分支构造不出来**。sink 是
+  `multicast().directBestEffort()`：没有订阅者时 `tryEmitNext` 返回 `FAIL_ZERO_SUBSCRIBER`
+  （代码里显式排除了），而 `FAIL_OVERFLOW` / `FAIL_TERMINATED` / `FAIL_CANCELLED`
+  这个 sink 类型产生不了——停机后再 publish 也仍然是 `FAIL_ZERO_SUBSCRIBER`
+  （订阅者已被移除，判空优先）。要覆盖它只能反射塞一个 mock sink 进去，
+  那样测的是 mock 的行为、不是这段代码的行为，所以留空并在此说明。
 
 ## 8. 上生产前要补的
 

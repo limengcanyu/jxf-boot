@@ -610,8 +610,8 @@
   **验证命令是 `mvn -pl <module> verify -Pintegration`**，不要因为 `mvn test` 是绿的就以为改对了。
   口径已固化成 `scripts/check-empty-tests.sh --strict`（判据是"`@Test` 方法体里除注释外没有任何语句"，
   不看方法名），随 `verify` 自动执行；反向验证过：临时放回一个空 `contextLoads` 立刻红。
-- `asura-webflux`：已整改完成，可作为"响应式/背压"场景的参考样例。36 条单元 + 9 条 `StreamApiIT`
-  （无容器，真起 Netty + `RANDOM_PORT`）。三个值得复用的手法：①**测背压要能"只请求 n 条然后停住"**，
+- `asura-webflux`：已整改完成，可作为"响应式/背压"场景的参考样例。65 条单元（行覆盖 165/166 = 99.40%，
+  剩 1 行是构造不出来的 `log.debug` 分支）+ 9 条 `StreamApiIT`（无容器，真起 Netty + `RANDOM_PORT`）。三个值得复用的手法：①**测背压要能"只请求 n 条然后停住"**，
   reactor-test 3.8 之后没有 `AssertSubscriber` 了，`BaseSubscriber.request(long)` 又是 `protected`，
   自己包一个 `RecordingSubscriber`（`requestMore(n)`）即可——`StepVerifier` 做不了这件事；零请求推 20 条、
   缓冲 8，断言 `dropped == 12`，再 `requestMore(1)` 断言拿到最早那条，才能证明丢的是尾巴不是开头；
@@ -620,6 +620,12 @@
   把采样从 100ms 压到 10ms，"推 10 条""上限 100 条"这类用例从十几秒降到一两秒。
   另外记一条实测：**本地环回用普通 `curl` 测不出背压丢弃**（Netty 写缓冲 + 客户端 recv 缓冲全吸收），
   要复现必须让接收端真停住（建连后一个字节都不读）。
+  补测生产循环时又验证两条：④**跨线程收集必须用 `CopyOnWriteArrayList`**——`start()` 的生产循环在 parallel
+  调度线程上，用例线程同时遍历普通 `ArrayList` 会偶发 `ConcurrentModificationException`（本机不复现、CI 偶发），
+  而且断言前要先 `stop()`，"数据还在变"时任何条数结论都不成立；⑤**`directBestEffort` sink 的发送失败分支
+  构造不出来**：无订阅者时 `tryEmitNext` 返回 `FAIL_ZERO_SUBSCRIBER`（代码显式排除），
+  `FAIL_OVERFLOW/FAIL_TERMINATED/FAIL_CANCELLED` 这个 sink 类型产生不了，停机后 publish 也仍是
+  `FAIL_ZERO_SUBSCRIBER`。想覆盖只能反射塞 mock sink，等于测 mock，收益为负——这类行靠代码复核而不是硬凑用例。
 
 - `asura-redis-reactive`：已整改完成，可作为"响应式客户端 + 共享容器"的参考样例。16 条单元 + 11 条 `SessionApiIT`
   （继承 `asura-test` 的 `AbstractRedisIntegrationTest`，`redis:7-alpine` 容器是 JVM 级单例）。三个值得复用的手法：

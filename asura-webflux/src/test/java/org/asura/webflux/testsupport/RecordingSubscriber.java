@@ -1,7 +1,7 @@
 package org.asura.webflux.testsupport;
 
-import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.reactivestreams.Subscription;
 import reactor.core.publisher.BaseSubscriber;
 
@@ -15,7 +15,12 @@ import reactor.core.publisher.BaseSubscriber;
 public final class RecordingSubscriber<T> extends BaseSubscriber<T> {
 
     private final long initialRequest;
-    private final List<T> values = new ArrayList<>();
+    /**
+     * 用 {@link CopyOnWriteArrayList} 而不是 {@code ArrayList}：生产循环跑在 parallel 调度线程上，
+     * 断言跑在测试线程上，普通 ArrayList 会在"测试正在遍历、生产者正在 add"时抛
+     * {@code ConcurrentModificationException}——这个异常只跟线程时序有关，本机不复现、CI 上偶发。
+     */
+    private final List<T> values = new CopyOnWriteArrayList<>();
     private boolean completed;
     private Throwable error;
 

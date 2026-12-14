@@ -2606,6 +2606,44 @@ IT 9 条（`ExecuteEndpointIT` 7 + `ExecuteDisabledIT` 2，起真实 Web 服务�
 IT 13 条（`GraphQlApiIT`，RANDOM_PORT + 原生 `HttpClient`）复跑全绿，本模块**不启任何容器**：
 `docker ps -a --filter "label=org.testcontainers=true"` 全程为 0，未触碰任何容器。
 
+#### asura-webflux 补测（1.3.0）：单测 36 → 65 条，行覆盖 60.84% → 99.40%
+
+原状：36 条单测，101/166 行。服务层与领域对象测得不错（背压丢弃、超时降级、弹性线程那几条都在），
+但**整个 web 层零覆盖**：`RoomController` 13 行、`StreamController` 17 行、`ApiExceptionHandler` 11 行、
+四个 DTO 13 行，加启动类 3 行，合计 57 行。这一块恰好是"配置 → 响应"的唯一落点：
+`degradedExpected` 什么时候标 true、`?max=` 怎么截断、错误体给 404 还是 400。本轮**不改主代码**。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `web/RoomControllerTest`(7)、`web/StreamControllerTest`(6)、`web/ApiExceptionHandlerTest`(3)、`web/dto/ResponseMappingTest`(4)、`service/ReadingStreamProducerTest`(5)、`AsuraWebfluxApplicationTest`(4) |
+| 断言重点 | `degradedExpected` 由「机房下游耗时 vs 全局超时」算出（800ms vs 200ms → true）、`max=0` 取默认 10、`max=100000` 截到 100、未知机房在订阅前就拒（`verify(stream, never())`）、降级 source 不被改写成 LIVE、错误体 404/400 与 code 成对、生产循环 stop 后真的不再推 |
+| 跨线程修正 | `testsupport/RecordingSubscriber` 的 `values` 从 `ArrayList` 改为 `CopyOnWriteArrayList`——生产循环在 parallel 线程写入、用例线程遍历，普通集合会偶发 `ConcurrentModificationException` |
+| 口径变化 | 单测 36 → **65 条**；IT 9 条不变；行覆盖 101/166 → **165/166 = 99.40%** |
+
+三条值得记下来的：
+
+1. **`degradedExpected` 是这一层唯一"算出来"的字段**，它把机房数据与全局配置放在一起比较
+   （`sensorLatencyMillis >= downstreamTimeoutMillis`）。写反成 `>` 只差一个边界，
+   但客户端会因此把"必然降级"的机房当成可信数据源。用例里专门配了 30ms vs 30ms 的边界。
+2. **`?max=` 的两端都要拦**。`max <= 0` 走默认值（否则 `take(0)` 立刻完成、SSE 一帧都不发），
+   `max > maxEventsLimit` 要截断（否则一个参数就能让服务端一直推）。这两条各一个用例，
+   因为它们是两段独立的代码，删掉任何一段都只坏一半。
+3. **`start()` 是唯一必须靠真实时间的测试**。`Flux.interval` 本身时间驱动，虚拟时间只能证明"订阅了"。
+   做法是 20ms 间隔 + "等到第一条就算通过"（最多等 2 秒）+ **断言前先 `stop()`**：
+   数据还在变的时候，"条数是多少"这种结论随时会变。顺带把采样值的范围（基准 ±1.5）与精度
+   （`BigDecimal.valueOf(x).scale() <= 1`）一起钉住——`Math.round(x * 10) / 10` 少写一个零，
+   温度就变成 24.5xx 的毛刺值。
+
+一个"覆盖不了就该放手"的例子：`ReadingStream` 第 79 行那句 `log.debug` 是本模块唯一未覆盖的行。
+sink 是 `multicast().directBestEffort()`，没有订阅者时 `tryEmitNext` 返回 `FAIL_ZERO_SUBSCRIBER`
+（代码里显式排除），而 `FAIL_OVERFLOW` / `FAIL_TERMINATED` / `FAIL_CANCELLED` 这个 sink 类型产生不了；
+停机后再 publish 仍然是 `FAIL_ZERO_SUBSCRIBER`（订阅者已移除，判空优先）。要覆盖只能反射塞 mock sink，
+那样测的是 mock。留下 1 行、写清原因，比造一条假用例诚实。
+
+IT 9 条（`StreamApiIT`，RANDOM_PORT + 真 Netty）复跑全绿，本模块**不启任何容器**：
+`docker ps -a --filter "label=org.testcontainers=true"` 全程为 0，未触碰任何容器。
+时间敏感的新用例连跑 3 次全绿，未观察到抖动。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制
