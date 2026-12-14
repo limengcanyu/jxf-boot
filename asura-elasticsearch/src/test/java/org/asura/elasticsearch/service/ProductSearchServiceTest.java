@@ -291,4 +291,115 @@ class ProductSearchServiceTest {
         assertThat(stats.byCategory()).isEmpty();
         assertThat(stats.averagePrice()).isZero();
     }
+
+    @Test
+    @DisplayName("get 命中时原样返回，不吞掉文档")
+    void getReturnsDocument() {
+        Product stored = product("p9", "键盘");
+        when(operations.get("p9", Product.class)).thenReturn(stored);
+
+        assertThat(service.get("p9").getName()).isEqualTo("键盘");
+    }
+
+    @Test
+    @DisplayName("关键词走 must（影响得分），分类/标签/价格走 filter（不影响得分、可缓存）")
+    @SuppressWarnings("unchecked")
+    void querySplitsMustAndFilter() {
+        SearchHits<Product> hits = hitsOf();
+        when(operations.search(any(Query.class), eq(Product.class))).thenReturn(hits);
+        ProductSearchRequest full = new ProductSearchRequest(
+                "手机", "phone", List.of("新品", "包邮"), 100.0, 5000.0,
+                ProductSearchRequest.SortOption.PRICE_ASC, 0, 10);
+
+        service.search(full);
+
+        ArgumentCaptor<Query> captor = ArgumentCaptor.forClass(Query.class);
+        verify(operations).search(captor.capture(), eq(Product.class));
+        co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery bool =
+                ((NativeQuery) captor.getValue()).getQuery().bool();
+
+        // must 里只有全文检索一条：放错到 filter 里，结果顺序就变成"按 id"而不是"按相关性"
+        assertThat(bool.must()).hasSize(1);
+        assertThat(bool.must().get(0).multiMatch().fields()).containsExactly("name^3", "description");
+        // 三个结构化条件都必须是 filter，且各自一条
+        assertThat(bool.filter()).hasSize(3);
+        assertThat(bool.filter().get(0).isTerm()).isTrue();
+        assertThat(bool.filter().get(1).isTerms()).isTrue();
+        assertThat(bool.filter().get(2).isRange()).isTrue();
+        assertThat(bool.filter().get(2).range().number().gte()).isEqualTo(100.0);
+        assertThat(bool.filter().get(2).range().number().lte()).isEqualTo(5000.0);
+    }
+
+    @Test
+    @DisplayName("只给上界/只给下界：range 只带一侧，不带 null")
+    @SuppressWarnings("unchecked")
+    void rangeAcceptsSingleBound() {
+        SearchHits<Product> hits = hitsOf();
+        when(operations.search(any(Query.class), eq(Product.class))).thenReturn(hits);
+
+        service.search(new ProductSearchRequest(null, null, null, null, 99.0, null, 0, 10));
+        service.search(new ProductSearchRequest(null, null, null, 88.0, null, null, 0, 10));
+
+        ArgumentCaptor<Query> captor = ArgumentCaptor.forClass(Query.class);
+        verify(operations, org.mockito.Mockito.times(2)).search(captor.capture(), eq(Product.class));
+
+        var upper = ((NativeQuery) captor.getAllValues().get(0)).getQuery().bool()
+                .filter().get(0).range().number();
+        assertThat(upper.lte()).isEqualTo(99.0);
+        assertThat(upper.gte()).isNull();
+
+        var lower = ((NativeQuery) captor.getAllValues().get(1)).getQuery().bool()
+                .filter().get(0).range().number();
+        assertThat(lower.gte()).isEqualTo(88.0);
+        assertThat(lower.lte()).isNull();
+    }
+
+    @Test
+    @DisplayName("空关键词/空标签空列表：不加多余条件（否则会变成「什么都不匹配」）")
+    @SuppressWarnings("unchecked")
+    void blankConditionsAreSkipped() {
+        SearchHits<Product> hits = hitsOf();
+        when(operations.search(any(Query.class), eq(Product.class))).thenReturn(hits);
+
+        service.search(new ProductSearchRequest("  ", "", List.of(), null, null, null, 0, 10));
+
+        ArgumentCaptor<Query> captor = ArgumentCaptor.forClass(Query.class);
+        verify(operations).search(captor.capture(), eq(Product.class));
+        var bool = ((NativeQuery) captor.getValue()).getQuery().bool();
+        assertThat(bool.must()).isEmpty();
+        assertThat(bool.filter()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("聚合请求本身要对：只查 products 索引、size=0、两个聚合都带上")
+    @SuppressWarnings("unchecked")
+    void statsSendsSizeZeroAndBothAggregations() throws IOException {
+        StringTermsAggregate terms = mock(StringTermsAggregate.class);
+        @SuppressWarnings("unchecked")
+        Buckets<StringTermsBucket> emptyBuckets = mock(Buckets.class);
+        when(emptyBuckets.array()).thenReturn(List.of());
+        when(terms.buckets()).thenReturn(emptyBuckets);
+        Aggregate termsAgg = mock(Aggregate.class);
+        when(termsAgg.sterms()).thenReturn(terms);
+        Aggregate avgAgg = mock(Aggregate.class);
+        when(avgAgg.avg()).thenReturn(mock(AvgAggregate.class));
+        SearchResponse<Product> response = mock(SearchResponse.class);
+        when(response.aggregations()).thenReturn(Map.of("byCategory", termsAgg, "avgPrice", avgAgg));
+        // ES 客户端是"传进去一个构造器、由它自己调用"，mock 不调用的话请求体根本没被构建过
+        when(client.search(any(Function.class), eq(Product.class))).thenAnswer(invocation -> {
+            Function<co.elastic.clients.elasticsearch.core.SearchRequest.Builder,
+                    co.elastic.clients.util.ObjectBuilder<co.elastic.clients.elasticsearch.core.SearchRequest>> fn =
+                    invocation.getArgument(0);
+            co.elastic.clients.elasticsearch.core.SearchRequest request =
+                    fn.apply(new co.elastic.clients.elasticsearch.core.SearchRequest.Builder()).build();
+            assertThat(request.index()).containsExactly(Product.INDEX_NAME);
+            assertThat(request.size()).isZero();
+            assertThat(request.aggregations()).containsOnlyKeys("byCategory", "avgPrice");
+            return response;
+        });
+
+        service.stats();
+
+        verify(client).search(any(Function.class), eq(Product.class));
+    }
 }

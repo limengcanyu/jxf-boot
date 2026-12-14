@@ -391,9 +391,13 @@
   可作为"失败路径也要测"的参考样例：死信、路由不到、消费幂等都各有断言。
 - `asura-kafka`：已整改完成，`OrderStatsTopologyTest`（2 条单元，`TopologyTestDriver` 不起 broker）+
   `OrderEventFlowIT`（2 条集成，`@EmbeddedKafka`），可作为"嵌入式 broker 范式"与"等分区分配"的参考样例。
-- `asura-elasticsearch`：已整改完成，`ProductMappingTest`（3 条单元，只校验注解，不需要 Docker）+
-  `ProductSearchIT`（8 条集成，`AbstractElasticsearchIntegrationTest`），可作为"mapping 契约测试"的参考样例：
-  索引名、Text/Keyword 分工、日期格式都用断言钉住，改错立刻红。
+- `asura-elasticsearch`：已整改完成，35 条单元（`ProductMappingTest` 3 条只校验注解、`ProductSearchServiceTest`
+  17 条 mock 住 ES 客户端、`ProductControllerTest`、`ProductIndexInitializerTest`、启动类，单测行覆盖 100%）+
+  `ProductSearchIT`（8 条集成，`AbstractElasticsearchIntegrationTest`）。两个参考样例：
+  ①**mapping 契约测试**——索引名、Text/Keyword 分工、日期格式都用断言钉住，改错立刻红；
+  ②**查询构造测试**——断言关键词落在 `must`、结构化条件落在 `filter`，而不是只看"查询被调用过"。
+  注意 Mockito 的两个坑：`thenReturn(hitsOf())` 这种"参数里再 stubbing"会报 `UnfinishedStubbingException`；
+  `client.search(Function, Class)` 的 lambda 在 mock 下不会被执行，要 `thenAnswer` 里手动 apply 才能断言请求体。
 - `asura-flowable`：已整改完成，110 条单元 + `FlowableProcessIT`（10 条行为）+
   `ProcessApiIT`（6 条 HTTP，`@SpringBootTest` + `@AutoConfigureMockMvc` 全上下文），行覆盖 100%，
   可作为"流程行为测试"与"不要用 `@WebMvcTest` 切片"的参考样例：真实 MySQL 由 Testcontainers 提供；
@@ -675,7 +679,7 @@
 
 这个差距本身是结论：**本仓库的验证重心在集成测试，不在单测**。多数中间件模块的主代码
 （连接、自动配置、模板封装）只在真实容器里才会被执行，单测口径下它们是 0%——
-`asura-elasticsearch` 的单测口径很低，因为过去测试几乎全是 `*IT`；
+`asura-elasticsearch` 过去几乎全是 `*IT`，单测口径只有 86.27%，1.3.0 已补到 100%（做法见下）；
 `asura-temporal`、`asura-ddd-structure`、`asura-modulith-structure`、`asura-security`、`asura-flowable`
 在 1.3.0 都已从低位补到 100%。所以：
 

@@ -84,9 +84,12 @@ mvn -pl asura-elasticsearch -am test                    # 单元测试，不需�
 mvn -pl asura-elasticsearch -am verify -Pintegration     # 集成测试，Testcontainers 起 ES 9.2.0
 ```
 
-3 条单元测试 + 8 条集成测试：
+35 条单元测试（行覆盖 100%）+ 8 条集成测试：
 
 - `ProductMappingTest`（3）：索引名与分片副本、Text/Keyword 分工、日期格式——防“悄悄改坏 mapping”
+- `ProductSearchServiceTest`（17）：查询构造本身的契约——关键词进 `must`（参与打分）、
+  分类/标签/价格进 `filter`（可缓存）、range 单边边界、空条件不加子句、聚合请求 `size=0` 且带两个聚合
+- `ProductControllerTest` / `ProductIndexInitializerTest` / 启动类：HTTP 状态码与错误体、建索引幂等
 - `ProductSearchIT`（8）：写入读回、关键词命中 + 高亮、分类 + 价格过滤、标签 terms 过滤、
   价格倒序分页、分类聚合与均价、查不到抛异常、区间参数传反被拒
 

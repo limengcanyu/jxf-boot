@@ -201,6 +201,32 @@ must/filter 分工、排序分页、`track_total_hits`，聚合走底层 `Elasti
 纯日期 `2026-12-05`，读回直接 `Unable to convert value`——改存 UTC 的 `Instant`；另外 6.x 的
 `@Document` 已不再有 `shards`/`replicas`，分片副本要用 `@Setting`。
 
+#### asura-elasticsearch 收尾（1.3.0）：单测口径 86.27% → 100%
+
+4.28 那轮把模块推到 98.68%（149/151，合并口径），剩下的缺口全在"只靠真容器才能走到"的分支上：
+`get()` 的成功返回、`buildQuery` 的 must/filter 分工、range 的单边边界、以及聚合请求体的构造。
+1.3.0 这轮不改主代码，只把这些路径用 mock 钉住——判据不是"某行被覆盖"，而是**放错位置会不会红**。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增用例 | `getReturnsDocument`、`querySplitsMustAndFilter`、`rangeAcceptsSingleBound`、`blankConditionsAreSkipped`、`statsSendsSizeZeroAndBothAggregations`（`ProductSearchServiceTest`）+ 启动类 `AsuraElasticsearchApplicationTest` |
+| 断言重点 | 关键词必须在 `must`（进评分）、分类/标签/价格必须在 `filter`（可缓存）；range 只给一侧时另一侧为 `null` 而不是 0；空关键词与空标签列表**不加条件**（加了就成了"什么都不匹配"） |
+| 口径变化 | 单测 29 → **35 条**；IT 8 条不变；行覆盖 132/153 = 86.27% → **153/153 = 100%** |
+
+补测试时踩到的两个 Mockito 陷阱，都值得记下来：
+
+1. **`when(mock.search(...)).thenReturn(hitsOf())` 会炸**。`hitsOf()` 内部自己在做 stubbing（`when(hits.getSearchHits())`），
+   嵌在另一个 `when(...)` 的参数里，Mockito 就报 `UnfinishedStubbingException`——报错行指向外层那行，
+   但真正的原因是参数里的那次 stubbing。正确写法是先 `SearchHits<Product> hits = hitsOf();` 再 stub。
+2. **聚合请求体在 mock 下根本不会被构建**。`client.search(Function<SearchRequest.Builder, ...>, Product.class)`
+   是"把构造器交给客户端、由客户端自己调用"，mock 默认直接返回、lambda 一次都不执行，
+   于是 `size(0)`、`aggregations(...)` 这些全都没被断言过。必须 `thenAnswer` 里手动
+   `fn.apply(new SearchRequest.Builder()).build()` 再断言，否则这条用例是"测了个寂寞"。同理，
+   mock 的 `StringTermsAggregate.buckets()` 默认返回 `null`，`stats()` 读桶时直接 NPE——要给一个空 `Buckets`。
+
+集成测试仍是 `ProductSearchIT` 8 条（`AbstractElasticsearchIntegrationTest`，Testcontainers `elasticsearch:9.2.0`），
+本轮跑完 `docker ps -a --filter "label=org.testcontainers=true"` 为 0，用户容器未动。
+
 ### 4.3 第三批：行为与结构
 
 flowable（已完成）、statemachine（已完成）、liteflow（已完成）、async（已完成）、schedule（已完成）、sse（已完成）、security（已完成）、modulith-structure（已完成）、ddd-structure（已完成）。
