@@ -2569,6 +2569,43 @@ IT 9 条（`ExecuteEndpointIT` 7 + `ExecuteDisabledIT` 2，起真实 Web 服务�
 本模块**不启任何容器**：`docker ps -a --filter "label=org.testcontainers=true"` 全程为 0，
 未触碰任何容器（含用户自己的 `asura-mysql`、`yc-*`、`yichen-*`）。
 
+#### asura-graphql 补测（1.3.0）：单测 20 → 66 条，行覆盖 54.07% → 100%
+
+原状：20 条单测，93/172 行。仓储与 service 测过，**控制器、两个 `@BatchMapping` 解析器、
+异常翻译器、种子数据、启动类全为零覆盖**——这五块合计 79 行，正是这个模块存在的理由
+（GraphQL 的错误码约定、N+1 的批量加载、schema 字段到 Java 方法的接线）。本轮**不改主代码**。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `controller/{AuthorBooksResolverTest(5), BookAuthorResolverTest(5), LibraryQueryControllerTest(5), LibraryMutationControllerTest(4)}`、`config/{GraphQlExceptionResolverTest(5), LibrarySeedDataTest(5)}`、`domain/DomainValidationTest(5)`、`exception/GraphQlApiExceptionTest(3)`、`AsuraGraphqlApplicationTest(4)` |
+| 扩充测试类 | `LibraryServiceTest` 10 → 12（`author` 存在/不存在、`authors`）、`InMemoryBookRepositoryTest` 7 → 8（`findAll` 顺序）、`InMemoryAuthorRepositoryTest` 3 → 5（`findAll` 顺序与快照） |
+| 断言重点 | 批量解析只调 1 次服务、无书作者给空列表而不是 null、作者缺失整批失败且点名书与 authorId、`input=null` 提前拒、错误码进 `extensions.code` 且 extensions 只有 code、种子幂等、`main` 委托 `SpringApplication.run` |
+| 口径变化 | 单测 20 → **66 条**；IT 13 条不变；行覆盖 93/172 → **172/172 = 100%**（含 `AsuraGraphqlApplication` 的隐式构造器行） |
+
+三条值得记下来的：
+
+1. **`@BatchMapping` 的退化是"静默"的**。把 `AuthorBooksResolver` 改成 `@SchemaMapping`，
+   GraphQL 响应的字节级内容完全不变，只是每个作者多查一次库；集成测试里唯一的信号是
+   `stats.bookBatchCalls` 的前后差值从 1 变 3。所以单元层面必须补一条
+   `verify(service).booksByAuthorIds(List.of("a1","a2","a3"))` + `verifyNoMoreInteractions`——
+   它钉的不是结果，是"一次请求只换一次查询"这件事本身。
+2. **空列表和 null 在 GraphQL 里是两种事故**。`Author.books: [Book!]!`，无书的作者若映射成 `null`，
+   错误会冒到父字段，整个 `data` 变成 `null`，客户端只看到 `cannot return null for non-nullable field`，
+   连哪个作者出的问题都不知道。`Map.getOrDefault(id, List.of())` 这半行代码必须被单独一条用例守住。
+   反方向更严重：`Book.author` 缺失时返回 null 同样会毁掉整个响应，所以 `BookAuthorResolver`
+   选择主动抛 `IllegalStateException` 并把书 id 与 authorId 写进消息——"半成功"比"整批失败"难查得多。
+3. **`protected` 的异常翻译方法用子类提权来测**，不走公开的 `resolveException(DataFetchingEnvironment, Throwable)`：
+   后者要造环境对象，而 `resolveToSingleError` 的实现根本不读它。为不读的参数造 mock，
+   等于把测试绑在 Spring GraphQL 的内部分发逻辑上，升级小版本就可能红。
+
+另外两个小结论：`LibrarySeedData` 的幂等靠的是 `authorRepository.count() > 0` 这一行，
+"已有任意数据就整体跳过、不做部分补齐"必须是显式用例（否则补一半数据时会造出重复书）；
+`AsuraGraphqlApplication` 的 `main` 用 `mockStatic(SpringApplication.class)` 测，
+剩下 1 行是隐式默认构造器（JaCoCo 记在类声明行上），补一条 `new AsuraGraphqlApplication()` 即可。
+
+IT 13 条（`GraphQlApiIT`，RANDOM_PORT + 原生 `HttpClient`）复跑全绿，本模块**不启任何容器**：
+`docker ps -a --filter "label=org.testcontainers=true"` 全程为 0，未触碰任何容器。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

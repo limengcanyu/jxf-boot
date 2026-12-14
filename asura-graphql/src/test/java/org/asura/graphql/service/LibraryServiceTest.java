@@ -132,4 +132,20 @@ class LibraryServiceTest {
         assertThat(stats.bookSingleCalls()).isEqualTo(1);
         assertThat(stats.bookBatchCalls()).isEqualTo(1);
     }
+
+    @Test
+    @DisplayName("查作者：存在时返回，不存在时抛 AUTHOR_NOT_FOUND（不是返回 null）")
+    void loadsAuthorOrThrows() {
+        assertThat(service.author("a2").name()).isEqualTo("乙");
+
+        assertThatThrownBy(() -> service.author("nope"))
+                .isInstanceOf(AuthorNotFoundException.class)
+                .hasMessageContaining("nope");
+    }
+
+    @Test
+    @DisplayName("authors 原样返回全部作者，顺序按插入")
+    void listsAllAuthors() {
+        assertThat(service.authors()).extracting(Author::id).containsExactly("a1", "a2");
+    }
 }

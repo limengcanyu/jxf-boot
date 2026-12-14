@@ -120,27 +120,47 @@ curl -s localhost:8100/graphql -H 'Content-Type: application/json' \
 
 ## 7. 测试
 
-单元 20 条，全部不启 Spring：
-
-- `InMemoryBookRepositoryTest`（7）：插入顺序、页码越界仍返回正确 total、最后一页截断、
-  批量只计一次、空集合不计、单条与批量分开计数、`nextId` 不重复。
-- `InMemoryAuthorRepositoryTest`（3）：批量/单条计数分离、空集合、`existsById` 不污染计数。
-- `LibraryServiceTest`（10）：`page`/`size` 默认值、上限 20、下界、书不存在、作者不存在、
-  三个字段校验（书名/year/price）、写入后可查、分组、去重、stats 分列。
-
-集成 13 条（`GraphQlApiIT`，`RANDOM_PORT` + 原生 `HttpClient`）：
-查询与关联、分页元信息、`size` 超限只一条错误且 `data.books=null`、
-`authors.books` 批量差值为 1、`Book.author` 批量差值为 1、mutation 后总数 +1 且能查回、
-两个业务错误码、`BOOK_NOT_FOUND` 且 data 不为 null、字段名写错仍是 HTTP 200、
-`/graphql/schema` 有 SDL、`/graphiql` 307 且带 `path=/graphql`、非 JSON body 返回 400。
-
 ```bash
-mvn -B -pl asura-graphql -am test
-mvn -B -pl asura-graphql -am verify -Pintegration
+# 单元 66 条，全部不启 Spring
+mvn -B -pl asura-graphql -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 集成 13 条（RANDOM_PORT + 原生 HttpClient），不启任何容器
+mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-关键用例是 `batchesAuthorBooks` / `batchesBookAuthors`：断言的是**执行前后计数差值等于 1**，
-把解析器换成 `@SchemaMapping` 后会立刻变成 3 而红——这是 N+1 唯一的自动化防线。
+行覆盖 **172/172 = 100%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+
+| 测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `controller/AuthorBooksResolverTest` | 5 | 3 个作者只查 1 次库、无书作者映射成空列表、结果按入参顺序、书不串门、空入参不查库 |
+| `controller/BookAuthorResolverTest` | 5 | 同作者去重成 1 个 id、每本书独立 key、作者缺失整批失败并点名书与 authorId、空入参 |
+| `controller/LibraryQueryControllerTest` | 5 | 五个查询全是纯转发：id 原样下传、null 不被控制器填默认值、返回值原样上抛 |
+| `controller/LibraryMutationControllerTest` | 4 | `input=null` 提前拒且不碰服务层、四个字段按位置映射、价格单位不做换算、服务层异常原样冒出 |
+| `config/GraphQlExceptionResolverTest` | 5 | 业务异常码进 `extensions.code`、两个码互不相同、`IllegalArgumentException` 归 `INVALID_INPUT`、认不出的返回 null、extensions 只有 code |
+| `config/LibrarySeedDataTest` | 5 | 空库播种 3 作者 8 书、跑两次不重复、已有数据整体跳过、每本书的 authorId 都真实存在、种子数据过得了 `Book` 校验 |
+| `service/LibraryServiceTest` | 12 | 分页默认值/上限/下界、书与作者不存在、三个字段校验、写入后可查、分组、去重、stats 分列、authors |
+| `repository/InMemoryBookRepositoryTest` | 8 | 插入顺序、页码越界仍给正确 total、最后一页截断、批量计一次、空集合不计、单/批分离、`nextId`、`findAll` |
+| `repository/InMemoryAuthorRepositoryTest` | 5 | 批量/单条计数分离、空集合、`existsById` 不污染计数、`findAll` 顺序与快照 |
+| `domain/DomainValidationTest` | 5 | 空白 id/名称被拒、record 按值相等、`BookPage` 复制并冻结 items |
+| `exception/GraphQlApiExceptionTest` | 3 | 码与消息分离、子类各带稳定码、是 unchecked |
+| `AsuraGraphqlApplicationTest` | 4 | `@SpringBootApplication`、默认构造器无副作用、`main` 委托给 `SpringApplication.run` 且 `args` 透传 |
+
+| 集成测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `GraphQlApiIT` | 13 | 查询带出作者、分页元信息、`size` 超限只一条错且 `data.books=null`、两个方向的批量差值=1、mutation 后总数 +1 且能查回、两个业务错误码、字段越界、查不到的书 data 不为 null、字段名写错仍 200、`/graphql/schema`、`/graphiql` 307、非 JSON 400 |
+
+三条值得单独说明的：
+
+- **解析器的断言重点是"调用了几次"，不是"数据对不对"**。把 `@BatchMapping` 换成 `@SchemaMapping`，
+  结果一模一样，只有仓储计数会从 1 变 3。单元层面用 `verify(service).booksByAuthorIds(List.of(...))`
+  加 `verifyNoMoreInteractions` 钉住，集成层面用 `stats` 的前后差值钉住。
+- **空列表 ≠ null**。`Author.books` 是 `[Book!]!`，一个没书的作者如果映射成 `null`，
+  整个 `data` 会变成 `null`，客户端只看到"cannot return null for non-nullable field"。
+  `BookAuthorResolver` 反方向更进一步：作者数据坏了主动抛 `IllegalStateException` 并带上书 id 与 authorId，
+  半成功比整批失败更难查。
+- **`GraphQlExceptionResolver` 用子类把 `protected resolveToSingleError` 提成 public 来测**，
+  而不是走公开的 `resolveException(环境, 异常)`：后者要造 `DataFetchingEnvironment`，
+  而实现压根不读它，为不读的参数造 mock 只是把测试绑在 Spring GraphQL 的内部分发逻辑上。
 
 ## 8. 上生产前要补的
 

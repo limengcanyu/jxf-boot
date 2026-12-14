@@ -88,4 +88,11 @@ class InMemoryBookRepositoryTest {
         repository.save(new Book(first, "新书", "a1", 2024, 999));
         assertThat(repository.findById(first)).isPresent();
     }
+
+    @Test
+    @DisplayName("findAll 按插入顺序返回全部，count 与之一致")
+    void findAllKeepsInsertionOrder() {
+        assertThat(repository.findAll()).extracting(Book::id).containsExactly("b1", "b2", "b3");
+        assertThat(repository.count()).isEqualTo(3);
+    }
 }

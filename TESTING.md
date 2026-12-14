@@ -133,11 +133,18 @@
   `IllegalArgumentException` 时 job 直接 FAILED）与 `runsThreeStepsAndPromotesTotalToJobScope`
   （删掉 `ExecutionContextPromotionListener`，job 级就读不到 `total`）。
 
-- `asura-graphql`：已整改完成，可作为"GraphQL"的参考样例。20 条单元（仓储计数、分页边界、service 校验）+ 13 条
+- `asura-graphql`：已整改完成，可作为"GraphQL"的参考样例。66 条单元（行覆盖 172/172 = 100%）+ 13 条
   `GraphQlApiIT`（RANDOM_PORT + 原生 `HttpClient`，不用 `GraphQlTester`——spring-graphql 2.1.0 已移除
   `GraphQlTester.create(GraphQlSource)`）。关键手法是把 N+1 变成可断言的数字：`stats` 暴露批量/单条调用次数，
   `batchesAuthorBooks`/`batchesBookAuthors` 断言**执行前后差值等于 1**，换成 `@SchemaMapping` 会变成 3 而红；
   所有计数断言都用差值而非绝对值，避免方法执行顺序导致的偶发红。
+  补测时确认的三条"这一层特有的坑"：①**解析器单元测试断言的是调用次数，不是数据**——
+  `@BatchMapping` 退化后返回的 `Map` 内容完全一样，只有 `verify(service).booksByAuthorIds(List.of(...))`
+  加 `verifyNoMoreInteractions` 能抓住；②**空列表 ≠ null**：`Author.books` 是 `[Book!]!`，
+  没书的作者映射成 `null` 会让整个 `data` 变 `null`，客户端只看到"cannot return null for non-nullable field"，
+  所以"无书作者 → `List.of()`"必须单独一条；③**`protected` 的异常翻译方法用子类提权来测**，
+  表层的 `resolveException(环境, 异常)` 要造 `DataFetchingEnvironment`，而实现根本不读它，
+  为不读的参数造 mock 只会把测试绑在 Spring GraphQL 的内部分发逻辑上。
 - `asura-custom-starter` + `asura-custom-starter-test`：已整改完成，可作为"starter 与其使用方"成对写测试的参考样例。
   starter 侧 14 条单元，其中 `AcmeAutoConfigurationTest` 用 `ApplicationContextRunner` 只建最小上下文
   （不启动应用、不绑端口），断言"条件成立时装了什么"——默认装配、`acme.enabled=false` 只关能力不动属性、

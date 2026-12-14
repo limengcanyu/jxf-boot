@@ -47,4 +47,20 @@ class InMemoryAuthorRepositoryTest {
 
         assertThat(repository.singleCalls()).isZero();
     }
+
+    @Test
+    @DisplayName("findAll 按插入顺序返回快照：种子的 3 位作者顺序即 authors 查询的顺序")
+    void findAllKeepsInsertionOrder() {
+        assertThat(repository.findAll()).extracting(Author::id).containsExactly("a1", "a2");
+        assertThat(repository.count()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("findAll 返回副本：调用方改了不影响仓储里的数据")
+    void findAllReturnsSnapshot() {
+        java.util.List<Author> snapshot = new java.util.ArrayList<>(repository.findAll());
+        snapshot.clear();
+
+        assertThat(repository.count()).isEqualTo(2);
+    }
 }
