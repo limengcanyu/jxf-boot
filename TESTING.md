@@ -110,8 +110,11 @@
   真发一次 Basic Auth 请求"，比事后排查一晚上便宜。
 
 ## 8. 当前已知待处理
-- `asura-arthas`：已整改完成，3 个单元类 14 条 + 1 个 IT 6 条，可作为"被诊断服务"的参考样例：
-  单元测试只测能算错的地方（折扣三档的 2/3/4/5 件边界、跨行累计件数、`percentOff` 向上取整、拒绝路径）；
+- `asura-arthas`：已整改完成，9 个单元类 37 条（行覆盖 107/107 = 100%）+ 1 个 IT 6 条，可作为"被诊断服务"的参考样例：
+  单元测试只测能算错的地方（折扣三档的 2/3/4/5 件边界、跨行累计件数、`percentOff` 向上取整、拒绝路径、
+  配了演示延迟金额不变）；web 层三块各自单独测：入参 DTO → `OrderLine` 的分不换算、响应的分与元各就各位、
+  错误体的 400/500/字段平铺。`MethodArgumentNotValidException` 用 `BeanPropertyBindingResult`
+  + 手搓 `FieldError` + `MethodParameter` 直接构造，不启 Spring 也能验证字段错误平铺；
   `QuoteApiIT` 在 `properties` 里用 `spring.autoconfigure.exclude` 排掉 `ArthasConfiguration` 与
   `ArthasEndPointAutoConfiguration`——starter 没有 `arthas.enabled` 开关，不排除的话测试 JVM 也会 attach agent，
   既慢又没有断言价值。关键用例是 `exposesDiagnosticsStateWithoutTunnelServer`（钉住"默认不连外部地址"）。

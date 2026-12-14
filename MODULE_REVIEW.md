@@ -2644,6 +2644,40 @@ IT 9 条（`StreamApiIT`，RANDOM_PORT + 真 Netty）复跑全绿，本模块**�
 `docker ps -a --filter "label=org.testcontainers=true"` 全程为 0，未触碰任何容器。
 时间敏感的新用例连跑 3 次全绿，未观察到抖动。
 
+#### asura-arthas 补测（1.3.0）：单测 14 → 37 条，行覆盖 47.66% → 100%
+
+原状：14 条单测，51/107 行。领域与计价测得不错（折扣三档边界、`percentOff` 向上取整、拒绝路径都在），
+但**整个 web 层零覆盖**：`DiagnosticsController` 15 行、`ApiExceptionHandler` 15 行、`OrderController` 8 行、
+`QuoteResponse` 8 行、启动类 3 行、`ArthasSettings` 2 行，加四个 DTO 记录 4 行，合计 55 行。
+这一块是"钱怎么进出"的两端：入参把分当元、响应把分当元，两种错法都编译得过、JSON 也长得对。
+本轮**不改主代码**。
+
+| 项 | 内容 |
+| :--- | :--- |
+| 新增测试类 | `web/OrderControllerTest`(4)、`web/ApiExceptionHandlerTest`(4)、`web/DiagnosticsControllerTest`(5)、`web/dto/ResponseMappingTest`(4)、`config/ArthasSettingsTest`(2)、`AsuraArthasApplicationTest`(3) |
+| 扩充测试类 | `service/PricingServiceTest` 6 → 7（配了演示延迟仍算对） |
+| 断言重点 | 入参 `unitPriceCents=1999` 转成 `Money(1999)` 不换算、响应同时给分与元（`"69.97"`）、500 只回"服务内部错误"不外泄消息、字段错误平铺成顶层属性、未配 tunnel 时 `tunnelServer` 为 `null`、`@EnableConfigurationProperties` 两个类都在 |
+| 口径变化 | 单测 14 → **37 条**；IT 6 条不变；行覆盖 51/107 → **107/107 = 100%** |
+
+三条值得记下来的：
+
+1. **金额的两端各有一条"差了 100 倍"的错误路径**。入参把 `19.99` 当元收、内部却按分算，会算出 100 倍的价格；
+   响应把 `cents` 填成 `toYuan()`，前端再除一次 100 就变成 0.59。所以两侧都用"分与元并存"的断言：
+   `subtotalCents()==6997` 且 `subtotalYuan().equals("69.97")`。只断言其中一半，另一半写错也绿。
+2. **`tunnelEnabled()` 的判空要判"空串"**。`application.yml` 里写的是 `tunnel-server: ${ARTHAS_TUNNEL_SERVER:}`，
+   没有环境变量时绑定出来的是**空串**不是 null；只写 `!= null` 就会让"未配置"被当成"已启用"，
+   接口里吐出一个空地址。用例把 null / 空串 / 纯空白三种都钉住。
+3. **`MethodArgumentNotValidException` 不需要起 Spring 也能造**：`BeanPropertyBindingResult`
+   + 手搓 `FieldError` + `new MethodParameter(method, 0)`，然后直接调 `handleMethodArgumentNotValid`。
+   这三行让"字段错误平铺成顶层属性"变成了纯单测，比在 IT 里发一次 HTTP 快两个数量级，也更容易断言多个字段。
+
+另外两点小的：`DiagnosticsController` 的 uptime 断言写成"秒数不大于 JVM 毫秒 / 1000 + 1"，
+除以 1000 漏掉会得到一个永远很大的数字、但接口照样 200；`PricingService` 的演示延迟要单独一条用例，
+确认 `LockSupport.parkNanos` 只影响耗时不影响金额——把等待写进计算路径是最容易犯又最难发现的后果。
+
+IT 6 条（`QuoteApiIT`，RANDOM_PORT 真发 HTTP，`properties` 里排除 arthas 两个自动配置类）复跑全绿，
+本模块**不启任何容器**：`docker ps -a --filter "label=org.testcontainers=true"` 全程为 0，未触碰任何容器。
+
 #### asura-ssl
 
 原状：`HttpsClientRequestFactory` 用空实现的 `TrustManager` 信任所有证书，又强制

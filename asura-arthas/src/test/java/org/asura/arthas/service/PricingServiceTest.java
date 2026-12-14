@@ -70,6 +70,18 @@ class PricingServiceTest {
     }
 
     @Test
+    void stillQuotesCorrectlyWithConfiguredLatency() {
+        // 演示用的可控延迟：配了延迟也要算出同样的钱，等待不能改变结果
+        PricingService slow = new PricingService(new DemoProperties(1));
+
+        Quote quote = slow.quote(List.of(new OrderLine("A-1", new Money(1999), 3)));
+
+        assertThat(quote.discountPercent()).isEqualTo(10);
+        assertThat(quote.subtotal().cents()).isEqualTo(5997);
+        assertThat(quote.total().cents()).isEqualTo(5398);
+    }
+
+    @Test
     void discountPercentIsPureFunction() {
         assertThat(pricingService.discountPercent(1)).isZero();
         assertThat(pricingService.discountPercent(3)).isEqualTo(10);

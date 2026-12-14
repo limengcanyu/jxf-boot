@@ -203,17 +203,35 @@ ts=2026-12-09 15:09:30.447;thread_name=http-nio-8091-exec-8
 ## 7. 测试
 
 ```bash
-# 单元测试（14 条，不启 Spring）
-mvn -pl asura-arthas -am test
-#   MoneyTest 4 / OrderLineTest 4 / PricingServiceTest 6
+# 单元 37 条，不启 Spring
+mvn -pl asura-arthas -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（6 条，真起容器、真发 HTTP）
-mvn -pl asura-arthas -am verify -Pintegration
-#   QuoteApiIT 6
+# 集成 6 条，真起容器、真发 HTTP（RANDOM_PORT），不启任何 Testcontainers
+mvn -pl asura-arthas -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
+
+行覆盖 **107/107 = 100%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+
+| 测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `domain/MoneyTest` | 4 | 加减乘无精度损失、负金额与负数量被拒、折扣向上取整到分、折扣区间 0~100 |
+| `domain/OrderLineTest` | 4 | 行金额、空白 sku、数量 0、单价为空 |
+| `service/PricingServiceTest` | 7 | 三档折扣的 2/3/4/5 件边界、跨行累计件数、空行与 null、配了延迟仍算对 |
+| `web/OrderControllerTest` | 4 | 入参逐字段转 `OrderLine`（分不换算）、多行保持顺序、响应同时给分与元、领域异常原样冒出 |
+| `web/ApiExceptionHandlerTest` | 4 | 400 带原因、500 只回"服务内部错误"、字段错误平铺成顶层属性、状态码沿用传入值 |
+| `web/DiagnosticsControllerTest` | 5 | ping 固定 pong、uptime 是秒、未配 tunnel 时返回 null、配了才回显、state 读配置 |
+| `config/ArthasSettingsTest` | 2 | null/空串/纯空白都算未启用、有地址才算启用 |
+| `web/dto/ResponseMappingTest` | 4 | `QuoteResponse` 六个字段各就各位、零元格式化成 `0.00`、请求与诊断记录 |
+| `AsuraArthasApplicationTest` | 3 | 两个配置类都登记、构造器无副作用、`main` 委托 `SpringApplication.run` |
+
+| 集成测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `QuoteApiIT` | 6 | 2 件无折扣、5 件 15%、数量 0 的字段错误体、空行 400、tunnel 默认关闭、ping |
 
 单元测试覆盖的是**能算错的地方**：折扣三档的边界（2/3/4/5 件）、跨行累计件数而不是按行数、
 `percentOff` 的向上取整（6997 × 85% = 5947.45 → 5948）、以及数量 0 / 空行 / 负金额这些拒绝路径。
+补测时又加了一条容易漏的：**配了演示延迟也要算出同样的钱**——`LockSupport.parkNanos` 那段
+只影响耗时，不影响金额；把等待写进计算路径就会算出错价。
 
 `QuoteApiIT` 用 `webEnvironment = RANDOM_PORT` 起真容器，并在 `properties` 里排除 arthas 的两个自动配置类——
 不排除的话，测试 JVM 也会 attach agent，既慢又没有断言价值（实测排除后日志里没有任何 `Arthas agent start success`）。
@@ -225,6 +243,8 @@ mvn -pl asura-arthas -am verify -Pintegration
   证明 `@Valid` 标在集合元素上真的生效了。
 - `exposesDiagnosticsStateWithoutTunnelServer`：`tunnelEnabled=false`、`tunnelServer` 为 null，
   钉住"默认不连外部地址"。
+- `ApiExceptionHandlerTest.flattensFieldErrors`：用 `BeanPropertyBindingResult` + 手搓 `FieldError` + `MethodParameter`
+  直接构造 `MethodArgumentNotValidException`，不启 Spring 也能验证"错误码平铺成顶层属性"。
 
 ## 8. 上生产前要补的
 
