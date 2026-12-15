@@ -291,6 +291,11 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-hutool`：已整改完成（第二轮，1.3.0），34 条单元（行覆盖 71/71 = 100%，分支 28/28 = 100%），无 `*IT`（HTTP 层由 MockMvc 覆盖，无外部依赖）。
+  这一轮补的是**构造期校验的边界**：只测 `too-short` 密钥时，`!=16 && !=24 && !=32` 里 24/32 两个放行分支
+  完全没走过（把 `&&` 写成 `||` 照样"短密钥被拒"，感受不到区别），补了 24/32 字节密钥的加解密往返；
+  另外补 `aes-key`/`order-no-prefix` 为 **null**（不是空白）、`maskIdCard(null)` 三条，
+  以及启动类的 `@EnableConfigurationProperties` 存在性 + `main` 委托。
 - `asura-sse`：已整改完成（第二轮，1.3.0），70 条单元（行覆盖 270/270 = 100%，分支 54/54 = 100%）+ 13 条集成（无容器，随机端口 + JDK `HttpClient` 读真流）。
   这一轮补的是 `SseBroadcaster` 两个"出错才走"的分支：**补发时通道已断**（`replay` 返回 0 并注销，不把异常抛给请求线程）
   与 **type 为 null/空白时不写 `event:` 空行**（只写 id 和 data）。另外把 `main` 用 `mockStatic` + `same(args)` 钉住。

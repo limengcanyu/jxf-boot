@@ -163,6 +163,40 @@ class HutoolDemoServiceTest {
     }
 
     @Test
+    @DisplayName("AES-192 / AES-256 也能用：24 与 32 字节密钥各自跑通加解密")
+    void accepts24And32ByteKeys() {
+        // 那条长度校验写的是 !=16 && !=24 && !=32，只测"too-short"会漏掉后两个分支：
+        // 把 24/32 的放行条件写反（比如 && 写成 ||），短密钥照样被拒，感受不到区别
+        for (String key : new String[]{"0123456789abcdef01234567", "0123456789abcdef0123456789abcdef"}) {
+            HutoolDemoService aes192or256 = new HutoolDemoService(properties(key));
+            String cipher = aes192or256.encrypt("hello");
+            assertThat(aes192or256.decrypt(cipher)).as("%d 字节密钥", key.length()).isEqualTo("hello");
+        }
+    }
+
+    @Test
+    @DisplayName("密钥与前缀为 null（不是空白）时同样启动期失败")
+    void rejectsNullKeyAndNullPrefix() {
+        assertThatThrownBy(() -> new HutoolDemoService(properties(null)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("aes-key");
+
+        HutoolProperties nullPrefix = properties(DEMO_KEY);
+        nullPrefix.setOrderNoPrefix(null);
+        assertThatThrownBy(() -> new HutoolDemoService(nullPrefix))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("order-no-prefix");
+    }
+
+    @Test
+    @DisplayName("身份证为 null 时报参数错误，不抛 NPE")
+    void rejectsNullIdCard() {
+        assertThatThrownBy(() -> service.maskIdCard(null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("15 位或 18 位");
+    }
+
+    @Test
     @DisplayName("密钥为空、雪花节点号越界、前缀为空都在启动期失败")
     void rejectsInvalidConfiguration() {
         assertThatThrownBy(() -> new HutoolDemoService(properties("")))

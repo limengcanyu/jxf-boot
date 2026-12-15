@@ -3622,6 +3622,40 @@ IT 8 条复跑全绿（无容器：`AdminClientRegistrationIT` 在同一 JVM 真
 **验证**：单测 70 条全绿；`SseStreamIT` 5 条 + `SseApiIT` 8 条复跑全绿（本模块 IT 不起容器，
 清理时按固定步骤删了 2 个 `label=org.testcontainers=true` 的残留容器，跑完为 0）。
 
+#### asura-hutool 补测（1.3.0）：单测 27 → 34 条，行覆盖 97.18% → 100%
+
+**原状**：27 条已覆盖全部业务方法与"传错就 400"的三条路径，剩四处——`main`、
+以及构造期校验里只测了空白/短密钥而没测 null 与 24/32 字节的那几个分支。
+
+| 口径 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单测条数 | 27 | 34 |
+| 行覆盖 | 69/71 = 97.18% | 71/71 = 100% |
+| 分支覆盖 | 23/28 = 82.14% | 28/28 = 100% |
+
+**主代码改动**：无。
+
+**新增**：
+
+- `HutoolDemoServiceTest.accepts24And32ByteKeys`：AES-192/256 各自加解密往返。
+- `HutoolDemoServiceTest.rejectsNullKeyAndNullPrefix`：`aes-key`、`order-no-prefix` 为 null（不是空白）。
+- `HutoolDemoServiceTest.rejectsNullIdCard`：`maskIdCard(null)` 报参数错误而不是 NPE。
+- `AsuraHutoolApplicationTest`（新，3）：`@SpringBootApplication`、`@EnableConfigurationProperties(HutoolProperties.class)` 在场、`main` 委托。
+
+**踩坑**：
+
+1. **`key.length != 16 && key.length != 24 && key.length != 32` 这条链，只测短密钥是测不全的**：
+   `"too-short"`（9 字节）会让三个条件全为 true，24/32 的"放行"分支一次都没走。
+   把中间的 `&&` 改成 `||` 之后，短密钥依然被拒——测试全绿，而合法密钥反而进不来或者非法密钥混进来。
+2. **null 与 blank 是两条路**：`aesKey == null || aesKey.isBlank()`、`prefix == null || prefix.isBlank()`
+   都只测了 blank 那一半；`properties.setAesKey(null)` 这条短路分支没人走过。
+3. **`@EnableConfigurationProperties` 掉了不会编译失败**，只会让 `HutoolProperties` 不注册、
+   `aes-key` 恒为 null、启动即 `IllegalStateException`。用注解断言钉住，比真起一次上下文便宜。
+4. **本模块不需要 `*IT`**：AES 与日期都在内存里，HTTP 层已有 `@SpringBootTest + MockMvc`，
+   再起真端口不新增信息。这条判断写进 README，避免下一轮又有人来"补一个 IT"。
+
+**验证**：单测 34 条全绿；本模块无 `*IT`；清理时另有别的构建在跑 testcontainers 容器，没有去碰。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

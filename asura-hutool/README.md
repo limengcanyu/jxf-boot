@@ -96,17 +96,23 @@ controller/HutoolDemoController 7 个 GET
 ## 7. 测试
 
 ```bash
-mvn -pl asura-hutool -am test
+mvn -pl asura-hutool -am test        # 34 条，全部不依赖外部服务
 ```
 
-27 条，全部不依赖外部服务：
+行覆盖 **71/71 = 100%**，分支 **28/28 = 100%**（`verify -Pcoverage`）。
 
-- `HutoolDemoServiceTest`（15，纯单元）：发号唯一性、前缀可配、脱敏、脱敏对非法输入报错、
-  身份证形状校验、校验类型白名单、AES 往返、**ECB 同明文同密文**、JSON 字段、日期差与绝对值、
-  严格日期解析、密钥长度/节点号/前缀的启动期校验。
-- `HutoolDemoControllerTest`（12，`@SpringBootTest` + MockMvc）：7 个接口的正常路径，
-  以及 3 个"整改前会返回 200 或 500"的分支——非法手机号 400 且不回显原值、未知校验类型 400、
-  非法日期 400（不是 500）。
+| 测试 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `HutoolDemoServiceTest`（纯单元） | 19 | 发号唯一性与前缀可配、手机号/身份证脱敏、脱敏对非法输入报错、身份证形状校验、`maskIdCard(null)` 报参数错误、校验类型白名单、AES 往返、**ECB 同明文同密文**、**24/32 字节密钥各自跑通**、JSON 字段、日期差与绝对值、严格日期解析、密钥 null/空白/长度、节点号越界、前缀 null/空白 |
+| `HutoolDemoControllerTest`（`@SpringBootTest` + MockMvc） | 12 | 7 个接口的正常路径，以及 3 个"整改前会返回 200 或 500"的分支——非法手机号 400 且不回显原值、未知校验类型 400、非法日期 400（不是 500） |
+| `AsuraHutoolApplicationTest` | 3 | `@SpringBootApplication`、**`@EnableConfigurationProperties(HutoolProperties.class)` 在场**、`main` 委托 `SpringApplication.run`（args 原样透传） |
+
+`AsuraHutoolApplicationTest` 单独存在的理由：`@EnableConfigurationProperties` 掉了之后
+`HutoolProperties` 不会被注册，`aes-key` 恒为 null，启动直接失败——而编译、`mvn package` 全都正常，
+只有真起一次才知道。所以用"注解存在 + value 里就是这个类"来钉，不依赖启动上下文。
+
+本模块没有 `*IT`：唯一的外部依赖是内存里的 AES 与日期工具，HTTP 层由 `HutoolDemoControllerTest`
+用 MockMvc 覆盖（它会真起上下文），再起一个真端口没有新增信息。
 
 ## 8. 踩过的坑
 
