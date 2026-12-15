@@ -29,26 +29,20 @@ public abstract class AbstractElasticsearchIntegrationTest {
     private static final GenericContainer<?> ELASTIC = startContainer();
 
     private static GenericContainer<?> startContainer() {
-        try {
-            GenericContainer<?> container = new GenericContainer<>(DockerImageName.parse(IMAGE))
-                    .withEnv("discovery.type", "single-node")
-                    .withEnv("xpack.security.enabled", "false")
-                    .withEnv("ES_JAVA_OPTS", "-Xms512m -Xmx512m")
-                    .withExposedPorts(9200)
-                    // 首次启动要写系统索引，给足时间，否则 CI 上偶发超时
-                    .withStartupTimeout(Duration.ofMinutes(3));
-            container.start();
-            return container;
-        } catch (RuntimeException e) {
-            log.error("Elasticsearch 容器启动失败，测试将连接本地 9200", e);
-            return null;
-        }
+        return ContainerSupport.tryStart(() -> new GenericContainer<>(DockerImageName.parse(IMAGE))
+                        .withEnv("discovery.type", "single-node")
+                        .withEnv("xpack.security.enabled", "false")
+                        .withEnv("ES_JAVA_OPTS", "-Xms512m -Xmx512m")
+                        .withExposedPorts(9200)
+                        // 首次启动要写系统索引，给足时间，否则 CI 上偶发超时
+                        .withStartupTimeout(Duration.ofMinutes(3)),
+                "Elasticsearch 容器(" + IMAGE + ")", log);
     }
 
     @DynamicPropertySource
     static void elasticsearchProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.elasticsearch.uris",
-                () -> ELASTIC == null ? "http://127.0.0.1:9200"
-                        : "http://" + ELASTIC.getHost() + ":" + ELASTIC.getMappedPort(9200));
+        registry.add("spring.elasticsearch.uris", () -> ContainerSupport.valueOr(ELASTIC,
+                () -> "http://" + ELASTIC.getHost() + ":" + ELASTIC.getMappedPort(9200),
+                "http://127.0.0.1:9200"));
     }
 }

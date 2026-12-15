@@ -30,28 +30,22 @@ public abstract class AbstractPulsarIntegrationTest {
     private static final PulsarContainer PULSAR = startContainer();
 
     private static PulsarContainer startContainer() {
-        try {
-            PulsarContainer container = new PulsarContainer(DockerImageName.parse(PULSAR_IMAGE));
-            container.start();
-            return container;
-        } catch (RuntimeException e) {
-            log.error("Pulsar 容器启动失败，测试将连接本地 6650", e);
-            return null;
-        }
+        return ContainerSupport.tryStart(() -> new PulsarContainer(DockerImageName.parse(PULSAR_IMAGE)),
+                "Pulsar 容器(" + PULSAR_IMAGE + ")", log);
     }
 
     @DynamicPropertySource
     static void pulsarProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.pulsar.client.service-url",
-                () -> PULSAR == null ? "pulsar://127.0.0.1:6650" : PULSAR.getPulsarBrokerUrl());
-        registry.add("spring.pulsar.admin.service-url",
-                () -> PULSAR == null ? "http://127.0.0.1:8080" : PULSAR.getHttpServiceUrl());
+        registry.add("spring.pulsar.client.service-url", () -> ContainerSupport.valueOr(PULSAR,
+                () -> PULSAR.getPulsarBrokerUrl(), "pulsar://127.0.0.1:6650"));
+        registry.add("spring.pulsar.admin.service-url", () -> ContainerSupport.valueOr(PULSAR,
+                () -> PULSAR.getHttpServiceUrl(), "http://127.0.0.1:8080"));
     }
 
     /**
      * broker 的 HTTP 管理端点，排查时用它直接看 topic、订阅、backlog。
      */
     protected static String httpServiceUrl() {
-        return PULSAR == null ? "http://127.0.0.1:8080" : PULSAR.getHttpServiceUrl();
+        return ContainerSupport.valueOr(PULSAR, () -> PULSAR.getHttpServiceUrl(), "http://127.0.0.1:8080");
     }
 }

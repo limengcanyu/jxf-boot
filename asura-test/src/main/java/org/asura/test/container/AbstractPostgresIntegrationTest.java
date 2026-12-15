@@ -28,25 +28,22 @@ public abstract class AbstractPostgresIntegrationTest {
     private static final PostgreSQLContainer POSTGRES = startContainer();
 
     private static PostgreSQLContainer startContainer() {
-        try {
-            PostgreSQLContainer container = new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"))
-                    .withDatabaseName(DATABASE)
-                    .withUsername(USERNAME)
-                    .withPassword(PASSWORD);
-            container.start();
-            return container;
-        } catch (RuntimeException e) {
-            log.error("PostgreSQL 容器启动失败，测试将连接本地 5432", e);
-            return null;
-        }
+        return ContainerSupport.tryStart(
+                () -> new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"))
+                        .withDatabaseName(DATABASE)
+                        .withUsername(USERNAME)
+                        .withPassword(PASSWORD),
+                "PostgreSQL 容器(postgres:18-alpine)", log);
     }
 
     @DynamicPropertySource
     static void datasourceProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url",
-                () -> POSTGRES == null ? "jdbc:postgresql://127.0.0.1:5432/" + DATABASE : POSTGRES.getJdbcUrl());
-        registry.add("spring.datasource.username", () -> POSTGRES == null ? USERNAME : POSTGRES.getUsername());
-        registry.add("spring.datasource.password", () -> POSTGRES == null ? PASSWORD : POSTGRES.getPassword());
+        registry.add("spring.datasource.url", () -> ContainerSupport.valueOr(POSTGRES,
+                () -> POSTGRES.getJdbcUrl(), "jdbc:postgresql://127.0.0.1:5432/" + DATABASE));
+        registry.add("spring.datasource.username",
+                () -> ContainerSupport.valueOr(POSTGRES, () -> POSTGRES.getUsername(), USERNAME));
+        registry.add("spring.datasource.password",
+                () -> ContainerSupport.valueOr(POSTGRES, () -> POSTGRES.getPassword(), PASSWORD));
         registry.add("spring.datasource.driver-class-name", () -> "org.postgresql.Driver");
     }
 }

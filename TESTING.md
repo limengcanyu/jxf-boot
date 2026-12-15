@@ -291,6 +291,16 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-test`：已整改完成（第二轮，1.3.0），20 条单元（`Wait`/`ContainerSupport` 均 100%）+ `ContainerBaseStartupIT`(1)。
+  这个模块的行覆盖**故意停在 11%**：分母是 11 个容器基类的静态启动块，只有真起 ES/Pulsar/RocketMQ 才会执行，
+  全起一遍十几分钟、几个 G 内存。所以这一轮做的不是"刷行覆盖"，而是把**唯一值得单测的两段逻辑抽出来**：
+  11 份重复的 `try/catch(RuntimeException) → null + error 日志` 与 11 份
+  `容器 == null ? 本地地址 : 容器地址` 合并成 `ContainerSupport.tryStart/trySupply/valueOr`，
+  然后给这三者写 8 条单测（含"工厂返回 null 也要兜底""容器缺失时连 lambda 都不调，否则 `REDIS.getHost()` 立刻 NPE"）。
+  契约测试同时加了两条源码级检查：容器启动必须走 `ContainerSupport`、基类里不许再出现裸 catch 与手写三元回落，
+  以及不许注册 Boot 4 已改名的 `spring.data.mongodb` 前缀（写了不报错，只是静默连默认地址）。
+  另外补了一条 `ContainerBaseStartupIT`：软失败语义的副作用是"真失败也返回 null"，那时所有继承方 IT 只会跳过、
+  构建依旧全绿——这条 IT 真起 redis 与 rabbit，断言容器非 null 且端口有映射，专门防这种静默退化。
 - `asura-rabbitmq`：已整改完成（第二轮，1.3.0），70 条单元（行覆盖 181/181 = 100%，分支 34/34 = 100%）+ 4 个 IT 共 7 条。
   整改前 98.89% 剩下的两处不是"漏测"，是**两个真判断从未被验证**：
   `isProcessed` 里 `at != null && at.isAfter(now - TTL)` 的后半段（记录已过期但清理还没跑）与

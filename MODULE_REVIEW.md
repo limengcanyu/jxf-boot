@@ -3765,6 +3765,47 @@ IT 8 条复跑全绿（无容器：`AdminClientRegistrationIT` 在同一 JVM 真
 **验证**：单测 70 条全绿；`DeadLetterIT`(2) + `PublishFailureIT`(2) + `FanoutIT`(1) + `OrderFlowIT`(2) 全绿；
 IT 后按固定步骤清理，删掉 1 个 `label=org.testcontainers=true` 容器，用户自己的容器未动。
 
+#### asura-test 整改（1.3.0）：单测 10 → 20 条，重复逻辑合并为 ContainerSupport；行覆盖 5.6% → 11%，是设计使然而非待办
+
+**原状**：10 条测试（`WaitTest` 5 + 契约测试 5），行覆盖 5.6%。11 个容器基类里，
+"启动失败返回 null + 打 error 日志"和"容器为 null 时回落本地地址"两段逻辑各复制了 11 份，
+而它们恰好是**只在别人机器上炸**的那部分。
+
+| 口径 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单测条数 | 10 | 20 |
+| 行覆盖 | 14/250 = 5.6% | 23/214 = 10.7% |
+| 分支覆盖 | 6/66 = 9.1% | 8/26 = 30.8% |
+| IT | 0 | 1（真起 redis + rabbit） |
+
+**主代码改动**：新增 `ContainerSupport`（`tryStart` / `trySupply` / `valueOr`），11 个基类改为调用它；
+每个基类的 `startContainer()` 从 12 行 try/catch 缩成 1~4 行声明式写法，属性回落统一走 `valueOr`。
+净减约 110 行重复代码，分支总数从 66 降到 26。
+
+**新增测试**：
+
+- `ContainerSupportTest`（8）：只 start 一次、`start()` 抛异常返回 null、构造失败返回 null、
+  工厂返回 null 也兜底、`trySupply` 不负责 start、`valueOr` 缺失时不调 lambda、存在时用容器值。
+- `ContainerBaseContractTest` 加 2 条源码级检查：启动必须走 `ContainerSupport`（且不许再出现裸
+  `catch (RuntimeException` 与手写 `== null ?`）、不许注册 Boot 4 已改名的 `spring.data.mongodb`。
+- `ContainerBaseStartupIT`（1）：真起 redis 与 rabbitmq，断言容器非 null、端口映射为正、`isRunning()`。
+
+**踩坑**：
+
+1. **软失败会把"真失败"一起吃成 null**：抽 `tryStart` 之后，如果它自己写错（比如忘了 `start()`），
+   所有继承方只会"跳过"，`mvn verify` 全绿，而再没人连到真库。所以软失败必须配一条**真起容器**的冒烟 IT。
+2. **契约测试扫包时把 `ContainerSupport` 也当成了基类**：它同包、public、但不是 `Abstract*`。
+   按名字前缀过滤，否则"11 个基类"立刻变 12。
+3. **源码级检查会被注释误伤**：Mongo 基类的 javadoc 里写着"旧前缀是 `spring.data.mongodb.*`"，
+   直接 `doesNotContain` 会红。改成只匹配真正的注册调用（`"spring.data.mongodb` 带引号）。
+4. **`assertThat(ContainerSupport.<T>tryStart(() -> null, ...))` 要显式给类型参数**：返回 null 时
+   T 推不出来，编译器会在 `assertThat(IntPredicate)` 与 `assertThat(Predicate)` 之间报"引用不明确"。
+5. **组合基类不该被要求有 `tryStart`**：`AbstractMySQLMongoIntegrationTest` 复用父类静态字段，自己不造容器；
+   检查按"源码里是否真的 `new xxxContainer(`"决定是否强制。
+
+**验证**：单测 20 条全绿；`ContainerBaseStartupIT` 真起 redis + rabbitmq 通过（19.6s）；
+IT 后按固定步骤清理，删掉 2 个 `label=org.testcontainers=true` 容器，用户自己的容器未动。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

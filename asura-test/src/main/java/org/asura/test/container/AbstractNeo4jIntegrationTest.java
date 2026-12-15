@@ -43,17 +43,9 @@ public abstract class AbstractNeo4jIntegrationTest {
     private static final Neo4jContainer NEO4J = startContainer();
 
     private static Neo4jContainer startContainer() {
-        try {
-            Neo4jContainer container = new Neo4jContainer(DockerImageName.parse("neo4j:5.26"))
-                    .withAdminPassword(ADMIN_PASSWORD);
-            container.start();
-            return container;
-        } catch (RuntimeException e) {
-            // Docker 不可用：返回 null 兜底，正常情况下由 @Testcontainers(disabledWithoutDocker = true) 跳过测试。
-            // 但要留日志：万一是有 Docker 而镜像拉不下来，测试会悄悄连本地 7687，只看到一堆连接拒绝却查不到原因。
-            log.error("Neo4j 容器启动失败，测试将连接本地 {}", BOLT_PORT, e);
-            return null;
-        }
+        return ContainerSupport.tryStart(
+                () -> new Neo4jContainer(DockerImageName.parse("neo4j:5.26")).withAdminPassword(ADMIN_PASSWORD),
+                "Neo4j 容器(neo4j:5.26)", log);
     }
 
     protected static boolean isDockerAvailable() {
@@ -62,9 +54,8 @@ public abstract class AbstractNeo4jIntegrationTest {
 
     @DynamicPropertySource
     static void neo4jProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.neo4j.uri", () -> NEO4J == null
-                ? "bolt://localhost:" + BOLT_PORT
-                : NEO4J.getBoltUrl());
+        registry.add("spring.neo4j.uri", () -> ContainerSupport.valueOr(NEO4J,
+                () -> NEO4J.getBoltUrl(), "bolt://localhost:" + BOLT_PORT));
         registry.add("spring.neo4j.authentication.username", () -> "neo4j");
         registry.add("spring.neo4j.authentication.password", () -> ADMIN_PASSWORD);
     }

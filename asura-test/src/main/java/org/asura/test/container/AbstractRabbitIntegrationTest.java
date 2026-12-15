@@ -23,22 +23,20 @@ public abstract class AbstractRabbitIntegrationTest {
     private static final RabbitMQContainer RABBIT = startContainer();
 
     private static RabbitMQContainer startContainer() {
-        try {
-            RabbitMQContainer container = new RabbitMQContainer(DockerImageName.parse("rabbitmq:4-management"));
-            container.start();
-            return container;
-        } catch (RuntimeException e) {
-            log.error("RabbitMQ 容器启动失败，测试将连接本地 5672", e);
-            return null;
-        }
+        return ContainerSupport.tryStart(
+                () -> new RabbitMQContainer(DockerImageName.parse("rabbitmq:4-management")),
+                "RabbitMQ 容器(rabbitmq:4-management)", log);
     }
 
     @DynamicPropertySource
     static void rabbitProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.rabbitmq.host", () -> RABBIT == null ? "127.0.0.1" : RABBIT.getHost());
-        registry.add("spring.rabbitmq.port",
-                () -> RABBIT == null ? "5672" : String.valueOf(RABBIT.getMappedPort(5672)));
-        registry.add("spring.rabbitmq.username", () -> RABBIT == null ? "guest" : RABBIT.getAdminUsername());
-        registry.add("spring.rabbitmq.password", () -> RABBIT == null ? "guest" : RABBIT.getAdminPassword());
+        registry.add("spring.rabbitmq.host",
+                () -> ContainerSupport.valueOr(RABBIT, () -> RABBIT.getHost(), "127.0.0.1"));
+        registry.add("spring.rabbitmq.port", () -> ContainerSupport.valueOr(RABBIT,
+                () -> String.valueOf(RABBIT.getMappedPort(5672)), "5672"));
+        registry.add("spring.rabbitmq.username",
+                () -> ContainerSupport.valueOr(RABBIT, () -> RABBIT.getAdminUsername(), "guest"));
+        registry.add("spring.rabbitmq.password",
+                () -> ContainerSupport.valueOr(RABBIT, () -> RABBIT.getAdminPassword(), "guest"));
     }
 }

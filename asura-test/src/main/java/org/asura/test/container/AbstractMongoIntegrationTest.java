@@ -32,15 +32,9 @@ public abstract class AbstractMongoIntegrationTest {
     private static final Logger log = LoggerFactory.getLogger(AbstractMongoIntegrationTest.class);
 
     private static MongoDBContainer startContainer() {
-        try {
-            MongoDBContainer container = new MongoDBContainer(DockerImageName.parse("mongo:7"))
-                    .withReplicaSet();
-            container.start();
-            return container;
-        } catch (RuntimeException e) {
-            log.error("MongoDB 容器启动失败，测试将连接本地 27017", e);
-            return null;
-        }
+        return ContainerSupport.tryStart(
+                () -> new MongoDBContainer(DockerImageName.parse("mongo:7")).withReplicaSet(),
+                "MongoDB 容器(mongo:7)", log);
     }
 
     /** 供需要同时连 MySQL 与 MongoDB 的组合基类复用；容器已在类初始化时启动。 */
@@ -50,9 +44,7 @@ public abstract class AbstractMongoIntegrationTest {
 
     @DynamicPropertySource
     static void mongoProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.mongodb.uri",
-                () -> MONGO == null
-                        ? "mongodb://127.0.0.1:27017/" + DATABASE
-                        : MONGO.getReplicaSetUrl(DATABASE));
+        registry.add("spring.mongodb.uri", () -> ContainerSupport.valueOr(MONGO,
+                () -> MONGO.getReplicaSetUrl(DATABASE), "mongodb://127.0.0.1:27017/" + DATABASE));
     }
 }

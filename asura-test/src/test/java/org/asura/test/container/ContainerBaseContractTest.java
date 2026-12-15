@@ -42,7 +42,8 @@ class ContainerBaseContractTest {
         try (Stream<Path> files = Files.list(dir)) {
             for (Path file : files.toList()) {
                 String name = file.getFileName().toString();
-                if (!name.endsWith(".class") || name.contains("$")) {
+                // 只认 Abstract*IntegrationTest：同包里还放着 ContainerSupport，它不是基类
+                if (!name.endsWith(".class") || name.contains("$") || !name.startsWith("Abstract")) {
                     continue;
                 }
                 String className = ContainerBaseContractTest.class.getPackageName()
@@ -155,6 +156,65 @@ class ContainerBaseContractTest {
                         .isNotEqualTo(Object.class);
             }
         }
+    }
+
+    @Test
+    @DisplayName("容器启动一律走 ContainerSupport：软失败与日志只写一份，别在基类里各抄一遍")
+    void startupGoesThroughContainerSupport() throws Exception {
+        Path sourceDir = mainSourceDir();
+        for (Class<?> type : baseClasses()) {
+            Path source = sourceDir.resolve(type.getSimpleName() + ".java");
+            assertThat(source).as("找不到 %s 的源码：这条检查必须读源码，跳过等于没检查", type.getSimpleName())
+                    .exists();
+            String code = Files.readString(source);
+
+            // 起容器的两种写法：单个 Startable 用 tryStart，多容器/需要建网络用 trySupply。
+            // 组合基类（MySQL+Mongo）自己不造容器、复用父类的静态字段，所以只有真正 new 容器时才要求。
+            boolean buildsContainers = code.contains("new GenericContainer")
+                    || java.util.regex.Pattern.compile("new \\w+Container\\(").matcher(code).find();
+            if (buildsContainers) {
+                assertThat(code)
+                        .as("%s 造了容器却没走 ContainerSupport：软失败和 error 日志会退化成各写各的",
+                                type.getSimpleName())
+                        .containsPattern("ContainerSupport\\.try(Start|Supply)\\(");
+            }
+            // 基类里不该再出现裸 try/catch(RuntimeException)：那是被抽走的逻辑，重新写回来就是又一份副本
+            assertThat(code)
+                    .as("%s 里又出现了 try/catch(RuntimeException：启动失败兜底应该交给 ContainerSupport",
+                            type.getSimpleName())
+                    .doesNotContain("catch (RuntimeException");
+            // 地址回落同样只写一份
+            assertThat(code)
+                    .as("%s 还在手写 \"容器 == null ? 本地 : 容器地址\"，应该用 ContainerSupport.valueOr",
+                            type.getSimpleName())
+                    .doesNotContain("== null ?");
+        }
+    }
+
+    @Test
+    @DisplayName("不得使用 Boot 4 里已改名的属性前缀（写了不报错，只会静默连默认地址）")
+    void noRenamedPropertyPrefixes() throws Exception {
+        Path sourceDir = mainSourceDir();
+        for (Class<?> type : baseClasses()) {
+            String code = Files.readString(sourceDir.resolve(type.getSimpleName() + ".java"));
+
+            // 只看真正的注册调用：注释里出现 "spring.data.mongodb" 是记录改名历史，不该被拦
+            assertThat(code)
+                    .as("%s 注册了 Boot 4 已移除的 spring.data.mongodb 前缀（不报错，只会静默连默认地址）",
+                            type.getSimpleName())
+                    .doesNotContain("\"spring.data.mongodb");
+            // 反过来钉住"别手滑写成 Boot 2 时代的 spring.redis.*"
+            assertThat(code)
+                    .as("%s 注册了 Boot 2 时代的 spring.redis.* 前缀", type.getSimpleName())
+                    .doesNotContain("\"spring.redis.");
+        }
+    }
+
+    /** 主源码目录：从 target/test-classes 反推 target，再到 src/main/java。 */
+    private static Path mainSourceDir() throws URISyntaxException {
+        Path testClasses = Path.of(ContainerBaseContractTest.class.getProtectionDomain()
+                .getCodeSource().getLocation().toURI());
+        return testClasses.getParent().getParent().resolve("src/main/java/org/asura/test/container");
     }
 
     private static List<Field> containerFieldsOf(Class<?> type) {

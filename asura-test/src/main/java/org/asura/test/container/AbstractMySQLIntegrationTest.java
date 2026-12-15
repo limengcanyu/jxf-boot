@@ -5,6 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.mysql.MySQLContainer;
 
 /**
@@ -33,17 +34,10 @@ public abstract class AbstractMySQLIntegrationTest {
     private static final MySQLContainer MYSQL = startContainer();
 
     private static MySQLContainer startContainer() {
-        try {
-            MySQLContainer container = new MySQLContainer(org.testcontainers.utility.DockerImageName.parse(IMAGE))
-                    .withDatabaseName(DATABASE)
-                    .withUsername("asura")
-                    .withPassword("asura");
-            container.start();
-            return container;
-        } catch (RuntimeException e) {
-            log.error("MySQL 容器启动失败，测试将连接本地 3306", e);
-            return null;
-        }
+        return ContainerSupport.tryStart(() -> new MySQLContainer(DockerImageName.parse(IMAGE))
+                .withDatabaseName(DATABASE)
+                .withUsername("asura")
+                .withPassword("asura"), "MySQL 容器(" + IMAGE + ")", log);
     }
 
     /** 供需要同时连 MySQL 与 MongoDB 的组合基类复用；容器已在类初始化时启动。 */
@@ -53,14 +47,11 @@ public abstract class AbstractMySQLIntegrationTest {
 
     @DynamicPropertySource
     static void mysqlProperties(DynamicPropertyRegistry registry) {
-        if (MYSQL == null) {
-            registry.add("spring.datasource.url", () -> "jdbc:mysql://127.0.0.1:3306/" + DATABASE);
-            registry.add("spring.datasource.username", () -> "root");
-            registry.add("spring.datasource.password", () -> "");
-            return;
-        }
-        registry.add("spring.datasource.url", MYSQL::getJdbcUrl);
-        registry.add("spring.datasource.username", MYSQL::getUsername);
-        registry.add("spring.datasource.password", MYSQL::getPassword);
+        registry.add("spring.datasource.url", () -> ContainerSupport.valueOr(MYSQL,
+                () -> MYSQL.getJdbcUrl(), "jdbc:mysql://127.0.0.1:3306/" + DATABASE));
+        registry.add("spring.datasource.username",
+                () -> ContainerSupport.valueOr(MYSQL, () -> MYSQL.getUsername(), "root"));
+        registry.add("spring.datasource.password",
+                () -> ContainerSupport.valueOr(MYSQL, () -> MYSQL.getPassword(), ""));
     }
 }

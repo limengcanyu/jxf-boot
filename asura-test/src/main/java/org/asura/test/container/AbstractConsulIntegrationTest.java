@@ -39,17 +39,12 @@ public abstract class AbstractConsulIntegrationTest {
     }
 
     private static ConsulContainer startContainer() {
-        try {
-            // 不要再调 withConsulCommand("agent -dev ...")：ConsulContainer 默认已经带
-            // agent -dev -client 0.0.0.0，重复追加会在容器里起第二个 agent，
-            // 报 "Failed to start RPC layer: listen tcp 127.0.0.1:8300: bind: address already in use".
-            ConsulContainer container = new ConsulContainer(DockerImageName.parse("hashicorp/consul:1.20"));
-            container.start();
-            return container;
-        } catch (RuntimeException e) {
-            log.error("Consul 容器启动失败，测试将连接本地 {}", CONSUL_PORT, e);
-            return null;
-        }
+        // 不要再调 withConsulCommand("agent -dev ...")：ConsulContainer 默认已经带
+        // agent -dev -client 0.0.0.0，重复追加会在容器里起第二个 agent，
+        // 报 "Failed to start RPC layer: listen tcp 127.0.0.1:8300: bind: address already in use".
+        return ContainerSupport.tryStart(
+                () -> new ConsulContainer(DockerImageName.parse("hashicorp/consul:1.20")),
+                "Consul 容器(hashicorp/consul:1.20)", log);
     }
 
     protected static boolean isDockerAvailable() {
@@ -65,8 +60,9 @@ public abstract class AbstractConsulIntegrationTest {
 
     @DynamicPropertySource
     static void consulProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.cloud.consul.host", () -> CONSUL == null ? "127.0.0.1" : CONSUL.getHost());
-        registry.add("spring.cloud.consul.port",
-                () -> CONSUL == null ? String.valueOf(CONSUL_PORT) : String.valueOf(CONSUL.getMappedPort(CONSUL_PORT)));
+        registry.add("spring.cloud.consul.host",
+                () -> ContainerSupport.valueOr(CONSUL, () -> CONSUL.getHost(), "127.0.0.1"));
+        registry.add("spring.cloud.consul.port", () -> ContainerSupport.valueOr(CONSUL,
+                () -> String.valueOf(CONSUL.getMappedPort(CONSUL_PORT)), String.valueOf(CONSUL_PORT)));
     }
 }

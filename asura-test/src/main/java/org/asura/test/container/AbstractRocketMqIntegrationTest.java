@@ -62,23 +62,19 @@ public abstract class AbstractRocketMqIntegrationTest {
 
     @DynamicPropertySource
     static void rocketMqProperties(DynamicPropertyRegistry registry) {
-        registry.add("asura.rocketmq.namesrv-addr",
-                () -> CLUSTER == null ? "127.0.0.1:" + NAMESRV_PORT : CLUSTER.namesrvAddr());
+        registry.add("asura.rocketmq.namesrv-addr", () -> ContainerSupport.valueOr(CLUSTER,
+                () -> CLUSTER.namesrvAddr(), "127.0.0.1:" + NAMESRV_PORT));
         registry.add("asura.rocketmq.trace-topic", () -> TRACE_TOPIC);
     }
 
     /** broker 不可达时给测试一个明确的排查入口。 */
     protected static String namesrvAddr() {
-        return CLUSTER == null ? "127.0.0.1:" + NAMESRV_PORT : CLUSTER.namesrvAddr();
+        return ContainerSupport.valueOr(CLUSTER, () -> CLUSTER.namesrvAddr(), "127.0.0.1:" + NAMESRV_PORT);
     }
 
     private static RocketMqCluster start() {
-        try {
-            return RocketMqCluster.start();
-        } catch (RuntimeException e) {
-            log.error("RocketMQ 容器启动失败，测试将连接本地 {}", NAMESRV_PORT, e);
-            return null;
-        }
+        // 两个容器 + 一个 Network，启动写在 RocketMqCluster.start() 里，所以用 trySupply 而不是 tryStart
+        return ContainerSupport.trySupply(RocketMqCluster::start, "RocketMQ 容器(" + ROCKETMQ_IMAGE + ")", log);
     }
 
     /** 容器与网络的生命周期跟着 JVM 走，不暴露给测试类。 */

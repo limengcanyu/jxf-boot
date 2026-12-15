@@ -21,6 +21,7 @@
 asura-test/src/main/java/org/asura/test/
 ├── Wait.java                                轮询等待
 └── container/
+    ├── ContainerSupport.java                     两段公共逻辑：软失败启动、地址回落
     ├── AbstractRedisIntegrationTest.java          redis:7-alpine
     ├── AbstractPostgresIntegrationTest.java       postgres:16-alpine
     ├── AbstractMySQLIntegrationTest.java          mysql:8.4
@@ -115,15 +116,35 @@ Testcontainers 已经配好的网络一起覆盖掉，容器起来了但不在�
 
 ## 7. 测试
 
-`WaitTest` 5 条（`src/test/java/org/asura/test/WaitTest.java`）：条件已成立立刻返回、真在轮询而不是查一次、
-超时抛 `AssertionError` 且消息含毫秒数与自定义文案、线程被中断时抛 `IllegalStateException` 而不是死循环、
-零超时也要先查一次（`Duration.ZERO` 时循环体不执行，靠循环外那次兜底检查救回来）。
+```bash
+mvn -B -pl asura-test -am test                    # 20 条单元，不需要 Docker
+mvn -B -pl asura-test -am verify -Pintegration    # + ContainerBaseStartupIT（真起 redis 与 rabbit）
+```
 
-`ContainerBaseContractTest` 5 条（`src/test/java/org/asura/test/container/`）：**不启动任何容器**，
-只扫 `target/classes` 下的 class 文件用反射查约定——扫到 11 个基类、命名与 `public abstract`、
-`@Testcontainers(disabledWithoutDocker = true)` 都在、字段没有 `@Container`、
-容器是静态单例（RocketMQ 那种"两个容器封进内部类"也算）。
-新增基类时它会自动纳入；故意写错一条（比如 `disabledWithoutDocker = false`）立刻红。
+`WaitTest` 5 条：条件已成立立刻返回、真在轮询而不是查一次、超时抛 `AssertionError` 且消息含毫秒数与自定义文案、
+线程被中断时抛 `IllegalStateException` 而不是死循环、零超时也要先查一次（`Duration.ZERO` 时循环体不执行，
+靠循环外那次兜底检查救回来）。
+
+`ContainerSupportTest` 8 条：`tryStart` 起得来就返回且只 start 一次、`start()` 抛异常时返回 null
+（不抛给测试类，否则 `disabledWithoutDocker` 来不及跳过）、构造失败/工厂返回 null 同样走兜底、
+`trySupply` 不负责 start（多容器场景）、`valueOr` 容器缺失时**连 lambda 都不调**（否则就是
+`REDIS.getHost()` 立刻 NPE）。
+
+`ContainerBaseContractTest` 7 条：**不启动任何容器**，只扫 `target/classes` 与 `src/main/java` 查约定。
+反射那五条查结构——扫到 11 个基类、命名与 `public abstract`、`@Testcontainers(disabledWithoutDocker = true)`
+都在、字段没有 `@Container`、容器是静态单例（RocketMQ 那种"两个容器封进内部类"也算）。
+另外两条读源码：容器启动必须走 `ContainerSupport.tryStart/trySupply`、基类里不许再出现
+`catch (RuntimeException` 与 `容器 == null ? 本地 : 容器地址`（防止有人把抽走的逻辑再抄回来）；
+以及不许注册 Boot 4 已改名的 `spring.data.mongodb` / Boot 2 时代的 `spring.redis` 前缀。
+
+`ContainerBaseStartupIT` 1 条（集成，需要 Docker）：真起 redis 与 rabbitmq，断言静态字段不为 null、
+映射端口为正、`isRunning()` 为真。**这条专门防"软失败吃掉真失败"**——`tryStart` 把异常吞掉返回 null 时，
+所有继承方的 IT 只会"跳过"，`mvn verify` 依旧全绿，而实际上再也没人连到真数据库。
+
+**行覆盖在这个模块只有 11% 左右，这是设计使然，不要当成待办。** 分母是 11 个基类的静态启动块，
+只有真起对应容器才会执行；把 ES/Pulsar/RocketMQ 全起一遍要十几分钟且吃几个 G 内存。
+真正该被单测守住的两段逻辑（软失败、地址回落）已经抽进 `ContainerSupport` 并 100% 覆盖，
+结构性约定由契约测试守，端到端的"镜像拉得下来、端口注入对"仍由使用方模块的 IT 兜住。
 
 这不是"测 Testcontainers"：断言的是**我们自己的写法约定**，而"镜像能不能拉起来、端口注入对不对"
 仍然由使用方模块的 IT 兜住：

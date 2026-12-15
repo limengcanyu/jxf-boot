@@ -21,9 +21,9 @@ public abstract class AbstractMySQLMongoIntegrationTest extends AbstractMySQLInt
     static void mongoProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.mongodb.uri", () -> {
             var container = AbstractMongoIntegrationTest.mongo();
-            return container == null
-                    ? "mongodb://127.0.0.1:27017/" + MONGO_DATABASE
-                    : container.getReplicaSetUrl(MONGO_DATABASE);
+            return ContainerSupport.valueOr(container,
+                    () -> container.getReplicaSetUrl(MONGO_DATABASE),
+                    "mongodb://127.0.0.1:27017/" + MONGO_DATABASE);
         });
     }
 }

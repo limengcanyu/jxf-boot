@@ -34,17 +34,10 @@ public abstract class AbstractRedisIntegrationTest {
     private static final GenericContainer<?> REDIS = startContainer();
 
     private static GenericContainer<?> startContainer() {
-        try {
-            GenericContainer<?> container = new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
-                    .withExposedPorts(REDIS_PORT);
-            container.start();
-            return container;
-        } catch (RuntimeException e) {
-            // Docker 不可用：返回 null 兜底，正常情况下由 @Testcontainers(disabledWithoutDocker = true) 跳过测试。
-            // 但要留日志：万一是有 Docker 而镜像拉不下来，测试会悄悄连本地 6379，只看到一堆 Connection refused 却查不到原因。
-            log.error("Redis 容器启动失败，测试将连接本地 {}", REDIS_PORT, e);
-            return null;
-        }
+        // 软失败 + 日志的语义在 ContainerSupport 里，那里有单测；这里只描述"起一个什么"
+        return ContainerSupport.tryStart(
+                () -> new GenericContainer<>(DockerImageName.parse("redis:7-alpine")).withExposedPorts(REDIS_PORT),
+                "Redis 容器(redis:7-alpine)", log);
     }
 
     protected static boolean isDockerAvailable() {
@@ -53,8 +46,9 @@ public abstract class AbstractRedisIntegrationTest {
 
     @DynamicPropertySource
     static void redisProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.data.redis.host", () -> REDIS == null ? "127.0.0.1" : REDIS.getHost());
-        registry.add("spring.data.redis.port",
-                () -> REDIS == null ? String.valueOf(REDIS_PORT) : String.valueOf(REDIS.getMappedPort(REDIS_PORT)));
+        registry.add("spring.data.redis.host",
+                () -> ContainerSupport.valueOr(REDIS, () -> REDIS.getHost(), "127.0.0.1"));
+        registry.add("spring.data.redis.port", () -> ContainerSupport.valueOr(REDIS,
+                () -> String.valueOf(REDIS.getMappedPort(REDIS_PORT)), String.valueOf(REDIS_PORT)));
     }
 }
