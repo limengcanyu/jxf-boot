@@ -3945,6 +3945,44 @@ IT 后按固定步骤清理，删掉 2 个 `label=org.testcontainers=true` 容�
 **验证**：56 条单元 + 6 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
 IT 不依赖容器（WireMock 进程内），跑完仍执行固定清理，确认 testcontainers 容器数为 0。
 
+### 4.6.6 asura-statemachine：状态机与订单表对齐 + 并发收口（第二轮）
+
+**结论：53 条单元 + 9 条 IT，行 224/224、分支 16/16 全部覆盖。**
+
+基线是 46 条、行 203/205、分支 19/20——这个模块的测试底子本来就好，缺口只剩入口类 `main` 和一条在当前转移表下不可达的判空分支。
+所以这一轮不再追求"多写几条断言"，而是对着"状态机 + 缓存实例 + 内存仓储"这套组合拳找真问题，四处都是并发缺陷：
+
+1. **同一个订单的两次事件可以同时成功**。`DefaultStateMachineService` 按 machineId 缓存实例，
+   两个并发请求拿到的是**同一个 `StateMachine` 对象**：A `restore` 读到 `CREATED`、B 也读到 `CREATED`，
+   两笔 `PAY` 都返回 `true`，`persist` 各写一次，同一笔支付被记两次。`OrderStateMachineService` 里
+   "acquire → restore → sendEvent → persist"现在整段在订单级锁内执行。
+   锁用固定 64 个分段（`Math.floorMod(orderId.hashCode(), 64)`）而不是 `Map<orderId, Lock>`：
+   后者要在"没人排队"时才敢删条目，删早了会让已取到同一把锁正在等待的 B 与新建锁的 C 同时进入。
+2. **"先查订单号再保存"挡不住并发重复**。`findByOrderNo(...).isEmpty()` 与 `save` 之间没有原子性，
+   8 线程同订单号会落多张单。仓储新增 `saveIfOrderNoAbsent`（`ConcurrentHashMap.putIfAbsent` 占位），
+   `create` 改为 `orElseThrow(DuplicateOrderNoException)`——对应真实库的唯一索引 + `DuplicateKeyException`。
+3. **`updateStatus` 会丢别人的字段更新**。原来是 `findById().map(o -> save(o.withStatus(...)))`，
+   读一行写一行；并发期间别人改过的 `remark`/`createdBy` 会被整行写回旧值。改成 `computeIfPresent`，只动状态与 `updatedAt`。
+4. **`findByOrderNo` 是 O(n) 全表扫**。顺带引入 `orderNo → orderId` 索引；索引只存 id 不存整行，
+   否则状态更新后 `findByOrderNo` 会返回索引里那份过期快照（新增用例专门守这一点），`findAll` 的排序也补了 `orderId` 兜底。
+
+`allowedEvents` 的推导重写为 `Optional` 链：`getSource()` 为 null（入口/内部转移）与 `getTrigger()` 为 null（定时转移）两种防御
+用一行一个语义表达，不再有"当前配置下永远走不到"的三元分支。
+
+**新增/加强测试**：
+
+- `OrderStateMachineServiceTest`（10 → 12）：8 线程同发 `PAY` 只准 1 次成功、其余 7 次必须 `IllegalTransitionException`，
+  且最终状态只推进一次、可执行事件同步换成 SHIP/CANCEL/REFUND；8 线程同订单号只准落 1 单。
+- `InMemoryOrderRepositoryTest`（4 → 8）：`saveIfOrderNoAbsent` 重复不覆盖、16 线程并发只成功 1 次、
+  `findByOrderNo` 拿到的是最新状态、`findAll` 同毫秒按 id 兜底。
+- `AsuraStatemachineApplicationTest`（2 → 3）：`main` 用 `mockStatic(SpringApplication.class)` 断言只做委托。
+
+**踩坑**：并发用例必须用 `CountDownLatch` 让所有线程同时发力——串行 submit 会让第一个线程跑完才开始第二个，
+把竞态完全掩盖成"看起来是对的"；同时给 `future.get` 加超时，避免锁出问题时整个用例挂死而不是失败。
+
+**验证**：53 条单元 + 9 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
+`OrderApiIT` 不起容器（纯内存 + MockMvc），跑完仍执行固定清理，确认 testcontainers 容器数为 0，用户自己的容器未动。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

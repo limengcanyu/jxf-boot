@@ -291,6 +291,21 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-statemachine`：已整改完成（第二轮，1.3.0），53 条单元（行 224/224 = 100%，分支 16/16 = 100%）+ `OrderApiIT`(9)。
+  基线 46 条、行 203/205、分支 19/20，缺口只在 `main` 与 `allowedEvents` 里 `getSource() != null` 那条不可达分支。
+  覆盖面本来已经不缺，这一轮的价值在并发：
+  ① `DefaultStateMachineService` 按 machineId 缓存实例，两个请求拿到的是同一个 `StateMachine` 对象，`sendEvent` 没有串行化——
+  8 线程同时 `PAY` 会**全部返回 200**，同一笔支付被记两次。`OrderStateMachineService` 现在用固定 64 个分段锁把
+  "acquire → restore → sendEvent → persist"整段串起来；不用 `Map<orderId, Lock>` 是因为"没人排队才敢删条目"存在经典竞态，
+  删早了会让两个线程各拿一把锁同时进入；
+  ② `create` 是"先 `findByOrderNo` 再 `save`"，并发下两个请求都能查到"不存在"，落两张同号订单。仓储新增
+  `saveIfOrderNoAbsent`（`putIfAbsent` 占位，对应真实库的唯一索引），并引入 `orderNo → orderId` 索引，顺带把 O(n) 全表扫变 O(1)；
+  ③ `updateStatus` 原来是 `findById().map(o -> save(o.withStatus(...)))`——读整行写整行，并发期间别人改的 `remark` 会被写回旧值。
+  改成 `storage.computeIfPresent`，只动状态与 `updatedAt`；
+  ④ `allowedEvents` 用两处三元 + `!= null` 判断表达"转移可能没有源状态、也可能没有 trigger"，其中源状态那半边在当前转移表下不可达。
+  换成 `Optional.ofNullable(getSource()).map(State::getId).filter(status::equals).isPresent()` 后语义更直白，分支也不再有死的那条。
+  测试侧新增并发用例（8 线程同发 `PAY` 只准成功 1 次、8 线程同订单号只准落 1 单、仓储层 16 线程抢同一订单号只成功 1 次），
+  以及 `findByOrderNo` 必须返回最新状态（防止索引留下过期快照）。
 - `asura-http-client`：已整改完成（第二轮，1.3.0），56 条单元（行 176/176 = 100%，分支 42/42 = 100%）+ `HttpClientIT`(6)。
   基线 38 条、行 163/166、分支 33/40，缺口全在 DCL 的内层判空（单线程不可达）、`main`、以及几处判空分支。
   这一轮的重点是"配置错不报错、只在运行时表现异常"，靠真发请求验证，顺带挖出四个真缺陷：

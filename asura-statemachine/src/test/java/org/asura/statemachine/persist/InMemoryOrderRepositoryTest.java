@@ -3,7 +3,13 @@ package org.asura.statemachine.persist;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.asura.statemachine.domain.Order;
 import org.asura.statemachine.domain.OrderStatus;
 import org.junit.jupiter.api.DisplayName;
@@ -67,5 +73,69 @@ class InMemoryOrderRepositoryTest {
     void updateStatusMissing() {
         assertThat(repository.updateStatus("missing", OrderStatus.PAID)).isEmpty();
         assertThat(repository.findAll()).isEqualTo(List.of());
+    }
+
+    @Test
+    @DisplayName("saveIfOrderNoAbsent：订单号已被占用时返回空，且不覆盖原订单")
+    void saveIfOrderNoAbsentRejectsDuplicate() {
+        Order first = order("o-1", "NO-1", OrderStatus.CREATED, "2026-01-01T00:00:00Z");
+        assertThat(repository.saveIfOrderNoAbsent(first)).contains(first);
+
+        Order second = order("o-2", "NO-1", OrderStatus.CREATED, "2026-01-02T00:00:00Z");
+        assertThat(repository.saveIfOrderNoAbsent(second)).isEmpty();
+
+        assertThat(repository.findByOrderNo("NO-1")).contains(first);
+        assertThat(repository.findById("o-2")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("saveIfOrderNoAbsent：并发抢同一个订单号，只能有一个成功")
+    void saveIfOrderNoAbsentIsAtomic() throws Exception {
+        int threads = 16;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Boolean>> results = new ArrayList<>();
+        try {
+            for (int i = 0; i < threads; i++) {
+                String orderId = "o-" + i;
+                results.add(pool.submit(() -> {
+                    start.await();
+                    return repository.saveIfOrderNoAbsent(
+                            order(orderId, "NO-SAME", OrderStatus.CREATED, "2026-01-01T00:00:00Z")).isPresent();
+                }));
+            }
+            start.countDown();
+
+            long winners = 0;
+            for (Future<Boolean> result : results) {
+                if (result.get(30, TimeUnit.SECONDS)) {
+                    winners++;
+                }
+            }
+            assertThat(winners).isEqualTo(1);
+            assertThat(repository.findAll()).hasSize(1);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("findByOrderNo 返回的是最新状态，索引里不能留过期快照")
+    void findByOrderNoSeesLatestStatus() {
+        repository.save(order("o-1", "NO-1", OrderStatus.CREATED, "2026-01-01T00:00:00Z"));
+
+        repository.updateStatus("o-1", OrderStatus.PAID);
+
+        assertThat(repository.findByOrderNo("NO-1")).get()
+                .extracting(Order::status).isEqualTo(OrderStatus.PAID);
+    }
+
+    @Test
+    @DisplayName("创建时间相同时按 orderId 兜底排序，结果稳定可复现")
+    void findAllBreaksTiesById() {
+        repository.save(order("o-b", "NO-B", OrderStatus.CREATED, "2026-01-01T00:00:00Z"));
+        repository.save(order("o-a", "NO-A", OrderStatus.CREATED, "2026-01-01T00:00:00Z"));
+
+        assertThat(repository.findAll()).extracting(Order::orderId).containsExactly("o-a", "o-b");
     }
 }

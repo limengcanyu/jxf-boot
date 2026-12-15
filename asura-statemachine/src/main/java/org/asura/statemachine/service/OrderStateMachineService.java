@@ -12,21 +12,28 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.statemachine.StateMachine;
 import org.springframework.statemachine.service.StateMachineService;
+import org.springframework.statemachine.state.State;
+import org.springframework.statemachine.transition.Transition;
+import org.springframework.statemachine.trigger.Trigger;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
  * 订单状态流转服务。
  * <p>
- * 三条约束，抄这个模块时请保留：
+ * 四条约束，抄这个模块时请保留：
  * <ol>
  *   <li>状态只在订单表里存一份，状态机是"算出来的"，不额外落一份状态机快照；</li>
  *   <li>转移表只在 {@code OrderStateMachineConfig} 里定义一次，业务代码不许硬编码事件链；</li>
- *   <li>每个订单用完必须 release，否则工厂里缓存的实例只增不减（内存泄漏）。</li>
+ *   <li>每个订单用完必须 release，否则工厂里缓存的实例只增不减（内存泄漏）；</li>
+ *   <li>同一个 orderId 的"取实例 → restore → 发事件 → persist"必须串行，
+ *       见 {@link #withOrderLock}：工厂按 machineId 缓存实例，两个请求拿到的是同一个
+ *       {@link StateMachine} 对象，并发发事件会双双成功（同一笔支付被记两次）。</li>
  * </ol>
  */
 @Service
@@ -34,9 +41,13 @@ public class OrderStateMachineService {
 
     private static final Logger log = LoggerFactory.getLogger(OrderStateMachineService.class);
 
+    /** 分段锁数量：2 的幂，够挡住单机并发，又不随订单数增长（无需清理，不会泄漏）。 */
+    private static final int LOCK_STRIPES = 64;
+
     private final StateMachineService<OrderStatus, OrderEvent> stateMachineService;
     private final OrderStateMachinePersister persister;
     private final InMemoryOrderRepository orderRepository;
+    private final Object[] orderLocks = new Object[LOCK_STRIPES];
 
     public OrderStateMachineService(StateMachineService<OrderStatus, OrderEvent> stateMachineService,
                                     OrderStateMachinePersister persister,
@@ -44,16 +55,18 @@ public class OrderStateMachineService {
         this.stateMachineService = stateMachineService;
         this.persister = persister;
         this.orderRepository = orderRepository;
+        for (int i = 0; i < LOCK_STRIPES; i++) {
+            orderLocks[i] = new Object();
+        }
     }
 
     public Order create(String orderNo, String createdBy, String remark) {
-        if (orderRepository.findByOrderNo(orderNo).isPresent()) {
-            throw new DuplicateOrderNoException(orderNo);
-        }
         Instant now = Instant.now();
         Order order = new Order(UUID.randomUUID().toString(), orderNo, OrderStatus.CREATED,
                 createdBy, remark, now, now);
-        Order saved = orderRepository.save(order);
+        // 先查再存会放过并发重复（两个请求都查到"不存在"），交给仓储做原子占位
+        Order saved = orderRepository.saveIfOrderNoAbsent(order)
+                .orElseThrow(() -> new DuplicateOrderNoException(orderNo));
         log.info("订单已创建 orderId={} orderNo={}", saved.orderId(), saved.orderNo());
         return saved;
     }
@@ -70,41 +83,72 @@ public class OrderStateMachineService {
      * 当前状态下允许执行的事件，直接由状态机的转移表推导，不维护第二份枚举。
      */
     public List<OrderEvent> allowedEvents(String orderId) {
-        Order order = get(orderId);
-        StateMachine<OrderStatus, OrderEvent> machine = stateMachineService.acquireStateMachine(orderId);
-        try {
-            persister.restore(machine, orderId);
-            return allowedEvents(machine, order.status());
-        } finally {
-            stateMachineService.releaseStateMachine(orderId);
-        }
+        return withOrderLock(orderId, () -> {
+            Order order = get(orderId);
+            StateMachine<OrderStatus, OrderEvent> machine = stateMachineService.acquireStateMachine(orderId);
+            try {
+                persister.restore(machine, orderId);
+                return allowedEvents(machine, order.status());
+            } finally {
+                stateMachineService.releaseStateMachine(orderId);
+            }
+        });
     }
 
     public Order sendEvent(String orderId, OrderEvent event) {
-        Order order = get(orderId);
-        StateMachine<OrderStatus, OrderEvent> machine = stateMachineService.acquireStateMachine(orderId);
-        try {
-            persister.restore(machine, orderId);
-            boolean accepted = machine.sendEvent(event);
-            if (!accepted) {
-                throw new IllegalTransitionException(order.status(), event, allowedEvents(machine, order.status()));
+        Order updated = withOrderLock(orderId, () -> {
+            // 状态必须在锁内读：锁外读到的 status 可能已经被别的请求推进
+            Order order = get(orderId);
+            StateMachine<OrderStatus, OrderEvent> machine = stateMachineService.acquireStateMachine(orderId);
+            try {
+                persister.restore(machine, orderId);
+                if (!machine.sendEvent(event)) {
+                    throw new IllegalTransitionException(order.status(), event,
+                            allowedEvents(machine, order.status()));
+                }
+                persister.persist(machine, orderId);
+            } finally {
+                stateMachineService.releaseStateMachine(orderId);
             }
-            persister.persist(machine, orderId);
-        } finally {
-            stateMachineService.releaseStateMachine(orderId);
-        }
-        Order updated = get(orderId);
+            return get(orderId);
+        });
         log.info("订单状态流转 orderId={} event={} status={}", orderId, event, updated.status());
         return updated;
     }
 
+    /**
+     * 同 orderId 串行执行。用固定数量的分段锁而不是 {@code ConcurrentHashMap<orderId, Lock>}：
+     * 后者要在没人排队时才敢删条目，删早了会让两个线程各拿一把锁同时进入。
+     */
+    private <T> T withOrderLock(String orderId, java.util.function.Supplier<T> action) {
+        Object lock = orderLocks[Math.floorMod(Objects.hashCode(orderId), LOCK_STRIPES)];
+        synchronized (lock) {
+            return action.get();
+        }
+    }
+
+    /**
+     * 由转移表反推"当前状态能发哪些事件"。
+     * <p>
+     * 两处 null 都要容错：不是每条转移都有源状态（入口/内部转移），也不是每条都由事件触发
+     * （定时转移没有 trigger），直接 {@code getSource().getId()}/{@code getTrigger().getEvent()} 都会 NPE。
+     * 这里刻意用 {@link Optional} 表达而不是三元 + if，判断逻辑一行一个语义，也没有不可达分支。
+     */
     private List<OrderEvent> allowedEvents(StateMachine<OrderStatus, OrderEvent> machine, OrderStatus status) {
         return machine.getTransitions().stream()
-                .filter(transition -> transition.getSource() != null && transition.getSource().getId() == status)
-                // 不是每条转移都由事件触发（定时/内部转移没有 trigger），直接取 getTrigger().getEvent() 会 NPE
-                .map(transition -> transition.getTrigger() == null ? null : transition.getTrigger().getEvent())
+                .filter(transition -> startsFrom(transition, status))
+                .map(Transition::getTrigger)
+                .filter(Objects::nonNull)
+                .map(Trigger::getEvent)
                 .filter(Objects::nonNull)
                 .distinct()
                 .toList();
+    }
+
+    private static boolean startsFrom(Transition<OrderStatus, OrderEvent> transition, OrderStatus status) {
+        return Optional.ofNullable(transition.getSource())
+                .map(State::getId)
+                .filter(status::equals)
+                .isPresent();
     }
 }

@@ -133,25 +133,30 @@ PAID    --REFUND--> REFUNDED(终态)
 8. **事件放请求体，不放 query**。它是写操作的核心指令，需要校验、需要出现在访问日志里；`?event=XXX` 还容易被浏览器历史/代理记录下来。
 9. **不要为每个事件开一个端点**。`/pay`、`/ship`、`/cancel`… 六个端点和 `/{id}/events` 完全重复，加一个状态就要改 URL、改测试、改前端三处。
 10. **状态机上不要挂 `@Transactional` 却连数据库都没有**。示例里没有事务边界，照抄到真实项目要自己加上，并确认状态变更和业务写入在同一个事务里。
+11. **同一个 orderId 的流转必须串行**。`DefaultStateMachineService` 按 machineId 缓存实例，两个并发请求拿到的是**同一个 `StateMachine` 对象**：A 读到 `CREATED`、B 也读到 `CREATED`，两笔 `PAY` 都会返回 `true`，同一笔支付被记两次。`OrderStateMachineService` 用固定 64 个分段锁（`Math.floorMod(orderId.hashCode(), 64)`）把"取实例 → restore → 发事件 → persist"整段串起来；不用 `Map<orderId, Lock>` 是因为删条目时有经典竞态：A 持锁、B 已取到同这把锁在等，A 删掉条目后 C 会拿到一把新锁，B 和 C 于是同时进入。
+12. **"先查订单号再保存"挡不住并发重复**。`findByOrderNo(...).isEmpty()` 之后两个线程都能走到 `save`，落两张同号订单。仓储提供 `saveIfOrderNoAbsent`（`ConcurrentHashMap.putIfAbsent` 占位），对应真实库的 `orderNo` 唯一索引 + 捕获 `DuplicateKeyException`。同理 `updateStatus` 用 `computeIfPresent` 只改状态，先查整行再整行写回会把并发期间别人改的字段覆盖成旧值。
 
 ## 5. 测试
 
 ```bash
-# 单元：5 条，不启 Spring
-mvn -B -pl asura-statemachine -am test
+# 单元：53 条，行 224/224、分支 16/16
+mvn -B -ntp -pl asura-statemachine -am test -o
 
-# 集成：9 条 HTTP 行为，走 8099 端口同等路径，约 11s，不需要 Docker
-mvn -B -pl asura-statemachine -am verify -Pintegration
+# 集成：9 条 HTTP 行为，走 8099 端口同等路径，约 13s，不需要 Docker（无 Testcontainers）
+mvn -B -ntp -pl asura-statemachine -am verify -Pintegration
 ```
 
 - `OrderApiIT`（9 条）：201 + 忽略客户端 orderId、未知订单 404、非法流转 409 带 `allowedEvents`、终态拒绝、`statusDescription`、跨请求状态持久（重复 PAY 必须 409）、可执行事件列表、未知事件 400、缺 `orderNo` 400。
-- `OrderTest` / `OrderStatusTest` / `OrderViewTest`（5 条）：record 不可变、枚举解析大小写不敏感、视图映射。
+- `OrderStateMachineServiceTest`（12 条，`@SpringBootTest` 用真状态机）：服务端字段、重复订单号 409、404、可执行事件推导、PAY 落库、非法流转上下文、跨 acquire 持久化、终态、取消/退款两条出口、`findAll`、**并发 8 线程同发 `PAY` 只准成功 1 次**、**并发 8 线程同订单号只准落 1 单**。
+- `InMemoryOrderRepositoryTest`（8 条）：按 id/orderNo 存取、`findAll` 排序 + 同毫秒按 id 兜底、`updateStatus` 保留其它字段、更新不存在返回空、`saveIfOrderNoAbsent` 重复返回空且不覆盖、并发抢同一订单号只成功 1 次、`findByOrderNo` 拿最新状态（索引不留快照）。
+- `OrderStateMachinePersisterTest`（4 条）、`OrderStateMachineAllowedEventsTest`（1 条，mock 转移表，覆盖无 source / 无 trigger 两种转移）：两个方向的持久化 + 可执行事件的 null 容错。
+- `OrderTest` / `OrderStatusTest` / `OrderEventTest` / `OrderExceptionsTest` / `OrderViewTest` / `RequestValidationTest` / `ApiExceptionHandlerTest` / `OrderControllerTest` / `AsuraStatemachineApplicationTest`：领域不可变、枚举解析、异常携带 HTTP 状态与不可变白名单、DTO 校验、异常翻译、控制器、入口类 `main` 委托。
 
-关键一条是 `stateSurvivesAcrossRequests`：它是第 4 节第 1 条坑的回归测试——如果 `restore()` 退回空实现，这条会红。
+两条关键回归：`stateSurvivesAcrossRequests`（第 4 节第 1 条坑——`restore()` 退回空实现就红）、`concurrentPayOnlyOneSucceeds`（第 11 条坑——去掉分段锁后 8 个线程会一起成功）。
 
 ## 6. 上生产前请自查
 
-1. `InMemoryOrderRepository` 换成真正的持久化（JPA / MyBatis），并给 `orderNo` 加唯一索引——内存版本的去重只在单实例内有效。
+1. `InMemoryOrderRepository` 换成真正的持久化（JPA / MyBatis），并给 `orderNo` 加唯一索引——内存版本的 `putIfAbsent` 去重只在单实例内有效，多实例仍需数据库唯一约束兜底（捕获 `DuplicateKeyException` 转 409）。
 2. 状态变更与业务写入需要事务。当前没有 `@Transactional`，因为示例没有数据源；真接数据库时加在 service 的 `sendEvent` 上。
 3. 多实例部署要把 `StateMachineContext` 持久化到共享存储（`StateMachinePersist` + Redis/JPA），否则 A 实例的状态机不知道 B 实例改过状态；单实例下"状态放订单表 + 每次 restore"已经够用。
 4. `sendEvent` 目前不幂等：同一个事件重复提交，第二次是 409 而不是"静默成功"。对外 API 建议让调用方带幂等键。

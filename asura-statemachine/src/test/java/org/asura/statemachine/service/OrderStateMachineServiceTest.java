@@ -147,4 +147,66 @@ class OrderStateMachineServiceTest {
 
         assertThat(service.findAll()).extracting(Order::orderId).contains(order.orderId());
     }
+
+    @Test
+    @DisplayName("并发对同一订单发 PAY：只有一次成功，其余必须被拒且状态只推进一次")
+    void concurrentPayOnlyOneSucceeds() throws Exception {
+        Order order = service.create(uniqueOrderNo(), "alice", null);
+
+        List<Object> outcomes = runConcurrently(8, () -> {
+            try {
+                return service.sendEvent(order.orderId(), OrderEvent.PAY);
+            } catch (IllegalTransitionException ex) {
+                return ex;
+            }
+        });
+
+        assertThat(outcomes).filteredOn(Order.class::isInstance).hasSize(1);
+        assertThat(outcomes).filteredOn(IllegalTransitionException.class::isInstance).hasSize(7);
+        assertThat(service.get(order.orderId()).status()).isEqualTo(OrderStatus.PAID);
+        assertThat(service.allowedEvents(order.orderId()))
+                .containsExactlyInAnyOrder(OrderEvent.SHIP, OrderEvent.CANCEL, OrderEvent.REFUND);
+    }
+
+    @Test
+    @DisplayName("并发用同一个订单号创建：只能落一单，其余是 409 语义")
+    void concurrentCreateSameOrderNoKeepsOne() throws Exception {
+        String orderNo = uniqueOrderNo();
+
+        List<Object> outcomes = runConcurrently(8, () -> {
+            try {
+                return service.create(orderNo, "alice", null);
+            } catch (DuplicateOrderNoException ex) {
+                return ex;
+            }
+        });
+
+        assertThat(outcomes).filteredOn(Order.class::isInstance).hasSize(1);
+        assertThat(outcomes).filteredOn(DuplicateOrderNoException.class::isInstance).hasSize(7);
+        assertThat(service.findAll()).filteredOn(o -> o.orderNo().equals(orderNo)).hasSize(1);
+    }
+
+    /** 让所有线程尽量同时发力，避免"第一个跑完才开始第二个"把并发问题掩盖掉。 */
+    private static <T> List<T> runConcurrently(int threads, java.util.concurrent.Callable<T> task)
+            throws Exception {
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        List<java.util.concurrent.Future<T>> futures = new java.util.ArrayList<>();
+        try {
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return task.call();
+                }));
+            }
+            start.countDown();
+            List<T> results = new java.util.ArrayList<>();
+            for (java.util.concurrent.Future<T> future : futures) {
+                results.add(future.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            return results;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
 }
