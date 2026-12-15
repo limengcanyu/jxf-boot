@@ -49,7 +49,7 @@ class SettlementJobTest {
         assertThat(execution.processed()).isEqualTo(5);
         assertThat(execution.error()).isNull();
         assertThat(execution.jobName()).isEqualTo("settlementJob");
-        assertThat(recorder.maxConcurrent()).isEqualTo(1);
+        assertThat(recorder.maxConcurrent("settlementJob")).isEqualTo(1);
     }
 
     @Test

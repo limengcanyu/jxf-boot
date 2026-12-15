@@ -3983,6 +3983,37 @@ IT 不依赖容器（WireMock 进程内），跑完仍执行固定清理，确�
 **验证**：53 条单元 + 9 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
 `OrderApiIT` 不起容器（纯内存 + MockMvc），跑完仍执行固定清理，确认 testcontainers 容器数为 0，用户自己的容器未动。
 
+### 4.6.7 asura-schedule：注册幂等与并发度量口径（第二轮）
+
+**结论：71 条单元 + 12 条 IT（真 Testcontainers MySQL 8.4），行 305/305、分支 80/80 全部覆盖。**
+
+基线已经是 64 条、行 284/284、分支 72/74——这个模块第一轮就做得很干净（JDBC JobStore、真库 IT、`Wait.until` 不赌时间）。
+所以这一轮只补了 `BatchResult` 少测的两个参数，把力气花在"多副本才会现形"的三处：
+
+1. **注册竞态会把节点启动打挂**。`ensureRegistered` 是 `checkExists` 再 `addJob(detail, false)`，两步之间没有原子性。
+   两个节点同时冷启动都看到"不存在"，后到的那个拿到 `ObjectAlreadyExistsException`——它是 `SchedulerException` 的子类，
+   被既有代码包装成 `IllegalStateException` 抛出，而它跑在 `ApplicationRunner` 里，**启动直接失败**。
+   单机永远复现不了，滚动重启时才会撞。现在把这个异常按"别的实例已经注册过"处理；`scheduleJob(trigger)` 同理。
+2. **改 cron 重启不生效**。原逻辑"触发器已存在就跳过"，库里旧触发器继续按老节律跑，配置形同虚设。
+   现在读出 `CronTrigger.getCronExpression()` 与配置比对，不一致 `rescheduleJob`，一致不动（无脑重排会把下次触发时间推走），
+   非 `CronTrigger` 不碰。
+3. **并发峰值是全局计数**。`maxConcurrent()` 只有一个 `AtomicInteger`，注释却宣称"同一 JobKey"。
+   第二个任务上线后，两任务各跑一次就变 2——`@DisallowConcurrentExecution` 的哨兵从此误报。
+   改为 `onStart(jobName)` / `maxConcurrent(jobName)` 按任务分开；`clear()` 同步把峰值基线重置为各任务当前并发数。
+
+**新增测试**：
+
+- `SettlementJobAdminTest`（14 → 19）：`addJob` 撞 `ObjectAlreadyExistsException` 仍挂触发器、`scheduleJob` 撞同样不失败、
+  cron 变更重排（并用 `ArgumentCaptor` 断言重排后的表达式）、cron 未变不重排、非 `CronTrigger` 不动。
+- `JobExecutionRecorderTest`（5 → 7）：两个任务各跑一次时峰值都是 1（全局计数会给出 2）、未知任务峰值为 0。
+- `SettlementServiceTest`：`BatchResult` 三个参数各自拒绝负值。
+
+**踩坑**：mock 出来的 `Trigger` 必须是 `CronTrigger` 才会走进重排分支——`existing instanceof CronTrigger` 对普通
+`Trigger` mock 为 false，只测"改了 cron"会漏掉"没变就不动"这一半，而后者才是防止每次重启把触发时间推走的那个断言。
+
+**验证**：71 条单元 + 12 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
+IT 起 mysql:8.4 容器，跑完执行固定清理（`label=org.testcontainers=true`），确认容器数为 0，用户自己的 24 个容器未动。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

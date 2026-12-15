@@ -79,7 +79,7 @@ class ScheduleJobIT extends AbstractScheduleIT {
                 Duration.ofSeconds(10), "等待两次执行完成");
 
         // 没有 @DisallowConcurrentExecution 时，两个 worker 会同时进入 execute()，这里会是 2
-        assertThat(recorder.maxConcurrent())
+        assertThat(recorder.maxConcurrent("settlementJob"))
                 .as("同一任务同时只允许一个实例在跑")
                 .isEqualTo(1);
     }

@@ -291,6 +291,20 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-schedule`：已整改完成（第二轮，1.3.0），71 条单元（行 305/305 = 100%，分支 80/80 = 100%）+ 12 条 IT（真 MySQL 容器）。
+  基线 64 条、行 284/284、分支 72/74（只差 `BatchResult` 里两个参数的负值校验），补完即满。
+  但覆盖率满不等于没问题：这个模块的真缺陷全在"注册任务"这一步，而且只在多副本部署时才会现形：
+  ① `ensureRegistered` 是"`checkExists` 再 `addJob`"，两步不原子。两个节点同时冷启动时都看到"不存在"，
+  后到的那个 `addJob` 抛 `ObjectAlreadyExistsException`（`SchedulerException` 子类）→ 被包成 `IllegalStateException`
+  → `ApplicationRunner` 里抛出 → **节点启动失败**。滚动重启最容易撞上，单机复现不了。现在把它当成"别的实例注册过"按成功处理，
+  `scheduleJob` 同理；
+  ② 触发器"存在就跳过"意味着改 `schedule.settlement.cron` 再重启**不生效**，库里旧触发器一直按老节律跑，只能手工删。
+  改成比较 `CronTrigger.getCronExpression()`，不一致就 `rescheduleJob`；一致时不动（每次都重排会把下次触发时间往后推）；
+  非 `CronTrigger` 不碰（可能是别的组件换过实现）；
+  ③ `JobExecutionRecorder.maxConcurrent()` 是全局计数器，注释却写着"同一 JobKey 的最大并发数"。第二个任务上线后两个任务各跑一次
+  就会变成 2，`@DisallowConcurrentExecution` 的哨兵变成误报。改成 `onStart(jobName)` / `maxConcurrent(jobName)`，按任务分开算。
+  测试侧新增：注册竞态（addJob / scheduleJob 各一条）、cron 变更重排 / 未变不动 / 非 CronTrigger 不碰三条、并发峰值按任务区分两条，
+  以及 `BatchResult` 三个参数的负值校验（原来只测了第一个）。
 - `asura-statemachine`：已整改完成（第二轮，1.3.0），53 条单元（行 224/224 = 100%，分支 16/16 = 100%）+ `OrderApiIT`(9)。
   基线 46 条、行 203/205、分支 19/20，缺口只在 `main` 与 `allowedEvents` 里 `getSource() != null` 那条不可达分支。
   覆盖面本来已经不缺，这一轮的价值在并发：

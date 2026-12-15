@@ -9,6 +9,7 @@ import org.quartz.CronTrigger;
 import org.quartz.JobBuilder;
 import org.quartz.JobDetail;
 import org.quartz.JobKey;
+import org.quartz.ObjectAlreadyExistsException;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.Trigger;
@@ -72,6 +73,15 @@ public class SettlementJobAdmin {
 
     /**
      * 幂等注册：JobDetail 一定存在；cron 触发器由 {@code autoRegister} 决定挂不挂。
+     * <p>
+     * 两个细节都是为了集群滚动重启能起来：
+     * <ul>
+     *   <li>"checkExists 之后再 addJob"不是原子的，多个实例同时冷启动时后到的那个会拿到
+     *       {@link ObjectAlreadyExistsException}，被包成 IllegalStateException 后 ApplicationRunner 直接
+     *       把节点启动打挂。这里把它当成"别人已经注册过"，按成功处理；</li>
+     *   <li>触发器已存在但 cron 表达式和配置不一致时重排一次。不这么做，改 {@code schedule.settlement.cron}
+     *       再重启是不生效的——库里那条旧触发器会一直按老节律跑，只能手工删。</li>
+     * </ul>
      */
     public void ensureRegistered() {
         try {
@@ -82,22 +92,55 @@ public class SettlementJobAdmin {
                         .withDescription("结算批处理")
                         .storeDurably()
                         .build();
-                scheduler.addJob(detail, false);
-                log.info("已注册任务 job={}", key);
+                try {
+                    scheduler.addJob(detail, false);
+                    log.info("已注册任务 job={}", key);
+                } catch (ObjectAlreadyExistsException ex) {
+                    log.debug("任务已由其它实例注册 job={}", key);
+                }
             }
-            if (properties.settlement().autoRegister() && !scheduler.checkExists(triggerKey())) {
-                CronTrigger trigger = TriggerBuilder.newTrigger()
-                        .withIdentity(triggerKey())
-                        .forJob(key)
-                        .withSchedule(CronScheduleBuilder.cronSchedule(properties.settlement().cron())
-                                .withMisfireHandlingInstructionDoNothing())
-                        .build();
-                scheduler.scheduleJob(trigger);
-                log.info("已挂载 cron 触发器 cron={} 下次触发={}", properties.settlement().cron(), trigger.getNextFireTime());
+            if (properties.settlement().autoRegister()) {
+                syncCronTrigger(key);
             }
         } catch (SchedulerException ex) {
             throw new IllegalStateException("注册任务失败", ex);
         }
+    }
+
+    /**
+     * 让库里的 cron 触发器与配置对齐：没有就挂，有但表达式不同就重排，一致则不动。
+     */
+    private void syncCronTrigger(JobKey key) throws SchedulerException {
+        String cron = properties.settlement().cron();
+        TriggerKey tKey = triggerKey();
+        if (!scheduler.checkExists(tKey)) {
+            schedule(key, cron);
+            return;
+        }
+        Trigger existing = scheduler.getTrigger(tKey);
+        if (existing instanceof CronTrigger cronTrigger && !cron.equals(cronTrigger.getCronExpression())) {
+            scheduler.rescheduleJob(tKey, newTrigger(key, cron));
+            log.info("cron 变更，已重排触发器 {} -> {}", cronTrigger.getCronExpression(), cron);
+        }
+    }
+
+    private void schedule(JobKey key, String cron) throws SchedulerException {
+        try {
+            CronTrigger trigger = newTrigger(key, cron);
+            scheduler.scheduleJob(trigger);
+            log.info("已挂载 cron 触发器 cron={} 下次触发={}", cron, trigger.getNextFireTime());
+        } catch (ObjectAlreadyExistsException ex) {
+            log.debug("触发器已由其它实例挂载 key={}", triggerKey());
+        }
+    }
+
+    private CronTrigger newTrigger(JobKey key, String cron) {
+        return TriggerBuilder.newTrigger()
+                .withIdentity(triggerKey())
+                .forJob(key)
+                .withSchedule(CronScheduleBuilder.cronSchedule(cron)
+                        .withMisfireHandlingInstructionDoNothing())
+                .build();
     }
 
     /** 立即执行一次（不影响 cron）。运维排障最常用的动作。 */

@@ -46,7 +46,7 @@ public class SettlementJob implements Job {
     public void execute(JobExecutionContext context) throws JobExecutionException {
         String jobName = context.getJobDetail().getKey().getName();
         Instant startedAt = Instant.now();
-        recorder.onStart();
+        recorder.onStart(jobName);
         int processed = 0;
         String error = null;
         try {

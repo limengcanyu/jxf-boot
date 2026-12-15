@@ -130,11 +130,18 @@ curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，�
    先 `pause`、等在跑的结束、再发版，是更安全的顺序。
 10. **别把 `spring.quartz.properties` 写成 `quartz.properties` 文件**。两者都生效，但文件在 classpath 上时
     会覆盖 Boot 的配置项，排障时很容易"改了 yml 没反应"。
+11. **"`checkExists` 之后再 `addJob`" 会把集群启动打挂**。这两步不是原子的：两个节点同时冷启动时都会看到"不存在"，
+    后到的那个 `addJob` 抛 `ObjectAlreadyExistsException`——它是 `SchedulerException` 的子类，被包装成
+    `IllegalStateException` 抛在 `ApplicationRunner` 里，**节点直接启动失败**（滚动重启时最容易撞上，而且只在多副本时复现）。
+    `ensureRegistered` 现在把这个异常当成"别的实例已经注册过"，按成功处理；`scheduleJob` 同理。
+12. **改 `cron` 再重启是不生效的**。注册逻辑若写成"触发器已存在就跳过"，库里那条旧触发器会一直按老节律跑，
+    配置形同虚设，只能手工删触发器。现在会比较 `CronTrigger.getCronExpression()` 与配置，不一致就 `rescheduleJob`；
+    一致时不动——每次重启都重排会把下一次触发时间往后推。
 
 ## 5. 测试
 
 ```bash
-# 单元：64 条，不启 Spring、不连库
+# 单元：71 条，不启 Spring、不连库
 mvn -B -pl asura-schedule -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成：12 条（3 存储 + 3 执行行为 + 5 HTTP + 1 cron 自动触发）
@@ -151,7 +158,8 @@ mvn -B -pl asura-schedule -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fal
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-单元测试 64 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译）、
+单元测试 71 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
+多实例同时注册的 `ObjectAlreadyExistsException`、cron 变更重排 / 未变不动 / 非 CronTrigger 不碰）、
 `Job` 成功与失败两条路径、四个 DTO 转换、两个 Controller 的 HTTP 契约、`ScheduleProperties` 默认值与启动注册器。
 `SettlementServiceTest`（7 条）：坏数据不影响同批其它记录、失败累计到上限转 DEAD 且不再被捞起、
 `batch-size` 生效、全部结算完后返回空批次、线程中断保留标志、reset 恢复种子、统计值非法拒绝。

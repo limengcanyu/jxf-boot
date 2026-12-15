@@ -17,8 +17,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * 生产上这些数据应该进指标与告警；这里保留内存版本，是为了让"任务到底跑没跑、跑了多久、成没成"
  * 成为可断言的事实，而不是靠翻日志猜。
  * <p>
- * {@code concurrent} 计数器是给并发保护用的：{@code @DisallowConcurrentExecution} 若被误删，
- * 这个数会变成 2，测试立刻红。
+ * {@code maxConcurrent(jobName)} 是给并发保护用的哨兵：{@code @DisallowConcurrentExecution} 若被误删，
+ * 这个数会变成 2，测试立刻红。计数按 jobName 分开，不混在一起算。
  */
 @Component
 public class JobExecutionRecorder {
@@ -26,16 +26,16 @@ public class JobExecutionRecorder {
     private static final int MAX_KEEP = 50;
 
     private final Map<String, Deque<JobExecution>> executions = new ConcurrentHashMap<>();
-    private final AtomicInteger running = new AtomicInteger();
-    private final AtomicInteger maxRunning = new AtomicInteger();
+    private final Map<String, AtomicInteger> running = new ConcurrentHashMap<>();
+    private final Map<String, AtomicInteger> maxRunning = new ConcurrentHashMap<>();
 
-    public void onStart() {
-        int current = running.incrementAndGet();
-        maxRunning.accumulateAndGet(current, Math::max);
+    public void onStart(String jobName) {
+        int current = running.computeIfAbsent(jobName, key -> new AtomicInteger()).incrementAndGet();
+        maxRunning.computeIfAbsent(jobName, key -> new AtomicInteger()).accumulateAndGet(current, Math::max);
     }
 
     public void onFinish(String jobName, Instant startedAt, int processed, String error) {
-        running.decrementAndGet();
+        running.computeIfAbsent(jobName, key -> new AtomicInteger()).decrementAndGet();
         Deque<JobExecution> deque = executions.computeIfAbsent(jobName, key -> new ArrayDeque<>());
         synchronized (deque) {
             deque.addFirst(new JobExecution(jobName, startedAt, Duration.between(startedAt, Instant.now()).toMillis(),
@@ -56,15 +56,22 @@ public class JobExecutionRecorder {
         }
     }
 
-    /** 同一 JobKey 曾经达到的最大并发数，正常情况下恒为 1 */
-    public int maxConcurrent() {
-        return maxRunning.get();
+    /**
+     * 某个 JobKey 曾经达到的最大并发数，正常情况下恒为 1。
+     * <p>
+     * 按 jobName 分开统计：全局一个计数器时，两个不同任务各跑一次就会变成 2，
+     * 把"这个任务被重入了"的告警变成误报，哨兵也就没意义了。
+     */
+    public int maxConcurrent(String jobName) {
+        AtomicInteger max = maxRunning.get(jobName);
+        return max == null ? 0 : max.get();
     }
 
     /** 清空历史记录（测试用）。{@code running} 不重置：尚有任务在跑时，增删必须配平 */
     public void clear() {
         executions.clear();
-        maxRunning.set(running.get());
+        maxRunning.clear();
+        running.forEach((jobName, current) -> maxRunning.put(jobName, new AtomicInteger(current.get())));
     }
 
     /**

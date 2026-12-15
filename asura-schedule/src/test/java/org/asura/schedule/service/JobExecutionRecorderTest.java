@@ -29,9 +29,9 @@ class JobExecutionRecorderTest {
     @Test
     @DisplayName("最近一次排在最前，并保留耗时、条数、线程名")
     void recentIsNewestFirst() {
-        recorder.onStart();
+        recorder.onStart("job");
         recorder.onFinish("job", Instant.now().minusSeconds(1), 3, null);
-        recorder.onStart();
+        recorder.onStart("job");
         recorder.onFinish("job", Instant.now(), 0, "boom");
 
         var recent = recorder.recent("job");
@@ -47,7 +47,7 @@ class JobExecutionRecorderTest {
     @DisplayName("最多保留 50 条，超出从尾部淘汰")
     void keepsAtMostFifty() {
         for (int i = 0; i < 55; i++) {
-            recorder.onStart();
+            recorder.onStart("job");
             recorder.onFinish("job", Instant.now(), i, null);
         }
 
@@ -58,23 +58,42 @@ class JobExecutionRecorderTest {
     @Test
     @DisplayName("并发峰值：同时两次 onStart 记为 2，finish 后当前并发回落")
     void tracksMaxConcurrency() {
-        recorder.onStart();
-        recorder.onStart();
-        assertThat(recorder.maxConcurrent()).isEqualTo(2);
+        recorder.onStart("job");
+        recorder.onStart("job");
+        assertThat(recorder.maxConcurrent("job")).isEqualTo(2);
 
         recorder.onFinish("job", Instant.now(), 1, null);
         recorder.onFinish("job", Instant.now(), 1, null);
-        assertThat(recorder.maxConcurrent()).isEqualTo(2);
+        assertThat(recorder.maxConcurrent("job")).isEqualTo(2);
     }
 
     @Test
     @DisplayName("clear 清历史但保留当前并发基线")
     void clearKeepsRunningBaseline() {
-        recorder.onStart();
+        recorder.onStart("job");
         recorder.onFinish("job", Instant.now(), 1, null);
         recorder.clear();
 
         assertThat(recorder.recent("job")).isEmpty();
-        assertThat(recorder.maxConcurrent()).isZero();
+        assertThat(recorder.maxConcurrent("job")).isZero();
+    }
+
+    @Test
+    @DisplayName("并发峰值按任务分开算：两个任务各跑一次不算并发（全局计数会误报成 2）")
+    void maxConcurrencyIsPerJob() {
+        recorder.onStart("settlementJob");
+        recorder.onStart("reportJob");
+
+        assertThat(recorder.maxConcurrent("settlementJob")).isEqualTo(1);
+        assertThat(recorder.maxConcurrent("reportJob")).isEqualTo(1);
+
+        recorder.onFinish("settlementJob", Instant.now(), 1, null);
+        recorder.onFinish("reportJob", Instant.now(), 1, null);
+    }
+
+    @Test
+    @DisplayName("从未执行过的任务并发峰值为 0")
+    void maxConcurrencyUnknownJobIsZero() {
+        assertThat(recorder.maxConcurrent("nope")).isZero();
     }
 }

@@ -119,6 +119,13 @@ class SettlementServiceTest {
         assertThatThrownBy(() -> new SettlementService.BatchResult(-1, 0, 0))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("不能为负");
+        // 三个参数各自都要拦：漏一个就会出现"成功 3 条、失败 -1 条"这种统计
+        assertThatThrownBy(() -> new SettlementService.BatchResult(0, -1, 0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不能为负");
+        assertThatThrownBy(() -> new SettlementService.BatchResult(0, 0, -1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不能为负");
         assertThat(new SettlementService.BatchResult(0, 0, 0).empty()).isTrue();
         assertThat(new SettlementService.BatchResult(1, 0, 1).empty()).isFalse();
     }
