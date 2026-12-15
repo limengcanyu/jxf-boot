@@ -71,8 +71,13 @@ public class TenantRegistry {
 
     /**
      * 运行时开一个租户库：建池 → 注册到路由 → 建表灌种子。任何一步失败都回滚，不留半开的池。
+     *
+     * <p>{@code synchronized} 不是偷懒：{@code exists(key)} 与 {@code addDataSource} 之间是典型的
+     * check-then-act 窗口。两个请求同时开同名租户时，两边都查不到、都去建池，后到的那个会覆盖前一个
+     * 注册的数据源；如果它建表失败，回滚还会把前一个刚注册好的库从路由里摘掉。串行化至少把单进程内的
+     * 这个窗口关掉；多进程要靠注册表落库/DB 级锁，这个示例没做。
      */
-    public void register(String key, String displayName) {
+    public synchronized void register(String key, String displayName) {
         validateKey(key);
         if (exists(key)) {
             throw new DuplicateTenantException(key);
@@ -102,8 +107,10 @@ public class TenantRegistry {
 
     /**
      * 下线一个租户库。内置库不允许删，避免把 primary 删掉之后整站查不到数据。
+     *
+     * <p>与 {@link #register} 同一把锁：下线过程中不能让另一个线程把同名租户又开出来。
      */
-    public void remove(String key) {
+    public synchronized void remove(String key) {
         if (!exists(key)) {
             throw new UnknownTenantException(key);
         }

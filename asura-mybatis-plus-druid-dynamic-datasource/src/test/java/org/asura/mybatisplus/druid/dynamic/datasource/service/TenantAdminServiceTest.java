@@ -13,7 +13,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -75,6 +77,33 @@ class TenantAdminServiceTest {
         assertThat(summary.userCount()).isEqualTo(1);
         assertThat(summary.pool()).isEqualTo(SNAPSHOT);
         assertThat(TenantContext.current()).isNull();
+    }
+
+    @Test
+    @DisplayName("开库成功但统计失败：把刚开的租户撤掉，不留半成品")
+    void registerRollsBackWhenCountingFails() {
+        when(repository.count()).thenThrow(new IllegalStateException("新库连不上"));
+
+        assertThatThrownBy(() -> service.register(new RegisterTenantCommand("fresh_co", "新公司")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("新库连不上");
+
+        // 不撤的话：接口 500，库里却多了一个租户，调用方重试还会撞 409
+        verify(registry).remove("fresh_co");
+    }
+
+    @Test
+    @DisplayName("撤销自己再失败时挂 suppressed，抛给上层的仍是统计失败")
+    void rollbackFailureDoesNotMaskOriginalError() {
+        IllegalStateException original = new IllegalStateException("新库连不上");
+        when(repository.count()).thenThrow(original);
+        doThrow(new IllegalStateException("撤不掉")).when(registry).remove("fresh_co");
+
+        assertThatThrownBy(() -> service.register(new RegisterTenantCommand("fresh_co", "新公司")))
+                .isSameAs(original);
+
+        assertThat(original.getSuppressed()).hasSize(1);
+        assertThat(original.getSuppressed()[0]).hasMessageContaining("撤不掉");
     }
 
     @Test

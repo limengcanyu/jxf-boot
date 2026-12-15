@@ -4063,6 +4063,33 @@ IT 起 mysql:8.4 容器，跑完执行固定清理（只清 `label=org.testconta
 **验证**：107 条单元 + 29 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
 IT 起三个 `mysql:8.4` 容器，跑完执行固定清理（只清 `label=org.testcontainers=true`，连续三轮），确认容器数为 0，用户自己的 20 个容器未动。
 
+### 4.6.10 asura-mybatis-plus-druid-dynamic-datasource：种子并发幂等、开库 check-then-act、半成品租户（第二轮）
+
+**结论：74 条单元 + 14 条 IT（真 MySQL 8.4，多租户多库），行 292/292、分支 54/54 全部覆盖。**
+
+基线 68 条、行 277/277、分支 53/56。缺的 3 条分支里，一条是 `SELECT COUNT(*)` 之后那句 `existing != null`——
+`COUNT(*)` 永远有值，这层防御永远走不到，属于该删而不是该补；另两条是 `TenantRegistry` 里"数据源没被 `ItemDataSource` 包过"的兜底。
+顺着后两条查出 4.6.0 的真实形态：`DynamicRoutingDataSource.addDataSource` 是原样放进 map，包 `ItemDataSource` 的是 creator，
+所以单测若要覆盖"池指标穿透到真 Druid"这条主路径，必须自己 `new ItemDataSource(name, real, real, null, null, null)`。
+
+**三处真缺陷：**
+
+1. `TenantSchema` 用 `SELECT COUNT(*)` 判"要不要灌种子"。两个实例同时冷启动时都数到 0，抢着插同一批种子，
+   后到的撞 `uk_t_user_username` 抛 `DuplicateKeyException`；它在 `ApplicationRunner` 里跑，异常直接让**实例启动失败**。
+   改成逐条 `INSERT` 各自容忍唯一键冲突——并发下的判据只能是数据库唯一键，不是那个 COUNT。
+2. `TenantRegistry.register` 的 `exists(key)` 与 `addDataSource` 之间是 check-then-act。并发开同名租户时两边都过检查，
+   后到的覆盖前一个注册的池；若它建表失败，回滚还会把前一个刚注册好的库从路由里摘掉。`register` / `remove` 改成 `synchronized`，
+   并在注释里写清这只能关住单进程窗口，多进程要靠注册表落库或库级锁。
+3. `TenantAdminService.register` 在开库成功后再统计种子条数。池子、建表、种子都已提交，这一步失败就是
+   "接口 500、库里却多了租户，调用方重试撞 409"的半成品。现在失败即 `registry.remove(key)`，撤不掉就把异常挂 `addSuppressed`。
+
+**踩坑**：单测里 mock 的 `SQLIntegrityConstraintViolationException`（SQLState 23000）会被翻成 `DataIntegrityViolationException` 而不是
+`DuplicateKeyException`——因为 mock 数据源没有产品名，`JdbcTemplate` 退回了按 SQLState 子类翻译的兜底路径。
+把 `DatabaseMetaData.getDatabaseProductName()` 设成 `MySQL` 并给 vendorCode 1062，才会走 `sql-error-codes.xml` 翻成 `DuplicateKeyException`。
+
+**验证**：74 条单元 + 14 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
+IT 起一个 `mysql:8.4` 容器，跑完执行固定清理（只清 `label=org.testcontainers=true`，连续三轮），确认容器数为 0。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

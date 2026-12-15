@@ -291,6 +291,17 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-mybatis-plus-druid-dynamic-datasource`：已整改完成（第二轮，1.3.0），74 条单元（行 292/292 = 100%，分支 54/54 = 100%）+ 14 条 IT（真 MySQL 8.4，多租户多库）。
+  基线 68 条、行 277/277、分支 53/56：缺的 3 条分支一处是 `SELECT COUNT(*)` 后那句永远不成立的 `existing != null`，
+  另两处是 `TenantRegistry.unwrap` / `closeQuietly` 里"数据源没被 ItemDataSource 包过"的兜底。
+  补测时确认了 dynamic-datasource 4.6.0 的 `addDataSource` 是原样放进 map、由 creator 负责包 `ItemDataSource`，
+  所以单测里要手工 `new ItemDataSource(...)` 才能覆盖"池指标穿透到真 Druid"这条主路径。
+  三处真缺陷：① `TenantSchema` 的"先 COUNT 再插种子"在双实例冷启动下会撞 `uk_t_user_username`，
+  异常从 `ApplicationRunner` 冒出去导致**启动失败**；改成逐条 INSERT 容忍唯一键。② `register` 的 `exists` 与 `addDataSource`
+  是 check-then-act，并发开同名租户会互相覆盖池子、回滚还会摘掉别人刚注册的库；改成 `synchronized` 并注明多进程仍需外部锁。
+  ③ `TenantAdminService.register` 开库成功后统计失败会留下"接口 500 但库里有租户"的半成品；现在回滚并 `addSuppressed`。
+  踩坑：`SQLIntegrityConstraintViolationException(23000)` 在数据源没有产品名时被翻成 `DataIntegrityViolationException`，
+  mock 里要把 `DatabaseMetaData.getDatabaseProductName()` 设成 `MySQL` 并给 vendorCode 1062，才会翻成 `DuplicateKeyException`。
 - `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第二轮，1.3.0），107 条单元（行 430/430 = 100%，分支 80/80 = 100%）+ 29 条 IT（三个真 MySQL 8.4 容器）。
   基线 101 条、行 421/422、分支 75/80：缺的 1 行是入口类的默认构造器（`main` 是静态方法，类从没被实例化过），
   缺的 4 条分支全在 domain 的 `x == null || x.isBlank()` 上——测试只喂了 `""` 与 `" "`，`null` 一侧没走过。

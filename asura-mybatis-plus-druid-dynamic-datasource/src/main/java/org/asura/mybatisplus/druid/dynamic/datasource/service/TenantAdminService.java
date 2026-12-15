@@ -38,8 +38,24 @@ public class TenantAdminService {
 
     public TenantSummary register(RegisterTenantCommand command) {
         registry.register(command.key(), command.displayName());
-        long count = TenantContext.callWith(command.key(), userRepository::count);
-        return new TenantSummary(command.key(), false, false, count, registry.metrics().get(command.key()));
+        try {
+            long count = TenantContext.callWith(command.key(), userRepository::count);
+            return new TenantSummary(command.key(), false, false, count,
+                    registry.metrics().get(command.key()));
+        } catch (RuntimeException e) {
+            // 开库已经提交（池子、建表、种子都完了），这里失败不撤就是一个半成品：
+            // 接口返回 500，库里却多了一个租户，调用方重试还会碰 409。
+            rollback(command.key(), e);
+            throw e;
+        }
+    }
+
+    private void rollback(String key, RuntimeException failure) {
+        try {
+            registry.remove(key);
+        } catch (RuntimeException rollbackFailure) {
+            failure.addSuppressed(rollbackFailure);
+        }
     }
 
     public void remove(String key) {

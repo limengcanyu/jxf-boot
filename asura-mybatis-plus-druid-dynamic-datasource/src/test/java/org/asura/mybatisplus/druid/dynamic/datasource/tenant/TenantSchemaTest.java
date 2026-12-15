@@ -1,9 +1,11 @@
 package org.asura.mybatisplus.druid.dynamic.datasource.tenant;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Statement;
 import javax.sql.DataSource;
 
@@ -42,6 +44,11 @@ class TenantSchemaTest {
         resultSet = mock(ResultSet.class);
 
         when(dataSource.getConnection()).thenReturn(connection);
+        // 告诉 JdbcTemplate 这是 MySQL：否则它退回按 SQLState 子类翻译，
+        // 1062 会被翻成 DataIntegrityViolationException 而不是 DuplicateKeyException
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        when(metaData.getDatabaseProductName()).thenReturn("MySQL");
+        when(connection.getMetaData()).thenReturn(metaData);
         when(connection.getAutoCommit()).thenReturn(true);
         when(connection.createStatement()).thenReturn(statement);
         // ScriptUtils 用 getMoreResults()/getUpdateCount() 判断还有没有结果集，默认值会死循环
@@ -94,5 +101,20 @@ class TenantSchemaTest {
         new TenantSchema().initialize(dataSource, "tenant_a");
 
         verify(prepared, never()).executeUpdate();
+    }
+
+    @Test
+    @DisplayName("两个实例同时冷启动、抢着灌同一批种子时，撞唯一键的那一条安静跳过")
+    void duplicateSeedIsTolerated() throws Exception {
+        existingRows = 0;
+        // 第一个实例刚灌完 alice，第二个实例的 INSERT 撞 uk_t_user_username
+        when(prepared.executeUpdate())
+                .thenThrow(new SQLIntegrityConstraintViolationException("Duplicate entry 'alice'", "23000", 1062))
+                .thenReturn(1);
+
+        // 不吞这个异常的话，它会在 ApplicationRunner 里冒出去，整个实例起不来
+        new TenantSchema().initialize(dataSource, "tenant_a");
+
+        verify(prepared, times(3)).executeUpdate();
     }
 }

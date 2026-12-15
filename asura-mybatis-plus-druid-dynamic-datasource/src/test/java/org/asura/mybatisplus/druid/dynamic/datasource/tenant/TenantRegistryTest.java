@@ -1,7 +1,13 @@
 package org.asura.mybatisplus.druid.dynamic.datasource.tenant;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import javax.sql.DataSource;
 
@@ -9,6 +15,7 @@ import com.alibaba.druid.pool.DruidDataSource;
 import com.baomidou.dynamic.datasource.DynamicRoutingDataSource;
 import com.baomidou.dynamic.datasource.creator.DataSourceProperty;
 import com.baomidou.dynamic.datasource.creator.DefaultDataSourceCreator;
+import com.baomidou.dynamic.datasource.ds.ItemDataSource;
 import org.asura.mybatisplus.druid.dynamic.datasource.config.TenantProperties;
 import org.asura.mybatisplus.druid.dynamic.datasource.tenant.exception.DuplicateTenantException;
 import org.asura.mybatisplus.druid.dynamic.datasource.tenant.exception.InvalidTenantException;
@@ -23,8 +30,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -199,6 +208,71 @@ class TenantRegistryTest {
         registry().initializeSchemas();
 
         verify(schema, org.mockito.Mockito.times(2)).initialize(any(DataSource.class), anyString());
+    }
+
+    @Test
+    @DisplayName("两个请求同时开同名租户：只有一个成功，不会互相覆盖数据源")
+    void concurrentRegisterCreatesExactlyOneTenant() throws Exception {
+        when(creator.createDataSource(any(DataSourceProperty.class))).thenAnswer(invocation -> druid());
+        TenantRegistry registry = registry();
+
+        int threads = 4;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<String>> results = new ArrayList<>();
+        try {
+            for (int i = 0; i < threads; i++) {
+                results.add(pool.submit(() -> {
+                    start.await();
+                    try {
+                        registry.register("fresh_co", "并发开库");
+                        return "ok";
+                    } catch (DuplicateTenantException e) {
+                        return "duplicate";
+                    }
+                }));
+            }
+            start.countDown();
+
+            List<String> outcomes = new ArrayList<>();
+            for (Future<String> result : results) {
+                outcomes.add(result.get(10, TimeUnit.SECONDS));
+            }
+
+            // exists() 与 addDataSource() 之间是 check-then-act：不加锁时多个线程都能过检查，
+            // 后到的会覆盖前一个注册的池，前一个的池既没关也从路由里消失
+            assertThat(outcomes).containsOnlyOnce("ok");
+            verify(schema, times(1)).initialize(any(DataSource.class), eq("fresh_co"));
+            assertThat(registry.keys()).contains("fresh_co");
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("被 ItemDataSource 包住的池，指标要穿透到真 Druid，否则永远是 -1")
+    void metricsPenetrateItemDataSource() {
+        DruidDataSource real = druid();
+        // dynamic-datasource 4.x 的 creator 会把池包成 ItemDataSource，运行时开的租户都是这个形态
+        routing.addDataSource("tenant_a", new ItemDataSource("tenant_a", real, real, null, null, null));
+
+        TenantRegistry.PoolSnapshot snapshot = registry().metrics().get("tenant_a");
+
+        assertThat(snapshot.max()).isEqualTo(8);
+    }
+
+    @Test
+    @DisplayName("数据源没被 ItemDataSource 包过时按原样返回；不是 Druid 就跳过关池，不炸")
+    void handlesDataSourceWithoutItemWrapper() {
+        DataSource raw = mock(DataSource.class);
+        TenantRegistry registry = registry();
+
+        Object unwrapped = org.springframework.test.util.ReflectionTestUtils
+                .invokeMethod(registry, "unwrap", raw);
+
+        assertThat(unwrapped).isSameAs(raw);
+        // 非 Druid 数据源不归这里关，方法应该安静返回
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(registry, "closeQuietly", raw);
     }
 
     @Test
