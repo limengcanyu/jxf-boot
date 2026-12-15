@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -108,5 +109,78 @@ class ResourceServiceTest {
 
         assertTrue(e.getMessage().contains("读取资源失败"));
         assertTrue(e.getCause() instanceof java.io.IOException);
+    }
+
+    @Test
+    void rejectsBlankAndNullLocationOnBothEntries() {
+        // 两个入口的判空分支要各自覆盖：原来只测了其中一半
+        assertThrows(IllegalArgumentException.class, () -> service.readFromResourceLoader(" "));
+        assertThrows(IllegalArgumentException.class, () -> service.readFromResourceLoader(null));
+        assertThrows(IllegalArgumentException.class, () -> service.readFromFileSystem(""));
+        assertThrows(IllegalArgumentException.class, () -> service.readFromFileSystem(null));
+    }
+
+    @Test
+    void rejectsOversizeResourceInsteadOfTruncating() throws IOException {
+        // 1 MiB + 1 字节：超限必须报错。截断的话调用方会拿到 1 MiB "看似完整"的内容，
+        // HTTP 200、无告警，导出的文件缺尾巴也看不出来
+        byte[] oversize = new byte[1024 * 1024 + 1];
+        Arrays.fill(oversize, (byte) 'a');
+        Files.write(root.resolve("big.txt"), oversize);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> service.readFromFileSystem("big.txt"));
+        assertTrue(e.getMessage().contains("上限"), "错误信息里要说清是超了上限：" + e.getMessage());
+    }
+
+    @Test
+    void allowsResourceExactlyAtLimit() throws IOException {
+        // 边界是 1024*1024，正好等于上限必须能读，不能差一个字节就拒
+        byte[] exact = new byte[1024 * 1024];
+        Arrays.fill(exact, (byte) 'a');
+        Files.write(root.resolve("exact.txt"), exact);
+
+        assertEquals(1024 * 1024, service.readFromFileSystem("exact.txt").length());
+    }
+
+    @Test
+    void rejectsSymlinkPointingOutsideRoot(@TempDir Path outside) throws IOException {
+        // root/link -> root 之外的文件：字面路径确实在 root 之下，只有按真实路径才拦得住
+        Path secret = outside.resolve("secret.txt");
+        Files.writeString(secret, "不该被读到", StandardCharsets.UTF_8);
+        Files.createSymbolicLink(root.resolve("link.txt"), secret);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> service.readFromFileSystem("link.txt"));
+        assertTrue(e.getMessage().contains("符号链接"), "要说明是符号链接越界：" + e.getMessage());
+    }
+
+    @Test
+    void allowsSymlinkPointingInsideRoot() throws IOException {
+        // 指向根目录之内是正常用法（部署脚本常用软链接切版本），不能一起禁掉
+        Files.createSymbolicLink(root.resolve("alias.txt"), root.resolve("hello.txt"));
+
+        assertEquals("你好，资源", service.readFromFileSystem("alias.txt"));
+    }
+
+    @Test
+    void rejectsSelfLoopSymlink() throws IOException {
+        // 指向自己的符号链接：跟随式 exists() 会返回 false（JDK 吞掉 ELOOP），
+        // 只做字面路径检查会被静默放过，之后 read() 报"资源不存在"，把问题说成"文件没有"。
+        Files.createSymbolicLink(root.resolve("loop.txt"), root.resolve("loop.txt"));
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> service.readFromFileSystem("loop.txt"));
+        assertTrue(e.getMessage().contains("无法解析真实路径"), "要说清是路径本身坏了：" + e.getMessage());
+    }
+
+    @Test
+    void rejectsDanglingSymlink() throws IOException {
+        // 失效链接：目标不存在，但链接条目本身存在，同样是坏入参
+        Files.createSymbolicLink(root.resolve("dangling.txt"), root.resolve("gone.txt"));
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> service.readFromFileSystem("dangling.txt"));
+        assertTrue(e.getMessage().contains("无法解析真实路径"), e.getMessage());
     }
 }

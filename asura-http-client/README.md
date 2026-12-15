@@ -62,6 +62,16 @@ curl -sk "https://localhost:9527/template/getRequestParam?id=9"
 
 **双端口。** 在 `ServletWebServerFactory` 上 `addAdditionalConnectors` 追加一个明文 `Connector`，配置由 `asura.http.*` 驱动，而不是把端口号写死在启动类字段里。
 
+**超时不能省。** `RestTemplateConfig` 原来是 `new RestTemplateBuilder().build()`，读超时是"无限等"：下游 TCP 连上但一个字节不吐时，调用线程一直挂在 `socketRead0`，线程池被逐个占满，日志里什么都没有（请求还没返回）。现在连接 3 秒、读 10 秒，并且抽成 `RestTemplateConfig.build(connect, read)`，方便快慢接口各用一套。
+
+**读资源不能静默截断。** `ResourceService.read` 原来 `readNBytes(1 MiB)` 就算了：超过 1 MiB 的文件被截断，调用方拿到 HTTP 200 和一段"看起来完整"的内容。现在多读 1 个字节判超限，超了直接 400。
+
+**越界检查要按真实路径。** 只做 `normalize()` + `startsWith(root)`，挡得住 `../../etc/passwd`，挡不住 `root/link -> /etc/passwd` 的软链接。现在再查一遍 `toRealPath()`；用 `NOFOLLOW_LINKS` 判存在性，成环/失效的链接会走到"无法解析真实路径"的 400，而不是被 `exists()` 的 `false` 静默放过。
+
+**OkHttp 单例不再用双重检查锁。** `httpClient` / `httpsClient` 没有 `volatile` 时，DCL 是坏的：别的线程可能看到"引用已赋值、对象没构造完"的半成品。改成 `synchronized` 方法——初始化只发生一次，之后只是一次空判断，和一次网络往返比起来锁开销可以忽略。
+
+**端点要绑死 HTTP 方法。** `TemplateController` 原来用不带 method 的 `@RequestMapping`，`DELETE /template/getRequestParam` 也返回 200。现在 `@GetMapping` / `@PostMapping`，方法不对是 405。
+
 **资源读取的三种方式。** 都用 `Resource` 抽象，差别在于对"jar 包内资源"的支持：
 
 - `ClassPathResource`：走 classloader，jar 内可读——最通用；
@@ -86,17 +96,28 @@ curl -sk "https://localhost:9527/template/getRequestParam?id=9"
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-http-client -am test
+mvn -B -pl asura-http-client -am test                                  # 56 条单元
+mvn -B -pl asura-http-client -am verify -Pintegration -DskipITs=false   # + 6 条集成
 ```
+
+行覆盖 176/176 = 100%，分支 42/42 = 100%。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
-| `ResourceServiceTest` | 7 | 纯单元 | 三种读取方式、路径穿越拦截、缺失资源、空参数、根目录规范化 |
-| `OkHttpClientUtilTest` | 5 | 纯单元 | HTTP/HTTPS 客户端单例、超时、连接池、SSL 工厂替换 |
-| `FileTest` | 5 | 纯单元 | `ClassPathResource` / `FileSystemResource` / `InputStreamResource` / `ResourceLoader` 读同一份证书 |
-| `RestTemplateTest` | 3 | 集成 | `TestRestTemplate` 真打本应用的 `/template/*`（GET 查询参数、POST body、`postForEntity`） |
+| `ResourceServiceTest` | 15 | 纯单元 | 三种读取方式、`../` 穿越、软链接越界、软链接指向根内（放行）、成环/失效链接、1 MiB 上限与边界、缺失资源、空参数、IO 失败映射 |
+| `OkHttpClientUtilTest` | 9 | 纯单元 | 三个客户端的单例复用、超时、连接池参数（反射读 OkHttp 的私有字段）、SSL 工厂替换、空参数校验、`TrustManager` 结果校验 |
+| `JdControllerTest` | 8 | 纯单元 | 五种请求形态（查询参数、JSON、表单、裸流、多文件）、随机字段落在候选集内、缺参 400 |
+| `TemplateControllerTest` | 5 | 纯单元 | GET 回显、缺参 400、**动词不匹配 405**、POST body 合并 |
+| `ResourceControllerTest` | 5 | 纯单元 | 三端点路由与默认值、非法参数 400、缺参 400、超限 400 |
+| `FileTest` | 5 | 纯单元 | 四种 `Resource` 读同一份证书 |
+| `AsuraHttpClientApplicationTest` | 4 | 纯单元 | 明文端口开关与 scheme、默认值、`main` 委托给 `SpringApplication.run(本类)` |
+| `RestTemplateConfigTest` | 2 | 纯单元 | 超时常量、构造出的模板带请求工厂与 JSON 转换器 |
+| `RestTemplateTest` | 3 | 集成 | `TestRestTemplate` 真打本应用的 `/template/*` |
+| `HttpClientIT` | 6 | 集成 | 真发请求：HTTP GET、**自签 HTTPS（并用默认客户端反向验证必然失败）**、OkHttp 读超时掐断、RestTemplate GET、RestTemplate 读超时、4xx → `HttpClientErrorException` |
 
-`RestTemplateTest` 是 Boot 4 迁移的重点：`TestRestTemplate` 从 `org.springframework.boot.test.web.client` 搬到了 `org.springframework.boot.resttestclient`，并且必须同时加 `@AutoConfigureTestRestTemplate` 与 `webEnvironment = RANDOM_PORT` 才会注册 bean，缺一个就报 `No qualifying bean of type TestRestTemplate`。另外因为应用默认开 HTTPS + 自签证书，测试里用 `properties = "server.ssl.enabled=false"` 走明文，否则 `TestRestTemplate` 会因 PKIX 校验失败。
+`HttpClientIT` 用 WireMock 当桩服务（`org.wiremock:wiremock-standalone`，进程内 Jetty，不需要 Docker、不需要外网，自带一张自签证书正好对上本模块的场景）。用 standalone 版而不是 `org.wiremock:wiremock` 是为了零传递依赖，不把 Jetty 一整套塞进测试依赖树。
+
+这个模块的测试价值集中在一句话：**配置错不报错，只在运行时表现异常**。所以"超时"必须靠一个故意慢 2 秒的桩服务真撞一次、断言 300ms 就放弃；"信任所有证书"必须真连一个自签 HTTPS 服务，同时用默认客户端连同一地址断言必然失败——否则桩服务根本没走握手，那条测试就是自欺欺人。
 
 ## 8. 踩过的坑
 
@@ -106,3 +127,6 @@ mvn -B -pl asura-http-client -am test
 - **`ResourceUtils.getFile("classpath:...")`** 是同类陷阱，jar 内直接抛 `FileNotFoundException`，本模块已把它从代码里去掉。
 - **两个 `@SpringBootApplication` 共存**不会在编译期报错，只在运行时争端口、在测试期让 `@SpringBootTest` 找错配置类，属于隐蔽缺陷。
 - **`random.nextInt(1)` 恒为 0**，原代码"性别"永远返回"男"、"座右铭"永远取不到第三条，已改为 `nextInt(数组长度)`。
+- **双重检查锁必须有 `volatile`**。少了它，代码能跑、压测也可能过，但在多核 + JIT 重排下会漏出半构造实例。要么加 `volatile`，要么干脆用 `synchronized` 方法。
+- **`Files.exists(path)` 会吞掉 ELOOP/ENOENT 返回 `false`**。想判断"这个符号链接条目本身存在吗"必须用 `Files.exists(path, LinkOption.NOFOLLOW_LINKS)`，否则成环、失效的链接会被当成"文件不存在"，报错方向完全错。
+- **Spring 7 的 Jackson 转换器改名了**：`MappingJackson2HttpMessageConverter` → `JacksonJsonHttpMessageConverter`。测试里按实现类写死会红在名字上，按"有 JSON 转换器"断言更稳。

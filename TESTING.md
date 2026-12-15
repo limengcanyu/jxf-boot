@@ -291,6 +291,20 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-http-client`：已整改完成（第二轮，1.3.0），56 条单元（行 176/176 = 100%，分支 42/42 = 100%）+ `HttpClientIT`(6)。
+  基线 38 条、行 163/166、分支 33/40，缺口全在 DCL 的内层判空（单线程不可达）、`main`、以及几处判空分支。
+  这一轮的重点是"配置错不报错、只在运行时表现异常"，靠真发请求验证，顺带挖出四个真缺陷：
+  ① `RestTemplateConfig` 只有 `new RestTemplateBuilder().build()`，读超时"无限等"——下游半死不活时线程池被挂满且日志空白。
+  现在连接 3s/读 10s，并抽出 `build(connect, read)` 让测试用 300ms 去撞一个延迟 2s 的桩；
+  ② `ResourceService.read` 用 `readNBytes(1 MiB)`，超限文件被**静默截断**（HTTP 200 + 看起来完整的内容）。改为多读 1 字节判超限，超了 400；
+  ③ 路径越界只按字面路径判，`root/link -> /etc/passwd` 这类软链接能直接读出根目录外的文件。补 `toRealPath()` 校验，
+  并用 `NOFOLLOW_LINKS` 判存在性（跟随式 `exists` 会把成环/失效链接吞成 `false`）；
+  ④ `OkHttpClientUtil` 用的是没加 `volatile` 的双重检查锁——JMM 下会漏出半构造的 `OkHttpClient`。改成 `synchronized` 方法，
+  顺带把不可达的内层判空分支消掉；`requireSingleX509TrustManager` 抽成独立方法，用坏输入直接测那条防御分支。
+  另外 `TemplateController` 的 `@RequestMapping` 不限方法（`DELETE` 也返回 200），改成 `@GetMapping` / `@PostMapping` 后 405。
+  测试侧新增 `HttpClientIT`（WireMock standalone，无传递依赖、不需要 Docker）：HTTP GET、自签 HTTPS（并用默认客户端反向断言必然失败，
+  否则桩服务没走握手的假绿）、OkHttp/RestTemplate 读超时真掐断、4xx 映射。根 POM 的 dependencyManagement 加了 `wiremock-standalone`。
+  顺手修掉 `OkHttpClientUtilTest` 里 `assertEquals(100, count + 100)` 这种恒等式断言，改成反射读连接池私有字段。
 - `asura-common`：已整改完成（第二轮，1.3.0），39 条单元（行 84/84 = 100%，分支 34/34 = 100%）。
   基线 28 条、行 77/78、分支 27/30，三个缺口都是"输入形状"（空列表、列表里的 `null` 行、零件号为 `null` 的明细），
   补完就满了。真正的收获是这一轮逼出来的**三个真缺陷**：

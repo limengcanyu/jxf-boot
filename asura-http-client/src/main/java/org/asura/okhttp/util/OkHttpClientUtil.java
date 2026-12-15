@@ -23,6 +23,13 @@ import java.util.concurrent.TimeUnit;
  * 注: 此工具类主要功能是 封装了 获取HTTP、HTTPS(不需验证CA)、HTTPS(需验证CA)请求客户端的实例,
  * 对此客户端的属性设置的比较少，只设置了 【连接超时时间】、【读超时时间】、【写超时时间】、【连接池】，
  * 可根据自己的实际项目情况， 灵活设置这些属性的属性值，还可以添加其它的属性设置
+ * <p>
+ * 注: 三个 getter 都是 {@code synchronized} 方法，不再用双重检查锁。原来的写法是
+ * {@code if (x == null) synchronized (...) { if (x == null) init(); }}，而 {@code httpClient} 等字段
+ * 没有 {@code volatile}——按 Java 内存模型，双重检查锁必须给字段加 {@code volatile}，否则别的线程
+ * 可能看到"引用已经赋值、对象还没构造完"的实例（逃逸的半成品 OkHttpClient，症状是随机的
+ * {@code NullPointerException} 或错误的拦截器链）。这里初始化只发生一次、之后每次调用只做一次空判断，
+ * 与一次网络往返相比锁开销可以忽略，所以选最不容易写错的 synchronized 方法。
  */
 @Slf4j
 public class OkHttpClientUtil {
@@ -82,13 +89,9 @@ public class OkHttpClientUtil {
      *
      * @return OkHttpClient客户端实例
      */
-    public static OkHttpClient getHttpClient() {
+    public static synchronized OkHttpClient getHttpClient() {
         if (httpClient == null) {
-            synchronized (OkHttpClientUtil.class) {
-                if (httpClient == null) {
-                    initHttpClient();
-                }
-            }
+            initHttpClient();
         }
         return httpClient;
     }
@@ -98,14 +101,10 @@ public class OkHttpClientUtil {
      *
      * @return OkHttpClient客户端实例
      */
-    public static OkHttpClient getHttpsClient()
+    public static synchronized OkHttpClient getHttpsClient()
             throws CertificateException, NoSuchAlgorithmException, KeyStoreException, IOException, KeyManagementException {
         if (httpsClient == null) {
-            synchronized (OkHttpClientUtil.class) {
-                if (httpsClient == null) {
-                    initHttpsClient(false, null, null);
-                }
-            }
+            initHttpsClient(false, null, null);
         }
         return httpsClient;
     }
@@ -118,19 +117,15 @@ public class OkHttpClientUtil {
      *                      注意:别名应该是唯一的， 别名不要和其他的别名一样，否者会覆盖之前的相同别名的证书信息。别名即key-value中的key。
      * @return OkHttpClient客户端实例
      */
-    public static OkHttpClient getHttpsClient(InputStream caInputStream, String cAalias)
+    public static synchronized OkHttpClient getHttpsClient(InputStream caInputStream, String cAalias)
             throws CertificateException, NoSuchAlgorithmException, KeyStoreException, IOException, KeyManagementException {
         if (verifyCaHttpsClient == null) {
-            synchronized (OkHttpClientUtil.class) {
-                if (verifyCaHttpsClient == null) {
-                    // 如果需要校验证书，那么【证书】和【别名】不能为空
-                    if (caInputStream == null || cAalias == null) {
-                        throw new RuntimeException("[ca] and [alias] must not be null!");
-                    }
-
-                    initHttpsClient(true, caInputStream, cAalias);
-                }
+            // 如果需要校验证书，那么【证书】和【别名】不能为空
+            if (caInputStream == null || cAalias == null) {
+                throw new RuntimeException("[ca] and [alias] must not be null!");
             }
+
+            initHttpsClient(true, caInputStream, cAalias);
         }
         return verifyCaHttpsClient;
     }
@@ -210,6 +205,21 @@ public class OkHttpClientUtil {
     }
 
     /**
+     * 从 TrustManagerFactory 的结果里取出唯一的 {@link X509TrustManager}。
+     *
+     * <p>正常情况下 JDK 一定返回"一个 X509 实现"，所以这个检查跑不到失败分支——
+     * 抽成独立方法是为了能用一组坏输入直接验证它，而不是留一段谁也执行不到的防御代码。
+     * 真正的风险在于自定义 Provider 或用了非 X509 的 TrustManagerFactory 时，
+     * 后续 {@code sslContext.init} 会拿到错误类型的 TrustManager，报一个和现场毫无关系的异常。</p>
+     */
+    static X509TrustManager requireSingleX509TrustManager(TrustManager[] trustManagers) {
+        if (trustManagers == null || trustManagers.length != 1 || !(trustManagers[0] instanceof X509TrustManager)) {
+            throw new IllegalStateException("Unexpected default trust managers:" + Arrays.toString(trustManagers));
+        }
+        return (X509TrustManager) trustManagers[0];
+    }
+
+    /**
      * 使用连接池，复用HTTP/HTTPS连接
      * <p>
      * Sets the connection pool used to recycle HTTP and HTTPS connections.
@@ -239,13 +249,7 @@ public class OkHttpClientUtil {
             KeyStore keyStore = getKeyStore(caInputStream, cAalias);
             TrustManagerFactory trustManagerFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
             trustManagerFactory.init(keyStore);
-            TrustManager[] trustManagers = trustManagerFactory.getTrustManagers();
-
-            if (trustManagers.length != 1 || !(trustManagers[0] instanceof X509TrustManager)) {
-                throw new IllegalStateException("Unexpected default trust managers:" + Arrays.toString(trustManagers));
-            }
-
-            trustManagerVerifyCa = (X509TrustManager) trustManagers[0];
+            trustManagerVerifyCa = requireSingleX509TrustManager(trustManagerFactory.getTrustManagers());
 
             // 这里传TLS或SSL其实都可以的
             SSLContext sslContext = SSLContext.getInstance("TLS");

@@ -1,6 +1,8 @@
 package org.asura.okhttp.util;
 
+import okhttp3.ConnectionPool;
 import okhttp3.OkHttpClient;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -10,8 +12,10 @@ import org.springframework.core.io.ClassPathResource;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.security.cert.X509Certificate;
+import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -42,8 +46,30 @@ class OkHttpClientUtilTest {
     }
 
     @Test
-    void httpClientReusesConnections() {
-        assertEquals(100, OkHttpClientUtil.getHttpClient().connectionPool().connectionCount() + 100);
+    void httpClientUsesConfiguredConnectionPool() throws Exception {
+        // 原来这里是 assertEquals(100, connectionCount() + 100)——恒等式，删掉实现也照样绿。
+        // 连接池的最大空闲数与保活时间是 private 字段，OkHttp 没有公开 getter，只能反射读；
+        // 读不到就说明 OkHttp 内部结构变了，让测试红在"结构变了"而不是悄悄放过。
+        ConnectionPool pool = OkHttpClientUtil.getHttpClient().connectionPool();
+        Field delegateField = ConnectionPool.class.getDeclaredField("delegate");
+        delegateField.setAccessible(true);
+        Object realPool = delegateField.get(pool);
+
+        Field maxIdle = realPool.getClass().getDeclaredField("maxIdleConnections");
+        maxIdle.setAccessible(true);
+        Field keepAlive = realPool.getClass().getDeclaredField("keepAliveDurationNs");
+        keepAlive.setAccessible(true);
+
+        assertEquals(100, maxIdle.getInt(realPool), "最大空闲连接数");
+        assertEquals(TimeUnit.MINUTES.toNanos(5), keepAlive.getLong(realPool), "空闲连接保活 5 分钟");
+    }
+
+    @Test
+    void connectionPoolIsNotSharedBetweenHttpAndHttpsClients() throws Exception {
+        // 两个客户端各自 build 一次、各自 new 一个池：写错成共享时，
+        // 一边的 evictAll 会把另一边的长连接一起踢掉
+        assertNotSame(OkHttpClientUtil.getHttpClient().connectionPool(),
+                OkHttpClientUtil.getHttpsClient().connectionPool());
     }
 
     @Test
@@ -94,5 +120,48 @@ class OkHttpClientUtilTest {
         X509Certificate[] issuers = x509.getAcceptedIssuers();
         assertNotNull(issuers);
         assertEquals(0, issuers.length, "不信任任何 CA，返回空数组而不是 null");
+    }
+
+    @Test
+    @DisplayName("TrustManager 结果不是「唯一一个 X509」时立刻报错，别等到 SSLContext.init 才炸")
+    void requireSingleX509TrustManagerRejectsUnexpected() throws Exception {
+        X509TrustManager x509 = OkHttpClientUtil.requireSingleX509TrustManager(
+                new TrustManager[]{newTrustAllManager()});
+        assertNotNull(x509);
+
+        org.junit.jupiter.api.function.Executable none = () -> OkHttpClientUtil.requireSingleX509TrustManager(new TrustManager[0]);
+        org.junit.jupiter.api.function.Executable two = () -> OkHttpClientUtil.requireSingleX509TrustManager(
+                new TrustManager[]{x509, x509});
+        org.junit.jupiter.api.function.Executable wrongType = () -> OkHttpClientUtil.requireSingleX509TrustManager(
+                new TrustManager[]{new TrustManager() {}});
+        org.junit.jupiter.api.function.Executable nil = () -> OkHttpClientUtil.requireSingleX509TrustManager(null);
+
+        assertThrows(IllegalStateException.class, none);
+        assertThrows(IllegalStateException.class, two);
+        assertThrows(IllegalStateException.class, wrongType);
+        assertThrows(IllegalStateException.class, nil);
+
+        try {
+            two.execute();
+        } catch (Throwable e) {
+            assertTrue(e.getMessage().contains("Unexpected default trust managers"), "报错要带上实际拿到的数组：" + e.getMessage());
+        }
+    }
+
+    private static X509TrustManager newTrustAllManager() {
+        return new X509TrustManager() {
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType) {
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType) {
+            }
+
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return new X509Certificate[0];
+            }
+        };
     }
 }

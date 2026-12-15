@@ -73,4 +73,15 @@ class ResourceControllerTest {
     void fileEndpointRequiresPath() throws Exception {
         mockMvc.perform(get("/resource/file")).andExpect(status().isBadRequest());
     }
+
+    @Test
+    @DisplayName("资源超过上限 → 400，不是 500 也不是静默截断")
+    void oversizeResourceBecomesBadRequest() throws Exception {
+        when(resourceService.readFromClassPath(anyString()))
+                .thenThrow(new IllegalArgumentException("资源超过 1048576 字节上限：big.txt"));
+
+        mockMvc.perform(get("/resource/classpath").param("location", "big.txt"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("资源超过 1048576 字节上限：big.txt"));
+    }
 }

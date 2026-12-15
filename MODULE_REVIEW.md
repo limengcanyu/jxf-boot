@@ -3888,6 +3888,63 @@ IT 后按固定步骤清理，删掉 2 个 `label=org.testcontainers=true` 容�
 **验证**：`asura-common` 39 条全绿、行/分支 100%；下游 `asura-fastexcel`、`asura-log`、`asura-restful`
 全量测试通过（84 条），确认 `parseTimestamp` 抛异常与大小写放宽没有破坏调用方。本模块无 `*IT`，无容器。
 
+#### asura-http-client 补测（1.3.0）：单测 38 → 56 条 + 6 条 IT，行/分支补到 100%，修 4 个真缺陷
+
+**原状**：38 条、行 163/166、分支 33/40。缺口是 `main()`、几处判空分支，以及三个 DCL 内层判空（单线程不可达）。
+但覆盖率不是这个模块的问题：它的全部逻辑都是"怎么配 HTTP 客户端"，**配错了不报错，只在运行时表现异常**。
+
+| 口径 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单元测试 | 38 | 56 |
+| 集成测试 | 3（`RestTemplateTest`） | 3 + `HttpClientIT`(6) |
+| 行覆盖 | 163/166 = 98.2% | 176/176 = 100% |
+| 分支覆盖 | 33/40 = 82.5% | 42/42 = 100% |
+
+**主代码改动（四个缺陷）**：
+
+1. **`RestTemplateConfig` 没有超时。** `new RestTemplateBuilder().build()` 出来的是读超时无限大的实例。下游"TCP 连上了但一个字节也不回"（数据库连接池耗尽、GC 卡死、被墙）时，调用线程永久挂在 `socketRead0`，
+   线程池被逐个占满，**日志里什么都没有**——因为请求还没返回，没有异常、没有堆栈，只有线程 dump 能看出来。改成连接 3 秒 / 读 10 秒，并抽出
+   `build(connect, read)`：快慢接口该用两套超时，一个常量套全部是不现实的做法。
+2. **`ResourceService` 静默截断。** 原来 `in.readNBytes(MAX_BYTES)`，超过 1 MiB 的文件被切到 1 MiB 返回，HTTP 200、无告警。
+   导出/下载场景下这就是数据损坏，而调用方毫无察觉。现在多读 1 字节判超限，超了抛 `IllegalArgumentException` → 400。
+3. **路径越界只挡了 `../`，没挡软链接。** `root/link.txt -> /etc/passwd` 的字面路径完全在 root 之内，`normalize() + startsWith` 放行，
+   直接读出根目录外的文件。补 `toRealPath()` 真实路径校验；存在性判断改用 `NOFOLLOW_LINKS`——
+   跟随式的 `Files.exists` 会把 ELOOP/ENOENT 一起吞成 `false`，成环和失效链接会被当成"文件不存在"静默跳过检查。
+   现在这类路径统一回 400"无法解析真实路径"：是调用方给了坏路径，不是服务端故障。
+4. **`OkHttpClientUtil` 的双重检查锁是坏的。** `httpClient`/`httpsClient`/`verifyCaHttpsClient` 都是普通静态字段，没 `volatile`。
+   按 JMM，DCL 缺 `volatile` 时别的线程可能看到"引用已赋值、构造未完成"的实例——`OkHttpClient` 内部有
+   dispatcher/connectionPool/interceptor 链，半构造实例的症状是随机的 NPE 或丢失拦截器，而不是启动报错。
+   改成 `synchronized` 静态方法：初始化只一次，之后仅一次空判断，与网络往返相比锁开销可忽略。
+   顺带把"TrustManager 必须唯一且为 X509"的防御判断抽成 `requireSingleX509TrustManager(TrustManager[])`，
+   原本它躲在 `httpsHelper` 里永远不可达，抽出来后用四种坏输入（空数组、两个元素、非 X509、null）直接测。
+
+**次要改动**：`TemplateController` 两个端点从无 method 的 `@RequestMapping` 改成 `@GetMapping`/`@PostMapping`，
+原来 `DELETE /template/getRequestParam` 也返回 200，网关按方法统计、缓存分方法设 TTL 全部失真。
+
+**新增测试**：
+
+- `HttpClientIT`（6，WireMock standalone 桩服务）：HTTP GET 真发；**自签 HTTPS**——信任所有证书的客户端能连，同时用默认客户端连同一地址断言必然失败
+  （不做这条反向验证，桩服务万一没走握手，前一条就是假绿）；OkHttp 读超时 300ms 掐断 2s 延迟的响应；RestTemplate GET 反序列化；
+  RestTemplate 读超时抛 `ResourceAccessException`；404 → `HttpClientErrorException.NotFound`。
+- `ResourceServiceTest`（7 → 15）：1 MiB 超限与"正好等于上限"的边界、软链接越界、软链接指向根内（必须放行，部署常用软链接切版本）、
+  成环链接、失效链接、两个入口的 null/blank 组合。
+- `TemplateControllerTest`（新增 5）：GET/POST 各自回显、缺参 400、**动词不匹配 405**。
+- `RestTemplateConfigTest`（新增 2）、`AsuraHttpClientApplicationTest`（3 → 4，`main` 委托给 `SpringApplication.run(本类)`）。
+- `OkHttpClientUtilTest`（7 → 9）：把 `assertEquals(100, connectionCount() + 100)` 这种恒等式换成反射读
+  `RealConnectionPool.maxIdleConnections`/`keepAliveDurationNs`；新增 `requireSingleX509TrustManager` 的四种坏输入。
+
+**踩坑**：
+
+1. **`Files.exists` 吞异常**：`exists(path)` 内部 catch 所有 IO 异常返回 `false`，所以"链接成环"和"文件不存在"在它眼里是一样的。
+   要区分必须 `LinkOption.NOFOLLOW_LINKS` + 自己 catch。
+2. **`@DisplayName` 里再写半角双引号编译失败**（老坑又踩一次）：用「」。
+3. **Spring 7 的 Jackson 转换器改名**：`MappingJackson2HttpMessageConverter` → `JacksonJsonHttpMessageConverter`，测试里按实现类断言会红在名字上。
+4. **离线仓库里的 `wiremock-standalone` 带 `_remote.repositories` 标记**，`-o` 模式会拒绝使用（"has not been downloaded from it before"）；
+   删掉该文件与 `*.lastUpdated` 才能离线解析。
+
+**验证**：56 条单元 + 6 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
+IT 不依赖容器（WireMock 进程内），跑完仍执行固定清理，确认 testcontainers 容器数为 0。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

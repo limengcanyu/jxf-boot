@@ -3,11 +3,15 @@ package org.asura;
 import org.apache.catalina.connector.Connector;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.springframework.boot.SpringApplication;
 import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * 明文 HTTP 附加端口。
@@ -58,5 +62,18 @@ class AsuraHttpClientApplicationTest {
 
         assertThat(p.isEnabled()).isTrue();
         assertThat(p.getPort()).isEqualTo(8082);
+    }
+
+    @Test
+    @DisplayName("main 把启动交给这个类自己：传错类时扫描不到任何 bean，症状是 404 而不是启动失败")
+    void mainDelegatesToSpringApplicationWithThisClass() {
+        try (MockedStatic<SpringApplication> spring = mockStatic(SpringApplication.class)) {
+            spring.when(() -> SpringApplication.run(any(Class.class), any(String[].class))).thenReturn(null);
+
+            AsuraHttpClientApplication.main(new String[]{"--server.port=0"});
+
+            spring.verify(() -> SpringApplication.run(AsuraHttpClientApplication.class,
+                    new String[]{"--server.port=0"}));
+        }
     }
 }

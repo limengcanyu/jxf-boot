@@ -36,6 +36,18 @@
             <scope>test</scope>
         </dependency>
 
+        <!--
+            HTTP 打桩：集成测试里真起一个带自签证书的 HTTPS 服务，验证"信任所有证书"的客户端
+            真的能连上、读超时真的会触发。以前这两件事只能靠人肉 curl -k，没有自动化。
+            用 standalone 版（无传递依赖）而不是 org.wiremock:wiremock，避免把 Jetty 一整套
+            带进依赖树和本地仓库的冲突面。
+        -->
+        <dependency>
+            <groupId>org.wiremock</groupId>
+            <artifactId>wiremock-standalone</artifactId>
+            <scope>test</scope>
+        </dependency>
+
         <!-- okhttp 示例 -->
         <dependency>
             <groupId>com.squareup.okhttp3</groupId>

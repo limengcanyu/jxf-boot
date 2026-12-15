@@ -247,6 +247,15 @@
                 <scope>import</scope>
             </dependency>
 
+            <!-- HTTP 打桩服务：给"真的发出去一个请求"的测试用，进程内起 Jetty，不依赖 Docker -->
+            <!-- Source: https://mvnrepository.com/artifact/org.wiremock/wiremock-standalone -->
+            <dependency>
+                <groupId>org.wiremock</groupId>
+                <artifactId>wiremock-standalone</artifactId>
+                <version>3.13.2</version>
+                <scope>test</scope>
+            </dependency>
+
             <!-- ==================== ID ==================== -->
 
             <!-- Source: https://mvnrepository.com/artifact/me.ahoo.cosid/cosid-spring-boot-starter -->
