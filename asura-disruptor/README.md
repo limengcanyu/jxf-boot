@@ -116,19 +116,37 @@ org.asura.disruptor
 ## 7. 测试
 
 ```bash
-mvn -pl asura-disruptor -am test
+mvn -pl asura-disruptor -am test                       # 26 条单元
+mvn -pl asura-disruptor -am verify -Pintegration       # + 5 条集成
 ```
 
-13 条纯单元（不是 `*IT`：测试自己起 Disruptor 线程，不依赖外部环境）。
+行覆盖 **112/112 = 100%**，分支 **19/19 = 100%**（`verify -Pcoverage`）。
+
+单元（自己起 Disruptor 线程，不依赖外部环境，所以不是 `*IT`）：
 
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
+| `DisruptorConfigTest` | 6 | 非 2 的幂 / 0 / 1 拒绝启动；合法值建出对应大小的环；三种等待策略映射到三个 `WaitStrategy` 实现，且每个都能真跑通；消费线程名带 `asura-disruptor-` 前缀 |
+| `DisruptorControllerTest` | 5 | 202 + id、`type` 空白 400、**缺 `type` 字段也是 400**（null 走另一条分支）、stats 四字段、环满映射 429 |
+| `DisruptorPipelineTest` | 3 | 50 条有序消费、环满拒绝而不是卡住请求线程、消费异常后链路继续 |
+| `AsuraDisruptorApplicationTest` | 4 | `Disruptor` 与 `RingBuffer` 同一个环、`buffer-size` 绑定、**bean 声明了 `destroyMethod=shutdown`**、`main` 委托 `SpringApplication.run` |
 | `MessageProcessingTest` | 3 | 事件复用与 reset、正常消费计数、失败计数 |
-| `DisruptorConfigTest` | 3 | 非 2 的幂拒绝、0/1 拒绝、合法值建出对应大小的环 |
-| `DisruptorPipelineTest` | 3 | 50 条有序消费、环满拒绝、**消费异常后链路继续** |
-| `DisruptorControllerTest` | 4 | 202、空 type 400、stats 四字段、环满异常映射 429 |
+| `LoggingExceptionHandlerTest` | 3 | 消费/启动/停止三处异常都只记录不重抛，日志里带 sequence/id/type |
+| `MessageEventHandlerTest` | 2 | logger 调到 TRACE 时打逐条日志、调到 INFO 时一条不打 |
 
-`rejectsWhenFull` 刻意不假设"第几条被拒"：消费者可能在两次 publish 之间取走第一条、让槽位提前释放，写死"第 5 条必被拒"在慢机器上会偶发失败。现在是一路发到被拒为止，只断言"被拒了，且被拒前写入不超过环容量"。
+集成（真 Tomcat，随机端口）：
+
+| 测试 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `DisruptorEndpointsIT` | 5 | 202 后 stats 才追上（消费是异步的）、缺/空 `type` 都 400、**8 线程并发发 200 条不丢且 id 不重复**、`type=fail` 之后链路继续、容量字段取自环 |
+
+为什么要 `DisruptorEndpointsIT`：`ProducerType` 配成 `SINGLE` 时单线程发布一切正常，
+`DisruptorControllerTest` 那种一条一条打的走法照样绿，只有多请求线程同时写环才会暴露序号冲突——
+所以这个用例必须并发打 HTTP，再核对"发出去多少、消费了多少、id 有没有重复"。
+
+`DisruptorConfigTest.strategyOf` 用反射调私有的 `waitStrategy(...)`：Disruptor 4.0 没有公开
+`getWaitStrategy()`，但把 `case BLOCKING -> new YieldingWaitStrategy()` 写错是编译得过、
+运行也正常的——只有 CPU 占用和延迟不对。
 
 ## 8. 踩过的坑
 

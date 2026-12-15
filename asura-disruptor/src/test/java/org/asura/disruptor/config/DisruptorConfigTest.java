@@ -1,11 +1,17 @@
 package org.asura.disruptor.config;
 
+import com.lmax.disruptor.BlockingWaitStrategy;
+import com.lmax.disruptor.SleepingWaitStrategy;
+import com.lmax.disruptor.WaitStrategy;
+import com.lmax.disruptor.YieldingWaitStrategy;
 import com.lmax.disruptor.dsl.Disruptor;
 import org.asura.disruptor.event.MessageEvent;
 import org.asura.disruptor.handler.MessageEventHandler;
 import org.asura.disruptor.handler.MessageProcessor;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Method;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -46,6 +52,68 @@ class DisruptorConfigTest {
             assertThat(disruptor.getRingBuffer().getBufferSize()).isEqualTo(64);
         } finally {
             disruptor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("三种等待策略都映射到对应的 WaitStrategy 实现")
+    void waitStrategyIsMapped() {
+        // Disruptor 4.0 没有公开 getWaitStrategy()，只能直接问这个私有方法。
+        // 值得测：waitStrategy() 写漏一个 case 会编译不过，但写成 case BLOCKING -> new YieldingWaitStrategy()
+        // 同样编译得过，而表现只是 CPU 占用/延迟不对——用起来完全正常，没法发现。
+        assertThat(strategyOf(DisruptorProperties.WaitStrategyType.BLOCKING))
+                .isInstanceOf(BlockingWaitStrategy.class);
+        assertThat(strategyOf(DisruptorProperties.WaitStrategyType.SLEEPING))
+                .isInstanceOf(SleepingWaitStrategy.class);
+        assertThat(strategyOf(DisruptorProperties.WaitStrategyType.YIELDING))
+                .isInstanceOf(YieldingWaitStrategy.class);
+    }
+
+    @Test
+    @DisplayName("每个等待策略都能真的把环跑起来并消费掉消息")
+    void everyWaitStrategyCanRun() throws InterruptedException {
+        for (DisruptorProperties.WaitStrategyType type : DisruptorProperties.WaitStrategyType.values()) {
+            DisruptorProperties properties = properties(8);
+            properties.setWaitStrategy(type);
+            MessageProcessor processor = new MessageProcessor();
+            Disruptor<MessageEvent> disruptor = new DisruptorConfig()
+                    .messageDisruptor(new MessageEventHandler(processor), properties);
+            try {
+                disruptor.getRingBuffer().publishEvent((event, sequence) -> event.setType("order"));
+                long deadline = System.currentTimeMillis() + 3_000;
+                while (processor.processedCount() == 0 && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(5);
+                }
+                assertThat(processor.processedCount()).as("%s 没消费到消息", type).isEqualTo(1);
+            } finally {
+                disruptor.shutdown();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("消费线程名带 asura-disruptor 前缀，方便线程转储里认出来")
+    void consumerThreadIsNamed() throws InterruptedException {
+        Disruptor<MessageEvent> disruptor = new DisruptorConfig()
+                .messageDisruptor(handler(), properties(8));
+        try {
+            Thread.sleep(200);
+            assertThat(Thread.getAllStackTraces().keySet())
+                    .map(Thread::getName)
+                    .anyMatch(name -> name.startsWith("asura-disruptor-"));
+        } finally {
+            disruptor.shutdown();
+        }
+    }
+
+    private WaitStrategy strategyOf(DisruptorProperties.WaitStrategyType type) {
+        try {
+            Method method = DisruptorConfig.class
+                    .getDeclaredMethod("waitStrategy", DisruptorProperties.WaitStrategyType.class);
+            method.setAccessible(true);
+            return (WaitStrategy) method.invoke(new DisruptorConfig(), type);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("调用 DisruptorConfig.waitStrategy 失败", e);
         }
     }
 

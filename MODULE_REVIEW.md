@@ -3504,6 +3504,51 @@ IT 8 条复跑全绿（无容器：`AdminClientRegistrationIT` 在同一 JVM 真
 
 **验证**：单测 72 条全绿；`I18nEndpointsIT` 9 条复跑全绿（本模块 IT 不起容器，容器残留为 0）。
 
+#### asura-disruptor 补测（1.3.0）：单测 13 → 26 条，行覆盖 91.96% → 100%
+
+**原状**：13 条单元测到了主链路（发布、消费、环满、异常不断链），但没测"配置怎么落到 Disruptor 上"、
+没测异常处理器的三个回调、也没测并发发布——恰恰是这模块最容易出事的三块。
+
+| 口径 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单测条数 | 13 | 26 |
+| 行覆盖 | 103/112 = 91.96% | 112/112 = 100% |
+| 分支覆盖 | 15/19 = 78.95% | 19/19 = 100% |
+| 集成 | 无 | 5 条（`RANDOM_PORT`） |
+
+**主代码改动**：无。
+
+**新增/扩写**：
+
+- `AsuraDisruptorApplicationTest`（新，4）：`Disruptor` 与 `RingBuffer` 同一个环、`buffer-size` 绑定生效、
+  bean 定义上确实有 `destroyMethod=shutdown`、`main` 用 `mockStatic` 断言 args 透传。
+- `DisruptorEndpointsIT`（新，5）：202 之后 stats 才追上、缺/空 `type` 都 400、
+  8 线程并发 200 条不丢且 id 唯一、`type=fail` 之后链路继续、容量字段取自环。
+- `DisruptorConfigTest`（3 → 6）：三种等待策略映射、每种策略都能真跑通一轮、消费线程名带前缀。
+- `LoggingExceptionHandlerTest`（新，3）：三个回调都不重抛，日志能定位到 sequence/id/type。
+- `MessageEventHandlerTest`（新，2）：TRACE 打开打日志、关掉不打。
+- `DisruptorControllerTest`（4 → 5）：补 `type` 字段缺失（null）那条分支。
+
+**踩坑**：
+
+1. **`getBeanDefinition` 在 `ApplicationContext` 上没有**，要 `(ConfigurableApplicationContext) context).getBeanFactory().getBeanDefinition(...)`；
+   直接写 `context.getBeanDefinition(...)` 编译不过。
+2. **`destroyMethod=shutdown` 是这模块唯一"关不掉就出事"的配置**，但没有任何测试会碰它——
+   改掉之后应用照样能起、能跑、能测，只有真正关停时才留下不死的消费线程。用 bean 定义断言钉住。
+3. **`Disruptor` 4.0.0 没有公开 `getWaitStrategy()`**：`javap` 只有 `getRingBuffer/getCursor/getBufferSize/get/getBarrierFor/getSequenceValueFor`。
+   想知道策略选对没有，只能反射调私有的 `waitStrategy(...)`。
+4. **等待策略写错是"编译过、运行正常"的错误**：`case BLOCKING -> new YieldingWaitStrategy()` 一样能起，
+   只有 CPU 占用和延迟不对。所以既要断言类型，也要让每种策略真消费一条。
+5. **纯单测里 `application.yaml` 的 `logging.level` 不生效**：没有 Spring 上下文，logback 用根默认 INFO。
+   断言 `MessageProcessor` 的 debug 日志会失败，只能测 handler 自己那条 trace。
+6. **`ProducerType.SINGLE` 的错法在单测里看不见**：一条一条发的 MockMvc 用例照样全绿，
+   必须真 Tomcat + 多线程 HTTP 才能暴露序号冲突。这是本模块唯一值得起集成测试的理由。
+7. **`Callable` 里 `assertThat` 抛的断言失败会被 `Future.get()` 包成 `ExecutionException`**，
+   日志里只看得到 `ExecutionException`，要把内层异常打出来才看得懂。
+
+**验证**：单测 26 条全绿；`DisruptorEndpointsIT` 5 条复跑全绿。本模块不依赖容器，
+本轮没有新建任何 testcontainers 容器（清理时发现另有构建正在跑容器，没有去碰别人的）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

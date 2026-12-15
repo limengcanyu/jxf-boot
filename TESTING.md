@@ -291,6 +291,11 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-disruptor`：已整改完成（第二轮，1.3.0），26 条单元（行覆盖 112/112 = 100%，分支 19/19 = 100%）+ 5 条集成（无容器，`RANDOM_PORT` 起真 Tomcat）。
+  这一轮补的是**并发与日志分支**：`ProducerType.SINGLE` 配错时单线程发布一切正常，
+  只有多请求线程同时写环才暴露——所以 `DisruptorEndpointsIT` 用 8 线程并发发 200 条，
+  核对"发出多少、消费多少、id 有没有重复"；单元侧补齐三种等待策略的映射（Disruptor 4.0 没有
+  `getWaitStrategy()`，反射问私有方法）、`isTraceEnabled()` 两支、`LoggingExceptionHandler` 的三个回调。
 - `asura-i18n`：已整改完成（第二轮，1.3.0），72 条单元（行覆盖 212/212 = 100%，分支 56/56 = 100%）+ 9 条集成（无容器，直接跑 Spring Boot 上下文）。
   这一轮是**补缺口**而非从零补测：基线已到 210/212 行、54/56 分支，只剩三处——`main` 的两行、
   `isCodeValid` 里「文案全问号 / 空白」的分支、`parseAcceptLanguage` 空白头分支。每处都配了能说明问题的断言，

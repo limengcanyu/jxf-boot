@@ -53,6 +53,18 @@ class DisruptorControllerTest {
     }
 
     @Test
+    @DisplayName("请求体里根本没有 type 字段也返回 400")
+    void missingTypeIs400() throws Exception {
+        // 与「type 是空白」是两条分支：缺字段时是 null，不 short-circuit 到 isBlank() 就会 NPE 变 500
+        mockMvc.perform(post("/api/disruptor/messages")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"payload\":\"hello\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("bad-request"))
+                .andExpect(jsonPath("$.message").value("type 不能为空"));
+    }
+
+    @Test
     @DisplayName("stats 返回四个字段，容量取自环本身")
     void statsShape() throws Exception {
         mockMvc.perform(get("/api/disruptor/stats"))
