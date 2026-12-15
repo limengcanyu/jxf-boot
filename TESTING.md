@@ -291,6 +291,16 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-rabbitmq`：已整改完成（第二轮，1.3.0），70 条单元（行覆盖 181/181 = 100%，分支 34/34 = 100%）+ 4 个 IT 共 7 条。
+  整改前 98.89% 剩下的两处不是"漏测"，是**两个真判断从未被验证**：
+  `isProcessed` 里 `at != null && at.isAfter(now - TTL)` 的后半段（记录已过期但清理还没跑）与
+  `purgeIfNeeded` 里 `lastPurge.compareAndSet(last, now)` 失败的一侧（另一个线程抢先清过了）。
+  前者是**丢消息级别的语义**：24 小时后的重投消息如果还按"重复"直接 ack，等于静默丢；
+  补了一条"过期但未清理 → 不算重复、也不许被查询顺手删掉"。
+  后者在单线程里**不可能触发**，靠 mock 或并发循环去"骗"都是给不存在的场景写测试，
+  所以把清理改成 `synchronized` + 普通 `long lastPurge`——语义完全相同（同一时刻只有一个线程扫表），
+  但少了一个不可达分支，也让 `lastPurge` 从 `AtomicLong` 变回原始类型、测试里少一层包装。
+  另外补了启动类的 `main` 委托（`same(args)`）和"十分钟内不重复扫表"。
 - `asura-deploy`：已整改完成（第二轮，1.3.0），12 条单元（行覆盖 8/8 = 100%，无分支）+ `DeployProfilesIT`(2)。
   这是**"测文件"而不是"测代码"**的样本：应用代码只有 8 行可执行语句，天然 100%，出事的地方全在配置。
   端口与 profile 在四处各写一遍——`application.properties` 的 `${SERVER_PORT:8160}`、JKube 注入的

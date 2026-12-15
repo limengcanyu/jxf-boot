@@ -3729,6 +3729,42 @@ IT 8 条复跑全绿（无容器：`AdminClientRegistrationIT` 在同一 JVM 真
 **验证**：单测 12 条全绿；`DeployProfilesIT`(2) 通过；IT 后按固定步骤清理，删掉 3 个历史遗留的
 `label=org.testcontainers=true` 容器（本模块不用 Testcontainers，是之前被 kill 的构建留下的孤儿），用户自己的容器未动。
 
+#### asura-rabbitmq 补测（1.3.0）：单测 67 → 70 条，行/分支覆盖补到 100%
+
+**原状**：67 条已把拓扑、可靠发送、死信、广播、端到端流程都覆盖了，剩两处：
+`IdempotencyStore.isProcessed` 的"记录过期"一侧、`purgeIfNeeded` 的 CAS 失败一侧，外加启动类 `main`。
+
+| 口径 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单测条数 | 67 | 70 |
+| 行覆盖 | 178/180 = 98.89% | 181/181 = 100% |
+| 分支覆盖 | 34/36 = 94.44% | 34/34 = 100% |
+
+**主代码改动**：`IdempotencyStore` 的清理逻辑从 `AtomicLong` + `compareAndSet` 改成
+`synchronized purgeIfNeeded()` + `volatile long lastPurge`，并把十分钟间隔提成 `PURGE_INTERVAL` 常量。
+理由不是"为了覆盖率"，而是 CAS 失败那一侧**在单线程里不可达**、只能靠并发循环撞运气或 mock 骗过——
+而它与 synchronized 的语义完全等价（都是"同一时刻只有一个线程扫表"），
+换成 synchronized 后代码更短、`lastPurge` 也不必再包一层原子类型。
+
+**新增**：
+
+- `IdempotencyStoreTest.expiredButNotYetPurgedIsNotDuplicate`：记录过了 24 小时但还没到清理点时，
+  必须按"未处理"返回，且**不能被查询顺手删掉**（清理是定时杂活，不是查询副作用）。
+- `IdempotencyStoreTest.purgeRunsAtMostOncePerInterval`：一次清理后立刻再查询，`lastPurge` 不该变、过期记录也不该被扫走。
+- `AsuraRabbitmqApplicationTest.mainDelegatesToSpringApplication`：`same(args)` 钉住 args 透传。
+
+**踩坑**：
+
+1. **"过期"与"已清理"是两条独立路径**：`isProcessed` 用 `at.isAfter(now - TTL)` 二次判定，所以记录在 map 里躺着
+   也可能已经"过期"。只测清理（`removeIf`）不测这一半，读者会以为 TTL 只在清理时生效。
+   这两条路径的分歧正是"消息会不会被静默 ack 掉"的分歧。
+2. **CAS 的失败分支测不出来**：`lastPurge.compareAndSet(last, now)` 返回 false 需要另一个线程在 get 与 CAS 之间插进来，
+   单线程永远为 true。`AtomicLong` 的 `get`/`compareAndSet` 都是 final，也没法塞桩。
+3. **`README` 里的测试数字早就不对**：写着"6 条单元测试"，实际 67 条。这一轮顺手把表格改成按类列条数。
+
+**验证**：单测 70 条全绿；`DeadLetterIT`(2) + `PublishFailureIT`(2) + `FanoutIT`(1) + `OrderFlowIT`(2) 全绿；
+IT 后按固定步骤清理，删掉 1 个 `label=org.testcontainers=true` 容器，用户自己的容器未动。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

@@ -4,7 +4,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import org.springframework.stereotype.Component;
 
 /**
@@ -25,9 +24,11 @@ import org.springframework.stereotype.Component;
 public class IdempotencyStore {
 
     private static final Duration TTL = Duration.ofHours(24);
+    private static final Duration PURGE_INTERVAL = Duration.ofMinutes(10);
 
     private final Map<String, Instant> processed = new ConcurrentHashMap<>();
-    private final AtomicLong lastPurge = new AtomicLong(System.currentTimeMillis());
+    /** 上次清理时间，毫秒。用 synchronized 而非 CAS：清理是"十分钟一次"的杂活，不值得为并发优化引入分支。 */
+    private volatile long lastPurge = System.currentTimeMillis();
 
     /**
      * 是否已经成功处理过。没有 messageId 时一律返回 false（即照常处理），避免因缺少标识而丢消息。
@@ -53,13 +54,18 @@ public class IdempotencyStore {
         return messageId == null || messageId.isBlank();
     }
 
-    /** 简单清理，避免内存无限增长。 */
-    private void purgeIfNeeded() {
+    /**
+     * 简单清理，避免内存无限增长。
+     *
+     * <p>十分钟内的调用直接返回；到点则整表扫一遍。{@code synchronized} 保证同一时刻只有一个线程在扫，
+     * 其余线程排队等它扫完再走——扫描是内存操作，代价远小于"多个线程同时扫同一张表"。</p>
+     */
+    private synchronized void purgeIfNeeded() {
         long now = System.currentTimeMillis();
-        long last = lastPurge.get();
-        if (now - last < Duration.ofMinutes(10).toMillis() || !lastPurge.compareAndSet(last, now)) {
+        if (now - lastPurge < PURGE_INTERVAL.toMillis()) {
             return;
         }
+        lastPurge = now;
         Instant deadline = Instant.now().minus(TTL);
         processed.entrySet().removeIf(entry -> entry.getValue().isBefore(deadline));
     }

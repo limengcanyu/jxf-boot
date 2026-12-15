@@ -2,12 +2,17 @@ package org.asura.rabbitmq;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 
 import java.lang.reflect.Modifier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * 启动类：{@code @ConfigurationPropertiesScan} 漏了不会编译失败，只会在取配置时炸。
@@ -30,5 +35,17 @@ class AsuraRabbitmqApplicationTest {
         assertThat(Modifier.isPublic(main.getModifiers())).isTrue();
         assertThat(Modifier.isStatic(main.getModifiers())).isTrue();
         assertThat(main.getReturnType()).isEqualTo(void.class);
+    }
+
+    @Test
+    @DisplayName("main 把 args 原样交给 SpringApplication.run")
+    void mainDelegatesToSpringApplication() {
+        String[] args = {"--spring.profiles.active=it"};
+
+        try (MockedStatic<SpringApplication> spring = mockStatic(SpringApplication.class)) {
+            AsuraRabbitmqApplication.main(args);
+
+            spring.verify(() -> SpringApplication.run(eq(AsuraRabbitmqApplication.class), same(args)));
+        }
     }
 }

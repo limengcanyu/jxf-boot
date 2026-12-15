@@ -95,14 +95,32 @@ mvn -pl asura-rabbitmq -am test                    # 单元测试，不需要 Do
 mvn -pl asura-rabbitmq -am verify -Pintegration    # 集成测试，Testcontainers 起 rabbitmq:4-management
 ```
 
-6 条单元测试 + 7 条集成测试，集成测试继承 `AbstractRabbitIntegrationTest`：
+**70 条单元测试**（行覆盖 181/181 = 100%，分支 34/34 = 100%）+ **7 条集成测试**，
+集成测试统一继承 `AbstractRabbitIntegrationTest`（Testcontainers 起 `rabbitmq:4-management`）：
 
-- `RabbitTopologyConfigTest`（3）：队列 durable 且不自动删除、DLX 参数、交换机 durable
-- `IdempotencyStoreTest`（3）：标记后才算重复、失败不标记、缺 messageId 一律放行
+| 测试类 | 条数 | 钉住什么 |
+| --- | --- | --- |
+| `RabbitTopologyConfigTest` | 8 | 队列 durable 且不自动删除、DLX 参数、交换机 durable |
+| `ReliablePublisherTest` | 7 | messageId 唯一、PERSISTENT、ack 前不算成功、四种 await 失败路径 |
+| `ApiExceptionHandlerTest` | 7 | 业务异常到 HTTP 状态码的映射 |
+| `OrderControllerWebTest` | 7 | MockMvc 下的下单与查询契约 |
+| `IdempotencyStoreTest` | 6 | 见下 |
+| `OrderServiceTest` | 5 | 订单状态机推进 |
+| `OrderCreatedListenerTest` / `StockResultListenerTest` | 4 / 4 | 消费端幂等与重试边界 |
+| 其余（属性绑定、转换器、控制器、领域模型、业务异常、通知监听、启动类） | 22 | 各自契约 |
+
 - `OrderFlowIT`（2）：下单 → 两跳 → `STOCK_CONFIRMED`；消费端直接拿到对象（JSON 生效）
 - `PublishFailureIT`（2）：路由不到抛 `MessageNotRoutableException`、交换机不存在抛 `MessagePublishException`
 - `DeadLetterIT`（2）：非法订单重试后进 DLQ 且带 `x-death`（`reason=rejected`）、失败路径不产生库存结果
 - `FanoutIT`（1）：一条广播被邮件与推送两个队列各消费一次
+
+**`IdempotencyStore` 的六条**是这个模块最值得抄的部分。它把"去重"拆成 `isProcessed` 与
+`markProcessed` 两步，所以能测出三类很容易写反的行为：
+
+- 处理失败（没调 `markProcessed`）时重投必须能重新处理，不能被自己判成重复；
+- `messageId` 缺失时一律放行——因为少一个标识就丢一条消息，比重复处理更糟；
+- **记录过期但还没被清理时，必须按"未处理"算**。清理是十分钟一次的杂活，不是查询的副作用；
+  如果反过来让过期记录继续"算重复"，24 小时后的重投消息会被直接 ack 掉，等于静默丢消息。
 
 ## 6. 上生产前请自查
 
