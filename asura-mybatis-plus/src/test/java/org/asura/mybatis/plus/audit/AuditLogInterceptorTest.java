@@ -108,6 +108,21 @@ class AuditLogInterceptorTest {
     }
 
     @Test
+    void userDeleteIsAudited() throws Throwable {
+        when(provider.getObject()).thenReturn(auditLogMapper);
+        MappedStatement statement = statement(UserMapper.class.getName() + ".physicalDelete",
+                "DELETE FROM t_user WHERE id = ?", SqlCommandType.DELETE);
+
+        interceptor.intercept(invocation(statement, 1L));
+
+        ArgumentCaptor<org.asura.mybatis.plus.infrastructure.persistence.entity.AuditLogEntity> captor =
+                ArgumentCaptor.forClass(org.asura.mybatis.plus.infrastructure.persistence.entity.AuditLogEntity.class);
+        verify(auditLogMapper).insert(captor.capture());
+        // INSERT/UPDATE/DELETE 三种命令都要记：漏掉 DELETE，最该留痕的删数据就成了盲区
+        assertThat(captor.getValue().getCommandType()).isEqualTo("DELETE");
+    }
+
+    @Test
     void longSqlIsTruncatedToColumnWidth() throws Throwable {
         when(provider.getObject()).thenReturn(auditLogMapper);
         String longSql = "INSERT INTO t_user (username) VALUES (" + "x".repeat(1500) + ")";

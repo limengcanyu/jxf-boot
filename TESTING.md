@@ -291,6 +291,15 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-mybatis-plus`：已整改完成（第二轮，1.3.0），119 条单元（行 437/437 = 100%，分支 88/88 = 100%）+ 14 条 IT（真 MySQL 容器）。
+  基线 116 条、行 437/437、分支 82/88——行覆盖早就满了，缺的 6 条分支全是"null / 全空白入参"：`User.register` 的 null 用户名与 null 邮箱、
+  `Address.create` 的 null 收货人、过滤器里 `X-Operator-Name` 传全空白、`UserMapper` 的物理 `DELETE` 语句、`search` 传全空白关键字。
+  这几条不是凑数：每一条都对应一个"靠 NPE 变成 500"或"拼出 `LIKE '%   %'` 白扫全表"的真实输入形状，补完之后顺手把行为断言也钉住了
+  （空白关键字直接断言 `wrapper.getSqlSegment()` 不含 `username`）。
+  本模块第一轮质量已经很高（乐观锁、逻辑删除、审计拦截器、防全表更新都在，且都是真库 IT），所以这一轮的增量主要是一条**语义回归**：
+  逻辑删除后同名用户不能重建，拦住它的不是 Service 预检查（逻辑删除过滤后看不到旧行），而是 `uk_user_username` 唯一索引 →
+  `DuplicateKeyException` → 409。`UserCrudIT.deletedUsernameCannotBeReusedAndFailsWith409` 把"是 409 不是 500"钉住——
+  删掉 `UserRepositoryImpl.save` 里那个 catch，线上就会变成 500，而单测里 mock 出的 `DuplicateKeyException` 覆盖不到这条链路。
 - `asura-schedule`：已整改完成（第二轮，1.3.0），71 条单元（行 305/305 = 100%，分支 80/80 = 100%）+ 12 条 IT（真 MySQL 容器）。
   基线 64 条、行 284/284、分支 72/74（只差 `BatchResult` 里两个参数的负值校验），补完即满。
   但覆盖率满不等于没问题：这个模块的真缺陷全在"注册任务"这一步，而且只在多副本部署时才会现形：

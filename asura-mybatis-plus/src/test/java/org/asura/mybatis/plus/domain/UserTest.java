@@ -32,6 +32,10 @@ class UserTest {
         assertThatThrownBy(() -> User.register("a b", 28, "a@example.com"))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("3~32");
+        // null 与"格式不对"要落到同一个 400，不能靠正则匹配时抛 NPE 变成 500
+        assertThatThrownBy(() -> User.register(null, 28, "a@example.com"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("3~32");
     }
 
     @Test
@@ -40,6 +44,9 @@ class UserTest {
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("1~150");
         assertThatThrownBy(() -> User.register("alice", 28, "not-an-email"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("邮箱格式");
+        assertThatThrownBy(() -> User.register("alice", 28, null))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("邮箱格式");
     }

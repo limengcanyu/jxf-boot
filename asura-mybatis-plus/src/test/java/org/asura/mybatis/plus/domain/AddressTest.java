@@ -19,6 +19,9 @@ class AddressTest {
         assertThatThrownBy(() -> Address.create(1L, " ", "13800138000", "地址"))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("收货人");
+        assertThatThrownBy(() -> Address.create(1L, null, "13800138000", "地址"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("收货人");
     }
 
     @Test

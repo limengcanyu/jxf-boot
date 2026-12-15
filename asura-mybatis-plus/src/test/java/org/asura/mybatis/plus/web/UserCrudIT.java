@@ -102,6 +102,22 @@ class UserCrudIT extends AbstractMySQLIntegrationTest {
     }
 
     @Test
+    void deletedUsernameCannotBeReusedAndFailsWith409() {
+        HttpApi api = new HttpApi(port);
+        long id = api.post("/api/users", body("zoe", 29, "zoe@example.com")).json().get("id").asLong();
+        assertThat(api.delete("/api/users/" + id).status()).isEqualTo(204);
+
+        HttpApi.Response recreate = api.post("/api/users", body("zoe", 29, "zoe2@example.com"));
+
+        // 逻辑删除只把 deleted 置 1，行还在，uk_user_username 仍然占着这个名字；
+        // 而 Service 的预检查走的是逻辑删除过滤后的查询（看不到这一行），所以真正拦住它的是数据库唯一键。
+        // 结果必须是 409 而不是 500——这条守的是"DuplicateKeyException 一律翻译成 409"那个 catch。
+        assertThat(recreate.status()).isEqualTo(409);
+        assertThat(recreate.text("detail")).contains("已被占用");
+        assertThat(api.get("/api/users?keyword=zoe").json().get("total").asLong()).isZero();
+    }
+
+    @Test
     void pageFiltersByKeywordAndStatus() {
         HttpApi api = new HttpApi(port);
         api.post("/api/users", body("quinn", 51, "quinn@example.com"));

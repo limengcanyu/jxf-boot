@@ -4014,6 +4014,30 @@ IT 不依赖容器（WireMock 进程内），跑完仍执行固定清理，确�
 **验证**：71 条单元 + 12 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
 IT 起 mysql:8.4 容器，跑完执行固定清理（`label=org.testcontainers=true`），确认容器数为 0，用户自己的 24 个容器未动。
 
+### 4.6.8 asura-mybatis-plus：补 null/空白入参，钉住"逻辑删除 + 唯一索引"的语义（第二轮）
+
+**结论：119 条单元 + 14 条 IT（真 Testcontainers MySQL 8.4），行 437/437、分支 88/88 全部覆盖。**
+
+这个模块第一轮做完就已经是行 437/437，缺的 6 条分支全落在同一类输入形状上——null 与全空白：
+
+1. `User.register(null, …)` / `register(…, null)`：正则匹配前不判空就是 NPE，异常类型从 400 变 500。
+2. `Address.create(1L, null, …)`：收货人判空只剩 `isBlank()` 那半边在测。
+3. `OperatorContextFilter`：`X-Operator-Name` 传全空白时，姓名要退化成 id，否则审计里出现一行空白姓名。
+4. `AuditLogInterceptor`：`UserMapper` 上真正的 `DELETE` 命令没测过（现有的"删除"用例走的是逻辑删除，命令类型是 UPDATE）。
+   漏掉它，最该留痕的删数据就是审计盲区。
+5. `UserRepositoryImpl.search("   ", …)`：只判 `null` 不判空白会拼出 `LIKE '%   %'`，查不到数据还白扫全表。
+
+**这一轮真正的增量是一条语义回归**：`uk_user_username` 不包含 `deleted`，所以逻辑删除后用户名仍被占用。
+`UserService.create` 的预检查走的是逻辑删除过滤后的查询（看不到旧行），真正拦住重建的是数据库唯一索引 →
+`DuplicateKeyException` → 409。新增的 `UserCrudIT.deletedUsernameCannotBeReusedAndFailsWith409` 断言"409 而不是 500"，
+并同时验证列表里查不到已删除用户——这三件事凑在一起才是用户实际会遇到的现象。
+
+**踩坑**：新 IT 一开始用了 `rita`，撞上同文件里另一个用例已经创建的用户，`POST` 返回 409、响应体没有 `id`，
+表现为 `JsonNode.get("id")` 的 NPE，而不是断言失败。IT 里的用户名必须全类唯一——这类共享库的用例没法靠"执行顺序"保证隔离。
+
+**验证**：119 条单元 + 14 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
+IT 起 mysql:8.4 容器，跑完执行固定清理（只清 `label=org.testcontainers=true`），确认容器数为 0，用户自己的容器未动。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

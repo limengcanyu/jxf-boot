@@ -163,6 +163,23 @@ class UserRepositoryImplTest {
     }
 
     @Test
+    void searchIgnoresWhitespaceOnlyKeyword() {
+        when(userMapper.selectPage(any(Page.class), any())).thenAnswer(invocation -> {
+            Page<UserEntity> request = invocation.getArgument(0);
+            request.setRecords(List.of());
+            return request;
+        });
+
+        repository.search("   ", null, 1, 20);
+
+        // 只判 null 不判空白的话，这里会拼出 LIKE '%   %'——查不到数据还白扫一遍全表
+        ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<UserEntity>> captor =
+                ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper.class);
+        verify(userMapper).selectPage(any(Page.class), captor.capture());
+        assertThat(captor.getValue().getSqlSegment()).doesNotContain("username");
+    }
+
+    @Test
     void deleteByIdReportsWhetherAnyRowWasTouched() {
         when(userMapper.deleteById(1L)).thenReturn(1);
         when(userMapper.deleteById(2L)).thenReturn(0);

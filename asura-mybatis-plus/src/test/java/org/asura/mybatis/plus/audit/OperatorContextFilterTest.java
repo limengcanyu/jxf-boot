@@ -53,6 +53,19 @@ class OperatorContextFilterTest {
     }
 
     @Test
+    void blankNameFallsBackToId() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader("X-Operator-Id", "ops-5");
+        request.addHeader("X-Operator-Name", "   ");
+        AtomicReference<Operator> inside = new AtomicReference<>();
+
+        filter.doFilter(request, new MockHttpServletResponse(), chainCapturing(inside));
+
+        // "有头但全空白"和"没传头"要一样处理，否则审计里会出现一个空白姓名
+        assertThat(inside.get()).isEqualTo(new Operator("ops-5", "ops-5"));
+    }
+
+    @Test
     void restoredChineseHeaderBecomesReadableName() throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader("X-Operator-Id", "ops-3");

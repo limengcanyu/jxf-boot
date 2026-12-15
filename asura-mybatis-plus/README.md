@@ -118,6 +118,9 @@ UserController（@Valid 只做格式校验）
 - `UserService`、`AddressService` 的写方法标 `@Transactional`，读方法不开事务（MySQL 下没有实际收益）。
 - 更新靠 `@Version` 乐观锁。`updateById` 返回 0 行 = 版本已被别人改掉，转 409，绝不静默成功。
 - 唯一用户名靠数据库唯一索引兜底，Service 里的预检查只是为了给友好文案；两个请求同时通过预检查时，`DuplicateKeyException` 一样转 409。
+- **`uk_user_username` 不带 `deleted`**：用户被逻辑删除后行还在，这个名字就一直被占着。此时预检查（查询已带 `deleted = 0`）看不见它，
+  真正拦住重建的是唯一索引 → `DuplicateKeyException` → **409 而不是 500**，由 `UserCrudIT.deletedUsernameCannotBeReusedAndFailsWith409` 钉住。
+  要支持"删了还能重建同名"，见第 8 节第 5 条。
 - 逻辑删除由 `@TableLogic` 自动追加 `deleted = 0`。**手写 XML 必须自己带上这个条件**，插件不会改写你的 SQL 文本。
 
 ## 6. 容易踩的坑
@@ -144,23 +147,27 @@ Servlet 容器一律按 ISO-8859-1 解码头值：客户端塞进去的 UTF-8 �
 **5. `spring.factories` 注册的配置类在 Boot 3+ 是死的。**
 老代码把普通 `@Configuration` 写进 `META-INF/spring.factories` 想当自动配置用，Boot 3 起只认 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`，那份文件从来没被读过。示例模块直接把配置类留在 `config` 包，由启动类扫描。
 
-**6. `BlockAttackInnerInterceptor` 抛的是 `MybatisPlusException` 的包装。**
+**6. 关键字只判 `null` 不判空白，会拼出 `LIKE '%   %'`。**
+`UserRepositoryImpl.search` 的条件是 `keyword != null && !keyword.isBlank()`。只判 `null` 时，前端传个空格就是"查不到数据还白扫一遍全表"，
+列表页看起来像坏了。这条在单元测试里直接断言 `wrapper.getSqlSegment()` 不含 `username`——真库上看不出区别。
+
+**7. `BlockAttackInnerInterceptor` 抛的是 `MybatisPlusException` 的包装。**
 直接调 Mapper 时拿到的是 `org.mybatis.spring.MyBatisSystemException`，真正原因在 rootCause。断言要写 `hasRootCauseInstanceOf(MybatisPlusException.class)`。
 
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-mybatis-plus -am test                                  # 单元 116 条，行覆盖 100%
-mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成 13 条，Testcontainers 起 MySQL
+mvn -B -pl asura-mybatis-plus -am test                                  # 单元 119 条，行 437/437、分支 88/88
+mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成 14 条，Testcontainers 起 MySQL
 ```
 
-- 纯单元（116 条）：领域规则（`UserTest` 12、`AddressTest` 6、`UserStatusTest` 2）、分页元数据（`PageResultTest` 4）、
+- 纯单元（119 条）：领域规则（`UserTest` 12、`AddressTest` 6、`UserStatusTest` 2）、分页元数据（`PageResultTest` 4）、
   异常族（`ApiExceptionsTest` 3）、转换器（`UserConverterTest` 3、`AddressConverterTest` 2）、
   仓储（`UserRepositoryImplTest` 12、`AddressRepositoryImplTest` 2、`AuditLogRepositoryImplTest` 2）、
   用例（`UserServiceTest` 11、`AddressServiceTest` 4、`AuditLogServiceTest` 1）、
-  审计链路（`AuditLogInterceptorTest` 6、`OperatorContextTest` 3、`OperatorContextFilterTest` 5、`HeaderTextTest` 5）、
+  审计链路（`AuditLogInterceptorTest` 7、`OperatorContextTest` 3、`OperatorContextFilterTest` 6、`HeaderTextTest` 5）、
   装配（`MybatisPlusConfigTest` 4）、Web 切片（`UserControllerTest` 14、`AddressControllerTest` 4、`AuditLogControllerTest` 2、`ApiExceptionHandlerTest` 5、`WebDtosTest` 4）、启动入口 1。
-- `web/UserCrudIT`（10）：真开端口，覆盖 201/409/400/404/204、自动填充、版本自增、逻辑删除后不可见、关键字+状态分页、XML 联表的地址计数、审计日志内容与中文操作人。
+- `web/UserCrudIT`（11）：真开端口，覆盖 201/409/400/404/204、自动填充、版本自增、逻辑删除后不可见、**逻辑删除后同名重建仍是 409（唯一索引兜底，不能变 500）**、关键字+状态分页、XML 联表的地址计数、审计日志内容与中文操作人。
 - `infrastructure/MapperGuardIT`（3）：没有 HTTP 入口可走的安全网——无 WHERE 更新被拦、逻辑删除后行仍在但 `deleted=1`、版本号从 0 起。
 
 两个 IT 都 `extends AbstractMySQLIntegrationTest`，由 `asura-test` 提供 JVM 级单例 MySQL 容器（镜像 `mysql:8.4`）；
@@ -169,7 +176,10 @@ mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成
 ## 8. 上生产前请自查
 
 - 删掉 `spring.sql.init`，schema 交给 Flyway/Liquibase 管理。
-- 唯一索引、`deleted`、`version` 三个列必须有；逻辑删除 + 唯一索引组合要考虑"删了还能重建同名"（加 `deleted_at` 进联合唯一键，或删后重命名）。
+- 唯一索引、`deleted`、`version` 三个列必须有；逻辑删除 + 唯一索引组合要考虑"删了还能重建同名"。
+  三种做法各有代价：`(username, deleted)` 联合唯一键在**有两条已删除同名行**时仍冲突，所以要把 `deleted` 改成"删除时间戳/行 id"而不是 0/1；
+  或者删除时把 `username` 重写成 `原值#deleted-<id>`（要对齐审计与历史查询）；或者干脆规定"用户名永久保留"，把它写成产品规则。
+  示例保留最简单的那种，并用 IT 把"重建被拒是 409 不是 500"钉住。
 - `mybatis-plus.configuration.log-impl` 别在生产开 `StdOutImpl`，用日志框架的 mapper 级 DEBUG。
 - 审计表会一直涨，按时间分区或定期归档，别让它拖慢主库。
 - 分页 `size` 要设上限（示例在 `*RepositoryImpl` 里钳到 200，`page` 最小 1），否则 `?size=100000` 直接把库拖死。
