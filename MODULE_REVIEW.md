@@ -3005,6 +3005,45 @@ IT 3 条（`AggregationApiIT`）复跑全绿。本模块**不启容器**（起 `
 仍按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，
 残留为 0。
 
+#### asura-caffeine 补测（1.3.0）：单测 17 → 30 条，行覆盖 87.34% → 100%
+
+原状：17 条单元 + 5 条 `CacheAnnotationIT`，行覆盖 138/158 = 87.34%、分支 27/28。
+缺口集中在"只有非正常路径才走得到"的地方：`UserCacheService` 的 `put` / `clear` / 回源 `catch (InterruptedException)`，
+`UserRepository` 的 `delete` / `loadCount` / `resetLoadCount`，`GoodsRepository` 的计数两行，
+`BizDataServiceImpl.deleteUser` 与对应的 `DELETE /api/users/{userId}`（4 行），启动类 `main`，
+以及 `CacheMonitorController` 里 `instanceof CaffeineCache` 的假分支。
+换句话说：**模块对外承诺的"增删改都能穿一层缓存"，删除那一条从没被执行过**。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 138/158 = 87.34%，分支 27/28 → **158/158 = 100%，分支 28/28** |
+| 主代码改动 | 无（纯补测；本轮没有发现需要修的缺陷） |
+| 新增测试类 | `AsuraCaffeineApplicationTest`(3)、`repository/UserRepositoryTest`(3)、`repository/GoodsRepositoryTest`(2) |
+| 扩写 | `UserCacheServiceTest` 3 → 6（`put` 直写不回源、`clear` 后重新回源、回源被中断仍返回数据且归还中断标记）；`CacheMonitorControllerTest` 3 → 4（非 `CaffeineCache` 实现被跳过）；`BizDataControllerTest` 7 → 8（`DELETE` 204 + `@CacheEvict` 真的清掉条目 + 再查 404） |
+| 未覆盖 | 无 |
+
+踩坑：
+
+1. **`instanceof` 假分支在这个模块里天然不存在**。`CaffeineCacheConfig` 只会产出 `CaffeineCache`，
+   走 `@SpringBootTest` 无论怎么请求都只能命中真分支。只能另起一个 `SimpleCacheManager`，
+   手工 `setCaches(List.of(new ConcurrentMapCache("legacyCache")))` 再 `afterPropertiesSet()`，
+   断言 `/caches` 输出里没有这个空间——它守的是"运维手工注册了别的 `Cache` 实现时监控不 500"。
+2. **中断类用例"睡一会儿再 interrupt"是不可靠的**。第一次写成了 `Future` + `Thread.sleep(50)` + `cancel`，
+   在慢机上 50ms 内回源早就跑完了。改成在 worker 线程里**先** `Thread.currentThread().interrupt()` 再调
+   `get(10L)`：`Thread.sleep(300)` 一进入立即抛 `InterruptedException`，`catch` 稳定命中，
+   之后断言"数据照常返回 + `isInterrupted()` 仍为 true"，同时守住"中断不能让调用方拿到 `null`"。
+3. **删除端点要连缓存一起断言**。`DELETE` 返回 204 只证明控制器返回了 `noContent`；
+   `@CacheEvict` 是否生效得直接读 `CacheManager.getCache(USER).get(1L)` 为 `null`，
+   再补一次 `GET` 走 404，否则"删了库但缓存还在"这种最典型的缓存 bug 测不出来。
+4. **仓储的 `loadCount`/`resetLoadCount` 是测试基础设施，也占覆盖率**。它们不是业务代码，
+   但不测就没法在断言里说"这次真的回源了"；补两条小用例顺带把两个仓储的 5 行缺口填掉，
+   比为了让数字好看而 `exclude` 掉更诚实。
+
+IT 5 条（`CacheAnnotationIT`）复跑全绿。本模块**不启任何容器**（注解式缓存走真 Spring 代理，
+无数据库/中间件），仍按固定步骤执行
+`docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，残留为 0
+（本轮顺带清掉了同时段其它构建留下的 5 个容器）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

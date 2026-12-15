@@ -12,6 +12,7 @@ import org.springframework.cache.CacheManager;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -102,6 +103,21 @@ class BizDataControllerTest {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("cache-not-configured"))
                 .andExpect(jsonPath("$.cache").value("noSuchCache"));
+    }
+
+    @Test
+    @DisplayName("删除用户返回 204，随后查询变 404，缓存条目同时被清掉")
+    void deleteUserEvictsCache() throws Exception {
+        mockMvc.perform(get("/api/users/1")).andExpect(status().isOk());
+        assertThat(cacheManager.getCache(CaffeineCacheConfig.USER).get(1L)).isNotNull();
+
+        mockMvc.perform(delete("/api/users/1"))
+                .andExpect(status().isNoContent());
+
+        assertThat(cacheManager.getCache(CaffeineCacheConfig.USER).get(1L))
+                .as("@CacheEvict 必须生效，否则读到的仍是被删掉的人").isNull();
+        mockMvc.perform(get("/api/users/1"))
+                .andExpect(status().isNotFound());
     }
 
     @Test

@@ -73,6 +73,22 @@ class CacheMonitorControllerTest {
                 CaffeineCacheConfig.DICT);
     }
 
+    @Test
+    @DisplayName("缓存空间不是 CaffeineCache 时跳过，不抛 ClassCastException")
+    void skipsNonCaffeineCache() {
+        // 运维可能手工往 CacheManager 里注册了别的实现（比如 ConcurrentMapCache），
+        // 监控是只读视图，碰到不认识的实现只能跳过，不能让整个 /caches 变成 500
+        SimpleCacheManager mixed = new SimpleCacheManager();
+        org.springframework.cache.concurrent.ConcurrentMapCache foreign =
+                new org.springframework.cache.concurrent.ConcurrentMapCache("legacyCache");
+        mixed.setCaches(java.util.List.of(foreign));
+        mixed.afterPropertiesSet();
+
+        Map<String, Object> stats = new CacheMonitorController(mixed).stats();
+
+        assertThat(stats).doesNotContainKey("legacyCache").isEmpty();
+    }
+
     private CacheManager buildManager() {
         Map<String, CaffeineCacheProperties.CacheSpec> specs = new LinkedHashMap<>();
         for (String name : new String[]{CaffeineCacheConfig.USER, CaffeineCacheConfig.GOODS,

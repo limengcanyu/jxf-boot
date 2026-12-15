@@ -106,7 +106,7 @@ org.asura.caffeine
 ## 7. 测试
 
 ```bash
-# 单元 17 条，秒级
+# 单元 30 条，秒级
 mvn -B -pl asura-caffeine -am test
 
 # 集成 5 条（注解式缓存必须走真代理）
@@ -116,12 +116,16 @@ mvn -B -pl asura-caffeine verify -Pintegration
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `CaffeineCacheConfigTest` | 4 | 按配置建缓存、零配置启动失败、缺必需空间点名报错、`recordStats` 开关真的生效 |
-| `UserCacheServiceTest` | 3 | 二次命中、并发单飞（8 线程只回源 1 次）、驱逐后重载 |
-| `CacheMonitorControllerTest` | 3 | 零请求 hitRate 是 0 不是 100、一问一中是 50%、四个空间都在 |
-| `BizDataControllerTest` | 7 | 200/404 两种查询、手动缓存往返、清空已知/未知空间、`@CachePut` 建新用户 |
+| `UserRepositoryTest` | 3 | 未知 id 返回 `null` 而不是造人、`save`/`delete` 往返、回源计数与归零 |
+| `GoodsRepositoryTest` | 2 | 两个内置商品、未知 id 返回 `null`、回源计数与归零 |
+| `UserCacheServiceTest` | 6 | 二次命中、并发单飞（8 线程只回源 1 次）、驱逐后重载、`put` 直写不回源、`clear` 全清、回源被中断仍返回数据且归还中断标记 |
+| `CacheMonitorControllerTest` | 4 | 零请求 hitRate 是 0 不是 100、一问一中是 50%、四个空间都在、非 `CaffeineCache` 实现被跳过 |
+| `BizDataControllerTest` | 8 | 200/404 两种查询、手动缓存往返、清空已知/未知空间、`@CachePut` 建新用户、`DELETE` 返回 204 并清缓存条目 |
 | `CacheAnnotationIT` | 5 | `@Cacheable` 二次不打库、`@CachePut` 覆盖、`@CacheEvict` 重载、**空值不缓存**、商品走独立空间 |
 
 `CacheAnnotationIT` 每条用例前都清缓存 + 归零计数 + 恢复被删的用户。共享同一个 Spring 上下文时，缓存和计数都是全局状态，不重置的话断言成立与否取决于执行顺序。
+
+行覆盖 158/158 = 100%，分支 28/28。补测时踩到的两个点：`CacheMonitorController` 的 `instanceof CaffeineCache` 假分支构造不出来，因为 `CaffeineCacheConfig` 只会产出 `CaffeineCache`——只能手工塞一个 `ConcurrentMapCache` 进 `SimpleCacheManager` 才走得到；回源被中断的用例不能"睡一会儿再 interrupt"（时机不可控），改成在子线程里先 `Thread.currentThread().interrupt()` 再调 `get`，`Thread.sleep` 一进就抛，`catch` 稳定命中。
 
 ## 8. 踩过的坑
 

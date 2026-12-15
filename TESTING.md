@@ -341,8 +341,10 @@
   MockMvc 下必然 404，只能在 `RANDOM_PORT` 的 IT 里断言；`docHtmlResourcesReachable` 还会从
   `doc.html` 里正则抠出真实带 hash 的 `webjars/js/app.*.js` 再请求一次，
   用来区分"静态页在"和"静态页引用的资源也在"。
-- `asura-caffeine`：已整改完成，`CaffeineCacheConfigTest`(4) + `UserCacheServiceTest`(3) +
-  `CacheMonitorControllerTest`(3) + `BizDataControllerTest`(7) 单元，`CacheAnnotationIT`(5) 集成。
+- `asura-caffeine`：已整改完成，30 条纯单元（行覆盖 158/158 = 100%，分支 28/28）+ 5 条集成（无容器）。
+  测试类分布：`CaffeineCacheConfigTest`(4) + `UserRepositoryTest`(3) + `GoodsRepositoryTest`(2) +
+  `UserCacheServiceTest`(6) + `CacheMonitorControllerTest`(4) + `BizDataControllerTest`(8) +
+  `AsuraCaffeineApplicationTest`(3)，`CacheAnnotationIT`(5) 集成。
   可作**"缓存类测试别被常量骗过去"**的参考样例：
   ①**`CacheStats.hitRate()` 在零请求时返回 1.0**，不是 0、不是 NaN。监控测试必须在"一次请求都没有"的
   缓存上断言，否则永远发现不了"刚启动显示 100% 命中"这个误导。构造这个前提只能手工 `new` 一个
@@ -356,6 +358,11 @@
   "空 body + 200 还是 404"这种差异——而这正是整改前的问题所在。
   ⑤**`recordStats` 是开关，要用测试钉住**：关掉后 `requestCount` 必须为 0，否则"监控里全是 0"
   会被误判成"没流量"。
+  ⑥**"非本实现"的分支只能手工造**。`CacheMonitorController` 里 `instanceof CaffeineCache` 的假分支，
+  `CaffeineCacheConfig` 永远产不出来——得往 `SimpleCacheManager` 里塞一个 `ConcurrentMapCache` 才走得到。
+  ⑦**中断类用例不要"睡一会儿再 interrupt"**。时机不可控，快慢机上时中时不中；改成子线程里先
+  `Thread.currentThread().interrupt()` 再调被测方法，`Thread.sleep` 一进入就抛，`catch` 稳定命中，
+  再断言"数据照常返回且 `isInterrupted()` 仍为 true"。
 - `asura-disruptor`：已整改完成，`MessageProcessingTest`(3) + `DisruptorConfigTest`(3) +
   `DisruptorPipelineTest`(3) + `DisruptorControllerTest`(4) 单元，共 13 条。
   可作**"并发/时序类测试怎么写才不 flaky"**的参考样例：
