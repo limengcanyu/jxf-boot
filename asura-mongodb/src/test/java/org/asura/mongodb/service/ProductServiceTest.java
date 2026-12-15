@@ -64,6 +64,16 @@ class ProductServiceTest {
     }
 
     @Test
+    @DisplayName("get 命中时原样返回文档")
+    void getReturnsProduct() {
+        Product product = new Product("鼠标", "外设", new BigDecimal("99.00"), 5, List.of());
+        product.setId("p-1");
+        when(repository.findById("p-1")).thenReturn(Optional.of(product));
+
+        assertThat(service.get("p-1")).isSameAs(product);
+    }
+
+    @Test
     @DisplayName("get 不存在时抛 ProductNotFoundException（带 404 注解）")
     void getMissingThrows() {
         when(repository.findById("missing")).thenReturn(Optional.empty());

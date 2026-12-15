@@ -3301,6 +3301,47 @@ IT 5 条（`LogstashAppenderIT` 2 + `LogstashProfileIT` 3）复跑全绿。本�
 
 IT 15 条复跑全绿（`redis:7-alpine` 容器），跑完按固定步骤清理，残留为 0，用户自己的容器未动。
 
+#### asura-mongodb 补测（1.3.0）：单测 28 → 39 条，行覆盖 88.14% → 100%
+
+原状：28 条单元 + 12 条集成（`ProductRepositoryIT` 3、`ProductStatsIT` 3、
+`InventoryTransactionIT` 3、`MongoConversionIT` 3），覆盖 104/118 = 88.14%，分支 16/16。
+集成侧本来就很硬——真起 `mongo:7` 单节点副本集，验了事务回滚、原始 BSON 里没有 `_class`、
+金额真是 Decimal128。空着的 14 行全在**只有框架才会去调**的地方：
+
+| 缺口 | 行数 | 为什么空着 |
+| --- | --- | --- |
+| `MongoConfig` | 8 | 三个 bean 只在启动时由容器创建，单测没实例化过，`MappingMongoConverter` 的写法等于没人验证 |
+| 两个金额转换器 | 4 | 只经 `MongoConversionIT` 间接触发，`convert()` 本身没被直接调过 |
+| `ProductService.get` | 1 | 只测了"不存在抛 404"，命中路径没人走 |
+| `AsuraMongodbApplication` | 2 | `main` |
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 104/118 = 88.14% → **118/118 = 100%**；分支维持 16/16 |
+| 主代码改动 | 无（只补测试） |
+| 新增测试类 | `converter/Decimal128ConverterTest`(4)、`config/MongoConfigTest`(4)、`AsuraMongodbApplicationTest`(2) |
+| 扩写 | `ProductServiceTest` 9 → 10（`get` 命中） |
+| 未覆盖 | 无 |
+
+踩坑：
+
+1. **自己 new `MongoMappingContext` 会炸在 `java.time.Instant` 上。** 报错是
+   `Cannot create PersistentEntity for 'org.asura.mongodb.domain.Product'`，真实原因藏在二级 cause：
+   `InaccessibleObjectException: module java.base does not "opens java.time"`。
+   原因是裸 context 不认 `Instant` 是简单类型，当成实体去反射构造器。补
+   `mappingContext.setSimpleTypeHolder(conversions.getSimpleTypeHolder())` 即可——这正是 Boot 自动配置多做的事，
+   所以生产代码里注入 Boot 建好的 context 是没问题的。
+2. **`MongoCustomConversions` 在 Spring Data 5 已经没有 `getConversionService()`/`getConverters()`。**
+   想验"转换器真的注册上了"只能 `hasCustomWriteTarget(BigDecimal.class, Decimal128.class)`，
+   或者 `registerConvertersIn(new GenericConversionService())` 之后真转一次——后者能顺带把转换方向也验了。
+3. **`MongoTransactionManager` 的字段在 Spring Data 5 改名了**：`dbFactory` → `databaseFactory`。
+   用 `ReflectionTestUtils.getField(tm, "dbFactory")` 会直接报"找不到字段"，而这跟"代码没生效"表现得很像，
+   容易误判成配置问题。注意本机 `~/.m2` 里同时躺着 4.0.0/4.5.11/5.0.9/5.2.0 四个版本，`javap` 很容易打到旧 jar 上。
+4. **金额断言要盯标度，不是盯数值。** `isEqualByComparingTo` 对 `599` 与 `599.00` 都算相等，
+   想把"标度被抹平"这种退化测出来，得额外断言 `scale() == 2`。
+
+IT 12 条复跑全绿（`mongo:7` 副本集容器，日志可见 `Container mongo:7 started`），跑完按固定步骤清理，残留为 0，用户 17 个业务容器未动。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

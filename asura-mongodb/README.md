@@ -71,6 +71,18 @@ mvn -pl asura-mongodb -am spring-boot:run
 mvn -pl asura-mongodb -am verify -Pintegration
 ```
 
+39 条单元测试（行覆盖 118/118 = 100%，分支 16/16）：
+
+| 测试类 | 条数 | 钉住什么 |
+| :--- | ---: | :--- |
+| `ProductTest` | 3 | 构造器自动填 `createdAt`；`version` 必须是 `Long` 而非 `long`（新建时为 `null`） |
+| `ProductServiceTest` | 10 | 三级查询分支、`page/size` 夹取、`$avg` 的 Decimal128/Double/BigDecimal/`null` 四形态 |
+| `InventoryServiceTest` | 6 | 非法数量/源不存在/库存不足都在第一次写之前拦下；目标不存在时确认已扣减（靠事务回滚） |
+| `ProductControllerTest` | 10 | 路由与参数绑定；`minPrice=abc` 必须 400；转移失败不吞成 200 |
+| `Decimal128ConverterTest` | 4 | 金额往返不丢精度（`0.10` 不能变成 `0.100000000000000005`），标度保留 |
+| `MongoConfigTest` | 4 | 直接看 `MappingMongoConverter` 写出的 BSON：无 `_class`、价格是 Decimal128、`Instant` 落成 `Date`；读回无损 |
+| `AsuraMongodbApplicationTest` | 2 | `@EnableTransactionManagement` 没被删（删了 `@Transactional` 静默失效） |
+
 12 条集成测试，继承 `AbstractMongoIntegrationTest`（Testcontainers 起**单节点副本集**，
 否则事务跑不了）：
 - `ProductRepositoryIT`：保存/查询、分页+价格过滤、标签查询与分类计数

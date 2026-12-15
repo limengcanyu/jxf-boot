@@ -291,6 +291,13 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-mongodb`：已整改完成，39 条单元（本轮新增 11 条，行覆盖 118/118 = 100%，分支 16/16）+ 12 条集成（Testcontainers `mongo:7` **单节点副本集**）。
+  可作**"存储形态怎么测"**的参考样例：金额是不是 Decimal128、有没有多写 `_class`，用仓储查回来永远是"对的"，
+  必须查原始 BSON（`mongoTemplate.getCollection("product").find().first()`）或者直接拿 `MappingMongoConverter.write(product, new Document())` 看产出。
+  关键点：①自己 new `MongoMappingContext` 必须补 `setSimpleTypeHolder(conversions.getSimpleTypeHolder())`，
+  否则 `Instant` 会被当实体解析，报 "Cannot create PersistentEntity for 'java.time.Instant'"；②事务只能在副本集上验，
+  单节点 standalone 直接报 "Transaction numbers are only allowed on a replica set member"；
+  ③Spring Data 5 把 `MongoTransactionManager` 的字段从 `dbFactory` 改名 `databaseFactory`，按老名字取会报找不到字段。
 - `asura-redisson`：已整改完成，77 条单元（本轮新增 15 条，行覆盖 243/243 = 100%，分支 62/62）+ 15 条集成（Testcontainers `redis:7-alpine`）。
   关键点：①`RedissonConfigTest` 直接验"`Instant` 写成 ISO 字符串、能往返、未知字段不炸"——`new JsonJacksonCodec()` 内部是裸 ObjectMapper，
   没装 `JavaTimeModule` 时错误出现在反序列化那一刻，离现场很远；②切面的 key 为空/为 `null` 都要退化成 `类名#方法名`，
