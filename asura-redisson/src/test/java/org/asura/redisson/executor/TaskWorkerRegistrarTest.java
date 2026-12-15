@@ -72,6 +72,23 @@ class TaskWorkerRegistrarTest {
     }
 
     @Test
+    @DisplayName("worker 线程是守护线程且带序号：非守护线程会把 JVM 拖住不退出")
+    void workerThreadsAreDaemonAndNumbered() throws Exception {
+        TaskWorkerRegistrar registrar = new TaskWorkerRegistrar(redissonClient, 1);
+        java.lang.reflect.Method method = TaskWorkerRegistrar.class.getDeclaredMethod("daemonThreadFactory");
+        method.setAccessible(true);
+        java.util.concurrent.ThreadFactory factory =
+                (java.util.concurrent.ThreadFactory) method.invoke(registrar);
+
+        Thread first = factory.newThread(() -> { });
+        Thread second = factory.newThread(() -> { });
+
+        assertThat(first.isDaemon()).isTrue();
+        assertThat(first.getName()).isEqualTo("asura-task-worker-1");
+        assertThat(second.getName()).isEqualTo("asura-task-worker-2");
+    }
+
+    @Test
     @DisplayName("executor 名字是跨实例约定的常量，不能随手改")
     void executorNameIsContract() {
         assertThat(TaskWorkerRegistrar.EXECUTOR_NAME).isEqualTo("asura:executor");

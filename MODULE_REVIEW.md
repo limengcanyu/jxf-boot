@@ -3263,6 +3263,44 @@ JaCoCo 一直记它一格未覆盖（改前 11/12 就卡在这里）。把动作
 
 IT 5 条（`LogstashAppenderIT` 2 + `LogstashProfileIT` 3）复跑全绿。本模块不启容器，仍按固定步骤清理，残留为 0。
 
+#### asura-redisson 补测（1.3.0）：单测 62 → 77 条，行覆盖 87.65% → 100%
+
+原状：62 条单元 + 15 条集成（`DistributedLockIT` 4、`RedissonCacheIT` 3、`RedissonRateLimiterIT` 3、
+`DistributedTaskIT` 1、`RemoteServiceIT` 4），覆盖 213/243 = 87.65%，分支 59/62。
+这个模块的集成测试是**全仓质量最好的之一**——真起 `redis:7-alpine`，验并发互斥、可重入、异常释放、
+令牌桶配额、远程服务 DTO 往返。空着的几处都集中在"没人从外部调过"的代码上：
+
+| 缺口 | 行数 | 为什么空着 |
+| --- | --- | --- |
+| `RedissonConfig` | 10 | 定制器只在真起 Redisson 时被调用，单测从没碰过 |
+| `HelloServiceImpl` | 8 | 只在 `RemoteServiceIT` 里经远程调用被执行，本地方法本身没单测 |
+| `RemoteServiceRegistrar` | 7 | `@PostConstruct` 注册动作，只有真连 Redis 的 IT 会走 |
+| `TaskWorkerRegistrar` | 3 | 守护线程工厂，只有真线程被创建时才执行 |
+| `LockAcquisitionException` / 切面 / 启动类 | 4 | 消息拼接、`key()==null`、`解析为空白`、`main` |
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 213/243 = 87.65%，分支 59/62 → **243/243 = 100%，分支 62/62** |
+| 主代码改动 | 无（只补测试） |
+| 新增测试类 | `config/RedissonConfigTest`(4)、`remote/HelloServiceImplTest`(3)、`remote/RemoteServiceRegistrarTest`(1)、`lock/LockAcquisitionExceptionTest`(2)、`AsuraRedissonApplicationTest`(2) |
+| 扩写 | `DistributedLockAspectTest` 4 → 6（`key()` 为 `null`、解析出空串）、`TaskWorkerRegistrarTest` 5 → 6（守护线程与序号） |
+| 未覆盖 | 无 |
+
+踩坑：
+
+1. **`JsonJacksonCodec` 的裸 ObjectMapper 是隐性故障源。** 不给它装 `JavaTimeModule` 时 `Instant` 会被写成浮点秒数，
+   写入端毫无异常，直到远程调用反序列化才抛 `InvalidDefinitionException`。`RedissonConfigTest` 因此不满足于
+   "codec 换上了"，而是直接断言 `writeValueAsString(Instant)` 是 `"2026-01-02T03:04:05Z"` 这种可读字符串。
+2. **验 `FAIL_ON_UNKNOWN_PROPERTIES` 不能拿 `Map` 当目标类型。** `Map` 本来什么字段都收，
+   这条断言恒真、等于没测。要定义一个 record 当目标类型，多一个字段时才会真的抛。
+3. **守护线程工厂只能靠反射拿到。** `daemonThreadFactory()` 是 private，且只有线程被真正创建时才执行；
+   用 `getDeclaredMethod` + `setAccessible` 取出 `ThreadFactory`，直接 `newThread(...)` 两次，
+   才能断言名字是 `asura-task-worker-1/2` 且 `isDaemon()` 为真。
+4. **注解属性不可能为 `null`，但切面里仍有 `expression == null` 这半条分支。** 想覆盖它只能 mock 注解本身
+   （`when(annotation.key()).thenReturn(null)`）——原来那几个用例都是真实的 `""`，所以这半条一直空着。
+
+IT 15 条复跑全绿（`redis:7-alpine` 容器），跑完按固定步骤清理，残留为 0，用户自己的容器未动。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

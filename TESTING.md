@@ -291,6 +291,10 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-redisson`：已整改完成，77 条单元（本轮新增 15 条，行覆盖 243/243 = 100%，分支 62/62）+ 15 条集成（Testcontainers `redis:7-alpine`）。
+  关键点：①`RedissonConfigTest` 直接验"`Instant` 写成 ISO 字符串、能往返、未知字段不炸"——`new JsonJacksonCodec()` 内部是裸 ObjectMapper，
+  没装 `JavaTimeModule` 时错误出现在反序列化那一刻，离现场很远；②切面的 key 为空/为 `null` 都要退化成 `类名#方法名`，
+  解析出空白 key 必须立刻失败；③`TaskWorkerRegistrar` 的 worker 线程必须是守护线程，否则测试 JVM 不退出。
 - `asura-logstash`：已整改完成，15 条单元（行覆盖 30/30 = 100%，分支 6/6，其中 `LogstashControllerTest` 真起 Tomcat）+ 5 条集成（无容器）。
   可作**"日志链路怎么测"**的参考样例：`LogstashAppenderIT` 用 `ServerSocket` 冒充 Logstash 收一行 JSON，
   `LogstashProfileIT` 断言 dev 不挂 LOGSTASH、prd 挂上且真能发出去。

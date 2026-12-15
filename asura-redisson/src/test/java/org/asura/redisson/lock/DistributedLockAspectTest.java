@@ -100,6 +100,31 @@ class DistributedLockAspectTest {
         verify(joinPoint, never()).proceed();
     }
 
+    @Test
+    @DisplayName("key 为 null（与空串等价）同样退化为 类名#方法名，不 NPE")
+    void shouldFallbackWhenKeyIsNull() throws Throwable {
+        ProceedingJoinPoint joinPoint = joinPoint("pay", new Class<?>[]{String.class}, new Object[]{"O-1005"});
+        DistributedLock annotation = annotation(null, 1, 1);
+        when(lockService.tryLock(anyString(), any(), any())).thenReturn(true);
+
+        aspect.around(joinPoint, annotation);
+
+        verify(lockService).tryLock(eq("DemoTarget#pay"), any(), any());
+    }
+
+    @Test
+    @DisplayName("表达式解析出空白字符串（非 null）也要拒绝")
+    void shouldRejectResolvedEmptyString() throws Throwable {
+        ProceedingJoinPoint joinPoint = joinPoint("pay", new Class<?>[]{String.class}, new Object[]{"O-1006"});
+        DistributedLock annotation = annotation("''", 1, 1);
+
+        assertThatThrownBy(() -> aspect.around(joinPoint, annotation))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("key 为空");
+
+        verify(lockService, never()).tryLock(anyString(), any(), any());
+    }
+
     private ProceedingJoinPoint joinPoint(String methodName, Class<?>[] parameterTypes, Object[] args) throws Exception {
         Method method = DemoTarget.class.getMethod(methodName, parameterTypes);
         MethodSignature signature = mock(MethodSignature.class);

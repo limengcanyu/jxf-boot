@@ -87,15 +87,34 @@ Redis 地址用 `REDIS_HOST` / `REDIS_PORT` 覆盖，默认 `127.0.0.1:6379`。
 ## 5. 测试
 
 ```bash
-mvn -pl asura-redisson -am test                  # 单元：DistributedLockAspectTest（Mockito，不连 Redis）
-mvn -pl asura-redisson -am verify -Pintegration  # 集成：Testcontainers 起 redis:7-alpine
+# 单元（Mockito / 反射，不连 Redis）
+mvn -pl asura-redisson -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
+
+# 集成：Testcontainers 起 redis:7-alpine
+mvn -pl asura-redisson -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 ```
 
-集成测试覆盖：并发互斥（最大并发数=1）、等待超时失败、可重入、异常释放、缓存 TTL 与独立过期、
-令牌桶配额、任务序列化执行、远程服务 DTO 字段往返与并发调用。容器基类见 `asura-test`。
+行覆盖 **243/243 = 100%**，分支 62/62。
 
-当前规模：4 条单元（`DistributedLockAspectTest`）+ 15 条集成（`DistributedLockIT` 4、`RedissonCacheIT` 3、
-`RedissonRateLimiterIT` 3、`DistributedTaskIT` 1、`RemoteServiceIT` 4）。
+集成测试覆盖：并发互斥（最大并发数=1）、等待超时失败、可重入、异常释放、缓存 TTL 与独立过期、
+令牌桶配额、任务序列化执行、远程服务 DTO 字段往返与并发调用。容器基类见 `asura-test`，
+跑完记得清容器（只清 `label=org.testcontainers=true`）。
+
+当前规模：77 条单元（本轮新增 15 条）+ 15 条集成：
+
+| 单元测试类 | 条数 | 测什么 |
+| --- | --- | --- |
+| `DistributedLockAspectTest` | 6 | SpEL 拼 key、拿不到锁直接失败、方法抛异常也解锁、key 空/`null` 退化成 `类名#方法名`、解析出空白 key 立刻拒绝 |
+| `DistributedLockServiceTest` | — | 默认参数、超时/中断、只释放自己持有的锁、可重入计数 |
+| `RedissonConfigTest` | 4 | 定制器换 JSON codec 并把线程数放到 `max(4, 核数*2)`；时间写成 ISO 字符串、能往返；未知字段不炸 |
+| `HelloServiceImplTest` / `RemoteServiceRegistrarTest` | 3 + 1 | 服务端实现按 repeat 拼文本、带回实例标识与 `Instant`；注册时按接口类型登记 |
+| `TaskWorkerRegistrarTest` | 6 | 注册传 workerCount、注销先于关池、Redis 不可用时只记日志、worker 线程是守护线程且带序号 |
+| `LockAcquisitionExceptionTest` | 2 | 消息里带锁名与等待毫秒数、`null` 等待时间记 `-1ms`（不 NPE） |
+| 其余 | — | 缓存 TTL 校验、令牌桶参数校验、`SumTask`、controller 契约 |
+
+`RedissonConfigTest` 是这次补的重点：`new JsonJacksonCodec()` 内部是**裸的 ObjectMapper**，
+不装 `JavaTimeModule` 时 `Instant` 会被写成浮点秒数，出问题的位置在反序列化那一刻、离现场很远。
+所以直接验"时间写成 ISO 字符串、能读回、未知字段不炸"。
 
 ## 6. 上生产前请自查
 
