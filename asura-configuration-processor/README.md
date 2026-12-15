@@ -89,13 +89,28 @@ kebab-case 与 camelCase 都能绑（`core-pool-size` / `corePoolSize`），推�
 mvn -pl asura-configuration-processor -am test
 ```
 
-10 条纯单元，1.1 秒：
+24 条纯单元 + 7 条集成，行覆盖 **45/45 = 100%**，分支 8/8。
+
+```bash
+# 单元测试（不起服务器）
+mvn -pl asura-configuration-processor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
+
+# 集成测试（真起 Tomcat，走 application.properties 里的值）
+mvn -pl asura-configuration-processor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
+```
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
 | `PropertiesBindingTest` | 4 | 默认值、kebab-case 覆盖、camelCase 也能绑、线程池参数确实来自绑定结果 |
 | `AsyncTaskConfigTest` | 2 | 任务的线程名带配置前缀、Bean 名固定可注入 |
 | `ConfigurationMetadataTest` | 4 | 元数据里有 `processor.name` 与 `async.task.*` 四个键、类型与默认值正确、两个 group 都注册、描述里没有残留 Javadoc 标签 |
+| `IndexControllerTest` | 2 | `/` 固定问候语、`/getProcessorName` 读的是绑定结果 |
+| `TaskControllerTest` | 9 | count 上下越界各 400、正常返回三条线程名、提交被拒直接上抛、中断（500 且返还中断标记）、执行异常、超时、`/task/pool` 输出绑定值、只用带超时的 `get` |
+| `AsuraConfigurationProcessorApplicationTest` | 3 | 注解与实例化、`@EnableConfigurationProperties` 注册的两个类、`main` 委托 `SpringApplication.run` |
+| `ConfigurationEndpointsIT` | 7 | 配置进 Environment、`/getProcessorName` 是 rock、`/`、`/task/pool` 是 50/60/200/samuro-、`/task/run` 线程名带 samuro-、count=0 是 400、默认 count=3 可跑 |
+
+`TaskControllerTest` 是本轮补的重点：三条失败路径（中断/执行异常/超时）用真线程池几乎造不出来，只能 mock `Future.get` 让它直接抛。
+`ConfigurationEndpointsIT` 覆盖的是"配置文件 → 绑定 → 线程池 → 线程名"这条完整链，最后一步的线程名前缀是线程池参数的最终产物，一眼能看出配置有没有生效。
 
 `ConfigurationMetadataTest` 是这模块的核心测试：元数据没生成时编译和启动都不报错，只有读一眼 JSON 才知道 processor 到底跑没跑。`camelCaseAlsoBinds` 那条是给"`@Value` 抢键"这个问题留的岗——如果哪天有人又加回 `@Value`，绑定会被污染。
 
@@ -106,3 +121,4 @@ mvn -pl asura-configuration-processor -am test
 3. **Javadoc 标签会原样进元数据。** `{@code asura}` 在 IDE 的提示框里就是这七个字符，写 `asura` 才对。
 4. **`@Configuration` 上的 `@ConfigurationProperties` 是老代码的常见写法，不是推荐写法。** 能跑，但绑定时序依赖框架内部顺序。
 5. **模块有 `main` 不一定能 `java -jar`。** 父 POM 只在 `pluginManagement` 里配了 `spring-boot-maven-plugin`，子模块不显式声明就不会 `repackage`，打出来的 jar 没有 `Main-Class`/`Start-Class`。
+6. **`thenReturn(helper())` 里的 helper 不能自带 stubbing。** 写 `when(executor.submit(..)).thenReturn(futureReturning("x"))` 会 `UnfinishedStubbingException`——helper 内部的 `when(...)` 把外层挂断了。先把 future 造成局部变量再传。

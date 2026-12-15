@@ -3196,6 +3196,40 @@ IT 4 条（`ExampleTableFlowIT`）复跑全绿，跑完按固定步骤清理，�
 IT 7 条复跑全绿。本模块**不启任何容器**（真 Tomcat + `TestRestTemplate`，无数据库/中间件），
 仍按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，残留为 0。
 
+#### asura-configuration-processor 补测（1.3.0）：单测 10 → 24 条，行覆盖 24.44% → 100%
+
+原状：10 条单元（`PropertiesBindingTest` 4 + `AsyncTaskConfigTest` 2 + `ConfigurationMetadataTest` 4），
+覆盖 11/45 = 24.44%，分支 0/8。这个模块的测试方向本来就对——元数据 JSON、绑定默认值、`@Value` 抢键都有人在盯。
+空着的是**两个控制器和启动类**：`TaskController` 26 行、8 个分支一行没跑，`IndexController` 5 行、
+启动类 3 行全白。而 `TaskController` 恰好是这个模块里唯一有真实并发逻辑的地方：提交、带超时等待、
+三种失败收尾，全都没被执行过。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 11/45 = 24.44%，分支 0/8 → **45/45 = 100%，分支 8/8** |
+| 主代码改动 | 无（只补测试）。`pom.xml` 补 `spring-boot-restclient` + `spring-boot-resttestclient`（test 作用域），供 IT 走真实 HTTP |
+| 新增测试类 | `controller/IndexControllerTest`(2)、`controller/TaskControllerTest`(9)、`AsuraConfigurationProcessorApplicationTest`(3)、`ConfigurationEndpointsIT`(7) |
+| 扩写 | 无 |
+| 未覆盖 | 无 |
+
+`TaskControllerTest` 的思路值得记：三条失败路径全部靠 mock `Future` 让 `get(5, SECONDS)` 抛异常。
+真线程池里"执行超时"要么真等 5 秒、要么把池配成不可能的超时；"中断"更是要求调用线程恰好被中断。
+mock 之后三条路径都是毫秒级、可重复的。
+
+踩坑：
+
+1. **`thenReturn(helper())` 第三次踩同一坑。** `futureReturning("x")` 内部有 `when(...).thenReturn(...)`，
+   写进 `when(executor.submit(..)).thenReturn(futureReturning("x"))` 直接 `UnfinishedStubbingException`。
+   四个用例一次性全红，原因都是一个：helper 必须先造变量再传。
+2. **中断分支必须断言中断标记被返还，且测试自己清掉。** 控制器里 `Thread.currentThread().interrupt()` 之后返回 500，
+   断言 `isInterrupted()` 为真；`@AfterEach` 里 `Thread.interrupted()` 清标记——否则同 JVM 里后续用例会莫名拿到中断状态。
+3. **`verify(future, never()).get()` 是这条接口的护栏。** 无参 `Future.get()` 会无限阻塞，
+   在 Web 请求线程上等于挂死 Tomcat 线程。用"只用带超时的 get"这条断言把行为钉住，比写在注释里有用。
+4. **IT 里断言线程名前缀，是"配置生效"最直观的证据。** `/task/pool` 只能证明属性读到了，
+   `/task/run` 返回的 `samuro-1` 才说明整个线程池是照配置建出来的。
+
+IT 7 条（`ConfigurationEndpointsIT`）复跑全绿。本模块不启容器，仍按固定步骤清理，残留为 0。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，
