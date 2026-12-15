@@ -3428,6 +3428,49 @@ IT 9 条复跑全绿（无容器：`spring.data.redis.port=1` 制造 Redis 不�
 IT 8 条复跑全绿（无容器：两个 `@SpringBootTest` 走 `RANDOM_PORT` 真起 Tomcat，但不需要外部依赖），
 跑完按固定步骤清 testcontainers 容器（本轮清掉 2 个历史残留），当前残留 0，用户 19 个业务容器未动。
 
+#### asura-admin 补测（1.3.0）：单测 0 → 20 条，行覆盖 0% → 100%
+
+原状：**一条单测都没有**，只有 `AdminServerSecurityIT`(4) 与 `AdminClientRegistrationIT`(4) 两个 IT。
+单测阶段 `verify -Pcoverage` 直接 `Skipping JaCoCo execution due to missing execution data file`。
+35 行主代码里真正有风险的是两条 SecurityFilterChain 和两个 `main()`——它们全靠 IT 顺带覆盖，
+而 IT 一旦为了跑得快被裁掉，这些配置就再没人验。
+
+| 口径变化 | 说明 |
+| --- | --- |
+| 单测 0 → 20 | 新增 5 个测试类，其中 2 个是 `@SpringBootTest(MOCK)` + MockMvc，3 个是纯单测 |
+| 行覆盖 0% → 35/35 = 100% | 本模块无分支 |
+| 集成 8 条不变 | 两个 IT 复跑全绿 |
+
+| 新增测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `server/config/AdminServerSecurityConfigTest` | 8 | 401/200/密码错、health 与静态资源放行、`POST /instances` 免 CSRF、子路径不绕过 |
+| `client/config/ClientSecurityConfigTest` | 4 | 匿名读 `/api/**` 与 `/actuator/metrics` 200、CSRF 已关、`/instances` 404 |
+| `client/AsuraAdminClientApplicationTest` | 3 | 无 `@EnableAdminServer`、排除 `UserDetailsServiceAutoConfiguration`、`client` profile |
+| `server/AsuraAdminServerApplicationTest` | 2 | `@EnableAdminServer`、`server` profile |
+| `client/controller/DemoControllerTest` | 3 | 返回值、计数器全名与描述、record 值语义 |
+
+pom 补两个 test 依赖：`spring-boot-webmvc-test`（Boot 4 里 `@AutoConfigureMockMvc` 在这里）
+与 `spring-security-test`（`httpBasic()`/`csrf()` 请求后处理）。主代码零改动。
+
+未覆盖：无。
+
+踩坑：
+
+1. **`formLogin` 让"匿名 401"变成"匿名 200"。** 不带 `Accept: application/json` 时请求被重定向到登录页，
+   MockMvc/TestRestTemplate 跟随重定向后拿到 200——这条在 IT 里已经踩过一次，单测同样要带 Accept。
+2. **`mockConstruction` 里 `context.arguments()` 拿到的是 `Class<?>[]`。** `new SpringApplication(X.class)`
+   是可变参数构造器，`arguments()` 里只有一个元素，而那个元素是 `Class[]{X}`；
+   直接 `assertThat(context.arguments()).containsExactly(X.class)` 会编译失败（泛型 capture），
+   强转成 `(Object)` 又会在运行时得到 `[X]` 与 `X` 不等的失败。
+3. **`POST /instances` 缺 `healthUrl` 会 400。** 想验"免 CSRF"，请求体必须带 `healthUrl`，
+   否则拿到的是 `IllegalArgumentException: 'healthUrl' must not be empty`，与 CSRF 无关，容易误判成配置没生效。
+4. **`@SpringBootTest` 起被监控端必须关掉 `spring.boot.admin.client.enabled`。** 不关的话
+   每次上下文启动都会去连 8158 打一堆连接失败日志，单测从 3 秒变 10 秒。
+
+IT 8 条复跑全绿（无容器：`AdminClientRegistrationIT` 在同一 JVM 真起两个上下文），
+跑完按固定步骤清 testcontainers 容器，残留 0；用户业务容器未动（`yichen-postgres` 是自身退出，
+仍以 `Exited (0)` 留在 `docker ps -a` 里，无 testcontainers 标签）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

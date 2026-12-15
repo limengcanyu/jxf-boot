@@ -120,18 +120,33 @@ org.asura.admin.client
 
 ## 7. 测试
 
-`mvn -B -pl asura-admin -am verify -Pintegration`，8 条，全部是集成测试
-（这个模块没有能脱离 Spring 测的东西，`mvn test` 是 0 条）。
+```bash
+mvn -B -pl asura-admin -am test                  # 20 条单测
+mvn -B -pl asura-admin -am verify -Pintegration  # + 8 条集成
+```
 
-`AdminServerSecurityIT`（4 条）：匿名读 `/instances` 401、匿名打开首页看不到控制台、
-密码错误 401、带凭据读到空数组。
+单测（MockMvc，不起真端口）：
 
-`AdminClientRegistrationIT`（4 条）：在同一 JVM 里真起两个上下文，监控端用随机端口，
-被监控端指过去，然后断言——注册成功且状态 UP、上报的端点只有白名单那四个、
-被监控端自身没有 `/instances` 和首页、业务接口可访问。
+| 测试 | 条数 | 测什么 |
+| --- | --- | --- |
+| `AdminServerSecurityConfigTest` | 8 | 匿名读 `/instances` 401、带凭据 200、密码错 401、`/actuator/health` 匿名 200、静态资源放行（不是 401/403）、`POST /instances` 不带 CSRF token 不被 403、带 token 也能过、`/instances/xxx` 不能绕过认证 |
+| `ClientSecurityConfigTest` | 4 | 匿名访问 `/api/**` 与 `/actuator/metrics` 都是 200、无 token 的 POST 不是 403（CSRF 已关）、`/instances` 是 404（被监控端不是监控端） |
+| `AsuraAdminClientApplicationTest` | 3 | 没有 `@EnableAdminServer`、排除 `UserDetailsServiceAutoConfiguration`、`main` 固定加 `client` profile |
+| `AsuraAdminServerApplicationTest` | 2 | `@EnableAdminServer` 存在、`main` 固定加 `server` profile |
+| `DemoControllerTest` | 3 | 返回值、计数器名字与描述、`Greeting` 的值语义 |
 
-第二条断言是这个模块最值钱的一条：`assertThat(ids).doesNotContain("beans", "env", "threaddump")`。
-把 `exposure.include` 改成 `*` 会立刻红。
+集成（真端口，两个上下文同一 JVM）：
+
+| 测试 | 条数 | 测什么 |
+| --- | --- | --- |
+| `AdminServerSecurityIT` | 4 | 匿名读 `/instances` 401、匿名看不到控制台、密码错 401、带凭据读到空数组 |
+| `AdminClientRegistrationIT` | 4 | 真起监控端 + 被监控端：注册成功且 UP、上报端点只有白名单四项、被监控端自身没有 `/instances` 与首页、业务接口可访问 |
+
+单测用 `MockMvc` 而不是再起一个 `RANDOM_PORT`：两条 filter chain 的差异（放行哪些路径、免不免 CSRF）
+用 MockMvc 一条请求就能验，比起真容器快一个数量级；真端口的连通性由两个 IT 负责。
+
+`AdminClientRegistrationIT.onlyWhitelistedEndpointsArePublished` 是这组里最值钱的一条：
+`assertThat(ids).doesNotContain("beans", "env", "threaddump")`——把 `exposure.include` 改成 `*` 会立刻红。
 
 ## 8. 踩过的坑
 

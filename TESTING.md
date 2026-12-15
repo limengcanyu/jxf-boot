@@ -291,6 +291,17 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-admin`：已整改完成（第二轮，1.3.0），20 条单元（行覆盖 35/35 = 100%，本模块无分支）+ 8 条集成（无容器，两个进程/RANDOM_PORT）。
+  可作**"安全配置怎么测"**的参考样例：SecurityFilterChain 是声明式配置，最容易写成"能登录就行"，
+  但真正会出事的是四处细节，每条都要单独钉——①匿名读 `/instances` 是 **401 而不是 302**
+  （配了 `formLogin` 之后浏览器类请求会被重定向到登录页，测试客户端跟一圈拿到 200 的登录页，
+  看起来"匿名也能访问"；请求必须带 `Accept: application/json`）；②`POST /instances` 必须免 CSRF，
+  否则被监控端带自己的凭据注册时直接 403，实例永远不上线；③静态资源必须放行，
+  登录页自己也要加载 js/css；④子路径 `/instances/xxx` 不能绕过 `anyRequest().authenticated()`。
+  被监控端那条 `permitAll` 链更隐蔽：注册成功、状态显示 UP，但控制台只有一个 `health` 端点——
+  因为 `/actuator` 索引是 401，所以断言必须落在"**未认证**也能读 `/actuator/metrics`"上。
+  另外两个启动类的 `main` 用 `mockConstruction(SpringApplication.class)` 验，
+  重点是 `setAdditionalProfiles("server"/"client")` 这一句：少了它 yml 里的端口与暴露策略全不生效。
 - `asura-monitor`：已整改完成（第二轮，1.3.0），15 条单元（行覆盖 33/33 = 100%，本模块无分支）+ 8 条集成（无容器，两个 profile 起两个上下文）。
   可作**"指标与健康检查怎么测"**的参考样例：这个模块最容易写成"端点能打开就算过"，但真正会出错的是
   ①**tag 拼错**（`type=company` 写成 `type=Company` 后 Prometheus 查询全部落空，接口照常 200）——

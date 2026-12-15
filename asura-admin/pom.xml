@@ -54,6 +54,18 @@
             <artifactId>spring-boot-resttestclient</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- 单测阶段用 MockMvc 验两条 SecurityFilterChain；Boot 4 里 @AutoConfigureMockMvc
+             在 spring-boot-webmvc-test，httpBasic()/csrf() 这几个请求后处理在 spring-security-test -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-test</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
