@@ -13,7 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
  * 后面再 {@link DataSourceContext#runWith} 切到订单库，MyBatis/JdbcTemplate 走的仍是
  * 已绑定的那条用户库连接，于是 SQL 打到用户库上——表不存在，直接报错。
  *
- * <p>这个类只被 {@code CrossDatabaseTransactionIT} 调用，用来把“事务内切库无效”变成可断言的测试。
+ * <p>这个类只被 {@code OrderTransactionIT} 调用，用来把“事务内切库无效”变成可断言的测试。
  */
 @Service
 public class CrossDatabaseTxDemo {

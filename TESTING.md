@@ -291,6 +291,15 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第二轮，1.3.0），107 条单元（行 430/430 = 100%，分支 80/80 = 100%）+ 29 条 IT（三个真 MySQL 8.4 容器）。
+  基线 101 条、行 421/422、分支 75/80：缺的 1 行是入口类的默认构造器（`main` 是静态方法，类从没被实例化过），
+  缺的 4 条分支全在 domain 的 `x == null || x.isBlank()` 上——测试只喂了 `""` 与 `" "`，`null` 一侧没走过。
+  补 null 入参时逼出三个真缺陷：① `Order.create` 把 `totalOf(items)` 当构造器实参，实参先于构造器求值，
+  `items = null` 抛的是 NPE 而不是"订单至少需要一个订单行"；改成传 `amount = null`，让构造器（它本来就会算金额）做唯一校验点。
+  ② `OrderPlacementService.place` 的补偿没有独立 `try/catch`，补偿再抛会把原始失败原因替换掉；改成 `addSuppressed` 并打 error 日志。
+  ③ `OrderService.create` 的"先查有没有"挡不住并发，唯一索引抛出的 `DuplicateKeyException` 不翻译就是 500；现在翻成 409。
+  踩坑：void 方法只能用 `doThrow(...).when(mock).voidMethod()` 打桩；`assertThat(throwable.getSuppressed())` 落到 `ObjectArrayAssert`，
+  没有 `singleElement()`，要先 `hasSize(1)` 再取下标。
 - `asura-mybatis-plus`：已整改完成（第二轮，1.3.0），119 条单元（行 437/437 = 100%，分支 88/88 = 100%）+ 14 条 IT（真 MySQL 容器）。
   基线 116 条、行 437/437、分支 82/88——行覆盖早就满了，缺的 6 条分支全是"null / 全空白入参"：`User.register` 的 null 用户名与 null 邮箱、
   `Address.create` 的 null 收货人、过滤器里 `X-Operator-Name` 传全空白、`UserMapper` 的物理 `DELETE` 语句、`search` 传全空白关键字。

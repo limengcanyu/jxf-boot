@@ -47,8 +47,25 @@ public class OrderPlacementService {
             return orderService.create(command);
         } catch (RuntimeException e) {
             log.warn("订单写入失败，回滚用户 {} 的下单计数：{}", user.username(), e.getMessage());
-            userService.decrementOrderCount(user.id());
+            compensate(user, e);
             throw e;
+        }
+    }
+
+    /**
+     * 补偿用户计数。
+     *
+     * <p>补偿自己也会失败（用户库连不上、行被删）。那时代码里不能再让它冒出去：冒出去就把
+     * “订单为什么没建成”换成了“补偿为什么失败”，调用方拿到的错误和真实原因无关。
+     * 这里把补偿异常挂到原异常的 suppressed 上，原始异常继续抛出。
+     */
+    private void compensate(User user, RuntimeException failure) {
+        try {
+            userService.decrementOrderCount(user.id());
+        } catch (RuntimeException compensationFailure) {
+            failure.addSuppressed(compensationFailure);
+            log.error("补偿用户 {} 的下单计数失败，需要人工或重试队列介入", user.username(),
+                    compensationFailure);
         }
     }
 }

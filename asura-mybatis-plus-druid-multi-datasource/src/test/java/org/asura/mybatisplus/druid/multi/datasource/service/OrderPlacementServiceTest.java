@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -89,6 +90,33 @@ class OrderPlacementServiceTest {
         verify(userService, never()).incrementOrderCount(any());
         verify(userService, never()).decrementOrderCount(any());
         verify(orderService, never()).create(any());
+    }
+
+    @Test
+    @DisplayName("补偿自己也失败时，抛给上层的仍是订单写入的那个异常")
+    void compensationFailureDoesNotMaskOriginalError() {
+        when(userService.require(1L)).thenReturn(USER);
+        when(companyService.require(2L)).thenReturn(COMPANY);
+        OrderWriteFailed original = new OrderWriteFailed("订单库不可用");
+        when(orderService.create(COMMAND)).thenThrow(original);
+        // decrementOrderCount 是 void，只能用 doThrow 打桩
+        doThrow(new IllegalStateException("用户库也挂了")).when(userService).decrementOrderCount(1L);
+
+        // 如果补偿异常直接往上冒，调用方看到的是“用户库挂了”，与订单没建成这个事实无关
+        assertThatThrownBy(() -> service.place(COMMAND)).isSameAs(original);
+
+        assertThat(original.getSuppressed()).hasSize(1);
+        assertThat(original.getSuppressed()[0])
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("用户库也挂了");
+    }
+
+    /** 用一个具体子类代表“订单库写失败”，非业务的 RuntimeException 也行。 */
+    private static final class OrderWriteFailed extends RuntimeException {
+
+        OrderWriteFailed(String message) {
+            super(message);
+        }
     }
 
 }

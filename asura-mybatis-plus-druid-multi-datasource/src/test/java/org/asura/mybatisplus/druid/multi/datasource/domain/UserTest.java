@@ -28,6 +28,14 @@ class UserTest {
     }
 
     @Test
+    void rejectsNullUsername() {
+        // 全空白与 null 是两条不同的分支：只判 null 会把 " " 放进来，只判 isBlank 会 NPE
+        assertThatThrownBy(() -> new User(1L, null, "爱丽丝", 0, Instant.EPOCH))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("username");
+    }
+
+    @Test
     void rejectsNegativeOrderCount() {
         assertThatThrownBy(() -> new User(1L, "alice", "爱丽丝", -1, Instant.EPOCH))
                 .isInstanceOf(IllegalArgumentException.class)

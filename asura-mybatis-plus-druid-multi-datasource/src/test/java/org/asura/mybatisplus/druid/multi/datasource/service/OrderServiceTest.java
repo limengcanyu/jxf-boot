@@ -15,6 +15,7 @@ import org.asura.mybatisplus.druid.multi.datasource.service.dto.CreateOrderComma
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DuplicateKeyException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -63,6 +64,20 @@ class OrderServiceTest {
                 .hasMessageContaining("订单号已存在");
 
         verify(repository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("预检查漏过去、被唯一索引拦下时仍然是 409，不是 500")
+    void duplicateKeyFromUniqueIndexAlsoConflicts() {
+        // 两个请求同时通过预检查的窗口：save 打到 uk_t_order_order_no 抛 DuplicateKeyException，
+        // 不翻译的话冒到 Controller 就是 500，调用方会当服务故障重试
+        when(repository.findByOrderNo("SO-3")).thenReturn(Optional.empty());
+        when(repository.save(any(Order.class)))
+                .thenThrow(new DuplicateKeyException("Duplicate entry 'SO-3' for key 'uk_t_order_order_no'"));
+
+        assertThatThrownBy(() -> service.create(new CreateOrderCommand("SO-3", 1L, 2L, ITEMS)))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("订单号已存在：SO-3");
     }
 
     @Test

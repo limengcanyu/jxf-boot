@@ -4038,6 +4038,31 @@ IT 起 mysql:8.4 容器，跑完执行固定清理（`label=org.testcontainers=t
 **验证**：119 条单元 + 14 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
 IT 起 mysql:8.4 容器，跑完执行固定清理（只清 `label=org.testcontainers=true`），确认容器数为 0，用户自己的容器未动。
 
+### 4.6.9 asura-mybatis-plus-druid-multi-datasource：补 null 入参，两处"异常被换掉"的真缺陷（第二轮）
+
+**结论：107 条单元 + 29 条 IT（三个真实 MySQL 8.4 容器），行 430/430、分支 80/80 全部覆盖。**
+
+基线 101 条、行 421/422、分支 75/80。缺的 1 行是入口类的默认构造器（只有 `main` 被调用，类从没被实例化），
+缺的 4 条分支全在 domain 校验的 `x == null || x.isBlank()` 上：测试都只喂了 `""` / `" "`，`null` 一侧没走过。
+这类分支看着像凑数，实际是"只判 null 会在空白上放行、只判空白会在 null 上 NPE"，两条都得钉住。
+
+**这一轮真正的增量是三个缺陷，都由补测逼出来：**
+
+1. `Order.create(...)` 把 `totalOf(items)` 当构造器实参传。实参先于构造器求值，`items = null` 时抛的是
+   `totalOf` 里的 NPE，构造器里那句"订单至少需要一个订单行"永远没机会执行。
+   改成传 `amount = null`——构造器本来就会用订单行算金额——校验点收回构造器一处，顺带去掉重复校验带来的死分支。
+2. `OrderPlacementService.place()` 的补偿没有自己的 `try/catch`：补偿再抛就把"订单为什么没建成"换成了
+   "补偿为什么失败"，调用方拿到的错误和真实原因无关。现在补偿异常挂 `addSuppressed` 到原异常上并打 error 日志。
+3. `OrderService.create` 的"先查有没有"只挡住先到的那一个；并发下真正拦住的是 `uk_t_order_order_no`，
+   抛 `DuplicateKeyException` → 不翻译就是 **500**，调用方会当服务故障重试。现在 catch 成 409。
+
+**踩坑**：`decrementOrderCount` 是 void，只能用 `doThrow(...).when(mock).voidMethod()` 打桩，
+写 `when(mock.voidMethod()).thenThrow(...)` 是编译期错误；`Mockito.assertThat(throwable.getSuppressed())`
+落到 `ObjectArrayAssert`，没有 `singleElement()`，得先 `hasSize(1)` 再取下标断言。
+
+**验证**：107 条单元 + 29 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
+IT 起三个 `mysql:8.4` 容器，跑完执行固定清理（只清 `label=org.testcontainers=true`，连续三轮），确认容器数为 0，用户自己的 20 个容器未动。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

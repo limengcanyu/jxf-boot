@@ -137,7 +137,7 @@ RoutingDataSource.getConnection()  ← 读上下文，返回用户库连接
   try:
     写订单 + 订单行（订单库，独立事务）      // 失败则抛
   catch:
-    用户下单计数 -1（补偿）                  // 同步补偿
+    用户下单计数 -1（补偿）                  // 同步补偿，自己失败时挂 suppressed，不盖原异常
     rethrow
 ```
 
@@ -165,27 +165,37 @@ RoutingDataSource.getConnection()  ← 读上下文，返回用户库连接
 6. **乐观锁要带版本号。** `updateById` 的实体必须 `setVersion(当前版本)`，
    否则 `OptimisticLockerInnerInterceptor` 拼不出 `where version = ?`，等于没锁。
 7. **分页方言不能靠自动探测。** 多数据源下探测只会拿默认库，必须显式 `new PaginationInnerInterceptor(DbType.MYSQL)`。
+8. **补偿失败不能盖掉原始异常。** `place()` 里补偿写成 `catch { compensate(); throw e; }` 时，
+   补偿自己再抛（用户库连不上、行被删）就把“订单为什么没建成”换成了“补偿为什么失败”，
+   调用方拿到的错误和真实原因无关。现在补偿单独 `try/catch`，异常挂到原异常的 `getSuppressed()` 上。
+9. **构造器的实参在校验之前求值。** `Order.create()` 原先写 `new Order(..., totalOf(items), ...)`，
+   `items = null` 时 `totalOf` 先跑，抛的是 NPE，上层永远看不到“订单至少需要一个订单行”这个原因。
+   改成传 `amount = null` 让构造器自己算（它本来就会算），校验点回到构造器一处。
+10. **“先查有没有”挡不住并发，唯一索引才是兜底，而且必须翻成 409。**
+    `create` 的预检查只挡住先到的那一个；两个请求同时通过时，真正拦住的是 `uk_t_order_order_no`，
+    抛出来的是 `DuplicateKeyException`。不翻译的话冒到 Controller 是 **500**，调用方会当服务故障重试。
+    现在 catch 成 `ConflictException`（409）。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（101 条，不连数据库）
+# 单元测试（107 条，不连数据库）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（29 条，起真实 MySQL 容器 / Spring / 真实 HTTP）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单测行覆盖 **421/422 = 99.76%**（`verify -Pcoverage`，排除 `*IT`）。
+单测行覆盖 **430/430 = 100%**，分支 **80/80 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
 
 | 测试 | 条数 | 覆盖 |
 | --- | --- | --- |
 | `DataSourceContextTest` | 5 | 栈式进出、异常路径也恢复、空栈 poll 无害 |
-| `OrderItemTest` / `OrderTest` / `UserTest` | 13 | 金额计算与归一、金额不符、空订单行、取消幂等、字段校验 |
+| `OrderItemTest` / `OrderTest` / `UserTest` | 16 | 金额计算与归一、金额不符、空/null 订单行、取消幂等、null 与空白的字段校验（两条分支都要走） |
 | `MultiDataSourceRoutingIT` | 5 | 三库各读各的、订单聚合带订单行、上下文用完即清、嵌套调用回到外层库 |
 | `OrderPlacementIT` | 4 | 成功下单、单号重复触发补偿、用户/公司不存在时零副作用 |
 | `OrderTransactionIT` | 3 | 事务内切库打到绑定连接、整段回滚、取消幂等且版本自增 |
-| `OrderApiIT` | 11 | 三库读、跨库 detail、201+Location、409/400/404、取消幂等 |
+| `OrderApiIT` | 13 | 三库读、跨库 detail、201+Location、409/400/404、取消幂等 |
 | `DataSourceInitializerIT` | 3 | 逐库建表+种子计数、三库隔离（公司库查 `t_user` 报错）、重复执行幂等 |
 | `AsuraDruidMultiDatasourceApplicationIT` | 1 | 真实 MySQL 下上下文可起、`@Primary` 是路由数据源 |
 
@@ -195,7 +205,7 @@ Docker 不可用时整类跳过；每个 IT 类再通过 `asura.test.dataset=<�
 
 ## 8. 上生产前要补的
 
-- **补偿要能重试。** 当前是同步补偿，补偿本身失败就丢了。生产要落本地消息表/重试队列，并加对账任务。
+- **补偿要能重试。** 当前是同步补偿，补偿失败只挂 `suppressed` 并打 error 日志，等于丢了。生产要落本地消息表/重试队列，并加对账任务。
 - **只读查询也应显式声明库。** 现在靠 `@UseDataSource`，漏标就会落到默认库；可以把默认库设成“禁止业务写入”的库，漏标直接报错。
 - **连接池按库分别调参。** 三个池的 `max-active` 要按各自 QPS 给，不能一个模板套三个库。
 - **监控。** 要给每个 `DruidDataSource` 配 `filters=stat` 并注册 `StatViewServlet` 才能看到池指标，

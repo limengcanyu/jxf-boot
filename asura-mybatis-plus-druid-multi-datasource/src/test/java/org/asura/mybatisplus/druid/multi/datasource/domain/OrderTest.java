@@ -68,6 +68,18 @@ class OrderTest {
     }
 
     @Test
+    void rejectsNullOrderNoAndNullItems() {
+        assertThatThrownBy(() -> Order.create(null, 1L, 2L, items()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("orderNo");
+
+        // null 与空列表是两条分支：只判 isEmpty 会在 null 上 NPE
+        assertThatThrownBy(() -> Order.create("SO-1", 1L, 2L, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("订单行");
+    }
+
+    @Test
     void rejectsMissingUserOrCompany() {
         assertThatThrownBy(() -> Order.create("SO-1", null, 2L, items()))
                 .isInstanceOf(IllegalArgumentException.class)

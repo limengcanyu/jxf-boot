@@ -53,9 +53,13 @@ public record Order(Long id,
 
     /**
      * 新建订单，金额由订单行算出，不信任调用方传的值。
+     *
+     * <p>这里传 {@code amount = null} 而不是 {@code totalOf(items)}：后者是构造器的实参，
+     * 会先于构造器的校验求值，items 为 null 时抛出去的是 {@code totalOf} 里的 NPE，
+     * 上层拿不到“订单行不能为空”这个可读原因。构造器内部本来就会用订单行算金额。
      */
     public static Order create(String orderNo, Long userId, Long companyId, List<OrderItem> items) {
-        return new Order(null, orderNo, userId, companyId, totalOf(items), OrderStatus.CREATED,
+        return new Order(null, orderNo, userId, companyId, null, OrderStatus.CREATED,
                 items, Instant.now(), null);
     }
 

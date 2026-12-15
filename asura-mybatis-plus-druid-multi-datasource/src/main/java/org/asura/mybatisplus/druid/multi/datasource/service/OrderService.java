@@ -9,6 +9,7 @@ import org.asura.mybatisplus.druid.multi.datasource.domain.repository.OrderRepos
 import org.asura.mybatisplus.druid.multi.datasource.service.dto.CreateOrderCommand;
 import org.asura.mybatisplus.druid.multi.datasource.exception.ConflictException;
 import org.asura.mybatisplus.druid.multi.datasource.exception.ResourceNotFoundException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,8 +46,14 @@ public class OrderService {
         if (orderRepository.findByOrderNo(command.orderNo()).isPresent()) {
             throw new ConflictException("订单号已存在：" + command.orderNo());
         }
-        return orderRepository.save(Order.create(command.orderNo(), command.userId(),
-                command.companyId(), command.items()));
+        try {
+            return orderRepository.save(Order.create(command.orderNo(), command.userId(),
+                    command.companyId(), command.items()));
+        } catch (DuplicateKeyException e) {
+            // 预检查只挡住先到的那一个：两个请求同时通过预检查时，真正兜底的是 uk_t_order_order_no。
+            // 不翻译的话这里冒出去的是 DuplicateKeyException，上层会当 500 返回，调用方会重试。
+            throw new ConflictException("订单号已存在：" + command.orderNo());
+        }
     }
 
     /**

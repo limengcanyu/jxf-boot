@@ -43,4 +43,16 @@ class OrderItemTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("productName");
     }
+
+    @Test
+    void rejectsNullProductNameAndNullPrice() {
+        assertThatThrownBy(() -> new OrderItem(null, 1, BigDecimal.ONE))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("productName");
+
+        // null 与“负数”是两条分支：只判 signum 会在 null 上 NPE
+        assertThatThrownBy(() -> new OrderItem("键盘", 1, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("price");
+    }
 }

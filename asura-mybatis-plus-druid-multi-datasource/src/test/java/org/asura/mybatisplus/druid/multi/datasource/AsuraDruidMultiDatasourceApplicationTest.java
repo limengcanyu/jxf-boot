@@ -4,6 +4,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * 启动入口。
@@ -13,6 +16,14 @@ import org.springframework.boot.SpringApplication;
  * 纯单测覆盖这行胶水代码。
  */
 class AsuraDruidMultiDatasourceApplicationTest {
+
+    @Test
+    void isSpringBootApplicationAndInstantiable() {
+        assertThat(AsuraDruidMultiDatasourceApplication.class
+                .isAnnotationPresent(SpringBootApplication.class)).isTrue();
+        // 类声明行上的默认构造器只有真的实例化一次才会被覆盖
+        assertThat(new AsuraDruidMultiDatasourceApplication()).isNotNull();
+    }
 
     @Test
     void mainDelegatesToSpringApplication() {
