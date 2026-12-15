@@ -291,6 +291,17 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-ai-alibaba`：已整改完成（第二轮，1.3.0），161 条单元（行覆盖 659/659 = 100%，分支 336/336）+ 9 条集成（无容器，靠不可达 Redis 端口模拟外部依赖缺失）。
+  可作**"依赖外部 API Key 的模块怎么测"**的参考样例：整个模块的价值在"没 Key 时到底发生什么"，
+  所以断言必须钉在降级行为上，而不是"接口有返回"。关键点：①`ResilientStore` 的三态（Redis 成功 / Redis 抛异常 → **永久**降级 / 纯内存）
+  用 mock 的 `StringRedisTemplate` + `RedisConnection.ping()` 全部走到，其中"抛异常之后数据还能落回内存"必须验，
+  否则降级只是一句空话；②`ChatServiceImpl` 的 `prompt().system().user().call().chatResponse()` 五段链全用 mock 接起来，
+  单独钉住"Builder 创建失败时回落 `ChatModel`""两者都失败 → 503 而不是 500"——因为 `ObjectProvider.getIfAvailable()`
+  在 bean 创建失败时是抛异常，这条 500 只在真实启动里出现；③`ImageController`/`SpeechController` 只测 501 是测不全的，
+  异常从 mock 里抛出时 JaCoCo 的探针在 `return` 之后，代码行仍显示未覆盖，必须再补一条"service 正常返回、响应原样透出"。
+  主代码两处改动都是删不可达分支：`VectorStoreServiceImpl.normalize()` 的 `cleaned.isEmpty()` 三元、
+  `AgentServiceImpl.extractExpression()` 的 `length() <= 1` 判断（正则最短匹配就是 `1+1`）、
+  `ResilientStore.fallback()` 的 `type == REDIS` 复检（调用点只在 `catch` 里，进 catch 时必然是 REDIS）。
 - `asura-mongodb`：已整改完成，39 条单元（本轮新增 11 条，行覆盖 118/118 = 100%，分支 16/16）+ 12 条集成（Testcontainers `mongo:7` **单节点副本集**）。
   可作**"存储形态怎么测"**的参考样例：金额是不是 Decimal128、有没有多写 `_class`，用仓储查回来永远是"对的"，
   必须查原始 BSON（`mongoTemplate.getCollection("product").find().first()`）或者直接拿 `MappingMongoConverter.write(product, new Document())` 看产出。

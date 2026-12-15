@@ -14,12 +14,14 @@ import tools.jackson.databind.ObjectMapper;
 
 class MemoryServiceImplTest {
 
+    private ResilientStore store;
     private MemoryServiceImpl memoryService;
 
     @BeforeEach
     void setUp() {
+        store = new ResilientStore(null);
         memoryService = new MemoryServiceImpl(
-                new ResilientStore(null),
+                store,
                 new ObjectMapper(),
                 new AiProperties("test", new AiProperties.Memory(5), new AiProperties.Vector(64)));
     }
@@ -97,5 +99,36 @@ class MemoryServiceImplTest {
     @DisplayName("没有 Redis 时存储类型是 MEMORY")
     void reportsStorageType() {
         assertThat(memoryService.storageType()).isEqualTo("MEMORY");
+    }
+
+    @Test
+    @DisplayName("会话 ID 为空或内容是 null 时静默跳过，不写脏记录")
+    void skipsInvalidWrites() {
+        memoryService.save(null, ConversationMemory.ROLE_USER, "内容");
+        memoryService.save("  ", ConversationMemory.ROLE_USER, "内容");
+        memoryService.save("c1", ConversationMemory.ROLE_USER, null);
+
+        assertThat(memoryService.getHistory("c1", 10)).isEmpty();
+        assertThat(memoryService.delete(null)).isFalse();
+        assertThat(memoryService.delete("  ")).isFalse();
+    }
+
+    @Test
+    @DisplayName("存储里混进坏 JSON 时跳过该条，其余记录照常返回")
+    void skipsCorruptedRecords() {
+        memoryService.save("c1", ConversationMemory.ROLE_USER, "正常的一条");
+        // 直接往底层存储塞一条不是 JSON 的记录，模拟历史数据/手工改库
+        store.pushList("asura:memory:c1", "{not-json");
+
+        List<ConversationMemory> history = memoryService.getHistory("c1", 10);
+
+        assertThat(history).extracting(ConversationMemory::content).containsExactly("正常的一条");
+    }
+
+    @Test
+    @DisplayName("会话 ID 只有空白字符时也直接返回空，不去拼 asura:memory:   这种脏 key")
+    void blankConversationIdReturnsEmpty() {
+        memoryService.save("   ", ConversationMemory.ROLE_USER, "不该落库");
+        assertThat(memoryService.getHistory("   ", 10)).isEmpty();
     }
 }

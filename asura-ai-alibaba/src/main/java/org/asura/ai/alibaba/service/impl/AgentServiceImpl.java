@@ -149,10 +149,8 @@ public class AgentServiceImpl implements AgentService {
         Matcher matcher = EXPRESSION.matcher(sanitized);
         String best = null;
         while (matcher.find()) {
+            // EXPRESSION 最短匹配是 "1+1"（三个字符），不需要再挡长度过短的候选
             String candidate = matcher.group().trim();
-            if (candidate.length() <= 1) {
-                continue;
-            }
             if (best == null || candidate.length() > best.length()) {
                 best = candidate;
             }

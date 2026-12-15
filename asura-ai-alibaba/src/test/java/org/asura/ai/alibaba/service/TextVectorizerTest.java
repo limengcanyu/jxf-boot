@@ -75,4 +75,17 @@ class TextVectorizerTest {
         assertThat(TextVectorizer.vectorize("x", 16)).hasSize(16);
         assertThat(CosineSimilarity.of(TextVectorizer.vectorize("x", 16), TextVectorizer.vectorize("x", 32))).isZero();
     }
+
+    @Test
+    @DisplayName("null 与空白文本切出空 token 列表")
+    void tokenizesNothingForBlank() {
+        assertThat(TextVectorizer.tokenize(null)).isEmpty();
+        assertThat(TextVectorizer.tokenize("   ")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("英文词遇到中文边界就截断，不会把两种字符粘成一个 token")
+    void latinRunStopsAtCjk() {
+        assertThat(TextVectorizer.tokenize("ai北京")).containsExactly("ai", "北", "北京", "京");
+    }
 }

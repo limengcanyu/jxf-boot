@@ -6,6 +6,7 @@ import java.util.List;
 
 import org.asura.ai.alibaba.config.AiProperties;
 import org.asura.ai.alibaba.entity.VectorDocument;
+import org.assertj.core.data.Offset;
 import org.asura.ai.alibaba.entity.VectorMatch;
 import org.asura.ai.alibaba.service.ResilientStore;
 import org.asura.ai.alibaba.service.TextVectorizer;
@@ -16,12 +17,14 @@ import tools.jackson.databind.ObjectMapper;
 
 class VectorStoreServiceImplTest {
 
+    private ResilientStore kv;
     private VectorStoreServiceImpl store;
 
     @BeforeEach
     void setUp() {
         AiProperties properties = new AiProperties("test", null, new AiProperties.Vector(128));
-        store = new VectorStoreServiceImpl(new ResilientStore(null), new ObjectMapper(), properties);
+        kv = new ResilientStore(null);
+        store = new VectorStoreServiceImpl(kv, new ObjectMapper(), properties);
         store.addDocuments("default", List.of(
                 document("北京今天天气晴，气温 25 度"),
                 document("上海明天有雨，记得带伞"),
@@ -105,7 +108,106 @@ class VectorStoreServiceImplTest {
                 .isCloseTo(1.0, org.assertj.core.data.Offset.offset(1e-9));
     }
 
+    @Test
+    @DisplayName("空列表与 null 写入都是空操作，不产生脏 key")
+    void ignoresEmptyWrites() {
+        int before = store.clear("blank");
+        store.addDocuments("blank", null);
+        store.addDocuments("blank", List.of());
+
+        assertThat(before).isZero();
+        assertThat(store.search("blank", "任何文本", 3)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("id 为空白时自动生成，检索结果里的 id 非空且互不相同")
+    void generatesIdWhenBlank() {
+        store.addDocuments("auto", List.of(
+                new VectorDocument("  ", "第一条", null, null),
+                new VectorDocument(null, "第二条", null, null)));
+
+        List<VectorMatch> matches = store.search("auto", "第一条", 2);
+
+        assertThat(matches).isNotEmpty();
+        assertThat(matches).allSatisfy(match -> assertThat(match.id()).isNotBlank());
+        assertThat(matches).extracting(VectorMatch::id).doesNotHaveDuplicates();
+    }
+
+    @Test
+    @DisplayName("文档 JSON 缺失或损坏时跳过该条，其余结果照常返回")
+    void skipsBrokenDocuments() {
+        store.addDocuments("broken", List.of(document("正常文档")));
+        String goodId = kv.members("asura:vector:broken:ids").iterator().next();
+
+        // 索引里多出一个没有对应文档的 id
+        kv.addToSet("asura:vector:broken:ids", "ghost-id");
+        // 再放一条坏 JSON
+        kv.addToSet("asura:vector:broken:ids", "corrupt-id");
+        kv.set("asura:vector:broken:doc:corrupt-id", "{not-json");
+
+        List<VectorMatch> matches = store.search("broken", "正常文档", 5);
+
+        assertThat(matches).extracting(VectorMatch::id).containsExactly(goodId);
+    }
+
+    @Test
+    @DisplayName("删除不存在的 id 返回 0；ids 为 null/空也是 0")
+    void deleteUnknownReturnsZero() {
+        assertThat(store.deleteDocuments("default", List.of("no-such-id"))).isZero();
+        assertThat(store.deleteDocuments("default", List.of())).isZero();
+        assertThat(store.deleteDocuments("default", null)).isZero();
+    }
+
+    @Test
+    @DisplayName("清空空命名空间返回 0，namespace 为 null 时落到 default")
+    void clearEmptyNamespaceAndNullNamespace() {
+        assertThat(store.clear("empty-ns")).isZero();
+
+        store.addDocuments(null, List.of(document("没有指定命名空间的文档")));
+        assertThat(store.search("default", "没有指定命名空间", 5))
+                .extracting(VectorMatch::content)
+                .contains("没有指定命名空间的文档");
+
+        assertThat(store.storageType()).isEqualTo("MEMORY");
+    }
+
     private VectorDocument document(String content) {
         return new VectorDocument(null, content, TextVectorizer.vectorize(content, 128), null);
+    }
+
+    @Test
+    @DisplayName("显式 id 原样保留；显式向量直接用，空列表向量才按内容复算")
+    void keepsExplicitIdAndVector() {
+        store.clear("explicit");
+        List<Double> vector = TextVectorizer.vectorize("显式向量的文档", 128);
+        store.addDocuments("explicit", List.of(
+                new VectorDocument("doc-1", "显式向量的文档", vector, null),
+                new VectorDocument("doc-2", "空向量的文档", List.of(), null)));
+
+        assertThat(store.search("explicit", "显式向量的文档", 2))
+                .extracting(VectorMatch::id)
+                .contains("doc-1");
+        assertThat(store.search("explicit", "空向量的文档", 2).getFirst().score())
+                .isCloseTo(1.0, Offset.offset(1e-9));
+    }
+
+    @Test
+    @DisplayName("query 为 null 时直接返回空，不拿 null 去算相似度")
+    void nullQueryReturnsEmpty() {
+        assertThat(store.search("default", null, 3)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("索引里有 id 但文档不存在的，clear 不计数但照样清干净；空白 namespace 落 default")
+    void clearCountsOnlyExistingDocuments() {
+        kv.addToSet("asura:vector:ghost:ids", "ghost-id");
+
+        assertThat(store.clear("ghost")).isZero();
+        assertThat(kv.members("asura:vector:ghost:ids")).isEmpty();
+
+        store.addDocuments("   ", List.of(document("空白命名空间的文档")));
+        assertThat(store.search("default", "空白命名空间的文档", 5))
+                .extracting(VectorMatch::content)
+                .contains("空白命名空间的文档");
     }
 }

@@ -230,20 +230,32 @@ private ChatClient requireClient() {
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai-alibaba -am test                 # 56 条
+mvn -B -pl asura-ai-alibaba -am test                 # 161 条
 mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 9 条
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `CalculatorTest` | 11 | 左结合、一元负号、括号嵌套、小数、除零、非法字符、空串 |
-| `TextVectorizerTest` | 8 | 同文本同向量、维度固定、L2 归一化、空串零向量、中英混合 |
-| `MemoryServiceImplTest` | 7 | 追加、trim 上限、删除返回值、未知会话返回空、存储介质上报 |
-| `VectorStoreServiceImplTest` | 8 | 写入计数、namespace 隔离、排序正确、topK 截断、空库返回空、分数过滤 |
-| `AgentServiceImplTest` | 7 | 三个工具路由、`帮我算` 命中、天气 mock 标注、无命中落回对话 |
-| `ChatServiceImplTest` | 1 | 无 `ChatClient` 时抛 503 |
+| `CalculatorTest` | 13 | 左结合、一元正负号、括号嵌套、小数、除零、非法字符、空串 |
+| `TextVectorizerTest` | 10 | 同文本同向量、维度固定、L2 归一化、空串零向量、中英边界截断、null 文本 |
+| `CosineSimilarityTest` | 3 | 维度不一致返回 0、零向量返回 0、自身相似度为 1 |
+| `MemoryServiceImplTest` | 10 | 追加、trim 上限、删除返回值、未知/空白会话返回空、坏 JSON 跳过、存储介质上报 |
+| `VectorStoreServiceImplTest` | 16 | 写入计数、namespace 隔离、排序、topK 截断、空库、显式 id/向量、null query、clear 计数 |
+| `AgentServiceImplTest` | 15 | 三个工具路由、最长算式、除零、小数、Infinity、噪声词回退、空向量库、能力清单 |
+| `ChatServiceImplTest` | 13 | 无 Key 503、历史拼接、token 回填、空结果、UUID 生成、Builder 失败回落 ChatModel |
+| `ResilientStoreTest` | 20 | Redis 三态（成功/异常降级/内存）、list/set/string 语义、trim/range/members 透传 |
+| `GlobalExceptionHandlerTest` | 11 | 业务码透传、字段校验拼接与兜底、方法级校验、缺参、类型不符、405/415、500 固定文案 |
+| `BusinessExceptionTest` | 2 | 状态码与文案构造 |
+| `AgentControllerTest` | 3 | `/info` 与工具清单 |
+| `ChatControllerTest` | 4 | POST/GET 两个入口、记忆开关、默认模型 |
+| `HealthControllerTest` | 2 | Key 配置/缺失两种状态 |
+| `StubCapabilityControllerTest` | 6 | 图片/语音三入口的 501 透传与正常返回透传 |
+| `AiPropertiesTest` | 3 | 配置前缀与默认值 |
+| `RequestDefaultsTest` | 8 | 6 个请求 record 的紧凑构造器默认值、显式值保留、`jakarta.validation` 实际消息 |
+| `ResponseRecordsTest` | 4 | 响应 record 形态 |
+| `VectorDocumentTest` | 3 | id 为空生成 UUID、维度与元数据 |
 | `AiApiTest` | 13 | 400 五类、404、405、415、501 两个、health 字段、info 的 mock 标记 |
-| `AsuraAiAlibabaApplicationTests` | 1 | 上下文加载 |
+| `AsuraAiAlibabaApplicationTest` | 2 | 上下文加载 |
 | `AsuraAiAlibabaIT` | 9 | 真启动：health、store→search 端到端、计算器两个算式、501、404、无 Key 503 |
 
 `VectorStoreServiceImplTest` 和 `AsuraAiAlibabaIT` 是这一批里最值得抄的：前者钉住"分数必须按相似度降序，不相关的必须被过滤"，后者钉住"没有 API Key 时应用能起来，且对话类接口是 503 不是 500"——这两条正好是整改前最容易假装通过的地方。

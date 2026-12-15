@@ -51,6 +51,21 @@ class CalculatorTest {
     }
 
     @Test
+    @DisplayName("支持一元正号：+5 与 2*+3 都按正数算")
+    void supportsUnaryPlus() {
+        assertThat(Calculator.evaluate("+5")).isEqualTo(5.0);
+        assertThat(Calculator.evaluate("2*+3")).isEqualTo(6.0);
+    }
+
+    @Test
+    @DisplayName("一个小数里出现第二个小数点按非法字符处理")
+    void rejectsSecondDot() {
+        assertThatThrownBy(() -> Calculator.evaluate("1.2.3"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("无法解析的字符");
+    }
+
+    @Test
     @DisplayName("除数为 0 抛 IllegalArgumentException")
     void rejectsDivisionByZero() {
         assertThatThrownBy(() -> Calculator.evaluate("1/0"))

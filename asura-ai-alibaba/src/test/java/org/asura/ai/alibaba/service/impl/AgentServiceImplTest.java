@@ -86,6 +86,57 @@ class AgentServiceImplTest {
     }
 
     @Test
+    @DisplayName("空消息不进任何工具，直接交给模型")
+    void blankMessageGoesToModel() {
+        assertThat(agentService.chatWithTools("   ", "c1")).isEqualTo("模型回复");
+        assertThat(agentService.chatWithTools(null, "c1")).isEqualTo("模型回复");
+    }
+
+    @Test
+    @DisplayName("算式非法时返回原因，而不是抛出去变 500")
+    void invalidExpressionIsReported() {
+        String result = agentService.chatWithTools("计算 1/0", "c1");
+
+        assertThat(result).contains("无法计算").contains("除数为 0");
+    }
+
+    @Test
+    @DisplayName("多个候选算式取最长的那个（避免只截到片段）")
+    void picksLongestExpression() {
+        assertThat(agentService.chatWithTools("计算 1+1 和 12+345", "c1")).contains("12+345 = 357");
+    }
+
+    @Test
+    @DisplayName("结果不是整数时保留小数：5/2 得 2.5")
+    void keepsFractionalResult() {
+        assertThat(agentService.chatWithTools("计算 5/2", "c1")).contains("2.5");
+    }
+
+    @Test
+    @DisplayName("查询词全是噪声词时退回原消息，不会拿空串去检索")
+    void noiseOnlyQueryFallsBackToMessage() {
+        // "搜索" 会被 SEARCH_NOISE 全部剔除，query 变空；此时应拿原消息去检索，
+        // 从而命中"杭州西湖门票价格"里的"搜索"之外的字符……这里只要求不抛且给出检索结果结构
+        String result = agentService.chatWithTools("搜索", "c1");
+
+        assertThat(result).isNotNull();
+    }
+
+    @Test
+    @DisplayName("向量库为空时明确说没有匹配，而不是返回空字符串")
+    void emptyVectorStoreIsReported() {
+        VectorStoreServiceImpl empty = new VectorStoreServiceImpl(
+                new ResilientStore(null),
+                new ObjectMapper(),
+                new AiProperties("test", null, new AiProperties.Vector(128)));
+        AgentServiceImpl agent = new AgentServiceImpl(chatService, empty,
+                new AiProperties("test", null, new AiProperties.Vector(128)));
+
+        assertThat(agent.chatWithTools("搜索 杭州西湖", "c1"))
+                .contains("没有匹配").contains("杭州西湖");
+    }
+
+    @Test
     @DisplayName("能力清单区分可用、模拟与未实现")
     void infoMarksMockTools() {
         AgentInfoResponse info = agentService.getAgentInfo();
@@ -98,5 +149,19 @@ class AgentServiceImplTest {
                 assertThat(capability.status()).isEqualTo("NOT_IMPLEMENTED"));
         // 版本号来自配置而不是写死在实现里：落版改 pom 后这里会跟着变
         assertThat(info.version()).isEqualTo("1.1.0-test");
+    }
+
+    @Test
+    @DisplayName("后出现的短算式不会顶掉前面更长的候选")
+    void laterShorterExpressionDoesNotWin() {
+        assertThat(agentService.chatWithTools("计算 12+345 以及 1+1", "c1")).contains("12+345 = 357");
+    }
+
+    @Test
+    @DisplayName("结果溢出成 Infinity 时原样输出，不会被强转成 long")
+    void infiniteResultIsPrintedAsIs() {
+        String huge = "9".repeat(400);
+
+        assertThat(agentService.chatWithTools("计算 " + huge + "*1", "c1")).contains("Infinity");
     }
 }

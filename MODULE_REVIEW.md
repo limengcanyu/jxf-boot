@@ -3342,6 +3342,54 @@ IT 15 条复跑全绿（`redis:7-alpine` 容器），跑完按固定步骤清理
 
 IT 12 条复跑全绿（`mongo:7` 副本集容器，日志可见 `Container mongo:7 started`），跑完按固定步骤清理，残留为 0，用户 17 个业务容器未动。
 
+#### asura-ai-alibaba 补测（1.3.0）：单测 55 → 161 条，行覆盖 80.84% → 100%，分支 64.91% → 100%
+
+原状：只有一个 `ChatServiceImplTest`（1 条）+ `CalculatorTest`/`TextVectorizerTest`/`MemoryServiceImplTest`/
+`VectorStoreServiceImplTest`/`AgentServiceImplTest` 各 7~10 条 + `AiApiTest`（13 条 `@SpringBootTest`），
+行覆盖 536/663，分支 222/342。缺口集中在三类：**降级路径**（`ResilientStore` 44 行/16 分支）、
+**外部调用失败的回落**（`ChatServiceImpl` 35 行/10 分支）、**只在正常返回时才走到的转发行**（三个 stub controller）。
+
+| 口径变化 | 说明 |
+| --- | --- |
+| 单测 55 → 161 | 新增 7 个测试类、扩写 6 个；`ChatServiceImplTest` 1 → 13 |
+| 行覆盖 536/663 = 80.84% → 659/659 = 100% | 分母变化来自删掉的 3 处不可达分支 |
+| 分支 222/342 = 64.91% → 336/336 = 100% | |
+
+| 主代码改动 | 原因 |
+| --- | --- |
+| `VectorStoreServiceImpl.normalize()` 去掉 `cleaned.isEmpty() ? "default" : cleaned` | 非空 namespace 经 `replaceAll` 至少剩一个 `_`，判空不可达 |
+| `AgentServiceImpl.extractExpression()` 删 `if (candidate.length() <= 1) continue;` | `EXPRESSION` 最短匹配是 `1+1` 三个字符，判断不可达 |
+| `ResilientStore.fallback()` 去掉 `if (type == Type.REDIS)` 复检 | 调用点只在各方法的 `catch` 里，进 catch 时 `type` 必然是 REDIS |
+
+| 新增测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `service/ResilientStoreTest` | 20 | Redis 三态、list/set 语义、trim/range/members 透传 |
+| `exception/GlobalExceptionHandlerTest` | 11 | 九个 handler 全分支 |
+| `controller/StubCapabilityControllerTest` | 6 | 三入口的 501 与正常返回 |
+| `dto/request/RequestDefaultsTest` | 8 | 紧凑构造器默认值 + 显式值保留 |
+| `controller/AgentControllerTest` / `ChatControllerTest` / `HealthControllerTest` | 3 / 4 / 2 | 各入口转发与默认值 |
+| `config/AiPropertiesTest`、`dto/response/ResponseRecordsTest`、`entity/VectorDocumentTest`、`exception/BusinessExceptionTest`、`util/CosineSimilarityTest`、`AsuraAiAlibabaApplicationTest` | 3 / 4 / 3 / 2 / 3 / 2 | 配置、record、实体、相似度、上下文 |
+
+扩写：`ChatServiceImplTest` 1 → 13、`VectorStoreServiceImplTest` 8 → 16、`AgentServiceImplTest` 7 → 15、
+`MemoryServiceImplTest` 7 → 10、`CalculatorTest` 10 → 13、`TextVectorizerTest` 8 → 10。
+
+未覆盖：无（行、分支均 100%）。
+
+踩坑：
+
+1. **`thenReturn(helper())` 里 helper 自带 stubbing 必炸。** `response("好的", 1)` 内部 `when(metadata.getUsage())`，
+   直接 `when(callSpec.chatResponse()).thenReturn(response(...))` 报 `UnfinishedStubbingException`，必须先落局部变量。
+2. **`doThrow(...).when(template.opsForList()).leftPush(...)` 同样炸**：`template.opsForList()` 本身就是被 stub 的调用，
+   必须把 `valueOps`/`listOps`/`setOps` 取出来存字段。
+3. **从 mock 里抛异常的行，JaCoCo 记成未覆盖。** 探针插在 `return` 之后，`return service.generateImage(request)`
+   被 mock 抛出时永远跳不到探针——只测 501 会让这三行一直红着，必须补正常返回。
+4. **`ChatResponse` 简名冲突**：本项目 DTO 与 `org.springframework.ai.chat.model.ChatResponse` 同名，
+   测试里删 import、用全限定名。
+5. **`SpeechToTextRequest` 第二参是 `String audioBase64`**，传 `16000` 直接编译失败（采样率不在这个 record 里）。
+
+IT 9 条复跑全绿（无容器：`spring.data.redis.port=1` 制造 Redis 不可达，验证降级到 MEMORY），
+跑完按固定步骤清 testcontainers 容器，残留为 0，用户 17 个业务容器未动。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

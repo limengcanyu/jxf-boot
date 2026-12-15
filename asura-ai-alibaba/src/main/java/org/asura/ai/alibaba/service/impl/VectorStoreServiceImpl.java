@@ -151,8 +151,9 @@ public class VectorStoreServiceImpl implements VectorStoreService {
         if (namespace == null || namespace.isBlank()) {
             return "default";
         }
-        String cleaned = namespace.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "_");
-        return cleaned.isEmpty() ? "default" : cleaned;
+        // 非空 namespace 经过 replaceAll 之后至少剩一个 "_"，不可能变成空串，
+        // 所以这里不再判断 cleaned.isEmpty()——那条分支永远走不到。
+        return namespace.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "_");
     }
 
     private String docKey(String namespace, String id) {

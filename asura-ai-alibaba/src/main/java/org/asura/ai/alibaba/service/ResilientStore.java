@@ -74,12 +74,15 @@ public class ResilientStore {
         }
     }
 
-    /** Redis 操作失败时切到内存，本次请求继续在内存里完成。 */
+    /**
+     * Redis 操作失败时切到内存，本次请求继续在内存里完成。
+     *
+     * <p>这里的调用点只有各方法里的 {@code catch}，而 {@code catch} 只有在
+     * {@code type == REDIS} 时才可能进入，所以不需要再判断一次类型——那条分支永远走不到。
+     */
     private void fallback(Exception cause) {
-        if (type == Type.REDIS) {
-            type = Type.MEMORY;
-            log.warn("Redis 操作失败，切换到 MEMORY 存储: {}", cause.getMessage());
-        }
+        type = Type.MEMORY;
+        log.warn("Redis 操作失败，切换到 MEMORY 存储: {}", cause.getMessage());
     }
 
     public void set(String key, String value) {
