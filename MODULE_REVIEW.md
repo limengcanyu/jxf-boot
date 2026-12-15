@@ -3549,6 +3549,44 @@ IT 8 条复跑全绿（无容器：`AdminClientRegistrationIT` 在同一 JVM 真
 **验证**：单测 26 条全绿；`DisruptorEndpointsIT` 5 条复跑全绿。本模块不依赖容器，
 本轮没有新建任何 testcontainers 容器（清理时发现另有构建正在跑容器，没有去碰别人的）。
 
+#### asura-consul 补测（1.3.0）：单测 0 → 10 条，行覆盖 0% → 100%
+
+**原状**：只有 4 条 `AsuraConsulIT`，`mvn test` 阶段 0 条，JaCoCo 报的是
+`Skipping JaCoCo execution due to missing execution data file`。主代码只有 2 个类（启动类 + 一个 controller），
+但"和 Consul 交互"之外的部分——配置约定——完全没人管。
+
+| 口径 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单测条数 | 0 | 10 |
+| 行覆盖 | 无执行数据 | 6/6 = 100% |
+| 分支覆盖 | 无分支代码 | — |
+| 集成 | 4 | 4（未改，复跑全绿） |
+
+**主代码改动**：无。
+
+**新增**：
+
+- `ConfigControllerTest`（4）：读到值原样返回、没注值为 null、`ConfigView` 只有两个 record 组件、`@RefreshScope` 在场。
+- `AsuraConsulApplicationTest`（6）：`@SpringBootApplication`、`main` 委托（`mockStatic` + `same(args)`）、
+  以及 `application.yml` 的四条契约——`spring.config.import` 只能是 `consul:`、KV 路径拼装、
+  `instance-id` 带 `${random.uuid}`、`management` 暴露 `refresh`。
+
+**踩坑**：
+
+1. **这模块不能写 `@SpringBootTest` 单测**：`spring.config.import: consul:` 在 `EnvironmentPostProcessor`
+   阶段就要连 Consul，没有容器时启动直接失败。所以只能纯单元 + 读 yml 原文。
+2. **`import` 在 `spring.config` 下，不在 `spring.cloud.consul` 下**。第一版按直觉去 `spring.cloud.consul.import`
+   取，断言拿到 `null` 而失败——这个路径本身就值得写进测试，因为手工看 yml 时极易看错层级。
+3. **`spring.config.import: consul:localhost:8500` 是最贵的错法**：写死地址之后 `spring.cloud.consul.host/port`
+   对配置读取与健康检查全部失效（文档里"实测改端口不生效"就是指它），而应用照常启动、接口照常返回。
+4. **`instance-id` 漏掉 `${random.uuid}`**：两个实例注册成同一个 id，后注册的把前一个覆盖掉，
+   catalog 里永远只有一条——服务发现演示看起来"正常"，实际只有一个实例能被发现。
+5. **`ConfigController` 的字段没注值就是 null**，兜底 `未配置` 依赖 `@Value("${app.name:未配置}")`。
+   测试里显式区分这两层，避免以后有人把兜底逻辑挪进 controller 又没测。
+
+**验证**：单测 10 条全绿；`AsuraConsulIT` 4 条复跑全绿；跑完 `label=org.testcontainers=true` 的容器为 0
+（Consul 容器由 Testcontainers 自行回收，无残留）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

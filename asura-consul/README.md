@@ -129,10 +129,25 @@ curl -s http://localhost:8500/v1/catalog/service/asura-consul | grep -E 'Service
 ## 7. 测试
 
 ```bash
-mvn -pl asura-consul -am verify -Pintegration
+mvn -pl asura-consul -am test                      # 10 条单元
+mvn -pl asura-consul -am verify -Pintegration      # + 4 条集成
 ```
 
-4 条 `AsuraConsulIT`，10 秒（Testcontainers 起 `hashicorp/consul:1.20`，本地不用装 Consul）：
+行覆盖 **6/6 = 100%**（本模块没有分支代码）。
+
+单元（不起 Spring 上下文——`spring.config.import: consul:` 在环境准备阶段就要连 Consul，没容器直接启动失败）：
+
+| 测试 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `ConfigControllerTest` | 4 | 读到值时原样返回；没注值时为 null（兜底是 `@Value` 默认值的事，不在 controller 里）；`ConfigView` 只有 `appName`/`env` 两个组件；类上有 `@RefreshScope` |
+| `AsuraConsulApplicationTest` | 6 | `@SpringBootApplication` 与 `main` 委托；`spring.config.import` 必须是 `consul:` 且不含地址；KV 路径由 `prefixes` + `default-context` + `data-key` 拼成 `config/asura-consul/data`；`instance-id` 带 `${random.uuid}`；暴露 `refresh` 端点 |
+
+配置类测试全部读 `application.yml` 原文（SnakeYAML）再断言，不启容器：这几条配置改错了
+**不会报错，只会静默失效**——`spring.config.import: consul:localhost:8500` 之后
+`spring.cloud.consul.host/port` 全线不生效，`instance-id` 去掉随机后缀则多实例互相覆盖，
+到线上才发现。真实交互仍由下面的 IT 兜。
+
+集成（Testcontainers 起 `hashicorp/consul:1.20`，本地不用装 Consul）：
 
 | 用例 | 断言 |
 | --- | --- |
@@ -141,7 +156,8 @@ mvn -pl asura-consul -am verify -Pintegration
 | `healthIsUp` | `/actuator/health` 是 `UP` |
 | `configReloadsAfterKvChange` | 改 KV 后 30 秒内 `/config` 变成新值，无需重启 |
 
-这个模块没有纯单元测试：它全部的价值都在"和真 Consul 交互"，mock 掉 Consul 等于什么都没测。`mvn test` 阶段 0 条，`mvn verify -Pintegration` 跑 IT。
+IT 侧两个坑：`@DynamicPropertySource` 注入的属性对 `spring.config.import` 不可见（须 `System.setProperty`）；
+`ConsulContainer` 不要追加 `withConsulCommand("agent -dev")`，默认已经带了，重复追加会在容器里起第二个 agent。
 
 ## 8. 踩过的坑
 

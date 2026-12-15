@@ -291,6 +291,12 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-consul`：已整改完成（第二轮，1.3.0），10 条单元（行覆盖 6/6 = 100%，无分支）+ 4 条集成（Testcontainers 起 `hashicorp/consul:1.20`）。
+  这一轮补的是**配置类"静默失效"**：`application.yml` 用 SnakeYAML 读原文再断言 ——
+  `spring.config.import` 必须是 `consul:`（写成 `consul:localhost:8500` 之后 `spring.cloud.consul.host/port` 全线不生效）、
+  KV 路径由 `prefixes`+`default-context`+`data-key` 拼出、`instance-id` 带 `${random.uuid}`
+  （否则多实例互相覆盖）。这些配错都不报错，只能靠断言拦。configController 侧钉住
+  "没注值时为 null、兜底在 `@Value` 默认值"与 `@RefreshScope` 存在性。
 - `asura-disruptor`：已整改完成（第二轮，1.3.0），26 条单元（行覆盖 112/112 = 100%，分支 19/19 = 100%）+ 5 条集成（无容器，`RANDOM_PORT` 起真 Tomcat）。
   这一轮补的是**并发与日志分支**：`ProducerType.SINGLE` 配错时单线程发布一切正常，
   只有多请求线程同时写环才暴露——所以 `DisruptorEndpointsIT` 用 8 线程并发发 200 条，
