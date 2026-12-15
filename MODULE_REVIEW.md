@@ -3656,6 +3656,40 @@ IT 8 条复跑全绿（无容器：`AdminClientRegistrationIT` 在同一 JVM 真
 
 **验证**：单测 34 条全绿；本模块无 `*IT`；清理时另有别的构建在跑 testcontainers 容器，没有去碰。
 
+#### asura-jackson 补测（1.3.0）：单测 20 → 30 条，行覆盖 95.95% → 100%
+
+**原状**：20 条把 Jackson 2 与 HTTP 层（Jackson 3）的"输出逐字符一致"钉得很死，缺口全在错误路径——
+`GlobalExceptionHandler.readableReason` 的 4 处（根因 null、message null/blank、剥完为空）与启动类 `main`。
+
+| 口径 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单测条数 | 20 | 30 |
+| 行覆盖 | 71/74 = 95.95% | 73/73 = 100% |
+| 分支覆盖 | 6/10 = 60% | 9/9 = 100% |
+
+**主代码改动**：`GlobalExceptionHandler.readableReason` 去掉 `cause == null ? null : cause.getMessage()`
+里的 null 一侧，改为 `e.getMostSpecificCause().getMessage()` 并加注释说明依据（`NestedExceptionUtils`
+在没有 cause 时返回异常自身，永不返回 null）。这是删死代码，不是补测来凑数——它同时让分支总数从 10 变成 9。
+
+**新增**：
+
+- `GlobalExceptionHandlerTest`（新，7）：`at [Source: ...]` 与 `line:/column:` 被剥掉、`(error: ...)` 只留内层原因、
+  根因 message 为 null / 全空白 / 剥完为空三种兜底、请求体缺失单独一句话、状态码恒 400。
+- `AsuraJacksonApplicationTest`（新，3）：`@SpringBootApplication` 在场、`main` 用 `same(args)` 断言 args 原样透传、可实例化。
+
+**踩坑**：
+
+1. **`getMostSpecificCause()` 的返回值是"永不 null"的**：`NestedExceptionUtils.getMostSpecificCause` 在无 cause 时
+   返回异常自身。所以 `cause == null` 那一支写得再像防御，也是 100% 走不到的死代码——想覆盖它只能 mock
+   `getMostSpecificCause()` 返回 null，那是给不存在的场景写测试。
+2. **正则剥完可能剩空串**：`SOURCE_LOCATION` 把 `" at [Source: ...]"` 整段切掉后，如果原始 message 只剩下这段，
+   `cleaned.isEmpty()` 就走 true 一侧返回「报文格式不合法」。少这条断言，错误是从"空 message 进 400 响应"漏出去的，
+   不是从异常里漏出去的。
+3. **断言该写"不含什么"**：这层文案的职责是**不许**泄漏实现细节，所以断言 `doesNotContain("at [Source:")`、
+   `"line: 1"`、`"column:"`、controller 方法签名，比断言"等于某句中文"更抗改文案。
+
+**验证**：单测 30 条全绿；`JacksonWiringIT`(1) 通过；IT 后按固定步骤清理 testcontainers 容器（跑完 0 个残留）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

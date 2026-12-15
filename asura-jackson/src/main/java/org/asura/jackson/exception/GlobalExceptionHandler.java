@@ -33,8 +33,8 @@ public class GlobalExceptionHandler {
     }
 
     private static String readableReason(HttpMessageNotReadableException e) {
-        Throwable cause = e.getMostSpecificCause();
-        String message = cause == null ? null : cause.getMessage();
+        // getMostSpecificCause() 不会返回 null：没有 cause 时它返回异常自身（NestedExceptionUtils）
+        String message = e.getMostSpecificCause().getMessage();
         if (message == null || message.isBlank()) {
             return "请求体不能为空或格式不合法";
         }

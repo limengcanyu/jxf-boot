@@ -291,6 +291,16 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-jackson`：已整改完成（第二轮，1.3.0），30 条单元（行覆盖 73/73 = 100%，分支 9/9 = 100%）+ `JacksonWiringIT`(1)。
+  整改前的问题不在"少测了几条"，而在**错误分支根本走不到**：`readableReason` 里
+  `cause == null ? null : cause.getMessage()` 的 null 一侧是死代码——`getMostSpecificCause()` 按
+  `NestedExceptionUtils` 的语义永不返回 null（没有 cause 时返回异常自身），于是顺手把这一支删成
+  `e.getMostSpecificCause().getMessage()`，分支总数从 10 降到 9 而不是靠 mock 去"骗"满。
+  真正补的是三条兜底：根因 message 为 null、全空白、以及**剥掉 `at [Source: ...]` 后什么都不剩**——
+  最后一种按代码会返回「报文格式不合法」，如果没有这条断言，`cleaned.isEmpty()` 的 false 一侧会以
+  返回空串的形式漏到线上。测试断言的写法也跟着改了：不写"等于这句话"，而写"不含 `at [Source:`、
+  `line:`、`column:`、方法签名"，因为这些正是从 400 响应里原样漏出去过的东西。
+  `AsuraJacksonApplicationTest` 用 `same(args)` 钉住 `main` 是**原样透传**而不是 `new String[]{}`。
 - `asura-hutool`：已整改完成（第二轮，1.3.0），34 条单元（行覆盖 71/71 = 100%，分支 28/28 = 100%），无 `*IT`（HTTP 层由 MockMvc 覆盖，无外部依赖）。
   这一轮补的是**构造期校验的边界**：只测 `too-short` 密钥时，`!=16 && !=24 && !=32` 里 24/32 两个放行分支
   完全没走过（把 `&&` 写成 `||` 照样"短密钥被拒"，感受不到区别），补了 24/32 字节密钥的加解密往返；

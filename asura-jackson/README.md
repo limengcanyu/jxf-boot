@@ -95,7 +95,7 @@ Jackson 2 的 `ObjectMapper` 不读上表，它在 `JacksonConfig` 里写死同�
 ## 7. 测试
 
 ```bash
-mvn -pl asura-jackson -am test          # 20 条单元
+mvn -pl asura-jackson -am test          # 30 条单元
 mvn -pl asura-jackson verify -Pintegration   # + JacksonWiringIT
 ```
 
@@ -105,6 +105,12 @@ mvn -pl asura-jackson verify -Pintegration   # + JacksonWiringIT
 - `JacksonHttpLayerTest`（10，MockMvc）：两条链路输出逐字符相同、`/mapper/person` 的输出能原样回灌给
   `/http/person`、多态与泛型的 HTTP 表现、未知字段、空 body 与坏 JSON 的错误消息里不带包名/方法签名/字节偏移、
   `Date` 与 `LocalTime` 的输入边界。
+- `GlobalExceptionHandlerTest`（7，纯单元）：报文解析失败对外只说人话。断言的是**不许漏出什么**——
+  `at [Source: ...]`、`line:` / `column:` 偏移、`(error: ...)` 外层包装、controller 方法完整签名都要被清掉；
+  另一半是三条兜底：根因没有 message、message 全空白、剥完位置信息什么都不剩（此时必须给「报文格式不合法」，
+  不能返回空串）。
+- `AsuraJacksonApplicationTest`（3，纯单元）：`@SpringBootApplication` 存在性、`main` 把参数原样交给
+  `SpringApplication.run`（`same(args)`）、启动类可实例化。
 - `JacksonWiringIT`（1，集成）：确认容器里注入的是自定义过的 `ObjectMapper`，不是 Boot 默认实例。
 
 ## 8. 踩过的坑
