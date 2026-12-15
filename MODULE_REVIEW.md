@@ -3587,6 +3587,41 @@ IT 8 条复跑全绿（无容器：`AdminClientRegistrationIT` 在同一 JVM 真
 **验证**：单测 10 条全绿；`AsuraConsulIT` 4 条复跑全绿；跑完 `label=org.testcontainers=true` 的容器为 0
 （Consul 容器由 Testcontainers 自行回收，无残留）。
 
+#### asura-sse 补测（1.3.0）：单测 66 → 70 条，行覆盖 98.89% → 100%
+
+**原状**：16 个测试类已经把连接、回放、心跳、控制器都覆盖了，剩三处——`main` 的两行、
+`replay` 里"补发失败"那一半、`send` 里"没有 type"那一半。都是异常/边界分支，正常路径碰不到。
+
+| 口径 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单测条数 | 66 | 70 |
+| 行覆盖 | 267/270 = 98.89% | 270/270 = 100% |
+| 分支覆盖 | 51/54 = 94.44% | 54/54 = 100% |
+| 集成 | 13 | 13（未改，复跑全绿） |
+
+**主代码改动**：无。
+
+**新增**：
+
+- `SseBroadcasterTest.replayDropsConnectionWhenSendFails`：补发时通道已断，`replay` 返回 0 并注销连接。
+- `SseBroadcasterTest.publishWithoutTypeOmitsEventLine`：`type` 为 null 与空白两种，流里都不能出现 `event:` 空行。
+- `AsuraSseApplicationTest`（2 → 4）：`main` 委托 `SpringApplication.run` 且 args 原样透传、可直接实例化。
+
+**踩坑**：
+
+1. **`replay` 的失败分支要单独造**：`connect(..., lastEventId)` 里 emitter 刚建好必然写得进，
+   正常路径永远走不到 `send` 返回 false；得先 `registry.add(ClientConnection.open(..., new FailingEmitter()))` 再直接调 `replay`。
+2. **`event:` 空行是"看起来没问题"的错误**：`type` 为 null 时若照写 `builder.name(null)` 会 NPE，
+   写成 `builder.name("")` 则产生 `event:` 空行，浏览器把它当成一个匿名事件——前端 `addEventListener('order-status')` 永远不触发。
+   用"整条流里只允许欢迎事件带 `event:`"来断言，比断言单条更难绕过。
+3. **`AsuraSseApplicationTest` 原来只反射检查方法签名**，`main` 从没被执行过：签名叫 `main` 但不调 `SpringApplication.run`
+   的写法照样通过。改用 `mockStatic` + `same(args)` 才拦得住。
+4. **`SseEmitter` 的 `earlySendAttempts` 是这模块最有用的观测点**：没有 handler 时所有发送都暂存于此，
+   既能断言数据体也能断言原始 `id:`/`event:` 文本，比 mock 掉 `SseEmitter` 更接近真实。
+
+**验证**：单测 70 条全绿；`SseStreamIT` 5 条 + `SseApiIT` 8 条复跑全绿（本模块 IT 不起容器，
+清理时按固定步骤删了 2 个 `label=org.testcontainers=true` 的残留容器，跑完为 0）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

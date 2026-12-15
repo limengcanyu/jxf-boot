@@ -155,24 +155,45 @@ curl -N -H 'Last-Event-ID: 1' 'localhost:8103/api/events/replay-demo?channel=ord
 ## 6. 测试
 
 ```bash
-# 单元：7 条（回放缓冲 4 + 连接注册表 3），不启 Spring
-mvn -B -pl asura-sse -am test
-
-# 集成：13 条（5 条真连接流 + 8 条 HTTP），约 9 秒，不需要 Docker
-mvn -B -pl asura-sse -am verify -Pintegration
+mvn -B -pl asura-sse -am test                       # 70 条单元
+mvn -B -pl asura-sse -am verify -Pintegration        # + 13 条集成（5 真流 + 8 HTTP）
 ```
 
-- `EventReplayBufferTest`（4 条）：id 单调递增、容量满淘汰最旧、`after(id)` 严格取之后、清空归零。
-- `ConnectionRegistryTest`（3 条）：注销幂等、频道过滤精确（订阅 A 的收不到 B 的事件）、
-  一个 client 多连接（多标签页）。
-- `SseStreamIT`（5 条）：随机端口起真实容器 + JDK `HttpClient` 读流。验证 `connected` 事件、
-  业务推送带 id 与结构化 data、未订阅频道收不到（只收到心跳）、心跳按间隔到达、
-  **`Last-Event-ID` 重连补发**。
+行覆盖 **270/270 = 100%**，分支 **54/54 = 100%**（`verify -Pcoverage`）。
+
+单元：
+
+| 测试 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `SseBroadcasterTest` | 16 | 建连接/欢迎事件、按频道过滤、`Last-Event-ID` 补发、发送失败即注销、**补发时通道已断返回 0**、**type 为 null/空白时不写 event 行**、订阅退订、主动断开、心跳、三个回调与重复注销 |
+| `ConnectionRegistryTest` | 5 | 注销幂等、频道过滤精确、一个 client 多连接（多标签页） |
+| `OrderEventServiceTest` | 5 | 订单状态流转与不存在时的 404 语义 |
+| `EventReplayBufferTest` | 4 | id 单调递增、容量满淘汰最旧、`after(id)` 严格取之后、清空归零 |
+| `ClientConnectionTest` | 4 | `open` 时 blank channel 不入集合、`subscribedTo` 对 null/blank 视为全局 |
+| `SseHeartbeatTest` | 4 | 定时执行、异常不终止调度、`count()` 计数、`stop()` 后可重启容器 |
+| `SsePropertiesTest` | 4 | 四个字段缺省兜底（5 分钟 / 15 秒 / 100 / `*`） |
+| `SseConfigTest` | 2 | `SseProperties` 绑定与 CORS 配置 |
+| `SseControllerTest` | 4 | 订阅、退订、断开的返回体 |
+| `OrderControllerTest` | 3 | 查询、更新状态、404 |
+| `ApiExceptionHandlerTest` | 4 | 404 映射、校验失败 `errors` 结构 |
+| `RequestValidationTest` | 2 | 缺字段、枚举写错的校验 |
+| `ViewRecordsTest` | 4 | 五个视图 record 的组件集合（钉住返回字段名） |
+| `DomainModelTest` | 3 | `OrderStatusEvent`/`SseEvent` 的不变量 |
+| `BusinessExceptionsTest` | 2 | 两个领域异常的 code 与 message |
+| `AsuraSseApplicationTest` | 4 | 注解、`main` 签名、**main 委托 `SpringApplication.run`（args 原样透传）**、可实例化 |
+
+集成（随机端口，不需要 Docker）：
+
+- `SseStreamIT`（5 条）：JDK `HttpClient` 读真流。`connected` 事件、业务推送带 id 与结构化 data、
+  未订阅频道收不到、心跳按间隔到达、**`Last-Event-ID` 重连补发**。
 - `SseApiIT`（8 条）：统计、订单查询、404（订单/客户端）、`delivered=0` 时事件仍进缓冲、
   枚举写错 400、缺字段 400 带 `errors`、断开离线客户端幂等。
 
 读流必须放在独立线程（`SseTestClient` 里的 reader），否则 `readLine()` 会把测试线程挂死；
 所有等待都用超时 + 断言，不靠 `sleep` 猜。
+
+`SseBroadcasterTest` 用 `SseEmitter` 的 `earlySendAttempts` 当观测点：没有 handler 时每次发送都暂存在这里，
+既能断言业务数据体，也能断言真正写进流的 `id:` / `event:` 行——这比 mock `SseEmitter` 更接近真实。
 
 ## 7. 上生产前请自查
 

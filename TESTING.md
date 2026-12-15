@@ -291,6 +291,9 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-sse`：已整改完成（第二轮，1.3.0），70 条单元（行覆盖 270/270 = 100%，分支 54/54 = 100%）+ 13 条集成（无容器，随机端口 + JDK `HttpClient` 读真流）。
+  这一轮补的是 `SseBroadcaster` 两个"出错才走"的分支：**补发时通道已断**（`replay` 返回 0 并注销，不把异常抛给请求线程）
+  与 **type 为 null/空白时不写 `event:` 空行**（只写 id 和 data）。另外把 `main` 用 `mockStatic` + `same(args)` 钉住。
 - `asura-consul`：已整改完成（第二轮，1.3.0），10 条单元（行覆盖 6/6 = 100%，无分支）+ 4 条集成（Testcontainers 起 `hashicorp/consul:1.20`）。
   这一轮补的是**配置类"静默失效"**：`application.yml` 用 SnakeYAML 读原文再断言 ——
   `spring.config.import` 必须是 `consul:`（写成 `consul:localhost:8500` 之后 `spring.cloud.consul.host/port` 全线不生效）、

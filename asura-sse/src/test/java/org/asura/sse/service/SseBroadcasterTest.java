@@ -253,6 +253,36 @@ class SseBroadcasterTest {
         assertThat(registry.size()).isZero();
     }
 
+    @Test
+    @DisplayName("补发时通道已断：replay 返回 0 并注销，不抛异常")
+    void replayDropsConnectionWhenSendFails() {
+        broadcaster.publish("orders", "order-status", new TestPayload("A"));
+        ClientConnection broken = ClientConnection.open("s-broken", "c9", "orders", new FailingEmitter());
+        registry.add(broken);
+
+        int replayed = broadcaster.replay(broken, 0L);
+
+        // 补发是把"断线期间漏的"补上，通道本身已经断了就只能放弃——返回 0 而不是抛出去打断请求线程
+        assertThat(replayed).isZero();
+        assertThat(registry.bySessionId("s-broken")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("type 为 null 或空白时不写 event 行，只写 data")
+    void publishWithoutTypeOmitsEventLine() {
+        SseEmitter emitter = broadcaster.connect("c1", "orders", null);
+
+        broadcaster.publish("orders", null, new TestPayload("no-type"));
+        broadcaster.publish("orders", "   ", new TestPayload("blank-type"));
+
+        String wire = wireText(sentData(emitter));
+        // 全流里只应有一条 event: 行，就是欢迎事件；两条无 type 的事件不能被写成 "event:" 空行
+        assertThat(wire).contains("event:connected");
+        assertThat(wire.split("event:", -1)).as("只允许欢迎事件带 event 行").hasSize(2);
+        // id 仍然要写：客户端靠它做 Last-Event-ID
+        assertThat(wire).contains("id:1").contains("id:2");
+    }
+
     /**
      * 用同一个 sessionId 换掉表里的 emitter，模拟"连接还在表里但通道已经断了"。
      */
