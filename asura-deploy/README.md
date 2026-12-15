@@ -138,15 +138,30 @@ JKube 把它拼成 `https://github.com/spring-projects/spring-boot/asura-boot/as
 
 ## 7. 测试
 
-`mvn -B -pl asura-deploy -am verify -Pintegration`，2 条。
-`mvn test` 是 0 条——这个模块没有能脱离 Spring 测的东西，原来的两条 `contextLoads`
-也算不上测试（它们只证明上下文能起，恰好是这里最不可能出问题的一环）。
+```bash
+mvn -pl asura-deploy -am test                 # 12 条单元
+mvn -pl asura-deploy -am verify -Pintegration # + DeployProfilesIT(2)
+```
 
-`DeployProfilesIT`：在同一个测试里用 `SpringApplicationBuilder` 起两个独立上下文，
-分别带 `dev` 和 `prd`，断言 `/hello` 回显的 `env` 与其对应，且时间戳带时区偏移。
-不用 `@SpringBootTest` + `@ActiveProfiles` 是因为一个类只能配一个 profile，跑两套要两个类。
+- `HelloControllerTest`（3，纯单元）：`env` 原样回显且时间戳带 offset；`env.current` 缺失时给
+  `unknown` 而不是启动失败；属性源里有值时读到的就是那个值。后两条用
+  `AnnotationConfigApplicationContext` + `PropertySourcesPlaceholderConfigurer` 手搓一个只有两个 bean
+  的上下文，200 毫秒跑完，不必起 Boot。
+- `DeployConfigConsistencyTest`（6，纯单元）：**端口、profile、jar 名在四个地方各写了一遍**，
+  这六条把它们钉在一起（详见下方"为什么测的是文件而不是代码"）。
+- `DeployProfilesIT`（2，集成）：在同一个测试里用 `SpringApplicationBuilder` 起两个独立上下文，
+  分别带 `dev` 和 `prd`，断言 `/hello` 回显的 `env` 与其对应，且时间戳带时区偏移。
+  不用 `@SpringBootTest` + `@ActiveProfiles` 是因为一个类只能配一个 profile，跑两套要两个类。
 
-**镜像和清单不在 IT 里测。** 它们依赖 Docker daemon 和 registry，CI 上不一定有；
+**为什么测的是文件而不是代码。** 这个模块的应用代码只有 8 行可执行语句（一个 `main` 委托、一个
+getter、一个 record），覆盖率天生就能到 100%，真正会出事的地方全在配置里：`server.port` 的默认值、
+JKube 注入的 `SERVER_PORT`、Service 的 `port`/`targetPort`、`<finalName>` 与 `entryPoint` 里那段
+`maven/asura-deploy-${project.version}.jar`。这四处没有编译期约束，不一致时**都不会构建失败**——
+镜像照打、Pod 照起，然后 Service 指向一个没人监听的端口，或者 `java -jar` 直接 `Unable to access jarfile`。
+`DeployConfigConsistencyTest` 直接读 `src/main/resources/*.properties` 和 `pom.xml`（DOM，
+关掉 namespaceAware 按标签名找），改一处漏一处，`mvn test` 就红。
+
+**镜像和清单本身不在测试里构建。** 它们依赖 Docker daemon 和 registry，CI 上不一定有；
 README 第 2 节给了完整命令，实测输出贴在第 3 节。
 
 ## 8. 踩过的坑

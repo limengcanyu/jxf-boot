@@ -291,6 +291,16 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-deploy`：已整改完成（第二轮，1.3.0），12 条单元（行覆盖 8/8 = 100%，无分支）+ `DeployProfilesIT`(2)。
+  这是**"测文件"而不是"测代码"**的样本：应用代码只有 8 行可执行语句，天然 100%，出事的地方全在配置。
+  端口与 profile 在四处各写一遍——`application.properties` 的 `${SERVER_PORT:8160}`、JKube 注入的
+  `SERVER_PORT`/`PROFILE`、Service 的 `port`/`targetPort`、以及 `<finalName>` 与 `entryPoint` 里那段
+  `maven/asura-deploy-${project.version}.jar`。这四处没有任何编译期约束，不一致时**都不会构建失败**：
+  镜像照打、Pod 照起，然后 Service 指向没人监听的端口，或者 `java -jar` 直接 `Unable to access jarfile`。
+  `DeployConfigConsistencyTest` 用 DOM 直接读 pom 与三份 properties 把它们钉在一起。
+  另外 `HelloControllerTest` 用 `AnnotationConfigApplicationContext` 手搓两个 bean 的上下文，
+  钉住 `${env.current:unknown}` 的默认值——删掉默认值后不传 profile 直接 `java -jar` 就起不来，
+  而这个错误只有在"手动跑一次镜像"时才会暴露。
 - `asura-jackson`：已整改完成（第二轮，1.3.0），30 条单元（行覆盖 73/73 = 100%，分支 9/9 = 100%）+ `JacksonWiringIT`(1)。
   整改前的问题不在"少测了几条"，而在**错误分支根本走不到**：`readableReason` 里
   `cause == null ? null : cause.getMessage()` 的 null 一侧是死代码——`getMostSpecificCause()` 按

@@ -3690,6 +3690,45 @@ IT 8 条复跑全绿（无容器：`AdminClientRegistrationIT` 在同一 JVM 真
 
 **验证**：单测 30 条全绿；`JacksonWiringIT`(1) 通过；IT 后按固定步骤清理 testcontainers 容器（跑完 0 个残留）。
 
+#### asura-deploy 补测（1.3.0）：单测 0 → 12 条，行覆盖 0% → 100%
+
+**原状**：`mvn test` 是 0 条，全部测试只有 `DeployProfilesIT`(2) 的 `contextLoads` 级别断言——
+"上下文能起"恰好是这里最不可能出问题的一环。
+
+| 口径 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单测条数 | 0 | 12 |
+| 行覆盖 | 0/8 = 0% | 8/8 = 100% |
+| 分支覆盖 | 无分支 | 无分支 |
+
+**主代码改动**：无。
+
+**新增**：
+
+- `HelloControllerTest`（新，3）：`env` 回显 + 时间戳带 offset；`env.current` 缺失时给 `unknown`；
+  属性源有值时读到该值。后两条不启 Boot，用 `AnnotationConfigApplicationContext` +
+  `PropertySourcesPlaceholderConfigurer` 手搓上下文。
+- `DeployConfigConsistencyTest`（新，6）：application.properties 的形状（`${SERVER_PORT:8160}`、
+  `${PROFILE:dev}`）、dev/prd 两份文件的键集合与取值、JKube `<env>` 与 properties 默认值一致、
+  Service `port == targetPort == SERVER_PORT`、`entryPoint` 里的 jar 名等于 `maven/<finalName>.jar`、
+  三个插件指向同一个启动类且 `controllerName` 与 artifactId 一致。
+- `AsuraDeployApplicationTest`（新，3）：注解在场、`main` 用 `same(args)` 断言透传、可实例化。
+
+**踩坑**：
+
+1. **覆盖率在这个模块没有指导意义**：8 行代码，写完两个测试就 100%。真正该问的是"改哪个文件会悄悄坏掉"，
+   答案是 pom 和 properties——于是把 `pom.xml` 也当成被测对象读进测试。
+2. **pom 里的 `${project.artifactId}` 在 Surefire 里没人展开**：直接断言 `controllerName` 等于
+   `asura-deploy` 会拿到字面量 `${project.artifactId}` 而失败；`${project.version}` 更没处取（模块 pom 里
+   只有父版本）。所以前者手工展开，后者只做符号比较——恰好"两处都用同一个表达式"就是要钉的性质。
+3. **`DocumentBuilderFactory` 不关 `namespaceAware` 就按标签名找不到节点**：pom 用默认命名空间且无前缀，
+   `getElementsByTagName("artifactId")` 在 namespaceAware=true 下返回空。
+4. **`DeployProfilesIT` 起两个上下文必须用 `SpringApplicationBuilder`**：`@ActiveProfiles` 一个类只能配一个，
+   两套 profile 要么两个类、要么手工起上下文。原实现选了后者，是对的，保留。
+
+**验证**：单测 12 条全绿；`DeployProfilesIT`(2) 通过；IT 后按固定步骤清理，删掉 3 个历史遗留的
+`label=org.testcontainers=true` 容器（本模块不用 Testcontainers，是之前被 kill 的构建留下的孤儿），用户自己的容器未动。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，
