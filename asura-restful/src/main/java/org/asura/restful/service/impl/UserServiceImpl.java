@@ -131,15 +131,22 @@ public class UserServiceImpl implements UserService {
         return user;
     }
 
-    /** 唯一性检查。原来 create/update 各写一遍，且 {@code u.getEmail().equals(...)} 在脏数据为空时会 NPE */
+    /**
+     * 唯一性检查。原来 create/update 各写一遍，且 {@code u.getEmail().equals(...)} 在脏数据为空时会 NPE。
+     *
+     * <p>先过滤掉"自己"再比对，而不是写成 {@code equals && !id.equals(excludeId)}：
+     * 后者把"排除自己"藏在第二个条件里，读起来像是用户名判断的一部分。
+     */
     private boolean existsByUsername(String username, String excludeId) {
         return userStorage.values().stream()
-                .anyMatch(u -> username.equals(u.getUsername()) && !u.getId().equals(excludeId));
+                .filter(u -> excludeId == null || !u.getId().equals(excludeId))
+                .anyMatch(u -> username.equals(u.getUsername()));
     }
 
     private boolean existsByEmail(String email, String excludeId) {
         return userStorage.values().stream()
-                .anyMatch(u -> email.equals(u.getEmail()) && !u.getId().equals(excludeId));
+                .filter(u -> excludeId == null || !u.getId().equals(excludeId))
+                .anyMatch(u -> email.equals(u.getEmail()));
     }
 
     private Comparator<User> comparator(String sortBy, String sortDir) {

@@ -91,14 +91,25 @@ public class FileUploadController {
      */
     String store(MultipartFile file) throws IOException {
         Files.createDirectories(uploadRoot);
-        String storedName = UUID.randomUUID() + "_" + safeName(file.getOriginalFilename());
+        Path target = resolveTarget(UUID.randomUUID() + "_" + safeName(file.getOriginalFilename()));
+        file.transferTo(target);
+        return target.getFileName().toString();
+    }
+
+    /**
+     * 把存储名解析成上传根目录下的绝对路径，并校验结果没有跑出根目录。
+     *
+     * <p>{@code safeName} 已经去掉了目录成分，但这里仍然再校验一次：文件名里出现符号链接、
+     * 或将来有人放宽了 {@code safeName}，都不该直接写到根目录外。
+     *
+     * @throws IllegalArgumentException 解析结果落在根目录之外
+     */
+    Path resolveTarget(String storedName) {
         Path target = uploadRoot.resolve(storedName).normalize();
         if (!target.startsWith(uploadRoot)) {
-            // resolve 之后仍要校验，避免符号链接或特殊字符绕过
-            throw new IllegalArgumentException("非法文件名: " + file.getOriginalFilename());
+            throw new IllegalArgumentException("非法文件名: " + storedName);
         }
-        file.transferTo(target);
-        return storedName;
+        return target;
     }
 
     /**
@@ -116,6 +127,8 @@ public class FileUploadController {
             name = name.substring(slash + 1);
         }
         name = name.replaceAll("[*?\"<>|\\p{Cntrl}]", "_").trim();
-        return name.isBlank() || ".".equals(name) || "..".equals(name) ? "unnamed" : name;
+        // 入口已经排除 null 与全空白，替换只会得到下划线，trim 后不可能为空；
+        // 这里只需挡掉 "." 与 ".." 这种"指代目录本身"的名字
+        return ".".equals(name) || "..".equals(name) ? "unnamed" : name;
     }
 }

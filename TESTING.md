@@ -291,7 +291,7 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
-- `asura-restful`：已整改完成，`PageSupportTest`(7) + `UserControllerTest`(12) + `OrderControllerTest`(11) + `FileUploadControllerTest`(8) + `IdExampleControllerTest`(3) 单元，
+- `asura-restful`：已整改完成，84 条纯单元（行覆盖 370/370 = 100%，分支 100/100）+ 9 条集成（无容器，MockMvc + `RANDOM_PORT`）。
   `FileUploadControllerTest` 用 `@TempDir` + `MockMultipartFile`，可作为"文件 IO 与文件名安全测试"的参考样例，
   `AsuraRestfulIT`(9) 集成。可作**"用例之间不许有顺序依赖"**的参考样例：
   整改前两个 controller 测试用 `@TestMethodOrder` + `static String createdUserId` 串成一条链，
@@ -301,6 +301,13 @@
   `page<1`——这类纯函数边界用集成测试撞太慢，且撞不全。
   `AsuraRestfulIT` 只测 MockMvc 测不到的：`/v3/api-docs` 能不能生成（整改前 500 `NoSuchMethodError`）、
   `createdAt` 的实际字面量格式、404/405/415 的真实状态码、actuator 是否被收紧。
+  ⑥**异常出口要按 handler 逐个点名**。`GlobalExceptionHandler` 的 404/405/415 分支由 Spring 在进 controller
+  之前拦截，MockMvc 也只在特定构造下才走到；直接 `new NoResourceFoundException(HttpMethod.GET, "/nope", "/nope")`
+  调方法，才能把"状态码与 body 里的 code 必须一致"这条约定逐个钉住——顺手发现了 `//nope` 的拼接缺陷。
+  ⑦**"排除自己"不要塞进复合条件**。`equals(x) && !id.equals(excludeId)` 的第二种组合基本构造不出来
+  （自己不可能有别人的 id），于是分支覆盖永远差一格。改成 `filter` 掉自己再 `anyMatch`，语义清楚、也无需造怪数据。
+  ⑧**服务层单测直接 `new`，别为了测状态机去发 HTTP**。订单状态机的四条拒绝规则、订单号跨天归零
+  （`ReflectionTestUtils.setField(service, "sequenceDate", 昨天)`）在接口层要么撞不到、要么要等一天。
 - `asura-skywalking`：已整改完成，83 条纯单元（行覆盖 96.64%，分支 64/74）+ 9 条集成（无容器，RANDOM_PORT 真容器）。
   可作**"测降级路径"**与**"给不可达分支写清理由"**的参考样例：
   这个模块的正常路径（链路真的采到）在本机跑不出来——agent 9.8 的 Spring MVC 插件只到 5.x，

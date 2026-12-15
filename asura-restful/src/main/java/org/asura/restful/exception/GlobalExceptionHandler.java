@@ -21,6 +21,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 统一异常出口。所有分支都保证 HTTP 状态码与 body 里的 {@code code} 一致。
@@ -92,7 +93,16 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleNoResource(NoResourceFoundException e) {
         log.warn("路径不存在: {} {}", e.getHttpMethod(), e.getResourcePath());
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                .body(ApiResponse.error(404, "接口不存在: /" + e.getResourcePath()));
+                .body(ApiResponse.error(404, "接口不存在: " + withLeadingSlash(e.getResourcePath())));
+    }
+
+    /**
+     * {@code getResourcePath()} 有没有前导斜杠取决于异常在哪里构造：DispatcherServlet 抛出来的是
+     * {@code "nope"}，手工构造或换版本可能带斜杠。直接拼字符串会出现 {@code "//nope"}。
+     */
+    private static String withLeadingSlash(String resourcePath) {
+        // 先砍掉所有前导斜杠再补一个，null 当作空串：这样不用写 if，也不会拼出 "//nope"
+        return "/" + Objects.toString(resourcePath, "").replaceFirst("^/+", "");
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)

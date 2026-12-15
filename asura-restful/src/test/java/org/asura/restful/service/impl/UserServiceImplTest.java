@@ -1,0 +1,171 @@
+package org.asura.restful.service.impl;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mockStatic;
+
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.List;
+import org.asura.restful.dto.request.UserCreateRequest;
+import org.asura.restful.dto.request.UserUpdateRequest;
+import org.asura.restful.dto.response.UserResponse;
+import org.asura.restful.exception.BusinessException;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+
+/**
+ * 用户服务的纯单元测试：不起 Spring，直接 {@code new} 一个实例。
+ *
+ * <p>重点在两个"只在更新路径才出现"的分支：改用户名/邮箱时的唯一性复查（排除自己），
+ * 以及排序列的四个白名单分支——接口层只走默认的"按创建时间倒序"，其余三列从没被执行过。
+ */
+class UserServiceImplTest {
+
+    private UserServiceImpl service;
+
+    @BeforeEach
+    void setUp() {
+        service = new UserServiceImpl();
+    }
+
+    private UserResponse create(String username, String email) {
+        return service.createUser(UserCreateRequest.builder()
+                .username(username)
+                .email(email)
+                .phone("13800138000")
+                .password("password123")
+                .build());
+    }
+
+    @Test
+    @DisplayName("更新用户名成功，且新用户名参与后续唯一性判断")
+    void updateUsername() {
+        UserResponse created = create("alice", "alice@example.com");
+
+        UserResponse updated = service.updateUser(created.id(),
+                UserUpdateRequest.builder().username("alice2").build());
+
+        assertThat(updated.username()).isEqualTo("alice2");
+    }
+
+    @Test
+    @DisplayName("把用户名改成别人已占用的值会被拒，改成自己原来的值不会")
+    void updateUsernameUniqueness() {
+        create("bob", "bob@example.com");
+        UserResponse created = create("carol", "carol@example.com");
+
+        assertThatThrownBy(() -> service.updateUser(created.id(),
+                UserUpdateRequest.builder().username("bob").build()))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("用户名已存在");
+
+        // 传回自己原来的用户名：existsByUsername 里的 excludeId 必须排除自己，否则这里会误报
+        assertThat(service.updateUser(created.id(),
+                UserUpdateRequest.builder().username("carol").build()).username())
+                .isEqualTo("carol");
+    }
+
+    @Test
+    @DisplayName("改邮箱同理：占用别人的被拒，重复提交自己的不报错")
+    void updateEmailUniqueness() {
+        create("dave", "dave@example.com");
+        UserResponse created = create("erin", "erin@example.com");
+
+        assertThatThrownBy(() -> service.updateUser(created.id(),
+                UserUpdateRequest.builder().email("dave@example.com").build()))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("邮箱已被注册");
+
+        // 传回自己原来的邮箱：existsByEmail 里的 excludeId 必须排除自己，否则这里会误报
+        assertThat(service.updateUser(created.id(),
+                UserUpdateRequest.builder().email("erin@example.com").build()).email())
+                .isEqualTo("erin@example.com");
+
+        assertThat(service.updateUser(created.id(),
+                UserUpdateRequest.builder().email("erin2@example.com").build()).email())
+                .isEqualTo("erin2@example.com");
+    }
+
+    @Test
+    @DisplayName("手机号、密码、昵称、状态都能单独更新")
+    void updateScalarFields() {
+        UserResponse created = create("frank", "frank@example.com");
+
+        UserResponse updated = service.updateUser(created.id(), UserUpdateRequest.builder()
+                .phone("13900139000")
+                .password("newpassword")
+                .nickname("新昵称")
+                .status(0)
+                .build());
+
+        assertThat(updated.phone()).isEqualTo("13900139000");
+        assertThat(updated.nickname()).isEqualTo("新昵称");
+        assertThat(updated.status()).isZero();
+        // 密码只进实体不进响应，改完仍不可见
+        assertThat(updated.toString()).doesNotContain("newpassword");
+    }
+
+    @Test
+    @DisplayName("更新不存在的用户返回 404 语义")
+    void updateMissingUser() {
+        assertThatThrownBy(() -> service.updateUser("nope", UserUpdateRequest.builder().nickname("x").build()))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("用户不存在");
+    }
+
+    @Test
+    @DisplayName("排序：四个白名单字段 × 两个方向都按预期工作")
+    void sortsByWhitelistedFields() {
+        create("zoe", "zoe@example.com");
+        create("amy", "amy@example.com");
+
+        assertThat(usernames("username", "asc")).containsExactly("amy", "zoe");
+        assertThat(usernames("username", "desc")).containsExactly("zoe", "amy");
+        assertThat(emails("email", "asc")).containsExactly("amy@example.com", "zoe@example.com");
+        assertThat(usernames(null, "asc")).hasSize(2);          // 未知字段回落创建时间
+        assertThat(usernames("unknown", "desc")).hasSize(2);
+        assertThat(statuses("status", "asc")).containsExactly(1, 1);
+        // sortDir 大小写不敏感
+        assertThat(usernames("username", "ASC")).containsExactly("amy", "zoe");
+    }
+
+    @Test
+    @DisplayName("密码永远不出现在响应里")
+    void responseNeverLeaksPassword() {
+        UserResponse created = create("grace", "grace@example.com");
+
+        assertThat(created.toString()).doesNotContain("password123");
+        assertThat(created.getClass().getRecordComponents())
+                .extracting(java.lang.reflect.RecordComponent::getName)
+                .doesNotContain("password");
+    }
+
+    @Test
+    @DisplayName("JDK 拿不到 SHA-256 时转成 500 业务异常，而不是把 NoSuchAlgorithmException 漏出去")
+    void hashFailureBecomesInternalError() {
+        try (MockedStatic<MessageDigest> digest = mockStatic(MessageDigest.class)) {
+            digest.when(() -> MessageDigest.getInstance("SHA-256"))
+                    .thenThrow(new NoSuchAlgorithmException("no sha-256"));
+
+            BusinessException thrown = org.junit.jupiter.api.Assertions.assertThrows(BusinessException.class,
+                    () -> create("heidi", "heidi@example.com"));
+            assertThat(thrown).hasMessage("密码加密失败");
+            assertThat(thrown.getCode()).isEqualTo(500);
+        }
+    }
+
+    private List<String> usernames(String sortBy, String sortDir) {
+        return service.listUsers(1, 10, sortBy, sortDir).data().stream().map(UserResponse::username).toList();
+    }
+
+    private List<String> emails(String sortBy, String sortDir) {
+        return service.listUsers(1, 10, sortBy, sortDir).data().stream().map(UserResponse::email).toList();
+    }
+
+    private List<Integer> statuses(String sortBy, String sortDir) {
+        return service.listUsers(1, 10, sortBy, sortDir).data().stream().map(UserResponse::status).toList();
+    }
+}

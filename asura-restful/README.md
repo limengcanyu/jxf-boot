@@ -153,19 +153,34 @@ pom 里删掉 `knife4j-openapi3-jakarta-spring-boot-starter`，改成 `springdoc
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-restful -am test                 # 31 条单元
+mvn -B -pl asura-restful -am test                 # 84 条单元
 mvn -B -pl asura-restful -am verify -Pintegration # + 9 条集成
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `PageSupportTest` | 7 | 首页、末页不满、页码越界、页码极大不溢出、页码 < 1、空源、不改原列表 |
+| `PageResponseTest` | 3 | 页数向上取整、`size<=0` 回 0 页、字段透传 |
 | `UserControllerTest` | 12 | 创建/查/改/删、用户名重复、邮箱重复、字段级校验、越界分页、用户名改 1 字符被拒、状态 99 被拒 |
 | `OrderControllerTest` | 11 | 创建、20 单订单号不重复、金额为 0 被拒、备注 201 字被拒、越界分页、size>100 被拒、状态流转、非法状态、删除 |
+| `UserServiceImplTest` | 8 | 改用户名/邮箱的唯一性复查（含"改成自己原来的值"）、四列排序 × 两方向、SHA-256 拿不到时转 500 |
+| `OrderServiceImplTest` | 9 | 状态机 0→1→2→3、终态与非法状态被拒、排序白名单、订单号跨天归零、删除后列表为空 |
+| `GlobalExceptionHandlerTest` | 12 | 十个 handler 分支：业务码映射与 999 回落、字段/类级校验错误归集、约束违反、缺参与类型不匹配、坏 JSON、404/405/415、兜底 500 |
+| `BusinessExceptionTest` | 2 | 四个工厂的码值、带 cause 的构造器 |
+| `FileUploadControllerTest` | 12 | 文件名清洗（穿越、Windows 路径、控制字符、`.`/`..`）、落盘、空文件、多文件 207、磁盘失败、空/null 数组、落盘路径越界被拒 |
+| `HealthControllerTest` | 2 | 服务名/版本/UP 与时间戳、缺省回 unknown |
+| `IdExampleControllerTest` | 3 | hello、UUID v7 与 ULID 可反解时间 |
+| `AsuraRestfulApplicationTest` | 3 | 注解、构造器、`main` 委托 `SpringApplication.run` |
 | `AsuraRestfulIT` | 9 | api-docs 能生成且含 3 组路径、swagger-ui 可访问、越界分页 200、日期格式、404、405、415、actuator 收紧、/health 无假明细 |
-| `AsuraRestfulApplicationTests` | 1 | 上下文加载 |
 
 两个 controller 测试**不再用 `@TestMethodOrder` + `static` 字段**：整改前靠 `static String createdUserId` 把 7 条用例串成一条链，单跑第 2 条直接 404，而第 6 条还把 `HTTP 200 + body code 204` 这个矛盾行为写进了断言。现在每条用例 `@BeforeEach` 自建独享数据（用户名带 UUID 后缀避开唯一约束），顺序随意。
+
+行覆盖 370/370 = 100%，分支 100/100。补测时改了四处主代码，都是"测试逼出来的小缺陷"：
+
+1. `GlobalExceptionHandler.handleNoResource` 原来直接 `"接口不存在: /" + getResourcePath()`。手工构造的异常（或换 Spring 版本）路径自带前导斜杠时会拼成 `//nope`；改成先砍掉所有前导斜杠再补一个，`null` 也不 NPE。
+2. `FileUploadController.safeName` 里 `name.isBlank()` 是死判断——入口已排除全空白，替换只会产出下划线，`trim()` 后不可能为空；删掉后只剩 `.` / `..` 两个真正需要挡的名字。
+3. `FileUploadController.store` 的"落盘路径必须在上传根目录内"校验原来和 `safeName` 缠在一起，任何输入都走不到失败分支。抽成包级方法 `resolveTarget(String)`，第二道防线变成可单独验证的方法（`resolveTarget("../../etc/passwd")` 必须抛 `IllegalArgumentException`）。
+4. `UserServiceImpl.existsByUsername/Email` 原来是 `equals && !id.equals(excludeId)`，把"排除自己"塞进第二个条件。改成先 `filter` 掉自己再 `anyMatch`，语义直白，也不用为了覆盖那个组合去构造不可能的 id。
 
 ## 8. 踩过的坑
 

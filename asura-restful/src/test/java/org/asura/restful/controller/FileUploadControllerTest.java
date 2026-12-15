@@ -15,6 +15,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -46,6 +47,7 @@ class FileUploadControllerTest {
         assertEquals("unnamed", FileUploadController.safeName(null));
         assertEquals("unnamed", FileUploadController.safeName("   "));
         assertEquals("unnamed", FileUploadController.safeName(".."));
+        assertEquals("unnamed", FileUploadController.safeName("."));
         // 控制字符会让日志和 HTTP 头出问题，统一替换成下划线
         assertEquals("a_b.txt", FileUploadController.safeName("a\nb.txt"));
     }
@@ -132,6 +134,21 @@ class FileUploadControllerTest {
         ResponseEntity<Map<String, Object>> response = controller.uploadMultipleFiles(new MockMultipartFile[0]);
 
         assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+    }
+
+    @Test
+    void multipleUploadRejectsNullArray() {
+        // 参数缺失时 Spring 会先抛 MissingServletRequestParameter；直接调方法时传 null 也不能 NPE
+        ResponseEntity<Map<String, Object>> response = controller.uploadMultipleFiles(null);
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+    }
+
+    @Test
+    void resolveTargetRejectsEscapingRoot() {
+        // safeName 已经洗过一遍，但落盘前的第二道校验要单独可验：给它一个带目录成分的名字
+        assertThrows(IllegalArgumentException.class, () -> controller.resolveTarget("../../etc/passwd"));
+        assertEquals("ok.txt", controller.resolveTarget("ok.txt").getFileName().toString());
     }
 
     /** 模拟落盘失败：transferTo 直接抛 IOException。 */

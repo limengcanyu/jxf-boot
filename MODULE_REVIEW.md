@@ -3081,6 +3081,46 @@ IT 5 条（`CacheAnnotationIT`）复跑全绿。本模块**不启任何容器**�
 仍按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，
 残留为 0。
 
+#### asura-restful 补测（1.3.0）：单测 43 → 84 条，行覆盖 85.52% → 100%
+
+原状：43 条单元（`PageSupportTest` 7 + `UserControllerTest` 12 + `OrderControllerTest` 11 +
+`FileUploadControllerTest` 10 + `IdExampleControllerTest` 3）+ 9 条 `AsuraRestfulIT`，
+行覆盖 313/366 = 85.52%、分支 65/102。缺口极不均匀：controller 层已被接口测试扫得很干净，
+**真正空着的是三个地方**——`GlobalExceptionHandler` 的十条分支里只走了两条（业务异常、校验失败），
+两个 service 的"更新路径 + 排序列"从没被执行过，以及 `BusinessException` 的两个工厂（403/500）没人调。
+另外健康检查、启动类、`PageResponse.of` 的 `size<=0` 分支各占几行。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 313/366 = 85.52%，分支 65/102 → **370/370 = 100%，分支 100/100** |
+| 主代码改动 | ①`GlobalExceptionHandler.handleNoResource` 修 `//nope` 拼接；②`FileUploadController.safeName` 删掉死判断 `name.isBlank()`；③`store` 里"落盘路径不许出根目录"抽成可测的 `resolveTarget(String)`；④`UserServiceImpl.existsBy*` 改成 `filter` 掉自己再 `anyMatch` |
+| 新增测试类 | `service/impl/UserServiceImplTest`(8)、`service/impl/OrderServiceImplTest`(9)、`exception/GlobalExceptionHandlerTest`(12)、`exception/BusinessExceptionTest`(2)、`controller/HealthControllerTest`(2)、`dto/response/PageResponseTest`(3)、`AsuraRestfulApplicationTest`(3) |
+| 扩写 | `FileUploadControllerTest` 10 → 12（`null` 数组、`resolveTarget` 越界被拒、`.` 名字） |
+| 未覆盖 | 无 |
+
+踩坑：
+
+1. **`NoResourceFoundException.getResourcePath()` 的前导斜杠取决于构造位置**。`new NoResourceFoundException(HttpMethod.GET, "/nope", "/nope")`
+   拿到的是 `"/nope"`，而 DispatcherServlet 抛出来的是 `"nope"`，原来 `"接口不存在: /" + path` 在第一种情况下拼成 `//nope`。
+   第一次写断言时按"理想输出"写，测试直接红——**这是缺陷被发现的方式，不是断言写错**。修法是先砍掉所有前导斜杠再补一个，
+   顺带把 `null` 也兜住（`Objects.toString` 而非三元，省一个永远走不到的分支）。
+2. **`"排除自己"塞进 `&&` 的第二个条件，会让分支永远差一格**。`username.equals(u.getUsername()) && !u.getId().equals(excludeId)`
+   的 `(A真, B假)` 组合要求"另一个用户与自己 id 相同"，构造不出来。改成先 `filter(u -> excludeId == null || !u.getId().equals(excludeId))`
+   再 `anyMatch` 之后，两个分支都能靠正常数据走到，代码也更好读。
+3. **上传的"第二道防线"原本不可测**。`safeName` 会把 `/`、`\` 全部去掉，于是 `uploadRoot.resolve(...).normalize()` 之后
+   `startsWith(uploadRoot)` 恒为真——这条路径穿越校验从写下来那天起就没被执行过。删掉它等于去掉防线，留着又永远测不到，
+   最后抽成包级方法 `resolveTarget(String)`：生产路径行为不变，测试可以拿 `"../../etc/passwd"` 直接验证它会抛异常。
+4. **`safeName` 里的 `name.isBlank()` 是死判断**。入口已经排除 `null` 与全空白，替换只会把非法字符变成 `_`，`trim()` 后不可能为空。
+   这类"看起来更安全"的冗余判断会让人误以为还存在一条"全部字符被吃掉"的路径，删掉并在注释里写明理由。
+5. **状态机与订单号要用 service 单测，不要发 HTTP**。终态拒绝、非法状态、跨天流水号归零这三类，
+   接口层要么撞不到（终态得先走完三次更新）、要么要等一天（跨天）；直接 `new OrderServiceImpl()` +
+   `ReflectionTestUtils.setField(service, "sequenceDate", LocalDate.now().minusDays(1))` 就能稳定复现。
+6. **`mockStatic(MessageDigest.class)` 是测"JDK 缺算法"分支的唯一手段**。`hashPassword` 的 `catch (NoSuchAlgorithmException)`
+   在正常 JDK 上永远进不去，静态 mock 掉 `getInstance("SHA-256")` 让它抛，才能验证"转成 500 业务异常而不是把受检异常漏出去"。
+
+IT 9 条（`AsuraRestfulIT`）复跑全绿。本模块**不启任何容器**（MockMvc + `RANDOM_PORT` 真 Tomcat，无数据库/中间件），
+仍按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，残留为 0。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，
