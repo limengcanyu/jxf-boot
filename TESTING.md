@@ -291,6 +291,17 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-redisson-interface`：已整改完成（第二轮，1.3.0），17 条单元（行 9/9 = 100%，分支 8/8 = 100%）。
+  三个源文件里两个是 record，覆盖本来就 88.9%，缺的是 `HelloReply` 从未被构造。所以这一轮不是补行覆盖，
+  而是补**"契约能不能跨进程活下来"**：`DtoJsonTest` 用与服务端 `RedissonConfig` 完全相同的 mapper 设置
+  跑 JSON 往返，把 `Instant` 的坑两侧都钉住——正确设置下输出 ISO-8601 字符串且往返相等；
+  裸 `ObjectMapper` 则直接抛 `InvalidDefinitionException`（顺手修了两处注释：实际是**序列化阶段**就抛，
+  不是"写成浮点秒数等反序列化失败"）。另外钉住"非法入参从 JSON 反序列化时同样被拒"——
+  校验写在 record 紧凑构造器里，两端跑同一份判断，手写报文塞不进 `repeat=100000`。
+  `HelloServiceContractTest` 守形状：必须是接口、不能有 default/static 方法（它们在客户端本地执行，
+  调用方以为通了其实一次网络都没走）、方法签名固定、不声明 checked 异常、DTO 无 setter 且字段类型在白名单内。
+  为跑 codec 往返，pom 里加了 **test scope** 的 `redisson-spring-boot-starter`（与asura-redisson 同版本，
+  由根 POM 管理），不影响"调用方只依赖接口"这一点。
 - `asura-test`：已整改完成（第二轮，1.3.0），20 条单元（`Wait`/`ContainerSupport` 均 100%）+ `ContainerBaseStartupIT`(1)。
   这个模块的行覆盖**故意停在 11%**：分母是 11 个容器基类的静态启动块，只有真起 ES/Pulsar/RocketMQ 才会执行，
   全起一遍十几分钟、几个 G 内存。所以这一轮做的不是"刷行覆盖"，而是把**唯一值得单测的两段逻辑抽出来**：

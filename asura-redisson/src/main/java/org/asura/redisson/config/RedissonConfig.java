@@ -21,7 +21,8 @@ import org.springframework.context.annotation.Configuration;
  * JSON 编解码可读、可用 {@code redis-cli} 核对，代价是序列化体积略大。</p>
  *
  * <p><b>必须自己给 ObjectMapper 装 JavaTimeModule</b>：{@code new JsonJacksonCodec()} 内部是裸的
- * ObjectMapper，{@code Instant}/{@code LocalDateTime} 会被写成浮点秒数，远程服务反序列化直接抛
+ * ObjectMapper，{@code Instant}/{@code LocalDateTime} 在<b>序列化阶段</b>就抛
+ * {@code InvalidDefinitionException}（更早的 Jackson 版本会写成浮点秒数，等反序列化再失败）
  * {@code InvalidDefinitionException}。同时关掉 {@code WRITE_DATES_AS_TIMESTAMPS}，让写进 Redis 的时间是人能读的字符串。</p>
  *
  * <p>注意 Redisson 这条链路用的是 Jackson 2（{@code com.fasterxml.jackson}），和本项目 Web 层的 Jackson 3

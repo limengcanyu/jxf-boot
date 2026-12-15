@@ -3806,6 +3806,45 @@ IT 后按固定步骤清理，删掉 1 个 `label=org.testcontainers=true` 容�
 **验证**：单测 20 条全绿；`ContainerBaseStartupIT` 真起 redis + rabbitmq 通过（19.6s）；
 IT 后按固定步骤清理，删掉 2 个 `label=org.testcontainers=true` 容器，用户自己的容器未动。
 
+#### asura-redisson-interface 补测（1.3.0）：单测 5 → 17 条，行/分支覆盖补到 100%
+
+**原状**：5 条只测了 `HelloRequest` 的构造校验，行覆盖 8/9 = 88.9%（唯一的缺口是 `HelloReply` 从未被构造）。
+但这个模块的风险不在行覆盖：它没有实现、没有上下文，出错的方式全是"契约形状"和"跨进程能不能活下来"。
+
+| 口径 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单测条数 | 5 | 17 |
+| 行覆盖 | 8/9 = 88.9% | 9/9 = 100% |
+| 分支覆盖 | 8/8 = 100% | 8/8 = 100% |
+
+**主代码改动**：只改注释。`HelloReply` 与 `asura-redisson` 的 `RedissonConfig` 都写着
+"没装 JavaTimeModule 会被写成浮点秒数、反序列化直接失败"，实测是**序列化阶段就抛**
+`InvalidDefinitionException`（浮点秒数是更早 Jackson 版本的行为）。注释写错方向的代价是：
+排查时会去翻反序列化日志，而异常其实在发送端。
+
+**新增**：
+
+- `DtoJsonTest`（6）：服务端同款 mapper 下 `HelloReply` 往返相等且 `Instant` 为 ISO-8601 字符串、
+  裸 `ObjectMapper` 处理 `Instant` 抛 `InvalidDefinitionException`、`HelloRequest` 往返、
+  未知字段不炸、非法入参从 JSON 反序列化同样被拒、`List<HelloReply>` 泛型往返。
+- `HelloServiceContractTest`（6）：必须是接口、无 default/static 方法、方法签名固定、
+  不声明 checked 异常、DTO 为 record 且字段类型在 codec 白名单内、无 setter。
+- pom：加 **test scope** 的 `redisson-spring-boot-starter`（版本由根 POM 管理，与 `asura-redisson` 一致）。
+
+**踩坑**：
+
+1. **`JsonJacksonCodec` 的 encode/decode 不能拆开用**：直接 `getValueEncoder().encode(reply)` 再
+   `getValueDecoder().decode(...)` 会抛 `InvalidTypeIdException: missing type id property '@class'`——
+   编码端对 final 类型不写类型 id，解码端却要求它。所以契约测试走 `ObjectMapper`（正是 codec 内部干的事），
+   不去碰 codec 的半套 API。
+2. **校验放 record 紧凑构造器，才真正"两端一致"**：服务端从来看不到客户端的构造调用，它拿到的是 JSON。
+   只测"客户端构造时拒绝"是不够的，还要测"手写报文进来时也拒绝"。
+3. **`SerializationFeature.FAIL_ON_UNKNOWN_PROPERTIES` 不存在**：它在 `DeserializationFeature` 里，
+   写错时编译期就报错（这次是编辑时手滑，记一笔省得下次再找）。
+
+**验证**：单测 17 条全绿；顺带跑了 `asura-redisson`（12 条测试 + 4 条 `RemoteServiceIT` 相关单测）确认注释改动没影响；
+本模块无 `*IT`（端到端在 `asura-redisson` 的 `RemoteServiceIT`）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

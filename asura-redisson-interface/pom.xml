@@ -11,6 +11,19 @@
 
     <artifactId>asura-redisson-interface</artifactId>
 
+    <dependencies>
+        <!--
+            仅 test scope：验证"契约里的 DTO 真的能被服务端使用的那个 codec 处理"。
+            用 starter 而不是裸 redisson，是为了跟 asura-redisson 里实际运行的版本保持一致
+            （版本由根 POM 的 dependencyManagement 统一管理，这里不再写死）。
+            调用方依赖本模块时不会带上它——这仍然是"只要接口"的模块。
+        -->
+        <dependency>
+            <groupId>org.redisson</groupId>
+            <artifactId>redisson-spring-boot-starter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
 
     <build>
         <plugins>

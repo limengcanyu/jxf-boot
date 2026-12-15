@@ -98,14 +98,27 @@ org.redisson.remote.RemoteServiceAckTimeoutException: No ACK response after 1000
 
 ## 6. 测试
 
-`HelloRequestTest` 5 条：默认 repeat、`strip`、空白名、null 名、repeat 越界。
-
-真正的端到端在 `asura-redisson` 的 `RemoteServiceIT`（4 条）——那里才有 Redis 和服务端实现，
-能验证"DTO 全部字段往返不丢"这件事。
+17 条单元测试，行覆盖 9/9 = 100%，分支 8/8 = 100%：
 
 ```
 mvn -B -pl asura-redisson-interface -am test
 ```
+
+- `HelloRequestTest`（5）：默认 repeat、`strip`、空白名、null 名、repeat 越界。
+- `DtoJsonTest`（6）：用**与服务端完全相同的 mapper 设置**（`JavaTimeModule` + 关 `WRITE_DATES_AS_TIMESTAMPS`
+  + 关 `FAIL_ON_UNKNOWN_PROPERTIES`）跑 JSON 往返——`Instant` 输出 ISO-8601 字符串且往返相等；
+  裸 `ObjectMapper` 处理 `Instant` 会抛 `InvalidDefinitionException`（反向钉住"为什么必须装模块"）；
+  未知字段不炸（跨版本通信）；非法入参从 JSON 反序列化时**同样被拒**（校验在 record 构造器里，
+  两端跑同一份判断，手写报文塞不进 `repeat=100000`）；泛型位置（`List<HelloReply>`）往返。
+- `HelloServiceContractTest`（6）：契约形状——必须是接口、不能有 default/static 方法（它们在**客户端本地**执行，
+  看起来通了其实一次网络都没走）、方法签名固定、不声明 checked 异常、DTO 是 record 且字段类型在 codec 白名单内、无 setter。
+
+为了跑 `DtoJsonTest`，本模块的 pom 里加了一个 **test scope** 的 `redisson-spring-boot-starter`：
+用 starter 而不是裸 `redisson` 是为了跟服务端实际运行的版本一致（版本由根 POM 统一管理）。
+调用方依赖本模块时不会带上它，这仍然是"只要接口"的模块。
+
+真正的端到端在 `asura-redisson` 的 `RemoteServiceIT`（4 条）——那里才有 Redis 和服务端实现，
+能验证"DTO 全部字段往返不丢"这件事。
 
 ## 7. 上生产前要补的
 

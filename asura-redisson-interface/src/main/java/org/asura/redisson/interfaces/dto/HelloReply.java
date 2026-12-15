@@ -10,7 +10,8 @@ import java.time.Instant;
  * @param servedAt 服务端的执行时刻
  *
  * <p>{@link Instant} 这类时间类型是远程调用的经典坑：Redisson 默认的 {@code JsonJacksonCodec}
- * 内部是裸的 ObjectMapper，没装 JavaTimeModule，序列化出来是一串浮点秒数、反序列化直接失败。
+ * 内部是裸的 ObjectMapper，没装 JavaTimeModule，<b>序列化这一步就直接抛</b>
+ * {@code InvalidDefinitionException}（更早的 Jackson 版本是写成一串浮点秒数，等反序列化时才失败）。
  * 用它的服务端必须自己给 codec 装模块，见 {@code asura-redisson} 的 {@code RedissonConfig}。</p>
  */
 public record HelloReply(String text, String servedBy, Instant servedAt) {
