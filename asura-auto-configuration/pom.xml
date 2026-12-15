@@ -18,6 +18,20 @@
             <version>${project.version}</version>
             <type>pom</type>
         </dependency>
+
+        <!-- IT 走真实 HTTP：开关打开/关闭两种上下文各起一次。
+             TestRestTemplate 在 Boot 4 拆成独立模块，它还依赖 spring-boot-restclient 里的
+             RestTemplateBuilder——只引 resttestclient 会在条件评估阶段 NoClassDefFoundError。 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-restclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

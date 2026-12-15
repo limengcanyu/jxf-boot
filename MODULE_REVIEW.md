@@ -3165,6 +3165,37 @@ IT 9 条（`AsuraRestfulIT`）复跑全绿。本模块**不启任何容器**（M
 
 IT 4 条（`ExampleTableFlowIT`）复跑全绿，跑完按固定步骤清理，残留为 0，用户自己的容器未动。
 
+#### asura-auto-configuration 补测（1.3.0）：单测 10 → 19 条，行覆盖 29.63% → 100%
+
+原状：10 条单元（`OtherAutoConfigurationTest` 6 + `AutoConfigurationRegistrationTest` 4），覆盖 8/27 = 29.63%，
+分支 4/10。这个模块已经有人认真测过——条件注解、注册文件、`spring.factories` 的坑都覆盖到了。
+空着的恰恰是**"应用这一层"**：启动类 7 行（`app/AsuraAutoConfigurationApplication` 整个 main 体）、
+控制器 11 行（`OtherController` 两个接口的 200/503 共四条路径）、`OtherGreeter.properties()` 1 行。
+换句话说，自动配置类本身被证明是好的，但"关掉开关之后应用还能不能用"从未被执行过。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 8/27 = 29.63%，分支 4/10 → **27/27 = 100%，分支 10/10** |
+| 主代码改动 | 无（只补测试）。`pom.xml` 补 `spring-boot-restclient` + `spring-boot-resttestclient`（test 作用域），供 IT 走真实 HTTP |
+| 新增测试类 | `app/OtherControllerTest`(4)、`app/AsuraAutoConfigurationApplicationTest`(3)、`other/OtherGreeterTest`(3)、`app/OtherEndpointIT`(4)、`app/OtherEndpointDisabledIT`(3) |
+| 扩写 | 无 |
+| 未覆盖 | 无 |
+
+踩坑：
+
+1. **Boot 4 的 `TestRestTemplate` 要引两个依赖。** 只加 `spring-boot-resttestclient`，上下文加载时在条件评估阶段就炸：
+   `@ConditionalOnMissingBean did not specify a bean using type...` → 根因 `NoClassDefFoundError: org/springframework/boot/restclient/RestTemplateBuilder`。
+   那个类在 `spring-boot-restclient` 里，两个都得是 test 作用域。这个报错完全不提"缺依赖"，只有翻 `Caused by` 才看得出来。
+2. **"开关关掉"要用第二个上下文，不能塞进同一个测试类。** `@SpringBootTest(properties=...)` 不同就是不同上下文，
+   所以拆成 `OtherEndpointIT` 与 `OtherEndpointDisabledIT` 两个类；放一个类里属性不隔离，第二个类不会重新绑定。
+3. **`thenReturn(helper())` 又一次踩到 `UnfinishedStubbingException`。** `contextMock(...)` 内部自带 `when(...).thenReturn(...)`，
+   直接塞进 `spring.when(...).thenReturn(contextMock(null))` 会让前一个 stubbing 悬空。mock 先造成局部变量再传。
+4. **隐式构造器仍要显式 new 一次。** 覆盖率复测卡在 `AsuraAutoConfigurationApplication` 第 17 行（类声明），
+   `new AsuraAutoConfigurationApplication()` 一条断言就补上——JaCoCo 把默认构造器记在类声明行。
+
+IT 7 条复跑全绿。本模块**不启任何容器**（真 Tomcat + `TestRestTemplate`，无数据库/中间件），
+仍按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，残留为 0。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

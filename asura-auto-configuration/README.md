@@ -82,16 +82,29 @@ curl "http://localhost:8151/other/properties"          # OtherProperties[enabled
 
 ## 7. 测试
 
-```bash
-mvn -pl asura-auto-configuration -am test
-```
+19 条纯单元 + 7 条集成，行覆盖 **27/27 = 100%**，分支 10/10。
 
-10 条纯单元，3.3 秒（其中 3 秒是起两个最小上下文）：
+```bash
+# 单元测试（不起服务器）
+mvn -pl asura-auto-configuration -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
+
+# 集成测试（真起 Tomcat，开关打开/关闭各一次）
+mvn -pl asura-auto-configuration -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
+```
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
 | `OtherAutoConfigurationTest` | 6 | 默认装配、`enabled=false` 不装配、`greeting` 覆盖默认、属性绑定、使用方覆盖时 `@ConditionalOnMissingBean` 让路、`greet` 的空白名回退 |
 | `AutoConfigurationRegistrationTest` | 4 | `imports` 文件内容正确、classpath 上所有 `spring.factories` 都不再指向本类、只开自动配置（不做扫描）能装配、开关关闭时确实不装配 |
+| `OtherGreeterTest` | 3 | `properties()` 原样返回、属性为 null 时构造即失败、名字去空格与空串/空白回退 |
+| `OtherControllerTest` | 4 | Bean 在：`greet`/`properties` 各 200；Bean 不在：两个接口各 503 且带开关名 |
+| `AsuraAutoConfigurationApplicationTest` | 3 | 注解与实例化、`main` 打印"自动配置是否生效"（Bean 在/不在两种） |
+| `OtherEndpointIT` | 4 | 真应用 + 真 HTTP：Bean 只来自自动配置（`OtherGreeter` 上零注解）、前缀 `Hi` 生效、不传 name 是 world、`/other/properties` 绑定结果 |
+| `OtherEndpointDisabledIT` | 3 | `asura.other.enabled=false` 起得来、容器里没有 Bean、两个接口都是 503 |
+
+`OtherEndpointIT` 的价值在于"完整应用"这一层：启动类只扫 `app` 包，`other` 包完全在扫描范围外，
+请求能拿到问候语就说明装配确实来自 `AutoConfiguration.imports`，而不是被组件扫描顺手捡到了。
+`OtherEndpointDisabledIT` 守的是控制器注入 `ObjectProvider` 这个决定——改成直接注入，这里先红。
 
 `AutoConfigurationRegistrationTest` 是关键：光测条件注解证明不了"注册文件写对了"。第三条用 `SpringApplicationBuilder` + 只有 `@EnableAutoConfiguration` 的空配置起上下文，走的是真实的 `AutoConfigurationImportSelector`，这才是端到端证据。
 
@@ -101,3 +114,7 @@ mvn -pl asura-auto-configuration -am test
 2. **组件扫描会掩盖问题。** 自动配置类如果和启动类在同一个包下，即使注册文件写错也照样能用——本地开发一切正常，打成 jar 给别人用就全没了。把自动配置包放到扫描范围外，是让测试能说实话的最简单办法。
 3. **classpath 上有很多 `spring.factories`。** 断言"这个文件不存在"是错的，Boot 自身和若干依赖都带这个文件。要断言的是"没有任何一份里登记了我的自动配置类"——用 `getResources()` 枚举全部再逐个看。
 4. **可关的自动配置要连带考虑业务侧。** Bean 没了，直接注入的地方会在启动期炸。`ObjectProvider` + 明确的 503 比"起不来"好排查得多。
+5. **Boot 4 的 `TestRestTemplate` 要引两个依赖。** 只加 `spring-boot-resttestclient` 会在条件评估阶段
+   `NoClassDefFoundError: org/springframework/boot/restclient/RestTemplateBuilder`——那个类在
+   `spring-boot-restclient` 里，两个都得加（都是 test 作用域）。
+6. **`thenReturn(helper())` 里 helper 自己带 stubbing 会 `UnfinishedStubbingException`。** mock 要提前造好再传进去。

@@ -291,6 +291,12 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-auto-configuration`：已整改完成，19 条纯单元（行覆盖 27/27 = 100%，分支 10/10）+ 7 条集成（真 Tomcat + `TestRestTemplate`，开关打开/关闭各一次）。
+  可作**"自动配置怎么测"**的参考样例：注册文件（`AutoConfiguration.imports` 而非 `spring.factories`）、
+  `ApplicationContextRunner` 的条件与绑定、以及"完整应用 + 真 HTTP"三层都覆盖。
+  关键点：①启动类只扫 `app` 包，自动配置类在 `other` 包——组件扫描帮不上忙，能装配上就只能是注册文件生效；
+  ②`asura.other.enabled=false` 时控制器用 `ObjectProvider` 返回 503 而不是启动失败，这条路径必须有 IT 守着；
+  ③Boot 4 的 `TestRestTemplate` 需要同时引 `spring-boot-restclient` 与 `spring-boot-resttestclient`。
 - `asura-flaw`：已整改完成，18 条纯单元（行覆盖 35/35 = 100%，无分支）+ 4 条集成（Testcontainers `mysql:8.4`）。
   这是**反面教材模块**，`SQLInjectionUtils` 是故意保留的错例，不要"修好"它；测试的作用是把它的失效点钉死。
   关键点：①`ExampleTableFlowIT` 用同一条输入做对照——`getListByUserId("1' OR '1'='1")` 返回空列表而 `service.list()` 有两行，
