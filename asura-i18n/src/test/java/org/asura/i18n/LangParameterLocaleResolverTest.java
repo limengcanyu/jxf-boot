@@ -84,6 +84,13 @@ class LangParameterLocaleResolverTest {
     }
 
     @Test
+    @DisplayName("Accept-Language 是空白串时等同于没写，回落默认 en")
+    void blankHeaderFallsBackToDefault() {
+        assertThat(resolve(null, null, "Accept-Language", "   "))
+                .isEqualTo(LangParameterLocaleResolver.DEFAULT_LOCALE);
+    }
+
+    @Test
     @DisplayName("Accept-Language 里全是支持不了的语言时回落默认 en")
     void unsupportedHeaderFallsBackToDefault() {
         assertThat(resolve(null, null, "Accept-Language", "ja-JP,ko;q=0.8"))

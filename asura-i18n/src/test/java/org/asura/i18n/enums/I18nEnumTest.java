@@ -5,6 +5,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.MessageSource;
+import org.springframework.context.MessageSourceResolvable;
 import org.springframework.context.i18n.LocaleContextHolder;
 
 import java.util.Arrays;
@@ -115,6 +117,50 @@ class I18nEnumTest {
                 .containsExactly("enum.type.pay", "enum.type.refund", "enum.type.pay.param");
         assertThat(Arrays.stream(CommonErrorEnum.values()).map(I18nEnum::getMessageCode))
                 .containsExactly("enum.error.system", "enum.error.param");
+    }
+
+    @Test
+    @DisplayName("文案是空白串时 isCodeValid 为 false，空文案等于没翻译")
+    void blankTextIsInvalid() {
+        I18nTestSupport.install(stubSource("   "));
+
+        assertThat(BrokenEnum.MISSING_KEY.isCodeValid()).isFalse();
+    }
+
+    @Test
+    @DisplayName("文案整份是问号乱码时 isCodeValid 为 false")
+    void questionMarkTextIsInvalid() {
+        I18nTestSupport.install(stubSource("???"));
+
+        assertThat(BrokenEnum.MISSING_KEY.isCodeValid()).isFalse();
+    }
+
+    @Test
+    @DisplayName("文案只有部分问号（前半正常）时仍算有效，不误伤正常文本")
+    void partiallyQuestionedTextIsStillValid() {
+        I18nTestSupport.install(stubSource("成功？"));
+
+        assertThat(BrokenEnum.MISSING_KEY.isCodeValid()).isTrue();
+    }
+
+    /** 固定返回一段文案的 MessageSource，用来构造资源文件坏掉的各种形态。 */
+    private static MessageSource stubSource(String text) {
+        return new MessageSource() {
+            @Override
+            public String getMessage(String code, Object[] args, String defaultMessage, Locale locale) {
+                return text;
+            }
+
+            @Override
+            public String getMessage(String code, Object[] args, Locale locale) {
+                return text;
+            }
+
+            @Override
+            public String getMessage(MessageSourceResolvable resolvable, Locale locale) {
+                return text;
+            }
+        };
     }
 
     /** messageCode 为空 / 资源里没有的两种坏枚举。 */

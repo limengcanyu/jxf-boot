@@ -101,13 +101,39 @@ org.asura.i18n
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-i18n -am test                 # 13 条单元
-mvn -B -pl asura-i18n -am verify -Pintegration # +8 条集成
+mvn -B -pl asura-i18n -am test                      # 72 条单测
+mvn -B -pl asura-i18n -am verify -Pintegration      # + 9 条集成
 ```
 
-- `MessageBundleTest`（5）——直接读三份 properties：key 集合一致、没有问号、中文资源确实是中文、英文与默认一致、占位符没丢索引
-- `LangParameterLocaleResolverTest`（8）——`MockHttpServletRequest` 覆盖参数优先、`Accept-Language` 顺序、`q=0` 跳过、默认值、空白返回 null、`zh-TW` 落到 `zh_CN`、畸形 `q` 不抛异常
-- `I18nEndpointsIT`（8）——默认英文、`?lang=` 中文、请求头中文、占位符填充无残留、批量列表、异常提示跟随语言、显式语言、`@Async` 线程
+行覆盖 **212/212 = 100%**，分支 **56/56 = 100%**（`verify -Pcoverage` 跑 JaCoCo）。
+
+单测（不起容器、不起 Tomcat）：
+
+| 测试 | 条数 | 测什么 |
+| --- | --- | --- |
+| `MessageBundleTest` | 5 | 直接读三份 properties：key 集合一致、没有问号乱码、中文资源确实是中文、英文与默认一致、占位符索引没丢 |
+| `LangParameterLocaleResolverTest` | 12 | 参数优先、`Accept-Language` 顺序、`q=0` 跳过、空白头/空参数都回落 en、`zh-TW` 落 `zh_CN`、畸形 `q` 不抛异常、`setLocale` 不写 session 也不写 ThreadLocal |
+| `I18nEnumTest` | 12 | 跟随 `LocaleContextHolder`、占位符填充、`getDesc(Locale)` 真的生效且不污染调用线程、null Locale / null code 抛 NPE、缺 key 与全问号文案都判为无效编码 |
+| `I18nEnumUtilsTest` | 12 | 单例未初始化时原样返回 code、有/无 `MeterRegistry` 两条计时路径、`getDescList` 过滤 null、`withLocale` 执行后恢复原 Locale、解析异常吞掉返回 code |
+| `EnumI18nControllerTest` | 8 | 六个端点的返回值；`/enum-desc-param` 三参填占位符；`/enum-desc-lang` 传 `null`/`ja` 落默认；异常端点抛 `BusinessException` |
+| `NonWebI18nConfigTest` | 5 | `wrap` 在**新线程**里设 Locale、scheduler 的池大小与前缀、`awaitTerminationSeconds(30)`、async executor 已 `initialize()` |
+| `EnumCodeValidatorTest` | 4 | 全通过时打 info、`findMissing` 文案格式、缺文案时抛 `IllegalStateException` |
+| `GlobalExceptionHandlerTest` | 4 | 业务异常按当前 Locale 重取文案、缺参/类型不匹配 400、方法不支持 405、兜底 500 |
+| `AsyncI18nServiceTest` | 2 | `withLocale` 内取文案、返回值已完成 |
+| `BusinessExceptionTest` | 2 | 默认 code 500、自定义 code 与 `errorEnum` |
+| `ResultTest` | 2 | `success` 固定 200/"success"，`error` 的 data 为 null |
+| `I18nConfigTest` | 1 | 只定义 `localeResolver`，不抢 Boot 的 `MessageSource` 自动配置 |
+| `AsuraI18nApplicationTest` | 3 | 上下文装配、`@SpringBootApplication` 存在、`main` 委托 `SpringApplication.run` |
+
+集成：
+
+| 测试 | 条数 | 测什么 |
+| --- | --- | --- |
+| `I18nEndpointsIT` | 9 | 默认英文、`?lang=zh-CN` 中文、`Accept-Language` 中文、占位符填充无残留、批量列表、异常提示跟随语言、显式语言、`@Async` 线程、`q=0` 被跳过 |
+
+`AsuraI18nApplicationTest.mainDelegatesToSpringApplication` 用 `mockStatic(SpringApplication)` 并
+`same(args)` 断言同一个数组被透传——`main` 里手写 `SpringApplication.run(X.class)` 不传 args
+（启动参数全丢）是这类骨架最常见的改坏方式，而它跑起来照样能起服务。
 
 ## 8. 踩过的坑
 

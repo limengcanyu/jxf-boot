@@ -3471,6 +3471,39 @@ IT 8 条复跑全绿（无容器：`AdminClientRegistrationIT` 在同一 JVM 真
 跑完按固定步骤清 testcontainers 容器，残留 0；用户业务容器未动（`yichen-postgres` 是自身退出，
 仍以 `Exited (0)` 留在 `docker ps -a` 里，无 testcontainers 标签）。
 
+#### asura-i18n 补测（1.3.0）：单测 66 → 72 条，行覆盖 99.06% → 100%
+
+**原状**：上一轮已经把 14 个 main 类都测到了，行覆盖 210/212，分支 54/56。剩下三处都是「异常/边界小口子」，
+正因为小，最容易被"整体看着 100%"糊过去。
+
+| 口径 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单测条数 | 66 | 72 |
+| 行覆盖 | 210/212 = 99.06% | 212/212 = 100% |
+| 分支覆盖 | 54/56 = 96.43% | 56/56 = 100% |
+
+**主代码改动**：无。
+
+**新增/扩写**：
+
+- `AsuraI18nApplicationTest`（1 → 3）：`main` 委托给 `SpringApplication.run`，`mockStatic` 后 `same(args)` 断言数组原样透传；
+  补 `@SpringBootApplication` 存在性与可直接实例化。
+- `I18nEnumTest`（9 → 12）：用固定返回文本的 `MessageSource` 造「空白」「全问号」「半问号」三种资源形态，
+  前两者 `isCodeValid` 必须 false、第三者必须 true。
+- `LangParameterLocaleResolverTest`（11 → 12）：`Accept-Language: "   "`（空白非 null）回落默认 en。
+
+**踩坑**：
+
+1. **`main` 是整个模块唯一测不到的两行**，`@SpringBootTest` 起上下文也不执行它——必须 `mockStatic(SpringApplication)` 直接调。
+2. **`isCodeValid` 会连续错过三种坏资源**：文案 == code（缺 key）、文案空白、文案整份问号。
+   只断言"缺 key 为 false"时，后两种照样绿；而问号那一种正是本模块历史事故（`messages_zh_CN.properties` 整份 `????`）。
+3. **"半问号"必须判为有效**：`!desc.chars().allMatch(c -> c == '?')` 用的是 `allMatch`，中文正常文案里带一个问号不该被判成乱码——
+   只测全问号会把这里改成 `anyMatch` 而没人发现。
+4. **空白 `Accept-Language` 与缺失 `Accept-Language` 是两条分支**。`MockHttpServletRequest` 不设头时 `getHeader` 返回 null，
+   只覆盖了 `header == null` 那一半；`isBlank()` 那一半要显式塞 `"   "`。
+
+**验证**：单测 72 条全绿；`I18nEndpointsIT` 9 条复跑全绿（本模块 IT 不起容器，容器残留为 0）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，
