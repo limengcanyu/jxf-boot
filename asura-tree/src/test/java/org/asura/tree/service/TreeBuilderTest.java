@@ -67,4 +67,65 @@ class TreeBuilderTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("id 不能为空");
     }
+
+    @Test
+    @DisplayName("id 为 null 也是同一类错误，不能落到 NPE")
+    void rejectsNullId() {
+        assertThatThrownBy(() -> builder.build(List.of(new TreeNode(null, "无名", "file", null))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("id 不能为空");
+    }
+
+    @Test
+    @DisplayName("空列表与 null 都返回空森林，不抛异常")
+    void returnsEmptyForNullOrEmptyInput() {
+        assertThat(builder.build(null)).isEmpty();
+        assertThat(builder.build(List.of())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("名称都为 null 时按 id 排，结果稳定")
+    void sortsNullNamesById() {
+        List<TreeNode> roots = builder.build(List.of(
+                new TreeNode("b", null, "folder", null),
+                new TreeNode("a", null, "folder", null)));
+
+        assertThat(roots).extracting(TreeNode::getId).containsExactly("a", "b");
+    }
+
+    @Test
+    @DisplayName("名称缺失的节点排在最后，不会因为 null 抛 NPE")
+    void putsNullNamedNodesLast() {
+        List<TreeNode> roots = builder.build(List.of(
+                new TreeNode("n1", null, "folder", null),
+                new TreeNode("n2", "甲", "folder", null),
+                new TreeNode("n3", "乙", "folder", null)));
+
+        assertThat(roots).extracting(TreeNode::getName).containsExactly("甲", "乙", null);
+    }
+
+    @Test
+    @DisplayName("缺名节点排在前面时也沉到末尾：比较器的两个方向都要成立")
+    void nullNameSinksFromEitherSide() {
+        List<TreeNode> nullFirst = builder.build(List.of(
+                new TreeNode("n1", null, "folder", null),
+                new TreeNode("n2", "甲", "folder", null)));
+        assertThat(nullFirst).extracting(TreeNode::getName).containsExactly("甲", null);
+
+        // 反过来放：排序时会以"缺名节点"作左操作数调比较器，走的是另一个分支
+        List<TreeNode> nullLast = builder.build(List.of(
+                new TreeNode("n2", "甲", "folder", null),
+                new TreeNode("n1", null, "folder", null)));
+        assertThat(nullLast).extracting(TreeNode::getName).containsExactly("甲", null);
+    }
+
+    @Test
+    @DisplayName("同名兄弟按 id 升序，顺序不随入参顺序变化")
+    void breaksTieBySameNameUsingId() {
+        List<TreeNode> roots = builder.build(List.of(
+                new TreeNode("r2", "同名", "folder", null),
+                new TreeNode("r1", "同名", "folder", null)));
+
+        assertThat(roots).extracting(TreeNode::getId).containsExactly("r1", "r2");
+    }
 }

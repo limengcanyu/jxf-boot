@@ -111,4 +111,37 @@ class TreeQueryServiceTest {
         assertThat(result.get(0).getChildren().get(0).getChildren())
                 .extracting(TreeNode::getId).containsExactly("file01");
     }
+
+    @Test
+    @DisplayName("folderId 存在但子树里一个都没命中时返回空，而不是返回一个空壳文件夹")
+    void returnsEmptyWhenFolderSubtreeHasNoMatch() {
+        List<TreeNode> result = service.query(TreeDemoData.flat(),
+                TreeCriteria.of("根本不存在的名字", "folder01", null));
+
+        assertThat(result).isEmpty();
+    }
+
+    @Test
+    @DisplayName("名称缺失的节点在按名称过滤时不命中，且不会抛 NPE")
+    void nullNameNeverMatchesNameFilter() {
+        List<TreeNode> flat = List.of(
+                new TreeNode("root01", null, "folder", null),
+                new TreeNode("file01", "文件01", "file", "root01"));
+
+        List<TreeNode> result = service.query(flat, TreeCriteria.of("文件", null, null));
+
+        assertThat(result).hasSize(1);
+        assertThat(result.get(0).getId()).isEqualTo("root01");
+        assertThat(result.get(0).getChildren()).extracting(TreeNode::getId).containsExactly("file01");
+    }
+
+    @Test
+    @DisplayName("纯空白的条件被当成没传，不会把整棵树过滤成空")
+    void blankConditionIsTrimmedToNull() {
+        List<TreeNode> result = service.query(TreeDemoData.flat(),
+                TreeCriteria.of("   ", "folder01", null));
+
+        assertThat(result).hasSize(1);
+        assertThat(result.get(0).getId()).isEqualTo("folder01");
+    }
 }

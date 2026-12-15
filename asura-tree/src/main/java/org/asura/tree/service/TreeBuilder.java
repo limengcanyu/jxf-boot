@@ -44,13 +44,14 @@ public class TreeBuilder {
         };
     }
 
+    /**
+     * 名称完全相同时按 id 兜底，保证排序结果稳定（否则同名兄弟的先后取决于入参顺序）。
+     *
+     * <p>这里不判 id 为空：能走到排序的节点，id 已经在 {@link #build} 入口校验过非空，
+     * 再写一遍 null 分支就是永远执行不到的死代码。
+     */
     private int compareId(TreeNode left, TreeNode right) {
-        String leftId = left.getId();
-        String rightId = right.getId();
-        if (leftId == null || rightId == null) {
-            return leftId == null ? (rightId == null ? 0 : 1) : -1;
-        }
-        return leftId.compareTo(rightId);
+        return left.getId().compareTo(right.getId());
     }
 
     public List<TreeNode> build(List<TreeNode> flatNodes) {

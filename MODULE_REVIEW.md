@@ -3044,6 +3044,43 @@ IT 5 条（`CacheAnnotationIT`）复跑全绿。本模块**不启任何容器**�
 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，残留为 0
 （本轮顺带清掉了同时段其它构建留下的 5 个容器）。
 
+#### asura-tree 补测（1.3.0）：单测 24 → 44 条，行覆盖 90.54% → 100%
+
+原状：24 条单元（`TreeBuilderTest` 5 + `TreeQueryServiceTest` 9 + `TreeControllerTest` 10），
+行覆盖 134/148 = 90.54%、分支 93/120。缺口集中在三类"没人当回事"的位置：
+排序比较器里名称为 `null` 的三种组合（`TreeBuilder` 36-43 行）、`build` 的空入参分支、
+`compareId` 的 `id` 为 `null` 兜底，以及 `GlobalExceptionHandler` 的四条文案分支。
+另外启动类 `main`、`TreeNode` 的无参构造器也各占几行。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 134/148 = 90.54%，分支 93/120 → **144/144 = 100%，分支 112/112** |
+| 主代码改动 | `TreeBuilder.compareId`：删掉判 `id` 为 `null` 的分支（`build` 入口已校验 `id` 非空白，永远走不到），并补 javadoc 说明"同名按 id 兜底"的用意 |
+| 新增测试类 | `AsuraTreeApplicationTest`(3)、`domain/TreeNodeTest`(2)、`exception/GlobalExceptionHandlerTest`(6) |
+| 扩写 | `TreeBuilderTest` 5 → 11（`id` 为 `null`、空列表与 `null` 入参、名称全 null 按 id 排、缺名沉底的两个方向、同名按 id 兜底）；`TreeQueryServiceTest` 9 → 12（子树内无命中返回空、名称为 null 不命中且不 NPE、纯空白条件归一） |
+| 未覆盖 | 无 |
+
+踩坑：
+
+1. **比较器的分支必须"两个方向各射一次"**。`byName()` 里 `leftName == null ? 1 : -1`，三元表达式的 `1` 只有在
+   "缺名节点作左操作数"时才走到。只写一条 `[null, 甲]` 的入参，`List.sort` 对两个元素只调 `compare(甲, null)`，
+   于是 37 行永远差一个分支、40 行永远只走 `-1`。第二次复测还是 110/112，补一条顺序相反的入参才补齐。
+2. **`compareId` 的 null 分支是死代码**。`id` 在建树入口 `if (node.getId() == null || node.getId().isBlank())` 就拒了，
+   排序阶段不可能拿到 `null` id。原来那 4 个分支无论怎么写测试都进不去——**这类缺口不是"测试没写够"，而是代码多写了**。
+   处理方式：删掉分支 + javadoc 写明不变量，而不是把类加进 `jacoco` 的 `exclude`。
+3. **`getMostSpecificCause()` 不会返回 `null`**，`cause == null` 那行是纯防御。要覆盖它只能
+   `mock(HttpMessageNotReadableException.class)` 再 `when(broken.getMostSpecificCause()).thenReturn(null)`；
+   顺带也守住"连根因都取不到时 handler 不 NPE"。
+4. **文案类的 handler 要断文案本身**。`GlobalExceptionHandler` 的价值全在"消息能原样显示给前端"，
+   断言"没抛异常"毫无意义；四条分支分别用真构造器喂 `at [Source: ...]`、`Required request body is missing: ...`、
+   `JSON parse error: ... (error: 根因)`、只剩位置串的消息，才能钉住 43-46 行的正规化顺序。
+5. **`mockStatic(SpringApplication)` 是启动类测试的通用手法**。三个 `main` 用例都不真跑上下文，
+   只 `verify` 主类与 `args` 原样传下去，几毫秒完成，也不会和 `TreeControllerTest` 的 Spring 上下文抢资源。
+
+本模块**没有任何集成测试**（纯内存树结构，不碰数据库/中间件/网络），所以没有 `*IT` 可跑；
+仍按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，
+残留为 0。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

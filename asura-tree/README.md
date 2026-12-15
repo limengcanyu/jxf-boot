@@ -107,11 +107,16 @@ curl -s -X POST localhost:8185/api/tree/query \
 mvn -pl asura-tree -am test
 ```
 
-3 个类 24 条，全绿：
+6 个类 44 条，全绿；行覆盖 144/144 = 100%，分支 112/112：
 
-- `TreeBuilderTest`（5 条）——建树容错：正常嵌套、孤儿保留、重复 id、成环、中文排序。
-- `TreeQueryServiceTest`（9 条）——查询语义：无条件、按名称、按类型、按子树、条件交集、深拷贝，以及那条第 8 节的剪枝回归用例。
+- `TreeBuilderTest`（11 条）——建树容错：正常嵌套、孤儿保留、重复 id、成环、中文排序、`id` 为 `null` / 空白、空列表与 `null` 入参、名称缺失节点的排序与同名兜底。
+- `TreeQueryServiceTest`（12 条）——查询语义：无条件、按名称、按类型、按子树、条件交集、深拷贝、纯空白条件归一，以及那条第 8 节的剪枝回归用例；新增"子树内一个都没命中返回空""名称缺失节点不命中且不 NPE"。
 - `TreeControllerTest`（10 条）——接口契约：完整树结构、字段集合、空条件、`null` body、按名称过滤带路径、未知 `folderId`、坏 JSON、空请求体、数字字段、未知路径。
+- `GlobalExceptionHandlerTest`（6 条）——错误文案：剥掉 `at [Source: ...]`、空 body 专用文案、Jackson 双层描述解包、清洗后为空时兜底、根因为空/NPE 防御。
+- `TreeNodeTest`（2 条）——无参构造器给出空 `children`、`toString` 不级联子树。
+- `AsuraTreeApplicationTest`（3 条）——注解、构造器、`main` 委托 `SpringApplication.run`。
+
+补测时改了一行主代码：`TreeBuilder.compareId` 里判 `id` 为 `null` 的分支永远走不到（`build` 入口已校验 `id` 非空白），删掉后既少一段死代码，也让分支覆盖能真正到 100%。同时补出一条真缺陷：名称为 `null` 的节点参与排序时，比较器的两个方向原本只有一个被用例走到，补齐后确认排序稳定。
 
 ## 8. 踩过的坑
 

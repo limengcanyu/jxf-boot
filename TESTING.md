@@ -415,8 +415,10 @@
   ⑤**配置带来的输入限制要写成断言并加注释**。`dateRejectsIsoInput` 断言标准 ISO 输入返回 400，
   注释里写明"这是 `spring.jackson.date-format` 的代价"——不写就会有人当成 bug "修"掉，
   一改就把线上报文的兼容性破坏掉。
-- `asura-tree`：已整改完成，`TreeBuilderTest`(5) + `TreeQueryServiceTest`(9) 单元 +
-  `TreeControllerTest`(10) 接口，共 24 条。可作**"测试先证明 bug 存在、再改代码"**的参考样例：
+- `asura-tree`：已整改完成，44 条纯单元（行覆盖 144/144 = 100%，分支 112/112）+ 0 条集成（纯内存结构，无容器）。
+  测试类分布：`TreeBuilderTest`(11) + `TreeQueryServiceTest`(12) + `TreeControllerTest`(10) +
+  `GlobalExceptionHandlerTest`(6) + `TreeNodeTest`(2) + `AsuraTreeApplicationTest`(3)。
+  可作**"测试先证明 bug 存在、再改代码"**的参考样例：
   ①**先写红再写绿，别先改代码再补测试**。剪枝丢子树那个 bug 是先用 `root01 > plan01(plan) > file01(file)`
   查 `type=file` 出一条断言"应返回 1 个节点"，跑出 `Expected size: 1 but was: 0` 才确认的。
   反过来先改代码、发现测试"正好过了"，就永远不知道原实现到底错在哪、哪个输入触发它。
@@ -436,6 +438,12 @@
   ⑤**同一份 handler 要在多个模块复用同一套断言**。tree 与 jackson 的 `GlobalExceptionHandler` 逻辑一致，
   两边都断 `doesNotContain("org.asura")` / `doesNotContain("byte offset")` / `doesNotContain("query(")`，
   并断言空 body 归一成"请求体不能为空"。抽公共断言之前先在两处各写一遍，等真的第三次出现再抽。
+  ⑥**比较器的"两个方向"要分别射，否则分支覆盖永远差一格**。`TreeBuilder` 排 `null` 名称时
+  `leftName == null ? 1 : -1` 的 `1` 只在"缺名节点作左操作数"时才走到；只放一条
+  `[null, 甲]` 的输入，`List.sort` 只会以 `(甲, null)` 调比较器，另一边永远空着。补一条反过来放的数据即可。
+  ⑦**走不到的分支是死代码，删掉比 `exclude` 诚实**。`compareId` 里判 `id` 为 `null` 的分支，
+  在 `build` 入口校验过 `id` 非空白之后永远不成立；这类分支留在代码里，只会让人以为"这里可能为 null"，
+  实际上把不变量读错了。删掉并在 javadoc 里写明"能走到排序的节点 id 已校验"，比加 `@Generated` 干净。
 - `asura-hazelcast`：已整改完成，18 条单元（`CounterServiceTest` 5 + `CounterControllerTest` 6 +
   `AsuraHazelcastApplicationTest` 3 + `AsuraHazelcastNodeApplicationsTest` 4，行覆盖 47/47 = 100%）+
   `HazelcastContextIT`(3) + `ClusterShareIT`(3) 集成。可作**"测分布式语义、别让假分布式变假绿"**的参考样例：
