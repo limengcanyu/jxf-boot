@@ -3845,6 +3845,49 @@ IT 后按固定步骤清理，删掉 2 个 `label=org.testcontainers=true` 容�
 **验证**：单测 17 条全绿；顺带跑了 `asura-redisson`（12 条测试 + 4 条 `RemoteServiceIT` 相关单测）确认注释改动没影响；
 本模块无 `*IT`（端到端在 `asura-redisson` 的 `RemoteServiceIT`）。
 
+#### asura-common 补测（1.3.0）：单测 28 → 39 条，行/分支覆盖补到 100%，修 3 个真缺陷
+
+**原状**：28 条、行 77/78、分支 27/30。缺口全在 `getData`：空列表、列表里的 `null` 行、零件号为 `null` 的明细。
+这个模块没有实现、没有上下文，覆盖率本身没什么可挖的——**它的风险在"工具类被全仓信任，但没人验证过承诺"**。
+
+| 口径 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单测条数 | 28 | 39 |
+| 行覆盖 | 77/78 = 98.7% | 84/84 = 100% |
+| 分支覆盖 | 27/30 = 90% | 34/34 = 100% |
+
+**主代码改动（三个缺陷，都不是覆盖率能发现的）**：
+
+1. **`UuidV7Utils.generate()` 每次生成都 `new` 一个生成器。** `Generators.timeBasedEpochGenerator()` 返回的
+   `TimeBasedEpochGenerator` 持有 `_lastTimestamp` + `_lastEntropy` 和一把锁，"同一毫秒内单调递增"全靠这两项状态。
+   每次调用新建实例 = 状态每次归零 = 同毫秒内序号退回随机。实测连续 2000 次，**1010 次相邻倒序**（约一半）。
+   影响：README/ARCHITECTURE 都写着"生成即有序、适合做数据库主键"，而这个承诺在大批量插入时基本不成立——
+   InnoDB 聚集索引会退化成随机插入，按 id 排序和游标分页都会错乱。改法：`private static final TimeBasedEpochGenerator`，
+   内部自带锁，线程安全。同一测试下倒序降为 0。
+2. **`parseTimestamp` 对非 v7 静默返回垃圾时间。** 原实现只在 javadoc 写"必须是 UUID v7，否则解析结果无效"。
+   v4 的 `mostSignificantBits` 前 48 位是随机数，右移出来是 `218215636768815`（约公元 8885 年）——
+   不抛错、不告警、能一路写进数据库。改成先 `isVersion7` 校验，不符合抛 `IllegalArgumentException`。
+   仓内调用方（`asura-restful` 的 `IdExampleController`）传的都是自己刚生成的 v7，不受影响。
+3. **两个校验器对 `null` 的口径相反。** `UlidGenerator.isValid(null)` → `false`；
+   `UuidV7Utils.isValidV7String(null)` → `NullPointerException: Cannot invoke "String.length()" because "name" is null`
+   （`UUID.fromString(null)` 抛 NPE，原代码只 catch `IllegalArgumentException`）。同一个包里两行之隔，
+   一个能用于入参校验、另一个直接崩，调用方只能都包 `try`。现在 `isValidV7String` 显式判 `null` 返回 `false`；
+   `isVersion7(UUID)` 的口径不同（收的是已解析对象，`null` 属调用方写错），改成 `Objects.requireNonNull(uuid, "uuid")`。
+4. **ULID 正则只认大写。** Crockford Base32 解码大小写等价，`Ulid.from()` 照收小写，于是出现
+   `parse(lowercase)` 能跑、`isValid(lowercase)` 说非法。别的系统吐小写 ULID（不少 JS 实现直接 `toLowerCase()`）时，
+   按 `isValid` 校验就会把合法数据当脏数据丢。正则加 `CASE_INSENSITIVE`，`i/l/o/u` 大小写仍全部拒绝。
+
+**新增测试**：
+
+- `UuidV7UtilsTest`（5 → 9）：`consecutiveIdsAreMonotonic`（2000 次严格递增 + 不重复，改前必红）、
+  `isValidV7StringRejectsNull`、`parseTimestampRejectsNonV7`（v4 与 v1 都要抛）、`isVersion7RejectsNullWithClearMessage`。
+- `UlidGeneratorTest`（8 → 11）：`acceptsLowercaseBecauseParserDoes`（大小写解析出同一个时刻）、`acceptsMixedCase`、
+  `rejectsConfusableLettersInLowercaseToo`。
+- `DynamicFieldObjectRespVOTest`（11 → 15）：空列表、列表内 `null` 行跳过、零件号 `null` 的明细不挤占列位、明细列表为 `null`。
+
+**验证**：`asura-common` 39 条全绿、行/分支 100%；下游 `asura-fastexcel`、`asura-log`、`asura-restful`
+全量测试通过（84 条），确认 `parseTimestamp` 抛异常与大小写放宽没有破坏调用方。本模块无 `*IT`，无容器。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

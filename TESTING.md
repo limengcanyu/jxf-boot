@@ -291,6 +291,21 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-common`：已整改完成（第二轮，1.3.0），39 条单元（行 84/84 = 100%，分支 34/34 = 100%）。
+  基线 28 条、行 77/78、分支 27/30，三个缺口都是"输入形状"（空列表、列表里的 `null` 行、零件号为 `null` 的明细），
+  补完就满了。真正的收获是这一轮逼出来的**三个真缺陷**：
+  ① `UuidV7Utils.generate()` 每次 `new` 一个 `TimeBasedEpochGenerator`——单调递增靠实例内的
+  `_lastTimestamp`/`_lastEntropy`，实例一换序号就退回随机，实测 2000 次连续生成 **1010 次相邻倒序**，
+  "UUID v7 生成即有序、适合做主键"有一半是假的。改成 `private static final` 复用（生成器内部自带锁）；
+  ② `parseTimestamp` 只在 javadoc 里要求"必须是 v7"，代码静默把 v4 的前 48 位当时间戳，实测解析出
+  `218215636768815`（约公元 8885 年）。现在先 `isVersion7` 校验，不符合抛 `IllegalArgumentException`；
+  ③ 同一包里两个"这串合法吗"口径相反：`UlidGenerator.isValid(null)` 返回 `false`，而
+  `UuidV7Utils.isValidV7String(null)` 漏出 NPE（`UUID.fromString` 抛 NPE，原代码只 catch `IllegalArgumentException`）。
+  现在都返回 `false`；`isVersion7(UUID)` 是"已解析对象"的口径，`null` 改用 `requireNonNull(uuid, "uuid")`。
+  另外把 ULID 正则改成 `CASE_INSENSITIVE`：Crockford Base32 解码大小写等价、`Ulid.from` 也收小写，
+  只认大写会让 `parse(小写)` 能跑而 `isValid(小写)` 说非法，别的系统吐小写 ULID 时合法数据被判成脏数据。
+  `consecutiveIdsAreMonotonic`（2000 次严格递增且不重复）与 `parseTimestampRejectsNonV7` 是回归用例。
+  下游 `asura-fastexcel` / `asura-log` / `asura-restful` 全量复测通过（84 条）。
 - `asura-redisson-interface`：已整改完成（第二轮，1.3.0），17 条单元（行 9/9 = 100%，分支 8/8 = 100%）。
   三个源文件里两个是 record，覆盖本来就 88.9%，缺的是 `HelloReply` 从未被构造。所以这一轮不是补行覆盖，
   而是补**"契约能不能跨进程活下来"**：`DtoJsonTest` 用与服务端 `RedissonConfig` 完全相同的 mapper 设置

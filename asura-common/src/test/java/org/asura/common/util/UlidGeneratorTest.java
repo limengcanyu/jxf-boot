@@ -68,6 +68,35 @@ class UlidGeneratorTest {
     }
 
     @Test
+    void acceptsLowercaseBecauseParserDoes() {
+        // Crockford Base32 解码时大小写等价，Ulid.from 收小写；校验器必须跟解析器口径一致，
+        // 否则别的系统吐小写 ULID 时会被判成脏数据
+        String ulid = UlidGenerator.generate(LocalDateTime.of(2024, 1, 1, 8, 0), UlidGenerator.DEFAULT_ZONE);
+        String lower = ulid.toLowerCase();
+
+        assertTrue(UlidGenerator.isValid(lower));
+        assertEquals(UlidGenerator.parse(ulid), UlidGenerator.parse(lower), "同一 ULID 大小写解析出的时间必须一致");
+        assertEquals(UlidGenerator.parseInstant(ulid), UlidGenerator.parseInstant(lower));
+    }
+
+    @Test
+    void acceptsMixedCase() {
+        String ulid = UlidGenerator.generate(LocalDateTime.of(2024, 1, 1, 8, 0), UlidGenerator.DEFAULT_ZONE);
+        String mixed = Character.toUpperCase(ulid.charAt(0)) + ulid.substring(1).toLowerCase();
+
+        assertTrue(UlidGenerator.isValid(mixed));
+    }
+
+    @Test
+    void rejectsConfusableLettersInLowercaseToo() {
+        // i / l / o / u 的大小写都不在 Crockford 字母表里，开 CASE_INSENSITIVE 不能把它们放进来
+        assertFalse(UlidGenerator.isValid("01arz3ndektsv4rrffq69g5fai"));
+        assertFalse(UlidGenerator.isValid("01arz3ndektsv4rrffq69g5fal"));
+        assertFalse(UlidGenerator.isValid("01arz3ndektsv4rrffq69g5fao"));
+        assertFalse(UlidGenerator.isValid("01arz3ndektsv4rrffq69g5fau"));
+    }
+
+    @Test
     void rejectsIllegalAlphabet() {
         // I / L / O / U 不在 Crockford 字母表里，ULID 里不会出现
         assertFalse(UlidGenerator.isValid("01ARZ3NDEKTSV4RRFFQ69G5FAI"));

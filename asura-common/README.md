@@ -72,6 +72,28 @@ org.asura.common
 
 **演示数据挪走了。** 原来 `DynamicFieldObjectRespVO` 里有个 `getBiwSysVehicleBomRespVOList()`，硬编码 `project001`/`biw001` 两行假数据，占了这个类一半的篇幅，还带着一段注释掉的死代码。它是给 `ExportController` 点的"示例导出"按钮用的，属于演示数据，不属于公共类型。现在挪到 `asura-fastexcel` 的 `sample.DynamicColumnSampleData`：假数据待在演示模块里，公共模块里没有业务痕迹。
 
+**UUID v7 的生成器必须全进程共用一个。** `Generators.timeBasedEpochGenerator()` 每次调用都 `new` 一个
+`TimeBasedEpochGenerator`，而"同一毫秒内单调递增"这件事全靠实例里的 `_lastTimestamp` + `_lastEntropy`：
+实例是新的，序号就退回随机。原来的实现在 `generate()` 里现取现用，实测连续 2000 次有 **1010 次**相邻倒序——
+也就是说"生成即有序、适合做数据库主键"这个卖点有一半是假的，按 id 排序会乱、分页会漏。
+现在提成 `private static final TimeBasedEpochGenerator GENERATOR`。生成器内部自带锁，静态复用线程安全。
+
+**`parseTimestamp` 只认 v7。** 非 v7 的 UUID 前 48 位不是时间戳，右移出来是个能通过编译、能存进数据库、
+但毫无意义的数字（v4 实测解析成 `218215636768815`，约合公元 8885 年）。原实现只在 javadoc 里写了
+"必须传 v7"，代码里照样静默返回。现在先 `isVersion7` 校验，不符合直接抛 `IllegalArgumentException`——
+静默脏数据比崩溃难查得多。
+
+**两个校验器对 `null` 的口径统一了。** `UlidGenerator.isValid(null)` 一直返回 `false`，
+而 `UuidV7Utils.isValidV7String(null)` 会漏出 `NullPointerException: Cannot invoke "String.length()" because "name" is null`
+（`UUID.fromString` 抛的是 NPE，原代码只 catch 了 `IllegalArgumentException`）。同一个包里的两个"这个串合法吗"，
+一个 `false` 一个崩，调用方没法写。现在都返回 `false`；而 `isVersion7(UUID)` 收的是已解析好的对象，
+`null` 属于调用方写错，改成 `requireNonNull(uuid, "uuid")`，报错直接说是哪个参数。
+
+**ULID 校验改成不区分大小写。** Crockford Base32 解码时大小写等价，`Ulid.from()` 也照收小写，
+但原来的正则只认大写——于是 `parse(lowercase)` 能跑、`isValid(lowercase)` 说非法。别的系统吐小写 ULID
+（不少 JS 实现直接 `toLowerCase()`）时，调用方按 `isValid` 校验就会把合法数据当脏数据丢掉。
+现在正则加 `CASE_INSENSITIVE`，`i / l / o / u` 的大小写仍然都被拒。
+
 **删掉了 `User`。** `org.asura.common.entity.User`（`name` + `age`）全仓零引用，也没有 `serialVersionUID`。没有消费者的小实体留着只会让人以为它是某种约定。
 
 ## 6. 配置项
@@ -84,14 +106,21 @@ org.asura.common
 mvn -pl asura-common -am test
 ```
 
-15 条纯单元用例，不带 Spring 上下文，0.2 秒跑完：
+39 条纯单元用例，不带 Spring 上下文，0.3 秒跑完，行覆盖 84/84 = 100%，分支 34/34 = 100%：
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `DynamicFieldObjectRespVOTest` | 11 | 取列去重排序、明细为空的行走跳过、两种输入返回同类型列表、表头拼接、缺列填空、`null` 入参、重复零件号先到先得、数量为 `null` 填空串 |
+| `DynamicFieldObjectRespVOTest` | 15 | 取列去重排序、明细为空的行走跳过、两种输入返回同类型列表、表头拼接、缺列填空、`null` 入参、空列表、列表里的 `null` 行跳过、重复零件号先到先得、零件号为 `null` 的明细不挤占列位、数量为 `null` 填空串 |
+| `UlidGeneratorTest` | 11 | 26 位长度、时区换算、同一时刻不同时区等价、UTC 反解、小写与混合大小写合法、`i/l/o/u` 大小写都拒绝、溢出（首位 > 7）、非法字母表、`null` |
+| `UuidV7UtilsTest` | 9 | 版本位、时间戳落在生成窗内、字符串往返、时间戳不倒退、**2000 次连续生成严格递增且不重复**、非 v7 字符串被拒、`isValidV7String(null)` 返回 `false`、`parseTimestamp` 对 v4/v1 抛异常、`isVersion7(null)` 的报错信息 |
 | `HttpUtilsTest` | 4 | 中文编码、空格编码成 `%20`、保留字符编码、`null` 的异常信息 |
 
-`null` 入参和"返回列表可修改"这两组是**回归测试**：修之前它们是红的，正好对应上面第 5 节的两个坑。
+几组是**回归测试**，修之前它们是红的：
+
+- `null` 入参三连与"返回列表可修改"——对应上面 `getData` 不判空、`toList()` 不可变两个坑；
+- `consecutiveIdsAreMonotonic`——对应生成器每次 `new` 导致的倒序（改成静态实例前，2000 次里 1010 次失败）；
+- `parseTimestampRejectsNonV7`——改成抛异常之前的实现会返回公元 8885 年；
+- `isValidV7StringRejectsNull`、`acceptsLowercaseBecauseParserDoes`——对应两个校验器口径不一致。
 
 ## 8. 踩过的坑
 

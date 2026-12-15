@@ -133,4 +133,45 @@ class DynamicFieldObjectRespVOTest {
         assertThat(DynamicFieldObjectRespVO.getData(List.of("biw001"), rows).get(0))
                 .containsExactly("project001", "stage001", "bli001", "");
     }
+
+    @Test
+    @DisplayName("数据行：空列表返回空表，与 null 一致")
+    void dataWithEmptyRowList() {
+        assertThat(DynamicFieldObjectRespVO.getData(List.of("biw001"), List.of())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("数据行：列表里的 null 行跳过，不影响后面行的列对齐")
+    void dataSkipsNullRow() {
+        List<DynamicFieldObjectRespVO> rows = new ArrayList<>();
+        rows.add(null);
+        rows.add(row("project001", "stage001", "bli001", quantity("biw001", 1)));
+        rows.add(null);
+
+        List<List<Object>> data = DynamicFieldObjectRespVO.getData(List.of("biw001", "biw002"), rows);
+
+        assertThat(data).hasSize(1);
+        assertThat(data.get(0)).containsExactly("project001", "stage001", "bli001", 1, "");
+    }
+
+    @Test
+    @DisplayName("数据行：明细里零件号为 null 的条目被忽略，不会挤占列位")
+    void dataIgnoresDetailWithoutBodyNumber() {
+        List<DynamicFieldObjectRespVO> rows = List.of(
+                row("project001", "stage001", "bli001",
+                        quantity(null, 42), quantity("biw001", 1)));
+
+        assertThat(DynamicFieldObjectRespVO.getData(List.of("biw001"), rows).get(0))
+                .containsExactly("project001", "stage001", "bli001", 1);
+    }
+
+    @Test
+    @DisplayName("数据行：某行明细为 null 时只填固定三列，不抛 NPE")
+    void dataWithNullDetailList() {
+        DynamicFieldObjectRespVO row = row("project001", "stage001", "bli001");
+        row.setBiwSysVehicleBomQuantityList(null);
+
+        assertThat(DynamicFieldObjectRespVO.getData(List.of("biw001"), List.of(row)).get(0))
+                .containsExactly("project001", "stage001", "bli001", "");
+    }
 }

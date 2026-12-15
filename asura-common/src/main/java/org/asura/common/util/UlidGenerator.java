@@ -71,8 +71,13 @@ public final class UlidGenerator {
 
     /**
      * Crockford Base32 字母表：去掉了 I、L、O、U 四个易混淆字符。
+     *
+     * <p>不区分大小写。Crockford Base32 本身就规定解码时大小写等价，{@code Ulid.from()} 也照收小写，
+     * 所以只认大写的正则会造出一种很别扭的错：{@code parse(lowercase)} 能跑，{@code isValid(lowercase)}
+     * 却说非法。别的系统吐小写 ULID（很多 JS 实现直接 {@code toLowerCase()}）时，调用方按 isValid
+     * 校验就会把合法数据判成脏数据。</p>
      */
-    private static final Pattern ULID_PATTERN = Pattern.compile("[0-9A-HJKMNP-TV-Z]{26}");
+    private static final Pattern ULID_PATTERN = Pattern.compile("[0-9A-HJKMNP-TV-Z]{26}", Pattern.CASE_INSENSITIVE);
 
     /**
      * 解析 ULID 内嵌的毫秒时间戳，返回 UTC 的 {@link Instant}。
@@ -85,7 +90,7 @@ public final class UlidGenerator {
     }
 
     /**
-     * 验证 ULID 格式是否合法。
+     * 验证 ULID 格式是否合法（大小写均可）。
      *
      * <p>必须先按字母表校验：{@code Ulid.from("IIII...")} 在 ulid-creator 里不会抛异常，
      * 只靠 try/catch 会把一堆非法输入判成合法。
