@@ -3121,6 +3121,50 @@ IT 5 条（`CacheAnnotationIT`）复跑全绿。本模块**不启任何容器**�
 IT 9 条（`AsuraRestfulIT`）复跑全绿。本模块**不启任何容器**（MockMvc + `RANDOM_PORT` 真 Tomcat，无数据库/中间件），
 仍按固定步骤执行 `docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`，残留为 0。
 
+#### asura-flaw 补测（1.3.0）：单测 6 → 18 条，行覆盖 20% → 100%
+
+原状：只有 `SQLInjectionUtilsTest` 6 条，覆盖 7/35 = 20%。这是**故意留的错例模块**——
+`SQLInjectionUtils` 是"黑名单过滤为什么防不住注入"的证据，README 明写"不要修好它"。
+所以缺口不在业务逻辑，而在**没人验证过这个模块到底能不能跑**：`MybatisPlusConfig` 20 行、
+启动类 3 行、`ExampleTableServiceImpl` 3 行、`ExampleTableController` 1 行、`SQLInjectionUtils` 类声明 1 行
+全空着，而恰恰这几处藏着三个真缺陷。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 7/35 = 20%，无分支 → **35/35 = 100%**，无分支 |
+| 主代码改动 | ①`pom.xml` 补 `mysql-connector-j` 与 `p6spy`（都是 runtime，配置早就在用它们）；②`db/schema-mysql.sql` 去掉写死的库名 `flaw.`、补 `password` 列；③`application.properties` 把 Boot 1.x 的 `spring.datasource.initialization-mode/platform/schema` 换成 `spring.sql.init.mode=never` + `spring.sql.init.schema-locations` |
+| 新增测试类 | `config/MybatisPlusConfigTest`(4)、`service/impl/ExampleTableServiceImplTest`(3)、`controller/ExampleTableControllerTest`(1)、`AsuraFlawApplicationTest`(3)、`ExampleTableFlowIT`(4) |
+| 扩写 | `SQLInjectionUtilsTest` 6 → 7（补隐式构造器，JaCoCo 把类声明行记在它头上） |
+| 未覆盖 | 无 |
+
+三个缺陷，都是"编译能过、启动就死"的类型：
+
+1. **配置声明的驱动在 classpath 里根本没有**。`driver-class-name=com.p6spy.engine.spy.P6SpyDriver` +
+   `url=jdbc:p6spy:mysql://...`，而 pom 里既没有 `p6spy` 也没有 `mysql-connector-j`——
+   应用一启动就是 `Cannot load driver class`。这个模块的 README 一直写着"需要真实 MySQL"，
+   但从来没人跑起来过（原来的测试类连 `com.baomidou.mybatisplus.generator` 都缺依赖，testCompile 就红了）。
+2. **建表脚本与 mapper 的列不一致**。mapper XML `select id, user_id, password, zh_name, age, address ...`，
+   `schema-mysql.sql` 里没有 `password` 列 → 运行时 `Unknown column 'password'`。
+   这类错误在 H2 的宽松模式下反而容易糊过去，必须让真 MySQL 执行一次。
+3. **Boot 1.x 的数据源初始化配置在 Boot 4 里彻底失效**。`initialization-mode`、`platform`、`schema`
+   三个键都不再被识别，等于"既没建表，也不报错"。换成 `spring.sql.init.*` 之后，IT 里
+   `spring.sql.init.mode=always` 才能真正执行脚本。
+
+踩坑：
+
+1. **IT 必须覆盖驱动类**。基类 `AbstractMySQLIntegrationTest` 只注入 `url/username/password`，
+   而主配置的 url 带 `jdbc:p6spy:` 前缀、驱动是 p6spy——容器给的是普通 `jdbc:mysql:` 串，
+   URL 不换、驱动不换就连不上。`@TestPropertySource` 里同时覆盖 `driver-class-name=com.mysql.cj.jdbc.Driver`
+   和 `spring.sql.init.mode=always` 才跑得通。
+2. **断言"类里没有方法"会被 JaCoCo 打脸**。`ExampleTableControllerTest` 断言空壳控制器
+   `getDeclaredMethods()` 为空，单测跑绿；一进 `-Pcoverage` 就红——插桩往类里加了 `$jacocoInit`。
+   要按名字 `filter` 掉 `$` 开头的方法再断言。
+3. **"注入被挡住"要用同一条输入做双向对照**。只断言 `getListByUserId("1' OR '1'='1")` 返回空，
+   和"表里本来就没数据"无法区分。IT 里先插两行、再断言注入串返回空、同时 `service.list()` 是 2 行，
+   才说明这条 SQL 走的是 `#{}` 参数绑定而不是拼接。
+
+IT 4 条（`ExampleTableFlowIT`）复跑全绿，跑完按固定步骤清理，残留为 0，用户自己的容器未动。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

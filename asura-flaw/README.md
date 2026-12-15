@@ -44,8 +44,13 @@ asura-flaw/src
 │   ├── mapper/ExampleTableMapper.xml    LIKE 查询（演示 % 通配符）
 │   ├── db/schema-mysql.sql              建表脚本
 │   └── spy.properties                   p6spy：把真实 SQL 打出来
-└── test/java/org/asura/flaw/utils
-    └── SQLInjectionUtilsTest            6 条：钉住上面那张表
+└── test/java/org/asura/flaw
+    ├── utils/SQLInjectionUtilsTest      7 条：钉住上面那张表
+    ├── config/MybatisPlusConfigTest     4 条：只挂分页+乐观锁，另三个插件没进链
+    ├── service/impl/ExampleTableServiceImplTest  3 条：参数原样透传
+    ├── controller/ExampleTableControllerTest     1 条：空壳控制器的现状
+    ├── AsuraFlawApplicationTest         3 条：注解 + main
+    └── ExampleTableFlowIT               4 条：真 MySQL 上验证 #{} 不惧注入
 ```
 
 ## 3. 怎么跑
@@ -102,12 +107,36 @@ pom 里没有这个依赖，`mvn test` 在 **testCompile 阶段**就失败——
 
 ## 7. 测试
 
-`SQLInjectionUtilsTest` 6 条，覆盖第 1 节表格的每一行：小写被拦、大写逃逸、引号与注释通过、
-误伤正常单词、吃掉 LIKE 通配符、重复 token 级联塌缩。
+18 条纯单元 + 4 条集成，行覆盖 **35/35 = 100%**（无分支：本模块逻辑全在 MyBatis-Plus 与 p6spy 里）。
+
+| 测试类 | 条数 | 内容 |
+|---|---|---|
+| `SQLInjectionUtilsTest` | 7 | 第 1 节表格的每一行：小写被拦、大写逃逸、引号与注释通过、误伤正常单词、吃掉 LIKE 通配符、重复 token 级联塌缩、类可实例化 |
+| `MybatisPlusConfigTest` | 4 | 主拦截器只挂分页 + 乐观锁；分页是 MySQL 方言；租户处理器写死 `tenant_000001`/`tenant_id`/不忽略任何表；另三个插件能被单独构造 |
+| `ExampleTableServiceImplTest` | 3 | `getListByUserId` 参数原样透传；注入串只是普通参数；`IService.list()` 走同一个 mapper |
+| `ExampleTableControllerTest` | 1 | 是 `@RestController`、前缀 `/example-table`、当前没有任何端点 |
+| `AsuraFlawApplicationTest` | 3 | 注解齐、构造器无副作用、`main` 委托 `SpringApplication.run` |
+| `ExampleTableFlowIT` | 4 | 真 MySQL：列与 mapper 对齐、LIKE 模糊匹配、注入串不返回整表、分页插件生效 |
+
+跑法：
+
+```bash
+# 单元测试（不需要数据库）
+mvn -pl asura-flaw -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
+
+# 集成测试（Testcontainers 起 mysql:8.4；本机没 Docker 时自动跳过）
+mvn -pl asura-flaw -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
+```
+
+`ExampleTableFlowIT` 里有两条对照是本模块的核心证据：`getListByUserId("1' OR '1'='1")` 返回**空列表**，
+而同一时刻 `service.list()` 里确实有两行——同样一段输入，走 `#{}` 只是数据，走 `${}` 就是 SQL 结构。
+
+踩坑：`ExampleTableControllerTest` 断言"没有端点"时不能直接用 `getDeclaredMethods()` 判空——
+JaCoCo 插桩会往类里加一个 `$jacocoInit` 方法，跑覆盖率时这条就红了；要按名字 `filter` 掉 `$` 开头的方法。
 
 ## 8. 上生产前要补的
 
-- 这个模块只有主代码、没有 `*IT`。真要验证"预编译确实挡住了注入"，得对着 MySQL 跑一条
-  `name = ?` 与 `name like %?%` 的对照用例——但那属于教学范围之外，真要写就写在业务模块里。
-- `db/schema-mysql.sql` 的建表语句用的是 MySQL 方言（`ENGINE=InnoDB`、`utf8mb4`），
-  换数据库要改。当前没有 Flyway/Liquibase 托管，靠人手动执行。
+- `db/schema-mysql.sql` 只做了最小的 `create table if not exists`，没有 Flyway/Liquibase 托管。
+  main 配置里 `spring.sql.init.mode=never`（建表靠人手动执行），IT 里覆盖成 `always` 让容器自动建表。
+- 主配置走 p6spy 驱动（`jdbc:p6spy:mysql://`）是为了把填好参数的 SQL 打出来；IT 里必须覆盖成
+  `com.mysql.cj.jdbc.Driver`，因为容器给的是普通 `jdbc:mysql:` 串。

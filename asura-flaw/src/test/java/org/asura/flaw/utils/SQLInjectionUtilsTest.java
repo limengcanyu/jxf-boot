@@ -15,6 +15,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SQLInjectionUtilsTest {
 
     @Test
+    @DisplayName("类可实例化（只有静态方法，但工具类仍有隐式构造器）")
+    void isInstantiable() {
+        assertThat(new SQLInjectionUtils()).isNotNull();
+    }
+
+    @Test
     @DisplayName("小写 or 被删掉，所以这条确实拦住了")
     void lowerCaseOrIsStripped() {
         assertThat(SQLInjectionUtils.replaceIllegalCharacter("1 or 1=1")).isEqualTo("1  11");

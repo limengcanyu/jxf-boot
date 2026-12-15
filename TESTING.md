@@ -291,6 +291,12 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-flaw`：已整改完成，18 条纯单元（行覆盖 35/35 = 100%，无分支）+ 4 条集成（Testcontainers `mysql:8.4`）。
+  这是**反面教材模块**，`SQLInjectionUtils` 是故意保留的错例，不要"修好"它；测试的作用是把它的失效点钉死。
+  关键点：①`ExampleTableFlowIT` 用同一条输入做对照——`getListByUserId("1' OR '1'='1")` 返回空列表而 `service.list()` 有两行，
+  "`#{}` 是数据、`${}` 是语法"这件事只有连真库才证得出来；②整改前 pom 里没有 `mysql-connector-j`/`p6spy`，
+  而配置写的是 `P6SpyDriver` + `jdbc:p6spy:mysql://`，应用根本起不来；③建表脚本缺 `password` 列而 mapper 却 select 它，
+  运行时报 Unknown column——这类"列不齐"只有真库执行才会暴露。
 - `asura-restful`：已整改完成，84 条纯单元（行覆盖 370/370 = 100%，分支 100/100）+ 9 条集成（无容器，MockMvc + `RANDOM_PORT`）。
   `FileUploadControllerTest` 用 `@TempDir` + `MockMultipartFile`，可作为"文件 IO 与文件名安全测试"的参考样例，
   `AsuraRestfulIT`(9) 集成。可作**"用例之间不许有顺序依赖"**的参考样例：
