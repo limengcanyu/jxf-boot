@@ -3390,6 +3390,44 @@ IT 12 条复跑全绿（`mongo:7` 副本集容器，日志可见 `Container mong
 IT 9 条复跑全绿（无容器：`spring.data.redis.port=1` 制造 Redis 不可达，验证降级到 MEMORY），
 跑完按固定步骤清 testcontainers 容器，残留为 0，用户 17 个业务容器未动。
 
+#### asura-monitor 补测（1.3.0）：单测 0 → 15 条，行覆盖 0% → 100%
+
+原状：**一条单测都没有**，只有 `DemoEndpointsIT`(5) 与 `ProdExposureIT`(3) 两个 `@SpringBootTest`。
+单测阶段跑 `verify -Pcoverage` 会直接 `Skipping JaCoCo execution due to missing execution data file`——
+没有测试就没有 exec 文件，连"覆盖率是多少"都问不出来。33 行主代码全靠 IT 顺带覆盖，
+`DemoController` 的 tag、`DemoHealthIndicator` 的 uptime、`MonitorInfoContributor` 的嵌套结构全部无人钉。
+
+| 口径变化 | 说明 |
+| --- | --- |
+| 单测 0 → 15 | 新增 5 个测试类，全部不依赖 Spring 容器（`AsuraMonitorApplicationTest` 只有上下文装配那 2 条是 `@SpringBootTest(MOCK)`） |
+| 行覆盖 0% → 33/33 = 100% | 本模块无分支，JaCoCo 不产出 BRANCH counter |
+| 集成 8 条不变 | 两个 profile 的 IT 复跑全绿 |
+
+| 新增测试类 | 条数 | 覆盖什么 |
+| --- | --- | --- |
+| `controller/DemoControllerTest` | 4 | 返回值、按 tag 分开计数、计时器累计、meter 数量 |
+| `health/DemoHealthIndicatorTest` | 3 | UP、module 详情、uptime 是秒数且单调不减 |
+| `info/MonitorInfoContributorTest` | 2 | 嵌套 Map 结构、与别的 detail 共存 |
+| `dto/MonitorRecordsTest` | 2 | record 组件集合（钉住"没有 password"） |
+| `AsuraMonitorApplicationTest` | 4 | 组件注册、`MeterRegistry`、注解、`main` 委托 |
+
+主代码零改动。
+
+未覆盖：无。
+
+踩坑：
+
+1. **没有单测时 JaCoCo 不产报告，不是"0%"。** 报错是 `Skipping JaCoCo execution due to missing execution data file`，
+   很容易误以为插件配置坏了；先看 surefire 有没有 `Tests run` 行。
+2. **`Timer.record(Supplier<T>)` 返回的是 supplier 的值**，所以 controller 可以直接 `return queryTimer.record(() -> ...)`；
+   断言侧要读 `timer().count()`（次数）与 `totalTime(unit)`（累计），只看 count 会漏掉"计时器挂错 meter"。
+3. **`Info.Builder.build()` 会重新包装 details**，重复 `withDetail` 同名键是覆盖而不是合并——所以"共存"要另起一个键验。
+4. **`AsuraMonitorApplicationTest` 用 `WebEnvironment.MOCK`**，不用 `RANDOM_PORT`：单测阶段不该占端口，
+   真端点的验证已经在 `DemoEndpointsIT`/`ProdExposureIT` 里，重复起 Tomcat 只是让单测从 3 秒变 20 秒。
+
+IT 8 条复跑全绿（无容器：两个 `@SpringBootTest` 走 `RANDOM_PORT` 真起 Tomcat，但不需要外部依赖），
+跑完按固定步骤清 testcontainers 容器（本轮清掉 2 个历史残留），当前残留 0，用户 19 个业务容器未动。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

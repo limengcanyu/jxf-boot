@@ -109,17 +109,31 @@ curl -s http://localhost:8156/actuator/prometheus | grep asura_monitor
 ## 7. 测试
 
 ```bash
-mvn -pl asura-monitor -am verify -Pintegration
+mvn -pl asura-monitor -am test                      # 15 条单测
+mvn -pl asura-monitor -am verify -Pintegration      # + 8 条集成
 ```
 
-8 条，全在 `verify` 阶段（`mvn test` 是 0 条，这个模块没有可脱离 Spring 测的东西）。
+单测（不起容器、不起 Tomcat）：
+
+| 测试 | 条数 | 测什么 |
+| --- | --- | --- |
+| `DemoControllerTest` | 4 | 两个接口的返回值；`asura.monitor.query` 按 `type` 分开计数；计时器每次调用都记；meter 总数 3 个 |
+| `DemoHealthIndicatorTest` | 3 | 状态 `UP`、`module` 详情；`uptime` 是「秒 + s」而不是 Unix 时间戳；跨秒调用单调不减 |
+| `MonitorInfoContributorTest` | 2 | `module` 详情是**嵌套 Map**（不是拼好的字符串），字段可逐项读；与别的 detail 共存 |
+| `MonitorRecordsTest` | 2 | `UserInfoDTO` 的 record 组件集合就是 `recordId`/`username`（用反射钉住，防止密码字段回来） |
+| `AsuraMonitorApplicationTest` | 4 | 三个自定义组件各一个、`MeterRegistry` 由 Actuator 提供、`@SpringBootApplication` 存在、`main` 委托 `SpringApplication.run` |
+
+集成（两个 profile 起两个上下文）：
 
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
 | `ProdExposureIT` | 3 | prod 下 `env`/`configprops`/`beans`/`threaddump`/`mappings` 全 404；`health`/`info`/`metrics`/`prometheus` 仍 200；`health` 不含 `components`/`diskSpace`/`path` |
-| `DemoEndpointsIT` | 5 | dev 下 20 个端点；自定义 `demo` 健康组件；`/actuator/info` 非空；业务调用让 Counter +1；用户接口无 `password` |
+| `DemoEndpointsIT` | 5 | dev 下内部端点可达；自定义 `demo` 健康组件；`/actuator/info` 非空；业务调用让 Counter +1；用户接口无 `password` |
 
-两个测试类用不同 `spring.profiles.active` 起两个上下文——`@SpringBootTest(properties = ...)` 是改 profile 的最短路径。
+单测用 `SimpleMeterRegistry` 而不是 mock `MeterRegistry`：mock 只能验"increment 被调过"，
+验不了 tag 拼错——`type=company` 写成 `type=Company` 之后 Prometheus 查询会全部落空，而单测照样绿。
+
+两个 IT 用不同 `spring.profiles.active` 起两个上下文——`@SpringBootTest(properties = ...)` 是改 profile 的最短路径。
 
 ## 8. 踩过的坑
 

@@ -291,6 +291,14 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-monitor`：已整改完成（第二轮，1.3.0），15 条单元（行覆盖 33/33 = 100%，本模块无分支）+ 8 条集成（无容器，两个 profile 起两个上下文）。
+  可作**"指标与健康检查怎么测"**的参考样例：这个模块最容易写成"端点能打开就算过"，但真正会出错的是
+  ①**tag 拼错**（`type=company` 写成 `type=Company` 后 Prometheus 查询全部落空，接口照常 200）——
+  用 `SimpleMeterRegistry` 真注册再按 `tag("type","company")` 取计数器，mock `MeterRegistry` 验不出来；
+  ②**uptime 算错**（原来用 `Instant.EPOCH` 减，出来是 Unix 时间戳 `1796894886s`）——断言 `\d+s` 且秒数在 60 以内；
+  ③**info 塞成字符串**（`"asura-monitor, dev/prod"` 也能"有内容"，但监控系统读不到字段）——断言 `module` 是嵌套 `Map`；
+  ④**DTO 里偷偷回来一个 `password`**——用 `getRecordComponents()` 钉死字段集合，比断言 JSON 里没有 `password` 更难绕过。
+  另外 `main()` 也补了：`mockStatic(SpringApplication.class)` 验委托，避免为了 2 行代码去真起一个服务。
 - `asura-ai-alibaba`：已整改完成（第二轮，1.3.0），161 条单元（行覆盖 659/659 = 100%，分支 336/336）+ 9 条集成（无容器，靠不可达 Redis 端口模拟外部依赖缺失）。
   可作**"依赖外部 API Key 的模块怎么测"**的参考样例：整个模块的价值在"没 Key 时到底发生什么"，
   所以断言必须钉在降级行为上，而不是"接口有返回"。关键点：①`ResilientStore` 的三态（Redis 成功 / Redis 抛异常 → **永久**降级 / 纯内存）
