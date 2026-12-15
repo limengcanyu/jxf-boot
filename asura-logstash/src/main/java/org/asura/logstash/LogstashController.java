@@ -54,14 +54,7 @@ public class LogstashController {
 	}
 
 	private void write(Level level, int index, int total) {
-		String message = "第 {} / {} 条日志";
-		switch (level) {
-			case TRACE -> log.trace(message, index, total);
-			case DEBUG -> log.debug(message, index, total);
-			case WARN -> log.warn(message, index, total);
-			case ERROR -> log.error(message, index, total);
-			case INFO -> log.info(message, index, total);
-		}
+		level.log(log, "第 {} / {} 条日志", index, total);
 	}
 
 	/**
@@ -74,9 +67,29 @@ public class LogstashController {
 	public record LogRecord(String level, int count, String traceId) {
 	}
 
-	/** 只接受 slf4j 的五个级别，避免拼错时静默什么都不打。 */
+	/**
+	 * 只接受 slf4j 的五个级别，避免拼错时静默什么都不打。
+	 *
+	 * <p>每个常量直接带上"怎么打"，而不是在调用处写 switch：switch 覆盖全部常量之后，
+	 * javac 仍会生成一个不可达的 default 分支，覆盖率永远差一格，也容易在加新级别时漏改。
+	 */
 	enum Level {
-		TRACE, DEBUG, INFO, WARN, ERROR;
+
+		TRACE(Logger::trace),
+		DEBUG(Logger::debug),
+		INFO(Logger::info),
+		WARN(Logger::warn),
+		ERROR(Logger::error);
+
+		private final LogAction action;
+
+		Level(LogAction action) {
+			this.action = action;
+		}
+
+		void log(Logger logger, String message, Object first, Object second) {
+			action.log(logger, message, first, second);
+		}
 
 		static Level parse(String raw) {
 			try {
@@ -86,6 +99,14 @@ public class LogstashController {
 				throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
 						"不支持的日志级别：" + raw + "，可用 trace/debug/info/warn/error");
 			}
+		}
+
+		/** slf4j 的 {@code (String, Object, Object)} 重载，五个级别签名一致。 */
+		@FunctionalInterface
+		interface LogAction {
+
+			void log(Logger logger, String message, Object first, Object second);
+
 		}
 	}
 

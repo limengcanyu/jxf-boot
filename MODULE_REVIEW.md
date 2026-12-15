@@ -3230,6 +3230,39 @@ mock 之后三条路径都是毫秒级、可重复的。
 
 IT 7 条（`ConfigurationEndpointsIT`）复跑全绿。本模块不启容器，仍按固定步骤清理，残留为 0。
 
+#### asura-logstash 补测（1.3.0）：单测 7 → 15 条，行覆盖 81.48% → 100%
+
+原状：7 条单元（`LogstashEncoderTest` 3 + `LogstashControllerTest` 4）+ 2 条 `LogstashAppenderIT`，
+覆盖 22/27 = 81.48%，分支 8/12。这个模块的测试质量本来就不错——编码格式、TCP 真的发出去、
+`DOCKER_HOST` 拼错导致 appender 静默失效这些坑都有人盯着。剩下的缺口全在 `LogstashController`：
+`trace`/`debug`/`error` 三个级别从没打过（只有 info 和 warn 走过），启动类 2 行空白。
+
+| 项 | 内容 |
+| --- | --- |
+| 口径变化 | 22/27 = 81.48%，分支 8/12 → **30/30 = 100%，分支 6/6** |
+| 主代码改动 | `LogstashController.Level` 由"五常量 + 调用处 switch"改成"每个常量带自己的打点动作"（`Logger::trace` 等），`write` 只剩一行委托 |
+| 新增测试类 | `AsuraLogstashApplicationTest`(2)、`LogstashProfileIT`(3) |
+| 扩写 | `LogstashControllerTest` 4 → 10（五个级别、大小写、trim、非法值消息、count 下界、traceId 每请求不同） |
+| 未覆盖 | 无 |
+
+主代码那一处改动不是"为了覆盖率"的凑数：**switch 覆盖全部枚举常量之后，javac 仍会生成一个不可达的 default 分支**，
+JaCoCo 一直记它一格未覆盖（改前 11/12 就卡在这里）。把动作挂在常量上之后，既没有死分支，
+以后加级别时也不用再回头改 switch——漏改一处就会静默不打日志。
+
+踩坑：
+
+1. **在 URL 里塞 `%20` 测 trim 会连错的地方一起错。** `?level=%20ErRoR%20` 经 `TestRestTemplate` 又编码一层，
+   服务端拿到的是字面量 `%20ErRoR%20`，直接 400；而错误响应是 `ProblemDetail`，
+   被当成 `LogRecord` 反序列化时报 `Cannot map null into type int`——**报错信息完全指向错误的方向**。
+   测 trim 直接调 `Level.parse(" ERROR ")` 更准，HTTP 层只测大小写。
+2. **`record` 里 `int` 字段解析错误会伪装成"服务端返回了 null"。** 看到 `count` 是 null 时先怀疑状态码/响应体是不是另一个结构，
+   而不是怀疑控制器。
+3. **profile 的差异要用 Joran 直接加载两份 xml 来测。** 起两个 `@SpringBootTest` 换 profile 更慢，
+   而且 dev/prd 的差别只体现在 root 上挂了哪些 appender——直接 `JoranConfigurator` 加载再问 appender 名，几百毫秒就够。
+   prd 那份还要把 `LOGSTASH_PORT` 指向一个本地 `ServerSocket`，既证明挂上了、又证明发得出去。
+
+IT 5 条（`LogstashAppenderIT` 2 + `LogstashProfileIT` 3）复跑全绿。本模块不启容器，仍按固定步骤清理，残留为 0。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

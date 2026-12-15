@@ -97,17 +97,26 @@ curl "http://localhost:8154/printLog?level=warn&count=2"
 ## 7. 测试
 
 ```bash
-mvn -pl asura-logstash -am test                # 7 条单元
-mvn -pl asura-logstash -am verify -Pintegration # + 2 条 IT
+# 15 条单元（含真起 Tomcat 的接口测试）
+mvn -pl asura-logstash -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
+
+# 5 条集成
+mvn -pl asura-logstash -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 ```
+
+行覆盖 **30/30 = 100%**，分支 6/6。
 
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
 | `LogstashEncoderTest` | 3 | 编码结果是一行 JSON、字段名是 Logstash 认识的（`@timestamp`/`level`/`level_value`/`logger_name`）、MDC 是顶层字段、异常进 `stack_trace` 而不是拼进 message |
+| `LogstashControllerTest` | 10 | 接口契约：默认 INFO 且返回 16 位 traceId、五个级别都能打、大小写不敏感、`Level.parse` 会 trim 且非法值报 400 并列出可用级别、count 越界 400、每条请求 traceId 不同 |
+| `AsuraLogstashApplicationTest` | 2 | 注解与实例化、`main` 委托 `SpringApplication.run` |
 | `LogstashAppenderIT` | 2 | 开一个真 `ServerSocket` 当 Logstash，加载 `logstash.xml`，断言 JSON 真的发出来了（含 `traceId`）；地址配置不合法时 appender 不会"看起来挂上了" |
-| `LogstashControllerTest` | 4 | 接口契约：默认 INFO 且返回 16 位 traceId、级别条数可指定、非法级别 400、count 越界 400 |
+| `LogstashProfileIT` | 3 | dev 只挂 CONSOLE 不挂 LOGSTASH；prd 两个都挂；prd 下日志真的发到 `LOGSTASH_PORT` 指向的端口 |
 
 `LogstashAppenderIT` 不依赖 Logstash 容器——`LogstashTcpSocketAppender` 要的只是一个能收字节的 socket。这是这个模块最该有的测试：地址拼错时 appender 会静默失效，只有真发一次才知道。
+
+`LogstashProfileIT` 守的是"要不要发 Logstash 由 profile 决定"这个设计：dev 不挂 appender，所以本地跑不会因为连不上 Logstash 而丢日志；prd 挂上，且真的发得出去。
 
 ## 8. 踩过的坑
 

@@ -291,6 +291,11 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-logstash`：已整改完成，15 条单元（行覆盖 30/30 = 100%，分支 6/6，其中 `LogstashControllerTest` 真起 Tomcat）+ 5 条集成（无容器）。
+  可作**"日志链路怎么测"**的参考样例：`LogstashAppenderIT` 用 `ServerSocket` 冒充 Logstash 收一行 JSON，
+  `LogstashProfileIT` 断言 dev 不挂 LOGSTASH、prd 挂上且真能发出去。
+  关键点：①appender 地址写错时会静默失效（应用照常启动、日志一条不通），只有真发一次才查得出来；
+  ②级别用 switch 覆盖全部枚举常量也会留一条不可达分支，把"怎么打"放进枚举常量（`Logger::trace` 之类）后既没有死分支也不怕漏加。
 - `asura-configuration-processor`：已整改完成，24 条纯单元（行覆盖 45/45 = 100%，分支 8/8）+ 7 条集成（真 Tomcat + `TestRestTemplate`）。
   可作**"带注解处理器的模块怎么测"**的参考样例：`ConfigurationMetadataTest` 直接读编译期生成的
   `META-INF/spring-configuration-metadata.json` 做断言——元数据没生成时编译和启动都不报错，只有读这个文件才知道 processor 跑没跑。

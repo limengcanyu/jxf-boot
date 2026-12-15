@@ -1,5 +1,8 @@
 package org.asura.logstash;
 
+import java.util.List;
+import java.util.Locale;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -8,8 +11,10 @@ import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.server.ResponseStatusException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 只验证接口契约：返回什么、什么情况 400。
@@ -62,6 +67,64 @@ class LogstashControllerTest {
 			.isEqualTo(HttpStatus.BAD_REQUEST);
 		assertThat(rest.getForEntity("/printLog?count=1001", String.class).getStatusCode())
 			.isEqualTo(HttpStatus.BAD_REQUEST);
+	}
+
+	@Test
+	@DisplayName("五个级别都能打：trace/debug/info/warn/error 一一映射到 slf4j，没有一个落空")
+	void supportsAllFiveLevels() {
+		for (String level : List.of("trace", "debug", "info", "warn", "error")) {
+			LogstashController.LogRecord body =
+					rest.getForObject("/printLog?level=" + level + "&count=1", LogstashController.LogRecord.class);
+
+			assertThat(body).as("level=" + level).isNotNull();
+			assertThat(body.level()).isEqualTo(level.toUpperCase(Locale.ROOT));
+		}
+	}
+
+	@Test
+	@DisplayName("级别大小写不敏感")
+	void levelIsCaseInsensitive() {
+		LogstashController.LogRecord body =
+				rest.getForObject("/printLog?level=ErRoR", LogstashController.LogRecord.class);
+
+		assertThat(body).isNotNull();
+		assertThat(body.level()).isEqualTo("ERROR");
+	}
+
+	@Test
+	@DisplayName("级别前后的空格会被 trim（HTTP 里不好带空格，直接打解析器）")
+	void levelIsTrimmed() {
+		assertThat(LogstashController.Level.parse(" ERROR ")).isEqualTo(LogstashController.Level.ERROR);
+		assertThat(LogstashController.Level.parse("warn")).isEqualTo(LogstashController.Level.WARN);
+	}
+
+	@Test
+	@DisplayName("不支持的值抛 400 并列出可用级别，而不是静默什么都不打")
+	void unknownLevelNamesTheValidOnes() {
+		assertThatThrownBy(() -> LogstashController.Level.parse("verbose"))
+			.isInstanceOf(ResponseStatusException.class)
+			.hasMessageContaining("不支持的日志级别：verbose")
+			.hasMessageContaining("trace/debug/info/warn/error");
+	}
+
+	@Test
+	@DisplayName("count=1 是合法下界，一条也照打")
+	void acceptsLowerBound() {
+		LogstashController.LogRecord body =
+				rest.getForObject("/printLog?level=debug&count=1", LogstashController.LogRecord.class);
+
+		assertThat(body.count()).isEqualTo(1);
+	}
+
+	@Test
+	@DisplayName("每次请求的 traceId 都不一样，长度固定 16")
+	void traceIdIsFreshPerRequest() {
+		LogstashController.LogRecord first =
+				rest.getForObject("/printLog", LogstashController.LogRecord.class);
+		LogstashController.LogRecord second =
+				rest.getForObject("/printLog", LogstashController.LogRecord.class);
+
+		assertThat(first.traceId()).hasSize(16).isNotEqualTo(second.traceId());
 	}
 
 }
