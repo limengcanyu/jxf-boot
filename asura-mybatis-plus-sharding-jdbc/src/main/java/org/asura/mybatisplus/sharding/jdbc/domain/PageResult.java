@@ -19,6 +19,7 @@ public record PageResult<T>(List<T> records, long total, long current, long size
     }
 
     public long pages() {
-        return size == 0 ? 0 : (total + size - 1) / size;
+        // size 在构造器里已经要求 >= 1，这里不需要再判 0（那是一个永远走不到的分支）
+        return (total + size - 1) / size;
     }
 }

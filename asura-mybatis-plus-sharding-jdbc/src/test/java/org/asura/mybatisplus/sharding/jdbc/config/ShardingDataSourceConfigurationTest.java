@@ -32,6 +32,15 @@ class ShardingDataSourceConfigurationTest {
     }
 
     @Test
+    void physicalRegistryBeanToleratesAZeroDataSourceConfig() {
+        // 不配任何物理库时不该启动报错（单库演示、只跑规则解析的场景会用到）
+        PhysicalDataSourceRegistry registry =
+                configuration.physicalDataSourceRegistry(new ShardingProperties());
+
+        assertThat(registry.names()).isEmpty();
+    }
+
+    @Test
     void dataSourceBeanBuildsTheLogicalDataSourceFromTheClasspathRules() throws Exception {
         PhysicalDataSourceRegistry registry = mock(PhysicalDataSourceRegistry.class);
         when(registry.asDataSourceMap()).thenReturn(Map.of());

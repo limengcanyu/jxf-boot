@@ -98,7 +98,8 @@ ShardingSphere **5.4 之后没有 Spring Boot Starter 了**，`shardingsphere-jd
 3. `YamlShardingSphereDataSourceFactory.createDataSource(物理池 Map, rules 字节)` 组装出逻辑数据源，
    标 `@Primary` 交给 MyBatis-Plus。
 
-也就是说：**物理池由 Spring 建，YAML 里只写规则**。YAML 内嵌 `dataSources` 的写法在 5.5.3 上会因为反射重建
+也就是说：**物理池由 Spring 建，YAML 里只写规则**。逻辑库名也只在 `sharding-rules.yaml` 的 `databaseName` 里写，
+`asura.sharding.*` 下没有第二个同名开关（曾经有过一个 `database-name`，主代码从未读它，已删）。YAML 内嵌 `dataSources` 的写法在 5.5.3 上会因为反射重建
 pool properties 而 NPE，不要用。
 
 必需依赖（BOM 里已管版本）：`shardingsphere-jdbc`、`shardingsphere-sharding-core`、
@@ -135,30 +136,39 @@ pool properties 而 NPE，不要用。
 5. **DDL 必须先直连物理库执行**。ShardingSphere 建数据源时要读物理元数据，表不存在会在启动阶段就炸。
 6. **`updateById` / `selectById` 会广播**：只有 `order_id`（分表键）没有 `user_id`（分库键）时，
    SQL 会同时打到 `ds_0` 和 `ds_1`，每个库里再按 `order_id` 定位到具体表。做容量评估时要算上这份放大。
-7. **`BlockAttackInnerInterceptor` 的异常文案**是 `Failed to process, Error SQL: UPDATE t_order`，
+7. **建表脚本写错时抛的不是 `SQLException`**。`ScriptUtils` 把执行期错误包成 `ScriptException`（RuntimeException），
+   只 `catch (SQLException)` 的写法会把"哪个物理库建表失败"这条信息丢掉，启动日志里只剩一个没有上下文的异常。
+   现在两种都 catch，统一翻成 `物理库 ds_N 执行建表脚本失败`。
+8. **单测里不要让 Druid 去连一个死端口**。`maxWait` 默认 -1、`breakAfterAcquireFailure` 默认 false，
+   `getConnection()` 会无限重试，表现是单测直接挂死（不是超时失败）。要么用 `initialSize=0` + `minIdle=0`
+   让 `init()` 完全不建连接，要么像现有用例那样把驱动名写成不存在的类，让 `init()` 立刻抛。
+9. **`ScriptUtils` 在 mock 的 `Statement` 上会死循环**。它靠 `getMoreResults()` / `getUpdateCount()`
+   判断"还有没有结果集"，mock 的 `int` 默认返回 0（不等于 -1），不打桩就转不出来。
+10. **`BlockAttackInnerInterceptor` 的异常文案**是 `Failed to process, Error SQL: UPDATE t_order`，
    外面还包了一层 `MyBatisSystemException`，断言只能匹配内层这段文字。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（61 条，不启 Spring、不碰数据库）
+# 单元测试（70 条，不启 Spring、不碰真库）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（17 条，Testcontainers 起 mysql:8.4，真实分片、真实 HTTP）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 #   ShardingRoutingIT 8 / OrderApiIT 8 / ShardTransactionIT 1
 
-# 覆盖率（行覆盖 279/293 = 95.22%）
+# 覆盖率（行 295/295 = 100%，分支 52/52 = 100%）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
 ```
 
-单测分布：`OrderTest` 6、`OrderStatusTest` 1、`PageResultTest` 3、`CreateOrderCommandTest` 4、
+单测分布：`OrderTest` 8、`OrderStatusTest` 1、`PageResultTest` 3、`CreateOrderCommandTest` 4、
 `OrderConverterTest` 3、`OrderRepositoryImplTest` 8、`OrderServiceTest` 7、`ShardInspectionServiceTest` 2、
 `ShardTransactionServiceTest` 1、`WebApiTest` 12、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
-`PhysicalDataSourceRegistryTest` 6、`ShardingDataSourceConfigurationTest` 3、`AsuraShardingJdbcApplicationTest` 1。
+`PhysicalDataSourceRegistryTest` 12、`ShardingDataSourceConfigurationTest` 4、`AsuraShardingJdbcApplicationTest` 1。
 
-剩下 14 行未覆盖的全是 `PhysicalDataSourceRegistry` 的"建池成功 + 建表成功"路径——那必须有真库，
-由 `*IT` 验证；单测用 mock 的 Druid 连接守住数行数、关池、建表失败这几个分支。
+"建池成功"与"建表成功"这两条路径过去只有 `*IT` 能走（必须有真库），现在把建池动作与建表动作都做成
+`create(properties, poolFactory, schemaInitializer)` 的参数：正常启动传默认实现，单测塞 mock 池子与空实现，
+于是"建表失败要把已经建好的池全关掉"这条补偿逻辑也能在单测里钉住，真连库的部分仍交给 `*IT`。
 
 - 路由类断言一律用"前后行数差值"（`before` 快照），因为这些用例共享同一个 Spring 上下文和同一个容器库；
   单条断言绝对值会在跑第二条时失效。

@@ -4090,6 +4090,38 @@ IT 起三个 `mysql:8.4` 容器，跑完执行固定清理（只清 `label=org.t
 **验证**：74 条单元 + 14 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
 IT 起一个 `mysql:8.4` 容器，跑完执行固定清理（只清 `label=org.testcontainers=true`，连续三轮），确认容器数为 0。
 
+### 4.6.11 asura-mybatis-plus-sharding-jdbc：建表异常丢上下文、表名裸拼、抄过来的死开关
+
+**结论：70 条单元 + 17 条 IT（Testcontainers mysql:8.4），行 295/295、分支 52/52 全部覆盖。**
+
+基线 61 条、行 279/293、分支 44/50。缺的 14 行集中在 `PhysicalDataSourceRegistry`，分两类：一类是 null/边界分支（补断言即可），
+另一类是"建池成功 → 建表成功"——这条必须有真库才能走，所以以前只有 `*IT` 碰得到。要把它搬进单测，只能给两个副作用动手：
+建池动作与建表动作都提成参数（`create(properties, poolFactory, schemaInitializer)`，公开的 `create(properties)` 传默认实现），
+单测塞 mock 池子 + 空建表实现即可断言"两个池都建、schema 都跑过、成功后不 close"，再塞一个抛异常的建表实现断言"半成品池子全关掉"。
+`build()` 随之从 private 放宽到 package-private，真连库仍交给 `*IT`。
+
+**三处真缺陷：**
+
+1. `initSchema` 只 `catch (SQLException)`。而 `ScriptUtils` 把执行期错误包成 `ScriptException`（RuntimeException），
+   于是建表 SQL 写错时，启动日志里既没有"哪个物理库"，也没有统一的中文上下文，只剩一个 `UncategorizedScriptException`。
+   两种异常一起 catch，统一翻成 `物理库 ds_N 执行建表脚本失败`。
+2. `countRows(dataSourceName, table)` 把 `table` 裸拼进 `"SELECT COUNT(*) FROM " + table`。当前唯一调用方传的是常量，
+   但方法是 `public`，等于把一个 SQL 拼接入口留在外面。加标识符白名单（`^[A-Za-z_][A-Za-z0-9_]{0,63}$`），非法直接 400 语义的 `IllegalArgumentException`。
+3. `ShardingProperties.databaseName` 是从 `asura-shardingsphere` 抄过来的死开关。那边装配时用 `properties.getDatabaseName()`
+   替换规则文件里的 `databaseName`（为了同 JVM 多上下文不撞逻辑库名），这份精简版没抄替换逻辑，主代码从没读过它，
+   只有 getter/setter 与一条断言。配置里写着、javadoc 声称"启动时校验"，实际上改它什么都不会发生。
+   属性、getter/setter、`application.yaml` 里那一行一起删掉；逻辑库名只在 `sharding-rules.yaml` 里写。
+   顺带把 `PageResult.pages()` 里的 `size == 0 ? 0 : ...` 删掉——构造器已经要求 `size >= 1`，那是死分支。
+
+**踩坑（两条都会把构建挂死，不是报错）：** ① 想让 Druid 的 `init()` 走成功、`getConnection()` 再失败，就写了"真驱动 + 死端口"，
+结果单测挂住——Druid `maxWait` 默认 -1、`breakAfterAcquireFailure` 默认 false，连不上会**无限重试**。可行姿势是
+`initialSize=0` 且 `minIdle=0`（创建线程不会去补连接），或者干脆用不存在的驱动名让 `init()` 立即抛。
+② 用 mock 的 `Statement` 走 `ScriptUtils.executeSqlScript` 也会死循环：它靠 `getMoreResults()`/`getUpdateCount()` 判断结果集，
+mock 的 `int` 默认返回 0（≠ -1）。另外 `timeout 900 mvn ...` 在 macOS 上直接 EXIT=127，没有 GNU coreutils，别拿它兜底。
+
+**验证**：70 条单元 + 17 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
+IT 起一个 `mysql:8.4` 容器，跑完执行固定清理（只清 `label=org.testcontainers=true`，连续三轮），确认容器数为 0，用户自己的 19 个容器未受影响。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

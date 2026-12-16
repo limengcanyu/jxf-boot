@@ -34,5 +34,9 @@ class PageResultTest {
         assertThatThrownBy(() -> new PageResult<>(List.of(), 0, 0, 10))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("current");
+        // current 与 size 是两条分支：只测前者时 size 那一半永远走不到
+        assertThatThrownBy(() -> new PageResult<>(List.of(), 0, 1, 0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("current 与 size");
     }
 }

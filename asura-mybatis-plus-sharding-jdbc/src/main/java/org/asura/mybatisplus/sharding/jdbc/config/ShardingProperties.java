@@ -15,12 +15,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class ShardingProperties {
 
     /**
-     * 逻辑库名，必须与分片规则文件里的 databaseName 一致。
-     */
-    private String databaseName = "sharding_db";
-
-    /**
-     * 分片规则文件（classpath）。
+     * 分片规则文件（classpath）。逻辑库名写在规则文件自己的 {@code databaseName} 里，
+     * 这里不再单独配一个同名属性——那只会是一个不生效的开关。
      */
     private String rules = "sharding-rules.yaml";
 
@@ -33,14 +29,6 @@ public class ShardingProperties {
      * key 是分片节点名（ds_0 / ds_1），必须与规则文件 actualDataNodes 里的前缀一致。
      */
     private Map<String, PhysicalDataSource> dataSources = new LinkedHashMap<>();
-
-    public String getDatabaseName() {
-        return databaseName;
-    }
-
-    public void setDatabaseName(String databaseName) {
-        this.databaseName = databaseName;
-    }
 
     public String getRules() {
         return rules;

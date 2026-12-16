@@ -13,7 +13,6 @@ class ShardingPropertiesTest {
     void hasDefaultsMatchingTheBundledRuleFile() {
         ShardingProperties properties = new ShardingProperties();
 
-        assertThat(properties.getDatabaseName()).isEqualTo("sharding_db");
         assertThat(properties.getRules()).isEqualTo("sharding-rules.yaml");
         assertThat(properties.getSchema()).isEqualTo("db/schema.sql");
         assertThat(properties.getDataSources()).isEmpty();
@@ -33,7 +32,6 @@ class ShardingPropertiesTest {
     @Test
     void settersFeedTheRegistryVerbatim() {
         ShardingProperties properties = new ShardingProperties();
-        properties.setDatabaseName("db");
         properties.setRules("rules.yaml");
         properties.setSchema("schema.sql");
 
@@ -50,7 +48,6 @@ class ShardingPropertiesTest {
         map.put("ds_0", ds);
         properties.setDataSources(map);
 
-        assertThat(properties.getDatabaseName()).isEqualTo("db");
         assertThat(properties.getRules()).isEqualTo("rules.yaml");
         assertThat(properties.getSchema()).isEqualTo("schema.sql");
         assertThat(properties.getDataSources()).containsKey("ds_0");

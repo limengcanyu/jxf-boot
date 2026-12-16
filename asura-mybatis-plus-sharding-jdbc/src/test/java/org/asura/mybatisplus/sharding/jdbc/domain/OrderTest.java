@@ -21,6 +21,13 @@ class OrderTest {
     }
 
     @Test
+    void rejectsNullOrderNo() {
+        assertThatThrownBy(() -> Order.create(null, 1L, BigDecimal.TEN))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("orderNo");
+    }
+
+    @Test
     void rejectsBlankOrderNo() {
         assertThatThrownBy(() -> Order.create(" ", 1L, BigDecimal.ONE))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -32,6 +39,13 @@ class OrderTest {
         assertThatThrownBy(() -> Order.create("SO-1", null, BigDecimal.ONE))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("userId");
+    }
+
+    @Test
+    void rejectsNullAmount() {
+        assertThatThrownBy(() -> Order.create("SO-1", 1L, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("amount");
     }
 
     @Test

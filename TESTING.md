@@ -291,6 +291,22 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-mybatis-plus-sharding-jdbc`：已整改完成（1.3.0），70 条单元（行 295/295 = 100%，分支 52/52 = 100%）+ 17 条 IT（Testcontainers mysql:8.4，真实分片 + 真实 HTTP）。
+  这一轮的意义不在补数量，而在把"必须有真库才能走"的两条路径搬进单测：`PhysicalDataSourceRegistry` 原来
+  只在 `*IT` 里走过"建池成功 → 建表成功"，单测覆盖停在补偿分支。做法是把建池动作与建表动作都提成参数
+  （`create(properties, poolFactory, schemaInitializer)`，公开的 `create(properties)` 传默认实现），单测塞 mock 池子 +
+  空建表实现就能断言"两个池都建了、都执行过 schema、没有多余 close"，再塞一个抛异常的建表实现断言
+  "半成品池子全关掉"；真连库仍由 `*IT` 负责。`build()` 因此从 private 放宽到 package-private。
+  同时补了 `Order.create` 的 null 入参、`PageResult` 的 `size < 1`、`countRows` 的表名注入拒绝、空物理库配置。
+  三条真问题：① `initSchema` 只 catch `SQLException`，而 `ScriptUtils` 把执行期错误包成 `ScriptException`（RuntimeException），
+  建表 SQL 写错时启动日志丢掉"哪个物理库"的上下文 → 两种都 catch；② `countRows` 把 `table` 裸拼进 SQL，
+  调用方目前只传常量但方法本身是 public → 加标识符白名单（表名注入）；③ `ShardingProperties.databaseName`
+  是从 `asura-shardingsphere` 抄过来的死开关——那边装配时拿它替换规则文件里的 `databaseName`，这边没抄替换逻辑，
+  主代码从没读过 → 直接删属性（含 `application.yaml` 那一行），逻辑库名只在 `sharding-rules.yaml` 里写。
+  两条把构建挂死的坑（都是本轮实测）：Druid `maxWait=-1` + `breakAfterAcquireFailure=false`，单测里让它连死端口会
+  **无限重试并挂住**（不是超时失败），要么 `initialSize=0` 且 `minIdle=0`，要么用不存在的驱动名让它立即抛；
+  `ScriptUtils` 靠 `getMoreResults()`/`getUpdateCount()` 判断结果集，mock 的 `int` 默认 0（≠ -1），不打桩就死循环。
+  另外 `timeout 900 mvn ...` 在 macOS 上直接 EXIT=127（没有 GNU coreutils），别用它兜底。
 - `asura-mybatis-plus-druid-dynamic-datasource`：已整改完成（第二轮，1.3.0），74 条单元（行 292/292 = 100%，分支 54/54 = 100%）+ 14 条 IT（真 MySQL 8.4，多租户多库）。
   基线 68 条、行 277/277、分支 53/56：缺的 3 条分支一处是 `SELECT COUNT(*)` 后那句永远不成立的 `existing != null`，
   另两处是 `TenantRegistry.unwrap` / `closeQuietly` 里"数据源没被 ItemDataSource 包过"的兜底。

@@ -19,7 +19,10 @@ import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -46,6 +49,65 @@ class PhysicalDataSourceRegistryTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("ds_0")
                 .hasMessageContaining("初始化失败");
+    }
+
+    @Test
+    void createBuildsEveryPoolAndRunsSchemaBeforeHandingOutTheRegistry() {
+        DruidDataSource ds0 = mock(DruidDataSource.class);
+        DruidDataSource ds1 = mock(DruidDataSource.class);
+        Map<String, DruidDataSource> pools = new LinkedHashMap<>();
+        pools.put("ds_0", ds0);
+        pools.put("ds_1", ds1);
+        ShardingProperties properties = twoDataSources();
+
+        PhysicalDataSourceRegistry registry = PhysicalDataSourceRegistry.create(
+                properties, (name, config) -> pools.get(name), (name, ds, schema) -> {
+                    // 建表针对的是「刚建好的那个池」，且必须在交出注册表之前完成
+                    // （ShardingSphere 建逻辑源时要读物理元数据，表不存在直接 TableNotFoundException）
+                    assertThat(ds).isSameAs(pools.get(name));
+                    assertThat(schema).isEqualTo("db/schema.sql");
+                });
+
+        assertThat(registry.names()).containsExactly("ds_0", "ds_1");
+        assertThat(registry.asDataSourceMap()).containsOnlyKeys("ds_0", "ds_1");
+        verify(ds0, never()).close();
+        verify(ds1, never()).close();
+    }
+
+    @Test
+    void createClosesEveryPoolWhenSchemaInitializationFailsHalfway() {
+        DruidDataSource ds0 = mock(DruidDataSource.class);
+        DruidDataSource ds1 = mock(DruidDataSource.class);
+        Map<String, DruidDataSource> pools = new LinkedHashMap<>();
+        pools.put("ds_0", ds0);
+        pools.put("ds_1", ds1);
+
+        assertThatThrownBy(() -> PhysicalDataSourceRegistry.create(
+                twoDataSources(), (name, config) -> pools.get(name), (name, ds, schema) -> {
+                    if ("ds_1".equals(name)) {
+                        throw new IllegalStateException("物理库 ds_1 执行建表脚本失败");
+                    }
+                }))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("ds_1");
+
+        // 半成品池子必须关掉，否则失败重启的进程会一直占着连接
+        verify(ds0).close();
+        verify(ds1).close();
+    }
+
+    @Test
+    void countRowsRejectsTableNameThatIsConcatenatedIntoSql() throws Exception {
+        Map<String, DruidDataSource> pools = new LinkedHashMap<>();
+        pools.put("ds_0", mock(DruidDataSource.class));
+        PhysicalDataSourceRegistry registry = registryWith(pools);
+
+        assertThatThrownBy(() -> registry.countRows("ds_0", "t_order_0; DROP TABLE t_order_1"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("非法表名");
+        assertThatThrownBy(() -> registry.countRows("ds_0", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("非法表名");
     }
 
     @Test
@@ -120,6 +182,83 @@ class PhysicalDataSourceRegistryTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("ds_1")
                 .hasMessageContaining("建表脚本失败");
+    }
+
+    @Test
+    void createBuildsARealDruidPoolWithoutConnectingEagerly() {
+        ShardingProperties.PhysicalDataSource ds = new ShardingProperties.PhysicalDataSource();
+        // initialSize=0 时 Druid 的 init() 不建物理连接，所以池子建得起来；
+        // 注意别让它去连一个死端口：Druid 默认 maxWait=-1、breakAfterAcquireFailure=false，
+        // getConnection 会无限重试，把单测直接挂死
+        ds.setUrl("jdbc:mysql://127.0.0.1:1/asura_shard_0?connectTimeout=200&socketTimeout=200");
+        ds.setDriverClassName("com.mysql.cj.jdbc.Driver");
+        ds.setInitialSize(0);
+        // minIdle 也要给 0：Druid 的创建线程会按 minIdle 补连接，而它连不上时会一直重试
+        ds.setMinIdle(0);
+        ShardingProperties properties = new ShardingProperties();
+        properties.setDataSources(Map.of("ds_0", ds));
+
+        PhysicalDataSourceRegistry registry = PhysicalDataSourceRegistry.create(
+                properties, PhysicalDataSourceRegistry::build, (name, dataSource, schema) -> { });
+
+        try {
+            assertThat(registry.names()).containsExactly("ds_0");
+        } finally {
+            registry.close();
+        }
+    }
+
+    @Test
+    void initSchemaExecutesTheScriptOverTheGivenConnection() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        Statement statement = mock(Statement.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.createStatement()).thenReturn(statement);
+        // ScriptUtils 会按 getMoreResults()/getUpdateCount() 判断“还有没有结果集”，
+        // mock 的 int 默认返回 0（不等于 -1），不打桩就会在它里面死循环
+        when(statement.getMoreResults()).thenReturn(false);
+        when(statement.getUpdateCount()).thenReturn(-1);
+        Method initSchema = PhysicalDataSourceRegistry.class
+                .getDeclaredMethod("initSchema", String.class, DataSource.class, String.class);
+        initSchema.setAccessible(true);
+
+        initSchema.invoke(null, "ds_0", dataSource, "db/schema.sql");
+
+        // schema.sql 里是两条 CREATE TABLE IF NOT EXISTS
+        verify(statement, times(2)).execute(anyString());
+        verify(statement).close();
+    }
+
+    @Test
+    void initSchemaAlsoReportsScriptErrors() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        // 脚本里的 SQL 写错时 ScriptUtils 抛的是 ScriptException（RuntimeException），
+        // 只 catch SQLException 就会丢掉库名
+        when(connection.createStatement()).thenThrow(new SQLException("You have an error in your SQL syntax"));
+        Method initSchema = PhysicalDataSourceRegistry.class
+                .getDeclaredMethod("initSchema", String.class, DataSource.class, String.class);
+        initSchema.setAccessible(true);
+
+        assertThatThrownBy(() -> initSchema.invoke(null, "ds_0", dataSource, "db/schema.sql"))
+                .isInstanceOf(InvocationTargetException.class)
+                .cause()
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("ds_0")
+                .hasMessageContaining("建表脚本失败");
+    }
+
+    private static ShardingProperties twoDataSources() {
+        ShardingProperties.PhysicalDataSource ds = new ShardingProperties.PhysicalDataSource();
+        ds.setUrl("jdbc:mysql://127.0.0.1:1/asura_shard_0");
+        Map<String, ShardingProperties.PhysicalDataSource> map = new LinkedHashMap<>();
+        map.put("ds_0", ds);
+        map.put("ds_1", ds);
+        ShardingProperties properties = new ShardingProperties();
+        properties.setDataSources(map);
+        return properties;
     }
 
     /**
