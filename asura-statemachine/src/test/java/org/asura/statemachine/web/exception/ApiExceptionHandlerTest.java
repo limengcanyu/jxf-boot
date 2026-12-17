@@ -9,6 +9,7 @@ import org.asura.statemachine.domain.OrderStatus;
 import org.asura.statemachine.exception.DuplicateOrderNoException;
 import org.asura.statemachine.exception.IllegalTransitionException;
 import org.asura.statemachine.exception.OrderNotFoundException;
+import org.asura.statemachine.exception.StaleOrderStatusException;
 import org.asura.statemachine.exception.UnknownEventException;
 import org.asura.statemachine.web.dto.TransitionRequest;
 import org.junit.jupiter.api.DisplayName;
@@ -56,6 +57,16 @@ class ApiExceptionHandlerTest {
                 .isEqualTo(409);
         assertThat(handler.handleOrderException(new UnknownEventException("TELEPORT")).getStatus())
                 .isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("状态被并发推进 → 409，带上期望与实际状态（调用方据此重读最新状态）")
+    void staleStatusMapsConflict() {
+        ProblemDetail problem = handler.handleOrderException(
+                new StaleOrderStatusException("o-1", OrderStatus.CREATED, OrderStatus.PAID));
+
+        assertThat(problem.getStatus()).isEqualTo(409);
+        assertThat(problem.getDetail()).contains("CREATED").contains("PAID");
     }
 
     @Test

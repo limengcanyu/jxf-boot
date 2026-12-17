@@ -12,7 +12,7 @@ Spring StateMachine 4 的订单状态机示例：一个订单从创建到完成/
 ```
 org.asura.statemachine
 ├── AsuraStatemachineApplication      启动类
-├── config/OrderStateMachineConfig    状态机定义：状态、终态、7 条转移、StateMachineService Bean
+├── config/OrderStateMachineConfig    状态机定义：状态、终态、6 条转移、StateMachineService Bean
 ├── domain/                           Order(record) / OrderStatus / OrderEvent
 ├── persist/
 │   ├── InMemoryOrderRepository       订单存储（换 JPA 只换这个类）
@@ -91,7 +91,7 @@ curl -s -X POST localhost:8099/api/orders/$OID/events \
 
 ```json
 {"detail":"订单当前状态 PAID 不允许执行 PAY","status":409,"title":"状态流转不被允许",
- "currentStatus":"PAID","rejectedEvent":"PAY","allowedEvents":["SHIP","CANCEL","REFUND"]}
+ "currentStatus":"PAID","rejectedEvent":"PAY","allowedEvents":["SHIP","REFUND"]}
 ```
 
 | 场景 | 状态码 | `title` |
@@ -106,8 +106,10 @@ curl -s -X POST localhost:8099/api/orders/$OID/events \
 ```
 CREATED --PAY--> PAID --SHIP--> SHIPPED --DELIVER--> DELIVERED --COMPLETE--> COMPLETED(终态)
 CREATED --CANCEL--> CANCELLED(终态)
-PAID    --CANCEL--> CANCELLED(终态)
 PAID    --REFUND--> REFUNDED(终态)
+
+# PAID 没有 CANCEL 出口：钱已经付出去了，“取消”和“退款”都到终态，
+# 下游对账时无法从状态区分这笔钱要不要退，所以已付款订单只能走 REFUND。
 ```
 
 ## 4. 容易踩的坑
@@ -135,29 +137,31 @@ PAID    --REFUND--> REFUNDED(终态)
 10. **状态机上不要挂 `@Transactional` 却连数据库都没有**。示例里没有事务边界，照抄到真实项目要自己加上，并确认状态变更和业务写入在同一个事务里。
 11. **同一个 orderId 的流转必须串行**。`DefaultStateMachineService` 按 machineId 缓存实例，两个并发请求拿到的是**同一个 `StateMachine` 对象**：A 读到 `CREATED`、B 也读到 `CREATED`，两笔 `PAY` 都会返回 `true`，同一笔支付被记两次。`OrderStateMachineService` 用固定 64 个分段锁（`Math.floorMod(orderId.hashCode(), 64)`）把"取实例 → restore → 发事件 → persist"整段串起来；不用 `Map<orderId, Lock>` 是因为删条目时有经典竞态：A 持锁、B 已取到同这把锁在等，A 删掉条目后 C 会拿到一把新锁，B 和 C 于是同时进入。
 12. **"先查订单号再保存"挡不住并发重复**。`findByOrderNo(...).isEmpty()` 之后两个线程都能走到 `save`，落两张同号订单。仓储提供 `saveIfOrderNoAbsent`（`ConcurrentHashMap.putIfAbsent` 占位），对应真实库的 `orderNo` 唯一索引 + 捕获 `DuplicateKeyException`。同理 `updateStatus` 用 `computeIfPresent` 只改状态，先查整行再整行写回会把并发期间别人改的字段覆盖成旧值。
+13. **`persist` 只写“目标状态”会状态回退**。`updateStatus` 保证的是“不覆盖其它字段”，不是“这次基于的状态没变过”。多实例（或有人直接改库）时，A 与 B 都 restore 到 `CREATED`，A 付完款写 `PAID`，B 随后落地 `CREATED→CANCELLED`，已付款订单被打回 `CANCELLED`。正确做法是把 restore 读到的状态作为条件带进写回（`UPDATE orders SET status=? WHERE order_id=? AND status=?`）：本模块 restore 把读到的状态放进 `ExtendedState`，`persist` 取出做 `updateStatusIfMatches`，对不上抛 `StaleOrderStatusException`（409），不静默覆盖。真实库上这张表还要有 `order_no` 唯一索引与状态列的乐观锁/版本号。
+14. **已付款订单不要留 `CANCEL` 出口**。“取消”和“退款”都通向终态，两条路并存时，下游拿到一个 `CANCELLED` 无法判断这单收没收到钱、要不要退款。只保留 `CREATED→CANCELLED`（未付款）与 `PAID→REFUNDED`（已付款）；发货后的退货退款应该再加 `SHIPPED/DELIVERED→REFUNDED`，而不是复用 `CANCEL`。
 
 ## 5. 测试
 
 ```bash
-# 单元：53 条，行 224/224、分支 16/16
+# 单元：64 条，行 258/258、分支 34/34
 mvn -B -ntp -pl asura-statemachine -am test -o
 
-# 集成：9 条 HTTP 行为，走 8099 端口同等路径，约 13s，不需要 Docker（无 Testcontainers）
+# 集成：10 条 HTTP 行为，走 8099 端口同等路径，约 15s，不需要 Docker（无 Testcontainers）
 mvn -B -ntp -pl asura-statemachine -am verify -Pintegration
 ```
 
-- `OrderApiIT`（9 条）：201 + 忽略客户端 orderId、未知订单 404、非法流转 409 带 `allowedEvents`、终态拒绝、`statusDescription`、跨请求状态持久（重复 PAY 必须 409）、可执行事件列表、未知事件 400、缺 `orderNo` 400。
-- `OrderStateMachineServiceTest`（12 条，`@SpringBootTest` 用真状态机）：服务端字段、重复订单号 409、404、可执行事件推导、PAY 落库、非法流转上下文、跨 acquire 持久化、终态、取消/退款两条出口、`findAll`、**并发 8 线程同发 `PAY` 只准成功 1 次**、**并发 8 线程同订单号只准落 1 单**。
-- `InMemoryOrderRepositoryTest`（8 条）：按 id/orderNo 存取、`findAll` 排序 + 同毫秒按 id 兜底、`updateStatus` 保留其它字段、更新不存在返回空、`saveIfOrderNoAbsent` 重复返回空且不覆盖、并发抢同一订单号只成功 1 次、`findByOrderNo` 拿最新状态（索引不留快照）。
-- `OrderStateMachinePersisterTest`（4 条）、`OrderStateMachineAllowedEventsTest`（1 条，mock 转移表，覆盖无 source / 无 trigger 两种转移）：两个方向的持久化 + 可执行事件的 null 容错。
+- `OrderApiIT`（10 条）：201 + 忽略客户端 orderId、未知订单 404、非法流转 409 带 `allowedEvents`、终态拒绝、`statusDescription`、跨请求状态持久（重复 PAY 必须 409）、可执行事件列表（PAID 只剩 `SHIP/REFUND`）、**已付款再 CANCEL 必须 409 且状态不变**、未知事件 400、缺 `orderNo` 400。
+- `OrderStateMachineServiceTest`（14 条，`@SpringBootTest` 用真状态机）：服务端字段、重复订单号 409、404、可执行事件推导、PAY 落库、非法流转上下文、跨 acquire 持久化、终态、取消/退款两条出口、**已付款不能 CANCEL**、**orderNo 为空/空白在服务端就拒绝**、`findAll`、**并发 8 线程同发 `PAY` 只准成功 1 次**、**并发 8 线程同订单号只准落 1 单**。
+- `InMemoryOrderRepositoryTest`（11 条）：按 id/orderNo 存取、`findAll` 排序 + 同毫秒按 id 兜底、`updateStatus` 保留其它字段、更新不存在返回空、**`updateStatusIfMatches` 命中/状态不符时一个字段都不改/订单不存在**、`saveIfOrderNoAbsent` 重复返回空且不覆盖、并发抢同一订单号只成功 1 次、`findByOrderNo` 拿最新状态（索引不留快照）。
+- `OrderStateMachinePersisterTest`（8 条）：两个方向的持久化、restore 把快照写进 `ExtendedState`、**条件更新命中才落地并清掉快照**、**快照与库里状态不符时拒绝落地（409）**、无 `ExtendedState` 时照常恢复、快照里躺的是别的类型时退化为“订单存在才写”；`OrderStateMachineAllowedEventsTest`（1 条，mock 转移表，覆盖无 source / 无 trigger 两种转移）。
 - `OrderTest` / `OrderStatusTest` / `OrderEventTest` / `OrderExceptionsTest` / `OrderViewTest` / `RequestValidationTest` / `ApiExceptionHandlerTest` / `OrderControllerTest` / `AsuraStatemachineApplicationTest`：领域不可变、枚举解析、异常携带 HTTP 状态与不可变白名单、DTO 校验、异常翻译、控制器、入口类 `main` 委托。
 
-两条关键回归：`stateSurvivesAcrossRequests`（第 4 节第 1 条坑——`restore()` 退回空实现就红）、`concurrentPayOnlyOneSucceeds`（第 11 条坑——去掉分段锁后 8 个线程会一起成功）。
+三条关键回归：`stateSurvivesAcrossRequests`（第 1 条坑——`restore()` 退回空实现就红）、`concurrentPayOnlyOneSucceeds`（第 11 条坑——去掉分段锁后 8 个线程会一起成功）、`persistRejectsStaleStatus`（第 13 条坑——`persist` 退回无条件 `updateStatus` 就红）。
 
 ## 6. 上生产前请自查
 
 1. `InMemoryOrderRepository` 换成真正的持久化（JPA / MyBatis），并给 `orderNo` 加唯一索引——内存版本的 `putIfAbsent` 去重只在单实例内有效，多实例仍需数据库唯一约束兜底（捕获 `DuplicateKeyException` 转 409）。
-2. 状态变更与业务写入需要事务。当前没有 `@Transactional`，因为示例没有数据源；真接数据库时加在 service 的 `sendEvent` 上。
+2. 状态变更与业务写入需要事务。当前没有 `@Transactional`，因为示例没有数据源；真接数据库时加在 service 的 `sendEvent` 上。状态写回必须带上条件（`WHERE status = 读到的状态`，或版本号），受影响行数为 0 时按 `StaleOrderStatusException` 处理——否则多实例下依然会状态回退。
 3. 多实例部署要把 `StateMachineContext` 持久化到共享存储（`StateMachinePersist` + Redis/JPA），否则 A 实例的状态机不知道 B 实例改过状态；单实例下"状态放订单表 + 每次 restore"已经够用。
 4. `sendEvent` 目前不幂等：同一个事件重复提交，第二次是 409 而不是"静默成功"。对外 API 建议让调用方带幂等键。
 5. 事件发送前没有鉴权。真实场景要校验"谁能发货""谁能退款"，这一步应放在 service 入口，而不是控制器里。

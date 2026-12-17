@@ -406,7 +406,7 @@
   就会变成 2，`@DisallowConcurrentExecution` 的哨兵变成误报。改成 `onStart(jobName)` / `maxConcurrent(jobName)`，按任务分开算。
   测试侧新增：注册竞态（addJob / scheduleJob 各一条）、cron 变更重排 / 未变不动 / 非 CronTrigger 不碰三条、并发峰值按任务区分两条，
   以及 `BatchResult` 三个参数的负值校验（原来只测了第一个）。
-- `asura-statemachine`：已整改完成（第二轮，1.3.0），53 条单元（行 224/224 = 100%，分支 16/16 = 100%）+ `OrderApiIT`(9)。
+- `asura-statemachine`：已整改完成（第二轮 + 语义深化，1.3.0），64 条单元（行 258/258 = 100%，分支 34/34 = 100%）+ `OrderApiIT`(10)。
   基线 46 条、行 203/205、分支 19/20，缺口只在 `main` 与 `allowedEvents` 里 `getSource() != null` 那条不可达分支。
   覆盖面本来已经不缺，这一轮的价值在并发：
   ① `DefaultStateMachineService` 按 machineId 缓存实例，两个请求拿到的是同一个 `StateMachine` 对象，`sendEvent` 没有串行化——
@@ -421,6 +421,14 @@
   换成 `Optional.ofNullable(getSource()).map(State::getId).filter(status::equals).isPresent()` 后语义更直白，分支也不再有死的那条。
   测试侧新增并发用例（8 线程同发 `PAY` 只准成功 1 次、8 线程同订单号只准落 1 单、仓储层 16 线程抢同一订单号只成功 1 次），
   以及 `findByOrderNo` 必须返回最新状态（防止索引留下过期快照）。
+  第三轮再往下挖一层，覆盖已经 100% 之后补的是"语义与多实例"，三处：
+  ⑤ **`persist` 只写目标状态会状态回退**。`updateStatus` 保证的只是"不覆盖其它字段"，不是"这次基于的状态没变过"：
+  多实例下 A、B 都 restore 到 `CREATED`，A 付完款写 `PAID`，B 随后把 `CREATED→CANCELLED` 落地，已付款订单被打回 `CANCELLED`。
+  restore 现在把读到的状态放进 `ExtendedState`，`persist` 取出做条件更新（新增 `updateStatusIfMatches`，等价
+  `UPDATE ... WHERE status=?`），对不上抛 `StaleOrderStatusException`（409），不再静默覆盖；
+  ⑥ **已付款订单不该有 `CANCEL` 出口**。"取消"和"退款"都通向终态，两条路并存时下游拿到 `CANCELLED` 分不清钱要不要退，
+  删掉 `PAID→CANCELLED`，只保留 `CREATED→CANCELLED` 与 `PAID→REFUNDED`；
+  ⑦ `create(orderNo=null)` 会在 `ConcurrentHashMap.putIfAbsent` 处 NPE（HTTP 层有 `@NotBlank`，public API 没有），服务端补空值校验。
 - `asura-http-client`：已整改完成（第二轮，1.3.0），56 条单元（行 176/176 = 100%，分支 42/42 = 100%）+ `HttpClientIT`(6)。
   基线 38 条、行 163/166、分支 33/40，缺口全在 DCL 的内层判空（单线程不可达）、`main`、以及几处判空分支。
   这一轮的重点是"配置错不报错、只在运行时表现异常"，靠真发请求验证，顺带挖出四个真缺陷：

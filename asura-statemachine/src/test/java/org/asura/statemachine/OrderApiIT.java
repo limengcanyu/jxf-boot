@@ -122,7 +122,7 @@ class OrderApiIT {
     }
 
     @Test
-    @DisplayName("可执行事件列表由转移表推导：PAID 之后只剩 SHIP/CANCEL/REFUND")
+    @DisplayName("可执行事件列表由转移表推导：PAID 之后只剩 SHIP/REFUND（已付款不给取消出口）")
     void allowedEventsFollowTransitionTable() throws Exception {
         String orderId = createOrder();
         sendEvent(orderId, "PAY");
@@ -130,7 +130,25 @@ class OrderApiIT {
         mockMvc.perform(get("/api/orders/{id}/events", orderId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[*].event",
-                        org.hamcrest.Matchers.containsInAnyOrder("SHIP", "CANCEL", "REFUND")));
+                        org.hamcrest.Matchers.containsInAnyOrder("SHIP", "REFUND")));
+    }
+
+    @Test
+    @DisplayName("已付款订单不能取消：409，且 allowedEvents 里没有 CANCEL")
+    void paidOrderCannotBeCancelled() throws Exception {
+        String orderId = createOrder();
+        sendEvent(orderId, "PAY");
+
+        mockMvc.perform(post("/api/orders/{id}/events", orderId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"event\": \"CANCEL\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.currentStatus").value("PAID"))
+                .andExpect(jsonPath("$.allowedEvents",
+                        org.hamcrest.Matchers.containsInAnyOrder("SHIP", "REFUND")));
+
+        mockMvc.perform(get("/api/orders/{id}", orderId))
+                .andExpect(jsonPath("$.status").value("PAID"));
     }
 
     @Test

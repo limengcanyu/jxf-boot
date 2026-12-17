@@ -4279,6 +4279,44 @@ IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontai
 把 76 个模块连测试一起重建，确认改动之间没有互相踩（尤其是共享 `asura-common`、`asura-test`、
 `asura-webmvc-deps` 的模块）。
 
+### 4.6.17 asura-statemachine：状态落地 CAS + 语义收紧（第三轮）
+
+**结论：64 条单元（行 258/258、分支 34/34 = 100%）+ 10 条 IT。** 覆盖早在 4.6.6 就满了，这一轮只做"语义与多实例"，
+三处，前两处会直接产生错账：
+
+1. **`persist` 只写目标状态 → 状态回退**。`InMemoryOrderRepository.updateStatus` 用 `computeIfPresent`，保证的只是
+   "不覆盖其它字段"，**不保证"这次基于的状态没被人改过"**。多实例部署时（README 上生产前第 3 条本就承认要共享存储），
+   A、B 各自 restore 到 `CREATED`；A 付完款落地 `PAID`；B 手里还是 `CREATED` 的快照，把 `CREATED→CANCELLED` 一落地，
+   已付款订单被打回 `CANCELLED`——钱收了，单子取消了，且没有任何报错。
+   修法：`restore` 把读到的状态写进 `ExtendedState`（键 `asura.statemachine.restoredStatus`），`persist` 取出后做条件更新
+   （新增 `updateStatusIfMatches(orderId, expected, target)`，等价 `UPDATE orders SET status=? WHERE order_id=? AND status=?`）；
+   对不上时区分两种空结果——订单真不存在抛 `IllegalStateException`，状态已被推进抛新增的 `StaleOrderStatusException`（409），
+   消息里同时带期望与实际状态。快照用完即删，避免同一实例被再次 acquire 时误用上一次的快照。
+   降级路径：没经过 `restore` 就 `persist`（只有"restore 时订单不存在"这一种）时没有 expected，退化为"订单存在才写"，
+   订单不存在照样立刻失败——不会静默丢事件，也不会让旧测试里"未 restore 直接 persist"的形态被迫改写。
+2. **已付款订单还有 `CANCEL` 出口**。原转移表 `PAID→CANCELLED` 与 `PAID→REFUNDED` 并存，两个都到终态：
+   下游拿到一个 `CANCELLED` 无法判断这单到底收没收到钱、要不要退款；对账时只能回头查支付流水。
+   删掉 `PAID→CANCELLED`（7 条 → 6 条），只保留 `CREATED→CANCELLED`（未付款取消）与 `PAID→REFUNDED`（已付款退款）。
+   发货后的退货退款没有顺手加成 `SHIPPED/DELIVERED→REFUNDED`——那是功能广度，README 待办里写明该走哪条路即可。
+3. **`create(orderNo = null)` 直接 NPE**。`saveIfOrderNoAbsent` 里是 `orderNoIndex.putIfAbsent(null, ...)`，
+   而 `ConcurrentHashMap` 不允许 null 键。HTTP 入口有 `@NotBlank` 遮住了，service 是 public API，`orderNo` 为空白时
+   报出来的是一个没有任何业务语义的 NPE。服务端补 `null`/`isBlank` 校验，抛 `IllegalArgumentException`（编程错误，500）。
+
+**新增/调整测试**：
+
+- `OrderStateMachinePersisterTest`（4 → 8）：restore 把快照写进 `ExtendedState`；条件更新命中时正常落地并清掉快照；
+  **快照与库里状态不符时拒绝落地（409），且库里的状态一个字段都没被改**；无 `ExtendedState` 时照常恢复；
+  快照里躺的不是 `OrderStatus` 时当作没有快照、退化为"订单存在才写"。
+- `InMemoryOrderRepositoryTest`（8 → 11）：`updateStatusIfMatches` 命中 / 状态不符时返回空且一个字段都不改 / 订单不存在。
+- `OrderStateMachineServiceTest`（12 → 14）：已付款再 `CANCEL` → `IllegalTransitionException`，`allowedEvents` 只剩 `SHIP/REFUND`；
+  `create` 的 `orderNo` 为 `null` / `"   "` 时在服务端就拒绝。原有两条"PAID 可执行 SHIP/CANCEL/REFUND"的断言相应收窄。
+- `OrderApiIT`（9 → 10）：已付款再 `CANCEL` 必须 409、响应里 `allowedEvents` 不含 `CANCEL`、且订单仍是 `PAID`。
+- `OrderExceptionsTest`（4 → 5）、`ApiExceptionHandlerTest`（4 → 5）：`StaleOrderStatusException` 的 409 语义与消息内容。
+
+**踩坑**：`DefaultExtendedState` 在 `org.springframework.statemachine.support`，`getVariables()` 是 `<Object,Object>` 的 Map，
+塞进去的值取出时必须 `instanceof` 判一次——`StateMachinePersister` 的 `restore`/`persist` 是通用扩展点，
+别人（或别的持久化实现）往同一个 `ExtendedState` 里放东西是合法的，不能假定键值一定是我们放的类型。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

@@ -76,6 +76,38 @@ class InMemoryOrderRepositoryTest {
     }
 
     @Test
+    @DisplayName("条件更新：状态仍是期望值时写入，其它字段不动")
+    void updateStatusIfMatchesHits() {
+        repository.save(order("o-1", "NO-1", OrderStatus.CREATED, "2026-01-01T00:00:00Z"));
+
+        Order updated = repository.updateStatusIfMatches("o-1", OrderStatus.CREATED, OrderStatus.PAID).orElseThrow();
+
+        assertThat(updated.status()).isEqualTo(OrderStatus.PAID);
+        assertThat(updated.orderNo()).isEqualTo("NO-1");
+        assertThat(updated.createdBy()).isEqualTo("alice");
+        assertThat(repository.findById("o-1").orElseThrow().status()).isEqualTo(OrderStatus.PAID);
+    }
+
+    @Test
+    @DisplayName("条件更新：状态已被推进时返回空且一个字段都不改（等价 UPDATE ... WHERE status=?）")
+    void updateStatusIfMatchesMisses() {
+        repository.save(order("o-1", "NO-1", OrderStatus.PAID, "2026-01-01T00:00:00Z"));
+
+        assertThat(repository.updateStatusIfMatches("o-1", OrderStatus.CREATED, OrderStatus.CANCELLED)).isEmpty();
+
+        Order stored = repository.findById("o-1").orElseThrow();
+        assertThat(stored.status()).isEqualTo(OrderStatus.PAID);
+        assertThat(repository.findAll()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("条件更新：订单不存在时返回空，并且不会因为 computeIfPresent 返回 null 把缓存搞坏")
+    void updateStatusIfMatchesMissing() {
+        assertThat(repository.updateStatusIfMatches("missing", OrderStatus.CREATED, OrderStatus.PAID)).isEmpty();
+        assertThat(repository.findAll()).isEqualTo(List.of());
+    }
+
+    @Test
     @DisplayName("saveIfOrderNoAbsent：订单号已被占用时返回空，且不覆盖原订单")
     void saveIfOrderNoAbsentRejectsDuplicate() {
         Order first = order("o-1", "NO-1", OrderStatus.CREATED, "2026-01-01T00:00:00Z");

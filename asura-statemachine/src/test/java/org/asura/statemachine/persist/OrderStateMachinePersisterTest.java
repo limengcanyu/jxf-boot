@@ -13,6 +13,7 @@ import java.time.Instant;
 import org.asura.statemachine.domain.Order;
 import org.asura.statemachine.domain.OrderEvent;
 import org.asura.statemachine.domain.OrderStatus;
+import org.asura.statemachine.exception.StaleOrderStatusException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -20,6 +21,7 @@ import org.springframework.statemachine.StateMachine;
 import org.springframework.statemachine.StateMachineContext;
 import org.springframework.statemachine.access.StateMachineAccessor;
 import org.springframework.statemachine.access.StateMachineAccess;
+import org.springframework.statemachine.support.DefaultExtendedState;
 import org.springframework.statemachine.state.State;
 
 /**
@@ -69,13 +71,52 @@ class OrderStateMachinePersisterTest {
     }
 
     @Test
-    @DisplayName("restore：用库里的状态 reset 状态机（不是从 CREATED 重新开始）")
+    @DisplayName("persist：restore 之后状态被别的实例推进过，拒绝落地（409），不能把 PAID 盖回 CANCELLED")
+    void persistRejectsStaleStatus() {
+        repository.save(order("o-1", OrderStatus.CREATED));
+        StateMachine<OrderStatus, OrderEvent> machine = machineAt(OrderStatus.CANCELLED);
+        DefaultExtendedState extendedState = new DefaultExtendedState();
+        // restore 当时读到 CREATED
+        extendedState.getVariables().put(OrderStateMachinePersister.RESTORED_STATUS_KEY, OrderStatus.CREATED);
+        when(machine.getExtendedState()).thenReturn(extendedState);
+        // 期间另一实例把订单付了款
+        repository.updateStatus("o-1", OrderStatus.PAID);
+
+        assertThatThrownBy(() -> persister.persist(machine, "o-1"))
+                .isInstanceOfSatisfying(StaleOrderStatusException.class, ex -> {
+                    assertThat(ex.getExpected()).isEqualTo(OrderStatus.CREATED);
+                    assertThat(ex.getActual()).isEqualTo(OrderStatus.PAID);
+                    assertThat(ex.getStatus()).isEqualTo(org.springframework.http.HttpStatus.CONFLICT);
+                });
+        assertThat(repository.findById("o-1").orElseThrow().status()).isEqualTo(OrderStatus.PAID);
+    }
+
+    @Test
+    @DisplayName("persist：条件更新命中时正常落地，并清掉 ExtendedState 里的快照（下次 acquire 不能复用旧值）")
+    void persistConsumesRestoredStatus() {
+        repository.save(order("o-1", OrderStatus.CREATED));
+        StateMachine<OrderStatus, OrderEvent> machine = machineAt(OrderStatus.PAID);
+        DefaultExtendedState extendedState = new DefaultExtendedState();
+        extendedState.getVariables().put(OrderStateMachinePersister.RESTORED_STATUS_KEY, OrderStatus.CREATED);
+        when(machine.getExtendedState()).thenReturn(extendedState);
+
+        persister.persist(machine, "o-1");
+
+        assertThat(repository.findById("o-1").orElseThrow().status()).isEqualTo(OrderStatus.PAID);
+        assertThat(extendedState.getVariables())
+                .doesNotContainKey(OrderStateMachinePersister.RESTORED_STATUS_KEY);
+    }
+
+    @Test
+    @DisplayName("restore：用库里的状态 reset 状态机，并把该状态记进 ExtendedState 备 persist 做条件更新")
     @SuppressWarnings("unchecked")
     void restoreResetsToPersistedState() {
         repository.save(order("o-1", OrderStatus.SHIPPED));
         StateMachine<OrderStatus, OrderEvent> machine = mock(StateMachine.class);
         StateMachineAccessor<OrderStatus, OrderEvent> accessor = mock(StateMachineAccessor.class);
         StateMachineAccess<OrderStatus, OrderEvent> access = mock(StateMachineAccess.class);
+        DefaultExtendedState extendedState = new DefaultExtendedState();
+        when(machine.getExtendedState()).thenReturn(extendedState);
         when(machine.getStateMachineAccessor()).thenReturn(accessor);
         // doWithAllRegions 收的是 Consumer<StateMachineAccess>：执行它，让 persister 的
         // lambda 体自己把 context 交给我们的 mock，才能捕获到真实参数
@@ -93,6 +134,8 @@ class OrderStateMachinePersisterTest {
                 ArgumentCaptor.forClass(StateMachineContext.class);
         verify(access).resetStateMachine(captor.capture());
         assertThat(captor.getValue().getState()).isEqualTo(OrderStatus.SHIPPED);
+        assertThat(extendedState.getVariables())
+                .containsEntry(OrderStateMachinePersister.RESTORED_STATUS_KEY, OrderStatus.SHIPPED);
     }
 
     @Test
@@ -102,5 +145,38 @@ class OrderStateMachinePersisterTest {
 
         assertThat(persister.restore(machine, "ghost")).isSameAs(machine);
         verify(machine, never()).getStateMachineAccessor();
+    }
+
+    @Test
+    @DisplayName("restore：状态机没有 ExtendedState 时照样恢复状态，不因为记录快照而失败")
+    void restoreWorksWithoutExtendedState() {
+        repository.save(order("o-1", OrderStatus.SHIPPED));
+        StateMachine<OrderStatus, OrderEvent> machine = mock(StateMachine.class);
+        StateMachineAccessor<OrderStatus, OrderEvent> accessor = mock(StateMachineAccessor.class);
+        when(machine.getExtendedState()).thenReturn(null);
+        when(machine.getStateMachineAccessor()).thenReturn(accessor);
+        doAnswer(invocation -> {
+            java.util.function.Consumer<StateMachineAccess<OrderStatus, OrderEvent>> callback =
+                    invocation.getArgument(0);
+            callback.accept(mock(StateMachineAccess.class));
+            return null;
+        }).when(accessor).doWithAllRegions(any());
+
+        assertThat(persister.restore(machine, "o-1")).isSameAs(machine);
+        verify(accessor).doWithAllRegions(any());
+    }
+
+    @Test
+    @DisplayName("persist：ExtendedState 里躺的不是订单状态时当作没有快照，退化为按订单是否存在落地")
+    void persistIgnoresForeignExtendedStateValue() {
+        repository.save(order("o-1", OrderStatus.CREATED));
+        StateMachine<OrderStatus, OrderEvent> machine = machineAt(OrderStatus.PAID);
+        DefaultExtendedState extendedState = new DefaultExtendedState();
+        extendedState.getVariables().put(OrderStateMachinePersister.RESTORED_STATUS_KEY, "CREATED");
+        when(machine.getExtendedState()).thenReturn(extendedState);
+
+        persister.persist(machine, "o-1");
+
+        assertThat(repository.findById("o-1").orElseThrow().status()).isEqualTo(OrderStatus.PAID);
     }
 }

@@ -66,4 +66,17 @@ class OrderExceptionsTest {
         assertThatThrownBy(() -> exception.getAllowedEvents().add(OrderEvent.REFUND))
                 .isInstanceOf(UnsupportedOperationException.class);
     }
+
+    @Test
+    @DisplayName("状态已被并发推进：409，消息里同时带期望状态与实际状态")
+    void staleStatus() {
+        StaleOrderStatusException exception =
+                new StaleOrderStatusException("o-1", OrderStatus.CREATED, OrderStatus.PAID);
+
+        assertThat(exception.getStatus()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(exception.getOrderId()).isEqualTo("o-1");
+        assertThat(exception.getExpected()).isEqualTo(OrderStatus.CREATED);
+        assertThat(exception.getActual()).isEqualTo(OrderStatus.PAID);
+        assertThat(exception.getMessage()).contains("o-1").contains("CREATED").contains("PAID");
+    }
 }

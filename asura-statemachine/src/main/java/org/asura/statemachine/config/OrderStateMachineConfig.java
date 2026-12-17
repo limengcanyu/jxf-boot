@@ -65,8 +65,8 @@ public class OrderStateMachineConfig extends EnumStateMachineConfigurerAdapter<O
                 .source(OrderStatus.DELIVERED).target(OrderStatus.COMPLETED).event(OrderEvent.COMPLETE)
                 .and().withExternal()
                 .source(OrderStatus.CREATED).target(OrderStatus.CANCELLED).event(OrderEvent.CANCEL)
-                .and().withExternal()
-                .source(OrderStatus.PAID).target(OrderStatus.CANCELLED).event(OrderEvent.CANCEL)
+                // 已付款订单不给 CANCELLED 出口：钱已经出去了，"取消"和"退款"都到终态，
+                // 下游对账时无法从状态区分这笔钱要不要退。要作废必须走 REFUND。
                 .and().withExternal()
                 .source(OrderStatus.PAID).target(OrderStatus.REFUNDED).event(OrderEvent.REFUND);
     }

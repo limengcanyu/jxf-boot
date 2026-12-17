@@ -61,6 +61,11 @@ public class OrderStateMachineService {
     }
 
     public Order create(String orderNo, String createdBy, String remark) {
+        // 订单号是唯一索引键：null/空白会让 ConcurrentHashMap.putIfAbsent 直接 NPE（真实库则是
+        // "唯一索引放过一堆 NULL"）。HTTP 层有 @NotBlank，这里兜的是 public API 的其它调用方。
+        if (orderNo == null || orderNo.isBlank()) {
+            throw new IllegalArgumentException("orderNo 不能为空");
+        }
         Instant now = Instant.now();
         Order order = new Order(UUID.randomUUID().toString(), orderNo, OrderStatus.CREATED,
                 createdBy, remark, now, now);

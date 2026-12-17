@@ -72,7 +72,7 @@ class OrderStateMachineServiceTest {
     }
 
     @Test
-    @DisplayName("PAY 之后状态落库，可执行事件换成 SHIP/CANCEL/REFUND")
+    @DisplayName("PAY 之后状态落库，可执行事件换成 SHIP/REFUND（不再有 CANCEL）")
     void payMovesToPaid() {
         Order order = service.create(uniqueOrderNo(), "alice", null);
 
@@ -81,7 +81,7 @@ class OrderStateMachineServiceTest {
         assertThat(paid.status()).isEqualTo(OrderStatus.PAID);
         assertThat(service.get(order.orderId()).status()).isEqualTo(OrderStatus.PAID);
         assertThat(service.allowedEvents(order.orderId()))
-                .containsExactlyInAnyOrder(OrderEvent.SHIP, OrderEvent.CANCEL, OrderEvent.REFUND);
+                .containsExactlyInAnyOrder(OrderEvent.SHIP, OrderEvent.REFUND);
     }
 
     @Test
@@ -141,6 +141,32 @@ class OrderStateMachineServiceTest {
     }
 
     @Test
+    @DisplayName("已付款订单没有 CANCEL 出口：只能退款，否则对账时分不清钱要不要退")
+    void paidOrderCannotBeCancelled() {
+        Order order = service.create(uniqueOrderNo(), "alice", null);
+        service.sendEvent(order.orderId(), OrderEvent.PAY);
+
+        assertThatThrownBy(() -> service.sendEvent(order.orderId(), OrderEvent.CANCEL))
+                .isInstanceOfSatisfying(IllegalTransitionException.class, ex -> {
+                    assertThat(ex.getCurrentStatus()).isEqualTo(OrderStatus.PAID);
+                    assertThat(ex.getAllowedEvents())
+                            .containsExactlyInAnyOrder(OrderEvent.SHIP, OrderEvent.REFUND);
+                });
+        assertThat(service.get(order.orderId()).status()).isEqualTo(OrderStatus.PAID);
+    }
+
+    @Test
+    @DisplayName("创建：orderNo 为 null/空白时在服务端就拒绝，不要等 putIfAbsent 抛 NPE")
+    void createRejectsBlankOrderNo() {
+        assertThatThrownBy(() -> service.create(null, "alice", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("orderNo");
+        assertThatThrownBy(() -> service.create("   ", "alice", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("orderNo");
+    }
+
+    @Test
     @DisplayName("findAll 至少包含刚创建的订单（排序由仓储保证）")
     void findAllContainsCreated() {
         Order order = service.create(uniqueOrderNo(), "alice", null);
@@ -165,7 +191,7 @@ class OrderStateMachineServiceTest {
         assertThat(outcomes).filteredOn(IllegalTransitionException.class::isInstance).hasSize(7);
         assertThat(service.get(order.orderId()).status()).isEqualTo(OrderStatus.PAID);
         assertThat(service.allowedEvents(order.orderId()))
-                .containsExactlyInAnyOrder(OrderEvent.SHIP, OrderEvent.CANCEL, OrderEvent.REFUND);
+                .containsExactlyInAnyOrder(OrderEvent.SHIP, OrderEvent.REFUND);
     }
 
     @Test
