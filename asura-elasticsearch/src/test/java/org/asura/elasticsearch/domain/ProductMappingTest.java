@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.data.elasticsearch.annotations.DateFormat;
 import org.springframework.data.elasticsearch.annotations.Document;
 import org.springframework.data.elasticsearch.annotations.FieldType;
+import org.springframework.data.elasticsearch.annotations.InnerField;
+import org.springframework.data.elasticsearch.annotations.MultiField;
 import org.springframework.data.elasticsearch.annotations.Setting;
 
 /**
@@ -35,9 +37,13 @@ class ProductMappingTest {
     @Test
     @DisplayName("检索字段用 Text，过滤/排序字段用 Keyword")
     void shouldSeparateTextAndKeywordFields() throws NoSuchFieldException {
-        org.springframework.data.elasticsearch.annotations.Field name =
-                Product.class.getDeclaredField("name").getAnnotation(org.springframework.data.elasticsearch.annotations.Field.class);
-        assertThat(name.type()).isEqualTo(FieldType.Text);
+        MultiField name = Product.class.getDeclaredField("name").getAnnotation(MultiField.class);
+        assertThat(name).as("name 必须同时有分词主字段和 keyword 子字段，否则按名字排序/精确匹配用不了").isNotNull();
+        assertThat(name.mainField().type()).isEqualTo(FieldType.Text);
+        assertThat(name.otherFields()).extracting(InnerField::suffix).containsExactly("keyword");
+        assertThat(name.otherFields()[0].type())
+                .as("name.keyword 必须是 Keyword：Text 子字段无法排序")
+                .isEqualTo(FieldType.Keyword);
 
         org.springframework.data.elasticsearch.annotations.Field category =
                 Product.class.getDeclaredField("category").getAnnotation(org.springframework.data.elasticsearch.annotations.Field.class);

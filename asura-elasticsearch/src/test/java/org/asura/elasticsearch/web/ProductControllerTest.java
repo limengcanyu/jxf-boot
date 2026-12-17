@@ -8,6 +8,7 @@ import org.asura.elasticsearch.web.dto.ProductHit;
 import org.asura.elasticsearch.web.dto.ProductView;
 import org.asura.elasticsearch.web.dto.SearchPage;
 import org.asura.elasticsearch.web.exception.ApiExceptionHandler;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -76,6 +77,18 @@ class ProductControllerTest {
                 .andExpect(jsonPath("$.id").value(org.hamcrest.Matchers.not("client-chosen")))
                 .andExpect(jsonPath("$.name").value("机械键盘"))
                 .andExpect(jsonPath("$.price").value(399.0));
+    }
+
+    @Test
+    @DisplayName("建索引请求不带 tags 时落成空列表，而不是把 null 存进 ES")
+    void indexWithoutTagsUsesEmptyList() throws Exception {
+        when(productSearchService.index(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        mvc.perform(post("/api/products")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"机械键盘\",\"category\":\"keyboard\",\"price\":399.0,\"stock\":12}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.tags").isEmpty());
     }
 
     @Test

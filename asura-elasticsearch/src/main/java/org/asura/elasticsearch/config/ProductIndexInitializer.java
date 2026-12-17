@@ -33,8 +33,20 @@ public class ProductIndexInitializer implements ApplicationRunner {
             log.info("索引 {} 已存在，跳过创建", Product.INDEX_NAME);
             return;
         }
-        // createWithMapping：分片/副本取自 @Document，字段 mapping 取自实体上的 @Field
-        boolean created = indexOps.createWithMapping();
-        log.info("索引 {} 创建{}", Product.INDEX_NAME, created ? "成功" : "失败");
+        // createWithMapping：分片/副本取自 @Setting，字段 mapping 取自实体上的 @Field
+        boolean created;
+        try {
+            created = indexOps.createWithMapping();
+        } catch (RuntimeException e) {
+            throw new IllegalStateException(
+                    "创建索引 " + Product.INDEX_NAME + " 失败：检查 ES 连接与 mapping 定义", e);
+        }
+        if (!created) {
+            // 原来这里只打一行 warn 就继续启动：进程活着、索引不存在，
+            // 之后每一次写入/查询都报 index_not_found，报错点离根因几十分钟远
+            throw new IllegalStateException(
+                    "索引 " + Product.INDEX_NAME + " 创建返回 false，拒绝带着没有索引的集群继续启动");
+        }
+        log.info("索引 {} 创建成功", Product.INDEX_NAME);
     }
 }

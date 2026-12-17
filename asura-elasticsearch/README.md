@@ -77,6 +77,33 @@ Elasticsearch 6.x 里会被写成纯日期 `2026-12-05`，读回来直接
 **Boot 4 把 ES 自动配置拆成了两个模块**（`spring-boot-elasticsearch` + `spring-boot-data-elasticsearch`），
 好在 starter 都带上了；但如果手工只引 `spring-data-elasticsearch`，就会重演 kafka 那种“配置齐全但不生效”。
 
+**配置项写了不等于生效。** `asura.elasticsearch.request-timeout` 原来只是躺在 yaml 里，
+注释写着“超过就降级”，代码里没有任何一处读它——单次查询根本没有超时。现在 `search()` 把它设到
+`NativeQuery.setTimeout(...)` 上，并且有测试断言抓回来的 Query 真带着 3 秒。
+
+**深翻页会以 500 的形式暴露。** `from + size > 10000` 时 ES 抛 `result window is too large`，
+这是 unchecked 异常，一路冒到 Spring 默认错误页就是 500——调用方以为服务挂了。
+现在发请求前先校验，返回 400 并直接告诉调用方用 `search_after`。
+
+**ES 客户端异常不包一层就是 500。** `operations.search` 抛的是 `DataAccessException` /
+co.elastic 的 `ElasticsearchException`，都是 unchecked；原来只有聚合那条路 catch 了 `IOException`，
+索引不存在、集群拒绝请求全漏成 500，而接口契约写的是 503。现在统一包成
+`ProductSearchException`（`search` 与 `stats` 两条路都包）。
+
+**注释里写着 keyword 子字段，注解里却没有。** `name` 的 javadoc 一直说“同时提供 keyword 子字段用于精确匹配/排序”，
+但 `@Field(type = Text)` 没有 `fields`。照着注释写 `Sort.by("name.keyword")`，ES 回
+`No mapping found for [name.keyword]`。改用 `@MultiField(mainField=…, otherFields=@InnerField(suffix="keyword",…))`，
+并在 `ProductSearchIT` 里真按它排了一次序。**注意这会改 mapping**：已有索引要按第 6 节的做法 reindex。
+
+**建索引失败原来只打一行日志就继续启动。** 进程活着、索引不存在，之后每次写入/查询都报
+`index_not_found`，报错点离根因很远。现在 `createWithMapping()` 返回 false 或抛异常都直接
+`IllegalStateException` 终止启动。
+
+**`default-page-size: 0` 会在第一次请求时才炸。** 由 `PageRequest.of` 抛
+`IllegalArgumentException`，再被 `ApiExceptionHandler` 翻成 400「搜索条件非法」——
+明明是配置写错，却让调用方背锅。现在在 `AsuraElasticsearchProperties` 的紧凑构造器里校验
+（页大小 1~100、超时必须为正）。
+
 ## 5. 测试
 
 ```bash
@@ -84,14 +111,18 @@ mvn -pl asura-elasticsearch -am test                    # 单元测试，不需�
 mvn -pl asura-elasticsearch -am verify -Pintegration     # 集成测试，Testcontainers 起 ES 9.2.0
 ```
 
-35 条单元测试（行覆盖 100%）+ 8 条集成测试：
+52 条单元测试（行 181/181、分支 76/76、方法 61/61 全中）+ 11 条集成测试：
 
-- `ProductMappingTest`（3）：索引名与分片副本、Text/Keyword 分工、日期格式——防“悄悄改坏 mapping”
-- `ProductSearchServiceTest`（17）：查询构造本身的契约——关键词进 `must`（参与打分）、
-  分类/标签/价格进 `filter`（可缓存）、range 单边边界、空条件不加子句、聚合请求 `size=0` 且带两个聚合
-- `ProductControllerTest` / `ProductIndexInitializerTest` / 启动类：HTTP 状态码与错误体、建索引幂等
-- `ProductSearchIT`（8）：写入读回、关键词命中 + 高亮、分类 + 价格过滤、标签 terms 过滤、
-  价格倒序分页、分类聚合与均价、查不到抛异常、区间参数传反被拒
+- `ProductMappingTest`（3）：索引名与分片副本、Text/Keyword 分工、`name.keyword` 子字段、日期格式——防“悄悄改坏 mapping”
+- `ProductSearchServiceTest`（27）：查询构造本身的契约——关键词进 `must`（参与打分）、
+  分类/标签/价格进 `filter`（可缓存）、range 单边边界、空条件不加子句、聚合请求 `size=0` 且带两个聚合；
+  外加超时真的设上了、深翻页被拒、ES 的 unchecked 异常包成 503、聚合桶缺失/NaN/Infinity 的归一
+- `ProductControllerTest`（13）/ `ProductIndexInitializerTest`（4）/ `AsuraElasticsearchPropertiesTest`（3）/
+  `ProductViewTest`（1）/ 启动类：HTTP 状态码与错误体、建索引幂等与失败快速退出、配置下界、tags 为 null 的视图
+- `ProductSearchIT`（11）：写入读回、关键词命中 + 高亮、分类 + 价格过滤、标签 terms 过滤、
+  价格倒序分页、分类聚合与均价、查不到抛异常、区间参数传反被拒，
+  以及三条只有真 ES 才能验证的：声明式 Repository 的派生方法与 `@Query` 真能跑、
+  `name.keyword` 能排序、深翻页在服务层被拒
 
 集成测试继承 `asura-test` 的 `AbstractElasticsearchIntegrationTest`（GenericContainer 起单节点、关 security）。
 

@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
+import org.springframework.data.elasticsearch.client.elc.NativeQuery;
 import org.springframework.data.elasticsearch.core.IndexOperations;
 
 @SpringBootTest
@@ -148,6 +149,54 @@ class ProductSearchIT extends AbstractElasticsearchIntegrationTest {
                 new ProductSearchRequest(null, null, null, 600.0, 100.0, null, 0, 10)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("minPrice");
+    }
+
+    @Test
+    @DisplayName("声明式仓库的派生方法与 @Query 真能跑：接口里写着不等于 ES 认")
+    void repositoryMethodsActuallyWork() {
+        // 派生查询：字段等值 + 分页
+        assertThat(repository.findByCategory("外设", org.springframework.data.domain.PageRequest.of(0, 10))
+                .getTotalElements()).isEqualTo(3);
+
+        // 派生查询：区间（p3 是 99，正好落在下界外面，别把"含端点"写错）
+        assertThat(repository.findByPriceBetween(100, 400))
+                .extracting(Product::getId)
+                .containsExactlyInAnyOrder("p4", "p5");
+        assertThat(repository.findByPriceBetween(99, 99))
+                .extracting(Product::getId)
+                .as("区间是闭区间：99 必须能命中")
+                .containsExactly("p3");
+
+        // 原生 DSL（@Query）：别名字段写错只有真跑才会暴露
+        assertThat(repository.searchInCategory("键盘", "外设"))
+                .extracting(Product::getId)
+                .contains("p1", "p3");
+    }
+
+    @Test
+    @DisplayName("name.keyword 子字段真的存在：按它排序不会报 No mapping found")
+    void nameKeywordSubfieldIsSortable() {
+        NativeQuery query = NativeQuery.builder()
+                .withQuery(co.elastic.clients.elasticsearch._types.query_dsl.Query.of(
+                        q -> q.matchAll(m -> m)))
+                .withSort(org.springframework.data.domain.Sort.by("name.keyword"))
+                .withPageable(org.springframework.data.domain.PageRequest.of(0, 10))
+                .build();
+
+        var hits = operations.search(query, Product.class);
+
+        // 排序值里会出现 name.keyword：字段不存在时 ES 会直接抛异常，走不到这里
+        assertThat(hits.getSearchHits()).hasSize(5);
+        assertThat(hits.getSearchHits().get(0).getSortValues()).isNotEmpty();
+    }
+
+    @Test
+    @DisplayName("深翻页在服务层就被拒（400），不会变成 ES 的 result window 500")
+    void deepPagingIsRejectedBeforeHittingEs() {
+        assertThatThrownBy(() -> service.search(new ProductSearchRequest(
+                null, null, null, null, null, null, 101, 100)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("10000");
     }
 
     private Product product(String id, String name, String description, String category,

@@ -826,13 +826,20 @@
   可作为"嵌入式 broker 范式"、"等分区分配"与**配置类怎么测**的参考样例：`DefaultErrorHandler`
   的 recoverer/backOff/commitRecovered 不是公开 API，用 `ReflectionTestUtils` 取 `failureTracker` 再断言；
   "某异常不重试"用 `removeClassification(...)` 返回 `FALSE` 验证，并同时断言未登记的异常为 `null`。
-- `asura-elasticsearch`：已整改完成，35 条单元（`ProductMappingTest` 3 条只校验注解、`ProductSearchServiceTest`
-  17 条 mock 住 ES 客户端、`ProductControllerTest`、`ProductIndexInitializerTest`、启动类，单测行覆盖 100%）+
-  `ProductSearchIT`（8 条集成，`AbstractElasticsearchIntegrationTest`）。两个参考样例：
+- `asura-elasticsearch`：已整改完成，**52 条单元**（`ProductMappingTest` 3 条只校验注解、`ProductSearchServiceTest`
+  27 条 mock 住 ES 客户端、`ProductControllerTest` 13、`ProductIndexInitializerTest` 4、`ProductViewTest` 1、
+  `AsuraElasticsearchPropertiesTest` 3、启动类 1；行 181/181、分支 76/76、方法 61/61 全中）+
+  `ProductSearchIT`（**11 条**集成，`AbstractElasticsearchIntegrationTest`）。两个参考样例：
   ①**mapping 契约测试**——索引名、Text/Keyword 分工、日期格式都用断言钉住，改错立刻红；
   ②**查询构造测试**——断言关键词落在 `must`、结构化条件落在 `filter`，而不是只看"查询被调用过"。
   注意 Mockito 的两个坑：`thenReturn(hitsOf())` 这种"参数里再 stubbing"会报 `UnfinishedStubbingException`；
   `client.search(Function, Class)` 的 lambda 在 mock 下不会被执行，要 `thenAnswer` 里手动 apply 才能断言请求体。
+  ③（第二轮新增）**mock 出来的聚合对象要先说清"我是什么类型"**。`Aggregate` 是 co.elastic 的多态包装，
+  业务代码里 `isSterms()` / `isAvg()` 决定走哪条分支；mock 不 stub 这两个方法就默认 false，
+  于是断言"聚合读到了两个分类"会莫名其妙拿到空 map——不是逻辑错，是 mock 没把分支打开。
+  ④**声明式 Repository 的方法一定要在 IT 里真跑一次**。`findByCategory`、`findByPriceBetween`、`@Query` 里的
+  DSL 都是"接口里写着、编译期没人管"的东西：字段名写错、`?0` 占位符写错，单测全绿、上线才发现。
+  `ProductSearchIT.repositoryMethodsActuallyWork` 就是为此存在，顺带把"区间是闭区间"也钉住了（`99` 必须命中）。
 - `asura-flowable`：已整改完成，120 条单元（行 634/634 = 100%、分支 150/150 = 100%）+
   `FlowableProcessIT`（10 条行为）+ `ProcessApiIT`（6 条 HTTP，`@SpringBootTest` + `@AutoConfigureMockMvc` 全上下文），
   可作为"流程行为测试"与"不要用 `@WebMvcTest` 切片"的参考样例：真实 MySQL 由 Testcontainers 提供；
@@ -1193,7 +1200,8 @@
 
 这个差距本身是结论：**本仓库的验证重心在集成测试，不在单测**。多数中间件模块的主代码
 （连接、自动配置、模板封装）只在真实容器里才会被执行，单测口径下它们是 0%——
-`asura-elasticsearch` 过去几乎全是 `*IT`，单测口径只有 86.27%，1.3.0 已补到 100%（做法见下）；
+`asura-elasticsearch` 过去几乎全是 `*IT`，单测口径只有 86.27%，1.3.0 已补到 100%（做法见下），
+第二轮又把分支从 46/50 补到 76/76；
 `asura-temporal`、`asura-ddd-structure`、`asura-modulith-structure`、`asura-security`、`asura-flowable`
 在 1.3.0 都已从低位补到 100%。所以：
 

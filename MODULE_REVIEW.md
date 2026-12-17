@@ -4590,6 +4590,39 @@ IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontai
 - IT 踩坑：`operation_log.user_id` 是 `VARCHAR(36)`，测试拿 `"it-" + UUID`（39 字符）当 userId，
   真 MySQL 直接 `Data too long`——内存库不会拦这类长度问题。
 
+### 4.6.27 asura-elasticsearch：死配置、深翻页 500、注释里不存在的子字段（第二轮）
+
+- **`request-timeout` 是死配置（真实缺陷，已修）**。属性文档写着"超过就降级，别让一次慢查询拖垮整个接口"，
+  但全模块没有一处读它：`search()` 构造 `NativeQuery` 后直接发出去，单次查询没有任何超时。
+  改为 `query.setTimeout(properties.requestTimeout())`，测试断言抓回来的 Query 确实带着 3 秒。
+- **深翻页以 500 的形式暴露（真实缺陷，已修）**。`from + size > 10000` 时 ES 抛
+  `result window is too large`（unchecked），一路冒到 Spring 默认错误页，调用方以为服务挂了。
+  `search()` 新增 `validateWindow`：发请求前拒绝，返回 400 并点名 `search_after`。边界 `99×100 = 9900` 仍放行。
+- **ES 的 unchecked 异常漏成 500（真实缺陷，已修）**。原来只有 `stats()` catch 了 `IOException`，
+  而 `operations.search` 抛的是 `DataAccessException` / co.elastic 的 `ElasticsearchException`；
+  索引不存在、集群拒绝请求全都变成 500，与接口契约承诺的 503 不符。新增 `searchOrFail`，
+  `search` 与 `stats` 两条路都包成 `ProductSearchException`。
+- **`name` 的 keyword 子字段只存在于注释里（真实缺陷，已修）**。javadoc 声称"同时提供 keyword 子字段用于
+  精确匹配/排序"，注解却只有 `@Field(type = Text)`。照注释写 `Sort.by("name.keyword")` 会得到
+  `No mapping found for [name.keyword]`。改用 `@MultiField` + `@InnerField(suffix="keyword")`，
+  并在 IT 里真按该字段排了一次序（`sortValues` 非空即证明 mapping 存在）。
+- **建索引失败只打日志（真实缺陷，已修）**。`createWithMapping()` 返回 false 时应用照常启动，
+  进程活着、索引不存在，之后每次读写都报 `index_not_found`，报错点离根因很远。
+  现在返回 false 或抛异常都抛 `IllegalStateException` 终止启动，消息里带索引名。
+- **配置下界缺失（真实缺陷，已修）**。`default-page-size: 0` 要到第一个请求才由 `PageRequest.of` 抛
+  `IllegalArgumentException`，再被异常处理器翻成 400「搜索条件非法」——配置错误让调用方背锅。
+  `AsuraElasticsearchProperties` 加紧凑构造器：页大小 1~100、超时必须为正、highlight 缺省兜底。
+- **`stats()` 对聚合缺失没有防御（已修）**。`response.aggregations().get(...)` 直接 `.sterms()`，
+  聚合不存在就 NPE；均价只判了 NaN，没判 Infinity。改为按 `isSterms()`/`isAvg()` 判定，
+  缺失给空 map / 0，NaN 与 Infinity 都归零。
+- 测试：单测 35 → 52 条，行 153/153 → **181/181 = 100%**，分支 46/50（92%）→ **76/76 = 100%**，
+  方法 61/61 = 100%；IT 8 → 11 条全绿。新增 `AsuraElasticsearchPropertiesTest`（3）、`ProductViewTest`（1）。
+  IT 新增三条只有真 ES 能验证的：声明式 Repository 的三个方法（`findByCategory`/`findByPriceBetween`/`@Query`）
+  真跑一遍、`name.keyword` 真能排序、深翻页被拒。
+- 测试坑：`Aggregate` 是 co.elastic 的多态包装，mock 时若不 stub `isSterms()`/`isAvg()`，
+  两个都默认 false，业务分支被跳过，断言会拿到空 map——看着像逻辑错，其实是 mock 没开闸。
+  另外 `findByPriceBetween` 是闭区间，`99` 这种贴边值要真的断言一次，否则"含不含端点"永远没人验证。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

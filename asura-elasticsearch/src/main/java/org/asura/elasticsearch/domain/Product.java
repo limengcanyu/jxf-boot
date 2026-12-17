@@ -11,6 +11,8 @@ import org.springframework.data.elasticsearch.annotations.DateFormat;
 import org.springframework.data.elasticsearch.annotations.Document;
 import org.springframework.data.elasticsearch.annotations.Field;
 import org.springframework.data.elasticsearch.annotations.FieldType;
+import org.springframework.data.elasticsearch.annotations.InnerField;
+import org.springframework.data.elasticsearch.annotations.MultiField;
 import org.springframework.data.elasticsearch.annotations.Setting;
 
 /**
@@ -40,8 +42,16 @@ public class Product {
     @Id
     private String id;
 
-    /** 商品名：分词检索的主力字段，同时提供 keyword 子字段用于精确匹配/排序 */
-    @Field(type = FieldType.Text, analyzer = "standard")
+    /**
+     * 商品名：分词检索的主力字段（{@code name}），同时带一个 keyword 子字段（{@code name.keyword}）用于精确匹配/排序。
+     *
+     * <p>注释原来就写着"提供 keyword 子字段"，但注解里并没有——照着注释写
+     * {@code Sort.by("name.keyword")} 会让 ES 回 {@code No mapping found for [name.keyword]}。
+     * 多字段只能用 {@link MultiField} 声明，{@code @Field.fields} 不会自动补父字段前缀。</p>
+     */
+    @MultiField(
+            mainField = @Field(type = FieldType.Text, analyzer = "standard"),
+            otherFields = @InnerField(suffix = "keyword", type = FieldType.Keyword))
     private String name;
 
     /** 描述：参与全文检索，权重低于 name */

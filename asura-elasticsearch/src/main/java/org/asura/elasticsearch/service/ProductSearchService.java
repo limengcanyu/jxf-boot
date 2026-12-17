@@ -1,7 +1,9 @@
 package org.asura.elasticsearch.service;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch._types.ElasticsearchException;
 import co.elastic.clients.elasticsearch._types.FieldValue;
+import co.elastic.clients.elasticsearch._types.aggregations.Aggregate;
 import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import co.elastic.clients.elasticsearch.core.SearchResponse;
 import java.io.IOException;
@@ -29,6 +31,7 @@ import org.springframework.data.elasticsearch.core.query.HighlightQuery;
 import org.springframework.data.elasticsearch.core.query.highlight.Highlight;
 import org.springframework.data.elasticsearch.core.query.highlight.HighlightField;
 import org.springframework.data.elasticsearch.core.query.highlight.HighlightParameters;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -42,6 +45,12 @@ import org.springframework.util.StringUtils;
 @Service
 @RequiredArgsConstructor
 public class ProductSearchService {
+
+    /**
+     * ES 的 result window 上限：{@code from + size} 超过这个数，ES 直接抛
+     * {@code result window is too large}。这里在发请求前就拦下来，返回 400 而不是 500。
+     */
+    static final int MAX_RESULT_WINDOW = 10_000;
 
     private final ElasticsearchOperations operations;
     private final ElasticsearchClient client;
@@ -93,6 +102,7 @@ public class ProductSearchService {
         int page = request.page() == null ? 0 : request.page();
         int size = request.size() == null ? properties.defaultPageSize() : request.size();
         validateRange(request);
+        validateWindow(page, size);
 
         NativeQueryBuilder builder = NativeQuery.builder()
                 .withQuery(buildQuery(request))
@@ -106,7 +116,10 @@ public class ProductSearchService {
             builder.withSort(sort);
         }
 
-        SearchHits<Product> hits = operations.search(builder.build(), Product.class);
+        NativeQuery query = builder.build();
+        // timeout 之前只是个没人读的配置项：注释写着"超过就降级"，实际从不生效
+        query.setTimeout(properties.requestTimeout());
+        SearchHits<Product> hits = searchOrFail(query);
         List<ProductHit> content = hits.getSearchHits().stream()
                 .map(hit -> new ProductHit(
                         ProductView.of(hit.getContent()),
@@ -133,15 +146,21 @@ public class ProductSearchService {
                     Product.class);
 
             Map<String, Long> byCategory = new LinkedHashMap<>();
-            response.aggregations().get("byCategory").sterms().buckets().array()
-                    .forEach(bucket -> byCategory.put(bucket.key().stringValue(), bucket.docCount()));
-            double averagePrice = response.aggregations().get("avgPrice").avg().value();
-            if (Double.isNaN(averagePrice)) {
+            Aggregate termsAgg = aggregation(response, "byCategory");
+            if (termsAgg != null && termsAgg.isSterms()) {
+                termsAgg.sterms().buckets().array()
+                        .forEach(bucket -> byCategory.put(bucket.key().stringValue(), bucket.docCount()));
+            }
+            Aggregate avgAgg = aggregation(response, "avgPrice");
+            double averagePrice = avgAgg != null && avgAgg.isAvg() ? avgAgg.avg().value() : 0;
+            if (Double.isNaN(averagePrice) || Double.isInfinite(averagePrice)) {
                 // 没有文档时 avg 桶的 value 是 NaN，JSON 序列化出来是 null，前端拿到会渲染成空白
                 averagePrice = 0;
             }
             return new CategoryStats(byCategory, averagePrice);
-        } catch (IOException e) {
+        } catch (IOException | ElasticsearchException | DataAccessException e) {
+            // ES 客户端异常是 unchecked 的：只 catch IOException 的话，索引不存在 /
+            // 集群拒绝请求都会漏成 500，而 README 承诺的是 503
             throw new ProductSearchException("聚合统计失败", e);
         }
     }
@@ -151,6 +170,43 @@ public class ProductSearchService {
      * @param averagePrice 均价；没有文档时 ES 返回 NaN 或 null，这里归一成 0
      */
     public record CategoryStats(Map<String, Long> byCategory, double averagePrice) {
+    }
+
+    private static Aggregate aggregation(SearchResponse<Product> response, String name) {
+        if (response.aggregations() == null) {
+            return null;
+        }
+        return response.aggregations().get(name);
+    }
+
+    /**
+     * 深翻页在发请求前拒绝。
+     *
+     * <p>ES 对 {@code from + size > 10000} 会抛 {@code result window is too large}，
+     * 那是个 unchecked 异常，一路冒到 Spring 默认错误页就是 500——调用方以为服务挂了。
+     * 用 {@code search_after} 才是深翻页的正解，这里至少先把语义说清楚。</p>
+     */
+    private void validateWindow(int page, int size) {
+        long from = (long) page * size;
+        if (from + size > MAX_RESULT_WINDOW) {
+            throw new IllegalArgumentException(
+                    "深翻页不支持：from + size 不能超过 " + MAX_RESULT_WINDOW
+                            + "（page=" + page + "、size=" + size + "），请缩小筛选范围，或用 search_after 逐页取");
+        }
+    }
+
+    /**
+     * 把 ES 客户端的 unchecked 异常统一包成 {@link ProductSearchException}（→ 503）。
+     *
+     * <p>{@code operations.search} 抛的是 {@code DataAccessException} 或 co.elastic 的
+     * {@code ElasticsearchException}，两者都不受检查，不包一层就变成 500 + 默认错误页。</p>
+     */
+    private SearchHits<Product> searchOrFail(org.springframework.data.elasticsearch.core.query.Query query) {
+        try {
+            return operations.search(query, Product.class);
+        } catch (ElasticsearchException | DataAccessException e) {
+            throw new ProductSearchException("商品检索失败", e);
+        }
     }
 
     private void validateRange(ProductSearchRequest request) {
