@@ -11,8 +11,21 @@ public final class UserConverter {
 
     public static User toDomain(UserEntity entity) {
         return User.reconstruct(entity.getId(), entity.getUsername(), entity.getAge(), entity.getEmail(),
-                UserStatus.valueOf(entity.getStatus()), entity.getVersion(),
-                entity.getCreatedAt(), entity.getUpdatedAt());
+                statusOf(entity), entity.getVersion(), entity.getCreatedAt(), entity.getUpdatedAt());
+    }
+
+    /**
+     * 库里出现枚举里没有的状态（手工改库、回滚不彻底的迁移）时，裸的
+     * {@code IllegalArgumentException: No enum constant} 既看不出是哪一行、也看不出取到了什么，
+     * 只能靠猜；这里换成带主键与原始取值的异常。
+     */
+    private static UserStatus statusOf(UserEntity entity) {
+        try {
+            return UserStatus.valueOf(entity.getStatus());
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new IllegalStateException(
+                    "t_user.status 出现未知取值：" + entity.getStatus() + "，id=" + entity.getId(), e);
+        }
     }
 
     public static UserEntity toNewEntity(User user) {

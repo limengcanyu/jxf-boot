@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 领域对象 ↔ 表实体的翻译。
@@ -71,5 +72,32 @@ class UserConverterTest {
         assertThat(entity.getId()).isEqualTo(9L);
         assertThat(entity.getVersion()).isEqualTo(6L);
         assertThat(entity.getDeleted()).isZero();
+    }
+
+    @Test
+    void unknownStatusInDatabaseFailsWithRowIdentity() {
+        UserEntity entity = new UserEntity();
+        entity.setId(42L);
+        entity.setUsername("alice");
+        entity.setAge(28);
+        entity.setStatus("FROZEN");
+
+        assertThatThrownBy(() -> UserConverter.toDomain(entity))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("FROZEN")
+                .hasMessageContaining("42");
+    }
+
+    @Test
+    void missingStatusInDatabaseFailsWithRowIdentity() {
+        UserEntity entity = new UserEntity();
+        entity.setId(43L);
+        entity.setUsername("bob");
+        entity.setAge(30);
+
+        // status 列为空时 valueOf(null) 抛的是 NPE，不接住就会变成一句没有上下文的 NullPointerException
+        assertThatThrownBy(() -> UserConverter.toDomain(entity))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("43");
     }
 }

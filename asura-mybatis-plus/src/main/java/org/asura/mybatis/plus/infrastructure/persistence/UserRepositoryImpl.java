@@ -47,7 +47,8 @@ public class UserRepositoryImpl implements UserRepository {
             } catch (DuplicateKeyException e) {
                 throw new ConflictException("用户名已被占用：" + user.username());
             }
-            return findById(entity.getId()).orElseThrow();
+            return findById(entity.getId())
+                    .orElseThrow(() -> new IllegalStateException("插入后回读用户失败，id=" + entity.getId()));
         }
         var existing = userMapper.selectById(user.id());
         if (existing == null) {
@@ -57,7 +58,10 @@ public class UserRepositoryImpl implements UserRepository {
         if (userMapper.updateById(existing) == 0) {
             throw new ConflictException("用户已被并发修改，请重试：" + user.id());
         }
-        return findById(user.id()).orElseThrow();
+        // 更新成功后仍读不到：两次查询之间被物理删掉了。这里必须给 409，
+        // 裸的 NoSuchElementException 会被兜底成 500，调用方看不出该重试还是该放弃
+        return findById(user.id())
+                .orElseThrow(() -> new ConflictException("用户已被并发删除，无法更新：" + user.id()));
     }
 
     @Override
@@ -74,11 +78,13 @@ public class UserRepositoryImpl implements UserRepository {
 
     @Override
     public PageResult<User> search(String keyword, UserStatus status, int page, int size) {
+        boolean hasKeyword = keyword != null && !keyword.isBlank();
+        String pattern = hasKeyword ? escapeLike(keyword.trim()) : null;
         LambdaQueryWrapper<UserEntity> query = Wrappers.<UserEntity>lambdaQuery()
-                .and(keyword != null && !keyword.isBlank(), wrapper -> wrapper
-                        .like(UserEntity::getUsername, keyword)
+                .and(hasKeyword, wrapper -> wrapper
+                        .like(UserEntity::getUsername, pattern)
                         .or()
-                        .like(UserEntity::getEmail, keyword))
+                        .like(UserEntity::getEmail, pattern))
                 .eq(status != null, UserEntity::getStatus, status == null ? null : status.name())
                 .orderByDesc(UserEntity::getId);
         Page<UserEntity> request = new Page<>(Math.max(page, 1), Math.min(Math.max(size, 1), 200));
@@ -100,5 +106,15 @@ public class UserRepositoryImpl implements UserRepository {
                 .map(row -> new UserSummary(row.getId(), row.getUsername(), row.getAge(), row.getAddressCount()))
                 .toList();
         return new PageResult<>(summaries, result.getCurrent(), result.getSize(), result.getTotal());
+    }
+
+    /**
+     * LIKE 的通配符转义：{@code %} 与 {@code _} 不转义时，用户搜 "100%" 会变成"匹配所有"，
+     * 分页 total 也会跟着变成全表行数。反斜杠本身要先转义，否则 {@code \%} 会被拼坏。
+     * <p>
+     * 包级可见是为了能直接单测：它拼进的是 {@code #{}} 参数值，从 Wrapper 的 SQL 片段上看不到。
+     */
+    static String escapeLike(String keyword) {
+        return keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 }

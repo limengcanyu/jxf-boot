@@ -392,15 +392,17 @@
   ③ `OrderService.create` 的"先查有没有"挡不住并发，唯一索引抛出的 `DuplicateKeyException` 不翻译就是 500；现在翻成 409。
   踩坑：void 方法只能用 `doThrow(...).when(mock).voidMethod()` 打桩；`assertThat(throwable.getSuppressed())` 落到 `ObjectArrayAssert`，
   没有 `singleElement()`，要先 `hasSize(1)` 再取下标。
-- `asura-mybatis-plus`：已整改完成（第二轮，1.3.0），119 条单元（行 437/437 = 100%，分支 88/88 = 100%）+ 14 条 IT（真 MySQL 容器）。
-  基线 116 条、行 437/437、分支 82/88——行覆盖早就满了，缺的 6 条分支全是"null / 全空白入参"：`User.register` 的 null 用户名与 null 邮箱、
-  `Address.create` 的 null 收货人、过滤器里 `X-Operator-Name` 传全空白、`UserMapper` 的物理 `DELETE` 语句、`search` 传全空白关键字。
-  这几条不是凑数：每一条都对应一个"靠 NPE 变成 500"或"拼出 `LIKE '%   %'` 白扫全表"的真实输入形状，补完之后顺手把行为断言也钉住了
-  （空白关键字直接断言 `wrapper.getSqlSegment()` 不含 `username`）。
-  本模块第一轮质量已经很高（乐观锁、逻辑删除、审计拦截器、防全表更新都在，且都是真库 IT），所以这一轮的增量主要是一条**语义回归**：
-  逻辑删除后同名用户不能重建，拦住它的不是 Service 预检查（逻辑删除过滤后看不到旧行），而是 `uk_user_username` 唯一索引 →
-  `DuplicateKeyException` → 409。`UserCrudIT.deletedUsernameCannotBeReusedAndFailsWith409` 把"是 409 不是 500"钉住——
-  删掉 `UserRepositoryImpl.save` 里那个 catch，线上就会变成 500，而单测里 mock 出的 `DuplicateKeyException` 覆盖不到这条链路。
+- `asura-mybatis-plus`：已整改完成（第二轮，1.3.0），126 条单元（行 454/454 = 100%，分支 92/92 = 100%，方法 200/200）+ 14 条 IT（真 MySQL 容器）。
+  第一轮已把覆盖从 21.51% 补到 100%，本轮基线也是全满（119 条、行 437/437、分支 88/88），所以增量全部来自语义审计：
+  ①**审计写失败连坐业务（真实缺陷，已修）**：拦截点在 `proceed()` 之后，`t_audit_log` 不可写时异常继续上抛，
+  事务内整体回滚、事务外"数据已写成功却返回 500"；现在 `catch + log.error` 跳过留痕，并补"审计 insert 抛异常、业务仍返回"的单测。
+  ②**`sql_text` 按 char 硬截断会切断代理对（真实缺陷，已修）**：切在 emoji 中间落 `utf8mb4` 报 `Incorrect string value`，
+  与 ①叠加就是"业务成功、整笔回滚"；改为按 `Character.isHighSurrogate` 退一格，用例用 999 个 ASCII + 一个表情钉住边界。
+  ③**`LIKE` 关键字不转义（真实缺陷，已修）**：搜 `100%` 退化成匹配全表，`total` 也跟着变成全表行数；`escapeLike` 先转反斜杠再转 `%`/`_`。
+  ④**更新成功但回读为空会变 500（已修）**：两次查询之间被物理删掉时，原来的 `orElseThrow()` 抛 `NoSuchElementException`，
+  现在更新路径转 409、插入路径抛 `IllegalStateException`。⑤`UserConverter` 把库里的未知 `status` 包成带 id 的异常
+  （原来只有裸的 `No enum constant`，`NULL` 直接 NPE）。⑥`RECORDING` 的"保存/恢复外层值"是死分支：`shouldAudit`
+  已经保证进 `record()` 时标记必为空，恢复分支永远走不到，留着只会让覆盖率停在 99%——改回 `remove()` 并把不变量写进注释。
 - `asura-schedule`：已整改完成（第二轮，1.3.0），71 条单元（行 305/305 = 100%，分支 80/80 = 100%）+ 12 条 IT（真 MySQL 容器）。
   基线 64 条、行 284/284、分支 72/74（只差 `BatchResult` 里两个参数的负值校验），补完即满。
   但覆盖率满不等于没问题：这个模块的真缺陷全在"注册任务"这一步，而且只在多副本部署时才会现形：

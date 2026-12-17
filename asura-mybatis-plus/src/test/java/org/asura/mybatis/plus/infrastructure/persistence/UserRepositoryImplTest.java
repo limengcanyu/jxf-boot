@@ -180,6 +180,41 @@ class UserRepositoryImplTest {
     }
 
     @Test
+    void likeWildcardsInKeywordAreEscaped() {
+        // 不转义时 LIKE '%100%_off%' 里的 % 和 _ 是通配符：搜"100%"会退化成匹配全表
+        assertThat(UserRepositoryImpl.escapeLike("100%_off")).isEqualTo("100\\%\\_off");
+        // 反斜杠必须先转义，否则 keyword 里的 \% 会被当成"已转义的百分号"反而拼坏
+        assertThat(UserRepositoryImpl.escapeLike("c:\\temp")).isEqualTo("c:\\\\temp");
+    }
+
+    @Test
+    void updateThatVanishesBetweenTwoReadsBecomesConflict() {
+        UserEntity existing = entity(1L, "alice", 28, 3L);
+        // 第一次读回拿到旧行，更新成功，再回读时已被物理删除
+        when(userMapper.selectById(1L)).thenReturn(existing, (UserEntity) null);
+        when(userMapper.updateById(existing)).thenReturn(1);
+
+        assertThatThrownBy(() -> repository.save(user(1L)))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("并发删除");
+    }
+
+    @Test
+    void insertWithoutReadBackFailsLoudly() {
+        when(userMapper.insert(any(UserEntity.class))).thenAnswer(invocation -> {
+            UserEntity entity = invocation.getArgument(0);
+            entity.setId(7L);
+            return 1;
+        });
+        when(userMapper.selectById(7L)).thenReturn(null);
+
+        // 插入成功却读不回来是"库和映射对不上"的硬故障，不能悄悄返回空对象
+        assertThatThrownBy(() -> repository.save(User.register("alice", 28, "alice@example.com")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("7");
+    }
+
+    @Test
     void deleteByIdReportsWhetherAnyRowWasTouched() {
         when(userMapper.deleteById(1L)).thenReturn(1);
         when(userMapper.deleteById(2L)).thenReturn(0);

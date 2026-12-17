@@ -9,6 +9,7 @@ import org.apache.ibatis.session.Configuration;
 import org.asura.mybatis.plus.infrastructure.persistence.mapper.AddressMapper;
 import org.asura.mybatis.plus.infrastructure.persistence.mapper.AuditLogMapper;
 import org.asura.mybatis.plus.infrastructure.persistence.mapper.UserMapper;
+import org.asura.mybatis.plus.infrastructure.persistence.entity.AuditLogEntity;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -154,6 +155,38 @@ class AuditLogInterceptorTest {
 
         verify(auditLogMapper, times(1)).insert(any(org.asura.mybatis.plus.infrastructure.persistence.entity.AuditLogEntity.class));
         verify(nested).proceed();
+    }
+
+    @Test
+    void auditInsertFailureDoesNotBreakTheBusinessWrite() throws Throwable {
+        when(provider.getObject()).thenReturn(auditLogMapper);
+        when(auditLogMapper.insert(any(AuditLogEntity.class)))
+                .thenThrow(new org.springframework.dao.DataAccessException("t_audit_log 不存在") {
+                });
+        MappedStatement statement = statement(UserMapper.class.getName() + ".insert",
+                "INSERT INTO t_user (username) VALUES (?)", SqlCommandType.INSERT);
+        Invocation invocation = invocation(statement, "alice");
+
+        // 拦截点在 proceed() 之后：这里若把异常放出去，业务写入（已执行）会被连带回滚或变成 500
+        assertThat(interceptor.intercept(invocation)).isEqualTo("ok");
+        verify(invocation).proceed();
+    }
+
+    @Test
+    void truncationNeverSplitsASurrogatePair() throws Throwable {
+        when(provider.getObject()).thenReturn(auditLogMapper);
+        // 前 999 个 char 是 ASCII，第 1000 个 char 正好是表情的代理对前半
+        String longSql = "INSERT INTO t_user (username) VALUES ('" + "x".repeat(960) + "\uD83D\uDE00')";
+        MappedStatement statement = statement(UserMapper.class.getName() + ".insert", longSql, SqlCommandType.INSERT);
+
+        interceptor.intercept(invocation(statement, "alice"));
+
+        ArgumentCaptor<AuditLogEntity> captor = ArgumentCaptor.forClass(AuditLogEntity.class);
+        verify(auditLogMapper).insert(captor.capture());
+        String sqlText = captor.getValue().getSqlText();
+        assertThat(sqlText).hasSize(999);
+        // 切掉半个代理对，落 utf8mb4 列就是 "Incorrect string value"
+        assertThat(Character.isHighSurrogate(sqlText.charAt(sqlText.length() - 1))).isFalse();
     }
 
     private static MappedStatement statement(String id, String sql, SqlCommandType type) {

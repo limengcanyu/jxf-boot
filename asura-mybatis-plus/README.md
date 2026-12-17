@@ -154,18 +154,47 @@ Servlet 容器一律按 ISO-8859-1 解码头值：客户端塞进去的 UTF-8 �
 **7. `BlockAttackInnerInterceptor` 抛的是 `MybatisPlusException` 的包装。**
 直接调 Mapper 时拿到的是 `org.mybatis.spring.MyBatisSystemException`，真正原因在 rootCause。断言要写 `hasRootCauseInstanceOf(MybatisPlusException.class)`。
 
+**8. 审计写不进去，别把业务一起拖死。**
+拦截点是 `invocation.proceed()` **之后**：业务 SQL 已经执行完才轮到写 `t_audit_log`。原来这里不接异常，
+审计表不存在、`sql_text` 撞列宽、字段里混进半个代理对，任何一个都会让异常继续往上抛——
+事务内表现为"业务写入被整体回滚"，事务外表现为"数据已写成功但接口 500、调用方重试再写一遍"。
+现在的策略是 `catch (Exception)` + `log.error` 跳过本次留痕，业务照常返回；需要"审计与业务同生共死"时，
+正确做法是事务内写 outbox、事务外消费落库，而不是在拦截器里抛异常。
+
+**9. `sql_text` 按字符数硬截断会切断代理对。**
+`substring(0, 1000)` 切在 emoji 的 UTF-16 代理对中间时，落 `utf8mb4` 列报 `Incorrect string value`，
+再叠加第 8 条就是"业务成功、审计失败、整笔回滚"。截断前要判 `Character.isHighSurrogate(charAt(end - 1))` 并退一格。
+
+**10. `LIKE` 的关键字不转义，`%` 就是通配符。**
+用户搜 `100%` 拼出来是 `LIKE '%100%%'`，直接退化成"匹配全表"，分页 `total` 也跟着变全表行数。
+`UserRepositoryImpl.escapeLike` 先转义反斜杠再转义 `%`、`_`（MySQL 默认转义符就是 `\`，不用写 `ESCAPE`）。
+转义后的值在 `#{}` 参数里，从 Wrapper 的 SQL 片段上看不到，所以这条只能直接单测那个方法。
+
+**11. 更新成功但回读为空，会变成 500 而不是 409。**
+`save` 的更新分支是"先 `selectById` 拿版本 → `updateById` → 再 `findById` 回读"。第三次查询前如果行被物理删掉，
+原来的 `orElseThrow()` 抛的是 `NoSuchElementException`，被兜底成 500，调用方分不清该重试还是该放弃。
+现在两个回读点都给了明确异常：更新路径转 409（并发删除），插入路径抛 `IllegalStateException`（插入后读不回来是映射/库不一致的硬故障）。
+
+**12. `UserStatus.valueOf(库里读到的字符串)` 的异常没有上下文。**
+手工改库或迁移回滚留下 `status='FROZEN'` 时，只会得到 `No enum constant ...`，既不知道是哪一行、也不知道取到了什么，
+`status` 为 `NULL` 时更是直接 NPE。`UserConverter.statusOf` 把它转成带 id 与原始取值的 `IllegalStateException`。
+
+**13. 审计拦截器只认 `UserMapper`，`AddressMapper` 的增删改不留痕。**
+`shouldAudit` 判的是 `statement.getId().startsWith(UserMapper.class.getName() + ".")`，
+这是"示例只演示用户表"的刻意取舍，不是漏配。要覆盖全表，把前缀判断换成按表名白名单（`MappedStatement` 的 result maps / 实体注解）更稳妥。
+
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-mybatis-plus -am test                                  # 单元 119 条，行 437/437、分支 88/88
+mvn -B -pl asura-mybatis-plus -am test                                  # 单元 126 条，行 454/454、分支 92/92、方法 200/200
 mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成 14 条，Testcontainers 起 MySQL
 ```
 
-- 纯单元（119 条）：领域规则（`UserTest` 12、`AddressTest` 6、`UserStatusTest` 2）、分页元数据（`PageResultTest` 4）、
-  异常族（`ApiExceptionsTest` 3）、转换器（`UserConverterTest` 3、`AddressConverterTest` 2）、
-  仓储（`UserRepositoryImplTest` 12、`AddressRepositoryImplTest` 2、`AuditLogRepositoryImplTest` 2）、
+- 纯单元（126 条）：领域规则（`UserTest` 12、`AddressTest` 6、`UserStatusTest` 2）、分页元数据（`PageResultTest` 4）、
+  异常族（`ApiExceptionsTest` 3）、转换器（`UserConverterTest` 5、`AddressConverterTest` 2）、
+  仓储（`UserRepositoryImplTest` 15、`AddressRepositoryImplTest` 2、`AuditLogRepositoryImplTest` 2）、
   用例（`UserServiceTest` 11、`AddressServiceTest` 4、`AuditLogServiceTest` 1）、
-  审计链路（`AuditLogInterceptorTest` 7、`OperatorContextTest` 3、`OperatorContextFilterTest` 6、`HeaderTextTest` 5）、
+  审计链路（`AuditLogInterceptorTest` 9、`OperatorContextTest` 3、`OperatorContextFilterTest` 6、`HeaderTextTest` 5）、
   装配（`MybatisPlusConfigTest` 4）、Web 切片（`UserControllerTest` 14、`AddressControllerTest` 4、`AuditLogControllerTest` 2、`ApiExceptionHandlerTest` 5、`WebDtosTest` 4）、启动入口 1。
 - `web/UserCrudIT`（11）：真开端口，覆盖 201/409/400/404/204、自动填充、版本自增、逻辑删除后不可见、**逻辑删除后同名重建仍是 409（唯一索引兜底，不能变 500）**、关键字+状态分页、XML 联表的地址计数、审计日志内容与中文操作人。
 - `infrastructure/MapperGuardIT`（3）：没有 HTTP 入口可走的安全网——无 WHERE 更新被拦、逻辑删除后行仍在但 `deleted=1`、版本号从 0 起。
