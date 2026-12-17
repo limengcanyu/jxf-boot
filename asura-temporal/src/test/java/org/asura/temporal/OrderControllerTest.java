@@ -2,7 +2,10 @@ package org.asura.temporal;
 
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowOptions;
+import io.temporal.api.common.v1.WorkflowExecution;
+import io.temporal.client.WorkflowExecutionAlreadyStarted;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
@@ -12,8 +15,13 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -24,8 +32,11 @@ import static org.mockito.Mockito.when;
  */
 class OrderControllerTest {
 
+    private final WorkflowClient workflowClient = mock(WorkflowClient.class);
+
     private final OrderService orderService = mock(OrderService.class);
-    private final OrderController controller = new OrderController(mock(WorkflowClient.class), orderService);
+
+    private final OrderController controller = new OrderController(workflowClient, orderService);
 
     @Test
     void missingOrderIdIs400() {
@@ -107,6 +118,78 @@ class OrderControllerTest {
 
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
         verify(service).createOrder("o-2", 7.5);
+    }
+
+    @Test
+    void negativeAmountIs400() {
+        Map<String, Object> body = new HashMap<>();
+        body.put("orderId", "o-neg");
+        body.put("amount", -1);
+
+        ResponseEntity<Map<String, Object>> res = controller.createOrder(body);
+
+        // 负数金额等于反向给客户打钱，必须在入库和启动工作流之前挡掉
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(res.getBody()).containsEntry("error", "amount 必须是非负的有限数字");
+        verifyNoInteractions(orderService);
+    }
+
+    @Test
+    void notANumberAmountIs400() {
+        Map<String, Object> body = new HashMap<>();
+        body.put("orderId", "o-nan");
+        body.put("amount", "NaN");
+
+        // "NaN" 能被 Double.parseDouble 解析，但它过不了任何金额比较
+        ResponseEntity<Map<String, Object>> res = controller.createOrder(body);
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(res.getBody()).containsEntry("error", "amount 必须是非负的有限数字");
+        verifyNoInteractions(orderService);
+    }
+
+    @Test
+    void existingOrderIs409AndWorkflowIsNotStarted() {
+        when(orderService.getByOrderId("dup")).thenReturn(new OrderInfo());
+
+        ResponseEntity<Map<String, Object>> res = controller.createOrder(Map.of("orderId", "dup", "amount", 10));
+
+        // 客户端超时重试 / 用户双击：第二次必须得到明确的 409，而不是唯一索引炸出来的 500
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(res.getBody())
+                .containsEntry("error", "订单已存在，未重复创建")
+                .containsEntry("workflowId", "order-workflow-dup");
+        verify(orderService, never()).createOrder(anyString(), anyDouble());
+        verifyNoInteractions(workflowClient);
+    }
+
+    @Test
+    void concurrentDuplicateInsertBecomes409() {
+        when(orderService.getByOrderId("race")).thenReturn(null);
+        doThrow(new DuplicateKeyException("Duplicate entry 'race' for key 'order_id'"))
+                .when(orderService).createOrder("race", 10.0);
+
+        // 两个请求同时查到"不存在"，唯一索引只让一个成功，另一个也要收敛成 409
+        ResponseEntity<Map<String, Object>> res = controller.createOrder(Map.of("orderId", "race", "amount", 10));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        verifyNoInteractions(workflowClient);
+    }
+
+    @Test
+    void workflowAlreadyStartedBecomes409() {
+        OrderWorkflow stub = mock(OrderWorkflow.class);
+        when(workflowClient.newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class)))
+                .thenReturn(stub);
+        // 库里的记录被人工清过、但 Temporal 里流程还在：insert 能过，start 会撞 ID 冲突
+        doThrow(new WorkflowExecutionAlreadyStarted(
+                WorkflowExecution.newBuilder().setWorkflowId("order-workflow-o-x").build(), "dup", null))
+                .when(stub).processOrder("o-x", 10.0);
+
+        ResponseEntity<Map<String, Object>> res = controller.createOrder(Map.of("orderId", "o-x", "amount", 10));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(res.getBody()).containsEntry("workflowId", "order-workflow-o-x");
     }
 
     @Test

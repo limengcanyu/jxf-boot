@@ -4433,6 +4433,42 @@ IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontai
   业务异常保留 `code` 与自定义状态码、`Content-Type` 是 `application/problem+json`。
 - IT：`AbstractFlowableIT` 改单库 + `@DirtiesContext`，16 条全绿。
 
+### 4.6.21 asura-temporal：状态落库与下单幂等（第二轮）
+
+**结论：54 条单元（行 187/187、分支 58/58 = 100%）+ 7 条 IT。** 第一轮把这个模块从"从没启动过"修到
+能跑、单测打满行覆盖，但只测了工作流的**内存状态**；这一轮顺着"状态到底写给谁看"往下查，三处都断在边界上：
+
+1. **`order_info.status` 永远是 `CREATED`。** `OrderService.updateStatus` 只有单测在调，工作流从头到尾
+   不碰数据库——`GET /orders/{orderId}` 查到的永远是建单时那个状态，而 README 写着"状态机 RUNNING →
+   WAITING_RISK_APPROVAL → … → PAID"。工作流内不能直接写库（确定性约束 + 事务边界），状态必须走活动。
+   加 `OrderActivity.recordStatus(orderId, status, reason)`，工作流里用私有 `transition(...)` 把"改内存状态"
+   和"落库"绑在一处，八处状态转移全部接入。
+   关键细节：**落库用独立的 activity stub + `maximumAttempts = 1`**，并在工作流侧再 catch `ActivityFailure`。
+   如果复用支付那个 stub（2 次重试、5 分钟超时），或者让它抛到 `catch (RuntimeException)` 里，一次数据库
+   抖动就会把"已经扣款成功"的订单判成支付失败——进而发起退款。这条现在有专门的测试：
+   单独起一个环境，注册只有 `recordStatus` 会抛的 `OrderActivity` 实现，断言结果仍是 `SUCCESS` / `PAID`。
+2. **重复下单：唯一索引炸 500，或者 Temporal 撞 `WorkflowExecutionAlreadyStarted`。** `order_id` 上是
+   `UNIQUE`，客户端超时重试 / 用户双击时 `insert` 直接抛 `DuplicateKeyException` → 500；即使插入躲过，
+   `workflowId = order-workflow-{orderId}` 是幂等的，`WorkflowClient.start` 会抛
+   `WorkflowExecutionAlreadyStarted` → 也是 500。现在先查库、再 catch 唯一键冲突、再 catch 启动冲突，
+   三条路径统一 `409` + 已有 `workflowId`（前端拿到直接去查询状态）。
+3. **`amount` 只防了"不是数字"。** `-100` 能解析，等于反向给客户打钱；`"NaN"` / `"Infinity"` 也能解析，
+   而 `NaN > 1000` 恒为 false，大额订单会直接绕开风控走进支付。改成"非负有限数"，在入库和启动工作流之前挡掉。
+   另外 `GET /orders/{orderId}` 查不到原来返回 `200` + 空 body，前端会显示成"状态为空的订单"，改成 `404`。
+
+**测试上这一轮新增的两类手法**：
+
+- `testEnv.sleep(Duration.ofMinutes(31))` 推进工作流虚拟时间，把 `RISK_TIMEOUT` 和"退款确认超时"
+  两条本来永远测不到的终态跑通了——线上最常见的恰恰是"没人审批"。前提是先用 query 轮询确认工作流真的
+  进入 `await`，否则定时器还没创建，`sleep` 推了个空。
+- `describe(RuntimeException)` 从 `private static` 改成包级可见，直接单测三条分支（正常 message、
+  message 为 `null` 退化成类名、超 200 字符截断）。工作流里真实抛出的引擎异常 message 永远是短的，
+  留在私有方法里这两条分支就是"永远不可达"的死代码。
+
+**留给下一轮**：`PaymentClient.riskCheck` 与 `OrderActivity.validateOrder` 在工作流里从未被调用（工作流自己
+拿 `RISK_THRESHOLD` 做判断），属于演示代码里的死代码，是删是接还没定；`TemporalConfig` 的
+`WorkflowServiceStubs.newInstance()` 硬编码 `localhost:7233`，没有可配置项，部署到哪都要改代码。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

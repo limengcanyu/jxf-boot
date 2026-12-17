@@ -1109,12 +1109,16 @@
   看起来像"查不到"；③纯单测里 `lambdaQuery()` 需要先 `TableInfoHelper.initTableInfo(...)`，
   否则报 `can not find lambda cache for this entity`；④"只有一条转发语句且必然抛异常"的方法，
   方法尾指令永远执行不到，覆盖率会一直显示未覆盖，要单独拆一条"服务不抛时端点正常返回"的用例。
-- `asura-temporal`：已整改完成，35 条纯单元（行覆盖 100%）+ 5 条 `OrderApiIT`，可作为"工作流/长流程 +
-  不启外部服务测试"的参考样例。
+- `asura-temporal`：已整改完成，54 条纯单元（行 187/187 = 100%、分支 58/58 = 100%）+ 7 条 `OrderApiIT`，
+  可作为"工作流/长流程 + 不启外部服务测试"的参考样例。
   关键点：①工作流语义用官方的 `TestWorkflowEnvironment`（进程内测试服务）跑，信号/查询/活动重试都是真实语义，
-  **不需要 docker、不需要 7233 端口**，所以留在 `*Test`；②落库那一段必须走真库（`OrderApiIT` +
-  `@MockitoBean WorkflowClient`）：`UpdateWrapper` 手写列名和 `@TableField("`status`")` 的反引号，
-  参数名错一个字母时 mock 单测全绿、真库直接 500；③启动类的 `main` 用 `mockConstruction(SpringApplication.class)`
+  **不需要 docker、不需要 7233 端口**，所以留在 `*Test`；②30 分钟超时这类分支用 `testEnv.sleep(Duration)`
+  推进虚拟时间，真的等三十分钟是不可能的，但"没人审批 → RISK_TIMEOUT"恰恰是线上最常见的终态，必须测；
+  ③落库那一段必须走真库（`OrderApiIT` + `@MockitoBean WorkflowClient`）：`UpdateWrapper` 手写列名和
+  `@TableField("`status`")` 的反引号，参数名错一个字母时 mock 单测全绿、真库直接 500；
+  ④"工作流内存状态"和"数据库状态"是两份，落库要走活动，且活动失败不能反过来改变工作流结论——
+  测试里用一个只有 `recordStatus` 会抛的 `OrderActivity` 实现单独起环境，断言订单仍然是 `PAID`；
+  ⑤启动类的 `main` 用 `mockConstruction(SpringApplication.class)`
   + `mockStatic(WorkerFactory.class)` 覆盖，顺手钉住"注册工作流与活动 + `factory.start()`"——
   少一行 `start()` 进程照样起、接口照样能调，只是所有工作流都没人消费。
 - `asura-redis-reactive`：已整改完成，63 条纯单元（行覆盖 100%）+ 11 条 `SessionApiIT`（redis:7-alpine），

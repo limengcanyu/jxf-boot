@@ -42,4 +42,10 @@ class PaymentClientTest {
         assertFalse(paymentClient.riskCheck("riskfail-large", 5000.0));
         assertTrue(paymentClient.riskCheck("normal-large", 5000.0));
     }
+
+    @Test
+    void riskCheckRejectsLargeAmountWithoutOrderId() {
+        // 没有订单号就无法做风控，宁可拒绝也不能放行
+        assertFalse(paymentClient.riskCheck(null, 5000.0));
+    }
 }

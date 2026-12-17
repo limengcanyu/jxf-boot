@@ -40,6 +40,8 @@ docker run -d --name asura-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321
 
 `OrderWorkflow.processOrder(orderId, amount)` 的完整状态流转：
 
+状态既在工作流内存里（`GET /workflow/{id}/query/status`），也通过活动 `recordStatus` 回写 `order_info.status`——**只维护内存那一份的话，`GET /orders/{id}` 永远只看到 `CREATED`**。
+
 | 状态 | 触发条件 | 下一步 |
 | --- | --- | --- |
 | `RUNNING` | 工作流刚启动 | 金额 ≤ 1000 直接进 `PROCESSING`；否则 `WAITING_RISK_APPROVAL` |
@@ -53,8 +55,8 @@ docker run -d --name asura-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/orders` | 建单并启动工作流，返回 `202` + `workflowId`；`orderId` 为空返回 `400` |
-| `GET` | `/orders/{orderId}` | 查落库记录（MySQL 的 `order_info` 表）；查不到返回 `200` + 空 body |
+| `POST` | `/orders` | 建单并启动工作流，返回 `202` + `workflowId`；`orderId` 为空、`amount` 非法（非数字 / 负数 / NaN）返回 `400`；订单已存在返回 `409` + 已有 `workflowId` |
+| `GET` | `/orders/{orderId}` | 查落库记录（MySQL 的 `order_info` 表）；查不到返回 `404` |
 | `GET` | `/workflow/{workflowId}/query/status` | 查工作流当前状态 |
 | `POST` | `/workflow/{workflowId}/signal/approveRisk` | 风控审批，body `{"approve": true}` |
 | `POST` | `/workflow/{workflowId}/signal/confirmRefund` | 退款确认，body `{"confirm": true}` |
@@ -95,16 +97,19 @@ Temporal server 地址由 SDK 默认值决定（`localhost:7233`），没有额�
 
 **HTTP 层不能同步等结果。** 工作流会停在等信号的 30 分钟里，原来的 `getResult()` 会把 Tomcat 工作线程钉死。现在启动即返回 `workflowId`，状态靠 query 拿。
 
+**状态有两份，必须都写。** 工作流内存里那份供 `query/status` 用，`order_info.status` 供列表和详情用。落库交给活动 `recordStatus`，走独立 stub（`maximumAttempts = 1`）；工作流侧再兜一层 `ActivityFailure`，保证"数据库写超时"不会把已经扣款成功的订单带进退款分支。
+
 **查询名的默认值是方法名。** `@QueryMethod` 不写 `name` 时注册的查询名是 `getStatus`，而 HTTP 层调的是 `stub.query("status", ...)`，线上必报 `Unknown query type: status`。已在注解上显式写 `name = "status"`。
 
 ## 7. 测试
 
 ```bash
-# 单元：35 条，不需要 Temporal server、不需要数据库，行覆盖 151/151 = 100%
+# 单元：54 条，不需要 Temporal server、不需要数据库，行覆盖 187/187 = 100%、分支 58/58 = 100%
 mvn -B -ntp -pl asura-temporal -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：5 条，Testcontainers 起 mysql:8.4（Temporal 客户端用 @MockitoBean 替掉）
-mvn -B -ntp -pl asura-temporal -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+# 集成：7 条，Testcontainers 起 mysql:8.4（Temporal 客户端用 @MockitoBean 替掉）
+# IT 归 failsafe 管，必须在 integration profile 下 verify
+mvn -B -ntp -pl asura-temporal -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pcoverage,integration
 
 # 跑完必须清掉测试容器（只清 testcontainers 标签，别动自己的库）
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
@@ -112,14 +117,15 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
-| `PaymentClientTest` | 5 | 纯单元 | 扣款成功、订单号标记失败、空订单号、阈值边界放行、大额风控通过与拒绝 |
-| `OrderActivityImplTest` | 4 | 纯单元 | 支付成功返回值、网关异常透传、订单号校验（空白 / null）、退款幂等 |
-| `OrderWorkflowTest` | 5 | 进程内工作流 | 小额直付、支付失败→退款确认→`REFUND_INITIATED`、退款被拒、大额风控拒绝、大额风控通过后支付成功 |
-| `OrderControllerTest` | 7 | 纯单元 | 参数校验 4 条 + 成功路径 3 条（数字金额、字符串金额去空格、缺省 0） |
+| `PaymentClientTest` | 6 | 纯单元 | 扣款成功、订单号标记失败、空订单号、阈值边界放行、大额风控通过与拒绝、无订单号的大额直接拒 |
+| `OrderActivityImplTest` | 6 | 纯单元 | 支付成功返回值、网关异常透传、订单号校验（空白 / null）、退款幂等、`recordStatus` 透传给 `OrderService`、落库异常被吞掉 |
+| `OrderWorkflowTest` | 13 | 进程内工作流 | 三条主分支 + 每个状态都回写数据库（小额 `[PROCESSING, PAID]`、风控拒绝、退款拒绝）+ 风控 30 分钟超时 → `RISK_TIMEOUT`、退款确认超时 → `REFUND_REJECTED`（`testEnv.sleep` 推虚拟时间）+ 重复信号被 `isCompleted` 挡掉 + **落库活动彻底失败时订单仍是 `PAID`** |
+| `OrderWorkflowImplTest` | 3 | 纯单元 | `describe` 的三条分支：正常 message、message 为 null 退化成类名、超 200 字符截断 |
+| `OrderControllerTest` | 12 | 纯单元 | 参数校验（空 / 空白 / 非数字 / 负数 / NaN）+ 成功路径 3 条 + 已存在 409 + 并发唯一键冲突 409 + Temporal `WorkflowExecutionAlreadyStarted` 409 |
 | `OrderServiceTest` / `OrderQueryControllerTest` / `SignalQueryControllerTest` | — | 纯单元 | 只 SET 需要的列、`reason` 不传就不进 SQL、信号与查询参数的默认值 |
 | `TemporalConfigTest` | 1 | 纯单元 | `serviceStubs` + `workflowClient` 能建出来（只建通道、不发请求） |
 | `AsuraTemporalApplicationTest` | 3 | 纯单元 | `main` 注册工作流 + 活动并 `start` 工厂（构造 `SpringApplication`/`WorkerFactory` 的 mock）、`@MapperScan` 包名、可实例化 |
-| `OrderApiIT` | 5 | 集成（真实 MySQL） | 下单落库 + 启动工作流（校验 `workflowId`/任务队列）、数字 `orderId`、字符串金额、非法金额 400 不启动流程、查不存在订单返回空 |
+| `OrderApiIT` | 7 | 集成（真实 MySQL） | 下单落库 + 启动工作流（校验 `workflowId`/任务队列）、数字 `orderId`、字符串金额、非法金额 400 不启动流程、查不存在订单 404、重复下单 409（且金额不被改写、工作流只启动一次）、负数金额 400 |
 
 工作流测试用 Temporal 官方的 `TestWorkflowEnvironment`（`io.temporal:temporal-testing`）：它在同一个 JVM 里跑一个内存版服务端，信号、查询、活动重试都是真实语义，**不需要起 docker、不需要 7233 端口**，所以放在 `*Test` 而不是 `*IT`。
 
@@ -132,5 +138,8 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 - **`schema.sql` 曾经既写 MySQL 专有语法又对着 H2 跑**：`ON UPDATE CURRENT_TIMESTAMP` 在 H2 直接语法错误，`DATETIME` 在 H2 2.x 也被移除。现在统一按 MySQL 写，开发/测试都用真库，这类"两边都不认"的写法不会再出现。
 - **`DROP TABLE IF EXISTS` + 内存库 = 隐藏炸弹**：H2 每次进程启动都是新库，删了重建没人发现；换成真实库后，这行会在每次启动把订单全清掉。改成 `CREATE TABLE IF NOT EXISTS` 并把索引写进建表语句（否则重复执行报 `Duplicate key name`）后才敢开 `spring.sql.init.mode=always`。
 - **`Thread.sleep(1000)` 在活动里不违反确定性约束**，但会让每条路径固定慢一秒；原来那行只是"模拟网络延迟"，没有信息量，已删。
+- **状态只在工作流内存里，数据库永远是 `CREATED`**：`OrderService.updateStatus` 当时只被单测调用，工作流从不碰它。工作流又不能直接写库（确定性约束 + 事务边界），所以状态必须走活动：`OrderActivity.recordStatus` 落到 `order_info`。回写用**独立的 activity stub**（`maximumAttempts=1`、10s 超时）并在工作流侧再 catch 一层 `ActivityFailure`——否则"数据库超时"会被当成"支付失败"，把一笔已经扣款成功的订单带进退款分支。
+- **重复下单不是 500 就是两条记录**：`order_id` 有唯一索引，客户端超时重试/用户双击会直接抛 `DuplicateKeyException`；即使插入躲过去，Temporal 的 `workflowId` 是 `order-workflow-{orderId}`，`start` 也会撞 `WorkflowExecutionAlreadyStarted`。两条路径都收敛成 `409` + 已有 `workflowId`，前端拿到后去查状态即可。并发下"先查再插"不算数，唯一索引的异常也必须接住。
+- **`amount` 只校验"能不能解析"不够**：`-100` 能解析，等于反向给客户打钱；`NaN`/`Infinity` 也能解析，`NaN > 1000` 恒 false 会直接绕开风控。现在要求非负有限数，在入库和启动工作流之前挡掉。
 - **`Math.random()` 决定支付成败**会让测试无法断言——同一个订单号跑两次结果不同。改成由订单号决定（含 `fail` 即失败）。
 - **Temporal 1.41.1 的 `temporal-testing` 需要和 `temporal-sdk` 版本严格一致**，且 `asura-bom` 原本只管理了 `temporal-sdk`，漏管 `temporal-testing` 会导致 "dependency version is missing"。

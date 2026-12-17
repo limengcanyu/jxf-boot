@@ -1,6 +1,7 @@
 package org.asura.temporal;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -19,14 +20,19 @@ class OrderQueryControllerTest {
         info.setOrderId("o-1");
         when(orderService.getByOrderId("o-1")).thenReturn(info);
 
-        assertThat(controller.getOrder("o-1")).isSameAs(info);
+        var response = controller.getOrder("o-1");
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).isSameAs(info);
         verify(orderService).getByOrderId("o-1");
     }
 
     @Test
-    void returnsNullWhenMissing() {
+    void returns404WhenMissing() {
         when(orderService.getByOrderId("nope")).thenReturn(null);
 
-        assertThat(controller.getOrder("nope")).isNull();
+        // 200 + 空 body 会被前端当成"状态为空的订单"，必须明确 404
+        assertThat(controller.getOrder("nope").getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(controller.getOrder("nope").getBody()).isNull();
     }
 }

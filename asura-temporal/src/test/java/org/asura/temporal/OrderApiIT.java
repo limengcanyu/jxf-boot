@@ -126,12 +126,52 @@ class OrderApiIT extends AbstractMySQLIntegrationTest {
     }
 
     @Test
-    @DisplayName("查不存在的订单返回 200 + 空 body（不是 500）")
-    void unknownOrderReturnsEmpty() throws Exception {
+    @DisplayName("查不存在的订单返回 404（不是 200 + 空 body）")
+    void unknownOrderReturns404() throws Exception {
         mockMvc.perform(get("/orders/no-such-order-" + UUID.randomUUID()))
-                .andExpect(status().isOk())
-                // controller 直接返回 null，body 为空而不是 "null" 字符串
+                .andExpect(status().isNotFound())
                 .andExpect(content().string(""));
+    }
+
+    @Test
+    @DisplayName("重复下单：409 + 不重复落库 + 不重复启动工作流")
+    void duplicateOrderIsConflictAndKeepsOriginalAmount() throws Exception {
+        when(workflowClient.newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class)))
+                .thenReturn(org.mockito.Mockito.mock(OrderWorkflow.class));
+        String orderId = uniqueOrderId();
+
+        mockMvc.perform(post("/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderId\":\"" + orderId + "\",\"amount\":88.5}"))
+                .andExpect(status().isAccepted());
+
+        // 客户端超时重试：第二次带的是不同金额，也不能改动已有订单
+        mockMvc.perform(post("/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderId\":\"" + orderId + "\",\"amount\":9999}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value("订单已存在，未重复创建"))
+                .andExpect(jsonPath("$.workflowId").value("order-workflow-" + orderId));
+
+        mockMvc.perform(get("/orders/" + orderId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.amount").value(88.5));
+
+        verify(workflowClient, org.mockito.Mockito.times(1))
+                .newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class));
+    }
+
+    @Test
+    @DisplayName("负数金额：400，不落库也不启动工作流")
+    void negativeAmountIsRejectedBeforePersisting() throws Exception {
+        mockMvc.perform(post("/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderId\":\"" + uniqueOrderId() + "\",\"amount\":-1}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("amount 必须是非负的有限数字"));
+
+        verify(workflowClient, org.mockito.Mockito.never())
+                .newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class));
     }
 
     private static String uniqueOrderId() {

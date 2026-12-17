@@ -2,8 +2,11 @@ package org.asura.temporal;
 
 import io.temporal.client.WorkflowClient;
 import io.temporal.client.WorkflowOptions;
+import io.temporal.client.WorkflowExecutionAlreadyStarted;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -57,16 +60,39 @@ public class OrderController {
                 return ResponseEntity.badRequest().body(Map.of("error", "amount 不是合法数字"));
             }
         }
-
-        orderService.createOrder(orderId, amount);
+        // NaN / Infinity 都是合法的 double 字面量（"NaN".parseDouble 不抛），但拿去比较和扣款毫无意义；
+        // 负数金额等于反向给客户打钱，同样必须挡在入库之前
+        if (!Double.isFinite(amount) || amount < 0) {
+            return ResponseEntity.badRequest().body(Map.of("error", "amount 必须是非负的有限数字"));
+        }
 
         String workflowId = "order-workflow-" + orderId;
+
+        // 客户端超时重试 / 用户双击都会打到这里。order_id 有唯一索引，直接 insert 会抛
+        // DuplicateKeyException → 500，还会让 Temporal 抛 WorkflowExecutionAlreadyStarted。
+        // 幂等语义是"第二个请求告诉我这单已经在处理"，所以返回 409 + 已有 workflowId。
+        if (orderService.getByOrderId(orderId) != null) {
+            return alreadyExists(orderId, workflowId);
+        }
+        try {
+            orderService.createOrder(orderId, amount);
+        } catch (DuplicateKeyException e) {
+            // 并发下单：两个请求同时查到"不存在"，唯一索引只让一个 insert 成功
+            return alreadyExists(orderId, workflowId);
+        }
+
         OrderWorkflow workflow = workflowClient.newWorkflowStub(OrderWorkflow.class,
                 WorkflowOptions.newBuilder()
                         .setTaskQueue(AsuraTemporalApplication.TASK_QUEUE)
                         .setWorkflowId(workflowId)
                         .build());
-        WorkflowClient.start(workflow::processOrder, orderId, amount);
+        try {
+            WorkflowClient.start(workflow::processOrder, orderId, amount);
+        } catch (WorkflowExecutionAlreadyStarted e) {
+            // 库里有记录但工作流也已在跑/已结束：同一个订单不能有第二条流程
+            log.warn("订单工作流已存在，orderId={}，workflowId={}", orderId, workflowId);
+            return alreadyExists(orderId, workflowId);
+        }
         log.info("订单工作流已启动，orderId={}，workflowId={}", orderId, workflowId);
 
         Map<String, Object> body = new LinkedHashMap<>();
@@ -74,5 +100,13 @@ public class OrderController {
         body.put("workflowId", workflowId);
         body.put("status", "ACCEPTED");
         return ResponseEntity.accepted().body(body);
+    }
+
+    private ResponseEntity<Map<String, Object>> alreadyExists(String orderId, String workflowId) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", "订单已存在，未重复创建");
+        body.put("orderId", orderId);
+        body.put("workflowId", workflowId);
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
     }
 }
