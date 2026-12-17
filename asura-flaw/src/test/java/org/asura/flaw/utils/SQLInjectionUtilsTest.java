@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 黑名单过滤的真实行为——每一条都是这个模块存在的原因。
@@ -56,5 +57,21 @@ class SQLInjectionUtilsTest {
     @DisplayName("重复替换会级联吃掉内容")
     void repeatedTokensCollapse() {
         assertThat(SQLInjectionUtils.replaceIllegalCharacter("oror")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("|| 这条规则本身是空操作：正则里的 || 匹配空串，什么都没删")
+    void pipeRuleIsANoOp() {
+        // "||" 当正则用是两个空分支，replaceAll 匹配到零宽空串再替换成 ""，等于没动
+        assertThat(SQLInjectionUtils.replaceIllegalCharacter("1 || 1=1")).isEqualTo("1 || 11");
+        // 对照：&& 是字面量，确实删得掉——所以"同一个函数里一半规则有效"更吓人
+        assertThat(SQLInjectionUtils.replaceIllegalCharacter("a && b")).isEqualTo("a  b");
+    }
+
+    @Test
+    @DisplayName("null 入参直接 NPE——过滤器连「没有输入」都没考虑")
+    void nullInputBlowsUp() {
+        assertThatThrownBy(() -> SQLInjectionUtils.replaceIllegalCharacter(null))
+                .isInstanceOf(NullPointerException.class);
     }
 }

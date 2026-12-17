@@ -6,7 +6,9 @@
             resultType="org.asura.flaw.dao.entity.ExampleTable">
         SELECT id, user_id, password, zh_name, age, address
         FROM example_table
-        where user_id like concat('%', #{userId}, '%')
+        <!-- ESCAPE 不能省：不写它，#{userId} 里的 % 和 _ 仍然按通配符解释，
+             用户搜 "100%" 会退化成全表扫描；转义由 service 层的 LikePatterns 负责 -->
+        where user_id like concat('%', #{userId}, '%') escape '\\'
     </select>
 
 </mapper>

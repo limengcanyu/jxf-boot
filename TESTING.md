@@ -291,6 +291,20 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-flaw`：已整改完成（1.3.0），25 条单元（行 39/39 = 100%，分支 2/2 = 100%）+ 5 条 IT（Testcontainers mysql:8.4）。
+  这是"反面教材"模块，基线 18 条、行 35/35 已经满，所以这轮不是补覆盖率，而是把"文档说了、代码没做"的地方补齐：
+  README 第 4 节第 3 条写着"LIKE 通配符必须转义并显式写 ESCAPE"，实际代码是 `like concat('%', #{userId}, '%')`，
+  用户输入一个 `%` 就能匹配全表。新增 `utils/LikePatterns`（只转义、不删除），service 层透传前过一遍，
+  mapper 补 `escape '\\'`，并用 IT 钉住"搜 `%` 只命中真的含 `%` 的那行"。这正是本模块自身的论点——
+  `#{}` 只保证值不进 SQL 结构，挡不住通配符的语义问题。
+  另外三条：① 删掉空壳 `ExampleTableController`（`@RestController` + `@RequestMapping` 但零端点，
+  README 里还得专门解释"它没有端点"，等于留了个假象）；② `ExampleTableServiceImpl` 里 `@Resource` 又注入了一份
+  和父类 `baseMapper` 同样的 mapper，删掉字段直接用 `baseMapper`；③ 错例 `SQLInjectionUtils` 补两条证据——
+  `replaceAll("||", "")` 是**空操作**（正则里两个空分支，匹配零宽空串），而同一函数里的 `&&` 却真能删掉；
+  `null` 入参直接 NPE。README 第 1 节表格同步加了这两行。
+  踩坑：`escape '\\'` 在 XML 里必须写两个反斜杠（MySQL 字符串字面量解析后才是单个转义符），写一个会让 MySQL
+  把反斜杠和后面的引号配成转义序列、语法错误——这个错只有连真库才暴露，单测和 H2 都发现不了；
+  另外 `@DisplayName` 里嵌半角双引号会在**编译期**断掉，引用一律用「」。
 - `asura-completablefuture`：已整改完成（1.3.0），30 条单元（行 138/138 = 100%，分支 24/24 = 100%）+ 3 条 IT。
   基线本来就 100%（25 条），这一轮的价值是顺着"取消语义"挖出三处真缺陷：① `anyOf` 只在 `await(winner)` 上等，
   超时取消的是那个没人跑的 winner，真正在跑的候选任务继续空转到自己结束——与类注释"超时立即 cancel"直接矛盾，

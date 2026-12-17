@@ -96,6 +96,19 @@ class ExampleTableFlowIT extends AbstractMySQLIntegrationTest {
     }
 
     @Test
+    @DisplayName("用户输入里的 % 不会变成通配符：搜 % 只命中真的含 % 的行")
+    void percentInUserInputIsNotAWildcard() {
+        service.save(row("user-001", "甲", "x"));
+        service.save(row("100%", "乙", "y"));
+
+        // 不转义的话 % 就是通配符，这条查询会把两行都捞出来
+        assertThat(service.getListByUserId("%")).extracting(ExampleTable::getUserId)
+                .containsExactly("100%");
+        assertThat(service.getListByUserId("user")).extracting(ExampleTable::getUserId)
+                .containsExactly("user-001");
+    }
+
+    @Test
     @DisplayName("分页插件真的生效：一页一条，total 是全量")
     void paginationInterceptorWorks() {
         service.save(row("user-001", "甲", "x"));

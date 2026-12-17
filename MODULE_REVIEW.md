@@ -4152,6 +4152,37 @@ IT 起一个 `mysql:8.4` 容器，跑完执行固定清理（只清 `label=org.t
 **验证**：30 条单元 + 3 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
 本模块 IT 不起容器，清理脚本仍按固定步骤执行，确认 `label=org.testcontainers=true` 容器数为 0。
 
+### 4.6.13 asura-flaw：LIKE 通配符没转义、空壳控制器、重复注入 mapper、错例里还有一条空操作
+
+**结论：25 条单元 + 5 条 IT，行 39/39、分支 2/2 全部覆盖（基线 18 条、35/35 已满，这轮修的是行为）。**
+
+这是全仓唯一一个"故意留错例"的模块：`SQLInjectionUtils` 是一份用黑名单过滤 SQL 关键字的反面样本，
+测试负责把它的每个失效点钉死。审计时先确认"错例别动"，再看正面示例有没有真的示范正确做法——结果没有。
+
+**四处问题：**
+
+1. **LIKE 通配符完全没处理**。README 第 4 节第 3 条明确要求"转义用户输入里的 `%`/`_` 并显式写 `ESCAPE`，
+   反过来把 `%` 删掉就是把功能删掉"，但 mapper 里的 SQL 是 `user_id like concat('%', #{userId}, '%')`，
+   service 把用户输入原样透传。用户在搜索框输入一个 `%` 就等于 `LIKE '%%%'`，直接全表扫描；
+   输入 `_` 也是同理。这不是注入（`#{}` 挡住了），是**语法层之外的语义问题**，而这恰恰是模块想讲的那一课。
+   新增 `utils/LikePatterns.escape`（`\` → `\\`、`%` → `\%`、`_` → `\_`，null 原样返回），
+   service 透传前过一遍，mapper 补 `escape '\\'`，IT 新增"搜 `%` 只命中真的含 `%` 的那行"。
+2. **空壳控制器**。`ExampleTableController` 挂着 `@RestController` 与 `/example-table` 前缀，零端点，
+   是 MyBatis-Plus 代码生成器的残留；README 甚至要为此专门写一条"它没有端点"的解释。删掉类与对应测试。
+3. **`ExampleTableServiceImpl` 重复注入 mapper**：父类 `ServiceImpl` 已有 `baseMapper`，它又 `@Resource` 一份同类型字段，
+   两个注入点存在"哪个生效"的隐性歧义。删字段，直接用 `baseMapper`。
+4. **错例里漏了一条证据**：`replaceAll("||", "")` 是**空操作**——`||` 当正则用是两个空分支，
+   `replaceAll` 匹配零宽空串再替换成 `""`，什么都没删；而同一个函数里的 `&&` 是字面量，真能删掉。
+   "一半规则有效、一半规则是摆设"比"全部无效"更危险。补测试钉住，并在 README 第 1 节表格里加一行。
+   顺带钉住 `replaceIllegalCharacter(null)` 直接 NPE——过滤器连"没有输入"都没考虑。
+
+**踩坑：** `escape '\\'` 在 XML 里必须写两个反斜杠：MySQL 解析字符串字面量后才是单个转义符，
+写一个反斜杠会被它和后面的引号配成转义序列，直接语法错误。这个错单测发现不了，只有 IT 连真库才暴露；
+`@DisplayName` 里嵌半角双引号是**编译期**错误（不是断言失败），引用一律用「」。
+
+**验证**：25 条单元 + 5 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
+IT 起 `mysql:8.4`，跑完按固定步骤清 `label=org.testcontainers=true` 容器并复核为 0。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

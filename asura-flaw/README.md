@@ -25,6 +25,8 @@ q.replaceAll("%", "").replaceAll("and", "").replaceAll("&&", "")
 | `a'or'b` | `a''b` | 引号还在，只少了一个 `or` |
 | `sand` | `s` | **误伤**：正常单词被切成一个字母 |
 | `100%` | `100` | LIKE 通配符被吃掉，用户搜 "100%" 反而搜不到 |
+| `1 \|\| 1=1` | `1 \|\| 11` | **`\|\|` 那条规则本身是空操作**：正则里的 `\|\|` 匹配空串，什么都没删 |
+| `null` | 抛 `NullPointerException` | 过滤器连"没有输入"都没考虑 |
 
 同一个函数既漏又误伤——这就是"黑名单永远是错的"的最短证明。
 
@@ -35,9 +37,9 @@ asura-flaw/src
 ├── main/java/org/asura/flaw
 │   ├── AsuraFlawApplication
 │   ├── utils/SQLInjectionUtils          错例本体（故意保留，别在生产里抄）
+│   ├── utils/LikePatterns               正例：LIKE 通配符只转义、不删除
 │   ├── dao/{entity,mapper}              MyBatis-Plus 实体与 BaseMapper
 │   ├── service/ExampleTableService(+Impl)
-│   ├── controller/ExampleTableController
 │   └── config/MybatisPlusConfig
 ├── main/resources
 │   ├── application.properties           端口 8140；库 flaw；凭据走 DB_USERNAME/DB_PASSWORD
@@ -45,10 +47,10 @@ asura-flaw/src
 │   ├── db/schema-mysql.sql              建表脚本
 │   └── spy.properties                   p6spy：把真实 SQL 打出来
 └── test/java/org/asura/flaw
-    ├── utils/SQLInjectionUtilsTest      7 条：钉住上面那张表
+    ├── utils/SQLInjectionUtilsTest      9 条：钉住上面那张表
+    ├── utils/LikePatternsTest           5 条：转义 % / _ / \，null 原样
     ├── config/MybatisPlusConfigTest     4 条：只挂分页+乐观锁，另三个插件没进链
     ├── service/impl/ExampleTableServiceImplTest  3 条：参数原样透传
-    ├── controller/ExampleTableControllerTest     1 条：空壳控制器的现状
     ├── AsuraFlawApplicationTest         3 条：注解 + main
     └── ExampleTableFlowIT               4 条：真 MySQL 上验证 #{} 不惧注入
 ```
@@ -82,6 +84,8 @@ mvn -pl asura-flaw -am test
 2. **白名单校验**：入参该是数字就 `Integer.parseInt`，该是枚举就查表，该是固定长度 id 就正则限定。判"允许"比判"禁止"稳。
 3. **LIKE 场景单独处理**：`%` 和 `_` 是业务语义的一部分，必须保留，只能转义用户输入里的通配符
    （`\%`、`\_`）并在 SQL 里显式写 `ESCAPE '\'`。反过来"把 % 删掉"就是把功能删掉。
+   本模块的正面实现就是 `utils/LikePatterns` + `ExampleTableMapper.xml` 里的 `escape '\\'`：
+   `getListByUserId("100%")` 传下去的是 `100\%`，只匹配真的叫 `100%` 的那一行。
 
 ## 5. 关键写法说明
 
@@ -107,16 +111,16 @@ pom 里没有这个依赖，`mvn test` 在 **testCompile 阶段**就失败——
 
 ## 7. 测试
 
-18 条纯单元 + 4 条集成，行覆盖 **35/35 = 100%**（无分支：本模块逻辑全在 MyBatis-Plus 与 p6spy 里）。
+25 条纯单元 + 5 条集成，行覆盖 **39/39 = 100%**、分支 2/2 = 100%。
 
 | 测试类 | 条数 | 内容 |
 |---|---|---|
-| `SQLInjectionUtilsTest` | 7 | 第 1 节表格的每一行：小写被拦、大写逃逸、引号与注释通过、误伤正常单词、吃掉 LIKE 通配符、重复 token 级联塌缩、类可实例化 |
+| `SQLInjectionUtilsTest` | 9 | 第 1 节表格的每一行：小写被拦、大写逃逸、引号与注释通过、误伤正常单词、吃掉 LIKE 通配符、重复 token 级联塌缩、`\|\|` 规则是空操作（`&&` 却有效）、null 入参 NPE、类可实例化 |
+| `LikePatternsTest` | 5 | 普通值不变；`%` / `_` 转义；反斜杠先转（否则转义符会被再转一次）；null 原样返回 |
 | `MybatisPlusConfigTest` | 4 | 主拦截器只挂分页 + 乐观锁；分页是 MySQL 方言；租户处理器写死 `tenant_000001`/`tenant_id`/不忽略任何表；另三个插件能被单独构造 |
-| `ExampleTableServiceImplTest` | 3 | `getListByUserId` 参数原样透传；注入串只是普通参数；`IService.list()` 走同一个 mapper |
-| `ExampleTableControllerTest` | 1 | 是 `@RestController`、前缀 `/example-table`、当前没有任何端点 |
+| `ExampleTableServiceImplTest` | 4 | `getListByUserId` 参数原样透传；注入串只是普通参数；LIKE 通配符透传前已转义；`IService.list()` 走同一个 mapper |
 | `AsuraFlawApplicationTest` | 3 | 注解齐、构造器无副作用、`main` 委托 `SpringApplication.run` |
-| `ExampleTableFlowIT` | 4 | 真 MySQL：列与 mapper 对齐、LIKE 模糊匹配、注入串不返回整表、分页插件生效 |
+| `ExampleTableFlowIT` | 5 | 真 MySQL：列与 mapper 对齐、LIKE 模糊匹配、注入串不返回整表、用户输入的 `%` 不当通配符、分页插件生效 |
 
 跑法：
 
@@ -131,8 +135,9 @@ mvn -pl asura-flaw -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 `ExampleTableFlowIT` 里有两条对照是本模块的核心证据：`getListByUserId("1' OR '1'='1")` 返回**空列表**，
 而同一时刻 `service.list()` 里确实有两行——同样一段输入，走 `#{}` 只是数据，走 `${}` 就是 SQL 结构。
 
-踩坑：`ExampleTableControllerTest` 断言"没有端点"时不能直接用 `getDeclaredMethods()` 判空——
-JaCoCo 插桩会往类里加一个 `$jacocoInit` 方法，跑覆盖率时这条就红了；要按名字 `filter` 掉 `$` 开头的方法。
+踩坑：`@DisplayName` 里别嵌半角双引号（`"...搜 "100%""` 会在编译期断掉），要引用就换「」；
+`escape '\\'` 在 XML 里要写两个反斜杠，MySQL 解析字符串字面量后才是一个转义符——
+写成一个反斜杠时 MySQL 会把它和后面的引号配成转义序列，直接语法错误，而这个错只有连真库才暴露。
 
 ## 8. 上生产前要补的
 

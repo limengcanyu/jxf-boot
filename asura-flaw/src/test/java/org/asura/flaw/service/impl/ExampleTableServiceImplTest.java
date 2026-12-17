@@ -29,8 +29,7 @@ class ExampleTableServiceImplTest {
     void setUp() {
         mapper = mock(ExampleTableMapper.class);
         service = new ExampleTableServiceImpl();
-        // 字段是 @Resource 注入的私有字段，单测里直接塞进去
-        ReflectionTestUtils.setField(service, "exampleTableMapper", mapper);
+        // ServiceImpl 的 baseMapper 是 protected 字段，单测里直接塞进去
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
     }
 
@@ -55,6 +54,15 @@ class ExampleTableServiceImplTest {
 
         assertThat(service.getListByUserId(payload)).isEmpty();
         verify(mapper).getListByUserId(payload);
+    }
+
+    @Test
+    @DisplayName("LIKE 通配符在透传前被转义，用户输入不会变成 SQL 通配符")
+    void escapesLikeWildcardsBeforeDelegating() {
+        when(mapper.getListByUserId("100\\%")).thenReturn(List.of());
+
+        assertThat(service.getListByUserId("100%")).isEmpty();
+        verify(mapper).getListByUserId("100\\%");
     }
 
     @Test
