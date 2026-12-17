@@ -113,6 +113,24 @@ class PlatformSalaryItemServiceTest {
     }
 
     @Test
+    @DisplayName("rename 时乐观锁失败（updateById 返回 false）必须报错，不能静默当成功")
+    void renameFailsWhenOptimisticLockRejectsUpdate() {
+        PlatformSalaryItem stored = new PlatformSalaryItem();
+        stored.setId(3);
+        stored.setItemCode("ITEM_003");
+        stored.setItemName("旧名称");
+        stored.setVersion(5);
+        when(mapper.selectOne(any(), eq(true))).thenReturn(stored);
+        // @Version 参与 WHERE，版本对不上时 UPDATE 影响 0 行——MyBatis-Plus 不抛异常，只返回 false
+        when(mapper.updateById(any(PlatformSalaryItem.class))).thenReturn(0);
+
+        assertThatThrownBy(() -> service.rename("ITEM_003", "新名称"))
+                .isInstanceOf(org.springframework.dao.OptimisticLockingFailureException.class)
+                .hasMessageContaining("ITEM_003")
+                .hasMessageContaining("version=5");
+    }
+
+    @Test
     @DisplayName("rename 一个不存在的编码给出明确异常，而不是 NullPointerException")
     void renameRejectsUnknownItemCode() {
         when(mapper.selectOne(any(), eq(true))).thenReturn(null);

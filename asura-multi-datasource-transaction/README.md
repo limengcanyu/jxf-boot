@@ -119,20 +119,20 @@ public boolean addItem() throws Exception {
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-multi-datasource-transaction -am test                  # 37 条纯单元，约 6 秒
+mvn -B -pl asura-multi-datasource-transaction -am test                  # 43 条纯单元，约 6 秒
 mvn -B -pl asura-multi-datasource-transaction -am verify -Pintegration  # 8 条集成，需要 Docker
 ```
 
-**行覆盖 129/129 = 100%。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
+**行覆盖 146/146 = 100%，分支 28/28，方法 41/41。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
 （MySQL 8.4 + Mongo 7 副本集，JVM 级单例，Docker 不可用时跳过）。DDL 用 `@Sql` 执行
 `db/schema-mysql.sql`，每个用例前 `delete from` + `dropCollection` 清场。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
-| `MultiTransactionAopTest` | 7 | 纯单元 | 全部提交、逆序提交、失败全回滚、第二个管理器取不到时回滚已开启的、未配置管理器时直接放过、回滚自身报错不覆盖业务异常、切点方法可调用 |
-| `PlatformSalaryItemServiceTest` | 7 | 纯单元 | 回读而非返回入参、插入 0 行时不假装成功、失败路径异常必须冒出去、改名走 `updateById` 并保留 version、编码不存在给明确异常、查询条件带编码 |
-| `PlatformSalaryItemControllerTest` | 10 | 纯单元 | 各端点转发、两个 rollback 端点纯转发、异常不被 catch、`get` 命中 200 / 未命中 404 |
-| `AggregateServiceTest` | 7 | 纯单元 | 跨库写的先后顺序、`failAfter` 抛异常、批量写 3 行 + 1 文档、空数组只写 Mongo、MysqlService 只碰 MySQL |
+| `MultiTransactionAopTest` | 12 | 纯单元 | 全部提交、逆序提交、失败全回滚、第二个管理器取不到时回滚已开启的、未配置管理器时直接放过、回滚自身报错不覆盖业务异常、**提交阶段失败要回滚剩下的**、重复/空白/null 管理器名被拒、`@Order` 落在 `ExposeInvocationInterceptor` 之后、切点方法可调用 |
+| `PlatformSalaryItemServiceTest` | 8 | 纯单元 | 回读而非返回入参、插入 0 行时不假装成功、失败路径异常必须冒出去、改名走 `updateById` 并保留 version、**乐观锁返回 false 必须报错**、编码不存在给明确异常、查询条件带编码 |
+| `PlatformSalaryItemControllerTest` | 9 | 纯单元 | 各端点转发、两个 rollback 端点纯转发、异常不被 catch、`get` 命中 200 / 未命中 404 |
+| `AggregateServiceTest` | 7 | 纯单元 | 跨库写的先后顺序、`failAfter` 抛异常、批量写 3 行 + 1 文档、**空数组在写任何库之前就被拒**、MysqlService 只碰 MySQL |
 | `MongoServiceTest` | 3 | 纯单元 | 集合名、文档里的租户/公司/月份维度、`count` 查的集合 |
 | `DataSourceConfigTest` | 3 | 纯单元 | 两个事务管理器包的是传入的数据源/工厂、分页按 MySQL 方言 + 乐观锁插件已挂 |
 | `AsuraMultiDatasourceTransactionApplicationTest` | 1 | 纯单元 | `main` 把启动类交给 `SpringApplication.run` |
@@ -159,3 +159,22 @@ mvn -B -pl asura-multi-datasource-transaction -am verify -Pintegration  # 8 条�
   调用方没法区分"没有"和"出错"。改成 `ResponseEntity` 后才是 404。
 - **`save()` 之后实体里仍是 `null`。** `create_time`、`version`、`is_active` 都是数据库默认值，
   不回读的话接口返回一串 `null`，看起来像没写进去。
+- **提交阶段失败原来什么都不回滚。** `commitAll(started)` 写在 `try` 外面，只要有一个 `commit` 抛异常，
+  循环就断了：已提交的回滚不了（没有 XA），**剩下的既没提交也没回滚**，`TransactionSynchronization`
+  和连接一直挂在当前线程上，后续请求会复用这个脏事务。现在提交也在 `try` 里，deque 里剩下的
+  （正好是还没提交的那些）由 `catch` 统一回滚，并且记一条 error 说明"已提交几个、剩余几个"。
+- **`@Order(HIGHEST_PRECEDENCE)` 会让 `@annotation` 参数绑定直接炸。** 想给切面排最外层，
+  写了 `HIGHEST_PRECEDENCE`，启动正常、纯单元全绿，一到集成测试就报
+  `Required to bind 2 arguments, but only bound 1 (JoinPointMatch was NOT bound in invocation)`——
+  Spring 的 `ExposeInvocationInterceptor` 占 `HIGHEST_PRECEDENCE + 1`，负责把当前 `MethodInvocation`
+  放进线程变量，切面的注解参数绑定靠它取。抢到它前面就取不到。改成 `HIGHEST_PRECEDENCE + 10`。
+- **`updateById` 的返回值不能不看。** 实体上有 `@Version`、插件也挂了，但 `UPDATE ... WHERE version = ?`
+  影响 0 行时 MyBatis-Plus 只返回 `false`，不抛异常。原 `rename` 忽略返回值，并发改名"改失败了"
+  和"改成功了"表现完全一样。现在返回 `false` 就抛 `OptimisticLockingFailureException` 并带上 version。
+- **`saveItemData()` 传空数组只写 Mongo。** 循环 0 次，然后照样写一条 Mongo 记录——MySQL 一行没有，
+  接口返回成功。等于造了半条数据。现在空数组（含 `null`）在写任何库之前就拒绝。
+- **`@Inherited` 标在方法注解上是摆设。** 它只对类继承生效。`@Target(METHOD)` + 切点
+  `@annotation` 已经决定了"只能标在方法上、标在类上不生效"，留着 `@Inherited` 只会误导。
+- **管理器名写成重复的，会在提交时炸。** 同一个名字写两遍，同一个管理器开两次事务、提交两次，
+  第二次 `commit` 抛 "Transaction is already completed"——一个配置笔误变成运行期异常。
+  现在开启前就校验"非空白 + 不重复"，报错信息直接指向注解。

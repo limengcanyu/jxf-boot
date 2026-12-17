@@ -79,12 +79,17 @@ class AggregateServiceTest {
     }
 
     @Test
-    @DisplayName("saveItemData 传空数组时不写 Mongo 也算成功——事务确实开了但没有语句")
-    void saveItemDataWithNoCodesStillWritesDocument() {
-        aggregateService.saveItemData();
+    @DisplayName("saveItemData 传空数组直接拒绝：原来只往 Mongo 写一条，MySQL 一行没有，数据是半条")
+    void saveItemDataRejectsEmptyCodes() {
+        assertThatThrownBy(() -> aggregateService.saveItemData())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("itemCode");
+        assertThatThrownBy(() -> aggregateService.saveItemData((String[]) null))
+                .isInstanceOf(IllegalArgumentException.class);
 
+        // 拒绝要在开事务之后、写任何库之前：不能先写了 Mongo 才发现参数不对
         verify(salaryItemService, never()).create(anyString(), anyString());
-        verify(mongoService).saveItemRecord(anyString(), anyString(), anyString());
+        verify(mongoService, never()).saveItemRecord(anyString(), anyString(), anyString());
     }
 
     @Test

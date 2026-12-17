@@ -12,9 +12,12 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.context.ApplicationContext;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -144,6 +147,73 @@ class MultiTransactionAopTest {
 
         assertSame(failure, thrown, "回滚失败不能覆盖业务异常");
         verify(mongoManager).rollback(mongoStatus);
+    }
+
+    @Test
+    void rollsBackRemainingManagersWhenCommitFails() throws Throwable {
+        // 后开的先提交：mongo 先提交并失败，mysql 还没提交——它必须被回滚，
+        // 否则 TransactionSynchronization 和连接会一直挂在线程上，后续请求复用这个脏事务
+        org.mockito.Mockito.doThrow(new RuntimeException("提交失败"))
+                .when(mongoManager).commit(mongoStatus);
+        when(joinPoint.proceed()).thenReturn("ok");
+
+        RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> aop.invokeWithinMultipleTransactions(joinPoint, multiTransactional));
+
+        assertThat(thrown).hasMessageContaining("提交失败");
+        verify(mysqlManager).rollback(mysqlStatus);
+        verify(mysqlManager, never()).commit(mysqlStatus);
+    }
+
+    @Test
+    void rejectsDuplicatedManagerName() throws Throwable {
+        when(multiTransactional.transactionManager()).thenReturn(new String[]{"mysqlTm", "mysqlTm"});
+
+        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class,
+                () -> aop.invokeWithinMultipleTransactions(joinPoint, multiTransactional));
+
+        assertThat(thrown).hasMessageContaining("重复");
+        // 第一个名字已经开了事务，第二个重复的必须在开启前就被拒——它不会开第二轮
+        verify(mysqlManager, org.mockito.Mockito.times(1)).getTransaction(any());
+        verify(mysqlManager).rollback(mysqlStatus);
+        verify(joinPoint, never()).proceed();
+    }
+
+    @Test
+    void rejectsBlankManagerNameBeforeOpeningAnything() throws Throwable {
+        when(multiTransactional.transactionManager()).thenReturn(new String[]{"mysqlTm", " "});
+
+        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class,
+                () -> aop.invokeWithinMultipleTransactions(joinPoint, multiTransactional));
+
+        assertThat(thrown).hasMessageContaining("空名字");
+        verify(mysqlManager).rollback(mysqlStatus);
+        verify(joinPoint, never()).proceed();
+    }
+
+    @Test
+    void rejectsNullManagerName() throws Throwable {
+        // null 走 `== null` 那一侧，空白走 isBlank()，两个操作数都要有用例
+        when(multiTransactional.transactionManager()).thenReturn(new String[]{null});
+
+        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class,
+                () -> aop.invokeWithinMultipleTransactions(joinPoint, multiTransactional));
+
+        assertThat(thrown).hasMessageContaining("空名字");
+        verify(joinPoint, never()).proceed();
+    }
+
+    @Test
+    void runsOutsideTransactionalInterceptor() {
+        // 顺序必须显式声明：@EnableTransactionManagement 的 advisor 也是 LOWEST_PRECEDENCE，
+        // 不写 @Order 时两者顺序不确定，内层 @Transactional 可能先于多库事务开启。
+        // 同时又必须排在 ExposeInvocationInterceptor（HIGHEST_PRECEDENCE + 1）之后，
+        // 否则 @annotation 的参数绑定拿不到当前 MethodInvocation，运行期直接炸
+        Order order = MultiTransactionAop.class.getAnnotation(Order.class);
+
+        assertThat(order).isNotNull();
+        assertThat(order.value()).isEqualTo(Ordered.HIGHEST_PRECEDENCE + 10);
+        assertThat(order.value()).isGreaterThan(Ordered.HIGHEST_PRECEDENCE + 1);
     }
 
     @Test

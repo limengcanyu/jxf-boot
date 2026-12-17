@@ -8,6 +8,8 @@ import org.aspectj.lang.annotation.Pointcut;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationContext;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -16,7 +18,9 @@ import org.springframework.transaction.support.DefaultTransactionDefinition;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 多数据源事务切面：按 {@link MultiTransactional#transactionManager()} 里列出的名字，
@@ -32,9 +36,17 @@ import java.util.Map;
  * 回滚循环用 {@code ObjectUtils.isEmpty(deque.peek())} 判断，deque 里放的是非空 Map，条件恒为 false。
  *
  * <p>开启顺序 = 注解里的书写顺序，提交/回滚按<b>逆序</b>（后开的先关），与资源嵌套顺序一致。
+ *
+ * <p>顺序必须显式声明：{@code @EnableTransactionManagement} 注册的 advisor 与 {@code @Aspect}
+ * 默认都是 {@code LOWEST_PRECEDENCE}，不写 {@code @Order} 时嵌套顺序不确定，内层 {@code @Transactional}
+ * 可能先于多库事务开启，回滚就落不到外层。
  */
 @Aspect
 @Component
+// 必须排在 ExposeInvocationInterceptor（HIGHEST_PRECEDENCE + 1）之后：那个拦截器负责把当前
+// MethodInvocation 放进线程变量，切面的 @annotation 参数绑定要靠它。直接写 HIGHEST_PRECEDENCE
+// 会抢到它前面，运行期报 "Required to bind 2 arguments, but only bound 1"
+@Order(Ordered.HIGHEST_PRECEDENCE + 10)
 public class MultiTransactionAop {
 
     private static final Logger log = LoggerFactory.getLogger(MultiTransactionAop.class);
@@ -62,28 +74,60 @@ public class MultiTransactionAop {
         }
 
         Deque<Map.Entry<PlatformTransactionManager, TransactionStatus>> started = new ArrayDeque<>();
-        Object result;
+        Set<String> seen = new LinkedHashSet<>();
         try {
             for (String name : names) {
+                requireManagerName(name, seen);
                 PlatformTransactionManager manager = applicationContext.getBean(name, PlatformTransactionManager.class);
                 started.push(Map.entry(manager, manager.getTransaction(definition)));
                 log.debug("开启事务：管理器={}", name);
             }
-            result = pjp.proceed();
+            Object result = pjp.proceed();
+            // 提交也在 try 里：提交某个管理器失败时，deque 里剩下的（还没提交的）必须回滚，
+            // 否则它们的连接和 TransactionSynchronization 会一直挂在当前线程上
+            commitAll(started);
+            return result;
         } catch (Throwable e) {
-            // 开启阶段就失败（比如某个管理器名不存在）时，已经开的事务也必须回滚，否则连接被挂住
             rollbackAll(started);
             throw e;
         }
-        commitAll(started);
-        return result;
     }
 
+    /**
+     * 管理器名必须是"非空白 + 不重复"。
+     *
+     * <p>重复的名字会让同一个管理器开两次事务、提交两次：第二次 commit 直接抛
+     * "Transaction is already completed"，把一个纯配置笔误变成运行期异常。
+     * 空名字则会在 {@code getBean("")} 处抛一句 No bean named ''，看不出是注解写错了。</p>
+     */
+    private static void requireManagerName(String name, Set<String> seen) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("@MultiTransactional.transactionManager 里不能有空名字");
+        }
+        if (!seen.add(name)) {
+            throw new IllegalArgumentException("@MultiTransactional.transactionManager 重复：" + name);
+        }
+    }
+
+    /**
+     * 逆序提交。任一提交失败都直接抛出，{@code started} 里剩下的由调用方的 catch 回滚。
+     *
+     * <p>这里必须记 error 而不是 debug：跨两个库没有 XA，先提交的那个已经落盘、回滚不回来，
+     * 剩下的只能回滚——也就是"部分提交"。这种状态只能靠人工核对，日志要能直接定位是哪几个库。</p>
+     */
     private void commitAll(Deque<Map.Entry<PlatformTransactionManager, TransactionStatus>> started) {
-        while (!started.isEmpty()) {
-            Map.Entry<PlatformTransactionManager, TransactionStatus> entry = started.pop();
-            entry.getKey().commit(entry.getValue());
-            log.debug("提交事务：管理器={}", entry.getKey().getClass().getSimpleName());
+        int committed = 0;
+        try {
+            while (!started.isEmpty()) {
+                Map.Entry<PlatformTransactionManager, TransactionStatus> entry = started.pop();
+                entry.getKey().commit(entry.getValue());
+                committed++;
+                log.debug("提交事务：管理器={}", entry.getKey().getClass().getSimpleName());
+            }
+        } catch (RuntimeException e) {
+            log.error("事务提交失败：已提交 {} 个管理器，剩余 {} 个将回滚。跨库无 XA，已提交的部分无法撤销，请人工核对",
+                    committed, started.size(), e);
+            throw e;
         }
     }
 

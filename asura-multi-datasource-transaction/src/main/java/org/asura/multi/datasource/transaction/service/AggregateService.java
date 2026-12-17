@@ -55,6 +55,10 @@ public class AggregateService {
      */
     @MultiTransactional(transactionManager = {"dataSourceTransactionManager", "mongoTransactionManager"})
     public void saveItemData(String... itemCodes) {
+        if (itemCodes == null || itemCodes.length == 0) {
+            // 空数组原来是"只往 MongoDB 写一条记录、MySQL 一行都没有"，看起来成功、数据却是半条
+            throw new IllegalArgumentException("至少要传一个 itemCode");
+        }
         for (String itemCode : itemCodes) {
             platformSalaryItemService.create(itemCode, "batch-" + itemCode);
         }

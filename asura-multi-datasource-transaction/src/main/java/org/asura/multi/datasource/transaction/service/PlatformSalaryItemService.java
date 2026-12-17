@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.asura.multi.datasource.transaction.dao.entity.PlatformSalaryItem;
 import org.asura.multi.datasource.transaction.dao.mapper.PlatformSalaryItemMapper;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -68,7 +69,12 @@ public class PlatformSalaryItemService extends ServiceImpl<PlatformSalaryItemMap
             throw new IllegalArgumentException("薪资项不存在：" + itemCode);
         }
         item.setItemName(newName);
-        updateById(item);
+        // updateById 走的是乐观锁：并发改名时 version 对不上，UPDATE 影响 0 行而**不报错**。
+        // 原实现忽略返回值，于是"改名字失败"表现得和成功一模一样，调用方以为改成功了
+        if (!updateById(item)) {
+            throw new OptimisticLockingFailureException(
+                    "薪资项已被并发修改，请重试：itemCode=" + itemCode + "，version=" + item.getVersion());
+        }
     }
 
     /**

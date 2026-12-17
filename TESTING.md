@@ -1151,14 +1151,21 @@
   ④**注解类行为单测测不到切面**：直接 `new` 出来的 controller 调 `@CircuitBreaker` 方法，异常会原样冒出、
   fallback 不触发，只能用"方法体本身的行为"做断言，切面效果交给 IT；fallback 是 `private`，
   断言兜底文案要 `ReflectionTestUtils.invokeMethod`。
-- `asura-multi-datasource-transaction`：已整改完成，37 条纯单元（行覆盖 100%）+ 8 条集成
-  （MySQL 8.4 + Mongo 7 副本集），可作为"跨库事务 + 多事务管理器"的参考样例。
+- `asura-multi-datasource-transaction`：第二轮纵向审计完成。43 条纯单元（行 146/146 = 100%、
+  分支 28/28、方法 41/41）+ 8 条集成（MySQL 8.4 + Mongo 7 副本集），可作为"跨库事务 + 多事务管理器"的参考样例。
   关键点：①**事务编排与事务语义分开测**——"哪个管理器先开、先提交、失败全回滚"可以用 mock 管理器在单测里断言，
   而"两边是不是真的都回滚了"只有真库 IT 能证（Mongo 事务依赖副本集）；②MyBatis-Plus 3.5.19 的
   `getOne(Wrapper)` 走的是 `mapper.selectOne(wrapper, true)` **两个参数**，单测里只 stub 一个参数会静默返回 null，
   看起来像"查不到"；③纯单测里 `lambdaQuery()` 需要先 `TableInfoHelper.initTableInfo(...)`，
   否则报 `can not find lambda cache for this entity`；④"只有一条转发语句且必然抛异常"的方法，
-  方法尾指令永远执行不到，覆盖率会一直显示未覆盖，要单独拆一条"服务不抛时端点正常返回"的用例。
+  方法尾指令永远执行不到，覆盖率会一直显示未覆盖，要单独拆一条"服务不抛时端点正常返回"的用例；
+  ⑤**提交阶段也要在 try 里**：原来 `commitAll` 写在 try 外，任一 `commit` 抛异常时 deque 里剩下的事务
+  既不提交也不回滚，连接和 `TransactionSynchronization` 会挂在当前线程上；现在提交失败会把"还没提交的"
+  统一回滚，并 error 日志说明"已提交几个、剩余几个"；⑥**切面的 `@Order` 不能写 `HIGHEST_PRECEDENCE`**，
+  Spring 的 `ExposeInvocationInterceptor` 占 `HIGHEST_PRECEDENCE + 1`，抢到它前面就取不到当前
+  `MethodInvocation`，`@annotation` 参数绑定报 `Required to bind 2 arguments, but only bound 1`——
+  纯单测看不出来，只有真代理的 IT 会炸；⑦**`updateById` 的返回值必须看**：`@Version` 冲突时它只返回
+  `false` 不抛异常，"改失败"和"改成功"表现一致，要自己抛 `OptimisticLockingFailureException`。
 - `asura-temporal`：已整改完成，54 条纯单元（行 187/187 = 100%、分支 58/58 = 100%）+ 7 条 `OrderApiIT`，
   可作为"工作流/长流程 + 不启外部服务测试"的参考样例。
   关键点：①工作流语义用官方的 `TestWorkflowEnvironment`（进程内测试服务）跑，信号/查询/活动重试都是真实语义，

@@ -4771,6 +4771,39 @@ null 分支与 `sessionTtl == null` 也一并补上。剩下 `RankingService#top
 结果：**单测 63 → 71 条，行 191/191 → 196/196（100%），分支 61/72 → 71/72，方法 75/75**；
 IT 11 → 14 条（`redis:7-alpine` 容器，跑完已清理）。
 
+### 4.6.32 asura-multi-datasource-transaction：提交阶段失败，剩下的事务既不提交也不回滚（第二轮）
+
+第一轮修的是"假事务"：异常被吞导致回滚从没生效、`aggregate` 永远走失败分支、`@MapperScan` 扫错包。
+37 条单元 + 行 129/129 全 100%。第二轮盯编排本身，最重的一处在**提交之后**。
+
+- **`commitAll` 放在 try 外面，提交失败时剩下的事务无人处理（真实缺陷，已修）**。只要有一个
+  `manager.commit()` 抛异常（副本集切主、连接断、锁超时），循环立即中断：已经提交的那个回滚不了
+  （跨库没有 XA），而 **deque 里还没提交的那个既没 commit 也没 rollback**——它的 `TransactionSynchronization`
+  和数据库连接会一直挂在当前线程上，后续同线程请求会复用到这个脏事务。现在提交也进 `try`，
+  `catch` 里的 `rollbackAll(started)` 正好只回滚剩下的；同时 error 日志打出"已提交 N 个、剩余 M 个",
+  让"部分提交"这种只能人工核对的状态有据可查。
+- **`@Order(HIGHEST_PRECEDENCE)` 让切面的注解参数绑定直接失效（真实缺陷，已修）**。为了把多库事务
+  排到 `@Transactional` 外层，给切面加了 `@Order(Ordered.HIGHEST_PRECEDENCE)`。结果启动正常、43 条纯单元全绿，
+  一到集成测试就炸：`IllegalStateException: Required to bind 2 arguments, but only bound 1
+  (JoinPointMatch was NOT bound in invocation)`。原因是 Spring 的 `ExposeInvocationInterceptor` 占着
+  `HIGHEST_PRECEDENCE + 1`，它负责把当前 `MethodInvocation` 放进线程变量，而 `@annotation(multiTransactional)`
+  的参数绑定正是从那里取——抢到它前面就取不到。改为 `+ 10`，并在单测里用注解值钉住这个下界。
+- **`updateById` 的返回值被丢掉，乐观锁等于没开（真实缺陷，已修）**。`MybatisPlusConfig` 明明挂了
+  `OptimisticLockerInnerInterceptor`、实体也有 `@Version`，但 `rename` 不看 `updateById` 的结果：
+  `UPDATE ... WHERE version = ?` 影响 0 行时它只返回 `false`、不抛异常，"并发改名失败"和"改成功"
+  表现完全一样。现在返回 `false` 就抛 `OptimisticLockingFailureException`，消息里带 itemCode 和 version。
+- **`saveItemData()` 传空数组会写出"半条数据"（真实缺陷，已修）**。循环 0 次、什么 MySQL 行都没写，
+  但紧接着照样往 Mongo 写一条记录，方法正常返回。现在空数组（含 `null`）在碰任何库之前就拒绝。
+- **管理器名重复会在提交阶段炸（已修）**。同一个名字写两遍 = 同一个管理器开两次事务、提交两次，
+  第二次 `commit` 抛 "Transaction is already completed"——纯配置笔误变成运行期异常。
+  开启前统一校验"非空白 + 不重复"，报错直接指向注解属性。
+- **`@Inherited` 标在方法注解上是摆设（已删）**。它只对类继承生效；`@Target(METHOD)` + 切点 `@annotation`
+  本来就决定了"只能标在方法上、标在类上不生效"，留着只会让人以为标类上也管用。
+
+覆盖率侧补的都是短路半支：`requireManagerName` 的 `name == null || name.isBlank()` 两个操作数、
+`saveItemData` 的 `null` 与空数组，各加一条。结果：**单测 37 → 43 条，行 129/129 → 146/146（100%），
+分支 16/16 → 28/28，方法 40/41 → 41/41**；IT 8 条全绿（真库 30 秒，跑完容器已清）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，
