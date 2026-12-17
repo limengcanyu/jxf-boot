@@ -4258,6 +4258,27 @@ IT 起 `mysql:8.4`，跑完按固定步骤清 `label=org.testcontainers=true` �
 IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontainers=true`，复核为 0，
 用户自己的 `yichen-*` 容器未受影响。
 
+### 4.6.16 全仓回归（1.3.0 收口）：76 模块 clean package 全绿
+
+**命令**：`mvn -B -fae -ntp clean package -o`（clean + **全部单元测试**，IT 由各模块自己的 `-Pintegration` 跑）
+
+**结果**：76 模块 SUCCESS、0 FAILURE，17 分 26 秒；69 个模块有测试，**3861 条用例，0 失败 0 错误 0 跳过**；
+71 个 jar 产物。用例最多的模块：`asura-ai` 166、`asura-ai-alibaba` 161、`asura-shardingsphere` 120、
+`asura-mybatis-plus` 119、`asura-ddd-structure` 116、`asura-flowable` 110、`asura-camunda` 109。
+
+**顺带核对的两件事：**
+
+1. **H2 已彻底清零**。全仓 `pom.xml` 里没有 `com.h2database`/`h2` 依赖，
+   `*.yml/*.yaml/*.properties` 与 Java 源码里没有 `jdbc:h2`、`H2Dialect`、`org.h2.Driver`、hsqldb、derby。
+   唯一残留是 `asura-flaw/src/main/resources/spy.properties` 里一行被注释掉的示例驱动名，
+   已改成 MySQL 驱动示例（连同注释一起，避免下次有人照着 H2 抄回去）。
+2. **Testcontainers 容器收尾**。单测里 `asura-test` 的容器契约测试会尝试起容器（失败即降级为直连默认地址），
+   跑完后按固定步骤清 `label=org.testcontainers=true`，复核为 0；用户自己的 `yc-*` / `yichen-*` 共 11 个容器未受影响。
+
+**这一轮的意义：** 前面十几个模块是逐个改的，每个只跑自己的 `-am` 依赖链；这次是第一次在干净 target 上
+把 76 个模块连测试一起重建，确认改动之间没有互相踩（尤其是共享 `asura-common`、`asura-test`、
+`asura-webmvc-deps` 的模块）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，
