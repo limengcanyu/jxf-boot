@@ -27,6 +27,10 @@ public class StockService {
      * 扣减库存，失败抛 {@link InsufficientStockException}（409，让调用方知道是"现在不行"而不是"参数错"）。
      */
     public StockItem deduct(String skuId, int quantity) {
+        // 负数会让 "available - quantity" 把库存加上去（仓储层只判 available < quantity）
+        if (quantity <= 0) {
+            throw new InvalidOrderException("购买数量必须大于 0：" + quantity);
+        }
         StockItem item = requireStock(skuId);
         if (!stockRepository.deduct(skuId, quantity)) {
             throw new InsufficientStockException(skuId, quantity, item.available());

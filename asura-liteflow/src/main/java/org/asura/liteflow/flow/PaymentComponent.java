@@ -21,6 +21,8 @@ public class PaymentComponent extends NodeComponent {
     public void process() {
         OrderContext context = getContextBean(OrderContext.class);
         paymentGateway.pay(context.getOrderNo(), context.getPayableAmount());
+        // 收款成功是整条链的"不可逆点"：之后的节点再失败也不能把库存还回去（钱已经收了）
+        context.markPaid();
         context.markExecuted("payment");
     }
 }

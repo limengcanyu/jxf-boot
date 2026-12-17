@@ -4317,6 +4317,47 @@ IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontai
 塞进去的值取出时必须 `instanceof` 判一次——`StateMachinePersister` 的 `restore`/`persist` 是通用扩展点，
 别人（或别的持久化实现）往同一个 `ExtendedState` 里放东西是合法的，不能假定键值一定是我们放的类型。
 
+### 4.6.18 asura-liteflow：补偿边界（支付之后不许回滚）+ 负数量扣库存（第二轮）
+
+**结论：72 条单元（行 328/328、分支 42/42 = 100%）+ 12 条 IT。** 第一轮已经把覆盖率做到 100%，
+这一轮只看"链的语义边界"，挖出两处：
+
+1. **支付成功之后的旁路节点失败，会把已收钱的库存回滚掉**。链是
+   `THEN(validate, price, IF(vip, vipDiscount, coupon), stock, payment, WHEN(notify, audit))`。
+   LiteFlow 的语义是"任一节点抛异常 → 整链失败 → 逆序调用已执行组件的 `rollback()`"。`notify` 现在只打日志，
+   所以线上不会炸；但它是给读者抄的样例，一旦换成真实短信/推送网关（超时是常态），就会出现：
+   钱已收、库存被 `StockComponent.rollback()` 还回去、接口报 500。用户重试 → 再扣一次库存、再付一次款。
+   修法两道闸：
+   ① `NotifyComponent` 显式声明为旁路节点，`try-catch` 全部 `RuntimeException`，只记 `context.markBypassFailed("notify")`
+   并 `log.error`，异常不再冒泡（旁路失败不是下单失败）；
+   ② `StockComponent.rollback()` 增加"不可逆点"守卫：`context.isPaid()` 为真时拒绝回滚并 `log.error`
+   （提示"需人工退款而不是放货"）。第二道闸不是给今天的 `notify` 用的，是兜住"以后有人往链尾加节点又忘了吞异常"。
+   为此 `OrderContext` 新增 `paid` 与 `bypassFailures`（`CopyOnWriteArrayList`，因为 `WHEN` 是真并行），
+   `PaymentComponent` 收款成功后 `markPaid()`，新增 `NotificationGateway`（`demo.notify.fail: false`，
+   置 true 即模拟网关不可达）。
+2. **`StockService.deduct` 不校验数量正负**。底层 `InMemoryStockRepository.deduct` 只判
+   `item.available() < quantity`：传 `-5` 时条件不成立，直接执行 `available - (-5)`，**库存凭空多 5 件**。
+   `ValidateComponent` 有 `quantity <= 0` 的拦截，但 `StockService` 是 public API，直接调用就绕过了。
+   在服务入口补 `quantity <= 0 → InvalidOrderException`。
+
+**一句话教训**：补偿不是"哪里失败就把之前做过的都撤回"。撤回只能撤到"不可逆点"为止——收款、发货之后
+只能走退款/冲正，不能把货还回库存池。这条和 `asura-statemachine` 4.6.17 的"状态落地 CAS"是同一类问题：
+**示例代码最容易缺的不是覆盖率，而是"多实例/多失败路径下还对不对"**。
+
+**新增/调整测试**：
+
+- `NotificationGatewayTest`（新，2）：正常发送不抛；`demo.notify.fail=true` 时抛出去交给调用方降级。
+- `NotifyComponentTest`（1 → 2）：正常不记降级；**网关抛异常时 `process()` 不抛、只记 `bypassFailures`**。
+- `StockComponentTest`（4 → 5）：**已支付后 `rollback()` 不还库存、`stockDeducted` 保持 true**（人工核对时能看出货没放）。
+- `PaymentComponentTest`：成功置 `paid=true`、拒付保持 `false`。
+- `StockServiceTest`（4 → 5）：0 / 负数直接拒，库存不变。
+- `OrderContextTest`（5 → 6）、`PricingServiceTest`：`paid`/`bypassFailures` 语义与快照；空白券码等同没传（补掉最后一条分支）。
+- `NotifyFailureIT`（新，1）：`@SpringBootTest(properties = "demo.notify.fail=true")`——下单成功、库存保持已扣、
+  `notify` 有留痕（是降级不是跳过）。
+
+**踩坑**：`@SpringBootTest(properties=...)` 会另起一个上下文（缓存键不同），本模块三个 IT 类各一份上下文，
+启动开销比链接口本身还大；能用单测钉住的行为（吞异常）不要都搬到 IT 里，IT 只留"整条链还算不算成功"这一条。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

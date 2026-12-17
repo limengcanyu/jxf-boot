@@ -69,6 +69,23 @@ class OrderContextTest {
     }
 
     @Test
+    @DisplayName("支付与旁路失败是两个独立标记：默认都没发生，旁路失败可多次记录且是快照")
+    void paymentAndBypassFlags() {
+        OrderContext context = new OrderContext("SO-1", "SKU-1", 1, false, null);
+
+        assertThat(context.isPaid()).isFalse();
+        assertThat(context.getBypassFailures()).isEmpty();
+
+        context.markPaid();
+        context.markBypassFailed("notify");
+        context.markBypassFailed("audit");
+
+        assertThat(context.isPaid()).isTrue();
+        assertThat(context.getBypassFailures()).containsExactly("notify", "audit");
+        assertThat(context.getBypassFailures()).isNotSameAs(context.getBypassFailures());
+    }
+
+    @Test
     @DisplayName("扣减标记默认 false：没扣过库存的订单回滚时不该还库存")
     void stockDeductedDefaultsToFalse() {
         OrderContext context = context();

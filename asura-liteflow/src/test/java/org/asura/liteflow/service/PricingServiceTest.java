@@ -46,6 +46,9 @@ class PricingServiceTest {
     void unknownCouponIsBadRequest() {
         assertThat(pricingService.couponDiscount(new BigDecimal("500.00"), null))
                 .isEqualByComparingTo("0");
+        // 空白券码与 null 同义：前端清空输入框后会传空串
+        assertThat(pricingService.couponDiscount(new BigDecimal("500.00"), "   "))
+                .isEqualByComparingTo("0");
         assertThatThrownBy(() -> pricingService.couponDiscount(new BigDecimal("500.00"), "FREE"))
                 .isInstanceOf(InvalidOrderException.class)
                 .hasMessageContaining("FREE");

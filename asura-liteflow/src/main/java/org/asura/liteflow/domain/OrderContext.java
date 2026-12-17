@@ -31,9 +31,17 @@ public class OrderContext {
     private BigDecimal payableAmount = BigDecimal.ZERO;
     /** 由 stock 组件写入，rollback 时读它决定要不要还库存 */
     private boolean stockDeducted;
+    /**
+     * 由 payment 组件在收款成功后写入。rollback 看到的它如果是 {@code true}，
+     * 说明钱已经收了，库存<b>不许</b>再还回去——否则会出现"钱收了、货却放出去"。
+     */
+    private boolean paid;
     private String skuName;
 
     private final List<String> executedNodes = new CopyOnWriteArrayList<>();
+
+    /** 支付之后才发生的旁路动作（通知、上报）失败记录：不影响成单，但要留痕可重试。 */
+    private final List<String> bypassFailures = new CopyOnWriteArrayList<>();
 
     public OrderContext(String orderNo, String skuId, int quantity, boolean vip, String couponCode) {
         this.orderNo = orderNo;
@@ -98,6 +106,26 @@ public class OrderContext {
 
     public void setStockDeducted(boolean stockDeducted) {
         this.stockDeducted = stockDeducted;
+    }
+
+    public boolean isPaid() {
+        return paid;
+    }
+
+    public void markPaid() {
+        this.paid = true;
+    }
+
+    /**
+     * 旁路动作失败：记下节点 id，不抛异常。用 {@link CopyOnWriteArrayList} 是因为
+     * {@code WHEN} 里的多个旁路节点是并行执行的。
+     */
+    public void markBypassFailed(String nodeId) {
+        bypassFailures.add(nodeId);
+    }
+
+    public List<String> getBypassFailures() {
+        return List.copyOf(bypassFailures);
     }
 
     public String getSkuName() {

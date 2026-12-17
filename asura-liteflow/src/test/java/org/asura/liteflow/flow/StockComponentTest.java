@@ -81,4 +81,19 @@ class StockComponentTest {
 
         assertThat(repository.find("SKU-1").orElseThrow().available()).isEqualTo(10);
     }
+
+    @Test
+    @DisplayName("已支付之后再回滚：库存不许还，否则钱收了货也放出去了")
+    void rollbackIsRefusedAfterPayment() {
+        OrderContext context = new OrderContext("SO-1", "SKU-1", 4, false, null);
+        withContext(context);
+        component.process();
+        context.markPaid();
+
+        component.rollback();
+
+        assertThat(repository.find("SKU-1").orElseThrow().available()).isEqualTo(6);
+        // 标记仍是 true：确实扣着货，人工核对时一眼能看出这单的货没放
+        assertThat(context.isStockDeducted()).isTrue();
+    }
 }

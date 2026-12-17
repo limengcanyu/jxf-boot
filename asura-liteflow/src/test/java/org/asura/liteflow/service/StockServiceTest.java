@@ -42,6 +42,18 @@ class StockServiceTest {
     }
 
     @Test
+    @DisplayName("数量为 0 或负数直接拒绝：底层是 available - quantity，负数量会把库存加回去")
+    void rejectsNonPositiveQuantity() {
+        assertThatThrownBy(() -> stockService.deduct("SKU-1", 0))
+                .isInstanceOf(InvalidOrderException.class)
+                .hasMessageContaining("大于 0");
+        assertThatThrownBy(() -> stockService.deduct("SKU-1", -5))
+                .isInstanceOf(InvalidOrderException.class);
+
+        assertThat(repository.find("SKU-1").orElseThrow().available()).isEqualTo(10);
+    }
+
+    @Test
     @DisplayName("扣减成功返回扣之前的快照（里面有单价，计价还要用）")
     void deductReturnsItemBeforeChange() {
         StockItem item = stockService.deduct("SKU-1", 4);

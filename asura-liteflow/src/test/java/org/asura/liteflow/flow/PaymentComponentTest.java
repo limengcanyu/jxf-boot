@@ -40,6 +40,8 @@ class PaymentComponentTest {
         component.process();
 
         assertThat(context.getExecutedNodes()).containsExactly("payment");
+        // 不可逆点：之后任何节点失败都不许回滚库存
+        assertThat(context.isPaid()).isTrue();
     }
 
     @Test
@@ -50,5 +52,7 @@ class PaymentComponentTest {
         assertThatThrownBy(() -> component.process())
                 .isInstanceOf(PaymentRejectedException.class);
         assertThat(context.getExecutedNodes()).isEmpty();
+        // 没收到钱，库存必须允许回滚
+        assertThat(context.isPaid()).isFalse();
     }
 }

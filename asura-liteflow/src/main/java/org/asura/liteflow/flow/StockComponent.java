@@ -38,6 +38,13 @@ public class StockComponent extends NodeComponent {
         if (!context.isStockDeducted()) {
             return;
         }
+        if (context.isPaid()) {
+            // 支付节点之后的节点再失败也不能走到"还库存"：钱已经收了，货必须留着。
+            // 这是补偿的第二道闸——第一道是旁路节点（notify/audit）自己吞异常。
+            log.error("支付已完成，禁止回滚库存 orderNo={} sku={} qty={}——需人工退款而不是放货",
+                    context.getOrderNo(), context.getSkuId(), context.getQuantity());
+            return;
+        }
         stockService.restore(context.getSkuId(), context.getQuantity());
         context.setStockDeducted(false);
         log.warn("链路失败，库存已回滚 orderNo={} sku={} qty={}",
