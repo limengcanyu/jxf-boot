@@ -5,6 +5,7 @@ import org.asura.modulith.structure.shared.exception.UserNotFoundException;
 import org.asura.modulith.structure.user.api.UserApi;
 import org.asura.modulith.structure.user.dto.RegisterUserRequest;
 import org.asura.modulith.structure.user.dto.UserView;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,7 +32,14 @@ public class UserService implements UserApi {
         String displayName = request.displayName() == null || request.displayName().isBlank()
                 ? request.username()
                 : request.displayName();
-        long id = repository.insert(request.username(), displayName);
+        long id;
+        try {
+            id = repository.insert(request.username(), displayName);
+        } catch (DuplicateKeyException e) {
+            // countByUsername 与 insert 之间不是原子的：两个并发注册都查到 0，数据库唯一键只放一个过。
+            // 不接这个异常的话，重名请求会变成 500，而调用方看到的应该是 409。
+            throw new DuplicateUsernameException(request.username());
+        }
         return repository.findById(id).map(UserView::from)
                 .orElseThrow(() -> new IllegalStateException("刚插入的用户查不到，事务隔离级别有问题"));
     }

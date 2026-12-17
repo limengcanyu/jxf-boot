@@ -4469,6 +4469,30 @@ IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontai
 拿 `RISK_THRESHOLD` 做判断），属于演示代码里的死代码，是删是接还没定；`TemporalConfig` 的
 `WorkflowServiceStubs.newInstance()` 硬编码 `localhost:7233`，没有可配置项，部署到哪都要改代码。
 
+### 4.6.22 asura-modulith-structure：并发注册、负数库存与"事件不丢≠自动重投"（第二轮）
+
+**结论：59 条单元（行 215/215、分支 26/26 = 100%）+ 15 条 IT。** 第一轮把模块边界（`verify()` + 依赖方向）
+和事件链路测满了；第二轮专门盯"边界之外的那些前提"——条件判断、唯一约束、重试语义，三处都不太对：
+
+1. **同名并发注册会 500。** `UserService.register` 是"先 `countByUsername` 再 `insert`"，两个请求同时查到 0
+   就会同时插；`app_user.username` 有唯一索引，第二个抛 `DuplicateKeyException`，而 `ApiExceptionHandler`
+   只认业务异常、没有 `Exception` 兜底，于是 500。改成 catch 后重新抛 `DuplicateUsernameException`（409）。
+   `UserRepositoryIT` 补了一条"同名第二次插入必抛"——它是这个 catch 前提的证明，缺了它，catch 就是凭空的。
+2. **数量为负会把库存加上去。** `InventoryRepository.decrease` 的条件是 `stock >= :quantity`，负数时恒成立，
+   `stock = stock - (-5)` 让库存凭空多出来。HTTP 层有 `@Min(1)` 挡着，但 `StockReservationListener` 直接吃
+   事件里的数量，服务层不能假设上游校验过。SQL 补 `AND :quantity > 0`，返回 0 行走"库存不足"分支，
+   订单被拒、事件不卡住。`InventoryRepositoryIT` 用真库锁死（`-5` 和 `0` 都不动库存）。
+   这类"少一个条件就反着来"的 SQL 只能靠真库 IT 发现，mock 的 `decrease` 返回什么是测试自己写的。
+3. **注释在撒谎：事件不会自动重投。** `StockReservationListener` 的 Javadoc 原来写"商品被补上后自动重试成功，
+   不用人工补数据"，README 也写着"商品补录后可由重投机制补处理"。实际 Spring Modulith 只把失败事件标成
+   `FAILED` 留在 `event_publication`，不会自己再试——要么手动 republish，要么开 `republish-outstanding-events-on-restart`，
+   要么自己写扫描任务。注释与 README 都已改成这个口径。测试方法名 `missingProductKeepsOrderPendingAndEventFailedForRetry`
+   保留（它确实证明了"可被重投"），但在文档里点明别读成"会自动重投"。
+
+**没动的**：`InventoryService.require` 先查 `stock` 再查 `name`，两次往返、中间还有"商品被删"的窗口，
+可以并成一条 SQL，但它只在查询接口上、收益太小，留给后续；`OrderService.place` 插完单又 `require(orderId)`
+回查一次，同理。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

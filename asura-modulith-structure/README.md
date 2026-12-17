@@ -149,7 +149,7 @@ order.OrderSettlementListener
 2. **结果事件必须在监听器自己的事务里发布**。`@ApplicationModuleListener` 自带 `REQUIRES_NEW`，所以监听器内发布的下游事件同样会被注册表记录。
 3. **状态迁移用 `WHERE status = 'PENDING'` 兜底**。同一订单收到重复的 `StockReservedEvent` 时第二次 `UPDATE` 影响 0 行，状态不会从 REJECTED 被改回 CONFIRMED。日志会打出 `订单 N 不在 PENDING 状态，忽略…`。
 
-失败时不回滚、不丢事件：监听器抛异常 → 该事件在 `event_publication` 里被标成 `FAILED`，订单停在 PENDING。商品补录后可由重投机制补处理。`OrderFlowIT.missingProductKeepsOrderPendingAndEventFailedForRetry` 就是锁这条语义的。
+失败时不回滚、不丢事件：监听器抛异常 → 该事件在 `event_publication` 里被标成 `FAILED`，订单停在 PENDING。**但 Modulith 不会自动重投**——商品补录后要么手动 republish，要么开 `republish-outstanding-events-on-restart`（重启时补投），要么自己写定时任务扫 `FAILED`。`OrderFlowIT.missingProductKeepsOrderPendingAndEventFailedForRetry` 锁的就是"停在 FAILED、订单仍 PENDING"这条语义，别在注释里写成"会自动重试"。
 
 ## 6. 容易踩的坑
 
@@ -159,15 +159,18 @@ order.OrderSettlementListener
 - **别把实体当事件载荷**。事件会被序列化进 `event_publication`（`SERIALIZED_EVENT` 是 `VARCHAR(4000)`），字段一大就写不进去；而且事件是跨模块契约，加字段等于改别人的编译依赖。本模块的事件只有 id 和几个标量。
 - **`ApplicationModules.of(...)` 的种子类决定扫描根**。放错到别的包会扫出空模块列表，测试"通过"但什么也没校验。
 - **返回值用 `202` + 独立查询**。想在 `POST` 响应里直接给出 CONFIRMED 就得同步等事件，等于把异步链路又拽回同步。
+- **"先 count 再 insert"挡不住并发重名**。`UserService.register` 先 `countByUsername` 再插，两个并发请求会同时查到 0，最后靠 `app_user.username` 的唯一索引只放一个过——不接 `DuplicateKeyException` 的话第二个请求就是 500，而它应该是 409。`UserRepositoryIT` 里那条"同名第二次插入必抛"是这个 catch 成立的前提。
+- **数量为负会把库存加上去**。`decrease` 的条件是 `stock >= :quantity`，负数时恒成立，`stock = stock - (-5)` 反而让库存变多。HTTP 层有 `@Min(1)` 但事件监听器直接收数量，所以 SQL 里补了 `:quantity > 0`；`InventoryRepositoryIT` 用真库锁这条。
+- **"事件在 `event_publication` 里"不等于"会自动重投"**。见上一节，失败事件只是被标 `FAILED` 躺着，补数据不会让它自己跑起来。
 
 ## 7. 测试
 
 ```bash
-# 单元 57 条（不连库、不启完整上下文），行覆盖 212/212 = 100%
+# 单元 59 条（不连库、不启完整上下文），行覆盖 215/215 = 100%、分支 26/26 = 100%
 mvn -B -pl asura-modulith-structure -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 13 条（Testcontainers 起真实 MySQL 8.4）
-mvn -B -pl asura-modulith-structure -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+# 集成 15 条（Testcontainers 起真实 MySQL 8.4），IT 归 failsafe，必须在 integration profile 下 verify
+mvn -B -pl asura-modulith-structure -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pcoverage,integration
 
 # 跑完清测试容器（只清 Testcontainers 标签，不动自己的库）
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
@@ -175,11 +178,11 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 
 - 单元 `ModulithArchitectureTest`（5）：`verify()`、模块清单恰好四个、`shared` 为 OPEN、`order` 依赖 `user` 且不依赖 `inventory`、`inventory` 不依赖 `order`。不启 Spring。
 - 单元 `OrderRepositoryTest` / `UserRepositoryTest` / `InventoryRepositoryTest`：钉 SQL 的参数绑定、主键回填、列映射顺序，以及"计数为 null 不能当 1"这类异常数据下的坑。
-- 单元 `StockReservationListenerTest`（3）：扣减成功回"已锁定"、不足回"缺多少"、商品不存在必须把异常抛出去（事件才会停在注册表等重投）。
+- 单元 `StockReservationListenerTest`（3）：扣减成功回"已锁定"、不足回"缺多少"、商品不存在必须把异常抛出去（事件才会被标 `FAILED` 留在表里，等人工重投）。
 - 集成 `OrderFlowIT`（4）：202 → CONFIRMED、库存真的减 2、注册表清空；下单人不存在 404 且不留订单；`quantity=0` 400；商品不存在时事件停在 `FAILED`、订单仍 PENDING。
 - 集成 `OrderRejectedIT`（2）：库存 0 被拒绝且给出可读原因；超量下单不把库存扣成负数。
-- 集成 `InventoryRepositoryIT`（3）/ `UserRepositoryIT`（4）：仓储 SQL 在真库上的行为——`stock >= :quantity`
-  条件真的挡住超扣、自增主键真的能取回、查不到时返回空 Optional。
+- 集成 `InventoryRepositoryIT`（4）/ `UserRepositoryIT`（5）：仓储 SQL 在真库上的行为——`stock >= :quantity`
+  条件真的挡住超扣、数量为 0/负数时库存不被反向加回、自增主键真的能取回、同名插入真的被唯一键挡住、查不到时返回空 Optional。
 
 集成测试都用 `Wait.until` 轮询数据库等事件落地，**没有 `Thread.sleep`**。所有 IT 共用一个 Testcontainers 实例，
 商品/用户名一律带随机后缀现场造，写死 1 号商品或 `alice` 会和别的用例撞。

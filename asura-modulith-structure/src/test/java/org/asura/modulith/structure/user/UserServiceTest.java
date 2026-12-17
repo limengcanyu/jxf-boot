@@ -6,6 +6,7 @@ import org.asura.modulith.structure.user.dto.RegisterUserRequest;
 import org.asura.modulith.structure.user.dto.UserView;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
 
 import java.util.Optional;
 
@@ -37,6 +38,18 @@ class UserServiceTest {
                 .isInstanceOf(DuplicateUsernameException.class)
                 .hasMessageContaining("alice");
         verify(repository, never()).insert(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("并发注册同名：唯一键冲突翻译成 409，而不是 500")
+    void concurrentDuplicateInsertIsMappedToConflict() {
+        when(repository.countByUsername("alice")).thenReturn(0);
+        // 两个请求都查到 0，随后数据库唯一键只放一个过——这时 insert 抛的是 DuplicateKeyException
+        when(repository.insert("alice", "alice")).thenThrow(new DuplicateKeyException("uk_username"));
+
+        assertThatThrownBy(() -> service.register(new RegisterUserRequest("alice", null)))
+                .isInstanceOf(DuplicateUsernameException.class)
+                .hasMessageContaining("alice");
     }
 
     @Test

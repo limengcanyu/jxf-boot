@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
@@ -13,6 +14,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 用户表访问，跑真实 MySQL（Testcontainers）。
@@ -61,6 +63,18 @@ class UserRepositoryIT extends AbstractMySQLIntegrationTest {
         assertThat(secondId).isNotEqualTo(firstId);
         assertThat(repository.countByUsername(first)).isEqualTo(1);
         assertThat(repository.countByUsername(second)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("同名第二次插入被唯一键挡住，抛 DuplicateKeyException")
+    void duplicateUsernameIsRejectedByDatabase() {
+        String username = "dup-" + System.nanoTime();
+        repository.insert(username, "第一个");
+
+        // UserService 的"先 count 再 insert"在并发下会失效，这条是那个 catch 成立的前提
+        assertThatThrownBy(() -> repository.insert(username, "第二个"))
+                .isInstanceOf(DuplicateKeyException.class);
+        assertThat(repository.countByUsername(username)).isEqualTo(1);
     }
 
     @Test

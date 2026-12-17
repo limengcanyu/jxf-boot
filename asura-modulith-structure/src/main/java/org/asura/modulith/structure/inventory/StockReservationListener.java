@@ -13,8 +13,9 @@ import org.springframework.stereotype.Component;
 /**
  * 收到下单事件后扣库存，并回发结果。
  * <p>
- * 抛异常（例如商品不存在）时事件会停在发布注册表里等重投——商品被补上后自动重试成功，
- * 不用人工补数据。这是"事件不丢"的实际价值，而不只是一个名词。
+ * 抛异常（例如商品不存在）时不会丢事件：Spring Modulith 会把它标成 {@code FAILED} 留在
+ * {@code event_publication} 表里。<b>但它不会自动重投</b>——需要人工触发 republish（或者接一个
+ * 定时扫描 FAILED 的补偿任务），补好商品数据之后再投一次才会成功。别把"事件在表里"当成"马上会自愈"。
  */
 @Component
 public class StockReservationListener {

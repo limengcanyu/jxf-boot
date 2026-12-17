@@ -67,6 +67,17 @@ class InventoryRepositoryIT extends AbstractMySQLIntegrationTest {
     }
 
     @Test
+    @DisplayName("数量为 0 或负数：影响 0 行，库存不会被反向加回去")
+    void decreaseWithNonPositiveQuantityChangesNothing() {
+        // 没有 `:quantity > 0` 时，stock >= -5 恒成立，UPDATE 会让库存从 5 变成 10
+        assertThat(repository.decrease(PRODUCT_OK, -5)).isZero();
+        assertThat(repository.findStock(PRODUCT_OK)).contains(5);
+
+        assertThat(repository.decrease(PRODUCT_OK, 0)).isZero();
+        assertThat(repository.findStock(PRODUCT_OK)).contains(5);
+    }
+
+    @Test
     @DisplayName("stock 与 name 分别查，缺字段时返回空 Optional")
     void findStockAndName() {
         assertThat(repository.findStock(PRODUCT_OK)).contains(5);

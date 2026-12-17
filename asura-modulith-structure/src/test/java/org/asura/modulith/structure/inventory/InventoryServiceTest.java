@@ -47,6 +47,19 @@ class InventoryServiceTest {
     }
 
     @Test
+    @DisplayName("数量非正：按库存不足处理，不会让库存反向增加")
+    void nonPositiveQuantityIsTreatedAsUnavailable() {
+        // 数据库层用 quantity > 0 兜底，这里只保证服务层不会把 0 行更新当成"成功"
+        when(repository.decrease(1L, -5)).thenReturn(0);
+        when(repository.findStock(1L)).thenReturn(Optional.of(3));
+
+        StockReservation result = service.tryReserve(1L, -5);
+
+        assertThat(result.reserved()).isFalse();
+        assertThat(result.available()).isEqualTo(3);
+    }
+
+    @Test
     @DisplayName("扣减失败且商品不存在，才是异常情况")
     void reserveMissingProduct() {
         when(repository.decrease(99L, 1)).thenReturn(0);
