@@ -64,7 +64,8 @@ class UserApiIT extends AbstractMySQLIntegrationTest {
                 {"userId":"%s","shippingAddress":%s,"items":[{"productId":"p3","quantity":1}]}"""
                 .formatted(userId, ADDRESS));
 
-        assertThat(response.status()).isEqualTo(404);
+        // 409 而不是 404：账号存在，只是此刻不允许下单
+        assertThat(response.status()).isEqualTo(409);
         assertThat(response.text("detail")).contains("已禁用");
 
         assertThat(api.post("/api/users/" + userId + "/enable").json().get("enabled").asBoolean()).isTrue();

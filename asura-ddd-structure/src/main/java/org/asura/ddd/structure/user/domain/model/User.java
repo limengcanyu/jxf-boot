@@ -1,7 +1,7 @@
 package org.asura.ddd.structure.user.domain.model;
 
 import org.asura.ddd.structure.shared.exception.BadRequestException;
-import org.asura.ddd.structure.user.domain.exception.UserNotFoundException;
+import org.asura.ddd.structure.shared.exception.ConflictException;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -81,10 +81,16 @@ public class User {
         this.updatedAt = Instant.now();
     }
 
-    /** 下单等场景要求账号可用：被禁用的账号仍可查询，但不能继续产生新业务。 */
+    /**
+     * 下单等场景要求账号可用：被禁用的账号仍可查询，但不能继续产生新业务。
+     *
+     * <p>这里必须是 409（状态冲突）而不是 404：账号是真的存在，只是此刻不允许下单。
+     * 曾经抛的是 {@code UserNotFoundException}，于是"被禁用的用户下单"在客户端看起来像
+     * "用户不存在"，前端会把用户踢去重新注册——一个错误的、无法自救的引导。
+     */
     public void requireEnabled() {
         if (!enabled) {
-            throw new UserNotFoundException(id + "（账号已禁用）");
+            throw new ConflictException("账号已禁用，不能继续下单：" + id);
         }
     }
 

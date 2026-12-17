@@ -7,6 +7,7 @@ import org.asura.ddd.structure.inventory.domain.model.Inventory;
 import org.asura.ddd.structure.inventory.domain.repository.InventoryRepository;
 import org.asura.ddd.structure.shared.exception.ConflictException;
 import org.asura.ddd.structure.shared.model.PageResult;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,7 +33,13 @@ public class InventoryService implements InventoryApi {
         });
         Inventory inventory = Inventory.create(command.productId(), command.productName(),
                 command.unitPrice(), command.quantity());
-        return inventoryRepository.save(inventory);
+        try {
+            return inventoryRepository.save(inventory);
+        } catch (DuplicateKeyException e) {
+            // 上面的 findByProductId 与 insert 之间有窗口：并发建档时唯一索引只放一个过，
+            // 不接住这个异常，第二个请求就是 500（product_id 上有 UNIQUE）。
+            throw new ConflictException("该商品已有库存记录：" + command.productId());
+        }
     }
 
     @Transactional

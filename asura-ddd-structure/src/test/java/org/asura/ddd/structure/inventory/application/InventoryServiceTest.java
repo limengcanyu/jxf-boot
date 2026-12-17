@@ -10,6 +10,7 @@ import org.asura.ddd.structure.shared.exception.ConflictException;
 import org.asura.ddd.structure.shared.model.PageResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
 import org.mockito.ArgumentCaptor;
 
 import java.math.BigDecimal;
@@ -23,6 +24,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 
 /**
@@ -38,6 +40,19 @@ class InventoryServiceTest {
         repository = mock(InventoryRepository.class);
         service = new InventoryService(repository);
         when(repository.save(any(Inventory.class))).thenAnswer(invocation -> invocation.getArgument(0));
+    }
+
+    @Test
+    void concurrentCreateOnSameProductIsMappedToConflict() {
+        when(repository.findByProductId("p9")).thenReturn(Optional.empty());
+        // 两个请求都查到"没有"，唯一索引只放一个过
+        doThrow(new DuplicateKeyException("Duplicate entry 'p9' for key 't_inventory.product_id'"))
+                .when(repository).save(any(Inventory.class));
+
+        assertThatThrownBy(() -> service.create(new CreateStockCommand("p9", "机械键盘",
+                new BigDecimal("399.00"), 5)))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("p9");
     }
 
     @Test

@@ -906,7 +906,7 @@
   `FAILED` 躺在表里，不自动重投，断言点在"订单仍 PENDING、库存没动"上；写 `*ForRetry` 这类方法名时
   要清楚它锁的是"能被重投"而不是"会自动重投"。仓储 IT 适合锁这种"条件少了就会反着来"的 SQL：
   `stock >= :quantity` 少了 `:quantity > 0`，负数下单会把库存加上去，mock 单测永远发现不了。
-- `asura-ddd-structure`：已整改完成，116 条单元（行覆盖 100%）+ `OrderFlowIT`（7 条）+ `UserApiIT`（6 条，
+- `asura-ddd-structure`：已整改完成（第二轮，1.3.0），127 条单元（行 724/724、分支 132/132，均 100%）+ `OrderFlowIT`（7 条）+ `UserApiIT`（6 条，
   跑在 Testcontainers 起的真实 MySQL 上），可作为"分层聚合"的参考样例：领域测试直接 `new` 聚合，
   不启 Spring（这也是判断"分层是否真的分层"的最快办法——领域类一旦 `@Autowired` 就测不动了）；
   IT 走真实 HTTP，但**每条用例建自己的商品**（`k1`..`k7`）而不是用 `@TestMethodOrder` 串场，

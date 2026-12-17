@@ -154,11 +154,21 @@ inventoryApi.reserve(pid, qty);                                // 占用；不�
   现在只处理三类领域异常，其余交给 `ResponseEntityExceptionHandler` 的默认实现。
 - Boot 4 的 Jackson 3 默认 `FAIL_ON_NULL_FOR_PRIMITIVES`，请求体字段一律包装类型 + `@NotNull`，
   否则缺字段时抛的是反序列化异常，错误信息离真实原因很远。
+- **"业务上不允许"别用 404**。`User.requireEnabled()` 原来抛 `UserNotFoundException`，
+  于是"被禁用的人下单"返回 404，客户端看起来像"这个人不存在"，前端会把他踢去重新注册——一个错误且无法自救的引导。
+  现在抛 `ConflictException`（409）：账号是真的，只是此刻不让下单。判断口径：**资源存不存在用 404，存在但状态不允许用 409。**
+- **"先查后插"挡不住并发，唯一索引才是最后一道闸**。`register`/`create` 都是先 `findByXxx` 再 `insert`，
+  两个并发请求都查到"不存在"，唯一索引只放一个过，另一个抛 `DuplicateKeyException`；
+  而 `ApiExceptionHandler` 刻意没有 `Exception` 兜底，不翻译就是 500。三处（注册、改资料、建库存）都接住了，
+  按 MySQL 报错里的索引名（`t_user.email` / `t_user.username`）翻回对应的 409。
+- **别用"删了再插"实现聚合更新**。`OrderRepositoryImpl.save` 原来每次保存都 `delete` 全部订单行再全量 `insert`，
+  于是每次状态流转（confirm/pay/ship/complete）都白重写一遍明细：写放大，而且订单行会短暂消失——
+  审计表、CDC 订阅方、只读从库都会看到一次"明细被删了"。订单行只在下单时写一次，之后只改主表。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（116 条，不启 Spring、秒级）——行覆盖 714/714 = 100%
+# 单元测试（127 条，不启 Spring、秒级）——行覆盖 724/724 = 100%，分支 132/132 = 100%
 mvn -B -pl asura-ddd-structure -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（13 条，Testcontainers 起真实 MySQL 8.4，约 30 秒）
@@ -168,18 +178,21 @@ mvn -B -pl asura-ddd-structure -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTest
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-- `OrderTest`（12）——聚合状态机、总价计算、订单行与地址校验，纯 `new`，不启 Spring。
-- `InventoryTest`（10）——占用/释放/发货三件套的边界：超量占用、超量释放、0 数量。
-- `UserTest`（10）——值对象校验（用户名、邮箱、手机号）与"禁用后不能过 active 检查"。
-- `*ServiceTest`（8/7/7）——应用层编排：跨模块调用顺序、事务失败即不落库、409/404 分支。
-- `*RepositoryImplTest`（6/8/8）——仓储的插入/更新分流与乐观锁影响 0 行转 409。
+- `OrderTest`（15）——聚合状态机、总价计算、订单行与地址校验，纯 `new`，不启 Spring；null 入参也走一遍，
+  确保 `x == null || x.isBlank()` 的前半边被真的执行过。
+- `InventoryTest`（11）——占用/释放/发货三件套的边界：超量占用、超量释放、0 数量、null 入参。
+- `UserTest`（13）——值对象校验（用户名、邮箱、手机号、邮编）、null 入参与"禁用后不能过 active 检查"。
+- `*ServiceTest`（9/7/10）——应用层编排：跨模块调用顺序、事务失败即不落库、409/404 分支，
+  以及"先查后插"被唯一索引打断时翻成 409 而不是 500。
+- `*RepositoryImplTest`（6/8/8）——仓储的插入/更新分流、乐观锁影响 0 行转 409，
+  以及"订单行只在下单时写一次"（`verify(orderItemMapper, never()).delete(any())`）。
 - `*ControllerTest`（4/4/4）——请求体到命令的翻译、视图字段（含 `available`、`subtotal`）。
 - `*ConverterTest` + `*EntityTest`——主从表字段互转一个不丢。
 - `ApiExceptionHandlerTest`（6）——四类领域异常与校验错误的状态码。
 - `OrderFlowIT`（7）——真实 HTTP：下单占库存、发货扣减、取消退回、库存不足 409、商品/用户不存在 404、
   数量 0 被参数校验拦下（400）、按用户分页查询。
 - `UserApiIT`（6）——注册 201、用户名/邮箱重复 409、非法邮箱 400、未知用户 404、
-  **禁用后下单 404**（跨上下文校验真的生效）、改资料生效。
+  **禁用后下单 409**（跨上下文校验真的生效，且"账号存在但不允许下单"必须与"用户不存在"分开）、改资料生效。
 
 集成测试**不用 `@TestMethodOrder` 串场**：每条用例建自己的商品（`k1`..`k7`），
 顺序打乱、单跑一条都成立。
@@ -193,3 +206,4 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 5. 异常映射是否还有 `Exception.class` 兜底？有没有把 404/405 变成 500。
 6. `application` 层是否泄漏了 `IPage`、`ApiResponse` 这类框架/协议对象。
 7. 订单金额是否由服务端计算？请求体里出现金额字段就要问一句为什么。
+8. 状态类拒绝是否用了 409（禁用账号下单、库存不足、状态跳级、乐观锁冲突），而不是混进 404/400。

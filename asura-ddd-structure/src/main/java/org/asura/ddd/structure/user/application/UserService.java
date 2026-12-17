@@ -7,6 +7,7 @@ import org.asura.ddd.structure.user.domain.exception.DuplicateAccountException;
 import org.asura.ddd.structure.user.domain.exception.UserNotFoundException;
 import org.asura.ddd.structure.user.domain.model.User;
 import org.asura.ddd.structure.user.domain.repository.UserRepository;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,7 +38,13 @@ public class UserService implements UserApi {
             throw new DuplicateAccountException("邮箱", command.email());
         }
         User user = User.register(command.username(), command.email(), command.phoneNumber(), command.address());
-        return userRepository.save(user);
+        try {
+            return userRepository.save(user);
+        } catch (DuplicateKeyException e) {
+            // 上面两个 findByXxx 与 insert 之间有窗口：并发注册都查到"不存在"，
+            // 唯一索引只放一个过，另一个会落成 500。按冲突的索引名翻回对应的 409。
+            throw duplicateAccount(e, command.username(), command.email());
+        }
     }
 
     @Transactional
@@ -49,7 +56,12 @@ public class UserService implements UserApi {
                     throw new DuplicateAccountException("邮箱", command.email());
                 });
         user.updateProfile(command.email(), command.phoneNumber(), command.address());
-        return userRepository.save(user);
+        try {
+            return userRepository.save(user);
+        } catch (DuplicateKeyException e) {
+            // 同一窗口：另一个人刚好把邮箱改成同一个
+            throw new DuplicateAccountException("邮箱", command.email());
+        }
     }
 
     @Transactional
@@ -66,6 +78,18 @@ public class UserService implements UserApi {
     @Transactional(readOnly = true)
     public User require(String userId) {
         return userRepository.findById(userId).orElseThrow(() -> new UserNotFoundException(userId));
+    }
+
+    /**
+     * MySQL 的唯一键冲突消息形如 {@code Duplicate entry 'alice' for key 't_user.email'}，
+     * 索引名就是列名，据此判断撞的是哪一个。别去解析 entry 里的值——它可能被截断。
+     */
+    private static DuplicateAccountException duplicateAccount(DuplicateKeyException e, String username, String email) {
+        String message = String.valueOf(e.getMessage());
+        if (message.contains("email")) {
+            return new DuplicateAccountException("邮箱", email);
+        }
+        return new DuplicateAccountException("用户名", username);
     }
 
     @Override

@@ -8,8 +8,10 @@ import org.asura.ddd.structure.user.domain.model.Address;
 import org.asura.ddd.structure.user.domain.model.PhoneNumber;
 import org.asura.ddd.structure.user.domain.model.User;
 import org.asura.ddd.structure.user.domain.repository.UserRepository;
+import org.asura.ddd.structure.shared.exception.ConflictException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
 
 import java.time.Instant;
 import java.util.Optional;
@@ -22,6 +24,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doThrow;
 
 /**
  * 用户应用服务：唯一性检查、资料更新、启停用，以及"禁用账号不能下单"这个对外契约。
@@ -119,11 +122,50 @@ class UserServiceTest {
                 Instant.parse("2026-01-01T00:00:00Z"), Instant.parse("2026-01-01T00:00:00Z"));
         when(repository.findById("u1")).thenReturn(Optional.of(disabled));
         assertThatThrownBy(() -> service.requireActive("u1"))
-                .isInstanceOf(UserNotFoundException.class)
+                .isInstanceOf(ConflictException.class)
                 .hasMessageContaining("账号已禁用");
 
         when(repository.findById("u1")).thenReturn(Optional.of(existing()));
         assertThatCode(() -> service.requireActive("u1")).doesNotThrowAnyException();
+    }
+
+    @Test
+    void concurrentRegisterOnUsernameIsMappedToConflict() {
+        when(repository.findByUsername("alice")).thenReturn(Optional.empty());
+        when(repository.findByEmail("alice@example.com")).thenReturn(Optional.empty());
+        // 两个请求都查到"不存在"，唯一索引只放一个过
+        doThrow(new DuplicateKeyException("Duplicate entry 'alice' for key 't_user.username'"))
+                .when(repository).save(any(User.class));
+
+        assertThatThrownBy(() -> service.register(command("alice", "alice@example.com")))
+                .isInstanceOf(DuplicateAccountException.class)
+                .hasMessageContaining("用户名");
+    }
+
+    @Test
+    void concurrentRegisterOnEmailIsMappedToConflict() {
+        when(repository.findByUsername("bob")).thenReturn(Optional.empty());
+        when(repository.findByEmail("bob@example.com")).thenReturn(Optional.empty());
+        doThrow(new DuplicateKeyException("Duplicate entry 'bob@example.com' for key 't_user.email'"))
+                .when(repository).save(any(User.class));
+
+        assertThatThrownBy(() -> service.register(command("bob", "bob@example.com")))
+                .isInstanceOf(DuplicateAccountException.class)
+                .hasMessageContaining("邮箱");
+    }
+
+    @Test
+    void concurrentProfileEmailChangeIsMappedToConflict() {
+        when(repository.findById("u1")).thenReturn(Optional.of(existing()));
+        when(repository.findByEmail("new@example.com")).thenReturn(Optional.empty());
+        // 查的时候还没人占用，写的瞬间被别人抢走
+        doThrow(new DuplicateKeyException("Duplicate entry 'new@example.com' for key 't_user.email'"))
+                .when(repository).save(any(User.class));
+
+        assertThatThrownBy(() -> service.updateProfile("u1",
+                new UpdateUserProfileCommand("new@example.com", PhoneNumber.ofChina("13800138000"), ADDRESS)))
+                .isInstanceOf(DuplicateAccountException.class)
+                .hasMessageContaining("邮箱");
     }
 
     private static RegisterUserCommand command(String username, String email) {

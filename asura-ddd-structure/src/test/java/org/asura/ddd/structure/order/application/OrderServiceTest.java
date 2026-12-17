@@ -72,11 +72,13 @@ class OrderServiceTest {
 
     @Test
     void placeStopsWhenUserIsNotActive() {
-        org.mockito.Mockito.doThrow(new org.asura.ddd.structure.user.domain.exception.UserNotFoundException("u1"))
+        // 禁用账号下单是 409 而不是 404：用户是存在的，只是不允许下单
+        org.mockito.Mockito.doThrow(new org.asura.ddd.structure.shared.exception.ConflictException("账号已禁用，不能继续下单：u1"))
                 .when(userApi).requireActive("u1");
 
         assertThatThrownBy(() -> service.place(command("u1", new OrderLineCommand("p1", 1))))
-                .isInstanceOf(org.asura.ddd.structure.user.domain.exception.UserNotFoundException.class);
+                .isInstanceOf(org.asura.ddd.structure.shared.exception.ConflictException.class)
+                .hasMessageContaining("已禁用");
         verify(inventoryApi, never()).reserve(any(), org.mockito.ArgumentMatchers.anyInt());
         verify(repository, never()).save(any());
     }

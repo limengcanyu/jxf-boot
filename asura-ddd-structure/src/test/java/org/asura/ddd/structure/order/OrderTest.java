@@ -164,6 +164,41 @@ class OrderTest {
                 .hasMessageContaining("邮编应为 6 位数字");
     }
 
+    @Test
+    void orderItemRejectsNullFieldsBeforeLookingAtFormat() {
+        assertThatThrownBy(() -> OrderItem.create(null, "机械键盘", BigDecimal.ONE, 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("商品 ID");
+        assertThatThrownBy(() -> OrderItem.create("p1", null, BigDecimal.ONE, 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("商品名称");
+        assertThatThrownBy(() -> OrderItem.create("p1", "机械键盘", null, 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("单价");
+    }
+
+    @Test
+    void placeRejectsNullUserAndNullItems() {
+        List<OrderItem> items = List.of(OrderItem.create("p1", "机械键盘", BigDecimal.ONE, 1));
+
+        assertThatThrownBy(() -> Order.place(null, ADDRESS, items))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("下单人");
+        assertThatThrownBy(() -> Order.place("u1", ADDRESS, null))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("至少要有一个商品");
+        assertThatThrownBy(() -> Order.place("u1", ADDRESS, List.of()))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("至少要有一个商品");
+    }
+
+    @Test
+    void shippingAddressRejectsNullText() {
+        assertThatThrownBy(() -> new ShippingAddress(null, "杭州市", "西湖区", "文三路 100 号", "310000"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("省份不能为空");
+    }
+
     private Order newOrder() {
         return Order.place("u1", ADDRESS,
                 List.of(OrderItem.create("p1", "机械键盘", new BigDecimal("399.00"), 2)));

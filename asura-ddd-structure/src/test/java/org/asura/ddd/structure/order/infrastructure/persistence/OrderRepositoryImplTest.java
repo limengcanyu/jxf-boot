@@ -61,14 +61,15 @@ class OrderRepositoryImplTest {
     }
 
     @Test
-    void saveInsertsOrderAndRewritesItems() {
+    void saveInsertsOrderAndItemsOnlyOnce() {
         when(orderMapper.selectById("o1")).thenReturn(null);
 
         repository.save(order());
 
         verify(orderMapper).insert(any(OrderEntity.class));
-        verify(orderItemMapper).delete(any());
-        verify(orderItemMapper).insert(any(OrderItemEntity.class));
+        verify(orderItemMapper, times(1)).insert(any(OrderItemEntity.class));
+        // 订单行只在下单时写一次：删了再插的写法会让每次状态流转都重写一遍明细
+        verify(orderItemMapper, never()).delete(any());
     }
 
     @Test

@@ -50,15 +50,16 @@ public class OrderRepositoryImpl implements OrderRepository {
         OrderEntity existing = orderMapper.selectById(order.id());
         if (existing == null) {
             orderMapper.insert(OrderConverter.toNewEntity(order));
-        } else {
-            OrderConverter.copy(order, existing);
-            if (orderMapper.updateById(existing) == 0) {
-                throw new ConflictException("订单已被并发修改，请重试：" + order.id());
-            }
+            // 订单行只在下单时写一次。原先这里是"每次 save 都 delete 再全量 insert"，
+            // 于是每次状态流转（confirm/pay/ship/complete）都白白重写一遍明细：
+            // 写放大不说，还会让订单行短暂消失——审计、CDC 订阅方都会看到一次"明细被删了"。
+            order.items().forEach(item -> orderItemMapper.insert(OrderConverter.toItemEntity(order.id(), item)));
+            return order;
         }
-        // 订单行在下单时一次成型、之后不再增删，整体重写比逐行 diff 简单且不会漏
-        orderItemMapper.delete(Wrappers.<OrderItemEntity>lambdaQuery().eq(OrderItemEntity::getOrderId, order.id()));
-        order.items().forEach(item -> orderItemMapper.insert(OrderConverter.toItemEntity(order.id(), item)));
+        OrderConverter.copy(order, existing);
+        if (orderMapper.updateById(existing) == 0) {
+            throw new ConflictException("订单已被并发修改，请重试：" + order.id());
+        }
         return order;
     }
 

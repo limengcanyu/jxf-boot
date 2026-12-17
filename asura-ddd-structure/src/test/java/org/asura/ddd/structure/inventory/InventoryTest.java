@@ -133,6 +133,19 @@ class InventoryTest {
         assertThat(inventory.createdAt()).isBefore(inventory.updatedAt());
     }
 
+    @Test
+    void createRejectsNullFields() {
+        assertThatThrownBy(() -> Inventory.create(null, "机械键盘", new BigDecimal("399.00"), 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("商品 ID");
+        assertThatThrownBy(() -> Inventory.create("p1", null, new BigDecimal("399.00"), 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("商品名称");
+        assertThatThrownBy(() -> Inventory.create("p1", "机械键盘", null, 1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("单价");
+    }
+
     private Inventory inventory(int quantity) {
         return Inventory.create("p1", "机械键盘", new BigDecimal("399.00"), quantity);
     }

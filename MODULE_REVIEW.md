@@ -4508,6 +4508,24 @@ IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontai
   新增 `setEnabledSameStateIsNotMissing`（UPDATE 0 行不误报 404）、`concurrentDuplicateInsertIsMappedToConflict`、
   `cannotDisableSelf` / `canEnableSelf`、`selfLockoutIsConflict`，以及真库层的 `adminCannotDisableItself`（HTTP 409 + 账号仍可登录）。
 
+### 4.6.24 asura-ddd-structure：状态拒绝的状态码、先查后插的并发窗口、聚合更新的写放大（第二轮）
+
+- **禁用账号下单返回 404（真实缺陷，已修）**。`User.requireEnabled()` 抛的是 `UserNotFoundException`，
+  跨上下文调用后客户端看到的是"用户不存在"，前端会把用户引导去重新注册——他明明存在，只是被禁用了。
+  改为 `ConflictException`（409）。口径：**资源存不存在用 404，存在但此刻状态不允许用 409。**
+- **"先查后插"挡不住并发（真实缺陷，已修）**。`UserService.register` / `updateProfile` / `InventoryService.create`
+  都是先 `findByXxx` 再写，而 `t_user.username`、`t_user.email`、`t_inventory.product_id` 都有唯一索引：
+  并发时两个请求都查到"不存在"，另一个抛 `DuplicateKeyException`，`ApiExceptionHandler` 没有 `Exception` 兜底 → 500。
+  三处都接住，按 MySQL 报错里的索引名翻回对应的 409（用户名/邮箱能区分，库存统一报"已有库存记录"）。
+- **聚合更新用"删了再插"（真实隐患，已修）**。`OrderRepositoryImpl.save` 每次保存都 `delete` 全部订单行再全量 `insert`，
+  与类注释"订单行下单时一次成型、之后不再增删"自相矛盾：每次状态流转都重写一遍明细（写放大），
+  并且订单行会短暂消失——审计表、CDC 订阅方、只读从库都会观察到一次"明细被删了"。改为仅新建订单时写明细。
+- 测试：单测 116 → 127 条（行 714/714 → 724/724、分支 115/130 → 132/132，均 100%），IT 13 条不变。
+  新增 `concurrentRegisterOnUsernameIsMappedToConflict` / `...OnEmail...` / `concurrentProfileEmailChange...`、
+  `concurrentCreateOnSameProductIsMappedToConflict`、`saveInsertsOrderAndItemsOnlyOnce`（断言不再 `delete`），
+  以及一批 `null` 入参用例（值对象的 `x == null || x.isBlank()` 前半边此前从未执行，15 条分支全靠它们补齐）；
+  `UserApiIT.disabledUserCannotPlaceOrder` 的期望从 404 改为 409。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

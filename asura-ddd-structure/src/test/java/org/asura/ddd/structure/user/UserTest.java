@@ -1,7 +1,7 @@
 package org.asura.ddd.structure.user;
 
 import org.asura.ddd.structure.shared.exception.BadRequestException;
-import org.asura.ddd.structure.user.domain.exception.UserNotFoundException;
+import org.asura.ddd.structure.shared.exception.ConflictException;
 import org.asura.ddd.structure.user.domain.model.Address;
 import org.asura.ddd.structure.user.domain.model.PhoneNumber;
 import org.asura.ddd.structure.user.domain.model.User;
@@ -49,7 +49,7 @@ class UserTest {
         user.disable();
 
         assertThatThrownBy(user::requireEnabled)
-                .isInstanceOf(UserNotFoundException.class)
+                .isInstanceOf(ConflictException.class)
                 .hasMessageContaining("已禁用");
     }
 
@@ -118,6 +118,50 @@ class UserTest {
     }
 
     @Test
+    void registerRejectsNullUsernamePhoneOrAddress() {
+        assertThatThrownBy(() -> User.register(null, "alice@example.com", PhoneNumber.ofChina("13800138000"), ADDRESS))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("用户名");
+        assertThatThrownBy(() -> User.register("alice", "alice@example.com", null, ADDRESS))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("手机号与地址");
+        assertThatThrownBy(() -> User.register("alice", "alice@example.com", PhoneNumber.ofChina("13800138000"), null))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("手机号与地址");
+        assertThatThrownBy(() -> User.register("alice", null, PhoneNumber.ofChina("13800138000"), ADDRESS))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("邮箱格式");
+    }
+
+    @Test
+    void updateProfileRejectsNullPhoneOrAddress() {
+        User user = User.register("alice", "alice@example.com", PhoneNumber.ofChina("13800138000"), ADDRESS);
+
+        assertThatThrownBy(() -> user.updateProfile("alice@example.com", null, ADDRESS))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("手机号与地址");
+        assertThatThrownBy(() -> user.updateProfile("alice@example.com", PhoneNumber.ofChina("13800138000"), null))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("手机号与地址");
+    }
+
+    @Test
+    void valueObjectsRejectNullInputs() {
+        assertThatThrownBy(() -> new PhoneNumber(null, "13800138000"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("区号");
+        assertThatThrownBy(() -> new PhoneNumber("+86", null))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("电话号码");
+        assertThatThrownBy(() -> new Address("浙江省", "杭州市", "西湖区", "文三路 100 号", null))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("邮编");
+        assertThatThrownBy(() -> new Address(null, "杭州市", "西湖区", "文三路 100 号", "310000"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("省份不能为空");
+    }
+
+    @Test
     void reconstructKeepsStoredState() {
         Instant created = Instant.parse("2026-01-01T00:00:00Z");
         User user = User.reconstruct("u1", "alice", "alice@example.com",
@@ -126,6 +170,6 @@ class UserTest {
         assertThat(user.id()).isEqualTo("u1");
         assertThat(user.enabled()).isFalse();
         assertThat(user.createdAt()).isEqualTo(created);
-        assertThatThrownBy(user::requireEnabled).isInstanceOf(UserNotFoundException.class);
+        assertThatThrownBy(user::requireEnabled).isInstanceOf(ConflictException.class);
     }
 }
