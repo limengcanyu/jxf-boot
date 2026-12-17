@@ -573,13 +573,22 @@
   主代码两处改动都是删不可达分支：`VectorStoreServiceImpl.normalize()` 的 `cleaned.isEmpty()` 三元、
   `AgentServiceImpl.extractExpression()` 的 `length() <= 1` 判断（正则最短匹配就是 `1+1`）、
   `ResilientStore.fallback()` 的 `type == REDIS` 复检（调用点只在 `catch` 里，进 catch 时必然是 REDIS）。
-- `asura-mongodb`：已整改完成，39 条单元（本轮新增 11 条，行覆盖 118/118 = 100%，分支 16/16）+ 12 条集成（Testcontainers `mongo:7` **单节点副本集**）。
+- `asura-mongodb`：已整改完成（第二轮，1.3.0），44 条单元（本轮 +5，行覆盖 127/127 = 100%，分支 30/30，方法 51/51）+ 16 条集成（Testcontainers `mongo:7` **单节点副本集**）。
   可作**"存储形态怎么测"**的参考样例：金额是不是 Decimal128、有没有多写 `_class`，用仓储查回来永远是"对的"，
   必须查原始 BSON（`mongoTemplate.getCollection("product").find().first()`）或者直接拿 `MappingMongoConverter.write(product, new Document())` 看产出。
   关键点：①自己 new `MongoMappingContext` 必须补 `setSimpleTypeHolder(conversions.getSimpleTypeHolder())`，
   否则 `Instant` 会被当实体解析，报 "Cannot create PersistentEntity for 'java.time.Instant'"；②事务只能在副本集上验，
   单节点 standalone 直接报 "Transaction numbers are only allowed on a replica set member"；
   ③Spring Data 5 把 `MongoTransactionManager` 的字段从 `dbFactory` 改名 `databaseFactory`，按老名字取会报找不到字段。
+  第二轮补的是**"注解写了、库里有吗"**这一类：④`@Indexed`/`@CompoundIndex` 在 Spring Data MongoDB 5.x **默认不生效**——
+  `MongoMappingContext` 构造器把 `autoIndexCreation` 置为 `false`（`javap` 可见 `iconst_0`），Boot 的
+  `spring.data.mongodb.auto-index-creation` 不配就是 `null`、不覆盖；必须在 yml 里显式开，并用
+  `ProductIndexIT` 向数据库要 `getIndexInfo()` 列表来验证（单测里手搭的 context 永远不会报这个问题）；
+  ⑤`search(category, minPrice)` 两个条件是"与"：分类为空时早期实现直接 `findAll`，把 `minPrice` 静默吞掉，
+  `?minPrice=500` 返回全部商品——补 `findByPriceGreaterThanEqual` 派生查询，并加 IT 在真库上确认过滤生效；
+  ⑥聚合的集合名要从实体推导（`aggregate(agg, Product.class, Document.class)`），硬编码 `"product"` 在改
+  `@Document(collection)` 后只会静默返回空；⑦库存转移补三条边界：源=目标拒绝、`Math.addExact` 防溢出
+  （负库存会让"库存不足"检查永久失效）、新建时拒绝负库存与非正价格。
 - `asura-redisson`：已整改完成（第二轮，1.3.0），86 条单元（本轮 +9，行覆盖 259/259 = 100%，分支 82/82，方法 83/83）+ 15 条集成（Testcontainers `redis:7-alpine`）。
   第一轮的三条仍是根基：①`RedissonConfigTest` 直接验"`Instant` 写成 ISO 字符串、能往返、未知字段不炸"——`new JsonJacksonCodec()` 内部是裸 ObjectMapper，
   没装 `JavaTimeModule` 时错误出现在反序列化那一刻，离现场很远；②切面的 key 为空/为 `null` 都要退化成 `类名#方法名`，

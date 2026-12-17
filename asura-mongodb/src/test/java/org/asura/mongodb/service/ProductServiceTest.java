@@ -124,13 +124,62 @@ class ProductServiceTest {
     }
 
     @Test
-    @DisplayName("空白分类按“无条件”处理，不查 category=\"\"")
+    @DisplayName("空白分类 + 无最低价 = 无条件查询，不查 category=\"\"")
     void blankCategoryFallsBackToAll() {
         Page<Product> page = new PageImpl<>(List.of());
         stubFindAll(page);
 
-        assertThat(service.search("   ", new BigDecimal("1"), 0, 10)).isSameAs(page);
+        assertThat(service.search("   ", null, 0, 10)).isSameAs(page);
         assertThat(lastPageable.get()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("只给最低价时也必须真的按价格过滤：分类为空不能把 minPrice 吞掉")
+    void searchByMinPriceWithoutCategory() {
+        Page<Product> page = new PageImpl<>(List.of());
+        AtomicReference<BigDecimal> capturedPrice = new AtomicReference<>();
+        when(repository.findByPriceGreaterThanEqual(any(BigDecimal.class), any(Pageable.class)))
+                .thenAnswer(inv -> {
+                    capturedPrice.set(inv.getArgument(0));
+                    return page;
+                });
+
+        Page<Product> returned = service.search(null, new BigDecimal("500"), 0, 10);
+
+        assertThat(returned).isSameAs(page);
+        assertThat(capturedPrice.get()).isEqualByComparingTo("500");
+        // 没有条件分支以后，findAll 一次都不该被调用（否则就是又把过滤丢了）
+        org.mockito.Mockito.verify(repository, org.mockito.Mockito.never()).findAll(any(Pageable.class));
+    }
+
+    @Test
+    @DisplayName("空白分类 + 最低价：同样走价格过滤而不是 findAll")
+    void blankCategoryWithMinPriceStillFilters() {
+        Page<Product> page = new PageImpl<>(List.of());
+        when(repository.findByPriceGreaterThanEqual(any(BigDecimal.class), any(Pageable.class)))
+                .thenReturn(page);
+
+        assertThat(service.search("   ", new BigDecimal("1"), 0, 10)).isSameAs(page);
+    }
+
+    @Test
+    @DisplayName("create 拒绝空价格、非正价格与负库存：负库存会让库存检查永久失效")
+    void createValidatesPriceAndStock() {
+        Product noPrice = new Product("无价", "外设", null, 1, List.of());
+        assertThatThrownBy(() -> service.create(noPrice))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("价格");
+
+        Product zeroPrice = new Product("零元购", "外设", BigDecimal.ZERO, 1, List.of());
+        assertThatThrownBy(() -> service.create(zeroPrice))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        Product negativeStock = new Product("负库存", "外设", new BigDecimal("1.00"), -5, List.of());
+        assertThatThrownBy(() -> service.create(negativeStock))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("库存");
+
+        org.mockito.Mockito.verify(repository, org.mockito.Mockito.never()).save(any(Product.class));
     }
 
     @Test
@@ -170,7 +219,8 @@ class ProductServiceTest {
                 // 驱动版本不同时 $avg 可能直接给 BigDecimal，这条分支同样要走通
                 new Document("_id", "图书").append("productCount", 1).append("totalStock", 5)
                         .append("avgPrice", new BigDecimal("59.90"))));
-        when(mongoTemplate.aggregate(any(Aggregation.class), eq("product"), eq(Document.class)))
+        // 集合名必须从实体推导（Product.class），不能是硬编码的 "product"
+        when(mongoTemplate.aggregate(any(Aggregation.class), eq(Product.class), eq(Document.class)))
                 .thenReturn(results);
 
         List<ProductService.CategoryStats> stats = service.statsByCategory();

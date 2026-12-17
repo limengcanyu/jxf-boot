@@ -47,6 +47,31 @@ class InventoryServiceTest {
     }
 
     @Test
+    @DisplayName("源与目标相同直接拒：同文档先扣后加会撞乐观锁，或者白多一次写入")
+    void rejectsSameSourceAndTarget() {
+        assertThatThrownBy(() -> service.transfer("a", "a", 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不能相同");
+
+        verify(repository, never()).findById(any());
+        verify(repository, never()).save(any(Product.class));
+    }
+
+    @Test
+    @DisplayName("目标库存相加溢出时抛异常回滚，不把库存写成负数")
+    void rejectsOverflow() {
+        Product from = product("a", 10);
+        Product to = product("b", Integer.MAX_VALUE);
+        when(repository.findById("a")).thenReturn(Optional.of(from));
+        when(repository.findById("b")).thenReturn(Optional.of(to));
+
+        assertThatThrownBy(() -> service.transfer("a", "b", 5))
+                .isInstanceOf(ArithmeticException.class);
+
+        assertThat(to.getStock()).isEqualTo(Integer.MAX_VALUE);
+    }
+
+    @Test
     @DisplayName("源商品不存在 → IllegalStateException，不写任何文档")
     void rejectsMissingSource() {
         when(repository.findById("a")).thenReturn(Optional.empty());

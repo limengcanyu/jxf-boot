@@ -1,10 +1,16 @@
 spring:
   application:
     name: asura-mongodb
-  # Boot 4：Mongo 配置前缀是 spring.mongodb.*，不再是 spring.data.mongodb.*
+  # Boot 4 把连接参数挪到了 spring.mongodb.*（旧 spring.data.mongodb.uri 不报错、只是静默连 localhost）
   mongodb:
     # 事务需要副本集；本地起法见 README
     uri: ${MONGODB_URI:mongodb://127.0.0.1:27017/asura?replicaSet=rs0}
+  data:
+    mongodb:
+      # 索引自动创建也留在 spring.data.mongodb.*（DataMongoProperties 的前缀没变）。
+      # Spring Data MongoDB 5.x 起 MongoMappingContext 的 autoIndexCreation 默认 false，
+      # 不打开的话 @Indexed / @CompoundIndex 全是废注解：能编译、能启动、查询照样全表扫。
+      auto-index-creation: true
 
 server:
   port: 8093

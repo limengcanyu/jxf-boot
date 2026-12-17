@@ -64,6 +64,22 @@ class ProductRepositoryIT extends AbstractMongoIntegrationTest {
     }
 
     @Test
+    @DisplayName("只按最低价过滤：不传分类也要真的筛掉低价商品")
+    void shouldFilterByPriceWithoutCategory() {
+        productRepository.saveAll(List.of(
+                new Product("便宜", "外设", new BigDecimal("99.00"), 1, List.of()),
+                new Product("中档", "外设", new BigDecimal("500.00"), 1, List.of()),
+                new Product("昂贵", "家具", new BigDecimal("1200.00"), 1, List.of())));
+
+        Page<Product> page = productRepository.findByPriceGreaterThanEqual(
+                new BigDecimal("500.00"),
+                PageRequest.of(0, 10, Sort.by(Sort.Direction.DESC, "price")));
+
+        assertThat(page.getTotalElements()).isEqualTo(2);
+        assertThat(page.getContent()).extracting(Product::getName).containsExactly("昂贵", "中档");
+    }
+
+    @Test
     @DisplayName("按标签查询与按分类计数")
     void shouldQueryByTagAndCount() {
         productRepository.saveAll(List.of(

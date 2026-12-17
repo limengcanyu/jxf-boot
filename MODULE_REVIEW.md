@@ -4666,6 +4666,41 @@ else 用 internalLockLeaseTime`，所以 `leaseTime = 0` 与 `-1` 等价（都�
   新增 `DistributedLockContractTest`、改 4 个测试类（`AsuraLockPropertiesTest`、`TaskWorkerRegistrarTest`、
   `DistributedTaskServiceTest`、`RemoteServiceRegistrarTest`）。
 
+### 4.6.29 asura-mongodb：注解写了索引，库里一条都没有（第二轮）
+
+第一轮已经把落库形态钉死（Decimal128、无 `_class`、版本号自增），39 条单元 + 12 条集成、行 118/118 全 100%。
+第二轮从"注解/注释承诺的能力运行时是否生效"入手，最重要的发现是**整个模块的索引从来没被创建过**。
+
+- **`@Indexed` / `@CompoundIndex` 全部无效（真实缺陷，已修）**。实体上写着 `@Indexed name`、`@CompoundIndex idx_category_price`，
+  README 第 6 节让人"用 explain 验证索引"，但 `product` 集合里实际只有 `_id` 一条索引。
+  原因有两层：Spring Data MongoDB 5.x 的 `MongoMappingContext` 构造器里 `autoIndexCreation = false`（`javap -c` 可见 `iconst_0`），
+  而 Boot 的 `spring.data.mongodb.auto-index-creation` 默认 `null`，`PropertyMapper.from(null).to(...)` 不会覆盖默认值。
+  于是建索引这一步根本没人触发：注解能编译、应用能启动、查询照样 `COLLSCAN`。
+  修法是在 `application.yml` 里显式 `auto-index-creation: true`，并**把验证搬到集成测试**：新增 `ProductIndexIT`
+  用 `mongoTemplate.indexOps(Product.class).getIndexInfo()` 向数据库要真实索引列表，断言 `name` 单字段索引存在、
+  `idx_category_price` 的两列顺序（category 升、price 降）正确。单测里手搭 `MongoMappingContext` 永远"看起来正常"，
+  这条只能靠真库。README 同时补了生产建议：上线时关掉自动建索引、改用迁移脚本。
+- **只传 `minPrice` 时过滤条件被静默吞掉（真实缺陷，已修）**。`search(category, minPrice)` 原实现"分类为空 → `findAll`"，
+  `minPrice` 完全没有出口：`/mongo/products?minPrice=500` 把全库商品返回，前端不会报错、日志也没有任何线索。
+  改为两个条件各自独立：新增派生查询 `findByPriceGreaterThanEqual`，`hasCategory && minPrice == null`、四个组合全覆盖；
+  单元测试把"只给最低价"单独钉一条（并断言 `findAll` 一次都没被调用），IT 在真库上确认低价商品真的被筛掉。
+- **聚合硬编码集合名（真实缺陷，已修）**。`mongoTemplate.aggregate(aggregation, "product", Document.class)` 与
+  `@Document(collection = "product")` 各写一份，改注解不会报错，统计静默返回空列表（`statsByCategory` 的空集合分支
+  恰好把它伪造成"合法的空结果"）。改成传 `Product.class`，集合名由实体推导。
+- **库存转移三条边界（真实缺陷，已修）**。①`fromId.equals(toId)` 时同文档先扣后加：中间那次 save 会让 `@Version` 自增，
+  第二次 save 拿旧版本，要么撞 `OptimisticLockingFailureException`，要么"看起来没变化"却白写一次；现在直接拒绝。
+  ②`to.setStock(to.getStock() + quantity)` 用 `int` 相加，溢出后变负；而"库存不足"判断是 `from.getStock() < quantity`，
+  对负数永远放行——一个溢出就能凭空造货。改用 `Math.addExact`，抛 `ArithmeticException` 由 `rollbackFor = Exception.class` 兜住回滚。
+  ③`create` 不校验，可以落负库存 / 零价格 / 空价格，同样让后续库存检查失效；在 service 层拒绝（`Product` 是可变 POJO，
+  没有紧凑构造器可用，加 `@Valid` 又会把校验散到 web 层）。
+- **文档层面纠正一处会误导人的说法（已修）**。README 原来写"Boot 4 把 `spring.data.mongodb.*` 改成 `spring.mongodb.*`"，
+  实际只移了连接参数（`uri`/`host`/`port`），Data 层属性（`auto-index-creation`、`field-naming-strategy`、`gridfs`、
+  `representation`）仍在 `spring.data.mongodb.*`——一半对一半错最容易让人配错，现在写清楚两套前缀各管什么。
+
+- 结果：单测 39 → 44 条，行 118/118 → 127/127、分支 16/16 → 30/30、方法 51/51 保持全中；IT 12 → 16 条全绿
+  （`mongo:7` 单节点副本集）。改 3 个主代码文件（`ProductService`、`InventoryService`、`ProductRepository`）+
+  `application.yml`；新增 `ProductIndexIT`，改 `ProductServiceTest`、`InventoryServiceTest`、`ProductRepositoryIT`。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

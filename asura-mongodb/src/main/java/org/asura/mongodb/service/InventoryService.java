@@ -38,6 +38,11 @@ public class InventoryService {
         if (quantity <= 0) {
             throw new IllegalArgumentException("转移数量必须大于 0");
         }
+        if (fromId.equals(toId)) {
+            // 同一个文档先扣后加：中间那次 save 会让 @Version 自增，第二次 save 拿到的是旧版本，
+            // 要么撞 OptimisticLockingFailureException，要么看起来"什么都没变"却多了一次写入
+            throw new IllegalArgumentException("源商品与目标商品不能相同: " + fromId);
+        }
         Product from = productRepository.findById(fromId)
                 .orElseThrow(() -> new IllegalStateException("源商品不存在: " + fromId));
         if (from.getStock() < quantity) {
@@ -50,7 +55,8 @@ public class InventoryService {
         // 故意放在扣减之后：目标不存在时验证第一步确实回滚
         Product to = productRepository.findById(toId)
                 .orElseThrow(() -> new IllegalStateException("目标商品不存在: " + toId));
-        to.setStock(to.getStock() + quantity);
+        // 溢出会让库存变成负数，而库存检查对负数永远放行
+        to.setStock(Math.addExact(to.getStock(), quantity));
         productRepository.save(to);
         log.debug("增加库存 to={} stock={}", toId, to.getStock());
     }

@@ -17,6 +17,9 @@ public interface ProductRepository extends MongoRepository<Product, String> {
 
     Page<Product> findByCategoryAndPriceGreaterThanEqual(String category, BigDecimal minPrice, Pageable pageable);
 
+    /** 只给最低价、不给分类时用；少了它 {@code search(minPrice)} 的过滤条件会被静默丢掉。 */
+    Page<Product> findByPriceGreaterThanEqual(BigDecimal minPrice, Pageable pageable);
+
     List<Product> findByTagsContaining(String tag);
 
     long countByCategory(String category);
