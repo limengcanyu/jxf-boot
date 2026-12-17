@@ -109,7 +109,7 @@ curl -s -X POST localhost:8186/api/leave \
 
 **`deployment-aware: true`。** 多实例部署时必须开，否则 A 实例会去抢 B 实例部署的作业，表现为"任务莫名被别的节点执行"。
 
-**消息关联失败翻译成业务异常。** `correlateMessage` 找不到匹配的流程实例时抛 `MismatchingMessageCorrelationException`，`ProcessInstanceService` 把它转成 `BizException`，前端拿到的是可读的 4xx，而不是 500 加一串引擎堆栈。
+**消息关联失败翻译成业务异常。** `correlateMessage` 调 `correlateWithResult()`，引擎抛的 `MismatchingMessageCorrelationException` 有两种语义，`ProcessInstanceService` 分开翻译：一条都没匹配 → 404 `INSTANCE_NOT_FOUND`；匹配到多条（同一 `businessKey` 有多个等消息的实例）→ 409 `MESSAGE_CORRELATION_AMBIGUOUS`，提示调用方先收敛业务号。原来两种情况都落到兜底 500，调用方只能看日志猜。
 
 ## 6. 配置项
 
@@ -126,18 +126,20 @@ curl -s -X POST localhost:8186/api/leave \
 | `camunda.bpm.job-execution.lock-time-in-millis` | `300000` | 作业锁 5 分钟，节点崩溃后由其他实例接管 |
 | `camunda.bpm.auto-deployment.resource-patterns` | `classpath*:/processes/**/*.bpmn` | 启动时自动部署 BPMN |
 
-`application-dev.yml`：MySQL（`jdbc:mysql://127.0.0.1:3306/asura_camunda?createDatabaseIfNotExist=true`，账号 `${DB_USERNAME:root}` / `${DB_PASSWORD:PassW0rd321}`）、`camunda.bpm.database.type: mysql` + `schema-update: true`（引擎自动建 `ACT_*` 表）、JPA `ddl-auto: create-drop`、启动时执行 `db/security-schema.sql` 与 `db/security-data.sql`（`INSERT IGNORE`，重复启动幂等）、`management.endpoints.web.exposure.include: health,info,metrics`。
+`application-dev.yml`：MySQL（`jdbc:mysql://127.0.0.1:3306/asura_camunda?createDatabaseIfNotExist=true`，账号 `${DB_USERNAME:root}` / `${DB_PASSWORD:PassW0rd321}`）、`camunda.bpm.database.type: mysql` + `schema-update: true`（引擎自动建 `ACT_*` 表）、`database.schema-name: asura_camunda` + `database.table-prefix: asura_camunda.`（把表存在性探测钉在本库，见坑 ⑨）、JPA `ddl-auto: create-drop`、启动时执行 `db/security-schema.sql` 与 `db/security-data.sql`（`INSERT IGNORE`，重复启动幂等）、`management.endpoints.web.exposure.include: health,info,metrics`。
 
 `application-prod.yml` 同为 MySQL，但 `schema-update: false`、`sql.init.mode: never`、`ddl-auto: validate`——建表交给迁移脚本，启动只校验。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（109 条，行覆盖 576/576 = 100%）
+# 单元测试（113 条，行覆盖 587/587 = 100%，分支 187/214）
 mvn -pl asura-camunda -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（3 个类 16 条，Testcontainers 起 MySQL 8.4）
-mvn -pl asura-camunda -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+# IT 由 failsafe 跑，必须在 integration profile 下 verify；-am 会把兄弟模块的 IT 一起带起来，先 install 再单跑更省时
+mvn -pl asura-camunda -am -DskipTests install
+mvn -pl asura-camunda -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pcoverage,integration
 ```
 
 集成测试靠 Testcontainers 自己起 `mysql:8.4`，不需要本机 MySQL；跑完记得清理容器（只清 Testcontainers 标签，不动自己的库）：
@@ -152,7 +154,7 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 - `OrderProcessIT`（2 条）：订单消息启动后并行网关同时生成仓库与财务两个任务、全部完成实例结束；同一订单重复投递消息幂等。
 - `HttpApiIT`（9 条）：HTTP 契约——Basic 认证、发起/审批/查询、错误码与状态码。
 
-> 引擎"表是否存在"的探测带 JVM 级缓存，同一 JVM 连第二个库会误判已建表。故本模块 surefire 配了 `reuseForks=false`，每个 IT 类独立 fork、各起一个容器与库。
+> 三个 IT 类跑在同一个 JVM、共用一个容器一个库（`it_camunda`），每个类结束用 `@DirtiesContext(AFTER_CLASS)` 关掉上下文。原因有两条：一是 Camunda 的"表是否存在"探测不按库过滤，一容器多库时只有第一个上下文能建表，后两个类必挂 `Table 'it_camunda_xxx.ACT_GE_PROPERTY' doesn't exist`（`surefire` 上的 `reuseForks=false` 只影响单测，管不到 failsafe）；二是三个上下文同时挂着等于三套流程引擎 + 连接池 + 30 张 `ACT_*` 表，实测会把 MySQL 掐死（报 `Communications link failure`、后续 `Connection refused`）。
 
 ## 8. 踩过的坑
 
@@ -174,6 +176,10 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 的生效范围，包改名后不改它既不会编译报错、也不会启动失败，只是异常处理静默失效——接口开始返回
 Spring 默认错误体，排查时容易误以为是新包的问题。
 
-**⑨ MySQL 下 Camunda 的 schema 探测会串库。** MySQL 元数据里 schema 为 null、库名在 catalog；`camunda.bpm.database.schema` 不显式指定时，引擎查 `ACT_GE_PROPERTY` 可能扫到同实例的其它库，误判"表已存在"而跳过建表，启动报 `Table 'xxx.ACT_GE_PROPERTY' doesn't exist`。解法：把 `camunda.bpm.database.schema` 设成当前库名（本模块在 `application-dev.yml` 与 IT 基类里都这么配）。
+**⑨ MySQL 下 Camunda 的 schema 探测会串库，而且属性名藏在 `schema-name`。** MySQL 元数据里 schema 为 null、库名在 catalog；不显式告诉引擎"表在哪个库"，它查 `ACT_GE_PROPERTY` 就不带库名过滤，同实例任意一个库有这张表，它就判定"已建、跳过 create"，转头在本库查，启动报 `Table 'xxx.ACT_GE_PROPERTY' doesn't exist`。两个坑叠在一起：① 属性名是 `camunda.bpm.database.schema-name`，写成 `camunda.bpm.database.schema` 绑定不上、静默忽略（这行配置曾经就是这么写的，等于没配）；② starter 要求 `table-prefix` 必须以 `schema.` 开头，只给 schema 不给前缀会直接抛 `When setting a schema the prefix has to be schema + '.'`。现在 `application-dev.yml` 与 IT 基类都是 `schema-name` + `table-prefix` 成对出现。
+
+**⑪ 幂等判重不能用 `singleResult()`。** 启动流程时按 `businessKey` 查"是否已有运行实例"，原来用 `query.singleResult()`：库里一旦同一 `businessKey` 有两条运行实例（老数据、手工改库、历史 bug），引擎直接抛 `Query return 2 results instead of max 1`，被兜底成 500。改成 `list()` 取第一条、多于一条时 `log.warn`，`processDefinitionKey` 非空才下推过滤。顺带明确语义：幂等只覆盖**运行中**实例，已结束的同一业务号重新发起是合法场景，真正防重的是业务表唯一键。
+
+**⑫ 消息关联失败原本全是 500。** `correlateMessage` 调 `correlateWithResult()`，两种失败都落到 `ProcessEngineException` 兜底：一条都没匹配上（该 404）和匹配到多条（该 409）在调用方看来一样。现在按异常消息分流——含 `more than one` → 409 `WF-409-004 MESSAGE_CORRELATION_AMBIGUOUS`，否则 → 404 `INSTANCE_NOT_FOUND`。
 
 **⑩ JPA 的 `ddl-auto: create-drop` 只清业务表。** `ACT_*` 由 Camunda 自己的 schema 管理，重启后历史与运行实例仍在；想彻底重来要连库一起删（`DROP DATABASE asura_camunda`）。

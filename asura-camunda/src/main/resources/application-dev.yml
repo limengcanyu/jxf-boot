@@ -25,6 +25,12 @@ camunda:
     database:
       schema-update: true
       type: mysql
+      # MySQL 的元数据里 schema 为空、库名在 catalog，引擎判断"表是否已建"时若 databaseSchema 为空
+      # 就不会按库过滤：本机同实例的其它库只要有 ACT_GE_PROPERTY，它就认定已建、跳过 create，
+      # 转头在本库查这张表直接报 Table doesn't exist。属性名是 schema-name（不是 schema，写错静默忽略），
+      # 且 starter 要求表前缀以 "schema." 开头成对出现，故两个一起给。
+      schema-name: asura_camunda
+      table-prefix: asura_camunda.
     # 引擎内置账号不启用：Webapp 与 /api 统一使用业务库 users/authorities 中的账号
     filter:
       create: All tasks

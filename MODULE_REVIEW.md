@@ -4358,6 +4358,44 @@ IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontai
 **踩坑**：`@SpringBootTest(properties=...)` 会另起一个上下文（缓存键不同），本模块三个 IT 类各一份上下文，
 启动开销比链接口本身还大；能用单测钉住的行为（吞异常）不要都搬到 IT 里，IT 只留"整条链还算不算成功"这一条。
 
+### 4.6.19 asura-camunda：幂等判重的边界 + 消息关联的状态码（第二轮）
+
+**结论：113 条单元（行 587/587 = 100%，分支 187/214）+ 3 个 IT 类 16 条。** 第一轮的覆盖率已满，
+这一轮读主代码找"数据不规矩时会不会 500"，挖出两处语义缺陷，外加一个测试基座的坑：
+
+1. **幂等判重用了 `singleResult()`。** `start()` 与 `startByMessage()` 按 `businessKey` 查"是否已有运行实例"，
+   用的是 `runtimeService.createProcessInstanceQuery()...singleResult()`。库里同一 `businessKey` 一旦有两条
+   运行实例（老数据、手工改库、历史并发 bug），引擎抛 `Query return 2 results instead of max 1`，
+   被兜底成 500——但这单本来就是重复提交，正确行为是"返回已有实例"。改成私有的
+   `findRunningInstance(definitionKey, businessKey)`：`list()` 取第一条，多于一条 `log.warn`，
+   `definitionKey` 非空才下推 `processDefinitionKey`。同时在 javadoc 里写明：幂等只覆盖**运行中**实例，
+   同一业务号在流程结束后重新发起是合法场景，真正防重的是业务表唯一键（`LeaveRequest.businessKey`）。
+2. **消息关联的两种失败都被兜底成 500。** `correlateMessage` 调 `correlateWithResult()`，
+   `MismatchingMessageCorrelationException` 有两种语义：一条都没匹配上（该 404）、匹配到多条（该 409）。
+   原来两者都落进 `ProcessEngineException` 兜底。现在按 message 关键字分流：含 `more than one` →
+   新增 `ErrorCode.MESSAGE_CORRELATION_AMBIGUOUS`（`WF-409-004`，409），否则 `INSTANCE_NOT_FOUND`（404）。
+   注意 Java 里 `var result;` 不能无初始化声明，改成显式 `MessageCorrelationResult`。
+3. **IT 基座的 schema 属性名一直是错的，靠"第一个上下文"侥幸通过。** `AbstractCamundaIT` 注册的是
+   `camunda.bpm.database.schema`，而 starter 的属性叫 `schema-name`（`DatabaseProperty.schemaName`）——
+   写错不报错、静默忽略。于是引擎判断"`ACT_GE_PROPERTY` 是否已建"时不做库过滤，同实例任意库有这张表
+   就跳过 create，转头在本库查 → `Table 'it_camunda_http.ACT_GE_PROPERTY' doesn't exist`。
+   之前三个类各绑一个库，只有第一个类能建表，后两个必挂；另外 `table-prefix` 必须与 schema 成对
+   （`schema + "."`），只给 schema 会直接抛 `When setting a schema the prefix has to be schema + '.'`。
+   顺带把"一类一容器"试过：能绕开探测问题，但三套 MySQL 8.4 并行时连接会被掐（`Communications link failure`
+   后接 `Connection refused`），最终改成**一个容器 + 一个库 `it_camunda`**，每个类结束
+   `@DirtiesContext(AFTER_CLASS)` 只保留一个上下文。`application-dev.yml` 也补了
+   `schema-name: asura_camunda` + `table-prefix: asura_camunda.`。
+
+**一句话教训**：示例模块的幂等代码最容易写成"假设库里只有一条"，而真实库里重复数据恰恰是幂等要处理的对象；
+判重的查询要用"取一批再挑一条"，不要用"断言只有一条"。
+
+**新增/调整测试**：
+
+- `ProcessInstanceServiceTest`（21 → 22）：3 处 stub 由 `singleResult()` 改为 `list()`；
+  新增"两条运行实例时取第一条、不重新 start"、"message 匹配到多条 → 409"、"message 无匹配 → 404"、
+  "`definitionKey` 为空白时不下推过滤条件"。
+- IT 三个类：不再按类分库，`AbstractCamundaIT` 单容器单库 + `@DirtiesContext`；16 条全绿。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

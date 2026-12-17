@@ -967,10 +967,14 @@
   所以不能断言"两张物理表都非空"，只能断言"两表都存在且增量之和等于插入条数"；
   **分片键超出物理表范围**（`order_id = -1`）会算成 `t_order_-1` 并抛 `TableNotFoundException`，
   验"记录不存在"必须用范围内的 id。
-- `asura-camunda`：已整改完成（1.3.0），109 条单元 + 3 个 IT 类 16 条（MySQL 8.4/Testcontainers），行覆盖 576/576 = 100%，
-  可作为"引擎类模块换真实库"的参考样例。基座 `AbstractCamundaIT` 用单例容器、静态块显式 `start()`（建库早于
-  `@DynamicPropertySource`），三个 IT 类各绑 `it_camunda_flow/order/http` 独立库；`camunda.bpm.database.schema`
-  必须显式设成当前库名，否则 MySQL 的 catalog/schema 分离会让引擎扫到别的库而跳过建表。
+- `asura-camunda`：已整改完成（1.3.0），113 条单元 + 3 个 IT 类 16 条（MySQL 8.4/Testcontainers），行覆盖 587/587 = 100%
+  （分支 187/214，引擎 mock 链路多，本模块只报行覆盖），可作为"引擎类模块换真实库"的参考样例。基座 `AbstractCamundaIT`
+  用单例容器、静态块显式 `start()`（建库早于 `@DynamicPropertySource`），**三个 IT 类共用一个库 `it_camunda`**：
+  Camunda 的表存在性探测不按库过滤，一容器多库时只有第一个上下文能建表，后两个必挂 `ACT_GE_PROPERTY doesn't exist`；
+  改成一类一容器虽能绕过，但三套 MySQL 8.4 并行会把连接掐掉（`Communications link failure`），所以每个类用
+  `@DirtiesContext(AFTER_CLASS)` 关上下文、只留一个。schema 属性名是 `camunda.bpm.database.schema-name`
+  （不是 `schema`，写错静默忽略），且 `table-prefix` 必须是 `schema.` 前缀，否则启动即抛
+  `When setting a schema the prefix has to be schema + '.'`。
   安全链单独用 `@WebMvcTest` + 探针控制器测：`/api/**` 未认证是 401 + `WWW-Authenticate`、缺角色 403、
   非 API 路径 302 `/login`、`/error` 放行；`@WebMvcTest` 不带 `@EnableWebSecurity`，切片里要自己加一个
   `@TestConfiguration @EnableWebSecurity`，否则 `HttpSecurity` 没有 bean、上下文起不来。

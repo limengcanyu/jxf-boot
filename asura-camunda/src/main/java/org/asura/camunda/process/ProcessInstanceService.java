@@ -10,6 +10,7 @@ import org.camunda.bpm.engine.MismatchingMessageCorrelationException;
 import org.camunda.bpm.engine.RuntimeService;
 import org.camunda.bpm.engine.history.HistoricProcessInstance;
 import org.camunda.bpm.engine.history.HistoricProcessInstanceQuery;
+import org.camunda.bpm.engine.runtime.MessageCorrelationResult;
 import org.camunda.bpm.engine.runtime.ProcessInstance;
 import org.camunda.bpm.engine.runtime.ProcessInstanceQuery;
 import org.slf4j.Logger;
@@ -20,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * 流程实例管理。
@@ -44,6 +46,9 @@ public class ProcessInstanceService {
 
     /**
      * 启动流程。businessKey 已经存在运行实例时直接返回已有实例（幂等）。
+     * <p>
+     * 幂等范围只覆盖<b>运行中</b>的实例：同一业务单在流程结束后重新发起是合法场景（再次请假、再次退货），
+     * 要挡这种重复得靠业务表自己的唯一键（见 {@code LeaveRequest.businessKey}）。别指望这里当"全局去重"。
      */
     @Transactional
     public ProcessInstanceView start(StartProcessRequest request) {
@@ -52,13 +57,10 @@ public class ProcessInstanceService {
         Map<String, Object> variables = request.variables() == null ? Collections.emptyMap() : request.variables();
 
         if (businessKey != null && !businessKey.isBlank()) {
-            ProcessInstance existing = runtimeService.createProcessInstanceQuery()
-                    .processInstanceBusinessKey(businessKey)
-                    .processDefinitionKey(key)
-                    .singleResult();
-            if (existing != null) {
-                log.info("流程实例已存在，幂等返回 businessKey={} instance={}", businessKey, existing.getId());
-                return toView(existing);
+            Optional<ProcessInstance> existing = findRunningInstance(key, businessKey);
+            if (existing.isPresent()) {
+                log.info("流程实例已存在，幂等返回 businessKey={} instance={}", businessKey, existing.get().getId());
+                return toView(existing.get());
             }
         }
         ProcessInstance instance = businessKey == null || businessKey.isBlank()
@@ -76,13 +78,12 @@ public class ProcessInstanceService {
     public ProcessInstanceView startByMessage(String messageName, String businessKey, Map<String, Object> variables) {
         Map<String, Object> vars = variables == null ? Collections.emptyMap() : variables;
         if (businessKey != null && !businessKey.isBlank()) {
-            ProcessInstance existing = runtimeService.createProcessInstanceQuery()
-                    .processInstanceBusinessKey(businessKey)
-                    .singleResult();
-            if (existing != null) {
+            // 消息启动拿不到定义 key（消息订阅在 BPMN 里），只按 businessKey 判重
+            Optional<ProcessInstance> existing = findRunningInstance(null, businessKey);
+            if (existing.isPresent()) {
                 log.info("消息对应实例已存在，幂等返回 message={} businessKey={} instance={}",
-                        messageName, businessKey, existing.getId());
-                return toView(existing);
+                        messageName, businessKey, existing.get().getId());
+                return toView(existing.get());
             }
         }
         ProcessInstance instance;
@@ -164,6 +165,10 @@ public class ProcessInstanceService {
 
     /**
      * 消息事件：用于"外部系统推事件，流程继续走"的场景（如支付回调）。
+     * <p>
+     * {@code correlateWithResult()} 的两种失败要分开翻译，否则都是 500：
+     * 无匹配（没有实例在等这条消息）是 404；匹配到多条（同一消息挂在多个实例上）是 409——
+     * 后者多半是 businessKey 没带或业务单重复发起，必须让调用方带上更精确的关联键，不能替它随便挑一个。
      */
     @Transactional
     public void correlateMessage(String messageName, String businessKey, Map<String, Object> variables) {
@@ -174,7 +179,18 @@ public class ProcessInstanceService {
         if (variables != null && !variables.isEmpty()) {
             correlation.setVariables(variables);
         }
-        var result = correlation.correlateWithResult();
+        MessageCorrelationResult result;
+        try {
+            result = correlation.correlateWithResult();
+        } catch (MismatchingMessageCorrelationException e) {
+            String message = e.getMessage() == null ? "" : e.getMessage();
+            if (message.toLowerCase().contains("more than one")) {
+                throw new BizException(ErrorCode.MESSAGE_CORRELATION_AMBIGUOUS,
+                        "message=" + messageName + " businessKey=" + businessKey);
+            }
+            throw new BizException(ErrorCode.INSTANCE_NOT_FOUND,
+                    "message=" + messageName + " businessKey=" + businessKey);
+        }
         if (result.getExecution() == null) {
             throw new BizException(ErrorCode.INSTANCE_NOT_FOUND, "message=" + messageName + " businessKey=" + businessKey);
         }
@@ -184,6 +200,28 @@ public class ProcessInstanceService {
     public void broadcastSignal(String signalName, Map<String, Object> variables) {
         runtimeService.signalEventReceived(signalName, variables == null ? Collections.emptyMap() : variables);
         log.info("信号已广播 signal={}", signalName);
+    }
+
+    /**
+     * 按 businessKey 找运行中的实例。
+     * <p>
+     * 用 {@link List} 而不是 {@code singleResult()}：幂等一旦曾经失效（老数据、手工改库），
+     * 同一 businessKey 在库里留下两条运行实例，{@code singleResult()} 会抛
+     * "Query return 2 results instead of max 1" → 被兜底成 500，把"数据脏了"报成"服务端坏了"。
+     * 这里取第一条并 warn，幂等仍然生效；脏数据本身由运维清理。
+     */
+    private Optional<ProcessInstance> findRunningInstance(String definitionKey, String businessKey) {
+        ProcessInstanceQuery query = runtimeService.createProcessInstanceQuery()
+                .processInstanceBusinessKey(businessKey);
+        if (definitionKey != null && !definitionKey.isBlank()) {
+            query.processDefinitionKey(definitionKey);
+        }
+        List<ProcessInstance> found = query.list();
+        if (found.size() > 1) {
+            log.warn("同一 businessKey 存在多个运行实例，按最早一条幂等返回 businessKey={} count={}",
+                    businessKey, found.size());
+        }
+        return found.stream().findFirst();
     }
 
     /**

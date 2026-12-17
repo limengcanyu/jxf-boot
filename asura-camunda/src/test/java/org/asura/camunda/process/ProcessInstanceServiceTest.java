@@ -58,7 +58,7 @@ class ProcessInstanceServiceTest {
         ProcessInstanceQuery query = mock(ProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
         ProcessInstance existing = instance("pi-1", "leaveApproval:1:1", "BK-1");
         when(runtimeService.createProcessInstanceQuery()).thenReturn(query);
-        when(query.singleResult()).thenReturn(existing);
+        when(query.list()).thenReturn(List.of(existing));
         HistoricProcessInstanceQuery historicQuery = mock(HistoricProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
         when(historyService.createHistoricProcessInstanceQuery()).thenReturn(historicQuery);
 
@@ -68,6 +68,41 @@ class ProcessInstanceServiceTest {
         assertThat(view.businessKey()).isEqualTo("BK-1");
         assertThat(view.definitionKey()).isNull();
         verify(runtimeService, never()).startProcessInstanceByKey(anyString(), anyString(), org.mockito.ArgumentMatchers.<Map<String, Object>>any());
+    }
+
+    @Test
+    @DisplayName("启动：同一 businessKey 有两条运行实例时取第一条幂等返回，不能因为 singleResult 抛异常变 500")
+    void startToleratesDuplicateRunningInstances() {
+        ProcessInstanceQuery query = mock(ProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        ProcessInstance first = instance("pi-a", "leaveApproval:1:1", "BK-DUP");
+        ProcessInstance second = instance("pi-b", "leaveApproval:1:1", "BK-DUP");
+        when(runtimeService.createProcessInstanceQuery()).thenReturn(query);
+        when(query.list()).thenReturn(List.of(first, second));
+        HistoricProcessInstanceQuery historicQuery = mock(HistoricProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(historyService.createHistoricProcessInstanceQuery()).thenReturn(historicQuery);
+
+        ProcessInstanceView view = service.start(new StartProcessRequest("leaveApproval", "BK-DUP", Map.of()));
+
+        assertThat(view.id()).isEqualTo("pi-a");
+        verify(runtimeService, never()).startProcessInstanceByKey(anyString(), anyString(), org.mockito.ArgumentMatchers.<Map<String, Object>>any());
+    }
+
+    @Test
+    @DisplayName("启动：definitionKey 为空白时不下推过滤条件（幂等范围放宽到该 businessKey 的所有流程）")
+    void startWithBlankDefinitionKeySkipsFilter() {
+        ProcessInstanceQuery query = mock(ProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(runtimeService.createProcessInstanceQuery()).thenReturn(query);
+        when(query.list()).thenReturn(List.of());
+        ProcessInstance created = instance("pi-blank", "leaveApproval:1:1", "BK-BLANK");
+        when(runtimeService.startProcessInstanceByKey(eq("  "), eq("BK-BLANK"),
+                org.mockito.ArgumentMatchers.<Map<String, Object>>any())).thenReturn(created);
+        HistoricProcessInstanceQuery historicQuery = mock(HistoricProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(historyService.createHistoricProcessInstanceQuery()).thenReturn(historicQuery);
+
+        ProcessInstanceView view = service.start(new StartProcessRequest("  ", "BK-BLANK", Map.of()));
+
+        assertThat(view.id()).isEqualTo("pi-blank");
+        verify(query, never()).processDefinitionKey(anyString());
     }
 
     @Test
@@ -92,7 +127,7 @@ class ProcessInstanceServiceTest {
         ProcessInstance created = instance("pi-3", "leaveApproval:1:1", "BK-3");
         ProcessInstanceQuery runtimeQuery = mock(ProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
         when(runtimeService.createProcessInstanceQuery()).thenReturn(runtimeQuery);
-        when(runtimeQuery.singleResult()).thenReturn(null);
+        when(runtimeQuery.list()).thenReturn(List.of());
         when(runtimeService.startProcessInstanceByKey(eq("leaveApproval"), eq("BK-3"), org.mockito.ArgumentMatchers.<Map<String, Object>>any())).thenReturn(created);
         HistoricProcessInstance historic = historic("pi-3");
         HistoricProcessInstanceQuery historicQuery = mock(HistoricProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
@@ -122,7 +157,7 @@ class ProcessInstanceServiceTest {
         ProcessInstanceQuery query = mock(ProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
         when(runtimeService.createProcessInstanceQuery()).thenReturn(query);
         ProcessInstance existing = instance("pi-4", "orderProcess:1:1", "ORD-1");
-        when(query.singleResult()).thenReturn(existing);
+        when(query.list()).thenReturn(List.of(existing));
         HistoricProcessInstance historic = historic("pi-4");
         HistoricProcessInstanceQuery historicQuery = mock(HistoricProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
         when(historyService.createHistoricProcessInstanceQuery()).thenReturn(historicQuery);
@@ -313,6 +348,33 @@ class ProcessInstanceServiceTest {
         when(result.getExecution()).thenReturn(null);
 
         assertThatThrownBy(() -> service.correlateMessage("paymentReceived", "ORD-1", Map.of()))
+                .isInstanceOf(BizException.class)
+                .satisfies(ex -> assertThat(((BizException) ex).getErrorCode()).isEqualTo(ErrorCode.INSTANCE_NOT_FOUND));
+    }
+
+    @Test
+    @DisplayName("消息关联：匹配到多个实例是 409（缺关联键），不是 500")
+    void correlateMessageAmbiguousIsConflict() {
+        MessageCorrelationBuilder builder = mock(MessageCorrelationBuilder.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(runtimeService.createMessageCorrelation("paymentReceived")).thenReturn(builder);
+        when(builder.correlateWithResult()).thenThrow(new MismatchingMessageCorrelationException(
+                "Cannot correlate message 'paymentReceived': More than one matching process instance found"));
+
+        assertThatThrownBy(() -> service.correlateMessage("paymentReceived", null, Map.of()))
+                .isInstanceOf(BizException.class)
+                .satisfies(ex -> assertThat(((BizException) ex).getErrorCode())
+                        .isEqualTo(ErrorCode.MESSAGE_CORRELATION_AMBIGUOUS));
+    }
+
+    @Test
+    @DisplayName("消息关联：引擎报无匹配也翻成 404，不透 500")
+    void correlateMessageNoMatchFromEngineIsNotFound() {
+        MessageCorrelationBuilder builder = mock(MessageCorrelationBuilder.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(runtimeService.createMessageCorrelation("paymentReceived")).thenReturn(builder);
+        when(builder.correlateWithResult()).thenThrow(new MismatchingMessageCorrelationException(
+                "Cannot correlate message 'paymentReceived': No process definition or execution matches the parameters"));
+
+        assertThatThrownBy(() -> service.correlateMessage("paymentReceived", "ORD-9", Map.of()))
                 .isInstanceOf(BizException.class)
                 .satisfies(ex -> assertThat(((BizException) ex).getErrorCode()).isEqualTo(ErrorCode.INSTANCE_NOT_FOUND));
     }

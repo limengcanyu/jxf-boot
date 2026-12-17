@@ -10,24 +10,36 @@ import java.sql.SQLException;
 import java.sql.Statement;
 
 /**
- * IT 基座：一个 JVM 级 MySQL 实例，每个 Spring 上下文一个独立库。
+ * IT 基座：一个 JVM 级 MySQL 容器，所有 IT 类共用<b>同一个库</b>。
  * <p>
- * 为什么一上下文一库：Camunda 的 {@code schema-update=true} 会建/升 30 张 {@code ACT_*} 表，
- * JPA 的 {@code create-drop} 会删业务表；两个上下文共用库时互相拆台，表现为随机 500 或表不存在。
- * 容器在静态块里显式 {@code start()}：建库必须早于 Spring 解析 {@code @DynamicPropertySource}。
+ * 为什么不再"一上下文一库"：Camunda 判断"表是否已建"的探测不按库过滤——只要同一实例的
+ * 任意库里有 {@code ACT_GE_PROPERTY}，它就认定"已建、跳过 create"，转头在本库查这张表，
+ * 报 {@code Table 'it_camunda_xxx.ACT_GE_PROPERTY' doesn't exist}。
+ * 于是共用容器时只有第一个上下文能侥幸建表，后两个必挂；改成一类一容器虽能绕过，
+ * 但三套 MySQL 8.4 并行时实测连接会在中途被掐（order 类报 Communications link failure），
+ * 起容器也白白多花两分钟。
+ * 共用一个库则不存在"探测落到别的库"：表就在这儿，第二个上下文走 Camunda 的升级校验，
+ * 版本一致即通过。JPA 的 {@code create-drop} 会在每个上下文重建业务表，但每个测试类
+ * 都自己造数据，类间没有共享数据依赖。
  */
 @Tag("integration")
 public abstract class AbstractCamundaIT {
 
     protected static final String USERNAME = "root";
     protected static final String PASSWORD = "PassW0rd321";
+    protected static final String DATABASE = "it_camunda";
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
             .withDatabaseName("asura_camunda")
             .withUsername(USERNAME)
             .withPassword(PASSWORD)
             .withEnv("MYSQL_ROOT_HOST", "%")
-            .withCommand("--innodb-use-native-aio=0");
+            // 测试库数据量极小，把 buffer pool 与 performance_schema 压到最低，
+            // 避免在一台还跑着其它容器的机器上把 Docker VM 内存吃穿（表现为 mysqld 被掐、连接直接 refused）。
+            .withCommand("--innodb-use-native-aio=0",
+                    "--innodb-buffer-pool-size=64M",
+                    "--performance-schema=off",
+                    "--max-connections=200");
 
     private static final boolean CONTAINER_READY;
 
@@ -42,42 +54,36 @@ public abstract class AbstractCamundaIT {
         CONTAINER_READY = ready;
     }
 
-    protected static String jdbcUrl(String database) {
+    protected static void register(DynamicPropertyRegistry registry) {
         if (CONTAINER_READY) {
-            return MYSQL.getJdbcUrl().replaceFirst("/[^/?]+(\\?|$)", "/" + database + "$1");
+            createDatabase();
         }
-        return "jdbc:mysql://127.0.0.1:3306/" + database
+        registry.add("spring.datasource.url", AbstractCamundaIT::jdbcUrl);
+        registry.add("spring.datasource.username", () -> CONTAINER_READY ? MYSQL.getUsername() : USERNAME);
+        registry.add("spring.datasource.password", () -> CONTAINER_READY ? MYSQL.getPassword() : PASSWORD);
+        // 覆盖 application-dev.yml 里的 asura_camunda：测试连的是 it_camunda。
+        // 属性名是 schema-name（写 camunda.bpm.database.schema 绑不上、静默忽略），
+        // 且 starter 要求表前缀以 "schema." 开头成对出现，否则启动即抛
+        // ProcessEngineException: When setting a schema the prefix has to be schema + '.'。
+        registry.add("camunda.bpm.database.schema-name", () -> DATABASE);
+        registry.add("camunda.bpm.database.table-prefix", () -> DATABASE + ".");
+    }
+
+    private static String jdbcUrl() {
+        if (CONTAINER_READY) {
+            return MYSQL.getJdbcUrl().replaceFirst("/[^/?]+(\\?|$)", "/" + DATABASE + "$1");
+        }
+        return "jdbc:mysql://127.0.0.1:3306/" + DATABASE
                 + "?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai";
     }
 
-    protected static String username() {
-        return CONTAINER_READY ? MYSQL.getUsername() : USERNAME;
-    }
-
-    protected static String password() {
-        return CONTAINER_READY ? MYSQL.getPassword() : PASSWORD;
-    }
-
-    protected static void register(DynamicPropertyRegistry registry, String database) {
-        if (CONTAINER_READY) {
-            createDatabase(database);
-        }
-        registry.add("spring.datasource.url", () -> jdbcUrl(database));
-        registry.add("spring.datasource.username", AbstractCamundaIT::username);
-        registry.add("spring.datasource.password", AbstractCamundaIT::password);
-        // MySQL 的元数据里 schema=null、库名在 catalog；Camunda 查"表是否存在"时若 schema 也为 null，
-        // 会扫到同实例的其它库（ACT_GE_PROPERTY 明明只建在另一个库），从而跳过建表。
-        // 显式声明 databaseSchema，让探测与建表都落在本库。
-        registry.add("camunda.bpm.database.schema", () -> database);
-    }
-
-    private static void createDatabase(String database) {
+    private static void createDatabase() {
         try (Connection connection = DriverManager.getConnection(
                 MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
              Statement statement = connection.createStatement()) {
-            statement.execute("CREATE DATABASE IF NOT EXISTS " + database + " CHARACTER SET utf8mb4");
+            statement.execute("CREATE DATABASE IF NOT EXISTS " + DATABASE + " CHARACTER SET utf8mb4");
         } catch (SQLException ex) {
-            throw new IllegalStateException("创建测试库失败：" + database, ex);
+            throw new IllegalStateException("创建测试库失败：" + DATABASE, ex);
         }
     }
 }

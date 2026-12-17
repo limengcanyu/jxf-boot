@@ -21,6 +21,8 @@ public enum ErrorCode {
     CONCURRENT_MODIFICATION("WF-409-002", "数据已被并发修改，请重试", HttpStatus.CONFLICT),
     /** 流程实例已存在（businessKey 幂等冲突） */
     DUPLICATE_BUSINESS_KEY("WF-409-003", "业务单据已提交过流程", HttpStatus.CONFLICT),
+    /** 消息匹配到多个流程实例，无法确定投递给谁（多半是缺 businessKey） */
+    MESSAGE_CORRELATION_AMBIGUOUS("WF-409-004", "消息匹配到多个流程实例，请带上更精确的关联键", HttpStatus.CONFLICT),
     /** 引擎内部错误 */
     ENGINE_ERROR("WF-500-001", "流程引擎处理失败", HttpStatus.INTERNAL_SERVER_ERROR);
 
