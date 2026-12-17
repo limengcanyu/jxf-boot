@@ -303,6 +303,24 @@
   所有 `@RestController`，`permitsPerSecond <= 0` / `timeout < 0` 直接让容器起不来并指出 `bean#method`。
   坑：`@Retention(RUNTIME)` 的注解在 JDK 代理上"看不见"这件事没有任何编译期或启动期信号，
   只能靠"方法解析到实现类"这一行代码；别把它当成 Spring 的自动行为。
+- `asura-postgresql`：已整改完成（1.3.0），106 条单元（行 238/238 = 100%，分支 69/69 = 100%）+ 22 条 IT
+  （Testcontainers PostgreSQL + Flyway，真库不是内存库）。四处真问题：① `@Valid @RequestBody List<T>`
+  **不校验元素**——Bean Validation 只校验 List 自身，里面的 `@NotBlank`/`@Size` 一个都不跑，
+  空名称（空串不算 null）会静默入库，超长名称撞列宽变 500；改成 `List<@Valid T>` 后抛的是
+  `HandlerMethodValidationException`（Spring 7 内建方法校验），与 `@RequestBody` 字段校验的
+  `MethodArgumentNotValidException` 是两个不同入口。② 兜底 `@ExceptionHandler(Exception.class)`
+  把 MVC 自己的 4xx 全洗成 500（405 方法不支持、404 静态资源、方法参数校验失败都中招），
+  客户端看到"服务端故障"、监控里全是假告警；改为先判 `instanceof ErrorResponse && is4xxClientError()`
+  按原状态码返回。③ `name like concat('%', #{keyword}, '%')` 没转义：搜索框输入一个 `%` 即全表，
+  `_` 匹配任意单字符，都不会报错只会返回错结果；新增 `utils/LikePatterns.escape`（`\`→`\\`、
+  `%`→`\%`、`_`→`\_`，反斜杠必须第一个换），XML 配 `escape '\\'`，IT 用"名字里真带 % 的公司"验证
+  搜 `%` 只命中它。④ `X-Tenant-Id` 直接进 `tenant_id varchar(32)` 无人校验：超长撞列宽 500、
+  带空格/引号能入库却永远匹配不到；`TenantFilter` 改为只放行 `[A-Za-z0-9_-]{1,32}`（先 trim），
+  非法直接 400 problem+json 且不进业务链。另加 `DataIntegrityViolationException` → 400（列宽/非空/外键）、
+  `asura.data.page-max-limit` 加 `@Min(1)` + `@Validated`（配 0 会让分页永远返回空且无报错）。
+  坑：Spring 7 把 `HandlerMethodValidationException#getAllValidationResults()` 改成了
+  `getParameterValidationResults()`，`ParameterValidationResult` 也从 `web.method.support` 移到
+  `validation.method` 包——照 Spring 6 的写法直接编译失败。
 - `asura-flaw`：已整改完成（1.3.0），25 条单元（行 39/39 = 100%，分支 2/2 = 100%）+ 5 条 IT（Testcontainers mysql:8.4）。
   这是"反面教材"模块，基线 18 条、行 35/35 已经满，所以这轮不是补覆盖率，而是把"文档说了、代码没做"的地方补齐：
   README 第 4 节第 3 条写着"LIKE 通配符必须转义并显式写 ESCAPE"，实际代码是 `like concat('%', #{userId}, '%')`，

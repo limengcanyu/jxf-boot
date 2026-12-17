@@ -4213,6 +4213,51 @@ IT 起 `mysql:8.4`，跑完按固定步骤清 `label=org.testcontainers=true` �
 **验证**：22 条单元 + 2 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
 本模块 IT 用 MockMvc 不起容器，仍按固定步骤清 `label=org.testcontainers=true` 并复核为 0。
 
+### 4.6.15 asura-postgresql：批量校验失效、4xx 被洗成 500、LIKE 未转义、租户头无校验
+
+**结论：106 条单元 + 22 条 IT，行 238/238、分支 69/69 全部覆盖（基线 84 条、行 98.5%、分支 93.9%）。**
+
+这个模块是"PostgreSQL 生产级示例"，主代码本身质量不差（jsonb 用 `PGobject`、逻辑删除显式 false/true、
+`ON CONFLICT` 与部分唯一索引对齐、乐观锁自己判 0 行），所以基线覆盖率已经有 98.5%。
+剩下的 1.5% 只是几条防御分支，真正值得做的是审计时发现的四类**静默失效**。
+
+**四处真缺陷：**
+
+1. **`@Valid` 写在 `List` 上，元素一个都不校验**。`importBatch(@Valid @RequestBody List<CreateCompanyRequest>)`
+   看起来人畜无害，实际 Bean Validation 只校验 List 这个对象本身（它没有任何约束），
+   元素上的 `@NotBlank`、`@Size` 完全不生效。后果分两种：空名称是空串不是 null，**静默插入脏数据**；
+   名称超过 100 字撞 `varchar(100)`，`DataIntegrityViolationException` 变成 500。
+   改成 `List<@Valid CreateCompanyRequest>` 才级联。改完立刻暴露第二个问题——
+   它抛的不是 `MethodArgumentNotValidException`，而是 Spring 7 的 `HandlerMethodValidationException`，
+   异常出口先前只接了前者，于是**校验失败依然是 500**。两条一起改才算修完。
+2. **兜底的 `@ExceptionHandler(Exception.class)` 把 4xx 洗成 500**。Spring MVC 自己的客户端错误
+   （`HttpRequestMethodNotSupportedException` 405、`NoResourceFoundException` 404、
+   `HandlerMethodValidationException` 400）都实现 `ErrorResponse`、自带正确状态码，
+   落到兜底就变成"服务内部错误"。调用方据此重试、监控按 5xx 告警，全是噪音。
+   兜底里先判 `instanceof ErrorResponse && is4xxClientError()`，按原状态码返回；5xx 才记 error 日志。
+3. **LIKE 通配符未转义**。`and name like concat('%', #{keyword}, '%')`，用户搜一个 `%` 等于
+   `like '%%%'`——全表；搜 `_` 匹配任意单字符。两者都不报错，只返回错误结果，
+   搜索框里打错一个字符就是一次全表扫描。新增 `LikePatterns.escape`（顺序必须是反斜杠先换，
+   否则刚加上的转义符会被再转一次），XML 里配 `escape '\\'`。IT 用两个真实数据验证：
+   名字带 `%` 的公司只被搜 `%` 命中；`a_c` 不会匹配 `abc`。
+4. **租户头零校验**。`X-Tenant-Id` 原样写进 `TenantContext` 再进 `tenant_id varchar(32)`。
+   超长 → 第一次 insert 撞列宽 500；带空格/引号 → 能写进去但永远匹配不到，表现成"数据消失"。
+   `TenantFilter` 改为 trim 后按 `[A-Za-z0-9_-]{1,32}` 校验，非法直接 400 `problem+json` 并且不进业务链。
+   **必须说清边界**：这只是格式校验，租户身份的可信来源在网关/认证层，请求头本身不可信——
+   README 与类注释都写明了。
+
+**顺带加固：** `DataIntegrityViolationException` → 400（列宽/非空/外键是客户端数据问题，不是 500）；
+`asura.data.page-max-limit` 加 `@Min(1)` + `@Validated`（配成 0 会让每页条数夹成 0，分页永远空且不报错）；
+`default-tenant-id` 加 `@NotBlank`（空串等于关掉租户隔离）。
+
+**Spring 7 API 变化（踩坑）：** `HandlerMethodValidationException#getAllValidationResults()` 已移除，
+换成 `getParameterValidationResults()`；`ParameterValidationResult` 从 `org.springframework.web.method.support`
+挪到 `org.springframework.validation.method`。照 Spring 6 的写法编译直接找不到符号。
+
+**验证**：106 条单元 + 22 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
+IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontainers=true`，复核为 0，
+用户自己的 `yichen-*` 容器未受影响。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

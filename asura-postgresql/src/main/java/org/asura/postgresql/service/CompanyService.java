@@ -16,6 +16,7 @@ import org.asura.postgresql.mapper.CompanyMapper;
 import org.asura.postgresql.mapper.EmployeeMapper;
 import org.asura.postgresql.web.PageResult;
 import org.asura.postgresql.tenant.TenantContext;
+import org.asura.postgresql.utils.LikePatterns;
 import org.asura.postgresql.exception.CompanyNotFoundException;
 import org.asura.postgresql.exception.CompanyHasEmployeesException;
 import org.asura.postgresql.exception.OptimisticLockConflictException;
@@ -64,7 +65,8 @@ public class CompanyService {
         IPage<Company> result = companyMapper.selectPageByIndustry(
                 pageParam,
                 StringUtils.hasText(industry) ? industry : null,
-                StringUtils.hasText(keyword) ? keyword : null);
+                // 用户输入里的 % 和 _ 必须转义：不转的话搜一个 "%" 会把全表捞回来（配合 SQL 里的 escape '\\'）
+                StringUtils.hasText(keyword) ? LikePatterns.escape(keyword) : null);
         return PageResult.of(result.getRecords(), result.getTotal(), result.getCurrent(), result.getSize());
     }
 

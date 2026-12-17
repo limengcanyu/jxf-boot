@@ -17,6 +17,7 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 
 /**
  * 异常出口本身的契约：状态码、title、detail 兜底文案。
@@ -125,6 +126,89 @@ class ApiExceptionHandlerTest {
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
         assertThat(problem.getDetail()).isEqualTo("请稍后重试或联系管理员");
         assertThat(problem.getDetail()).doesNotContain("10.0.0.1");
+    }
+
+    @Test
+    @DisplayName("数据约束不满足（列宽/非空/外键）→ 400，不是 500")
+    void dataIntegrityViolation() {
+        // DuplicateKeyException 是它的子类，走的是上面那条 409 映射；这里验的是"其余约束违反"
+        ProblemDetail problem = handler.handleDataIntegrity(
+                new org.springframework.dao.DataIntegrityViolationException("value too long for type character varying(100)",
+                        new SQLException("value too long for type character varying(100)")));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getTitle()).isEqualTo("数据不满足约束");
+        assertThat(problem.getDetail()).doesNotContain("character varying");
+    }
+
+    @Test
+    @DisplayName("MVC 自己的客户端错误（405 方法不支持）保持原状态码，不被兜底改写成 500")
+    void keepsFrameworkClientErrors() {
+        ProblemDetail problem = handler.handleUnexpected(
+                new org.springframework.web.HttpRequestMethodNotSupportedException("PATCH"));
+
+        assertThat(problem.getStatus()).isEqualTo(org.springframework.http.HttpStatus.METHOD_NOT_ALLOWED.value());
+    }
+
+    @Test
+    @DisplayName("5xx 的框架异常仍然按 500 处理（只透传 4xx，别把真故障洗成客户端错误）")
+    void keepsServerErrorsAsFiveHundred() {
+        ProblemDetail problem = handler.handleUnexpected(
+                new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.INTERNAL_SERVER_ERROR, "db down"));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(problem.getDetail()).doesNotContain("db down");
+    }
+
+    @Test
+    @DisplayName("方法参数校验：拿不到参数名（如容器元素）时只留约束消息，不留一个 null:")
+    void methodValidationDetailWithoutParameterName() {
+        var result = org.mockito.Mockito.mock(org.springframework.validation.method.ParameterValidationResult.class);
+        org.mockito.Mockito.when(result.getMethodParameter()).thenReturn(null);
+        org.mockito.Mockito.when(result.getResolvableErrors()).thenReturn(java.util.List.of(
+                new org.springframework.context.support.DefaultMessageSourceResolvable(null, null, "公司名称不能为空")));
+
+        HandlerMethodValidationException e = org.mockito.Mockito.mock(HandlerMethodValidationException.class);
+        org.mockito.Mockito.when(e.getParameterValidationResults()).thenReturn(java.util.List.of(result));
+
+        assertThat(handler.handleMethodValidation(e).getDetail()).isEqualTo("公司名称不能为空");
+    }
+
+    @Test
+    @DisplayName("方法参数校验：约束没有消息时用兜底文案，不返回 null")
+    void methodValidationWithoutMessageFallsBack() {
+        var error = org.mockito.Mockito.mock(org.springframework.context.MessageSourceResolvable.class);
+        var result = org.mockito.Mockito.mock(org.springframework.validation.method.ParameterValidationResult.class);
+        org.mockito.Mockito.when(result.getMethodParameter()).thenReturn(null);
+        org.mockito.Mockito.when(result.getResolvableErrors()).thenReturn(java.util.List.of(error));
+        HandlerMethodValidationException e = org.mockito.Mockito.mock(HandlerMethodValidationException.class);
+        org.mockito.Mockito.when(e.getParameterValidationResults()).thenReturn(java.util.List.of(result));
+
+        assertThat(handler.handleMethodValidation(e).getDetail()).isEqualTo("参数不合法");
+    }
+
+    @Test
+    @DisplayName("方法参数校验：拿不到任何结果时给兜底文案")
+    void methodValidationWithoutResultsFallsBack() {
+        HandlerMethodValidationException e = org.mockito.Mockito.mock(HandlerMethodValidationException.class);
+        org.mockito.Mockito.when(e.getParameterValidationResults()).thenReturn(java.util.List.of());
+
+        ProblemDetail problem = handler.handleMethodValidation(e);
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getDetail()).isEqualTo("参数不合法");
+    }
+
+    @Test
+    @DisplayName("异常没有 message 时 detail 回落成 title，不能返回 null detail")
+    void nullMessageFallsBackToTitle() {
+        RuntimeException noMessage = org.mockito.Mockito.mock(RuntimeException.class);
+        org.mockito.Mockito.when(noMessage.getMessage()).thenReturn(null);
+
+        ProblemDetail problem = handler.handleNotFound(noMessage);
+
+        assertThat(problem.getDetail()).isEqualTo("资源不存在");
     }
 
     private static MethodArgumentNotValidException validationException(BeanPropertyBindingResult binding)

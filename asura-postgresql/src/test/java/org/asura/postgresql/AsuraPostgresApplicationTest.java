@@ -49,4 +49,24 @@ class AsuraPostgresApplicationTest {
         assertThat(java.lang.reflect.Modifier.isStatic(main.getModifiers())).isTrue();
         assertThat(main.getReturnType()).isEqualTo(void.class);
     }
+
+    @Test
+    @DisplayName("默认构造器可见且无副作用")
+    void constructorHasNoSideEffects() {
+        assertThat(new AsuraPostgresApplication()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("main 委托给 SpringApplication.run，主类与 args 原样传下去")
+    void mainDelegatesToSpringApplication() {
+        String[] args = {"--server.port=0"};
+
+        try (var spring = org.mockito.Mockito.mockStatic(org.springframework.boot.SpringApplication.class)) {
+            AsuraPostgresApplication.main(args);
+
+            spring.verify(() -> org.springframework.boot.SpringApplication.run(
+                    org.mockito.ArgumentMatchers.eq(AsuraPostgresApplication.class),
+                    org.mockito.ArgumentMatchers.same(args)));
+        }
+    }
 }

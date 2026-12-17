@@ -230,6 +230,32 @@ class CompanyControllerTest {
     }
 
     @Test
+    @DisplayName("POST /companies/batch 元素校验失败 → 400（@Valid 必须写在 List 的元素上才会级联）")
+    void importBatchValidatesElements() throws Exception {
+        mockMvc.perform(post("/companies/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                [{"name":"","industry":"软件","salaryBudget":1.00}]
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+
+        // 校验没通过就不该进到业务层：否则空名称会一路插进库（不是 null，不会撞非空约束，静默脏数据）
+        then(companyService).should(org.mockito.Mockito.never()).importBatch(any());
+    }
+
+    @Test
+    @DisplayName("POST /companies/batch 元素字段超长 → 400，而不是撞库宽变 500")
+    void importBatchRejectsOverlongName() throws Exception {
+        String longName = "名".repeat(101);
+
+        mockMvc.perform(post("/companies/batch")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("[{\"name\":\"" + longName + "\",\"industry\":\"软件\",\"salaryBudget\":1.00}]"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     @DisplayName("POST /companies/batch 空数组 → 交给 service 的 0 条，不报 500")
     void importEmptyBatch() throws Exception {
         given(companyService.importBatch(any())).willReturn(0);

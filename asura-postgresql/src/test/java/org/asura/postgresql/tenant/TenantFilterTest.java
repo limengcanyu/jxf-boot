@@ -104,4 +104,62 @@ class TenantFilterTest {
 
         verify(chain).doFilter(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
     }
+
+    @Test
+    @DisplayName("租户头带前后空格时先 trim 再用，避免同一个租户被当成两个")
+    void trimsHeader() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(TenantFilter.TENANT_HEADER, "  tenant_a  ");
+        AtomicReference<String> seen = new AtomicReference<>();
+
+        filter.doFilter(request, new MockHttpServletResponse(), (req, res) -> seen.set(TenantContext.get()));
+
+        assertThat(seen.get()).isEqualTo("tenant_a");
+    }
+
+    @Test
+    @DisplayName("租户头含非法字符 → 直接 400 problem+json，业务链路一次都不进")
+    void rejectsIllegalCharacters() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(TenantFilter.TENANT_HEADER, "tenant a'--");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<String> seen = new AtomicReference<>();
+
+        filter.doFilter(request, response, (req, res) -> seen.set(TenantContext.get()));
+
+        assertThat(response.getStatus()).isEqualTo(400);
+        assertThat(response.getContentType()).startsWith("application/problem+json");
+        assertThat(response.getContentAsString(java.nio.charset.StandardCharsets.UTF_8))
+                .contains("租户标识不合法");
+        assertThat(seen.get()).isNull();
+        assertThat(TenantContext.get()).isNull();
+    }
+
+    @Test
+    @DisplayName("租户头超过 32 位（超过 tenant_id 列宽）→ 400，而不是等到 insert 时撞库变 500")
+    void rejectsOverlongHeader() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(TenantFilter.TENANT_HEADER, "t".repeat(33));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilter(request, response, (req, res) -> {
+        });
+
+        assertThat(response.getStatus()).isEqualTo(400);
+        assertThat(TenantContext.get()).isNull();
+    }
+
+    @Test
+    @DisplayName("32 位正好是边界值，放行")
+    void acceptsBoundaryLength() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(TenantFilter.TENANT_HEADER, "t".repeat(32));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<String> seen = new AtomicReference<>();
+
+        filter.doFilter(request, response, (req, res) -> seen.set(TenantContext.get()));
+
+        assertThat(response.getStatus()).isEqualTo(200);
+        assertThat(seen.get()).hasSize(32);
+    }
 }

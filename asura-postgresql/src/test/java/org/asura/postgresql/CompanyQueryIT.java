@@ -90,6 +90,29 @@ class CompanyQueryIT extends AbstractPostgresIntegrationTest {
         assertThat(loaded.getTenantId()).isEqualTo(tenant);
     }
 
+    @Test
+    @DisplayName("keyword 里的 % 是字面量：搜 % 只命中名字里真带 % 的公司，不是全表")
+    void shouldEscapeLikeWildcards() {
+        companyService.create("普通公司-" + UUID.randomUUID(), "IT", new BigDecimal("1.00"), null);
+        companyService.create("百分百100%公司", "IT", new BigDecimal("1.00"), null);
+
+        // "%" 不转义时这里会返回当前租户下的全部记录（含上面两家），转义后只命中名字里带 % 的那家
+        List<Company> hit = companyService.page(null, "%", 1, 100).records();
+
+        assertThat(hit).extracting(Company::getName).containsExactly("百分百100%公司");
+    }
+
+    @Test
+    @DisplayName("keyword 里的 _ 是字面量：不会匹配任意单字符")
+    void shouldEscapeUnderscore() {
+        companyService.create("abc", "IT", new BigDecimal("1.00"), null);
+        companyService.create("a_c", "IT", new BigDecimal("1.00"), null);
+
+        List<Company> hit = companyService.page(null, "a_c", 1, 100).records();
+
+        assertThat(hit).extracting(Company::getName).containsExactly("a_c");
+    }
+
     private Company company(String name) {
         Company company = new Company();
         company.setName(name);

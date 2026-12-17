@@ -229,6 +229,37 @@ class CompanyServiceTest {
     }
 
     @Test
+    @DisplayName("page：有值的 industry/keyword 原样透传（不是一律置 null）")
+    void pagePassesProvidedConditions() {
+        AtomicReference<String> industryRef = new AtomicReference<>();
+        AtomicReference<String> keywordRef = new AtomicReference<>();
+        when(companyMapper.selectPageByIndustry(any(IPage.class), any(), any())).thenAnswer(inv -> {
+            industryRef.set(inv.getArgument(1));
+            keywordRef.set(inv.getArgument(2));
+            return new Page<Company>(1, 10);
+        });
+
+        service.page("软件", "阿里", 1, 10);
+
+        assertThat(industryRef.get()).isEqualTo("软件");
+        assertThat(keywordRef.get()).isEqualTo("阿里");
+    }
+
+    @Test
+    @DisplayName("page：keyword 里的 LIKE 元字符在进 mapper 前被转义，搜 % 不会退化成全表扫描")
+    void pageEscapesLikeWildcards() {
+        AtomicReference<String> keywordRef = new AtomicReference<>();
+        when(companyMapper.selectPageByIndustry(any(IPage.class), any(), any())).thenAnswer(inv -> {
+            keywordRef.set(inv.getArgument(2));
+            return new Page<Company>(1, 10);
+        });
+
+        service.page(null, "100%_A", 1, 10);
+
+        assertThat(keywordRef.get()).isEqualTo("100\\%\\_A");
+    }
+
+    @Test
     @DisplayName("统计与计数直接透传 mapper")
     void statsAndCounts() {
         when(companyMapper.statsByIndustry()).thenReturn(List.of(new IndustryStat("软件", 2L, new BigDecimal("1"), new BigDecimal("2"))));

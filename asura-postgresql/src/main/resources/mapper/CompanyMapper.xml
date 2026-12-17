@@ -36,7 +36,8 @@
             and industry = #{industry}
         </if>
         <if test="keyword != null and keyword != ''">
-            and name like concat('%', #{keyword}, '%')
+            <!-- keyword 里的 % 和 _ 已由 LikePatterns.escape 转义，这里的 escape 必须与之对应 -->
+            and name like concat('%', #{keyword}, '%') escape '\'
         </if>
         order by id desc
     </select>

@@ -94,6 +94,25 @@ XML 里手写的 SQL 不会，必须自己写，否则删掉的数据还能查�
 **乐观锁返回的是 0 行而不是抛异常**。`updateById` 影响行数为 0 只说明版本对不上，
 业务层必须自己判断并抛冲突，否则会出现"更新成功"的假象。
 
+**`@Valid` 写在 `List` 上不会校验元素**。`@Valid @RequestBody List<CreateCompanyRequest>` 只校验 List 本身
+（没有任何约束），里面的元素一个都不查：空名称能插进库（列是 `not null`，空串不算 null），
+超长名称会撞列宽变成 500。必须写成 `List<@Valid CreateCompanyRequest>`，
+失败时抛的是 `HandlerMethodValidationException`（Spring 7 的内建方法校验），
+和 `@RequestBody` 字段校验走的 `MethodArgumentNotValidException` 是两个入口，异常出口两个都要接。
+
+**兜底 `@ExceptionHandler(Exception.class)` 会把 4xx 洗成 500**。Spring MVC 自己的客户端错误
+（404 路径不存在、405 方法不支持、方法参数校验失败）都实现了 `ErrorResponse` 且自带正确状态码，
+一律 `return 500` 等于告诉调用方"服务端故障"。兜底里先判断 `instanceof ErrorResponse && is4xxClientError()`，
+按原状态码返回，剩下的才记 error 日志。
+
+**LIKE 的用户输入要转义**。`name like concat('%', #{keyword}, '%')` 里用户输入一个 `%` 就是全表扫描，
+输入 `_` 会匹配任意单字符，两者都不报错、只返回错误结果。搜索词过一遍 `LikePatterns.escape`，
+SQL 里配 `escape '\'`（XML 里写成 `escape '\'`，PostgreSQL 字符串字面量里就是一个反斜杠）。
+
+**请求头里的租户要校验形态**。`X-Tenant-Id` 直接进 `tenant_id varchar(32)`：超长的会在 insert 时撞列宽变 500，
+带空格/引号的能写进去却永远匹配不到。`TenantFilter` 现在只放行 `[A-Za-z0-9_-]{1,32}`，
+其余直接 400。要注意这只是格式校验——**租户的可信边界在认证层**，生产不能无条件信任请求头。
+
 **分页要有上限**。`PaginationInnerInterceptor#setMaxLimit` 和 `overflow=false` 都设了：
 前者防 `size=100000`，后者让超界页码返回空页而不是偷偷回到第一页。
 
@@ -103,14 +122,18 @@ XML 里手写的 SQL 不会，必须自己写，否则删掉的数据还能查�
 mvn -pl asura-postgresql -am verify -Pintegration
 ```
 
-20 条集成测试，继承 `AbstractPostgresIntegrationTest`（Testcontainers 起 `postgres:16-alpine`，
-Flyway 自动建表）：
+106 条单元测试（行 238/238 = 100%，分支 69/69 = 100%）+ 22 条集成测试。集成测试继承
+`AbstractPostgresIntegrationTest`（Testcontainers 起 PostgreSQL，Flyway 自动建表）：
 - `CompanyCrudIT`（9）：主键回填与审计字段、分页过滤、单页上限、乐观锁拦截、逻辑删除后同名重建、自定义 SQL 分页
-- `CompanyQueryIT`（4）：行业聚合、jsonb 按城市查询、`ON CONFLICT` 幂等导入、导入租户来源
+- `CompanyQueryIT`（6）：行业聚合、jsonb 按城市查询、`ON CONFLICT` 幂等导入、导入租户来源、
+  keyword 里的 `%` / `_` 按字面量匹配（不转义时一个百分号就是全表）
 - `EmployeeTransactionIT`（4）：有员工禁止删公司、预算不足整体回滚、目标公司不存在 404、正常调动
 - `TenantIsolationIT`（3）：跨租户不可见、跨租户改不动、缺租户上下文报错
 
-另 `TenantContextTest`（3）是纯单元测试，不需要数据库。
+单元测试按层分布：`CompanyServiceTest`（14）、`CompanyControllerTest`（17）、`EmployeeControllerTest`（5）、
+`ApiExceptionHandlerTest`（16）、`TenantFilterTest`（10）、`TenantContextTest`（3）、
+`AuditMetaObjectHandlerTest`（6）、`AsuraTenantLineHandlerTest`（4）、`AddressTypeHandlerTest`（7）、
+`MybatisPlusConfigTest`（5）、`LikePatternsTest`（5）、`AsuraPostgresApplicationTest`（6）。
 
 ## 6. 上生产前请自查
 

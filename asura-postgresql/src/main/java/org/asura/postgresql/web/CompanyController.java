@@ -79,10 +79,14 @@ public class CompanyController {
     /**
      * 幂等导入：同一批数据重复提交只插入一次。
      *
+     * <p>参数类型必须写成 {@code List<@Valid CreateCompanyRequest>}：只写 {@code @Valid List<...>}
+     * 时 Bean Validation 只校验 List 本身（没有任何约束），<b>不会</b>级联到元素，
+     * 空名称、超长名称会一路进到数据库——要么插入脏数据，要么撞库约束变成 500。</p>
+     *
      * @return 实际新增条数
      */
     @PostMapping("/batch")
-    public ImportResult importBatch(@Valid @RequestBody List<CreateCompanyRequest> requests) {
+    public ImportResult importBatch(@Valid @RequestBody List<@Valid CreateCompanyRequest> requests) {
         List<Company> companies = new ArrayList<>(requests.size());
         for (CreateCompanyRequest request : requests) {
             Company company = new Company();
