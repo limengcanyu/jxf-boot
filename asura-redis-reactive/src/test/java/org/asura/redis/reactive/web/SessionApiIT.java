@@ -189,6 +189,61 @@ class SessionApiIT extends AbstractRedisIntegrationTest {
         assertThat(error.getResponseBodyAsString()).contains("SESSION_NOT_FOUND");
     }
 
+    @Test
+    void logoutAfterRepeatedLoginStillLeavesRanking() {
+        String userId = newId();
+        // 登录两次 = 2 分。旧实现登出只减 1 分，减不到 0 就不摘成员，人已经登出却还在榜上
+        login(userId, "zhangsan", "10.0.0.1");
+        login(userId, "zhangsan", "10.0.0.1");
+        assertThat(template.opsForZSet().score(keys.ranking(), userId).block(TIMEOUT)).isEqualTo(2.0);
+
+        client.delete().uri("/api/sessions/{id}", userId).retrieve().toBodilessEntity().block(TIMEOUT);
+
+        assertThat(template.opsForZSet().score(keys.ranking(), userId).block(TIMEOUT)).isNull();
+        List<RankingEntryResponse> ranking = client.get().uri("/api/ranking?top=100")
+                .retrieve().bodyToFlux(RankingEntryResponse.class).collectList().block(TIMEOUT);
+        assertThat(indexOf(ranking, userId)).isNegative();
+    }
+
+    @Test
+    void scoreEndpointReportsRealRank() {
+        String top = newId();
+        for (int i = 0; i < 3; i++) {
+            login(top, "a", "10.0.0.1");
+        }
+        String second = newId();
+        login(second, "b", "10.0.0.2");
+
+        RankingEntryResponse entry = client.get().uri("/api/ranking/{id}", second)
+                .retrieve().bodyToMono(RankingEntryResponse.class).block(TIMEOUT);
+
+        // 名次不再是恒 0：第二名就是 2（ZREVRANK 的 0-based 值 +1）
+        assertThat(entry.score()).isEqualTo(1.0);
+        assertThat(entry.rank()).isPositive();
+        assertThat(entry.rank()).isEqualTo(rankOf(second));
+    }
+
+    @Test
+    void dirtyProfileCacheHealsInsteadOfFailing() {
+        String userId = newId();
+        // 直接往缓存 key 里塞一个非 UserProfile 的值，模拟旧版本/别人写进去的脏数据
+        template.opsForValue().set(keys.profile(userId), "旧格式的脏数据").block(TIMEOUT);
+
+        ProfileResponse profile = client.get().uri("/api/users/{id}", userId)
+                .retrieve().bodyToMono(ProfileResponse.class).block(TIMEOUT);
+
+        // 旧实现 cast 会抛 ClassCastException → 500，且脏数据不过期就一直 500
+        assertThat(profile.username()).isEqualTo("user-" + userId);
+        assertThat(template.opsForValue().get(keys.profile(userId)).block(TIMEOUT))
+                .isInstanceOf(org.asura.redis.reactive.domain.UserProfile.class);
+    }
+
+    private long rankOf(String userId) {
+        Long reverseRank = template.opsForZSet().reverseRank(keys.ranking(), userId).block(TIMEOUT);
+        assertThat(reverseRank).isNotNull();
+        return reverseRank + 1;
+    }
+
     private SessionResponse login(String userId, String username, String ip) {
         return client.post().uri("/api/sessions")
                 .bodyValue(new LoginRequestBody(userId, username, ip))

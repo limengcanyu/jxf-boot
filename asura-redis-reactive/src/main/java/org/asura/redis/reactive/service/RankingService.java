@@ -49,10 +49,22 @@ public class RankingService {
                         indexed.getT2().getScore()));
     }
 
-    /** 某个用户的分数。没上过榜返回 0。 */
+    /**
+     * 某个用户的分数与名次。
+     *
+     * <p>名次要真查：{@code reverseRank} 就是 ZREVRANK，O(log N)，和 {@code score} 一起 {@code zip} 发出去，
+     * 仍是并发一次往返。原来只返回分数、rank 恒填 0，与 {@link RankingEntry} 里"名次从 1 开始"的约定矛盾，
+     * 调用方也分不清"没上榜"和"第一名"——接口 {@code /api/ranking/{userId}} 上尤其明显。</p>
+     *
+     * <p>没上过榜（ZSCORE 空）时返回 {@code rank=0, score=0}，0 是"无名次"的哨兵值，不会与真实名次冲突。</p>
+     */
     public Mono<RankingEntry> of(String userId) {
-        return template.opsForZSet().score(keys.ranking(), userId)
-                .defaultIfEmpty(0.0)
-                .map(score -> new RankingEntry(0, userId, score));
+        String rankingKey = keys.ranking();
+        Mono<Double> score = template.opsForZSet().score(rankingKey, userId).defaultIfEmpty(0.0);
+        // ZREVRANK 从 0 开始数，对外 +1；成员不存在时补 -1，再翻成哨兵 0
+        Mono<Long> rank = template.opsForZSet().reverseRank(rankingKey, userId).defaultIfEmpty(-1L);
+
+        return Mono.zip(score, rank)
+                .map(tuple -> new RankingEntry(tuple.getT2() < 0 ? 0L : tuple.getT2() + 1, userId, tuple.getT1()));
     }
 }

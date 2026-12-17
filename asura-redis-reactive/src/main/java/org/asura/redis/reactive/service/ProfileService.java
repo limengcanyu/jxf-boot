@@ -42,7 +42,10 @@ public class ProfileService {
         String key = keys.profile(userId);
 
         return template.opsForValue().get(key)
-                .cast(UserProfile.class)
+                // 用 ofType 而不是 cast：缓存里如果是别的类型（旧版本写进去的 Map、被别人复用的 key），
+                // cast 会抛 ClassCastException 变成 500，而且只要这条脏数据不过期就一直 500。
+                // ofType 不匹配时当作未命中，回源后覆盖掉它，能自愈
+                .ofType(UserProfile.class)
                 .switchIfEmpty(Mono.defer(() -> loadSlowly(userId)
                         .flatMap(profile -> template.opsForValue()
                                 .set(key, profile, properties.sessionTtl())

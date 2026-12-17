@@ -58,5 +58,12 @@ class DtoMappingTest {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> new UserProfile("u1", " ", "a@b.c", "平台组"))
                 .withMessageContaining("用户名不能为空");
+        // null 走 `== null` 那一侧，空白走 isBlank()，两边都要有
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new UserProfile(null, "张三", "a@b.c", "平台组"))
+                .withMessageContaining("用户编号不能为空");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new UserProfile("u1", null, "a@b.c", "平台组"))
+                .withMessageContaining("用户名不能为空");
     }
 }

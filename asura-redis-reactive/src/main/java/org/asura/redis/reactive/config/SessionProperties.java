@@ -21,8 +21,10 @@ public record SessionProperties(
         if (keyPrefix == null || keyPrefix.isBlank()) {
             throw new IllegalArgumentException("asura.redis-reactive.key-prefix 不能为空");
         }
-        if (sessionTtl == null || sessionTtl.isNegative() || sessionTtl.isZero()) {
-            throw new IllegalArgumentException("asura.redis-reactive.session-ttl 必须为正数");
+        // 只判 isNegative/isZero 挡不住亚毫秒：Duration.ofNanos(500_000) 是正数，但 toMillis() 截断成 0，
+        // 落到 Redis 就是 PEXPIRE key 0 —— 会话写完立刻被删，接口返回成功、下一次读却 404
+        if (sessionTtl == null || sessionTtl.toMillis() <= 0) {
+            throw new IllegalArgumentException("asura.redis-reactive.session-ttl 必须至少 1 毫秒，实际 " + sessionTtl);
         }
         if (rankingSize <= 0) {
             throw new IllegalArgumentException("asura.redis-reactive.ranking-size 必须为正数，实际 " + rankingSize);
@@ -40,6 +42,10 @@ public record SessionProperties(
         }
         if (prefix.isBlank()) {
             throw new IllegalArgumentException("asura.redis-reactive.key-prefix 规范化后为空");
+        }
+        // 空格会被原样拼进 key：Redis 允许，但 keys 模式、监控面板、手敲 redis-cli 都会踩坑
+        if (prefix.chars().anyMatch(Character::isWhitespace)) {
+            throw new IllegalArgumentException("asura.redis-reactive.key-prefix 不能含空白字符: [" + prefix + "]");
         }
         return prefix;
     }

@@ -89,6 +89,22 @@ class RankingServiceTest {
     }
 
     @Test
+    @DisplayName("score 为 null 的条目被过滤：过滤条件不能直接拆箱，否则 NPE")
+    void topSkipsTupleWithNullScore() {
+        TypedTuple<Object> noScore = mock(TypedTuple.class);
+        when(noScore.getValue()).thenReturn("broken");
+        // 必须先造好 tuple 再 stub：tuple() 内部也会调 when()，写在 thenReturn(Flux.just(tuple(...)))
+        // 的参数里会把上一条 stubbing 打断，报 UnfinishedStubbingException
+        TypedTuple<Object> normal = tuple("u1", 2.0);
+        when(zSetOps.reverseRangeWithScores(eq("asura:ranking"), any()))
+                .thenReturn(Flux.just(normal, noScore));
+
+        StepVerifier.create(service.top(10))
+                .assertNext(entry -> assertThat(entry.userId()).isEqualTo("u1"))
+                .verifyComplete();
+    }
+
+    @Test
     @DisplayName("requested ≤ 0 时按 10 条兜底，但都要被 ranking-size 封顶")
     void topClampsRequestedCount() {
         when(zSetOps.reverseRangeWithScores(eq("asura:ranking"), any())).thenReturn(Flux.empty());
@@ -102,9 +118,10 @@ class RankingServiceTest {
     }
 
     @Test
-    @DisplayName("score 没上过榜时补 0，rank 默认 0（不是 1，没有名次就是没有）")
+    @DisplayName("score 没上过榜时补 0，rank 用哨兵 0（没有名次就是没有）")
     void ofDefaultsToZeroScore() {
         when(zSetOps.score("asura:ranking", "u404")).thenReturn(Mono.empty());
+        when(zSetOps.reverseRank("asura:ranking", "u404")).thenReturn(Mono.empty());
 
         StepVerifier.create(service.of("u404"))
                 .assertNext(entry -> {
@@ -116,16 +133,23 @@ class RankingServiceTest {
     }
 
     @Test
-    @DisplayName("score 查得到时原样返回")
-    void ofReturnsStoredScore() {
+    @DisplayName("score 查得到时原样返回，名次按 ZREVRANK 从 0 起算再 +1")
+    void ofReturnsStoredScoreAndRealRank() {
         when(zSetOps.score("asura:ranking", "u1")).thenReturn(Mono.just(7.5));
+        // ZREVRANK 是 0-based：返回 2 表示第三名。原实现 rank 恒为 0，与「名次从 1 开始」的约定矛盾
+        when(zSetOps.reverseRank("asura:ranking", "u1")).thenReturn(Mono.just(2L));
 
         StepVerifier.create(service.of("u1"))
-                .assertNext(entry -> assertThat(entry.score()).isEqualTo(7.5))
+                .assertNext(entry -> {
+                    assertThat(entry.score()).isEqualTo(7.5);
+                    assertThat(entry.rank()).isEqualTo(3L);
+                })
                 .verifyComplete();
 
         verify(zSetOps).score(anyString(), eq("u1"));
+        verify(zSetOps).reverseRank(anyString(), eq("u1"));
     }
+
 
     @SuppressWarnings("unchecked")
     private static TypedTuple<Object> tuple(Object value, double score) {

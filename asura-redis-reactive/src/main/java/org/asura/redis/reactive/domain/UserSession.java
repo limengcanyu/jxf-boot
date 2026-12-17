@@ -51,9 +51,19 @@ public record UserSession(String userId, String username, String ip, long loginA
         if (loginAt == null) {
             throw new IllegalStateException("会话缺少 loginAt 字段: " + userId);
         }
+        // username/ip 不能走 String.valueOf(null)：那会得到字符串 "null"，一路通过非空校验，
+        // 最终把"字段丢了"显示成用户名 "null"，比直接报错难查得多
         return new UserSession(userId,
-                String.valueOf(fields.get("username")),
-                String.valueOf(fields.get("ip")),
+                requiredText(fields, "username", userId),
+                requiredText(fields, "ip", userId),
                 ((Number) loginAt).longValue());
+    }
+
+    private static String requiredText(Map<Object, Object> fields, String field, String userId) {
+        Object value = fields.get(field);
+        if (value == null) {
+            throw new IllegalStateException("会话缺少 " + field + " 字段: " + userId);
+        }
+        return String.valueOf(value);
     }
 }

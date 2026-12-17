@@ -167,39 +167,57 @@ template.opsForValue().get(key)
 把内部 key 结构暴露给了调用方。要用 `keys.session("").length()` 剥前缀，并且这个"空前缀"
 必须和真实 key 用同一个构造函数生成，否则长度算错一位就是每个 userId 少首字母。
 
-**⑥ 登出只减分不删条目，会攒"僵尸成员"。** 最初登出只做 `ZINCRBY -1`，分数减到 0 的成员永远留在
-ZSet 里，`ZCARD` 越滚越大，而排行榜又得靠 `score > 0` 把它们过滤掉——监控上"榜上有 100 人"、
-接口只返回 3 个，排查时非常费劲。改成减到 0 就 `ZREM`，`stats.rankingSize` 与排行榜长度才一致。
+**⑥ 登出不能用"减 1 分"当离榜开关。** 最初登出做 `ZINCRBY -1`，分数减到 0 才 `ZREM`。
+但分数是**累计登录次数**（`rankingOrdersByLoginCountDescending` 就是这个语义）：同一用户登录两次是 2 分，
+登出一次变 1 分，永远减不到 0——人已经登出，却一直挂在活跃榜上，`stats.rankingSize` 也永远比在线人数大。
+现在登出直接 `ZREM`：会话删了就该离榜，不需要拿分数当开关；`ZREM` 幂等，并发登出也不会把分数减成负数。
+`top()` 里那个 `score > 0` 过滤保留，作为外部写入 0 分数据时的兜底。
 
 **⑦ 配置项也是坑。** 原来写的是 Boot 3 之前的 `spring.redis.*`，Boot 4 已经改成 `spring.data.redis.*`；
 旧配置不报错，只是悄悄不生效，然后连到 localhost:6379 上。
 
+**⑧ `session-ttl` 只判正数挡不住亚毫秒。** `Duration.ofNanos(500_000)` 是正的，`isNegative()`/`isZero()`
+都放行，但 `toMillis()` 截断成 **0**，落到 Redis 就是 `PEXPIRE key 0`——会话写完立刻被删，
+`POST /api/sessions` 返回 201，紧接着 `GET` 就 404，日志里一条错误都没有。
+校验改成 `toMillis() <= 0` 直接拒绝，错误信息里带上实际值。`asura-redis` 里的限流窗口、
+幂等 TTL、缓存 TTL 是同一个坑，那边已于 `c7294607` 一并修掉。
+
+**⑨ `cast(UserProfile.class)` 会把脏缓存变成永久 500。** 缓存 key 里如果是别的类型
+（旧版本写进去的 `Map`、被别人复用的 key），`cast` 抛 `ClassCastException`；而这条脏数据不过期就
+**每次请求都 500**，靠重启也治不好。改成 `ofType`：类型不匹配当作未命中，回源后覆盖掉它，能自愈。
+
+**⑩ "先 `HLEN` 判存在、再 `DEL`"是两次往返，而且有竞态。** 两个并发登出都能看到 `size > 0`，
+于是都往下走。现在只用一条 `DEL`：它的返回值就是"真正删掉了几个 key"，等于把"判存在 + 删"合成一个原子操作，
+少一次 RTT。另外补了 `defaultIfEmpty(0L)`——命令万一没有返回值，按"不存在"报 404，
+不能让登出静默返回 204 而会话还在。
+
 ## 7. 测试
 
 ```bash
-# 单元：不启 Spring，纯对象，63 条
+# 单元：不启 Spring，纯对象，71 条
 mvn -B -pl asura-redis-reactive -am test
 
-# 集成：起 redis:7-alpine 容器（基类在 asura-test 的 AbstractRedisIntegrationTest），11 条
+# 集成：起 redis:7-alpine 容器（基类在 asura-test 的 AbstractRedisIntegrationTest），14 条
 mvn -B -pl asura-redis-reactive -am verify -Pintegration
 ```
 
-**行覆盖 191/191 = 100%。** 单测全部是 mock 掉 `ReactiveRedisTemplate` 的纯对象测试，
+**行覆盖 196/196 = 100%，分支 71/72（剩下那一个分支是 `tuple.getScore() != null && > 0`
+的短路半支，属于 JaCoCo 对 `&&` 的固有统计口径），方法 75/75。** 单测全部是 mock 掉 `ReactiveRedisTemplate` 的纯对象测试，
 Redis 命令一条不发；真链路（序列化、TTL、ZSet 计分）由 `SessionApiIT` 在容器上证。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
-| `SessionServiceTest` | 13 | 纯单元 | `putAll → expire → zincr` 的订阅顺序、Hash 收拢成会话、查不到抛 404、登出减到 0 才摘成员、在线用户剥前缀并排序、stats 的 -1/-2 TTL 翻译 |
-| `RankingServiceTest` | 5 | 纯单元 | 名次从 1 开始、分数 ≤ 0 过滤且不留空档、`top` 入参被 `ranking-size` 封顶、未上榜补 0 分 |
-| `ProfileServiceTest` | 5 | 纯单元 | 命中缓存不回源、未命中才回源并按 TTL 写回、类型不符报 `ClassCastException`、evict 把删除计数翻成布尔 |
+| `SessionServiceTest` | 15 | 纯单元 | `putAll → expire → zincr` 的订阅顺序、Hash 收拢成会话、查不到抛 404、登出直接摘成员且不再减分、一条 `DEL` 判存在、`DEL` 空结果按不存在、在线用户剥前缀并排序、stats 的 -1/-2 TTL 翻译 |
+| `RankingServiceTest` | 6 | 纯单元 | 名次从 1 开始、分数 ≤ 0 与 null 分过滤且不留空档、`top` 入参被 `ranking-size` 封顶、`of` 用 `ZREVRANK` 给真实名次、未上榜补 0 分与哨兵 rank 0 |
+| `ProfileServiceTest` | 5 | 纯单元 | 命中缓存不回源、未命中才回源并按 TTL 写回、脏类型当未命中回源并覆盖、evict 把删除计数翻成布尔 |
 | `SessionControllerTest` | 7 | 纯单元 | 登录/查询/登出/在线列表/原始 Hash/统计的 DTO 映射，错误向上冒 |
 | `RankingControllerTest` | 4 | 纯单元 | 榜单、单用户分数、资料、缓存失效的映射 |
 | `ApiExceptionHandlerTest` | 2 | 纯单元 | 404 + `SESSION_NOT_FOUND`、400 + `INVALID_ARGUMENT` 的 `ProblemDetail` |
 | `DtoMappingTest` | 5 | 纯单元 | 四个 `of` 的字段位置、`UserProfile` 的入参校验 |
 | `RedisReactiveConfigTest` | 3 | 纯单元 | 四个序列化槽位齐全、key 明文可读 |
-| `SessionPropertiesTest` | 6 | 纯单元 | 前缀去冒号、空白/负数 TTL/非正 size 拒绝 |
-| `UserSessionTest` / `SessionKeysTest` / `LoginRequestTest` / `AsuraRedisReactiveApplicationTest` | 6+4+2+1 | 纯单元 | Hash 往返、key 拼接、请求体校验、启动类 |
-| `SessionApiIT` | 11 | 集成 | 真 Redis 上的登录/查询/登出/榜单/资料缓存/TTL 与序列化 |
+| `SessionPropertiesTest` | 9 | 纯单元 | 前缀去冒号、空白/含空白字符前缀、null/负数/亚毫秒 TTL、非正 size 拒绝 |
+| `UserSessionTest` / `SessionKeysTest` / `LoginRequestTest` / `AsuraRedisReactiveApplicationTest` | 7+4+3+1 | 纯单元 | Hash 往返、缺字段报错、key 拼接、请求体 null/空白校验、启动类 |
+| `SessionApiIT` | 14 | 集成 | 真 Redis 上的登录/查询/登出/榜单/名次/资料缓存/TTL 与序列化，含"重复登录后登出仍在榜"与"脏缓存自愈"回归用例 |
 
 三个补测时的发现，都已改进主代码或断言方式：
 
@@ -208,8 +226,10 @@ Redis 命令一条不发；真链路（序列化、TTL、ZSet 计分）由 `Sess
 2. **响应式里"创建 publisher" ≠ "发送命令"**。`logout` 里 `template.opsForZSet().incrementScore(...)`
    在组装期就求值，会话不存在时它只是没被订阅；所以 `verify(never())` 这类断言对响应式方法是错的，
    要断言真正有副作用的 `delete` 没被调用。
-3. **`thenReturn(tuple(...))` 会抛 `UnfinishedStubbingException`**。`tuple(...)` 里自己带 `when(...)`，
-   嵌套 stubbing 冲突；先把 tuple 建成局部变量再 `thenReturn`。
+3. **`thenReturn(Flux.just(tuple(...)))` 会抛 `UnfinishedStubbingException`**。`tuple(...)` 里自己带
+   `when(...)`，写在 `thenReturn(...)` 的参数里等于嵌套 stubbing；先把 tuple 建成局部变量再 `thenReturn`。
+4. **`a == null || a.isBlank()` 的分支覆盖要测两遍**。只测 `null` 的话，短路之后第二个操作数从没执行过，
+   分支覆盖永远停在 50%——`LoginRequest`、`UserSession`、`UserProfile` 三处都是这么补满的。
 
 IT 侧值得复用的手法：
 
@@ -218,8 +238,11 @@ IT 侧值得复用的手法：
 - **"写回缓存"用 Redis 里有没有 key 来断言**，而不是对比两次调用的耗时——耗时断言在本地环回上不稳定。
   `cachesProfileAfterFirstReadAndEvictsOnDemand` 直接 `template.hasKey(keys.profile(id))`，
   删掉缓存写入那行立刻红。
-- **"僵尸成员已摘除"用 `ZSCORE` 断言为 null**，比断言"排行榜里看不到"强：后者在只做过滤、
-  不删条目时也会通过。
+- **"成员已离榜"用 `ZSCORE` 断言为 null**，比断言"排行榜里看不到"强：后者在只做过滤、
+  不删条目时也会通过。`logoutAfterRepeatedLoginStillLeavesRanking` 先登录两次把分数做成 2，
+  再登出，正是旧实现漏掉的那个场景。
+- **脏缓存自愈也能在真链路上验**：直接用 `template.opsForValue().set(keys.profile(id), "旧格式的脏数据")`
+  造一条类型不符的缓存，再打接口，断言 200 且缓存里已经变回 `UserProfile`。
 - **`bodyValue(String)` 要显式带 `Content-Type`**，否则拿到的是 415 而不是期望的 400。
 
 ## 8. 上生产前要补的

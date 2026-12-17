@@ -1060,7 +1060,7 @@
   `FAIL_OVERFLOW/FAIL_TERMINATED/FAIL_CANCELLED` 这个 sink 类型产生不了，停机后 publish 也仍是
   `FAIL_ZERO_SUBSCRIBER`。想覆盖只能反射塞 mock sink，等于测 mock，收益为负——这类行靠代码复核而不是硬凑用例。
 
-- `asura-redis-reactive`：已整改完成，可作为"响应式客户端 + 共享容器"的参考样例。16 条单元 + 11 条 `SessionApiIT`
+- `asura-redis-reactive`：已整改完成，可作为"响应式客户端 + 共享容器"的参考样例。71 条单元 + 14 条 `SessionApiIT`
   （继承 `asura-test` 的 `AbstractRedisIntegrationTest`，`redis:7-alpine` 容器是 JVM 级单例）。三个值得复用的手法：
   ①**共享容器时用带随机后缀的业务 id 隔离**，别在每个用例前 `FLUSHDB`——后者会让并行执行和"看现场"都变难；
   ②**"缓存写回了吗"用 `template.hasKey(key)` 断言**，不要拿两次调用的耗时差当证据，本地环回上耗时断言是噪声；
@@ -1171,15 +1171,24 @@
   ⑤启动类的 `main` 用 `mockConstruction(SpringApplication.class)`
   + `mockStatic(WorkerFactory.class)` 覆盖，顺手钉住"注册工作流与活动 + `factory.start()`"——
   少一行 `start()` 进程照样起、接口照样能调，只是所有工作流都没人消费。
-- `asura-redis-reactive`：已整改完成，63 条纯单元（行覆盖 100%）+ 11 条 `SessionApiIT`（redis:7-alpine），
-  可作为"响应式 Redis + WebFlux"的参考样例。
+- `asura-redis-reactive`：第二轮纵向审计完成。71 条纯单元（行 196/196 = 100%，方法 75/75，
+  分支 71/72——剩下那半支是 `getScore() != null && > 0` 对 `&&` 的固有统计口径）+ 14 条 `SessionApiIT`
+  （redis:7-alpine），可作为"响应式 Redis + WebFlux"的参考样例。
   关键点：①**幂等顺序要靠 `then` 串，不能 `flatMap`**——"写 Hash → 设 TTL → 加分"三步有依赖，
   `flatMap` 会并发；单测里把 mock 的每次调用记进 list，再断言顺序，是唯一能钉住它的办法；
   ②**"创建 publisher" ≠ "发送命令"**：`template.opsForZSet().incrementScore(...)` 在组装期就求值，
   分支不执行时只是没被订阅，所以 `verify(never())` 对响应式方法不成立，要断言真正有副作用的命令；
   ③`top(0)` 一类"非正数走默认值"的分支最容易绕过上限配置（原写法只对正数 `Math.min`，传 0 直接取 10 条），
   单测要同时覆盖 0、负数、超大值三种入参；④`thenReturn(helper())` 里 helper 自带 stubbing 会
-  `UnfinishedStubbingException`，先建局部变量再 `thenReturn`。
+  `UnfinishedStubbingException`，先建局部变量再 `thenReturn`；
+  ⑤**"减 1 分当离榜开关"在累加语义下必然漏**：分数是累计登录次数，登录两次就是 2 分，登出一次减不到 0，
+  人会永远留在榜上；改成一登出就 `ZREM`（幂等），并补 `logoutAfterRepeatedLoginStillLeavesRanking` 回归；
+  ⑥**`Duration` 只判 `isNegative()/isZero()` 挡不住亚毫秒**，`toMillis()` 截断成 0 后 `PEXPIRE key 0`
+  等于立刻删 key，校验要按毫秒判；
+  ⑦**缓存读用 `ofType` 不用 `cast`**：脏类型 `cast` 抛 `ClassCastException` 变成永久 500，
+  `ofType` 当作未命中回源并覆盖，能自愈；
+  ⑧**"先 `HLEN` 再 `DEL`"是两次 RTT 且有竞态**，只用 `DEL` 的返回值判存在，并 `defaultIfEmpty(0L)`
+  防止空结果静默返回 204。
 - `asura-neo4j`：已整改完成，26 条纯单元（行覆盖 96.43%，只剩 `main` 两行）+ 6 条集成
   （`neo4j:5.26`），可作为"图数据库实体 + 容器基类"的参考样例。
   关键点：①`@EnableNeo4jRepositories` 的包名写错不会报错，只表现为 `No qualifying bean`，

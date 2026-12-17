@@ -93,6 +93,7 @@ class SessionServiceTest {
 
         verify(hashOps).putAll(eq("asura:session:u1"), any());
         verify(template).expire("asura:session:u1", Duration.ofMinutes(30));
+        // 分数语义是"累计登录次数"，所以是 ZINCRBY，重复登录会叠加——这一点由 SessionApiIT 的排名用例钉住
         verify(zSetOps).incrementScore("asura:ranking", "u1", 1.0);
     }
 
@@ -123,11 +124,9 @@ class SessionServiceTest {
     }
 
     @Test
-    @DisplayName("logout 删 Hash、排行榜减分，减到 0 时把成员从 ZSet 摘掉")
-    void logoutRemovesZeroScoreMember() {
-        when(hashOps.size("asura:session:u1")).thenReturn(Mono.just(3L));
+    @DisplayName("logout 删 Hash 并把成员从 ZSet 直接摘掉，不看分数剩多少")
+    void logoutRemovesMemberFromRanking() {
         when(template.delete("asura:session:u1")).thenReturn(Mono.just(1L));
-        when(zSetOps.incrementScore("asura:ranking", "u1", -1.0)).thenReturn(Mono.just(0.0));
         when(zSetOps.remove("asura:ranking", "u1")).thenReturn(Mono.just(1L));
 
         StepVerifier.create(service.logout("u1")).verifyComplete();
@@ -137,31 +136,51 @@ class SessionServiceTest {
     }
 
     @Test
-    @DisplayName("logout 时分数还剩正数，就不动 ZSet 成员")
-    void logoutKeepsMemberWithPositiveScore() {
-        when(hashOps.size("asura:session:u1")).thenReturn(Mono.just(3L));
+    @DisplayName("logout 不再 ZINCRBY -1：重复登录过的人减一次分回不到 0，会永远挂在活跃榜上")
+    void logoutNeverDecrementsScore() {
         when(template.delete("asura:session:u1")).thenReturn(Mono.just(1L));
-        when(zSetOps.incrementScore("asura:ranking", "u1", -1.0)).thenReturn(Mono.just(2.0));
+        when(zSetOps.remove("asura:ranking", "u1")).thenReturn(Mono.just(1L));
 
-        StepVerifier.create(service.logout("u1")).verifyComplete();
+        service.logout("u1").block();
 
-        verify(zSetOps, never()).remove(anyString(), any());
+        verify(zSetOps, never()).incrementScore(anyString(), anyString(), anyDouble());
     }
 
     @Test
-    @DisplayName("logout 一个没有会话的用户报不存在，且不删 key")
+    @DisplayName("logout 一个没有会话的用户报不存在，且不动排行榜")
     void logoutFailsWhenSessionMissing() {
-        when(hashOps.size("asura:session:u404")).thenReturn(Mono.just(0L));
-        // 注意：incrementScore 的 publisher 是在组装期（调用 service.logout 时）创建的，
-        // 会话不存在时它不会被订阅，所以这里只能断言"没有真的执行"，不能断言"没被调用"。
-        // publisher 与 command 的区别，正是响应式测试最容易搞错的地方。
-        when(zSetOps.incrementScore(anyString(), anyString(), anyDouble())).thenReturn(Mono.just(0.0));
+        // DEL 返回 0 = 这个会话根本不存在，此时不该去动 ZSet
+        when(template.delete("asura:session:u404")).thenReturn(Mono.just(0L));
 
         StepVerifier.create(service.logout("u404"))
                 .expectError(SessionNotFoundException.class)
                 .verify();
 
-        verify(template, never()).delete(anyString());
+        verify(zSetOps, never()).remove(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("DEL 没有返回值时按不存在处理，不能静默返回 204 让调用方以为登出了")
+    void logoutTreatsEmptyDeleteResultAsMissing() {
+        when(template.delete("asura:session:u1")).thenReturn(Mono.empty());
+
+        StepVerifier.create(service.logout("u1"))
+                .expectError(SessionNotFoundException.class)
+                .verify();
+
+        verify(zSetOps, never()).remove(anyString(), any());
+    }
+
+    @Test
+    @DisplayName("logout 只发一条 DEL 判存在，不再先 HLEN 再 DEL 两次往返")
+    void logoutDetectsMissingSessionWithDeleteCountAlone() {
+        when(template.delete("asura:session:u1")).thenReturn(Mono.just(1L));
+        when(zSetOps.remove("asura:ranking", "u1")).thenReturn(Mono.just(1L));
+
+        service.logout("u1").block();
+
+        // HLEN 那一步已经不需要了：DEL 的返回值就是"这个会话存不存在"
+        verify(hashOps, never()).size(anyString());
     }
 
     @Test

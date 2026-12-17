@@ -38,13 +38,15 @@ public class SessionService {
         this.properties = properties;
     }
 
-    /** 登录：写 Hash → 设 TTL → 排行榜 +1。三步有顺序依赖，用 then 串。 */
+    /** 登录：写 Hash → 设 TTL → 排行榜加分。三步有顺序依赖，用 then 串。 */
     public Mono<UserSession> login(String userId, String username, String ip) {
         UserSession session = new UserSession(userId, username, ip, System.currentTimeMillis());
         String sessionKey = keys.session(userId);
 
         return template.opsForHash().putAll(sessionKey, session.toHash())
                 .then(template.expire(sessionKey, properties.sessionTtl()))
+                // 分数就是"累计登录次数"，所以这里用累加（ZINCRBY）。别用 ZADD 覆盖成 1——
+                // 那样排行榜上所有人的分数都相等，榜单退化成"按 userId 字典序"的在线名单
                 .then(template.opsForZSet().incrementScore(keys.ranking(), userId, 1.0))
                 .thenReturn(session);
     }
@@ -65,24 +67,30 @@ public class SessionService {
     }
 
     /**
-     * 登出：删 Hash → 排行榜 -1 → 减到 0 就把条目从 ZSet 摘掉。
+     * 登出：删 Hash → 把该用户从排行榜摘掉（ZREM），不靠"减 1 分"。
      *
-     * <p>少了最后那步，ZSet 会一直积累"分数为 0 的僵尸成员"，{@code ZCARD} 越来越大，
-     * 而排行榜又得靠过滤把它们藏起来——监控上看到"榜上有 100 人"、接口只返回 3 个，
-     * 排查时非常费劲。宁可删干净。</p>
+     * <p>这里曾经是"分数 -1，减到 0 才 ZREM"。两个问题：</p>
+     * <ol>
+     *   <li>分数是累计登录次数。同一用户登录两次是 2 分，登出一次变 1 分，永远减不到 0——
+     *       已经登出的人会一直挂在活跃榜上；</li>
+     *   <li>登出与人是否在线本来就一一对应：会话删了就该离榜，不需要拿分数当开关。</li>
+     * </ol>
+     *
+     * <p>{@code ZREM} 是幂等的，并发登出也不会把分数减成负数。</p>
      */
     public Mono<Void> logout(String userId) {
         String sessionKey = keys.session(userId);
         String rankingKey = keys.ranking();
 
-        return template.opsForHash().size(sessionKey)
-                .filter(size -> size > 0)
-                .switchIfEmpty(Mono.error(new SessionNotFoundException(userId)))
-                .flatMap(size -> template.delete(sessionKey))
-                .then(template.opsForZSet().incrementScore(rankingKey, userId, -1.0))
-                .flatMap(score -> score != null && score <= 0
+        return template.delete(sessionKey)
+                // 用 DEL 的返回值判存在：DEL 返回"真正删掉几个 key"，一次往返就把"判存在 + 删"做完。
+                // 原来先 HLEN 再 DEL 是两次 RTT，并发登出时两边都看到 size>0，分数会被减两次。
+                // defaultIfEmpty 兜住"命令没有返回值"这种异常情况：NULL 当不存在处理，
+                // 不能让登出静默返回 204 —— 调用方以为登出了，会话其实还在
+                .defaultIfEmpty(0L)
+                .flatMap(deleted -> deleted > 0
                         ? template.opsForZSet().remove(rankingKey, userId).then()
-                        : Mono.<Void>empty())
+                        : Mono.<Void>error(new SessionNotFoundException(userId)))
                 .doOnSuccess(ignored -> log.debug("会话已删除: userId={}", userId))
                 .then();
     }

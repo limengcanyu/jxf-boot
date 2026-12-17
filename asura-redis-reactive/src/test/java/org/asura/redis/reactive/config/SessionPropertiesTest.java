@@ -44,10 +44,35 @@ class SessionPropertiesTest {
     }
 
     @Test
+    void rejectsNullTtl() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new SessionProperties("asura", null, 10))
+                .withMessageContaining("session-ttl");
+    }
+
+    @Test
+    void rejectsSubMillisecondTtl() {
+        // 正值但不足 1 毫秒：toMillis() 截断成 0，落到 Redis 就是 PEXPIRE key 0
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new SessionProperties("asura", Duration.ofNanos(500_000), 10))
+                .withMessageContaining("session-ttl");
+        // 边界：1 毫秒要放行
+        assertThat(new SessionProperties("asura", Duration.ofMillis(1), 10).sessionTtl())
+                .isEqualTo(Duration.ofMillis(1));
+    }
+
+    @Test
+    void rejectsPrefixWithWhitespaceInside() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new SessionProperties("asura staging", Duration.ofMinutes(1), 10).normalizedPrefix())
+                .withMessageContaining("不能含空白");
+    }
+
+    @Test
     void rejectsNegativeTtl() {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> new SessionProperties("asura", Duration.ofSeconds(-1), 10))
-                .withMessageContaining("session-ttl 必须为正数");
+                .withMessageContaining("至少 1 毫秒");
     }
 
     @Test

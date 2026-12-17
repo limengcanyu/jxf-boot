@@ -4732,6 +4732,45 @@ else 用 internalLockLeaseTime`，所以 `leaseTime = 0` 与 `-1` 等价（都�
   `IdempotencyService`、`LeaderboardService`），改 4 个测试类（`AsuraRedisPropertiesTest`、`RateLimiterServiceTest`、
   `IdempotencyServiceTest`、`LeaderboardServiceTest`）。
 
+### 4.6.31 asura-redis-reactive：登出用"减分"当开关，人走了还挂在榜上（第二轮）
+
+第一轮把这个模块"跑不起来"和"分页/顺序"的问题收干净了：63 条单元、行 191/191 全 100%、分支 61/72。
+第二轮是纵向语义审计，重点看**声明与实现是否一致**。最重的一个缺陷在登出：
+
+- **登出减 1 分减不到 0，已登出的用户永远留在活跃榜（真实缺陷，已修）**。`ZSet` 的分数在本模块是
+  **累计登录次数**（IT `rankingOrdersByLoginCountDescending` 就是这个语义），登录两次是 2 分；
+  而登出只做 `ZINCRBY -1`、减到 `<= 0` 才 `ZREM`。于是"登录两次、登出一次"的人分数停在 1，
+  会话已经删了、`GET /api/sessions/{id}` 已经 404，人却还在 `/api/ranking` 上，`stats.rankingSize`
+  也永远大于在线人数。修法不是改成 `ZADD 1` 覆盖（那样所有人同分，榜单退化成按 userId 字典序的在线名单），
+  而是承认"登出即离线"：删掉 Hash 后直接 `ZREM`，幂等、并发也不会把分数减成负数。
+  回归用例 `logoutAfterRepeatedLoginStillLeavesRanking` 先登录两次再登出，专门钉这个场景。
+- **`session-ttl` 只判正数，亚毫秒会被截断成 0（真实缺陷，已修）**。`Duration.ofNanos(500_000)` 通过了
+  `isNegative()/isZero()` 两道校验，`toMillis()` 却是 0，落到 Redis 就是 `PEXPIRE key 0`——
+  会话写完立刻被删，`POST` 返回 201、紧接着 `GET` 就 404，日志里没有任何错误。校验改为 `toMillis() <= 0`。
+  与 `asura-redis`（4.6.30）的限流窗口是同一个坑，两个模块都清了。
+- **`cast(UserProfile.class)` 让脏缓存变成永久 500（真实缺陷，已修）**。缓存 key 里若是别的类型
+  （旧版本写的 `Map`、复用的 key），`cast` 抛 `ClassCastException`；脏数据不过期就每次请求 500，重启也治不好。
+  换 `ofType`：类型不符当未命中，回源后覆盖，能自愈。`ProfileServiceTest` 原来把"报 `ClassCastException`"
+  写成了期望值，等于把 bug 固化成契约，一并改掉；另加 IT `dirtyProfileCacheHealsInsteadOfFailing`。
+- **`RankingService.of` 的 rank 恒为 0，与 `RankingEntry` 的"名次从 1 开始"矛盾（语义缺陷，已修）**。
+  `/api/ranking/{userId}` 因此永远返回 `rank=0`，调用方分不清"没上榜"和"第一名"。改为
+  `score` 与 `ZREVRANK` 一起 `Mono.zip` 并发取，`ZREVRANK` 的 0-based 结果 +1；未上榜返回哨兵 0。
+- **"先 `HLEN` 判存在、再 `DEL`"是两次 RTT 且有竞态（已改）**。两个并发登出都能看到 `size > 0`，
+  都往下走；现在只用 `DEL` 的返回值（真正删掉几个 key）判存在，一次往返完成"判存在 + 删"。
+  顺带补 `defaultIfEmpty(0L)`：命令万一没有返回值，按不存在报 404，不能让登出静默返回 204。
+- **`UserSession.fromHash` 用 `String.valueOf(null)` 造出字符串 "null"（已修）**。Hash 少了 `username`
+  或 `ip` 时不会报错，用户名字面变成 `null`，比直接抛异常难查得多；改为显式取字段、缺了就抛。
+- **`key-prefix` 允许内部空格（已收紧）**。`"asura staging"` 能通过校验并被拼进每个 key：Redis 允许，
+  但 `KEYS` 模式、监控面板、手敲 `redis-cli` 都会踩坑；`normalizedPrefix()` 增加空白字符拒绝。
+
+覆盖率补齐的口径：`LoginRequest` / `UserSession` / `UserProfile` 三处的 `a == null || a.isBlank()`
+原来只测了 `null`，短路之后第二个操作数从没执行过，分支覆盖停在 50%；`top()` 的 `getScore() != null`
+null 分支与 `sessionTtl == null` 也一并补上。剩下 `RankingService#top` 里 `getScore() != null && > 0`
+的一个半支是 JaCoCo 对 `&&` 的固有统计口径，无法覆盖。
+
+结果：**单测 63 → 71 条，行 191/191 → 196/196（100%），分支 61/72 → 71/72，方法 75/75**；
+IT 11 → 14 条（`redis:7-alpine` 容器，跑完已清理）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

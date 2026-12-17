@@ -80,13 +80,17 @@ class ProfileServiceTest {
     }
 
     @Test
-    @DisplayName("缓存里存了别的类型时 cast 失败要报错，不能静默当成 null")
-    void findFailsWhenCachedValueHasWrongType() {
+    @DisplayName("缓存里存了别的类型时当作未命中回源，不是 500")
+    void findReloadsWhenCachedValueHasWrongType() {
         when(valueOps.get("asura:user:u1")).thenReturn(Mono.just("不是 UserProfile"));
+        when(valueOps.set(eq("asura:user:u1"), any(), eq(TTL))).thenReturn(Mono.just(true));
 
         StepVerifier.create(service.find("u1"))
-                .expectError(ClassCastException.class)
-                .verify();
+                .assertNext(profile -> assertThat(profile.username()).isEqualTo("user-u1"))
+                .verifyComplete();
+
+        // 关键在"覆盖掉脏缓存"：只回源不写回的话，这条脏数据每次都要再回源一次
+        verify(valueOps).set(eq("asura:user:u1"), any(UserProfile.class), eq(TTL));
     }
 
     @Test
