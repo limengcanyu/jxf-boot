@@ -4183,6 +4183,36 @@ IT 起一个 `mysql:8.4` 容器，跑完执行固定清理（只清 `label=org.t
 **验证**：25 条单元 + 5 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
 IT 起 `mysql:8.4`，跑完按固定步骤清 `label=org.testcontainers=true` 容器并复核为 0。
 
+### 4.6.14 asura-guava：JDK 代理下注解读不到、Retry-After 写死、限流参数无校验
+
+**结论：22 条单元 + 2 条 IT，行 71/71、分支 18/18 全部覆盖（基线 14 条、43/43 已满）。**
+
+模块本身不大（限流注解 + 注册表 + 异常出口），但把"限流"这件事做到了会静默失效的程度：配置错了不报错、
+注解丢了不限流、退避时间还给错。三处都在下面。
+
+**三处真缺陷：**
+
+1. **JDK 动态代理下限流静默失效**。切面取注解的方式是 `((MethodSignature) joinPoint.getSignature()).getMethod()`。
+   CGLIB 代理拿到的是目标类方法，没问题；可只要被代理的类实现了接口（或者 `proxyTargetClass = false`），
+   拿到的是**接口方法**，注解写在实现类上就 `getAnnotation(...) == null`，切面随即 `proceed()` 放行——
+   配置和注解都在，限流就是不生效，且没有任何日志。改为先 `AopUtils.getMostSpecificMethod(method, target.getClass())`
+   把方法解析到实现类。单测用"接口里没有注解、实现类方法上有注解"这一对 Method/Object 精确复现，不需要真起代理。
+2. **`Retry-After` 写死 1 秒**。`RateLimitExceededException` 只带 message，handler 里 `header(RETRY_AFTER, "1")`。
+   速率为 0.5 个/秒的接口攒一个令牌要 2 秒，调用方按 1 秒退避后重试还是 429，退避形同虚设。
+   异常改为携带 `retryAfterSeconds`（`ceil(1 / permitsPerSecond)`，下限 1），AOP 计算、handler 读取；
+   单参构造器保留 1 秒兜底。
+3. **`@GuavaLimiter` 参数零校验**。`permitsPerSecond = 0` 时，第一次请求走到 `RateLimiter.create(0)` 抛
+   `IllegalArgumentException`，在 HTTP 层是 500——排查方向会被带偏成"服务有 bug"，实际是注解配错。
+   新增 `GuavaLimiterValidator implements SmartInitializingSingleton`：启动时扫一遍 `@RestController`，
+   `permitsPerSecond <= 0`、`timeout < 0` 直接抛 `IllegalStateException`，消息里带 `bean#method`，
+   容器起不来。IT 日志里能看到 `@GuavaLimiter 参数校验通过`，说明校验确实在真实启动路径上跑过。
+
+**测试写法：** 复现 JDK 代理不需要真的造代理——`MethodSignature.getMethod()` 返回接口方法、`getTarget()` 返回实现类实例，
+两个 mock 就够；`Retry-After` 的速率用例用 `permitsPerSecond = 0.5`，断言异常里是 2 秒而不是 1 秒。
+
+**验证**：22 条单元 + 2 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
+本模块 IT 用 MockMvc 不起容器，仍按固定步骤清 `label=org.testcontainers=true` 并复核为 0。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

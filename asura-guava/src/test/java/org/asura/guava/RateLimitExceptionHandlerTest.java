@@ -22,9 +22,20 @@ class RateLimitExceptionHandlerTest {
                 handler.handle(new RateLimitExceededException("当前排队人数较多"));
 
         assertThat(response.getStatusCode().value()).isEqualTo(429);
-        assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo("1");
+        assertThat(response.getHeaders().getFirst("Retry-After"))
+                .as("单参构造器兜底 1 秒")
+                .isEqualTo("1");
         assertThat(response.getBody())
                 .containsEntry("code", 429)
                 .containsEntry("message", "当前排队人数较多");
+    }
+
+    @Test
+    @DisplayName("Retry-After 取异常里的建议值，不是写死的 1 秒")
+    void retryAfterComesFromTheException() {
+        ResponseEntity<Map<String, Object>> response =
+                handler.handle(new RateLimitExceededException("每两秒一个令牌", 2L));
+
+        assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo("2");
     }
 }

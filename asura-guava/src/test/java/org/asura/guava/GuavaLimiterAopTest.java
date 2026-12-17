@@ -36,6 +36,26 @@ class GuavaLimiterAopTest {
         public String plain() {
             return "plain";
         }
+
+        /** 每两秒一个令牌，用来验证 Retry-After 不是恒等于 1。 */
+        @GuavaLimiter(key = "aop-slow", permitsPerSecond = 0.5, timeout = 0, msg = "太慢了")
+        public String slow() {
+            return "ok";
+        }
+    }
+
+    /** 接口方法本身没有注解，注解在实现类上——JDK 动态代理的典型形态。 */
+    interface LimitApi {
+        String call();
+    }
+
+    static class LimitApiImpl implements LimitApi {
+
+        @Override
+        @GuavaLimiter(key = "aop-interface", permitsPerSecond = 1, timeout = 0, msg = "接口方法限流")
+        public String call() {
+            return "ok";
+        }
     }
 
     @Test
@@ -62,6 +82,40 @@ class GuavaLimiterAopTest {
 
         aop.around(pointcutFor("handle"));
         assertThat(registry.size()).as("显式 key 与缺省 key 各自成桶").isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("JDK 代理拿到的是接口方法时，注解照样能从实现类上找到")
+    void resolvesAnnotationFromTargetClassUnderJdkProxy() throws Throwable {
+        // 注解写在实现类方法上；切面通过接口签名进来（JDK 动态代理的形态）
+        Method apiMethod = LimitApi.class.getMethod("call");
+        MethodSignature signature = mock(MethodSignature.class);
+        when(signature.getMethod()).thenReturn(apiMethod);
+
+        ProceedingJoinPoint joinPoint = mock(ProceedingJoinPoint.class);
+        when(joinPoint.getSignature()).thenReturn(signature);
+        when(joinPoint.getTarget()).thenReturn(new LimitApiImpl());
+        when(joinPoint.proceed()).thenReturn("ok");
+
+        aop.around(joinPoint);
+
+        assertThatThrownBy(() -> aop.around(joinPoint))
+                .as("只认接口方法的话这里会静默放行，限流等于没配")
+                .isInstanceOf(RateLimitExceededException.class)
+                .hasMessage("接口方法限流");
+    }
+
+    @Test
+    @DisplayName("拒绝时给出的 Retry-After 与速率对得上")
+    void reportsRetryAfterMatchingTheRate() throws Throwable {
+        ProceedingJoinPoint joinPoint = pointcutFor("slow");
+        aop.around(joinPoint);
+
+        assertThatThrownBy(() -> aop.around(joinPoint))
+                .isInstanceOfSatisfying(RateLimitExceededException.class,
+                        error -> assertThat(error.getRetryAfterSeconds())
+                                .as("0.5 个/秒，两秒才攒出一个令牌")
+                                .isEqualTo(2L));
     }
 
     @Test

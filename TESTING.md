@@ -291,6 +291,18 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-guava`：已整改完成（1.3.0），22 条单元（行 71/71 = 100%，分支 18/18 = 100%）+ 2 条 IT（MockMvc 真走切面）。
+  三处真问题：① 切面用 `((MethodSignature) joinPoint.getSignature()).getMethod()` 读注解，CGLIB 下没问题，
+  但换成 JDK 动态代理（有接口，或 `proxyTargetClass=false`）拿到的就是**接口方法**，注解在实现类上读不到 →
+  切面直接 `proceed()`、**静默不限流**；改为先 `AopUtils.getMostSpecificMethod(method, target.getClass())`。
+  单测用"接口方法签名 + 实现类实例"精确复现这个形态，不需要真的造代理。② `RateLimitExceededException` 不带
+  任何速率信息，handler 里 `Retry-After` 写死 `"1"`；0.5 个/秒的桶让调用方 1 秒后重试还是被拒。改成异常携带
+  `retryAfterSeconds = ceil(1/permitsPerSecond)`（最少 1），handler 取它设头。③ `@GuavaLimiter` 参数没有任何校验，
+  `permitsPerSecond = 0` 要等第一波流量走到 `RateLimiter.create(0)` 才抛 `IllegalArgumentException`，
+  HTTP 层表现为 500，看着像服务有 bug。新增 `GuavaLimiterValidator`（`SmartInitializingSingleton`）在启动时扫
+  所有 `@RestController`，`permitsPerSecond <= 0` / `timeout < 0` 直接让容器起不来并指出 `bean#method`。
+  坑：`@Retention(RUNTIME)` 的注解在 JDK 代理上"看不见"这件事没有任何编译期或启动期信号，
+  只能靠"方法解析到实现类"这一行代码；别把它当成 Spring 的自动行为。
 - `asura-flaw`：已整改完成（1.3.0），25 条单元（行 39/39 = 100%，分支 2/2 = 100%）+ 5 条 IT（Testcontainers mysql:8.4）。
   这是"反面教材"模块，基线 18 条、行 35/35 已经满，所以这轮不是补覆盖率，而是把"文档说了、代码没做"的地方补齐：
   README 第 4 节第 3 条写着"LIKE 通配符必须转义并显式写 ESCAPE"，实际代码是 `like concat('%', #{userId}, '%')`，
