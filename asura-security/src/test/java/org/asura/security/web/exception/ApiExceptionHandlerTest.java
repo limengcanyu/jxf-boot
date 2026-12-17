@@ -6,6 +6,7 @@ import java.lang.reflect.Method;
 import java.util.List;
 import org.asura.security.exception.AccountNotFoundException;
 import org.asura.security.exception.DuplicateUsernameException;
+import org.asura.security.exception.SelfLockoutException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
@@ -37,6 +38,16 @@ class ApiExceptionHandlerTest {
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
         assertThat(problem.getTitle()).isEqualTo("用户名已存在");
+    }
+
+    @Test
+    @DisplayName("禁用自己 → 409（有权限，但这个组合会把后台锁死）")
+    void selfLockoutIsConflict() {
+        ProblemDetail problem = handler.handleSelfLockout(new SelfLockoutException("admin"));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+        assertThat(problem.getTitle()).isEqualTo("不能禁用当前账号");
+        assertThat(problem.getDetail()).contains("admin");
     }
 
     @Test

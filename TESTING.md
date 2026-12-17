@@ -878,7 +878,7 @@
   **读流放独立线程**（`SseTestClient` 的 reader），否则 `readLine()` 会把测试线程挂死；
   等待一律带超时断言。关键用例是 `replayMissedEventsOnReconnect`（断线后带 `Last-Event-ID` 重连，
   必须只补到错过的那条、不重复已收到的）。
-- `asura-security`：已整改完成，77 条单元（行覆盖 100%）+ 21 条 IT（`AuthIT` 8 / `AuthorizationIT` 8 /
+- `asura-security`：已整改完成，82 条单元（行覆盖 277/277、分支 30/30） + 22 条 IT（`AuthIT` 8 / `AuthorizationIT` 9 /
   `SecurityFilterChainContextIT` 2 / `SecurityErrorResponseIT` 3），可作为"认证授权"的参考样例：
   **四个起上下文的测试全部跑在 Testcontainers 起的真实 MySQL 上**，共用一个库，
   所以种子数据必须幂等（`INSERT ... SELECT ... WHERE NOT EXISTS`）——内存库换进程就干净，真库不会。

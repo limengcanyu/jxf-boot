@@ -4493,6 +4493,21 @@ IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontai
 可以并成一条 SQL，但它只在查询接口上、收益太小，留给后续；`OrderService.place` 插完单又 `require(orderId)`
 回查一次，同理。
 
+### 4.6.23 asura-security：并发注册、自我锁死与驱动参数敏感的存在性判断（第二轮）
+
+- **并发注册同名返回 500（真实缺陷，已修）**。`register` 先 `countByUsername` 再 `insert`，`users.username` 有唯一索引；
+  两个并发请求都查到 0，第二个落到 `DuplicateKeyException`，而 `ApiExceptionHandler` 刻意没有 `Exception` 兜底 → 500。
+  改为 catch 后抛 `DuplicateUsernameException`（409）。这是"先查后插"的通用坑，任何"检查唯一性再写入"的地方都要接唯一键异常。
+- **`setEnabled` 的存在性判断依赖驱动参数（脆弱正确性，已修）**。原实现 `if (mapper.updateEnabled(...) == 0) throw 404`：
+  MySQL Connector/J 默认 `useAffectedRows=false` 返回匹配行数，一旦连接串打开 `useAffectedRows=true`，
+  "把已启用账号再设一次启用"返回 0 行 → 存在却 404。改为先 `findByUsername` 判空，再执行 UPDATE 且不看返回值。
+- **管理员可以禁用自己（运维坑，已堵）**。`AdminController.setEnabled` 加 `Authentication` 参数，
+  `!enabled && username.equals(authentication.getName())` 时抛新增的 `SelfLockoutException`；
+  `ApiExceptionHandler` 映射为 409 + 标题「不能禁用当前账号」（有权限、只是这个组合会锁死系统，属于状态冲突不是 403）。
+- 测试：单测 77 → 82 条（行 266/266 → 277/277、分支 26/26 → 30/30，均 100%），IT 21 → 22 条。
+  新增 `setEnabledSameStateIsNotMissing`（UPDATE 0 行不误报 404）、`concurrentDuplicateInsertIsMappedToConflict`、
+  `cannotDisableSelf` / `canEnableSelf`、`selfLockoutIsConflict`，以及真库层的 `adminCannotDisableItself`（HTTP 409 + 账号仍可登录）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

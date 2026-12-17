@@ -2,6 +2,7 @@ package org.asura.security.web.exception;
 
 import org.asura.security.exception.AccountNotFoundException;
 import org.asura.security.exception.DuplicateUsernameException;
+import org.asura.security.exception.SelfLockoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -42,6 +43,17 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     public ProblemDetail handleAccountNotFound(AccountNotFoundException ex) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
         problem.setTitle("用户不存在");
+        return problem;
+    }
+
+    /**
+     * 自己禁自己 → 409。用 {@link org.springframework.http.HttpStatus#CONFLICT} 而不是 403：
+     * 调用方有权限做这件事，只是这个参数组合会把系统锁死，属于"与当前状态冲突"。
+     */
+    @ExceptionHandler(SelfLockoutException.class)
+    public ProblemDetail handleSelfLockout(SelfLockoutException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+        problem.setTitle("不能禁用当前账号");
         return problem;
     }
 

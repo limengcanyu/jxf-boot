@@ -193,10 +193,10 @@ GET /api/users/alice   Authorization: Bearer <token>
 ## 6. 测试
 
 ```bash
-# 单元：77 条，不启 Spring、不连数据库，行覆盖 266/266 = 100%
+# 单元：82 条，不启 Spring、不连数据库，行覆盖 277/277 = 100%，分支 30/30 = 100%
 mvn -B -ntp -pl asura-security -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：21 条，Testcontainers 起 mysql:8.4，随机端口 + JDK HttpClient 走完整过滤器链
+# 集成：22 条，Testcontainers 起 mysql:8.4，随机端口 + JDK HttpClient 走完整过滤器链
 mvn -B -ntp -pl asura-security -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 跑完必须清掉测试容器（只清 testcontainers 标签，别动自己的库）
@@ -214,11 +214,15 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
   其中"过期"用负 TTL 签，比 `Thread.sleep` 赌时间可靠。
 - `RegisterRequestValidationTest`（5 条）：直接跑 Bean Validation，覆盖空用户名、非法字符、
   短密码、坏邮箱——这些规则在接口测试里通常只碰到一两条。
+- `AccountServiceTest`（11 条）：注册/改密/启停与错误翻译。其中 `setEnabledSameStateIsNotMissing` 断言
+  "UPDATE 影响 0 行但账号存在" 仍然成功，`concurrentDuplicateInsertIsMappedToConflict` 断言唯一键冲突
+  被翻成 409——两条都是被真实故障逼出来的回归用例，见第 8 节。
 - `AuthIT`（8 条，真库 + 随机端口）：登录返令牌与角色、密码错 401、未知用户与密码错**文案完全相同**（防枚举）、
   禁用账号 403、注册 201 且能立刻用新账号登录并访问自己、重复注册 409、弱密码 400、坏 JSON 400。
-- `AuthorizationIT`（8 条，与 `AuthIT` 共用同一个容器）：无令牌 401 + `WWW-Authenticate`、坏令牌"凭据无效"、过期令牌"凭据已过期"、
+- `AuthorizationIT`（9 条，与 `AuthIT` 共用同一个容器）：无令牌 401 + `WWW-Authenticate`、坏令牌"凭据无效"、过期令牌"凭据已过期"、
   看自己 200、看别人 403（这条同时证明 `@EnableMethodSecurity` 生效）、普通用户打管理端 403、
-  管理员可列表、**禁用后旧令牌仍有效但无法重新登录**（刻意断言现状，避免误以为禁用能立即踢人）。
+  管理员可列表、**禁用后旧令牌仍有效但无法重新登录**（刻意断言现状，避免误以为禁用能立即踢人）、
+  **管理员禁用自己 409 且账号仍可用**（删掉这层检查，整套 admin 接口会被当场锁死）。
 
 ## 7. 上生产前请自查
 
@@ -241,3 +245,11 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 9. **方法级鉴权的表达式要能被测试覆盖**。`@PreAuthorize` 写错时不会有编译错误，
    只会安静地"全放开"或"全拒绝"，所以每个表达式至少要有一条 200 和一条 403 的用例。
 10. **区分认证与授权的前端契约**：401 → 清凭证去登录；403 → 提示无权限，不要跳登录页。
+11. **别用 `UPDATE` 的返回值判断"记录是否存在"**。`setEnabled` 原来写 `if (mapper.updateEnabled(...) == 0) throw 404`，
+    在 MySQL Connector/J 默认参数下能跑（返回匹配行数），一旦有人给连接串加上 `useAffectedRows=true`，
+    "把已启用的账号再设一次启用"就返回 0 行 → 用户明明存在却 404。是否存在就用查询判，写操作只管写。
+    这类差异只在真库 + 特定驱动参数下出现，单元测试永远抓不到。
+12. **注册的"先查后插"不是原子的**。`countByUsername` 与 `insert` 之间有窗口，并发注册同名时唯一索引会抛
+    `DuplicateKeyException`；不翻译它，第二个请求就是 500（本模块的错误处理器刻意没有 `Exception` 兜底）。
+13. **禁止管理员禁用自己**。管理端只有 ADMIN 能进，禁掉最后一个 ADMIN 后没有任何接口能改回来，
+    只能进库 `UPDATE users SET enabled = 1`。`AdminController` 里挡成 409，属于"状态冲突"而不是"没权限"。

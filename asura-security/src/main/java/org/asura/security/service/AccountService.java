@@ -4,6 +4,7 @@ import org.asura.security.persist.UserAccount;
 import org.asura.security.persist.UserAccountMapper;
 import org.asura.security.exception.AccountNotFoundException;
 import org.asura.security.exception.DuplicateUsernameException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -42,7 +43,13 @@ public class AccountService {
         account.setEmail(email);
         account.setFullName(fullName);
         account.setEnabled(true);
-        mapper.insert(account);
+        try {
+            mapper.insert(account);
+        } catch (DuplicateKeyException e) {
+            // countByUsername 与 insert 之间不是原子的：两个并发注册都查到 0，唯一索引只放一个过。
+            // 不接这个异常，第二个请求会变成 500，而它应该是 409。
+            throw new DuplicateUsernameException(username);
+        }
 
         if (mapper.insertRoleByName(account.getId(), DEFAULT_ROLE) != 1) {
             // 角色表是基础设施，缺了就说明初始化脚本没跑对，直接失败比留个无角色账号好
@@ -66,11 +73,20 @@ public class AccountService {
         return mapper.findAll().stream().map(AccountSummary::from).toList();
     }
 
+    /**
+     * 启用 / 禁用账号。
+     *
+     * <p>存在性用 {@code findByUsername} 判断，<b>不要用 {@code updateEnabled} 的返回值</b>：
+     * MySQL Connector/J 默认 {@code useAffectedRows=false}（返回匹配行数），一旦有人在连接串里加上
+     * {@code useAffectedRows=true}，把已启用的账号再设一次 {@code enabled=true} 会返回 0 行，
+     * 接口就变成"用户明明存在却报 404"。这个差异只在真库 + 特定驱动参数下出现，单测永远抓不到。
+     */
     @Transactional
     public AccountSnapshot setEnabled(String username, boolean enabled) {
-        if (mapper.updateEnabled(username, enabled) == 0) {
+        if (mapper.findByUsername(username) == null) {
             throw new AccountNotFoundException(username);
         }
+        mapper.updateEnabled(username, enabled);
         return requireSnapshot(username);
     }
 }

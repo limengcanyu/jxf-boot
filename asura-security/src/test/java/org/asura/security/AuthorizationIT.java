@@ -144,4 +144,20 @@ class AuthorizationIT extends AbstractMySQLIntegrationTest {
         // 复原，避免影响同一上下文的其它用例
         client.put("/api/admin/users/bob/enabled", "{\"enabled\":false}", adminToken);
     }
+
+    @Test
+    void adminCannotDisableItself() {
+        // 管理端只有 ADMIN 能进：禁掉最后一个 ADMIN 之后没有接口能改回来，只能进库手工 UPDATE。
+        // 这条用例守住那个 409 —— 删掉检查，它就会变成 200，然后整套 admin 接口当场锁死。
+        var adminToken = client.login("admin", "password123");
+
+        var result = client.put("/api/admin/users/admin/enabled", "{\"enabled\":false}", adminToken);
+
+        assertThat(result.status()).isEqualTo(409);
+        assertThat(result.json().get("title").asString()).isEqualTo("不能禁用当前账号");
+
+        // 账号没被动过，还能继续登录
+        assertThat(client.login("admin", "password123")).isNotBlank();
+        assertThat(client.get("/api/users", adminToken).status()).isEqualTo(200);
+    }
 }

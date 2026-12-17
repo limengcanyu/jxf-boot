@@ -3,6 +3,7 @@ package org.asura.security.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -18,6 +19,7 @@ import org.asura.security.persist.UserAccount;
 import org.asura.security.persist.UserAccountMapper;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
@@ -42,6 +44,18 @@ class AccountServiceTest {
         account.setEnabled(enabled);
         account.setPassword("$2a$10$hash");
         return account;
+    }
+
+    @Test
+    @DisplayName("并发注册同名：唯一键冲突翻译成 409，而不是 500")
+    void concurrentDuplicateInsertIsMappedToConflict() {
+        when(mapper.countByUsername("alice")).thenReturn(0);
+        // 两个请求都查到 0，随后唯一索引只放一个过
+        when(mapper.insert(any(UserAccount.class))).thenThrow(new DuplicateKeyException("uk_users_username"));
+
+        assertThatThrownBy(() -> service.register("alice", "secret", null, null))
+                .isInstanceOf(DuplicateUsernameException.class)
+                .hasMessageContaining("alice");
     }
 
     @Test
@@ -143,14 +157,29 @@ class AccountServiceTest {
     }
 
     @Test
-    @DisplayName("setEnabled：更新 0 行 → 404，不再去查快照")
+    @DisplayName("setEnabled：账号不存在 → 404，且不会去发 UPDATE")
     void setEnabledMissing() {
-        when(mapper.updateEnabled("ghost", false)).thenReturn(0);
+        when(mapper.findByUsername("ghost")).thenReturn(null);
 
         assertThatThrownBy(() -> service.setEnabled("ghost", false))
                 .isInstanceOf(AccountNotFoundException.class);
 
-        verify(mapper, never()).findByUsername(any());
+        verify(mapper, never()).updateEnabled(any(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("setEnabled：重复设置同一状态（UPDATE 影响 0 行）仍然成功，不报 404")
+    void setEnabledSameStateIsNotMissing() {
+        // 连接串一旦打开 useAffectedRows=true，把已启用的账号再设一次 enabled=true 会返回 0 行；
+        // 用 UPDATE 的返回值判断存在性就会把"用户存在"误报成 404
+        when(mapper.findByUsername("alice")).thenReturn(account(1L, "alice", true));
+        when(mapper.updateEnabled("alice", true)).thenReturn(0);
+        when(mapper.findRoleNames(1L)).thenReturn(List.of("ROLE_USER"));
+
+        AccountSnapshot snapshot = service.setEnabled("alice", true);
+
+        assertThat(snapshot.enabled()).isTrue();
+        verify(mapper).updateEnabled("alice", true);
     }
 
     @Test
