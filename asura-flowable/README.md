@@ -140,25 +140,38 @@ curl -s -o leave.png localhost:8098/api/process-instances/<id>/diagram
    `taskService.getIdentityLinksForTask(taskId)` 自己捞，且 `type` 必须是 `candidate`。
 8. **不要手写 `process-definition-location-prefix`。** 写成 `classpath:/processes/` 会拼出
    `processes/.bpmn20.xml` 这种路径，启动直接 `FileNotFoundException`——默认值 `classpath*:/processes/` 已经够用。
-9. **流程变量名必须和网关条件对上。** 审批接口按 action 写 `approved`，BPMN 网关条件也得是
+9. **查到了任务不等于还能操作它，引擎抛的"对象不存在"必须自己翻成 404。** `requireTask` 与
+   `taskService.complete/claim/assign/unclaim` 之间不是原子的：A 提交审批的同时 B 也提交（或管理员把实例终止了），
+   B 那次查询还能查到任务，但引擎调用抛 `FlowableObjectNotFoundException`，原来直接落到 `Exception` 兜底 → 500，
+   前端看到"系统内部错误"会重试，重试又 500。现在统一走 `runOnTask`：对象不存在 → 404 `TASK_NOT_FOUND`；
+   其它 `FlowableException`（典型是实例被挂起后 `complete` 抛 `process instance is suspended`）→ 409
+   `TASK_NOT_OPERABLE`。签收要单独区分：`FlowableTaskAlreadyClaimedException` 才是 409 "已被签收"，
+   任务被删同样是 404——两者的堆栈很像，只看异常父类会把 404 误报成 409。
+10. **流程变量名必须和网关条件对上。** 审批接口按 action 写 `approved`，BPMN 网关条件也得是
    `${approved == true}`；两边名字不一致时，引擎报 `Unknown property used in expression`，
    而且是在"完成上一步任务"时抛出，容易误判成任务接口的问题。
 
 ## 5. 测试
 
 ```bash
-# 单元测试（110 条，无 Spring 上下文、秒级）
+# 单元测试（120 条，无 Spring 上下文、秒级）
 mvn -B -pl asura-flowable -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（16 条，完整上下文 + Testcontainers MySQL 8.4，约 1.5 分钟）
-mvn -B -pl asura-flowable -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+# 集成测试（16 条，完整上下文 + Testcontainers MySQL 8.4，约 2 分钟）
+# IT 归 failsafe 管，必须在 integration profile 下 verify 才会执行
+mvn -B -pl asura-flowable -am -DskipTests install
+mvn -B -pl asura-flowable -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pcoverage,integration
 
 # 跑完清理测试容器（只清 Testcontainers 标签，不动自己的库）
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-单测行覆盖 **623/623 = 100%**。集成测试不需要本机 MySQL，Testcontainers 自己起库；两个 IT 类各绑
-`it_flowable_process` / `it_flowable_api` 独立库，并配 `reuseForks=false`（同 JVM 连第二个库时引擎的库表探测会误判）。
+单测行覆盖 **634/634 = 100%、分支 150/150 = 100%**。集成测试不需要本机 MySQL，Testcontainers 自己起库。
+两个 IT 类**共用一个库 `it_flowable`**，每个类结束 `@DirtiesContext(AFTER_CLASS)` 关上下文：一类一库时
+第二个类起来会再跑一遍建库与 schema 探测，加上两套 Flowable 引擎各 30 张 `ACT_*` 表、各一个连接池，
+在这台还跑着其它容器的机器上实测会把 MySQL 掐掉（`Communications link failure` → `Connection refused`，
+HTTP 用例每条卡 30 秒后 500）。`reuseForks=false` 只作用于 surefire（单测），管不到 failsafe 里的 IT，
+不要拿它当隔离手段。
 
 - `PageResultTest`（5 条）：分页换算、first/last、参数越界；`WorkflowViewConverterTest` 覆盖状态映射与 businessKey 回退。
 - `TaskActionTest`（2 条）：动作码解析，未知码返回空。

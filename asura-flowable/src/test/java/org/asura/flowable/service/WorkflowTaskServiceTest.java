@@ -9,6 +9,7 @@ import org.asura.flowable.web.dto.PageResult;
 import org.asura.flowable.web.dto.TaskQueryRequest;
 import org.asura.flowable.web.dto.TaskView;
 import org.flowable.common.engine.api.FlowableException;
+import org.flowable.common.engine.api.FlowableObjectNotFoundException;
 import org.flowable.engine.TaskService;
 import org.flowable.task.api.Task;
 import org.flowable.task.api.TaskQuery;
@@ -310,5 +311,96 @@ class WorkflowTaskServiceTest {
         service.claim("t-1", "alice");
 
         verify(taskService).claim("t-1", "alice");
+    }
+
+    @Test
+    @DisplayName("查询条件为 null：不加任何过滤，直接分页")
+    void queryWithoutRequestSkipsFilters() {
+        when(query.count()).thenReturn(0L);
+        when(query.listPage(anyInt(), anyInt())).thenReturn(List.of());
+
+        PageResult<TaskView> result = service.query(null, 1, 20);
+
+        assertThat(result.totalElements()).isZero();
+        assertThat(result.content()).isEmpty();
+        verify(query, never()).taskNameLike(anyString());
+    }
+
+    @Test
+    @DisplayName("claimed=true 只查已签收")
+    void queryClaimed() {
+        when(query.count()).thenReturn(0L);
+
+        service.query(new TaskQueryRequest(null, null, null, null, null, null, null, null, true), 1, 20);
+
+        verify(query).taskAssigned();
+    }
+
+    @Test
+    @DisplayName("审批时任务已被别人处理：引擎报对象不存在，回 404 而不是 500")
+    void completeTaskGoneAfterQueryIs404() {
+        Task t = task("t-1", "pi-1");
+        when(query.singleResult()).thenReturn(t);
+        org.mockito.Mockito.doThrow(new FlowableObjectNotFoundException("task t-1 doesn't exist", Task.class))
+                .when(taskService).complete(eq("t-1"), org.mockito.ArgumentMatchers.anyMap());
+
+        assertThatThrownBy(() -> service.complete("t-1", new CompleteTaskRequest("approve", null, null)))
+                .isInstanceOf(TaskNotFoundException.class)
+                .hasMessageContaining("t-1");
+    }
+
+    @Test
+    @DisplayName("流程已挂起时审批：翻译成 409 TASK_NOT_OPERABLE")
+    void completeSuspendedInstanceIsConflict() {
+        Task t = task("t-1", "pi-1");
+        when(query.singleResult()).thenReturn(t);
+        org.mockito.Mockito.doThrow(new FlowableException("Cannot complete task t-1: process instance is suspended"))
+                .when(taskService).complete(eq("t-1"), org.mockito.ArgumentMatchers.anyMap());
+
+        assertThatThrownBy(() -> service.complete("t-1", new CompleteTaskRequest("approve", null, null)))
+                .isInstanceOf(WorkflowException.class)
+                .satisfies(e -> {
+                    WorkflowException ex = (WorkflowException) e;
+                    assertThat(ex.getCode()).isEqualTo("TASK_NOT_OPERABLE");
+                    assertThat(ex.getStatus().value()).isEqualTo(409);
+                });
+    }
+
+    @Test
+    @DisplayName("签收时任务刚好被删：回 404，不能误报成 409 已被签收")
+    void claimTaskGoneAfterQueryIs404() {
+        Task t = task("t-1", "pi-1");
+        when(query.singleResult()).thenReturn(t);
+        org.mockito.Mockito.doThrow(new FlowableObjectNotFoundException("task t-1 doesn't exist", Task.class))
+                .when(taskService).claim("t-1", "alice");
+
+        assertThatThrownBy(() -> service.claim("t-1", "alice")).isInstanceOf(TaskNotFoundException.class);
+    }
+
+    @Test
+    @DisplayName("取消签收/改派时任务已被处理：同样回 404")
+    void unclaimAndAssignMissingTaskAre404() {
+        Task t = task("t-1", "pi-1");
+        when(query.singleResult()).thenReturn(t);
+        org.mockito.Mockito.doThrow(new FlowableObjectNotFoundException("task t-1 doesn't exist", Task.class))
+                .when(taskService).unclaim("t-1");
+        org.mockito.Mockito.doThrow(new FlowableObjectNotFoundException("task t-1 doesn't exist", Task.class))
+                .when(taskService).setAssignee("t-1", "bob");
+
+        assertThatThrownBy(() -> service.unclaim("t-1")).isInstanceOf(TaskNotFoundException.class);
+        assertThatThrownBy(() -> service.assign("t-1", "bob")).isInstanceOf(TaskNotFoundException.class);
+    }
+
+    @Test
+    @DisplayName("委派时实例已挂起：409，不回 500")
+    void delegateSuspendedIsConflict() {
+        Task t = task("t-1", "pi-1");
+        when(query.singleResult()).thenReturn(t);
+        org.mockito.Mockito.doThrow(new FlowableException("process instance is suspended"))
+                .when(taskService).delegateTask("t-1", "bob");
+
+        assertThatThrownBy(() -> service.delegate("t-1", "bob", "我来处理"))
+                .isInstanceOf(WorkflowException.class)
+                .satisfies(e -> assertThat(((WorkflowException) e).getStatus().value()).isEqualTo(409));
     }
 }

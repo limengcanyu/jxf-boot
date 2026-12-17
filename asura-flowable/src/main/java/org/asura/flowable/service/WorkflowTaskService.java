@@ -10,6 +10,7 @@ import org.asura.flowable.web.dto.PageResult;
 import org.asura.flowable.web.dto.TaskQueryRequest;
 import org.asura.flowable.web.dto.TaskView;
 import org.flowable.common.engine.api.FlowableException;
+import org.flowable.common.engine.api.FlowableObjectNotFoundException;
 import org.flowable.engine.TaskService;
 import org.flowable.task.api.Task;
 import org.flowable.task.api.TaskQuery;
@@ -99,18 +100,16 @@ public class WorkflowTaskService {
             throw new InvalidRequestException("assignee 不能为空");
         }
         requireTask(taskId);
-        try {
-            taskService.claim(taskId, assignee);
-        } catch (FlowableException e) {
-            // 已被别人签走时 Flowable 抛 FlowableTaskAlreadyClaimedException，是并发冲突不是服务错误。
-            throw new WorkflowException("TASK_ALREADY_CLAIMED", HttpStatus.CONFLICT,
-                    "任务已被签收: " + taskId, e);
-        }
+        runOnTask(taskId,
+                () -> taskService.claim(taskId, assignee),
+                // 已被别人签走时 Flowable 抛 FlowableTaskAlreadyClaimedException，是并发冲突不是服务错误。
+                "TASK_ALREADY_CLAIMED", "任务已被签收: " + taskId);
     }
 
     public void unclaim(String taskId) {
         requireTask(taskId);
-        taskService.unclaim(taskId);
+        runOnTask(taskId, () -> taskService.unclaim(taskId),
+                "TASK_NOT_OPERABLE", "任务当前不能取消签收: " + taskId);
     }
 
     /**
@@ -129,10 +128,13 @@ public class WorkflowTaskService {
         }
         variables.put(VARIABLE_APPROVED, action.isApproved());
 
-        if (StringUtils.hasText(request.comment())) {
-            taskService.addComment(taskId, task.getProcessInstanceId(), request.comment());
-        }
-        taskService.complete(taskId, variables);
+        String comment = request.comment();
+        runOnTask(taskId, () -> {
+            if (StringUtils.hasText(comment)) {
+                taskService.addComment(taskId, task.getProcessInstanceId(), comment);
+            }
+            taskService.complete(taskId, variables);
+        }, "TASK_NOT_OPERABLE", "任务当前不能完成（流程可能已挂起或已被处理）: " + taskId);
     }
 
     public void delegate(String taskId, String assignee, String comment) {
@@ -140,10 +142,12 @@ public class WorkflowTaskService {
             throw new InvalidRequestException("assignee 不能为空");
         }
         Task task = requireTask(taskId);
-        taskService.delegateTask(taskId, assignee);
-        if (StringUtils.hasText(comment)) {
-            taskService.addComment(taskId, task.getProcessInstanceId(), "委派: " + comment);
-        }
+        runOnTask(taskId, () -> {
+            taskService.delegateTask(taskId, assignee);
+            if (StringUtils.hasText(comment)) {
+                taskService.addComment(taskId, task.getProcessInstanceId(), "委派: " + comment);
+            }
+        }, "TASK_NOT_OPERABLE", "任务当前不能委派: " + taskId);
     }
 
     public void assign(String taskId, String assignee) {
@@ -151,7 +155,27 @@ public class WorkflowTaskService {
             throw new InvalidRequestException("assignee 不能为空");
         }
         requireTask(taskId);
-        taskService.setAssignee(taskId, assignee);
+        runOnTask(taskId, () -> taskService.setAssignee(taskId, assignee),
+                "TASK_NOT_OPERABLE", "任务当前不能改派: " + taskId);
+    }
+
+    /**
+     * 在任务上执行一次引擎动作，把并发/状态类异常翻译成业务错误。
+     *
+     * <p>{@code requireTask} 与真正的引擎调用之间不是原子的：查到了任务，但另一请求在毫秒之间把它
+     * 办完/删掉，引擎就抛 {@code FlowableObjectNotFoundException}。这既不是"服务内部错误"也不能当
+     * "已被签收"报 409，得照样回 404。实例被挂起时 {@code complete} 抛的 {@code FlowableException}
+     * 则是状态冲突，回 409。
+     */
+    private void runOnTask(String taskId, Runnable action, String conflictCode, String conflictMessage) {
+        try {
+            action.run();
+        } catch (FlowableObjectNotFoundException e) {
+            throw new TaskNotFoundException(taskId);
+        } catch (FlowableException e) {
+            throw new WorkflowException(conflictCode, HttpStatus.CONFLICT,
+                    conflictMessage + "（" + e.getMessage() + "）", e);
+        }
     }
 
     private Task requireTask(String taskId) {

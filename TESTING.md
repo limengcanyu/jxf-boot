@@ -824,11 +824,15 @@
   ②**查询构造测试**——断言关键词落在 `must`、结构化条件落在 `filter`，而不是只看"查询被调用过"。
   注意 Mockito 的两个坑：`thenReturn(hitsOf())` 这种"参数里再 stubbing"会报 `UnfinishedStubbingException`；
   `client.search(Function, Class)` 的 lambda 在 mock 下不会被执行，要 `thenAnswer` 里手动 apply 才能断言请求体。
-- `asura-flowable`：已整改完成，110 条单元 + `FlowableProcessIT`（10 条行为）+
-  `ProcessApiIT`（6 条 HTTP，`@SpringBootTest` + `@AutoConfigureMockMvc` 全上下文），行覆盖 100%，
+- `asura-flowable`：已整改完成，120 条单元（行 634/634 = 100%、分支 150/150 = 100%）+
+  `FlowableProcessIT`（10 条行为）+ `ProcessApiIT`（6 条 HTTP，`@SpringBootTest` + `@AutoConfigureMockMvc` 全上下文），
   可作为"流程行为测试"与"不要用 `@WebMvcTest` 切片"的参考样例：真实 MySQL 由 Testcontainers 提供；
   断言落在轨迹（`HistoricActivityInstance`）、变量、实例状态上；HTTP 层只测状态码、错误码和错误体，
-  切片测试缺 Jackson/引擎时会退化成 mock 自证。
+  切片测试缺 Jackson/引擎时会退化成 mock 自证。两个 IT 类共用一个库 `it_flowable` + `@DirtiesContext(AFTER_CLASS)`：
+  一类一库时第二个上下文会重跑建库与 schema 探测，叠加两套引擎各 30 张 `ACT_*` 表，实测会把 MySQL 掐掉
+  （`Communications link failure` → `Connection refused`）；`reuseForks=false` 只在 surefire 生效，管不了 IT。
+  引擎异常要自己翻：`FlowableObjectNotFoundException`（查到了但已被别人处理）→ 404，
+  其它 `FlowableException`（实例挂起时 `complete`）→ 409，只有 `FlowableTaskAlreadyClaimedException` 才是 409 抢单冲突。
 - `asura-statemachine`：已整改完成，`OrderTest`/`OrderStatusTest`/`OrderViewTest`（5 条单元）+
   `OrderApiIT`（9 条 HTTP 行为），可作为"状态机回归测试"的参考样例：核心用例是 `stateSurvivesAcrossRequests`
   ——每个请求都会重新 `acquire` 状态机，若 `restore()` 是空实现，第二次 `PAY` 会被接受，这条立刻红；

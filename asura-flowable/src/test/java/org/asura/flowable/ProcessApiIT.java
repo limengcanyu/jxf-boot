@@ -2,6 +2,7 @@ package org.asura.flowable;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.asura.flowable.testsupport.AbstractFlowableIT;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -27,11 +28,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class ProcessApiIT extends AbstractFlowableIT {
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
-        register(registry, "it_flowable_api");
+        register(registry);
     }
 
     @Autowired

@@ -4396,6 +4396,43 @@ IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontai
   "`definitionKey` 为空白时不下推过滤条件"。
 - IT 三个类：不再按类分库，`AbstractCamundaIT` 单容器单库 + `@DirtiesContext`；16 条全绿。
 
+### 4.6.20 asura-flowable：任务操作的并发/挂起语义（第二轮）
+
+**结论：120 条单元（行 634/634、分支 150/150 = 100%）+ 2 个 IT 类 16 条。** 第一轮把覆盖率做满了，
+这一轮只查"两个人同时点同一个审批"这类真实竞争，挖出一处会稳定复现的 500：
+
+1. **`requireTask` 与引擎调用之间不是原子的，引擎抛的"对象不存在"没人接。** `WorkflowTaskService`
+   的 `complete/claim/unclaim/assign/delegate` 都是"先 `createTaskQuery().taskId(x).singleResult()`
+   查存在，再调 `taskService.xxx`"。两个请求同时进来（或管理员在中间终止了实例），后一个查询仍能查到任务，
+   但引擎调用抛 `FlowableObjectNotFoundException`，一路落到 `ApiExceptionHandler` 的 `Exception` 兜底 →
+   500 `INTERNAL_ERROR`。前端看到"系统内部错误"就重试，重试还是 500。更糟的是 `claim` 原来把所有
+   `FlowableException` 都当"已被签收"报 409——任务被删也报 409，调用方会以为再等等就能抢到。
+   修法是抽一个 `runOnTask(taskId, action, conflictCode, conflictMessage)`：
+   `FlowableObjectNotFoundException` → 404 `TASK_NOT_FOUND`；其它 `FlowableException` → 409
+   `TASK_NOT_OPERABLE`（典型是实例挂起后 `complete` 抛 `process instance is suspended`，这是状态冲突不是服务故障）。
+   签收的 409 保留原码 `TASK_ALREADY_CLAIMED`，与"任务没了"区分开。
+2. **IT 基座把两类拆成两个库，在这台机器上会连环挂。** `AbstractFlowableIT` 原本一类一库
+   （`it_flowable_api` / `it_flowable_process`）。实测第二个类启动时 MySQL 已被掐：
+   `ProcessApiIT` 的 4 条用例各卡 30 秒后 500，`FlowableProcessIT` 10 条全部 `Connection refused`。
+   原因同 `asura-camunda` 4.6.19：一个 JVM 里叠两个 Spring 上下文（各一套 Flowable 引擎 + 30 张
+   `ACT_*` 表 + 连接池），再叠多库探测。改为**单容器单库 `it_flowable`**、每类结束
+   `@DirtiesContext(AFTER_CLASS)`，并给测试 MySQL 降配（`buffer-pool=64M`、关 `performance_schema`）。
+   README 里原来写的"`reuseForks=false` 解决第二个库探测误判"也是错的：那是 surefire 的配置，
+   failsafe 跑 IT 时根本不看。
+
+**一句话教训**：流程引擎的 API 几乎都是"先查再改"，而"查"成功不代表"改"能成功。这些引擎把
+"对象不存在"设计成运行时异常，Spring 的兜底 handler 会把它变成 500——必须像处理业务异常一样
+显式翻译，并且把"已被抢"和"已消失"分成两个码。
+
+**新增/调整测试**：
+
+- `WorkflowTaskServiceTest`（19 → 25）：`complete` 时任务已被处理 → 404；实例挂起 → 409；
+  `claim` 时任务刚好被删 → 404（不能误报 409）；`unclaim`/`assign` 任务不存在 → 404；`delegate` 挂起 → 409；
+  外加 `request == null` 与 `claimed=true` 两条查询分支（补掉最后两个未覆盖分支）。
+- `ApiExceptionHandlerTest`（新，3）：类级校验错误（`ObjectError`）按 `objectName` 摊平、
+  业务异常保留 `code` 与自定义状态码、`Content-Type` 是 `application/problem+json`。
+- IT：`AbstractFlowableIT` 改单库 + `@DirtiesContext`，16 条全绿。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，
