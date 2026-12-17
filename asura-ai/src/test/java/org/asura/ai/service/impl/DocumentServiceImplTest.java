@@ -26,8 +26,10 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -139,10 +141,12 @@ class DocumentServiceImplTest {
     }
 
     @Test
-    @DisplayName("分页：总数取全量，页内按 page×size 切片")
-    void getDocumentsSlicesByPage() {
-        List<Document> all = List.of(document("d1", null), document("d2", null), document("d3", null));
-        when(documentMapper.selectList(any())).thenReturn(all);
+    @DisplayName("分页：翻页交给 SQL 的 LIMIT，不再把整表读进内存")
+    void getDocumentsDelegatesPagingToSql() {
+        when(documentMapper.selectByPage(anyMap()))
+                .thenReturn(List.of(document("d1", null), document("d2", null)))
+                .thenReturn(List.of(document("d3", null)));
+        when(documentMapper.countByCategory(null)).thenReturn(3L);
 
         PageResponse<Document> first = service.getDocuments(0, 2, null);
         assertThat(first.getContent()).extracting(Document::getId).containsExactly("d1", "d2");
@@ -151,12 +155,23 @@ class DocumentServiceImplTest {
 
         PageResponse<Document> second = service.getDocuments(1, 2, null);
         assertThat(second.getContent()).extracting(Document::getId).containsExactly("d3");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> params = ArgumentCaptor.forClass(Map.class);
+        verify(documentMapper, times(2)).selectByPage(params.capture());
+        assertThat(params.getAllValues().get(0))
+                .containsEntry("offset", 0L).containsEntry("size", 2);
+        assertThat(params.getAllValues().get(1))
+                .containsEntry("offset", 2L).containsEntry("size", 2);
+        // 列表查询不该走 selectList(null)：那条路会把 LONGTEXT 正文整表读进堆
+        verify(documentMapper, never()).selectList(any());
     }
 
     @Test
-    @DisplayName("分页越界返回空页而不是抛 IndexOutOfBounds")
+    @DisplayName("分页越界返回空页，total 仍然是对的")
     void getDocumentsBeyondLastPageReturnsEmpty() {
-        when(documentMapper.selectList(any())).thenReturn(List.of(document("d1", null)));
+        when(documentMapper.selectByPage(anyMap())).thenReturn(List.of());
+        when(documentMapper.countByCategory(null)).thenReturn(1L);
 
         PageResponse<Document> page = service.getDocuments(5, 10, null);
 
@@ -165,15 +180,66 @@ class DocumentServiceImplTest {
     }
 
     @Test
-    @DisplayName("按分类筛选在内存里做，只留匹配项")
+    @DisplayName("按分类筛选下推到 SQL，不是查完全表再过滤")
     void getDocumentsFiltersByCategory() {
-        when(documentMapper.selectList(any())).thenReturn(List.of(
-                document("d1", "cat-1"), document("d2", "cat-2"), document("d3", "cat-1")));
+        when(documentMapper.selectByPage(anyMap())).thenReturn(List.of(document("d1", "cat-1")));
+        when(documentMapper.countByCategory("cat-1")).thenReturn(2L);
 
         PageResponse<Document> page = service.getDocuments(0, 10, "cat-1");
 
-        assertThat(page.getContent()).extracting(Document::getId).containsExactly("d1", "d3");
+        assertThat(page.getContent()).extracting(Document::getId).containsExactly("d1");
         assertThat(page.getTotalElements()).isEqualTo(2);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> params = ArgumentCaptor.forClass(Map.class);
+        verify(documentMapper).selectByPage(params.capture());
+        assertThat(params.getValue()).containsEntry("categoryId", "cat-1");
+    }
+
+    @Test
+    @DisplayName("空白分类等同于不筛选")
+    void getDocumentsTreatsBlankCategoryAsNoFilter() {
+        when(documentMapper.selectByPage(anyMap())).thenReturn(List.of());
+
+        service.getDocuments(0, 10, "  ");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> params = ArgumentCaptor.forClass(Map.class);
+        verify(documentMapper).selectByPage(params.capture());
+        assertThat(params.getValue()).doesNotContainKey("categoryId");
+        verify(documentMapper).countByCategory(null);
+    }
+
+    @Test
+    @DisplayName("页码为负必须报错：原来会 get(-10) 抛 IndexOutOfBounds，前端只看到 500")
+    void getDocumentsRejectsNegativePage() {
+        assertThatThrownBy(() -> service.getDocuments(-1, 10, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("页码不能为负");
+        verify(documentMapper, never()).selectByPage(anyMap());
+    }
+
+    @Test
+    @DisplayName("每页数量越界报错，且挡住把整表一次拖进内存")
+    void getDocumentsRejectsBadSize() {
+        assertThatThrownBy(() -> service.getDocuments(0, 0, null))
+                .hasMessageContaining("每页数量必须在 1..200 之间");
+        assertThatThrownBy(() -> service.getDocuments(0, 201, null))
+                .hasMessageContaining("每页数量必须在 1..200 之间");
+        verify(documentMapper, never()).selectByPage(anyMap());
+    }
+
+    @Test
+    @DisplayName("超大页码的 offset 用 long 算，不会溢出成负数")
+    void getDocumentsDoesNotOverflowOffset() {
+        when(documentMapper.selectByPage(anyMap())).thenReturn(List.of());
+
+        service.getDocuments(Integer.MAX_VALUE, 10, null);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> params = ArgumentCaptor.forClass(Map.class);
+        verify(documentMapper).selectByPage(params.capture());
+        assertThat(params.getValue()).containsEntry("offset", (long) Integer.MAX_VALUE * 10);
     }
 
     @Test
@@ -289,7 +355,41 @@ class DocumentServiceImplTest {
         ArgumentCaptor<Map<String, Object>> params = ArgumentCaptor.forClass(Map.class);
         verify(sqlSessionTemplate).selectList(eq("org.asura.ai.mapper.DocumentMapper.searchByKeywordPage"), params.capture());
         assertThat(params.getValue())
-                .containsEntry("offset", 6).containsEntry("size", 3).containsEntry("keyword", "rag");
+                .containsEntry("offset", 6L).containsEntry("size", 3).containsEntry("keyword", "rag");
+    }
+
+    @Test
+    @DisplayName("空白关键词直接拒：SQL 里 LIKE CONCAT('%', NULL, '%') 不报错，只是永远搜不到")
+    void pagedSearchRejectsBlankKeyword() {
+        assertThatThrownBy(() -> service.searchDocuments("   ", 0, 10))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("搜索关键词不能为空");
+        assertThatThrownBy(() -> service.searchDocuments(null, 0, 10))
+                .hasMessageContaining("搜索关键词不能为空");
+        verify(sqlSessionTemplate, never())
+                .selectList(eq("org.asura.ai.mapper.DocumentMapper.searchByKeywordPage"), any());
+    }
+
+    @Test
+    @DisplayName("分页搜索也要挡负数页码与非法每页数量")
+    void pagedSearchValidatesPaging() {
+        assertThatThrownBy(() -> service.searchDocuments("rag", -1, 10))
+                .hasMessageContaining("页码不能为负");
+        assertThatThrownBy(() -> service.searchDocuments("rag", 0, 500))
+                .hasMessageContaining("每页数量必须在 1..200 之间");
+        assertThatThrownBy(() -> service.searchDocuments("rag", 0, 0))
+                .hasMessageContaining("每页数量必须在 1..200 之间");
+    }
+
+    @Test
+    @DisplayName("count 语句返回 null 时总数按 0 算，不把 null 塞进响应体")
+    void pagedSearchTreatsNullCountAsZero() {
+        when(sqlSessionTemplate.<Document>selectList(eq("org.asura.ai.mapper.DocumentMapper.searchByKeywordPage"), any()))
+                .thenReturn(List.of());
+        when(sqlSessionTemplate.<Long>selectOne("org.asura.ai.mapper.DocumentMapper.countByKeyword", "rag"))
+                .thenReturn(null);
+
+        assertThat(service.searchDocuments("rag", 0, 10).getTotalElements()).isZero();
     }
 
     @Test

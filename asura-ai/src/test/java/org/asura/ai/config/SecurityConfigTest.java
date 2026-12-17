@@ -137,7 +137,8 @@ class SecurityConfigTest {
     @DisplayName("ADMIN 可以访问管理接口")
     void adminRoleReachesAdmin() throws Exception {
         stubToken("admin-token", "ADMIN");
-        when(userMapper.selectList(any())).thenReturn(List.of());
+        when(userMapper.selectPage(any(), any()))
+                .thenReturn(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<User>(1, 10));
 
         mvc.perform(get("/api/admin/users").header("Authorization", "Bearer admin-token"))
                 .andExpect(status().isOk());

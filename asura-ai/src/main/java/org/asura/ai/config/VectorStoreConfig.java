@@ -89,11 +89,18 @@ public class VectorStoreConfig {
         }
 
         /**
-         * 根据过滤条件删除文档（暂未实现）
+         * 按过滤表达式删除。这个内存实现做不到，明确抛出来。
+         *
+         * <p>原来是个空方法：调用方（比如 RAG advisor 的清理、或按元数据批量删）以为删掉了，
+         * 实际上索引里一条不少，检索还会返回"已删除"的文档。静默不做事比抛异常危险得多——
+         * 换成真正的向量库时同样一行代码会正常删除，行为差异只在"用了这个实现"时才暴露。
          * @param expression 过滤表达式
          */
         @Override
         public void delete(@NonNull Filter.Expression expression) {
+            throw new UnsupportedOperationException(
+                    "KeywordMatchingVectorStore 不支持按过滤表达式删除，请用 delete(List<String>) 按 id 删，"
+                            + "或换成支持过滤删除的向量库实现");
         }
 
         /**

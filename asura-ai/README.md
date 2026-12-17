@@ -173,21 +173,74 @@ Boot 4 默认禁止覆盖 → `BeanDefinitionOverrideException`，启动直接�
 **⑦ 登出后 token 还能用？** 不会，但要注意 `invalidatedTokens` 是 `ConcurrentHashMap` 静态字段：
 单机有效，多实例部署时别的节点不认识这个黑名单——第 8 节写了怎么换。
 
+**⑧ 注册接口能自己封管理员（安全缺陷）。**
+`register` 原来写 `user.setRole(user.getRole() != null ? user.getRole() : Role.USER)`，
+而 `@RequestBody` 就是 `User` 实体——`POST {"username":"x","password":"123456","role":"ADMIN"}`
+直接进管理员组。现在无条件 `Role.USER`，提权只能靠改库或管理端接口。
+
+**⑨ 分页全是假的。**
+模块只依赖了 `asura-mybatis-plus-deps`（纯 pom，不含配置），没有 `MybatisPlusInterceptor` bean，
+`selectPage` 不拼 `LIMIT`、`total` 恒 0。同时 `getDocuments` 是 `selectList(null)` + 内存 subList，
+`page=-1` 会 `get(-10)` 直接 500；`getAllUsers` 声明了 page/size 却返回全表。
+现在补 `MybatisPlusConfig`（只装 `PaginationInnerInterceptor(MYSQL)`，**刻意不装 BlockAttack**——
+`deleteAllConversations` 是全表删），三个列表接口都走真分页，参数统一由 `PageResponse.requireValidPage` 校验（上限 200）。
+
+**⑩ 日志分页的 0/1 基错位。**
+`new Page<>(page, size)` 里 page 是 1 基，接口传的是 0 基。`page=1` 的 offset 仍是 0，
+第 0 页和第 1 页返回同一批数据。现在统一 `new Page<>((long) page + 1, size)`。
+
+**⑪ 分类能挂成环，后果是"静默消失"。**
+`A.parent = B`、`B.parent = A` 之后两个都不是根，`getCategoryTree` 从根往下永远走不到它们：
+分类还在库里、文档还挂着，界面上就是没了。现在 `ensureParentIsValid` 拒自身、沿祖先链
+（`visited` 防死循环）拒后代，空串/`null` 一律当"没填"。
+
+**⑫ 上传事务回滚了，向量还在索引里。**
+`processAndStore` 先写 chunk 表再 `vectorStore.add`，后者不参与数据库事务。
+批量上传第 2 个文件失败时，第 1 个文件的块回滚了、索引里还在，RAG 就能检索到"库里不存在"的段落。
+现在 `add` 前注册 `TransactionSynchronization#afterCompletion`，非提交状态就按 id 删回来。
+
+**⑬ 短密钥要到第一个请求才炸。**
+`jwt.secret` 不足 32 字节时 HS256 会在解析时抛异常，而这个异常发生在"用户提问之后"，
+表现为登录莫名失败。加 `@PostConstruct validateSecret()`，启动即失败并报当前字节数。
+
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai -am test      # 27 条，全部纯单元 / Web 切片，不启 Spring Boot 全上下文
+mvn -B -pl asura-ai -am test                          # 211 条单测，行/分支/方法 100%
+mvn -B -pl asura-ai -am -Pintegration verify           # 再加 8 条 IT（真 MySQL 容器）
 ```
 
-- `DocumentControllerTest`（10 条）、`RAGControllerTest`（4 条）：`@WebMvcTest` 切片。
-  两个坑写在类注释里：`JwtAuthenticationFilter` 是 `Filter` 类型会被切片捞进容器，
-  必须 mock 掉 `JwtTokenProvider`；上传接口的 `MultipartFile` 会被 Spring 重新包装，
-  用 `when(service.uploadDocument(file, null))` 永远匹配不上，必须用匹配器。
-- `KeywordVectorStoreTest`（5 条）：中文能命中、不相关的不返回、整串命中排在部分命中前面、删除生效。
-- `DocumentChunkSplitTest`（5 条）：切块边界——短文本一块、长文本带 80 字重叠、优先在换行断、换行太靠前就不切。
-- `JwtAuthenticationFilterTest`（3 条）：测试 token 开关默认关闭、关闭时按无效 token 处理、开启才认。
+单测口径（1.3.0 第二轮）：**211 条 / 行 943 全中 / 分支 281 全中 / 方法 267 全中**。
+起点是 166 条、行 875/875 但分支 214/235——第一轮把行刷满了，分支还留着 21 个没走。
 
-## 8. 上生产前要补的
+- `DocumentServiceImplTest`（26 条）、`AdminControllerTest`（9 条）：分页是真分页。
+  走 `selectByPage`/`countByCategory` 而不是「`selectList(null)` + 内存 subList」后，
+  负数页、越界 size、`offset` 溢出、空白关键词都得单独钉住。
+- `DocumentProcessingServiceImplTest`（24 条）：切块 + 落表 + 写向量三件事同一份 id；
+  事务回滚要删向量、提交不能删。
+- `CategoryServiceImplTest`（17 条）：父子环校验的每一半——挂自己、挂后代、空串当没填、
+  祖先链本来就成环时靠 `visited` 兜住。
+- `AuthServiceImplTest`（16 条）：注册强制 USER、改密时用户已被删、登出黑名单带过期时间。
+- `RAGServiceImplTest`（14 条）：问空问题抛 `IllegalArgumentException`（不再被吞成 200 + "查询失败"）、
+  异常无 message 时退回类名。
+- `KeywordVectorStoreTest`（11 条）、`JwtAuthenticationFilterTest`（11 条）、
+  `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（5 条）、
+  `MybatisPlusConfigTest`（1 条，断言拦截器链里有分页插件且方言是 MySQL）。
+- IT（`mapper/DocumentMapperIT` 5 条 + `service/impl/PagingIT` 3 条）：`AbstractMySQLIntegrationTest`
+  起 Testcontainers MySQL。`PagingIT` 是专门用来证明"分页插件真的装上了"的——
+  `Page.total` 不再是 0、`records` 被 LIMIT 住。**没有 IT 的话，插件漏装这类问题单测永远发现不了**：
+  假分页不报错，只是把整表塞进内存。
+
+三个新增的写测试坑：
+- `support` 是禁包。给分页参数建 `org.asura.ai.support.PageParams` 会被根 pom 的
+  `check-skeleton-packages` 判死（`support`/`common`/`api`/`utils` 都在禁名列），
+  校验逻辑最后放进 `dto/PageResponse` 的静态方法。
+- `Document` 的构造器有非空断言：`new Document(text, null)` 直接抛 `metadata cannot be null`。
+  要测"解析器给回空 metadata"只能用 `mock(Document.class)`。
+- `operation_log.user_id` 是 `VARCHAR(36)`，测试里拿 `"it-" + UUID` 当 userId 会超长
+  （39 字符），真库上直接 `Data too long`——H2 才不会管这个。
+
+## 8. 上生产前要补的## 8. 上生产前要补的
 
 - **换掉内存索引**：补 embedding 模型（`spring-ai-starter-model-openai-embedding` 或自建服务），
   把 `keywordVectorStore` 换成 `RedisVectorStore`/`PgVectorStore`，检索改成按余弦距离阈值过滤。
@@ -200,4 +253,9 @@ mvn -B -pl asura-ai -am test      # 27 条，全部纯单元 / Web 切片，不�
   要么定期归档，要么按会话 TTL 清理。
 - **实体直接当响应体**：`Document`/`User` 都在直接从 controller 出去，加字段就会意外暴露。
   生产上应有独立 response DTO。
+- **分页上限 200 是拍的**：`PageResponse.MAX_PAGE_SIZE` 只防"一次拉全表"，真实语料应该配游标分页或导出通道。
+- **删分类不校验子分类**：删父节点会让子分类变孤儿（从树上消失，和第 ⑪ 条同一个症状）。
+  要么级联、要么拒绝，现在两者都没做。
+- **`getDocuments` 的列表 SQL 仍 select `content`**：响应里被 `@JsonIgnore` 掉了，
+  但传输量和内存是实打实付了，长文档列表要改成只查元数据列。
 - **没有限流和超时**：上传 50MB、问答要调外部模型，两者都需要独立超时与并发上限，否则一个慢请求能拖住线程池。

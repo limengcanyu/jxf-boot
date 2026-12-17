@@ -4548,6 +4548,48 @@ IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontai
   剩余 2 行是 `BatchJobExplorerFactoryBean` 的受检异常包装：父类的 `DataSource must not be null`
   断言在它之前就失败，永远进不去；如实记录，不伪造坏数据源去点亮它。
 
+### 4.6.26 asura-ai：可自封的管理员、假分页、会消失的分类（第二轮）
+
+- **注册接口能自己封管理员（安全缺陷，已修）**。`AuthServiceImpl.register` 写的是
+  `user.setRole(user.getRole() != null ? user.getRole() : Role.USER)`，而 `@RequestBody` 直接绑实体，
+  `POST {"username":"x","password":"123456","role":"ADMIN"}` 就把自己注册成管理员。改为无条件 `Role.USER`。
+- **分页全是假的（真实缺陷，已修）**。模块只依赖 `asura-mybatis-plus-deps`（纯 pom），
+  没有 `MybatisPlusInterceptor` bean，`selectPage` 不拼 `LIMIT`、`total` 恒 0；`getDocuments` 又是
+  `selectList(null)` + 内存 subList，`page=-1` 直接 `get(-10)` 500。新增 `config/MybatisPlusConfig`
+  （只装 `PaginationInnerInterceptor(MYSQL)`，**刻意不装 BlockAttack**——`deleteAllConversations` 是全表删），
+  列表接口改走 XML 里的 `selectByPage`/`countByCategory`，参数校验与 offset 计算收进 `dto/PageResponse`
+  静态方法（`requireValidPage`，上限 200；`offsetOf` 用 long 防溢出）。
+  分页参数原本想放 `support/PageParams`，被根 pom 的 `check-skeleton-packages` 判违规（`support` 是禁包），
+  最终并入 dto。
+- **日志/用户列表的分页语义错位（真实缺陷，已修）**。`new Page<>(page, size)` 里 page 是 1 基、
+  接口传的是 0 基，第 0 页和第 1 页返回同一批；`AdminController.getAllUsers` 声明了 page/size 却 `selectList(null)`。
+  统一 `new Page<>((long) page + 1, size)` + `selectPage`。
+- **分类能挂成环，症状是"静默消失"（真实缺陷，已修）**。`A.parent=B`、`B.parent=A` 后两个都不是根，
+  `buildTree` 从根往下走永远够不到，分类在库里、文档还挂着、界面上没了。新增
+  `ensureParentIsValid(id,parentId)`：拒自身、沿祖先链（`visited` 防死循环）拒后代，空串与 null 一律当"没填"。
+- **上传事务回滚后向量残留（真实缺陷，已修）**。`vectorStore.add` 不参与数据库事务，批量上传第 2 个文件失败时
+  第 1 个文件的块回了库、索引还在，RAG 能检索到库里不存在的段落。改为 `add` 前注册
+  `TransactionSynchronization#afterCompletion`，非 `STATUS_COMMITTED` 就按 id 删回。
+- **登出黑名单无界增长、短密钥请求期才炸（真实缺陷，已修）**。`invalidatedTokens` 原来存"登出时刻"，
+  条目永不过期；改为存 token 自身 exp，读时顺手回收已过期项，解析失败则跳过不进表。
+  `jwt.secret` 不足 32 字节加 `@PostConstruct validateSecret()`，启动即失败并报当前字节数。
+- **改密时用户已被删 → NPE（已修）**。`changePassword` 补 `user == null` 分支，抛"当前用户不存在，请重新登录"。
+- **空问题被吞成 200 + "查询失败"（已修）**。`RAGServiceImpl` 加 `requireQuestion()`（空/空白直接抛
+  `IllegalArgumentException`）、`describe(Throwable)`（message 为空白退回类名，别输出"查询失败: null"）。
+  `ask` 仍把运行时异常转成 200 + 文本，只做了措辞兜底，语义留在第 8 节记录。
+- **`KeywordMatchingVectorStore.delete(Filter.Expression)` 空实现（已修）**。原来静默什么都不做，
+  调用方以为删掉了；改为抛 `UnsupportedOperationException` 并指明按 id 删的替代路径。
+- **杂项**：`JwtAuthenticationFilter` 免认证路径从 `startsWith` 改为 `equals`（`/api/auth/login-anything`
+  原来也能绕过）；切块丢掉 trim 后为空的块；PDF/Office 各写一遍的 filter/map 抽成共享 `normalize()`。
+- 测试：单测 166 → 211 条（新增 `MybatisPlusConfigTest` 1 条、`PagingIT` 3 条 IT、
+  `DocumentServiceImplTest` 26、`DocumentProcessingServiceImplTest` 24、`CategoryServiceImplTest` 17 等），
+  行 875/875 → 943/943 = 100%，分支 214/235 → **281/281 = 100%**，方法 267/267 = 100%，IT 8 条全绿。
+  两处只能靠非常规手段覆盖，均已在测试里写明原因：`Document` 构造器有 metadata 非空断言，
+  要造"解析器给回 null metadata"只能 mock；`SearchRequest` 不接受 null query，
+  打分方法的空值守卫只能反射调用。
+- IT 踩坑：`operation_log.user_id` 是 `VARCHAR(36)`，测试拿 `"it-" + UUID`（39 字符）当 userId，
+  真 MySQL 直接 `Data too long`——内存库不会拦这类长度问题。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

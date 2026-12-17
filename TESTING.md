@@ -1037,8 +1037,9 @@
   只做过滤、不删条目时后者照样通过，测不出问题。
   另记一条实测：WebClient 的 `bodyValue(String)` **不会自动带 `Content-Type`**，期望 400 的用例会先撞上 415。
 
-- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**166 条单测 / 875 行 = 100%**（1.3.0 从 20.44% 补上来），
-  另有 `DocumentMapperIT` 5 条跑在 Testcontainers MySQL 上。三条值得记住的：
+- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**211 条单测 / 行 943、分支 281、方法 267 全中**
+  （1.3.0 第一轮从 20.44% 补到 166 条、行 100% 但分支 214/235；第二轮纵向审计补到分支 100%），
+  另有 `DocumentMapperIT` 5 条 + `PagingIT` 3 条跑在 Testcontainers MySQL 上。六条值得记住的：
   ①**`@WebMvcTest` 会把 `Filter` 类型的 `@Component` 一起捞进容器**。`JwtAuthenticationFilter` 因此被加载，
   而它的依赖 `JwtTokenProvider` 不在切片里，整批用例报 `No qualifying bean`（不是断言失败，是上下文起不来）。
   处理是 `@MockitoBean` 掉 provider + `@AutoConfigureMockMvc(addFilters = false)`，认证本来也不是这一层的测试目标。
@@ -1059,6 +1060,13 @@
   ⑤**没有 keyword 过滤的分页查询，不能拿"全局最新 N 条"做断言**。`selectByPage` 只按 `created_at DESC` 排，
   单独跑绿、整类跑红——别的用例在 `@BeforeEach` 里造的数据插队了。修法是每个用例先插一个专属分类，
   再用 `categoryId` 把查询范围圈住；靠"用例之间互不干扰"的默契，在共享容器下迟早失效。
+  ⑥（第二轮新增）**分页插件漏装，单测永远发现不了**。`asura-ai` 只依赖了 `asura-mybatis-plus-deps`（纯 pom），
+  没有 `MybatisPlusInterceptor` bean，`selectPage` 于是"不拼 `LIMIT`、`total` 恒 0"——不报错、不抛异常，
+  只是把整表查出来塞进 `Page`。这类缺陷只能靠两条腿：单测里直接断言拦截器链（`MybatisPlusConfigTest`
+  查 `PaginationInnerInterceptor` 与 `DbType.MYSQL`），IT 里断言 `total` 与 `records.size()`（`PagingIT`）。
+  同一条上也别忘 `Page` 是 1 基而 HTTP 接口一般 0 基，`new Page<>(page, size)` 会让第 0 页和第 1 页返回同一批数据。
+  另外真库比内存库严：`operation_log.user_id` 是 `VARCHAR(36)`，测试里拿 `"it-" + UUID` 当 id 直接
+  `Data too long`（39 字符），H2 不会拦。
 
 - `asura-mybatis-plus`：15 条单元 + 13 条集成（`UserCrudIT` 10 + `MapperGuardIT` 3），真起端口跑完整
   Controller → Service → 仓储 → H2 链路。两条值得记住的：

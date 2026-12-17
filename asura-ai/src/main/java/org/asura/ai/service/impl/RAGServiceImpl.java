@@ -125,6 +125,7 @@ public class RAGServiceImpl implements RAGService {
      */
     @Override
     public String ask(String question) {
+        requireQuestion(question);
         try {
             SearchRequest searchRequest = SearchRequest.builder().query(question).topK(5).build();
             List<Document> retrievedDocs = vectorStore.similaritySearch(searchRequest);
@@ -135,11 +136,11 @@ public class RAGServiceImpl implements RAGService {
             }
 
             String answer = answer(documentContent.toString(), null, question);
-            logger.info("问答完成，问题: {}, 回答长度: {}", question.length() > 30 ? question.substring(0, 30) + "..." : question, answer.length());
+            logger.info("问答完成，问题: {}, 回答长度: {}", abbreviate(question), answer.length());
             return answer;
         } catch (Exception e) {
             logger.error("查询失败", e);
-            return "查询失败: " + e.getMessage();
+            return "查询失败: " + describe(e);
         }
     }
 
@@ -153,6 +154,7 @@ public class RAGServiceImpl implements RAGService {
     @Override
     @Transactional
     public String askWithContext(String question, String conversationId) {
+        requireQuestion(question);
         try {
             List<ConversationMemory> history = conversationMemoryMapper.selectByConversationId(conversationId);
             // 复制一份再排序：mapper 返回值可能不可变（List.of 之类），
@@ -181,12 +183,43 @@ public class RAGServiceImpl implements RAGService {
             saveConversationMemory(conversationId, "user", question);
             saveConversationMemory(conversationId, "assistant", answer);
 
-            logger.info("上下文问答完成，会话ID: {}, 问题: {}", conversationId, question.length() > 30 ? question.substring(0, 30) + "..." : question);
+            logger.info("上下文问答完成，会话ID: {}, 问题: {}", conversationId, abbreviate(question));
             return answer;
         } catch (Exception e) {
             logger.error("上下文查询失败", e);
-            return "查询失败: " + e.getMessage();
+            return "查询失败: " + describe(e);
         }
+    }
+
+    /**
+     * 空问题直接 400。
+     *
+     * <p>否则它会一路走到 {@code SearchRequest.builder().query(null)} 或者提示词模板里，
+     * 被最外层的 {@code catch (Exception)} 吞成 200 + "查询失败: ..."，调用方以为是自己问得不好。
+     */
+    private static void requireQuestion(String question) {
+        if (question == null || question.isBlank()) {
+            throw new IllegalArgumentException("问题不能为空");
+        }
+    }
+
+    /** 日志里只留问题前 30 个字：整段问题进日志既占地方，也可能是用户隐私 */
+    private static String abbreviate(String question) {
+        return question.length() > 30 ? question.substring(0, 30) + "..." : question;
+    }
+
+    /**
+     * 异常自带消息为空时退回异常类型名。
+     *
+     * <p>这句文本会直接返回给调用方，原来是 {@code "查询失败: " + e.getMessage()}：
+     * {@code NullPointerException} 之类没有 message 的异常就会变成"查询失败: null"，
+     * 用户拿着这句话没法反馈、也没法自查。
+     */
+    private static String describe(Throwable e) {
+        String message = e.getMessage();
+        return message == null || message.isBlank()
+                ? e.getClass().getSimpleName()
+                : message;
     }
 
     /**

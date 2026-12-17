@@ -13,6 +13,8 @@ import org.springframework.ai.reader.tika.TikaDocumentReader;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -123,6 +125,11 @@ public class DocumentProcessingServiceImpl implements DocumentProcessingService 
             return 0;
         }
         rows.forEach(documentChunkMapper::insert);
+        // 向量库不参与数据库事务：事务回滚了，已经 add 进去的块还留在索引里，
+        // 于是 RAG 能检索到"数据库里并不存在"的文档（批量上传时第 2 个文件失败，
+        // 第 1 个文件的块全留在索引里，症状是回答里出现来源不明的段落）。
+        // 这里挂一个事务同步：提交以外的情况就把本次写入的 id 删掉。
+        registerVectorRollbackCleanup(vectorDocs.stream().map(Document::getId).toList());
         vectorStore.add(vectorDocs);
         logger.info("文档 {} 切出 {} 块，已写入 chunk 表与向量库", documentId, index);
         return index;
@@ -144,7 +151,12 @@ public class DocumentProcessingServiceImpl implements DocumentProcessingService 
                     end = lastBreak;
                 }
             }
-            chunks.add(normalized.substring(start, end).trim());
+            // 空白块不进库：正文里有连续空行时（word 转文本、人工编辑过的 txt 都很常见），
+            // 切出来会有一块全是空白字符，它既检索不到、又会在"全文"里多出一堆空段落。
+            String piece = normalized.substring(start, end).trim();
+            if (!piece.isEmpty()) {
+                chunks.add(piece);
+            }
             if (end >= normalized.length()) {
                 break;
             }
@@ -153,18 +165,40 @@ public class DocumentProcessingServiceImpl implements DocumentProcessingService 
         return chunks;
     }
 
+    /**
+     * 事务未提交时清掉本次写入的向量。没有事务上下文（比如纯单测）就什么都不做。
+     * @param vectorIds 本次写入向量库的文档 id
+     */
+    private void registerVectorRollbackCleanup(List<String> vectorIds) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_COMMITTED) {
+                    vectorStore.delete(vectorIds);
+                    logger.warn("事务未提交（status={}），已清掉本次写入的 {} 条向量", status, vectorIds.size());
+                }
+            }
+        });
+    }
+
     private List<Document> processPdfFile(ByteArrayResource resource, String filename) {
         PdfDocumentReaderConfig config = PdfDocumentReaderConfig.builder().build();
-        PagePdfDocumentReader reader = new PagePdfDocumentReader(resource, config);
-        return reader.get().stream()
-                .filter(doc -> doc.getText() != null)
-                .map(doc -> new Document(doc.getText(), addFilenameToMetadata(doc.getMetadata(), filename)))
-                .toList();
+        return normalize(new PagePdfDocumentReader(resource, config).get(), filename);
     }
 
     private List<Document> processOfficeFile(ByteArrayResource resource, String filename) {
-        TikaDocumentReader reader = new TikaDocumentReader(resource);
-        return reader.get().stream()
+        return normalize(new TikaDocumentReader(resource).get(), filename);
+    }
+
+    /**
+     * 解析器的结果统一过一遍：丢掉没有正文的（PDF 的空页、只带图片的页），补上来源文件名。
+     * 两个解析器原本各写一遍同样的 filter/map，任何一个漏掉都会让"某些页根本不进库"。
+     */
+    private List<Document> normalize(List<Document> parsed, String filename) {
+        return parsed.stream()
                 .filter(doc -> doc.getText() != null)
                 .map(doc -> new Document(doc.getText(), addFilenameToMetadata(doc.getMetadata(), filename)))
                 .toList();

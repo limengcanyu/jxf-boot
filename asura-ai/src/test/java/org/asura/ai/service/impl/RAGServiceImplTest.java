@@ -25,6 +25,7 @@ import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -99,6 +100,48 @@ class RAGServiceImplTest {
         String promptText = captor.getValue().getContents();
         assertThat(promptText).contains("订单超过 30 天不予退货。");
         assertThat(promptText).contains("退货期限是多久");
+    }
+
+    @Test
+    @DisplayName("异常没有 message 时回退成异常类型名，不返回\"查询失败: null\"")
+    void failureMessageFallsBackToExceptionType() {
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenThrow(new IllegalStateException());
+
+        assertThat(service.ask("随便问问"))
+                .as("返回给调用方的文本没法自查，至少得说清是哪种异常")
+                .contains("查询失败: IllegalStateException")
+                .doesNotContain("null");
+    }
+
+    @Test
+    @DisplayName("空问题直接拒：不能让它在 catch 里变成 200 + \"查询失败\"")
+    void blankQuestionIsRejected() {
+        assertThatThrownBy(() -> service.ask(null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("问题不能为空");
+        assertThatThrownBy(() -> service.ask("   "))
+                .hasMessageContaining("问题不能为空");
+        assertThatThrownBy(() -> service.askWithContext("", "c-1"))
+                .hasMessageContaining("问题不能为空");
+        verify(vectorStore, never()).similaritySearch(any(SearchRequest.class));
+    }
+
+    @Test
+    @DisplayName("超长问题只在日志里截断，不影响提问本身")
+    void longQuestionIsAbbreviatedOnlyForLogging() {
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+        String question = "请结合知识库说明" + "深度学习与传统机器学习在特征工程上的差别".repeat(3);
+
+        assertThat(service.ask(question)).contains("未配置模型");
+    }
+
+    @Test
+    @DisplayName("异常 message 只有空白时同样退回类型名")
+    void blankMessageFallsBackToType() {
+        when(vectorStore.similaritySearch(any(SearchRequest.class)))
+                .thenThrow(new IllegalStateException("   "));
+
+        assertThat(service.ask("随便问问")).contains("查询失败: IllegalStateException");
     }
 
     @Test

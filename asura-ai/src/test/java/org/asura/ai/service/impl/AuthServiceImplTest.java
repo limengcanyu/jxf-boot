@@ -129,6 +129,14 @@ class AuthServiceImplTest {
                 .hasMessageContaining("密码不能为空");
         assertThatThrownBy(() -> service.register(userWith("u", "pw", null)))
                 .hasMessageContaining("邮箱不能为空");
+        // 空串与 null 走的是同一个 if 的两个半边，只测 null 等于只测了一半：
+        // 前端把输入框清空后传的是 ""，不是 null
+        assertThatThrownBy(() -> service.register(userWith("", "pw", "a@b.c")))
+                .hasMessageContaining("用户名不能为空");
+        assertThatThrownBy(() -> service.register(userWith("u", null, "a@b.c")))
+                .hasMessageContaining("密码不能为空");
+        assertThatThrownBy(() -> service.register(userWith("u", "pw", "")))
+                .hasMessageContaining("邮箱不能为空");
         verify(userMapper, never()).insert(any(User.class));
     }
 
@@ -146,6 +154,22 @@ class AuthServiceImplTest {
                 .hasMessageContaining("邮箱已被注册");
 
         verify(userMapper, never()).insert(any(User.class));
+    }
+
+    @Test
+    @DisplayName("注册时请求体里的 role 一律被忽略，只能成为普通用户")
+    void registerIgnoresRoleFromRequestBody() {
+        User input = userWith("sneaky", "pw123456", "sneaky@example.com");
+        // 这就是攻击者的请求体：{"username":"sneaky",...,"role":"ADMIN"}
+        input.setRole(Role.ADMIN);
+
+        service.register(input);
+
+        ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
+        verify(userMapper).insert(captor.capture());
+        assertThat(captor.getValue().getRole())
+                .as("从注册接口读 role，等于让任何人都能把\"管理员\"三个字写进请求体")
+                .isEqualTo(Role.USER);
     }
 
     @Test
@@ -175,6 +199,18 @@ class AuthServiceImplTest {
     }
 
     @Test
+    @DisplayName("用户已被删除、但手里 token 还没过期时，改密给明确提示而不是 NPE")
+    void changePasswordFailsCleanlyWhenUserIsGone() {
+        when(userMapper.selectByUsername("ghost")).thenReturn(null);
+        authenticateAs("ghost");
+
+        assertThatThrownBy(() -> service.changePassword("any", "new-pass-123"))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("当前用户不存在");
+        verify(userMapper, never()).updateById(any(User.class));
+    }
+
+    @Test
     @DisplayName("旧密码错、新密码过短都会被拒，且不落库")
     void changePasswordRejectsBadInput() {
         User stored = existingUser();
@@ -186,6 +222,8 @@ class AuthServiceImplTest {
                 .hasMessageContaining("旧密码不正确");
         assertThatThrownBy(() -> service.changePassword("old-pass", "12345"))
                 .hasMessageContaining("新密码长度不能小于6位");
+        assertThatThrownBy(() -> service.changePassword("old-pass", null))
+                .hasMessageContaining("新密码长度不能小于6位");
         verify(userMapper, never()).updateById(any(User.class));
     }
 
@@ -194,6 +232,9 @@ class AuthServiceImplTest {
     @Test
     @DisplayName("登出把 token 记入黑名单，重复登出不会炸")
     void logoutBlacklistsToken() {
+        when(tokenProvider.getExpirationMillis("token-abc"))
+                .thenReturn(System.currentTimeMillis() + 60_000L);
+
         service.logout("Bearer token-abc");
         assertThat(AuthServiceImpl.isTokenInvalidated("token-abc"))
                 .as("存进黑名单的必须是裸 token，带 Bearer 前缀会导致过滤器查不到")
@@ -202,6 +243,43 @@ class AuthServiceImplTest {
         service.logout("token-abc");
         assertThat(AuthServiceImpl.isTokenInvalidated("token-abc")).isTrue();
         assertThat(AuthServiceImpl.isTokenInvalidated("other-token")).isFalse();
+    }
+
+    @Test
+    @DisplayName("黑名单按 token 自己的过期时间回收，不会无限增长")
+    void invalidatedTokenIsRecycledAfterItExpires() throws InterruptedException {
+        when(tokenProvider.getExpirationMillis("short-lived"))
+                .thenReturn(System.currentTimeMillis() + 30L);
+
+        service.logout("short-lived");
+        assertThat(AuthServiceImpl.isTokenInvalidated("short-lived")).isTrue();
+
+        Thread.sleep(60L);
+        assertThat(AuthServiceImpl.isTokenInvalidated("short-lived"))
+                .as("过期的黑名单记录必须被清掉并放行——它本来也已经过不了 validateToken")
+                .isFalse();
+    }
+
+    @Test
+    @DisplayName("已经过期的 token 登录出时不进黑名单（没有意义）")
+    void logoutSkipsAlreadyExpiredToken() {
+        when(tokenProvider.getExpirationMillis("stale"))
+                .thenReturn(System.currentTimeMillis() - 1L);
+
+        service.logout("stale");
+
+        assertThat(AuthServiceImpl.isTokenInvalidated("stale")).isFalse();
+    }
+
+    @Test
+    @DisplayName("解析不了的 token 登出时安静跳过，不让登出接口 500")
+    void logoutToleratesUnparseableToken() {
+        when(tokenProvider.getExpirationMillis("garbage"))
+                .thenThrow(new IllegalArgumentException("Malformed JWT"));
+
+        service.logout("garbage");
+
+        assertThat(AuthServiceImpl.isTokenInvalidated("garbage")).isFalse();
     }
 
     @Test

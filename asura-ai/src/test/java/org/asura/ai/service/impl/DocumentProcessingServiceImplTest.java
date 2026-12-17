@@ -10,6 +10,8 @@ import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -202,6 +204,117 @@ class DocumentProcessingServiceImplTest {
         assertThat(spied.processAndStore(file("blank.txt", ""), "doc-4")).isZero();
         verify(chunkMapper, never()).insert(any(DocumentChunk.class));
         verify(vectorStore, never()).add(anyList());
+    }
+
+    @Test
+    @DisplayName("事务回滚时把这一批向量删掉：向量库不跟着数据库一起回滚")
+    void rollbackDeletesVectorsWrittenInSameTransaction() {
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.processAndStore(file("a.txt", "只有一句话"), "doc-r1");
+            verify(vectorStore).add(anyList());
+
+            List<TransactionSynchronization> synchronizations = TransactionSynchronizationManager.getSynchronizations();
+            assertThat(synchronizations)
+                    .as("事务里写入向量后必须挂一个回收钩子")
+                    .hasSize(1);
+            synchronizations.forEach(sync ->
+                    sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+
+            @SuppressWarnings("unchecked")
+            ArgumentCaptor<List<String>> ids = ArgumentCaptor.forClass(List.class);
+            verify(vectorStore).delete(ids.capture());
+            assertThat(ids.getValue()).hasSize(1).allSatisfy(id -> assertThat(id).isNotBlank());
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
+    @DisplayName("事务提交就不动向量库：别把正常上传的索引删了")
+    void commitKeepsVectors() {
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.processAndStore(file("a.txt", "只有一句话"), "doc-r2");
+
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_COMMITTED));
+
+            verify(vectorStore, never()).delete(anyList());
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
+    @DisplayName("没有事务上下文（直接调用）时不注册同步，也不会去删向量")
+    void noSynchronizationOutsideTransaction() {
+        assertThat(TransactionSynchronizationManager.isSynchronizationActive()).isFalse();
+
+        service.processAndStore(file("a.txt", "只有一句话"), "doc-r3");
+
+        assertThat(TransactionSynchronizationManager.isSynchronizationActive()).isFalse();
+        verify(vectorStore, never()).delete(anyList());
+    }
+
+    @Test
+    @DisplayName("正文里连续空行切出的空白块要丢掉：否则全文里会多出一堆空段落")
+    void blankPiecesAreDropped() {
+        // 空行要有 900 个才能切出一个"整窗都是空白"的块（块宽 400、重叠 80）：
+        // 第一窗拿到"开头"，中间那窗全是换行（被丢掉），最后一窗是"结尾"
+        String text = "开头" + "\n".repeat(900) + "结尾";
+
+        assertThat(service.split(text))
+                .containsExactly("开头", "结尾")
+                .noneSatisfy(piece -> assertThat(piece).isBlank());
+    }
+
+    @Test
+    @DisplayName("解析出的文档 text 为 null：跳过而不是往库里写一条空块")
+    void nullTextDocumentIsSkipped() {
+        DocumentProcessingServiceImpl spied = spy(service);
+        Document parsed = mock(Document.class);
+        when(parsed.getText()).thenReturn(null);
+        doReturn(List.of(parsed)).when(spied).processFile(any(MultipartFile.class));
+
+        assertThat(spied.processAndStore(file("null.txt", ""), "doc-null")).isZero();
+        verify(chunkMapper, never()).insert(any(DocumentChunk.class));
+        verify(vectorStore, never()).add(anyList());
+    }
+
+    @Test
+    @DisplayName("normalize：丢掉没有正文的页，同时容忍 metadata 为 null")
+    void normalizeDropsPagesWithoutTextAndToleratesNullMetadata() {
+        Document blankPage = mock(Document.class);
+        when(blankPage.getText()).thenReturn(null);
+        // Document 的构造器有 metadata 非空断言，只能 mock 出"解析器给回 null"这种脏数据
+        Document noMeta = mock(Document.class);
+        when(noMeta.getText()).thenReturn("正文");
+        when(noMeta.getMetadata()).thenReturn(null);
+
+        List<Document> normalized = ReflectionTestUtils.invokeMethod(
+                service, "normalize", List.of(blankPage, noMeta), "报告.pdf");
+
+        assertThat(normalized).hasSize(1);
+        assertThat(normalized.get(0).getMetadata()).containsEntry("filename", "报告.pdf");
+    }
+
+    @Test
+    @DisplayName("解析出的文档 metadata 为 null：也要能把来源信息补上")
+    void nullMetadataIsTolerated() {
+        DocumentProcessingServiceImpl spied = spy(service);
+        Document parsed = mock(Document.class);
+        when(parsed.getText()).thenReturn("正文");
+        when(parsed.getMetadata()).thenReturn(null);
+        doReturn(List.of(parsed)).when(spied).processFile(any(MultipartFile.class));
+
+        assertThat(spied.processAndStore(file("nometa.txt", ""), "doc-nometa")).isEqualTo(1);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Document>> vectors = ArgumentCaptor.forClass(List.class);
+        verify(vectorStore).add(vectors.capture());
+        assertThat(vectors.getValue().get(0).getMetadata())
+                .containsEntry(DocumentProcessingServiceImpl.META_DOCUMENT_ID, "doc-nometa");
     }
 
     @Test

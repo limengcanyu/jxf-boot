@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -113,6 +114,125 @@ class CategoryServiceImplTest {
         assertThat(service.updateCategory("missing", patch)).isNull();
         // 全程只有"存在的那次"落库，不存在的分支不能写
         verify(categoryMapper, times(1)).updateById(any(DocumentCategory.class));
+    }
+
+    @Test
+    @DisplayName("不能把分类挂到自己下面：一挂就再也不会出现在树里")
+    void rejectsSelfParent() {
+        when(categoryMapper.selectById("c-1")).thenReturn(category("c-1", "合同", null, 1));
+
+        assertThatThrownBy(() -> service.updateCategory("c-1", category(null, "合同", "c-1", 1)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("分类不能挂到自己下面");
+        verify(categoryMapper, never()).updateById(any(DocumentCategory.class));
+    }
+
+    @Test
+    @DisplayName("不能挂到自己的子分类下面：A→B→A 之后两个分类都成了孤儿")
+    void rejectsParentThatIsOwnDescendant() {
+        when(categoryMapper.selectById("c-1")).thenReturn(category("c-1", "法务", null, 1));
+        when(categoryMapper.selectById("c-2")).thenReturn(category("c-2", "合同", "c-1", 2));
+
+        assertThatThrownBy(() -> service.updateCategory("c-1", category(null, "法务", "c-2", 1)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("会形成环");
+        verify(categoryMapper, never()).updateById(any(DocumentCategory.class));
+    }
+
+    @Test
+    @DisplayName("创建时自己带 id 又把自己当父节点，同样要拒")
+    void rejectsSelfParentOnCreate() {
+        DocumentCategory input = category("c-9", "合同", "c-9", 1);
+
+        assertThatThrownBy(() -> service.createCategory(input))
+                .hasMessageContaining("分类不能挂到自己下面");
+        verify(categoryMapper, never()).insert(any(DocumentCategory.class));
+    }
+
+    @Test
+    @DisplayName("parentId 为空串和 null 都算根节点")
+    void emptyParentIdCountsAsRoot() {
+        when(categoryMapper.selectList(isNull())).thenReturn(List.of(
+                category("root-null", "A", null, 1),
+                category("root-empty", "B", "", 2)));
+
+        assertThat(service.getCategoryTree())
+                .extracting(DocumentCategory::getId)
+                .containsExactly("root-null", "root-empty");
+    }
+
+    @Test
+    @DisplayName("两个兄弟都没填 sortOrder 时保持原顺序，不炸")
+    void bothNullSortOrdersAreEqual() {
+        when(categoryMapper.selectList(isNull())).thenReturn(List.of(
+                category("root", "根", null, 1),
+                category("a", "A", "root", null),
+                category("b", "B", "root", null)));
+
+        assertThat(service.getCategoryTree().get(0).getChildren())
+                .extracting(DocumentCategory::getId)
+                .containsExactly("a", "b");
+    }
+
+    @Test
+    @DisplayName("创建时不带 id 也不带父节点：不做任何环校验，直接落库")
+    void createWithoutIdOrParentSkipsCycleCheck() {
+        DocumentCategory input = category(null, "新分类", null, 1);
+
+        assertThat(service.createCategory(input)).isSameAs(input);
+        verify(categoryMapper).insert(input);
+        verify(categoryMapper, never()).selectById(any());
+    }
+
+    @Test
+    @DisplayName("祖先链以空串结尾时循环正常结束，不无限转")
+    void ancestorChainEndsAtEmptyParent() {
+        when(categoryMapper.selectById("c-1")).thenReturn(category("c-1", "合同", null, 1));
+        when(categoryMapper.selectById("p-1")).thenReturn(category("p-1", "法务", "", 1));
+
+        DocumentCategory patch = category(null, "合同", "p-1", 1);
+        assertThat(service.updateCategory("c-1", patch)).isNotNull();
+        verify(categoryMapper).updateById(any(DocumentCategory.class));
+    }
+
+    @Test
+    @DisplayName("空串 id / 空串 parentId 都按\"没填\"处理，不做环校验")
+    void emptyStringsSkipCycleCheck() {
+        DocumentCategory created = service.createCategory(category("", "顶层", "", 1));
+        assertThat(created.getId()).isEmpty();
+        verify(categoryMapper, never()).selectById(any());
+
+        // 更新时 parentId 传空串：等价于"移到顶层"，祖先链根本不去走
+        when(categoryMapper.selectById("c-2")).thenReturn(category("c-2", "合同", "p-1", 1));
+        DocumentCategory updated = service.updateCategory("c-2", category(null, "合同", "", 1));
+
+        assertThat(updated.getParentId()).isEmpty();
+        verify(categoryMapper).updateById(any(DocumentCategory.class));
+    }
+
+    @Test
+    @DisplayName("更新时不填父节点（parentId 为 null）：直接当成移到顶层，不做环校验")
+    void updateWithoutParentSkipsCycleCheck() {
+        when(categoryMapper.selectById("c-1")).thenReturn(category("c-1", "合同", "p-1", 1));
+
+        DocumentCategory patch = category(null, "合同", null, 9);
+        DocumentCategory updated = service.updateCategory("c-1", patch);
+
+        assertThat(updated.getParentId()).isNull();
+        verify(categoryMapper).updateById(any(DocumentCategory.class));
+    }
+
+    @Test
+    @DisplayName("祖先链自己已经成环时靠 visited 兜住，不会转不出来")
+    void ancestorChainWithExistingCycleTerminates() {
+        // p-1 和 p-2 互为父子（历史脏数据），目标 c-1 挂在 p-1 下
+        when(categoryMapper.selectById("p-1")).thenReturn(category("p-1", "法务", "p-2", 1));
+        when(categoryMapper.selectById("p-2")).thenReturn(category("p-2", "风控", "p-1", 1));
+        when(categoryMapper.selectById("c-1")).thenReturn(category("c-1", "合同", null, 1));
+
+        DocumentCategory patch = category(null, "合同", "p-1", 1);
+        assertThat(service.updateCategory("c-1", patch)).isNotNull();
+        verify(categoryMapper).updateById(any(DocumentCategory.class));
     }
 
     @Test

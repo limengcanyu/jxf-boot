@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * JWT 签发与校验，不启 Spring 上下文。
@@ -28,6 +29,43 @@ class JwtTokenProviderTest {
         provider = new JwtTokenProvider();
         ReflectionTestUtils.setField(provider, "jwtSecret", SECRET);
         ReflectionTestUtils.setField(provider, "jwtExpiration", 60_000L);
+    }
+
+    @Test
+    @DisplayName("密钥过短必须在启动阶段就失败：等到签发时才抛 WeakKeyException 就晚了")
+    void rejectsTooShortSecretAtStartup() {
+        JwtTokenProvider weak = new JwtTokenProvider();
+        ReflectionTestUtils.setField(weak, "jwtSecret", "short");
+
+        assertThatThrownBy(weak::validateSecret)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("jwt.secret 至少需要 32 字节");
+    }
+
+    @Test
+    @DisplayName("密钥为 null 同样按过短处理，而不是在后面 NPE")
+    void rejectsNullSecret() {
+        JwtTokenProvider weak = new JwtTokenProvider();
+        ReflectionTestUtils.setField(weak, "jwtSecret", null);
+
+        assertThatThrownBy(weak::validateSecret).hasMessageContaining("当前 0 字节");
+    }
+
+    @Test
+    @DisplayName("默认密钥长度合规，默认配置能直接启动")
+    void defaultSecretPasses() {
+        provider.validateSecret();
+    }
+
+    @Test
+    @DisplayName("能读出令牌的过期时间，黑名单靠它决定什么时候可以回收")
+    void exposesExpiration() {
+        String token = provider.generateToken("user-1", "rock", "USER");
+
+        long expiry = provider.getExpirationMillis(token);
+
+        assertThat(expiry).isGreaterThan(System.currentTimeMillis());
+        assertThat(expiry - System.currentTimeMillis()).isCloseTo(60_000L, org.assertj.core.data.Offset.offset(5_000L));
     }
 
     @Test

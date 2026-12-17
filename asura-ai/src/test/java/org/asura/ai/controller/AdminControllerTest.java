@@ -16,6 +16,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -57,14 +58,52 @@ class AdminControllerTest {
     }
 
     @Test
-    @DisplayName("用户列表直接给 mapper 的结果")
+    @DisplayName("用户列表走 Page 分页：接口 page 从 0 起，Page.current 从 1 起")
     void listUsers() throws Exception {
-        when(userMapper.selectList(any())).thenReturn(List.of(user("u-1", "rock"), user("u-2", "guest")));
+        com.baomidou.mybatisplus.extension.plugins.pagination.Page<User> page =
+                new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(1, 10);
+        page.setRecords(List.of(user("u-1", "rock"), user("u-2", "guest")));
+        when(userMapper.selectPage(any(), any())).thenReturn(page);
 
         mvc.perform(get("/api/admin/users"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[0].username").value("rock"));
+
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<com.baomidou.mybatisplus.extension.plugins.pagination.Page<User>> captor =
+                org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.extension.plugins.pagination.Page.class);
+        verify(userMapper).selectPage(captor.capture(), any());
+        assertThat(captor.getValue().getCurrent())
+                .as("page=0 必须变成 current=1，否则 offset 算出来是负的")
+                .isEqualTo(1L);
+        assertThat(captor.getValue().getSize()).isEqualTo(10L);
+    }
+
+    @Test
+    @DisplayName("第二页对应 current=2，不是又一个 current=1")
+    void listUsersSecondPage() throws Exception {
+        when(userMapper.selectPage(any(), any()))
+                .thenReturn(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<User>(2, 10));
+
+        mvc.perform(get("/api/admin/users").param("page", "1").param("size", "10"))
+                .andExpect(status().isOk());
+
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<com.baomidou.mybatisplus.extension.plugins.pagination.Page<User>> captor =
+                org.mockito.ArgumentCaptor.forClass(com.baomidou.mybatisplus.extension.plugins.pagination.Page.class);
+        verify(userMapper).selectPage(captor.capture(), any());
+        assertThat(captor.getValue().getCurrent()).isEqualTo(2L);
+    }
+
+    @Test
+    @DisplayName("负数页码给 400，而不是让 MyBatis-Plus 拼出负 offset")
+    void listUsersRejectsNegativePage() throws Exception {
+        mvc.perform(get("/api/admin/users").param("page", "-1"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("页码不能为负：page=-1"));
+
+        verify(userMapper, never()).selectPage(any(), any());
     }
 
     @Test

@@ -97,7 +97,8 @@ class OperationLogServiceImplTest {
         var wrapperCaptor = org.mockito.ArgumentCaptor.forClass(Wrapper.class);
         verify(mapper).selectPage(pageCaptor.capture(), wrapperCaptor.capture());
         IPage<?> requested = pageCaptor.getValue();
-        assertThat(requested.getCurrent()).isEqualTo(2);
+        // 接口 page=2 对应 MyBatis-Plus 的 current=3：Page 从 1 开始，直接传 page 会让第 1 页和第 0 页重复
+        assertThat(requested.getCurrent()).isEqualTo(3);
         assertThat(requested.getSize()).isEqualTo(5);
         assertThat(wrapperCaptor.getValue().getSqlSegment()).contains("ORDER BY").contains("timestamp");
     }

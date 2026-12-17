@@ -63,9 +63,11 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {
         String requestUri = request.getRequestURI();
-        
-        // 跳过不需要认证的路径
-        if (requestUri.startsWith("/api/auth/register") || requestUri.startsWith("/api/auth/login")) {
+
+        // 跳过不需要认证的路径。用 equals 而不是 startsWith："/api/auth/login" 前缀能匹配
+        // "/api/auth/login-as-admin" 这类将来可能出现的路径，等于给白名单悄悄开了个口子；
+        // 真正的放行规则在 SecurityConfig 的 permitAll 里，这里只是省掉一次无意义的 token 解析。
+        if ("/api/auth/register".equals(requestUri) || "/api/auth/login".equals(requestUri)) {
             filterChain.doFilter(request, response);
             return;
         }

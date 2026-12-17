@@ -71,6 +71,10 @@ class JwtAuthenticationFilterTest {
         JwtAuthenticationFilter filter = new JwtAuthenticationFilter(provider, false);
         org.asura.ai.service.impl.AuthServiceImpl service =
                 new org.asura.ai.service.impl.AuthServiceImpl();
+        JwtTokenProvider realProvider = mock(JwtTokenProvider.class);
+        org.mockito.Mockito.when(realProvider.getExpirationMillis("logged-out-token"))
+                .thenReturn(System.currentTimeMillis() + 60_000L);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "tokenProvider", realProvider);
         service.logout("logged-out-token");
 
         MockHttpServletResponse response = run(filter, "logged-out-token");
@@ -115,6 +119,35 @@ class JwtAuthenticationFilterTest {
     void authEndpointsAreSkipped() throws Exception {
         JwtAuthenticationFilter filter = new JwtAuthenticationFilter(provider, false);
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/auth/login");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilter(request, response, new MockFilterChain());
+
+        assertThat(response.getStatus()).isEqualTo(200);
+        org.mockito.Mockito.verifyNoInteractions(provider);
+    }
+
+    @Test
+    @DisplayName("只看前缀会误放行：/api/auth/login-anything 必须照常走 token 校验")
+    void authPrefixDoesNotBlanketSkip() throws Exception {
+        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(provider, false);
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/auth/login-as-admin");
+        request.addHeader("Authorization", "Bearer whatever");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilter(request, response, new MockFilterChain());
+
+        // 白名单是精确匹配，所以这条路径不会被跳过：token 无效 → 401
+        assertThat(response.getStatus()).isEqualTo(401);
+        org.mockito.Mockito.verify(provider).validateToken("whatever");
+    }
+
+    @Test
+    @DisplayName("Authorization 头没有 Bearer 前缀时视为无 token，不拿去解析")
+    void nonBearerHeaderIsIgnored() throws Exception {
+        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(provider, false);
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/documents");
+        request.addHeader("Authorization", "Basic dXNlcjpwYXNz");
         MockHttpServletResponse response = new MockHttpServletResponse();
 
         filter.doFilter(request, response, new MockFilterChain());

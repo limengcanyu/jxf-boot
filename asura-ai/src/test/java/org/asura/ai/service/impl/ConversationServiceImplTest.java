@@ -39,6 +39,14 @@ class ConversationServiceImplTest {
     }
 
     @Test
+    @DisplayName("mapper 返回 null 时按空历史处理，不 NPE")
+    void nullHistoryIsTreatedAsEmpty() {
+        when(memoryMapper.selectByConversationId("c-null")).thenReturn(null);
+
+        assertThat(service.getConversationHistory("c-null")).isEmpty();
+    }
+
+    @Test
     @DisplayName("新建会话返回合法且互不相同的 UUID")
     void createConversationReturnsUuid() {
         String first = service.createConversation();

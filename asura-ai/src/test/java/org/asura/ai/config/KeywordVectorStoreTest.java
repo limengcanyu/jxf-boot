@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 内存版 VectorStore 的检索行为。
@@ -72,14 +73,45 @@ class KeywordVectorStoreTest {
     }
 
     @Test
-    @DisplayName("按过滤表达式删除是空实现：不抛异常、也不误删数据")
-    void deleteByFilterExpressionIsNoop() {
+    @DisplayName("按过滤表达式删除：明确抛 UnsupportedOperationException，而不是假装删了")
+    void deleteByFilterExpressionFailsLoudly() {
         store.add(List.of(new Document("保留我")));
 
-        store.delete((org.springframework.ai.vectorstore.filter.Filter.Expression) null);
+        // 原来这里是空方法：调用方以为删掉了，索引里一条不少，RAG 还会返回"已删除"的文档。
+        // 换成真向量库后同一行代码会正常删除，这种差异如果靠返回值判断根本发现不了。
+        assertThatThrownBy(() -> store.delete((org.springframework.ai.vectorstore.filter.Filter.Expression) null))
+                .isInstanceOf(UnsupportedOperationException.class)
+                .hasMessageContaining("不支持按过滤表达式删除");
 
         assertThat(store.similaritySearch(org.springframework.ai.vectorstore.SearchRequest.builder()
-                .query("保留").topK(5).build())).isNotEmpty();
+                .query("保留").topK(5).build()))
+                .as("抛异常也不该顺手把数据删了")
+                .isNotEmpty();
+    }
+
+    @Test
+    @DisplayName("中英混合的二元组要整体判断：\"询A\" 第二个字不是汉字，不算中文二元组")
+    void mixedBigramsRequireBothCharsHan() {
+        store.add(List.of(new Document("我们提供咨询与落地实施服务")));
+
+        // "咨询AI" 的二元组是 "咨询"（命中）与 "询A"（半汉字，必须跳过）。
+        // isCjk 若只看第一个字符，"询A" 会被当成中文二元组，打分虚高
+        assertThat(store.similaritySearch(org.springframework.ai.vectorstore.SearchRequest.builder()
+                .query("咨询AI").topK(5).build()))
+                .as("真正该命中的是 \"咨询\" 那个二元组")
+                .isNotEmpty();
+    }
+
+    @Test
+    @DisplayName("正文或查询为 null 时打分返回 0：入库脏数据不该把检索炸掉")
+    void nullTextOrQueryScoresZero() throws Exception {
+        // SearchRequest 与 Document 都不接受 null（Spring AI 内部有非空断言），
+        // 所以这两个守卫只能直接调私有方法验证
+        var method = store.getClass().getDeclaredMethod("countKeywordMatches", String.class, String.class);
+        method.setAccessible(true);
+
+        assertThat((Integer) method.invoke(store, null, "咨询")).isZero();
+        assertThat((Integer) method.invoke(store, "我们提供咨询", null)).isZero();
     }
 
     @Test

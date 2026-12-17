@@ -128,27 +128,21 @@ public class DocumentServiceImpl implements DocumentService {
      */
     @Override
     public PageResponse<Document> getDocuments(int page, int size, String categoryId) {
-        List<Document> allDocuments = documentMapper.selectList(null);
-        
-        // 根据分类筛选
-        if (categoryId != null && !categoryId.isEmpty()) {
-            allDocuments = allDocuments.stream()
-                    .filter(doc -> categoryId.equals(doc.getCategoryId()))
-                    .toList();
-        }
-        
-        long totalElements = allDocuments.size();
-        int fromIndex = page * size;
-        int toIndex = Math.min(fromIndex + size, (int) totalElements);
-        
-        // 使用 ArrayList 而不是 subList，避免序列化问题
-        List<Document> content = new ArrayList<>();
-        if (fromIndex < totalElements) {
-            for (int i = fromIndex; i < toIndex; i++) {
-                content.add(allDocuments.get(i));
-            }
+        // 原来是"把整表 selectList 出来、在内存里 subList"：documents.content 是 LONGTEXT，
+        // 取一页 10 条也要把全表正文读进堆；而且 page 为负时 fromIndex 是负数，
+        // 直接 allDocuments.get(-10) → IndexOutOfBoundsException → 500。
+        PageResponse.requireValidPage(page, size);
+
+        Map<String, Object> params = new HashMap<>();
+        params.put("offset", PageResponse.offsetOf(page, size));
+        params.put("size", size);
+        String effectiveCategory = StringUtils.hasText(categoryId) ? categoryId : null;
+        if (effectiveCategory != null) {
+            params.put("categoryId", effectiveCategory);
         }
 
+        List<Document> content = documentMapper.selectByPage(params);
+        long totalElements = documentMapper.countByCategory(effectiveCategory);
         return new PageResponse<>(content, totalElements, page, size);
     }
 
@@ -234,17 +228,22 @@ public class DocumentServiceImpl implements DocumentService {
      */
     @Override
     public PageResponse<Document> searchDocuments(String keyword, int page, int size) {
-        int offset = page * size;
-        
+        // 空关键词在 SQL 里是 LIKE CONCAT('%', NULL, '%') —— 条件恒为 NULL，
+        // 不报错、只是什么都搜不到，前端会以为"库里没有"。这里直接拒掉。
+        if (!StringUtils.hasText(keyword)) {
+            throw new IllegalArgumentException("搜索关键词不能为空");
+        }
+        PageResponse.requireValidPage(page, size);
+
         Map<String, Object> params = new HashMap<>();
         params.put("keyword", keyword);
-        params.put("offset", offset);
+        params.put("offset", PageResponse.offsetOf(page, size));
         params.put("size", size);
 
         List<Document> content = sqlSessionTemplate.selectList("org.asura.ai.mapper.DocumentMapper.searchByKeywordPage", params);
-        long totalElements = sqlSessionTemplate.selectOne("org.asura.ai.mapper.DocumentMapper.countByKeyword", keyword);
+        Long totalElements = sqlSessionTemplate.selectOne("org.asura.ai.mapper.DocumentMapper.countByKeyword", keyword);
 
-        return new PageResponse<>(content, totalElements, page, size);
+        return new PageResponse<>(content, totalElements == null ? 0L : totalElements, page, size);
     }
 
     @Override
