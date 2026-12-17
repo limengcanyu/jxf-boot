@@ -37,6 +37,10 @@ public class TaskWorkerRegistrar {
 
     public TaskWorkerRegistrar(RedissonClient redissonClient,
                                @org.springframework.beans.factory.annotation.Value("${asura.task.workers:2}") int workerCount) {
+        if (workerCount < 1) {
+            // 交给 Executors.newFixedThreadPool 只会得到 "nThreads <= 0"，看不出是哪个配置项写错了
+            throw new IllegalArgumentException("asura.task.workers 必须大于 0，当前 " + workerCount);
+        }
         this.redissonClient = redissonClient;
         this.workerCount = workerCount;
     }

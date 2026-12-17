@@ -580,10 +580,17 @@
   否则 `Instant` 会被当实体解析，报 "Cannot create PersistentEntity for 'java.time.Instant'"；②事务只能在副本集上验，
   单节点 standalone 直接报 "Transaction numbers are only allowed on a replica set member"；
   ③Spring Data 5 把 `MongoTransactionManager` 的字段从 `dbFactory` 改名 `databaseFactory`，按老名字取会报找不到字段。
-- `asura-redisson`：已整改完成，77 条单元（本轮新增 15 条，行覆盖 243/243 = 100%，分支 62/62）+ 15 条集成（Testcontainers `redis:7-alpine`）。
-  关键点：①`RedissonConfigTest` 直接验"`Instant` 写成 ISO 字符串、能往返、未知字段不炸"——`new JsonJacksonCodec()` 内部是裸 ObjectMapper，
+- `asura-redisson`：已整改完成（第二轮，1.3.0），86 条单元（本轮 +9，行覆盖 259/259 = 100%，分支 82/82，方法 83/83）+ 15 条集成（Testcontainers `redis:7-alpine`）。
+  第一轮的三条仍是根基：①`RedissonConfigTest` 直接验"`Instant` 写成 ISO 字符串、能往返、未知字段不炸"——`new JsonJacksonCodec()` 内部是裸 ObjectMapper，
   没装 `JavaTimeModule` 时错误出现在反序列化那一刻，离现场很远；②切面的 key 为空/为 `null` 都要退化成 `类名#方法名`，
   解析出空白 key 必须立刻失败；③`TaskWorkerRegistrar` 的 worker 线程必须是守护线程，否则测试 JVM 不退出。
+  第二轮补的是"看起来在保护你、其实没保护"的四处：①`@DistributedLock` 声明了 `@Target(TYPE)` 但切点是 `@annotation`，
+  标在类上静默不加锁——收窄成 `METHOD` 后用 `DistributedLockContractTest` 反射钉住；②`RemoteServiceRegistrar` 缺 `@PreDestroy`，
+  实例下线后 Redis 残留服务记录、调用打到死实例只表现为超时——补 `deregister` 并断言 Redis 挂掉时不抛；③远端异常无 message 时
+  `TaskResult.error` 直接是 `null`，调用方分不清成功与否——兜底成异常类名；④`asura.task.workers<=0` 与 `asura.lock.wait-time` 为负
+  都只在更深处炸（`nThreads <= 0` / 静默变成"只试一次"）——全部前置到绑定/构造期拒绝。
+  反编译 `redisson-4.8.0` 验证过两条别猜的语义：`waitTime<=0` 不是"无限等待"而是**只尝试一次**；`leaseTime<=0`（含 0）都退化成
+  看门狗续期，所以配 0 与配 -1 等价。
 - `asura-logstash`：已整改完成，15 条单元（行覆盖 30/30 = 100%，分支 6/6，其中 `LogstashControllerTest` 真起 Tomcat）+ 5 条集成（无容器）。
   可作**"日志链路怎么测"**的参考样例：`LogstashAppenderIT` 用 `ServerSocket` 冒充 Logstash 收一行 JSON，
   `LogstashProfileIT` 断言 dev 不挂 LOGSTASH、prd 挂上且真能发出去。

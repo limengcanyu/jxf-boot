@@ -15,8 +15,12 @@ import java.lang.annotation.Target;
  * </pre>
  *
  * <p>key 是 SpEL 表达式，可以使用方法参数名（需要编译保留参数名，Spring Boot 默认已开启）。</p>
+ *
+ * <p><b>只能标在方法上。</b>原来 {@code @Target} 里还写了 {@code TYPE}，但切面的切点是
+ * {@code @annotation(...)}（只匹配方法级），标在类上不会报错、也不会加锁——这类"注了等于没注"的问题
+ * 在压测里才看得出来。要么用方法注解，要么在类里每个方法上重复标一次。</p>
  */
-@Target({ElementType.METHOD, ElementType.TYPE})
+@Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)
 @Documented
 public @interface DistributedLock {

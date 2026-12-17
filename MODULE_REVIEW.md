@@ -4623,6 +4623,49 @@ IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontai
   两个都默认 false，业务分支被跳过，断言会拿到空 map——看着像逻辑错，其实是 mock 没开闸。
   另外 `findByPriceBetween` 是闭区间，`99` 这种贴边值要真的断言一次，否则"含不含端点"永远没人验证。
 
+### 4.6.28 asura-redisson：注释里承诺的保护，一半没实现（第二轮）
+
+第一轮已经补到 77 条单元、行 243/243、分支 62/62、方法 81/81 全 100%，所以这一轮没有覆盖缺口可补，
+价值全在语义审计：逐个看"注释/注解声明的能力，运行时到底生不生效"。结论是四处声明大于实现。
+
+- **`@DistributedLock` 标在类上静默不加锁（真实缺陷，已修）**。注解 `@Target({METHOD, TYPE})`，
+  但切面的切点只有 `@Around("@annotation(distributedLock)")`——只匹配方法级。有人按注解声明的语义标在 service 类上，
+  编译通过、启动正常、锁一次都没加，只有压测发现"并发没被挡住"时才可能回头查。
+  README 从未承诺类级用法，所以修法是把 `@Target` 收窄成 `METHOD`：标错位置变成编译期错误，成本最低、最不容易被改回去。
+  另外加 `DistributedLockContractTest` 反射断言 `@Target` 只含 `METHOD`——没有这条，下次"顺手"补回 `TYPE` 又回到静默失效。
+- **`RemoteServiceRegistrar` 没有 `@PreDestroy`（真实缺陷，已修）**。`TaskWorkerRegistrar` 有关闭时
+  `deregisterWorkers()`，同类组件唯独远程服务缺反注册，属于明显漏项。后果不是报错而是"偶发超时"：
+  滚动发布后 Redis 里留着已下线实例的记录，调用方继续往里投请求，等到客户端超时才失败，两边日志都干净。
+  补 `deregister(HelloService.class)`，Redis 不可用时只 `warn`（和 worker 的处理保持一致，别让关闭流程抛异常）。
+- **远端异常没有 message 时，`TaskResult.error` 也是 `null`（真实缺陷，已修）**。`cause.getMessage()` 对
+  `NullPointerException`、`AssertionError` 这类异常返回 `null`，结果对象变成 `{done:false, error:null}`——
+  调用方看到 `done=false` 却没有任何原因，且这个 `null` 与"成功时 error 为空"在类型上无法区分。
+  改为兜底 `cause.getClass().getSimpleName()`（空串、纯空白同样兜底），与 `asura-ai` 的 `describe(Throwable)` 是同一个教训。
+  顺带把 `timeout` 前置校验：`null` 原本直接 NPE，`ZERO`/负数会退化成"立即超时"，现在都在提交任务前抛 `IllegalArgumentException`。
+- **两个数值配置的错值都只在更深处炸（真实缺陷，已修）**。`asura.task.workers: 0` 会在 `register()` 里拿到
+  `Executors` 的 `nThreads <= 0`，报错不指向配置项；`asura.lock.wait-time` 为负或为 `null` 会被 `toMillis` 归一成 `-1`，
+  而 Redisson 收到 `-1` 的等待时间不是"无限等待"，而是**只尝试一次**——配错的人以为在等 3 秒，其实一次拿不到就失败。
+  现在 workerCount 在构造期拒绝 `<1`（消息里带 `asura.task.workers`），`wait-time`/`key-prefix` 在 setter 上拒绝
+  （前者可为 `null`/负数，后者可为空白，`key-prefix` 为空会让 key 变成 `:xxx` 或字面量 `null:xxx`，多应用撞同一个 key）。
+
+**反编译验证，推翻了两个初始猜测**（`redisson-4.8.0` 的 `RedissonLock`，`javap -c`）：
+`tryLock(waitTime, ...)` 里 `time = toMillis(waitTime)` 后紧跟 `if (time <= 0) { acquireFailed(); return false; }`，
+所以负数等待是"只试一次立即失败"，不是很多博客说的"无限等待"；`tryAcquireAsync` 里 `if (leaseTime > 0) 用传入值
+else 用 internalLockLeaseTime`，所以 `leaseTime = 0` 与 `-1` 等价（都走看门狗续期），**不会**出现"租期 0 秒锁形同虚设"。
+两条都写进了 `AsuraLockProperties` 的 javadoc 与模块 README，避免后人再按博客修一遍。
+
+**只做文档化、没改行为的两处**：`RedissonCacheService.entries()/keys()` 走 `HGETALL`/`HKEYS` 全量读，
+大 cache 上会卡住 Redis 单线程，但改签名会破坏示例，因此在 javadoc 与 README 里明确"只在排查与小数据量下用"；
+`RRateLimiter.trySetRate` 不覆盖已有配额（改配置必须先 `delete` 重建），README 第 6 节原本已写，本轮在 javadoc 补了同一句。
+另外 `DistributedLockService.unlock` 对非持有者静默返回是**有意设计**（注释已述，判断持有者就是防误删别人的锁），
+不算缺陷。
+
+- 结果：单测 77 → 86 条，行 243/243 → 259/259、分支 62/62 → 82/82、方法 81/81 → 83/83，全部 100%；
+  IT 15 条全绿（真 `redis:7-alpine`）。改 7 个主代码文件（`DistributedLock`、`RemoteServiceRegistrar`、
+  `DistributedTaskService`、`TaskWorkerRegistrar`、`AsuraLockProperties`、`RedissonConfig`、`RedissonCacheService` 加文档）、
+  新增 `DistributedLockContractTest`、改 4 个测试类（`AsuraLockPropertiesTest`、`TaskWorkerRegistrarTest`、
+  `DistributedTaskServiceTest`、`RemoteServiceRegistrarTest`）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

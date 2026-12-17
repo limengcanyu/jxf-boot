@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 锁参数默认值。
@@ -46,6 +47,35 @@ class AsuraLockPropertiesTest {
 
         properties.setLeaseTimeSeconds(30);
         assertThat(properties.leaseTime()).isEqualTo(Duration.ofSeconds(30));
+    }
+
+    @Test
+    @DisplayName("等待时间写成 null 或负数直接拒，不许静默退化成“只试一次”")
+    void rejectsInvalidWaitTime() {
+        AsuraLockProperties properties = new AsuraLockProperties();
+
+        assertThatThrownBy(() -> properties.setWaitTime(null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("asura.lock.wait-time");
+        assertThatThrownBy(() -> properties.setWaitTime(Duration.ofSeconds(-1)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("asura.lock.wait-time");
+
+        assertThat(properties.getWaitTime()).isEqualTo(Duration.ofSeconds(3));
+    }
+
+    @Test
+    @DisplayName("前缀为空会让多个应用撞到同一个 key，必须拒")
+    void rejectsBlankKeyPrefix() {
+        AsuraLockProperties properties = new AsuraLockProperties();
+
+        assertThatThrownBy(() -> properties.setKeyPrefix(null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("asura.lock.key-prefix");
+        assertThatThrownBy(() -> properties.setKeyPrefix("  "))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(properties.getKeyPrefix()).isEqualTo("asura:lock");
     }
 
     @Test

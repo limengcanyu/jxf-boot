@@ -26,7 +26,17 @@ public class AsuraLockProperties {
         return waitTime;
     }
 
+    /**
+     * 等待时间必须是正数。
+     *
+     * <p>负值会被 {@code DistributedLockService.toMillis} 归一成 -1，而 Redisson 拿到 -1 的等待时间
+     * 等于"只尝试一次"——配置写错的人以为在等 3 秒，其实一次拿不到就失败。null 同理，
+     * 会让 {@code tryLock(name)} 静默失去等待语义。</p>
+     */
     public void setWaitTime(Duration waitTime) {
+        if (waitTime == null || waitTime.isNegative()) {
+            throw new IllegalArgumentException("asura.lock.wait-time 不能为 null 或负数，当前 " + waitTime);
+        }
         this.waitTime = waitTime;
     }
 
@@ -38,7 +48,12 @@ public class AsuraLockProperties {
         this.leaseTimeSeconds = leaseTimeSeconds;
     }
 
-    /** 换算成 {@link Duration}，-1 秒保持为 -1 毫秒。 */
+    /**
+     * 换算成 {@link Duration}，-1 秒保持为 -1 毫秒。
+     *
+     * <p>注意 Redisson 的语义：租期 {@code <= 0} 都会退化成"用 internalLockLeaseTime（默认 30s）+ 看门狗续期"，
+     * 所以配 0 和配 -1 是一回事。想真正限制锁的存活时间，必须给正数，并且要大于业务最长耗时。</p>
+     */
     public Duration leaseTime() {
         return leaseTimeSeconds < 0 ? Duration.ofMillis(-1) : Duration.ofSeconds(leaseTimeSeconds);
     }
@@ -47,7 +62,11 @@ public class AsuraLockProperties {
         return keyPrefix;
     }
 
+    /** 前缀不能为空：空串会让 key 变成 {@code ":xxx"}，null 会变成字面量 {@code "null:xxx"}，两者都会撞库。 */
     public void setKeyPrefix(String keyPrefix) {
+        if (keyPrefix == null || keyPrefix.isBlank()) {
+            throw new IllegalArgumentException("asura.lock.key-prefix 不能为空");
+        }
         this.keyPrefix = keyPrefix;
     }
 }

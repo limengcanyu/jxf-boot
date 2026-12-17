@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -106,6 +107,43 @@ class DistributedTaskServiceTest {
 
         assertThat(result.done()).isFalse();
         assertThat(result.error()).contains("raw");
+    }
+
+    @Test
+    @DisplayName("没有 message 的远端异常要兜底成异常类名，不能返回 error=null")
+    void executionFailureWithoutMessage() throws Exception {
+        RExecutorFuture<Long> future = stubFuture();
+        when(future.get(anyLong(), eq(TimeUnit.MILLISECONDS)))
+                .thenThrow(new ExecutionException(new NullPointerException()));
+
+        DistributedTaskService.TaskResult result = service.submitSum(1, 10, Duration.ofSeconds(1));
+
+        assertThat(result.done()).isFalse();
+        assertThat(result.error()).isEqualTo("NullPointerException");
+    }
+
+    @Test
+    @DisplayName("空串 message 同样兜底成异常类名")
+    void executionFailureWithBlankMessage() throws Exception {
+        RExecutorFuture<Long> future = stubFuture();
+        when(future.get(anyLong(), eq(TimeUnit.MILLISECONDS)))
+                .thenThrow(new ExecutionException(new IllegalStateException("   ")));
+
+        DistributedTaskService.TaskResult result = service.submitSum(1, 10, Duration.ofSeconds(1));
+
+        assertThat(result.error()).isEqualTo("IllegalStateException");
+    }
+
+    @Test
+    @DisplayName("超时时间缺失、0 或负数在提交前就拒，避免无限等待")
+    void rejectsInvalidTimeout() {
+        assertThatThrownBy(() -> service.submitSum(1, 10, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("timeout");
+        assertThatThrownBy(() -> service.submitSum(1, 10, Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.submitSum(1, 10, Duration.ofSeconds(-1)))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

@@ -8,6 +8,7 @@ import org.redisson.api.WorkerOptions;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -36,6 +37,17 @@ class TaskWorkerRegistrarTest {
 
         verify(executor).registerWorkers(any(WorkerOptions.class));
         registrar.shutdown();
+    }
+
+    @Test
+    @DisplayName("worker 数量小于 1 在构造期就拒，报错要指向配置项而不是 nThreads <= 0")
+    void rejectsNonPositiveWorkerCount() {
+        assertThatThrownBy(() -> new TaskWorkerRegistrar(redissonClient, 0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("asura.task.workers");
+        assertThatThrownBy(() -> new TaskWorkerRegistrar(redissonClient, -2))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("asura.task.workers");
     }
 
     @Test

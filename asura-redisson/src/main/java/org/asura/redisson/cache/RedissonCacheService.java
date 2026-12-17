@@ -50,11 +50,24 @@ public class RedissonCacheService {
         return cache(cacheName).remainTimeToLive(key);
     }
 
+    /**
+     * 读整个 cache。
+     *
+     * <p><b>生产慎用</b>：{@code RMapCache} 底层是 hash，这里走的是 {@code HGETALL}，
+     * 一条命令把全部数据搬回客户端，而 Redis 是单线程——大 cache 上等于把整个实例卡住。
+     * 需要遍历就用 {@link #keys} 定位再逐个 {@link #get}，或者改用 SCAN 分批。</p>
+     */
     public Map<String, Object> entries(String cacheName) {
         Map<String, Object> all = cache(cacheName).readAllMap();
         return all == null ? Collections.emptyMap() : all;
     }
 
+    /**
+     * 列出 cache 里的所有 key。
+     *
+     * <p>同样是全量读（{@code HKEYS}，O(N)），只在运维排查、小规模数据下用，
+     * 不要放进任何按请求触发的路径。</p>
+     */
     public Set<String> keys(String cacheName) {
         return cache(cacheName).readAllKeySet();
     }

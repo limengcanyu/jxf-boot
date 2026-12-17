@@ -25,6 +25,10 @@ public class DistributedTaskService {
     }
 
     public TaskResult submitSum(long from, long to, Duration timeout) {
+        if (timeout == null || timeout.isZero() || timeout.isNegative()) {
+            // 没有上限的等待会把 Tomcat 线程吊死，而 null 进来只会得到一个 NPE
+            throw new IllegalArgumentException("timeout 必须是正数");
+        }
         RExecutorFuture<Long> future = redissonClient.getExecutorService(TaskWorkerRegistrar.EXECUTOR_NAME)
                 .submit(new SumTask(from, to));
         try {
@@ -37,7 +41,11 @@ public class DistributedTaskService {
             return new TaskResult(future.getTaskId(), false, null, "等待被中断");
         } catch (ExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
-            return new TaskResult(future.getTaskId(), false, null, cause.getMessage());
+            // 远程任务抛的异常经常没有 message（NPE、AssertionError 之类）：
+            // 直接透出去就是 {done:false, error:null}，调用方分不清"成功"还是"失败但没话说"
+            String message = cause.getMessage();
+            return new TaskResult(future.getTaskId(), false, null,
+                    message == null || message.isBlank() ? cause.getClass().getSimpleName() : message);
         }
     }
 

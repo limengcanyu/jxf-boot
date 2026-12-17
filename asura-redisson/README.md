@@ -61,6 +61,11 @@ Redis 地址用 `REDIS_HOST` / `REDIS_PORT` 覆盖，默认 `127.0.0.1:6379`。
 **注解锁的 key 必须带业务维度**。`@DistributedLock(key = "'demo:pay:' + #orderId")`，
 如果写成固定字符串，全站请求会被串成一条线。切面只对**外部调用**生效，同类内部 `this.method()` 不走代理。
 
+**`@DistributedLock` 只能标在方法上**。注解原来把 `@Target` 写成 `{METHOD, TYPE}`，但切面的切点是
+`@annotation(...)`——只匹配方法级。标在类上既不报错、也不加锁，压测时才发现"锁根本没生效"。
+现在 `@Target` 收窄成 `METHOD`，标错位置直接编译失败；要有测试盯着（`DistributedLockContractTest`），
+否则下次有人"顺手"加回 `TYPE` 又会回到静默失效。
+
 **`-parameters` 是 SpEL 的前提**。父 POM 已给 `maven-compiler-plugin` 打开 `<parameters>true</parameters>`，
 否则 `#orderId` 解析不到，运行时直接抛 `SpelEvaluationException`。
 
@@ -78,8 +83,17 @@ Redis 地址用 `REDIS_HOST` / `REDIS_PORT` 覆盖，默认 `127.0.0.1:6379`。
 之后连 `ping()` 都报 `No ACK response after 1000ms`。一次序列化失败把整条通道打成不可用，
 日志里只有"超时"两个字。所以远程服务的契约必须有集成测试兜住（`RemoteServiceIT`），不能只写单元测试。
 
+**远程服务下线必须反注册**。`RemoteServiceRegistrar` 加了 `@PreDestroy deregister(HelloService.class)`：
+少了这一步，滚动发布后 Redis 里还留着已关闭实例的服务记录，调用方继续往里投请求，
+表现是"偶发超时"而两边日志都干净。和 `TaskWorkerRegistrar` 的 `deregisterWorkers()` 是同一个道理，
+差别只在 `RRemoteService` 要按接口类型反注册。Redis 已经不可用时只记日志，别让关闭流程抛异常。
+
 **契约放在 `asura-redisson-interface` 模块**。接口和 DTO 单独一个模块，调用方只依赖它，
 不用把服务端实现、Web 层、数据库驱动一起拉进来。设计约束和踩坑记录都在那个模块的 README 里。
+
+**`entries()` / `keys()` 是全量读，别放进请求路径**。`RMapCache` 底层是 hash，这两个方法走 `HGETALL` / `HKEYS`，
+一次把整个 cache 搬回客户端；Redis 单线程，大 cache 上等于把整个实例卡住。方法名很容易让人当成"遍历一下"，
+所以在 javadoc 和这里都标了：只在运维排查、小数据量下用，要遍历就 `keys()` 定位后逐个 `get()`。
 
 **远程服务不是 RPC 替代品**。它没有服务发现、没有负载均衡策略、不保证"恰好执行一次"（调用方超时会重发），
 消息在 Redis 里排队，Redis 挂了全断。只适合少量内部方法调用，对外接口仍应用 HTTP/gRPC。
@@ -94,21 +108,24 @@ mvn -pl asura-redisson -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false
 mvn -pl asura-redisson -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 ```
 
-行覆盖 **243/243 = 100%**，分支 62/62。
+行覆盖 **259/259 = 100%**，分支 82/82，方法 83/83。
 
 集成测试覆盖：并发互斥（最大并发数=1）、等待超时失败、可重入、异常释放、缓存 TTL 与独立过期、
 令牌桶配额、任务序列化执行、远程服务 DTO 字段往返与并发调用。容器基类见 `asura-test`，
 跑完记得清容器（只清 `label=org.testcontainers=true`）。
 
-当前规模：77 条单元（本轮新增 15 条）+ 15 条集成：
+当前规模：86 条单元 + 15 条集成：
 
 | 单元测试类 | 条数 | 测什么 |
 | --- | --- | --- |
 | `DistributedLockAspectTest` | 6 | SpEL 拼 key、拿不到锁直接失败、方法抛异常也解锁、key 空/`null` 退化成 `类名#方法名`、解析出空白 key 立刻拒绝 |
 | `DistributedLockServiceTest` | — | 默认参数、超时/中断、只释放自己持有的锁、可重入计数 |
 | `RedissonConfigTest` | 4 | 定制器换 JSON codec 并把线程数放到 `max(4, 核数*2)`；时间写成 ISO 字符串、能往返；未知字段不炸 |
-| `HelloServiceImplTest` / `RemoteServiceRegistrarTest` | 3 + 1 | 服务端实现按 repeat 拼文本、带回实例标识与 `Instant`；注册时按接口类型登记 |
-| `TaskWorkerRegistrarTest` | 6 | 注册传 workerCount、注销先于关池、Redis 不可用时只记日志、worker 线程是守护线程且带序号 |
+| `HelloServiceImplTest` / `RemoteServiceRegistrarTest` | 3 + 3 | 服务端实现按 repeat 拼文本、带回实例标识与 `Instant`；注册时按接口类型登记、下线时按接口类型反注册、Redis 不可用也不抛 |
+| `TaskWorkerRegistrarTest` | 7 | 注册传 workerCount、注销先于关池、Redis 不可用时只记日志、worker 线程是守护线程且带序号、worker 数 < 1 构造期拒绝 |
+| `DistributedTaskServiceTest` | 9 | 成功/超时/中断三种结局、远端异常透出 message、无 message 兜底成异常类名、timeout 为 null/0/负数在提交前拒绝 |
+| `AsuraLockPropertiesTest` | 6 | 默认值、负租期归一成 -1ms、正租期按秒换算、`wait-time` 为 null/负数拒绝、`key-prefix` 为空拒绝 |
+| `DistributedLockContractTest` | 1 | `@DistributedLock` 的 `@Target` 只含 `METHOD`（类级注解不会生效） |
 | `LockAcquisitionExceptionTest` | 2 | 消息里带锁名与等待毫秒数、`null` 等待时间记 `-1ms`（不 NPE） |
 | 其余 | — | 缓存 TTL 校验、令牌桶参数校验、`SumTask`、controller 契约 |
 
