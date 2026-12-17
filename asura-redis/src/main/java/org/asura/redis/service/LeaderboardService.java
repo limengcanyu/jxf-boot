@@ -29,6 +29,10 @@ public class LeaderboardService {
     }
 
     public double increment(String board, String member, double delta) {
+        if (!Double.isFinite(delta)) {
+            // NaN/Infinity 会让 Redis 回 "resulting score is not a number"，报错信息里没有入参
+            throw new IllegalArgumentException("分数增量必须是有限数，当前 " + delta);
+        }
         Double score = stringRedisTemplate.opsForZSet().incrementScore(keys.leaderboard(board), member, delta);
         return score == null ? 0D : score;
     }
@@ -53,8 +57,17 @@ public class LeaderboardService {
         return rank == null ? 0 : rank + 1;
     }
 
-    /** 只保留前 N 名，防止冷数据无限增长。 */
+    /**
+     * 只保留前 N 名，防止冷数据无限增长。
+     *
+     * <p>{@code removeRange(0, -(keep + 1))} 只在 {@code keep >= 0} 时才是"删最低分的那一截"：
+     * {@code keep = -1} 会变成 {@code removeRange(0, 0)}——删掉最低分的<b>一条</b>，
+     * 榜越长删得越少，和"清理冷数据"的意图完全相反，而且不报错。</p>
+     */
     public void trim(String board, int keep) {
+        if (keep < 0) {
+            throw new IllegalArgumentException("保留名次数不能为负数，当前 " + keep);
+        }
         stringRedisTemplate.opsForZSet().removeRange(keys.leaderboard(board), 0, -(keep + 1L));
     }
 }

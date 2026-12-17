@@ -18,6 +18,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -126,5 +127,15 @@ class RateLimiterServiceTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> service.tryAcquire("a", 1, Duration.ofSeconds(-1)))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("亚毫秒窗口拒绝：toMillis() 截断成 0，脚本里 PEXPIRE key 0 会把计数器删掉，限流等于没开")
+    void subMillisecondWindowIsRejected() {
+        assertThatThrownBy(() -> service.tryAcquire("a", 1, Duration.ofNanos(500_000)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("毫秒");
+        // 参数没通过校验，脚本一次都不该发出去
+        verifyNoInteractions(template);
     }
 }

@@ -42,12 +42,27 @@ public class IdempotencyService {
 
     public boolean tryBegin(String businessKey, Duration ttl) {
         return Boolean.TRUE.equals(stringRedisTemplate.opsForValue()
-                .setIfAbsent(keys.idempotency(businessKey), PROCESSING, ttl));
+                .setIfAbsent(keys.idempotency(businessKey), PROCESSING, requirePositive(ttl)));
     }
 
     public void markDone(String businessKey, String payload, Duration ttl) {
         stringRedisTemplate.opsForValue()
-                .set(keys.idempotency(businessKey), DONE_PREFIX + (payload == null ? "" : payload), ttl);
+                .set(keys.idempotency(businessKey), DONE_PREFIX + (payload == null ? "" : payload),
+                        requirePositive(ttl));
+    }
+
+    /**
+     * TTL 必须大于 0。
+     *
+     * <p>0 或负数会在 Redis 侧变成 {@code SET ... PX 0}，直接报 "invalid expire time"——
+     * 错误信息不指向调用方传的 Duration，排查时得一路追到这里。占位没有过期时间也不行：
+     * 进程崩溃后半截请求会永久卡在 PROCESSING，重试永远进不来。</p>
+     */
+    private static Duration requirePositive(Duration ttl) {
+        if (ttl == null || ttl.toMillis() <= 0) {
+            throw new IllegalArgumentException("幂等 TTL 必须是大于 0 的时长（至少 1 毫秒），当前 " + ttl);
+        }
+        return ttl;
     }
 
     /** 已完成时返回上次的业务结果，处理中返回空。 */

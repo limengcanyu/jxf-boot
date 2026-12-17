@@ -4701,6 +4701,37 @@ else 用 internalLockLeaseTime`，所以 `leaseTime = 0` 与 `-1` 等价（都�
   （`mongo:7` 单节点副本集）。改 3 个主代码文件（`ProductService`、`InventoryService`、`ProductRepository`）+
   `application.yml`；新增 `ProductIndexIT`，改 `ProductServiceTest`、`InventoryServiceTest`、`ProductRepositoryIT`。
 
+### 4.6.30 asura-redis：0 毫秒的窗口和 TTL，把保护悄悄关掉（第二轮）
+
+第一轮已经把缓存一致性、`immediateWrites` 的异步陷阱、`Map.of` 的 NPE 都修干净，84 条单元、行 323/323 全 100%。
+第二轮专挑**数值参数的边界**：凡是有"0 表示不设限/不缓存"含义的时长与分数，写 0 都不报错，只是悄悄把保护关掉。
+
+- **限流窗口小到亚毫秒时限流完全失效（真实缺陷，已修）**。`tryAcquire` 原来只校验 `window == null / isNegative / isZero`，
+  而 `Duration.ofNanos(500_000)` 三个判断全部通过、`toMillis()` 却截断成 0。key 里出现窗口 0，
+  Lua 里 `PEXPIRE key 0` 立刻把计数器删掉：每次请求 `INCR` 都得到 1，`current <= limit` 永远成立——
+  限流接口照常返回 200，日志里一切正常，实际一次都没拦。现在按 `toMillis() > 0` 校验，单测断言"脚本一次都没发出去"。
+- **时长类配置的 0 值在 Redis 侧才炸（真实缺陷，已修）**。`default-ttl`、`null-marker-ttl`、`rebuild-lock-ttl`、
+  `caches.<name>`、幂等 TTL 都可以配成 `0s` 或负值：`SET ... PX 0` 直接回 "invalid expire time"（错误不指向 YAML 那一行），
+  `RedisCacheConfiguration.entryTtl(0)` 不报错、只是缓存写进去立刻过期（表现是"缓存永远不命中"，反推回配置极难）。
+  统一在 setter 上按 `toMillis() > 0` 校验，异常消息带属性名（`asura.redis.caches.order` 这种逐条带上）；
+  幂等服务的 `tryBegin/markDone` 同样前置拒绝。
+- **`trim` 传负数会"越清理越少"（真实缺陷，已修）**。`removeRange(0, -(keep + 1))` 的语义依赖 `keep >= 0`：
+  `keep = -1` 变成 `removeRange(0, 0)`，只删掉最低分的一条，榜再长也只删一条，而且完全不报错。
+  现在 `keep < 0` 直接拒绝；`increment` 也拒绝 NaN/Infinity（否则 Redis 回 "resulting score is not a number"，
+  消息里没有入参，排查得从头猜）。
+- **前缀规范化有两份实现（重复代码，已合并）**。`RedisKeys.normalize` 与 `AsuraRedisProperties.normalizedKeyPrefix`
+  各写一遍，后者少了"不能含空格"这条；一旦有人只改一处，就会出现"配置能启动、key 带空格"，
+  两个应用拼出看起来一样、实际不同的 key。现在属性类直接委托 `RedisKeys`，规则只有一份，
+  异常换成 `IllegalStateException` 并带上 `asura.redis.key-prefix` 便于配置报错定位。
+- **判定为设计、不改的两处**：`LeaderboardService.top(board, n <= 0)` 取一条是**有意为之**（有测试
+  `topWithZeroStillQueriesOne` 与注释说明，避免构造 `0,-1` 这种越界区间）；`CacheAsideService` 等待重建超时后
+  各自回源也不改——那是刻意的降级策略，宁可多打几次库也不让线程池挂住，README 已写明。
+
+- 结果：单测 84 → 94 条，行 323/323 → 341/341、分支 101/102 → 116/116、方法 87/87 → 90/90，全部 100%；
+  IT 17 条全绿（`redis:7-alpine`）。改 4 个主代码文件（`RateLimiterService`、`AsuraRedisProperties`、
+  `IdempotencyService`、`LeaderboardService`），改 4 个测试类（`AsuraRedisPropertiesTest`、`RateLimiterServiceTest`、
+  `IdempotencyServiceTest`、`LeaderboardServiceTest`）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

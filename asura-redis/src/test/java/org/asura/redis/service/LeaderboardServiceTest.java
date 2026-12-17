@@ -16,6 +16,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 class LeaderboardServiceTest {
 
@@ -101,6 +103,28 @@ class LeaderboardServiceTest {
 
         assertThat(service.rankOf("daily", "U-1")).isEqualTo(3);
         assertThat(service.rankOf("daily", "U-9")).isZero();
+    }
+
+    @Test
+    @DisplayName("增量是 NaN/Infinity 时拒绝：Redis 会回 resulting score is not a number，错误里没有入参")
+    void rejectsNonFiniteDelta() {
+        assertThatThrownBy(() -> service.increment("daily", "U-1", Double.NaN))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("有限数");
+        assertThatThrownBy(() -> service.increment("daily", "U-1", Double.POSITIVE_INFINITY))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        verifyNoInteractions(zset);
+    }
+
+    @Test
+    @DisplayName("trim 的保留名次为负数时拒绝：removeRange(0,0) 只会删掉最低一条，越清理越少")
+    void rejectsNegativeKeep() {
+        assertThatThrownBy(() -> service.trim("daily", -1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("负数");
+
+        verifyNoInteractions(zset);
     }
 
     @Test

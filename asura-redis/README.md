@@ -60,7 +60,17 @@ Jackson 3 实现，带类型信息）。**不要用默认的 `JdkSerializationRe
 超时后直接回源，而不是无限等待——宁可多打一次库，也不能把线程池耗死。
 
 **限流必须用 Lua**：`INCR` 和 `EXPIRE` 分开写，中间宕机会留下永不过期的计数 key，等于永久封禁。
-脚本见 `src/main/resources/lua/fixed_window.lua`。
+脚本见 `src/main/resources/lua/fixed_window.lua`。窗口至少要 1 毫秒：`Duration.toMillis()` 会把亚毫秒截断成 0，
+而脚本里的 `PEXPIRE key 0` 直接把计数器删掉——每次请求都从 1 开始，限流看着在跑、其实一次都没拦住。
+
+**时长类配置统一按"毫秒 > 0"校验**。`default-ttl`、`null-marker-ttl`、`rebuild-lock-ttl`、`caches.<name>`
+以及幂等 TTL 都必须至少 1 毫秒：写 `0s` 在 Redis 侧会变成 `SET ... PX 0`（直接报 invalid expire time）
+或者"写进去立刻过期"（表现为缓存永远不命中），两种报错都不指向 YAML 里那一行。校验放在 setter 上，
+Spring 绑定配置时就会失败，异常消息里带属性名。
+
+**key 前缀规则只有一份，在 `RedisKeys` 里**（去空白、去首尾冒号、拒绝空、拒绝空格）。
+`AsuraRedisProperties.normalizedKeyPrefix()` 直接委托它，避免两处实现慢慢分叉——
+分叉的后果是"配置能启动、key 却带着空格"，两个应用拼出看起来一样、实际不同的 key。
 
 **缓存异常降级**：`LoggingCacheErrorHandler` 让 Redis 故障只记日志、回源兜底。默认实现会把异常抛给
 调用方，Redis 抖动直接变接口 500。
@@ -71,9 +81,9 @@ Jackson 3 实现，带类型信息）。**不要用默认的 `JdkSerializationRe
 ## 5. 测试
 
 ```bash
-mvn -pl asura-redis -am test -Dtest='!*IT'                  # 单元测试 84 条，不连 Redis、不启容器
+mvn -pl asura-redis -am test -Dtest='!*IT'                  # 单元测试 94 条，不连 Redis、不启容器
 mvn -pl asura-redis -am test -Dtest='*IT'                   # 集成测试 17 条，Testcontainers 起 redis:7-alpine
-mvn -pl asura-redis -am verify -Pcoverage -Dtest='!*IT'     # 单元覆盖率，行覆盖 323/323 = 100%
+mvn -pl asura-redis -am verify -Pcoverage -Dtest='!*IT'     # 单元覆盖率，行 341/341、分支 116/116、方法 90/90
 ```
 
 单元测试全部用 mock（`StringRedisTemplate` / `RedisTemplate` / `ValueOperations`），
@@ -82,12 +92,12 @@ mvn -pl asura-redis -am verify -Pcoverage -Dtest='!*IT'     # 单元覆盖率，
 | 测试类 | 条数 | 卡住的行为 |
 | :--- | :--- | :--- |
 | `RedisKeysTest` | 9 | key 前缀、命名空间、空值标记 key、频道名 |
-| `AsuraRedisPropertiesTest` | 5 | 默认 TTL 30m、空值标记 60s、重建锁 5s、等待 500ms |
+| `AsuraRedisPropertiesTest` | 11 | 默认 TTL 30m、空值标记 60s、重建锁 5s、等待 500ms；前缀 null/空白/含空格拒绝；TTL 类配置小于 1ms 拒绝（含 `caches.order` 单条覆盖）；等待时长允许 0；频道不能空白 |
 | `RedisConfigTest` | 5 | `RedisTemplate` 的 key/value 序列化、`StringRedisTemplate`、缓存管理器 |
 | `CacheAsideServiceTest` | 11 | 命中不拿锁；未命中拿锁后双检；回源为空写 60s 空值标记；锁被占时等待复用、见空值标记即返回、超时降级、中断降级 |
-| `IdempotencyServiceTest` | 7 | 首次 `tryBegin` 为 true；重复请求拿结果；未完成返回空；`release` 解 key |
-| `RateLimiterServiceTest` | 7 | 固定窗口计数、超限拒绝、`Retry-After` 至少 1 秒、不同 key 隔离 |
-| `LeaderboardServiceTest` | 6 | 加分/名次/前十/TTL |
+| `IdempotencyServiceTest` | 8 | 首次 `tryBegin` 为 true；重复请求拿结果；未完成返回空；`release` 解 key；TTL 为 0/负/null 拒绝且不碰 Redis |
+| `RateLimiterServiceTest` | 8 | 固定窗口计数、超限拒绝、`Retry-After` 至少 1 秒、不同 key 隔离、亚毫秒窗口拒绝（否则 `PEXPIRE 0` 让限流失效） |
+| `LeaderboardServiceTest` | 8 | 加分/名次/前十、`trim` 负数保留名次拒绝（`removeRange(0,0)` 只删最低一条）、增量 NaN/Infinity 拒绝 |
 | `CacheInvalidationPublisherTest` | 3 | 广播体里带 namespace + id |
 | `CacheInvalidationListenerTest` | 4 | 收到消息逐条 `evict`、空消息忽略 |
 | `OrderRepositoryTest` | 6 | 种子数据、缺失 id 返回 empty、回源计数、save 覆盖、延迟、中断抛错并保留标记 |

@@ -15,6 +15,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 class IdempotencyServiceTest {
 
@@ -48,6 +50,20 @@ class IdempotencyServiceTest {
                 .thenReturn(Boolean.FALSE);
 
         assertThat(service.tryBegin("pay-1", Duration.ofMinutes(5))).isFalse();
+    }
+
+    @Test
+    @DisplayName("TTL 为 0/负数/null 直接拒绝：SET PX 0 在 Redis 侧报 invalid expire time")
+    void rejectsNonPositiveTtl() {
+        assertThatThrownBy(() -> service.tryBegin("pay-1", Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("TTL");
+        assertThatThrownBy(() -> service.tryBegin("pay-1", null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.markDone("pay-1", "O-1", Duration.ofMillis(-1)))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        verifyNoInteractions(ops);
     }
 
     @Test

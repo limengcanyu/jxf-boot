@@ -812,14 +812,22 @@
   单测用 `ReflectionTestUtils.setField` 换成一个 `RateLimiter.create(0.0001)` 的实例（且先空取一次用掉
   Guava `SmoothBursty` 白给的第一个令牌）才真正进得了拒绝分支；②IT 里则用"最多循环 N 次、一旦 429 就停，
   期间每次断言 200"的写法，既不依赖机器速度，也不放过"永远 200"的错误实现。
-- `asura-redis`：已整改完成，84 条单元（`RedisKeysTest` 9 / `AsuraRedisPropertiesTest` 5 / `RedisConfigTest` 5 /
-  `CacheInvalidationListenerTest` 4 / `OrderRepositoryTest` 6 / `CacheAsideServiceTest` 11 / `IdempotencyServiceTest` 7 /
-  `LeaderboardServiceTest` 6 / `RateLimiterServiceTest` 7 / `CacheInvalidationPublisherTest` 3 / `OrderQueryServiceTest` 3 /
-  `RedisDemoControllerTest` 16 / 启动类，行覆盖 323/323 = 100%）+ 6 个 `*IT`（17 条，`redis:7-alpine`），
+- `asura-redis`：已整改完成（第二轮，1.3.0），94 条单元（`RedisKeysTest` 9 / `AsuraRedisPropertiesTest` 11 / `RedisConfigTest` 5 /
+  `CacheInvalidationListenerTest` 4 / `OrderRepositoryTest` 6 / `CacheAsideServiceTest` 11 / `IdempotencyServiceTest` 8 /
+  `LeaderboardServiceTest` 8 / `RateLimiterServiceTest` 8 / `CacheInvalidationPublisherTest` 3 / `OrderQueryServiceTest` 3 /
+  `RedisDemoControllerTest` 16 / 启动类，行 341/341、分支 116/116、方法 90/90）+ 6 个 `*IT`（17 条，`redis:7-alpine`），
   可作为容器基座范式的参考样例。三条值得抄的经验：①**缓存策略的分支要按"错了会怎样"写断言**——
   空值标记必须走短 TTL（写回 30 分钟等于把不存在的订单钉死半小时），锁被占用时必须"等待后复用"而不是"重复回源"；
   ②**超时降级不要用 `Duration.ZERO` 测**——循环体一次都不进，等于没测 sleep 与尾部兜底，用 30ms 让它真等一轮；
   ③Mockito 对 `void` 方法只能用 `doThrow(...).when(mock).method(...)`，`when(...)` 形式编译期就报"不允许使用空类型"。
+  第二轮补的是**"时长和分数这类数值参数的边界"**：④限流窗口写亚毫秒（`Duration.ofNanos(500_000)`）能过 `isZero/isNegative`
+  校验，但 `toMillis()` 截断成 0，脚本里 `PEXPIRE key 0` 直接把计数器删掉——每次请求都从 1 开始，限流静默失效；
+  现在按 `toMillis() > 0` 校验，单测断言"脚本一次都没发出去"。⑤`default-ttl`/`null-marker-ttl`/`rebuild-lock-ttl`/
+  `caches.<name>`/幂等 TTL 统一在 setter 上按毫秒校验：0 在 Redis 侧是 `SET PX 0` 报错或"写进去立刻过期"，
+  错误信息都不指向 YAML 那一行。⑥`LeaderboardService.trim(keep < 0)` 会把 `removeRange(0, -(keep+1))` 变成
+  `removeRange(0, 0)`——只删最低的一条，越清理越少且不报错；`increment` 的 NaN/Infinity 让 Redis 回
+  "resulting score is not a number"，同样不指向入参。⑦`RedisKeys` 与前缀规范化原本两处实现，慢慢分叉后
+  "配置能启动、key 带空格"，现在属性类直接委托 `RedisKeys`。
 - `asura-redis-jedis`：已整改完成，33 条单元（`CacheServiceTest` 5 / `CounterServiceTest` 9 / `RedisControllerTest` 10 /
   `RedisConfigTest` 4 / `CounterKeyTest` 4 / 启动类，单测行覆盖 100%）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`）。
   两个参考样例：①**Lua 与 TTL 必须跑真 Redis**——mock 能证明调用了 `execute`，证明不了脚本语法和过期时间；
