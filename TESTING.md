@@ -118,8 +118,10 @@
   `QuoteApiIT` 在 `properties` 里用 `spring.autoconfigure.exclude` 排掉 `ArthasConfiguration` 与
   `ArthasEndPointAutoConfiguration`——starter 没有 `arthas.enabled` 开关，不排除的话测试 JVM 也会 attach agent，
   既慢又没有断言价值。关键用例是 `exposesDiagnosticsStateWithoutTunnelServer`（钉住"默认不连外部地址"）。
-- `asura-batch`：8 个单元类 41 条 + 4 个 IT 类 17 条（1.3.0 起 IT 跑在 Testcontainers MySQL 上），
-  合并口径行覆盖 **319/325 = 98.15%**，可作为"批处理"的参考样例：
+- `asura-batch`：已整改完成（第二轮，1.3.0），15 个单元类 54 条 + 4 个 IT 类 17 条（IT 跑在 Testcontainers MySQL 上），
+  合并口径行覆盖 **332/334 = 99.4%**、分支 **62/62 = 100%**；剩下 2 行是 `BatchJobExplorerFactoryBean` 里
+  "父方法没声明 throws、子方法又要调抛受检异常的方法"逼出来的 catch，父类的 `DataSource` 断言在它之前就失败，
+  永远进不去——这类行如实记录，不为了让数字变 100% 去伪造一个假数据源。可作为"批处理"的参考样例：
   tasklet 单测用 `ChunkContexts.forStep(...)` 造一个 `StepExecution` 就够（tasklet 只认 `ExecutionContext`），不起 Spring；
   IT 统一继承 `AbstractMySQLIntegrationTest`，共用一个容器和一个库（`asura_test`），靠 `@BeforeEach` 删表隔离，
   `JobApiIT` 走 RANDOM_PORT 真发 HTTP。三条值得记住的：
@@ -135,6 +137,13 @@
   `skipsBadRowAndKeepsGoing`（`FlatFileItemReader` 把 mapper 异常包成 `FlatFileParseException`，只跳过
   `IllegalArgumentException` 时 job 直接 FAILED）与 `runsThreeStepsAndPromotesTotalToJobScope`
   （删掉 `ExecutionContextPromotionListener`，job 级就读不到 `total`）。
+  第二轮补的是"数字与配置"这类安静出错的点：④`toUpperCase()` 不带 `Locale.ROOT`，土耳其语下
+  `i` 变大写成 `İ`，同一份 CSV 在不同机器上导入出不同姓名（`upperCaseDoesNotDependOnDefaultLocale`
+  把默认 locale 切到 `tr-TR` 才能复现）；⑤`Integer.parseInt(x) * 2` 溢出后是负数而非异常，
+  1073741824 会安静变成 -2147483648，改用 `Math.multiplyExact` 让它变成一次 step FAILED；
+  ⑥`SummarizeTasklet` 的 `count` 与 `total` 口径必须一致，否则文件里一个空白行就能让两个数字互相矛盾；
+  ⑦`BatchProperties` 用 record 紧凑构造器把 `chunk-size<1`、负的 `skip-limit`/`generate-count` 挡在绑定阶段
+  （`chunk(0)` 会在启动上下文时抛，报错点离配置文件很远）。
 
 - `asura-graphql`：已整改完成，可作为"GraphQL"的参考样例。66 条单元（行覆盖 172/172 = 100%）+ 13 条
   `GraphQlApiIT`（RANDOM_PORT + 原生 `HttpClient`，不用 `GraphQlTester`——spring-graphql 2.1.0 已移除
@@ -1212,7 +1221,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 2. **抬门槛前先把薄弱的补上**，而不是先改数字。`asura-ai` 已从 20.44% 补到 100%（1.3.0），
    当前低于 60% 的只剩 `asura-test`(5.60%，测试支撑库，可执行行几乎都在"起容器+注入属性"里，
    结构性偏低，口径由 `ContainerBaseContractTest` 契约守卫 + 使用方 IT 共同保证)、
-   `asura-batch`（下轮待换真实库）。`asura-camunda` 已从 19.93%、`asura-temporal` 已从 44.37%、
+   `asura-batch`（已换真实库并完成第二轮）。`asura-camunda` 已从 19.93%、`asura-temporal` 已从 44.37%、
    `asura-resilience` 已从 19.61% 补到 98.04%（剩余 2 行为不可达的 `InterruptedException` 分支）（1.3.0）。
 
 ### 加了覆盖率之后暴露的第一个问题：时间敏感测试

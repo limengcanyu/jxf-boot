@@ -27,6 +27,18 @@ class ScaleNumbersTaskletTest {
     Path workDir;
 
     @Test
+    void failsLoudlyOnOverflowInsteadOfWritingNegativeNumbers() throws Exception {
+        // 1073741824 * 2 在 int 里是 -2147483648：静默溢出会让第二步"成功"、第三步求和"成功"，
+        // 产物却是负数。批处理宁可让这一步 FAILED，也不要产出一个看起来正常的结果。
+        Files.write(workDir.resolve(WorkFiles.NUMBERS), List.of("1073741824"), StandardCharsets.UTF_8);
+
+        assertThatThrownBy(() -> new ScaleNumbersTasklet(workDir)
+                .execute(null, ChunkContexts.forStep("scaleNumbers")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("溢出");
+    }
+
+    @Test
     void doublesEachLineAndSkipsBlanks() throws Exception {
         Files.write(workDir.resolve(WorkFiles.NUMBERS), List.of("1", "", "3", "5"),
                 StandardCharsets.UTF_8);

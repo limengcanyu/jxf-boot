@@ -22,4 +22,29 @@ public record BatchProperties(
         @DefaultValue("5") int skipLimit,
 
         @DefaultValue("10") int generateCount) {
+
+    /**
+     * 配置项自己做下界校验，不靠 Spring Batch 在启动 job 时才抛。
+     *
+     * <p>{@code chunk-size=0} 会让 {@code StepBuilder.chunk(0)} 在**启动上下文**时抛异常，
+     * 报错点离配置文件很远；{@code generate-count} 为负则安静地生成一个空文件，
+     * 下游"成功地"算出 0。这两类错误都该在绑定配置的那一刻就拒绝。
+     */
+    public BatchProperties {
+        if (workDir == null || workDir.isBlank()) {
+            throw new IllegalArgumentException("asura.batch.work-dir 不能为空");
+        }
+        if (inputFile == null || inputFile.isBlank()) {
+            throw new IllegalArgumentException("asura.batch.input-file 不能为空");
+        }
+        if (chunkSize < 1) {
+            throw new IllegalArgumentException("asura.batch.chunk-size 必须 >= 1，实际：" + chunkSize);
+        }
+        if (skipLimit < 0) {
+            throw new IllegalArgumentException("asura.batch.skip-limit 不能为负数，实际：" + skipLimit);
+        }
+        if (generateCount < 0) {
+            throw new IllegalArgumentException("asura.batch.generate-count 不能为负数，实际：" + generateCount);
+        }
+    }
 }

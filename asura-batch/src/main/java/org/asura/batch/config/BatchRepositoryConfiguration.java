@@ -44,6 +44,12 @@ public class BatchRepositoryConfiguration extends DefaultBatchConfiguration {
         return transactionManager;
     }
 
+    /**
+     * 这里的 try/catch 不是"防御性编程"，是签名逼出来的：父类
+     * {@code DefaultBatchConfiguration.jobRepository()} 没有声明 {@code throws}，
+     * 而 {@code afterPropertiesSet()} 抛受检异常，只能在这里就地包装。
+     * 这两行只在初始化失败时执行（正常启动永远进不去），别为了覆盖率去伪造一个坏数据源。
+     */
     @Override
     @Bean
     public JobRepository jobRepository() {
@@ -65,15 +71,11 @@ public class BatchRepositoryConfiguration extends DefaultBatchConfiguration {
      */
     @Bean
     @Primary
-    public JobExplorer batchJobExplorer() {
+    public JobExplorer batchJobExplorer() throws Exception {
         BatchJobExplorerFactoryBean factory = new BatchJobExplorerFactoryBean();
         factory.setDataSource(dataSource);
         factory.setTransactionManager(transactionManager);
-        try {
-            factory.afterPropertiesSet();
-            return factory.getObject();
-        } catch (Exception exception) {
-            throw new IllegalStateException("初始化 JobExplorer 失败", exception);
-        }
+        factory.afterPropertiesSet();
+        return factory.getObject();
     }
 }

@@ -40,14 +40,15 @@ public class SummarizeTasklet implements Tasklet {
             throw new IllegalStateException("缺少上游文件：" + source.toAbsolutePath());
         }
 
-        List<String> lines = Files.readAllLines(source, StandardCharsets.UTF_8);
-        long total = lines.stream()
+        // count 与 total 必须同口径：原来 count 用的是原始行数、total 只算非空行，
+        // 文件里一旦有空白行（被人工编辑、或上游换了实现没过滤），count 与 total 就对不上了。
+        List<String> values = Files.readAllLines(source, StandardCharsets.UTF_8).stream()
                 .filter(line -> !line.isBlank())
-                .mapToLong(line -> Long.parseLong(line.trim()))
-                .sum();
+                .toList();
+        long total = values.stream().mapToLong(line -> Long.parseLong(line.trim())).sum();
 
         Path target = workDir.resolve(WorkFiles.SUMMARY);
-        Files.writeString(target, "count=" + lines.size() + System.lineSeparator()
+        Files.writeString(target, "count=" + values.size() + System.lineSeparator()
                 + "total=" + total + System.lineSeparator(), StandardCharsets.UTF_8);
 
         chunkContext.getStepContext()
@@ -55,7 +56,7 @@ public class SummarizeTasklet implements Tasklet {
                 .getExecutionContext()
                 .putLong(TOTAL_KEY, total);
 
-        log.info("汇总 {} 行，合计 {}，写入 {}", lines.size(), total, target);
+        log.info("汇总 {} 行，合计 {}，写入 {}", values.size(), total, target);
         return RepeatStatus.FINISHED;
     }
 }

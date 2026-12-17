@@ -31,7 +31,8 @@ public class JdbcPersonRepository implements PersonRepository {
 
     @Override
     public long count() {
-        Long count = jdbcClient.sql("SELECT COUNT(*) FROM person").query(Long.class).single();
-        return count == null ? 0L : count;
+        // COUNT(*) 永远返回一行且不为 NULL，原来那句 `count == null ? 0L : count`
+        // 是一条永远走不到的兜底，删掉它比"补一条测不到它的测试"诚实。
+        return jdbcClient.sql("SELECT COUNT(*) FROM person").query(Long.class).single();
     }
 }

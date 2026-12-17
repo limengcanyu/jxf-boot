@@ -33,6 +33,9 @@ class PersonTest {
         assertThatThrownBy(() -> new Person("Jill", "", 24))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("lastName");
+        assertThatThrownBy(() -> new Person("Jill", null, 24))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("lastName");
     }
 
     @Test

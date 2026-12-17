@@ -168,19 +168,43 @@ step 结束时不提升，这个键就随着 step 上下文一起没了。
 9. **跳过策略写错异常类型等于没写**：见第 1 节。第一次跑 `PersonImportSkipIT` 时 job 直接 FAILED，
    日志是 `NonSkippableReadException` ← `FlatFileParseException` ← `IllegalArgumentException`。
 10. **`JobExecution` 没有 `getJobId()`**：job 名要从 `execution.getJobInstance().getJobName()` 取。
+11. **`toUpperCase()` 不带 `Locale` 会跟着机器变**。`PersonItemProcessor` 原来写的是无参 `toUpperCase()`：
+    土耳其语环境里 `i` 的大写是 `İ`（带点），同一个 CSV 在不同机器上导入出不同的名字，而且只在某些
+    locale 下复现。姓名、编码这类"归一化"一律用 `Locale.ROOT`。
+12. **`int` 乘法溢出不会报错**。`ScaleNumbersTasklet` 原来写 `Integer.parseInt(line) * 2`：
+    1073741824 会安静地变成 -2147483648，第二步"成功"、第三步求和"成功"，产物却是负数。
+    批处理最怕这种不报错的错，改用 `Math.multiplyExact` 让它变成一次明确的 step FAILED。
+13. **同一个文件里两处统计口径不一致**。`SummarizeTasklet` 原来 `count` 用原始行数、`total` 只算非空行：
+    文件里一旦有空白行（被人工编辑、或上游换了实现没过滤），`count` 与 `total` 就对不上，
+    读的人会以为"求和漏了"。统计前先把数据过滤成同一个列表。
+14. **配置项要在绑定期校验，不要留给框架**。`chunk-size=0` 会让 `StepBuilder.chunk(0)` 在**启动上下文**时
+    抛异常，报错点离配置文件很远；`generate-count` 为负会安静地生成空文件，下游把 0 当成正常结果。
+    `BatchProperties` 用 record 紧凑构造器把它们都挡在绑定期。
+15. **有些 `catch` 是签名逼出来的，别硬凑测试**。`BatchRepositoryConfiguration.jobRepository()` 与
+    `BatchJobExplorerFactoryBean.createJobExecutionDao()` 都在包装受检异常：父方法没声明 `throws`，
+    子方法偏要调一个会抛受检异常的方法。前者能覆盖（传 null DataSource 就会走到），后者走不到——
+    父类的 `DataSource must not be null` 断言在它之前就失败了。这类行如实记在测试节的覆盖率说明里，
+    比造一个假数据源去"点亮"它诚实。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（19 条，不启 Spring、不建库）
+# 单元测试（54 条，不启 Spring、不建库）
 mvn -pl asura-batch -am test
-#   PersonTest 5 / LaunchCommandTest 4 / PersonItemProcessorTest 2
-#   GenerateNumbersTaskletTest 2 / ScaleNumbersTaskletTest 2 / SummarizeTaskletTest 2
-#   WorkDirCleanupTaskletTest 2
+#   PersonTest 5 / PersonItemProcessorTest 3 / PersonSkipListenerTest 1
+#   GenerateNumbersTaskletTest 2 / ScaleNumbersTaskletTest 3 / SummarizeTaskletTest 3
+#   WorkDirCleanupTaskletTest 2 / JobServiceTest 6 / JobControllerTest 4 / LaunchCommandTest 4
+#   JobExecutionResponseTest 6 / ApiExceptionHandlerTest 4 / ApiExceptionTest 3
+#   BatchPropertiesTest 4 / BatchRepositoryConfigurationTest 2
 
-# 集成测试（15 条，真起上下文、真跑 job、真发 HTTP）
-mvn -pl asura-batch -am verify -Pintegration
-#   PersonImportJobIT 4 / PersonImportSkipIT 1 / PipelineJobIT 1 / JobApiIT 9
+# 集成测试（17 条，真起上下文、真跑 job、真发 HTTP）
+mvn -pl asura-batch -am verify -Pcoverage,integration
+#   PersonImportJobIT 4 / PersonImportSkipIT 1 / PipelineJobIT 1 / JobApiIT 11
+#
+# 合并口径（单测 + IT）：行 332/334 = 99.4%，分支 62/62 = 100%
+# 那 2 行是 BatchJobExplorerFactoryBean 里的 catch——父类的 DataSource 断言在它之前就失败，
+# 这个 catch 永远进不去。它是"父方法没声明 throws、子方法又要调一个抛受检异常的方法"逼出来的，
+# 别为了覆盖率去伪造一个"能过断言又创建不出 DAO"的 DataSource，那种测试只会自证。
 ```
 
 tasklet 的单测不需要 Spring：`ChunkContexts.forStep("...")` 造一个 `StepExecution` 就够，因为 tasklet 只通过
@@ -212,4 +236,6 @@ tasklet 的单测不需要 Spring：`ChunkContexts.forStep("...")` 造一个 `St
   不同参数会并行跑。需要的话加上 `@DisallowConcurrentExecution` 那类思路的分区/加锁策略。
 - **失败告警**：`/executions` 只提供查询，生产要接 `JobExecutionListener` 把 FAILED 推到告警通道。
 - **大文件与分区**：现在单线程 chunk。百万行级别要拆 `Partitioner` + 多线程 step，或者先落中间表再批处理。
+- **金额与数量类的算术一律显式溢出**：`Math.multiplyExact` / `Math.addExact` / `BigDecimal`，
+  批处理跑一夜产出一个负数汇总，比当场 FAILED 贵得多。
 - **`executionId` 从 0 起**：如果前端用它做"是否存在"的判断，记得 0 是合法 id。

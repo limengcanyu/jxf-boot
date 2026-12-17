@@ -4526,6 +4526,28 @@ IT 走 Testcontainers 真库，结束后按固定步骤清 `label=org.testcontai
   以及一批 `null` 入参用例（值对象的 `x == null || x.isBlank()` 前半边此前从未执行，15 条分支全靠它们补齐）；
   `UserApiIT.disabledUserCannotPlaceOrder` 的期望从 404 改为 409。
 
+### 4.6.25 asura-batch：locale 敏感的归一化、静默的整数溢出、配置下界（第二轮）
+
+- **`toUpperCase()` 跟着机器语言环境变（真实缺陷，已修）**。`PersonItemProcessor` 用无参 `toUpperCase()`：
+  土耳其语环境里 `i` 的大写是 `İ`，同一个 CSV 在不同机器上导入出不同的姓名，且只在某些 locale 下复现。
+  改为 `toUpperCase(Locale.ROOT)`，测试里把默认 locale 切到 `tr-TR` 钉住它。
+- **整数乘法静默溢出（真实缺陷，已修）**。`ScaleNumbersTasklet` 的 `Integer.parseInt(line) * 2`：
+  1073741824 变成 -2147483648，第二步"成功"、第三步求和"成功"，产物却是负数。
+  改为 `Math.multiplyExact`，溢出即 step FAILED——批处理最怕不报错的错。
+- **同一文件里两个统计口径不一致（真实缺陷，已修）**。`SummarizeTasklet` 的 `count` 用原始行数、
+  `total` 只算非空行，文件里出现空白行时两个数字互相矛盾。改成先过滤出同一个列表再算。
+- **配置项没做下界校验（真实缺陷，已修）**。`chunk-size=0` 会让 `StepBuilder.chunk(0)` 在启动上下文时抛异常，
+  报错点离配置文件很远；`generate-count` 为负会安静地生成空文件。`BatchProperties` 用 record 紧凑构造器
+  把 `work-dir`/`input-file` 空值、`chunk-size<1`、负的 `skip-limit`/`generate-count` 都挡在绑定阶段。
+- **删掉两处不可达分支**。`BatchJobExplorerFactoryBean` 里的 `instanceof JdbcJobExecutionDao` 永远为真
+  （父类写死 `new JdbcJobExecutionDao()`）；`JdbcPersonRepository.count()` 的 `count == null ? 0L : count`
+  永远走不到（`COUNT(*)` 不返回 NULL）。两处都删掉，而不是补一条测不到它们的测试。
+- 测试：单测 41 → 54 条（新增 `JobControllerTest` 4、`BatchPropertiesTest` 4、`BatchRepositoryConfigurationTest` 2，
+  以及 processor/tasklet/Person 的边界用例），IT 17 条不变。
+  合并口径行 319/325 → 332/334 = 99.4%，分支 38/52 → 62/62 = 100%。
+  剩余 2 行是 `BatchJobExplorerFactoryBean` 的受检异常包装：父类的 `DataSource must not be null`
+  断言在它之前就失败，永远进不去；如实记录，不伪造坏数据源去点亮它。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

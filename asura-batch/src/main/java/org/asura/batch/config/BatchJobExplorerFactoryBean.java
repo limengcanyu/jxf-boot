@@ -17,13 +17,15 @@ public class BatchJobExplorerFactoryBean extends JdbcJobExplorerFactoryBean {
 
     @Override
     protected JobExecutionDao createJobExecutionDao() {
-        JobExecutionDao jobExecutionDao = super.createJobExecutionDao();
-        if (jobExecutionDao instanceof JdbcJobExecutionDao jdbcJobExecutionDao) {
-            try {
-                jdbcJobExecutionDao.setJobInstanceDao((JdbcJobInstanceDao) createJobInstanceDao());
-            } catch (Exception ex) {
-                throw new IllegalStateException("装配 JobExplorer 的 JobInstanceDao 失败", ex);
-            }
+        // 父类里是写死 new JdbcJobExecutionDao()，所以不需要 instanceof 判断
+        // （那个分支永远为真，留着只会让覆盖率看起来缺一块）。
+        JdbcJobExecutionDao jobExecutionDao = (JdbcJobExecutionDao) super.createJobExecutionDao();
+        // 父方法没声明 throws，而 createJobInstanceDao() 抛受检异常，只能就地包装；
+        // 这两行同样只在初始化失败时执行。
+        try {
+            jobExecutionDao.setJobInstanceDao((JdbcJobInstanceDao) createJobInstanceDao());
+        } catch (Exception ex) {
+            throw new IllegalStateException("装配 JobExplorer 的 JobInstanceDao 失败", ex);
         }
         return jobExecutionDao;
     }

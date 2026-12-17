@@ -43,7 +43,7 @@ public class ScaleNumbersTasklet implements Tasklet {
         Path target = workDir.resolve(WorkFiles.SCALED);
         List<String> scaled = lines.stream()
                 .filter(line -> !line.isBlank())
-                .map(line -> Integer.toString(Integer.parseInt(line.trim()) * 2))
+                .map(line -> Integer.toString(scale(Integer.parseInt(line.trim()))))
                 .toList();
         Files.write(target, scaled, StandardCharsets.UTF_8);
 
@@ -54,5 +54,20 @@ public class ScaleNumbersTasklet implements Tasklet {
 
         log.info("放大 {} 行到 {}", scaled.size(), target);
         return RepeatStatus.FINISHED;
+    }
+
+    /**
+     * 乘以 2，溢出就失败。
+     *
+     * <p>直接写 {@code value * 2} 时，1073741824 会安静地变成 -2147483648：
+     * 第二步"成功"、第三步求和"成功"，最终产物却是负数。批处理最怕这种不报错的错，
+     * 用 {@link Math#multiplyExact} 把它变成一次明确的 step FAILED。
+     */
+    private static int scale(int value) {
+        try {
+            return Math.multiplyExact(value, 2);
+        } catch (ArithmeticException ex) {
+            throw new IllegalStateException("数值乘以 2 溢出 int 范围：" + value, ex);
+        }
     }
 }

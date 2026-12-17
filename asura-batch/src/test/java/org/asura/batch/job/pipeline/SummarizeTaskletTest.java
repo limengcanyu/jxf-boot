@@ -40,6 +40,18 @@ class SummarizeTaskletTest {
     }
 
     @Test
+    void countAndTotalUseTheSameFilter() throws Exception {
+        // 文件里有空白行时，count 若按原始行数算就会与 total 的口径不一致
+        Files.write(workDir.resolve(WorkFiles.SCALED), List.of("2", "", "4"), StandardCharsets.UTF_8);
+
+        new SummarizeTasklet(workDir).execute(null, ChunkContexts.forStep("summarizeNumbers"));
+
+        assertThat(Files.readString(workDir.resolve(WorkFiles.SUMMARY), StandardCharsets.UTF_8))
+                .contains("count=2")
+                .contains("total=6");
+    }
+
+    @Test
     void failsWhenUpstreamFileIsMissing() {
         assertThatThrownBy(() -> new SummarizeTasklet(workDir)
                 .execute(null, ChunkContexts.forStep("summarizeNumbers")))
