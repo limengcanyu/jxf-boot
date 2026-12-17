@@ -291,6 +291,18 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+- `asura-completablefuture`：已整改完成（1.3.0），30 条单元（行 138/138 = 100%，分支 24/24 = 100%）+ 3 条 IT。
+  基线本来就 100%（25 条），这一轮的价值是顺着"取消语义"挖出三处真缺陷：① `anyOf` 只在 `await(winner)` 上等，
+  超时取消的是那个没人跑的 winner，真正在跑的候选任务继续空转到自己结束——与类注释"超时立即 cancel"直接矛盾，
+  改为等待失败时 `cancelAll(futures)`；② `serial` 写成 `supply(first).thenCompose(...)`，`cancel` 组合 future
+  不会向上游传播，正在跑的那一段同样收不到中断，改为两段各自 `await`、第二段用剩余预算（顺带修掉"每段各算一份超时"
+  导致总耗时翻倍）；③ `supply` 先判 `isCancelled()` 再 `runner.set(...)`，cancel 落在两步之间时 `whenComplete`
+  拿不到线程引用、不补 `interrupt`，任务一路跑到底——把登记线程提到判取消之前。
+  测试用"睡到被中断为止 + latch"确认中断真的打到了线程上，不用 `Thread.sleep` 断言时序；`serial` 那条还顺带把
+  "总耗时 < 1.5s"钉住，防止超时预算退化成按段累计。
+  另外补了失败出口：`AsyncExceptionHandler`（`@RestControllerAdvice`）把 `AsyncTimeoutException` 映成 504、
+  `AsyncTaskException` 映成 502，响应体 `AsyncErrorResponse(code, message)`；此前这两类异常直接冒成 500，
+  把下游故障算到聚合服务头上，调用方也没法按状态码决定重试还是降级。
 - `asura-mybatis-plus-sharding-jdbc`：已整改完成（1.3.0），70 条单元（行 295/295 = 100%，分支 52/52 = 100%）+ 17 条 IT（Testcontainers mysql:8.4，真实分片 + 真实 HTTP）。
   这一轮的意义不在补数量，而在把"必须有真库才能走"的两条路径搬进单测：`PhysicalDataSourceRegistry` 原来
   只在 `*IT` 里走过"建池成功 → 建表成功"，单测覆盖停在补偿分支。做法是把建池动作与建表动作都提成参数

@@ -58,10 +58,12 @@ public class AsyncOrchestrator {
         });
 
         executor.execute(() -> {
+            // 必须先登记线程再判取消：反过来的话，cancel 恰好落在"已判过取消、还没登记线程"
+            // 的窗口里时，whenComplete 拿不到线程引用，任务就会一路跑到底
+            runner.set(Thread.currentThread());
             if (future.isCancelled()) {
                 return;
             }
-            runner.set(Thread.currentThread());
             try {
                 future.complete(task.get());
             } catch (Throwable error) {
@@ -133,13 +135,27 @@ public class AsyncOrchestrator {
             });
         }
 
-        return await(winner, timeout, "anyOf");
+        try {
+            return await(winner, timeout, "anyOf");
+        } catch (AsyncTaskException e) {
+            // 超时或全军覆没后，剩下的任务已经没人要结果了；不取消它们会一直占着虚拟线程跑到自己结束
+            cancelAll(futures);
+            throw e;
+        }
     }
 
-    /** 串行：后一个任务依赖前一个的结果 */
+    /**
+     * 串行：后一个任务依赖前一个的结果，两段共用 {@code timeout} 这份总预算。
+     *
+     * <p>不写成 {@code supply(first).thenCompose(...)}：那种写法超时时只能 cancel 组合 future，
+     * 组合 future 被取消不会向上游传播，正在跑的那一段既收不到中断也不会停，与"超时即停"的约定相违。
+     * 这里每段各自 await，超时取消的就是真正在跑的那个 future。
+     */
     public <A, B> B serial(Supplier<A> first, Function<A, B> second, Duration timeout) {
-        CompletableFuture<B> future = supply(first).thenCompose(a -> supply(() -> second.apply(a)));
-        return await(future, timeout, "serial");
+        long deadline = System.nanoTime() + timeout.toNanos();
+        A value = await(supply(first), timeout, "serial");
+        Duration remaining = Duration.ofNanos(Math.max(1L, deadline - System.nanoTime()));
+        return await(supply(() -> second.apply(value)), remaining, "serial");
     }
 
     private <T> T await(CompletableFuture<T> future, Duration timeout, String scene) {

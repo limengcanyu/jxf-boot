@@ -4122,6 +4122,36 @@ mock 的 `int` 默认返回 0（≠ -1）。另外 `timeout 900 mvn ...` 在 mac
 **验证**：70 条单元 + 17 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
 IT 起一个 `mysql:8.4` 容器，跑完执行固定清理（只清 `label=org.testcontainers=true`，连续三轮），确认容器数为 0，用户自己的 19 个容器未受影响。
 
+### 4.6.12 asura-completablefuture：anyOf/serial 超时不取消任务、cancel 与登记的窗口、失败冒成 500
+
+**结论：30 条单元 + 3 条 IT，行 138/138、分支 24/24 全部覆盖（基线已是 100%，这轮全是行为缺陷）。**
+
+这个模块的覆盖率一开始就满，所以本轮改用"读语义对不对"的方式审：把 `AsyncOrchestrator` 的四个方法对着类注释逐条验，
+发现注释承诺的三条约定里，"所有等待都有超时、超时立即 cancel，不让任务在后台空转"实际只兑现了一半。
+
+**三处真缺陷：**
+
+1. `anyOf` 只对 `winner` 这个"代理 future"做 `await`。超时后 `await` 里 `cancel(true)` 取消的是 winner，
+   而 winner 背后没有任何线程在跑——真正在跑的几个候选任务既没被取消也没收到中断，会一直空转到自己结束。
+   改为在等待失败（`AsyncTaskException`，含超时）时 `cancelAll(futures)`；顺带把"全军覆没"路径的清理也收在同一处。
+2. `serial` 写成 `supply(first).thenCompose(a -> supply(...))`。`CompletableFuture` 的取消只往 downstream 传播，
+   不往 upstream 传播，所以超时取消组合 future 时，第一段根本收不到中断。改成两段各自 `await`：
+   第一段用整份预算，第二段用 `deadline - now` 的剩余预算。这同时修掉一个隐性语义错误——原来两段各等一份
+   `timeout` 的话总耗时可以到 2×timeout。
+3. `supply` 里先 `if (future.isCancelled()) return;` 再 `runner.set(Thread.currentThread())`。cancel 恰好落在
+   这两步之间时，`whenComplete` 回调看到的 `runner` 还是 null，不补 `interrupt`；任务醒来后接着跑完，
+   结果因为 future 已取消被丢弃——CPU 与下游连接白费。把 `runner.set(...)` 提到判取消之前即可闭窗。
+
+**一处体验缺陷：** 聚合接口的失败此前按 Boot 默认处理，`AsyncTaskException` 直接变 500。聚合服务本身没出错，
+错的是下游，状态码应该是 504（超时）/ 502（下游报错）。新增 `controller/AsyncExceptionHandler`
+（`@RestControllerAdvice`）+ `dto/AsyncErrorResponse`，body 里带 `ASYNC_TIMEOUT` / `ASYNC_TASK_FAILED` 机器码。
+
+**测试写法：** 中断类断言一律"任务睡到被 `InterruptedException` 打断为止 + 主线程 `latch.await` 等它"，不用
+`Thread.sleep` 赌时序；`serial` 的预算用例同时断言总耗时 < 1.5s，防止以后有人把剩余预算改回每段一份。
+
+**验证**：30 条单元 + 3 条 IT 全绿，行/分支 100%；`check-module-structure.sh`、`check-doc-ports.sh` 通过；
+本模块 IT 不起容器，清理脚本仍按固定步骤执行，确认 `label=org.testcontainers=true` 容器数为 0。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

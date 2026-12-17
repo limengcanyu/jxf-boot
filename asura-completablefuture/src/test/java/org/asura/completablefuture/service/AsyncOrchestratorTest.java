@@ -150,6 +150,59 @@ class AsyncOrchestratorTest {
     }
 
     @Test
+    @DisplayName("anyOf 超时后，没跑完的候选任务会被取消并收到中断")
+    void anyOfCancelsLosersOnTimeout() throws InterruptedException {
+        CountDownLatch interruptedLatch = new CountDownLatch(1);
+        CountDownLatch started = new CountDownLatch(1);
+        List<Supplier<String>> tasks = List.of(
+                () -> {
+                    started.countDown();
+                    return sleepUntilInterrupted(interruptedLatch, "慢通道 A");
+                },
+                () -> sleepUntilInterrupted(new CountDownLatch(1), "慢通道 B"));
+
+        assertThatThrownBy(() -> orchestrator.anyOf(tasks, Duration.ofMillis(80)))
+                .isInstanceOf(AsyncTimeoutException.class);
+
+        assertThat(started.await(2, TimeUnit.SECONDS)).as("任务应已被提交执行").isTrue();
+        assertThat(interruptedLatch.await(2, TimeUnit.SECONDS))
+                .as("超时后剩余任务必须被取消，否则会在虚拟线程里空转到自己结束")
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("serial 超时后能中断正在跑的那一段")
+    void serialTimesOutAndInterruptsTheRunningStage() throws InterruptedException {
+        CountDownLatch interruptedLatch = new CountDownLatch(1);
+
+        assertThatThrownBy(() -> orchestrator.serial(
+                () -> sleepUntilInterrupted(interruptedLatch, "第一阶段"),
+                value -> "不会走到这里",
+                Duration.ofMillis(80)))
+                .isInstanceOf(AsyncTimeoutException.class)
+                .hasMessageContaining("serial");
+
+        assertThat(interruptedLatch.await(2, TimeUnit.SECONDS))
+                .as("第一段超时也必须被中断，而不是继续在后台跑")
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("serial 的第二段使用剩余预算，不会把总超时翻倍")
+    void serialSharesTheTimeoutBudgetAcrossStages() {
+        long start = System.nanoTime();
+
+        assertThatThrownBy(() -> orchestrator.serial(
+                () -> { sleep(150); return "第一段"; },
+                value -> { sleep(5_000); return "第二段"; },
+                Duration.ofMillis(400)))
+                .isInstanceOf(AsyncTimeoutException.class);
+
+        long costMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        assertThat(costMillis).as("总耗时不该超过预算太多（各段各算一份就会出现 ~5s）").isLessThan(1_500L);
+    }
+
+    @Test
     @DisplayName("串行任务能拿到前一步结果")
     void serialChainsResult() {
         Integer result = orchestrator.serial(() -> 10, value -> value * 2, Duration.ofSeconds(1));
@@ -251,6 +304,18 @@ class AsyncOrchestratorTest {
         List<Supplier<String>> instant = List.of(() -> "first", () -> "second");
 
         assertThat(inline.anyOf(instant, Duration.ofSeconds(1))).isEqualTo("first");
+    }
+
+    /** 睡到被中断为止，并记录：超时/取消必须真的打到线程上，而不是只把 future 标记成取消。 */
+    private static String sleepUntilInterrupted(CountDownLatch interruptedLatch, String label) {
+        try {
+            Thread.sleep(5_000);
+        } catch (InterruptedException e) {
+            interruptedLatch.countDown();
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(label + " 被中断", e);
+        }
+        return label;
     }
 
     private static void await(CountDownLatch latch) {
