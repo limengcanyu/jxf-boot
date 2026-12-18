@@ -47,6 +47,14 @@ class PageSupportTest {
     }
 
     @Test
+    @DisplayName("每页条数为 0 或负数时返回空列表（原来 to 被夹成负数，subList 直接抛）")
+    void nonPositiveSize() {
+        assertThat(PageSupport.slice(DATA, 1, 0)).isEmpty();
+        assertThat(PageSupport.slice(DATA, 1, -5)).isEmpty();
+        assertThat(PageSupport.slice(DATA, 3, -5)).isEmpty();
+    }
+
+    @Test
     @DisplayName("空数据源返回空列表")
     void emptySource() {
         assertThat(PageSupport.slice(List.<Integer>of(), 1, 10)).isEmpty();

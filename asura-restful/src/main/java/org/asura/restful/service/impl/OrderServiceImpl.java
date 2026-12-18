@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -44,6 +45,21 @@ public class OrderServiceImpl implements OrderService {
             2, "已发货",
             3, "已完成",
             -1, "已取消");
+
+    /**
+     * 允许的状态流转：待支付 → 已支付/已取消，已支付 → 已发货/已取消，已发货 → 已完成。
+     *
+     * <p>整改前只挡了"终态不能再改"，中间状态之间任意跳跃都放行：待支付能直接跳成已完成
+     * （跳过支付与发货，等于凭空造出一笔已履约订单），已发货还能退回已支付或待支付
+     * （货物已经出库，状态却回到收钱之前）。这里用白名单把每条边写清楚。
+     *
+     * <p>已发货之后不允许取消：真实业务里那是"退货/拒收"流程，会生成逆向单据，
+     * 不是在原单上抹掉。本示例不建模逆向单据，所以这条边不开。
+     */
+    private static final Map<Integer, Set<Integer>> ALLOWED_TRANSITIONS = Map.of(
+            0, Set.of(1, -1),
+            1, Set.of(2, -1),
+            2, Set.of(3));
 
     @Override
     public OrderResponse createOrder(OrderCreateRequest request) {
@@ -90,11 +106,24 @@ public class OrderServiceImpl implements OrderService {
         log.info("更新订单状态: id={}, status={}", id, status);
         Order order = find(id);
 
-        if (order.getStatus() == 3 || order.getStatus() == -1) {
+        // status 可能是 null：PATCH /orders/{id}/status?status= 传空串时，Spring 把空串转成
+        // null 交给这里。Map.of() 的 containsKey(null) 会直接抛 NPE，变成 500
+        if (status == null || !STATUS_DESC.containsKey(status)) {
+            throw BusinessException.badRequest("无效的订单状态");
+        }
+        int current = order.getStatus();
+        if (current == status) {
+            // 重复提交同一个状态视为幂等成功，不报错：调用方重试不该失败
+            return toResponse(order);
+        }
+        Set<Integer> next = ALLOWED_TRANSITIONS.get(current);
+        if (next == null) {
+            // 已完成 / 已取消
             throw BusinessException.badRequest("订单状态不允许修改");
         }
-        if (!STATUS_DESC.containsKey(status)) {
-            throw BusinessException.badRequest("无效的订单状态");
+        if (!next.contains(status)) {
+            throw BusinessException.badRequest(
+                    "不允许从「" + STATUS_DESC.get(current) + "」变更为「" + STATUS_DESC.get(status) + "」");
         }
 
         order.setStatus(status);

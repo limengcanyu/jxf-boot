@@ -2,6 +2,10 @@ package org.asura.restful;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
@@ -79,6 +83,49 @@ class AsuraRestfulIT {
                 .get("data").get("data").get(0).get("createdAt");
 
         assertThat(createdAt.asText()).matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}");
+    }
+
+    @Test
+    @DisplayName("page=0 / size=101 被参数校验拦成 400（不能落到兜底分支变 500）")
+    void invalidPagingParamsReturn400() {
+        ResponseEntity<String> pageZero = restTemplate.getForEntity("/users?page=0", String.class);
+        assertThat(pageZero.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(pageZero.getBody()).contains("\"code\":400");
+
+        ResponseEntity<String> sizeTooBig = restTemplate.getForEntity("/users?size=101", String.class);
+        assertThat(sizeTooBig.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(sizeTooBig.getBody()).contains("\"code\":400");
+    }
+
+    @Test
+    @DisplayName("订单状态非法流转回 400；status 传空串也不能炸成 500")
+    void illegalOrderTransitionReturns400() throws Exception {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        ResponseEntity<String> created = restTemplate.postForEntity("/orders",
+                new HttpEntity<>("{\"userId\":\"u1\",\"totalAmount\":10.00}", headers), String.class);
+        String id = objectMapper.readTree(created.getBody()).get("data").get("id").asText();
+
+        // 待支付直接跳已完成：状态机白名单之外
+        HttpResponse<String> skipped = patch("/orders/" + id + "/status?status=3");
+        assertThat(skipped.statusCode()).isEqualTo(400);
+        assertThat(skipped.body()).contains("待支付").contains("已完成");
+
+        // status= 空串被转成 null，原来在 Map.of().containsKey(null) 处 NPE → 500
+        HttpResponse<String> blank = patch("/orders/" + id + "/status?status=");
+        assertThat(blank.statusCode()).isEqualTo(400);
+        assertThat(blank.body()).contains("\"code\":400");
+    }
+
+    /**
+     * TestRestTemplate 默认的 SimpleClientHttpRequestFactory 不支持 PATCH，
+     * 这里用 JDK 的 HttpClient；根地址从 TestRestTemplate 取，context-path 已包含在内。
+     */
+    private HttpResponse<String> patch(String path) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(restTemplate.getRootUri() + path))
+                .method("PATCH", HttpRequest.BodyPublishers.noBody())
+                .build();
+        return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
     }
 
     @Test

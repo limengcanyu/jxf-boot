@@ -5206,6 +5206,42 @@ readiness 端点真的可访问且 UP。首跑是红的（注册后第一次检�
 踩坑：`InputStream` 参数在 standalone MockMvc 里绑不进去，`ResponseStatusException → 413` 只有真容器上才看得见，
 所以这轮必须新起一个 `RANDOM_PORT` 的 IT（顺带用 `asura.http.enabled=false` 验证附加端口能关掉）。
 
+### 4.6.47 asura-restful：订单状态机只要"不是终态"就随意跳，参数校验异常漏接一整个分支
+
+第一轮整改把 18 个类全部压到 100% 覆盖（370 行 / 100 分支），84 条单测 + 9 条 IT 全绿，所以这一轮不看覆盖率，
+只看**语义**：代码能跑、测试也全过，但业务规则本身是错的。四处都是这种。
+
+1. **订单状态机只挡了终态，中间状态之间任意跳跃**。`updateOrder` 的条件是"当前不是 3/-1 就允许"，于是
+   `待支付 → 已完成` 一步到位（跳过支付与发货，凭空造出一笔已履约订单），`已发货 → 待支付` 也能走
+   （货物出库了，状态退回收钱之前）。这种"状态机"名字上叫状态机，实际只是一个枚举赋值。
+   改成 `ALLOWED_TRANSITIONS` 白名单：`0→{1,-1}`、`1→{2,-1}`、`2→{3}`，非法流转 400 并点名起终点
+   （`不允许从「已支付」变更为「待支付」`）；同一状态重复提交按幂等成功处理——调用方重试不该失败。
+   已发货不开"取消"这条边：真实业务里那是退货/拒收，会生成逆向单据，不是在原单上抹掉。
+2. **`updateOrder(id, null)` 直接 NPE**。`PATCH /orders/{id}/status?status=` 传空串时，Spring 把空串转成
+   `null` 交给 service，而 `STATUS_DESC` 是 `Map.of(...)`（不可变集合），`containsKey(null)` 直接抛 NPE，
+   于是一个参数问题被兜底成 500"系统内部错误"。改成 `status == null || !containsKey(status)` → 400。
+3. **`HandlerMethodValidationException` 没有分支**。`@RequestBody` 校验失败抛 `MethodArgumentNotValidException`，
+   `@Validated` 的 AOP 校验抛 `ConstraintViolationException`，而 Framework 6.1+ 给 controller 方法参数的
+   **内置校验**抛的是第三种：`GET /users?page=0` 会落到最后的 `Exception` 兜底 → 500。补分支后回 400，
+   按参数名归集错误；Framework 7 已经把这个异常的结果拆成 `getParameterValidationResults()` 与
+   `getCrossParameterValidationResults()`（参数名拿不到时 key 回落到「参数」）。顺带把类注释里
+   "所有分支都保证 HTTP 状态码与 body 的 code 一致"这句不成立的承诺改成显式例外说明（业务码无法映射时
+   HTTP 回落 500、body 保留原码）。
+4. **同一字段的多条校验消息互相覆盖**。`errors.put(field, msg)` 会让 `username=""` 只剩
+   "用户名长度必须在3-50之间"（`@NotBlank` 被 `@Size` 盖掉），客户端改完长度再提交一次才知道还有一条。
+   改成 `merge` 拼接（`"用户名不能为空; 用户名长度必须在3-50之间"`）。另外 `PageSupport.slice` 在
+   `size <= 0` 时 `to` 被夹成负数、`subList(0, 负数)` 抛 `IllegalArgumentException`——controller 上
+   有 `@Min(1)` 兜着，但它是公共工具，直接返回空列表更稳。
+
+测试：`OrderServiceImplTest` 9 → 13（幂等、跳级、回退、发货后取消、`status=null`；原有三条用例依赖
+"0→2 可以直接跳"，一并改成走合法路径）、`GlobalExceptionHandlerTest` 12 → 14（同字段合并、
+`HandlerMethodValidationException` 含无名参数与跨参数约束）、`PageSupportTest` 7 → 8、`AsuraRestfulIT` 9 → 11
+（`page=0`/`size=101` → 400；非法流转与空 `status` → 400）。最终 91 条单元、行 396/396、分支 112/112、
+指令 1909/1909、方法 101/101、类 18/18，IT 11 条全绿。
+踩坑：`TestRestTemplate` 默认的 `SimpleClientHttpRequestFactory` 不支持 PATCH，IT 里改用 JDK `HttpClient`，
+根地址取 `restTemplate.getRootUri()`（已包含 `/api`）；`-pl` 单模块跑 IT 前要先 `install` `asura-common`，
+否则 `Could not find artifact asura-common:1.3.0-SNAPSHOT`。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

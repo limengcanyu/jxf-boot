@@ -678,7 +678,7 @@
   "`#{}` 是数据、`${}` 是语法"这件事只有连真库才证得出来；②整改前 pom 里没有 `mysql-connector-j`/`p6spy`，
   而配置写的是 `P6SpyDriver` + `jdbc:p6spy:mysql://`，应用根本起不来；③建表脚本缺 `password` 列而 mapper 却 select 它，
   运行时报 Unknown column——这类"列不齐"只有真库执行才会暴露。
-- `asura-restful`：已整改完成，84 条纯单元（行覆盖 370/370 = 100%，分支 100/100）+ 9 条集成（无容器，MockMvc + `RANDOM_PORT`）。
+- `asura-restful`：已整改完成（两轮），91 条纯单元（行覆盖 396/396 = 100%，分支 112/112，指令 1909/1909，方法 101/101）+ 11 条集成（无容器，`RANDOM_PORT` + 真实 HTTP）。
   `FileUploadControllerTest` 用 `@TempDir` + `MockMultipartFile`，可作为"文件 IO 与文件名安全测试"的参考样例，
   `AsuraRestfulIT`(9) 集成。可作**"用例之间不许有顺序依赖"**的参考样例：
   整改前两个 controller 测试用 `@TestMethodOrder` + `static String createdUserId` 串成一条链，
@@ -687,7 +687,14 @@
   `PageSupportTest` 把分页的每个边界单独钉住——越界、末页不满、`page=Integer.MAX_VALUE` 溢出、
   `page<1`——这类纯函数边界用集成测试撞太慢，且撞不全。
   `AsuraRestfulIT` 只测 MockMvc 测不到的：`/v3/api-docs` 能不能生成（整改前 500 `NoSuchMethodError`）、
-  `createdAt` 的实际字面量格式、404/405/415 的真实状态码、actuator 是否被收紧。
+  `createdAt` 的实际字面量格式、404/405/415 的真实状态码、`page=0`/`size=101` 的 400（参数约束走的是
+  `HandlerMethodValidationException`，与 `@RequestBody` 的校验完全不是一条路）、非法状态流转与空 `status` 的 400、actuator 是否被收紧。
+  第二轮（语义审计）补的四个缺陷：`PageSupport.slice` 的 `size<=0` 会让 `subList` 抛异常、订单状态机缺转移白名单
+  （待支付能跳到已完成、已发货能退回待支付）、`updateOrder(id, null)` 在 `Map.of().containsKey(null)` 处 NPE、
+  同字段多条校验消息用 `put` 互相覆盖。
+  坑：`TestRestTemplate` 默认的 `SimpleClientHttpRequestFactory` 不支持 PATCH，IT 里改用 JDK `HttpClient`，
+  根地址取 `restTemplate.getRootUri()`（已含 `/api`）；Framework 7 把 `HandlerMethodValidationException`
+  的 `getAllValidationResults()` 拆成了 `getParameterValidationResults()` + `getCrossParameterValidationResults()`。
   ⑥**异常出口要按 handler 逐个点名**。`GlobalExceptionHandler` 的 404/405/415 分支由 Spring 在进 controller
   之前拦截，MockMvc 也只在特定构造下才走到；直接 `new NoResourceFoundException(HttpMethod.GET, "/nope", "/nope")`
   调方法，才能把"状态码与 body 里的 code 必须一致"这条约定逐个钉住——顺手发现了 `//nope` 的拼接缺陷。

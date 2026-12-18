@@ -30,9 +30,15 @@ public final class PageSupport {
      *
      * @param list 全量数据
      * @param page 页码，从 1 开始
-     * @param size 每页条数
+     * @param size 每页条数，小于 1 时没有合法页，直接返回空列表
      */
     public static <T> List<T> slice(List<T> list, int page, int size) {
+        // size 为负数时，(page-1)*size 是负的，to 被夹成负数，subList(0, 负数) 会抛
+        // IllegalArgumentException 变成 500。controller 上有 @Min(1) 兜着，但这里是公共工具，
+        // 内部调用方（比如定时任务、别的 service）传 0 或负数不该炸
+        if (size <= 0 || list.isEmpty()) {
+            return List.of();
+        }
         long from = (long) (Math.max(page, 1) - 1) * size;
         if (from >= list.size()) {
             return List.of();

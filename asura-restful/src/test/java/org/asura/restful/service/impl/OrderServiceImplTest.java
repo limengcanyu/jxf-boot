@@ -61,6 +61,8 @@ class OrderServiceImplTest {
     @DisplayName("已完成与已取消的订单不允许再改状态")
     void refusesToChangeFinalStates() {
         OrderResponse finished = create("10.00");
+        service.updateOrder(finished.id(), 1);
+        service.updateOrder(finished.id(), 2);
         service.updateOrder(finished.id(), 3);
         assertThatThrownBy(() -> service.updateOrder(finished.id(), 1))
                 .isInstanceOf(BusinessException.class)
@@ -81,6 +83,64 @@ class OrderServiceImplTest {
         assertThatThrownBy(() -> service.updateOrder(order.id(), 99))
                 .isInstanceOf(BusinessException.class)
                 .hasMessage("无效的订单状态");
+    }
+
+    @Test
+    @DisplayName("状态机：重复提交同一状态是幂等成功，不算非法流转")
+    void sameStatusIsIdempotent() {
+        OrderResponse order = create("10.00");
+
+        assertThat(service.updateOrder(order.id(), 0).status()).isZero();
+        service.updateOrder(order.id(), 1);
+        service.updateOrder(order.id(), 2);
+        assertThat(service.updateOrder(order.id(), 2).statusDesc()).isEqualTo("已发货");
+        // 终态重复提交同样不报错
+        service.updateOrder(order.id(), 3);
+        assertThat(service.updateOrder(order.id(), 3).status()).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("状态机：不能跳过中间状态（待支付 → 已完成）")
+    void refusesToSkipStates() {
+        OrderResponse order = create("10.00");
+
+        assertThatThrownBy(() -> service.updateOrder(order.id(), 3))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("不允许从「待支付」变更为「已完成」");
+        assertThat(service.getOrderById(order.id()).status()).isZero();
+    }
+
+    @Test
+    @DisplayName("状态机：不能往后退（已支付 → 待支付、已发货 → 已支付/已取消）")
+    void refusesToGoBackwards() {
+        OrderResponse paid = create("10.00");
+        service.updateOrder(paid.id(), 1);
+        assertThatThrownBy(() -> service.updateOrder(paid.id(), 0))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("不允许从「已支付」变更为「待支付」");
+
+        OrderResponse shipped = create("10.00");
+        service.updateOrder(shipped.id(), 1);
+        service.updateOrder(shipped.id(), 2);
+        assertThatThrownBy(() -> service.updateOrder(shipped.id(), 1))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("不允许从「已发货」变更为「已支付」");
+        // 已发货不能取消：退货是逆向单据，不是把原单抹掉
+        assertThatThrownBy(() -> service.updateOrder(shipped.id(), -1))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("不允许从「已发货」变更为「已取消」");
+        assertThat(service.getOrderById(shipped.id()).status()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("状态为 null 时回 400 语义（原来 Map.of().containsKey(null) 抛 NPE 变 500）")
+    void rejectsNullStatus() {
+        OrderResponse order = create("10.00");
+
+        assertThatThrownBy(() -> service.updateOrder(order.id(), null))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("无效的订单状态");
+        assertThat(service.getOrderById(order.id()).status()).isZero();
     }
 
     @Test
@@ -112,6 +172,7 @@ class OrderServiceImplTest {
     void sortsByWhitelistedFields() {
         OrderResponse first = create("20.00");
         OrderResponse second = create("10.00");
+        service.updateOrder(second.id(), 1);
         service.updateOrder(second.id(), 2);
 
         assertThat(orderNos("orderNo", "asc").get(0)).isEqualTo(first.orderNo());

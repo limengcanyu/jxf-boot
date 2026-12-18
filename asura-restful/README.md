@@ -46,7 +46,7 @@ Swagger UI：<http://localhost:8141/api/swagger-ui/index.html>
 | `DELETE /users/{id}` | 删除，成功 200 + `data: null` |
 | `GET /orders?...` | 同上，另支持 `sortBy=orderNo/status/totalAmount` |
 | `POST /orders` | 创建，订单号 `ORD+yyyyMMdd+6 位流水`，初始状态待支付 |
-| `PATCH /orders/{id}/status?status=` | 状态流转，已完成/已取消的订单不允许再改 |
+| `PATCH /orders/{id}/status?status=` | 状态流转走白名单：待支付→已支付/已取消、已支付→已发货/已取消、已发货→已完成；终态不可改，重复提交同一状态幂等成功 |
 | `GET /health` | 服务标识 + 版本 + 服务器时间 |
 | `GET /actuator/health` | 真实健康状态（`actuator`，只暴露 health/info） |
 | `GET /v3/api-docs` | OpenAPI 3.1 文档 |
@@ -108,6 +108,16 @@ org.asura.restful
 
 `comparator(sortBy, sortDir)` 里每个分支返回**正序**比较器，最后统一 `"asc".equalsIgnoreCase(sortDir) ? by : by.reversed()`。写成"默认分支已经 `reversed()`、再按方向翻一次"的话，`?sortBy=未知字段&sortDir=asc` 会和改动前结果相反。
 
+**订单状态机用白名单，不是"只要不是终态就随便改"**
+
+只挡终态（3 / -1）是不够的：待支付能直接跳成已完成——跳过支付和发货，凭空造出一笔已履约订单；
+已发货还能退回已支付甚至待支付——货物已经出库，状态却回到收钱之前。现在 `ALLOWED_TRANSITIONS`
+把每条边写死（`Map<Integer, Set<Integer>>`），非法流转回 400 并点名起点与终点：
+`不允许从「已支付」变更为「待支付」`。同一状态重复提交视为幂等成功（调用方重试不该失败）。
+已发货之后不开"取消"这条边：真实业务里那是退货/拒收，会生成逆向单据，不是在原单上抹掉。
+`status` 为 `null`（`PATCH ...?status=` 传空串时 Spring 会把空串转成 null）也走 400——
+`Map.of()` 的 `containsKey(null)` 会抛 NPE。
+
 **订单号用当天流水号，不用时间戳**
 
 原来 `System.currentTimeMillis() + new Random()`，每次 `new Random()` 且同毫秒内可撞号。现在 `AtomicInteger` 流水 + 跨天归零，`ORD20261211000001`，测试里连建 20 单断言无重复。
@@ -121,6 +131,19 @@ org.asura.restful
 `@ExceptionHandler(Exception.class)` 会把 `NoResourceFoundException`（路径不存在）、`HttpRequestMethodNotSupportedException`（405）、`HttpMediaTypeNotSupportedException`（415）全部变成 500 + 一整段堆栈。这三类现在各有分支，返回对应状态码。
 
 `NoResourceFoundException` 是 Spring 6.1 引入的——静态资源找不到时抛这个，而不是返回 404。Boot 3.2 之前的老代码里它可能没被显式处理，升级后就会集体出现"所有 404 变 500"。
+
+**`@RequestParam` 上的约束抛的是第三种异常**
+
+`@RequestBody` 对象的校验失败抛 `MethodArgumentNotValidException`，AOP 的方法校验抛 `ConstraintViolationException`，
+而 Framework 6.1+ 给 controller 方法参数做的**内置校验**抛的是 `HandlerMethodValidationException`。
+三类异常不各接一个分支，`GET /users?page=0` 就会落到最后的 `Exception` 兜底，返回 500 "系统内部错误"。
+Framework 7 里这个异常把 `getAllValidationResults()` 拆成了 `getParameterValidationResults()` 与
+`getCrossParameterValidationResults()`（参数名拿不到时 key 回落到「参数」，因为编译没加 `-parameters`）。
+
+**同一字段的多条校验消息不再互相覆盖**
+
+`errors.put(field, msg)` 会让 `username=""` 只剩"长度必须在3-50之间"（`@NotBlank` 被 `@Size` 覆盖），
+客户端改完长度再试一次才知道还有一条。现在按字段合并成 `"用户名不能为空; 用户名长度必须在3-50之间"`。
 
 **`HttpStatus.valueOf` 会二次抛异常**
 
@@ -153,34 +176,41 @@ pom 里删掉 `knife4j-openapi3-jakarta-spring-boot-starter`，改成 `springdoc
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-restful -am test                 # 84 条单元
-mvn -B -pl asura-restful -am verify -Pintegration # + 9 条集成
+mvn -B -pl asura-restful -am test                 # 91 条单元
+mvn -B -pl asura-restful -am verify -Pintegration # + 11 条集成
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `PageSupportTest` | 7 | 首页、末页不满、页码越界、页码极大不溢出、页码 < 1、空源、不改原列表 |
+| `PageSupportTest` | 8 | 首页、末页不满、页码越界、页码极大不溢出、页码 < 1、`size<=0` 回空、空源、不改原列表 |
 | `PageResponseTest` | 3 | 页数向上取整、`size<=0` 回 0 页、字段透传 |
 | `UserControllerTest` | 12 | 创建/查/改/删、用户名重复、邮箱重复、字段级校验、越界分页、用户名改 1 字符被拒、状态 99 被拒 |
 | `OrderControllerTest` | 11 | 创建、20 单订单号不重复、金额为 0 被拒、备注 201 字被拒、越界分页、size>100 被拒、状态流转、非法状态、删除 |
 | `UserServiceImplTest` | 8 | 改用户名/邮箱的唯一性复查（含"改成自己原来的值"）、四列排序 × 两方向、SHA-256 拿不到时转 500 |
-| `OrderServiceImplTest` | 9 | 状态机 0→1→2→3、终态与非法状态被拒、排序白名单、订单号跨天归零、删除后列表为空 |
-| `GlobalExceptionHandlerTest` | 12 | 十个 handler 分支：业务码映射与 999 回落、字段/类级校验错误归集、约束违反、缺参与类型不匹配、坏 JSON、404/405/415、兜底 500 |
+| `OrderServiceImplTest` | 13 | 状态机 0→1→2→3、终态/跳级/回退/发货后取消被拒、同状态幂等、`status=null`、非法状态、排序白名单、订单号跨天归零、删除后列表为空 |
+| `GlobalExceptionHandlerTest` | 14 | 十一个 handler 分支：业务码映射与 999 回落、字段/类级校验错误归集与同字段合并、`HandlerMethodValidationException`（含无名参数与跨参数约束）、约束违反、缺参与类型不匹配、坏 JSON、404/405/415、兜底 500 |
 | `BusinessExceptionTest` | 2 | 四个工厂的码值、带 cause 的构造器 |
 | `FileUploadControllerTest` | 12 | 文件名清洗（穿越、Windows 路径、控制字符、`.`/`..`）、落盘、空文件、多文件 207、磁盘失败、空/null 数组、落盘路径越界被拒 |
 | `HealthControllerTest` | 2 | 服务名/版本/UP 与时间戳、缺省回 unknown |
 | `IdExampleControllerTest` | 3 | hello、UUID v7 与 ULID 可反解时间 |
 | `AsuraRestfulApplicationTest` | 3 | 注解、构造器、`main` 委托 `SpringApplication.run` |
-| `AsuraRestfulIT` | 9 | api-docs 能生成且含 3 组路径、swagger-ui 可访问、越界分页 200、日期格式、404、405、415、actuator 收紧、/health 无假明细 |
+| `AsuraRestfulIT` | 11 | api-docs 能生成且含 3 组路径、swagger-ui 可访问、越界分页 200、`page=0`/`size=101` 400、日期格式、404、405、415、非法状态流转与空 `status` 400、actuator 收紧、/health 无假明细 |
 
 两个 controller 测试**不再用 `@TestMethodOrder` + `static` 字段**：整改前靠 `static String createdUserId` 把 7 条用例串成一条链，单跑第 2 条直接 404，而第 6 条还把 `HTTP 200 + body code 204` 这个矛盾行为写进了断言。现在每条用例 `@BeforeEach` 自建独享数据（用户名带 UUID 后缀避开唯一约束），顺序随意。
 
-行覆盖 370/370 = 100%，分支 100/100。补测时改了四处主代码，都是"测试逼出来的小缺陷"：
+行覆盖 396/396 = 100%，分支 112/112，指令 1909/1909，方法 101/101，类 18/18。第一轮补测时改了四处主代码，第二轮又改了四处，都是"测试逼出来的小缺陷"：
 
 1. `GlobalExceptionHandler.handleNoResource` 原来直接 `"接口不存在: /" + getResourcePath()`。手工构造的异常（或换 Spring 版本）路径自带前导斜杠时会拼成 `//nope`；改成先砍掉所有前导斜杠再补一个，`null` 也不 NPE。
 2. `FileUploadController.safeName` 里 `name.isBlank()` 是死判断——入口已排除全空白，替换只会产出下划线，`trim()` 后不可能为空；删掉后只剩 `.` / `..` 两个真正需要挡的名字。
 3. `FileUploadController.store` 的"落盘路径必须在上传根目录内"校验原来和 `safeName` 缠在一起，任何输入都走不到失败分支。抽成包级方法 `resolveTarget(String)`，第二道防线变成可单独验证的方法（`resolveTarget("../../etc/passwd")` 必须抛 `IllegalArgumentException`）。
 4. `UserServiceImpl.existsByUsername/Email` 原来是 `equals && !id.equals(excludeId)`，把"排除自己"塞进第二个条件。改成先 `filter` 掉自己再 `anyMatch`，语义直白，也不用为了覆盖那个组合去构造不可能的 id。
+
+第二轮（语义审计）改了四处：
+
+5. `PageSupport.slice` 在 `size <= 0` 时 `to` 被夹成负数，`subList(0, 负数)` 抛 `IllegalArgumentException`。controller 上有 `@Min(1)` 兜着，但它是公共工具，定时任务之类内部调用传 0 不该炸 → 直接返回空列表。
+6. `OrderServiceImpl.updateOrder` 加了转移白名单（见第 5 节），并把 `status == null` 归一成 400：原来 `Map.of().containsKey(null)` 直接 NPE。
+7. `GlobalExceptionHandler` 补 `HandlerMethodValidationException` 分支：`GET /users?page=0` 原来落到 `Exception` 兜底变 500。
+8. 校验错误改为按字段合并消息（`; ` 连接），不再后一条盖前一条。
 
 ## 8. 踩过的坑
 
@@ -191,5 +221,8 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 9 条集成
 - **`@ExceptionHandler(Exception.class)` 吃掉 404/405/415**：路径拼错被报成"系统内部错误"。
 - **`HttpStatus.valueOf` 对未知 code 抛异常**：异常处理器自己炸了就是 500 无响应体。
 - **`ResponseEntity.ok(ApiResponse.noContent())`**：HTTP 200 + body 204，前端两套判断都会错。
+- **`Map.of()` 的 `containsKey(null)` 抛 NPE**：不可变集合不做 null 判断，`?status=` 空串正好喂进来。
+- **`@RequestParam` 约束失败抛 `HandlerMethodValidationException`**：不接住就是 500；Framework 7 还把这个异常的结果拆成参数级 + 跨参数两组。
+- **`TestRestTemplate` 不支持 PATCH**：默认 `SimpleClientHttpRequestFactory` 会报无效方法，IT 里改用 JDK `HttpClient`，根地址从 `restTemplate.getRootUri()` 取（已含 context-path）。
 - **`TestRestTemplate` 用 `String` 当 body 会发 `text/plain`**：`@RequestBody` 拿不到，返回 415。要自己塞 `HttpHeaders`。
 - **Boot 4 的 `TestRestTemplate` 在 `org.springframework.boot.resttestclient`**：需引 `spring-boot-resttestclient` + `spring-boot-restclient`，并加 `@AutoConfigureTestRestTemplate`。

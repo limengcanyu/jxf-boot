@@ -7,12 +7,16 @@ import static org.mockito.Mockito.when;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Path;
+import java.util.List;
 import java.util.Set;
 import org.asura.restful.dto.response.ApiResponse;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.TypeMismatchException;
 import org.springframework.core.MethodParameter;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -25,7 +29,6 @@ import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
-import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
@@ -78,6 +81,55 @@ class GlobalExceptionHandlerTest {
         assertThat(response.getBody().data())
                 .containsEntry("username", "用户名不能为空")
                 .containsEntry("userCreateRequest", "表单不合法");
+    }
+
+    @Test
+    @DisplayName("同一字段违反多条约束时消息合并，不是后一条盖掉前一条")
+    void mergesMessagesOfSameField() throws Exception {
+        BeanPropertyBindingResult binding = new BeanPropertyBindingResult(new Object(), "userCreateRequest");
+        binding.addError(new FieldError("userCreateRequest", "username", "用户名不能为空"));
+        binding.addError(new FieldError("userCreateRequest", "username", "用户名长度必须在3-50之间"));
+
+        MethodArgumentNotValidException e = new MethodArgumentNotValidException(
+                new MethodParameter(String.class.getMethod("length"), -1), binding);
+
+        assertThat(handler.handleValidationException(e).getBody().data())
+                .containsEntry("username", "用户名不能为空; 用户名长度必须在3-50之间");
+    }
+
+    @Test
+    @DisplayName("内置方法参数校验（HandlerMethodValidationException）：400 而不是被兜底的 500")
+    void handlesHandlerMethodValidation() {
+        MethodParameter parameter = mock(MethodParameter.class);
+        when(parameter.getParameterName()).thenReturn("page");
+        ParameterValidationResult result = mock(ParameterValidationResult.class);
+        when(result.getMethodParameter()).thenReturn(parameter);
+        when(result.getResolvableErrors())
+                .thenReturn(List.of(new FieldError("listUsers", "page", "页码必须大于等于1")));
+
+        // 第二个参数拿不到名字（编译时没加 -parameters），key 回落到「参数」
+        MethodParameter anonymous = mock(MethodParameter.class);
+        when(anonymous.getParameterName()).thenReturn(null);
+        ParameterValidationResult unnamed = mock(ParameterValidationResult.class);
+        when(unnamed.getMethodParameter()).thenReturn(anonymous);
+        when(unnamed.getResolvableErrors())
+                .thenReturn(List.of(new FieldError("listUsers", "size", "尺寸不合法")));
+
+        HandlerMethodValidationException e = mock(HandlerMethodValidationException.class);
+        when(e.getParameterValidationResults()).thenReturn(List.of(result, unnamed));
+        // 类级（跨参数）约束：同样归到「参数」这个 key 下，与上面的消息合并不覆盖
+        when(e.getCrossParameterValidationResults())
+                .thenReturn(List.of(new FieldError("listUsers", "listUsers", "参数组合不合法")));
+
+        ResponseEntity<ApiResponse<java.util.Map<String, String>>> response =
+                handler.handleHandlerMethodValidation(e);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().code()).isEqualTo(400);
+        assertThat(response.getBody().message()).isEqualTo("参数校验失败");
+        assertThat(response.getBody().data())
+                .containsEntry("page", "页码必须大于等于1")
+                .containsEntry("参数", "尺寸不合法; 参数组合不合法");
     }
 
     @Test

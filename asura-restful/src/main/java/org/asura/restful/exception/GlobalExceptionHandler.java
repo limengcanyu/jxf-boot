@@ -16,15 +16,20 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.validation.method.ParameterValidationResult;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 
 /**
- * 统一异常出口。所有分支都保证 HTTP 状态码与 body 里的 {@code code} 一致。
+ * 统一异常出口。除下文注明的一处例外，HTTP 状态码与 body 里的 {@code code} 一致。
+ *
+ * <p>例外：{@link BusinessException} 的 code 没能映射到合法 HTTP 状态（如自造的 999）时，
+ * HTTP 回落到 500、body 里保留原始业务码——调用方据此能区分"未知业务码"与"真的 500"。
  *
  * <p>补三类原来漏掉的：路径不存在（{@link NoResourceFoundException}）、方法不支持
  * （{@link HttpRequestMethodNotSupportedException}）、请求体不可读
@@ -47,10 +52,12 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Map<String, String>>> handleValidationException(MethodArgumentNotValidException e) {
-        Map<String, String> errors = new HashMap<>();
+        // 同一字段可能同时违反多条约束（username="" 既违反 @NotBlank 又违反 @Size），
+        // 原来用 put 直接覆盖，客户端只看到最后一条，改完还得再试一次才知道另一个问题
+        Map<String, String> errors = new LinkedHashMap<>();
         e.getBindingResult().getAllErrors().forEach(error -> {
             String fieldName = error instanceof FieldError fe ? fe.getField() : error.getObjectName();
-            errors.put(fieldName, error.getDefaultMessage());
+            merge(errors, fieldName, error.getDefaultMessage());
         });
         log.warn("参数校验失败: {}", errors);
         return ResponseEntity.badRequest()
@@ -59,13 +66,40 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ConstraintViolationException.class)
     public ResponseEntity<ApiResponse<Map<String, String>>> handleConstraintViolationException(ConstraintViolationException e) {
-        Map<String, String> errors = new HashMap<>();
+        Map<String, String> errors = new LinkedHashMap<>();
         for (ConstraintViolation<?> violation : e.getConstraintViolations()) {
-            errors.put(violation.getPropertyPath().toString(), violation.getMessage());
+            merge(errors, violation.getPropertyPath().toString(), violation.getMessage());
         }
         log.warn("约束校验失败: {}", errors);
         return ResponseEntity.badRequest()
                 .body(ApiResponse.error(400, "约束校验失败", errors));
+    }
+
+    /**
+     * Spring Framework 6.1+ 内置的控制器方法参数校验（{@code @RequestParam @Min(1)} 这类）
+     * 走的是 {@link HandlerMethodValidationException}，既不是 {@link MethodArgumentNotValidException}
+     * （后者只覆盖 {@code @RequestBody}），也不一定经过 AOP 的 {@link ConstraintViolationException}。
+     * 不单独接住就会落到最后的 {@code Exception} 分支，一个参数越界变成 500。
+     */
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    public ResponseEntity<ApiResponse<Map<String, String>>> handleHandlerMethodValidation(HandlerMethodValidationException e) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        // Framework 7 把原来一次性的 getAllValidationResults() 拆成"参数级"和"跨参数（类级）"两组
+        for (ParameterValidationResult result : e.getParameterValidationResults()) {
+            String parameter = result.getMethodParameter().getParameterName();
+            String key = parameter != null ? parameter : "参数";
+            result.getResolvableErrors().forEach(error -> merge(errors, key, error.getDefaultMessage()));
+        }
+        e.getCrossParameterValidationResults()
+                .forEach(error -> merge(errors, "参数", error.getDefaultMessage()));
+        log.warn("方法参数校验失败: {}", errors);
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error(400, "参数校验失败", errors));
+    }
+
+    /** 同名字段的多条消息合并，而不是后一条盖掉前一条 */
+    private static void merge(Map<String, String> errors, String key, String message) {
+        errors.merge(key, Objects.toString(message, "参数不合法"), (first, second) -> first + "; " + second);
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)
