@@ -30,13 +30,18 @@ public record Money(long cents) {
         return new Money(Math.multiplyExact(cents, quantity));
     }
 
-    /** 打掉 {@code percent} 个点，向上取整到分，避免"折后价少收消费者一分钱"。 */
+    /**
+     * 打掉 {@code percent} 个点，向上取整到分，避免"折后价少收消费者一分钱"。
+     *
+     * <p>用 {@code multiplyExact}/{@code addExact} 而不是裸乘：金额过大时裸乘会静默回绕成一个
+     * 看起来正常的正数，报出去的价就是错的；溢出直接抛 {@code ArithmeticException}，宁可 500 也不出错价。
+     */
     public Money percentOff(int percent) {
         if (percent < 0 || percent > 100) {
             throw new IllegalArgumentException("折扣必须在 0~100 之间：" + percent);
         }
-        long discounted = cents * (100 - percent);
-        return new Money((discounted + 99) / 100);
+        long discounted = Math.multiplyExact(cents, 100L - percent);
+        return new Money(Math.addExact(discounted, 99) / 100);
     }
 
     public String toYuan() {

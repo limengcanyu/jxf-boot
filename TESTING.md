@@ -110,7 +110,8 @@
   真发一次 Basic Auth 请求"，比事后排查一晚上便宜。
 
 ## 8. 当前已知待处理
-- `asura-arthas`：已整改完成，9 个单元类 37 条（行覆盖 107/107 = 100%）+ 1 个 IT 6 条，可作为"被诊断服务"的参考样例：
+- `asura-arthas`：已整改完成（第二轮，1.3.0），9 个单元类 38 条（行覆盖 107/107 = 100%、分支 34/34）+ 1 个 IT 9 条，
+  可作为"被诊断服务"的参考样例：
   单元测试只测能算错的地方（折扣三档的 2/3/4/5 件边界、跨行累计件数、`percentOff` 向上取整、拒绝路径、
   配了演示延迟金额不变）；web 层三块各自单独测：入参 DTO → `OrderLine` 的分不换算、响应的分与元各就各位、
   错误体的 400/500/字段平铺。`MethodArgumentNotValidException` 用 `BeanPropertyBindingResult`
@@ -118,6 +119,12 @@
   `QuoteApiIT` 在 `properties` 里用 `spring.autoconfigure.exclude` 排掉 `ArthasConfiguration` 与
   `ArthasEndPointAutoConfiguration`——starter 没有 `arthas.enabled` 开关，不排除的话测试 JVM 也会 attach agent，
   既慢又没有断言价值。关键用例是 `exposesDiagnosticsStateWithoutTunnelServer`（钉住"默认不连外部地址"）。
+  **DTO 用基本类型收"0 是合法值"的字段是个静默错价陷阱**：`long unitPriceCents` 缺字段时被 Jackson 填 0、
+  `@PositiveOrZero` 放行，接口 200 返回一份 0 元报价。改 `Long` + `@NotNull` 后请求少给价变 400
+  `lines[0].unitPriceCents`；同理集合元素的 `null` 要靠 `List<@NotNull @Valid X>` 才拦得住——级联校验会跳过
+  `null` 元素，`{"lines":[null]}` 会一路 NPE 成 500。金额乘法一律 `Math.multiplyExact`/`addExact`，
+  裸乘溢出会回绕成一个"看着正常"的错价。另外这个模块有 `@ExceptionHandler(Exception.class)` 兜底，
+  但 404/405/415 仍由 `ResponseEntityExceptionHandler` 自带的更具体处理器命中，`QuoteApiIT` 里各钉了一条断言。
 - `asura-batch`：已整改完成（第二轮，1.3.0），15 个单元类 54 条 + 4 个 IT 类 17 条（IT 跑在 Testcontainers MySQL 上），
   合并口径行覆盖 **332/334 = 99.4%**、分支 **62/62 = 100%**；剩下 2 行是 `BatchJobExplorerFactoryBean` 里
   "父方法没声明 throws、子方法又要调抛受检异常的方法"逼出来的 catch，父类的 `DataSource` 断言在它之前就失败，

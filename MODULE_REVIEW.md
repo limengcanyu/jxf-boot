@@ -5053,6 +5053,29 @@ IT 29 条全绿（三个真 MySQL 8.4 容器，`DataSourceInitializerIT` 起容�
 `missingProductRejectsOrderInsteadOfLeavingItPending`（202 → REJECTED + 原因含"商品不存在" + 零 `FAILED` 行）。
 `README.md` §3 补"商品不存在"示例、§5 重写失败语义、§6 新增两条坑、§7 同步数字。
 
+### 4.6.41 asura-arthas：少给一个字段，接口就报出 0 元
+
+第一轮已经把覆盖做满（37 条、107/107、34/34），本轮基线仍是 100%，价值全在"这些 200 是不是真的对"。
+
+- **`unitPriceCents` 用 `long`，缺字段变成 0 元报价（真实缺陷，已修）**。Jackson 给缺失的基本类型填 0，
+  `@PositiveOrZero` 正好放行，`{"lines":[{"sku":"A-1","quantity":2}]}` 于是返回一份 0 元报价、HTTP 200。
+  错得没有任何声响——调用方拿到 0 元，服务端日志干干净净。改 `Long` + `@NotNull` 后变 400
+  `lines[0].unitPriceCents`。与 `asura-modulith-structure` 的 `PlaceOrderRequest` 用包装类型是同一个理由，
+  那边注释写的是"缺字段报错位置和真实原因差很远"，这边更狠：根本不报错。
+- **`{"lines":[null]}` 落成 500（已修）**。级联校验会跳过 `null` 元素，`null` 一路走到
+  `OrderController.toOrderLine` 拆包时 NPE，被 `@ExceptionHandler(Exception.class)` 兜成"服务内部错误"。
+  元素上补 `@NotNull`（`List<@NotNull @Valid QuoteLineRequest>`），变 400 `lines[0]`。
+- **`percentOff` 裸乘会静默回绕（已修）**。`cents * (100 - percent)` 在金额接近 `Long` 上界时溢出，
+  回绕结果可能仍是正数，报出去的价就是错的。`plus`/`times` 早就用了 `Math.addExact`/`multiplyExact`，
+  这里补齐 `multiplyExact`/`addExact`：溢出抛 `ArithmeticException` → 500，比出错价好。
+- **404/405/415 实测不会被兜底吞掉（不是缺陷，补断言）**。这个模块有 `@ExceptionHandler(Exception.class)`，
+  但 `ResponseEntityExceptionHandler` 自带的 `NoResourceFoundException` / `HttpRequestMethodNotSupportedException` /
+  `HttpMediaTypeNotSupportedException` 处理器更具体，异常解析时优先命中。`QuoteApiIT.unknownPathAndWrongMethodDoNotBecome500`
+  把三条各钉一次，防的是以后有人把兜底挪进自定义 advice 时踩回去。
+
+测试：单测 37 → 38（`MoneyTest` 加溢出用例），行 107/107、分支 34/34、方法 38/38 全 100%；
+IT 6 → 9（新增缺单价 400、`[null]` 400、404/405/415 各一条）。`README.md` §6 新增坑 ⑧–⑩、§7 同步数字与用例。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

@@ -199,14 +199,22 @@ ts=2026-12-09 15:09:30.447;thread_name=http-nio-8091-exec-8
 6. **telnet 3658 / http 8563 默认只绑 127.0.0.1**。远程诊断不是"开放端口就行"，得配 tunnel server 或自己做端口转发。
 7. **JDK 21+ 动态加载 agent 会打警告**：`WARNING: A Java agent has been loaded dynamically`，
    未来版本会默认禁止。真要常驻 agent，考虑 `-javaagent` 方式而不是运行时 attach。
+8. **基本类型字段缺失会被填成 0，而 `@PositiveOrZero` 正好放行**。`QuoteLineRequest.unitPriceCents`
+   原来是 `long`，请求里少给这个字段就直接算出一份"0 元报价"并 200 返回——错得毫无声响。
+   改成 `Long` + `@NotNull` 才会变成 400 `lines[0].unitPriceCents`。凡是"0 是合法值"的数值字段都别用基本类型。
+9. **`{"lines":[null]}` 会 500**。级联校验（`@Valid`）会跳过 `null` 元素，`null` 一路走到
+   `OrderController.toOrderLine` 拆包时 NPE。元素上必须再标 `@NotNull`：`List<@NotNull @Valid QuoteLineRequest>`。
+10. **金额乘法别裸乘**。`percentOff` 原来写的是 `cents * (100 - percent)`，金额接近 `Long` 上界时静默回绕，
+   回绕出来的可能仍是正数，报出去的价就是错的。`plus`/`times` 早就用了 `Math.addExact`/`multiplyExact`，
+   这里补上 `multiplyExact`/`addExact`：宁可抛 `ArithmeticException` 变 500，也不出错价。
 
 ## 7. 测试
 
 ```bash
-# 单元 37 条，不启 Spring
+# 单元 38 条，不启 Spring
 mvn -pl asura-arthas -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 6 条，真起容器、真发 HTTP（RANDOM_PORT），不启任何 Testcontainers
+# 集成 9 条，真起容器、真发 HTTP（RANDOM_PORT），不启任何 Testcontainers
 mvn -pl asura-arthas -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
@@ -214,7 +222,7 @@ mvn -pl asura-arthas -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false te
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `domain/MoneyTest` | 4 | 加减乘无精度损失、负金额与负数量被拒、折扣向上取整到分、折扣区间 0~100 |
+| `domain/MoneyTest` | 5 | 加减乘无精度损失、负金额与负数量被拒、折扣向上取整到分、折扣区间 0~100、溢出抛错而不是出错价 |
 | `domain/OrderLineTest` | 4 | 行金额、空白 sku、数量 0、单价为空 |
 | `service/PricingServiceTest` | 7 | 三档折扣的 2/3/4/5 件边界、跨行累计件数、空行与 null、配了延迟仍算对 |
 | `web/OrderControllerTest` | 4 | 入参逐字段转 `OrderLine`（分不换算）、多行保持顺序、响应同时给分与元、领域异常原样冒出 |
@@ -226,7 +234,7 @@ mvn -pl asura-arthas -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false te
 
 | 集成测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `QuoteApiIT` | 6 | 2 件无折扣、5 件 15%、数量 0 的字段错误体、空行 400、tunnel 默认关闭、ping |
+| `QuoteApiIT` | 9 | 2 件无折扣、5 件 15%、数量 0 的字段错误体、空行 400、缺单价 400、`[null]` 400、未知路径 404 / 405 / 415、tunnel 默认关闭、ping |
 
 单元测试覆盖的是**能算错的地方**：折扣三档的边界（2/3/4/5 件）、跨行累计件数而不是按行数、
 `percentOff` 的向上取整（6997 × 85% = 5947.45 → 5948）、以及数量 0 / 空行 / 负金额这些拒绝路径。
@@ -243,6 +251,11 @@ mvn -pl asura-arthas -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false te
   证明 `@Valid` 标在集合元素上真的生效了。
 - `exposesDiagnosticsStateWithoutTunnelServer`：`tunnelEnabled=false`、`tunnelServer` 为 null，
   钉住"默认不连外部地址"。
+- `rejectsMissingUnitPriceInsteadOfQuotingZero` / `rejectsNullLine`：两条都是"校验漏了会静默出错或 500"的回归钉。
+- `unknownPathAndWrongMethodDoNotBecome500`：这个模块有 `@ExceptionHandler(Exception.class)` 兜底，但
+  `ResponseEntityExceptionHandler` 自带的 `NoResourceFoundException`/`HttpRequestMethodNotSupportedException`/
+  `HttpMediaTypeNotSupportedException` 处理器更具体，解析时优先命中，所以 404/405/415 不会被兜成 500——
+  实测过，加了断言免得以后有人把兜底挪进自定义 `@RestControllerAdvice` 时踩回去。
 - `ApiExceptionHandlerTest.flattensFieldErrors`：用 `BeanPropertyBindingResult` + 手搓 `FieldError` + `MethodParameter`
   直接构造 `MethodArgumentNotValidException`，不启 Spring 也能验证"错误码平铺成顶层属性"。
 

@@ -105,6 +105,48 @@ class QuoteApiIT {
         assertThat(body.get("applicationName").asString()).isEqualTo("asura-arthas");
     }
 
+    @Test
+    void rejectsMissingUnitPriceInsteadOfQuotingZero() throws Exception {
+        HttpResponse<String> response = send(HttpRequest.newBuilder(uri("/api/orders/quote"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        "{\"lines\":[{\"sku\":\"A-1\",\"quantity\":2}]}")));
+
+        assertThat(response.statusCode())
+                .as("少给 unitPriceCents 时不能静默按 0 元报价")
+                .isEqualTo(400);
+        assertThat(MAPPER.readTree(response.body()).get("lines[0].unitPriceCents").asString())
+                .contains("unitPriceCents");
+    }
+
+    @Test
+    void rejectsNullLine() throws Exception {
+        HttpResponse<String> response = send(HttpRequest.newBuilder(uri("/api/orders/quote"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"lines\":[null]}")));
+
+        assertThat(response.statusCode())
+                .as("级联校验会跳过 null 元素，没有元素级 @NotNull 就会在拆包时 NPE → 500")
+                .isEqualTo(400);
+        assertThat(MAPPER.readTree(response.body()).get("lines[0]").asString())
+                .contains("订单行不能为空");
+    }
+
+    @Test
+    void unknownPathAndWrongMethodDoNotBecome500() throws Exception {
+        HttpResponse<String> notFound = send(HttpRequest.newBuilder(uri("/api/nope")).GET());
+        assertThat(notFound.statusCode()).isEqualTo(404);
+
+        HttpResponse<String> wrongMethod = send(HttpRequest.newBuilder(uri("/api/orders/quote"))
+                .PUT(HttpRequest.BodyPublishers.noBody()));
+        assertThat(wrongMethod.statusCode()).isEqualTo(405);
+
+        HttpResponse<String> wrongMediaType = send(HttpRequest.newBuilder(uri("/api/orders/quote"))
+                .header("Content-Type", "text/plain")
+                .POST(HttpRequest.BodyPublishers.ofString("hello")));
+        assertThat(wrongMediaType.statusCode()).isEqualTo(415);
+    }
+
     private JsonNode get(String path) throws Exception {
         HttpResponse<String> response = send(HttpRequest.newBuilder(uri(path)).GET());
         assertThat(response.statusCode()).isEqualTo(200);

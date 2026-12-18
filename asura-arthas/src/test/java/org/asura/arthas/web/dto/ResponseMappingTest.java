@@ -40,7 +40,7 @@ class ResponseMappingTest {
     @Test
     @DisplayName("入参 DTO 只是载体：不校验、不改值，校验交给 jakarta.validation")
     void requestRecordsCarryValues() {
-        QuoteLineRequest line = new QuoteLineRequest("A-1", 1999, 3);
+        QuoteLineRequest line = new QuoteLineRequest("A-1", 1999L, 3);
         QuoteRequest request = new QuoteRequest(List.of(line));
 
         assertThat(request.lines()).containsExactly(line);

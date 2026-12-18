@@ -38,7 +38,7 @@ class OrderControllerTest {
         when(pricingService.quote(anyList())).thenReturn(
                 new Quote(new Money(3998), 0, new Money(3998), 2));
 
-        controller.quote(new QuoteRequest(List.of(new QuoteLineRequest("A-1", 1999, 2))));
+        controller.quote(new QuoteRequest(List.of(new QuoteLineRequest("A-1", 1999L, 2))));
 
         ArgumentCaptor<List<OrderLine>> captor = ArgumentCaptor.captor();
         verify(pricingService).quote(captor.capture());
@@ -52,8 +52,8 @@ class OrderControllerTest {
                 new Quote(new Money(6997), 15, new Money(5948), 5));
 
         controller.quote(new QuoteRequest(List.of(
-                new QuoteLineRequest("A-1", 1999, 3),
-                new QuoteLineRequest("B-2", 500, 2))));
+                new QuoteLineRequest("A-1", 1999L, 3),
+                new QuoteLineRequest("B-2", 500L, 2))));
 
         ArgumentCaptor<List<OrderLine>> captor = ArgumentCaptor.captor();
         verify(pricingService).quote(captor.capture());
@@ -67,7 +67,7 @@ class OrderControllerTest {
                 new Quote(new Money(6997), 15, new Money(5948), 5));
 
         QuoteResponse response = controller.quote(new QuoteRequest(
-                List.of(new QuoteLineRequest("A-1", 1999, 3))));
+                List.of(new QuoteLineRequest("A-1", 1999L, 3))));
 
         assertThat(response.subtotalCents()).isEqualTo(6997);
         assertThat(response.subtotalYuan()).isEqualTo("69.97");

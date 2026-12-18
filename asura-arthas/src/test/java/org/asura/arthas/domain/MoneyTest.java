@@ -39,6 +39,19 @@ class MoneyTest {
     }
 
     @Test
+    void rejectsOverflowInsteadOfReturningAWrongPrice() {
+        // Long.MAX_VALUE / 100 就已经到边界：再乘 100 会回绕，裸乘会算出一个"看着正常"的错价
+        long tooLarge = Long.MAX_VALUE / 100 + 1;
+
+        assertThatThrownBy(() -> new Money(tooLarge).percentOff(0))
+                .isInstanceOf(ArithmeticException.class);
+        assertThatThrownBy(() -> new Money(Long.MAX_VALUE).plus(new Money(1)))
+                .isInstanceOf(ArithmeticException.class);
+        assertThatThrownBy(() -> new Money(Long.MAX_VALUE).times(2))
+                .isInstanceOf(ArithmeticException.class);
+    }
+
+    @Test
     void rejectsOutOfRangePercent() {
         assertThatThrownBy(() -> new Money(100).percentOff(-1))
                 .isInstanceOf(IllegalArgumentException.class);
