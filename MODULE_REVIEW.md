@@ -5025,6 +5025,34 @@ IT 29 条全绿（三个真 MySQL 8.4 容器，`DataSourceInitializerIT` 起容�
 测试：单测 120 → 137，行 675/675、分支 160/160、方法 165/165 全 100%；IT 16 → 21（`FlowableProcessIT` 10 → 14，
 `ProcessApiIT` 6 → 7，新增未知路径 404）。`README.md` §4 新增坑 ⑪–⑰，§5 同步数字。
 
+### 4.6.40 asura-modulith-structure：缺货是业务，商品不存在却被当成故障
+
+第一轮已把覆盖做满（59 条、215/215、26/26），本轮基线仍是 100%，所以价值全在语义审计上。
+本轮修了三处，第一处是同一条原则"自己没贯彻到底"：
+
+- **商品不存在被当成技术故障抛（真实缺陷，已修）**。`InventoryService.tryReserve` 的注释写得很清楚
+  ——"库存不足不抛异常，抛了监听器会当故障重试"——但商品不存在时它 `orElseThrow(ProductNotFoundException)`，
+  `StockReservationListener` catch 后 rethrow，事件被标 `FAILED` 留在 `event_publication` 里。而 Modulith
+  **不会自动重投**，"商品不存在"补录数据也救不回来：订单永远停在 `PENDING`，`FAILED` 行只增不减。
+  更隐蔽的连带伤害是它污染同类的其它用例——`OrderFlowIT` 里 `unsettledEvents() == 0` 的断言会因为
+  另一条用例留下的 `FAILED` 行而红。改法是把原因放进结果对象：`StockReservation(false, available, cause)`、
+  `StockShortageEvent` 增加 `cause`，库存侧成功失败都发结果事件，订单侧把 `cause` 原样写进 `reject_reason`。
+  `FAILED` 从此只留给真正的技术故障，行数应该恒为 0。
+- **`quantity <= 0` 走"库存不足"分支（已修）**。数量为负时 `decrease` 因 `:quantity > 0` 影响 0 行，
+  随后 `findStock` 成"可用量"，拒绝原因被拼成"库存不足：商品 1 需要 -5，可用 3"——客服读不懂，
+  而且白跑一条注定 0 行的 UPDATE。服务层先判 `quantity < 1` 直接返回原因"数量非法"。
+- **显示名不裁空格（已修）**。`@Size` 只看长度，前端传 `"  Bob  "` 会原样入库，之后按显示名等值查询、
+  导出、排序全对不上。`UserService.register` 改 `strip()` 后再判空。
+
+另外补了一条 Web 层断言：`PUT /api/users` 405、`GET /api/none` 404 都由父类 `ResponseEntityExceptionHandler`
+处理，不会被兜底成 500（这个模块刻意没有 `Exception.class` 兜底）。
+
+测试：单测 59 → 63（`InventoryServiceTest` 7、`OrderSettlementListenerTest` 6、`ModulithWebApiTest` 8、
+`UserServiceTest` 8），行 216/216、分支 32/32、方法 78/78 全 100%；IT 15 条全绿，其中
+`OrderFlowIT.missingProductKeepsOrderPendingAndEventFailedForRetry` 反转为
+`missingProductRejectsOrderInsteadOfLeavingItPending`（202 → REJECTED + 原因含"商品不存在" + 零 `FAILED` 行）。
+`README.md` §3 补"商品不存在"示例、§5 重写失败语义、§6 新增两条坑、§7 同步数字。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

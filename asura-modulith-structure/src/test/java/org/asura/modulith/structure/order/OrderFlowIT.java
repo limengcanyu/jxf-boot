@@ -92,9 +92,7 @@ class OrderFlowIT extends AbstractMySQLIntegrationTest {
     }
 
     @Test
-    void missingProductKeepsOrderPendingAndEventFailedForRetry() {
-        int stockBefore = stock(1);
-
+    void missingProductRejectsOrderInsteadOfLeavingItPending() {
         ModulithTestApi.Result placed = api.post("/api/orders",
                 """
                 {"userId": 1, "productId": 404, "quantity": 1}
@@ -102,12 +100,16 @@ class OrderFlowIT extends AbstractMySQLIntegrationTest {
         assertThat(placed.status()).isEqualTo(202);
         long orderId = placed.body().get("orderId").asLong();
 
-        Wait.until(() -> failedEvents() >= 1, TIMEOUT, "商品不存在时事件应停在注册表里等重投");
+        Wait.until(() -> "REJECTED".equals(status(orderId)), TIMEOUT,
+                "商品不存在是业务结果，订单应被拒绝，而不是永远挂在 PENDING");
 
-        assertThat(status(orderId))
-                .as("事件没处理成功，订单就不能被判定为已确认")
-                .isEqualTo("PENDING");
-        assertThat(stock(1)).isEqualTo(stockBefore);
+        assertThat(rejectReason(orderId))
+                .as("原因要照抄库存模块给的“商品不存在”，写成“库存不足”会把数据问题误导成缺货")
+                .contains("商品不存在");
+        assertThat(failedEvents())
+                .as("业务失败不能留在注册表里：那行 FAILED 永远不会自愈，补录商品也不会自己跑起来")
+                .isZero();
+        Wait.until(() -> unsettledEvents() == 0, TIMEOUT, "所有事件都应投递成功并从注册表删除");
     }
 
     private String status(long orderId) {
@@ -116,6 +118,14 @@ class OrderFlowIT extends AbstractMySQLIntegrationTest {
                 .query(String.class)
                 .optional()
                 .orElse("MISSING");
+    }
+
+    private String rejectReason(long orderId) {
+        return jdbc.sql("SELECT reject_reason FROM orders WHERE id = :id")
+                .param("id", orderId)
+                .query(String.class)
+                .optional()
+                .orElse("");
     }
 
     private int stock(long productId) {

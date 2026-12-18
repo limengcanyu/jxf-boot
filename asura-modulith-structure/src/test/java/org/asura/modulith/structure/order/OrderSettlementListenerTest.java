@@ -18,8 +18,9 @@ import static org.mockito.Mockito.when;
 /**
  * 结算监听器：把库存模块的结果事件写回订单状态。
  *
- * <p>两个必须成立的行为：状态迁移只从 PENDING 出发（重复投递不能把已确认的订单改掉）；
- * 库存不足的拒绝原因要写清楚"要多少、可用多少"，这是客服看的第一句话。
+ * <p>三个必须成立的行为：状态迁移只从 PENDING 出发（重复投递不能把已确认的订单改掉）；
+ * 拒绝原因要用库存模块给的原因（"库存不足" 和 "商品不存在" 对客服是两件事）；
+ * 老事件没有原因时回落成"库存不足"，不能写出 {null：商品 …}。
  */
 class OrderSettlementListenerTest {
 
@@ -43,7 +44,7 @@ class OrderSettlementListenerTest {
 
         assertThatCode(() -> listener.onStockReserved(new StockReservedEvent(1L)))
                 .doesNotThrowAnyException();
-        assertThatCode(() -> listener.onStockShortage(new StockShortageEvent(1L, 2L, 9, 2)))
+        assertThatCode(() -> listener.onStockShortage(new StockShortageEvent(1L, 2L, 9, 2, "库存不足")))
                 .doesNotThrowAnyException();
     }
 
@@ -53,10 +54,32 @@ class OrderSettlementListenerTest {
         when(repository.settle(1L, OrderStatus.REJECTED,
                 "库存不足：商品 2 需要 9，可用 2")).thenReturn(1);
 
-        listener.onStockShortage(new StockShortageEvent(1L, 2L, 9, 2));
+        listener.onStockShortage(new StockShortageEvent(1L, 2L, 9, 2, "库存不足"));
 
         verify(repository).settle(1L, OrderStatus.REJECTED,
                 "库存不足：商品 2 需要 9，可用 2");
+    }
+
+    @Test
+    @DisplayName("商品不存在：拒绝原因照抄库存模块给出的原因，不能一律写成库存不足")
+    void keepsCauseFromInventory() {
+        when(repository.settle(anyLong(), any(), any())).thenReturn(1);
+
+        listener.onStockShortage(new StockShortageEvent(3L, 404L, 1, 0, "商品不存在"));
+
+        verify(repository).settle(3L, OrderStatus.REJECTED, "商品不存在：商品 404 需要 1，可用 0");
+    }
+
+    @Test
+    @DisplayName("老事件没有原因是 null：回落成库存不足；空白原因同样回落")
+    void fallsBackWhenCauseMissing() {
+        when(repository.settle(anyLong(), any(), any())).thenReturn(1);
+
+        listener.onStockShortage(new StockShortageEvent(4L, 2L, 1, 0, null));
+        verify(repository).settle(4L, OrderStatus.REJECTED, "库存不足：商品 2 需要 1，可用 0");
+
+        listener.onStockShortage(new StockShortageEvent(5L, 2L, 1, 0, "  "));
+        verify(repository).settle(5L, OrderStatus.REJECTED, "库存不足：商品 2 需要 1，可用 0");
     }
 
     @Test
@@ -67,7 +90,7 @@ class OrderSettlementListenerTest {
         listener.onStockReserved(new StockReservedEvent(5L));
         verify(repository, never()).settle(eq(5L), eq(OrderStatus.REJECTED), any());
 
-        listener.onStockShortage(new StockShortageEvent(6L, 1L, 1, 0));
+        listener.onStockShortage(new StockShortageEvent(6L, 1L, 1, 0, "库存不足"));
         verify(repository, never()).settle(eq(6L), eq(OrderStatus.CONFIRMED), any());
     }
 }

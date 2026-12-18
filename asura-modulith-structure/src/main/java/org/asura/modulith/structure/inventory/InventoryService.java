@@ -18,17 +18,22 @@ public class InventoryService {
     }
 
     /**
-     * 尝试扣减库存。失败不抛异常——"库存不足"是正常业务结果，
-     * 抛异常会让调用方（事件监听器）把整条消息当成故障重试。
+     * 尝试扣减库存。<b>任何失败都不抛异常</b>——"库存不足"、"商品不存在"、"数量非法"都是业务结果，
+     * 抛异常会让调用方（事件监听器）把它们当成技术故障留在事件注册表里，订单永远停在 PENDING。
+     * 只有真正的技术故障（连不上库等）才该向上冒泡，那才是需要重投的场景。
      */
     @Transactional
     public StockReservation tryReserve(long productId, int quantity) {
-        if (repository.decrease(productId, quantity) == 1) {
-            return new StockReservation(true, quantity);
+        if (quantity < 1) {
+            // 先挡住非法数量，省一次注定影响 0 行的 UPDATE，也不让"可用 -5"这种文案进拒绝原因
+            return StockReservation.shortage(0, "数量非法");
         }
-        int available = repository.findStock(productId)
-                .orElseThrow(() -> new ProductNotFoundException(productId));
-        return new StockReservation(false, available);
+        if (repository.decrease(productId, quantity) == 1) {
+            return StockReservation.reserved(quantity);
+        }
+        return repository.findStock(productId)
+                .map(available -> StockReservation.shortage(available, "库存不足"))
+                .orElseGet(() -> StockReservation.shortage(0, "商品不存在"));
     }
 
     public ProductStockView require(long productId) {

@@ -78,6 +78,17 @@ class UserServiceTest {
     }
 
     @Test
+    @DisplayName("显示名两端空格要裁掉，不能带着空格入库")
+    void trimsGivenDisplayName() {
+        when(repository.countByUsername("erin")).thenReturn(0);
+        when(repository.insert("erin", "Erin Li")).thenReturn(10L);
+        when(repository.findById(10L)).thenReturn(Optional.of(new UserAccount(10L, "erin", "Erin Li")));
+
+        assertThat(service.register(new RegisterUserRequest("erin", "  Erin Li  ")).displayName())
+                .isEqualTo("Erin Li");
+    }
+
+    @Test
     @DisplayName("插入后立刻查不到是数据层异常，必须显式报错而不是返回 null")
     void insertThenMissingIsStateError() {
         when(repository.countByUsername("dave")).thenReturn(0);

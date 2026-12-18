@@ -26,6 +26,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -130,5 +131,14 @@ class ModulithWebApiTest {
         mvc.perform(get("/api/users/abc"))
                 .andExpect(status().isBadRequest());
         verify(userService, org.mockito.Mockito.never()).require(org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    @DisplayName("方法不支持 405、未知路径 404，都由父类处理，不会落成 500")
+    void methodNotAllowedAndUnknownPath() throws Exception {
+        mvc.perform(put("/api/users"))
+                .andExpect(status().isMethodNotAllowed());
+        mvc.perform(get("/api/none"))
+                .andExpect(status().isNotFound());
     }
 }

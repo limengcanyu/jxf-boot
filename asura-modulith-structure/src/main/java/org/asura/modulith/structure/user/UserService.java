@@ -29,9 +29,10 @@ public class UserService implements UserApi {
         if (repository.countByUsername(request.username()) > 0) {
             throw new DuplicateUsernameException(request.username());
         }
-        String displayName = request.displayName() == null || request.displayName().isBlank()
-                ? request.username()
-                : request.displayName();
+        // 两端空格要裁掉再判空：@Size 只看长度，前端传 "   Bob   " 会原样入库，
+        // 后续按显示名做等值查询、导出、排序时都对不上
+        String given = request.displayName() == null ? "" : request.displayName().strip();
+        String displayName = given.isEmpty() ? request.username() : given;
         long id;
         try {
             id = repository.insert(request.username(), displayName);

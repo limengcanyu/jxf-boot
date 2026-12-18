@@ -9,14 +9,19 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
  * 库存扣减的业务判断。
  *
- * <p>关键取舍：库存不足是<b>正常业务结果</b>，必须返回 {@code reserved=false} 让调用方发
- * "库存不足"事件；抛异常会被事件监听器当成故障反复重投。
+ * <p>关键取舍：库存不足、商品不存在、数量非法都是<b>正常业务结果</b>，必须返回
+ * {@code reserved=false} + 失败原因，让调用方发"没锁定"事件把订单收口；
+ * 抛异常会被事件监听器当成技术故障留在注册表里，订单永远停在 PENDING。
  */
 class InventoryServiceTest {
 
@@ -24,7 +29,7 @@ class InventoryServiceTest {
     private final InventoryService service = new InventoryService(repository);
 
     @Test
-    @DisplayName("扣减成功返回 reserved=true 与本单数量")
+    @DisplayName("扣减成功返回 reserved=true 与本单数量，不带失败原因")
     void reserveSucceeds() {
         when(repository.decrease(1L, 3)).thenReturn(1);
 
@@ -32,10 +37,11 @@ class InventoryServiceTest {
 
         assertThat(result.reserved()).isTrue();
         assertThat(result.available()).isEqualTo(3);
+        assertThat(result.cause()).isNull();
     }
 
     @Test
-    @DisplayName("扣减失败返回剩余可用数量，不抛异常")
+    @DisplayName("库存不够：返回剩余可用数量与原因，不抛异常")
     void reserveFailsWithAvailable() {
         when(repository.decrease(1L, 9)).thenReturn(0);
         when(repository.findStock(1L)).thenReturn(Optional.of(2));
@@ -44,29 +50,34 @@ class InventoryServiceTest {
 
         assertThat(result.reserved()).isFalse();
         assertThat(result.available()).isEqualTo(2);
+        assertThat(result.cause()).isEqualTo("库存不足");
     }
 
     @Test
-    @DisplayName("数量非正：按库存不足处理，不会让库存反向增加")
-    void nonPositiveQuantityIsTreatedAsUnavailable() {
-        // 数据库层用 quantity > 0 兜底，这里只保证服务层不会把 0 行更新当成"成功"
-        when(repository.decrease(1L, -5)).thenReturn(0);
-        when(repository.findStock(1L)).thenReturn(Optional.of(3));
-
+    @DisplayName("数量非正：服务层先挡住，不发起注定影响 0 行的 UPDATE")
+    void nonPositiveQuantityIsRejectedWithoutTouchingTheDatabase() {
         StockReservation result = service.tryReserve(1L, -5);
 
         assertThat(result.reserved()).isFalse();
-        assertThat(result.available()).isEqualTo(3);
+        assertThat(result.available()).isZero();
+        assertThat(result.cause())
+                .as("拒因不能说成库存不足，否则订单里会出现“需要 -5，可用 3”这种没法读的话")
+                .isEqualTo("数量非法");
+        verify(repository, never()).decrease(anyLong(), anyInt());
+        verify(repository, never()).findStock(anyLong());
     }
 
     @Test
-    @DisplayName("扣减失败且商品不存在，才是异常情况")
-    void reserveMissingProduct() {
+    @DisplayName("扣减失败且商品不存在：同样是业务结果，原因写“商品不存在”")
+    void reserveMissingProductIsBusinessResultNotException() {
         when(repository.decrease(99L, 1)).thenReturn(0);
         when(repository.findStock(99L)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> service.tryReserve(99L, 1))
-                .isInstanceOf(ProductNotFoundException.class);
+        StockReservation result = service.tryReserve(99L, 1);
+
+        assertThat(result.reserved()).isFalse();
+        assertThat(result.available()).isZero();
+        assertThat(result.cause()).isEqualTo("商品不存在");
     }
 
     @Test

@@ -48,7 +48,7 @@ mvn -pl asura-modulith-structure -am -DskipTests=true package
 java -jar asura-modulith-structure/target/asura-modulith-structure-1.3.0-SNAPSHOT.jar
 ```
 
-启动后内存库自动建三张业务表（`db/schema.sql`）并插入种子数据（`db/data.sql`，幂等）：用户 `alice`（id=1）、商品 1「机械键盘」库存 5、商品 2「已售罄的显示器」库存 0。
+启动后连本地 MySQL 自动建三张业务表（`db/schema.sql`）并插入种子数据（`db/data.sql`，幂等）：用户 `alice`（id=1）、商品 1「机械键盘」库存 5、商品 2「已售罄的显示器」库存 0。
 
 事件发布注册表 `event_publication` 由 `spring-modulith-starter-jdbc` 自动建表，配置项在 `application.yaml` 的 `spring.modulith.events.jdbc.schema-initialization`。
 
@@ -59,10 +59,10 @@ java -jar asura-modulith-structure/target/asura-modulith-structure-1.3.0-SNAPSHO
 ```bash
 curl -s -X POST localhost:8105/api/users -H 'Content-Type: application/json' \
   -d '{"username":"bob","displayName":"Bob"}'
-# 201 {"userId":2,"username":"bob","displayName":"Bob"}
+# 201 {"id":2,"username":"bob","displayName":"Bob"}
 
 curl -s localhost:8105/api/users/1
-# 200 {"userId":1,"username":"alice","displayName":"Alice"}
+# 200 {"id":1,"username":"alice","displayName":"Alice"}
 ```
 
 同用户名重复注册返回 **409**。
@@ -93,6 +93,15 @@ curl -s localhost:8105/api/inventory/1
 curl -s localhost:8105/api/orders/2
 # 200 {"orderId":2,...,"status":"REJECTED",
 #      "rejectReason":"库存不足：商品 2 需要 1，可用 0"}
+```
+
+商品不存在（`productId` 填个没建过的，比如 404）也一样：先 202，事件跑完变 REJECTED，
+原因写"商品不存在"而不是"库存不足"——补录商品和真的缺货，客服要能一眼分开。
+
+```bash
+curl -s localhost:8105/api/orders/3
+# 200 {"orderId":3,...,"status":"REJECTED",
+#      "rejectReason":"商品不存在：商品 404 需要 1，可用 0"}
 ```
 
 ### 错误响应
@@ -149,7 +158,15 @@ order.OrderSettlementListener
 2. **结果事件必须在监听器自己的事务里发布**。`@ApplicationModuleListener` 自带 `REQUIRES_NEW`，所以监听器内发布的下游事件同样会被注册表记录。
 3. **状态迁移用 `WHERE status = 'PENDING'` 兜底**。同一订单收到重复的 `StockReservedEvent` 时第二次 `UPDATE` 影响 0 行，状态不会从 REJECTED 被改回 CONFIRMED。日志会打出 `订单 N 不在 PENDING 状态，忽略…`。
 
-失败时不回滚、不丢事件：监听器抛异常 → 该事件在 `event_publication` 里被标成 `FAILED`，订单停在 PENDING。**但 Modulith 不会自动重投**——商品补录后要么手动 republish，要么开 `republish-outstanding-events-on-restart`（重启时补投），要么自己写定时任务扫 `FAILED`。`OrderFlowIT.missingProductKeepsOrderPendingAndEventFailedForRetry` 锁的就是"停在 FAILED、订单仍 PENDING"这条语义，别在注释里写成"会自动重试"。
+**业务失败必须走结果事件，只有技术故障才允许留 `FAILED`**。库存不够、商品不存在、数量非法这三件事由
+`InventoryService.tryReserve` 以 `StockReservation(false, available, cause)` 返回，再由
+`StockShortageEvent(…, cause)` 送给订单模块，订单据此收口成 `REJECTED` 并写下原因。
+把它们当异常抛出去的后果是订单永远停在 `PENDING`、`event_publication` 里躺满永远不会成功的 `FAILED` 行
+（补录商品也不会让它自愈）。真正的技术故障（连不上库之类）才让异常冒泡，那条路径上 Modulith 会把事件标成
+`FAILED` 等重投，**但它不会自动重投**——要么手动 republish，要么开
+`republish-outstanding-events-on-restart`（重启时补投），要么自己写定时任务扫 `FAILED`。
+
+`OrderFlowIT.missingProductRejectsOrderInsteadOfLeavingItPending` 锁的就是"商品不存在 → REJECTED + 拒绝原因 + 零 FAILED 行"。
 
 ## 6. 容易踩的坑
 
@@ -160,13 +177,15 @@ order.OrderSettlementListener
 - **`ApplicationModules.of(...)` 的种子类决定扫描根**。放错到别的包会扫出空模块列表，测试"通过"但什么也没校验。
 - **返回值用 `202` + 独立查询**。想在 `POST` 响应里直接给出 CONFIRMED 就得同步等事件，等于把异步链路又拽回同步。
 - **"先 count 再 insert"挡不住并发重名**。`UserService.register` 先 `countByUsername` 再插，两个并发请求会同时查到 0，最后靠 `app_user.username` 的唯一索引只放一个过——不接 `DuplicateKeyException` 的话第二个请求就是 500，而它应该是 409。`UserRepositoryIT` 里那条"同名第二次插入必抛"是这个 catch 成立的前提。
-- **数量为负会把库存加上去**。`decrease` 的条件是 `stock >= :quantity`，负数时恒成立，`stock = stock - (-5)` 反而让库存变多。HTTP 层有 `@Min(1)` 但事件监听器直接收数量，所以 SQL 里补了 `:quantity > 0`；`InventoryRepositoryIT` 用真库锁这条。
+- **数量为负会把库存加上去**。`decrease` 的条件是 `stock >= :quantity`，负数时恒成立，`stock = stock - (-5)` 反而让库存变多。服务层先挡住 `quantity < 1`（返回"数量非法"，省一次注定 0 行的 UPDATE），SQL 里再补 `:quantity > 0` 兜底；`InventoryRepositoryIT` 用真库锁这条。
+- **"业务失败" 被写成异常，订单就永远挂住**。这是本模块改过的一处真缺陷：`tryReserve` 原来在商品不存在时抛 `ProductNotFoundException`，监听器 rethrow，事件变 `FAILED`——而 `FAILED` 不会自动重投，"商品不存在"补数据也救不回来，订单永远 `PENDING`，还会污染同类其它用例对 `EVENT_PUBLICATION` 的断言。正解是把原因放进结果对象（`StockReservation.cause`）随事件传出去。
+- **`StockShortageEvent` 加字段 = 改别人的编译依赖**。它住在 OPEN 的 `shared` 里、被两个模块同时引用。这次加 `cause` 之所以安全，是因为消费方对新字段做了 `null`/空白回落（回落成"库存不足"），历史 `FAILED` 事件重投时不会写出 `null：商品 …`。
 - **"事件在 `event_publication` 里"不等于"会自动重投"**。见上一节，失败事件只是被标 `FAILED` 躺着，补数据不会让它自己跑起来。
 
 ## 7. 测试
 
 ```bash
-# 单元 59 条（不连库、不启完整上下文），行覆盖 215/215 = 100%、分支 26/26 = 100%
+# 单元 63 条（不连库、不启完整上下文），行覆盖 216/216 = 100%、分支 32/32 = 100%、方法 78/78
 mvn -B -pl asura-modulith-structure -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成 15 条（Testcontainers 起真实 MySQL 8.4），IT 归 failsafe，必须在 integration profile 下 verify
@@ -178,8 +197,10 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 
 - 单元 `ModulithArchitectureTest`（5）：`verify()`、模块清单恰好四个、`shared` 为 OPEN、`order` 依赖 `user` 且不依赖 `inventory`、`inventory` 不依赖 `order`。不启 Spring。
 - 单元 `OrderRepositoryTest` / `UserRepositoryTest` / `InventoryRepositoryTest`：钉 SQL 的参数绑定、主键回填、列映射顺序，以及"计数为 null 不能当 1"这类异常数据下的坑。
-- 单元 `StockReservationListenerTest`（3）：扣减成功回"已锁定"、不足回"缺多少"、商品不存在必须把异常抛出去（事件才会被标 `FAILED` 留在表里，等人工重投）。
-- 集成 `OrderFlowIT`（4）：202 → CONFIRMED、库存真的减 2、注册表清空；下单人不存在 404 且不留订单；`quantity=0` 400；商品不存在时事件停在 `FAILED`、订单仍 PENDING。
+- 单元 `StockReservationListenerTest`（3）：扣减成功回"已锁定"、不足回"未锁定 + 原因"、商品不存在同样回"未锁定"（订单才能收口成 REJECTED，而不是挂在 PENDING）。
+- 单元 `OrderSettlementListenerTest`（6）：确认与拒绝两条路径互不串台、重复投递影响 0 行静默忽略、拒绝原因照抄库存模块给的 cause、cause 为 `null`/空白时回落成"库存不足"。
+- 单元 `ModulithWebApiTest`（8）：201/404/409、字段校验 400 带 `errors`、坏 JSON 400 有专门文案、路径参数非数字 400、方法不支持 405、未知路径 404——都不是 500。
+- 集成 `OrderFlowIT`（4）：202 → CONFIRMED、库存真的减 2、注册表清空；下单人不存在 404 且不留订单；`quantity=0` 400；商品不存在 → REJECTED 且原因写"商品不存在"、注册表里零 `FAILED` 行。
 - 集成 `OrderRejectedIT`（2）：库存 0 被拒绝且给出可读原因；超量下单不把库存扣成负数。
 - 集成 `InventoryRepositoryIT`（4）/ `UserRepositoryIT`（5）：仓储 SQL 在真库上的行为——`stock >= :quantity`
   条件真的挡住超扣、数量为 0/负数时库存不被反向加回、自增主键真的能取回、同名插入真的被唯一键挡住、查不到时返回空 Optional。
@@ -190,7 +211,7 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ## 8. 上生产前请自查
 
 - `event_publication` 会随业务量增长。`completion-mode: delete` 已配置为投递成功即删除；需要审计轨迹时改 `keep` 并配归档任务，别让它无限涨。
-- 失败事件目前靠重启或手动触发重投。生产建议接 `spring.modulith.events.republish-outstanding-events-on-restart=true`，或写一个定时任务扫 `status = 'FAILED'` 并告警。
+- 失败事件只应该由**技术**故障产生。业务失败（缺货、商品不存在、数量非法）已经在库存侧收口成结果事件，不会走到这条路上；剩下的 `FAILED` 才是要告警的，生产建议接 `spring.modulith.events.republish-outstanding-events-on-restart=true`，或写一个定时任务扫 `status = 'FAILED'` 并告警——`FAILED` 行数应该是 0，非 0 就是真有故障。
 - 事件表 DDL 目前靠 `spring.modulith.events.jdbc.schema-initialization` 启动时建。生产要关掉它，改由 Flyway/Liquibase 管；
   另外注意 Modulith 建的是大写表名 `EVENT_PUBLICATION`，Linux 上的 MySQL 表名大小写敏感，手写 SQL 时别写小写。
 - 监听器线程池是 Modulith 默认的。下单量大时要显式配 `TaskExecutor` 的队列容量，否则高峰会把事件堆在内存队列里。

@@ -40,8 +40,11 @@ public class OrderSettlementListener {
 
     @ApplicationModuleListener
     public void onStockShortage(StockShortageEvent event) {
-        String reason = "库存不足：商品 %d 需要 %d，可用 %d"
-                .formatted(event.productId(), event.requested(), event.available());
+        // 原因由库存模块给，订单侧只负责套上"商品/需要/可用"这几个可核对的数字。
+        // 老版本事件没有 cause，回落成"库存不足"，避免历史事件重投时写出 "null：商品 …"。
+        String cause = event.cause() == null || event.cause().isBlank() ? "库存不足" : event.cause();
+        String reason = "%s：商品 %d 需要 %d，可用 %d"
+                .formatted(cause, event.productId(), event.requested(), event.available());
         int updated = repository.settle(event.orderId(), OrderStatus.REJECTED, reason);
         if (updated == 0) {
             log.warn("订单 {} 不在 PENDING 状态，忽略库存不足事件", event.orderId());
