@@ -38,10 +38,10 @@ curl -sk "https://localhost:9527/template/getRequestParam?id=9"
 | `/okhttp/get/test?name=xx` | GET | 返回随机填充的 `User` |
 | `/okhttp/post/test/one` | POST | JSON body → `User` |
 | `/okhttp/post/test/two` | POST | 表单参数 |
-| `/okhttp/post/test/three` | POST | 裸文本流 |
+| `/okhttp/post/test/three` | POST | 裸文本流（上限 1 MiB，超了 413） |
 | `/okhttp/post/test/four` | POST | 多文件上传（`fileName` 字段） |
 | `/resource/classpath?location=client/ds.crt` | GET | `ClassPathResource` 读取 |
-| `/resource/loader?location=classpath:client/ds.crt` | GET | `ResourceLoader` 按前缀读取 |
+| `/resource/loader?location=classpath:client/ds.crt` | GET | `ResourceLoader` 按前缀读取，只放行 `classpath:` 与 `file:`（`file:` 同样受限在 `asura.resource.root` 之下） |
 | `/resource/file?path=pom.xml` | GET | `FileSystemResource` 读取，限定在 `asura.resource.root` 之下 |
 
 ## 4. 配置项
@@ -65,6 +65,15 @@ curl -sk "https://localhost:9527/template/getRequestParam?id=9"
 **超时不能省。** `RestTemplateConfig` 原来是 `new RestTemplateBuilder().build()`，读超时是"无限等"：下游 TCP 连上但一个字节不吐时，调用线程一直挂在 `socketRead0`，线程池被逐个占满，日志里什么都没有（请求还没返回）。现在连接 3 秒、读 10 秒，并且抽成 `RestTemplateConfig.build(connect, read)`，方便快慢接口各用一套。
 
 **读资源不能静默截断。** `ResourceService.read` 原来 `readNBytes(1 MiB)` 就算了：超过 1 MiB 的文件被截断，调用方拿到 HTTP 200 和一段"看起来完整"的内容。现在多读 1 个字节判超限，超了直接 400。
+
+**`ResourceLoader` 不能把 location 原样交给它。** 它对任意前缀都认：`file:/etc/passwd` 一条请求就绕开了
+`/resource/file` 的根目录牢笼，`http://169.254.169.254/...` 则是标准 SSRF（服务端替调用方访问内网）。
+现在做协议白名单：裸路径与 `classpath:` 走 classloader，`file:` 剥掉前缀后复用同一套越界 + 软链接检查，
+其它前缀直接 400。
+
+**裸流端点必须有长度上限。** `/okhttp/post/test/three` 原来 `is.transferTo(buffer)` 把请求体原样堆进内存，
+容器不会因为"很大"提前拒绝：一个 2 GB 的 POST 就能把堆吃穿。multipart 端点反而有 Spring 的
+`max-request-size` 兜着，裸流是最容易被漏掉的那个。现在多读 1 个字节判超限，超了 413。
 
 **越界检查要按真实路径。** 只做 `normalize()` + `startsWith(root)`，挡得住 `../../etc/passwd`，挡不住 `root/link -> /etc/passwd` 的软链接。现在再查一遍 `toRealPath()`；用 `NOFOLLOW_LINKS` 判存在性，成环/失效的链接会走到"无法解析真实路径"的 400，而不是被 `exists()` 的 `false` 静默放过。
 
@@ -96,17 +105,18 @@ curl -sk "https://localhost:9527/template/getRequestParam?id=9"
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-http-client -am test                                  # 56 条单元
-mvn -B -pl asura-http-client -am verify -Pintegration -DskipITs=false   # + 6 条集成
+mvn -B -pl asura-http-client -am test                                  # 62 条单元
+mvn -B -pl asura-http-client -am verify -Pintegration -DskipITs=false   # + 11 条集成
 ```
 
-行覆盖 176/176 = 100%，分支 42/42 = 100%。
+行覆盖 184/184 = 100%，分支 52/52 = 100%（指令 780/782：剩下 2 条是信任所有证书的 `checkServerTrusted`
+空实现，只在 IT 真握手时执行，单测覆盖口径里看不到）。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
-| `ResourceServiceTest` | 15 | 纯单元 | 三种读取方式、`../` 穿越、软链接越界、软链接指向根内（放行）、成环/失效链接、1 MiB 上限与边界、缺失资源、空参数、IO 失败映射 |
+| `ResourceServiceTest` | 19 | 纯单元 | 三种读取方式、`../` 穿越、软链接越界、软链接指向根内（放行）、成环/失效链接、1 MiB 上限与边界、缺失资源、空参数、IO 失败映射、**`file:` 越界被同一套检查拦下**、**`http:`/`ftp:` 协议被拒**、**裸路径按 classpath 处理**、`classpath:` 仍可读 |
 | `OkHttpClientUtilTest` | 9 | 纯单元 | 三个客户端的单例复用、超时、连接池参数（反射读 OkHttp 的私有字段）、SSL 工厂替换、空参数校验、`TrustManager` 结果校验 |
-| `JdControllerTest` | 8 | 纯单元 | 五种请求形态（查询参数、JSON、表单、裸流、多文件）、随机字段落在候选集内、缺参 400 |
+| `JdControllerTest` | 10 | 纯单元 | 五种请求形态（查询参数、JSON、表单、裸流、多文件）、随机字段落在候选集内、缺参 400、**裸流超 1 MiB 抛 413**、**刚好 1 MiB 放行** |
 | `TemplateControllerTest` | 5 | 纯单元 | GET 回显、缺参 400、**动词不匹配 405**、POST body 合并 |
 | `ResourceControllerTest` | 5 | 纯单元 | 三端点路由与默认值、非法参数 400、缺参 400、超限 400 |
 | `FileTest` | 5 | 纯单元 | 四种 `Resource` 读同一份证书 |
@@ -114,6 +124,7 @@ mvn -B -pl asura-http-client -am verify -Pintegration -DskipITs=false   # + 6 �
 | `RestTemplateConfigTest` | 2 | 纯单元 | 超时常量、构造出的模板带请求工厂与 JSON 转换器 |
 | `RestTemplateTest` | 3 | 集成 | `TestRestTemplate` 真打本应用的 `/template/*` |
 | `HttpClientIT` | 6 | 集成 | 真发请求：HTTP GET、**自签 HTTPS（并用默认客户端反向验证必然失败）**、OkHttp 读超时掐断、RestTemplate GET、RestTemplate 读超时、4xx → `HttpClientErrorException` |
+| `EndpointSafetyIT` | 5 | 集成 | 真容器上验：裸流 1 MiB+1 → **413**、刚好 1 MiB → 200、`/resource/loader?location=file:/etc/hosts` → **400 路径越界**、`http:` 前缀 → **400 不支持的协议**、`classpath:` 仍 200（`asura.http.enabled=false` 顺带验证附加端口能关） |
 
 `HttpClientIT` 用 WireMock 当桩服务（`org.wiremock:wiremock-standalone`，进程内 Jetty，不需要 Docker、不需要外网，自带一张自签证书正好对上本模块的场景）。用 standalone 版而不是 `org.wiremock:wiremock` 是为了零传递依赖，不把 Jetty 一整套塞进测试依赖树。
 
@@ -130,3 +141,10 @@ mvn -B -pl asura-http-client -am verify -Pintegration -DskipITs=false   # + 6 �
 - **双重检查锁必须有 `volatile`**。少了它，代码能跑、压测也可能过，但在多核 + JIT 重排下会漏出半构造实例。要么加 `volatile`，要么干脆用 `synchronized` 方法。
 - **`Files.exists(path)` 会吞掉 ELOOP/ENOENT 返回 `false`**。想判断"这个符号链接条目本身存在吗"必须用 `Files.exists(path, LinkOption.NOFOLLOW_LINKS)`，否则成环、失效的链接会被当成"文件不存在"，报错方向完全错。
 - **Spring 7 的 Jackson 转换器改名了**：`MappingJackson2HttpMessageConverter` → `JacksonJsonHttpMessageConverter`。测试里按实现类写死会红在名字上，按"有 JSON 转换器"断言更稳。
+- **`ResourceLoader.getResource(location)` 是"什么前缀都认"的**。它会把 `file:` 的绝对路径、`http:` 的远端地址
+  一并接住，于是"根目录越界检查"和"SSRF 防护"两个都得在调用它之前做。只做 `normalize()+startsWith` 的
+  `/resource/file` 是安全的，但只要旁边还有个把 location 直接透传的端点，整个牢笼就白建了。
+- **裸流参数没有容器级大小限制**。multipart 有 `spring.servlet.multipart.max-request-size`，
+  `InputStream` 参数什么都没有；`transferTo` 一下就是全量进堆。要么自己读固定长度，要么别暴露这种端点。
+- **`ResponseStatusException` 在 standalone MockMvc 里能映射成状态码，但 `InputStream` 参数绑不进去**，
+  所以"413 到底返回没返回"只能在真容器上断言（`EndpointSafetyIT`），单测直接调方法只够验异常类型。

@@ -16,6 +16,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Locale;
 
 /**
  * 资源读取的三种方式对照：classpath、ResourceLoader、文件系统。
@@ -54,15 +55,34 @@ public class ResourceService {
     }
 
     /**
-     * 用 {@link ResourceLoader} 读取，支持 {@code classpath:}、{@code file:}、{@code http:} 等前缀。
+     * 用 {@link ResourceLoader} 读取，只放行 {@code classpath:} 与 {@code file:}。
      *
-     * @param location 带前缀的资源定位串
+     * <p>为什么不能直接把 location 交给 {@link ResourceLoader}（它对任意前缀都认）：
+     * <ul>
+     *   <li>{@code file:/etc/passwd} 会绕过本类的根目录限制——{@code /resource/file} 花了大力气建的
+     *       越界牢笼，从这个端点一个请求就绕开了；</li>
+     *   <li>{@code http://169.254.169.254/...} 则是标准的 SSRF：服务端替调用方去访问内网地址，
+     *       把云上元数据、内网管理口暴露成"读资源"。</li>
+     * </ul>
+     * 所以这里做协议白名单：{@code file:} 和裸路径走同一套越界检查，其它前缀直接 400。
+     *
+     * @param location 带前缀的资源定位串，或相对 classpath 的裸路径
      */
     public String readFromResourceLoader(String location) {
         if (location == null || location.isBlank()) {
             throw new IllegalArgumentException("location 不能为空");
         }
-        return read(resourceLoader.getResource(location), location);
+        int colon = location.indexOf(':');
+        String scheme = colon < 0 ? "" : location.substring(0, colon).toLowerCase(Locale.ROOT);
+        if (scheme.isEmpty() || "classpath".equals(scheme)) {
+            return read(resourceLoader.getResource(location), location);
+        }
+        if ("file".equals(scheme)) {
+            // 剥掉 file: 之后复用同一套根目录检查，符号链接检查也一并复用
+            return read(new FileSystemResource(resolveWithinRoot(location.substring(colon + 1), "location")), location);
+        }
+        throw new IllegalArgumentException(
+                "不支持的资源协议：" + scheme + "（只允许 classpath: 与 file:，file: 限定在 " + resourceRoot + " 之下）");
     }
 
     /**
@@ -75,15 +95,25 @@ public class ResourceService {
      * @param relativePath 相对于允许根目录的路径
      */
     public String readFromFileSystem(String relativePath) {
-        if (relativePath == null || relativePath.isBlank()) {
-            throw new IllegalArgumentException("path 不能为空");
+        return read(new FileSystemResource(resolveWithinRoot(relativePath, "path")), relativePath);
+    }
+
+    /**
+     * 把入参解析成根目录之下的真实路径，越界（字面或符号链接）直接拒绝。
+     *
+     * @param path  相对路径，也接受落在根内的绝对路径
+     * @param label 入参在错误信息里的名字
+     */
+    private Path resolveWithinRoot(String path, String label) {
+        if (path == null || path.isBlank()) {
+            throw new IllegalArgumentException(label + " 不能为空");
         }
-        Path target = resourceRoot.resolve(relativePath).normalize();
+        Path target = resourceRoot.resolve(path).normalize();
         if (!target.startsWith(resourceRoot)) {
             throw new IllegalArgumentException("路径越界，只允许读取 " + resourceRoot + " 之下的文件");
         }
         rejectSymlinkEscape(target);
-        return read(new FileSystemResource(target), relativePath);
+        return target;
     }
 
     /**

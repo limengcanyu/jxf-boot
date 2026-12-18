@@ -463,7 +463,8 @@
   ⑥ **已付款订单不该有 `CANCEL` 出口**。"取消"和"退款"都通向终态，两条路并存时下游拿到 `CANCELLED` 分不清钱要不要退，
   删掉 `PAID→CANCELLED`，只保留 `CREATED→CANCELLED` 与 `PAID→REFUNDED`；
   ⑦ `create(orderNo=null)` 会在 `ConcurrentHashMap.putIfAbsent` 处 NPE（HTTP 层有 `@NotBlank`，public API 没有），服务端补空值校验。
-- `asura-http-client`：已整改完成（第二轮，1.3.0），56 条单元（行 176/176 = 100%，分支 42/42 = 100%）+ `HttpClientIT`(6)。
+- `asura-http-client`：已整改完成（第三轮，1.3.0），62 条单元（行 184/184 = 100%，分支 52/52 = 100%）
+  + `HttpClientIT`(6) + `EndpointSafetyIT`(5)。
   基线 38 条、行 163/166、分支 33/40，缺口全在 DCL 的内层判空（单线程不可达）、`main`、以及几处判空分支。
   这一轮的重点是"配置错不报错、只在运行时表现异常"，靠真发请求验证，顺带挖出四个真缺陷：
   ① `RestTemplateConfig` 只有 `new RestTemplateBuilder().build()`，读超时"无限等"——下游半死不活时线程池被挂满且日志空白。
@@ -474,6 +475,13 @@
   ④ `OkHttpClientUtil` 用的是没加 `volatile` 的双重检查锁——JMM 下会漏出半构造的 `OkHttpClient`。改成 `synchronized` 方法，
   顺带把不可达的内层判空分支消掉；`requireSingleX509TrustManager` 抽成独立方法，用坏输入直接测那条防御分支。
   另外 `TemplateController` 的 `@RequestMapping` 不限方法（`DELETE` 也返回 200），改成 `@GetMapping` / `@PostMapping` 后 405。
+  第三轮挖的是"输入就能打穿"的两处：① `/resource/loader?location=...` 把 location 原样交给 `ResourceLoader`，而它对前缀
+  全认——`file:/etc/passwd` 一个请求就绕开了 `/resource/file` 的根目录牢笼，`http://169.254.169.254/...` 则是标准 SSRF；
+  改为协议白名单（裸路径/`classpath:` 走 classloader，`file:` 剥前缀后复用同一套越界 + 软链接检查，其它 400）。
+  ② `/okhttp/post/test/three` 用 `is.transferTo(buffer)` 把请求体全量堆进内存，multipart 有 `max-request-size` 兜着，
+  裸流什么都没有——2 GB 的 POST 就能吃穿堆；改为 `readNBytes(上限+1)` 判超限，超了 413。
+  测试侧的教训：**`InputStream` 参数在 standalone MockMvc 里绑不进去**，413 是否真的落到 HTTP 上只能在真容器里断言，
+  所以新增 `EndpointSafetyIT`（`RANDOM_PORT` + `asura.http.enabled=false`，顺带验证附加端口能关）。
   测试侧新增 `HttpClientIT`（WireMock standalone，无传递依赖、不需要 Docker）：HTTP GET、自签 HTTPS（并用默认客户端反向断言必然失败，
   否则桩服务没走握手的假绿）、OkHttp/RestTemplate 读超时真掐断、4xx 映射。根 POM 的 dependencyManagement 加了 `wiremock-standalone`。
   顺手修掉 `OkHttpClientUtilTest` 里 `assertEquals(100, count + 100)` 这种恒等式断言，改成反射读连接池私有字段。

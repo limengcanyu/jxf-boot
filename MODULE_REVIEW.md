@@ -5183,6 +5183,29 @@ readiness 端点真的可访问且 UP。首跑是红的（注册后第一次检�
 踩坑：Boot 的 GraphQL 自动配置自己就注册了 `graphQlObservationInstrumentation`，新加的深度限制是第二个
 `Instrumentation` Bean，按类型注入单个会 `NoUniqueBeanDefinitionException`——断言必须写成"集合中存在这一条"。
 
+### 4.6.46 asura-http-client：一个端点绕过越界牢笼，一个端点把请求体全量吞进堆
+
+基线 56 条、行 176/176、分支 42/42。前两轮修的是"配错了不报错"（超时无限等、资源静默截断、软链接越界、缺 volatile 的 DCL），
+这一轮换角度：**哪些输入能把服务本身打穿**。
+
+1. **`/resource/loader` 把 location 原样交给 `ResourceLoader`，而它对任何前缀都认**。`file:/etc/passwd` 一个请求
+   就读出根目录外的文件——`/resource/file` 那套 `normalize()+startsWith+toRealPath` 的牢笼白建了；
+   `http://169.254.169.254/latest/meta-data/` 则是标准 SSRF：服务端拿自己的网络位置替调用方访问内网，
+   云上元数据、内网管理口一律变成"可读资源"。改成协议白名单：裸路径与 `classpath:` 走 classloader，
+   `file:` 剥掉前缀后复用同一套越界与软链接检查（`resolveWithinRoot` 抽出共用），其它前缀 400 并点名协议。
+2. **`/okhttp/post/test/three` 没有请求体上限**。`is.transferTo(buffer)` 把调用方发来的字节全量堆进
+   `ByteArrayOutputStream`，容器不会因为"很大"提前拒绝：一个 2 GB 的 POST 直接吃穿堆。同一模块里 multipart 端点
+   反而安全——Spring 的 `max-request-size` 兜着，裸流是最容易被漏掉的那一个。改成 `readNBytes(1 MiB + 1)` 判超限，
+   超了抛 `ResponseStatusException(413)`；刚好 1 MiB 放行，边界不能误杀。
+
+测试：`ResourceServiceTest` 15 → 19（`file:` 越界、`http:`/`ftp:` 被拒、裸路径按 classpath 处理、`classpath:` 仍可读）、
+`JdControllerTest` 8 → 10（超限 413、边界 1 MiB 放行）、新增 `EndpointSafetyIT` 5 条跑真容器：裸流 1 MiB+1 → 413、
+刚好 1 MiB → 200、`file:/etc/hosts` → 400、`http:` 前缀 → 400、`classpath:` 仍 200。
+最终 62 条、行 184/184、分支 52/52，IT 6 → 11 全绿（指令 780/782：剩 2 条是信任所有证书的 `checkServerTrusted`
+空实现，只有 IT 真握手时才执行）。
+踩坑：`InputStream` 参数在 standalone MockMvc 里绑不进去，`ResponseStatusException → 413` 只有真容器上才看得见，
+所以这轮必须新起一个 `RANDOM_PORT` 的 IT（顺带用 `asura.http.enabled=false` 验证附加端口能关掉）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

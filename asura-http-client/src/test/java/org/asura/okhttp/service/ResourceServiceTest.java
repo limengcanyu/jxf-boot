@@ -45,6 +45,45 @@ class ResourceServiceTest {
     }
 
     @Test
+    void resourceLoaderFilePrefixCannotEscapeRoot() throws IOException {
+        Path outside = Files.createTempFile("outside", ".txt");
+        Files.writeString(outside, "机密", StandardCharsets.UTF_8);
+        try {
+            // /resource/file 的越界牢笼不能从 /resource/loader 一个请求就绕开
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> service.readFromResourceLoader("file:" + outside));
+            assertTrue(e.getMessage().contains("路径越界"));
+        } finally {
+            Files.deleteIfExists(outside);
+        }
+    }
+
+    @Test
+    void resourceLoaderRejectsRemoteSchemes() {
+        // http: 前缀 = SSRF：服务端替调用方访问内网地址
+        for (String location : new String[]{"http://169.254.169.254/latest/meta-data/",
+                "HTTPS://example.com/a.txt", "ftp://example.com/a.txt"}) {
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> service.readFromResourceLoader(location));
+            assertTrue(e.getMessage().contains("不支持的资源协议"), location);
+        }
+    }
+
+    @Test
+    void resourceLoaderStillReadsClasspathPrefix() {
+        // 白名单不能把正常用法一起拦掉：classpath: 前缀必须照旧可读
+        assertTrue(service.readFromResourceLoader("classpath:client/ds.crt").contains("BEGIN CERTIFICATE"));
+    }
+
+    @Test
+    void resourceLoaderTreatsBareLocationAsClasspath() {
+        // 没有前缀时按 classpath 处理，不能当成文件系统绝对路径
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> service.readFromResourceLoader("/etc/passwd"));
+        assertTrue(e.getMessage().contains("资源不存在"));
+    }
+
+    @Test
     void readsFromFileSystemRelativeToRoot() {
         assertEquals("你好，资源", service.readFromFileSystem("hello.txt"));
         assertEquals("inner", service.readFromFileSystem("nested/inner.txt"));

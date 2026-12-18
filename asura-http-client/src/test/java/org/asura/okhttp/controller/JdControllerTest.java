@@ -98,6 +98,29 @@ class JdControllerTest {
     }
 
     @Test
+    @DisplayName("POST 裸文本流超过 1 MiB：413，不能把截断内容当正常结果返回")
+    void postThreeRejectsOversizedBody() {
+        byte[] oversized = new byte[JdController.MAX_RAW_BODY_BYTES + 1];
+        Arrays.fill(oversized, (byte) 'a');
+
+        org.springframework.web.server.ResponseStatusException e = org.junit.jupiter.api.Assertions.assertThrows(
+                org.springframework.web.server.ResponseStatusException.class,
+                () -> controller.postThree(new ByteArrayInputStream(oversized)));
+
+        assertThat(e.getStatusCode().value()).isEqualTo(413);
+    }
+
+    @Test
+    @DisplayName("POST 裸文本流刚好 1 MiB：放行（边界值不能误杀）")
+    void postThreeAcceptsBodyAtLimit() throws Exception {
+        byte[] atLimit = new byte[JdController.MAX_RAW_BODY_BYTES];
+        Arrays.fill(atLimit, (byte) 'a');
+
+        assertThat(controller.postThree(new ByteArrayInputStream(atLimit)))
+                .hasSize(JdController.MAX_RAW_BODY_BYTES);
+    }
+
+    @Test
     @DisplayName("POST 多文件：每个文件的元信息各占一段")
     void postFourDescribesEachFile() throws Exception {
         MockMultipartFile a = new MockMultipartFile("fileName", "a.txt", "text/plain", "abc".getBytes());
