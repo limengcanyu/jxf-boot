@@ -8,6 +8,7 @@ import org.asura.sse.domain.SseEvent;
 import org.asura.sse.exception.ClientNotFoundException;
 import org.asura.sse.service.SseBroadcaster.ConnectedPayload;
 import org.asura.sse.service.SseBroadcaster.PublishOutcome;
+import org.asura.sse.service.SseBroadcaster.ReplayGapPayload;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -22,6 +23,7 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
@@ -93,6 +95,30 @@ class SseBroadcasterTest {
         assertThat(payloads.get(0)).isInstanceOf(ConnectedPayload.class);
         assertThat(payloads.subList(1, 3)).containsExactly(new TestPayload("B"), new TestPayload("C"));
         assertThat(wireText(sent)).contains("id:2").contains("id:3").doesNotContain("id:1");
+        assertThat(wireText(sent)).as("没缺口就不要发缺口提示").doesNotContain("replay-gap");
+    }
+
+    @Test
+    @DisplayName("补发有缺口：先发一条 replay-gap 再补还能补的，不能装作补齐了")
+    void replayAnnouncesGapBeforeSendingWhatIsLeft() {
+        // 容量 10：发 12 条后缓冲只剩 3..12
+        for (int i = 0; i < 12; i++) {
+            broadcaster.publish("orders", "order-status", new TestPayload("E" + i));
+        }
+        SseEmitter emitter = new SseEmitter();
+        ClientConnection connection = ClientConnection.open("s-gap", "c-gap", "orders", emitter);
+        registry.add(connection);
+
+        int replayed = broadcaster.replay(connection, 1L);
+
+        assertThat(replayed).isEqualTo(10);
+        List<Object> payloads = payloads(sentData(emitter));
+        assertThat(payloads.get(0)).as("缺口提示必须排在最前面").isEqualTo(new ReplayGapPayload(1L, 3L));
+        assertThat(payloads).hasSize(11);
+        // 缺口提示本身不是事件流里的一条：不带 id，客户端不能把它当 Last-Event-ID 回带
+        String wire = wireText(sentData(emitter));
+        assertThat(wire).contains("event:replay-gap");
+        assertThat(wire).startsWith("event:replay-gap");
     }
 
     @Test
@@ -145,6 +171,31 @@ class SseBroadcasterTest {
         assertThat(received).hasSize(2);
         assertThat(received.get(0)).isInstanceOf(ConnectedPayload.class);
         assertThat(received.get(1)).isEqualTo(new TestPayload("A"));
+    }
+
+    @Test
+    @DisplayName("容器已经自己结束了请求：completeWithError 抛 IllegalStateException 属正常竞态，不能冒到发布方")
+    void abortToleratesAlreadyClosedRequest() {
+        SseEmitter original = broadcaster.connect("c1", "orders", null);
+        ExplodingErrorEmitter closed = new ExplodingErrorEmitter();
+        replaceEmitter(original, closed);
+
+        assertThatCode(() -> broadcaster.publish("orders", "order-status", new TestPayload("A")))
+                .doesNotThrowAnyException();
+        assertThat(registry.size()).isZero();
+    }
+
+    @Test
+    @DisplayName("发送失败：除摘表外还要结束异步请求（timeout=0 时否则永不释放）")
+    void sendFailureCompletesTheEmitter() {
+        SseEmitter original = broadcaster.connect("c1", "orders", null);
+        FailingEmitter broken = new FailingEmitter();
+        replaceEmitter(original, broken);
+
+        broadcaster.publish("orders", "order-status", new TestPayload("A"));
+
+        assertThat(registry.size()).isZero();
+        assertThat(broken.completedWithError()).as("必须让容器结束这条异步请求").isEqualTo(1);
     }
 
     @Test
@@ -212,11 +263,13 @@ class SseBroadcasterTest {
     void heartbeatCountsAliveAndDropsDead() {
         broadcaster.connect("c1", "orders", null);
         SseEmitter broken = broadcaster.connect("c2", "orders", null);
-        replaceEmitter(broken, new FailingEmitter());
+        FailingEmitter dead = new FailingEmitter();
+        replaceEmitter(broken, dead);
 
         assertThat(broadcaster.heartbeat()).as("只有一条写成功").isEqualTo(1);
         assertThat(registry.size()).isEqualTo(1);
         assertThat(registry.byClientId("c2")).isEmpty();
+        assertThat(dead.completedWithError()).as("心跳写失败同样要结束这条异步请求").isEqualTo(1);
     }
 
     @Test
@@ -331,9 +384,30 @@ class SseBroadcasterTest {
     /** 模拟写失败：客户端已经断开，socket 抛 IOException。 */
     static class FailingEmitter extends SseEmitter {
 
+        private int completedWithError;
+
         @Override
         public void send(SseEventBuilder builder) throws IOException {
             throw new IOException("Broken pipe");
+        }
+
+        /** 未初始化 handler 的 emitter 调父类实现会 NPE，这里只记录调用。 */
+        @Override
+        public void completeWithError(Throwable failure) {
+            completedWithError++;
+        }
+
+        int completedWithError() {
+            return completedWithError;
+        }
+    }
+
+    /** 写失败 + 容器已经自己结束了请求：completeWithError 抛 IllegalStateException。 */
+    static class ExplodingErrorEmitter extends FailingEmitter {
+
+        @Override
+        public void completeWithError(Throwable failure) {
+            throw new IllegalStateException("ResponseBodyEmitter has already completed");
         }
     }
 

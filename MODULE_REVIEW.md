@@ -5076,6 +5076,29 @@ IT 29 条全绿（三个真 MySQL 8.4 容器，`DataSourceInitializerIT` 起容�
 测试：单测 37 → 38（`MoneyTest` 加溢出用例），行 107/107、分支 34/34、方法 38/38 全 100%；
 IT 6 → 9（新增缺单价 400、`[null]` 400、404/405/415 各一条）。`README.md` §6 新增坑 ⑧–⑩、§7 同步数字与用例。
 
+### 4.6.42 asura-sse：连接断了却永不释放，补发少了也不吭声
+
+基线 70 条、270/270、54/54 已是满覆盖，所以本轮不看数字看语义，找到三处"测试都绿、线上会疼"的问题。
+
+1. **写失败只摘表、不结束异步请求**。`send`/`heartbeat` 的 catch 里只 `registry.remove`，Servlet 的异步请求
+   还挂在容器里等 `timeout`；而 `sse.timeout=0` 表示永不断开（README 自己支持的配置），那种情况下这就是
+   一条永不释放的死连接，连接数只增不减。改为摘表后调 `abort()` → `emitter.completeWithError(cause)`；
+   容器已自己结束时抛的 `IllegalStateException` 记 debug（正常竞态）。
+2. **断线补发的缺口不告知**。缓冲有容量上限，要的那段可能已被淘汰；原实现只补还能补的几条，
+   客户端会当成"中间没丢过"，状态账目悄悄错位。`EventReplayBuffer.after()` 的 javadoc 其实早就承诺
+   "用 truncated 标记"，实现一直缺。补 `firstId()` / `hasGap(lastEventId)`，`replay` 前若有缺口先发
+   `SseEvent(0L, null, "replay-gap", ReplayGapPayload(requestedFrom, oldestAvailable))` 并 `log.warn`。
+   **id 固定为 0**：`send` 里 `id>0` 才写 `id:` 行，客户端因此不会把它当 `Last-Event-ID` 回带。
+3. **心跳间隔为 0/负数让应用起不来**。`scheduleAtFixedRate` 对非正 period 抛 `IllegalArgumentException`，
+   在 `@PostConstruct` 阶段直接炸启动——配置写错一个数字，整个服务不可用。改为 `interval <= 0` 时
+   `log.warn` 并 return，不调度。
+
+测试：`SseBroadcasterTest` 16 → 19（失败要 `completeWithError`、容器已关闭的竞态不外溢、有缺口先发提示），
+`EventReplayBufferTest` 4 → 5（`hasGap` 识别已淘汰区间），`SseHeartbeatTest` 4 → 5（间隔 0 不炸启动），
+`SseStreamIT` 5 → 6（连发 60 条冲掉缓冲后带 `Last-Event-ID: 1` 重连，断言先收 `event:replay-gap`、
+`requestedFrom=1`/`oldestAvailable=11`、`id` 为 null，之后仍收得到能补的）。
+最终 75 条、292/292、66/66、方法 101/101，IT 14 条全绿。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

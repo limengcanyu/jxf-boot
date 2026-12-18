@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
@@ -91,6 +92,21 @@ class SseHeartbeatTest {
 
         sleep(200);
         assertThat(heartbeat.count()).isEqualTo(afterShutdown);
+    }
+
+    @Test
+    @DisplayName("心跳间隔为 0：只告警不调度，不能把应用启动搞崩")
+    void nonPositiveIntervalIsSkippedInsteadOfCrashingStartup() {
+        SseHeartbeat heartbeat = new SseHeartbeat(broadcaster, new SseProperties(
+                Duration.ofMinutes(5), Duration.ZERO, 10, List.of("*")));
+        try {
+            // scheduleAtFixedRate 对非正周期抛 IllegalArgumentException，@PostConstruct 里抛 = 应用起不来
+            assertThatCode(heartbeat::start).doesNotThrowAnyException();
+            sleep(150);
+            assertThat(heartbeat.count()).isZero();
+        } finally {
+            heartbeat.stop();
+        }
     }
 
     private static void sleep(long millis) {

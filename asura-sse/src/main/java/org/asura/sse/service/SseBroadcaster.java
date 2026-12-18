@@ -98,8 +98,19 @@ public class SseBroadcaster {
 
     /**
      * 断线补发。缓冲里已经不存在的部分补不回来——这是"尽力而为"，不是消息队列。
+     * <p>
+     * 断了太久、要的那一段已被淘汰时，先发一条 {@code replay-gap} 再补剩下的：
+     * 不告诉客户端的话，它会以为自己看到的是完整状态，静默错下去。
      */
     public int replay(ClientConnection connection, long lastEventId) {
+        if (replayBuffer.hasGap(lastEventId)) {
+            long oldest = replayBuffer.firstId();
+            log.warn("断线补发有缺口 sessionId={} lastEventId={} 缓冲最老={}，客户端需全量刷新",
+                    connection.sessionId(), lastEventId, oldest);
+            // id 保持 0：这条提示不属于事件流序号，不能被客户端当成 Last-Event-ID 回带
+            send(connection, new SseEvent(0L, null, "replay-gap",
+                    new ReplayGapPayload(lastEventId, oldest), java.time.Instant.now()));
+        }
         List<SseEvent> missed = replayBuffer.after(lastEventId).stream()
                 .filter(event -> connection.subscribedTo(event.channel()))
                 .toList();
@@ -153,8 +164,9 @@ public class SseBroadcaster {
                 connection.emitter().send(SseEmitter.event().comment("keep-alive"));
                 alive++;
             } catch (IOException | IllegalStateException ex) {
-                // 写失败就是连接已死，直接清掉，别等下一次超时
+                // 写失败就是连接已死：摘表 + 结束异步请求，两件事都得做
                 drop(connection.sessionId(), "heartbeat failed");
+                abort(connection, ex);
             }
         }
         return alive;
@@ -176,7 +188,24 @@ public class SseBroadcaster {
         } catch (IOException | IllegalStateException ex) {
             log.debug("发送失败，注销连接 sessionId={} 原因={}", connection.sessionId(), ex.getMessage());
             drop(connection.sessionId(), "send failed");
+            abort(connection, ex);
             return false;
+        }
+    }
+
+    /**
+     * 写失败后结束这条连接。
+     * <p>
+     * 只从注册表摘掉是不够的：Servlet 的异步请求还挂在容器里，要等到 {@code timeout} 才回收——
+     * 而 {@code timeout=0} 表示永不断开（README 里明确支持这个配置），那种情况下这就是一条永不释放的死连接。
+     * {@code completeWithError} 让容器立刻结束它，也顺带触发 {@code onError}。
+     */
+    private void abort(ClientConnection connection, Exception cause) {
+        try {
+            connection.emitter().completeWithError(cause);
+        } catch (IllegalStateException ex) {
+            // 容器已经自己结束了这条请求，属正常竞态
+            log.debug("结束连接时状态已失效 sessionId={}", connection.sessionId());
         }
     }
 
@@ -203,6 +232,15 @@ public class SseBroadcaster {
      * 欢迎事件的数据体。
      */
     public record ConnectedPayload(String sessionId, String clientId, long heartbeatMillis) {
+    }
+
+    /**
+     * 补发有缺口时的提示。
+     *
+     * @param requestedFrom   客户端带来的 {@code Last-Event-ID}
+     * @param oldestAvailable 缓冲里还能补到的最老事件 id；两者之间的事件已经丢了
+     */
+    public record ReplayGapPayload(long requestedFrom, long oldestAvailable) {
     }
 
     /**

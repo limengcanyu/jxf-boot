@@ -129,6 +129,14 @@ curl -s localhost:8103/api/events/stats
    所以建连后立刻发一条 `connected` 事件，比"等业务事件再说"体验好得多。
 10. **`EventSource` 不能自定义请求头**。要带 token 只能走 cookie、查询参数，或改用 `fetch` + 流式读取。
     后者会失去自动重连，得自己实现。
+11. **写失败只从注册表摘掉是不够的**。Servlet 的异步请求还挂在容器里，要等 `timeout` 才回收；
+    而 `timeout=0`（永不过期，第 8 条支持这个配置）意味着这条死连接**永远**不释放。
+    正确做法是摘表之后立刻 `emitter.completeWithError(cause)`，让容器结束请求（顺带触发 `onError`）。
+    容器已经自己结束时它会抛 `IllegalStateException`，属正常竞态，吞掉记 debug 即可。
+12. **补发"补不齐"必须说出来**。缓冲有上限，要的那段可能已被淘汰；如果只补还剩下的几条，
+    客户端会以为中间没丢过，账目就悄悄错位了。有缺口时先发一条 `event:replay-gap`、
+    带上 `requestedFrom` / `oldestAvailable`，并且**不带 `id`**（否则浏览器会把它当 Last-Event-ID 回带），
+    客户端收到后做一次全量刷新即可。
 
 ## 5. 断线补发是怎么工作的
 
@@ -150,27 +158,38 @@ curl -N -H 'Last-Event-ID: 1' 'localhost:8103/api/events/replay-demo?channel=ord
 # 只会重放 id:2 之后的事件，不会重复 id:1
 ```
 
-`SseStreamIT.replayMissedEventsOnReconnect` 把这段流程做成了自动测试。
+有缺口时（要的 id 已被淘汰）不装作补齐，先发一条提示再补剩下的：
+
+```
+event: replay-gap
+data: {"requestedFrom":1,"oldestAvailable":11}
+```
+
+这条提示本身不带 `id`——它不属于事件流，客户端不能用它回带 `Last-Event-ID`。
+
+`SseStreamIT.replayMissedEventsOnReconnect` 与 `SseStreamIT.replayAnnouncesGapWhenBufferOverflowed`
+把这两条路径都做成了自动测试。
 
 ## 6. 测试
 
 ```bash
-mvn -B -pl asura-sse -am test                       # 70 条单元
-mvn -B -pl asura-sse -am verify -Pintegration        # + 13 条集成（5 真流 + 8 HTTP）
+mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 75 条单元
+mvn -B -pl asura-sse -am verify -Pintegration                                           # + 14 条集成（6 真流 + 8 HTTP）
 ```
 
-行覆盖 **270/270 = 100%**，分支 **54/54 = 100%**（`verify -Pcoverage`）。
+行覆盖 **292/292 = 100%**，分支 **66/66 = 100%**，方法 **101/101**，类 **27/27**（`verify -Pcoverage`）。
+本模块不需要 Docker：集成测试起真实 Tomcat、用 JDK `HttpClient` 读真流。
 
 单元：
 
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `SseBroadcasterTest` | 16 | 建连接/欢迎事件、按频道过滤、`Last-Event-ID` 补发、发送失败即注销、**补发时通道已断返回 0**、**type 为 null/空白时不写 event 行**、订阅退订、主动断开、心跳、三个回调与重复注销 |
+| `SseBroadcasterTest` | 19 | 建连接/欢迎事件、按频道过滤、`Last-Event-ID` 补发、发送失败即注销、**发送/心跳失败都要 `completeWithError`**、**容器已关闭时的 `IllegalStateException` 不外溢**、**有缺口先发 `replay-gap`**、**补发时通道已断返回 0**、**type 为 null/空白时不写 event 行**、订阅退订、主动断开、心跳、三个回调与重复注销 |
 | `ConnectionRegistryTest` | 5 | 注销幂等、频道过滤精确、一个 client 多连接（多标签页） |
 | `OrderEventServiceTest` | 5 | 订单状态流转与不存在时的 404 语义 |
-| `EventReplayBufferTest` | 4 | id 单调递增、容量满淘汰最旧、`after(id)` 严格取之后、清空归零 |
+| `EventReplayBufferTest` | 5 | id 单调递增、容量满淘汰最旧、`after(id)` 严格取之后、清空归零、**`hasGap` 识别已淘汰区间** |
 | `ClientConnectionTest` | 4 | `open` 时 blank channel 不入集合、`subscribedTo` 对 null/blank 视为全局 |
-| `SseHeartbeatTest` | 4 | 定时执行、异常不终止调度、`count()` 计数、`stop()` 后可重启容器 |
+| `SseHeartbeatTest` | 5 | 定时执行、异常不终止调度、`count()` 计数、`stop()` 后可重启容器、**间隔 ≤ 0 时只告警不调度（否则应用起不来）** |
 | `SsePropertiesTest` | 4 | 四个字段缺省兜底（5 分钟 / 15 秒 / 100 / `*`） |
 | `SseConfigTest` | 2 | `SseProperties` 绑定与 CORS 配置 |
 | `SseControllerTest` | 4 | 订阅、退订、断开的返回体 |
@@ -184,8 +203,8 @@ mvn -B -pl asura-sse -am verify -Pintegration        # + 13 条集成（5 真流
 
 集成（随机端口，不需要 Docker）：
 
-- `SseStreamIT`（5 条）：JDK `HttpClient` 读真流。`connected` 事件、业务推送带 id 与结构化 data、
-  未订阅频道收不到、心跳按间隔到达、**`Last-Event-ID` 重连补发**。
+- `SseStreamIT`（6 条）：JDK `HttpClient` 读真流。`connected` 事件、业务推送带 id 与结构化 data、
+  未订阅频道收不到、心跳按间隔到达、**`Last-Event-ID` 重连补发**、**缓冲溢出后重连先收 `replay-gap` 再收剩余**。
 - `SseApiIT`（8 条）：统计、订单查询、404（订单/客户端）、`delivered=0` 时事件仍进缓冲、
   枚举写错 400、缺字段 400 带 `errors`、断开离线客户端幂等。
 

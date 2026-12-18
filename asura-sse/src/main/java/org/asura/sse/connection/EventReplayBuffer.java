@@ -43,10 +43,29 @@ public class EventReplayBuffer {
 
     /**
      * 取 {@code lastEventId} 之后的事件（不含）。id 小于当前缓冲最老的一条时，只能返回现有全部——
-     * 调用方应当知道这中间有缺口，响应里用 {@code truncated} 标记。
+     * 调用方应当先用 {@link #hasGap(long)} 判断缺口，缺了就在补发前发一条"缺口"提示，
+     * 让客户端知道要全量刷新，而不是以为补齐了。
      */
     public synchronized List<SseEvent> after(long lastEventId) {
         return buffer.stream().filter(event -> event.id() > lastEventId).toList();
+    }
+
+    /** 缓冲里最老的事件 id，空缓冲返回 0。 */
+    public synchronized long firstId() {
+        return buffer.isEmpty() ? 0L : buffer.getFirst().id();
+    }
+
+    /**
+     * 客户端要的下一条（{@code lastEventId + 1}）是否已经被淘汰。
+     * <p>
+     * 首次连接（{@code lastEventId <= 0}）或缓冲为空时都没有"缺口"可言：
+     * 前者本来就不要补发，后者没有可补的，也不该谎报丢失。
+     */
+    public synchronized boolean hasGap(long lastEventId) {
+        if (lastEventId <= 0 || buffer.isEmpty()) {
+            return false;
+        }
+        return lastEventId < buffer.getFirst().id() - 1;
     }
 
     public synchronized int size() {

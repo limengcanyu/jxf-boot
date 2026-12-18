@@ -44,6 +44,13 @@ public class SseHeartbeat {
     @jakarta.annotation.PostConstruct
     public void start() {
         long interval = properties.heartbeatInterval().toMillis();
+        if (interval <= 0) {
+            // scheduleAtFixedRate 对非正周期直接抛 IllegalArgumentException，那会让整个应用起不来。
+            // 配置写错（比如 sse.heartbeat-interval=0s）该是一条明确的告警，而不是一条看不懂的启动栈。
+            log.warn("心跳间隔为 {}（非正数），不调度心跳；中间层会按空闲超时掐断长连接，请检查 sse.heartbeat-interval",
+                    properties.heartbeatInterval());
+            return;
+        }
         scheduler.scheduleAtFixedRate(this::beat, interval, interval, TimeUnit.MILLISECONDS);
         log.info("SSE 心跳已启动，间隔 {}ms", interval);
     }

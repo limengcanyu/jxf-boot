@@ -541,9 +541,11 @@
   完全没走过（把 `&&` 写成 `||` 照样"短密钥被拒"，感受不到区别），补了 24/32 字节密钥的加解密往返；
   另外补 `aes-key`/`order-no-prefix` 为 **null**（不是空白）、`maskIdCard(null)` 三条，
   以及启动类的 `@EnableConfigurationProperties` 存在性 + `main` 委托。
-- `asura-sse`：已整改完成（第二轮，1.3.0），70 条单元（行覆盖 270/270 = 100%，分支 54/54 = 100%）+ 13 条集成（无容器，随机端口 + JDK `HttpClient` 读真流）。
-  这一轮补的是 `SseBroadcaster` 两个"出错才走"的分支：**补发时通道已断**（`replay` 返回 0 并注销，不把异常抛给请求线程）
-  与 **type 为 null/空白时不写 `event:` 空行**（只写 id 和 data）。另外把 `main` 用 `mockStatic` + `same(args)` 钉住。
+- `asura-sse`：已整改完成（第三轮，1.3.0），75 条单元（行覆盖 292/292 = 100%，分支 66/66 = 100%，方法 101/101）+ 14 条集成（无容器，随机端口 + JDK `HttpClient` 读真流）。
+  第一轮补 `SseBroadcaster` 两个"出错才走"的分支（补发时通道已断返回 0；type 为 null/空白不写 `event:` 空行）；
+  本轮修三处语义缺陷：**写失败只摘表不结束异步请求**（`timeout=0` 时死连接永不释放，改 `completeWithError`）、
+  **补发缺口不告知**（缓冲淘汰后只补剩下的，客户端以为没丢过 → 新增 `replay-gap` 事件，且不带 `id`）、
+  **`heartbeat-interval<=0` 让应用起不来**（`scheduleAtFixedRate` 抛 `IllegalArgumentException` 炸 `@PostConstruct`）。
 - `asura-consul`：已整改完成（第二轮，1.3.0），10 条单元（行覆盖 6/6 = 100%，无分支）+ 4 条集成（Testcontainers 起 `hashicorp/consul:1.20`）。
   这一轮补的是**配置类"静默失效"**：`application.yml` 用 SnakeYAML 读原文再断言 ——
   `spring.config.import` 必须是 `consul:`（写成 `consul:localhost:8500` 之后 `spring.cloud.consul.host/port` 全线不生效）、

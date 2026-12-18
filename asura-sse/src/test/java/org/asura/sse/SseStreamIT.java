@@ -1,5 +1,6 @@
 package org.asura.sse;
 
+import org.asura.sse.domain.OrderStatus;
 import org.asura.sse.service.OrderEventService;
 import org.asura.sse.connection.ConnectionRegistry;
 import org.asura.sse.connection.EventReplayBuffer;
@@ -130,6 +131,28 @@ class SseStreamIT {
 
             assertThat(replayed.id()).isEqualTo(String.valueOf(lastSeen + 1));
             assertThat(replayed.data()).contains("\"status\":\"SHIPPED\"");
+        }
+    }
+
+    @Test
+    @DisplayName("断太久：要的那一段已被淘汰，先收到 replay-gap 再收剩下的，客户端才知道要全量刷新")
+    void replayAnnouncesGapWhenBufferOverflowed() throws Exception {
+        // 缓冲 50：连发 60 条后只剩 11..60，最老的是 11
+        for (int i = 0; i < 60; i++) {
+            orderEventService.updateStatus("ORD-1", OrderStatus.PAID, "gap-" + i);
+        }
+
+        try (SseTestClient client = SseTestClient.open(port, "c-gap", 1L, CHANNEL)) {
+            client.awaitBlock(block -> "connected".equals(block.event()), Duration.ofSeconds(5));
+
+            SseTestClient.Block gap = client.awaitBlock(
+                    block -> "replay-gap".equals(block.event()), Duration.ofSeconds(5));
+
+            assertThat(gap.data()).contains("\"requestedFrom\":1").contains("\"oldestAvailable\":11");
+            assertThat(gap.id()).as("缺口提示不是事件流里的一条，不能带 id").isNull();
+            // 缺口之后仍会把还能补的补上，客户端不必整页刷新到底
+            assertThat(client.awaitBlock(block -> "order-status".equals(block.event()), Duration.ofSeconds(5)))
+                    .isNotNull();
         }
     }
 

@@ -60,6 +60,26 @@ class EventReplayBufferTest {
     }
 
     @Test
+    @DisplayName("hasGap：只有缓冲最老之前才算缺口，首次连接与空缓冲都不算")
+    void hasGapDetectsEvictedRange() {
+        EventReplayBuffer buffer = buffer(3);
+        assertThat(buffer.hasGap(0)).as("首次连接没有 Last-Event-ID").isFalse();
+        assertThat(buffer.firstId()).isZero();
+
+        for (int i = 0; i < 5; i++) {
+            buffer.next("orders", "order-status", i);
+        }
+
+        assertThat(buffer.firstId()).as("只剩 3、4、5").isEqualTo(3L);
+        assertThat(buffer.hasGap(2)).as("要的是 3，缓冲里还有，没缺口").isFalse();
+        assertThat(buffer.hasGap(1)).as("要的是 2，已经被淘汰").isTrue();
+        assertThat(buffer.hasGap(5)).as("已经追平").isFalse();
+
+        buffer.clear();
+        assertThat(buffer.hasGap(1)).as("空缓冲没有可补的，也不该谎报缺口").isFalse();
+    }
+
+    @Test
     @DisplayName("清空后序号归零，缓存里没有残留")
     void clearResetsEverything() {
         EventReplayBuffer buffer = buffer(10);
