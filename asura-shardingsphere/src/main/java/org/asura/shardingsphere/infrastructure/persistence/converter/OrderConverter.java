@@ -17,7 +17,24 @@ public final class OrderConverter {
             return null;
         }
         return new Order(entity.getOrderId(), entity.getUserId(), entity.getOrderNo(), entity.getAmount(),
-                OrderStatus.valueOf(entity.getStatus()), entity.getCreatedAt());
+                statusOf(entity), entity.getCreatedAt());
+    }
+
+    /**
+     * 库里的 status 是自由文本（分片/加密都会原样往返），脏值不能直接 {@code valueOf}：
+     * 那样抛出来的只有一句 {@code No enum constant}，看不出是哪条订单；null 更是直接 NPE。
+     * 包成带 id 与原始取值的异常，排障时能直接定位到行。
+     */
+    private static OrderStatus statusOf(OrderEntity entity) {
+        String raw = entity.getStatus();
+        if (raw == null) {
+            throw new IllegalStateException("订单 " + entity.getOrderId() + " 的状态为空");
+        }
+        try {
+            return OrderStatus.valueOf(raw);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("订单 " + entity.getOrderId() + " 的状态非法：" + raw, e);
+        }
     }
 
     public static OrderEntity toEntity(Order order) {

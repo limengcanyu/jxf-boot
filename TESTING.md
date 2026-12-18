@@ -1010,7 +1010,20 @@
   两个库行数都不变——但这只说明"异常能回滚"，提交阶段的两库先后 commit 仍是风险，注释里写清楚了没开 XA。
   坑：`BlockAttackInnerInterceptor` 抛的是 `MybatisSystemException` 包着 `MybatisPlusException`，
   文案为 `Failed to process, Error SQL: ...`，断言别去匹配 `Prohibition`（第一版就是这么红的）。
-- `asura-shardingsphere`：已整改完成，16 个单元类 120 条 + 7 个 IT 类 26 条（MySQL 8.4 + Testcontainers），可作为"同一份代码跑多套分片规则"的参考样例。
+- `asura-shardingsphere`：已整改完成（第二轮，1.3.0），139 条单元（行 513/513 = 100%，分支 116/116 = 100%，方法 230/230）+ 7 个 IT 类 26 条（MySQL 8.4 + Testcontainers），可作为"同一份代码跑多套分片规则"的参考样例。
+  基线 120 条、行 476/499、分支 98/110、方法 222/227，缺口全在"必须连库"的地方：`PhysicalDataSourceRegistry.build`
+  的成功路径、`initSchema` 的建表 / 回退 / 失败三条路、`listTables` 的 SQL 失败兜底、装配类两个 bean 方法。
+  补测靠两个缝：`create(properties, poolFactory)`（生产传 `PhysicalDataSourceRegistry::build`）让单测塞 mock 池，
+  `mockStatic(YamlShardingSphereDataSourceFactory)` 断言 `databaseName` 被配置覆盖。
+  本轮三处真缺陷：① `initSchema` 只 `catch (SQLException)`，脚本里的 DDL 写错时 `ScriptUtils` 抛的是 `ScriptException`
+  （RuntimeException），异常绕过包装直接冒到启动流程，日志里只剩一句语法错、看不出库名与脚本；
+  ② `schemaLocation.replace(".sql", "-" + name + ".sql")` 会把路径里所有 `.sql` 都替换，目录名含 `.sql` 时生成不存在路径，
+  而"脚本不存在"会静默回退到共享脚本 → 分库规格下两库都建了全套表；改成只替换结尾一段；
+  ③ `PhysicalDataSourceRegistry.countRows` 把表名直接拼进 `SELECT COUNT(*) FROM`，方法又是 public，入口补
+  `^[A-Za-z0-9_]{1,64}$` 白名单。另外 `PageResult.pages()` 里 `size == 0` 的分支在构造器已保证 `size >= 1` 之后永远不成立，删掉。
+  踩坑：`DruidDataSource#getConnection()` 返回 `DruidPooledConnection`（协变），用 `java.sql.Connection` 打桩编译不过；
+  Druid `initialSize=0` 时 `init()` 只校验参数不建连接，所以"建池参数落没落地"这条单测不需要真库；
+  `ScriptUtils` 走 `getMoreResults()/getUpdateCount()` 判断结果集，mock 不打桩会死循环（`getUpdateCount()` 要 -1）。
   它的特殊之处是**一个模块里住着五种运行时形态**，所以每个 IT 类用 `@ActiveProfiles` 换规格名、用
   `@TestPropertySource` 换 H2 库名与 `asura.sharding.database-name`——只换 profile 不换库名会撞上下文缓存，
   七个测试类挤在同一个 JVM 里还会撞 ShardingSphere 的逻辑库名（memory repository 是静态单例，所以库名做成了配置项）。

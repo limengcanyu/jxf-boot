@@ -23,6 +23,13 @@ class CustomerTest {
     }
 
     @Test
+    void rejectsNullName() {
+        assertThatThrownBy(() -> Customer.create(null, "13800001234"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("姓名");
+    }
+
+    @Test
     void rejectsMobileThatIsNotElevenDigits() {
         assertThatThrownBy(() -> Customer.create("张三", "1380000123"))
                 .isInstanceOf(IllegalArgumentException.class)

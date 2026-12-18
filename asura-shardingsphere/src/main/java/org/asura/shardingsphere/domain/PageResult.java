@@ -16,7 +16,10 @@ public record PageResult<T>(List<T> records, long total, long current, long size
         }
     }
 
+    /**
+     * 总页数。size 在构造时已保证 ≥ 1，不需要再判 0。
+     */
     public long pages() {
-        return size == 0 ? 0 : (total + size - 1) / size;
+        return (total + size - 1) / size;
     }
 }

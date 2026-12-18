@@ -4902,6 +4902,39 @@ IT 29 条全绿（三个真 MySQL 8.4 容器，`DataSourceInitializerIT` 起容�
 `TenantAdminIT` 6、`TenantLimitIT` 1，真 MySQL 8.4）。测试改动：`service/TenantAdminServiceTest` +1（坏租户只让该行计数为 -1）、
 `tenant/TenantFilterTest` +1（前缀相似的业务路由不被放过），并把"跳过路径"用例扩到 5 条 URI。
 
+### 4.6.36 asura-shardingsphere：写错的 DDL 绕过异常包装，`.sql` 目录名把分库脚本顶掉
+
+这是全仓主代码最多的一块（57 个类），也是唯一"生产能不能起来"取决于一段 SQL 脚本的模块。
+基线 120 条、行 476/499、分支 98/110，缺口全在必须连库的路径上；本轮先把测试补到满格（靠两个注入缝），
+再顺着"启动时建库建表"这条链找出三处真缺陷。
+
+- **只 `catch (SQLException)` 接不住写错的 DDL（真实缺陷，已修）**。`PhysicalDataSourceRegistry.initSchema`
+  包的是 `ScriptUtils.executeSqlScript`，但脚本里某条 DDL 语法错/表名写错时，Spring 抛的是
+  `ScriptException`（`RuntimeException`），不是 `SQLException`。结果是异常绕过这里的包装直接冒到
+  `ApplicationRunner`：容器起来、日志里只有一句"语法错"，**既没有库名也没有脚本路径**，排查只能靠猜是哪套 profile 的哪个文件。
+  现在同时接 `ScriptException`，消息里带 `${库名} + ${实际执行的脚本路径}`。
+- **`schema.sql` 派生成 `schema-<ds>.sql` 不能用 `String.replace`（真实缺陷，已修）**。
+  分库规格要靠 `schema-ds_0.sql` / `schema-ds_1.sql` 把 `t_customer` 只建在 ds_0。原实现
+  `schemaLocation.replace(".sql", "-" + name + ".sql")` 替换的是**所有** `.sql`，而 `ClassPathResource.exists()`
+  为 false 时会**静默回退**到共享脚本——于是两个库都被建了全套表，症状是 `/api/shards/info` 里冒出一张
+  "本库不该有"的表，且没有任何日志。现在只替换结尾那一段（非 `.sql` 结尾时退化为追加后缀），并把解析出的路径打进日志与异常。
+- **`countRows` 把表名直接拼进 SQL，方法却是 public（已加固）**。`SELECT COUNT(*) FROM ` + table 是唯一无法用占位符的写法，
+  眼下调用方只传元数据里的表名，但 `PhysicalDataSourceRegistry` 是公共类，入口补 `^[A-Za-z0-9_]{1,64}$` 白名单，
+  不指望上层永远传干净的标识符。
+- **`PageResult.pages()` 的死分支（已删）**。构造器已保证 `size >= 1`，`size == 0 ? 0 :` 永远不成立，
+  留着既误导读者又把分支覆盖率定格在 98/110 里的一个坑。
+- **`OrderConverter` 的 `status` 裸 `valueOf`（已修）**。分片/加密层的列值会原样往返，库里出现未知状态时抛的是
+  只带枚举名的 `No enum constant`，`null` 更是 NPE——都看不出是哪条订单。改成带 id 与原始取值的 `IllegalStateException`。
+
+为了在不连库的前提下把这些分支测到，加了两处注入：`PhysicalDataSourceRegistry.create(properties, poolFactory)`
+（生产路径永远传 `::build`，单测塞 mock 池覆盖"建表失败要把已建好的池全关掉"），以及
+`dataSource` bean 用 `mockStatic(YamlShardingSphereDataSourceFactory)` 断言规则里的 `databaseName`
+确实被 `asura.sharding.database-name` 覆盖。
+
+结果：单测 120 → 139，行 513/513、分支 116/116、方法 230/230，全部 100%；IT 26 条全绿（7 个上下文、MySQL 8.4）。
+测试改动：`PhysicalDataSourceRegistryTest` 9 → 17、`ShardingDataSourceConfigurationTest` 2 → 4、
+`OrderConverterTest` 3 → 5、`ShardingPropertiesTest` 5 → 6，`OrderTest`/`OrderItemTest`/`CustomerTest` 各补 null 入参。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

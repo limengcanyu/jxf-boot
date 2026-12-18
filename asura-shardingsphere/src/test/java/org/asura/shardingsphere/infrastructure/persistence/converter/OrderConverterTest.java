@@ -9,6 +9,7 @@ import org.asura.shardingsphere.infrastructure.persistence.entity.OrderEntity;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 订单互转：id / 金额 / 状态字符串在两层之间不丢。
@@ -42,6 +43,36 @@ class OrderConverterTest {
         assertThat(entity.getOrderId()).isEqualTo(5L);
         assertThat(entity.getStatus()).isEqualTo("CANCELLED");
         assertThat(entity.getAmount()).isEqualByComparingTo("1.11");
+    }
+
+    @Test
+    void rejectsUnknownStatusWithRowContext() {
+        OrderEntity entity = new OrderEntity();
+        entity.setOrderId(42L);
+        entity.setUserId(3L);
+        entity.setOrderNo("SO-42");
+        entity.setAmount(BigDecimal.TEN);
+        entity.setStatus("REFUNDED");
+
+        // 裸 valueOf 抛出来的只有 No enum constant，看不出是哪条订单
+        assertThatThrownBy(() -> OrderConverter.toDomain(entity))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("42")
+                .hasMessageContaining("REFUNDED");
+    }
+
+    @Test
+    void rejectsNullStatusWithRowContext() {
+        OrderEntity entity = new OrderEntity();
+        entity.setOrderId(43L);
+        entity.setUserId(3L);
+        entity.setOrderNo("SO-43");
+        entity.setAmount(BigDecimal.TEN);
+
+        assertThatThrownBy(() -> OrderConverter.toDomain(entity))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("43")
+                .hasMessageContaining("状态为空");
     }
 
     @Test

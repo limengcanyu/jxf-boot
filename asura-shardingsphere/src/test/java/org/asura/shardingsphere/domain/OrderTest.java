@@ -31,6 +31,19 @@ class OrderTest {
     }
 
     @Test
+    void rejectsNullFieldsExplicitly() {
+        assertThatThrownBy(() -> Order.create(null, 1L, BigDecimal.ONE))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("订单号");
+        assertThatThrownBy(() -> Order.create("SO-6", null, BigDecimal.ONE))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("用户 ID");
+        assertThatThrownBy(() -> Order.create("SO-7", 1L, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("金额");
+    }
+
+    @Test
     void rejectsNonPositiveUserAndAmount() {
         assertThatThrownBy(() -> Order.create("SO-2", 0L, BigDecimal.ONE))
                 .isInstanceOf(IllegalArgumentException.class)

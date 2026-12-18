@@ -160,13 +160,25 @@ Hikari 的 `jdbcUrl` 直接让 `StorageUnit` NPE。
     报 `TableNotFoundException` 而不是"记录不存在"。查不存在的记录请用**范围内的 id**。
 11. **雪花 ID 的末位不可控**：MyBatis-Plus 的 sequence 带抖动，同一毫秒内连续 4 条可能全落一张表
     （实测出现过 0:4）。拿它断言"两张表都被写满"会随机红；要断言分布就用可控的分片键（`user_id`）。
-12. **`target/classes` 里的旧 `logback.xml` 不清 `target` 仍会被打进 jar**。原模块的 `logback.xml` 依赖
+12. **只 `catch (SQLException)` 接不住写错的 DDL**。`ScriptUtils.executeSqlScript` 在脚本里的 SQL 报错时抛的是
+    `ScriptException`（RuntimeException），不是 `SQLException`——异常会绕过 `initSchema` 直接冒到启动流程，
+    日志里只剩一句"语法错"，看不出是哪个库、哪个脚本。现在同时接 `ScriptException` 并在消息里带上库名与脚本路径。
+13. **`schema.sql` 换成 `schema-<ds>.sql` 不能用 `String.replace`**。`replace(".sql", ...)` 会把路径里**所有**
+    `.sql` 都换掉，目录名恰好含 `.sql` 时会得到一个不存在的路径；而"脚本不存在"是会静默回退到共享脚本的，
+    症状是分库规格下两个库都建了全套表（`/api/shards/info` 里冒出一张本库不该有的表）。现在只替换结尾那一段。
+14. **表名拼进 SQL 的地方要留白名单**。`SELECT COUNT(*) FROM ` + table 里的标识符没有占位符可用，
+    `PhysicalDataSourceRegistry.countRows` 是 public 的，不能假设调用方只会传元数据里的表名，
+    入口用 `^[A-Za-z0-9_]{1,64}$` 挡住半句 SQL。
+15. **`DruidDataSource#getConnection()` 的返回类型是 `DruidPooledConnection`**。单测里用 `java.sql.Connection` 打桩
+    直接编译不过（协变返回类型），得用 `DruidPooledConnection`。另外 `initialSize=0` 时 Druid 只校验参数不建连接，
+    所以"建池参数是否正确"这条单测不需要真库。
+16. **`target/classes` 里的旧 `logback.xml` 不清 `target` 仍会被打进 jar**。原模块的 `logback.xml` 依赖
     SkyWalking 的 `GRPCLogClientAppender`，删依赖不删文件，启动就 `ClassNotFoundException`。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（120 条，不启 Spring、不连库）
+# 单元测试（139 条，不启 Spring、不连库）
 #   领域/异常/转换器/仓储/服务/三个控制器 + ShardController / 配置 / 两个加密算法 / main
 mvn -B -pl asura-shardingsphere -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
@@ -175,6 +187,11 @@ mvn -B -pl asura-shardingsphere -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTe
 #   ReadWriteSplittingIT 3 / ReadWriteSplittingRoutingIT 1 / EncryptColumnIT 3 / OrderApiIT 7
 mvn -B -pl asura-shardingsphere -am verify -Pintegration
 ```
+
+单测行覆盖 **513/513 = 100%**，分支 **116/116 = 100%**，方法 **230/230 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
+两处需要"不连库也能测"的地方靠注入：`PhysicalDataSourceRegistry.create(properties, poolFactory)` 让单测塞 mock 池，
+`ShardingDataSourceConfiguration.dataSource` 用 `mockStatic(YamlShardingSphereDataSourceFactory)` 断言规则里的
+`databaseName` 确实被配置值替换。
 
 同一个 JVM 里跑 7 个集成测试类，会起 7 个 Spring 上下文，各自用不同的 `database-name` 与不同的 MySQL 库名，
 互不干扰。行数断言一律用"前后差值"，因为它们共享同一个容器实例。

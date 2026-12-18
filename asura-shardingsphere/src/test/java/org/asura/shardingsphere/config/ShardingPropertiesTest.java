@@ -28,6 +28,18 @@ class ShardingPropertiesTest {
     }
 
     @Test
+    void blankExplicitPathsFallBackToDerivedOnes() {
+        ShardingProperties properties = new ShardingProperties();
+        properties.setRuleSet("encrypt");
+        properties.setRules("  ");
+        properties.setSchema("");
+
+        // 配置中心里留了空串最容易发生：空白等同于没配，不能拼出 "sharding/encrypt/"
+        assertThat(properties.getRules()).isEqualTo("sharding/encrypt/rules.yaml");
+        assertThat(properties.getSchema()).isEqualTo("sharding/encrypt/schema.sql");
+    }
+
+    @Test
     void explicitPathsWinOverDerivedOnes() {
         ShardingProperties properties = new ShardingProperties();
         properties.setRuleSet("sharding-databases");

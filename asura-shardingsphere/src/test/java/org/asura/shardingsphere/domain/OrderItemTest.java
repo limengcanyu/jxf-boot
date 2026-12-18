@@ -33,6 +33,20 @@ class OrderItemTest {
     }
 
     @Test
+    void rejectsNullUserId() {
+        assertThatThrownBy(() -> OrderItem.create(1L, null, "键盘", 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("用户 ID");
+    }
+
+    @Test
+    void rejectsNullProductName() {
+        assertThatThrownBy(() -> OrderItem.create(1L, 2L, null, 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("商品名");
+    }
+
+    @Test
     void rejectsBlankProductName() {
         assertThatThrownBy(() -> OrderItem.create(1L, 2L, " ", 1))
                 .isInstanceOf(IllegalArgumentException.class)
