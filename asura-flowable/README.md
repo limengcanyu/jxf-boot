@@ -76,7 +76,7 @@ java -jar asura-flowable/target/asura-flowable-1.3.0-SNAPSHOT.jar
 | GET | `/api/tasks/{id}` | 任务详情（候选组） |
 | PUT | `/api/tasks/{id}/claim`、`/unclaim` | 签收 / 取消签收 |
 | POST | `/api/tasks/{id}/complete` | 审批，`action` 取 `approve` / `reject` |
-| PUT | `/api/tasks/{id}/delegate`、`/assign` | 委派 / 转办 |
+| PUT | `/api/tasks/{id}/delegate`、`/assign`、`/resolve` | 委派 / 转办 / 被委派人交回（委派中的任务只能交回，不能直接完成） |
 | GET | `/api/process-definitions?key=` | 定义分页查询 |
 | GET | `/api/process-definitions/{id}` | 定义详情 |
 | POST | `/api/process-definitions` | 部署 BPMN（先解析再落库） |
@@ -150,14 +150,36 @@ curl -s -o leave.png localhost:8098/api/process-instances/<id>/diagram
 10. **流程变量名必须和网关条件对上。** 审批接口按 action 写 `approved`，BPMN 网关条件也得是
    `${approved == true}`；两边名字不一致时，引擎报 `Unknown property used in expression`，
    而且是在"完成上一步任务"时抛出，容易误判成任务接口的问题。
+11. **委派中的任务不能 `complete`，只能 `resolve`。** Flowable 对 `DelegationState.PENDING` 的任务
+   直接抛 `FlowableException: A delegated task cannot be completed, but should be resolved instead.`，
+   只有 `taskService.resolveTask` 能把任务交回委派人（`owner`）。原来只暴露了 `delegate` 没有 `resolve`，
+   任务一委派就卡死。注意 `resolveTask` 对不在委派中的任务会把 `assignee` 清成 `owner(null)`（变成无人签收），
+   所以 `resolve` 前先判 `delegationState == PENDING`，否则 409 `TASK_NOT_DELEGATED`；
+   `complete` 前也先判 `PENDING`，给 409 `TASK_DELEGATED` 并提示走 `resolve`。
+12. **写意见和完成任务必须在一个事务里。** Flowable 的每个命令默认各自一个事务（`SpringTransactionInterceptor`），
+   不加 `@Transactional` 时 `addComment` 先提交、`complete` 失败（实例挂起、被委派……）后意见留在
+   `ACT_HI_COMMENT` 里：用户看到"审批失败"点重试，历史里却已经躺了一条意见。`complete`/`delegate`/`resolve`
+   都标了 `@Transactional`，失败一起回滚。IT `failedCompleteRollsBackComment` 专门钉这条。
+13. **不是所有 `FlowableException` 都是"已被签收"。** 只有 `FlowableTaskAlreadyClaimedException` 子类才是
+   并发抢单（409 `TASK_ALREADY_CLAIMED`）；实例挂起时 `claim` 抛的是普通 `FlowableException`，
+   以前跟抢单共用一个 catch，报成"任务已被签收"，用户以为换个人重签就行。现在拆开，其它情况回 409 `TASK_NOT_OPERABLE`。
+14. **已结束实例的图不能 404。** `instanceDiagram` 只查 `RuntimeService` 的话，流程一结束详情页的图就报
+   "流程实例不存在"，和 `get`（能查历史）自相矛盾。现在查不到运行实例就落历史表取定义 id，出不带高亮的定义图。
+15. **未知路径 / 405 / 415 会被兜底成 500。** Spring 6.1+ 里未知路径抛 `NoResourceFoundException`，
+   不显式接住就落到 `@ExceptionHandler(Exception.class)` → 500，调用方当服务故障重试。补了
+   404 `API_NOT_FOUND`、405 `METHOD_NOT_ALLOWED`、415 `UNSUPPORTED_MEDIA_TYPE` 三个分支。
+16. **分页 offset 的 int 溢出。** `(page - 1) * size` 在 `page=Integer.MAX_VALUE` 时溢出成负数，
+   引擎拿到负的 `listPage(offset, count)` 抛异常 → 500；改 long 计算后夹到 `Integer.MAX_VALUE`，退化成空页。
+17. **delegate 里别把流程变量直接强转 String。** 发起时 `variables` 里的 `applicant` 可能是数字或对象，
+   `(String) execution.getVariable("applicant")` 会在归档节点抛 `ClassCastException`，审批最后一步 500。
 
 ## 5. 测试
 
 ```bash
-# 单元测试（120 条，无 Spring 上下文、秒级）
+# 单元测试（137 条，无 Spring 上下文、秒级）
 mvn -B -pl asura-flowable -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（16 条，完整上下文 + Testcontainers MySQL 8.4，约 2 分钟）
+# 集成测试（21 条，完整上下文 + Testcontainers MySQL 8.4，约 2 分钟）
 # IT 归 failsafe 管，必须在 integration profile 下 verify 才会执行
 mvn -B -pl asura-flowable -am -DskipTests install
 mvn -B -pl asura-flowable -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pcoverage,integration
@@ -166,18 +188,20 @@ mvn -B -pl asura-flowable -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false 
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-单测行覆盖 **634/634 = 100%、分支 150/150 = 100%**。集成测试不需要本机 MySQL，Testcontainers 自己起库。
+单测行覆盖 **675/675 = 100%、分支 160/160 = 100%、方法 165/165 = 100%**。集成测试不需要本机 MySQL，Testcontainers 自己起库。
 两个 IT 类**共用一个库 `it_flowable`**，每个类结束 `@DirtiesContext(AFTER_CLASS)` 关上下文：一类一库时
 第二个类起来会再跑一遍建库与 schema 探测，加上两套 Flowable 引擎各 30 张 `ACT_*` 表、各一个连接池，
 在这台还跑着其它容器的机器上实测会把 MySQL 掐掉（`Communications link failure` → `Connection refused`，
 HTTP 用例每条卡 30 秒后 500）。`reuseForks=false` 只作用于 surefire（单测），管不到 failsafe 里的 IT，
 不要拿它当隔离手段。
 
-- `PageResultTest`（5 条）：分页换算、first/last、参数越界；`WorkflowViewConverterTest` 覆盖状态映射与 businessKey 回退。
+- `PageResultTest`（6 条）：分页换算、first/last、参数越界、超大页码不溢出；`WorkflowViewConverterTest` 覆盖状态映射与 businessKey 回退。
 - `TaskActionTest`（2 条）：动作码解析，未知码返回空。
-- `FlowableProcessIT`（10 条）：全流程通过、经理驳回、意见落库、候选组、结束实例可查、
-  人工终止、流程图片、挂起后不可发起、分页越界。断言落在业务结果上（轨迹、变量、状态），不是"没抛异常"。
-- `ProcessApiIT`（6 条）：201 + Location、400 校验错误体、404 错误码、分页越界、图片 Content-Type。
+- `FlowableProcessIT`（14 条）：全流程通过、经理驳回、意见落库、候选组、结束实例可查、
+  人工终止、流程图片（含已结束实例的图）、挂起后不可发起、分页越界；以及三条只有真引擎才暴露的：
+  审批失败意见回滚、挂起实例下签收不误报"已被签收"、委派 → 409 → 交回 → 委派人完成。
+  断言落在业务结果上（轨迹、变量、状态），不是"没抛异常"。
+- `ProcessApiIT`（7 条）：201 + Location、400 校验错误体、404/未知路径错误码、分页越界、图片 Content-Type。
 
 流程是同步推进的（`flowable.async-executor-activate: false`），测试不需要 `Thread.sleep`。
 

@@ -23,8 +23,14 @@ public record PageResult<T>(
                 page <= 1, page >= totalPages);
     }
 
+    /**
+     * 页码换偏移量。用 long 算完再夹回 int：
+     * {@code page=Integer.MAX_VALUE, size=100} 时 int 乘法溢出成负数，
+     * 引擎拿到负的 firstResult 会抛异常，接口莫名其妙 500——其实只是页码离谱，该返回空页。
+     */
     public static int offset(int page, int size) {
-        return (page - 1) * size;
+        long offset = ((long) page - 1) * size;
+        return (int) Math.min(Math.max(offset, 0), Integer.MAX_VALUE);
     }
 
     /** 分页参数校验：页码从 1 开始，单页上限 100 条，防止一次拉全表。 */

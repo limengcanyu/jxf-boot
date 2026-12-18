@@ -887,15 +887,24 @@
   ④**声明式 Repository 的方法一定要在 IT 里真跑一次**。`findByCategory`、`findByPriceBetween`、`@Query` 里的
   DSL 都是"接口里写着、编译期没人管"的东西：字段名写错、`?0` 占位符写错，单测全绿、上线才发现。
   `ProductSearchIT.repositoryMethodsActuallyWork` 就是为此存在，顺带把"区间是闭区间"也钉住了（`99` 必须命中）。
-- `asura-flowable`：已整改完成，120 条单元（行 634/634 = 100%、分支 150/150 = 100%）+
-  `FlowableProcessIT`（10 条行为）+ `ProcessApiIT`（6 条 HTTP，`@SpringBootTest` + `@AutoConfigureMockMvc` 全上下文），
+- `asura-flowable`：已整改完成（第二轮），137 条单元（行 675/675 = 100%、分支 160/160 = 100%、方法 165/165 = 100%）+
+  `FlowableProcessIT`（14 条行为）+ `ProcessApiIT`（7 条 HTTP，`@SpringBootTest` + `@AutoConfigureMockMvc` 全上下文），
   可作为"流程行为测试"与"不要用 `@WebMvcTest` 切片"的参考样例：真实 MySQL 由 Testcontainers 提供；
   断言落在轨迹（`HistoricActivityInstance`）、变量、实例状态上；HTTP 层只测状态码、错误码和错误体，
   切片测试缺 Jackson/引擎时会退化成 mock 自证。两个 IT 类共用一个库 `it_flowable` + `@DirtiesContext(AFTER_CLASS)`：
   一类一库时第二个上下文会重跑建库与 schema 探测，叠加两套引擎各 30 张 `ACT_*` 表，实测会把 MySQL 掐掉
   （`Communications link failure` → `Connection refused`）；`reuseForks=false` 只在 surefire 生效，管不了 IT。
   引擎异常要自己翻：`FlowableObjectNotFoundException`（查到了但已被别人处理）→ 404，
-  其它 `FlowableException`（实例挂起时 `complete`）→ 409，只有 `FlowableTaskAlreadyClaimedException` 才是 409 抢单冲突。
+  其它 `FlowableException`（实例挂起时 `complete`/`claim`）→ 409 `TASK_NOT_OPERABLE`，
+  只有 `FlowableTaskAlreadyClaimedException` 才是 409 `TASK_ALREADY_CLAIMED`；
+  委派中的任务（`DelegationState.PENDING`）`complete` 前直接判 409 `TASK_DELEGATED`，交回走 `/resolve`，
+  非委派任务 resolve 判 409 `TASK_NOT_DELEGATED`。
+  三条只有真引擎/真事务才暴露、mock 永远测不绿的语义，都在 `FlowableProcessIT` 里：
+  `failedCompleteRollsBackComment`（`@Transactional` 让 addComment 随 complete 一起回滚，否则留下孤儿意见）、
+  `claimOnSuspendedInstanceIsNotAlreadyClaimed`（挂起实例下签收不是抢单冲突）、
+  `delegatedTaskMustBeResolvedBeforeComplete`（委派 → 409 → resolve 回委派人 → 委派人完成，Flowable 8 拒绝完成 PENDING 任务）。
+  未覆盖分支里最典型的是 `TaskQueryRequest.claimed()` 为 null 的情况：true/false 都测了，非空请求 + null 这个组合不会调用
+  `taskAssigned`/`taskUnassigned`，漏了就缺一半分支。
 - `asura-statemachine`：已整改完成，`OrderTest`/`OrderStatusTest`/`OrderViewTest`（5 条单元）+
   `OrderApiIT`（9 条 HTTP 行为），可作为"状态机回归测试"的参考样例：核心用例是 `stateSurvivesAcrossRequests`
   ——每个请求都会重新 `acquire` 状态机，若 `restore()` 是空实现，第二次 `PAY` 会被接受，这条立刻红；

@@ -1,6 +1,7 @@
 package org.asura.flowable;
 
 import org.asura.flowable.domain.ProcessStatus;
+import org.asura.flowable.exception.WorkflowException;
 import org.asura.flowable.service.ProcessDefinitionService;
 import org.asura.flowable.service.ProcessDiagramService;
 import org.asura.flowable.service.ProcessHistoryService;
@@ -205,6 +206,80 @@ class FlowableProcessIT extends AbstractFlowableIT {
         assertThatThrownBy(() -> processDefinitionService.query(PROCESS_KEY, 1, 101))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("size");
+    }
+
+    @Test
+    @DisplayName("审批失败时意见跟着回滚：挂起状态下 complete 409，不留下孤儿意见")
+    void failedCompleteRollsBackComment() {
+        ProcessInstanceView instance = start(newKey());
+        TaskView task = firstTask(instance.processInstanceId());
+        taskService.claim(task.taskId(), "approver");
+
+        processInstanceService.suspend(instance.processInstanceId());
+        try {
+            assertThatThrownBy(() -> workflowTaskService.complete(task.taskId(),
+                    new CompleteTaskRequest("approve", "同意", null)))
+                    .isInstanceOf(WorkflowException.class)
+                    .satisfies(e -> assertThat(((WorkflowException) e).getCode()).isEqualTo("TASK_NOT_OPERABLE"));
+        } finally {
+            processInstanceService.activate(instance.processInstanceId());
+        }
+
+        assertThat(taskService.getProcessInstanceComments(instance.processInstanceId())).isEmpty();
+        assertThat(firstTask(instance.processInstanceId()).taskId()).isEqualTo(task.taskId());
+    }
+
+    @Test
+    @DisplayName("挂起实例下签收：409 TASK_NOT_OPERABLE，不是「已被签收」")
+    void claimOnSuspendedInstanceIsNotAlreadyClaimed() {
+        ProcessInstanceView instance = start(newKey());
+        TaskView task = firstTask(instance.processInstanceId());
+        processInstanceService.suspend(instance.processInstanceId());
+        try {
+            assertThatThrownBy(() -> workflowTaskService.claim(task.taskId(), "alice"))
+                    .isInstanceOf(WorkflowException.class)
+                    .satisfies(e -> assertThat(((WorkflowException) e).getCode()).isEqualTo("TASK_NOT_OPERABLE"));
+        } finally {
+            processInstanceService.activate(instance.processInstanceId());
+        }
+    }
+
+    @Test
+    @DisplayName("委派后不能直接完成：先签收 → 委派给 bob → 409 TASK_DELEGATED → 交回 → 委派人完成")
+    void delegatedTaskMustBeResolvedBeforeComplete() {
+        ProcessInstanceView instance = start(newKey());
+        TaskView task = firstTask(instance.processInstanceId());
+        workflowTaskService.claim(task.taskId(), "alice");
+        workflowTaskService.delegate(task.taskId(), "bob", "帮我看看");
+
+        assertThatThrownBy(() -> workflowTaskService.complete(task.taskId(),
+                new CompleteTaskRequest("approve", "同意", null)))
+                .isInstanceOf(WorkflowException.class)
+                .satisfies(e -> assertThat(((WorkflowException) e).getCode()).isEqualTo("TASK_DELEGATED"));
+        assertThat(workflowTaskService.get(task.taskId()).assignee()).isEqualTo("bob");
+
+        workflowTaskService.resolve(task.taskId(), "看过了，可以批");
+
+        TaskView returned = workflowTaskService.get(task.taskId());
+        assertThat(returned.assignee()).isEqualTo("alice");
+
+        workflowTaskService.complete(task.taskId(), new CompleteTaskRequest("approve", "同意", null));
+
+        assertThat(processHistoryService.tasks(instance.processInstanceId()))
+                .extracting(TaskHistoryView::taskKey)
+                .contains("managerApprovalTask", "hrApprovalTask");
+    }
+
+    @Test
+    @DisplayName("流程结束后实例图仍能生成，不再 404")
+    void completedInstanceDiagramStillRenders() {
+        ProcessInstanceView instance = start(newKey());
+        rejectFirstTask(instance.processInstanceId(), "不同意");
+
+        byte[] png = processDiagramService.instanceDiagram(instance.processInstanceId());
+
+        assertThat(png).hasSizeGreaterThan(100);
+        assertThat(png[0] & 0xFF).isEqualTo(0x89);
     }
 
     private ProcessInstanceView start(String businessKey) {

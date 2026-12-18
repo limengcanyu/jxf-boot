@@ -5,12 +5,17 @@ import org.asura.flowable.exception.WorkflowException;
 import org.asura.flowable.web.exception.ApiExceptionHandler;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.BindingResult;
 import org.springframework.validation.ObjectError;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.List;
 import java.util.Map;
@@ -65,5 +70,38 @@ class ApiExceptionHandlerTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(response.getBody().getProperties().get("code")).isEqualTo("PROCESS_ALREADY_FINISHED");
+    }
+
+    @Test
+    @DisplayName("路径写错是 404 API_NOT_FOUND，不是 500")
+    void unknownPathIs404() {
+        ResponseEntity<ProblemDetail> response = handler.handleNoResource(
+                new NoResourceFoundException(HttpMethod.GET, "No static resource", "/api/nope"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody().getProperties().get("code")).isEqualTo("API_NOT_FOUND");
+        assertThat(response.getBody().getDetail()).contains("/api/nope");
+    }
+
+    @Test
+    @DisplayName("HTTP 方法不支持是 405，不是 500")
+    void methodNotSupportedIs405() {
+        ResponseEntity<ProblemDetail> response = handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("DELETE"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(response.getBody().getProperties().get("code")).isEqualTo("METHOD_NOT_ALLOWED");
+        assertThat(response.getBody().getDetail()).contains("DELETE");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不支持是 415，不是 500")
+    void mediaTypeNotSupportedIs415() {
+        ResponseEntity<ProblemDetail> response = handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException(MediaType.TEXT_PLAIN, List.of()));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(response.getBody().getProperties().get("code")).isEqualTo("UNSUPPORTED_MEDIA_TYPE");
+        assertThat(response.getBody().getDetail()).contains("text/plain");
     }
 }

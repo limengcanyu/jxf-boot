@@ -10,7 +10,9 @@ import org.asura.flowable.web.dto.TaskQueryRequest;
 import org.asura.flowable.web.dto.TaskView;
 import org.flowable.common.engine.api.FlowableException;
 import org.flowable.common.engine.api.FlowableObjectNotFoundException;
+import org.flowable.common.engine.api.FlowableTaskAlreadyClaimedException;
 import org.flowable.engine.TaskService;
+import org.flowable.task.api.DelegationState;
 import org.flowable.task.api.Task;
 import org.flowable.task.api.TaskQuery;
 import org.junit.jupiter.api.BeforeEach;
@@ -169,7 +171,7 @@ class WorkflowTaskServiceTest {
     void claimConflictBecomes409() {
         Task t = task("t1", "pi-1");
         when(query.singleResult()).thenReturn(t);
-        org.mockito.Mockito.doThrow(new FlowableException("already claimed"))
+        org.mockito.Mockito.doThrow(new FlowableTaskAlreadyClaimedException("t1", "bob"))
                 .when(taskService).claim("t1", "alice");
 
         assertThatThrownBy(() -> service.claim("t1", "alice"))
@@ -402,5 +404,110 @@ class WorkflowTaskServiceTest {
         assertThatThrownBy(() -> service.delegate("t-1", "bob", "我来处理"))
                 .isInstanceOf(WorkflowException.class)
                 .satisfies(e -> assertThat(((WorkflowException) e).getStatus().value()).isEqualTo(409));
+    }
+
+    @Test
+    @DisplayName("签收被挂起实例下的任务：409 TASK_NOT_OPERABLE，不能报成「已被签收」")
+    void claimSuspendedInstanceIsNotReportedAsAlreadyClaimed() {
+        Task t = task("t-1", "pi-1");
+        when(query.singleResult()).thenReturn(t);
+        org.mockito.Mockito.doThrow(new FlowableException(
+                        "Cannot claim task t-1: the task is part of a suspended process instance"))
+                .when(taskService).claim("t-1", "alice");
+
+        assertThatThrownBy(() -> service.claim("t-1", "alice"))
+                .isInstanceOf(WorkflowException.class)
+                .satisfies(e -> {
+                    WorkflowException ex = (WorkflowException) e;
+                    assertThat(ex.getCode()).isEqualTo("TASK_NOT_OPERABLE");
+                    assertThat(ex.getStatus().value()).isEqualTo(409);
+                });
+    }
+
+    @Test
+    @DisplayName("被委派未交回的任务不能直接完成：409 TASK_DELEGATED，不写意见也不碰引擎")
+    void completeDelegatedTaskIsConflict() {
+        Task t = task("t-1", "pi-1");
+        when(t.getDelegationState()).thenReturn(DelegationState.PENDING);
+        when(t.getAssignee()).thenReturn("bob");
+        when(query.singleResult()).thenReturn(t);
+
+        assertThatThrownBy(() -> service.complete("t-1", new CompleteTaskRequest("approve", "同意", null)))
+                .isInstanceOf(WorkflowException.class)
+                .satisfies(e -> {
+                    WorkflowException ex = (WorkflowException) e;
+                    assertThat(ex.getCode()).isEqualTo("TASK_DELEGATED");
+                    assertThat(ex.getStatus().value()).isEqualTo(409);
+                    assertThat(ex.getMessage()).contains("bob");
+                });
+        verify(taskService, never()).addComment(anyString(), anyString(), anyString());
+        verify(taskService, never()).complete(anyString(), org.mockito.ArgumentMatchers.<Map<String, Object>>any());
+    }
+
+    @Test
+    @DisplayName("被委派人交回：resolveTask + 带前缀意见")
+    void resolveReturnsTaskToOwner() {
+        Task t = task("t1", "pi-1");
+        when(t.getDelegationState()).thenReturn(DelegationState.PENDING);
+        when(query.singleResult()).thenReturn(t);
+
+        service.resolve("t1", "同意");
+
+        verify(taskService).resolveTask("t1");
+        verify(taskService).addComment("t1", "pi-1", "委派处理: 同意");
+    }
+
+    @Test
+    @DisplayName("交回没有意见时不写 comment")
+    void resolveWithoutComment() {
+        Task t = task("t1", "pi-1");
+        when(t.getDelegationState()).thenReturn(DelegationState.PENDING);
+        when(query.singleResult()).thenReturn(t);
+
+        service.resolve("t1", null);
+
+        verify(taskService).resolveTask("t1");
+        verify(taskService, never()).addComment(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("非委派中的任务不能 resolve：409 TASK_NOT_DELEGATED")
+    void resolveNonDelegatedIsConflict() {
+        Task t = task("t1", "pi-1");
+        when(query.singleResult()).thenReturn(t);
+
+        assertThatThrownBy(() -> service.resolve("t1", null))
+                .isInstanceOf(WorkflowException.class)
+                .satisfies(e -> assertThat(((WorkflowException) e).getCode()).isEqualTo("TASK_NOT_DELEGATED"));
+        verify(taskService, never()).resolveTask(anyString());
+    }
+
+    @Test
+    @DisplayName("resolve 时任务已被处理：404；实例挂起：409")
+    void resolveFailuresTranslated() {
+        Task t = task("t-1", "pi-1");
+        when(t.getDelegationState()).thenReturn(DelegationState.PENDING);
+        when(query.singleResult()).thenReturn(t);
+        org.mockito.Mockito.doThrow(new FlowableObjectNotFoundException("task t-1 doesn't exist", Task.class))
+                .when(taskService).resolveTask("t-1");
+        assertThatThrownBy(() -> service.resolve("t-1", null)).isInstanceOf(TaskNotFoundException.class);
+
+        org.mockito.Mockito.doThrow(new FlowableException("process instance is suspended"))
+                .when(taskService).resolveTask("t-1");
+        assertThatThrownBy(() -> service.resolve("t-1", null))
+                .isInstanceOf(WorkflowException.class)
+                .satisfies(e -> assertThat(((WorkflowException) e).getCode()).isEqualTo("TASK_NOT_OPERABLE"));
+    }
+
+    @Test
+    @DisplayName("请求非空但 claimed=null：两个签收过滤都不加")
+    void queryWithNullClaimedSkipsBothFilters() {
+        when(query.count()).thenReturn(0L);
+        when(query.listPage(anyInt(), anyInt())).thenReturn(List.of());
+
+        service.query(new TaskQueryRequest("审批", null, null, null, null, null, null, null, null), 1, 10);
+
+        verify(query, never()).taskAssigned();
+        verify(query, never()).taskUnassigned();
     }
 }

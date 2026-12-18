@@ -164,6 +164,35 @@ class FlowableWebApiTest {
         verify(taskService).assign("t1", "bob");
     }
 
+
+    @Test
+    @DisplayName("被委派人交回任务：204，可选意见透传给服务层")
+    void resolveEndpointPassesComment() throws Exception {
+        mvc.perform(put("/api/tasks/t1/resolve").param("comment", "同意，交回"))
+                .andExpect(status().isNoContent());
+        verify(taskService).resolve("t1", "同意，交回");
+
+        mvc.perform(put("/api/tasks/t1/resolve"))
+                .andExpect(status().isNoContent());
+        verify(taskService).resolve("t1", null);
+    }
+
+    @Test
+    @DisplayName("路径写错是 404 API_NOT_FOUND，不能变成 500")
+    void unknownPathIs404() throws Exception {
+        mvc.perform(get("/api/no-such-endpoint"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("API_NOT_FOUND"));
+    }
+
+    @Test
+    @DisplayName("HTTP 方法不支持是 405，不能变成 500")
+    void wrongMethodIs405() throws Exception {
+        mvc.perform(delete("/api/tasks/query"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.code").value("METHOD_NOT_ALLOWED"));
+    }
+
     @Test
     @DisplayName("签收缺 assignee 是 400（缺必需参数），不会进到服务层")
     void claimWithoutAssigneeIs400() throws Exception {

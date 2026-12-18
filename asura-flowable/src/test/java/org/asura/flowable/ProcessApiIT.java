@@ -127,4 +127,13 @@ class ProcessApiIT extends AbstractFlowableIT {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("TASK_NOT_FOUND"));
     }
+
+    @Test
+    @DisplayName("未知路径：404 API_NOT_FOUND，不能落成 500")
+    void unknownPathIs404() throws Exception {
+        mockMvc.perform(get("/api/no-such-endpoint"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.code").value("API_NOT_FOUND"));
+    }
 }

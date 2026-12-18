@@ -6,9 +6,11 @@ import org.asura.flowable.exception.ProcessInstanceNotFoundException;
 import org.asura.flowable.exception.WorkflowException;
 import org.flowable.bpmn.model.BpmnModel;
 import org.flowable.engine.ProcessEngine;
+import org.flowable.engine.HistoryService;
 import org.flowable.engine.ProcessEngineConfiguration;
 import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
+import org.flowable.engine.history.HistoricProcessInstance;
 import org.flowable.engine.repository.ProcessDefinition;
 import org.flowable.engine.runtime.ProcessInstance;
 import org.flowable.image.ProcessDiagramGenerator;
@@ -36,15 +38,18 @@ public class ProcessDiagramService {
 
     private final RepositoryService repositoryService;
     private final RuntimeService runtimeService;
+    private final HistoryService historyService;
     private final ProcessEngine processEngine;
     private final FlowableProperties properties;
 
     public ProcessDiagramService(RepositoryService repositoryService,
                                  RuntimeService runtimeService,
+                                 HistoryService historyService,
                                  ProcessEngine processEngine,
                                  FlowableProperties properties) {
         this.repositoryService = repositoryService;
         this.runtimeService = runtimeService;
+        this.historyService = historyService;
         this.processEngine = processEngine;
         this.properties = properties;
     }
@@ -60,21 +65,37 @@ public class ProcessDiagramService {
         return render(bpmnModel(definition), List.of());
     }
 
-    /** 运行中实例的实时图，高亮当前停留在的节点。 */
+    /**
+     * 实例图：运行中的高亮当前节点；已结束的实例和 {@code get} 一样落到历史表查，
+     * 出定义图（没有停留节点）。只查运行时表的话审批结束回看详情，页面上的图就变成 404
+     * "流程实例不存在"，和实例本身还能查到前后矛盾。
+     */
     public byte[] instanceDiagram(String processInstanceId) {
         ProcessInstance instance = runtimeService.createProcessInstanceQuery()
                 .processInstanceId(processInstanceId)
                 .singleResult();
-        if (instance == null) {
-            throw new ProcessInstanceNotFoundException(processInstanceId);
+        String processDefinitionId;
+        List<String> highLightedActivities;
+        if (instance != null) {
+            processDefinitionId = instance.getProcessDefinitionId();
+            highLightedActivities = runtimeService.getActiveActivityIds(processInstanceId);
+        } else {
+            HistoricProcessInstance historic = historyService.createHistoricProcessInstanceQuery()
+                    .processInstanceId(processInstanceId)
+                    .singleResult();
+            if (historic == null) {
+                throw new ProcessInstanceNotFoundException(processInstanceId);
+            }
+            processDefinitionId = historic.getProcessDefinitionId();
+            highLightedActivities = List.of();
         }
         ProcessDefinition definition = repositoryService.createProcessDefinitionQuery()
-                .processDefinitionId(instance.getProcessDefinitionId())
+                .processDefinitionId(processDefinitionId)
                 .singleResult();
         if (definition == null) {
-            throw new ProcessDefinitionNotFoundException(instance.getProcessDefinitionId());
+            throw new ProcessDefinitionNotFoundException(processDefinitionId);
         }
-        return render(bpmnModel(definition), runtimeService.getActiveActivityIds(processInstanceId));
+        return render(bpmnModel(definition), highLightedActivities);
     }
 
     private BpmnModel bpmnModel(ProcessDefinition definition) {

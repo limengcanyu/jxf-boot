@@ -11,11 +11,14 @@ import org.asura.flowable.web.dto.TaskQueryRequest;
 import org.asura.flowable.web.dto.TaskView;
 import org.flowable.common.engine.api.FlowableException;
 import org.flowable.common.engine.api.FlowableObjectNotFoundException;
+import org.flowable.common.engine.api.FlowableTaskAlreadyClaimedException;
 import org.flowable.engine.TaskService;
+import org.flowable.task.api.DelegationState;
 import org.flowable.task.api.Task;
 import org.flowable.task.api.TaskQuery;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.util.LinkedHashMap;
@@ -100,10 +103,19 @@ public class WorkflowTaskService {
             throw new InvalidRequestException("assignee 不能为空");
         }
         requireTask(taskId);
-        runOnTask(taskId,
-                () -> taskService.claim(taskId, assignee),
-                // 已被别人签走时 Flowable 抛 FlowableTaskAlreadyClaimedException，是并发冲突不是服务错误。
-                "TASK_ALREADY_CLAIMED", "任务已被签收: " + taskId);
+        try {
+            taskService.claim(taskId, assignee);
+        } catch (FlowableTaskAlreadyClaimedException e) {
+            // 已被别人签走时 Flowable 抛的正是这个子类，是并发冲突不是服务错误。
+            throw new WorkflowException("TASK_ALREADY_CLAIMED", HttpStatus.CONFLICT,
+                    "任务已被签收: " + taskId, e);
+        } catch (FlowableObjectNotFoundException e) {
+            throw new TaskNotFoundException(taskId);
+        } catch (FlowableException e) {
+            // 实例挂起等其它引擎拒绝：不能套"已被签收"的文案，否则用户会以为换个人重签就行。
+            throw new WorkflowException("TASK_NOT_OPERABLE", HttpStatus.CONFLICT,
+                    "任务当前不能签收: " + taskId + "（" + e.getMessage() + "）", e);
+        }
     }
 
     public void unclaim(String taskId) {
@@ -115,9 +127,18 @@ public class WorkflowTaskService {
     /**
      * 完成审批。action 决定写入的 approved 变量（BPMN 网关按它分支），
      * 意见进 Flowable 的 comment 表，历史查询能看到是谁、什么时候、为什么这么批。
+     *
+     * <p>写意见和完成任务必须在同一个事务里：Flowable 的每个命令默认各自成事务，
+     * 不加事务时任务已完成但评论写失败（或反之）会留下半截数据。
+     * 被委派（PENDING）的任务 Flowable 不允许 complete，只能先 resolve 交回委派人。
      */
+    @Transactional
     public void complete(String taskId, CompleteTaskRequest request) {
         Task task = requireTask(taskId);
+        if (task.getDelegationState() == DelegationState.PENDING) {
+            throw new WorkflowException("TASK_DELEGATED", HttpStatus.CONFLICT,
+                    "任务已委派给 " + task.getAssignee() + "，需先由被委派人处理（resolve）: " + taskId);
+        }
         TaskAction action = TaskAction.fromCode(request.action())
                 .orElseThrow(() -> new InvalidRequestException(
                         "不支持的动作: " + request.action() + "，只接受 approve 或 reject"));
@@ -137,6 +158,7 @@ public class WorkflowTaskService {
         }, "TASK_NOT_OPERABLE", "任务当前不能完成（流程可能已挂起或已被处理）: " + taskId);
     }
 
+    @Transactional
     public void delegate(String taskId, String assignee, String comment) {
         if (!StringUtils.hasText(assignee)) {
             throw new InvalidRequestException("assignee 不能为空");
@@ -148,6 +170,25 @@ public class WorkflowTaskService {
                 taskService.addComment(taskId, task.getProcessInstanceId(), "委派: " + comment);
             }
         }, "TASK_NOT_OPERABLE", "任务当前不能委派: " + taskId);
+    }
+
+    /**
+     * 被委派人把任务交回委派人（Flowable 里委派中 PENDING 的任务不能 complete，只能 resolve）。
+     * 交回后 assignee 恢复为委派人（owner），再由委派人继续审批或再委派。
+     */
+    @Transactional
+    public void resolve(String taskId, String comment) {
+        Task task = requireTask(taskId);
+        if (task.getDelegationState() != DelegationState.PENDING) {
+            throw new WorkflowException("TASK_NOT_DELEGATED", HttpStatus.CONFLICT,
+                    "任务当前不在委派中，不能交回: " + taskId);
+        }
+        runOnTask(taskId, () -> {
+            taskService.resolveTask(taskId);
+            if (StringUtils.hasText(comment)) {
+                taskService.addComment(taskId, task.getProcessInstanceId(), "委派处理: " + comment);
+            }
+        }, "TASK_NOT_OPERABLE", "任务当前不能交回（流程可能已挂起或已被处理）: " + taskId);
     }
 
     public void assign(String taskId, String assignee) {

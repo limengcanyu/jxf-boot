@@ -8,12 +8,15 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -86,6 +89,34 @@ public class ApiExceptionHandler {
         log.error("未预期的异常", e);
         return build(null, HttpStatus.INTERNAL_SERVER_ERROR, "系统内部错误，请稍后重试",
                 problem -> problem.setProperty("code", "INTERNAL_ERROR"));
+    }
+
+    /**
+     * 路径写错、HTTP 方法不支持、Content-Type 不支持。
+     *
+     * <p>这三类都是客户端把请求发错了，原来全落到 {@code Exception} 兜底变成 500，
+     * 调用方会当服务故障重试和告警。Spring 6.1+ 里未知路径抛的是
+     * {@code NoResourceFoundException}，不显式接住它就只能是 500。
+     */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ProblemDetail> handleNoResource(NoResourceFoundException e) {
+        log.warn("接口不存在: {}", e.getResourcePath());
+        return build(null, HttpStatus.NOT_FOUND, "接口不存在: /" + e.getResourcePath(),
+                problem -> problem.setProperty("code", "API_NOT_FOUND"));
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ProblemDetail> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
+        log.warn("请求方法不支持: {}", e.getMessage());
+        return build(null, HttpStatus.METHOD_NOT_ALLOWED, "不支持 " + e.getMethod() + " 方法",
+                problem -> problem.setProperty("code", "METHOD_NOT_ALLOWED"));
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ProblemDetail> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException e) {
+        log.warn("请求内容类型不支持: {}", e.getContentType());
+        return build(null, HttpStatus.UNSUPPORTED_MEDIA_TYPE, "不支持的内容类型: " + e.getContentType(),
+                problem -> problem.setProperty("code", "UNSUPPORTED_MEDIA_TYPE"));
     }
 
     private ResponseEntity<ProblemDetail> build(WorkflowException source, HttpStatus status, String detail) {

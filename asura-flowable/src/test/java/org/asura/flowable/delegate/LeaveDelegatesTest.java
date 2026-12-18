@@ -40,4 +40,29 @@ class LeaveDelegatesTest {
 
         verify(execution).setVariable("archived", true);
     }
+
+    @Test
+    @DisplayName("归档 delegate：applicant 不是字符串（比如数字）也不抛 ClassCastException")
+    void archiveDelegateAcceptsNonStringApplicant() {
+        DelegateExecution execution = mock(DelegateExecution.class);
+        when(execution.getVariable("applicant")).thenReturn(1001);
+        when(execution.getProcessInstanceBusinessKey()).thenReturn("BK-2");
+        when(execution.getProcessInstanceId()).thenReturn("pi-2");
+
+        new LeaveArchiveDelegate().execute(execution);
+
+        verify(execution).setVariable("archived", true);
+    }
+
+    @Test
+    @DisplayName("归档 delegate：applicant 缺失也不炸")
+    void archiveDelegateToleratesMissingApplicant() {
+        DelegateExecution execution = mock(DelegateExecution.class);
+        when(execution.getProcessInstanceBusinessKey()).thenReturn("BK-3");
+        when(execution.getProcessInstanceId()).thenReturn("pi-3");
+
+        new LeaveArchiveDelegate().execute(execution);
+
+        verify(execution).setVariable("archived", true);
+    }
 }

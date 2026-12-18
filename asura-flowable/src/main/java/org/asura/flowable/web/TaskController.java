@@ -75,6 +75,13 @@ public class TaskController {
         return ResponseEntity.noContent().build();
     }
 
+    @PutMapping("/{taskId}/resolve")
+    public ResponseEntity<Void> resolve(@PathVariable String taskId,
+                                        @RequestParam(required = false) String comment) {
+        workflowTaskService.resolve(taskId, comment);
+        return ResponseEntity.noContent().build();
+    }
+
     @PutMapping("/{taskId}/assign")
     public ResponseEntity<Void> assign(@PathVariable String taskId, @RequestParam String assignee) {
         workflowTaskService.assign(taskId, assignee);

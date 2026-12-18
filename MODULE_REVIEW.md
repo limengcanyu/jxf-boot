@@ -4994,6 +4994,37 @@ IT 29 条全绿（三个真 MySQL 8.4 容器，`DataSourceInitializerIT` 起容�
 历史分页 null 过滤、消息关联变量为 null、引擎文案的每一条分支。结果：单测 113 → 137，行 628/628、
 分支 228/228、方法 186/186 全 100%；IT 16 → 19（`HttpApiIT` 加了“挂起不存在的实例/定义 → 404”两条）。
 
+### 4.6.39 asura-flowable：委派出去的任务永远完不成，审批失败的留言却留在库里
+
+第一轮已把覆盖做满（120 条、634/634、150/150），本轮基线只剩 `TaskQueryRequest.claimed()` 为 null 一条分支。
+语义审计修了七处，其中三处是单测靠 mock 永远发现不了的：
+
+- **委派后的任务是一条死路（真实缺陷，已修，IT 才暴露）**。Flowable 8 的 `TaskHelper.completeTask` 对
+  `DelegationState.PENDING` 直接抛 `FlowableException: A delegated task cannot be completed, but should be resolved instead.`
+  （`javap` 反编译 `flowable-engine-8.0.0.jar` 核对）。原接口只暴露 `delegate` 没有 `resolve`，任务委派出去后谁都不能办。
+  新增 `PUT /api/tasks/{id}/resolve` 走 `taskService.resolveTask`（assignee 恢复成 owner）；`complete` 前先判 PENDING
+  回 409 `TASK_DELEGATED`；`resolve` 前也先判 PENDING，否则 409 `TASK_NOT_DELEGATED`——`ResolveTaskCmd` 对非委派任务
+  会把 assignee 设成 `owner(null)`，任务直接变无人签收。
+- **写意见与完成任务不在同一事务（真实缺陷，已修，IT 才暴露）**。Flowable 每个命令在无活动事务时自建
+  `TransactionTemplate` 提交（`SpringTransactionInterceptor`）；`complete` 先 `addComment` 再 `complete`，
+  后者因实例挂起抛异常时意见已落 `ACT_HI_COMMENT`，用户以为审批失败、历史里却躺了一条意见。`complete`/`delegate`/`resolve`
+  标 `@Transactional` 后一起回滚，`FlowableProcessIT.failedCompleteRollsBackComment` 钉住。
+- **所有 `FlowableException` 都翻成「已被签收」（已修）**。`claim` 原来共用 `runOnTask` 的 catch，实例挂起时引擎抛的普通
+  `FlowableException` 也报成 409 `TASK_ALREADY_CLAIMED`，用户换个人重签再撞一次。现在只认
+  `FlowableTaskAlreadyClaimedException`（`flowable-engine-common-api`），其它回 409 `TASK_NOT_OPERABLE`；
+  原单测 `new FlowableException("already claimed")` 是伪造类型，改成真异常类。
+- **已结束实例的图 404（已修）**。`instanceDiagram` 只查运行时表，而 `get` 会落历史表：审批完回看详情，实例还在、图却报
+  "流程实例不存在"。现在查不到运行实例就落历史表取定义 id，出不带高亮的定义图。
+- **未知路径 / 405 / 415 落成 500（已修）**。Spring 6.1+ 未知路径抛 `NoResourceFoundException`，不显式接住就进
+  `Exception` 兜底。补 404 `API_NOT_FOUND`、405 `METHOD_NOT_ALLOWED`、415 `UNSUPPORTED_MEDIA_TYPE`，
+  与 `asura-ai-alibaba`、`asura-rabbitmq` 的处理一致。
+- **`PageResult.offset` int 溢出（已修）**。和 camunda 同款：超大 `page` 下 `(page-1)*size` 变负，`listPage` 抛异常 → 500；
+  改 long 计算后夹到 `Integer.MAX_VALUE`，退化成空页。
+- **`LeaveArchiveDelegate` 强转 `applicant`（已修）**。变量是数字/对象时归档节点抛 `ClassCastException`，审批最后一步 500。
+
+测试：单测 120 → 137，行 675/675、分支 160/160、方法 165/165 全 100%；IT 16 → 21（`FlowableProcessIT` 10 → 14，
+`ProcessApiIT` 6 → 7，新增未知路径 404）。`README.md` §4 新增坑 ⑪–⑰，§5 同步数字。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

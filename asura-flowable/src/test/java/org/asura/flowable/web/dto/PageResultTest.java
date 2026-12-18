@@ -50,6 +50,12 @@ class PageResultTest {
     }
 
     @Test
+    @DisplayName("超大页码不溢出成负数，夹到 int 上限")
+    void offsetDoesNotOverflow() {
+        assertThat(PageResult.offset(Integer.MAX_VALUE, 100)).isEqualTo(Integer.MAX_VALUE);
+    }
+
+    @Test
     @DisplayName("分页参数越界直接拒绝")
     void rejectInvalidPage() {
         assertThatThrownBy(() -> PageResult.requireValid(0, 10))

@@ -21,7 +21,10 @@ public class LeaveArchiveDelegate implements JavaDelegate {
 
     @Override
     public void execute(DelegateExecution execution) {
-        String applicant = (String) execution.getVariable("applicant");
+        // 不要直接 (String) 强转：发起时 variables 里的 applicant 可能是数字或对象，
+        // 强转会在归档节点抛 ClassCastException，审批最后一步 500。
+        Object rawApplicant = execution.getVariable("applicant");
+        String applicant = rawApplicant == null ? null : String.valueOf(rawApplicant);
         String businessKey = execution.getProcessInstanceBusinessKey();
         log.info("归档请假记录: businessKey={}, applicant={}, processInstanceId={}",
                 businessKey, applicant, execution.getProcessInstanceId());

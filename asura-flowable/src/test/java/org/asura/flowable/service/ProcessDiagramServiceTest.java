@@ -5,10 +5,13 @@ import org.asura.flowable.exception.ProcessDefinitionNotFoundException;
 import org.asura.flowable.exception.ProcessInstanceNotFoundException;
 import org.asura.flowable.exception.WorkflowException;
 import org.flowable.bpmn.model.BpmnModel;
+import org.flowable.engine.HistoryService;
 import org.flowable.engine.ProcessEngine;
 import org.flowable.engine.ProcessEngineConfiguration;
 import org.flowable.engine.RepositoryService;
 import org.flowable.engine.RuntimeService;
+import org.flowable.engine.history.HistoricProcessInstance;
+import org.flowable.engine.history.HistoricProcessInstanceQuery;
 import org.flowable.engine.repository.ProcessDefinition;
 import org.flowable.engine.repository.ProcessDefinitionQuery;
 import org.flowable.engine.runtime.ProcessInstance;
@@ -34,6 +37,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -47,14 +51,16 @@ class ProcessDiagramServiceTest {
 
     private final RepositoryService repositoryService = mock(RepositoryService.class);
     private final RuntimeService runtimeService = mock(RuntimeService.class);
+    private final HistoryService historyService = mock(HistoryService.class);
     private final ProcessEngine processEngine = mock(ProcessEngine.class);
     private final FlowableProperties properties = new FlowableProperties();
 
-    private final ProcessDiagramService service =
-            new ProcessDiagramService(repositoryService, runtimeService, processEngine, properties);
+    private final ProcessDiagramService service = new ProcessDiagramService(
+            repositoryService, runtimeService, historyService, processEngine, properties);
 
     private ProcessDefinitionQuery definitionQuery;
     private ProcessInstanceQuery instanceQuery;
+    private HistoricProcessInstanceQuery historicQuery;
     private ProcessEngineConfiguration configuration;
     private ProcessDiagramGenerator generator;
 
@@ -62,8 +68,10 @@ class ProcessDiagramServiceTest {
     void setUp() {
         definitionQuery = mock(ProcessDefinitionQuery.class, RETURNS_SELF);
         instanceQuery = mock(ProcessInstanceQuery.class, RETURNS_SELF);
+        historicQuery = mock(HistoricProcessInstanceQuery.class, RETURNS_SELF);
         when(repositoryService.createProcessDefinitionQuery()).thenReturn(definitionQuery);
         when(runtimeService.createProcessInstanceQuery()).thenReturn(instanceQuery);
+        when(historyService.createHistoricProcessInstanceQuery()).thenReturn(historicQuery);
 
         configuration = mock(ProcessEngineConfiguration.class);
         generator = mock(ProcessDiagramGenerator.class);
@@ -143,6 +151,7 @@ class ProcessDiagramServiceTest {
     @DisplayName("实例不存在 → 404；实例在但定义查不到 → 404")
     void instanceDiagramMissing() {
         when(instanceQuery.singleResult()).thenReturn(null);
+        when(historicQuery.singleResult()).thenReturn(null);
         assertThatThrownBy(() -> service.instanceDiagram("ghost"))
                 .isInstanceOf(ProcessInstanceNotFoundException.class);
 
@@ -153,6 +162,30 @@ class ProcessDiagramServiceTest {
 
         assertThatThrownBy(() -> service.instanceDiagram("pi-1"))
                 .isInstanceOf(ProcessDefinitionNotFoundException.class);
+    }
+
+    @Test
+    @DisplayName("已结束的实例不出 404：落到历史表取定义，出不带高亮的图")
+    void instanceDiagramFallsBackToHistory() throws IOException {
+        when(instanceQuery.singleResult()).thenReturn(null);
+        HistoricProcessInstance historic = mock(HistoricProcessInstance.class);
+        when(historic.getProcessDefinitionId()).thenReturn("pd-1");
+        when(historicQuery.singleResult()).thenReturn(historic);
+        ProcessDefinition definition = mock(ProcessDefinition.class);
+        when(definition.getId()).thenReturn("pd-1");
+        when(definitionQuery.singleResult()).thenReturn(definition);
+        BpmnModel model = new BpmnModel();
+        when(repositoryService.getBpmnModel("pd-1")).thenReturn(model);
+        stubGeneratorReturning(new ByteArrayInputStream(new byte[]{7}));
+
+        assertThat(service.instanceDiagram("pi-done")).containsExactly(7);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> highlighted = ArgumentCaptor.forClass(List.class);
+        verify(generator).generateDiagram(eq(model), eq("png"), highlighted.capture(), anyList(),
+                anyString(), anyString(), anyString(), any(), anyDouble(), anyBoolean());
+        assertThat(highlighted.getValue()).isEmpty();
+        verify(runtimeService, never()).getActiveActivityIds(anyString());
     }
 
     @Test
