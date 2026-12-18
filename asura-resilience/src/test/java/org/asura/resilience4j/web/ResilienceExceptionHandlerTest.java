@@ -10,7 +10,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,16 +28,19 @@ class ResilienceExceptionHandlerTest {
     private final ResilienceExceptionHandler handler = new ResilienceExceptionHandler();
 
     @Test
-    @DisplayName("限流拒绝 → 429，并带上可重试秒数")
+    @DisplayName("限流拒绝 → 429，body 带可重试秒数，响应头带 Retry-After")
     void rateLimitedBecomes429() {
         RequestNotPermitted ex = RequestNotPermitted.createRequestNotPermitted(RateLimiter.ofDefaults("backendA"));
 
-        ProblemDetail detail = handler.handleTooManyRequests(ex);
+        ResponseEntity<ProblemDetail> response = handler.handleTooManyRequests(ex);
+        ProblemDetail detail = response.getBody();
 
-        assertThat(detail.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         assertThat(detail.getTitle()).isEqualTo("Too Many Requests");
         assertThat(detail.getDetail()).contains("退避");
         assertThat(detail.getProperties()).containsEntry("retryAfterSeconds", 1);
+        // 关键：标准客户端读的是头，body 里的私有字段它们不认
+        assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo("1");
     }
 
     @Test
@@ -43,9 +48,20 @@ class ResilienceExceptionHandlerTest {
     void bulkheadFullBecomes429() {
         BulkheadFullException ex = BulkheadFullException.createBulkheadFullException(Bulkhead.ofDefaults("bulkheadA"));
 
-        ProblemDetail detail = handler.handleTooManyRequests(ex);
+        ResponseEntity<ProblemDetail> response = handler.handleTooManyRequests(ex);
 
-        assertThat(detail.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo("1");
+    }
+
+    @Test
+    @DisplayName("线程池拒绝执行也是 429：过载要退避，不能变成 500")
+    void rejectedExecutionBecomes429() {
+        ResponseEntity<ProblemDetail> response =
+                handler.handleTooManyRequests(new RejectedExecutionException("pool saturated"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo("1");
     }
 
     @Test

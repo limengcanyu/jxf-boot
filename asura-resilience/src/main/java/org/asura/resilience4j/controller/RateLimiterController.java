@@ -5,6 +5,7 @@ import io.github.resilience4j.ratelimiter.RequestNotPermitted;
 import io.github.resilience4j.ratelimiter.annotation.RateLimiter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -22,7 +23,7 @@ public class RateLimiterController {
      * @return
      */
     @RateLimiter(name = "backendA")
-    @RequestMapping("/limiter1")
+    @GetMapping("/limiter1")
     public String limiter1() {
         return "limiter1 result";
     }
@@ -33,7 +34,7 @@ public class RateLimiterController {
      * @return
      */
     @RateLimiter(name = "backendB")
-    @RequestMapping("/limiter2")
+    @GetMapping("/limiter2")
     public String limiter2() {
         return "limiter2 result";
     }
@@ -44,7 +45,7 @@ public class RateLimiterController {
      * @return
      */
     @RateLimiter(name = "backendC", fallbackMethod = "fallBackByRatelimiter")
-    @RequestMapping("/limiter3")
+    @GetMapping("/limiter3")
     public String limiter3() {
         return "limiter3 result";
     }

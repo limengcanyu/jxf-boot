@@ -6,7 +6,10 @@ import io.github.resilience4j.ratelimiter.RequestNotPermitted;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -30,6 +33,17 @@ class RateLimiterControllerTest {
         assertThat(controller.limiter1()).isEqualTo("limiter1 result");
         assertThat(controller.limiter2()).isEqualTo("limiter2 result");
         assertThat(controller.limiter3()).isEqualTo("limiter3 result");
+    }
+
+    @Test
+    @DisplayName("三个端点只接 GET：HEAD/OPTIONS/POST 不该命中方法体、白吃一个限流令牌")
+    void endpointsAcceptGetOnly() {
+        for (String name : new String[]{"limiter1", "limiter2", "limiter3"}) {
+            var method = org.springframework.util.ReflectionUtils.findMethod(RateLimiterController.class, name);
+            assertThat(method).as(name).isNotNull();
+            RequestMapping mapping = AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class);
+            assertThat(mapping.method()).as(name + " 应只映射 GET").containsExactly(RequestMethod.GET);
+        }
     }
 
     @Test

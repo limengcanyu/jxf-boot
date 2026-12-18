@@ -1208,7 +1208,13 @@
   `No qualifying bean of type TestRestTemplate`；②应用默认开 HTTPS + 自签证书，集成测试要加
   `properties = "server.ssl.enabled=false"`，否则 PKIX 直接失败；③`FileTest` 原来带 `@SpringBootTest`
   且硬编码作者本机 D 盘路径，改成 `@TempDir` 后变纯单元，耗时从 3.4s 降到 0.09s。
-- `asura-resilience`：已整改完成，29 条纯单元（行覆盖 98.04%）+ 11 条集成，可作为"保护策略"的参考样例。
+- `asura-resilience`：已整改完成（第二轮，1.3.0），34 条纯单元（行覆盖 111/111 = 100%，分支 4/4 = 100%）+ 13 条集成（无容器），可作为"保护策略"的参考样例。
+  这一轮修四处语义问题：**429 没发 `Retry-After` 头**（只有 body 的 `retryAfterSeconds`，网关/SDK 读的是头）；
+  **fallback 读错实例名**（`circuitBreaker("circuitBreaker2")`、`retry("bulkheadA")` 都不存在，Registry 是 computeIfAbsent，
+  静默造幽灵实例 → 日志永远 CLOSED/指标全 0）；**熔断端点靠 `new Random()` 决定成败**（不可复现、测试只能写"失败次数 0..40 之间"）
+  且 fallback 只接 `CallNotPermittedException`、业务异常照样 500；**`@TimeLimiter` 任务跑在 `ForkJoinPool.commonPool()`**
+  （并行度 = 核数-1，阻塞 3 秒会拖住整台 JVM 的 parallel stream）。顺带把限流端点从 `@RequestMapping` 收成 `@GetMapping`，
+  HEAD/OPTIONS 不再消耗令牌。原来"不可达"的 `InterruptedException` 分支换池后变得可达可测，行覆盖从 98.04% 补到 100%。
   关键有四点：①被限流必须是 429、被熔断必须是 503，不能都冒成 500，`ResilienceApiIT` 直接断言状态码序列；
   ②resilience4j 的"配置契约"值得单测——`Resilience4jConfigIT` 从 `*Registry` 反查阈值，
   这类配置写错了运行时不会报错；③`TestRestTemplate` 在 Boot 4 需要同时引 `spring-boot-resttestclient`

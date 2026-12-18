@@ -36,8 +36,10 @@ public class RetryController {
     private String fallBackByRetry(TimeoutException e) {
         log.debug("重试控制器开启，重试访问资源 ......");
 
-        io.github.resilience4j.retry.Retry bulkheadA = retryRegistry.retry("bulkheadA");
-        io.github.resilience4j.retry.Retry.Metrics metrics = bulkheadA.getMetrics();
+        // 名字要与 @Retry(name = "backendA") 对齐：Registry 是 computeIfAbsent，写错名字会静默造一个
+        // 默认配置的"幽灵 Retry"，指标永远 0，日志看着像"重试根本没发生"
+        io.github.resilience4j.retry.Retry backendA = retryRegistry.retry("backendA");
+        io.github.resilience4j.retry.Retry.Metrics metrics = backendA.getMetrics();
 
         log.debug("方法重试中：metrics[ " +
                         "numberOfFailedCallsWithoutRetryAttempt: {} , " +

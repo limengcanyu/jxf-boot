@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
@@ -53,6 +54,38 @@ class ResilienceApiIT {
         assertEquals(HttpStatus.OK, statuses.get(2), "backendA 配置为 3 次/秒，第 3 次仍应通过");
         assertEquals(HttpStatus.TOO_MANY_REQUESTS, statuses.get(3), "第 4 次应被限流为 429，而不是 500");
         assertEquals(HttpStatus.TOO_MANY_REQUESTS, statuses.get(4));
+
+        // 退避时长必须出现在响应头里：标准客户端、网关、SDK 读的是 Retry-After，
+        // 不是 body 里的私有字段。原来只有 body 的 retryAfterSeconds，头是空的。
+        ResponseEntity<String> limited = restTemplate.getForEntity("/ratelimiter/limiter1", String.class);
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, HttpStatus.valueOf(limited.getStatusCode().value()));
+        assertEquals("1", limited.getHeaders().getFirst("Retry-After"), "429 必须带 Retry-After 头");
+    }
+
+    @Test
+    void rateLimitedEndpointRejectsNonGetWithoutSpendingAPermit() {
+        // 端点原来是不限方法的 @RequestMapping：HEAD / OPTIONS / POST 都命中方法体、各吃一个令牌，
+        // 监控探活会把自己的限流配额吃掉。现在只映射 GET，其它方法在进入方法体前就被 405 拦下。
+        ResponseEntity<String> post = restTemplate.exchange(
+                "/ratelimiter/limiter1", HttpMethod.POST, null, String.class);
+        assertEquals(HttpStatus.METHOD_NOT_ALLOWED, HttpStatus.valueOf(post.getStatusCode().value()));
+    }
+
+    @Test
+    void circuitBreakerFallbackHandlesBusinessFailureNotJustOpenCircuit() {
+        // ?fail=true 稳定失败（原来是一枚硬币），fallback 声明的是 Exception，
+        // 所以方法体自己抛的异常也会进兜底——不会被兜成 500
+        List<HttpStatus> statuses = new ArrayList<>();
+        List<String> bodies = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            ResponseEntity<String> response =
+                    restTemplate.getForEntity("/circuitbreaker/circuitBreakerWithFallbackMethod?fail=true", String.class);
+            statuses.add(HttpStatus.valueOf(response.getStatusCode().value()));
+            bodies.add(response.getBody());
+        }
+        assertEquals(List.of(HttpStatus.OK, HttpStatus.OK, HttpStatus.OK, HttpStatus.OK, HttpStatus.OK, HttpStatus.OK),
+                statuses, "配了 fallback 就该一直有兜底文案，不能有 500");
+        assertTrue(bodies.stream().allMatch("熔断结果"::equals), "每次都应返回兜底文案，实际 " + bodies);
     }
 
     @Test

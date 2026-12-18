@@ -5099,6 +5099,37 @@ IT 6 → 9（新增缺单价 400、`[null]` 400、404/405/415 各一条）。`RE
 `requestedFrom=1`/`oldestAvailable=11`、`id` 为 null，之后仍收得到能补的）。
 最终 75 条、292/292、66/66、方法 101/101，IT 14 条全绿。
 
+### 4.6.43 asura-resilience：承诺的 Retry-After 头没发，fallback 读的是幽灵实例
+
+基线 29 条、100/102、分支 4/4，唯一的缺口是"不可达"的 `InterruptedException`。这一轮不看覆盖率，看保护策略的语义。
+
+1. **429 只把退避秒数写进 body，没发 `Retry-After` 头**。`ResilienceExceptionHandler` 的 javadoc 和 README 都写着"附
+   `Retry-After`"，实现只有 `ProblemDetail.retryAfterSeconds`。按 HTTP 语义退避时长在头里，网关、SDK、Spring 自己的重试
+   支持读的也是头——body 里的私有字段没人认。改成返回 `ResponseEntity<ProblemDetail>` 并写 `Retry-After: 1`，
+   同时把 `RejectedExecutionException`（线程池满）也归到 429，别让过载冒成 500。
+2. **fallback 里的实例名是错的，Registry 悄悄造了幽灵实例**。`circuitBreakerFallBack` 读
+   `circuitBreakerRegistry.circuitBreaker("circuitBreaker2")`（实际叫 `backendB`）、`fallBackByRetry` 读
+   `retryRegistry.retry("bulkheadA")`（实际叫 `backendA`）。`*Registry.xxx(name)` 是 `computeIfAbsent`：名字写错不抛异常，
+   而是用默认配置现场造一个实例——日志里永远 `CLOSED`、指标全 0，排障时极容易得出"熔断根本没触发"的错误结论，而且
+   这个实例会一直留在注册表里。原来的单测还把这个 bug 钉住了（`when(registry.circuitBreaker("circuitBreaker2"))`）。
+3. **熔断端点用 `new Random().nextInt(2)` 决定成败**。同一个 URL 一会儿 `正常结果`、一会儿 500，既无法复现也无法断言，
+   原测试只能写 `failures isBetween(0, 40)`——什么都没钉住。而 fallback 只声明 `CallNotPermittedException`，
+   方法体抛的 `Exception` 根本进不了兜底，直接 500，看着像"配了 fallback 没生效"。改成 `?fail=true` 显式失败
+   （默认成功）、fallback 签名放宽到 `Exception`（参数列表必须与原方法一致，只多一个 `boolean fail`）。
+4. **`@TimeLimiter` 的任务跑在 `ForkJoinPool.commonPool()` 上**。`CompletableFuture.supplyAsync(...)` 用默认池，
+   并行度只有"核数 - 1"，任务却要阻塞睡 3 秒：几个并发请求就能把公共池占满，连带同 JVM 的 parallel stream 和
+   其它 `supplyAsync` 全部排队。新增 `TimeLimiterExecutorConfig`（2 核心 / 8 最大 / 队列 64 / 满了拒绝，线程名
+   `timelimiter-N`），fallback 改用 `completedFuture`，不再为了给一句文案再排一次队。副作用是原来那条"业务上不可达"
+   的 `InterruptedException` 分支变得可达：`shutdownNow()` 打断工作线程，`future` 以 `RuntimeException` 结束。
+5. **限流端点用 `@RequestMapping`（不限方法）**。HEAD / OPTIONS / POST 全都命中方法体，监控每探活一次就消耗一个限流
+   令牌——探针把自己的配额吃掉了。收成 `@GetMapping`，非 GET 在进入方法体前就被 405 拦下。
+
+测试：`ResilienceExceptionHandlerTest` 4 → 5（`Retry-After` 头、`RejectedExecutionException` → 429）、
+`CircuitbreakerControllerTest` 3 → 4（`fail=false` 成功 / `fail=true` 稳定失败、`verify` 钉住 `backendB`）、
+`RateLimiterControllerTest` 2 → 3（映射只有 GET）、`TimelimiterControllerTest` 4 → 5（`shutdownNow` 打断）、
+新增 `TimeLimiterExecutorConfigTest` 1 条，`ResilienceApiIT` 3 → 5（`Retry-After` 头、POST → 405、`?fail=true` 6 次全是兜底文案）。
+最终 34 条、111/111、4/4、方法 47/47、类 13/13，IT 13 条全绿。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，
