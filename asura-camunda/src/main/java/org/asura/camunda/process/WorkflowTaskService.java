@@ -6,8 +6,10 @@ import org.asura.camunda.exception.BizException;
 import org.asura.camunda.ErrorCode;
 import org.asura.camunda.dto.PageResult;
 import org.camunda.bpm.engine.IdentityService;
+import org.camunda.bpm.engine.RepositoryService;
 import org.camunda.bpm.engine.RuntimeService;
 import org.camunda.bpm.engine.TaskService;
+import org.camunda.bpm.engine.repository.ProcessDefinition;
 import org.camunda.bpm.engine.runtime.ProcessInstance;
 import org.camunda.bpm.engine.task.IdentityLink;
 import org.camunda.bpm.engine.task.Task;
@@ -40,11 +42,14 @@ public class WorkflowTaskService {
     private final TaskService taskService;
     private final RuntimeService runtimeService;
     private final IdentityService identityService;
+    private final RepositoryService repositoryService;
 
-    public WorkflowTaskService(TaskService taskService, RuntimeService runtimeService, IdentityService identityService) {
+    public WorkflowTaskService(TaskService taskService, RuntimeService runtimeService, IdentityService identityService,
+                               RepositoryService repositoryService) {
         this.taskService = taskService;
         this.runtimeService = runtimeService;
         this.identityService = identityService;
+        this.repositoryService = repositoryService;
     }
 
     public PageResult<TaskView> page(String assignee, String candidateUser, String candidateGroup,
@@ -69,7 +74,10 @@ public class WorkflowTaskService {
         List<Task> tasks = query.orderByTaskCreateTime().desc()
                 .listPage(ProcessDefinitionService.offset(page, size), size);
         Map<String, String> businessKeys = resolveBusinessKeys(tasks);
-        return PageResult.of(tasks, total, page, size, task -> toView(task, businessKeys.get(task.getProcessInstanceId())));
+        Map<String, String> definitionKeys = resolveDefinitionKeys(tasks);
+        return PageResult.of(tasks, total, page, size,
+                task -> toView(task, businessKeys.get(task.getProcessInstanceId()),
+                        definitionKeys.get(task.getProcessDefinitionId())));
     }
 
     public Map<String, Object> variables(String taskId) {
@@ -155,7 +163,30 @@ public class WorkflowTaskService {
         return result;
     }
 
-    private TaskView toView(Task task, String businessKey) {
+    /**
+     * 批量取流程定义 key，避免逐条查询。
+     *
+     * <p>任务对象上只有 {@code processDefinitionId}（形如 {@code leaveApproval:3:0f7c1a}），
+     * 不是 key。早先直接把它塞进 {@link TaskView#processDefinitionKey()}，
+     * 接口返回的"key"带着版本号和主键，调用方拿它去查定义、做过滤都命中不了。
+     */
+    private Map<String, String> resolveDefinitionKeys(List<Task> tasks) {
+        Set<String> definitionIds = tasks.stream()
+                .map(Task::getProcessDefinitionId)
+                .filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
+        if (definitionIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> result = new HashMap<>();
+        for (ProcessDefinition definition : repositoryService.createProcessDefinitionQuery()
+                .processDefinitionIdIn(definitionIds.toArray(String[]::new)).list()) {
+            result.put(definition.getId(), definition.getKey());
+        }
+        return result;
+    }
+
+    private TaskView toView(Task task, String businessKey, String definitionKey) {
         List<String> candidateGroups = taskService.getIdentityLinksForTask(task.getId()).stream()
                 .filter(link -> "candidate".equals(link.getType()))
                 .filter(link -> link.getGroupId() != null)
@@ -166,7 +197,7 @@ public class WorkflowTaskService {
                 task.getOwner(), candidateGroups,
                 task.getCreateTime() == null ? null : task.getCreateTime().toInstant(),
                 task.getDueDate() == null ? null : task.getDueDate().toInstant(),
-                task.getPriority(), task.getProcessInstanceId(), task.getProcessDefinitionId(),
+                task.getPriority(), task.getProcessInstanceId(), definitionKey,
                 businessKey);
     }
 }

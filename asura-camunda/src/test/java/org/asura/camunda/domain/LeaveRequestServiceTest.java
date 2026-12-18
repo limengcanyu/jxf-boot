@@ -8,6 +8,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Map;
@@ -45,7 +46,7 @@ class LeaveRequestServiceTest {
 
     @BeforeEach
     void setUp() {
-        when(repository.save(any(LeaveRequest.class))).thenAnswer(inv -> {
+        when(repository.saveAndFlush(any(LeaveRequest.class))).thenAnswer(inv -> {
             LeaveRequest r = inv.getArgument(0);
             ReflectionTestUtils.setField(r, "id", 7L);
             return r;
@@ -91,7 +92,21 @@ class LeaveRequestServiceTest {
         assertThat(result.idempotent()).isTrue();
         assertThat(result.processInstanceId()).isEqualTo("pi-old");
         assertThat(result.id()).isEqualTo(3L);
-        verify(repository, never()).save(any(LeaveRequest.class));
+        verify(repository, never()).saveAndFlush(any(LeaveRequest.class));
+        verify(runtimeService, never()).startProcessInstanceByKey(anyString(), anyString(), anyMap());
+    }
+
+    @Test
+    @DisplayName("并发重复提交：两个请求都过了存在性检查时，唯一键冲突翻成 409，不是 500")
+    void concurrentDuplicateSubmitIsConflict() {
+        when(repository.findByBusinessKey("bk-1")).thenReturn(Optional.empty());
+        when(repository.saveAndFlush(any(LeaveRequest.class)))
+                .thenThrow(new DataIntegrityViolationException("Duplicate entry 'bk-1' for key 'uk_leave_business_key'"));
+
+        assertThatThrownBy(() -> service.submit(new LeaveRequestService.SubmitCommand("bk-1", "rock", 2, "抢跑")))
+                .isInstanceOf(BizException.class)
+                .satisfies(ex -> assertThat(((BizException) ex).getErrorCode())
+                        .isEqualTo(ErrorCode.DUPLICATE_BUSINESS_KEY));
         verify(runtimeService, never()).startProcessInstanceByKey(anyString(), anyString(), anyMap());
     }
 

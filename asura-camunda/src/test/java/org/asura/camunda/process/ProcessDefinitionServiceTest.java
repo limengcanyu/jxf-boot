@@ -8,6 +8,7 @@ import org.camunda.bpm.engine.ProcessEngineException;
 import org.camunda.bpm.engine.RepositoryService;
 import org.camunda.bpm.engine.repository.Deployment;
 import org.camunda.bpm.engine.repository.DeploymentBuilder;
+import org.camunda.bpm.engine.repository.DeploymentQuery;
 import org.camunda.bpm.engine.repository.ProcessDefinition;
 import org.camunda.bpm.engine.repository.ProcessDefinitionQuery;
 import org.junit.jupiter.api.BeforeEach;
@@ -78,11 +79,30 @@ class ProcessDefinitionServiceTest {
     }
 
     @Test
+    @DisplayName("分页：key/name 都不传时（null）不加过滤条件")
+    void pageWithNullFilters() {
+        when(query.count()).thenReturn(0L);
+        when(query.listPage(0, 20)).thenReturn(List.of());
+
+        service.page(null, null, 1, 20);
+
+        verify(query, org.mockito.Mockito.never()).processDefinitionKey(anyString());
+        verify(query, org.mockito.Mockito.never()).processDefinitionNameLike(anyString());
+    }
+
+    @Test
     @DisplayName("offset：page<=1 都落到 0，避免负数下标")
     void offsetClampsAtZero() {
         assertThat(ProcessDefinitionService.offset(0, 20)).isZero();
         assertThat(ProcessDefinitionService.offset(1, 20)).isZero();
         assertThat(ProcessDefinitionService.offset(4, 25)).isEqualTo(75);
+    }
+
+    @Test
+    @DisplayName("offset：超大页码不能溢出成负数（负 firstResult 会让引擎抛异常变成 500）")
+    void offsetDoesNotOverflow() {
+        assertThat(ProcessDefinitionService.offset(2_000_000_000, 100)).isEqualTo(Integer.MAX_VALUE);
+        assertThat(ProcessDefinitionService.offset(Integer.MIN_VALUE, 100)).isZero();
     }
 
     @Test
@@ -111,6 +131,12 @@ class ProcessDefinitionServiceTest {
     @Test
     @DisplayName("挂起/激活/删除部署都透传引擎，cascade 原样传递")
     void lifecycleCallsPassThrough() {
+        ProcessDefinition deployed = definition("leaveApproval:1:1", "leaveApproval", "请假审批", 1);
+        when(query.singleResult()).thenReturn(deployed);
+        DeploymentQuery deploymentQuery = mock(DeploymentQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(repositoryService.createDeploymentQuery()).thenReturn(deploymentQuery);
+        when(deploymentQuery.singleResult()).thenReturn(mock(Deployment.class));
+
         service.suspend("leaveApproval:1:1");
         service.activate("leaveApproval:1:1");
         service.deleteDeployment("dep-1", true);
@@ -118,6 +144,27 @@ class ProcessDefinitionServiceTest {
         verify(repositoryService).suspendProcessDefinitionById("leaveApproval:1:1", true, null);
         verify(repositoryService).activateProcessDefinitionById("leaveApproval:1:1", true, null);
         verify(repositoryService).deleteDeployment("dep-1", true);
+    }
+
+    @Test
+    @DisplayName("挂起/激活/删除部署的 id 不存在：404，不把引擎的静默成功当成功")
+    void lifecycleRejectsMissingTarget() {
+        when(query.singleResult()).thenReturn(null);
+        DeploymentQuery deploymentQuery = mock(DeploymentQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(repositoryService.createDeploymentQuery()).thenReturn(deploymentQuery);
+        when(deploymentQuery.singleResult()).thenReturn(null);
+
+        assertThatThrownBy(() -> service.suspend("ghost"))
+                .isInstanceOf(BizException.class)
+                .satisfies(ex -> assertThat(((BizException) ex).getErrorCode()).isEqualTo(ErrorCode.DEFINITION_NOT_FOUND));
+        assertThatThrownBy(() -> service.activate("ghost")).isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> service.deleteDeployment("dep-ghost", false)).isInstanceOf(BizException.class);
+
+        verify(repositoryService, org.mockito.Mockito.never())
+                .suspendProcessDefinitionById(anyString(), org.mockito.ArgumentMatchers.anyBoolean(),
+                        org.mockito.ArgumentMatchers.any());
+        verify(repositoryService, org.mockito.Mockito.never())
+                .deleteDeployment(anyString(), org.mockito.ArgumentMatchers.anyBoolean());
     }
 
     @Test

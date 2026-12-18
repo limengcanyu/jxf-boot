@@ -140,27 +140,43 @@ public class ProcessInstanceService {
     }
 
     public Map<String, Object> variables(String instanceId) {
-        ProcessInstance instance = runtimeService.createProcessInstanceQuery().processInstanceId(instanceId).singleResult();
-        if (instance == null) {
-            throw new BizException(ErrorCode.INSTANCE_NOT_FOUND, instanceId);
-        }
+        requireRunning(instanceId);
         return runtimeService.getVariables(instanceId);
     }
 
     public void suspend(String instanceId) {
+        requireRunning(instanceId);
         runtimeService.suspendProcessInstanceById(instanceId);
         log.warn("流程实例已挂起 id={}", instanceId);
     }
 
     public void activate(String instanceId) {
+        requireRunning(instanceId);
         runtimeService.activateProcessInstanceById(instanceId);
         log.warn("流程实例已激活 id={}", instanceId);
     }
 
     @Transactional
     public void delete(String instanceId, String reason) {
+        requireRunning(instanceId);
         runtimeService.deleteProcessInstance(instanceId, reason == null ? "manual-delete" : reason);
         log.warn("流程实例已删除 id={} reason={}", instanceId, reason);
+    }
+
+    /**
+     * 管理动作（挂起/激活/删除、取变量）都必须先确认实例还在跑。
+     *
+     * <p>引擎对不存在的 id 是<b>静默成功</b>：{@code suspendProcessInstanceById("no-such")} 不抛异常、返回 200，
+     * 调用方以为"已经挂起"，实际什么都没发生；删除同理，报成功但一条记录没删。
+     * 运维脚本按返回码判结果时，这种假成功比报错更难查。
+     */
+    private ProcessInstance requireRunning(String instanceId) {
+        ProcessInstance instance = runtimeService.createProcessInstanceQuery()
+                .processInstanceId(instanceId).singleResult();
+        if (instance == null) {
+            throw new BizException(ErrorCode.INSTANCE_NOT_FOUND, instanceId);
+        }
+        return instance;
     }
 
     /**

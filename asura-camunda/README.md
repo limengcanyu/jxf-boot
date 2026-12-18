@@ -111,6 +111,15 @@ curl -s -X POST localhost:8186/api/leave \
 
 **消息关联失败翻译成业务异常。** `correlateMessage` 调 `correlateWithResult()`，引擎抛的 `MismatchingMessageCorrelationException` 有两种语义，`ProcessInstanceService` 分开翻译：一条都没匹配 → 404 `INSTANCE_NOT_FOUND`；匹配到多条（同一 `businessKey` 有多个等消息的实例）→ 409 `MESSAGE_CORRELATION_AMBIGUOUS`，提示调用方先收敛业务号。原来两种情况都落到兜底 500，调用方只能看日志猜。
 
+**待办列表里的流程定义 key 是批量查出来的，不是 `processDefinitionId` 改个名。** `Task` 上只有 `processDefinitionId`
+（`leaveApproval:3:0f7c1a`），没有 key。之前直接把它塞进 `TaskView.processDefinitionKey`，接口返回的"key"带着版本号和主键，
+拿它去查定义、按 key 过滤都命中不了；现在按实例 id 一批 `processDefinitionIdIn(...)` 取回真 key，和 `businessKey` 的批量补齐走同一个套路。
+
+**管理动作先确认目标还在。** 引擎的 `suspendProcessInstanceById` / `deleteProcessInstance`、
+`repositoryService.suspendProcessDefinitionById` / `deleteDeployment` 对不存在的 id **不报错、静默成功**：
+接口返回 200，调用方以为挂起/删除了，实际一条记录没动。现在实例类动作先走 `requireRunning`（404 `WF-404-002`），
+定义与部署类动作先走 `requireDefinition` / `requireDeployment`（404 `WF-404-001`）。
+
 ## 6. 配置项
 
 `application.yml`（各环境共享）：
@@ -133,10 +142,10 @@ curl -s -X POST localhost:8186/api/leave \
 ## 7. 测试
 
 ```bash
-# 单元测试（113 条，行覆盖 587/587 = 100%，分支 187/214）
+# 单元测试（137 条，行覆盖 628/628 = 100%，分支 228/228 = 100%，方法 186/186）
 mvn -pl asura-camunda -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（3 个类 16 条，Testcontainers 起 MySQL 8.4）
+# 集成测试（3 个类 19 条，Testcontainers 起 MySQL 8.4）
 # IT 由 failsafe 跑，必须在 integration profile 下 verify；-am 会把兄弟模块的 IT 一起带起来，先 install 再单跑更省时
 mvn -pl asura-camunda -am -DskipTests install
 mvn -pl asura-camunda -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pcoverage,integration
@@ -148,11 +157,12 @@ mvn -pl asura-camunda -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -Dsk
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-3 个类 16 条，都是**行为测试**——断言"流程走完没、单据状态对不对"，不是"上下文能启动"：
+3 个类 19 条，都是**行为测试**——断言"流程走完没、单据状态对不对"，不是"上下文能启动"：
 
 - `LeaveApprovalFlowIT`（5 条）：请假 2 天经理通过后结束且单据 `APPROVED`；请假 5 天经理通过后还要总监；经理驳回直接 `REJECTED`；通知下游失败时 `BpmnError` 落到错误边界、流程正常收尾而不是卡在作业重试；同一 `businessKey` 重复提交幂等返回首个实例。
 - `OrderProcessIT`（2 条）：订单消息启动后并行网关同时生成仓库与财务两个任务、全部完成实例结束；同一订单重复投递消息幂等。
-- `HttpApiIT`（9 条）：HTTP 契约——Basic 认证、发起/审批/查询、错误码与状态码。
+- `HttpApiIT`（12 条）：HTTP 契约——Basic 认证、发起/审批/查询、错误码与状态码，外挂"挂起不存在的实例/定义返回 404"两条，
+  钉住"引擎对不存在的 id 静默成功"和"引擎异常文案翻译"这两个只在真引擎上才暴露的问题。
 
 > 三个 IT 类跑在同一个 JVM、共用一个容器一个库（`it_camunda`），每个类结束用 `@DirtiesContext(AFTER_CLASS)` 关掉上下文。原因有两条：一是 Camunda 的"表是否存在"探测不按库过滤，一容器多库时只有第一个上下文能建表，后两个类必挂 `Table 'it_camunda_xxx.ACT_GE_PROPERTY' doesn't exist`（`surefire` 上的 `reuseForks=false` 只影响单测，管不到 failsafe）；二是三个上下文同时挂着等于三套流程引擎 + 连接池 + 30 张 `ACT_*` 表，实测会把 MySQL 掐死（报 `Communications link failure`、后续 `Connection refused`）。
 
@@ -181,5 +191,24 @@ Spring 默认错误体，排查时容易误以为是新包的问题。
 **⑪ 幂等判重不能用 `singleResult()`。** 启动流程时按 `businessKey` 查"是否已有运行实例"，原来用 `query.singleResult()`：库里一旦同一 `businessKey` 有两条运行实例（老数据、手工改库、历史 bug），引擎直接抛 `Query return 2 results instead of max 1`，被兜底成 500。改成 `list()` 取第一条、多于一条时 `log.warn`，`processDefinitionKey` 非空才下推过滤。顺带明确语义：幂等只覆盖**运行中**实例，已结束的同一业务号重新发起是合法场景，真正防重的是业务表唯一键。
 
 **⑫ 消息关联失败原本全是 500。** `correlateMessage` 调 `correlateWithResult()`，两种失败都落到 `ProcessEngineException` 兜底：一条都没匹配上（该 404）和匹配到多条（该 409）在调用方看来一样。现在按异常消息分流——含 `more than one` → 409 `WF-409-004 MESSAGE_CORRELATION_AMBIGUOUS`，否则 → 404 `INSTANCE_NOT_FOUND`。
+
+**⑬ 引擎异常文案和代码里写的对不上，导致"不存在"被报成 500。** `resolveEngineError` 原来按
+`execution with id` + `does not exist`、`task` + `does not exist` 两个片段匹配，而 Camunda 7.21 实际抛出的是
+`Cannot find task with id x`、`Cannot find execution with id x`、`Cannot find process definition with id x`
+（从 `camunda-engine-7.21.0.jar` 的常量池里核过），三条全落空 → 一律 500「流程引擎处理失败」。
+现在按真实文案匹配、统一转小写，旧片段写法保留作兼容；并在 IT 里用真引擎验证 404。
+
+**⑭ 引擎对不存在的流程实例是静默成功。** `PUT /api/instances/no-such/suspend` 返回 200——`suspendProcessInstanceById`
+查不到实例既不抛异常也不改任何东西。靠返回码判断的运维脚本会以为挂起成功。现在四个管理动作都先 `requireRunning`，
+查不到直接 404。（这条是 IT 跑出来的：单元测试里 mock 的引擎不会"静默成功"，只有真引擎能暴露。）
+
+**⑮ 并发重复提交的唯一键冲突曾经是 500。** `submit` 先 `findByBusinessKey` 判重，两个请求同时通过检查时，
+第二个在建单处撞 `uk_leave_business_key`，异常落在 `DataIntegrityViolationException` 上，被兜底成"系统繁忙"——
+用户会当失败重试，再撞一次；`ErrorCode.DUPLICATE_BUSINESS_KEY` 定义了却一直没人用。现在改成 `saveAndFlush`
+把冲突提前到建单处炸，catch 后翻成 409 `WF-409-003`。
+
+**⑯ 超大页码会把 `offset` 算成负数。** `(page - 1) * size` 是 int 乘法，`page=2_000_000_000, size=100` 直接溢出成负数，
+引擎拿到负 `firstResult` 抛异常 → 500，其实只是页码填得离谱，该返回空页。控制器限了 `size ≤ 100` 但没限 `page`，
+现在 `offset` 用 long 算完再夹到 `Integer.MAX_VALUE`。
 
 **⑩ JPA 的 `ddl-auto: create-drop` 只清业务表。** `ACT_*` 由 Camunda 自己的 schema 管理，重启后历史与运行实例仍在；想彻底重来要连库一起删（`DROP DATABASE asura_camunda`）。

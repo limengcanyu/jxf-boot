@@ -6,8 +6,11 @@ import org.asura.camunda.dto.PageResult;
 import org.asura.camunda.dto.TaskView;
 import org.asura.camunda.exception.BizException;
 import org.camunda.bpm.engine.IdentityService;
+import org.camunda.bpm.engine.RepositoryService;
 import org.camunda.bpm.engine.RuntimeService;
 import org.camunda.bpm.engine.TaskService;
+import org.camunda.bpm.engine.repository.ProcessDefinition;
+import org.camunda.bpm.engine.repository.ProcessDefinitionQuery;
 import org.camunda.bpm.engine.runtime.ProcessInstance;
 import org.camunda.bpm.engine.runtime.ProcessInstanceQuery;
 import org.camunda.bpm.engine.task.IdentityLink;
@@ -43,6 +46,7 @@ class WorkflowTaskServiceTest {
     private TaskService taskService;
     private RuntimeService runtimeService;
     private IdentityService identityService;
+    private RepositoryService repositoryService;
     private WorkflowTaskService service;
 
     @BeforeEach
@@ -50,7 +54,8 @@ class WorkflowTaskServiceTest {
         taskService = mock(TaskService.class);
         runtimeService = mock(RuntimeService.class);
         identityService = mock(IdentityService.class);
-        service = new WorkflowTaskService(taskService, runtimeService, identityService);
+        repositoryService = mock(RepositoryService.class);
+        service = new WorkflowTaskService(taskService, runtimeService, identityService, repositoryService);
     }
 
     @Test
@@ -75,10 +80,18 @@ class WorkflowTaskServiceTest {
         when(instance.getBusinessKey()).thenReturn("BK-1");
         when(runtimeService.createProcessInstanceQuery()).thenReturn(instanceQuery);
         when(instanceQuery.list()).thenReturn(List.of(instance));
+        ProcessDefinitionQuery definitionQuery = mock(ProcessDefinitionQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        ProcessDefinition definition = mock(ProcessDefinition.class);
+        when(definition.getId()).thenReturn("leaveApproval:1:1");
+        when(definition.getKey()).thenReturn("leaveApproval");
+        when(repositoryService.createProcessDefinitionQuery()).thenReturn(definitionQuery);
+        when(definitionQuery.list()).thenReturn(List.of(definition));
 
         PageResult<TaskView> result = service.page("alice", "bob", "managers", "leaveApproval", "pi-1", 1, 20);
 
         TaskView view = result.items().getFirst();
+        // 任务对象上只有定义 id，视图必须给出真正的 key，而不是 "leaveApproval:1:1"
+        assertThat(view.processDefinitionKey()).isEqualTo("leaveApproval");
         assertThat(view.candidateGroups()).containsExactly("managers", "directors");
         assertThat(view.businessKey()).isEqualTo("BK-1");
         assertThat(view.createTime()).isEqualTo(Instant.parse("2026-01-01T00:00:00Z"));
@@ -94,6 +107,7 @@ class WorkflowTaskServiceTest {
     void pageWithoutFiltersOrInstances() {
         TaskQuery query = mock(TaskQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
         Task task = task("t-2", null);
+        when(task.getProcessDefinitionId()).thenReturn(null);
         when(taskService.createTaskQuery()).thenReturn(query);
         when(query.count()).thenReturn(1L);
         when(query.listPage(0, 10)).thenReturn(List.of(task));
@@ -102,8 +116,10 @@ class WorkflowTaskServiceTest {
         PageResult<TaskView> result = service.page(null, " ", null, "", null, 1, 10);
 
         assertThat(result.items().getFirst().businessKey()).isNull();
+        assertThat(result.items().getFirst().processDefinitionKey()).isNull();
         verify(query, never()).taskAssignee(anyString());
         verify(runtimeService, never()).createProcessInstanceQuery();
+        verify(repositoryService, never()).createProcessDefinitionQuery();
     }
 
     @Test
@@ -189,6 +205,17 @@ class WorkflowTaskServiceTest {
     }
 
     @Test
+    @DisplayName("完成：带意见且已认证时，评论作者用认证用户而不是签收人")
+    void completeUsesAuthenticatedUserAsCommentAuthor() {
+        stubTaskQuery(taskWithAssignee("t-16", "pi-16", "bob"));
+        when(identityService.getCurrentAuthentication()).thenReturn(new Authentication("alice", null));
+
+        service.complete("t-16", new CompleteTaskRequest(Map.of("approved", true), "同意"));
+
+        verify(taskService).createComment("t-16", "pi-16", "alice: 同意");
+    }
+
+    @Test
     @DisplayName("完成：既没有认证也没有签收人时作者写 system")
     void completeFallsBackToSystemAuthor() {
         stubTaskQuery(taskWithAssignee("t-12", "pi-12", null));
@@ -197,6 +224,75 @@ class WorkflowTaskServiceTest {
         service.complete("t-12", new CompleteTaskRequest(Map.of(), "ok"));
 
         verify(taskService).createComment("t-12", "pi-12", "system: ok");
+    }
+
+    @Test
+    @DisplayName("分页：过滤条件都是空白串时一律不下推（空白不等于'查空'，会把待办查成全表）")
+    void pageSkipsBlankFilters() {
+        TaskQuery query = mock(TaskQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        Task task = task("t-13", null);
+        when(task.getProcessDefinitionId()).thenReturn(null);
+        when(taskService.createTaskQuery()).thenReturn(query);
+        when(query.count()).thenReturn(1L);
+        when(query.listPage(0, 20)).thenReturn(List.of(task));
+        when(taskService.getIdentityLinksForTask("t-13")).thenReturn(List.of());
+
+        service.page("  ", "  ", "  ", "  ", "  ", 1, 20);
+
+        verify(query, never()).taskAssignee(anyString());
+        verify(query, never()).taskCandidateUser(anyString());
+        verify(query, never()).taskCandidateGroup(anyString());
+        verify(query, never()).processDefinitionKey(anyString());
+        verify(query, never()).processInstanceId(anyString());
+        verify(runtimeService, never()).createProcessInstanceQuery();
+    }
+
+    @Test
+    @DisplayName("完成：请求带变量但没给意见时不写 comment，变量照常提交")
+    void completeWithoutCommentSkipsComment() {
+        stubTaskQuery(taskWithAssignee("t-14", "pi-14", "alice"));
+        when(identityService.getCurrentAuthentication()).thenReturn(null);
+
+        service.complete("t-14", new CompleteTaskRequest(Map.of("approved", false), null));
+
+        verify(taskService, never()).createComment(anyString(), anyString(), anyString());
+        verify(taskService).complete("t-14", Map.of("approved", false));
+    }
+
+    @Test
+    @DisplayName("视图：有到期时间时原样映射成 Instant")
+    void taskWithDueDateMapsToInstant() {
+        TaskQuery query = mock(TaskQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        Task task = task("t-17", null);
+        when(task.getProcessDefinitionId()).thenReturn(null);
+        when(task.getDueDate()).thenReturn(Date.from(Instant.parse("2026-01-03T00:00:00Z")));
+        when(taskService.createTaskQuery()).thenReturn(query);
+        when(query.count()).thenReturn(1L);
+        when(query.listPage(0, 20)).thenReturn(List.of(task));
+        when(taskService.getIdentityLinksForTask("t-17")).thenReturn(List.of());
+
+        TaskView view = service.page(null, null, null, null, null, 1, 20).items().getFirst();
+
+        assertThat(view.dueDate()).isEqualTo(Instant.parse("2026-01-03T00:00:00Z"));
+    }
+
+    @Test
+    @DisplayName("视图：任务到期时间与创建时间缺失时给 null，不给 1970")
+    void taskWithoutTimesMapsToNull() {
+        TaskQuery query = mock(TaskQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        Task task = task("t-15", null);
+        when(task.getProcessDefinitionId()).thenReturn(null);
+        when(task.getCreateTime()).thenReturn(null);
+        when(task.getDueDate()).thenReturn(null);
+        when(taskService.createTaskQuery()).thenReturn(query);
+        when(query.count()).thenReturn(1L);
+        when(query.listPage(0, 20)).thenReturn(List.of(task));
+        when(taskService.getIdentityLinksForTask("t-15")).thenReturn(List.of());
+
+        TaskView view = service.page(null, null, null, null, null, 1, 20).items().getFirst();
+
+        assertThat(view.createTime()).isNull();
+        assertThat(view.dueDate()).isNull();
     }
 
     private void stubTaskQuery(Task... results) {

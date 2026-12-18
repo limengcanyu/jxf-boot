@@ -54,11 +54,13 @@ public class ProcessDefinitionService {
     }
 
     public void suspend(String definitionId) {
+        requireDefinition(definitionId);
         repositoryService.suspendProcessDefinitionById(definitionId, true, null);
         log.info("流程定义已挂起 id={}", definitionId);
     }
 
     public void activate(String definitionId) {
+        requireDefinition(definitionId);
         repositoryService.activateProcessDefinitionById(definitionId, true, null);
         log.info("流程定义已激活 id={}", definitionId);
     }
@@ -85,8 +87,31 @@ public class ProcessDefinitionService {
     }
 
     public void deleteDeployment(String deploymentId, boolean cascade) {
+        requireDeployment(deploymentId);
         repositoryService.deleteDeployment(deploymentId, cascade);
         log.warn("流程部署已删除 id={} cascade={}", deploymentId, cascade);
+    }
+
+    /**
+     * 管理动作先确认定义/部署真的存在。
+     *
+     * <p>引擎的 {@code suspendProcessDefinitionById("no-such")} 与 {@code activate...} 对不存在的 id
+     * 同样是<b>静默成功</b>：不抛异常，接口返回 200。管理员以为挂起了某个版本，实际什么都没发生，
+     * 而且这个"成功"无法从返回体里看出来。
+     */
+    private ProcessDefinition requireDefinition(String definitionId) {
+        ProcessDefinition definition = repositoryService.createProcessDefinitionQuery()
+                .processDefinitionId(definitionId).singleResult();
+        if (definition == null) {
+            throw new BizException(ErrorCode.DEFINITION_NOT_FOUND, definitionId);
+        }
+        return definition;
+    }
+
+    private void requireDeployment(String deploymentId) {
+        if (repositoryService.createDeploymentQuery().deploymentId(deploymentId).singleResult() == null) {
+            throw new BizException(ErrorCode.DEFINITION_NOT_FOUND, "deployment=" + deploymentId);
+        }
     }
 
     private ProcessDefinitionView toView(ProcessDefinition d) {
@@ -94,7 +119,15 @@ public class ProcessDefinitionService {
                 d.isSuspended(), d.getDeploymentId(), d.getResourceName());
     }
 
+    /**
+     * page 从 1 开始换算成引擎要的 firstResult。
+     *
+     * <p>用 long 先算再夹到 {@link Integer#MAX_VALUE}：{@code page=2_000_000_000, size=100}
+     * 在 int 上会溢出成负数，引擎拿到负的 firstResult 直接抛异常，调用方看到 500，
+     * 实际只是页码填得离谱，应该返回空页。
+     */
     static int offset(int page, int size) {
-        return Math.max(page - 1, 0) * size;
+        long first = (Math.max(page, 1) - 1L) * Math.max(size, 0);
+        return (int) Math.min(first, Integer.MAX_VALUE);
     }
 }

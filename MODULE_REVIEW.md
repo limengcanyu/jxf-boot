@@ -4963,6 +4963,37 @@ IT 29 条全绿（三个真 MySQL 8.4 容器，`DataSourceInitializerIT` 起容�
 测试改动：`ChatServiceImplTest` +1（参数下发）、`AgentControllerTest` +1（会话 ID 回填）、
 `AgentServiceImplTest` +1（超 long 不饱和），`MemoryServiceImplTest` 的非法写入用例补了空白内容。
 
+### 4.6.38 asura-camunda：返回的“key”其实是 id，引擎的“成功”其实是没做事
+
+第一轮已经把行覆盖做到 100%（113 条、587/587），所以这一轮只做语义审计 + 补分支（分支 187/214 → 228/228）。
+五处问题里有两类特别值得记：一类是“字段名和值对不上”，另一类是“引擎静默成功”。
+
+- **`TaskView.processDefinitionKey` 里装的是 `processDefinitionId`（真实缺陷，已修）**。`Task` 对象上只有
+  `leaveApproval:3:0f7c1a` 这种带版本号和主键的定义 id，没有 key，`toView` 直接把它填进了 key 字段。
+  前端拿这个“key”去查定义、拼 BPMN 文件名、按 key 过滤都会落空，而响应里字段名看起来完全正常。
+  改成按实例 id 一批 `processDefinitionIdIn(...)` 取回真 key，和已有的 businessKey 批量补齐同一套路。
+- **引擎异常文案和代码里写的对不上（真实缺陷，已修）**。`resolveEngineError` 用
+  `execution with id` + `does not exist`、`task` + `does not exist` 两个片段匹配，但 Camunda 7.21 实际抛的是
+  `Cannot find task with id x`、`Cannot find execution with id x`、`Cannot find process definition with id x`
+  （从 `camunda-engine-7.21.0.jar` 常量池里逐条核对）。三条全落空 → 一律 500「流程引擎处理失败」，
+  调用方把一个“找不到”当成“服务端坏了”。现在按真实文案匹配、统一转小写，旧片段写法保留兼容。
+- **引擎对不存在的目标静默成功（真实缺陷，已修，IT 才暴露）**。`suspendProcessInstanceById("no-such")`
+  不抛异常也不改任何东西；`suspendProcessDefinitionById`、`deleteDeployment` 同理。接口因此返回 200，
+  运维脚本按状态码判断就会以为“已经挂起”“已经删掉”。现在实例类动作先 `requireRunning`（404 `WF-404-002`）、
+  定义/部署类先 `requireDefinition` / `requireDeployment`（404 `WF-404-001`）。
+  这条在单元测试里永远测不出来——mock 的引擎不会“静默成功”。
+- **并发重复提交的唯一键冲突是 500（已修）**。`submit` 先按 businessKey 判重，两个请求同时通过检查时，
+  第二个在建单处撞 `uk_leave_business_key`，`DataIntegrityViolationException` 落到兜底变成“系统繁忙”，
+  用户当失败重试再撞一次；而 `ErrorCode.DUPLICATE_BUSINESS_KEY` 一直是定义了没人用的死枚举。
+  改成 `saveAndFlush` 把冲突提前到建单处，catch 后翻 409 `WF-409-003`。
+- **`offset` 的 int 溢出（已修）**。`(page - 1) * size` 在 `page=2_000_000_000, size=100` 时溢出成负数，
+  引擎拿到负 `firstResult` 抛异常 → 500；控制器只限了 `size ≤ 100`，没限 `page`。改用 long 计算后夹到
+  `Integer.MAX_VALUE`，结果退化成空页而不是 500。
+
+测试侧补的是“只有一种取值被走过”的分支：空白但非 null 的过滤条件、`comment` 为 null、任务/历史记录缺时间、
+历史分页 null 过滤、消息关联变量为 null、引擎文案的每一条分支。结果：单测 113 → 137，行 628/628、
+分支 228/228、方法 186/186 全 100%；IT 16 → 19（`HttpApiIT` 加了“挂起不存在的实例/定义 → 404”两条）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

@@ -1049,8 +1049,17 @@
   所以不能断言"两张物理表都非空"，只能断言"两表都存在且增量之和等于插入条数"；
   **分片键超出物理表范围**（`order_id = -1`）会算成 `t_order_-1` 并抛 `TableNotFoundException`，
   验"记录不存在"必须用范围内的 id。
-- `asura-camunda`：已整改完成（1.3.0），113 条单元 + 3 个 IT 类 16 条（MySQL 8.4/Testcontainers），行覆盖 587/587 = 100%
-  （分支 187/214，引擎 mock 链路多，本模块只报行覆盖），可作为"引擎类模块换真实库"的参考样例。基座 `AbstractCamundaIT`
+- `asura-camunda`：已整改完成（第二轮，1.3.0），137 条单元 + 3 个 IT 类 19 条（MySQL 8.4/Testcontainers），
+  行 628/628、分支 228/228、方法 186/186 全 100%，可作为"引擎类模块换真实库"的参考样例。
+  第二轮是纯语义审计 + 补分支：① `TaskView.processDefinitionKey` 里塞的是 `processDefinitionId`（`leaveApproval:3:0f7c1a`），
+  接口返回的"key"带版本号和主键；改按实例 id 批量 `processDefinitionIdIn(...)` 取真 key。
+  ② `resolveEngineError` 按 `task` + `does not exist` 匹配，而 Camunda 7.21 实际抛的是 `Cannot find task with id x` /
+  `Cannot find execution with id x`，三条全落空 → 一律 500；按 jar 常量池里的真实文案改写并转小写比较。
+  ③ 引擎对不存在的实例/定义是**静默成功**（`suspendProcessInstanceById("no-such")` 不抛不报、接口 200），
+  `requireRunning` / `requireDefinition` / `requireDeployment` 先查再动，否则运维脚本会把假成功当成功。
+  **这条只有 IT 能发现**——mock 的引擎不会"静默成功"。④ 并发重复提交撞唯一键抛 `DataIntegrityViolationException` → 500，
+  改 `saveAndFlush` 提前炸并翻成 409（顺手用上了此前定义了却没人用的 `DUPLICATE_BUSINESS_KEY`）。
+  ⑤ `offset` 的 `(page-1)*size` int 溢出成负数 → 负 `firstResult` → 500，改 long 算完夹到 `Integer.MAX_VALUE`。基座 `AbstractCamundaIT`
   用单例容器、静态块显式 `start()`（建库早于 `@DynamicPropertySource`），**三个 IT 类共用一个库 `it_camunda`**：
   Camunda 的表存在性探测不按库过滤，一容器多库时只有第一个上下文能建表，后两个必挂 `ACT_GE_PROPERTY doesn't exist`；
   改成一类一容器虽能绕过，但三套 MySQL 8.4 并行会把连接掐掉（`Communications link failure`），所以每个类用

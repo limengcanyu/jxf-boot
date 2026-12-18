@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
+import java.util.Locale;
 import java.util.stream.Collectors;
 
 /**
@@ -109,17 +110,29 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.fail(code, code == ErrorCode.ENGINE_ERROR ? code.message() : message));
     }
 
+    /**
+     * 把引擎文案翻译成错误码。
+     *
+     * <p>Camunda 7 的实际文案是 {@code Cannot find task with id x}、
+     * {@code Cannot find execution with id x}，<b>不是</b> {@code ... does not exist}：
+     * 早先按 "task" + "does not exist" 两个片段匹配，两条都落空，删一个不存在的实例、
+     * 签收一个已被删的任务都会返回 500"流程引擎处理失败"。这里按真实文案匹配，
+     * 同时保留旧片段写法，兼容不同版本与包装过的异常消息。
+     */
     private ErrorCode resolveEngineError(String message) {
-        if (message.contains("no processes deployed with key")
-                || message.contains("Cannot find process definition")
-                || message.contains("Process definition with key")) {
+        String text = message.toLowerCase(Locale.ROOT);
+        if (text.contains("no processes deployed with key")
+                || text.contains("cannot find process definition")
+                || text.contains("process definition with key")) {
             return ErrorCode.DEFINITION_NOT_FOUND;
         }
-        if (message.contains("execution with id") && message.contains("does not exist")) {
-            return ErrorCode.INSTANCE_NOT_FOUND;
-        }
-        if (message.contains("task") && message.contains("does not exist")) {
+        if (text.contains("cannot find task") || (text.contains("task") && text.contains("does not exist"))) {
             return ErrorCode.TASK_NOT_FOUND;
+        }
+        if (text.contains("cannot find execution")
+                || text.contains("cannot find process instance")
+                || (text.contains("execution with id") && text.contains("does not exist"))) {
+            return ErrorCode.INSTANCE_NOT_FOUND;
         }
         return ErrorCode.ENGINE_ERROR;
     }

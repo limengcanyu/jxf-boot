@@ -325,8 +325,13 @@ class ProcessInstanceServiceTest {
     }
 
     @Test
-    @DisplayName("挂起/激活/删除：删除原因缺省为 manual-delete")
+    @DisplayName("挂起/激活/删除：实例在跑才执行，删除原因缺省为 manual-delete")
     void lifecycle() {
+        ProcessInstanceQuery query = mock(ProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(runtimeService.createProcessInstanceQuery()).thenReturn(query);
+        ProcessInstance running = instance("pi-1", "leaveApproval:1:1", "BK-1");
+        when(query.singleResult()).thenReturn(running);
+
         service.suspend("pi-1");
         service.activate("pi-1");
         service.delete("pi-1", null);
@@ -336,6 +341,24 @@ class ProcessInstanceServiceTest {
         verify(runtimeService).activateProcessInstanceById("pi-1");
         verify(runtimeService).deleteProcessInstance("pi-1", "manual-delete");
         verify(runtimeService).deleteProcessInstance("pi-1", "数据错误");
+    }
+
+    @Test
+    @DisplayName("挂起/激活/删除不存在的实例：404，绝不把引擎的假成功当成功返回")
+    void lifecycleRejectsMissingInstance() {
+        ProcessInstanceQuery query = mock(ProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(runtimeService.createProcessInstanceQuery()).thenReturn(query);
+        when(query.singleResult()).thenReturn(null);
+
+        assertThatThrownBy(() -> service.suspend("ghost"))
+                .isInstanceOf(BizException.class)
+                .satisfies(ex -> assertThat(((BizException) ex).getErrorCode()).isEqualTo(ErrorCode.INSTANCE_NOT_FOUND));
+        assertThatThrownBy(() -> service.activate("ghost")).isInstanceOf(BizException.class);
+        assertThatThrownBy(() -> service.delete("ghost", "误删")).isInstanceOf(BizException.class);
+
+        verify(runtimeService, never()).suspendProcessInstanceById(anyString());
+        verify(runtimeService, never()).activateProcessInstanceById(anyString());
+        verify(runtimeService, never()).deleteProcessInstance(anyString(), anyString());
     }
 
     @Test
@@ -415,6 +438,132 @@ class ProcessInstanceServiceTest {
         service.broadcastSignal("refresh", null);
 
         verify(runtimeService).signalEventReceived("refresh", Map.of());
+    }
+
+    @Test
+    @DisplayName("启动：businessKey 为 null 时既不做幂等查询，也不把 null 传给引擎")
+    void startWithNullBusinessKey() {
+        ProcessInstance created = instance("pi-20", "orderProcess:1:1", null);
+        when(runtimeService.startProcessInstanceByKey("orderProcess", Map.<String, Object>of())).thenReturn(created);
+        HistoricProcessInstanceQuery historicQuery = mock(HistoricProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(historyService.createHistoricProcessInstanceQuery()).thenReturn(historicQuery);
+
+        ProcessInstanceView view = service.start(new StartProcessRequest("orderProcess", null, null));
+
+        assertThat(view.id()).isEqualTo("pi-20");
+        verify(runtimeService, never()).createProcessInstanceQuery();
+    }
+
+    @Test
+    @DisplayName("分页：空白 definitionKey/businessKey 当成没填，运行态和历史态都不下推条件")
+    void pageTreatsBlankFiltersAsAbsent() {
+        ProcessInstanceQuery runtimeQuery = mock(ProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(runtimeService.createProcessInstanceQuery()).thenReturn(runtimeQuery);
+        when(runtimeQuery.listPage(0, 5)).thenReturn(List.of());
+        HistoricProcessInstanceQuery historicQuery = mock(HistoricProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(historyService.createHistoricProcessInstanceQuery()).thenReturn(historicQuery);
+        when(historicQuery.listPage(0, 5)).thenReturn(List.of());
+
+        service.page("  ", "  ", null, 1, 5);
+        service.page("  ", "  ", false, 1, 5);
+
+        verify(runtimeQuery, never()).processDefinitionKey(anyString());
+        verify(runtimeQuery, never()).processInstanceBusinessKey(anyString());
+        verify(historicQuery, never()).processDefinitionKey(anyString());
+        verify(historicQuery, never()).processInstanceBusinessKey(anyString());
+    }
+
+    @Test
+    @DisplayName("分页：历史态与运行态在过滤条件为 null 时都不下推")
+    void pageWithNullFiltersInBothBranches() {
+        HistoricProcessInstanceQuery historicQuery = mock(HistoricProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(historyService.createHistoricProcessInstanceQuery()).thenReturn(historicQuery);
+        when(historicQuery.listPage(0, 5)).thenReturn(List.of());
+        ProcessInstanceQuery runtimeQuery = mock(ProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(runtimeService.createProcessInstanceQuery()).thenReturn(runtimeQuery);
+        when(runtimeQuery.listPage(0, 5)).thenReturn(List.of());
+
+        service.page(null, null, false, 1, 5);
+        service.page(null, null, null, 1, 5);
+
+        verify(historicQuery, never()).processDefinitionKey(anyString());
+        verify(historicQuery, never()).processInstanceBusinessKey(anyString());
+        verify(runtimeQuery, never()).processDefinitionKey(anyString());
+        verify(runtimeQuery, never()).processInstanceBusinessKey(anyString());
+    }
+
+    @Test
+    @DisplayName("运行中实例：历史行存在但开始时间为 null 时，开始时间给 null 而不是 NPE")
+    void runningViewWithHistoricButNoStartTime() {
+        ProcessInstanceQuery query = mock(ProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(runtimeService.createProcessInstanceQuery()).thenReturn(query);
+        ProcessInstance running = instance("pi-22", "leaveApproval:1:1", "BK-22");
+        when(query.singleResult()).thenReturn(running);
+        HistoricProcessInstance bare = mock(HistoricProcessInstance.class);
+        when(bare.getProcessDefinitionKey()).thenReturn("leaveApproval");
+        when(bare.getStartTime()).thenReturn(null);
+        HistoricProcessInstanceQuery historicQuery = mock(HistoricProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(historyService.createHistoricProcessInstanceQuery()).thenReturn(historicQuery);
+        when(historicQuery.singleResult()).thenReturn(bare);
+
+        ProcessInstanceView view = service.get("pi-22");
+
+        assertThat(view.definitionKey()).isEqualTo("leaveApproval");
+        assertThat(view.startTime()).isNull();
+    }
+
+    @Test
+    @DisplayName("消息关联：变量为 null 时不设 setVariables")
+    void correlateMessageWithNullVariables() {
+        MessageCorrelationBuilder builder = mock(MessageCorrelationBuilder.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        MessageCorrelationResult result = mock(MessageCorrelationResult.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(runtimeService.createMessageCorrelation("paymentReceived")).thenReturn(builder);
+        when(builder.correlateWithResult()).thenReturn(result);
+        when(result.getExecution()).thenReturn(mock(Execution.class));
+
+        service.correlateMessage("paymentReceived", "ORD-3", null);
+
+        verify(builder).processInstanceBusinessKey("ORD-3");
+        verify(builder, never()).setVariables(any());
+    }
+
+    @Test
+    @DisplayName("消息关联：引擎异常没有 message 时不 NPE，仍按无匹配翻 404")
+    void correlateMessageWithNullEngineMessage() {
+        MessageCorrelationBuilder builder = mock(MessageCorrelationBuilder.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(runtimeService.createMessageCorrelation("paymentReceived")).thenReturn(builder);
+        when(builder.correlateWithResult()).thenThrow(new MismatchingMessageCorrelationException((String) null));
+
+        assertThatThrownBy(() -> service.correlateMessage("paymentReceived", null, null))
+                .isInstanceOf(BizException.class)
+                .satisfies(ex -> assertThat(((BizException) ex).getErrorCode()).isEqualTo(ErrorCode.INSTANCE_NOT_FOUND));
+    }
+
+    @Test
+    @DisplayName("信号广播：带变量时原样透传")
+    void broadcastSignalWithVariables() {
+        service.broadcastSignal("refresh", Map.of("force", true));
+
+        verify(runtimeService).signalEventReceived("refresh", Map.of("force", true));
+    }
+
+    @Test
+    @DisplayName("历史视图：结束时间与删除原因原样带出")
+    void historicViewKeepsEndTimeAndDeleteReason() {
+        ProcessInstanceQuery query = mock(ProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(runtimeService.createProcessInstanceQuery()).thenReturn(query);
+        when(query.singleResult()).thenReturn(null);
+        HistoricProcessInstance ended = historic("pi-21");
+        when(ended.getEndTime()).thenReturn(Date.from(Instant.parse("2026-01-02T00:00:00Z")));
+        when(ended.getDeleteReason()).thenReturn("manual-delete");
+        HistoricProcessInstanceQuery historicQuery = mock(HistoricProcessInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(historyService.createHistoricProcessInstanceQuery()).thenReturn(historicQuery);
+        when(historicQuery.singleResult()).thenReturn(ended);
+
+        ProcessInstanceView view = service.get("pi-21");
+
+        assertThat(view.endTime()).isEqualTo(Instant.parse("2026-01-02T00:00:00Z"));
+        assertThat(view.deleteReason()).isEqualTo("manual-delete");
     }
 
     private static ProcessInstance instance(String id, String definitionId, String businessKey) {

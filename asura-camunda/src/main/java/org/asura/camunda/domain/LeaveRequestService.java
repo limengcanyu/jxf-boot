@@ -1,11 +1,12 @@
 package org.asura.camunda.domain;
 
-import org.asura.camunda.exception.BizException;
 import org.asura.camunda.ErrorCode;
+import org.asura.camunda.exception.BizException;
 import org.camunda.bpm.engine.RuntimeService;
 import org.camunda.bpm.engine.runtime.ProcessInstance;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -51,8 +52,18 @@ public class LeaveRequestService {
                     request.getStatus(), true);
         }
 
-        LeaveRequest request = repository.save(
-                new LeaveRequest(command.businessKey(), command.applicant(), command.leaveDays(), command.reason()));
+        LeaveRequest request;
+        try {
+            // saveAndFlush：唯一键冲突必须在这里就炸出来。留到事务提交时才发现，
+            // 流程实例已经跟着启动了，异常却只能落在 commit 阶段，调用方看到的是 500 而不是"已提交过"。
+            request = repository.saveAndFlush(
+                    new LeaveRequest(command.businessKey(), command.applicant(), command.leaveDays(), command.reason()));
+        } catch (DataIntegrityViolationException e) {
+            // 两个请求同时通过了上面的存在性检查，唯一约束是最后一道防线：这里必须翻成 409，
+            // 否则并发重复提交收到的是"系统繁忙"，用户会直接重试，再撞一次。
+            log.warn("业务单并发重复提交，唯一键冲突 businessKey={}", command.businessKey());
+            throw new BizException(ErrorCode.DUPLICATE_BUSINESS_KEY, command.businessKey());
+        }
 
         Map<String, Object> variables = new HashMap<>();
         variables.put("applicant", command.applicant());

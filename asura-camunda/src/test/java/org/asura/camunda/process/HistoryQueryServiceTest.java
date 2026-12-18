@@ -108,6 +108,58 @@ class HistoryQueryServiceTest {
     }
 
     @Test
+    @DisplayName("活动轨迹：还没结束的活动没有结束时间，不能抛 NPE")
+    void activitiesWithoutTimes() {
+        HistoricProcessInstance finished = historic();
+        when(instanceQuery.singleResult()).thenReturn(finished);
+        HistoricActivityInstanceQuery query = mock(HistoricActivityInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(historyService.createHistoricActivityInstanceQuery()).thenReturn(query);
+        HistoricActivityInstance running = mock(HistoricActivityInstance.class);
+        when(running.getActivityId()).thenReturn("director-approve");
+        when(query.list()).thenReturn(List.of(running));
+
+        ActivityView view = service.activities("pi-1").getFirst();
+
+        assertThat(view.startTime()).isNull();
+        assertThat(view.endTime()).isNull();
+    }
+
+    @Test
+    @DisplayName("任务历史：进行中的任务没有结束时间与删除原因")
+    void tasksWithoutTimes() {
+        HistoricProcessInstance finished = historic();
+        when(instanceQuery.singleResult()).thenReturn(finished);
+        HistoricTaskInstanceQuery query = mock(HistoricTaskInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(historyService.createHistoricTaskInstanceQuery()).thenReturn(query);
+        HistoricTaskInstance running = mock(HistoricTaskInstance.class);
+        when(running.getId()).thenReturn("t-2");
+        when(query.list()).thenReturn(List.of(running));
+
+        HistoricTaskView view = service.tasks("pi-1").getFirst();
+
+        assertThat(view.startTime()).isNull();
+        assertThat(view.endTime()).isNull();
+    }
+
+    @Test
+    @DisplayName("任务历史：已完成任务带结束时间")
+    void tasksWithEndTime() {
+        HistoricProcessInstance finished = historic();
+        when(instanceQuery.singleResult()).thenReturn(finished);
+        HistoricTaskInstanceQuery query = mock(HistoricTaskInstanceQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(historyService.createHistoricTaskInstanceQuery()).thenReturn(query);
+        HistoricTaskInstance done = mock(HistoricTaskInstance.class);
+        when(done.getId()).thenReturn("t-3");
+        when(done.getStartTime()).thenReturn(Date.from(Instant.parse("2026-01-01T00:00:00Z")));
+        when(done.getEndTime()).thenReturn(Date.from(Instant.parse("2026-01-01T00:05:00Z")));
+        when(query.list()).thenReturn(List.of(done));
+
+        HistoricTaskView view = service.tasks("pi-1").getFirst();
+
+        assertThat(view.endTime()).isEqualTo(Instant.parse("2026-01-01T00:05:00Z"));
+    }
+
+    @Test
     @DisplayName("平均时长：空样本返回 0")
     void averageDurationEmpty() {
         when(instanceQuery.listPage(0, 10)).thenReturn(List.of());

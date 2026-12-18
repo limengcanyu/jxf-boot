@@ -109,14 +109,49 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("引擎异常按 message 降级：流程定义/实例/任务不存在分别是 404")
+    @DisplayName("引擎异常按真实文案降级：Cannot find task/execution/process definition 都是 404，不是 500")
     void engineErrorsAreMapped() {
+        // 这三条是 Camunda 7.21 实际抛出的原文（从 camunda-engine jar 的常量池里核对过），
+        // 早先按 "task" + "does not exist" 两个片段匹配，三条全落空，一律 500。
         assertThat(handler.handleEngine(new ProcessEngineException("no processes deployed with key 'x'"))
                 .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(handler.handleEngine(new ProcessEngineException("execution with id 1 does not exist"))
+        assertThat(handler.handleEngine(new ProcessEngineException("Cannot find task with id 'bogus'"))
                 .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(handler.handleEngine(new ProcessEngineException("task 1 does not exist"))
+        assertThat(handler.handleEngine(new ProcessEngineException("Cannot find execution with id 'bogus'"))
                 .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(handler.handleEngine(new ProcessEngineException("Cannot find process definition with id 'bogus'"))
+                .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(handler.handleEngine(new ProcessEngineException("Cannot find process instance with id 'bogus'"))
+                .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    @DisplayName("引擎异常：旧版 does not exist 文案也认，大小写不敏感")
+    void engineErrorsMatchLegacyAndCaseInsensitive() {
+        assertThat(handler.handleEngine(new ProcessEngineException("TASK 1 does not exist"))
+                .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(handler.handleEngine(new ProcessEngineException("The execution with id 1 does not exist"))
+                .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(handler.handleEngine(new ProcessEngineException("Process definition with key 'x' not found"))
+                .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    @DisplayName("引擎异常：execution 与 process instance 两种说法都不沾、也不是 with id 语法时仍是 500")
+    void engineErrorWithoutInstanceWordingIsServerError() {
+        assertThat(handler.handleEngine(new ProcessEngineException("optimistic locking failed on entity"))
+                .getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertThat(handler.handleEngine(new ProcessEngineException("execution 1 has no matching process instance"))
+                .getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertThat(handler.handleEngine(new ProcessEngineException("execution with id 1 is suspended"))
+                .getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+
+    @Test
+    @DisplayName("引擎异常：提到 task 但语义不是找不到（如已签收）时仍是 500，不误报 404")
+    void engineErrorMentionsTaskButIsNotMissing() {
+        assertThat(handler.handleEngine(new ProcessEngineException("Task 1 is already claimed by alice"))
+                .getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
     }
 
     @Test

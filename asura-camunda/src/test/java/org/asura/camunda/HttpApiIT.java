@@ -132,6 +132,33 @@ class HttpApiIT extends AbstractCamundaIT {
     }
 
     @Test
+    @DisplayName("挂起不存在的实例：404，而不是引擎静默成功后的 200")
+    void missingInstanceIsNotFound() {
+        HttpResponse<String> res = call("PUT", "/api/instances/no-such-instance/suspend", "admin", "pass123", null);
+
+        assertThat(res.statusCode()).isEqualTo(404);
+        assertThat(res.body()).contains("WF-404-002");
+    }
+
+    @Test
+    @DisplayName("挂起不存在的流程定义：404，不把引擎异常漏成 500")
+    void missingDefinitionIsNotFound() {
+        HttpResponse<String> res = call("PUT", "/api/definitions/no-such-definition/suspend", "admin", "pass123", null);
+
+        assertThat(res.statusCode()).isEqualTo(404);
+        assertThat(res.body()).contains("WF-404-001");
+    }
+
+    @Test
+    @DisplayName("签收不存在的任务：404 且点明任务，而不是 500「系统繁忙」")
+    void missingTaskIsNotFound() {
+        HttpResponse<String> res = call("POST", "/api/tasks/no-such-task/claim?userId=manager", "admin", "pass123", null);
+
+        assertThat(res.statusCode()).isEqualTo(404);
+        assertThat(res.body()).contains("WF-404-003");
+    }
+
+    @Test
     @DisplayName("同一 businessKey 重复提交：返回同一流程实例，idempotent 由 false 变 true")
     void repeatedSubmitReturnsSameInstance() {
         String businessKey = "HTTP-IDEM-" + UUID.randomUUID();
