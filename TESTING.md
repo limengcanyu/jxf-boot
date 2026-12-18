@@ -573,7 +573,19 @@
   ③**info 塞成字符串**（`"asura-monitor, dev/prod"` 也能"有内容"，但监控系统读不到字段）——断言 `module` 是嵌套 `Map`；
   ④**DTO 里偷偷回来一个 `password`**——用 `getRecordComponents()` 钉死字段集合，比断言 JSON 里没有 `password` 更难绕过。
   另外 `main()` 也补了：`mockStatic(SpringApplication.class)` 验委托，避免为了 2 行代码去真起一个服务。
-- `asura-ai-alibaba`：已整改完成（第二轮，1.3.0），161 条单元（行覆盖 659/659 = 100%，分支 336/336）+ 9 条集成（无容器，靠不可达 Redis 端口模拟外部依赖缺失）。
+- `asura-ai-alibaba`：已整改完成（第三轮，1.3.0），164 条单元（行 670/670 = 100%，分支 344/344 = 100%，方法 162/162）+ 9 条集成（无容器，靠不可达 Redis 端口模拟外部依赖缺失）。
+  第三轮基线本来就是满格（161 条、659/659、336/336），所以是纯语义审计，四处真缺陷：
+  ① `ChatServiceImpl` 把请求里的 `model` / `temperature` / `maxTokens` 只回显进响应、从不下发给模型，
+  调用方以为换了模型、限了输出，实际还是 starter 默认值；现在用 `ChatOptions.builder()` 显式下发。
+  ② `AgentController` 的两个 POST 入口把 `null` conversationId 原样透出去（`/api/ai/chat` 早就修过这条），
+  客户端拿不到 ID 续聊；现在为空就生成并回填。
+  ③ `AgentServiceImpl.formatNumber` 对任何整数值强转 `long`，超范围时静默饱和成 `Long.MAX_VALUE`，
+  `1e21` 会输出一个错得离谱的"精确整数"；改成"转过去再转回来还是原值"才用整数形式。
+  ④ `MemoryServiceImpl.save` 只挡 `null` 不挡空白，模型回空串会在下一轮提示词里多一行 `assistant: `。
+  踩坑：Spring AI 2.x 的 `options()` 签名从 `options(T extends ChatOptions)` 换成 `options(B extends ChatOptions.Builder<?>)`，
+  按 1.x 写法编译报"推论变量具有不兼容的上限"，看不出是版本变化；`ArgumentCaptor` 取 `Builder` 要 raw 类型再 `.build()`；
+  `thenReturn(response(...))` 里若 helper 自己 `when()` 会抛 `UnfinishedStubbingException`，先算出来再打桩；
+  改测试时把 `@Test` 从原方法上带走了（新加的方法占了它），覆盖率和条数都会悄悄少一条——`Tests run` 数字对不上要先查注解。
   可作**"依赖外部 API Key 的模块怎么测"**的参考样例：整个模块的价值在"没 Key 时到底发生什么"，
   所以断言必须钉在降级行为上，而不是"接口有返回"。关键点：①`ResilientStore` 的三态（Redis 成功 / Redis 抛异常 → **永久**降级 / 纯内存）
   用 mock 的 `StringRedisTemplate` + `RedisConnection.ping()` 全部走到，其中"抛异常之后数据还能落回内存"必须验，

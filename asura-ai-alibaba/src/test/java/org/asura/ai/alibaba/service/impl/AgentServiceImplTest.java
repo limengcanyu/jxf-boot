@@ -93,6 +93,15 @@ class AgentServiceImplTest {
     }
 
     @Test
+    @DisplayName("超出 long 范围的结果不能被饱和成 Long.MAX_VALUE")
+    void hugeResultDoesNotSaturate() {
+        // (long) 强转在超范围时静默饱和，直接输出会变成 9223372036854775807 这种"看起来精确"的错数
+        String answer = agentService.chatWithTools("帮我计算 999999999999999999999*10", "c1");
+
+        assertThat(answer).doesNotContain("9223372036854775807");
+    }
+
+    @Test
     @DisplayName("算式非法时返回原因，而不是抛出去变 500")
     void invalidExpressionIsReported() {
         String result = agentService.chatWithTools("计算 1/0", "c1");

@@ -230,7 +230,7 @@ private ChatClient requireClient() {
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai-alibaba -am test                 # 161 条
+mvn -B -pl asura-ai-alibaba -am test                 # 164 条
 mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 9 条
 ```
 
@@ -241,12 +241,12 @@ mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 9 条
 | `CosineSimilarityTest` | 3 | 维度不一致返回 0、零向量返回 0、自身相似度为 1 |
 | `MemoryServiceImplTest` | 10 | 追加、trim 上限、删除返回值、未知/空白会话返回空、坏 JSON 跳过、存储介质上报 |
 | `VectorStoreServiceImplTest` | 16 | 写入计数、namespace 隔离、排序、topK 截断、空库、显式 id/向量、null query、clear 计数 |
-| `AgentServiceImplTest` | 15 | 三个工具路由、最长算式、除零、小数、Infinity、噪声词回退、空向量库、能力清单 |
-| `ChatServiceImplTest` | 13 | 无 Key 503、历史拼接、token 回填、空结果、UUID 生成、Builder 失败回落 ChatModel |
+| `AgentServiceImplTest` | 16 | 三个工具路由、最长算式、除零、小数、Infinity、超 long 范围不饱和、噪声词回退、空向量库、能力清单 |
+| `ChatServiceImplTest` | 14 | 无 Key 503、历史拼接、token 回填、model/temperature/maxTokens 真的下发、空结果、UUID 生成、Builder 失败回落 ChatModel |
 | `ResilientStoreTest` | 20 | Redis 三态（成功/异常降级/内存）、list/set/string 语义、trim/range/members 透传 |
 | `GlobalExceptionHandlerTest` | 11 | 业务码透传、字段校验拼接与兜底、方法级校验、缺参、类型不符、405/415、500 固定文案 |
 | `BusinessExceptionTest` | 2 | 状态码与文案构造 |
-| `AgentControllerTest` | 3 | `/info` 与工具清单 |
+| `AgentControllerTest` | 4 | `/info` 与工具清单、缺会话 ID 时生成并回填 |
 | `ChatControllerTest` | 4 | POST/GET 两个入口、记忆开关、默认模型 |
 | `HealthControllerTest` | 2 | Key 配置/缺失两种状态 |
 | `StubCapabilityControllerTest` | 6 | 图片/语音三入口的 501 透传与正常返回透传 |
@@ -257,6 +257,8 @@ mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 9 条
 | `AiApiTest` | 13 | 400 五类、404、405、415、501 两个、health 字段、info 的 mock 标记 |
 | `AsuraAiAlibabaApplicationTest` | 2 | 上下文加载 |
 | `AsuraAiAlibabaIT` | 9 | 真启动：health、store→search 端到端、计算器两个算式、501、404、无 Key 503 |
+
+单测行覆盖 **670/670 = 100%**，分支 **344/344 = 100%**，方法 **162/162 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
 
 `VectorStoreServiceImplTest` 和 `AsuraAiAlibabaIT` 是这一批里最值得抄的：前者钉住"分数必须按相似度降序，不相关的必须被过滤"，后者钉住"没有 API Key 时应用能起来，且对话类接口是 503 不是 500"——这两条正好是整改前最容易假装通过的地方。
 
@@ -283,3 +285,14 @@ mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 9 条
 - **未实现功能返回 200 + 空壳**：图像回空数组、语音回零字节 Base64，客户端无法感知失败。
 - **`((ChatServiceImpl) chatService).chatWithMemory(...)`**：接口没声明方法，controller 里硬转实现类。
 - **端口 8080 被占**：本机一个 surefire 进程常驻，改 8176。
+- **`model` / `temperature` / `maxTokens` 只回显不下发**：请求里声明了，代码里却只把它们塞进响应，
+  真正的调用走的是 starter 的默认模型与默认温度——调用方以为切到了 `qwen-turbo`、以为限制了 128 token，账单和效果都没变。
+  现在用 `ChatOptions.builder()` 显式下发。
+- **Spring AI 2.x 的 `options()` 收的是 `Builder`，不是 `ChatOptions`**：1.x 是 `options(T extends ChatOptions)`，
+  2.x 改成 `options(B extends ChatOptions.Builder<?>)`。按 1.x 的写法编译会报"推论变量具有不兼容的上限"，
+  那句报错完全看不出是版本签名变了。
+- **代理入口没回填 `conversationId`**：`/api/ai/chat` 已经改成"没带就由服务端生成"，但
+  `/api/ai/agent/chat` 与 `/chat/tools` 仍把 `null` 原样透出去——模型把历史记在空会话上，客户端也拿不到 ID 续聊。
+- **`(long) 大数` 会静默饱和**：`formatNumber` 原来对任何整数值都强转 `long`，`1e21` 会输出
+  `9223372036854775807` 这种"看起来很精确"的错数。只有"转过去再转回来还是原值"才用整数形式。
+- **模型回空串也被写进历史**：`save` 原来只挡 `null`，空串会变成下一轮提示词里的一行 `assistant: `。

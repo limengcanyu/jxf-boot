@@ -178,7 +178,12 @@ public class AgentServiceImpl implements AgentService {
 
     private String formatNumber(double value) {
         if (value == Math.rint(value) && !Double.isInfinite(value)) {
-            return String.valueOf((long) value);
+            long asLong = (long) value;
+            // 超出 long 范围时 (long) 会静默饱和成 Long.MAX_VALUE，输出一个错得离谱的整数。
+            // 只有"转过去再转回来还是同一个值"才走整数形式。
+            if (asLong == value) {
+                return String.valueOf(asLong);
+            }
         }
         return String.valueOf(value);
     }

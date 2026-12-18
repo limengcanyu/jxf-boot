@@ -12,6 +12,7 @@ import org.asura.ai.alibaba.service.ChatService;
 import org.asura.ai.alibaba.service.MemoryService;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
@@ -62,7 +63,17 @@ public class ChatServiceImpl implements ChatService {
         ChatClient client = requireClient();
         String history = formatHistory(memoryService.getHistory(conversationId, HISTORY_LIMIT));
 
+        // 请求里声明的 model / temperature / maxTokens 必须真的下发给模型。
+        // 原来只把它们回显进响应，实际调用永远走默认模型、默认温度、默认输出上限——
+        // 调用方以为换了 qwen-turbo，账单和效果都还是 qwen-max。
+        // Spring AI 2.x 的 options() 收的是 Builder（1.x 收的是已 build 的 ChatOptions），
+        // 传错类型编译期就会报"推论变量上限不兼容"
+        ChatOptions.Builder<?> options = ChatOptions.builder()
+                .model(request.model())
+                .temperature(request.temperature())
+                .maxTokens(request.maxTokens());
         var modelResponse = client.prompt()
+                .options(options)
                 .system(SYSTEM_PROMPT + "\n对话历史：\n" + (history.isEmpty() ? "（无）" : history))
                 .user(request.message())
                 .call()

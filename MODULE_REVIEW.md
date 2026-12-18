@@ -4935,6 +4935,34 @@ IT 29 条全绿（三个真 MySQL 8.4 容器，`DataSourceInitializerIT` 起容�
 测试改动：`PhysicalDataSourceRegistryTest` 9 → 17、`ShardingDataSourceConfigurationTest` 2 → 4、
 `OrderConverterTest` 3 → 5、`ShardingPropertiesTest` 5 → 6，`OrderTest`/`OrderItemTest`/`CustomerTest` 各补 null 入参。
 
+### 4.6.37 asura-ai-alibaba：模型参数只回显不下发，代理入口不还会话 ID
+
+第二轮已经把这个模块的覆盖拉到 100%（161 条、659/659、336/336），所以本轮是纯语义审计，
+四处问题都出在"参数收下了、也回显了，就是没真的用"这一类——最容易被冒烟测试误判为通过。
+
+- **`model` / `temperature` / `maxTokens` 从不下发给模型（真实缺陷，已修）**。`ChatServiceImpl` 把这三个值原样塞进
+  `ChatResponse`，`client.prompt()` 上却只有 `system()` 和 `user()`。调用方请求 `qwen-turbo` + `maxTokens=128`，
+  响应里也回显 `qwen-turbo`，实际跑的是 starter 默认模型、默认温度、默认输出上限——账单和效果都不会变，
+  而任何"响应里字段对不对"的断言都发现不了。现在用 `ChatOptions.builder()` 显式下发，并加单测捕获 `options()`
+  的参数（`ArgumentCaptor` 取 `Builder` 再 `.build()` 断言）。
+- **代理入口把 `null` 会话 ID 原样透出去（真实缺陷，已修）**。`/api/ai/chat` 早就改成"没带就服务端生成"，
+  但 `/api/ai/agent/chat` 和 `/chat/tools` 仍是 `request.conversationId()` 直传：模型把历史记在空会话上，
+  客户端拿回的 `conversationId` 也是 null，续聊无从下手——同一个坑在同一个模块里还剩一半没修。
+  现在两个 POST 入口统一走 `conversationIdOf(request)`，为空生成 UUID 并回填，测试断言生成出来的 ID 真的传到了服务层。
+- **大数结果被静默饱和（真实缺陷，已修）**。`formatNumber` 对任何整数值都 `(long) value`，超出 long 范围时
+  强转会饱和成 `Long.MAX_VALUE`，于是 `999999999999999999999*10` 输出 `9223372036854775807`——
+  一个"看起来精确"的错数，比抛异常更难发现。改成"转成 long 再转回来还是原值"才用整数形式，否则保留科学计数。
+- **空内容也写进对话历史（已修）**。`MemoryServiceImpl.save` 只挡 `null`，模型超时/被截断回空串时，
+  下一轮提示词里就多一行 `assistant: `，既占配额又误导模型。改成空白一起挡。
+
+踩坑补充：Spring AI 2.x 把 `options()` 从"收 `ChatOptions`"改成"收 `Builder`"，按 1.x 写法编译报的
+"推论变量具有不兼容的上限"完全看不出是签名变了；另外改测试时用脚本插新方法，容易把原方法的 `@Test`
+一起带走——本轮就丢了一条（`Tests run` 从 164 变 163），最后是靠 jacoco 里 catch 块未覆盖反过来发现的。
+
+结果：单测 161 → 164，行 670/670、分支 344/344、方法 162/162，全部 100%；IT 9 条全绿。
+测试改动：`ChatServiceImplTest` +1（参数下发）、`AgentControllerTest` +1（会话 ID 回填）、
+`AgentServiceImplTest` +1（超 long 不饱和），`MemoryServiceImplTest` 的非法写入用例补了空白内容。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

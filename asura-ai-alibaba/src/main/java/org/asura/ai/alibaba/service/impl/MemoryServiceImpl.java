@@ -42,7 +42,9 @@ public class MemoryServiceImpl implements MemoryService {
 
     @Override
     public void save(String conversationId, String role, String content) {
-        if (conversationId == null || conversationId.isBlank() || content == null) {
+        // 空白内容不落历史：模型偶尔会回空串（超时、被截断），存进去只会在下一轮
+        // 的提示词里多出一行 "assistant: "，既没用又占配额
+        if (conversationId == null || conversationId.isBlank() || content == null || content.isBlank()) {
             return;
         }
         ConversationMemory memory = new ConversationMemory(conversationId, role, content, LocalDateTime.now());

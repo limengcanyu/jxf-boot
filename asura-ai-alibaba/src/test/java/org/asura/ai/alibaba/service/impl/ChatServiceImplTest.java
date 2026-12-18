@@ -31,6 +31,7 @@ import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.ChatOptions;
 import org.springframework.beans.factory.ObjectProvider;
 
 /**
@@ -63,6 +64,7 @@ class ChatServiceImplTest {
 
         when(builder.build()).thenReturn(client);
         when(client.prompt()).thenReturn(requestSpec);
+        when(requestSpec.options(any())).thenReturn(requestSpec);
         when(requestSpec.system(anyString())).thenReturn(requestSpec);
         when(requestSpec.user(anyString())).thenReturn(requestSpec);
         when(requestSpec.call()).thenReturn(callSpec);
@@ -83,6 +85,26 @@ class ChatServiceImplTest {
 
     private static ChatRequest request() {
         return new ChatRequest("你好", null, null, null, null);
+    }
+
+    @Test
+    @DisplayName("请求里的 model / temperature / maxTokens 真的下发给模型")
+    void passesRequestedOptionsToModel() {
+        when(memoryService.getHistory("c1", 10)).thenReturn(List.of());
+        // 先算出来再打桩：response(...) 内部自己会 when(...)，写在 thenReturn 里会 UnfinishedStubbing
+        var modelResponse = response("好的", 7);
+        when(callSpec.chatResponse()).thenReturn(modelResponse);
+
+        service().chat(new ChatRequest("你好", "qwen-turbo", 0.2, 128, "c1"));
+
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        ArgumentCaptor<ChatOptions.Builder> options = ArgumentCaptor.forClass(ChatOptions.Builder.class);
+        verify(requestSpec).options(options.capture());
+        // 只回显不下发的话，调用方以为换了模型/限制了输出，实际还是默认值
+        ChatOptions passed = options.getValue().build();
+        assertThat(passed.getModel()).isEqualTo("qwen-turbo");
+        assertThat(passed.getTemperature()).isEqualTo(0.2);
+        assertThat(passed.getMaxTokens()).isEqualTo(128);
     }
 
     @Test

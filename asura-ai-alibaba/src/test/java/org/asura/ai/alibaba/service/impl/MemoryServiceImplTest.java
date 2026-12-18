@@ -107,6 +107,7 @@ class MemoryServiceImplTest {
         memoryService.save(null, ConversationMemory.ROLE_USER, "内容");
         memoryService.save("  ", ConversationMemory.ROLE_USER, "内容");
         memoryService.save("c1", ConversationMemory.ROLE_USER, null);
+        memoryService.save("c1", ConversationMemory.ROLE_USER, "   ");
 
         assertThat(memoryService.getHistory("c1", 10)).isEmpty();
         assertThat(memoryService.delete(null)).isFalse();

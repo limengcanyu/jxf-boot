@@ -1,5 +1,7 @@
 package org.asura.ai.alibaba.controller;
 
+import java.util.UUID;
+
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.ai.alibaba.dto.request.ChatRequest;
@@ -40,7 +42,7 @@ public class AgentController {
      */
     @PostMapping("/chat")
     public ChatResponse chat(@Valid @RequestBody ChatRequest request) {
-        String conversationId = request.conversationId();
+        String conversationId = conversationIdOf(request);
         String content = agentService.chat(request.message(), conversationId);
         return new ChatResponse(content, request.model(), null, conversationId);
     }
@@ -53,7 +55,7 @@ public class AgentController {
      */
     @PostMapping("/chat/tools")
     public ChatResponse chatWithTools(@Valid @RequestBody ChatRequest request) {
-        String conversationId = request.conversationId();
+        String conversationId = conversationIdOf(request);
         String content = agentService.chatWithTools(request.message(), conversationId);
         return new ChatResponse(content, request.model(), null, conversationId);
     }
@@ -69,6 +71,20 @@ public class AgentController {
     public ChatResponse chatGet(@PathVariable String conversationId, @RequestParam String message) {
         String content = agentService.chat(message, conversationId);
         return new ChatResponse(content, ChatRequest.DEFAULT_MODEL, null, conversationId);
+    }
+
+    /**
+     * 没带会话 ID 时由服务端生成并回填。
+     *
+     * <p>不能把 null 原样透过去：模型调用会把历史记在空会话上，客户端拿回的
+     * {@code conversationId} 也是 null，续聊无从下手——这正是 {@code /api/ai/chat} 修过的坑，
+     * 代理这两个入口原来还留着。
+     */
+    private static String conversationIdOf(ChatRequest request) {
+        String conversationId = request.conversationId();
+        return (conversationId == null || conversationId.isBlank())
+                ? UUID.randomUUID().toString()
+                : conversationId;
     }
 
     /**

@@ -1,7 +1,10 @@
 package org.asura.ai.alibaba.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.asura.ai.alibaba.dto.request.ChatRequest;
@@ -44,6 +47,21 @@ class AgentControllerTest {
         assertThat(response.content()).isEqualTo("1+1 = 2");
         assertThat(response.model()).isEqualTo(ChatRequest.DEFAULT_MODEL);
         assertThat(response.conversationId()).isEqualTo("c2");
+    }
+
+    @Test
+    @DisplayName("没带会话 ID 时服务端生成并回填，客户端才能续聊")
+    void generatesConversationIdWhenMissing() {
+        when(agentService.chat(eq("你好"), anyString())).thenReturn("回答");
+
+        ChatResponse response = controller.chat(new ChatRequest("你好", null, null, null, null));
+        ChatResponse toolResponse = controller.chatWithTools(new ChatRequest("你好", null, null, null, "  "));
+
+        assertThat(response.conversationId()).isNotBlank();
+        assertThat(toolResponse.conversationId()).isNotBlank();
+        assertThat(response.conversationId()).isNotEqualTo(toolResponse.conversationId());
+        // 生成出来的 ID 必须真的传给服务层，否则历史还是记在空会话上
+        verify(agentService).chat("你好", response.conversationId());
     }
 
     @Test
