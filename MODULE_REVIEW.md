@@ -5130,6 +5130,33 @@ IT 6 → 9（新增缺单价 400、`[null]` 400、404/405/415 各一条）。`RE
 新增 `TimeLimiterExecutorConfigTest` 1 条，`ResilienceApiIT` 3 → 5（`Retry-After` 头、POST → 405、`?fail=true` 6 次全是兜底文案）。
 最终 34 条、111/111、4/4、方法 47/47、类 13/13，IT 13 条全绿。
 
+### 4.6.44 asura-consul：服务检查指向聚合健康，等于自己把自己摘出发现列表
+
+基线 10 条、行 6/6、无分支。这一轮不看覆盖率，看"注册上去之后是不是真的能被发现"。
+
+1. **service check 打 `/actuator/health`，构成自我引用回路**。这个端点聚合了 consul 自己的健康指标
+   （`ConsulHealthIndicator`），而 Consul 正是拿它来判断本实例活没活：Consul 一抖动（leader 选举、GC、
+   网络抖一下），所有实例的聚合状态同时 DOWN，Consul 把它们一次性标 critical，服务发现列表被清空，
+   客户端全部打不通——一个本来就是"Consul 慢了一点"的小抖动，被放大成整个集群不可用。改
+   `health-check-path: /actuator/health/readiness`（该分组只反映进程准备好接流量，不看 Consul），
+   并打开 `management.endpoint.health.probes.enabled: true`：不打开这个路径是 404，注册上去的检查
+   永远失败、实例永远 critical，比原配置更糟，而且完全不报错。
+2. **缺 `health-check-critical-timeout`，死实例永久留在 catalog**。`instance-id` 是
+   `${spring.application.name}-${random.uuid}`，每次重启都是新 id；`kill -9`、断电、OOM killer 时没人调
+   注销接口，旧条目就一直挂在 catalog 里，客户端按 `passing=true` 过滤仍然会选中它，请求直接打空。
+   补 `health-check-critical-timeout: 1m`，Consul 会把连续 critical 超过 1 分钟的实例自己摘掉——
+   正因为 id 每次都变，才更需要这个兜底：下一次启动的 id 覆盖不掉上一次的。
+
+测试：`AsuraConsulApplicationTest` 6 → 8（检查路径必须是 readiness 且探针分组已开；critical 超时 `1m`、
+间隔 `10s`），`AsuraConsulIT` 4 → 5：新增 `instanceIsPassingTheHealthCheck`，断言
+`/v1/health/service/asura-consul?passing=true` 在 40 秒内非空、"注册成功"不等于"能被发现"，并验证
+readiness 端点真的可访问且 UP。首跑是红的（注册后第一次检查要等 10s，0.14s 就断言必然失败），
+加 `Wait.until(40s)` 才稳。
+踩坑：Consul 1.20 的 `/v1/agent/services`、`/v1/agent/checks`、`/v1/health/service` 都不回显检查的
+`HTTP` 与 `DeregisterCriticalServiceAfter`（实测 `/v1/agent/services` 连 `Check` 字段都没有），
+所以"检查打哪、超时多久"只能在单测里读 `application.yml` 断言，IT 侧退一步验证 readiness 端点可用。
+最终 12 条、行 6/6、方法 5/5、类 3/3，IT 5 条全绿。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

@@ -78,6 +78,28 @@ class AsuraConsulApplicationTest {
     }
 
     @Test
+    @DisplayName("健康检查打 readiness，不能打 /actuator/health——后者聚合了 consul 自己，会形成自我引用")
+    void healthCheckUsesReadinessNotAggregateHealth() {
+        Map<String, Object> discovery = asMap(consulSection(config()).get("discovery"));
+
+        assertThat(discovery.get("health-check-path")).isEqualTo("/actuator/health/readiness");
+        // 依赖它的探针分组必须打开，否则这个路径直接 404，实例永远是 critical
+        Map<String, Object> health = asMap(asMap(asMap(config().get("management")).get("endpoint")).get("health"));
+        assertThat(asMap(health.get("probes")).get("enabled")).isEqualTo(true);
+    }
+
+    @Test
+    @DisplayName("必须设 critical 超时：kill -9 的实例没人注销，会永久留在 catalog 里")
+    void deadInstanceIsEventuallyRemoved() {
+        Map<String, Object> discovery = asMap(consulSection(config()).get("discovery"));
+
+        assertThat(discovery.get("health-check-critical-timeout"))
+                .as("没有它，instance-id 每次重启都变，旧条目永远不会被清掉")
+                .isEqualTo("1m");
+        assertThat(discovery.get("health-check-interval")).isEqualTo("10s");
+    }
+
+    @Test
     @DisplayName("暴露 refresh 端点，否则改了 KV 只能等 watch 触发，没法手动刷")
     void refreshEndpointIsExposed() {
         Map<String, Object> management = asMap(config().get("management"));

@@ -31,8 +31,22 @@ spring:
         # 多实例用端口区分，硬编码 id 会互相覆盖
         instance-id: ${spring.application.name}-${random.uuid}
         service-name: ${spring.application.name}
+        # 用 readiness 分组而不是 /actuator/health：
+        # 后者聚合了 consul 自己的健康指标，而 Consul 正是拿它来判活——
+        # Consul 一抖动，所有实例同时 critical，发现列表被清空，等于自己把自己摘下线。
+        # readiness 只反映"进程准备好接流量"，没有这个回路。
+        health-check-path: /actuator/health/readiness
+        health-check-interval: 10s
+        # kill -9 / 断电时没人注销，instance-id 又是随机 UUID（重启就变），
+        # 不设这个超时，死实例会永久留在 catalog 里，被发现客户端一直选中
+        health-check-critical-timeout: 1m
 
 management:
+  endpoint:
+    health:
+      # 打开 liveness / readiness 探针分组，上面 health-check-path 依赖它
+      probes:
+        enabled: true
   endpoints:
     web:
       exposure:

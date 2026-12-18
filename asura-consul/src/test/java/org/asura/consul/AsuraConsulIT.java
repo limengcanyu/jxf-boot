@@ -90,6 +90,43 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
     }
 
     @Test
+    @Order(2)
+    @DisplayName("能被服务发现选中：Consul 里的健康检查是 passing，而不只是 catalog 里有条目")
+    void instanceIsPassingTheHealthCheck() throws IOException {
+        String raw = get(consulHttpUrl() + "/v1/health/service/asura-consul");
+        List<Map<String, Object>> entries = MAPPER.readValue(raw, new TypeReference<>() {
+        });
+
+        assertThat(entries)
+                .as("注册成功不等于能被发现：健康检查不 passing 时，客户端按 passing 过滤就查不到这个实例。原始：" + raw)
+                .anySatisfy(entry -> {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> service = (Map<String, Object>) entry.get("Service");
+                    @SuppressWarnings("unchecked")
+                    List<Map<String, Object>> checks = (List<Map<String, Object>>) entry.get("Checks");
+                    assertThat(service.get("Service")).isEqualTo("asura-consul");
+                    assertThat(checks).anySatisfy(check ->
+                            assertThat(check.get("Status")).isEqualTo("passing"));
+                });
+
+        // 检查打的是 /actuator/health/readiness，这里验证这个分组真的存在且 UP：
+        // 探针分组没打开时它是 404，注册上去的检查永远失败，实例永远 critical，等于静默下线。
+        // 不能拿 /actuator/health 当检查目标——它聚合了 consul 自己的健康指标（默认不展示 component，
+        // 但状态算进去了），Consul 一抖动所有实例同时 DOWN，等于自己把自己摘出发现列表。
+        assertThat(get("http://localhost:" + port + "/actuator/health/readiness"))
+                .as("readiness 分组必须可用")
+                .contains("\"status\":\"UP\"");
+
+        // 健康检查间隔 10s，注册后第一次检查要等一会儿才出结果，不能拿"刚注册的那一瞬间"当结论
+        try {
+            Wait.until(() -> !passingInstances().isEmpty(), Duration.ofSeconds(40),
+                    "40 秒内健康检查仍未 passing");
+        } catch (AssertionError e) {
+            throw new AssertionError("按 passing 过滤拿不到实例，Consul 原始数据：" + get(consulHttpUrl() + "/v1/health/service/asura-consul"), e);
+        }
+    }
+
+    @Test
     @Order(3)
     @DisplayName("健康检查是 UP")
     void healthIsUp() throws IOException {
@@ -111,6 +148,16 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
         assertThat(currentConfig().env()).isEqualTo("staging");
 
         putKv(KV_PATH, BASE_CONFIG);
+    }
+
+    private List<Map<String, Object>> passingInstances() {
+        try {
+            return MAPPER.readValue(get(consulHttpUrl() + "/v1/health/service/asura-consul?passing=true"),
+                    new TypeReference<>() {
+                    });
+        } catch (IOException e) {
+            return List.of();
+        }
     }
 
     private String readAppNameQuietly() {

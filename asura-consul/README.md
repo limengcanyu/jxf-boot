@@ -62,7 +62,8 @@ java -jar asura-consul/target/asura-consul-1.3.0-SNAPSHOT.jar
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/config` | 返回 `{"appName":"...","env":"..."}`，值来自 Consul |
-| `GET` | `/actuator/health` | 健康检查，Consul discovery 用它做心跳 |
+| `GET` | `/actuator/health` | 聚合健康，给人看 |
+| `GET` | `/actuator/health/readiness` | Consul service check 打的就是这个（见 §5） |
 
 ```bash
 curl http://localhost:8153/config
@@ -108,7 +109,11 @@ curl -s http://localhost:8500/v1/catalog/service/asura-consul | grep -E 'Service
 
 **默认值写成"未配置"而不是 `dev`。** `@Value("${app.env:dev}")` 在没读到 Consul 时会返回 `dev`，看起来像正常配置；写成"未配置"一眼就能看出是没读到。
 
-**健康检查走 actuator。** `management.endpoints.web.exposure.include: health,info,refresh`，Consul 的 service check 默认打 `/actuator/health`，返回非 200 会被标成 critical。
+**健康检查打 readiness 分组，不能打 `/actuator/health`。** 默认的 `health-check-path` 是 `/actuator/health`，而这个端点的聚合结果里包含 Consul 自己的健康指标——Consul 正好拿它判断本实例活没活，于是成了自我引用回路：Consul 一抖动（GC、leader 选举、网络抖动），所有实例的聚合状态同时 DOWN，Consul 把它们一次性标 critical，服务发现列表被清空，客户端全部打不通。这不是理论风险，是这套组合最常见的线上事故。
+
+改成 `health-check-path: /actuator/health/readiness` 后就断了这个回路：readiness 分组只反映"进程准备好接流量"，不看 Consul。代价是要打开探针分组 `management.endpoint.health.probes.enabled: true`——不打开这个路径是 404，注册上去的检查永远失败，实例永远 critical，比原配置更糟（静默下线）。
+
+**`health-check-critical-timeout: 1m` 用来清死实例。** `instance-id` 带 `${random.uuid}`，每次重启都是新 id；进程被 `kill -9`、机器断电时没人调注销接口，旧条目就一直留在 catalog 里，客户端按 passing 过滤还是能选到它，请求直接打空。设了 critical 超时后，Consul 会把连续 critical 超过 1 分钟的实例自己摘掉。
 
 **多实例不需要两个 profile 文件。** 原来 `application-instance1.yml` / `instance2.yml` 跟主配置重复了 90%，只有 `server.port` 和 `instance-id` 不同。现在 `instance-id` 带 `${random.uuid}`，端口用命令行参数覆盖即可，两个文件删掉。
 
@@ -125,12 +130,16 @@ curl -s http://localhost:8500/v1/catalog/service/asura-consul | grep -E 'Service
 | `spring.cloud.consul.config.default-context` | `asura-consul` | KV 二级路径（= 应用名） |
 | `spring.cloud.consul.config.data-key` | `data` | KV 里的 key 名 |
 | `spring.cloud.consul.config.watch.delay` | `1000` | 轮询间隔（毫秒） |
+| `spring.cloud.consul.discovery.health-check-path` | `/actuator/health/readiness` | service check 目标，**不要**用聚合的 `/actuator/health` |
+| `spring.cloud.consul.discovery.health-check-interval` | `10s` | 检查间隔 |
+| `spring.cloud.consul.discovery.health-check-critical-timeout` | `1m` | 持续 critical 多久后自动注销死实例 |
+| `management.endpoint.health.probes.enabled` | `true` | 打开 liveness/readiness 分组，上面第一条依赖它 |
 
 ## 7. 测试
 
 ```bash
-mvn -pl asura-consul -am test                      # 10 条单元
-mvn -pl asura-consul -am verify -Pintegration      # + 4 条集成
+mvn -pl asura-consul -am test                      # 12 条单元
+mvn -pl asura-consul -am verify -Pintegration      # + 5 条集成
 ```
 
 行覆盖 **6/6 = 100%**（本模块没有分支代码）。
@@ -140,7 +149,7 @@ mvn -pl asura-consul -am verify -Pintegration      # + 4 条集成
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `ConfigControllerTest` | 4 | 读到值时原样返回；没注值时为 null（兜底是 `@Value` 默认值的事，不在 controller 里）；`ConfigView` 只有 `appName`/`env` 两个组件；类上有 `@RefreshScope` |
-| `AsuraConsulApplicationTest` | 6 | `@SpringBootApplication` 与 `main` 委托；`spring.config.import` 必须是 `consul:` 且不含地址；KV 路径由 `prefixes` + `default-context` + `data-key` 拼成 `config/asura-consul/data`；`instance-id` 带 `${random.uuid}`；暴露 `refresh` 端点 |
+| `AsuraConsulApplicationTest` | 8 | `@SpringBootApplication` 与 `main` 委托；`spring.config.import` 必须是 `consul:` 且不含地址；KV 路径由 `prefixes` + `default-context` + `data-key` 拼成 `config/asura-consul/data`；`instance-id` 带 `${random.uuid}`；暴露 `refresh` 端点；检查路径是 `/actuator/health/readiness` 且探针分组已打开；`health-check-critical-timeout` 为 `1m`、间隔 `10s` |
 
 配置类测试全部读 `application.yml` 原文（SnakeYAML）再断言，不启容器：这几条配置改错了
 **不会报错，只会静默失效**——`spring.config.import: consul:localhost:8500` 之后
@@ -154,6 +163,7 @@ mvn -pl asura-consul -am verify -Pintegration      # + 4 条集成
 | `configComesFromConsul` | `/config` 返回的是 KV 里的 `from-consul`/`prod`，不是默认值 |
 | `serviceIsRegistered` | Consul catalog 里有 `asura-consul`，`ServicePort` 等于当前实例端口 |
 | `healthIsUp` | `/actuator/health` 是 `UP` |
+| `instanceIsPassingTheHealthCheck` | `/v1/health/service/asura-consul?passing=true` 40 秒内非空（注册成功 ≠ 能被发现）；`/actuator/health/readiness` 可访问且 `UP` |
 | `configReloadsAfterKvChange` | 改 KV 后 30 秒内 `/config` 变成新值，无需重启 |
 
 IT 侧两个坑：`@DynamicPropertySource` 注入的属性对 `spring.config.import` 不可见（须 `System.setProperty`）；
@@ -166,3 +176,6 @@ IT 侧两个坑：`@DynamicPropertySource` 注入的属性对 `spring.config.imp
 3. **`ConsulContainer.withConsulCommand("agent -dev ...")` 会起两个 agent。** 容器默认命令已经带 `agent -dev -client 0.0.0.0`，再追加一次报 `listen tcp 127.0.0.1:8300: bind: address already in use`。直接用默认构造即可。
 4. **`optional:` 会让失败变成静默。** 连不上 Consul 时应用照常启动、`/config` 返回默认值，最容易被当成"功能正常"。
 5. **`@RefreshScope` + record 不行。** `@RefreshScope` 靠 CGLIB 代理，record 是 final 类。需要热更新的 Bean 用普通类。
+6. **service check 指向 `/actuator/health` = 自我引用。** 聚合健康里包含 consul 组件，Consul 抖动时所有实例同时 critical，发现列表被清空。用 `/actuator/health/readiness`，并打开 `management.endpoint.health.probes.enabled`，否则该路径 404、实例永远 critical。
+7. **没有 `health-check-critical-timeout` 就会留死实例。** `instance-id` 是随机 UUID，`kill -9` / 断电时无人注销，旧条目永久占位，客户端按 passing 过滤仍会选中它。设 `1m` 让 Consul 自己摘。
+8. **Consul 的 agent API 不回显检查定义。** 想从 `/v1/agent/services`、`/v1/agent/checks`、`/v1/health/service` 读出 `Check.HTTP` 或 `DeregisterCriticalServiceAfter` 是读不到的（实测 1.20 三个端点都不给），所以"检查打哪、超时多久"只能在单测里读 `application.yml` 断言，IT 侧退一步验证 readiness 端点真的可用。

@@ -225,7 +225,7 @@
   + `ConfigurationMetadataTest`（4 条），全绿 1.1 秒，可作为**编译期产物**的参考样例：
   元数据没生成时编译和启动都不报错，只有读一眼 `META-INF/spring-configuration-metadata.json`
   才知道 processor 跑没跑——这类"静默失效"的东西必须有一条测试盯着。
-- `asura-consul`：已整改完成，`AsuraConsulIT`（4 条集成，`AbstractConsulIntegrationTest` 起
+- `asura-consul`：已整改完成，`AsuraConsulIT`（5 条集成，`AbstractConsulIntegrationTest` 起
   `hashicorp/consul:1.20`），全绿 10 秒，可作为**配置中心**的参考样例：配置是否真从 Consul 来、
   改 KV 后是否真的热更新、服务是否真的注册到 catalog，三件事各有一条断言——本地默认值和
   "看起来刷新了"都骗得过纯单元测试。测试侧两个坑：`@DynamicPropertySource` 注入的属性对
@@ -546,12 +546,21 @@
   本轮修三处语义缺陷：**写失败只摘表不结束异步请求**（`timeout=0` 时死连接永不释放，改 `completeWithError`）、
   **补发缺口不告知**（缓冲淘汰后只补剩下的，客户端以为没丢过 → 新增 `replay-gap` 事件，且不带 `id`）、
   **`heartbeat-interval<=0` 让应用起不来**（`scheduleAtFixedRate` 抛 `IllegalArgumentException` 炸 `@PostConstruct`）。
-- `asura-consul`：已整改完成（第二轮，1.3.0），10 条单元（行覆盖 6/6 = 100%，无分支）+ 4 条集成（Testcontainers 起 `hashicorp/consul:1.20`）。
-  这一轮补的是**配置类"静默失效"**：`application.yml` 用 SnakeYAML 读原文再断言 ——
+- `asura-consul`：已整改完成（第三轮，1.3.0），12 条单元（行覆盖 6/6 = 100%，无分支）+ 5 条集成（Testcontainers 起 `hashicorp/consul:1.20`）。
+  第二轮补的是**配置类"静默失效"**：`application.yml` 用 SnakeYAML 读原文再断言 ——
   `spring.config.import` 必须是 `consul:`（写成 `consul:localhost:8500` 之后 `spring.cloud.consul.host/port` 全线不生效）、
   KV 路径由 `prefixes`+`default-context`+`data-key` 拼出、`instance-id` 带 `${random.uuid}`
   （否则多实例互相覆盖）。这些配错都不报错，只能靠断言拦。configController 侧钉住
   "没注值时为 null、兜底在 `@Value` 默认值"与 `@RefreshScope` 存在性。
+  第三轮修两处**服务发现的语义缺陷**：① service check 默认打 `/actuator/health`，而该端点聚合了
+  consul 自己的健康指标 —— Consul 一抖动所有实例同时 critical、发现列表被清空（自我引用回路），
+  改打 `/actuator/health/readiness` 并打开 `management.endpoint.health.probes.enabled`（否则 404，
+  实例永远 critical，比原配置更糟）；② 缺 `health-check-critical-timeout`，`instance-id` 又是随机 UUID，
+  `kill -9`/断电后死实例永久留在 catalog 里被发现客户端选中，补 `1m`。
+  IT 新增 `instanceIsPassingTheHealthCheck`：注册成功 ≠ 能被发现，`/v1/health/service/...?passing=true`
+  首跑直接红（注册后第一次检查要等 10s），加 `Wait.until(40s)` 才稳 —— 这类断言必须带等待。
+  踩坑：Consul 1.20 的 `/v1/agent/services`、`/v1/agent/checks`、`/v1/health/service` **都不回显**
+  检查的 `HTTP` 与 `DeregisterCriticalServiceAfter`，所以"检查打哪、超时多久"只能在单测里读 yml 断言。
 - `asura-disruptor`：已整改完成（第二轮，1.3.0），26 条单元（行覆盖 112/112 = 100%，分支 19/19 = 100%）+ 5 条集成（无容器，`RANDOM_PORT` 起真 Tomcat）。
   这一轮补的是**并发与日志分支**：`ProducerType.SINGLE` 配错时单线程发布一切正常，
   只有多请求线程同时写环才暴露——所以 `DisruptorEndpointsIT` 用 8 线程并发发 200 条，
