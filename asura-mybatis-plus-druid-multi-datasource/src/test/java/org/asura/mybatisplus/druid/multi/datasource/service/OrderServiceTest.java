@@ -55,6 +55,16 @@ class OrderServiceTest {
     }
 
     @Test
+    @DisplayName("require 命中时原样返回，不再多查一次")
+    void requirePresentReturnsTheOrder() {
+        Order order = order(7L, OrderStatus.CREATED, 0);
+        when(repository.findById(7L)).thenReturn(Optional.of(order));
+
+        assertThat(service.require(7L)).isSameAs(order);
+        verify(repository).findById(7L);
+    }
+
+    @Test
     @DisplayName("订单号重复直接 409，不再写库")
     void duplicateOrderNoConflicts() {
         when(repository.findByOrderNo("SO-1")).thenReturn(Optional.of(order(1L, OrderStatus.CREATED, 0)));

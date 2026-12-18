@@ -72,11 +72,28 @@ class OrderPlacementServiceTest {
         when(userService.require(1L)).thenReturn(USER);
         when(companyService.require(2L)).thenReturn(COMPANY);
         when(orderService.create(COMMAND)).thenThrow(new ConflictException("订单号已存在：SO-1"));
+        when(userService.decrementOrderCount(1L)).thenReturn(true);
 
         assertThatThrownBy(() -> service.place(COMMAND))
                 .isInstanceOf(ConflictException.class)
                 .hasMessageContaining("订单号已存在");
 
+        verify(userService).decrementOrderCount(1L);
+    }
+
+    @Test
+    @DisplayName("补偿没命中任何行时仍抛原异常，只是账已经不平，需要留痕")
+    void compensationThatMissesEveryRowDoesNotMaskOriginalError() {
+        when(userService.require(1L)).thenReturn(USER);
+        when(companyService.require(2L)).thenReturn(COMPANY);
+        ConflictException original = new ConflictException("订单号已存在：SO-1");
+        when(orderService.create(COMMAND)).thenThrow(original);
+        // 用户行在“加计数”和“补偿”之间被删了：补偿返回 false，但这不是异常
+        when(userService.decrementOrderCount(1L)).thenReturn(false);
+
+        assertThatThrownBy(() -> service.place(COMMAND)).isSameAs(original);
+        // 没命中行不算补偿失败，所以不该被当成 suppressed 挂上去
+        assertThat(original.getSuppressed()).isEmpty();
         verify(userService).decrementOrderCount(1L);
     }
 

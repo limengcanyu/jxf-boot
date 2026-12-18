@@ -4840,6 +4840,37 @@ IT 11 → 14 条（`redis:7-alpine` 容器，跑完已清理）。
 结果：**单测 119 → 126 条，行 437/437 → 454/454（100%），分支 88/88 → 92/92，方法 196/196 → 200/200**；
 IT 14 条全绿（`UserCrudIT` 11 + `MapperGuardIT` 3，真 MySQL 8.4 容器，跑完已清）。
 
+### 4.6.34 asura-mybatis-plus-druid-multi-datasource：补偿"没命中行"被当成成功，切面抢了 Spring 的位置（第二轮）
+
+第一轮把覆盖从 92.65% 补到 100%，并在补 null 入参时逼出三个真缺陷（`Order.create` 实参先于校验求值、
+补偿覆盖原始异常、唯一索引冲突没翻成 409）。本轮基线依旧全满（107 条、行 430/430、分支 80/80），
+所以三道题分别出在**补偿语义**、**AOP 自调用**和**切面 order** 上。
+
+- **Saga 补偿把"影响 0 行"当成补偿成功（真实缺陷，已修）**。跨库下单是"两个本地事务 + 补偿"：
+  先在用户库 `order_count + 1`，订单库写失败就把计数减回去。原来 `decrementOrderCount` 的签名是 `void`，
+  而它执行的 `UPDATE ... SET order_count = GREATEST(order_count - 1, 0) WHERE id = ?` 在用户行已经被删掉时
+  **成功执行、影响 0 行**——补偿"完成了"，可账根本没平，只有一条业务异常往上走，没人知道差了 1。
+  现在 `decrementOrderCount` 返回 `boolean`，`compensate()` 在 `false` 时打 WARN 等人工核对。
+  这样 Saga 的两类账不平就分开了：**补偿抛异常**（用户库连不上）挂到原异常的 `suppressed` 上，
+  **补偿没命中行**（用户被删）只留日志——两种都不盖掉"订单为什么没建成"。
+- **自调用让 `@UseDataSource` 静默失效（已修）**。`OrderService.cancel()` 是 `@UseDataSource(ORDER) + @Transactional`，
+  里面却写 `this.require(id)`；`require` 也带 `@UseDataSource`，但同类内部调用不过代理，注解一次都没生效。
+  现在能跑对**纯粹是因为外层 `cancel()` 自己也切了库**——一旦有人认为"`require` 会自己切库"而删掉外层注解，
+  查询就会静默落到默认库（用户库），报的还是"表不存在"。现在抽成私有 `loadOrThrow()`，`require` 与 `cancel` 共用，
+  把"内层不切库"变成显式约定，并在注释里写明为什么不能再用 `this.require`。
+- **切面 order 抢了 `ExposeInvocationInterceptor` 的位置（已修）**。`DataSourceAspect` 原本是
+  `@Order(Ordered.HIGHEST_PRECEDENCE)`，而 Spring 的 `ExposeInvocationInterceptor` 正好占
+  `HIGHEST_PRECEDENCE + 1`。本模块侥幸没炸，是因为 advice 只收 `ProceedingJoinPoint`、注解靠
+  `MethodSignature` 反射取，没有走 `@annotation(xxx)` 的形参绑定——但 `asura-multi-datasource-transaction`
+  就是在这个位置炸的（`Required to bind 2 arguments, but only bound 1`）。改成 `HIGHEST_PRECEDENCE + 10`：
+  仍远早于事务拦截器的 `LOWEST_PRECEDENCE`（切库依然发生在取连接之前），又给 Spring 的基础设施留出了空位。
+  单测直接读注解值断言"必须大于 HIGHEST_PRECEDENCE、必须远小于 LOWEST_PRECEDENCE"，把这条边界钉死。
+
+覆盖率侧只补了重构带来的缺口：`require` 的命中路径（原来只测了 404）一条，
+`UserServiceTest` 的 `decrementDelegates` 改造成"0 行 → false"的断言。
+结果：**单测 107 → 110 条，行 430/430 → 432/432（100%），分支 80/80 → 84/84，方法 175/175 → 176/176**；
+IT 29 条全绿（三个真 MySQL 8.4 容器，`DataSourceInitializerIT` 起容器占了大头，跑完已清）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

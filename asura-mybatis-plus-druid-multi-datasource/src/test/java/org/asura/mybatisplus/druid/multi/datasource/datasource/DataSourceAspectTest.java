@@ -2,6 +2,8 @@ package org.asura.mybatisplus.druid.multi.datasource.datasource;
 
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.reflect.MethodSignature;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.AnnotationUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -69,6 +71,19 @@ class DataSourceAspectTest {
                 new DataSourceAspect(), "resolveAnnotation", joinPoint))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("@UseDataSource");
+    }
+
+    @Test
+    @DisplayName("切面 order 必须早于事务拦截器，但不能抢 ExposeInvocationInterceptor 的位置")
+    void aspectOrderStaysBetweenInvocationExposerAndTransactionInterceptor() {
+        org.springframework.core.annotation.Order order =
+                AnnotationUtils.findAnnotation(DataSourceAspect.class, org.springframework.core.annotation.Order.class);
+
+        assertThat(order).isNotNull();
+        // 抢到 HIGHEST_PRECEDENCE 会和 ExposeInvocationInterceptor(+1) 冲突，注解参数绑定直接崩
+        assertThat(order.value()).isGreaterThan(Ordered.HIGHEST_PRECEDENCE);
+        // 又必须远早于事务拦截器（LOWEST_PRECEDENCE），切库才能发生在取连接之前
+        assertThat(order.value()).isLessThan(Ordered.LOWEST_PRECEDENCE);
     }
 
     private Target proxy() {

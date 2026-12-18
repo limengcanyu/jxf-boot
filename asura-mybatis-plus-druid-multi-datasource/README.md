@@ -153,8 +153,11 @@ RoutingDataSource.getConnection()  ← 读上下文，返回用户库连接
    哪怕编译时 `-parameters` 已开启、`argNames` 显式写上也没用。
    最终改成单形参 `(ProceedingJoinPoint)` + `MethodSignature` 反射取注解（`AnnotatedElementUtils.findMergedAnnotation`），
    顺带支持“注解在接口方法、实现在子类”的情况。
-2. **`@UseDataSource` 的切面 order 必须比事务更小。** 用默认 order 时切库会发生在事务开启之后，
-   表现为“读默认库、写不了目标库”。本模块固定 `Ordered.HIGHEST_PRECEDENCE`。
+2. **`@UseDataSource` 的切面 order 必须比事务更小，但不能是 `HIGHEST_PRECEDENCE`。** 用默认 order 时
+   切库会发生在事务开启之后，表现为“读默认库、写不了目标库”。但直接写 `HIGHEST_PRECEDENCE` 会抢在
+   Spring 的 `ExposeInvocationInterceptor`（占 `HIGHEST_PRECEDENCE + 1`）前面，任何依赖当前
+   `MethodInvocation` 的注解参数绑定都会炸——`asura-multi-datasource-transaction` 就是这么踩的。
+   本模块固定 `HIGHEST_PRECEDENCE + 10`：仍然远早于事务拦截器的 `LOWEST_PRECEDENCE`，又留出了空位。
 3. **`spring.sql.init` 只作用于主数据源。** 三个库要自己遍历执行建表脚本，
    否则只有默认库有表，另外两个库第一次查询就报“表不存在”。
 4. **Druid 默认 `testWhileIdle=true` 但没配 `validationQuery`。** 启动会刷
@@ -176,17 +179,25 @@ RoutingDataSource.getConnection()  ← 读上下文，返回用户库连接
     抛出来的是 `DuplicateKeyException`。不翻译的话冒到 Controller 是 **500**，调用方会当服务故障重试。
     现在 catch 成 `ConflictException`（409）。
 
+11. **自调用会让 `@UseDataSource` 静默失效。** `cancel()` 里原先写 `this.require(id)`——同一个类内部调用不过代理，
+    注解根本不生效，能跑对纯粹是因为外层 `cancel()` 自己也切了库。现在把它抽成私有 `loadOrThrow()`，
+    让“内层不切库”成为显式约定：谁哪天去掉外层注解，也不会以为内层还能兜住，直接看见串库报错。
+12. **Saga 的补偿要区分“补偿失败”和“补偿没命中”。** 补偿调的是 `update ... where id = ?`，
+    用户行在“加计数”和“补偿”之间被删掉时，SQL 成功执行、影响 0 行——`void` 签名的补偿等于把账不平当成成功。
+    现在 `decrementOrderCount` 返回 `boolean`，`compensate()` 在 `false` 时打 WARN 等人工核对；
+    真正的异常（用户库连不上）仍按第 8 条挂 suppressed，两种账不平分开记。
+
 ## 7. 测试
 
 ```bash
-# 单元测试（107 条，不连数据库）
+# 单元测试（110 条，不连数据库）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（29 条，起真实 MySQL 容器 / Spring / 真实 HTTP）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单测行覆盖 **430/430 = 100%**，分支 **80/80 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
+单测行覆盖 **432/432 = 100%**，分支 **84/84 = 100%**，方法 **176/176**（`verify -Pcoverage`，排除 `*IT`）。
 
 | 测试 | 条数 | 覆盖 |
 | --- | --- | --- |

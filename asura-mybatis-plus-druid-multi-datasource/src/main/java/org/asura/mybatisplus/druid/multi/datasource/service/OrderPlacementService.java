@@ -61,7 +61,12 @@ public class OrderPlacementService {
      */
     private void compensate(User user, RuntimeException failure) {
         try {
-            userService.decrementOrderCount(user.id());
+            if (!userService.decrementOrderCount(user.id())) {
+                // 补偿执行了却一行也没改：用户行在两次调用之间被删掉了。
+                // 这里同样不能抛（会盖掉原始失败原因），但账已经不平，必须留下可追踪的记录
+                log.warn("补偿用户 {} 的下单计数时未命中任何行（用户可能已被删除），需要人工核对",
+                        user.username());
+            }
         } catch (RuntimeException compensationFailure) {
             failure.addSuppressed(compensationFailure);
             log.error("补偿用户 {} 的下单计数失败，需要人工或重试队列介入", user.username(),

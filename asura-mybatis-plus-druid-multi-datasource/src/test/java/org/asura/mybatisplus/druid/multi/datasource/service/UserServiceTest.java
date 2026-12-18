@@ -65,11 +65,15 @@ class UserServiceTest {
     }
 
     @Test
-    @DisplayName("补偿接口直接减计数")
-    void decrementDelegates() {
-        service.decrementOrderCount(1L);
+    @DisplayName("补偿接口把影响行数翻译成 boolean：0 行就是没落地")
+    void decrementReportsWhetherAnyRowWasTouched() {
+        when(repository.decrementOrderCount(1L)).thenReturn(1);
+        when(repository.decrementOrderCount(2L)).thenReturn(0);
 
-        verify(repository).decrementOrderCount(1L);
+        assertThat(service.decrementOrderCount(1L)).isTrue();
+        // 用户行已经被删掉时不能报“补偿成功”，否则 Saga 的账永远对不上
+        assertThat(service.decrementOrderCount(2L)).isFalse();
+
         verify(repository, never()).incrementOrderCount(1L);
     }
 

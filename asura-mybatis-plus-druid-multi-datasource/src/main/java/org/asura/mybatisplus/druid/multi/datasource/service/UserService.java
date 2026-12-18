@@ -44,9 +44,15 @@ public class UserService {
         }
     }
 
+    /**
+     * 补偿用：把下单计数减回去。
+     *
+     * @return 是否真的改到了行。返回 {@code false} 说明用户行已经不在了，
+     *         补偿没有落地——调用方必须留痕，不能当成补偿成功
+     */
     @UseDataSource(Database.USER)
     @Transactional
-    public void decrementOrderCount(Long id) {
-        userRepository.decrementOrderCount(id);
+    public boolean decrementOrderCount(Long id) {
+        return userRepository.decrementOrderCount(id) > 0;
     }
 }

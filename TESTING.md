@@ -383,15 +383,16 @@
   ③ `TenantAdminService.register` 开库成功后统计失败会留下"接口 500 但库里有租户"的半成品；现在回滚并 `addSuppressed`。
   踩坑：`SQLIntegrityConstraintViolationException(23000)` 在数据源没有产品名时被翻成 `DataIntegrityViolationException`，
   mock 里要把 `DatabaseMetaData.getDatabaseProductName()` 设成 `MySQL` 并给 vendorCode 1062，才会翻成 `DuplicateKeyException`。
-- `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第二轮，1.3.0），107 条单元（行 430/430 = 100%，分支 80/80 = 100%）+ 29 条 IT（三个真 MySQL 8.4 容器）。
-  基线 101 条、行 421/422、分支 75/80：缺的 1 行是入口类的默认构造器（`main` 是静态方法，类从没被实例化过），
-  缺的 4 条分支全在 domain 的 `x == null || x.isBlank()` 上——测试只喂了 `""` 与 `" "`，`null` 一侧没走过。
-  补 null 入参时逼出三个真缺陷：① `Order.create` 把 `totalOf(items)` 当构造器实参，实参先于构造器求值，
-  `items = null` 抛的是 NPE 而不是"订单至少需要一个订单行"；改成传 `amount = null`，让构造器（它本来就会算金额）做唯一校验点。
-  ② `OrderPlacementService.place` 的补偿没有独立 `try/catch`，补偿再抛会把原始失败原因替换掉；改成 `addSuppressed` 并打 error 日志。
-  ③ `OrderService.create` 的"先查有没有"挡不住并发，唯一索引抛出的 `DuplicateKeyException` 不翻译就是 500；现在翻成 409。
-  踩坑：void 方法只能用 `doThrow(...).when(mock).voidMethod()` 打桩；`assertThat(throwable.getSuppressed())` 落到 `ObjectArrayAssert`，
-  没有 `singleElement()`，要先 `hasSize(1)` 再取下标。
+- `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第二轮，1.3.0），110 条单元（行 432/432 = 100%，分支 84/84 = 100%，方法 176/176）+ 29 条 IT（三个真 MySQL 8.4 容器）。
+  第一轮把覆盖从 92.65% 补到 100%，并在补 null 入参时逼出三个真缺陷（`Order.create` 实参先于校验求值、补偿覆盖原始异常、唯一索引冲突没翻成 409）。
+  本轮基线也是全满（107 条、行 430/430、分支 80/80），增量全部来自语义审计：
+  ①**切面 order 抢了 `ExposeInvocationInterceptor` 的位置（已修）**：`DataSourceAspect` 用 `Ordered.HIGHEST_PRECEDENCE`，
+  与 Spring 占用的 `+1` 重合。本模块因为注解靠反射取、不绑 advice 形参，侥幸没炸，但同一仓库里另一个模块就是这么炸的；
+  改成 `HIGHEST_PRECEDENCE + 10`，并加断言把"必须大于 HIGHEST_PRECEDENCE、远小于 LOWEST_PRECEDENCE"钉住。
+  ②**Saga 补偿把"没命中行"当成成功（真实缺陷，已修）**：`decrementOrderCount` 是 `void`，`update ... where id = ?` 影响 0 行时静默返回，
+  用户行在"加计数"和"补偿"之间被删掉就出现账不平却无人知晓。现在返回 `boolean`，`compensate()` 在 `false` 时 WARN；
+  与"补偿抛异常"（挂 suppressed）分开处理。③**自调用让 `@UseDataSource` 静默失效（已修）**：`cancel()` 里 `this.require(id)`
+  不过代理，能跑对全靠外层注解；抽私有 `loadOrThrow()` 把"内层不切库"写成显式约定。
 - `asura-mybatis-plus`：已整改完成（第二轮，1.3.0），126 条单元（行 454/454 = 100%，分支 92/92 = 100%，方法 200/200）+ 14 条 IT（真 MySQL 容器）。
   第一轮已把覆盖从 21.51% 补到 100%，本轮基线也是全满（119 条、行 437/437、分支 88/88），所以增量全部来自语义审计：
   ①**审计写失败连坐业务（真实缺陷，已修）**：拦截点在 `proceed()` 之后，`t_audit_log` 不可写时异常继续上抛，

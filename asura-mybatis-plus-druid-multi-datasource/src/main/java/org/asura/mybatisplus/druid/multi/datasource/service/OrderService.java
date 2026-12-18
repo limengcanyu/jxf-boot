@@ -32,8 +32,7 @@ public class OrderService {
 
     @UseDataSource(Database.ORDER)
     public Order require(Long id) {
-        return orderRepository.findById(id)
-                .orElseThrow(() -> ResourceNotFoundException.of("订单", id));
+        return loadOrThrow(id);
     }
 
     /**
@@ -62,7 +61,7 @@ public class OrderService {
     @UseDataSource(Database.ORDER)
     @Transactional
     public Order cancel(Long id) {
-        Order current = require(id);
+        Order current = loadOrThrow(id);
         if (current.isCancelled()) {
             return current;
         }
@@ -70,6 +69,18 @@ public class OrderService {
         if (orderRepository.updateStatus(cancelled) == 0) {
             throw new ConflictException("订单 " + id + " 已被并发修改，请重试");
         }
-        return require(id);
+        return loadOrThrow(id);
+    }
+
+    /**
+     * 只读加载，<b>故意不带</b> {@code @UseDataSource}：它只被已经切到订单库的公开方法调用。
+     *
+     * <p>{@code cancel()} 里原先写的是 {@code this.require(id)}——自调用不过代理，
+     * 注解根本不生效，现在能跑对纯粹是因为外层 {@code cancel} 自己也切了库。
+     * 把"内层不再切库"写成私有方法，谁哪天去掉 {@code cancel} 的注解，就不会以为内层还能兜住。
+     */
+    private Order loadOrThrow(Long id) {
+        return orderRepository.findById(id)
+                .orElseThrow(() -> ResourceNotFoundException.of("订单", id));
     }
 }
