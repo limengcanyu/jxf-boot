@@ -64,6 +64,15 @@ class LibraryServiceTest {
     }
 
     @Test
+    @DisplayName("页号取到 int 上限也只是空页，不能因乘法溢出变成 500")
+    void hugePageReturnsEmptyPage() {
+        BookPage page = service.books(Integer.MAX_VALUE, LibraryService.MAX_PAGE_SIZE);
+
+        assertThat(page.items()).isEmpty();
+        assertThat(page.total()).isEqualTo(3);
+    }
+
+    @Test
     @DisplayName("查不到的书抛 BOOK_NOT_FOUND 而不是返回 null")
     void throwsWhenBookMissing() {
         assertThatThrownBy(() -> service.book("nope"))

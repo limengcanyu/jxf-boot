@@ -96,6 +96,13 @@ curl -s localhost:8100/graphql -H 'Content-Type: application/json' \
 - **GraphQL 的错误默认走 HTTP 200**：客户端拿不到状态码，只能靠 `extensions.code` 判断。
   所以异常要翻译成带 `code` 的 `GraphQLError`，而不是让它冒泡成 `INTERNAL_ERROR`。
 - **`size` 必须有上限**：`books(size:100000)` 是一次内存放大攻击。
+- **`page` 只校验下界不够，偏移量要用 `long` 算**：`(page-1)*size` 在 `page=2147483647`、`size=20` 时
+  溢出成负数，`subList(负数, ...)` 抛 `IndexOutOfBoundsException`，客户端拿到的是 `INTERNAL_ERROR`——
+  一个纯参数问题被报成服务端 bug。换成 `long` 后这种页码自然落到"超出末页"，返回空页 + 正确的 `total`。
+- **schema 是自引用的（`Author.books → Book.author → ...`），必须设查询深度上限**：
+  注册一个 `MaxQueryDepthInstrumentation`（本模块上限 8），它在执行前静态检查文档深度，超限直接中止，
+  一个 DataFetcher 都不会被调用。Boot 会把容器里所有 `Instrumentation` Bean 装到 `GraphQlSource` 上，
+  注意它自己也会注册 `graphQlObservationInstrumentation`，所以测试里断言"集合中有这一条"而不是"只有一条"。
 
 ## 6. 实测踩过的坑
 
@@ -114,21 +121,24 @@ curl -s localhost:8100/graphql -H 'Content-Type: application/json' \
 5. **`stats` 和 `authors` 在同一个请求里并行求值，`stats` 往往先算完。**
    `{ authors { books } stats { bookBatchCalls } }` 读到的批量次数是 0——不是没批量，是还没发生。
    要观测批量次数，必须在批量查询之后再发一次 `stats`（测试里就是这么做的）。
-6. **首版 `StatsResponse` 只有 `authorSingleCalls`**，于是反方向的批量（`Book.author`）在指标上完全看不见：
+6. **`IndexOutOfBoundsException` 会被报成 `INTERNAL_ERROR`。** `books(page: 2147483647, size: 20)` 在
+   `int` 乘法溢出后 `from` 变负，`subList` 直接抛；异常不属于 `GraphQlApiException` /`IllegalArgumentException`，
+   解析器返回 null，客户端看到的是一个语焉不详的服务端错误，日志里也只有一条栈。
+7. **首版 `StatsResponse` 只有 `authorSingleCalls`**，于是反方向的批量（`Book.author`）在指标上完全看不见：
    实测 `books{items{author{name}}}` 之后 `authorSingleCalls` 仍是 0，看起来像"根本没查"。
    补了 `authorBatchCalls` 才看得到那 1 次批量调用。
 
 ## 7. 测试
 
 ```bash
-# 单元 66 条，全部不启 Spring
+# 单元 72 条
 mvn -B -pl asura-graphql -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 13 条（RANDOM_PORT + 原生 HttpClient），不启任何容器
+# 集成 15 条（RANDOM_PORT + 原生 HttpClient），不启任何容器
 mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **172/172 = 100%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+行覆盖 **174/174 = 100%**、分支 **66/66**、方法 68/68、类 20/20（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
@@ -138,16 +148,17 @@ mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 | `controller/LibraryMutationControllerTest` | 4 | `input=null` 提前拒且不碰服务层、四个字段按位置映射、价格单位不做换算、服务层异常原样冒出 |
 | `config/GraphQlExceptionResolverTest` | 5 | 业务异常码进 `extensions.code`、两个码互不相同、`IllegalArgumentException` 归 `INVALID_INPUT`、认不出的返回 null、extensions 只有 code |
 | `config/LibrarySeedDataTest` | 5 | 空库播种 3 作者 8 书、跑两次不重复、已有数据整体跳过、每本书的 authorId 都真实存在、种子数据过得了 `Book` 校验 |
-| `service/LibraryServiceTest` | 12 | 分页默认值/上限/下界、书与作者不存在、三个字段校验、写入后可查、分组、去重、stats 分列、authors |
-| `repository/InMemoryBookRepositoryTest` | 8 | 插入顺序、页码越界仍给正确 total、最后一页截断、批量计一次、空集合不计、单/批分离、`nextId`、`findAll` |
-| `repository/InMemoryAuthorRepositoryTest` | 5 | 批量/单条计数分离、空集合、`existsById` 不污染计数、`findAll` 顺序与快照 |
-| `domain/DomainValidationTest` | 5 | 空白 id/名称被拒、record 按值相等、`BookPage` 复制并冻结 items |
+| `service/LibraryServiceTest` | 13 | 分页默认值/上限/下界、`page` 取 int 上限返回空页、书与作者不存在、三个字段校验、写入后可查、分组、去重、stats 分列、authors |
+| `repository/InMemoryBookRepositoryTest` | 9 | 插入顺序、页码越界仍给正确 total、巨大页号不溢出、最后一页截断、批量计一次、空/null 集合不计、单/批分离、`nextId`、`findAll` |
+| `repository/InMemoryAuthorRepositoryTest` | 6 | 批量/单条计数分离、空/null 集合、`existsById` 不污染计数、`findAll` 顺序与快照 |
+| `domain/DomainValidationTest` | 7 | 空白与 null 的 id/名称/authorId 都被拒、`year` 上界与 `priceCents` 下界、record 按值相等、`BookPage` 复制并冻结 items |
+| `config/GraphQlQueryLimitConfigTest` | 1 | 容器里真的有 `MaxQueryDepthInstrumentation` Bean（没注册成 Bean 时限制静默失效） |
 | `exception/GraphQlApiExceptionTest` | 3 | 码与消息分离、子类各带稳定码、是 unchecked |
 | `AsuraGraphqlApplicationTest` | 4 | `@SpringBootApplication`、默认构造器无副作用、`main` 委托给 `SpringApplication.run` 且 `args` 透传 |
 
 | 集成测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `GraphQlApiIT` | 13 | 查询带出作者、分页元信息、`size` 超限只一条错且 `data.books=null`、两个方向的批量差值=1、mutation 后总数 +1 且能查回、两个业务错误码、字段越界、查不到的书 data 不为 null、字段名写错仍 200、`/graphql/schema`、`/graphiql` 307、非 JSON 400 |
+| `GraphQlApiIT` | 15 | 查询带出作者、分页元信息、`size` 超限只一条错且 `data.books=null`、巨大页号返回空页、深嵌套查询被深度限制挡住且一次库查询都没发、两个方向的批量差值=1、mutation 后总数 +1 且能查回、两个业务错误码、字段越界、查不到的书 data 不为 null、字段名写错仍 200、`/graphql/schema`、`/graphiql` 307、非 JSON 400 |
 
 三条值得单独说明的：
 
@@ -165,8 +176,9 @@ mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 ## 8. 上生产前要补的
 
 - **分页换成 Cursor（Relay Connection）**：offset 分页在数据增长后越翻越慢，而且插入会被翻页重复。
-- **查询复杂度与深度限制**：`graphql-java` 提供 `MaxQueryComplexityInstrumentation` / `MaxQueryDepthInstrumentation`，
-  现在没有，一个深嵌套查询就能拖垮服务。
+- **查询复杂度限制**：深度已经有了（`MaxQueryDepthInstrumentation`，上限 8），但复杂度还没有——
+  `{ a: book(id:"b1"){...} b: book(id:"b2"){...} ... }` 一次上千个别名同样能拖垮服务，
+  补 `MaxQueryComplexityInstrumentation` 需要先按 schema 标定每个字段的权重。
 - **mutation 用结果联合类型**（`AddBookResult = Book | UserError`）代替"异常 + 可空"，
   这是 Relay 风格的做法，客户端能显式处理失败分支。
 - **鉴权**：字段级授权（`@PreAuthorize` + `SecurityContext`），现在接口完全开放。

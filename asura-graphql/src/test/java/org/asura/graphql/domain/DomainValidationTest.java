@@ -43,6 +43,39 @@ class DomainValidationTest {
     }
 
     @Test
+    @DisplayName("null 与空白都要拦：只测空白会让短路表达式的另一侧永远不执行")
+    void rejectsNullFields() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new Author(null, "甲", "中国"))
+                .withMessageContaining("作者 id 不能为空");
+        // name 是 "null || isBlank()"：上一条只走了 null 侧，空白侧单独补
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new Author("a1", " ", "中国"))
+                .withMessageContaining("作者姓名不能为空");
+
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new Book(null, "书名", "a1", 2000, 100))
+                .withMessageContaining("书籍 id 不能为空");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new Book("b1", null, "a1", 2000, 100))
+                .withMessageContaining("书名不能为空");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new Book("b1", "书名", null, 2000, 100))
+                .withMessageContaining("authorId 不能为空");
+    }
+
+    @Test
+    @DisplayName("year 与 priceCents 的上界/下界都要拦，越界数据落到库里就再也洗不干净")
+    void rejectsOutOfRangeNumbers() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new Book("b1", "书名", "a1", 2101, 100))
+                .withMessageContaining("year 必须在 1000..2100 之间");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new Book("b1", "书名", "a1", 2000, 0))
+                .withMessageContaining("priceCents 必须大于 0");
+    }
+
+    @Test
     @DisplayName("Book 是 record，按值相等：@BatchMapping 靠它把结果分发回父对象")
     void bookEqualsByValue() {
         assertThat(new Book("b1", "书", "a1", 2000, 100))

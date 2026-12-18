@@ -40,6 +40,14 @@ class InMemoryAuthorRepositoryTest {
     }
 
     @Test
+    @DisplayName("null 作者集合按空集合处理，且不算一次批量调用")
+    void nullBatchIsEmpty() {
+        assertThat(repository.findByIdIn(null)).isEmpty();
+
+        assertThat(repository.batchCalls()).isZero();
+    }
+
+    @Test
     @DisplayName("existsById 不进入计数：它不该污染 stats")
     void existsByIdDoesNotCount() {
         assertThat(repository.existsById("a1")).isTrue();

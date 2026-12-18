@@ -77,6 +77,34 @@ class GraphQlApiIT {
     }
 
     @Test
+    @DisplayName("页号取到 int 上限：返回空页 + 正确 total，不是 INTERNAL_ERROR")
+    void hugePageReturnsEmptyPage() {
+        JsonNode page = data(query("""
+                { books(page: 2147483647, size: 20) { page size total items { id } } }
+                """)).get("books");
+
+        assertThat(page.get("items")).isEmpty();
+        assertThat(page.get("total").asInt()).isGreaterThanOrEqualTo(8);
+        assertThat(page.get("page").asInt()).isEqualTo(Integer.MAX_VALUE);
+    }
+
+    @Test
+    @DisplayName("递归深查询被深度限制挡在 DataFetcher 之前")
+    void rejectsDeeplyNestedQuery() {
+        int batchBefore = stat("bookBatchCalls");
+        int singleBefore = stat("bookSingleCalls");
+
+        JsonNode body = query("""
+                { authors { books { author { books { author { books { author { books { author { books { author { name } } } } } } } } } } } }
+                """);
+
+        assertThat(body.get("errors").toString()).contains("maximum query depth");
+        // 静态检查发生在执行前，后端一次查询都不该发出去
+        assertThat(stat("bookBatchCalls")).isEqualTo(batchBefore);
+        assertThat(stat("bookSingleCalls")).isEqualTo(singleBefore);
+    }
+
+    @Test
     @DisplayName("authors.books 走批量：3 个作者只多查 1 次")
     void batchesAuthorBooks() {
         int before = stat("bookBatchCalls");

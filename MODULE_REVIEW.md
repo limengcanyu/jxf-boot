@@ -5157,6 +5157,32 @@ readiness 端点真的可访问且 UP。首跑是红的（注册后第一次检�
 所以"检查打哪、超时多久"只能在单测里读 `application.yml` 断言，IT 侧退一步验证 readiness 端点可用。
 最终 12 条、行 6/6、方法 5/5、类 3/3，IT 5 条全绿。
 
+### 4.6.45 asura-graphql：分页乘法溢出报成服务端错误，自引用 schema 不设深度上限
+
+基线 66 条、行 172/172、方法 66/66，分支 58/66（缺的都是 `x == null || x.isBlank()` 的短路另一侧）。覆盖率本来就不是问题，
+这一轮看的是"客户端能构造出什么输入"。
+
+1. **分页偏移量用 `int` 算，溢出后 `subList` 抛异常，客户端拿到 `INTERNAL_ERROR`**。`books(page, size)` 只校验了
+   `page >= 1`，没有上限；`size` 合法范围到 20。`page = 2147483647` 时 `(page-1)*size` 在 `int` 里回绕成
+   -20,000,000,000 附近的负数，`books.subList(负数, 负数)` 抛 `IndexOutOfBoundsException`。这个异常既不是
+   `GraphQlApiException` 也不是 `IllegalArgumentException`，`GraphQlExceptionResolver` 返回 null，最终变成
+   `INTERNAL_ERROR`——一个纯参数问题看起来像服务端 bug，客户端完全无从判断要不要换页。改成 `long` 计算偏移，
+   这类页码自然落进"超出末页"分支，返回空 items + 正确的 `total`（与已有的越界语义一致）。
+2. **schema 是自引用的，却没有查询深度上限**。`Author.books` 返回 `Book`，`Book.author` 返回 `Author`，
+   于是 `{ authors { books { author { books { author ... } } } } }` 可以无限写下去。GraphQL 的求值是按选择集递归的，
+   请求体几百字节就能打深栈、吃满 CPU，而且每一层都命中 `@BatchMapping`——比 REST 的 `size=100000` 更隐蔽，
+   因为响应体很小、缓存也帮不上忙。新增 `GraphQlQueryLimitConfig`，注册 `MaxQueryDepthInstrumentation(8)`：
+   上限取 8 是给正常页面（`authors{books{author{name}}}` 深度 4）留一倍余量，同时挡住 12 层的递归。
+   该 instrumentation 在执行前静态检查文档深度，超限直接中止，后端一次查询都不会发出去。
+
+测试：`LibraryServiceTest` 12 → 13（`page` 取 int 上限返回空页）、`InMemoryBookRepositoryTest` 8 → 9（溢出不抛异常）、
+`DomainValidationTest` 5 → 7（补 null 全部字段与 `year` 上界 / `priceCents` 下界，把剩下 8 个分支补满）、
+`InMemoryAuthorRepositoryTest` 5 → 6（null 集合）、新增 `GraphQlQueryLimitConfigTest` 1 条、`GraphQlApiIT` 13 → 15
+（巨大页号返回空页；12 层嵌套查询被拒且 `bookBatchCalls`/`bookSingleCalls` 都没变）。
+最终 72 条、行 174/174、分支 66/66、方法 68/68、类 20/20，IT 15 条全绿。
+踩坑：Boot 的 GraphQL 自动配置自己就注册了 `graphQlObservationInstrumentation`，新加的深度限制是第二个
+`Instrumentation` Bean，按类型注入单个会 `NoUniqueBeanDefinitionException`——断言必须写成"集合中存在这一条"。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

@@ -152,7 +152,8 @@
   ⑦`BatchProperties` 用 record 紧凑构造器把 `chunk-size<1`、负的 `skip-limit`/`generate-count` 挡在绑定阶段
   （`chunk(0)` 会在启动上下文时抛，报错点离配置文件很远）。
 
-- `asura-graphql`：已整改完成，可作为"GraphQL"的参考样例。66 条单元（行覆盖 172/172 = 100%）+ 13 条
+- `asura-graphql`：已整改完成（第二轮，1.3.0），可作为"GraphQL"的参考样例。72 条单元（行 174/174、分支 66/66、
+  方法 68/68、类 20/20 全覆盖）+ 15 条
   `GraphQlApiIT`（RANDOM_PORT + 原生 `HttpClient`，不用 `GraphQlTester`——spring-graphql 2.1.0 已移除
   `GraphQlTester.create(GraphQlSource)`）。关键手法是把 N+1 变成可断言的数字：`stats` 暴露批量/单条调用次数，
   `batchesAuthorBooks`/`batchesBookAuthors` 断言**执行前后差值等于 1**，换成 `@SchemaMapping` 会变成 3 而红；
@@ -164,6 +165,12 @@
   所以"无书作者 → `List.of()`"必须单独一条；③**`protected` 的异常翻译方法用子类提权来测**，
   表层的 `resolveException(环境, 异常)` 要造 `DataFetchingEnvironment`，而实现根本不读它，
   为不读的参数造 mock 只会把测试绑在 Spring GraphQL 的内部分发逻辑上。
+  第二轮补的是两处**生产环境才会炸的语义问题**：①分页偏移用 `int` 算，`page=2147483647`、`size=20` 时
+  溢出成负数，`subList` 抛 `IndexOutOfBoundsException`，被报成 `INTERNAL_ERROR`——纯参数问题看起来像服务端 bug，
+  改 `long` 后自然返回空页；②schema 自引用（`Author.books → Book.author → ...`）却没有查询深度上限，
+  一句 12 层的递归查询就能打穿，注册 `MaxQueryDepthInstrumentation(8)` 由 Boot 装到 `GraphQlSource` 上，
+  静态检查在 DataFetcher 之前中止。踩坑：Boot 自己也会注册 `graphQlObservationInstrumentation`，
+  测试里按类型注入单个 `Instrumentation` 会 `NoUniqueBeanDefinitionException`，要断言"集合中存在这一条"。
 - `asura-custom-starter` + `asura-custom-starter-test`：已整改完成，可作为"starter 与其使用方"成对写测试的参考样例。
   starter 侧 14 条单元，其中 `AcmeAutoConfigurationTest` 用 `ApplicationContextRunner` 只建最小上下文
   （不启动应用、不绑端口），断言"条件成立时装了什么"——默认装配、`acme.enabled=false` 只关能力不动属性、

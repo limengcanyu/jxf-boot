@@ -60,9 +60,20 @@ class InMemoryBookRepositoryTest {
     }
 
     @Test
+    @DisplayName("页码大到乘法溢出时返回空页，不能把 IndexOutOfBoundsException 漏给调用方")
+    void hugePageNumberDoesNotOverflow() {
+        BookPage page = repository.findPage(Integer.MAX_VALUE, 20);
+
+        assertThat(page.items()).isEmpty();
+        assertThat(page.total()).isEqualTo(3);
+        assertThat(page.page()).isEqualTo(Integer.MAX_VALUE);
+    }
+
+    @Test
     @DisplayName("空作者集合不算一次批量调用")
     void doesNotCountEmptyBatch() {
         assertThat(repository.findByAuthorIdIn(List.of())).isEmpty();
+        assertThat(repository.findByAuthorIdIn(null)).isEmpty();
 
         assertThat(repository.batchCalls()).isZero();
     }

@@ -43,12 +43,16 @@ public class InMemoryBookRepository {
 
     public BookPage findPage(int page, int size) {
         int total = books.size();
-        int from = (page - 1) * size;
+        // 偏移量必须用 long 算。page 只校验了 >= 1、没有上限，而 size 合法范围内最大 20：
+        // page = 2_000_000_000 时 (page-1)*size 在 int 里溢出成负数，subList(负数, ...) 抛
+        // IndexOutOfBoundsException，客户端拿到的是 INTERNAL_ERROR——一个纯参数问题被报成服务端 bug。
+        // 用 long 之后这类页码自然落到"超出末页"，返回空页 + 正确的 total。
+        long from = (long) (page - 1) * size;
         if (from >= total) {
             return new BookPage(List.of(), total, page, size);
         }
-        int to = Math.min(from + size, total);
-        return new BookPage(books.subList(from, to), total, page, size);
+        int to = (int) Math.min(from + size, total);
+        return new BookPage(books.subList((int) from, to), total, page, size);
     }
 
     /**
