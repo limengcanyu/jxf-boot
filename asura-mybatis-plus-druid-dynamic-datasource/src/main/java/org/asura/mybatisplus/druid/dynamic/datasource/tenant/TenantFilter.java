@@ -12,6 +12,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -34,10 +35,19 @@ public class TenantFilter extends OncePerRequestFilter {
         this.properties = properties;
     }
 
+    /** 不参与租户解析的基础设施路径，按"路径段"匹配。 */
+    private static final List<String> SKIPPED_PREFIXES = List.of("/druid", "/actuator");
+
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getRequestURI();
-        return path.startsWith("/druid") || path.startsWith("/actuator") || path.equals("/favicon.ico");
+        if (path.equals("/favicon.ico")) {
+            return true;
+        }
+        // 用 equals / 带斜杠的前缀，而不是裸 startsWith：后者会把 /druidx、/actuator-admin
+        // 这类业务路由一起放过，而这些路径一旦被放过就不校验租户，查询会静默落到主库
+        return SKIPPED_PREFIXES.stream()
+                .anyMatch(prefix -> path.equals(prefix) || path.startsWith(prefix + "/"));
     }
 
     @Override

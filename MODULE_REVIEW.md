@@ -4871,6 +4871,37 @@ IT 14 条全绿（`UserCrudIT` 11 + `MapperGuardIT` 3，真 MySQL 8.4 容器，�
 结果：**单测 107 → 110 条，行 430/430 → 432/432（100%），分支 80/80 → 84/84，方法 175/175 → 176/176**；
 IT 29 条全绿（三个真 MySQL 8.4 容器，`DataSourceInitializerIT` 起容器占了大头，跑完已清）。
 
+### 4.6.35 asura-mybatis-plus-druid-dynamic-datasource：运维接口被坏租户打死，`/druidx` 被当成 Druid 放过
+
+第一轮把覆盖从 277/292 补到满格，并修掉三处并发/回滚缺陷（先 COUNT 再插种子会撞唯一键、check-then-act 开库、
+开库后统计失败留半成品）。本轮基线依旧全满（74 条、行 292/292、分支 54/54），所以审计落在两处**语义**上：
+一处是"谁该被连坐"，一处是"谁不该被跳过"。
+
+- **一个租户库连不上，整张运维列表 500（真实缺陷，已修）**。`GET /api/tenants` 会对每个库各查一次人数，
+  用的是 `TenantContext.callWith(key, userRepository::count)`，没有任何兜底。多租户系统里库连不上不是异常情况而是常态，
+  而这张列表的唯一用途就是让运维发现"哪个租户坏了"——它自己被一个坏租户打死，等于把唯一的观察窗口也关掉，
+  人只能一台库一台库手工连。现在逐租户兜 `RuntimeException`：该行 `userCount` 退化成 `-1`（与池指标
+  `PoolSnapshot.unavailable()` 同一个约定值），打 WARN 点名 key，池指标来自内存、不连库，照常返回。
+  语义上要分清的是"库里有几个人"和"库能不能连"：后者不能再用异常把前者连坐，也不能被当成 0 人。
+- **裸 `startsWith` 把未来的业务路由当成基础设施路径（真实缺陷，已修）**。`TenantFilter.shouldNotFilter`
+  原本是 `path.startsWith("/druid") || path.startsWith("/actuator") || path.equals("/favicon.ico")`。
+  只要以后有人在 `/druidx`、`/druid-admin`、`/actuator-admin` 下挂一个 Controller，这些路径就**不再做租户解析**：
+  `TenantContext` 为空，dynamic-datasource 回落 primary，查询和写入静默落到 platform 库。
+  这不是性能优化，是隔离上的一个开口，而且错得没有任何症状（不报错、日志也没有）。现在按"路径段"匹配
+  （`equals(prefix) || startsWith(prefix + "/")`），测试里同时守住两件相反的事：`/druid`、`/actuator` 精确路径必须跳过，
+  `/druidx/api/users`、`/actuator-admin/api/users` 必须参与解析（`exists()` 被调用两次）。
+- **覆盖率上的两个自造分支（已清理）**。给 `getRequestURI()` 加 `if (path == null) return false` 会凭空多出 1 行 + 2 个分支——
+  servlet 契约保证它是请求行里的值，加了这个判断就只能靠一个永假的测试去补，直接去掉。
+  改写后的 `SKIPPED_PREFIXES.stream().anyMatch(...)` 有 4 个分支，只喂 `/druid/index.html` 测不到 `equals(prefix)` 那条，
+  要同时喂 `/druid` 和 `/actuator` 两个精确值。
+- **`max-tenants` 把内置库一起算（不改，写清语义）**。上限是"进程里能被开出来的池总数"，内置三个库占三个位置，
+  `max-tenants=8` 实际只能再开 5 个。这是刻意的（防止有人靠请求把池开满），但容易被读成"还能开 8 个"，
+  `TenantProperties` 的注释与 README §6 已经写明按总量算。
+
+结果：单测 74 → 76，行 301/301、分支 54/54、方法 116/116，全部 100%；IT 14 条全绿（`TenantRoutingIT` 7、
+`TenantAdminIT` 6、`TenantLimitIT` 1，真 MySQL 8.4）。测试改动：`service/TenantAdminServiceTest` +1（坏租户只让该行计数为 -1）、
+`tenant/TenantFilterTest` +1（前缀相似的业务路由不被放过），并把"跳过路径"用例扩到 5 条 URI。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

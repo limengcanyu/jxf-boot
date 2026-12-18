@@ -125,10 +125,15 @@ curl -s -H 'X-Tenant-Id: tenant_c' localhost:8108/api/users
 
 - **外部输入不参与拼 JDBC URL**。原实现是 `url = "jdbc:mysql://.../" + tenantId`，等于让调用方决定连哪个库；现在只能命中 `asura.tenant.url-template` 里的 `{tenant}` 占位，账号密码来自配置。
 - **key 有格式约束**（`^[a-z][a-z0-9_]{2,31}$`）与数量上限（`asura.tenant.max-tenants`），防止有人靠请求把池开满。
+  上限算的是**池总数**，内置库也占名额：`max-tenants: 8` + 三个内置库 = 最多再开 5 个，不是"还能开 8 个"。
 - **内置库不可删**，避免 primary 被删掉后整站查不到数据。
 - **`register` / `remove` 是 `synchronized` 的。** `exists(key)` 和 `addDataSource` 之间是 check-then-act：
   不加锁时两个请求同时开同名租户，两边都查不到、都去建池，后到的会覆盖前一个注册的池；如果它建表失败，
   回滚还会把前一个刚注册好的库从路由里摘掉。串行化只关得住单进程的窗口，多进程要靠注册表落库或库级锁。
+- **运维列表要能容忍坏租户。** `GET /api/tenants` 会对每个库各查一次人数，其中任何一个库连不上，
+  整张列表就 500——而这张列表的唯一用途就是"看看哪个租户坏了"，等于把观察窗口也一起关掉。
+  `TenantAdminService` 现在逐个租户兜异常：只有该行的 `userCount` 变成 `-1`（与池指标不可用的约定一致）并打 WARN，
+  池指标来自内存、不连库，照常返回。
 - **开库后统计失败要把租户撤掉。** 池子、建表、种子都已经提交，这一步再失败就是一个"接口 500、库里多了租户"的半成品，
   调用方重试还会撞 409。`TenantAdminService.register` 失败时会 `registry.remove(key)`，撤不掉就把异常挂 `suppressed`。
 
@@ -158,10 +163,18 @@ curl -s -H 'X-Tenant-Id: tenant_c' localhost:8108/api/users
 **7. Druid 监控页在 dynamic 下要手动注册。**
 主数据源不是 Druid 自动配置建的，`spring.datasource.druid.stat-view-servlet.*` 不一定生效。`DruidMonitorConfig` 显式注册 `StatViewServlet`（本示例限定 `127.0.0.1`）。
 
+**8. 基础设施路径不能用裸 `startsWith` 跳。**
+`shouldNotFilter` 原写 `path.startsWith("/druid") || path.startsWith("/actuator")`，`/druidx`、`/actuator-admin` 这类
+未来业务路由也会被一起放过。被跳过的路径不做租户解析，`TenantContext` 为空，查询就静默落到 primary 库——是隔离开口，不是性能优化。
+现在按路径段匹配（`equals(prefix) || startsWith(prefix + "/")`），并有单测守着 `/druidx/api/users` 必须参与解析。
+
+**9. 一个租户库挂掉不该让整个运维接口挂掉。**
+见 §6 的运维列表容错。判断"库不可用"和"库里有几个人"是两种语义，前者不该用异常把后者连坐。
+
 ## 8. 测试
 
 ```bash
-# 单元 74 条：不连数据库
+# 单元 76 条：不连数据库
 mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -Dtest='!*IT' \
   -Dsurefire.failIfNoSpecifiedTests=false test
 
@@ -170,15 +183,15 @@ mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -Dtest='*IT' \
   -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单测行覆盖 **292/292 = 100%**，分支 **54/54 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
+单测行覆盖 **301/301 = 100%**，分支 **54/54 = 100%**，方法 **116/116 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
 
 - `tenant/TenantContextTest`（5）：嵌套 push/poll、`callWith` 恢复、异常也恢复、`runWith`。
 - `domain/TenantUserTest`（1）：`create` 不带 id、保留 tag。
 - `tenant/TenantRegistryTest`（15）：拒绝非路由数据源/未定义 primary；key 白名单；重复 409；超上限 409；建池 URL 只换库名；建表失败回滚；内置库不可删；池指标取 Druid 真池；4 线程同开一个租户只成功一次；`ItemDataSource` 下的指标穿透；未包装的数据源按原样返回。
 - `tenant/TenantSchemaTest`（4）：三个内置库的种子条数、运行时租户的 `owner` 种子、已有数据不重复灌、并发灌种子撞唯一键时跳过。
-- `tenant/TenantFilterTest`（6）：请求头选库、缺头落主库、未知租户 404 problem+json、异常也清上下文、`/druid` 等路径跳过。
+- `tenant/TenantFilterTest`（7）：请求头选库、缺头落主库、未知租户 404 problem+json、异常也清上下文、`/druid` 等路径跳过、只是前缀相似的业务路由不被放过。
 - `tenant/TenantPropertiesTest` / `TenantBootstrapTest`（3+1）：内置白名单（含空配置不 NPE）、启动时逐库建表。
-- `service/*Test`（5+2+5）：上下文取 tag、没有上下文拒绝写、逐库统计人数、开库摘要、开库后统计失败要撤租户、撤销失败不盖原异常。
+- `service/*Test`（5+2+6）：上下文取 tag、没有上下文拒绝写、逐库统计人数、坏租户只让该行计数为 -1、开库摘要、开库后统计失败要撤租户、撤销失败不盖原异常。
 - `infrastructure/persistence/*Test`（4+2）：自增 id 回填、命中/未命中、字段往返。
 - `web/WebApiTest`（9）：三个控制器的状态码、problem+json、字段校验 errors。
 - `web/ApiExceptionHandlerTest`（4）：404/400 映射、`errors` 结构、缺省提示兜底。

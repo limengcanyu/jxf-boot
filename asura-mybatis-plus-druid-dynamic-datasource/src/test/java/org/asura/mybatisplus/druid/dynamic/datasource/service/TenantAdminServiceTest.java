@@ -63,6 +63,31 @@ class TenantAdminServiceTest {
     }
 
     @Test
+    @DisplayName("某个租户库统计失败时，列表照常返回，该租户计数为 -1")
+    void listSurvivesOneBrokenTenant() {
+        when(registry.keys()).thenReturn(List.of("platform", "broken_co", "tenant_a"));
+        when(registry.primary()).thenReturn("platform");
+        when(registry.isBuiltin("platform")).thenReturn(true);
+        when(registry.metrics()).thenReturn(Map.of("platform", SNAPSHOT, "tenant_a", SNAPSHOT));
+        when(repository.count()).thenAnswer(invocation -> {
+            if ("broken_co".equals(TenantContext.current())) {
+                throw new IllegalStateException("连接被拒绝");
+            }
+            return 2L;
+        });
+
+        List<TenantSummary> summaries = service.list();
+
+        // 运维列表的唯一用途就是"看看哪个租户坏了"：它自己被一个坏租户打死，等于把观察窗口也关掉
+        assertThat(summaries).hasSize(3);
+        assertThat(summaries).extracting(TenantSummary::key)
+                .containsExactly("platform", "broken_co", "tenant_a");
+        assertThat(summaries.get(1).userCount()).isEqualTo(TenantAdminService.UNAVAILABLE_COUNT);
+        assertThat(summaries.get(2).userCount()).isEqualTo(2);
+        assertThat(TenantContext.current()).isNull();
+    }
+
+    @Test
     @DisplayName("开库后在新库里统计种子条数，pool 指标取注册表最新值")
     void registerReturnsSummaryOfNewTenant() {
         when(registry.metrics()).thenReturn(Map.of("fresh_co", SNAPSHOT));

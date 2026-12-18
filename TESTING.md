@@ -372,7 +372,15 @@
   **无限重试并挂住**（不是超时失败），要么 `initialSize=0` 且 `minIdle=0`，要么用不存在的驱动名让它立即抛；
   `ScriptUtils` 靠 `getMoreResults()`/`getUpdateCount()` 判断结果集，mock 的 `int` 默认 0（≠ -1），不打桩就死循环。
   另外 `timeout 900 mvn ...` 在 macOS 上直接 EXIT=127（没有 GNU coreutils），别用它兜底。
-- `asura-mybatis-plus-druid-dynamic-datasource`：已整改完成（第二轮，1.3.0），74 条单元（行 292/292 = 100%，分支 54/54 = 100%）+ 14 条 IT（真 MySQL 8.4，多租户多库）。
+- `asura-mybatis-plus-druid-dynamic-datasource`：已整改完成（第三轮，1.3.0），76 条单元（行 301/301 = 100%，分支 54/54 = 100%，方法 116/116 = 100%）+ 14 条 IT（真 MySQL 8.4，多租户多库）。
+  本轮两处真缺陷：① `TenantAdminService.list()` 逐个租户查人数，任一库连不上就整张运维列表 500——而这张列表的用途正是
+  "看哪个租户坏了"；改成逐租户兜异常，该行 `userCount` 退化成 -1（与 `PoolSnapshot.unavailable()` 同约定）+ WARN，池指标照常返回。
+  ② `TenantFilter.shouldNotFilter` 用裸 `path.startsWith("/druid")` / `("/actuator")`，`/druidx`、`/actuator-admin` 这类业务路由
+  会被一起放过；被跳过的路径不做租户解析 → `TenantContext` 为空 → 查询静默落 primary 库。改成按路径段匹配
+  （`equals(prefix) || startsWith(prefix + "/")`），并在测试里枚举 `/druid`、`/actuator` 精确路径与两个"只是前缀相似"的路径。
+  覆盖率的两个小坑：给 `request.getRequestURI()` 加 `if (path == null) return false` 会凭空多出 1 行 + 2 个分支
+  （servlet 契约保证非 null），去掉才对得上 100%；路径判断写成 `List.stream().anyMatch(...)` 时，只测 `/druid/index.html`
+  测不到 `equals(prefix)` 那条分支，必须同时喂 `/druid` 和 `/actuator` 两个精确值。
   基线 68 条、行 277/277、分支 53/56：缺的 3 条分支一处是 `SELECT COUNT(*)` 后那句永远不成立的 `existing != null`，
   另两处是 `TenantRegistry.unwrap` / `closeQuietly` 里"数据源没被 ItemDataSource 包过"的兜底。
   补测时确认了 dynamic-datasource 4.6.0 的 `addDataSource` 是原样放进 map、由 creator 负责包 `ItemDataSource`，

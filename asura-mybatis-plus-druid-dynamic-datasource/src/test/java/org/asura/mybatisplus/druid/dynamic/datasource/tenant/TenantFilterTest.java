@@ -112,12 +112,26 @@ class TenantFilterTest {
     @Test
     @DisplayName("druid / actuator / favicon 不参与租户解析")
     void skipsInfrastructurePaths() throws Exception {
-        for (String uri : List.of("/druid/index.html", "/actuator/health", "/favicon.ico")) {
+        for (String uri : List.of("/druid", "/druid/index.html", "/actuator", "/actuator/health", "/favicon.ico")) {
             filter.doFilter(request(uri), new MockHttpServletResponse(), (req, res) -> {
             });
         }
 
         verifyNoInteractions(registry);
+    }
+
+    @Test
+    @DisplayName("只是前缀相似的业务路由不能被当成基础设施路径放过")
+    void doesNotSkipPathsThatMerelyShareThePrefix() throws Exception {
+        when(registry.exists("platform")).thenReturn(true);
+
+        // /druidx、/actuator-admin 是业务路由：被跳过就不校验租户，查询静默落主库
+        for (String uri : List.of("/druidx/api/users", "/actuator-admin/api/users")) {
+            filter.doFilter(request(uri), new MockHttpServletResponse(), (req, res) -> {
+            });
+        }
+
+        verify(registry, org.mockito.Mockito.times(2)).exists("platform");
     }
 
     @Test

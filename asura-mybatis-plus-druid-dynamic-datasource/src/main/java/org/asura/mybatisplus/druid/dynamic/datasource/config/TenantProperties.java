@@ -14,6 +14,9 @@ import java.util.List;
 public record TenantProperties(
         String header,
         String primary,
+        /**
+         * 进程内数据源池的总数上限，内置库占名额（三个内置库 + max-tenants = 8 时最多再开 5 个）。
+         */
         int maxTenants,
         List<String> builtin,
         String urlTemplate,

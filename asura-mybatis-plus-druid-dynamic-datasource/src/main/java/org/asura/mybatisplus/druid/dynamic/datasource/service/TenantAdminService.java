@@ -5,6 +5,8 @@ import org.asura.mybatisplus.druid.dynamic.datasource.service.dto.RegisterTenant
 import org.asura.mybatisplus.druid.dynamic.datasource.service.dto.TenantSummary;
 import org.asura.mybatisplus.druid.dynamic.datasource.tenant.TenantContext;
 import org.asura.mybatisplus.druid.dynamic.datasource.tenant.TenantRegistry;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -15,6 +17,11 @@ import java.util.Map;
  */
 @Service
 public class TenantAdminService {
+
+    /** 统计不出来的统一约定，与 {@link TenantRegistry.PoolSnapshot#unavailable()} 的 -1 保持一致。 */
+    static final long UNAVAILABLE_COUNT = -1L;
+
+    private static final Logger log = LoggerFactory.getLogger(TenantAdminService.class);
 
     private final TenantRegistry registry;
     private final TenantUserRepository userRepository;
@@ -31,9 +38,23 @@ public class TenantAdminService {
                         key,
                         key.equals(registry.primary()),
                         registry.isBuiltin(key),
-                        TenantContext.callWith(key, userRepository::count),
+                        countSafely(key),
                         metrics.get(key)))
                 .toList();
+    }
+
+    /**
+     * 单个租户库统计失败不能把整个运维列表打死：这个接口的用途恰恰是"看看哪个租户出了问题"，
+     * 它自己 500 就等于把唯一的观察窗口也关掉。池指标来自内存、不连库，照常返回；
+     * 只有用户数退化成 {@link #UNAVAILABLE_COUNT}，并在日志里点名是哪个租户。
+     */
+    private long countSafely(String key) {
+        try {
+            return TenantContext.callWith(key, userRepository::count);
+        } catch (RuntimeException e) {
+            log.warn("统计租户 {} 的用户数失败，本次返回 {}：{}", key, UNAVAILABLE_COUNT, e.getMessage());
+            return UNAVAILABLE_COUNT;
+        }
     }
 
     public TenantSummary register(RegisterTenantCommand command) {
