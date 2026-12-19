@@ -99,9 +99,69 @@ class GraphQlApiIT {
                 """);
 
         assertThat(body.get("errors").toString()).contains("maximum query depth");
+        // 错误码要和业务错误同一套契约，否则前端只能去匹配英文报错文本
+        assertThat(body.get("errors").get(0).get("extensions").get("code").asString())
+                .isEqualTo("QUERY_TOO_DEEP");
+        assertThat(body.get("errors").get(0).get("extensions").get("classification").asString())
+                .isEqualTo("ExecutionAborted");
         // 静态检查发生在执行前，后端一次查询都不该发出去
         assertThat(stat("bookBatchCalls")).isEqualTo(batchBefore);
         assertThat(stat("bookSingleCalls")).isEqualTo(singleBefore);
+    }
+
+    @Test
+    @DisplayName("深度边界：第 8 层放行，第 9 层拦住")
+    void depthLimitBoundaryIsExact() {
+        JsonNode allowed = query("""
+                { authors { books { author { books { author { books { author { name } } } } } } } }
+                """);
+        assertThat(allowed.get("errors")).isNull();
+
+        JsonNode blocked = query("""
+                { authors { books { author { books { author { books { author { books { title } } } } } } } } }
+                """);
+        assertThat(blocked.get("errors").get(0).get("extensions").get("code").asString())
+                .isEqualTo("QUERY_TOO_DEEP");
+    }
+
+    @Test
+    @DisplayName("GraphiQL 的标准自省查询（深度 13）不被深度限制挡住")
+    void allowsGraphiqlIntrospectionQuery() {
+        // 这段就是 GraphiQL 打开页面时发的原样文档；被挡住的话 UI 的 schema 面板全空，服务端日志却没有异常
+        JsonNode body = query("""
+                query IntrospectionQuery {
+                  __schema {
+                    queryType { name }
+                    mutationType { name }
+                    types { ...FullType }
+                  }
+                }
+                fragment FullType on __Type {
+                  kind
+                  name
+                  fields(includeDeprecated: true) {
+                    name
+                    args { ...InputValue }
+                    type { ...TypeRef }
+                  }
+                }
+                fragment InputValue on __InputValue {
+                  name
+                  type { ...TypeRef }
+                }
+                fragment TypeRef on __Type {
+                  kind
+                  name
+                  ofType { kind name ofType { kind name ofType { kind name ofType { kind name
+                    ofType { kind name ofType { kind name ofType { kind name } } } } } } }
+                }
+                """);
+
+        assertThat(body.get("errors")).isNull();
+        JsonNode schema = data(body).get("__schema");
+        assertThat(schema.get("queryType").get("name").asString()).isEqualTo("Query");
+        assertThat(schema.get("types").toString()).contains("Book", "Author");
+        assertThat(schema.get("types").toString()).contains("addBook");
     }
 
     @Test

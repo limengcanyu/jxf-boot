@@ -100,9 +100,11 @@ curl -s localhost:8100/graphql -H 'Content-Type: application/json' \
   溢出成负数，`subList(负数, ...)` 抛 `IndexOutOfBoundsException`，客户端拿到的是 `INTERNAL_ERROR`——
   一个纯参数问题被报成服务端 bug。换成 `long` 后这种页码自然落到"超出末页"，返回空页 + 正确的 `total`。
 - **schema 是自引用的（`Author.books → Book.author → ...`），必须设查询深度上限**：
-  注册一个 `MaxQueryDepthInstrumentation`（本模块上限 8），它在执行前静态检查文档深度，超限直接中止，
-  一个 DataFetcher 都不会被调用。Boot 会把容器里所有 `Instrumentation` Bean 装到 `GraphQlSource` 上，
-  注意它自己也会注册 `graphQlObservationInstrumentation`，所以测试里断言"集合中有这一条"而不是"只有一条"。
+  `DepthLimitInstrumentation` 在执行前静态检查文档深度，超限直接中止，一个 DataFetcher 都不会被调用；
+  中止错误带 `extensions.code = QUERY_TOO_DEEP`，和其余业务错误码同一套契约。Boot 会把容器里所有
+  `Instrumentation` Bean 装到 `GraphQlSource` 上，注意它自己也会注册 `graphQlObservationInstrumentation`，
+  所以测试里断言"集合中有这一条"而不是"只有一条"。
+- **深度上限必须给自省查询留一档**：业务 8 层，自省 20 层。原因见坑 7——GraphiQL 的自省文档就是 13 层。
 
 ## 6. 实测踩过的坑
 
@@ -124,7 +126,15 @@ curl -s localhost:8100/graphql -H 'Content-Type: application/json' \
 6. **`IndexOutOfBoundsException` 会被报成 `INTERNAL_ERROR`。** `books(page: 2147483647, size: 20)` 在
    `int` 乘法溢出后 `from` 变负，`subList` 直接抛；异常不属于 `GraphQlApiException` /`IllegalArgumentException`，
    解析器返回 null，客户端看到的是一个语焉不详的服务端错误，日志里也只有一条栈。
-7. **首版 `StatsResponse` 只有 `authorSingleCalls`**，于是反方向的批量（`Book.author`）在指标上完全看不见：
+7. **深度限制把 GraphiQL 自己锁在门外。** 直接挂 `new MaxQueryDepthInstrumentation(8)` 之后，
+   `POST /graphql` 里跑 `__schema { ... }` 返回
+   `maximum query depth exceeded 13 > 8`（`classification: ExecutionAborted`，无 `data`）。
+   13 层是 GraphiQL 打开页面时发的标准 IntrospectionQuery 的深度，于是 `/graphiql` 页面能打开、
+   网络请求也是 200，但 schema 面板全空——服务端日志一切正常，只有站在浏览器里的人看得见。
+   修法是按操作分两档：顶层选择里出现 `__` 开头的元字段（含藏在 fragment / inline fragment 里的）
+   就按自省算，用 20 层上限；其余一律 8 层。20 这个数不是随手取的——graphql-java 自己也有
+   `BadFaithIntrospection` 检查，深度超过 20 直接拒，两档正好衔接。
+8. **首版 `StatsResponse` 只有 `authorSingleCalls`**，于是反方向的批量（`Book.author`）在指标上完全看不见：
    实测 `books{items{author{name}}}` 之后 `authorSingleCalls` 仍是 0，看起来像"根本没查"。
    补了 `authorBatchCalls` 才看得到那 1 次批量调用。
 
@@ -152,13 +162,14 @@ mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 | `repository/InMemoryBookRepositoryTest` | 9 | 插入顺序、页码越界仍给正确 total、巨大页号不溢出、最后一页截断、批量计一次、空/null 集合不计、单/批分离、`nextId`、`findAll` |
 | `repository/InMemoryAuthorRepositoryTest` | 6 | 批量/单条计数分离、空/null 集合、`existsById` 不污染计数、`findAll` 顺序与快照 |
 | `domain/DomainValidationTest` | 7 | 空白与 null 的 id/名称/authorId 都被拒、`year` 上界与 `priceCents` 下界、record 按值相等、`BookPage` 复制并冻结 items |
-| `config/GraphQlQueryLimitConfigTest` | 1 | 容器里真的有 `MaxQueryDepthInstrumentation` Bean（没注册成 Bean 时限制静默失效） |
+| `config/GraphQlQueryLimitConfigTest` | 2 | 容器里真的有 `DepthLimitInstrumentation` Bean（没注册成 Bean 时限制静默失效）、自省上限高于 GraphiQL 的 13 层 |
+| `config/DepthLimitInstrumentationTest` | 10 | 自省判定的每条分支（元字段 / 具名 fragment / inline fragment / 找不到的 fragment / 套娃超 4 层 / 没有元字段的 fragment）、真跑一次执行验证超限错误码与自省豁免 |
 | `exception/GraphQlApiExceptionTest` | 3 | 码与消息分离、子类各带稳定码、是 unchecked |
 | `AsuraGraphqlApplicationTest` | 4 | `@SpringBootApplication`、默认构造器无副作用、`main` 委托给 `SpringApplication.run` 且 `args` 透传 |
 
 | 集成测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `GraphQlApiIT` | 15 | 查询带出作者、分页元信息、`size` 超限只一条错且 `data.books=null`、巨大页号返回空页、深嵌套查询被深度限制挡住且一次库查询都没发、两个方向的批量差值=1、mutation 后总数 +1 且能查回、两个业务错误码、字段越界、查不到的书 data 不为 null、字段名写错仍 200、`/graphql/schema`、`/graphiql` 307、非 JSON 400 |
+| `GraphQlApiIT` | 17 | 查询带出作者、分页元信息、`size` 超限只一条错且 `data.books=null`、巨大页号返回空页、深嵌套查询被深度限制挡住且一次库查询都没发、第 8 层放行第 9 层拦住的边界、GraphiQL 标准自省查询（深度 13）放行、两个方向的批量差值=1、mutation 后总数 +1 且能查回、两个业务错误码、字段越界、查不到的书 data 不为 null、字段名写错仍 200、`/graphql/schema`、`/graphiql` 307、非 JSON 400 |
 
 三条值得单独说明的：
 
@@ -176,7 +187,7 @@ mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 ## 8. 上生产前要补的
 
 - **分页换成 Cursor（Relay Connection）**：offset 分页在数据增长后越翻越慢，而且插入会被翻页重复。
-- **查询复杂度限制**：深度已经有了（`MaxQueryDepthInstrumentation`，上限 8），但复杂度还没有——
+- **查询复杂度限制**：深度已经有了（`DepthLimitInstrumentation`，业务 8 层 / 自省 20 层），但复杂度还没有——
   `{ a: book(id:"b1"){...} b: book(id:"b2"){...} ... }` 一次上千个别名同样能拖垮服务，
   补 `MaxQueryComplexityInstrumentation` 需要先按 schema 标定每个字段的权重。
 - **mutation 用结果联合类型**（`AddBookResult = Book | UserError`）代替"异常 + 可空"，

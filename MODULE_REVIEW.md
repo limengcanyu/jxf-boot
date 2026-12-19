@@ -5605,6 +5605,56 @@ Jackson 每次 new 一个 String 的真实情况，差异才显出来（206MB vs
 测量也不能靠 `jcmd`（后台任务起的进程会 `AttachNotSupportedException`），用 `Runtime.totalMemory()-freeMemory()`
 在同一个进程里自己算更稳。
 
+### 4.6.57 asura-graphql：深度限制把 GraphiQL 自己锁在门外
+
+前两轮把分页溢出、N+1、错误码都收了，行 174/174 全覆盖。这一轮的起点是一句听起来很安全的配置：
+`MaxQueryDepthInstrumentation(8)`——自引用 schema 必须防递归，这条本身没错。问题是**限制装上去之后，
+没有人再从浏览器打开过一次 `/graphiql`**。
+
+真端口（8100）实测：
+
+| 查询 | 改前 | 改后 |
+| --- | --- | --- |
+| `{ authors{books{author{books{author{books{author{name}}}}}}} }`（8 层） | 200 正常 | 200 正常 |
+| 同上再多一层 `books{title}`（9 层） | abort | abort，`code=QUERY_TOO_DEEP` |
+| GraphiQL 标准 IntrospectionQuery（13 层） | abort，无 `data` | 200，完整 schema |
+| 25 层 `ofType` 自省 | abort | abort（graphql-java 的 `BadFaithIntrospection` 兜住 >20） |
+
+第二条错误当时长这样：`{"errors":[{"message":"maximum query depth exceeded 13 > 8",
+"extensions":{"classification":"ExecutionAborted"}}]}`。两个问题叠在一起：
+
+1. **`/graphiql` 打开是空白的**。页面 307 → 200、静态资源都正常，但 UI 第一件事是发自省查询，
+   这个文档深度 13 > 8，于是 schema 面板什么都没有。服务端日志干净，只有浏览器里的人看得见。
+2. **深度超限这条错误没有 `code`**。模块里其余错误都是 `INVALID_INPUT` / `BOOK_NOT_FOUND` 这种码，
+   客户端按 code 分支；只有这条露出骨架 `classification`，前端只能去匹配英文报错文本。
+
+改法（一个新增类 + 一个配置类）：
+
+- 新增 `config/DepthLimitInstrumentation`：继承 `SimplePerformantInstrumentation`，在 `beginExecuteOperation`
+  里按操作选上限。顶层选择中出现 `__` 开头的元字段（`__schema` / `__type` / `__typename`）就按自省算，
+  用 20 层；其余一律 8 层。判定沿 `Field` / `InlineFragment` / `FragmentSpread` 递归找，最多 4 层，
+  防止有人靠 fragment 套娃把判定本身变成炸弹；找不到 fragment 或超深一律回落到严格上限。
+  检查仍委托给两个 `MaxQueryDepthInstrumentation` 实例，**不自己重写遍历**——那套 fragment / 变量处理
+  是库的语义，重写等于挖坑。
+- `MaxQueryDepthInstrumentation` 超限是同步抛 `AbortExecutionException`（反编译确认在
+  `beginExecuteOperation` 里 `athrow`），所以外面 `catch` 一下就换成带 `extensions.code=QUERY_TOO_DEEP`
+  的同款异常，`classification` 仍是 `ExecutionAborted`。
+- `config/GraphQlQueryLimitConfig`：Bean 换成 `DepthLimitInstrumentation(MAX_QUERY_DEPTH,
+  INTROSPECTION_MAX_QUERY_DEPTH)`，新增常量 `INTROSPECTION_MAX_QUERY_DEPTH = 20`。20 不是随手取的：
+  GraphiQL 的文档实测 13 层，留余量给更新版本的客户端；而 graphql-java 自己的 `BadFaithIntrospection`
+  在 >20 时直接拒，两档正好衔接，不是"自省完全不限"。
+
+**测试**：`GraphQlQueryLimitConfigTest` 1→2（Bean 类型、自省上限必须 > 13），新增
+`config/DepthLimitInstrumentationTest` 10 条（自省判定的每条分支 + 用一个最小自引用 schema
+真跑 `GraphQL.execute`，断言超限错误码与自省豁免，不牵扯 Spring），`GraphQlApiIT` 15→17
+（8 层放行 / 9 层拦住的精确边界、GraphiQL 原样自省文档放行）。共 83 条单元 + 17 条集成全绿；
+行 208/208、分支 90/90、指令 1095/1095、方法 73/73、类 21/21，全部 100%。
+
+**踩坑**：`ExecutionResult.getData()` 是 `<T> T`，直接 `assertThat(result.getData())` 会撞
+AssertJ 重载歧义（编译期"对 assertThat 的引用不明确"），要先 `(Object)` 转一下；
+graphql-java 这套 API 里 `DataFetchingEnvironment` 没有 `getFieldName()`，拆成 `dataFetcher("self", ...)`
+分别注册更省事。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

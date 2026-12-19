@@ -8,7 +8,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 
-import graphql.analysis.MaxQueryDepthInstrumentation;
 import graphql.execution.instrumentation.Instrumentation;
 
 /**
@@ -24,13 +23,21 @@ class GraphQlQueryLimitConfigTest {
     private ApplicationContext context;
 
     @Test
-    @DisplayName("容器里注册了深度限制，且参数就是 MAX_QUERY_DEPTH")
+    @DisplayName("容器里注册了深度限制，且业务上限就是 MAX_QUERY_DEPTH")
     void registersDepthLimit() {
         // Boot 自己会注册 graphQlObservationInstrumentation（链路观测），所以按类型取单个会撞车：
         // 要断言的是"集合里有深度限制这一条"，而不是"只有这一条"
         assertThat(context.getBeansOfType(Instrumentation.class).values())
                 .as("深度限制没注册成 Instrumentation Bean 时，限制根本不生效，查询照样跑")
-                .hasAtLeastOneElementOfType(MaxQueryDepthInstrumentation.class);
+                .hasAtLeastOneElementOfType(DepthLimitInstrumentation.class);
         assertThat(GraphQlQueryLimitConfig.MAX_QUERY_DEPTH).isEqualTo(8);
+    }
+
+    @Test
+    @DisplayName("自省上限必须高于 GraphiQL 自省查询的实际深度 13")
+    void introspectionLimitCoversGraphiql() {
+        assertThat(GraphQlQueryLimitConfig.INTROSPECTION_MAX_QUERY_DEPTH)
+                .as("上限一旦降到 13 以下，GraphiQL 打开就是空白 schema 面板")
+                .isGreaterThan(13);
     }
 }

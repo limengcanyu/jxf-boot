@@ -152,8 +152,8 @@
   ⑦`BatchProperties` 用 record 紧凑构造器把 `chunk-size<1`、负的 `skip-limit`/`generate-count` 挡在绑定阶段
   （`chunk(0)` 会在启动上下文时抛，报错点离配置文件很远）。
 
-- `asura-graphql`：已整改完成（第二轮，1.3.0），可作为"GraphQL"的参考样例。72 条单元（行 174/174、分支 66/66、
-  方法 68/68、类 20/20 全覆盖）+ 15 条
+- `asura-graphql`：已整改完成（第三轮，1.3.0），可作为"GraphQL"的参考样例。83 条单元（行 208/208、分支 90/90、
+  方法 73/73、类 21/21 全覆盖）+ 17 条
   `GraphQlApiIT`（RANDOM_PORT + 原生 `HttpClient`，不用 `GraphQlTester`——spring-graphql 2.1.0 已移除
   `GraphQlTester.create(GraphQlSource)`）。关键手法是把 N+1 变成可断言的数字：`stats` 暴露批量/单条调用次数，
   `batchesAuthorBooks`/`batchesBookAuthors` 断言**执行前后差值等于 1**，换成 `@SchemaMapping` 会变成 3 而红；
