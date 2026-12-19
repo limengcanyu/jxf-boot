@@ -82,7 +82,7 @@ curl "http://localhost:8151/other/properties"          # OtherProperties[enabled
 
 ## 7. 测试
 
-19 条纯单元 + 7 条集成，行覆盖 **27/27 = 100%**，分支 10/10。
+20 条纯单元 + 7 条集成，行覆盖 **27/27 = 100%**，分支 10/10。
 
 ```bash
 # 单元测试（不起服务器）
@@ -97,6 +97,7 @@ mvn -pl asura-auto-configuration -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTe
 | `OtherAutoConfigurationTest` | 6 | 默认装配、`enabled=false` 不装配、`greeting` 覆盖默认、属性绑定、使用方覆盖时 `@ConditionalOnMissingBean` 让路、`greet` 的空白名回退 |
 | `AutoConfigurationRegistrationTest` | 4 | `imports` 文件内容正确、classpath 上所有 `spring.factories` 都不再指向本类、只开自动配置（不做扫描）能装配、开关关闭时确实不装配 |
 | `OtherGreeterTest` | 3 | `properties()` 原样返回、属性为 null 时构造即失败、名字去空格与空串/空白回退 |
+| `AsuraAutoConfigurationApplicationTest` | 3 | 应用入口与 `main` 委托、`@SpringBootApplication` 注解、上下文装配（开关默认打开） |
 | `OtherControllerTest` | 4 | Bean 在：`greet`/`properties` 各 200；Bean 不在：两个接口各 503 且带开关名 |
 | `AsuraAutoConfigurationApplicationTest` | 3 | 注解与实例化、`main` 打印"自动配置是否生效"（Bean 在/不在两种） |
 | `OtherEndpointIT` | 4 | 真应用 + 真 HTTP：Bean 只来自自动配置（`OtherGreeter` 上零注解）、前缀 `Hi` 生效、不传 name 是 world、`/other/properties` 绑定结果 |

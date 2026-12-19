@@ -134,18 +134,27 @@ beanValidator.validate(person, Default.class, Person.Create.class);
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-basic -am test                            # 12 条单元（含 contextLoads）
-mvn -B -pl asura-basic -am verify -Pintegration            # 13 条集成
+mvn -B -pl asura-basic -am test                            # 49 条单元
+mvn -B -pl asura-basic -am verify -Pintegration            # 14 条集成
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `OperationalTypeTest` | 3 | 每种类型都有中文名、对应关系、注解的 type 无默认值 |
-| `BeanValidatorTest` | 8 | 合法、双字段缺失、年龄越界中文文案、Default 组忽略分组约束、只传 Create 组跳过 Default、两组同传、null 对象 |
-| `AuditAspectIT` | 3 | 新增/更新各自打类型名、慢调用额外 warn 且接口仍成功 |
-| `AspectOrderIT` | 3 | 四层切面都执行、进入与返回的顺序固定、异常链路触发两组 AfterThrowing |
-| `ValidationEndpointIT` | 7 | Controller 层拒绝与通过、Service 层拒绝与通过、分组约束生效、非法 JSON、404 不是 500 |
-| `AsuraBasicApplicationTests` | 1 | 上下文能起来（三组演示同时注册） |
+| `AsuraBasicApplicationTest` | 2 | 是 Spring Boot 入口、扫描范围覆盖三组演示所在的 `org.asura`；`main` 签名可打包启动 |
+| `ApiResultTest` | 3 | `success` 固定 200/「操作成功」、无数据时 `data` 为 `null`、`fail` 的 code 由调用方给且 `data` 恒为 `null` |
+| `AspectAdviceUnitTest` | 5 | Controller/Service 两层切面的进入与 around、`args(...)` 绑定到业务参数、两层 AfterThrowing 都收到通知且异常继续上抛 |
+| `SampleEndpointsTest` | 4 | 控制器只做参数透传与打包、不自己抛异常、不吞 service 异常 |
+| `OperationalTypeTest` | 3 | 四种操作类型都有中文名、与常量一一对应、注解的 `type` 无默认值 |
+| `OperationalAuditAspectTest` | 5 | 正常返回透传、`name` 留空用「声明类.方法名」兜底、异常先记「异常结束」再抛原异常、超过 1000 毫秒额外 warn、正好 1000 毫秒不算慢 |
+| `AuditTargetServiceImplTest` | 3 | 实现类正常返回固定文案、异常方法真的抛 `IllegalStateException`、慢调用睡够后返回 |
+| `AuditControllerTest` | 3 | 新增/更新响应形状一致、慢调用不被控制器截断改写 |
+| `BeanValidatorTest` | 8 | 合法、双字段缺失（分号拼接）、年龄越界中文文案、Default 组忽略分组约束、只传 Create 组跳过 Default、两组同传、`null` 对象 |
+| `PersonControllerTest` | 3 | Controller 层校验通过回显、保存成功 200、保存失败 400 且 msg 指到具体项 |
+| `PersonServiceImplTest` | 2 | service 层成功与失败路径 |
+| `WebValidationExceptionHandlerTest` | 8 | `@RequestBody` 400、表单绑定 400、方法参数约束 400、坏 JSON（不把原始报文回给调用方）、缺参点名、类型不匹配点名、404 带路径、兜底 500 只给固定文案 |
+| `AspectOrderIT` | 3 | 四层切面都执行、层切面在外/方法切面在内、异常链路触发两组 AfterThrowing |
+| `AuditAspectIT` | 3 | 新增/更新各打自己的类型名、慢调用额外 warn 且接口仍成功 |
+| `ValidationEndpointIT` | 8 | Controller 与 Service 两层拒绝/通过、分组约束生效、非法 JSON、404 不是 500 |
 
 `AuditAspectIT` 与 `AspectOrderIT` 用 `OutputCaptureExtension` 抓日志断言。这个模块的产出就是日志，
 只看接口 200 证明不了切面跑过——整改前四个切面全是 debug，接口照样 200，一行日志都没有。
