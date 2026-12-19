@@ -160,22 +160,22 @@ curl /v3/api-docs  → 500
 ## 7. 测试
 
 ```bash
-# 纯单元（含 MockMvc，不启真实端口）：37 条
+# 纯单元（含 MockMvc，不启真实端口）：43 条
 mvn -B -ntp -pl asura-knife4j -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
-# 覆盖率：119/119 = 100%（分支 4/4）
+# 覆盖率：127/127 = 100%（分支 8/8，指令 446/446）
 mvn -B -ntp -pl asura-knife4j -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage -o
-# 集成（RANDOM_PORT 真容器）：6 条
-mvn -B -ntp -pl asura-knife4j -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
+# 集成（RANDOM_PORT 真端口）：6 条，IT 归 failsafe，必须走 -Pintegration
+mvn -B -ntp -pl asura-knife4j -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pintegration -o
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `controller/ApiDocsTest` | 12 | api-docs 生成、同 url 四 method 都在、swagger-config、四种参数绑定、校验 400、业务异常状态码、404/405/415、PUT 回显且不覆盖自带工作经历、坏 JSON 400 固定文案 |
-| `exception/GlobalExceptionHandlerTest` | 8 | 七个 handler 各自的状态码 + 信封 code + 文案；校验异常的两个分支（有字段错误 / 无字段错误） |
+| `controller/ApiDocsTest` | 15 | api-docs 生成、同 url 四 method 都在、swagger-config、五种参数绑定、校验 400、业务异常状态码、404/405/415、PUT 回显且不覆盖自带工作经历、坏 JSON 400 固定文案、`workExperiences: null` 按未填处理、`?page=abc` 与缺参各 400 |
+| `exception/GlobalExceptionHandlerTest` | 11 | 九个 handler 各自的状态码 + 信封 code + 文案；校验异常的两个分支（有字段错误 / 无字段错误）；`requiredType` 为 null 时不拼"合法的 null" |
 | `exception/BusinessExceptionTest` | 3 | `badRequest` / `notFound` 的状态码与消息、通用构造器不丢 cause 为 null 的事实 |
 | `dto/ApiResultTest` | 5 | `ok` / `fail` 两个工厂、默认值（`success=true`）、四个 setter、`ok(null)` |
 | `dto/WorkExperienceTest` | 3 | 全参构造、无参构造 + setter、空实例 |
-| `dto/PersonRequestTest` | 3 | `workExperiences` 默认是空列表而非 null、三个 setter、显式置 null 可复现 |
+| `dto/PersonRequestTest` | 3 | `workExperiences` 默认是空列表、三个 setter、显式置 null 归一成空列表 |
 | `AsuraKnife4jApplicationTest` | 3 | `@SpringBootApplication`、构造器、`main` 把主类与 args 原样传给 `SpringApplication.run` |
 | `AsuraKnife4jIT` | 6 | 真容器：api-docs、swagger-config、doc.html 与 webjars 可取、四 method 独立、actuator 收紧、doc.html 引用的 JS 能取到 |
 
@@ -209,3 +209,10 @@ mvn -B -ntp -pl asura-knife4j -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests
 - **两个字段完全相同的信封类并存**：`Rest<T>` 与 `RestMessage`，加一套没有出处的 `errCode=8200`。
 - **端口 8080 被占**：改 8177。
 - **静态资源在 MockMvc 下 404**：`/doc.html` 不在 DispatcherServlet 映射里，只能在 IT 里用 `RANDOM_PORT` 断言。
+- **`"workExperiences": null` 让同一种报文在两条路上一个 200 一个 500**：DTO 原样存 null，展开经历的接口直接 NPE。
+  列表字段的 setter 应当把 null 归一成空列表，"没填"和"填 null"在 JSON 里没有区别。
+- **`MethodArgumentTypeMismatchException` / `MissingServletRequestParameterException` 不是校验异常**：
+  `@Valid` 的 `MethodArgumentNotValidException` 有 handler 不代表它们有；缺了就是 `Exception` 兜底 500。
+  注意 knife4j 这类"文档演示"模块最容易漏，因为演示接口平时只用手写好的合法参数调。
+- **既有测试会把 bug 钉成契约**：`settingNullListIsAllowed` 断言的就是 `getWorkExperiences() == null`，
+  修 bug 时必须连它一起改，否则测试反而拦住修复。

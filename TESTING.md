@@ -770,7 +770,11 @@
   对话类接口是 503 而不是 500"，因为 `ObjectProvider.getIfAvailable()` 在 bean 创建失败时抛异常而非返回 null，
   这个 500 只会出现在真实启动里。两个测试类都加 `@ActiveProfiles("local")`，
   否则 CI 上没有 Key 时整个套件起不来。
-- `asura-knife4j`：已整改完成，37 条纯单元（行覆盖 100%，分支 4/4）+ 6 条集成（无容器，RANDOM_PORT 真容器）。
+- `asura-knife4j`：已整改完成，43 条纯单元（行覆盖 127/127，分支 8/8，指令 446/446）+ 6 条集成（无容器，RANDOM_PORT 真容器）。
+  第三轮补的是**坏输入的一致性**：报文 `"workExperiences": null` 与不写同义（归一成空列表，别再让 `isEmpty()` NPE 成 500）；
+  `MethodArgumentTypeMismatchException` / `MissingServletRequestParameterException` 各自有 400 出口
+  （`?page=abc`、`/api/test/path/abc` 原来都是 500）。这两个异常都不是 `MethodArgumentNotValidException`，
+  没有专门 handler 就会掉进 `Exception` 兜底；`requiredType` 为 null 的分支用 `MethodArgumentTypeMismatchException` 构造出来覆盖，别记成不可达。
   可作**"给文档端点本身写测试"**与**"异常出口纯单测"**的参考样例：`sameUrlIsSplitByHttpMethod` 断言的不是
   "`/api/methods/profile` 这个路径存在"，而是"这个路径下 `get`/`post`/`put`/`delete` 四个键都在"。
   只断言路径存在的话，退回成单个不带 method 的 `@RequestMapping` 也能过——而那正是整改前的状态，

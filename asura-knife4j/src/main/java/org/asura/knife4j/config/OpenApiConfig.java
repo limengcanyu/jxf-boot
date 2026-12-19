@@ -40,7 +40,8 @@ public class OpenApiConfig {
                         .description("""
                                 演示 knife4j 4.5.0 + springdoc 3.2.1 在 Spring Boot 4 上的可用范围：
                                 UI 可用、服务端增强不可用。覆盖 @Tag / @Operation / @Parameter /
-                                @ApiResponse / @Schema 五种注解，以及四种参数绑定方式。""")
+                                @ApiResponse / @Schema 五种注解，以及 @PathVariable / @RequestParam /
+                                @RequestHeader / @RequestBody / @ModelAttribute 五种参数绑定方式。""")
                         .contact(new Contact().name("Asura Team").email("support@asura.org"))
                         .license(new License()
                                 .name("Apache 2.0")

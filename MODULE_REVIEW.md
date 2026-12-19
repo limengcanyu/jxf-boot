@@ -5470,6 +5470,47 @@ JaCoCo 便把这行记为未覆盖。不是"没测"，是"测了也走不到最�
 **踩坑**：覆盖率的"未覆盖行"有时不代表没测到，要看该行的指令构成——末尾是一个必抛异常的调用时，
 整行会被判为未覆盖。别为了把数字刷成 100% 去删这行兜底，删了就真的 500 了。
 
+### 4.6.54 asura-knife4j：把 null 列表和类型错的参数都答成 500
+
+前两轮做的是"文档生成得对不对"，行覆盖已经 119/119。这一轮换角度：**同一个模块里，四条输入通道对坏输入的反应不一致**。
+用 MockMvc 探针把同一种错误分别喂进去，实测：
+
+| 请求 | 改前 | 改后 |
+| --- | --- | --- |
+| `POST /api/response/person`，body 里 `"workExperiences": null` | 500「服务器内部错误」 | 200，按"没填经历"处理 |
+| `POST /api/test/body`，同一份报文 | 200 | 200（本来就是对的） |
+| `GET /api/test/query?keyword=x&page=abc` | 500 | 400「参数 page 的值 [abc] 类型不合法，期望类型 Integer」 |
+| `GET /api/test/path/abc`（`Long id`） | 500 | 400，同上格式 |
+| `POST /api/test/form` 缺 `tel` | 400「tel 不能为空」 | 不变（`@ModelAttribute` 走的是校验出口，本来就对） |
+
+两个根因：
+
+1. **DTO 把"没填"和"填了 null"当成两种状态**。`PersonRequest.setWorkExperiences(null)` 原样存 null，
+   而 `ApiResponseController` 里 `getWorkExperiences().isEmpty()` 是直接链式调用，于是 NPE 落到兜底 handler。
+   同一个 bug 在 `POST /api/test/body` 上不出现，只是因为那条路径只回显、不做展开。
+2. **`MethodArgumentTypeMismatchException` 与 `MissingServletRequestParameterException` 没有 handler**。
+   Spring 对"路径/查询参数类型错"和"少必填参数"抛的是这两个，它们都不是 `MethodArgumentNotValidException`
+   （那个只管 `@Valid` 校验结果），于是掉进 `Exception` 兜底 → 500。用户看到的"服务器内部错误"里其实没有任何服务器问题。
+
+改法（三个文件）：
+
+- `dto/PersonRequest`：`setWorkExperiences` 里 null 归一成 `new ArrayList<>()`，并在 javadoc 写明
+  "报文里写 null 与不写这个字段同义"。**同时删掉了一条既有测试**——`settingNullListIsAllowed`
+  断言的正是 `getWorkExperiences()` 返回 null，它把这个 bug 当契约钉住了。
+- `exception/GlobalExceptionHandler`：新增两个 handler，都 `400` + 统一信封；类型错的消息用
+  `StringBuilder` 拼「参数 x 的值 [v] 类型不合法」并在 `getRequiredType() != null` 时追加「，期望类型 Integer」，
+  不写 ternary——这样 `requiredType` 为 null 的分支也能被单测构造出来覆盖，且不会拼出"合法的 null"。
+- `config/OpenApiConfig`：描述里的"四种参数绑定方式"与 `@Tag` 的"五种"矛盾，统一成点名五个注解
+  （`@PathVariable / @RequestParam / @RequestHeader / @RequestBody / @ModelAttribute`）。
+
+**测试**：`PersonRequestTest` 3、`GlobalExceptionHandlerTest` 8→11、`ApiDocsTest` 12→15，
+共 43 条单元 + 6 条集成（`AsuraKnife4jIT`，RANDOM_PORT 无容器）全绿；行 127/127、分支 8/8、指令 446/446、
+方法 63/63、类 10/10，**全部 100%**。新增的三条 HTTP 用例断言的是状态码 + 信封文案，不是"没抛异常"。
+
+**踩坑**：`MethodArgumentTypeMismatchException` 可以纯单测构造，但 `MethodParameter` 必须是"真有第 0 个参数"的方法，
+借 `String.class.getMethod("equals", Object.class)` 最省事；`requiredType` 传 null 就能覆盖那条防御分支，
+比留成"不可达"更省事——留不可达会在下一轮覆盖率审计里反复被翻出来。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

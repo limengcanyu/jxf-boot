@@ -9,8 +9,10 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
@@ -37,6 +39,30 @@ public class GlobalExceptionHandler {
                 .map(error -> error.getField() + " " + error.getDefaultMessage())
                 .orElse("请求参数不合法");
         return ResponseEntity.badRequest().body(ApiResult.fail(400, message));
+    }
+
+    /**
+     * 参数类型对不上（{@code ?page=abc}、{@code /path/abc} 要 Long）。
+     *
+     * <p>不接的话这类"调用方填错"会落进兜底的 500：前端看到「服务器内部错误」以为服务挂了，
+     * 服务端日志里则是一堆本不该报警的堆栈。
+     */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiResult<Void>> handleTypeMismatch(MethodArgumentTypeMismatchException e) {
+        StringBuilder message = new StringBuilder()
+                .append("参数 ").append(e.getName())
+                .append(" 的值 [").append(e.getValue()).append("] 类型不合法");
+        if (e.getRequiredType() != null) {
+            message.append("，期望类型 ").append(e.getRequiredType().getSimpleName());
+        }
+        return ResponseEntity.badRequest().body(ApiResult.fail(400, message.toString()));
+    }
+
+    /** 必填参数没传（如 {@code /query} 不带 keyword）。同样是调用方的错，不能算 500。 */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiResult<Void>> handleMissingParameter(MissingServletRequestParameterException e) {
+        return ResponseEntity.badRequest()
+                .body(ApiResult.fail(400, "缺少必填参数: " + e.getParameterName()));
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)

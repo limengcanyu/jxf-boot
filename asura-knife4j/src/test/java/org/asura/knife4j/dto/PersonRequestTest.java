@@ -42,11 +42,11 @@ class PersonRequestTest {
     }
 
     @Test
-    @DisplayName("setWorkExperiences(null) 会把列表置空——控制器依赖非 null 的前提被打破时可复现")
-    void settingNullListIsAllowed() {
+    @DisplayName("报文里显式写 null 时归一成空列表，getter 永不返回 null")
+    void nullWorkExperiencesBecomesEmptyList() {
         PersonRequest request = new PersonRequest();
         request.setWorkExperiences(null);
 
-        assertThat(request.getWorkExperiences()).isNull();
+        assertThat(request.getWorkExperiences()).isNotNull().isEmpty();
     }
 }

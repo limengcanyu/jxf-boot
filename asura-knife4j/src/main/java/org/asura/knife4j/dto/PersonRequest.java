@@ -49,7 +49,14 @@ public class PersonRequest {
         return workExperiences;
     }
 
+    /**
+     * 显式传 {@code "workExperiences": null} 时归一成空列表。
+     *
+     * <p>字段默认值是空列表，但报文里写 null 会把这个默认值覆盖成 null，控制器里的
+     * {@code getWorkExperiences().isEmpty()} 随即 NPE → 500。null 与"没填"在这里没有语义差别，
+     * 在 setter 里归一，保证 {@link #getWorkExperiences()} 永不返回 null。
+     */
     public void setWorkExperiences(List<WorkExperience> workExperiences) {
-        this.workExperiences = workExperiences;
+        this.workExperiences = workExperiences == null ? new ArrayList<>() : workExperiences;
     }
 }

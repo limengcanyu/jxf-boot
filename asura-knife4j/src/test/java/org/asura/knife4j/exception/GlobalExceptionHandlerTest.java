@@ -20,6 +20,8 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
@@ -136,5 +138,35 @@ class GlobalExceptionHandlerTest {
                 handler.handleOther(new IllegalStateException("数据库密码是 xxx"));
 
         assertEnvelope(response, HttpStatus.INTERNAL_SERVER_ERROR, 500, "服务器内部错误");
+    }
+
+    @Test
+    @DisplayName("参数类型对不上：400，消息里带参数名、原值和期望类型")
+    void typeMismatchIsBadRequest() throws Exception {
+        MethodArgumentTypeMismatchException exception = new MethodArgumentTypeMismatchException(
+                "abc", Integer.class, "page", new MethodParameter(oneParameterMethod(), 0), null);
+
+        assertEnvelope(handler.handleTypeMismatch(exception), HttpStatus.BAD_REQUEST, 400,
+                "参数 page 的值 [abc] 类型不合法，期望类型 Integer");
+    }
+
+    @Test
+    @DisplayName("拿不到期望类型时只说不合法，不拼出「合法的 null」")
+    void typeMismatchWithoutRequiredType() throws Exception {
+        MethodArgumentTypeMismatchException exception = new MethodArgumentTypeMismatchException(
+                "abc", null, "page", new MethodParameter(oneParameterMethod(), 0), null);
+
+        assertEnvelope(handler.handleTypeMismatch(exception), HttpStatus.BAD_REQUEST, 400,
+                "参数 page 的值 [abc] 类型不合法");
+    }
+
+    @Test
+    @DisplayName("必填参数没传：400，而不是 500")
+    void missingParameterIsBadRequest() {
+        MissingServletRequestParameterException exception =
+                new MissingServletRequestParameterException("keyword", "String");
+
+        assertEnvelope(handler.handleMissingParameter(exception), HttpStatus.BAD_REQUEST, 400,
+                "缺少必填参数: keyword");
     }
 }

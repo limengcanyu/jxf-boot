@@ -181,4 +181,46 @@ class ApiDocsTest {
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value("请求体格式不正确"));
     }
+
+    @Test
+    @DisplayName("报文里 workExperiences 显式写 null：按「没填」处理，200 并补示例经历")
+    void nullWorkExperiencesTreatedAsMissing() throws Exception {
+        String json = """
+                {"name":"a","tel":"b","workExperiences":null}""";
+
+        mockMvc.perform(post("/api/response/person").contentType(MediaType.APPLICATION_JSON).content(json))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.workExperiences[0].company").value("示例公司"));
+
+        mockMvc.perform(put("/api/response/person").contentType(MediaType.APPLICATION_JSON).content(json))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.workExperiences[0].company").value("示例公司"));
+    }
+
+    @Test
+    @DisplayName("参数类型填错是 400，不是 500：?page=abc 与 /path/abc")
+    void typeMismatchReturnsBadRequest() throws Exception {
+        mockMvc.perform(get("/api/test/query").param("keyword", "x").param("page", "abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("page")))
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("abc")));
+
+        mockMvc.perform(get("/api/test/path/abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("id")));
+    }
+
+    @Test
+    @DisplayName("必填参数没传是 400，不是 500")
+    void missingParameterReturnsBadRequest() throws Exception {
+        mockMvc.perform(get("/api/test/query"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("keyword")));
+    }
 }
