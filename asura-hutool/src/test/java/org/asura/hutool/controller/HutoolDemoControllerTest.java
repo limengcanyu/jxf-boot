@@ -140,4 +140,24 @@ class HutoolDemoControllerTest {
         mockMvc.perform(get("/api/hutool/nope"))
                 .andExpect(status().isNotFound());
     }
+
+    @Test
+    @DisplayName("日期带尾随内容或时分秒时 400，不再被安静截断")
+    void daysRejectsTrailingGarbage() throws Exception {
+        for (String bad : new String[]{"2026-12-07 10:30:00", "2026-12-07xyz", "2026-1-5"}) {
+            mockMvc.perform(get("/api/hutool/days").param("start", bad).param("end", "2026-12-01"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value("bad-request"))
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("yyyy-MM-dd")));
+        }
+    }
+
+    @Test
+    @DisplayName("少传必填参数也走统一信封，并指出漏了哪个参数")
+    void missingParameterUsesSameEnvelope() throws Exception {
+        mockMvc.perform(get("/api/hutool/mask"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("bad-request"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("mobile")));
+    }
 }

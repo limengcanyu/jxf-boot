@@ -587,7 +587,11 @@
   返回空串的形式漏到线上。测试断言的写法也跟着改了：不写"等于这句话"，而写"不含 `at [Source:`、
   `line:`、`column:`、方法签名"，因为这些正是从 400 响应里原样漏出去过的东西。
   `AsuraJacksonApplicationTest` 用 `same(args)` 钉住 `main` 是**原样透传**而不是 `new String[]{}`。
-- `asura-hutool`：已整改完成（第二轮，1.3.0），34 条单元（行覆盖 71/71 = 100%，分支 28/28 = 100%），无 `*IT`（HTTP 层由 MockMvc 覆盖，无外部依赖）。
+- `asura-hutool`：已整改完成（第三轮，1.3.0），38 条单元（行覆盖 76/76 = 100%，分支 32/32 = 100%），无 `*IT`（HTTP 层由 MockMvc 覆盖，无外部依赖）。
+  第三轮盯的是"带格式就算严格"这个误判：`DateUtil.parse(v, "yyyy-MM-dd")` **只匹配开头**，
+  `"2026-12-07xyz"`、`"2026-12-07 10:30:00"`、`"2026-1-5"` 全被安静接受（时间被丢弃）→ 先加形状正则；
+  `DateUnit.DAY` 是毫秒差 ÷ 86400000，美东 `2026-03-08 → 03-09` 答 0（正确 1）→ 改 `ChronoUnit.DAYS` 走 `LocalDate`；
+  少传 `@RequestParam` 抛 `MissingServletRequestParameterException`，400 但 body 换成 Spring 默认结构 → 单独给 handler。
   这一轮补的是**构造期校验的边界**：只测 `too-short` 密钥时，`!=16 && !=24 && !=32` 里 24/32 两个放行分支
   完全没走过（把 `&&` 写成 `||` 照样"短密钥被拒"，感受不到区别），补了 24/32 字节密钥的加解密往返；
   另外补 `aes-key`/`order-no-prefix` 为 **null**（不是空白）、`maskIdCard(null)` 三条，
@@ -826,8 +830,8 @@
   ④**配置校验值得测**：环大小非 2 的幂不会抛异常，只会让 `sequence & (size-1)` 取到错的槽，
   表现为偶发丢消息。`DisruptorConfigTest` 直接调 `messageDisruptor(...)` 断言启动失败，
   不需要起 Spring。
-- `asura-hutool`：已整改完成，`HutoolDemoServiceTest`(15) 纯单元 + `HutoolDemoControllerTest`(12)
-  接口，共 27 条。
+- `asura-hutool`：已整改完成，`HutoolDemoServiceTest`(20) 纯单元 + `HutoolDemoControllerTest`(14)
+  接口，共 34 条（另有 `AsuraHutoolApplicationTest` 4 条）。
   可作**"第三方工具库不报错但答案是错的"**的参考样例：
   ①**验证「脏输入被静默修正」要先探边界再写断言**。`DateUtil.parse("2026-13-45")` 不带格式时
   不抛异常，返回 2027-02-14；带格式参数才抛 `DateException`。这类行为不能靠读文档确定，

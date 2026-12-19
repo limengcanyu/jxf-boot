@@ -44,9 +44,9 @@ java -jar asura-hutool/target/asura-hutool-1.3.0-SNAPSHOT.jar
 | `/crypto` | `text` | `{"cipher":"a0ed0f...","plain":"hello"}` | 加密再解回，确认密钥可用 |
 | `/summary` | `orderNo`、`mobile` | `{"orderNo":"SO1","mobileMasked":"138****5678"}` | 由 Spring 序列化 |
 | `/summary/json` | `orderNo`、`mobile` | 纯文本 `{"orderNo":"SO1",...}` | 由 Hutool 的 `JSONUtil` 序列化 |
-| `/days` | `start`、`end` | `{"days":6}` | 入参 `yyyy-MM-dd`，非法日期 → 400 |
+| `/days` | `start`、`end` | `{"days":6}` | 入参必须正好 `yyyy-MM-dd`（形状不符、日子不存在都 → 400） |
 
-错误统一返回 `{"error":"bad-request","message":"..."}` + 400。
+错误统一返回 `{"error":"bad-request","message":"..."}` + 400，**包括少传必填参数**（`{"message":"缺少必填参数: mobile"}`）。
 
 ## 4. 类与约定
 
@@ -79,7 +79,11 @@ controller/HutoolDemoController 7 个 GET
 "两条记录的值相同"，适合字段级加密（能等值查询），不适合需要语义安全的场景。需要随机 IV 就用
 `Mode.CBC` 并自己管理 IV 的存储。
 
-**日期**：`DateUtil.parse(value, "yyyy-MM-dd")` 必须带格式。不带格式时它是宽松解析。
+**日期**：两道关。先用 `^\\d{4}-\\d{2}-\\d{2}$` 校验形状——带格式的 `DateUtil.parse` 只要求**开头**能匹配，
+`"2026-12-07xyz"`、`"2026-12-07 10:30:00"`、`"2026-1-5"` 都会被安静接受；形状过了再交给
+`DateUtil.parse(value, "yyyy-MM-dd")` 判日历真实性（13 月、2 月 30 日抛 `DateException`）。
+天数差**不能用** `DateUtil.between(..., DateUnit.DAY)`：那是毫秒差除以固定 86400000，
+跨夏令时的"整天"只有 23 小时，会少算一天。落在 `LocalDate` 上用 `ChronoUnit.DAYS` 才是日历日。
 
 **JSON**：`JSONUtil` 按 JavaBean 约定取 getter；record 的访问器叫 `name()` 而不是 `getName()`，
 交给它只会得到 `{}`。所以 `OrderSummary` 是普通 POJO。
@@ -96,15 +100,15 @@ controller/HutoolDemoController 7 个 GET
 ## 7. 测试
 
 ```bash
-mvn -pl asura-hutool -am test        # 34 条，全部不依赖外部服务
+mvn -pl asura-hutool -am test        # 38 条，全部不依赖外部服务
 ```
 
-行覆盖 **71/71 = 100%**，分支 **28/28 = 100%**（`verify -Pcoverage`）。
+行覆盖 **76/76 = 100%**，分支 **32/32 = 100%**（`verify -Pcoverage`）。
 
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `HutoolDemoServiceTest`（纯单元） | 19 | 发号唯一性与前缀可配、手机号/身份证脱敏、脱敏对非法输入报错、身份证形状校验、`maskIdCard(null)` 报参数错误、校验类型白名单、AES 往返、**ECB 同明文同密文**、**24/32 字节密钥各自跑通**、JSON 字段、日期差与绝对值、严格日期解析、密钥 null/空白/长度、节点号越界、前缀 null/空白 |
-| `HutoolDemoControllerTest`（`@SpringBootTest` + MockMvc） | 12 | 7 个接口的正常路径，以及 3 个"整改前会返回 200 或 500"的分支——非法手机号 400 且不回显原值、未知校验类型 400、非法日期 400（不是 500） |
+| `HutoolDemoServiceTest`（纯单元） | 20 | 发号唯一性与前缀可配、手机号/身份证脱敏、脱敏对非法输入报错、身份证形状校验、`maskIdCard(null)` 报参数错误、校验类型白名单、AES 往返、**ECB 同明文同密文**、**24/32 字节密钥各自跑通**、JSON 字段、日期差与绝对值、严格日期解析、**尾随内容/时分秒/单位数月日被拒**、**跨夏令时天数差仍按日历日**、密钥 null/空白/长度、节点号越界、前缀 null/空白 |
+| `HutoolDemoControllerTest`（`@SpringBootTest` + MockMvc） | 14 | 7 个接口的正常路径，以及"整改前会返回 200 或 500"的分支——非法手机号 400 且不回显原值、未知校验类型 400、非法日期 400（不是 500）、日期带尾随内容 400、**少传必填参数也是统一信封** |
 | `AsuraHutoolApplicationTest` | 3 | `@SpringBootApplication`、**`@EnableConfigurationProperties(HutoolProperties.class)` 在场**、`main` 委托 `SpringApplication.run`（args 原样透传） |
 
 `AsuraHutoolApplicationTest` 单独存在的理由：`@EnableConfigurationProperties` 掉了之后
@@ -138,6 +142,17 @@ mvn -pl asura-hutool -am test        # 34 条，全部不依赖外部服务
 8. **别把 JSON 串塞进 JSON 字段。** 原 `/summary` 返回 `{"json":"{\"orderNo\":\"SO1\"...}"}`，
    客户端拿到的是需要二次 parse 的字符串。现在 `/summary` 直接返回对象，`/summary/json` 用
    `text/plain` 输出 Hutool 的结果——两者对比才是这个模块想演示的东西。
+9. **带格式的 `DateUtil.parse` 也只匹配开头。** `"2026-12-07xyz"`、`"2026-12-07 10:30:00"`、
+   `" 2026-12-07"`、`"\0"` 结尾都会解析成功（时间部分被直接丢弃），`"2026-1-5"` 这种单位数月日也收。
+   全部 200 并给出一个数字，调用方看不出自己传错了。所以"带格式"只解决日历合法性，不解决形状，
+   形状得自己用正则先卡一道。
+10. **`DateUnit.DAY` 不是"日历天"。** `DateUtil.between(..., DateUnit.DAY)` 算的是毫秒差 ÷ 86400000 再截断。
+    美东 2026-03-08 只有 23 小时：`03-08 → 03-09` 答 0、`03-07 → 03-09` 答 1（正确 2）。中国没有夏令时，
+    本机永远测不出来，一部署到有夏令时的时区就整片差一天。天数差用 `ChronoUnit.DAYS.between(LocalDate, LocalDate)`。
+11. **少传 `@RequestParam` 不是 `IllegalArgumentException`。** Spring 抛的是
+    `MissingServletRequestParameterException`，状态码虽然也是 400，但 body 换成
+    `{"timestamp","status","error","path"}`——和别的错误不是一个结构，也不说少了哪个参数。
+    它单独要一个 handler。
 
 ## 版本
 

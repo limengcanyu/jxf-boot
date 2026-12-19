@@ -1,7 +1,6 @@
 package org.asura.hutool.service;
 
 import cn.hutool.core.date.DateException;
-import cn.hutool.core.date.DateUnit;
 import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.lang.Snowflake;
 import cn.hutool.core.lang.Validator;
@@ -17,7 +16,9 @@ import org.asura.hutool.domain.OrderSummary;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Date;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.regex.Pattern;
 
 /**
@@ -41,6 +42,9 @@ public class HutoolDemoService {
      * "遮不了"变成 400。真要严格校验请走 {@link #validate(String, String)} 的 {@code citizen-id}。
      */
     private static final Pattern ID_CARD_SHAPE = Pattern.compile("^(?:\\d{15}|\\d{17}[\\dXx])$");
+
+    /** 日期入参的"形状"：必须正好 4-2-2 位。见 {@link #parseDate} 对宽松解析的说明 */
+    private static final Pattern DATE_SHAPE = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
 
     /** 雪花 ID 的 workerId / datacenterId 都是 5 位，0~31 */
     private static final int SNOWFLAKE_MAX_NODE = 31;
@@ -142,23 +146,39 @@ public class HutoolDemoService {
     /**
      * 两个日期相差的天数，入参格式 {@value #DATE_PATTERN}。
      *
-     * <p>返回绝对值（{@code DateUtil.between} 默认 {@code isAbs=true}），与 start/end 谁在前无关。
+     * <p>返回绝对值，与 start/end 谁在前无关。
+     *
+     * <p><b>不要写成 {@code DateUtil.between(..., DateUnit.DAY)}</b>。它算的是毫秒差除以固定
+     * 86400000，跨夏令时的两个"整天"只有 23 小时，除法截断后得到 0 天：在美东时区
+     * {@code 2026-03-08 → 2026-03-09} 会答 0（正确是 1），{@code 03-07 → 03-09} 答 1（正确是 2）。
+     * 天数差是日历概念，必须落在 {@link LocalDate} 上用 {@link ChronoUnit#DAYS}，
+     * 它按日历日计数，与时区有没有夏令时无关。
      */
     public long daysBetween(String start, String end) {
-        return DateUtil.between(parseDate(start, "start"), parseDate(end, "end"), DateUnit.DAY);
+        return Math.abs(ChronoUnit.DAYS.between(parseDate(start, "start"), parseDate(end, "end")));
     }
 
     /**
-     * 严格按 {@value #DATE_PATTERN} 解析。
+     * 严格按 {@value #DATE_PATTERN} 解析成日历日。
      *
-     * <p>必须带格式参数：不带格式的 {@code DateUtil.parse("2026-13-45")} 是宽松解析，会把它"修正"成
-     * 2027-02-14 并且不报错，接口返回一个看似正常的数字。带格式后对 13 月、2 月 30 日都会抛
-     * {@link DateException}，但它是 {@code RuntimeException} 的子类、不是 {@code IllegalArgumentException}，
-     * 全局 handler 接不住，所以在这里转成参数错误。
+     * <p>两道关，缺一不可：
+     * <ol>
+     *   <li><b>先校验形状</b>。带了格式参数的 {@code DateUtil.parse} 只要求开头能匹配，后面的字符
+     *   一律忽略，{@code "2026-12-07xyz"}、{@code "2026-12-07 10:30:00"}、{@code " 2026-12-07"}
+     *   都会被安静接受；位数也不严格，{@code "2026-1-5"} 同样成立。它们全部返回 200 和一个数字，
+     *   调用方看不出自己传错了。</li>
+     *   <li><b>再交给 Hutool 判日历是否真实</b>：13 月、2 月 30 日这种形状对、日子不存在的输入，
+     *   带格式的 {@code DateUtil.parse} 会抛 {@link DateException}，不带格式的则会把
+     *   {@code "2026-13-45"} "修正"成 2027-02-14。{@code DateException} 不是
+     *   {@code IllegalArgumentException}，全局 handler 接不住，所以在这里转成参数错误。</li>
+     * </ol>
      */
-    private Date parseDate(String value, String fieldName) {
+    private LocalDate parseDate(String value, String fieldName) {
+        if (value == null || !DATE_SHAPE.matcher(value).matches()) {
+            throw new IllegalArgumentException(fieldName + " 必须是 " + DATE_PATTERN + " 格式且真实存在的日期");
+        }
         try {
-            return DateUtil.parse(value, DATE_PATTERN);
+            return DateUtil.parse(value, DATE_PATTERN).toInstant().atZone(ZoneId.systemDefault()).toLocalDate();
         } catch (DateException e) {
             throw new IllegalArgumentException(fieldName + " 必须是 " + DATE_PATTERN + " 格式且真实存在的日期");
         }

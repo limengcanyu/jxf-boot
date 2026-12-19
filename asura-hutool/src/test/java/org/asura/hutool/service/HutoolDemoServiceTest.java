@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.TimeZone;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -220,5 +221,45 @@ class HutoolDemoServiceTest {
         assertThatThrownBy(() -> new HutoolDemoService(blankPrefix))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("order-no-prefix");
+    }
+
+    @Test
+    @DisplayName("日期形状必须正好 yyyy-MM-dd：尾随内容、带时分秒、单位数月日都被拒")
+    void rejectsNonCanonicalDateShape() {
+        // 带格式的 DateUtil.parse 只看开头能匹配，后面写什么都忽略；位数也不严
+        for (String bad : new String[]{"2026-12-07xyz", "2026-12-07 10:30:00", "2026-1-5", " 2026-12-07", "2026-12-7x"}) {
+            assertThatThrownBy(() -> service.daysBetween(bad, "2026-12-01"))
+                    .as("输入 [%s]", bad)
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("yyyy-MM-dd");
+        }
+        // 同一条规则对 end 生效
+        assertThatThrownBy(() -> service.daysBetween("2026-12-01", "2026-12-07 23:59:59"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("end");
+        // null 走同一个出口，不抛 NPE（@RequestParam 缺参到不了这里，但 service 是 public 的）
+        assertThatThrownBy(() -> service.daysBetween(null, "2026-12-01"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("start");
+    }
+
+    @Test
+    @DisplayName("天数差按日历日算：跨夏令时不会少一天")
+    void daysBetweenCountsCalendarDaysAcrossDst() {
+        // 原来用 DateUtil.between(..., DateUnit.DAY)：毫秒差 / 86400000 再截断，
+        // 美东 2026-03-08 这天只有 23 小时，两个"整天"的差被算成 0
+        TimeZone original = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"));
+
+            assertThat(service.daysBetween("2026-03-08", "2026-03-09")).isEqualTo(1);
+            assertThat(service.daysBetween("2026-03-07", "2026-03-09")).isEqualTo(2);
+            // 秋季回拨那天是 25 小时，同样不能多算一天
+            assertThat(service.daysBetween("2026-11-01", "2026-11-02")).isEqualTo(1);
+            // 与中国时区下的答案一致，说明与时区无关
+            assertThat(service.daysBetween("2026-12-01", "2026-12-07")).isEqualTo(6);
+        } finally {
+            TimeZone.setDefault(original);
+        }
     }
 }

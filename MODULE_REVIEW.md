@@ -5511,6 +5511,56 @@ JaCoCo 便把这行记为未覆盖。不是"没测"，是"测了也走不到最�
 借 `String.class.getMethod("equals", Object.class)` 最省事；`requiredType` 传 null 就能覆盖那条防御分支，
 比留成"不可达"更省事——留不可达会在下一轮覆盖率审计里反复被翻出来。
 
+### 4.6.55 asura-hutool：带格式的日期解析只匹配开头，天数差还按毫秒算
+
+前两轮把"没格式 = 宽松解析"这条补上了（无格式 `parse("2026-13-45")` 会变成 2027-02-14），
+行覆盖 71/71。这一轮的问题是：**以为加了格式参数就是严格解析**。起真端口逐条试：
+
+| 请求 | 改前 | 改后 |
+| --- | --- | --- |
+| `?start=2026-12-07xyz` | 200 `{"days":6}` | 400 |
+| `?start=2026-12-07 10:30:00` | 200 `{"days":6}`（时间被丢弃） | 400 |
+| `?start= 2026-12-07`（前导空格）/ 结尾 `\0` | 200 | 400 |
+| `?start=2026-1-5`（单位数月日） | 200 `{"days":336}` | 400 |
+| `?start=2026-13-45` | 400 | 不变（见上一轮） |
+
+`DateUtil.parse(value, "yyyy-MM-dd")` 只要求**开头**能用这个格式匹配上，后面的字符一律忽略；
+位数也不严格。所以"带格式"只挡住了日历上不存在的日子，挡不住尾随内容。
+
+第二个问题更隐蔽，本机永远测不出来：`DateUtil.between(..., DateUnit.DAY)` 是**毫秒差 ÷ 86400000 再截断**。
+中国没有夏令时，所以每轮都对；换成 `-Duser.timezone=America/New_York` 起同一个 jar：
+
+| 请求（美东） | 改前 | 改后 |
+| --- | --- | --- |
+| `2026-03-07 → 2026-03-09` | 1（正确 2） | 2 |
+| `2026-03-08 → 2026-03-09` | 0（正确 1） | 1 |
+| `2026-11-01 → 2026-11-02`（回拨 25 小时） | 1 | 1 |
+
+春季进入夏令时那天只有 23 小时，两个"整天"的差被截断掉一天。天数差是日历概念，
+一旦部署到有夏令时的时区，跨那一天的记录全部差一。
+
+第三个是响应结构：`GET /api/hutool/mask` 不带 `mobile` 时 Spring 抛
+`MissingServletRequestParameterException`，状态码也是 400，但 body 换成 Spring 默认的
+`{"timestamp","status","error","path"}`，既和模块统一信封不一致，也不说少了哪个参数。
+
+改法（两个文件）：
+
+- `service/HutoolDemoService`：`parseDate` 先过 `^\\d{4}-\\d{2}-\\d{2}$` 形状正则，再交给
+  `DateUtil.parse` 判日历真实性，返回 `LocalDate`；`daysBetween` 改成
+  `Math.abs(ChronoUnit.DAYS.between(...))`，删掉 `DateUnit` 依赖。两处 javadoc 写清了"为什么不能只用带格式的 parse"
+  和"为什么不能只用 `DateUnit.DAY`"。
+- `exception/GlobalExceptionHandler`：新增 `MissingServletRequestParameterException` → 400 +
+  `{"error":"bad-request","message":"缺少必填参数: mobile"}`。
+
+**测试**：`HutoolDemoServiceTest` 18→20（形状五连拒 + 在 `TimeZone.setDefault(America/New_York)`
+下断言跨夏令时仍是日历日差、`finally` 还原）、`HutoolDemoControllerTest` 12→14（尾随内容 400、缺参统一信封），
+共 38 条单元全绿；行 76/76、分支 32/32、方法 36/36、类 11/11，全部 100%。
+`parseDate` 的 `value == null` 分支也补了直接调用 service 的用例——`@RequestParam` 缺参到不了那里，
+但方法是 public 的，留着不测就会在下一轮覆盖率审计里被当成"不可达"。
+
+**踩坑**：想验证时区相关缺陷，必须**换时区重起一次进程**再请求，而不是在测试里读完代码就下结论；
+`TimeZone.setDefault` 在单测里可行，但要 `finally` 还原，否则同 JVM 后面的用例会莫名差一天。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

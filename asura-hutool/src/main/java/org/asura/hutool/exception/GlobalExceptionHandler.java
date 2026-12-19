@@ -3,6 +3,7 @@ package org.asura.hutool.exception;
 import org.asura.hutool.dto.ApiErrorResponse;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -22,5 +23,17 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleBadRequest(IllegalArgumentException e) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(new ApiErrorResponse("bad-request", e.getMessage()));
+    }
+
+    /**
+     * 少传必填参数（{@code GET /api/hutool/mask} 不带 mobile）时，Spring 抛的是
+     * {@link MissingServletRequestParameterException}，不是 {@code IllegalArgumentException}。
+     * 不接的话状态码虽然是 400，body 却换成 Spring 默认的 {@code {"timestamp","status","error","path"}}，
+     * 调用方拿到的和别的错误不是一个结构，也看不出少的是哪个参数。
+     */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ApiErrorResponse> handleMissingParameter(MissingServletRequestParameterException e) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(new ApiErrorResponse("bad-request", "缺少必填参数: " + e.getParameterName()));
     }
 }
