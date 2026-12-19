@@ -5655,6 +5655,60 @@ AssertJ 重载歧义（编译期"对 assertThat 的引用不明确"），要先 
 graphql-java 这套 API 里 `DataFetchingEnvironment` 没有 `getFieldName()`，拆成 `dataFetcher("self", ...)`
 分别注册更省事。
 
+### 4.6.58 asura-sse：推出去的事件不是存储，水位超前也不吭声
+
+前三轮把死连接、缺口提示、心跳配置都收了，行 292/292 全覆盖。这一轮从两个"接口看起来正常"的地方下手。
+
+**缺陷一：状态没落地。** `GET /api/orders` 连查两次（中间什么都没发生）：
+
+```
+{"orderNo":"ORD-1","status":"CREATED","remark":null,"updatedAt":"2026-12-19T11:55:32.003744Z"}
+{"orderNo":"ORD-1","status":"CREATED","remark":null,"updatedAt":"2026-12-19T11:55:34.306814Z"}
+```
+
+`updatedAt` 每次都是"现在"——它压根不是状态时间，是查询时刻现算的。再改一次状态带备注：
+
+```
+POST /api/orders/ORD-1/status  {"status":"SHIPPED","remark":"顺丰已揽收"}
+→ {"orderNo":"ORD-1","status":"SHIPPED","eventId":1,"delivered":0}
+GET  /api/orders/ORD-1         → {"status":"SHIPPED","remark":null,"updatedAt":"...34.674025Z"}
+```
+
+`remark` 推给了订阅者，却查不回来。这就是"推出去的事件被当成了存储"：内存表里只有一个枚举，
+凡是查询要用的字段（备注、变更时刻）都不存在，只能用 `Instant.now()` 顶。客户端看不出先后、
+审计没有依据，而且越用越像"每次刷新都刚好更新过"。
+
+改法：`Map<String, OrderStatus>` → `Map<String, OrderState>`，`record OrderState(OrderStatus status,
+String remark, Instant updatedAt)`；`find`/`findAll` 从状态里取真值，`updateStatus` 先写状态再用
+同一份快照造事件（保证"推出去的"和"查得到的"是同一个对象）。顺手把 `containsKey` + `put` 换成
+`computeIfPresent`：前者检查与写入之间有窗口，期间订单若被移除，就会推出一条"订单不存在"的事件。
+
+**缺陷二：`Last-Event-ID` 超前时静默。** 服务端最大序号 1，客户端带 `Last-Event-ID: 99` 重连：
+
+```
+event:connected
+data: {"sessionId":"...","clientId":"probe-9","heartbeatMillis":15000}
+（然后什么都没有）
+```
+
+`after(99)` 返回空，`hasGap(99)` 因为 `lastEventId < firstId-1` 不成立也返回 false，于是"补发 0 条"——
+从客户端视角就是"99 之后没有漏事件"。真实来源有两个：**服务重启后序号从 1 重来**（客户端揣着上一轮的 99），
+**多实例部署下重连落到另一个节点**（B 节点没产生过 A 节点的序号）。两种情况客户端都会拿一个本实例
+永远不会达到的 id 当水位线，静默错下去。
+
+改法：`EventReplayBuffer.isAhead(lastEventId)`（`lastEventId > sequence`），`replay` 里与 `hasGap` 并列
+判断，同样发那条不带 `id` 的 `replay-gap`，日志区分"缺口"与"水位超前"两种原因。
+
+**测试**：`OrderEventServiceTest` 5→7（两次查询的 `updatedAt` 必须相同且等于变更时刻、列表与详情给同一时刻；
+`remark` 随状态落库）、`EventReplayBufferTest` 5→6（`isAhead` 的 0 / 未产生 / 追平 / 落后 / 超前 / 清空后）、
+`SseBroadcasterTest` 19→20（水位超前先发 `replay-gap`、补发 0 条、提示不带 `id`）、`SseStreamIT` 6→7
+（真流带 `9999` 重连收 `replay-gap`）、`SseApiIT` 8→9（备注端到端 + 两次查询 `updatedAt` 不漂移）。
+共 79 条单元 + 16 条集成全绿；行 301/301、分支 72/72、指令 1620/1620、方法 105/105、类 28/28，全部 100%。
+
+真端口复验（新 jar）：两次列表 `updatedAt` 一致；改状态带备注后详情能查到 `remark=顺丰已揽收`；
+1.5 秒后再查 `updatedAt` 不变；`Last-Event-ID: 99` 重连收到
+`event:replay-gap data:{"requestedFrom":99,"oldestAvailable":1}`。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

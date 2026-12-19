@@ -69,6 +69,32 @@ class SseApiIT {
     }
 
     @Test
+    @DisplayName("改状态带的备注落地：随后查询能查到，且 updatedAt 不再随请求时间漂移")
+    void statusChangeIsPersistedWithRemarkAndTime() throws Exception {
+        mockMvc.perform(post("/api/orders/{orderNo}/status", "ORD-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"SHIPPED\",\"remark\":\"顺丰已揽收\"}"))
+                .andExpect(status().isOk());
+
+        String first = mockMvc.perform(get("/api/orders/{orderNo}", "ORD-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.remark").value("顺丰已揽收"))
+                .andReturn().getResponse().getContentAsString();
+
+        Thread.sleep(50);
+        String second = mockMvc.perform(get("/api/orders/{orderNo}", "ORD-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.remark").value("顺丰已揽收"))
+                .andReturn().getResponse().getContentAsString();
+
+        String firstTime = first.replaceAll(".*\"updatedAt\":\"([^\"]+)\".*", "$1");
+        String secondTime = second.replaceAll(".*\"updatedAt\":\"([^\"]+)\".*", "$1");
+        org.assertj.core.api.Assertions.assertThat(secondTime)
+                .as("没有任何新变更，两次查询的 updatedAt 必须一样：%s vs %s", firstTime, secondTime)
+                .isEqualTo(firstTime);
+    }
+
+    @Test
     @DisplayName("不存在的订单返回 404")
     void unknownOrderReturnsNotFound() throws Exception {
         mockMvc.perform(get("/api/orders/{orderNo}", "ORD-X"))

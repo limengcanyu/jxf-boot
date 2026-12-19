@@ -68,6 +68,18 @@ public class EventReplayBuffer {
         return lastEventId < buffer.getFirst().id() - 1;
     }
 
+    /**
+     * 客户端带来的 id 比本实例产生过的最大序号还大：这个序号不是本实例发出的。
+     * <p>
+     * 两种常见来源：服务重启后序号从 1 重新开始（客户端还揣着上一轮的 99），或者多实例部署下
+     * 客户端先连 A 节点、重连落到 B 节点。这时 {@link #after(long)} 会返回空，"补发 0 条"看起来
+     * 像"你没漏"，客户端于是继续用一个本实例永远不会达到的 id 当水位线——静默错下去。
+     * 必须和 {@link #hasGap(long)} 一样，先明确告诉客户端"你手上的位置我这儿没有"。
+     */
+    public synchronized boolean isAhead(long lastEventId) {
+        return lastEventId > sequence;
+    }
+
     public synchronized int size() {
         return buffer.size();
     }

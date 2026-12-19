@@ -18,6 +18,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * 注意推送发生在状态更新之后、同一个请求里：这是最薄的实现，也是最容易漏掉事务边界的实现。
  * 生产上更稳的做法是提交后再推（{@code TransactionalEventListener(AFTER_COMMIT)}），
  * 否则事务回滚了消息已经发出去了。
+ * <p>
+ * 每条订单存的是 {@link OrderState}（状态 + 备注 + 变更时刻），不是一个裸枚举：如果只存状态，
+ * 查询接口就没有"上次什么时候变的"和"为什么变"可给，只能拿 {@code Instant.now()} 顶上——
+ * 那样客户端每次刷新看到的 {@code updatedAt} 都等于请求时间，备注更是永远查不到。
  */
 @Service
 public class OrderEventService {
@@ -28,7 +32,7 @@ public class OrderEventService {
     /** 事件名：前端用 addEventListener('order-status', ...) 接 */
     public static final String EVENT_TYPE = "order-status";
 
-    private final Map<String, OrderStatus> statuses = new ConcurrentHashMap<>();
+    private final Map<String, OrderState> orders = new ConcurrentHashMap<>();
     private final SseBroadcaster broadcaster;
 
     public OrderEventService(SseBroadcaster broadcaster) {
@@ -37,38 +41,53 @@ public class OrderEventService {
     }
 
     public void reset() {
-        statuses.clear();
-        statuses.put("ORD-1", OrderStatus.CREATED);
-        statuses.put("ORD-2", OrderStatus.PAID);
+        Instant now = Instant.now();
+        orders.clear();
+        orders.put("ORD-1", new OrderState(OrderStatus.CREATED, null, now));
+        orders.put("ORD-2", new OrderState(OrderStatus.PAID, null, now));
     }
 
     public List<OrderStatusEvent> findAll() {
-        Instant now = Instant.now();
-        return statuses.entrySet().stream()
-                .map(entry -> new OrderStatusEvent(entry.getKey(), entry.getValue().name(), null, now))
+        return orders.entrySet().stream()
+                .map(entry -> toEvent(entry.getKey(), entry.getValue()))
                 .sorted(Comparator.comparing(OrderStatusEvent::orderNo))
                 .toList();
     }
 
     public OrderStatusEvent find(String orderNo) {
-        OrderStatus status = statuses.get(orderNo);
-        if (status == null) {
+        OrderState state = orders.get(orderNo);
+        if (state == null) {
             throw new OrderNotFoundException(orderNo);
         }
-        return new OrderStatusEvent(orderNo, status.name(), null, Instant.now());
+        return toEvent(orderNo, state);
     }
 
     /**
      * 改状态并推送。返回发布出去的事件 id，客户端可用它做幂等或断线后回查。
+     * <p>
+     * 用 {@code computeIfPresent} 而不是"先 {@code containsKey} 再 {@code put}"：后者在检查与写入之间
+     * 有窗口，期间订单若被移除，就会推出一条"订单不存在"的事件。
      */
     public PublishResult updateStatus(String orderNo, OrderStatus status, String remark) {
-        if (!statuses.containsKey(orderNo)) {
+        Instant updatedAt = Instant.now();
+        OrderState updated = orders.computeIfPresent(orderNo,
+                (key, current) -> new OrderState(status, remark, updatedAt));
+        if (updated == null) {
             throw new OrderNotFoundException(orderNo);
         }
-        statuses.put(orderNo, status);
-        OrderStatusEvent event = new OrderStatusEvent(orderNo, status.name(), remark, Instant.now());
+        OrderStatusEvent event = toEvent(orderNo, updated);
         var outcome = broadcaster.publish(CHANNEL, EVENT_TYPE, event);
         return new PublishResult(event, outcome.event().id(), outcome.delivered());
+    }
+
+    private static OrderStatusEvent toEvent(String orderNo, OrderState state) {
+        return new OrderStatusEvent(orderNo, state.status().name(), state.remark(), state.updatedAt());
+    }
+
+    /**
+     * 订单当前状态。{@code updatedAt} 是这次变更真正发生的时刻，不是查询时刻。
+     */
+    record OrderState(OrderStatus status, String remark, Instant updatedAt) {
     }
 
     /**

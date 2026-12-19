@@ -156,6 +156,22 @@ class SseStreamIT {
         }
     }
 
+    @Test
+    @DisplayName("客户端水位超前（服务重启后序号归零 / 连到了别的节点）也要先收 replay-gap")
+    void replayAnnouncesGapWhenClientIsAhead() throws Exception {
+        updateStatus("ORD-1", "PAID");
+
+        try (SseTestClient client = SseTestClient.open(port, "c-ahead", 9999L, CHANNEL)) {
+            client.awaitBlock(block -> "connected".equals(block.event()), Duration.ofSeconds(5));
+
+            SseTestClient.Block gap = client.awaitBlock(
+                    block -> "replay-gap".equals(block.event()), Duration.ofSeconds(5));
+
+            assertThat(gap.data()).contains("\"requestedFrom\":9999");
+            assertThat(gap.id()).as("缺口提示不是事件流里的一条，不能带 id").isNull();
+        }
+    }
+
     private void updateStatus(String orderNo, String status) throws Exception {
         HttpRequest request = HttpRequest.newBuilder(
                         URI.create("http://localhost:" + port + "/api/orders/" + orderNo + "/status"))

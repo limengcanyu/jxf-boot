@@ -80,6 +80,24 @@ class EventReplayBufferTest {
     }
 
     @Test
+    @DisplayName("isAhead：客户端 id 超过本实例最大序号（重启归零 / 串到别的节点）要能识别")
+    void isAheadDetectsWatermarkFromAnotherInstance() {
+        EventReplayBuffer buffer = buffer(10);
+        assertThat(buffer.isAhead(0)).as("== 0 是首次连接").isFalse();
+        assertThat(buffer.isAhead(1)).as("序号还没产生过，1 已经是未来").isTrue();
+
+        buffer.next("orders", "order-status", "A");
+        buffer.next("orders", "order-status", "B");
+
+        assertThat(buffer.isAhead(2)).as("追平不算超前").isFalse();
+        assertThat(buffer.isAhead(1)).as("落后不算超前").isFalse();
+        assertThat(buffer.isAhead(99)).as("服务重启后客户端还揣着上一轮的 id").isTrue();
+
+        buffer.clear();
+        assertThat(buffer.isAhead(1)).as("清空后序号归零，任何正 id 都是未来").isTrue();
+    }
+
+    @Test
     @DisplayName("清空后序号归零，缓存里没有残留")
     void clearResetsEverything() {
         EventReplayBuffer buffer = buffer(10);

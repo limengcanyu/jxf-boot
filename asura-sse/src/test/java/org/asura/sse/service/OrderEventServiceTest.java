@@ -84,6 +84,43 @@ class OrderEventServiceTest {
     }
 
     @Test
+    @DisplayName("updatedAt 是变更时刻，不是查询时刻：两次查询之间不变，且等于改状态那一刻")
+    void updatedAtIsChangeTimeNotQueryTime() throws Exception {
+        Instant before = service.find("ORD-1").updatedAt();
+        Thread.sleep(20);
+        Instant after = service.find("ORD-1").updatedAt();
+        assertThat(after).as("没人改状态，两次查询的 updatedAt 必须一样").isEqualTo(before);
+
+        when(broadcaster.publish(any(), any(), any()))
+                .thenReturn(new PublishOutcome(new SseEvent(1L, "orders", "order-status", "x", Instant.now()), 0, 0));
+        Instant changedAt = Instant.now();
+        service.updateStatus("ORD-1", OrderStatus.SHIPPED, null);
+
+        Instant stored = service.find("ORD-1").updatedAt();
+        assertThat(stored).isAfterOrEqualTo(changedAt);
+        assertThat(service.findAll()).filteredOn(order -> order.orderNo().equals("ORD-1"))
+                .singleElement()
+                .extracting(OrderStatusEvent::updatedAt)
+                .as("列表与详情必须给同一个时刻")
+                .isEqualTo(stored);
+    }
+
+    @Test
+    @DisplayName("改状态带的备注要落库：详情与列表都查得到，不只是推给前端的那一条事件里有")
+    void remarkIsPersistedWithStatus() {
+        when(broadcaster.publish(any(), any(), any()))
+                .thenReturn(new PublishOutcome(new SseEvent(1L, "orders", "order-status", "x", Instant.now()), 0, 0));
+
+        service.updateStatus("ORD-2", OrderStatus.CANCELLED, "客户超时未付");
+
+        assertThat(service.find("ORD-2").remark()).isEqualTo("客户超时未付");
+        assertThat(service.findAll()).filteredOn(order -> order.orderNo().equals("ORD-2"))
+                .singleElement()
+                .extracting(OrderStatusEvent::remark)
+                .isEqualTo("客户超时未付");
+    }
+
+    @Test
     @DisplayName("reset 把改动过的状态清回演示数据")
     void resetRestoresSeedData() {
         when(broadcaster.publish(any(), any(), any()))

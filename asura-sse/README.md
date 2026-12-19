@@ -137,6 +137,13 @@ curl -s localhost:8103/api/events/stats
     客户端会以为中间没丢过，账目就悄悄错位了。有缺口时先发一条 `event:replay-gap`、
     带上 `requestedFrom` / `oldestAvailable`，并且**不带 `id`**（否则浏览器会把它当 Last-Event-ID 回带），
     客户端收到后做一次全量刷新即可。
+13. **客户端的 `Last-Event-ID` 可能比服务端最大序号还大**。服务重启后序号从 1 重新开始、
+    多实例部署下重连落到另一个节点，都会出现这种"水位在未来"的情况。此时 `after(id)` 返回空，
+    "补发 0 条"看起来像"你没漏"，客户端于是继续拿这个永远不会达到的 id 当基准——静默错下去。
+    判定和缺口一样要发 `replay-gap`（`oldestAvailable` 是当前缓冲最老的一条，空缓冲时为 0）。
+14. **推出去的事件不是存储**。改状态时带了 `remark`、事件里也有 `updatedAt`，但如果只把枚举写进内存表，
+    查询接口拿不到备注，只能拿 `Instant.now()` 顶 `updatedAt`——于是每次刷新看到的"最后更新"都等于
+    请求时间，改一百次也看不出先后。存的是 `OrderState(status, remark, updatedAt)`，事件只是它的快照。
 
 ## 5. 断线补发是怎么工作的
 
@@ -173,21 +180,21 @@ data: {"requestedFrom":1,"oldestAvailable":11}
 ## 6. 测试
 
 ```bash
-mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 75 条单元
-mvn -B -pl asura-sse -am verify -Pintegration                                           # + 14 条集成（6 真流 + 8 HTTP）
+mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 79 条单元
+mvn -B -pl asura-sse -am verify -Pintegration                                           # + 16 条集成（7 真流 + 9 HTTP）
 ```
 
-行覆盖 **292/292 = 100%**，分支 **66/66 = 100%**，方法 **101/101**，类 **27/27**（`verify -Pcoverage`）。
+行覆盖 **301/301 = 100%**，分支 **72/72 = 100%**，方法 **105/105**，类 **28/28**（`verify -Pcoverage`）。
 本模块不需要 Docker：集成测试起真实 Tomcat、用 JDK `HttpClient` 读真流。
 
 单元：
 
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `SseBroadcasterTest` | 19 | 建连接/欢迎事件、按频道过滤、`Last-Event-ID` 补发、发送失败即注销、**发送/心跳失败都要 `completeWithError`**、**容器已关闭时的 `IllegalStateException` 不外溢**、**有缺口先发 `replay-gap`**、**补发时通道已断返回 0**、**type 为 null/空白时不写 event 行**、订阅退订、主动断开、心跳、三个回调与重复注销 |
+| `SseBroadcasterTest` | 20 | 建连接/欢迎事件、按频道过滤、`Last-Event-ID` 补发、发送失败即注销、**发送/心跳失败都要 `completeWithError`**、**容器已关闭时的 `IllegalStateException` 不外溢**、**有缺口先发 `replay-gap`**、**补发时通道已断返回 0**、**type 为 null/空白时不写 event 行**、订阅退订、主动断开、心跳、三个回调与重复注销 |
 | `ConnectionRegistryTest` | 5 | 注销幂等、频道过滤精确、一个 client 多连接（多标签页） |
-| `OrderEventServiceTest` | 5 | 订单状态流转与不存在时的 404 语义 |
-| `EventReplayBufferTest` | 5 | id 单调递增、容量满淘汰最旧、`after(id)` 严格取之后、清空归零、**`hasGap` 识别已淘汰区间** |
+| `OrderEventServiceTest` | 7 | 订单状态流转与 404 语义、**`updatedAt` 是变更时刻不是查询时刻**、**`remark` 随状态落库** |
+| `EventReplayBufferTest` | 6 | id 单调递增、容量满淘汰最旧、`after(id)` 严格取之后、清空归零、**`hasGap` 识别已淘汰区间**、**`isAhead` 识别超前水位** |
 | `ClientConnectionTest` | 4 | `open` 时 blank channel 不入集合、`subscribedTo` 对 null/blank 视为全局 |
 | `SseHeartbeatTest` | 5 | 定时执行、异常不终止调度、`count()` 计数、`stop()` 后可重启容器、**间隔 ≤ 0 时只告警不调度（否则应用起不来）** |
 | `SsePropertiesTest` | 4 | 四个字段缺省兜底（5 分钟 / 15 秒 / 100 / `*`） |
@@ -204,9 +211,9 @@ mvn -B -pl asura-sse -am verify -Pintegration                                   
 集成（随机端口，不需要 Docker）：
 
 - `SseStreamIT`（6 条）：JDK `HttpClient` 读真流。`connected` 事件、业务推送带 id 与结构化 data、
-  未订阅频道收不到、心跳按间隔到达、**`Last-Event-ID` 重连补发**、**缓冲溢出后重连先收 `replay-gap` 再收剩余**。
+  未订阅频道收不到、心跳按间隔到达、**`Last-Event-ID` 重连补发**、**缓冲溢出后重连先收 `replay-gap` 再收剩余**、**水位超前（重启/跨节点）同样收 `replay-gap`**。
 - `SseApiIT`（8 条）：统计、订单查询、404（订单/客户端）、`delivered=0` 时事件仍进缓冲、
-  枚举写错 400、缺字段 400 带 `errors`、断开离线客户端幂等。
+  枚举写错 400、缺字段 400 带 `errors`、断开离线客户端幂等、**改状态带的备注能查回且 `updatedAt` 不漂移**。
 
 读流必须放在独立线程（`SseTestClient` 里的 reader），否则 `readLine()` 会把测试线程挂死；
 所有等待都用超时 + 断言，不靠 `sleep` 猜。

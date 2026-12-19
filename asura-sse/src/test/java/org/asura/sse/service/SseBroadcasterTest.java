@@ -122,6 +122,28 @@ class SseBroadcasterTest {
     }
 
     @Test
+    @DisplayName("客户端 id 比本实例最大序号还大：也要先发 replay-gap，不能说「补发 0 条」就完了")
+    void replayAnnouncesGapWhenClientIsAhead() {
+        broadcaster.publish("orders", "order-status", new TestPayload("A"));
+        broadcaster.publish("orders", "order-status", new TestPayload("B"));
+        SseEmitter emitter = new SseEmitter();
+        ClientConnection connection = ClientConnection.open("s-ahead", "c-ahead", "orders", emitter);
+        registry.add(connection);
+
+        // 服务重启后客户端仍揣着上一轮的 99
+        int replayed = broadcaster.replay(connection, 99L);
+
+        assertThat(replayed).as("没有可补的事件").isZero();
+        List<Object> payloads = payloads(sentData(emitter));
+        assertThat(payloads).singleElement()
+                .as("必须明确告诉客户端它所处的位置本实例没有")
+                .isEqualTo(new ReplayGapPayload(99L, 1L));
+        String wire = wireText(sentData(emitter));
+        assertThat(wire).contains("event:replay-gap");
+        assertThat(wire).as("缺口提示不带 id，不能被当成 Last-Event-ID 回带").doesNotContain("id:");
+    }
+
+    @Test
     @DisplayName("补发按频道过滤：别的频道的事件不会补给你，全局事件会")
     void replayOnlySendsSubscribedChannels() {
         broadcaster.publish("orders", "order-status", new TestPayload("A"));

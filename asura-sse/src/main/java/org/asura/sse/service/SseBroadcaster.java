@@ -99,14 +99,27 @@ public class SseBroadcaster {
     /**
      * 断线补发。缓冲里已经不存在的部分补不回来——这是"尽力而为"，不是消息队列。
      * <p>
-     * 断了太久、要的那一段已被淘汰时，先发一条 {@code replay-gap} 再补剩下的：
-     * 不告诉客户端的话，它会以为自己看到的是完整状态，静默错下去。
+     * 两种"补不齐"都要说出来，否则客户端会以为自己看到的是完整状态：
+     * <ul>
+     *   <li>要的那一段已被淘汰（{@link EventReplayBuffer#hasGap(long)}）；</li>
+     *   <li>客户端的 id 比本实例产生过的最大序号还大（{@link EventReplayBuffer#isAhead(long)}）——
+     *       服务重启后序号归零、或多实例下连到了另一个节点，此时"补发 0 条"不是"你没漏"。</li>
+     * </ul>
+     * 两种情况下都先发一条 {@code replay-gap} 再补剩下的。
      */
     public int replay(ClientConnection connection, long lastEventId) {
-        if (replayBuffer.hasGap(lastEventId)) {
+        boolean ahead = replayBuffer.isAhead(lastEventId);
+        if (ahead || replayBuffer.hasGap(lastEventId)) {
             long oldest = replayBuffer.firstId();
-            log.warn("断线补发有缺口 sessionId={} lastEventId={} 缓冲最老={}，客户端需全量刷新",
-                    connection.sessionId(), lastEventId, oldest);
+            if (ahead) {
+                log.warn("客户端水位超过本实例最大序号 sessionId={} lastEventId={} 当前最大={}，"
+                                + "服务可能重启过或连到了别的节点，客户端需全量刷新",
+                        connection.sessionId(), lastEventId, replayBuffer.currentSequence());
+            }
+            else {
+                log.warn("断线补发有缺口 sessionId={} lastEventId={} 缓冲最老={}，客户端需全量刷新",
+                        connection.sessionId(), lastEventId, oldest);
+            }
             // id 保持 0：这条提示不属于事件流序号，不能被客户端当成 Last-Event-ID 回带
             send(connection, new SseEvent(0L, null, "replay-gap",
                     new ReplayGapPayload(lastEventId, oldest), java.time.Instant.now()));
