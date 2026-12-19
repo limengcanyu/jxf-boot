@@ -34,7 +34,7 @@ public class JobExecutionRecorder {
         maxRunning.computeIfAbsent(jobName, key -> new AtomicInteger()).accumulateAndGet(current, Math::max);
     }
 
-    public void onFinish(String jobName, Instant startedAt, int processed, String error) {
+    public void onFinish(String jobName, Instant startedAt, int processed, int succeeded, int failed, String error) {
         // 收敛到 0：配对漏了 onStart 时（例如 onStart 之前就抛了）计数会掉到负数，
         // 这个负数还会被 clear() 当成"并发峰值"存下来，maxConcurrent 从此永久是 -1
         running.computeIfAbsent(jobName, key -> new AtomicInteger())
@@ -42,7 +42,7 @@ public class JobExecutionRecorder {
         Deque<JobExecution> deque = executions.computeIfAbsent(jobName, key -> new ArrayDeque<>());
         synchronized (deque) {
             deque.addFirst(new JobExecution(jobName, startedAt, Duration.between(startedAt, Instant.now()).toMillis(),
-                    processed, error, Thread.currentThread().getName()));
+                    processed, succeeded, failed, error, Thread.currentThread().getName()));
             while (deque.size() > MAX_KEEP) {
                 deque.removeLast();
             }
@@ -80,13 +80,22 @@ public class JobExecutionRecorder {
     /**
      * 一次执行的结果。
      *
-     * @param processed 本轮处理的条数
-     * @param error     异常摘要，正常结束为 null
+     * <p>{@code processed} 是"取到几条"，{@code succeeded}/{@code failed} 是"其中成了几条"。
+     * 只记 {@code processed} 时，一批 5 条全部对账不平的执行记录长这样：
+     * {@code processed=5, error=null}——看起来完全正常，实际一条都没结算。
+     * 运维只能再翻 summary 才知道出事了，执行记录本身就失去了意义。
+     *
+     * @param processed 本轮取到的条数
+     * @param succeeded 其中结算成功的条数
+     * @param failed    其中失败（含转 DEAD）的条数
+     * @param error     异常摘要（整批抛异常时才有值），正常结束为 null
      */
     public record JobExecution(String jobName,
                                Instant startedAt,
                                long costMillis,
                                int processed,
+                               int succeeded,
+                               int failed,
                                String error,
                                String workerThread) {
     }

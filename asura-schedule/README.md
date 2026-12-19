@@ -43,7 +43,7 @@ mvn -pl asura-schedule -am spring-boot:run
 ```
 已注册任务 job=asura.settlementJob
 已挂载 cron 触发器 cron=0/2 * * * * ? 下次触发=Tue Dec 08 19:51:14 CST 2026
-结算任务执行完成 job=settlementJob processed=5 trigger=settlementJobTrigger
+结算任务执行完成 job=settlementJob processed=5 succeeded=3 failed=2 trigger=settlementJobTrigger
 ```
 
 `QRTZ_JOB_DETAILS`、`QRTZ_TRIGGERS`、`QRTZ_LOCKS` 这些表在 MySQL 里是真实存在的（`initialize-schema: always` 用
@@ -61,9 +61,14 @@ curl -s localhost:8102/api/jobs
 {"jobName":"settlementJob","cron":"0/2 * * * * ?","triggerState":"NORMAL",
  "nextFireTime":"2026-12-08T11:51:20Z","previousFireTime":"2026-12-08T11:51:18Z",
  "recentExecutions":3,
- "lastExecution":{"startedAt":"2026-12-08T11:51:18.008314Z","costMillis":147,"processed":2,
+ "lastExecution":{"startedAt":"2026-12-08T11:51:18.008314Z","costMillis":147,
+                  "processed":2,"succeeded":2,"failed":0,
                   "error":null,"workerThread":"asura-schedule_Worker-3"}}
 ```
+
+`processed` 是"这轮取到几条"，`succeeded`/`failed` 才是"其中成了几条"。一批 5 条全失败时
+记录长这样：`processed=5, succeeded=0, failed=5, error=null`——`error` 为 null 表示任务没抛异常，
+不代表数据结算成功。盯 `failed` 才知道下游真的在干活。
 
 `triggerState` 是 Quartz 自己的状态机：`NORMAL` 正常挂着、`PAUSED` 已暂停、`BLOCKED` 上一轮还在跑
 （`@DisallowConcurrentExecution` 的直接表现）、`NONE` 没挂触发器。看 `BLOCKED` 频繁出现，说明单轮跑得比周期还慢。
@@ -119,6 +124,8 @@ curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，�
    也正因为如此，Job 必须无状态：任何跨次执行的计数都要落库或放 `JobDataMap`。
 5. **重试次数一定要持久化**。放 Job 字段里，进程一重启就归零，坏数据会被无限重试。
    本模块把 `attempts` 存在记录上，到 `max-retry` 转 `DEAD`，之后不再被 `findRetryable` 捞起。
+   `max-retry` 的口径是"最多尝试几次"（默认 3 = 首次 + 两次重试），**不是"重试几次"**；
+   配 0 合法，含义是"只跑一次、失败直接 DEAD"。
 6. **misfire 策略要显式写**。默认是 `SMART_POLICY`，看着聪明实际行为依赖触发器类型；批处理建议
    `withMisfireHandlingInstructionDoNothing()`——错过就跳过。补跑往往比漏跑更危险：
    一停机两小时后恢复，补跑会把两小时的数据一次灌给下游。
@@ -145,11 +152,17 @@ curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，�
     配置与实际相反，是最难查的那种错。`ensureRegistered` 现在会 `unscheduleJob` 并 warn。
 14. **"没触发器"有两种，别都回 404**。任务真丢了（补注册）和任务在、只是没上闹钟（改配置或重新挂）
     是两件事：前者 404，后者 409 `任务未挂 cron 触发器`。混成一个码会把运维往错的方向引。
+15. **"配错了"和"跑得很欢"长得一样，必须启动即校验**。`batch-size: 0` 会让 `findRetryable(limit=0)`
+    永远返回空：任务每 2 秒正常触发、`triggerState` 是 `NORMAL`、`processed` 恒为 0、不报错，
+    数据一条不动。`max-retry: 0` 曾经更离谱——老实现写的是 `attempts < maxRetry`，`0 < 0` 为假，
+    记录停在 `PENDING` 永远不被取，实测跑 30 秒 15 轮全空转。现在两条路都堵了：`retryable`
+    把上限夹到最小 1（0 = 只跑一次），`Settlement` 的 compact constructor 直接拒绝
+    `batch-size < 1`、`max-retry < 0`、空 cron / job-name、负 `per-record-millis`，启动就失败。
 
 ## 5. 测试
 
 ```bash
-# 单元：78 条，不启 Spring、不连库
+# 单元：86 条，不启 Spring、不连库
 mvn -B -pl asura-schedule -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成：12 条（3 存储 + 3 执行行为 + 5 HTTP + 1 cron 自动触发）
@@ -166,13 +179,16 @@ mvn -B -pl asura-schedule -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fal
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-单元测试 78 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
+单元测试 86 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
 多实例同时注册的 `ObjectAlreadyExistsException`、cron 变更重排 / 未变不动 / 非 CronTrigger 不碰、
 `auto-register=false` 摘残留触发器、任务在但没挂触发器时 409）、
 `Job` 成功与失败两条路径、四个 DTO 转换、两个 Controller 的 HTTP 契约、`ScheduleProperties` 默认值与启动注册器。
 `SettlementServiceTest`（10 条）：坏数据不影响同批其它记录、失败累计到上限转 DEAD 且不再被捞起、
 `batch-size` 生效、全部结算完后返回空批次、线程中断保留标志、reset 恢复种子、统计值非法拒绝、
 下游抛非业务异常时逐条记失败不打断整批、失败状态也落不了库时只跳过该条、单轮条数为负直接拒绝。
+`SettlementStatusTest`（5 条）钉住 `retryable` 的边界，含 `max-retry=0` 与负数（夹到 1 次）；
+`SchedulePropertiesValidationTest`（5 条）逐项验证启动校验：`batch-size` 0/负、`max-retry` 负数、
+空/`null` 的 job-name 与 cron、负 `per-record-millis` 都必须抛，默认值本身要能过校验。
 - `QuartzJobStoreIT`（3 条）：`QRTZ_JOB_DETAILS` 里有行（证明不是 RAMJobStore）、
   `auto-register=false` 时只建任务不挂触发器、`SettlementJob` 上确实有 `@DisallowConcurrentExecution`。
 - `ScheduleJobIT`（3 条）：`runOnce` 真的执行（线程名来自 `asura-schedule_Worker`）、
@@ -198,7 +214,7 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 5. **时钟要同步**。集群里节点时间差超过 `misfireThreshold` 会互相抢触发。用 NTP，
    并且把 `misfireThreshold` 设得比正常抖动大。
 6. **`JobExecutionRecorder` 只是内存快照**，重启即清空。生产要把执行结果写表（任务名、开始/结束、耗时、结果）
-   并接指标告警；`processed=0` 连续多轮、`error` 持续非空，都是该告警的信号。
+   并接指标告警；`processed=0` 连续多轮、`failed>0` 连续出现、`error` 持续非空，都是该告警的信号。
 7. **长任务要能中断**。`@DisallowConcurrentExecution` 保证不重入，但一个卡死的任务会永远占着 `BLOCKED`。
    给下游调用设超时，必要时用 `scheduler.interrupt(jobKey)` 打断（Job 里要响应 `InterruptedException`）。
 8. **选型**：单机定时 + 少量任务，`@Scheduled` 就够；需要可观测、可暂停、可集群，Quartz；

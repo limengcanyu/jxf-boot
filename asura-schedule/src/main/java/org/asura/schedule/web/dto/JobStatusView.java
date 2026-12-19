@@ -30,19 +30,23 @@ public record JobStatusView(String jobName,
                 status.recentExecutions().size(), last, executions);
     }
 
-    public record LastExecutionView(Instant startedAt, long costMillis, int processed, String error, String workerThread) {
+    public record LastExecutionView(Instant startedAt, long costMillis, int processed,
+                                    int succeeded, int failed, String error, String workerThread) {
 
         public static LastExecutionView from(JobExecutionRecorder.JobExecution execution) {
             return new LastExecutionView(execution.startedAt(), execution.costMillis(),
-                    execution.processed(), execution.error(), execution.workerThread());
+                    execution.processed(), execution.succeeded(), execution.failed(),
+                    execution.error(), execution.workerThread());
         }
     }
 
-    public record ExecutionView(Instant startedAt, long costMillis, int processed, String error, String workerThread) {
+    public record ExecutionView(Instant startedAt, long costMillis, int processed,
+                                int succeeded, int failed, String error, String workerThread) {
 
         public static ExecutionView from(JobExecutionRecorder.JobExecution execution) {
             return new ExecutionView(execution.startedAt(), execution.costMillis(),
-                    execution.processed(), execution.error(), execution.workerThread());
+                    execution.processed(), execution.succeeded(), execution.failed(),
+                    execution.error(), execution.workerThread());
         }
     }
 }

@@ -47,12 +47,13 @@ public class SettlementJob implements Job {
         String jobName = context.getJobDetail().getKey().getName();
         Instant startedAt = Instant.now();
         recorder.onStart(jobName);
-        int processed = 0;
+        SettlementService.BatchResult result = new SettlementService.BatchResult(0, 0, 0);
         String error = null;
         try {
-            processed = settlementService.processBatch().picked();
-            log.info("结算任务执行完成 job={} processed={} trigger={}",
-                    jobName, processed, context.getTrigger().getKey().getName());
+            result = settlementService.processBatch();
+            log.info("结算任务执行完成 job={} processed={} succeeded={} failed={} trigger={}",
+                    jobName, result.picked(), result.succeeded(), result.failed(),
+                    context.getTrigger().getKey().getName());
         } catch (RuntimeException ex) {
             error = ex.getClass().getSimpleName() + ": " + ex.getMessage();
             log.error("结算任务执行失败 job={}", jobName, ex);
@@ -60,7 +61,7 @@ public class SettlementJob implements Job {
             // refireImmediately 会把一次失败放大成连续的密集重试
             throw new JobExecutionException(ex, false);
         } finally {
-            recorder.onFinish(jobName, startedAt, processed, error);
+            recorder.onFinish(jobName, startedAt, result.picked(), result.succeeded(), result.failed(), error);
         }
     }
 }

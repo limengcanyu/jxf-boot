@@ -47,6 +47,9 @@ class SettlementJobTest {
 
         JobExecutionRecorder.JobExecution execution = recorder.recent("settlementJob").getFirst();
         assertThat(execution.processed()).isEqualTo(5);
+        // 种子数据里 S-4/S-5 是必然失败的单：processed 是"取到几条"，不是"成了几条"
+        assertThat(execution.succeeded()).isEqualTo(3);
+        assertThat(execution.failed()).isEqualTo(2);
         assertThat(execution.error()).isNull();
         assertThat(execution.jobName()).isEqualTo("settlementJob");
         assertThat(recorder.maxConcurrent("settlementJob")).isEqualTo(1);
@@ -65,6 +68,8 @@ class SettlementJobTest {
 
         JobExecutionRecorder.JobExecution execution = recorder.recent("settlementJob").getFirst();
         assertThat(execution.processed()).isZero();
+        assertThat(execution.succeeded()).isZero();
+        assertThat(execution.failed()).isZero();
         assertThat(execution.error()).contains("IllegalStateException").contains("db down");
     }
 

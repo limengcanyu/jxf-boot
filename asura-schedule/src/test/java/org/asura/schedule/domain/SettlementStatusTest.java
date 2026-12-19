@@ -30,4 +30,21 @@ class SettlementStatusTest {
         assertThat(SettlementStatus.DONE.retryable(3, 0)).isFalse();
         assertThat(SettlementStatus.DEAD.retryable(99, 0)).isFalse();
     }
+    @Test
+    @DisplayName("maxRetry=0 表示不重试但要跑一次：PENDING 仍要被捞起，失败一次就 DEAD")
+    void zeroMaxRetryStillPicksOnce() {
+        assertThat(SettlementStatus.PENDING.retryable(0, 0)).isTrue();
+        assertThat(SettlementStatus.FAILED.retryable(0, 0)).isTrue();
+        // 第一次失败后 attempts 变成 1，此时不该再被捞
+        assertThat(SettlementStatus.FAILED.retryable(0, 1)).isFalse();
+        assertThat(SettlementStatus.DEAD.retryable(0, 1)).isFalse();
+    }
+
+    @Test
+    @DisplayName("maxRetry 配成负数按 0 处理，不会把整批记录永久卡在 PENDING")
+    void negativeMaxRetryBehavesLikeZero() {
+        assertThat(SettlementStatus.PENDING.retryable(-5, 0)).isTrue();
+        assertThat(SettlementStatus.PENDING.retryable(Integer.MIN_VALUE, 0)).isTrue();
+        assertThat(SettlementStatus.FAILED.retryable(-1, 1)).isFalse();
+    }
 }

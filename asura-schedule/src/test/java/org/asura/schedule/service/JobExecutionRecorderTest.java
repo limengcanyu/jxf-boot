@@ -30,9 +30,9 @@ class JobExecutionRecorderTest {
     @DisplayName("最近一次排在最前，并保留耗时、条数、线程名")
     void recentIsNewestFirst() {
         recorder.onStart("job");
-        recorder.onFinish("job", Instant.now().minusSeconds(1), 3, null);
+        recorder.onFinish("job", Instant.now().minusSeconds(1), 3, 3, 0, null);
         recorder.onStart("job");
-        recorder.onFinish("job", Instant.now(), 0, "boom");
+        recorder.onFinish("job", Instant.now(), 0, 0, 0, "boom");
 
         var recent = recorder.recent("job");
         assertThat(recent).hasSize(2);
@@ -48,7 +48,7 @@ class JobExecutionRecorderTest {
     void keepsAtMostFifty() {
         for (int i = 0; i < 55; i++) {
             recorder.onStart("job");
-            recorder.onFinish("job", Instant.now(), i, null);
+            recorder.onFinish("job", Instant.now(), i, i, 0, null);
         }
 
         assertThat(recorder.recent("job")).hasSize(50);
@@ -62,8 +62,8 @@ class JobExecutionRecorderTest {
         recorder.onStart("job");
         assertThat(recorder.maxConcurrent("job")).isEqualTo(2);
 
-        recorder.onFinish("job", Instant.now(), 1, null);
-        recorder.onFinish("job", Instant.now(), 1, null);
+        recorder.onFinish("job", Instant.now(), 1, 1, 0, null);
+        recorder.onFinish("job", Instant.now(), 1, 1, 0, null);
         assertThat(recorder.maxConcurrent("job")).isEqualTo(2);
     }
 
@@ -71,7 +71,7 @@ class JobExecutionRecorderTest {
     @DisplayName("clear 清历史但保留当前并发基线")
     void clearKeepsRunningBaseline() {
         recorder.onStart("job");
-        recorder.onFinish("job", Instant.now(), 1, null);
+        recorder.onFinish("job", Instant.now(), 1, 1, 0, null);
         recorder.clear();
 
         assertThat(recorder.recent("job")).isEmpty();
@@ -87,8 +87,8 @@ class JobExecutionRecorderTest {
         assertThat(recorder.maxConcurrent("settlementJob")).isEqualTo(1);
         assertThat(recorder.maxConcurrent("reportJob")).isEqualTo(1);
 
-        recorder.onFinish("settlementJob", Instant.now(), 1, null);
-        recorder.onFinish("reportJob", Instant.now(), 1, null);
+        recorder.onFinish("settlementJob", Instant.now(), 1, 1, 0, null);
+        recorder.onFinish("reportJob", Instant.now(), 1, 1, 0, null);
     }
 
     @Test
@@ -100,7 +100,7 @@ class JobExecutionRecorderTest {
     @Test
     @DisplayName("没有配对 onStart 的孤立 onFinish 不把当前并发减成负数（否则 clear 会把 -1 存成峰值）")
     void orphanFinishKeepsCounterNonNegative() {
-        recorder.onFinish("job", Instant.now(), 0, null);
+        recorder.onFinish("job", Instant.now(), 0, 0, 0, null);
         recorder.clear();
 
         assertThat(recorder.maxConcurrent("job")).isZero();

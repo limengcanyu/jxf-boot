@@ -82,7 +82,23 @@ class ScheduleViewsTest {
         assertThat(view.triggeredAt()).isEqualTo(Instant.EPOCH);
     }
 
+    @Test
+    @DisplayName("执行记录把 succeeded/failed 一并透给运维：一批全失败时 processed 仍是 5 但 failed=5")
+    void executionCarriesSucceededAndFailed() {
+        JobExecutionRecorder.JobExecution allFailed = new JobExecutionRecorder.JobExecution(
+                "settlementJob", Instant.EPOCH, 7, 5, 0, 5, null, "worker-1");
+        SettlementJobAdmin.JobStatus status = new SettlementJobAdmin.JobStatus(
+                "settlementJob", "0/2 * * * * ?", "NORMAL", null, null, List.of(allFailed));
+
+        JobStatusView view = JobStatusView.from(status);
+
+        assertThat(view.lastExecution().processed()).isEqualTo(5);
+        assertThat(view.lastExecution().succeeded()).isZero();
+        assertThat(view.lastExecution().failed()).isEqualTo(5);
+        assertThat(view.executions().getFirst().failed()).isEqualTo(5);
+    }
+
     private static JobExecutionRecorder.JobExecution execution(Instant startedAt, int processed, String error) {
-        return new JobExecutionRecorder.JobExecution("settlementJob", startedAt, 12, processed, error, "worker-1");
+        return new JobExecutionRecorder.JobExecution("settlementJob", startedAt, 12, processed, processed, 0, error, "worker-1");
     }
 }

@@ -5766,6 +5766,76 @@ data: {"sessionId":"...","clientId":"probe-9","heartbeatMillis":15000}
 `service/impl/UserServiceImplTest.java`、`service/impl/OrderServiceImplTest.java`、`asura-restful/README.md`；
 另同步 `TESTING.md`。
 
+### 4.6.60 asura-schedule：任务每 2 秒都在跑，数据一条没动
+
+`asura-schedule` 的覆盖率早就满格（331/331），接口、Quartz 表、`@DisallowConcurrentExecution` 也都验过。
+这一轮不数覆盖率，只看"任务在跑"和"数据在处理"是不是一回事——结果发现两处它们不是一回事，
+外加一处配置能把整条链路悄悄关掉。
+
+**① `max-retry: 0` 静默停摆（硬证据）**
+
+`SettlementStatus.retryable` 写的是 `attempts < maxRetry`，而 `attempts` 从 0 起步。
+`max-retry` 配 0（很自然的"别重试"意图）时 `0 < 0` 恒为假，`findRetryable` 一条都捞不到。
+真端口实测：第二个实例（8122，库 `asura_schedule_mr0`，`--schedule.settlement.max-retry=0`）跑满
+30 秒 15 轮 cron，每一轮都是 `processed=0`，6 条结算单永远 `PENDING`；`triggerState` 一直是 `NORMAL`，
+日志里没有一行警告，既不结算、也不转 `DEAD`、也不报错。运维视角看这个任务是"健康的、准点的、永远在处理 0 条"。
+
+修法：`retryable` 把上限夹到最小 1——`max-retry` 的口径本来就是"最多尝试几次"，0 表示只跑一次、
+失败直接 `DEAD`，负数同理。修后同一实例：首轮 `processed=5 succeeded=3 failed=2`，`summary` 到
+`{"DONE":4,"DEAD":2,"PENDING":0}`，ERR 单各尝试一次后进 `DEAD`，不再有卡死的 `PENDING`。
+
+**② 执行记录只有"取到几条"，没有"成了几条"**
+
+`JobExecutionRecorder` 只接 `picked`，所以一批 5 条全部对账不平的执行记录是
+`processed=5, error=null`——`error` 为 null 是因为任务没抛异常，跟"数据结算成功"毫无关系。
+运维盯着这个接口会得出"这轮处理了 5 条"的结论，实际一条都没成功，必须再翻 `/api/settlements/summary`
+才能发现。这就是"监控数据看起来正常、业务结果全错"。
+
+修法：`JobExecution` 与 `onFinish` 增加 `succeeded`/`failed`，`SettlementJob` 把 `BatchResult` 的三个数
+原样交上去，`JobStatusView` 的 `lastExecution` 和 `executions` 一并透出。首轮记录现在是
+`processed=5, succeeded=3, failed=2`，`failed` 不用二次推断。
+
+**③ 配置没有启动校验，配错等于悄悄关掉**
+
+与 ① 同源的还有 `batch-size: 0`：`findRetryable(limit=0)` 返回空，同样是"每轮正常触发、处理 0 条、
+无任何报错"。这类错误不该靠人猜，应该在启动时炸。`Settlement` 加 compact constructor：
+`batch-size < 1`、`max-retry < 0`、空/`null` 的 `job-name` 与 `cron`、负 `per-record-millis` 一律抛
+`IllegalArgumentException`。真端口验：`--schedule.settlement.batch-size=0` 起实例，
+`APPLICATION FAILED TO START` + `schedule.settlement.batch-size 必须大于 0：0`，进程退出、端口不监听。
+`application.yml` 里 `max-retry` 的注释也从"单笔最多重试 3 次"改成"单笔最多尝试 3 次（首次 + 2 次重试），
+0 表示只跑一次不重试"，与实现口径对齐。
+
+**测试与验证**
+
+| 项 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单元条数 | 78 | 86 |
+| 集成条数 | 12 | 12 |
+| 行覆盖 | 331/331 | 345/345 |
+| 分支覆盖 | 84/84 | 100/100 |
+| 指令 | 未单列 | 1734/1734 |
+| 方法 / 类 | 97/97、26/26 | 97/97、26/26 |
+
+新增 8 条：`SettlementStatusTest` 补 `zeroMaxRetryStillPicksOnce`（钉住"0 = 跑一次"）与
+`negativeMaxRetryBehavesLikeZero`（含 `Integer.MIN_VALUE`）；新建 `SchedulePropertiesValidationTest` 5 条
+（`batch-size` 0/负、`max-retry` 0 合法/负数拒绝、空与 `null` 的 job-name/cron、负与 `null` 的
+`per-record-millis`、默认值自身可过校验）；`ScheduleViewsTest` 补 1 条把 `succeeded/failed` 透传钉死。
+`SettlementJobTest` 两条断言改为"processed 5 但 succeeded 3 / failed 2"，正是整改前那种
+"看起来成功 5 条"的记录。
+
+真端口复验（8122，`-1.4.0-SNAPSHOT.jar`）：`max-retry=0` 从"15 轮全 0 条"变为 `DONE` 4 / `DEAD` 2 /
+`PENDING` 0；`/api/jobs` 首轮 `processed=5, succeeded=3, failed=2, error=null`。
+`batch-size=0` 启动即失败。IT 12 条通过，Testcontainers 容器清理后计数为 0（用户自己的
+`yichen-*`、`asura-mysql` 等容器未动）。
+
+改动文件：`domain/SettlementStatus.java`（`retryable` 夹到 1）、`config/ScheduleProperties.java`
+（`Settlement` compact constructor 校验）、`service/JobExecutionRecorder.java`（`JobExecution` /
+`onFinish` 增 `succeeded`/`failed`）、`job/SettlementJob.java`（传 `BatchResult` 三数、日志补两项）、
+`web/dto/JobStatusView.java`（两个视图补字段）、`resources/application.yml`（`max-retry` 注释口径）；
+测试 `SettlementStatusTest`、`SettlementJobTest`、`JobExecutionRecorderTest`、`JobControllerTest`、
+`ScheduleViewsTest`，新增 `config/SchedulePropertiesValidationTest`；文档 `asura-schedule/README.md`
+（启动日志、`/api/jobs` 示例、坑 5 与新增坑 15、测试条数）与 `TESTING.md`。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

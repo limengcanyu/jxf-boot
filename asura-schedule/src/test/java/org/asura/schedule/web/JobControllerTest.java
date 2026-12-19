@@ -107,7 +107,7 @@ class JobControllerTest {
 
     private static SettlementJobAdmin.JobStatus jobStatus(String state, Instant next) {
         JobExecutionRecorder.JobExecution execution = new JobExecutionRecorder.JobExecution(
-                "settlementJob", Instant.parse("2025-12-31T00:00:00Z"), 12, 5, null, "worker-1");
+                "settlementJob", Instant.parse("2025-12-31T00:00:00Z"), 12, 5, 4, 1, null, "worker-1");
         return new SettlementJobAdmin.JobStatus("settlementJob", "0/2 * * * * ?", state, next, null, List.of(execution));
     }
 }
