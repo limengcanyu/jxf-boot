@@ -3,6 +3,7 @@ package org.asura.fastexcel.validator;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validator;
 import org.asura.fastexcel.config.FastExcelProperties;
+import org.asura.fastexcel.exception.ExcelImportException;
 import org.asura.fastexcel.util.FastFieldSetter;
 import org.asura.fastexcel.vo.ExcelDataVO;
 import org.asura.fastexcel.vo.ExcelDynamicColumnAble;
@@ -87,9 +88,9 @@ public class GenericExcelDataValidator {
         errors.forEach((rowNum, rowErrors) ->
                 message.append("\nExcel 第").append(rowNum).append("行：").append(String.join("；", rowErrors)));
         if (errors.size() >= maxErrorRows) {
-            message.append("\n（只显示前 ").append(maxErrorRows).append(" 行的错误，请修正后重新导入）");
+            message.append("\n（每份文件最多列出 ").append(maxErrorRows).append(" 行的错误，修正后重新导入即可看到后续问题）");
         }
-        throw new IllegalArgumentException(message.toString());
+        throw new ExcelImportException(message.toString());
     }
 
     /**

@@ -1,5 +1,6 @@
 package org.asura.fastexcel.exception;
 
+import cn.idev.excel.exception.ExcelAnalysisException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
@@ -25,11 +26,21 @@ class GlobalExceptionHandlerTest {
     @Test
     @DisplayName("参数/模板/校验类错误 → 400，消息原样回显（那是给用户看的）")
     void badRequestCarriesMessage() {
-        Map<String, Object> body = handler.handleBadRequest(new IllegalArgumentException("Excel 缺少必填固定列：备注"));
+        Map<String, Object> body = handler.handleBadRequest(new ExcelImportException("Excel 缺少必填固定列：备注"));
 
         assertThat(body).containsEntry("code", 400)
                 .containsEntry("msg", "Excel 缺少必填固定列：备注");
         assertThat(statusOf("handleBadRequest", IllegalArgumentException.class)).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    @DisplayName("POI 的英文内部消息直接冒到处理器时也只回固定文案")
+    void poiMessageOnBadRequestIsReplaced() {
+        Map<String, Object> body = handler.handleBadRequest(new IllegalArgumentException(
+                "No valid entries or contents found, this is not a valid OOXML (Office Open XML) file"));
+
+        assertThat(body).containsEntry("code", 400);
+        assertThat(body.get("msg").toString()).contains("无法解析 Excel 文件").doesNotContain("OOXML");
     }
 
     @Test
@@ -63,6 +74,47 @@ class GlobalExceptionHandlerTest {
                 .containsEntry("msg", "服务器内部错误，请查看服务端日志");
         assertThat(body.get("msg").toString()).doesNotContain("jdbc:mysql");
         assertThat(statusOf("handleUnexpected", Exception.class)).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+
+    @Test
+    @DisplayName("损坏/截断/加密的 xlsx → 400，而不是 500「服务器内部错误」")
+    void unreadableExcelIsBadRequest() {
+        Map<String, Object> body = handler.handleUnreadableExcel(
+                new ExcelAnalysisException("read failed", new java.io.IOException("unexpected end of stream")));
+
+        assertThat(body).containsEntry("code", 400);
+        assertThat(body.get("msg").toString())
+                .contains("无法解析 Excel 文件")
+                .contains("损坏");
+        assertThat(statusOf("handleUnreadableExcel", ExcelAnalysisException.class))
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    @DisplayName("解析时我们自己抛的 ExcelImportException 被包了一层，也要把原消息透出来")
+    void wrappedImportErrorKeepsMessage() {
+        ExcelImportException original = new ExcelImportException("Excel 缺少必填固定列：阶段");
+        ExcelAnalysisException wrapped = new ExcelAnalysisException("invoke failed",
+                new IllegalStateException("holder", original));
+
+        Map<String, Object> body = handler.handleUnreadableExcel(wrapped);
+
+        assertThat(body).containsEntry("code", 400).containsEntry("msg", "Excel 缺少必填固定列：阶段");
+    }
+
+    @Test
+    @DisplayName("POI 的内部英文消息不能透给用户（它也是 IllegalArgumentException）")
+    void poiInternalMessageIsNotLeaked() {
+        IllegalArgumentException poi = new IllegalArgumentException(
+                "No valid entries or contents found, this is not a valid OOXML (Office Open XML) file");
+
+        Map<String, Object> body = handler.handleUnreadableExcel(
+                new ExcelAnalysisException("read failed", poi));
+
+        assertThat(body).containsEntry("code", 400);
+        assertThat(body.get("msg").toString())
+                .contains("无法解析 Excel 文件")
+                .doesNotContain("OOXML");
     }
 
     private static HttpStatus statusOf(String method, Class<?> parameter) {

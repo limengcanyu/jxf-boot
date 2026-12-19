@@ -93,6 +93,82 @@ class FastFieldSetterTest {
     }
 
     @Test
+    @DisplayName("文本数字带小数点或千分位时按整数收（Excel 里 1.0 很常见）")
+    void acceptsTextNumbersWithDecimalPointOrThousandSeparator() {
+        OrderExcelFixedColumnVO vo = new OrderExcelFixedColumnVO();
+        FastFieldSetter.setFieldValue(vo, "serialNumber", "1.0");
+        FastFieldSetter.setFieldValue(vo, "level", "3.00");
+        FastFieldSetter.setFieldValue(vo, "usageQuantity", "1,000");
+
+        assertThat(vo.getSerialNumber()).isEqualTo(1L);
+        assertThat(vo.getLevel()).isEqualTo(3);
+        assertThat(vo.getUsageQuantity()).isEqualTo(1000);
+    }
+
+    @Test
+    @DisplayName("基本类型 int/double/boolean 的转换分支")
+    void primitiveTypesConvertFromText() {
+        TypedVo vo = new TypedVo();
+
+        FastFieldSetter.setFieldValue(vo, "count", "7");
+        FastFieldSetter.setFieldValue(vo, "primitiveScore", "1.25");
+        FastFieldSetter.setFieldValue(vo, "primitiveEnabled", "true");
+
+        assertThat(vo.getCount()).isEqualTo(7);
+        assertThat(vo.getPrimitiveScore()).isEqualTo(1.25);
+        assertThat(vo.isPrimitiveEnabled()).isTrue();
+    }
+
+    @Test
+    @DisplayName("基本类型 long 也能收千分位（Integer/Long 之外的那条分支）")
+    void primitiveLongAcceptsThousandSeparator() {
+        TypedVo vo = new TypedVo();
+
+        FastFieldSetter.setFieldValue(vo, "primitiveSerial", "2,500");
+
+        assertThat(vo.getPrimitiveSerial()).isEqualTo(2500L);
+    }
+
+    @Test
+    @DisplayName("真带小数（1.5）填进整数列要明确报错，不静默截断成 1")
+    void decimalIntoIntegerFieldRejected() {
+        OrderExcelFixedColumnVO vo = new OrderExcelFixedColumnVO();
+
+        assertThatThrownBy(() -> FastFieldSetter.setFieldValue(vo, "level", "1.5"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("level")
+                .hasMessageContaining("[1.5]")
+                .hasMessageContaining("不是整数");
+    }
+
+    @Test
+    @DisplayName("非数字文本抛 IllegalArgumentException（400），而不是 NumberFormatException（500）")
+    void nonNumericTextIsIllegalArgument() {
+        OrderExcelFixedColumnVO vo = new OrderExcelFixedColumnVO();
+
+        assertThatThrownBy(() -> FastFieldSetter.setFieldValue(vo, "serialNumber", "abc"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .isNotInstanceOf(NumberFormatException.class)
+                .hasMessageContaining("[abc]")
+                .hasMessageContaining("不是合法的数字");
+        assertThatThrownBy(() -> FastFieldSetter.setFieldValue(vo, "level", "1e3x"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("Double / BigDecimal 的非法文本同样是 IllegalArgumentException")
+    void invalidDecimalTextIsIllegalArgument() {
+        TypedVo vo = new TypedVo();
+
+        assertThatThrownBy(() -> FastFieldSetter.setFieldValue(vo, "score", "3.14x"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("score");
+        assertThatThrownBy(() -> FastFieldSetter.setFieldValue(vo, "amount", "十二"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("amount");
+    }
+
+    @Test
     @DisplayName("空文本转数字是置 null，不是抛 NumberFormatException")
     void blankTextBecomesNull() {
         TypedVo vo = new TypedVo();
@@ -217,6 +293,12 @@ class FastFieldSetterTest {
 
         private Long serial;
 
+        private long primitiveSerial;
+
+        private double primitiveScore;
+
+        private boolean primitiveEnabled;
+
         private java.util.Date legacyDate;
 
         Double getScore() {
@@ -237,6 +319,18 @@ class FastFieldSetterTest {
 
         Long getSerial() {
             return serial;
+        }
+
+        long getPrimitiveSerial() {
+            return primitiveSerial;
+        }
+
+        double getPrimitiveScore() {
+            return primitiveScore;
+        }
+
+        boolean isPrimitiveEnabled() {
+            return primitiveEnabled;
         }
     }
 

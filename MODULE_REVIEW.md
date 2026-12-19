@@ -5371,6 +5371,51 @@ readiness 端点真的可访问且 UP。首跑是红的（注册后第一次检�
 否则改前改后一个样。另外 `"-".split("-")` 的行为不能靠直觉推（Java 的 `split` 会吃掉尾部空串，
 全是分隔符时整个数组为空），写这类解析前先用 jshell 打一行 `length` 比事后 debug 便宜。
 
+### 4.6.52 asura-fastexcel：坏文件报 500、`1.0` 被拒还回 JDK 原话、POI 英文消息端给用户
+
+第一轮把这个模块从"6 个问题让人用不下去"修到能正常导入导出，覆盖率到 405/408。这一轮专挑**失败路径**：
+三条都不是"功能不对"——正常文件导得进、导得出——而是**文件坏掉或某一格填错时，用户看到的提示在骗他**。
+
+1. **截断/损坏/加密的 xlsx 落进兜底变 500**。`ExcelAnalysisException`（里面包着 POI 的
+   `InvalidFormatException`）没有任何 `@ExceptionHandler` 接，一路到 `handleUnexpected`，
+   用户拿到「服务器内部错误，请查看服务端日志」——责任明明在自己的文件，提示却在说服务端坏了，
+   于是既不会想到重传，运维也会去翻不存在的日志。实测把一份正常 xlsx 截到 30%/60%/90%，
+   三种都不 400。现在 `@ExceptionHandler(ExcelAnalysisException.class)` → 400 +
+   「无法解析 Excel 文件：文件可能已损坏、被截断或加了密码保护」。
+2. **`1.0` 填整数列被拒，回的是 JDK 的原话**。Excel 里的数字格被人存成文本时带小数点（`1.0`）
+   或千分位（`1,000`）非常常见。原来直接 `Long.parseLong`，抛的 `NumberFormatException` 继承
+   `IllegalArgumentException`，于是被 `handleBadRequest` 当成"给用户看的消息"原样回显：
+   `For input string: "1.0"`——既没说哪一格，也把 JDK 的内部措辞端给用户，而 `1.0` 本身完全合法。
+   现在统一按 `BigDecimal` 解析：整数值（`1.0`、`1,000`、`1，000`）收下，真带小数（`1.5`）明确拒绝、
+   不静默截断成 1；拒绝时的消息拼成「Excel 第2行 [序号] 列：字段 serialNumber 的值 [abc] 不是合法的数字」。
+3. **POI 的英文内部消息会原样端给用户**。这是修第 1 条时才暴露的：`UnsupportedFileFormatException`、
+   `EmptyFileException` **都继承 `IllegalArgumentException`**，而 `handleBadRequest` 对
+   `IllegalArgumentException` 的策略是"消息原样回显（那是给用户看的）"。于是截断文件回的是
+   `No valid entries or contents found, this is not a valid OOXML (Office Open XML) file`——
+   HTTP 400 对了，消息是 POI 的实现细节。新增 `ExcelImportException extends IllegalArgumentException`
+   作为"我们自己的、给用户看的"错误类型（监听器、controller 前置校验、行校验器全部改用它），
+   处理器只回显这个类型，其余 `IllegalArgumentException` 一律回固定文案、原文只进日志。
+
+顺带两处口径：表头为空的列不再进动态列（原来生成 `动态列[]` 明细，校验报"动态列名称为必填项"，
+用户不知道该改哪列），改为"该列空着就跳过、有数据就报第几行第几列"；整张表没有表头时
+（典型是 txt 改名成 .xlsx，FastExcel 不抛异常、安静读成空表）明确报"第 1 行没有表头"，
+而不是把全部固定列都列成"缺少"；行校验器的错误上限文案从"只显示前 N 行"改成"最多列出 N 行"
+（前者在恰好 N 行错、后面没错了的时候是假话）。
+
+**新增测试**：`FastFieldSetterTest` 18 → 24（`1.0`/`1,000`、`1.5` 拒绝、非法文本是 `IllegalArgumentException`
+而不是 `NumberFormatException`、int/long/double/boolean 四个基本类型分支）、
+`ExcelDataGenericAnalysisEventListenerTest` 9 → 12（无表头、空表头有数据、`1.0` 与 `abc` 的定位）、
+`GlobalExceptionHandlerTest` 4 → 8（`ExcelAnalysisException` → 400、自家异常被包一层仍透出原消息、
+POI 英文消息两条路径都换成固定文案）、`ExcelUploadControllerTest` 7 → 8（`.xls` 后缀放行）、
+`ExcelImportIT` 7 → 9（损坏 xlsx 真返 400、`1.0` 与 `abc` 端到端）。
+最终 80 条单元，行 452/457、分支 133/138、方法 90/92、类 18/18；IT 12 条全绿（无容器）。
+
+**踩坑**：`NumberFormatException`、POI 的 `UnsupportedFileFormatException` 都继承 `IllegalArgumentException`，
+而 Spring 的 `@ExceptionHandler` 按异常类型的**最近匹配**选方法，它们都会命中 `IllegalArgumentException`
+那条"消息原样回显"的 handler。也就是说"把 IAE 当用户错误"这个策略本身太宽：状态码通常是对的，
+但消息可能是 JDK/POI 的原话。这类问题的验证只能看**响应体全文 + HTTP 状态码**，
+`assertThatThrownBy(...).isInstanceOf(IllegalArgumentException.class)` 一路全绿也说明不了什么。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

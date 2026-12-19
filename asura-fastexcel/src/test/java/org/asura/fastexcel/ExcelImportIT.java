@@ -172,6 +172,39 @@ class ExcelImportIT {
     }
 
     @Test
+    @DisplayName("损坏/截断的 xlsx 是 400（文件问题），不是 500（服务端问题）")
+    void corruptedXlsxIsBadRequest() {
+        byte[] truncated = new byte[] {'P', 'K', 3, 4, 0, 0, 0};
+
+        ResponseEntity<Map> response = upload("/api/excel/uploadFullConfigBom", truncated, "broken.xlsx");
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().get("msg").toString()).containsAnyOf("无法解析 Excel 文件", "没有表头");
+    }
+
+    @Test
+    @DisplayName("数字列写 1.0 认作 1；写 abc 报 400 并指出第几行哪一列")
+    void numericCellsAreLenientAndDiagnosable() throws IOException {
+        List<String> head = List.of("序号", "PSS", "FG", "POS", "层级", "零件号", "零件英文名称",
+                "零件中文名称", "用量", "样车编号1");
+
+        byte[] ok = XlsxFixtures.build(head, List.of(
+                List.of("1.0", "050", "2600", "020", "2.0", "6608107027", "TANK", "膨胀水壶", "1,000", "Y")));
+        ResponseEntity<Map> okResponse = upload("/api/excel/uploadFullConfigBom", ok, "ok.xlsx");
+        assertThat(okResponse.getStatusCode().value()).isEqualTo(200);
+        Map fixed = (Map) ((Map) ((List) okResponse.getBody().get("rows")).get(0)).get("fixedColumn");
+        assertThat(fixed.get("serialNumber")).isEqualTo(1);
+        assertThat(fixed.get("usageQuantity")).isEqualTo(1000);
+
+        byte[] bad = XlsxFixtures.build(head, List.of(
+                List.of("abc", "050", "2600", "020", "1", "6608107027", "TANK", "膨胀水壶", "1", "Y")));
+        ResponseEntity<Map> badResponse = upload("/api/excel/uploadFullConfigBom", bad, "bad.xlsx");
+        assertThat(badResponse.getStatusCode().value()).isEqualTo(400);
+        assertThat(badResponse.getBody().get("msg").toString())
+                .contains("第2行").contains("[序号]").contains("[abc]");
+    }
+
+    @Test
     @DisplayName("整改前那两个空壳接口已经不存在")
     void shellEndpointsRemoved() {
         assertThat(rest.getForEntity("/api/excel/hello", Map.class).getStatusCode().value()).isEqualTo(404);

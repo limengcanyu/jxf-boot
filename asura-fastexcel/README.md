@@ -56,6 +56,10 @@ curl -s -F "file=@/tmp/upload_ok.xlsx" http://localhost:8173/api/excel/uploadAnd
 | 缺固定列 | 400 | Excel 缺少必填固定列：阶段 |
 | 行校验失败 | 400 | Excel 数据校验失败：\nExcel 第3行：阶段为必填项，未填写 |
 | 行数超限 | 400 | 数据行超过上限 50000 行，请拆分后分批导入 |
+| 文件损坏/截断/加密 | 400 | 无法解析 Excel 文件：文件可能已损坏、被截断或加了密码保护 |
+| 整张表没有表头 | 400 | Excel 第一个 sheet 的第 1 行没有表头：文件可能是空的，或者不是有效的 xlsx/xls |
+| 数字列写了非数字 | 400 | Excel 第2行 [序号] 列：字段 serialNumber 的值 [abc] 不是合法的数字 |
+| 表头为空但列里有数据 | 400 | Excel 第2行 第5列：表头为空但这一格有数据 [xx]，请补上表头或删掉该列 |
 | 文件超过 32MB | 413 | 上传文件超过大小限制 |
 
 ```bash
@@ -74,6 +78,7 @@ org.asura.fastexcel
 ├── controller/ExportController        双 sheet 导出，响应头在这里定
 ├── dto/ImportResult                   record，(fileName, rowCount, rows)，内嵌 Row<T,D>(rowNum, fixedColumn, dynamicColumns)
 ├── exception/GlobalExceptionHandler   400 / 413 / 404 / 500
+├── exception/ExcelImportException     "用户能自己改"的导入错误（继承 IllegalArgumentException）
 ├── service/ExcelImportService         读流 → listener → 结果，统一 sheet 0 + 表头 1 行
 ├── util/ExcelDataGenericAnalysisEventListener   SAX 逐行回调，产出 ExcelDataVO
 ├── util/FastFieldSetter               按字段名反射赋值（含文本 → 数字的转换）
@@ -128,6 +133,35 @@ BOM 模板里"样车编号"那几列只有 `Y/N` 这样的标记，零件号在�
 
 `HttpUtils.encodeUtf8` 用的是 `%20` 而不是 `+`：`URLEncoder` 把空格编成 `+`，那是 `application/x-www-form-urlencoded` 的规则，放进 `Content-Disposition` 文件名里浏览器会显示成一个加号。
 
+**只有自己的异常类型才回显消息**
+
+`GlobalExceptionHandler` 把 `IllegalArgumentException` 一律当 400 并原样回显消息。问题是 POI 的
+`UnsupportedFileFormatException`、`EmptyFileException` 也继承 `IllegalArgumentException`，
+一个截断的 xlsx 会把 `No valid entries or contents found, this is not a valid OOXML (Office Open XML) file`
+直接端给用户。所以模块内所有"给用户看"的错误统一抛 `ExcelImportException`（`IllegalArgumentException`
+的子类），处理器只回显它，其余一律回固定文案 `无法解析 Excel 文件…`，原始异常只进日志。
+
+**损坏的文件原来报 500**
+
+截断/损坏/加密的 xlsx 会让 FastExcel 抛 `ExcelAnalysisException`（包着 POI 的 `InvalidFormatException`），
+整改前落进兜底分支变成 500「服务器内部错误，请查看服务端日志」——责任在调用方的文件，提示却说服务端坏了。
+现在单独 `@ExceptionHandler(ExcelAnalysisException.class)` → 400。
+
+**数字列要宽容，但拒绝时要说清是哪一格**
+
+Excel 里的数字格被人存成文本时常带小数点或千分位（`1.0`、`1,000`）。原来直接 `Long.parseLong`，
+抛的是 `NumberFormatException`——它继承 `IllegalArgumentException`，于是被当成"给用户看的消息"原样回显，
+用户看到的是 `For input string: "1.0"`：既没说哪一格，也把 JDK 的内部措辞端了出去，而 `1.0` 本身是合法输入。
+现在统一按 `BigDecimal` 解析：
+整数值（含 `1.0`、`1,000`、`1，000`）收下，真带小数（`1.5`）明确拒绝并指出"第几行、哪一列、哪个字段"，
+异常类型是 `ExcelImportException` → 400。
+
+**表头为空的列不再变成 `动态列[]`**
+
+表头为空的列原来也进动态列，明细的列名是空串，校验报 `动态列[]：动态列名称为必填项`——用户根本不知道该改哪列。
+现在空表头列不进动态列，只在"该列有数据"时报 `第 N 行 第 M 列：表头为空但这一格有数据`；
+整张表连表头都没有时（典型是 txt 改名成 .xlsx）报"第 1 行没有表头"，而不是"缺少全部固定列"。
+
 **`FastFieldSetter` 要自己做类型转换**
 
 Excel 取出来的每一格都是字符串，而 `OrderExcelFixedColumnVO` 里 `serialNumber` 是 `Long`、`level`/`usageQuantity` 是 `Integer`。直接 `field.set(target, "1")` 抛 `Can not set java.lang.Integer field ... to java.lang.String`。`batchSetFieldValues` 原来没有这层转换（单个赋值有），单元测试一跑就炸——现在两条路径共用同一个 `coerce()`。
@@ -146,35 +180,47 @@ Excel 取出来的每一格都是字符串，而 `OrderExcelFixedColumnVO` 里 `
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-fastexcel -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test  # 66 条单元
-mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # + 10 条集成
+mvn -B -pl asura-fastexcel -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test  # 80 条单元
+mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # + 12 条集成
 ```
 
-纯单元行覆盖 **405/408 = 99.26%**（jacoco 只看 `src/main`）：剩 3 行不可达，见下方说明。本模块不依赖任何容器。
+纯单元行覆盖 **452/457 = 98.9%**、分支 **133/138 = 96.4%**（jacoco 只看 `src/main`）：剩的 5 行是
+不可达分支，见下方说明。本模块不依赖任何容器。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `ExcelDataGenericAnalysisEventListenerTest` | 9 | 表头分固定列/动态列、缺固定列整份拒掉、表头 null 不炸、固定列按名取、空单元格不生成明细、行号按 Excel 计、超行上限、空行跳过、BOM 模板展开 |
-| `FastFieldSetterTest` | 18 | String/Long/Integer/Double/Boolean/BigDecimal 转换、空文本置 null、基本类型收 null 保留默认值、父类字段、批量赋值、未知字段报错、record final 字段拒绝、缓存清理 |
-| `ExcelUploadControllerTest` | 7 | 两个模板的结果映射、空文件/无文件名/非 Excel 前置拒绝、后缀大小写、IOException 透传 |
+| `ExcelDataGenericAnalysisEventListenerTest` | 12 | 表头分固定列/动态列、缺固定列整份拒掉、**整张表没有表头时的专门提示、空表头列有数据时报"第几行第几列"、`1.0` 认作 1 与 `abc` 的定位提示**、固定列按名取、空单元格不生成明细、行号按 Excel 计、超行上限、空行跳过、BOM 模板展开 |
+| `FastFieldSetterTest` | 24 | String/Long/Integer/Double/Boolean/BigDecimal 转换、**`1.0`/`1,000` 的文本数字、`1.5` 填整数列明确拒绝、非数字抛 IllegalArgumentException 而不是 NumberFormatException**、基本类型 int/long/double/boolean、空文本置 null、基本类型收 null 保留默认值、父类字段、批量赋值、未知字段报错、record final 字段拒绝、缓存清理 |
+| `ExcelUploadControllerTest` | 8 | 两个模板的结果映射、空文件/无文件名/非 Excel 前置拒绝、后缀大小写、**老的 `.xls` 后缀放行**、IOException 透传 |
 | `ExcelImportServiceTest` | 4 | 两个模板读真 xlsx（现场造字节流）、行号、空单元格、缺固定列、取流失败 |
 | `ExcelColumnVoContractTest` | 6 | 四张映射表互逆、字段名都落在索引键集里、getter/setter 往返 |
 | `ExportControllerTest` | 4 | xlsx 正式 MIME、`filename` + `filename*` 双写、两个 sheet 读回、取流/写入失败的分支 |
-| `GlobalExceptionHandlerTest` | 4 | 400/413/404/500 与 `@ResponseStatus` 成对、兜底不回显内部消息 |
+| `GlobalExceptionHandlerTest` | 8 | 400/413/404/500 与 `@ResponseStatus` 成对、**`ExcelAnalysisException` → 400、被包一层的自家异常原样透出、POI 的英文内部消息一律替换成固定文案**、兜底不回显内部消息 |
 | `GenericExcelDataValidatorTest` | 7 | 干净数据放过、单/多字段缺失、动态列必填、错误行数上限、行号顺序、无错不抛 |
 | `FastExcelPropertiesTest` | 3 | 显式值保留、非正数兜底默认 |
 | `SampleDataTest` | 2 | 导出演示的 2+2 行与 biw001~biw004 动态列 |
 | `ImportResultTest` | 1 | `fileName / rowCount / rows` 三层契约 |
 | `AsuraFastexcelApplicationTest` | 1 | `main` 交给 `SpringApplication.run`（mock 静态方法，不起端口） |
-| `ExcelImportIT` | 7 | 正常导入、行号是 Excel 行号、缺固定列、空值校验、BOM 导入、非 Excel、行数超限 |
+| `ExcelImportIT` | 9 | 正常导入、行号是 Excel 行号、缺固定列、空值校验、BOM 导入、非 Excel、行数超限、**损坏 xlsx → 400、`1.0`/`abc` 的宽容与定位** |
 | `ExportIT` | 3 | Content-Type、中文文件名双头、双 sheet 读回并对表头与数据 |
 
-为什么停在 99.26%：`FastFieldSetter` 第 22 行是工具类的隐式默认构造器（全静态方法、从不实例化，JaCoCo 记在类声明行上）；第 185-186 行是 `getFieldValue` 里兜 `IllegalAccessException` 的分支——`initClassFields` 已经 `setAccessible(true)`，成功则 `Field.get` 不会失败，失败时抛的是 `InaccessibleObjectException`（RuntimeException），JDK 17+ 单 classpath 下走不到这两行。
+为什么停在 98.9%：`FastFieldSetter` 的隐式默认构造器（全静态方法、从不实例化，JaCoCo 记在类声明行上）；
+`getFieldValue` / `batchSetFieldValues` 里兜 `IllegalAccessException` 的两处 catch——`initClassFields` 已经
+`setAccessible(true)`，`Field.get` 不会抛它（权限不够时抛的是 `InaccessibleObjectException`，属于 RuntimeException）；
+`initClassFields` / `getField` 里 `clazz == null`、`superClass == null` 的短路侧（正常类都有父类）；
+以及监听器里 `indexNameToColumnIndex.get(indexName) == null` 的那一侧——`validateFixedColumns()` 已经保证
+每个声明的固定列都在表头里找到了列号。这些分支留着是为了防御"VO 声明与表头映射不一致"，不是可达路径。
 
 `ExcelImportIT` 的 xlsx 是现场造的（`XlsxFixtures` 用 FastExcel 写字节流再上传），不放 `src/test/resources` 里的二进制夹具——打开 diff 看不见改了什么，加一列还得找工具重新生成。
 
 ## 8. 踩过的坑
 
+- **POI 的异常也是 `IllegalArgumentException`**：`UnsupportedFileFormatException`、`EmptyFileException` 都继承它，
+  按父类型"原样回显消息"就会把 `No valid entries or contents found, this is not a valid OOXML…` 端给用户。
+  给"我们自己的错误"单独一个类型（`ExcelImportException`），处理器只认它。
+- **`NumberFormatException` 也是 `IllegalArgumentException`**：`Long.parseLong("1.0")` 抛的它会被
+  `handleBadRequest` 当成"给用户看的消息"原样回显（`For input string: "1.0"`），状态码对、消息不能用。
+  改数字解析时不要只看"是不是 IllegalArgumentException"，要想清楚**这条消息是否配得上"给用户看"**。
 - **`surefire` 不跑 `*IT`**：父 POM 里 `<exclude>**/*IT.java</exclude>`，`mvn test` 里集成测试是 0 条，必须 `-Pintegration` 走 failsafe。
 - **导出读回来第一行是数据不是表头**：`headRowNumber(1)` 会跳过表头，想断言动态列名得用 `headRowNumber(0)` 连表头一起读。
 - **`FastExcelFactory.read(...).sheet(0)` 是按索引不是按名字**：模板改了 sheet 顺序就会读错表。这里是刻意的——导入接口约定"第一个 sheet"。

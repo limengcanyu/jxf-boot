@@ -83,11 +83,35 @@ class ExcelDataGenericAnalysisEventListenerTest {
     }
 
     @Test
-    @DisplayName("表头单元格为 null 时当空列名处理，不抛 NPE")
+    @DisplayName("表头为 null 的列不当动态列（列名是空串的明细没法用），列空着就安静跳过")
     void toleratesNullHeadCell() {
         readHead("项目", "阶段", "标识", "备注", null);
 
-        assertThat(listener.getDynamicColumnHeads()).containsExactly(Map.entry(4, ""));
+        assertThat(listener.getDynamicColumnHeads()).isEmpty();
+        listener.invoke(rowOf("p1", "s1", "i1", "r1", ""), contextAt(1));
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).getDynamicColumns()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("表头为空但那一列有数据：明确指出第几列，而不是「动态列[] 名称为必填」")
+    void rejectsDataUnderBlankHead() {
+        readHead("项目", "阶段", "标识", "备注", "");
+
+        assertThatThrownBy(() -> listener.invoke(rowOf("p1", "s1", "i1", "r1", "有值"), contextAt(1)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("第2行")
+                .hasMessageContaining("第5列")
+                .hasMessageContaining("表头为空");
+    }
+
+    @Test
+    @DisplayName("整张表没有表头（比如把 txt 改名成 xlsx）时报「没有表头」，不报「缺少全部固定列」")
+    void rejectsHeadWithoutAnyHeader() {
+        assertThatThrownBy(() -> listener.invokeHeadMap(new HashMap<>(), contextAt(0)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("没有表头")
+                .hasMessageNotContaining("缺少必填固定列");
     }
 
     @Test
@@ -157,6 +181,29 @@ class ExcelDataGenericAnalysisEventListenerTest {
         IllegalStateException boom = new IllegalStateException("格式损坏");
 
         assertThatThrownBy(() -> listener.onException(boom, contextAt(3))).isSameAs(boom);
+    }
+
+    @Test
+    @DisplayName("数字列里写 1.0 认作 1；写 abc 时报第几行哪一列，而不是 500")
+    void numericCellFailuresCarryRowAndColumn() {
+        List<ExcelDataVO<OrderExcelFixedColumnVO, OrderExcelDynamicColumnVO>> bomRows = new ArrayList<>();
+        ExcelDataGenericAnalysisEventListener<OrderExcelFixedColumnVO, OrderExcelDynamicColumnVO> bomListener =
+                new ExcelDataGenericAnalysisEventListener<>(bomRows, new OrderExcelFixedColumnVO(),
+                        new OrderExcelDynamicColumnVO(), 100);
+        bomListener.invokeHeadMap(head("序号", "PSS", "FG", "POS", "层级", "零件号", "零件英文名称",
+                "零件中文名称", "用量", "样车001"), contextAt(0));
+
+        bomListener.invoke(rowOf("1.0", "050", "2600", "020", "2", "6608107027", "EN", "CN", "3.0", "Y"),
+                contextAt(1));
+        assertThat(bomRows).singleElement()
+                .satisfies(row -> assertThat(row.getFixedColumn().getSerialNumber()).isEqualTo(1L));
+
+        assertThatThrownBy(() -> bomListener.invoke(
+                rowOf("abc", "050", "2600", "020", "2", "6608107027", "EN", "CN", "1", "Y"), contextAt(2)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("第3行")
+                .hasMessageContaining("[序号]")
+                .hasMessageContaining("[abc]");
     }
 
     @Test

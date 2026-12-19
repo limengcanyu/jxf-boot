@@ -125,7 +125,7 @@ public class FastFieldSetter {
      * 所以先按字段类型转换一次；已经是目标类型或目标类型不认识的，原值交给反射自己判定。
      */
     private static void write(Object target, Field field, Object value) throws IllegalAccessException {
-        Object converted = coerce(field.getType(), value);
+        Object converted = coerce(field, value);
         if (converted == null && field.getType().isPrimitive()) {
             // 基本类型不收 null，保留默认值 0
             return;
@@ -133,7 +133,8 @@ public class FastFieldSetter {
         field.set(target, converted);
     }
 
-    private static Object coerce(Class<?> type, Object value) {
+    private static Object coerce(Field field, Object value) {
+        Class<?> type = field.getType();
         if (value == null) {
             return null;
         }
@@ -148,21 +149,59 @@ public class FastFieldSetter {
             return null;
         }
         if (type == Long.class || type == long.class) {
-            return Long.parseLong(text);
+            return toLong(field, text);
         }
         if (type == Integer.class || type == int.class) {
-            return Integer.parseInt(text);
+            return toInteger(field, text);
         }
         if (type == Double.class || type == double.class) {
-            return Double.parseDouble(text);
+            return parseDecimal(field, text).doubleValue();
         }
         if (type == Boolean.class || type == boolean.class) {
             return Boolean.parseBoolean(text);
         }
         if (type == BigDecimal.class) {
-            return new BigDecimal(text);
+            return parseDecimal(field, text);
         }
         return value;
+    }
+
+    /**
+     * Excel 里的数字格被人存成文本时会带小数点（{@code "1.0"}）或千分位（{@code "1,000"}），
+     * 直接 {@code Long.parseLong} 会抛 {@code NumberFormatException}——那是个 RuntimeException，
+     * 一路冒到兜底处理器变成 500「服务器内部错误」，用户既不知道是哪一格错了，也不知道该改什么。
+     * 这里统一按 {@link BigDecimal} 解析：整数值（含 1.0）可以收，真带小数（1.5）明确拒绝、不静默截断。
+     */
+    private static Long toLong(Field field, String text) {
+        try {
+            return parseDecimal(field, text).longValueExact();
+        } catch (ArithmeticException e) {
+            throw notIntegral(field, text);
+        }
+    }
+
+    private static Integer toInteger(Field field, String text) {
+        try {
+            return parseDecimal(field, text).intValueExact();
+        } catch (ArithmeticException e) {
+            throw notIntegral(field, text);
+        }
+    }
+
+    private static BigDecimal parseDecimal(Field field, String text) {
+        // 中文逗号也去掉：从中文 Excel 复制出来的数字常带"1，000"
+        String cleaned = text.replace(",", "").replace("，", "");
+        try {
+            return new BigDecimal(cleaned);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "字段 " + field.getName() + " 的值 [" + text + "] 不是合法的数字", e);
+        }
+    }
+
+    private static IllegalArgumentException notIntegral(Field field, String text) {
+        return new IllegalArgumentException(
+                "字段 " + field.getName() + " 的值 [" + text + "] 不是整数或超出范围（小数不能填进整数列）");
     }
 
     /**

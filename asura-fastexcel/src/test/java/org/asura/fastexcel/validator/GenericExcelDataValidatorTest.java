@@ -140,7 +140,7 @@ class GenericExcelDataValidatorTest {
         assertThatThrownBy(() -> validator.validateAndThrow(rows))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("Excel 第2行")
-                .hasMessageContaining("只显示前 3 行");
+                .hasMessageContaining("最多列出 3 行");
     }
 
     @Test

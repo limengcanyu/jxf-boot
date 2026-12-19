@@ -305,8 +305,15 @@
   覆盖 4 行防御代码换来偶发红灯不划算。另一条值得保留的单测手法：`main` 里那个 JRE 兜底分支会执行
   `System.exit(1)`，不能测；能测的是另一半——用 `mockStatic(SpringApplication.class)` 钉住
   "探到 JDK 之后确实调了 `SpringApplication.run(主类, args)`"，然后断言传进去的参数和类都对。
-- `asura-fastexcel`：已整改完成，66 条纯单元（行覆盖 405/408 = 99.26%，3 行不可达）+ 10 条集成
-  （`ExcelImportIT` 7 + `ExportIT` 3），可作为**"文件进、文件出"端到端**的参考样例。关键点：
+- `asura-fastexcel`：已整改完成（第二轮，1.3.0），80 条纯单元（行覆盖 452/457 = 98.9%、分支 133/138 = 96.4%，
+  剩 5 行是不可达防御分支）+ 12 条集成（`ExcelImportIT` 9 + `ExportIT` 3）。第二轮补的是**"文件坏/格错"时的语义**：
+  ①截断/损坏的 xlsx 原来落进兜底变 500「服务器内部错误」，现在 `ExcelAnalysisException` 单独接住 → 400；
+  ②`Long.parseLong("1.0")` 抛的 `NumberFormatException` 被当成"给用户看的消息"原样回显
+  （`For input string: "1.0"`），既不说哪一格又泄露 JDK 措辞——现在按 `BigDecimal` 解析，
+  收 `1.0`/`1,000`、拒 `1.5`，报错带"第几行 [列头] 字段名 值"；③POI 的 `UnsupportedFileFormatException`
+  也继承 `IllegalArgumentException`，按父类型回显会把英文 OOXML 内部消息端给用户，所以新增
+  `ExcelImportException` 只让自家错误回显；④表头为空的列不再生成 `动态列[]` 明细，有数据时直接报列号。
+  可作为**"文件进、文件出"端到端**的参考样例。关键点：
   ①宽表拆窄表的核心是监听器——"表头缺固定列整份拒掉"和"空单元格不生成明细"这两条必须单独钉住，
   前者漏了每行该字段都是空、用户以为导入成功，后者漏了每行挂一串 null 明细、行数翻几倍；
   ②监听器的 `AnalysisContext` 可以直接 `mock`，`ReadRowHolder` 用真实构造器 `new ReadRowHolder(rowIndex,

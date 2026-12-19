@@ -2,6 +2,7 @@ package org.asura.fastexcel.controller;
 
 import lombok.extern.slf4j.Slf4j;
 import org.asura.fastexcel.dto.ImportResult;
+import org.asura.fastexcel.exception.ExcelImportException;
 import org.asura.fastexcel.service.ExcelImportService;
 import org.asura.fastexcel.validator.GenericExcelDataValidator;
 import org.asura.fastexcel.vo.ExcelDataVO;
@@ -71,15 +72,15 @@ public class ExcelUploadController {
      */
     private void checkFile(MultipartFile file) {
         if (file == null || file.isEmpty()) {
-            throw new IllegalArgumentException("上传的文件不能为空");
+            throw new ExcelImportException("上传的文件不能为空");
         }
         String fileName = file.getOriginalFilename();
         if (fileName == null) {
-            throw new IllegalArgumentException("上传的文件没有文件名");
+            throw new ExcelImportException("上传的文件没有文件名");
         }
         String lower = fileName.toLowerCase(Locale.ROOT);
         if (!lower.endsWith(".xlsx") && !lower.endsWith(".xls")) {
-            throw new IllegalArgumentException("仅支持 Excel 文件（.xls / .xlsx），收到的是：" + fileName);
+            throw new ExcelImportException("仅支持 Excel 文件（.xls / .xlsx），收到的是：" + fileName);
         }
         log.debug("收到导入文件 {}，{} 字节", fileName, file.getSize());
     }

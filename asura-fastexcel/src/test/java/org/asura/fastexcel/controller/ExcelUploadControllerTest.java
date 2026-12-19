@@ -136,6 +136,16 @@ class ExcelUploadControllerTest {
     }
 
     @Test
+    @DisplayName("老的 .xls 后缀也放行，只有两个后缀都不匹配才拒")
+    void acceptsLegacyXlsExtension() throws IOException {
+        MockMultipartFile file = file("legacy.XLS");
+
+        controller.uploadAndParseExcel(file);
+
+        verify(importService).importDynamic(file);
+    }
+
+    @Test
     @DisplayName("解析阶段的 IOException 不吞，交给全局异常处理")
     void propagatesIoException() throws IOException {
         MockMultipartFile file = file("demo.xlsx");
