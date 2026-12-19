@@ -31,7 +31,7 @@ src/main/resources/application.yml
 
 ```bash
 mvn -B -pl asura-custom-starter-test -am -DskipTests clean package
-java -jar asura-custom-starter-test/target/asura-custom-starter-test-1.3.0.jar
+java -jar asura-custom-starter-test/target/asura-custom-starter-test-1.4.0-SNAPSHOT.jar
 ```
 
 实测启动 `2.727 seconds`，`Tomcat started on port 8092 (http)`。

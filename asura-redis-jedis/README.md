@@ -20,7 +20,7 @@ docker run -d --name asura-redis -p 16379:6379 redis:7-alpine
 ```bash
 mvn -pl asura-redis-jedis -am clean package -DskipTests=true
 REDIS_HOST=127.0.0.1 REDIS_PORT=16379 \
-java -jar asura-redis-jedis/target/asura-redis-jedis-1.3.0.jar
+java -jar asura-redis-jedis/target/asura-redis-jedis-1.4.0-SNAPSHOT.jar
 ```
 
 端口 8133。

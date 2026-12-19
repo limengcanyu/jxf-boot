@@ -7994,7 +7994,7 @@ mvn -B versions:set -DnewVersion=1.2.0 -DgenerateBackupPoms=false
 **保留不改的 5 处**：4.20~4.23 节里的 `1.2.0-SNAPSHOT` 是当时的叙述（历史记录）。
 
 > 一个操作坑：批量替换 `-1.2.0-SNAPSHOT` 时，4.20 节"60 个 md 里 87 处改为
-> `xxx-1.2.0-SNAPSHOT.jar`"这行也被命中，改成了 `xxx-1.3.0.jar`，
+> `xxx-1.2.0-SNAPSHOT.jar`"这行也被命中，改成了 `xxx-1.4.0-SNAPSHOT.jar`，
 > 与原文矛盾。已按原文改回。**批量替换后必须回读历史叙述段落**，
 > 4.20 记过"漏 classifier"，这次是反向的坑——历史记录里的旧版本号本身就该留着。
 
@@ -8012,7 +8012,7 @@ mvn -B versions:set -DnewVersion=1.2.0 -DgenerateBackupPoms=false
 
 - tag：`v1.2.0`（annotated，说明包含 CI 三个修复与 bom 拆环的摘要）。
 - 推 tag 后 CI 会跟着跑一次全量 `verify`。
-- 后续开发从 `1.3.0-SNAPSHOT` 起，文档产物名同步改为 `-1.3.0.jar`（60 个文件 76 处）。
+- 后续开发从 `1.3.0-SNAPSHOT` 起，文档产物名同步改为 `-1.4.0-SNAPSHOT.jar`（60 个文件 76 处）。
 
 ### 4.25 接上覆盖率：从"跑过 909 条"到"覆盖了多少"（已完成）
 
@@ -8532,6 +8532,8 @@ mvn -B versions:set -DnewVersion=1.3.0 -DgenerateBackupPoms=false
 - tag：`v1.3.0`（annotated），说明写本版三件事（语义审计、H2 清零、example 拆分）。
 - 推 tag 后 CI 会跟着跑一次全量 `verify`（`structure` + `full` 两个 job）。
 - 版本号停在 `1.3.0`，不在 tag 之上直接提交；下一轮开发开始时再切 `1.4.0-SNAPSHOT`。
+- **已执行**：tag 推送后切到 `1.4.0-SNAPSHOT`（75 个 pom），59 个 md 里产物名同步改为
+  `-1.4.0-SNAPSHOT.jar`，本节表格里的 `-1.3.0.jar` 是当时的验证记录，保留不改。
 
 ### 4.43 asura-mybatis-plus-druid-multi-datasource：16.03% → 99.76%（已完成）
 
