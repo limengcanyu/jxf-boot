@@ -1,0 +1,201 @@
+package org.asura.consul;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.asura.consul.controller.ConfigController;
+import org.asura.test.Wait;
+import org.asura.test.container.AbstractConsulIntegrationTest;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Consul 配置中心与服务发现的端到端验证。
+ *
+ * <p>顺序有意义：前三条只读，最后一条会改 KV 再改回去。</p>
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class AsuraConsulIT extends AbstractConsulIntegrationTest {
+
+    private static final String KV_PATH = "config/asura-consul/data";
+
+    private static final String BASE_CONFIG = """
+            app:
+              name: from-consul
+              env: prod""";
+
+    private static final String CHANGED_CONFIG = """
+            app:
+              name: hot-reloaded
+              env: staging""";
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /**
+     * 必须在 Spring 上下文启动前把 KV 写好，否则 {@code spring.config.import} 读到的就是空。
+     * 静态块比 {@code @BeforeAll} 更早，是唯一可靠的时机。
+     */
+    static {
+        if (isDockerAvailable()) {
+            putKv(KV_PATH, BASE_CONFIG);
+        }
+    }
+
+    @LocalServerPort
+    private int port;
+
+    private ConfigController.ConfigView currentConfig() throws IOException {
+        String json = get("http://localhost:" + port + "/config");
+        return MAPPER.readValue(json, ConfigController.ConfigView.class);
+    }
+
+    @Test
+    @Order(1)
+    @DisplayName("配置来自 Consul，不是本地默认值")
+    void configComesFromConsul() throws IOException {
+        ConfigController.ConfigView view = currentConfig();
+
+        assertThat(view.appName()).isEqualTo("from-consul");
+        assertThat(view.env()).isEqualTo("prod");
+    }
+
+    @Test
+    @Order(2)
+    @DisplayName("服务注册到 Consul，端口与当前实例一致")
+    void serviceIsRegistered() throws IOException {
+        String body = get(consulHttpUrl() + "/v1/catalog/service/asura-consul");
+        List<Map<String, Object>> services = MAPPER.readValue(body, new TypeReference<>() {
+        });
+
+        assertThat(services).anySatisfy(service -> {
+            assertThat(service.get("ServiceName")).isEqualTo("asura-consul");
+            assertThat(service.get("ServicePort")).isEqualTo(port);
+        });
+    }
+
+    @Test
+    @Order(2)
+    @DisplayName("能被服务发现选中：Consul 里的健康检查是 passing，而不只是 catalog 里有条目")
+    void instanceIsPassingTheHealthCheck() throws IOException {
+        String raw = get(consulHttpUrl() + "/v1/health/service/asura-consul");
+        List<Map<String, Object>> entries = MAPPER.readValue(raw, new TypeReference<>() {
+        });
+
+        assertThat(entries)
+                .as("注册成功不等于能被发现：健康检查不 passing 时，客户端按 passing 过滤就查不到这个实例。原始：" + raw)
+                .anySatisfy(entry -> {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> service = (Map<String, Object>) entry.get("Service");
+                    @SuppressWarnings("unchecked")
+                    List<Map<String, Object>> checks = (List<Map<String, Object>>) entry.get("Checks");
+                    assertThat(service.get("Service")).isEqualTo("asura-consul");
+                    assertThat(checks).anySatisfy(check ->
+                            assertThat(check.get("Status")).isEqualTo("passing"));
+                });
+
+        // 检查打的是 /actuator/health/readiness，这里验证这个分组真的存在且 UP：
+        // 探针分组没打开时它是 404，注册上去的检查永远失败，实例永远 critical，等于静默下线。
+        // 不能拿 /actuator/health 当检查目标——它聚合了 consul 自己的健康指标（默认不展示 component，
+        // 但状态算进去了），Consul 一抖动所有实例同时 DOWN，等于自己把自己摘出发现列表。
+        assertThat(get("http://localhost:" + port + "/actuator/health/readiness"))
+                .as("readiness 分组必须可用")
+                .contains("\"status\":\"UP\"");
+
+        // 健康检查间隔 10s，注册后第一次检查要等一会儿才出结果，不能拿"刚注册的那一瞬间"当结论
+        try {
+            Wait.until(() -> !passingInstances().isEmpty(), Duration.ofSeconds(40),
+                    "40 秒内健康检查仍未 passing");
+        } catch (AssertionError e) {
+            throw new AssertionError("按 passing 过滤拿不到实例，Consul 原始数据：" + get(consulHttpUrl() + "/v1/health/service/asura-consul"), e);
+        }
+    }
+
+    @Test
+    @Order(3)
+    @DisplayName("健康检查是 UP")
+    void healthIsUp() throws IOException {
+        assertThat(get("http://localhost:" + port + "/actuator/health")).contains("\"status\":\"UP\"");
+    }
+
+    @Test
+    @Order(4)
+    @DisplayName("改 Consul KV 后无需重启，@RefreshScope 的 Bean 自动重建")
+    void configReloadsAfterKvChange() throws IOException {
+        assertThat(currentConfig().appName()).isEqualTo("from-consul");
+
+        putKv(KV_PATH, CHANGED_CONFIG);
+
+        Wait.until(() -> "hot-reloaded".equals(readAppNameQuietly()),
+                Duration.ofSeconds(30),
+                "KV 变更后 30 秒内配置没有刷新");
+
+        assertThat(currentConfig().env()).isEqualTo("staging");
+
+        putKv(KV_PATH, BASE_CONFIG);
+    }
+
+    private List<Map<String, Object>> passingInstances() {
+        try {
+            return MAPPER.readValue(get(consulHttpUrl() + "/v1/health/service/asura-consul?passing=true"),
+                    new TypeReference<>() {
+                    });
+        } catch (IOException e) {
+            return List.of();
+        }
+    }
+
+    private String readAppNameQuietly() {
+        try {
+            return currentConfig().appName();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static void putKv(String path, String yaml) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(consulHttpUrl() + "/v1/kv/" + path))
+                    .PUT(HttpRequest.BodyPublishers.ofString(yaml))
+                    .build();
+            HttpResponse<String> response = HttpClient.newHttpClient()
+                    .send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                throw new IllegalStateException("写 Consul KV 失败：" + response.statusCode() + " " + response.body());
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("写 Consul KV 失败", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("写 Consul KV 被中断", e);
+        }
+    }
+
+    private static String get(String url) throws IOException {
+        try {
+            HttpResponse<String> response = HttpClient.newHttpClient()
+                    .send(HttpRequest.newBuilder(URI.create(url)).GET().build(),
+                            HttpResponse.BodyHandlers.ofString());
+            return response.body();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("请求被中断：" + url, e);
+        }
+    }
+
+}

@@ -1,9 +1,17 @@
-
 server:
   port: 8091
 
 spring:
   data:
     redis:
-      host: 127.0.0.1
-      port: 6379
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      # 连接与命令超时：Redis 抖动时必须快速失败，不能让请求线程一直挂着
+      timeout: 2s
+      connect-timeout: 2s
+      lettuce:
+        pool:
+          max-active: 16
+          max-idle: 8
+          min-idle: 2
+          max-wait: 1s

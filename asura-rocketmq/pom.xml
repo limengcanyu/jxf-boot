@@ -1,29 +1,44 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
-	<modelVersion>4.0.0</modelVersion>
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
 
-	<parent>
-		<groupId>io.github.jiangxingfeng</groupId>
-		<artifactId>asura-boot</artifactId>
-		<version>1.0.0-SNAPSHOT</version>
-	</parent>
+    <parent>
+        <groupId>io.github.jiangxingfeng</groupId>
+        <artifactId>asura-boot</artifactId>
+        <version>1.4.0-SNAPSHOT</version>
+    </parent>
 
-	<artifactId>asura-rocketmq</artifactId>
+    <artifactId>asura-rocketmq</artifactId>
+    <description>RocketMQ 消息：按运单顺序发送与顺序消费、tag 过滤、延迟消息</description>
 
-	<dependencies>
-		<dependency>
-			<groupId>org.asura.webmvc.deps</groupId>
-			<artifactId>asura-webmvc-deps</artifactId>
-			<version>${project.version}</version>
-			<type>pom</type>
-		</dependency>
+    <dependencies>
+        <dependency>
+            <groupId>org.asura.webmvc.deps</groupId>
+            <artifactId>asura-webmvc-deps</artifactId>
+            <version>${project.version}</version>
+            <type>pom</type>
+        </dependency>
 
-		<dependency>
-			<groupId>org.apache.rocketmq</groupId>
-			<artifactId>rocketmq-client</artifactId>
-			<version>4.5.0</version>
-		</dependency>
-	</dependencies>
+        <!-- 直接用官方客户端自己装配。rocketmq-spring-boot-starter 2.x 的自动配置还是
+             spring.factories 写法，Boot 4 不加载，用它反而要手工 @Import -->
+        <dependency>
+            <groupId>org.apache.rocketmq</groupId>
+            <artifactId>rocketmq-client</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>io.github.jiangxingfeng</groupId>
+            <artifactId>asura-test</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
 
 </project>

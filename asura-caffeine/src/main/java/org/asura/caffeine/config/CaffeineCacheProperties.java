@@ -1,65 +1,36 @@
 package org.asura.caffeine.config;
 
-import lombok.Data;
-import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.stereotype.Component;
-
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
+import lombok.Getter;
+import lombok.Setter;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
 /**
- * 读取yml中caffeine配置的属性类
- * 配置前缀：caffeine.cache
+ * 每个缓存空间独立策略。
+ *
+ * <p>时间用 {@link Duration}，Boot 直接支持 {@code 1m} / {@code 60s} / {@code 24h} 这种写法，
+ * 不用自己写字符串解析器，也不会因为单位不一致算错过期时间。
+ *
+ * <p>这里不再标 {@code @Component}：配置类一律由 {@link CaffeineCacheConfig} 上的
+ * {@code @EnableConfigurationProperties} 显式引入。用 {@code @Component} + 组件扫描的写法看着省事，
+ * 但它把"这个类是不是 bean"藏进了包扫描路径里，换个启动类或加了扫描限制就悄悄失效。
  */
-@Component
+@Getter
+@Setter
 @ConfigurationProperties(prefix = "caffeine.cache")
-@Data
 public class CaffeineCacheProperties {
-    private Map<String, CaffeineCacheProperties.CacheConfig> configs;
-    private Map<String, CacheRule> caches;
 
-    @Data
-    public static class CacheConfig {
-        private Long maximumSize;        // 最大容量
-        private Integer expireAfterWrite;// 写入后过期(分钟)
-        private Integer expireAfterAccess;// 访问后过期(分钟)
-        private Boolean recordStats = false;// 是否开启统计
-    }
+    private Map<String, CacheSpec> configs = new LinkedHashMap<>();
 
-    @Data
-    public static class CacheRule {
-        private Integer maximumSize;
-        private String expireAfterWrite;
-        private String expireAfterAccess;
-        private String refreshAfterWrite;
-        private Boolean recordStats = false;
-
-        // 解析时间字符串为Duration（支持s/m/h/d）
-        public Duration getExpireAfterWriteDuration() {
-            return parseDuration(expireAfterWrite);
-        }
-
-        public Duration getExpireAfterAccessDuration() {
-            return parseDuration(expireAfterAccess);
-        }
-
-        public Duration getRefreshAfterWriteDuration() {
-            return parseDuration(refreshAfterWrite);
-        }
-
-        private Duration parseDuration(String durationStr) {
-            if (durationStr == null || durationStr.isBlank()) {
-                return null;
-            }
-            char unit = durationStr.charAt(durationStr.length() - 1);
-            long value = Long.parseLong(durationStr.substring(0, durationStr.length() - 1));
-            return switch (unit) {
-                case 's' -> Duration.ofSeconds(value);
-                case 'm' -> Duration.ofMinutes(value);
-                case 'h' -> Duration.ofHours(value);
-                case 'd' -> Duration.ofDays(value);
-                default -> throw new IllegalArgumentException("不支持的时间单位：" + unit);
-            };
-        }
+    @Getter
+    @Setter
+    public static class CacheSpec {
+        private long maximumSize = 10_000;
+        private Duration expireAfterWrite;
+        private Duration expireAfterAccess;
+        private boolean recordStats = true;
     }
 }

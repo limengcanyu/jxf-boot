@@ -1,26 +1,37 @@
 server:
-  port: 8080
+  port: 8098
 
 spring:
   application:
     name: asura-flowable
-  datasource:
-    url: jdbc:h2:mem:flowable;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
-    username: sa
-    password:
-    driver-class-name: org.h2.Driver
-  h2:
-    console:
-      enabled: true
-      path: /h2-console
+  profiles:
+    # 默认走 dev（本机真实 MySQL），线上用 --spring.profiles.active=prod 并把数据源指向真实库
+    default: dev
 
 flowable:
+  # 示例库自动建表；生产环境应改成 false，用 Flyway/Liquibase 管 schema
   database-schema-update: true
+  # 示例里没有异步节点，关掉执行器省资源，也让测试完全同步、不用 sleep 等作业
   async-executor-activate: false
+  # 只要流程引擎，IDM 用户体系和应用引擎用不上
   idm:
     enabled: false
+  app:
+    enabled: false
+  # 自动部署 classpath*:/processes/ 下的 *.bpmn20.xml / *.bpmn（Flowable 的默认扫描位置，
+  # 不要手写 process-definition-location-prefix，写成 classpath:/processes/ 会拼出
+  # processes/.bpmn20.xml 这种不存在的路径，启动直接失败）
+  check-process-definitions: true
+
+asura:
+  flowable:
+    diagram:
+      # 生成流程图用的字体，需要支持中文；不存在时自动回退
+      font-family: 宋体
+      fallback-font-family: SansSerif
+      scale-factor: 1.0
 
 logging:
   level:
-    org.flowable: INFO
+    org.flowable: WARN
     org.asura.flowable: DEBUG

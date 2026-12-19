@@ -1,0 +1,24 @@
+server:
+  port: 8103
+
+spring:
+  application:
+    name: asura-sse
+  mvc:
+    problemdetails:
+      enabled: true
+
+sse:
+  # 单条连接的最长存活时间，到点由容器关闭，浏览器自动重连
+  timeout: 5m
+  # 心跳间隔：必须小于 Nginx 的 proxy_read_timeout（默认 60s），否则中间层先把连接掐了
+  heartbeat-interval: 15s
+  # 断线重连补发的缓冲深度：超出这个范围的事件补不回来，只能让客户端全量刷新
+  replay-buffer-size: 100
+  # 允许跨域的前端来源，多个用逗号分隔；演示用 *，生产必须写具体域名
+  allowed-origins: "*"
+
+logging:
+  level:
+    root: INFO
+    org.asura.sse: INFO

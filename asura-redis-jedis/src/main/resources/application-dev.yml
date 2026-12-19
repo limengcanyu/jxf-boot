@@ -1,0 +1,6 @@
+# dev 环境用本地 Redis；容器或其他机器通过 REDIS_HOST / REDIS_PORT 覆盖
+spring:
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}

@@ -6,7 +6,7 @@
     <parent>
         <groupId>io.github.jiangxingfeng</groupId>
         <artifactId>asura-boot</artifactId>
-        <version>1.0.0-SNAPSHOT</version>
+        <version>1.4.0-SNAPSHOT</version>
     </parent>
 
     <artifactId>asura-fastexcel</artifactId>
@@ -22,7 +22,6 @@
         <dependency>
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-            <version>2.5.0</version> <!-- 稳定版本，与 Spring Boot 版本兼容 -->
         </dependency>
 
         <dependency>
@@ -30,10 +29,36 @@
             <artifactId>fastexcel</artifactId>
         </dependency>
 
+        <!-- 校验 VO 上的 @NotBlank/@NotNull。原来是靠 asura-common 传递带进来的，
+             自己 pom 里看不见——哪天 common 把它摘了，这个模块会在运行时才炸 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+
         <dependency>
             <groupId>io.github.jiangxingfeng</groupId>
             <artifactId>asura-common</artifactId>
             <version>${project.version}</version>
+        </dependency>
+
+        <!-- 编译期生成 spring-configuration-metadata.json，让 asura.fastexcel.* 在 IDE 里有提示 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-configuration-processor</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <!-- TestRestTemplate 在 Boot 4 是独立模块，且依赖 spring-boot-restclient 的 RestTemplateBuilder -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-restclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 
@@ -42,6 +67,27 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <!-- 父 POM 已声明 annotationProcessorPaths（只含 lombok）。一旦声明，
+                 classpath 上的 processor 不再自动发现，必须在这里追加；
+                 而且是整份覆盖，lombok 也要自己再写一遍，否则 @Data 全部失效。 -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.projectlombok</groupId>
+                            <artifactId>lombok</artifactId>
+                            <version>1.18.48</version>
+                        </path>
+                        <path>
+                            <groupId>org.springframework.boot</groupId>
+                            <artifactId>spring-boot-configuration-processor</artifactId>
+                            <version>${spring-boot.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
+                </configuration>
             </plugin>
         </plugins>
     </build>

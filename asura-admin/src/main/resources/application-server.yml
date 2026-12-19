@@ -1,0 +1,16 @@
+server:
+  port: 8158
+
+spring:
+  security:
+    user:
+      # 控制台的登录账号。改成环境变量再上线，别把默认值带到生产。
+      name: ${ADMIN_USER:admin}
+      password: ${ADMIN_PASSWORD:asura}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # 监控端自己只需要健康与信息；它给别人看的端点是从被监控端转发的
+        include: health,info

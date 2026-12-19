@@ -1,23 +1,57 @@
 server:
-  port: 8080
+  port: 8141
   servlet:
     context-path: /api
 
 spring:
   application:
     name: asura-restful
+  servlet:
+    multipart:
+      # 单文件 10MB / 整请求 100MB，与文件上传示例的口径一致
+      max-file-size: 10MB
+      max-request-size: 100MB
   jackson:
+    # 只对 java.util.Date 生效；LocalDateTime 的格式化靠 DTO 上的 @JsonFormat
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai
-    serialization:
-      write-dates-as-timestamps: false
+    # 原来这里写 serialization.write-dates-as-timestamps: false。
+    # Jackson 3 的 SerializationFeature 里已经没有这个常量了（日期配置移到 DateTimeFeature），
+    # 留着会在启动时炸在 jacksonJsonFactory 上：No enum constant
+    # tools.jackson.databind.SerializationFeature.write-dates-as-timestamps。
+    # Jackson 3 默认就不把日期写成时间戳，这一行直接不要。
 
-knife4j:
-  enable: true
-  setting:
-    language: zh_cn
-  cors:
-    enable: true
+file:
+  # 上传目录：默认落系统临时目录，部署时用 FILE_UPLOAD_DIR 覆盖
+  upload-dir: ${FILE_UPLOAD_DIR:${java.io.tmpdir}/asura-uploads}
+
+asura:
+  restful:
+    # 项目版本：package 时由 Maven 资源过滤注入 @project.version@，不要写死。
+    # 好处是落版只改 pom，/health 与 OpenAPI 文档自动跟着变。
+    version: @project.version@
+    # 生产必须收紧到具体域名
+    cors:
+      allowed-origins: "*"
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # 只暴露健康检查，别把 env/beans/heapdump 也放出去
+        include: health,info
+  endpoint:
+    health:
+      # 不对匿名请求暴露磁盘路径等细节
+      show-details: never
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
 
 logging:
   level:

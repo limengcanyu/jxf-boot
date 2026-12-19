@@ -1,55 +1,93 @@
-
 # Asura Boot 项目上下文（新会话快速参考）
 
 ## 项目基础信息
-- **项目名称**: asura-boot
-- **父POM**: Spring Boot 3.5.14
-- **Java版本**: 25
-- **模块数量**: 80+
+
+- **仓库 / 项目名**：`jxf-boot`（对外 artifact 前缀 `asura-`，根 POM `artifactId` 为 `asura-boot`）
+- **分支**：`spring-boot-4.x`
+- **父 POM**：Spring Boot **4.2.0**（Spring Framework 7）
+- **Java**：25；Maven 3.9+
+- **版本**：`1.4.0-SNAPSHOT`（上一版发布为 tag `v1.3.0`）
+- **模块数**：74 个子模块（根 POM 里 74 个 `<module>`，含 `asura-bom`），全仓共 75 个 `pom.xml`
+- **定位**：多模块示例仓库，一个技术点一个模块；多数是可独立启动的应用（各占一个端口），少数是纯库或依赖聚合包
 
 ## 核心依赖管理模块
-- `asura-bom`: 统一管理所有依赖版本
-- `asura-webmvc-deps`: Spring WebMVC 依赖聚合
-- `asura-webflux-deps`: Spring WebFlux 依赖聚合
-- `asura-mybatis-plus-deps`: MyBatis-Plus 依赖聚合
-- `asura-common`: 公共工具类
+
+- `asura-bom`：对外发布的版本清单，继承根 POM，不被根 POM `import`
+- `asura-webmvc-deps` / `asura-webflux-deps` / `asura-mybatis-plus-deps`：依赖聚合（`pom` 打包）
+- `asura-common`：全仓共用工具与约定
+- `asura-test`：共享测试基类，`Abstract*IntegrationTest` 在这里，容器配置也从这里来
+- `asura-custom-starter` / `asura-custom-starter-test`：自定义 starter 的写法样例（含 `imports` 注册校验）
 
 ## 模块分类概览
-- **数据库**: asura-jpa, asura-mybatis-plus, asura-jooq
-- **NoSQL**: asura-mongodb, asura-elasticsearch, asura-cassandra
-- **消息队列**: asura-rabbitmq, asura-kafka, asura-rocketmq
-- **缓存**: asura-redis, asura-redisson, asura-caffeine
-- **安全**: asura-security, asura-jwt
-- **监控**: asura-actuator, asura-prometheus, asura-skywalking
-- **工作流**: asura-activiti, asura-flowable, asura-liteflow
-- **定时任务**: asura-quartz, asura-xxl-job
-- **高性能**: asura-netty, asura-disruptor
-- **限流熔断**: asura-sentinel, asura-resilience4j
-- **AI**: asura-ai, asura-ai-alibaba
+
+完整表格（含每个模块的端口与依赖）见 `ARCHITECTURE.md` 第 2 节，这里只给分组：
+
+- **依赖与构建**：`asura-bom`、`asura-webmvc-deps`、`asura-webflux-deps`、`asura-mybatis-plus-deps`
+- **公共基础**：`asura-common`、`asura-basic`、`asura-configuration-processor`、`asura-auto-configuration`、`asura-custom-starter`、`asura-custom-starter-test`、`asura-test`
+- **Web 与接口层**：`asura-restful`、`asura-knife4j`、`asura-http-client`、`asura-sse`、`asura-ssl`、`asura-i18n`、`asura-jackson`、`asura-webflux`、`asura-graphql`
+- **数据访问与 ORM**：`asura-database-samples`、`asura-mybatis-plus`、`asura-mybatis-plus-druid-dynamic-datasource`、`asura-mybatis-plus-druid-multi-datasource`、`asura-mybatis-plus-sharding-jdbc`、`asura-shardingsphere`、`asura-postgresql`、`asura-multi-datasource-transaction`、`asura-flaw`（反面教材，故意留错例）、`asura-ddd-structure`、`asura-modulith-structure`、`asura-batch`
+- **NoSQL**：`asura-mongodb`、`asura-elasticsearch`、`asura-neo4j`
+- **缓存与分布式**：`asura-redis`、`asura-redis-jedis`、`asura-redis-reactive`、`asura-redisson`、`asura-redisson-interface`、`asura-caffeine`、`asura-hazelcast`
+- **消息队列**：`asura-kafka`（含 Streams）、`asura-rocketmq`、`asura-pulsar`、`asura-rabbitmq`
+- **工作流与调度**：`asura-flowable`、`asura-camunda`、`asura-liteflow`、`asura-statemachine`、`asura-schedule`、`asura-temporal`
+- **安全**：`asura-security`、`asura-jwt`
+- **可观测性**：`asura-admin`、`asura-monitor`、`asura-log`、`asura-logstash`、`asura-skywalking`、`asura-arthas`
+- **容错与限流**：`asura-resilience`
+- **并发与高性能**：`asura-netty`、`asura-disruptor`、`asura-async`、`asura-completablefuture`、`asura-code-executor`
+- **工具与数据处理**：`asura-guava`、`asura-hutool`、`asura-tree`、`asura-fastexcel`
+- **AI 集成**：`asura-ai`、`asura-ai-alibaba`
+- **部署与运维**：`asura-deploy`
+- **其它**：`asura-consul`
 
 ## 关键路径
-- 父POM: `asura-boot/pom.xml`
-- BOM: `asura-bom/pom.xml`
-- 架构文档: `ARCHITECTURE.md`
 
-## 使用方式
-所有业务模块继承父POM即可获得公共依赖：
+- 父 POM：`pom.xml`
+- BOM：`asura-bom/pom.xml`
+- 架构与端口表：`ARCHITECTURE.md`
+- 逐模块整改记录（改了什么、为什么、实测结果）：`MODULE_REVIEW.md`
+- 测试范式与各模块测试现状：`TESTING.md`
+
+## 引用父 POM 的写法
+
 ```xml
 <parent>
     <groupId>io.github.jiangxingfeng</groupId>
     <artifactId>asura-boot</artifactId>
-    <version>1.0.0-SNAPSHOT</version>
+    <version>1.4.0-SNAPSHOT</version>
 </parent>
 ```
 
 ## 快速命令
+
 ```bash
-# 编译项目
-mvn clean compile
+# 全仓编译 + 三项结构检查（不跑测试）
+mvn -B -DskipTests verify
 
-# 运行特定模块
-mvn spring-boot:run -pl asura-restful
+# 编译单个模块，连带被依赖模块
+mvn -B -pl asura-restful -am -DskipTests package
 
-# 打包
-mvn clean package
+# 单元测试（*Test，surefire）
+mvn -B -pl asura-restful -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 集成测试（*IT，failsafe + Testcontainers）
+mvn -B -pl asura-restful -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pintegration
+
+# 启动某个模块
+java -jar asura-restful/target/asura-restful-1.4.0-SNAPSHOT.jar
 ```
+
+## 三条全局硬约束
+
+1. **包结构**：模块内只允许 `config / controller / service / service.impl / dto / entity / mapper / repository / exception / util` 这类包名；
+   `support`、`common`、`api`、`utils` 被 `./scripts/check-skeleton-packages.sh` 禁止。
+2. **端口一致**：每个可启动模块的端口必须同时出现在代码与 `ARCHITECTURE.md` 模块表里，由 `./scripts/check-doc-ports.sh` 双向核对。
+3. **模块结构**：`./scripts/check-module-structure.sh <module>` 检查目录骨架是否符合约定。
+
+## 已废弃的旧设计（不要照着写）
+
+- `asura-example` 已拆分删除，代码按技术点分到了 `asura-basic`、`asura-restful` 等模块。
+- 已经不存在、也不用再找的模块：`asura-jpa`、`asura-jooq`、`asura-cassandra`、`asura-actuator`、`asura-prometheus`、
+  `asura-activiti`、`asura-quartz`、`asura-xxl-job`、`asura-sentinel`、`asura-resilience4j`、`asura-kubernetes`、
+  `asura-poi`、`asura-thrift`、`asura-kafka-streams`、`asura-tomcat`、`asura-web-basics`、`asura-rate-limit`。
+  对应能力分别由 `asura-monitor`、`asura-flowable`、`asura-schedule`、`asura-resilience`、`asura-kafka`、
+  `asura-fastexcel`、`asura-basic` 承担，删除原因见 `MODULE_REVIEW.md` 4.5。

@@ -1,70 +1,59 @@
 package org.asura.guava;
 
-import com.google.common.collect.Maps;
-import com.google.common.util.concurrent.RateLimiter;
-import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.reflect.MethodSignature;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.stereotype.Component;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
 
-import java.io.IOException;
 import java.lang.reflect.Method;
-import java.util.Map;
 
+/**
+ * 基于注解的限流切面：不同接口用不同 key，互不影响。
+ *
+ * 拿不到令牌时抛 RateLimitExceededException，由全局异常处理器转 429，
+ * 不直接操作 HttpServletResponse——切面里写响应体会绕开统一的错误格式。
+ */
 @Slf4j
 @Aspect
 @Component
 public class GuavaLimiterAop {
-    /**
-     * 不同的接口，不同的流量控制
-     * map的key为 Limiter.key
-     */
-    private final Map<String, RateLimiter> limitMap = Maps.newConcurrentMap();
+
+    private final GuavaRateLimiterRegistry registry;
+
+    public GuavaLimiterAop(GuavaRateLimiterRegistry registry) {
+        this.registry = registry;
+    }
 
     @Around("@annotation(org.asura.guava.GuavaLimiter)")
     public Object around(ProceedingJoinPoint joinPoint) throws Throwable {
-        MethodSignature signature = (MethodSignature) joinPoint.getSignature();
-        Method method = signature.getMethod();
-
-        GuavaLimiter guavaLimiter = method.getAnnotation(GuavaLimiter.class);
-        if (guavaLimiter != null) {
-            String key = guavaLimiter.key();
-            RateLimiter rateLimiter = null;
-
-            if (!limitMap.containsKey(key)) {
-                rateLimiter = RateLimiter.create(guavaLimiter.permitsPerSecond());
-                limitMap.put(key, rateLimiter);
-                log.info("新建了令牌桶={}，容量={}", key, guavaLimiter.permitsPerSecond());
-            }
-
-            rateLimiter = limitMap.get(key);
-
-            boolean acquire = rateLimiter.tryAcquire(guavaLimiter.timeout(), guavaLimiter.timeunit());
-            if (!acquire) {
-                log.error("令牌桶={}，获取令牌失败", key);
-                this.responseFail(guavaLimiter.msg());
-                return null;
-            }
+        Method method = ((MethodSignature) joinPoint.getSignature()).getMethod();
+        // JDK 动态代理下 getMethod() 拿到的是接口方法，注解写在实现类上就会"看不见"——
+        // 那样切面会静默放行，限流看起来配了其实没生效
+        Object target = joinPoint.getTarget();
+        if (target != null) {
+            method = AopUtils.getMostSpecificMethod(method, target.getClass());
+        }
+        GuavaLimiter limiter = method.getAnnotation(GuavaLimiter.class);
+        if (limiter == null) {
+            return joinPoint.proceed();
         }
 
-        return joinPoint.proceed();
-    }
+        // key 为空时退化成"类名#方法名"，避免所有未显式指定 key 的接口共用一个桶
+        String key = limiter.key().isBlank()
+                ? method.getDeclaringClass().getSimpleName() + "#" + method.getName()
+                : limiter.key();
 
-    /**
-     * 直接向前端抛出异常
-     *
-     * @param msg 提示信息
-     */
-    private void responseFail(String msg) throws IOException {
-        HttpServletResponse response = ((ServletRequestAttributes) RequestContextHolder.getRequestAttributes()).getResponse();
-        assert response != null;
-        response.setContentType("text/html;charset=UTF-8");
-        response.setStatus(500);
-        response.getWriter().write(msg);
+        boolean acquired = registry.tryAcquire(key, limiter.permitsPerSecond(),
+                limiter.timeout(), limiter.timeunit());
+        if (!acquired) {
+            // Retry-After 要跟速率对上：0.5/s 的桶告诉调用方"1 秒后再来"等于让他白跑一趟
+            long retryAfterSeconds = Math.max(1L, (long) Math.ceil(1.0 / limiter.permitsPerSecond()));
+            log.warn("限流命中 key={} retryAfter={}s msg={}", key, retryAfterSeconds, limiter.msg());
+            throw new RateLimitExceededException(limiter.msg(), retryAfterSeconds);
+        }
+        return joinPoint.proceed();
     }
 }

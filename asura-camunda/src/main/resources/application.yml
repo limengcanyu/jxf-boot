@@ -1,3 +1,36 @@
 spring:
+  application:
+    name: asura-camunda
   profiles:
     active: dev
+
+server:
+  port: 8186
+
+# 流程引擎通用配置（各环境共享）
+camunda:
+  bpm:
+    # 审计与追溯需要完整历史；无需明细时改 audit 可省大量数据量
+    history-level: full
+    # 审批人/候选人由 BPMN 与监听器决定，不启用引擎自带授权
+    authorization:
+      enabled: false
+    job-execution:
+      enabled: true
+      # 部署感知：只有本应用部署的 Job 才由它执行，多实例部署必须开启
+      deployment-aware: true
+      core-pool-size: 4
+      max-pool-size: 16
+      queue-capacity: 256
+      lock-time-in-millis: 300000
+      max-jobs-per-acquisition: 8
+    # 自动部署 classpath:processes 下的 BPMN
+    auto-deployment:
+      enabled: true
+      resource-patterns: classpath*:/processes/**/*.bpmn
+      deployment-name: asura-camunda-auto
+      throw-exception-on-deployment-error: true
+    generic-properties:
+      properties:
+        # 流程实例删除/挂起等管理操作记录到历史，便于审计
+        enforceHistoryTimeToLive: false

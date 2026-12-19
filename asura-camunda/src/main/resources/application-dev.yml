@@ -1,105 +1,50 @@
-server:
-  port: 8080
-  servlet:
-    context-path: /
-    encoding:
-      charset: UTF-8
-      enabled: true
-      force: true
-
+# 本地开发：真实 MySQL（不再用 H2 冒充），启动前先起库：
+#   docker run -d --name asura-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
 spring:
-  application:
-    name: spring-boot-camunda
-  
-  # 数据源配置
   datasource:
-    driver-class-name: org.h2.Driver
-    url: jdbc:h2:mem:camunda;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
-    username: sa
-    password: ""
+    url: jdbc:mysql://127.0.0.1:3306/asura_camunda?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
     hikari:
-      maximum-pool-size: 20
-      minimum-idle: 5
-      connection-timeout: 30000
-      idle-timeout: 600000
-      max-lifetime: 1800000
-  
-  # JPA配置
+      maximum-pool-size: 10
+
   jpa:
     hibernate:
       ddl-auto: create-drop
-    show-sql: false
-    properties:
-      hibernate:
-        dialect: org.hibernate.dialect.H2Dialect
-        format_sql: true
-        use_sql_comments: true
-  
-  # H2数据库控制台配置
-  h2:
-    console:
-      enabled: true
-      path: /h2-console
-      settings:
-        web-allow-others: true
+    open-in-view: false
 
-# Camunda BPM配置
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/security-schema.sql
+      data-locations: classpath:db/security-data.sql
+
 camunda:
   bpm:
-    # 管理员用户配置
-    admin-user:
-      id: admin
-      password: admin
-      firstName: Admin
-      lastName: User
-      email: admin@example.com
-    
-    # 数据库配置
     database:
       schema-update: true
-      type: h2
-    
-    # 作业执行器配置
-    job-execution:
-      enabled: true
-      deployment-aware: true
-    
-    # 历史级别配置
-    history-level: full
-    
-    # 授权配置
-    authorization:
-      enabled: false
+      type: mysql
+      # MySQL 的元数据里 schema 为空、库名在 catalog，引擎判断"表是否已建"时若 databaseSchema 为空
+      # 就不会按库过滤：本机同实例的其它库只要有 ACT_GE_PROPERTY，它就认定已建、跳过 create，
+      # 转头在本库查这张表直接报 Table doesn't exist。属性名是 schema-name（不是 schema，写错静默忽略），
+      # 且 starter 要求表前缀以 "schema." 开头成对出现，故两个一起给。
+      schema-name: asura_camunda
+      table-prefix: asura_camunda.
+    # 引擎内置账号不启用：Webapp 与 /api 统一使用业务库 users/authorities 中的账号
+    filter:
+      create: All tasks
 
-# 日志配置
-logging:
-  level:
-    root: INFO
-    com.example.camundademo: DEBUG
-    org.camunda.bpm: INFO
-    org.springframework.security: DEBUG
-  pattern:
-    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
-    file: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
-  file:
-    name: logs/camunda-demo.log
-    max-size: 100MB
-    max-history: 30
-
-# 管理端点配置
 management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,env,beans,configprops
-      base-path: /actuator
+        include: health,info,metrics
   endpoint:
     health:
       show-details: always
-  info:
-    env:
-      enabled: true
-    java:
-      enabled: true
-    os:
-      enabled: true
+
+logging:
+  level:
+    org.asura.camunda: DEBUG
+    org.camunda.bpm: INFO

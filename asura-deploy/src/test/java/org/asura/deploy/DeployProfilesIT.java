@@ -1,0 +1,64 @@
+package org.asura.deploy;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.resttestclient.TestRestTemplate;
+import org.springframework.context.ConfigurableApplicationContext;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * profile 是否真的进到了应用里。
+ *
+ * <p>这个模块演示的是"把一个 jar 塞进容器、用环境变量控制它"，所以最该验证的不是
+ * {@code contextLoads}，而是"外部传进来的 profile 有没有反映到运行时行为上"。
+ * 早期两份 properties 只写了一行没人读的 {@code env.current}，配没配对从外部完全看不出来。
+ *
+ * <p>现在 {@code /hello} 会把 {@code env} 回显出来，于是同一份代码换 profile 就能看到区别。
+ * 用 {@link SpringApplicationBuilder} 起两个独立上下文而不是 {@code @SpringBootTest}，
+ * 是因为要在同一个测试里跑两套 profile——{@code @ActiveProfiles} 一个类只能配一个。
+ */
+class DeployProfilesIT {
+
+    private static final TestRestTemplate CLIENT = new TestRestTemplate();
+
+    @Test
+    @DisplayName("dev profile 下 /hello 回显 env=dev")
+    void devProfileIsApplied() {
+        try (ConfigurableApplicationContext context = start("dev")) {
+            assertThat(readEnv(context)).isEqualTo("dev");
+        }
+    }
+
+    @Test
+    @DisplayName("prd profile 下 /hello 回显 env=prd，且时间戳带时区")
+    void prdProfileIsApplied() {
+        try (ConfigurableApplicationContext context = start("prd")) {
+            String body = CLIENT.getForObject(url(context), String.class);
+            assertThat(body).contains("\"env\":\"prd\"");
+            // OffsetDateTime 序列化出来必须带 offset（Z 或 +08:00），
+            // 容器里默认 UTC，配了 TZ 就是本地时区，两种都算对，只要不是裸 LocalDateTime
+            assertThat(body).matches("(?s).*\"at\":\"[^\"]*(Z|[+-]\\d{2}:\\d{2})\".*");
+        }
+    }
+
+    private ConfigurableApplicationContext start(String profile) {
+        // 端口一律走命令行参数：properties 文件里的 8160 会盖住低优先级的默认值
+        return new SpringApplicationBuilder(AsuraDeployApplication.class)
+                .run("--server.port=0", "--spring.profiles.active=" + profile);
+    }
+
+    private String url(ConfigurableApplicationContext context) {
+        String port = context.getEnvironment().getProperty("local.server.port", "0");
+        return "http://localhost:" + port + "/hello";
+    }
+
+    private String readEnv(ConfigurableApplicationContext context) {
+        String body = CLIENT.getForObject(url(context), String.class);
+        assertThat(body).isNotNull();
+        int start = body.indexOf("\"env\":\"") + 7;
+        return body.substring(start, body.indexOf('"', start));
+    }
+
+}

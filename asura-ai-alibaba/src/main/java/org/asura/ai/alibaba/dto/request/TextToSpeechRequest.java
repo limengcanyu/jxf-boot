@@ -1,26 +1,27 @@
-
 package org.asura.ai.alibaba.dto.request;
 
 import jakarta.validation.constraints.NotBlank;
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Data;
-import lombok.NoArgsConstructor;
 
-@Data
-@Builder
-@NoArgsConstructor
-@AllArgsConstructor
-public class TextToSpeechRequest {
+/**
+ * 文本转语音请求。本模块未接入语音模型，接口固定返回 501。
+ *
+ * @param text   待合成文本
+ * @param voice  音色
+ * @param rate   语速
+ * @param volume 音量
+ * @param format 输出格式
+ */
+public record TextToSpeechRequest(
+        @NotBlank(message = "文本内容不能为空") String text,
+        String voice,
+        Double rate,
+        Double volume,
+        String format) {
 
-    @NotBlank(message = "文本内容不能为空")
-    private String text;
-
-    private String voice = "Aiyue";
-
-    private Double rate = 1.0;
-
-    private Double volume = 1.0;
-
-    private String format = "mp3";
+    public TextToSpeechRequest {
+        voice = (voice == null || voice.isBlank()) ? "Aiyue" : voice;
+        rate = rate == null ? 1.0 : rate;
+        volume = volume == null ? 1.0 : volume;
+        format = (format == null || format.isBlank()) ? "mp3" : format;
+    }
 }

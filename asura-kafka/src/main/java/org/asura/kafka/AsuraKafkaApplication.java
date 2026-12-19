@@ -1,69 +1,20 @@
 package org.asura.kafka;
 
-import org.asura.kafka.entity.User;
-import lombok.extern.slf4j.Slf4j;
-import org.apache.kafka.clients.consumer.ConsumerRecord;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.CommandLineRunner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.kafka.annotation.KafkaListener;
-import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-
-@Slf4j
+/**
+ * 启动类只负责启动。
+ *
+ * <p>原模块让启动类实现 {@code CommandLineRunner}，启动即发消息并 {@code latch.await(60s)}：
+ * broker 不在就卡住一分钟，启动失败原因还看不出来。示例发送一律走接口或测试。</p>
+ */
 @SpringBootApplication
-public class AsuraKafkaApplication implements CommandLineRunner {
-
-    public static Logger logger = LoggerFactory.getLogger(AsuraKafkaApplication.class);
+@ConfigurationPropertiesScan
+public class AsuraKafkaApplication {
 
     public static void main(String[] args) {
         SpringApplication.run(AsuraKafkaApplication.class, args);
     }
-
-    @Autowired
-    private KafkaTemplate<String, String> template;
-
-    private final CountDownLatch latch = new CountDownLatch(3);
-
-    @Override
-    public void run(String... args) throws Exception {
-        this.template.send("myTopic", "foo1");
-        this.template.send("myTopic", "foo2");
-        this.template.send("myTopic", "foo3");
-        latch.await(60, TimeUnit.SECONDS);
-        logger.info("All received");
-    }
-
-    @KafkaListener(topics = "myTopic")
-    public void listen(ConsumerRecord<?, ?> cr) throws Exception {
-        logger.info(cr.toString());
-        latch.countDown();
-    }
-
-    //    @KafkaListener(topics = "my-replicated-topic")
-//    public void myReplicatedTopicProcess(String content) {
-//        log.debug("my-replicated-topic receive message: {}", content);
-//    }
-
-    @KafkaListener(topics = "someTopic")
-    public void someTopicProcess(String content) {
-        log.debug("someTopic receive message: {}", content);
-    }
-
-    /**
-     * 直接接收负载对象
-     *
-     * @param user
-     * @throws Exception
-     */
-    @KafkaListener(topics = "userTopic")
-    public void userTopicProcess(User user) {
-        log.debug("userTopic receive message: {}", user);
-    }
-
 }

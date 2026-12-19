@@ -1,0 +1,10 @@
+spring:
+  config:
+    activate:
+      on-profile: dev
+
+asura:
+  code-executor:
+    # 只在开发环境打开。这个开关一开，/api/java/execute/* 就能执行任意 Java 代码。
+    enabled: true
+    timeout: 5s

@@ -1,0 +1,24 @@
+server:
+  port: 8180
+
+spring:
+  application:
+    name: asura-hazelcast
+  hazelcast:
+    # 单机配置：不发现任何成员，起一个独立实例（集群名 asura-single）
+    config: classpath:config/my-hazelcast.yaml
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  level:
+    org.asura.hazelcast: DEBUG
+    # Hazelcast 自己默认 INFO 会刷大量集群日志，演示时只看异常
+    com.hazelcast: WARN

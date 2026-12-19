@@ -6,20 +6,29 @@
     <parent>
         <groupId>io.github.jiangxingfeng</groupId>
         <artifactId>asura-boot</artifactId>
-        <version>1.0.0-SNAPSHOT</version>
+        <version>1.4.0-SNAPSHOT</version>
     </parent>
 
     <artifactId>asura-webflux</artifactId>
 
     <dependencies>
         <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-webflux</artifactId>
+            <groupId>org.asura.webflux.deps</groupId>
+            <artifactId>asura-webflux-deps</artifactId>
+            <version>${project.version}</version>
+            <type>pom</type>
         </dependency>
 
         <dependency>
             <groupId>io.projectreactor</groupId>
             <artifactId>reactor-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>io.github.jiangxingfeng</groupId>
+            <artifactId>asura-test</artifactId>
+            <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

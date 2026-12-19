@@ -6,17 +6,37 @@ import org.asura.restful.dto.response.ApiResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.validation.method.ParameterValidationResult;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
+/**
+ * 统一异常出口。除下文注明的一处例外，HTTP 状态码与 body 里的 {@code code} 一致。
+ *
+ * <p>例外：{@link BusinessException} 的 code 没能映射到合法 HTTP 状态（如自造的 999）时，
+ * HTTP 回落到 500、body 里保留原始业务码——调用方据此能区分"未知业务码"与"真的 500"。
+ *
+ * <p>补三类原来漏掉的：路径不存在（{@link NoResourceFoundException}）、方法不支持
+ * （{@link HttpRequestMethodNotSupportedException}）、请求体不可读
+ * （{@link HttpMessageNotReadableException}）。前两类原来被最后的
+ * {@code @ExceptionHandler(Exception.class)} 兜走，返回 500——访问一个拼错的 URL
+ * 或对只支持 GET 的接口发 POST，都会得到"系统内部错误"，日志里还打一整段堆栈。
+ */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
@@ -26,58 +46,127 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException e) {
         log.warn("业务异常: code={}, message={}", e.getCode(), e.getMessage());
         return ResponseEntity
-                .status(HttpStatus.valueOf(e.getCode()))
+                .status(toStatus(e.getCode()))
                 .body(ApiResponse.error(e.getCode(), e.getMessage()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResponse<Map<String, String>>> handleValidationException(MethodArgumentNotValidException e) {
-        Map<String, String> errors = new HashMap<>();
+        // 同一字段可能同时违反多条约束（username="" 既违反 @NotBlank 又违反 @Size），
+        // 原来用 put 直接覆盖，客户端只看到最后一条，改完还得再试一次才知道另一个问题
+        Map<String, String> errors = new LinkedHashMap<>();
         e.getBindingResult().getAllErrors().forEach(error -> {
-            String fieldName = ((FieldError) error).getField();
-            String errorMessage = error.getDefaultMessage();
-            errors.put(fieldName, errorMessage);
+            String fieldName = error instanceof FieldError fe ? fe.getField() : error.getObjectName();
+            merge(errors, fieldName, error.getDefaultMessage());
         });
         log.warn("参数校验失败: {}", errors);
-        return ResponseEntity.badRequest().body(ApiResponse.<Map<String, String>>builder()
-                .code(400)
-                .message("参数校验失败")
-                .data(errors)
-                .build());
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error(400, "参数校验失败", errors));
     }
 
     @ExceptionHandler(ConstraintViolationException.class)
     public ResponseEntity<ApiResponse<Map<String, String>>> handleConstraintViolationException(ConstraintViolationException e) {
-        Map<String, String> errors = new HashMap<>();
+        Map<String, String> errors = new LinkedHashMap<>();
         for (ConstraintViolation<?> violation : e.getConstraintViolations()) {
-            String fieldName = violation.getPropertyPath().toString();
-            String errorMessage = violation.getMessage();
-            errors.put(fieldName, errorMessage);
+            merge(errors, violation.getPropertyPath().toString(), violation.getMessage());
         }
         log.warn("约束校验失败: {}", errors);
-        return ResponseEntity.badRequest().body(ApiResponse.<Map<String, String>>builder()
-                .code(400)
-                .message("约束校验失败")
-                .data(errors)
-                .build());
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error(400, "约束校验失败", errors));
+    }
+
+    /**
+     * Spring Framework 6.1+ 内置的控制器方法参数校验（{@code @RequestParam @Min(1)} 这类）
+     * 走的是 {@link HandlerMethodValidationException}，既不是 {@link MethodArgumentNotValidException}
+     * （后者只覆盖 {@code @RequestBody}），也不一定经过 AOP 的 {@link ConstraintViolationException}。
+     * 不单独接住就会落到最后的 {@code Exception} 分支，一个参数越界变成 500。
+     */
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    public ResponseEntity<ApiResponse<Map<String, String>>> handleHandlerMethodValidation(HandlerMethodValidationException e) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        // Framework 7 把原来一次性的 getAllValidationResults() 拆成"参数级"和"跨参数（类级）"两组
+        for (ParameterValidationResult result : e.getParameterValidationResults()) {
+            String parameter = result.getMethodParameter().getParameterName();
+            String key = parameter != null ? parameter : "参数";
+            result.getResolvableErrors().forEach(error -> merge(errors, key, error.getDefaultMessage()));
+        }
+        e.getCrossParameterValidationResults()
+                .forEach(error -> merge(errors, "参数", error.getDefaultMessage()));
+        log.warn("方法参数校验失败: {}", errors);
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error(400, "参数校验失败", errors));
+    }
+
+    /** 同名字段的多条消息合并，而不是后一条盖掉前一条 */
+    private static void merge(Map<String, String> errors, String key, String message) {
+        errors.merge(key, Objects.toString(message, "参数不合法"), (first, second) -> first + "; " + second);
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)
     public ResponseEntity<ApiResponse<Void>> handleMissingParameterException(MissingServletRequestParameterException e) {
         log.warn("缺少请求参数: {}", e.getParameterName());
-        return ResponseEntity.badRequest().body(ApiResponse.badRequest("缺少必要参数: " + e.getParameterName()));
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error(400, "缺少必要参数: " + e.getParameterName()));
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<ApiResponse<Void>> handleTypeMismatchException(MethodArgumentTypeMismatchException e) {
         log.warn("参数类型错误: {}={}", e.getName(), e.getValue());
-        return ResponseEntity.badRequest().body(ApiResponse.badRequest("参数类型错误: " + e.getName()));
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error(400, "参数类型错误: " + e.getName()));
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNotReadable(HttpMessageNotReadableException e) {
+        log.warn("请求体不可读: {}", e.getMessage());
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error(400, "请求体格式错误，请检查 JSON 结构"));
+    }
+
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNoResource(NoResourceFoundException e) {
+        log.warn("路径不存在: {} {}", e.getHttpMethod(), e.getResourcePath());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiResponse.error(404, "接口不存在: " + withLeadingSlash(e.getResourcePath())));
+    }
+
+    /**
+     * {@code getResourcePath()} 有没有前导斜杠取决于异常在哪里构造：DispatcherServlet 抛出来的是
+     * {@code "nope"}，手工构造或换版本可能带斜杠。直接拼字符串会出现 {@code "//nope"}。
+     */
+    private static String withLeadingSlash(String resourcePath) {
+        // 先砍掉所有前导斜杠再补一个，null 当作空串：这样不用写 if，也不会拼出 "//nope"
+        return "/" + Objects.toString(resourcePath, "").replaceFirst("^/+", "");
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
+        log.warn("请求方法不支持: {}", e.getMethod());
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+                .body(ApiResponse.error(405, "不支持的请求方法: " + e.getMethod()));
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException e) {
+        log.warn("Content-Type 不支持: {}", e.getContentType());
+        return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
+                .body(ApiResponse.error(415, "请用 application/json 提交请求体"));
     }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleException(Exception e) {
         log.error("系统异常", e);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.internalError("系统内部错误，请稍后重试"));
+                .body(ApiResponse.error(500, "系统内部错误，请稍后重试"));
+    }
+
+    /**
+     * 把业务码转成 HTTP 状态。{@code HttpStatus.valueOf(999)} 会抛
+     * {@code IllegalArgumentException}，那就从一个异常直接变成另一个异常，
+     * 所以这里必须能兜底成 500。
+     */
+    private HttpStatusCode toStatus(int code) {
+        HttpStatusCode status = HttpStatus.resolve(code);
+        return status != null ? status : HttpStatus.INTERNAL_SERVER_ERROR;
     }
 }

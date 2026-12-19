@@ -1,0 +1,33 @@
+server:
+  port: 8131
+
+spring:
+  application:
+    name: asura-redis-reactive
+  data:
+    redis:
+      # 连接参数走环境变量，本地默认指向 docker run 出来的 6380
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6380}
+      timeout: 3s
+      lettuce:
+        pool:
+          max-active: 8
+          max-idle: 8
+          min-idle: 0
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+asura:
+  redis-reactive:
+    key-prefix: asura
+    session-ttl: 30m
+    ranking-size: 100
+
+logging:
+  level:
+    org.asura.redis: info

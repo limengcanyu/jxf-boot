@@ -55,14 +55,14 @@
 ### 在线工具
 - [Camunda Modeler](https://camunda.com/download/modeler/) - BPMN流程设计工具
 - [Postman](https://www.postman.com/) - API测试工具
-- [H2 Database](http://www.h2database.com/) - 内存数据库
+- [MySQL 8](https://dev.mysql.com/doc/) - 业务库与 Camunda 引擎库
 
 ## 📱 快速访问
 
 ### 应用地址（启动后访问）
-- **API基础地址**: http://localhost:8080/api/workflow
-- **管理界面**: http://localhost:8080/camunda
-- **数据库控制台**: http://localhost:8080/h2-console
+- **API基础地址**: http://localhost:8186/api
+- **管理界面**: http://localhost:8186/camunda
+- **数据库**: MySQL `asura_camunda`（`mysql -h127.0.0.1 -uroot -p asura_camunda`）
 
 ### 常用命令
 ```bash
@@ -76,7 +76,7 @@
 ./simple-test-api.sh
 
 # 检查应用状态
-curl http://localhost:8080/api/workflow/definitions
+curl http://localhost:8186/api/definitions
 
 # 解决端口占用
 lsof -ti :8080 | xargs kill -9

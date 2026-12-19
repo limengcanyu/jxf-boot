@@ -2,134 +2,39 @@ package org.asura.restful.dto.response;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 
+/**
+ * 统一响应体。
+ *
+ * <p>改成 record 后 builder 整块删掉：原来 130 行里 90 行是 builder 的样板，
+ * 真正有信息量的只有 4 个字段和几个静态工厂。残留的
+ * {@code badRequest/unauthorized/forbidden/notFound/internalError} 五个工厂没人调用
+ * （异常走 {@code BusinessException} 统一出口），一并删除。
+ *
+ * @param code      业务码，与 HTTP 状态码保持一致
+ * @param message   说明
+ * @param data      数据
+ * @param timestamp 服务端时间戳（毫秒）
+ */
 @Schema(description = "API响应")
-public class ApiResponse<T> {
-
-    @Schema(description = "响应码", example = "200")
-    private Integer code;
-
-    @Schema(description = "响应消息", example = "success")
-    private String message;
-
-    @Schema(description = "响应数据")
-    private T data;
-
-    @Schema(description = "时间戳")
-    private Long timestamp = System.currentTimeMillis();
-
-    public ApiResponse() {}
-
-    public ApiResponse(Integer code, String message, T data, Long timestamp) {
-        this.code = code;
-        this.message = message;
-        this.data = data;
-        this.timestamp = timestamp != null ? timestamp : System.currentTimeMillis();
-    }
-
-    public static <T> ApiResponseBuilder<T> builder() {
-        return new ApiResponseBuilder<>();
-    }
-
-    public static class ApiResponseBuilder<T> {
-        private Integer code;
-        private String message;
-        private T data;
-        private Long timestamp = System.currentTimeMillis();
-
-        public ApiResponseBuilder<T> code(Integer code) {
-            this.code = code;
-            return this;
-        }
-
-        public ApiResponseBuilder<T> message(String message) {
-            this.message = message;
-            return this;
-        }
-
-        public ApiResponseBuilder<T> data(T data) {
-            this.data = data;
-            return this;
-        }
-
-        public ApiResponseBuilder<T> timestamp(Long timestamp) {
-            this.timestamp = timestamp;
-            return this;
-        }
-
-        public ApiResponse<T> build() {
-            return new ApiResponse<>(code, message, data, timestamp);
-        }
-    }
+public record ApiResponse<T>(
+        @Schema(description = "响应码", example = "200") Integer code,
+        @Schema(description = "响应消息", example = "success") String message,
+        @Schema(description = "响应数据") T data,
+        @Schema(description = "时间戳") Long timestamp) {
 
     public static <T> ApiResponse<T> success(T data) {
         return new ApiResponse<>(200, "success", data, System.currentTimeMillis());
-    }
-
-    public static <T> ApiResponse<T> success(String message, T data) {
-        return new ApiResponse<>(200, message, data, System.currentTimeMillis());
     }
 
     public static <T> ApiResponse<T> created(T data) {
         return new ApiResponse<>(201, "created", data, System.currentTimeMillis());
     }
 
-    public static <T> ApiResponse<T> noContent() {
-        return new ApiResponse<>(204, "no content", null, System.currentTimeMillis());
-    }
-
     public static <T> ApiResponse<T> error(Integer code, String message) {
         return new ApiResponse<>(code, message, null, System.currentTimeMillis());
     }
 
-    public static <T> ApiResponse<T> badRequest(String message) {
-        return new ApiResponse<>(400, message, null, System.currentTimeMillis());
-    }
-
-    public static <T> ApiResponse<T> unauthorized(String message) {
-        return new ApiResponse<>(401, message, null, System.currentTimeMillis());
-    }
-
-    public static <T> ApiResponse<T> forbidden(String message) {
-        return new ApiResponse<>(403, message, null, System.currentTimeMillis());
-    }
-
-    public static <T> ApiResponse<T> notFound(String message) {
-        return new ApiResponse<>(404, message, null, System.currentTimeMillis());
-    }
-
-    public static <T> ApiResponse<T> internalError(String message) {
-        return new ApiResponse<>(500, message, null, System.currentTimeMillis());
-    }
-
-    public Integer getCode() {
-        return code;
-    }
-
-    public void setCode(Integer code) {
-        this.code = code;
-    }
-
-    public String getMessage() {
-        return message;
-    }
-
-    public void setMessage(String message) {
-        this.message = message;
-    }
-
-    public T getData() {
-        return data;
-    }
-
-    public void setData(T data) {
-        this.data = data;
-    }
-
-    public Long getTimestamp() {
-        return timestamp;
-    }
-
-    public void setTimestamp(Long timestamp) {
-        this.timestamp = timestamp;
+    public static <T> ApiResponse<T> error(Integer code, String message, T data) {
+        return new ApiResponse<>(code, message, data, System.currentTimeMillis());
     }
 }

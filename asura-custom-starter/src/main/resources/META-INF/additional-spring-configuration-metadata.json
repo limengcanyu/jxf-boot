@@ -1,0 +1,33 @@
+{
+  "properties": [
+    {
+      "name": "acme.enabled",
+      "type": "java.lang.Boolean",
+      "defaultValue": true,
+      "description": "是否装配 AcmeService。关掉后使用方需用 ObjectProvider 取，不能强依赖。"
+    },
+    {
+      "name": "acme.base-url",
+      "type": "java.net.URI",
+      "defaultValue": "https://acme.example.com",
+      "description": "Acme 远端地址，必须是带 host 的绝对地址；用于 origin 同源校验。"
+    },
+    {
+      "name": "acme.api-key",
+      "type": "java.lang.String",
+      "description": "签名密钥。未配置时 sign() 抛 IllegalStateException。"
+    },
+    {
+      "name": "acme.check-location",
+      "type": "java.lang.Boolean",
+      "defaultValue": true,
+      "description": "是否校验调用来源与 base-url 同源。"
+    },
+    {
+      "name": "acme.login-timeout",
+      "type": "java.time.Duration",
+      "defaultValue": "3s",
+      "description": "连接超时，必须大于 0。"
+    }
+  ]
+}

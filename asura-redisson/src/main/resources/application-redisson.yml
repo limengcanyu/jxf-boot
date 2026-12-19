@@ -1,33 +1,16 @@
 server:
-  port: 8091
+  port: 8093
 
 spring:
   data:
     redis:
-      host: localhost
-      port: 6379
-  redis:
-    redisson:
-      config:
-        clusterServersConfig: |
-          idleConnectionTimeout: 10000
-          connectTimeout: 10000
-          timeout: 3000
-          retryAttempts: 3
-          retryInterval: 1500
-          failedSlaveReconnectionInterval: 3000
-          failedSlaveCheckInterval: 60000
-          subscriptionsPerConnection: 5
-          subscriptionConnectionMinimumIdleSize: 1
-          subscriptionConnectionPoolSize: 50
-          slaveConnectionMinimumIdleSize: 24
-          slaveConnectionPoolSize: 64
-          masterConnectionMinimumIdleSize: 24
-          masterConnectionPoolSize: 64
-          scanInterval: 1000
-          pingConnectionInterval: 0
-          keepAlive: false
-          tcpNoDelay: false
-        threads: 16
-        nettyThreads: 32
-        transportMode: "NIO"
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      # Redisson 的连接超时/命令超时在 RedissonConfig 里设置，
+      # 这里保留 Boot 自己的客户端配置，避免两个客户端的行为不一致
+      timeout: 3s
+      connect-timeout: 3s
+asura:
+  redisson:
+    # 远程服务返回的实例标识：多实例部署时用它确认"这次调用被谁接走了"
+    instance-id: ${INSTANCE_ID:asura-redisson-local}

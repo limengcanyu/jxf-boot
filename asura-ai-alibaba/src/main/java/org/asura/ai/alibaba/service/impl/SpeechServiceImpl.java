@@ -1,57 +1,33 @@
-
 package org.asura.ai.alibaba.service.impl;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.ai.alibaba.dto.request.SpeechToTextRequest;
 import org.asura.ai.alibaba.dto.request.TextToSpeechRequest;
 import org.asura.ai.alibaba.dto.response.SpeechToTextResponse;
 import org.asura.ai.alibaba.dto.response.TextToSpeechResponse;
+import org.asura.ai.alibaba.exception.BusinessException;
 import org.asura.ai.alibaba.service.SpeechService;
 import org.springframework.stereotype.Service;
 
-import java.util.Base64;
-import java.util.Collections;
-
+/**
+ * 语音能力。
+ *
+ * <p>原来 TTS 返回 100 个零字节的 Base64 当"音频"，STT 返回一句"需要额外依赖支持"，
+ * 两个接口都是 200。假的成功比明确的失败更难查，现在统一 501。
+ */
 @Slf4j
 @Service
 public class SpeechServiceImpl implements SpeechService {
 
-    /**
-     * 文本转语音实现
-     * 生成模拟音频数据作为响应
-     * 
-     * @param request 文本转语音请求
-     * @return 语音合成响应，包含Base64编码的模拟音频
-     */
     @Override
     public TextToSpeechResponse textToSpeech(TextToSpeechRequest request) {
-        log.info("Converting text to speech: {}", request.getText());
-        
-        byte[] dummyAudio = new byte[100];
-        String base64Audio = Base64.getEncoder().encodeToString(dummyAudio);
-
-        return TextToSpeechResponse.builder()
-                .audioBase64(base64Audio)
-                .format(request.getFormat())
-                .voice(request.getVoice())
-                .build();
+        log.info("语音合成请求被拒绝: 未接入语音模型, length={}", request.text().length());
+        throw BusinessException.notImplemented("语音合成未接入：本模块只演示文本模型与向量检索");
     }
 
-    /**
-     * 语音转文本实现
-     * 返回提示信息说明需要额外依赖支持
-     * 
-     * @param request 语音转文本请求
-     * @return 语音识别响应
-     */
     @Override
     public SpeechToTextResponse speechToText(SpeechToTextRequest request) {
-        log.info("Converting speech to text");
-
-        return SpeechToTextResponse.builder()
-                .text("语音识别功能需要额外的依赖支持")
-                .segments(Collections.emptyList())
-                .build();
+        log.info("语音识别请求被拒绝: 未接入语音模型");
+        throw BusinessException.notImplemented("语音识别未接入：本模块只演示文本模型与向量检索");
     }
 }

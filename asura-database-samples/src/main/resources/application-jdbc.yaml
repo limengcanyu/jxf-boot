@@ -1,0 +1,14 @@
+# 实现一：JdbcClient（裸 SQL + 手写行映射）
+spring:
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/asura_samples?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
+  # 只留 JDBC 一套，其余三套的自动配置关掉，否则会各自去建自己的连接工厂
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration
+      - org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration
+      - org.springframework.boot.jooq.autoconfigure.JooqAutoConfiguration
+      - org.springframework.boot.r2dbc.autoconfigure.R2dbcAutoConfiguration
+      - org.springframework.boot.data.r2dbc.autoconfigure.DataR2dbcRepositoriesAutoConfiguration

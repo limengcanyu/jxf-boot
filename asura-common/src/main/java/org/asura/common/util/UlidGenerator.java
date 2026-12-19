@@ -1,0 +1,109 @@
+package org.asura.common.util;
+
+import com.github.f4b6a3.ulid.Ulid;
+import com.github.f4b6a3.ulid.UlidCreator;
+
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.Instant;
+import java.util.regex.Pattern;
+
+/**
+ * ULID生成工具类
+ * 默认使用中国时区（Asia/Shanghai），同时支持指定其他时区
+ */
+public final class UlidGenerator {
+
+    private UlidGenerator() {
+        // 工具类，禁止实例化
+    }
+
+    /**
+     * 默认时区：中国时区（Asia/Shanghai，UTC+8）
+     */
+    public static final ZoneId DEFAULT_ZONE = ZoneId.of("Asia/Shanghai");
+
+    /**
+     * 生成当前时间的ULID（使用默认时区）
+     */
+    public static String generate() {
+        return generate(LocalDateTime.now(DEFAULT_ZONE), DEFAULT_ZONE);
+    }
+
+    /**
+     * 基于指定时间生成ULID（使用默认时区）
+     * @param localDateTime 基于默认时区的本地时间
+     */
+    public static String generate(LocalDateTime localDateTime) {
+        return generate(localDateTime, DEFAULT_ZONE);
+    }
+
+    /**
+     * 基于指定时间和时区生成ULID
+     * @param localDateTime 本地时间（需配合时区使用）
+     * @param zoneId 时区（如ZoneId.of("UTC")、ZoneId.of("America/New_York")等）
+     */
+    public static String generate(LocalDateTime localDateTime, ZoneId zoneId) {
+        // 将本地时间转换为UTC时间戳（ULID要求基于UTC时间戳）
+        ZonedDateTime zonedDateTime = localDateTime.atZone(zoneId);
+        Instant instant = zonedDateTime.toInstant();
+        long timestampMs = instant.toEpochMilli();
+
+        return UlidCreator.getUlid(timestampMs).toString();
+    }
+
+    /**
+     * 解析ULID的生成时间（转换为默认时区的LocalDateTime）
+     */
+    public static LocalDateTime parse(String ulid) {
+        return parse(ulid, DEFAULT_ZONE);
+    }
+
+    /**
+     * 解析ULID的生成时间（转换为指定时区的LocalDateTime）
+     */
+    public static LocalDateTime parse(String ulid, ZoneId zoneId) {
+        Ulid ulidObj = Ulid.from(ulid);
+        Instant instant = Instant.ofEpochMilli(ulidObj.getTime());
+        return LocalDateTime.ofInstant(instant, zoneId);
+    }
+
+    /**
+     * Crockford Base32 字母表：去掉了 I、L、O、U 四个易混淆字符。
+     *
+     * <p>不区分大小写。Crockford Base32 本身就规定解码时大小写等价，{@code Ulid.from()} 也照收小写，
+     * 所以只认大写的正则会造出一种很别扭的错：{@code parse(lowercase)} 能跑，{@code isValid(lowercase)}
+     * 却说非法。别的系统吐小写 ULID（很多 JS 实现直接 {@code toLowerCase()}）时，调用方按 isValid
+     * 校验就会把合法数据判成脏数据。</p>
+     */
+    private static final Pattern ULID_PATTERN = Pattern.compile("[0-9A-HJKMNP-TV-Z]{26}", Pattern.CASE_INSENSITIVE);
+
+    /**
+     * 解析 ULID 内嵌的毫秒时间戳，返回 UTC 的 {@link Instant}。
+     *
+     * <p>{@link #parse(String)} 返回的是本地时区的 {@code LocalDateTime}，
+     * 拿去做接口返回值会和 UUID v7 的 UTC 口径对不上。
+     */
+    public static Instant parseInstant(String ulid) {
+        return Instant.ofEpochMilli(Ulid.from(ulid).getTime());
+    }
+
+    /**
+     * 验证 ULID 格式是否合法（大小写均可）。
+     *
+     * <p>必须先按字母表校验：{@code Ulid.from("IIII...")} 在 ulid-creator 里不会抛异常，
+     * 只靠 try/catch 会把一堆非法输入判成合法。
+     */
+    public static boolean isValid(String ulid) {
+        if (ulid == null || !ULID_PATTERN.matcher(ulid).matches()) {
+            return false;
+        }
+        try {
+            Ulid.from(ulid);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+}

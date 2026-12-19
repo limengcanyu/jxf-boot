@@ -1,0 +1,206 @@
+package org.asura.mybatis.plus.web;
+
+import org.asura.mybatis.plus.testsupport.HttpApi;
+import org.asura.test.container.AbstractMySQLIntegrationTest;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * 用户接口的完整 HTTP 行为。
+ * <p>
+ * 每条用例造自己的数据，不依赖执行顺序；涉及种子数据的断言一律带过滤条件
+ * （比如 summaries 用 keyword 只取目标用户），避免"别的用例插了行把目标挤出第一页"。
+ * <p>
+ * 跑在 Testcontainers 起的真实 MySQL 上：JSON 中文、{@code LIKE CONCAT('%',?,'%')}、
+ * 联表分页的 count 语句都得按 MySQL 的语义验证一遍。
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class UserCrudIT extends AbstractMySQLIntegrationTest {
+
+    @LocalServerPort
+    int port;
+
+    @Test
+    void createReturns201WithGeneratedIdAndFilledTimestamps() {
+        HttpApi api = new HttpApi(port);
+
+        HttpApi.Response created = api.post("/api/users", body("kate", 22, "kate@example.com"));
+
+        assertThat(created.status()).isEqualTo(201);
+        assertThat(created.json().get("id").asLong()).isPositive();
+        assertThat(created.text("status")).isEqualTo("ACTIVE");
+        // 自动填充：insert 时不传时间，回读必须有值
+        assertThat(created.text("createdAt")).isNotBlank();
+    }
+
+    @Test
+    void duplicateUsernameReturns409() {
+        HttpApi api = new HttpApi(port);
+        assertThat(api.post("/api/users", body("leo", 30, "leo@example.com")).status()).isEqualTo(201);
+
+        HttpApi.Response duplicate = api.post("/api/users", body("leo", 31, "leo2@example.com"));
+
+        assertThat(duplicate.status()).isEqualTo(409);
+        assertThat(duplicate.isProblemJson()).isTrue();
+        assertThat(duplicate.text("detail")).contains("已被占用");
+    }
+
+    @Test
+    void invalidBodyReturns400WithFieldErrors() {
+        HttpApi api = new HttpApi(port);
+
+        HttpApi.Response response = api.post("/api/users", body("m", 0, "bad"));
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(response.json().get("errors").toString())
+                .contains("用户名需为")
+                .contains("年龄最小 1")
+                .contains("邮箱格式不正确");
+    }
+
+    @Test
+    void updateIncrementsVersion() {
+        HttpApi api = new HttpApi(port);
+        long id = api.post("/api/users", body("nina", 25, "nina@example.com")).json().get("id").asLong();
+
+        HttpApi.Response updated = api.put("/api/users/" + id, """
+                {"age":26,"email":"nina2@example.com"}""");
+
+        assertThat(updated.status()).isEqualTo(200);
+        assertThat(updated.json().get("age").asInt()).isEqualTo(26);
+        assertThat(updated.text("email")).isEqualTo("nina2@example.com");
+        assertThat(updated.json().get("version").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    void disablingTwiceReturns409AndEnablingWorks() {
+        HttpApi api = new HttpApi(port);
+        long id = api.post("/api/users", body("oscar", 33, "oscar@example.com")).json().get("id").asLong();
+
+        assertThat(api.post("/api/users/" + id + "/disable", "{}").text("status")).isEqualTo("DISABLED");
+        assertThat(api.post("/api/users/" + id + "/disable", "{}").status()).isEqualTo(409);
+        assertThat(api.post("/api/users/" + id + "/enable", "{}").text("status")).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    void deleteIsLogicalSoRowDisappearsFromApiButStaysInTable() {
+        HttpApi api = new HttpApi(port);
+        long id = api.post("/api/users", body("paul", 44, "paul@example.com")).json().get("id").asLong();
+
+        assertThat(api.delete("/api/users/" + id).status()).isEqualTo(204);
+        assertThat(api.get("/api/users/" + id).status()).isEqualTo(404);
+        assertThat(api.get("/api/users?keyword=paul").json().get("total").asLong()).isZero();
+    }
+
+    @Test
+    void deletedUsernameCannotBeReusedAndFailsWith409() {
+        HttpApi api = new HttpApi(port);
+        long id = api.post("/api/users", body("zoe", 29, "zoe@example.com")).json().get("id").asLong();
+        assertThat(api.delete("/api/users/" + id).status()).isEqualTo(204);
+
+        HttpApi.Response recreate = api.post("/api/users", body("zoe", 29, "zoe2@example.com"));
+
+        // 逻辑删除只把 deleted 置 1，行还在，uk_user_username 仍然占着这个名字；
+        // 而 Service 的预检查走的是逻辑删除过滤后的查询（看不到这一行），所以真正拦住它的是数据库唯一键。
+        // 结果必须是 409 而不是 500——这条守的是"DuplicateKeyException 一律翻译成 409"那个 catch。
+        assertThat(recreate.status()).isEqualTo(409);
+        assertThat(recreate.text("detail")).contains("已被占用");
+        assertThat(api.get("/api/users?keyword=zoe").json().get("total").asLong()).isZero();
+    }
+
+    @Test
+    void pageFiltersByKeywordAndStatus() {
+        HttpApi api = new HttpApi(port);
+        api.post("/api/users", body("quinn", 51, "quinn@example.com"));
+
+        HttpApi.Response page = api.get("/api/users?keyword=quinn&status=ACTIVE&page=1&size=10");
+
+        assertThat(page.status()).isEqualTo(200);
+        assertThat(page.json().get("total").asLong()).isEqualTo(1);
+        assertThat(page.json().get("items").get(0).get("username").asString()).isEqualTo("quinn");
+    }
+
+    @Test
+    void summariesComeFromXmlJoinAndCountAddresses() {
+        HttpApi api = new HttpApi(port);
+
+        HttpApi.Response alice = api.get("/api/users/summaries?keyword=alice");
+        HttpApi.Response carol = api.get("/api/users/summaries?keyword=carol");
+
+        assertThat(alice.status()).isEqualTo(200);
+        assertThat(alice.json().get("items").get(0).get("addressCount").asLong()).isEqualTo(2);
+        assertThat(carol.json().get("items").get(0).get("addressCount").asLong()).isZero();
+    }
+
+    @Test
+    void auditLogRecordsOperatorAndStatementType() {
+        HttpApi api = new HttpApi(port);
+        api.post("/api/users", body("rita", 27, "rita@example.com"),
+                Map.of("X-Operator-Id", "ops-1", "X-Operator-Name", "ops"));
+
+        HttpApi.Response logs = api.get("/api/audit-logs?size=50");
+
+        assertThat(logs.status()).isEqualTo(200);
+        assertThat(logs.json().get("items").toString())
+                .contains("\"operatorId\":\"ops-1\"")
+                .contains("\"commandType\":\"INSERT\"")
+                .contains("INSERT INTO t_user");
+    }
+
+    /**
+     * 中文操作人必须原样落库。
+     *
+     * <p>这条只能用裸 socket 发：JDK 的 HttpClient 会拒绝含非 ASCII 的头值，
+     * 而浏览器/curl 会老老实实把 UTF-8 字节塞进去——容器再按 ISO-8859-1 解成乱码。
+     * 要覆盖"服务端能还原"这件事，就得绕过 JDK 客户端的校验。
+     */
+    @Test
+    void auditLogKeepsChineseOperatorName() throws Exception {
+        String payload = body("zh_cn", 30, "zh_cn@example.com");
+        sendRawUtf8Header("POST", "/api/users", payload, "X-Operator-Name", "测试员");
+
+        HttpApi.Response logs = new HttpApi(port).get("/api/audit-logs?size=50");
+
+        assertThat(logs.status()).isEqualTo(200);
+        assertThat(logs.json().get("items").toString())
+                .contains("\"operatorName\":\"测试员\"")
+                .contains("\"operatorId\":\"ops-zh\"");
+    }
+
+    /** 裸 socket 发一个带非 ASCII 头值的请求；不解析响应，只让服务端把请求走完 */
+    private void sendRawUtf8Header(String method, String path, String body,
+                                   String headerName, String headerValue) throws IOException {
+        byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream request = new ByteArrayOutputStream();
+        request.writeBytes((method + " " + path + " HTTP/1.1\r\n").getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes(("Host: localhost:" + port + "\r\n").getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes("Content-Type: application/json\r\n".getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes("Connection: close\r\n".getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes("X-Operator-Id: ops-zh\r\n".getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes((headerName + ": ").getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes(headerValue.getBytes(StandardCharsets.UTF_8));
+        request.writeBytes("\r\n".getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes(("Content-Length: " + bodyBytes.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        request.writeBytes(bodyBytes);
+
+        try (Socket socket = new Socket("localhost", port)) {
+            socket.getOutputStream().write(request.toByteArray());
+            socket.getOutputStream().flush();
+            socket.getInputStream().readAllBytes();
+        }
+    }
+
+    private String body(String username, int age, String email) {
+        return """
+                {"username":"%s","age":%d,"email":"%s"}""".formatted(username, age, email);
+    }
+}

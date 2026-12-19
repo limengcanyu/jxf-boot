@@ -1,277 +1,190 @@
-
 package org.asura.ai.alibaba.service.impl;
 
-import lombok.RequiredArgsConstructor;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 import lombok.extern.slf4j.Slf4j;
+import org.asura.ai.alibaba.config.AiProperties;
+import org.asura.ai.alibaba.dto.request.ChatRequest;
+import org.asura.ai.alibaba.dto.response.AgentInfoResponse;
+import org.asura.ai.alibaba.entity.VectorMatch;
 import org.asura.ai.alibaba.service.AgentService;
-import org.asura.ai.alibaba.service.RedisVectorStoreService;
-import org.asura.ai.alibaba.service.impl.RedisVectorStoreServiceImpl.VectorDocument;
-import org.springframework.ai.chat.client.ChatClient;
+import org.asura.ai.alibaba.service.ChatService;
+import org.asura.ai.alibaba.service.VectorStoreService;
+import org.asura.ai.alibaba.util.Calculator;
 import org.springframework.stereotype.Service;
 
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-
+/**
+ * 智能代理实现。
+ *
+ * <p>所谓"工具调用"是关键词路由，不是模型自主决策——这一点在 {@code /info} 里明说。
+ * 三个工具里只有两个是真算的：
+ * <ul>
+ *   <li>{@code calculator}：{@link Calculator} 真求值；</li>
+ *   <li>{@code vector_search}：真检索，命中带相似度；</li>
+ *   <li>{@code weather}：<b>假数据</b>，没有接气象服务，返回文案里直接标注。</li>
+ * </ul>
+ * 原实现的天气工具返回 {@code "Sunny, 25 degrees Celsius"}，中文提问回英文，
+ * 也没有任何"这是模拟"的提示，读代码的人会以为真调了接口。
+ */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class AgentServiceImpl implements AgentService {
 
-    private final ChatClient chatClient;
-    private final RedisVectorStoreService vectorStoreService;
+    /** 从自然语言里抠表达式，允许前导负号与连续运算。 */
+    private static final Pattern EXPRESSION = Pattern.compile("[-+]?[0-9.]+(?:\\s*[+\\-*/]\\s*[-+]?[0-9.]+)+");
+    private static final Pattern DATE_LIKE = Pattern.compile("\\d{4}[/-]\\d{1,2}[/-]\\d{1,2}");
+    private static final Pattern TIME_LIKE = Pattern.compile("\\d{1,2}:\\d{2}");
 
-    /**
-     * 基础对话实现
-     * 直接调用AI模型生成响应
-     * 
-     * @param message 用户消息
-     * @param conversationId 会话ID
-     * @return AI响应内容
-     */
-    @Override
-    public String chat(String message, String conversationId) {
-        log.info("[AGENT] Processing chat request: conversationId={}, message={}", conversationId, message);
-        
-        String response = chatClient
-                .prompt()
-                .user(message)
-                .call()
-                .content();
-        
-        log.info("[AGENT] Response generated: {} chars", response.length());
-        return response;
+    private static final List<String> CITIES = List.of("北京", "上海", "广州", "深圳", "杭州", "成都", "武汉", "西安");
+    private static final List<String> SEARCH_NOISE = List.of("搜索", "查找", "检索", "资料", "文档", "知识", "关于", "一下");
+    private static final String DEFAULT_NAMESPACE = "default";
+
+    private final ChatService chatService;
+    private final VectorStoreService vectorStoreService;
+    /** 对外展示的版本号：来自 asura.ai.version，落版时由 Maven 资源过滤注入，不在这里写死 */
+    private final AiProperties properties;
+
+    public AgentServiceImpl(ChatService chatService, VectorStoreService vectorStoreService, AiProperties properties) {
+        this.chatService = chatService;
+        this.vectorStoreService = vectorStoreService;
+        this.properties = properties;
     }
 
-    /**
-     * 带工具调用的对话实现
-     * 先分析用户意图，决定是否调用工具，如不调用则回退到基础对话
-     * 
-     * @param message 用户消息
-     * @param conversationId 会话ID
-     * @return 工具调用结果或AI响应内容
-     */
+    @Override
+    public String chat(String message, String conversationId) {
+        return chatService
+                .chatWithMemory(new ChatRequest(message, null, null, null, conversationId), conversationId, false)
+                .content();
+    }
+
     @Override
     public String chatWithTools(String message, String conversationId) {
-        log.info("[AGENT] Processing tool-enabled chat: conversationId={}, message={}", conversationId, message);
-
-        String toolResult = analyzeAndCallTool(message);
-        
-        if (toolResult != null && !toolResult.isEmpty()) {
-            log.info("[AGENT] Tool result obtained, returning directly");
-            return toolResult;
+        Optional<String> toolResult = route(message);
+        if (toolResult.isPresent()) {
+            log.debug("[AGENT] 命中工具，直接返回结果");
+            return toolResult.get();
         }
-
         return chat(message, conversationId);
     }
 
-    /**
-     * 分析用户意图并调用相应工具
-     * 
-     * @param message 用户消息
-     * @return 工具执行结果，如不匹配任何工具则返回null
-     */
-    private String analyzeAndCallTool(String message) {
-        String lowerMessage = message.toLowerCase();
-        
-        if (lowerMessage.contains("天气") || lowerMessage.contains("温度") || lowerMessage.contains("气候") ||
-            lowerMessage.contains("weather") || lowerMessage.contains("temperature") || lowerMessage.contains("climate")) {
-            return callWeatherTool(message);
-        }
-        
-        if (lowerMessage.contains("计算") || lowerMessage.contains("+") || lowerMessage.contains("-") || 
-            lowerMessage.contains("*") || lowerMessage.contains("/") || lowerMessage.contains("等于") ||
-            lowerMessage.contains("calculate") || lowerMessage.contains("compute") || lowerMessage.contains("math")) {
-            return callCalculatorTool(message);
-        }
-        
-        if (lowerMessage.contains("搜索") || lowerMessage.contains("查找") || lowerMessage.contains("资料") ||
-            lowerMessage.contains("文档") || lowerMessage.contains("知识") ||
-            lowerMessage.contains("search") || lowerMessage.contains("find") || lowerMessage.contains("document")) {
-            return callVectorSearchTool(message);
-        }
-        
-        return null;
-    }
-
-    /**
-     * 调用天气工具
-     * 
-     * @param message 用户消息
-     * @return 天气信息字符串
-     */
-    private String callWeatherTool(String message) {
-        log.info("[AGENT] Calling weather tool");
-        String city = extractCity(message);
-        if (city.isEmpty()) city = "Beijing";
-        
-        return "Weather for " + city + ": Sunny, 25 degrees Celsius";
-    }
-
-    /**
-     * 调用计算器工具
-     * 
-     * @param message 用户消息
-     * @return 计算结果字符串
-     */
-    private String callCalculatorTool(String message) {
-        log.info("[AGENT] Calling calculator tool");
-        try {
-            String expression = extractMathExpression(message);
-            if (!expression.isEmpty()) {
-                double result = simpleEvaluate(expression);
-                return String.format("计算结果: %s = %.2f", expression, result);
-            }
-        } catch (Exception e) {
-            log.warn("[AGENT] Calculator error: {}", e.getMessage());
-        }
-        return "计算错误，请检查表达式";
-    }
-    
-    /**
-     * 简单表达式求值入口
-     * 
-     * @param expr 数学表达式
-     * @return 计算结果
-     */
-    private double simpleEvaluate(String expr) {
-        expr = expr.replace(" ", "");
-        return evaluateSimpleExpression(expr);
-    }
-    
-    /**
-     * 递归解析并计算简单数学表达式
-     * 
-     * @param expr 数学表达式
-     * @return 计算结果
-     */
-    private double evaluateSimpleExpression(String expr) {
-        if (expr.contains("+")) {
-            String[] parts = expr.split("\\+", 2);
-            return evaluateSimpleExpression(parts[0]) + evaluateSimpleExpression(parts[1]);
-        }
-        if (expr.contains("-")) {
-            String[] parts = expr.split("-", 2);
-            return evaluateSimpleExpression(parts[0]) - evaluateSimpleExpression(parts[1]);
-        }
-        if (expr.contains("*")) {
-            String[] parts = expr.split("\\*", 2);
-            return evaluateSimpleExpression(parts[0]) * evaluateSimpleExpression(parts[1]);
-        }
-        if (expr.contains("/")) {
-            String[] parts = expr.split("/", 2);
-            return evaluateSimpleExpression(parts[0]) / evaluateSimpleExpression(parts[1]);
-        }
-        return Double.parseDouble(expr);
-    }
-
-    /**
-     * 调用向量搜索工具
-     * 
-     * @param message 用户消息
-     * @return 搜索结果字符串
-     */
-    private String callVectorSearchTool(String message) {
-        log.info("[AGENT] Calling vector search tool");
-        String query = extractSearchQuery(message);
-        List<VectorDocument> results = vectorStoreService.search(query, 3);
-        
-        if (results.isEmpty()) {
-            return "未找到相关文档";
-        }
-        
-        StringBuilder sb = new StringBuilder();
-        sb.append("找到 ").append(results.size()).append(" 条相关文档：\n");
-        for (int i = 0; i < results.size(); i++) {
-            sb.append(i + 1).append(". ").append(results.get(i).getContent()).append("\n");
-        }
-        return sb.toString();
-    }
-
-    /**
-     * 从消息中提取城市名称
-     * 
-     * @param message 用户消息
-     * @return 城市名称，未找到则返回空字符串
-     */
-    private String extractCity(String message) {
-        String[] cities = {"北京", "上海", "广州", "深圳", "杭州", "成都", "武汉", "西安"};
-        for (String city : cities) {
-            if (message.contains(city)) {
-                return city;
-            }
-        }
-        return "";
-    }
-
-    /**
-     * 从消息中提取数学表达式
-     * 
-     * @param message 用户消息
-     * @return 提取的数学表达式
-     */
-    private String extractMathExpression(String message) {
-        StringBuilder expr = new StringBuilder();
-        for (char c : message.toCharArray()) {
-            if (Character.isDigit(c) || "+-*/().".indexOf(c) >= 0) {
-                expr.append(c);
-            }
-        }
-        return expr.toString();
-    }
-
-    /**
-     * 使用JavaScript引擎计算表达式（备用方法）
-     * 
-     * @param expression 数学表达式
-     * @return 计算结果
-     * @throws javax.script.ScriptException 脚本执行异常
-     */
-    private double evaluateExpression(String expression) throws javax.script.ScriptException {
-        expression = expression.replace(" ", "");
-        Object result = new javax.script.ScriptEngineManager()
-                .getEngineByName("JavaScript")
-                .eval(expression);
-        return ((Number) result).doubleValue();
-    }
-
-    /**
-     * 从消息中提取搜索关键词
-     * 
-     * @param message 用户消息
-     * @return 提取的搜索关键词
-     */
-    private String extractSearchQuery(String message) {
-        String[] keywords = {"搜索", "查找", "资料", "文档", "知识", "关于"};
-        String query = message;
-        for (String keyword : keywords) {
-            query = query.replace(keyword, "");
-        }
-        return query.trim();
-    }
-
-    /**
-     * 获取代理服务信息
-     * 
-     * @return 代理信息Map
-     */
     @Override
-    public Map<String, Object> getAgentInfo() {
-        Map<String, Object> info = new HashMap<>();
-        info.put("name", "Asura AI Agent");
-        info.put("version", "1.0.0");
-        info.put("description", "基于 Spring AI 的智能代理服务");
-        info.put("capabilities", List.of(
-            "对话交互",
-            "工具调用（天气、计算、向量搜索）",
-            "对话记忆",
-            "多模态支持"
-        ));
-        info.put("tools", List.of(
-            Map.of("name", "weather", "description", "获取天气信息"),
-            Map.of("name", "calculator", "description", "数学计算"),
-            Map.of("name", "vector_search", "description", "向量数据库搜索")
-        ));
-        return info;
+    public AgentInfoResponse getAgentInfo() {
+        return new AgentInfoResponse(
+                "Asura AI Agent",
+                properties.version(),
+                "基于 Spring AI 的演示代理：关键词路由 + 本地工具，工具结果不经过模型改写",
+                List.of(
+                        new AgentInfoResponse.Capability("对话", "AVAILABLE", "依赖 AI_DASHSCOPE_API_KEY，未配置时返回 503"),
+                        new AgentInfoResponse.Capability("工具调用", "AVAILABLE", "关键词路由，非模型自主决策"),
+                        new AgentInfoResponse.Capability("向量检索", "AVAILABLE", "本地哈希向量 + 余弦相似度"),
+                        new AgentInfoResponse.Capability("对话记忆", "AVAILABLE", "Redis，不可用时降级内存"),
+                        new AgentInfoResponse.Capability("多模态（图片/语音）", "NOT_IMPLEMENTED", "接口返回 501")
+                ),
+                List.of(
+                        new AgentInfoResponse.Tool("weather", "按城市返回天气", true),
+                        new AgentInfoResponse.Tool("calculator", "四则运算与括号", false),
+                        new AgentInfoResponse.Tool("vector_search", "余弦相似度检索", false)
+                ));
+    }
+
+    private Optional<String> route(String message) {
+        if (message == null || message.isBlank()) {
+            return Optional.empty();
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+
+        if (containsAny(lower, "天气", "气温", "温度", "气候", "weather", "temperature", "climate")) {
+            return Optional.of(weather(message));
+        }
+        if (containsAny(lower, "计算", "帮我算", "算一下", "算一算", "算算", "等于", "calculate", "compute", "math")) {
+            return Optional.of(calculate(message));
+        }
+        if (containsAny(lower, "搜索", "查找", "检索", "文档", "知识", "search", "find", "document")) {
+            return Optional.of(vectorSearch(message));
+        }
+        return Optional.empty();
+    }
+
+    private String weather(String message) {
+        String city = CITIES.stream().filter(message::contains).findFirst().orElse("北京");
+        log.debug("[AGENT] weather 工具（模拟数据）: city={}", city);
+        return "%s 当前天气：晴，25℃（示例数据，未接入真实气象服务）".formatted(city);
+    }
+
+    private String calculate(String message) {
+        log.debug("[AGENT] calculator 工具: message={}", message);
+        String expression = extractExpression(message);
+        if (expression == null) {
+            return "没有从消息里找到可计算的表达式，请给出形如 (1+2)*3 的算式";
+        }
+        try {
+            double value = Calculator.evaluate(expression);
+            return "%s = %s".formatted(expression, formatNumber(value));
+        } catch (IllegalArgumentException e) {
+            return "无法计算 %s：%s".formatted(expression, e.getMessage());
+        }
+    }
+
+    private String vectorSearch(String message) {
+        String query = extractQuery(message);
+        log.debug("[AGENT] vector_search 工具: query={}", query);
+        List<VectorMatch> matches = vectorStoreService.search(DEFAULT_NAMESPACE, query, 3);
+        if (matches.isEmpty()) {
+            return "向量库里没有匹配「%s」的文档".formatted(query);
+        }
+        StringBuilder builder = new StringBuilder("命中最相关的 %d 条文档：\n".formatted(matches.size()));
+        for (int i = 0; i < matches.size(); i++) {
+            VectorMatch match = matches.get(i);
+            builder.append("%d. [%.3f] %s\n".formatted(i + 1, match.score(), match.content()));
+        }
+        return builder.toString().stripTrailing();
+    }
+
+    private String extractExpression(String message) {
+        String sanitized = DATE_LIKE.matcher(TIME_LIKE.matcher(message).replaceAll(" ")).replaceAll(" ");
+        Matcher matcher = EXPRESSION.matcher(sanitized);
+        String best = null;
+        while (matcher.find()) {
+            // EXPRESSION 最短匹配是 "1+1"（三个字符），不需要再挡长度过短的候选
+            String candidate = matcher.group().trim();
+            if (best == null || candidate.length() > best.length()) {
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    private String extractQuery(String message) {
+        String query = message;
+        for (String noise : SEARCH_NOISE) {
+            query = query.replace(noise, "");
+        }
+        query = query.trim();
+        return query.isEmpty() ? message.trim() : query;
+    }
+
+    private boolean containsAny(String text, String... keywords) {
+        for (String keyword : keywords) {
+            if (text.contains(keyword)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String formatNumber(double value) {
+        if (value == Math.rint(value) && !Double.isInfinite(value)) {
+            long asLong = (long) value;
+            // 超出 long 范围时 (long) 会静默饱和成 Long.MAX_VALUE，输出一个错得离谱的整数。
+            // 只有"转过去再转回来还是同一个值"才走整数形式。
+            if (asLong == value) {
+                return String.valueOf(asLong);
+            }
+        }
+        return String.valueOf(value);
     }
 }

@@ -11,7 +11,7 @@
 - **Camunda BPM**: 7.21.0 (最新稳定版)
 - **Java**: 17+ 
 - **Maven**: 3.9.5
-- **数据库**: H2 (开发/测试), MySQL (生产可选)
+- **数据库**: MySQL 8（开发/生产），集成测试用 Testcontainers
 
 ### ✅ 架构设计
 - **Service层接口分离**: 遵循 `IWorkflowService` 接口与 `WorkflowServiceImpl` 实现分离规范
@@ -129,7 +129,7 @@ springboot-camunda-demo/
 ## 配置特性
 
 ### 🔧 Camunda配置
-- 内置H2数据库，开箱即用
+- 连接真实 MySQL，建表与账号脚本随启动执行
 - 完整的历史记录支持
 - 默认管理员用户 (admin/admin)
 - 禁用授权以简化开发
@@ -139,7 +139,7 @@ springboot-camunda-demo/
 - Spring Security集成
 - 基础认证支持
 - 灵活的路径权限控制
-- 支持H2控制台访问
+- 支持直接连库排查（`ACT_*` 与业务表同库）
 
 ### 📝 日志配置
 - 分层日志级别控制
@@ -177,7 +177,7 @@ springboot-camunda-demo/
 ### 🌐 Web界面
 - Camunda Tasklist: 任务管理界面
 - Camunda Cockpit: 流程监控界面  
-- H2 Console: 数据库管理界面
+- MySQL 客户端: 直接查 `ACT_*` 与业务表
 - REST API: 完整的程序化接口
 
 ## 扩展能力

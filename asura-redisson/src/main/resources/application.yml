@@ -2,6 +2,16 @@ spring:
   profiles:
     active: redisson
 
+asura:
+  lock:
+    # 获取锁最长等待 3s，拿不到就失败，别让请求线程一直挂着
+    wait-time: 3s
+    # -1 表示启用 Redisson 看门狗自动续期（默认每 10s 续一次）
+    lease-time-seconds: -1
+    key-prefix: asura:lock
+  task:
+    workers: 2
+
 logging:
   level:
-    com.spring.boot: debug
+    org.asura.redisson: info

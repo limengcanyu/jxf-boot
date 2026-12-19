@@ -1,0 +1,255 @@
+package org.asura.skywalking.service.impl;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
+
+import org.assertj.core.api.ThrowableAssert;
+
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+
+import org.asura.skywalking.dto.request.UserCreateRequest;
+import org.asura.skywalking.dto.request.UserQueryRequest;
+import org.asura.skywalking.dto.request.UserUpdateRequest;
+import org.asura.skywalking.dto.response.PageResponse;
+import org.asura.skywalking.dto.response.UserResponse;
+import org.asura.skywalking.exception.BusinessException;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/**
+ * 用户服务，纯单元（内存存储 + 同步 Executor，不起 Spring）。
+ *
+ * <p>每条用例 new 一个服务实例，存储天然隔离，不必清静态状态。
+ *
+ * <p>这里钉的是"失败路径"：邮箱重复、用户不存在、更新时邮箱被占、异步任务失败。
+ * 这些分支如果不测，症状不是 500，而是"错误被当成成功"——比如更新接口把别人的邮箱改成
+ * 已存在的邮箱却不报错，数据就悄悄变成两条同邮箱。
+ */
+class MyUserServiceImplTest {
+
+    /** 同步执行，等价于"线程池永远有空闲线程" */
+    private final Executor directExecutor = Runnable::run;
+
+    /** 队列满、直接拒绝：CompletableFuture 会把它包成 CompletionException */
+    private final Executor rejectingExecutor = command -> {
+        throw new RejectedExecutionException("pool full");
+    };
+
+    private static UserCreateRequest create(String username, String email, String phone) {
+        return UserCreateRequest.builder().username(username).email(email).phone(phone).build();
+    }
+
+    private BusinessException businessExceptionOf(ThrowableAssert.ThrowingCallable action) {
+        return catchThrowableOfType(action, BusinessException.class);
+    }
+
+    @Test
+    @DisplayName("创建：id 自增、创建与更新时间一致、字段原样回显")
+    void createUserAssignsIdAndTimestamps() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+
+        UserResponse first = service.createUser(create("asura", "a@example.com", "13800138000"));
+        UserResponse second = service.createUser(create("alice", "b@example.com", null));
+
+        assertThat(first.id()).isEqualTo(1L);
+        assertThat(second.id()).isEqualTo(2L);
+        assertThat(first.email()).isEqualTo("a@example.com");
+        assertThat(first.phone()).isEqualTo("13800138000");
+        assertThat(first.createdAt()).isEqualTo(first.updatedAt()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("创建：邮箱重复抛 400，消息带出冲突的邮箱")
+    void createUserRejectsDuplicateEmail() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        service.createUser(create("asura", "dup@example.com", null));
+
+        BusinessException exception =
+                businessExceptionOf(() -> service.createUser(create("other", "dup@example.com", null)));
+
+        assertThat(exception.getCode()).isEqualTo(400);
+        assertThat(exception.getMessage()).isEqualTo("邮箱已存在: dup@example.com");
+    }
+
+    @Test
+    @DisplayName("查询：命中返回响应，未命中抛 404 并带出 id")
+    void getUserById() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        UserResponse created = service.createUser(create("asura", "a@example.com", null));
+
+        assertThat(service.getUserById(created.id()).username()).isEqualTo("asura");
+
+        BusinessException exception = businessExceptionOf(() -> service.getUserById(999L));
+        assertThat(exception.getCode()).isEqualTo(404);
+        assertThat(exception.getMessage()).isEqualTo("用户不存在，ID: 999");
+    }
+
+    @Test
+    @DisplayName("更新：只改传入的字段，没传的保持原值")
+    void updateUserOnlyTouchesProvidedFields() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        UserResponse created = service.createUser(create("asura", "a@example.com", "13800138000"));
+
+        UserResponse renamed = service.updateUser(created.id(),
+                UserUpdateRequest.builder().username("asura2").build());
+        assertThat(renamed.username()).isEqualTo("asura2");
+        assertThat(renamed.email()).isEqualTo("a@example.com");
+        assertThat(renamed.phone()).isEqualTo("13800138000");
+
+        UserResponse rephoned = service.updateUser(created.id(),
+                UserUpdateRequest.builder().phone("13900139000").build());
+        assertThat(rephoned.phone()).isEqualTo("13900139000");
+        assertThat(rephoned.username()).isEqualTo("asura2");
+
+        // 三个字段都不传：只刷新 updatedAt，不把已有值清成 null
+        UserResponse untouched = service.updateUser(created.id(), UserUpdateRequest.builder().build());
+        assertThat(untouched.email()).isEqualTo("a@example.com");
+    }
+
+    @Test
+    @DisplayName("更新：邮箱改成自己的邮箱不算冲突（excludeId 要生效）")
+    void updateUserAllowsKeepingOwnEmail() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        UserResponse created = service.createUser(create("asura", "a@example.com", null));
+
+        UserResponse updated = service.updateUser(created.id(),
+                UserUpdateRequest.builder().username("asura2").email("a@example.com").build());
+
+        assertThat(updated.email()).isEqualTo("a@example.com");
+    }
+
+    @Test
+    @DisplayName("更新：邮箱已被别人占用抛 400（不报错就会变成两条同邮箱）")
+    void updateUserRejectsTakenEmail() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        service.createUser(create("asura", "a@example.com", null));
+        UserResponse second = service.createUser(create("alice", "b@example.com", null));
+
+        BusinessException exception = businessExceptionOf(() -> service.updateUser(second.id(),
+                UserUpdateRequest.builder().email("a@example.com").build()));
+
+        assertThat(exception.getCode()).isEqualTo(400);
+        assertThat(exception.getMessage()).isEqualTo("邮箱已存在: a@example.com");
+    }
+
+    @Test
+    @DisplayName("更新：邮箱改成没人用过的新邮箱能成功（冲突判断只在真的冲突时拦）")
+    void updateUserAcceptsUnusedEmail() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        UserResponse created = service.createUser(create("asura", "a@example.com", null));
+
+        UserResponse updated = service.updateUser(created.id(),
+                UserUpdateRequest.builder().email("new@example.com").build());
+
+        assertThat(updated.email()).isEqualTo("new@example.com");
+        assertThat(service.getUserById(created.id()).email()).isEqualTo("new@example.com");
+    }
+
+    @Test
+    @DisplayName("更新：用户不存在抛 404，不会静默成功")
+    void updateUserRejectsMissingUser() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+
+        BusinessException exception = businessExceptionOf(() -> service.updateUser(42L,
+                UserUpdateRequest.builder().username("ghost").build()));
+
+        assertThat(exception.getCode()).isEqualTo(404);
+    }
+
+    @Test
+    @DisplayName("删除：删掉后再查是 404；删不存在的抛 404")
+    void deleteUser() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        UserResponse created = service.createUser(create("asura", "a@example.com", null));
+
+        service.deleteUser(created.id());
+        assertThat(businessExceptionOf(() -> service.getUserById(created.id())).getCode()).isEqualTo(404);
+
+        BusinessException exception = businessExceptionOf(() -> service.deleteUser(created.id()));
+        assertThat(exception.getCode()).isEqualTo(404);
+        assertThat(exception.getMessage()).isEqualTo("用户不存在，ID: " + created.id());
+    }
+
+    @Test
+    @DisplayName("分页：用户名/邮箱模糊过滤，页码与每页数量为 null 时回落到 1 和 10")
+    void queryUsersFiltersAndDefaults() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        service.createUser(create("asura", "a@example.com", null));
+        service.createUser(create("alice", "alice@example.com", null));
+        service.createUser(create("bob", "bob@other.com", null));
+
+        PageResponse<UserResponse> byUsername = service.queryUsers(UserQueryRequest.builder()
+                .username("ali").pageNum(null).pageSize(null).build());
+        assertThat(byUsername.data()).extracting(UserResponse::username).containsExactly("alice");
+        assertThat(byUsername.pageNum()).isEqualTo(1);
+        assertThat(byUsername.pageSize()).isEqualTo(10);
+        assertThat(byUsername.pages()).isEqualTo(1);
+
+        PageResponse<UserResponse> byEmail = service.queryUsers(UserQueryRequest.builder()
+                .email("other.com").build());
+        assertThat(byEmail.data()).extracting(UserResponse::username).containsExactly("bob");
+        assertThat(byEmail.total()).isEqualTo(1L);
+
+        PageResponse<UserResponse> all = service.queryUsers(UserQueryRequest.builder().build());
+        assertThat(all.total()).isEqualTo(3L);
+        // 按创建时间倒序：最后建的排最前
+        assertThat(all.data()).extracting(UserResponse::username).containsExactly("bob", "alice", "asura");
+    }
+
+    @Test
+    @DisplayName("分页：页码越界返回空列表但 total 仍是全量（前端要靠 total 翻页）")
+    void queryUsersOutOfRangeKeepsTotal() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        service.createUser(create("asura", "a@example.com", null));
+
+        PageResponse<UserResponse> page = service.queryUsers(UserQueryRequest.builder()
+                .pageNum(99).pageSize(10).build());
+
+        assertThat(page.data()).isEmpty();
+        assertThat(page.total()).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("异步：同步 Executor 下三个任务合并成 4 个用户")
+    void asyncGetUserMergesAllTasks() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+
+        assertThat(service.asyncGetUser())
+                .extracting(UserResponse::username)
+                .containsExactly("asura", "alice", "artanis", "bob");
+    }
+
+    @Test
+    @DisplayName("异步：线程池直接拒绝时异常同步穿透（CompletableFuture 不包装 execute 抛出的异常）")
+    void asyncGetUserDoesNotHideExecutorRejection() {
+        MyUserServiceImpl service = new MyUserServiceImpl(rejectingExecutor);
+
+        // 钉住现状：supplyAsync 里 executor.execute 抛出的异常会直接冒出来，
+        // 服务方法的 catch (CompletionException) 接不到它，最后由兜底 handler 变成 500。
+        // 也就是说"异步任务执行失败"这句文案只覆盖任务内部失败，不覆盖线程池拒绝。
+        assertThatThrownBy(service::asyncGetUser).isInstanceOf(RejectedExecutionException.class);
+    }
+
+    @Test
+    @DisplayName("异步失败链路：任务里的异常被转成 500，消息带上原始 cause")
+    void asyncFailureCarriesCauseMessage() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+
+        BusinessException exception = businessExceptionOf(service::asyncGetUserWithFailure);
+
+        assertThat(exception.getCode()).isEqualTo(500);
+        assertThat(exception.getMessage()).isEqualTo("异步任务执行失败: 模拟下游服务超时");
+    }
+
+    @Test
+    @DisplayName("异步：正常完成后不给调用线程打中断标记（alt 分支只该在真被中断时置位）")
+    void asyncGetUserDoesNotLeaveInterruptFlag() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+
+        service.asyncGetUser();
+
+        assertThat(Thread.currentThread().isInterrupted()).isFalse();
+    }
+}

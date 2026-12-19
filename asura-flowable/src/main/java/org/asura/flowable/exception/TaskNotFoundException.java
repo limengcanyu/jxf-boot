@@ -1,12 +1,13 @@
 package org.asura.flowable.exception;
 
-public class TaskNotFoundException extends RuntimeException {
+import org.springframework.http.HttpStatus;
+
+/**
+ * 待办任务不存在（可能已办结或被撤销）。
+ */
+public class TaskNotFoundException extends WorkflowException {
 
     public TaskNotFoundException(String taskId) {
-        super("任务不存在: " + taskId);
-    }
-
-    public TaskNotFoundException(String taskId, Throwable cause) {
-        super("任务不存在: " + taskId, cause);
+        super("TASK_NOT_FOUND", HttpStatus.NOT_FOUND, "任务不存在或已办结: " + taskId);
     }
 }

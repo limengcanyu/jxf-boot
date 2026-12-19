@@ -2,13 +2,16 @@ package org.asura.ai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import jakarta.annotation.Resource;
-import org.asura.ai.common.PageResponse;
+import org.asura.ai.dto.PageResponse;
 import org.asura.ai.dto.AdvancedSearchRequest;
 import org.asura.ai.entity.Document;
+import org.asura.ai.entity.DocumentChunk;
+import org.asura.ai.mapper.DocumentChunkMapper;
 import org.asura.ai.mapper.DocumentMapper;
 import org.asura.ai.service.DocumentProcessingService;
 import org.asura.ai.service.DocumentService;
 import org.mybatis.spring.SqlSessionTemplate;
+import org.springframework.ai.vectorstore.VectorStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -18,10 +21,12 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * 文档服务实现类
@@ -40,6 +45,12 @@ public class DocumentServiceImpl implements DocumentService {
 
     @Resource
     private DocumentProcessingService documentProcessingService;
+
+    @Resource
+    private DocumentChunkMapper documentChunkMapper;
+
+    @Resource
+    private VectorStore vectorStore;
 
     /**
      * 上传文档
@@ -74,9 +85,10 @@ public class DocumentServiceImpl implements DocumentService {
         document.setUpdatedAt(LocalDateTime.now());
 
         documentMapper.insert(document);
-        documentProcessingService.processAndStore(file);
+        // 传主键下去：切出来的块要能指回这份文档，否则检索命中后无法回溯来源
+        int chunks = documentProcessingService.processAndStore(file, document.getId());
 
-        logger.info("上传文档成功: {}", document.getOriginalFilename());
+        logger.info("上传文档成功: {}，切出 {} 块", document.getOriginalFilename(), chunks);
         return document;
     }
 
@@ -116,27 +128,21 @@ public class DocumentServiceImpl implements DocumentService {
      */
     @Override
     public PageResponse<Document> getDocuments(int page, int size, String categoryId) {
-        List<Document> allDocuments = documentMapper.selectList(null);
-        
-        // 根据分类筛选
-        if (categoryId != null && !categoryId.isEmpty()) {
-            allDocuments = allDocuments.stream()
-                    .filter(doc -> categoryId.equals(doc.getCategoryId()))
-                    .toList();
-        }
-        
-        long totalElements = allDocuments.size();
-        int fromIndex = page * size;
-        int toIndex = Math.min(fromIndex + size, (int) totalElements);
-        
-        // 使用 ArrayList 而不是 subList，避免序列化问题
-        List<Document> content = new ArrayList<>();
-        if (fromIndex < totalElements) {
-            for (int i = fromIndex; i < toIndex; i++) {
-                content.add(allDocuments.get(i));
-            }
+        // 原来是"把整表 selectList 出来、在内存里 subList"：documents.content 是 LONGTEXT，
+        // 取一页 10 条也要把全表正文读进堆；而且 page 为负时 fromIndex 是负数，
+        // 直接 allDocuments.get(-10) → IndexOutOfBoundsException → 500。
+        PageResponse.requireValidPage(page, size);
+
+        Map<String, Object> params = new HashMap<>();
+        params.put("offset", PageResponse.offsetOf(page, size));
+        params.put("size", size);
+        String effectiveCategory = StringUtils.hasText(categoryId) ? categoryId : null;
+        if (effectiveCategory != null) {
+            params.put("categoryId", effectiveCategory);
         }
 
+        List<Document> content = documentMapper.selectByPage(params);
+        long totalElements = documentMapper.countByCategory(effectiveCategory);
         return new PageResponse<>(content, totalElements, page, size);
     }
 
@@ -171,14 +177,36 @@ public class DocumentServiceImpl implements DocumentService {
     }
 
     /**
+     * 读取文档全文：优先按块序号拼接（与检索用的是同一份内容），没有块时退回 documents.content
+     */
+    @Override
+    public String getDocumentContent(String id) {
+        List<DocumentChunk> chunks = documentChunkMapper.selectByDocumentId(id);
+        if (!chunks.isEmpty()) {
+            return chunks.stream()
+                    .sorted(Comparator.comparing(DocumentChunk::getChunkIndex))
+                    .map(DocumentChunk::getContent)
+                    .collect(Collectors.joining("\n\n"));
+        }
+        Document document = documentMapper.selectById(id);
+        return document == null ? null : document.getContent();
+    }
+
+    /**
      * 删除文档
      * @param id 文档ID
      */
     @Override
     @Transactional
     public void deleteDocument(String id) {
+        // 原来只删 documents 一行，块和向量都留在原地：删完还能被 RAG 检索到，属于脏数据
+        List<DocumentChunk> chunks = documentChunkMapper.selectByDocumentId(id);
+        if (!chunks.isEmpty()) {
+            vectorStore.delete(chunks.stream().map(DocumentChunk::getId).toList());
+            documentChunkMapper.deleteByDocumentId(id);
+        }
         documentMapper.deleteById(id);
-        logger.info("删除文档: {}", id);
+        logger.info("删除文档: {}，同时清理 {} 个块", id, chunks.size());
     }
 
     /**
@@ -200,17 +228,22 @@ public class DocumentServiceImpl implements DocumentService {
      */
     @Override
     public PageResponse<Document> searchDocuments(String keyword, int page, int size) {
-        int offset = page * size;
-        
+        // 空关键词在 SQL 里是 LIKE CONCAT('%', NULL, '%') —— 条件恒为 NULL，
+        // 不报错、只是什么都搜不到，前端会以为"库里没有"。这里直接拒掉。
+        if (!StringUtils.hasText(keyword)) {
+            throw new IllegalArgumentException("搜索关键词不能为空");
+        }
+        PageResponse.requireValidPage(page, size);
+
         Map<String, Object> params = new HashMap<>();
         params.put("keyword", keyword);
-        params.put("offset", offset);
+        params.put("offset", PageResponse.offsetOf(page, size));
         params.put("size", size);
 
         List<Document> content = sqlSessionTemplate.selectList("org.asura.ai.mapper.DocumentMapper.searchByKeywordPage", params);
-        long totalElements = sqlSessionTemplate.selectOne("org.asura.ai.mapper.DocumentMapper.countByKeyword", keyword);
+        Long totalElements = sqlSessionTemplate.selectOne("org.asura.ai.mapper.DocumentMapper.countByKeyword", keyword);
 
-        return new PageResponse<>(content, totalElements, page, size);
+        return new PageResponse<>(content, totalElements == null ? 0L : totalElements, page, size);
     }
 
     @Override

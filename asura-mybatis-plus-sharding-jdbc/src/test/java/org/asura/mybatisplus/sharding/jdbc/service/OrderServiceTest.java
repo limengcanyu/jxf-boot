@@ -1,25 +1,120 @@
 package org.asura.mybatisplus.sharding.jdbc.service;
 
-import org.asura.mybatisplus.sharding.jdbc.dao.entity.Order;
-import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
 
-/**
- * <p>Description: </p>
- *
- * @author Rock Jiang
- * @version 1.0
- * @date 2018/5/25 0025
- */
-@SpringBootTest
-public class OrderServiceTest {
-    @Autowired
-    private OrderService orderService;
+import org.asura.mybatisplus.sharding.jdbc.domain.Order;
+import org.asura.mybatisplus.sharding.jdbc.domain.OrderStatus;
+import org.asura.mybatisplus.sharding.jdbc.domain.PageResult;
+import org.asura.mybatisplus.sharding.jdbc.domain.repository.OrderRepository;
+import org.asura.mybatisplus.sharding.jdbc.exception.ConflictException;
+import org.asura.mybatisplus.sharding.jdbc.exception.ResourceNotFoundException;
+import org.asura.mybatisplus.sharding.jdbc.service.dto.CreateOrderCommand;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class OrderServiceTest {
+
+    @Mock
+    OrderRepository orderRepository;
+
+    @InjectMocks
+    OrderService orderService;
 
     @Test
-    public void select() {
-        Order order = orderService.selectById(1);
-        System.out.println("---------------------");
+    void placeRejectsDuplicateOrderNoBeforeInserting() {
+        Order existing = order(1L, "SO-DUP", OrderStatus.CREATED);
+        when(orderRepository.findByOrderNo("SO-DUP")).thenReturn(Optional.of(existing));
+
+        assertThatThrownBy(() -> orderService.place(new CreateOrderCommand("SO-DUP", 1L, BigDecimal.ONE)))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("SO-DUP");
+        verify(orderRepository, never()).save(any());
+    }
+
+    @Test
+    void placeInsertsWhenOrderNoIsFree() {
+        when(orderRepository.findByOrderNo("SO-1")).thenReturn(Optional.empty());
+        when(orderRepository.save(any(Order.class)))
+                .thenAnswer(invocation -> withId(invocation.getArgument(0), 100L));
+
+        Order saved = orderService.place(new CreateOrderCommand("SO-1", 3L, new BigDecimal("2.50")));
+
+        assertThat(saved.id()).isEqualTo(100L);
+        assertThat(saved.userId()).isEqualTo(3L);
+        assertThat(saved.status()).isEqualTo(OrderStatus.CREATED);
+    }
+
+    @Test
+    void requireTranslatesMissingRowTo404() {
+        when(orderRepository.findById(9L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> orderService.require(9L))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessageContaining("9");
+    }
+
+    @Test
+    void requireReturnsPersistedOrder() {
+        Order order = order(9L, "SO-9", OrderStatus.PAID);
+        when(orderRepository.findById(9L)).thenReturn(Optional.of(order));
+
+        assertThat(orderService.require(9L)).isSameAs(order);
+    }
+
+    @Test
+    void cancelWritesOnlyWhenStatusIsNotFinal() {
+        Order created = order(5L, "SO-5", OrderStatus.CREATED);
+        Order cancelled = order(5L, "SO-5", OrderStatus.CANCELLED);
+        when(orderRepository.findById(5L)).thenReturn(Optional.of(created), Optional.of(cancelled));
+
+        Order result = orderService.cancel(5L);
+
+        assertThat(result.status()).isEqualTo(OrderStatus.CANCELLED);
+        verify(orderRepository).updateStatus(eq(5L), eq(OrderStatus.CANCELLED.name()));
+    }
+
+    @Test
+    void cancelIsIdempotentAndSkipsTheUpdate() {
+        Order cancelled = order(6L, "SO-6", OrderStatus.CANCELLED);
+        when(orderRepository.findById(6L)).thenReturn(Optional.of(cancelled));
+
+        assertThat(orderService.cancel(6L)).isSameAs(cancelled);
+        verify(orderRepository, never()).updateStatus(any(), any());
+    }
+
+    @Test
+    void delegatesReadOperations() {
+        List<Order> orders = List.of(order(1L, "SO-A", OrderStatus.CREATED));
+        PageResult<Order> page = new PageResult<>(orders, 1, 1, 10);
+        when(orderRepository.findByUserId(11L)).thenReturn(orders);
+        when(orderRepository.page(1, 10)).thenReturn(page);
+        when(orderRepository.count()).thenReturn(42L);
+
+        assertThat(orderService.listByUser(11L)).isSameAs(orders);
+        assertThat(orderService.page(1, 10)).isSameAs(page);
+        assertThat(orderService.count()).isEqualTo(42L);
+    }
+
+    private static Order withId(Order order, Long id) {
+        return new Order(id, order.orderNo(), order.userId(), order.amount(), order.status(), order.createdAt());
+    }
+
+    static Order order(Long id, String orderNo, OrderStatus status) {
+        return new Order(id, orderNo, 1L, new BigDecimal("1.00"), status, Instant.EPOCH);
     }
 }

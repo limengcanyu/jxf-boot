@@ -1,0 +1,24 @@
+server:
+  port: 8130
+
+spring:
+  application:
+    name: asura-webflux
+
+asura:
+  webflux:
+    interval-millis: 100
+    buffer-size: 8
+    downstream-timeout-millis: 200
+    default-max-events: 10
+    max-events-limit: 100
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      # 与其它模块一致：匿名请求只看得到 UP/DOWN，不吐组件明细（磁盘路径、连接串片段等）
+      show-details: never

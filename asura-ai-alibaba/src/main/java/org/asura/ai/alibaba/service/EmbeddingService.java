@@ -1,39 +1,40 @@
-
 package org.asura.ai.alibaba.service;
-
-import org.asura.ai.alibaba.dto.request.EmbeddingRequest;
-import org.asura.ai.alibaba.dto.response.EmbeddingResponse;
 
 import java.util.List;
 
+import org.asura.ai.alibaba.dto.request.EmbeddingRequest;
+import org.asura.ai.alibaba.dto.response.EmbeddingResponse;
+import org.asura.ai.alibaba.entity.VectorMatch;
+
 /**
- * 向量嵌入服务接口
- * 提供文本向量生成、存储和相似度搜索功能
+ * 向量能力：生成、入库、检索。
  */
 public interface EmbeddingService {
 
     /**
-     * 生成文本向量嵌入
-     * 
-     * @param request 嵌入请求
-     * @return 嵌入响应
+     * 生成向量。默认用本地哈希向量，不依赖外部服务。
+     *
+     * @param request 请求
+     * @return 向量结果
      */
     EmbeddingResponse generateEmbeddings(EmbeddingRequest request);
 
     /**
-     * 存储文本向量到向量数据库
-     * 
-     * @param texts 文本列表
+     * 写入向量库。
+     *
+     * @param texts     文本
      * @param namespace 命名空间
+     * @return 写入条数
      */
-    void storeEmbeddings(List<String> texts, String namespace);
+    int storeEmbeddings(List<String> texts, String namespace);
 
     /**
-     * 向量相似度搜索
-     * 
-     * @param query 查询文本
-     * @param topK 返回数量
-     * @return 匹配的文本列表
+     * 检索。
+     *
+     * @param query     查询文本
+     * @param topK      条数
+     * @param namespace 命名空间
+     * @return 命中列表
      */
-    List<String> searchEmbeddings(String query, int topK);
+    List<VectorMatch> searchEmbeddings(String query, int topK, String namespace);
 }

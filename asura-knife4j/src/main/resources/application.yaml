@@ -1,0 +1,36 @@
+server:
+  port: 8177
+
+spring:
+  application:
+    name: asura-knife4j
+
+# knife4j 的服务端增强开关，**必须保持 false**。
+# 打开后 Knife4jOpenApiCustomizer 会调用 SpringDocConfigProperties.getGroupConfigs()，
+# 该方法在 springdoc 3.2.1 里返回 Set，而 knife4j 4.5.0 是按 List 编译的，
+# 结果是 /v3/api-docs 抛 NoSuchMethodError 变成 500（UI 页面还在，但拿不到文档）。
+# 默认 false 时增强整体早返回，UI 与官方 springdoc 端点都正常。详见 README 第 5 节。
+knife4j:
+  enable: false
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  # 不要设 springdoc.swagger-ui.enabled=false 来消掉启动 WARN。
+  # knife4j 的 doc.html 靠 /v3/api-docs/swagger-config 拿文档地址，
+  # 而这个端点是随 swagger-ui 一起装配的，关掉它 doc.html 就拿到 404。
+  swagger-ui:
+    enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  level:
+    org.asura.knife4j: DEBUG

@@ -1,67 +1,26 @@
 package org.asura.skywalking.dto.response;
 
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Data;
-import lombok.NoArgsConstructor;
-import org.asura.skywalking.vo.User;
+import com.fasterxml.jackson.annotation.JsonFormat;
+import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.time.LocalDateTime;
 
 /**
- * 用户响应DTO
+ * 用户响应。
+ *
+ * <p>{@code @JsonFormat} 是必需的：{@code LocalDateTime} 走 {@code JavaTimeModule}，
+ * 不受 {@code spring.jackson.date-format} 控制。整改前实测输出
+ * {@code "createdAt":"2026-12-11T11:19:51.35358"}，和 API 文档里写的
+ * {@code yyyy-MM-dd HH:mm:ss} 对不上。
  */
-@Data
-@Builder
-@NoArgsConstructor
-@AllArgsConstructor
-public class UserResponse {
-
-    /**
-     * 用户ID
-     */
-    private Long id;
-
-    /**
-     * 用户名称
-     */
-    private String username;
-
-    /**
-     * 邮箱
-     */
-    private String email;
-
-    /**
-     * 手机号
-     */
-    private String phone;
-
-    /**
-     * 创建时间
-     */
-    private LocalDateTime createdAt;
-
-    /**
-     * 更新时间
-     */
-    private LocalDateTime updatedAt;
-
-    /**
-     * 从VO转换为Response
-     */
-    public static UserResponse fromVo(User user) {
-        if (user == null) {
-            return null;
-        }
-        return UserResponse.builder()
-                .id(user.getId())
-                .username(user.getUsername())
-                .email(user.getEmail())
-                .phone(user.getPhone())
-                .createdAt(user.getCreatedAt())
-                .updatedAt(user.getUpdatedAt())
-                .build();
-    }
-
+@Schema(description = "用户响应")
+public record UserResponse(
+        @Schema(description = "用户ID") Long id,
+        @Schema(description = "用户名") String username,
+        @Schema(description = "邮箱") String email,
+        @Schema(description = "手机号") String phone,
+        @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+        @Schema(description = "创建时间") LocalDateTime createdAt,
+        @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+        @Schema(description = "更新时间") LocalDateTime updatedAt) {
 }

@@ -6,7 +6,7 @@
 	<parent>
 		<groupId>io.github.jiangxingfeng</groupId>
 		<artifactId>asura-boot</artifactId>
-		<version>1.0.0-SNAPSHOT</version>
+		<version>1.4.0-SNAPSHOT</version>
 	</parent>
 
 	<artifactId>asura-guava</artifactId>
@@ -17,6 +17,23 @@
 			<artifactId>asura-webmvc-deps</artifactId>
 			<version>${project.version}</version>
 			<type>pom</type>
+		</dependency>
+
+		<dependency>
+			<groupId>com.google.guava</groupId>
+			<artifactId>guava</artifactId>
+		</dependency>
+
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-aspectj</artifactId>
+		</dependency>
+
+		<!-- MockMvc 相关注解在 Boot 4 里搬到了独立测试模块，starter-test 不再带 -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-webmvc-test</artifactId>
+			<scope>test</scope>
 		</dependency>
 	</dependencies>
 

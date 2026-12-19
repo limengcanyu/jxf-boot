@@ -1,16 +1,34 @@
 spring:
   application:
-    name: spring-boot-arthas
+    name: asura-arthas
 
 server:
+  # 8080 归 admin、8081 归 admin-client，这里用一个不冲突的端口
   port: 8091
 
 arthas:
-  agent-id: hsehdfsfghhwertyfad
-  tunnel-server: ws://47.75.156.201:7777/ws
+  # agent 的标识：注册到 tunnel server 后靠它区分实例。
+  # 原来写死成 "hsehdfsfghhwertyfad"，同一台 tunnel server 上多个实例会撞在一起。
+  agent-id: ${ARTHAS_AGENT_ID:asura-arthas-demo}
+  # 本地诊断端口：telnet 命令行 / http webconsole
+  telnet-port: ${ARTHAS_TELNET_PORT:3658}
+  http-port: ${ARTHAS_HTTP_PORT:8563}
+  # 默认不连 tunnel server。诊断通道不该默认指向任何外部地址——
+  # 原来的配置指向一个公网 IP（ws://47.75.156.201:7777/ws），既不可控也连不上。
+  tunnel-server: ${ARTHAS_TUNNEL_SERVER:}
 
 management:
   endpoints:
     web:
       exposure:
-        include: "arthas"
+        # arthas 端点只用于确认 agent 已 attach；health 留着自己探活
+        include: health,arthas
+
+asura:
+  arthas-demo:
+    # 给 trace/watch 演示用的可控延迟，默认 0（真实业务里不该有这段）
+    latency-millis: ${ASURA_DEMO_LATENCY_MS:0}
+
+logging:
+  level:
+    org.asura.arthas: DEBUG

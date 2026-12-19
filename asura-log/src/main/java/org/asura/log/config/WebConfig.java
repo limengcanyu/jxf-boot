@@ -3,43 +3,40 @@ package org.asura.log.config;
 import org.asura.log.interceptor.RequestMonitorInterceptor;
 import org.asura.log.metrics.RequestMetrics;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.ApplicationContext;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
+/**
+ * 注册请求监控拦截器。
+ *
+ * <p>配置项都走 {@code request.monitor.*}，构造器注入，不混用字段 {@code @Value}。
+ */
 @Configuration
 public class WebConfig implements WebMvcConfigurer {
 
-    @Value("${request.monitor.slow-threshold-ms:500}") // 可配置的慢请求阈值
-    private long slowThresholdMs;
+	private final RequestMonitorInterceptor interceptor;
 
-    private final RequestMetrics requestMetrics;
-    private final ApplicationContext applicationContext;
+	public WebConfig(RequestMetrics requestMetrics, ApplicationEventPublisher eventPublisher,
+			@Value("${request.monitor.slow-threshold-ms:500}") long slowThresholdMs,
+			@Value("${request.monitor.trust-forwarded-headers:false}") boolean trustForwardedHeaders) {
+		this.interceptor = new RequestMonitorInterceptor(slowThresholdMs, trustForwardedHeaders,
+				requestMetrics, eventPublisher);
+	}
 
-    public WebConfig(RequestMetrics requestMetrics, ApplicationContext applicationContext) {
-        this.requestMetrics = requestMetrics;
-        this.applicationContext = applicationContext;
-    }
+	@Bean
+	public RequestMonitorInterceptor requestMonitorInterceptor() {
+		return interceptor;
+	}
 
-    @Bean
-    public RequestMonitorInterceptor requestMonitorInterceptor() {
-        return new RequestMonitorInterceptor(
-                slowThresholdMs,
-                requestMetrics,
-                applicationContext
-        );
-    }
+	@Override
+	public void addInterceptors(InterceptorRegistry registry) {
+		registry.addInterceptor(interceptor)
+			.addPathPatterns("/**")
+			// 排除监控端点自身，否则 /actuator 的调用也会被统计、互相干扰
+			.excludePathPatterns("/actuator/**", "/error");
+	}
 
-    @Override
-    public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(requestMonitorInterceptor())
-                .addPathPatterns("/**") // 拦截所有请求
-                .excludePathPatterns(
-                        "/static/**", "/error", // 排除静态资源和错误页
-                        "/actuator/**" // 排除监控端点自身
-                );
-    }
 }
-

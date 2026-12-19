@@ -1,0 +1,177 @@
+# asura-code-executor
+
+提交一段 Java 源码，编译成 class 并在**独立子进程**里运行，把 stdout 返回。默认关闭。
+
+## 1. 这个模块解决什么问题
+
+很多后台系统想要"写段代码试试"的能力：跑个表达式、验证一段算法、给学生演示。这个模块把它做成一个 HTTP 接口：
+
+- 收源码 → 解析类名 → 静态检查 → `javac` 编译 → `java` 运行 → 回 stdout
+- 每一步都在**子进程**里做，超时直接强杀，输出有上限，临时目录用完即删
+- 接口默认不注册：`asura.code-executor.enabled=true` 才生效
+
+> 整改前这个模块的两个接口都是空壳：读完参数、解析完类名，直接
+> `return ResultDTO.success("")`。提交 `System.out.println("HELLO-FROM-EXECUTOR")`
+> 拿回的是 `{"code":200,"data":""}`，服务端日志里一次都没出现过这行字——**代码从来没被执行过**。
+> 而真正干活的 `JavaCodeExecutor`（1103 行）在整个 main 代码里零引用。
+
+**这不是安全沙箱。** 子进程仍以当前用户身份运行，能读写文件、能连网络。真正跑不可信代码需要容器或虚拟机级别的隔离。这里只做到三件事：不污染主进程、有超时、有输出上限。
+
+## 2. 运行
+
+```bash
+mvn -pl asura-code-executor -am -DskipTests=true clean package
+
+# 默认：接口不注册，只有健康检查
+java -jar asura-code-executor/target/asura-code-executor-1.4.0-SNAPSHOT.jar
+# → 代码执行接口未开启（asura.code-executor.enabled=false），仅健康检查可用
+
+# 打开接口
+java -jar asura-code-executor/target/asura-code-executor-1.4.0-SNAPSHOT.jar --spring.profiles.active=dev
+# 端口 8170；dev profile 里 enabled=true、timeout=5s（编译另有 30s 的独立预算）
+```
+
+需要 **JDK** 而不是 JRE：编译要调 `javac`。启动时 `SystemUtils.isJdkEnvironment()` 会检查，缺 `javac` 直接退出并说明原因。
+
+## 3. 接口
+
+| 接口 | 作用 |
+| --- | --- |
+| `POST /api/java/execute/code` | 表单提交 `javaCode`，可选 `className` |
+| `POST /api/java/execute/upload` | 上传 `.java` 文件，类名从文件名取 |
+
+```bash
+curl -s -X POST http://localhost:8170/api/java/execute/code \
+  --data-urlencode 'javaCode=public class Hello { public static void main(String[] a) { System.out.println("HELLO-FROM-EXECUTOR"); } }'
+# {"code":200,"msg":"操作成功","data":{"success":true,"output":"HELLO-FROM-EXECUTOR\n","compileError":null,"elapsedMs":3181},...}
+```
+
+四种失败各有各的返回，都带 `code` 与 `msg`：
+
+| 场景 | HTTP / body code | msg |
+| --- | --- | --- |
+| 接口未开启 | 404 / 404 | 接口不存在或未开启：api/java/execute/code |
+| 语法错误 | 200 / 400 | 源码未通过校验：语法错误：(line 1,col 64) ... |
+| 命中黑名单 | 200 / 400 | 源码未通过校验：禁止调用 System.exit（实际出现：System.exit） |
+| `javac` 编译失败 | 200 / 400 | 编译失败，`data.compileError` 里是 javac 原文 |
+| 超时 / 非零退出 | 200 / 400 | 执行超时（3 秒），子进程已被强制结束 |
+
+## 4. 类与约定
+
+```
+org.asura.code.executor
+├── AsuraCodeExecutorApplication    启动类，启动后打印开关状态与真实端口
+├── config/CodeExecutorProperties   enabled / timeout / maxOutputBytes / maxSourceBytes
+├── controller/JavaCodeExecuteController  两个接口，类上挂 @ConditionalOnProperty
+├── core/JavaSourceRunner           子进程编译 + 运行 + 超时强杀 + 输出截断
+├── core/JavaCodeValidator          javaparser AST 黑名单检查
+├── dto/ExecuteResult               record，(success, output, compileError, elapsedMs)
+├── dto/ResultDTO                   record，统一响应体
+├── exception/BusinessException     业务异常，code 只读
+├── exception/GlobalExceptionHandler  每类异常都定 body code 与 HTTP 状态码
+└── util/ClassNameResolver / SystemUtils
+```
+
+已删除（零引用）：`core/JavaCodeExecutor`（1103 行，进程内执行）、`core/JavaCodeFormatter`（59 行）、`enums/CodeType`，以及 `src/test` 下 12 个 `*Example`/`MainMethodTest` 实验类——它们没有一条 `@Test`，surefire 跑出来是 0。
+
+## 5. 关键实现说明
+
+**为什么必须是子进程**
+
+原实现是进程内反射调用，靠 `System.setOut/System.setErr` 把标准输出劫持到本次请求的缓冲区，再加上 JUL root logger 的全局 handler。三个躲不掉的问题：
+
+1. 两个请求同时来，彼此的输出现场互相污染；
+2. 提交 `while(true){}` 之后 `future.cancel(true)` 杀不掉不响应中断的线程，`finally` 永远不执行，**整个应用的 `System.out` 就永久指向那个 Buffer**，从此日志全丢；
+3. 提交 `System.exit(0)` 直接把 Web 应用关掉。
+
+子进程一次解决三件：输出走管道、超时 `destroyForcibly()`、退出码只影响子进程。
+
+**输出必须一边跑一边读**
+
+`ProcessBuilder` 的管道缓冲区通常 64KB。先 `waitFor` 再读流，遇到输出多的程序双方互等直接死锁。所以 `capture()` 里用 `CompletableFuture` 起一个线程 `readLimited()`，主线程同时 `waitFor(阶段自己的超时)`。
+
+**编译超时与运行超时是两个预算**
+
+`capture()` 的第三个参数就是这个阶段的超时上限：编译传 `compile-timeout`（默认 30s），运行传 `timeout`（默认 10s）。两者共用一个预算会出一个很隐蔽的错：把 `timeout` 调到 2 秒再跑一个死循环，机器满载时 `javac` 冷启动就要 2 秒以上，于是返回的其实是"编译超时"，而调用方以为自己在测"执行超时"。编译的是调用方提交的源码，它的耗时与"这段代码能跑多久"没有关系，不该占用那份预算。
+
+**按字符而不是字节截断**
+
+`readLimited()` 用 `InputStreamReader(UTF-8)` 按字符读，超过 `maxOutputBytes` 后继续读但丢弃，末尾追加 `...（输出超过 N 字符，已截断）`。按字节截断会把多字节汉字切成半个，前端拿到乱码。
+
+**编译报错要抹掉服务器路径**
+
+`javac` 的报错自带完整路径（`/var/folders/.../asura-code-123/Typ.java:1: 错误`）。`scrub()` 把临时目录前缀换成空，只留 `Typ.java:1`——调用方不需要知道服务器目录结构。
+
+**黑名单不是安全边界**
+
+`JavaCodeValidator` 用 javaparser 走 AST，拦 `System.exit` / `Runtime.exec` / `Files.write` / `new Socket` 这类明显写法。反射、字符串拼接、动态生成字节码都能绕过。它的作用是让误提交的代码早点拿到明确提示，而不是防止有人把服务器上的文件删了。
+
+**`@EventListener` 方法只能有一个参数**
+
+第一版写成 `@EventListener(ApplicationReadyEvent.class)` + 参数 `ApplicationContext`，启动即崩：注解里声明的事件类型和参数类型不一致，Spring 抛 `argument type mismatch`。正确写法是参数收 `ApplicationReadyEvent`，再从 `event.getApplicationContext()` 取容器。
+
+## 6. 配置项
+
+| 配置 | 默认 | 说明 |
+| --- | --- | --- |
+| `asura.code-executor.enabled` | `false` | 是否注册执行接口 |
+| `asura.code-executor.timeout` | `10s` | **运行阶段**的时长上限，不含编译 |
+| `asura.code-executor.compile-timeout` | `30s` | 编译阶段上限，与运行超时各自独立 |
+| `asura.code-executor.max-output-bytes` | `16384` | 输出字符上限，超出截断 |
+| `asura.code-executor.max-source-bytes` | `65536` | 提交源码的字节上限 |
+| `spring.servlet.multipart.max-file-size` | `256KB` | 上传文件上限 |
+| `server.port` | `8170` | Web 端口 |
+
+已删除 `java.runner.security.allow-keywords` / `deny-keywords`：YAML 里写 `false` 是布尔字面量，绑到 `String` 之后变成字符串 `"false"`，导致任何含 `false` 的源码都被拒；而 `allowKeywords` 从头到尾没人读。规则现在写在 `JavaCodeValidator` 里，不留"看起来能配其实配不对"的配置。
+
+## 7. 测试
+
+```bash
+# 纯单元：71 条（其中 JavaSourceRunnerTest 会起真子进程，类约 15 秒）
+mvn -B -pl asura-code-executor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# 集成：9 条，起真实 Web 服务（随机端口），不启任何容器
+mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+行覆盖 **254/272 = 93.38%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+未覆盖的 18 行全是"构造不出来"或"故意不测"的分支，见本节末尾。
+
+| 测试类 | 条数 | 覆盖 |
+| --- | --- | --- |
+| `core/JavaSourceRunnerTest` | 10 | 正常输出（含中文）、编译失败抹路径、package 类、输出截断、死循环超时、运行预算与编译预算互不侵占、非零退出、非法类名回结构化失败 |
+| `core/JavaCodeValidatorTest` | 10 | 干净源码放过、方法/类型两类黑名单（含全限定名）、语法错误消息长度、多违规去重 |
+| `util/ClassNameResolverTest` | 12 | 文件名去后缀、非 `.java`、`.java` 空名、源码取类名、带 package |
+| `util/SystemUtilsTest` | 5 | 进程 ID 与 RuntimeMXBean 一致、JVM 参数、JDK 环境探测、系统信息字段完整 |
+| `config/CodeExecutorPropertiesTest` | 5 | 显式值保留、三类兜底 |
+| `controller/JavaCodeExecuteControllerTest` | 13 | 文本/文件两条入口的全部早退分支：空白源码、UTF-8 字节数与字符数的差别、校验拦截、编译失败与运行失败的文案区分、上传的空/非 `.java`/超限/读流失败 |
+| `exception/GlobalExceptionHandlerTest` | 7 | 业务码与 HTTP 状态码成对、404 未开启、兜底只回 requestId 且不外泄异常消息 |
+| `dto/ResponseModelTest` | 4 | `ResultDTO` 三个工厂、requestId 唯一、`BusinessException` 三种构造 |
+| `AsuraCodeExecutorApplicationTest` | 5 | 启动类注解、`main` 委托给 `SpringApplication.run`、就绪日志的开关两态与端口取值 |
+
+| 集成测试类 | 条数 | 覆盖 |
+| --- | --- | --- |
+| `ExecuteEndpointIT` | 7 | 真跑起来、语法错误、`System.exit` 被拦、超时后接口仍可用、空源码、上传 `.java`、拒非 `.java` |
+| `ExecuteDisabledIT` | 2 | 默认关闭时 `/code` 返回 404、健康检查仍 UP |
+
+未覆盖的 18 行分三类，都是"要注入故障才能走"的防御分支：
+
+- `JavaSourceRunner`：读残留输出、捕获线程中断、读流失败、删临时目录失败——12 行。
+  构造它们要么改 `java.io.tmpdir`（JDK 在 `TempFileHelper` 初始化时就缓存了，进程内改属性无效），
+  要么靠"打断时刚好停在运行阶段"的竞态。后者正是本模块历史上那个负载敏感 flaky 的成因，
+  用测试去覆盖它等于把 flaky 引回来，收益为负。
+- `SystemUtils:36-37`：`javax.tools.JavaCompiler` 找不到的分支。在 JDK 上跑测试永远进不去，
+  要进就是换 JRE，而那时整个模块已经不成立了。
+- `AsuraCodeExecutorApplication:20-21`：JRE 兜底分支里执行 `System.exit(1)`。测它就是关掉测试 JVM，
+  故意不测；`main` 的另一半（探到 JDK 后启动上下文）用 mock 的 `SpringApplication.run` 钉住了。
+
+## 8. 踩过的坑
+
+- **`@EventListener` 多写一个参数就启动失败**：`argument type mismatch`，见第 5 节。
+- **接口关掉后返回 500 而不是 404**：路径没有映射，Spring 抛 `NoResourceFoundException`，被兜底 `@ExceptionHandler(Exception.class)` 吞成 500。要单独接住它标 404——"未开启"不是服务器故障。
+- **兜底处理器回 `e.getMessage()`** 等于把类名、路径、SQL 送给外部。现在只回一个 `requestId`，堆栈留在日志。
+- **`IllegalArgumentException` 没标状态码**：body 里 `code=400`，HTTP 却是 200。现在 body code 与 HTTP 状态码成对出现。
+- **只传文件名 `.java`**：`endsWith(".java")` 能过，切出来是空类名，接着会去创建 `.java` 文件。`resolveFromFileName` 现在拒掉空名。
+- **`source.length()` 比 `maxSourceBytes`**：一个是字符一个是字节，中文源码会被提前拒。现在统一按 UTF-8 字节数比。
+- **`spring-boot-configuration-processor` 必须写进 `annotationProcessorPaths`**：父 POM 已声明该列表（只含 lombok），一旦声明，classpath 上的 processor 就不再自动发现；而且子模块覆盖是整份覆盖，lombok 也得自己再写一遍，否则 `@Slf4j` 全部失效。
+- **`TestRestTemplate` 在 Boot 4 是独立模块**：`org.springframework.boot.resttestclient`，还要引 `spring-boot-restclient` 提供 `RestTemplateBuilder`，并加 `@AutoConfigureTestRestTemplate`。

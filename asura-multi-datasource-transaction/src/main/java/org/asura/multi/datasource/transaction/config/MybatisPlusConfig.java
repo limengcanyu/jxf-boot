@@ -2,104 +2,42 @@ package org.asura.multi.datasource.transaction.config;
 
 import com.baomidou.mybatisplus.annotation.DbType;
 import com.baomidou.mybatisplus.extension.plugins.MybatisPlusInterceptor;
-import com.baomidou.mybatisplus.extension.plugins.handler.TenantLineHandler;
-import com.baomidou.mybatisplus.extension.plugins.inner.*;
-import net.sf.jsqlparser.expression.Expression;
-import net.sf.jsqlparser.expression.StringValue;
+import com.baomidou.mybatisplus.extension.plugins.inner.OptimisticLockerInnerInterceptor;
+import com.baomidou.mybatisplus.extension.plugins.inner.PaginationInnerInterceptor;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * MybatisPlus Config
- * <p>
- * 注意:
- * <p>
- * 如果内部插件都是使用,需要注意顺序关系,建议使用如下顺序
- * <p>
- * 多租户插件,动态表名插件
- * 分页插件,乐观锁插件
- * sql性能规范插件,防止全表更新与删除插件
- * 总结: 对sql进行单次改造的优先放入,不对sql进行改造的最后放入
- * <p>
- * 主体插件: MybatisPlusInterceptor
- * 该插件内部插件集:
- * <p>
- * 分页插件: PaginationInnerInterceptor
- * 多租户插件: TenantLineInnerInterceptor
- * 动态表名插件: DynamicTableNameInnerInterceptor
- * 乐观锁插件: OptimisticLockerInnerInterceptor
- * sql性能规范插件: IllegalSQLInnerInterceptor
- * 防止全表更新与删除插件: BlockAttackInnerInterceptor
+ * MyBatis-Plus 插件配置。
  *
- * @author rock
- * @date 2019/11/19
+ * <p>只启用真正被这个示例用到的两个插件：
+ * <ul>
+ *   <li>{@link PaginationInnerInterceptor}——分页；</li>
+ *   <li>{@link OptimisticLockerInnerInterceptor}——配合实体上的 {@code @Version}。</li>
+ * </ul>
+ *
+ * <p>原配置里还声明了 {@code TenantLineInnerInterceptor}、{@code IllegalSQLInnerInterceptor}、
+ * {@code BlockAttackInnerInterceptor} 三个 {@code @Bean}，但 {@code mybatisPlusInterceptor()} 里
+ * 对应的 {@code addInnerInterceptor} 全被注释掉了：bean 建出来却没人用，还容易让人误以为租户隔离已生效。
+ * 更麻烦的是租户插件的 {@code ignoreTable()} 恒返回 {@code false}，而 {@code platform_salary_item}
+ * 根本没有 {@code tenant_id} 列，一旦有人顺手打开注释，全部 SQL 立刻报 Unknown column。
+ * 已删除；需要时按下方顺序显式加回：
+ * 多租户/动态表名 → 分页/乐观锁 → SQL 规范/防全表更新删除，对 SQL 做单次改造的放前面。
+ *
+ * <p>{@code @MapperScan} 的包名原来写成作者旧项目包 {@code com.spring.boot.*}，扫描结果为空，
+ * {@code PlatformSalaryItemMapper} 从未注册成 bean，启动必定报
+ * {@code No qualifying bean of type PlatformSalaryItemMapper}。
  */
-@MapperScan("com.spring.boot.multi.datasource.transaction.dao.mapper")
+@MapperScan("org.asura.multi.datasource.transaction.dao.mapper")
 @Configuration
 public class MybatisPlusConfig {
 
     @Bean
-    public TenantLineInnerInterceptor tenantLineInnerInterceptor() {
-        TenantLineInnerInterceptor tenantLineInnerInterceptor = new TenantLineInnerInterceptor();
-        TenantLineHandler tenantLineHandler = new TenantLineHandler() {
-            @Override
-            public Expression getTenantId() {
-                return new StringValue("tenant_000001");
-            }
-
-            @Override
-            public String getTenantIdColumn() {
-                return "tenant_id";
-            }
-
-            @Override
-            public boolean ignoreTable(String tableName) {
-                return false;
-            }
-        };
-        tenantLineInnerInterceptor.setTenantLineHandler(tenantLineHandler);
-
-        return tenantLineInnerInterceptor;
-    }
-
-    @Bean
-    public PaginationInnerInterceptor paginationInnerInterceptor() {
-        PaginationInnerInterceptor paginationInnerInterceptor = new PaginationInnerInterceptor(DbType.MYSQL);
-        return paginationInnerInterceptor;
-    }
-
-    @Bean
-    public OptimisticLockerInnerInterceptor optimisticLockerInnerInterceptor() {
-        OptimisticLockerInnerInterceptor optimisticLockerInnerInterceptor = new OptimisticLockerInnerInterceptor();
-        return optimisticLockerInnerInterceptor;
-    }
-
-    @Bean
-    public IllegalSQLInnerInterceptor illegalSQLInnerInterceptor() {
-        IllegalSQLInnerInterceptor illegalSQLInnerInterceptor = new IllegalSQLInnerInterceptor();
-        return illegalSQLInnerInterceptor;
-    }
-
-//    @Profile({"dev"})
-    @Bean
-    public BlockAttackInnerInterceptor blockAttackInnerInterceptor() {
-        BlockAttackInnerInterceptor blockAttackInnerInterceptor = new BlockAttackInnerInterceptor();
-        return blockAttackInnerInterceptor;
-    }
-
-    /**
-     * 新的分页插件,一缓和二缓遵循mybatis的规则,需要设置 MybatisConfiguration#useDeprecatedExecutor = false 避免缓存出现问题(该属性会在旧插件移除后一同移除)
-     */
-    @Bean
     public MybatisPlusInterceptor mybatisPlusInterceptor() {
         MybatisPlusInterceptor interceptor = new MybatisPlusInterceptor();
-//        interceptor.addInnerInterceptor(tenantLineInnerInterceptor());
-        interceptor.addInnerInterceptor(paginationInnerInterceptor());
-        interceptor.addInnerInterceptor(optimisticLockerInnerInterceptor());
-//        interceptor.addInnerInterceptor(illegalSQLInnerInterceptor());
-//        interceptor.addInnerInterceptor(blockAttackInnerInterceptor());
+        interceptor.addInnerInterceptor(new PaginationInnerInterceptor(DbType.MYSQL));
+        interceptor.addInnerInterceptor(new OptimisticLockerInnerInterceptor());
         return interceptor;
     }
-
 }

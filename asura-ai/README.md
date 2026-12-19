@@ -1,0 +1,261 @@
+# asura-ai
+
+一个 RAG 问答服务的**骨架示例**：文档上传 → 解析切块 → 落库 + 进检索索引 → 提问时先检索再拼提示词。
+
+端口 `8132`，数据落在**本机真实 MySQL 8**（库名 `asura_ai`，启动时按 `db/schema.sql` + `db/data.sql` 建表灌种子，脚本幂等）。
+需要先有一个 MySQL（本机 Docker 起一个即可，见第 3 节），不再用内存库冒充数据库。
+
+先说清楚边界：**这里的"向量库"是内存里的关键词匹配，不是真向量检索**。
+原因写在下面第 6 节第 1 条。把它当"RAG 的骨架 + Spring AI 的接线示例"看，不要当"向量检索范例"。
+
+## 1. 演示什么
+
+| 能力 | 看哪里 |
+| --- | --- |
+| JWT 登录、注册、改密、登出（登出后 token 立刻失效） | `AuthController`、`JwtAuthenticationFilter` |
+| 上传 → 解析（Tika/PDF）→ 切块 → 双写 chunk 表与检索索引 | `DocumentProcessingServiceImpl` |
+| 文档分页、全量、关键词、高级搜索 | `DocumentController` |
+| 全文单独取（CLOB 不跟着列表走） | `GET /api/documents/{id}/content` |
+| RAG 问答：检索 → 拼提示词 → 调模型，可选对话上下文 | `RAGServiceImpl` |
+| 没有模型也能跑：降级为"只回检索片段" | `RAGServiceImpl#answer` |
+| 统一 401 / 400 响应 | `SecurityConfig`、`GlobalExceptionHandler` |
+
+## 2. 目录结构
+
+```
+asura-ai
+├── config/          SecurityConfig（JWT 过滤链、健康检查放行）、VectorStoreConfig（内存索引）
+├── controller/      auth / documents / rag / categories / admin
+├── domain?          没有独立 domain 层，实体兼作响应体（见第 8 节）
+├── dto/             AdvancedSearchRequest、PageResponse
+├── entity/          User / Document / DocumentChunk / ConversationMemory / ...
+├── mapper/          MyBatis-Plus Mapper（一部分走 XML，一部分走注解）
+├── security/        JwtTokenProvider、JwtAuthenticationFilter、UserDetailsServiceImpl
+├── service/ + impl/ 业务
+└── resources/
+    ├── application.yaml
+    ├── db/          schema.sql / data.sql（MySQL 方言，幂等）
+    └── mapper/      Document / User / OperationLog 的 XML
+http/                IDE 直接可跑的请求样例（不在 src 下，不会打进 jar）
+```
+
+## 3. 启动
+
+先起一个 MySQL（本机已有 MySQL 直接跳过；没有就用 Docker）：
+
+```bash
+docker run -d --name asura-ai-mysql -p 3306:3306 \
+  -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
+```
+
+再打包启动：
+
+```bash
+mvn -B -pl asura-ai -am -DskipTests=true clean package
+java -jar asura-ai/target/asura-ai-1.4.0-SNAPSHOT.jar
+```
+
+默认连 `127.0.0.1:3306/asura_ai`（库不存在会自动建），账号 `root` / `PassW0rd321`。
+换库改环境变量即可：`DB_URL` / `DB_USERNAME` / `DB_PASSWORD`。
+
+同步注意：`spring.sql.init.mode=always`，每次启动都会执行 `db/schema.sql` 和 `db/data.sql`，
+两个脚本都写成幂等（`CREATE TABLE IF NOT EXISTS` + `INSERT IGNORE`），重启不会清数据、也不会重复灌种子。
+
+要看健康检查：
+
+```bash
+curl localhost:8132/actuator/health   # {"groups":["liveness","readiness"],"status":"UP"}
+```
+
+**接真模型**（可选）：
+
+```bash
+SPRING_AI_MODEL_CHAT=deepseek \
+SPRING_AI_DEEPSEEK_API_KEY=sk-xxx \
+java -jar asura-ai/target/asura-ai-1.4.0-SNAPSHOT.jar
+```
+
+不接模型时问答接口照样可用，只是回答里带一段"未配置模型 + 检索到的片段"。
+
+## 4. 接口
+
+种子库里**没有任何用户**，先注册再登录：
+
+```bash
+curl -s -X POST localhost:8132/api/auth/register -H 'Content-Type: application/json' \
+  -d '{"username":"demo","password":"demo1234","email":"demo@asura.local"}'
+
+TOKEN=$(curl -s -X POST localhost:8132/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"demo","password":"demo1234"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+
+# 分页（5 条种子文档）
+curl -s -H "Authorization: Bearer $TOKEN" "localhost:8132/api/documents?page=0&size=2"
+
+# 上传：切块后写 chunk 表 + 索引
+curl -s -H "Authorization: Bearer $TOKEN" -F "file=@note.txt" localhost:8132/api/documents/upload
+
+# 全文（纯文本）
+curl -s -H "Authorization: Bearer $TOKEN" "localhost:8132/api/documents/<id>/content"
+
+# 高级搜索
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8132/api/documents/search \
+  -H 'Content-Type: application/json' -d '{"keyword":"架构","author":"赵强"}'
+
+# RAG
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8132/api/rag/ask \
+  -H 'Content-Type: application/json' -d '{"question":"机器学习和深度学习的关系"}'
+
+# 带上下文（会落 conversation_memory）
+curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8132/api/rag/ask \
+  -H 'Content-Type: application/json' -d '{"question":"容器化用什么","conversationId":"c-1"}'
+
+# 清上下文 / 登出
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" localhost:8132/api/rag/conversation/c-1
+curl -s -X POST -H "Authorization: Bearer $TOKEN" localhost:8132/api/auth/logout
+```
+
+## 5. 关键写法
+
+**JWT 过滤器不该抢着回 401。** 原来的实现在 filter 里判断"没有 token 就 401"，结果
+`permitAll()` 完全失效——`/actuator/health` 永远是 401，每加一个免认证路径都得回到 filter 里再写一遍白名单。
+正确分工是：filter 只负责"有 token 就解析、无效才拒绝"，没有 token 直接放行，由
+`authorizeHttpRequests` 决定要不要拦。401 的响应体用 `authenticationEntryPoint` 统一，才保得住 JSON 形状。
+
+**切块要和索引同源。** 上传时先插 `documents` 拿到主键，再 `processAndStore(file, documentId)`：
+每一块既进 `document_chunks` 表，也进索引，两边用**同一个 id**。这样检索命中后能按 id 回查原文，
+删文档时也能凭 id 精确地把索引里的条目清掉。
+
+**大字段不要跟着列表走。** `documents.content` 是 LONGTEXT，`@JsonIgnore` 掉，
+单独开 `GET /{id}/content`（`text/plain`）。否则一次分页查询可能带出几百 KB 正文。
+
+**密码字段只进不出。** `@JsonProperty(access = WRITE_ONLY)`：注册/改密能传进来，
+`/api/auth/me` 之类不会把 bcrypt 哈希吐出去。
+
+**模型是可选的。** 用 `ObjectProvider<ChatModel>` 注入，没有就降级为"只回检索片段"。
+同时 `@SpringBootApplication(exclude = ChatClientAutoConfiguration.class)`——Spring AI 的
+`ChatClientAutoConfiguration` 会无条件要求一个 `ChatModel`，没有就启动失败，这个自动配置在这里帮不上忙。
+
+## 6. 实测踩过的坑
+
+**① 应用根本起不来：`vectorStore` bean 撞名。**
+`VectorStoreConfig` 自己定义了 `vectorStore`，`spring-ai-starter-vector-store-redis` 的自动配置也注册同名 bean，
+Boot 4 默认禁止覆盖 → `BeanDefinitionOverrideException`，启动直接失败。
+这条依赖在这个模块里本来也装不起来：它要一个 `EmbeddingModel`，而 DeepSeek 只有对话接口。
+**删依赖、改 bean 名为 `keywordVectorStore`**，并把这个内存实现改名为 `KeywordMatchingVectorStore`——
+它做的是关键词命中数排序，叫 `SimpleVectorStore` 会让人误以为是向量检索。
+
+**② 没 API key 就起不来，等于 clone 下来打不开。**
+`spring.ai.model.chat` 的默认语义（matchIfMissing）是"去装配 DeepSeek"，没 key 时抛
+`DeepSeek API key must be set`；把 `api-key` 写成 `${DEEPSEEK_API_KEY:}` 更糟——属性存在但为空，
+照样进这条路径。最后改成 `chat: ${SPRING_AI_MODEL_CHAT:none}` 默认不装配，再接上第 5 节的降级逻辑。
+
+**③ 表结构和实体对不上，所有查询 500。**
+`Document` 有 `title`、`author`，`documents` 表没有这两列，MyBatis-Plus 生成的
+`SELECT ... title ...` 直接 `object not found: TITLE`。这个模块此前从没跑通过，所以一直没暴露。
+补列 + 补种子数据。
+
+**④ Mapper 方法只有声明，没有 SQL。**
+`DocumentChunkMapper.selectByDocumentId`、`ConversationMemoryMapper.selectByConversationId/deleteByConversationId`
+都只在接口里写着，既没 XML 也没注解，调用即 `Invalid bound statement (not found)`。
+说明这些路径从来没被真正走过（有上下文的问答、按文档取块）。
+`DocumentCategoryMapper` 里另外两个方法没人调用，按"名字不能和实现对不上"直接删掉。
+
+**⑤ 删文档只删一行，索引里还在。**
+`deleteDocument` 原来只 `deleteById`，chunk 表和索引原封不动，删完还能被 RAG 检索到。
+现在是"先按 id 清索引、再清 chunk、最后删文档"。
+
+**⑥ 中文检索等于没检索。**
+打分原来是 `query.split("[\\s\\p{Punct}]+")` + `text.contains(word)`。中文没有空格，
+切出来只有整句，"什么是机器学习"一条都命中不了，得分全 0；又因为不看分数直接取前 topK，
+**问什么都返回固定的前 5 条**，看起来"总有答案"。
+改成三层打分（整串命中 + 空白/标点切词 + 中文二元组），并且 0 分不返回。
+
+**⑦ 登出后 token 还能用？** 不会，但要注意 `invalidatedTokens` 是 `ConcurrentHashMap` 静态字段：
+单机有效，多实例部署时别的节点不认识这个黑名单——第 8 节写了怎么换。
+
+**⑧ 注册接口能自己封管理员（安全缺陷）。**
+`register` 原来写 `user.setRole(user.getRole() != null ? user.getRole() : Role.USER)`，
+而 `@RequestBody` 就是 `User` 实体——`POST {"username":"x","password":"123456","role":"ADMIN"}`
+直接进管理员组。现在无条件 `Role.USER`，提权只能靠改库或管理端接口。
+
+**⑨ 分页全是假的。**
+模块只依赖了 `asura-mybatis-plus-deps`（纯 pom，不含配置），没有 `MybatisPlusInterceptor` bean，
+`selectPage` 不拼 `LIMIT`、`total` 恒 0。同时 `getDocuments` 是 `selectList(null)` + 内存 subList，
+`page=-1` 会 `get(-10)` 直接 500；`getAllUsers` 声明了 page/size 却返回全表。
+现在补 `MybatisPlusConfig`（只装 `PaginationInnerInterceptor(MYSQL)`，**刻意不装 BlockAttack**——
+`deleteAllConversations` 是全表删），三个列表接口都走真分页，参数统一由 `PageResponse.requireValidPage` 校验（上限 200）。
+
+**⑩ 日志分页的 0/1 基错位。**
+`new Page<>(page, size)` 里 page 是 1 基，接口传的是 0 基。`page=1` 的 offset 仍是 0，
+第 0 页和第 1 页返回同一批数据。现在统一 `new Page<>((long) page + 1, size)`。
+
+**⑪ 分类能挂成环，后果是"静默消失"。**
+`A.parent = B`、`B.parent = A` 之后两个都不是根，`getCategoryTree` 从根往下永远走不到它们：
+分类还在库里、文档还挂着，界面上就是没了。现在 `ensureParentIsValid` 拒自身、沿祖先链
+（`visited` 防死循环）拒后代，空串/`null` 一律当"没填"。
+
+**⑫ 上传事务回滚了，向量还在索引里。**
+`processAndStore` 先写 chunk 表再 `vectorStore.add`，后者不参与数据库事务。
+批量上传第 2 个文件失败时，第 1 个文件的块回滚了、索引里还在，RAG 就能检索到"库里不存在"的段落。
+现在 `add` 前注册 `TransactionSynchronization#afterCompletion`，非提交状态就按 id 删回来。
+
+**⑬ 短密钥要到第一个请求才炸。**
+`jwt.secret` 不足 32 字节时 HS256 会在解析时抛异常，而这个异常发生在"用户提问之后"，
+表现为登录莫名失败。加 `@PostConstruct validateSecret()`，启动即失败并报当前字节数。
+
+## 7. 测试
+
+```bash
+mvn -B -pl asura-ai -am test                          # 211 条单测，行/分支/方法 100%
+mvn -B -pl asura-ai -am -Pintegration verify           # 再加 8 条 IT（真 MySQL 容器）
+```
+
+单测口径（1.3.0 第二轮）：**211 条 / 行 943 全中 / 分支 281 全中 / 方法 267 全中**。
+起点是 166 条、行 875/875 但分支 214/235——第一轮把行刷满了，分支还留着 21 个没走。
+
+- `DocumentServiceImplTest`（26 条）、`AdminControllerTest`（9 条）：分页是真分页。
+  走 `selectByPage`/`countByCategory` 而不是「`selectList(null)` + 内存 subList」后，
+  负数页、越界 size、`offset` 溢出、空白关键词都得单独钉住。
+- `DocumentProcessingServiceImplTest`（24 条）：切块 + 落表 + 写向量三件事同一份 id；
+  事务回滚要删向量、提交不能删。
+- `CategoryServiceImplTest`（17 条）：父子环校验的每一半——挂自己、挂后代、空串当没填、
+  祖先链本来就成环时靠 `visited` 兜住。
+- `AuthServiceImplTest`（16 条）：注册强制 USER、改密时用户已被删、登出黑名单带过期时间。
+- `RAGServiceImplTest`（14 条）：问空问题抛 `IllegalArgumentException`（不再被吞成 200 + "查询失败"）、
+  异常无 message 时退回类名。
+- `KeywordVectorStoreTest`（11 条）、`JwtAuthenticationFilterTest`（11 条）、
+  `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（5 条）、
+  `MybatisPlusConfigTest`（1 条，断言拦截器链里有分页插件且方言是 MySQL）。
+- IT（`mapper/DocumentMapperIT` 5 条 + `service/impl/PagingIT` 3 条）：`AbstractMySQLIntegrationTest`
+  起 Testcontainers MySQL。`PagingIT` 是专门用来证明"分页插件真的装上了"的——
+  `Page.total` 不再是 0、`records` 被 LIMIT 住。**没有 IT 的话，插件漏装这类问题单测永远发现不了**：
+  假分页不报错，只是把整表塞进内存。
+
+三个新增的写测试坑：
+- `support` 是禁包。给分页参数建 `org.asura.ai.support.PageParams` 会被根 pom 的
+  `check-skeleton-packages` 判死（`support`/`common`/`api`/`utils` 都在禁名列），
+  校验逻辑最后放进 `dto/PageResponse` 的静态方法。
+- `Document` 的构造器有非空断言：`new Document(text, null)` 直接抛 `metadata cannot be null`。
+  要测"解析器给回空 metadata"只能用 `mock(Document.class)`。
+- `operation_log.user_id` 是 `VARCHAR(36)`，测试里拿 `"it-" + UUID` 当 userId 会超长
+  （39 字符），真库上直接 `Data too long`——H2 才不会管这个。
+
+## 8. 上生产前要补的## 8. 上生产前要补的
+
+- **换掉内存索引**：补 embedding 模型（`spring-ai-starter-model-openai-embedding` 或自建服务），
+  把 `keywordVectorStore` 换成 `RedisVectorStore`/`PgVectorStore`，检索改成按余弦距离阈值过滤。
+  当前的"关键词打分"只是为了在没有模型时也能演示整条链路。
+- **切块参数要按语料调**：400/80 是拍的，中文长文档建议 300~500 字 + 10%~20% 重叠，并用真实问题集回归。
+- **token 黑名单要外置**：现在的 `ConcurrentHashMap` 是进程内状态，多实例下不互通、也不会过期回收。
+  换 Redis（带 TTL = token 剩余有效期）。
+- **`jwt.secret` 必须从环境变量注入**：yaml 里的默认值只够本地跑，等于把签名密钥提交进了仓库。
+- **对话历史没有截断策略**：`conversation_memory` 会无限增长，`MAX_HISTORY_SIZE=10` 只影响拼 prompt 的条数。
+  要么定期归档，要么按会话 TTL 清理。
+- **实体直接当响应体**：`Document`/`User` 都在直接从 controller 出去，加字段就会意外暴露。
+  生产上应有独立 response DTO。
+- **分页上限 200 是拍的**：`PageResponse.MAX_PAGE_SIZE` 只防"一次拉全表"，真实语料应该配游标分页或导出通道。
+- **删分类不校验子分类**：删父节点会让子分类变孤儿（从树上消失，和第 ⑪ 条同一个症状）。
+  要么级联、要么拒绝，现在两者都没做。
+- **`getDocuments` 的列表 SQL 仍 select `content`**：响应里被 `@JsonIgnore` 掉了，
+  但传输量和内存是实打实付了，长文档列表要改成只查元数据列。
+- **没有限流和超时**：上传 50MB、问答要调外部模型，两者都需要独立超时与并发上限，否则一个慢请求能拖住线程池。

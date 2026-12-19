@@ -1,12 +1,14 @@
 package org.asura.flowable.exception;
 
-public class ProcessInstanceNotFoundException extends RuntimeException {
+import org.springframework.http.HttpStatus;
+
+/**
+ * 流程实例不存在（运行中的和历史表里都没有）。
+ */
+public class ProcessInstanceNotFoundException extends WorkflowException {
 
     public ProcessInstanceNotFoundException(String processInstanceId) {
-        super("流程实例不存在: " + processInstanceId);
-    }
-
-    public ProcessInstanceNotFoundException(String processInstanceId, Throwable cause) {
-        super("流程实例不存在: " + processInstanceId, cause);
+        super("PROCESS_INSTANCE_NOT_FOUND", HttpStatus.NOT_FOUND,
+                "流程实例不存在: " + processInstanceId);
     }
 }

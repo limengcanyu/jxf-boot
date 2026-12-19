@@ -1,5 +1,7 @@
 package org.asura.ai.controller;
 
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import org.asura.ai.dto.PageResponse;
 import org.asura.ai.entity.OperationLog;
 import org.asura.ai.entity.User;
 import org.asura.ai.mapper.UserMapper;
@@ -25,12 +27,17 @@ public class AdminController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
 
-        List<User> users = userMapper.selectList(null);
-        return ResponseEntity.ok(users);
+        // 原来这两个参数声明了却没用：selectList(null) 把整张 users 表返回。
+        // 现在按 MyBatis-Plus 的 Page 真分页，page 从 0 开始（Page.current 从 1 开始，所以 +1）。
+        PageResponse.requireValidPage(page, size);
+        Page<User> request = new Page<>((long) page + 1, size);
+        return ResponseEntity.ok(userMapper.selectPage(request, null).getRecords());
     }
 
+    // 主键类型跟着实体走：User.id 是 String，早先这里写 Long，客户端拿真实 id（uuid 形态）
+    // 直接 400 类型转换失败，数字串则查不到人
     @GetMapping("/users/{id}")
-    public ResponseEntity<User> getUserById(@PathVariable Long id) {
+    public ResponseEntity<User> getUserById(@PathVariable String id) {
         User user = userMapper.selectById(id);
         if (user != null) {
             return ResponseEntity.ok(user);
@@ -39,7 +46,7 @@ public class AdminController {
     }
 
     @DeleteMapping("/users/{id}")
-    public ResponseEntity<Void> deleteUser(@PathVariable Long id) {
+    public ResponseEntity<Void> deleteUser(@PathVariable String id) {
         if (userMapper.selectById(id) != null) {
             userMapper.deleteById(id);
             return ResponseEntity.noContent().build();

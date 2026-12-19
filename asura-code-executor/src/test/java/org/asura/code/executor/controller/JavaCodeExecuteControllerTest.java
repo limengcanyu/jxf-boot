@@ -1,0 +1,204 @@
+package org.asura.code.executor.controller;
+
+import org.asura.code.executor.config.CodeExecutorProperties;
+import org.asura.code.executor.core.JavaCodeValidator;
+import org.asura.code.executor.core.JavaSourceRunner;
+import org.asura.code.executor.dto.ExecuteResult;
+import org.asura.code.executor.dto.ResultDTO;
+import org.asura.code.executor.util.ClassNameResolver;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 控制器只做"形状判断 + 转调"，但每条早退分支都是一次明确的接口契约。
+ *
+ * <p>三条边界值得单独看：源码大小按 UTF-8 **字节数**比（中文源码容易超），
+ * 类名缺省时要从源码里解析出来（否则 javac 会报"类名与文件名不匹配"），
+ * 校验不通过必须在启动子进程之前返回（否则等于白付一次编解码成本）。
+ */
+@DisplayName("JavaCodeExecuteController：入参校验与转调")
+class JavaCodeExecuteControllerTest {
+
+    private static final String HELLO = """
+            public class Hello {
+                public static void main(String[] args) {
+                    System.out.println("HI");
+                }
+            }
+            """;
+
+    private final JavaSourceRunner runner = mock(JavaSourceRunner.class);
+    private final JavaCodeValidator validator = new JavaCodeValidator();
+    private final ClassNameResolver resolver = new ClassNameResolver();
+
+    private JavaCodeExecuteController controller(int maxSourceBytes) {
+        return new JavaCodeExecuteController(runner, validator, resolver,
+                new CodeExecutorProperties(true, Duration.ofSeconds(5), Duration.ofSeconds(10), 16384, maxSourceBytes));
+    }
+
+    @Test
+    @DisplayName("文本提交成功：类名从源码解析，结果原样返回")
+    void runsSourceAndResolvesClassName() {
+        when(runner.run("Hello", HELLO)).thenReturn(ExecuteResult.ok("HI\n", 12));
+
+        ResultDTO<ExecuteResult> result = controller(65536).runByCode(HELLO, null);
+
+        assertThat(result.code()).isEqualTo(200);
+        assertThat(result.data().success()).isTrue();
+        assertThat(result.data().output()).isEqualTo("HI\n");
+        verify(runner).run("Hello", HELLO);
+    }
+
+    @Test
+    @DisplayName("显式给了类名就用调用方的，不再从源码里猜")
+    void explicitClassNameWins() {
+        when(runner.run("Given", HELLO)).thenReturn(ExecuteResult.ok("HI\n", 12));
+
+        controller(65536).runByCode(HELLO, "Given");
+
+        verify(runner).run("Given", HELLO);
+    }
+
+    @Test
+    @DisplayName("空白源码不启动子进程")
+    void blankSourceIsRejected() {
+        ResultDTO<ExecuteResult> result = controller(65536).runByCode("   ", null);
+
+        assertThat(result.code()).isEqualTo(400);
+        assertThat(result.msg()).contains("不能为空");
+        verify(runner, never()).run(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("源码大小按 UTF-8 字节数算：中文提交更容易超限")
+    void sourceSizeIsCountedInUtf8Bytes() {
+        // 40 个汉字 = 120 字节，字符数只有 40，按字符比会放过它
+        String chinese = "中".repeat(40);
+
+        ResultDTO<ExecuteResult> result = controller(60).runByCode(chinese, "X");
+
+        assertThat(result.code()).isEqualTo(400);
+        assertThat(result.msg()).contains("源码超过 60 字节");
+        verify(runner, never()).run(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("校验不通过时把每条违规都带回去，且不进子进程")
+    void validatorProblemsBlockExecution() {
+        ResultDTO<ExecuteResult> result = controller(65536).runByCode(
+                "public class Evil { public static void main(String[] a) { System.exit(0); } }", null);
+
+        assertThat(result.code()).isEqualTo(400);
+        assertThat(result.msg()).contains("源码未通过校验").contains("System.exit");
+        verify(runner, never()).run(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("编译失败给 400 + 编译失败文案，但 data 里仍带明细")
+    void compileFailureKeepsDetail() {
+        when(runner.run(anyString(), anyString()))
+                .thenReturn(ExecuteResult.compileFailed("Hello.java:2: 错误", 8));
+
+        ResultDTO<ExecuteResult> result = controller(65536).runByCode(HELLO, null);
+
+        assertThat(result.code()).isEqualTo(400);
+        assertThat(result.msg()).isEqualTo("编译失败");
+        assertThat(result.data().compileError()).contains("Hello.java");
+    }
+
+    @Test
+    @DisplayName("运行失败（超时/非零退出）与编译失败区分开")
+    void runtimeFailureIsNotCompileFailure() {
+        when(runner.run(anyString(), anyString()))
+                .thenReturn(ExecuteResult.failed("执行超时（1 秒）", 1000));
+
+        ResultDTO<ExecuteResult> result = controller(65536).runByCode(HELLO, null);
+
+        assertThat(result.code()).isEqualTo(400);
+        assertThat(result.msg()).isEqualTo("执行失败");
+        assertThat(result.data().output()).contains("执行超时");
+    }
+
+    @Test
+    @DisplayName("上传空文件直接拒")
+    void emptyUploadRejected() {
+        MultipartFile file = new MockMultipartFile("file", "A.java", null, new byte[0]);
+
+        assertThat(controller(65536).runByFile(file).code()).isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("文件名为空被拒：拿不到类名就无法建源文件")
+    void missingFilenameRejected() {
+        MultipartFile file = mock(MultipartFile.class);
+        when(file.isEmpty()).thenReturn(false);
+        when(file.getOriginalFilename()).thenReturn(null);
+
+        ResultDTO<ExecuteResult> result = controller(65536).runByFile(file);
+
+        assertThat(result.code()).isEqualTo(400);
+        assertThat(result.msg()).contains("仅支持 .java");
+    }
+
+    @Test
+    @DisplayName("非 .java 后缀被拒")
+    void nonJavaUploadRejected() {
+        MultipartFile file = new MockMultipartFile("file", "A.txt", null, "hi".getBytes(StandardCharsets.UTF_8));
+
+        ResultDTO<ExecuteResult> result = controller(65536).runByFile(file);
+
+        assertThat(result.code()).isEqualTo(400);
+        assertThat(result.msg()).contains("仅支持 .java");
+    }
+
+    @Test
+    @DisplayName("上传文件超过源码上限被拒")
+    void oversizedUploadRejected() {
+        MultipartFile file = new MockMultipartFile("file", "A.java", null, HELLO.getBytes(StandardCharsets.UTF_8));
+
+        ResultDTO<ExecuteResult> result = controller(20).runByFile(file);
+
+        assertThat(result.code()).isEqualTo(400);
+        assertThat(result.msg()).contains("源码超过 20 字节");
+    }
+
+    @Test
+    @DisplayName("读文件流失败给 400，不是 500")
+    void uploadStreamFailureIsBadRequest() throws IOException {
+        MultipartFile file = mock(MultipartFile.class);
+        when(file.isEmpty()).thenReturn(false);
+        when(file.getOriginalFilename()).thenReturn("A.java");
+        when(file.getSize()).thenReturn(10L);
+        when(file.getInputStream()).thenThrow(new IOException("磁盘不可读"));
+
+        ResultDTO<ExecuteResult> result = controller(65536).runByFile(file);
+
+        assertThat(result.code()).isEqualTo(400);
+        assertThat(result.msg()).contains("读取上传文件失败").contains("磁盘不可读");
+    }
+
+    @Test
+    @DisplayName("上传 .java 正常执行，类名取自文件名")
+    void uploadRunsWithFilenameAsClassName() {
+        MultipartFile file = new MockMultipartFile("file", "FromFile.java", null, HELLO.getBytes(StandardCharsets.UTF_8));
+        when(runner.run("FromFile", HELLO)).thenReturn(ExecuteResult.ok("HI\n", 9));
+
+        ResultDTO<ExecuteResult> result = controller(65536).runByFile(file);
+
+        assertThat(result.code()).isEqualTo(200);
+        assertThat(result.data().output()).isEqualTo("HI\n");
+    }
+}

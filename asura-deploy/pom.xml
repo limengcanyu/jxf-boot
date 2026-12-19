@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.jiangxingfeng</groupId>
+        <artifactId>asura-boot</artifactId>
+        <version>1.4.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>asura-deploy</artifactId>
+    <name>asura-deploy</name>
+
+    <properties>
+        <!-- 常规构建不产出镜像，需要时 mvn -Djib.skip=false compile -->
+        <jib.skip>true</jib.skip>
+        <!--
+            基础镜像。网络受限（拉不到 registry-1.docker.io）时可以改成
+            -Djib.base.image=docker://eclipse-temurin:25.0.3_9-jre-jammy
+            走本地 Docker 已有的镜像，不再访问 registry。
+        -->
+        <jib.base.image>eclipse-temurin:25.0.3_9-jre-jammy</jib.base.image>
+    </properties>
+
+    <!--
+        容器化部署示例。应用代码只有一份（org.asura.deploy），两套构建插件都指向它：
+        - Jib：mvn -Djib.skip=false compile 产出镜像 tar（默认跳过，不拖慢常规构建）
+        - Eclipse JKube：mvn k8s:build 打镜像，mvn k8s:resource 生成 K8s 清单
+    -->
+    <dependencies>
+        <dependency>
+            <groupId>org.asura.webmvc.deps</groupId>
+            <artifactId>asura-webmvc-deps</artifactId>
+            <version>${project.version}</version>
+            <type>pom</type>
+        </dependency>
+
+        <!-- 测试里手动 new TestRestTemplate 连自动起的上下文；Boot 4 里它连 RestTemplateBuilder 一起要 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-restclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>asura-deploy-${project.version}</finalName>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <mainClass>org.asura.deploy.AsuraDeployApplication</mainClass>
+                </configuration>
+            </plugin>
+
+            <!-- Jib：镜像构建 -->
+            <plugin>
+                <groupId>com.google.cloud.tools</groupId>
+                <artifactId>jib-maven-plugin</artifactId>
+                <version>3.5.1</version>
+                <configuration>
+                    <skip>${jib.skip}</skip>
+                    <from>
+                        <image>${jib.base.image}</image>
+                    </from>
+                    <to>
+                        <image>asura/asura-deploy:${project.version}</image>
+                    </to>
+                    <container>
+                        <mainClass>org.asura.deploy.AsuraDeployApplication</mainClass>
+                    </container>
+                    <outputPaths>
+                        <tar>target/${project.artifactId}.tar</tar>
+                        <digest>target/${project.artifactId}.digest</digest>
+                        <imageId>target/${project.artifactId}.id</imageId>
+                        <imageJson>target/${project.artifactId}.json</imageJson>
+                    </outputPaths>
+                </configuration>
+                <executions>
+                    <execution>
+                        <phase>compile</phase>
+                        <goals>
+                            <goal>buildTar</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- JKube：镜像 + Kubernetes 资源描述 -->
+            <plugin>
+                <groupId>org.eclipse.jkube</groupId>
+                <artifactId>kubernetes-maven-plugin</artifactId>
+                <version>1.12.0</version>
+                <configuration>
+                    <buildStrategy>jib</buildStrategy>
+                    <images>
+                        <image>
+                            <name>asura/${project.artifactId}:${project.version}</name>
+                            <alias>asura-deploy</alias>
+                            <build>
+                                <from>${jib.base.image}</from>
+                                <entryPoint>
+                                    <shell>java -jar maven/asura-deploy-${project.version}.jar</shell>
+                                </entryPoint>
+                            </build>
+                        </image>
+                    </images>
+                    <resources>
+                        <!-- ResourceConfig 里没有 name 字段，写了会在 k8s:resource 阶段直接报
+                             "Cannot find 'name' in class ... ResourceConfig"，之前就是这么挂的 -->
+                        <controllerName>${project.artifactId}</controllerName>
+                        <!-- 不显式声明 Service，JKube 只会生成 Deployment：应用起来了但集群内外都
+                             访问不到。它只在能推断出端口时才自动加 Service，而端口在我们的
+                             application.properties 里，插件看不到。 -->
+                        <env>
+                            <PROFILE>prd</PROFILE>
+                            <SERVER_PORT>8160</SERVER_PORT>
+                        </env>
+                        <services>
+                            <service>
+                                <name>${project.artifactId}</name>
+                                <type>ClusterIP</type>
+                                <ports>
+                                    <port>
+                                        <port>8160</port>
+                                        <targetPort>8160</targetPort>
+                                    </port>
+                                </ports>
+                            </service>
+                        </services>
+                    </resources>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

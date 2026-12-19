@@ -1,0 +1,62 @@
+server:
+  port: 8108
+
+spring:
+  application:
+    name: asura-druid-dynamic-datasource
+  datasource:
+    dynamic:
+      # 没有租户上下文时落到这个库
+      primary: platform
+      # 关键：strict=true 时未知 key 直接抛异常；false 会静默落主库，事故就是这么来的
+      strict: true
+      datasource:
+        platform:
+          url: ${DB_PLATFORM_URL:jdbc:mysql://127.0.0.1:3306/platform?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+          driver-class-name: com.mysql.cj.jdbc.Driver
+          username: ${DB_USERNAME:root}
+          password: ${DB_PASSWORD:PassW0rd321}
+        tenant_a:
+          url: ${DB_TENANT_A_URL:jdbc:mysql://127.0.0.1:3306/tenant_a?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+          driver-class-name: com.mysql.cj.jdbc.Driver
+          username: ${DB_USERNAME:root}
+          password: ${DB_PASSWORD:PassW0rd321}
+        tenant_b:
+          url: ${DB_TENANT_B_URL:jdbc:mysql://127.0.0.1:3306/tenant_b?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+          driver-class-name: com.mysql.cj.jdbc.Driver
+          username: ${DB_USERNAME:root}
+          password: ${DB_PASSWORD:PassW0rd321}
+      druid:
+        initial-size: 1
+        min-idle: 1
+        max-active: 8
+        max-wait: 3000
+        validation-query: SELECT 1
+        test-while-idle: true
+        test-on-borrow: false
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+
+# 运行时开租户用的模板：只允许换库名，账号密码不来自外部输入
+asura:
+  tenant:
+    header: X-Tenant-Id
+    # 必须与 spring.datasource.dynamic.primary 一致，启动时会校验
+    primary: platform
+    max-tenants: 8
+    builtin:
+      - platform
+      - tenant_a
+      - tenant_b
+    url-template: ${DB_TENANT_URL_TEMPLATE:jdbc:mysql://127.0.0.1:3306/{tenant}?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
+
+logging:
+  level:
+    org.asura.mybatisplus.druid.dynamic.datasource: INFO

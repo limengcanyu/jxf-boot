@@ -1,18 +1,43 @@
 server:
-  port: 8081
+  port: 8175
 
 spring:
   application:
     name: asura-skywalking
 
+# 统一响应体里 code=0 表示成功，失败时 HTTP 状态码与 body 里的 code 一致
+# （两者都不在这里配，写在这里只是提醒：不要配成"HTTP 永远 200"）
+
+asura:
+  skywalking:
+    # 项目版本：package 时由 Maven 资源过滤注入 @project.version@，不要写死
+    version: @project.version@
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # 只开健康检查，别把 env/beans 暴露出去
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+
 logging:
   level:
-    org.asura.skywalking: debug
-    org.springframework.web: info
+    org.asura.skywalking: DEBUG
 
-# SkyWalking Agent 配置说明：
-# SkyWalking Agent 通过 JVM 参数配置，而非此处配置
-# 启动时添加以下参数：
-# -javaagent:/path/to/skywalking-agent/skywalking-agent.jar
-# -Dskywalking.agent.service_name=${spring.application.name}
-# -Dskywalking.collector.backend_service=localhost:11800
+# ---------------------------------------------------------------
+# 关于 SkyWalking Agent
+#
+# agent 不在 pom 里，也不在 jar 里 —— 它在 JVM 启动参数上：
+#
+#   java -javaagent:/path/to/skywalking-agent/skywalking-agent.jar \
+#        -Dskywalking.agent.service_name=asura-skywalking \
+#        -Dskywalking.collector.backend_service=127.0.0.1:11800 \
+#        -jar asura-skywalking/target/asura-skywalking-1.0.0-SNAPSHOT.jar
+#
+# 不挂 agent 也能启动，此时所有 toolkit 方法退化为 no-op：
+#   /api/trace 返回 {"traceId":"N/A","spanId":0,"agentAttached":false}
+# 见 README 第 5 节。
+# ---------------------------------------------------------------

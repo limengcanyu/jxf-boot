@@ -1,26 +1,90 @@
 package org.asura.custom.starter.service;
 
-import lombok.Data;
-
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.time.Duration;
+import java.util.HexFormat;
+import java.util.Locale;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+import org.asura.custom.starter.autoconfigure.AcmeProperties;
 
 /**
- * <p>Description: </p>
+ * Acme 客户端能力：给请求签名、判断来源是否同源。
  *
- * @author rock.jiang
- * Date 2020/01/22 15:44
+ * <p>不可变、无状态：所有可变输入都在构造时由 {@link AcmeProperties} 固定，
+ * 因此可以被多个线程共享，也不需要 {@code @Scope("prototype")}。
+ *
+ * <p>原实现只有一个 {@code print()} 返回 {@code this.toString()}——Lombok 生成的
+ * {@code toString} 依赖字段顺序，加一个字段返回内容就变了，既不能当 API 也不能当断言依据。
  */
-@Data
 public class AcmeService {
-    private boolean checkLocation;
-    private Duration loginTimeout;
 
-    public AcmeService(boolean checkLocation, Duration loginTimeout) {
-        this.checkLocation = checkLocation;
-        this.loginTimeout = loginTimeout;
+    private static final String HMAC_ALGORITHM = "HmacSHA256";
+
+    private final AcmeProperties properties;
+
+    public AcmeService(AcmeProperties properties) {
+        this.properties = properties;
     }
 
-    public String print() {
-        return this.toString();
+    public String baseUrl() {
+        return properties.baseUrl().toString();
+    }
+
+    public Duration loginTimeout() {
+        return properties.loginTimeout();
+    }
+
+    public boolean checkLocation() {
+        return properties.checkLocation();
+    }
+
+    /**
+     * 用 {@code acme.api-key} 对 payload 做 HMAC-SHA256，返回小写十六进制。
+     *
+     * <p>同样的输入必须得到同样的输出——签名是幂等且确定的，测试才敢直接断言字符串。
+     */
+    public String sign(String payload) {
+        if (payload == null) {
+            throw new IllegalArgumentException("payload 不能为 null");
+        }
+        if (!properties.hasApiKey()) {
+            throw new IllegalStateException("acme.api-key 未配置，无法签名");
+        }
+        try {
+            Mac mac = Mac.getInstance(HMAC_ALGORITHM);
+            mac.init(new SecretKeySpec(properties.apiKey().getBytes(StandardCharsets.UTF_8), HMAC_ALGORITHM));
+            return HexFormat.of().formatHex(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException exception) {
+            throw new IllegalStateException("HMAC 初始化失败：" + exception.getMessage(), exception);
+        }
+    }
+
+    /**
+     * 来源是否被允许。{@code checkLocation=false} 时一律放行；
+     * 打开时要求 host 与 {@code acme.base-url} 的 host 相同（大小写不敏感，允许子域）。
+     */
+    public boolean locationAllowed(String originHost) {
+        if (!properties.checkLocation()) {
+            return true;
+        }
+        if (originHost == null || originHost.isBlank()) {
+            return false;
+        }
+        String origin = originHost.toLowerCase(Locale.ROOT);
+        String expected = properties.baseUrl().getHost().toLowerCase(Locale.ROOT);
+        return origin.equals(expected) || origin.endsWith("." + expected);
+    }
+
+    /** 只读摘要，替代原来返回 {@code toString()} 的做法。 */
+    public String describe() {
+        URI baseUrl = properties.baseUrl();
+        return "acme{baseUrl=" + baseUrl + ", checkLocation=" + properties.checkLocation()
+                + ", loginTimeout=" + properties.loginTimeout() + ", apiKeyConfigured="
+                + properties.hasApiKey() + "}";
     }
 }

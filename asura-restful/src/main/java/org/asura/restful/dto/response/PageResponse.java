@@ -4,109 +4,24 @@ import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.util.List;
 
+/**
+ * 分页响应。
+ *
+ * <p>原来既有静态 {@code of()} 又有一套"半 builder"（{@code PageResponse.builder()} 返回空对象，
+ * 每个 setter 返回 {@code this}，最后 {@code build()} 也返回 {@code this}）——
+ * 看起来像 builder，其实是可变对象链式调用，谁都能在拿到之后继续改。
+ * 现在只有 {@link #of}，不可变。
+ */
 @Schema(description = "分页响应")
-public class PageResponse<T> {
-
-    @Schema(description = "数据列表")
-    private List<T> data;
-
-    @Schema(description = "当前页码")
-    private Integer page;
-
-    @Schema(description = "每页大小")
-    private Integer size;
-
-    @Schema(description = "总记录数")
-    private Long total;
-
-    @Schema(description = "总页数")
-    private Integer pages;
-
-    public PageResponse() {}
-
-    public PageResponse(List<T> data, Integer page, Integer size, Long total, Integer pages) {
-        this.data = data;
-        this.page = page;
-        this.size = size;
-        this.total = total;
-        this.pages = pages;
-    }
-
-    public static <T> PageResponse<T> builder() {
-        return new PageResponse<>();
-    }
-
-    public PageResponse<T> data(List<T> data) {
-        this.data = data;
-        return this;
-    }
-
-    public PageResponse<T> page(Integer page) {
-        this.page = page;
-        return this;
-    }
-
-    public PageResponse<T> size(Integer size) {
-        this.size = size;
-        return this;
-    }
-
-    public PageResponse<T> total(Long total) {
-        this.total = total;
-        return this;
-    }
-
-    public PageResponse<T> pages(Integer pages) {
-        this.pages = pages;
-        return this;
-    }
-
-    public PageResponse<T> build() {
-        return this;
-    }
+public record PageResponse<T>(
+        @Schema(description = "数据列表") List<T> data,
+        @Schema(description = "当前页码") Integer page,
+        @Schema(description = "每页大小") Integer size,
+        @Schema(description = "总记录数") Long total,
+        @Schema(description = "总页数") Integer pages) {
 
     public static <T> PageResponse<T> of(List<T> data, int page, int size, long total) {
-        int pages = (int) Math.ceil((double) total / size);
+        int pages = size <= 0 ? 0 : (int) ((total + size - 1) / size);
         return new PageResponse<>(data, page, size, total, pages);
-    }
-
-    public List<T> getData() {
-        return data;
-    }
-
-    public void setData(List<T> data) {
-        this.data = data;
-    }
-
-    public Integer getPage() {
-        return page;
-    }
-
-    public void setPage(Integer page) {
-        this.page = page;
-    }
-
-    public Integer getSize() {
-        return size;
-    }
-
-    public void setSize(Integer size) {
-        this.size = size;
-    }
-
-    public Long getTotal() {
-        return total;
-    }
-
-    public void setTotal(Long total) {
-        this.total = total;
-    }
-
-    public Integer getPages() {
-        return pages;
-    }
-
-    public void setPages(Integer pages) {
-        this.pages = pages;
     }
 }

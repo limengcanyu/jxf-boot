@@ -22,7 +22,13 @@ public class ClassNameResolver {
             throw new IllegalArgumentException("无效的Java文件名：" + fileName);
         }
 
-        return fileName.substring(0, fileName.lastIndexOf("."));
+        // 只传 ".java" 也能过 endsWith 检查，切出来是空类名，之后会去创建 ".java" 文件。
+        // 这种输入要在解析阶段就拒掉。
+        String className = fileName.substring(0, fileName.lastIndexOf("."));
+        if (!StringUtils.hasText(className)) {
+            throw new IllegalArgumentException("无效的Java文件名：" + fileName);
+        }
+        return className;
     }
 
     /**

@@ -1,30 +1,21 @@
 package org.asura.statemachine.domain;
 
-import lombok.Data;
-import lombok.EqualsAndHashCode;
-import lombok.experimental.Accessors;
+import java.time.Instant;
 
-import java.time.LocalDateTime;
+/**
+ * 订单聚合。状态只在订单上保存一份：状态机里的状态是"推导结果"，订单行是"事实"。
+ * 用 record 保证不可变，状态变更通过 {@link #withStatus} 返回新实例，避免"两个地方改同一个对象"。
+ */
+public record Order(
+        String orderId,
+        String orderNo,
+        OrderStatus status,
+        String createdBy,
+        String remark,
+        Instant createdAt,
+        Instant updatedAt) {
 
-@Data
-@EqualsAndHashCode(callSuper = false)
-@Accessors(chain = true)
-public class Order {
-
-    private String orderId;
-
-    private String orderNo;
-
-    private String status;
-
-    private String createdBy;
-
-    private LocalDateTime createdTime;
-
-    private String updatedBy;
-
-    private LocalDateTime updatedTime;
-
-    private String remark;
-
+    public Order withStatus(OrderStatus newStatus, Instant at) {
+        return new Order(orderId, orderNo, newStatus, createdBy, remark, createdAt, at);
+    }
 }

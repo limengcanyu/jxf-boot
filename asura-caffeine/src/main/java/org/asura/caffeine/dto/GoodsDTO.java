@@ -6,9 +6,6 @@ import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
 
-/**
- * 商品实体DTO
- */
 @Data
 @NoArgsConstructor
 @AllArgsConstructor

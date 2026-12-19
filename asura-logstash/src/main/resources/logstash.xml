@@ -1,10 +1,24 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!--
+  只定义 appender，不定义 root —— 由 logback-spring-*.xml 决定挂到哪个 profile 上。
+
+  地址默认 localhost:5000，靠环境变量 LOGSTASH_HOST / LOGSTASH_PORT 覆盖。
+
+  这里曾经写的是 LOGSTASH_HOST = ${DOCKER_HOST:-192.168.193.138}，两个问题：
+  1. DOCKER_HOST 的值形如 tcp://127.0.0.1:2375，拼出来是
+     "tcp://127.0.0.1:2375:5000"，LogstashTcpSocketAppender 解析失败，
+     报 "Invalid destination ... unparseable port" 后直接 "No destination was configured"，
+     appender 整个废掉，日志一条都发不出去，而应用照常启动；
+  2. 192.168.193.138 是作者内网地址，别人跑起来必然 Connect timed out，每 25 秒重连一次。
+-->
 <included>
-    <property name="LOGSTASH_HOST" value="${LOGSTASH_HOST:-${DOCKER_HOST:-192.168.193.138}}"/>
+    <property name="LOGSTASH_HOST" value="${LOGSTASH_HOST:-localhost}"/>
     <property name="LOGSTASH_PORT" value="${LOGSTASH_PORT:-5000}"/>
 
     <appender name="LOGSTASH" class="net.logstash.logback.appender.LogstashTcpSocketAppender">
         <destination>${LOGSTASH_HOST}:${LOGSTASH_PORT}</destination>
-        <encoder charset="UTF-8" class="net.logstash.logback.encoder.LogstashEncoder"/>
+        <!-- 默认 30 秒，调试时等太久 -->
+        <reconnectionDelay>5 second</reconnectionDelay>
+        <encoder class="net.logstash.logback.encoder.LogstashEncoder"/>
     </appender>
 </included>

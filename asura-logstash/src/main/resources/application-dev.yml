@@ -1,4 +1,4 @@
 logging:
   config: classpath:logback-spring-dev.xml
   level:
-    com.spring.boot: debug
+    org.asura.logstash: debug

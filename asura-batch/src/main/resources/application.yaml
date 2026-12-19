@@ -1,0 +1,45 @@
+server:
+  port: 8071
+
+spring:
+  application:
+    name: asura-batch
+  batch:
+    job:
+      # 不在启动时自动跑 job：三个 job 都由 POST /api/jobs/{name}/launch 触发，
+      # 否则每次重启都会多出一批"启动即执行"的记录，和 HTTP 触发混在一起看不清。
+      enabled: false
+  sql:
+    init:
+      mode: always
+      # 业务表 + Spring Batch 的元数据表（BATCH_*）：后者是 Batch 自带 schema-mysql.sql 的副本，
+      # 唯一改动是 CREATE TABLE 加了 IF NOT EXISTS —— mode=always 每次启动都执行，
+      # 原脚本重复建表会直接报 "Table already exists"。
+      schema-locations:
+        - classpath:db/schema.sql
+        - classpath:db/batch-schema.sql
+  datasource:
+    # 真实 MySQL：Batch 的元数据表（BATCH_*）和业务表 person 都在 asura_batch 库里。
+    # 早先用内嵌 HSQLDB，进程一退执行记录全丢；换成真库后执行历史才是可查的。
+    # 本机起库：docker run -d --name asura-batch-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/asura_batch?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&characterEncoding=utf8}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 3000
+
+asura:
+  batch:
+    # 流水线 job 的中间文件目录；换成 ${java.io.tmpdir} 也可以，默认放在模块下便于查看
+    work-dir: target/batch-work
+    # importPersonJob 的输入；集成测试用同名属性覆盖成含脏行的 CSV
+    input-file: classpath:sample-data.csv
+    chunk-size: 3
+    skip-limit: 5
+    generate-count: 10
+
+logging:
+  level:
+    org.asura.batch: DEBUG

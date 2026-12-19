@@ -1,73 +1,33 @@
 package org.asura.code.executor.dto;
 
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Data;
-import lombok.NoArgsConstructor;
-
-import java.io.Serializable;
+import java.util.UUID;
 
 /**
- * 统一响应体
+ * 统一响应体。
+ *
+ * <p>原来是 {@code @Data @Builder @NoArgsConstructor @AllArgsConstructor} 的可变 POJO，
+ * 但没有任何调用方碰过 setter——所有实例都由 {@code success/fail} 工厂造出来。
+ * 改 record 之后字段天然不可变，也省掉一整套 builder。
+ *
+ * @param code      业务码
+ * @param msg       提示
+ * @param data      数据
+ * @param requestId 本次请求 ID，排查时用来把日志串起来
+ * @param timestamp 毫秒时间戳
  */
-@Data
-@Builder
-@NoArgsConstructor
-@AllArgsConstructor
-public class ResultDTO<T> implements Serializable {
-    private static final long serialVersionUID = 1L;
+public record ResultDTO<T>(int code, String msg, T data, String requestId, long timestamp) {
 
-    // 响应码
-    private int code;
-    // 响应消息
-    private String msg;
-    // 响应数据
-    private T data;
-    // 请求ID
-    private String requestId;
-    // 时间戳
-    private long timestamp;
-
-    // 成功响应
     public static <T> ResultDTO<T> success(T data) {
-        return ResultDTO.<T>builder()
-                .code(200)
-                .msg("操作成功")
-                .data(data)
-                .requestId(java.util.UUID.randomUUID().toString().replace("-", ""))
-                .timestamp(System.currentTimeMillis())
-                .build();
+        return of(200, "操作成功", data);
     }
 
-    // 失败响应
     public static <T> ResultDTO<T> fail(String msg) {
-        return ResultDTO.<T>builder()
-                .code(500)
-                .msg(msg)
-                .data(null)
-                .requestId(java.util.UUID.randomUUID().toString().replace("-", ""))
-                .timestamp(System.currentTimeMillis())
-                .build();
+        return of(500, msg, null);
     }
 
-    public static <T> ResultDTO<T> fail(int code, String msg) {
-        return ResultDTO.<T>builder()
-                .code(code)
-                .msg(msg)
-                .data(null)
-                .requestId(java.util.UUID.randomUUID().toString().replace("-", ""))
-                .timestamp(System.currentTimeMillis())
-                .build();
-    }
-
-    // 自定义响应
     public static <T> ResultDTO<T> of(int code, String msg, T data) {
-        return ResultDTO.<T>builder()
-                .code(code)
-                .msg(msg)
-                .data(data)
-                .requestId(java.util.UUID.randomUUID().toString().replace("-", ""))
-                .timestamp(System.currentTimeMillis())
-                .build();
+        return new ResultDTO<>(code, msg, data,
+                UUID.randomUUID().toString().replace("-", ""),
+                System.currentTimeMillis());
     }
 }

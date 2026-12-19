@@ -1,96 +1,145 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
              xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+             xmlns:omgdc="http://www.omg.org/spec/DD/20100524/DC"
+             xmlns:omgdi="http://www.omg.org/spec/DD/20100524/DI"
              xmlns:flowable="http://flowable.org/bpmn"
              xsi:schemaLocation="http://www.omg.org/spec/BPMN/20100524/MODEL http://www.omg.org/spec/BPMN/2.0/20100501/BPMN20.xsd"
-             id="leave-approval-definitions"
-             name="Leave Approval Process"
-             targetNamespace="http://flowable.org/leave">
+             id="leaveApprovalDefinitions"
+             name="请假审批流程"
+             targetNamespace="http://asura.io/flowable">
 
-    <process id="leaveApproval" name="Leave Approval" isExecutable="true">
+    <!--
+      请假审批：部门经理审批 → HR 审批 → 归档。
+      网关条件统一用变量 approved（true 通过 / false 驳回），由审批接口按 action 写入；
+      不要在 service 里硬编码节点 id，否则流程一改代码就得跟着改。
+    -->
+    <process id="leaveApproval" name="请假审批" isExecutable="true">
 
-        <startEvent id="startEvent" flowable:formFieldValidation="true">
-            <extensionElements>
-                <flowable:formProperty id="applicant" name="申请人" type="string" required="true"/>
-                <flowable:formProperty id="leaveType" name="请假类型" type="enum" required="true">
-                    <flowable:value id="annual" name="年假"/>
-                    <flowable:value id="sick" name="病假"/>
-                    <flowable:value id="personal" name="事假"/>
-                </flowable:formProperty>
-                <flowable:formProperty id="startDate" name="开始日期" type="date" required="true"/>
-                <flowable:formProperty id="endDate" name="结束日期" type="date" required="true"/>
-                <flowable:formProperty id="reason" name="请假原因" type="string" required="true"/>
-            </extensionElements>
-        </startEvent>
+        <startEvent id="startEvent" name="提交申请"/>
 
         <sequenceFlow id="flow1" sourceRef="startEvent" targetRef="managerApprovalTask"/>
+        <sequenceFlow id="flow2" sourceRef="managerApprovalTask" targetRef="managerDecision"/>
+        <sequenceFlow id="flow3" sourceRef="managerDecision" targetRef="hrApprovalTask">
+            <conditionExpression xsi:type="tFormalExpression">${approved == true}</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="flow4" sourceRef="managerDecision" targetRef="rejectedEndEvent">
+            <conditionExpression xsi:type="tFormalExpression">${approved == false}</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="flow5" sourceRef="hrApprovalTask" targetRef="hrDecision"/>
+        <sequenceFlow id="flow6" sourceRef="hrDecision" targetRef="archiveLeaveTask">
+            <conditionExpression xsi:type="tFormalExpression">${approved == true}</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="flow7" sourceRef="hrDecision" targetRef="rejectedEndEvent">
+            <conditionExpression xsi:type="tFormalExpression">${approved == false}</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="flow8" sourceRef="archiveLeaveTask" targetRef="approvedEndEvent"/>
 
         <userTask id="managerApprovalTask" name="部门经理审批" flowable:candidateGroups="manager">
             <extensionElements>
-                <flowable:formProperty id="approved" name="审批结果" type="enum" required="true">
-                    <flowable:value id="true" name="通过"/>
-                    <flowable:value id="false" name="拒绝"/>
-                </flowable:formProperty>
+                <flowable:formProperty id="approved" name="审批结果" type="boolean"/>
                 <flowable:formProperty id="comment" name="审批意见" type="string"/>
             </extensionElements>
         </userTask>
 
-        <sequenceFlow id="flow2" sourceRef="managerApprovalTask" targetRef="managerDecision"/>
-
-        <exclusiveGateway id="managerDecision" name="审批判断"/>
-
-        <sequenceFlow id="flow3" sourceRef="managerDecision" targetRef="hrApprovalTask">
-            <conditionExpression xsi:type="tFormalExpression">${approved == true}</conditionExpression>
-        </sequenceFlow>
-
-        <sequenceFlow id="flow4" sourceRef="managerDecision" targetRef="rejectedEndEvent">
-            <conditionExpression xsi:type="tFormalExpression">${approved == false}</conditionExpression>
-        </sequenceFlow>
+        <exclusiveGateway id="managerDecision" name="经理审批结果"/>
 
         <userTask id="hrApprovalTask" name="HR审批" flowable:candidateGroups="hr">
             <extensionElements>
-                <flowable:formProperty id="hrApproved" name="审批结果" type="enum" required="true">
-                    <flowable:value id="true" name="通过"/>
-                    <flowable:value id="false" name="拒绝"/>
-                </flowable:formProperty>
-                <flowable:formProperty id="hrComment" name="审批意见" type="string"/>
+                <flowable:formProperty id="approved" name="审批结果" type="boolean"/>
+                <flowable:formProperty id="comment" name="审批意见" type="string"/>
             </extensionElements>
         </userTask>
 
-        <sequenceFlow id="flow5" sourceRef="hrApprovalTask" targetRef="hrDecision"/>
+        <exclusiveGateway id="hrDecision" name="HR审批结果"/>
 
-        <exclusiveGateway id="hrDecision" name="HR审批判断"/>
-
-        <sequenceFlow id="flow6" sourceRef="hrDecision" targetRef="approvedEndEvent">
-            <conditionExpression xsi:type="tFormalExpression">${hrApproved == true}</conditionExpression>
-        </sequenceFlow>
-
-        <sequenceFlow id="flow7" sourceRef="hrDecision" targetRef="rejectedEndEvent">
-            <conditionExpression xsi:type="tFormalExpression">${hrApproved == false}</conditionExpression>
-        </sequenceFlow>
+        <!-- 业务动作节点：由 Spring Bean 实现，不要把业务逻辑写成 BPMN 里的脚本 -->
+        <serviceTask id="archiveLeaveTask" name="归档请假记录"
+                     flowable:delegateExpression="${leaveArchiveDelegate}"/>
 
         <endEvent id="approvedEndEvent" name="审批通过">
             <extensionElements>
-                <flowable:executionListener event="end" class="org.flowable.engine.impl.bpmn.listener.ScriptExecutionListener">
-                    <flowable:field name="script"><string><![CDATA[
-                        System.out.println("Leave approved for: " + execution.getVariable("applicant"));
-                    ]]></string></flowable:field>
-                    <flowable:field name="language"><string>groovy</string></flowable:field>
-                </flowable:executionListener>
+                <flowable:executionListener event="end" delegateExpression="${leaveResultListener}"/>
             </extensionElements>
         </endEvent>
 
-        <endEvent id="rejectedEndEvent" name="审批拒绝">
+        <endEvent id="rejectedEndEvent" name="审批驳回">
             <extensionElements>
-                <flowable:executionListener event="end" class="org.flowable.engine.impl.bpmn.listener.ScriptExecutionListener">
-                    <flowable:field name="script"><string><![CDATA[
-                        System.out.println("Leave rejected for: " + execution.getVariable("applicant"));
-                    ]]></string></flowable:field>
-                    <flowable:field name="language"><string>groovy</string></flowable:field>
-                </flowable:executionListener>
+                <flowable:executionListener event="end" delegateExpression="${leaveResultListener}"/>
             </extensionElements>
         </endEvent>
 
     </process>
+
+    <!--
+      图形信息（BPMN DI）。缺了这一段，ProcessDiagramGenerator 会抛
+      NullPointerException: flowNodeGraphicInfo is null，生成图片的接口直接 500。
+    -->
+    <bpmndi:BPMNDiagram id="leaveApprovalDiagram">
+        <bpmndi:BPMNPlane bpmnElement="leaveApproval" id="leaveApprovalPlane">
+
+            <bpmndi:BPMNShape bpmnElement="startEvent" id="shape-startEvent">
+                <omgdc:Bounds x="100" y="182" width="36" height="36"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="managerApprovalTask" id="shape-managerApprovalTask">
+                <omgdc:Bounds x="180" y="163" width="120" height="74"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="managerDecision" id="shape-managerDecision">
+                <omgdc:Bounds x="340" y="180" width="40" height="40"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="hrApprovalTask" id="shape-hrApprovalTask">
+                <omgdc:Bounds x="420" y="163" width="120" height="74"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="hrDecision" id="shape-hrDecision">
+                <omgdc:Bounds x="580" y="180" width="40" height="40"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="archiveLeaveTask" id="shape-archiveLeaveTask">
+                <omgdc:Bounds x="660" y="163" width="120" height="74"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="approvedEndEvent" id="shape-approvedEndEvent">
+                <omgdc:Bounds x="820" y="186" width="28" height="28"/>
+            </bpmndi:BPMNShape>
+            <bpmndi:BPMNShape bpmnElement="rejectedEndEvent" id="shape-rejectedEndEvent">
+                <omgdc:Bounds x="350" y="280" width="28" height="28"/>
+            </bpmndi:BPMNShape>
+
+            <bpmndi:BPMNEdge bpmnElement="flow1" id="edge-flow1">
+                <omgdi:waypoint x="136" y="200"/>
+                <omgdi:waypoint x="180" y="200"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="flow2" id="edge-flow2">
+                <omgdi:waypoint x="300" y="200"/>
+                <omgdi:waypoint x="340" y="200"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="flow3" id="edge-flow3">
+                <omgdi:waypoint x="380" y="200"/>
+                <omgdi:waypoint x="420" y="200"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="flow4" id="edge-flow4">
+                <omgdi:waypoint x="360" y="220"/>
+                <omgdi:waypoint x="364" y="280"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="flow5" id="edge-flow5">
+                <omgdi:waypoint x="540" y="200"/>
+                <omgdi:waypoint x="580" y="200"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="flow6" id="edge-flow6">
+                <omgdi:waypoint x="620" y="200"/>
+                <omgdi:waypoint x="660" y="200"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="flow7" id="edge-flow7">
+                <omgdi:waypoint x="600" y="220"/>
+                <omgdi:waypoint x="600" y="320"/>
+                <omgdi:waypoint x="364" y="320"/>
+                <omgdi:waypoint x="364" y="308"/>
+            </bpmndi:BPMNEdge>
+            <bpmndi:BPMNEdge bpmnElement="flow8" id="edge-flow8">
+                <omgdi:waypoint x="780" y="200"/>
+                <omgdi:waypoint x="820" y="200"/>
+            </bpmndi:BPMNEdge>
+
+        </bpmndi:BPMNPlane>
+    </bpmndi:BPMNDiagram>
 
 </definitions>

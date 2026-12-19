@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="Definitions_LeaveApproval"
+                  targetNamespace="http://asura.org/camunda">
+
+  <bpmn:error id="Error_NotifyFailed" name="通知失败" errorCode="NOTIFY_FAILED"/>
+
+  <bpmn:process id="leaveApproval" name="请假审批流程" isExecutable="true" camunda:historyTimeToLive="P180D">
+
+    <!-- 流程结束时回调业务状态：approved=true 置为通过，否则驳回 -->
+    <bpmn:extensionElements>
+      <camunda:executionListener event="end" delegateExpression="${leaveStatusListener}"/>
+    </bpmn:extensionElements>
+
+    <bpmn:startEvent id="start-event" name="提交申请">
+      <bpmn:outgoing>Flow_start_submit</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <bpmn:sequenceFlow id="Flow_start_submit" sourceRef="start-event" targetRef="submit-task"/>
+
+    <bpmn:userTask id="submit-task" name="确认申请" camunda:assignee="${applicant}">
+      <bpmn:incoming>Flow_start_submit</bpmn:incoming>
+      <bpmn:outgoing>Flow_submit_manager</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:sequenceFlow id="Flow_submit_manager" sourceRef="submit-task" targetRef="manager-approve"/>
+
+    <!-- 经理审批：候选人组 managers，创建时由监听器补到期时间；24 小时未处理自动升级 -->
+    <bpmn:userTask id="manager-approve" name="经理审批" camunda:candidateGroups="managers">
+      <bpmn:extensionElements>
+        <camunda:taskListener event="create" delegateExpression="${taskAssignmentListener}"/>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_submit_manager</bpmn:incoming>
+      <bpmn:outgoing>Flow_manager_decision</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:boundaryEvent id="timer-manager-timeout" name="24小时未处理" attachedToRef="manager-approve" cancelActivity="true">
+      <bpmn:outgoing>Flow_timeout_escalate</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerDef_Manager">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">PT24H</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+
+    <bpmn:sequenceFlow id="Flow_timeout_escalate" sourceRef="timer-manager-timeout" targetRef="timeout-escalation"/>
+
+    <bpmn:serviceTask id="timeout-escalation" name="超时升级" camunda:delegateExpression="${timeoutEscalation}">
+      <bpmn:incoming>Flow_timeout_escalate</bpmn:incoming>
+      <bpmn:outgoing>Flow_escalate_director</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="Flow_escalate_director" sourceRef="timeout-escalation" targetRef="director-approve"/>
+
+    <bpmn:exclusiveGateway id="manager-decision" name="经理审批结果" default="Flow_manager_reject">
+      <bpmn:incoming>Flow_manager_decision</bpmn:incoming>
+      <bpmn:outgoing>Flow_manager_approve</bpmn:outgoing>
+      <bpmn:outgoing>Flow_manager_reject</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sequenceFlow id="Flow_manager_decision" sourceRef="manager-approve" targetRef="manager-decision"/>
+    <bpmn:sequenceFlow id="Flow_manager_approve" name="通过" sourceRef="manager-decision" targetRef="days-gateway">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${approved == true}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_manager_reject" name="驳回" sourceRef="manager-decision" targetRef="reject-notify"/>
+
+    <!-- 请假天数分流：超过 3 天加一级总监审批 -->
+    <bpmn:exclusiveGateway id="days-gateway" name="天数判断" default="Flow_days_short">
+      <bpmn:incoming>Flow_manager_approve</bpmn:incoming>
+      <bpmn:outgoing>Flow_days_long</bpmn:outgoing>
+      <bpmn:outgoing>Flow_days_short</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sequenceFlow id="Flow_days_long" name="&gt;3天" sourceRef="days-gateway" targetRef="director-approve">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${leaveDays &gt; 3}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_days_short" name="≤3天" sourceRef="days-gateway" targetRef="approve-notify"/>
+
+    <bpmn:userTask id="director-approve" name="总监审批" camunda:candidateGroups="directors">
+      <bpmn:extensionElements>
+        <camunda:taskListener event="create" delegateExpression="${taskAssignmentListener}"/>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_days_long</bpmn:incoming>
+      <bpmn:incoming>Flow_escalate_director</bpmn:incoming>
+      <bpmn:outgoing>Flow_director_decision</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:exclusiveGateway id="director-decision" name="总监审批结果" default="Flow_director_reject">
+      <bpmn:incoming>Flow_director_decision</bpmn:incoming>
+      <bpmn:outgoing>Flow_director_approve</bpmn:outgoing>
+      <bpmn:outgoing>Flow_director_reject</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:sequenceFlow id="Flow_director_decision" sourceRef="director-approve" targetRef="director-decision"/>
+    <bpmn:sequenceFlow id="Flow_director_approve" name="通过" sourceRef="director-decision" targetRef="approve-notify">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${approved == true}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_director_reject" name="驳回" sourceRef="director-decision" targetRef="reject-notify"/>
+
+    <!-- 通过通知：异步执行 + 失败重试 3 次，失败后由错误边界兜底，避免同步调用拖慢接口 -->
+    <bpmn:serviceTask id="approve-notify" name="通过通知" camunda:delegateExpression="${approvalNotify}"
+                      camunda:asyncBefore="true" camunda:failedJobRetryTimeCycle="R3/PT5M">
+      <bpmn:incoming>Flow_days_short</bpmn:incoming>
+      <bpmn:incoming>Flow_director_approve</bpmn:incoming>
+      <bpmn:outgoing>Flow_approve_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:boundaryEvent id="error-notify" name="通知失败" attachedToRef="approve-notify">
+      <bpmn:outgoing>Flow_notify_error_end</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorDef_Notify" errorRef="Error_NotifyFailed"/>
+    </bpmn:boundaryEvent>
+
+    <bpmn:sequenceFlow id="Flow_notify_error_end" sourceRef="error-notify" targetRef="end-notify-failed"/>
+
+    <bpmn:endEvent id="end-notify-failed" name="通知失败待人工处理">
+      <bpmn:incoming>Flow_notify_error_end</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="Flow_approve_end" sourceRef="approve-notify" targetRef="end-approved"/>
+
+    <bpmn:endEvent id="end-approved" name="审批通过">
+      <bpmn:incoming>Flow_approve_end</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:serviceTask id="reject-notify" name="驳回通知" camunda:delegateExpression="${approvalNotify}">
+      <bpmn:incoming>Flow_manager_reject</bpmn:incoming>
+      <bpmn:incoming>Flow_director_reject</bpmn:incoming>
+      <bpmn:outgoing>Flow_reject_end</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:sequenceFlow id="Flow_reject_end" sourceRef="reject-notify" targetRef="end-rejected"/>
+
+    <bpmn:endEvent id="end-rejected" name="审批驳回">
+      <bpmn:incoming>Flow_reject_end</bpmn:incoming>
+    </bpmn:endEvent>
+
+  </bpmn:process>
+</bpmn:definitions>

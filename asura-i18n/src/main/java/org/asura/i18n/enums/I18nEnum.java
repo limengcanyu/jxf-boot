@@ -40,8 +40,12 @@ public interface I18nEnum {
      */
     default String getDesc(Locale locale) {
         Objects.requireNonNull(locale, "Locale 参数不能为空");
-        I18nEnumUtils.withLocale(locale, this::getDesc);
-        return this.getDesc();
+        // 注意：文案必须在 withLocale 内部取完再返回。
+        // 原来的写法是 withLocale(locale, this::getDesc) 之后 return this.getDesc()，
+        // 那时 Locale 已经被恢复成原值，等于指定语言完全无效——传 zh_CN 也会拿到英文。
+        String[] text = new String[1];
+        I18nEnumUtils.withLocale(locale, () -> text[0] = this.getDesc());
+        return text[0];
     }
 
     /**
@@ -50,7 +54,9 @@ public interface I18nEnum {
     default boolean isCodeValid() {
         try {
             String desc = this.getDesc();
-            return !desc.equals(this.getMessageCode());
+            // 只判断"文案 != code"是不够的：资源文件编码坏了会取到 "??"，那也"不等于 code"。
+            // 实测 messages_zh_CN.properties 整份是问号时，这个校验一直是全绿。
+            return !desc.equals(this.getMessageCode()) && !desc.isBlank() && !desc.chars().allMatch(c -> c == '?');
         } catch (Exception e) {
             log.error("校验枚举[{}]编码有效性失败", this, e);
             return false;

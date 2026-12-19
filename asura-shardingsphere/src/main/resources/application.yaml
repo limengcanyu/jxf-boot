@@ -1,0 +1,24 @@
+server:
+  port: 8111
+
+spring:
+  application:
+    name: asura-shardingsphere
+  profiles:
+    # 五选一：sharding-tables / sharding-databases / sharding-databases-tables / readwrite-splitting / encrypt
+    # 每个 profile 自带物理库与 asura.sharding.rule-set，切 profile 就切规格。
+    active: sharding-tables
+
+# 物理库定义在各 profile 的 application-<profile>.yaml 里；这里只放与规格无关的部分。
+asura:
+  sharding:
+    # 逻辑库名。装配时会用它替换掉 rules.yaml 里的 databaseName，
+    # 所以规则文件里的同名项只是"单独看文件时的默认值"，不必两边手工对齐。
+    database-name: sharding_db
+    # 物理库是真实 MySQL（见各 profile 的 DB_* URL），本地起库：
+    # docker run -d --name asura-ss-mysql -e MYSQL_ROOT_PASSWORD=PassW0rd321 -p 3306:3306 mysql:8.4
+
+logging:
+  level:
+    org.asura.shardingsphere: INFO
+    ShardingSphere-SQL: INFO

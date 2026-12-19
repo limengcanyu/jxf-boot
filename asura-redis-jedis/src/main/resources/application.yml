@@ -1,17 +1,23 @@
 spring:
-  redis:
-    host: 192.168.242.129
-    port: 6381
-    timeout: 3000
-    connect-timeout: 3000
-    jedis:
-      pool:
-        max-active: 8
-        max-idle: 8
-        min-idle: 0
-        max-wait: -1ms
-#    sentinel:
-#      master:
-#      nodes:
-#    cluster:
-#      nodes:
+  application:
+    name: asura-redis-jedis
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 3s
+      connect-timeout: 3s
+      # 换成 jedis 之后，池参数仍在 spring.data.redis.jedis.pool 下
+      jedis:
+        pool:
+          max-active: 8
+          max-idle: 8
+          min-idle: 0
+          max-wait: -1ms
+
+server:
+  port: 8133
+
+logging:
+  level:
+    org.asura.redis.jedis: DEBUG

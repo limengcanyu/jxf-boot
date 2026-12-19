@@ -1,0 +1,32 @@
+server:
+  port: 8125
+
+spring:
+  application:
+    name: asura-rocketmq
+
+asura:
+  rocketmq:
+    # 本机 docker 起的 namesrv；换环境时用 ROCKETMQ_NAMESRV 覆盖
+    namesrv-addr: ${ROCKETMQ_NAMESRV:127.0.0.1:9876}
+    producer-group: asura-parcel-producer
+    trace-topic: asura-parcel-trace
+    trace-consumer-group: asura-parcel-trace-consumer
+    alert-consumer-group: asura-parcel-alert-consumer
+    # broker 不可达时多久返回 503
+    send-timeout-millis: 3000
+    # 延迟级别 3 = 10 秒，级别表见 README
+    reminder-delay-level: 3
+    # 只做发送压测时可以置 false，跳过消费者启动
+    listener-enabled: ${ROCKETMQ_LISTENER_ENABLED:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,mappings
+
+logging:
+  level:
+    org.asura.rocketmq: INFO
+    org.apache.rocketmq: WARN

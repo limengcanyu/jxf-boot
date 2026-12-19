@@ -1,0 +1,47 @@
+spring:
+  application:
+    name: asura-kafka
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      # 可靠性三件套：全副本确认 + 幂等生产者（重试不会写出重复消息）+ 由幂等保证重试次数
+      acks: all
+      properties:
+        enable.idempotence: true
+        # 默认会把 Java 类名塞进消息头，跨语言/跨版本消费方会读不懂
+        spring.json.add.type.headers: false
+    consumer:
+      group-id: asura-order
+      # 新 group 从头读，本地演示否则永远看不到历史消息
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      properties:
+        # 生产者没写类型头，消费端必须显式指定目标类型；信任名单也不能少
+        spring.json.value.default.type: org.asura.kafka.domain.OrderEvent
+        spring.json.trusted.packages: org.asura.kafka.domain
+    listener:
+      # 手动提交：处理成功才提交位移
+      ack-mode: record
+      concurrency: 2
+    streams:
+      application-id: ${spring.application.name}
+      properties:
+        default.key.serde: org.apache.kafka.common.serialization.Serdes$StringSerde
+        default.value.serde: org.apache.kafka.common.serialization.Serdes$StringSerde
+
+server:
+  port: 8096
+
+asura:
+  kafka:
+    send-timeout: 5s
+    streams:
+      # 想看流处理示例才打开：会常驻一组 Streams 线程
+      enabled: false
+
+logging:
+  level:
+    org.asura.kafka: info

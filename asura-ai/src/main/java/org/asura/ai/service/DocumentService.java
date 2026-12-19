@@ -1,6 +1,6 @@
 package org.asura.ai.service;
 
-import org.asura.ai.common.PageResponse;
+import org.asura.ai.dto.PageResponse;
 import org.asura.ai.dto.AdvancedSearchRequest;
 import org.asura.ai.entity.Document;
 import org.springframework.web.multipart.MultipartFile;
@@ -87,6 +87,17 @@ public interface DocumentService {
      * @return 分页匹配的文档列表
      */
     PageResponse<Document> searchDocuments(String keyword, int page, int size);
+
+    /**
+     * 读取文档全文。返回 null 表示文档不存在。
+     *
+     * <p>单独开一个方法而不是塞进详情响应：正文是 CLOB，几十上百 KB 挂在列表/详情里会把
+     * 每次查询都撑大，前端多半只在"看原文"时才需要。
+     *
+     * @param id 文档ID
+     * @return 全文，不存在返回 null
+     */
+    String getDocumentContent(String id);
 
     /**
      * 高级搜索文档

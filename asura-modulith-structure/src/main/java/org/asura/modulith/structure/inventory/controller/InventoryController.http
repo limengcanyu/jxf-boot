@@ -1,8 +1,0 @@
-### addProduct
-POST http://localhost:8080/inventory/AddProduct
-Content-Type: application/json
-
-{
-  "productId": "1001",
-  "quantity": 1
-}

@@ -1,0 +1,45 @@
+server:
+  port: 8102
+
+spring:
+  application:
+    name: asura-schedule
+  datasource:
+    url: jdbc:mysql://127.0.0.1:3306/asura_schedule?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
+  mvc:
+    problemdetails:
+      enabled: true
+  quartz:
+    # 默认是 memory（RAMJobStore），进程一停任务全丢；jdbc 才有持久化与集群基础
+    job-store-type: jdbc
+    # 示例库自动建 QRTZ_* 表；生产改 never，用官方脚本手工迁移（建表属于运维动作）
+    jdbc:
+      initialize-schema: always
+    properties:
+      org.quartz.scheduler.instanceName: asura-schedule
+      org.quartz.scheduler.instanceId: AUTO
+      org.quartz.threadPool.threadCount: 4
+      # 错过触发多久算 misfire（毫秒）。比这更久的触发不再补跑，见 SettlementJobAdmin 的 misfire 策略
+      org.quartz.jobStore.misfireThreshold: 3000
+
+schedule:
+  settlement:
+    job-name: settlementJob
+    # 每 2 秒跑一轮，方便观察；生产按业务节律（如 0 0/5 * * * ?）
+    cron: "0/2 * * * * ?"
+    batch-size: 5
+    # 单笔最多尝试 3 次（首次 + 2 次重试），超过进 DEAD 等人工介入；0 表示只跑一次不重试
+    max-retry: 3
+    # 每笔处理的模拟耗时，用来演示"上一轮没跑完不会被重入"
+    per-record-millis: 60
+    # 启动时自动注册触发器（测试里关掉，改用手动触发，避免时间相关的偶发红）
+    auto-register: true
+
+logging:
+  level:
+    root: INFO
+    org.asura.schedule: INFO
+    # Quartz 自己的日志太多，只留 WARN
+    org.quartz: WARN

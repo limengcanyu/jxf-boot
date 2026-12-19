@@ -1,0 +1,44 @@
+# 分库：user_id 决定落到 ds_0 还是 ds_1，库内不再拆表。
+# t_address 是广播表（每个库各一条），t_customer 只在 ds_0（DDL 里也只建在 ds_0）。
+databaseName: sharding_db
+
+mode:
+  type: Standalone
+  repository:
+    type: Memory
+
+rules:
+  - !SHARDING
+    tables:
+      t_order:
+        actualDataNodes: ds_${0..1}.t_order
+        databaseStrategy:
+          standard:
+            shardingColumn: user_id
+            shardingAlgorithmName: db_inline
+      t_order_item:
+        actualDataNodes: ds_${0..1}.t_order_item
+        databaseStrategy:
+          standard:
+            shardingColumn: user_id
+            shardingAlgorithmName: db_inline
+    bindingTables:
+      - t_order,t_order_item
+    shardingAlgorithms:
+      db_inline:
+        type: INLINE
+        props:
+          algorithm-expression: ds_${user_id % 2}
+
+  # 广播表：5.5 里是独立规则，不再是 !SHARDING 的 broadcastTables 字段
+  - !BROADCAST
+    tables:
+      - t_address
+
+  # 其余普通表（这里是 t_customer）交给单表规则，否则执行时 TableNotFoundException
+  - !SINGLE
+    tables:
+      - "*.*"
+
+props:
+  sql-show: true

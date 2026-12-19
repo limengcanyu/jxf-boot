@@ -1,12 +1,13 @@
 package org.asura.flowable.exception;
 
-public class ProcessDefinitionNotFoundException extends RuntimeException {
+import org.springframework.http.HttpStatus;
 
-    public ProcessDefinitionNotFoundException(String processDefinitionId) {
-        super("流程定义不存在: " + processDefinitionId);
-    }
+/**
+ * 流程定义不存在或未部署。
+ */
+public class ProcessDefinitionNotFoundException extends WorkflowException {
 
-    public ProcessDefinitionNotFoundException(String processDefinitionId, Throwable cause) {
-        super("流程定义不存在: " + processDefinitionId, cause);
+    public ProcessDefinitionNotFoundException(String definitionRef) {
+        super("PROCESS_DEFINITION_NOT_FOUND", HttpStatus.NOT_FOUND, "流程定义不存在: " + definitionRef);
     }
 }

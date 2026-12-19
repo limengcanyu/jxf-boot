@@ -2,16 +2,22 @@ package org.asura.fastexcel.util;
 
 
 import java.lang.reflect.Field;
-import java.util.*;
+import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * 高效反射字段赋值工具类
- * 特性：
- * 1. 缓存类的字段元数据（包括父类），避免重复反射查找
- * 2. 提前取消字段访问检查，提升赋值效率
- * 3. 支持批量赋值、单个字段赋值
- * 4. 线程安全，适合高并发场景
+ * 按字段名反射赋值的工具。
+ *
+ * <p>Excel 解析时"哪个属性接哪一列"是 VO 自己声明的（{@code fieldNameToIndexName}），
+ * 不能在编译期写成 setter 调用，所以只能走反射。这里把 {@link Field} 按"类 + 字段名"缓存起来
+ * 并提前 {@code setAccessible(true)}，避免每格都重新查找一次。
+ *
+ * <p>已删除 {@code main()} 里的 100 万次赋值基准和内部 {@code Parent/Child} 测试类：
+ * 那是开发期的性能对比实验，没有任何代码引用，留在主代码里只会让人以为它是 API 的一部分。
  */
 public class FastFieldSetter {
 
@@ -102,20 +108,100 @@ public class FastFieldSetter {
         Class<?> clazz = target.getClass();
         try {
             Field field = getField(clazz, fieldName);
-
-            if (field.getType() == Long.class || field.getType() == long.class) {
-                field.set(target, Long.parseLong(value.toString()));
-            } else if (field.getType() == Integer.class || field.getType() == int.class) {
-                field.set(target, Integer.parseInt(value.toString()));
-            } else {
-                field.set(target, value);
-            }
-
+            write(target, field, value);
         } catch (NoSuchFieldException e) {
             throw new RuntimeException("字段不存在：" + fieldName, e);
         } catch (IllegalAccessException e) {
             throw new RuntimeException("字段赋值失败：" + fieldName, e);
         }
+    }
+
+    /**
+     * 把 Excel 单元格的文本转成字段声明的类型再写进去。
+     *
+     * <p>Excel 里取出来的每一格都是字符串，而 VO 里的 {@code serialNumber}/{@code level}/
+     * {@code usageQuantity} 是数字。直接 {@code field.set} 会抛
+     * {@code Can not set java.lang.Integer field ... to java.lang.String}，
+     * 所以先按字段类型转换一次；已经是目标类型或目标类型不认识的，原值交给反射自己判定。
+     */
+    private static void write(Object target, Field field, Object value) throws IllegalAccessException {
+        Object converted = coerce(field, value);
+        if (converted == null && field.getType().isPrimitive()) {
+            // 基本类型不收 null，保留默认值 0
+            return;
+        }
+        field.set(target, converted);
+    }
+
+    private static Object coerce(Field field, Object value) {
+        Class<?> type = field.getType();
+        if (value == null) {
+            return null;
+        }
+        if (type == String.class) {
+            return value.toString();
+        }
+        if (type.isInstance(value)) {
+            return value;
+        }
+        String text = value.toString().trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+        if (type == Long.class || type == long.class) {
+            return toLong(field, text);
+        }
+        if (type == Integer.class || type == int.class) {
+            return toInteger(field, text);
+        }
+        if (type == Double.class || type == double.class) {
+            return parseDecimal(field, text).doubleValue();
+        }
+        if (type == Boolean.class || type == boolean.class) {
+            return Boolean.parseBoolean(text);
+        }
+        if (type == BigDecimal.class) {
+            return parseDecimal(field, text);
+        }
+        return value;
+    }
+
+    /**
+     * Excel 里的数字格被人存成文本时会带小数点（{@code "1.0"}）或千分位（{@code "1,000"}），
+     * 直接 {@code Long.parseLong} 会抛 {@code NumberFormatException}——那是个 RuntimeException，
+     * 一路冒到兜底处理器变成 500「服务器内部错误」，用户既不知道是哪一格错了，也不知道该改什么。
+     * 这里统一按 {@link BigDecimal} 解析：整数值（含 1.0）可以收，真带小数（1.5）明确拒绝、不静默截断。
+     */
+    private static Long toLong(Field field, String text) {
+        try {
+            return parseDecimal(field, text).longValueExact();
+        } catch (ArithmeticException e) {
+            throw notIntegral(field, text);
+        }
+    }
+
+    private static Integer toInteger(Field field, String text) {
+        try {
+            return parseDecimal(field, text).intValueExact();
+        } catch (ArithmeticException e) {
+            throw notIntegral(field, text);
+        }
+    }
+
+    private static BigDecimal parseDecimal(Field field, String text) {
+        // 中文逗号也去掉：从中文 Excel 复制出来的数字常带"1，000"
+        String cleaned = text.replace(",", "").replace("，", "");
+        try {
+            return new BigDecimal(cleaned);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "字段 " + field.getName() + " 的值 [" + text + "] 不是合法的数字", e);
+        }
+    }
+
+    private static IllegalArgumentException notIntegral(Field field, String text) {
+        return new IllegalArgumentException(
+                "字段 " + field.getName() + " 的值 [" + text + "] 不是整数或超出范围（小数不能填进整数列）");
     }
 
     /**
@@ -156,8 +242,7 @@ public class FastFieldSetter {
             String fieldName = entry.getKey();
             Object value = entry.getValue();
             try {
-                Field field = getField(clazz, fieldName);
-                field.set(target, value);
+                write(target, getField(clazz, fieldName), value);
             } catch (Exception e) {
                 throw new RuntimeException("批量赋值失败，字段：" + fieldName, e);
             }
@@ -186,58 +271,5 @@ public class FastFieldSetter {
     public static void clearAllCache() {
         FIELD_CACHE.clear();
         CLASS_FIELDS_CACHE.clear();
-    }
-
-    // ====================== 测试用例 ======================
-    static class Parent {
-        private Long parentId;
-        private String parentName;
-
-        @Override
-        public String toString() {
-            return "Parent{parentId=" + parentId + ", parentName='" + parentName + "'}";
-        }
-    }
-
-    static class Child extends Parent {
-        private Long childId;
-        private String childName;
-
-        @Override
-        public String toString() {
-            return "Child{childId=" + childId + ", childName='" + childName + "'} " + super.toString();
-        }
-    }
-
-    public static void main(String[] args) throws Exception {
-        // 1. 基础功能测试
-        Child child = new Child();
-        // 设置子类字段
-        setFieldValue(child, "childId", 1001L);
-        setFieldValue(child, "childName", "测试子类");
-        // 设置父类字段
-        setFieldValue(child, "parentId", 2001L);
-        setFieldValue(child, "parentName", "测试父类");
-        System.out.println("基础赋值结果：" + child);
-
-        // 2. 批量赋值测试
-        Child batchChild = new Child();
-        Map<String, Object> fieldMap = new HashMap<>();
-        fieldMap.put("childId", 1002L);
-        fieldMap.put("childName", "批量子类");
-        fieldMap.put("parentId", 2002L);
-        fieldMap.put("parentName", "批量父类");
-        batchSetFieldValues(batchChild, fieldMap);
-        System.out.println("批量赋值结果：" + batchChild);
-
-        // 3. 性能测试（100万次赋值）
-        long start = System.currentTimeMillis();
-        Child perfChild = new Child();
-        for (int i = 0; i < 1_000_000; i++) {
-            setFieldValue(perfChild, "childId", (long) i);
-            setFieldValue(perfChild, "parentId", (long) (i + 1000000));
-        }
-        long end = System.currentTimeMillis();
-        System.out.println("100万次赋值耗时：" + (end - start) + "ms");
     }
 }

@@ -1,121 +1,84 @@
 package org.asura.caffeine.controller;
 
-import lombok.RequiredArgsConstructor;
+import java.util.Map;
+
 import org.asura.caffeine.dto.GoodsDTO;
-import org.asura.caffeine.dto.OrderDTO;
 import org.asura.caffeine.dto.UserDTO;
 import org.asura.caffeine.service.BizDataService;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 生产级RESTful接口
- * 所有接口均可直接测试缓存的新增/更新/删除/过期等行为，控制台会打印监听日志
+ * 业务接口：注解式缓存走 {@code /api/users}、{@code /api/goods}，手动操作缓存走 {@code /api/cache}。
+ *
+ * <p>查不到一律 404，不再把 {@code null} 直接回给前端变成空 body + 200。
+ * 这个分支只有在仓储层"查不到返回 null"之后才真实存在——整改前仓储用
+ * {@code computeIfAbsent} 给任何 id 都造一个用户，404 永远走不到。
  */
 @RestController
-@RequestMapping("/biz")
-@RequiredArgsConstructor
+@RequestMapping("/api")
 public class BizDataController {
 
     private final BizDataService bizDataService;
 
-    // ========== 用户接口 ==========
+    public BizDataController(BizDataService bizDataService) {
+        this.bizDataService = bizDataService;
+    }
 
-    /**
-     * http://localhost:8080/prod/biz/getUser/1001
-     */
-    @GetMapping("/getUser/{userId}")
+    @GetMapping("/users/{userId}")
     public ResponseEntity<UserDTO> getUser(@PathVariable Long userId) {
-        return ResponseEntity.ok(bizDataService.getUserById(userId));
+        UserDTO user = bizDataService.getUserById(userId);
+        return user == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(user);
     }
 
-    @PutMapping("/updateUser")
-    public ResponseEntity<UserDTO> updateUser(@RequestBody UserDTO userVO) {
-        return ResponseEntity.ok(bizDataService.updateUser(userVO));
+    @PostMapping("/users")
+    public UserDTO updateUser(@RequestBody UserDTO user) {
+        return bizDataService.updateUser(user);
     }
 
-    /**
-     * http://localhost:8080/prod/biz/deleteUser/1001
-     */
-    @DeleteMapping("/deleteUser/{userId}")
+    @DeleteMapping("/users/{userId}")
     public ResponseEntity<Void> deleteUser(@PathVariable Long userId) {
         bizDataService.deleteUser(userId);
         return ResponseEntity.noContent().build();
     }
 
-    /**
-     * http://localhost:8080/user/clearAllUserCache
-     * @return
-     */
-    @GetMapping("/clearAllUserCache")
-    public void clearAllUserCache() {
-        bizDataService.clearAllUserCache();
-    }
-
-    // ========== 商品接口 ==========
     @GetMapping("/goods/{goodsId}")
     public ResponseEntity<GoodsDTO> getGoods(@PathVariable Long goodsId) {
-        return ResponseEntity.ok(bizDataService.getGoodsById(goodsId));
+        GoodsDTO goods = bizDataService.getGoodsById(goodsId);
+        return goods == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(goods);
     }
 
-    @DeleteMapping("/goods/cache")
-    public ResponseEntity<Void> clearGoodsCache() {
-        bizDataService.clearAllGoodsCache();
+    /** 手动写缓存 */
+    @PutMapping("/cache/users/{userId}")
+    public ResponseEntity<Void> putCache(@PathVariable Long userId, @RequestBody UserDTO user) {
+        bizDataService.putManualCache(userId, user);
         return ResponseEntity.noContent().build();
     }
 
-    // ========== 订单接口 ==========
-    @GetMapping("/order/{orderId}")
-    public ResponseEntity<OrderDTO> getOrder(@PathVariable Long orderId) {
-        return ResponseEntity.ok(bizDataService.getOrderById(orderId));
+    /** 手动读缓存，未命中返回 404 */
+    @GetMapping("/cache/users/{userId}")
+    public ResponseEntity<UserDTO> getCache(@PathVariable Long userId) {
+        UserDTO cached = bizDataService.getManualCache(userId);
+        return cached == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(cached);
     }
 
-    @DeleteMapping("/order/{orderId}")
-    public ResponseEntity<Void> cancelOrder(@PathVariable Long orderId) {
-        bizDataService.cancelOrder(orderId);
+    @DeleteMapping("/cache/users/{userId}")
+    public ResponseEntity<Void> evictCache(@PathVariable Long userId) {
+        bizDataService.evictManualCache(userId);
         return ResponseEntity.noContent().build();
     }
 
-    // ========== 手动操作 ==========
-    @PutMapping("/manualPutCache")
-    public ResponseEntity<Void> manualPutCache() {
-        bizDataService.manualPutCache();
-        return ResponseEntity.noContent().build();
+    /** 清空整个缓存空间；名字不存在由 GlobalExceptionHandler 转成 404 */
+    @DeleteMapping("/cache/{cacheName}")
+    public Map<String, String> clearCache(@PathVariable String cacheName) {
+        bizDataService.clearCache(cacheName);
+        return Map.of("cleared", cacheName);
     }
-
-    @GetMapping("/manualGetCache")
-    public ResponseEntity<UserDTO> manualGetCache() {
-        return ResponseEntity.ok(bizDataService.manualGetCache());
-    }
-
-    @PutMapping("/manualEvictCache")
-    public ResponseEntity<Void> manualEvictCache() {
-        bizDataService.manualEvictCache();
-        return ResponseEntity.noContent().build();
-    }
-
-    @PutMapping("/manualClearCache")
-    public ResponseEntity<Void> manualClearCache() {
-        bizDataService.manualClearCache();
-        return ResponseEntity.noContent().build();
-    }
-
-    @PutMapping("/manualUpdateCache")
-    public ResponseEntity<Void> manualUpdateCache() {
-        bizDataService.manualUpdateCache();
-        return ResponseEntity.noContent().build();
-    }
-
-    @PutMapping("/manualCaffeineCache")
-    public ResponseEntity<Void> manualCaffeineCache() {
-        bizDataService.manualCaffeineCache();
-        return ResponseEntity.noContent().build();
-    }
-
-    @PutMapping("/onlySpringCache")
-    public ResponseEntity<Void> onlySpringCache() {
-        bizDataService.onlySpringCache();
-        return ResponseEntity.noContent().build();
-    }
-
 }

@@ -1,5 +1,0 @@
-server:
-  port: 8081
-
-netty:
-  port: 7001

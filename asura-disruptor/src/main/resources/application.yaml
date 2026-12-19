@@ -1,0 +1,18 @@
+server:
+  # 8179：原来的 8080 被本机一个常驻的 surefire 进程占着，起不来
+  port: 8179
+
+spring:
+  application:
+    name: asura-disruptor
+
+asura:
+  disruptor:
+    # 环大小必须是 2 的幂，配错了启动直接失败（见 DisruptorConfig）
+    buffer-size: 1024
+    # BLOCKING / SLEEPING / YIELDING，改这里能直接对比 CPU 占用与延迟
+    wait-strategy: SLEEPING
+
+logging:
+  level:
+    org.asura.disruptor: DEBUG

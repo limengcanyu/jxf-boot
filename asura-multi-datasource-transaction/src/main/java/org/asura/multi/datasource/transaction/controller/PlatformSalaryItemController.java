@@ -1,45 +1,102 @@
 package org.asura.multi.datasource.transaction.controller;
 
-
-import org.asura.multi.datasource.transaction.service.IPlatformSalaryItemService;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.asura.multi.datasource.transaction.dao.entity.PlatformSalaryItem;
+import org.asura.multi.datasource.transaction.service.AggregateService;
+import org.asura.multi.datasource.transaction.service.MongoService;
+import org.asura.multi.datasource.transaction.service.MysqlService;
+import org.asura.multi.datasource.transaction.service.PlatformSalaryItemService;
+import org.bson.Document;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
- * <p>
- * 平台薪资项定义信息表 前端控制器
- * </p>
+ * 薪资项接口。
  *
- * @author rock.jiang
- * @since 2020-09-02
+ * <p>原控制器只有 {@code /addItem}、{@code /updateItem} 两个用 {@code @RequestMapping} 的方法
+ * （等于什么 HTTP 方法都接受），注释里的地址还是旧端口 8080，且两个方法都必然抛异常返回 500。
+ * 现在按"成功 / 回滚演示"分开，路径和参数都显式写出。
  */
 @RestController
 @RequestMapping("/platform-salary-item")
 public class PlatformSalaryItemController {
 
-    @Autowired
-    private IPlatformSalaryItemService platformSalaryItemService;
+    private final PlatformSalaryItemService platformSalaryItemService;
 
-    /**
-     * localhost:8080/platform-salary-item/addItem
-     *
-     * @return
-     */
-    @RequestMapping("/addItem")
-    public String addItem() throws Exception {
-        platformSalaryItemService.addItem();
-        return "add item success";
+    private final MysqlService mysqlService;
+
+    private final MongoService mongoService;
+
+    private final AggregateService aggregateService;
+
+    public PlatformSalaryItemController(PlatformSalaryItemService platformSalaryItemService,
+                                        MysqlService mysqlService,
+                                        MongoService mongoService,
+                                        AggregateService aggregateService) {
+        this.platformSalaryItemService = platformSalaryItemService;
+        this.mysqlService = mysqlService;
+        this.mongoService = mongoService;
+        this.aggregateService = aggregateService;
     }
 
-    /**
-     * localhost:8080/platform-salary-item/updateItem
-     *
-     * @return
-     */
-    @RequestMapping("/updateItem")
-    public String updateItem() throws Exception {
-        platformSalaryItemService.updateItem();
-        return "add item success";
+    /** 写入一条薪资项，正常提交。 */
+    @PostMapping
+    public PlatformSalaryItem create(@RequestParam String itemCode, @RequestParam String itemName) {
+        return platformSalaryItemService.create(itemCode, itemName);
+    }
+
+    /** 写入一条薪资项后抛异常，用来观察事务回滚：接口返回 500，表里查不到这条记录。 */
+    @PostMapping("/rollback")
+    public void createAndFail(@RequestParam String itemCode, @RequestParam String itemName) {
+        platformSalaryItemService.createAndFail(itemCode, itemName);
+    }
+
+    /** 按编码改名。 */
+    @PostMapping("/rename")
+    public void rename(@RequestParam String itemCode, @RequestParam String itemName) {
+        platformSalaryItemService.rename(itemCode, itemName);
+    }
+
+    /** 改名后抛异常，用来观察更新被回滚。 */
+    @PostMapping("/rename/rollback")
+    public void renameAndFail(@RequestParam String itemCode, @RequestParam String itemName) {
+        platformSalaryItemService.renameAndFail(itemCode, itemName);
+    }
+
+    /** 只写 MySQL。 */
+    @PostMapping("/mysql")
+    public String mysqlOnly(@RequestParam String itemCode) {
+        return mysqlService.saveMysqlRecord(itemCode);
+    }
+
+    /** 只写 MongoDB。 */
+    @PostMapping("/mongo")
+    public Document mongoOnly() {
+        return mongoService.saveMongoRecord();
+    }
+
+    /** 跨 MySQL + MongoDB 写，{@code failAfter=true} 时两边都回滚。 */
+    @PostMapping("/aggregate")
+    public Map<String, Object> aggregate(@RequestParam String itemCode,
+                                        @RequestParam(defaultValue = "false") boolean failAfter) {
+        aggregateService.aggregate(itemCode, failAfter);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("itemCode", itemCode);
+        body.put("committed", true);
+        return body;
+    }
+
+    /** 按编码查询，查不到返回 404 而不是 200 + 空 body。 */
+    @GetMapping("/{itemCode}")
+    public ResponseEntity<PlatformSalaryItem> get(@PathVariable String itemCode) {
+        PlatformSalaryItem item = platformSalaryItemService.getByItemCode(itemCode);
+        return item == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(item);
     }
 }

@@ -1,0 +1,50 @@
+package org.asura.pulsar.config;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/**
+ * 配置绑定：topic 与订阅名写错不如启动就失败。
+ */
+class PulsarTopicsTest {
+
+    private static final String ORDER = "persistent://public/default/asura-orders";
+
+    @Test
+    @DisplayName("四个配置齐全时构造成功")
+    void shouldBindCompleteConfiguration() {
+        PulsarTopics topics = new PulsarTopics(ORDER, ORDER + "-dlq", "billing", "audit");
+
+        assertThat(topics.orderTopic()).isEqualTo(ORDER);
+        assertThat(topics.deadLetterTopic()).isEqualTo(ORDER + "-dlq");
+        assertThat(topics.billingSubscription()).isEqualTo("billing");
+        assertThat(topics.auditSubscription()).isEqualTo("audit");
+    }
+
+    @Test
+    @DisplayName("topic 为空直接拒绝")
+    void shouldRejectBlankTopic() {
+        assertThatThrownBy(() -> new PulsarTopics(" ", ORDER + "-dlq", "billing", "audit"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("order-topic");
+    }
+
+    @Test
+    @DisplayName("订阅名为空直接拒绝——订阅名就是位点存储的键")
+    void shouldRejectBlankSubscription() {
+        assertThatThrownBy(() -> new PulsarTopics(ORDER, ORDER + "-dlq", "", "audit"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("billing-subscription");
+    }
+
+    @Test
+    @DisplayName("死信 topic 与业务 topic 相同会被拒绝，否则会自己消费自己")
+    void shouldRejectSameTopicForDeadLetter() {
+        assertThatThrownBy(() -> new PulsarTopics(ORDER, ORDER, "billing", "audit"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("死信");
+    }
+}

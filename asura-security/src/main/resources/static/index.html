@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>asura-security · JWT + RBAC</title>
+    <style>
+        :root { color-scheme: light dark; }
+        body { font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", sans-serif; max-width: 860px; margin: 40px auto; padding: 0 20px; }
+        h1 { font-size: 20px; margin-bottom: 4px; }
+        .hint { color: #888; margin-top: 0; }
+        fieldset { border: 1px solid #ccc; border-radius: 8px; padding: 12px 16px; margin: 16px 0; }
+        legend { padding: 0 6px; color: #666; }
+        label { display: inline-block; min-width: 64px; }
+        input { padding: 5px 8px; margin-right: 8px; border: 1px solid #bbb; border-radius: 5px; }
+        button { padding: 5px 12px; margin: 3px 4px 3px 0; border: 1px solid #bbb; border-radius: 5px; background: #f5f5f5; cursor: pointer; }
+        button:hover { background: #e8e8e8; }
+        pre { background: #f6f6f6; padding: 10px; border-radius: 6px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+        code { background: #f0f0f0; padding: 1px 4px; border-radius: 3px; }
+    </style>
+</head>
+<body>
+<h1>asura-security</h1>
+<p class="hint">无状态 JWT + RBAC 演示。令牌只放在内存里（刷新页面即失效），这是示例，不是推荐做法。</p>
+
+<fieldset>
+    <legend>登录</legend>
+    <label for="username">用户名</label><input id="username" value="alice" autocomplete="username">
+    <label for="password">密码</label><input id="password" type="password" value="password123" autocomplete="current-password">
+    <button onclick="login()">登录</button>
+    <button onclick="logout()">清空令牌</button>
+    <div style="margin-top:8px;color:#888">
+        可用账号：<code>alice / password123</code>（ROLE_USER）、<code>admin / password123</code>（ROLE_ADMIN）、
+        <code>bob / password123</code>（已禁用，登录返回 403）
+    </div>
+</fieldset>
+
+<fieldset>
+    <legend>调用</legend>
+    <button onclick="call('GET', '/api/auth/me')">GET /api/auth/me</button>
+    <button onclick="call('GET', '/api/users/alice')">GET /api/users/alice（只能看自己）</button>
+    <button onclick="call('GET', '/api/users/admin', true)">GET /api/users/admin（需 ADMIN）</button>
+    <button onclick="call('GET', '/api/admin/users', true)">GET /api/admin/users（需 ADMIN）</button>
+</fieldset>
+
+<fieldset>
+    <legend>响应</legend>
+    <pre id="output">（还没有请求）</pre>
+</fieldset>
+
+<script>
+    // 示例把令牌放在内存变量里。生产请用 HttpOnly Cookie，或放在内存 + 刷新令牌，
+    // 放 localStorage 会被任何一次 XSS 读走。
+    let accessToken = null;
+
+    async function login() {
+        const body = {
+            username: document.getElementById('username').value,
+            password: document.getElementById('password').value
+        };
+        const res = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok) {
+            accessToken = data.accessToken;
+            show(res.status, {username: data.username, roles: data.roles, expiresAt: data.expiresAt,
+                              token: data.accessToken.slice(0, 24) + '…'});
+        } else {
+            show(res.status, data);
+        }
+    }
+
+    function logout() {
+        accessToken = null;
+        show(0, '本地令牌已清空，再点接口应得到 401');
+    }
+
+    async function call(method, url, withToken = true) {
+        const headers = { 'Accept': 'application/json' };
+        if (withToken && accessToken) headers['Authorization'] = 'Bearer ' + accessToken;
+        const res = await fetch(url, { method, headers });
+        const text = await res.text();
+        let body;
+        try { body = JSON.parse(text); } catch { body = text; }
+        show(res.status, body, res.headers.get('WWW-Authenticate'));
+    }
+
+    function show(status, body, wwwAuthenticate) {
+        const lines = [];
+        if (status) lines.push('HTTP ' + status);
+        if (wwwAuthenticate) lines.push('WWW-Authenticate: ' + wwwAuthenticate);
+        lines.push(typeof body === 'string' ? body : JSON.stringify(body, null, 2));
+        document.getElementById('output').textContent = lines.join('\n');
+    }
+</script>
+</body>
+</html>

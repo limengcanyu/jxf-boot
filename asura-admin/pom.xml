@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.jiangxingfeng</groupId>
+        <artifactId>asura-boot</artifactId>
+        <version>1.4.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>asura-admin</artifactId>
+
+    <!--
+        Spring Boot Admin 示例合集。监控端与被监控端的依赖完全不同（前者要 admin-server，
+        后者要 admin-client），但拆成两个模块会让"同一套东西的两面"散在仓库两处，
+        因此保持一个模块、打两个 jar：
+
+        - 监控端 org.asura.admin.server.AsuraAdminServerApplication，端口 8158
+          -> asura-admin-<version>.jar
+        - 被监控端 org.asura.admin.client.AsuraAdminClientApplication，端口 8159
+          -> asura-admin-<version>-client.jar
+
+        先起监控端，再起被监控端，浏览器打开 http://localhost:8158（admin/asura）。
+    -->
+    <dependencies>
+        <dependency>
+            <groupId>org.asura.webmvc.deps</groupId>
+            <artifactId>asura-webmvc-deps</artifactId>
+            <version>${project.version}</version>
+            <type>pom</type>
+        </dependency>
+
+        <dependency>
+            <groupId>de.codecentric</groupId>
+            <artifactId>spring-boot-admin-starter-server</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>de.codecentric</groupId>
+            <artifactId>spring-boot-admin-starter-client</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-restclient</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- 单测阶段用 MockMvc 验两条 SecurityFilterChain；Boot 4 里 @AutoConfigureMockMvc
+             在 spring-boot-webmvc-test，httpBasic()/csrf() 这几个请求后处理在 spring-security-test -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <!-- 默认 execution 继承自父 POM，产出监控端 jar -->
+                <configuration>
+                    <mainClass>org.asura.admin.server.AsuraAdminServerApplication</mainClass>
+                </configuration>
+                <executions>
+                    <!--
+                        同一个模块里有两个入口类，java -jar 只能跑一个，
+                        所以额外打一个带 client classifier 的可执行 jar。
+                        监控端：asura-admin-<version>.jar
+                        被监控端：asura-admin-<version>-client.jar
+                    -->
+                    <execution>
+                        <id>repackage-client</id>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                        <configuration>
+                            <classifier>client</classifier>
+                            <mainClass>org.asura.admin.client.AsuraAdminClientApplication</mainClass>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

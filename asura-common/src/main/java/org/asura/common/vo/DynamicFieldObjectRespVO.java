@@ -1,12 +1,23 @@
 package org.asura.common.vo;
 
 import lombok.Data;
-import org.springframework.util.CollectionUtils;
 
-import java.util.*;
-import java.util.function.Function;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
+/**
+ * 动态列对象：固定三列（项目 / 阶段 / 标识）+ 一组按零件号展开的动态列。
+ *
+ * <p>三个静态方法是导出表格时用的纯函数，不持有状态：{@link #getDynamicFieldList} 取动态列，
+ * {@link #getHead} 拼表头，{@link #getData} 拼数据行。三者在 {@code null} / 空输入下都返回空集合，
+ * 不抛 {@code NullPointerException}。</p>
+ */
 @Data
 public class DynamicFieldObjectRespVO {
 
@@ -18,122 +29,89 @@ public class DynamicFieldObjectRespVO {
 
     private List<DynamicFieldObjectQuantityRespVO> biwSysVehicleBomQuantityList;
 
-    public static List<String> getDynamicFieldList(List<DynamicFieldObjectRespVO> dynamicFieldObjectRespVOList) {
-        if (!CollectionUtils.isEmpty(dynamicFieldObjectRespVOList)) {
-            return dynamicFieldObjectRespVOList.stream()
-                    .filter(respVO -> !CollectionUtils.isEmpty(respVO.getBiwSysVehicleBomQuantityList()))
-                    .flatMap(respVO -> respVO.getBiwSysVehicleBomQuantityList().stream())
-                    .map(DynamicFieldObjectQuantityRespVO::getBodyNumber)
-                    .distinct().sorted().toList();
+    /**
+     * 取出所有行里出现过的零件号，去重并按字典序排序。
+     *
+     * @param rows 数据行，可为 {@code null}
+     * @return 动态列名，返回值可修改；无数据时为空列表
+     */
+    public static List<String> getDynamicFieldList(List<DynamicFieldObjectRespVO> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return new ArrayList<>();
         }
-        return new ArrayList<>();
+        return rows.stream()
+                .filter(Objects::nonNull)
+                .map(DynamicFieldObjectRespVO::getBiwSysVehicleBomQuantityList)
+                .filter(Objects::nonNull)
+                .flatMap(Collection::stream)
+                .map(DynamicFieldObjectQuantityRespVO::getBodyNumber)
+                .filter(Objects::nonNull)
+                .distinct()
+                .sorted()
+                .collect(Collectors.toCollection(ArrayList::new));
     }
 
+    /**
+     * 拼表头：前三列固定，之后按传入顺序追加动态列。
+     *
+     * @param dynamicFieldList 动态列名，可为 {@code null}
+     * @return 表头，每个元素是一列
+     */
     public static List<List<String>> getHead(List<String> dynamicFieldList) {
         List<List<String>> head = new ArrayList<>();
         head.add(List.of("项目"));
         head.add(List.of("阶段"));
         head.add(List.of("标识"));
-        head.addAll(Optional.ofNullable(dynamicFieldList).orElse(new ArrayList<>()).stream().map(Arrays::asList).toList());
+        if (dynamicFieldList != null) {
+            dynamicFieldList.forEach(column -> head.add(List.of(column)));
+        }
         return head;
     }
 
-    public static List<List<Object>> getData(List<String> dynamicFieldList, List<DynamicFieldObjectRespVO> dynamicFieldObjectRespVOList) {
+    /**
+     * 拼数据行，列顺序与 {@code dynamicFieldList} 一致；某行缺的零件号填空串。
+     *
+     * <p>同一行里出现重复零件号时先到先得，后面的忽略。</p>
+     *
+     * @param dynamicFieldList 动态列名，可为 {@code null}
+     * @param rows             数据行，可为 {@code null}
+     * @return 数据行；无数据时为空列表
+     */
+    public static List<List<Object>> getData(List<String> dynamicFieldList, List<DynamicFieldObjectRespVO> rows) {
         List<List<Object>> rowList = new ArrayList<>();
-
-        for (DynamicFieldObjectRespVO dynamicFieldObjectRespVO : dynamicFieldObjectRespVOList) {
-            Map<String, DynamicFieldObjectQuantityRespVO> dynamicRespVOMap = Optional.ofNullable(dynamicFieldObjectRespVO.getBiwSysVehicleBomQuantityList()).orElse(new ArrayList<>()).stream()
-                    .collect(Collectors.toMap(
-                            DynamicFieldObjectQuantityRespVO::getBodyNumber,
-                            Function.identity(),
-                            (existing, replacement) -> existing
-                    ));
-
-            List<Object> row = new ArrayList<>();
-            row.add(dynamicFieldObjectRespVO.getProject());
-            row.add(dynamicFieldObjectRespVO.getStage());
-            row.add(dynamicFieldObjectRespVO.getIdentifier());
-
-            for (String bodyInWhiteNumber : dynamicFieldList) {
-                DynamicFieldObjectQuantityRespVO quantityRespVO = dynamicRespVOMap.get(bodyInWhiteNumber);
-                if (quantityRespVO == null) {
-                    row.add("");
-                } else {
-                    row.add(quantityRespVO.getQuantity() != null ? quantityRespVO.getQuantity() : "");
-                }
-            }
-
-            rowList.add(row);
+        if (rows == null || rows.isEmpty()) {
+            return rowList;
         }
+        List<String> columns = dynamicFieldList == null ? List.of() : dynamicFieldList;
 
+        for (DynamicFieldObjectRespVO row : rows) {
+            if (row == null) {
+                continue;
+            }
+            Map<String, DynamicFieldObjectQuantityRespVO> quantityByBodyNumber =
+                    Optional.ofNullable(row.getBiwSysVehicleBomQuantityList())
+                            .orElseGet(List::of)
+                            .stream()
+                            .filter(Objects::nonNull)
+                            .filter(quantity -> quantity.getBodyNumber() != null)
+                            .collect(Collectors.toMap(
+                                    DynamicFieldObjectQuantityRespVO::getBodyNumber,
+                                    quantity -> quantity,
+                                    (existing, ignored) -> existing,
+                                    LinkedHashMap::new));
+
+            List<Object> line = new ArrayList<>();
+            line.add(row.getProject());
+            line.add(row.getStage());
+            line.add(row.getIdentifier());
+
+            for (String column : columns) {
+                DynamicFieldObjectQuantityRespVO quantity = quantityByBodyNumber.get(column);
+                line.add(quantity == null || quantity.getQuantity() == null ? "" : quantity.getQuantity());
+            }
+            rowList.add(line);
+        }
         return rowList;
-    }
-
-    public static List<DynamicFieldObjectRespVO> getBiwSysVehicleBomRespVOList() {
-        List<DynamicFieldObjectRespVO> biwSysVehicleBomPageReqVOList = new ArrayList<>();
-
-        DynamicFieldObjectRespVO dynamicFieldObjectRespVO = new DynamicFieldObjectRespVO();
-        dynamicFieldObjectRespVO.setProject("project001");
-        dynamicFieldObjectRespVO.setStage("stage001");
-        dynamicFieldObjectRespVO.setIdentifier("bli001");
-
-        List<DynamicFieldObjectQuantityRespVO> dynamicFieldObjectQuantityRespVOList = new ArrayList<>();
-
-        DynamicFieldObjectQuantityRespVO dynamicFieldObjectQuantityRespVO = new DynamicFieldObjectQuantityRespVO();
-        dynamicFieldObjectQuantityRespVO.setBodyNumber("biw001");
-        dynamicFieldObjectQuantityRespVO.setQuantity(1);
-        dynamicFieldObjectQuantityRespVOList.add(dynamicFieldObjectQuantityRespVO);
-
-        dynamicFieldObjectQuantityRespVO = new DynamicFieldObjectQuantityRespVO();
-        dynamicFieldObjectQuantityRespVO.setBodyNumber("biw003");
-        dynamicFieldObjectQuantityRespVO.setQuantity(3);
-        dynamicFieldObjectQuantityRespVOList.add(dynamicFieldObjectQuantityRespVO);
-
-        dynamicFieldObjectQuantityRespVO = new DynamicFieldObjectQuantityRespVO();
-        dynamicFieldObjectQuantityRespVO.setBodyNumber("biw002");
-        dynamicFieldObjectQuantityRespVO.setQuantity(2);
-        dynamicFieldObjectQuantityRespVOList.add(dynamicFieldObjectQuantityRespVO);
-
-        dynamicFieldObjectQuantityRespVO = new DynamicFieldObjectQuantityRespVO();
-        dynamicFieldObjectQuantityRespVO.setBodyNumber("biw004");
-        dynamicFieldObjectQuantityRespVO.setQuantity(4);
-        dynamicFieldObjectQuantityRespVOList.add(dynamicFieldObjectQuantityRespVO);
-
-        dynamicFieldObjectRespVO.setBiwSysVehicleBomQuantityList(dynamicFieldObjectQuantityRespVOList);
-        biwSysVehicleBomPageReqVOList.add(dynamicFieldObjectRespVO);
-
-        //====================================================================================
-        dynamicFieldObjectRespVO = new DynamicFieldObjectRespVO();
-        dynamicFieldObjectRespVO.setProject("project002");
-        dynamicFieldObjectRespVO.setStage("stage002");
-        dynamicFieldObjectRespVO.setIdentifier("bli002");
-
-        dynamicFieldObjectQuantityRespVOList = new ArrayList<>();
-
-        dynamicFieldObjectQuantityRespVO = new DynamicFieldObjectQuantityRespVO();
-        dynamicFieldObjectQuantityRespVO.setBodyNumber("biw001");
-        dynamicFieldObjectQuantityRespVO.setQuantity(5);
-        dynamicFieldObjectQuantityRespVOList.add(dynamicFieldObjectQuantityRespVO);
-
-        dynamicFieldObjectQuantityRespVO = new DynamicFieldObjectQuantityRespVO();
-        dynamicFieldObjectQuantityRespVO.setBodyNumber("biw002");
-        dynamicFieldObjectQuantityRespVO.setQuantity(6);
-        dynamicFieldObjectQuantityRespVOList.add(dynamicFieldObjectQuantityRespVO);
-
-        dynamicFieldObjectQuantityRespVO = new DynamicFieldObjectQuantityRespVO();
-        dynamicFieldObjectQuantityRespVO.setBodyNumber("biw003");
-        dynamicFieldObjectQuantityRespVO.setQuantity(7);
-        dynamicFieldObjectQuantityRespVOList.add(dynamicFieldObjectQuantityRespVO);
-
-//        biwSysVehicleBomQuantityRespVO = new BiwSysVehicleBomQuantityRespVO();
-//        biwSysVehicleBomQuantityRespVO.setBodyInWhiteNumber("biw004");
-//        biwSysVehicleBomQuantityRespVO.setQuantity(4);
-//        biwSysVehicleBomQuantityRespVOList.add(biwSysVehicleBomQuantityRespVO);
-
-        dynamicFieldObjectRespVO.setBiwSysVehicleBomQuantityList(dynamicFieldObjectQuantityRespVOList);
-        biwSysVehicleBomPageReqVOList.add(dynamicFieldObjectRespVO);
-
-        return biwSysVehicleBomPageReqVOList;
     }
 
 }

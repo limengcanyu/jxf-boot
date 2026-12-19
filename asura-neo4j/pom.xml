@@ -6,7 +6,7 @@
 	<parent>
 		<groupId>io.github.jiangxingfeng</groupId>
 		<artifactId>asura-boot</artifactId>
-		<version>1.0.0-SNAPSHOT</version>
+		<version>1.4.0-SNAPSHOT</version>
 	</parent>
 
 	<artifactId>asura-neo4j</artifactId>
@@ -28,7 +28,6 @@
 		<dependency>
 			<groupId>org.neo4j</groupId>
 			<artifactId>neo4j-ogm-bolt-driver</artifactId>
-			<version>3.2.17</version>
 		</dependency>
 
 		<!-- As the embedded Neo4j OGM driver does not provide the Neo4j kernel itself,
@@ -45,7 +44,7 @@
 		<!--        <dependency>-->
 		<!--            <groupId>org.neo4j</groupId>-->
 		<!--            <artifactId>neo4j-ogm-bolt-native-types</artifactId>-->
-		<!--            <version>3.2.15</version>-->
+		<!--            <version>5.2.0</version>-->
 		<!--            <scope>provided</scope>-->
 		<!--        </dependency>-->
 
@@ -53,15 +52,22 @@
 		<!--        <dependency>-->
 		<!--            <groupId>org.neo4j</groupId>-->
 		<!--            <artifactId>neo4j-ogm-embedded-driver</artifactId>-->
-		<!--            <version>3.2.15</version>-->
+		<!--            <version>5.2.0</version>-->
 		<!--        </dependency>-->
 
 		<!-- https://mvnrepository.com/artifact/org.neo4j/neo4j-ogm-embedded-native-types -->
 		<!--        <dependency>-->
 		<!--            <groupId>org.neo4j</groupId>-->
 		<!--            <artifactId>neo4j-ogm-embedded-native-types</artifactId>-->
-		<!--            <version>3.2.15</version>-->
+		<!--            <version>5.2.0</version>-->
 		<!--        </dependency>-->
-	</dependencies>
+	        <!-- 容器基类（Testcontainers），提供 AbstractNeo4jIntegrationTest -->
+        <dependency>
+            <groupId>io.github.jiangxingfeng</groupId>
+            <artifactId>asura-test</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
 
 </project>

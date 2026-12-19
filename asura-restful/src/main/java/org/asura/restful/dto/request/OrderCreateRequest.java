@@ -4,9 +4,18 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
 
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
 @Schema(description = "创建订单请求")
 public class OrderCreateRequest {
 
@@ -19,67 +28,8 @@ public class OrderCreateRequest {
     @Schema(description = "订单金额", example = "99.99", requiredMode = Schema.RequiredMode.REQUIRED)
     private BigDecimal totalAmount;
 
+    /** 原来没有长度上限，一条 10MB 的备注会被原样存进内存 */
+    @Size(max = 200, message = "备注不能超过200字")
     @Schema(description = "备注", example = "加急订单")
     private String remark;
-
-    public OrderCreateRequest() {}
-
-    public OrderCreateRequest(String userId, BigDecimal totalAmount, String remark) {
-        this.userId = userId;
-        this.totalAmount = totalAmount;
-        this.remark = remark;
-    }
-
-    public static OrderCreateRequestBuilder builder() {
-        return new OrderCreateRequestBuilder();
-    }
-
-    public static class OrderCreateRequestBuilder {
-        private String userId;
-        private BigDecimal totalAmount;
-        private String remark;
-
-        public OrderCreateRequestBuilder userId(String userId) {
-            this.userId = userId;
-            return this;
-        }
-
-        public OrderCreateRequestBuilder totalAmount(BigDecimal totalAmount) {
-            this.totalAmount = totalAmount;
-            return this;
-        }
-
-        public OrderCreateRequestBuilder remark(String remark) {
-            this.remark = remark;
-            return this;
-        }
-
-        public OrderCreateRequest build() {
-            return new OrderCreateRequest(userId, totalAmount, remark);
-        }
-    }
-
-    public String getUserId() {
-        return userId;
-    }
-
-    public void setUserId(String userId) {
-        this.userId = userId;
-    }
-
-    public BigDecimal getTotalAmount() {
-        return totalAmount;
-    }
-
-    public void setTotalAmount(BigDecimal totalAmount) {
-        this.totalAmount = totalAmount;
-    }
-
-    public String getRemark() {
-        return remark;
-    }
-
-    public void setRemark(String remark) {
-        this.remark = remark;
-    }
 }

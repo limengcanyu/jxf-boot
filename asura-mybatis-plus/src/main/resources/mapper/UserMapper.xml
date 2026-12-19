@@ -1,5 +1,31 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
-<mapper namespace="org.asura.mybatis.plus.mapper.UserMapper">
+<mapper namespace="org.asura.mybatis.plus.infrastructure.persistence.mapper.UserMapper">
+
+    <!--
+      联表统计：MP 的 Wrapper 表达不了 LEFT JOIN + GROUP BY，这类查询写 XML 更清楚。
+      注意 resultMap 显式写到字段级，别依赖驼峰自动映射——列名一改就会静默丢值。
+    -->
+    <resultMap id="userSummaryMap" type="org.asura.mybatis.plus.infrastructure.persistence.mapper.UserSummaryRow">
+        <id column="id" property="id"/>
+        <result column="username" property="username"/>
+        <result column="age" property="age"/>
+        <result column="address_count" property="addressCount"/>
+    </resultMap>
+
+    <select id="selectSummaryPage" resultMap="userSummaryMap">
+        SELECT u.id,
+               u.username,
+               u.age,
+               COUNT(a.id) AS address_count
+        FROM t_user u
+                 LEFT JOIN t_address a ON a.user_id = u.id
+        WHERE u.deleted = 0
+        <if test="keyword != null and keyword != ''">
+            AND u.username LIKE CONCAT('%', #{keyword}, '%')
+        </if>
+        GROUP BY u.id, u.username, u.age
+        ORDER BY u.id DESC
+    </select>
 
 </mapper>

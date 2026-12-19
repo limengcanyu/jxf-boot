@@ -1,0 +1,209 @@
+package org.asura.webflux.web;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.time.Duration;
+import java.util.List;
+import org.asura.webflux.web.dto.DiagnosisResponse;
+import org.asura.webflux.web.dto.RoomSummaryResponse;
+import org.asura.webflux.web.dto.RoomViewResponse;
+import org.asura.webflux.web.dto.SensorReadingResponse;
+import org.asura.webflux.web.dto.StreamStatsResponse;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.MediaType;
+import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+
+/**
+ * 真起 Netty（RANDOM_PORT），所有请求都走真实 HTTP，不做 mock。
+ *
+ * <p>把采样间隔压到 10ms 是为了让"默认推 10 条"、"上限 100 条"这类断言在一两秒内跑完，
+ * 不用为了等 100ms 的采样节奏把测试拖长十倍。</p>
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "asura.webflux.interval-millis=10")
+class StreamApiIT {
+
+    private static final Duration TIMEOUT = Duration.ofSeconds(20);
+
+    @LocalServerPort
+    private int port;
+
+    @Value("${asura.webflux.max-events-limit}")
+    private int maxEventsLimit;
+
+    private WebClient client;
+
+    @BeforeEach
+    void setUp() {
+        client = WebClient.builder().baseUrl("http://localhost:" + port).build();
+    }
+
+    @Test
+    void streamsRequestedNumberOfEvents() {
+        List<SensorReadingResponse> events = client.get()
+                .uri("/api/rooms/nj-1/stream?max=3")
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .retrieve()
+                .bodyToFlux(SensorReadingResponse.class)
+                .collectList()
+                .block(TIMEOUT);
+
+        assertThat(events).hasSize(3);
+        assertThat(events).allSatisfy(event -> {
+            assertThat(event.roomId()).isEqualTo("nj-1");
+            assertThat(event.atEpochMilli()).isPositive();
+        });
+    }
+
+    @Test
+    void stopsAtDefaultLimitWhenMaxOmitted() {
+        List<SensorReadingResponse> events = client.get()
+                .uri("/api/rooms/nj-2/stream")
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .retrieve()
+                .bodyToFlux(SensorReadingResponse.class)
+                .collectList()
+                .block(TIMEOUT);
+
+        // 不传 max 时取 default-max-events（10），否则 curl 永远收不到结束
+        assertThat(events).hasSize(10);
+    }
+
+    @Test
+    void capsRequestedMaxAtConfiguredLimit() {
+        List<SensorReadingResponse> events = client.get()
+                .uri("/api/rooms/nj-1/stream?max=" + (maxEventsLimit + 500))
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .retrieve()
+                .bodyToFlux(SensorReadingResponse.class)
+                .collectList()
+                .block(TIMEOUT);
+
+        assertThat(events).hasSize(maxEventsLimit);
+    }
+
+    @Test
+    void rejectsStreamForUnknownRoom() {
+        WebClientResponseException.NotFound error = (WebClientResponseException.NotFound) org.assertj.core.api.Assertions
+                .catchThrowableOfType(
+                        () -> client.get().uri("/api/rooms/xx-9/stream")
+                                .accept(MediaType.TEXT_EVENT_STREAM)
+                                .retrieve()
+                                .bodyToFlux(SensorReadingResponse.class)
+                                .collectList()
+                                .block(TIMEOUT),
+                        WebClientResponseException.NotFound.class);
+
+        assertThat(error.getResponseBodyAsString()).contains("ROOM_NOT_FOUND");
+    }
+
+    @Test
+    void listsConfiguredRooms() {
+        List<RoomViewResponse> rooms = client.get().uri("/api/rooms")
+                .retrieve()
+                .bodyToFlux(RoomViewResponse.class)
+                .collectList()
+                .block(TIMEOUT);
+
+        assertThat(rooms).extracting(RoomViewResponse::roomId).containsExactly("nj-1", "nj-2", "sh-1");
+        assertThat(rooms).filteredOn(RoomViewResponse::degradedExpected)
+                .extracting(RoomViewResponse::roomId).containsExactly("sh-1");
+    }
+
+    @Test
+    void summarizesFastRoomAsLive() {
+        RoomSummaryResponse summary = client.get().uri("/api/rooms/nj-1/summary")
+                .retrieve()
+                .bodyToMono(RoomSummaryResponse.class)
+                .block(TIMEOUT);
+
+        assertThat(summary.source()).isEqualTo("LIVE");
+        assertThat(summary.overheating()).isFalse();
+    }
+
+    @Test
+    void degradesSlowRoomWithoutFailingTheRequest() {
+        RoomSummaryResponse summary = client.get().uri("/api/rooms/sh-1/summary")
+                .retrieve()
+                .bodyToMono(RoomSummaryResponse.class)
+                .block(TIMEOUT);
+
+        assertThat(summary.source()).isEqualTo("DEGRADED");
+        assertThat(summary.celsius()).isEqualTo(25.0);
+    }
+
+    @Test
+    void runsBlockingDiagnosisOnElasticScheduler() {
+        DiagnosisResponse diagnosis = client.get().uri("/api/rooms/nj-1/diagnose")
+                .retrieve()
+                .bodyToMono(DiagnosisResponse.class)
+                .block(TIMEOUT);
+
+        assertThat(diagnosis.threadName()).startsWith("boundedElastic");
+        assertThat(diagnosis.onEventLoop()).isFalse();
+    }
+
+    @Test
+    void rejectsNonNumericMaxWithCode() {
+        WebClientResponseException.BadRequest error = (WebClientResponseException.BadRequest) org.assertj.core.api.Assertions
+                .catchThrowableOfType(
+                        () -> client.get().uri("/api/rooms/nj-1/stream?max=abc")
+                                .accept(MediaType.TEXT_EVENT_STREAM)
+                                .retrieve()
+                                .bodyToFlux(SensorReadingResponse.class)
+                                .collectList()
+                                .block(TIMEOUT),
+                        WebClientResponseException.BadRequest.class);
+
+        // 默认实现会回一个没有 code 的 RFC 9457 体，客户端按 code 分支就落空了
+        assertThat(error.getResponseBodyAsString()).contains("INVALID_ARGUMENT");
+    }
+
+    @Test
+    void exposesProducerLiveness() {
+        StreamStatsResponse stats = stats();
+
+        assertThat(stats.producerAlive()).isTrue();
+        assertThat(stats.productionFailures()).isZero();
+    }
+
+    @Test
+    void actuatorHealthHidesComponentDetails() {
+        String body = client.get().uri("/actuator/health")
+                .retrieve().bodyToMono(String.class).block(TIMEOUT);
+
+        assertThat(body).contains("\"status\":\"UP\"");
+        // show-details: never —— 匿名请求不该看到磁盘、连接池之类的明细
+        assertThat(body).doesNotContain("components").doesNotContain("diskSpace");
+    }
+
+    @Test
+    void countsSubscriptionsAndLeavesNoSubscriberBehind() {
+        StreamStatsResponse before = stats();
+
+        client.get().uri("/api/rooms/nj-1/stream?max=2")
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .retrieve()
+                .bodyToFlux(SensorReadingResponse.class)
+                .collectList()
+                .block(TIMEOUT);
+
+        StreamStatsResponse after = stats();
+
+        assertThat(after.totalSubscriptions() - before.totalSubscriptions()).isEqualTo(1L);
+        assertThat(after.closedSubscriptions() - before.closedSubscriptions()).isEqualTo(1L);
+        assertThat(after.activeSubscribers()).isZero();
+    }
+
+    private StreamStatsResponse stats() {
+        return client.get().uri("/api/stats")
+                .retrieve()
+                .bodyToMono(StreamStatsResponse.class)
+                .block(TIMEOUT);
+    }
+}

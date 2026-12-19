@@ -1,330 +1,185 @@
+# asura-ai-alibaba 冒烟脚本
 
-# Asura AI Alibaba - 测试脚本
+端口 **8176**。所有命令在本机实测过（Java 25 / Boot 4.2 / Redis 7），无 Key 走 `local` profile。
 
-## 服务启动
+README 讲设计，这里只讲"怎么验、失败了怎么查"。
 
-```bash
-# 进入项目目录
-cd asura-ai-alibaba
-
-# 编译项目
-mvn clean compile -q
-
-# 启动服务
-mvn spring-boot:run
-```
-
-## 环境变量配置
-
-在启动前需要设置阿里云 DashScope API Key：
+## 0. 前置检查
 
 ```bash
-# Linux/Mac
-export AI_DASHSCOPE_API_KEY=your-api-key
+# 端口没被上一轮的进程占着（占着会让新进程 APPLICATION FAILED TO START，
+# 而 curl 照样有响应——那响应来自旧进程，最容易误判）
+lsof -nP -iTCP:8176 -sTCP:LISTEN
 
-# Windows (PowerShell)
-$env:AI_DASHSCOPE_API_KEY="your-api-key"
+# Redis（可选）。连不上也能启动，只是降级内存
+redis-cli -p 6379 ping
 ```
 
-## 测试脚本
-
-### 1. 健康检查
+如果 8176 有残留进程：
 
 ```bash
-curl -s http://localhost:8080/api/health
+ps -eo pid,command | grep "asura-ai-alibaba-1.3.0" | grep -v grep
+kill -9 <pid>
 ```
 
-**预期响应**:
-```json
-{"status":"UP","service":"asura-ai-alibaba","version":"1.0.0-SNAPSHOT"}
-```
-
-### 2. 聊天接口 (POST)
+## 1. 启动
 
 ```bash
-curl -s -X POST http://localhost:8080/api/ai/chat \
-  -H "Content-Type: application/json" \
-  -d '{"message":"Hello, who are you?","model":"qwen-max"}'
+mvn -pl asura-ai-alibaba -am -DskipTests=true clean package
+
+# 无 Key
+java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.4.0-SNAPSHOT.jar \
+     --spring.profiles.active=local > /tmp/ai.log 2>&1 &
+
+sleep 20
+grep -E "存储介质|Tomcat started|Started Asura|APPLICATION FAILED" /tmp/ai.log
 ```
 
-**预期响应**:
-```json
-{"content":"Hello! I'm Qwen...","model":"qwen-max"}
+启动正常时日志里应该有两行关键信息：
+
+```
+o.a.ai.alibaba.support.ResilientStore : 存储介质: REDIS（对话记忆与向量文档持久化）
+o.s.boot.tomcat.TomcatWebServer       : Tomcat started on port 8176 (http) with context path '/'
 ```
 
-### 3. 聊天接口 (GET - 流式)
+`存储介质: MEMORY` 也能启动，说明 Redis 没连上，后面所有数据重启即失。
+
+## 2. 无 Key 冒烟（一条命令跑完）
 
 ```bash
-curl -s "http://localhost:8080/api/ai/chat/stream?message=What is AI?"
+B=http://localhost:8176
+
+echo "--- health"
+curl -s $B/api/health
+
+echo; echo "--- 写入向量"
+curl -s -X POST $B/api/ai/embedding/store -H 'Content-Type: application/json' \
+     -d '{"texts":["北京今天天气晴","Spring Boot 自动配置","上海明天有雨"],"namespace":"smoke"}'
+
+echo; echo "--- 检索（应只有前两条，且北京在前）"
+curl -s "$B/api/ai/embedding/search?query=北京天气&namespace=smoke"
+
+echo; echo "--- 计算器"
+curl -s -X POST $B/api/ai/agent/chat/tools -H 'Content-Type: application/json' -d '{"message":"帮我算 1-2-3"}'
+echo
+curl -s -X POST $B/api/ai/agent/chat/tools -H 'Content-Type: application/json' -d '{"message":"计算 -5+3"}'
+
+echo; echo "--- 接口清单"
+curl -s $B/api/ai/agent/info
+
+echo; echo "--- 状态码"
+for u in "POST /api/ai/image/generate" "POST /api/ai/speech/tts" "GET /hello" "POST /api/ai/chat"; do
+  m=${u%% *}; p=${u#* }
+  printf "%-32s %s\n" "$m $p" \
+    "$(curl -s -o /dev/null -w '%{http_code}' -X $m -H 'Content-Type: application/json' -d '{"prompt":"猫","text":"你好","message":"你好"}' $B$p)"
+done
 ```
 
-### 4. 对话记忆 (Conversation Memory)
+预期输出（实测值）：
 
-**第一步：创建对话并告诉AI信息**
+```
+--- health
+{"status":"UP","service":"asura-ai-alibaba","version":"1.1.0","dashscope":"MISSING","memoryStore":"REDIS","vectorStore":"REDIS"}
+
+--- 写入向量
+{"count":3,"namespace":"smoke"}
+
+--- 检索（应只有前两条，且北京在前）
+{"query":"北京天气","topK":5,"count":2,"results":[
+  {"id":"6e4f0bd7-…","content":"北京今天天气晴","score":0.6831300510639734},
+  {"id":"5dc978f4-…","content":"上海明天有雨","score":0.12598815766974242}]}
+
+--- 计算器
+{"content":"1-2-3 = -4","model":"qwen-max","totalTokens":null,"conversationId":null}
+{"content":"-5+3 = -2","model":"qwen-max","totalTokens":null,"conversationId":null}
+
+--- 状态码
+POST /api/ai/image/generate      501
+POST /api/ai/speech/tts          501
+GET /hello                       404
+POST /api/ai/chat                503
+```
+
+四个判定点：
+
+1. `dashscope` 是 `MISSING`（local 档的正确值，不是失败）；
+2. `search` 的 `count` 小于写入条数，且分数降序——**这条不过就说明检索是假的**；
+3. `1-2-3` 必须是 `-4`，`-5+3` 必须是 `-2`；
+4. 图像/语音 501、杂路径 404、无 Key 对话 503，都不是 200 也不是 500。
+
+## 3. 验证"真的写进了 Redis"
 
 ```bash
-curl -s -X POST http://localhost:8080/api/ai/chat/memory/my-conversation \
-  -H "Content-Type: application/json" \
-  -d '{"message":"Hello, my name is John"}'
+docker ps --format "{{.Names}}\t{{.Ports}}" | grep 6379      # 找到占 6379 的容器
+docker exec <redis-container> redis-cli --scan --pattern "*asura*"
 ```
 
-**第二步：继续对话（AI会记住之前的内容）**
+应该能看到：
+
+```
+asura:vector:smoke:ids
+asura:vector:smoke:doc:6e4f0bd7-…
+asura:vector:smoke:doc:5dc978f4-…
+```
+
+对话记忆的 key 形如 `asura:memory:{conversationId}`，值是 JSON 数组。
+
+如果 `/api/health` 说 `memoryStore: REDIS` 但这里扫不到 key，说明写的是另一台 Redis——本机常见情况是有多个 redis 容器，只有一个映射 `0.0.0.0:6379`，核对 `docker ps` 的端口列，不要凭容器名猜。
+
+## 4. 本地降级验证
+
+停掉 Redis，重启应用：
 
 ```bash
-curl -s -X POST http://localhost:8080/api/ai/chat/memory/my-conversation \
-  -H "Content-Type: application/json" \
-  -d '{"message":"What is my name?"}'
+docker stop <redis-container>
+java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.4.0-SNAPSHOT.jar --spring.profiles.active=local > /tmp/ai-noredis.log 2>&1 &
+grep "存储介质" /tmp/ai-noredis.log
+# 存储介质: MEMORY（Redis 不可用，数据随进程消失）
 ```
 
-**预期响应**：AI应该回答 "Your name is John."
+接口应当全部照常工作，只有 `/api/health` 的两个存储字段变成 `MEMORY`。
 
-**清除对话记忆**
+运行期降级（启动时 Redis 在、中途宕机）只会打一条 WARN 然后永不回切：
+
+```
+Redis 操作失败，切换到 MEMORY 存储: ...
+```
+
+## 5. 带真实 Key 的验证（本仓库尚未实测）
+
+以下命令**未经实测**，因为没有真实 API Key。链路是否正常、`totalTokens` 取值、`system + user` 两条消息 DashScope 是否接受，都还没有证据。
 
 ```bash
-curl -s -X DELETE http://localhost:8080/api/ai/chat/memory/my-conversation
+AI_DASHSCOPE_API_KEY=sk-xxxx \
+java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.4.0-SNAPSHOT.jar > /tmp/ai-key.log 2>&1 &
+
+curl -s http://localhost:8176/api/health
+# 期望 dashscope: CONFIGURED
+
+curl -s -X POST http://localhost:8176/api/ai/chat -H 'Content-Type: application/json' \
+     -d '{"message":"用一句话介绍你自己"}'
+# 期望 content 非空、conversationId 非空、totalTokens 是正整数
+
+# 用上一步拿到的 conversationId 续聊
+curl -s -X POST http://localhost:8176/api/ai/chat/memory/<conversationId> \
+     -H 'Content-Type: application/json' -d '{"message":"我刚才问了什么"}'
+# 期望模型能复述上一轮
 ```
 
-**GET方式带记忆聊天**
+拿真实 Key 第一次跑时重点看三件事：`conversationId` 有没有回填、`totalTokens` 是不是 null、`/api/ai/chat/memory/{id}` 会不会因为多角色消息报 400。
 
-```bash
-curl -s "http://localhost:8080/api/ai/chat/memory/my-conversation?message=Tell me more"
-```
+## 6. 排查表
 
-### 5. 图片生成
-
-```bash
-curl -s -X POST http://localhost:8080/api/ai/image/generate \
-  -H "Content-Type: application/json" \
-  -d '{
-    "prompt": "a beautiful sunset over the ocean",
-    "style": "写实风格",
-    "resolution": "1024x1024",
-    "n": 1
-  }'
-```
-
-### 5. 语音合成 (TTS)
-
-```bash
-curl -s -X POST http://localhost:8080/api/ai/speech/tts \
-  -H "Content-Type: application/json" \
-  -d '{
-    "text": "Hello from Asura AI Alibaba",
-    "voice": "Aiyue",
-    "rate": 1.0,
-    "volume": 1.0,
-    "format": "mp3"
-  }'
-```
-
-### 6. 语音识别 (STT)
-
-```bash
-curl -s -X POST http://localhost:8080/api/ai/speech/stt \
-  -H "Content-Type: application/json" \
-  -d '{
-    "audioBase64": "your-audio-base64-string",
-    "format": "mp3",
-    "enablePunctuation": true
-  }'
-```
-
-### 7. 向量嵌入
-
-```bash
-curl -s -X POST http://localhost:8080/api/ai/embedding \
-  -H "Content-Type: application/json" \
-  -d '{
-    "texts": ["Hello world", "AI is amazing", "Spring Boot is awesome"],
-    "model": "text-embedding-v1"
-  }'
-```
-
-### 8. 向量存储 (Redis)
-
-**存储向量到 Redis**
-
-```bash
-curl -s -X POST http://localhost:8080/api/ai/embedding/store \
-  -H "Content-Type: application/json" \
-  -d '{
-    "texts": [
-      "Artificial intelligence is the simulation of human intelligence processes by machines",
-      "Machine learning is a subset of AI that uses algorithms to learn from data",
-      "Deep learning uses neural networks with multiple layers to learn from data",
-      "Natural language processing enables computers to understand human language"
-    ],
-    "namespace": "test"
-  }'
-```
-
-**预期响应**:
-```json
-{"message":"Embeddings stored successfully","count":"4","status":"success","namespace":"test"}
-```
-
-**搜索相似文档**
-
-```bash
-curl -s "http://localhost:8080/api/ai/embedding/search?query=machine%20learning&topK=3"
-```
-
-**预期响应**:
-```json
-{
-  "count": 3,
-  "query": "machine learning",
-  "results": [
-    "Artificial intelligence is the simulation of human intelligence processes by machines",
-    "Machine learning is a subset of AI that uses algorithms to learn from data",
-    "Deep learning uses neural networks with multiple layers to learn from data"
-  ],
-  "topK": 3
-}
-```
-
-### 9. AI Agent 智能代理
-
-**获取 Agent 信息**
-
-```bash
-curl -s http://localhost:8080/api/ai/agent/info
-```
-
-**预期响应**:
-```json
-{
-  "name": "Asura AI Agent",
-  "version": "1.0.0",
-  "description": "基于 Spring AI 的智能代理服务",
-  "capabilities": ["对话交互", "工具调用", "对话记忆", "多模态支持"],
-  "tools": [
-    {"name": "weather", "description": "获取天气信息"},
-    {"name": "calculator", "description": "数学计算"},
-    {"name": "vector_search", "description": "向量数据库搜索"}
-  ]
-}
-```
-
-**Agent 对话**
-
-```bash
-curl -s -X POST http://localhost:8080/api/ai/agent/chat \
-  -H "Content-Type: application/json" \
-  -d '{"message":"Hello, who are you?","conversationId":"my-conversation"}'
-```
-
-**Agent 工具调用**
-
-```bash
-# 计算器工具
-curl -s -X POST http://localhost:8080/api/ai/agent/chat/tools \
-  -H "Content-Type: application/json" \
-  -d '{"message":"calculate 2 + 3 * 4"}'
-
-# 天气工具（使用英文避免编码问题）
-curl -s -X POST http://localhost:8080/api/ai/agent/chat/tools \
-  -H "Content-Type: application/json" \
-  -d '{"message":"weather in Beijing"}'
-
-# 向量搜索工具
-curl -s -X POST http://localhost:8080/api/ai/agent/chat/tools \
-  -H "Content-Type: application/json" \
-  -d '{"message":"search machine learning"}'
-```
-
-**PowerShell 测试（推荐，支持中文）**
-
-```powershell
-# 计算器工具
-Invoke-RestMethod -Uri 'http://localhost:8080/api/ai/agent/chat/tools' `
-  -Method Post -ContentType 'application/json' `
-  -Body '{"message":"计算 2 + 3 * 4"}' | ConvertTo-Json
-
-# 天气工具
-Invoke-RestMethod -Uri 'http://localhost:8080/api/ai/agent/chat/tools' `
-  -Method Post -ContentType 'application/json' `
-  -Body '{"message":"北京天气"}' | ConvertTo-Json
-
-# 向量搜索工具
-Invoke-RestMethod -Uri 'http://localhost:8080/api/ai/agent/chat/tools' `
-  -Method Post -ContentType 'application/json' `
-  -Body '{"message":"搜索机器学习资料"}' | ConvertTo-Json
-```
-
-## 批量测试脚本
-
-创建 `test-all.sh` 文件：
-
-```bash
-#!/bin/bash
-
-echo "=== Asura AI Alibaba 功能测试 ==="
-echo ""
-
-echo "1. 健康检查"
-curl -s http://localhost:8080/api/health | head -c 100
-echo ""
-echo ""
-
-echo "2. 聊天测试"
-curl -s -X POST http://localhost:8080/api/ai/chat \
-  -H "Content-Type: application/json" \
-  -d '{"message":"What is Spring Boot?"}' | head -c 200
-echo ""
-echo ""
-
-echo "3. 图片生成"
-curl -s -X POST http://localhost:8080/api/ai/image/generate \
-  -H "Content-Type: application/json" \
-  -d '{"prompt":"cat"}' | head -c 100
-echo ""
-echo ""
-
-echo "4. 语音合成"
-curl -s -X POST http://localhost:8080/api/ai/speech/tts \
-  -H "Content-Type: application/json" \
-  -d '{"text":"Test"}' | head -c 100
-echo ""
-echo ""
-
-echo "5. 向量嵌入"
-curl -s -X POST http://localhost:8080/api/ai/embedding \
-  -H "Content-Type: application/json" \
-  -d '{"texts":["Hello"]}' | head -c 100
-echo ""
-echo ""
-
-echo "=== 测试完成 ==="
-```
-
-运行测试：
-
-```bash
-chmod +x test-all.sh
-./test-all.sh
-```
-
-## 注意事项
-
-1. **API Key**: 确保已正确配置 `AI_DASHSCOPE_API_KEY` 环境变量
-2. **服务状态**: 测试前确保服务已启动在端口 8080
-3. **网络连接**: 需要网络连接以访问阿里云 DashScope 服务
-4. **权限**: 确保 API Key 有足够的权限调用相关服务
-
-## API 文档
-
-| 接口 | 方法 | 功能 |
-|------|------|------|
-| `/api/health` | GET | 健康检查 |
-| `/api/ai/chat` | POST | 聊天对话 |
-| `/api/ai/chat/stream` | GET | 流式聊天 |
-| `/api/ai/image/generate` | POST | 图片生成 |
-| `/api/ai/speech/tts` | POST | 语音合成 |
-| `/api/ai/speech/stt` | POST | 语音识别 |
-| `/api/ai/embedding` | POST | 向量嵌入 |
-| `/api/ai/embedding/store` | POST | 存储向量到 Redis |
-| `/api/ai/embedding/search` | GET | 搜索相似文档 |
-| `/api/ai/agent/chat` | POST | Agent 对话 |
-| `/api/ai/agent/chat/tools` | POST | Agent 工具调用 |
-| `/api/ai/agent/info` | GET | Agent 信息 |
+| 现象 | 原因 | 处置 |
+| --- | --- | --- |
+| 启动报 `NoClassDefFoundError: org/springframework/ai/chat/model/ChatModel` | `spring-ai-alibaba-dashscope` 标 optional，传递依赖没进来 | pom 里显式声明 `spring-ai-alibaba-dashscope` + `spring-ai-model` + `spring-ai-client-chat` |
+| 启动报 `DashScope API key must be set` | 没配 Key 又没带 `local` profile | 加 `--spring.profiles.active=local`，或给 `AI_DASHSCOPE_API_KEY` |
+| 日志 `APPLICATION FAILED TO START` 但 curl 有响应 | 8176 被旧进程占着，响应来自旧进程 | `lsof -nP -iTCP:8176 -sTCP:LISTEN`，`kill -9` 后重启 |
+| `/api/health` 只有 `status/service/version` 三个字段 | 还是整改前的旧进程 | 同上，先杀干净 |
+| `dashscope` 显示 `CONFIGURED` 但对话仍 503 | Key 给了但 ChatModel 没建起来 | 看启动日志里有没有 `DashScope` 相关 WARN，确认没被 `local` profile 排除掉 |
+| `search` 返回条数等于写入条数、没有 `score` | 跑的是旧 jar | 重新 `clean package` |
+| `memoryStore` 是 `MEMORY` | Redis 连不上或启动时不在 | 确认 6379 监听、`REDIS_HOST/PORT` 正确 |
+| `memoryStore` 是 `REDIS` 但重启后记忆没了 | 写到别的 Redis 实例 | 第 3 节的 `--scan` 核对 key 落点 |
+| 计算返回"没有从消息里找到可计算的表达式" | 消息里没有算式 | 用 `帮我算 1-2-3` 这种带算式的说法 |
+| 计算返回"无法计算 …：除数为零" | 表达式含 `/0` | 预期行为 |
+| `/api/ai/image/generate` 返回 501 | 图像功能未实现 | 预期行为，不是故障 |

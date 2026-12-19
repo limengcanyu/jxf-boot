@@ -1,19 +1,21 @@
 spring:
   application:
     name: asura-mongodb
+  # Boot 4 把连接参数挪到了 spring.mongodb.*（旧 spring.data.mongodb.uri 不报错、只是静默连 localhost）
+  mongodb:
+    # 事务需要副本集；本地起法见 README
+    uri: ${MONGODB_URI:mongodb://127.0.0.1:27017/asura?replicaSet=rs0}
   data:
     mongodb:
-      uri: mongodb://localhost:27017/test?retryWrites=true&w=majority
-#      uri: mongodb://192.168.81.129:30001,192.168.81.129:30002,192.168.81.129:30001/artanis
-#      additional-hosts:
-#        - "mongoserver2.example.com:23456"
-      username: root
-      password: PassW0rd321
-      field-naming-strategy: org.springframework.data.mapping.model.SnakeCaseFieldNamingStrategy
+      # 索引自动创建也留在 spring.data.mongodb.*（DataMongoProperties 的前缀没变）。
+      # Spring Data MongoDB 5.x 起 MongoMappingContext 的 autoIndexCreation 默认 false，
+      # 不打开的话 @Indexed / @CompoundIndex 全是废注解：能编译、能启动、查询照样全表扫。
+      auto-index-creation: true
+
+server:
+  port: 8093
 
 logging:
   level:
-    org.asura.mongodb: DEBUG
-    org.springframework.data.mongodb.core.MongoTemplate: DEBUG
-  pattern:
-    console: ${CONSOLE_LOG_PATTERN:-%clr(%d{yyyy-MM-dd HH:mm:ss.SSS}){faint} %clr(${LOG_LEVEL_PATTERN:-%5p}) %clr(${PID:- }){magenta} %clr(---){faint} %clr([%15.15t]){faint} %clr(%-40.40logger{39}){cyan} %4line %clr(:){faint} %m%n${LOG_EXCEPTION_CONVERSION_WORD:-%wEx}}
+    org.asura.mongodb: info
+    org.springframework.data.mongodb.core.MongoTemplate: info

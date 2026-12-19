@@ -8,56 +8,22 @@ import org.asura.skywalking.dto.response.UserResponse;
 
 import java.util.List;
 
-/**
- * 用户服务接口
- */
+/** 用户服务 */
 public interface MyUserService {
 
-    /**
-     * 创建用户
-     *
-     * @param request 创建用户请求
-     * @return 用户响应
-     */
     UserResponse createUser(UserCreateRequest request);
 
-    /**
-     * 根据ID查询用户
-     *
-     * @param id 用户ID
-     * @return 用户响应
-     */
     UserResponse getUserById(Long id);
 
-    /**
-     * 根据ID更新用户
-     *
-     * @param id      用户ID
-     * @param request 更新用户请求
-     * @return 用户响应
-     */
     UserResponse updateUser(Long id, UserUpdateRequest request);
 
-    /**
-     * 根据ID删除用户
-     *
-     * @param id 用户ID
-     */
     void deleteUser(Long id);
 
-    /**
-     * 分页查询用户列表
-     *
-     * @param request 查询请求
-     * @return 分页响应
-     */
     PageResponse<UserResponse> queryUsers(UserQueryRequest request);
 
-    /**
-     * 异步获取用户列表（SkyWalking追踪示例）
-     *
-     * @return 用户列表
-     */
+    /** 跨线程拿链路：演示 {@code SupplierWrapper} / {@code RunnableWrapper} */
     List<UserResponse> asyncGetUser();
 
+    /** 异步任务抛异常时的表现：演示失败链路不被吞 */
+    List<UserResponse> asyncGetUserWithFailure();
 }

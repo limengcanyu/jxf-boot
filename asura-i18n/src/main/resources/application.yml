@@ -1,29 +1,30 @@
-
 spring:
   application:
-    name: spring-boot-i18n
+    name: asura-i18n
 
-  # 国际化核心配置（正确、合法的属性）
+  # 这一整段只有在没有自定义 MessageSource 时才生效。
+  # 原来 I18nConfig 里手写了一个写死 classpath 的 MessageSource，把这里全部盖掉。
   messages:
-    basename: classpath:i18n/messages
+    # 注意不能写 classpath:i18n/messages —— MessageSourceAutoConfiguration 会拼成
+    # classpath*:classpath:i18n/messages.properties 去做存在性检查，检查不过就整个自动配置
+    # 不生效，容器里只剩一个空的 DelegatingMessageSource，所有文案都取不到。
+    basename: i18n/messages
     encoding: UTF-8
     cache-duration: 3600s
     fallback-to-system-locale: false
+    # 资源里缺 key 时直接报错，比静默返回 code 更容易发现问题；
+    # 工具类会把异常吞掉并原样返回 code，启动阶段由 EnumCodeValidator 统一拦。
+    use-code-as-default-message: false
 
-  # MVC配置（修正无效属性，使用合法配置）
-  mvc:
-    # 内容协商配置（替代无效的content-type配置）
-    content negotiation:
-      favor-parameter: false
-      media-types:
-        json: application/json;charset=UTF-8
-        xml: application/xml;charset=UTF-8
-    # 响应编码兜底（可选）
-    async:
-      request-timeout: 30000
+# 让 I18nEnumUtils 的耗时指标能直接看到（没有 actuator 时这个类只是不计时，功能不受影响）
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
 
-# HTTP编码配置（复用自动配置，解决乱码） 统一响应编码
 server:
+  port: ${SERVER_PORT:8164}
   servlet:
     encoding:
       enabled: true

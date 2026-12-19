@@ -1,16 +1,17 @@
 package org.asura.ddd.structure.inventory.domain.repository;
 
-import org.asura.ddd.structure.inventory.domain.model.aggregate.Inventory;
+import org.asura.ddd.structure.inventory.domain.model.Inventory;
+import org.asura.ddd.structure.shared.model.PageResult;
 
 import java.util.Optional;
 
 public interface InventoryRepository {
 
-    Inventory save(Inventory inventory);
+    Optional<Inventory> findByProductId(String productId);
 
     Optional<Inventory> findById(String id);
 
-    Optional<Inventory> findByProductId(String productId);
+    Inventory save(Inventory inventory);
 
-    void deleteById(String id);
+    PageResult<Inventory> search(int page, int size);
 }

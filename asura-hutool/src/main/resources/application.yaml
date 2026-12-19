@@ -1,3 +1,15 @@
 spring:
   application:
     name: asura-hutool
+
+server:
+  port: 8183
+
+asura:
+  hutool:
+    # 演示用默认值，正好 16 字节；生产用环境变量注入，且必须 16/24/32 字节
+    aes-key: ${ASURA_HUTOOL_AES_KEY:asura-demo-key!!}
+    # 雪花 ID 的机器号/数据中心号，范围 0~31。多实例部署必须各不相同，否则会发出重复 ID
+    worker-id: ${ASURA_HUTOOL_WORKER_ID:1}
+    datacenter-id: ${ASURA_HUTOOL_DATACENTER_ID:1}
+    order-no-prefix: SO

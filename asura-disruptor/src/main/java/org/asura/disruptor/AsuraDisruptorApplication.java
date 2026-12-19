@@ -6,8 +6,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 @SpringBootApplication
 public class AsuraDisruptorApplication {
 
-	public static void main(String[] args) {
-		SpringApplication.run(AsuraDisruptorApplication.class, args);
-	}
-
+    public static void main(String[] args) {
+        SpringApplication.run(AsuraDisruptorApplication.class, args);
+    }
 }

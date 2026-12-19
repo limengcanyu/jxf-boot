@@ -1,3 +1,4 @@
 spring:
   messages:
-    cache-duration: 0s  # 开发环境实时刷新资源文件
+    # 开发环境改资源文件即时生效
+    cache-duration: 0s

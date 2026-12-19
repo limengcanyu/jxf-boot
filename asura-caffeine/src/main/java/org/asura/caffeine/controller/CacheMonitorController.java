@@ -1,59 +1,59 @@
 package org.asura.caffeine.controller;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 import com.github.benmanes.caffeine.cache.stats.CacheStats;
-import lombok.RequiredArgsConstructor;
-import org.asura.caffeine.config.CaffeineCacheConfig;
+import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.cache.caffeine.CaffeineCache;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.HashMap;
-import java.util.Map;
-
 /**
- * 生产级缓存监控接口
- * 核心指标：命中率(核心，要求≥90%)、总请求数、淘汰数、加载耗时、命中数/未命中数
- * 可接入Prometheus/Grafana，也可用于生产告警
+ * 缓存监控。命中率是最关键的指标，跌到 90% 以下通常说明 key 设计或过期时间有问题。
+ *
+ * <p>注意 {@link CacheStats#hitRate()} 在 {@code requestCount == 0} 时返回的是 <b>1.0</b>，
+ * 不是一个空值——直接拿它乘以 100，刚启动、一次请求都没有的缓存会显示"命中率 100%"。
+ * 这个数字比不显示更糟：它让人以为缓存工作得很好。这里在零请求时显式返回 0。
  */
 @RestController
-@RequestMapping("/monitor")
-@RequiredArgsConstructor
+@RequestMapping("/api/monitor")
 public class CacheMonitorController {
 
     private final CacheManager cacheManager;
 
-    @GetMapping("/cache/stats")
-    public ResponseEntity<Map<String, Object>> getCacheStats() {
-        Map<String, Object> statsMap = new HashMap<>(8);
-        // 获取用户缓存统计
-        statsMap.putAll(getSingleCacheStats(CaffeineCacheConfig.CACHE_USER));
-        // 获取商品缓存统计
-        statsMap.putAll(getSingleCacheStats(CaffeineCacheConfig.CACHE_GOODS));
-        // 获取订单缓存统计
-        statsMap.putAll(getSingleCacheStats(CaffeineCacheConfig.CACHE_ORDER));
-        return ResponseEntity.ok(statsMap);
+    public CacheMonitorController(CacheManager cacheManager) {
+        this.cacheManager = cacheManager;
     }
 
-    /**
-     * 获取单个缓存空间的核心统计指标
-     */
-    private Map<String, Object> getSingleCacheStats(String cacheName) {
-        Map<String, Object> singleStats = new HashMap<>(6);
-        CaffeineCache caffeineCache = (CaffeineCache) cacheManager.getCache(cacheName);
-        if (caffeineCache == null) {
-            return singleStats;
+    @GetMapping("/caches")
+    public Map<String, Object> stats() {
+        Map<String, Object> result = new LinkedHashMap<>();
+        for (String name : cacheManager.getCacheNames()) {
+            Cache cache = cacheManager.getCache(name);
+            if (!(cache instanceof CaffeineCache caffeineCache)) {
+                continue;
+            }
+            CacheStats stats = caffeineCache.getNativeCache().stats();
+            long requestCount = stats.requestCount();
+
+            Map<String, Object> item = new LinkedHashMap<>();
+            // 零请求时 hitRate() 会返回 1.0，必须自己判空，否则监控显示 100%
+            item.put("hitRate", requestCount == 0 ? 0.0 : percent(stats.hitRate()));
+            item.put("requestCount", requestCount);
+            item.put("hitCount", stats.hitCount());
+            item.put("missCount", stats.missCount());
+            item.put("evictionCount", stats.evictionCount());
+            item.put("estimatedSize", caffeineCache.getNativeCache().estimatedSize());
+            result.put(name, item);
         }
-        CacheStats stats = caffeineCache.getNativeCache().stats();
-        singleStats.put(cacheName + "-命中率(核心)", String.format("%.2f%%", stats.hitRate() * 100));
-        singleStats.put(cacheName + "-总请求数", stats.requestCount());
-        singleStats.put(cacheName + "-命中数", stats.hitCount());
-        singleStats.put(cacheName + "-未命中数", stats.missCount());
-        singleStats.put(cacheName + "-缓存淘汰数", stats.evictionCount());
-        singleStats.put(cacheName + "-平均加载耗时(ms)", stats.averageLoadPenalty() / 1000000);
-        return singleStats;
+        return result;
     }
 
+    /** 保留两位小数的百分比，避免 33.33333333333333 这种输出 */
+    private double percent(double ratio) {
+        return Math.round(ratio * 10_000) / 100.0;
+    }
 }

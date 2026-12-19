@@ -1,0 +1,43 @@
+server:
+  port: 8109
+
+spring:
+  application:
+    name: asura-mybatis-plus-druid-multi-datasource
+
+# 三个真实 MySQL 库各一个 Druid 池，key 与 Database 枚举的 key() 一一对应。
+# 本地起库：docker run -d --name asura-mysql -e MYSQL_ROOT_PASSWORD=PassW0rd321 -p 3306:3306 mysql:8.4
+# 库不存在时由 JDBC 参数自动创建（root 账号才有这个权限）
+asura:
+  datasource:
+    user:
+      url: ${DB_USER_URL:jdbc:mysql://127.0.0.1:3306/asura_user?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      username: ${DB_USERNAME:root}
+      password: ${DB_PASSWORD:PassW0rd321}
+      initial-size: 2
+      min-idle: 2
+      max-active: 8
+      validation-query: SELECT 1
+    company:
+      url: ${DB_COMPANY_URL:jdbc:mysql://127.0.0.1:3306/asura_company?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      username: ${DB_USERNAME:root}
+      password: ${DB_PASSWORD:PassW0rd321}
+      initial-size: 2
+      min-idle: 2
+      max-active: 8
+      validation-query: SELECT 1
+    order:
+      url: ${DB_ORDER_URL:jdbc:mysql://127.0.0.1:3306/asura_order?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+      driver-class-name: com.mysql.cj.jdbc.Driver
+      username: ${DB_USERNAME:root}
+      password: ${DB_PASSWORD:PassW0rd321}
+      initial-size: 2
+      min-idle: 2
+      max-active: 8
+      validation-query: SELECT 1
+
+logging:
+  level:
+    org.asura.mybatisplus.druid.multi.datasource: INFO

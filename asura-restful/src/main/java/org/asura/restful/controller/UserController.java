@@ -79,6 +79,8 @@ public class UserController {
             @Parameter(description = "用户ID", required = true) @PathVariable String id) {
         log.info("收到删除用户请求: id={}", id);
         userService.deleteUser(id);
-        return ResponseEntity.ok(ApiResponse.noContent());
+        // 原写法把 body 里的 code 写成 204、HTTP 却返回 200，前后矛盾。
+        // 统一响应体的场景下，删除成功就是 200 + 空数据
+        return ResponseEntity.ok(ApiResponse.success(null));
     }
 }

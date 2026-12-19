@@ -1,5 +1,6 @@
 package org.asura.ai.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -33,7 +34,8 @@ public class Document {
     /** 文件大小（字节） */
     private Long fileSize;
 
-    /** 文档内容 */
+    /** 文档内容。CLOB，不参与 JSON 序列化，要看全文走 /api/documents/{id}/content */
+    @JsonIgnore
     @TableField("content")
     private String content;
 

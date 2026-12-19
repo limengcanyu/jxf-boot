@@ -1,0 +1,10 @@
+spring:
+  application:
+    name: asura-tree
+
+server:
+  port: 8185
+
+logging:
+  level:
+    org.asura.tree: DEBUG

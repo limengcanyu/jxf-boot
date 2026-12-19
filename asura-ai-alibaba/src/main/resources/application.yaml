@@ -1,40 +1,83 @@
-
 server:
-  port: 8080
+  port: 8176
 
 spring:
   application:
     name: asura-ai-alibaba
   autoconfigure:
+    # dashscope starter 会把语音 / 图像 / 视频 / rerank / agent 等全装上自动配置，
+    # 而这些模型工厂在 API Key 缺失时直接抛 "DashScope API key must be set"，
+    # 连只用到 chat 的应用都起不来。本模块只用对话与向量检索，其余全部排除。
     exclude:
-      - org.springframework.ai.vectorstore.elasticsearch.autoconfigure.ElasticsearchVectorStoreAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeAudioSpeechAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeAudioTranscriptionAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeImageAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeVideoAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeRagAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeRerankAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeAgentAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeMultimodalEmbeddingAutoConfiguration
   data:
     redis:
-      host: localhost
-      port: 6379
-      password:
-      database: 0
+      # 演示默认值：本机 redis。连不上会自动降级到内存存储，不会阻止启动，
+      # 但进程重启后对话记忆和向量文档都会丢。
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 1s
+      connect-timeout: 1s
   ai:
     dashscope:
-      api-key: ${AI_DASHSCOPE_API_KEY}
+      # 走真实模型时必须提供，缺失会在启动阶段报 "DashScope API key must be set"。
+      # 想看没有 Key 时的样子请用 local profile（见文件末尾）。
+      api-key: ${AI_DASHSCOPE_API_KEY:}
       chat:
         options:
           model: qwen-max
           temperature: 0.7
           max-tokens: 2048
-    agent:
-      name: Asura AI Agent
-      description: 基于 Spring AI 的智能代理服务
-      tools:
-        - name: weather
-          enabled: true
-        - name: calculator
-          enabled: true
-        - name: vector_search
-          enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
 
 logging:
   level:
     org.asura.ai.alibaba: DEBUG
-    org.springframework.ai: DEBUG
-    org.asura.ai.alibaba.service.impl.AgentServiceImpl: INFO
+    org.springframework.ai: INFO
+
+asura:
+  ai:
+    # 项目版本：package 时由 Maven 资源过滤注入 @project.version@，不要写死
+    version: @project.version@
+    memory:
+      # 每个会话最多保留的消息条数，超出后丢最早的
+      max-history: 50
+    vector:
+      # 本地哈希向量的维度
+      dimension: 256
+
+---
+# 无 Key 演示档：再排除对话自动配置，ChatModel 不存在，
+# /api/ai/chat* 返回 503，其余接口（向量检索、计算器、接口清单、健康检查）照常可用。
+# 启动方式：java -jar asura-ai-alibaba.jar --spring.profiles.active=local
+spring:
+  config:
+    activate:
+      on-profile: local
+  autoconfigure:
+    exclude:
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeAudioSpeechAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeAudioTranscriptionAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeImageAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeVideoAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeRagAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeRerankAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeAgentAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeMultimodalEmbeddingAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeChatAutoConfiguration
+      - com.alibaba.cloud.ai.autoconfigure.dashscope.DashScopeEmbeddingAutoConfiguration

@@ -1,23 +1,16 @@
 server:
-  port: 8080
-  servlet:
-    context-path: /
+  port: 8099
 
 spring:
   application:
     name: asura-statemachine
+  mvc:
+    problemdetails:
+      enabled: true
 
 logging:
   level:
     root: INFO
-    org.asura.statemachine: DEBUG
-    org.springframework.statemachine: DEBUG
-
-management:
-  endpoints:
-    web:
-      exposure:
-        include: '*'
-  endpoint:
-    health:
-      show-details: always
+    org.asura.statemachine: INFO
+    # 想看状态机内部事件处理过程时再打开，日常 INFO 即可
+    org.springframework.statemachine: WARN

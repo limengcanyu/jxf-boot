@@ -1,103 +1,104 @@
 package org.asura.fastexcel.validator;
 
-
 import jakarta.validation.ConstraintViolation;
-import jakarta.validation.Validation;
 import jakarta.validation.Validator;
-import jakarta.validation.ValidatorFactory;
+import org.asura.fastexcel.config.FastExcelProperties;
+import org.asura.fastexcel.exception.ExcelImportException;
 import org.asura.fastexcel.util.FastFieldSetter;
 import org.asura.fastexcel.vo.ExcelDataVO;
 import org.asura.fastexcel.vo.ExcelDynamicColumnAble;
 import org.asura.fastexcel.vo.ExcelFixedColumnAble;
+import org.springframework.stereotype.Component;
 import org.springframework.util.CollectionUtils;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /**
- * Excel数据校验工具类
+ * 用 JSR-380 注解校验解析出来的每一行。
+ *
+ * <p>原来自己 {@code Validation.buildDefaultValidatorFactory()} 建了一个 Validator，
+ * 还顺手往 JVM 上挂了个 shutdown hook。那个工厂不认 Spring 的 MessageInterpolator 和
+ * 请求 Locale——国际化文案、自定义消息模板全部失效。现在直接注入 Boot 自动配置的那个。
  */
+@Component
 public class GenericExcelDataValidator {
 
-    // 初始化Validator（JSR-380标准）
-    private static final Validator VALIDATOR;
+    private final Validator validator;
+    private final int maxErrorRows;
 
-    static {
-        ValidatorFactory factory = Validation.buildDefaultValidatorFactory();
-        VALIDATOR = factory.getValidator();
-
-        // JVM关闭时释放资源
-        Runtime.getRuntime().addShutdownHook(new Thread(factory::close));
+    public GenericExcelDataValidator(Validator validator, FastExcelProperties properties) {
+        this.validator = validator;
+        this.maxErrorRows = properties.maxErrorRows();
     }
 
     /**
-     * 批量校验Excel解析结果
-     * @param excelDataList 解析后的Excel数据列表
-     * @return 校验结果：key=行号，value=该行的错误信息列表；无错误则返回空Map
+     * @return 行号 → 该行错误；行号有序（按 Excel 里从上到下）
      */
-    public static <T extends ExcelFixedColumnAble, D extends ExcelDynamicColumnAble> Map<Integer, List<String>> validateExcelData(List<ExcelDataVO<T, D>> excelDataList) {
-        Map<Integer, List<String>> errorMap = new HashMap<>();
+    public <T extends ExcelFixedColumnAble, D extends ExcelDynamicColumnAble>
+    Map<Integer, List<String>> validate(List<ExcelDataVO<T, D>> rows) {
+        // 原来是 HashMap，错误提示里的行号顺序随哈希值飘
+        Map<Integer, List<String>> errors = new LinkedHashMap<>();
 
-        // 逐行校验
-        for (ExcelDataVO<T, D> excelData : excelDataList) {
-            int rowNum = excelData.getRowNum();
+        for (ExcelDataVO<T, D> row : rows) {
             List<String> rowErrors = new ArrayList<>();
 
-            // 1. 校验固定列
-            Set<ConstraintViolation<T>> fixedViolations = VALIDATOR.validate(excelData.getFixedColumn());
-            if (!fixedViolations.isEmpty()) {
-                rowErrors.addAll(fixedViolations.stream().map(ConstraintViolation::getMessage).toList());
-            }
+            Set<ConstraintViolation<T>> fixedViolations = validator.validate(row.getFixedColumn());
+            fixedViolations.forEach(v -> rowErrors.add(v.getMessage()));
 
-            // 固定列校验通过再校验动态列
-            if (CollectionUtils.isEmpty(rowErrors)) {
-                // 2. 校验动态列（遍历每个动态列）
-                List<D> dynamicColumns = excelData.getDynamicColumns();
-                if (Objects.nonNull(dynamicColumns) && !dynamicColumns.isEmpty()) {
-                    for (int i = 0; i < dynamicColumns.size(); i++) {
-                        D dynamicVO = dynamicColumns.get(i);
-                        Set<ConstraintViolation<D>> dynamicViolations = VALIDATOR.validate(dynamicVO);
-                        if (!dynamicViolations.isEmpty()) {
-//                            // 根据动态列索引显示错误
-//                            int finalI = i;
-//                            rowErrors.addAll(dynamicViolations.stream()
-//                                    .map(violation -> String.format("动态列[%s]：%s", finalI + 1, violation.getMessage()))
-//                                    .toList());
-
-                            // 根据动态列head显示错误
-                            rowErrors.addAll(dynamicViolations.stream()
-                                    .map(violation -> String.format("动态列[%s]：%s", FastFieldSetter.getFieldValue(dynamicVO, dynamicVO.getDynamicColumnFieldName().get("head")), violation.getMessage()))
-                                    .toList());
-                        }
+            // 固定列有问题就跳过动态列：固定列错了，动态列关联的项目/阶段必然也没意义
+            if (rowErrors.isEmpty()) {
+                List<D> dynamicColumns = row.getDynamicColumns();
+                if (!CollectionUtils.isEmpty(dynamicColumns)) {
+                    for (D dynamicColumn : dynamicColumns) {
+                        Set<ConstraintViolation<D>> violations = validator.validate(dynamicColumn);
+                        violations.forEach(v -> rowErrors.add(
+                                "动态列[" + headOf(dynamicColumn) + "]：" + v.getMessage()));
                     }
                 }
             }
 
-            // 3. 收集当前行的错误信息
             if (!rowErrors.isEmpty()) {
-                errorMap.put(rowNum, rowErrors);
+                errors.put(row.getRowNum(), rowErrors);
             }
-
-            // 如果错误行达到2条，则直接返回错误，不再继续校验
-            if (errorMap.size() >= 2) {
-                return errorMap;
+            // 原来写死"错到 2 行就停"。一份 500 行的表要用户改 250 次才能看到全部问题。
+            // 上限改成配置项，并且把"没显示完"如实告诉调用方。
+            if (errors.size() >= maxErrorRows) {
+                break;
             }
         }
 
-        return errorMap;
+        return errors;
     }
 
     /**
-     * 快速校验（有错误直接抛出异常）
-     * @param excelDataList 解析后的Excel数据列表
-     * @throws IllegalArgumentException 校验失败异常（包含所有错误信息）
+     * 有错误就抛，异常消息里是"Excel 第 N 行：..."，行号与用户在 Excel 里看到的一致
      */
-    public static <T extends ExcelFixedColumnAble, D extends ExcelDynamicColumnAble> void validateAndThrow(List<ExcelDataVO<T, D>> excelDataList) {
-        Map<Integer, List<String>> errorMap = validateExcelData(excelDataList);
-        if (!errorMap.isEmpty()) {
-            // 拼接错误信息（行号+错误）
-            StringBuilder errorMsg = new StringBuilder("Excel数据校验失败：\n");
-            errorMap.forEach((rowNum, errors) -> errorMsg.append("第").append(rowNum).append("行：").append(String.join("；", errors)).append("\n"));
-            throw new IllegalArgumentException(errorMsg.toString());
+    public <T extends ExcelFixedColumnAble, D extends ExcelDynamicColumnAble>
+    void validateAndThrow(List<ExcelDataVO<T, D>> rows) {
+        Map<Integer, List<String>> errors = validate(rows);
+        if (errors.isEmpty()) {
+            return;
         }
+        StringBuilder message = new StringBuilder("Excel 数据校验失败：");
+        errors.forEach((rowNum, rowErrors) ->
+                message.append("\nExcel 第").append(rowNum).append("行：").append(String.join("；", rowErrors)));
+        if (errors.size() >= maxErrorRows) {
+            message.append("\n（每份文件最多列出 ").append(maxErrorRows).append(" 行的错误，修正后重新导入即可看到后续问题）");
+        }
+        throw new ExcelImportException(message.toString());
+    }
+
+    /**
+     * 动态列的错误提示里要带上"是哪一列"（那个动态列的表头名），否则用户只知道有个字段没填
+     */
+    private String headOf(ExcelDynamicColumnAble dynamicColumn) {
+        String headField = dynamicColumn.getDynamicColumnFieldName().get("head");
+        Object head = FastFieldSetter.getFieldValue(dynamicColumn, headField);
+        return Objects.toString(head, "");
     }
 }

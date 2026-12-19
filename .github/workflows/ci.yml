@@ -1,0 +1,157 @@
+name: CI
+
+# 三件事在这里自动化：结构检查、单元测试、集成测试（Testcontainers）。
+# 本地已经能跑，但"只在我机器上绿"不算数——新 clone 能不能过，由这两个 job 回答。
+
+on:
+  push:
+    branches: [spring-boot-4.x, main]
+  pull_request:
+    branches: [spring-boot-4.x, main]
+  workflow_dispatch:
+
+# 同一个分支连续 push 时，取消上一轮还在跑的构建
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # surefire/failsafe fork 出来的 JVM 不需要太大堆；runner 只有 7G 内存，留给容器
+  MAVEN_OPTS: -Xmx1g
+
+jobs:
+  structure:
+    name: 结构检查（骨架包 / 端口 / 空壳）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      # runner 出口 IP 共享，直连 Central 常被 429 限流（插件 pom 拉不到就整个构建中断）。
+      # 镜像只改 central 的地址，原因写在 .github/maven-settings.xml 里。
+      - name: 配置 Maven 镜像
+        run: |
+          mkdir -p ~/.m2
+          cp .github/maven-settings.xml ~/.m2/settings.xml
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: '**/pom.xml'
+
+      # -N 只构建根模块：三项检查在根 pom 的 verify 阶段，几十秒出结果，
+      # 不用等 76 个模块编译完才知道包结构有没有坏。
+      - name: 结构检查
+        run: mvn -B -ntp -N -DskipTests verify
+
+  full:
+    name: 全量验证（单测 + 集成测试 + 覆盖率）
+    runs-on: ubuntu-latest
+    # 本地带插桩跑是 1 小时 02 分，runner 的 2 核比本机慢，留足余量
+    timeout-minutes: 130
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 配置 Maven 镜像
+        run: |
+          mkdir -p ~/.m2
+          cp .github/maven-settings.xml ~/.m2/settings.xml
+
+      # runner 默认磁盘约 14G，Testcontainers 要拉 pulsar(441M)、rocketmq(370M)、
+      # ES(1.44G)、mongo(875M)、mysql(810M)、neo4j(598M) 等镜像，再加上 m2 与各模块 target，
+      # 不腾地方很容易在跑到一半时 No space left on device。
+      - name: 腾出磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune -af
+          df -h /
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: '**/pom.xml'
+
+      # -fae：某个模块红了也继续跑完，一次拿到全部失败清单，不用修一个推一次。
+      # 不加 -Dmaven.test.failure.ignore=true：那样 BUILD SUCCESS 会掩盖红灯。
+      # -Pcoverage：单测与集成测试的数据写同一个 jacoco.exec，verify 阶段出报告。
+      - name: 全量 verify（含集成测试，采集覆盖率）
+        run: |
+          set -o pipefail
+          mvn -B -ntp -fae verify -Pintegration -Pcoverage 2>&1 | tee /tmp/verify.log
+
+      # 覆盖率不进 Maven 的失败判定（技术原因见 TESTING.md 第 9 节），
+      # 而由脚本统一算全局数字：一是能按模块排出"谁只有浅层测试"，
+      # 二是门槛值集中在一个地方，抬门槛时只改这里。
+      - name: 覆盖率汇总
+        if: success()
+        run: |
+          chmod +x scripts/coverage-summary.sh
+          ./scripts/coverage-summary.sh --min-lines 50 --verbose | tee /tmp/cov.txt
+          {
+            echo "### 覆盖率（单测 + 集成测试）"
+            echo '```'
+            cat /tmp/cov.txt
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
+          # 护栏，不是目标：1.3.0 起点是 76.43%，这里留一个多点的余量容忍
+          # 执行顺序带来的抖动。只许往上抬，抬之前先看 MODULE_REVIEW 第 4.25 节。
+          ./scripts/coverage-summary.sh --fail-under 75
+
+      - name: 上传覆盖率数据
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: '*/target/site/jacoco/jacoco.xml'
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # 失败时把"哪个模块、哪条用例"直接写进 Summary。
+      # 76 个模块的日志在网页上翻起来很费劲，而 Summary 会留在运行页顶部。
+      - name: 失败摘要
+        if: failure()
+        run: |
+          {
+            echo "### 失败用例"
+            grep -rhE "Tests run:.*(Failures: [1-9]|Errors: [1-9])" \
+              --include="*.txt" */target/surefire-reports */target/failsafe-reports 2>/dev/null \
+              | sed 's/^/    /' || echo "（没有解析到 surefire/failsafe 报告）"
+            echo
+            echo "### 断言消息"
+            echo '```'
+            grep -h -E "<(failure|error) " */target/surefire-reports/TEST-*.xml \
+              */target/failsafe-reports/TEST-*.xml 2>/dev/null | cut -c1-500 | head -20 \
+              || echo "（报告里没有 failure/error 节点）"
+            echo '```'
+            echo
+            echo "### Maven 错误（前 60 行）"
+            echo '```'
+            grep -E "^\[ERROR\]" /tmp/verify.log 2>/dev/null | head -60 || echo "（无）"
+            echo '```'
+            echo
+            echo "### 失败模块"
+            grep -E "FAILURE \[" /tmp/verify.log 2>/dev/null | head -20 || echo "（无）"
+          } >> $GITHUB_STEP_SUMMARY
+
+          # 再打成一条 annotation。Summary 只能在网页上看，
+          # annotation 能通过 API 读到，排障时不用登进去翻 76 个模块的日志。
+          MSG=$(grep -E "^\[ERROR\]" /tmp/verify.log 2>/dev/null | head -30 | tr '\n' '|' | cut -c1-6000)
+          echo "::error::verify 失败：${MSG:-（没有拿到 /tmp/verify.log）}"
+
+      - name: 上传测试报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            */target/surefire-reports/*.txt
+            */target/failsafe-reports/*.txt
+          retention-days: 7
+          if-no-files-found: ignore

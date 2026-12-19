@@ -19,8 +19,11 @@ public interface DocumentProcessingService {
     List<Document> processFile(MultipartFile file);
 
     /**
-     * 处理文件并存储到向量存储中
-     * @param file 上传的文件
+     * 解析文件、切块，并同时写 {@code document_chunks} 表与向量存储。
+     *
+     * @param file       上传的文件
+     * @param documentId 文档主键，写进每个块以及向量库的 metadata，检索结果才能回溯到来源文档
+     * @return 切出的块数
      */
-    void processAndStore(MultipartFile file);
+    int processAndStore(MultipartFile file, String documentId);
 }

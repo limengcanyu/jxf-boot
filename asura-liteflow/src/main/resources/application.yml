@@ -1,0 +1,28 @@
+server:
+  port: 8100
+
+spring:
+  application:
+    name: asura-liteflow
+  mvc:
+    problemdetails:
+      enabled: true
+
+liteflow:
+  rule-source: config/flow.el.xml
+  # 关掉启动 banner 和逐节点执行日志，我们的组件自己会写结构化日志
+  print-banner: false
+  print-execution-log: false
+
+demo:
+  payment:
+    # 超过这个金额直接拒付，用来演示链路中断与库存回滚
+    single-limit: 5000
+  notify:
+    # 置 true 让通知网关照抛异常，演示"支付成功后的旁路失败不影响成单、库存不回滚"
+    fail: false
+
+logging:
+  level:
+    root: INFO
+    org.asura.liteflow: INFO

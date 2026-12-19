@@ -1,0 +1,15 @@
+# 实现四：R2DBC（非阻塞，Mono/Flux 全链路）
+spring:
+  r2dbc:
+    # R2DBC 走另一套驱动（io.asyncer:r2dbc-mysql），URL 不能直接用 JDBC 串拼出来
+    url: r2dbc:mysql://127.0.0.1:3306/asura_samples?sslMode=DISABLED&serverZoneId=Asia/Shanghai
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
+  autoconfigure:
+    # 关掉所有 JDBC 侧自动配置：否则 DataSource 一旦被建出来，JPA/jOOQ 会跟着起来
+    exclude:
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+      - org.springframework.boot.data.jdbc.autoconfigure.DataJdbcRepositoriesAutoConfiguration
+      - org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration
+      - org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration
+      - org.springframework.boot.jooq.autoconfigure.JooqAutoConfiguration

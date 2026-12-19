@@ -1,22 +1,21 @@
-
 package org.asura.ai.alibaba.dto.request;
 
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Data;
-import lombok.NoArgsConstructor;
+/**
+ * 语音转文本请求。本模块未接入语音模型，接口固定返回 501。
+ *
+ * @param audioUrl         音频地址
+ * @param audioBase64      Base64 音频
+ * @param format           格式
+ * @param enablePunctuation 是否加标点
+ */
+public record SpeechToTextRequest(
+        String audioUrl,
+        String audioBase64,
+        String format,
+        Boolean enablePunctuation) {
 
-@Data
-@Builder
-@NoArgsConstructor
-@AllArgsConstructor
-public class SpeechToTextRequest {
-
-    private String audioUrl;
-
-    private String audioBase64;
-
-    private String format = "mp3";
-
-    private Boolean enablePunctuation = true;
+    public SpeechToTextRequest {
+        format = (format == null || format.isBlank()) ? "mp3" : format;
+        enablePunctuation = enablePunctuation == null ? Boolean.TRUE : enablePunctuation;
+    }
 }

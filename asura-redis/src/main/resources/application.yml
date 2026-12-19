@@ -1,3 +1,26 @@
 spring:
   profiles:
     active: redis
+
+asura:
+  redis:
+    # 多应用共用一个 Redis db 时靠前缀隔离
+    key-prefix: asura
+    default-ttl: 30m
+    # 空值标记（防穿透）的短 TTL
+    null-marker-ttl: 60s
+    # 缓存重建互斥锁：必须大于一次重建耗时
+    rebuild-lock-ttl: 5s
+    # 其它线程等待重建的上限，超时后自己回源
+    rebuild-wait-timeout: 500ms
+    invalidation-channel: asura:cache:invalidate
+    # 按 cache 名覆盖 TTL，未列出的用 default-ttl
+    caches:
+      order: 10m
+    demo:
+      # 模拟慢查询耗时，方便观察缓存是否生效
+      load-latency-millis: 30
+
+logging:
+  level:
+    org.asura.redis: info

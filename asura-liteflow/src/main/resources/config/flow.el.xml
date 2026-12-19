@@ -1,6 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <flow>
-    <chain name="chain1">
-        THEN(a, b, c);
+    <!--
+        下单主链路。
+        语法要点：
+          THEN(...)            串行
+          IF(cond, a, b)       条件分支，cond 必须是 NodeBooleanComponent
+          WHEN(a, b)           并行，全部完成后才继续；任一失败则整条链失败
+        改流程只改这个文件：加节点、换顺序、把 notify/audit 从并行改回串行，都不需要改 Java。
+    -->
+    <chain name="orderPlaceChain">
+        THEN(
+            validate,
+            price,
+            IF(vip, vipDiscount, coupon),
+            stock,
+            payment,
+            WHEN(notify, audit)
+        );
     </chain>
 </flow>

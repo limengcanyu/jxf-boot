@@ -1,10 +1,13 @@
 package org.asura.ai.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * 文档分类实体类
@@ -27,6 +30,13 @@ public class DocumentCategory {
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
+
+    /**
+     * 子分类。树形查询时填充，<b>不是数据库列</b>（@TableField(exist = false)）。
+     * 没有这个字段时 /api/categories/tree 只能返回根节点——子分类被算出来又丢掉。
+     */
+    @TableField(exist = false)
+    private List<DocumentCategory> children = new ArrayList<>();
 
     public String getId() {
         return id;
@@ -82,5 +92,13 @@ public class DocumentCategory {
 
     public void setUpdatedAt(LocalDateTime updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public List<DocumentCategory> getChildren() {
+        return children;
+    }
+
+    public void setChildren(List<DocumentCategory> children) {
+        this.children = children;
     }
 }

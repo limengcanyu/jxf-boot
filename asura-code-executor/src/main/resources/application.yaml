@@ -1,9 +1,40 @@
 spring:
   application:
     name: asura-code-executor
+  servlet:
+    multipart:
+      max-file-size: 256KB
+      max-request-size: 256KB
 
-java:
-  runner:
-    security:
-      allow-keywords: false
-      deny-keywords: false
+server:
+  port: ${SERVER_PORT:8170}
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+
+asura:
+  code-executor:
+    # 默认关闭：打开之后这两个接口能执行任意 Java 代码，等于把 RCE 入口挂在 Web 上。
+    # dev profile 已打开，生产环境不要开。
+    enabled: ${CODE_EXECUTOR_ENABLED:false}
+    # 运行阶段的时长上限，超时直接 destroyForcibly 子进程（不含编译）
+    timeout: 10s
+    # 编译阶段的时长上限，与运行超时各自独立：
+    # javac 冷启动在负载高的机器上要好几秒，这段耗时不代表提交的代码"能跑多久"，
+    # 合成一个预算会把"编译慢"误报成"执行超时"
+    compile-timeout: 30s
+    # 回传的输出上限（字符），超出截断
+    max-output-bytes: 16384
+    # 允许提交的源码大小上限（字符）
+    max-source-bytes: 65536
+
+# 原来这里有一段 java.runner.security.allow-keywords / deny-keywords: false，
+# 绑到 String 之后变成字符串 "false"，导致任何含 false 的源码都被拒；
+# allowKeywords 从头到尾没人读。规则已改为写在 JavaCodeValidator 里。
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics

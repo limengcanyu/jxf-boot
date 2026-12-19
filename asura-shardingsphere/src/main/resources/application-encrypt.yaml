@@ -1,0 +1,11 @@
+# 规格五：字段加密。单库，t_customer.mobile 是逻辑列，物理列只有 mobile_cipher。
+asura:
+  sharding:
+    rule-set: encrypt
+    data-sources:
+      ds_0:
+        url: ${DB_SS_ENC_URL:jdbc:mysql://127.0.0.1:3306/asura_ss_enc?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+        driver-class-name: com.mysql.cj.jdbc.Driver
+        username: ${DB_USERNAME:root}
+        password: ${DB_PASSWORD:PassW0rd321}
+        validation-query: SELECT 1

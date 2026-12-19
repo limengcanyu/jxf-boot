@@ -84,7 +84,9 @@ public class AuthServiceImpl implements AuthService {
         }
 
         user.setPassword(passwordEncoder.encode(user.getPassword()));
-        user.setRole(user.getRole() != null ? user.getRole() : Role.USER);
+        // 角色只能由后台给，绝不读请求体：原来写的是 user.getRole() != null ? ... : USER，
+        // 于是 POST {"username":..,"role":"ADMIN"} 就能自己注册成管理员。
+        user.setRole(Role.USER);
         user.setCreatedAt(LocalDateTime.now());
         user.setUpdatedAt(LocalDateTime.now());
 
@@ -104,6 +106,12 @@ public class AuthServiceImpl implements AuthService {
     public boolean changePassword(String oldPassword, String newPassword) {
         String username = (String) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
         User user = userMapper.selectByUsername(username);
+
+        // token 有效不代表用户还在：管理员删号之后，手里那张还没过期的 token
+        // 会一路走到这里，原来直接 NPE，前端只看到 500 和一句"系统内部错误"。
+        if (user == null) {
+            throw new RuntimeException("当前用户不存在，请重新登录");
+        }
 
         if (!passwordEncoder.matches(oldPassword, user.getPassword())) {
             throw new RuntimeException("旧密码不正确");
@@ -126,17 +134,36 @@ public class AuthServiceImpl implements AuthService {
         if (token != null && token.startsWith("Bearer ")) {
             token = token.substring(7);
         }
+        if (token == null || token.isEmpty()) {
+            return;
+        }
 
-        if (token != null && !token.isEmpty()) {
-            invalidatedTokens.put(token, System.currentTimeMillis());
-            logger.info("用户退出登录，token已失效");
+        // 存"令牌自身的过期时间"而不是"登出时刻"：登出记录只要活到 token 本来该失效的那一刻就够了。
+        // 原来记的是时间戳、又从不清理，每个登出都往这张静态表里塞一条永不删除的键——
+        // 跑久了就是一次慢速内存泄漏。解析不出过期的 token 本来也过不了 validateToken，不必进表。
+        try {
+            long expiry = tokenProvider.getExpirationMillis(token);
+            if (expiry > System.currentTimeMillis()) {
+                invalidatedTokens.put(token, expiry);
+                logger.info("用户退出登录，token已失效");
+            }
+        } catch (RuntimeException e) {
+            logger.info("登出请求里的 token 无法解析，跳过黑名单：{}", e.getMessage());
         }
     }
 
     /**
-     * 检查token是否已注销
+     * 检查token是否已注销。顺带回收已经过期的记录。
      */
     public static boolean isTokenInvalidated(String token) {
-        return invalidatedTokens.containsKey(token);
+        Long expiry = invalidatedTokens.get(token);
+        if (expiry == null) {
+            return false;
+        }
+        if (expiry <= System.currentTimeMillis()) {
+            invalidatedTokens.remove(token);
+            return false;
+        }
+        return true;
     }
 }

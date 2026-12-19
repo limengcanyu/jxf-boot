@@ -6,7 +6,7 @@
     <parent>
         <groupId>io.github.jiangxingfeng</groupId>
         <artifactId>asura-boot</artifactId>
-        <version>1.0.0-SNAPSHOT</version>
+        <version>1.4.0-SNAPSHOT</version>
     </parent>
 
     <artifactId>asura-flaw</artifactId>
@@ -30,6 +30,28 @@
             <version>${project.version}</version>
             <type>pom</type>
         </dependency>
-    </dependencies>
+
+        <!-- application.properties 里用的是 P6SpyDriver + jdbc:p6spy:mysql://，
+             这两个依赖原来都没声明：驱动类不在 classpath，应用根本起不来 -->
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>p6spy</groupId>
+            <artifactId>p6spy</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <!-- IT 用 Testcontainers 起真实 MySQL：mapper 的 SQL 与建表脚本必须对着真库验一遍 -->
+        <dependency>
+            <groupId>io.github.jiangxingfeng</groupId>
+            <artifactId>asura-test</artifactId>
+            <version>${project.version}</version>
+            <scope>test</scope>
+        </dependency>
+</dependencies>
 
 </project>
