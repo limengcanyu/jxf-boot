@@ -1,6 +1,7 @@
 package org.asura.jwt.utils;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtBuilder;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.asura.jwt.constant.JwtConst;
@@ -9,6 +10,9 @@ import org.asura.jwt.entity.TokenEntity;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Date;
 
 /**
  * HS256 对称签名工具。
@@ -33,14 +37,32 @@ public class JJwtHsUtils {
                 .compact();
     }
 
+    /**
+     * 用默认有效期签发：{@code iat = now}、{@code exp = now + JwtConst.JWT_TTL}。
+     * <p>
+     * 早期版本只放四个业务 claim，既不写 {@code iat} 也不写 {@code exp}，签出来的是<b>永不过期</b>的令牌，
+     * 而 {@code JwtConst.JWT_TTL} 在整个模块里没有任何引用——常量成了摆设，令牌成了长期凭证。
+     * 真要永不过期，必须在调用处显式选 {@link #creatJWS(TokenEntity, Duration)} 并传 {@code null}。
+     */
     public static String creatJWS(TokenEntity tokenEntity) {
-        return Jwts.builder()
+        return creatJWS(tokenEntity, Duration.ofMillis(JwtConst.JWT_TTL));
+    }
+
+    /**
+     * @param ttl 有效期；{@code null} 表示不写 {@code exp}（永不过期，只该用在明确知道后果的场景）
+     */
+    public static String creatJWS(TokenEntity tokenEntity, Duration ttl) {
+        Instant now = Instant.now();
+        JwtBuilder builder = Jwts.builder()
                 .claim(TokenConst.TENANT_ID, tokenEntity.getTenantId())
                 .claim(TokenConst.COMPANY_ID, tokenEntity.getCompanyId())
                 .claim(TokenConst.USER_ID, tokenEntity.getUserId())
                 .claim(TokenConst.LOGIN_UUID, tokenEntity.getLoginUUID())
-                .signWith(getSecretKey(), Jwts.SIG.HS256)
-                .compact();
+                .issuedAt(Date.from(now));
+        if (ttl != null) {
+            builder.expiration(Date.from(now.plus(ttl)));
+        }
+        return builder.signWith(getSecretKey(), Jwts.SIG.HS256).compact();
     }
 
     /**

@@ -5307,6 +5307,36 @@ readiness 端点真的可访问且 UP。首跑是红的（注册后第一次检�
 第一条记录结算成功时炸，随后 `save(FAILED)` 正常通过，才能验证"这条失败、下一条继续"；
 要测"失败状态也写不进去"，得把 `save` 整体打成抛，否则覆盖不到 `markFailed` 里的 catch。
 
+### 4.6.50 asura-jwt：固定种子的"安全随机"、永不过期的令牌、吞异常的密钥解析
+
+第一轮把行覆盖做到 97.87% 就收了尾，当时把 `getRSAXxxKey` 返回 null 当成"已记录在案的坑"写进 README。
+这一轮回头看，这个模块最危险的三个地方都不在"分支没测到"，而在**测过了、行为也是这么设计的，但设计本身是错的**。
+
+1. **`genRsaKey()` 给 `SecureRandom` 传了固定种子**。`new SecureRandom(JwtConst.SECRET_KEY.getBytes())`：
+   SUN 的 SHA1PRNG 实现下，同一种子必然产出同一对密钥，于是"源码公开"等于"签发权公开"，
+   谁都能签出被这套公钥接受的令牌。改成无参构造（系统熵池）。
+   顺带两件事：它原来只 `log.debug` 输出密钥、没有返回值——生成完根本拿不到，日志里反倒有私钥；
+   现在返回 `Map{publicKey, privateKey}`，日志只记长度与前缀。另外把源码里写死的那份 4096 位示例私钥删了，
+   `genRsaKey(int)` 加 2048 位下限（1024 位在今天可被分解）。
+2. **两套 `creatJWS(TokenEntity)` 都不写 `iat`/`exp`**。签出来的是永不过期的令牌，而 `JwtConst.JWT_TTL`
+   在整个模块里没有任何引用——常量是摆设，令牌是长期凭证。默认改为 `iat = now`、`exp = now + JWT_TTL`，
+   加 `Duration ttl` 重载；要永不过期必须显式传 `null`，让"长期凭证"成为一个显式选择而不是默认结果。
+3. **密钥解析失败返回 null**。`getRSAPublicKey/getRSAPrivateKey` 把异常吞进日志再返回 null，调用方几乎不会判空，
+   一路传到 jjwt 变成 `Key may not be null`——既看不出是密钥配错了，也让鉴权过滤器有机会把"公钥配置错"
+   当成"令牌无效"静默降级成匿名用户，配置错误直接变安全漏洞。新增 `JwtKeyException`（继承 `IllegalStateException`）：
+   令牌非法仍是 `JwtException`（401），密钥不可用是 `JwtKeyException`（500 + 告警），类型上就能分开。
+   同时把 ERROR 日志里的密钥原文换成"长度 + 前缀"——原来私钥会整段写进日志。
+
+**新增测试**：`JJwtHsUtilsTest` 6 → 9、`JJwtRsaUtilsTest` 2 → 5、`JJwtRsaUtilsKeyMaterialTest` 7 → 11（含 EC 密钥误用、
+空/空白密钥、两次生成密钥不同、默认 4096 位、低于 2048 位拒绝）。最终 51 条单元，行 106/108、
+分支 16/16、方法 26/26、类 7/7；IT 2 条全绿。
+
+**踩坑**：想用 `Jwts.SIG.RS256.keyPair().keySize(4096)` 替掉 `KeyPairGenerator` 的 try/catch，
+结果 jjwt 0.13 的 `KeyPairBuilder` 只有 `provider`/`random`，没有 `keySize`——那个 `NoSuchAlgorithmException`
+分支是 checked 异常，不写 catch 编译不过，只能留着当"永远走不到"的 2 行，和第一轮一样的结论。
+另外 `genRsaKey()` 无返回值时测试只能 `assertThatCode(...).doesNotThrowAnyException()`，
+现在能断言生成结果真的可解析、且两次生成不同——固定种子那条缺陷正是靠这个断言才守得住。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

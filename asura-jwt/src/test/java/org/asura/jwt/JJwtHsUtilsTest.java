@@ -6,6 +6,7 @@ import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import io.jsonwebtoken.security.SignatureException;
+import org.asura.jwt.constant.JwtConst;
 import org.asura.jwt.constant.TokenConst;
 import org.asura.jwt.entity.TokenEntity;
 import org.asura.jwt.utils.JJwtHsUtils;
@@ -16,6 +17,7 @@ import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
 
@@ -107,5 +109,34 @@ class JJwtHsUtilsTest {
 
         assertThatThrownBy(() -> JJwtHsUtils.readJWS(token))
                 .isInstanceOf(JwtException.class);
+    }
+
+    @Test
+    @DisplayName("默认签发带 iat/exp，有效期就是 JwtConst.JWT_TTL——不再签出永不过期的令牌")
+    void defaultSigningWritesExpiration() {
+        Claims claims = JJwtHsUtils.readJWS(JJwtHsUtils.creatJWS(tokenEntity()));
+
+        assertThat(claims.getIssuedAt()).isNotNull();
+        assertThat(claims.getExpiration()).isNotNull();
+        assertThat(claims.getExpiration().getTime() - claims.getIssuedAt().getTime())
+                .isEqualTo(JwtConst.JWT_TTL);
+    }
+
+    @Test
+    @DisplayName("显式传 null ttl 才不写 exp：永不过期必须是明确选择，不是默认行为")
+    void nullTtlSkipsExpiration() {
+        Claims claims = JJwtHsUtils.readJWS(JJwtHsUtils.creatJWS(tokenEntity(), null));
+
+        assertThat(claims.getIssuedAt()).isNotNull();
+        assertThat(claims.getExpiration()).isNull();
+    }
+
+    @Test
+    @DisplayName("自定义 ttl 已过期的令牌解析抛 ExpiredJwtException")
+    void customTtlExpires() {
+        String token = JJwtHsUtils.creatJWS(tokenEntity(), Duration.ofSeconds(-5));
+
+        assertThatThrownBy(() -> JJwtHsUtils.readJWS(token))
+                .isInstanceOf(ExpiredJwtException.class);
     }
 }

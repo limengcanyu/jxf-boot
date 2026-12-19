@@ -19,9 +19,10 @@ JWT 签发与验签的工具库：HS256 对称签名、RS256 非对称签名各�
 | `constant/JwtConst` | `SECRET_KEY`、`JWT_TTL`、`ISSUER`、`TOKEN_EXPIRE_TIME` 等常量 |
 | `constant/TokenConst` | claim 名：`tenant_id` / `company_id` / `user_id` / `login_uuid` |
 | `entity/TokenEntity` | 与上面四个 claim 一一对应的载体（Lombok `@Data @Builder`） |
-| `utils/JJwtHsUtils` | HS256：`creatJWS(Claims)`、`creatJWS(TokenEntity)`、`readJWS(String)` |
-| `utils/JJwtRsaUtils` | RS256：`genRsaKey()`、`getRSAPublicKey/getRSAPrivateKey`、`creatJWS(priKey, entity)`、`readJWS(pubKey, jws)` |
+| `utils/JJwtHsUtils` | HS256：`creatJWS(Claims)`、`creatJWS(TokenEntity[, ttl])`、`readJWS(String)` |
+| `utils/JJwtRsaUtils` | RS256：`genRsaKey([keySize])` 返回公私钥、`getRSAPublicKey/getRSAPrivateKey`、`creatJWS(priKey, entity[, ttl])`、`readJWS(pubKey, jws)` |
 | `utils/JwtUtils` | 老式 jjwt 写法（`createJWT` / `parseJWT`），保留作对照，密钥派生已改为复用 `JJwtHsUtils` |
+| `exception/JwtKeyException` | 密钥材料不可用（空、Base64 非法、不是 RSA 密钥），继承 `IllegalStateException` 而非 `JwtException` |
 
 `JJwtHsUtils` 与 `JJwtRsaUtils` 是新写法（jjwt 0.13 的 `Jwts.SIG.HS256` / `verifyWith(...)`），
 `JwtUtils` 是旧写法（`SignatureAlgorithm.HS256` + `signWith(key, alg)`）。两种都能跑，新代码用前两个。
@@ -35,8 +36,17 @@ JWT 签发与验签的工具库：HS256 对称签名、RS256 非对称签名各�
    `sub` 会被整块替换掉。`JwtUtils.createJWT` 里那行注释讲的就是这件事。
 3. **解析失败不吞异常**。`readJWS` 直接抛 `JwtException`（签名不合法、过期、格式错），
    由调用方决定返回 401 还是 400。返回 `null` 会让调用方漏判，最终变成 NPE 或"匿名用户"。
-4. **RSA 私钥目前写死在 `JJwtRsaUtils` 常量里**。这是 4096 位示例密钥，只为让测试能自洽。
-   生产必须从配置中心或 KMS 取——把它当模板抄，别把写死密钥一起抄走。
+4. **不要在源码里放私钥，也不要给 `SecureRandom` 传固定种子**。早先 `JJwtRsaUtils` 里写死过一份 4096 位示例私钥，
+   `genRsaKey()` 还拿 `SECRET_KEY` 当随机种子——在 SHA1PRNG 这类实现上，同一种子必然产出同一对密钥，
+   于是"代码公开"等于"签发权公开"。现在私钥常量已删除，`genRsaKey()` 用系统熵池生成并把公私钥<b>返回</b>
+   （以前只打 debug 日志，等于拿不到）；密钥从配置中心或 KMS 取。
+5. **不写 `exp` 的令牌等于长期凭证**。早先 `creatJWS(TokenEntity)` 只放四个业务 claim，既无 `iat` 也无 `exp`，
+   而 `JwtConst.JWT_TTL` 在模块里无人引用——常量是摆设、令牌永不过期。现在默认按 `JWT_TTL` 写 `iat/exp`，
+   要永不过期必须显式调 `creatJWS(entity, null)`。
+6. **密钥坏了和令牌坏了不是一回事**。`getRSAPublicKey/getRSAPrivateKey` 以前吞掉异常返回 `null`，
+   调用方一路传到 jjwt 才炸出 "Key may not be null"；鉴权过滤器很容易把它当成"令牌无效"，
+   于是公钥配错变成了所有人静默匿名。现在抛 `JwtKeyException`（`IllegalStateException` 子类）：
+   令牌非法仍是 `JwtException` → 401，密钥不可用是 `JwtKeyException` → 500 + 告警。
 
 另外 `JwtConst.JWT_ID` 是 `UUID.randomUUID()` 在类初始化时算一次，同一进程内恒定、重启就变。
 它只是个示例 jti，不要拿它当分布式唯一 ID（那用 `asura-bom` 里的 cosid）。
@@ -51,23 +61,24 @@ mvn -pl asura-jwt -am install -DskipTests
 java -jar asura-jwt/target/asura-jwt-1.3.0-SNAPSHOT.jar
 ```
 
-### 4.1 纯单元测试（40 条，秒级，不起容器）
+### 4.1 纯单元测试（51 条，秒级，不起容器）
 
 ```bash
 mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage -o
 ```
 
-行覆盖 **92/94 = 97.87%**（分支 2/2）。未覆盖的 2 行是 `JJwtRsaUtils:36-37`——`genRsaKey()`
-里 `KeyPairGenerator.getInstance("RSA")` 的 `NoSuchAlgorithmException` 分支，JDK 一定提供 RSA 实现，
-写出来也只能靠 mock 静态方法骗过去，属于"永远走不到"的防御代码，不测。
+行覆盖 **106/108 = 98.15%**（分支 16/16、方法 26/26、类 7/7）。未覆盖的 2 行是
+`JJwtRsaUtils.generateKeyPair` 里 `NoSuchAlgorithmException` 的 catch——JDK 一定带 RSA 实现，
+这条分支只能靠 mock 静态方法硬造，属于"永远走不到"的防御代码；它是 checked 异常，不写 catch 编译不过。
+其余所有分支（含非 RSA 密钥、空密钥、EC 密钥误用）都已覆盖。
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `JJwtHsUtilsTest` | 6 | `TokenEntity` / `Claims` 往返、篡改抛异常、过期抛 `ExpiredJwtException`、换密钥签的令牌被 `SignatureException` 拒、RS256 令牌送到 HS256 解析器被拒 |
+| `JJwtHsUtilsTest` | 9 | `TokenEntity` / `Claims` 往返、篡改抛异常、过期抛 `ExpiredJwtException`、换密钥签的令牌被 `SignatureException` 拒、RS256 令牌送到 HS256 解析器被拒 |
 | `JJwtHsTest` | 4 | JJWT 原生 HS256：签发后能读 header、篡改失败、换密钥失败、过期抛异常 |
-| `JJwtRsaUtilsTest` | 2 | base64 私钥签发 + 公钥验签后四个字段一致、篡改抛异常 |
-| `JJwtRsaUtilsKeyMaterialTest` | 7 | 非法公钥/私钥时 `getRSAXxxKey` 返回 null 且下游 `readJWS`/`creatJWS` 抛 `IllegalArgumentException`、合法密钥解析出同模数的公私钥、`genRsaKey()` 能生成 4096 位密钥对 |
+| `JJwtRsaUtilsTest` | 5 | base64 私钥签发 + 公钥验签后四个字段一致、篡改抛异常、默认带 iat/exp、显式 null ttl 不写 exp、已过期令牌抛 `ExpiredJwtException` |
+| `JJwtRsaUtilsKeyMaterialTest` | 11 | 非法/空/EC 公钥私钥一律抛 `JwtKeyException` 且消息不含密钥本体、下游 `readJWS`/`creatJWS` 同样抛 `JwtKeyException`、合法密钥解析出同模数公私钥、`genRsaKey(2048)` 可用、两次生成密钥不同、`genRsaKey()` 默认 4096 位、低于 2048 位直接拒绝 |
 | `JJwtRsaTest` | 2 | 现生成的密钥对做私签公验、篡改后验签失败 |
 | `JwtUtilsTest` | 6 | 旧写法往返、过期抛异常、负 ttl 不写 `exp`、ttl=0 即签即过期、密钥派生与 `JJwtHsUtils` 一致（交叉验证） |
 | `JwtConstTest` | 4 | 静态初始化生成合法 UUID 作 jti、`SECRET_KEY` 与 `JWT_SECRET` 同串且 ≥32 字节、时间常量是毫秒且刷新令牌更长寿、私有构造器不可实例化 |
@@ -95,9 +106,9 @@ mvn -pl asura-jwt -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test 
    （`JWT_ID`）；`jjwt` 相关的初始化错误全靠这行才测得出来。
 2. **ttl=0 的令牌永远解析不过**：`createJWT(id, issuer, subject, 0)` 会把 `exp` 写成等于 `iat`，
    解析时直接 `ExpiredJwtException`。要核对 claims 只能从异常对象里 `getClaims()` 取，别指望正常返回。
-3. **`getRSAPublicKey/getRSAPrivateKey` 吞异常返回 null**：传入"合法 Base64 但不是 RSA 密钥"
-   的字符串，方法本身不抛；必须再断言下游 `readJWS`/`creatJWS` 抛 `IllegalArgumentException`，
-   否则就等于在测一个"静默放行"的实现。
+3. **密钥不可用要断言"类型"而不只是"抛了异常"**：传入"合法 Base64 但不是 RSA 密钥"的串，
+   以前方法静默返回 null、下游抛 `IllegalArgumentException`；现在统一抛 `JwtKeyException`。
+   测试要钉住两点——异常类型是 `JwtKeyException`（不是 `JwtException`），且消息里<b>不含</b>密钥原文。
 
 ## 5. 与别的模块的边界
 

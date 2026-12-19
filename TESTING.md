@@ -213,13 +213,25 @@
   `any(Message.class), any(MessageQueueSelector.class), any(Object.class)`；`SendResult` 也没有四参构造器
   （`(SendStatus, msgId, offsetMsgId, MessageQueue, offset)`），漏一个 id 断言会拿到 null；
   ④**消费者 `start()` 在 namesrv 不可达时真会抛**，断言"能看出连的哪个 namesrv"必须遍历整条 cause 链。
-- `asura-jwt`：已整改完成，40 条纯单元（行覆盖 97.87%）+ 2 条集成（无容器，`@SpringBootTest` 真起上下文），
-  可作为**加密/签名工具类**的参考样例。关键点：①常量类里的 `static final` 字面量会被 javac 内联，
+- `asura-jwt`：已整改完成（第二轮，1.3.0），51 条纯单元（行 106/108、分支 16/16、方法 26/26、类 7/7）
+  + 2 条集成（无容器，`@SpringBootTest` 真起上下文），可作为**加密/签名工具类**的参考样例。
+  第一轮铺测试时记录的关键点仍然有效：①常量类里的 `static final` 字面量会被 javac 内联，
   测试"读过"并不会触发静态初始化，覆盖静态块必须碰非编译期常量（`JWT_ID`）；
   ②`ttl=0` 签出的令牌永远解析不过，核对 claims 只能从 `ExpiredJwtException.getClaims()` 里取；
-  ③`getRSAPublicKey/getRSAPrivateKey` 吞异常返回 null，必须再断言下游 `readJWS`/`creatJWS`
-  抛 `IllegalArgumentException`，否则测的是"静默放行"；④安全向的断言值得写：换密钥签的令牌抛
-  `SignatureException`、RS256 令牌送进 HS256 解析器被拒（算法混淆防护）。
+  ③安全向的断言值得写：换密钥签的令牌抛 `SignatureException`、RS256 令牌送进 HS256 解析器被拒（算法混淆防护）。
+  第二轮（覆盖率已满，转语义审计）修的是**密钥与有效期**这三件最要命的事：
+  ①`genRsaKey()` 用 `new SecureRandom(SECRET_KEY.getBytes())` 固定种子——SHA1PRNG 下必得同一对密钥，
+  代码公开即签发权公开；改为无参构造，并把生成的公私钥**返回**（以前只打 debug 日志，等于拿不到），
+  同时删掉源码里写死的那份 4096 位示例私钥、给 `genRsaKey(int)` 加 2048 位下限；
+  ②`creatJWS(TokenEntity)`（HS/RS 两套）只放四个业务 claim，既无 `iat` 也无 `exp`，签出来是永不过期的令牌，
+  而 `JwtConst.JWT_TTL` 全模块无人引用——默认改为写 `iat/exp`，永不过期必须显式传 `null`；
+  ③`getRSAPublicKey/getRSAPrivateKey` 吞异常返回 null，调用方不判空就一路传到 jjwt 炸 "Key may not be null"，
+  鉴权过滤器还会把"公钥配错"当成"令牌无效"静默降级成匿名。新增 `JwtKeyException`（继承 `IllegalStateException`）
+  与之区分：令牌非法仍是 `JwtException` → 401，密钥不可用是 `JwtKeyException` → 500 + 告警；
+  日志与异常消息只留密钥长度与前缀，绝不输出密钥本体（原来私钥会整段进 ERROR 日志）。
+  测试侧新增：默认带 `iat/exp` 且差值等于 `JWT_TTL`（HS/RS 各一条）、`null` ttl 不写 `exp`、
+  已过期抛 `ExpiredJwtException`、空/空白密钥与 EC 密钥误用、两次生成密钥不同、`genRsaKey()` 默认 4096 位、
+  低于 2048 位拒绝；同时清掉 `describe()` 里一条永远走不到的空值分支（死代码只会污染覆盖率）。
 - `asura-common`：已整改完成，`DynamicFieldObjectRespVOTest`（11 条）+ `HttpUtilsTest`（4 条），全绿 0.2 秒，
   可作为**公共库纯函数**的参考样例：`null` 入参、空集合、返回列表可变性、重复键合并规则、编码边界
   （中文、空格、保留字符、`null`）各有一条；库模块不需要 `*IT`，也就没有容器和端口。
