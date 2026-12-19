@@ -5242,6 +5242,36 @@ readiness 端点真的可访问且 UP。首跑是红的（注册后第一次检�
 根地址取 `restTemplate.getRootUri()`（已包含 `/api`）；`-pl` 单模块跑 IT 前要先 `install` `asura-common`，
 否则 `Could not find artifact asura-common:1.3.0-SNAPSHOT`。
 
+### 4.6.48 asura-webflux：一次采样异常就让推送永久停摆，而所有健康检查都是绿的
+
+上一轮把 web 层从零补到 99.40%，这一轮看的是"出问题的时候能不能被发现"。三处都是**运行期静默失效**。
+
+1. **`Flux.interval(...).subscribe(tick -> ...)` 的异常会取消整条订阅**。`subscribe(Consumer)` 用的是
+   `LambdaSubscriber`：下游 `onNext` 抛 `RuntimeException` 时它先 `cancel()` 再 `onError`，而 `onError`
+   没有消费方，只剩一句 `onErrorDropped` 打到日志里。后果是**采样永久停掉**：HTTP 照样 200、actuator 照样 UP、
+   `/api/stats` 照样返回，只有监控图停在某个点。健康检查看不见的故障，比直接报错难查一个数量级。
+   改成每轮独立 `tick()`：内部 try/catch，异常计 `productionFailures` 并 `log.warn`，一轮失败不影响下一轮；
+   interval 自身出错才走第二个参数（`onProducerError`，至少留 ERROR 日志）。
+2. **"静默停摆"没有对外信号**。`/api/stats` 原来只有订阅数、丢弃数、缓冲大小，全是"流还在跑"才有意义的指标。
+   加 `producerAlive`（`Disposable` 是否已 dispose）与 `productionFailures`（失败轮数）：采样循环死掉后，
+   这两个字段是唯一会变的东西。
+3. **`?max=abc` 回的是没有 `code` 的 ProblemDetail**。参数类型不匹配抛 `ServerWebInputException`，
+   WebFlux 默认按 RFC 9457 回 400，body 里只有 `type/title/status/detail`。本模块的错误体约定是
+   "status 给人看、code 给程序分支"，少了 `code` 客户端只能落到未知错误分支。补
+   `@ExceptionHandler(ServerWebInputException.class)` → 400 + `INVALID_ARGUMENT`，原始异常消息不外泄。
+   顺带把 `management.endpoint.health.show-details: always` 改成 `never`——匿名请求不该看到 diskSpace、
+   连接池这类明细，仓库其它模块也一直是 `never`。
+
+测试：`ReadingStreamProducerTest` 5 → 8（单轮异常不杀循环且计数、`producerAlive` 三态、interval 报错只记日志）、
+`StreamControllerTest`（stats 多两个字段）、`ApiExceptionHandlerTest` 3 → 4、`WebfluxPropertiesTest` 3 → 4、
+`RoomProfileTest` 3 → 4、`SensorReadingTest` 5 → 6（这三条补的是 `a == null || a.isBlank()` 里
+"a 为 null"那一侧——上一轮只测了空白串，短路分支一直缺一半）、`StreamApiIT` 9 → 12
+（`?max=abc` 400 + `INVALID_ARGUMENT`、stats 的 `producerAlive`、actuator 不吐组件明细）。
+最终 72 条单元、行 183/184、分支 49/50、方法 79/79、类 19/19，IT 12 条全绿。
+踩坑：`-pl` 单模块跑 IT 前要先 install 上游（`asura-webflux-deps` 是 pom 类型的模块，缺了直接
+`Could not find artifact`）；`StreamApiIT` 用 WebClient 读 SSE 时，把 `max` 写成非数字拿到的是
+`WebClientResponseException.BadRequest`，断言要落在这上面而不是 `catch (Exception)`。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

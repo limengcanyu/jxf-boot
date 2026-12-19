@@ -104,6 +104,8 @@ class StreamControllerTest {
         when(stream.totalSubscriptions()).thenReturn(5L);
         when(stream.closedSubscriptions()).thenReturn(3L);
         when(stream.droppedCount()).thenReturn(7L);
+        when(stream.producerAlive()).thenReturn(true);
+        when(stream.productionFailures()).thenReturn(2L);
 
         var stats = controller.stats();
 
@@ -112,6 +114,9 @@ class StreamControllerTest {
         assertThat(stats.closedSubscriptions()).isEqualTo(3L);
         assertThat(stats.dropped()).isEqualTo(7L);
         assertThat(stats.bufferSize()).isEqualTo(8);
+        // "服务活着但不再出数据"只能靠这两个字段看出来
+        assertThat(stats.producerAlive()).isTrue();
+        assertThat(stats.productionFailures()).isEqualTo(2L);
     }
 
     private static Flux<SensorReading> readings(int count) {

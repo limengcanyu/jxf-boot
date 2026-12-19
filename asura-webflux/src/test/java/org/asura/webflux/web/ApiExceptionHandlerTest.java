@@ -7,6 +7,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.web.server.ServerWebInputException;
 
 /**
  * 错误体是 RFC 9457 结构，客户端靠 {@code status} 与 {@code code} 分支。
@@ -38,6 +39,19 @@ class ApiExceptionHandlerTest {
         assertThat(detail.getTitle()).isEqualTo("请求参数不合法");
         assertThat(detail.getDetail()).contains("温度超出合理范围");
         assertThat(detail.getProperties()).containsEntry("code", "INVALID_ARGUMENT");
+    }
+
+    @Test
+    @DisplayName("参数解析失败（?max=abc）→ 400 + INVALID_ARGUMENT，而不是没有 code 的默认体")
+    void mapsUnreadableInput() {
+        ServerWebInputException error = new ServerWebInputException("Failed to read HTTP message");
+
+        ProblemDetail detail = handler.onUnreadableInput(error);
+
+        assertThat(detail.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(detail.getProperties()).containsEntry("code", "INVALID_ARGUMENT");
+        // 原始异常消息不外泄给调用方
+        assertThat(detail.getDetail()).doesNotContain("Failed to read HTTP message");
     }
 
     @Test

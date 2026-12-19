@@ -54,7 +54,8 @@ public class StreamController {
     @GetMapping("/stats")
     public StreamStatsResponse stats() {
         return new StreamStatsResponse(stream.activeSubscribers(), stream.totalSubscriptions(),
-                stream.closedSubscriptions(), stream.droppedCount(), properties.bufferSize());
+                stream.closedSubscriptions(), stream.droppedCount(), properties.bufferSize(),
+                stream.producerAlive(), stream.productionFailures());
     }
 
     private int resolveLimit(int max) {

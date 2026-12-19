@@ -17,6 +17,13 @@ class SensorReadingTest {
     }
 
     @Test
+    void rejectsNullRoomId() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new SensorReading(null, 20.0, false, 1L))
+                .withMessageContaining("机房编号不能为空");
+    }
+
+    @Test
     void rejectsImpossibleCelsius() {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> new SensorReading("nj-1", 500.0, false, 1L))

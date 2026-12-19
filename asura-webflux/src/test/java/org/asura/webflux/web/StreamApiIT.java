@@ -149,6 +149,40 @@ class StreamApiIT {
     }
 
     @Test
+    void rejectsNonNumericMaxWithCode() {
+        WebClientResponseException.BadRequest error = (WebClientResponseException.BadRequest) org.assertj.core.api.Assertions
+                .catchThrowableOfType(
+                        () -> client.get().uri("/api/rooms/nj-1/stream?max=abc")
+                                .accept(MediaType.TEXT_EVENT_STREAM)
+                                .retrieve()
+                                .bodyToFlux(SensorReadingResponse.class)
+                                .collectList()
+                                .block(TIMEOUT),
+                        WebClientResponseException.BadRequest.class);
+
+        // 默认实现会回一个没有 code 的 RFC 9457 体，客户端按 code 分支就落空了
+        assertThat(error.getResponseBodyAsString()).contains("INVALID_ARGUMENT");
+    }
+
+    @Test
+    void exposesProducerLiveness() {
+        StreamStatsResponse stats = stats();
+
+        assertThat(stats.producerAlive()).isTrue();
+        assertThat(stats.productionFailures()).isZero();
+    }
+
+    @Test
+    void actuatorHealthHidesComponentDetails() {
+        String body = client.get().uri("/actuator/health")
+                .retrieve().bodyToMono(String.class).block(TIMEOUT);
+
+        assertThat(body).contains("\"status\":\"UP\"");
+        // show-details: never —— 匿名请求不该看到磁盘、连接池之类的明细
+        assertThat(body).doesNotContain("components").doesNotContain("diskSpace");
+    }
+
+    @Test
     void countsSubscriptionsAndLeavesNoSubscriberBehind() {
         StreamStatsResponse before = stats();
 

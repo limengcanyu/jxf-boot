@@ -85,8 +85,10 @@ curl -sN "localhost:8130/api/rooms/nj-1/stream?max=3"
 # data: {"roomId":"nj-1","celsius":25.7,"overheating":false,"atEpochMilli":1796815365536}
 # ...
 
-# 运行时统计
+# 运行时统计（producerAlive / productionFailures 是"服务活着但不再出数据"的唯一信号）
 curl -s localhost:8130/api/stats
+# {"activeSubscribers":0,"totalSubscriptions":3,"closedSubscriptions":3,"dropped":0,
+#  "bufferSize":8,"producerAlive":true,"productionFailures":0}
 ```
 
 不传 `max` 时按 `default-max-events`（10）推完即止；传了也受 `max-events-limit`（100）封顶。
@@ -109,6 +111,19 @@ sink.asFlux()
 
 `onBackpressureBuffer` 会向上游无界请求、在自己这层缓冲，所以慢客户端只在自己这层丢数据，
 不影响别人、也不会把内存撑爆。丢弃策略取 `DROP_LATEST`：监控流里最新一条比最老一条有价值。
+
+**采样循环必须自己接住异常，否则一次抖动就永久停摆。** `Flux.interval(...).subscribe(tick -> ...)`
+用的是 `LambdaSubscriber`：`tick` 里抛出的任何 `RuntimeException` 都会让它**取消整条 interval 订阅**。
+结果就是服务仍然 200、actuator 仍然 UP、`/api/stats` 照样有响应，只是再也没有新读数——监控图停在某个点，
+而所有健康检查都是绿的。正确写法是每轮独立 try/catch（一轮失败不影响下一轮），并且**把失败次数暴露出来**：
+
+```java
+.subscribe(tick -> tick(), this::onProducerError);   // interval 自身出错才走第二个参数，至少留 ERROR 日志
+// tick() 内部：catalog.all().forEach(...); 出错 productionFailures.incrementAndGet()
+```
+
+`/api/stats` 里加了 `producerAlive` 与 `productionFailures` 两个字段。没有它们，"静默停摆"和"一切正常"
+在外部看起来完全一样。
 
 **超时必须设在聚合之后、兜底之前。**
 
@@ -158,40 +173,50 @@ Mono.fromCallable(() -> jdbcQuery())            // 懒执行
 **⑤ `default-max-events` 不只是体验问题。** 最初不设上限，`curl` 永远不返回、集成测试没法结束。
 设了之后又踩到"慢客户端测不出丢弃"——因为流在 10 条后就正常结束了，根本没积压。
 
-**⑥ 不要在 WebFlux 模块里加 `asura-webmvc-deps`。** MVC 与 WebFlux 两套自动配置同时存在会打架，
+**⑥ `?max=abc` 回的是没有 `code` 的 ProblemDetail。** 参数类型不对抛 `ServerWebInputException`，
+WebFlux 默认按 RFC 9457 回 400，但 body 里只有 `type/title/status/detail`。本模块的错误体约定是
+"`status` 给人看、`code` 给程序分支"，少了 `code` 客户端就落到"未知错误"分支。补一个
+`@ExceptionHandler(ServerWebInputException.class)` 统一成 `INVALID_ARGUMENT`，原始异常消息不外泄。
+
+**⑦ `LambdaSubscriber` 会把 tick 里的异常变成"取消订阅"。** 见第 5 节"采样循环必须自己接住异常"。
+
+**⑧ `management.endpoint.health.show-details: always` 会向匿名请求吐组件明细。** 本模块原来就写着 `always`，
+`/actuator/health` 直接把 diskSpace、连接池之类的细节公开出去；与仓库其它模块统一成 `never`。
+
+**⑨ 不要在 WebFlux 模块里加 `asura-webmvc-deps`。** MVC 与 WebFlux 两套自动配置同时存在会打架，
 本项目其它 `webmvc` 模块靠那个 pom 带 `starter-web`，`asura-webflux` 只能走 `starter-webflux`。
 
 ## 7. 测试
 
 ```bash
-# 单元 65 条：不启 Spring、不连网络
+# 单元 72 条：不启 Spring、不连网络
 mvn -B -pl asura-webflux -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 9 条：真起 Netty（RANDOM_PORT），全部走真实 HTTP
+# 集成 12 条：真起 Netty（RANDOM_PORT），全部走真实 HTTP
 mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **165/166 = 99.40%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
-唯一未覆盖的是 `ReadingStream` 第 79 行那句 `log.debug`，原因见本节末尾。
+行覆盖 **183/184 = 99.46%**，分支 49/50，方法 79/79，类 19/19（`verify -Pcoverage` 读
+`target/site/jacoco/jacoco.xml`）。唯一未覆盖的是 `ReadingStream` 第 79 行那句 `log.debug`，原因见本节末尾。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `service/RoomAggregatorTest` | 8 | 快机房 LIVE、过热按超出阈值的度数算告警、慢机房降级、超时阈值真的生效、未知机房在订阅前就抛 |
 | `service/ReadingStreamTest` | 6 | 多播到每个订阅者、机房之间互不串流、背压丢尾（20 条 / 缓冲 8 / 丢 12）、活跃订阅计数、停止时 complete、无订阅时 publish 不炸 |
-| `service/ReadingStreamProducerTest` | 5 | `start()` 后每个机房都在推、采样值在基准 ±1.5 且一位小数、`stop()` 真的 dispose、重复 stop 幂等、停机后 publish 无害 |
+| `service/ReadingStreamProducerTest` | 8 | `start()` 后每个机房都在推、采样值在基准 ±1.5 且一位小数、`stop()` 真的 dispose、重复 stop 幂等、停机后 publish 无害、**单轮异常不杀循环且计数**、`producerAlive` 三态、interval 报错只记日志 |
 | `service/DiagnosisServiceTest` | 4 | 阻塞调用跑在 `boundedElastic-*` 而不是 `reactor-http-nio-*`、耗时被 1000ms 截断、未知机房直接抛 |
 | `service/RoomCatalogTest` | 5 | 三个机房的配置、`find` 空结果、`require` 抛 `RoomNotFoundException`、`all()` 排序 |
 | `web/RoomControllerTest` | 7 | `degradedExpected` 由「机房下游耗时 vs 全局超时」算出、单机房详情、聚合结果与配置表名称合并、降级 source 不被改写成 LIVE、诊断映射 |
 | `web/StreamControllerTest` | 6 | SSE 帧带 `id`/`event`、`max=0` 取默认 10、`max` 超限截到 100、正常 `max`、未知机房在订阅前拒掉、stats 计数 |
-| `web/ApiExceptionHandlerTest` | 3 | 404 + `ROOM_NOT_FOUND`、400 + `INVALID_ARGUMENT`、两个码不同 |
+| `web/ApiExceptionHandlerTest` | 4 | 404 + `ROOM_NOT_FOUND`、400 + `INVALID_ARGUMENT`、`ServerWebInputException` → 400 + `INVALID_ARGUMENT`（不外泄原始消息）、两个码不同 |
 | `web/dto/ResponseMappingTest` | 4 | 四个 DTO 的 `of` 逐字段对应（每个字段值互不相同，错位立刻暴露） |
-| `config/WebfluxPropertiesTest` | 3 | 三个正数校验与 max-events 关系 |
-| `domain/*Test` | 10 | 机房/采样/聚合结果三条记录的校验与降级判定 |
+| `config/WebfluxPropertiesTest` | 4 | 三个正数校验、`default-max-events` 非正、max-events 上下限关系 |
+| `domain/*Test` | 12 | 机房/采样/聚合结果三条记录的校验（含 `null` 与空白两条分支）与降级判定 |
 | `AsuraWebfluxApplicationTest` | 4 | 两个注解、构造器无副作用、`main` 委托 `SpringApplication.run` |
 
 | 集成测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `StreamApiIT` | 9 | 真 HTTP 拉 SSE、默认与上限条数、未知机房 404、机房列表、LIVE 与 DEGRADED 两条摘要、诊断落在弹性线程、订阅计数归零 |
+| `StreamApiIT` | 12 | 真 HTTP 拉 SSE、默认与上限条数、未知机房 404、机房列表、LIVE 与 DEGRADED 两条摘要、诊断落在弹性线程、订阅计数归零、`?max=abc` 400 + `INVALID_ARGUMENT`、stats 的 `producerAlive`、actuator 不吐组件明细 |
 
 三个值得复用的手法：
 
@@ -208,6 +233,9 @@ mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
   断言跑在测试线程上；用 `ArrayList` 会在"测试正在遍历、生产者正在 add"时抛
   `ConcurrentModificationException`——只跟时序有关，本机不复现、CI 上偶发。
   另外断言前先 `stop()`：数据还在变的时候，任何"条数/内容"的结论都不成立。
+- **`producerAlive` 与 `productionFailures` 才是"停摆"的观测点**：采样循环被异常杀掉后，HTTP、actuator、
+  `/api/stats` 全都正常，只有这两个字段会变。测试里用 Mockito 让 `catalog.all()` 第一轮抛异常、之后正常，
+  `awaitUntil` 收到数据即证明 interval 没被取消。
 - **`ReadingStream:79` 的 `log.debug` 分支构造不出来**。sink 是
   `multicast().directBestEffort()`：没有订阅者时 `tryEmitNext` 返回 `FAIL_ZERO_SUBSCRIBER`
   （代码里显式排除了），而 `FAIL_OVERFLOW` / `FAIL_TERMINATED` / `FAIL_CANCELLED`

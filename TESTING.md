@@ -1139,8 +1139,8 @@
   **验证命令是 `mvn -pl <module> verify -Pintegration`**，不要因为 `mvn test` 是绿的就以为改对了。
   口径已固化成 `scripts/check-empty-tests.sh --strict`（判据是"`@Test` 方法体里除注释外没有任何语句"，
   不看方法名），随 `verify` 自动执行；反向验证过：临时放回一个空 `contextLoads` 立刻红。
-- `asura-webflux`：已整改完成，可作为"响应式/背压"场景的参考样例。65 条单元（行覆盖 165/166 = 99.40%，
-  剩 1 行是构造不出来的 `log.debug` 分支）+ 9 条 `StreamApiIT`（无容器，真起 Netty + `RANDOM_PORT`）。三个值得复用的手法：①**测背压要能"只请求 n 条然后停住"**，
+- `asura-webflux`：已整改完成（两轮），可作为"响应式/背压"场景的参考样例。72 条单元（行覆盖 183/184 = 99.46%，
+  分支 49/50，方法 79/79，剩 1 行是构造不出来的 `log.debug` 分支）+ 12 条 `StreamApiIT`（无容器，真起 Netty + `RANDOM_PORT`）。三个值得复用的手法：①**测背压要能"只请求 n 条然后停住"**，
   reactor-test 3.8 之后没有 `AssertSubscriber` 了，`BaseSubscriber.request(long)` 又是 `protected`，
   自己包一个 `RecordingSubscriber`（`requestMore(n)`）即可——`StepVerifier` 做不了这件事；零请求推 20 条、
   缓冲 8，断言 `dropped == 12`，再 `requestMore(1)` 断言拿到最早那条，才能证明丢的是尾巴不是开头；
@@ -1155,6 +1155,14 @@
   构造不出来**：无订阅者时 `tryEmitNext` 返回 `FAIL_ZERO_SUBSCRIBER`（代码显式排除），
   `FAIL_OVERFLOW/FAIL_TERMINATED/FAIL_CANCELLED` 这个 sink 类型产生不了，停机后 publish 也仍是
   `FAIL_ZERO_SUBSCRIBER`。想覆盖只能反射塞 mock sink，等于测 mock，收益为负——这类行靠代码复核而不是硬凑用例。
+  第二轮（语义审计）补的三个缺陷：①`Flux.interval(...).subscribe(tick -> ...)` 的 `LambdaSubscriber`
+  遇到 tick 内异常会**取消整条订阅**——一次抖动采样永久停摆，而 HTTP 全 200、actuator 全 UP；
+  改成每轮 try/catch + `productionFailures` 计数，并把 `producerAlive`/`productionFailures` 加进 `/api/stats`
+  （"静默停摆"唯一的外部信号）；②`?max=abc` 抛 `ServerWebInputException`，WebFlux 默认回没有 `code` 的
+  RFC 9457 体，客户端按 code 分支会落空 → 补 handler 统一成 `INVALID_ARGUMENT`；
+  ③`management.endpoint.health.show-details: always` 向匿名请求吐组件明细 → 改 `never`。
+  测"循环没被杀掉"的手法：Mockito 让 `catalog.all()` 第一轮抛异常、之后返回正常列表，`awaitUntil` 收到数据
+  即证明 interval 还在跑。
 
 - `asura-redis-reactive`：已整改完成，可作为"响应式客户端 + 共享容器"的参考样例。71 条单元 + 14 条 `SessionApiIT`
   （继承 `asura-test` 的 `AbstractRedisIntegrationTest`，`redis:7-alpine` 容器是 JVM 级单例）。三个值得复用的手法：

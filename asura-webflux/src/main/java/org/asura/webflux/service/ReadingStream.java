@@ -46,6 +46,7 @@ public class ReadingStream {
     private final AtomicLong subscriptions = new AtomicLong();
     private final AtomicLong closed = new AtomicLong();
     private final AtomicInteger activeSubscribers = new AtomicInteger();
+    private final AtomicLong productionFailures = new AtomicLong();
 
     private volatile Disposable producer;
 
@@ -96,11 +97,48 @@ public class ReadingStream {
         return activeSubscribers.get();
     }
 
+    /** 采样循环是否还在跑。{@code false} 表示服务还活着但已经不再产生新读数。 */
+    public boolean producerAlive() {
+        Disposable current = producer;
+        return current != null && !current.isDisposed();
+    }
+
+    /** 单轮采样失败次数。失败被吞掉是为了让循环活着，所以必须能被看到。 */
+    public long productionFailures() {
+        return productionFailures.get();
+    }
+
     /** 启动生产循环。@PostConstruct 里调，测试里不调，靠 publish 手工驱动。 */
     @PostConstruct
     void start() {
         producer = Flux.interval(Duration.ofMillis(properties.intervalMillis()))
-                .subscribe(tick -> catalog.all().forEach(profile -> publish(sample(profile))));
+                // 隔一层 tick()：LambdaSubscriber 遇到异常会取消整条 interval 订阅，
+                // 于是一次抖动（下游超时、序列化失败）就让采样永久停掉，而服务仍然健康、
+                // /api/stats 也照样返回 200——这种"静默停摆"比直接报错难查得多
+                .subscribe(tick -> tick(), this::onProducerError);
+    }
+
+    /**
+     * interval 本身出错才会走到这里。{@link #tick()} 已经吞掉了业务异常，所以这条路径是防御性的；
+     * 真发生时至少要有 ERROR 日志，而不是让 Reactor 吐一句 onErrorDropped 就结束。
+     */
+    void onProducerError(Throwable error) {
+        log.error("采样循环终止，不再产生新读数", error);
+    }
+
+    /**
+     * 单轮采样：一个机房出错不影响同一轮其它机房，也不影响下一轮。
+     *
+     * <p>失败计数走 {@link #productionFailures()} 并被 {@code /api/stats} 暴露，
+     * 否则"吞掉异常"就等于"把问题藏起来"。</p>
+     */
+    void tick() {
+        try {
+            catalog.all().forEach(profile -> publish(sample(profile)));
+        } catch (RuntimeException error) {
+            productionFailures.incrementAndGet();
+            log.warn("本轮采样失败，跳过: {}", error.toString());
+        }
     }
 
     @PreDestroy

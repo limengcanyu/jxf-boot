@@ -2,7 +2,10 @@ package org.asura.webflux.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import java.util.List;
 import java.util.function.BooleanSupplier;
 import org.asura.webflux.config.WebfluxProperties;
 import org.asura.webflux.domain.RoomProfile;
@@ -82,6 +85,47 @@ class ReadingStreamProducerTest {
         assertThat(subscriber.values()).hasSize(afterStop);
         assertThat(subscriber.completed()).isTrue();
         assertThat(stream.activeSubscribers()).isZero();
+    }
+
+    @Test
+    @DisplayName("某一轮采样抛异常不会杀掉循环：下一轮照常推，失败次数被记下来")
+    void survivesFailingTick() {
+        RoomCatalog flaky = mock(RoomCatalog.class);
+        when(flaky.all())
+                .thenThrow(new IllegalStateException("下游抖动"))
+                .thenReturn(List.of(catalog.require("nj-1")));
+        ReadingStream resilient = new ReadingStream(properties, flaky);
+
+        RecordingSubscriber<SensorReading> subscriber =
+                resilient.readings("nj-1").subscribeWith(new RecordingSubscriber<>(100));
+        resilient.start();
+        awaitUntil(() -> !subscriber.values().isEmpty());
+        resilient.stop();
+
+        // 第一轮抛异常、之后正常：能收到数据就证明 interval 没被取消
+        assertThat(subscriber.values()).isNotEmpty();
+        assertThat(resilient.productionFailures()).isGreaterThanOrEqualTo(1L);
+        assertThat(resilient.producerAlive()).isFalse();
+    }
+
+    @Test
+    @DisplayName("producerAlive：启动前 false、启动后 true、stop 后 false")
+    void reportsProducerLiveness() {
+        assertThat(stream.producerAlive()).isFalse();
+
+        stream.start();
+        assertThat(stream.producerAlive()).isTrue();
+        assertThat(stream.productionFailures()).isZero();
+
+        stream.stop();
+        assertThat(stream.producerAlive()).isFalse();
+    }
+
+    @Test
+    @DisplayName("interval 自己报错时只记 ERROR 日志，不把异常抛给调用方")
+    void handlesProducerError() {
+        assertThatCode(() -> stream.onProducerError(new IllegalStateException("interval 挂了")))
+                .doesNotThrowAnyException();
     }
 
     @Test

@@ -32,6 +32,16 @@ class WebfluxPropertiesTest {
     }
 
     @Test
+    void rejectsNonPositiveDefaultMaxEvents() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new WebfluxProperties(100, 8, 200, 0, 100))
+                .withMessageContaining("max-events 配置不合法");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new WebfluxProperties(100, 8, 200, -1, 100))
+                .withMessageContaining("max-events 配置不合法");
+    }
+
+    @Test
     void rejectsLimitBelowDefault() {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> new WebfluxProperties(100, 8, 200, 50, 10))

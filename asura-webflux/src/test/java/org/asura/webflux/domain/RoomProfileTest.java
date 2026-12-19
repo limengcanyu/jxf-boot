@@ -18,6 +18,17 @@ class RoomProfileTest {
     }
 
     @Test
+    void rejectsNullFields() {
+        // null 走的是 || 的短路那一侧，与空白串是两条不同的分支
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new RoomProfile(null, "机房", 28.0, 24.0, 10))
+                .withMessageContaining("机房编号不能为空");
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new RoomProfile("nj-1", null, 28.0, 24.0, 10))
+                .withMessageContaining("机房名称不能为空");
+    }
+
+    @Test
     void rejectsNegativeLatency() {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> new RoomProfile("nj-1", "机房", 28.0, 24.0, -1))
