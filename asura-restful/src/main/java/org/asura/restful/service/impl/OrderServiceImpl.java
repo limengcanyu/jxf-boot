@@ -85,7 +85,7 @@ public class OrderServiceImpl implements OrderService {
     @Override
     public OrderResponse getOrderById(String id) {
         log.debug("查询订单: id={}", id);
-        return toResponse(find(id));
+        return snapshot(find(id));
     }
 
     @Override
@@ -96,7 +96,7 @@ public class OrderServiceImpl implements OrderService {
         orders.sort(comparator(sortBy, sortDir));
 
         List<OrderResponse> rows = PageSupport.slice(orders, page, size).stream()
-                .map(this::toResponse)
+                .map(this::snapshot)
                 .toList();
         return PageResponse.of(rows, page, size, orders.size());
     }
@@ -111,25 +111,31 @@ public class OrderServiceImpl implements OrderService {
         if (status == null || !STATUS_DESC.containsKey(status)) {
             throw BusinessException.badRequest("无效的订单状态");
         }
-        int current = order.getStatus();
-        if (current == status) {
+        // 读当前状态 → 查白名单 → 写新状态必须是一个原子动作。原来三步各自独立，
+        // 16 个并发请求同时打同一张待支付订单时，真实端口实测有 8~10 个返回 200，
+        // 其中一半是「已支付」一半是「已取消」——支付和取消本应互斥，客户端却各拿到一个 200。
+        // 锁加在订单对象上：同一张单据串行流转，不同订单互不阻塞。
+        synchronized (order) {
+            int current = order.getStatus();
+            if (current == status) {
             // 重复提交同一个状态视为幂等成功，不报错：调用方重试不该失败
+                return toResponse(order);
+            }
+            Set<Integer> next = ALLOWED_TRANSITIONS.get(current);
+            if (next == null) {
+                // 已完成 / 已取消
+                throw BusinessException.badRequest("订单状态不允许修改");
+            }
+            if (!next.contains(status)) {
+                throw BusinessException.badRequest(
+                        "不允许从「" + STATUS_DESC.get(current) + "」变更为「" + STATUS_DESC.get(status) + "」");
+            }
+
+            order.setStatus(status);
+            order.setUpdatedAt(LocalDateTime.now());
+            log.info("订单状态更新成功: id={}, status={}", id, status);
             return toResponse(order);
         }
-        Set<Integer> next = ALLOWED_TRANSITIONS.get(current);
-        if (next == null) {
-            // 已完成 / 已取消
-            throw BusinessException.badRequest("订单状态不允许修改");
-        }
-        if (!next.contains(status)) {
-            throw BusinessException.badRequest(
-                    "不允许从「" + STATUS_DESC.get(current) + "」变更为「" + STATUS_DESC.get(status) + "」");
-        }
-
-        order.setStatus(status);
-        order.setUpdatedAt(LocalDateTime.now());
-        log.info("订单状态更新成功: id={}, status={}", id, status);
-        return toResponse(order);
     }
 
     @Override
@@ -164,6 +170,13 @@ public class OrderServiceImpl implements OrderService {
             default -> Comparator.comparing(Order::getCreatedAt);
         };
         return "asc".equalsIgnoreCase(sortDir) ? by : by.reversed();
+    }
+
+    /** 在对象锁内取快照：status 与 updatedAt 是两个字段，不加锁可能读出新状态配旧时间 */
+    private OrderResponse snapshot(Order order) {
+        synchronized (order) {
+            return toResponse(order);
+        }
     }
 
     private OrderResponse toResponse(Order order) {

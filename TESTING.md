@@ -731,7 +731,9 @@
   "`#{}` 是数据、`${}` 是语法"这件事只有连真库才证得出来；②整改前 pom 里没有 `mysql-connector-j`/`p6spy`，
   而配置写的是 `P6SpyDriver` + `jdbc:p6spy:mysql://`，应用根本起不来；③建表脚本缺 `password` 列而 mapper 却 select 它，
   运行时报 Unknown column——这类"列不齐"只有真库执行才会暴露。
-- `asura-restful`：已整改完成（两轮），91 条纯单元（行覆盖 396/396 = 100%，分支 112/112，指令 1909/1909，方法 101/101）+ 11 条集成（无容器，`RANDOM_PORT` + 真实 HTTP）。
+- `asura-restful`：已整改完成（三轮），95 条纯单元（行覆盖 408/408 = 100%，分支 116/116，指令 1953/1953，方法 103/103）+ 11 条集成（无容器，`RANDOM_PORT` + 真实 HTTP）。
+  第三轮盯的是并发语义：`updateUser` 多字段更新的原子性、`createUser` 查重与写入的原子性、`updateOrder` 状态机"读-判-写"的原子性。
+  并发测试的写法可作参考：`CountDownLatch` 放闸 + 固定线程池，断言写成"不变量"（同名只能成功一次、最终已支付时不得有取消成功），而不是断言某一次的具体结果。
   `FileUploadControllerTest` 用 `@TempDir` + `MockMultipartFile`，可作为"文件 IO 与文件名安全测试"的参考样例，
   `AsuraRestfulIT`(9) 集成。可作**"用例之间不许有顺序依赖"**的参考样例：
   整改前两个 controller 测试用 `@TestMethodOrder` + `static String createdUserId` 串成一条链，

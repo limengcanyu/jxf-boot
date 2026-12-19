@@ -176,7 +176,7 @@ pom 里删掉 `knife4j-openapi3-jakarta-spring-boot-starter`，改成 `springdoc
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-restful -am test                 # 91 条单元
+mvn -B -pl asura-restful -am test                 # 95 条单元
 mvn -B -pl asura-restful -am verify -Pintegration # + 11 条集成
 ```
 
@@ -186,8 +186,8 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 11 条集成
 | `PageResponseTest` | 3 | 页数向上取整、`size<=0` 回 0 页、字段透传 |
 | `UserControllerTest` | 12 | 创建/查/改/删、用户名重复、邮箱重复、字段级校验、越界分页、用户名改 1 字符被拒、状态 99 被拒 |
 | `OrderControllerTest` | 11 | 创建、20 单订单号不重复、金额为 0 被拒、备注 201 字被拒、越界分页、size>100 被拒、状态流转、非法状态、删除 |
-| `UserServiceImplTest` | 8 | 改用户名/邮箱的唯一性复查（含"改成自己原来的值"）、四列排序 × 两方向、SHA-256 拿不到时转 500 |
-| `OrderServiceImplTest` | 13 | 状态机 0→1→2→3、终态/跳级/回退/发货后取消被拒、同状态幂等、`status=null`、非法状态、排序白名单、订单号跨天归零、删除后列表为空 |
+| `UserServiceImplTest` | 11 | 改用户名/邮箱的唯一性复查（含"改成自己原来的值"）、四列排序 × 两方向、SHA-256 拿不到时转 500、更新被拒时一个字段都不改、并发注册同名只成功一次、并发改同一用户响应与存储一致 |
+| `OrderServiceImplTest` | 14 | 状态机 0→1→2→3、终态/跳级/回退/发货后取消被拒、同状态幂等、`status=null`、非法状态、排序白名单、订单号跨天归零、删除后列表为空、并发打同一单不出现"取消后又变已支付" |
 | `GlobalExceptionHandlerTest` | 14 | 十一个 handler 分支：业务码映射与 999 回落、字段/类级校验错误归集与同字段合并、`HandlerMethodValidationException`（含无名参数与跨参数约束）、约束违反、缺参与类型不匹配、坏 JSON、404/405/415、兜底 500 |
 | `BusinessExceptionTest` | 2 | 四个工厂的码值、带 cause 的构造器 |
 | `FileUploadControllerTest` | 12 | 文件名清洗（穿越、Windows 路径、控制字符、`.`/`..`）、落盘、空文件、多文件 207、磁盘失败、空/null 数组、落盘路径越界被拒 |
@@ -198,7 +198,7 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 11 条集成
 
 两个 controller 测试**不再用 `@TestMethodOrder` + `static` 字段**：整改前靠 `static String createdUserId` 把 7 条用例串成一条链，单跑第 2 条直接 404，而第 6 条还把 `HTTP 200 + body code 204` 这个矛盾行为写进了断言。现在每条用例 `@BeforeEach` 自建独享数据（用户名带 UUID 后缀避开唯一约束），顺序随意。
 
-行覆盖 396/396 = 100%，分支 112/112，指令 1909/1909，方法 101/101，类 18/18。第一轮补测时改了四处主代码，第二轮又改了四处，都是"测试逼出来的小缺陷"：
+行覆盖 408/408 = 100%，分支 116/116，指令 1953/1953，方法 103/103，类 18/18。第一轮补测时改了四处主代码，第二轮又改了四处，第三轮（并发语义）改了三处，都是"测试逼出来的小缺陷"：
 
 1. `GlobalExceptionHandler.handleNoResource` 原来直接 `"接口不存在: /" + getResourcePath()`。手工构造的异常（或换 Spring 版本）路径自带前导斜杠时会拼成 `//nope`；改成先砍掉所有前导斜杠再补一个，`null` 也不 NPE。
 2. `FileUploadController.safeName` 里 `name.isBlank()` 是死判断——入口已排除全空白，替换只会产出下划线，`trim()` 后不可能为空；删掉后只剩 `.` / `..` 两个真正需要挡的名字。
@@ -212,6 +212,26 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 11 条集成
 7. `GlobalExceptionHandler` 补 `HandlerMethodValidationException` 分支：`GET /users?page=0` 原来落到 `Exception` 兜底变 500。
 8. 校验错误改为按字段合并消息（`; ` 连接），不再后一条盖前一条。
 
+第三轮（并发语义审计）改了三处：
+
+9. `UserServiceImpl.updateUser` 改成"先把所有校验跑完，再统一赋值"，整段放进 `synchronized (user)`。
+   原来是改一个字段、查下一个字段：请求 `{username: alice2, email: 别人在用的}` 会返回 400「邮箱已被注册」，
+   但用户名**已经被改掉了**——客户端以为整单失败，实际数据改了一半。真实端口复验：整改前 400 之后
+   `GET` 到 `username=alice2`，整改后仍是 `alice`。
+10. `UserServiceImpl.createUser` 把"查重 + 落库"合成一个 `synchronized (userStorage)` 临界区。
+    原来是锁外查重、锁外 `put`，64 线程同时注册同一个用户名实测**全部成功**（第二次之后的查重都发生在
+    别人 `put` 之前），用户名唯一性等于没做。
+11. `OrderServiceImpl.updateOrder` 把"读当前状态 → 查转移白名单 → 写新状态"放进 `synchronized (order)`。
+    三步各自独立时，两个线程可以同时读到 `0`，一个写 `1`、一个写 `-1`，支付与取消各拿到一个 200。
+    锁加在订单对象上：同一张单据串行流转，不同订单互不阻塞。
+    另外 `getUserById` / `getOrderById` / 两个列表映射都改成锁内取快照（`snapshot(...)`），
+    避免读到"新状态配旧时间"这种半更新组合。
+
+第 11 条的证据强度要如实说明：内存实现下竞态窗口只有几十纳秒，30 轮 × 16 并发在真实端口**没有**复现出
+"最终已支付、取消也返回 200"的非法组合；单元测试在旧代码上也不一定变红。它是按"读-判-写必须原子"
+的语义缺陷修的，测试以语义不变量的形式守着（`concurrentStatusUpdatesDoNotResurrectCancelledOrder`）。
+第 9、10 条则是硬证据：第 9 条旧代码下单元测试必红、真实端口可直接观察，第 10 条旧代码下 64 线程全部注册成功。
+
 ## 8. 踩过的坑
 
 - **`Math.max(0, fromIndex)` 只夹了一半**：上界不夹，`subList(9980, 0)` 直接抛异常。
@@ -223,6 +243,9 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 11 条集成
 - **`ResponseEntity.ok(ApiResponse.noContent())`**：HTTP 200 + body 204，前端两套判断都会错。
 - **`Map.of()` 的 `containsKey(null)` 抛 NPE**：不可变集合不做 null 判断，`?status=` 空串正好喂进来。
 - **`@RequestParam` 约束失败抛 `HandlerMethodValidationException`**：不接住就是 500；Framework 7 还把这个异常的结果拆成参数级 + 跨参数两组。
+- **"先查后写"在并发下不是唯一性**：锁外 `existsByUsername` + 锁外 `put`，64 个线程能全部注册成功。
+- **多字段更新不是原子操作**：改一个字段查下一个字段，后一个字段校验失败时前一个已经落库，客户端收到 400 但数据改了一半。
+- **状态机的"读-判-写"三步必须同锁**：分开写时两个线程能同时读到旧状态、各自通过白名单，支付和取消都能成功。
 - **`TestRestTemplate` 不支持 PATCH**：默认 `SimpleClientHttpRequestFactory` 会报无效方法，IT 里改用 JDK `HttpClient`，根地址从 `restTemplate.getRootUri()` 取（已含 context-path）。
 - **`TestRestTemplate` 用 `String` 当 body 会发 `text/plain`**：`@RequestBody` 拿不到，返回 415。要自己塞 `HttpHeaders`。
 - **Boot 4 的 `TestRestTemplate` 在 `org.springframework.boot.resttestclient`**：需引 `spring-boot-resttestclient` + `spring-boot-restclient`，并加 `@AutoConfigureTestRestTemplate`。

@@ -35,13 +35,6 @@ public class UserServiceImpl implements UserService {
     public UserResponse createUser(UserCreateRequest request) {
         log.info("创建用户: username={}, email={}", request.getUsername(), request.getEmail());
 
-        if (existsByUsername(request.getUsername(), null)) {
-            throw BusinessException.badRequest("用户名已存在");
-        }
-        if (existsByEmail(request.getEmail(), null)) {
-            throw BusinessException.badRequest("邮箱已被注册");
-        }
-
         LocalDateTime now = LocalDateTime.now();
         User user = User.builder()
                 .id(UUID.randomUUID().toString())
@@ -55,7 +48,18 @@ public class UserServiceImpl implements UserService {
                 .updatedAt(now)
                 .build();
 
-        userStorage.put(user.getId(), user);
+        // 查重与写入必须在同一个临界区：分成两步的话，两个并发注册请求可以都通过查重，
+        // 各自写入不同的 id、同一个用户名，唯一性等于没做。锁的是 map 本身，
+        // 同一时刻只允许一个创建者走完"查重 + 落库"。
+        synchronized (userStorage) {
+            if (existsByUsername(user.getUsername(), null)) {
+                throw BusinessException.badRequest("用户名已存在");
+            }
+            if (existsByEmail(user.getEmail(), null)) {
+                throw BusinessException.badRequest("邮箱已被注册");
+            }
+            userStorage.put(user.getId(), user);
+        }
         log.info("用户创建成功: id={}", user.getId());
         return toResponse(user);
     }
@@ -63,7 +67,7 @@ public class UserServiceImpl implements UserService {
     @Override
     public UserResponse getUserById(String id) {
         log.debug("查询用户: id={}", id);
-        return toResponse(find(id));
+        return snapshot(find(id));
     }
 
     @Override
@@ -74,7 +78,7 @@ public class UserServiceImpl implements UserService {
         users.sort(comparator(sortBy, sortDir));
 
         List<UserResponse> rows = PageSupport.slice(users, page, size).stream()
-                .map(this::toResponse)
+                .map(this::snapshot)
                 .toList();
         return PageResponse.of(rows, page, size, users.size());
     }
@@ -84,34 +88,47 @@ public class UserServiceImpl implements UserService {
         log.info("更新用户: id={}", id);
         User user = find(id);
 
-        if (request.getUsername() != null && !request.getUsername().equals(user.getUsername())) {
-            if (existsByUsername(request.getUsername(), id)) {
+        // 两件事都靠这把锁：
+        // 1. 原子性——原来是"改一个字段、查下一个字段"，请求 {username: alice2, email: 别人在用}
+        //    会在返回 400「邮箱已被注册」的同时把用户名改掉，客户端以为整单失败；
+        // 2. 互斥——两个并发更新都基于同一份旧值判断唯一性，可以各自把用户名改成两个不同的
+        //    值，其中一个用户名的唯一性检查形同虚设。
+        // 所以先在锁内把所有校验跑完，全部通过后再统一赋值。
+        synchronized (user) {
+            String newUsername = request.getUsername();
+            String newEmail = request.getEmail();
+            if (newUsername != null && !newUsername.equals(user.getUsername())
+                    && existsByUsername(newUsername, id)) {
                 throw BusinessException.badRequest("用户名已存在");
             }
-            user.setUsername(request.getUsername());
-        }
-        if (request.getEmail() != null && !request.getEmail().equals(user.getEmail())) {
-            if (existsByEmail(request.getEmail(), id)) {
+            if (newEmail != null && !newEmail.equals(user.getEmail())
+                    && existsByEmail(newEmail, id)) {
                 throw BusinessException.badRequest("邮箱已被注册");
             }
-            user.setEmail(request.getEmail());
-        }
-        if (request.getPhone() != null) {
-            user.setPhone(request.getPhone());
-        }
-        if (request.getPassword() != null) {
-            user.setPassword(hashPassword(request.getPassword()));
-        }
-        if (request.getNickname() != null) {
-            user.setNickname(request.getNickname());
-        }
-        if (request.getStatus() != null) {
-            user.setStatus(request.getStatus());
-        }
 
-        user.setUpdatedAt(LocalDateTime.now());
-        log.info("用户更新成功: id={}", id);
-        return toResponse(user);
+            if (newUsername != null) {
+                user.setUsername(newUsername);
+            }
+            if (newEmail != null) {
+                user.setEmail(newEmail);
+            }
+            if (request.getPhone() != null) {
+                user.setPhone(request.getPhone());
+            }
+            if (request.getPassword() != null) {
+                user.setPassword(hashPassword(request.getPassword()));
+            }
+            if (request.getNickname() != null) {
+                user.setNickname(request.getNickname());
+            }
+            if (request.getStatus() != null) {
+                user.setStatus(request.getStatus());
+            }
+
+            user.setUpdatedAt(LocalDateTime.now());
+            log.info("用户更新成功: id={}", id);
+            return toResponse(user);
+        }
     }
 
     @Override
@@ -157,6 +174,13 @@ public class UserServiceImpl implements UserService {
             default -> Comparator.comparing(User::getCreatedAt);
         };
         return "asc".equalsIgnoreCase(sortDir) ? by : by.reversed();
+    }
+
+    /** 在对象锁内取快照：字段是逐个 set 的，不加锁可能读到"改了一半"的组合 */
+    private UserResponse snapshot(User user) {
+        synchronized (user) {
+            return toResponse(user);
+        }
     }
 
     private UserResponse toResponse(User user) {

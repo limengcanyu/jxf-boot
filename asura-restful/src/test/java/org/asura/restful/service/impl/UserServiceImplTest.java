@@ -6,7 +6,13 @@ import static org.mockito.Mockito.mockStatic;
 
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.asura.restful.dto.request.UserCreateRequest;
 import org.asura.restful.dto.request.UserUpdateRequest;
 import org.asura.restful.dto.response.UserResponse;
@@ -155,6 +161,115 @@ class UserServiceImplTest {
             assertThat(thrown).hasMessage("密码加密失败");
             assertThat(thrown.getCode()).isEqualTo(500);
         }
+    }
+
+    @Test
+    @DisplayName("更新被拒时一个字段都不能改：邮箱撞车不该顺带把用户名改掉")
+    void rejectedUpdateLeavesUserUntouched() {
+        UserResponse alice = create("alice", "alice@example.com");
+        create("bob", "bob@example.com");
+
+        assertThatThrownBy(() -> service.updateUser(alice.id(), UserUpdateRequest.builder()
+                .username("alice2")
+                .email("bob@example.com")
+                .build()))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("邮箱已被注册");
+
+        UserResponse after = service.getUserById(alice.id());
+        assertThat(after.username()).isEqualTo("alice");
+        assertThat(after.email()).isEqualTo("alice@example.com");
+    }
+
+    @Test
+    @DisplayName("并发注册同一个用户名只有一个成功，其余都是「用户名已存在」")
+    void concurrentCreateKeepsUsernameUnique() throws Exception {
+        // 多轮 + 大并发：旧实现是锁外查重、锁外 put，两个请求可以同时查到"没人用"，
+        // 于是同一个用户名被两次注册成功。单轮 16 线程窗口太窄打不中，
+        // 这里 10 轮 × 64 线程，让线程在信号量放倒后尽量同时进入查重。
+        int rounds = 10;
+        int threads = 64;
+        List<String> violations = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            for (int round = 0; round < rounds; round++) {
+                String username = "sameuser" + round;
+                String email = "same" + round + "@example.com";
+                CountDownLatch start = new CountDownLatch(1);
+                CountDownLatch done = new CountDownLatch(threads);
+                AtomicInteger success = new AtomicInteger();
+                for (int i = 0; i < threads; i++) {
+                    pool.execute(() -> {
+                        try {
+                            start.await();
+                            service.createUser(UserCreateRequest.builder()
+                                    .username(username)
+                                    .email(email)
+                                    .password("password123")
+                                    .build());
+                            success.incrementAndGet();
+                        } catch (BusinessException ignored) {
+                            // 预期：唯一性冲突
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        } finally {
+                            done.countDown();
+                        }
+                    });
+                }
+                start.countDown();
+                assertThat(done.await(20, TimeUnit.SECONDS)).isTrue();
+                if (success.get() != 1) {
+                    violations.add(username + " 成功 " + success.get() + " 次");
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(violations).as("同一个用户名被注册成功多次，说明查重与写入不是原子的").isEmpty();
+    }
+
+    @Test
+    @DisplayName("并发改同一个用户的用户名，只有一个生效，响应与存储一致")
+    void concurrentUpdateKeepsSingleWinner() throws Exception {
+        UserResponse target = create("carol", "carol@example.com");
+        int threads = 8;
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threads);
+        List<UserResponse> accepted = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            for (int i = 0; i < threads; i++) {
+                String name = "carol" + i;
+                pool.execute(() -> {
+                    try {
+                        start.await();
+                        UserResponse r = service.updateUser(target.id(),
+                                UserUpdateRequest.builder().username(name).build());
+                        synchronized (accepted) {
+                            accepted.add(r);
+                        }
+                    } catch (BusinessException ignored) {
+                        // 后到的请求可能看到别人刚改的名字
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+            start.countDown();
+            assertThat(done.await(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(accepted).isNotEmpty();
+        String stored = service.getUserById(target.id()).username();
+        assertThat(stored).isNotEqualTo("carol").startsWith("carol");
+        // 每个 200 的响应都对应它当时写入的值，最终存储值必须是其中一个响应值
+        assertThat(accepted).extracting(UserResponse::username).contains(stored);
     }
 
     private List<String> usernames(String sortBy, String sortDir) {

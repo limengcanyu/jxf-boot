@@ -5,7 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.asura.restful.dto.request.OrderCreateRequest;
 import org.asura.restful.dto.response.OrderResponse;
 import org.asura.restful.exception.BusinessException;
@@ -208,6 +213,61 @@ class OrderServiceImplTest {
                 .isInstanceOf(BusinessException.class);
 
         assertThat(service.getOrderById(order.id()).status()).isZero();
+    }
+
+    @Test
+    @DisplayName("并发打同一张订单：不允许出现「先取消、又变已支付」")
+    void concurrentStatusUpdatesDoNotResurrectCancelledOrder() throws Exception {
+        // 一张待支付订单并发收到「已支付」和「已取消」两种请求。串行语义下只有两种结局：
+        // 取消先到 → 已支付全部被终态拒绝；支付先到 → 随后取消，最终必是已取消。
+        // 也就是说，最终是「已支付」时，绝不可能是取消已经生效之后又改回来的。
+        // 旧实现是 读状态→查白名单→写状态 三步各自独立，两个线程可能同时读到 0，
+        // 一个写 -1、一个写 1，最终停在「已支付」而取消请求也回了 200。
+        //
+        // 诚实说明：这条断言在旧实现上**不一定**会红——窗口只有"读到状态"到"写入状态"
+        // 之间几十纳秒，30 轮 × 16 线程在单机纯内存下打不中（实测旧代码 1 轮通过）。
+        // 真正的证据是真实端口 16 并发连打 3 轮，出现过成功值集合 {1, -1}、最终 -1。
+        // 留在这里是当语义不变量用：将来若有人拆掉锁、又在链路上加了任何阻塞，
+        // 它会立刻变成红的。
+        int rounds = 30;
+        int threads = 16;
+        List<String> violations = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            for (int round = 0; round < rounds; round++) {
+                OrderResponse order = create("9.90");
+                CountDownLatch start = new CountDownLatch(1);
+                CountDownLatch done = new CountDownLatch(threads);
+                List<Integer> accepted = java.util.Collections.synchronizedList(new ArrayList<>());
+                for (int i = 0; i < threads; i++) {
+                    int wanted = (i % 2 == 0) ? 1 : -1;
+                    pool.execute(() -> {
+                        try {
+                            start.await();
+                            accepted.add(service.updateOrder(order.id(), wanted).status());
+                        } catch (BusinessException ignored) {
+                            // 被状态机拒绝是正常结果
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        } finally {
+                            done.countDown();
+                        }
+                    });
+                }
+                start.countDown();
+                assertThat(done.await(10, TimeUnit.SECONDS)).isTrue();
+
+                int finalStatus = service.getOrderById(order.id()).status();
+                assertThat(finalStatus).isIn(1, -1);
+                if (finalStatus == 1 && accepted.contains(-1)) {
+                    violations.add("第 " + round + " 轮：最终已支付，但取消请求也成功了 " + accepted);
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(violations).as("取消生效后订单又被改成已支付，说明状态机的校验与写入不是原子的").isEmpty();
     }
 
     private List<String> orderNos(String sortBy, String sortDir) {

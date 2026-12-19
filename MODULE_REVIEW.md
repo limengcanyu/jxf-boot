@@ -5709,6 +5709,63 @@ data: {"sessionId":"...","clientId":"probe-9","heartbeatMillis":15000}
 1.5 秒后再查 `updatedAt` 不变；`Last-Event-ID: 99` 重连收到
 `event:replay-gap data:{"requestedFrom":99,"oldestAvailable":1}`。
 
+### 4.6.59 asura-restful：能跑但对的数据，被并发撕成了两半
+
+`asura-restful` 前三轮已经把手写的分页、异常出口、状态机白名单都修过，覆盖率也停在 396/396。
+这一轮从"并发"这个维度重新看同一批代码，找到三个都不是"跑不起来"、而是"跑起来结果不对"的问题。
+
+**① 多字段更新不是原子操作（硬证据）**
+
+`UserServiceImpl.updateUser` 是逐字段处理：改用户名 → 查用户名是否被占 → 改邮箱 → 查邮箱是否被占。
+请求 `PUT /api/users/{id}` 带 `{"username":"alice2","email":"bob@x.com"}`（bob 的邮箱已被占用）时：
+用户名先被 `setUsername("alice2")`，随后邮箱校验抛 400。客户端收到「邮箱已被注册」，以为整单没生效，
+但**用户名已经改掉了**。真实端口（8141）复验：整改前 400 之后 `GET /api/users/{id}` 返回 `username=alice2`。
+
+修法：先在对象锁内把所有校验跑完，全部通过后再统一赋值。
+
+**② 唯一性检查在并发下等于没做（硬证据）**
+
+`createUser` 原来是锁外 `existsByUsername` 查重、锁外 `userStorage.put`。两个请求可以同时查到"没人用"，
+各自写入不同的 id、同一个用户名。单元测试用 64 线程、`CountDownLatch` 同时放闸，10 轮：
+整改前**第 1 轮就 64 个线程全部注册成功**，后续 5~7 轮也各成功 2 次。
+
+修法：查重与 `put` 收进同一个 `synchronized (userStorage)` 临界区。
+
+**③ 订单状态机"读-判-写"三步各自独立**
+
+`updateOrder` 先 `int current = order.getStatus()`，再查 `ALLOWED_TRANSITIONS`，再 `setStatus`。
+两个线程可以同时读到 `0`，一个写 `1`（已支付）、一个写 `-1`（已取消），两边都返回 200。
+真实端口 16 并发连打 3 轮，出现过成功值集合 `{1, -1}`。
+
+修法：三步收进 `synchronized (order)`，锁加在订单对象上（同一张单据串行、不同订单互不阻塞）。
+另外 `getUserById` / `getOrderById` / 两个列表映射改成锁内取快照，避免读到"新状态配旧时间"。
+
+这一条的证据强度要如实写：内存实现下这个窗口只有几十纳秒，30 轮 × 16 并发在真实端口**没有**再复现出
+"最终已支付、取消也返回 200"的非法组合；把主代码回滚成旧实现跑对应的单元测试，也是通过。
+所以这条是按语义修的、不是按复现修的——测试以"语义不变量"形式守着（最终已支付时不得有取消成功），
+并将这一点写进了测试注释与模块 README，避免以后有人以为它是一条稳定的回归。
+
+**测试与验证**
+
+| 项 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单元条数 | 91 | 95 |
+| 集成条数 | 11 | 11 |
+| 行覆盖 | 396/396 | 408/408 |
+| 分支覆盖 | 112/112 | 116/116 |
+| 指令 / 方法 / 类 | 1909 / 101 / 18 | 1953 / 103 / 18 |
+
+新增 4 条用例：`rejectedUpdateLeavesUserUntouched`（旧代码必红）、`concurrentCreateKeepsUsernameUnique`
+（旧代码 64 线程全绿）、`concurrentUpdateKeepsSingleWinner`、`concurrentStatusUpdatesDoNotResurrectCancelledOrder`。
+
+真实端口复验（端口 8141，`-1.4.0-SNAPSHOT.jar`）：改名 + 撞邮箱返回 400 且 `username` 仍是 `alice`；
+正常改名成功；订单并发 30 轮无非法组合。IT 11 条通过，Testcontainers 容器清理后为 0（用户自己的
+`yichen-*` 容器未动）。
+
+改动文件：`service/impl/UserServiceImpl.java`、`service/impl/OrderServiceImpl.java`、
+`service/impl/UserServiceImplTest.java`、`service/impl/OrderServiceImplTest.java`、`asura-restful/README.md`；
+另同步 `TESTING.md`。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，
