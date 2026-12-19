@@ -11,6 +11,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 消费者把 {@code trace} 级别的逐条日志包在 {@code isTraceEnabled()} 里。
@@ -64,4 +65,37 @@ class MessageEventHandlerTest {
         }
     }
 
+    @Test
+    @DisplayName("消费完成后立即释放 payload：环里的对象复用时不会一直拎着上一条消息")
+    void releasesPayloadAfterConsume() {
+        MessageEventHandler handler = new MessageEventHandler(new MessageProcessor());
+        MessageEvent event = new MessageEvent();
+        event.setId(9L);
+        event.setType("order");
+        event.setPayload("x".repeat(1024 * 1024));
+
+        handler.onEvent(event, 0, false);
+
+        assertThat(event.getPayload()).as("payload 引用必须放掉，否则 1024 个槽各挂一条大消息").isNull();
+        assertThat(event.getId()).isEqualTo(9L);
+        assertThat(event.getType()).isEqualTo("order");
+    }
+
+    @Test
+    @DisplayName("消费失败时也释放 payload，但 id/type 留给异常处理器写日志")
+    void releasesPayloadEvenOnFailure() {
+        MessageEventHandler handler = new MessageEventHandler(new MessageProcessor());
+        MessageEvent event = new MessageEvent();
+        event.setId(10L);
+        event.setType("fail");
+        event.setPayload("big");
+
+        assertThatThrownBy(() -> handler.onEvent(event, 0, false))
+                .isInstanceOf(IllegalStateException.class);
+
+        assertThat(event.getPayload()).isNull();
+        // 不能用 reset() 一把清空：LoggingExceptionHandler 正是靠这两个字段定位坏消息
+        assertThat(event.getId()).isEqualTo(10L);
+        assertThat(event.getType()).isEqualTo("fail");
+    }
 }

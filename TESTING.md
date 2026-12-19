@@ -616,7 +616,11 @@
   首跑直接红（注册后第一次检查要等 10s），加 `Wait.until(40s)` 才稳 —— 这类断言必须带等待。
   踩坑：Consul 1.20 的 `/v1/agent/services`、`/v1/agent/checks`、`/v1/health/service` **都不回显**
   检查的 `HTTP` 与 `DeregisterCriticalServiceAfter`，所以"检查打哪、超时多久"只能在单测里读 yml 断言。
-- `asura-disruptor`：已整改完成（第二轮，1.3.0），26 条单元（行覆盖 112/112 = 100%，分支 19/19 = 100%）+ 5 条集成（无容器，`RANDOM_PORT` 起真 Tomcat）。
+- `asura-disruptor`：已整改完成（第三轮，1.3.0），30 条单元（行覆盖 115/115 = 100%，分支 19/19 = 100%）+ 5 条集成（无容器，`RANDOM_PORT` 起真 Tomcat）。
+  第三轮盯的是**环里对象复用的"放手"**：事件字段由 translator 每条覆盖，但没覆盖之前每个槽一直持着上一条
+  `payload`——1024 槽 × 1MB 就是最多 1GB 常驻，消费完 full GC 也不回收（实测不清 206MB / 清了 5MB）。
+  修法是在 `onEvent` 的 `finally` 里 `setPayload(null)`，不能 `reset()`：异常日志要靠 id/type 定位坏消息。
+  另外缺请求体/坏 JSON 抛 `HttpMessageNotReadableException`，400 但 body 是 Spring 默认结构，补了 handler。
   这一轮补的是**并发与日志分支**：`ProducerType.SINGLE` 配错时单线程发布一切正常，
   只有多请求线程同时写环才暴露——所以 `DisruptorEndpointsIT` 用 8 线程并发发 200 条，
   核对"发出多少、消费多少、id 有没有重复"；单元侧补齐三种等待策略的映射（Disruptor 4.0 没有

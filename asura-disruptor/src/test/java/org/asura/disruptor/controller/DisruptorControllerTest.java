@@ -85,4 +85,27 @@ class DisruptorControllerTest {
 
         assertThat(response.getStatusCode().value()).isEqualTo(429);
     }
+
+    @Test
+    @DisplayName("没有请求体时 400 且仍是统一信封")
+    void missingBodyUsesSameEnvelope() throws Exception {
+        mockMvc.perform(post("/api/disruptor/messages")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("bad-request"))
+                .andExpect(jsonPath("$.message").value("请求体缺失或不是合法的 JSON"));
+    }
+
+    @Test
+    @DisplayName("JSON 语法错时 400 且仍是统一信封，不漏 Spring 默认的错误体")
+    void malformedJsonUsesSameEnvelope() throws Exception {
+        mockMvc.perform(post("/api/disruptor/messages")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"type\":"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("bad-request"))
+                // Spring 默认体会带 timestamp/path，这两个字段出现就说明没走我们的 handler
+                .andExpect(jsonPath("$.timestamp").doesNotExist())
+                .andExpect(jsonPath("$.path").doesNotExist());
+    }
 }

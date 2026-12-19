@@ -5561,6 +5561,50 @@ JaCoCo 便把这行记为未覆盖。不是"没测"，是"测了也走不到最�
 **踩坑**：想验证时区相关缺陷，必须**换时区重起一次进程**再请求，而不是在测试里读完代码就下结论；
 `TimeZone.setDefault` 在单测里可行，但要 `finally` 还原，否则同 JVM 后面的用例会莫名差一天。
 
+### 4.6.56 asura-disruptor：环里的事件一直拎着上一条 payload
+
+前两轮把 429/400 的语义、并发写环的序号、三种等待策略都收口了，行覆盖 112/112。这一轮问的是一句
+平时不会想到的话：**消费完了，`MessageEvent` 里的 `payload` 谁来放？**
+
+`MessageEvent` 是 1024 个预分配对象，translator 每次写 4 个字段，看起来"下一条来了自然就覆盖了"。
+但在下一条落进**同一个槽**之前，这个槽一直持有它上一条消息的 `payload` 引用。
+环填满后就是"1024 条历史消息全活着"，消费掉、full GC 之后也回收不了。
+
+先用真端口测一遍：`-Xmx512m` 起应用，发 100 条各 1MB 的独立 payload，等 stats 显示消费完，
+`jcmd GC.run` 后看堆：**used 224MB，其中 `[B` 109MB**——消息早消费完了，payload 还都在。
+
+再做一个可重复的对照（同样 1024 槽、100 条各 1MB 独立字符串、消费完 + 3 次 `System.gc()`）：
+
+| 处理方式 | GC 后堆占用 |
+| --- | --- |
+| 消费后不清字段 | 206 MB |
+| 消费后 `setPayload(null)` | 5 MB |
+
+默认配置下最坏情况是 1024 × 单条大小：1KB 的 payload 无所谓，1MB 的 JSON 就是 1GB 常驻，
+表现为"内存只涨不落、dump 里全是 byte[]"，但没有任何异常。
+
+第二个问题还是响应结构：`POST /api/disruptor/messages` 不带 body 或 JSON 语法错时，
+Spring 抛 `HttpMessageNotReadableException`，状态码 400 没错，body 却是默认的
+`{"timestamp","status","error","path"}`，和模块的 `{"error","message"}` 不是一个结构。
+
+改法（两个文件）：
+
+- `handler/MessageEventHandler`：`onEvent` 里 `try { processor.process(event); } finally { event.setPayload(null); }`。
+  **不能调 `reset()`**：`process` 抛异常时 `LoggingExceptionHandler` 正是靠 `id`/`type` 定位坏消息，
+  `reset()` 会把它们抹成 `0`/`null`，坏消息的日志就只剩 sequence。
+- `exception/GlobalExceptionHandler`：新增 `HttpMessageNotReadableException` → 400 +
+  `{"error":"bad-request","message":"请求体缺失或不是合法的 JSON"}`。
+
+**测试**：`MessageEventHandlerTest` 2→4（消费后 payload 为 null 且 id/type 保留；失败路径同样释放），
+`DisruptorControllerTest` 5→7（缺 body、坏 JSON 都是统一信封，并断言默认体里的 `timestamp`/`path` 不出现），
+共 30 条单元 + 5 条集成全绿；行 115/115、分支 19/19、方法 44/44、类 17/17，全部 100%。
+
+**踩坑**：验证"引用有没有放掉"不能只看代码——第一次写的探针每条消息复用了同一个 payload 字符串，
+不复用实测只差 2MB（7MB vs 5MB），差点以为没问题；**必须让每条消息是独立对象**，才等于 HTTP 里
+Jackson 每次 new 一个 String 的真实情况，差异才显出来（206MB vs 5MB）。
+测量也不能靠 `jcmd`（后台任务起的进程会 `AttachNotSupportedException`），用 `Runtime.totalMemory()-freeMemory()`
+在同一个进程里自己算更稳。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

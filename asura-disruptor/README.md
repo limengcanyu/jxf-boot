@@ -116,23 +116,23 @@ org.asura.disruptor
 ## 7. 测试
 
 ```bash
-mvn -pl asura-disruptor -am test                       # 26 条单元
+mvn -pl asura-disruptor -am test                       # 30 条单元
 mvn -pl asura-disruptor -am verify -Pintegration       # + 5 条集成
 ```
 
-行覆盖 **112/112 = 100%**，分支 **19/19 = 100%**（`verify -Pcoverage`）。
+行覆盖 **115/115 = 100%**，分支 **19/19 = 100%**（`verify -Pcoverage`）。
 
 单元（自己起 Disruptor 线程，不依赖外部环境，所以不是 `*IT`）：
 
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `DisruptorConfigTest` | 6 | 非 2 的幂 / 0 / 1 拒绝启动；合法值建出对应大小的环；三种等待策略映射到三个 `WaitStrategy` 实现，且每个都能真跑通；消费线程名带 `asura-disruptor-` 前缀 |
-| `DisruptorControllerTest` | 5 | 202 + id、`type` 空白 400、**缺 `type` 字段也是 400**（null 走另一条分支）、stats 四字段、环满映射 429 |
+| `DisruptorControllerTest` | 7 | 202 + id、`type` 空白 400、**缺 `type` 字段也是 400**（null 走另一条分支）、stats 四字段、环满映射 429、**缺请求体与坏 JSON 都是统一信封** |
 | `DisruptorPipelineTest` | 3 | 50 条有序消费、环满拒绝而不是卡住请求线程、消费异常后链路继续 |
 | `AsuraDisruptorApplicationTest` | 4 | `Disruptor` 与 `RingBuffer` 同一个环、`buffer-size` 绑定、**bean 声明了 `destroyMethod=shutdown`**、`main` 委托 `SpringApplication.run` |
 | `MessageProcessingTest` | 3 | 事件复用与 reset、正常消费计数、失败计数 |
 | `LoggingExceptionHandlerTest` | 3 | 消费/启动/停止三处异常都只记录不重抛，日志里带 sequence/id/type |
-| `MessageEventHandlerTest` | 2 | logger 调到 TRACE 时打逐条日志、调到 INFO 时一条不打 |
+| `MessageEventHandlerTest` | 4 | logger 调到 TRACE 时打逐条日志、调到 INFO 时一条不打、**消费后释放 `payload` 引用**（失败路径也释放，但保留 id/type 给异常日志） |
 
 集成（真 Tomcat，随机端口）：
 
@@ -161,3 +161,14 @@ mvn -pl asura-disruptor -am verify -Pintegration       # + 5 条集成
 **空 `type` 原来能进环。** 消费端只能看到一条无类型消息，统计里既不算成功也不算失败。现在入口就 400。
 
 **测试的时序假设要拆掉。** "环满 → 第 5 条必被拒"依赖"消费者一个字都没取走"，这个前提在慢机器上不成立。改成循环发到被拒为止，只断言发生了拒绝。
+
+**环里的对象复用，但没有任何地方放手 payload。** `MessageEvent` 的字段由 translator 每条覆盖，看起来"下一条会覆盖掉"，实际上没填到之前，每个槽一直持有它最后一条消息的 `payload`。默认 1024 个槽，每条 1MB 就是最多 1GB 常驻，且消费完、full GC 之后依然活着。实测（1024 槽、100 条各 1MB 独立字符串、消费完 + 3 次 GC）：
+
+| 处理方式 | GC 后堆占用 |
+| --- | --- |
+| 不清 payload | 206 MB |
+| 消费后 `setPayload(null)` | 5 MB |
+
+不能一把 `reset()`：`process` 抛异常时 `LoggingExceptionHandler` 正是靠 `id`/`type` 定位坏消息，`reset()` 会把它们抹成 `0`/`null`。所以只清 `payload`，放在 `finally` 里。
+
+**缺请求体和坏 JSON 是 `HttpMessageNotReadableException`，不是 `IllegalArgumentException`。** 状态码同样是 400，但 body 换成 Spring 默认的 `{"timestamp","status","error","path"}`，按 `{"error","message"}` 写的客户端拿不到 message。要单独一个 handler。
