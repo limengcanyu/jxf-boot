@@ -101,24 +101,24 @@ org.asura.i18n
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-i18n -am test                      # 72 条单测
-mvn -B -pl asura-i18n -am verify -Pintegration      # + 9 条集成
+mvn -B -pl asura-i18n -am test                      # 77 条单测
+mvn -B -pl asura-i18n -am verify -Pintegration      # + 11 条集成
 ```
 
-行覆盖 **212/212 = 100%**，分支 **56/56 = 100%**（`verify -Pcoverage` 跑 JaCoCo）。
+行覆盖 **221/221 = 100%**，分支 **62/62 = 100%**，方法 **80/80**，类 **16/16**（`verify -Pcoverage` 跑 JaCoCo）。
 
 单测（不起容器、不起 Tomcat）：
 
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
 | `MessageBundleTest` | 5 | 直接读三份 properties：key 集合一致、没有问号乱码、中文资源确实是中文、英文与默认一致、占位符索引没丢 |
-| `LangParameterLocaleResolverTest` | 12 | 参数优先、`Accept-Language` 顺序、`q=0` 跳过、空白头/空参数都回落 en、`zh-TW` 落 `zh_CN`、畸形 `q` 不抛异常、`setLocale` 不写 session 也不写 ThreadLocal |
+| `LangParameterLocaleResolverTest` | 17 | 参数优先、`Accept-Language` **按 q 权重取最优**（不是按书写顺序）、缺 q 视为 1.0、同权重保留先出现者、`q=0` 跳过、畸形 `q` 当没写、空白头/空参数回落 en、`zh-TW` 落 `zh_CN`、`"-"`/`"--"` 之类的畸形 `lang` 返回 null 而不抛异常、`setLocale` 不写 session 也不写 ThreadLocal |
 | `I18nEnumTest` | 12 | 跟随 `LocaleContextHolder`、占位符填充、`getDesc(Locale)` 真的生效且不污染调用线程、null Locale / null code 抛 NPE、缺 key 与全问号文案都判为无效编码 |
 | `I18nEnumUtilsTest` | 12 | 单例未初始化时原样返回 code、有/无 `MeterRegistry` 两条计时路径、`getDescList` 过滤 null、`withLocale` 执行后恢复原 Locale、解析异常吞掉返回 code |
 | `EnumI18nControllerTest` | 8 | 六个端点的返回值；`/enum-desc-param` 三参填占位符；`/enum-desc-lang` 传 `null`/`ja` 落默认；异常端点抛 `BusinessException` |
 | `NonWebI18nConfigTest` | 5 | `wrap` 在**新线程**里设 Locale、scheduler 的池大小与前缀、`awaitTerminationSeconds(30)`、async executor 已 `initialize()` |
 | `EnumCodeValidatorTest` | 4 | 全通过时打 info、`findMissing` 文案格式、缺文案时抛 `IllegalStateException` |
-| `GlobalExceptionHandlerTest` | 4 | 业务异常按当前 Locale 重取文案、缺参/类型不匹配 400、方法不支持 405、兜底 500 |
+| `GlobalExceptionHandlerTest` | 4 | 业务异常按当前 Locale 重取文案、**HTTP 状态码真的是 400/405/409/500**（不是只写在 body 的 code 里）、体里的 code 与状态码一致 |
 | `AsyncI18nServiceTest` | 2 | `withLocale` 内取文案、返回值已完成 |
 | `BusinessExceptionTest` | 2 | 默认 code 500、自定义 code 与 `errorEnum` |
 | `ResultTest` | 2 | `success` 固定 200/"success"，`error` 的 data 为 null |
@@ -129,7 +129,7 @@ mvn -B -pl asura-i18n -am verify -Pintegration      # + 9 条集成
 
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
-| `I18nEndpointsIT` | 9 | 默认英文、`?lang=zh-CN` 中文、`Accept-Language` 中文、占位符填充无残留、批量列表、异常提示跟随语言、显式语言、`@Async` 线程、`q=0` 被跳过 |
+| `I18nEndpointsIT` | 11 | 默认英文、`?lang=zh-CN` 中文、`Accept-Language` 中文、**按 q 权重选语言**、占位符填充无残留、批量列表、异常提示跟随语言且是 **HTTP 500**、缺参是 **HTTP 400**、`?lang=-` 畸形不 500、显式语言、`@Async` 线程 |
 
 `AsuraI18nApplicationTest.mainDelegatesToSpringApplication` 用 `mockStatic(SpringApplication)` 并
 `same(args)` 断言同一个数组被透传——`main` 里手写 `SpringApplication.run(X.class)` 不传 args
@@ -142,5 +142,14 @@ mvn -B -pl asura-i18n -am verify -Pintegration      # + 9 条集成
 3. **`ThreadPoolTaskExecutor not initialized`**。`AsyncConfigurer` 返回的 executor 不是 Spring bean，容器不会替它调 `afterPropertiesSet()`，必须自己 `initialize()`。漏了这行，第一次调 `@Async` 报 `IllegalStateException`，被异常处理器兜成「系统繁忙」，看起来像业务错误。
 4. **不提供 `TaskScheduler` bean 时 `@Scheduled` 用的是 Spring 自建的 `scheduling-1`**。实测补上之前，日志里打的是 `scheduling-1` 加 JVM 默认的 `zh_CN_#Hans`——`@Scheduled` 根本没走这个类配的 threadFactory。现在显式提供 `ThreadPoolTaskScheduler`，日志里是 `scheduled-i18n-task` / `zh_CN`。
 5. **`getDesc(Locale)` 原来先恢复 Locale 再取文案**：`withLocale(locale, this::getDesc)` 之后 `return this.getDesc()`，取文案时 Locale 已经被还原，指定语言完全无效。
-6. **`Locale.getDefault()` 在本机是 `zh_CN_#Hans`**（JDK 21+ CLDR 的 script 扩展），资源仍能正常回退到 `messages_zh_CN`。而 `Locale.of("zh","CN").toString()` 是 `zh_CN`，测试断言看的是后者。
+6. **`"-".split("-")` 返回的是空数组，不是 `[""]`**。`tag.split("-")[0]` 在 `?lang=-`、`?lang=--` 上直接
+   `ArrayIndexOutOfBoundsException`，被兜底处理器包成 500。已改成 `indexOf('-') + substring`，没有数组就没有越界。
+   （用 jshell 实测过：`"-".split("-").length == 0`、`"--"` 同样是 0。）
+7. **`Accept-Language` 的 `q` 是权重，不是装饰**。原实现按书写顺序取第一个能匹配的，于是
+   `en;q=0.1,zh-CN;q=0.9` 返回 en——和客户端的意思正好相反。现在按 RFC 9110 §12.5.4 取权重最高者，
+   缺 q 视为 1.0，同权重保留先出现者，`q=0` 仍然跳过。
+8. **`@ExceptionHandler` 返回裸对象时 HTTP 状态是 200**。类注释写着「状态码必须是 400/405，否则调用方会
+   当成服务端故障去重试」，但四个方法都返回 `Result`，响应行一直是 200——网关和客户端看到 200 就当成功。
+   改成 `ResponseEntity.status(code).body(...)` 后，体里的 `code` 与响应行状态码一致。
+9. **`Locale.getDefault()` 在本机是 `zh_CN_#Hans`**（JDK 21+ CLDR 的 script 扩展），资源仍能正常回退到 `messages_zh_CN`。而 `Locale.of("zh","CN").toString()` 是 `zh_CN`，测试断言看的是后者。
 7. **8080 可能被别的项目占着**。原模块没有 `server.port`，实测被另一个项目的 surefire 进程占用，启动直接 `Port 8080 was already in use`。现在固定 8164。

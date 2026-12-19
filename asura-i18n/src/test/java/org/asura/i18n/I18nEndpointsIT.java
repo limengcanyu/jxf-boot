@@ -73,19 +73,41 @@ class I18nEndpointsIT {
     @Test
     @DisplayName("业务异常的提示也跟随语言")
     void exceptionMessageIsLocalized() {
-        assertThat(body(get("/enum-exception?lang=zh-CN", null)))
-                .contains("\"code\":500", "参数格式错误");
-        assertThat(body(get("/enum-exception?lang=en", null)))
-                .contains("Parameter format error");
+        ResponseEntity<String> zh = get("/enum-exception?lang=zh-CN", null);
+        assertThat(zh.getStatusCode().value()).isEqualTo(500);
+        assertThat(body(zh)).contains("\"code\":500", "参数格式错误");
+
+        ResponseEntity<String> en = get("/enum-exception?lang=en", null);
+        assertThat(en.getStatusCode().value()).isEqualTo(500);
+        assertThat(body(en)).contains("Parameter format error");
     }
 
     @Test
     @DisplayName("缺必填参数是 400 而不是 500，文案跟着语言走")
     void missingParameterIsBadRequest() {
-        assertThat(body(get("/enum-desc-param?operate=pay&orderNo=1", null)))
-                .contains("\"code\":400", "Parameter format error");
-        assertThat(body(get("/enum-desc-param?operate=pay&orderNo=1", "zh-CN")))
-                .contains("\"code\":400", "参数格式错误");
+        ResponseEntity<String> en = get("/enum-desc-param?operate=pay&orderNo=1", null);
+        assertThat(en.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(en)).contains("\"code\":400", "Parameter format error");
+
+        ResponseEntity<String> zh = get("/enum-desc-param?operate=pay&orderNo=1", "zh-CN");
+        assertThat(zh.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(zh)).contains("\"code\":400", "参数格式错误");
+    }
+
+    @Test
+    @DisplayName("lang 参数写畸形（-、--）不 500，退回 Accept-Language / 默认语言")
+    void malformedLangParameterDoesNotFail() {
+        ResponseEntity<String> dash = get("/enum-desc?lang=-", null);
+        assertThat(dash.getStatusCode().is2xxSuccessful()).isTrue();
+        assertThat(body(dash)).contains("\"data\":\"状态：Success | 类型：Payment\"");
+
+        assertThat(body(get("/enum-desc?lang=--", "zh-CN"))).contains("\"data\":\"状态：成功 | 类型：支付\"");
+    }
+
+    @Test
+    @DisplayName("Accept-Language 按 q 权重选语言，靠前的低权重不会赢")
+    void acceptLanguageRespectsQualityWeight() {
+        assertThat(body(get("/enum-desc", "en;q=0.1,zh-CN;q=0.9"))).contains("\"data\":\"状态：成功 | 类型：支付\"");
     }
 
     @Test
@@ -112,7 +134,7 @@ class I18nEndpointsIT {
         return rest.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), String.class);
     }
 
-    /** 只看响应体：/enum-exception 会返回非 2xx 状态码，其余接口是 200。 */
+    /** 只看响应体：错误类接口已经是真实 4xx/5xx，TestRestTemplate 不会因为状态码抛异常。 */
     private static String body(ResponseEntity<String> response) {
         assertThat(response.getBody()).isNotNull();
         return response.getBody();

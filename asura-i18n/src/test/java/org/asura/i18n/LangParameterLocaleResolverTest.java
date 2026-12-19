@@ -37,12 +37,37 @@ class LangParameterLocaleResolverTest {
     }
 
     @Test
-    @DisplayName("Accept-Language 按顺序取第一个支持的语言")
-    void acceptLanguagePicksFirstSupported() {
+    @DisplayName("Accept-Language 取能匹配里的第一个")
+    void acceptLanguagePicksFirstMatch() {
         assertThat(resolve(null, null, "Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8"))
                 .isEqualTo(Locale.of("zh", "CN"));
         assertThat(resolve(null, null, "Accept-Language", "ja,zh;q=0.5"))
                 .isEqualTo(Locale.of("zh", "CN"));
+    }
+
+    @Test
+    @DisplayName("Accept-Language 按 q 权重取最优，不是按书写顺序")
+    void acceptLanguageHonorsQualityWeight() {
+        // 客户端把 en 写在前面但给了 0.1，真实意图是 zh-CN
+        assertThat(resolve(null, null, "Accept-Language", "en;q=0.1,zh-CN;q=0.9"))
+                .isEqualTo(Locale.of("zh", "CN"));
+        assertThat(resolve(null, null, "Accept-Language", "zh;q=0.2,en;q=0.7"))
+                .isEqualTo(Locale.of("en"));
+    }
+
+    @Test
+    @DisplayName("不写 q 等同于 1.0，权重相同时保留先出现的")
+    void absentQualityCountsAsOne() {
+        assertThat(resolve(null, null, "Accept-Language", "en,zh-CN;q=0.5")).isEqualTo(Locale.of("en"));
+        assertThat(resolve(null, null, "Accept-Language", "zh-CN;q=0.8,en;q=0.8"))
+                .isEqualTo(Locale.of("zh", "CN"));
+        assertThat(resolve(null, null, "Accept-Language", "en;q=0.8,zh-CN;q=0.8")).isEqualTo(Locale.of("en"));
+    }
+
+    @Test
+    @DisplayName("高权重但不受支持的语言不会顶掉低权重的受支持语言")
+    void highQualityUnsupportedDoesNotWin() {
+        assertThat(resolve(null, null, "Accept-Language", "ja-JP;q=1.0,en;q=0.1")).isEqualTo(Locale.of("en"));
     }
 
     @Test
@@ -67,6 +92,24 @@ class LangParameterLocaleResolverTest {
         assertThat(LangParameterLocaleResolver.parse(null)).isNull();
         assertThat(LangParameterLocaleResolver.parse("")).isNull();
         assertThat(LangParameterLocaleResolver.parse("   ")).isNull();
+    }
+
+    @Test
+    @DisplayName("畸形分隔符不抛异常：\"-\" / \"--\" 之类的 lang 参数当没写")
+    void parseToleratesSeparatorOnlyTags() {
+        // 原来 split("-")[0] 在 "-" 上返回空数组，取 [0] 抛 AIOOBE，?lang=- 直接 500
+        assertThat(LangParameterLocaleResolver.parse("-")).isNull();
+        assertThat(LangParameterLocaleResolver.parse("--")).isNull();
+        assertThat(LangParameterLocaleResolver.parse(" - ")).isNull();
+        assertThat(LangParameterLocaleResolver.parse("-zh")).isNull();
+        assertThat(LangParameterLocaleResolver.parse("zh-")).isEqualTo(Locale.of("zh", "CN"));
+    }
+
+    @Test
+    @DisplayName("lang 参数畸形时退回 Accept-Language / 默认值，而不是 500")
+    void malformedLangParameterFallsBack() {
+        assertThat(resolve("lang", "-", "Accept-Language", "zh-CN")).isEqualTo(Locale.of("zh", "CN"));
+        assertThat(resolve("lang", "--", null, null)).isEqualTo(Locale.of("en"));
     }
 
     @Test

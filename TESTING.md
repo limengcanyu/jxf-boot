@@ -278,8 +278,8 @@
   一个 prd），断言接口回显的字段跟着变。不用 `@SpringBootTest` + `@ActiveProfiles` 是因为
   一个类只能配一个 profile。镜像与 K8s 清单不在 IT 里测——它们依赖 Docker daemon 和 registry，
   CI 上不一定有。
-- `asura-i18n`：已整改完成，`MessageBundleTest`(5) + `LangParameterLocaleResolverTest`(8) 单元，
-  `I18nEndpointsIT`(8) 集成。可作**资源文件本身也要测**与**语言解析规则**的参考样例：
+- `asura-i18n`：已整改完成，`MessageBundleTest`(5) + `LangParameterLocaleResolverTest`(17) 单元，
+  `I18nEndpointsIT`(11) 集成。可作**资源文件本身也要测**与**语言解析规则**的参考样例：
   properties 直接按 UTF-8 读出来断言 key 集合一致、不含问号——这三份文件坏掉的时候，
   接口照样返回 200，只是内容是 `??`，启动校验也是绿的；语言优先级用 `MockHttpServletRequest`
   覆盖参数/请求头/`q=0`/默认值，比起服务 curl 更准。
@@ -604,7 +604,14 @@
   只有多请求线程同时写环才暴露——所以 `DisruptorEndpointsIT` 用 8 线程并发发 200 条，
   核对"发出多少、消费多少、id 有没有重复"；单元侧补齐三种等待策略的映射（Disruptor 4.0 没有
   `getWaitStrategy()`，反射问私有方法）、`isTraceEnabled()` 两支、`LoggingExceptionHandler` 的三个回调。
-- `asura-i18n`：已整改完成（第二轮，1.3.0），72 条单元（行覆盖 212/212 = 100%，分支 56/56 = 100%）+ 9 条集成（无容器，直接跑 Spring Boot 上下文）。
+- `asura-i18n`：已整改完成（第三轮，1.3.0），77 条单元（行覆盖 221/221 = 100%，分支 62/62 = 100%，
+  方法 80/80，类 16/16）+ 11 条集成（无容器，直接跑 Spring Boot 上下文）。
+  **第三轮是"覆盖率满之后才看得见"的语义审计**：基线本来就是 100%，所以这一轮全部是"跑得通但语义错"的缺陷。
+  ①`"-".split("-")` 返回**空数组**（不是 `[""]`），`split("-")[0]` 在 `?lang=-` 上抛 AIOOBE → 500；
+  ②`Accept-Language` 只看书写顺序不看 `q`，`en;q=0.1,zh-CN;q=0.9` 返回 en，与客户端偏好相反；
+  ③`@ExceptionHandler` 返回裸 `Result` 时 HTTP 状态恒为 200，类注释承诺的 400/405 一个都没落地。
+  这三条的共性：**接口都能返回 200 和一段合法 JSON**，所以覆盖率和冒烟测试永远是绿的——只有把
+  "HTTP 响应行"和"RFC 语义"当作断言对象才抓得到。第三轮第二段保留原第二轮结论：
   这一轮是**补缺口**而非从零补测：基线已到 210/212 行、54/56 分支，只剩三处——`main` 的两行、
   `isCodeValid` 里「文案全问号 / 空白」的分支、`parseAcceptLanguage` 空白头分支。每处都配了能说明问题的断言，
   不是为了让数字好看：`main` 用 `mockStatic(SpringApplication)` + `same(args)` 钉住启动参数被透传；

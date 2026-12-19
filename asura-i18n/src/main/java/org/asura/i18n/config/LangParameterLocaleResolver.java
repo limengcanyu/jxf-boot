@@ -58,7 +58,11 @@ public class LangParameterLocaleResolver implements LocaleResolver {
         if (tag == null || tag.isBlank()) {
             return null;
         }
-        String language = tag.trim().replace('_', '-').split("-")[0].toLowerCase(Locale.ROOT);
+        String normalized = tag.trim().replace('_', '-');
+        // 不能写成 split("-")[0]：tag 为 "-" 或 "--" 时 split 返回空数组，取 [0] 直接抛
+        // ArrayIndexOutOfBoundsException，于是 ?lang=- 这种畸形入参会变成 500。
+        int dash = normalized.indexOf('-');
+        String language = (dash >= 0 ? normalized.substring(0, dash) : normalized).toLowerCase(Locale.ROOT);
         for (Locale supported : SUPPORTED) {
             if (supported.getLanguage().equals(language)) {
                 return supported;
@@ -68,42 +72,59 @@ public class LangParameterLocaleResolver implements LocaleResolver {
     }
 
     /**
-     * 解析 {@code Accept-Language}，返回第一个能匹配上的语言。
-     * 形如 {@code "zh-CN,zh;q=0.9,en;q=0.8"}；{@code q=0} 表示明确不要，跳过。
+     * 解析 {@code Accept-Language}，取**权重最高**的可匹配语言。
+     *
+     * <p>形如 {@code "zh-CN,zh;q=0.9,en;q=0.8"}。按 RFC 9110 §12.5.4，{@code q} 是偏好权重，
+     * 客户端真正最想要的是 q 最大的那个，跟书写顺序无关。原来的实现是"按出现顺序返回第一个
+     * 能匹配的"，于是 {@code "en;q=0.1,zh-CN;q=0.9"} 会返回 en——和客户端的意思正好相反。
+     *
+     * <p>规则：不写 q 视为 {@code 1.0}；{@code q=0} 表示明确不要，跳过；
+     * 畸形 q 当作没写；权重相同时保留先出现的那个。
      */
     @Nullable
     private static Locale parseAcceptLanguage(@Nullable String header) {
         if (header == null || header.isBlank()) {
             return null;
         }
+        Locale best = null;
+        double bestWeight = -1.0d;
         for (String part : header.split(",")) {
             String[] segments = part.trim().split(";");
-            if (hasZeroQuality(segments)) {
+            Double quality = quality(segments);
+            if (quality != null && quality == 0.0d) {
                 continue;
             }
             Locale matched = parse(segments[0]);
-            if (matched != null) {
-                return matched;
+            if (matched == null) {
+                continue;
+            }
+            double weight = quality == null ? 1.0d : quality;
+            if (weight > bestWeight) {
+                best = matched;
+                bestWeight = weight;
             }
         }
-        return null;
+        return best;
     }
 
-    private static boolean hasZeroQuality(String[] segments) {
+    /**
+     * 取分段里的 {@code q} 权重：没有写、或写坏了都返回 {@code null}（当作没写）。
+     */
+    @Nullable
+    private static Double quality(String[] segments) {
         for (int i = 1; i < segments.length; i++) {
             String segment = segments[i].trim();
             if (!segment.startsWith("q=")) {
                 continue;
             }
             try {
-                if (Double.parseDouble(segment.substring(2).trim()) == 0.0d) {
-                    return true;
-                }
+                return Double.parseDouble(segment.substring(2).trim());
             } catch (NumberFormatException ignored) {
-                // 畸形的 q 值当作没写，继续看下一个语言
+                // 畸形的 q 值当作没写
+                return null;
             }
         }
-        return false;
+        return null;
     }
 
 }
