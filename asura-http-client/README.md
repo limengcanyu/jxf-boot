@@ -13,7 +13,7 @@ Spring Boot 4 下使用 **RestTemplate**（官方同步客户端）与 **OkHttp*
 
 ```bash
 mvn -pl asura-http-client -am clean package -DskipTests=true
-java -jar asura-http-client/target/asura-http-client-1.3.0-SNAPSHOT.jar
+java -jar asura-http-client/target/asura-http-client-1.3.0.jar
 ```
 
 启动后同时监听两个端口：

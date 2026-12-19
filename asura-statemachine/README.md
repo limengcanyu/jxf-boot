@@ -34,7 +34,7 @@ org.asura.statemachine
 mvn -pl asura-statemachine -am spring-boot:run
 # 或
 mvn -pl asura-statemachine -am -DskipTests=true package
-java -jar asura-statemachine/target/asura-statemachine-1.3.0-SNAPSHOT.jar
+java -jar asura-statemachine/target/asura-statemachine-1.3.0.jar
 ```
 
 启动约 3 秒，无外部依赖（订单存在内存里，重启即清空）。

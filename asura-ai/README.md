@@ -52,7 +52,7 @@ docker run -d --name asura-ai-mysql -p 3306:3306 \
 
 ```bash
 mvn -B -pl asura-ai -am -DskipTests=true clean package
-java -jar asura-ai/target/asura-ai-1.3.0-SNAPSHOT.jar
+java -jar asura-ai/target/asura-ai-1.3.0.jar
 ```
 
 默认连 `127.0.0.1:3306/asura_ai`（库不存在会自动建），账号 `root` / `PassW0rd321`。
@@ -72,7 +72,7 @@ curl localhost:8132/actuator/health   # {"groups":["liveness","readiness"],"stat
 ```bash
 SPRING_AI_MODEL_CHAT=deepseek \
 SPRING_AI_DEEPSEEK_API_KEY=sk-xxx \
-java -jar asura-ai/target/asura-ai-1.3.0-SNAPSHOT.jar
+java -jar asura-ai/target/asura-ai-1.3.0.jar
 ```
 
 不接模型时问答接口照样可用，只是回答里带一段"未配置模型 + 检索到的片段"。

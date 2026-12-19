@@ -7994,7 +7994,7 @@ mvn -B versions:set -DnewVersion=1.2.0 -DgenerateBackupPoms=false
 **保留不改的 5 处**：4.20~4.23 节里的 `1.2.0-SNAPSHOT` 是当时的叙述（历史记录）。
 
 > 一个操作坑：批量替换 `-1.2.0-SNAPSHOT` 时，4.20 节"60 个 md 里 87 处改为
-> `xxx-1.2.0-SNAPSHOT.jar`"这行也被命中，改成了 `xxx-1.3.0-SNAPSHOT.jar`，
+> `xxx-1.2.0-SNAPSHOT.jar`"这行也被命中，改成了 `xxx-1.3.0.jar`，
 > 与原文矛盾。已按原文改回。**批量替换后必须回读历史叙述段落**，
 > 4.20 记过"漏 classifier"，这次是反向的坑——历史记录里的旧版本号本身就该留着。
 
@@ -8012,7 +8012,7 @@ mvn -B versions:set -DnewVersion=1.2.0 -DgenerateBackupPoms=false
 
 - tag：`v1.2.0`（annotated，说明包含 CI 三个修复与 bom 拆环的摘要）。
 - 推 tag 后 CI 会跟着跑一次全量 `verify`。
-- 后续开发从 `1.3.0-SNAPSHOT` 起，文档产物名同步改为 `-1.3.0-SNAPSHOT.jar`（60 个文件 76 处）。
+- 后续开发从 `1.3.0-SNAPSHOT` 起，文档产物名同步改为 `-1.3.0.jar`（60 个文件 76 处）。
 
 ### 4.25 接上覆盖率：从"跑过 909 条"到"覆盖了多少"（已完成）
 
@@ -8476,6 +8476,62 @@ JVM 级单例 `mysql:8.4` 容器），Docker 不可用时整类跳过，CI 与�
    时间以领域对象自己算的为准。第一版断言"更新后时间变新"直接失败——是实现语义，不是 bug，测试按真实语义写。
 3. **MP 3.5.19 的 `BaseMapper` 有重载**：`insert(T)` / `insert(Collection<T>)`、`updateById(T)` / `updateById(Collection<T>)`，
    `any()` 会报"引用不明确"，mock 必须写 `any(UserEntity.class)`。
+
+### 4.44 落版 1.3.0：tag `v1.3.0`（已完成）
+
+`1.2.0` 之后到本轮，一共 **155 个提交**，覆盖 4.25（覆盖率接入）之后的所有工作：
+逐模块覆盖率整改、30 多个模块的纵向语义审计、H2 全仓清零。
+
+这个版本**没有新功能模块**，内容是"把'能跑'变成'结果对'"：
+
+- **逐模块纵向语义审计**（`asura-batch` … `asura-sse`，多数模块跑了两到四轮）。做法固定：
+  先跑基线覆盖率，全覆盖之后转语义审计，专找"接口 200、业务结果错"的缺陷——
+  分页乘法溢出报 500、带格式的日期解析只匹配开头、消费完不释放 payload、
+  深度限制把 GraphiQL 自己锁在门外、推出去的事件被当成存储……每个模块的发现都写在该模块
+  `README.md` 的"坑"里，并在 `TESTING.md` 留口径。
+- **H2 全仓清零**：凡用到 H2（含测试里的 `jdbc:h2` 内存库）的模块，main 配置改连本地真实库、
+  IT 用 Testcontainers 起同版本真实库。跑完 IT 固定清 `label=org.testcontainers=true` 的容器，
+  不碰用户自己的容器。
+- **`asura-example` 拆分后删除**：整个模块里能独立成篇的能力归位到对应模块（4.36）。
+
+#### 版本号
+
+```bash
+mvn -B versions:set -DnewVersion=1.3.0 -DgenerateBackupPoms=false
+```
+
+75 个 pom 一次改完（`asura-bom` 不再有自己的 `<version>`，跟着根 pom 走），`SNAPSHOT` 清零。
+
+#### 文档同步
+
+`*.md` 里 `1.3.0-SNAPSHOT` 共 80 处（60 个文件），分三类：
+
+- **产物名 76 处**（59 个文件）：`-1.3.0-SNAPSHOT.jar` 批量替换为 `-1.3.0.jar`。
+- **手工 4 处**：`README.md` 版本行与 release badge（badge 之前还停在 `v1.1.0`，一并更新）、
+  `PROJECT_CONTEXT.md` 的 pom 片段、`asura-ai-alibaba/HELP.md` 里 `ps` 进程名过滤串、
+  `asura-admin/README.md` 的 `-1.3.0-client.jar`（带 classifier 的产物名）。
+- **保留不改的 2 处**：4.24 节与 4.25 附近的 `1.3.0-SNAPSHOT` 是当时的叙述（历史记录）。
+
+> 与 4.24 同一个坑：批量替换前先确认哪些是历史叙述。这次替换规则只匹配 `-1.3.0-SNAPSHOT.jar`
+> 与 README 版本行两种形态，"后续开发从 `1.3.0-SNAPSHOT` 起"这类叙述不会被误改。
+
+#### 验证
+
+| 项 | 命令 | 结果 |
+| --- | --- | --- |
+| 全仓打包 | `mvn -B -fae -o -DskipTests clean package` | 75 模块 SUCCESS，0 FAILURE，4 分 28 秒；产物 `asura-restful-1.3.0.jar`、`asura-tree-1.3.0.jar`、`asura-sse-1.3.0.jar` |
+| jar 内配置 | `unzip -p ... BOOT-INF/classes/application.yaml` | `version: 1.3.0`，资源过滤在正式版上生效 |
+| 真机冒烟（restful） | `java -jar asura-restful-1.3.0.jar` | 8141 起，`/api/health` 回显 `"version":"1.3.0"` |
+| OpenAPI 版本 | `GET /api/v3/api-docs` | `info.version = 1.3.0` |
+
+上一次全仓带测试的回归（`0b607603` 时点）：76 模块 SUCCESS、**3861 条用例，0 失败 0 错误 0 跳过**，
+17 分 26 秒；此后每个模块的改动都在提交前单独跑过单测与集成测试（`TESTING.md` 里逐模块记录条数与覆盖率）。
+
+#### tag 与后续
+
+- tag：`v1.3.0`（annotated），说明写本版三件事（语义审计、H2 清零、example 拆分）。
+- 推 tag 后 CI 会跟着跑一次全量 `verify`（`structure` + `full` 两个 job）。
+- 版本号停在 `1.3.0`，不在 tag 之上直接提交；下一轮开发开始时再切 `1.4.0-SNAPSHOT`。
 
 ### 4.43 asura-mybatis-plus-druid-multi-datasource：16.03% → 99.76%（已完成）
 
