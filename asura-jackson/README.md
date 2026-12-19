@@ -49,7 +49,8 @@ java -jar asura-jackson/target/asura-jackson-1.3.0-SNAPSHOT.jar
 ```
 config/JacksonConfig        Jackson 2 的 ObjectMapper，供应用代码注入（MQ、缓存、签名）
 config/JacksonHttpConfig    JsonMapperBuilderCustomizer，把 HTTP 层的 java.time 格式对齐到 Jackson 2
-consts/DateTimeConstants    三个格式，两条链路共用
+consts/DateTimeConstants    三个格式 + 严格 formatter 工厂 strict()，两条链路共用
+time/DateTimes              java.util.Date ↔ 报文文本，两条链路共用的一套严格口径
 dto/Person, Notification…   报文对象；SampleData 提供固定样例，便于两次 curl 逐字符对比
 dto/ApiResult               泛型返回体
 controller/JacksonDemoController  5 个接口 = 两条链路 + 多态 + 泛型 + 反序列化
@@ -74,7 +75,17 @@ exception/GlobalExceptionHandler  把 HttpMessageNotReadableException 收敛成�
 序列化器与反序列化器。这是 Boot 4 里唯一正确的入口。
 
 **关掉时间戳**：Jackson 2 侧 `disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)`，
-否则 `Date` 会输出毫秒数。HTTP 层由 `spring.jackson.date-format` 一并处理。
+否则 `Date` 会输出毫秒数。
+
+**解析必须是 STRICT**：`yyyy-MM-dd` 这类 pattern 用默认的 `DateTimeFormatter.ofPattern` 会走
+`ResolverStyle.SMART`，`2026-02-31` 不报错、直接夹成 `2026-02-28`；`java.util.Date` 那边更糟，
+`SimpleDateFormat` 默认 lenient，同一份 `2026-02-31 10:30:00` 会滚到 `2026-03-03`。
+两条链路都不报错，同一份报文给出两个不同的日期。所以：
+
+- `DateTimeConstants.strict(pattern)` 负责把展示格式转成严格解析用的 formatter
+  （`yyyy` → `uuuu`，因为 `yyyy` 是 year-of-era，STRICT 下不给 era 会报错），两条链路都用它；
+- `Date` 由各自的 `StrictDateDeserializer` 接管，用不可变的 `DateTimeFormatter` 代替
+  `SimpleDateFormat`（顺带解决它非线程安全的问题），仍然接受毫秒时间戳，空字符串按未填处理。
 
 **多态**：`Notification` 是 sealed interface，靠 `@JsonTypeInfo` + `@JsonSubTypes` 用 `type` 字段区分。
 序列化集合时类型擦除会让 `type` 消失，必须 `writerFor(TypeReference<List<Notification>>)` 固定声明类型。
@@ -87,7 +98,7 @@ exception/GlobalExceptionHandler  把 HttpMessageNotReadableException 收敛成�
 | --- | --- | --- | --- |
 | `server.port` | — | `8184` | |
 | `spring.jackson.time-zone` | HTTP 层 | `Asia/Shanghai` | 只影响 `Date` 这类带时区的类型 |
-| `spring.jackson.date-format` | HTTP 层 | `yyyy-MM-dd HH:mm:ss` | **只对 `java.util.Date` 生效** |
+| `spring.jackson.date-format` | HTTP 层 | `yyyy-MM-dd HH:mm:ss` | 本模块里 `Date` 已由自定义严格序列化器接管，这一项只对 `Calendar` 之类生效 |
 | `spring.jackson.deserialization.fail-on-unknown-properties` | HTTP 层 | `false` | 上游加字段不炸 |
 
 Jackson 2 的 `ObjectMapper` 不读上表，它在 `JacksonConfig` 里写死同一套规则。
@@ -95,23 +106,26 @@ Jackson 2 的 `ObjectMapper` 不读上表，它在 `JacksonConfig` 里写死同�
 ## 7. 测试
 
 ```bash
-mvn -pl asura-jackson -am test          # 30 条单元
-mvn -pl asura-jackson verify -Pintegration   # + JacksonWiringIT
+mvn -pl asura-jackson -am test          # 44 条单元
+mvn -pl asura-jackson verify -Pintegration   # + JacksonWiringIT(2)
 ```
 
-- `JacksonConfigTest`（10，纯单元）：日期格式与时区、往返、未知字段忽略与按需收紧、多态、泛型，
+- `JacksonConfigTest`（18，纯单元）：日期格式与时区、往返、未知字段忽略与按需收紧、多态、泛型，
+  8 条**严格解析**用例（2 月 31 日、13 月、25:61:61、24:00:00、对象/布尔塞给日期、毫秒时间戳、空字符串），
   以及 3 条**钉住错误做法**的反向断言——误用 `ApiResult.class` 会让 `data` 变 `LinkedHashMap`；
   直接 `writeValueAsString(list)` 会丢 `type`；`Date` 只认配置格式、ISO-8601 反而解析失败。
-- `JacksonHttpLayerTest`（10，MockMvc）：两条链路输出逐字符相同、`/mapper/person` 的输出能原样回灌给
+- `JacksonHttpLayerTest`（16，MockMvc）：两条链路输出逐字符相同、`/mapper/person` 的输出能原样回灌给
   `/http/person`、多态与泛型的 HTTP 表现、未知字段、空 body 与坏 JSON 的错误消息里不带包名/方法签名/字节偏移、
-  `Date` 与 `LocalTime` 的输入边界。
+  `Date` 与 `LocalTime` 的输入边界，以及非法日期在 HTTP 层是 400 而不是"悄悄改成另一天"。
+  行覆盖 122/124（未覆盖的 2 行是 `handleUnexpectedToken` 的 `return`，调用必抛异常、后面的指令不可达）。
 - `GlobalExceptionHandlerTest`（7，纯单元）：报文解析失败对外只说人话。断言的是**不许漏出什么**——
   `at [Source: ...]`、`line:` / `column:` 偏移、`(error: ...)` 外层包装、controller 方法完整签名都要被清掉；
   另一半是三条兜底：根因没有 message、message 全空白、剥完位置信息什么都不剩（此时必须给「报文格式不合法」，
   不能返回空串）。
 - `AsuraJacksonApplicationTest`（3，纯单元）：`@SpringBootApplication` 存在性、`main` 把参数原样交给
   `SpringApplication.run`（`same(args)`）、启动类可实例化。
-- `JacksonWiringIT`（1，集成）：确认容器里注入的是自定义过的 `ObjectMapper`，不是 Boot 默认实例。
+- `JacksonWiringIT`（2，集成）：确认容器里注入的是自定义过的 `ObjectMapper`，不是 Boot 默认实例，
+  且它同样是严格口径（`2026-02-31` 直接拒绝）。
 
 ## 8. 踩过的坑
 
@@ -141,6 +155,16 @@ mvn -pl asura-jackson verify -Pintegration   # + JacksonWiringIT
 8. **record 的反序列化依赖 `ParameterNamesModule`。** record 只有全参构造、没有 setter，Jackson 只能靠
    构造器参数名绑定；不注册这个模块，`@JsonCreator` 又没有的话，`Notification` 这类 record 无法反序列化。
    `JacksonConfig` 里那行 `registerModule(new ParameterNamesModule())` 就是为它准备的。
+
+9. **`DateTimeFormatter.ofPattern` 默认是 SMART，会"就近修正"非法日期。** `2026-02-31` 不抛异常，
+   得到 `2026-02-28`；`24:00:00` 得到 `00:00`。这类静默修正最危险：数据入库后就再也说不清原本填的是什么。
+   要用 `.withResolverStyle(ResolverStyle.STRICT)`，并且 pattern 里的 `yyyy` 必须换成 `uuuu`
+   （`yyyy` 是 year-of-era，STRICT 下缺 era 会报 "Unable to obtain LocalDate"）。
+   注意常量不能直接改成 `uuuu`：`spring.jackson.date-format` 是 `SimpleDateFormat`，它不认 `uuuu`，启动就炸。
+10. **`SimpleDateFormat` 默认 lenient，且不是线程安全的。** 同一份 `2026-02-31 10:30:00`，
+    `LocalDateTime` 得到 2 月 28 日、`Date` 得到 3 月 3 日，两条链路互相打架还都返回 200。
+    `setLenient(false)` 能修语义，但线程安全问题仍在（Jackson 的序列化器是全局单例）。
+    正解是 `Date` 也走 `DateTimeFormatter`（不可变），本模块的 `time/DateTimes` 就是干这个的。
 
 ## 版本
 

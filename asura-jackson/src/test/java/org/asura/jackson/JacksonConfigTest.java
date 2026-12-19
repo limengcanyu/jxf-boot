@@ -3,6 +3,8 @@ package org.asura.jackson;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.exc.InvalidFormatException;
+import com.fasterxml.jackson.databind.exc.MismatchedInputException;
 import com.fasterxml.jackson.databind.exc.UnrecognizedPropertyException;
 import org.asura.jackson.config.JacksonConfig;
 import org.asura.jackson.dto.ApiResult;
@@ -150,9 +152,9 @@ class JacksonConfigTest {
         Person parsed = mapper.readValue("{\"date\":\"2026-12-07 10:30:00\"}", Person.class);
         assertThat(parsed.getDate()).isNotNull();
 
-        // 设了 date-format 之后，标准 ISO 输入会被拒——这是"格式化输出"换来的代价
+        // 只认配置格式，标准 ISO 输入会被拒——这是"格式化输出"换来的代价
         assertThatThrownBy(() -> mapper.readValue("{\"date\":\"2026-12-07T02:30:00Z\"}", Person.class))
-                .hasMessageContaining("Unparseable date");
+                .hasMessageContaining("could not be parsed");
     }
 
     @Test
@@ -165,5 +167,78 @@ class JacksonConfigTest {
 
         assertThat(json).contains("\"date\":\"2026-12-07 10:30:00\"");
         assertThat(json).doesNotContain("\"date\":1765");
+    }
+
+    @Test
+    @DisplayName("不存在的日期直接拒绝：不再把 2 月 31 日静默夹成 2 月 28 日")
+    void rejectsImpossibleLocalDate() {
+        assertThatThrownBy(() -> mapper.readValue("{\"localDate\":\"2026-02-31\"}", Person.class))
+                .isInstanceOf(InvalidFormatException.class)
+                .hasMessageContaining("Invalid date 'FEBRUARY 31'");
+    }
+
+    @Test
+    @DisplayName("不存在的日期时间同样拒绝，不会落到前后某一天")
+    void rejectsImpossibleLocalDateTime() {
+        assertThatThrownBy(() -> mapper.readValue("{\"localDateTime\":\"2026-02-31 10:30:00\"}", Person.class))
+                .isInstanceOf(InvalidFormatException.class)
+                .hasMessageContaining("Invalid date 'FEBRUARY 31'");
+    }
+
+    @Test
+    @DisplayName("Date 与 LocalDateTime 同口径：2 月 31 日两边都拒绝，不再一个 2-28 一个 3-03")
+    void dateRejectsImpossibleDay() {
+        // 改之前：LocalDateTime 得 2026-02-28，Date 滚成 2026-03-03，同一份报文两个日期
+        assertThatThrownBy(() -> mapper.readValue("{\"date\":\"2026-02-31 10:30:00\"}", Person.class))
+                .isInstanceOf(MismatchedInputException.class)
+                .hasMessageContaining("Invalid date 'FEBRUARY 31'");
+    }
+
+    @Test
+    @DisplayName("越界的时分秒不再滚到次日")
+    void dateRejectsImpossibleTime() {
+        assertThatThrownBy(() -> mapper.readValue("{\"date\":\"2026-12-07 25:61:61\"}", Person.class))
+                .isInstanceOf(MismatchedInputException.class)
+                .hasMessageContaining("Invalid value for MinuteOfHour");
+    }
+
+    @Test
+    @DisplayName("24:00:00 被拒：契约是 00:00-23:59，不是「当天结束」")
+    void timeRejectsEndOfDayMarker() {
+        assertThatThrownBy(() -> mapper.readValue("{\"localTime\":\"24:00:00\"}", Person.class))
+                .isInstanceOf(InvalidFormatException.class)
+                .hasMessageContaining("Invalid value for HourOfDay");
+    }
+
+    @Test
+    @DisplayName("Date 仍接受毫秒时间戳，严格化没有砍掉这个能力")
+    void dateAcceptsEpochMillis() throws Exception {
+        long millis = Date.from(Instant.parse("2026-12-07T02:30:00Z")).getTime();
+
+        Person parsed = mapper.readValue("{\"date\":" + millis + "}", Person.class);
+
+        assertThat(parsed.getDate()).isEqualTo(new Date(millis));
+        assertThat(mapper.writeValueAsString(parsed)).contains("\"date\":\"2026-12-07 10:30:00\"");
+    }
+
+    @Test
+    @DisplayName("对象、布尔等非文本非数字的值给标准 400，而不是 500")
+    void dateRejectsOtherJsonTypes() {
+        assertThatThrownBy(() -> mapper.readValue("{\"date\":{}}", Person.class))
+                .isInstanceOf(MismatchedInputException.class);
+        assertThatThrownBy(() -> mapper.readValue("{\"date\":true}", Person.class))
+                .isInstanceOf(MismatchedInputException.class);
+    }
+
+    @Test
+    @DisplayName("空字符串一律按「没填」处理，不当成 1970 年")
+    void emptyStringMeansUnset() throws Exception {
+        Person parsed = mapper.readValue(
+                "{\"date\":\"\",\"localDateTime\":\"\",\"localDate\":\"\",\"localTime\":\"\"}", Person.class);
+
+        assertThat(parsed.getDate()).isNull();
+        assertThat(parsed.getLocalDateTime()).isNull();
+        assertThat(parsed.getLocalDate()).isNull();
+        assertThat(parsed.getLocalTime()).isNull();
     }
 }

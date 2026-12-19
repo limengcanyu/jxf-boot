@@ -5416,6 +5416,60 @@ POI 英文消息两条路径都换成固定文案）、`ExcelUploadControllerTes
 但消息可能是 JDK/POI 的原话。这类问题的验证只能看**响应体全文 + HTTP 状态码**，
 `assertThatThrownBy(...).isInstanceOf(IllegalArgumentException.class)` 一路全绿也说明不了什么。
 
+### 4.6.53 asura-jackson：非法日期被"就近修正"，同一份报文两条链路给出两个日期
+
+前两轮已经把两条 JSON 链路的**输出**对齐到逐字符相同，行覆盖 73/73。这一轮盯**输入**：
+不是格式不对被拒（那种有 400），而是**格式对、日子不存在**——这类输入原来全部 200，还被悄悄改成了别的日期。
+
+先用临时探针把同一批非法报文同时喂给 Jackson 2 的 `ObjectMapper` 和 HTTP 层，实测：
+
+| 输入 | 改前 Jackson 2 / HTTP | 状态码 |
+| --- | --- | --- |
+| `localDate: "2026-02-31"` | `2026-02-28` / `2026-02-28` | 200 |
+| `localDateTime: "2026-02-31 10:30:00"` | `2026-02-28T10:30` / `2026-02-28 10:30:00` | 200 |
+| `date: "2026-02-31 10:30:00"` | `2026-03-03 10:30:00` / 同 | 200 |
+| `date: "2026-12-07 25:61:61"` | `2026-12-08 02:02:01` / 同 | 200 |
+| `localTime: "24:00:00"` | `00:00` / `00:00:00` | 200 |
+
+三个根因：
+
+1. **`DateTimeFormatter.ofPattern` 默认 `ResolverStyle.SMART`**。SMART 会把越界的日月"就近夹取"，
+   `2 月 31 日` → `2 月 28 日`、`24:00` → `00:00`。`yyyy` 又是 year-of-era，想切 STRICT 必须同时换成 `uuuu`，
+   否则 STRICT 下缺 era 直接报 "Unable to obtain LocalDate"。
+2. **`SimpleDateFormat` 默认 lenient**，`2026-02-31 10:30:00` 不是夹取而是**滚动**：
+   2 月多出的 3 天滚到 3 月，于是 `Date` 得 3 月 3 日、`LocalDateTime` 得 2 月 28 日——同一份报文两个日期。
+   而且它是可变的，Jackson 的序列化器却是全局单例，并发下还有被交叉写坏的风险。
+3. **`spring.jackson.date-format` 背后也是 `SimpleDateFormat`**，`java.util.Date` 在 HTTP 层同样 lenient，
+   改 Jackson 2 侧修不到它。
+
+修法（三个文件）：
+
+- `consts/DateTimeConstants` 新增 `DEFAULT_TIME_ZONE` 与 `strict(pattern)`：把展示格式 `yyyy` 换成 `uuuu`
+  并 `withResolverStyle(STRICT)`。常量本身保持 `yyyy`，因为 `spring.jackson.date-format` 走
+  `SimpleDateFormat`，它不认 `uuuu`，直接改常量启动就会抛 `IllegalArgumentException`。
+- `time/DateTimes`（新）：`Date` ↔ `2026-12-07 10:30:00` 的唯一入口，用不可变的 `DateTimeFormatter`
+  按 `Asia/Shanghai` 解释，替掉 `SimpleDateFormat`。
+  （原计划放 `support` 包，`check-skeleton-packages.sh` 报"禁止包"，改到 `time`。）
+- `config/JacksonConfig`、`config/JacksonHttpConfig`：三个 `java.time` formatter 全部改用
+  `DateTimeConstants.strict(...)`；各自新增 `Date` 的严格序列化器/反序列化器（Jackson 2 用
+  `StdSerializer`/`StdDeserializer`，Jackson 3 用 `tools.jackson.databind` 的同名类），
+  仍然接受毫秒时间戳、空字符串按未填处理。反序列化失败抛 `MismatchedInputException.from(parser, Date.class, msg)`
+  而不是 `weirdStringException`——后者会在消息前面拼 ``Cannot deserialize value of type `java.util.Date` ``，
+  把 Java 类型名端给调用方。
+
+改完实测：五类非法输入在两条链路上**一律 400**，消息是
+`Invalid date 'FEBRUARY 31'` / `Invalid value for HourOfDay (valid values 0 - 23): 24` 这种能照着改的说法。
+
+**测试**：`JacksonConfigTest` 10→18、`JacksonHttpLayerTest` 10→16、`JacksonWiringIT` 1→2，
+共 44 条单元 + 2 条集成全绿；行 122/124、分支 18/20、方法 37/37、类 16/16。
+未覆盖的 2 行是 `Date` 反序列化器末尾的 `return (Date) context.handleUnexpectedToken(...)`：
+这一行**确实被执行到**（用临时 `println` 验证过 `START_OBJECT`、`VALUE_TRUE` 都会进来），
+但 `handleUnexpectedToken` 必然抛异常，`return` 之后的 `checkcast`/`areturn` 永不可达，
+JaCoCo 便把这行记为未覆盖。不是"没测"，是"测了也走不到最后一条指令"。
+
+**踩坑**：覆盖率的"未覆盖行"有时不代表没测到，要看该行的指令构成——末尾是一个必抛异常的调用时，
+整行会被判为未覆盖。别为了把数字刷成 100% 去删这行兜底，删了就真的 500 了。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

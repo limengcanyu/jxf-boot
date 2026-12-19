@@ -571,7 +571,13 @@
   另外 `HelloControllerTest` 用 `AnnotationConfigApplicationContext` 手搓两个 bean 的上下文，
   钉住 `${env.current:unknown}` 的默认值——删掉默认值后不传 profile 直接 `java -jar` 就起不来，
   而这个错误只有在"手动跑一次镜像"时才会暴露。
-- `asura-jackson`：已整改完成（第二轮，1.3.0），30 条单元（行覆盖 73/73 = 100%，分支 9/9 = 100%）+ `JacksonWiringIT`(1)。
+- `asura-jackson`：已整改完成（第三轮，1.3.0），44 条单元（行覆盖 122/124，分支 18/20）+ `JacksonWiringIT`(2)。
+  第三轮是语义审计，重点是**反序列化的静默修正**：`2026-02-31` 原来在两条链路上都被"就近修正"——
+  `LocalDate`/`LocalDateTime` 变 2 月 28 日（`ResolverStyle.SMART` 夹取），`java.util.Date` 变成 3 月 3 日
+  （`SimpleDateFormat` 默认 lenient 滚动），同一份报文两个日期、都返回 200。改用
+  `DateTimeConstants.strict()`（`uuuu` + `STRICT`）与自定义 `Date` 序列化器后，两条链路一律 400。
+  未覆盖的 2 行是 `handleUnexpectedToken` 的返回语句：该调用必然抛异常，`return` 后面的
+  `checkcast`/`areturn` 永不可达。
   整改前的问题不在"少测了几条"，而在**错误分支根本走不到**：`readableReason` 里
   `cause == null ? null : cause.getMessage()` 的 null 一侧是死代码——`getMostSpecificCause()` 按
   `NestedExceptionUtils` 的语义永不返回 null（没有 cause 时返回异常自身），于是顺手把这一支删成
@@ -834,8 +840,8 @@
   测试要分别覆盖，并说明"`...1234` 能遮但不能过校验"这个差异，否则后人会以为其中一个是 bug。
   ⑤**启动期校验用 `new Service(props)` 直接测**，不需要起容器：把 `aes-key` 设成过短、
   `worker-id` 设成 32，断言抛 `IllegalStateException` 且消息里有配置项名。
-- `asura-jackson`：已整改完成，`JacksonConfigTest`(10) + `JacksonHttpLayerTest`(10) 单元，
-  `JacksonWiringIT`(1) 集成，共 21 条。
+- `asura-jackson`：已整改完成，`JacksonConfigTest`(18) + `JacksonHttpLayerTest`(16) 单元，
+  `JacksonWiringIT`(2) 集成，共 46 条。
   可作**"同一份数据两条链路，测试要断言它们相等"**的参考样例：
   ①**"两套栈是否一致"要用逐字符相等断言**，不能各测各的。`assertThat(viaHttp).isEqualTo(viaMapper)`
   一条顶十条——任何一边改了格式它都会挂，而分别断言"包含 `2026-12-07 10:30:00`"的话，
@@ -853,6 +859,10 @@
   ⑤**配置带来的输入限制要写成断言并加注释**。`dateRejectsIsoInput` 断言标准 ISO 输入返回 400，
   注释里写明"这是 `spring.jackson.date-format` 的代价"——不写就会有人当成 bug "修"掉，
   一改就把线上报文的兼容性破坏掉。
+  ⑥**"同一份非法输入两边结果不同"是最值得搜的缺陷形状**。第三轮把
+  `2026-02-31 10:30:00` 分别喂给 `localDateTime` 与 `date`，断言两者都拒绝——改之前一个是
+  `2026-02-28`、一个是 `2026-03-03`，都返回 200。写测试时**先把两个结果打印出来对比**，
+  比逐个字段猜"这里会不会有问题"有效得多。
 - `asura-tree`：已整改完成，44 条纯单元（行覆盖 144/144 = 100%，分支 112/112）+ 0 条集成（纯内存结构，无容器）。
   测试类分布：`TreeBuilderTest`(11) + `TreeQueryServiceTest`(12) + `TreeControllerTest`(10) +
   `GlobalExceptionHandlerTest`(6) + `TreeNodeTest`(2) + `AsuraTreeApplicationTest`(3)。

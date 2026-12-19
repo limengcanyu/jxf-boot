@@ -132,7 +132,7 @@ class JacksonHttpLayerTest {
                         .content("{\"date\":\"2026-12-07T02:30:00Z\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value(
-                        org.hamcrest.Matchers.containsString("Failed to parse Date value")));
+                        org.hamcrest.Matchers.containsString("could not be parsed")));
     }
 
     @Test
@@ -151,5 +151,81 @@ class JacksonHttpLayerTest {
     void unknownPath() throws Exception {
         mockMvc.perform(get("/api/jackson/nope"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("2 月 31 日在两条链路上都被拒：HTTP 400，消息里不带 Java 类型名")
+    void impossibleDateRejectedOverHttp() throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/jackson/http/person")
+                        .contentType("application/json")
+                        .content("{\"localDate\":\"2026-02-31\"}"))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+
+        String body = result.getResponse().getContentAsString();
+        assertThat(body).contains("Invalid date 'FEBRUARY 31'");
+        assertThat(body).doesNotContain("org.asura").doesNotContain("java.time");
+    }
+
+    @Test
+    @DisplayName("java.util.Date 不再 lenient：2 月 31 日不滚成 3 月 3 日")
+    void dateNoLongerRollsOver() throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/jackson/http/person")
+                        .contentType("application/json")
+                        .content("{\"date\":\"2026-02-31 10:30:00\"}"))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+
+        String body = result.getResponse().getContentAsString();
+        assertThat(body).contains("Invalid date 'FEBRUARY 31'");
+        assertThat(body).doesNotContain("2026-03-03").doesNotContain("java.util.Date");
+    }
+
+    @Test
+    @DisplayName("Date 仍接受毫秒时间戳，按北京时间还原")
+    void dateAcceptsEpochMillis() throws Exception {
+        long millis = java.util.Date.from(java.time.Instant.parse("2026-12-07T02:30:00Z")).getTime();
+
+        mockMvc.perform(post("/api/jackson/http/person")
+                        .contentType("application/json")
+                        .content("{\"date\":" + millis + "}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.date").value("2026-12-07 10:30:00"));
+    }
+
+    @Test
+    @DisplayName("LocalTime 的 24:00:00 被拒，不静默变 00:00")
+    void endOfDayMarkerRejected() throws Exception {
+        mockMvc.perform(post("/api/jackson/http/person")
+                        .contentType("application/json")
+                        .content("{\"localTime\":\"24:00:00\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("Invalid value for HourOfDay")));
+    }
+
+    @Test
+    @DisplayName("把对象/布尔填给 Date 是 400，不是 500")
+    void dateRejectsNonScalarOverHttp() throws Exception {
+        mockMvc.perform(post("/api/jackson/http/person")
+                        .contentType("application/json")
+                        .content("{\"date\":{}}"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/jackson/http/person")
+                        .contentType("application/json")
+                        .content("{\"date\":true}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("空字符串按「没填」处理，不当成 1970 年")
+    void emptyStringMeansUnset() throws Exception {
+        mockMvc.perform(post("/api/jackson/http/person")
+                        .contentType("application/json")
+                        .content("{\"date\":\"\",\"localDateTime\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.date").doesNotExist())
+                .andExpect(jsonPath("$.localDateTime").doesNotExist());
     }
 }
