@@ -46,6 +46,11 @@ public class SettlementService {
      * 处理一批待结算记录，条数由调用方指定（测试与"临时补跑少量"会用到）。
      */
     public BatchResult processBatch(int limit) {
+        if (limit < 0) {
+            // 不把 Stream.limit 的 "maxSize must be non-negative" 漏给调用方：那是实现细节，
+            // 且从调用方视角看是参数错误，该在入口就拒绝
+            throw new IllegalArgumentException("单轮条数不能为负：" + limit);
+        }
         ScheduleProperties.Settlement config = properties.settlement();
         List<SettlementRecord> batch = repository.findRetryable(config.maxRetry(), limit);
         int succeeded = 0;
@@ -72,20 +77,41 @@ public class SettlementService {
             }
             repository.save(record.done());
             return true;
-        } catch (SettlementException ex) {
-            SettlementRecord updated = record.failed(ex.getMessage(), config.maxRetry());
-            repository.save(updated);
-            // DEAD 要单独告警：它不会再被自动重试，只能人工处理
-            if (updated.status() == SettlementStatus.DEAD) {
-                log.error("结算单 {} 已达重试上限（{} 次），转人工处理", record.id(), updated.attempts());
-            } else {
-                log.warn("结算单 {} 第 {} 次失败，下一轮重试：{}", record.id(), updated.attempts(), ex.getMessage());
-            }
-            return false;
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("结算批处理被中断", ex);
+        } catch (SettlementException ex) {
+            return markFailed(record, ex.getMessage(), config);
+        } catch (RuntimeException ex) {
+            // 下游故障不一定长得像自家异常：读超时、连接被重置、DAOs 抛的 DataAccessException
+            // 都是别的 RuntimeException。只兜 SettlementException 的话，一条记录就能让
+            // processBatch 整个抛出，本轮剩下的记录全部不处理——"逐条兜异常"就落空了。
+            log.error("结算单 {} 处理时抛出非业务异常，按单条失败处理", record.id(), ex);
+            return markFailed(record, ex.getClass().getSimpleName() + ": " + ex.getMessage(), config);
         }
+    }
+
+    /**
+     * 把失败状态写回存储。返回 false（这条算失败），让调用方继续下一条。
+     * <p>
+     * 落库本身也可能失败（库挂了、连接池耗尽）。这时不能再抛：一旦抛出去整批就断了，
+     * 而这批里可能还有能结算的记录。只记日志，记录保持原状态，下次触发会重新捞起。
+     */
+    private boolean markFailed(SettlementRecord record, String reason, ScheduleProperties.Settlement config) {
+        SettlementRecord updated = record.failed(reason, config.maxRetry());
+        try {
+            repository.save(updated);
+        } catch (RuntimeException ex) {
+            log.error("结算单 {} 的失败状态未能落库，本轮跳过该条（下次触发会重新捞起）", record.id(), ex);
+            return false;
+        }
+        // DEAD 要单独告警：它不会再被自动重试，只能人工处理
+        if (updated.status() == SettlementStatus.DEAD) {
+            log.error("结算单 {} 已达重试上限（{} 次），转人工处理", record.id(), updated.attempts());
+        } else {
+            log.warn("结算单 {} 第 {} 次失败，下一轮重试：{}", record.id(), updated.attempts(), reason);
+        }
+        return false;
     }
 
     public void reset() {

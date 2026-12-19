@@ -3,6 +3,7 @@ package org.asura.schedule.service;
 import org.asura.schedule.config.ScheduleProperties;
 import org.asura.schedule.job.SettlementJob;
 import org.asura.schedule.exception.JobNotRegisteredException;
+import org.asura.schedule.exception.JobNotScheduledException;
 import org.asura.schedule.service.JobExecutionRecorder;
 import org.quartz.CronScheduleBuilder;
 import org.quartz.CronTrigger;
@@ -101,9 +102,26 @@ public class SettlementJobAdmin {
             }
             if (properties.settlement().autoRegister()) {
                 syncCronTrigger(key);
+            } else {
+                detachCronTrigger();
             }
         } catch (SchedulerException ex) {
             throw new IllegalStateException("注册任务失败", ex);
+        }
+    }
+
+    /**
+     * {@code auto-register=false} 时把库里残留的触发器摘掉。
+     * <p>
+     * JobStore 是 jdbc 的，触发器会跨重启留在库里。只跳过"挂触发器"这一步的话，
+     * 运维把开关改成 false 想让自动调度停下，重启后那条旧 cron 仍在跑，
+     * 日志却写着"不挂 cron（手动触发模式）"——配置与实际相反，是最难查的那种错。
+     */
+    private void detachCronTrigger() throws SchedulerException {
+        TriggerKey tKey = triggerKey();
+        if (scheduler.checkExists(tKey)) {
+            scheduler.unscheduleJob(tKey);
+            log.warn("auto-register=false，已移除库中残留的 cron 触发器 {}", tKey);
         }
     }
 
@@ -159,9 +177,7 @@ public class SettlementJobAdmin {
 
     public void pause() {
         try {
-            if (!scheduler.checkExists(triggerKey())) {
-                throw new JobNotRegisteredException(jobKey().getName());
-            }
+            requireTriggerForAdmin();
             scheduler.pauseTrigger(triggerKey());
             log.info("已暂停任务 {}", jobKey().getName());
         } catch (SchedulerException ex) {
@@ -171,14 +187,28 @@ public class SettlementJobAdmin {
 
     public void resume() {
         try {
-            if (!scheduler.checkExists(triggerKey())) {
-                throw new JobNotRegisteredException(jobKey().getName());
-            }
+            requireTriggerForAdmin();
             scheduler.resumeTrigger(triggerKey());
             log.info("已恢复任务 {}", jobKey().getName());
         } catch (SchedulerException ex) {
             throw new IllegalStateException("恢复任务失败", ex);
         }
+    }
+
+    /**
+     * 暂停/恢复只对 cron 触发器有意义，但"没触发器"有两种完全不同的原因，不能都报 404：
+     * 任务本身不存在（真丢了，去补注册），或任务在、只是没挂触发器（auto-register=false / 触发器被删，
+     * 改了配置或手工 re-register 就好）。混成一个 404 会把运维往错误的方向引。
+     */
+    private void requireTriggerForAdmin() throws SchedulerException {
+        if (scheduler.checkExists(triggerKey())) {
+            return;
+        }
+        String jobName = jobKey().getName();
+        if (scheduler.checkExists(jobKey())) {
+            throw new JobNotScheduledException(jobName);
+        }
+        throw new JobNotRegisteredException(jobName);
     }
 
     /**

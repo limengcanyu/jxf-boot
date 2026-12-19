@@ -5272,6 +5272,41 @@ readiness 端点真的可访问且 UP。首跑是红的（注册后第一次检�
 `Could not find artifact`）；`StreamApiIT` 用 WebClient 读 SSE 时，把 `max` 写成非数字拿到的是
 `WebClientResponseException.BadRequest`，断言要落在这上面而不是 `catch (Exception)`。
 
+### 4.6.49 asura-schedule：只兜自家异常的批处理，等于没兜
+
+第二轮把这个模块推到行 305/305、分支 80/80 之后就停了。这一轮不看覆盖率，只看"规则有没有兑现"，四处都是**能跑但语义错**。
+
+1. **`settleOne` 只 catch 了自家异常**。类注释第一条写着"逐条兜异常：一条对账不平不能让整批停下"，
+   但 `catch (SettlementException)` 之外什么都不接。真实下游的超时、连接被重置、`DataAccessException`
+   全是别的 `RuntimeException`，会直接穿出 `processBatch`：本轮已取到的记录里，前面成功的算成功，
+   后面的**一条都不处理**，Job 那边还把 `processed` 记成 0。修法是兜到 `RuntimeException`，逐条 `markFailed`，
+   reason 用 `异常类名: message`，让 `lastError` 能看出是哪类故障。
+2. **"记失败"这一步本身也会失败**。原来的失败分支里 `repository.save(updated)` 是裸调用，库挂了就二次抛出，
+   整批照样断——兜了第一层，栽在第二层。现在 `markFailed` 把落库包起来：写不进去只记 ERROR 并跳过该条
+   （记录保持原状态，下次触发重新捞起），批次继续。
+3. **`auto-register=false` 摘不干净**。触发器在 JDBC JobStore 里跨重启存在，原逻辑只是"不挂新的"，
+   库里那条旧 cron 重启后照跑，而 `QuartzJobConfig` 的日志还写着"auto-register=false：只注册任务定义，不挂 cron"。
+   配置和实际行为相反，排查时几乎不可能想到。现在 false 分支会 `checkExists` → `unscheduleJob` 并 warn。
+4. **"没触发器"被当成"任务不存在"**。`pause` / `resume` 只检查 `TriggerKey`，`auto-register=false`
+   （或触发器被人工删）时回 404「任务未注册：settlementJob」——任务明明在库里。运维看到 404 的自然反应是
+   重新注册一遍，而真正该做的是改配置。拆出 `JobNotScheduledException` → 409 `任务未挂 cron 触发器`；
+   只有 JobDetail 也不存在时才是 404。
+
+顺带两处小口径：`processBatch(limit)` 传负数时 `Stream.limit` 抛的 `maxSize must be non-negative` 会冒成 500，
+改为入口处 `IllegalArgumentException("单轮条数不能为负")`；`JobExecutionRecorder.onFinish` 用
+`decrementAndGet()`，缺配对的 `onStart` 时计数会变 -1，`clear()` 再把这个 -1 写进 `maxRunning`，
+`maxConcurrent` 从此永久是 -1（`@DisallowConcurrentExecution` 的哨兵反向误报）。改为 `updateAndGet(v -> Math.max(0, v - 1))`。
+
+**新增测试**：`SettlementServiceTest` 7 → 10（非业务异常逐条失败不打断整批、失败状态落库失败只跳过该条、
+单轮条数为负）、`SettlementJobAdminTest` 19 → 21（`auto-register=false` 摘残留触发器、任务在但没挂触发器 → 409 且不调 pause/resume）、
+`JobExecutionRecorderTest` 7 → 8（孤立 `onFinish` 计数收敛到 0）、`ApiExceptionHandlerTest` 1 → 2（409 + title）。
+最终 78 条单元，行 331/331、分支 84/84、指令 1633/1633、方法 97/97、类 26/26，IT 12 条全绿。
+
+**踩坑**：测"下游抛非业务异常"不能靠种子数据——`ERR` 结尾只会抛 `SettlementException`。用 Mockito 把
+`InMemorySettlementRepository.save(argThat(r -> r.status() == DONE))` 打成抛 `IllegalStateException`，
+第一条记录结算成功时炸，随后 `save(FAILED)` 正常通过，才能验证"这条失败、下一条继续"；
+要测"失败状态也写不进去"，得把 `save` 整体打成抛，否则覆盖不到 `markFailed` 里的 catch。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

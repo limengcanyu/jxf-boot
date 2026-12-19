@@ -1,6 +1,7 @@
 package org.asura.schedule.web.exception;
 
 import org.asura.schedule.exception.JobNotRegisteredException;
+import org.asura.schedule.exception.JobNotScheduledException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -19,6 +20,17 @@ public class ApiExceptionHandler {
     public ProblemDetail handleJobNotRegistered(JobNotRegisteredException ex) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
         problem.setTitle("任务不存在");
+        return problem;
+    }
+
+    /**
+     * 任务在、但没挂 cron 触发器 → 409：这是配置状态与请求冲突（暂停/恢复一个没有闹钟的任务），
+     * 不是资源不存在。给 404 会让调用方以为任务被删了，跑去重复注册。
+     */
+    @ExceptionHandler(JobNotScheduledException.class)
+    public ProblemDetail handleJobNotScheduled(JobNotScheduledException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
+        problem.setTitle("任务未挂 cron 触发器");
         return problem;
     }
 }

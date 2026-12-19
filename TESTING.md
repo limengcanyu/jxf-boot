@@ -426,7 +426,7 @@
   现在更新路径转 409、插入路径抛 `IllegalStateException`。⑤`UserConverter` 把库里的未知 `status` 包成带 id 的异常
   （原来只有裸的 `No enum constant`，`NULL` 直接 NPE）。⑥`RECORDING` 的"保存/恢复外层值"是死分支：`shouldAudit`
   已经保证进 `record()` 时标记必为空，恢复分支永远走不到，留着只会让覆盖率停在 99%——改回 `remove()` 并把不变量写进注释。
-- `asura-schedule`：已整改完成（第二轮，1.3.0），71 条单元（行 305/305 = 100%，分支 80/80 = 100%）+ 12 条 IT（真 MySQL 容器）。
+- `asura-schedule`：已整改完成（第三轮，1.3.0），78 条单元（行 331/331、分支 84/84、方法 97/97、类 26/26 全部 100%）+ 12 条 IT（真 MySQL 容器）。
   基线 64 条、行 284/284、分支 72/74（只差 `BatchResult` 里两个参数的负值校验），补完即满。
   但覆盖率满不等于没问题：这个模块的真缺陷全在"注册任务"这一步，而且只在多副本部署时才会现形：
   ① `ensureRegistered` 是"`checkExists` 再 `addJob`"，两步不原子。两个节点同时冷启动时都看到"不存在"，
@@ -440,6 +440,17 @@
   就会变成 2，`@DisallowConcurrentExecution` 的哨兵变成误报。改成 `onStart(jobName)` / `maxConcurrent(jobName)`，按任务分开算。
   测试侧新增：注册竞态（addJob / scheduleJob 各一条）、cron 变更重排 / 未变不动 / 非 CronTrigger 不碰三条、并发峰值按任务区分两条，
   以及 `BatchResult` 三个参数的负值校验（原来只测了第一个）。
+  第三轮（行/分支已满，只做语义审计）修四处"能跑但规则错"：
+  ① `settleOne` 只 catch 自家 `SettlementException`，下游超时/连接重置/`DataAccessException` 这类别的 `RuntimeException`
+  会穿透 `processBatch`，一条记录就让整批剩余数据都不处理——与类注释"逐条兜异常"相反。改为兜到 `RuntimeException` 逐条记 `FAILED`；
+  ② 失败状态本身落库失败（库挂了）时原来会二次抛出、打断整批。改为记日志跳过该条，记录保持原状态等下次触发重新捞起；
+  ③ `auto-register=false` 只跳过"挂触发器"，JDBC JobStore 里残留的旧 cron 触发器重启后照跑，日志还写着"手动触发模式"。
+  改为 `unscheduleJob` 并 warn——配置即真相；
+  ④ 任务在、只是没挂触发器时 `pause/resume` 回 404「任务不存在」，运维会以为任务被删。拆出 `JobNotScheduledException` → 409 `任务未挂 cron 触发器`。
+  另修两处小口径：`processBatch(负数)` 不再把 `Stream.limit` 的实现细节漏成 500；孤立 `onFinish`（缺配对 `onStart`）不再把并发计数减成 -1
+  （那个负数会被 `clear()` 存成"并发峰值"，哨兵永久误报）。
+  测试侧新增：非业务异常逐条失败不打断整批、失败状态落库失败只跳过该条、单轮条数为负、`auto-register=false` 摘残留触发器、
+  任务在但没挂触发器时 409、孤立 `onFinish` 计数不为负、`JobNotScheduledException` → 409 `ProblemDetail`。
 - `asura-statemachine`：已整改完成（第二轮 + 语义深化，1.3.0），64 条单元（行 258/258 = 100%，分支 34/34 = 100%）+ `OrderApiIT`(10)。
   基线 46 条、行 203/205、分支 19/20，缺口只在 `main` 与 `allowedEvents` 里 `getSource() != null` 那条不可达分支。
   覆盖面本来已经不缺，这一轮的价值在并发：

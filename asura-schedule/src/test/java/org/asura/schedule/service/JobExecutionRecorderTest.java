@@ -96,4 +96,13 @@ class JobExecutionRecorderTest {
     void maxConcurrencyUnknownJobIsZero() {
         assertThat(recorder.maxConcurrent("nope")).isZero();
     }
+
+    @Test
+    @DisplayName("没有配对 onStart 的孤立 onFinish 不把当前并发减成负数（否则 clear 会把 -1 存成峰值）")
+    void orphanFinishKeepsCounterNonNegative() {
+        recorder.onFinish("job", Instant.now(), 0, null);
+        recorder.clear();
+
+        assertThat(recorder.maxConcurrent("job")).isZero();
+    }
 }

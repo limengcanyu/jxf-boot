@@ -35,7 +35,10 @@ public class JobExecutionRecorder {
     }
 
     public void onFinish(String jobName, Instant startedAt, int processed, String error) {
-        running.computeIfAbsent(jobName, key -> new AtomicInteger()).decrementAndGet();
+        // 收敛到 0：配对漏了 onStart 时（例如 onStart 之前就抛了）计数会掉到负数，
+        // 这个负数还会被 clear() 当成"并发峰值"存下来，maxConcurrent 从此永久是 -1
+        running.computeIfAbsent(jobName, key -> new AtomicInteger())
+                .updateAndGet(current -> Math.max(0, current - 1));
         Deque<JobExecution> deque = executions.computeIfAbsent(jobName, key -> new ArrayDeque<>());
         synchronized (deque) {
             deque.addFirst(new JobExecution(jobName, startedAt, Duration.between(startedAt, Instant.now()).toMillis(),

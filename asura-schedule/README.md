@@ -101,7 +101,7 @@ curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，�
 | 场景 | 状态码 | `title` |
 | :--- | :--- | :--- |
 | 任务名不存在 | 404 | 任务不存在 |
-| 无触发器时暂停/恢复 | 404 | 任务不存在 |
+| 任务在、但没挂 cron 触发器时暂停/恢复 | 409 | 任务未挂 cron 触发器 |
 
 ## 4. 容易踩的坑
 
@@ -124,6 +124,9 @@ curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，�
    一停机两小时后恢复，补跑会把两小时的数据一次灌给下游。
 7. **批量任务逐条兜异常，别让整批回滚**。一条坏数据抛出去，`processBatch` 后面的记录全不处理，
    看起来"任务失败了"，实际是"1 条坏数据卡住了 5 条好数据"。
+   注意兜的**异常类型**：只 catch 自家 `SettlementException` 是不够的，下游超时、连接被重置、
+   `DataAccessException` 都是别的 `RuntimeException`，照样能穿透整批。现在 `settleOne` 兜到 `RuntimeException`，
+   每条单独记 `FAILED`；连"记失败"都落不了库时就记日志跳过该条，不把整批带下去。
 8. **`triggerJob()` 与 cron 触发是两条路**。手动补跑创建的是一次性 `SimpleTrigger`（日志里是 `MT_xxx`），
    不影响 cron 的下次触发时间；但它同样受 `@DisallowConcurrentExecution` 约束，会排队。
 9. **停机维护时要 `pause`，不是改 cron 再发版**。改 cron 意味着重新部署，而部署期间正在跑的任务会被硬砍。
@@ -137,11 +140,16 @@ curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，�
 12. **改 `cron` 再重启是不生效的**。注册逻辑若写成"触发器已存在就跳过"，库里那条旧触发器会一直按老节律跑，
     配置形同虚设，只能手工删触发器。现在会比较 `CronTrigger.getCronExpression()` 与配置，不一致就 `rescheduleJob`；
     一致时不动——每次重启都重排会把下一次触发时间往后推。
+13. **`auto-register=false` 必须把库里残留的触发器摘掉**。触发器在 JDBC JobStore 里跨重启存在，
+    只跳过"挂触发器"这一步的话，把开关改成 false 重启后旧 cron 仍在跑，日志却写着"手动触发模式"——
+    配置与实际相反，是最难查的那种错。`ensureRegistered` 现在会 `unscheduleJob` 并 warn。
+14. **"没触发器"有两种，别都回 404**。任务真丢了（补注册）和任务在、只是没上闹钟（改配置或重新挂）
+    是两件事：前者 404，后者 409 `任务未挂 cron 触发器`。混成一个码会把运维往错的方向引。
 
 ## 5. 测试
 
 ```bash
-# 单元：71 条，不启 Spring、不连库
+# 单元：78 条，不启 Spring、不连库
 mvn -B -pl asura-schedule -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成：12 条（3 存储 + 3 执行行为 + 5 HTTP + 1 cron 自动触发）
@@ -158,11 +166,13 @@ mvn -B -pl asura-schedule -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fal
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-单元测试 71 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
-多实例同时注册的 `ObjectAlreadyExistsException`、cron 变更重排 / 未变不动 / 非 CronTrigger 不碰）、
+单元测试 78 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
+多实例同时注册的 `ObjectAlreadyExistsException`、cron 变更重排 / 未变不动 / 非 CronTrigger 不碰、
+`auto-register=false` 摘残留触发器、任务在但没挂触发器时 409）、
 `Job` 成功与失败两条路径、四个 DTO 转换、两个 Controller 的 HTTP 契约、`ScheduleProperties` 默认值与启动注册器。
-`SettlementServiceTest`（7 条）：坏数据不影响同批其它记录、失败累计到上限转 DEAD 且不再被捞起、
-`batch-size` 生效、全部结算完后返回空批次、线程中断保留标志、reset 恢复种子、统计值非法拒绝。
+`SettlementServiceTest`（10 条）：坏数据不影响同批其它记录、失败累计到上限转 DEAD 且不再被捞起、
+`batch-size` 生效、全部结算完后返回空批次、线程中断保留标志、reset 恢复种子、统计值非法拒绝、
+下游抛非业务异常时逐条记失败不打断整批、失败状态也落不了库时只跳过该条、单轮条数为负直接拒绝。
 - `QuartzJobStoreIT`（3 条）：`QRTZ_JOB_DETAILS` 里有行（证明不是 RAMJobStore）、
   `auto-register=false` 时只建任务不挂触发器、`SettlementJob` 上确实有 `@DisallowConcurrentExecution`。
 - `ScheduleJobIT`（3 条）：`runOnce` 真的执行（线程名来自 `asura-schedule_Worker`）、

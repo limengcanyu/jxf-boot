@@ -2,6 +2,7 @@ package org.asura.schedule.service;
 
 import org.asura.schedule.config.ScheduleProperties;
 import org.asura.schedule.exception.JobNotRegisteredException;
+import org.asura.schedule.exception.JobNotScheduledException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -285,5 +286,34 @@ class SettlementJobAdminTest {
         admin.ensureRegistered();
 
         verify(scheduler, never()).rescheduleJob(any(TriggerKey.class), any(Trigger.class));
+    }
+
+    @Test
+    @DisplayName("auto-register 关掉时摘掉库里残留的触发器：否则改成 false 重启后旧 cron 照跑")
+    void autoRegisterFalseRemovesStaleTrigger() throws SchedulerException {
+        admin = new SettlementJobAdmin(scheduler, properties(false), recorder);
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(true);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(true);
+
+        admin.ensureRegistered();
+
+        verify(scheduler).unscheduleJob(any(TriggerKey.class));
+        verify(scheduler, never()).scheduleJob(any(Trigger.class));
+    }
+
+    @Test
+    @DisplayName("任务在但没挂触发器：pause/resume 回 409（未挂 cron），不是 404")
+    void pauseAndResumeRejectWhenJobHasNoTrigger() throws SchedulerException {
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(true);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(false);
+
+        assertThatThrownBy(() -> admin.pause())
+                .isInstanceOf(JobNotScheduledException.class)
+                .hasMessageContaining("settlementJob");
+        assertThatThrownBy(() -> admin.resume())
+                .isInstanceOf(JobNotScheduledException.class)
+                .hasMessageContaining("settlementJob");
+        verify(scheduler, never()).pauseTrigger(any(TriggerKey.class));
+        verify(scheduler, never()).resumeTrigger(any(TriggerKey.class));
     }
 }
