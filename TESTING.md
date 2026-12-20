@@ -213,7 +213,7 @@
   `any(Message.class), any(MessageQueueSelector.class), any(Object.class)`；`SendResult` 也没有四参构造器
   （`(SendStatus, msgId, offsetMsgId, MessageQueue, offset)`），漏一个 id 断言会拿到 null；
   ④**消费者 `start()` 在 namesrv 不可达时真会抛**，断言"能看出连的哪个 namesrv"必须遍历整条 cause 链。
-- `asura-jwt`：已整改完成（第二轮，1.3.0），51 条纯单元（行 106/108、分支 16/16、方法 26/26、类 7/7）
+- `asura-jwt`：已整改完成（第三轮，1.4.0-SNAPSHOT），62 条纯单元（行 121/123、分支 28/28、方法 30/30、类 9/9）
   + 2 条集成（无容器，`@SpringBootTest` 真起上下文），可作为**加密/签名工具类**的参考样例。
   第一轮铺测试时记录的关键点仍然有效：①常量类里的 `static final` 字面量会被 javac 内联，
   测试"读过"并不会触发静态初始化，覆盖静态块必须碰非编译期常量（`JWT_ID`）；
@@ -232,6 +232,16 @@
   测试侧新增：默认带 `iat/exp` 且差值等于 `JWT_TTL`（HS/RS 各一条）、`null` ttl 不写 `exp`、
   已过期抛 `ExpiredJwtException`、空/空白密钥与 EC 密钥误用、两次生成密钥不同、`genRsaKey()` 默认 4096 位、
   低于 2048 位拒绝；同时清掉 `describe()` 里一条永远走不到的空值分支（死代码只会污染覆盖率）。
+  第三轮的教训是**用户态数据要签出来再拆开看**（本模块没有 Controller，探针写成独立 Java 程序，
+  用 `target/classes` + 本地仓库的 jjwt/jackson/slf4j jar 拼 classpath，因为 `dependency:build-classpath` 离线不可用）：
+  ①`TokenEntity.builder().build()` 签出来的令牌只有 `iat/exp`——jjwt 的 `claim(name, null)` 是"删掉这个 claim"，
+  四个业务字段全消失、验签照样通过；现在 `TokenEntity#requireUserId()` 拦住唯一必需的 `userId`；
+  ②`ttl=0` / 负值签出的是当场过期的令牌，签发端不报错，而原测试正好把 `-5s` 当合法输入钉住了缺陷；
+  现在 `TokenTtl.requireValid` 要求 ≥1 秒，`null` 才是"永不过期"的显式选择；
+  ③`JwtUtils` 硬编码 `uid=123456/user_name=admin/nick_name`——每个令牌都声称自己是 admin，已删除；
+  并补 `parseJWT(jwt, expectedIssuer)`，签发时写的 issuer 终于能被校验。
+  另外记一条：JWT 的 `exp` 是秒级 NumericDate，`ttl=1s` 实际只能活 0~1 秒，探针签完立刻读就吃过
+  `ExpiredJwtException: expired 188 milliseconds ago`——断言"能签发"可以，断言"1 秒后还能用"必然不稳。
 - `asura-common`：已整改完成，`DynamicFieldObjectRespVOTest`（11 条）+ `HttpUtilsTest`（4 条），全绿 0.2 秒，
   可作为**公共库纯函数**的参考样例：`null` 入参、空集合、返回列表可变性、重复键合并规则、编码边界
   （中文、空格、保留字符、`null`）各有一条；库模块不需要 `*IT`，也就没有容器和端口。

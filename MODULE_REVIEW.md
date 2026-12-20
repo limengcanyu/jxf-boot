@@ -5972,6 +5972,69 @@ MySQL 容器本身是 UTC（`now()` 比本地慢 8 小时），所以问题在�
 测试 `DateEncryptAlgorithmTest`（+5 条，含两条参数化展开）、`IntegerEncryptAlgorithmTest`（+3 条）、
 `OrderApiIT`（+1 条时区回归）；文档 `asura-shardingsphere/README.md`（坑 17~20、测试节数字）。
 
+### 4.6.63 asura-jwt：令牌里悄悄少掉的身份，和「写下却不验」的 issuer
+
+`asura-jwt` 前几轮已经把密钥、TTL、异常类型这些硬骨头啃过了（`genRsaKey` 的固定种子、只打日志不返回密钥、
+`JwtKeyException` 与 `JwtException` 分开）。这一轮的探针换了角度：**不读代码，直接签令牌再拆开看**。
+本模块没有 Controller，探针是一个独立 Java 程序（`maven dependency:build-classpath` 离线不可用，
+直接用 `target/classes` + 本地仓库的 jjwt/jackson/slf4j jar 拼 classpath），四件事全部当场复现。
+
+**一、为 null 的业务 claim 会从令牌里消失，不报错。**
+`JJwtHsUtils.creatJWS(TokenEntity.builder().build())` 签出来的令牌，`claims.size()==2`，
+只有 `iat` 和 `exp`——四个业务字段一个都没有。根因是 jjwt 的 `claim(name, null)` 语义是"删除该 claim"，
+不是"写一个 null 进去"；而 `TokenEntity` 的 Lombok builder 允许一个字段都不给。
+业务后果：验签通过、`get("user_id")` 返回 null，授权判定退化成"匿名"或者一路 NPE。
+修法是在签发入口 `TokenEntity#requireUserId()` 拦住唯一必需的 `userId`（空串/空白也算缺失），
+理由写进异常消息："没有主体的令牌验签能过，但做不了任何授权判定"。其余三个字段允许为空——
+多租户边界要不要强绑是业务选择——但为 null 时同样不会出现在令牌里，这一点写进类注释与 README。
+
+**二、`ttl <= 0` 签出来的是一张当场过期的令牌，签发端毫无提示。**
+`Duration.ZERO` → `exp == iat`；`Duration.ofSeconds(-5)` → `exp` 在过去。
+两者都是"签发成功、落库成功、之后每次解析都 `ExpiredJwtException`"。原测试
+`customTtlExpires` / `expiredTokenRejected` 正是拿 `-5s` 当合法输入用的，等于把缺陷钉成了预期行为。
+修法：新增 `TokenTtl.requireValid`，`ttl` 必须 ≥ 1 秒，`null` 仍是"永不过期"的显式选择；
+HS 与 RSA 两条签发路径共用同一份校验和同一句错误消息。两条旧测试改成断言
+`IllegalArgumentException`，并新增「1 秒可签发」「0 被拒」「0.5 秒被拒」。
+
+**顺带纠正我自己的一个误判：1 秒不是"至少一秒"。** 探针签完 `ttl=1s` 立刻读，
+抛的是 `ExpiredJwtException: expired 188 milliseconds ago`——JWT 的 `exp` 是秒级 NumericDate，
+`Date` 序列化时向下截断到整秒，所以 1 秒有效期的实际寿命是 0~1 秒。这条写进 README 4.3，
+并且把"1 秒能签发"的断言与"1 秒后还能用"的断言彻底分开。
+
+**三、签发时写 issuer、解析时却不校验，等于没写。**
+`JwtUtils.createJWT(id, issuer, subject, ttl)` 强制传签发人，但 `parseJWT(String)` 只看签名。
+探针用 `issuer="someone-else"` 签一个令牌，默认解析照样返回成功。多服务共用同一个 `SECRET_KEY` 时，
+这意味着任何一个服务的令牌都能在另一个服务里当自己人。
+修法：新增 `parseJWT(jwt, expectedIssuer)`（内部 `requireIssuer`），`expectedIssuer` 为 null/空白直接拒绝，
+免得被当成"跳过校验"的写法；默认重载保留原行为，但 Javadoc 明确写"不校验 issuer，多服务共密钥时别用"。
+
+**还有一个更该改的：硬编码的模板身份。** `JwtUtils` 里原来塞了
+`uid=123456 / user_name=admin / nick_name=X-rapido` 三条示例 claim——**每一个**用它签出来的令牌
+都声称自己是 admin。示例接进真实系统后，任何按 `user_name` 判权限的地方会对所有令牌放行。
+三条 claim 已删除，令牌现在只有 `jti/iat/iss/sub/exp`，并且新测试用 `containsOnlyKeys` 钉住这一点，
+防止有人"为了演示方便"再加回去。
+
+**已经不用改的**：算法混淆。探针用 RSA 公钥当 HMAC 密钥伪造一个 `HS256` 令牌送给 `readJWS(publicKey, ...)`，
+jjwt 0.13 直接抛 `UnsupportedJwtException`（"the provided RSAPublicKey may not be used to verify
+HS256 signatures"），这条防护是库自带的，模块不需要额外代码。
+
+| 指标 | 改前 | 改后 |
+| --- | --- | --- |
+| 单元条数 | 51 | 62 |
+| 集成条数 | 2 | 2 |
+| 行覆盖 | 106/108 | 121/123 |
+| 分支覆盖 | 16/16 | 28/28 |
+| 方法 / 类 | 26/26、7/7 | 30/30、9/9 |
+
+行覆盖差的那 2 行仍是 `JJwtRsaUtils.generateKeyPair` 里的 `NoSuchAlgorithmException` catch——
+JDK 必带 RSA 实现，只能靠 mock 静态方法硬造，属于永远走不到的防御代码，如实留着不硬凑。
+
+改动文件：`entity/TokenEntity.java`（`requireUserId`）、`utils/TokenTtl.java`（新增）、
+`utils/JJwtHsUtils.java`、`utils/JJwtRsaUtils.java`（接校验）、`utils/JwtUtils.java`
+（删模板身份、加 `parseJWT(jwt, expectedIssuer)`、补 Javadoc）；
+测试 `JJwtHsUtilsTest`（9→14）、`JJwtRsaUtilsTest`（5→7）、`JwtUtilsTest`（6→10）、
+`TokenEntityTest` 不变；文档 `asura-jwt/README.md`（坑 7~9、4.3 第 3 点、测试节数字）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

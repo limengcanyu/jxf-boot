@@ -89,11 +89,28 @@ class JJwtRsaUtilsTest {
     }
 
     @Test
-    @DisplayName("ttl 已过的令牌验签通过但解析抛 ExpiredJwtException")
-    void expiredTokenRejected() {
-        String token = JJwtRsaUtils.creatJWS(privateKey, tokenEntity(), Duration.ofSeconds(-5));
+    @DisplayName("负 ttl 与 HS 侧同一口径：签发入口直接拒绝")
+    void negativeTtlIsRejected() {
+        assertThatThrownBy(() -> JJwtRsaUtils.creatJWS(privateKey, tokenEntity(), Duration.ofSeconds(-5)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("令牌有效期必须至少 1000ms");
+    }
 
-        assertThatThrownBy(() -> JJwtRsaUtils.readJWS(publicKey, token))
-                .isInstanceOf(ExpiredJwtException.class);
+    @Test
+    @DisplayName("缺 userId 不签发")
+    void missingUserIdIsRejected() {
+        TokenEntity noUser = TokenEntity.builder().loginUUID("login-uuid").build();
+
+        assertThatThrownBy(() -> JJwtRsaUtils.creatJWS(privateKey, noUser))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("userId 不能为空");
+    }
+
+    @Test
+    @DisplayName("校验先于密钥解析：密钥是坏的、实体也缺 userId 时，报的是实体问题")
+    void entityCheckedBeforeKeyParsing() {
+        assertThatThrownBy(() -> JJwtRsaUtils.creatJWS("not-a-key", TokenEntity.builder().build()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("userId 不能为空");
     }
 }
