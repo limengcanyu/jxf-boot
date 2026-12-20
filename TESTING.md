@@ -1276,7 +1276,7 @@
   加 `publishFailures` 进 `/api/stats`，成为第三种"静默不出数据"的观测点。
   这三条共同的测法：**同一件事从两个接口各取一次，断言两边自洽**（`degradedExpected` vs `source`、
   "要 0 条" vs "实际收到几条"），单看一个接口全是绿的。
-- `asura-redis-reactive`：已整改完成，可作为"响应式客户端 + 共享容器"的参考样例。71 条单元 + 14 条 `SessionApiIT`
+- `asura-redis-reactive`：已整改完成（三轮），可作为"响应式客户端 + 共享容器"的参考样例。84 条单元 + 19 条 `SessionApiIT`
   （继承 `asura-test` 的 `AbstractRedisIntegrationTest`，`redis:7-alpine` 容器是 JVM 级单例）。三个值得复用的手法：
   ①**共享容器时用带随机后缀的业务 id 隔离**，别在每个用例前 `FLUSHDB`——后者会让并行执行和"看现场"都变难；
   ②**"缓存写回了吗"用 `template.hasKey(key)` 断言**，不要拿两次调用的耗时差当证据，本地环回上耗时断言是噪声；
@@ -1419,8 +1419,8 @@
   ⑤启动类的 `main` 用 `mockConstruction(SpringApplication.class)`
   + `mockStatic(WorkerFactory.class)` 覆盖，顺手钉住"注册工作流与活动 + `factory.start()`"——
   少一行 `start()` 进程照样起、接口照样能调，只是所有工作流都没人消费。
-- `asura-redis-reactive`：第二轮纵向审计完成。71 条纯单元（行 196/196 = 100%，方法 75/75，
-  分支 71/72——剩下那半支是 `getScore() != null && > 0` 对 `&&` 的固有统计口径）+ 14 条 `SessionApiIT`
+- `asura-redis-reactive`：第三轮纵向审计完成。84 条纯单元（行 219/219 = 100%，方法 82/82，
+  分支 81/82——剩下那半支是 `getScore() != null && > 0` 对 `&&` 的固有统计口径）+ 19 条 `SessionApiIT`
   （redis:7-alpine），可作为"响应式 Redis + WebFlux"的参考样例。
   关键点：①**幂等顺序要靠 `then` 串，不能 `flatMap`**——"写 Hash → 设 TTL → 加分"三步有依赖，
   `flatMap` 会并发；单测里把 mock 的每次调用记进 list，再断言顺序，是唯一能钉住它的办法；
@@ -1437,6 +1437,24 @@
   `ofType` 当作未命中回源并覆盖，能自愈；
   ⑧**"先 `HLEN` 再 `DEL`"是两次 RTT 且有竞态**，只用 `DEL` 的返回值判存在，并 `defaultIfEmpty(0L)`
   防止空结果静默返回 204。
+  第三轮起真 Netty + 真 Redis，用 `curl` 和一个叫 `stats` 的 userId 找到四处"HTTP 全绿、结果错"的问题：
+  ⑨**集合路径下的固定段会吃掉同名主键**：`/api/sessions/{userId}` 和 `/api/sessions/stats` 并存时
+  Spring 常量段优先，`userId=stats` 的用户 201 之后永远 200 拿到别人的统计对象。单测直接调方法、
+  不经路由表，所以抓不到；必须起真端口用一个"撞名字"的 id 走一遍。修法是把统计挪出集合路径（`/api/stats`）；
+  ⑩**"读不出来的数据"要先分类再决定状态码**：同一个脏 Hash 在三种形态下分别落 500/500/400，
+  其中 400「请求参数不合法」把库里的问题算到调用方头上。会话这种可再生数据统一翻 404（`onErrorResume`
+  只认 `SerializationException`/`IllegalStateException`/`IllegalArgumentException`），
+  **但连不上 Redis 必须原样冒出去**，否则一次 Redis 事故会伪装成"全员未登录"；
+  ⑪**`Flux` 直出接口时错误发生在 200 之后**：ZSet 里一个裸成员就让客户端收到"200 + 半截数组"，
+  日志是 `ServerHttpResponse already committed (200 OK)`。有界结果（榜单、在线列表）应 `collectList()`
+  再返回，让错误落在首字节之前，才能变成 5xx + 专用 code（`DATA_UNREADABLE`）；
+  ⑫**`defaultValue` 把"没传"和"传 0"压平**，`?top=0` 静默返回 10 条——与 `asura-webflux` 的 `?max=0`
+  同款，两个模块统一成"`null` 才是没传，`<= 0` 报 400"；
+  ⑬**造假数据要绕过序列化器**：`template` 会替你序列化，写不出"别人写的脏值"；
+  用 `connectionFactory.getReactiveConnection().hashCommands().hSet(ByteBuffer…)` 直接写裸字节，
+  并在 `finally` 里清掉 ZSet 成员（容器是 JVM 级单例，脏成员会让同类用例连带失败）；
+  ⑭接口从 `Flux` 改 `Mono<List>` 后，客户端断言要换 `ParameterizedTypeReference<List<String>>`，
+  `bodyToFlux(String.class)` 会把整个数组当成一个字符串元素。
 - `asura-neo4j`：已整改完成，26 条纯单元（行覆盖 96.43%，只剩 `main` 两行）+ 6 条集成
   （`neo4j:5.26`），可作为"图数据库实体 + 容器基类"的参考样例。
   关键点：①`@EnableNeo4jRepositories` 的包名写错不会报错，只表现为 `No qualifying bean`，

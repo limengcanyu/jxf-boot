@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.asura.redis.reactive.exception.SessionNotFoundException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.serializer.SerializationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 
@@ -39,4 +40,14 @@ class ApiExceptionHandlerTest {
         assertThat(detail.getDetail()).contains("ranking-size");
     }
 
+    @Test
+    @DisplayName("Redis 值读不出来 → 500 + DATA_UNREADABLE，不能混成 400 让人去改请求参数")
+    void mapsUnreadableValueTo500WithCode() {
+        ProblemDetail detail = handler.onUnreadableRedisValue(
+                new SerializationException("Could not read JSON", new IllegalStateException("bad token")));
+
+        assertThat(detail.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(detail.getProperties()).containsEntry("code", "DATA_UNREADABLE");
+        assertThat(detail.getDetail()).contains("bad token");
+    }
 }

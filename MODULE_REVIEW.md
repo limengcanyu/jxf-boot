@@ -6283,6 +6283,86 @@ Reason: asura.webflux.downstream-timeout-millis 必须在 1~3600000 之间，实
 测试 `StreamControllerTest`（6→8）、`RoomControllerTest`（7→8）、`ReadingStreamTest`（6→7）、
 `WebfluxPropertiesTest`（4→5）、`StreamApiIT`（12→15）；文档 `asura-webflux/README.md`。
 
+### 4.6.68 asura-redis-reactive：叫「stats」的用户永远读不到自己，一条脏 Hash 让人永久 500
+
+前两轮修的是订阅顺序、登出离榜、亚毫秒 TTL、脏缓存自愈，覆盖已经 100%。这一轮**起真 Netty（8131）+
+redis:7-alpine（6380）逐条 curl**，专挑"HTTP 层全绿、业务结果错"的地方，另外故意用 `redis-cli` 往库里
+写"别的客户端才会写出来的值"——这类数据前两轮的 mock 单测根本造不出来。
+
+**一、`userId` 恰好叫 `stats`，登录成功但永远读不出来。**
+`SessionController` 同时有 `@GetMapping("/{userId}")` 和 `@GetMapping("/stats")`。Spring 的路由匹配
+**常量段优先于变量段**，于是：
+
+```
+$ curl -s -X POST localhost:8131/api/sessions -H 'Content-Type: application/json' \
+    -d '{"userId":"stats","username":"st","ip":"10.0.0.9"}'
+{"userId":"stats","username":"st",...} [201]
+$ curl -s localhost:8131/api/sessions/stats
+{"sessionCount":2,"rankingSize":2,"ttlSeconds":-1}     ← 200，但 body 是统计，不是会话
+```
+
+两个请求都是 2xx，业务上这个人从此读不到自己的会话。`userId` 来自外部输入，`stats`/`raw`/`export`
+任何一个固定单词都可能撞上，靠"约定不许叫 stats"解决不了。修法是把统计挪出集合路径：
+类上挂 `/api`，方法分别是 `/sessions`、`/sessions/{userId}`、`/sessions/{userId}/raw`、`/stats`、
+`/ranking`、`/users/{userId}`——`api` 下的固定段不再和任何 `{userId}` 同级。复验 `GET /api/sessions/stats`
+返回 `"userId":"stats"` 的会话、`GET /api/stats` 才是统计。**单测抓不到这类缺陷**：单测直接调方法，
+不经过路由表；只有起真端口用一个叫 `stats` 的 id 走一遍才会暴露。
+
+**二、三种"读不出来的 Hash"，落下三种都不对的状态码。**
+用 `redis-cli` 绕过序列化器写会话 Hash（现实中"别人直接写库"就是这个形态），实测：
+
+| 库里的数据 | 旧状态码 | 旧 body |
+| --- | --- | --- |
+| `username` 是裸串 `zs`（不是 JSON） | **500** | 白板 `Internal Server Error`，重启治不好 |
+| 缺 `username` 字段（合法 JSON） | **500** | 白板，同上 |
+| `username` 是空串 `""` | **400** | `{"code":"INVALID_ARGUMENT","detail":"用户名不能为空"}` |
+
+第三行最离谱：请求本身完全合法，坏的是库里那条数据，却回 400 让调用方去改自己的参数——联调时
+会白折腾半天。现在 `SessionService.find` 把 `SerializationException` / `IllegalStateException` /
+`IllegalArgumentException` 一起 `onErrorResume` 成空序列，落到既有的 `switchIfEmpty` → 404
+`SESSION_NOT_FOUND`：会话是"可再生"的数据，读不出来等价于已过期，重新登录用新 Hash 覆盖即可。
+
+**但基础设施错误不能跟着一起吞**：`onErrorResume` 的判定只认这三类，Redis 连不上仍然原样抛出去——
+否则一次 Redis 事故会伪装成"全部用户都没登录"，被随之而来的重新登录流量盖住，监控上也看不出来。
+自愈是静默的，所以补了观测点：`corruptSessionReads` 进 `/api/stats`（进程级计数），外加 warn 日志带 key 与原始异常。
+
+顺带把 `/api/sessions/{id}/raw` 对齐：原来会话不存在时返回 **200 + `{}`**，而 `/api/sessions/{id}` 是 404——
+同一个 id 上两个接口自相矛盾，探针按 `/raw` 判断会得出"会话存在但是空的"。现在也是 404。
+
+**三、`Flux` 直出接口，错误发生在 200 之后，状态码改不回来。**
+`/api/ranking` 返回 `Flux`。往 ZSet 塞一个裸成员（`redis-cli ZADD asura:ranking 1 ghost`）：
+
+```
+$ curl -s "localhost:8131/api/ranking?top=10" -w " [%{http_code}]\n"
+[{"rank":1,"userId":"u1","score":1.0},{"rank":2,"userId":"stats","score":1.0}   ← 没有收尾的 ]，状态码 200
+```
+
+日志里是那句 `Error ... but ServerHttpResponse already committed (200 OK)`：第一个元素写出时 200 和
+响应头就定了，第三个成员反序列化失败只能断开连接。**客户端拿到"200 + 半截 JSON 数组"，与成功无法区分**，
+`Jackson` 侧一般报"unexpected end of input"，很难联想到服务端。
+
+榜单被 `ranking-size` 限死（默认 100），在线列表条数等于 `KEYS` 的扫描量，两者都没有"流式省内存"的好处，
+所以都改成 `collectList()` 再返回：错误落在写出第一个字节之前，能变成 500 + 新加的 `DATA_UNREADABLE`
+（反序列化专用 code，detail 里写清"需要人工确认后清理该 key"）。会话那类可再生数据在服务层已经翻成 404，
+走到这个 handler 的是榜单、资料这种"删了会丢业务含义"的 key，只能报错让人来看。
+
+**四、`?top=0` 静默返回一整页。**
+`@RequestParam(defaultValue = "10") int top`，服务层 `requested <= 0 ? 10 : ...`——又一次把"没传"和
+"传了 0"压成同一个值。`?top=0`、`?top=-1` 都返回 10 条，还是 200。这正是 `asura-webflux` 上一轮
+`?max=0` 的同款缺陷，两个模块现在统一成一条规则：**入参的"空"和"零"必须分开，别用默认值兜。**
+改成 `Integer top`（`null` 才是没传）+ `limitOf()` 显式拒绝 `<= 0`，400 并把实际值写进消息。
+顺带在服务层校验，保证"发命令之前"就失败——单测里 `verify(zSetOps, never())` 钉住这一点。
+
+**结果**：单元 71 → 84（行 219/219、分支 81/82，与方法 82/82 一致；剩的那个分支是
+`tuple.getScore() != null && > 0` 的短路半支，JaCoCo 对 `&&` 的固有口径，不算缺陷），
+`SessionApiIT` 14 → 19。真机复验：`userId=stats` 可读、`/raw` 404、`top=0/-1` 400、
+裸 Hash 两次读取都是 404 且 `corruptSessionReads=2`、裸 ZSet 成员返回 500 `DATA_UNREADABLE`
+（清掉成员后立刻恢复 200）。结构检查 `./scripts/check-module-structure.sh asura-redis-reactive` 输出"合规"。
+
+两个连带纠正：IT 客户端原来用 `bodyToFlux(String.class)` 解在线列表，接口改成 `Mono<List>` 后它会把整个
+数组当成一个字符串元素（断言里出现 `["u-d8bb37b8"]` 这种套两层的结果），要换 `ParameterizedTypeReference<List<String>>`；
+造假数据必须走 `connectionFactory` 的连接层写裸字节，拿 `template` 写不出"别人写的脏值"。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

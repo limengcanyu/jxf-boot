@@ -15,7 +15,7 @@
 | 资料缓存 Cache-Aside | Value（JSON） | `ProfileService` |
 | 有顺序依赖的写操作 | `then` 串行，不是 `flatMap` | `SessionService#login` |
 | 多次往返合并成一次等待 | `Mono.zip` | `SessionService#stats` |
-| 结果天然流式 | `Flux<String>` 直接出接口 | `SessionService#onlineUserIds` |
+| 有界结果先收拢再写 | 服务层 `Flux`，出接口前 `collectList()` | `SessionController#online` |
 | 阻塞回源隔离 | `subscribeOn(boundedElastic())` | `ProfileService#loadSlowly` |
 
 同一个 `RedisSerializationContext` 上四个槽位（key/value/hashKey/hashValue）必须一次设齐，
@@ -78,9 +78,11 @@ curl -s localhost:8131/api/sessions/u1/raw
 curl -s localhost:8131/api/sessions
 # u1
 
-# 排行榜
+# 排行榜（不传 top 取 10 条；top=0 / 负数回 400，不会静默按默认值）
 curl -s "localhost:8131/api/ranking?top=5"
 # [{"rank":1,"userId":"u1","score":1.0}]
+curl -s "localhost:8131/api/ranking?top=0"
+# {"detail":"top 必须是正整数，实际 0","status":400,"title":"请求参数不合法","code":"INVALID_ARGUMENT"}
 
 # 单人分数
 curl -s localhost:8131/api/ranking/u1
@@ -92,15 +94,20 @@ curl -s localhost:8131/api/users/u1
 # 主动失效
 curl -s -X DELETE localhost:8131/api/users/u1/cache -w "%{http_code}\n"
 
-# 统计（三个往返一次拿）
-curl -s localhost:8131/api/sessions/stats
-# {"sessionCount":1,"rankingSize":1,"ttlSeconds":-1}
+# 统计（三个往返一次拿 + 一个进程计数）
+curl -s localhost:8131/api/stats
+# {"sessionCount":1,"rankingSize":1,"ttlSeconds":-1,"corruptSessionReads":0}
 
 # 登出
 curl -s -X DELETE localhost:8131/api/sessions/u1 -w "%{http_code}\n"   # 204
 ```
 
 `ttlSeconds` 沿用 Redis 自己的语义：`-1` 永不过期，`-2` key 不存在。
+`corruptSessionReads` 是本进程启动以来"会话 Hash 读不出来、按不存在处理"的次数（见第 6 节 ⑫）。
+
+统计挂在 `/api/stats` 而不是 `/api/sessions/stats`：`userId` 是外部输入，集合路径下任何固定单词
+（`stats`、`raw`、`export`…）都会和 `{userId}` 抢路由，Spring 一定优先常量段，于是"恰好叫这个名字"的用户
+登录成功却永远读不出来。详见第 6 节 ⑪。
 
 ## 5. 关键写法
 
@@ -127,7 +134,7 @@ template.opsForValue().get(key)
 ```
 
 **`Mono.zip` 是响应式最便宜的优化。** 命令式里连写三次 `redisTemplate.xxx()` 就是三次串行 RTT；
-`zip` 之后总耗时等于最慢的那次。`/api/sessions/stats` 就靠它一次拿三个指标。
+`zip` 之后总耗时等于最慢的那次。`/api/stats` 就靠它一次拿三个指标（外加一个进程计数）。
 
 **不要在 WebFlux 应用里注册基于 `RedisConnectionFactory` 的 `CacheManager`。**
 `RedisCacheWriter` 是阻塞实现，把它放进响应式上下文，等于给 event loop 留了一个可以被阻塞的入口。
@@ -191,38 +198,69 @@ template.opsForValue().get(key)
 少一次 RTT。另外补了 `defaultIfEmpty(0L)`——命令万一没有返回值，按"不存在"报 404，
 不能让登出静默返回 204 而会话还在。
 
+**⑪ 集合路径下的固定单词会吃掉同名 `userId`。** `/api/sessions/{userId}` 和 `/api/sessions/stats` 同时存在时，
+Spring 不是"先匹配变量段"，而是**常量段优先**——于是 `POST {"userId":"stats"}` 返回 201，紧接着
+`GET /api/sessions/stats` 返回 200 但 body 是统计对象。两个请求都"成功"，用户永远读不到自己的会话。
+这类冲突在单测里看不出来（单测直接调方法，不经过路由），只有起真端口、用一个叫 `stats` 的 userId `curl` 一遍才会暴露。
+修法不是加正则约束变量段（`{userId:[^/]+}` 照样让常量段赢），而是**把统计挪出集合路径**：`/api/stats`。
+`api` 前缀下的固定段只有 `sessions` / `stats` / `ranking` / `users`，不再和任何 `{userId}` 同级。
+
+**⑫ 一条读不出来的 Hash 会让这个 userId 永久 500。** 会话是 Hash + JSON 序列化，值不是 JSON 时
+（`redis-cli HSET` 手工写、其它语言写的、旧版本遗留）`entries()` 直接抛 `SerializationException`；
+缺字段抛 `IllegalStateException`；字段是空串则在 record 构造器抛 `IllegalArgumentException`。
+实测这三种分别落 **500（白板）/ 500（白板）/ 400「请求参数不合法」**——最后一个最离谱：
+请求完全合法，坏的是库里的数据，却让调用方去改自己的参数；前两个则永远治不好，重启也没用。
+现在统一按"会话不存在"返回 404（`SessionService.find` 里把三类错误 `onErrorResume` 成空序列），
+调用方重新登录、用新 Hash 覆盖它即可。**但基础设施错误不能跟着一起吞**：只有这三类翻成 404，
+连不上 Redis 仍然原样冒出去——否则一次 Redis 事故会伪装成"所有用户都没登录"，被重新登录的流量盖过去。
+自愈是静默的，所以加了 `corruptSessionReads` 进 `/api/stats`，配合 warn 日志（带 key 与原始异常）。
+
+**⑬ `Flux` 直出接口时，错误发生在 200 之后，状态码改不回来。** `/api/ranking` 原来是 `Flux`：
+ZSet 里混进一个裸成员（`redis-cli ZADD asura:ranking 1 ghost`）时，前两个成员正常写出、
+响应头和 200 已提交，第三个成员反序列化失败——客户端收到的是 **200 + 半截 JSON 数组**，
+`curl` 里看到的末尾没有 `]`，而 HTTP 层完全正常响应。日志里那句
+`ServerHttpResponse already committed (200 OK)` 就是现场。榜单被 `ranking-size` 限死、在线列表条数等于
+`KEYS` 的扫描量，都没有"流式省内存"的好处，所以两个接口都改成 `collectList()` 再返回：
+错误落在写出第一个字节之前，能变成 500 + `DATA_UNREADABLE`（反序列化失败专用 code）。
+
+**⑭ `defaultValue = "0"` 会把"没传"和"传了 0"压成同一个值。** `?top=0` 曾经按默认值返回 10 条——
+调用方要"一条都不要"，却拿到满满一页，且没有任何信号。改成 `Integer top`（`null` 才是没传）+
+`limitOf()` 里显式拒绝 `<= 0`，返回 400 并把实际值写进消息。`asura-webflux` 的 `?max=0` 是同一个坑，
+两个模块现在规则一致：**入参的"空"和"零"必须分开，别用默认值兜**。
+
 ## 7. 测试
 
 ```bash
-# 单元：不启 Spring，纯对象，71 条
+# 单元：不启 Spring，纯对象，84 条
 mvn -B -pl asura-redis-reactive -am test
 
-# 集成：起 redis:7-alpine 容器（基类在 asura-test 的 AbstractRedisIntegrationTest），14 条
+# 集成：起 redis:7-alpine 容器（基类在 asura-test 的 AbstractRedisIntegrationTest），19 条
 mvn -B -pl asura-redis-reactive -am verify -Pintegration
 ```
 
-**行覆盖 196/196 = 100%，分支 71/72（剩下那一个分支是 `tuple.getScore() != null && > 0`
-的短路半支，属于 JaCoCo 对 `&&` 的固有统计口径），方法 75/75。** 单测全部是 mock 掉 `ReactiveRedisTemplate` 的纯对象测试，
+**行覆盖 219/219 = 100%，分支 81/82（剩下那一个分支是 `tuple.getScore() != null && > 0`
+的短路半支，属于 JaCoCo 对 `&&` 的固有统计口径），方法 82/82。** 单测全部是 mock 掉 `ReactiveRedisTemplate` 的纯对象测试，
 Redis 命令一条不发；真链路（序列化、TTL、ZSet 计分）由 `SessionApiIT` 在容器上证。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
-| `SessionServiceTest` | 15 | 纯单元 | `putAll → expire → zincr` 的订阅顺序、Hash 收拢成会话、查不到抛 404、登出直接摘成员且不再减分、一条 `DEL` 判存在、`DEL` 空结果按不存在、在线用户剥前缀并排序、stats 的 -1/-2 TTL 翻译 |
-| `RankingServiceTest` | 6 | 纯单元 | 名次从 1 开始、分数 ≤ 0 与 null 分过滤且不留空档、`top` 入参被 `ranking-size` 封顶、`of` 用 `ZREVRANK` 给真实名次、未上榜补 0 分与哨兵 rank 0 |
+| `SessionServiceTest` | 22 | 纯单元 | `putAll → expire → zincr` 的订阅顺序、Hash 收拢成会话、查不到抛 404、登出直接摘成员且不再减分、一条 `DEL` 判存在、`DEL` 空结果按不存在、在线用户剥前缀并排序、stats 的 -1/-2 TTL 翻译；**第三轮补**：三类"读不出来的数据"统一翻 404 并计数、基础设施错误照样冒出去、`rawHash` 对空/脏会话 404 |
+| `RankingServiceTest` | 8 | 纯单元 | 名次从 1 开始、分数 ≤ 0 与 null 分过滤且不留空档、没传 top 时默认 10 且被 `ranking-size` 封顶、`top ≤ 0` 在发命令之前就报错、`of` 用 `ZREVRANK` 给真实名次、未上榜补 0 分与哨兵 rank 0 |
 | `ProfileServiceTest` | 5 | 纯单元 | 命中缓存不回源、未命中才回源并按 TTL 写回、脏类型当未命中回源并覆盖、evict 把删除计数翻成布尔 |
-| `SessionControllerTest` | 7 | 纯单元 | 登录/查询/登出/在线列表/原始 Hash/统计的 DTO 映射，错误向上冒 |
-| `RankingControllerTest` | 4 | 纯单元 | 榜单、单用户分数、资料、缓存失效的映射 |
-| `ApiExceptionHandlerTest` | 2 | 纯单元 | 404 + `SESSION_NOT_FOUND`、400 + `INVALID_ARGUMENT` 的 `ProblemDetail` |
+| `SessionControllerTest` | 8 | 纯单元 | 登录/查询/登出/在线列表/原始 Hash/统计的 DTO 映射，错误向上冒；在线列表收拢成 List、中途出错在首字节前抛出 |
+| `RankingControllerTest` | 6 | 纯单元 | 榜单（收拢成 List）、`top` 没传时把 `null` 透传、成员读不出来时错误先于第一个元素、单用户分数、资料、缓存失效 |
+| `ApiExceptionHandlerTest` | 3 | 纯单元 | 404 + `SESSION_NOT_FOUND`、400 + `INVALID_ARGUMENT`、500 + `DATA_UNREADABLE` 的 `ProblemDetail` |
 | `DtoMappingTest` | 5 | 纯单元 | 四个 `of` 的字段位置、`UserProfile` 的入参校验 |
 | `RedisReactiveConfigTest` | 3 | 纯单元 | 四个序列化槽位齐全、key 明文可读 |
 | `SessionPropertiesTest` | 9 | 纯单元 | 前缀去冒号、空白/含空白字符前缀、null/负数/亚毫秒 TTL、非正 size 拒绝 |
 | `UserSessionTest` / `SessionKeysTest` / `LoginRequestTest` / `AsuraRedisReactiveApplicationTest` | 7+4+3+1 | 纯单元 | Hash 往返、缺字段报错、key 拼接、请求体 null/空白校验、启动类 |
-| `SessionApiIT` | 14 | 集成 | 真 Redis 上的登录/查询/登出/榜单/名次/资料缓存/TTL 与序列化，含"重复登录后登出仍在榜"与"脏缓存自愈"回归用例 |
+| `SessionApiIT` | 19 | 集成 | 真 Redis 上的登录/查询/登出/榜单/名次/资料缓存/TTL 与序列化，含"重复登录后登出仍在榜""脏缓存自愈"，以及第三轮新增的"userId 叫 stats 也能读""`/raw` 对空会话 404""裸 Hash→404 且计数""`top=0`→400""裸 ZSet 成员→5xx 而不是 200 半截数组" |
 
-三个补测时的发现，都已改进主代码或断言方式：
+几轮补测时的发现，都已改进主代码或断言方式：
 
 1. **`top(0)` 会越过 `ranking-size` 上限**（已修）。原写法 `requested <= 0 ? 10 : Math.min(requested, size)`
-   只对正数封顶，传 `top=0` 就直接按 10 条取。现在是 `Math.min(requested <= 0 ? 10 : requested, size)`。
+   只对正数封顶，传 `top=0` 就直接按 10 条取。现在连"按 10 条兜底"这件事本身也取消了：
+   `null` 才算没传，`<= 0` 直接 400（第 6 节 ⑭）。
 2. **响应式里"创建 publisher" ≠ "发送命令"**。`logout` 里 `template.opsForZSet().incrementScore(...)`
    在组装期就求值，会话不存在时它只是没被订阅；所以 `verify(never())` 这类断言对响应式方法是错的，
    要断言真正有副作用的 `delete` 没被调用。
@@ -244,11 +282,22 @@ IT 侧值得复用的手法：
 - **脏缓存自愈也能在真链路上验**：直接用 `template.opsForValue().set(keys.profile(id), "旧格式的脏数据")`
   造一条类型不符的缓存，再打接口，断言 200 且缓存里已经变回 `UserProfile`。
 - **`bodyValue(String)` 要显式带 `Content-Type`**，否则拿到的是 415 而不是期望的 400。
+- **绕过序列化器造假数据要拿连接层，不能拿 template**：`template` 会替你序列化，
+  写不出"别人写的脏值"。用 `connectionFactory.getReactiveConnection().hashCommands()
+  .hSet(ByteBuffer…, ByteBuffer…, ByteBuffer…)` 直接写裸字节，才是 `redis-cli HSET` 的效果；
+  ZSet 同理用 `zSetCommands().zAdd(...)`。这类用例必须 `finally` 里清掉成员——
+  容器是 JVM 级单例，留着一条脏成员会让同类的其它用例跟着红。
+- **接口从 `Flux` 改成 `Mono<List>` 后，客户端断言要跟着换**：`bodyToFlux(String.class)`
+  会把整个 JSON 数组当成一个字符串元素，断言里就会出现 `["u-d8bb37b8"]` 这种套两层的结果；
+  要 `bodyToMono(new ParameterizedTypeReference<List<String>>(){})`。
 
 ## 8. 上生产前要补的
 
 - **`KEYS` 必须换成 `SCAN`**：现在 `/api/sessions` 和 `stats` 都用 `keys(pattern)`，Redis 单线程，
   key 一多就会阻塞所有请求。改成游标分批，并在接口上说明"结果可能不是快照"。
+- **在线列表按 key 存在性判断，不看内容**：`/api/sessions` 只做 `KEYS` + 剥前缀，
+  一条读不出来的 Hash 仍会出现在列表里，而点进去 `GET /api/sessions/{id}` 是 404。
+  要一致就得逐条 `HGET` 校验，成本是 N 次往返；真做的话和 `SCAN` 一起改。
 - **会话没有续期**：登录时设 30 分钟 TTL，之后不再刷新，用户操作到第 29 分钟被踢。真实系统要在每次读会话时
   `EXPIRE` 续期（注意别每次读都写，会造成大量无效写；可以用"剩余 TTL 小于一半时才续"）。
 - **`stats` 的三个指标不是一致性快照**：`zip` 让三次查询并发，但它们不在一个事务里，

@@ -43,10 +43,10 @@ class DtoMappingTest {
     @Test
     @DisplayName("统计数据响应保留 -1 / -2 这两个特殊 TTL 值")
     void statsResponseKeepsSpecialTtl() {
-        assertThat(StatsResponse.of(new SessionStats(2L, 3L, -1L)))
-                .isEqualTo(new StatsResponse(2L, 3L, -1L));
-        assertThat(StatsResponse.of(new SessionStats(0L, 0L, -2L)))
-                .isEqualTo(new StatsResponse(0L, 0L, -2L));
+        assertThat(StatsResponse.of(new SessionStats(2L, 3L, -1L, 0L)))
+                .isEqualTo(new StatsResponse(2L, 3L, -1L, 0L));
+        assertThat(StatsResponse.of(new SessionStats(0L, 0L, -2L, 5L)))
+                .isEqualTo(new StatsResponse(0L, 0L, -2L, 5L));
     }
 
     @Test
