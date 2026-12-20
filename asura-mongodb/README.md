@@ -124,7 +124,7 @@ mvn -pl asura-mongodb -am verify -Pintegration
 > 带 `-am` 会连 `asura-test` 自己的 `ContainerBaseStartupIT` 一起跑，它要 `rabbitmq:4-management`
 > 等镜像，本机没缓存（离线）时会卡 75 秒后失败，与本模块无关。
 
-52 条单元测试（行覆盖 150/150 = 100%，分支 34/34，方法 62/62，指令 644/644）：
+53 条单元测试（行覆盖 152/152 = 100%，分支 36/36，方法 62/62，指令 653/653）：
 
 | 测试类 | 条数 | 钉住什么 |
 | :--- | ---: | :--- |
@@ -132,7 +132,7 @@ mvn -pl asura-mongodb -am verify -Pintegration
 | `ProductServiceTest` | 14 | 四个查询分支（含"只有 minPrice"）、`page/size` 夹取、`create` 拒空价/零价/负库存/**空名称**、`$avg` 的 Decimal128/Double/BigDecimal/`null` 四形态 |
 | `InventoryServiceTest` | 8 | 非法数量/源目标相同/源不存在/库存不足/相加溢出都在第一次写之前拦下；目标不存在时确认已扣减（靠事务回滚）；抛的是 404/409 的领域异常 |
 | `ProductControllerTest` | 12 | 路由与参数绑定；`minPrice=abc` 必须 400；创建回 201；库存不足 409 与参数错误 400 区分 |
-| `ApiExceptionHandlerTest` | 6 | 404/409/409/409/400/500 六条出口各一条，且 500 不漏异常原文 |
+| `ApiExceptionHandlerTest` | 7 | 404/409/409/409/400/500 六条出口各一条，500 不漏异常原文，带 `ErrorResponse` 的异常保留自己的状态码 |
 | `Decimal128ConverterTest` | 4 | 金额往返不丢精度（`0.10` 不能变成 `0.100000000000000005`），标度保留 |
 | `MongoConfigTest` | 4 | 直接看 `MappingMongoConverter` 写出的 BSON：无 `_class`、价格是 Decimal128、`Instant` 落成 `Date`；读回无损 |
 | `AsuraMongodbApplicationTest` | 2 | `@EnableTransactionManagement` 没被删（删了 `@Transactional` 静默失效） |

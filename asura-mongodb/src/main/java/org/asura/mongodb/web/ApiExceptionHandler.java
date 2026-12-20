@@ -7,6 +7,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -73,8 +74,14 @@ public class ApiExceptionHandler {
         return detail(HttpStatus.BAD_REQUEST, "参数不合法", e.getMessage());
     }
 
-    @ExceptionHandler(Exception.class)
-    public ProblemDetail handleUnexpected(Exception e) {
+    // 用 RuntimeException 而不是 Exception：Spring 自己的 404（NoResourceFoundException）、
+    // 405（HttpRequestMethodNotSupportedException）继承的是 ServletException，
+    // 收进来会把"路径写错"变成 500。带 ErrorResponse 的异常保留它自己的状态码。
+    @ExceptionHandler(RuntimeException.class)
+    public ProblemDetail handleUnexpected(RuntimeException e) {
+        if (e instanceof ErrorResponse errorResponse) {
+            return errorResponse.getBody();
+        }
         log.error("未预期的异常", e);
         return detail(HttpStatus.INTERNAL_SERVER_ERROR, "服务器内部错误", "请稍后重试");
     }

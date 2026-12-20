@@ -70,6 +70,15 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("兜底：带 ErrorResponse 的异常保留自己的状态码，别把 Spring 的 404 改成 500")
+    void unexpectedKeepsOwnStatus() {
+        ProblemDetail problem = handler.handleUnexpected(
+                new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "no route"));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.NOT_FOUND.value());
+    }
+
+    @Test
     @DisplayName("兜底：未知异常 500，且不把异常消息漏给客户端")
     void unexpected() {
         ProblemDetail problem = handler.handleUnexpected(new IllegalStateException("Mongo 连接断了"));

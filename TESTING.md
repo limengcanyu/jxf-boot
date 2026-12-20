@@ -707,7 +707,7 @@
   主代码两处改动都是删不可达分支：`VectorStoreServiceImpl.normalize()` 的 `cleaned.isEmpty()` 三元、
   `AgentServiceImpl.extractExpression()` 的 `length() <= 1` 判断（正则最短匹配就是 `1+1`）、
   `ResilientStore.fallback()` 的 `type == REDIS` 复检（调用点只在 `catch` 里，进 catch 时必然是 REDIS）。
-- `asura-mongodb`：已整改完成（第三轮，1.4.0），52 条单元（本轮 +8，行覆盖 150/150 = 100%，分支 34/34，方法 62/62，指令 644/644）+ 16 条集成（Testcontainers `mongo:7` **单节点副本集**）。
+- `asura-mongodb`：已整改完成（第三轮，1.4.0），53 条单元（本轮 +9，行覆盖 152/152 = 100%，分支 36/36，方法 62/62，指令 653/653）+ 16 条集成（Testcontainers `mongo:7` **单节点副本集**）。
   可作**"存储形态怎么测"**的参考样例：金额是不是 Decimal128、有没有多写 `_class`，用仓储查回来永远是"对的"，
   必须查原始 BSON（`mongoTemplate.getCollection("product").find().first()`）或者直接拿 `MappingMongoConverter.write(product, new Document())` 看产出。
   关键点：①自己 new `MongoMappingContext` 必须补 `setSimpleTypeHolder(conversions.getSimpleTypeHolder())`，
