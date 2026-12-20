@@ -110,6 +110,49 @@ class ProductSearchServiceTest {
     }
 
     @Test
+    @DisplayName("ES 挂了：写入/读取/删除/刷新都包成 ProductSearchException（503），不是裸的 500")
+    void writePathFailuresBecome503() {
+        // 集群不可用时 operations 抛的是不受检查的 DataAccessException
+        org.springframework.dao.DataAccessException down =
+                new org.springframework.dao.DataAccessResourceFailureException("cluster down");
+        IndexOperations indexOps = mock(IndexOperations.class);
+        when(operations.indexOps(Product.class)).thenReturn(indexOps);
+        when(operations.save(any(Product.class))).thenThrow(down);
+        when(operations.get("p1", Product.class)).thenThrow(down);
+        org.mockito.Mockito.doThrow(down).when(operations).delete("p1", Product.class);
+        org.mockito.Mockito.doThrow(down).when(indexOps).refresh();
+
+        assertThatThrownBy(() -> service.index(product("p1", "手机")))
+                .isInstanceOf(ProductSearchException.class)
+                .hasMessageContaining("商品写入");
+        assertThatThrownBy(() -> service.get("p1"))
+                .isInstanceOf(ProductSearchException.class)
+                .hasMessageContaining("商品查询");
+        assertThatThrownBy(() -> service.delete("p1"))
+                .isInstanceOf(ProductSearchException.class)
+                .hasMessageContaining("商品删除");
+        assertThatThrownBy(() -> service.refresh())
+                .isInstanceOf(ProductSearchException.class)
+                .hasMessageContaining("索引刷新");
+    }
+
+    @Test
+    @DisplayName("ES 客户端自己的 ElasticsearchException 也一样包成 ProductSearchException")
+    void elasticsearchClientExceptionAlsoWrapped() {
+        co.elastic.clients.elasticsearch._types.ElasticsearchException esException =
+                mock(co.elastic.clients.elasticsearch._types.ElasticsearchException.class);
+        IndexOperations indexOps = mock(IndexOperations.class);
+        when(operations.indexOps(Product.class)).thenReturn(indexOps);
+        when(operations.save(any(Product.class))).thenThrow(esException);
+        org.mockito.Mockito.doThrow(esException).when(indexOps).refresh();
+
+        assertThatThrownBy(() -> service.index(product("p1", "手机")))
+                .isInstanceOf(ProductSearchException.class);
+        assertThatThrownBy(() -> service.refresh())
+                .isInstanceOf(ProductSearchException.class);
+    }
+
+    @Test
     @DisplayName("删除与刷新直接落到 operations")
     void deleteAndRefresh() {
         IndexOperations indexOps = mock(IndexOperations.class);
@@ -206,6 +249,24 @@ class ProductSearchServiceTest {
         assertThatThrownBy(() -> service.search(request(0, 10, null)))
                 .isInstanceOf(ProductSearchException.class)
                 .hasMessageContaining("商品检索失败");
+    }
+
+    @Test
+    @DisplayName("聚合桶类型不是 terms/avg 时给空结果，不硬转 ClassCastException")
+    @SuppressWarnings("unchecked")
+    void statsIgnoresUnexpectedAggregateTypes() throws IOException {
+        Aggregate wrongKind = mock(Aggregate.class);
+        when(wrongKind.isSterms()).thenReturn(false);
+        when(wrongKind.isAvg()).thenReturn(false);
+
+        SearchResponse<Product> response = mock(SearchResponse.class);
+        when(response.aggregations()).thenReturn(Map.of("byCategory", wrongKind, "avgPrice", wrongKind));
+        when(client.search(any(Function.class), eq(Product.class))).thenReturn(response);
+
+        ProductSearchService.CategoryStats stats = service.stats();
+
+        assertThat(stats.byCategory()).isEmpty();
+        assertThat(stats.averagePrice()).isZero();
     }
 
     @Test
@@ -318,6 +379,26 @@ class ProductSearchServiceTest {
         assertThat(row.highlights()).containsExactlyInAnyOrder("<em>手机</em>", "一款<em>手机</em>");
         assertThat(row.score()).isEqualTo(1.5f);
         assertThat(page.total()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("按价格排序时 ES 给 NaN 得分：归一成 0，别让 JSON 里出现字符串 \"NaN\"")
+    void nanScoreBecomesZero() {
+        Product p = product("p1", "手机");
+        SearchHit<Product> hit = mock(SearchHit.class);
+        when(hit.getContent()).thenReturn(p);
+        when(hit.getScore()).thenReturn(Float.NaN);
+        SearchHits<Product> hits = hitsOf(hit);
+        when(operations.search(any(Query.class), eq(Product.class))).thenReturn(hits);
+
+        SearchPage<ProductHit> page = service.search(
+                new ProductSearchRequest(null, null, null, null, null,
+                        ProductSearchRequest.SortOption.PRICE_ASC, 0, 10));
+
+        assertThat(page.content()).singleElement()
+                .extracting(ProductHit::score)
+                .isEqualTo(0f);
+        assertThat(ProductSearchService.normalizeScore(Float.POSITIVE_INFINITY)).isZero();
     }
 
     @Test

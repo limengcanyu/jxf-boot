@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.elasticsearch.config.AsuraElasticsearchProperties;
@@ -58,7 +59,7 @@ public class ProductSearchService {
 
     /** 写入并返回 ES 落库后的文档（带 _id）。 */
     public Product index(Product product) {
-        return operations.save(product);
+        return esCall("商品写入", () -> operations.save(product));
     }
 
     /**
@@ -69,12 +70,12 @@ public class ProductSearchService {
      */
     public List<Product> indexAll(List<Product> products) {
         List<Product> saved = new ArrayList<>();
-        operations.save(products).forEach(saved::add);
+        esCall("批量写入", () -> operations.save(products)).forEach(saved::add);
         return saved;
     }
 
     public Product get(String id) {
-        Product product = operations.get(id, Product.class);
+        Product product = esCall("商品查询", () -> operations.get(id, Product.class));
         if (product == null) {
             throw new ProductNotFoundException(id);
         }
@@ -82,7 +83,7 @@ public class ProductSearchService {
     }
 
     public void delete(String id) {
-        operations.delete(id, Product.class);
+        esRun("商品删除", () -> operations.delete(id, Product.class));
     }
 
     /**
@@ -92,7 +93,7 @@ public class ProductSearchService {
      * 这里暴露出来给测试和“写完要立刻看到”的后台操作使用。</p>
      */
     public void refresh() {
-        operations.indexOps(Product.class).refresh();
+        esRun("索引刷新", () -> operations.indexOps(Product.class).refresh());
     }
 
     /**
@@ -124,7 +125,7 @@ public class ProductSearchService {
                 .map(hit -> new ProductHit(
                         ProductView.of(hit.getContent()),
                         flattenHighlights(hit.getHighlightFields()),
-                        hit.getScore()))
+                        normalizeScore(hit.getScore())))
                 .toList();
         return new SearchPage<>(content, hits.getTotalHits(), page, size);
     }
@@ -170,6 +171,30 @@ public class ProductSearchService {
      * @param averagePrice 均价；没有文档时 ES 返回 NaN 或 null，这里归一成 0
      */
     public record CategoryStats(Map<String, Long> byCategory, double averagePrice) {
+    }
+
+    /**
+     * 写路径上的 ES 异常同样要包成 {@link ProductSearchException}（→ 503）。
+     *
+     * <p>整改前只有 search/stats 包了：集群挂掉时 {@code POST /api/products} 与
+     * {@code GET /api/products/{id}} 回 500 + Spring 默认错误体，调用方看到的是"服务崩了"，
+     * 而 search 回的是 503 + "稍后重试"——同一台机器两种语义。</p>
+     */
+    private static <T> T esCall(String action, Supplier<T> call) {
+        try {
+            return call.get();
+        } catch (ElasticsearchException | DataAccessException e) {
+            throw new ProductSearchException(action + "失败", e);
+        }
+    }
+
+    /** 无返回值的写操作。 */
+    private static void esRun(String action, Runnable call) {
+        try {
+            call.run();
+        } catch (ElasticsearchException | DataAccessException e) {
+            throw new ProductSearchException(action + "失败", e);
+        }
     }
 
     private static Aggregate aggregation(SearchResponse<Product> response, String name) {
@@ -275,6 +300,17 @@ public class ProductSearchService {
             case PRICE_DESC -> Sort.by(Sort.Order.desc("price"));
             case NEWEST -> Sort.by(Sort.Order.desc("createdAt"));
         };
+    }
+
+    /**
+     * 按价格/时间排序时 ES 不算相关性得分，{@code getScore()} 返回 {@code Float.NaN}。
+     *
+     * <p>直接塞进响应的后果很具体：Jackson 把 NaN 序列化成字符串 {@code "score":"NaN"}，
+     * 而 {@code ProductHit.score} 声明的是 {@code float}——前端按数字解析会直接报错。
+     * 文档里承诺"按字段排序时这里是 0"，这里负责兑现。</p>
+     */
+    static float normalizeScore(float score) {
+        return Float.isNaN(score) || Float.isInfinite(score) ? 0f : score;
     }
 
     private List<String> flattenHighlights(Map<String, List<String>> highlightFields) {

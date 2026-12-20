@@ -48,6 +48,20 @@ mvn -pl asura-elasticsearch -am spring-boot:run
 
 反馈是实时的：**写完立刻搜不一定能搜到**，ES 默认 1 秒后才可见。测试和“写完要立刻看到”的场景先调 refresh。
 
+所有错误统一返回 `application/problem+json`（RFC 9457），五类出口：
+
+| 情况 | 状态码 | `title` |
+| :--- | :--- | :--- |
+| 商品不存在 | 404 | 商品不存在 |
+| 搜索条件自相矛盾（`minPrice > maxPrice`、深翻页） | 400 | 搜索条件非法 |
+| 请求体校验失败（漏字段、超范围） | 400 | 参数校验失败（带 `errors` 字段映射） |
+| 请求体不是合法 JSON / `sort` 拼错 | 400 | 请求体无法解析（`sort` 拼错时会列出可选值） |
+| ES 不可用（写入、查询、删除、刷新、聚合、搜索） | 503 | 搜索失败 |
+| 其他未处理异常 | 500 | 服务内部错误（detail 固定「请稍后重试」） |
+
+`sort` 大小写不敏感（`price_asc` 与 `PRICE_ASC` 等价）。按价格/时间排序时 ES 不算相关性得分，
+响应里的 `score` 归一成 `0`——直接透 NaN 会被序列化成字符串 `"score":"NaN"`，前端按数字解析就炸。
+
 ## 4. 容易踩的坑
 
 **Text 和 Keyword 用错，过滤和聚合会静默失效。** `category` 建成 Text 后，`term` 查询拿整串去匹配分词后的词条，
@@ -104,6 +118,12 @@ co.elastic 的 `ElasticsearchException`，都是 unchecked；原来只有聚合�
 明明是配置写错，却让调用方背锅。现在在 `AsuraElasticsearchProperties` 的紧凑构造器里校验
 （页大小 1~100、超时必须为正）。
 
+**自定义异常出口必须 `@Order(HIGHEST_PRECEDENCE)`。** Boot 自带的
+`ProblemDetailsExceptionHandler` 也是个 `@ControllerAdvice`，并且把
+`MethodArgumentNotValidException`、`HttpMessageNotReadableException` 都声明成了处理器。
+自己的 advice 不写 `@Order` 时是 `LOWEST_PRECEDENCE`，后者的 "Invalid request content."
+"Failed to read request" 会先命中——精心拼的字段级提示永远跑不到，而且没有编译期/启动期报错。
+
 ## 5. 测试
 
 ```bash
@@ -111,14 +131,18 @@ mvn -pl asura-elasticsearch -am test                    # 单元测试，不需�
 mvn -pl asura-elasticsearch -am verify -Pintegration     # 集成测试，Testcontainers 起 ES 9.2.0
 ```
 
-52 条单元测试（行 181/181、分支 76/76、方法 61/61 全中）+ 11 条集成测试：
+76 条单元测试（行 227/227、分支 102/102、方法 77/77、指令 1167/1167 全中）+ 11 条集成测试：
 
 - `ProductMappingTest`（3）：索引名与分片副本、Text/Keyword 分工、`name.keyword` 子字段、日期格式——防“悄悄改坏 mapping”
-- `ProductSearchServiceTest`（27）：查询构造本身的契约——关键词进 `must`（参与打分）、
+- `ProductSearchServiceTest`（31）：查询构造本身的契约——关键词进 `must`（参与打分）、
   分类/标签/价格进 `filter`（可缓存）、range 单边边界、空条件不加子句、聚合请求 `size=0` 且带两个聚合；
-  外加超时真的设上了、深翻页被拒、ES 的 unchecked 异常包成 503、聚合桶缺失/NaN/Infinity 的归一
-- `ProductControllerTest`（13）/ `ProductIndexInitializerTest`（4）/ `AsuraElasticsearchPropertiesTest`（3）/
-  `ProductViewTest`（1）/ 启动类：HTTP 状态码与错误体、建索引幂等与失败快速退出、配置下界、tags 为 null 的视图
+  外加超时真的设上了、深翻页被拒、ES 的 unchecked 异常（`DataAccessException` 与客户端
+  `ElasticsearchException` 两种）在**写入/查询/删除/刷新**上都包成 503、聚合桶缺失/类型不符/NaN/Infinity 的归一、
+  排序时 `NaN` 得分归一成 0
+- `ProductControllerTest`（16）/ `ApiExceptionHandlerTest`（10）/ `ProductSearchRequestTest`（3）/
+  `ProductIndexInitializerTest`（4）/ `AsuraElasticsearchPropertiesTest`（3）/ `ProductViewTest`（1）/ 启动类：
+  HTTP 状态码与错误体（含漏传 `price` 时点名 `price`、`sort` 小写可用、`sort` 拼错列可选值）、
+  五类异常出口各自的 `title`/`detail`、`sort` 的解析约定、建索引幂等与失败快速退出、配置下界、tags 为 null 的视图
 - `ProductSearchIT`（11）：写入读回、关键词命中 + 高亮、分类 + 价格过滤、标签 terms 过滤、
   价格倒序分页、分类聚合与均价、查不到抛异常、区间参数传反被拒，
   以及三条只有真 ES 才能验证的：声明式 Repository 的派生方法与 `@Query` 真能跑、
@@ -126,7 +150,19 @@ mvn -pl asura-elasticsearch -am verify -Pintegration     # 集成测试，Testco
 
 集成测试继承 `asura-test` 的 `AbstractElasticsearchIntegrationTest`（GenericContainer 起单节点、关 security）。
 
-## 6. 上生产前请自查
+## 6. 真实端口实测记录（ES 9.2.0 单节点，端口 8097）
+
+| 场景 | 改造前 | 改造后 |
+| :--- | :--- | :--- |
+| 漏传 `price` | 400「JSON parse error: Cannot map null into type double」 | 400「price: 价格不能为空」+ `errors.price` |
+| 价格 `-1` / 名称为空白 / `size=1000` | 400，`{timestamp,status,error,path}`，不说哪个字段 | 400「参数校验失败」+ 字段级 detail |
+| `sort: price_asc` | 400「not one of the values」 | 200（大小写不敏感） |
+| `sort: cheap` | 400 同上 | 400「请求体无法解析」+ 列出可选值 |
+| ES 挂掉时 `POST /`、`GET /{id}`、`DELETE /{id}`、`refresh` | 500 默认错误体 | 503「搜索服务暂时不可用」 |
+| 按价格排序的 `score` | `"score":"NaN"`（字符串，前端解析失败） | `0.0` |
+| 未知路径 / 错误 method | Spring 默认体 | 404 / 405 的 `ProblemDetail` |
+
+## 7. 上生产前请自查
 
 - **开 security**：账号密码走环境变量或密钥管理，本模块演示里关掉了 TLS 和认证，别照抄到生产。
 - **至少 3 个节点、副本数 ≥ 1**：单节点 + 0 副本挂一台就全没了，`@Setting` 里的值只是为了让本地跑得动。

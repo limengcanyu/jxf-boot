@@ -6486,6 +6486,51 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.71 asura-elasticsearch：同一个 400 两种 JSON（第三轮语义审计）
+
+**勘察结论**：15 个 main 文件、778 行，mapping/查询构造/聚合/深翻页前两轮已收口，基线 52 条单测、行 181/181 全 100%。
+这一轮起真实 `elasticsearch:9.2.0` 单节点（宿主 9270）+ 真端口 8097 逐条 curl，只看"能返回、但契约错"的问题。
+
+**实测暴露的缺陷（改造前）**
+
+| 场景 | 改造前 | 问题 |
+| :--- | :--- | :--- |
+| 漏传 `price` | 400「JSON parse error: Cannot map null into type double」 | 提示是解析错误，点不出缺哪个字段 |
+| 价格 `-1` / 名称为空白 / `size=1000` | 400 `{timestamp,status,error,path}` | 和 `minPrice>maxPrice` 的 `ProblemDetail` 不是同一个形状 |
+| `sort: price_asc` | 400「not one of the values」 | 枚举严格匹配，和 `sortDir` 的大小写不敏感不一致 |
+| `sort: cheap` | 400 同上 | 不告诉调用方可选值 |
+| ES 挂掉时 `POST /`、`GET /{id}`、`DELETE /{id}`、`refresh` | 500 默认错误体 | search/stats 是 503，同一台机器两种语义 |
+| 按价格排序的 `score` | `"score":"NaN"` | DTO 声明 `float`，序列化成字符串，前端解析崩 |
+| 未知路径 / 错误 method | Spring 默认体 | 契约不统一（补 `problemdetails.enabled` 后统一） |
+
+**改动（4 处主代码 + 24 条单测）**
+
+1. `web/exception/ApiExceptionHandler` 扩成五类出口：404 / 400（条件矛盾）/ 400（校验失败，带 `errors` 映射）/ 400（请求体读不懂）/ 503 / 500 兜底；
+   `handleValidation` 按字段名排序拼 detail，`readableReason` 从异常链里取可读原因并砍掉 `at [Source: ...]`，
+   500 兜底用 `RuntimeException`（避免把 Spring 的 404/405 吞成 500）并对 `ErrorResponse` 原样保留状态码。
+2. **`@Order(Ordered.HIGHEST_PRECEDENCE)`**：Boot 自带的 `ProblemDetailsExceptionHandler` 也声明了
+   `MethodArgumentNotValidException`/`HttpMessageNotReadableException`，不写 `@Order` 时我们的 advice 是
+   `LOWEST_PRECEDENCE`，字段级提示一次都跑不到——第一次改造后实测仍是 `Invalid request content.` 才查出这一条。
+3. `IndexProductRequest` 的 `double price`/`int stock` 改 `Double`/`Integer` + `@NotNull`；
+   `ProductSearchRequest.SortOption` 加 `@JsonCreator` 做大小写不敏感解析，拼错时列出全部可选值。
+4. `ProductSearchService`：写入/批量写入/读取/删除/刷新统一经 `esCall`/`esRun` 包成 `ProductSearchException`（503）；
+   新增 `normalizeScore`，把排序场景的 `NaN/Infinity` 得分归一成 `0f`。
+
+**踩到的坑**
+
+- `@Order` 那条最隐蔽：代码、单测、日志全绿，只有真端口 curl 才知道"我写的 handler 没被调"。
+- `record` 里的 primitive 字段漏传时，Boot 4 默认 `FAIL_ON_NULL_FOR_PRIMITIVES` 会把它变成解析错误，
+  而不是校验错误——`Double` + `@NotNull` 才是"能点名字段"的写法。
+- `-Dtest='*IT'` 会同时命中 surefire 与 failsafe，同一次 `verify` 把 `ProductSearchIT` 跑两遍；
+  第二遍连不上刚被回收的容器（`Connection refused`）。只跑本模块 IT 用
+  `-Dsurefire.skip=true -DskipITs=false -Pintegration`，11 条一次过（95.6s）。
+
+**结果**：单元 52 → 76（行 227/227、分支 102/102、方法 77/77、类 16/16，指令 1167/1167 全 100%），
+新增 `ApiExceptionHandlerTest` 10 条、`ProductSearchRequestTest` 3 条，`ProductControllerTest` 13 → 16。
+集成 11 条全绿。真端口复验：漏字段/价格负/空白名/超范围分别落"参数校验失败"并点名；
+`price_asc` 可用、`cheap` 报可选值；ES 停掉后五个入口一致 503；按价格排序 `score` 从 `"NaN"` 变 `0.0`；
+未知路径 404、错误 method 405 都是 `ProblemDetail`。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

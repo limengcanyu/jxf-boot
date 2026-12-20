@@ -5,6 +5,7 @@ import org.asura.elasticsearch.exception.ProductNotFoundException;
 import org.asura.elasticsearch.exception.ProductSearchException;
 import org.asura.elasticsearch.service.ProductSearchService;
 import org.asura.elasticsearch.web.dto.ProductHit;
+import org.asura.elasticsearch.web.dto.ProductSearchRequest;
 import org.asura.elasticsearch.web.dto.ProductView;
 import org.asura.elasticsearch.web.dto.SearchPage;
 import org.asura.elasticsearch.web.exception.ApiExceptionHandler;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
+import org.mockito.ArgumentCaptor;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -105,6 +107,44 @@ class ProductControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"键盘\",\"category\":\"keyboard\",\"price\":-1.0,\"stock\":1}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("漏传 price：400 且点名 price，不是「JSON parse error: Cannot map null into type double」")
+    void indexWithoutPriceNamesTheField() throws Exception {
+        mvc.perform(post("/api/products")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"键盘\",\"category\":\"keyboard\",\"stock\":1}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("参数校验失败"))
+                .andExpect(jsonPath("$.errors.price").value("价格不能为空"));
+    }
+
+    @Test
+    @DisplayName("sort 小写也认（price_asc），和 sortDir 的大小写不敏感保持一致")
+    void sortIsCaseInsensitive() throws Exception {
+        when(productSearchService.search(any())).thenReturn(new SearchPage<>(List.of(), 0, 0, 10));
+
+        mvc.perform(post("/api/products/search")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sort\":\"price_asc\"}"))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<ProductSearchRequest> captor = ArgumentCaptor.forClass(ProductSearchRequest.class);
+        verify(productSearchService).search(captor.capture());
+        org.assertj.core.api.Assertions.assertThat(captor.getValue().sort())
+                .isEqualTo(ProductSearchRequest.SortOption.PRICE_ASC);
+    }
+
+    @Test
+    @DisplayName("sort 拼错：400 且列出可选值，而不是「not one of the values」")
+    void unknownSortListsOptions() throws Exception {
+        mvc.perform(post("/api/products/search")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sort\":\"cheap\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("请求体无法解析"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("PRICE_ASC")));
     }
 
     @Test

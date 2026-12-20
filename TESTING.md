@@ -1027,9 +1027,10 @@
   可作为"嵌入式 broker 范式"、"等分区分配"与**配置类怎么测**的参考样例：`DefaultErrorHandler`
   的 recoverer/backOff/commitRecovered 不是公开 API，用 `ReflectionTestUtils` 取 `failureTracker` 再断言；
   "某异常不重试"用 `removeClassification(...)` 返回 `FALSE` 验证，并同时断言未登记的异常为 `null`。
-- `asura-elasticsearch`：已整改完成，**52 条单元**（`ProductMappingTest` 3 条只校验注解、`ProductSearchServiceTest`
-  27 条 mock 住 ES 客户端、`ProductControllerTest` 13、`ProductIndexInitializerTest` 4、`ProductViewTest` 1、
-  `AsuraElasticsearchPropertiesTest` 3、启动类 1；行 181/181、分支 76/76、方法 61/61 全中）+
+- `asura-elasticsearch`：已整改完成（第三轮，1.4.0），**76 条单元**（`ProductMappingTest` 3 条只校验注解、`ProductSearchServiceTest`
+  31 条 mock 住 ES 客户端、`ProductControllerTest` 16、`ApiExceptionHandlerTest` 10、`ProductSearchRequestTest` 3、
+  `ProductIndexInitializerTest` 4、`ProductViewTest` 1、`AsuraElasticsearchPropertiesTest` 3、启动类 1；
+  行 227/227、分支 102/102、方法 77/77、指令 1167/1167 全中）+
   `ProductSearchIT`（**11 条**集成，`AbstractElasticsearchIntegrationTest`）。两个参考样例：
   ①**mapping 契约测试**——索引名、Text/Keyword 分工、日期格式都用断言钉住，改错立刻红；
   ②**查询构造测试**——断言关键词落在 `must`、结构化条件落在 `filter`，而不是只看"查询被调用过"。
@@ -1041,6 +1042,23 @@
   ④**声明式 Repository 的方法一定要在 IT 里真跑一次**。`findByCategory`、`findByPriceBetween`、`@Query` 里的
   DSL 都是"接口里写着、编译期没人管"的东西：字段名写错、`?0` 占位符写错，单测全绿、上线才发现。
   `ProductSearchIT.repositoryMethodsActuallyWork` 就是为此存在，顺带把"区间是闭区间"也钉住了（`99` 必须命中）。
+  ⑤（第三轮新增）**自定义 `@RestControllerAdvice` 不写 `@Order` 会被 Boot 顶掉**。Boot 的
+  `ProblemDetailsExceptionHandler` 同样声明了 `MethodArgumentNotValidException` 与
+  `HttpMessageNotReadableException`，而不写 `@Order` 的 advice 是 `LOWEST_PRECEDENCE`，
+  结果是"校验失败返回 `Invalid request content.`、JSON 解析失败返回 `Failed to read request`"，
+  自己写的字段级提示一次都没跑到，且没有任何启动期警告——这种"写对了却不生效"只能靠**真实端口 curl**发现。
+  ⑥**同一个 400 不允许两种 JSON 形状**。整改前 `@Valid` 失败与 JSON 解析失败走 Spring 默认体
+  `{timestamp,status,error,path}`，`minPrice>maxPrice` 走 `ProblemDetail`——前端没法定同一个错误字段。
+  现在 `MethodArgumentNotValidException`→`errors` 映射、`HttpMessageNotReadableException`→可读原因
+  （`JsonMappingException` 的 `at [Source: ...]` 要砍掉）、`RuntimeException` 兜底，全走 `ProblemDetail`。
+  ⑦**primitive 字段 + `@NotNull` 的组合陷阱**：`record` 里写 `double price` 时，漏传字段会被 Jackson 按
+  `Cannot map null into type double`（Boot 4 默认开 `FAIL_ON_NULL_FOR_PRIMITIVES`）拒掉，
+  提示是解析错误、点不出字段名；改成 `Double` + `@NotNull` 才有"price: 价格不能为空"。
+  ⑧**`Float.NaN` 的得分会被序列化成字符串**。按价格排序时 ES 不计算 `_score`，`getScore()` 返回 NaN，
+  Jackson 写出 `"score":"NaN"`，而 DTO 声明的是 `float`——前端按数字解析即崩。归一成 `0f` 才是兑现文档。
+  ⑨**同一次 `verify` 会把 `*IT` 跑两遍**：`-Dtest='*IT'` 会同时命中 surefire 与 failsafe，
+  两次各起一个 ES 容器；第二次常因上一个容器还在收尾而连不上（`Connection refused`）。
+  只跑本模块 IT 用 `-Dsurefire.skip=true -DskipITs=false -Pintegration`，一次即可。
 - `asura-flowable`：已整改完成（第二轮），137 条单元（行 675/675 = 100%、分支 160/160 = 100%、方法 165/165 = 100%）+
   `FlowableProcessIT`（14 条行为）+ `ProcessApiIT`（7 条 HTTP，`@SpringBootTest` + `@AutoConfigureMockMvc` 全上下文），
   可作为"流程行为测试"与"不要用 `@WebMvcTest` 切片"的参考样例：真实 MySQL 由 Testcontainers 提供；

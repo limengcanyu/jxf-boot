@@ -1,8 +1,8 @@
 package org.asura.elasticsearch.web.dto;
 
 import jakarta.validation.constraints.DecimalMin;
-import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
 import java.util.List;
 
@@ -17,6 +17,11 @@ public record IndexProductRequest(
         String description,
         @NotBlank String category,
         List<String> tags,
-        @DecimalMin(value = "0.0", message = "价格不能为负") double price,
-        @PositiveOrZero int stock) {
+        // 用包装类型 + @NotNull：写成 primitive double 时，漏传 price 会被 Jackson 按
+        // “Cannot map null into type double” 拒掉（Boot 4 默认开 FAIL_ON_NULL_FOR_PRIMITIVES），
+        // 提示是解析错误而不是“price 不能为空”，前端看不出缺哪个字段
+        @NotNull(message = "价格不能为空")
+        @DecimalMin(value = "0.0", message = "价格不能为负") Double price,
+        @NotNull(message = "库存不能为空")
+        @PositiveOrZero(message = "库存不能为负") Integer stock) {
 }
