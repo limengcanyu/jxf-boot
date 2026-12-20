@@ -93,6 +93,32 @@ class OrderEventPublisherTest {
     }
 
     @Test
+    @DisplayName("broker 不可达时 send() 同步抛 KafkaException → 仍是 OrderEventPublishException，cause 取内层")
+    void synchronousKafkaExceptionBecomesPublishException() {
+        org.apache.kafka.common.errors.TimeoutException inner =
+                new org.apache.kafka.common.errors.TimeoutException("Topic not present in metadata after 5000 ms");
+        when(kafkaTemplate.send(any(), any(), any()))
+                .thenThrow(new org.springframework.kafka.KafkaException("Send failed", inner));
+
+        assertThatThrownBy(() -> publisher.publish(event))
+                .isInstanceOf(OrderEventPublishException.class)
+                .hasMessageContaining("写入 Kafka 失败")
+                .hasCause(inner);
+    }
+
+    @Test
+    @DisplayName("KafkaException 没带 cause 时自己当 cause，不能抛 NPE")
+    void synchronousKafkaExceptionWithoutCause() {
+        when(kafkaTemplate.send(any(), any(), any()))
+                .thenThrow(new org.springframework.kafka.KafkaException("Send failed"));
+
+        assertThatThrownBy(() -> publisher.publish(event))
+                .isInstanceOf(OrderEventPublishException.class)
+                .hasMessageContaining("写入 Kafka 失败")
+                .hasCauseInstanceOf(org.springframework.kafka.KafkaException.class);
+    }
+
+    @Test
     @DisplayName("等待被中断 → 恢复中断标记再抛，不能把线程状态吞掉")
     void interruptRestoresFlag() throws Exception {
         CompletableFuture<SendResult<String, OrderEvent>> future = future();

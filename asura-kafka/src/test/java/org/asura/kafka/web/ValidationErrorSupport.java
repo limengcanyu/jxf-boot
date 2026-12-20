@@ -32,6 +32,21 @@ final class ValidationErrorSupport {
         return new MethodArgumentNotValidException(new MethodParameter(method, 0), binding);
     }
 
+    static MethodArgumentNotValidException globalError(String message) {
+        BeanPropertyBindingResult binding = new BeanPropertyBindingResult(
+                new org.asura.kafka.web.dto.CreateOrderEventRequest(null, "item", 1, java.math.BigDecimal.ONE),
+                "request");
+        binding.reject("invalid", message);
+
+        Method method;
+        try {
+            method = Sample.class.getDeclaredMethod("handle", Object.class);
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
+        }
+        return new MethodArgumentNotValidException(new MethodParameter(method, 0), binding);
+    }
+
     @SuppressWarnings("unused")
     private static final class Sample {
         void handle(Object body) {

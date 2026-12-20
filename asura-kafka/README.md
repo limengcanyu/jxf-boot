@@ -71,6 +71,18 @@ topic 名统一放 `KafkaTopic` 里，别在两处各写一遍。
 **发送必须等结果。** 只 `send()` 不看 future，broker 不可用、topic 无权限都会静默失败。
 `OrderEventPublisher` 用 `future.get(sendTimeout)`，超时/失败/中断分别抛异常给上层。
 
+**`send()` 还会同步抛异常，不只是返回失败的 future。** broker 不可达时它先阻塞取元数据（默认
+`max.block.ms=60s`），然后直接抛 `org.springframework.kafka.KafkaException: Send failed`。
+只 catch `TimeoutException`/`ExecutionException` 接不住它，表现为"请求挂一分钟、回 500"。
+本模块把 `max.block.ms` 压到与 `asura.kafka.send-timeout` 一致的 5s，并把这个异常也转成
+`OrderEventPublishException`（→503），实测 broker 停掉时 5.1s 返回 503。
+
+**别用一个 `@ExceptionHandler(Exception.class)` 收口所有错误。** 那会把空 body、坏 JSON、
+`quantity:"abc"`、路径写错全抬成 500，调用方拿"改参数就能成功"的请求去无限重试，日志里也分不清谁的错。
+出口按"调用方该怎么办"分：503 可重试、400 改请求、404/405 改 URL 或方法、只有 500 才是服务自身故障。
+并且 `@RestControllerAdvice` 必须写 `@Order(Ordered.HIGHEST_PRECEDENCE)`——不写就是最低优先级，
+Boot 自带的 `ProblemDetailsExceptionHandler` 会先把这些异常接走，字段级提示一条都跑不到。
+
 **`ack-mode: record` 与"处理成功才提交"是两件事。** 记录级提交解决的是批内部分成功的问题；
 真正的语义还取决于异常是否抛出。两者要一起用才不掉消息。
 
@@ -93,7 +105,7 @@ mvn -pl asura-kafka -am test                    # 单元测试，不需要 Docke
 mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broker
 ```
 
-40 条单元测试 + 2 条集成测试，单测行覆盖 **103/103 = 100%**（分支 12/12）：
+51 条单元测试 + 7 条集成测试，单测行覆盖 **132/132 = 100%**（分支 26/26、方法 51/51、指令 647/647）：
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
@@ -101,9 +113,9 @@ mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broke
 | `config/KafkaTopicConfigTest` | 3 | 三个 topic 的名字/分区数/副本数，死信名与 `-dlt` 后缀一致 |
 | `service/EventTrackerTest` | 5 | 按 orderId 去重、死信不去重、`clear()` 两个表都清、读出快照不可变、空表返回空列表 |
 | `web/OrderEventControllerTest` | 6 | POST 202、orderId 缺省补 UUID、校验 400、投递失败 503、两个 GET |
-| `web/ApiExceptionHandlerTest` | 4 | RFC 9457 三个 handler 的 status/title/detail |
+| `web/ApiExceptionHandlerTest` | 13 | 六类出口的 status/title/detail：503、400 字段校验（含 `errors` 映射、只有全局错误时退回全局消息）、400 请求体不可读（空白消息回退 cause、砍掉 `at [Source:`）、404、405、500 不泄露内部文本、`ErrorResponse` 保留自身状态码；另两条走 MVC：类型不匹配与空 body 都是 400 |
 | `listener/OrderEventListenerTest` | 6 | 正常入账、`quantity<=0` 抛业务异常、`tracker` 只记成功、死信监听 reason 兜底 `unknown` |
-| `service/OrderEventPublisherTest` | 4 | 以 orderId 为 key 发送、超时/写入失败/中断三种失败都转 `OrderEventPublishException` |
+| `service/OrderEventPublisherTest` | 6 | 以 orderId 为 key 发送、超时/写入失败/中断三种失败都转 `OrderEventPublishException`；`send()` 同步抛 `KafkaException`（有无 cause）同样转换，不抛 NPE |
 | `config/KafkaStreamsConfigTest` | 1 | `orderStatsStream` 真把拓扑挂进 `StreamsBuilder` |
 | `streams/OrderStatsTopologyTest` | 2 | `TopologyTestDriver` 直接喂数据，按商品累计件数；`itemName` 为空归 `unknown` |
 | `exception/OrderEventPublishExceptionTest` | 2 | 两个构造器（带/不带 cause） |
@@ -114,6 +126,7 @@ mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broke
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `listener/OrderEventFlowIT` | 2 | 正常事件被消费；非法事件重试后进死信且不算处理成功 |
+| `web/ApiErrorSemanticsIT` | 5 | 真端口（`RANDOM_PORT`）上的错误语义：缺字段 400、类型不匹配 400、空 body 400、未知路径 404、错误方法 405、正常下单 202 且被消费 |
 
 配置类这几条是"配错也不报错、只是消息静默丢失"的地方，所以不写成"拿到非 null 的 Bean"：
 `DefaultErrorHandler` 的内部状态不是公开 API，用 `ReflectionTestUtils` 取出 `failureTracker`

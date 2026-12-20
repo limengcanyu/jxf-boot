@@ -12,6 +12,9 @@ spring:
         enable.idempotence: true
         # 默认会把 Java 类名塞进消息头，跨语言/跨版本消费方会读不懂
         spring.json.add.type.headers: false
+        # broker 不可达时 send() 会先阻塞取元数据，默认 max.block.ms=60s；
+        # 这里压到与 asura.kafka.send-timeout 一致，请求 5 秒内就能拿到 503，不再挂满一分钟。
+        max.block.ms: 5000
     consumer:
       group-id: asura-order
       # 新 group 从头读，本地演示否则永远看不到历史消息

@@ -6486,6 +6486,52 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.72 asura-kafka：客户端错误被抬成 500、broker 停掉挂满 60 秒（第二轮语义审计）
+
+**勘察结论**：16 个 main 文件，topic 声明、死信转投、Streams 拓扑在上一轮已收口，基线 40 条单测、
+行 103/103 全 100%——覆盖率没有缺口，缺口全在**语义**上。这一轮起真实 `apache/kafka:3.9.1` KRaft 单节点
+（宿主 9092，探针容器 `asura-kafka-probe`，与用户自建的 `yichen-cloud-kafka-1` 无关）+ 真端口 8096 逐条 curl。
+
+**实测暴露的缺陷（改造前）**
+
+| 场景 | 改造前 | 问题 |
+| :--- | :--- | :--- |
+| `quantity:"abc"` | 500「服务内部错误」 | 字段类型不对是调用方的错，回 500 会触发无谓重试 |
+| 空 body | 500 同上 | 同上 |
+| 坏 JSON（`{itemName:}`） | 500 同上 | 同上 |
+| 未知路径 `/api/nope` | 500 同上 | 应是 404，否则监控里"服务 500 率"永远是假的 |
+| `PUT /api/order-events` | 500 同上 | 应是 405，且不告诉调用方支持哪些方法 |
+| 合法请求 + broker 停掉 | **500，且耗时 60.1s** | `send()` 先阻塞 `max.block.ms`（默认 60s）再**同步**抛 `org.springframework.kafka.KafkaException: Send failed`，`catch (TimeoutException/ExecutionException)` 接不住；配的 `send-timeout: 5s` 完全没生效 |
+
+**改动（3 处主代码 + 13 条单测 + 5 条 IT）**
+
+1. `web/ApiExceptionHandler` 从"一个 `Exception.class` 兜底"改成六类出口：503（投递失败）/ 400（字段校验，
+   带 `errors` 映射，只有全局错误时退回全局消息）/ 400（请求体不可读，取异常链可读原因并砍掉 `at [Source:`、
+   去掉尾部换行）/ 404（`NoResourceFoundException`）/ 405（带上支持的方法）/ 500 兜底。
+   兜底收窄成 `RuntimeException`（`ServletException` 系不被吞），`ErrorResponse` 原样保留状态码与响应体。
+2. **`@Order(Ordered.HIGHEST_PRECEDENCE)`**：与 `asura-elasticsearch` 同一条坑——不写 `@Order` 时我们的
+   advice 是 `LOWEST_PRECEDENCE`，Boot 的 `ProblemDetailsExceptionHandler` 先接走这些异常。
+3. `OrderEventPublisher.publish` 增补 `catch (org.springframework.kafka.KafkaException | org.apache.kafka.common.KafkaException)`，
+   转成 `OrderEventPublishException`（→503），cause 取内层、无内层时用自身；`application.yml` 生产者加
+   `max.block.ms: 5000`，与 `asura.kafka.send-timeout` 对齐。
+
+**踩到的坑**
+
+- "覆盖率 100% 却没有一个错误路径是对的"：这轮新增的 13 条单测里有 8 条是**改造前就存在**的 handler 分支
+  没写，剩下的是改造后才有的分支；说明覆盖率只保证"跑过"，不保证"返回值对"。
+- 真端口比 `standaloneSetup` 的 MockMvc 更能抓问题：后者不经过 Spring 自己的 `ProblemDetailsExceptionHandler`，
+  `@Order` 那类"写对了却不生效"只有真端口能发现，所以补了 `ApiErrorSemanticsIT` 常驻。
+- `HttpMessageNotReadableException` 在 Framework 7 的构造器是 `(String, Throwable, HttpInputMessage)`，
+  老写法 `(String, Throwable)` 编译不过；`NoResourceFoundException` 是 `(HttpMethod, String, String)`，
+  第三个参数才是 `/api/nope` 形态的路径（`getResourcePath()` 返回带前导斜杠）。
+- `MethodArgumentNotValidException` 只有对象级 `reject` 时 `getFieldErrors()` 为空，detail 要回退到
+  `getGlobalErrors()`，否则"参数不合法"这种话对调用方毫无信息量。
+
+**结果**：单元 40 → 51（行 132/132、分支 26/26、方法 51/51、类 16/16，指令 647/647 全 100%），
+新增 `ApiErrorSemanticsIT` 5 条（`RANDOM_PORT` + `RestClient`），`OrderEventFlowIT` 2 条仍绿，集成合计 7 条。
+真端口复验：缺字段 400 且点名 `itemName`、类型不匹配/空 body/坏 JSON 均 400 且 detail 可读、未知路径 404、
+`PUT` 405 带 `[GET, POST]`、broker 停掉 **5.1s** 返回 503、broker 起来后 `POST` 202 且消费端真的收到。
+
 ### 4.6.71 asura-elasticsearch：同一个 400 两种 JSON（第三轮语义审计）
 
 **勘察结论**：15 个 main 文件、778 行，mapping/查询构造/聚合/深翻页前两轮已收口，基线 52 条单测、行 181/181 全 100%。

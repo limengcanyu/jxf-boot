@@ -1021,9 +1021,19 @@
 - `asura-rabbitmq`：已整改完成，`RabbitTopologyConfigTest`/`IdempotencyStoreTest`（6 条单元）+
   `OrderFlowIT`/`PublishFailureIT`/`DeadLetterIT`/`FanoutIT`（7 条集成，`rabbitmq:4-management`），
   可作为"失败路径也要测"的参考样例：死信、路由不到、消费幂等都各有断言。
-- `asura-kafka`：已整改完成，40 条单元（`OrderStatsTopologyTest` 用 `TopologyTestDriver` 不起 broker，
-  `KafkaErrorHandlingConfigTest`/`KafkaTopicConfigTest` 用反射与直接调用钉住"配错也不报错"的配置）+
-  `OrderEventFlowIT`（2 条集成，`@EmbeddedKafka`），单测行覆盖 100%（分支 12/12），
+- `asura-kafka`：已整改完成（第二轮，1.4.0），**51 条单元** + **7 条集成**，单测行 132/132、分支 26/26、
+  方法 51/51、指令 647/647 全中。第二轮补的是**错误语义**：整改前只有一个 `@ExceptionHandler(Exception.class)`，
+  空 body、坏 JSON、`quantity:"abc"`、未知路径、错误方法统统回 500；现在按"调用方该怎么办"分六类出口
+  （503 可重试 / 400 改请求 / 404、405 改 URL 或方法 / 500 才是服务故障），并加了 `@Order(HIGHEST_PRECEDENCE)`
+  防止被 Boot 的 `ProblemDetailsExceptionHandler` 顶掉。另一条只在真实 broker 停掉时才暴露的缺陷：
+  `KafkaTemplate.send()` 在 broker 不可达时会**同步**抛 `org.springframework.kafka.KafkaException: Send failed`
+  （先阻塞 `max.block.ms`，默认 60s），原来的 `catch (TimeoutException/ExecutionException)` 接不住，
+  表现为"请求挂满一分钟 + 500"。现在 `max.block.ms` 压到 5s、异常转 `OrderEventPublishException`（→503），
+  实测 5.1s 返回 503。
+  两类资产可复用：`web/ApiErrorSemanticsIT`（`@SpringBootTest(RANDOM_PORT)` + `RestClient`，真端口断言
+  400/404/405/202，专门抓"advice 优先级被顶掉"这类 `standaloneSetup` 看不见的问题）；
+  `OrderStatsTopologyTest`（`TopologyTestDriver` 不起 broker，`KafkaErrorHandlingConfigTest`/`KafkaTopicConfigTest`
+  用反射与直接调用钉住"配错也不报错"的配置）。原有资产：
   可作为"嵌入式 broker 范式"、"等分区分配"与**配置类怎么测**的参考样例：`DefaultErrorHandler`
   的 recoverer/backOff/commitRecovered 不是公开 API，用 `ReflectionTestUtils` 取 `failureTracker` 再断言；
   "某异常不重试"用 `removeClassification(...)` 返回 `FALSE` 验证，并同时断言未登记的异常为 `null`。
