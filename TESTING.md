@@ -91,7 +91,12 @@
    `package` 声明与目录不一致（编译不报错，最难发现）、测试辅助类失去归属（统一进 `testsupport`）。
    这两条已随 `verify` 自动执行（根 pom 的 `structure-check-*` profile），`mvn install`
    跑通即代表检查通过；只改文档时用 `-Dstructure.check.skip=true` 跳过。
-11. 加了测试吗？跑 `./scripts/check-empty-tests.sh`：`@Test` 方法体里除注释外一个语句都没有就报
+11. 加了新模块吗？跑 `./scripts/check-bom-coverage.sh`：每个 `asura-*` 模块都必须在根 pom 的
+   `<dependencyManagement>` 里有一条（`asura-bom` 只是根 pom 的导出物，根 pom 管不到的坐标，
+   对外 import 了 BOM 照样报 `dependencies.dependency.version is missing`），`<type>` 要和 packaging 对齐
+   （pom 打包写成 jar，使用方就去找 `.jar` 然后失败），模块 pom 里引用内部坐标不许硬编码 `<version>`。
+   这条也随 `verify` 自动执行，脚本本身带负向用例：删掉任意一条管理条目必须报错。
+12. 加测试吗？跑 `./scripts/check-empty-tests.sh`：`@Test` 方法体里除注释外一个语句都没有就报
    （不限于方法名叫 `contextLoads`）。这条也随 `verify` 自动执行，理由见第 7 节第一条反模式。
 
 ## 7. 反模式
@@ -245,6 +250,16 @@
 - `asura-common`：已整改完成，`DynamicFieldObjectRespVOTest`（11 条）+ `HttpUtilsTest`（4 条），全绿 0.2 秒，
   可作为**公共库纯函数**的参考样例：`null` 入参、空集合、返回列表可变性、重复键合并规则、编码边界
   （中文、空格、保留字符、`null`）各有一条；库模块不需要 `*IT`，也就没有容器和端口。
+- `asura-webmvc-deps`（`asura-webflux-deps` / `asura-mybatis-plus-deps` 同理）：**没有代码，也没有单测**，
+  验证方式是"仓库外的探针工程 + 脚本守卫"，可作为**聚合 POM 类模块**的参考样例：
+  ①不要在仓库内写个空测试凑数——`packaging=pom` 的模块连 `src/test` 都没有意义；
+  ②真正的验证是照 README 抄一个最小 pom，然后 `mvn dependency:resolve`（**不是 `mvn validate`**，
+  后者不解析 artifact，状态码全绿但依赖其实拿不到），两条错都靠它抓出来：
+  漏 `<type>pom</type>` 报 `Could not find artifact ...:jar`，漏 `<version>` 报 version is missing；
+  ③`dependencyManagement` 按 `groupId:artifactId:type` 匹配，管理条目是 `pom` 而使用方写 `jar`（或不写）
+  就匹配不上，版本照样缺——这一条最容易想当然；
+  ④这类"约定"要用脚本钉住而不是靠记：`./scripts/check-bom-coverage.sh` 随 `verify` 跑，
+  删掉任意一条管理条目就报错（负向测过）。
 - `asura-auto-configuration`：已整改完成，`OtherAutoConfigurationTest`（6 条，`ApplicationContextRunner`）
   + `AutoConfigurationRegistrationTest`（4 条，真起上下文），可作为**自动配置**的参考样例：
   条件注解能证明"条件写对了"，证明不了"注册文件写对了"——后者要么读 `AutoConfiguration.imports`，

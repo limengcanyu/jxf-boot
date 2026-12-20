@@ -24,7 +24,7 @@ env:
 
 jobs:
   structure:
-    name: 结构检查（骨架包 / 端口 / 空壳）
+    name: 结构检查（骨架包 / 端口 / BOM 覆盖 / 空壳）
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -44,7 +44,7 @@ jobs:
           cache: maven
           cache-dependency-path: '**/pom.xml'
 
-      # -N 只构建根模块：三项检查在根 pom 的 verify 阶段，几十秒出结果，
+      # -N 只构建根模块：四项检查在根 pom 的 verify 阶段，几十秒出结果，
       # 不用等 76 个模块编译完才知道包结构有没有坏。
       - name: 结构检查
         run: mvn -B -ntp -N -DskipTests verify

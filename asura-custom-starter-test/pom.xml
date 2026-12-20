@@ -16,7 +16,6 @@
         <dependency>
             <groupId>org.asura.webmvc.deps</groupId>
             <artifactId>asura-webmvc-deps</artifactId>
-            <version>${project.version}</version>
             <type>pom</type>
         </dependency>
 
@@ -24,7 +23,6 @@
         <dependency>
             <groupId>org.asura.custom.starter</groupId>
             <artifactId>asura-custom-starter</artifactId>
-            <version>${project.version}</version>
         </dependency>
 
         <dependency>

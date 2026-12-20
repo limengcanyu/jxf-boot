@@ -6143,6 +6143,78 @@ Boot 4 的 starter-test 不再自带 `AutoConfigureMockMvc`）；
 `ApiExceptionHandlerTest`（新增 7）、`PlatformSalaryItemApiIT`（新增 5）、
 `AsuraMultiDatasourceTransactionIT`（8→9）；文档 `asura-multi-datasource-transaction/README.md`。
 
+### 4.6.66 asura-webmvc-deps：README 抄不来，BOM 导出不到自己
+
+这是个 `packaging=pom` 的聚合模块，没有一行代码，前几轮"找能跑但业务结果错的缝"在这里找不到落点。
+这次换了个问法：**照文档抄一遍，能不能用？** 在仓库外建一个最小 pom 实测，两条都当场失败。
+
+**一、README 的用法片段根本编不过。**
+
+文档写的是"只写 groupId + artifactId，版本由父 pom 和 `asura-bom` 管"：
+
+```xml
+<dependency>
+    <groupId>org.asura.webmvc.deps</groupId>
+    <artifactId>asura-webmvc-deps</artifactId>
+</dependency>
+```
+
+实测（`mvn dependency:resolve`）：
+
+```
+'dependencies.dependency.version' for org.asura.webmvc.deps:asura-webmvc-deps:jar is missing.
+```
+
+补上版本、但不写 `<type>pom</type>`，换一条错：
+
+```
+Could not find artifact org.asura.webmvc.deps:asura-webmvc-deps:jar:1.4.0-SNAPSHOT
+```
+
+聚合 POM 没有 jar，Maven 默认按 `jar` 找，必然找不到。兄弟模块的 README
+（`asura-webflux-deps`、`asura-mybatis-plus-deps`）都写了 `<type>pom</type>`，还解释了为什么不能省——
+只有这一个是例外，属于纯粹的文档漂移。
+
+**二、`asura-bom` 其实什么内部坐标都没管。**
+`asura-bom` 的定位是"对外发布的版本清单，继承根 pom"。但根 pom 的 `<dependencyManagement>`
+里 109 条全是第三方，**一条内部模块都没有**（`io.github.jiangxingfeng` 命中 0，三个 `org.asura.*.deps`
+也没有）。所以外部项目 `import` 了 BOM 之后，声明 `asura-webmvc-deps` 照样报 version missing——
+"导出物"导出不到自己的家当。
+
+修法是把这个环补上，不是改文档迁就现状：
+
+- 根 pom 的 `<dependencyManagement>` 追加 **74 个仓库内模块**，版本统一 `${project.version}`，
+  `packaging=pom` 的写 `<type>pom</type>`；
+- 64 个模块 pom 里原本写死的 `<version>`（内部依赖）全部删掉，切版本只改根 pom 一处；
+- 管理条目带了 `type=pom` 之后，使用方仍然要写 `<type>pom</type>`——`dependencyManagement`
+  是按 `groupId:artifactId:type` 匹配的，这一点也写进了 README，避免下一个人以为能省。
+
+复验（外部探针，只写 `groupId + artifactId + type=pom`，不写版本）：
+
+```
+[INFO] org.springframework.boot:spring-boot-starter-web:jar:4.2.0:compile
+[INFO] BUILD SUCCESS
+```
+
+**三、把这两条钉成自动检查。**
+新增 `scripts/check-bom-coverage.sh`，随 `verify` 执行（根 pom 的 `check-bom-coverage` execution），
+查四件事：每个 `asura-*` 模块在根 `<dependencyManagement>` 里都有条目、条目 `<type>` 与 packaging 一致、
+模块 pom 引用内部坐标不许写死 `<version>`、模块都登记在根 `<modules>` 里。
+脚本做过负向测试：删掉 `asura-kafka` 那一条，立刻报
+`asura-kafka/pom.xml: io.github.jiangxingfeng:asura-kafka 不在根 pom 的 dependencyManagement 里`，退出码 1。
+
+| 指标 | 改前 | 改后 |
+| --- | --- | --- |
+| 内部模块被 BOM 管理 | 0 / 74 | 74 / 74 |
+| 模块 pom 里硬编码内部版本 | 74 处 | 0 处 |
+| 结构检查 | 3 项 | 4 项 |
+| 全仓构建 | — | 75 个模块 `install` 通过 |
+
+改动文件：`pom.xml`（74 条内部坐标 + `check-bom-coverage` execution）、
+`scripts/check-bom-coverage.sh`（新增）、64 个模块的 `pom.xml`（删内部依赖的 `<version>`）；
+文档 `asura-webmvc-deps/README.md`、`ARCHITECTURE.md`（2.1 表 + 第 3 节 + 4.1 脚本清单）、
+`README.md`、`PROJECT_CONTEXT.md`、`TESTING.md`（检查清单第 11 条）、`.github/workflows/ci.yml`。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

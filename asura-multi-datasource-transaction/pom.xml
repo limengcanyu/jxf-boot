@@ -15,7 +15,6 @@
         <dependency>
             <groupId>org.asura.webmvc.deps</groupId>
             <artifactId>asura-webmvc-deps</artifactId>
-            <version>${project.version}</version>
             <type>pom</type>
         </dependency>
 
@@ -57,7 +56,6 @@
         <dependency>
             <groupId>io.github.jiangxingfeng</groupId>
             <artifactId>asura-test</artifactId>
-            <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

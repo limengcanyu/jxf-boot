@@ -16,12 +16,10 @@
 		<dependency>
 			<groupId>io.github.jiangxingfeng</groupId>
 			<artifactId>asura-common</artifactId>
-			<version>${project.version}</version>
 		</dependency>
 		<dependency>
 			<groupId>org.asura.webmvc.deps</groupId>
 			<artifactId>asura-webmvc-deps</artifactId>
-			<version>${project.version}</version>
 			<type>pom</type>
 		</dependency>
 

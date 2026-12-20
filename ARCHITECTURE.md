@@ -12,7 +12,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 作用 | 打包方式 |
 | :--- | :--- | :--- |
-| `asura-bom` | 对外发布的版本清单，版本管理继承自根 pom | pom |
+| `asura-bom` | 对外发布的版本清单，版本管理继承自根 pom（根 pom 同时管住仓库内全部模块坐标，含三个 `-deps` 的 `<type>pom</type>`） | pom |
 | `asura-webmvc-deps` | 聚合 Spring WebMVC 相关依赖 | pom |
 | `asura-webflux-deps` | 聚合 Spring WebFlux 依赖（只放 compile 依赖：pom 类型依赖传不出 `test` scope，`reactor-test` 由使用方自引） | pom |
 | `asura-mybatis-plus-deps` | 聚合 MyBatis-Plus 依赖（starter + extension + jsqlparser），接入 MP 的模块只引这一个 | pom |
@@ -180,6 +180,10 @@ asura-boot (父 POM，parent = spring-boot-starter-parent 4.2.0)
 ```
 
 **版本管理集中在根 pom，`asura-bom` 只是它的导出物。**
+根 pom 的 `<dependencyManagement>` 除了第三方版本，还列了仓库内每个模块（`${project.version}`，
+pom 打包的带 `<type>pom</type>`）——否则"导出物"导出不到自己：外部项目 `import` 了 BOM，
+再声明 `asura-webmvc-deps` 仍然报 `dependencies.dependency.version is missing`。
+仓库内模块因此不再写 `<version>`，切版本只改根 pom 一处；`check-bom-coverage.sh` 负责钉住这件事。
 
 方向必须是"父自身完整、子继承父"。反过来（根 pom `import` `asura-bom`）有两个死结：
 子必须先存在于本地或远程仓库，否则 Maven 读根 pom 就报 `Non-resolvable import POM`——
@@ -228,17 +232,20 @@ clone 下来第一条命令都是死的；而如果 bom 同时又继承根 pom�
 ./scripts/check-module-structure.sh                # 全仓（按文件名判包）
 ./scripts/check-module-structure.sh asura-kafka    # 单模块，0 违规才返回 0
 ./scripts/check-skeleton-packages.sh --strict      # 全仓（按包名判包），有命中返回 1
+./scripts/check-bom-coverage.sh                    # 全仓（模块是否都被根 pom 管理），有缺口返回 1
 ./scripts/check-empty-tests.sh --strict           # 全仓（@Test 方法体为空），有命中返回 1
 ```
 
 脚本分工：`check-module-structure.sh` 查"这个类有没有放进它该在的包"；
-`check-skeleton-packages.sh` 查"这个包该不该存在"；`check-empty-tests.sh` 查"这条测试有没有断言"。
+`check-skeleton-packages.sh` 查"这个包该不该存在"；`check-bom-coverage.sh` 查"这个模块的坐标有没有
+被根 pom 管住"（顺带禁止模块 pom 里写死内部版本）；`check-empty-tests.sh` 查"这条测试有没有断言"。
 1.1.0 周期已把三项清零：黑名单 71 个模块 0 命中，空壳测试 320 个测试文件 0 命中。
 
-**三个检查已接进 `verify`**：根 `pom.xml` 里 `structure-check-mac` / `structure-check-unix`
-两个 profile 按操作系统自动激活，`check-skeleton-packages.sh --strict`、`check-doc-ports.sh`
-与 `check-empty-tests.sh --strict` 在根模块各跑一次（`inherited=false`，不会 75 个模块各跑一遍）。
-所以 `mvn verify`、`mvn install` 默认就会拦下这三类问题，不需要额外记命令。
+**四个检查已接进 `verify`**：根 `pom.xml` 里 `structure-check-mac` / `structure-check-unix`
+两个 profile 按操作系统自动激活，`check-skeleton-packages.sh --strict`、`check-doc-ports.sh`、
+`check-bom-coverage.sh` 与 `check-empty-tests.sh --strict` 在根模块各跑一次
+（`inherited=false`，不会 75 个模块各跑一遍）。
+所以 `mvn verify`、`mvn install` 默认就会拦下这四类问题，不需要额外记命令。
 
 - 只改文档、想跳过：`-Dstructure.check.skip=true`。
 - Windows：`os family` 不是 mac/unix，两个 profile 都不激活，构建照旧。

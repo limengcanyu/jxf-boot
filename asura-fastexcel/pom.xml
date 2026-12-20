@@ -15,7 +15,6 @@
         <dependency>
             <groupId>org.asura.webmvc.deps</groupId>
             <artifactId>asura-webmvc-deps</artifactId>
-            <version>${project.version}</version>
             <type>pom</type>
         </dependency>
 
@@ -39,7 +38,6 @@
         <dependency>
             <groupId>io.github.jiangxingfeng</groupId>
             <artifactId>asura-common</artifactId>
-            <version>${project.version}</version>
         </dependency>
 
         <!-- 编译期生成 spring-configuration-metadata.json，让 asura.fastexcel.* 在 IDE 里有提示 -->

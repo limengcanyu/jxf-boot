@@ -25,7 +25,7 @@ Spring Boot 4 多模块示例仓库：**75 个模块，一个技术点一个模�
 `<dependencyManagement>` 里），**clone 下来直接就能构建，不需要先装任何东西**：
 
 ```bash
-mvn -B -DskipTests verify     # 全仓编译 + 三项结构检查
+mvn -B -DskipTests verify     # 全仓编译 + 四项结构检查
 ```
 
 `asura-bom` 是对外发布的版本清单，它继承根 pom、不再反向被根 pom `import`——
@@ -85,14 +85,14 @@ mvn -B verify -Pcoverage -Pintegration             # 全量 + 覆盖率，约 1 
 ./scripts/coverage-summary.sh                      # 覆盖率汇总：全局数字 + 按模块排序
 ```
 
-`verify` 阶段还会自动跑三个结构检查（骨架包黑名单、文档端口对账、空壳测试），在 macOS / Linux 上默认生效，
+`verify` 阶段还会自动跑四个结构检查（骨架包黑名单、文档端口对账、BOM 覆盖、空壳测试），在 macOS / Linux 上默认生效，
 只改文档时用 `-Dstructure.check.skip=true` 跳过。
 
 这三件事在 GitHub Actions 上也跑（`.github/workflows/ci.yml`）：
 
 | Job | 内容 | 触发 |
 | :--- | :--- | :--- |
-| `structure` | 三项结构检查，几十秒出结果 | 每次 push / PR |
+| `structure` | 四项结构检查，几十秒出结果 | 每次 push / PR |
 | `full` | 全量 `verify -Pintegration -Pcoverage`（单测 + Testcontainers 集成 + 覆盖率门槛，失败时上传报告） | 每次 push / PR |
 
 CI 用 ubuntu runner：它有原生 Docker，Testcontainers 的集成测试能真跑；本地 macOS 上
