@@ -1350,8 +1350,9 @@
   ④**注解类行为单测测不到切面**：直接 `new` 出来的 controller 调 `@CircuitBreaker` 方法，异常会原样冒出、
   fallback 不触发，只能用"方法体本身的行为"做断言，切面效果交给 IT；fallback 是 `private`，
   断言兜底文案要 `ReflectionTestUtils.invokeMethod`。
-- `asura-multi-datasource-transaction`：第二轮纵向审计完成。43 条纯单元（行 146/146 = 100%、
-  分支 28/28、方法 41/41）+ 8 条集成（MySQL 8.4 + Mongo 7 副本集），可作为"跨库事务 + 多事务管理器"的参考样例。
+- `asura-multi-datasource-transaction`：第三轮纵向审计完成。59 条纯单元（行 192/192 = 100%、
+  分支 50/50、方法 54/54）+ 14 条集成（9 条手工 IT + 5 条 MockMvc API IT，MySQL 8.4 + Mongo 7 副本集），
+  可作为"跨库事务 + 多事务管理器"的参考样例。
   关键点：①**事务编排与事务语义分开测**——"哪个管理器先开、先提交、失败全回滚"可以用 mock 管理器在单测里断言，
   而"两边是不是真的都回滚了"只有真库 IT 能证（Mongo 事务依赖副本集）；②MyBatis-Plus 3.5.19 的
   `getOne(Wrapper)` 走的是 `mapper.selectOne(wrapper, true)` **两个参数**，单测里只 stub 一个参数会静默返回 null，
@@ -1365,6 +1366,16 @@
   `MethodInvocation`，`@annotation` 参数绑定报 `Required to bind 2 arguments, but only bound 1`——
   纯单测看不出来，只有真代理的 IT 会炸；⑦**`updateById` 的返回值必须看**：`@Version` 冲突时它只返回
   `false` 不抛异常，"改失败"和"改成功"表现一致，要自己抛 `OptimisticLockingFailureException`。
+  第三轮补三条：⑧**"外层还有事务"必须单独造一个调用方来测**——本切面的 Mongo 事务恒为新建，
+  MySQL 那侧参与外层，外层回滚后 Mongo 已提交，就留下跨库孤儿文档。测法是在 IT 里加一个
+  `@TestConfiguration` 包一层 `@Transactional`（默认 MySQL 管理器）的 `OuterTransactionCaller`，
+  断言"MySQL 0 行 + Mongo 0 文档"，只测本切面自己的正常/回滚路径永远发现不了；
+  切面里采样 `isActualTransactionActive()` 必须放在**开启任何事务之前**，否则自己开完就恒为 true；
+  ⑨**MockMvc 不会把未处理异常翻成 500**，它直接抛 `ServletException`——所以"接口失败回 500"这种契约
+  必须在 `@RestControllerAdvice` 里显式接住（本模块接 `IllegalStateException`），否则测试红、线上绿，
+  两边行为不一致；⑩**Boot 4 的 `spring-boot-starter-test` 不再自带 `AutoConfigureMockMvc`**，
+  模块要在 pom 里补 `spring-boot-webmvc-test`（test scope），否则 IT 编译期就报
+  `程序包 org.springframework.boot.webmvc.test.autoconfigure 不存在`。
 - `asura-temporal`：第三轮纵向审计完成（1.4.0-SNAPSHOT），62 条纯单元（行 224/224 = 100%、分支 64/64 = 100%）
   + 10 条 `OrderApiIT`，可作为"工作流/长流程 + 不启外部服务测试"的参考样例。
   第三轮新增「覆盖率 100% 也会漏」的三条测法：①**"插库成功、工作流没起来"要用两段式断言**——

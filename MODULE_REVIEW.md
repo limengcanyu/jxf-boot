@@ -6084,6 +6084,65 @@ Testcontainers 的容器没抢到就回落 `127.0.0.1:3306`。停掉探针库、
 测试 `OrderControllerTest`（12→17）、`SignalQueryControllerTest`（4→6）、`OrderApiIT`（7→10）；
 文档 `asura-temporal/README.md`（接口表、实测表、测试节、坑 3 条）。
 
+### 4.6.65 asura-multi-datasource-transaction：跨库写入的「外层回滚」
+
+前两轮把切面本身修得比较硬：动态代理删除、`@Order` 落在 `ExposeInvocationInterceptor` 之后、
+管理器名重复/空白在开启前就拒、提交阶段失败回滚剩下的、逆序提交。覆盖率也早就是 100%。
+这一轮**起真实 MySQL 8.4 + 真实 Mongo 7 副本集，把跨库接口真打一遍**，专找"两个库各写一半"的缝。
+
+**一、外层还有事务时，本切面自己提交 = 孤儿文档。**
+`AggregateService.aggregate` 标了 `@MultiTransactional({"mysqlTransactionManager","mongoTransactionManager"})`。
+如果调用方自己套了一层 `@Transactional`（默认走 MySQL 管理器），那么 MySQL 这一侧是"参与"外层事务，
+Mongo 这一侧一定是"新建"。原实现不看外层状态，方法返回时就把 Mongo 提交了；外层随后回滚 MySQL，
+结果变成 **MySQL 没有行、Mongo 有文档**——跨库最难看的一种脏数据，而且两边都不报错。
+
+用 IT 稳定复现（`ITEM_009`）：
+
+```
+MySQL 回滚了，MongoDB 却已提交 —— 这是跨了两个库的孤儿文档 ==> expected: <0> but was: <1>
+```
+
+修法：切面在**开启任何事务之前**采样
+`TransactionSynchronizationManager.isActualTransactionActive()`（这个顺序不能反，一旦自己开了事务就恒为 true）。
+成功路径分两支：
+
+- 事务边界在本层 → 照旧 `commitAll(started)`；
+- 边界在外层 → `deferToOuterTransaction(started)`，只把 `isNewTransaction()` 的那几个注册到外层
+  `TransactionSynchronization#afterCompletion`：外层 COMMITTED 才补提交，否则回滚。
+  补提交失败只记 `log.error`（没有 XA，外层已经提交，能做的只有留痕让人工核对），绝不外抛覆盖外层结果。
+
+**二、超长字符串是客户端能改的错，却回 500。**
+`item_code varchar(20)`、`item_name varchar(200)`，超长时 MySQL 抛 `Data too long for column`，
+落到接口就是 500。现在 service 入口按列宽校验（`ITEM_CODE_MAX_LENGTH=20`、`ITEM_NAME_MAX_LENGTH=200`），
+编码必填、名称可空，边界用例钉住"正好 20 字符要通过"。
+
+**三、三种"客户端错误"混在 500 里。**
+改名一个不存在的编码 → 500（应 404）；编码超长 → 500（应 400）；重复创建 → 唯一键异常 → 500（应 409）。
+新增 `exception/ResourceNotFoundException` 和 `controller/ApiExceptionHandler`，把这些分开。
+两个细节：
+
+- `DuplicateKeyException` 是 `DataIntegrityViolationException` 的子类，**两个 handler 必须都在**，
+  少一个"重复创建"就会退化成 400（和"参数写错"混在一起）。
+- `IllegalStateException`（跨库写了一半失败）显式接住回 500，固定话术、不回传内部细节。
+  不接不行：MockMvc 不像 Servlet 容器那样把未处理异常翻成 500，它原样抛 `ServletException`，
+  接口契约在测试和线上就不一致了。
+
+| 指标 | 改前 | 改后 |
+| --- | --- | --- |
+| 单元条数 | 20 | 59 |
+| 集成条数 | 8 | 14 |
+| 行覆盖 | 146/146 | 192/192 |
+| 分支覆盖 | 28/28 | 50/50 |
+| 方法 / 类 | 41/41、9/9 | 54/54、12/12 |
+
+改动文件：`aop/MultiTransactionAop.java`（边界采样 + `deferToOuterTransaction`）、
+`exception/ResourceNotFoundException.java`（新增）、`controller/ApiExceptionHandler.java`（新增）、
+`service/PlatformSalaryItemService.java`（列宽校验、404 语义）、`pom.xml`（补 `spring-boot-webmvc-test`，
+Boot 4 的 starter-test 不再自带 `AutoConfigureMockMvc`）；
+测试 `PlatformSalaryItemServiceTest`（8→13）、`MultiTransactionAopTest`（12→16）、
+`ApiExceptionHandlerTest`（新增 7）、`PlatformSalaryItemApiIT`（新增 5）、
+`AsuraMultiDatasourceTransactionIT`（8→9）；文档 `asura-multi-datasource-transaction/README.md`。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

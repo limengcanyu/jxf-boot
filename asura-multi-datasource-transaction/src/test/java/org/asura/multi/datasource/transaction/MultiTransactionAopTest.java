@@ -17,6 +17,9 @@ import org.springframework.core.annotation.Order;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -214,6 +217,113 @@ class MultiTransactionAopTest {
         assertThat(order).isNotNull();
         assertThat(order.value()).isEqualTo(Ordered.HIGHEST_PRECEDENCE + 10);
         assertThat(order.value()).isGreaterThan(Ordered.HIGHEST_PRECEDENCE + 1);
+    }
+
+    @Test
+    void defersNewTransactionToOuterBoundaryWhenMethodRunsInsideOne() throws Throwable {
+        // 外层已有 MySQL 事务：mysql 这一侧是"参与"、mongo 是"新建"。
+        // 方法正常返回时不能自己提交 mongo，否则外层随后回滚 MySQL 就留下孤儿文档
+        when(joinPoint.proceed()).thenReturn("ok");
+        when(mysqlStatus.isNewTransaction()).thenReturn(false);
+        when(mongoStatus.isNewTransaction()).thenReturn(true);
+        List<org.springframework.transaction.support.TransactionSynchronization> registered = new ArrayList<>();
+        try (org.mockito.MockedStatic<org.springframework.transaction.support.TransactionSynchronizationManager> tsm =
+                     org.mockito.Mockito.mockStatic(org.springframework.transaction.support.TransactionSynchronizationManager.class)) {
+            tsm.when(org.springframework.transaction.support.TransactionSynchronizationManager::isActualTransactionActive)
+                    .thenReturn(true);
+            tsm.when(() -> org.springframework.transaction.support.TransactionSynchronizationManager
+                            .registerSynchronization(any()))
+                    .thenAnswer(invocation -> {
+                        registered.add(invocation.getArgument(0));
+                        return null;
+                    });
+
+            aop.invokeWithinMultipleTransactions(joinPoint, multiTransactional);
+        }
+
+        verify(mongoManager, never()).commit(any());
+        verify(mysqlManager, never()).commit(any());
+        assertThat(registered).hasSize(1);
+
+        registered.get(0).afterCompletion(
+                org.springframework.transaction.support.TransactionSynchronization.STATUS_COMMITTED);
+
+        // 外层提交 → 补提交 mongo；mysql 是参与型，由外层提交，这里不能再动
+        verify(mongoManager).commit(mongoStatus);
+        verify(mysqlManager, never()).commit(any());
+    }
+
+    @Test
+    void rollsBackDeferredTransactionWhenOuterRollsBack() throws Throwable {
+        when(joinPoint.proceed()).thenReturn("ok");
+        when(mongoStatus.isNewTransaction()).thenReturn(true);
+        List<org.springframework.transaction.support.TransactionSynchronization> registered = new ArrayList<>();
+        try (org.mockito.MockedStatic<org.springframework.transaction.support.TransactionSynchronizationManager> tsm =
+                     org.mockito.Mockito.mockStatic(org.springframework.transaction.support.TransactionSynchronizationManager.class)) {
+            tsm.when(org.springframework.transaction.support.TransactionSynchronizationManager::isActualTransactionActive)
+                    .thenReturn(true);
+            tsm.when(() -> org.springframework.transaction.support.TransactionSynchronizationManager
+                            .registerSynchronization(any()))
+                    .thenAnswer(invocation -> {
+                        registered.add(invocation.getArgument(0));
+                        return null;
+                    });
+
+            aop.invokeWithinMultipleTransactions(joinPoint, multiTransactional);
+        }
+
+        registered.get(0).afterCompletion(
+                org.springframework.transaction.support.TransactionSynchronization.STATUS_ROLLED_BACK);
+
+        verify(mongoManager).rollback(mongoStatus);
+        verify(mongoManager, never()).commit(any());
+    }
+
+    @Test
+    void deferredCommitFailureIsLoggedInsteadOfEscapingFromAfterCompletion() throws Throwable {
+        // 外层已经提交，Mongo 提交时炸了：这时候抛出去只会被 Spring 记一笔、还会打断外层清理，
+        // 所以必须自己吞掉并留 error 日志（数据要不要人工核对，日志里说清楚）
+        when(joinPoint.proceed()).thenReturn("ok");
+        when(mongoStatus.isNewTransaction()).thenReturn(true);
+        org.mockito.Mockito.doThrow(new RuntimeException("mongo commit failed"))
+                .when(mongoManager).commit(mongoStatus);
+        List<org.springframework.transaction.support.TransactionSynchronization> registered = new ArrayList<>();
+        try (org.mockito.MockedStatic<org.springframework.transaction.support.TransactionSynchronizationManager> tsm =
+                     org.mockito.Mockito.mockStatic(org.springframework.transaction.support.TransactionSynchronizationManager.class)) {
+            tsm.when(org.springframework.transaction.support.TransactionSynchronizationManager::isActualTransactionActive)
+                    .thenReturn(true);
+            tsm.when(() -> org.springframework.transaction.support.TransactionSynchronizationManager
+                            .registerSynchronization(any()))
+                    .thenAnswer(invocation -> {
+                        registered.add(invocation.getArgument(0));
+                        return null;
+                    });
+
+            aop.invokeWithinMultipleTransactions(joinPoint, multiTransactional);
+        }
+
+        // 不抛异常，外层事务的收尾不会被这个失败打断
+        registered.get(0).afterCompletion(
+                org.springframework.transaction.support.TransactionSynchronization.STATUS_COMMITTED);
+        verify(mongoManager).commit(mongoStatus);
+    }
+
+    @Test
+    void skipsDeferralWhenThereIsNothingNewToCommit() throws Throwable {
+        // 两个 status 都是"参与"（调用方已经全开好了）：没有需要延迟的事务，不该注册回调
+        when(joinPoint.proceed()).thenReturn("ok");
+        when(mysqlStatus.isNewTransaction()).thenReturn(false);
+        when(mongoStatus.isNewTransaction()).thenReturn(false);
+        try (org.mockito.MockedStatic<org.springframework.transaction.support.TransactionSynchronizationManager> tsm =
+                     org.mockito.Mockito.mockStatic(org.springframework.transaction.support.TransactionSynchronizationManager.class)) {
+            tsm.when(org.springframework.transaction.support.TransactionSynchronizationManager::isActualTransactionActive)
+                    .thenReturn(true);
+
+            aop.invokeWithinMultipleTransactions(joinPoint, multiTransactional);
+
+            tsm.verify(() -> org.springframework.transaction.support.TransactionSynchronizationManager
+                    .registerSynchronization(any()), never());
+        }
     }
 
     @Test
