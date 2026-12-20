@@ -6363,6 +6363,87 @@ $ curl -s "localhost:8131/api/ranking?top=10" -w " [%{http_code}]\n"
 数组当成一个字符串元素（断言里出现 `["u-d8bb37b8"]` 这种套两层的结果），要换 `ParameterizedTypeReference<List<String>>`；
 造假数据必须走 `connectionFactory` 的连接层写裸字节，拿 `template` 写不出"别人写的脏值"。
 
+### 4.6.69 asura-restful：11MB 的文件报 500、一个邮箱注册两个账号、9.999 元的订单
+
+前三轮修的是分页下标、状态机白名单、校验消息合并与并发唯一性，覆盖已经 100%。这一轮**起真 Tomcat
+（8141，context-path `/api`）逐条 curl**，专挑"HTTP 能通、状态码或落库结果却是错的"地方。
+两类最扎眼：一类是**框架抛的异常没人接**，全落到 `@ExceptionHandler(Exception.class)` 变成
+"系统内部错误"；另一类是**约定只写在 service 里、没写到入口或出口**，同一个概念在两处口径不同。
+
+**一、上传超过 10MB，客户端收到的是"系统内部错误"。**
+`spring.servlet.multipart.max-file-size: 10MB`，Tomcat 超限时抛 `MaxUploadSizeExceededException`，
+统一出口里没人接它：
+
+```
+$ head -c 11000000 /dev/zero > big.bin
+$ curl -s -o /dev/null -w "%{http_code}\n" -F "file=@big.bin" localhost:8141/api/upload
+500
+$ curl -s -F "file=@big.bin" localhost:8141/api/upload
+{"code":500,"message":"系统内部错误，请稍后重试","data":null,...}
+```
+
+这是最坏的一种"错"：调用方传错了大小，却被告知服务端故障，于是**原样重试**——重试还是 500。
+`/upload-multiple` 同样。补 `MaxUploadSizeExceededException → 413`，但**不能无条件把上限拼进提示**：
+请求体超 `max-request-size` 时 `getMaxUploadSize()` 拿到的是 `-1`，照原样拼接会输出
+"上传文件超过大小限制（上限 -1 字节）"（这个坑是在 IT 里先踩出来的），所以只在 `> 0` 时写字节数。
+另外 Framework 7 里 413 的枚举已改名 `CONTENT_TOO_LARGE`（RFC 9110），`PAYLOAD_TOO_LARGE` 是废弃别名，
+断言里比较枚举会得到 `413 CONTENT_TOO_LARGE` 与期望不等的怪结果。
+
+**二、忘了带 `file` 部件，也是 500。**
+`@RequestParam("file") MultipartFile` 缺部件抛的是 `MissingServletRequestPartException`
+（不是名字更像的 `MissingServletRequestParameterException`），没人接 → 500。实测三种：
+
+| 请求 | 旧状态码 | 新状态码 / body |
+| --- | --- | --- |
+| `-F "file=@small.bin"` | 200 | 200（不变） |
+| `-F "other=@small.bin"`（部件名拼错） | **500** | 400 `缺少文件参数: file` |
+| 完全不带 multipart（`POST /upload` 空 body） | **500** | 400 `上传请求格式错误，请用 multipart/form-data 提交` |
+
+第三行走的是 `MultipartException`，和"缺部件"是两个异常，都要接，否则换个客户端写法又变回 500。
+
+**三、同一个邮箱可以注册两个账号。**
+`existsByEmail` 用 `equals` 比对。实测：
+
+```
+$ curl -s -X POST .../users -d '{"username":"alice","email":"Alice@Example.com","password":"secret1"}'
+{"code":201,...}                                  ← 成功
+$ curl -s -X POST .../users -d '{"username":"alice2","email":"alice@example.com","password":"secret1"}'
+{"code":201,...}                                  ← 又成功，同一个邮箱
+```
+
+邮箱在现实里就是大小写不敏感的（域名部分本来就不敏感，几乎所有邮箱服务商把本地部分也归一成小写），
+两个账号挂在同一个邮箱上，找回密码、通知、对账全都会撞车。改成 `equalsIgnoreCase`，存储保留用户输入的
+大小写（不偷偷改他的数据）。**用户名保持大小写敏感**是有意的（同 Unix 账号习惯，`alice` 与 `Alice` 是两人），
+这条写进 JavaDoc，防止后来者"顺手统一成不敏感"。更新路径同样按不敏感查重，但把自己原邮箱改成
+`GRACE@example.com` 这种纯大小写变化不算占用。
+
+**四、"9.999 元的订单"能创建成功。**
+`totalAmount` 只有 `@DecimalMin("0.01")`，没有整数位/小数位上限，于是 `9.999` 与 21 位整数都照单全收：
+
+```
+$ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
+{"code":201,...,"totalAmount":9.999,...}
+```
+
+金额落到 `DECIMAL(14,2)` 的库里会被静默四舍五入/截断，账就对不上了。补
+`@Digits(integer = 12, fraction = 2)`，与列定义同口径：12 位整数 + 2 位小数。
+
+**顺带一处口径不一致**：两个 controller 的 `sortDir` 是 `@Pattern("^(asc|desc)$")`，而 service 里写的是
+`"asc".equalsIgnoreCase(sortDir)`。也就是说接口层把 `?sortDir=ASC` 当非法值回 400，服务层却明明为
+大小写不敏感准备过。统一成 `^(?i:asc|desc)$`，并给 `@Pattern` 补 message——原来 400 的提示直接冒出
+正则原文"需要匹配正则表达式"^(asc|desc)$""，对着这个改参数的人不知道到底该传什么。
+
+**结果**：单元 96 → 104（行 420/420、分支 118/118、方法 106/106、类 18/18，指令 2002/2002），
+`AsuraRestfulIT` 11 → 13，新增 `UploadLimitIT` 2 条。真机复验：11MB → 413、部件名拼错 → 400 且点名
+`file`、空 body → 400、同邮箱换大小写 → 400、`9.999` → 400、`?sortDir=ASC` → 200、`?sortDir=bogus`
+→ 400 且提示是注解上的 message。
+
+`UploadLimitIT` 单独建类、把 `max-file-size` 压到 1KB，是因为**413 这条链路用共享的 `TestRestTemplate`
+测不出来**：它底层的 JDK HttpClient 发 multipart 走 chunked，服务端读到上限就断开连接，客户端只拿到
+`I/O error on POST request ... chunked transfer encoding, state: READING_LENGTH`，看不到响应。
+换成 `SimpleClientHttpRequestFactory`（请求体先缓冲、带定长 `Content-Length`）才稳定读到 413。
+这个 IT 第一次跑还暴露了主代码的 `-1 字节`提示，改完才绿——测试和实现互相纠错的那类情况。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

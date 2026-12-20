@@ -2,6 +2,7 @@ package org.asura.restful.dto.request;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -23,8 +24,10 @@ public class OrderCreateRequest {
     @Schema(description = "用户ID", example = "1", requiredMode = Schema.RequiredMode.REQUIRED)
     private String userId;
 
+    /** 上限按 DECIMAL(14,2) 收紧：原来只有 {@code @DecimalMin}，9.999 与 21 位整数都能存进"订单金额" */
     @NotNull(message = "订单金额不能为空")
     @DecimalMin(value = "0.01", message = "订单金额必须大于0")
+    @Digits(integer = 12, fraction = 2, message = "订单金额最多 12 位整数、2 位小数")
     @Schema(description = "订单金额", example = "99.99", requiredMode = Schema.RequiredMode.REQUIRED)
     private BigDecimal totalAmount;
 

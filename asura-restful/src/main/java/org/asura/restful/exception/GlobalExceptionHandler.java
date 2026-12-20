@@ -19,6 +19,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.LinkedHashMap;
@@ -151,6 +154,44 @@ public class GlobalExceptionHandler {
         log.warn("Content-Type 不支持: {}", e.getContentType());
         return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
                 .body(ApiResponse.error(415, "请用 application/json 提交请求体"));
+    }
+
+    /**
+     * 上传超过 {@code spring.servlet.multipart.max-file-size} 上限。
+     *
+     * <p>这个异常由 Tomcat 在解析请求时抛出，原来没有任何分支接它，落到最后的
+     * {@code Exception} 兜底：客户端传一个 11MB 的文件得到 500「系统内部错误」，
+     * 看起来像服务端故障，于是原样重试、继续失败。正确语义是 413，并把上限写进 body。
+     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiResponse<Void>> handleUploadTooLarge(MaxUploadSizeExceededException e) {
+        log.warn("上传超过大小限制: {}", e.getMessage());
+        // maxUploadSize 不总是有值：请求体超 max-request-size、或嵌套解析时拿到的是 -1，
+        // 直接拼进去会出现"上限 -1 字节"这种把人带偏的提示
+        long limit = e.getMaxUploadSize();
+        return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE)
+                .body(ApiResponse.error(413, limit > 0
+                        ? "上传文件超过大小限制（上限 " + limit + " 字节）"
+                        : "上传文件超过大小限制"));
+    }
+
+    /**
+     * multipart 请求里没有约定的文件部件（如 {@code POST /upload} 不带 {@code file}，
+     * 或部件名拼成 {@code other}）。同样是"调用方传错"，原来回 500。
+     */
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMissingPart(MissingServletRequestPartException e) {
+        log.warn("缺少 multipart 部件: {}", e.getRequestPartName());
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error(400, "缺少文件参数: " + e.getRequestPartName()));
+    }
+
+    /** 请求体不是合法 multipart（边界缺失、编码错误等）。兜底成 400，别报成 500。 */
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMultipart(MultipartException e) {
+        log.warn("multipart 请求无法解析: {}", e.getMessage());
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error(400, "上传请求格式错误，请用 multipart/form-data 提交"));
     }
 
     @ExceptionHandler(Exception.class)

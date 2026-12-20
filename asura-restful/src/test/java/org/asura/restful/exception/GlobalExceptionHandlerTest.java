@@ -29,6 +29,9 @@ import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
@@ -235,5 +238,46 @@ class GlobalExceptionHandlerTest {
         assertThat(response.getBody().message())
                 .isEqualTo("系统内部错误，请稍后重试")
                 .doesNotContain("数据库连接断了");
+    }
+
+    @Test
+    @DisplayName("上传超限：413 而不是 500，body 里带上限字节数")
+    void handlesUploadTooLarge() {
+        ResponseEntity<ApiResponse<Void>> response =
+                handler.handleUploadTooLarge(new MaxUploadSizeExceededException(10 * 1024 * 1024L));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONTENT_TOO_LARGE);
+        assertThat(response.getBody().code()).isEqualTo(413);
+        assertThat(response.getBody().message()).contains("10485760");
+    }
+
+    @Test
+    @DisplayName("上限未知（-1）时提示里不出现\"-1 字节\"")
+    void uploadTooLargeWithoutKnownLimit() {
+        ResponseEntity<ApiResponse<Void>> response =
+                handler.handleUploadTooLarge(new MaxUploadSizeExceededException(-1));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONTENT_TOO_LARGE);
+        assertThat(response.getBody().message()).isEqualTo("上传文件超过大小限制");
+    }
+
+    @Test
+    @DisplayName("缺 file 部件：400 并点名缺哪个部件（原来 500）")
+    void handlesMissingPart() {
+        ResponseEntity<ApiResponse<Void>> response =
+                handler.handleMissingPart(new MissingServletRequestPartException("file"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().message()).isEqualTo("缺少文件参数: file");
+    }
+
+    @Test
+    @DisplayName("multipart 解析失败：400（原来 500）")
+    void handlesMultipartFailure() {
+        ResponseEntity<ApiResponse<Void>> response =
+                handler.handleMultipart(new MultipartException("the request was rejected because no multipart boundary was found"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().message()).contains("multipart/form-data");
     }
 }

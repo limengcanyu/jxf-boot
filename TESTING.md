@@ -756,11 +756,11 @@
   "`#{}` 是数据、`${}` 是语法"这件事只有连真库才证得出来；②整改前 pom 里没有 `mysql-connector-j`/`p6spy`，
   而配置写的是 `P6SpyDriver` + `jdbc:p6spy:mysql://`，应用根本起不来；③建表脚本缺 `password` 列而 mapper 却 select 它，
   运行时报 Unknown column——这类"列不齐"只有真库执行才会暴露。
-- `asura-restful`：已整改完成（三轮），95 条纯单元（行覆盖 408/408 = 100%，分支 116/116，指令 1953/1953，方法 103/103）+ 11 条集成（无容器，`RANDOM_PORT` + 真实 HTTP）。
+- `asura-restful`：已整改完成（四轮），104 条纯单元（行覆盖 420/420 = 100%，分支 118/118，指令 2002/2002，方法 106/106）+ 15 条集成（无容器，`RANDOM_PORT` + 真实 HTTP；其中 `UploadLimitIT` 2 条单独把 `max-file-size` 压到 1KB）。
   第三轮盯的是并发语义：`updateUser` 多字段更新的原子性、`createUser` 查重与写入的原子性、`updateOrder` 状态机"读-判-写"的原子性。
   并发测试的写法可作参考：`CountDownLatch` 放闸 + 固定线程池，断言写成"不变量"（同名只能成功一次、最终已支付时不得有取消成功），而不是断言某一次的具体结果。
   `FileUploadControllerTest` 用 `@TempDir` + `MockMultipartFile`，可作为"文件 IO 与文件名安全测试"的参考样例，
-  `AsuraRestfulIT`(9) 集成。可作**"用例之间不许有顺序依赖"**的参考样例：
+  `AsuraRestfulIT`(13) 集成。可作**"用例之间不许有顺序依赖"**的参考样例：
   整改前两个 controller 测试用 `@TestMethodOrder` + `static String createdUserId` 串成一条链，
   单跑第 2 条直接 404，而且第 6 条把 `HTTP 200 + body code 204` 这个自相矛盾的行为写进了断言。
   现在每条用例 `@BeforeEach` 自建独享数据（用户名带 UUID 后缀避开唯一约束），顺序随意、可单跑。
@@ -782,6 +782,22 @@
   （自己不可能有别人的 id），于是分支覆盖永远差一格。改成 `filter` 掉自己再 `anyMatch`，语义清楚、也无需造怪数据。
   ⑧**服务层单测直接 `new`，别为了测状态机去发 HTTP**。订单状态机的四条拒绝规则、订单号跨天归零
   （`ReflectionTestUtils.setField(service, "sequenceDate", 昨天)`）在接口层要么撞不到、要么要等一天。
+  第四轮（约定与边界）又补了三条经验：
+  ⑨**框架抛的异常要按"具体类"接，`Exception` 兜底会把 4xx 变成 500**。上传超限是 `MaxUploadSizeExceededException`（→413）、
+  缺 `file` 部件是 `MissingServletRequestPartException`（→400，不是名字更像的 `MissingServletRequestParameterException`）、
+  请求不是合法 multipart 是 `MultipartException`（→400）。三个都不接就全是"系统内部错误"，
+  而客户端看到 500 只会原样重试。`getMaxUploadSize()` 还可能是 `-1`（请求体超 `max-request-size`），提示里要分支。
+  ⑩**413 这种"服务端先拒绝、连接被切断"的路径，用共享 `TestRestTemplate` 测不出来**：它的 JDK HttpClient 发 multipart
+  走 chunked，客户端只拿到 `I/O error ... chunked transfer encoding, state: READING_LENGTH`。改为
+  `new RestTemplate(new SimpleClientHttpRequestFactory())`（缓冲后带定长 `Content-Length`）+ 单独一个把
+  `max-file-size` 压到 1KB 的 IT 类，4KB 文件就能稳定拿到 413，不必真造 11MB 请求体；`RestTemplate` 把 4xx 当异常抛，
+  要用 `catch (HttpStatusCodeException)` 取 body。另注意 Framework 7 里 413 的枚举叫 `CONTENT_TOO_LARGE`，
+  断言里比枚举而不是比 `PAYLOAD_TOO_LARGE`。
+  ⑪**"约定"要落在入口和出口，不能只写在 service 里**。`existsByEmail` 用 `equals` 导致 `Alice@Example.com` 与
+  `alice@example.com` 注册成两个账号（用户名仍敏感，是有意保留的，写进 JavaDoc 防止被"顺手统一"）；
+  `totalAmount` 只有 `@DecimalMin` 导致 `9.999` 与 21 位整数都能落库，补 `@Digits(integer=12, fraction=2)` 对齐 `DECIMAL(14,2)`；
+  `sortDir` 的 `@Pattern` 只收小写而 service 写着 `equalsIgnoreCase`，两头口径不一致——这类"两处各写一遍"的规则，
+  测试要在接口层和 service 层各钉一条。
 - `asura-skywalking`：已整改完成，83 条纯单元（行覆盖 96.64%，分支 64/74）+ 9 条集成（无容器，RANDOM_PORT 真容器）。
   可作**"测降级路径"**与**"给不可达分支写清理由"**的参考样例：
   这个模块的正常路径（链路真的采到）在本机跑不出来——agent 9.8 的 Spring MVC 插件只到 5.x，

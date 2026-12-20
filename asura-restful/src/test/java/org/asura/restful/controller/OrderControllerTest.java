@@ -167,4 +167,41 @@ class OrderControllerTest {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(404));
     }
+
+    @Test
+    @DisplayName("金额超过 2 位小数被拒：9.999 不能当成 9.999 元存下来")
+    void rejectsAmountWithTooManyDecimals() throws Exception {
+        mockMvc.perform(post("/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(OrderCreateRequest.builder()
+                                .userId("user-123")
+                                .totalAmount(new BigDecimal("9.999"))
+                                .build())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.totalAmount").value("订单金额最多 12 位整数、2 位小数"));
+
+        // 21 位整数同样超出 DECIMAL(14,2)
+        mockMvc.perform(post("/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(OrderCreateRequest.builder()
+                                .userId("user-123")
+                                .totalAmount(new BigDecimal("999999999999999999999"))
+                                .build())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.totalAmount").value("订单金额最多 12 位整数、2 位小数"));
+    }
+
+    @Test
+    @DisplayName("sortDir 大小写都接受：ASC 不再被 400 拦下（service 层本来就 equalsIgnoreCase）")
+    void acceptsUpperCaseSortDirection() throws Exception {
+        mockMvc.perform(get("/orders").param("sortDir", "ASC"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        // 非 asc/desc：400，且错误消息用的是注解上写的 message（原来冒出来的是正则原文）
+        String body = mockMvc.perform(get("/orders").param("sortDir", "sideways"))
+                .andExpect(status().isBadRequest())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).contains("排序方向只能是 asc 或 desc");
+    }
 }
