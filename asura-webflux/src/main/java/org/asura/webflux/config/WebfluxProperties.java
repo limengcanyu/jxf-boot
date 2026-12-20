@@ -20,6 +20,9 @@ public record WebfluxProperties(
         @DefaultValue("10") int defaultMaxEvents,
         @DefaultValue("100") int maxEventsLimit) {
 
+    /** 超时上限：一小时。再大的值等价于"没有超时"，是配置错误而不是需求。 */
+    public static final long MAX_TIMEOUT_MILLIS = 3_600_000L;
+
     public WebfluxProperties {
         if (intervalMillis <= 0) {
             throw new IllegalArgumentException("asura.webflux.interval-millis 必须为正数，实际 " + intervalMillis);
@@ -27,8 +30,9 @@ public record WebfluxProperties(
         if (bufferSize <= 0) {
             throw new IllegalArgumentException("asura.webflux.buffer-size 必须为正数，实际 " + bufferSize);
         }
-        if (downstreamTimeoutMillis <= 0) {
-            throw new IllegalArgumentException("asura.webflux.downstream-timeout-millis 必须为正数，实际 " + downstreamTimeoutMillis);
+        if (downstreamTimeoutMillis <= 0 || downstreamTimeoutMillis > MAX_TIMEOUT_MILLIS) {
+            throw new IllegalArgumentException("asura.webflux.downstream-timeout-millis 必须在 1~" + MAX_TIMEOUT_MILLIS
+                    + " 之间，实际 " + downstreamTimeoutMillis);
         }
         if (defaultMaxEvents <= 0 || maxEventsLimit < defaultMaxEvents) {
             throw new IllegalArgumentException("max-events 配置不合法: default=" + defaultMaxEvents

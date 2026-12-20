@@ -32,8 +32,13 @@ public record RoomProfile(
         }
     }
 
-    /** 是否慢到会触发降级，供接口层提前告知调用方。 */
-    public boolean slowDownstream(int timeoutMillis) {
+    /**
+     * 是否慢到会触发降级，供接口层提前告知调用方。
+     *
+     * <p>参数是 {@code long}：超时配置本身就是 {@code long}，在中间某一层收窄成 {@code int}
+     * 会因为溢出变成负数，于是"每个机房都会降级"这种完全相反的回答就出来了。</p>
+     */
+    public boolean slowDownstream(long timeoutMillis) {
         return sensorLatencyMillis >= timeoutMillis;
     }
 }

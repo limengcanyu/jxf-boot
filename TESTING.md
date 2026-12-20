@@ -1243,8 +1243,8 @@
   **验证命令是 `mvn -pl <module> verify -Pintegration`**，不要因为 `mvn test` 是绿的就以为改对了。
   口径已固化成 `scripts/check-empty-tests.sh --strict`（判据是"`@Test` 方法体里除注释外没有任何语句"，
   不看方法名），随 `verify` 自动执行；反向验证过：临时放回一个空 `contextLoads` 立刻红。
-- `asura-webflux`：已整改完成（两轮），可作为"响应式/背压"场景的参考样例。72 条单元（行覆盖 183/184 = 99.46%，
-  分支 49/50，方法 79/79，剩 1 行是构造不出来的 `log.debug` 分支）+ 12 条 `StreamApiIT`（无容器，真起 Netty + `RANDOM_PORT`）。三个值得复用的手法：①**测背压要能"只请求 n 条然后停住"**，
+- `asura-webflux`：已整改完成（三轮），可作为"响应式/背压"场景的参考样例。77 条单元（行覆盖 189/189 = 100%，
+  分支 54/54，方法 80/80）+ 15 条 `StreamApiIT`（无容器，真起 Netty + `RANDOM_PORT`）。三个值得复用的手法：①**测背压要能"只请求 n 条然后停住"**，
   reactor-test 3.8 之后没有 `AssertSubscriber` 了，`BaseSubscriber.request(long)` 又是 `protected`，
   自己包一个 `RecordingSubscriber`（`requestMore(n)`）即可——`StepVerifier` 做不了这件事；零请求推 20 条、
   缓冲 8，断言 `dropped == 12`，再 `requestMore(1)` 断言拿到最早那条，才能证明丢的是尾巴不是开头；
@@ -1255,10 +1255,10 @@
   要复现必须让接收端真停住（建连后一个字节都不读）。
   补测生产循环时又验证两条：④**跨线程收集必须用 `CopyOnWriteArrayList`**——`start()` 的生产循环在 parallel
   调度线程上，用例线程同时遍历普通 `ArrayList` 会偶发 `ConcurrentModificationException`（本机不复现、CI 偶发），
-  而且断言前要先 `stop()`，"数据还在变"时任何条数结论都不成立；⑤**`directBestEffort` sink 的发送失败分支
-  构造不出来**：无订阅者时 `tryEmitNext` 返回 `FAIL_ZERO_SUBSCRIBER`（代码显式排除），
-  `FAIL_OVERFLOW/FAIL_TERMINATED/FAIL_CANCELLED` 这个 sink 类型产生不了，停机后 publish 也仍是
-  `FAIL_ZERO_SUBSCRIBER`。想覆盖只能反射塞 mock sink，等于测 mock，收益为负——这类行靠代码复核而不是硬凑用例。
+  而且断言前要先 `stop()`，"数据还在变"时任何条数结论都不成立；⑤**"这个分支构造不出来"要先证伪再留空**：
+  这里曾写着 `directBestEffort` 的发送失败分支不可达（"停机后仍是 `FAIL_ZERO_SUBSCRIBER`"），
+  第三轮实测是反的——`stop()` 调过 `tryEmitComplete()` 之后 `tryEmitNext` 返回 `FAIL_TERMINATED`，
+  `stop()` + 两次 `publish` 就走到。留空之前先写一条用例跑一遍，比在文档里断言不可达可靠。
   第二轮（语义审计）补的三个缺陷：①`Flux.interval(...).subscribe(tick -> ...)` 的 `LambdaSubscriber`
   遇到 tick 内异常会**取消整条订阅**——一次抖动采样永久停摆，而 HTTP 全 200、actuator 全 UP；
   改成每轮 try/catch + `productionFailures` 计数，并把 `producerAlive`/`productionFailures` 加进 `/api/stats`
@@ -1268,6 +1268,14 @@
   测"循环没被杀掉"的手法：Mockito 让 `catalog.all()` 第一轮抛异常、之后返回正常列表，`awaitUntil` 收到数据
   即证明 interval 还在跑。
 
+  第三轮（纵向语义审计，起真 Netty 逐条 curl）三个缺陷：①`@RequestParam(defaultValue = "0") int max`
+  分不清"没传"和"传了 0"，`?max=0`/`?max=-3` 都按默认值推了 10 条 → 改 `Integer max`（`null` 才默认，`<= 0` 回 400）；
+  ②`int timeout = (int) properties.downstreamTimeoutMillis()` 把 34 天的超时收窄成负数，`/api/rooms` 把三个机房
+  全标成 `degradedExpected=true`，而 `/summary` 走 `long` 老实回 `LIVE`——**两个接口互相打脸、两个都 200**；
+  改全程 `long` + 配置上限 1 小时（超了启动失败）；③`publish` 的 `FAIL_TERMINATED` 只打 debug 不看计数，
+  加 `publishFailures` 进 `/api/stats`，成为第三种"静默不出数据"的观测点。
+  这三条共同的测法：**同一件事从两个接口各取一次，断言两边自洽**（`degradedExpected` vs `source`、
+  "要 0 条" vs "实际收到几条"），单看一个接口全是绿的。
 - `asura-redis-reactive`：已整改完成，可作为"响应式客户端 + 共享容器"的参考样例。71 条单元 + 14 条 `SessionApiIT`
   （继承 `asura-test` 的 `AbstractRedisIntegrationTest`，`redis:7-alpine` 容器是 JVM 级单例）。三个值得复用的手法：
   ①**共享容器时用带随机后缀的业务 id 隔离**，别在每个用例前 `FLUSHDB`——后者会让并行执行和"看现场"都变难；

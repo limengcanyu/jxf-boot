@@ -10,7 +10,7 @@ public record RoomViewResponse(
         int sensorLatencyMillis,
         boolean degradedExpected) {
 
-    public static RoomViewResponse of(RoomProfile profile, int timeoutMillis) {
+    public static RoomViewResponse of(RoomProfile profile, long timeoutMillis) {
         return new RoomViewResponse(profile.roomId(), profile.name(), profile.thresholdCelsius(),
                 profile.baselineCelsius(), profile.sensorLatencyMillis(), profile.slowDownstream(timeoutMillis));
     }

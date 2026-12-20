@@ -32,6 +32,16 @@ class WebfluxPropertiesTest {
     }
 
     @Test
+    void rejectsTimeoutBeyondOneHour() {
+        assertThatIllegalArgumentException()
+                .isThrownBy(() -> new WebfluxProperties(100, 8, WebfluxProperties.MAX_TIMEOUT_MILLIS + 1, 10, 100))
+                .withMessageContaining("downstream-timeout-millis");
+        // 边界：正好一小时要通过
+        assertThat(new WebfluxProperties(100, 8, WebfluxProperties.MAX_TIMEOUT_MILLIS, 10, 100)
+                .downstreamTimeoutMillis()).isEqualTo(WebfluxProperties.MAX_TIMEOUT_MILLIS);
+    }
+
+    @Test
     void rejectsNonPositiveDefaultMaxEvents() {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> new WebfluxProperties(100, 8, 200, 0, 100))

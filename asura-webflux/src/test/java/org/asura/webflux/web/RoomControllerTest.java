@@ -68,6 +68,21 @@ class RoomControllerTest {
     }
 
     @Test
+    @DisplayName("超时配置超过 int 范围时不能溢出成负数——否则所有机房都被标成\"会降级\"")
+    void doesNotOverflowWhenTimeoutExceedsIntRange() {
+        // 实测：3_000_000_000ms 收窄成 int 是 -1294967296，30ms 的机房也会被判成"必然降级"，
+        // 而 /summary 走的是 long，会老实返回 LIVE —— 两个接口互相打脸
+        when(properties.downstreamTimeoutMillis()).thenReturn(3_000_000_000L);
+        when(catalog.all()).thenReturn(List.of(NJ1, SH1));
+
+        StepVerifier.create(controller.rooms())
+                .assertNext(view -> assertThat(view.degradedExpected())
+                        .as("30ms 的下游远快于超时，绝不能因为溢出被标成降级").isFalse())
+                .assertNext(view -> assertThat(view.degradedExpected()).isFalse())
+                .verifyComplete();
+    }
+
+    @Test
     @DisplayName("列表页：空目录返回空 Flux 而不是 null")
     void returnsEmptyFluxWhenCatalogEmpty() {
         when(catalog.all()).thenReturn(List.of());

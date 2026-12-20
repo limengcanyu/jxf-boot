@@ -92,4 +92,17 @@ class ReadingStreamTest {
 
         assertThat(stream.droppedCount()).isZero();
     }
+    @Test
+    void countsPublishFailuresAfterSinkTerminated() {
+        // 没人订阅时推送是正常丢弃（FAIL_ZERO_SUBSCRIBER），不该被算成失败
+        stream.publish(new SensorReading("nj-1", 24.8, false, 1L));
+        assertThat(stream.publishFailures()).isZero();
+
+        stream.stop();
+        stream.publish(new SensorReading("nj-1", 24.9, false, 2L));
+        stream.publish(new SensorReading("nj-1", 25.0, false, 3L));
+
+        // 流已终止还继续写：数据一条都到不了订阅者，必须在 /api/stats 里看得见
+        assertThat(stream.publishFailures()).isEqualTo(2L);
+    }
 }

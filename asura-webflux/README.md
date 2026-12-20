@@ -85,13 +85,25 @@ curl -sN "localhost:8130/api/rooms/nj-1/stream?max=3"
 # data: {"roomId":"nj-1","celsius":25.7,"overheating":false,"atEpochMilli":1796815365536}
 # ...
 
-# 运行时统计（producerAlive / productionFailures 是"服务活着但不再出数据"的唯一信号）
+# 运行时统计（producerAlive / productionFailures / publishFailures 是"服务活着但不再出数据"的三个信号）
 curl -s localhost:8130/api/stats
 # {"activeSubscribers":0,"totalSubscriptions":3,"closedSubscriptions":3,"dropped":0,
-#  "bufferSize":8,"producerAlive":true,"productionFailures":0}
+#  "bufferSize":8,"producerAlive":true,"productionFailures":0,"publishFailures":0}
 ```
 
-不传 `max` 时按 `default-max-events`（10）推完即止；传了也受 `max-events-limit`（100）封顶。
+`max` 的三条规则：**不传** → 按 `default-max-events`（10）推完即止；**传了就必须是正整数**，
+`?max=0` / `?max=-3` 一律 400 + `INVALID_ARGUMENT`；**超过 `max-events-limit`（100）** 按 100 截断。
+
+```bash
+curl -s "localhost:8130/api/rooms/nj-1/stream?max=0"
+# {"detail":"max 必须是正整数，实际 0","status":400,"title":"请求参数不合法","code":"INVALID_ARGUMENT"}
+```
+
+参数用 `Integer` 接而不是 `int + defaultValue = "0"`，就是为了分清"没传"和"传了 0"：
+后者会让明确要 0 条的客户端收到 10 条，联调时几乎查不出来。
+
+配置项 `asura.webflux.downstream-timeout-millis` 有上限 **3_600_000（1 小时）**：
+再大的值等价于"没有超时"，属于配置错误，启动即失败，而不是留一个永不触发的超时。
 
 ## 5. 关键写法
 
@@ -186,37 +198,49 @@ WebFlux 默认按 RFC 9457 回 400，但 body 里只有 `type/title/status/detai
 **⑨ 不要在 WebFlux 模块里加 `asura-webmvc-deps`。** MVC 与 WebFlux 两套自动配置同时存在会打架，
 本项目其它 `webmvc` 模块靠那个 pom 带 `starter-web`，`asura-webflux` 只能走 `starter-webflux`。
 
+**⑩ `@RequestParam(defaultValue = "0") int max` 分不清"没传"和"传了 0"。** 实测 `?max=0` 与 `?max=-3`
+都按默认值推了 10 条——客户端明确要 0 条却收到 10 条，联调时几乎查不出来。改成
+`@RequestParam(required = false) Integer max`：`null` 才走默认值，`<= 0` 直接 400。
+
+**⑪ 配置是 `long`，中间某一层 `(int)` 强转就会翻脸。** 控制器原来写 `int timeout = (int) properties.downstreamTimeoutMillis()`，
+把超时配成 `3000000000`（约 34 天）时强转成 `-1294967296`，于是 `sensorLatency >= 负数` 恒为真，
+`/api/rooms` 把三个机房**全标成 `degradedExpected=true`**；而 `/api/rooms/sh-1/summary` 走的是 `long`，
+超时 34 天根本不会触发，老老实实回 `LIVE`——两个接口互相打脸，两个都是 200。
+现在全程 `long`（`RoomViewResponse.of` / `RoomProfile.slowDownstream` 都收 `long`），
+配置侧再加上限 1 小时，把"34 天超时"这种配置错误变成启动失败。
+
 ## 7. 测试
 
 ```bash
-# 单元 72 条：不启 Spring、不连网络
+# 单元 77 条：不启 Spring、不连网络
 mvn -B -pl asura-webflux -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 12 条：真起 Netty（RANDOM_PORT），全部走真实 HTTP
+# 集成 15 条：真起 Netty（RANDOM_PORT），全部走真实 HTTP
 mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **183/184 = 99.46%**，分支 49/50，方法 79/79，类 19/19（`verify -Pcoverage` 读
-`target/site/jacoco/jacoco.xml`）。唯一未覆盖的是 `ReadingStream` 第 79 行那句 `log.debug`，原因见本节末尾。
+行覆盖 **189/189 = 100%**，分支 54/54，方法 80/80，类 19/19（`verify -Pcoverage` 读
+`target/site/jacoco/jacoco.xml`）。此前 `ReadingStream.publish` 的失败分支一直空着，
+这一轮证实它其实可达（见第 7 节末尾那条），顺手补成了 `publishFailures` 指标。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `service/RoomAggregatorTest` | 8 | 快机房 LIVE、过热按超出阈值的度数算告警、慢机房降级、超时阈值真的生效、未知机房在订阅前就抛 |
-| `service/ReadingStreamTest` | 6 | 多播到每个订阅者、机房之间互不串流、背压丢尾（20 条 / 缓冲 8 / 丢 12）、活跃订阅计数、停止时 complete、无订阅时 publish 不炸 |
+| `service/ReadingStreamTest` | 7 | 多播到每个订阅者、机房之间互不串流、背压丢尾（20 条 / 缓冲 8 / 丢 12）、活跃订阅计数、停止时 complete、无订阅时 publish 不炸、**停机后 publish 计入 `publishFailures`** |
 | `service/ReadingStreamProducerTest` | 8 | `start()` 后每个机房都在推、采样值在基准 ±1.5 且一位小数、`stop()` 真的 dispose、重复 stop 幂等、停机后 publish 无害、**单轮异常不杀循环且计数**、`producerAlive` 三态、interval 报错只记日志 |
 | `service/DiagnosisServiceTest` | 4 | 阻塞调用跑在 `boundedElastic-*` 而不是 `reactor-http-nio-*`、耗时被 1000ms 截断、未知机房直接抛 |
 | `service/RoomCatalogTest` | 5 | 三个机房的配置、`find` 空结果、`require` 抛 `RoomNotFoundException`、`all()` 排序 |
-| `web/RoomControllerTest` | 7 | `degradedExpected` 由「机房下游耗时 vs 全局超时」算出、单机房详情、聚合结果与配置表名称合并、降级 source 不被改写成 LIVE、诊断映射 |
-| `web/StreamControllerTest` | 6 | SSE 帧带 `id`/`event`、`max=0` 取默认 10、`max` 超限截到 100、正常 `max`、未知机房在订阅前拒掉、stats 计数 |
+| `web/RoomControllerTest` | 8 | `degradedExpected` 由「机房下游耗时 vs 全局超时」算出、单机房详情、聚合结果与配置表名称合并、降级 source 不被改写成 LIVE、诊断映射、**超时超过 int 范围时不许溢出成负数** |
+| `web/StreamControllerTest` | 8 | SSE 帧带 `id`/`event`、不传 `max` 取默认 10、`max` 超限截到 100、正常 `max`、未知机房在订阅前拒掉、stats 计数、**`max=0` 与负数报错** |
 | `web/ApiExceptionHandlerTest` | 4 | 404 + `ROOM_NOT_FOUND`、400 + `INVALID_ARGUMENT`、`ServerWebInputException` → 400 + `INVALID_ARGUMENT`（不外泄原始消息）、两个码不同 |
 | `web/dto/ResponseMappingTest` | 4 | 四个 DTO 的 `of` 逐字段对应（每个字段值互不相同，错位立刻暴露） |
-| `config/WebfluxPropertiesTest` | 4 | 三个正数校验、`default-max-events` 非正、max-events 上下限关系 |
+| `config/WebfluxPropertiesTest` | 5 | 三个正数校验、`default-max-events` 非正、max-events 上下限关系、**超时上限（1 小时，正好等于要通过）** |
 | `domain/*Test` | 12 | 机房/采样/聚合结果三条记录的校验（含 `null` 与空白两条分支）与降级判定 |
 | `AsuraWebfluxApplicationTest` | 4 | 两个注解、构造器无副作用、`main` 委托 `SpringApplication.run` |
 
 | 集成测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `StreamApiIT` | 12 | 真 HTTP 拉 SSE、默认与上限条数、未知机房 404、机房列表、LIVE 与 DEGRADED 两条摘要、诊断落在弹性线程、订阅计数归零、`?max=abc` 400 + `INVALID_ARGUMENT`、stats 的 `producerAlive`、actuator 不吐组件明细 |
+| `StreamApiIT` | 15 | 真 HTTP 拉 SSE、默认与上限条数、未知机房 404、机房列表、LIVE 与 DEGRADED 两条摘要、诊断落在弹性线程、订阅计数归零、`?max=abc` 400 + `INVALID_ARGUMENT`、`?max=0` / `?max=-3` 400、`degradedExpected` 与 `source` 自洽、stats 的 `producerAlive`、actuator 不吐组件明细 |
 
 三个值得复用的手法：
 
@@ -236,12 +260,12 @@ mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 - **`producerAlive` 与 `productionFailures` 才是"停摆"的观测点**：采样循环被异常杀掉后，HTTP、actuator、
   `/api/stats` 全都正常，只有这两个字段会变。测试里用 Mockito 让 `catalog.all()` 第一轮抛异常、之后正常，
   `awaitUntil` 收到数据即证明 interval 没被取消。
-- **`ReadingStream:79` 的 `log.debug` 分支构造不出来**。sink 是
-  `multicast().directBestEffort()`：没有订阅者时 `tryEmitNext` 返回 `FAIL_ZERO_SUBSCRIBER`
-  （代码里显式排除了），而 `FAIL_OVERFLOW` / `FAIL_TERMINATED` / `FAIL_CANCELLED`
-  这个 sink 类型产生不了——停机后再 publish 也仍然是 `FAIL_ZERO_SUBSCRIBER`
-  （订阅者已被移除，判空优先）。要覆盖它只能反射塞一个 mock sink 进去，
-  那样测的是 mock 的行为、不是这段代码的行为，所以留空并在此说明。
+- **"这个分支构造不出来"往往是没找对入口**。原来 README 写着 `ReadingStream.publish`
+  的失败分支不可达，理由是"停机后再 publish 仍是 `FAIL_ZERO_SUBSCRIBER`"。实测是反的：
+  `stop()` 里 `tryEmitComplete()` 之后，`tryEmitNext` 返回 `FAIL_TERMINATED`，
+  一次 `stop()` + 两次 `publish` 就能把它走到、两次都计数。覆盖率缺口当场补上，
+  这个分支也从"一条 debug 日志"升级成了 `/api/stats` 里的 `publishFailures`——
+  循环还活着、每轮都在跑，但写进去的流已经终止，属于第三种"静默不出数据"。
 
 ## 8. 上生产前要补的
 

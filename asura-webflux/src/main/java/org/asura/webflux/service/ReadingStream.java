@@ -47,6 +47,7 @@ public class ReadingStream {
     private final AtomicLong closed = new AtomicLong();
     private final AtomicInteger activeSubscribers = new AtomicInteger();
     private final AtomicLong productionFailures = new AtomicLong();
+    private final AtomicLong publishFailures = new AtomicLong();
 
     private volatile Disposable producer;
 
@@ -73,12 +74,24 @@ public class ReadingStream {
                 });
     }
 
-    /** 发布一条读数。生产循环和测试都走这里，测试因此不需要等真实时间。 */
+    /**
+     * 发布一条读数。生产循环和测试都走这里，测试因此不需要等真实时间。
+     *
+     * <p>推送失败要计数，不能只打一条 debug：{@code FAIL_TERMINATED}（流已结束）之后
+     * 每一轮采样都会失败，表现为"服务健康、stats 全 0、就是没有数据"。
+     * {@code FAIL_ZERO_SUBSCRIBER} 不算失败——没人订阅本来就该丢。</p>
+     */
     public void publish(SensorReading reading) {
         Sinks.EmitResult result = sinkFor(reading.roomId()).tryEmitNext(reading);
         if (result.isFailure() && result != Sinks.EmitResult.FAIL_ZERO_SUBSCRIBER) {
+            publishFailures.incrementAndGet();
             log.debug("推送读数失败: room={}, result={}", reading.roomId(), result);
         }
+    }
+
+    /** 已终止的流上继续推送的次数。非 0 说明有人在往关掉的流里写数据。 */
+    public long publishFailures() {
+        return publishFailures.get();
     }
 
     public long droppedCount() {

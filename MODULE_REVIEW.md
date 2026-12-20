@@ -6215,6 +6215,74 @@ Could not find artifact org.asura.webmvc.deps:asura-webmvc-deps:jar:1.4.0-SNAPSH
 文档 `asura-webmvc-deps/README.md`、`ARCHITECTURE.md`（2.1 表 + 第 3 节 + 4.1 脚本清单）、
 `README.md`、`PROJECT_CONTEXT.md`、`TESTING.md`（检查清单第 11 条）、`.github/workflows/ci.yml`。
 
+### 4.6.67 asura-webflux：0 条要成 10 条，和「两个接口互相打脸」
+
+这个模块前几轮把背压、取消传播、采样循环自愈都磨过了，覆盖率 99.46%，差的那一行还被写进 README
+解释为"构造不出来"。这一轮**起真 Netty（8130）逐条 curl**，专挑"两个都是 200、结果却不一致"的地方。
+
+**一、`?max=0` 收到 10 条。**
+`@RequestParam(defaultValue = "0") int max` 把"没传"和"传了 0"压成了同一个值，于是 `resolveLimit` 里
+`max <= 0` 一律当默认值。实测：
+
+```
+$ curl -sN "localhost:8130/api/rooms/nj-1/stream?max=0"   → 10 个 data 帧
+$ curl -sN "localhost:8130/api/rooms/nj-1/stream?max=-3"  → 也是 10 个
+```
+
+客户端明确要 0 条，服务端给 10 条，还是 200——联调时几乎查不出来。改成
+`@RequestParam(required = false) Integer max`：`null` 才走默认，`<= 0` 回 400 + `INVALID_ARGUMENT`。
+复验：`{"detail":"max 必须是正整数，实际 0","code":"INVALID_ARGUMENT"}`，不传仍是 10 条。
+
+**二、超时配成「34 天」，列表接口开始集体谎报降级。**
+`downstreamTimeoutMillis` 是 `long`，控制器却写 `int timeout = (int) properties.downstreamTimeoutMillis()`。
+把配置改成 `3000000000`（约 34 天，仍在"必须为正数"的校验之内）：
+
+```
+$ curl -s localhost:8130/api/rooms
+[{"roomId":"nj-1",...,"degradedExpected":true},{"roomId":"nj-2",...,"degradedExpected":true},
+ {"roomId":"sh-1",...,"degradedExpected":true}]
+$ curl -s localhost:8130/api/rooms/sh-1/summary
+{"roomId":"sh-1",...,"source":"LIVE"}
+```
+
+30ms 的机房也被标成"必然降级"——因为 `3000000000` 收窄成 `int` 是 `-1294967296`，
+`sensorLatency >= 负数` 恒为真；而聚合层用的是 `long`，34 天的超时根本不会触发，老老实实回 `LIVE`。
+**两个接口互相打脸，两个都是 200。**
+
+修法两条一起：全程 `long`（`RoomViewResponse.of`、`RoomProfile.slowDownstream` 都收 `long`，
+不再有任何收窄点），加上配置上限 `MAX_TIMEOUT_MILLIS = 1 小时`——
+再大的值等价于"没有超时"，是配置错误，启动即失败：
+
+```
+APPLICATION FAILED TO START
+Reason: asura.webflux.downstream-timeout-millis 必须在 1~3600000 之间，实际 3000000000
+```
+
+**三、README 里"这个分支构造不出来"是错的。**
+原文解释 `ReadingStream.publish` 的失败分支不可达，理由是"停机后 `tryEmitNext` 仍是
+`FAIL_ZERO_SUBSCRIBER`（订阅者已被移除，判空优先）"。实测相反：`stop()` 里 `tryEmitComplete()`
+之后返回的是 `FAIL_TERMINATED`，一次 `stop()` + 两次 `publish` 就走到、两次都该计数。
+
+既然走到了，就不该只打一条 `log.debug`——`FAIL_TERMINATED` 之后每一轮采样都会失败，
+表现是"服务健康、HTTP 200、`/api/stats` 全 0，就是没有数据"。新增 `publishFailures` 计数并暴露到
+`/api/stats`，成为第三种"静默不出数据"的观测点（另两个是 `producerAlive=false`、`productionFailures>0`）。
+覆盖率缺口顺势补平。
+
+| 指标 | 改前 | 改后 |
+| --- | --- | --- |
+| 单元条数 | 72 | 77 |
+| 集成条数 | 12 | 15 |
+| 行覆盖 | 183/184（99.46%） | 189/189（100%） |
+| 分支覆盖 | 49/50 | 54/54 |
+| 方法 / 类 | 79/79、19/19 | 80/80、19/19 |
+
+改动文件：`web/StreamController.java`（`Integer max` + `resolveLimit` 语义 + stats 新字段）、
+`web/RoomController.java`（去掉 `(int)` 强转）、`web/dto/RoomViewResponse.java`、
+`domain/RoomProfile.java`（`slowDownstream(long)`）、`config/WebfluxProperties.java`（超时上限）、
+`service/ReadingStream.java`（`publishFailures`）、`web/dto/StreamStatsResponse.java`；
+测试 `StreamControllerTest`（6→8）、`RoomControllerTest`（7→8）、`ReadingStreamTest`（6→7）、
+`WebfluxPropertiesTest`（4→5）、`StreamApiIT`（12→15）；文档 `asura-webflux/README.md`。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

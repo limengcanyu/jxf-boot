@@ -34,13 +34,13 @@ public class RoomController {
 
     @GetMapping
     public Flux<RoomViewResponse> rooms() {
-        int timeout = (int) properties.downstreamTimeoutMillis();
+        long timeout = properties.downstreamTimeoutMillis();
         return Flux.fromIterable(catalog.all()).map(profile -> RoomViewResponse.of(profile, timeout));
     }
 
     @GetMapping("/{roomId}")
     public Mono<RoomViewResponse> room(@PathVariable String roomId) {
-        int timeout = (int) properties.downstreamTimeoutMillis();
+        long timeout = properties.downstreamTimeoutMillis();
         return Mono.just(catalog.require(roomId)).map(profile -> RoomViewResponse.of(profile, timeout));
     }
 

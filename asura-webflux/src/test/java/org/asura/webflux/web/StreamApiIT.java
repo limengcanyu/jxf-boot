@@ -200,6 +200,52 @@ class StreamApiIT {
         assertThat(after.activeSubscribers()).isZero();
     }
 
+    @Test
+    void rejectsZeroMaxInsteadOfSilentlyStreamingTen() {
+        // ?max=0 曾被当成"没传"，于是明确要 0 条的客户端收到 10 条；现在必须是 400
+        WebClientResponseException.BadRequest error = (WebClientResponseException.BadRequest) org.assertj.core.api.Assertions
+                .catchThrowableOfType(
+                        () -> client.get().uri("/api/rooms/nj-1/stream?max=0")
+                                .accept(MediaType.TEXT_EVENT_STREAM)
+                                .retrieve()
+                                .bodyToFlux(SensorReadingResponse.class)
+                                .collectList()
+                                .block(TIMEOUT),
+                        WebClientResponseException.BadRequest.class);
+
+        assertThat(error.getResponseBodyAsString())
+                .contains("INVALID_ARGUMENT")
+                .contains("max 必须是正整数");
+    }
+
+    @Test
+    void rejectsNegativeMax() {
+        WebClientResponseException.BadRequest error = (WebClientResponseException.BadRequest) org.assertj.core.api.Assertions
+                .catchThrowableOfType(
+                        () -> client.get().uri("/api/rooms/nj-1/stream?max=-3")
+                                .accept(MediaType.TEXT_EVENT_STREAM)
+                                .retrieve()
+                                .bodyToFlux(SensorReadingResponse.class)
+                                .collectList()
+                                .block(TIMEOUT),
+                        WebClientResponseException.BadRequest.class);
+
+        assertThat(error.getResponseBodyAsString()).contains("INVALID_ARGUMENT");
+    }
+
+    @Test
+    void doesNotMarkFastRoomsAsDegraded() {
+        List<RoomViewResponse> rooms = client.get().uri("/api/rooms")
+                .retrieve()
+                .bodyToFlux(RoomViewResponse.class)
+                .collectList()
+                .block(TIMEOUT);
+
+        // degradedExpected 与 /summary 的 source 必须自洽：慢机房才是 DEGRADED 候选
+        assertThat(rooms).filteredOn(RoomViewResponse::degradedExpected)
+                .extracting(RoomViewResponse::roomId).containsExactly("sh-1");
+    }
+
     private StreamStatsResponse stats() {
         return client.get().uri("/api/stats")
                 .retrieve()

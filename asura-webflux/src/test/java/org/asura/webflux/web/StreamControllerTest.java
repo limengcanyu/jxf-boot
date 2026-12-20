@@ -65,11 +65,29 @@ class StreamControllerTest {
     }
 
     @Test
-    @DisplayName("max=0（默认值）时取 defaultMaxEvents，而不是无限推")
-    void appliesDefaultLimit() {
-        StepVerifier.create(controller.stream("nj-1", 0))
+    @DisplayName("不传 max 时取 defaultMaxEvents，而不是无限推")
+    void appliesDefaultLimitWhenMaxAbsent() {
+        StepVerifier.create(controller.stream("nj-1", null))
                 .expectNextCount(10)
                 .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("显式传 max=0 是参数错误，不能悄悄按默认值推 10 条")
+    void rejectsZeroMax() {
+        assertThatThrownBy(() -> controller.resolveLimit(0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("正整数");
+        assertThatThrownBy(() -> controller.stream("nj-1", 0))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("负数 max 同样拒掉，不当成\"未传\"")
+    void rejectsNegativeMax() {
+        assertThatThrownBy(() -> controller.resolveLimit(-7))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("-7");
     }
 
     @Test
@@ -106,6 +124,7 @@ class StreamControllerTest {
         when(stream.droppedCount()).thenReturn(7L);
         when(stream.producerAlive()).thenReturn(true);
         when(stream.productionFailures()).thenReturn(2L);
+        when(stream.publishFailures()).thenReturn(4L);
 
         var stats = controller.stats();
 
@@ -117,6 +136,7 @@ class StreamControllerTest {
         // "服务活着但不再出数据"只能靠这两个字段看出来
         assertThat(stats.producerAlive()).isTrue();
         assertThat(stats.productionFailures()).isEqualTo(2L);
+        assertThat(stats.publishFailures()).isEqualTo(4L);
     }
 
     private static Flux<SensorReading> readings(int count) {

@@ -38,10 +38,17 @@ public class StreamController {
         this.properties = properties;
     }
 
+    /**
+     * SSE 推送。
+     *
+     * <p>{@code max} 用 {@code Integer} 接而不是 {@code int + defaultValue = "0"}：
+     * 后者分不清"没传"和"传了 0"，于是 {@code ?max=0} 会悄悄按默认值推 10 条——
+     * 客户端明确要 0 条，服务端给 10 条，这种"能跑但答非所问"最难在联调时发现。</p>
+     */
     @GetMapping(value = "/rooms/{roomId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<SensorReadingResponse>> stream(
             @PathVariable String roomId,
-            @RequestParam(defaultValue = "0") int max) {
+            @RequestParam(required = false) Integer max) {
         catalog.require(roomId);
         return stream.readings(roomId)
                 .take(resolveLimit(max))
@@ -55,12 +62,16 @@ public class StreamController {
     public StreamStatsResponse stats() {
         return new StreamStatsResponse(stream.activeSubscribers(), stream.totalSubscriptions(),
                 stream.closedSubscriptions(), stream.droppedCount(), properties.bufferSize(),
-                stream.producerAlive(), stream.productionFailures());
+                stream.producerAlive(), stream.productionFailures(), stream.publishFailures());
     }
 
-    private int resolveLimit(int max) {
-        if (max <= 0) {
+    /** 没传 → 默认条数；传了就必须是正整数；超过上限按上限截断。 */
+    int resolveLimit(Integer max) {
+        if (max == null) {
             return properties.defaultMaxEvents();
+        }
+        if (max <= 0) {
+            throw new IllegalArgumentException("max 必须是正整数，实际 " + max);
         }
         return Math.min(max, properties.maxEventsLimit());
     }
