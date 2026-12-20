@@ -145,6 +145,10 @@ class OrderApiIT extends AbstractMySQLIntegrationTest {
                         .content("{\"orderId\":\"" + orderId + "\",\"amount\":88.5}"))
                 .andExpect(status().isAccepted());
 
+        // 409 的前提是"流程确实在跑"：控制器会 describe 一次确认
+        when(workflowClient.newUntypedWorkflowStub("order-workflow-" + orderId))
+                .thenReturn(org.mockito.Mockito.mock(io.temporal.client.WorkflowStub.class));
+
         // 客户端超时重试：第二次带的是不同金额，也不能改动已有订单
         mockMvc.perform(post("/orders")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -172,6 +176,67 @@ class OrderApiIT extends AbstractMySQLIntegrationTest {
 
         verify(workflowClient, org.mockito.Mockito.never())
                 .newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class));
+    }
+
+    @Test
+    @DisplayName("金额按分四舍五入落库：88.555 存 88.56，扣款与记账用同一个数")
+    void threeDecimalAmountIsRoundedBeforePersisting() throws Exception {
+        when(workflowClient.newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class)))
+                .thenReturn(org.mockito.Mockito.mock(OrderWorkflow.class));
+        String orderId = uniqueOrderId();
+
+        mockMvc.perform(post("/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderId\":\"" + orderId + "\",\"amount\":88.555}"))
+                .andExpect(status().isAccepted());
+
+        // 旧实现：DECIMAL(10,2) 自己四舍五入成 88.56，而 paymentClient 拿到的是 double 88.555
+        mockMvc.perform(get("/orders/" + orderId))
+                .andExpect(jsonPath("$.amount").value(88.56));
+    }
+
+    @Test
+    @DisplayName("超过 DECIMAL(10,2) 上限的金额是 400，不是数据库报错 500")
+    void amountAboveDecimalRangeIsRejectedBeforePersisting() throws Exception {
+        String orderId = uniqueOrderId();
+
+        mockMvc.perform(post("/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderId\":\"" + orderId + "\",\"amount\":1000000000}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("amount 超过可存储上限 99999999.99"));
+
+        mockMvc.perform(get("/orders/" + orderId)).andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("库里有单但没有工作流：重试补启动，不是永远 409 死单")
+    void persistedOrderWithoutRunningWorkflowIsResumed() throws Exception {
+        when(workflowClient.newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class)))
+                .thenReturn(org.mockito.Mockito.mock(OrderWorkflow.class));
+        String orderId = uniqueOrderId();
+        mockMvc.perform(post("/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderId\":\"" + orderId + "\",\"amount\":66.6}"))
+                .andExpect(status().isAccepted());
+
+        // 复现实测现场：记录已落库，但 Temporal 里查不到这条流程
+        io.temporal.client.WorkflowStub missing = org.mockito.Mockito.mock(io.temporal.client.WorkflowStub.class);
+        when(missing.describe()).thenThrow(new io.temporal.client.WorkflowNotFoundException(
+                io.temporal.api.common.v1.WorkflowExecution.newBuilder()
+                        .setWorkflowId("order-workflow-" + orderId).build(),
+                "workflow not found", null));
+        when(workflowClient.newUntypedWorkflowStub("order-workflow-" + orderId)).thenReturn(missing);
+
+        mockMvc.perform(post("/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderId\":\"" + orderId + "\",\"amount\":999}"))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.resumed").value(true));
+
+        // 金额以库为准，重试带的 999 不能改单
+        mockMvc.perform(get("/orders/" + orderId))
+                .andExpect(jsonPath("$.amount").value(66.6));
     }
 
     private static String uniqueOrderId() {

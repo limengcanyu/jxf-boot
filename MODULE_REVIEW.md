@@ -6035,6 +6035,55 @@ JDK 必带 RSA 实现，只能靠 mock 静态方法硬造，属于永远走不�
 测试 `JJwtHsUtilsTest`（9→14）、`JJwtRsaUtilsTest`（5→7）、`JwtUtilsTest`（6→10）、
 `TokenEntityTest` 不变；文档 `asura-jwt/README.md`（坑 7~9、4.3 第 3 点、测试节数字）。
 
+### 4.6.64 asura-temporal：三个「跑得通、账不对」的缝
+
+本模块前几轮把工作流的骨架立住了：`Workflow.await` 的返回值、假支付异常、活动无限重试、`DROP TABLE` 清库、
+`StdOutImpl` 灌日志都已修过，覆盖率也早就是 100%。这一轮不再看覆盖率，而是**起真实 Temporal（`server start-dev`）+
+真实 MySQL，把订单真下一遍**，专挑"接口返回码看着正常、单据状态却错了"的缝。三个缺陷全部当场复现。
+
+**一、插库成功但工作流没起来，这单就永久卡死。**
+成功路径是"先 `orderService.createOrder` 落库，再 `WorkflowClient.start`"，而启动这一步需要 Temporal 服务。
+实测：停掉 Temporal dev server 后 `POST /orders` 回 500，但库里已经有一条 `CREATED`；恢复 Temporal 后重下同一单，
+永远 `409 订单已存在`，`GET /workflow/order-workflow-{id}/query/status` 回 500——客户钱没扣、状态没变、接口还不让重下。
+修法：重复下单不能只看数据库，要向 Temporal `describe()` 确认工作流**真的存在**；不存在就用**库里的金额**补启动
+（重试时客户端可能带别的金额，不能改单），响应里加 `"resumed": true` 让调用方能区分。
+启动失败也从 500 改成 503 + "重试会为这单补启动流程"——记录已经落库了，回 500 会让人以为没建单。
+实测复验：503 → 库 `CREATED` → 恢复后重下（故意带 999）→ `202 resumed=true` → 状态推到 `PAID`，金额仍是 50。
+
+**二、`double` 和 `DECIMAL(10,2)` 对不上账。**
+`{"amount": 88.555}` → 扣款日志 `金额：88.555`，库里 `amount=88.56`。`amount` 列自己四舍五入，
+而传进工作流的是原始 `double`，等于**按一个数扣钱、按另一个数记账**。`1e9` 更直接：超出列宽，
+`Data truncation` 冒成 500，本该是"输入不合法"的 400。
+修法：`OrderController#parseAmount` 统一用 `BigDecimal` 解析，`setScale(2, HALF_UP)` 规整到分之后再落库、再传工作流
+（工作流签名保留 `double`——改参数类型会破坏已有流程历史的重放），超 `99999999.99` 在入库前回 400，
+`NaN`/`Infinity` 连 `BigDecimal` 都构造不出来，顺带一并挡掉。
+
+**三、SDK 的 `WorkflowNotFoundException` 漏成 500。**
+`GET /workflow/order-workflow-nope/query/status`、给不存在的工作流发 signal，都是 500 + 一屏 `NOT_FOUND: workflow not found for ID`。
+拼错一个 workflowId 会让运维去查"服务是不是挂了"，排查方向完全错。三个接口现在都接住这个运行时异常回 404。
+
+过程中还确认了两件**不用改**的事：`transition()` 只 catch `ActivityFailure` 看着窄，但活动实现里抛的异常会被 Temporal
+统一包装成 `ActivityFailure`（已有测试 `statusPersistenceFailureDoesNotTurnPaidOrderIntoRefund` 用
+`recordStatus` 抛 `IllegalStateException` 验证过），不是漏网；`0` 元订单能走到 `PAID` 是刻意允许的（赠品/补单场景），
+只挡负数与非法值。
+
+| 指标 | 之前 | 现在 |
+| --- | --- | --- |
+| 单元测试 | 54 条 | 62 条 |
+| 集成测试 | 7 条 | 10 条 |
+| 行覆盖 | 187/187 | 224/224 |
+| 分支覆盖 | 58/58 | 64/64 |
+| 方法 / 类 | 41/41、10/10 | 45/45、10/10 |
+
+第一次跑 IT 十条全红在 `CannotGetJdbcConnectionException`：宿主机 3306 被本轮探针起的 MySQL 占着，
+Testcontainers 的容器没抢到就回落 `127.0.0.1:3306`。停掉探针库、清掉 `label=org.testcontainers=true` 的残留容器后重跑十条全绿
+（与 `asura-security` 那轮同一个坑，已写进本模块 README 测试节）。
+
+改动文件：`OrderController.java`（`BigDecimal` 解析 + `MAX_AMOUNT` + `resumeExisting`/`workflowExists`/`startWorkflow` 拆分 + 503）、
+`SignalQueryController.java`（三个接口改 `ResponseEntity`，`WorkflowNotFoundException` → 404）；
+测试 `OrderControllerTest`（12→17）、`SignalQueryControllerTest`（4→6）、`OrderApiIT`（7→10）；
+文档 `asura-temporal/README.md`（接口表、实测表、测试节、坑 3 条）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

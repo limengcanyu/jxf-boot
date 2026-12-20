@@ -1365,8 +1365,16 @@
   `MethodInvocation`，`@annotation` 参数绑定报 `Required to bind 2 arguments, but only bound 1`——
   纯单测看不出来，只有真代理的 IT 会炸；⑦**`updateById` 的返回值必须看**：`@Version` 冲突时它只返回
   `false` 不抛异常，"改失败"和"改成功"表现一致，要自己抛 `OptimisticLockingFailureException`。
-- `asura-temporal`：已整改完成，54 条纯单元（行 187/187 = 100%、分支 58/58 = 100%）+ 7 条 `OrderApiIT`，
-  可作为"工作流/长流程 + 不启外部服务测试"的参考样例。
+- `asura-temporal`：第三轮纵向审计完成（1.4.0-SNAPSHOT），62 条纯单元（行 224/224 = 100%、分支 64/64 = 100%）
+  + 10 条 `OrderApiIT`，可作为"工作流/长流程 + 不启外部服务测试"的参考样例。
+  第三轮新增「覆盖率 100% 也会漏」的三条测法：①**"插库成功、工作流没起来"要用两段式断言**——
+  先让 `newWorkflowStub(...).processOrder(...)` 抛 `StatusRuntimeException`（Temporal 不可用），断言 503；
+  再把 `newUntypedWorkflowStub(id).describe()` 改成抛 `WorkflowNotFoundException`，重下同一单断言
+  `202 + resumed=true` 且**金额取库里的值**（重试请求故意带不同金额），单靠"重复下单 → 409"一个用例永远发现不了；
+  ②**金额精度要跨 `double` 与 `DECIMAL(10,2)` 两个世界验**：`88.555` 断言落库 `88.56`（旧实现按 88.555 扣款），
+  超上限 `1e9` 断言 400 且不落库（旧实现 DECIMAL 溢出 → 500）；
+  ③**SDK 的运行时异常要单独回放**：`WorkflowNotFoundException` 在 mock 里手造
+  （`new WorkflowNotFoundException(WorkflowExecution, msg, null)`）比让真实 Temporal 返回 NOT_FOUND 稳定。
   关键点：①工作流语义用官方的 `TestWorkflowEnvironment`（进程内测试服务）跑，信号/查询/活动重试都是真实语义，
   **不需要 docker、不需要 7233 端口**，所以留在 `*Test`；②30 分钟超时这类分支用 `testEnv.sleep(Duration)`
   推进虚拟时间，真的等三十分钟是不可能的，但"没人审批 → RISK_TIMEOUT"恰恰是线上最常见的终态，必须测；
