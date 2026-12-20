@@ -3,8 +3,13 @@ package org.asura.code.executor.exception;
 import org.asura.code.executor.dto.ResultDTO;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import java.util.List;
 import org.springframework.http.HttpMethod;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -76,6 +81,64 @@ class GlobalExceptionHandlerTest {
 
         assertThat(result.code()).isEqualTo(404);
         assertThat(result.msg()).contains("未开启").contains("api/java/execute/code");
+    }
+
+    @Test
+    @DisplayName("缺必填参数 400 并点名参数（改造前是 500）")
+    void missingParameterIsBadRequest() {
+        ResultDTO<Void> result = handler.handleMissingParameter(
+                new MissingServletRequestParameterException("javaCode", "String"));
+
+        assertThat(result.code()).isEqualTo(400);
+        assertThat(result.msg()).isEqualTo("缺少必要参数：javaCode");
+    }
+
+    @Test
+    @DisplayName("不是 multipart 却调上传接口 → 400（改造前是 500）")
+    void notMultipartRequestIsBadRequest() {
+        ResultDTO<Void> result = handler.handleNotMultipart(
+                new MultipartException("Current request is not a multipart request"));
+
+        assertThat(result.code()).isEqualTo(400);
+        assertThat(result.msg()).contains("multipart/form-data");
+    }
+
+    @Test
+    @DisplayName("multipart 里少了 file 字段 → 400 并点名字段")
+    void missingPartIsBadRequest() {
+        ResultDTO<Void> result = handler.handleMissingPart(
+                new MissingServletRequestPartException("file"));
+
+        assertThat(result.code()).isEqualTo(400);
+        assertThat(result.msg()).isEqualTo("缺少必要参数：file");
+    }
+
+    @Test
+    @DisplayName("方法写错 405 并列出支持的方法（改造前是 500）")
+    void wrongMethodIsNotAllowed() {
+        ResultDTO<Void> result = handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("PUT", List.of("POST")));
+
+        assertThat(result.code()).isEqualTo(405);
+        assertThat(result.msg()).contains("POST");
+    }
+
+    @Test
+    @DisplayName("404 文案里的路径补回前导斜杠：getResourcePath() 给的是 api/xxx 形态")
+    void notFoundPathKeepsLeadingSlash() {
+        ResultDTO<Void> result = handler.handleNotFound(new NoResourceFoundException(
+                HttpMethod.GET, "/api/nope", "api/nope"));
+
+        assertThat(result.msg()).contains("/api/nope").doesNotContain("：api/nope");
+    }
+
+    @Test
+    @DisplayName("已带前导斜杠的资源路径不要拼成双斜杠")
+    void notFoundPathAlreadyWithSlashIsKept() {
+        ResultDTO<Void> result = handler.handleNotFound(new NoResourceFoundException(
+                HttpMethod.GET, "/api/nope", "/api/nope"));
+
+        assertThat(result.msg()).isEqualTo("接口不存在或未开启：/api/nope");
     }
 
     @Test

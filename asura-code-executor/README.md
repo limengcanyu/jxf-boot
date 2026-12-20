@@ -46,11 +46,16 @@ curl -s -X POST http://localhost:8170/api/java/execute/code \
 # {"code":200,"msg":"操作成功","data":{"success":true,"output":"HELLO-FROM-EXECUTOR\n","compileError":null,"elapsedMs":3181},...}
 ```
 
-四种失败各有各的返回，都带 `code` 与 `msg`：
+失败各有各的返回，都带 `code` 与 `msg`。**HTTP 状态码与 body code 成对**，客户端可以先看状态码分流：
 
 | 场景 | HTTP / body code | msg |
 | --- | --- | --- |
-| 接口未开启 | 404 / 404 | 接口不存在或未开启：api/java/execute/code |
+| 接口未开启 / 路径写错 | 404 / 404 | 接口不存在或未开启：/api/java/execute/code |
+| 缺 `javaCode` 参数 | 400 / 400 | 缺少必要参数：javaCode |
+| 方法写错（如 `PUT`） | 405 / 405 | 请求方法不支持，该接口支持：[POST] |
+| 上传接口未带 multipart | 400 / 400 | 上传请求不合法，需要 multipart/form-data：... |
+| multipart 里没有 `file` | 400 / 400 | 缺少必要参数：file |
+| 上传超限 | 413 / 413 | 上传文件超过大小限制 |
 | 语法错误 | 200 / 400 | 源码未通过校验：语法错误：(line 1,col 64) ... |
 | 命中黑名单 | 200 / 400 | 源码未通过校验：禁止调用 System.exit（实际出现：System.exit） |
 | `javac` 编译失败 | 200 / 400 | 编译失败，`data.compileError` 里是 javac 原文 |
@@ -134,8 +139,10 @@ mvn -B -pl asura-code-executor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTes
 mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **254/272 = 93.38%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
-未覆盖的 18 行全是"构造不出来"或"故意不测"的分支，见本节末尾。
+单元 75 条 + 集成 9 条，行覆盖 **263/281 = 93.59%**、分支 94/106
+（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。未覆盖的行落在
+`JavaSourceRunner` 的中断/读流异常与 `toolPath` 的"javac 不可执行"分支——要构造只能改机器环境，
+硬 mock 反而会测成假绿。
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
@@ -145,7 +152,7 @@ mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTest
 | `util/SystemUtilsTest` | 5 | 进程 ID 与 RuntimeMXBean 一致、JVM 参数、JDK 环境探测、系统信息字段完整 |
 | `config/CodeExecutorPropertiesTest` | 5 | 显式值保留、三类兜底 |
 | `controller/JavaCodeExecuteControllerTest` | 13 | 文本/文件两条入口的全部早退分支：空白源码、UTF-8 字节数与字符数的差别、校验拦截、编译失败与运行失败的文案区分、上传的空/非 `.java`/超限/读流失败 |
-| `exception/GlobalExceptionHandlerTest` | 7 | 业务码与 HTTP 状态码成对、404 未开启、兜底只回 requestId 且不外泄异常消息 |
+| `exception/GlobalExceptionHandlerTest` | 12 | 业务码与 HTTP 状态码成对；404 未开启（并补回前导斜杠）；缺参数 400、方法不支持 405、非 multipart 400、缺 part 400、超限 413；兜底只回 requestId 且不外泄异常消息 |
 | `dto/ResponseModelTest` | 4 | `ResultDTO` 三个工厂、requestId 唯一、`BusinessException` 三种构造 |
 | `AsuraCodeExecutorApplicationTest` | 5 | 启动类注解、`main` 委托给 `SpringApplication.run`、就绪日志的开关两态与端口取值 |
 
@@ -168,6 +175,11 @@ mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTest
 ## 8. 踩过的坑
 
 - **`@EventListener` 多写一个参数就启动失败**：`argument type mismatch`，见第 5 节。
+- **只有一个 `@ExceptionHandler(Exception.class)` 时，客户端错误全变 500**：真端口实测，缺 `javaCode`、`PUT` 打到 POST 接口、
+  非 multipart 打 `/upload`、multipart 里没带 `file`，四种都是 `code=500` + requestId，
+  运维翻日志才发现是调用方传错。现在 `MissingServletRequestParameterException` / `MissingServletRequestPartException` /
+  `MultipartException` / `HttpRequestMethodNotSupportedException` 各有 400、405 分支，兜底收窄成 `RuntimeException`。
+  **注意 `MaxUploadSizeExceededException` 是 `MultipartException` 的子类**，更具体的分支必须写在前面，否则 413 会被 400 顶掉。
 - **接口关掉后返回 500 而不是 404**：路径没有映射，Spring 抛 `NoResourceFoundException`，被兜底 `@ExceptionHandler(Exception.class)` 吞成 500。要单独接住它标 404——"未开启"不是服务器故障。
 - **兜底处理器回 `e.getMessage()`** 等于把类名、路径、SQL 送给外部。现在只回一个 `requestId`，堆栈留在日志。
 - **`IllegalArgumentException` 没标状态码**：body 里 `code=400`，HTTP 却是 200。现在 body code 与 HTTP 状态码成对出现。

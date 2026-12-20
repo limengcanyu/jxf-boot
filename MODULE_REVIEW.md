@@ -6486,6 +6486,41 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.73 asura-code-executor：缺参数/方法写错/上传格式不对全变 500（第二轮语义审计）
+
+**勘察结论**：11 个 main 文件，执行链路（校验 → 子进程 → 输出截断/超时）上一轮已收口，基线 71 条单测、
+行 254/272。这一轮起真端口 8170（`--spring.profiles.active=dev` 打开执行开关）逐条 curl，只看错误出口。
+
+**实测暴露的缺陷（改造前）**
+
+| 场景 | 改造前 | 问题 |
+| :--- | :--- | :--- |
+| `POST /code` 不带 `javaCode` | 500 + requestId | 缺必填 `@RequestParam` 是调用方错误，运维得翻日志才知道 |
+| `PUT /code` | 500 + requestId | 应是 405，且应告诉调用方支持 `[POST]` |
+| `POST /upload` 非 multipart | 500 + requestId | 抛的是 `MultipartException`（不是"缺参数"），直接被兜底吞成 500 |
+| `POST /upload` multipart 但没 `file` | 500 + requestId | 抛 `MissingServletRequestPartException`，同样落兜底 |
+| 未知路径的 404 文案 | `接口不存在或未开启：api/nope` | `getResourcePath()` 无前导斜杠，调用方会以为路径本来就这样 |
+
+**改动（1 处主代码 + 5 条单测）**
+
+1. `exception/GlobalExceptionHandler` 新增四条出口：`MissingServletRequestParameterException`→400（点名参数）、
+   `MissingServletRequestPartException`→400、`MultipartException`→400（提示需要 `multipart/form-data`）、
+   `HttpRequestMethodNotSupportedException`→405（带支持方法列表）；兜底从 `Exception` 收窄为 `RuntimeException`；
+   404 文案补回前导斜杠（已有斜杠时不重复拼）。
+
+**踩到的坑**
+
+- **`MaxUploadSizeExceededException` 是 `MultipartException` 的子类**，新加的 400 分支如果放在 413 前面，
+  上传超限会被报成"请求格式不对"。Spring 按"最具体"选 handler，前提是两条都注册——所以顺序不是问题，
+  但**只加父类、删子类**就会静默吃掉 413，测试里专门留了 413 那条回归。
+- 缺 `@RequestParam` 与"不是 multipart"是**两种不同异常**，只加其中一条以为覆盖了上传，实测仍 500；
+  这也是必须真端口 curl 而不能只看代码的原因。
+
+**结果**：单元 71 → 75（行 263/281、分支 94/106；缺口集中在 `JavaSourceRunner` 的中断/读流异常与
+`toolPath` 的"javac 不可执行"分支，属注入故障才能走到的防御代码），集成 9 条全绿。
+真端口复验：缺参数 400「缺少必要参数：javaCode」、`PUT` 405「支持：[POST]」、非 multipart 400、
+缺 part 400「缺少必要参数：file」、超限 413、未知路径 404 带前导斜杠、正常提交仍在约 4.5s 内编译执行返回输出。
+
 ### 4.6.72 asura-kafka：客户端错误被抬成 500、broker 停掉挂满 60 秒（第二轮语义审计）
 
 **勘察结论**：16 个 main 文件，topic 声明、死信转投、Streams 拓扑在上一轮已收口，基线 40 条单测、
