@@ -15,6 +15,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import java.math.BigDecimal;
 import java.util.List;
 import org.asura.mongodb.domain.Product;
+import org.asura.mongodb.exception.InsufficientStockException;
+import org.asura.mongodb.exception.ProductNotFoundException;
 import org.asura.mongodb.service.InventoryService;
 import org.asura.mongodb.service.ProductService;
 import org.junit.jupiter.api.DisplayName;
@@ -52,7 +54,7 @@ class ProductControllerTest {
     }
 
     @Test
-    @DisplayName("POST 创建：请求体映射成 Product，返回带 id 的文档")
+    @DisplayName("POST 创建：请求体映射成 Product，返回 201 与带 id 的文档")
     void createMapsJsonBody() throws Exception {
         when(productService.create(any(Product.class))).thenReturn(sample());
 
@@ -60,7 +62,7 @@ class ProductControllerTest {
                         .contentType("application/json")
                         .content("{\"name\":\"机械键盘\",\"category\":\"外设\",\"price\":599.00,"
                                 + "\"stock\":10,\"tags\":[\"hot\"]}"))
-                .andExpect(status().isOk())
+                .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").value("p-1"))
                 .andExpect(jsonPath("$.price").value(599.00));
 
@@ -159,13 +161,31 @@ class ProductControllerTest {
     }
 
     @Test
-    @DisplayName("转移失败（库存不足）原样抛出，不吞成 200")
-    void transferPropagatesFailure() {
-        doThrow(new IllegalStateException("库存不足: 1 < 3")).when(inventoryService).transfer("a", "b", 3);
+    @DisplayName("库存不足回 409 Conflict（整改前是 500 系统内部错误）")
+    void insufficientStockReturns409() throws Exception {
+        doThrow(new InsufficientStockException("a", 1, 3)).when(inventoryService).transfer("a", "b", 3);
 
-        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
-                        mockMvc.perform(post("/mongo/products/transfer")
-                                .param("fromId", "a").param("toId", "b").param("quantity", "3")))
-                .hasRootCauseInstanceOf(IllegalStateException.class);
+        mockMvc.perform(post("/mongo/products/transfer")
+                        .param("fromId", "a").param("toId", "b").param("quantity", "3"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.title").value("库存不足"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("可用 1，需要 3")));
     }
+
+    @Test
+    @DisplayName("源商品不存在回 404、数量非法回 400（整改前都是 500）")
+    void transferDistinguishesNotFoundAndBadRequest() throws Exception {
+        doThrow(new ProductNotFoundException("a", "源商品")).when(inventoryService).transfer("a", "b", 1);
+        mockMvc.perform(post("/mongo/products/transfer")
+                        .param("fromId", "a").param("toId", "b").param("quantity", "1"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.detail").value("源商品不存在: a"));
+
+        doThrow(new IllegalArgumentException("转移数量必须大于 0")).when(inventoryService).transfer("a", "b", 0);
+        mockMvc.perform(post("/mongo/products/transfer")
+                        .param("fromId", "a").param("toId", "b").param("quantity", "0"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("转移数量必须大于 0"));
+    }
+
 }

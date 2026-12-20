@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.asura.mongodb.domain.Product;
+import org.asura.mongodb.exception.ProductNotFoundException;
 import org.asura.mongodb.repository.ProductRepository;
 import org.bson.Document;
 import org.bson.types.Decimal128;
@@ -79,7 +80,7 @@ class ProductServiceTest {
         when(repository.findById("missing")).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.get("missing"))
-                .isInstanceOf(ProductService.ProductNotFoundException.class)
+                .isInstanceOf(ProductNotFoundException.class)
                 .hasMessageContaining("missing");
     }
 
@@ -233,5 +234,21 @@ class ProductServiceTest {
         assertThat(stats.get(1).avgPrice()).isEqualByComparingTo("1899.0");
         assertThat(stats.get(2).avgPrice()).isEqualByComparingTo("0");
         assertThat(stats.get(3).avgPrice()).isEqualByComparingTo("59.90");
+    }
+
+    @Test
+    @DisplayName("create 拒绝空名称：name 是 @Indexed 字段，落 null 会得到搜不到的脏文档")
+    void createRejectsBlankName() {
+        Product noName = new Product(null, "外设", new BigDecimal("1.00"), 1, List.of());
+        assertThatThrownBy(() -> service.create(noName))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("名称");
+
+        Product blankName = new Product("   ", "外设", new BigDecimal("1.00"), 1, List.of());
+        assertThatThrownBy(() -> service.create(blankName))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("名称");
+
+        org.mockito.Mockito.verify(repository, org.mockito.Mockito.never()).save(any(Product.class));
     }
 }

@@ -12,6 +12,8 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
 import org.asura.mongodb.domain.Product;
+import org.asura.mongodb.exception.InsufficientStockException;
+import org.asura.mongodb.exception.ProductNotFoundException;
 import org.asura.mongodb.repository.ProductRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -72,12 +74,12 @@ class InventoryServiceTest {
     }
 
     @Test
-    @DisplayName("源商品不存在 → IllegalStateException，不写任何文档")
+    @DisplayName("源商品不存在 → ProductNotFoundException（404 语义），不写任何文档")
     void rejectsMissingSource() {
         when(repository.findById("a")).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.transfer("a", "b", 1))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(ProductNotFoundException.class)
                 .hasMessageContaining("源商品不存在");
 
         verify(repository, never()).save(any());
@@ -89,7 +91,7 @@ class InventoryServiceTest {
         when(repository.findById("a")).thenReturn(Optional.of(product("a", 2)));
 
         assertThatThrownBy(() -> service.transfer("a", "b", 5))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(InsufficientStockException.class)
                 .hasMessageContaining("库存不足")
                 .hasMessageContaining("2");
 
@@ -97,13 +99,13 @@ class InventoryServiceTest {
     }
 
     @Test
-    @DisplayName("目标不存在 → 抛异常（源已扣减，靠事务回滚；单测确认此时确实已经 save 过一次）")
+    @DisplayName("目标不存在 → ProductNotFoundException（源已扣减，靠事务回滚；单测确认此时确实已经 save 过一次）")
     void targetMissingAfterSourceDeducted() {
         when(repository.findById("a")).thenReturn(Optional.of(product("a", 10)));
         when(repository.findById("b")).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.transfer("a", "b", 3))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(ProductNotFoundException.class)
                 .hasMessageContaining("目标商品不存在");
 
         ArgumentCaptor<Product> saved = ArgumentCaptor.forClass(Product.class);

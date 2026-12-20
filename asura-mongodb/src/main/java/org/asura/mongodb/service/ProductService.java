@@ -1,6 +1,7 @@
 package org.asura.mongodb.service;
 
 import org.asura.mongodb.domain.Product;
+import org.asura.mongodb.exception.ProductNotFoundException;
 import org.asura.mongodb.repository.ProductRepository;
 import org.bson.Document;
 import org.bson.types.Decimal128;
@@ -10,9 +11,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.aggregation.Aggregation;
 import org.springframework.data.mongodb.core.aggregation.AggregationResults;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.bind.annotation.ResponseStatus;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -42,6 +41,10 @@ public class ProductService {
      * （负数永远小于任何转移量，但也不会抛错，业务上等于凭空造货）。</p>
      */
     public Product create(Product product) {
+        // 名称是 @Indexed 字段，允许落 null 会得到一个"搜不到、也没法按名字补"的脏文档
+        if (product.getName() == null || product.getName().isBlank()) {
+            throw new IllegalArgumentException("商品名称不能为空");
+        }
         if (product.getPrice() == null || product.getPrice().signum() <= 0) {
             throw new IllegalArgumentException("价格必须大于 0");
         }
@@ -118,12 +121,5 @@ public class ProductService {
     }
 
     public record CategoryStats(String category, long productCount, long totalStock, BigDecimal avgPrice) {
-    }
-
-    @ResponseStatus(HttpStatus.NOT_FOUND)
-    public static class ProductNotFoundException extends RuntimeException {
-        public ProductNotFoundException(String id) {
-            super("商品不存在: " + id);
-        }
     }
 }

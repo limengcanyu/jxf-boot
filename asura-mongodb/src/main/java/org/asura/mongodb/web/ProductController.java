@@ -4,12 +4,14 @@ import org.asura.mongodb.domain.Product;
 import org.asura.mongodb.service.InventoryService;
 import org.asura.mongodb.service.ProductService;
 import org.springframework.data.domain.Page;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
@@ -28,7 +30,9 @@ public class ProductController {
         this.inventoryService = inventoryService;
     }
 
+    /** 创建成功是 201（资源由服务端生成 id），原来回 200。 */
     @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
     public Product create(@RequestBody Product product) {
         return productService.create(product);
     }

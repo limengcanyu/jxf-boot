@@ -12,8 +12,11 @@ spring:
       # 不打开的话 @Indexed / @CompoundIndex 全是废注解：能编译、能启动、查询照样全表扫。
       auto-index-creation: true
 
-server:
-  port: 8093
+  mvc:
+    # 统一错误结构：框架自己产生的 400/404 与 ApiExceptionHandler 的 4xx/5xx 都是 ProblemDetail（RFC 9457）
+    # 关着的话同一次会话里会看到两种错误格式（{timestamp,status,error,path} 与 problem+json），前端得写两套解析
+    problemdetails:
+      enabled: true
 
 logging:
   level:

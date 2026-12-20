@@ -6444,6 +6444,48 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 换成 `SimpleClientHttpRequestFactory`（请求体先缓冲、带定长 `Content-Length`）才稳定读到 413。
 这个 IT 第一次跑还暴露了主代码的 `-1 字节`提示，改完才绿——测试和实现互相纠错的那类情况。
 
+### 4.6.70 asura-mongodb：状态码全错（第四轮语义审计）
+
+**勘察结论**：12 个 main 文件、503 行，结构、索引、Decimal128、事务四块前两轮已经收口，
+基线 44 条单测、行 127/127 全 100%，静态看没有可挑的地方。这一轮换打法：起真实 `mongo:7` 单节点副本集
+（宿主 27027）+ 真端口 8093 逐条 curl，只看"HTTP 通了但业务结果错"。
+
+**实测暴露的缺陷（改造前）**
+
+| 场景 | 改造前 | 问题 |
+| :--- | :--- | :--- |
+| 价格 0 / 负库存 / 数量 0 / 源=目标 | 500 | 参数错误报成服务端故障 |
+| 转移源不存在 / 目标不存在 | 500 | 应为 404 |
+| 库存不足 | 500 | 应为 409（状态冲突，不是故障） |
+| 12 并发各转移 1 件 | 3×200 + 9×500 | `@Version` 冲突被当未知异常，客户端重试放大压力 |
+| 缺 `price` | 500 | 缺字段应为 400 |
+| 缺 `name` | 200，落库 `name: null` | 脏文档，列表页会出空白条目 |
+| `POST /products` | 200 | 创建语义应为 201 |
+
+**改动（5 处主代码 + 8 条单测）**
+
+1. 新建 `exception/ProductNotFoundException`（`@ResponseStatus(NOT_FOUND)`，带 `role` 构造区分"源/目标"），
+   取代 `ProductService` 里的内嵌静态类——内嵌类没有状态码，异常只有类型信息、没有语义。
+2. 新建 `exception/InsufficientStockException`（`@ResponseStatus(CONFLICT)`），detail 带"可用 a / 需要 b"，
+   调用方能直接展示。`InventoryService` 的 `IllegalStateException` 全替换（源/目标不存在 → 404，库存不足 → 409）。
+3. 新建 `web/ApiExceptionHandler`（`@RestControllerAdvice`，统一 `ProblemDetail`）：
+   404 商品不存在、409 库存不足、409 乐观锁、409 库存溢出、400 参数不合法、500 兜底（detail 固定「请稍后重试」，堆栈只进日志）。
+4. `ProductController.create` 加 `@ResponseStatus(CREATED)`；`ProductService.create` 补"名称不能为空"。
+5. `application.yml` 加 `spring.mvc.problemdetails.enabled: true`（`ProblemDetail` 自动转换的前提）。
+
+**踩到的坑**
+
+- 413 枚举改名那类问题这次换了形态：`ProblemDetail` 不加 `problemdetails.enabled` 照样返回，只是多几个字段没人用；
+  真正致命的是**同一份 yml 写两个根级 `spring:` 块**——后写的整体覆盖前一个，`mongodb.uri` 静默消失，表现成连默认 27017 超时。
+- IT 阶段 `org.asura.test.container.ContainerBaseStartupIT` 失败（75.57s）：它要 `rabbitmq:4-management` 等镜像，
+  离线环境没缓存，`ContainerSupport` 兜底把启动异常吞掉、断言"容器字段不为 null"就炸。与本模块无关，
+  只跑本模块 IT 用 `-pl asura-mongodb`（不带 `-am`）即可，16 条全绿。
+
+**结果**：单元 44 → 52（行 150/150、分支 34/34、方法 62/62、类 12/12，指令 644/644，全 100%），
+新增 `ApiExceptionHandlerTest` 6 条覆盖全部出口，`ProductControllerTest` 补"创建 201""库存不足 409 与参数错误 400 区分"。
+集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
+12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

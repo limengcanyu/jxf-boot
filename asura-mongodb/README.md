@@ -41,6 +41,17 @@ mvn -pl asura-mongodb -am spring-boot:run
 | 聚合统计 | `curl localhost:8093/mongo/products/stats` |
 | 库存转移 | `curl -X POST "localhost:8093/mongo/products/transfer?fromId=&toId=&quantity=5"` |
 
+创建成功返回 **201** 与带 `id` 的文档；出错统一返回 `application/problem+json`（RFC 9457）：
+
+| 情况 | 状态码 | `title` |
+| :--- | :--- | :--- |
+| 商品不存在（含转移的源/目标） | 404 | 商品不存在 |
+| 库存不足 | 409 | 库存不足 |
+| 并发改同一文档撞乐观锁 | 409 | 并发更新冲突 |
+| 库存相加溢出 | 409 | 库存溢出 |
+| 参数不合法（价格 ≤ 0、数量 ≤ 0、名称为空、源=目标） | 400 | 参数不合法 |
+| 其他未知异常 | 500 | 服务内部错误（detail 固定「请稍后重试」，堆栈只进日志） |
+
 ## 4. 关键设计说明
 
 **Boot 4 改了配置前缀，但只改了一半**：连接参数（`uri`、`host`、`port`）从
@@ -87,20 +98,41 @@ mvn -pl asura-mongodb -am spring-boot:run
 **聚合用 `MongoTemplate` 拼**，不要硬塞进 Repository 方法名；`$avg` 对 Decimal128 返回 Decimal128，
 对 Double 返回 Double，结果解析要兼容两种类型。
 
+**业务错误必须有非 5xx 的出口**。`@ResponseStatus` 只对直接抛到 DispatcherServlet 的异常生效；
+本模块把“商品不存在 / 库存不足”做成带 `@ResponseStatus` 的领域异常（404/409），
+`OptimisticLockingFailureException`、`ArithmeticException`、`IllegalArgumentException` 交给
+`web/ApiExceptionHandler`（`@RestControllerAdvice`）映射成 409/409/400，最后才兜底 500。
+没有这层时这些错误全落 `Exception` 兜底回 500，客户端会当成“服务挂了”去重试，而不是“我传错了”。
+
+**乐观锁冲突是 409 而不是 500**。`@Version` 冲突在库存场景里是正常的并发结果（重读即可重试），
+映射成 500 会让上游熔断/告警；本模块返回 409 + 「请读取最新数据后重试」。
+
+**`problemdetails.enabled` 与 `spring:` 块只能有一份**。`spring.mvc.problemdetails.enabled: true`
+是 `ProblemDetail` 被自动 `toProblemDetail()` 的前提；注意同一份 `application.yml` 里出现两个根级
+`spring:` 键时 YAML 后写的会整体覆盖前一个，`mongodb.uri` 会静默丢失（表现为连默认 27017 超时）。
+
+**名称为空要在 service 拦**。`name` 不加 `@NotBlank` 也能存进去，结果是 `name: null` 的脏文档，
+`findByCategory` 能查出来、按名称展示时却空白；`Product` 是可变 POJO，校验只能放 service。
+
 ## 5. 测试
 
 ```bash
 mvn -pl asura-mongodb -am verify -Pintegration
 ```
 
-44 条单元测试（行覆盖 127/127 = 100%，分支 30/30，方法 51/51）：
+> 只跑本模块的容器 IT 时用 `mvn -pl asura-mongodb -Dtest='*IT' -DskipITs=false verify -Pintegration`。
+> 带 `-am` 会连 `asura-test` 自己的 `ContainerBaseStartupIT` 一起跑，它要 `rabbitmq:4-management`
+> 等镜像，本机没缓存（离线）时会卡 75 秒后失败，与本模块无关。
+
+52 条单元测试（行覆盖 150/150 = 100%，分支 34/34，方法 62/62，指令 644/644）：
 
 | 测试类 | 条数 | 钉住什么 |
 | :--- | ---: | :--- |
 | `ProductTest` | 3 | 构造器自动填 `createdAt`；`version` 必须是 `Long` 而非 `long`（新建时为 `null`） |
-| `ProductServiceTest` | 13 | 四个查询分支（含"只有 minPrice"）、`page/size` 夹取、`create` 拒空价/零价/负库存、`$avg` 的 Decimal128/Double/BigDecimal/`null` 四形态 |
-| `InventoryServiceTest` | 8 | 非法数量/源目标相同/源不存在/库存不足/相加溢出都在第一次写之前拦下；目标不存在时确认已扣减（靠事务回滚） |
-| `ProductControllerTest` | 10 | 路由与参数绑定；`minPrice=abc` 必须 400；转移失败不吞成 200 |
+| `ProductServiceTest` | 14 | 四个查询分支（含"只有 minPrice"）、`page/size` 夹取、`create` 拒空价/零价/负库存/**空名称**、`$avg` 的 Decimal128/Double/BigDecimal/`null` 四形态 |
+| `InventoryServiceTest` | 8 | 非法数量/源目标相同/源不存在/库存不足/相加溢出都在第一次写之前拦下；目标不存在时确认已扣减（靠事务回滚）；抛的是 404/409 的领域异常 |
+| `ProductControllerTest` | 12 | 路由与参数绑定；`minPrice=abc` 必须 400；创建回 201；库存不足 409 与参数错误 400 区分 |
+| `ApiExceptionHandlerTest` | 6 | 404/409/409/409/400/500 六条出口各一条，且 500 不漏异常原文 |
 | `Decimal128ConverterTest` | 4 | 金额往返不丢精度（`0.10` 不能变成 `0.100000000000000005`），标度保留 |
 | `MongoConfigTest` | 4 | 直接看 `MappingMongoConverter` 写出的 BSON：无 `_class`、价格是 Decimal128、`Instant` 落成 `Date`；读回无损 |
 | `AsuraMongodbApplicationTest` | 2 | `@EnableTransactionManagement` 没被删（删了 `@Transactional` 静默失效） |
@@ -111,7 +143,7 @@ mvn -pl asura-mongodb -am verify -Pintegration
 - `ProductIndexIT`：**直接问库要索引列表**——`name` 单字段索引存在、`idx_category_price` 的两列顺序与方向正确
   （这条只能靠真库验证，单测里 `MongoMappingContext` 是手搭的，永远"看起来正常"）
 - `ProductStatsIT`：按分类聚合（数量/库存/均价）、空集合、404 语义
-- `InventoryTransactionIT`：转移成功、目标不存在整体回滚、库存不足不产生写入
+- `InventoryTransactionIT`：转移成功、目标不存在整体回滚、库存不足不产生写入、**抛 409 而不是 500**
 - `MongoConversionIT`：无 `_class`、金额是 Decimal128、版本号自增
 
 ## 6. 上生产前请自查
@@ -123,3 +155,18 @@ mvn -pl asura-mongodb -am verify -Pintegration
 - 文档大小控制在 16MB 以内；无界数组（如日志列表）要拆分集合。
 - 事务尽量短，且只包裹必要的写操作。
 - 连接串、账号密码走环境变量，不要写进配置文件。
+
+## 7. 实测记录（真实 mongo:7 单节点副本集，端口 8093）
+
+| 场景 | 改造前 | 改造后 |
+| :--- | :--- | :--- |
+| 价格 0 / 负库存 / 数量 0 / 源=目标 | 500 | 400 |
+| 转移源不存在 / 目标不存在 | 500 | 404 |
+| 库存不足 | 500 | 409 |
+| 12 并发各转移 1 件 | 3×200 + 9×500 | 成功若干 + 冲突全部 409，数据守恒 |
+| 缺 `price` | 500 | 400 |
+| 缺 `name` | 200 且落库 `name: null` | 400 |
+| `POST` 创建 | 200 | 201 |
+
+探针容器（用完即删）：`mongo:7 --replSet rs0`，`rs.initiate` 的 member host 必须写**容器内 hostname**，
+填 `127.0.0.1:27027` 或容器名都会报 `No host described in new configuration ... maps to this node`。

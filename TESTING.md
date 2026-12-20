@@ -707,7 +707,7 @@
   主代码两处改动都是删不可达分支：`VectorStoreServiceImpl.normalize()` 的 `cleaned.isEmpty()` 三元、
   `AgentServiceImpl.extractExpression()` 的 `length() <= 1` 判断（正则最短匹配就是 `1+1`）、
   `ResilientStore.fallback()` 的 `type == REDIS` 复检（调用点只在 `catch` 里，进 catch 时必然是 REDIS）。
-- `asura-mongodb`：已整改完成（第二轮，1.3.0），44 条单元（本轮 +5，行覆盖 127/127 = 100%，分支 30/30，方法 51/51）+ 16 条集成（Testcontainers `mongo:7` **单节点副本集**）。
+- `asura-mongodb`：已整改完成（第三轮，1.4.0），52 条单元（本轮 +8，行覆盖 150/150 = 100%，分支 34/34，方法 62/62，指令 644/644）+ 16 条集成（Testcontainers `mongo:7` **单节点副本集**）。
   可作**"存储形态怎么测"**的参考样例：金额是不是 Decimal128、有没有多写 `_class`，用仓储查回来永远是"对的"，
   必须查原始 BSON（`mongoTemplate.getCollection("product").find().first()`）或者直接拿 `MappingMongoConverter.write(product, new Document())` 看产出。
   关键点：①自己 new `MongoMappingContext` 必须补 `setSimpleTypeHolder(conversions.getSimpleTypeHolder())`，
@@ -723,6 +723,16 @@
   ⑥聚合的集合名要从实体推导（`aggregate(agg, Product.class, Document.class)`），硬编码 `"product"` 在改
   `@Document(collection)` 后只会静默返回空；⑦库存转移补三条边界：源=目标拒绝、`Math.addExact` 防溢出
   （负库存会让"库存不足"检查永久失效）、新建时拒绝负库存与非正价格。
+  第三轮补的是**"HTTP 能通、状态码全错"**这一类，只能在真实端口上逐条 curl 才看得见：⑧价格 0、负库存、数量 0、源=目标、
+  转移源/目标不存在、库存不足这 7 条业务错误**全部回 500**（Spring 默认 `{timestamp,status,error,path}` 体），
+  客户端会把"我传错了"当成"服务挂了"去重试——改成两个带 `@ResponseStatus` 的领域异常（404/409）
+  加一个 `@RestControllerAdvice`（`ApiExceptionHandler`）出口，单测按"每个 handler 一条"补齐，
+  其中 500 兜底必须断言 detail 里**不含**异常原文；⑨12 并发各转移 1 件时有 9 个回 500 但数据是对的
+  （总量守恒、版本号自增）——`@Version` 冲突是正常并发结果，映射成 **409 + 提示重读重试**，
+  这条只有真并发压得出来，`@Transactional` 单测里永远是单线程；⑩创建接口回 200（应为 201）、
+  缺 `name` 能落成 `name: null` 的脏文档（`Product` 是可变 POJO，校验只能放 service），各补一条。
+  yml 还有一个坑：`spring.mvc.problemdetails.enabled` 必须并进**同一个** `spring:` 块，写第二个根级 `spring:`
+  会把 `mongodb.uri` 整块覆盖掉，表现为连默认 27017 超时。
 - `asura-redisson`：已整改完成（第二轮，1.3.0），86 条单元（本轮 +9，行覆盖 259/259 = 100%，分支 82/82，方法 83/83）+ 15 条集成（Testcontainers `redis:7-alpine`）。
   第一轮的三条仍是根基：①`RedissonConfigTest` 直接验"`Instant` 写成 ISO 字符串、能往返、未知字段不炸"——`new JsonJacksonCodec()` 内部是裸 ObjectMapper，
   没装 `JavaTimeModule` 时错误出现在反序列化那一刻，离现场很远；②切面的 key 为空/为 `null` 都要退化成 `类名#方法名`，
