@@ -61,6 +61,10 @@ curl -s -F "file=@/tmp/upload_ok.xlsx" http://localhost:8173/api/excel/uploadAnd
 | 数字列写了非数字 | 400 | Excel 第2行 [序号] 列：字段 serialNumber 的值 [abc] 不是合法的数字 |
 | 表头为空但列里有数据 | 400 | Excel 第2行 第5列：表头为空但这一格有数据 [xx]，请补上表头或删掉该列 |
 | 文件超过 32MB | 413 | 上传文件超过大小限制 |
+| 调用导入接口但没带 multipart | 400 | 上传请求不合法，需要 multipart/form-data：... |
+| multipart 里没有 `file` 字段 | 400 | 缺少必要参数：file |
+| 方法写错（如 `PUT`） | 405 | 请求方法不支持，该接口支持：[POST] |
+| 路径写错 | 404 | 接口不存在：/api/excel/nope |
 
 ```bash
 curl -D - -o /tmp/export.xlsx http://localhost:8173/export/export-excel
@@ -184,8 +188,8 @@ mvn -B -pl asura-fastexcel -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=f
 mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # + 12 条集成
 ```
 
-纯单元行覆盖 **452/457 = 98.9%**、分支 **133/138 = 96.4%**（jacoco 只看 `src/main`）：剩的 5 行是
-不可达分支，见下方说明。本模块不依赖任何容器。
+纯单元 84 条 + 集成 12 条，行覆盖 **459/464 = 98.9%**、分支 **135/140 = 96.4%**（jacoco 只看 `src/main`）：
+剩的 5 行是不可达分支，见下方说明。本模块不依赖任何容器。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
@@ -195,7 +199,7 @@ mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fa
 | `ExcelImportServiceTest` | 4 | 两个模板读真 xlsx（现场造字节流）、行号、空单元格、缺固定列、取流失败 |
 | `ExcelColumnVoContractTest` | 6 | 四张映射表互逆、字段名都落在索引键集里、getter/setter 往返 |
 | `ExportControllerTest` | 4 | xlsx 正式 MIME、`filename` + `filename*` 双写、两个 sheet 读回、取流/写入失败的分支 |
-| `GlobalExceptionHandlerTest` | 8 | 400/413/404/500 与 `@ResponseStatus` 成对、**`ExcelAnalysisException` → 400、被包一层的自家异常原样透出、POI 的英文内部消息一律替换成固定文案**、兜底不回显内部消息 |
+| `GlobalExceptionHandlerTest` | 12 | 400/413/404/500 与 `@ResponseStatus` 成对、**`ExcelAnalysisException` → 400、被包一层的自家异常原样透出、POI 的英文内部消息一律替换成固定文案**、兜底不回显内部消息、非 multipart/缺 part/方法写错分别落 400/400/405、404 文案补前导斜杠 |
 | `GenericExcelDataValidatorTest` | 7 | 干净数据放过、单/多字段缺失、动态列必填、错误行数上限、行号顺序、无错不抛 |
 | `FastExcelPropertiesTest` | 3 | 显式值保留、非正数兜底默认 |
 | `SampleDataTest` | 2 | 导出演示的 2+2 行与 biw001~biw004 动态列 |
@@ -228,3 +232,8 @@ mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fa
 - **`annotationProcessorPaths` 是整份覆盖**：父 POM 已声明该列表（只含 lombok），子模块要加 `spring-boot-configuration-processor` 时必须把 lombok 也再写一遍，否则 `@Slf4j` 全没了。
 - **`@Valid` 加在没有 `@RequestBody` 的参数上是空的**：`ExportController` 原来有 `@Valid DynamicFieldObjectPageReqVO pageReqVO`，方法体里一次都没用过，Spring 也不会去校验它。
 - **失败时把 `e.getMessage()` 返回给调用方**等于泄漏类名、路径、SQL。兜底处理器现在只回固定文案，堆栈留日志。
+- **`MultipartException` 与"缺 `file` 参数"是两种异常**：拿 `curl -X POST` 直接打导入接口抛的是前者
+  （`Current request is not a multipart request`），multipart 里没带 `file` 抛的是
+  `MissingServletRequestPartException`。整改前两者都掉进兜底回 500「服务器内部错误」，
+  现在各有一条 400 分支；而 `MaxUploadSizeExceededException` 是 `MultipartException` 的子类，
+  413 那条必须一并保住（测试里有回归）。

@@ -3,10 +3,13 @@ package org.asura.fastexcel.exception;
 import cn.idev.excel.exception.ExcelAnalysisException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.Map;
@@ -84,17 +87,52 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * 不是 multipart 请求却调了导入接口（例如拿 `curl -X POST` 直接打）。
+     *
+     * <p>这类请求抛的是 {@link MultipartException} 而不是"少传了 file"，会掉进兜底变 500；
+     * {@link MaxUploadSizeExceededException} 是它的子类，上面那条更具体的分支先生效。</p>
+     */
+    @ExceptionHandler(MultipartException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Map<String, Object> handleNotMultipart(MultipartException e) {
+        log.warn("导入请求不合法：{}", e.getMessage());
+        return Map.of("code", 400, "msg", "上传请求不合法，需要 multipart/form-data：" + e.getMessage());
+    }
+
+    /** multipart 请求里少了 `file` 字段。 */
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Map<String, Object> handleMissingPart(MissingServletRequestPartException e) {
+        log.warn("缺少上传字段：{}", e.getRequestPartName());
+        return Map.of("code", 400, "msg", "缺少必要参数：" + e.getRequestPartName());
+    }
+
+    /** 方法写错：回 405 并列出支持的方法，不要报成服务故障。 */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    @ResponseStatus(HttpStatus.METHOD_NOT_ALLOWED)
+    public Map<String, Object> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
+        log.warn("请求方法不支持：{}", e.getMessage());
+        return Map.of("code", 405, "msg", "请求方法不支持，该接口支持：" + e.getSupportedHttpMethods());
+    }
+
+    /**
      * 路径不存在。不单独接住就会掉进兜底变 500——"接口写错了"不是服务器故障。
      */
     @ExceptionHandler(NoResourceFoundException.class)
     @ResponseStatus(HttpStatus.NOT_FOUND)
     public Map<String, Object> handleNotFound(NoResourceFoundException e) {
-        return Map.of("code", 404, "msg", "接口不存在：" + e.getResourcePath());
+        // getResourcePath() 不带前导斜杠（api/excel/xxx），补回来免得调用方以为路径本来就这样
+        String path = e.getResourcePath();
+        return Map.of("code", 404, "msg", "接口不存在：" + (path.startsWith("/") ? path : "/" + path));
     }
 
-    @ExceptionHandler(Exception.class)
+    /**
+     * 兜底：只回固定文案。收窄到 {@link RuntimeException}——Spring 的 404/405
+     * 继承 {@code ServletException}，不该被遮成"服务器内部错误"。
+     */
+    @ExceptionHandler(RuntimeException.class)
     @ResponseStatus(HttpStatus.INTERNAL_SERVER_ERROR)
-    public Map<String, Object> handleUnexpected(Exception e) {
+    public Map<String, Object> handleUnexpected(RuntimeException e) {
         log.error("未预期的异常", e);
         return Map.of("code", 500, "msg", "服务器内部错误，请查看服务端日志");
     }

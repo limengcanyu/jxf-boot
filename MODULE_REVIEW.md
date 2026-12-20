@@ -6486,6 +6486,37 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.74 asura-fastexcel：上传请求格式不对全变 500（第三轮语义审计）
+
+**勘察结论**：21 个 main 文件，前两轮已收口"文件坏/格错/POI 英文消息外泄"等语义，基线 80 条单测、
+行 452/457。这一轮起真端口 8173，只看**上传请求本身**的错误出口。
+
+**实测暴露的缺陷（改造前）**
+
+| 场景 | 改造前 | 问题 |
+| :--- | :--- | :--- |
+| 非 multipart 调 `/uploadAndParseExcel` | 500「服务器内部错误」 | 抛 `MultipartException`，掉进兜底 |
+| multipart 里没有 `file` | 500 同上 | 抛 `MissingServletRequestPartException`，同样掉兜底 |
+| `PUT /uploadAndParseExcel` | 500 同上 | 应是 405 并列出 `[POST]` |
+| 未知路径 404 文案 | `接口不存在：api/nope` | `getResourcePath()` 无前导斜杠 |
+
+**改动（1 处主代码 + 4 条单测）**
+
+1. `exception/GlobalExceptionHandler` 新增三条出口：`MultipartException`→400、`MissingServletRequestPartException`→400、
+   `HttpRequestMethodNotSupportedException`→405；兜底从 `Exception` 收窄为 `RuntimeException`；
+   404 文案补回前导斜杠。413（`MaxUploadSizeExceededException`）那条保留并与新 400 一起注册。
+
+**踩到的坑**
+
+- 与 `asura-code-executor` 同一类坑：**"不是 multipart"和"缺某个 part"是两种异常**，只加一条以为覆盖了上传，
+  实测另一条仍是 500。两个模块连续踩到，说明这是通用缺陷，已在两处都写好注释。
+- 这轮"导出 404"是探针自己写错 URL（控制器映射是 `/export/export-excel`，没有 `/api/excel` 前缀），
+  README 里本来就写对了；记一笔避免后人再误判成缺陷。
+
+**结果**：单元 80 → 84（行 459/464、分支 135/140；剩 5 行是不可达防御分支），集成 12 条全绿（`ExcelImportIT` 9 + `ExportIT` 3）。
+真端口复验：非 multipart 400、缺 part 400「缺少必要参数：file」、`PUT` 405「支持：[POST]」、
+非 Excel 文件仍 400 且点名文件名、未知路径 404 带前导斜杠、导出 4290 字节合法 OOXML。
+
 ### 4.6.73 asura-code-executor：缺参数/方法写错/上传格式不对全变 500（第二轮语义审计）
 
 **勘察结论**：11 个 main 文件，执行链路（校验 → 子进程 → 输出截断/超时）上一轮已收口，基线 71 条单测、

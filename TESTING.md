@@ -332,8 +332,11 @@
   覆盖 4 行防御代码换来偶发红灯不划算。另一条值得保留的单测手法：`main` 里那个 JRE 兜底分支会执行
   `System.exit(1)`，不能测；能测的是另一半——用 `mockStatic(SpringApplication.class)` 钉住
   "探到 JDK 之后确实调了 `SpringApplication.run(主类, args)`"，然后断言传进去的参数和类都对。
-- `asura-fastexcel`：已整改完成（第二轮，1.3.0），80 条纯单元（行覆盖 452/457 = 98.9%、分支 133/138 = 96.4%，
-  剩 5 行是不可达防御分支）+ 12 条集成（`ExcelImportIT` 9 + `ExportIT` 3）。第二轮补的是**"文件坏/格错"时的语义**：
+- `asura-fastexcel`：已整改完成（第三轮，1.4.0），**84 条纯单元**（行覆盖 459/464 = 98.9%、分支 135/140 = 96.4%，
+  剩 5 行是不可达防御分支）+ 12 条集成（`ExcelImportIT` 9 + `ExportIT` 3）。第三轮补的是**上传请求本身的错误语义**：
+  真端口实测"非 multipart 调导入接口""multipart 里没带 file""PUT 打到 POST 接口"三种都是 500，
+  现在分别落 400/400/405；注意 `MultipartException` 与 `MissingServletRequestPartException` 是两种异常，
+  而 `MaxUploadSizeExceededException` 是 `MultipartException` 的子类，413 那条不能丢。第二轮补的是**"文件坏/格错"时的语义**：
   ①截断/损坏的 xlsx 原来落进兜底变 500「服务器内部错误」，现在 `ExcelAnalysisException` 单独接住 → 400；
   ②`Long.parseLong("1.0")` 抛的 `NumberFormatException` 被当成"给用户看的消息"原样回显
   （`For input string: "1.0"`），既不说哪一格又泄露 JDK 措辞——现在按 `BigDecimal` 解析，

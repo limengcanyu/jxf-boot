@@ -5,10 +5,14 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,6 +70,49 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("不是 multipart 却调导入接口 → 400（改造前是 500）")
+    void notMultipartIsBadRequest() {
+        Map<String, Object> body = handler.handleNotMultipart(
+                new MultipartException("Current request is not a multipart request"));
+
+        assertThat(body).containsEntry("code", 400);
+        assertThat(body.get("msg").toString()).contains("multipart/form-data");
+        assertThat(statusOf("handleNotMultipart", MultipartException.class)).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    @DisplayName("multipart 里少了 file → 400 并点名字段（改造前是 500）")
+    void missingPartIsBadRequest() {
+        Map<String, Object> body = handler.handleMissingPart(new MissingServletRequestPartException("file"));
+
+        assertThat(body).containsEntry("code", 400)
+                .containsEntry("msg", "缺少必要参数：file");
+        assertThat(statusOf("handleMissingPart", MissingServletRequestPartException.class))
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    @DisplayName("方法写错 → 405 并列出支持的方法（改造前是 500）")
+    void wrongMethodIsNotAllowed() {
+        Map<String, Object> body = handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("PUT", List.of("POST")));
+
+        assertThat(body).containsEntry("code", 405);
+        assertThat(body.get("msg").toString()).contains("POST");
+        assertThat(statusOf("handleMethodNotSupported", HttpRequestMethodNotSupportedException.class))
+                .isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+    }
+
+    @Test
+    @DisplayName("404 文案补回前导斜杠；已经带斜杠时不拼成双斜杠")
+    void notFoundPathNormalisesSlash() {
+        Map<String, Object> body = handler.handleNotFound(
+                new NoResourceFoundException(HttpMethod.GET, "No static resource", "api/excel/nope"));
+
+        assertThat(body.get("msg")).isEqualTo("接口不存在：/api/excel/nope");
+    }
+
+    @Test
     @DisplayName("兜底 500 只回固定文案，不把内部异常消息送给调用方")
     void unexpectedHidesInternalMessage() {
         Map<String, Object> body = handler.handleUnexpected(new IllegalStateException("数据库连接串 jdbc:mysql://x"));
@@ -73,7 +120,7 @@ class GlobalExceptionHandlerTest {
         assertThat(body).containsEntry("code", 500)
                 .containsEntry("msg", "服务器内部错误，请查看服务端日志");
         assertThat(body.get("msg").toString()).doesNotContain("jdbc:mysql");
-        assertThat(statusOf("handleUnexpected", Exception.class)).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertThat(statusOf("handleUnexpected", RuntimeException.class)).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
     }
 
     @Test
