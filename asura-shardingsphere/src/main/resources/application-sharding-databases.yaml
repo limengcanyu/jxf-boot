@@ -4,13 +4,13 @@ asura:
     rule-set: sharding-databases
     data-sources:
       ds_0:
-        url: ${DB_SS_DBS_0_URL:jdbc:mysql://127.0.0.1:3306/asura_ss_dbs_0?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+        url: ${DB_SS_DBS_0_URL:jdbc:mysql://127.0.0.1:3306/asura_ss_dbs_0?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=LOCAL}
         driver-class-name: com.mysql.cj.jdbc.Driver
         username: ${DB_USERNAME:root}
         password: ${DB_PASSWORD:PassW0rd321}
         validation-query: SELECT 1
       ds_1:
-        url: ${DB_SS_DBS_1_URL:jdbc:mysql://127.0.0.1:3306/asura_ss_dbs_1?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+        url: ${DB_SS_DBS_1_URL:jdbc:mysql://127.0.0.1:3306/asura_ss_dbs_1?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=LOCAL}
         driver-class-name: com.mysql.cj.jdbc.Driver
         username: ${DB_USERNAME:root}
         password: ${DB_PASSWORD:PassW0rd321}

@@ -5922,6 +5922,56 @@ IT 首跑 22 条全 Error：堆栈是 `ConnectException: Connection refused`，�
 `label=org.testcontainers=true` 的残留容器后重跑，22 条全绿。结论：**跑 IT 前先确认宿主机上没有别的
 东西占着回落地址和内存，跑完立刻清 testcontainers 容器**。
 
+### 4.6.62 asura-shardingsphere：覆盖率 100% 也没抓到的三处「结果错」
+
+这个模块上一轮已经把覆盖率做到 513/513 行、116/116 分支，坑也记到第 16 条。这一轮换了问法：
+**不看代码有没有被执行，看执行完的结果对不对**。三个缺陷全都藏在「输入是好数据、断言只比自己构造的值」
+这个缝里，单元测试和覆盖率都通不过它们。
+
+**一、刚下的订单显示成 8 小时后的时间。** 真端口探针：`POST /api/orders` 返回
+`createdAt=2026-12-20T10:43:45`，紧接着 `GET /api/orders/{id}` 返回 `...T18:43:45`，库里
+`t_order_0.created_at` 存的是 `10:43:45`。根因是五个 profile 的连接串都写着 `serverTimezone=UTC`，
+而列类型是 `DATETIME(6)`、写入的是 JVM 本地时间：写进去原样不动，读出来被按 UTC→本地转换了一次。
+MySQL 容器本身是 UTC（`now()` 比本地慢 8 小时），所以问题在开发机上必现。
+业务后果不是"时间显示不好看"：按创建时间排序、对账、超时取消全都把这单当成未来的订单。
+修法是五个 profile 与 IT 基类统一换成 `connectionTimeZone=LOCAL`（不做时区转换，跟 JVM 时区走），
+并在 `OrderApiIT` 补一条 `createdAtRoundTripsWithoutTimezoneShift`：写入的字符串与读回的字符串必须逐字相等，
+且与 `LocalDateTime.now()` 相差不超过 5 分钟——8 小时的偏移会立刻红。
+
+**二、日期加密算法往返后差一天。** `DateEncryptAlgorithm` 写的是
+`minusYears(30).plusMonths(5).plusDays(21)` + `plusYears(30).minusMonths(5).minusDays(21)`，
+看起来是互逆，实际不是：`minusMonths` 在月末会截断，31 日减 5 个月落到 30 日，加回来换不回 31 日。
+抽样 3000 个日期有 **511 个**往返不一致，最小复现是 `2020-01-29` → 落库 `1990-07-20` → 读回 `2020-01-30`。
+这种错不报错、不抛异常，只让生日、入职日期这类字段静默偏一天；原测试只用了 `2024-01-01` 这个"好日子"，
+所以 100% 覆盖率照样通过。修法是把平移改成固定天数（`minusDays(10785)` / `plusDays(10785)`，
+与原偏移同一量级），加减严格互逆；同时补了 6 个月末/闰日参数化用例 + 「2024 全年 366 天逐日往返」一条，
+以及解密侧接受 `LocalDate` 的分支（JDBC 4.2 下驱动可能直接给 `LocalDate`）。
+
+**三、整数加密在一亿这个量级上溢出。** `明文 * 25 + 2022` 用 `int` 算，明文超过 85,849,183 就溢出：
+一亿算出来是 `-1,794,965,274`，密文落库看着"有值"，读回来是另一条业务数据——用户 ID、手机号尾号
+都在这个量级。现在全程 `long` + `Math.multiplyExact` / `Math.subtractExact`；解密侧也不再"见数就除"，
+密文不满足 `(密文 - 2022) % 25 == 0` 时抛 `IllegalArgumentException`，因为那说明落库的不是本算法产出的值
+（被别的程序写过、被截断过），静默返回一个错数是更坏的结果。
+
+另外记一条不是缺陷但会咬人的事：`schema.sql` 开头是 `DROP TABLE IF EXISTS`，**每次启动都会重建六张表**，
+演示数据在重启后消失。这一轮探针就踩到了（前一轮写入的 P1~P4 在重启后不见了）。示例模块图省事可以理解，
+但已写进 README 第 20 条坑，接生产库前必须换成 Flyway / Liquibase。
+
+| 指标 | 改前 | 改后 |
+| --- | --- | --- |
+| 单元条数 | 139 | 150 |
+| 集成条数 | 26 | 27 |
+| 行覆盖 | 513/513 | 518/518 |
+| 分支覆盖 | 116/116 | 120/120 |
+| 指令 | 2359/2359 | 2372/2372 |
+| 方法 / 类 | 230/230、51/51 | 230/230、51/51 |
+
+改动文件：`encrypt/algorithm/DateEncryptAlgorithm.java`、`encrypt/algorithm/IntegerEncryptAlgorithm.java`、
+`application-{sharding-tables,sharding-databases,sharding-databases-tables,readwrite-splitting,encrypt}.yaml`
+（时区参数，共 8 处）、`src/test/.../testsupport/AbstractShardingSphereIT.java`（同上）；
+测试 `DateEncryptAlgorithmTest`（+5 条，含两条参数化展开）、`IntegerEncryptAlgorithmTest`（+3 条）、
+`OrderApiIT`（+1 条时区回归）；文档 `asura-shardingsphere/README.md`（坑 17~20、测试节数字）。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

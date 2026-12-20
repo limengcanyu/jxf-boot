@@ -174,21 +174,37 @@ Hikari 的 `jdbcUrl` 直接让 `StorageUnit` NPE。
     所以"建池参数是否正确"这条单测不需要真库。
 16. **`target/classes` 里的旧 `logback.xml` 不清 `target` 仍会被打进 jar**。原模块的 `logback.xml` 依赖
     SkyWalking 的 `GRPCLogClientAppender`，删依赖不删文件，启动就 `ClassNotFoundException`。
+17. **`serverTimezone=UTC` 会让写入的时间读回来变成 8 小时后**。库里的 `created_at` 是 `DATETIME(6)`，
+    存的就是本地时间；连接串声明"服务器在 UTC"之后，写进去原样不动、读出来按 UTC→本地转换，
+    刚下的单返回 `10:43`、再查一次变 `18:43`，排序和对账把这单当成"未来的订单"。单个单测和 100% 覆盖率
+    都抓不到，因为两侧断言只比较自己构造的值。现在五个 profile 与 IT 基类统一用
+    `connectionTimeZone=LOCAL`（不转换，跟 JVM 时区走），并有一条 IT 断言"写入与读回逐字相同"。
+18. **自定义加密算法用"年月日"做平移是不可逆的**。`minusYears(30).plusMonths(5).plusDays(21)` 与
+    `plusYears(30).minusMonths(5).minusDays(21)` 不是互逆的一对：`minusMonths` 在月末截断，
+    31 日减 5 个月落到 30 日，加回来换不回 31 日。抽样 3000 个日期有 511 个往返差一天
+    （2020-01-29 落库、读出来 2020-01-30）。现在 `DateEncryptAlgorithm` 改成固定天数平移
+    （`minusDays(10785)` / `plusDays(10785)`），加减严格互逆。
+19. **加密算法里用 `int` 算乘法会在千万级明文上溢出**。`明文 * 25 + 2022` 写到一亿时溢出成负数
+    （`-1,794,965,274`），密文落库看着有值、读出来是另一条业务数据。现在全程 `long` 并配
+    `Math.multiplyExact`；解密侧也不再"见数就除"——密文不满足 `(密文 - 2022) % 25 == 0`
+    说明不是本算法产出的值，抛错比静默返回一个错数安全。
+20. **`schema.sql` 开头是 `DROP TABLE IF EXISTS`**：每次启动都会把六张表重建，之前的演示数据会被清掉。
+    这是示例模块图省事，接生产库前必须把 DDL 换成 Flyway / Liquibase 的版本化迁移。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（139 条，不启 Spring、不连库）
+# 单元测试（150 条，不启 Spring、不连库）
 #   领域/异常/转换器/仓储/服务/三个控制器 + ShardController / 配置 / 两个加密算法 / main
 mvn -B -pl asura-shardingsphere -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（26 条，起 Spring、真实分片、Testcontainers 的 mysql:8.4、真实 HTTP）
+# 集成测试（27 条，起 Spring、真实分片、Testcontainers 的 mysql:8.4、真实 HTTP）
 #   ShardingTableRoutingIT 7 / ShardingDatabaseRoutingIT 3 / ShardingDatabaseTableRoutingIT 2
-#   ReadWriteSplittingIT 3 / ReadWriteSplittingRoutingIT 1 / EncryptColumnIT 3 / OrderApiIT 7
+#   ReadWriteSplittingIT 3 / ReadWriteSplittingRoutingIT 1 / EncryptColumnIT 3 / OrderApiIT 8
 mvn -B -pl asura-shardingsphere -am verify -Pintegration
 ```
 
-单测行覆盖 **513/513 = 100%**，分支 **116/116 = 100%**，方法 **230/230 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
+单测行覆盖 **518/518 = 100%**，分支 **120/120 = 100%**，方法 **230/230 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
 两处需要"不连库也能测"的地方靠注入：`PhysicalDataSourceRegistry.create(properties, poolFactory)` 让单测塞 mock 池，
 `ShardingDataSourceConfiguration.dataSource` 用 `mockStatic(YamlShardingSphereDataSourceFactory)` 断言规则里的
 `databaseName` 确实被配置值替换。

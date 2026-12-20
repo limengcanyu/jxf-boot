@@ -1144,7 +1144,7 @@
   两个库行数都不变——但这只说明"异常能回滚"，提交阶段的两库先后 commit 仍是风险，注释里写清楚了没开 XA。
   坑：`BlockAttackInnerInterceptor` 抛的是 `MybatisSystemException` 包着 `MybatisPlusException`，
   文案为 `Failed to process, Error SQL: ...`，断言别去匹配 `Prohibition`（第一版就是这么红的）。
-- `asura-shardingsphere`：已整改完成（第二轮，1.3.0），139 条单元（行 513/513 = 100%，分支 116/116 = 100%，方法 230/230）+ 7 个 IT 类 26 条（MySQL 8.4 + Testcontainers），可作为"同一份代码跑多套分片规则"的参考样例。
+- `asura-shardingsphere`：已整改完成（第三轮，1.4.0-SNAPSHOT），150 条单元（行 518/518 = 100%，分支 120/120 = 100%，方法 230/230）+ 7 个 IT 类 27 条（MySQL 8.4 + Testcontainers），可作为"同一份代码跑多套分片规则"的参考样例。
   基线 120 条、行 476/499、分支 98/110、方法 222/227，缺口全在"必须连库"的地方：`PhysicalDataSourceRegistry.build`
   的成功路径、`initSchema` 的建表 / 回退 / 失败三条路、`listTables` 的 SQL 失败兜底、装配类两个 bean 方法。
   补测靠两个缝：`create(properties, poolFactory)`（生产传 `PhysicalDataSourceRegistry::build`）让单测塞 mock 池，
@@ -1158,6 +1158,14 @@
   踩坑：`DruidDataSource#getConnection()` 返回 `DruidPooledConnection`（协变），用 `java.sql.Connection` 打桩编译不过；
   Druid `initialSize=0` 时 `init()` 只校验参数不建连接，所以"建池参数落没落地"这条单测不需要真库；
   `ScriptUtils` 走 `getMoreResults()/getUpdateCount()` 判断结果集，mock 不打桩会死循环（`getUpdateCount()` 要 -1）。
+  第三轮的教训是**覆盖率 100% 不等于结果对**：三个缺陷都只在「输入是好数据」时露头。① 连接串 `serverTimezone=UTC`
+  配 `DATETIME(6)` 存本地时间，写入 10:43、读回 18:43，单测两侧各比各的值所以全绿；修法是
+  `connectionTimeZone=LOCAL`，回归断言必须走真 HTTP（`POST` 拿到的 `createdAt` 与 `GET` 到的逐字相等 + 与
+  `now()` 相差 < 5 分钟），这是本模块唯一能抓住它的位置。② 日期加密用年月日平移，`minusMonths` 月末截断
+  导致 `2020-01-29` 往返成 `2020-01-30`（3000 个随机日期里 511 个错），原测试只用 `2024-01-01`；改成固定天数
+  平移后补了月末/闰日参数化用例和「2024 全年逐日往返」。③ 整数加密用 `int` 算 `* 25 + 2022`，一亿就溢出成负数，
+  现在全程 `long` + `Math.multiplyExact`，解密侧对不满足模数关系的密文直接抛错而不是静默返回错数。
+  另外 `schema.sql` 是 `DROP TABLE IF EXISTS` 开头，**每次启动都清库**，探针数据重启就没了——别把它当持久化示例用。
   它的特殊之处是**一个模块里住着五种运行时形态**，所以每个 IT 类用 `@ActiveProfiles` 换规格名、用
   `@TestPropertySource` 换 H2 库名与 `asura.sharding.database-name`——只换 profile 不换库名会撞上下文缓存，
   七个测试类挤在同一个 JVM 里还会撞 ShardingSphere 的逻辑库名（memory repository 是静态单例，所以库名做成了配置项）。
