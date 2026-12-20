@@ -1053,11 +1053,11 @@
   **读流放独立线程**（`SseTestClient` 的 reader），否则 `readLine()` 会把测试线程挂死；
   等待一律带超时断言。关键用例是 `replayMissedEventsOnReconnect`（断线后带 `Last-Event-ID` 重连，
   必须只补到错过的那条、不重复已收到的）。
-- `asura-security`：已整改完成，82 条单元（行覆盖 277/277、分支 30/30） + 22 条 IT（`AuthIT` 8 / `AuthorizationIT` 9 /
+- `asura-security`：已整改完成（第四轮，1.4.0-SNAPSHOT），93 条单元（行覆盖 295/295、分支 54/54） + 22 条 IT（`AuthIT` 8 / `AuthorizationIT` 9 /
   `SecurityFilterChainContextIT` 2 / `SecurityErrorResponseIT` 3），可作为"认证授权"的参考样例：
   **四个起上下文的测试全部跑在 Testcontainers 起的真实 MySQL 上**，共用一个库，
   所以种子数据必须幂等（`INSERT ... SELECT ... WHERE NOT EXISTS`）——内存库换进程就干净，真库不会。
-  单元层用**负 TTL 直接签一个过期令牌**验证过期分支，不等真实时间；校验规则单独跑
+  单元层**手工签一个 5 分钟前过期的令牌**验证过期分支（以前是负 TTL，`ttl` 加了最小值校验后走不通），不等真实时间；校验规则单独跑
   `Validation.buildDefaultValidatorFactory()`，不启 Spring。IT 用 `RANDOM_PORT` + JDK `HttpClient`
   走完整过滤器链（401/403 的差异只有经过容器才成立，MockMvc 不经过过滤器顺序处理）。
   装配那段最容易"编译过、运行错"的代码（`securityFilterChain(...)` 里十几个 builder 调用）
@@ -1069,6 +1069,14 @@
   的 `detail` 必须逐字相同）、`authenticatedUserCannotReadAnotherProfile`（证明 `@EnableMethodSecurity`
   真的生效，删掉注解这条立刻变 200）、`expiredTokenIsUnauthorizedWithExpiredReason` 与
   `malformedTokenIsUnauthorizedWithInvalidTokenReason`（**title 必须不同**，前端据此选择刷新或重登）。
+  第四轮的三个缺陷都是"启动不报错、跑起来业务结果错"，测法值得复用：①令牌缺 `exp` 会 NPE 变 500、缺 `sub` 会
+  认证成空主体后一律 403 —— 两种畸形令牌都用 `HmacSHA512` 手工拼 payload（签名和 issuer 都对，只少一个声明），
+  断言落在 401「凭据无效」；②`ttl: 15`（裸数字）被当 15 毫秒，登录能成功但半分钟后全 401 —— 现在
+  `SecurityProperties` 的 compact constructor 校验 `ttl >= 1s`、`clockSkew <= 5min`，测试直接断言启动失败消息；
+  ③`cors.allowed-origins: "*"` 与 `allowCredentials(true)` 冲突，Spring 启动照常、每个带 Origin 的请求 500 ——
+  `Cors` 的 compact constructor 拒绝 `"*"`。这里有个覆盖率陷阱：给 `sub` 加 `isBlank()` 判定会让分支永远不覆盖，
+  因为 JJWT 0.13 解析阶段就拒掉空白 `sub`，写了就是死代码；覆盖不到的 lambda（entry point / denied handler）
+  只能靠 IT，不要为了 100% 硬造单测。
 - `asura-modulith-structure`：已整改完成（第二轮，1.3.0），63 条单元（行 216/216 = 100%、分支 32/32 = 100%、
   方法 78/78）+ `OrderFlowIT`（4 条）+ `OrderRejectedIT`（2 条）+ 两个仓储 IT（4 + 5 条，跑在 Testcontainers
   起的真实 MySQL 上），可作为"模块化单体"的参考样例：

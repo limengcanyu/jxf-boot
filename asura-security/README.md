@@ -151,6 +151,9 @@ curl -s -X PUT localhost:8104/api/admin/users/bob/enabled \
    本次改造前就是这个状态：bean 写了 20 行，一条都没起作用。
 9. **`allowCredentials(true)` 与 `allowedOrigins("*")` 不能共存**——浏览器直接拒绝。
    列具体来源；`allowedOriginPatterns("*")` 虽然能跑，但等于任何站点都能带着凭证打你的接口。
+   更坑的是它**不在启动期报错**：应用照常 `Started`，然后每个带 `Origin` 的请求都抛
+   `IllegalArgumentException`，客户端只看到 500。`SecurityProperties.Cors` 现在会在绑定时
+   直接拒绝 `"*"`，把 500 提前成启动失败。
 10. **BCrypt 只使用密码前 72 字节**，超出部分静默丢弃。UTF-8 一个汉字 3 字节，
     100 个汉字的"强密码"实际只有前 24 个字生效。所以 `@Size(max = 64)` 是安全上限，不是随意限制。
 11. **登录失败不能区分"用户不存在"和"密码错"**。`DaoAuthenticationProvider` 默认把
@@ -168,6 +171,16 @@ curl -s -X PUT localhost:8104/api/admin/users/bob/enabled \
     只翻译自己的业务异常，框架异常交给 `ResponseEntityExceptionHandler`。
 15. **生产不能靠应用启动去建表**。`application-prod.yml` 里 `spring.sql.init.mode=never`，
     结构变更走 Flyway/Liquibase；否则一次重启就有机会改 schema，回滚时无从对照。
+16. **`exp` 与 `sub` 都是可选声明，不校验就会把坏令牌当成别的东西**。JJWT 只校验"有则合法"：
+    缺 `exp` 时 `claims.getExpiration().toInstant()` 直接 NPE，而过滤器只 catch `JwtException`，
+    NPE 穿透成 **500**；缺 `sub` 时认证仍能建成（`AuthenticatedUser(null, [])`），
+    随后每个授权判断都失败，客户端拿到 **403「权限不足」**——看起来像越权，不像坏令牌。
+    真实端口都复现过。`JwtTokenService.parse` 现在显式要求两者存在，缺一个就抛
+    `MalformedJwtException`，统一落到 401「凭据无效」。
+17. **`Duration` 类型的配置项，裸数字按毫秒解析**。`app.security.jwt.ttl: 15` 不是 15 分钟，
+    是 15 **毫秒**；令牌签发成功、`clockSkew` 再把它兜到 30 秒，之后所有请求 401。
+    配置文件里那一行看起来完全正常，日志里一句警告也没有。`SecurityProperties.Jwt` 现在要求
+    `ttl >= 1s`、`clock-skew` 在 0~5 分钟之间，启动即拦；写配置时始终带单位（`15m`、`30s`）。
 
 ## 5. 鉴权是怎么走的
 
@@ -193,7 +206,7 @@ GET /api/users/alice   Authorization: Bearer <token>
 ## 6. 测试
 
 ```bash
-# 单元：82 条，不启 Spring、不连数据库，行覆盖 277/277 = 100%，分支 30/30 = 100%
+# 单元：93 条，不启 Spring、不连数据库，行覆盖 295/295 = 100%，分支 54/54 = 100%
 mvn -B -ntp -pl asura-security -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成：22 条，Testcontainers 起 mysql:8.4，随机端口 + JDK HttpClient 走完整过滤器链
@@ -210,8 +223,13 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
   都 `extends AbstractMySQLIntegrationTest`：容器是 JVM 级单例，四个类共用同一个库，
   种子数据靠 `data.sql` 的幂等写法保证"跑几遍都一样"。
 
-- `JwtTokenServiceTest`（5 条）：签发-解析往返、过期被拒、换密钥被拒、异地签发方被拒、载荷被篡改被拒。
-  其中"过期"用负 TTL 签，比 `Thread.sleep` 赌时间可靠。
+- `JwtTokenServiceTest`（9 条）：签发-解析往返、过期被拒、换密钥被拒、异地签发方被拒、载荷被篡改被拒，
+  外加缺 `exp` / 缺 `sub` / 空串 `sub` / 空白 `sub` 四条必须抛 `MalformedJwtException`。
+  "过期"现在用手签的过期令牌：`ttl` 有了启动期校验（负数、毫秒级一律拒绝），
+  不能再拿负 TTL 造过期令牌了；手签还比 `Thread.sleep` 赌时间可靠。
+- `SecurityPropertiesTest`（12 条）：默认值（clockSkew 30s、CORS 回落 localhost:5173）、
+  短密钥校验，以及本轮新增的 `ttl` 下限（15ms/0/负数全拒、1s 起步放行）、
+  `clock-skew` 范围（负与 >5 分钟拒）、CORS `"*"` 拒绝（含混在列表里的 `" * "` 与 `null` 元素）。
 - `RegisterRequestValidationTest`（5 条）：直接跑 Bean Validation，覆盖空用户名、非法字符、
   短密码、坏邮箱——这些规则在接口测试里通常只碰到一两条。
 - `AccountServiceTest`（11 条）：注册/改密/启停与错误翻译。其中 `setEnabledSameStateIsNotMissing` 断言

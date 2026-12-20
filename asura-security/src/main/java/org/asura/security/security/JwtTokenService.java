@@ -1,6 +1,7 @@
 package org.asura.security.security;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.MalformedJwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.asura.security.config.SecurityProperties;
@@ -73,6 +74,23 @@ public class JwtTokenService {
                 .build()
                 .parseSignedClaims(rawToken)
                 .getPayload();
+
+        // exp 与 sub 是可选 claim：JJWT 只校验"有则合法"，不要求存在。
+        // 直接 getExpiration().toInstant() 在缺 exp 时是 NPE，而过滤器只 catch
+        // JwtException / IllegalArgumentException——NPE 会穿透成 500，
+        // 一个残缺令牌就把"凭据无效"变成了"服务端故障"（真实端口复现过）。
+        // 缺 sub 更隐蔽：AuthenticatedUser(null, []) 能通过认证，随后所有
+        // 授权判断失败，客户端拿到的是 403「权限不足」，看起来像越权而不是坏令牌。
+        if (claims.getExpiration() == null) {
+            throw new MalformedJwtException("令牌缺少过期时间（exp）");
+        }
+        String subject = claims.getSubject();
+        // 只判 null：实测 JJWT 0.13 在解析阶段就会拒掉 payload 里为空白串的 sub
+        // （抛它自己的 MalformedJwtException），走到这里时 sub 要么是 null、要么非空白，
+        // 再写 isBlank 判断是一条永远走不到的代码。
+        if (subject == null) {
+            throw new MalformedJwtException("令牌缺少主体（sub）");
+        }
 
         List<?> rawRoles = claims.get(ROLES_CLAIM, List.class);
         List<String> roles = rawRoles == null ? List.of() : rawRoles.stream().map(String::valueOf).toList();

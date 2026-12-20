@@ -5836,6 +5836,92 @@ data: {"sessionId":"...","clientId":"probe-9","heartbeatMillis":15000}
 `ScheduleViewsTest`，新增 `config/SchedulePropertiesValidationTest`；文档 `asura-schedule/README.md`
 （启动日志、`/api/jobs` 示例、坑 5 与新增坑 15、测试条数）与 `TESTING.md`。
 
+### 4.6.61 asura-security：坏令牌被当成了服务器故障，错配置要到线上才发作
+
+`asura-security` 前三轮把「配了不生效」的坑基本扫干净了（`@EnableMethodSecurity`、
+`-parameters`、`AuthenticatedPrincipal`、401/403 分工），覆盖率也停在 277/277。这一轮从
+「一个不按套路签的令牌、一个写错的配置项，系统会怎么表现」这个角度重看，三条都不是崩溃，
+而是**错误被翻译成了另一个错误**：服务端故障、越权、或者三十秒后全员掉线。
+
+**① 缺 `exp` 的令牌 → 500，缺 `sub` 的令牌 → 403（硬证据）**
+
+`JwtTokenService.parse` 结尾直接 `claims.getExpiration().toInstant()`。JJWT 把 `exp`、`sub`
+都当可选声明，只校验「有则合法」。拿开发密钥手工签两个令牌（签名、issuer 全对）：
+
+- `{"iss":"asura-security","sub":"alice"}`（无 exp）→ `GET /api/users/alice` 返回 **500**，
+  日志里是 `NullPointerException: Cannot invoke "java.util.Date.toInstant()" because the return
+  value of "io.jsonwebtoken.Claims.getExpiration()" is null`，栈顶在 `JwtTokenService.parse:79`。
+  过滤器只 catch `JwtException | IllegalArgumentException`，NPE 直接穿透成 500。
+- `{"iss":"asura-security","exp":4102444800}`（无 sub）→ 认证照样建成
+  （`new AuthenticatedUser(null, [])`），随后 `#username == authentication.name` 不成立，
+  客户端拿到 **403「权限不足」**。审计上这会记成一次越权尝试，而不是一次无效凭据。
+
+修法：`parse` 显式要求 `exp` 与 `sub` 存在，缺一个抛 `MalformedJwtException`（`JwtException`
+的子类），统一落到 401「凭据无效」。修后同一对令牌分别回 401「凭据无效」，正常令牌的
+`me=200 / self=200 / other=403` 不变，日志里不再有 NPE。
+
+**② `ttl: 15` 被当成 15 毫秒，三十秒后全员 401（硬证据）**
+
+`app.security.jwt.ttl` 是 `Duration`，Spring Boot 对不带单位的数字按**毫秒**解析。
+以 `--app.security.jwt.ttl=15` 起实例（本意显然是 15 分钟）：登录成功、拿到令牌，
+`clockSkew` 默认 30 秒把 15 毫秒的令牌兜到 30 秒可用，35 秒后任何请求都是
+「凭据已过期」。启动日志里没有一行警告，配置文件里那行看起来完全正常。
+
+修法：`SecurityProperties.Jwt` 加 compact constructor——`ttl` 至少 1 秒，
+`clock-skew` 非负且不超过 5 分钟。真端口验：`--app.security.jwt.ttl=15` 现在
+`APPLICATION FAILED TO START` + `app.security.jwt.ttl 必须至少 1s（不带单位会按毫秒解析，
+15 表示 15 毫秒）：PT0.015S`，进程退出、端口不监听。
+
+**③ CORS 配 `"*"` 启动成功，但每个跨域请求 500（硬证据）**
+
+装配里固定 `allowCredentials(true)`，Spring 不允许此时 `allowedOrigins` 含 `"*"`。
+以 `--app.security.cors.allowed-origins='*'` 起实例：`Started AsuraSecurityApplication` 照常打印，
+带 `Origin` 的登录请求回 **500**，日志里是
+`IllegalArgumentException: When allowCredentials is true, allowedOrigins cannot contain the special
+value "*"`；OPTIONS 预检更是直接断开（curl 报 `HTTP 000`）。这种配置在前端联调时非常常见。
+
+修法：`SecurityProperties.Cors` 的 compact constructor 拒绝 `"*"`（含 `" * "` 这种带空格的写法），
+提示「本服务带凭证跨域，必须列出具体来源」。真端口验：同样的启动参数现在
+`APPLICATION FAILED TO START`，进程退出。
+
+**测试与验证**
+
+| 项 | 整改前 | 整改后 |
+| --- | --- | --- |
+| 单元条数 | 82 | 93 |
+| 集成条数 | 22 | 22 |
+| 行覆盖 | 277/277 | 295/295 |
+| 分支覆盖 | 30/30 | 54/54 |
+| 指令 | 1251/1261 | 1337/1347 |
+| 方法 / 类 | 98/100、32/32 | 100/102、32/32 |
+
+方法覆盖的两个缺口一直是 `SecurityConfig` 里 entry point / denied handler 的两个 lambda，
+单测不启 Spring 走不到，由 `AuthorizationIT` 覆盖。
+
+新增 11 条：`JwtTokenServiceTest` 加「缺 exp」「缺 sub」「空串 sub」「空白 sub」四条（全部断言
+`MalformedJwtException`）；`SecurityPropertiesTest` 加 `ttl` 下限（15ms / 0 / 负数全拒、1s 起放行）、
+`clock-skew` 范围（负、>5 分钟拒、0 与 5 分钟放行）、CORS `"*"` 拒绝（单值、列表中带空格、混 `null` 元素）、
+`null` 元素被跳过。原 `expiredTokenIsRejected` 与 `expiredTokenRecordsFailure` 两条用了负 `ttl`
+造过期令牌，`ttl` 有校验后这条路走不通了，改成手工签一个过期令牌——顺带更贴近真实场景：
+验证的是「解析时的过期判断」，而不是「构造期的参数」。
+
+有一条要如实写：`parse` 里我最初还写了 `subject.isBlank()` 分支，跑覆盖率时发现它永远不可达——
+JJWT 0.13 在解析阶段就会拒掉 payload 里为空白串的 `sub`（抛它自己的 `MalformedJwtException`）。
+按实测把这条分支删掉，只保留 `null` 判定，没有留一条「为覆盖率而写」的死代码。
+
+改动文件：`security/JwtTokenService.java`（`parse` 校验 exp/sub）、
+`config/SecurityProperties.java`（`Jwt` 的 ttl/clock-skew 校验、`Cors` 拒绝 `"*"`）；
+测试 `security/JwtTokenServiceTest.java`、`security/JwtAuthenticationFilterTest.java`、
+`config/SecurityPropertiesTest.java`；文档 `asura-security/README.md`（坑 9 扩写、新增坑 16/17、
+测试节数字与条目）与 `TESTING.md`。
+
+IT 首跑 22 条全 Error：堆栈是 `ConnectException: Connection refused`，但 Testcontainers 日志显示
+容器在 51446 已就绪。`AbstractMySQLIntegrationTest` 在容器拿不到时会把数据源落回
+`jdbc:mysql://127.0.0.1:3306/asura_test`，而那会儿本机 3306 被手工探针容器占着、机器上还并排存在
+多个业务容器，内存竞争下 MySQL 容器确实可能在等待期消失。停掉探针容器、按固定步骤清掉
+`label=org.testcontainers=true` 的残留容器后重跑，22 条全绿。结论：**跑 IT 前先确认宿主机上没有别的
+东西占着回落地址和内存，跑完立刻清 testcontainers 容器**。
+
 ### 4.7 收尾批：公共与基础设施（已完成）
 
 4.1~4.6 收口后，76 个模块里仍有 18 个从未进入第 3 节流程（其中的 `asura-tomcat` 已整模块删除，实际待整改 17 个）：`TESTING.md` 的已整改清单没有它们，

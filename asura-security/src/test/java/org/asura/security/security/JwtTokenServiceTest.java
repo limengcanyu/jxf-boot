@@ -47,12 +47,21 @@ class JwtTokenServiceTest {
 
     @Test
     void expiredTokenIsRejected() {
-        JwtTokenService service = service(Duration.ofSeconds(-60));
+        JwtTokenService service = service(Duration.ofMinutes(15));
 
-        IssuedToken issued = service.issue("alice", List.of("ROLE_USER"));
+        // 不能再用"负 ttl"造过期令牌：ttl 现在有启动期校验（负数/毫秒级一律拒绝）。
+        // 直接签一个五分鐘前就过期的令牌，clockSkew 30 秒兜不住。
+        String expired = Jwts.builder()
+                .issuer(ISSUER)
+                .subject("alice")
+                .id("expired")
+                .issuedAt(Date.from(Instant.now().minus(Duration.ofMinutes(10))))
+                .expiration(Date.from(Instant.now().minus(Duration.ofMinutes(5))))
+                .claim("roles", List.of("ROLE_USER"))
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)), Jwts.SIG.HS512)
+                .compact();
 
-        // 负 ttl 签出的令牌立刻过期；clockSkew 只有 30 秒，兜不住 60 秒
-        assertThatThrownBy(() -> service.parse(issued.value())).isInstanceOf(ExpiredJwtException.class);
+        assertThatThrownBy(() -> service.parse(expired)).isInstanceOf(ExpiredJwtException.class);
     }
 
     @Test
@@ -112,5 +121,81 @@ class JwtTokenServiceTest {
         assertThat(parsed.subject()).isEqualTo("alice");
         assertThat(parsed.roles()).isNotNull().isEmpty();
         assertThat(parsed.tokenId()).isEqualTo("no-roles");
+    }
+    @Test
+    void tokenWithoutExpiryIsRejectedAsMalformed() {
+        // exp 是可选 claim：JJWT 只校验"有则合法"。缺 exp 时老实现直接 .toInstant() NPE，
+        // 过滤器只 catch JwtException，NPE 穿透成 500——真实端口复现过。
+        String noExp = Jwts.builder()
+                .issuer(ISSUER)
+                .subject("alice")
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)), Jwts.SIG.HS512)
+                .compact();
+
+        assertThatThrownBy(() -> service(Duration.ofMinutes(15)).parse(noExp))
+                .isInstanceOf(io.jsonwebtoken.MalformedJwtException.class)
+                .hasMessageContaining("exp");
+    }
+
+    @Test
+    void tokenWithoutSubjectIsRejectedAsMalformed() {
+        // 缺 sub 的老表现更坏：认证能建成（AuthenticatedUser(null, [])），
+        // 之后所有授权判断失败，客户端拿到 403「权限不足」，看起来像越权而不是坏令牌
+        String noSub = Jwts.builder()
+                .issuer(ISSUER)
+                .id("no-sub")
+                .expiration(Date.from(Instant.now().plus(Duration.ofMinutes(5))))
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)), Jwts.SIG.HS512)
+                .compact();
+
+        assertThatThrownBy(() -> service(Duration.ofMinutes(15)).parse(noSub))
+                .isInstanceOf(io.jsonwebtoken.MalformedJwtException.class)
+                .hasMessageContaining("sub");
+    }
+
+    @Test
+    void whitespaceOnlySubjectIsRejectedAsMalformed() throws Exception {
+        // Jwts.builder().subject(" ") 序列化后取值会变成 null；手工拼一个 payload 里真的带空白的令牌，
+        // 验证"外部签发方塞空白 sub"的令牌会被拒（实测 JJWT 在解析阶段就抛 MalformedJwtException）
+        String header = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("{\"alg\":\"HS512\"}".getBytes(StandardCharsets.UTF_8));
+        String payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                ("{\"iss\":\"" + ISSUER + "\",\"sub\":\"   \",\"exp\":"
+                        + (Instant.now().getEpochSecond() + 300) + "}").getBytes(StandardCharsets.UTF_8));
+        String signingInput = header + "." + payload;
+        javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA512");
+        mac.init(new javax.crypto.spec.SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA512"));
+        String signature = java.util.Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(mac.doFinal(signingInput.getBytes(StandardCharsets.UTF_8)));
+
+        assertThatThrownBy(() -> service(Duration.ofMinutes(15)).parse(signingInput + "." + signature))
+                .isInstanceOf(io.jsonwebtoken.MalformedJwtException.class)
+                .hasMessageContaining("sub");
+    }
+
+    @Test
+    void emptySubjectIsRejectedAsMalformed() {
+        String emptySub = Jwts.builder()
+                .issuer(ISSUER)
+                .subject("")
+                .expiration(Date.from(Instant.now().plus(Duration.ofMinutes(5))))
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)), Jwts.SIG.HS512)
+                .compact();
+
+        assertThatThrownBy(() -> service(Duration.ofMinutes(15)).parse(emptySub))
+                .isInstanceOf(io.jsonwebtoken.MalformedJwtException.class);
+    }
+
+    @Test
+    void blankSubjectIsRejectedAsMalformed() {
+        String blankSub = Jwts.builder()
+                .issuer(ISSUER)
+                .subject(" ")
+                .expiration(Date.from(Instant.now().plus(Duration.ofMinutes(5))))
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)), Jwts.SIG.HS512)
+                .compact();
+
+        assertThatThrownBy(() -> service(Duration.ofMinutes(15)).parse(blankSub))
+                .isInstanceOf(io.jsonwebtoken.MalformedJwtException.class);
     }
 }
