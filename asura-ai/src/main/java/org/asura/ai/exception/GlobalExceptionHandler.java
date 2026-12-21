@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -33,7 +34,7 @@ import java.util.Map;
  * <ul>
  *   <li>400：请求写错了（缺参数、类型不对、body 读不出来、校验失败、上传格式不对）或业务规则拒绝
  *       （{@link BusinessException}）——只有这一类把 message 原样回给调用方；</li>
- *   <li>401：凭据不对；404：路径不存在；405：方法不对；</li>
+ *   <li>401：凭据不对；404：路径不存在；405：方法不对；415：Content-Type 不对；</li>
  *   <li>500：服务端自己出错，统一文案，原始异常只进日志。</li>
  * </ul>
  *
@@ -131,6 +132,21 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
         return body(HttpStatus.METHOD_NOT_ALLOWED,
                 Map.of("error", "请求方法不支持，该路径支持：" + e.getSupportedHttpMethods()));
+    }
+
+    /**
+     * Content-Type 不对：415，并列出该路径接受的类型。
+     *
+     * <p>实测 {@code POST /api/auth/login} 带 {@code text/plain} 返回的是 **500「系统内部错误」**：
+     * {@code HttpMediaTypeNotSupportedException} 继承 {@code ServletException}，没人显式接就落进兜底。
+     * 登录接口是 {@code permitAll}，所以这条不需要 token 就能打到。</p>
+     */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<Map<String, Object>> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException e) {
+        String supported = e.getSupportedMediaTypes().isEmpty()
+                ? "未知" : e.getSupportedMediaTypes().toString();
+        return body(HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                Map.of("error", "Content-Type 不支持：" + e.getContentType() + "，该路径支持：" + supported));
     }
 
     /**

@@ -233,14 +233,21 @@ NPE、数据库连不上（实测 `Communications link failure ... 127.0.0.1:331
 坏 JSON 裁掉 Jackson 的 `at [Source: ...]`。同样要加 `@Order(HIGHEST_PRECEDENCE)`，
 否则 Boot 的 `ProblemDetailsExceptionHandler` 抢先。
 
+**⑯ `Content-Type` 发错也是 500。**
+`POST /api/auth/login` 带 `text/plain` 实测回的是 **500 `{"error":"系统内部错误","status":500}`**——
+`HttpMediaTypeNotSupportedException` 同样继承 `ServletException`，兜底的 `Exception` 将它收走。
+⑮ 补的 404/405 恰好漏了 415，而这正是移动端/第三方接入最常见的手误（少一个 `Content-Type`）。
+现在 415 会点名收到的类型与这条路径接受的类型；这条不看 token，登录接口本身就是 `permitAll`，
+所以是唯一能不注册、不登录就验证的出口。
+
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai -am test                          # 222 条单测，行/分支/方法 100%
-mvn -B -pl asura-ai -am -Pintegration verify           # 再加 8 条 IT（真 MySQL 容器）
+mvn -B -pl asura-ai -am test                          # 224 条单测，行/分支/方法 100%
+mvn -B -pl asura-ai -am -Pintegration verify           # 再加 12 条 IT（真 MySQL 容器）
 ```
 
-单测口径（1.3.0 第三轮）：**222 条 / 行 958 全中 / 分支 295 全中 / 方法 278 全中**。
+单测口径（1.3.0 第四轮）：**224 条 / 行 962 全中 / 分支 297 全中 / 方法 279 全中**。
 起点是 166 条、行 875/875 但分支 214/235——第一轮把行刷满了，分支还留着 21 个没走。
 
 - `DocumentServiceImplTest`（26 条）、`AdminControllerTest`（9 条）：分页是真分页。
@@ -256,10 +263,19 @@ mvn -B -pl asura-ai -am -Pintegration verify           # 再加 8 条 IT（真 M
 - `KeywordVectorStoreTest`（11 条）、`JwtAuthenticationFilterTest`（11 条）、
   `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（16 条）、
   `MybatisPlusConfigTest`（1 条，断言拦截器链里有分页插件且方言是 MySQL）。
-- IT（`mapper/DocumentMapperIT` 5 条 + `service/impl/PagingIT` 3 条）：`AbstractMySQLIntegrationTest`
-  起 Testcontainers MySQL。`PagingIT` 是专门用来证明"分页插件真的装上了"的——
+- IT（`mapper/DocumentMapperIT` 5 条 + `service/impl/PagingIT` 3 条 + `HttpErrorShapeIT` 4 条）：
+  `AbstractMySQLIntegrationTest` 起 Testcontainers MySQL。`PagingIT` 是专门用来证明"分页插件真的装上了"的——
   `Page.total` 不再是 0、`records` 被 LIMIT 住。**没有 IT 的话，插件漏装这类问题单测永远发现不了**：
   假分页不报错，只是把整表塞进内存。
+- `HttpErrorShapeIT`（4 条，完整上下文 + MockMvc，过滤链也在）：415 / 405 / 404 / 401 四条出口一起钉住。
+  为什么要这一层：`GlobalExceptionHandlerTest` 是直接 `new` 处理器调方法，它证明不了"框架抛的异常会不会
+  被这个处理器接住"——兜底 `Exception` 接走的 415 在单测里看起来"没毛病"。
+  两个写法坑：①**`@WithMockUser` 在这条链路上不管用**，`SecurityConfig` 显式挂了
+  `SecurityContextRepository`，`SecurityContextHolderFilter` 会用仓库里的空上下文覆盖测试塞进去的认证对象，
+  结果是 401 而不是 404；要 404 就得真注册 + 真登录拿 token（`registerAndLogin()`）。
+  ②**上下文起来后连不上库**时先看宿主余量：这台机器上还跑着别的项目的构建与容器时，
+  `mysql:8.4` 偶发在 `Container started` 之后立刻退出，报 `Communications link failure`，
+  重跑一遍就好——不是代码问题，别去改数据源配置。
 
 三个新增的写测试坑：
 - `support` 是禁包。给分页参数建 `org.asura.ai.support.PageParams` 会被根 pom 的

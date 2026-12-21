@@ -1393,10 +1393,11 @@
   只做过滤、不删条目时后者照样通过，测不出问题。
   另记一条实测：WebClient 的 `bodyValue(String)` **不会自动带 `Content-Type`**，期望 400 的用例会先撞上 415。
 
-- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**222 条单测 / 行 958、分支 295、方法 278 全中**
+- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**224 条单测 / 行 962、分支 297、方法 279 全中**
   （1.3.0 第一轮从 20.44% 补到 166 条、行 100% 但分支 214/235；第二轮纵向审计补到分支 100%；
   第三轮语义审计把 `GlobalExceptionHandlerTest` 从 5 条扩到 16 条，新增 `BusinessException` 区隔业务拒绝与服务故障），
-  另有 `DocumentMapperIT` 5 条 + `PagingIT` 3 条跑在 Testcontainers MySQL 上。六条值得记住的：
+  另有 `DocumentMapperIT` 5 条 + `PagingIT` 3 条 + `HttpErrorShapeIT` 4 条跑在 Testcontainers MySQL 上。
+  七条值得记住的：
   ①**`@WebMvcTest` 会把 `Filter` 类型的 `@Component` 一起捞进容器**。`JwtAuthenticationFilter` 因此被加载，
   而它的依赖 `JwtTokenProvider` 不在切片里，整批用例报 `No qualifying bean`（不是断言失败，是上下文起不来）。
   处理是 `@MockitoBean` 掉 provider + `@AutoConfigureMockMvc(addFilters = false)`，认证本来也不是这一层的测试目标。
@@ -1424,6 +1425,15 @@
   同一条上也别忘 `Page` 是 1 基而 HTTP 接口一般 0 基，`new Page<>(page, size)` 会让第 0 页和第 1 页返回同一批数据。
   另外真库比内存库严：`operation_log.user_id` 是 `VARCHAR(36)`，测试里拿 `"it-" + UUID` 当 id 直接
   `Data too long`（39 字符），H2 不会拦。
+  ⑦（第四轮新增）**"处理器逻辑对"与"框架异常能走到它"是两件事，中间必须有一层 IT**。
+  `GlobalExceptionHandlerTest` 直接 `new` 处理器调方法，415 被兜底 `Exception` 吞成 500 时它照样全绿——
+  这条缺陷就在覆盖率 100% 下面躲过了整轮审计，直到用 `text/plain` 真打一次登录接口才露头。
+  `HttpErrorShapeIT` 因此用完整上下文 + MockMvc 把 415/405/404/401 四条出口一起钉住。
+  两个写法坑：①**`@WithMockUser` 在显式挂 `SecurityContextRepository` 的链路上不生效**，
+  `SecurityContextHolderFilter` 会用仓库里的空上下文覆盖它，期望 404 的用例变成 401；
+  受保护路径要么真注册 + 真登录拿 token，要么这一层就别测鉴权后的路径。②**`Container started` 之后
+  立刻 `Connection refused` 通常不是数据源配置错**：宿主上并行的其它构建/容器挤占内存时，
+  `mysql:8.4` 会起得来又随即退出，整类 IT 报 `Communications link failure`；清容器单类重跑即绿。
 
 - `asura-mybatis-plus`：15 条单元 + 13 条集成（`UserCrudIT` 10 + `MapperGuardIT` 3），真起端口跑完整
   Controller → Service → 仓储 → H2 链路。两条值得记住的：

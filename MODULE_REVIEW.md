@@ -6486,6 +6486,51 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.86 asura-ai：`text/plain` 打登录接口是 500，且这个模块从来没有 HTTP 层 IT（第四轮语义审计）
+
+**怎么发现的**：`scripts/exception-exits-baseline.txt` 里的最后一家。它的 `GlobalExceptionHandler`
+已经有 404 与 405，看起来"齐了"，缺口只在 415。起 `mysql:8.4` 探针（`probe-ai-mysql`，宿主 33326，
+`DB_URL` 覆盖，`SPRING_AI_MODEL_CHAT=none` 否则 DeepSeek 无 key 直接崩启动），端口 8132，
+用 `POST /api/auth/login` 带 `text/plain` 打——这条路径 `permitAll`，不需要先注册。
+
+**改前实测（基线覆盖率已经 100%）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `POST /api/auth/login` 带 `text/plain` | **500** `{"error":"系统内部错误","status":500}` | 415 `{"error":"Content-Type 不支持：text/plain;charset=UTF-8，该路径支持：[application/json]","status":415}` |
+| 2 | `GET /api/auth/login` | 405，文案已带支持方法 | 不变 |
+| 3 | `GET /api/nope`（带 token） | 404 `{"error":"资源不存在：/api/nope"}` | 不变 |
+| 4 | `GET /api/documents`（无 token） | 401「请先登录」 | 不变 |
+
+**一个反复出现的根因**：`HttpMediaTypeNotSupportedException` 继承 `ServletException`，
+只要兜底留了 `@ExceptionHandler(Exception.class)`，415 就必然被吞成 500。这已经是第 5 个模块踩同一个坑
+（`asura-flowable`、`asura-basic`、`asura-caffeine`、`asura-postgresql`、`asura-mybatis-plus-druid-multi-datasource`），
+所以它进了 `check-exception-exits.sh` 的判定项，而不是靠人记。
+
+**改动（1 主代码 + 2 测试 + baseline + 4 文档）**
+
+- `exception/GlobalExceptionHandler`：新增 `handleMediaTypeNotSupported`（415），文案点名收到的类型与该路径
+  接受的类型，拿不到接受列表时写「未知」；类注释的状态码分档补 415。形状维持 `{error, status}` 不变——
+  前端拦截器按 `status` 判断，改形状是另一件事。
+- `GlobalExceptionHandlerTest` 16 → 18：415 带接受列表、415 拿不到接受列表两条。第二条不是凑数：
+  `HttpMediaTypeNotSupportedException` 的单 String 构造器**不设 contentType**、`getSupportedMediaTypes()` 为空，
+  不测这里就是 `LINE` 未覆盖。
+- **新建 `HttpErrorShapeIT`（4 条）**：这个模块此前**一个 HTTP 层 IT 都没有**，只有两个 `@SpringBootTest`
+  的 mapper/分页 IT。415/405/404/401 四条出口在完整上下文 + 过滤链上断言。
+- 单测 222 → 224，行 962/962、分支 297/297、方法 279/279 全 100%；IT 8 → 12 条全绿。
+
+**为什么非要多写一层 IT**：`GlobalExceptionHandlerTest` 直接 `new` 处理器调方法，它只能证明"这段逻辑对"，
+证明不了"框架抛的异常会不会走到这段逻辑"。415 被兜底 `Exception` 接走时，单测里
+`handler.handleException(...)` 当然还是 500，看起来毫无破绽——缺陷就是这么藏过一整轮覆盖率 100% 的。
+
+**两条实测坑（写进了 README）**
+1. **`@WithMockUser` 在这条链路上不生效**。`SecurityConfig` 显式挂了 `SecurityContextRepository`，
+   `SecurityContextHolderFilter` 会用仓库里的空上下文覆盖测试塞进去的认证对象，于是"带用户"的 404 变成 401。
+   要测受保护路径只能真注册 + 真登录拿 token。
+2. **`Container started` 之后立刻 `Connection refused` 不是配置问题**。第一次跑三个 IT 全红，
+   12 条全是 `Communications link failure`；同一时刻这台机器上还有别的项目在跑构建（`yichen-pay`、`yichen-erp`）
+   与 26 个容器，`mysql:8.4` 起得来但随即退出。清掉测试容器、单类重跑即绿，数据源配置一个字没动。
+
 ### 4.6.85 asura-mybatis-plus-druid-multi-datasource：未知路径与 `text/plain` 都是 500，title 全英文（第三轮语义审计）
 
 **怎么发现的**：baseline 里最后一家并列的是它（缺 404/415）。它要三个真实 MySQL 库，所以按流程起探针：

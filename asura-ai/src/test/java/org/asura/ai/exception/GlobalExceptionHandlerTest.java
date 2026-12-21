@@ -5,11 +5,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -208,6 +210,29 @@ class GlobalExceptionHandlerTest {
 
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
         assertThat(String.valueOf(res.getBody())).contains("POST");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不对：415，点名收到的类型并列出接受哪些（原来是 500）")
+    void mediaTypeNotSupportedBecomes415() {
+        ResponseEntity<Map<String, Object>> res = handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException(MediaType.TEXT_PLAIN, java.util.List.of(MediaType.APPLICATION_JSON)));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(res.getBody()).containsEntry("status", 415);
+        assertThat(String.valueOf(res.getBody()))
+                .contains("text/plain")
+                .contains("application/json");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不对但拿不到接受列表时，写「未知」而不是空数组")
+    void mediaTypeNotSupportedWithoutSupportedTypes() {
+        ResponseEntity<Map<String, Object>> res = handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException("不支持的媒体类型"));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(String.valueOf(res.getBody())).contains("未知");
     }
 
     @Test
