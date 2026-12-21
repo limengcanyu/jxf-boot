@@ -18,4 +18,3 @@ asura-mybatis-plus-druid-dynamic-datasource
 asura-mybatis-plus-sharding-jdbc
 asura-resilience
 asura-shardingsphere
-asura-webflux

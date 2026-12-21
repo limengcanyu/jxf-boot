@@ -105,6 +105,27 @@ curl -s "localhost:8130/api/rooms/nj-1/stream?max=0"
 配置项 `asura.webflux.downstream-timeout-millis` 有上限 **3_600_000（1 小时）**：
 再大的值等价于"没有超时"，属于配置错误，启动即失败，而不是留一个永不触发的超时。
 
+### 错误响应
+
+所有错误都是 `application/problem+json` 同一套信封：`status` 给人看、`code` 给程序分支、
+`detail` 写中文原因。**没有** `timestamp` / `path` / `error` 这套默认体。
+
+| 场景 | 状态码 | `code` | `detail` |
+| --- | --- | --- | --- |
+| 机房不存在 | 404 | `ROOM_NOT_FOUND` | `机房不存在: xx-9` |
+| 路径不存在 | 404 | `NOT_FOUND` | `资源不存在：/api/nope` |
+| 方法不支持 | 405 | `METHOD_NOT_ALLOWED` | `请求方法不支持：PUT，该路径支持：GET` |
+| 内容类型不支持 | 415 | `UNSUPPORTED_MEDIA_TYPE` | `不支持的请求内容类型：text/plain，只接受：application/json, ...` |
+| Accept 满足不了 | 406 | `NOT_ACCEPTABLE` | `无法按 Accept 指定的类型返回，该接口只产出：text/event-stream` |
+| 参数类型错 | 400 | `INVALID_ARGUMENT` | `参数 max 的取值不合法：abc，需要 Integer`（附 `parameter`、`rejectedValue`） |
+| 业务校验不过 | 400 | `INVALID_ARGUMENT` | `max 必须是正整数，实际 0` |
+| 请求体读不出来 | 400 | `INVALID_BODY` | `请求体不合法：无法按 Content-Type 解析，...` |
+
+这些框架 4xx 在 WebFlux 里是 `NoResourceFoundException` / `MethodNotAllowedException` /
+`UnsupportedMediaTypeStatusException` / `NotAcceptableStatusException` / `ServerWebInputException`，
+和 MVC 的同名状态不是同一批类，`ResponseEntityExceptionHandler` 的覆写方法在这里一个都对不上。
+本模块没有消费请求体的接口，**415 走不到**，但 handler 里仍然接住——它是通用形状的一部分。
+
 ## 5. 关键写法
 
 **SSE 不需要手管生命周期。** 返回 `Flux<ServerSentEvent<T>>` 就行，Spring 把每条元素写成一个 `event:` 帧，
@@ -187,8 +208,19 @@ Mono.fromCallable(() -> jdbcQuery())            // 懒执行
 
 **⑥ `?max=abc` 回的是没有 `code` 的 ProblemDetail。** 参数类型不对抛 `ServerWebInputException`，
 WebFlux 默认按 RFC 9457 回 400，但 body 里只有 `type/title/status/detail`。本模块的错误体约定是
-"`status` 给人看、`code` 给程序分支"，少了 `code` 客户端就落到"未知错误"分支。补一个
-`@ExceptionHandler(ServerWebInputException.class)` 统一成 `INVALID_ARGUMENT`，原始异常消息不外泄。
+"`status` 给人看、`code` 给程序分支"，少了 `code` 客户端就落到"未知错误"分支。
+最初只补到「回 `INVALID_ARGUMENT` + 一句『请求参数无法解析』」——调用方知道有参数不对，
+但不知道是哪个、填了什么。现在按原因链分流：有 `TypeMismatchException` / `NumberFormatException`
+才回「参数 max 的取值不合法：abc，需要 Integer」并附 `parameter`/`rejectedValue`，
+两者都没有（真·请求体读不出来）才回 `INVALID_BODY`。
+
+**⑨ 框架 4xx 是另一批类，不接就落回 Boot 默认体。** 补完 `ServerWebInputException` 之后，
+`GET /api/nope`、`PUT /api/rooms/nj-1/summary`、`Accept: application/xml` 仍然回
+`{timestamp,path,status,error}`（`error` 是英文 `Not Found`）。WebFlux 的框架 4xx
+（`NoResourceFoundException`、`MethodNotAllowedException`、`UnsupportedMediaTypeStatusException`、
+`NotAcceptableStatusException`）和 MVC 不是同一批类，`ResponseEntityExceptionHandler` 的覆写方法
+一个都对不上，只能逐类 `@ExceptionHandler` 接住，并且必须写 `@Order(HIGHEST_PRECEDENCE)`——
+容器里的 `WebFluxResponseStatusExceptionHandler` 否则会抢先处理。
 
 **⑦ `LambdaSubscriber` 会把 tick 里的异常变成"取消订阅"。** 见第 5 节"采样循环必须自己接住异常"。
 
@@ -212,14 +244,15 @@ WebFlux 默认按 RFC 9457 回 400，但 body 里只有 `type/title/status/detai
 ## 7. 测试
 
 ```bash
-# 单元 77 条：不启 Spring、不连网络
+# 单元 111 条：不启 Spring、不连网络
 mvn -B -pl asura-webflux -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 15 条：真起 Netty（RANDOM_PORT），全部走真实 HTTP
+# 集成 20 条：真起 Netty（RANDOM_PORT），全部走真实 HTTP
 mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **189/189 = 100%**，分支 54/54，方法 80/80，类 19/19（`verify -Pcoverage` 读
+行覆盖 **272/272 = 100%**，分支 110/112（剩两个是「方法参数有名却拿不到名字」的 null 防御分支），
+方法 91/91，类 19/19（`verify -Pcoverage` 读
 `target/site/jacoco/jacoco.xml`）。此前 `ReadingStream.publish` 的失败分支一直空着，
 这一轮证实它其实可达（见第 7 节末尾那条），顺手补成了 `publishFailures` 指标。
 
@@ -232,7 +265,7 @@ mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 | `service/RoomCatalogTest` | 5 | 三个机房的配置、`find` 空结果、`require` 抛 `RoomNotFoundException`、`all()` 排序 |
 | `web/RoomControllerTest` | 8 | `degradedExpected` 由「机房下游耗时 vs 全局超时」算出、单机房详情、聚合结果与配置表名称合并、降级 source 不被改写成 LIVE、诊断映射、**超时超过 int 范围时不许溢出成负数** |
 | `web/StreamControllerTest` | 8 | SSE 帧带 `id`/`event`、不传 `max` 取默认 10、`max` 超限截到 100、正常 `max`、未知机房在订阅前拒掉、stats 计数、**`max=0` 与负数报错** |
-| `web/ApiExceptionHandlerTest` | 4 | 404 + `ROOM_NOT_FOUND`、400 + `INVALID_ARGUMENT`、`ServerWebInputException` → 400 + `INVALID_ARGUMENT`（不外泄原始消息）、两个码不同 |
+| `web/ApiExceptionHandlerTest` | 23 | 404 + `ROOM_NOT_FOUND`、400 + `INVALID_ARGUMENT`、两个码不同；**第四轮补**：404/405/415/406 各自的中文信封与 `code`、405 无支持列表、415 无内容类型、406 无产出类型、参数类型错（有/无方法参数）、普通 `TypeMismatchException`、请求体读不出来（`INVALID_BODY`）、`NumberFormatException` 有/无消息、原因链自引用、路径与参数名的三种回退 |
 | `web/dto/ResponseMappingTest` | 4 | 四个 DTO 的 `of` 逐字段对应（每个字段值互不相同，错位立刻暴露） |
 | `config/WebfluxPropertiesTest` | 5 | 三个正数校验、`default-max-events` 非正、max-events 上下限关系、**超时上限（1 小时，正好等于要通过）** |
 | `domain/*Test` | 12 | 机房/采样/聚合结果三条记录的校验（含 `null` 与空白两条分支）与降级判定 |
@@ -240,7 +273,7 @@ mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 
 | 集成测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `StreamApiIT` | 15 | 真 HTTP 拉 SSE、默认与上限条数、未知机房 404、机房列表、LIVE 与 DEGRADED 两条摘要、诊断落在弹性线程、订阅计数归零、`?max=abc` 400 + `INVALID_ARGUMENT`、`?max=0` / `?max=-3` 400、`degradedExpected` 与 `source` 自洽、stats 的 `producerAlive`、actuator 不吐组件明细 |
+| `StreamApiIT` | 20 | 真 HTTP 拉 SSE、默认与上限条数、未知机房 404、机房列表、LIVE 与 DEGRADED 两条摘要、诊断落在弹性线程、订阅计数归零、`?max=abc` 400 + `INVALID_ARGUMENT`、`?max=0` / `?max=-3` 400、`degradedExpected` 与 `source` 自洽、stats 的 `producerAlive`、actuator 不吐组件明细；**第四轮补**：未知路径 / 不支持的方法 / Accept 不满足 / `?max=abc` / `?max=0` 五条，每条都断言响应里没有 `timestamp`（即没落回默认错误体） |
 
 三个值得复用的手法：
 

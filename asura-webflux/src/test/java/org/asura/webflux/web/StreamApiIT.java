@@ -14,7 +14,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
@@ -244,6 +247,64 @@ class StreamApiIT {
         // degradedExpected 与 /summary 的 source 必须自洽：慢机房才是 DEGRADED 候选
         assertThat(rooms).filteredOn(RoomViewResponse::degradedExpected)
                 .extracting(RoomViewResponse::roomId).containsExactly("sh-1");
+    }
+
+    @Test
+    void unknownPathReturnsProblemDetailInsteadOfDefaultBody() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/nope-" + System.nanoTime(), null,
+                MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody()).contains("NOT_FOUND").contains("资源不存在");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void unsupportedMethodReturnsProblemDetailWithSupportedMethods() {
+        ResponseEntity<String> response = exchange(HttpMethod.PUT, "/api/rooms/nj-1/summary", null,
+                MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(response.getBody()).contains("METHOD_NOT_ALLOWED").contains("GET");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void unsatisfiableAcceptReturnsProblemDetail() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/rooms", null,
+                MediaType.APPLICATION_XML);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(response.getBody()).contains("NOT_ACCEPTABLE");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void nonNumericMaxIsReportedAsInvalidParameter() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/rooms/nj-1/stream?max=abc", null,
+                MediaType.TEXT_EVENT_STREAM);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("\"parameter\":\"max\"").contains("abc");
+        assertThat(response.getBody()).doesNotContain("For input string");
+    }
+
+    @Test
+    void zeroMaxIsRejectedInsteadOfReturningDefaultPage() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/rooms/nj-1/stream?max=0", null,
+                MediaType.TEXT_EVENT_STREAM);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("max 必须是正整数，实际 0");
+    }
+
+    /** 发一个原始请求，拿状态码 + 原始 body（错误信封要断言形状，不能反序列化成 DTO）。 */
+    private ResponseEntity<String> exchange(HttpMethod method, String uri, String body, MediaType accept) {
+        WebClient.RequestHeadersSpec<?> request = client.method(method).uri(uri).accept(accept);
+        if (body != null) {
+            request = ((WebClient.RequestBodySpec) request).contentType(MediaType.APPLICATION_JSON).bodyValue(body);
+        }
+        return request.exchangeToMono(response -> response.toEntity(String.class)).block(TIMEOUT);
     }
 
     private StreamStatsResponse stats() {

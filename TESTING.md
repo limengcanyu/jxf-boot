@@ -1415,8 +1415,19 @@
   **验证命令是 `mvn -pl <module> verify -Pintegration`**，不要因为 `mvn test` 是绿的就以为改对了。
   口径已固化成 `scripts/check-empty-tests.sh --strict`（判据是"`@Test` 方法体里除注释外没有任何语句"，
   不看方法名），随 `verify` 自动执行；反向验证过：临时放回一个空 `contextLoads` 立刻红。
-- `asura-webflux`：已整改完成（三轮），可作为"响应式/背压"场景的参考样例。77 条单元（行覆盖 189/189 = 100%，
-  分支 54/54，方法 80/80）+ 15 条 `StreamApiIT`（无容器，真起 Netty + `RANDOM_PORT`）。三个值得复用的手法：①**测背压要能"只请求 n 条然后停住"**，
+- `asura-webflux`：已整改完成（四轮，第四轮补错误信封），可作为"响应式/背压"场景的参考样例。
+  111 条单元（行覆盖 272/272 = 100%，分支 110/112，方法 91/91）+ 20 条 `StreamApiIT`（无容器，真起 Netty + `RANDOM_PORT`）。
+  **WebFlux 的框架 4xx 要逐类接**：`NoResourceFoundException`（路径只在消息里，没有 getter）、
+  `MethodNotAllowedException` / `UnsupportedMediaTypeStatusException` / `NotAcceptableStatusException`
+  都在 `org.springframework.web.server` 下，和 MVC 的同名状态不是同一批类；
+  `ResponseEntityExceptionHandler` 的覆写方法在这里一个都对不上，且必须加 `@Order(HIGHEST_PRECEDENCE)`，
+  否则容器里的 `WebFluxResponseStatusExceptionHandler` 会抢先处理。
+  `ServerWebInputException` 同时代表"参数类型错"和"坏 JSON"，只能用原因链里有没有
+  `TypeMismatchException` / `NumberFormatException` 区分。
+  IT 侧断言框架错误一律加 `doesNotContain("timestamp")`，否则"接住了"和"没接住"看起来都是 4xx；
+  另外 **SSE 端点的错误用例 `Accept` 要写 `text/event-stream`**，写成 `application/json`
+  会先撞上 406，测的就不是参数校验了（这一轮真栽过）。
+  三个值得复用的手法：①**测背压要能"只请求 n 条然后停住"**，
   reactor-test 3.8 之后没有 `AssertSubscriber` 了，`BaseSubscriber.request(long)` 又是 `protected`，
   自己包一个 `RecordingSubscriber`（`requestMore(n)`）即可——`StepVerifier` 做不了这件事；零请求推 20 条、
   缓冲 8，断言 `dropped == 12`，再 `requestMore(1)` 断言拿到最早那条，才能证明丢的是尾巴不是开头；

@@ -6486,6 +6486,60 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.96 asura-webflux：只在 `ServerWebInputException` 上补过 `code`，其余框架 4xx 全是英文默认体（第四轮语义审计）
+
+**怎么发现的**：baseline 里的下一家，也是这一轮第二家 WebFlux 模块。它的 README 里已经写着
+"WebFlux 默认按 RFC 9457 回 400，但 body 里没有 `code`，补一个 handler 统一成 `INVALID_ARGUMENT`"——
+也就是说它曾经**发现过**同类问题，只是当时只处理了参数解析这一条，404/405/415/406 仍然漏在外面。
+`?max=abc` 的文案也停在"请求参数无法解析"：调用方知道有参数不对，但不知道是哪个、填了什么。
+
+**改前实测（端口 8130）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/rooms` | 200 | 不变 |
+| 2 | `GET /api/nope` | 404 `{"timestamp":"…","status":404,"error":"Not Found","path":"/api/nope","requestId":"…"}` | 404 `{"title":"资源不存在","status":404,"detail":"资源不存在：/api/nope","code":"NOT_FOUND"}` |
+| 3 | `PUT /api/rooms/nj-1/summary` | 405 `{"timestamp":"…","error":"Method Not Allowed",…}` | 405 `{"title":"请求方法不支持","detail":"请求方法不支持：PUT，该路径支持：GET","code":"METHOD_NOT_ALLOWED","supportedMethods":"GET"}` |
+| 4 | `GET /api/rooms` + `Accept: application/xml` | 406 `{"timestamp":"…","error":"Not Acceptable",…}` | 406 `{"title":"无法满足 Accept","detail":"无法按 Accept 指定的类型返回，该接口只产出：application/json, …","code":"NOT_ACCEPTABLE"}` |
+| 5 | `GET /api/rooms/nj-1/stream` + `Accept: application/json` | 406 同上 | 406 `{"detail":"…该接口只产出：text/event-stream","code":"NOT_ACCEPTABLE"}` |
+| 6 | `GET /api/rooms/nj-1/stream?max=abc` | 400 `{"detail":"请求参数无法解析","title":"请求参数不合法","code":"INVALID_ARGUMENT"}` | 400 `{"detail":"参数 max 的取值不合法：abc，需要 Integer","code":"INVALID_ARGUMENT","parameter":"max","rejectedValue":"abc"}` |
+| 7 | `GET /api/rooms/nj-1/stream?max=0` | 400 `{"detail":"max 必须是正整数，实际 0",…}` | 不变（业务校验本来就对） |
+| 8 | `GET /api/rooms/NOPE` | 404 `{"detail":"机房不存在: NOPE","code":"ROOM_NOT_FOUND"}` | 不变 |
+
+**两类缺陷**
+
+1. **`code` 只补了一格**：同一个模块里，业务错有 `code`，框架 4xx 没有；客户端"按 `code` 分支"的约定
+   只在一半路径上成立。上一轮 `asura-redis-reactive` 是同一种病，两家一起证明：**补错误信封要看全部状态码，
+   不能只补当时遇到的那一个**。
+2. **"参数无法解析"是一句没有信息量的话**：`?max=abc` 与"JSON 写坏了"在这句话下完全一样，
+   而调用方能做的事（改 query 值 vs 改请求体结构）差别很大。
+
+**改动（1 主代码 + 2 测试 + 3 文档）**
+
+- `web/ApiExceptionHandler`：加 `@Order(HIGHEST_PRECEDENCE)`；新增 404（路径从框架消息里摘，
+  摘不到退 `instance`）、405（列出支持的方法）、415（列出接受的类型）、406（列出能产出的类型）；
+  `ServerWebInputException` 按原因链分流成"参数取值不合法"（带 `parameter`/`rejectedValue`）
+  或"请求体不合法"（`INVALID_BODY`）；新增 `NumberFormatException`，不再把 `For input string` 给调用方。
+- `web/ApiExceptionHandlerTest` 4 → 23：五条框架错误 + 三处信息缺失边界 + 参数类型错（有/无方法参数）
+  + 普通 `TypeMismatchException` + 请求体读不出来 + `NumberFormatException` 有/无消息 + 原因链自引用
+  + 路径与参数名的三种回退；原 `mapsUnreadableInput` 的断言从 `INVALID_ARGUMENT` 改为 `INVALID_BODY`
+  （它构造的异常没有原因链，语义上就是"请求体读不出来"）。
+- `web/StreamApiIT` 15 → 20：真 Netty 断未知路径 / 不支持的方法 / Accept 不满足 / `?max=abc` / `?max=0`，
+  每条都断"响应里没有 `timestamp`"。
+- 单测 77 → 111，行 **272/272 = 100%**、分支 110/112（剩两个是"参数有名却拿不到名字"的 null 防御）、
+  方法 91/91；`StreamApiIT` 20 条绿。
+- `scripts/error-envelope-baseline.txt` 删掉 `asura-webflux`（棘轮剩 13 家）。
+
+**踩到的坑（测试写法）**：`?max=abc` / `?max=0` 这两条用例第一版用 `Accept: application/json` 发，
+结果拿到的是 **406**——SSE 端点只产出 `text/event-stream`，协商在参数校验之前就失败了。
+测参数校验必须带 `Accept: text/event-stream`，否则测的根本不是那条路径。这类"错误状态码可能是另一条
+更早的失败路径"的情况，是补 error-envelope 测试时最容易误判的地方（断言 4xx 绿了，但绿的是 406）。
+
+**一条判定标准补充**：一个模块的错误信封"补过"不等于"补全"。判定方法是把
+**未知路径 / 不支持的方法 / 不支持的内容类型 / 不满足的 Accept / 参数类型错 / 业务校验错** 六条
+各打一次，看是否都返回同一种 `content-type` 且都有 `code`。
+上一轮和这一轮各有一家只补了其中一两条，静态扫描看不出来，只有真打才知道。
+
 ### 4.6.95 asura-redis-reactive：MVC 的 404/405/415 一个都接不到，`?top=abc` 回的是 Java 原文（第四轮语义审计）
 
 **怎么发现的**：baseline 里的下一家，也是这一轮第一个跑在 **Netty/WebFlux** 上的模块。它的 advice
