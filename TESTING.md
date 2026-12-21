@@ -648,7 +648,7 @@
   返回空串的形式漏到线上。测试断言的写法也跟着改了：不写"等于这句话"，而写"不含 `at [Source:`、
   `line:`、`column:`、方法签名"，因为这些正是从 400 响应里原样漏出去过的东西。
   `AsuraJacksonApplicationTest` 用 `same(args)` 钉住 `main` 是**原样透传**而不是 `new String[]{}`。
-- `asura-hutool`：已整改完成（第三轮，1.3.0），38 条单元（行覆盖 76/76 = 100%，分支 32/32 = 100%），无 `*IT`（HTTP 层由 MockMvc 覆盖，无外部依赖）。
+- `asura-hutool`：已整改完成（第四轮，1.4.0），47 条单元（行覆盖 96/96 = 100%，分支 46/46 = 100%），无 `*IT`（HTTP 层由 MockMvc 覆盖，无外部依赖）。
   第三轮盯的是"带格式就算严格"这个误判：`DateUtil.parse(v, "yyyy-MM-dd")` **只匹配开头**，
   `"2026-12-07xyz"`、`"2026-12-07 10:30:00"`、`"2026-1-5"` 全被安静接受（时间被丢弃）→ 先加形状正则；
   `DateUnit.DAY` 是毫秒差 ÷ 86400000，美东 `2026-03-08 → 03-09` 答 0（正确 1）→ 改 `ChronoUnit.DAYS` 走 `LocalDate`；
@@ -939,8 +939,16 @@
   ④**配置校验值得测**：环大小非 2 的幂不会抛异常，只会让 `sequence & (size-1)` 取到错的槽，
   表现为偶发丢消息。`DisruptorConfigTest` 直接调 `messageDisruptor(...)` 断言启动失败，
   不需要起 Spring。
-- `asura-hutool`：已整改完成，`HutoolDemoServiceTest`(20) 纯单元 + `HutoolDemoControllerTest`(14)
-  接口，共 34 条（另有 `AsuraHutoolApplicationTest` 4 条）。
+- `asura-hutool`：已整改完成，`HutoolDemoServiceTest`(20) 纯单元 + `HutoolDemoControllerTest`(17)
+  接口 + `GlobalExceptionHandlerTest`(6) 出口形状，共 43 条（另有 `AsuraHutoolApplicationTest` 4 条），合计 47。
+  ⑤（第四轮新增）**406 的 body 会是空的，只有真发一次 Accept 才看得见**。
+  `curl -H 'Accept: text/plain' /api/hutool/summary` 整改前回 `406` 且响应体为空：错误响应的媒体类型是
+  `application/json`，客户端又声明只收 `text/plain`，协商二次失败，框架干脆什么都不写。断言要落在
+  `content().string(containsString(...))` 上——只断言状态码 406 的用例对这种缺陷是瞎的。
+  ⑥（第四轮新增）**"没拦 Exception"不等于"只拦 400"**。这个 handler 只接 IAE 与漏参时，
+  脚本判它没有缺口（4xx 不会被洗成 500），但 404/405 实际落到了 Spring 默认响应，
+  与 400 是两套形状、`error` 还是英文。判定标准要加一条：**同一接口的所有错误必须是同一形状**，
+  并用 `jsonPath("$.timestamp").doesNotExist()` 钉住，防止哪天又被框架默认响应接管。
   可作**"第三方工具库不报错但答案是错的"**的参考样例：
   ①**验证「脏输入被静默修正」要先探边界再写断言**。`DateUtil.parse("2026-13-45")` 不带格式时
   不抛异常，返回 2027-02-14；带格式参数才抛 `DateException`。这类行为不能靠读文档确定，

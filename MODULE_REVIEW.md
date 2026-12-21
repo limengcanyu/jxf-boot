@@ -6486,6 +6486,47 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.88 asura-hutool：404/405 是另一套形状，406 的 body 直接是空的（第四轮语义审计）
+
+**怎么发现的**：`asura-tree` 之后按"没有 IT 的模块"继续扫，它是第二家（12 个主类、端口 8183、38 条单测、
+行与分支都 100%）。它同样不在 baseline 里——handler 只拦 `IllegalArgumentException` 与漏参，
+不会把 4xx 洗成 500，脚本判"无缺口"；但"没拦 `Exception`"不等于"只拦 400"。
+
+**改前实测（基线覆盖率已经 100%）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/nope` | 404 `{"timestamp":...,"error":"Not Found","path":...}` | 404 `{"error":"not-found","message":"资源不存在：/api/nope"}` |
+| 2 | `POST /api/hutool/mask` | 405 `{"error":"Method Not Allowed",...}` | 405 `{"error":"method-not-allowed","message":"请求方法不支持：POST，该路径支持：[GET]"}` |
+| 3 | `GET /api/hutool/summary` 带 `Accept: text/plain` | **406，响应体为空** | 406 `{"error":"not-acceptable","message":"Accept 无法满足：该路径只提供 [application/json, application/*+json]"}` |
+| 4 | `GET /api/hutool/summary/json` 带 `Accept: application/json` | 406，body 是 JSON 但形状是 Spring 默认那套 | 406 `{"error":"not-acceptable","message":"Accept 无法满足：该路径只提供 [text/plain]"}` |
+| 5 | `GET /api/hutool/mask`（缺 mobile） | 400 `{"error":"bad-request","message":"缺少必填参数: mobile"}` | 不变 |
+| 6 | 正常 7 个接口 | 200 | 不变 |
+
+**两类缺陷**
+
+1. **形状分裂**（与 4.6.87 同一类）：404/405 落到 Spring 默认响应，与 400 的信封不是一套，`error` 还是英文。
+2. **406 空 body**（这一轮新见）：客户端只收 `text/plain` 时错误响应没法按客户端接受的角度写出，
+   协商二次失败，框架干脆什么都不写。调用方只看到 `406` 和空响应体，会以为是服务挂了。
+   这是"内容协商"独有的坑：任何"错误响应也用 JSON"的服务，遇到只要其它类型的客户端都会这样。
+
+**改动（1 主代码 + 2 测试 + 3 文档）**
+
+- `exception/GlobalExceptionHandler`：新增 404 / 405 / 415 / 406 四条出口，形状统一为 `ApiErrorResponse`；
+  类上补 `@Order(HIGHEST_PRECEDENCE)`。406 那条返回 `ResponseEntity<byte[]>` 而不是 `ResponseEntity<ApiErrorResponse>`：
+  字节数组能被任意媒体类型写出，内容协商不会二次失败，body 一定非空；JSON 手写（消息里只有类型名，无引号需转义）。
+  415 保留但注明"当前版本真端口打不出来"——所有接口都是 GET、无请求体，属于迟早会用到的出口。
+- 新增 `GlobalExceptionHandlerTest`（6 条）：400 原文案、缺参数点名、404 四种 path 形态、405 三种
+  （有列表 / `null` / 空集合）、415 两种、406 必有 body。
+- `HutoolDemoControllerTest` 14 → 17：404 形状断言（`error` + `message` + `timestamp`/`path` 不出现）、
+  POST 打 GET 的 405、两个方向的 406（都要断 body 内容，只断状态码的用例对空 body 是瞎的）。
+- 单测 38 → 47，行 96/96、分支 46/46、方法 40/40 全 100%。8183 真端口复验八条请求，与上表一致。
+
+**一条判定标准的补充**：`check-exception-exits.sh` 只回答"4xx 会不会被洗成 500"。
+形状不一致（400 一套信封、404 另一套 ProblemDetail）它查不出来。所以本轮把
+"同一接口所有错误必须是同一形状、并用 `jsonPath(...).doesNotExist()` 钉住 `timestamp` / `path`"
+写进了 TESTING.md 的判定条目，而不是只依赖脚本。
+
 ### 4.6.87 asura-tree：同一个接口两套错误形状，坏 JSON 还回 Jackson 英文（第四轮语义审计）
 
 **怎么发现的**：异常出口基线清空之后按"没有 IT 的模块"往下扫，它是最大的一家（9 个主类、端口 8185、
