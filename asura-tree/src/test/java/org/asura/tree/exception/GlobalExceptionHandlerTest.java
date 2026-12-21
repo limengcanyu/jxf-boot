@@ -12,7 +12,12 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
  * 请求体读不出来时的文案。
@@ -37,8 +42,8 @@ class GlobalExceptionHandlerTest {
     };
 
     @Test
-    @DisplayName("坏 JSON：状态 400、错误码 bad-request，消息里剥掉 at [Source: ...]")
-    void stripsJacksonSourceLocation() {
+    @DisplayName("非 Jackson 来源的转换消息：400、错误码 bad-request，仍剥掉 at [Source: ...]")
+    void stripsSourceLocationFromNonJacksonCause() {
         String raw = "Unexpected character '}' (code 125) at [Source: (String)\"{oops\"; line: 1, column: 6]";
 
         ResponseEntity<ApiErrorResponse> response = handle(new IllegalStateException(raw));
@@ -48,6 +53,100 @@ class GlobalExceptionHandlerTest {
         assertThat(response.getBody().message())
                 .isEqualTo("Unexpected character '}' (code 125)")
                 .doesNotContain("at [Source:").doesNotContain("line:");
+    }
+
+    @Test
+    @DisplayName("Jackson 3（Boot 4 的报文转换）抛的坏 JSON：换成中文，不回 code 98 这种细节")
+    void jackson3SyntaxErrorBecomesChinese() {
+        Throwable failure = jackson3Failure();
+
+        assertThat(handler.handleNotReadable(new HttpMessageNotReadableException("JSON parse error", failure, NO_BODY))
+                .getBody().message())
+                .isEqualTo("请求体不是合法的 JSON 或字段类型不匹配");
+    }
+
+    @Test
+    @DisplayName("Jackson 2（jjwt 等仍在用）抛的坏 JSON：同样换中文")
+    void jackson2SyntaxErrorBecomesChinese() {
+        Throwable failure = jackson2Failure();
+
+        assertThat(handler.handleNotReadable(new HttpMessageNotReadableException("JSON parse error", failure, NO_BODY))
+                .getBody().message())
+                .isEqualTo("请求体不是合法的 JSON 或字段类型不匹配");
+    }
+
+    @Test
+    @DisplayName("路径不存在：404、错误码 not-found，带前导斜杠与否都归一")
+    void notFoundCarriesPath() {
+        ResponseEntity<ApiErrorResponse> absolute = handler.handleNotFound(
+                new NoResourceFoundException(HttpMethod.GET, "No static resource api/nope", "/api/nope"));
+        ResponseEntity<ApiErrorResponse> relative = handler.handleNotFound(
+                new NoResourceFoundException(HttpMethod.GET, "No static resource api/nope", "api/nope"));
+        ResponseEntity<ApiErrorResponse> blank = handler.handleNotFound(
+                new NoResourceFoundException(HttpMethod.GET, "No static resource", ""));
+
+        assertThat(absolute.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(absolute.getBody().error()).isEqualTo("not-found");
+        assertThat(absolute.getBody().message()).isEqualTo("资源不存在：/api/nope");
+        assertThat(relative.getBody().message()).isEqualTo("资源不存在：/api/nope");
+        assertThat(blank.getBody().message()).isEqualTo("资源不存在：/");
+    }
+
+    @Test
+    @DisplayName("resourcePath 为 null 时也不能拼出 \"资源不存在：null\"")
+    void notFoundWithNullPath() {
+        NoResourceFoundException broken = mock(NoResourceFoundException.class);
+        when(broken.getResourcePath()).thenReturn(null);
+
+        assertThat(handler.handleNotFound(broken).getBody().message()).isEqualTo("资源不存在：/");
+    }
+
+    @Test
+    @DisplayName("方法不对：405，点名收到的方法并列出支持哪些")
+    void methodNotSupportedNamesMethodAndSupported() {
+        ResponseEntity<ApiErrorResponse> withList = handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("PUT", java.util.List.of("GET")));
+        ResponseEntity<ApiErrorResponse> withoutList = handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("PUT"));
+
+        assertThat(withList.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(withList.getBody().error()).isEqualTo("method-not-allowed");
+        assertThat(withList.getBody().message()).contains("PUT").contains("[GET]");
+        assertThat(withoutList.getBody().message()).contains("PUT").contains("未知");
+    }
+
+    @Test
+    @DisplayName("框架没给出支持方法列表（null）时写「未知」，不要 NPE")
+    void methodNotSupportedWithNullSupportedMethods() {
+        HttpRequestMethodNotSupportedException broken = mock(HttpRequestMethodNotSupportedException.class);
+        when(broken.getMethod()).thenReturn("PUT");
+        when(broken.getSupportedHttpMethods()).thenReturn(null);
+
+        assertThat(handler.handleMethodNotSupported(broken).getBody().message()).isEqualTo("请求方法不支持：PUT，该路径支持：未知");
+    }
+
+    @Test
+    @DisplayName("支持方法列表为空集合时也写「未知」，不要回一个空的 []")
+    void methodNotSupportedWithEmptySupportedMethods() {
+        HttpRequestMethodNotSupportedException empty = mock(HttpRequestMethodNotSupportedException.class);
+        when(empty.getMethod()).thenReturn("DELETE");
+        when(empty.getSupportedHttpMethods()).thenReturn(java.util.Set.of());
+
+        assertThat(handler.handleMethodNotSupported(empty).getBody().message()).isEqualTo("请求方法不支持：DELETE，该路径支持：未知");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不对：415，列出该路径接受哪些；拿不到列表时写未知")
+    void mediaTypeNotSupportedListsAcceptedTypes() {
+        ResponseEntity<ApiErrorResponse> withList = handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException(MediaType.TEXT_PLAIN, java.util.List.of(MediaType.APPLICATION_JSON)));
+        ResponseEntity<ApiErrorResponse> withoutList = handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException("不支持的媒体类型"));
+
+        assertThat(withList.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(withList.getBody().error()).isEqualTo("unsupported-media-type");
+        assertThat(withList.getBody().message()).contains("text/plain").contains("application/json");
+        assertThat(withoutList.getBody().message()).contains("未知");
     }
 
     @Test
@@ -99,6 +198,26 @@ class GlobalExceptionHandlerTest {
 
         assertThat(handler.handleNotReadable(broken).getBody().message())
                 .isEqualTo("请求体不能为空或格式不合法");
+    }
+
+    /** 真让 Jackson 3 去解析坏 JSON，拿它抛出来的那个异常类（而不是手搓一个同名类） */
+    private static Throwable jackson3Failure() {
+        try {
+            tools.jackson.databind.json.JsonMapper.builder().build().readTree("{bad");
+        } catch (RuntimeException e) {
+            return e;
+        }
+        throw new AssertionError("Jackson 3 应该拒绝这段坏 JSON");
+    }
+
+    /** 同上，走 Jackson 2：这条 classpath 上它还活着（jjwt 在用），不能假设只有 Jackson 3 */
+    private static Throwable jackson2Failure() {
+        try {
+            new com.fasterxml.jackson.databind.ObjectMapper().readTree("{bad");
+        } catch (Exception e) {
+            return e;
+        }
+        throw new AssertionError("Jackson 2 应该拒绝这段坏 JSON");
     }
 
     private ResponseEntity<ApiErrorResponse> handle(Throwable cause) {

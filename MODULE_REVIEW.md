@@ -6486,6 +6486,50 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.87 asura-tree：同一个接口两套错误形状，坏 JSON 还回 Jackson 英文（第四轮语义审计）
+
+**怎么发现的**：异常出口基线清空之后按"没有 IT 的模块"往下扫，它是最大的一家（9 个主类、端口 8185、
+之前 44 条单测覆盖率已 100%）。它不在 baseline 里——因为它的 handler 压根没写 `Exception` 兜底，
+所以脚本判它"没有缺口"；但脚本只查"会不会把 4xx 洗成 500"，查不出"形状不一致、文案是英文"。
+
+**改前实测（基线覆盖率已经 100%）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/tree/nope` | 404 `{"timestamp":"...","status":404,"error":"Not Found","path":"/api/tree/nope"}` | 404 `{"error":"not-found","message":"资源不存在：/api/tree/nope"}` |
+| 2 | `GET /api/tree/query` | 405 `{"timestamp":...,"error":"Method Not Allowed",...}` | 405 `{"error":"method-not-allowed","message":"请求方法不支持：GET，该路径支持：[POST]"}` |
+| 3 | `POST /api/tree/query` 带 `text/plain` | 415 `{"timestamp":...,"error":"Unsupported Media Type",...}` | 415 `{"error":"unsupported-media-type","message":"Content-Type 不支持：text/plain;charset=UTF-8，该路径支持：[application/json, application/*+json]"}` |
+| 4 | `POST /api/tree/query` 带 `{bad` | 400 `{"error":"bad-request","message":"Unexpected character ('b' (code 98)): was expecting double-quote to start property name"}` | 400 `{"error":"bad-request","message":"请求体不是合法的 JSON 或字段类型不匹配"}` |
+| 5 | `POST /api/tree/query` 带 `[]` | 400 `...Cannot deserialize value of type `...TreeCriteria` from Array value (token `JsonToken.START_ARRAY`)` | 400 同一句中文 |
+| 6 | `POST /api/tree/query` 带 `{"nameKeyword":"检查单"}` | 200 带父级路径的子树 | 不变 |
+
+**两类缺陷**
+
+1. **形状分裂**：只有 `HttpMessageNotReadableException` 被接住，404/405/415 全落到 Spring 默认响应。
+   于是同一个接口有 `{error, message}` 与 `{timestamp, status, error, path}` 两套形状，`error` 还是英文原因短语。
+   前端按 `error` 判类型时，`Not Found` / `bad-request` 得两套映射；文案也没法集中交给后端改。
+2. **文案泄漏**：400 只裁掉了 `at [Source: ...]`，Jackson 的英文诊断原样透出，`code 98`、`JsonToken` 这类
+   token 名对调用方没有任何可行动信息。
+
+**改动（1 主代码 + 2 测试 + 3 文档）**
+
+- `exception/GlobalExceptionHandler`：新增 404/405/415 三条出口，统一用 `ApiErrorResponse`；
+  405 点名收到的方法并列出支持列表，415 点名收到的 `Content-Type` 并列出接受类型（拿不到列表写「未知」）；
+  类上补 `@Order(HIGHEST_PRECEDENCE)`；400 那条在"根因来自 Jackson"时统一换成中文，判定按包名前缀
+  （`tools.jackson.` / `com.fasterxml.jackson.`）沿父类走——Boot 4 的报文转换已是 Jackson 3，
+  但这条 classpath 上 Jackson 2 还活着（jjwt 在用），写死任一个都会漏。
+- `GlobalExceptionHandlerTest` 6 → 14：404（带前导斜杠 / 不带 / 空白 / `resourcePath` 为 `null`）、
+  405（有列表 / `null` / 空集合）、415（有列表 / 空列表）、Jackson 3 与 Jackson 2 各解析一次坏 JSON。
+  少测任一条，分支覆盖就掉（第一轮复测剩 2 个分支，就是 `resourcePath` 为 null 与支持列表为 null 那两条）。
+- `TreeControllerTest` 10 → 12：404/405/415 三条形状断言（`error` 码、`message` 内容，并断言
+  `timestamp` / `path` 不存在，防止哪天又被框架默认响应接管）；原有坏 JSON 那条改成断言中文文案、
+  且响应里不含 `(code ` 与 `JsonToken`。
+- 单测 44 → 54，行 165/165、分支 132/132、方法 39/39 全 100%。真端口 8185 复验六条请求，输出与上表一致。
+
+**为什么没加 IT**：这个模块没有任何外部中间件，`TreeControllerTest` 本身就是完整上下文 +
+`@AutoConfigureMockMvc`，请求真过 `DispatcherServlet`（错误形状正是在分派层决定的），再起一个真实端口
+只是多一层 socket，不会多验证任何语义。这条判断写在 TESTING.md 的模块条目里，避免后来者以为漏了 IT。
+
 ### 4.6.86 asura-ai：`text/plain` 打登录接口是 500，且这个模块从来没有 HTTP 层 IT（第四轮语义审计）
 
 **怎么发现的**：`scripts/exception-exits-baseline.txt` 里的最后一家。它的 `GlobalExceptionHandler`

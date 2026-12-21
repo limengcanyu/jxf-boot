@@ -980,9 +980,18 @@
   `2026-02-31 10:30:00` 分别喂给 `localDateTime` 与 `date`，断言两者都拒绝——改之前一个是
   `2026-02-28`、一个是 `2026-03-03`，都返回 200。写测试时**先把两个结果打印出来对比**，
   比逐个字段猜"这里会不会有问题"有效得多。
-- `asura-tree`：已整改完成，44 条纯单元（行覆盖 144/144 = 100%，分支 112/112）+ 0 条集成（纯内存结构，无容器）。
-  测试类分布：`TreeBuilderTest`(11) + `TreeQueryServiceTest`(12) + `TreeControllerTest`(10) +
-  `GlobalExceptionHandlerTest`(6) + `TreeNodeTest`(2) + `AsuraTreeApplicationTest`(3)。
+- `asura-tree`：已整改完成，54 条纯单元（行覆盖 165/165 = 100%，分支 132/132）+ 0 条集成（纯内存结构，无容器；
+  HTTP 语义由 `TreeControllerTest` 这一个完整上下文 + `@AutoConfigureMockMvc` 的类承担，请求真走 `DispatcherServlet`）。
+  测试类分布：`TreeBuilderTest`(11) + `TreeQueryServiceTest`(12) + `TreeControllerTest`(12) +
+  `GlobalExceptionHandlerTest`(14) + `TreeNodeTest`(2) + `AsuraTreeApplicationTest`(3)。
+  ③（第四轮新增）**同一个接口不能有两套错误形状**。整改前 400 回 `{error, message}`，
+  404/405/415 却是 Spring 默认的 `{timestamp, status, error, path}` 且 `error` 为英文 `Not Found`——
+  前端得为"哪种错误"写两个分支。四条出口收进同一个 advice、类上加 `@Order(HIGHEST_PRECEDENCE)`
+  之后形状才统一；`timestamp` / `path` 用 `jsonPath(...).doesNotExist()` 钉住，防止哪天又被框架默认响应接管。
+  ④（第四轮新增）**Jackson 的英文诊断不要原样透给调用方**。`Unexpected character ('b' (code 98))`、
+  `(token JsonToken.START_ARRAY)` 这类文本既不是中文也没给调用方可行动作，按根因是否来自 Jackson
+  统一换一句话；判定要按包名前缀（`tools.jackson.` 与 `com.fasterxml.jackson.`）走，因为 Boot 4 已换成
+  Jackson 3 而 classpath 上 Jackson 2 还活着，写死任一个都会漏。
   可作**"测试先证明 bug 存在、再改代码"**的参考样例：
   ①**先写红再写绿，别先改代码再补测试**。剪枝丢子树那个 bug 是先用 `root01 > plan01(plan) > file01(file)`
   查 `type=file` 出一条断言"应返回 1 个节点"，跑出 `Expected size: 1 but was: 0` 才确认的。
