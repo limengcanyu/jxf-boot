@@ -6486,6 +6486,64 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.107 asura-guava：同一个模块里，两条限流链路对"被拒"给出相反答案（第四轮语义审计）
+
+**怎么发现的**：基线里它和 `asura-resilience` 同属"只处理单一业务异常的专用 advice"。真机起 8188，
+先用**串行**打，三条端点全是 200（串行的等待时间刚好等于令牌再生周期）；换成并发再打，问题立刻显形：
+
+```
+limit/annotated   20 并发  →  4 个 200、16 个 429（这条是对的，带 Retry-After）
+limit/custom-msg  20 并发  →  1 个 200、19 个 429（同上）
+limit/manual      40 并发  →  38 个 200，body 是"当前排队人数较多，请稍后再试！"
+GET /api/nope              →  404 {"error":"Not Found","trace":"…整条堆栈…","message":"No static resource api/nope."}
+POST /limit/annotated      →  405 落容器 /error（body 空，Content-Type 却是 application/json）
+GET /limit/manual + Accept: application/xml → 200 + Content-Type: application/xml + "请求成功"
+429 的 body                →  {"code":429,"message":"系统繁忙，请稍后再试！"}（application/json，无 title/type/instance）
+```
+
+**根因四条**
+
+1. **手写限流的拒绝分支 `return` 了一段友好文案。** 20 并发里 19 次"被拒"都记成成功：网关、埋点、
+   调用方全都看不见被拦掉的流量，而同一个模块的注解链路给的是 429——调用方无法用一套逻辑处理"被限流"。
+   更糟的是 IT 里写着 `manualEndpointAlwaysReturns200`，把缺陷当契约钉住了。
+2. **专用 advice 不等于信封。** 只写 `RateLimitExceededException` 一个分支，404/405/415/406 全落容器 `/error`，
+   带整条 `trace`。
+3. **`StringHttpMessageConverter` 声称能产出 `application/xml`。** `Accept: application/xml` 拿到
+   `200 + application/xml + 纯文本`，声明与内容不符。
+4. **429 的响应体是自定义 `{"code","message"}`。** 其他模块都是 problem+json，本模块自成一格，
+   统一网关没法按同一套字段做告警与脱敏。
+
+**改动（3 处主代码 + 6 处测试 + 4 处文档）**
+
+- `RateLimitExceptionHandler.java`：改为 `extends ResponseEntityExceptionHandler` + `@Order(HIGHEST_PRECEDENCE)`，
+  返回 `ResponseEntity<ProblemDetail>`（`TITLES` 中文表、`type=about:blank`、`instance`、`retryAfterSeconds`、
+  继续写 `Retry-After` 头，业务 `msg` 落 `detail`）；新增 `Exception` 兜底 500「服务内部错误」；覆写
+  `handleExceptionInternal` 统一改写 404/405/415/406。
+- `GuavaLimiterController.java`：`/limit/manual` 拿不到令牌时 `throw new RateLimitExceededException(...)`，
+  不再 `return` 文案。
+- `PlainTextContentNegotiationConfig.java`（新）：字符串转换器媒体类型收窄成 `text/plain`（不加 `MediaType.ALL`）。
+- `application.properties`：`server.error.include-message/include-stacktrace: never`。
+- 测试：`RateLimitExceptionHandlerTest` 2→7（problem+json、`type`/`instance`、500 不吐 message、404/405/415/406）、
+  新增 `PlainTextContentNegotiationConfigTest` 2、`GuavaLimiterControllerTest` 改断言为抛异常、
+  新增 `HttpEnvelopeIT` 4（裸 `HttpClient`：404/405/406 + 两条限流链路同一个 429 信封）、
+  `GuavaLimitFlowIT` 把 `manualEndpointAlwaysReturns200` 改成"并发打满必须 429"。
+- 文档：模块 `README`（限流语义、错误信封一节、测试口径与两条新坑）、本节、`TESTING.md`、
+  `scripts/error-envelope-baseline.txt` 删本行（**剩 1 家**：`asura-custom-starter-test`）。
+
+**口径**：单元 22→**29**、IT 2→**6**；行 **121/121 = 100%**、方法 34/34、类 8/8、分支 30/36。
+改后实测（真端口 8188）：404 `{"instance":"/api/nope","title":"资源不存在","type":"about:blank"}`；
+405 + `Allow: GET`；`Accept: xml` → 406 带 `producible`；`/limit/manual` 20 并发 → **4 个 200 + 16 个 429**，
+429 体为 `{"detail":"当前排队人数较多，请稍后再试！","status":429,"title":"请求被限流",…,"retryAfterSeconds":1}`。
+
+**判定标准补充**：**同一模块内多条限流/降级链路，必须共用同一个"拒绝"语义。**
+谁是 429、谁是 200 不能取决于"这段代码是手写的还是注解生成的"——手写分支最容易退化成
+"return 一句友好文案"，因为它看起来更"友好"。判定方法是把每条链路的并发压测都跑一遍，
+比较状态码集合而不是看单条 `curl`。
+另一条更通用的：**测试里出现"永远 200 / 永远不抛"这种断言名，往往就是缺陷本身被写成了契约**
+（本模块原来的 `manualEndpointAlwaysReturns200` 就是），审这类模块时先读测试名再读代码。
+还有一条操作细节：**限流器配了等待时间时，串行压测几乎不可能触发拒绝**——等待时长一旦覆盖令牌再生周期，
+单线程连打多少次都是 200；必须并发打，否则"改完还是全 200"会被误判成修复失败。
+
 ### 4.6.106 asura-resilience：保护策略会把流量拒掉，也会把"拒绝"写成 200（第四轮语义审计）
 
 **怎么发现的**：基线里这家登记的是"不承担信封职责的专用 advice"。按第四轮的口径先打骨架：

@@ -405,7 +405,16 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
-- `asura-guava`：已整改完成（1.3.0），22 条单元（行 71/71 = 100%，分支 18/18 = 100%）+ 2 条 IT（MockMvc 真走切面）。
+- `asura-guava`：已整改完成（1.3.0 + 第四轮 4.6.107 错误信封），29 条单元（行 121/121 = 100%，方法 34/34，类 8/8，分支 30/36）+ 6 条 IT（MockMvc + 真端口裸 `HttpClient`）。
+  本轮的核心缺陷是"同一模块内两条限流链路对'被拒'给出相反答案"：`/limit/manual` 拿不到令牌时 `return "当前排队人数较多，请稍后再试！"`（HTTP 200），
+  而 `/limit/annotated` 给 429；40 并发实测 38 个 200，网关和埋点全记成成功。IT 里原来还写着 `manualEndpointAlwaysReturns200`，
+  把缺陷钉成了契约——**测试里出现"永远 200 / 永远不抛"这种断言名，往往就是缺陷本身**。
+  另三处：advice 改 `extends ResponseEntityExceptionHandler` 收 404/405/415/406（原来落容器 `/error` 带整条 `trace`）；
+  429 体从自定义 `{"code","message"}` 改成 problem+json；`StringHttpMessageConverter` 收窄成 `text/plain`
+  （`Accept: application/xml` 原来得到 `200 + application/xml + 纯文本`），**收窄时不能加 `MediaType.ALL` 兜底**，
+  `isCompatibleWith` 双向，通配会让 xml 也"兼容"。
+  复现坑：限流器配了等待时间（500ms）且令牌再生周期恰好也是 500ms 时，**串行压测永远打不满**——必须并发打（20 并发约 4 个 200、16 个 429），
+  否则"改完还是全 200"会被误判成修复失败。
   三处真问题：① 切面用 `((MethodSignature) joinPoint.getSignature()).getMethod()` 读注解，CGLIB 下没问题，
   但换成 JDK 动态代理（有接口，或 `proxyTargetClass=false`）拿到的就是**接口方法**，注解在实现类上读不到 →
   切面直接 `proceed()`、**静默不限流**；改为先 `AopUtils.getMostSpecificMethod(method, target.getClass())`。

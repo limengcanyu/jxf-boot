@@ -1,6 +1,7 @@
 package org.asura.guava;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.google.common.util.concurrent.RateLimiter;
 import org.junit.jupiter.api.DisplayName;
@@ -24,8 +25,8 @@ class GuavaLimiterControllerTest {
     }
 
     @Test
-    @DisplayName("手写限流：桶干涸时返回降级文案，而不是抛异常或返回 200 空体")
-    void manualFallsBackWhenExhausted() {
+    @DisplayName("手写限流：桶干涸时抛 RateLimitExceededException，不能返回 200 + 友好文案")
+    void manualThrowsWhenExhausted() {
         GuavaLimiterController controller = new GuavaLimiterController();
         // 0.0001 个/秒：500ms 内绝无可能等到令牌。
         // 先空取一次——Guava 的 SmoothBursty 对「第一个请求」直接放行（nextFreeTicketMicros 还是 now），
@@ -34,7 +35,11 @@ class GuavaLimiterControllerTest {
         assertThat(starved.tryAcquire()).isTrue();
         ReflectionTestUtils.setField(controller, "manualLimiter", starved);
 
-        assertThat(controller.manual()).isEqualTo("当前排队人数较多，请稍后再试！");
+        // 原来是 return "当前排队人数较多，请稍后再试！"（HTTP 200）：
+        // 同一个模块里两条限流链路对"被拒"给出相反语义，网关和埋点都记成成功
+        assertThatThrownBy(controller::manual)
+                .isInstanceOf(RateLimitExceededException.class)
+                .hasMessageContaining("当前排队人数较多");
     }
 
     @Test
