@@ -5,24 +5,33 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 这里的关键不是"返回了 Map"，而是**状态码和文案必须成对**：
- * 调用方错误（400/413/404）与服务器故障（500）混在一起，前端就没法区分"改一改重试"还是"找后端"。
- * 同时钉住兜底分支不回显内部异常消息。
+ * 这里的关键不是"返回了 JSON"，而是三件事：
+ * <ol>
+ *   <li>状态码与文案成对：调用方错误（400/404/405/406/413/415）与服务器故障（500）不能混；</li>
+ *   <li>形状唯一：所有错误的 body 都是 {@code {"code":…,"msg":…}}，且 Content-Type 都是 JSON——
+ *       返回 {@code Map} 时错误响应自己要走内容协商，{@code Accept: application/xml} 会写出空 body，
+ *       {@code Accept: text/html} 会写出 Boot 的 Whitelabel HTML 页；</li>
+ *   <li>兜底分支不回显内部异常消息，也不把框架的英文原文端给调用方。</li>
+ * </ol>
  */
-@DisplayName("GlobalExceptionHandler：状态码与文案成对")
+@DisplayName("GlobalExceptionHandler：状态码、文案、形状三者成对")
 class GlobalExceptionHandlerTest {
 
     private final GlobalExceptionHandler handler = new GlobalExceptionHandler();
@@ -30,111 +39,147 @@ class GlobalExceptionHandlerTest {
     @Test
     @DisplayName("参数/模板/校验类错误 → 400，消息原样回显（那是给用户看的）")
     void badRequestCarriesMessage() {
-        Map<String, Object> body = handler.handleBadRequest(new ExcelImportException("Excel 缺少必填固定列：备注"));
+        ResponseEntity<byte[]> response = handler.handleBadRequest(new ExcelImportException("Excel 缺少必填固定列：备注"));
 
-        assertThat(body).containsEntry("code", 400)
-                .containsEntry("msg", "Excel 缺少必填固定列：备注");
-        assertThat(statusOf("handleBadRequest", IllegalArgumentException.class)).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertEnvelope(response, HttpStatus.BAD_REQUEST,
+                "{\"code\":400,\"msg\":\"Excel 缺少必填固定列：备注\"}");
     }
 
     @Test
     @DisplayName("POI 的英文内部消息直接冒到处理器时也只回固定文案")
     void poiMessageOnBadRequestIsReplaced() {
-        Map<String, Object> body = handler.handleBadRequest(new IllegalArgumentException(
+        ResponseEntity<byte[]> response = handler.handleBadRequest(new IllegalArgumentException(
                 "No valid entries or contents found, this is not a valid OOXML (Office Open XML) file"));
 
-        assertThat(body).containsEntry("code", 400);
-        assertThat(body.get("msg").toString()).contains("无法解析 Excel 文件").doesNotContain("OOXML");
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(text(response)).doesNotContain("OOXML").contains("无法解析 Excel 文件");
     }
 
     @Test
-    @DisplayName("超过上传大小 → 413，回固定文案")
+    @DisplayName("超过上传大小 → 413")
     void tooLargeIs413() {
-        Map<String, Object> body = handler.handleTooLarge(new MaxUploadSizeExceededException(1024));
-
-        assertThat(body).containsEntry("code", 413)
-                .containsEntry("msg", "上传文件超过大小限制");
-        assertThat(statusOf("handleTooLarge", MaxUploadSizeExceededException.class))
-                .isEqualTo(HttpStatus.PAYLOAD_TOO_LARGE);
+        assertEnvelope(handler.handleTooLarge(new MaxUploadSizeExceededException(1024)),
+                HttpStatus.CONTENT_TOO_LARGE, "{\"code\":413,\"msg\":\"上传文件超过大小限制\"}");
     }
 
     @Test
-    @DisplayName("路径不存在 → 404，不能掉进兜底变 500")
+    @DisplayName("路径不存在 → 404，补回前导斜杠")
     void notFoundIs404() {
-        Map<String, Object> body = handler.handleNotFound(
-                new NoResourceFoundException(HttpMethod.GET, "No static resource", "/api/nope"));
-
-        assertThat(body).containsEntry("code", 404);
-        assertThat(body.get("msg").toString()).contains("接口不存在").contains("/api/nope");
-        assertThat(statusOf("handleNotFound", NoResourceFoundException.class)).isEqualTo(HttpStatus.NOT_FOUND);
+        assertEnvelope(handler.handleNotFound(
+                        new NoResourceFoundException(HttpMethod.GET, "No static resource", "api/excel/nope")),
+                HttpStatus.NOT_FOUND, "{\"code\":404,\"msg\":\"接口不存在：/api/excel/nope\"}");
     }
 
     @Test
-    @DisplayName("不是 multipart 却调导入接口 → 400（改造前是 500）")
-    void notMultipartIsBadRequest() {
-        Map<String, Object> body = handler.handleNotMultipart(
-                new MultipartException("Current request is not a multipart request"));
-
-        assertThat(body).containsEntry("code", 400);
-        assertThat(body.get("msg").toString()).contains("multipart/form-data");
-        assertThat(statusOf("handleNotMultipart", MultipartException.class)).isEqualTo(HttpStatus.BAD_REQUEST);
-    }
-
-    @Test
-    @DisplayName("multipart 里少了 file → 400 并点名字段（改造前是 500）")
-    void missingPartIsBadRequest() {
-        Map<String, Object> body = handler.handleMissingPart(new MissingServletRequestPartException("file"));
-
-        assertThat(body).containsEntry("code", 400)
-                .containsEntry("msg", "缺少必要参数：file");
-        assertThat(statusOf("handleMissingPart", MissingServletRequestPartException.class))
-                .isEqualTo(HttpStatus.BAD_REQUEST);
-    }
-
-    @Test
-    @DisplayName("方法写错 → 405 并列出支持的方法（改造前是 500）")
-    void wrongMethodIsNotAllowed() {
-        Map<String, Object> body = handler.handleMethodNotSupported(
-                new HttpRequestMethodNotSupportedException("PUT", List.of("POST")));
-
-        assertThat(body).containsEntry("code", 405);
-        assertThat(body.get("msg").toString()).contains("POST");
-        assertThat(statusOf("handleMethodNotSupported", HttpRequestMethodNotSupportedException.class))
-                .isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
-    }
-
-    @Test
-    @DisplayName("404 文案补回前导斜杠；已经带斜杠时不拼成双斜杠")
+    @DisplayName("路径已经带斜杠时不拼成双斜杠")
     void notFoundPathNormalisesSlash() {
-        Map<String, Object> body = handler.handleNotFound(
-                new NoResourceFoundException(HttpMethod.GET, "No static resource", "api/excel/nope"));
+        assertThat(text(handler.handleNotFound(
+                new NoResourceFoundException(HttpMethod.GET, "No static resource", "/api/excel/nope"))))
+                .isEqualTo("{\"code\":404,\"msg\":\"接口不存在：/api/excel/nope\"}");
+    }
 
-        assertThat(body.get("msg")).isEqualTo("接口不存在：/api/excel/nope");
+    @Test
+    @DisplayName("非 multipart 打导入接口 → 415 并说出收到的是什么（改造前是 400 + 英文原文）")
+    void nonMultipartIs415() {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/excel/uploadAndParseExcel");
+        request.setContentType("application/json");
+
+        assertEnvelope(handler.handleNotMultipart(
+                        new MultipartException("Current request is not a multipart request"), request),
+                HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                "{\"code\":415,\"msg\":\"该接口只接受 multipart/form-data（含 file 字段），收到的是：application/json\"}");
+    }
+
+    @Test
+    @DisplayName("连 Content-Type 都没带 → 415，说清是没指定而不是给了个不认识的")
+    void missingContentTypeIs415() {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/excel/uploadAndParseExcel");
+
+        assertEnvelope(handler.handleNotMultipart(new MultipartException("no multipart"), request),
+                HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                "{\"code\":415,\"msg\":\"该接口只接受 multipart/form-data（含 file 字段），请求没有指定 Content-Type\"}");
+    }
+
+    @Test
+    @DisplayName("确实是 multipart 但 body 解析不了 → 400，且不回显框架英文原文")
+    void malformedMultipartIs400() {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/excel/uploadAndParseExcel");
+        request.setContentType("multipart/form-data; boundary=----broken");
+
+        ResponseEntity<byte[]> response = handler.handleNotMultipart(
+                new MultipartException("Failed to parse multipart servlet request"), request);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(text(response))
+                .contains("multipart 请求体无法解析")
+                .doesNotContain("Failed to parse");
+    }
+
+    @Test
+    @DisplayName("consumes 不匹配 → 415 并列出接口能接受的类型")
+    void unsupportedMediaTypeIs415() {
+        ResponseEntity<byte[]> response = handler.handleUnsupportedMediaType(
+                new HttpMediaTypeNotSupportedException(MediaType.APPLICATION_XML,
+                        List.of(MediaType.APPLICATION_JSON)));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(text(response)).contains("请求体类型不支持：application/xml")
+                .contains("application/json");
+    }
+
+    @Test
+    @DisplayName("Accept 满足不了 → 406，并说出这个接口只产出什么（改造前是 500 + 空 body）")
+    void notAcceptableIs406() {
+        ResponseEntity<byte[]> response = handler.handleNotAcceptable(
+                new HttpMediaTypeNotAcceptableException(List.of(MediaType.APPLICATION_JSON)));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(text(response)).contains("Accept 无法满足").contains("application/json");
+    }
+
+    @Test
+    @DisplayName("Accept 列表是空的（框架没用带参构造器）时也不能崩")
+    void notAcceptableWithoutSupportedTypes() {
+        ResponseEntity<byte[]> response = handler.handleNotAcceptable(
+                new HttpMediaTypeNotAcceptableException("no match"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(text(response)).contains("未知");
+    }
+
+    @Test
+    @DisplayName("multipart 里少了 file → 400 并点名字段")
+    void missingPartIsBadRequest() {
+        assertEnvelope(handler.handleMissingPart(new MissingServletRequestPartException("file")),
+                HttpStatus.BAD_REQUEST, "{\"code\":400,\"msg\":\"缺少必要参数：file\"}");
+    }
+
+    @Test
+    @DisplayName("方法写错 → 405 并列出支持的方法")
+    void wrongMethodIsNotAllowed() {
+        ResponseEntity<byte[]> response = handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("GET", List.of("POST")));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(text(response)).contains("\"code\":405").contains("POST");
     }
 
     @Test
     @DisplayName("兜底 500 只回固定文案，不把内部异常消息送给调用方")
     void unexpectedHidesInternalMessage() {
-        Map<String, Object> body = handler.handleUnexpected(new IllegalStateException("数据库连接串 jdbc:mysql://x"));
-
-        assertThat(body).containsEntry("code", 500)
-                .containsEntry("msg", "服务器内部错误，请查看服务端日志");
-        assertThat(body.get("msg").toString()).doesNotContain("jdbc:mysql");
-        assertThat(statusOf("handleUnexpected", RuntimeException.class)).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertEnvelope(handler.handleUnexpected(new IllegalStateException("数据库连接串 jdbc:mysql://x")),
+                HttpStatus.INTERNAL_SERVER_ERROR,
+                "{\"code\":500,\"msg\":\"服务器内部错误，请查看服务端日志\"}");
     }
 
     @Test
     @DisplayName("损坏/截断/加密的 xlsx → 400，而不是 500「服务器内部错误」")
     void unreadableExcelIsBadRequest() {
-        Map<String, Object> body = handler.handleUnreadableExcel(
+        ResponseEntity<byte[]> response = handler.handleUnreadableExcel(
                 new ExcelAnalysisException("read failed", new java.io.IOException("unexpected end of stream")));
 
-        assertThat(body).containsEntry("code", 400);
-        assertThat(body.get("msg").toString())
-                .contains("无法解析 Excel 文件")
-                .contains("损坏");
-        assertThat(statusOf("handleUnreadableExcel", ExcelAnalysisException.class))
-                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(text(response)).contains("无法解析 Excel 文件").contains("损坏");
     }
 
     @Test
@@ -144,9 +189,8 @@ class GlobalExceptionHandlerTest {
         ExcelAnalysisException wrapped = new ExcelAnalysisException("invoke failed",
                 new IllegalStateException("holder", original));
 
-        Map<String, Object> body = handler.handleUnreadableExcel(wrapped);
-
-        assertThat(body).containsEntry("code", 400).containsEntry("msg", "Excel 缺少必填固定列：阶段");
+        assertEnvelope(handler.handleUnreadableExcel(wrapped), HttpStatus.BAD_REQUEST,
+                "{\"code\":400,\"msg\":\"Excel 缺少必填固定列：阶段\"}");
     }
 
     @Test
@@ -155,25 +199,40 @@ class GlobalExceptionHandlerTest {
         IllegalArgumentException poi = new IllegalArgumentException(
                 "No valid entries or contents found, this is not a valid OOXML (Office Open XML) file");
 
-        Map<String, Object> body = handler.handleUnreadableExcel(
+        ResponseEntity<byte[]> response = handler.handleUnreadableExcel(
                 new ExcelAnalysisException("read failed", poi));
 
-        assertThat(body).containsEntry("code", 400);
-        assertThat(body.get("msg").toString())
-                .contains("无法解析 Excel 文件")
-                .doesNotContain("OOXML");
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(text(response)).doesNotContain("OOXML").contains("无法解析 Excel 文件");
     }
 
-    private static HttpStatus statusOf(String method, Class<?> parameter) {
-        try {
-            ResponseStatus annotation = GlobalExceptionHandler.class
-                    .getMethod(method, parameter)
-                    .getAnnotation(ResponseStatus.class);
-            assertThat(annotation).as("%s 必须声明 @ResponseStatus，否则一律按 200 返回", method).isNotNull();
-            return annotation.value();
-        } catch (NoSuchMethodException e) {
-            throw new AssertionError("处理器方法改名了：" + method, e);
-        }
+    @Test
+    @DisplayName("消息里有引号/反斜杠/换行时仍是合法 JSON（文件名带引号就会这样）")
+    void messageIsEscaped() {
+        ResponseEntity<byte[]> response = handler.handleBadRequest(
+                new ExcelImportException("仅支持 Excel 文件，收到的是：a\"b\\c\n.xlsx"));
+
+        assertThat(text(response)).isEqualTo(
+                "{\"code\":400,\"msg\":\"仅支持 Excel 文件，收到的是：a\\\"b\\\\c\\n.xlsx\"}");
     }
 
+    @Test
+    @DisplayName("控制字符转成 \\uXXXX，不会把 JSON 弄坏")
+    void controlCharactersAreEscaped() {
+        assertThat(GlobalExceptionHandler.escapeJson("a\u0001b\u001fc")).isEqualTo("a\\u0001b\\u001fc");
+        assertThat(GlobalExceptionHandler.escapeJson("a\rb\tc")).isEqualTo("a\\rb\\tc");
+        assertThat(GlobalExceptionHandler.escapeJson(null)).isEmpty();
+        assertThat(GlobalExceptionHandler.escapeJson("正常中文")).isEqualTo("正常中文");
+    }
+
+    private static String text(ResponseEntity<byte[]> response) {
+        return new String(response.getBody(), StandardCharsets.UTF_8);
+    }
+
+    /** 状态码、Content-Type、body 三样一起断——它们是一套信封的三个面。 */
+    private static void assertEnvelope(ResponseEntity<byte[]> response, HttpStatus status, String expectedBody) {
+        assertThat(response.getStatusCode()).isEqualTo(status);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(text(response)).isEqualTo(expectedBody);
+    }
 }

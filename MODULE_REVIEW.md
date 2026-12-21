@@ -6486,6 +6486,63 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.97 asura-fastexcel：错误处理器接住了 4xx，但错误信封自己发不出去（第四轮语义审计）
+
+**怎么发现的**：baseline 里这家只差 415，看起来是"顺手补一条"的最小改动。真起端口按六条打了一遍
+（未知路径 / 方法错 / 内容类型错 / Accept 不满足 / 参数错 / 业务校验错），发现状态码基本都对，
+问题在**别的地方**：同一个错误，客户端 `Accept` 换个值，body 就没了，或者变成 HTML。
+
+**改前实测（端口 8173）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/excel/nope` | 404 `{"code":404,"msg":"接口不存在：/api/excel/nope"}` | 不变 |
+| 2 | 同上 + `Accept: text/html` | 404 **Boot Whitelabel HTML 页**（`<html><body><h1>Whitelabel Error Page`） | 404 `{"code":404,"msg":"接口不存在：/api/excel/nope"}` |
+| 3 | `GET /api/excel/uploadAndParseExcel` | 405 `{"code":405,…}` | 不变 |
+| 4 | 同上 + `Accept: application/xml` | 405 **空 body**（0 字节） | 405 `{"code":405,"msg":"请求方法不支持，该接口支持：[POST]"}` |
+| 5 | `POST` + `Content-Type: application/json` | 400 `{"code":400,"msg":"上传请求不合法，需要 multipart/form-data：Current request is not a multipart request"}` | 415 `{"code":415,"msg":"该接口只接受 multipart/form-data（含 file 字段），收到的是：application/json"}` |
+| 6 | `POST` 不带 `Content-Type` | 400 同上（英文原文） | 415 `…请求没有指定 Content-Type` |
+| 7 | 合法上传 + `Accept: application/xml` | **500，空 body** | 406 `{"code":406,"msg":"Accept 无法满足：该路径只产出 [application/json]"}` |
+
+**两类缺陷**
+
+1. **信封的"形状"没统一到"能不能发出去"这一层**：`@ExceptionHandler` 全部返回 `Map`，错误响应
+   自己也要走一遍内容协商。#2 变成 HTML 页、#4 是空 body、#7 直接 500——静态扫描（接住没接住）
+   全绿，只有换着 `Accept` 真打才看得见。
+2. **内容类型错的语义是 415 不是 400**，而且文案里拼了框架英文原文。按 RFC 9110，
+   请求体格式不被接口接受是 415；只有"确实是 multipart 但 body 解析不了"才是 400。
+   调用方要做的动作不同：换请求头 vs 重发完整请求体。
+
+**改动（1 主代码 + 2 测试 + 3 文档）**
+
+- `exception/GlobalExceptionHandler`：`@Order(HIGHEST_PRECEDENCE)`；所有处理器改成
+  `ResponseEntity<byte[]>` + 显式 `application/json`（字节数组不参与协商，body 一定有内容）；
+  新增 406（`HttpMediaTypeNotAcceptableException`，报出该路径能产出什么）、415
+  （`HttpMediaTypeNotSupportedException`）；`MultipartException` 按请求的 `Content-Type` 分流：
+  不是 `multipart/*` → 415 并说出收到的是什么，是 multipart 但解析不了 → 400 且不回显英文原文；
+  JSON 手写并加转义（文件名里带 `"` 就是坏 JSON）。顺带把 `PAYLOAD_TOO_LARGE` 换成 Spring 7 的
+  `CONTENT_TOO_LARGE`（消除 deprecation 警告）。
+- `GlobalExceptionHandlerTest` 12 → 19：每条断言从 `body.containsEntry` 改成
+  **状态码 + `Content-Type` + body 三件一起比**；新增 415（有/无 `Content-Type` 两种文案）、
+  真 multipart 解析失败 → 400、`consumes` 不匹配 → 415、406（含"支持列表为空"的兜底）、
+  引号/反斜杠/换行/控制字符的转义。
+- `ExcelImportIT` 9 → 15：六条框架错误的端到端用例，全部断"有 `code`、没有 `timestamp`、
+  `Content-Type` 是 JSON"。真端口复测同上表。
+- 单测 84 → 91，行 **499/504 = 99.0%**、分支 158/164、方法 98/100（剩 5 行全是 `FastFieldSetter`
+  的不可达防御分支，与本轮无关）；`ExcelImportIT` 15 条绿。
+- `scripts/error-envelope-baseline.txt` 删掉 `asura-fastexcel`（棘轮剩 11 家）。
+
+**踩到的坑（测试写法）**：想在 IT 里造 `MultipartException`，发一个
+`Content-Type: multipart/form-data; boundary=----broken` ＋ 非 multipart 的 body 是不行的——
+Tomcat 解析出 0 个 part，Spring 报的是 `MissingServletRequestPartException`（"缺少必要参数：file"），
+根本走不到"解析失败"那条分支。要覆盖那条分支只能直接调处理器（单测里用 `MockHttpServletRequest`）。
+
+**一条判定标准补充**：`check-error-envelope.sh` 只检查"404/405/415 有没有被显式接住"，
+它回答不了"接住之后能不能写出去"。判定一个模块的错误信封是否完成，要再加一条：
+**把同一个 4xx 分别带上 `Accept: application/json`、`application/xml`、`text/html` 各打一次**，
+三次的 `Content-Type` 与 body 形状必须一致。返回 `Map` 的处理器在这一步必挂；
+这也解释了为什么本轮前面两家 WebFlux 模块（4.6.95/4.6.96）用 `byte[]` 写 406 是对的。
+
 ### 4.6.96 asura-webflux：只在 `ServerWebInputException` 上补过 `code`，其余框架 4xx 全是英文默认体（第四轮语义审计）
 
 **怎么发现的**：baseline 里的下一家，也是这一轮第二家 WebFlux 模块。它的 README 里已经写着

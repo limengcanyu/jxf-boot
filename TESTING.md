@@ -352,8 +352,15 @@
   覆盖 4 行防御代码换来偶发红灯不划算。另一条值得保留的单测手法：`main` 里那个 JRE 兜底分支会执行
   `System.exit(1)`，不能测；能测的是另一半——用 `mockStatic(SpringApplication.class)` 钉住
   "探到 JDK 之后确实调了 `SpringApplication.run(主类, args)`"，然后断言传进去的参数和类都对。
-- `asura-fastexcel`：已整改完成（第三轮，1.4.0），**84 条纯单元**（行覆盖 459/464 = 98.9%、分支 135/140 = 96.4%，
-  剩 5 行是不可达防御分支）+ 12 条集成（`ExcelImportIT` 9 + `ExportIT` 3）。第三轮补的是**上传请求本身的错误语义**：
+- `asura-fastexcel`：已整改完成（第四轮，1.4.0），**91 条纯单元**（行覆盖 499/504 = 99.0%、分支 158/164 = 96.3%，
+  剩 5 行都是 `FastFieldSetter` 的不可达防御分支）+ 18 条集成（`ExcelImportIT` 15 + `ExportIT` 3）。
+  第四轮补的是**错误信封本身发不出去**这类问题：处理器原来返回 `Map`，错误响应自己还要过一遍内容协商，
+  实测 `Accept: application/xml` 打 405 是 405 + **空 body**、`Accept: text/html` 打未知路径是
+  Boot 的 **Whitelabel HTML 页**、合法上传 + `Accept: application/xml` 直接 500；现在统一返回
+  `ResponseEntity<byte[]>` + 显式 `application/json`（字节数组不参与协商），并新增 406 分支。
+  同一轮还把"拿 JSON 打导入接口"的 400 改成 415（RFC 9110：请求体格式不被接受是 415，
+  只有真是 multipart 但 body 解析不了才 400），并删掉了回显给调用方的英文原文
+  `Current request is not a multipart request`。第三轮补的是**上传请求本身的错误语义**：
   真端口实测"非 multipart 调导入接口""multipart 里没带 file""PUT 打到 POST 接口"三种都是 500，
   现在分别落 400/400/405；注意 `MultipartException` 与 `MissingServletRequestPartException` 是两种异常，
   而 `MaxUploadSizeExceededException` 是 `MultipartException` 的子类，413 那条不能丢。第二轮补的是**"文件坏/格错"时的语义**：

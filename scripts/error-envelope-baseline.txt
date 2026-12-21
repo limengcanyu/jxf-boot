@@ -9,7 +9,6 @@
 asura-code-executor
 asura-custom-starter-test
 asura-elasticsearch
-asura-fastexcel
 asura-guava
 asura-kafka
 asura-mongodb
