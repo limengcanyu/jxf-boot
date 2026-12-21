@@ -13,8 +13,12 @@
 #   1. 继承 ResponseEntityExceptionHandler
 #      —— 框架异常由父类按语义处理，形状由父类统一（WebFlux 的同名类同样算）
 #   2. 显式接住 NoResourceFoundException（WebFlux 是 NoResourceFoundException 的兄弟，
-#      老 MVC 是 NoHandlerFoundException）、HttpRequestMethodNotSupportedException、
-#      HttpMediaTypeNotSupportedException 三条
+#      老 MVC 是 NoHandlerFoundException）、405（MVC：HttpRequestMethodNotSupportedException；
+#      WebFlux：MethodNotAllowedException）、415（MVC：HttpMediaTypeNotSupportedException；
+#      WebFlux：UnsupportedMediaTypeStatusException）三条
+#
+# MVC 与 WebFlux 的框架 4xx 是两批不同的类，只认 MVC 那套名字会把 WebFlux 模块全部误报成缺口
+# （asura-redis-reactive 4.6.95 实证），所以两边名字都接受。
 #
 # 只对「HTTP 约定层」的 advice 做判定。像 RateLimitExceptionHandler、
 # ResilienceExceptionHandler 这种只处理某一个业务异常的类，它们不承担"兜住框架 4xx"的职责，
@@ -59,8 +63,8 @@ while IFS= read -r file; do
 
     missing=()
     grep -q "NoResourceFoundException\|NoHandlerFoundException" "$file" || missing+=("404")
-    grep -q "HttpRequestMethodNotSupportedException" "$file" || missing+=("405")
-    grep -q "HttpMediaTypeNotSupportedException" "$file" || missing+=("415")
+    grep -q "HttpRequestMethodNotSupportedException\|MethodNotAllowedException" "$file" || missing+=("405")
+    grep -q "HttpMediaTypeNotSupportedException\|UnsupportedMediaTypeStatusException" "$file" || missing+=("415")
     [[ ${#missing[@]} -eq 0 ]] && continue
 
     gaps=$((gaps + 1))

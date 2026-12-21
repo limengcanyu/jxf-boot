@@ -22,7 +22,10 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.redis.connection.ReactiveRedisConnection;
 import org.springframework.data.redis.connection.ReactiveRedisConnectionFactory;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
@@ -266,6 +269,66 @@ class SessionApiIT extends AbstractRedisIntegrationTest {
     }
 
     @Test
+    void unknownPathReturnsProblemDetailInsteadOfDefaultBody() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/nope-" + newId(), null,
+                MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody()).contains("NOT_FOUND").contains("资源不存在");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void unsupportedMethodReturnsProblemDetailWithSupportedMethods() {
+        ResponseEntity<String> response = exchange(HttpMethod.PUT, "/api/sessions/" + newId(), "{}",
+                MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(response.getBody()).contains("METHOD_NOT_ALLOWED").contains("DELETE, GET");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void unsupportedContentTypeReturnsProblemDetail() {
+        ResponseEntity<String> response = exchange(HttpMethod.POST, "/api/sessions", "hi",
+                MediaType.TEXT_PLAIN, MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(response.getBody()).contains("UNSUPPORTED_MEDIA_TYPE").contains("text/plain");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void unsatisfiableAcceptReturnsProblemDetail() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/sessions", null,
+                MediaType.APPLICATION_JSON, MediaType.APPLICATION_XML);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(response.getBody()).contains("NOT_ACCEPTABLE");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void nonNumericTopIsReportedAsInvalidParameter() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/ranking?top=abc", null,
+                MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("\"parameter\":\"top\"").contains("abc");
+        assertThat(response.getBody()).doesNotContain("For input string");
+    }
+
+    @Test
+    void malformedJsonIsReportedAsInvalidBody() {
+        ResponseEntity<String> response = exchange(HttpMethod.POST, "/api/sessions", "{bad",
+                MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("INVALID_BODY");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
     void unknownSessionReturns404WithCode() {
         WebClientResponseException.NotFound error = (WebClientResponseException.NotFound) org.assertj.core.api.Assertions
                 .catchThrowableOfType(
@@ -361,6 +424,14 @@ class SessionApiIT extends AbstractRedisIntegrationTest {
         return client.post().uri("/api/sessions")
                 .bodyValue(new LoginRequestBody(userId, username, ip))
                 .retrieve().bodyToMono(SessionResponse.class).block(TIMEOUT);
+    }
+
+    /** 发一个原始请求，拿状态码 + 原始 body（错误信封要断言形状，不能反序列化成 DTO）。 */
+    private ResponseEntity<String> exchange(HttpMethod method, String uri, String body,
+            MediaType contentType, MediaType accept) {
+        WebClient.RequestBodySpec spec = client.method(method).uri(uri).accept(accept);
+        WebClient.RequestHeadersSpec<?> request = body == null ? spec : spec.contentType(contentType).bodyValue(body);
+        return request.exchangeToMono(response -> response.toEntity(String.class)).block(TIMEOUT);
     }
 
     private HttpStatus statusOfGet(String uri) {

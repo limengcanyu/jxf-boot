@@ -109,6 +109,27 @@ curl -s -X DELETE localhost:8131/api/sessions/u1 -w "%{http_code}\n"   # 204
 （`stats`、`raw`、`export`…）都会和 `{userId}` 抢路由，Spring 一定优先常量段，于是"恰好叫这个名字"的用户
 登录成功却永远读不出来。详见第 6 节 ⑪。
 
+### 错误响应
+
+所有错误（业务的和框架的）都是 `application/problem+json` 同一套信封：状态码在 `status`、
+机器可读的错误码在 `code`、中文说明在 `detail`。**没有** `timestamp` / `path` / `error` 这套默认体。
+
+| 场景 | 状态码 | `code` | `detail` |
+| --- | --- | --- | --- |
+| 会话不存在 / 已过期 | 404 | `SESSION_NOT_FOUND` | `会话不存在或已过期: u1` |
+| 路径不存在 | 404 | `NOT_FOUND` | `资源不存在：/api/nope` |
+| 方法不支持 | 405 | `METHOD_NOT_ALLOWED` | `请求方法不支持：PUT，该路径支持：DELETE, GET` |
+| 内容类型不支持 | 415 | `UNSUPPORTED_MEDIA_TYPE` | `不支持的请求内容类型：text/plain，只接受：application/json, ...` |
+| Accept 满足不了 | 406 | `NOT_ACCEPTABLE` | `无法按 Accept 指定的类型返回，该接口只产出：application/json, ...` |
+| 参数类型错 | 400 | `INVALID_ARGUMENT` | `参数 top 的取值不合法：abc，需要 Integer`（附 `parameter`、`rejectedValue`） |
+| 业务校验不过 | 400 | `INVALID_ARGUMENT` | `top 必须是正整数，实际 0` |
+| 请求体读不出来 | 400 | `INVALID_BODY` | `请求体不合法：无法按 Content-Type 解析，请检查 JSON 结构与字段类型` |
+| Redis 里的值读不出来 | 500 | `DATA_UNREADABLE` | 说明 + 原因，明确"需要人工确认后清理该 key" |
+
+这些框架 4xx 在本模块是 **WebFlux 那套异常**（`NoResourceFoundException`、`MethodNotAllowedException`、
+`UnsupportedMediaTypeStatusException`、`NotAcceptableStatusException`、`ServerWebInputException`），
+和 MVC 的同名状态不是同一批类，不能照搬 `ResponseEntityExceptionHandler` 的覆写写法。详见第 6 节 ⑮。
+
 ## 5. 关键写法
 
 **四个序列化槽位必须一次设齐。** 这是最容易漏、也最难在编译期发现的一处：
@@ -228,18 +249,37 @@ ZSet 里混进一个裸成员（`redis-cli ZADD asura:ranking 1 ghost`）时，�
 `limitOf()` 里显式拒绝 `<= 0`，返回 400 并把实际值写进消息。`asura-webflux` 的 `?max=0` 是同一个坑，
 两个模块现在规则一致：**入参的"空"和"零"必须分开，别用默认值兜**。
 
+**⑮ WebFlux 的框架 4xx 不是 MVC 那套异常，照搬 `ResponseEntityExceptionHandler` 会一条都接不到。**
+本模块上一版的 advice 只处理自己抛的三种异常，剩下的框架错误全落到 Boot 默认体
+`{timestamp,path,status,error}`：`error` 是英文 `Not Found` / `Method Not Allowed`，
+和业务错误的 `problem+json` 完全是两种形状，前端得写两套解析。补的时候踩到的几点：
+
+- 类名不一样：404 是 `org.springframework.web.reactive.resource.NoResourceFoundException`（只把路径
+  塞进消息，没有 getter），405/415/406 是 `MethodNotAllowedException` /
+  `UnsupportedMediaTypeStatusException` / `NotAcceptableStatusException`，都在 `org.springframework.web.server` 下。
+  统一继承 `ResponseStatusException`，所以可以直接按具体类型分别接。
+- **必须写 `@Order(HIGHEST_PRECEDENCE)`**：容器里还有 `WebFluxResponseStatusExceptionHandler`，不表态归属就不确定。
+- `?top=abc` 这种参数类型错走的是 `ServerWebInputException`，detail 只有一句 `Failed to read HTTP message`；
+  但**坏 JSON 也是这个异常**。用 `getMethodParameter()` 区分不了（`@RequestBody` 也是方法参数），
+  真正的判据是原因链里有没有 `TypeMismatchException` / `NumberFormatException`：有才是"某个参数的值转不过去"，
+  两者都没有才是请求体读不出来。搞错的话坏 JSON 会回"参数 request 的取值不合法：未知"，比默认体更误导。
+- 参数名靠 `MethodParameter#getParameterName()`，它依赖编译时的 `-parameters`，拿不到就退到
+  `MethodArgumentTypeMismatchException#getName()`，最后才写"未知参数"。
+
 ## 7. 测试
 
 ```bash
-# 单元：不启 Spring，纯对象，84 条
+# 单元：不启 Spring，纯对象，103 条
 mvn -B -pl asura-redis-reactive -am test
 
-# 集成：起 redis:7-alpine 容器（基类在 asura-test 的 AbstractRedisIntegrationTest），19 条
+# 集成：起 redis:7-alpine 容器（基类在 asura-test 的 AbstractRedisIntegrationTest），25 条
 mvn -B -pl asura-redis-reactive -am verify -Pintegration
 ```
 
-**行覆盖 219/219 = 100%，分支 81/82（剩下那一个分支是 `tuple.getScore() != null && > 0`
-的短路半支，属于 JaCoCo 对 `&&` 的固有统计口径），方法 82/82。** 单测全部是 mock 掉 `ReactiveRedisTemplate` 的纯对象测试，
+**行覆盖 308/308 = 100%，分支 137/140（剩三个分支都是 null 防御：`MethodParameter` 有名却
+`getParameterName()` 为 null、`MethodArgumentTypeMismatchException` 的 name 为 null、
+`RankingService` 里 `score != null && > 0` 的短路半支，正常请求走不到，只能靠 mock 框架 final 类触发），
+方法 94/94。** 单测全部是 mock 掉 `ReactiveRedisTemplate` 的纯对象测试，
 Redis 命令一条不发；真链路（序列化、TTL、ZSet 计分）由 `SessionApiIT` 在容器上证。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
@@ -249,12 +289,12 @@ Redis 命令一条不发；真链路（序列化、TTL、ZSet 计分）由 `Sess
 | `ProfileServiceTest` | 5 | 纯单元 | 命中缓存不回源、未命中才回源并按 TTL 写回、脏类型当未命中回源并覆盖、evict 把删除计数翻成布尔 |
 | `SessionControllerTest` | 8 | 纯单元 | 登录/查询/登出/在线列表/原始 Hash/统计的 DTO 映射，错误向上冒；在线列表收拢成 List、中途出错在首字节前抛出 |
 | `RankingControllerTest` | 6 | 纯单元 | 榜单（收拢成 List）、`top` 没传时把 `null` 透传、成员读不出来时错误先于第一个元素、单用户分数、资料、缓存失效 |
-| `ApiExceptionHandlerTest` | 3 | 纯单元 | 404 + `SESSION_NOT_FOUND`、400 + `INVALID_ARGUMENT`、500 + `DATA_UNREADABLE` 的 `ProblemDetail` |
+| `ApiExceptionHandlerTest` | 20 | 纯单元 | 404 + `SESSION_NOT_FOUND`、400 + `INVALID_ARGUMENT`、500 + `DATA_UNREADABLE` 的 `ProblemDetail`；**第四轮补**：404/405/415/406 五条框架错误各自的中文信封与 `code`、405 无支持列表、415 无内容类型、参数类型错（带/不带方法参数）、普通 `TypeMismatchException`、`NumberFormatException` 有/无消息、原因链自引用不死循环、路径摘取与参数名摘取的三种回退 |
 | `DtoMappingTest` | 5 | 纯单元 | 四个 `of` 的字段位置、`UserProfile` 的入参校验 |
 | `RedisReactiveConfigTest` | 3 | 纯单元 | 四个序列化槽位齐全、key 明文可读 |
 | `SessionPropertiesTest` | 9 | 纯单元 | 前缀去冒号、空白/含空白字符前缀、null/负数/亚毫秒 TTL、非正 size 拒绝 |
 | `UserSessionTest` / `SessionKeysTest` / `LoginRequestTest` / `AsuraRedisReactiveApplicationTest` | 7+4+3+1 | 纯单元 | Hash 往返、缺字段报错、key 拼接、请求体 null/空白校验、启动类 |
-| `SessionApiIT` | 19 | 集成 | 真 Redis 上的登录/查询/登出/榜单/名次/资料缓存/TTL 与序列化，含"重复登录后登出仍在榜""脏缓存自愈"，以及第三轮新增的"userId 叫 stats 也能读""`/raw` 对空会话 404""裸 Hash→404 且计数""`top=0`→400""裸 ZSet 成员→5xx 而不是 200 半截数组" |
+| `SessionApiIT` | 25 | 集成 | 真 Redis 上的登录/查询/登出/榜单/名次/资料缓存/TTL 与序列化，含"重复登录后登出仍在榜""脏缓存自愈"，以及第三轮新增的"userId 叫 stats 也能读""`/raw` 对空会话 404""裸 Hash→404 且计数""`top=0`→400""裸 ZSet 成员→5xx 而不是 200 半截数组"；**第四轮补**：未知路径/不支持的方法/不支持的内容类型/Accept 不满足/`top=abc`/坏 JSON 六条，每条都断言响应里没有 `timestamp`（即没落回默认错误体） |
 
 几轮补测时的发现，都已改进主代码或断言方式：
 

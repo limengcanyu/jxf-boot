@@ -6486,6 +6486,67 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.95 asura-redis-reactive：MVC 的 404/405/415 一个都接不到，`?top=abc` 回的是 Java 原文（第四轮语义审计）
+
+**怎么发现的**：baseline 里的下一家，也是这一轮第一个跑在 **Netty/WebFlux** 上的模块。它的 advice
+已经用了 `ProblemDetail`（业务 404/400/500 都带着 `code`），比前几家更完整。坑在于：框架 4xx 在 WebFlux
+里是另一批类——`org.springframework.web.reactive.resource.NoResourceFoundException`、
+`MethodNotAllowedException`、`UnsupportedMediaTypeStatusException`、`NotAcceptableStatusException`——
+不逐个接住就全落到 Boot 默认体。顺带发现 `?top=abc` 回的 detail 是 `For input string: "abc"`。
+
+**改前实测（端口 8131，Redis 6380 探针容器，用完即删）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/stats` | 200 | 不变 |
+| 2 | `GET /api/nope` | 404 `{"timestamp":"…","status":404,"error":"Not Found","path":"/api/nope","requestId":"…"}` | 404 `{"title":"资源不存在","status":404,"detail":"资源不存在：/api/nope","code":"NOT_FOUND"}` |
+| 3 | `PUT /api/sessions/u1` | 405 `{"timestamp":"…","error":"Method Not Allowed",…}` | 405 `{"title":"请求方法不支持","detail":"请求方法不支持：PUT，该路径支持：DELETE, GET","code":"METHOD_NOT_ALLOWED","supportedMethods":"DELETE, GET"}` |
+| 4 | `POST /api/sessions` + `Content-Type: text/plain` | 415 `{"timestamp":"…","error":"Unsupported Media Type",…}` | 415 `{"title":"请求内容类型不支持","detail":"不支持的请求内容类型：text/plain，只接受：application/json, application/*+json, …","code":"UNSUPPORTED_MEDIA_TYPE"}` |
+| 5 | `GET /api/sessions` + `Accept: application/xml` | 406 `{"timestamp":"…","error":"Not Acceptable",…}` | 406 `{"title":"无法满足 Accept","detail":"无法按 Accept 指定的类型返回，该接口只产出：application/json, application/*+json, …","code":"NOT_ACCEPTABLE"}` |
+| 6 | `GET /api/ranking?top=abc` | 400 `{"title":"请求参数不合法","detail":"For input string: \"abc\"","code":"INVALID_ARGUMENT"}` | 400 `{"title":"请求参数不合法","detail":"参数 top 的取值不合法：abc，需要 Integer","code":"INVALID_ARGUMENT","parameter":"top","rejectedValue":"abc"}` |
+| 7 | `POST /api/sessions` + `{bad` | 400 `{"timestamp":"…","error":"Bad Request",…}` | 400 `{"title":"请求体不合法","detail":"请求体不合法：无法按 Content-Type 解析，请检查 JSON 结构与字段类型","code":"INVALID_BODY"}` |
+| 8 | `GET /api/sessions/nobody` | 404 `{"title":"会话不存在","detail":"会话不存在或已过期: nobody","code":"SESSION_NOT_FOUND"}` | 不变（业务异常本来就对） |
+| 9 | `GET /api/ranking?top=0` | 400 `{"detail":"top 必须是正整数，实际 0",…}` | 不变 |
+
+**两类缺陷**
+
+1. **框架 4xx 与业务错是两套形状**：`{timestamp,path,status,error,requestId}` vs `{title,detail,status,code}`，
+   `error` 还是英文短语；前端按状态码写分支时要认两种结构。
+2. **异常原文直接进响应**：`For input string: "abc"` 是 `NumberFormatException` 的消息，
+   调用方看到的是 JVM 的说法，既不知道是哪个参数，也不知道该填什么。
+
+**改法上的两个坑（WebFlux 特有）**
+
+- **不能照搬 `ResponseEntityExceptionHandler` 的覆写**：那套 `handleNoHandlerFoundException` /
+  `handleHttpRequestMethodNotSupported` / `handleHttpMediaTypeNotSupported` 在 WebFlux 里对不上
+  （WebFlux 的 advice 可以继承，但覆写的方法签名是 MVC 的），只能按 `ResponseStatusException` 的各个子类分别接。
+- **`ServerWebInputException` 一个异常两种原因**：`?top=abc`（参数类型错）和 `{bad`（坏 JSON）都是它，
+  detail 都是 `Failed to read HTTP message`。第一版用 `getMethodParameter() != null` 判"是参数错"，
+  结果坏 JSON 被回成「参数 request 的取值不合法：未知，需要 LoginRequest」——比默认体更误导，
+  因为 `@RequestBody` 参数本身也是方法参数。正确判据是**原因链里有没有 `TypeMismatchException`
+  或 `NumberFormatException`**：有才是"某个参数的值转不过去"。
+
+**改动（1 主代码 + 2 测试 + 4 文档/脚本）**
+
+- `web/ApiExceptionHandler`：加 `@Order(HIGHEST_PRECEDENCE)`；新增 404（路径从框架消息里摘，
+  摘不到退 `instance`）、405（列出支持的方法）、415（列出接受的类型）、406、`ServerWebInputException`
+  （按原因链分流成"参数取值不合法"或"请求体不合法"）、`NumberFormatException`（摘出收到的值，
+  不再把 Java 原文给调用方）；抽出 `resourcePathOf` / `parameterNameOf` 两个纯函数便于直接单测。
+- `web/ApiExceptionHandlerTest` 3 → 20：五条框架错误、405 无支持列表、415 无内容类型、参数类型错
+  （有/无方法参数）、普通 `TypeMismatchException`、`NumberFormatException` 有/无消息、原因链自引用、
+  路径与参数名的三种回退。
+- `web/SessionApiIT` 19 → 25：真 Netty + 真 Redis 容器断六条框架错误，每条都断"响应里没有 `timestamp`"。
+- 单测 84 → 103，行 **308/308 = 100%**、分支 137/140（剩三个是 null 防御分支与方法 94/94）；
+  `SessionApiIT` 25 条绿。
+- `scripts/check-error-envelope.sh`：405/415 的判定同时接受 MVC 与 WebFlux 的类名。不补这一条，
+  本模块会被永远误报成"缺 405/415"——脚本只认 MVC 那套名字。
+- `scripts/error-envelope-baseline.txt` 删掉 `asura-redis-reactive`（棘轮剩 14 家）。
+
+**一条判定标准补充**：同一个异常类里"两种完全不同的原因"是这一轮第二次出现（rocketmq 是坏 JSON 里
+两种子原因，这里是"参数错"与"请求体错"撞在 `ServerWebInputException` 上）。判据不能靠"方法参数非空"
+这种间接特征，得靠**原因链里的具体异常类型**。反过来说：只要两个原因调用方能做的事不同
+（改参数值 vs 改 JSON 结构），响应就必须能区分开。
+
 ### 4.6.94 asura-rocketmq：`status=BOGUS` 和"JSON 语法错"共用一句话，框架 4xx 仍是英文（第四轮语义审计）
 
 **怎么发现的**：baseline 里的下一家。它已经用了 `ProblemDetail`，也已经接了

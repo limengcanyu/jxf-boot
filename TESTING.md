@@ -110,8 +110,11 @@
    框架自己抛的 404/405/415 落到 Spring 默认响应 `{timestamp,status,error,path}`，`error` 还是英文
    `Not Found`。于是同一接口 400 一套信封、404 另一套，前端按 `error` 判类型要维护两套映射。
    判定：每个 `@RestControllerAdvice` 要么继承 `ResponseEntityExceptionHandler`，
-   要么显式接住 `NoResourceFoundException` / `HttpRequestMethodNotSupportedException` /
-   `HttpMediaTypeNotSupportedException` 三条；另报告"没写 `@Order`"的（风险提示，不计入缺口）。
+   要么显式接住 `NoResourceFoundException` / 405 / 415 三条；另报告"没写 `@Order`"的（风险提示，不计入缺口）。
+   405 与 415 两对类名都算数：MVC 是 `HttpRequestMethodNotSupportedException` /
+   `HttpMediaTypeNotSupportedException`，WebFlux 是 `MethodNotAllowedException` /
+   `UnsupportedMediaTypeStatusException`。**只认 MVC 那套会把所有 WebFlux 模块误报成缺口**
+   （4.6.95 在 `asura-redis-reactive` 上实证，脚本已同步放宽）。
    存量登记在 `scripts/error-envelope-baseline.txt`（初建时 20 家），同样是棘轮，只减不增。
    配套的测试写法：形状断言要落在 `error` 码 + `message` 内容，并用
    `jsonPath("$.timestamp").doesNotExist()` 钉住"框架默认响应没有接管"，只断状态码的用例对它无能为力。
@@ -1445,7 +1448,8 @@
   加 `publishFailures` 进 `/api/stats`，成为第三种"静默不出数据"的观测点。
   这三条共同的测法：**同一件事从两个接口各取一次，断言两边自洽**（`degradedExpected` vs `source`、
   "要 0 条" vs "实际收到几条"），单看一个接口全是绿的。
-- `asura-redis-reactive`：已整改完成（三轮），可作为"响应式客户端 + 共享容器"的参考样例。84 条单元 + 19 条 `SessionApiIT`
+- `asura-redis-reactive`：已整改完成（四轮，第四轮补错误信封），可作为"响应式客户端 + 共享容器"
+  与**"WebFlux 模块怎么接框架 4xx"**的参考样例。103 条单元 + 25 条 `SessionApiIT`
   （继承 `asura-test` 的 `AbstractRedisIntegrationTest`，`redis:7-alpine` 容器是 JVM 级单例）。三个值得复用的手法：
   ①**共享容器时用带随机后缀的业务 id 隔离**，别在每个用例前 `FLUSHDB`——后者会让并行执行和"看现场"都变难；
   ②**"缓存写回了吗"用 `template.hasKey(key)` 断言**，不要拿两次调用的耗时差当证据，本地环回上耗时断言是噪声；
@@ -1599,9 +1603,16 @@
   ⑤启动类的 `main` 用 `mockConstruction(SpringApplication.class)`
   + `mockStatic(WorkerFactory.class)` 覆盖，顺手钉住"注册工作流与活动 + `factory.start()`"——
   少一行 `start()` 进程照样起、接口照样能调，只是所有工作流都没人消费。
-- `asura-redis-reactive`：第三轮纵向审计完成。84 条纯单元（行 219/219 = 100%，方法 82/82，
-  分支 81/82——剩下那半支是 `getScore() != null && > 0` 对 `&&` 的固有统计口径）+ 19 条 `SessionApiIT`
-  （redis:7-alpine），可作为"响应式 Redis + WebFlux"的参考样例。
+- `asura-redis-reactive`：第四轮语义审计完成（补错误信封）。103 条纯单元（行 308/308 = 100%，方法 94/94，
+  分支 137/140——剩三个是 null 防御分支与 `getScore() != null && > 0` 对 `&&` 的固有统计口径）
+  + 25 条 `SessionApiIT`（redis:7-alpine），可作为"响应式 Redis + WebFlux"的参考样例。
+  **WebFlux 的错误信封和 MVC 是两套类**：404 走 `org.springframework.web.reactive.resource.NoResourceFoundException`
+  （路径只在消息里，没有 getter）、405/415/406 走 `org.springframework.web.server` 下的
+  `MethodNotAllowedException` / `UnsupportedMediaTypeStatusException` / `NotAcceptableStatusException`，
+  继承 `ResponseEntityExceptionHandler` 覆写 MVC 那几个方法是接不到的。
+  `ServerWebInputException` 同时代表"参数类型错"和"坏 JSON"，判据只能用原因链里有没有
+  `TypeMismatchException` / `NumberFormatException`——用 `getMethodParameter() != null` 会把坏 JSON 误判成参数错。
+  IT 侧断言框架错误一律加 `doesNotContain("timestamp")`，否则"接住了"和"没接住"看起来都是 4xx。
   关键点：①**幂等顺序要靠 `then` 串，不能 `flatMap`**——"写 Hash → 设 TTL → 加分"三步有依赖，
   `flatMap` 会并发；单测里把 mock 的每次调用记进 list，再断言顺序，是唯一能钉住它的办法；
   ②**"创建 publisher" ≠ "发送命令"**：`template.opsForZSet().incrementScore(...)` 在组装期就求值，
