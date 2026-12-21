@@ -86,4 +86,15 @@ class BeanValidatorTest {
     void nullObject() {
         assertThat(beanValidator.validate(null)).isEqualTo("校验对象不能为空");
     }
+
+    @Test
+    @DisplayName("groups 传 null 等价于不传，走 Default 组")
+    void nullGroupsFallsBackToDefault() {
+        Person person = new Person();
+
+        // groups == null 这个分支只有显式传 null 才走得到：可变参数不传时是零长数组，不是 null
+        String errors = beanValidator.validate(person, (Class<?>[]) null);
+
+        assertThat(errors).contains("名称不能为空").contains("年龄不能为空");
+    }
 }

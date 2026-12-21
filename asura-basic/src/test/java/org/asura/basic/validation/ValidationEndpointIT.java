@@ -89,12 +89,37 @@ class ValidationEndpointIT {
     }
 
     @Test
-    @DisplayName("不存在的路径是 404，不是 500")
+    @DisplayName("不存在的路径是 404，不是 500，msg 里带完整路径")
     void notFound() {
         var response = rest.getForEntity("/no-such-endpoint", Map.class);
 
         assertThat(response.getStatusCode().value()).isEqualTo(404);
         assertThat(response.getBody().get("code")).isEqualTo(404);
+        // getResourcePath() 不带前导斜杠，拼接时补一个，否则 msg 是"接口不存在：no-such-endpoint"
+        assertThat(response.getBody().get("msg")).isEqualTo("接口不存在：/no-such-endpoint");
+    }
+
+    @Test
+    @DisplayName("方法不支持是 405，不是 500")
+    void methodNotAllowed() {
+        // 修复前 GET /validation/validate 落到 Exception 兜底：500「服务器内部错误」
+        var response = rest.getForEntity("/validation/validate", Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(405);
+        assertThat(response.getBody().get("code")).isEqualTo(405);
+        assertThat((String) response.getBody().get("msg")).contains("GET");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不对是 415，不是 500")
+    void unsupportedMediaType() {
+        // 不带 Content-Type 直接发 JSON 体，Boot 抛 HttpMediaTypeNotSupportedException
+        var response = rest.postForEntity("/validation/validate",
+                new HttpEntity<>("{\"name\":\"张三\",\"age\":30}"), Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(415);
+        assertThat(response.getBody().get("code")).isEqualTo(415);
+        assertThat((String) response.getBody().get("msg")).contains("application/json");
     }
 
     @Test

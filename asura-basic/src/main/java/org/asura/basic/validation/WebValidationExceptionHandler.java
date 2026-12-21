@@ -4,7 +4,11 @@ import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.basic.dto.ApiResult;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindException;
@@ -25,8 +29,14 @@ import java.util.stream.Collectors;
  * body 是纯文本 {@code 名称不能为空；年龄不能为空}。调用方只能靠字符串判断成败，
  * 和仓库其他模块的 {@code {"code","msg"}} 也不一致。现在统一成 {@link ApiResult}，
  * 并让 body 里的 {@code code} 与 HTTP 状态码成对出现。
+ *
+ * <p>{@code @Order(HIGHEST_PRECEDENCE)} 是必须的：兜底那条接的是 {@code Exception}，
+ * 只要它比 Boot 自带的 problemdetails 处理器先生效，框架异常就会全部落到兜底里变成 500。
+ * 405（方法不支持）与 415（Content-Type 不支持）就是这个位置漏的两条——改前分别表现为
+ * {@code GET /validation/validate} 和"不带 Content-Type 发 JSON"都回 500"服务器内部错误"。
  */
 @Slf4j
+@Order(Ordered.HIGHEST_PRECEDENCE)
 @RestControllerAdvice
 public class WebValidationExceptionHandler {
 
@@ -87,8 +97,31 @@ public class WebValidationExceptionHandler {
     /** 路径不存在。不单独接住会被兜底处理器吞成 500 */
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<ApiResult<Void>> handleNotFound(NoResourceFoundException e) {
+        // getResourcePath() 不带前导斜杠，直接拼会得到"接口不存在：nope"
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                .body(ApiResult.fail(404, "接口不存在：" + e.getResourcePath()));
+                .body(ApiResult.fail(404, "接口不存在：/" + e.getResourcePath()));
+    }
+
+    /**
+     * 方法不支持，例如 {@code GET /validation/validate}。
+     *
+     * <p>不显式接就是兜底的 500：调用方会当成服务故障去重试、告警，实际只是方法写错。
+     */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResult<Void>> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+                .body(ApiResult.fail(405, "不支持 " + e.getMethod() + "，该路径支持：" + e.getSupportedHttpMethods()));
+    }
+
+    /**
+     * Content-Type 不支持，例如不带 {@code application/json} 直接发 JSON 体。
+     *
+     * <p>同样是"请求写错了"，应该是 415，落到兜底里就变成了"服务器内部错误"。
+     */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiResult<Void>> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException e) {
+        return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
+                .body(ApiResult.fail(415, "不支持的 Content-Type：" + e.getContentType() + "，请用 application/json"));
     }
 
     /** 兜底：只回固定文案，堆栈留日志 */

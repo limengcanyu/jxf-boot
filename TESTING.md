@@ -355,11 +355,14 @@
   测试用的 xlsx 不当二进制夹具提交：`XlsxFixtures` 用 FastExcel 现场写字节流再上传、读回来也用同一个库，
   改一列只要改一行 `List.of(...)`；`ExcelImportIT` 用 `properties = "asura.fastexcel.max-rows=100"`
   起独立上下文，在不改主配置的前提下钉住"超限必须拒绝而不是静默截断"。
-- `asura-basic`：已整改完成，`OperationalTypeTest`(3) + `BeanValidatorTest`(8) 单元，
-  `AuditAspectIT`(3) + `AspectOrderIT`(3) + `ValidationEndpointIT`(7) 集成。可作**"产出就是日志"**的参考样例：
+- `asura-basic`：已整改完成，56 条单元（行 155/155、分支 14/14、方法 72/72 全 100%，见 4.6.79）
+  + `AuditAspectIT`(3) + `AspectOrderIT`(3) + `ValidationEndpointIT`(10) 集成。可作**"产出就是日志"**的参考样例：
   审计切面与 AOP 演示的价值全在日志里，接口返回 200 什么也证明不了（整改前四个切面都是 debug，
   请求照样 200，日志 0 条）。用 `OutputCaptureExtension` + `CapturedOutput` 直接断言
   "哪条日志先出现、谁在谁前面"，`@Order` 是否真的生效一目了然。
+  第三轮语义审计（4.6.79）补的两条口径：**405/415 必须显式接**（不接就落 `Exception` 兜底成 500），
+  以及 **`@Pointcut` 表达式要拿去 `AspectJProxyFactory` 解析一次**（写错的表达式不会编译失败，
+  只会安静地不生效，接口照回 200）。
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。

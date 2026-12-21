@@ -6486,6 +6486,44 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.79 asura-basic：405 / 415 全被兜成 500，外加一份覆盖 yml 的残留 properties（第三轮语义审计）
+
+**怎么发现的**：`java -jar` 起在 8174，按接口表逐条 curl，每个接口都**故意用错方法**发一次、
+发一次不带 Content-Type 的 JSON；另外看启动日志里那句 `The following 1 profile is active: "aop"`。
+
+**改前实测（5 项）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /validation/validate` | **500**「服务器内部错误」 | 405 `不支持 GET，该路径支持：[POST]` |
+| 2 | `POST /audit/add`、`GET /validation/save` | 同上 500 | 405 |
+| 3 | 不带 Content-Type 发 JSON 体 | **500** | 415 `不支持的 Content-Type：…，请用 application/json` |
+| 4 | `GET /no-such-endpoint` | 404 但 msg 是 `接口不存在：nope` | 404 `接口不存在：/no-such-endpoint` |
+| 5 | 启动日志 | `profile "aop"` 生效、应用名 `spring-boot-basic` | 无 profile、应用名 `asura-basic` |
+
+**根因**：`WebValidationExceptionHandler` 里既没有 405 也没有 415 的出口，两条框架异常都落到
+`@ExceptionHandler(Exception.class)` 兜底 —— 状态码 500、文案"服务器内部错误"，调用方只会当成服务故障去重试。
+第 5 项是 `src/main/resources/application.properties` 这份残留：`spring.profiles.active=aop` 指向一个根不存在的 profile
+（README 第 1 节自己就在讲"profile 换不了启动类"），`spring.application.name=spring-boot-basic` 还把 yml 里的名字覆盖了——
+`.properties` 与 `.yml` 同时存在时前者优先，从启动参数上完全看不出来。
+
+**改动（1 主代码 + 删 1 配置 + 3 测试 + 3 文档）**
+
+- `validation/WebValidationExceptionHandler`：加 `@Order(HIGHEST_PRECEDENCE)`；
+  新增 `HttpRequestMethodNotSupportedException` → 405、`HttpMediaTypeNotSupportedException` → 415；
+  404 文案补前导斜杠（`getResourcePath()` 不带斜杠）。
+- 删 `src/main/resources/application.properties`（整份都是三个 demo 时代的残留）。
+- 测试：`WebValidationExceptionHandlerTest` 8 → 10（405/415 各一条，404 断言改成带斜杠的完整路径）；
+  `ValidationEndpointIT` 8 → 10（真容器里验 405 与 415）；新增 `PointcutDeclarationTest` 2 条
+  （四个 `@Pointcut` 拿去 `AspectJProxyFactory` 解析——表达式写错不会编译失败，只会安静不生效）；
+  `AsuraBasicApplicationTest` 2 → 4（构造器无副作用、`main` 用 `mockStatic` 钉住委托关系）；
+  `BeanValidatorTest` 8 → 9（`groups` 传 `null` 的分支）。单测 49 → 56，
+  行 155/155、分支 14/14、方法 72/72 全 100%，IT 16 条全绿。
+
+**给后续模块的口径**：一个模块只要有 `@RestControllerAdvice` 且带 `@ExceptionHandler(Exception.class)`，
+就必须把 **400/401/403/404/405/415** 逐条显式接齐，否则框架异常会被自己的兜底吞掉；
+这条已经不必再逐个模块翻——`asura-i18n` 之后的模块扫描结果里，只剩"没有兜底 handler"的模块是安全的。
+
 ### 4.6.78 asura-caffeine：缓存 key 里塞了别人的 id + 少传一个字段就 500（第三轮语义审计）
 
 **怎么发现的**：模块不需要外部中间件（Caffeine 是进程内缓存），直接 `java -jar` 起在 8178，
@@ -8737,7 +8775,7 @@ C 档两处的细节：
 | `asura-knife4j` | `AsuraKnife4jIT`（断言 `/v3/api-docs` 真能生成） |
 | `asura-skywalking` | `AsuraSkywalkingIT`（断言 `/api/trace` 自报 `AGENT_MISSING`） |
 | `asura-restful` | `AsuraRestfulIT` |
-| `asura-basic` | `AspectOrderIT`、`AuditAspectIT`、`ValidationEndpointIT` |
+| `asura-basic` | `AspectOrderIT`、`AuditAspectIT`、`ValidationEndpointIT`（第三轮见 4.6.79） |
 | `asura-fastexcel` | `ExportIT`、`ExcelImportIT` |
 | `asura-ai-alibaba` | `AsuraAiAlibabaIT` |
 
