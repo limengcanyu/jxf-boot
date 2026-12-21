@@ -309,8 +309,8 @@
   一个 prd），断言接口回显的字段跟着变。不用 `@SpringBootTest` + `@ActiveProfiles` 是因为
   一个类只能配一个 profile。镜像与 K8s 清单不在 IT 里测——它们依赖 Docker daemon 和 registry，
   CI 上不一定有。
-- `asura-i18n`：已整改完成，`MessageBundleTest`(5) + `LangParameterLocaleResolverTest`(17) 单元，
-  `I18nEndpointsIT`(11) 集成。可作**资源文件本身也要测**与**语言解析规则**的参考样例：
+- `asura-i18n`：已整改完成（第四轮起 81 条单元 / 13 条集成），`MessageBundleTest`(5) + `LangParameterLocaleResolverTest`(17) 单元，
+  `I18nEndpointsIT`(13) 集成。可作**资源文件本身也要测**与**语言解析规则**的参考样例：
   properties 直接按 UTF-8 读出来断言 key 集合一致、不含问号——这三份文件坏掉的时候，
   接口照样返回 200，只是内容是 `??`，启动校验也是绿的；语言优先级用 `MockHttpServletRequest`
   覆盖参数/请求头/`q=0`/默认值，比起服务 curl 更准。
@@ -680,8 +680,18 @@
   只有多请求线程同时写环才暴露——所以 `DisruptorEndpointsIT` 用 8 线程并发发 200 条，
   核对"发出多少、消费多少、id 有没有重复"；单元侧补齐三种等待策略的映射（Disruptor 4.0 没有
   `getWaitStrategy()`，反射问私有方法）、`isTraceEnabled()` 两支、`LoggingExceptionHandler` 的三个回调。
-- `asura-i18n`：已整改完成（第三轮，1.3.0），77 条单元（行覆盖 221/221 = 100%，分支 62/62 = 100%，
-  方法 80/80，类 16/16）+ 11 条集成（无容器，直接跑 Spring Boot 上下文）。
+- `asura-i18n`：已整改完成（第四轮，1.4.0，2026-12-21），81 条单元（行覆盖 232/232 = 100%，分支 64/64 = 100%，
+  方法 85/85，类 16/16）+ 13 条集成（无容器，直接跑 Spring Boot 上下文）。
+  **第四轮（异常出口）**：真端口 8164 测出两个"跑得通但语义错"——①`GET /nope` 返回 **500「系统繁忙」**
+  （`NoResourceFoundException` 继承 `ServletException`，落进 `Exception` 兜底），应为 404；
+  ②`GET /enum-exception` 抛的是 `BusinessException(CommonErrorEnum.PARAM_ERROR)`，语义上是参数错（400），
+  实测却是 **500 + code 500**，因为 `BusinessException` 的单参构造器写死了 `DEFAULT_CODE = 500`。
+  改法没有停在"给控制器换个构造器"：把状态码上收到枚举（`I18nEnum#httpStatus()` 默认 500，
+  `CommonErrorEnum` 逐条标注 400/404/405/415/500），`GlobalExceptionHandler` 与 `BusinessException` 都读同一处，
+  顺带把硬编码中文的 405 文案（`Accept-Language: en` 也回中文）改成走资源文案。
+  415 在本模块**真端口打不出来**（没有接收请求体的接口，会先被判 405），只由单测钉住形状，README 已注明。
+  第三轮（1.3.0）的结论保留：`"-".split("-")` 返回空数组导致 `?lang=-` 抛 AIOOBE、`Accept-Language` 不看 `q` 权重、
+  裸 `Result` 让 HTTP 状态恒为 200。
   **第三轮是"覆盖率满之后才看得见"的语义审计**：基线本来就是 100%，所以这一轮全部是"跑得通但语义错"的缺陷。
   ①`"-".split("-")` 返回**空数组**（不是 `[""]`），`split("-")[0]` 在 `?lang=-` 上抛 AIOOBE → 500；
   ②`Accept-Language` 只看书写顺序不看 `q`，`en;q=0.1,zh-CN;q=0.9` 返回 en，与客户端偏好相反；

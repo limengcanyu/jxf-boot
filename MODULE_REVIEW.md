@@ -6486,6 +6486,53 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.84 asura-i18n：参数错报成 500，URL 写错也是 500，405 文案还不跟语言（第四轮语义审计）
+
+**怎么发现的**：`scripts/check-exception-exits.sh` 报它缺 404/415。进程内模块，不需要中间件，
+直接 `java -jar` 真端口 8164 打一轮。
+
+**改前实测（基线覆盖率已经是 100%，全绿）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /nope` | **500** `{"code":500,"msg":"系统繁忙，请稍后重试"}` | 404 `{"code":404,"msg":"路径不存在：/nope"}` / `Path not found: /nope` |
+| 2 | `GET /enum-exception`（`BusinessException(PARAM_ERROR)`） | **500** `{"code":500,"msg":"参数格式错误"}` | 400 `{"code":400,"msg":"参数格式错误"}` |
+| 3 | `DELETE /enum-desc` + `Accept-Language: en` | 405 但文案是中文 `请求方法不支持：DELETE` | 405 `Method not allowed: DELETE`（zh 仍是中文） |
+| 4 | `GET /enum-desc-param` 缺 `amount` | 400 `Parameter format error` | 不变 |
+| 5 | `GET /enum-desc?lang=zh-CN` | 200 `状态：成功 \| 类型：支付` | 不变 |
+
+**两个根因**
+
+1. `NoResourceFoundException` 继承 `ServletException`，只有一个 `Exception` 兜底时就变 500——老问题，换了模块。
+2. `BusinessException` 的单参构造器写死 `DEFAULT_CODE = 500`。于是"参数格式错误"这种客户端错误被报成服务端故障：
+   调用方重试、监控告警，问题却在请求本身。这里没有停在"给控制器换成双参构造器"——那只是改了一个调用点，
+   类本身的坑还在，下一个人照样会踩。
+
+**改动（4 主代码 + 3 资源 + 4 测试 + 3 文档 + 1 baseline）**
+
+- `enums/I18nEnum`：新增 `httpStatus()`（默认 500）。状态码上收到枚举，让"谁的错"只写一次。
+- `enums/CommonErrorEnum`：每个常量带状态码（SYSTEM_ERROR 500 / PARAM_ERROR 400 / PATH_NOT_FOUND 404 /
+  METHOD_NOT_ALLOWED 405 / UNSUPPORTED_MEDIA_TYPE 415），并新增后三条。
+- `exception/BusinessException`：单参构造器改用 `errorEnum.httpStatus()`，删掉 `DEFAULT_CODE`。
+- `exception/GlobalExceptionHandler`：补 `NoResourceFoundException` → 404、`HttpMediaTypeNotSupportedException` → 415；
+  405 改为走资源文案（`enum.error.method` 的 `{0}`）；统一走 `respond(I18nEnum, Object...)`，
+  HTTP 状态行与 body 的 `code` 永远同源；补 `@Order(HIGHEST_PRECEDENCE)`。
+- 三份 properties 补 `enum.error.path-not-found` / `enum.error.method` / `enum.error.media-type`
+  （zh 中文、en 与默认英文；`MessageBundleTest` 会查三份 key 集合一致，`EnumCodeValidator` 启动也会校验）。
+- `GlobalExceptionHandlerTest` 4 → 6、`BusinessExceptionTest` 2 → 3、`I18nEnumTest` 12 → 13（新增"默认 500"那条，
+  它也是把 `httpStatus()` 默认实现覆盖回来的唯一办法——不然默认分支永远走不到，jacoco 报 `LINE 231/232`）；
+  `I18nEndpointsIT` 10 → 13（未知路径 404 中英各一、业务异常 400、405 英文文案）。
+- 单测 77 → 81，行 232/232、分支 64/64、方法 85/85 全 100%；IT 13 条全绿。
+- `scripts/exception-exits-baseline.txt` 删掉 `asura-i18n`，严格模式通过，baseline 只剩两家。
+
+**两个需要写清楚的边界**
+
+- **415 在本模块真端口打不出来**：所有端点都是 GET、没有接收请求体的接口，`text/plain` 打 `POST /enum-desc`
+  会先被判成 405（方法检查在媒体类型检查之前）。所以 415 只有单测钉住形状，没有 IT，README 与 TESTING 都写明了。
+  补 handler 的理由是"一旦有人加 `@PostMapping`，缺这条就变 500"。
+- **枚举默认 500 是刻意的**：不标注就按服务端故障处理，要 4xx 必须显式 override。反过来（默认 400）会把真正的
+  服务故障当成客户端错误悄悄放过，代价更大。
+
 ### 4.6.83 asura-rabbitmq：漏写 `/api` 与带 `text/plain` 都回 500，IT 还把容器退出的真因埋了（第三轮语义审计）
 
 **怎么发现的**：它和 `asura-ai`、`asura-i18n`、`asura-mybatis-plus-druid-multi-datasource` 一起留在

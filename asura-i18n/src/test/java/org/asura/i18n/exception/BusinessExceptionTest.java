@@ -13,7 +13,9 @@ import java.util.Locale;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * {@link BusinessException}：默认 500、可指定业务码、message 取自枚举文案。
+ * {@link BusinessException}：业务码取自枚举的 HTTP 状态、可显式指定、message 取自枚举文案。
+ *
+ * <p>原来"只给枚举默认 500"，于是参数格式错误（PARAM_ERROR）被报成服务端故障。</p>
  */
 class BusinessExceptionTest {
 
@@ -30,13 +32,21 @@ class BusinessExceptionTest {
     }
 
     @Test
-    @DisplayName("只给枚举时业务码默认 500")
-    void defaultCodeIs500() {
+    @DisplayName("只给枚举时业务码取自枚举状态：PARAM_ERROR 是 400，不是 500")
+    void defaultCodeComesFromEnum() {
         BusinessException e = new BusinessException(CommonErrorEnum.PARAM_ERROR);
 
-        assertThat(e.getCode()).isEqualTo(500);
+        assertThat(e.getCode()).isEqualTo(400);
         assertThat(e.getErrorEnum()).isEqualTo(CommonErrorEnum.PARAM_ERROR);
         assertThat(e.getMessage()).isEqualTo("Parameter format error");
+    }
+
+    @Test
+    @DisplayName("没标注状态的枚举仍按 500 处理，不把服务故障误当客户端错误")
+    void unmarkedEnumFallsBackTo500() {
+        assertThat(new BusinessException(CommonErrorEnum.SYSTEM_ERROR).getCode()).isEqualTo(500);
+        assertThat(new BusinessException(CommonErrorEnum.PATH_NOT_FOUND).getCode()).isEqualTo(404);
+        assertThat(new BusinessException(CommonErrorEnum.UNSUPPORTED_MEDIA_TYPE).getCode()).isEqualTo(415);
     }
 
     @Test

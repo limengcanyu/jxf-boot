@@ -2,5 +2,4 @@
 # 判定逻辑与理由见 scripts/check-exception-exits.sh 顶部注释。
 # 由 scripts/check-exception-exits.sh --strict 校验；清单外的新缺口会让严格模式失败。
 asura-ai
-asura-i18n
 asura-mybatis-plus-druid-multi-datasource

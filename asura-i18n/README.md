@@ -101,11 +101,11 @@ org.asura.i18n
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-i18n -am test                      # 77 条单测
-mvn -B -pl asura-i18n -am verify -Pintegration      # + 11 条集成
+mvn -B -pl asura-i18n -am test                      # 81 条单测
+mvn -B -pl asura-i18n -am verify -Pintegration      # + 13 条集成
 ```
 
-行覆盖 **221/221 = 100%**，分支 **62/62 = 100%**，方法 **80/80**，类 **16/16**（`verify -Pcoverage` 跑 JaCoCo）。
+行覆盖 **232/232 = 100%**，分支 **64/64 = 100%**，方法 **85/85**，类 **16/16**（`verify -Pcoverage` 跑 JaCoCo）。
 
 单测（不起容器、不起 Tomcat）：
 
@@ -113,14 +113,14 @@ mvn -B -pl asura-i18n -am verify -Pintegration      # + 11 条集成
 | --- | --- | --- |
 | `MessageBundleTest` | 5 | 直接读三份 properties：key 集合一致、没有问号乱码、中文资源确实是中文、英文与默认一致、占位符索引没丢 |
 | `LangParameterLocaleResolverTest` | 17 | 参数优先、`Accept-Language` **按 q 权重取最优**（不是按书写顺序）、缺 q 视为 1.0、同权重保留先出现者、`q=0` 跳过、畸形 `q` 当没写、空白头/空参数回落 en、`zh-TW` 落 `zh_CN`、`"-"`/`"--"` 之类的畸形 `lang` 返回 null 而不抛异常、`setLocale` 不写 session 也不写 ThreadLocal |
-| `I18nEnumTest` | 12 | 跟随 `LocaleContextHolder`、占位符填充、`getDesc(Locale)` 真的生效且不污染调用线程、null Locale / null code 抛 NPE、缺 key 与全问号文案都判为无效编码 |
+| `I18nEnumTest` | 13 | 跟随 `LocaleContextHolder`、占位符填充、`getDesc(Locale)` 真的生效且不污染调用线程、null Locale / null code 抛 NPE、缺 key 与全问号文案都判为无效编码、未标注 `httpStatus()` 的枚举默认 500 |
 | `I18nEnumUtilsTest` | 12 | 单例未初始化时原样返回 code、有/无 `MeterRegistry` 两条计时路径、`getDescList` 过滤 null、`withLocale` 执行后恢复原 Locale、解析异常吞掉返回 code |
 | `EnumI18nControllerTest` | 8 | 六个端点的返回值；`/enum-desc-param` 三参填占位符；`/enum-desc-lang` 传 `null`/`ja` 落默认；异常端点抛 `BusinessException` |
 | `NonWebI18nConfigTest` | 5 | `wrap` 在**新线程**里设 Locale、scheduler 的池大小与前缀、`awaitTerminationSeconds(30)`、async executor 已 `initialize()` |
 | `EnumCodeValidatorTest` | 4 | 全通过时打 info、`findMissing` 文案格式、缺文案时抛 `IllegalStateException` |
-| `GlobalExceptionHandlerTest` | 4 | 业务异常按当前 Locale 重取文案、**HTTP 状态码真的是 400/405/409/500**（不是只写在 body 的 code 里）、体里的 code 与状态码一致 |
+| `GlobalExceptionHandlerTest` | 6 | 业务异常按当前 Locale 重取文案、**HTTP 状态码真的是 400/404/405/409/415/500**（不是只写在 body 的 code 里）、体里的 code 与状态码一致、405/404 的文案跟着 Locale 走 |
 | `AsyncI18nServiceTest` | 2 | `withLocale` 内取文案、返回值已完成 |
-| `BusinessExceptionTest` | 2 | 默认 code 500、自定义 code 与 `errorEnum` |
+| `BusinessExceptionTest` | 3 | 只给枚举时 code 取枚举的 `httpStatus()`（`PARAM_ERROR` 是 400 不是 500）、显式 code 优先、`errorEnum` 保留 |
 | `ResultTest` | 2 | `success` 固定 200/"success"，`error` 的 data 为 null |
 | `I18nConfigTest` | 1 | 只定义 `localeResolver`，不抢 Boot 的 `MessageSource` 自动配置 |
 | `AsuraI18nApplicationTest` | 3 | 上下文装配、`@SpringBootApplication` 存在、`main` 委托 `SpringApplication.run` |
@@ -145,7 +145,17 @@ mvn -B -pl asura-i18n -am verify -Pintegration      # + 11 条集成
 6. **`"-".split("-")` 返回的是空数组，不是 `[""]`**。`tag.split("-")[0]` 在 `?lang=-`、`?lang=--` 上直接
    `ArrayIndexOutOfBoundsException`，被兜底处理器包成 500。已改成 `indexOf('-') + substring`，没有数组就没有越界。
    （用 jshell 实测过：`"-".split("-").length == 0`、`"--"` 同样是 0。）
-7. **`Accept-Language` 的 `q` 是权重，不是装饰**。原实现按书写顺序取第一个能匹配的，于是
+7. **`BusinessException` 单参构造器把参数错报成了 500**。`new BusinessException(CommonErrorEnum.PARAM_ERROR)`
+   走的是写死的 `DEFAULT_CODE = 500`，`GET /enum-exception` 实测返回 HTTP 500 + `code:500`，文案却是"参数格式错误"——
+   调用方看到 500 会重试，监控会告警，而问题在请求本身。状态码现在上收到枚举（`I18nEnum#httpStatus()`，
+   默认 500，`CommonErrorEnum` 逐条标 400/404/405/415/500），异常和处理器都读同一处。
+8. **`NoResourceFoundException` 会让"URL 写错"变成 500**。`GET /nope` 实测是 500「系统繁忙」，
+   因为它继承 `ServletException`，没被显式接住就落进 `Exception` 兜底。同类还有 `HttpMediaTypeNotSupportedException`（415）。
+   现在两条都显式接住了；本模块没有接收请求体的接口，415 在真端口上打不出来（先被判 405），只有单测钉住形状。
+9. **硬编码中文的 405 文案在一个 i18n 模块里很扎眼**。原实现 `"请求方法不支持：" + method`，
+   带 `Accept-Language: en` 依旧回中文。现在走资源 key `enum.error.method`（`{0}` 填方法名），
+   404/415 同理（`enum.error.path-not-found`、`enum.error.media-type`）。
+10. **`Accept-Language` 的 `q` 是权重，不是装饰**。原实现按书写顺序取第一个能匹配的，于是
    `en;q=0.1,zh-CN;q=0.9` 返回 en——和客户端的意思正好相反。现在按 RFC 9110 §12.5.4 取权重最高者，
    缺 q 视为 1.0，同权重保留先出现者，`q=0` 仍然跳过。
 8. **`@ExceptionHandler` 返回裸对象时 HTTP 状态是 200**。类注释写着「状态码必须是 400/405，否则调用方会

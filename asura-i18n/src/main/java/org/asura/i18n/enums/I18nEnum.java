@@ -18,6 +18,18 @@ public interface I18nEnum {
     String getMessageCode();
 
     /**
+     * 这个错误对应的 HTTP 状态码，默认 500。
+     *
+     * <p>状态码放在枚举里，是为了让"谁的错"这件事只写一次：{@code GlobalExceptionHandler}
+     * 和 {@code BusinessException} 都读这里，不会再出现"枚举叫 PARAM_ERROR（参数错，400），
+     * 抛出去却是 500 服务故障"。默认 500 是保守选择——未标注的枚举一律按服务端故障处理，
+     * 要 4xx 必须显式 override，不会被误当成客户端错误悄悄放过。</p>
+     */
+    default int httpStatus() {
+        return 500;
+    }
+
+    /**
      * 自动适配上下文Locale的描述
      */
     default String getDesc() {
