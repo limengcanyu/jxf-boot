@@ -105,6 +105,17 @@
    存量缺口登记在 `scripts/exception-exits-baseline.txt`，修好一个删一行（棘轮，只减不增）。
    这条是静态扫描、不进 `verify`（不会替人改代码，跑红了要看具体 handler）。
 
+14. 同一个接口的错误响应是不是同一套形状？跑 `./scripts/check-error-envelope.sh --strict`：
+   13 号脚本只查"4xx 会不会被洗成 500"，查不出另一半——handler 只接了业务异常，
+   框架自己抛的 404/405/415 落到 Spring 默认响应 `{timestamp,status,error,path}`，`error` 还是英文
+   `Not Found`。于是同一接口 400 一套信封、404 另一套，前端按 `error` 判类型要维护两套映射。
+   判定：每个 `@RestControllerAdvice` 要么继承 `ResponseEntityExceptionHandler`，
+   要么显式接住 `NoResourceFoundException` / `HttpRequestMethodNotSupportedException` /
+   `HttpMediaTypeNotSupportedException` 三条；另报告"没写 `@Order`"的（风险提示，不计入缺口）。
+   存量登记在 `scripts/error-envelope-baseline.txt`（初建时 20 家），同样是棘轮，只减不增。
+   配套的测试写法：形状断言要落在 `error` 码 + `message` 内容，并用
+   `jsonPath("$.timestamp").doesNotExist()` 钉住"框架默认响应没有接管"，只断状态码的用例对它无能为力。
+
 ## 7. 反模式
 
 - `@SpringBootTest` + 空 `contextLoads`：只证明能启动，成本是每次构建起一遍容器。

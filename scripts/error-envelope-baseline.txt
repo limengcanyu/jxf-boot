@@ -1,0 +1,28 @@
+# 已知还没把框架 4xx（404/405/415）收进同一套信封的模块（存量清单，棘轮：修好一个删一行，只减不增）。
+# 判定逻辑与理由见 scripts/check-error-envelope.sh 顶部注释；由该脚本 --strict 校验。
+#
+# 下面是 2026-12 第四轮语义审计时的全量快照，20 家。三类：
+#   1. 真的形状分裂（400 一套信封、404/405 另一套 ProblemDetail）——逐家按 4.6.87/4.6.88 的做法修；
+#   2. 只差 415（其余已齐）——顺手补，成本很低；
+#   3. 不承担信封职责的专用 advice（RateLimitExceptionHandler、ResilienceExceptionHandler、
+#      AsyncExceptionHandler 这类只处理单一业务异常），登记在这里避免每次都被当成新缺口。
+asura-code-executor
+asura-completablefuture
+asura-custom-starter-test
+asura-disruptor
+asura-elasticsearch
+asura-fastexcel
+asura-guava
+asura-jackson
+asura-kafka
+asura-mongodb
+asura-multi-datasource-transaction
+asura-mybatis-plus-druid-dynamic-datasource
+asura-mybatis-plus-sharding-jdbc
+asura-pulsar
+asura-redis-reactive
+asura-resilience
+asura-rocketmq
+asura-schedule
+asura-shardingsphere
+asura-webflux
