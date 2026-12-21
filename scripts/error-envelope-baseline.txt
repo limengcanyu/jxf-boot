@@ -13,7 +13,6 @@ asura-disruptor
 asura-elasticsearch
 asura-fastexcel
 asura-guava
-asura-jackson
 asura-kafka
 asura-mongodb
 asura-multi-datasource-transaction

@@ -9,6 +9,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -147,10 +148,98 @@ class JacksonHttpLayerTest {
     }
 
     @Test
-    @DisplayName("未知路径仍是 404")
+    @DisplayName("未知路径 404，形状与 400 一致：error 是 not-found，不是 Spring 默认的英文 Not Found")
     void unknownPath() throws Exception {
         mockMvc.perform(get("/api/jackson/nope"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("not-found"))
+                .andExpect(jsonPath("$.message").value("资源不存在：/api/jackson/nope"))
+                // 框架默认响应才有的字段；它出现就说明 advice 没接住
+                .andExpect(jsonPath("$.timestamp").doesNotExist())
+                .andExpect(jsonPath("$.path").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("方法不对 405，说清支持哪些方法（默认响应只有英文 Method Not Allowed）")
+    void wrongMethod() throws Exception {
+        mockMvc.perform(delete("/api/jackson/http/person"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.error").value("method-not-allowed"))
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.allOf(
+                                org.hamcrest.Matchers.containsString("DELETE"),
+                                org.hamcrest.Matchers.containsString("GET"),
+                                org.hamcrest.Matchers.containsString("POST"))))
+                .andExpect(jsonPath("$.timestamp").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("Content-Type 不对 415，说清收到什么、接受什么")
+    void wrongContentType() throws Exception {
+        mockMvc.perform(post("/api/jackson/http/person")
+                        .contentType("text/plain")
+                        .content("name=x"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.error").value("unsupported-media-type"))
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.allOf(
+                                org.hamcrest.Matchers.containsString("text/plain"),
+                                org.hamcrest.Matchers.containsString("application/json"))))
+                .andExpect(jsonPath("$.timestamp").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("Accept 满足不了 406，且 body 不为空（默认行为是空响应，调用方看不出原因）")
+    void notAcceptableStillExplains() throws Exception {
+        MvcResult result = mockMvc.perform(get("/api/jackson/mapper/person")
+                        .accept("application/json"))
+                .andExpect(status().isNotAcceptable())
+                .andReturn();
+
+        String body = result.getResponse().getContentAsString();
+        assertThat(body).contains("not-acceptable").contains("text/plain");
+    }
+
+    @Test
+    @DisplayName("空字符串的 Date 按「没填」处理：200 且 date 为 null，不当成 1970 年")
+    void emptyDateMeansUnsetOverHttp() throws Exception {
+        mockMvc.perform(post("/api/jackson/http/person")
+                        .contentType("application/json")
+                        .content("{\"date\":\"\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.date").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("布尔/对象这类非文本非数字的 Date 值给 400，不是 500")
+    void dateRejectsOtherJsonTypesOverHttp() throws Exception {
+        mockMvc.perform(post("/api/jackson/http/person")
+                        .contentType("application/json")
+                        .content("{\"date\":true}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("bad-request"))
+                // 不带 "Cannot deserialize value of type `java.util.Date`"，也不带 JsonToken 枚举名
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("非字符串、非数字")));
+
+        mockMvc.perform(post("/api/jackson/http/person")
+                        .contentType("application/json")
+                        .content("{\"date\":{}}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("bad-request"));
+    }
+
+    @Test
+    @DisplayName("不合格式的 Date 被拒时，消息里只有解析器原话，不带 java.util.Date 类型名")
+    void unparsableDateExplainsWithoutTypeName() throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/jackson/http/person")
+                        .contentType("application/json")
+                        .content("{\"date\":\"昨天\"}"))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+
+        String body = result.getResponse().getContentAsString();
+        assertThat(body).contains("bad-request").doesNotContain("java.util.Date");
     }
 
     @Test

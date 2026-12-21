@@ -643,13 +643,15 @@
   另外 `HelloControllerTest` 用 `AnnotationConfigApplicationContext` 手搓两个 bean 的上下文，
   钉住 `${env.current:unknown}` 的默认值——删掉默认值后不传 profile 直接 `java -jar` 就起不来，
   而这个错误只有在"手动跑一次镜像"时才会暴露。
-- `asura-jackson`：已整改完成（第三轮，1.3.0），44 条单元（行覆盖 122/124，分支 18/20）+ `JacksonWiringIT`(2)。
+- `asura-jackson`：已整改完成（第四轮语义审计，1.4.0），60 条单元（行覆盖 147/147，分支 34/34，方法 44/44）+ `JacksonWiringIT`(2)。
   第三轮是语义审计，重点是**反序列化的静默修正**：`2026-02-31` 原来在两条链路上都被"就近修正"——
   `LocalDate`/`LocalDateTime` 变 2 月 28 日（`ResolverStyle.SMART` 夹取），`java.util.Date` 变成 3 月 3 日
   （`SimpleDateFormat` 默认 lenient 滚动），同一份报文两个日期、都返回 200。改用
   `DateTimeConstants.strict()`（`uuuu` + `STRICT`）与自定义 `Date` 序列化器后，两条链路一律 400。
-  未覆盖的 2 行是 `handleUnexpectedToken` 的返回语句：该调用必然抛异常，`return` 后面的
-  `checkcast`/`areturn` 永不可达。
+  那条"未覆盖的 2 行"第四轮已消掉：不是 `return` 不可达，而是该行的**收尾指令**不可达——
+  `handleUnexpectedToken` 必抛，`return` 位置的 `checkcast`/`areturn` 永远执行不到，JaCoCo 就把整行记成未覆盖。
+  改成自己 `throw MismatchedInputException`（文案也顺势中文化、不再带 `java.util.Date` 类型名）后，
+  这条分支成了普通可覆盖分支，覆盖率到 100%。第四轮的主题则是**错误信封统一**，见下方详细条目。
   整改前的问题不在"少测了几条"，而在**错误分支根本走不到**：`readableReason` 里
   `cause == null ? null : cause.getMessage()` 的 null 一侧是死代码——`getMostSpecificCause()` 按
   `NestedExceptionUtils` 的语义永不返回 null（没有 cause 时返回异常自身），于是顺手把这一支删成
@@ -976,8 +978,15 @@
   测试要分别覆盖，并说明"`...1234` 能遮但不能过校验"这个差异，否则后人会以为其中一个是 bug。
   ⑤**启动期校验用 `new Service(props)` 直接测**，不需要起容器：把 `aes-key` 设成过短、
   `worker-id` 设成 32，断言抛 `IllegalStateException` 且消息里有配置项名。
-- `asura-jackson`：已整改完成，`JacksonConfigTest`(18) + `JacksonHttpLayerTest`(16) 单元，
-  `JacksonWiringIT`(2) 集成，共 46 条。
+- `asura-jackson`：已整改完成，`JacksonConfigTest`(19) + `JacksonHttpLayerTest`(22) +
+  `GlobalExceptionHandlerTest`(16) + `AsuraJacksonApplicationTest`(3) 单元，`JacksonWiringIT`(2) 集成，共 60 条。
+  ⑥**框架 4xx 要逐个断"形状"，不能只断状态码**。整改前 `JacksonHttpLayerTest` 里那条 404 用例只有
+  `status().isNotFound()`——它绿灯了整整三轮，而实际响应是 Spring 默认的
+  `{timestamp,status,error:"Not Found",path}`，与同接口 400 的 `{error,message}` 完全两套。
+  现在四条都断 `jsonPath("$.error").value("not-found")` 之类的**判别码**，再加
+  `jsonPath("$.timestamp").doesNotExist()`：默认响应一回来它必挂。
+  同时补上 406——`/mapper/person` 只产出 `text/plain`，客户端只收 JSON 时错误响应自身协商失败、
+  body 为空，所以 handler 返回 `byte[]`，用例断言 body 里能读到 `not-acceptable` 与 `text/plain`。
   可作**"同一份数据两条链路，测试要断言它们相等"**的参考样例：
   ①**"两套栈是否一致"要用逐字符相等断言**，不能各测各的。`assertThat(viaHttp).isEqualTo(viaMapper)`
   一条顶十条——任何一边改了格式它都会挂，而分别断言"包含 `2026-12-07 10:30:00`"的话，

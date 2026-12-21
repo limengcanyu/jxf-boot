@@ -145,7 +145,12 @@ public class JacksonConfig {
                     throw MismatchedInputException.from(parser, Date.class, e.getMessage());
                 }
             }
-            return (Date) context.handleUnexpectedToken(Date.class, parser);
+            // 走到这里说明是布尔/对象/数组之类的值。这里不转调 handleUnexpectedToken：
+            // 它必抛，抛出来的句子是 "Cannot deserialize value of type `java.util.Date` from Boolean value"，
+            // 既带 Java 类型名又是英文；自己抛一句同一口径的中文，顺带把这条分支变成可覆盖的普通分支。
+            throw MismatchedInputException.from(parser, Date.class,
+                    "date 只接受 \"" + DateTimeConstants.DEFAULT_DATE_TIME_FORMAT
+                            + "\" 格式的字符串或毫秒时间戳，收到的是非字符串、非数字的值（布尔/对象/数组/null）");
         }
     }
 }

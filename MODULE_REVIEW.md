@@ -6486,6 +6486,55 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.89 asura-jackson：三套形状并存，404 的用例只断状态码绿灯了三轮（第四轮语义审计）
+
+**怎么发现的**：4.6.88 之后把"形状分裂"做成脚本（`scripts/check-error-envelope.sh`，扫 46 个 advice，
+20 家缺口），它排在清单里。挑它是因为它**已经有 `JacksonWiringIT`**、单测也到 92%，看着最"健康"——
+结果它的 404 用例 `status().isNotFound()` 是全模块最弱的一条断言，正好掩盖了问题。
+
+**改前实测（端口 8184）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/jackson/nope` | 404 `{"timestamp":...,"error":"Not Found","path":...}` | 404 `{"error":"not-found","message":"资源不存在：/api/jackson/nope"}` |
+| 2 | `DELETE /api/jackson/http/person` | 405 英文 `Method Not Allowed` | 405 `{"error":"method-not-allowed","message":"请求方法不支持：DELETE，该路径支持：POST, GET"}` |
+| 3 | `POST /api/jackson/http/person` 带 `text/plain` | 415 `{"timestamp":...,"error":"Unsupported Media Type",...}` | 415 `{"error":"unsupported-media-type","message":"Content-Type 不支持：text/plain;charset=UTF-8，该路径支持：[application/json, application/*+json]"}` |
+| 4 | `GET /api/jackson/mapper/person` 带 `Accept: application/json` | 406 默认形状 | 406 `{"error":"not-acceptable","message":"Accept 无法满足：该路径只提供 [text/plain]"}` |
+| 5 | `POST {"date":true}` | 400 `Cannot deserialize value of type `java.util.Date` from Boolean value` | 400 `date 只接受 "yyyy-MM-dd HH:mm:ss" 格式的字符串或毫秒时间戳，收到的是非字符串、非数字的值（布尔/对象/数组/null）` |
+| 6 | `POST {"date":""}` | 200，`date` 为 null | 不变（空串按"没填"） |
+| 7 | 正常 GET | 200 | 不变 |
+
+**三类缺陷**
+
+1. **形状分裂**（第 3 家，与 4.6.87/4.6.88 同类）：400 是 `{error,message}`，404/405/415/406 是 Spring 默认那套。
+   这个模块尤其刺眼——它本身就在教"两套 JSON 栈要对齐"，却让自己的错误响应有两套形状。
+2. **判据最弱的一条用例**：`unknownPath` 只断 404。它从第三轮起就是绿的，而响应里 `error` 是英文 `Not Found`、
+   还有 `timestamp`/`path`。只断状态码的用例对形状分裂完全免疫。
+3. **400 的兜底分支是死行**：`return (Date) context.handleUnexpectedToken(...)` 必抛异常，
+   `return` 位置的 `checkcast`/`areturn` 永远执行不到，JaCoCo 把整行记成未覆盖（122/124 的来源）。
+   README 当时写成"调用必抛、后面指令不可达"——方向对，但结论错成"这段路走不到"，实际是**每条
+   布尔/对象/数组的 date 都走这条路**，只是收尾指令不可达。改成自己 `throw MismatchedInputException.from(...)`
+   之后：分支变可覆盖、文案顺势中文化、Java 类型名不再外泄。
+
+**改动（3 主代码 + 3 测试 + 4 文档）**
+
+- `exception/GlobalExceptionHandler`（整文件重写）：`@Order(HIGHEST_PRECEDENCE)`；400 原逻辑保留
+  （本模块刻意保留 Jackson 原话，注释里"A 链路 vs B 链路"的期望格式靠它传达）；新增 404/405/415/406，
+  406 返 `ResponseEntity<byte[]>`。`NoResourceFoundException.getResourcePath()` 的**前导斜杠不确定**，
+  统一补斜杠会拼出 `//api/jackson/nope`——这条是单测当场抓出来的，先判有没有再补。
+- `config/JacksonConfig`、`config/JacksonHttpConfig`：两处 `return (Date) context.handleUnexpectedToken(...)`
+  换成显式 `throw`（文案同上）。这是覆盖率从 145/147 到 147/147 的唯一原因。
+- `GlobalExceptionHandlerTest` 7 → 16：404（带斜杠 / 裸路径 / null / 空白）、405（有列表 / null / 空集合）、
+  415（双参数 / 单 String）、406（有支持类型 / 无支持类型，都断 body 内容）。
+- `JacksonHttpLayerTest` 16 → 22：原 404 用例升级成形状断言（`error` + `message` + `timestamp`/`path` 不存在），
+  新增 405、415、406、`{"date":true}`/`{"date":{}}`、`{"date":""}`。
+- `JacksonConfigTest` 18 → 19：`{"date":[]}` 也要走标准 `MismatchedInputException`。
+- 单测 44 → 60，行 147/147、分支 34/34、方法 44/44、类 16/16 全 100%；`JacksonWiringIT` 2 条绿（无容器）。
+- `scripts/error-envelope-baseline.txt` 删掉 `asura-jackson` 一行（棘轮），剩 19 家。
+
+**注意**：本模块的 409/415 分支里，415 的 `Content-Type` 带 `;charset=UTF-8`——那是调用方真实发的值，
+照原样回显比猜一个干净的更诚实。`POST /http/person` 之外没有请求体，所以 415 只有这一个出口。
+
 ### 4.6.88 asura-hutool：404/405 是另一套形状，406 的 body 直接是空的（第四轮语义审计）
 
 **怎么发现的**：`asura-tree` 之后按"没有 IT 的模块"继续扫，它是第二家（12 个主类、端口 8183、38 条单测、
