@@ -6486,6 +6486,97 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.125 asura-mybatis-plus：超长字段回 500 还附上整条 INSERT 与 Java 栈（第六轮语义审计）
+
+**怎么发现的**：真机 8107 连本机 MySQL（`asura-mysql`），先打正常 CRUD，再打边界。
+
+```
+GET  /api/users                       → 200 三条种子，page/size/total 正常
+POST /api/users {"kate"…}             → 201 id 雪花、status ACTIVE、createdAt 已填充
+POST 同名                             → 409 {"title":"当前状态不允许该操作","detail":"用户名已被占用：dave"}
+POST /api/users/1/disable             → 200 version 1；再 disable → 409
+DELETE /api/users/2                   → 204；GET → 404；summaries 里消失
+GET  /api/audit-logs                  → 200 记录 INSERT/UPDATE，带中文操作人「测试员」
+X-Operator-Id/Name 中文头             → operatorName 落库正确（HeaderText 还原生效）
+```
+
+错误路径先看到旧问题，再看到更要紧的一条：
+
+```
+GET  /api/nope                        → 404 {"title":"Not Found","detail":"No static resource api/nope."}
+DELETE /api/users                     → 405 {"title":"Method Not Allowed","detail":"Method 'DELETE' is not supported."}
+POST text/plain                       → 415 英文原话
+Accept: application/xml               → 406 "Acceptable representations: [...]"
+GET  /api/users/abc                   → 400 {"title":"Bad Request","detail":"Failed to convert 'id' with value: 'abc'"}
+GET  /api/users?status=XXX            → 400 同上（status 而非 id）
+```
+
+真正的缺陷在长度边界：
+
+```
+POST /api/users {"email":"a…64@b…60.com"}（129 字符，@Email 能过，列宽 128）
+  → 500，响应体里是 BasicErrorController 的默认结构：
+    {"timestamp":"…","status":500,"error":"Internal Server Error",
+     "trace":"org.springframework.dao.DataIntegrityViolationException:
+      ### Error updating database. Cause: Data truncation: Data too long for column 'email' …
+      ### SQL: INSERT INTO t_user ( id, username, age, email, status, version, deleted, … ) VALUES (?,?,…)
+      … at org.asura.mybatis.plus.infrastructure.persistence.AddressRepositoryImpl.save(…)"}
+POST /api/users/1/addresses {"detail":"地"×201}
+  → 500，同上，trace 里是 t_address 的整条 INSERT
+POST /api/users/1/addresses {"receiver":"名"×33}
+  → 500，同上
+```
+
+即：**一个越界字符 = 500 + 完整堆栈 + SQL + 表结构 + 内部类名**。比 database-samples 那个 500 严重一档——
+那个至少只是"状态码不对"，这个把库结构直接送给了调用方。
+
+另有一条"同一输入两个答案"：
+
+```
+GET /api/users?keyword=%           → total 0     （Wrapper 路径转义了）
+GET /api/users/summaries?keyword=% → total 3     （XML 路径没转义，% 当通配符命中全表）
+```
+
+**根因四条**
+1. 长度上限只写一半：`username` 有 `@Pattern(3~32)`、`phone` 有 `@Pattern(7~15)`，
+   但 `email`、`receiver`、`detail` 只有"非空/格式"，列宽只存在于 `db/schema.sql`。
+2. handler 没有 `DataIntegrityViolationException` 的处理，异常一路冒到 `/error`。
+3. `server.error.include-stacktrace` 没显式设 `never`，而本机 devtools 在 runtime classpath 里把它设成 `always`，
+   于是 `/error` 把 `trace` 字段一起输出。
+4. `searchSummaries` 走 XML，忘了 `escapeLike`；`search` 走 Wrapper，转义了。
+
+**改动（6 主代码 + 4 测试 + 3 文档）**
+- `resources/application.yaml`：`server.error.include-stacktrace: never`、`include-message: never`、
+  `spring.jackson.deserialization.fail-on-unknown-properties: true`。
+- `web/ApiExceptionHandler`：新增 `handleDataIntegrity`（400「字段值不合法」，SQL 只进日志）、
+  `handleDataAccess`（500「服务内部错误」不含 SQL）、`handleTypeMismatch`（`@ExceptionHandler` 注册，
+  父类没有这个钩子）、覆写 `handleExceptionInternal`（404/405/415/406 中文，保留 `Allow`，406 强制 problem+json）、
+  `handleHttpMessageNotReadable` 补字段路径与未知字段点名；`fieldPathOf` / `readableDetail` 设包级 static。
+- `web/dto/CreateUserRequest` / `UpdateUserRequest`：`email` 加 `@Size(max = 128)`。
+- `web/dto/CreateAddressRequest`：`receiver` `@Size(max = 32)`、`detail` `@Size(max = 200)`。
+- `UserRepositoryImpl.searchSummaries`：keyword 走 `escapeLike`，与 `search` 同一套 LIKE 语义。
+- 测试：`ApiExceptionHandlerTest` 5→**15**、`UserRepositoryImplTest` 15→**17**、
+  新增 `RequestSizeValidationTest`（3，直接拿 `Validator` 对 DTO 断言与列宽一致）、
+  `UserCrudIT` 11→**16**（超长三字段 400 且不含 `INSERT`、`%` 两接口一致、404/405/406 中文、`field=id`、未知字段点名）。
+- 文档：`asura-mybatis-plus/README.md`（错误响应表 13 行、坑 10 补"转义要覆盖所有入口"、新增坑 14/15、测试口径 141/19）、
+  `MODULE_REVIEW.md`、`TESTING.md`；`scripts/framework-titles-baseline.txt` 删本模块（剩 1 家 `asura-statemachine`）。
+
+**口径**：单元 126→**141**、集成 14→**19**，行 **519/519**、分支 **128/128**、方法 207/207、类 45/45，全部 100%。
+IT 跑 Testcontainers `mysql:8.4`，跑完按 `label=org.testcontainers=true` 清容器并复查为 0。
+
+**过程记录（环境）**：本轮启动时 MySQL 报 `Failed to create schema directory 'asura' (errno: 28 - No space left on device)`，
+Docker VM 磁盘 58.4G 已满。排查发现是历次测试遗留的 **323 个匿名 dangling 卷**（`com.docker.volume.anonymous`，
+创建时间都在当天测试窗口内）占了 31.36GB。只执行了 `docker volume prune`（默认只删匿名 dangling 卷），
+命名卷 23 个（`yichen-*`、`athena-project_*`）一个未动，Docker 磁盘回到 45%。
+教训：Testcontainers 的 MySQL 容器用**匿名卷**存 datadir，`docker rm -f` 只删容器不删卷，跑久了必然占满；
+清容器之后要顺手 `docker volume prune`，但**不能加 `--all`**——那会连命名卷一起删。
+
+**判定标准补充**：**长度约束要像外键一样"两边都有"**。这一轮前四个模块的缺陷在响应侧，
+liteflow 在请求侧（未知字段被静默忽略），这个模块在"请求与库的交界处"：DTO 没上限、库有上限，
+于是库的报错方式（`Data too long` 的 message、驱动栈帧）成了对外契约的一部分。
+判据是"**把库当成不可信下游**"：凡是 `VARCHAR(n)` 的列，请求体必须有一模一样的 `@Size(max = n)`，
+两边不一致时以库为准改代码，而不是靠 handler 把 500 美化。handler 那一层只能保证"万一漏了也不泄漏 SQL"。
+
 ### 4.6.124 asura-liteflow：字段拼错成 `isVip` 静默按原价成单，404/405/415/406 四条出口还是英文（第六轮语义审计）
 
 **怎么发现的**：真机 8100 先打业务，再打错误路径，最后打拼写。

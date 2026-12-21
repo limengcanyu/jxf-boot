@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -239,6 +240,28 @@ class UserRepositoryImplTest {
             assertThat(summary.addressCount()).isEqualTo(2L);
         });
         assertThat(result.total()).isEqualTo(1);
+    }
+
+    @Test
+    void searchSummariesEscapesLikeWildcardsLikeSearchDoes() {
+        when(userMapper.selectSummaryPage(any(Page.class), any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        repository.searchSummaries("100%", 1, 10);
+
+        // 与 search 同一套语义：关键词里的 % 必须被当成字面量，
+        // 否则同一个输入两个接口给出不同的 total
+        verify(userMapper).selectSummaryPage(any(Page.class), eq("100\\%"));
+    }
+
+    @Test
+    void searchSummariesSendsNullWhenKeywordIsBlank() {
+        when(userMapper.selectSummaryPage(any(Page.class), any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        repository.searchSummaries("   ", 1, 10);
+        repository.searchSummaries(null, 1, 10);
+
+        // 空白与 null 都必须落成"不带条件"，两次调用各一次
+        verify(userMapper, times(2)).selectSummaryPage(any(Page.class), eq(null));
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})
