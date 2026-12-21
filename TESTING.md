@@ -480,7 +480,7 @@
   **无限重试并挂住**（不是超时失败），要么 `initialSize=0` 且 `minIdle=0`，要么用不存在的驱动名让它立即抛；
   `ScriptUtils` 靠 `getMoreResults()`/`getUpdateCount()` 判断结果集，mock 的 `int` 默认 0（≠ -1），不打桩就死循环。
   另外 `timeout 900 mvn ...` 在 macOS 上直接 EXIT=127（没有 GNU coreutils），别用它兜底。
-- `asura-mybatis-plus-druid-dynamic-datasource`：已整改完成（第三轮，1.3.0），76 条单元（行 301/301 = 100%，分支 54/54 = 100%，方法 116/116 = 100%）+ 14 条 IT（真 MySQL 8.4，多租户多库）。
+- `asura-mybatis-plus-druid-dynamic-datasource`：已整改完成（第四轮 4.6.99 错误信封），89 条单元（行 364/364 = 100%，分支 79/80，方法 127/127，类 37/37）+ 22 条 IT（真 MySQL 8.4，多租户多库）。
   本轮两处真缺陷：① `TenantAdminService.list()` 逐个租户查人数，任一库连不上就整张运维列表 500——而这张列表的用途正是
   "看哪个租户坏了"；改成逐租户兜异常，该行 `userCount` 退化成 -1（与 `PoolSnapshot.unavailable()` 同约定）+ WARN，池指标照常返回。
   ② `TenantFilter.shouldNotFilter` 用裸 `path.startsWith("/druid")` / `("/actuator")`，`/druidx`、`/actuator-admin` 这类业务路由
@@ -1315,7 +1315,12 @@
   不依赖执行顺序；两个 IT 类用独立 H2 库名（`mp_user_crud` / `mp_guard`）。
   校验失败的逐字段文案在 `errors` 数组里，`detail` 只是概括；自动填充要断言"请求没传时间但响应有值"。
 - `asura-mybatis-plus-druid-dynamic-datasource`：已整改完成，`TenantContextTest`（5 条单元）+ `TenantUserTest`（1 条）+
-  `TenantRoutingIT`（7 条）+ `TenantAdminIT`（6 条）+ `TenantLimitIT`（1 条），可作为"线程上下文类机制怎么验"的参考样例。
+  `TenantRoutingIT`（7 条）+ `TenantAdminIT`（6 条）+ `TenantLimitIT`（1 条）+ `HttpEnvelopeIT`（8 条），可作为"线程上下文类机制怎么验"的参考样例。
+  错误信封（4.6.99）另有三条硬约束，写测试时照抄：①`HttpEnvelopeIT` 里每条框架错误都要带 `Accept: text/html`
+  或 `Accept: application/xml` 再打一次——`Accept` 满足不了时错误体最容易变成空 body 或 Whitelabel 页；
+  ②过滤器写在 MVC 之前的错误响应（如未知租户 404）要和 `@ControllerAdvice` 出来的字段集合逐字段比对，
+  只断状态码会漏掉"两套信封"；③`web/ProblemsTest` 守着 `Problems` 工厂——`ProblemDetail.getType()` 与
+  `getProperties()` 都可能为 `null`，手写流时不判空直接 NPE（过滤器那条路踩过）。
   关键用例不是"查到数据"而是"没串库"：`contextDoesNotLeakBetweenRequests` 先请求 tenant_a 再不带头，断言落回
   primary——Filter 少一个 `finally poll` 立刻红；`concurrentCallsStayInTheirOwnDatabase` 用 8 线程 20 个任务交替
   `callWith` 两个库，断言每条数据的 `tenantTag` 与任务自己的 key 一致；`dsAnnotationWinsOverRequestHeader`

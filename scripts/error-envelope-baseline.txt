@@ -12,7 +12,6 @@ asura-guava
 asura-kafka
 asura-mongodb
 asura-multi-datasource-transaction
-asura-mybatis-plus-druid-dynamic-datasource
 asura-mybatis-plus-sharding-jdbc
 asura-resilience
 asura-shardingsphere

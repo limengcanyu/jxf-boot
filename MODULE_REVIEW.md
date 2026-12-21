@@ -6486,6 +6486,67 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.99 asura-mybatis-plus-druid-dynamic-datasource：一个模块里躺着三套 404（第四轮语义审计）
+
+**怎么发现的**：baseline 里这家只登记了"415 没接"，按 4.6.97 起用的标准把 404/405/415/406 连同
+`Accept: text/html`、`Accept: application/xml` 各打一遍，顺手打了坏 JSON 和未知租户。
+
+**改前实测（端口 8108，MySQL 8.4 临时容器 `env8108-mysql`）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/nope` | 404 `{"timestamp","status","error":"Not Found","path"}`（英文默认体） | 404 `{"type":"about:blank","title":"资源不存在","status":404,"detail":"接口不存在：GET /api/nope","instance":"/api/nope"}` |
+| 2 | 同上 + `Accept: text/html` | 404 **Whitelabel HTML 页** | 404 problem+json |
+| 3 | `PUT /api/tenants` | 405 默认英文体、无 `supported` | 405 `…"detail":"该接口只支持 GET/POST，收到 PUT","supported":["GET","POST"]` |
+| 4 | 同上 + `Accept: application/xml` | 405 **空 body** | 405 全量 JSON |
+| 5 | 表单打 `POST /api/tenants` | 415 默认英文体 | 415 `…"detail":"请求体只接受 application/json，收到 application/x-www-form-urlencoded"` |
+| 6 | `GET /api/tenants` + `Accept: application/xml` | 406 **空 body** | 406 `…"producible":["application/json","application/*+json"]` |
+| 7 | 坏 JSON `{"key":` | 400 **空 body**（`HttpMessageNotReadableException` 没接） | 400 `…"detail":"请求体不是合法的 JSON，请检查格式后重试"` |
+| 8 | `X-Tenant-Id: ghost`（过滤器） | 404 `{"title":"Tenant Not Found",…}`（手拼 Map、英文标题、字段和 9 不同） | 404 与 #9 字段集合完全相同 |
+| 9 | 业务 404（`/api/users/999`） | 404 `{"title":"Not Found",…}` | 404 `{"title":"资源不存在",…}` |
+
+**根因：同一个模块三种 404**
+
+1. `ApiExceptionHandler` 只接 `ApiException` + `MethodArgumentNotValidException`，标题取 `status.getReasonPhrase()`
+   ——**英文**，且没有 `instance`；框架自己的 404/405/415/406 直接走 Boot 默认错误页。
+   advice 上也没有 `@Order`，和 Boot 的 `ResponseEntityExceptionHandler` 谁先谁后不确定。
+2. `TenantFilter` 在 MVC 之前，接不到 advice，于是手拼了一个 Map：标题写死 `Tenant Not Found`、
+   字段顺序和内容都自成一格。
+3. Boot 默认错误体 `{timestamp,status,error,path}` 是第三套，而且是英文；客户端要 HTML 时直接是错误页。
+
+**改动（3 主代码 + 4 测试 + 4 文档）**
+
+- 新增 `web/Problems`：唯一的信封工厂。`of(status, detail, instance)` 造 `ProblemDetail`（显式
+  `type=about:blank`、中文 `title`、`instance`）、`titleOf` 状态码→中文标题表（冷门的退回标准
+  reason phrase，不硬翻成"请求失败"）、`response(...)` 返回**写死 `application/problem+json`** 的
+  `ResponseEntity`、`write(response, problem)` 给过滤器手写流（字段集合与序列化结果一致）。
+- `web/ApiExceptionHandler` 重写：`@Order(HIGHEST_PRECEDENCE)`；业务错 + 校验错 + 新增
+  `NoResourceFoundException`、`NoHandlerFoundException`、`HttpRequestMethodNotSupportedException`（带
+  `supported`）、`HttpMediaTypeNotSupportedException`（带 `supported`）、`HttpMediaTypeNotAcceptableException`
+  （带 `producible`）、`HttpMessageNotReadableException`（不拼 Jackson 英文原文）。全部返回
+  `ResponseEntity<ProblemDetail>`，标题一律中文。
+- `tenant/TenantFilter`：未知租户改走 `Problems.of` + `Problems.write`，删掉手拼的 Map 和自带 `JsonMapper`。
+- `web/ApiExceptionHandlerTest` 4 → 13（六条框架异常 + 响应头断言 + 405 无 `supported` 的降级文案）、
+  新增 `web/ProblemsTest` 4（中文标题表、`type` 非 null、过滤器错误体字段集合、无附加字段时不写空壳）、
+  `web/WebApiTest` 的 `$.title` 断言改中文、新增 `HttpEnvelopeIT` 8（真打随机端口，含 `Accept: text/html`
+  与 `Accept: application/xml` 两条"客户端不配合"的用例）。
+- 单测 76 → 89，行 **364/364 = 100%**、分支 79/80、方法 127/127、类 37/37；IT 14 → 22 全绿
+  （`TenantRoutingIT` 7 + `TenantAdminIT` 6 + `TenantLimitIT` 1 + `HttpEnvelopeIT` 8）。
+- 文档：README 错误表重写（七种场景 + 三条硬约定）、补三条坑（错误响应自己要走协商、
+  `ProblemDetail` 的 `type` 默认 null、一个模块不要有第二种 404）、测试口径；`TESTING.md` 条目；
+  `scripts/error-envelope-baseline.txt` 删掉本模块（棘轮剩 9 家）。
+
+**踩到的坑**：`ProblemDetail.forStatusAndDetail` 造出来的 `type` 是 `null`（框架在序列化时才补
+`about:blank`），自己写流时直接 NPE；`getProperties()` 在没设附加字段时也是 `null`。
+过滤器那条路必须同时判这两个空——这正是"让过滤器和处理器共用同一个工厂"的价值：
+只要有一边手写，这些空值就会在另一条路上炸。
+
+**一条判定标准补充**：判"错误信封统一"还要问一句——**这个模块有几个地方在写错误响应**。
+`@ControllerAdvice` 只是其中之一，`Filter`/`HandlerInterceptor`/`ErrorController` 都可能在 MVC 之前
+或之外自己写 body。做法是先 `grep -rn "setStatus\|problem+json\|sendError" src/main`，
+把每一处写错误的代码都列出来，再看它们是否共用同一个工厂；只看 advice 会得出"已经统一"的错误结论。
+
+
 ### 4.6.98 asura-code-executor：同一个接口，缺参数是 400、源码为空是 200（第四轮语义审计）
 
 **怎么发现的**：按上一家（4.6.97）新增的判定标准，把同一个 4xx 分别带上不同 `Accept` 打一遍。
