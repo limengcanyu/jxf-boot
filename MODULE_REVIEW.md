@@ -6486,6 +6486,46 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.90 asura-completablefuture：覆盖率 100%，但 `abc` 只换来一句英文 Bad Request（第四轮语义审计）
+
+**怎么发现的**：baseline 里的下一家。它单测 30 条、行 138/138、分支 24/24 全 100%，`AggregationApiIT`
+也有 3 条 HTTP 用例——从任何指标看都是"最健康"的一类模块。正是这种模块值得多看两眼：
+覆盖率只证明"代码被执行过"，不证明"对外承诺说得清"。
+
+**改前实测（端口 8187）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/products/abc` | 400 `{"timestamp":...,"error":"Bad Request","path":...}`——**不说哪个参数错** | 400 `{"code":"BAD_REQUEST","message":"参数 id 需要 Long 类型，收到的是 abc"}` |
+| 2 | `GET /api/products/99999999999999999999` | 同上，看不出是溢出 | 400，message 里带原样的 20 位数字 |
+| 3 | `GET /api/nope` | 404 `{"error":"Not Found",...}` | 404 `{"code":"NOT_FOUND","message":"资源不存在：/api/nope"}` |
+| 4 | `POST /api/products/1` | 405 英文 | 405 `{"code":"METHOD_NOT_ALLOWED","message":"请求方法不支持：POST，该路径支持：GET"}` |
+| 5 | `GET /api/products/1` 带 `Accept: text/plain` | 406 默认形状 | 406 `{"code":"NOT_ACCEPTABLE","message":"Accept 无法满足：该路径只提供 [application/json, application/*+json]"}` |
+| 6 | `GET /api/products/1` | 200，`costMillis` ≈ 101ms | 不变 |
+
+**缺陷只有一类，但比前几家更隐蔽**：模块的信封是 `{code,message}`（`ASYNC_TIMEOUT` / `ASYNC_TASK_FAILED`），
+而这套信封只覆盖"下游不配合"；"调用方自己写错"的四种情况全落到 Spring 默认响应。第 1 行尤其糟：
+状态码是对的（400），正文里却只有一个 `Bad Request`，没有任何信息量——调用方会以为是服务端解析故障，
+而不是自己把 id 拼错了。这类"状态码对、正文没用"的缺陷，只断 `status().isBadRequest()` 的用例永远抓不到。
+
+**改动（1 主代码 + 2 测试 + 4 文档）**
+
+- `controller/AsyncExceptionHandler`：类上补 `@Order(HIGHEST_PRECEDENCE)`；新增
+  `MethodArgumentTypeMismatchException` → 400（`error.getName()` + 收到的值 + `getRequiredType()` 的简单类名，
+  20 位溢出也走这条）、404、405、415、406 五条出口。406 返回 `ResponseEntity<byte[]>`（同 4.6.88/4.6.89 的理由）。
+  四条"信息拿不到"的边界都写成「未知」而不是 `null`：`requiredType` 为 null、支持方法集合为 null / 为空、
+  单 String 构造的 415。
+- `AsyncExceptionHandlerTest` 2 → 13：新增类型不匹配（普通 / 溢出 / `requiredType` 为 null，用真实
+  `MethodParameter` 指向 `AggregationController#detail` 构造异常）、404（带斜杠 / 裸路径 / null / 空白）、
+  405（有列表 / null / 空集合）、415（带类型 / 单 String）、406（有支持类型 / 无）。
+- `AggregationApiIT` 3 → 6：`nonNumericIdIsBadRequest` 从"只断 400"升级为断 `code` + "参数 id 需要 Long 类型"
+  + `timestamp`/`path` 不出现；新增溢出 id、404、405 三条。`get()` 抽出 `send(method, path)` 以便打 POST。
+- 单测 30 → 41，行 167/167、分支 40/40、方法 50/50、类 13/13 全 100%；`AggregationApiIT` 6 条绿（无容器）。
+- `scripts/error-envelope-baseline.txt` 删掉 `asura-completablefuture`（棘轮剩 18 家）。
+
+**改前有 100% 覆盖、改后还是 100%**：本轮没有一行"为了覆盖率"的测试，新增用例全部对应真端口能打出来的请求。
+这也说明覆盖率是"下限指标"——它能防止死代码，但不能替你想"这个 400 该说什么"。
+
 ### 4.6.89 asura-jackson：三套形状并存，404 的用例只断状态码绿灯了三轮（第四轮语义审计）
 
 **怎么发现的**：4.6.88 之后把"形状分裂"做成脚本（`scripts/check-error-envelope.sh`，扫 46 个 advice，

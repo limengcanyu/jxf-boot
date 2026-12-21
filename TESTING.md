@@ -432,7 +432,11 @@
   踩坑：`escape '\\'` 在 XML 里必须写两个反斜杠（MySQL 字符串字面量解析后才是单个转义符），写一个会让 MySQL
   把反斜杠和后面的引号配成转义序列、语法错误——这个错只有连真库才暴露，单测和 H2 都发现不了；
   另外 `@DisplayName` 里嵌半角双引号会在**编译期**断掉，引用一律用「」。
-- `asura-completablefuture`：已整改完成（1.3.0），30 条单元（行 138/138 = 100%，分支 24/24 = 100%）+ 3 条 IT。
+- `asura-completablefuture`：已整改完成（第四轮语义审计，1.4.0），41 条单元（行 167/167 = 100%，分支 40/40 = 100%）+ 6 条 IT。
+  第四轮补的是"调用方写错"那半边：路径参数类型不对（`/api/products/abc`、20 位溢出）原来只有一句英文
+  `Bad Request`，不说哪个参数；404/405 落到 Spring 默认响应。`AsyncExceptionHandler` 加了
+  `MethodArgumentTypeMismatchException`（点名参数 + 收到的值 + 期望类型）与 404/405/415/406 四条，
+  `IT` 里改为断 `code` 与"参数 id 需要 Long 类型"，并断言 `timestamp`/`path` 不出现。
   基线本来就 100%（25 条），这一轮的价值是顺着"取消语义"挖出三处真缺陷：① `anyOf` 只在 `await(winner)` 上等，
   超时取消的是那个没人跑的 winner，真正在跑的候选任务继续空转到自己结束——与类注释"超时立即 cancel"直接矛盾，
   改为等待失败时 `cancelAll(futures)`；② `serial` 写成 `supply(first).thenCompose(...)`，`cancel` 组合 future
@@ -1199,13 +1203,15 @@
   关键用例是 `voidAsyncFailureIsRecorded`（`@Async void` 抛错后 recorder 里必须出现记录，
   删掉 `AsyncConfigurer` 立刻红）与 `TenantContextTest` 里"先 prime 线程再设租户 → 无装饰器读不到"
   （证明 TTL 只在提交时抓快照，不是全局可见）。
-- `asura-completablefuture`：已整改完成，25 条纯单元（行覆盖 127/127 = 100%，分支 24/24）+
-  `AggregationApiIT`（3 条 HTTP），可作为**"中断/取消/竞速这三类边界怎么写"**的参考样例：
+- `asura-completablefuture`：已整改完成（41 条纯单元，行覆盖 167/167 = 100%，分支 40/40）+
+  `AggregationApiIT`（6 条 HTTP），可作为**"中断/取消/竞速这三类边界怎么写"**的参考样例：
   ①中断类用例统一"起线程跑、主线程 100ms 后 `interrupt`、`join` 后断言异常类型与 cause"，
   不靠 `Thread.sleep` 赌时序；②"提交后开跑前被取消"用一个单线程池 + 占位任务把第二个任务堵在队列里，
   `cancel(true)` 后再放行，断言业务代码一次都没被调用；③要覆盖"赢家已有人选"这条分支，
   得让两个 future 在注册回调前都已完成——用当场执行任务的 inline `ExecutorService` 才能确定性做到，
-  换成真线程池就是抽奖。
+  换成真线程池就是抽奖。④**"参数转不过去"也要有人接**：`MethodArgumentTypeMismatchException` 不接时是 400，
+  但正文只有英文 `Bad Request`，不说哪个参数错了；接住后 message 是
+  "参数 id 需要 Long 类型，收到的是 abc"。20 位数字溢出走的也是这条出口（不是 500，也不是另一套形状）。
 - `asura-schedule`：已整改完成，64 条单元（覆盖管理器全部分支、Job 两条路径、两个 Controller、DTO 与配置）+ `QuartzJobStoreIT`（3 条存储契约，真 MySQL）+
   `ScheduleJobIT`（3 条执行行为）+ `ScheduleApiIT`（5 条 HTTP）+ `ScheduleTriggerIT`（1 条 cron 自动触发），
   全部 IT 由 `AbstractScheduleIT` 起单例 `mysql:8.4`、一上下文一库（Quartz 建表会 DROP TABLE，共库会互踩），
