@@ -1,21 +1,27 @@
 package org.asura.rabbitmq.web;
 
+import java.util.List;
+
 import org.asura.rabbitmq.exception.MessageNotRoutableException;
 import org.asura.rabbitmq.exception.MessagePublishException;
 import org.asura.rabbitmq.exception.OrderNotFoundException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.mock.http.MockHttpInputMessage;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.validation.BeanPropertyBindingResult;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -83,13 +89,46 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("方法不支持 → 405")
+    @DisplayName("方法不支持 → 405，detail 是中文并列出支持的方法")
     void methodNotSupportedIsNotAllowed() {
         ProblemDetail problem = handler.handleMethodNotSupported(
-                new HttpRequestMethodNotSupportedException("PUT"));
+                new HttpRequestMethodNotSupportedException("PUT", List.of("GET", "POST")));
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED.value());
         assertThat(problem.getTitle()).isEqualTo("请求方法不支持");
+        assertThat(problem.getDetail()).contains("PUT").contains("GET").doesNotContain("is not supported");
+    }
+
+    @Test
+    @DisplayName("方法不支持但引擎给不出支持列表时，detail 写“未知”而不是 null")
+    void methodNotSupportedWithoutSupportedList() {
+        // 单参构造器的 getSupportedHttpMethods() 本来就是 null，别拿它当"有支持列表"的样本
+        ProblemDetail problem = handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("TRACE"));
+
+        assertThat(problem.getDetail()).contains("TRACE").contains("未知");
+    }
+
+    @Test
+    @DisplayName("路径不存在 → 404，不是 500（GET /orders 漏了 /api 前缀就是这个 500）")
+    void noResourceIsNotFound() {
+        ProblemDetail problem = handler.handleNoResource(
+                new NoResourceFoundException(HttpMethod.GET, "No static resource orders.", "orders"));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.NOT_FOUND.value());
+        assertThat(problem.getTitle()).isEqualTo("路径不存在");
+        assertThat(problem.getDetail()).isEqualTo("路径不存在: /orders");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不支持 → 415，不是 500")
+    void mediaTypeNotSupportedIs415() {
+        ProblemDetail problem = handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException(MediaType.TEXT_PLAIN, List.of(MediaType.APPLICATION_JSON)));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE.value());
+        assertThat(problem.getTitle()).isEqualTo("Content-Type 不支持");
+        assertThat(problem.getDetail()).contains("text/plain");
     }
 
     @Test

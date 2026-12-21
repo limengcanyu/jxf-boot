@@ -6486,6 +6486,48 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.83 asura-rabbitmq：漏写 `/api` 与带 `text/plain` 都回 500，IT 还把容器退出的真因埋了（第三轮语义审计）
+
+**怎么发现的**：它和 `asura-ai`、`asura-i18n`、`asura-mybatis-plus-druid-multi-datasource` 一起留在
+`scripts/check-exception-exits.sh` 的 baseline 里（缺 404/415）。先起真 broker 再复现：`rabbitmq:4-management`
+探针容器（`probe-rabbitmq`，宿主 35672/35673），`RABBITMQ_PORT=35672 java -jar`，端口 8095。
+探针容器必须挂一个宿主可写目录进 `/var/lib/rabbitmq`，否则 `Error when reading .erlang.cookie: eacces` 直接退出。
+
+**改前实测**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /orders`（漏 `/api` 前缀） | **500** `{"detail":"请稍后重试或联系管理员","status":500,"title":"服务内部错误"}` | 404 `{"detail":"路径不存在: /orders","status":404,"title":"路径不存在"}` |
+| 2 | `GET /api/nope` | **500** 同上 | 404 `路径不存在: /api/nope` |
+| 3 | `POST /api/orders` 带 `text/plain` | **500** 同上 | 415 `{"detail":"Content-Type 不支持: text/plain;charset=UTF-8，请用 application/json","title":"Content-Type 不支持"}` |
+| 4 | `PUT /api/orders` | 405 但 detail 是英文 `Request method 'PUT' is not supported` | 405 `{"detail":"请求方法不支持: PUT，该路径支持: [POST]","title":"请求方法不支持"}` |
+| 5 | `GET /api/orders/no-such-id` | 404 `订单不存在: no-such-id` | 不变 |
+| 6 | `POST /api/orders` 坏 JSON | 400 `请求参数不合法` | 不变 |
+
+**根因**：`NoResourceFoundException` 与 `HttpMediaTypeNotSupportedException` 都继承 `ServletException`，
+而这个 handler 只有一个 `@ExceptionHandler(Exception.class)` 兜底，500 是兜出来的。日志里
+`NoResourceFoundException: No static resource orders for request '/orders'.` 就是证据——这跟此前 kafka、
+caffeine、camunda 是同一类问题，只是换了个模块。
+
+**改动（1 主代码 + 2 测试类 + 1 IT 基类 + 3 文档 + 1 baseline）**
+
+- `web/ApiExceptionHandler`：新增 `NoResourceFoundException` → 404、`HttpMediaTypeNotSupportedException` → 415；
+  405 的 detail 改成中文并列出支持的方法（引擎给不出列表时写"未知"，不写 null）；补 `@Order(HIGHEST_PRECEDENCE)`，
+  免得和 Boot 自带 problemdetails 处理器抢位置。
+- `ApiExceptionHandlerTest` 7 → 11：新增 404、415、405 支持列表、405 无列表四条。
+- `OrderControllerWebTest` 7 → 10：MockMvc 直接打 `GET /orders`、`text/plain` 的 `POST /api/orders`、`PUT /api/orders`，
+  断言落在**响应体**（title/detail）而不只是状态码——状态码对、形状错的情况此前就是这么漏过去的。
+- `asura-test/.../AbstractRabbitIntegrationTest`：加真实 AMQP 连接探测。第一次批量跑四个 IT 时，
+  日志写着 `Container rabbitmq:4-management started`，随后四个 IT 刷了 94 行 `Connection refused (connect failed)`，
+  真正的原因（容器已退出）一个字都没有，重跑一次就全绿——这种"重跑就好"的 flake 最容易被当成环境问题放过。
+  现在基类 start 完自己连一次 AMQP 端口，容器中途退出就把它的容器日志抛进异常。
+- 单测 70 → 76，行 189/189、分支 36/36、方法 82/82 全 100%；IT 7 条全绿（连跑两次确认稳定）。
+- `scripts/exception-exits-baseline.txt` 删掉 `asura-rabbitmq`，严格模式已过，baseline 剩三家。
+
+**给后续模块的口径**：`check-exception-exits.sh` 报的"缺 404/415"在这几个模块上是**真的会变 500**，
+不像 postgresql 那种已经按 `ErrorResponse` 转发的（4.6.82）。判断方法很简单：真端口打一条不存在的路径，
+看是不是 500；是 500 就照 camunda/kafka/本模块的写法补，不是 500 才去看文案。
+
 ### 4.6.82 asura-postgresql：静态扫描说"三条全缺"，实测状态码全对但文案中英混排（第三轮语义审计）
 
 **怎么发现的**：`scripts/check-exception-exits.sh` 把它和 `asura-camunda` 一起列为"404/405/415 全缺"。

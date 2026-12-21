@@ -595,7 +595,16 @@
   以及不许注册 Boot 4 已改名的 `spring.data.mongodb` 前缀（写了不报错，只是静默连默认地址）。
   另外补了一条 `ContainerBaseStartupIT`：软失败语义的副作用是"真失败也返回 null"，那时所有继承方 IT 只会跳过、
   构建依旧全绿——这条 IT 真起 redis 与 rabbit，断言容器非 null 且端口有映射，专门防这种静默退化。
-- `asura-rabbitmq`：已整改完成（第二轮，1.3.0），70 条单元（行覆盖 181/181 = 100%，分支 34/34 = 100%）+ 4 个 IT 共 7 条。
+- `asura-rabbitmq`：已整改完成（第三轮，1.4.0，2026-12-21），76 条单元（行覆盖 189/189 = 100%，分支 36/36 = 100%，
+  方法 82/82 = 100%）+ 4 个 IT 共 7 条。第三轮补的是**框架异常出口**：真端口测出 `GET /orders`（漏 `/api` 前缀）
+  与 `POST /api/orders` 带 `text/plain` 都回 500，原因是 `NoResourceFoundException` /
+  `HttpMediaTypeNotSupportedException` 同属 `ServletException`，只留 `Exception` 兜底就被吞。现补 404/415 两条出口、
+  405 的 detail 改中文并列出支持方法，`ApiExceptionHandlerTest` 7→11、`OrderControllerWebTest` 7→10
+  （MockMvc 断言落在响应体，不只断言状态码）。
+  另修了 IT 侧的一个真问题：`AbstractRabbitIntegrationTest` 原样"容器 started 就往下跑"，实测容器启动后退出时
+  四个 IT 只刷 94 行 `Connection refused`，看不到根因；现在基类自己先做一次真实 AMQP 连接探测，
+  容器中途退出就把它的容器日志抛出来。
+  第一轮（1.3.0）的 70 条单元（行 181/181、分支 34/34）保留在上述基础上。
   整改前 98.89% 剩下的两处不是"漏测"，是**两个真判断从未被验证**：
   `isProcessed` 里 `at != null && at.isAfter(now - TTL)` 的后半段（记录已过期但清理还没跑）与
   `purgeIfNeeded` 里 `lastPurge.compareAndSet(last, now)` 失败的一侧（另一个线程抢先清过了）。
@@ -1041,7 +1050,7 @@
   ——默认 `RestTemplate` 也能发 HTTPS，只断言"bean 非 null"发现不了回退。
   另一条小坑：`SSLContext#getSocketFactory()` 每次调用返回**新实例**，断言要落在类型与
   "不是 JDK 默认那一份"上，`isSameAs` 必然失败。
-- `asura-rabbitmq`：已整改完成，`RabbitTopologyConfigTest`/`IdempotencyStoreTest`（6 条单元）+
+- `asura-rabbitmq`：已整改完成（第三轮起 76 条单元，含 404/405/415 出口），`RabbitTopologyConfigTest`/`IdempotencyStoreTest`（6 条单元）+
   `OrderFlowIT`/`PublishFailureIT`/`DeadLetterIT`/`FanoutIT`（7 条集成，`rabbitmq:4-management`），
   可作为"失败路径也要测"的参考样例：死信、路由不到、消费幂等都各有断言。
 - `asura-kafka`：已整改完成（第二轮，1.4.0），**51 条单元** + **7 条集成**，单测行 132/132、分支 26/26、

@@ -130,4 +130,33 @@ class OrderControllerWebTest {
                 .andExpect(status().isServiceUnavailable())
                 .andExpect(jsonPath("$.title").value("消息发送失败"));
     }
+
+    @Test
+    @DisplayName("漏写 /api 前缀：404 路径不存在，而不是 500「服务内部错误」")
+    void unknownPathIsNotFoundNotServerError() throws Exception {
+        mockMvc.perform(get("/orders"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.title").value("路径不存在"))
+                .andExpect(jsonPath("$.detail").value("路径不存在: /orders"));
+    }
+
+    @Test
+    @DisplayName("Content-Type 不对：415，而不是 500")
+    void wrongContentTypeIsUnsupportedMediaType() throws Exception {
+        mockMvc.perform(post("/api/orders")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("hi"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.title").value("Content-Type 不支持"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("text/plain")));
+    }
+
+    @Test
+    @DisplayName("方法不支持：405 且 detail 是中文、列出支持的方法（不外泄 Spring 英文原话）")
+    void wrongMethodIsMethodNotAllowed() throws Exception {
+        mockMvc.perform(put("/api/orders"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.title").value("请求方法不支持"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("PUT")));
+    }
 }

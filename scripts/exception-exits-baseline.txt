@@ -4,4 +4,3 @@
 asura-ai
 asura-i18n
 asura-mybatis-plus-druid-multi-datasource
-asura-rabbitmq
