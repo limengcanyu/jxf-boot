@@ -8,9 +8,12 @@ import jakarta.validation.Valid;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.asura.knife4j.dto.ApiResult;
 import org.asura.knife4j.dto.PersonRequest;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -69,9 +72,21 @@ public class TestController {
         return ApiResult.ok(request);
     }
 
+    /**
+     * 表单绑定。
+     *
+     * <p>{@code @ModelAttribute} 不加说明时，springdoc 会把它渲染成一个 {@code in: query} 的单参数
+     * {@code request}——调用方照着文档填 {@code ?request=...} 只会拿到 400。这里显式声明成
+     * {@code application/x-www-form-urlencoded} 的 requestBody，并把自动生成的参数隐藏掉，
+     * 文档里的形状才和真实绑定一致。
+     */
     @Operation(summary = "表单绑定", description = "POST /api/test/form，application/x-www-form-urlencoded")
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(
+            required = true,
+            content = @Content(mediaType = MediaType.APPLICATION_FORM_URLENCODED_VALUE,
+                    schema = @Schema(implementation = PersonRequest.class)))
     @PostMapping("/form")
-    public ApiResult<PersonRequest> form(@Valid @ModelAttribute PersonRequest request) {
+    public ApiResult<PersonRequest> form(@Parameter(hidden = true) @Valid @ModelAttribute PersonRequest request) {
         return ApiResult.ok(request);
     }
 }

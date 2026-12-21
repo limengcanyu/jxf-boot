@@ -6486,6 +6486,61 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.118 asura-knife4j：业务接口都对，文档和错误出口各错一处（第五轮语义审计）
+
+**怎么发现的**：第五轮按 README 的 7 条 curl 打真机（8177）。README 里写的东西全对：`/v3/api-docs` 200、
+`/doc.html` 200、`swagger-config` 指向 `/v3/api-docs`、同路径四个 method 各回自己的名字、
+校验 400 / 乱路径 404 / 方法 405 / Content-Type 415 都是统一信封。
+
+往下打"文档演示模块真正会骗人的地方"，四处都不对：
+
+```
+# ① 缺一个请求头
+GET /api/test/header                                    → 500 {"message":"服务器内部错误"}
+
+# ② Accept 满足不了
+GET /api/methods/profile   Accept: text/plain           → 406，body 是空的
+
+# ③ 两个字段都为空
+POST /api/test/body {}                                  → 400 {"message":"name 不能为空"}   （tel 那条没了）
+
+# ④ 文档里表单接口的形状
+"paths": {"/api/test/form": {"post": {"parameters": [{"name":"request","in":"query"}]}}}
+```
+
+④ 是最要命的一条：`@ModelAttribute PersonRequest request` 被 springdoc 渲染成**一个 `in: query` 的参数
+`request`**。文档里看着"有个参数"，调用方照它填 `?request=...`，服务端却按 form 字段绑定，结果 400。
+这个模块的自我定位就是"演示文档与真实绑定的差异"，结果自己演示错了一个。
+
+**根因三条**
+1. `MissingRequestHeaderException` 不在校验异常家族里。`@Valid` 的 `MethodArgumentNotValidException` 有 handler
+   不代表它有——缺头直接落到 `Exception` 兜底，回 500 并打一条"未预期异常"，把调用方的错记成服务端故障。
+2. 406 的错误响应本身还要过一遍内容协商。`ResponseEntity.status(406).body(ApiResult.fail(...))` 没有显式
+   `Content-Type`，Spring 拿客户端的 `Accept: text/plain` 再协商一次，协商失败 → 写不出体 → 空 406。
+3. `handleInvalid` 用 `findFirst()` 只取第一条字段错误。两个字段都空时调用方改完重提又被打回，一来一回两次；
+   而 `handleNoResource` 直接把 `getResourcePath()`（不带前导斜杠）拼进文案，`接口不存在: api/not-exists` 不能直接复制去查。
+
+**改动（2 主代码 + 3 测试 + 3 文档）**
+- `exception/GlobalExceptionHandler`：新增 `MissingRequestHeaderException` → 400 `缺少请求头: X-Client-Id`；
+  新增 `HttpMediaTypeNotAcceptableException` → 406，**显式 `contentType(APPLICATION_JSON)`**；
+  `handleInvalid` 改为把所有字段错误用 `；` 拼起来（一个都没有时才回"请求参数不合法"）；
+  `handleNoResource` 补前导斜杠（已带则不重复加）。
+- `controller/TestController`：表单方法显式声明 `@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded",
+  schema = @Schema(implementation = PersonRequest.class)))`，参数加 `@Parameter(hidden = true)` 关掉自动生成的 `request` 参数。
+- 测试：`GlobalExceptionHandlerTest` 11→14（多字段全部列出、缺头 400、406 带 JSON 体与显式 Content-Type、404 斜杠两种入参），
+  `ApiDocsTest` 15→17（参数位置与 `required`/`default`、表单必须是 urlencoded 请求体且 `parameters` 不存在），
+  `AsuraKnife4jIT` 6→9（真端口：缺头 400、406 仍有体、404 文案带斜杠）。
+- 文档：`asura-knife4j/README.md`（错误出口表 + 表单文档写法 + 3 条坑 + 测试口径）、`MODULE_REVIEW.md`、`TESTING.md`。
+
+**口径**：单元 43→**49**、集成 6→**9**，行 **133/133 = 100%**、分支 **12/12 = 100%**、方法 65/65、类 10/10。
+本模块不碰数据库/MQ，跑完无容器残留。
+
+**判定标准补充**：**文档也是契约，要按"照文档能不能调通"来验，不能按"路径在不在"来验**。
+`@ModelAttribute`、隐式参数名、`@Parameter` 挂错位置，这三种都不会让接口报错，只会让照着文档写的人报错。
+所以文档断言要钉到"参数名 + `in` + `required` + `default`"这一层，表单类接口还要钉 `requestBody` 的
+`content` 类型；反过来，凡是错误出口，都要断言**响应体不是空的**——406 这类"状态码对了但说不出一句话"的情况，
+比给错状态码更难查。
+
 ### 4.6.117 asura-rocketmq：状态倒退没人拦，重投会算两次故障（第五轮语义审计）
 
 **怎么发现的**：第五轮按 README 的 7 条 curl 打真机（8125，真实 NameServer + Broker 两个容器）。

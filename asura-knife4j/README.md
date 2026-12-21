@@ -56,7 +56,7 @@ java -jar asura-knife4j/target/asura-knife4j-1.4.0-SNAPSHOT.jar
 | `GET /api/test/query?keyword=&page=&size=` | `@RequestParam` + 默认值 |
 | `GET /api/test/header` | `@RequestHeader` |
 | `POST /api/test/body` | `@RequestBody`（JSON） |
-| `POST /api/test/form` | `@ModelAttribute`（表单） |
+| `POST /api/test/form` | `@ModelAttribute`（表单），文档里声明为 urlencoded 请求体 |
 | `GET /actuator/health` | 只暴露 health/info |
 
 实测：
@@ -144,6 +144,30 @@ curl /v3/api-docs  → 500
 
 `puttest(String code)` 不写 `@RequestParam` 也能跑（Spring 会按名字绑定查询参数），但 OpenAPI 里没有这个参数——文档和实际行为不一致，是"文档看起来对、照着调不通"的典型来源。现在所有参数都显式标注位置。
 
+**`@ModelAttribute` 在文档里会变成一个 `in: query` 的 `request`**
+
+不加说明时，springdoc 把表单对象当成"一个查询参数"，文档里长这样：
+
+```json
+"parameters": [{"name": "request", "in": "query"}]
+```
+
+调用方按文档填 `?request=...`，服务端按 form 字段绑定，结果 400——文档形状错了比没有文档更糟。
+在方法上显式声明 `@RequestBody(content = @Content(mediaType = "application/x-www-form-urlencoded", schema = @Schema(implementation = PersonRequest.class)))`、
+在参数上加 `@Parameter(hidden = true)` 关掉自动生成的参数，文档才和真实绑定一致（`ApiDocsTest.formDocumentedAsUrlEncodedBody` 钉住）。
+
+**错误出口的三条补充**
+
+| 场景 | 状态码 | 文案 | 改之前 |
+| --- | --- | --- | --- |
+| 缺必填请求头 `X-Client-Id` | 400 | `缺少请求头: X-Client-Id` | 500 `服务器内部错误`（`MissingRequestHeaderException` 落到兜底） |
+| `Accept: text/plain` | 406 | `Accept 无法满足：该路径只提供 application/json` | 406 但**响应体是空的**（协商失败写不出体） |
+| 多个字段都为空 | 400 | `tel 不能为空；name 不能为空`（全部列出） | 只回第一个字段，改完重提再被打回 |
+| 路径不存在 | 404 | `接口不存在: /api/not-exists` | `接口不存在: api/not-exists`（少了前导斜杠，不能直接复制） |
+
+406 那条要注意写法：handler 必须显式 `contentType(MediaType.APPLICATION_JSON)`。只 `ResponseEntity.status(406).body(...)`
+的话，Spring 会拿客户端的 `Accept` 再协商这个错误响应本身，协商再次失败，最终写不出任何内容。
+
 ## 6. 配置项
 
 | 配置 | 默认 | 说明 |
@@ -160,24 +184,24 @@ curl /v3/api-docs  → 500
 ## 7. 测试
 
 ```bash
-# 纯单元（含 MockMvc，不启真实端口）：43 条
-mvn -B -ntp -pl asura-knife4j -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
-# 覆盖率：127/127 = 100%（分支 8/8，指令 446/446）
-mvn -B -ntp -pl asura-knife4j -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage -o
-# 集成（RANDOM_PORT 真端口）：6 条，IT 归 failsafe，必须走 -Pintegration
-mvn -B -ntp -pl asura-knife4j -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pintegration -o
+# 纯单元（含 MockMvc，不启真实端口）：49 条
+mvn -B -ntp -pl asura-knife4j -o -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+# 覆盖率：133/133 = 100%（分支 12/12，方法 65/65，类 10/10）
+mvn -B -ntp -pl asura-knife4j -o -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
+# 集成（RANDOM_PORT 真端口）：9 条，IT 归 failsafe，必须走 -Pintegration
+mvn -B -ntp -pl asura-knife4j -o -DskipTests -DskipITs=false -Pintegration verify
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `controller/ApiDocsTest` | 15 | api-docs 生成、同 url 四 method 都在、swagger-config、五种参数绑定、校验 400、业务异常状态码、404/405/415、PUT 回显且不覆盖自带工作经历、坏 JSON 400 固定文案、`workExperiences: null` 按未填处理、`?page=abc` 与缺参各 400 |
-| `exception/GlobalExceptionHandlerTest` | 11 | 九个 handler 各自的状态码 + 信封 code + 文案；校验异常的两个分支（有字段错误 / 无字段错误）；`requiredType` 为 null 时不拼"合法的 null" |
+| `controller/ApiDocsTest` | 17 | api-docs 生成、同 url 四 method 都在、swagger-config、五种参数绑定、**参数位置（path/query/header）与 `required`/`default`**、**表单声明为 urlencoded 请求体而非 `request` 参数**、校验 400、业务异常状态码、404/405/415、PUT 回显且不覆盖自带工作经历、坏 JSON 400 固定文案、`workExperiences: null` 按未填处理、`?page=abc` 与缺参各 400 |
+| `exception/GlobalExceptionHandlerTest` | 14 | 十一个 handler 各自的状态码 + 信封 code + 文案；**多字段校验全部列出**；**缺请求头 400**；**406 带 JSON 体与显式 `Content-Type`**；404 文案的前导斜杠（带与不带两条）；校验异常的两个分支（有字段错误 / 无字段错误）；`requiredType` 为 null 时不拼"合法的 null" |
 | `exception/BusinessExceptionTest` | 3 | `badRequest` / `notFound` 的状态码与消息、通用构造器不丢 cause 为 null 的事实 |
 | `dto/ApiResultTest` | 5 | `ok` / `fail` 两个工厂、默认值（`success=true`）、四个 setter、`ok(null)` |
 | `dto/WorkExperienceTest` | 3 | 全参构造、无参构造 + setter、空实例 |
 | `dto/PersonRequestTest` | 3 | `workExperiences` 默认是空列表、三个 setter、显式置 null 归一成空列表 |
 | `AsuraKnife4jApplicationTest` | 3 | `@SpringBootApplication`、构造器、`main` 把主类与 args 原样传给 `SpringApplication.run` |
-| `AsuraKnife4jIT` | 6 | 真容器：api-docs、swagger-config、doc.html 与 webjars 可取、四 method 独立、actuator 收紧、doc.html 引用的 JS 能取到 |
+| `AsuraKnife4jIT` | 9 | 真容器：api-docs、swagger-config、doc.html 与 webjars 可取、四 method 独立、actuator 收紧、doc.html 引用的 JS 能取到、**缺请求头 400 带信封**、**406 在真端口上仍有 JSON 体**、**404 文案带前导斜杠** |
 
 `ApiDocsTest.sameUrlIsSplitByHttpMethod` 是这个模块最该抄的一条：它断言的不是"路径存在"，而是"这个路径下 get/post/put/delete 四个键都存在"。只断言路径存在的话，退回成单个 `@RequestMapping` 也能过——而这正是整改前的状态。
 
@@ -203,6 +227,11 @@ mvn -B -ntp -pl asura-knife4j -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fal
 - **默认 `knife4j.enable=false` 掩盖了故障**：启动正常、`/doc.html` 200，只有真正请求文档时才炸。
 - **`springdoc.swagger-ui.enabled=false` 会打断 knife4j UI**：`swagger-config` 404，页面打开但列表为空。
 - **`@Parameter` 挂在方法上等于白写**：文档里它不归属任何参数位置，必须挂在参数上。
+- **`@ModelAttribute` 不加说明就是一个 `in: query` 的 `request` 参数**：文档里看着"有个参数"，按它填必然 400；
+  必须显式声明成 urlencoded 请求体，并把自动生成的参数 `@Parameter(hidden = true)` 掉。
+- **406 不显式写 `Content-Type` 就是空体**：错误响应本身要参与协商，协商失败连错误信息都写不出去。
+- **`MissingRequestHeaderException` 不在校验异常家族里**：`@RequestHeader` 缺头会落到 `Exception` 兜底，
+  表现是调用方少传一个头、服务端回 500 并打一条"未预期异常"日志。
 - **`@RequestMapping` 不带 method**：所有 HTTP 方法都命中，演示"多 method"时一个路径只能看到一个操作。
 - **隐式参数绑定不进文档**：`String code` 不写 `@RequestParam` 能跑，但 OpenAPI 里没有它。
 - **`logging.level.com.spring.boot.knife4j`**：包名是抄 demo 留下的，实际包是 `org.asura.knife4j`，这条配置从来没生效过。

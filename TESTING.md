@@ -980,7 +980,7 @@
   对话类接口是 503 而不是 500"，因为 `ObjectProvider.getIfAvailable()` 在 bean 创建失败时抛异常而非返回 null，
   这个 500 只会出现在真实启动里。两个测试类都加 `@ActiveProfiles("local")`，
   否则 CI 上没有 Key 时整个套件起不来。
-- `asura-knife4j`：已整改完成，43 条纯单元（行覆盖 127/127，分支 8/8，指令 446/446）+ 6 条集成（无容器，RANDOM_PORT 真容器）。
+- `asura-knife4j`：已整改完成（第五轮语义审计），49 条纯单元（行覆盖 133/133，分支 12/12，方法 65/65，类 10/10）+ 9 条集成（无容器，RANDOM_PORT 真容器）。两个可复用的手法：①**文档断言钉到参数位置与 required/default**——`jsonPath("$['paths']['/api/test/query'].get.parameters[0].in")` 这类断言能抓到"参数名对但位置错"（`@Parameter` 挂错、隐式绑定不进文档）；②**错误出口要断响应体非空**——406 只断言状态码会漏掉"协商失败写不出体"，`assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON)` 才能钉住 handler 必须显式指定 Content-Type。关键用例是 `formDocumentedAsUrlEncodedBody`（`@ModelAttribute` 不加说明会变成 `in: query` 的 `request` 参数，按文档填必然 400）。
   第三轮补的是**坏输入的一致性**：报文 `"workExperiences": null` 与不写同义（归一成空列表，别再让 `isEmpty()` NPE 成 500）；
   `MethodArgumentTypeMismatchException` / `MissingServletRequestParameterException` 各自有 400 出口
   （`?page=abc`、`/api/test/path/abc` 原来都是 500）。这两个异常都不是 `MethodArgumentNotValidException`，
