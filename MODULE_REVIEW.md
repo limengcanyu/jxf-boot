@@ -6486,6 +6486,67 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.119 asura-modulith-structure：模块边界守得住，出口全是框架原话（第五轮语义审计）
+
+**怎么发现的**：这是三轮语义审计里唯一一类"业务链路一条不错、错误出口一条没翻译"的模块。起真机 8105 连
+真实 MySQL（`asura-mysql`，库 `asura_modulith`），按 README 打 7 条 curl + 错误表 6 行，全对：
+
+```
+POST /api/users {"username":"bob"...}      → 201 {"id":2,...}
+POST /api/orders {"userId":1,...}          → 202 PENDING
+（3 秒后）GET /api/orders/1                 → CONFIRMED，GET /api/inventory/1 → stock:3
+POST /api/users {"username":"alice"}       → 409 用户名已被占用：alice
+POST /api/users {"displayName":"x"}        → 400 errors:["quantity: quantity 至少为 1"]
+POST /api/orders {"productId":404}         → REJECTED 商品不存在：商品 404 需要 1，可用 0
+```
+
+再打框架出口，五条全是英文原话：
+
+```
+GET  /api/nope                     → 404 {"detail":"No static resource api/nope.","title":"Not Found"}
+DELETE /api/users/1                → 405 {"detail":"Method 'DELETE' is not supported.","title":"Method Not Allowed"}
+POST /api/users  text/plain        → 415 {"detail":"Content-Type 'text/plain;charset=UTF-8' is not supported."}
+GET  /api/users/1  Accept: text/plain → 406 {"detail":"Acceptable representations: [application/json, ...]"}
+GET  /api/users/abc                → 400 {"detail":"Failed to convert 'id' with value: 'abc'","title":"Bad Request"}
+```
+
+同一份信封，业务错误是中文一句话，框架错误是英文加类名，前端只能按状态码猜。
+另有一处状态机层面的欠账：`POST /api/users` 回 201、`POST /api/orders` 回 202，**都没有 `Location` 头**
+（实测响应头只有 Content-Type / Content-Length / Date）——调用方拿到 202 只知道自己被排进了队列，
+不知道排的是哪一条，还得从响应体里再抠一次 id，等于又退回了 `{"id":1}` 的自定义约定。
+
+**根因两条**
+1. `ApiExceptionHandler` 只覆盖了"业务自己抛的"和 `@Valid`、JSON 语法两类，`handleExceptionInternal` 没覆写。
+   404/405/406/415/类型转换这五类都由 `DefaultHandlerExceptionResolver` / `ResponseEntityExceptionHandler`
+   的默认实现产出，默认实现只写 `ProblemDetail` 的英文 `title` 与 `detail`，语言跟业务的信封对不上。
+2. `@ResponseStatus(CREATED)` 只能给状态码，给不了头；202 那边原本就只返回 body。两者都缺"新资源在哪"。
+
+**改动（3 主代码 + 3 测试 + 3 文档）**
+- `shared/exception/ApiExceptionHandler`：新增覆写 `handleExceptionInternal`，用 `titleOf` / `detailOf` 两个
+  私有方法按状态码 + 异常类型给中文：404 `资源不存在：路径`（`getResourcePath()` 补前导斜杠，已带则不重复）、
+  405 `请求方法不支持：DELETE`、415 `Content-Type 不支持：text/plain;charset=UTF-8`、
+  406 `无法满足 Accept`（**显式 `Content-Type: application/problem+json`**，否则写空体）、
+  400 类型不匹配 `参数 id 的值 [abc] 类型不合法`、其它 4xx `请求未能完成：HTTP xxx`、5xx `服务端错误`；
+  异常原文只进 `log.debug`，不回给调用方。**仍然不接 `Exception.class`**——README 明写不许有，它会把 404 变 500。
+- `user/UserController#register`：`@ResponseStatus(CREATED)` → `ResponseEntity.created(URI.create("/api/users/" + id))`。
+- `order/OrderController#place`：→ `ResponseEntity.accepted().location(URI.create("/api/orders/" + id))`。
+- 测试：`OrderControllerTest` 适配 `ResponseEntity` 并断言 202 + `Location: /api/orders/9`；
+  `ModulithWebApiTest` 8→12（201 带 `Location: /api/users/1`、404 文案、405 文案、415、`/api/users/abc` 类型不匹配）；
+  `ApiExceptionHandlerTest` 4→15（框架 404 两种斜杠、405、415、406 断言 `APPLICATION_PROBLEM_JSON`、
+  类型不匹配、其它 4xx `请求未能完成：HTTP 409` 且不含异常原文、5xx、非类型不匹配的 400）。
+- 文档：`asura-modulith-structure/README.md`（201/202 的 `Location`、错误表补 5 行框架出口 + 为什么必须覆写、
+  测试口径 76/15/248）、`MODULE_REVIEW.md`、`TESTING.md`；`scripts/framework-titles-baseline.txt` 删本模块一行。
+
+**口径**：单元 63→**76**、集成 **15/15**，行 **248/248 = 100%**、分支 **56/56 = 100%**、方法 81/81、类 29/29。
+`UserService:49-50`（"刚插入的用户查不到"）仍是不可达分支，行级已覆盖。IT 用 Testcontainers 起 MySQL 8.4，
+跑完按 `label=org.testcontainers=true` 清容器，`asura-mysql` 未动。
+
+**判定标准补充**：**"业务链路全对"不能当成"这个模块没问题"，出口和状态码的头部信息是另一套契约**。
+这次的六条缺陷里，业务逻辑零缺陷——错的都是"调用方拿不到信息"：4xx 说不出中文、201/202 说不出东西在哪。
+所以每个模块的验收要分三层打：业务链路（README 的 curl 能不能串起来）、错误出口（同一份信封里业务错和框架错
+是不是同一种语言）、协议细节（`Location`、`Content-Type`、`Cache-Control` 这类头有没有）。
+第三层最容易漏，因为它不影响任何一次成功调用，只影响"失败之后怎么补救"。
+
 ### 4.6.118 asura-knife4j：业务接口都对，文档和错误出口各错一处（第五轮语义审计）
 
 **怎么发现的**：第五轮按 README 的 7 条 curl 打真机（8177）。README 里写的东西全对：`/v3/api-docs` 200、

@@ -1354,9 +1354,9 @@
   `Cors` 的 compact constructor 拒绝 `"*"`。这里有个覆盖率陷阱：给 `sub` 加 `isBlank()` 判定会让分支永远不覆盖，
   因为 JJWT 0.13 解析阶段就拒掉空白 `sub`，写了就是死代码；覆盖不到的 lambda（entry point / denied handler）
   只能靠 IT，不要为了 100% 硬造单测。
-- `asura-modulith-structure`：已整改完成（第二轮，1.3.0），63 条单元（行 216/216 = 100%、分支 32/32 = 100%、
-  方法 78/78）+ `OrderFlowIT`（4 条）+ `OrderRejectedIT`（2 条）+ 两个仓储 IT（4 + 5 条，跑在 Testcontainers
-  起的真实 MySQL 上），可作为"模块化单体"的参考样例：
+- `asura-modulith-structure`：已整改完成（第二轮 1.3.0；第五轮 4.6.119 补框架出口与 `Location`），76 条单元
+  （行 248/248 = 100%、分支 56/56 = 100%、方法 81/81）+ `OrderFlowIT`（4 条）+ `OrderRejectedIT`（2 条）+
+  两个仓储 IT（4 + 5 条，跑在 Testcontainers 起的真实 MySQL 上），可作为"模块化单体"的参考样例：
   架构测试是**纯单元测试**，`ApplicationModules.of(主类)` 做字节码分析、不启 Spring，成本几十毫秒；
   但只写 `verify()` 没用——它只查违规不查方向，`inventory` 反过来依赖 `order` 也能过，所以还要断言
   `getDependencies(...).containsModuleNamed("user")` 为真、`containsModuleNamed("inventory")` 为假。
@@ -1368,6 +1368,11 @@
   `OrderFlowIT.missingProductRejectsOrderInsteadOfLeavingItPending` 断言的是"REJECTED + 原因含商品不存在 +
   零 FAILED 行"。仓储 IT 适合锁这种"条件少了就会反着来"的 SQL：
   `stock >= :quantity` 少了 `:quantity > 0`，负数下单会把库存加上去，mock 单测永远发现不了。
+  这一轮补的是"出口层"：`handleExceptionInternal` 必须覆写，否则 404/405/406/415/路径参数类型错全是框架英文原话
+  （`No static resource api/nope.`、`Method 'DELETE' is not supported.`）；`ModulithWebApiTest` 里对每条都要断言
+  `title`/`detail` 是中文而非只断言状态码，406 还要断言 `Content-Type` 是 `application/problem+json`——
+  不显式设就写不出体，状态码对了但一句话都没有。201/202 用 `ResponseEntity.created(...)/accepted().location(...)`
+  带 `Location`，比 `@ResponseStatus` 多一个"新资源在哪"的契约，测试要断言头而不只是状态码。
 - `asura-ddd-structure`：已整改完成（第二轮 1.3.0；第五轮 4.6.109 补错误语义与时间精度），132 条单元
   （行 747/747、分支 137/137、方法 308/308、类 60/60，全 100%）+ `OrderFlowIT`（7 条）+ `UserApiIT`（6 条，
   跑在 Testcontainers 起的真实 MySQL 上），可作为"分层聚合"的参考样例：领域测试直接 `new` 聚合，

@@ -1,15 +1,16 @@
 package org.asura.modulith.structure.order;
 
+import java.net.URI;
+
 import jakarta.validation.Valid;
 import org.asura.modulith.structure.order.dto.OrderView;
 import org.asura.modulith.structure.order.dto.PlaceOrderRequest;
-import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -27,9 +28,13 @@ public class OrderController {
      * 回 201 会让调用方以为"已经下单成功"，其实可能马上被拒。
      */
     @PostMapping
-    @ResponseStatus(HttpStatus.ACCEPTED)
-    public OrderView place(@Valid @RequestBody PlaceOrderRequest request) {
-        return orderService.place(request);
+    public ResponseEntity<OrderView> place(@Valid @RequestBody PlaceOrderRequest request) {
+        OrderView view = orderService.place(request);
+        // 202 同样给 Location：订单稍后可能被拒，调用方要按这个地址回来查结果，
+        // 而不是自己拼 /api/orders/{id}
+        return ResponseEntity.accepted()
+                .location(URI.create("/api/orders/" + view.orderId()))
+                .body(view);
     }
 
     @GetMapping("/{id}")

@@ -6,6 +6,5 @@ asura-async
 asura-batch
 asura-database-samples
 asura-liteflow
-asura-modulith-structure
 asura-mybatis-plus
 asura-statemachine

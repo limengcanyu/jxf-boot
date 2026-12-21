@@ -4,6 +4,8 @@ import org.asura.modulith.structure.order.dto.OrderView;
 import org.asura.modulith.structure.order.dto.PlaceOrderRequest;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -23,8 +25,13 @@ class OrderControllerTest {
         when(service.place(request)).thenReturn(
                 new OrderView(9L, 1L, 2L, 3, OrderStatus.PENDING, null));
 
-        OrderView view = controller.place(request);
+        ResponseEntity<OrderView> response = controller.place(request);
 
+        // 202 + Location：调用方拿地址回来查结果，不用自己拼 /api/orders/{id}
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(response.getHeaders().getLocation()).hasToString("/api/orders/9");
+        OrderView view = response.getBody();
+        assertThat(view).isNotNull();
         assertThat(view.orderId()).isEqualTo(9L);
         assertThat(view.status()).isEqualTo(OrderStatus.PENDING);
         assertThat(view.rejectReason()).isNull();
