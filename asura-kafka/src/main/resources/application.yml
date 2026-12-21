@@ -37,6 +37,12 @@ spring:
 
 server:
   port: 8096
+  error:
+    # 没被 ApiExceptionHandler 接住的异常会走容器 /error：默认取 ErrorProperties 的 never，
+    # 但本机实测这条兜底路径回过带完整堆栈的 body（devtools 在 runtime classpath 时更明显）。
+    # 显式写死，防的是"哪天又漏接一条异常"时把内部类名和堆栈吐给客户端。
+    include-stacktrace: never
+    include-message: never
 
 asura:
   kafka:

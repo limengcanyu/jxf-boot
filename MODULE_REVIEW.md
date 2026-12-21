@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.102 asura-kafka：唯一没被接住的 415，把整条堆栈吐给了客户端（第四轮语义审计）
+
+**怎么发现的**：基线里只登记"缺 415"。这家上一轮已经把 400/404/405 做得挺齐（中文标题、`errors` 映射都有），
+所以先按标准清单把框架 4xx 打一遍。415 那次请求回来的东西就很刺眼：
+
+```
+HTTP/1.1 415  Content-Type: application/json
+{"timestamp":"2026-12-21T07:21:33.254Z","status":415,"error":"Unsupported Media Type",
+ "trace":"org.springframework.web.HttpMediaTypeNotSupportedException: ...\n\tat org.springframework...
+  ... \n\tat java.base/java.lang.Thread.run(Thread.java:1474)\n",
+ "message":"Content-Type 'text/plain;charset=UTF-8' is not supported.","path":"/api/order-events"}
+```
+
+既不是 problem+json，也不是中文，还带着**从 Spring 一路到 `Thread.run` 的完整堆栈**。原因是
+`@ExceptionHandler` 里没有 415 这个选择器，异常直接落到容器 `/error`（`BasicErrorController`）。
+
+**改前实测（真实 `apache/kafka:3.9.1` 单节点 KRaft 容器，端口 8096）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/nope` | 404，`title:"资源不存在"`，`detail:"api/nope"`（半截路径），无 `instance`/`type` | 404 `"接口不存在"`，`detail:"接口不存在：GET /api/nope"`，带 `type`/`instance` |
+| 2 | 同上 + `Accept: text/html` | 同上（英文风格字段缺失） | 同上，problem+json |
+| 3 | `PUT /api/order-events` | 405，`detail:"该路径支持：[POST, GET]"`（Java 集合的 toString） | 405 `"该接口只支持 GET/POST，收到 PUT"` + `supported:["GET","POST"]` |
+| 4 | `Content-Type: text/plain` | **415 + `{timestamp,status,error,trace,message,path}` + 整条堆栈** | 415 `"请求体只接受 application/json…"` + `supported`，无 `trace` |
+| 5 | `Accept: application/xml` 打 GET | **406 空 body** | 406 `"本接口只能产出 application/json…"` + `producible` |
+| 6 | 坏 JSON `{bad` | 400 `"Unexpected character ('b' (code 98)): was expecting double-quote…"` | 400 `"请求体不是合法 JSON，请检查引号、括号与逗号"` |
+| 7 | 空 body | 400 `"Required request body is missing: public org.asura.kafka.domain.OrderEvent org.asura.kafka.web.OrderEventController.publish(...)"`（方法签名泄露） | 400 `"缺少请求体：该接口需要 JSON 请求体"` |
+| 8 | `quantity:"abc"` | 400 `"Cannot deserialize value of type `int` from String "abc"…"` | 400 同上骨架，前缀「请求体字段类型与接口定义不一致」 |
+
+**根因三条**
+
+1. 415/406 没有处理器 → 落到 `/error`，形状与内容都不受控（devtools 在 runtime classpath 时更容易把堆栈带出去）。
+2. 处理器返回 `ProblemDetail` 而不是 `ResponseEntity`，也没写死 Content-Type → 错误体自己还要过一次内容协商，
+   `Accept: application/xml` 时 406 写不出东西。
+3. `problem(...)` 没写 `type`/`instance`；`readableReason()` 直接把 Jackson / Spring 的英文原话当 detail 用，
+   空 body 那条还带上控制器方法签名。
+
+**改动（2 主代码 + 2 测试 + 3 文档）**
+
+- `web/ApiExceptionHandler`：出口全改 `ResponseEntity<ProblemDetail>` + `respond()` 写死
+  `application/problem+json`；`problem(...)` 显式 `type=about:blank` + `instance`；新增 415（`supported`）、
+  406（`producible`）、`NoHandlerFoundException`、`MethodArgumentTypeMismatchException`、
+  `MissingServletRequestParameterException`；`readableReason` 分三类给中文（缺 body / 语法错 / 类型错），
+  一律砍 `at [Source:`；404 的 detail 从半截路径变成「方法 + 路径」；`titleOf` 用静态 `Map`。
+- `application.yml`：显式 `server.error.include-stacktrace: never`、`include-message: never`。
+- 测试：`ApiExceptionHandlerTest` 13 → 22，`ApiErrorSemanticsIT` 5 → 9（真端口补 415 无堆栈、406 有 body、
+  两条 `Accept` 变体，每条都断言 `type`/`instance`）。单测 51 → 60（行 188/188 = 100%、方法 57/57）。
+- `README.md`（错误表 9 行 + 三条硬约定 + `/error` 陷阱 + 测试口径）、`TESTING.md`、本文件、baseline 删行。
+
+**口径**：集成 7 → 11 全绿（`@EmbeddedKafka`，不需要 Docker）；七项脚本全过；`apache/kafka:3.9.1` 探针容器用完即删。
+
+**一条判定标准补充**：**"缺 415"不是最轻的缺口，而是最脏的那条**。其它 4xx 多数会落进 advice，
+最多是文案不统一；唯独没被接住的那类会穿过 advice 落到容器 `/error`，而 `/error` 的 body 形状由
+`ErrorProperties` 决定、与本项目的信封完全无关，devtools 在场时还会把堆栈一起写出去。所以
+`check-error-envelope.sh` 把"缺 415"单独标出来的逻辑是对的：**它不是"少一条美化"，是"多一条泄露面"**。
+
 ### 4.6.101 asura-mongodb：文档写着"并发冲突全部 409"，真机是 12 个里 10 个 500（第四轮语义审计）
 
 **怎么发现的**：基线里只登记"缺 415"。先按 4.6.100 的口径把框架 4xx 各打一遍（含 `Accept: text/html`、

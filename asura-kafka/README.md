@@ -49,6 +49,29 @@ mvn -pl asura-kafka -am spring-boot:run
 
 `quantity` 传 `0` 或负数会被消费者抛出并转投死信，用来验证失败链路。
 
+出错统一返回 `application/problem+json`（RFC 9457），每条都带 `type=about:blank` 与 `instance`：
+
+| 情况 | 状态码 | `title` |
+| :--- | :--- | :--- |
+| 消息没写进 Kafka（broker 不可达 / 确认超时） | 503 | 消息投递失败（可重试） |
+| 字段校验失败（`itemName` 空、`quantity` < 1） | 400 | 参数校验失败（带 `errors` 映射） |
+| 请求体读不懂（坏 JSON / `quantity:"abc"` / 空 body） | 400 | 请求体无法解析 |
+| 参数类型不对 / 缺必填参数 | 400 | 参数类型不匹配 / 缺少必需参数 |
+| 路径不存在 | 404 | 接口不存在 |
+| 方法写错（`PUT /api/order-events`） | 405 | 请求方法不支持（带 `supported`） |
+| `Content-Type` 不是 JSON | 415 | 请求体类型不支持（带 `supported`） |
+| `Accept` 只要 XML | 406 | 无法产出客户端要求的格式（带 `producible`） |
+| 其他未知异常 | 500 | 服务器内部错误（detail 固定「请稍后重试」，堆栈只进日志） |
+
+三条硬约定（改代码时别破）：
+
+1. **必写 `@Order(HIGHEST_PRECEDENCE)`**。Boot 自带的 `ProblemDetailsExceptionHandler` 也是
+   `@ControllerAdvice`，不写 `@Order` 时字段级提示一条都跑不到。
+2. **错误响应必须显式写 `application/problem+json`**。不写的话错误体自己要再过内容协商，
+   `Accept: application/xml` 打 4xx 就是空 body。
+3. **每个可能出现的 4xx 都要显式接住**。没接住的会落到容器 `/error`，回来的既不是 problem+json
+   也不是中文；`application.yml` 里因此显式写死 `server.error.include-stacktrace: never`。
+
 ## 4. 容易踩的坑
 
 **Boot 4 里 Kafka 自动配置被拆成了独立模块。** 只引 `spring-kafka` 不会带来
@@ -63,6 +86,12 @@ topic 名统一放 `KafkaTopic` 里，别在两处各写一遍。
 
 **死信里的失败原因 header 是 `KafkaHeaders.DLT_EXCEPTION_MESSAGE`。** 转投时 header 会被加
 `kafka_dlt-` 前缀，写 `KafkaHeaders.EXCEPTION_MESSAGE` 永远拿到 null，排查时看不到任何线索。
+
+**没被 advice 接住的 4xx 会落到容器 `/error`，形状和内容都不可控。** 本模块的 415 以前就是这样：
+body 变成 `{timestamp,status,error,trace,message,path}`，与其它错误两套形状；本机实测还带着**完整堆栈**
+（`org.springframework...` 一路到 `Thread.run`），内部类名直接回给客户端。补上 415/406 两个处理器后
+这条路径根本不进 `/error`，另外在 `application.yml` 里显式写了 `server.error.include-stacktrace: never`
+兜底——防的是"哪天又漏接一条异常"。
 
 **消费失败别 try-catch 吞掉。** 吞了就等于"处理失败但提交位移"，消息直接丢。
 本模块让异常抛出去，交给 `DefaultErrorHandler`：`IllegalArgumentException` 不重试、
@@ -105,7 +134,7 @@ mvn -pl asura-kafka -am test                    # 单元测试，不需要 Docke
 mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broker
 ```
 
-51 条单元测试 + 7 条集成测试，单测行覆盖 **132/132 = 100%**（分支 26/26、方法 51/51、指令 647/647）：
+60 条单元测试 + 11 条集成测试，单测行覆盖 **188/188 = 100%**（方法 57/57、类 16/16，分支 41/48）：
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
@@ -113,7 +142,7 @@ mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broke
 | `config/KafkaTopicConfigTest` | 3 | 三个 topic 的名字/分区数/副本数，死信名与 `-dlt` 后缀一致 |
 | `service/EventTrackerTest` | 5 | 按 orderId 去重、死信不去重、`clear()` 两个表都清、读出快照不可变、空表返回空列表 |
 | `web/OrderEventControllerTest` | 6 | POST 202、orderId 缺省补 UUID、校验 400、投递失败 503、两个 GET |
-| `web/ApiExceptionHandlerTest` | 13 | 六类出口的 status/title/detail：503、400 字段校验（含 `errors` 映射、只有全局错误时退回全局消息）、400 请求体不可读（空白消息回退 cause、砍掉 `at [Source:`）、404、405、500 不泄露内部文本、`ErrorResponse` 保留自身状态码；另两条走 MVC：类型不匹配与空 body 都是 400 |
+| `web/ApiExceptionHandlerTest` | 22 | 信封三件套（problem+json / `about:blank` / `instance`）；503 投递失败；400 字段校验（`errors` 映射、只有全局错误时退回全局消息）；400 请求体三类文案（语法错、类型错、缺 body，均砍 `at [Source:` 且不回控制器签名）；404（`NoResourceFound` + `NoHandlerFound`）；405 带/不带 `supported`；415 带 `supported`；406 带 `producible`；`?page=abc`；缺必填参数；500 不漏内部文本；`ErrorResponse` 保留状态码且英文标题汉化；另两条走 MVC：类型不匹配与空 body 都是 400 |
 | `listener/OrderEventListenerTest` | 6 | 正常入账、`quantity<=0` 抛业务异常、`tracker` 只记成功、死信监听 reason 兜底 `unknown` |
 | `service/OrderEventPublisherTest` | 6 | 以 orderId 为 key 发送、超时/写入失败/中断三种失败都转 `OrderEventPublishException`；`send()` 同步抛 `KafkaException`（有无 cause）同样转换，不抛 NPE |
 | `config/KafkaStreamsConfigTest` | 1 | `orderStatsStream` 真把拓扑挂进 `StreamsBuilder` |
@@ -126,7 +155,7 @@ mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broke
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `listener/OrderEventFlowIT` | 2 | 正常事件被消费；非法事件重试后进死信且不算处理成功 |
-| `web/ApiErrorSemanticsIT` | 5 | 真端口（`RANDOM_PORT`）上的错误语义：缺字段 400、类型不匹配 400、空 body 400、未知路径 404、错误方法 405、正常下单 202 且被消费 |
+| `web/ApiErrorSemanticsIT` | 9 | 真端口（`RANDOM_PORT`）上的错误语义：缺字段 400、类型不匹配 400、空 body 400、未知路径 404（含 `Accept: text/html`）、错误方法 405（含 `Accept: application/xml`）、415 且 **body 里不能有堆栈**、406 **body 非空**、正常下单 202 且被消费；每条都断言 problem+json + 中文标题 + `type` + `instance` |
 
 配置类这几条是"配错也不报错、只是消息静默丢失"的地方，所以不写成"拿到非 null 的 Bean"：
 `DefaultErrorHandler` 的内部状态不是公开 API，用 `ReflectionTestUtils` 取出 `failureTracker`

@@ -1144,8 +1144,13 @@
 - `asura-rabbitmq`：已整改完成（第三轮起 76 条单元，含 404/405/415 出口），`RabbitTopologyConfigTest`/`IdempotencyStoreTest`（6 条单元）+
   `OrderFlowIT`/`PublishFailureIT`/`DeadLetterIT`/`FanoutIT`（7 条集成，`rabbitmq:4-management`），
   可作为"失败路径也要测"的参考样例：死信、路由不到、消费幂等都各有断言。
-- `asura-kafka`：已整改完成（第二轮，1.4.0），**51 条单元** + **7 条集成**，单测行 132/132、分支 26/26、
-  方法 51/51、指令 647/647 全中。第二轮补的是**错误语义**：整改前只有一个 `@ExceptionHandler(Exception.class)`，
+- `asura-kafka`：已整改完成（第四轮 4.6.102 错误信封复验，1.4.0），**60 条单元** + **11 条集成**，单测行 188/188、
+  方法 57/57、类 16/16（分支 41/48）。第四轮补的两条：①**每个可能出现的 4xx 都要显式接住**——这家唯一没接的 415
+  会穿过 advice 落到容器 `/error`，body 变成 `{timestamp,status,error,trace,message,path}` 且**带完整堆栈**
+  （本机实测从 Spring 一路到 `Thread.run`），`ApiErrorSemanticsIT` 因此加了一条"415 的 body 里不能出现
+  `org.springframework`/`at java.base`"的断言；②`Accept: application/xml` 打 4xx 必须有非空 body——用裸
+  `HttpClient` 而不是 `RestClient`，后者会把 406 提前消化掉，测了个寂寞。
+  更早的第二轮补的是**错误语义**：整改前只有一个 `@ExceptionHandler(Exception.class)`，
   空 body、坏 JSON、`quantity:"abc"`、未知路径、错误方法统统回 500；现在按"调用方该怎么办"分六类出口
   （503 可重试 / 400 改请求 / 404、405 改 URL 或方法 / 500 才是服务故障），并加了 `@Order(HIGHEST_PRECEDENCE)`
   防止被 Boot 的 `ProblemDetailsExceptionHandler` 顶掉。另一条只在真实 broker 停掉时才暴露的缺陷：

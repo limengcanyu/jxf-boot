@@ -8,7 +8,6 @@
 #      AsyncExceptionHandler 这类只处理单一业务异常），登记在这里避免每次都被当成新缺口。
 asura-custom-starter-test
 asura-guava
-asura-kafka
 asura-multi-datasource-transaction
 asura-mybatis-plus-sharding-jdbc
 asura-resilience
