@@ -2,76 +2,169 @@ package org.asura.ai.exception;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 
 import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 全局异常处理器
+ * 全局异常处理器。
+ *
+ * <p>响应体形状固定为 {@code {error, status, details?}}——前端拦截器按 {@code status} 决定
+ * "踢回登录页 / 弹错误文案 / 弹通用提示"，改形状会连带改前端。
+ *
+ * <p>出口按「谁的问题」分档：
+ * <ul>
+ *   <li>400：请求写错了（缺参数、类型不对、body 读不出来、校验失败、上传格式不对）或业务规则拒绝
+ *       （{@link BusinessException}）——只有这一类把 message 原样回给调用方；</li>
+ *   <li>401：凭据不对；404：路径不存在；405：方法不对；</li>
+ *   <li>500：服务端自己出错，统一文案，原始异常只进日志。</li>
+ * </ul>
+ *
+ * <p>{@code @Order(HIGHEST_PRECEDENCE)} 不能省：不写时默认最低优先级，Spring 自带的
+ * {@code ProblemDetailsExceptionHandler} 会先接走框架异常，自己写的分支一条都跑不到。
  */
+@Order(Ordered.HIGHEST_PRECEDENCE)
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
     private static final Logger logger = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
-    @ExceptionHandler(RuntimeException.class)
-    public ResponseEntity<Map<String, Object>> handleRuntimeException(RuntimeException e) {
-        logger.error("运行时异常", e);
-        Map<String, Object> response = new HashMap<>();
-        response.put("error", e.getMessage());
-        response.put("status", HttpStatus.BAD_REQUEST.value());
-        return ResponseEntity.badRequest().body(response);
+    /** 业务规则拒绝：400 + 原样文案。 */
+    @ExceptionHandler(BusinessException.class)
+    public ResponseEntity<Map<String, Object>> handleBusinessException(BusinessException e) {
+        logger.warn("业务规则拒绝: {}", e.getMessage());
+        return body(HttpStatus.BAD_REQUEST, Map.of("error", String.valueOf(e.getMessage())));
+    }
+
+    /** 参数不合法（分页越界、分类成环、问题为空……）：也是调用方要改的，保留原文案。 */
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, Object>> handleIllegalArgumentException(IllegalArgumentException e) {
+        return body(HttpStatus.BAD_REQUEST, Map.of("error", String.valueOf(e.getMessage())));
     }
 
     @ExceptionHandler(BadCredentialsException.class)
     public ResponseEntity<Map<String, Object>> handleBadCredentialsException(BadCredentialsException e) {
         logger.error("认证失败", e);
-        Map<String, Object> response = new HashMap<>();
-        response.put("error", "用户名或密码错误");
-        response.put("status", HttpStatus.UNAUTHORIZED.value());
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(response);
+        return body(HttpStatus.UNAUTHORIZED, Map.of("error", "用户名或密码错误"));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Map<String, Object>> handleValidationException(MethodArgumentNotValidException e) {
-        Map<String, Object> response = new HashMap<>();
         Map<String, String> errors = new HashMap<>();
-        
+
         e.getBindingResult().getAllErrors().forEach(error -> {
             String fieldName = ((FieldError) error).getField();
             String errorMessage = error.getDefaultMessage();
             errors.put(fieldName, errorMessage);
         });
-        
-        response.put("error", "参数校验失败");
-        response.put("details", errors);
-        response.put("status", HttpStatus.BAD_REQUEST.value());
-        return ResponseEntity.badRequest().body(response);
+
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("error", "参数校验失败");
+        payload.put("details", errors);
+        return body(HttpStatus.BAD_REQUEST, payload);
+    }
+
+    /** 缺必填查询参数：点名是哪一个，别让调用方去猜。 */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<Map<String, Object>> handleMissingParameter(MissingServletRequestParameterException e) {
+        return body(HttpStatus.BAD_REQUEST, Map.of("error", "缺少必要参数：" + e.getParameterName()));
+    }
+
+    /** 参数类型不对（`?page=abc`）：只说"哪个参数不对"，不回退到框架那句带类名的英文。 */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Map<String, Object>> handleTypeMismatch(MethodArgumentTypeMismatchException e) {
+        String expected = e.getRequiredType() == null ? "合法值" : e.getRequiredType().getSimpleName();
+        return body(HttpStatus.BAD_REQUEST,
+                Map.of("error", "参数 " + e.getName() + " 的值无法解析为 " + expected + "：" + e.getValue()));
+    }
+
+    /** 请求体读不出来：空 body、坏 JSON、字段类型不对。 */
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<Map<String, Object>> handleUnreadableBody(HttpMessageNotReadableException e) {
+        return body(HttpStatus.BAD_REQUEST, Map.of("error", readableReason(e)));
+    }
+
+    /** 上传请求不是 multipart（或压根没有文件部件）。 */
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<Map<String, Object>> handleMultipartException(MultipartException e) {
+        return body(HttpStatus.BAD_REQUEST, Map.of("error", "上传请求必须是 multipart/form-data，且需要带文件部件"));
+    }
+
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    public ResponseEntity<Map<String, Object>> handleMissingPart(MissingServletRequestPartException e) {
+        return body(HttpStatus.BAD_REQUEST, Map.of("error", "缺少文件部件：" + e.getRequestPartName()));
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<Map<String, Object>> handleMaxUploadSizeExceededException(MaxUploadSizeExceededException e) {
         logger.error("文件上传大小超限", e);
-        Map<String, Object> response = new HashMap<>();
-        response.put("error", "上传文件大小超过限制");
-        response.put("status", HttpStatus.BAD_REQUEST.value());
-        return ResponseEntity.badRequest().body(response);
+        return body(HttpStatus.BAD_REQUEST, Map.of("error", "上传文件大小超过限制"));
     }
 
+    /** 路径写错：404，不是服务故障。 */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleNotFound(NoResourceFoundException e) {
+        String path = e.getResourcePath();
+        return body(HttpStatus.NOT_FOUND,
+                Map.of("error", "资源不存在：" + (path.startsWith("/") ? path : "/" + path)));
+    }
+
+    /** 方法写错：405，并列出支持的方法。 */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<Map<String, Object>> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
+        return body(HttpStatus.METHOD_NOT_ALLOWED,
+                Map.of("error", "请求方法不支持，该路径支持：" + e.getSupportedHttpMethods()));
+    }
+
+    /**
+     * 兜底：服务端自己出错。
+     *
+     * <p>注意这里**不再**接 {@code RuntimeException} 并回 400——NPE、数据库连不上、
+     * 模型返回空内容都属于服务故障，回 400 会让调用方以为是自己的请求有问题而反复重试，
+     * 同时把内部异常文案（可能带 SQL、连接串）泄漏出去。
+     */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> handleException(Exception e) {
         logger.error("系统异常", e);
-        Map<String, Object> response = new HashMap<>();
-        response.put("error", "系统内部错误");
-        response.put("status", HttpStatus.INTERNAL_SERVER_ERROR.value());
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
+        return body(HttpStatus.INTERNAL_SERVER_ERROR, Map.of("error", "系统内部错误"));
+    }
+
+    private ResponseEntity<Map<String, Object>> body(HttpStatus status, Map<String, Object> payload) {
+        Map<String, Object> response = new HashMap<>(payload);
+        response.put("status", status.value());
+        return ResponseEntity.status(status).body(response);
+    }
+
+    private static String readableReason(Throwable throwable) {
+        Throwable current = throwable;
+        String message = null;
+        while (current != null) {
+            if (current.getMessage() != null && !current.getMessage().isBlank()) {
+                message = current.getMessage();
+            }
+            current = current.getCause();
+        }
+        if (message == null) {
+            return "请求体无法解析";
+        }
+        int sourceIndex = message.indexOf(" at [Source:");
+        return (sourceIndex > 0 ? message.substring(0, sourceIndex) : message).strip();
     }
 }

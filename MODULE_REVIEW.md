@@ -6486,6 +6486,56 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.77 asura-ai：一个 RuntimeException 兜底把服务故障洗成 400（第三轮语义审计）
+
+**怎么发现的**：探针 MySQL（`mysql:8.4`，宿主 3312）起 `asura_ai` 库，应用以真端口 8132 起，
+注册 → 登录拿 JWT，再带 token 逐条 curl 打错误路径；另外用 `docker pause` 把库停掉，
+观察"服务端真的坏了"时返回什么。
+
+**改前实测（6 项）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/nope` | 500 | 404 `资源不存在：/api/nope` |
+| 2 | `PUT /api/documents` | 500 | 405 `请求方法不支持，该路径支持：[GET]` |
+| 3 | `GET /api/documents?page=abc` | 400，但文案是 `Method parameter 'page': Failed to convert value of type 'java.lang.String'...` | 400 `参数 page 的值无法解析为 int：abc` |
+| 4 | `POST /api/auth/login` 坏 JSON | 400，原始 Jackson 报文（含 `at [Source: ...]`） | 400 裁掉位置串的解析错误 |
+| 5 | 上传接口发 `application/json` | 400 `Current request is not a multipart request` | 400 `上传请求必须是 multipart/form-data，且需要带文件部件` |
+| 6 | **停掉 MySQL** 后 `GET /api/categories` | **400** + `Communications link failure ... 127.0.0.1:3312` | **500** `系统内部错误`（连接信息只进日志） |
+
+**根因**：`exception/GlobalExceptionHandler` 只有四条出口（`RuntimeException`→400、`BadCredentials`→401、
+校验→400、`Exception`→500），且没有 `@Order`。于是
+
+1. 服务端故障（NPE、库连不上、模型返回空）与"请求写错"共用 400，并把内部文案原样透出；
+2. `NoResourceFoundException` / `HttpRequestMethodNotSupportedException` 是 `ServletException` 系，
+   落到 `Exception` → 500；`MethodArgumentTypeMismatchException` / `HttpMessageNotReadableException` /
+   `MultipartException` 落到 `RuntimeException` → 400 但文案是框架原文；
+3. 没有任何业务异常类型，业务规则拒绝只能靠 `RuntimeException` 混在故障里。
+
+**改动（3 主代码 + 2 测试 + 3 文档）**
+
+- 新增 `exception/BusinessException`（extends `RuntimeException`）：业务规则拒绝专用，只有它的 message 原样回前端。
+- `exception/GlobalExceptionHandler`：加 `@Order(HIGHEST_PRECEDENCE)`；拆成十条出口——
+  `BusinessException` / `IllegalArgumentException` / 缺参数 / 类型不匹配 / 请求体不可读 / `MultipartException` /
+  缺文件部件 / 上传超限 → 400，`BadCredentialsException` → 401，404、405，`Exception` → 500 统一文案；
+  兜底**不再**接 `RuntimeException` 回 400；保持 `{error, status, details?}` 形状（前端拦截器按 status 分流）。
+- `service/impl/AuthServiceImpl`：6 处业务异常（用户名不存在/密码错误/用户名已存在/邮箱已被注册/
+  当前用户不存在/旧密码不正确/新密码过短）由 `RuntimeException` 迁到 `BusinessException`，文案与状态码不变。
+- `exception/GlobalExceptionHandlerTest` 5 → 16 条：每条出口一个用例，含 `requiredType` 为 null、
+  `resourcePath` 带/不带斜杠、空白/缺失 cause、Jackson 位置串裁切、非 multipart、缺部件、
+  「服务端故障不许装成 400」。
+- `README.md`（错误响应分档表、§6 新增两坑、§7 数字）、`MODULE_REVIEW.md`（本节）、`TESTING.md`。
+
+**验证**
+
+- 单测 211 → **222**，行 958/958、分支 295/295、方法 278/278、类 34/34 全 100%。
+- IT 8 条全绿（`DocumentMapperIT` 5 + `PagingIT` 3，Testcontainers `mysql:8.4`）。
+- 真端口 8132 复测：上表 6 条全部按预期；回归——注册/登录/`me`、文档分页、分类树、
+  `size=99999` 仍是 `每页数量必须在 1..200 之间`、无 token 仍 401 `请先登录`、
+  登录密码错/用户不存在仍是 400 + 原文案（这两条的区分是 `AuthServiceImplTest` 特意钉住的行为，不改）。
+- `docker pause` 期间返回 500，`unpause` 后立刻恢复 200，确认连接异常不再泄漏主机端口。
+
+
 ### 4.6.76 asura-shardingsphere：客户端错误全 500（第二轮语义审计）
 
 **怎么发现的**：探针 MySQL（`mysql:8.4`，宿主 3311）起 `sharding-tables` 规格，应用以真端口 8111 起，

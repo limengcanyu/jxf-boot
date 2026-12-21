@@ -3,6 +3,7 @@ package org.asura.ai.service.impl;
 import jakarta.annotation.Resource;
 import org.asura.ai.entity.Role;
 import org.asura.ai.entity.User;
+import org.asura.ai.exception.BusinessException;
 import org.asura.ai.mapper.UserMapper;
 import org.asura.ai.security.JwtTokenProvider;
 import org.asura.ai.service.AuthService;
@@ -42,10 +43,10 @@ public class AuthServiceImpl implements AuthService {
     public Map<String, Object> login(String username, String password) {
         User user = userMapper.selectByUsername(username);
         if (user == null) {
-            throw new RuntimeException("用户名不存在");
+            throw new BusinessException("用户名不存在");
         }
         if (!passwordEncoder.matches(password, user.getPassword())) {
-            throw new RuntimeException("密码错误");
+            throw new BusinessException("密码错误");
         }
 
         String token = tokenProvider.generateToken(user.getId(), user.getUsername(), user.getRole().toString());
@@ -67,20 +68,20 @@ public class AuthServiceImpl implements AuthService {
     @Transactional
     public User register(User user) {
         if (user.getUsername() == null || user.getUsername().isEmpty()) {
-            throw new RuntimeException("用户名不能为空");
+            throw new BusinessException("用户名不能为空");
         }
         if (user.getPassword() == null || user.getPassword().isEmpty()) {
-            throw new RuntimeException("密码不能为空");
+            throw new BusinessException("密码不能为空");
         }
         if (user.getEmail() == null || user.getEmail().isEmpty()) {
-            throw new RuntimeException("邮箱不能为空");
+            throw new BusinessException("邮箱不能为空");
         }
 
         if (userMapper.selectByUsername(user.getUsername()) != null) {
-            throw new RuntimeException("用户名已存在");
+            throw new BusinessException("用户名已存在");
         }
         if (userMapper.selectByEmail(user.getEmail()) != null) {
-            throw new RuntimeException("邮箱已被注册");
+            throw new BusinessException("邮箱已被注册");
         }
 
         user.setPassword(passwordEncoder.encode(user.getPassword()));
@@ -110,15 +111,15 @@ public class AuthServiceImpl implements AuthService {
         // token 有效不代表用户还在：管理员删号之后，手里那张还没过期的 token
         // 会一路走到这里，原来直接 NPE，前端只看到 500 和一句"系统内部错误"。
         if (user == null) {
-            throw new RuntimeException("当前用户不存在，请重新登录");
+            throw new BusinessException("当前用户不存在，请重新登录");
         }
 
         if (!passwordEncoder.matches(oldPassword, user.getPassword())) {
-            throw new RuntimeException("旧密码不正确");
+            throw new BusinessException("旧密码不正确");
         }
 
         if (newPassword == null || newPassword.length() < 6) {
-            throw new RuntimeException("新密码长度不能小于6位");
+            throw new BusinessException("新密码长度不能小于6位");
         }
 
         user.setPassword(passwordEncoder.encode(newPassword));

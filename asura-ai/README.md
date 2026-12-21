@@ -114,6 +114,21 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" localhost:8132/api/rag/conve
 curl -s -X POST -H "Authorization: Bearer $TOKEN" localhost:8132/api/auth/logout
 ```
 
+错误响应统一是 `{error, status, details?}`（前端拦截器按 `status` 决定踢回登录页 / 弹文案 / 弹通用提示）：
+
+| 场景 | 状态码 | `error` 示例 |
+| --- | --- | --- |
+| 缺必填查询参数 | 400 | `缺少必要参数：page` |
+| 参数类型不对 | 400 | `参数 page 的值无法解析为 int：abc` |
+| 请求体坏 JSON / 空 body | 400 | `Unexpected character ('}' (code 125)): expected a value`（`at [Source: ...]` 已裁掉） |
+| 请求体校验失败 | 400 | `参数校验失败` + `details` 字段级提示 |
+| 上传不是 multipart / 缺文件部件 / 超限 | 400 | `上传请求必须是 multipart/form-data，且需要带文件部件` / `缺少文件部件：file` / `上传文件大小超过限制` |
+| 业务规则拒绝（`BusinessException`） | 400 | `用户名已存在`、`旧密码不正确`、`每页数量必须在 1..200 之间：size=99999` |
+| 未登录 / token 失效 | 401 | `请先登录` |
+| 路径不存在 | 404 | `资源不存在：/api/nope` |
+| 方法不对 | 405 | `请求方法不支持，该路径支持：[GET]` |
+| 服务端故障（NPE、库连不上、模型返回空） | 500 | `系统内部错误`（原始异常只进日志） |
+
 ## 5. 关键写法
 
 **JWT 过滤器不该抢着回 401。** 原来的实现在 filter 里判断"没有 token 就 401"，结果
@@ -203,14 +218,29 @@ Boot 4 默认禁止覆盖 → `BeanDefinitionOverrideException`，启动直接�
 `jwt.secret` 不足 32 字节时 HS256 会在解析时抛异常，而这个异常发生在"用户提问之后"，
 表现为登录莫名失败。加 `@PostConstruct validateSecret()`，启动即失败并报当前字节数。
 
+**⑭ 一个 `RuntimeException` 兜底把"服务故障"和"请求写错"搅在一起。**
+原来 `@ExceptionHandler(RuntimeException.class)` 一律回 400 + `e.getMessage()`：
+NPE、数据库连不上（实测 `Communications link failure ... 127.0.0.1:3312`）都变成 400，
+调用方以为是自己的请求有问题而重试，还把内部连接信息透给了前端。
+现在分三类：`BusinessException`（新增，业务规则拒绝）与 `IllegalArgumentException` → 400 原文案；
+其余 `RuntimeException` / `Exception` → 500 + `系统内部错误`。登录/注册的六处业务异常已从
+`RuntimeException` 迁到 `BusinessException`。
+
+**⑮ 缺参数、坏 JSON、404、405 全被那个兜底吞成 500。**
+`GET /api/nope`、`PUT /api/documents`、`?page=abc` 在改造前分别是 500/500/400（400 那条还把
+`Method parameter 'page': Failed to convert value of type 'java.lang.String'...` 整句英文吐给前端）。
+补四条出口后：404 带路径、405 带支持方法、类型错误只说"参数 page 的值无法解析为 int：abc"、
+坏 JSON 裁掉 Jackson 的 `at [Source: ...]`。同样要加 `@Order(HIGHEST_PRECEDENCE)`，
+否则 Boot 的 `ProblemDetailsExceptionHandler` 抢先。
+
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai -am test                          # 211 条单测，行/分支/方法 100%
+mvn -B -pl asura-ai -am test                          # 222 条单测，行/分支/方法 100%
 mvn -B -pl asura-ai -am -Pintegration verify           # 再加 8 条 IT（真 MySQL 容器）
 ```
 
-单测口径（1.3.0 第二轮）：**211 条 / 行 943 全中 / 分支 281 全中 / 方法 267 全中**。
+单测口径（1.3.0 第三轮）：**222 条 / 行 958 全中 / 分支 295 全中 / 方法 278 全中**。
 起点是 166 条、行 875/875 但分支 214/235——第一轮把行刷满了，分支还留着 21 个没走。
 
 - `DocumentServiceImplTest`（26 条）、`AdminControllerTest`（9 条）：分页是真分页。
@@ -224,7 +254,7 @@ mvn -B -pl asura-ai -am -Pintegration verify           # 再加 8 条 IT（真 M
 - `RAGServiceImplTest`（14 条）：问空问题抛 `IllegalArgumentException`（不再被吞成 200 + "查询失败"）、
   异常无 message 时退回类名。
 - `KeywordVectorStoreTest`（11 条）、`JwtAuthenticationFilterTest`（11 条）、
-  `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（5 条）、
+  `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（16 条）、
   `MybatisPlusConfigTest`（1 条，断言拦截器链里有分页插件且方言是 MySQL）。
 - IT（`mapper/DocumentMapperIT` 5 条 + `service/impl/PagingIT` 3 条）：`AbstractMySQLIntegrationTest`
   起 Testcontainers MySQL。`PagingIT` 是专门用来证明"分页插件真的装上了"的——

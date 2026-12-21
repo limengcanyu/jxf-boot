@@ -3,13 +3,21 @@ package org.asura.ai.exception;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.Map;
 
@@ -19,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 全局异常映射，不启 Spring。
  *
  * <p>这些状态码是前端统一拦截器的契约：401 会踢回登录页，400 提示错误文案，500 弹通用提示。
- * 映射错一个，前端行为就跟着错一片。
+ * 映射错一个，前端行为就跟着错一片——所以每条分支都要有断言，包括"服务端故障不许装成 400"。
  */
 class GlobalExceptionHandlerTest {
 
@@ -30,15 +38,26 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("业务运行时异常映射成 400，并把原始文案透出来")
-    void runtimeExceptionBecomesBadRequest() {
+    @DisplayName("业务规则拒绝映射成 400，并把文案透出来")
+    void businessExceptionBecomesBadRequest() {
         ResponseEntity<Map<String, Object>> res =
-                handler.handleRuntimeException(new RuntimeException("用户名已存在"));
+                handler.handleBusinessException(new BusinessException("用户名已存在"));
 
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(res.getBody())
                 .containsEntry("error", "用户名已存在")
                 .containsEntry("status", 400);
+    }
+
+    @Test
+    @DisplayName("参数不合法（分页越界等）映射成 400")
+    void illegalArgumentBecomesBadRequest() {
+        ResponseEntity<Map<String, Object>> res =
+                handler.handleIllegalArgumentException(new IllegalArgumentException("每页数量必须在 1..200 之间：size=99999"));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(res.getBody()).containsEntry("status", 400);
+        assertThat(String.valueOf(res.getBody())).contains("size=99999");
     }
 
     @Test
@@ -74,6 +93,89 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("缺必填参数：400，并点名是哪一个")
+    void missingParameterNamesTheParameter() {
+        ResponseEntity<Map<String, Object>> res =
+                handler.handleMissingParameter(new MissingServletRequestParameterException("page", "int"));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(res.getBody()).containsEntry("error", "缺少必要参数：page");
+    }
+
+    @Test
+    @DisplayName("参数类型不对：400，不再是框架那句带类名的英文")
+    void typeMismatchReportsParameterAndType() {
+        ResponseEntity<Map<String, Object>> res = handler.handleTypeMismatch(
+                new MethodArgumentTypeMismatchException("abc", Long.class, "page", methodParameter(), null));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(res.getBody()).containsEntry("error", "参数 page 的值无法解析为 Long：abc");
+    }
+
+    @Test
+    @DisplayName("requiredType 缺省时也要给一句人话")
+    void typeMismatchWithoutRequiredTypeStillAnswers() {
+        ResponseEntity<Map<String, Object>> res = handler.handleTypeMismatch(
+                new MethodArgumentTypeMismatchException("abc", null, "page", methodParameter(), null));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(String.valueOf(res.getBody())).contains("合法值");
+    }
+
+    @Test
+    @DisplayName("坏 JSON：400，裁掉 Jackson 的 at [Source:] 位置串")
+    void unreadableBodyDropsJacksonSourcePosition() {
+        ResponseEntity<Map<String, Object>> res = handler.handleUnreadableBody(new HttpMessageNotReadableException(
+                "JSON parse error",
+                new IllegalArgumentException("bad token at [Source: (String)\"{\\\"a\\\":}\"; line: 1]"),
+                null));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(res.getBody()).containsEntry("error", "bad token");
+    }
+
+    @Test
+    @DisplayName("坏 JSON 完全没有 message 时给通用文案")
+    void unreadableBodyWithoutMessageFallsBack() {
+        ResponseEntity<Map<String, Object>> res =
+                handler.handleUnreadableBody(new HttpMessageNotReadableException("", null));
+
+        assertThat(res.getBody()).containsEntry("error", "请求体无法解析");
+    }
+
+    @Test
+    @DisplayName("cause 里 message 为空时不能覆盖外层的")
+    void blankOrAbsentCauseMessageKeepsOuter() {
+        ResponseEntity<Map<String, Object>> blank = handler.handleUnreadableBody(
+                new HttpMessageNotReadableException("请求体为空", new IllegalStateException("   "), null));
+        ResponseEntity<Map<String, Object>> absent = handler.handleUnreadableBody(
+                new HttpMessageNotReadableException("请求体为空", new IllegalStateException((String) null), null));
+
+        assertThat(blank.getBody()).containsEntry("error", "请求体为空");
+        assertThat(absent.getBody()).containsEntry("error", "请求体为空");
+    }
+
+    @Test
+    @DisplayName("非 multipart 上传：400，提示需要什么格式")
+    void multipartExceptionBecomesBadRequest() {
+        ResponseEntity<Map<String, Object>> res =
+                handler.handleMultipartException(new MultipartException("Current request is not a multipart request"));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(String.valueOf(res.getBody())).contains("multipart/form-data");
+    }
+
+    @Test
+    @DisplayName("缺文件部件：400，点名部件名")
+    void missingPartNamesThePart() {
+        ResponseEntity<Map<String, Object>> res =
+                handler.handleMissingPart(new MissingServletRequestPartException("file"));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(res.getBody()).containsEntry("error", "缺少文件部件：file");
+    }
+
+    @Test
     @DisplayName("上传超限映射成 400 并给出可读文案")
     void maxUploadSizeBecomesBadRequest() {
         ResponseEntity<Map<String, Object>> res =
@@ -86,15 +188,46 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("兜底异常映射成 500，不泄漏内部信息")
-    void unexpectedExceptionBecomesInternalError() {
+    @DisplayName("路径不存在：404，不管 resourcePath 带不带前导斜杠")
+    void unknownPathBecomesNotFound() {
+        ResponseEntity<Map<String, Object>> absolute = handler.handleNotFound(
+                new NoResourceFoundException(HttpMethod.GET, "No static resource api/nope", "/api/nope"));
+        ResponseEntity<Map<String, Object>> relative = handler.handleNotFound(
+                new NoResourceFoundException(HttpMethod.GET, "No static resource api/nope", "api/nope"));
+
+        assertThat(absolute.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(absolute.getBody()).containsEntry("error", "资源不存在：/api/nope");
+        assertThat(relative.getBody()).containsEntry("error", "资源不存在：/api/nope");
+    }
+
+    @Test
+    @DisplayName("方法不支持：405，并列出支持的方法")
+    void methodNotSupportedListsSupportedMethods() {
+        ResponseEntity<Map<String, Object>> res = handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("PUT", java.util.List.of("GET", "POST")));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(String.valueOf(res.getBody())).contains("POST");
+    }
+
+    @Test
+    @DisplayName("服务端故障一律 500，不再装作 400，也不泄漏内部信息")
+    void unexpectedFailureIsMaskedAs500() {
         ResponseEntity<Map<String, Object>> res =
-                handler.handleException(new Exception("connection refused: db:5432"));
+                handler.handleException(new IllegalStateException("connection refused: db:5432"));
 
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
         assertThat(res.getBody())
                 .containsEntry("error", "系统内部错误")
                 .containsEntry("status", 500);
         assertThat(String.valueOf(res.getBody())).doesNotContain("5432");
+    }
+
+    private static MethodParameter methodParameter() {
+        try {
+            return new MethodParameter(GlobalExceptionHandlerTest.class.getDeclaredMethod("sample", String.class), 0);
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }
