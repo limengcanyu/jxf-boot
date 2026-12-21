@@ -6486,6 +6486,65 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.106 asura-resilience：保护策略会把流量拒掉，也会把"拒绝"写成 200（第四轮语义审计）
+
+**怎么发现的**：基线里这家登记的是"不承担信封职责的专用 advice"。按第四轮的口径先打骨架：
+真机起 8142（`--spring.profiles.active=resilience4j`，配置默认 profile，无需 Docker），
+逐类打 404/405/415/406，再把两条保护链路（resilience4j 与 Sentinel）各打一遍：
+
+```
+GET  /api/nope                          → 404 {"error":"Not Found","trace":"…整条堆栈…","message":"No static resource api/nope."}
+POST /ratelimiter/limiter1              → 405 落容器 /error（body 空，Content-Type 却是 application/json）
+POST + Content-Type: text/plain         → 405（本模块没有带 body 的端点，415 不可达）
+GET  /hello/rock  Accept: application/xml → 200 + Content-Type: application/xml + "Hello, rock …"  ← 声称 XML，内容是纯文本
+429 / 503 的 body                       → {"title":"Too Many Requests"} / {"title":"Service Unavailable"}（英文，无 type/instance）
+limiter1 连打 6 次                      → 200 200 200 429 429 429（这条是对的，Retry-After 也在）
+/hello/{name} 连打 6 次                 → 200 200 200 200 200 200，body 全是"系统繁忙，请稍后再试！"
+```
+
+**根因四条**
+
+1. **专用 advice 不等于信封。** `ResilienceExceptionHandler` 只写了 429/503 两个业务分支，
+   没有继承 `ResponseEntityExceptionHandler`，于是 404/405/415/406 全部落到容器 `/error`：
+   一条带 `"trace"` 整堆栈的 JSON 和一条 problem+json 并存。
+2. **Sentinel 的 `blockHandler` 返回 200。** 注解方式下 `blockHandler` 的返回值就是响应体，
+   HTTP 状态保持 200，"被限流"在网关/埋点/调用方眼里是一次成功。同一个模块里两个限流组件对同一件事给出相反语义。
+3. **`StringHttpMessageConverter` 声称能产出 `application/xml`。** 它只写字符串、不校验内容，
+   于是 `Accept: application/xml` 得到 `200 + application/xml + 纯文本`，声明与内容不符。
+4. **429/503 的标题是英文 reason phrase、没有 `type`/`instance`。** `ProblemDetail.forStatusAndDetail`
+   给的 title 是 `getReasonPhrase()`，那是给日志看的，不该出现在面向调用方的契约里。
+
+**改动（3 处主代码 + 6 处测试 + 4 处文档）**
+
+- `web/ResilienceExceptionHandler.java`：改为 `extends ResponseEntityExceptionHandler` + `@Order(HIGHEST_PRECEDENCE)`；
+  `TITLES` 中文表；429 分支扩到 `RateLimitedException`；503 改回 `ResponseEntity<ProblemDetail>`；
+  新增 `@ExceptionHandler(Exception.class)` → 500「服务内部错误」不吐 message；覆写 `handleExceptionInternal`
+  统一改标题、补 `type=about:blank` 与 `instance`、显式 `application/problem+json`，405/415/406 的 detail 说清
+  "支持什么/收到什么"。
+- `org/asura/web/RateLimitedException.java`（新）：Sentinel 的拒绝从"返回文案"变成"抛异常"，退避秒数随异常带。
+- `sentinel/TestService.java`：`sayHelloBlockHandler` 改抛 `RateLimitedException`。
+- `org/asura/web/PlainTextContentNegotiationConfig.java`（新）：把 `StringHttpMessageConverter` 的媒体类型收窄成
+  `text/plain`；**不能加 `MediaType.ALL` 兜底**（`isCompatibleWith` 双向，`*/*` 会让 xml 也兼容，第一版实测无效）。
+- `application.properties`：`server.error.include-message/include-stacktrace: never`。
+- 测试：`ResilienceExceptionHandlerTest` 5→11（中文标题、`type`、Sentinel 429、500 不吐 message、404/405/415/406）、
+  新增 `PlainTextContentNegotiationConfigTest` 2 条、`TestServiceTest` 改 `blockHandler` 断言为抛异常、
+  新增 `HttpEnvelopeIT` 5 条（裸 `HttpClient`：404/405/406/429/503 + 不带 Accept 仍 200 text/plain）、
+  `SentinelFlowControlIT` 改断言 429 + `Retry-After`、`ResilienceApiIT` 改为显式 Accept + `byte[]` 解码。
+- 文档：模块 `README` 更新端点表/实现说明/实测/测试口径并补 3 条坑；本节；`TESTING.md`；
+  `scripts/error-envelope-baseline.txt` 删本行（剩 2 家）。
+
+**口径**：单元 34→**42**、IT 13→**18**；行 **158/158 = 100%**、方法 58/58、类 15/15、分支 19/24。
+改后实测：404 `{"instance":"/api/nope","title":"资源不存在","type":"about:blank"}`；405
+`{"detail":"该接口只支持 GET，收到 POST"}` + `Allow: GET`；`Accept: xml` → 406 带
+`producible`；Sentinel 连打 → `200 429 429 429 429 429` 且每个 429 带 `Retry-After: 1`。
+
+**判定标准补充**：**"保护性拒绝"必须是一个可识别的 HTTP 拒绝，不能是一次带着友好文案的成功。**
+`blockHandler`/`fallback` 的返回值就是响应体，注解方式下没有"例外通道"——所以凡是"被拦下"的路径，
+都要在 advice 里有一个确定的 4xx/5xx 出口；`fallback`（业务降级、可以继续）与 `blockHandler`
+（资源被拒、不能继续）必须分开处理，前者 200 是合理的，后者 200 是缺陷。
+另一条：**收窄内容协商时要看 `isCompatibleWith` 的双向性**——加 `MediaType.ALL` 会让所有类型"兼容"，
+等于没改；验证方式只能是拿 `Accept: application/xml` 真打一次，不能只看单测里 `getSupportedMediaTypes()`。
+
 ### 4.6.105 asura-shardingsphere：五套规格都能跑，但"哪个 profile 说人话"没统一（第四轮语义审计）
 
 **怎么发现的**：基线只登记"缺 415"，于是按"同一接口的错误是不是同一种形状"逐类打。这家有五个 profile

@@ -3,7 +3,10 @@ package org.asura.sentinel;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import org.asura.exception.RateLimitedException;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Sentinel 示例服务。
@@ -25,15 +28,17 @@ class TestServiceTest {
     }
 
     @Test
-    @DisplayName("被限流：blockHandler 返回统一繁忙提示，同样带线程信息")
-    void blockHandlerReturnsBusyMessage() {
-        String result = service.sayHelloBlockHandler("rock", null);
-
-        assertThat(result).startsWith("系统繁忙，请稍后再试！").contains("currentThread");
+    @DisplayName("被限流：blockHandler 抛 RateLimitedException，不能温柔地返回 200")
+    void blockHandlerThrowsRateLimitedInsteadOfReturning200() {
+        // 原来这里是 return "系统繁忙，请稍后再试！"：注解方式下控制器照常 200，
+        // 调用方、网关、埋点都当成成功，被拦下的流量在监控里完全看不见。
+        assertThatThrownBy(() -> service.sayHelloBlockHandler("rock", null))
+                .isInstanceOf(RateLimitedException.class)
+                .hasMessageContaining("sayHello");
     }
 
     @Test
-    @DisplayName("fallback 与 blockHandler 文案一致，前端不用区分两条路径")
+    @DisplayName("fallback 是降级返回（业务可继续），与限流拒绝走不同路径")
     void fallbackMatchesBlockHandlerStyle() {
         String fallback = service.sayHelloFallback("rock", new RuntimeException("x"));
 

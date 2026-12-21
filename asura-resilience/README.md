@@ -40,7 +40,7 @@ java -jar asura-resilience/target/asura-resilience-1.4.0-SNAPSHOT.jar --spring.p
 
 | 端点 | 规则 | 说明 |
 | --- | --- | --- |
-| `/hello/{name}` | QPS = 2 | 超过阈值走 `blockHandler`，返回"系统繁忙" |
+| `/hello/{name}` | QPS = 2 | 超过阈值走 `blockHandler`，**抛 `RateLimitedException` → 429 + `Retry-After`**（原来返回 200 + "系统繁忙"） |
 
 ## 4. 配置项
 
@@ -53,16 +53,35 @@ java -jar asura-resilience/target/asura-resilience-1.4.0-SNAPSHOT.jar --spring.p
 
 ## 5. 关键实现说明
 
-**限流拒绝必须是 429。** 原代码没有任何异常映射，`RequestNotPermitted` 直接冒成 500。调用方看到 500 会误判"服务故障"，可能立刻重试加剧过载，或者上报自己的熔断器。新增 `ResilienceExceptionHandler`：
+**限流拒绝必须是 429。** 原代码没有任何异常映射，`RequestNotPermitted` 直接冒成 500。调用方看到 500 会误判"服务故障"，可能立刻重试加剧过载，或者上报自己的熔断器。`ResilienceExceptionHandler`：
 
 | 异常 | 状态码 | 语义 |
 | --- | --- | --- |
-| `RequestNotPermitted` / `BulkheadFullException` | 429 | 你太快了，退避重试 |
+| `RequestNotPermitted` / `BulkheadFullException` / `RejectedExecutionException` | 429 | 你太快了，退避重试 |
+| `RateLimitedException`（Sentinel `blockHandler` 抛） | 429 | 同上，退避秒数由异常自带 |
 | `CallNotPermittedException` / `TimeoutException` | 503 | 依赖暂不可用 |
+| 框架层 `NoResourceFound` / 405 / 415 / 406 | 404 / 405 / 415 / 406 | 由父类接住，但标题、`type`、`instance` 统一改写 |
+| 其余 `Exception` | 500 | "服务内部错误"，不回显 message |
 
 响应体用 RFC 7807 的 `ProblemDetail`，带 `retryAfterSeconds` 提示，**同时**在响应头写 `Retry-After: 1`。
 只有 body 字段是不够的：按 HTTP 语义退避时长在头里，网关、SDK、Spring 自己的重试支持读的都是头。
 线程池拒绝执行（`RejectedExecutionException`，过载）也归到 429，而不是让它冒成 500。
+
+**这套 advice 必须继承 `ResponseEntityExceptionHandler`。** 只处理业务异常的 advice 不接 404/405/415/406，
+它们会落到容器 `/error`，返回 `{"timestamp","status","error":"Not Found","trace":"…整条堆栈…","message":"No static resource api/nope."}`
+——同一个服务两条错误形状，一条还带框架堆栈。继承之后父类接住这几类，本模块只覆写 `handleExceptionInternal`
+把标题换成中文、补 `type=about:blank` 与 `instance`，另外显式写 `Content-Type: application/problem+json`。
+
+**Sentinel 的 `blockHandler` 原来 "温柔地" 返回 200。** 注解方式下 `blockHandler` 返回什么，控制器就回什么：
+`/hello/{name}` 被限流时 HTTP 状态仍是 <b>200</b>，body 是"系统繁忙，请稍后再试！"。网关、埋点、调用方全都记成成功，
+被拦掉的流量在监控里不存在，和 resilience4j 那条链路的 429 也自相矛盾。现在 `blockHandler` 抛
+`RateLimitedException`（`org.asura.web`），由同一个 advice 翻成 429 + `Retry-After`。
+
+**字符串响应不能声称自己是 XML/JSON。** 默认的 `StringHttpMessageConverter` 把 `text/plain`、`text/html`、
+`application/json`、`application/xml` 都算"能产出"，因为它只写字符串、不校验内容是否合法。于是
+`Accept: application/xml` 打到返回 `String` 的端点会得到 `200` + `Content-Type: application/xml` + 一段
+`limiter1 result`——声明与内容不符，任何按 XML 解析的客户端都会炸，而服务端日志一切正常。
+`PlainTextContentNegotiationConfig` 把它的媒体类型收窄成 `text/plain`，这类请求现在明确回 406（带 `producible` 列表）。
 
 **`backendA` 熔断配置原本被注释掉了。** controller 里 `@CircuitBreaker(name = "backendA")` 一直在用它，但 YAML 里 `instances` 只有 `backendB`。resilience4j 遇到未声明的实例名会**静默创建默认配置实例**（`minimumNumberOfCalls = 100`），于是"连打几次就该熔断"的示例永远不熔断，看起来一切正常。已补上 `backendA`：`slidingWindowSize: 5`、`minimumNumberOfCalls: 3`、`failureRateThreshold: 50`。
 
@@ -94,8 +113,8 @@ fallback 用 `completedFuture` 直接返回，不再多排一次队。队列满�
 1 -> 200 limiter1 result
 2 -> 200 limiter1 result
 3 -> 200 limiter1 result
-4 -> 429 {"detail":"请求过于频繁，请退避后重试","status":429,"title":"Too Many Requests"}
-5 -> 429 {"detail":"请求过于频繁，请退避后重试","status":429,"title":"Too Many Requests"}
+4 -> 429 {"detail":"请求过于频繁，请退避后重试","status":429,"title":"请求被限流","type":"about:blank","retryAfterSeconds":1}
+5 -> 429 {"detail":"请求过于频繁，请退避后重试","status":429,"title":"请求被限流","type":"about:blank","retryAfterSeconds":1}
 ```
 
 429 的响应头同时带 `Retry-After: 1`（`curl -i` 可见）；`POST /ratelimiter/limiter1` 直接 405，不消耗令牌。
@@ -104,20 +123,30 @@ fallback 用 `completedFuture` 直接返回，不再多排一次队。队列满�
 
 ```
 1 -> 500   2 -> 500   3 -> 500
-4 -> 503 {"detail":"依赖服务暂时不可用","status":503,"title":"Service Unavailable"}
+4 -> 503 {"detail":"依赖服务暂时不可用","status":503,"title":"依赖服务不可用","type":"about:blank"}
 ... 8 -> 503
 ```
 
-启动耗时 5.17 秒。
+信封的其它三个口子（都是实测的 `curl -i`）：
+
+```
+GET  /api/nope                                        -> 404 {"instance":"/api/nope","status":404,"title":"资源不存在","type":"about:blank"}
+POST /ratelimiter/limiter1                            -> 405 {"detail":"该接口只支持 GET，收到 POST",…,"title":"请求方法不支持"} + Allow: GET
+GET  /hello/rock  -H 'Accept: application/xml'        -> 406 {"detail":"客户端不接受服务端能产出的任何类型：text/plain/application/json/application/*+json",…}
+GET  /hello/rock  （不带 Accept）                      -> 200 text/plain
+```
+
+Sentinel 侧 6 次连打 `/hello/{name}`（QPS = 2）：`200 429 429 429 429 429`，每次 429 都带 `Retry-After: 1`。
+启动耗时 4.8 秒。
 
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-resilience -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 34 条纯单元，约 8 秒
-mvn -B -pl asura-resilience -am verify -Pintegration                                          # + 13 条集成，不需要 Docker
+mvn -B -pl asura-resilience -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 42 条纯单元，约 9 秒
+mvn -B -pl asura-resilience -am verify -Pintegration                                          # + 18 条集成，不需要 Docker
 ```
 
-**行 111/111 = 100%、分支 4/4 = 100%、方法 47/47、类 13/13。**
+**行 158/158 = 100%、方法 58/58、类 15/15、分支 19/24。**
 
 原来剩下的 2 行是 `TimelimiterController` 的 `catch (InterruptedException)`，注释里写着"业务路径不可达"。
 换成专用线程池之后它变得可达也可测：`shutdownNow()` 会中断工作线程，`future` 以 `RuntimeException` 结束，
@@ -125,9 +154,10 @@ mvn -B -pl asura-resilience -am verify -Pintegration                            
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
-| `ResilienceExceptionHandlerTest` | 5 | 纯单元 | 限流/舱壁满/线程池拒绝 → 429 + `Retry-After` 头、熔断/超时 → 503 |
+| `ResilienceExceptionHandlerTest` | 11 | 纯单元 | 限流/舱壁满/线程池拒绝/Sentinel → 429 + `Retry-After` 头、熔断/超时 → 503、未预期异常 → 500 不吐 message、404/405/415/406 的中文标题与 `instance` |
+| `PlainTextContentNegotiationConfigTest` | 2 | 纯单元 | 字符串转换器只剩 `text/plain`（去掉 xml/json）、没有字符串转换器时不误伤其它转换器 |
 | `RecordFailurePredicateTest` | 3 | 纯单元 | 业务异常不算失败、技术异常算失败、业务异常子类一并排除 |
-| `TestServiceTest` | 3 | 纯单元 | Sentinel 业务方法的成功路径、参数拼装、异常透传 |
+| `TestServiceTest` | 3 | 纯单元 | Sentinel 业务方法成功路径、`blockHandler` **抛 `RateLimitedException`**（不再返回 200）、fallback 文案 |
 | `RateLimiterControllerTest` | 3 | 纯单元 | 三个端点各自的文案、fallback 文案、**映射只有 GET**（HEAD/OPTIONS 不再占令牌） |
 | `BulkheadControllerTest` | 2 | 纯单元 | 舱壁端点返回文案、fallback（private，反射调）文案 |
 | `RetryControllerTest` | 2 | 纯单元 | 重试端点抛 `TimeoutException`、fallback 读的是 `backendA` 的指标 |
@@ -139,7 +169,8 @@ mvn -B -pl asura-resilience -am verify -Pintegration                            
 | `TimeLimiterExecutorConfigTest` | 1 | 纯单元 | 池有界（2/8/64）、线程名带 `timelimiter-` 前缀 |
 | `Resilience4jConfigIT` | 5 | 集成 | YAML 与 `*Registry` 的契约：限流阈值、熔断窗口与自定义判定器、舱壁、重试间隔、超时 |
 | `ResilienceApiIT` | 5 | 集成 | 限流 429 + `Retry-After` 头、非 GET 405、熔断 503、`?fail=true` 全部走兜底、限流超限走 fallback |
-| `SentinelFlowControlIT` | 3 | 集成 | 规则真的加载、单请求通过、10 并发至少 1 个被 blockHandler 拦下 |
+| `SentinelFlowControlIT` | 3 | 集成 | 规则真的加载、单请求通过、10 并发里被拦的是 **429 + `Retry-After`**、没被拦的是真·问候 |
+| `HttpEnvelopeIT` | 5 | 集成 | 裸 `HttpClient` 打真实端口：404/405/406/429/503 全是 problem+json、中文标题、`instance`，且不含堆栈/框架类名 |
 
 **单测与 IT 的分工要说清**：五个演示 controller 的行为全靠注解 + 切面，直接 `new` 出来调用时
 切面不在场——异常原样冒出、fallback 不触发。所以单测断的是"方法体自己干什么"，
@@ -161,3 +192,11 @@ mvn -B -pl asura-resilience -am verify -Pintegration                            
   只读端点一律用 `@GetMapping`。
 - **别在 `ForkJoinPool.commonPool()` 上跑阻塞任务**：并行度只有"核数 - 1"，一个 3 秒的 sleep 就能把整台 JVM
   的 parallel stream 拖住。要阻塞就用自己的有界池，线程名带上业务前缀，出问题 jstack 才看得懂。
+- **`blockHandler` / `fallback` 的返回值就是 HTTP 响应**：注解方式下没有"例外通道"，`blockHandler` 返回字符串
+  意味着被限流的请求照样 200。要拒绝就必须抛异常，由 advice 决定状态码。
+- **`StringHttpMessageConverter` 声称能产出 `application/xml`**：它只写字符串、不校验内容。`Accept: application/xml`
+  打返回 `String` 的端点会得到 `200` + `Content-Type: application/xml` + 一段纯文本。收窄媒体类型时**不能顺手加
+  `MediaType.ALL` 兜底**：`isCompatibleWith` 是双向的，`*/*` 会让 xml 也"兼容"，等于什么都没改（第一版这么写，实测仍然 200）。
+- **`TestRestTemplate` / `RestTemplate` 默认协商到 `application/json`**：读 `String.class` 会拿到带引号的 JSON 字符串
+  （`"limiter3 result"`），读错误响应（`application/problem+json`）还可能直接抛
+  "Error while extracting response"。IT 里要显式 `Accept: text/plain, application/problem+json` 并用 `byte[]` 解码。

@@ -1598,7 +1598,17 @@
   `No qualifying bean of type TestRestTemplate`；②应用默认开 HTTPS + 自签证书，集成测试要加
   `properties = "server.ssl.enabled=false"`，否则 PKIX 直接失败；③`FileTest` 原来带 `@SpringBootTest`
   且硬编码作者本机 D 盘路径，改成 `@TempDir` 后变纯单元，耗时从 3.4s 降到 0.09s。
-- `asura-resilience`：已整改完成（第二轮，1.3.0），34 条纯单元（行覆盖 111/111 = 100%，分支 4/4 = 100%）+ 13 条集成（无容器），可作为"保护策略"的参考样例。
+- `asura-resilience`：已整改完成（第二轮 1.3.0 + 第四轮 4.6.106 错误信封），42 条纯单元（行 158/158 = 100%，方法 58/58，类 15/15，分支 19/24）+ 18 条集成（无容器），可作为"保护策略 + 错误信封"的参考样例。
+  本轮语义修正三条：① Sentinel 的 `blockHandler` 原来 `return "系统繁忙，请稍后再试！"`——注解方式下控制器照样回 **200**，
+  网关/埋点/调用方全记成成功，与 resilience4j 那条链路的 429 自相矛盾；改成抛 `RateLimitedException`，由 advice 统一翻成 429 + `Retry-After`。
+  ② advice 里只写业务异常分支时，404/405/415/406 会落容器 `/error`（带 `"trace"` 整堆栈）；改成 `extends ResponseEntityExceptionHandler`
+  并覆写 `handleExceptionInternal`，标题换中文、补 `type=about:blank` 与 `instance`。
+  ③ `StringHttpMessageConverter` 默认声称能产出 `application/xml`，`Accept: application/xml` 打返回 `String` 的端点会得到
+  `200 + application/xml + 纯文本`；收窄成 `text/plain` 后变 406。**收窄时不能加 `MediaType.ALL` 兜底**——`isCompatibleWith` 是双向的，
+  `*/*` 让 xml 也"兼容"，第一版就是这么写的、实测仍然 200，只能靠真打一次 `Accept: application/xml` 验证。
+  测试侧的连带坑：错误响应变成 `application/problem+json` 后，`TestRestTemplate` 的 `String.class` 提取既可能抛
+  "Error while extracting response"，也可能协商到 JSON 拿到带引号的 `"limiter3 result"`——IT 必须显式
+  `Accept: text/plain, application/problem+json` 并用 `byte[]` 解码。
   这一轮修四处语义问题：**429 没发 `Retry-After` 头**（只有 body 的 `retryAfterSeconds`，网关/SDK 读的是头）；
   **fallback 读错实例名**（`circuitBreaker("circuitBreaker2")`、`retry("bulkheadA")` 都不存在，Registry 是 computeIfAbsent，
   静默造幽灵实例 → 日志永远 CLOSED/指标全 0）；**熔断端点靠 `new Random()` 决定成败**（不可复现、测试只能写"失败次数 0..40 之间"）
