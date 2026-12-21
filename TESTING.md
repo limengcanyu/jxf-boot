@@ -98,6 +98,12 @@
    这条也随 `verify` 自动执行，脚本本身带负向用例：删掉任意一条管理条目必须报错。
 12. 加测试吗？跑 `./scripts/check-empty-tests.sh`：`@Test` 方法体里除注释外一个语句都没有就报
    （不限于方法名叫 `contextLoads`）。这条也随 `verify` 自动执行，理由见第 7 节第一条反模式。
+13. 写过 `@ExceptionHandler(Exception.class)` 吗？跑 `./scripts/check-exception-exits.sh --strict`：
+   凡是拿 `Exception` 兜底的 handler，都必须「继承 `ResponseEntityExceptionHandler`」或「显式接住
+   `NoResourceFoundException` / `HttpRequestMethodNotSupportedException` /
+   `HttpMediaTypeNotSupportedException`」这三条，否则 404/405/415 全被抬成 500。
+   存量缺口登记在 `scripts/exception-exits-baseline.txt`，修好一个删一行（棘轮，只减不增）。
+   这条是静态扫描、不进 `verify`（不会替人改代码，跑红了要看具体 handler）。
 
 ## 7. 反模式
 
@@ -860,7 +866,7 @@
   MockMvc 下必然 404，只能在 `RANDOM_PORT` 的 IT 里断言；`docHtmlResourcesReachable` 还会从
   `doc.html` 里正则抠出真实带 hash 的 `webjars/js/app.*.js` 再请求一次，
   用来区分"静态页在"和"静态页引用的资源也在"。
-- `asura-caffeine`：已整改完成，42 条纯单元（行覆盖 186/186 = 100%，分支 32/32、方法 71/71）+ 5 条集成（无容器）。
+- `asura-caffeine`：已整改完成，43 条纯单元（行覆盖 188/188 = 100%，分支 32/32、方法 72/72）+ 9 条集成（无容器）：5 条注解式缓存 + 4 条 `HttpErrorShapeIT`。后者是真起端口验 404/405/415/400——框架异常会不会被自己的 `@ExceptionHandler(Exception.class)` 吞成 500，只有真端口测得出（直接 new handler 的单测测不到这一层）。
   第三轮语义审计补了 12 条：`BizDataControllerTest` 8 → 13（缺 `userId` 400 不是 500、脏字段被拒且不写缓存、
   手动写缓存 key 与 body 不一致 400、坏 JSON/类型错 400、未知路径 404 与方法不支持 405 的统一形状），
   并新增 `GlobalExceptionHandlerTest` 7 条逐条钉住每个出口。`CacheAnnotationIT` 由"返回 null"改为

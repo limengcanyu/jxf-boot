@@ -6486,6 +6486,54 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.80 横切扫描：给"Exception 兜底吞掉框架异常"这件事装一条静态闸门（全仓）
+
+**为什么从模块审计转到这里**：4.6.72 ~ 4.6.79 八个模块是同一个病反复得——`@ExceptionHandler(Exception.class)`
+把 404/405/415 一起抬成 500。既然根因是结构性的、不是某个模块的疏忽，就把它做成一条可复跑的检查，
+而不是靠"下回换个模块再踩一遍"。
+
+**新增 `scripts/check-exception-exits.sh`（第六个结构校验脚本）**
+
+- 判定：一个写 `@ExceptionHandler(Exception.class)` 的 handler，必须「继承 `ResponseEntityExceptionHandler`」
+  或「显式接住 `NoResourceFoundException` / `HttpRequestMethodNotSupportedException` /
+  `HttpMediaTypeNotSupportedException`」，否则记一条缺口。
+- 只解析真正的注解行、只在注解参数里比类名：javadoc 里写 `{@code @ExceptionHandler(Exception.class)}` 的类
+  （`asura-skywalking` 的启动类就是这么讲坑的）不会被算成踩了坑；`@ExceptionHandler(RuntimeException.class)`
+  这种"名字里带 Exception"的普通兜底也不会被当成 `Exception` 兜底——`asura-kafka`、`asura-shardingsphere`
+  的兜底是 `RuntimeException`，而 415 是 `ServletException` 的子类，落不进它们手里，本来就安全。
+- 兼容跨行注解（全仓有 5 处 `@ExceptionHandler({A.class,` 换行续写）：先把注释行滤掉、再把整个文件折成一行再抽参。
+- `--strict` 配 `scripts/exception-exits-baseline.txt`（棘轮，修好一个删一行）。不进 `verify`：
+  它扫的是"结构写法"，跑红了要人看具体 handler，不适合卡构建。
+
+**首轮结果：16 个带 `Exception` 兜底的 handler，7 个出口不完整**
+
+| 模块 | 缺 | 备注 |
+| --- | --- | --- |
+| `asura-camunda` | 404/405/415 | 一条都没有，最严重 |
+| `asura-postgresql` | 404/405/415 | 同上 |
+| `asura-i18n` | 404/415 | 有 405 |
+| `asura-mybatis-plus-druid-multi-datasource` | 404/415 | 有 405 |
+| `asura-rabbitmq` | 404/415 | 有 405 |
+| `asura-ai` | 415 | 其余已接齐 |
+| `asura-caffeine` | 415 | 本轮已清零 |
+
+**本轮顺手清掉的第一个**：`asura-caffeine` 补 `HttpMediaTypeNotSupportedException` → 415
+（`unsupported-media-type`），`GlobalExceptionHandlerTest` 7 → 8，单测 42 → 43，
+行 188/188、分支 32/32、方法 72/72 全 100%；真端口 8178 实测
+`curl -X POST /api/users -H 'Content-Type: text/plain'` 由 **500** 变 **415** 且形状是 `{error,status,details}`。
+baseline 里删掉 `asura-caffeine` 一行，严格模式仍然绿。
+另补 `HttpErrorShapeIT` 4 条（真起 `RANDOM_PORT` 验 404/405/415/400），IT 由 5 → 9 全绿——
+直接 new handler 的单测证明不了"Spring 会不会把这条异常交给我们"，这一层只能靠真端口。
+踩到 Boot 4 的测试依赖拆包：`TestRestTemplate` 在 `spring-boot-resttestclient`，它自己又要
+`RestTemplateBuilder`（`spring-boot-restclient`），两个都不在 `starter-test` 里，只加前者会在起上下文时
+报 `NoClassDefFoundError: org/springframework/boot/restclient/RestTemplateBuilder`。
+
+**两个易踩的实测细节**
+
+- 拿错方法探 415 会被 405 抢先：`POST /api/cache/users/1` 这个方法本身不支持，Spring 在解析 Content-Type
+  之前就抛 `HttpRequestMethodNotSupportedException`。要验 415 必须挑一个真的接受该方法的路径。
+- 415 的 `details` 里 `getContentType()` 带 charset（`text/plain;charset=UTF-8`），断言别写死 `text/plain`。
+
 ### 4.6.79 asura-basic：405 / 415 全被兜成 500，外加一份覆盖 yml 的残留 properties（第三轮语义审计）
 
 **怎么发现的**：`java -jar` 起在 8174，按接口表逐条 curl，每个接口都**故意用错方法**发一次、

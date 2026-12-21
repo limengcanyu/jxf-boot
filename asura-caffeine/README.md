@@ -69,6 +69,7 @@ curl -s -w " [%{http_code}]\n" -X POST localhost:8178/api/users \
 | 缓存空间没配置 | 404 | `cache-not-configured` |
 | 路径不存在 | 404 | `not-found` |
 | 方法不支持 | 405 | `method-not-allowed` |
+| Content-Type 不支持（`text/plain` 打 JSON 接口） | 415 | `unsupported-media-type` |
 | 其它任何异常 | 500 | `internal-error`（只回通用文案） |
 
 ## 4. 类与约定
@@ -128,10 +129,10 @@ org.asura.caffeine
 ## 7. 测试
 
 ```bash
-# 单元 42 条，秒级
+# 单元 43 条，秒级
 mvn -B -pl asura-caffeine -am test
 
-# 集成 5 条（注解式缓存必须走真代理）
+# 集成 9 条：5 条注解式缓存（必须走真代理）+ 4 条 HTTP 错误形状（必须真起端口）
 mvn -B -pl asura-caffeine verify -Pintegration
 ```
 
@@ -143,12 +144,13 @@ mvn -B -pl asura-caffeine verify -Pintegration
 | `UserCacheServiceTest` | 6 | 二次命中、并发单飞（8 线程只回源 1 次）、驱逐后重载、`put` 直写不回源、`clear` 全清、回源被中断仍返回数据且归还中断标记 |
 | `CacheMonitorControllerTest` | 4 | 零请求 hitRate 是 0 不是 100、一问一中是 50%、四个空间都在、非 `CaffeineCache` 实现被跳过 |
 | `BizDataControllerTest` | 13 | 200/404 两种查询、手动缓存往返、清空已知/未知空间、`@CachePut` 建新用户、`DELETE` 返回 204 并清缓存条目；缺 `userId` 是 400 不是 500、空白名/越界年龄/非法手机号被拒且不写缓存、路径与请求体 `userId` 不一致是 400、坏 JSON 与路径变量类型错是 400、未知路径 404 与方法不支持 405 的形状 |
-| `GlobalExceptionHandlerTest` | 7 | 字段错误拼成 `字段: 原因`、只有全局错误时的兜底文案、类型不匹配带参数名、缺查询参数、未知路径不拼出双斜杠、405 不被 ServletException 父子关系抬成 500、兜底 500 只回通用文案 |
+| `GlobalExceptionHandlerTest` | 8 | 字段错误拼成 `字段: 原因`、只有全局错误时的兜底文案、类型不匹配带参数名、缺查询参数、未知路径不拼出双斜杠、405 与 415 都不被 ServletException 父子关系抬成 500、兜底 500 只回通用文案 |
+| `HttpErrorShapeIT` | 4 | 真起端口验 404/405/415/400 的状态码与 `{error,status,details}` 形状——框架异常有没有被自己的兜底吞成 500，只有这条路测得出 |
 | `CacheAnnotationIT` | 5 | `@Cacheable` 二次不打库、`@CachePut` 覆盖、`@CacheEvict` 后重载并抛 404、**查不到时不写缓存**、商品走独立空间 |
 
 `CacheAnnotationIT` 每条用例前都清缓存 + 归零计数 + 恢复被删的用户。共享同一个 Spring 上下文时，缓存和计数都是全局状态，不重置的话断言成立与否取决于执行顺序。
 
-行覆盖 186/186 = 100%，分支 32/32，方法 71/71。补测时踩到的两个点：`CacheMonitorController` 的 `instanceof CaffeineCache` 假分支构造不出来，因为 `CaffeineCacheConfig` 只会产出 `CaffeineCache`——只能手工塞一个 `ConcurrentMapCache` 进 `SimpleCacheManager` 才走得到；回源被中断的用例不能"睡一会儿再 interrupt"（时机不可控），改成在子线程里先 `Thread.currentThread().interrupt()` 再调 `get`，`Thread.sleep` 一进就抛，`catch` 稳定命中。
+行覆盖 188/188 = 100%，分支 32/32，方法 72/72。补测时踩到的两个点：`CacheMonitorController` 的 `instanceof CaffeineCache` 假分支构造不出来，因为 `CaffeineCacheConfig` 只会产出 `CaffeineCache`——只能手工塞一个 `ConcurrentMapCache` 进 `SimpleCacheManager` 才走得到；回源被中断的用例不能"睡一会儿再 interrupt"（时机不可控），改成在子线程里先 `Thread.currentThread().interrupt()` 再调 `get`，`Thread.sleep` 一进就抛，`catch` 稳定命中。
 
 ## 8. 踩过的坑
 

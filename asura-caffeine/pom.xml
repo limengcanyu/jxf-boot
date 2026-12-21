@@ -41,6 +41,21 @@
             <artifactId>spring-boot-webmvc-test</artifactId>
             <scope>test</scope>
         </dependency>
+
+        <!-- 真起端口的 IT 用 TestRestTemplate 发请求；Boot 4 把它挪到了
+             spring-boot-resttestclient，它自己又要 RestTemplateBuilder（在 spring-boot-restclient），
+             两个都不在 starter-test 里，缺后者会在起上下文时报
+             NoClassDefFoundError: org/springframework/boot/restclient/RestTemplateBuilder -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-resttestclient</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-restclient</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
 </project>

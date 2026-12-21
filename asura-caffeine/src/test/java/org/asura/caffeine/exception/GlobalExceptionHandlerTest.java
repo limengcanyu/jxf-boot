@@ -1,6 +1,7 @@
 package org.asura.caffeine.exception;
 
 import java.lang.reflect.Method;
+import java.util.List;
 
 import org.asura.caffeine.dto.ApiErrorResponse;
 import org.asura.caffeine.dto.UserDTO;
@@ -11,6 +12,8 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.BeanPropertyBindingResult;
+import org.springframework.http.MediaType;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -104,6 +107,18 @@ class GlobalExceptionHandlerTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
         assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().error()).isEqualTo("method-not-allowed");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不支持是 415，不会被 ServletException 的父子关系抬成 500")
+    void mediaTypeNotSupported() {
+        ResponseEntity<ApiErrorResponse> response = handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException(MediaType.TEXT_PLAIN, List.of(MediaType.APPLICATION_JSON)));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(response.getBody()).isNotNull();
+        assertThat(response.getBody().error()).isEqualTo("unsupported-media-type");
+        assertThat(response.getBody().details()).contains("text/plain");
     }
 
     @Test
