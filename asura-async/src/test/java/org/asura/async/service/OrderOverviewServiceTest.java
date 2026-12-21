@@ -114,4 +114,16 @@ class OrderOverviewServiceTest {
                 .isInstanceOf(java.util.concurrent.CompletionException.class)
                 .hasMessageContaining("客户服务不可用");
     }
+
+    @Test
+    @DisplayName("降级日志只留真正原因：CompletionException 要剥掉，裸异常原样返回")
+    void rootCauseUnwrapsCompletionExceptionOnly() {
+        IllegalStateException raw = new IllegalStateException("物流超时");
+
+        assertThat(OrderOverviewService.rootCause(raw)).isSameAs(raw);
+        assertThat(OrderOverviewService.rootCause(new java.util.concurrent.CompletionException(raw))).isSameAs(raw);
+        java.util.concurrent.CompletionException nullCause = new java.util.concurrent.CompletionException(
+                (Throwable) null);
+        assertThat(OrderOverviewService.rootCause(nullCause)).isSameAs(nullCause);
+    }
 }

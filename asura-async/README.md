@@ -81,14 +81,26 @@ curl -s -X POST -H 'Content-Type: application/json' -H 'X-Tenant-Id: acme' \
 
 ### 错误响应
 
-| 场景 | 状态码 | `title` | 附加字段 |
+| 场景 | 状态码 | `title` | 附加字段 / 头 |
 | :--- | :--- | :--- | :--- |
 | 缺 `reason`、超 128 字 | 400 | 参数校验失败 | `errors` |
 | JSON 坏掉 | 400 | 请求体格式错误 | — |
-| 线程池满（队列 100 用尽） | 503 | 异步任务被拒绝 | — |
+| 未知路径 | 404 | 资源不存在 | `detail` 回显路径 |
+| 方法不支持（如 `PUT /api/orders/{no}/overview`） | 405 | 请求方法不支持 | `detail` 带方法名 |
+| `Content-Type` 不支持 | 415 | Content-Type 不支持 | `detail` 带传入类型 |
+| `Accept` 只接受 `text/plain` | 406 | 无法满足 Accept | — |
+| 线程池满（队列 100 用尽） | 503 | 异步任务被拒绝 | **`Retry-After: 1`** |
 
 503 是这套配置的核心取舍：队列**有界 + `AbortPolicy`**，池满时立刻抛 `TaskRejectedException`，
 翻译成"服务繁忙，请稍后重试"。而不是无限队列——那只是把失败从"现在"推迟到"OOM 那一刻"。
+
+**503 必须带 `Retry-After`**：只回"请稍后重试"而不说"多久"，客户端只能立刻重试，正好再打满一次队列。
+1 秒是按"队列 100 条、8 个 worker、单任务百毫秒级"估的保守值（实测 150 并发打满时队列要 1~2 秒排空）。
+
+框架抛的 404/405/406/415 由覆写的 `handleExceptionInternal` 统一译成中文。
+不覆写的话父类默认实现回的是英文原话——实测 `No static resource api/nope.`、
+`Method 'PUT' is not supported.`、`Content-Type 'text/plain;charset=UTF-8' is not supported.`、
+`Acceptable representations: [application/json, application/*+json].`，标题是 `Not Found` / `Method Not Allowed` 等等。
 
 ## 4. 容易踩的坑
 
@@ -119,14 +131,17 @@ curl -s -X POST -H 'Content-Type: application/json' -H 'X-Tenant-Id: acme' \
    还把线程钉死一秒起步。用 `allOf(...).join()`，或者 `future.get(timeout, unit)`。
 10. **日志包名写错，debug 一条都打不出来**。旧实现写的是 `logging.level.com.spring.boot=DEBUG`，
     而代码里是 `org.asura.async`，等于全程 INFO。调异步问题时先把包名和级别核对一遍。
+11. **失败记录器不能无界**。`AsyncFailureRecorder` 原来用 `CopyOnWriteArrayList` 全量累积：
+    下游全挂时失败会连续刷屏，这个"记录器"就成了比它监视的服务更早 OOM 的那一个。
+    现在只保留最近 100 条明细、另用计数器记总数（`totalFailures()`）；排查看窗口，趋势看计数。
 
 ## 5. 测试
 
 ```bash
-# 单元：34 条，行覆盖 100%，不启 Spring
+# 单元：42 条，行 176/176、分支 30/30、方法 61/61，全 100%，不启 Spring
 mvn -B -pl asura-async -am test
 
-# 集成：9 条（3 行为 + 5 HTTP + 1 降级），约 11 秒，不需要 Docker
+# 集成：10 条（3 行为 + 6 HTTP + 1 降级），约 11 秒，不需要 Docker
 mvn -B -pl asura-async -am verify -Pintegration
 ```
 
@@ -137,12 +152,12 @@ mvn -B -pl asura-async -am verify -Pintegration
 | `AsyncPropertiesTest` | 2 | `pool`/`downstream` 缺省时的默认值、配了值不被覆盖 |
 | `AsyncExecutorConfigTest` | 4 | 核心/最大线程数、有界队列、Abort 拒绝策略、keepAlive、线程名前缀、装饰器真的把租户带进池 |
 | `AsyncConfigurerConfigTest` | 2 | 返回注入的执行器；未捕获异常真的交到 `AsyncFailureRecorder` |
-| `AsyncFailureRecorderTest` | 3 | 记录内容含方法名/异常类型/消息、`snapshot` 只读、累积与清空 |
+| `AsyncFailureRecorderTest` | 5 | 记录内容含方法名/异常类型/消息、`snapshot` 只读、累积与清空、只留最近 100 条但计数全量 |
 | `AuditServiceTest` | 2 | 正常单号不抛、`FAIL` 结尾必须抛（否则 handler 收不到） |
 | `DownstreamGatewayTest` | 4 | 三个下游返回的租户与线程名、线程中断时抛错并保留中断标记 |
-| `OrderOverviewServiceTest` | 4 | 正常聚合、只降级物流、降级体保留请求线程租户、核心数据失败不降级 |
+| `OrderOverviewServiceTest` | 5 | 正常聚合、只降级物流、降级体保留请求线程租户、核心数据失败不降级、`rootCause` 三种入参 |
 | `OrderOverviewControllerTest` | 7 | 视图字段映射、`finally` 清租户、缺省租户与 skuId、审计 202、空原因 400、坏 JSON 400 |
-| `ApiExceptionHandlerTest` | 1 | 线程池满映射 503 而不是 500 |
+| `ApiExceptionHandlerTest` | 6 | 线程池满映射 503、503 带 `Retry-After`、框架 404 两种斜杠、405/415/406 中文、其它 4xx/5xx |
 | `TenantContextTest` | 4 | TTL 语义边界（见下） |
 | `AsuraAsyncApplicationTest` | 1 | 启动类 main |
 
@@ -150,8 +165,8 @@ mvn -B -pl asura-async -am verify -Pintegration
   证明 TTL 只在**建线程/提交任务的那一刻**抓快照，不是"设了就全局可见"。
 - `AsyncBehaviorIT`（3 条）：租户进到每个 worker 且线程名前缀是 `asura-async-`；
   三下游并行总耗时 < 500ms（串行需要 270ms 起步）；**`@Async void` 抛错被 recorder 接住**。
-- `AsyncApiIT`（5 条）：租户头透传到三个字段、无头时 `public` 兜底、审计 202、
-  缺 `reason` 400 并指出字段、坏 JSON 400 而不是 500。
+- `AsyncApiIT`（6 条）：租户头透传到三个字段、无头时 `public` 兜底、审计 202、
+  缺 `reason` 400 并指出字段、坏 JSON 400 而不是 500、框架 404/405/415/406 全是中文信封。
 - `AsyncDegradeIT`（1 条）：物流 500ms / 超时 100ms → 只降级物流字段，整体 < 450ms，
   且降级体保留了请求线程的租户。
 

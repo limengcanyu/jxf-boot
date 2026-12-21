@@ -67,7 +67,13 @@ public class OrderOverviewService {
                 costMillis);
     }
 
-    private Throwable rootCause(Throwable ex) {
+    /**
+     * 剥掉 {@code allOf/exceptionally} 这层 {@link CompletionException} 包装，日志里只留真正的原因。
+     *
+     * <p>包级可见是为了单测能直接打这几条边界（裸异常、包装但 cause 为 null），
+     * 不必为了覆盖一个 unwrap 去伪造一个异步失败。
+     */
+    static Throwable rootCause(Throwable ex) {
         return ex instanceof CompletionException && ex.getCause() != null ? ex.getCause() : ex;
     }
 }

@@ -6486,6 +6486,64 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.121 asura-async：503 说"稍后重试"却不说多久，失败记录器自己会 OOM（第六轮语义审计）
+
+**怎么发现的**：真机 8101 先按 README 走了一遍：三下游并行 120ms（60/90/120 取最大）、租户头透传到
+每个 worker、审计 202、缺 `reason` 400 带 `errors`，全对。往下打错误路径与过载路径：
+
+```
+GET  /api/nope                → 404 {"detail":"No static resource api/nope.","title":"Not Found"}
+PUT  /api/orders/A-1/overview → 405 {"detail":"Method 'PUT' is not supported.","title":"Method Not Allowed"}
+POST /api/orders/A-1/audit text/plain → 415 英文原话
+GET  /api/orders/A-1/overview Accept: text/plain → 406 "Acceptable representations: [...]"
+```
+
+150 并发打 overview（队列 100 + 8 worker）压出 108 个 503：
+
+```
+HTTP/1.1 503
+Content-Type: application/problem+json
+（没有 Retry-After）
+
+{"detail":"服务繁忙，请稍后重试","status":503,"title":"异步任务被拒绝"}
+```
+
+状态码和文案都对，但**没有 `Retry-After`**：告诉调用方"稍后重试"却不说"多久"，
+客户端唯一能做的就是立刻重试，正好再打满一次。另一条是读代码发现的：
+`AsyncFailureRecorder` 用 `CopyOnWriteArrayList` 全量累积，下游全挂时失败连续刷屏，
+这个"记录器"会比它监视的服务更早 OOM——它没有上限。
+
+**根因三条**
+1. `handleTaskRejected` 返回 `ProblemDetail`（`@ExceptionHandler` 的体），返回体带不了响应头，
+   于是 503 只有状态码、只有正文；而 `Retry-After` 是 503 语义里让客户端退避的唯一凭据。
+2. `handleExceptionInternal` 没覆写。404/405/406/415 走父类默认实现，`title=getReasonPhrase()`、
+   `detail=异常原文`，与业务错误的中文信封不是同一种语言。
+3. 记录器只想着"记下来"，没想"记多少"。失败是会被放大的：一次下游故障就是几百条，
+   而 `void` 异步失败往往没人看，攒着就是内存泄漏。
+
+**改动（2 主代码 + 3 测试 + 3 文档）**
+- `web/exception/ApiExceptionHandler`：`handleTaskRejected` 改为返回 `ResponseEntity<ProblemDetail>`
+  并带 `Retry-After: 1`（按队列 100 / 8 worker / 百毫秒级任务估的保守值），detail 补"建议 1 秒后重试"；
+  新增覆写 `handleExceptionInternal`（404 补前导斜杠、405/406/415 带方法名与类型，其它 4xx/5xx 兜底中文）。
+- `service/AsyncFailureRecorder`：`CopyOnWriteArrayList` → 有界 `ArrayDeque`（`MAX_RETAINED=100`）
+  + `totalFailures()` 计数器，`retain` 与 `snapshot` 都 `synchronized`；`clear()` 同时清计数。
+- `service/OrderOverviewService#rootCause`：`private` → 包级 `static`，让单测能直接打三种入参
+  （裸异常、`CompletionException` 包裹、包裹但 cause 为 null），不必为了覆盖率伪造异步失败。
+- 测试：`ApiExceptionHandlerTest` 1→6（503 带 `Retry-After`、404 两种斜杠、405/415/406 中文、其它 4xx/5xx）、
+  `AsyncFailureRecorderTest` 3→5（150 次只留 100 条且计数 150、`clear` 同时清计数）、
+  `OrderOverviewServiceTest` 4→5（`rootCause` 三态）、`AsyncApiIT` 5→6（框架 404/405/415/406 中文断言）。
+- 文档：`asura-async/README.md`（错误表补 4 行 + 503 的 `Retry-After` 段 + 坑 11 有界记录器 +
+  测试口径 42/10/176）、`MODULE_REVIEW.md`、`TESTING.md`；`scripts/framework-titles-baseline.txt` 删本模块。
+
+**口径**：单元 34→**42**、集成 9→**10**，行 **176/176 = 100%**、分支 **30/30 = 100%**、
+方法 61/61、类 24/24。本模块不碰数据库/MQ，跑完无容器残留。
+
+**判定标准补充**：**过载路径要按"客户端拿到 503 之后能做什么"来验，不是"回了 503 就算对"**。
+这次的六条缺陷分属两类：四类是语言（`title` 英文），两类是"过载时的可操作性"——
+503 不带 `Retry-After`，客户端只能忙等重试；失败记录器无界，故障越严重它越危险。
+所以凡是"降级/限流/拒绝"的响应，都要问三件事：状态码对不对、有没有告诉对方**多久之后**再试、
+这个失败本身会不会被记录下来又反过来压垮服务。三者缺一，过载保护就只是一句口号。
+
 ### 4.6.120 asura-arthas：`19.99` 被静默截成 19，错误体一半中文一半英文（第六轮语义审计）
 
 **怎么发现的**：第六轮从 `check-framework-titles.sh` 的 baseline 里挑第一家（arthas），先按 README 打真机 8091：
