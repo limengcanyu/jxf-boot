@@ -71,9 +71,19 @@ curl -s -X POST localhost:8100/api/orders/place \
 | 库存不足 | 409 | 库存不足 | `skuId` / `required` / `available` |
 | 支付超限 | 409 | 支付被拒 | `amount` / `singleLimit` |
 | 商品不存在、未知优惠券 | 400 | 下单失败 | — |
-| 缺字段、字段越界 | 400 | 参数校验失败 | `errors` |
+| 缺字段、字段越界 | 400 | 参数校验失败 | `errors`（字段名 -> 文案） |
 | JSON 坏掉 | 400 | 请求体格式错误 | — |
+| 字段类型不匹配（`"quantity":"abc"`） | 400 | 请求体格式错误 | `field` = `quantity` |
+| 未知字段（把 `vip` 写成 `isVip`） | 400 | 请求体格式错误 | `field` = `isVip` |
+| 路径不存在 | 404 | 接口不存在 | `detail` 带请求路径 |
+| 方法不对 | 405 | 请求方法不支持 | 保留 `Allow` 头，`detail` 列出可用方法 |
+| `Content-Type` 不对 | 415 | 不支持的请求类型 | `detail` 列出可用类型 |
+| `Accept` 不对 | 406 | 不支持的响应类型 | 响应 `Content-Type` 固定 `application/problem+json` |
 | 组件自己崩了 | 500 | 流程执行失败 | — |
+
+框架自己抛的 4xx 走 `handleExceptionInternal` 统一翻中文——Spring 默认会把
+`Method 'GET' is not supported.`、`No static resource api/nope.` 这类英文原话直接塞进 `detail`，
+前端还得自己翻译；这个示例里全部换掉，但保留「哪个方法不支持、支持哪些类型」这类可操作信息。
 
 ### 规则文件
 
@@ -109,7 +119,7 @@ curl -s -X POST localhost:8100/api/orders/place \
    直接报 `Cannot map null into type boolean`，而它被包装成"请求体无法解析"，指向 JSON 而不是"缺字段"。
    请求体一律用包装类型 + `@NotNull`（本模块改造前就是这样踩的）。
 7. **`@ExceptionHandler(Exception.class)` 兜底会把框架的 400 变成 500**。只翻译自己的异常，
-   框架异常交给 `ResponseEntityExceptionHandler`。
+   框架异常交给 `ResponseEntityExceptionHandler`；框架那批 4xx 的英文文案在 `handleExceptionInternal` 里改。
 8. **规则文件名后缀 `.el.xml` 决定解析方式**。写成 `flow.xml` 会被当成普通 XML（组件式）解析，
    EL 表达式直接报错。改 `liteflow.rule-source` 时一定要带对后缀。
 9. **`print-execution-log` 默认开着**，每跑一条链刷一串控制台日志。示例里关掉，改用自己的结构化日志。
@@ -121,14 +131,21 @@ curl -s -X POST localhost:8100/api/orders/place \
     ①旁路节点（`notify`）自己 try-catch，只记 `context.markBypassFailed(...)`，不抛；
     ②`StockComponent.rollback()` 里看到 `context.isPaid()` 就拒绝回滚并 `log.error`——这道闸兜住"以后有人往链尾加节点又忘了吞异常"。
     真正接入短信/推送时，旁路失败要落重试表或 MQ，不能只打日志。`demo.notify.fail=true` 可以复现这条路径（`NotifyFailureIT`）。
+12. **Jackson 默认静默忽略未知字段**，这是比 500 更难查的坑：客户端把 `vip` 写成 `isVip`，
+   服务端照常 200、VIP 用户按原价成单，日志里没有任何异常。本模块把
+   `spring.jackson.deserialization.fail-on-unknown-properties` 打开，让拼错字段直接 400 并点名。
+   对外接口一旦发布过，就要权衡"加字段的向前兼容"，那时只能靠契约测试而不是这条开关。
+13. **`getMostSpecificCause()` 才是 Jackson 的异常**。`HttpMessageNotReadableException` 包装层没有
+   `getPath()`，直接从它身上取字段路径永远是空的；要先把 cause 剥出来，
+   再拼 `items[0].qty` 这种路径给前端。
 
 ## 5. 测试
 
 ```bash
-# 单元：72 条，不启 Spring、不需要 Docker，行覆盖 328/328 = 100%，分支 42/42
+# 单元：81 条，不启 Spring、不需要 Docker，行覆盖 377/377 = 100%，分支 74/74
 mvn -B -pl asura-liteflow -am test -Dtest='!*IT'
 
-# 集成：12 条（6 条链路行为 + 5 条 HTTP + 1 条旁路失败），约 10 秒，不需要 Docker
+# 集成：18 条（6 条链路行为 + 11 条 HTTP + 1 条旁路失败），约 10 秒，不需要 Docker
 mvn -B -pl asura-liteflow -am test -Dtest='*IT'
 ```
 
@@ -148,7 +165,7 @@ mvn -B -pl asura-liteflow -am test -Dtest='*IT'
 | `NotificationGatewayTest` | 2 | 正常发送不抛；`demo.notify.fail=true` 时抛出去交给调用方降级 |
 | `OrderFlowServiceTest` | 6 | 成功组装结果；上下文必须作为第三个参数传给引擎；业务异常原样抛（不抹成 500）；非业务异常包成 500 并保留 cause；无 cause 也不 NPE |
 | `OrderFlowControllerTest` | 3 | 200 契约、vip/券码透传、库存不足异常向上抛 |
-| `ApiExceptionHandlerTest` | 5 | 409 带 skuId/限额；4xx 标题「下单失败」、5xx「流程执行失败」；校验错误按字段去重；坏 JSON 400 |
+| `ApiExceptionHandlerTest` | 14 | 409 带 skuId/限额；4xx 标题「下单失败」、5xx「流程执行失败」；校验错误按字段去重；坏 JSON 400；类型不匹配给出 `field`；未知字段点名 `isVip`；404/405/415/406 中文化且保留 `Allow`、强制 problem+json；嵌套数组路径 `items[0].qty` |
 | `InMemoryStockRepositoryTest` | 6 | 扣减要么全成要么不成；扣到 0 允许、再扣失败；restore/reset |
 | `StockServiceTest` / `PaymentGatewayTest` | 5 + 3 | 不存在商品 vs 库存不足的状态码区别；数量 0/负数直接拒（否则库存会被加回去）；刚好等于限额放行（`>` 不是 `>=`） |
 | `OrderContextTest` / `CouponTest` / `StockItemTest` / 两个 DTO / `PaymentPropertiesTest` / 启动类 | 6 + 3 + 1 + 1 + 1 + 2 + 1 | 折扣累加且应付不为负、轨迹是快照、券码大小写不敏感、`vip` 为 null 当 false、限额兜底 5000 |
@@ -160,8 +177,9 @@ mvn -B -pl asura-liteflow -am test -Dtest='*IT'
 
 - `OrderFlowIT`（6 条）：普通下单的节点顺序与金额、VIP 分支不打券、券满门槛才生效、
   库存不足不扣成负数、**支付被拒后库存回到 3 且下一单仍能扣**、商品不存在在 `validate` 就拦下。
-- `OrderApiIT`（5 条）：200 契约、库存不足 409 带 `available`、支付被拒 409 带 `singleLimit`、
-  缺字段 400 指向字段、坏 JSON 400 而不是 500。
+- `OrderApiIT`（11 条）：200 契约、库存不足 409 带 `available`、支付被拒 409 带 `singleLimit`、
+  缺字段 400 指向字段、坏 JSON 400 而不是 500；未知字段 400 点名 `isVip`、类型不匹配带 `field`、
+  框架 404/405/415/406 四条出口标题全中文。
 - `NotifyFailureIT`（1 条，`demo.notify.fail=true`）：通知网关必挂时下单照样成功、库存保持已扣、`notify` 节点有留痕
   （证明是"降级"而不是"被跳过"）。
 

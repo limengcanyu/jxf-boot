@@ -6486,6 +6486,70 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.124 asura-liteflow：字段拼错成 `isVip` 静默按原价成单，404/405/415/406 四条出口还是英文（第六轮语义审计）
+
+**怎么发现的**：真机 8100 先打业务，再打错误路径，最后打拼写。
+
+```
+SKU-1 x4 + SAVE50      → 200  original 400.00 / discount 50.00 / payable 350.00
+SKU-3 x1               → 409  {"title":"库存不足","skuId":"SKU-3","required":1,"available":0}
+SKU-2 x2               → 409  {"title":"支付被拒","amount":7998.00,"singleLimit":5000}
+SKU-9 / 券 NOPE        → 400  {"title":"下单失败","detail":"商品不存在：SKU-9" / "未知优惠券：NOPE"}
+skuId="" qty=0         → 400  errors{skuId,quantity} 全中文
+body `{bad`            → 400  {"title":"请求体格式错误"}
+GET  /api/nope         → 404  {"title":"Not Found","detail":"No static resource api/nope."}   ← 英文
+GET  /api/orders/place → 405  {"title":"Method Not Allowed","detail":"Method 'GET' is not supported."}
+POST text/plain        → 415  {"title":"Unsupported Media Type","detail":"Content-Type 'text/plain;...' ..."}
+Accept: application/xml→ 406  {"title":"Not Acceptable","detail":"Acceptable representations: [...]"}
+```
+
+业务侧（409/400/校验/坏 JSON）已经全中文、形状正确，所以第一眼看只差"框架四条出口还是英文"。
+继续往下打才发现更要紧的一条：
+
+```
+POST {"skuId":"SKU-1","quantity":2,"vipFlag":true}  → 200  payable 200.00，executedNodes 里是 coupon 不是 vipDiscount
+POST {"skuId":"SKU-1","quantity":2,"isVip":true}    → 200  payable 200.00（原价）
+POST {"skuId":"SKU-1","quantity":2,"vip":true}      → 200  payable 180.00，executedNodes 含 vipDiscount
+```
+
+请求体字段名是 `vip`。写成 `vipFlag`/`isVip` 时 Jackson 默认 `FAIL_ON_UNKNOWN_PROPERTIES=false`，
+未知字段被静默丢弃，`vip` 落成 null、`vipFlag()` 返回 false，链走进 `coupon` 分支——
+**VIP 用户 200 成单，按原价多付 10%，日志里连一条 WARN 都没有**。这类"参数拼错但 200"比 500 危险得多：
+前端按自己的命名习惯传参、联调时看见 200 就认为通过，上线后在钱上出错。
+
+并发那侧反而是干净的：SKU-1 剩 1 件时 20 并发各买 1 件，最终库存 0、成功订单数等于可用件数，
+`InMemoryStockRepository.deduct` 的 `synchronized` 是真的原子，没有超卖。
+
+**根因三条**
+1. `spring.jackson.deserialization.fail-on-unknown-properties` 没开（默认静默忽略）；请求体只有四个字段，
+   没有任何一层能发现"客户端传了一个服务端不认识的字段"。
+2. `handleExceptionInternal` 没覆写，框架 404/405/415/406 的 `title` 与 `detail` 直接是 Spring 英文原话。
+3. `handleHttpMessageNotReadable` 只给了一句通用文案，`getMostSpecificCause()` 剥出来的
+   `DatabindException.getPath()` 完全没用上——类型不匹配（`"quantity":"abc"`）时前端只知道"解析失败"，
+   不知道是哪个字段。
+
+**改动（2 主代码 + 2 测试 + 3 文档）**
+- `resources/application.yml`：`spring.jackson.deserialization.fail-on-unknown-properties: true`。
+- `web/exception/ApiExceptionHandler`：覆写 `handleExceptionInternal`（404「接口不存在：/path」、
+  405「请求方法不支持」并列可用方法且保留 `Allow`、415 列可用 `Content-Type`、406 列可用 `Accept`
+  并强制 `application/problem+json`、其余 4xx/5xx 兜底「请求不合法」/「服务内部错误」）；
+  `handleHttpMessageNotReadable` 改为按 `getMostSpecificCause()` 剥到 Jackson 异常，
+  未知字段点名（「请求体包含未知字段：isVip，请检查字段拼写」），类型不匹配给出
+  `field`（`items[0].qty` 这种路径）；`fieldPathOf` / `readableDetail` 做成包级 static 便于直接断言。
+- 测试：`ApiExceptionHandlerTest` 5→**14**（七条框架出口、类型不匹配、未知字段、嵌套数组路径、根引用留空）、
+  `OrderApiIT` 5→**11**（未知字段 400 点名 `isVip`、类型不匹配带 `field`、404/405/415/406 中文标题）。
+- 文档：`asura-liteflow/README.md`（错误响应表补 6 行 + 框架出口说明、坑 7 改写、新增坑 12/13、
+  测试口径 81/18）、`MODULE_REVIEW.md`、`TESTING.md`；`scripts/framework-titles-baseline.txt` 删本模块（剩 2 家）。
+
+**口径**：单元 72→**81**、集成 12→**18**，行 **377/377**、分支 **74/74**、方法 112/112、类 30/30，
+全部 100%。本模块无数据库、无 MQ，IT 不需要 Docker；跑完仍按固定步骤清
+`label=org.testcontainers=true` 容器并复查为 0。
+
+**判定标准补充**：**"能跑"不等于"传对了"**。这一轮前四个模块的缺陷都出在响应侧（状态码、文案、形状），
+这个模块第一次出在请求侧——服务端对不认识的字段保持沉默，等于把客户端拼写错误吞成了业务默认值。
+验收 HTTP 契约时除了打"正确参数、错误参数"，还要打"**拼错参数名**"，看它是 400 还是 200；
+凡是 200 的，都要问一句这个字段被静默丢弃后会落到哪个默认值，那个默认值是否安全。
+
 ### 4.6.123 asura-database-samples：同一个超长姓名，jdbc 回 409、r2dbc 回 500（第六轮语义审计）
 
 **怎么发现的**：真机 8112 逐个 profile 打四套实现。业务侧全一致：`GET /api/engine` 报当前实现、
