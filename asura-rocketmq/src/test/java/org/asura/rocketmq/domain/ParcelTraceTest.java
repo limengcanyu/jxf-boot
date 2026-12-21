@@ -82,4 +82,25 @@ class ParcelTraceTest {
         assertThat(trace(6, TraceStatus.EXCEPTION).isAlerting()).isTrue();
         assertThat(trace(6, TraceStatus.EXCEPTION).isTerminal()).isFalse();
     }
+
+    @Test
+    @DisplayName("运单号与地点为 null 时也拒绝（不是只拦空白串）")
+    void shouldRejectNullWaybillAndLocation() {
+        assertThatThrownBy(() -> new ParcelTrace(null, 1, TraceStatus.PICKED_UP, "南阳", 1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("运单号不能为空");
+        assertThatThrownBy(() -> new ParcelTrace("WB-1", 1, TraceStatus.PICKED_UP, null, 1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("轨迹地点不能为空");
+    }
+
+    @Test
+    @DisplayName("终态判断收在枚举上：只有 DELIVERED 是终态")
+    void terminalOnlyForDelivered() {
+        assertThat(TraceStatus.DELIVERED.isTerminal()).isTrue();
+        assertThat(TraceStatus.PICKED_UP.isTerminal()).isFalse();
+        assertThat(TraceStatus.IN_TRANSIT.isTerminal()).isFalse();
+        assertThat(TraceStatus.OUT_FOR_DELIVERY.isTerminal()).isFalse();
+        assertThat(TraceStatus.EXCEPTION.isTerminal()).isFalse();
+    }
 }

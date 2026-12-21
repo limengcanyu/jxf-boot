@@ -5,6 +5,7 @@ public record ParcelStatsResponse(
         int acceptedTraces,
         int skippedDuplicates,
         int skippedOutOfOrder,
+        int rejectedAfterTerminal,
         int alerts,
         int reminders,
         int publishedMessages) {

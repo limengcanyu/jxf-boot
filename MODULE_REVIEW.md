@@ -6486,6 +6486,81 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.117 asura-rocketmq：状态倒退没人拦，重投会算两次故障（第五轮语义审计）
+
+**怎么发现的**：第五轮按 README 的 7 条 curl 打真机（8125，真实 NameServer + Broker 两个容器）。
+先看的是"顺不顺"：同一运单全部落 `queueId=3`、`queueOffset` 递增、重复序号被忽略、
+延迟消息约 10 秒后到（实测 `delayMs≈10086`）、四个查询接口形状都对。
+
+顺着 README 那句"**已签收不会再被后到的『派送中』覆盖**"往下打，就不对了：
+
+```
+POST /api/parcels/WB-T1/traces {"sequence":1,"status":"DELIVERED"}     → 202
+POST /api/parcels/WB-T1/traces {"sequence":2,"status":"IN_TRANSIT"}    → 202
+
+GET /api/parcels/WB-T1
+→ {"count":2,"latestStatus":"IN_TRANSIT", ...}        ← 签收之后又被"退回重派"，状态倒退
+```
+
+`ParcelTrace.isTerminal()` 这个方法**写好了、也有测试，但全仓没有一处生产代码调用它**
+（`grep isTerminal src/main` 零命中，只有测试引用）。
+
+**四条缺陷 / 根因**
+
+1. **终态之后还能追加**。`TraceProjection.apply` 只比 `sequence`：相等算重复、更小算乱序、
+   更大就追加，不问"这单是不是已经签收了"。而 `MessageListenerOrderly` 只保证顺序，
+   保证不了"业务上不该再来"。状态倒退比丢一条轨迹更难查——面单显示"派送中"，
+   实际包裹已经在客户手上，客服按这个答客户。
+2. **告警收件箱不幂等**。`AlertInbox.record` 直接 `alerts.add(...)`。`ParcelAlertListener` 消费失败
+   返回 `RECONSUME_LATER`，broker 重投时 **msgId 不变**，同一条告警会二次入箱；运维屏幕上两条一样的
+   故障、按条数统计的看板算成两次。判重依据要分两层：收件箱按 `msgId`（同一条消息重投），
+   时间线按 `sequence`（同一条业务事件重复提交），两者不能互换。
+3. **提醒接口不看终态**。`POST /api/parcels/WB-9/reminders` 带 `{"status":"DELIVERED"}` 返回 202，
+   收件箱真出现 `REMINDER / WB-9 / "DELIVERED @不该能发 (#1)"`；给已经签收的运单发滞留提醒也同样 202。
+   提醒是"给还没到的包裹发"的动作，对已签收的包裹发出去，等于给客服派了一个不存在的工单。
+4. **`RocketMqConfigTest` 的结论取决于本机有没有 broker**。两条用例直接 `new DefaultMQPushConsumer().start()`
+   并断言"必须抛异常"：本机没 broker 时绿，起了 broker 就红。这类测试比没有还坏——它把环境状态
+   伪装成代码正确性，也让 `RocketMqConfig` 里 `start()` 之后的日志行长期无法覆盖。
+
+**改动（7 主代码 + 11 测试 + 3 文档）**
+
+- `domain/TraceStatus`：新增 `isTerminal()`（目前等价于 `DELIVERED`）。判定收在枚举上——
+  投影层、接口层都要问同一个问题，各写一遍 `== DELIVERED` 早晚漏改。
+- `domain/ParcelTrace.isTerminal()`：改为委托 `status.isTerminal()`。
+- `service/TraceProjection`：`apply` 在"序号更大"之后加终态判断，拒绝并计入新计数器
+  `rejectedAfterTerminal`；`clear()` 一并重置。四类结果现在是互斥的：相等→重复、更小→乱序、
+  更大且已终态→终态拒绝、其余→接收。
+- `service/AlertInbox`：加 `seenMsgIds`（`ConcurrentHashMap.newKeySet`），`record` 改为返回 `boolean`，
+  同 msgId 第二次返回 false 且不入箱；`clear()` 连 msgId 一起清。**只按 msgId 去重，不按内容**——
+  业务方两次真实提交的同样内容应各记一条。
+- `web/ParcelController`：`scheduleReminder` 先拒"提醒自带终态"（`提醒不能携带终态轨迹，实际 DELIVERED`），
+  再拒"运单已签收"（`运单已签收，不需要滞留提醒：WB-T1`）；`stats()` 多透一个计数。
+- `web/dto/ParcelStatsResponse`：`skippedOutOfOrder` 之后加 `rejectedAfterTerminal`。
+  `/api/stats` 现在是 7 个字段：`acceptedTraces / skippedDuplicates / skippedOutOfOrder /
+  rejectedAfterTerminal / alerts / reminders / publishedMessages`。
+- `config/RocketMqConfig`：把 `new DefaultMQPushConsumer(group)` 抽成包级工厂
+  `createConsumer(String group)`，两个 `@Bean` 只调它。测试用匿名子类 override 工厂、断言
+  `setNamesrvAddr` / `subscribe(topic, expr)` / `registerMessageListener` / `start()` 都被调到——
+  结论与环境无关；另留一条 `defaultFactoryCreatesRealConsumer` 防止生产路径被改成返回 null。
+- 测试：`RocketMqConfigTest` 3→4（重写为 mock 装配，删掉两条环境依赖用例）、`TraceProjectionTest` 7→10、
+  `AlertInboxTest` 4→7、`ParcelControllerTest` 10→13、`ResponseMappingTest`（stats 7 字段）、
+  `ParcelTimelineTest` / `ParcelTraceTest`（null 与终态枚举委托）、`RocketMqPropertiesTest` 6→7（null 也被拒）、
+  `ApiExceptionHandlerTest` 13→15（非枚举 `targetType`、嵌套 `path` 取最内层字段）、
+  `AsuraRocketmqApplicationTest`（新增，main 委托给 `SpringApplication.run`）、
+  `TraceOrderingIT`（8 条轨迹的 DELIVERED 只放最后一条——原来 6/7/8 连发三条签收，被新的终态拒绝挡住）。
+- 文档：`asura-rocketmq/README.md`（统计字段、终态语义、提醒前置条件、测试口径、坑）、
+  `MODULE_REVIEW.md`、`TESTING.md`。
+
+**口径**：单元 108→**126**、集成 **17/17**，行 **359/359 = 100%**、分支 **100/100 = 100%**、
+方法 110/110、类 30/30。IT 跑完按约定清 `label=org.testcontainers=true` 容器，用户的
+`asura-mysql`、`yichen-*` 一个没动。
+
+**判定标准补充**：**终态要能从枚举上问出来，并且必须有人问**。一个 `isTerminal()` 只活在测试里，
+等于没写——它不报错、不掉覆盖率（测试调用了），但生产路径照旧让状态倒退。规则：凡是"这之后再改就没意义"
+的状态，判定方法放枚举、调用方放在**写入路径**（投影/聚合）与**动作前置校验**两处，读取路径不再重复判断。
+配套的一条：**幂等键按失败模式选**——消息系统的重投看 `msgId`，业务重复提交看业务序号，两者混用会
+"要么漏判、要么把两次真实操作吞成一次"。
+
 ### 4.6.116 asura-schedule：任务已经停了，接口还在报"下次触发时间"（第五轮语义审计）
 
 **怎么发现的**：第五轮按 README 的 7 条 curl 打真机（8102，Quartz JDBC JobStore + 真实 MySQL

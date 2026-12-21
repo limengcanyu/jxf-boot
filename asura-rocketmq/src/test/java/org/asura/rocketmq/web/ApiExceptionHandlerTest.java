@@ -29,6 +29,7 @@ import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.asura.rocketmq.web.dto.TraceRecordRequest;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.exc.InvalidFormatException;
 
 /**
@@ -249,5 +250,46 @@ class ApiExceptionHandlerTest {
         return java.util.Arrays.stream(TraceStatus.values())
                 .map(Enum::name)
                 .collect(java.util.stream.Collectors.joining(", "));
+    }
+
+    @Test
+    @DisplayName("目标类型不是枚举时走通用文案：不硬编「只接受」")
+    void nonEnumTargetTypeFallsBackToGeneric() {
+        InvalidFormatException invalid = mock(InvalidFormatException.class);
+        org.mockito.Mockito.<Class<?>>when(invalid.getTargetType()).thenReturn(String.class);
+
+        HttpMessageNotReadableException wrapped = mock(HttpMessageNotReadableException.class);
+        when(wrapped.getMostSpecificCause()).thenReturn(invalid);
+
+        ProblemDetail detail = handler.onUnreadable(wrapped);
+
+        assertThat(detail.getTitle()).isEqualTo("请求体不合法");
+        assertThat(detail.getDetail()).doesNotContain("只接受");
+    }
+
+    @Test
+    @DisplayName("嵌套路径取最后一个非空属性名：报的是 status 而不是外层 traces")
+    void nestedPathTakesInnermostField() {
+        InvalidFormatException invalid = mock(InvalidFormatException.class);
+        org.mockito.Mockito.<Class<?>>when(invalid.getTargetType()).thenReturn(TraceStatus.class);
+        when(invalid.getValue()).thenReturn("BOGUS");
+        // 引用要先建好再 stub getPath：在 thenReturn 的参数里再调 when(...) 是嵌套 stubbing，
+        // Mockito 会以 UnfinishedStubbing 失败
+        JacksonException.Reference outer = reference("traces");
+        JacksonException.Reference indexOnly = reference(null);
+        JacksonException.Reference blankName = reference("   ");
+        JacksonException.Reference inner = reference("status");
+        when(invalid.getPath()).thenReturn(List.of(outer, indexOnly, blankName, inner));
+
+        HttpMessageNotReadableException wrapped = mock(HttpMessageNotReadableException.class);
+        when(wrapped.getMostSpecificCause()).thenReturn(invalid);
+
+        assertThat(handler.onUnreadable(wrapped).getDetail()).startsWith("参数 status 的取值不合法");
+    }
+
+    private static JacksonException.Reference reference(String propertyName) {
+        JacksonException.Reference reference = mock(JacksonException.Reference.class);
+        when(reference.getPropertyName()).thenReturn(propertyName);
+        return reference;
     }
 }

@@ -42,7 +42,7 @@ public record ParcelTrace(
 
     /** 是否为终态：签收后不应再有新轨迹。 */
     public boolean isTerminal() {
-        return status == TraceStatus.DELIVERED;
+        return status.isTerminal();
     }
 
     /** 是否属于需要告警的轨迹（异常件走 ALERT 标签单独投递）。 */

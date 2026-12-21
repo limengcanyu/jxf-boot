@@ -108,13 +108,13 @@ class ResponseMappingTest {
     }
 
     @Test
-    @DisplayName("ParcelStatsResponse：六个字段按位置构造，顺序错了不会编译报错，靠这里锁住")
+    @DisplayName("ParcelStatsResponse：七个字段按位置构造，顺序错了不会编译报错，靠这里锁住")
     void parcelStats() {
-        ParcelStatsResponse stats = new ParcelStatsResponse(1, 2, 3, 4, 5, 6);
+        ParcelStatsResponse stats = new ParcelStatsResponse(1, 2, 3, 4, 5, 6, 7);
 
         assertThat(List.of(stats.acceptedTraces(), stats.skippedDuplicates(), stats.skippedOutOfOrder(),
-                stats.alerts(), stats.reminders(), stats.publishedMessages()))
-                .containsExactly(1, 2, 3, 4, 5, 6);
+                stats.rejectedAfterTerminal(), stats.alerts(), stats.reminders(), stats.publishedMessages()))
+                .containsExactly(1, 2, 3, 4, 5, 6, 7);
     }
 
     @Test

@@ -247,16 +247,25 @@
   只能读注解值（注意 `subscriptionType()` 返回的是数组）；⑤**发送语义用 mock 的 `SendMessageBuilder` 钉**——
   topic 来自配置、schema 必须是 JSON 而非 BYTES、消息 key 是订单号，三条都属于"发出去没报错、
   下游收不到或收错"的静默故障。
-- `asura-rocketmq`：已整改完成（第四轮补错误信封），108 条纯单元（行覆盖 324/335 = 96.72%，
-  剩 8 行是消费者启动成功后的日志与返回、只有真 broker 才走得到，另 3 行是 `main`）+ 17 条 `*IT`；可作为"双容器 + 固定端口"
-  与"**用 mock 的 producer/consumer 钉住发送语义**"的参考样例。
-  （`apache/rocketmq:5.3.1`，容器基类在 `asura-test` 的 `AbstractRocketMqIntegrationTest`）。
-  三个值得复用的手法：①**broker 用 `FixedHostPortGenericContainer` 固定 10911**——`brokerIP1` 写的是
-  `127.0.0.1`，宿主端口必须真映射到容器 10911；用 `withCreateContainerCmdModifier` 里 `new HostConfig()`
-  覆盖会丢掉 Testcontainers 的网络配置，容器能起但不在自建网络里，症状是发送报 `No route info for this topic`
-  （不是连接失败，很容易误判成 topic 没建）；②**启动前用 `mqadmin updateTopic` 预建 topic**，
-  否则消费者启动时拉不到路由，要等一个 rebalance 周期（约 20 秒）才开始消费，每个用例凭空慢半分钟；
-  ③**延迟消息的断言要"先断不出现、再等到出现"**，只断言最终出现无法区分"延迟生效"和"根本没延迟"。
+- `asura-rocketmq`：已整改完成（第五轮语义审计），126 条纯单元（行覆盖 359/359 = 100%、分支 100/100、
+  方法 110/110、类 30/30）+ 17 条 `*IT`；可作为"双容器 + 固定端口"与"**用 mock 的 producer/consumer
+  钉住发送语义**"的参考样例。（`apache/rocketmq:5.3.1`，容器基类在 `asura-test` 的
+  `AbstractRocketMqIntegrationTest`）。五个值得复用的手法：①**broker 用 `FixedHostPortGenericContainer`
+  固定 10911**——`brokerIP1` 写的是 `127.0.0.1`，宿主端口必须真映射到容器 10911；用
+  `withCreateContainerCmdModifier` 里 `new HostConfig()` 覆盖会丢掉 Testcontainers 的网络配置，
+  容器能起但不在自建网络里，症状是发送报 `No route info for this topic`（不是连接失败，很容易误判成
+  topic 没建）；②**启动前用 `mqadmin updateTopic` 预建 topic**，否则消费者启动时拉不到路由，
+  要等一个 rebalance 周期（约 20 秒）才开始消费，每个用例凭空慢半分钟；③**延迟消息的断言要
+  "先断不出现、再等到出现"**，只断言最终出现无法区分"延迟生效"和"根本没延迟"；④**消费者装配用
+  包级工厂 + 匿名子类**：原来两条用例直接 `new DefaultMQPushConsumer().start()` 并断言"必须抛异常"，
+  结论取决于本机有没有起 broker（没 broker 时绿、有 broker 时红），改成 override `createConsumer`
+  返回 mock、断言 `setNamesrvAddr` / `subscribe` / `registerMessageListener` / `start` 全被调到，
+  既与环境无关，也把 `start()` 之后的日志行带进了覆盖；⑤**两个幂等键分开钉**：时间线按 `sequence`
+  （`shouldRejectTraceAfterTerminal`、`duplicateAfterTerminalCountsAsDuplicateOnly`），
+  告警收件箱按 `msgId`（`shouldIgnoreRedeliveredMsgId` 与 `shouldKeepDifferentMsgIdsOfSameWaybill`
+  成对存在，防止"去重过头把两次真实故障吞成一次"）。
+  另外记一条环境约束：**应用和 IT 不能同时跑**，两者同 consumer group，集群消费会把消息分给另一个实例，
+  IT 端表现为"等 30 秒也没消费到"，看着像代码坏了（本轮在 8125 上实测时就踩到了）。
   关键用例是 `shouldConsumeInOrderAndPinToSameQueue`（同运单 8 条的 queueId 集合大小为 1，且序号
   `containsExactly(1..8)`）与 `shouldDeliverReminderOnlyAfterDelay`（发出后立即不可见，
   且 `deliveryDelayMillis >= 9s`）。

@@ -31,6 +31,10 @@ class TraceProjectionTest {
         return new ParcelTrace(waybillNo, sequence, TraceStatus.IN_TRANSIT, "南阳", 1_700_000_000_000L + sequence);
     }
 
+    private static ParcelTrace trace(String waybillNo, int sequence, TraceStatus status) {
+        return new ParcelTrace(waybillNo, sequence, status, "南阳", 1_700_000_000_000L + sequence);
+    }
+
     @Test
     @DisplayName("首条轨迹建立时间线")
     void shouldAcceptFirstTrace() {
@@ -131,5 +135,50 @@ class TraceProjectionTest {
         assertThat(projection.find("WB-1")).isEmpty();
         assertThat(projection.acceptedCount()).isZero();
         assertThat(projection.skippedDuplicateCount()).isZero();
+    }
+
+    /**
+     * 签收之后再上报的轨迹必须丢掉。
+     *
+     * <p>不拦的表现是 {@code latestStatus} 从 DELIVERED 被后来的 IN_TRANSIT 覆盖回去——
+     * 面单状态倒退，客服看到的"已签收"又变回"运输中"，而 {@code ParcelTrace#isTerminal()}
+     * 与 README 里那句"签收后不应再有新轨迹"都成了一句没人执行的约定。</p>
+     */
+    @Test
+    @DisplayName("已签收的时间线不再接受新轨迹，计入 rejectedAfterTerminal")
+    void shouldRejectTraceAfterTerminal() {
+        projection.apply(trace("WB-1", 1, TraceStatus.PICKED_UP));
+        projection.apply(trace("WB-1", 2, TraceStatus.DELIVERED));
+
+        assertThat(projection.apply(trace("WB-1", 3, TraceStatus.IN_TRANSIT))).isFalse();
+
+        assertThat(projection.find("WB-1").orElseThrow().latestStatus()).isEqualTo(TraceStatus.DELIVERED);
+        assertThat(projection.find("WB-1").orElseThrow().size()).isEqualTo(2);
+        assertThat(projection.rejectedAfterTerminalCount()).isEqualTo(1);
+        assertThat(projection.skippedDuplicateCount()).isEqualTo(1);
+        // 终态拒绝不算乱序：两者要分开计数，否则"上游状态机在倒退"和"生产端乱序"混成一个数
+        assertThat(projection.skippedOutOfOrderCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("终态之后同序号的重复仍只算重复，不重复计入终态拒绝")
+    void duplicateAfterTerminalCountsAsDuplicateOnly() {
+        projection.apply(trace("WB-1", 1, TraceStatus.DELIVERED));
+
+        assertThat(projection.apply(trace("WB-1", 1, TraceStatus.DELIVERED))).isFalse();
+
+        assertThat(projection.skippedDuplicateCount()).isEqualTo(1);
+        assertThat(projection.rejectedAfterTerminalCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("clear 同时重置终态拒绝计数")
+    void shouldResetTerminalRejectionOnClear() {
+        projection.apply(trace("WB-1", 1, TraceStatus.DELIVERED));
+        projection.apply(trace("WB-1", 2, TraceStatus.IN_TRANSIT));
+
+        projection.clear();
+
+        assertThat(projection.rejectedAfterTerminalCount()).isZero();
     }
 }
