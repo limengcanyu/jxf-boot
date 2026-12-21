@@ -700,7 +700,10 @@
   首跑直接红（注册后第一次检查要等 10s），加 `Wait.until(40s)` 才稳 —— 这类断言必须带等待。
   踩坑：Consul 1.20 的 `/v1/agent/services`、`/v1/agent/checks`、`/v1/health/service` **都不回显**
   检查的 `HTTP` 与 `DeregisterCriticalServiceAfter`，所以"检查打哪、超时多久"只能在单测里读 yml 断言。
-- `asura-disruptor`：已整改完成（第三轮，1.3.0），30 条单元（行覆盖 115/115 = 100%，分支 19/19 = 100%）+ 5 条集成（无容器，`RANDOM_PORT` 起真 Tomcat）。
+- `asura-disruptor`：已整改完成（第三轮 1.3.0 起步、第四轮补错误信封），37 条单元（行 135/135、分支 33/33、方法 48/48、类 17/17 全 100%）+ 9 条集成（无容器，`RANDOM_PORT` 起真 Tomcat）。
+  第四轮补的是错误出口：`{error,message}` 只管了 429/400 三条，框架 404/405/415 落到 Spring 默认
+  `{timestamp,status,error,path}`（`error` 是英文），406 干脆是空 body。现在六类出口同一套信封，
+  406 返 `byte[]` 让协商不再失败。
   第三轮盯的是**环里对象复用的"放手"**：事件字段由 translator 每条覆盖，但没覆盖之前每个槽一直持着上一条
   `payload`——1024 槽 × 1MB 就是最多 1GB 常驻，消费完 full GC 也不回收（实测不清 206MB / 清了 5MB）。
   修法是在 `onEvent` 的 `finally` 里 `setPayload(null)`，不能 `reset()`：异常日志要靠 id/type 定位坏消息。
@@ -945,8 +948,10 @@
   ⑦**中断类用例不要"睡一会儿再 interrupt"**。时机不可控，快慢机上时中时不中；改成子线程里先
   `Thread.currentThread().interrupt()` 再调被测方法，`Thread.sleep` 一进入就抛，`catch` 稳定命中，
   再断言"数据照常返回且 `isInterrupted()` 仍为 true"。
-- `asura-disruptor`：已整改完成，`MessageProcessingTest`(3) + `DisruptorConfigTest`(3) +
-  `DisruptorPipelineTest`(3) + `DisruptorControllerTest`(4) 单元，共 13 条。
+- `asura-disruptor`：已整改完成（37 条单元 + 9 条集成），错误出口这半边另有 `GlobalExceptionHandlerTest`(7)
+  与 `DisruptorEndpointsIT` 新增的四条真 Tomcat 断言（404 断"没有 `timestamp`/`path`"、406 断"body 不为空"）。
+  下面这些是第三轮的口径，`MessageProcessingTest`(3) + `DisruptorConfigTest`(3) +
+  `DisruptorPipelineTest`(3) + `DisruptorControllerTest`(7) 单元，共 16 条。
   可作**"并发/时序类测试怎么写才不 flaky"**的参考样例：
   ①**别对"第几次被拒"做假设**。原用例是"buffer 4、发 4 条、第 5 条必被拒"，它隐含"消费者一个字都没取走"
   这个前提——消费者可能在两次 publish 之间取走第一条、让一个槽提前释放，慢机器上就偶发失败。

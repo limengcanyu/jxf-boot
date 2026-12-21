@@ -6486,6 +6486,51 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.92 asura-disruptor：只管了 429/400，"没拦 Exception"被当成"只管 400"（第四轮语义审计）
+
+**怎么发现的**：baseline 里的下一家。它的 `GlobalExceptionHandler` 注释写得很明确——"不拦 `Exception`，
+真正的服务端错误该继续是 500"——这个判断是对的；但**只接了三条例外**（429/400/请求体不可读），
+框架抛的 404/405/415/406 没人接。注释里的"不拦 Exception"被顺手理解成了"其他都不用管"。
+
+**改前实测（端口 8179，纯进程内，无外部依赖）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/disruptor/stats` | 200 `{"processed":0,...}` | 不变 |
+| 2 | `GET /api/nope` | 404 `{"timestamp":"…","status":404,"error":"Not Found","path":"/api/nope"}` | 404 `{"error":"not-found","message":"资源不存在：/api/nope"}` |
+| 3 | `DELETE /api/disruptor/stats` | 405 `{"timestamp":"…","status":405,"error":"Method Not Allowed","path":"…"}` | 405 `{"error":"method-not-allowed","message":"请求方法不支持：DELETE，该路径支持：[GET]"}` |
+| 4 | `POST /api/disruptor/messages` + `Content-Type: text/plain` | 415 `{"timestamp":"…","error":"Unsupported Media Type",…}` | 415 `{"error":"unsupported-media-type","message":"Content-Type 不支持：text/plain;charset=UTF-8，该路径支持：[application/json, application/*+json]"}` |
+| 5 | `GET /api/disruptor/stats` + `Accept: text/plain` | 406 **空 body** | 406 `{"error":"not-acceptable","message":"Accept 无法满足：该路径只提供 [application/json, application/*+json]"}` |
+| 6 | `POST` 带 `{"type":null}` | 400 `{"error":"bad-request","message":"type 不能为空"}` | 不变（本来就对） |
+| 7 | `POST` 带正常 body | 202 `{"id":1,"status":"accepted"}` | 不变 |
+
+**两类缺陷**
+
+1. **一套 API 两套形状**：业务错是 `{error,message}`，框架错是 `{timestamp,status,error,path}`。
+   按前者写的错误处理在 404 上会拿到 `error:"Not Found"`——键一样但语义完全不同（一个是稳定的机器码，
+   一个是英文人话），比"键不一样"更难发现。
+2. **406 是空 body**：错误响应本身也要内容协商，客户端只收 `text/plain` 时一层层失败，
+   最后连错误都写不出去。调用方只看到 406 与空白。
+
+**改动（1 主代码 + 1 测试 + 2 测试扩写 + 3 文档）**
+
+- `exception/GlobalExceptionHandler`：加 `@Order(HIGHEST_PRECEDENCE)`；新增
+  `NoResourceFoundException`（404，`getResourcePath()` 归一化前导斜杠）、
+  `HttpRequestMethodNotSupportedException`（405，列出该路径支持的方法）、
+  `HttpMediaTypeNotSupportedException`（415，点名收到的类型与接受哪些）、
+  `HttpMediaTypeNotAcceptableException`（406，返回 `byte[]` 保住 body）。
+  原有 429/400/请求体不可读三条不动。
+- 新建 `exception/GlobalExceptionHandlerTest`（7 条）：六条出口 + 三处"拿不到信息"的边界
+  （`getResourcePath()` 为 null/空白、支持方法列表 null 与空集、406 的两种构造）。
+- `DisruptorEndpointsIT` 5 → 9：真 Tomcat 上断 404/405/415/406，其中 404 额外断
+  "没有 `timestamp`/`path`"、406 断"body 不为空"。单测钉形状、IT 钉"真实端口也走这条出口"，两者不能互相替代。
+- 单测 30 → 37，行 135/135、分支 33/33、方法 48/48、类 17/17 全 100%；IT 9 条绿。
+- `scripts/error-envelope-baseline.txt` 删掉 `asura-disruptor`（棘轮剩 16 家）。
+
+**一条判定标准补充**：看到 handler 注释写"不拦 `Exception`"就要顺着问一句"那框架 4xx 谁接"。
+"不拦宽泛异常"和"不管框架异常"是两个决定，前者有道理，后者是漏。判定方法就一条：
+`curl` 一个不存在的路径、一个错动词、一个错 `Content-Type`、一个错 `Accept`，看形状与别的错误是否一致。
+
 ### 4.6.91 asura-schedule：业务错误是中文 ProblemDetail，框架错误是英文 Not Found（第四轮语义审计）
 
 **怎么发现的**：baseline 里的下一家，也是第一家带真库（Quartz `QRTZ_*` 11 张表）的模块。

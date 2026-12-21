@@ -8,7 +8,6 @@
 #      AsyncExceptionHandler 这类只处理单一业务异常），登记在这里避免每次都被当成新缺口。
 asura-code-executor
 asura-custom-starter-test
-asura-disruptor
 asura-elasticsearch
 asura-fastexcel
 asura-guava

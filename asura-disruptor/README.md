@@ -59,6 +59,26 @@ curl -s localhost:8179/api/disruptor/stats
 
 **`remainingCapacity` 是瞬时值**，下一次消费就会变。判满只有发布时 `tryPublishEvent` 的返回值说了算，不能拿这个数去"预判能不能发"。
 
+### 错误响应
+
+所有错误都是同一套 `{"error","message"}`——包括框架层抛的 404/405/406/415：
+
+| 场景 | 状态码 | `error` | `message` 示例 |
+| :--- | :--- | :--- | :--- |
+| 环满（`tryPublishEvent` 返回 false） | 429 | `buffer-full` | `Disruptor 缓冲区已满，拒绝消息 type=order` |
+| `type` 为空/空白 | 400 | `bad-request` | `type 不能为空` |
+| 请求体缺失、JSON 语法错 | 400 | `bad-request` | `请求体缺失或不是合法的 JSON` |
+| 路径不存在 | 404 | `not-found` | `资源不存在：/api/nope` |
+| 动词不对 | 405 | `method-not-allowed` | `请求方法不支持：DELETE，该路径支持：[GET]` |
+| `Content-Type` 不对 | 415 | `unsupported-media-type` | `Content-Type 不支持：text/plain;charset=UTF-8，该路径支持：[application/json, application/*+json]` |
+| `Accept` 满足不了 | 406 | `not-acceptable` | `Accept 无法满足：该路径只提供 [application/json, application/*+json]` |
+
+改之前后四条不是这套形状：它们落到 Spring 默认响应 `{"timestamp","status","error","path"}`，
+`error` 是英文 `Not Found` / `Unsupported Media Type`；406 更彻底——**body 是空的**，
+因为错误响应本身也要走内容协商，客户端不收 JSON 就一层层失败。`GlobalExceptionHandler`
+逐条接住这四类，并加 `@Order(HIGHEST_PRECEDENCE)`（Boot 自带的 `ProblemDetailsExceptionHandler`
+也处理它们，优先级不定就时中时不中）；406 返回 `byte[]`，字节数组能被任何媒体类型写出，body 一定有内容。
+
 ## 4. 类与约定
 
 ```
@@ -116,11 +136,11 @@ org.asura.disruptor
 ## 7. 测试
 
 ```bash
-mvn -pl asura-disruptor -am test                       # 30 条单元
-mvn -pl asura-disruptor -am verify -Pintegration       # + 5 条集成
+mvn -pl asura-disruptor -am test                       # 37 条单元
+mvn -pl asura-disruptor -am verify -Pintegration       # + 9 条集成
 ```
 
-行覆盖 **115/115 = 100%**，分支 **19/19 = 100%**（`verify -Pcoverage`）。
+行覆盖 **135/135 = 100%**、分支 **33/33 = 100%**、方法 **48/48**、类 **17/17**（`verify -Pcoverage`）。
 
 单元（自己起 Disruptor 线程，不依赖外部环境，所以不是 `*IT`）：
 
@@ -133,12 +153,13 @@ mvn -pl asura-disruptor -am verify -Pintegration       # + 5 条集成
 | `MessageProcessingTest` | 3 | 事件复用与 reset、正常消费计数、失败计数 |
 | `LoggingExceptionHandlerTest` | 3 | 消费/启动/停止三处异常都只记录不重抛，日志里带 sequence/id/type |
 | `MessageEventHandlerTest` | 4 | logger 调到 TRACE 时打逐条日志、调到 INFO 时一条不打、**消费后释放 `payload` 引用**（失败路径也释放，但保留 id/type 给异常日志） |
+| `GlobalExceptionHandlerTest` | 7 | 六条框架/业务出口的形状与文案；重点是"拿不到信息"的边界（`getResourcePath()` 为 null/空白、支持方法列表为 null/空集、406 的两条构造） |
 
 集成（真 Tomcat，随机端口）：
 
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `DisruptorEndpointsIT` | 5 | 202 后 stats 才追上（消费是异步的）、缺/空 `type` 都 400、**8 线程并发发 200 条不丢且 id 不重复**、`type=fail` 之后链路继续、容量字段取自环 |
+| `DisruptorEndpointsIT` | 9 | 202 后 stats 才追上（消费是异步的）、缺/空 `type` 都 400、**8 线程并发发 200 条不丢且 id 不重复**、`type=fail` 之后链路继续、容量字段取自环、**404/405/415/406 都是同一套信封**（404 还断"没有 `timestamp`/`path`"、406 断"body 不是空的"） |
 
 为什么要 `DisruptorEndpointsIT`：`ProducerType` 配成 `SINGLE` 时单线程发布一切正常，
 `DisruptorControllerTest` 那种一条一条打的走法照样绿，只有多请求线程同时写环才会暴露序号冲突——
@@ -159,6 +180,11 @@ mvn -pl asura-disruptor -am verify -Pintegration       # + 5 条集成
 **429 不应该从 `RejectedExecutionException` 硬 catch 出来。** 这个 JDK 异常在线程池、`TaskExecutor`、`CompletableFuture` 各处都会出现，`catch` 的边界会越写越宽。换成领域异常 + 统一 handler，语义边界收在自己手里。
 
 **空 `type` 原来能进环。** 消费端只能看到一条无类型消息，统计里既不算成功也不算失败。现在入口就 400。
+
+**"没拦 `Exception`"不等于"只管 400"。** 404/405/415 是框架抛的，没人接就落到 Spring 默认响应
+`{timestamp,status,error,path}`——和这里的 `{error,message}` 两套形状，`error` 还是英文。
+406 更隐蔽：它是**空 body**，因为错误响应自己也要内容协商，客户端不收 JSON 就一层层失败。
+四类都要逐条显式接住，406 并且要返回 `byte[]`。
 
 **测试的时序假设要拆掉。** "环满 → 第 5 条必被拒"依赖"消费者一个字都没取走"，这个前提在慢机器上不成立。改成循环发到被拒为止，只断言发生了拒绝。
 
