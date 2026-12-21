@@ -6486,6 +6486,52 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.91 asura-schedule：业务错误是中文 ProblemDetail，框架错误是英文 Not Found（第四轮语义审计）
+
+**怎么发现的**：baseline 里的下一家，也是第一家带真库（Quartz `QRTZ_*` 11 张表）的模块。
+它的 handler 注释写着"框架异常交给 `ResponseEntityExceptionHandler`"——**但它并没有继承这个类**。
+所以框架异常实际是 Boot 自带的 `ProblemDetailsExceptionHandler` 接的（yml 里开着
+`spring.mvc.problemdetails.enabled=true`），形状碰巧一样，标题却是英文。注释与代码不符，是这轮的入口。
+
+**改前实测（端口 8102，探针 MySQL 8.4 容器，用完即删）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/jobs/nope` | 404 `{"title":"任务不存在","detail":"任务未注册：nope"}` | 不变（业务异常本来就对） |
+| 2 | `GET /api/nope` | 404 `{"title":"Not Found","detail":"No static resource api/nope."}` | 404 `{"title":"资源不存在","detail":"资源不存在：/api/nope"}` |
+| 3 | `DELETE /api/jobs` | 405 `{"title":"Method Not Allowed","detail":"Method 'DELETE' is not supported."}` | 405 `{"title":"请求方法不支持","detail":"请求方法不支持：DELETE，该路径支持：GET"}` |
+| 4 | `GET /api/settlements?status=bogus` | 400 `{"title":"Bad Request","detail":"Failed to convert 'status' with value: 'bogus'"}` | 400 `{"title":"参数取值不合法","detail":"参数 status 的取值不合法：bogus，只接受：PENDING, DONE, FAILED, DEAD","parameter":"status","rejectedValue":"bogus"}` |
+| 5 | `GET /api/jobs` 带 `Accept: text/plain` | 406 `{"title":"Not Acceptable","detail":"Acceptable representations: [application/json, application/*+json]."}` | 406 `{"title":"无法满足 Accept","detail":"Accept 无法满足：该路径只提供 [application/json, application/*+json]"}` |
+| 6 | 正常 `/api/jobs`、`/api/settlements` | 200 | 不变 |
+
+**两类缺陷**
+
+1. **语言分裂**：业务错误中文、框架错误英文。前端按 `title` 做映射就得维护两份词表；
+   而且 `No static resource api/nope.` 把"静态资源处理器"这个内部实现暴露给了调用方。
+2. **400 没有可执行信息**：`Failed to convert 'status' with value: 'bogus'` 说了"错在哪"，没说"该填什么"。
+   枚举参数恰恰是最容易列出合法取值的场景，列出来调用方就不用翻文档。
+
+**改动（1 主代码 + 2 测试 + 4 文档）**
+
+- `web/exception/ApiExceptionHandler`：改为 `extends ResponseEntityExceptionHandler`（让注释成真），
+  补 `@Order(HIGHEST_PRECEDENCE)`；覆写 `handleNoResourceFoundException` /
+  `handleHttpRequestMethodNotSupported` / `handleHttpMediaTypeNotSupported` /
+  `handleHttpMediaTypeNotAcceptable` 四条，标题中文化；新增 `MethodArgumentTypeMismatchException` →
+  400，枚举类型把常量列出来（非枚举只说期望类型，类型未知写"期望的类型未知"），并把
+  `parameter` / `rejectedValue` 作为扩展字段放进 `ProblemDetail`。
+  业务 404/409 保持原样——那两条本来就对，改它们只会制造回归。
+- `ApiExceptionHandlerTest` 2 → 9：四条覆写出口的成功路径 + 三条"信息拿不到"的边界
+  （`getResourcePath()` null/空白、支持方法为 null/空集、单 String 构造的 415/406）+ 枚举与非枚举取值不合法。
+  覆写方法是 `protected`，测试与主代码同包，直接 `new ApiExceptionHandler()` 调，不必起容器。
+- `ScheduleApiIT` 5 → 8：业务 404 补 `detail` 断言；新增框架 404（含"标题不是英文 `Not Found`"的反向断言）、
+  405 与支持方法、400 枚举列出合法取值。真起 Spring + Testcontainers `mysql:8.4`。
+- 单测 86 → 94，行 384/384、分支 118/118、方法 105/105、类 26/26 全 100%；IT 15 条绿。
+- `scripts/error-envelope-baseline.txt` 删掉 `asura-schedule`（棘轮剩 17 家）。
+
+**一条值得记下来的坑**：继承 `ResponseEntityExceptionHandler` 只解决"框架异常有没有统一的形状"，
+不解决"文案是不是我们的"。Boot 自带的那个 advice 也继承同一个父类，除非逐条覆写并加 `@Order`
+把归属定下来，否则一半英文一半中文的状态会一直"看起来能用"。
+
 ### 4.6.90 asura-completablefuture：覆盖率 100%，但 `abc` 只换来一句英文 Bad Request（第四轮语义审计）
 
 **怎么发现的**：baseline 里的下一家。它单测 30 条、行 138/138、分支 24/24 全 100%，`AggregationApiIT`

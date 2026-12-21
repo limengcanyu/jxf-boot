@@ -103,10 +103,23 @@ curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，�
 
 ### 错误响应
 
-| 场景 | 状态码 | `title` |
-| :--- | :--- | :--- |
-| 任务名不存在 | 404 | 任务不存在 |
-| 任务在、但没挂 cron 触发器时暂停/恢复 | 409 | 任务未挂 cron 触发器 |
+全部是 RFC 9457 `ProblemDetail`，`title` 与 `detail` 都是中文、`error` 不会是英文原因短语：
+
+| 场景 | 状态码 | `title` | `detail` |
+| :--- | :--- | :--- | :--- |
+| 任务名不存在 | 404 | 任务不存在 | `任务未注册：nope` |
+| 任务在、但没挂 cron 触发器时暂停/恢复 | 409 | 任务未挂 cron 触发器 | `任务未挂 cron 触发器：settlementJob` |
+| 路径不存在 | 404 | 资源不存在 | `资源不存在：/api/nope` |
+| 动词不对 | 405 | 请求方法不支持 | `请求方法不支持：DELETE，该路径支持：GET` |
+| 枚举/类型参数取值不合法 | 400 | 参数取值不合法 | `参数 status 的取值不合法：bogus，只接受：PENDING, DONE, FAILED, DEAD`（另有 `parameter`、`rejectedValue` 两个字段） |
+| `Accept` 满足不了 | 406 | 无法满足 Accept | `Accept 无法满足：该路径只提供 [application/json, application/*+json]` |
+| `Content-Type` 不接受 | 415 | Content-Type 不支持 | 收到的类型 + 接受哪几种（本模块没有带请求体的接口，真端口打不出来，由单测钉形状） |
+
+`ApiExceptionHandler` 继承 `ResponseEntityExceptionHandler`，并逐条覆写后四种框架异常的标题与 detail。
+不覆写时这些错误由 Boot 自带的 `ProblemDetailsExceptionHandler` 处理：形状相同但标题是英文
+`Not Found` / `Bad Request`，detail 还会把 `No static resource api/nope.` 这种内部说法端出去——
+同一份 API 一半中文一半英文，前端按 `title` 判断就得维护两套。类上加了
+`@Order(HIGHEST_PRECEDENCE)`，否则两个 advice 同时认领这几条异常，优先级不定就时中时不中。
 
 ## 4. 容易踩的坑
 
@@ -162,10 +175,10 @@ curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，�
 ## 5. 测试
 
 ```bash
-# 单元：86 条，不启 Spring、不连库
+# 单元：94 条，不启 Spring、不连库
 mvn -B -pl asura-schedule -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：12 条（3 存储 + 3 执行行为 + 5 HTTP + 1 cron 自动触发）
+# 集成：15 条（3 存储 + 3 执行行为 + 8 HTTP + 1 cron 自动触发）
 # 真起 Spring、真连 Testcontainers 的 mysql:8.4、真建 QRTZ_* 表
 mvn -B -pl asura-schedule -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
@@ -179,10 +192,11 @@ mvn -B -pl asura-schedule -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fal
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-单元测试 86 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
+单元测试 94 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
 多实例同时注册的 `ObjectAlreadyExistsException`、cron 变更重排 / 未变不动 / 非 CronTrigger 不碰、
 `auto-register=false` 摘残留触发器、任务在但没挂触发器时 409）、
-`Job` 成功与失败两条路径、四个 DTO 转换、两个 Controller 的 HTTP 契约、`ScheduleProperties` 默认值与启动注册器。
+`Job` 成功与失败两条路径、四个 DTO 转换、两个 Controller 的 HTTP 契约、`ScheduleProperties` 默认值与启动注册器、
+`ApiExceptionHandler` 九条出口（业务 404/409；框架 404/405/406/415；参数取值不合法，含"信息拿不到"的边界）。
 `SettlementServiceTest`（10 条）：坏数据不影响同批其它记录、失败累计到上限转 DEAD 且不再被捞起、
 `batch-size` 生效、全部结算完后返回空批次、线程中断保留标志、reset 恢复种子、统计值非法拒绝、
 下游抛非业务异常时逐条记失败不打断整批、失败状态也落不了库时只跳过该条、单轮条数为负直接拒绝。
@@ -193,8 +207,11 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
   `auto-register=false` 时只建任务不挂触发器、`SettlementJob` 上确实有 `@DisallowConcurrentExecution`。
 - `ScheduleJobIT`（3 条）：`runOnce` 真的执行（线程名来自 `asura-schedule_Worker`）、
   **连续触发两次的 `maxConcurrent` 恒为 1**（删掉注解立刻变 2）、暂停后触发被拒、恢复后能跑。
-- `ScheduleApiIT`（5 条）：状态字段齐全、`run-once` 202 后状态里出现执行记录、未知任务 404、
+- `ScheduleApiIT`（8 条）：状态字段齐全、`run-once` 202 后状态里出现执行记录、
+  业务 404（`任务不存在`）、框架 404（`资源不存在`，且 detail 不含 `No static resource`）、
+  405（`请求方法不支持` + 支持哪些方法）、400 枚举取值不合法（列出 `PENDING, DONE, FAILED, DEAD`）、
   暂停/恢复改变 `triggerState`、按状态过滤结算单。
+  错误响应一律断 `title` 与 `detail` 的具体中文，不只断状态码——只断状态码时英文标题也能绿灯。
 - `ScheduleTriggerIT`（1 条）：cron 每 1 秒真触发，不做任何手动干预。这条防的是"注册了任务但触发器没生效"——
   其它用手动触发的测试完全看不出来。
 

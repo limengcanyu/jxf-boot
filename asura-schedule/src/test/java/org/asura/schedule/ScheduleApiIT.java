@@ -18,6 +18,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.time.Duration;
 import java.util.Set;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -87,7 +88,41 @@ class ScheduleApiIT extends AbstractScheduleIT {
     void unknownJobReturnsNotFound() throws Exception {
         mockMvc.perform(get("/api/jobs/{jobName}", "noSuchJob"))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.title").value("任务不存在"));
+                .andExpect(jsonPath("$.title").value("任务不存在"))
+                .andExpect(jsonPath("$.detail").value("任务未注册：noSuchJob"));
+    }
+
+    @Test
+    @DisplayName("路径不存在：404 + 中文标题，detail 不带 No static resource 这种内部说法")
+    void unknownPathIsNotFoundWithChineseTitle() throws Exception {
+        mockMvc.perform(get("/api/nope"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.title").value("资源不存在"))
+                .andExpect(jsonPath("$.detail").value("资源不存在：/api/nope"))
+                // Boot 自带的处理给的是英文标题与 No static resource ...，出现即说明被它接走了
+                .andExpect(jsonPath("$.title").value(org.hamcrest.Matchers.not("Not Found")));
+    }
+
+    @Test
+    @DisplayName("动词不对：405 + 中文标题，detail 说明支持哪些方法")
+    void wrongMethodIsMethodNotAllowedWithChineseTitle() throws Exception {
+        mockMvc.perform(delete("/api/jobs"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.title").value("请求方法不支持"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.allOf(
+                        org.hamcrest.Matchers.containsString("DELETE"),
+                        org.hamcrest.Matchers.containsString("GET"))));
+    }
+
+    @Test
+    @DisplayName("枚举参数取值不合法：400 且列出合法取值，不是 Failed to convert")
+    void invalidEnumListsAllowedValues() throws Exception {
+        mockMvc.perform(get("/api/settlements").param("status", "bogus"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("参数取值不合法"))
+                .andExpect(jsonPath("$.detail").value(
+                        "参数 status 的取值不合法：bogus，只接受：PENDING, DONE, FAILED, DEAD"))
+                .andExpect(jsonPath("$.parameter").value("status"));
     }
 
     @Test

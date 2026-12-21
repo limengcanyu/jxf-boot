@@ -21,6 +21,5 @@ asura-pulsar
 asura-redis-reactive
 asura-resilience
 asura-rocketmq
-asura-schedule
 asura-shardingsphere
 asura-webflux
