@@ -115,14 +115,34 @@ POST /api/jobs/numberPipelineJob/launch → executionId=1 COMPLETED，summary.tx
 POST /api/jobs/cleanupJob/launch      → executionId=2 COMPLETED，a.tmp 消失、三个产物文件还在
 GET  /api/jobs/importPersonJob/executions → 1 条（executionId=0）
 GET  /api/jobs/executions/0           → 200，字段与列表一致
-POST /api/jobs/nope/launch            → 404 {"detail":"job 不存在：nope"}
+POST /api/jobs/nope/launch            → 404 {"title":"资源不存在","detail":"job 不存在：nope"}
 POST runId=bad id!                    → 400，body 里带 {"runId":"runId 只能是字母、数字、下划线、短横线，长度 1~64"}
-GET  /api/jobs/executions/99          → 404
+GET  /api/jobs/executions/99          → 404 {"title":"资源不存在","detail":"执行记录不存在：99"}
 ```
 
-上面的 `executionId` 是 HSQLDB 时代的读数（`BATCH_*_SEQ` 初值 0，所以从 0 起）。
-换到 MySQL 后（`schema-mysql.sql` 的 `*_SEQ` 也是从 0 起，取号语句 `ID = ID + 1`）同样从 **0** 开始，
-客户端别把 0 当"未执行"。真机上跑一次就能确认当前值。
+### 错误出口一律中文
+
+`title` 曾经直接取 `HttpStatus.getReasonPhrase()`，于是中文 `detail` 配英文 `title`（`Not Found` / `Conflict`）；
+框架自己抛的 404/405/415/406 连 `detail` 都是英文原话。现在三类出口（`ApiException` 家族、字段校验、框架 4xx）统一：
+
+```
+POST 同 runId 再启动                → 409 {"title":"请求冲突","detail":"job 无法启动：importPersonJob，同参数（runId=x）的运行已完成，如需重跑请换一个 runId"}
+POST /api/jobs/nope/launch          → 404 {"title":"资源不存在","detail":"job 不存在：nope"}
+GET  /api/nope                      → 404 {"title":"资源不存在","detail":"资源不存在：/api/nope"}
+DELETE /api/jobs                    → 405 {"title":"请求方法不支持","detail":"请求方法不支持：DELETE"}
+POST 带 text/plain                  → 415 {"title":"Content-Type 不支持","detail":"Content-Type 不支持：text/plain;charset=UTF-8"}
+Accept: application/xml             → 406 {"title":"无法满足 Accept","detail":"Accept 无法满足：该路径只提供 application/json"}
+GET  /api/jobs/executions/abc       → 400 {"title":"请求参数不合法","detail":"参数 executionId 的值 [abc] 类型不合法"}
+POST body `{bad`                    → 400 {"title":"请求体格式错误","detail":"请求体无法解析，请检查 JSON 格式与字段类型"}
+POST runId="a b"                    → 400 {"title":"参数校验失败","detail":"请求参数校验失败","runId":"..."}
+```
+
+409 的 `detail` 尤其要注意：Spring Batch 拒绝启动时给的是一句英文（`A job instance already exists and is complete
+for identifying parameters={JobParameter{name='runId', ...}}. If you want to run this job again, change the
+parameters.`），直接拼进 `detail` 就是"中文前缀 + 英文正文 + 框架内部对象的 `toString`"。现在按异常类型翻译成四种中文原因
+（已完成 / 仍在跑 / 不可重启 / 参数不合规），四种都对调用方有下一步可做。
+
+上面的 `executionId` 从 **0** 起：`BATCH_*_SEQ` 的初值是 0，取号语句是 `ID = ID + 1`。客户端别把 0 当"未执行"。
 
 ## 5. 三种形态各自的关键写法
 
@@ -185,23 +205,30 @@ step 结束时不提升，这个键就随着 step 上下文一起没了。
     子方法偏要调一个会抛受检异常的方法。前者能覆盖（传 null DataSource 就会走到），后者走不到——
     父类的 `DataSource must not be null` 断言在它之前就失败了。这类行如实记在测试节的覆盖率说明里，
     比造一个假数据源去"点亮"它诚实。
+16. **受检异常翻译成 HTTP 时，别把框架原话当 `detail` 拼进去**。`JobService` 原来把
+    `exception.getMessage()` 直接交给 `JobLaunchConflictException`，409 的 `detail` 就成了
+    "job 无法启动：importPersonJob，A job instance already exists and is complete for identifying
+    parameters={JobParameter{name='runId', value=audit-1, ...}}. If you want to run this job again, change
+    the parameters."——中文前缀 + 英文正文 + 框架内部对象的 `toString`。异常类型本来就能区分原因
+    （已完成 / 仍在跑 / 不可重启 / 参数不合规），按类型写四种中文，每种都告诉调用方下一步做什么。
+    判据：`detail` 里不出现 `identifying parameters`、`JobParameter{` 这类内部痕迹。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（54 条，不启 Spring、不建库）
+# 单元测试（65 条，不启 Spring、不建库）
 mvn -pl asura-batch -am test
 #   PersonTest 5 / PersonItemProcessorTest 3 / PersonSkipListenerTest 1
 #   GenerateNumbersTaskletTest 2 / ScaleNumbersTaskletTest 3 / SummarizeTaskletTest 3
 #   WorkDirCleanupTaskletTest 2 / JobServiceTest 6 / JobControllerTest 4 / LaunchCommandTest 4
-#   JobExecutionResponseTest 6 / ApiExceptionHandlerTest 4 / ApiExceptionTest 3
+#   JobExecutionResponseTest 6 / ApiExceptionHandlerTest 15 / ApiExceptionTest 3
 #   BatchPropertiesTest 4 / BatchRepositoryConfigurationTest 2
 
-# 集成测试（17 条，真起上下文、真跑 job、真发 HTTP）
+# 集成测试（23 条，真起上下文、真跑 job、真发 HTTP）
 mvn -pl asura-batch -am verify -Pcoverage,integration
-#   PersonImportJobIT 4 / PersonImportSkipIT 1 / PipelineJobIT 1 / JobApiIT 11
+#   PersonImportJobIT 4 / PersonImportSkipIT 1 / PipelineJobIT 1 / JobApiIT 17
 #
-# 合并口径（单测 + IT）：行 332/334 = 99.4%，分支 62/62 = 100%
+# 合并口径（单测 + IT）：行 386/388 = 99.5%，分支 105/105 = 100%，方法 98/98，类 27/27
 # 那 2 行是 BatchJobExplorerFactoryBean 里的 catch——父类的 DataSource 断言在它之前就失败，
 # 这个 catch 永远进不去。它是"父方法没声明 throws、子方法又要调一个抛受检异常的方法"逼出来的，
 # 别为了覆盖率去伪造一个"能过断言又创建不出 DAO"的 DataSource，那种测试只会自证。

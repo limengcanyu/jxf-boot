@@ -181,8 +181,9 @@
   同轮把错误出口统一成中文：覆写 `handleExceptionInternal`（404/405/406/415）与 `handleHttpMessageNotReadable`
   （JSON 语法/字段类型），断言要落到 `title` 是中文、而不只是状态码对；406 还要断言
   `Content-Type: application/problem+json` 且 body 非空——不显式设类型就是空 406。
-- `asura-batch`：已整改完成（第二轮，1.3.0），15 个单元类 54 条 + 4 个 IT 类 17 条（IT 跑在 Testcontainers MySQL 上），
-  合并口径行覆盖 **332/334 = 99.4%**、分支 **62/62 = 100%**；剩下 2 行是 `BatchJobExplorerFactoryBean` 里
+- `asura-batch`：已整改完成（第二轮 1.3.0 修语义，第六轮 4.6.122 修错误出口），15 个单元类 65 条 + 4 个 IT 类 23 条
+  （IT 跑在 Testcontainers MySQL 上），合并口径行覆盖 **386/388 = 99.5%**、分支 **105/105 = 100%**、
+  方法 98/98、类 27/27；剩下 2 行是 `BatchJobExplorerFactoryBean` 里
   "父方法没声明 throws、子方法又要调抛受检异常的方法"逼出来的 catch，父类的 `DataSource` 断言在它之前就失败，
   永远进不去——这类行如实记录，不为了让数字变 100% 去伪造一个假数据源。可作为"批处理"的参考样例：
   tasklet 单测用 `ChunkContexts.forStep(...)` 造一个 `StepExecution` 就够（tasklet 只认 `ExecutionContext`），不起 Spring；
@@ -207,6 +208,13 @@
   ⑥`SummarizeTasklet` 的 `count` 与 `total` 口径必须一致，否则文件里一个空白行就能让两个数字互相矛盾；
   ⑦`BatchProperties` 用 record 紧凑构造器把 `chunk-size<1`、负的 `skip-limit`/`generate-count` 挡在绑定阶段
   （`chunk(0)` 会在启动上下文时抛，报错点离配置文件很远）。
+  第三轮（4.6.122）补的是"错误出口"这一类：⑧**catch 住框架异常再包业务异常时，`detail` 不能直接拼
+  `exception.getMessage()`**。`JobService` 原来这么做，409 就回了"中文前缀 + A job instance already exists
+  ... identifying parameters={JobParameter{name='runId', ...}}"，连框架内部对象的 `toString` 都漏了出去；
+  按异常类型写四种中文原因，`JobApiIT` 断言 `detail` 不含 `identifying parameters` / `JobParameter{`。
+  ⑨框架出口（404/405/406/415、路径变量类型不对、坏 JSON）要真发 HTTP 断言，不要只单测 handler：
+  `handleExceptionInternal` 只有在真实 dispatch 里才会被 `handleTypeMismatch` 等父类方法转调，
+  单测直接调它是自证。
 
 - `asura-graphql`：已整改完成（第三轮，1.3.0），可作为"GraphQL"的参考样例。83 条单元（行 208/208、分支 90/90、
   方法 73/73、类 21/21 全覆盖）+ 17 条

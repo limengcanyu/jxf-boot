@@ -6486,7 +6486,64 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
-### 4.6.121 asura-async：503 说"稍后重试"却不说多久，失败记录器自己会 OOM（第六轮语义审计）
+### 4.6.122 asura-batch：409 把 Spring Batch 的英文原话和内部参数对象一起漏给客户端（第六轮语义审计）
+
+**怎么发现的**：真机 8071（真实 MySQL，库 `asura_batch` 自动建）先按 README 走业务：三个 job 列表、
+`importPersonJob` 读 5 写 5 跳 0、`person` 表五条全大写、`numberPipelineJob` 的 summary、`cleanupJob`
+只删 `.tmp`，全对。往下打错误路径：
+
+```
+POST 同 runId 再启动        → 409 {"title":"Conflict","detail":"job 无法启动：importPersonJob，A job instance
+                                already exists and is complete for identifying
+                                parameters={JobParameter{name='runId', value=audit-1, type=class
+                                java.lang.String, identifying=true}}.  If you want to run this job again,
+                                change the parameters."}
+POST /api/jobs/nope/launch  → 404 {"title":"Not Found","detail":"job 不存在：nope"}
+GET  /api/jobs/executions/abc → 400 {"title":"Bad Request","detail":"Failed to convert 'executionId' with value: 'abc'"}
+GET  /api/nope              → 404 {"detail":"No static resource api/nope.","title":"Not Found"}
+DELETE /api/jobs            → 405 {"detail":"Method 'DELETE' is not supported.","title":"Method Not Allowed"}
+POST text/plain             → 415 {"detail":"Content-Type 'text/plain;charset=UTF-8' is not supported."}
+Accept: application/xml     → 406 {"detail":"Acceptable representations: [application/json, ...]"}
+POST body `{bad`            → 400 {"detail":"Failed to read request","title":"Bad Request"}
+```
+
+最有意思的是 409：`detail` 是**中文前缀 + 英文正文 + 框架内部对象的 `toString`**。调用方拿到 409，
+既读不懂为什么，也不知道下一步该做什么——而这正是 409 存在的意义（"你调用得对，但现在不行"）。
+
+**根因三条**
+1. `title = exception.getStatus().getReasonPhrase()`：一半中文一半英文的身份证。同一接口，400 能读懂，
+   409 只能读状态码。
+2. `handleExceptionInternal` / `handleHttpMessageNotReadable` 都没覆写，框架 404/405/415/406 与坏 JSON
+   走父类默认实现，`detail` 就是异常原文。路径变量类型不对也在这里（`Failed to convert ...`）。
+3. `JobService` 把 `exception.getMessage()` 直接交给 `JobLaunchConflictException`。Spring Batch 的 4 个
+   受检异常本身就能区分原因（已完成 / 仍在跑 / 不可重启 / 参数不合规），却把"翻译"这一步省了，
+   等于让框架的英文原话冒充 API 文案。
+
+**改动（2 主代码 + 2 测试 + 3 文档）**
+- `web/ApiExceptionHandler`：`title` 改由状态码映射（409→请求冲突、404→资源不存在…）；新增覆写
+  `handleExceptionInternal`（类型不匹配报"参数 executionId 的值 [abc] 类型不合法"、404 补前导斜杠、
+  405/406/415 带方法名与类型）、`handleHttpMessageNotReadable`（坏 JSON 中文，有字段路径就平铺成顶层属性）；
+  `handleIllegalArgument` 的 message 为 null/空白时回落。
+- `service/JobService`：新增私有 `conflictReason(exception, runId)`，按四种异常类型写中文原因，
+  已完成的那条直接告诉调用方"换一个 runId"。
+- 测试：`ApiExceptionHandlerTest` 4→15（409/404 中文、四种框架出口、类型不匹配、坏 JSON 有无字段路径、
+  列表下标路径、null/空白 message）、`JobServiceTest` 的 409 用例改为逐类型断言中文原因并断言
+  **不含** `identifying parameters` / `JobParameter{`；`JobApiIT` 10→17（七个框架出口真发 HTTP 断言中文）；
+  `testsupport/HttpApi` 补带 Content-Type / Accept / DELETE 的三个入口。
+- 文档：`asura-batch/README.md`（新增"错误出口一律中文"实测段、坑 16、测试口径 65/23/386-388）、
+  `MODULE_REVIEW.md`、`TESTING.md`；`scripts/framework-titles-baseline.txt` 删本模块（剩 4 家）。
+
+**口径**：单元 54→**65**、集成 17→**23**，合并行 **386/388 = 99.5%**、分支 **105/105 = 100%**、
+方法 98/98、类 27/27。剩 2 行仍是 `BatchJobExplorerFactoryBean` 那个走不到的 catch
+（父类 `DataSource must not be null` 断言在它之前就失败），沿用第二轮的口径，不伪造数据源。
+IT 用 Testcontainers MySQL 8.4，跑完按 `label=org.testcontainers=true` 清容器（本次清 4 个），
+`asura-mysql` 未动。
+
+**判定标准补充**：**"把受检异常翻成 HTTP"要连 reason 一起翻，状态码对只是第一层**。
+这次 409 的状态码一直是对的（第二轮就做对了），错的是它说了什么——把框架原话当文案，
+等于把"调用方可以纠正"的话说成了"看不懂的英文报错"。所以凡是 catch 住框架异常再包一层业务异常的地方，
+都要检查 `detail` 里有没有：①框架英文原话 ②内部对象的 `toString`（`JobParameter{...}` 这类）
+③调用方看不懂的术语。三条占一条，就是把内部实现漏到了 API 契约上。
 
 **怎么发现的**：真机 8101 先按 README 走了一遍：三下游并行 120ms（60/90/120 取最大）、租户头透传到
 每个 worker、审计 202、缺 `reason` 400 带 `errors`，全对。往下打错误路径与过载路径：
