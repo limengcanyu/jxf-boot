@@ -126,6 +126,7 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" localhost:8132/api/auth/logout
 | 业务规则拒绝（`BusinessException`） | 400 | `用户名已存在`、`旧密码不正确`、`每页数量必须在 1..200 之间：size=99999` |
 | 未登录 / token 失效 | 401 | `请先登录` |
 | 路径不存在 | 404 | `资源不存在：/api/nope` |
+| 按 id 查不到文档/分类/用户 | 404 | `文档不存在：nope-123`（同样带 `status`，不再是空 body 的裸 404） |
 | 方法不对 | 405 | `请求方法不支持，该路径支持：[GET]` |
 | 服务端故障（NPE、库连不上、模型返回空） | 500 | `系统内部错误`（原始异常只进日志） |
 
@@ -240,17 +241,42 @@ NPE、数据库连不上（实测 `Communications link failure ... 127.0.0.1:331
 现在 415 会点名收到的类型与这条路径接受的类型；这条不看 token，登录接口本身就是 `permitAll`，
 所以是唯一能不注册、不登录就验证的出口。
 
+**⑰ 半修一半的"补列"。** §6 ③ 说 `title`/`author` 两列补上了，但 `DocumentMapper.xml` 的
+`BaseResultMap` 和四条 `SELECT` 里**都没有这两列**。结果是：`GET /api/documents`（走 XML 分页）
+和 `GET /api/documents/search`（走 XML 关键词分页）回来 `"title":null,"author":null`，
+而同一个库、同一条数据在 `GET /api/documents/all`（走 MyBatis-Plus `selectList`）和
+`POST /api/documents/search`（走 `LambdaQueryWrapper`）里标题作者都在。
+一个模块里同一条数据两种形状，前端只能当"这两个字段有时没有"处理。
+**判定标准：加列/加字段要说清"哪几条查询路径"，XML 的 `resultMap` 与 `SELECT` 列清单必须一起改；
+只改 `schema.sql` 等于没改。**
+
+**⑱ 控制器自己拼 `ResponseEntity.notFound()` 会绕过错误信封。**
+`GET /api/documents/{id}`、`/{id}/content`、`PUT /{id}`、`GET /api/categories/{id}`、
+`GET /api/admin/users/{id}` 原来都是 `notFound().build()`：状态码 404 对了，但**响应没有 body、
+也没有 `Content-Type`**，前端按 `{error,status}` 解析拿到空串，只能自己编"操作失败"。
+现在统一抛 `ResourceNotFoundException`，由 `GlobalExceptionHandler` 产出同形状的
+`{"error":"文档不存在：xxx","status":404}`。**判定标准：控制器里不许出现 `.build()` 造 4xx——
+只要绕过 advice，形状就一定和别处不一样。** 单测层面这也是个盲点：`status().isNotFound()` 断不出
+"body 是空的"，必须再断 `$.status` / `$.error`。
+
+**⑲ `PUT` 收整个实体，却只写其中三个字段。** `updateDocument` 原来只 set
+`originalFilename`/`fileType`/`categoryId`：传 `{"title":"新标题"}` 返回 200 但标题没变（静默不生效）；
+更糟的是无条件 set，`{"title":"x"}` 会把 `original_filename`、`file_type` **写成 null**，
+前端看不到任何报错，列表里那两列就空了。现在四个字段 + `categoryId` 都改成"传了才改"。
+**判定标准：PATCH 语义的接口，"没传"必须是"不改"，不能是"置空"；实体的可写字段要和接口承诺一致，
+收下来不用等于说谎。**
+
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai -am test                          # 224 条单测，行/分支/方法 100%
-mvn -B -pl asura-ai -am -Pintegration verify           # 再加 12 条 IT（真 MySQL 容器）
+mvn -B -pl asura-ai -am test                          # 227 条单测，行/分支/方法 100%
+mvn -B -pl asura-ai -am -Pintegration verify           # 再加 14 条 IT（真 MySQL 容器）
 ```
 
-单测口径（1.3.0 第四轮）：**224 条 / 行 962 全中 / 分支 297 全中 / 方法 279 全中**。
+单测口径（1.4.0 第五轮）：**227 条 / 行 972 全中 / 分支 307 全中 / 方法 281 全中**。
 起点是 166 条、行 875/875 但分支 214/235——第一轮把行刷满了，分支还留着 21 个没走。
 
-- `DocumentServiceImplTest`（26 条）、`AdminControllerTest`（9 条）：分页是真分页。
+- `DocumentServiceImplTest`（28 条）、`AdminControllerTest`（9 条）：分页是真分页。
   走 `selectByPage`/`countByCategory` 而不是「`selectList(null)` + 内存 subList」后，
   负数页、越界 size、`offset` 溢出、空白关键词都得单独钉住。
 - `DocumentProcessingServiceImplTest`（24 条）：切块 + 落表 + 写向量三件事同一份 id；
@@ -261,13 +287,14 @@ mvn -B -pl asura-ai -am -Pintegration verify           # 再加 12 条 IT（真 
 - `RAGServiceImplTest`（14 条）：问空问题抛 `IllegalArgumentException`（不再被吞成 200 + "查询失败"）、
   异常无 message 时退回类名。
 - `KeywordVectorStoreTest`（11 条）、`JwtAuthenticationFilterTest`（11 条）、
-  `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（16 条）、
+  `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（17 条）、
   `MybatisPlusConfigTest`（1 条，断言拦截器链里有分页插件且方言是 MySQL）。
-- IT（`mapper/DocumentMapperIT` 5 条 + `service/impl/PagingIT` 3 条 + `HttpErrorShapeIT` 4 条）：
+- IT（`mapper/DocumentMapperIT` 6 条 + `service/impl/PagingIT` 3 条 + `HttpErrorShapeIT` 5 条）：
   `AbstractMySQLIntegrationTest` 起 Testcontainers MySQL。`PagingIT` 是专门用来证明"分页插件真的装上了"的——
   `Page.total` 不再是 0、`records` 被 LIMIT 住。**没有 IT 的话，插件漏装这类问题单测永远发现不了**：
   假分页不报错，只是把整表塞进内存。
-- `HttpErrorShapeIT`（4 条，完整上下文 + MockMvc，过滤链也在）：415 / 405 / 404 / 401 四条出口一起钉住。
+- `HttpErrorShapeIT`（5 条，完整上下文 + MockMvc，过滤链也在）：415 / 405 / 404 / 401 四条出口一起钉住，
+  外加"按 id 查不到文档"的 404 也必须带 `{error,status}`（改前是空 body 的裸 404，状态码对、形状错）。
   为什么要这一层：`GlobalExceptionHandlerTest` 是直接 `new` 处理器调方法，它证明不了"框架抛的异常会不会
   被这个处理器接住"——兜底 `Exception` 接走的 415 在单测里看起来"没毛病"。
   两个写法坑：①**`@WithMockUser` 在这条链路上不管用**，`SecurityConfig` 显式挂了

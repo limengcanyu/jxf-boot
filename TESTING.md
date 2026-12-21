@@ -125,6 +125,14 @@
    配套的测试写法：形状断言要落在 `error` 码 + `message` 内容，并用
    `jsonPath("$.timestamp").doesNotExist()` 钉住"框架默认响应没有接管"，只断状态码的用例对它无能为力。
 
+15. 控制器有没有自己拼响应、绕过信封？跑 `./scripts/check-controller-4xx.sh --strict`：
+   14 号只扫 advice 的出口，控制器里 `ResponseEntity.notFound().build()` 出来的 404
+   根本不经过 advice——状态码对、body 空、没有 `Content-Type`，前端按信封解析拿空串。
+   `asura-ai` 4.6.112 实测了 5 处，全都是 `status().isNotFound()` 这种断言看不出来的。
+   判定：`*Controller.java` 里出现 `notFound()/badRequest()/unprocessableEntity()` 后接 `.build()`，
+   或 `.status(...).build()`，即算缺口。存量登记在 `scripts/controller-4xx-baseline.txt`
+   （`asura-redis-jedis`、`asura-temporal`），棘轮只减不增。
+
 ## 7. 反模式
 
 - `@SpringBootTest` + 空 `contextLoads`：只证明能启动，成本是每次构建起一遍容器。
@@ -1542,10 +1550,10 @@
   只做过滤、不删条目时后者照样通过，测不出问题。
   另记一条实测：WebClient 的 `bodyValue(String)` **不会自动带 `Content-Type`**，期望 400 的用例会先撞上 415。
 
-- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**224 条单测 / 行 962、分支 297、方法 279 全中**
+- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**227 条单测 / 行 972、分支 307、方法 281 全中**
   （1.3.0 第一轮从 20.44% 补到 166 条、行 100% 但分支 214/235；第二轮纵向审计补到分支 100%；
   第三轮语义审计把 `GlobalExceptionHandlerTest` 从 5 条扩到 16 条，新增 `BusinessException` 区隔业务拒绝与服务故障），
-  另有 `DocumentMapperIT` 5 条 + `PagingIT` 3 条 + `HttpErrorShapeIT` 4 条跑在 Testcontainers MySQL 上。
+  另有 `DocumentMapperIT` 6 条 + `PagingIT` 3 条 + `HttpErrorShapeIT` 5 条跑在 Testcontainers MySQL 上。
   七条值得记住的：
   ①**`@WebMvcTest` 会把 `Filter` 类型的 `@Component` 一起捞进容器**。`JwtAuthenticationFilter` 因此被加载，
   而它的依赖 `JwtTokenProvider` 不在切片里，整批用例报 `No qualifying bean`（不是断言失败，是上下文起不来）。
@@ -1583,6 +1591,21 @@
   受保护路径要么真注册 + 真登录拿 token，要么这一层就别测鉴权后的路径。②**`Container started` 之后
   立刻 `Connection refused` 通常不是数据源配置错**：宿主上并行的其它构建/容器挤占内存时，
   `mysql:8.4` 会起得来又随即退出，整类 IT 报 `Communications link failure`；清容器单类重跑即绿。
+
+  ⑧（第五轮新增）**"状态码对"不等于"形状对"，裸 404 会把信封撕开。** `GET /api/documents/{id}`、
+  `/{id}/content`、`PUT /{id}`、`GET /api/categories/{id}`、`GET /api/admin/users/{id}` 原来都是
+  `ResponseEntity.notFound().build()`：404 对、body 空、连 `Content-Type` 都没有，前端按 `{error,status}`
+  解析拿到空串。`status().isNotFound()` 这种断言对此完全免疫——要 `jsonPath("$.status")` /
+  `jsonPath("$.error")` 才算钉住。修法是统一抛 `ResourceNotFoundException` 由 advice 出信封，
+  控制器里不再出现 `.build()` 造 4xx。
+  ⑨（第五轮新增）**XML 的 `resultMap` 与 `SELECT` 列清单是另一份"表结构"，改 schema 时必须一起改。**
+  `title`/`author` 两列加进 `schema.sql` 与种子数据后，`DocumentMapper.xml` 的四条 `SELECT` 和
+  `BaseResultMap` 都没带它们：XML 路径（`GET /api/documents`、`GET /api/documents/search`）回 `null`，
+  MyBatis-Plus 路径（`/all`、`POST /search`）回真值。**同一个端点族的两条路径给了两种形状**，
+  只有 IT 在真库上把同一条数据从两条路径各查一次才看得出来（`DocumentMapperIT#pagedQueriesReturnTitleAndAuthor`）。
+  ⑩（第五轮新增）**PATCH 语义的接口，"没传"必须是"不改"。** `updateDocument` 原来只写三个字段（`title` 传了当没收到）
+  且无条件 `set`：`PUT {"title":"x"}` 返回 200，标题没变、`original_filename` 与 `file_type` 反被写成 `null`。
+  断言要分两条：**传了的字段生效**、**没传的字段保持原值**——只测前者的话，后者被清零也照样绿。
 
 - `asura-mybatis-plus`：15 条单元 + 13 条集成（`UserCrudIT` 10 + `MapperGuardIT` 3），真起端口跑完整
   Controller → Service → 仓储 → H2 链路。两条值得记住的：

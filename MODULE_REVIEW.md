@@ -6486,6 +6486,73 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.112 asura-ai：同一个库，同一条文档，两条查询路径给出两种形状（第五轮语义审计）
+
+**怎么发现的**：第五轮按 README 的 curl 逐条打真机（8132 + 临时 MySQL 8.4）。注册/登录/上传/全文/RAG/带上下文/
+清上下文/登出全对，错误表九行也全对。三处对不上，而且都不是"报错"，是**静默错**：
+
+```
+GET /api/documents?page=0&size=2
+→ {"title":null,"author":null,...}          # 库里 doc-004 明明是 title=微服务架构说明, author=赵强
+GET /api/documents/all
+→ [{"title":"微服务架构说明","author":"赵强",...}]   # 同一条数据，这里就有
+
+GET /api/documents/nope-123        → 404，body 空、无 Content-Type
+GET /api/documents/nope-123/content→ 404，body 空
+PUT /api/documents/nope-123        → 404，body 空
+GET /api/categories/cat-x          → 404，body 空
+
+PUT /api/documents/doc-004 {"title":"改过的标题"}
+→ 200，{"title":"微服务架构说明",...}          # 传了等于没传
+PUT /api/documents/doc-004 {"title":"改过的标题"}
+→ 200，且 original_filename / file_type 变成 null（无条件 set 的副作用）
+```
+
+**根因三条**
+
+1. **"补列"只补了一半。** §6 ③ 的修法给 `schema.sql` 与种子数据加了 `title`/`author`，
+   但 `DocumentMapper.xml` 的 `BaseResultMap` 与四条 `SELECT` 的列清单没跟着改。XML 路径回来全是 null，
+   MyBatis-Plus 路径（`selectList` / `LambdaQueryWrapper`）带着值——**同一份表结构在两个地方各写了一遍，
+   改一处不算改**。
+2. **控制器自己拼 404。** 五处 `ResponseEntity.notFound().build()`：状态码对，但响应没有 body、没有
+   `Content-Type`，前端按 `{error,status}` 解析拿空串。这是第四轮"错误信封"审计的漏网：那一轮扫的是 advice，
+   控制器里自己 `build()` 的响应根本不经过 advice。
+3. **`PUT` 收整个实体、只写三个字段，且无条件 set。** `title`/`author` 收下来不用（静默不生效），
+   其它三个字段没传就被写成 null（静默清空）。两种错方向相反，用户都看不到报错。
+
+**改动（4 处主代码 + 1 个新异常 + 5 处测试 + 3 处文档 + 1 个新脚本）**
+
+- `resources/mapper/DocumentMapper.xml`：`BaseResultMap` 补 `title`/`author` 映射，四条 `SELECT` 补两列。
+- `exception/ResourceNotFoundException.java`（新）：替代控制器里的裸 404。
+- `exception/GlobalExceptionHandler.java`：新增 `handleResourceNotFound` → 404 + `{error,status}`。
+- `controller/DocumentController`（3 处）、`CategoryController`（1 处）、`AdminController`（2 处）：改成抛异常。
+- `service/impl/DocumentServiceImpl#updateDocument`：五个可写字段改成"传了才改"。
+- 测试：`DocumentControllerTest` / `CategoryControllerTest` / `AdminControllerTest` 的 404 断言从
+  `status().isNotFound()` 改成断 `$.status`/`$.error`；`DocumentServiceImplTest` 26→28
+  （title/author 生效、没传的字段不被清空）；`GlobalExceptionHandlerTest` 16→17（新分支带信封）；
+  `DocumentMapperIT` 5→6（同一条数据从 XML 与 MyBatis-Plus 两条路径各查一次）；`HttpErrorShapeIT` 4→5
+  （真 token 打 `/api/documents/no-such-doc`，断 404 也带信封）。
+- 文档：模块 README 错误表补一行、第 6 节补第 ⑰⑱⑲ 条、测试口径改 227 单元 / 14 IT / 972 行 100%；
+  `TESTING.md` 的检查清单加第 15 条（新脚本的用法与 baseline）。
+- 脚本：新增 `scripts/check-controller-4xx.sh` + `scripts/controller-4xx-baseline.txt`。
+
+**口径**：单元 224→**227**、IT 12→**14**；行 **972/972 = 100%**、分支 **307/307 = 100%**、方法 281/281、类 35/35。
+改后实测（真端口 8132 + 真 MySQL）：
+`GET /api/documents?size=2` → `{"title":"项目里程碑计划","author":"孙丽",…}`；
+`GET /api/documents/nope-123` → `{"error":"文档不存在：nope-123","status":404}`（`application/json`）；
+`PUT /api/documents/doc-004 {"title":"改过的标题"}` → 200 且 `original_filename`/`file_type`/`author` 原值不动。
+
+**判定标准补充**：**"同一个字段有两条读路径"是这类静默错的高发条件。** 只要模块里同时存在 XML mapper 与
+MyBatis-Plus 条件构造器（或其他两套 ORM 写法），字段清单就有两份，加字段时必然漏一份，而漏的那一份
+永远不报错——只是返回 null。触发条件很具体：**`schema.sql` 改了、某个 Repository 有 XML、另一个 Repository
+走注解/构造器**。排查方法：把同一条数据从两条路径各查一次，逐字段比对 JSON；IT 里钉一条
+"两条路径同形状"的用例比任何单测都直接。
+第二层：**控制器里 `build()` 出来的响应不经过 advice，信封审计扫不到。** 所以第四轮那种
+"扫所有 advice 的出口"的脚本永远漏这一类。本轮补了第八个脚本 `scripts/check-controller-4xx.sh`：
+`*Controller.java` 里出现 `notFound()/badRequest()/unprocessableEntity()` 后接 `.build()`、或
+`.status(...).build()` 即算缺口，存量两家（`asura-redis-jedis` 1 处、`asura-temporal` 4 处）进了
+`scripts/controller-4xx-baseline.txt`，棘轮只减不增。实跑：42 个控制器文件、2 个模块有缺口、严格模式通过。
+
 ### 4.6.111 asura-redis-reactive：Redis 回一句 WRONGTYPE，WebFlux 就把整条堆栈吐给调用方（第五轮语义审计）
 
 **怎么发现的**：第五轮照旧——README 里 11 条 curl 的注释当断言，真机 8131 + 临时 `redis:7-alpine`（6380）逐条打。

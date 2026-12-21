@@ -4,6 +4,7 @@ import jakarta.annotation.Resource;
 import org.asura.ai.dto.PageResponse;
 import org.asura.ai.dto.AdvancedSearchRequest;
 import org.asura.ai.entity.Document;
+import org.asura.ai.exception.ResourceNotFoundException;
 import org.asura.ai.service.DocumentService;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -85,7 +86,7 @@ public class DocumentController {
     public ResponseEntity<Document> getDocumentById(@PathVariable String id) {
         Document document = documentService.getDocumentById(id);
         if (document == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException("文档不存在：" + id);
         }
         return ResponseEntity.ok(document);
     }
@@ -99,7 +100,7 @@ public class DocumentController {
     public ResponseEntity<String> getDocumentContent(@PathVariable String id) {
         String content = documentService.getDocumentContent(id);
         if (content == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException("文档不存在：" + id);
         }
         return ResponseEntity.ok(content);
     }
@@ -114,7 +115,7 @@ public class DocumentController {
     public ResponseEntity<Document> updateDocument(@PathVariable String id, @RequestBody Document document) {
         Document updated = documentService.updateDocument(id, document);
         if (updated == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException("文档不存在：" + id);
         }
         return ResponseEntity.ok(updated);
     }

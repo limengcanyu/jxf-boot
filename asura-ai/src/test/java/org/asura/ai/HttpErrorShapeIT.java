@@ -64,6 +64,17 @@ class HttpErrorShapeIT extends AbstractMySQLIntegrationTest {
                 .andExpect(jsonPath("$.error").value("资源不存在：/api/no-such-path"));
     }
 
+    @Test
+    @DisplayName("按 id 查不到的文档：404 也带 {error,status}，不是空 body 的裸 404")
+    void missingDocumentKeepsErrorEnvelope() throws Exception {
+        // 改前控制器是 ResponseEntity.notFound().build()：状态码对了，但 body 空、没有 Content-Type，
+        // 前端按 {error,status} 解析拿到空串——状态码对、形状错，正是这一层才看得见的东西
+        mockMvc.perform(get("/api/documents/no-such-doc").header("Authorization", "Bearer " + registerAndLogin()))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.error").value("文档不存在：no-such-doc"));
+    }
+
     /**
      * 走一遍真注册 + 真登录拿 token。
      *

@@ -119,6 +119,17 @@ public class GlobalExceptionHandler {
         return body(HttpStatus.BAD_REQUEST, Map.of("error", "上传文件大小超过限制"));
     }
 
+    /**
+     * 按 id 取资源但库里没有：404。
+     *
+     * <p>这一条替代了控制器里的 {@code ResponseEntity.notFound().build()}——那种 404 没有 body，
+     * 前端按 {@code {error,status}} 解析会拿到空字符串，只好自己编一句"操作失败"。
+     */
+    @ExceptionHandler(ResourceNotFoundException.class)
+    public ResponseEntity<Map<String, Object>> handleResourceNotFound(ResourceNotFoundException e) {
+        return body(HttpStatus.NOT_FOUND, Map.of("error", String.valueOf(e.getMessage())));
+    }
+
     /** 路径写错：404，不是服务故障。 */
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<Map<String, Object>> handleNotFound(NoResourceFoundException e) {

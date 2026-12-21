@@ -96,7 +96,8 @@ class CategoryControllerTest {
         when(categoryService.getCategoryById("nope")).thenReturn(null);
 
         mvc.perform(get("/api/categories/nope"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("分类不存在：nope"));
     }
 
     @Test

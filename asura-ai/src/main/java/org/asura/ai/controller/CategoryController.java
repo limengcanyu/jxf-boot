@@ -2,6 +2,7 @@ package org.asura.ai.controller;
 
 import jakarta.annotation.Resource;
 import org.asura.ai.entity.DocumentCategory;
+import org.asura.ai.exception.ResourceNotFoundException;
 import org.asura.ai.service.CategoryService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -37,7 +38,7 @@ public class CategoryController {
     public ResponseEntity<DocumentCategory> getCategoryById(@PathVariable String id) {
         DocumentCategory category = categoryService.getCategoryById(id);
         if (category == null) {
-            return ResponseEntity.notFound().build();
+            throw new ResourceNotFoundException("分类不存在：" + id);
         }
         return ResponseEntity.ok(category);
     }

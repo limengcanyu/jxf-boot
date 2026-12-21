@@ -190,6 +190,18 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("按 id 查不到资源：404 且带 {error,status}，不是空 body 的裸 404")
+    void resourceNotFoundKeepsEnvelope() {
+        ResponseEntity<Map<String, Object>> res =
+                handler.handleResourceNotFound(new ResourceNotFoundException("文档不存在：doc-9"));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(res.getBody())
+                .containsEntry("status", 404)
+                .containsEntry("error", "文档不存在：doc-9");
+    }
+
+    @Test
     @DisplayName("路径不存在：404，不管 resourcePath 带不带前导斜杠")
     void unknownPathBecomesNotFound() {
         ResponseEntity<Map<String, Object>> absolute = handler.handleNotFound(

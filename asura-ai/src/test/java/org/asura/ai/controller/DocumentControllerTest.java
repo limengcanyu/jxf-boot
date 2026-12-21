@@ -114,7 +114,12 @@ class DocumentControllerTest {
         when(documentService.getDocumentById("missing")).thenReturn(null);
 
         mockMvc.perform(get("/api/documents/missing"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                // 原来是 ResponseEntity.notFound().build()：404 但 body 为空、没有 Content-Type，
+                // 前端按 {error,status} 解析拿到空串，只能自己编文案
+                .andExpect(content().contentTypeCompatibleWith("application/json"))
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.error").value("文档不存在：missing"));
     }
 
     @Test
@@ -154,7 +159,8 @@ class DocumentControllerTest {
         when(documentService.getDocumentContent("missing")).thenReturn(null);
 
         mockMvc.perform(get("/api/documents/missing/content"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("文档不存在：missing"));
     }
 
     @Test
@@ -164,7 +170,8 @@ class DocumentControllerTest {
         mockMvc.perform(put("/api/documents/doc-1")
                         .contentType("application/json")
                         .content("{\"filename\":\"b.txt\"}"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("文档不存在：doc-1"));
     }
 
     @Test
