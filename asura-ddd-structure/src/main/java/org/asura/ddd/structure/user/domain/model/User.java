@@ -4,6 +4,8 @@ import org.asura.ddd.structure.shared.exception.BadRequestException;
 import org.asura.ddd.structure.shared.exception.ConflictException;
 
 import java.time.Instant;
+
+import org.asura.ddd.structure.shared.time.DomainTime;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -50,7 +52,7 @@ public class User {
         if (phoneNumber == null || address == null) {
             throw new BadRequestException("手机号与地址不能为空");
         }
-        Instant now = Instant.now();
+        Instant now = DomainTime.now();
         return new User(UUID.randomUUID().toString(), username, email, phoneNumber, address, true, now, now);
     }
 
@@ -68,17 +70,17 @@ public class User {
         this.email = email;
         this.phoneNumber = phoneNumber;
         this.address = address;
-        this.updatedAt = Instant.now();
+        this.updatedAt = DomainTime.now();
     }
 
     public void disable() {
         this.enabled = false;
-        this.updatedAt = Instant.now();
+        this.updatedAt = DomainTime.now();
     }
 
     public void enable() {
         this.enabled = true;
-        this.updatedAt = Instant.now();
+        this.updatedAt = DomainTime.now();
     }
 
     /**

@@ -13,4 +13,9 @@ public class InsufficientStockException extends ConflictException {
     public InsufficientStockException(String productId, int requested, int available) {
         super("商品 %s 库存不足：需要 %d，可用 %d".formatted(productId, requested, available));
     }
+
+    @Override
+    public String title() {
+        return "库存不足";
+    }
 }

@@ -16,8 +16,8 @@ CREATE TABLE t_user (
     address_zip_code   VARCHAR(10)  NOT NULL,
     enabled            BOOLEAN      NOT NULL,
     version            BIGINT       NOT NULL,
-    created_at         TIMESTAMP    NOT NULL,
-    updated_at         TIMESTAMP    NOT NULL
+    created_at         TIMESTAMP(3) NOT NULL,
+    updated_at         TIMESTAMP(3) NOT NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE t_inventory (
@@ -28,8 +28,8 @@ CREATE TABLE t_inventory (
     quantity          INT            NOT NULL,
     reserved_quantity INT            NOT NULL,
     version           BIGINT         NOT NULL,
-    created_at        TIMESTAMP      NOT NULL,
-    updated_at        TIMESTAMP      NOT NULL
+    created_at        TIMESTAMP(3)   NOT NULL,
+    updated_at        TIMESTAMP(3)   NOT NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE t_order (
@@ -43,8 +43,8 @@ CREATE TABLE t_order (
     total_amount            DECIMAL(18, 2) NOT NULL,
     status                  VARCHAR(16)    NOT NULL,
     version                 BIGINT         NOT NULL,
-    created_at              TIMESTAMP      NOT NULL,
-    updated_at              TIMESTAMP      NOT NULL
+    created_at              TIMESTAMP(3)   NOT NULL,
+    updated_at              TIMESTAMP(3)   NOT NULL
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
 
 CREATE TABLE t_order_item (

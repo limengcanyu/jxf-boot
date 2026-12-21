@@ -6486,6 +6486,72 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.109 asura-ddd-structure：三个 409 共用一句话，README 的错误示例和实际响应不是一回事（第五轮语义审计）
+
+**怎么发现的**：第五轮换主题——不再看"错误形状对不对"，而是**把 README 里每条 curl 的注释当断言，逐条去真机打一遍**。
+这个模块 README 有 16 条 curl，端口 8106，起一个真 MySQL 8.4（`--name asura-ddd-mysql -p 3306:3306`）就能全链路跑。
+业务流全部对得上（下单占 2、发货扣成 3、取消退回、`p1`/`p3` 数值逐条吻合），对不上的是三处：
+
+```
+库存不足      POST /api/orders（p2 库存 0）→ {"title":"当前状态不允许该操作","detail":"商品 p2 库存不足：需要 1，可用 0"}
+账号已占用    POST /api/users（alice）      → {"title":"当前状态不允许该操作","detail":"该用户名已被占用：alice"}
+状态流转非法  PENDING 直接 ship            → {"title":"当前状态不允许该操作","detail":"订单当前为 PENDING（待确认），无法变更为 SHIPPED（已发货）"}
+
+GET  /api/nope                 → {"title":"Not Found","detail":"No static resource api/nope."}
+PUT  /api/inventory/p1         → {"title":"Method Not Allowed","detail":"Method 'PUT' is not supported."}
+POST /api/orders (text/plain)  → {"title":"Unsupported Media Type","detail":"Content-Type 'text/plain;charset=UTF-8' is not supported."}
+
+POST /api/users 再 GET 同一个用户 → 创建回 "createdAt":"2026-12-21T10:15:33.717Z" 之前是 .126155Z（微秒），
+                                   读回 ":12Z"（秒）——同一字段两种精度
+```
+
+**根因三条**
+
+1. **标题按状态码配，而 409 有三个完全不同的业务含义。** handler 里 `handleConflict` 写死一句话，
+   `InsufficientStockException`/`DuplicateAccountException`/`IllegalOrderTransitionException` 全继承它。
+   于是"没货了"被报成"订单状态不对"——前端按 `title` 做提示时会把用户引到错误的操作上。
+   `ConflictException` 的 javadoc 自己就列了这四种场景，说明设计时知道它们不同，只是没地方放差异。
+2. **继承了 `ResponseEntityExceptionHandler` 却没覆写 `handleExceptionInternal`。** 父类默认实现是
+   `title=getReasonPhrase()`、`detail=异常原文`，所以 404/405/415 回英文；业务错误中文、框架错误英文，
+   同一个服务两套语言，而 README 的错误示例里只有中文，文档与实现对不上。
+3. **`Instant.now()` 是纳秒精度，`TIMESTAMP` 默认只存到秒。** 写入路径把纳秒带进响应，读回路径被库截断到秒，
+   同一字段两种形状；写测试/客户端只要按字符串比对 `createdAt`，就会认为"创建完立刻读，值变了"。
+
+**改动（6 处主代码 + 3 处测试 + 3 处文档）**
+
+- `shared/exception/DomainException.java`：新增 `title()`（默认「业务规则拒绝」），
+  子类各自覆盖——`BadRequestException`「请求不合法」、`ResourceNotFoundException`「资源不存在」、
+  `ConflictException`「请求与当前状态冲突」、`IllegalOrderTransitionException`「当前状态不允许该操作」、
+  `InsufficientStockException`「库存不足」、`DuplicateAccountException`「资源已存在」。
+  标题放在异常上而不是 Web 层配表：标题是业务语义，状态码才是传输语义。
+- `shared/web/ApiExceptionHandler.java`：`problem()` 改用 `ex.title()`；新增 `FRAMEWORK_TITLES` 与
+  `handleExceptionInternal` 覆写（404「接口不存在：xxx」/405「该接口不支持 PUT 方法」/
+  415「不支持的请求体类型：text/plain;charset=UTF-8」/406「无法产出客户端要求的响应类型」/兜底「请求不合法」）。
+- `shared/time/DomainTime.java`（新）：`now()` 返回截断到毫秒的 `Instant`，三份聚合（`Order`/`User`/`Inventory`）
+  的 11 处 `Instant.now()` 全部改走它。
+- `db/schema.sql`：三张表的 `created_at`/`updated_at` 改成 `TIMESTAMP(3)`，与上面口径对齐。
+- 测试：`ApiExceptionHandlerTest` 6→10（三个 409 子类型标题互不相同、`handleExceptionInternal` 四个框架出口
+  + 兜底、具体 404 子类型仍走「资源不存在」），新增 `DomainTimeTest` 2（毫秒截断、接近系统时钟）。
+- 文档：模块 `README`（错误响应段重写成实际响应、新增"时间字段只有一种形状"、测试口径 132 / 747 行）。
+
+**口径**：单元 127→**132**、IT 13（不变）；行 **747/747 = 100%**、分支 **137/137 = 100%**、
+方法 308/308、类 60/60、指令 3390/3390。改后实测（真端口 8106）：三个 409 标题分别是
+「库存不足」「资源已存在」「当前状态不允许该操作」；404/405/415/406 全中文且保持 problem+json；
+同一用户创建响应与读回响应的 `createdAt` 完全一致（`2026-12-21T10:15:33.717Z`）。
+
+**判定标准补充**：**README 里的 curl 注释就是一份断言清单，可以直接当测试计划用。**
+前四轮都在查"形状对不对"（是不是 problem+json、有没有 `trace`），这一轮才看出"语义对不对"
+（标题说的是不是这件事）。两者都过一遍才算审完，因为形状统一之后，
+**错误标题就成了一份隐式的枚举契约**——前端往往按 title 写分支，改一列标题等于改接口。
+具体做法：把 README 里每条带 `# 状态码 {...}` 注释的 curl 抄成可执行命令，用真库跑一遍，
+把**实际响应原样贴回文档**；不一致的地方，先判断是文档过时还是实现错了（本轮三处全是实现错）。
+另一条更通用的：**"同一状态码多个业务含义"必须在响应里可区分。** 只靠 `status` 分流的客户端
+一定会把"没货了"和"状态不对"混成一类；区分要么放在 `title`，要么放在 `type`
+（本轮选了 title，因为它是人读的、且已经存在），但**不能哪都不放**。
+第三条：**时间字段的精度必须与存储精度对齐，且只有一个来源。** 各实体自己 `Instant.now()`，
+精度就由"谁最后改了这行"决定；给个 `DomainTime.now()` 这样的单一入口，
+再让库列显式写 `TIMESTAMP(3)`，写进去和读出来才是同一个形状。
+
 ### 4.6.108 asura-custom-starter-test：示例应用是别人照着抄的模板，它带堆栈，抄出去的服务就都带堆栈（第四轮语义审计）
 
 **怎么发现的**：这是基线里最后一家。上一轮曾打算"给测试 starter 永久豁免"——理由是它叫 `-test`，

@@ -5,6 +5,8 @@ import org.asura.ddd.structure.shared.exception.BadRequestException;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+
+import org.asura.ddd.structure.shared.time.DomainTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -51,7 +53,7 @@ public class Order {
         if (items == null || items.isEmpty()) {
             throw new BadRequestException("订单至少要有一个商品");
         }
-        Instant now = Instant.now();
+        Instant now = DomainTime.now();
         return new Order(UUID.randomUUID().toString(), userId, items, shippingAddress, OrderStatus.PENDING, now, now);
     }
 
@@ -111,7 +113,7 @@ public class Order {
 
     private void transitionTo(OrderStatus target) {
         this.status = target;
-        this.updatedAt = Instant.now();
+        this.updatedAt = DomainTime.now();
     }
 
     public BigDecimal totalAmount() {

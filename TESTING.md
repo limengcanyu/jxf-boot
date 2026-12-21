@@ -1331,7 +1331,8 @@
   `OrderFlowIT.missingProductRejectsOrderInsteadOfLeavingItPending` 断言的是"REJECTED + 原因含商品不存在 +
   零 FAILED 行"。仓储 IT 适合锁这种"条件少了就会反着来"的 SQL：
   `stock >= :quantity` 少了 `:quantity > 0`，负数下单会把库存加上去，mock 单测永远发现不了。
-- `asura-ddd-structure`：已整改完成（第二轮，1.3.0），127 条单元（行 724/724、分支 132/132，均 100%）+ `OrderFlowIT`（7 条）+ `UserApiIT`（6 条，
+- `asura-ddd-structure`：已整改完成（第二轮 1.3.0；第五轮 4.6.109 补错误语义与时间精度），132 条单元
+  （行 747/747、分支 137/137、方法 308/308、类 60/60，全 100%）+ `OrderFlowIT`（7 条）+ `UserApiIT`（6 条，
   跑在 Testcontainers 起的真实 MySQL 上），可作为"分层聚合"的参考样例：领域测试直接 `new` 聚合，
   不启 Spring（这也是判断"分层是否真的分层"的最快办法——领域类一旦 `@Autowired` 就测不动了）；
   IT 走真实 HTTP，但**每条用例建自己的商品**（`k1`..`k7`）而不是用 `@TestMethodOrder` 串场，
@@ -1339,6 +1340,12 @@
   （发货后 `quantity` 实减、`reservedQuantity` 归零，删掉 `confirmShipment` 立刻红）与
   `UserApiIT.disabledUserCannotPlaceOrder`（跨上下文校验生效）。参数校验失败时 `detail` 只是概括文案，
   逐字段原因在 `errors` 数组里，断言要落在 `errors` 上。
+  第五轮补的口径：**同一个状态码的多个业务含义，必须各自断言标题**——
+  `everyConflictSubtypeCarriesItsOwnTitle` 同时构造库存不足、账号占用、状态流转三个 409，
+  断言三句标题互不相同（改前它们共用"当前状态不允许该操作"，库存不足被报成"订单状态不对"）；
+  `frameworkClientErrorsUseChineseTitlesAndDetails` 直接调 `handleExceptionInternal` 造 404/405/415/406
+  + 一条没列举到的兜底异常，钉住"框架错误也必须是中文"；`DomainTimeTest` 钉住 `DomainTime.now()`
+  截断到毫秒——否则创建响应带微秒、读回被 `TIMESTAMP` 截到秒，同一字段两种形状。
 - `asura-mybatis-plus`：已整改完成，`UserTest`（6 条）+ `AddressTest`（2 条）+ `PageResultTest`（2 条）+
   `UserCrudIT`（9 条真 HTTP）+ `MapperGuardIT`（3 条），可作为"框架插件怎么验"的参考样例。
   关键点在**不要只验业务终点，要验插件真的挂上了**：`MapperGuardIT.updateWithoutWhereIsBlocked` 直接调

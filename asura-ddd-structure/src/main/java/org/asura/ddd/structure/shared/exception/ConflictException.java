@@ -11,4 +11,9 @@ public class ConflictException extends DomainException {
     public ConflictException(String message) {
         super(message);
     }
+
+    @Override
+    public String title() {
+        return "请求与当前状态冲突";
+    }
 }
