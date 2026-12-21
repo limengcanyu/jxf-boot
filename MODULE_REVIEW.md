@@ -6486,6 +6486,65 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.75 asura-mybatis-plus-sharding-jdbc：客户端错误全 500 + 广播分页无上限（第二轮语义审计）
+
+**怎么发现的**：探针 MySQL（`mysql:8.4`，宿主 3310）起两库 `asura_shard_0/1`，应用以真端口 8110 起，
+逐条 curl 打错误路径，对照 `WebApiTest` 里已有的 12 条 happy-path 用例。
+
+**改前实测（7 项）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/orders`（缺 `userId`） | 500 | 400 `缺少必要参数：userId` |
+| 2 | `GET /api/orders?userId=abc` | 500 | 400 `参数 userId 的值无法解析为 Long：abc` |
+| 3 | `GET /api/orders/page?current=abc` | 500 | 400 `参数 current 的值无法解析为 long：abc` |
+| 4 | `PUT /api/orders` | 500 | 405 `该路径支持：[GET, POST]` |
+| 5 | `GET /api/nope` | 500 | 404 `/api/nope` |
+| 6 | `POST` 坏 JSON `{"orderNo":}` | 500 | 400 `Unexpected character ('}' (code 125)): expected a value` |
+| 7 | `GET /api/orders/page?size=99999` | 200，原样接受 | 400 `size 不能超过 200，收到的是 99999` |
+
+**根因**
+
+1. `web/ApiExceptionHandler` 只有四条出口（`ApiException` / `IllegalArgumentException` /
+   `MethodArgumentNotValidException` / `Exception`），框架抛的 `MissingServletRequestParameterException`、
+   `MethodArgumentTypeMismatchException`、`HttpMessageNotReadableException`、`NoResourceFoundException`、
+   `HttpRequestMethodNotSupportedException` 全部落到 `Exception.class` 兜底 → 500。
+2. 该 advice 没有 `@Order`，默认 `LOWEST_PRECEDENCE`，Boot 的 `ProblemDetailsExceptionHandler` 抢在前面。
+3. `/page` 是无分片键的广播查询，`size` 一路透传到 `new Page<>(current, size)`，没有上限。
+
+**改动（3 个文件，主代码 2 + 测试 2）**
+
+- `web/ApiExceptionHandler.java`：加 `@Order(Ordered.HIGHEST_PRECEDENCE)`；补五条出口（缺参数、类型不匹配、
+  请求体不可读、404、405），`detail` 统一带"改什么"（参数名 / 期望类型 / 支持的 HTTP 方法 / 路径）；
+  坏 JSON 的 `at [Source: ...]` 位置串裁掉（沿 cause 链取最后一条非空 message，空白 message 不覆盖外层）；
+  兜底收窄成 `@ExceptionHandler(RuntimeException.class)`，并对已经是 `ResponseEntity`/`ErrorResponse`
+  的异常透传原状态码与响应体；`ApiException` / `IllegalArgumentException` 统一走 `problem(status, title, detail)`，
+  `title` 不再是空。
+- `service/OrderService.java`：新增 `MAX_PAGE_SIZE = 200`，`page(current, size)` 在调用仓储之前挡掉超限，
+  抛 `IllegalArgumentException`（复用已有 400 出口）。
+- `web/WebApiTest.java` 12 → 16：缺 `userId`、`userId=abc`、坏 JSON、`PUT` 四条 MVC 用例。
+- 新建 `web/ApiExceptionHandlerTest.java` 8 条：业务异常保状态码、`requiredType` 为 null 也回 400、
+  404 补前导斜杠（`resourcePath` 带/不带斜杠两种）、Jackson 位置串裁切、无 message 兜底、空白 cause 不覆盖外层、
+  `ErrorResponseException` 透传、普通运行时异常隐藏成 500。
+- `service/OrderServiceTest.java` 7 → 9：超限在进仓储前就 400（`verify(repository, never())`）、边界 200 放行。
+
+**验证**
+
+- 单测 70 → **85**，行 322/322、分支 70/70、方法 130/130、指令 1473/1473、类 27/27 全 100%。
+- IT 17 条全绿（`ShardingRoutingIT` 8 / `OrderApiIT` 8 / `ShardTransactionIT` 1，Testcontainers `mysql:8.4`）。
+- 真端口 8110 复测：上表 7 条全部按预期返回；正常路径回归——下单 `201` + `Location`、按分片键读回 `200`、
+  取消 `200`、重复取消 `200`（幂等）、重复单号 `409`、`size=200` 边界 `200`、`size=0` 仍是
+  `current 与 size 必须大于 0`；`GET /api/orders/shards` 显示 `userId=4001` 的订单落在 `ds_1 / t_order_0`，
+  路由未受影响。
+
+**顺手记下的两个坑（已写进 README §6）**
+
+- `NoResourceFoundException(HttpMethod, String, String)` 的**第三个**参数才是 `resourcePath`，
+  且 `getResourcePath()` 回的是 `api/nope`（无前导斜杠）。按 `(method, path, message)` 传会构造出
+  `resourcePath=""` 的异常，单测假绿——第一版就是这么写的，真端口复测才发现。
+- 广播分页的上限必须挡在仓储之前：`PageResult` 构造器里加校验太晚，SQL 已经发到四个物理表了。
+
+
 ### 4.6.74 asura-fastexcel：上传请求格式不对全变 500（第三轮语义审计）
 
 **勘察结论**：21 个 main 文件，前两轮已收口"文件坏/格错/POI 英文消息外泄"等语义，基线 80 条单测、

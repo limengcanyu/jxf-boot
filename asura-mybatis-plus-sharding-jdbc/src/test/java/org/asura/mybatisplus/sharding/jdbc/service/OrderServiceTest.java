@@ -21,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,6 +35,21 @@ class OrderServiceTest {
 
     @InjectMocks
     OrderService orderService;
+
+    @Test
+    void pageRejectsOversizedSizeBeforeHittingTheShardLayer() {
+        assertThatThrownBy(() -> orderService.page(1, OrderService.MAX_PAGE_SIZE + 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("size 不能超过");
+        verify(orderRepository, never()).page(anyLong(), anyLong());
+    }
+
+    @Test
+    void pageAcceptsTheBoundarySize() {
+        when(orderRepository.page(1, OrderService.MAX_PAGE_SIZE)).thenReturn(new PageResult<>(List.of(), 0, 1, 200));
+
+        assertThat(orderService.page(1, OrderService.MAX_PAGE_SIZE).size()).isEqualTo(200);
+    }
 
     @Test
     void placeRejectsDuplicateOrderNoBeforeInserting() {

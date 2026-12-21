@@ -419,7 +419,7 @@
   另外补了失败出口：`AsyncExceptionHandler`（`@RestControllerAdvice`）把 `AsyncTimeoutException` 映成 504、
   `AsyncTaskException` 映成 502，响应体 `AsyncErrorResponse(code, message)`；此前这两类异常直接冒成 500，
   把下游故障算到聚合服务头上，调用方也没法按状态码决定重试还是降级。
-- `asura-mybatis-plus-sharding-jdbc`：已整改完成（1.3.0），70 条单元（行 295/295 = 100%，分支 52/52 = 100%）+ 17 条 IT（Testcontainers mysql:8.4，真实分片 + 真实 HTTP）。
+- `asura-mybatis-plus-sharding-jdbc`：已整改完成（1.3.0 起，1.4.0 第二轮语义审计后 85 条单元），85 条单元（行 322/322 = 100%，分支 70/70 = 100%，方法 130/130，指令 1473/1473）+ 17 条 IT（Testcontainers mysql:8.4，真实分片 + 真实 HTTP）。`WebApiTest` 16 条覆盖「缺 `userId`/`userId=abc`/坏 JSON/`PUT` 都是 4xx 而不是 500」与 `size>200` 的 400；`ApiExceptionHandlerTest` 8 条覆盖各出口分支。
   这一轮的意义不在补数量，而在把"必须有真库才能走"的两条路径搬进单测：`PhysicalDataSourceRegistry` 原来
   只在 `*IT` 里走过"建池成功 → 建表成功"，单测覆盖停在补偿分支。做法是把建池动作与建表动作都提成参数
   （`create(properties, poolFactory, schemaInitializer)`，公开的 `create(properties)` 传默认实现），单测塞 mock 池子 +

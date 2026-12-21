@@ -70,10 +70,25 @@ java -jar asura-mybatis-plus-sharding-jdbc/target/asura-mybatis-plus-sharding-jd
 | POST | `/api/orders` | 下单，成功 `201` + `Location: /api/orders/{id}`；单号重复 `409`，校验失败 `400`（`errors` 带字段） |
 | GET | `/api/orders/{id}` | 按主键查（会广播），不存在 `404` |
 | GET | `/api/orders?userId=` | 带分片键查，只打一个库 |
-| GET | `/api/orders/page?current=1&size=2` | 分页，`total` 由各分片归并 |
+| GET | `/api/orders/page?current=1&size=2` | 分页，`total` 由各分片归并；`size` 上限 200，超了 `400` |
 | GET | `/api/orders/count` | 跨分片 count |
 | GET | `/api/orders/shards` | 4 张物理表各自的行数（巡检端口） |
 | POST | `/api/orders/{id}/cancel` | 取消，幂等（重复取消仍返回 `CANCELLED`） |
+
+错误出口全是 RFC 9457 `application/problem+json`，按"调用方要改什么"分档：
+
+| 场景 | 状态码 | `detail` 示例 |
+| --- | --- | --- |
+| 缺必填查询参数 | 400 | `缺少必要参数：userId` |
+| 参数类型不对 | 400 | `参数 userId 的值无法解析为 Long：abc` |
+| 请求体为空 / 坏 JSON / 字段类型不对 | 400 | `Unexpected character ('}' (code 125)): expected a value`（Jackson 的 `at [Source: ...]` 位置串已裁掉） |
+| 请求体校验失败 | 400 | `请求参数校验失败` + `errors` 字段级提示 |
+| 业务约束（`amount<=0`、`size>200`） | 400 | `size 不能超过 200，收到的是 99999` |
+| 路径不存在 | 404 | `/api/nope` |
+| 订单不存在 | 404 | `订单 不存在：999999` |
+| 单号重复 | 409 | `订单号已存在：SO-T1` |
+| 方法不对 | 405 | `该路径支持：[GET, POST]` |
+| 真正没料到的运行时异常 | 500 | `服务内部错误`（原始信息只进日志） |
 
 冒烟一轮：
 
@@ -144,26 +159,40 @@ pool properties 而 NPE，不要用。
    让 `init()` 完全不建连接，要么像现有用例那样把驱动名写成不存在的类，让 `init()` 立刻抛。
 9. **`ScriptUtils` 在 mock 的 `Statement` 上会死循环**。它靠 `getMoreResults()` / `getUpdateCount()`
    判断"还有没有结果集"，mock 的 `int` 默认返回 0（不等于 -1），不打桩就转不出来。
-10. **`BlockAttackInnerInterceptor` 的异常文案**是 `Failed to process, Error SQL: UPDATE t_order`，
+10. **一个 `@ExceptionHandler(Exception.class)` 会把客户端错误抬成 500**。缺 `userId`、`userId=abc`、
+    `current=abc`、`PUT`、未知路径、坏 JSON 在本模块原本全是 500，调用方看到的是"服务端坏了"，只会重试。
+    现在拆成六条出口（缺参数 / 类型不匹配 / 请求体不可读 / 404 / 405 / 校验失败），兜底只留
+    `@ExceptionHandler(RuntimeException.class)`：Spring 的 404/405 走的是 `ServletException` 系，
+    收窄到 `RuntimeException` 它们才不会被吞。
+11. **`@RestControllerAdvice` 不写 `@Order` 就轮不到你**。默认 `LOWEST_PRECEDENCE`，Boot 自带的
+    `ProblemDetailsExceptionHandler` 会先把这些异常接走，字段级 `errors` 一次都跑不到。加
+    `@Order(Ordered.HIGHEST_PRECEDENCE)`。
+12. **`NoResourceFoundException` 的构造器第三个参数才是 `resourcePath`**（`(HttpMethod, String message, String resourcePath)`），
+    而且 `getResourcePath()` 回的是 `api/nope`（没有前导斜杠）。写单测时按 `(method, path, message)` 传，
+    会构造出 `resourcePath=""` 的异常，测试假绿。
+13. **广播分页必须限 `size`**。`/page` 没有分片键，ShardingSphere 会把 SQL 发到 4 张物理表再归并，
+    `size=99999` 会让单次 HTTP 请求把四张表的行全拉进内存。上限现在放在 `OrderService.page`
+    （`MAX_PAGE_SIZE = 200`），在进仓储之前就挡掉，SQL 根本不会发出去。
+14. **`BlockAttackInnerInterceptor` 的异常文案**是 `Failed to process, Error SQL: UPDATE t_order`，
    外面还包了一层 `MyBatisSystemException`，断言只能匹配内层这段文字。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（70 条，不启 Spring、不碰真库）
+# 单元测试（85 条，不启 Spring、不碰真库）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（17 条，Testcontainers 起 mysql:8.4，真实分片、真实 HTTP）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 #   ShardingRoutingIT 8 / OrderApiIT 8 / ShardTransactionIT 1
 
-# 覆盖率（行 295/295 = 100%，分支 52/52 = 100%）
+# 覆盖率（行 322/322 = 100%，分支 70/70 = 100%，方法 130/130，指令 1473/1473）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
 ```
 
 单测分布：`OrderTest` 8、`OrderStatusTest` 1、`PageResultTest` 3、`CreateOrderCommandTest` 4、
-`OrderConverterTest` 3、`OrderRepositoryImplTest` 8、`OrderServiceTest` 7、`ShardInspectionServiceTest` 2、
-`ShardTransactionServiceTest` 1、`WebApiTest` 12、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
+`OrderConverterTest` 3、`OrderRepositoryImplTest` 8、`OrderServiceTest` 9、`ShardInspectionServiceTest` 2、
+`ShardTransactionServiceTest` 1、`WebApiTest` 16、`ApiExceptionHandlerTest` 8、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
 `PhysicalDataSourceRegistryTest` 12、`ShardingDataSourceConfigurationTest` 4、`AsuraShardingJdbcApplicationTest` 1。
 
 "建池成功"与"建表成功"这两条路径过去只有 `*IT` 能走（必须有真库），现在把建池动作与建表动作都做成

@@ -21,6 +21,9 @@ import org.springframework.stereotype.Service;
 @Service
 public class OrderService {
 
+    /** 广播分页的单页上限：越大越容易把 4 张物理表的行同时拉进内存。 */
+    public static final long MAX_PAGE_SIZE = 200;
+
     private final OrderRepository orderRepository;
 
     public OrderService(OrderRepository orderRepository) {
@@ -46,7 +49,17 @@ public class OrderService {
         return orderRepository.findByUserId(userId);
     }
 
+    /**
+     * 无分片键的分页查询。
+     *
+     * <p>这个查询会被分片层广播到 <b>所有</b> 物理库表再归并，`size` 不设上限等于让一次 HTTP
+     * 请求把四张表的数据全拉进内存（先是各库的 limit，再是归并排序）。所以上限挡在仓储之前：
+     * 超限直接 400，别等 SQL 发出去才发现撑不住。</p>
+     */
     public PageResult<Order> page(long current, long size) {
+        if (size > MAX_PAGE_SIZE) {
+            throw new IllegalArgumentException("size 不能超过 " + MAX_PAGE_SIZE + "，收到的是 " + size);
+        }
         return orderRepository.page(current, size);
     }
 
