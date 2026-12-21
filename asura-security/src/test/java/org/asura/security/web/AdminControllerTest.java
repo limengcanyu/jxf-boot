@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import java.util.List;
 import org.asura.security.exception.SelfLockoutException;
+import org.asura.security.security.AccountAccess;
 import org.asura.security.service.AccountService;
 import org.asura.security.service.AccountSnapshot;
 import org.asura.security.web.dto.SetEnabledRequest;
@@ -26,7 +27,7 @@ class AdminControllerTest {
 
     private final Authentication admin = authentication("admin");
 
-    private final AdminController controller = new AdminController(accountService);
+    private final AdminController controller = new AdminController(accountService, new AccountAccess());
 
     @Test
     @DisplayName("禁用：返回的是库里回读的 enabled=false")
@@ -47,6 +48,16 @@ class AdminControllerTest {
                 .thenReturn(new AccountSnapshot("alice", "a@example.com", "爱丽丝", true, List.of("ROLE_USER")));
 
         assertThat(controller.setEnabled("alice", new SetEnabledRequest(true), admin).enabled()).isTrue();
+    }
+
+    @Test
+    @DisplayName("用户名换个大小写禁用自己 → 仍然 409（库里 ALICE 与 alice 是同一条记录）")
+    void cannotDisableSelfInDifferentCase() {
+        assertThatThrownBy(() -> controller.setEnabled("ADMIN", new SetEnabledRequest(false), admin))
+                .isInstanceOf(SelfLockoutException.class)
+                .hasMessageContaining("ADMIN");
+
+        verify(accountService, never()).setEnabled("ADMIN", false);
     }
 
     @Test

@@ -1,0 +1,12 @@
+# 已继承 ResponseEntityExceptionHandler、但还没覆写 handleExceptionInternal 的模块。
+# 它们会把框架的英文 4xx 文案（"No static resource ..." / "Failed to convert ..."）直接回给客户端。
+# 每轮语义审计碰到哪个模块，就顺手清一行；清空后把 check-framework-titles.sh 改成 --strict 常开。
+asura-arthas
+asura-async
+asura-batch
+asura-database-samples
+asura-liteflow
+asura-modulith-structure
+asura-mybatis-plus
+asura-schedule
+asura-statemachine

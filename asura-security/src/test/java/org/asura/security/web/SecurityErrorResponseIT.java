@@ -57,6 +57,30 @@ class SecurityErrorResponseIT extends AbstractMySQLIntegrationTest {
     }
 
     @Test
+    @DisplayName("已认证但路径不存在 → 404 中文信封，不是框架那句 No static resource")
+    void authenticatedUnknownPathReturnsChineseNotFound() throws Exception {
+        // 未认证时 /api/** 先被 401 拦下，所以这条必须带令牌才走得到 404 分支。
+        String token = tokenService.issue("alice", java.util.List.of("ROLE_USER")).value();
+
+        mockMvc.perform(get("/api/nope").header("Authorization", "Bearer " + token))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(jsonPath("$.title").value("资源不存在"))
+                .andExpect(jsonPath("$.detail").value("资源不存在：/api/nope"));
+    }
+
+    @Test
+    @DisplayName("Content-Type 不支持 → 415 中文信封")
+    void unsupportedMediaTypeReturnsChineseTitle() throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .post("/api/auth/login")
+                        .contentType(org.springframework.http.MediaType.TEXT_PLAIN)
+                        .content("x"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.title").value("请求内容类型不支持"));
+    }
+
+    @Test
     @DisplayName("首页不需要令牌（permitAll 规则没被 /api/** 吞掉）")
     void rootIsPublic() throws Exception {
         mockMvc.perform(get("/"))

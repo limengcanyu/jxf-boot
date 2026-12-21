@@ -136,4 +136,140 @@ class ApiExceptionHandlerTest {
             this.username = username;
         }
     }
+
+    @Test
+    @DisplayName("路径不存在 → 404 中文文案，detail 带路径")
+    void noResourceFoundIsTranslated() {
+        ResponseEntity<Object> response = handler.handleExceptionInternal(
+                new org.springframework.web.servlet.resource.NoResourceFoundException(
+                        org.springframework.http.HttpMethod.GET, "No static resource api/nope.", "api/nope"),
+                null, org.springframework.http.HttpHeaders.EMPTY, org.springframework.http.HttpStatus.NOT_FOUND, null);
+
+        ProblemDetail problem = (ProblemDetail) response.getBody();
+        assertThat(problem).isNotNull();
+        assertThat(problem.getTitle()).isEqualTo("资源不存在");
+        assertThat(problem.getDetail()).isEqualTo("资源不存在：/api/nope");
+    }
+
+    @Test
+    @DisplayName("路径已带前导斜杠时只保留一条")
+    void noResourceFoundWithLeadingSlashStaysSingle() {
+        ResponseEntity<Object> response = handler.handleExceptionInternal(
+                new org.springframework.web.servlet.resource.NoResourceFoundException(
+                        org.springframework.http.HttpMethod.GET, "No static resource", "/api/nope"),
+                null, org.springframework.http.HttpHeaders.EMPTY, org.springframework.http.HttpStatus.NOT_FOUND, null);
+
+        assertThat(((ProblemDetail) response.getBody()).getDetail()).isEqualTo("资源不存在：/api/nope");
+    }
+
+    @Test
+    @DisplayName("路径为空时不拼出孤零零的冒号")
+    void noResourceFoundWithoutPathStaysClean() {
+        ResponseEntity<Object> response = handler.handleExceptionInternal(
+                new org.springframework.web.servlet.resource.NoResourceFoundException(
+                        org.springframework.http.HttpMethod.GET, "No static resource /", ""),
+                null, org.springframework.http.HttpHeaders.EMPTY, org.springframework.http.HttpStatus.NOT_FOUND, null);
+
+        assertThat(((ProblemDetail) response.getBody()).getDetail()).isEqualTo("资源不存在：");
+    }
+
+    @Test
+    @DisplayName("方法不支持 → 405 中文文案并列出支持的方法")
+    void methodNotSupportedIsTranslated() {
+        ResponseEntity<Object> response = handler.handleExceptionInternal(
+                new org.springframework.web.HttpRequestMethodNotSupportedException("PUT", List.of("POST")),
+                null, org.springframework.http.HttpHeaders.EMPTY,
+                org.springframework.http.HttpStatus.METHOD_NOT_ALLOWED, null);
+
+        ProblemDetail problem = (ProblemDetail) response.getBody();
+        assertThat(problem).isNotNull();
+        assertThat(problem.getTitle()).isEqualTo("请求方法不支持");
+        assertThat(problem.getDetail()).contains("PUT").contains("POST");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不支持 → 415 中文文案")
+    void mediaTypeNotSupportedIsTranslated() {
+        ResponseEntity<Object> response = handler.handleExceptionInternal(
+                new org.springframework.web.HttpMediaTypeNotSupportedException(
+                        org.springframework.http.MediaType.TEXT_PLAIN,
+                        List.of(org.springframework.http.MediaType.APPLICATION_JSON)),
+                null, org.springframework.http.HttpHeaders.EMPTY,
+                org.springframework.http.HttpStatus.UNSUPPORTED_MEDIA_TYPE, null);
+
+        ProblemDetail problem = (ProblemDetail) response.getBody();
+        assertThat(problem).isNotNull();
+        assertThat(problem.getTitle()).isEqualTo("请求内容类型不支持");
+        assertThat(problem.getDetail()).contains("text/plain").contains("application/json");
+    }
+
+    @Test
+    @DisplayName("Accept 不匹配 → 406 中文文案")
+    void mediaTypeNotAcceptableIsTranslated() {
+        ResponseEntity<Object> response = handler.handleExceptionInternal(
+                new org.springframework.web.HttpMediaTypeNotAcceptableException(
+                        List.of(org.springframework.http.MediaType.APPLICATION_JSON)),
+                null, org.springframework.http.HttpHeaders.EMPTY,
+                org.springframework.http.HttpStatus.NOT_ACCEPTABLE, null);
+
+        ProblemDetail problem = (ProblemDetail) response.getBody();
+        assertThat(problem).isNotNull();
+        assertThat(problem.getTitle()).isEqualTo("无法按 Accept 返回");
+        assertThat(problem.getDetail()).contains("application/json");
+    }
+
+    @Test
+    @DisplayName("参数类型错 → 400 中文文案，点名参数与目标类型")
+    void argumentTypeMismatchIsTranslated() {
+        ResponseEntity<Object> response = handler.handleExceptionInternal(
+                new org.springframework.web.method.annotation.MethodArgumentTypeMismatchException(
+                        "abc", Long.class, "id", null, new IllegalArgumentException("bad")),
+                null, org.springframework.http.HttpHeaders.EMPTY,
+                org.springframework.http.HttpStatus.BAD_REQUEST, null);
+
+        ProblemDetail problem = (ProblemDetail) response.getBody();
+        assertThat(problem).isNotNull();
+        assertThat(problem.getTitle()).isEqualTo("参数类型错误");
+        assertThat(problem.getDetail()).isEqualTo("参数 id 的值无法解析为 Long：abc");
+    }
+
+    @Test
+    @DisplayName("参数目标类型未知 → 退回「合法值」，不抛 NPE")
+    void argumentTypeMismatchWithoutRequiredType() {
+        ResponseEntity<Object> response = handler.handleExceptionInternal(
+                new org.springframework.web.method.annotation.MethodArgumentTypeMismatchException(
+                        "abc", null, "page", null, new IllegalArgumentException("bad")),
+                null, org.springframework.http.HttpHeaders.EMPTY,
+                org.springframework.http.HttpStatus.BAD_REQUEST, null);
+
+        assertThat(((ProblemDetail) response.getBody()).getDetail()).isEqualTo("参数 page 的值无法解析为 合法值：abc");
+    }
+
+    @Test
+    @DisplayName("缺必填参数 → 400 中文文案，点名参数名")
+    void missingParameterIsTranslated() {
+        ResponseEntity<Object> response = handler.handleExceptionInternal(
+                new org.springframework.web.bind.MissingServletRequestParameterException("channel", "String"),
+                null, org.springframework.http.HttpHeaders.EMPTY,
+                org.springframework.http.HttpStatus.BAD_REQUEST, null);
+
+        ProblemDetail problem = (ProblemDetail) response.getBody();
+        assertThat(problem).isNotNull();
+        assertThat(problem.getTitle()).isEqualTo("缺少请求参数");
+        assertThat(problem.getDetail()).isEqualTo("缺少必要参数：channel");
+    }
+
+    @Test
+    @DisplayName("没登记的框架异常也走中文兜底，异常消息不外泄")
+    void unknownFrameworkExceptionFallsBackToGenericChinese() {
+        ResponseEntity<Object> response = handler.handleExceptionInternal(
+                new IllegalStateException("jdbc:mysql://root:PassW0rd321@127.0.0.1:3306/asura_security 连不上"),
+                null, org.springframework.http.HttpHeaders.EMPTY,
+                org.springframework.http.HttpStatus.BAD_REQUEST, null);
+
+        ProblemDetail problem = (ProblemDetail) response.getBody();
+        assertThat(problem).isNotNull();
+        assertThat(problem.getTitle()).isEqualTo("请求不合法");
+        assertThat(problem.getDetail()).isEqualTo("请求不合法，请检查路径、方法与请求头");
+    }
 }

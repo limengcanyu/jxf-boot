@@ -146,6 +146,29 @@ class AuthorizationIT extends AbstractMySQLIntegrationTest {
     }
 
     @Test
+    void selfLockoutCheckIgnoresUsernameCase() {
+        // 库里的用户名比较是大小写不敏感的：PUT /api/admin/users/ADMIN/enabled 改的就是 admin 本人。
+        // 用 equals 直接比较时这条实测 200 —— 自锁保护被一句大小写绕过，最后一个 ADMIN 被禁，系统锁死。
+        var adminToken = client.login("admin", "password123");
+
+        var result = client.put("/api/admin/users/ADMIN/enabled", "{\"enabled\":false}", adminToken);
+
+        assertThat(result.status()).isEqualTo(409);
+        assertThat(result.json().get("title").asString()).isEqualTo("不能禁用当前账号");
+        assertThat(client.login("admin", "password123")).isNotBlank();
+    }
+
+    @Test
+    void userCanReadOwnProfileInAnyCase() {
+        // 同一个人、同一个账号，换个大小写就该还是 200：库里 ALICE 与 alice 命中同一条记录。
+        // 改前 @PreAuthorize 用 #username == authentication.name，这里会 403。
+        var result = client.get("/api/users/ALICE", aliceToken);
+
+        assertThat(result.status()).isEqualTo(200);
+        assertThat(result.json().get("username").asString()).isEqualTo("alice");
+    }
+
+    @Test
     void adminCannotDisableItself() {
         // 管理端只有 ADMIN 能进：禁掉最后一个 ADMIN 之后没有接口能改回来，只能进库手工 UPDATE。
         // 这条用例守住那个 409 —— 删掉检查，它就会变成 200，然后整套 admin 接口当场锁死。

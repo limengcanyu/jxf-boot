@@ -133,6 +133,15 @@
    或 `.status(...).build()`，即算缺口。存量登记在 `scripts/controller-4xx-baseline.txt`
    （`asura-redis-jedis`、`asura-temporal`），棘轮只减不增。
 
+16. 框架自己抛的 4xx 是中文还是英文？跑 `./scripts/check-framework-titles.sh --strict`：
+   继承 `ResponseEntityExceptionHandler` 只覆写业务异常那几个方法时，404/405/406/415/参数类型错
+   全走父类默认实现——父类只保证状态码，**不翻译文案**，于是同一个服务里业务错误是中文、
+   框架错误是英文（`No static resource api/nope.`、`Failed to convert 'Last-Event-ID' with value: 'abc'`）。
+   `asura-sse` 4.6.113 与 `asura-security` 4.6.114 都实测过，修法都是一处覆写 `handleExceptionInternal`。
+   判定：`extends ResponseEntityExceptionHandler` 的类必须出现 `handleExceptionInternal`；
+   存量登记在 `scripts/framework-titles-baseline.txt`（初建时 9 家），棘轮只减不增。
+   验收要拿**已认证的令牌**去打 404/415：未认证时 `/api/**` 先被 401 拦下，永远看不到框架那层。
+
 ## 7. 反模式
 
 - `@SpringBootTest` + 空 `contextLoads`：只证明能启动，成本是每次构建起一遍容器。
@@ -1308,8 +1317,12 @@
   **读流放独立线程**（`SseTestClient` 的 reader），否则 `readLine()` 会把测试线程挂死；
   等待一律带超时断言。关键用例是 `replayMissedEventsOnReconnect`（断线后带 `Last-Event-ID` 重连，
   必须只补到错过的那条、不重复已收到的）。
-- `asura-security`：已整改完成（第四轮，1.4.0-SNAPSHOT），93 条单元（行覆盖 295/295、分支 54/54） + 22 条 IT（`AuthIT` 8 / `AuthorizationIT` 9 /
-  `SecurityFilterChainContextIT` 2 / `SecurityErrorResponseIT` 3），可作为"认证授权"的参考样例：
+- `asura-security`：已整改完成（第四轮 1.4.0-SNAPSHOT + 第五轮 4.6.114），108 条单元（行覆盖 332/332、分支 90/90） + 26 条 IT（`AuthIT` 8 / `AuthorizationIT` 11 /
+  `SecurityFilterChainContextIT` 2 / `SecurityErrorResponseIT` 5），可作为"认证授权"的参考样例。
+  第五轮补了两件：**用户名比较统一走 `AccountAccess.isSelf`（忽略大小写）**——
+  库里的 `username` 是大小写不敏感的，Java 的 `equals` 不是，实测能绕过自锁保护（`PUT /api/admin/users/ADMIN/enabled` → 200，管理员把自己禁掉）；
+  **框架 4xx 中文化**（`handleExceptionInternal`）。特征是"只在真实 MySQL 上出现、单测内存库全绿"，所以这类比较必须有 IT。
+  以下为第四轮要点：
   **四个起上下文的测试全部跑在 Testcontainers 起的真实 MySQL 上**，共用一个库，
   所以种子数据必须幂等（`INSERT ... SELECT ... WHERE NOT EXISTS`）——内存库换进程就干净，真库不会。
   单元层**手工签一个 5 分钟前过期的令牌**验证过期分支（以前是负 TTL，`ttl` 加了最小值校验后走不通），不等真实时间；校验规则单独跑

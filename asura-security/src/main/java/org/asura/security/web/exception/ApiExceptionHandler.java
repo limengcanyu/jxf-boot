@@ -14,7 +14,13 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
@@ -110,5 +116,78 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                 .map(error -> error.getField() + ": " + error.getDefaultMessage())
                 .toList());
         return ResponseEntity.status(status).headers(headers).body(problem);
+    }
+
+    /**
+     * 框架自己抛的 4xx 也走中文信封。
+     *
+     * <p>改前实测（真端口 8104，带管理员令牌绕过认证）：
+     * <pre>
+     * GET  /api/nope                      → {"detail":"No static resource api/nope.","title":"Not Found"}
+     * POST /api/auth/login (text/plain)   → {"detail":"Content-Type 'text/plain;charset=UTF-8' is not supported.","title":"Unsupported Media Type"}
+     * PUT  /api/auth/login                → {"detail":"Method 'PUT' is not supported.","title":"Method Not Allowed"}
+     * </pre>
+     * 而同一份错误契约里其他条目全是中文（「用户不存在」「账号不可用」），
+     * 过滤器链上的 401/403 也是中文（{@code SecurityProblemWriter}）。只有这一半是英文原文，
+     * 还把 {@code static resource} 这类框架内部措辞交给了调用方。
+     *
+     * <p>父类的默认实现不翻译：它把 {@code ErrorResponse#getBody()} 里的英文 detail 原样返回，
+     * 所以覆写 {@code handleExceptionInternal} 一处，就能盖住 404/405/406/415/参数类型错所有入口。
+     */
+    @Override
+    protected ResponseEntity<Object> handleExceptionInternal(Exception ex, Object body, HttpHeaders headers,
+                                                             HttpStatusCode status, WebRequest request) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, frameworkDetail(ex));
+        problem.setTitle(frameworkTitle(ex));
+        return ResponseEntity.status(status).headers(headers).body(problem);
+    }
+
+    private static String frameworkTitle(Exception ex) {
+        if (ex instanceof NoResourceFoundException) {
+            return "资源不存在";
+        }
+        if (ex instanceof HttpRequestMethodNotSupportedException) {
+            return "请求方法不支持";
+        }
+        if (ex instanceof HttpMediaTypeNotSupportedException) {
+            return "请求内容类型不支持";
+        }
+        if (ex instanceof HttpMediaTypeNotAcceptableException) {
+            return "无法按 Accept 返回";
+        }
+        if (ex instanceof MethodArgumentTypeMismatchException) {
+            return "参数类型错误";
+        }
+        if (ex instanceof MissingServletRequestParameterException) {
+            return "缺少请求参数";
+        }
+        return "请求不合法";
+    }
+
+    private static String frameworkDetail(Exception ex) {
+        if (ex instanceof NoResourceFoundException notFound) {
+            String path = notFound.getResourcePath();
+            return "资源不存在：" + (path.isBlank() ? "" : (path.startsWith("/") ? path : "/" + path));
+        }
+        if (ex instanceof HttpRequestMethodNotSupportedException method) {
+            return "请求方法不支持：" + method.getMethod() + "，该路径支持：" + method.getSupportedHttpMethods();
+        }
+        if (ex instanceof HttpMediaTypeNotSupportedException mediaType) {
+            return "不支持的请求内容类型：" + mediaType.getContentType()
+                    + "，该接口只接受：" + mediaType.getSupportedMediaTypes();
+        }
+        if (ex instanceof HttpMediaTypeNotAcceptableException accept) {
+            return "无法按 Accept 指定的类型返回，该接口只产出：" + accept.getSupportedMediaTypes();
+        }
+        if (ex instanceof MethodArgumentTypeMismatchException mismatch) {
+            Class<?> required = mismatch.getRequiredType();
+            return "参数 " + mismatch.getName() + " 的值无法解析为 "
+                    + (required == null ? "合法值" : required.getSimpleName()) + "：" + mismatch.getValue();
+        }
+        if (ex instanceof MissingServletRequestParameterException missing) {
+            return "缺少必要参数：" + missing.getParameterName();
+        }
+        log.debug("框架异常没有专属文案，用通用措辞：{}", ex.getMessage());
+        return "请求不合法，请检查路径、方法与请求头";
     }
 }

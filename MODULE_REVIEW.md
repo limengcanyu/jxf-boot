@@ -6486,6 +6486,57 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.114 asura-security：`ADMIN` 比 `admin` 多一个大写字母，管理员就把自己禁掉了（第五轮语义审计）
+
+**怎么发现的**：第五轮按 README 的 curl 逐条打真机（8104 + 真实 MySQL 8.4，`asura-mysql`）。
+8 条 curl 与错误表 8 行全对：登录/注册/带令牌访问/本人 200/看别人 403/普通用户打管理端 403/
+管理员列表/启停，401 带 `WWW-Authenticate`、坏令牌带 `error="invalid_token"`、禁用账号 403 文案都对得上。
+
+README 之外拿边界输入试，撞到两处，都是"看起来正常、结果是错"：
+
+```
+GET  /api/users/Alice          (alice 自己的令牌)  → 403 权限不足        # 看自己被拒
+GET  /api/users/ALICE          (admin 令牌)        → 200 返回 alice      # 管理员能看
+
+PUT  /api/admin/users/admin/enabled {"enabled":false} → 409 不能禁用当前账号
+PUT  /api/admin/users/ADMIN/enabled {"enabled":false} → 200，admin.enabled=false
+```
+
+第二条是**安全缺陷**：自锁保护被一句大小写绕过。管理端只有 ADMIN 能进，最后一个 ADMIN
+被自己禁掉之后没有任何接口能改回来，只能进库 `UPDATE users SET enabled = 1`——
+README 第 13 条坑专门写了这个保护，它却是可以绕的。（测完已经把 enabled 改回 true。）
+
+**根因两条**
+1. `users.username` 在 MySQL 里是大小写不敏感的（默认 `utf8mb4_0900_ai_ci`），
+   `WHERE username = ?` 用 `ADMIN` 命中 `admin` 那一条；Java 的 `String.equals` 区分大小写。
+   **同一个字符串在库层是同一个账号，在 Java 层是两个**，两处判断各写了一遍 `equals`：
+   `AdminController` 的自锁检查、`UserController` 的 `@PreAuthorize("#username == authentication.name")`。
+2. 框架 4xx 仍是英文原文：带令牌打 `/api/nope` → `{"detail":"No static resource api/nope.","title":"Not Found"}`，
+   `Content-Type: text/plain` → `Unsupported Media Type`。而同一份错误契约的其余部分（业务异常、
+   过滤器链上的 401/403）全中文。`ApiExceptionHandler` 只覆写了 `handleMethodArgumentNotValid`
+   与 `handleHttpMessageNotReadable`，其余 4xx 走父类默认实现——父类只保证状态码，不翻译文案。
+
+**改动（3 主代码 + 5 测试 + 1 脚本 + 3 文档）**
+- `security/AccountAccess.java`（新）：`isSelf(username, authenticatedName)` = `equalsIgnoreCase`，
+  null 一律不相等。SpEL 与控制器都用它，避免"一处改了另一处忘"。
+- `web/UserController.java`：`@PreAuthorize("@accountAccess.isSelf(#username, authentication.name) or hasRole('ADMIN')")`。
+- `web/AdminController.java`：注入 `AccountAccess`，自锁判断改成 `accountAccess.isSelf(...)`。
+- `web/exception/ApiExceptionHandler.java`：覆写 `handleExceptionInternal`，六类框架异常给中文标题与
+  "要改什么"的 detail，未登记异常走通用中文兜底，异常消息只进 `log.debug`。
+- 测试：`AccountAccessTest`（新，4）、`ApiExceptionHandlerTest` 6→18、`AdminControllerTest` 5→6、
+  `AuthorizationIT` 9→11（大写禁自己 409、大写看自己 200）、`SecurityErrorResponseIT` 3→5（404/415 中文信封）。
+- `scripts/check-framework-titles.sh` + `scripts/framework-titles-baseline.txt`（新，第 9 项校验）：
+  扫全仓 15 个继承 `ResponseEntityExceptionHandler` 的 advice，未覆写 `handleExceptionInternal` 的
+  记进 baseline（现 9 家），新增缺口直接失败。把 4.6.113 的判定标准变成机器可查的账。
+- `README.md`（错误表 + 坑 14 + 新坑 17 + 测试口径）、`MODULE_REVIEW.md`、`TESTING.md`。
+
+**口径**：单元 93→**108**，集成 22→**26**，行 **332/332 = 100%**，分支 **90/90 = 100%**，方法 105/107、类 33/33。
+IT 用 Testcontainers 起 mysql:8.4，跑完按标签清容器（`label=org.testcontainers=true`）。
+
+**判定标准补充**：**只要 Java 里比较用户名，就必须假设库是不区分大小写的**。这类缺陷有三个特征：
+只在真实库上出现、只在"同一账号换大小写"时出现、单测用内存库时全绿。凡是"拿输入串和已认证身份比"的地方
+（自锁、行级授权、幂等键、白名单），统一收进一个小工具方法，比在每个 `if` 里注意大小写可靠得多。
+
 ### 4.6.113 asura-sse：业务错误全中文，框架 4xx 全英文——同一个端点两种语言（第五轮语义审计）
 
 **怎么发现的**：第五轮按 README 的 curl 逐条打真机（8103，无外部依赖）。8 条 curl 与错误表 4 行**全部对得上**，
