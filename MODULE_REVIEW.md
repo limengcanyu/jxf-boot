@@ -6486,6 +6486,63 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.100 asura-elasticsearch：把 problemdetails 打开就以为统一了，406 和空索引都没人管（第四轮语义审计）
+
+**怎么发现的**：基线里这家只登记"缺 415"。但 `spring.mvc.problemdetails.enabled: true` 只是让框架
+用 `ProblemDetail` 当容器，标题仍是英文 reason phrase、detail 是框架内部话术、也没有 `instance`。
+按 4.6.97 的标准把 404/405/415/406 各打两遍（带 `Accept: text/html`、`Accept: application/xml`），
+再顺手打一次空索引的 `/api/products/stats`。
+
+**改前实测（ES 9.2.0 单节点容器，端口随机）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/nope` | 404 `{"detail":"No static resource api/nope.","title":"Not Found"}`，无 `instance` | 404 `…"title":"资源不存在","detail":"接口不存在：GET /api/nope","instance":"/api/nope","type":"about:blank"` |
+| 2 | `PUT /api/products` | 405 `{"detail":"Method 'PUT' is not supported.","title":"Method Not Allowed"}`，无 `supported` | 405 `…"detail":"该接口只支持 POST，收到 PUT","supported":["POST"]` |
+| 3 | 同上 + `Accept: application/xml` | 405 **空 body** | 405 全量 JSON |
+| 4 | `POST /api/products` + `Content-Type: text/plain` | 415 `{"detail":"Content-Type 'text/plain;charset=UTF-8' is not supported.","title":"Unsupported Media Type"}` | 415 `…"detail":"请求体只接受 application/json，收到 text/plain;charset=UTF-8"` |
+| 5 | `GET /api/products/stats` + `Accept: application/xml` | **500**「服务内部错误」（先撞空索引 NPE，修掉后是 406 空 body） | 406 `…"producible":["application/json","application/*+json"]` |
+| 6 | 空索引 `GET /api/products/stats` | **500**（`avg().value()` 是 `null`，拆箱 NPE） | 200 `{"byCategory":{},"averagePrice":0.0}` |
+| 7 | `GET /api/products/no-such-id` | 404（标题「商品不存在」但无 `type`/`instance`） | 404 同标题 + `type`/`instance` 齐 |
+
+**三类缺陷**
+
+1. **只统一了"容器"，没统一"内容"**：标题/`detail` 还是框架英文原话（`No static resource api/nope.`），
+   客户端拿到的 404 和另四家模块的中文 404 完全是两种东西；也没有 `instance`。
+2. **406 无人处理**：`HttpMediaTypeNotAcceptableException` 没进 advice，错误响应自己还要过内容协商，
+   `Accept: application/xml` 时 body 是空的。
+3. **空索引的 `/stats` 直接 500**：`avg().value()` 返回 `Double`，ES 在 0 文档时给 `"value": null`，
+   代码只判了 `NaN`/`Infinity`，拆箱 NPE。这是新部署第一天的必然状态，不是边角。
+
+**改动（2 主代码 + 1 测试基座 + 3 测试 + 3 文档）**
+
+- `web/exception/ApiExceptionHandler`：全部处理器改返回 `ResponseEntity<ProblemDetail>`，统一 `respond(...)`
+  写死 `application/problem+json`；新增 `NoResourceFound`、`NoHandlerFound`、`MethodNotSupported`（带
+  `supported`）、`MediaTypeNotSupported`（带 `supported`）、`MediaTypeNotAcceptable`（带 `producible`）；
+  抽出 `problem(status, title, detail, request)` 显式写 `type=about:blank` 与 `instance`；
+  `handleUnexpected` 里的 `ErrorResponse` 分支把框架默认英文标题换成中文（`titleOf`）。
+- `service/ProductSearchService.stats`：`avg().value()` 先收成 `Double` 再归一，`null`/`NaN`/`Infinity` 都归 0。
+- `asura-test/AbstractElasticsearchIntegrationTest`（跨模块）：`ES_JAVA_OPTS` 512m → 1g；
+  加 `-Ecluster.routing.allocation.disk.threshold_enabled=false`。**这两条是本轮真正的拦路石**：
+  宿主机 Docker 虚拟盘 98%，ES 到 flood 水位拒绝分配分片，索引直接 red，`ProductSearchIT` 11 条全红
+  （`primary shard is not active Timeout: [1m]`）；512m 堆在 ES 9 上也是同样症状。改完两个类 19 条 IT 全绿。
+- 测试：`ApiExceptionHandlerTest` 14 → 25（框架四条 + 信封三件套 + 标题表 + `undefined` 降级分支）、
+  `ProductSearchServiceTest` 31 → 32（avg 桶 `value` 为 `null`）、新增 `HttpEnvelopeIT` 8。
+- 单测 76 → 88，行 **265/265 = 100%**、分支 122/125、方法 86/86、类 16/16；IT 11 → 19 全绿。
+- 文档：README 错误表加四行框架错 + 三条新坑（avg 是 null 不是 NaN、错误响应要走协商、`type` 默认 null）、
+  实测记录表；`TESTING.md` 条目 + ES 基类那条；`scripts/error-envelope-baseline.txt` 删本模块（棘轮剩 8 家）。
+
+**踩到的坑（环境层面，值得单独记）**：本地整套 IT 全红时，先看 `docker exec <es> df -h /usr/share/elasticsearch/data`
+——Docker Desktop 虚拟盘 98% 时 ES 只报 `primary shard is not active`，看着像应用 bug，实际是磁盘水位。
+另外 `docker run <es-image> -E...` 不生效（entrypoint 会把 `-E` 当可执行文件），必须写成
+`docker run <es-image> elasticsearch -E...`，Testcontainers 里对应 `.withCommand("elasticsearch", "-E...")`。
+
+**一条判定标准补充**：判"错误信封统一"不能只看有没有 `problemdetails.enabled`。
+打开它只说明框架用 `ProblemDetail` **当容器**，标题、`detail`、`instance`、附加字段全是另一回事。
+验收要么逐条比对 JSON，要么至少断言三件事：`Content-Type` 是 `application/problem+json`、
+标题是中文、`instance` 等于请求路径。
+
+
 ### 4.6.99 asura-mybatis-plus-druid-dynamic-datasource：一个模块里躺着三套 404（第四轮语义审计）
 
 **怎么发现的**：baseline 里这家只登记了"415 没接"，按 4.6.97 起用的标准把 404/405/415/406 连同

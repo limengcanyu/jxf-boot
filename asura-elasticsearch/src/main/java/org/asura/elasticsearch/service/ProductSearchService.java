@@ -153,11 +153,10 @@ public class ProductSearchService {
                         .forEach(bucket -> byCategory.put(bucket.key().stringValue(), bucket.docCount()));
             }
             Aggregate avgAgg = aggregation(response, "avgPrice");
-            double averagePrice = avgAgg != null && avgAgg.isAvg() ? avgAgg.avg().value() : 0;
-            if (Double.isNaN(averagePrice) || Double.isInfinite(averagePrice)) {
-                // 没有文档时 avg 桶的 value 是 NaN，JSON 序列化出来是 null，前端拿到会渲染成空白
-                averagePrice = 0;
-            }
+            // 空索引时 ES 的 avg 桶是 "value": null——直接拆箱就是 NPE（实测打 GET /api/products/stats
+            // 回 500 "服务内部错误"）。同一个桶在别的版本上又可能给 NaN，两种都要接住。
+            Double avgValue = avgAgg != null && avgAgg.isAvg() ? avgAgg.avg().value() : null;
+            double averagePrice = (avgValue == null || avgValue.isNaN() || avgValue.isInfinite()) ? 0 : avgValue;
             return new CategoryStats(byCategory, averagePrice);
         } catch (IOException | ElasticsearchException | DataAccessException e) {
             // ES 客户端异常是 unchecked 的：只 catch IOException 的话，索引不存在 /

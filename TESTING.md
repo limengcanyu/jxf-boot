@@ -48,6 +48,12 @@
 
 - **容器基类放在 `asura-test`**（以 `test` scope 引入）。当前已提供 `AbstractRedisIntegrationTest`、`AbstractPostgresIntegrationTest`、`AbstractMySQLIntegrationTest`、`AbstractMongoIntegrationTest`（副本集）、`AbstractMySQLMongoIntegrationTest`（两个库同时起，给跨库事务用）、`AbstractRabbitIntegrationTest`、`AbstractElasticsearchIntegrationTest`、`AbstractNeo4jIntegrationTest`、`AbstractPulsarIntegrationTest`、`AbstractRocketMqIntegrationTest`。Kafka 不用容器，见下条的例外说明。
 - **ES 的容器不用 `testcontainers-elasticsearch` 模块**：它就是 `GenericContainer` 的薄封装。在基类里起官方镜像（`discovery.type=single-node` + 关 security），并通过 `@DynamicPropertySource` 注入 `spring.elasticsearch.uris`。镜像大版本要和客户端对齐（本项目客户端 9.x，镜像也用 9.x）。
+- **ES 容器必须给够堆、并关掉磁盘水位**（4.6.100 实锤）：`ES_JAVA_OPTS=-Xms1g -Xmx1g`（512m 时 ES 9 起得来，
+  但索引建出来后分片永远不 active）；`-Ecluster.routing.allocation.disk.threshold_enabled=false`
+  （Docker Desktop 虚拟盘常年 95%+，到 flood 水位就拒绝分配分片，索引直接 red）。症状都是
+  `primary shard is not active Timeout: [1m]`，看着像应用 bug，其实是环境。另外 `docker run <es-image> -E...`
+  不生效（entrypoint 把 `-E` 当可执行文件），命令要写成 `<es-image> elasticsearch -E...`，
+  Testcontainers 里对应 `.withCommand("elasticsearch", "-E...")`。
 - **容器必须 JVM 级单例，且不要加 `@Container`**。加了 `@Container` 是"每个测试类启动一次、类结束就停"，而 Spring 的 `ApplicationContext` 是按配置缓存的——第二个测试类会复用指向已停止容器的旧上下文，报 `Connection reset`。基类里用静态字段手动 `start()`，由 Ryuk 在 JVM 退出时回收。
 - 连接信息不写死：基类用 `@DynamicPropertySource` 注入 host/port，禁止在测试里硬编码 `localhost:6379`。
 - Docker 不可用时自动跳过：基类上的 `@Testcontainers(disabledWithoutDocker = true)` 已处理，子类只需 `extends`。
@@ -1153,11 +1159,13 @@
   可作为"嵌入式 broker 范式"、"等分区分配"与**配置类怎么测**的参考样例：`DefaultErrorHandler`
   的 recoverer/backOff/commitRecovered 不是公开 API，用 `ReflectionTestUtils` 取 `failureTracker` 再断言；
   "某异常不重试"用 `removeClassification(...)` 返回 `FALSE` 验证，并同时断言未登记的异常为 `null`。
-- `asura-elasticsearch`：已整改完成（第三轮，1.4.0），**76 条单元**（`ProductMappingTest` 3 条只校验注解、`ProductSearchServiceTest`
-  31 条 mock 住 ES 客户端、`ProductControllerTest` 16、`ApiExceptionHandlerTest` 10、`ProductSearchRequestTest` 3、
-  `ProductIndexInitializerTest` 4、`ProductViewTest` 1、`AsuraElasticsearchPropertiesTest` 3、启动类 1；
-  行 227/227、分支 102/102、方法 77/77、指令 1167/1167 全中）+
-  `ProductSearchIT`（**11 条**集成，`AbstractElasticsearchIntegrationTest`）。两个参考样例：
+- `asura-elasticsearch`：已整改完成（第四轮 4.6.100 错误信封），**88 条单元**（`ProductMappingTest` 3 条只校验注解、
+  `ProductSearchServiceTest` 32 条 mock 住 ES 客户端、`ProductControllerTest` 16、`ApiExceptionHandlerTest` 25、
+  `ProductSearchRequestTest` 3、`ProductIndexInitializerTest` 4、`ProductViewTest` 1、
+  `AsuraElasticsearchPropertiesTest` 3、启动类 1；行 265/265 = 100%、分支 122/125、方法 86/86）+
+  `ProductSearchIT`（11 条）+ `HttpEnvelopeIT`（8 条，真打端口验框架 4xx 与业务错同形状），基类 `AbstractElasticsearchIntegrationTest`。
+  错误信封的验收口径（4.6.100）：`Content-Type` 必须是 `application/problem+json`、标题是中文、
+  `instance` 等于请求路径——只断言状态码会漏掉"框架英文信封"和"空 body"两种。两个参考样例：
   ①**mapping 契约测试**——索引名、Text/Keyword 分工、日期格式都用断言钉住，改错立刻红；
   ②**查询构造测试**——断言关键词落在 `must`、结构化条件落在 `filter`，而不是只看"查询被调用过"。
   注意 Mockito 的两个坑：`thenReturn(hitsOf())` 这种"参数里再 stubbing"会报 `UnfinishedStubbingException`；

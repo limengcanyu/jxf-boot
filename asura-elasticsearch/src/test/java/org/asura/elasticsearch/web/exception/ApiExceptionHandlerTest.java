@@ -12,11 +12,21 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import java.util.List;
 
 /**
  * 统一异常出口：五类错误必须都是同一个 {@code ProblemDetail} 形状，且各自状态码正确。
@@ -29,10 +39,13 @@ class ApiExceptionHandlerTest {
 
     private final ApiExceptionHandler handler = new ApiExceptionHandler();
 
+    /** 只为让 instance 有值；断言里会核对它。 */
+    private final MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/products");
+
     @Test
     @DisplayName("商品不存在：404，detail 保留是哪个 id")
     void notFound() {
-        ProblemDetail problem = handler.handleNotFound(new ProductNotFoundException("p-1"));
+        ProblemDetail problem = handler.handleNotFound(new ProductNotFoundException("p-1"), request).getBody();
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.NOT_FOUND.value());
         assertThat(problem.getTitle()).isEqualTo("商品不存在");
@@ -42,7 +55,7 @@ class ApiExceptionHandlerTest {
     @Test
     @DisplayName("搜索条件自相矛盾：400，detail 用业务原话")
     void badRequest() {
-        ProblemDetail problem = handler.handleBadRequest(new IllegalArgumentException("minPrice 不能大于 maxPrice"));
+        ProblemDetail problem = handler.handleBadRequest(new IllegalArgumentException("minPrice 不能大于 maxPrice"), request).getBody();
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
         assertThat(problem.getTitle()).isEqualTo("搜索条件非法");
@@ -54,7 +67,7 @@ class ApiExceptionHandlerTest {
     void validation() {
         ProblemDetail problem = handler.handleValidation(validationException(
                 new FieldError("req", "price", -1.0, false, null, null, "价格不能为负"),
-                new FieldError("req", "name", "  ", false, null, null, "不能为空")));
+                new FieldError("req", "name", "  ", false, null, null, "不能为空")), request).getBody();
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
         assertThat(problem.getTitle()).isEqualTo("参数校验失败");
@@ -68,7 +81,7 @@ class ApiExceptionHandlerTest {
     @DisplayName("校验失败但错误项没有 message 时给兜底文案，不是 null")
     void validationWithoutMessage() {
         ProblemDetail problem = handler.handleValidation(validationException(
-                new FieldError("req", "stock", 0, false, null, null, null)));
+                new FieldError("req", "stock", 0, false, null, null, null)), request).getBody();
 
         assertThat(problem.getDetail()).isEqualTo("stock: 不合法");
     }
@@ -76,7 +89,7 @@ class ApiExceptionHandlerTest {
     @Test
     @DisplayName("校验失败但一条字段错误都没有时给兜底文案，不给空 detail")
     void validationWithoutFieldErrors() {
-        ProblemDetail problem = handler.handleValidation(validationException());
+        ProblemDetail problem = handler.handleValidation(validationException(), request).getBody();
 
         assertThat(problem.getDetail()).isEqualTo("请求参数不合法");
     }
@@ -85,7 +98,7 @@ class ApiExceptionHandlerTest {
     @DisplayName("枚举值拼错：400，detail 直接告诉调用方可选值（原样透出 creator 的提示）")
     void unreadableWithBusinessReason() {
         ProblemDetail problem = handler.handleUnreadable(unreadable(
-                new IllegalArgumentException("sort 只能是 RELEVANCE / PRICE_ASC / PRICE_DESC / NEWEST，当前收到: cheap")));
+                new IllegalArgumentException("sort 只能是 RELEVANCE / PRICE_ASC / PRICE_DESC / NEWEST，当前收到: cheap")), request).getBody();
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
         assertThat(problem.getTitle()).isEqualTo("请求体无法解析");
@@ -95,7 +108,7 @@ class ApiExceptionHandlerTest {
     @Test
     @DisplayName("JSON 语法错：400，只给一句可读提示，不把 Jackson 的引用链丢给前端")
     void unreadableWithoutBusinessReason() {
-        ProblemDetail problem = handler.handleUnreadable(unreadable(new IllegalStateException("boom")));
+        ProblemDetail problem = handler.handleUnreadable(unreadable(new IllegalStateException("boom")), request).getBody();
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
         assertThat(problem.getDetail()).contains("字段类型不匹配");
@@ -106,7 +119,7 @@ class ApiExceptionHandlerTest {
     void unreadableFromJacksonKeepsFirstSentence() {
         ProblemDetail problem = handler.handleUnreadable(unreadable(
                 new com.fasterxml.jackson.databind.JsonMappingException(
-                        "Cannot deserialize value of type `double` from String \"abc\" at [Source: (String)\"{}\"; line: 1, column: 12]")));
+                        "Cannot deserialize value of type `double` from String \"abc\" at [Source: (String)\"{}\"; line: 1, column: 12]")), request).getBody();
 
         assertThat(problem.getDetail())
                 .isEqualTo("Cannot deserialize value of type `double` from String \"abc\"")
@@ -117,7 +130,7 @@ class ApiExceptionHandlerTest {
     @DisplayName("没有 location 的 Jackson 错误：原样返回，不硬砍")
     void unreadableFromJacksonWithoutLocation() {
         ProblemDetail problem = handler.handleUnreadable(unreadable(
-                new com.fasterxml.jackson.databind.JsonMappingException("Unexpected character '{'")));
+                new com.fasterxml.jackson.databind.JsonMappingException("Unexpected character '{'")), request).getBody();
 
         assertThat(problem.getDetail()).isEqualTo("Unexpected character '{'");
     }
@@ -125,7 +138,7 @@ class ApiExceptionHandlerTest {
     @Test
     @DisplayName("例外链上的 IllegalArgumentException 没 message 时继续往下找，最后给兜底提示")
     void unreadableWithMessageLessCause() {
-        ProblemDetail problem = handler.handleUnreadable(unreadable(new IllegalArgumentException()));
+        ProblemDetail problem = handler.handleUnreadable(unreadable(new IllegalArgumentException()), request).getBody();
 
         assertThat(problem.getDetail()).contains("字段类型不匹配");
     }
@@ -134,7 +147,7 @@ class ApiExceptionHandlerTest {
     @DisplayName("Jackson 连 originalMessage 都是 null 时也给兜底提示，不给 null detail")
     void unreadableFromJacksonWithoutOriginalMessage() {
         ProblemDetail problem = handler.handleUnreadable(unreadable(
-                new com.fasterxml.jackson.databind.JsonMappingException((String) null)));
+                new com.fasterxml.jackson.databind.JsonMappingException((String) null)), request).getBody();
 
         assertThat(problem.getDetail()).contains("字段类型不匹配");
     }
@@ -143,7 +156,7 @@ class ApiExceptionHandlerTest {
     @DisplayName("ES 执行失败：503，不透出集群信息")
     void searchFailure() {
         ProblemDetail problem = handler.handleSearchFailure(
-                new ProductSearchException("商品检索失败", new java.io.IOException("cluster-7 refused")));
+                new ProductSearchException("商品检索失败", new java.io.IOException("cluster-7 refused")), request).getBody();
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
         assertThat(problem.getDetail()).doesNotContain("cluster-7");
@@ -153,7 +166,7 @@ class ApiExceptionHandlerTest {
     @DisplayName("兜底：带着 ErrorResponse 的异常保留自己的状态码，别改成 500")
     void unexpectedKeepsOwnStatus() {
         ProblemDetail problem = handler.handleUnexpected(
-                new ResponseStatusException(HttpStatus.NOT_FOUND, "no such route"));
+                new ResponseStatusException(HttpStatus.NOT_FOUND, "no such route"), request).getBody();
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.NOT_FOUND.value());
     }
@@ -161,11 +174,130 @@ class ApiExceptionHandlerTest {
     @Test
     @DisplayName("兜底：普通运行时异常 500，detail 固定且不漏异常原文")
     void unexpected() {
-        ProblemDetail problem = handler.handleUnexpected(new IllegalStateException("index_not_found_exception"));
+        ProblemDetail problem = handler.handleUnexpected(new IllegalStateException("index_not_found_exception"), request).getBody();
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
         assertThat(problem.getTitle()).isEqualTo("服务内部错误");
         assertThat(problem.getDetail()).isEqualTo("请稍后重试").doesNotContain("index_not_found");
+    }
+
+    @Test
+    @DisplayName("信封三件套：响应头写死 problem+json、type 非 null、instance 指回路径")
+    void envelopeShape() {
+        ResponseEntity<ProblemDetail> response = handler.handleNotFound(new ProductNotFoundException("p-1"), request);
+
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+        assertThat(response.getBody().getType()).hasToString("about:blank");
+        assertThat(response.getBody().getInstance()).hasToString("/api/products");
+    }
+
+    @Test
+    @DisplayName("未知路径 → 404，detail 是中文「接口不存在」而不是 No static resource")
+    void mapsNoResourceFound() {
+        ProblemDetail problem = handler.handleNoResource(
+                new NoResourceFoundException(HttpMethod.GET, "/nope", "/nope"), request).getBody();
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.NOT_FOUND.value());
+        assertThat(problem.getTitle()).isEqualTo("资源不存在");
+        assertThat(problem.getDetail()).contains("POST").contains("/api/products").doesNotContain("No static resource");
+    }
+
+    @Test
+    @DisplayName("关掉静态资源映射后的 NoHandlerFound 走同一条：404")
+    void mapsNoHandlerFound() {
+        ProblemDetail problem = handler.handleNoHandler(
+                new NoHandlerFoundException("GET", "/nope", new HttpHeaders()), request).getBody();
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.NOT_FOUND.value());
+        assertThat(problem.getDetail()).contains("/nope");
+    }
+
+    @Test
+    @DisplayName("方法写错 → 405，并把支持的方法列出来")
+    void mapsMethodNotSupported() {
+        ProblemDetail problem = handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("PUT", List.of("GET", "POST")), request).getBody();
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED.value());
+        assertThat(problem.getTitle()).isEqualTo("请求方法不支持");
+        assertThat(problem.getDetail()).contains("GET/POST").contains("PUT");
+        assertThat(problem.getProperties().get("supported").toString()).contains("GET").contains("POST");
+    }
+
+    @Test
+    @DisplayName("不知道支持什么方法时只说「不支持 X」，不能拼出空列表")
+    void mapsMethodNotSupportedWithoutList() {
+        ProblemDetail problem = handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("PATCH", (List<String>) null), request).getBody();
+
+        assertThat(problem.getDetail()).isEqualTo("该接口不支持 PATCH 方法");
+        assertThat(problem.getProperties().get("supported").toString()).isEqualTo("[]");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不对 → 415，说清只收什么")
+    void mapsMediaTypeNotSupported() {
+        ProblemDetail problem = handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException(MediaType.TEXT_PLAIN, List.of(MediaType.APPLICATION_JSON)),
+                request).getBody();
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE.value());
+        assertThat(problem.getTitle()).isEqualTo("请求体类型不支持");
+        assertThat(problem.getDetail()).contains("application/json").contains("text/plain");
+    }
+
+    @Test
+    @DisplayName("Content-Type 缺失时 detail 不出现 null")
+    void mapsMediaTypeNotSupportedWithoutReceivedType() {
+        ProblemDetail problem = handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException((MediaType) null, List.of(MediaType.APPLICATION_JSON)),
+                request).getBody();
+
+        assertThat(problem.getDetail()).contains("未知类型").doesNotContain("null");
+    }
+
+    @Test
+    @DisplayName("Accept 满足不了 → 406，要把能产出什么告诉客户端")
+    void mapsNotAcceptable() {
+        ProblemDetail problem = handler.handleNotAcceptable(
+                new HttpMediaTypeNotAcceptableException(List.of(MediaType.APPLICATION_JSON)), request).getBody();
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.NOT_ACCEPTABLE.value());
+        assertThat(problem.getTitle()).isEqualTo("无法产出客户端要求的格式");
+        assertThat(problem.getProperties().get("producible").toString()).contains("application/json");
+    }
+
+    @Test
+    @DisplayName("兜底里的框架默认英文标题要换成中文，状态码保持不动")
+    void unexpectedTranslatesDefaultTitle() {
+        ProblemDetail problem = handler.handleUnexpected(
+                new ResponseStatusException(HttpStatus.CONFLICT, "already exists"), request).getBody();
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+        assertThat(problem.getTitle()).isEqualTo("资源已存在");
+    }
+
+    @Test
+    @DisplayName("兜底的标题表覆盖 400/500/503，别只翻 404 和 409")
+    void unexpectedTranslatesEveryCommonStatus() {
+        assertThat(handler.handleUnexpected(
+                new ResponseStatusException(HttpStatus.BAD_REQUEST, "bad"), request).getBody().getTitle())
+                .isEqualTo("请求有误");
+        assertThat(handler.handleUnexpected(
+                new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "boom"), request).getBody().getTitle())
+                .isEqualTo("服务器内部错误");
+        assertThat(handler.handleUnexpected(
+                new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "later"), request).getBody().getTitle())
+                .isEqualTo("服务不可用");
+    }
+
+    @Test
+    @DisplayName("冷门状态码不硬翻，退回标准 reason phrase")
+    void titleFallsBackToReasonPhrase() {
+        ProblemDetail problem = handler.handleUnexpected(
+                new ResponseStatusException(HttpStatus.I_AM_A_TEAPOT, "teapot"), request).getBody();
+
+        assertThat(problem.getTitle()).isEqualTo("I'm a teapot");
     }
 
     private static MethodArgumentNotValidException validationException(FieldError... errors) {

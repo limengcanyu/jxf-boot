@@ -527,6 +527,36 @@ class ProductSearchServiceTest {
     }
 
     @Test
+    @DisplayName("空索引时 avg 桶的 value 是 null（不是 NaN），不能拆箱 NPE 变 500")
+    @SuppressWarnings("unchecked")
+    void statsNormalizesNullAvgForEmptyIndex() throws IOException {
+        StringTermsAggregate terms = mock(StringTermsAggregate.class);
+        @SuppressWarnings("unchecked")
+        Buckets<StringTermsBucket> empty = mock(Buckets.class);
+        when(empty.array()).thenReturn(List.of());
+        when(terms.buckets()).thenReturn(empty);
+
+        AvgAggregate avg = mock(AvgAggregate.class);
+        when(avg.value()).thenReturn(null);
+
+        Aggregate termsAgg = mock(Aggregate.class);
+        when(termsAgg.isSterms()).thenReturn(true);
+        when(termsAgg.sterms()).thenReturn(terms);
+        Aggregate avgAgg = mock(Aggregate.class);
+        when(avgAgg.isAvg()).thenReturn(true);
+        when(avgAgg.avg()).thenReturn(avg);
+
+        SearchResponse<Product> response = mock(SearchResponse.class);
+        when(response.aggregations()).thenReturn(Map.of("byCategory", termsAgg, "avgPrice", avgAgg));
+        when(client.search(any(Function.class), eq(Product.class))).thenReturn(response);
+
+        ProductSearchService.CategoryStats stats = service.stats();
+
+        assertThat(stats.byCategory()).isEmpty();
+        assertThat(stats.averagePrice()).isZero();
+    }
+
+    @Test
     @DisplayName("get 命中时原样返回，不吞掉文档")
     void getReturnsDocument() {
         Product stored = product("p9", "键盘");

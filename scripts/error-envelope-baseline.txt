@@ -7,7 +7,6 @@
 #   3. 不承担信封职责的专用 advice（RateLimitExceptionHandler、ResilienceExceptionHandler、
 #      AsyncExceptionHandler 这类只处理单一业务异常），登记在这里避免每次都被当成新缺口。
 asura-custom-starter-test
-asura-elasticsearch
 asura-guava
 asura-kafka
 asura-mongodb
