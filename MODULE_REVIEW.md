@@ -6486,6 +6486,50 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.81 asura-camunda：404/405/415 三条出口全缺，其中 415 是 500，另两条"状态对、形状错"（第三轮语义审计）
+
+**怎么发现的**：按 `scripts/check-exception-exits.sh` 的扫描结果挑最严重的一个。本模块的
+`GlobalExceptionHandler` 既没继承 `ResponseEntityExceptionHandler`、也没显式接三条，静态判定 404/405/415 全缺。
+复现要真引擎：起 `mysql:8.4` 探针容器（`probe-camunda-mysql`，宿主 33306），
+`DB_USERNAME=root DB_PASSWORD=root SPRING_DATASOURCE_URL=…:33306/asura_camunda java -jar`，端口 8186。
+
+**改前实测**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `POST /api/tasks/xyz/complete` 带 `text/plain` | **500** `{"code":"WF-500-001","message":"系统繁忙，请稍后重试"}` | 415 `WF-415-001`，并点名 `text/plain;charset=UTF-8` |
+| 2 | `GET /api/no-such-endpoint` | 404，但 body 是 `{timestamp,status,error,path}` | 404 `WF-404-000` `路径不存在：/api/no-such-endpoint` |
+| 3 | `POST /api/definitions/leaveApproval/latest`（只接受 GET） | 405，同样是默认形状 | 405 `WF-405-001`，并列出支持 `[GET]` |
+| 4 | 业务 404（`GET /api/instances/nope`） | 404 `WF-404-002` | 不变 |
+| 5 | 缺参 400、类型错 400、坏 JSON 400 | 400 `WF-400-001` | 不变 |
+
+**根因有两层，第二层才是关键**
+
+1. **明文缺出口**：`HttpMediaTypeNotSupportedException` 是 `ServletException` 的子类，没显式接就落进
+   `@ExceptionHandler(Exception.class)` → 500。这一层与前面几个模块同病。
+2. **`@RestControllerAdvice(basePackages = "org.asura.camunda.controller")` 把 404/405 挡在门外**：
+   路径不存在、方法不支持这两类请求在 handler **映射阶段**就失败，根本没有 handler 实例，
+   带 `basePackages` 限定的 advice 匹配不到任何 controller，异常交给 Boot 默认处理。
+   于是状态码一直是对的（404/405），只是响应体是 `{timestamp,status,error,path}`——**"状态码对"骗过了原有的 IT**：
+   `HttpApiIT.unknownPathReturns404` 当年只断言了 `statusCode == 404`，形状错了很久没人发现。
+
+**改动（2 主代码 + 2 测试 + 3 文档）**
+
+- `exception/GlobalExceptionHandler`：去掉 `basePackages` 限制、加 `@Order(HIGHEST_PRECEDENCE)`；
+  新增 `NoResourceFoundException` → 404、`HttpRequestMethodNotSupportedException` → 405、
+  `HttpMediaTypeNotSupportedException` → 415 三条出口。
+- `ErrorCode`：新增 `PATH_NOT_FOUND`（`WF-404-000`）、`METHOD_NOT_ALLOWED`（`WF-405-001`）、
+  `UNSUPPORTED_MEDIA_TYPE`（`WF-415-001`）。编号沿用 `WF-<状态>-<序号>`，路径类用 `-000` 与业务 404 区分开。
+- `GlobalExceptionHandlerTest` 15 → 18（三条出口各一条）；`HttpApiIT` 12 → 14：原来那条 404 用例补上
+  「body 必须含 `WF-404-000` 与完整路径」的断言，另加 405、415 两条真 HTTP 用例
+  （`call` 拆出 `callWithContentType`，因为原辅助方法把 Content-Type 写死成 JSON，根本发不出 415）。
+- 单测 137 → 140，行 642/642、分支 228/228、方法 189/189 全 100%；IT 21 条全绿（`HttpApiIT` 14、`LeaveApprovalFlowIT` 5、`OrderProcessIT` 2）。
+
+**给后续模块的口径**：只断言状态码的 IT 挡不住这一类缺陷。凡是"框架层失败"（404/405/415/406），
+必须在 IT 里同时断言**响应体里的业务码**；静态扫描负责发现"没写"，IT 负责发现"写了但没生效"。
+本模块基线已从 `scripts/exception-exits-baseline.txt` 删除，剩 `asura-postgresql`（404/405/415 全缺）、
+`asura-i18n` / `asura-mybatis-plus-druid-multi-datasource` / `asura-rabbitmq`（404+415）、`asura-ai`（415）。
+
 ### 4.6.80 横切扫描：给"Exception 兜底吞掉框架异常"这件事装一条静态闸门（全仓）
 
 **为什么从模块审计转到这里**：4.6.72 ~ 4.6.79 八个模块是同一个病反复得——`@ExceptionHandler(Exception.class)`

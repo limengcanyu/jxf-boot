@@ -1276,8 +1276,13 @@
   所以不能断言"两张物理表都非空"，只能断言"两表都存在且增量之和等于插入条数"；
   **分片键超出物理表范围**（`order_id = -1`）会算成 `t_order_-1` 并抛 `TableNotFoundException`，
   验"记录不存在"必须用范围内的 id。
-- `asura-camunda`：已整改完成（第二轮，1.3.0），137 条单元 + 3 个 IT 类 19 条（MySQL 8.4/Testcontainers），
-  行 628/628、分支 228/228、方法 186/186 全 100%，可作为"引擎类模块换真实库"的参考样例。
+- `asura-camunda`：已整改完成（第三轮），140 条单元 + 3 个 IT 类 21 条（MySQL 8.4/Testcontainers），
+  行 642/642、分支 228/228、方法 189/189 全 100%，可作为"引擎类模块换真实库"的参考样例。
+  第三轮只做一件事：404/405/415 三条出口。`@RestControllerAdvice` 上有 `basePackages = "…controller"`，
+  于是"路径不存在""方法不支持"在 handler 映射阶段就失败、没有 handler 实例，advice 匹配不上——**状态码对、形状错**
+  （`{timestamp,status,error,path}`），而 415 因为命中了某个真 controller 的入参解析，直接落进 `Exception` 兜底变成 500。
+  修法：去掉 `basePackages` 限制 + `@Order(HIGHEST_PRECEDENCE)` + 三条显式 handler，全仓失败响应统一成 `{code,message,data}`。
+  **教训**：这条 IT 原本只断言 `statusCode == 404`，所以形状错了两年没人发现；断言要落在响应体上。
   第二轮是纯语义审计 + 补分支：① `TaskView.processDefinitionKey` 里塞的是 `processDefinitionId`（`leaveApproval:3:0f7c1a`），
   接口返回的"key"带版本号和主键；改按实例 id 批量 `processDefinitionIdIn(...)` 取真 key。
   ② `resolveEngineError` 按 `task` + `does not exist` 匹配，而 Camunda 7.21 实际抛的是 `Cannot find task with id x` /

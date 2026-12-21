@@ -95,12 +95,34 @@ class HttpApiIT extends AbstractCamundaIT {
     }
 
     @Test
-    @DisplayName("不存在的路径：404，而不是被错误页改写成 302")
+    @DisplayName("不存在的路径：404 且形状与业务错误一致（WF-404-000），而不是被错误页改写成 302")
     void unknownPathReturns404() {
         HttpResponse<String> res = call("GET", "/api/no-such-endpoint", "admin", "pass123", null);
 
         assertThat(res.statusCode()).isEqualTo(404);
         assertThat(res.headers().firstValue("location")).isEmpty();
+        // 早先这条只验状态码：状态码确实是 404，响应体却是 Boot 默认的
+        // {timestamp,status,error,path}，前端要写两套解析
+        assertThat(res.body()).contains("WF-404-000").contains("/api/no-such-endpoint");
+    }
+
+    @Test
+    @DisplayName("方法不支持：405 且形状与业务错误一致（WF-405-001）")
+    void wrongMethodReturns405() {
+        HttpResponse<String> res = call("POST", "/api/definitions/leaveApproval/latest", "admin", "pass123", null);
+
+        assertThat(res.statusCode()).isEqualTo(405);
+        assertThat(res.body()).contains("WF-405-001").contains("POST");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不支持：415，而不是 500「系统繁忙」")
+    void wrongContentTypeReturns415() {
+        HttpResponse<String> res = callWithContentType(
+                "POST", "/api/tasks/no-such-task/complete", "admin", "pass123", "hi", "text/plain");
+
+        assertThat(res.statusCode()).isEqualTo(415);
+        assertThat(res.body()).contains("WF-415-001").contains("text/plain");
     }
 
     @Test
@@ -215,17 +237,22 @@ class HttpApiIT extends AbstractCamundaIT {
     // ---------------------------------------------------------------- helpers
 
     private HttpResponse<String> call(String method, String path, String user, String password, String json) {
+        return callWithContentType(method, path, user, password, json, "application/json");
+    }
+
+    private HttpResponse<String> callWithContentType(String method, String path, String user, String password,
+                                                    String body, String contentType) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
                 .timeout(Duration.ofSeconds(20))
-                .header("Content-Type", "application/json");
+                .header("Content-Type", contentType);
         if (user != null) {
             String token = Base64.getEncoder()
                     .encodeToString((user + ":" + password).getBytes(StandardCharsets.UTF_8));
             builder.header("Authorization", "Basic " + token);
         }
-        builder.method(method, json == null
+        builder.method(method, body == null
                 ? HttpRequest.BodyPublishers.noBody()
-                : HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8));
+                : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
         try {
             return CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         } catch (Exception e) {
