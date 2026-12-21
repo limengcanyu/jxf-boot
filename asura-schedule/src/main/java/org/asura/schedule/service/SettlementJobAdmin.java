@@ -4,7 +4,6 @@ import org.asura.schedule.config.ScheduleProperties;
 import org.asura.schedule.job.SettlementJob;
 import org.asura.schedule.exception.JobNotRegisteredException;
 import org.asura.schedule.exception.JobNotScheduledException;
-import org.asura.schedule.service.JobExecutionRecorder;
 import org.quartz.CronScheduleBuilder;
 import org.quartz.CronTrigger;
 import org.quartz.JobBuilder;
@@ -212,7 +211,7 @@ public class SettlementJobAdmin {
     }
 
     /**
-     * 查任务状态。{@code nextFireTime} 为 null 说明没挂触发器（或已暂停到期）。
+     * 查任务状态。{@code nextFireTime} 为 null 说明没挂触发器、已暂停，或已跑完（不再自动触发）。
      */
     public JobStatus status() {
         JobKey key = jobKey();
@@ -227,13 +226,12 @@ public class SettlementJobAdmin {
                     : Trigger.TriggerState.NONE;
             // Scheduler 没有按 TriggerKey 取时间的方法，要先拿 Trigger 再从它身上读
             Trigger trigger = triggerExists ? scheduler.getTrigger(tKey) : null;
-            Date next = trigger == null ? null : trigger.getNextFireTime();
             Date previous = trigger == null ? null : trigger.getPreviousFireTime();
             return new JobStatus(
                     key.getName(),
                     properties.settlement().cron(),
                     state.name(),
-                    toInstant(next),
+                    nextFireTimeOf(state, trigger),
                     toInstant(previous),
                     recorder.recent(key.getName()));
         } catch (SchedulerException ex) {
@@ -241,7 +239,26 @@ public class SettlementJobAdmin {
         }
     }
 
-    private Instant toInstant(Date date) {
+    /**
+     * "下次触发时间"只在任务真会再被触发时才给。
+     * <p>
+     * {@code pauseTrigger} 之后 Quartz 并不会把 {@code CronTrigger} 的 {@code nextFireTime} 清掉，
+     * 它还留着暂停那一刻算出来的计划时刻。照抄出去的后果是：任务已经暂停了，接口仍报
+     * {@code nextFireTime=11:12:20}，而查的时候已经是 11:12:29——运维看到的是一个过去的时刻，
+     * 只会判断"任务卡住了/漏跑了"，再去手工补跑，而真因是"有人按了暂停"。
+     * <p>
+     * {@code BLOCKED}（上一轮还没跑完，本轮被 {@code @DisallowConcurrentExecution} 挡住）例外：
+     * 这个状态是暂时的，下一轮仍会触发，保留时间才有意义。
+     */
+    private static Instant nextFireTimeOf(Trigger.TriggerState state, Trigger trigger) {
+        if (trigger == null) {
+            return null;
+        }
+        boolean willFireAgain = state == Trigger.TriggerState.NORMAL || state == Trigger.TriggerState.BLOCKED;
+        return willFireAgain ? toInstant(trigger.getNextFireTime()) : null;
+    }
+
+    private static Instant toInstant(Date date) {
         return date == null ? null : date.toInstant();
     }
 

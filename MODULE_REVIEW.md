@@ -6486,6 +6486,63 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.116 asura-schedule：任务已经停了，接口还在报"下次触发时间"（第五轮语义审计）
+
+**怎么发现的**：第五轮按 README 的 7 条 curl 打真机（8102，Quartz JDBC JobStore + 真实 MySQL
+`asura_schedule`）。业务全对：列表、`run-once` 202、`pause`/`resume` 改状态、`?status=DEAD` 过滤、
+`summary` 的 `{"DONE":4,"DEAD":2}`、`reset` 回到 `PENDING:6`；错误表 8 行（业务 404/409、
+框架 404/405/406/400）也全对，连 `?status=dead` 小写都给了带合法取值的 400。
+
+问题出在"暂停之后再看状态"：
+
+```
+POST /api/jobs/settlementJob/pause
+→ 200 {"triggerState":"PAUSED","nextFireTime":"2026-12-21T11:12:20Z",
+       "previousFireTime":"2026-12-21T11:12:18Z"}
+
+♯ 10 秒后再查（当下 11:12:29）
+→ 200 {"triggerState":"PAUSED","nextFireTime":"2026-12-21T11:12:20Z"}   ← 一个已经过去的时刻
+```
+
+`recentExecutions` 在暂停后不再增长（这一点是对的，`pauseTrigger` 确实生效了），
+但 `nextFireTime` 一直报着暂停那一刻算出来的计划时刻，而它早就过期了。
+
+**根因两条**
+1. `pauseTrigger` 只改触发器的**状态**，不清 `CronTrigger` 上的 `nextFireTime`——那个字段是上一次
+   计算的结果，仍保留暂停前的值。`status()` 直接把它转成 `Instant` 透出去，于是"已暂停"与
+   "下次 11:12:20 执行"同时出现在一份响应里。运维看到的是"任务漏跑了"，实际是"有人按了暂停"，
+   处置方向正好相反（跑去手工补跑，越补越乱）。
+2. `ApiExceptionHandler` 走的还是"逐条覆写"路线：404/405/406/400 四条各自覆写得很到位，
+   但 400 缺必需参数、5xx 这些仍落到父类默认实现，`title` 回到英文 `Bad Request` / `Internal Server Error`。
+   `check-framework-titles.sh` 因此把 `asura-schedule` 记在 baseline 里——不是误报，是它确实没兜住"剩下那几条"。
+
+**改动（2 主代码 + 3 测试 + 3 文档 + 1 脚本基线）**
+- `service/SettlementJobAdmin.java`：新增 `nextFireTimeOf(state, trigger)`，只有 `NORMAL` / `BLOCKED`
+  返回时间，`PAUSED` / `COMPLETE` / `ERROR` / 无触发器一律 `null`。`BLOCKED` 保留是因为它只是
+  "这一轮被 `@DisallowConcurrentExecution` 挡住"，下一轮照旧触发，掐掉时间反而会让监控以为任务停了。
+  顺手删掉一行同包自引用 import。
+- `web/exception/ApiExceptionHandler.java`：覆写 `handleExceptionInternal` 兜底，`titleOf` 给
+  400/409/5xx/其余 4xx 中文标题，detail 统一 `请求未能完成：HTTP xxx`。
+  **不沿用**父类塞进 body 的 `ProblemDetail`——它的 detail 是 `ex.getMessage()`，英文还带类名与端口；
+  原始异常只进 `log.debug`。`titleOf` 里没有 404/405/406/415 的 case：那四条各有专门覆写，写了也是死分支
+  （第一版写了，覆盖率立刻掉到 397/401，删掉才回到 100%）。
+- 测试：`SettlementJobAdminTest` 21→25（`statusWithTrigger` 从 PAUSED 改成 NORMAL——原来那条**断言了错误行为**；
+  新增 PAUSED→null 且 prev 保留、BLOCKED 保留时间、`@EnumSource` 钉 COMPLETE/ERROR），
+  `ApiExceptionHandlerTest` 10→14（兜底出口 400/409/422/500 四种标题，并断言 detail 不含
+  `Required parameter`、不含异常消息与类名），`ScheduleTriggerIT` 1→2（真 Quartz 上暂停→`nextFireTime` 为 null、
+  prev 仍在，恢复后时间重新有值）。
+- `asura-schedule/README.md`（`nextFireTime` 语义、错误表 +1 行、兜底出口说明、坑 15、测试口径）、
+  `MODULE_REVIEW.md`、`TESTING.md`；`scripts/framework-titles-baseline.txt` 删掉 `asura-schedule` 一行。
+
+**口径**：单元 94→**102**、集成 15→**16**，行 **397/397 = 100%**、分支 **129/129 = 100%**、
+方法 109/109、类 26/26。`check-framework-titles.sh` 现在是 15 个 advice / **7** 个覆写，baseline 收窄到 8 家。
+
+**判定标准补充**：**"能不能再触发"和"上次什么时候触发"是两件事，别用同一个字段表达**。
+时间字段只要在"不会发生"的状态下还给值，运维就会把它当成事实。规则：`nextFireTime` 只在
+真正会再触发时非空，暂停/跑完/出错/没挂触发器一律 `null`，让"NULL"本身成为信号；
+同时把"暂停的只是自动调度"写进文档——`run-once` 在暂停态下仍可立即执行（实测 202 且真的跑了），
+这是对的语义，但必须说清，否则会被当成"暂停没生效"。
+
 ### 4.6.115 asura-webflux：流推得对，但没告诉链路上任何一跳"别攒"（第五轮语义审计）
 
 **怎么发现的**：第五轮按 README 的 7 条 curl 打真机（8130，无外部依赖）。业务全对：

@@ -71,7 +71,13 @@ curl -s localhost:8102/api/jobs
 不代表数据结算成功。盯 `failed` 才知道下游真的在干活。
 
 `triggerState` 是 Quartz 自己的状态机：`NORMAL` 正常挂着、`PAUSED` 已暂停、`BLOCKED` 上一轮还在跑
-（`@DisallowConcurrentExecution` 的直接表现）、`NONE` 没挂触发器。看 `BLOCKED` 频繁出现，说明单轮跑得比周期还慢。
+（`@DisallowConcurrentExecution` 的直接表现）、`NONE` 没挂触发器、`COMPLETE` / `ERROR` 跑完或出错。
+
+`nextFireTime` 只在**真会再触发**时才有值（`NORMAL` / `BLOCKED`）。`PAUSED` 后它是 `null`：
+Quartz 暂停触发器时并不会把 `CronTrigger` 上算好的下次时间清掉，原样透出来会是一个
+**已经过去的时刻**——运维看到 `PAUSED` + `nextFireTime=11:12:20`（而当下 11:12:29）只会判断
+"任务卡住了/漏跑了"，跑去手工补跑，真因却是有人按了暂停。`BLOCKED` 保留时间是为了让监控知道
+"只是这一轮挡住，下一轮还在"。
 
 ### 手动补跑 / 暂停 / 恢复
 
@@ -114,8 +120,12 @@ curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，�
 | 枚举/类型参数取值不合法 | 400 | 参数取值不合法 | `参数 status 的取值不合法：bogus，只接受：PENDING, DONE, FAILED, DEAD`（另有 `parameter`、`rejectedValue` 两个字段） |
 | `Accept` 满足不了 | 406 | 无法满足 Accept | `Accept 无法满足：该路径只提供 [application/json, application/*+json]` |
 | `Content-Type` 不接受 | 415 | Content-Type 不支持 | 收到的类型 + 接受哪几种（本模块没有带请求体的接口，真端口打不出来，由单测钉形状） |
+| 其余框架出口（缺必需请求参数、5xx 等） | 400 / 5xx | 请求参数不合法 / 请求与当前状态冲突 / 服务内部错误 / 请求处理失败 | `请求未能完成：HTTP 400`，**不带**异常消息与类名 |
 
-`ApiExceptionHandler` 继承 `ResponseEntityExceptionHandler`，并逐条覆写后四种框架异常的标题与 detail。
+`ApiExceptionHandler` 继承 `ResponseEntityExceptionHandler`，逐条覆写四种框架异常的标题与 detail，
+再覆写 `handleExceptionInternal` 兜住剩下的出口（400 缺参、5xx）：标题统一换成中文，
+detail 用 `请求未能完成：HTTP xxx` 而不是父类塞进来的 `ex.getMessage()`——后者是英文、还带类名与端口。
+`titleOf` 里只列**真能走到**的状态码，404/405/406/415 各有专门覆写，给它们留 case 就是死分支。
 不覆写时这些错误由 Boot 自带的 `ProblemDetailsExceptionHandler` 处理：形状相同但标题是英文
 `Not Found` / `Bad Request`，detail 还会把 `No static resource api/nope.` 这种内部说法端出去——
 同一份 API 一半中文一半英文，前端按 `title` 判断就得维护两套。类上加了
@@ -165,7 +175,13 @@ curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，�
     配置与实际相反，是最难查的那种错。`ensureRegistered` 现在会 `unscheduleJob` 并 warn。
 14. **"没触发器"有两种，别都回 404**。任务真丢了（补注册）和任务在、只是没上闹钟（改配置或重新挂）
     是两件事：前者 404，后者 409 `任务未挂 cron 触发器`。混成一个码会把运维往错的方向引。
-15. **"配错了"和"跑得很欢"长得一样，必须启动即校验**。`batch-size: 0` 会让 `findRetryable(limit=0)`
+15. **暂停后 Quartz 仍留着 `nextFireTime`，别原样透出去**。`pauseTrigger` 只改触发器状态，
+   `CronTrigger.getNextFireTime()` 还是暂停那一刻算出的时刻，而查状态时它往往已经过去了。
+   接口若照抄，调用方拿到的是"PAUSED + 一个过去的下次触发时间"，看起来像任务漏跑了。
+   现在 `status()` 只在 `NORMAL` / `BLOCKED` 时给时间，其余（`PAUSED` / `COMPLETE` / `ERROR` / `NONE`）一律 `null`。
+   顺带一个容易踩的语义：暂停的是 **cron 触发器**，不是 Job，所以 `run-once` 在暂停态下照样能立刻跑一次
+   （手动补跑不该被"暂停自动调度"挡住）。
+16. **"配错了"和"跑得很欢"长得一样，必须启动即校验**。`batch-size: 0` 会让 `findRetryable(limit=0)`
     永远返回空：任务每 2 秒正常触发、`triggerState` 是 `NORMAL`、`processed` 恒为 0、不报错，
     数据一条不动。`max-retry: 0` 曾经更离谱——老实现写的是 `attempts < maxRetry`，`0 < 0` 为假，
     记录停在 `PENDING` 永远不被取，实测跑 30 秒 15 轮全空转。现在两条路都堵了：`retryable`
@@ -175,10 +191,10 @@ curl -X POST localhost:8102/api/settlements/reset   # 重置为种子数据，�
 ## 5. 测试
 
 ```bash
-# 单元：94 条，不启 Spring、不连库
+# 单元：102 条，不启 Spring、不连库
 mvn -B -pl asura-schedule -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：15 条（3 存储 + 3 执行行为 + 8 HTTP + 1 cron 自动触发）
+# 集成：16 条（3 存储 + 3 执行行为 + 8 HTTP + 2 cron 自动触发/暂停语义）
 # 真起 Spring、真连 Testcontainers 的 mysql:8.4、真建 QRTZ_* 表
 mvn -B -pl asura-schedule -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
@@ -192,11 +208,14 @@ mvn -B -pl asura-schedule -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fal
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-单元测试 94 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
+单元测试 102 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
 多实例同时注册的 `ObjectAlreadyExistsException`、cron 变更重排 / 未变不动 / 非 CronTrigger 不碰、
 `auto-register=false` 摘残留触发器、任务在但没挂触发器时 409）、
 `Job` 成功与失败两条路径、四个 DTO 转换、两个 Controller 的 HTTP 契约、`ScheduleProperties` 默认值与启动注册器、
-`ApiExceptionHandler` 九条出口（业务 404/409；框架 404/405/406/415；参数取值不合法，含"信息拿不到"的边界）。
+`ApiExceptionHandler` 十四条出口（业务 404/409；框架 404/405/406/415；参数取值不合法，含"信息拿不到"的边界；
+兜底出口的 400/409/422/500 四种标题，且钉住 detail 里不出现 `Required parameter` 与异常消息）。
+`SettlementJobAdminTest`（25 条）里状态查询按 `TriggerState` 分开钉：`NORMAL` / `BLOCKED` 给下次时间，
+`PAUSED` / `COMPLETE` / `ERROR` / 无触发器一律 `null`。
 `SettlementServiceTest`（10 条）：坏数据不影响同批其它记录、失败累计到上限转 DEAD 且不再被捞起、
 `batch-size` 生效、全部结算完后返回空批次、线程中断保留标志、reset 恢复种子、统计值非法拒绝、
 下游抛非业务异常时逐条记失败不打断整批、失败状态也落不了库时只跳过该条、单轮条数为负直接拒绝。
@@ -212,8 +231,10 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
   405（`请求方法不支持` + 支持哪些方法）、400 枚举取值不合法（列出 `PENDING, DONE, FAILED, DEAD`）、
   暂停/恢复改变 `triggerState`、按状态过滤结算单。
   错误响应一律断 `title` 与 `detail` 的具体中文，不只断状态码——只断状态码时英文标题也能绿灯。
-- `ScheduleTriggerIT`（1 条）：cron 每 1 秒真触发，不做任何手动干预。这条防的是"注册了任务但触发器没生效"——
-  其它用手动触发的测试完全看不出来。
+- `ScheduleTriggerIT`（2 条）：cron 每 1 秒真触发，不做任何手动干预——防的是"注册了任务但触发器没生效"，
+  其它用手动触发的测试完全看不出来；另一条在**真 Quartz** 上暂停后断言 `nextFireTime` 为 `null`、
+  `previousFireTime` 仍在，恢复后 `nextFireTime` 重新有值。单测只能钉"我给的是 null"，
+  这条钉的是"框架在暂停态下确实会留陈旧时间"，哪天行为变了它先红。
 
 异步等待一律 `Wait.until`，没有 `Thread.sleep` 赌时间；cron 设成凌晨 3 点（测试期不会自动触发），
 只有那条专门验证触发的测试才用 1 秒周期。

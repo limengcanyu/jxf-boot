@@ -8,5 +8,4 @@ asura-database-samples
 asura-liteflow
 asura-modulith-structure
 asura-mybatis-plus
-asura-schedule
 asura-statemachine

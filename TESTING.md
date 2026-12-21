@@ -572,7 +572,7 @@
   现在更新路径转 409、插入路径抛 `IllegalStateException`。⑤`UserConverter` 把库里的未知 `status` 包成带 id 的异常
   （原来只有裸的 `No enum constant`，`NULL` 直接 NPE）。⑥`RECORDING` 的"保存/恢复外层值"是死分支：`shouldAudit`
   已经保证进 `record()` 时标记必为空，恢复分支永远走不到，留着只会让覆盖率停在 99%——改回 `remove()` 并把不变量写进注释。
-- `asura-schedule`：已整改完成（第四轮，1.4.0-SNAPSHOT），94 条单元（行 384/384、分支 118/118、方法 105/105、类 26/26 全部 100%）+ 15 条 IT（真 MySQL 容器）。
+- `asura-schedule`：已整改完成（第五轮，1.4.0-SNAPSHOT），102 条单元（行 397/397、分支 129/129、方法 109/109、类 26/26 全部 100%）+ 16 条 IT（真 MySQL 容器）。暂停后 `nextFireTime` 为 `null` 是契约的一部分；`handleExceptionInternal` 兜住 400 缺参与 5xx，`titleOf` 不写不可达分支。
   第四轮前半补语义层：`max-retry=0` 静默停摆、执行记录缺成功/失败数、配置无启动校验；
   后半补错误出口：业务异常是中文 `ProblemDetail`，框架 404/405/406/400 却由 Boot 自带处理给出英文
   `Not Found` / `Bad Request`（detail 还带 `No static resource api/nope.`），枚举取值不合法只回
@@ -1296,7 +1296,7 @@
   换成真线程池就是抽奖。④**"参数转不过去"也要有人接**：`MethodArgumentTypeMismatchException` 不接时是 400，
   但正文只有英文 `Bad Request`，不说哪个参数错了；接住后 message 是
   "参数 id 需要 Long 类型，收到的是 abc"。20 位数字溢出走的也是这条出口（不是 500，也不是另一套形状）。
-- `asura-schedule`：已整改完成（94 条单元、15 条 IT），可作为**"定时任务 + 错误信封"**的双料参考：
+- `asura-schedule`：已整改完成（102 条单元、16 条 IT），可作为**"定时任务 + 错误信封"**的双料参考：
   错误出口这半边的要点是——**继承了 `ResponseEntityExceptionHandler` 还不够，标题要逐条覆写**：
   Boot 自带的 `ProblemDetailsExceptionHandler` 也继承它，且 `spring.mvc.problemdetails.enabled=true`
   时它一定在容器里；不覆写就一半中文一半英文，前端按 `title` 判断要维护两套。配套写法的三条：

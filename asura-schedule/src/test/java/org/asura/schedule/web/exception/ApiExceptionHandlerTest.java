@@ -19,6 +19,7 @@ import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -183,5 +184,59 @@ class ApiExceptionHandlerTest {
                 SettlementController.class.getDeclaredMethod("list", SettlementStatus.class), 0);
         return new MethodArgumentTypeMismatchException(value, requiredType, name, parameter,
                 new IllegalArgumentException("conversion failed"));
+    }
+
+    @Test
+    @DisplayName("兜底出口：父类没覆写的框架异常也给中文标题，不把英文原文当 detail")
+    void fillsChineseTitleForUncoveredFrameworkExit() {
+        MissingServletRequestParameterException ex = new MissingServletRequestParameterException("page", "int");
+
+        ResponseEntity<Object> response = new ApiExceptionHandler().handleExceptionInternal(
+                ex, null, new HttpHeaders(), HttpStatus.BAD_REQUEST, request());
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        ProblemDetail problem = (ProblemDetail) response.getBody();
+        assertThat(problem).isNotNull();
+        assertThat(problem.getTitle()).isEqualTo("请求参数不合法");
+        assertThat(problem.getDetail()).isEqualTo("请求未能完成：HTTP 400");
+        // 父类塞进 body 的 detail 就是这句英文；一旦被沿用，前端又得按英文判断
+        assertThat(problem.getDetail()).doesNotContain("Required parameter");
+    }
+
+    @Test
+    @DisplayName("兜底出口：5xx 说「服务内部错误」，且不带出异常消息与类名")
+    void hidesInternalDetailsOnServerError() {
+        ResponseEntity<Object> response = new ApiExceptionHandler().handleExceptionInternal(
+                new IllegalStateException("Connection refused: 127.0.0.1:3306"),
+                null, new HttpHeaders(), HttpStatus.INTERNAL_SERVER_ERROR, request());
+
+        ProblemDetail problem = (ProblemDetail) response.getBody();
+        assertThat(problem).isNotNull();
+        assertThat(problem.getTitle()).isEqualTo("服务内部错误");
+        assertThat(problem.getDetail()).isEqualTo("请求未能完成：HTTP 500");
+        assertThat(problem.getDetail()).doesNotContain("Connection refused").doesNotContain("IllegalState");
+    }
+
+    @Test
+    @DisplayName("兜底出口：其余 4xx 归到「请求处理失败」，不与具体语义打架")
+    void fallsBackForOtherClientErrors() {
+        ResponseEntity<Object> response = new ApiExceptionHandler().handleExceptionInternal(
+                new IllegalStateException("x"), null, new HttpHeaders(),
+                HttpStatus.valueOf(422), request());
+
+        assertThat(((ProblemDetail) response.getBody()).getTitle()).isEqualTo("请求处理失败");
+    }
+
+    @Test
+    @DisplayName("兜底出口：409 单独给「请求与当前状态冲突」")
+    void mapsConflictTitle() {
+        ResponseEntity<Object> response = new ApiExceptionHandler().handleExceptionInternal(
+                new IllegalStateException("x"), null, new HttpHeaders(), HttpStatus.CONFLICT, request());
+
+        assertThat(((ProblemDetail) response.getBody()).getTitle()).isEqualTo("请求与当前状态冲突");
+    }
+
+    private static WebRequest request() {
+        return new ServletWebRequest(new MockHttpServletRequest());
     }
 }

@@ -8,6 +8,8 @@ import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.lang.NonNull;
@@ -43,6 +45,8 @@ import java.util.List;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @RestControllerAdvice
 public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
     @ExceptionHandler(JobNotRegisteredException.class)
     public ProblemDetail handleJobNotRegistered(JobNotRegisteredException ex) {
@@ -124,6 +128,40 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, "Accept 无法满足：该路径只提供 " + provided);
         problem.setTitle("无法满足 Accept");
         return ResponseEntity.status(status).headers(headers).body(problem);
+    }
+
+    /**
+     * 兜底出口：上面四条各自覆写的是"最常被打到"的框架异常，剩下还有 400（缺必需请求参数）、
+     * 5xx 等一堆走父类默认实现——它们同样带英文 reason phrase。
+     * <p>
+     * 这里只统一标题，<b>不</b>把 {@code ex.getMessage()} 写进 detail：那条消息是给日志看的内部措辞
+     * （类名、参数值、SQL 片段都可能在里面）。原始异常只进 debug 日志。
+     */
+    @Override
+    protected ResponseEntity<Object> handleExceptionInternal(@NonNull Exception ex, Object body,
+                                                             @NonNull HttpHeaders headers,
+                                                             @NonNull HttpStatusCode status,
+                                                             @NonNull WebRequest request) {
+        // 不沿用父类塞进 body 的 ProblemDetail：它的 detail 是 ex.getMessage()，英文且带内部措辞
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, "请求未能完成：HTTP " + status.value());
+        problem.setTitle(titleOf(status));
+        log.debug("框架异常出口 status={} type={} message={}", status.value(),
+                ex.getClass().getSimpleName(), ex.getMessage());
+        return ResponseEntity.status(status).headers(headers).body(problem);
+    }
+
+    /**
+     * 框架出口的中文标题。
+     * <p>
+     * 只列真能走到这里的状态码：404/405/406/415 各有专门的覆写方法，不会落到兜底出口——
+     * 在这里给它们留 case 就是永远执行不到的死分支（覆盖率会掉，读代码的人还以为它们有用）。
+     */
+    private static String titleOf(HttpStatusCode status) {
+        return switch (status.value()) {
+            case 400 -> "请求参数不合法";
+            case 409 -> "请求与当前状态冲突";
+            default -> status.is5xxServerError() ? "服务内部错误" : "请求处理失败";
+        };
     }
 
     /** 枚举参数把合法取值列出来；其它类型只说期望的类型名 */
