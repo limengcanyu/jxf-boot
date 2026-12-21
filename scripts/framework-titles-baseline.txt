@@ -1,4 +1,3 @@
-# 已继承 ResponseEntityExceptionHandler、但还没覆写 handleExceptionInternal 的模块。
-# 它们会把框架的英文 4xx 文案（"No static resource ..." / "Failed to convert ..."）直接回给客户端。
-# 每轮语义审计碰到哪个模块，就顺手清一行；清空后把 check-framework-titles.sh 改成 --strict 常开。
-asura-statemachine
+# 已清空（2026-12，第六轮）。所有继承 ResponseEntityExceptionHandler 的 advice 都已覆写
+# handleExceptionInternal，check-framework-titles.sh 默认严格模式。
+# 这个文件保留是为了让脚本的 baseline 解析继续可用；再有新模块未覆写时，直接修，不要往这里加。

@@ -626,7 +626,12 @@
   （那个负数会被 `clear()` 存成"并发峰值"，哨兵永久误报）。
   测试侧新增：非业务异常逐条失败不打断整批、失败状态落库失败只跳过该条、单轮条数为负、`auto-register=false` 摘残留触发器、
   任务在但没挂触发器时 409、孤立 `onFinish` 计数不为负、`JobNotScheduledException` → 409 `ProblemDetail`。
-- `asura-statemachine`：已整改完成（第二轮 + 语义深化，1.3.0），64 条单元（行 258/258 = 100%，分支 34/34 = 100%）+ `OrderApiIT`(10)。
+- `asura-statemachine`：已整改完成（第二轮 + 语义深化 1.3.0；第六轮 4.6.126 语义审计后 **73 条单元 + 14 条 IT**，
+  行 307/307、分支 58/58、方法 97/97、类 20/20 全部 100%）。第六轮的缺陷不在覆盖率而在"等价值被判不等"：
+  `" SM-001 "` 与 `"SM-001"` 各占一个索引键，客户端多打一个空格就下两单——`@NotBlank` 只管"值本身合不合法"，
+  没有一条注解管"两次输入是否等价"。修法是在 service 入口 `normalise`（trim，全空白转 null）再判空再当键用；
+  同时覆写 `handleExceptionInternal` 把 404/405/415/406 四条框架出口翻中文（本模块是 `framework-titles-baseline.txt`
+  留到最后的一家），打开 `fail-on-unknown-properties` 让 `orderId`/拼错字段名显式 400 而不是静默丢弃。
   基线 46 条、行 203/205、分支 19/20，缺口只在 `main` 与 `allowedEvents` 里 `getSource() != null` 那条不可达分支。
   覆盖面本来已经不缺，这一轮的价值在并发：
   ① `DefaultStateMachineService` 按 machineId 缓存实例，两个请求拿到的是同一个 `StateMachine` 对象，`sendEvent` 没有串行化——
@@ -1287,10 +1292,14 @@
   `delegatedTaskMustBeResolvedBeforeComplete`（委派 → 409 → resolve 回委派人 → 委派人完成，Flowable 8 拒绝完成 PENDING 任务）。
   未覆盖分支里最典型的是 `TaskQueryRequest.claimed()` 为 null 的情况：true/false 都测了，非空请求 + null 这个组合不会调用
   `taskAssigned`/`taskUnassigned`，漏了就缺一半分支。
-- `asura-statemachine`：已整改完成，`OrderTest`/`OrderStatusTest`/`OrderViewTest`（5 条单元）+
-  `OrderApiIT`（9 条 HTTP 行为），可作为"状态机回归测试"的参考样例：核心用例是 `stateSurvivesAcrossRequests`
+- `asura-statemachine`：已整改完成，`OrderTest`/`OrderStatusTest`/`OrderViewTest`（23 条单元）+
+  `ApiExceptionHandlerTest`（12 条，四条框架出口各一条 + 4xx/5xx 兜底 + 未知字段点名 + 反射取字段名的三种退化）+
+  `OrderApiIT`（14 条 HTTP 行为），可作为"状态机回归测试"的参考样例：核心用例是 `stateSurvivesAcrossRequests`
   ——每个请求都会重新 `acquire` 状态机，若 `restore()` 是空实现，第二次 `PAY` 会被接受，这条立刻红；
-  其余覆盖终态拒绝、`allowedEvents` 由转移表推导、未知事件 400、缺字段 400。
+  其余覆盖终态拒绝、`allowedEvents` 由转移表推导、未知事件 400、缺字段 400、首尾空白不能绕过订单号唯一性。
+  这一轮新增的两条范式值得抄：`whitespaceCannotBypassOrderNoUniqueness`（先建 `NO-WS-x`，再用 `"  NO-WS-x  "`
+  建，必须 409——去掉 trim 立刻红）、`unknownFieldIsRejected`（带 `orderNoX` 必须 400 且 `field=orderNoX`，
+  关掉 `fail-on-unknown-properties` 就会变成 201，静默吞掉拼错的字段）。
 - `asura-liteflow`：已整改完成，81 条单元（9 个节点各测“该留痕/不该留痕”、计价与券规则、库存仓储、
   支付网关、通知网关、流程服务接缝、控制器、异常处理器、启动类，行覆盖 377/377 = 100%、分支 74/74）+ `OrderFlowIT`（6 条链路行为）+
   `OrderApiIT`（11 条 HTTP，含未知字段 400 点名 `isVip`、类型不匹配带 `field`、框架 404/405/415/406 中文标题），

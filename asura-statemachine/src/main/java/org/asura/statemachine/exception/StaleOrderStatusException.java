@@ -34,4 +34,9 @@ public class StaleOrderStatusException extends OrderException {
     public OrderStatus getActual() {
         return actual;
     }
+
+    @Override
+    public String getTitle() {
+        return "状态已被并发修改";
+    }
 }

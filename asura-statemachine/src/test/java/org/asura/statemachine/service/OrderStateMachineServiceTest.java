@@ -56,6 +56,27 @@ class OrderStateMachineServiceTest {
     }
 
     @Test
+    @DisplayName("创建：订单号首尾空白先归一化，\" NO-1 \" 与 \"NO-1\" 是同一个订单号")
+    void createTrimsOrderNoSoWhitespaceCannotBypassUniqueness() {
+        String orderNo = uniqueOrderNo();
+        Order first = service.create("  " + orderNo + "  ", "alice", null);
+
+        assertThat(first.orderNo()).isEqualTo(orderNo);
+        // 归一化之后再进唯一索引：带空格那条与干净那条撞在一起，第二个请求必须 409 而不是又下一单
+        assertThatThrownBy(() -> service.create(orderNo, "bob", null))
+                .isInstanceOf(DuplicateOrderNoException.class);
+    }
+
+    @Test
+    @DisplayName("创建：createdBy/remark 全空白视为未填（null），不留一串空格进库和响应")
+    void createTreatsBlankTextAsAbsent() {
+        Order order = service.create(uniqueOrderNo(), "   ", "   ");
+
+        assertThat(order.createdBy()).isNull();
+        assertThat(order.remark()).isNull();
+    }
+
+    @Test
     @DisplayName("查询不存在的订单 → OrderNotFoundException（web 层翻成 404）")
     void getMissing() {
         assertThatThrownBy(() -> service.get("not-exists"))

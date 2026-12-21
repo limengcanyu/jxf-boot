@@ -1,5 +1,10 @@
 server:
   port: 8099
+  error:
+    # 兜住所有没被 handler 接住的异常：默认值随 classpath 上有没有 devtools 而变，
+    # 显式写死才能保证任何环境下都不把堆栈和内部类名回给客户端
+    include-stacktrace: never
+    include-message: never
 
 spring:
   application:
@@ -7,6 +12,11 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  jackson:
+    deserialization:
+      # 字段拼错（orderNoX / eventName）默认被 Jackson 静默忽略：创建订单时拼错 orderNo 之外的名字
+      # 还能被 @NotBlank 拦住，但发事件时多带一个没人认的键就完全无感。显式打开，让客户端立刻知道
+      fail-on-unknown-properties: true
 
 logging:
   level:

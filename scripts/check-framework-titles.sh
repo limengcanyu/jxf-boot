@@ -8,17 +8,15 @@
 # 而且那些英文里带着框架内部措辞。
 #
 # 判定：凡是 extends ResponseEntityExceptionHandler 的类，必须覆写 handleExceptionInternal。
-# 现状未覆写的模块记在 baseline 里，逐轮消化；新增缺口直接失败。
 #
-# 用法：
-#   bash scripts/check-framework-titles.sh             # 只拦新增缺口
-#   bash scripts/check-framework-titles.sh --strict    # baseline 里的也算失败（清账时用）
+# 2026-12 第六轮已把 baseline 清空（最后一家 asura-statemachine 补齐），所以现在默认就是严格模式：
+# 任何未覆写的 advice 直接失败。--lenient 只留给"临时要不要放开"的排查场景，不要提交带它的调用。
 
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
-strict=0
-[ "${1:-}" = "--strict" ] && strict=1
+strict=1
+[ "${1:-}" = "--lenient" ] && strict=0
 
 baseline_file="scripts/framework-titles-baseline.txt"
 declare -A baseline=()
@@ -53,14 +51,13 @@ for module in "${!found[@]}"; do
     fi
 done
 
-if [ "$strict" -eq 1 ]; then
-    for module in "${!baseline[@]}"; do
-        if [ -z "${found[$module]:-}" ]; then
-            echo "  [已修复] ${module} — 可以从 ${baseline_file} 删掉这一行"
-            fail=1
-        fi
-    done
-fi
+# baseline 若又出现"记了但已经修好"的行，说明文件没跟着更新，同样算失败
+for module in "${!baseline[@]}"; do
+    if [ -z "${found[$module]:-}" ]; then
+        echo "  [已修复] ${module} — 可以从 ${baseline_file} 删掉这一行"
+        fail=1
+    fi
+done
 
 echo "框架文案检查：${total} 个 advice 继承 ResponseEntityExceptionHandler，${covered} 个覆写了 handleExceptionInternal。"
 if [ "$fail" -ne 0 ]; then

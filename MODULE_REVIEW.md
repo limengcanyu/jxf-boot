@@ -6486,6 +6486,91 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.126 asura-statemachine：`" SM-001 "` 与 `"SM-001"` 是两张单，框架 4xx 还是英文（第六轮语义审计，baseline 清空）
+
+**怎么发现的**：真机 8099，先走完整链路，再打"看起来填对了但值不一样"的输入。
+
+```
+POST /api/orders {"orderNo":"SM-001"}          → 201
+POST /api/orders {"orderNo":" SM-001 "}        → 201   ← 同一张单，下了两次
+GET  /api/orders                               → 两条，orderNo 一个带空格一个不带
+POST /api/orders {"orderNo":"   "}             → 400 "orderNo 不能为空"（@NotBlank 拦住了全空白）
+POST /api/orders {"orderNo":"SM-BL","remark":"   "}  → 201，remark 原样是三个空格
+```
+
+```
+POST /api/orders {"orderId":"FORGED","orderNo":"SM-F"}
+  → 201，orderId 是服务端 UUID，FORGED 被静默丢弃；客户端拿 FORGED 去查单一律 404
+POST .../events {"orderNoX":"x"}               → 201（未知字段静默忽略，没有任何提示）
+```
+
+正常路径本身是对的，这一轮没有被它骗到：
+
+```
+CREATED → PAY → PAID → SHIP → SHIPPED → DELIVER → DELIVERED → COMPLETE → COMPLETED
+GET /{id}/events @CREATED → [PAY, CANCEL]；@PAID → [SHIP, REFUND]；@COMPLETED → []
+PAID 再 PAY → 409 + currentStatus/rejectedEvent/allowedEvents
+PAID 发 CANCEL → 409（已付款订单没有取消出口，只有 REFUND）
+小写 "ship" → 200（事件解析大小写不敏感，是刻意契约）
+```
+
+框架出口四条，全是英文：
+
+```
+GET  /api/nope                    → 404 {"detail":"No static resource api/nope."}
+PUT  /api/orders                  → 405 {"detail":"Method 'PUT' is not supported."}
+POST Content-Type: text/plain     → 415 {"detail":"Content-Type 'text/plain;charset=UTF-8' is not supported."}
+Accept: application/xml           → 406 {"detail":"Acceptable representations: [application/json, …]"}
+```
+
+**根因三条**
+1. `create` 把原始 `orderNo` 直接当唯一索引键。`@NotBlank` 只拦"全空白"，`" SM-001 "` 是完全合法
+   且与 `"SM-001"` 不相等的字符串——于是"订单号唯一"这条约束在真实库里也一样挡不住，客户端多打一个
+   空格就下两单、扣两次款。`createdBy`/`remark` 同理，一串空格原样入库再原样返回前端。
+2. 全部业务异常共用一个标题「业务处理失败」：404 说"处理失败"本身自相矛盾，409 背后
+   （订单号重复 / 状态被并发推进）也无法区分，前端只能去解析中文 `detail`。
+3. `ApiExceptionHandler` 只覆写了业务异常与两个父类钩子，没覆写 `handleExceptionInternal`——
+   注释当时写的是"框架异常交给 Spring Boot 默认处理"，但父类默认不翻译。这个模块也正是
+   `scripts/framework-titles-baseline.txt` 里留到最后的那一家。
+
+**改动（6 主代码 + 3 测试 + 3 文档 + 1 脚本）**
+- `OrderStateMachineService.create`：新增 `normalise`（trim，全空白转 null），`orderNo` 归一化后再判空、
+  再当键用，重复时 `DuplicateOrderNoException` 报的是归一化后的号；`createdBy`/`remark` 同样处理。
+- `OrderException`：`getTitle()` 改成**抽象方法**，五个子类各给一句（订单不存在 / 订单号已存在 / 未知事件 /
+  状态已被并发修改 / 状态流转不被允许）。不做"按状态码推导 + 子类覆写"——那样基类会留下不可达分支，
+  而 409 背后本来就是两件不同的事。
+- `OrderStateMachineService.create` 之外，`ApiExceptionHandler`：
+  - 覆写 `handleExceptionInternal`：404「接口不存在：/path」、405「该接口不支持 X 方法，可用方法：…」
+    （保留 `Allow`）、415「不支持的 Content-Type：…，可用：…」、406「无法按 Accept 头返回，可用：…」
+    且强制 `application/problem+json`（否则内容协商已失败、响应体为空）、其它 4xx/5xx 各一句兜底；
+  - `handleHttpMessageNotReadable` 从 `getMostSpecificCause()` 剥到 Jackson 的未知字段异常，
+    `detail` 点名、另给 `field` 键；
+  - `unrecognizedFieldOf` 用**反射**读 `getPropertyName`：不为一条文案把 Jackson 异常类拉进 handler 的
+    编译依赖，也不会跟着 Jackson 小版本改签名；反射失败返回 null，不能把 400 变成 500。
+- `application.yaml`：`spring.jackson.deserialization.fail-on-unknown-properties: true` +
+  `server.error.include-stacktrace/include-message: never`（后者是给"没被任何 handler 接住"的兜底，
+  默认值随 classpath 上有没有 devtools 而变）。
+- 测试：`ApiExceptionHandlerTest` 5→**12**、`OrderStateMachineServiceTest` 14→**16**、`OrderApiIT` 10→**14**。
+- 文档：本模块 `README.md`（错误响应表 13 行 + 附加字段列、坑 7 补"交给父类≠不用管"、新增坑 14/15、
+  测试口径 73/14）、`MODULE_REVIEW.md`、`TESTING.md`；`scripts/framework-titles-baseline.txt` 清空，
+  `check-framework-titles.sh` 改成默认严格（`--lenient` 只留作排查口子）。
+
+**口径**：单元 64→**73**、集成 10→**14**，行 **307/307**、分支 **58/58**、方法 97/97、类 20/20，全部 100%。
+本模块无数据库（`InMemoryOrderRepository`），没有 Testcontainers；仍按固定步骤跑了
+`docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")` 并复查为 0。
+
+**一个刻意的契约变更**：`POST /api/orders` 带 `orderId` 以前是 201（静默忽略），现在是 400 并点名 `orderId`。
+理由和 liteflow 那轮一致——静默忽略让"客户端以为生效、后续一律 404"这种问题只能靠猜；
+`OrderApiIT.clientSuppliedOrderIdIsRejectedOutright` 同时钉住"被拒后订单号没被占用、正常创建仍可行"。
+如果将来真要与老客户端兼容，正确做法是显式声明一个只读的 `clientRequestId` 字段，
+而不是把 `orderId` 重新放回"可以被静默吞掉"的位置。
+
+**判定标准补充**：**唯一键的清洗必须在写入前完成，而且不能指望注解**。`@NotBlank`、`@Size`、`@Email`
+管的都是"值本身合不合法"，没有一条管"两次输入是否等价"——空格、大小写、全角、Unicode NFC/NFD
+都能让等价值变成两个不同的键，而数据库唯一索引只会忠实地认为它们是两行。
+判据："**凡是会被当作键/被用来判等的字符串，先归一化再判等**"，归一化的位置在 service 入口
+（不是 DTO、不是仓储），因为那是所有调用方唯一的共同必经点。
+
 ### 4.6.125 asura-mybatis-plus：超长字段回 500 还附上整条 INSERT 与 Java 栈（第六轮语义审计）
 
 **怎么发现的**：真机 8107 连本机 MySQL（`asura-mysql`），先打正常 CRUD，再打边界。

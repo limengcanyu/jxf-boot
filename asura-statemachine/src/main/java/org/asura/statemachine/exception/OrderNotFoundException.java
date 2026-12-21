@@ -14,4 +14,9 @@ public class OrderNotFoundException extends OrderException {
     public String getOrderId() {
         return orderId;
     }
+
+    @Override
+    public String getTitle() {
+        return "订单不存在";
+    }
 }

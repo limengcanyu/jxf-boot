@@ -63,15 +63,21 @@ public class OrderStateMachineService {
     public Order create(String orderNo, String createdBy, String remark) {
         // 订单号是唯一索引键：null/空白会让 ConcurrentHashMap.putIfAbsent 直接 NPE（真实库则是
         // "唯一索引放过一堆 NULL"）。HTTP 层有 @NotBlank，这里兜的是 public API 的其它调用方。
-        if (orderNo == null || orderNo.isBlank()) {
+        //
+        // 必须先 trim 再判空再当键用。@NotBlank 只拦"全空白"，" SM-001 " 是合法字符串：
+        // 不 trim 就会和 "SM-001" 同时存在于索引里，客户端多打一个空格就下了两个订单、
+        // 扣两次款，而唯一索引一点没起作用（真实库里两边是两条不同的索引值，同样挡不住）。
+        // 归一化只做首尾空白，不做大小写折叠——那是业务规则，不该由服务私自决定。
+        String normalizedOrderNo = normalise(orderNo);
+        if (normalizedOrderNo == null) {
             throw new IllegalArgumentException("orderNo 不能为空");
         }
         Instant now = Instant.now();
-        Order order = new Order(UUID.randomUUID().toString(), orderNo, OrderStatus.CREATED,
-                createdBy, remark, now, now);
+        Order order = new Order(UUID.randomUUID().toString(), normalizedOrderNo, OrderStatus.CREATED,
+                normalise(createdBy), normalise(remark), now, now);
         // 先查再存会放过并发重复（两个请求都查到"不存在"），交给仓储做原子占位
         Order saved = orderRepository.saveIfOrderNoAbsent(order)
-                .orElseThrow(() -> new DuplicateOrderNoException(orderNo));
+                .orElseThrow(() -> new DuplicateOrderNoException(normalizedOrderNo));
         log.info("订单已创建 orderId={} orderNo={}", saved.orderId(), saved.orderNo());
         return saved;
     }
@@ -130,6 +136,19 @@ public class OrderStateMachineService {
         synchronized (lock) {
             return action.get();
         }
+    }
+
+    /**
+     * 首尾空白归一化：全空白视为未填（返回 null），其余去掉首尾空白。
+     * <p>
+     * 只处理空白，不做大小写折叠、不做全角转半角——那些都是业务规则，服务层不该替调用方决定。
+     */
+    static String normalise(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     /**
