@@ -1705,9 +1705,14 @@
   ⑤启动类的 `main` 用 `mockConstruction(SpringApplication.class)`
   + `mockStatic(WorkerFactory.class)` 覆盖，顺手钉住"注册工作流与活动 + `factory.start()`"——
   少一行 `start()` 进程照样起、接口照样能调，只是所有工作流都没人消费。
-- `asura-redis-reactive`：第四轮语义审计完成（补错误信封）。103 条纯单元（行 308/308 = 100%，方法 94/94，
-  分支 137/140——剩三个是 null 防御分支与 `getScore() != null && > 0` 对 `&&` 的固有统计口径）
-  + 25 条 `SessionApiIT`（redis:7-alpine），可作为"响应式 Redis + WebFlux"的参考样例。
+- `asura-redis-reactive`：第五轮语义审计完成（补 WRONGTYPE 与兜底，4.6.111）。106 条纯单元
+  （行 319/319 = 100%，方法 96/96，分支 139/140——剩一个是 `getScore() != null && > 0` 对 `&&` 的固有统计口径）
+  + 26 条 `SessionApiIT`（redis:7-alpine），可作为"响应式 Redis + WebFlux"的参考样例。
+  **advice 必须有 `Exception` 兜底**：驱动层抛的异常（Lettuce 的 `RedisCommandExecutionException`、JDBC 的
+  `SQLException` 包装）不在业务包里，写分支时想不到，一漏就落到 `DefaultErrorWebExceptionHandler`，
+  回的是带 `timestamp`/`path`/`trace` 的默认体；配 `server.error.include-message/include-stacktrace: never` 做第二层。
+  `SessionApiIT#wrongTypeKeyFailsAsProblemDetailInsteadOfDefaultErrorBody` 就是这条的回归锚点
+  （往会话 key 塞 String 冒充 Hash，断言 500 + `DATA_UNREADABLE` 且 body 里没有 `trace`）。
   **WebFlux 的错误信封和 MVC 是两套类**：404 走 `org.springframework.web.reactive.resource.NoResourceFoundException`
   （路径只在消息里，没有 getter）、405/415/406 走 `org.springframework.web.server` 下的
   `MethodNotAllowedException` / `UnsupportedMediaTypeStatusException` / `NotAcceptableStatusException`，

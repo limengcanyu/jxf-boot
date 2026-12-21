@@ -263,6 +263,32 @@ class SessionApiIT extends AbstractRedisIntegrationTest {
     }
 
     @Test
+    void wrongTypeKeyFailsAsProblemDetailInsteadOfDefaultErrorBody() {
+        // 会话该是 Hash，这里塞一个 String：Redis 会回 WRONGTYPE。
+        // 改前这条路径没有任何 @ExceptionHandler 接住，落的是 WebFlux 默认错误体
+        // {"timestamp","path","error":"Internal Server Error","trace":"…整条堆栈…"}——
+        // 与"所有错误都是 problem+json 同一套信封"的说法正好相反，还把堆栈回给了调用方。
+        String userId = "wrong-type-" + newId();
+        ReactiveRedisConnection connection = connectionFactory.getReactiveConnection();
+        connection.stringCommands().set(bytes(keys.session(userId)), bytes("not a hash")).block(TIMEOUT);
+        try {
+            ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/sessions/" + userId, null,
+                    MediaType.APPLICATION_JSON, MediaType.APPLICATION_PROBLEM_JSON);
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+            assertThat(response.getBody())
+                    .contains("DATA_UNREADABLE")
+                    .contains("数据无法解析")
+                    .doesNotContain("timestamp")
+                    .doesNotContain("trace")
+                    .doesNotContain("io.lettuce")
+                    .doesNotContain("Internal Server Error");
+        } finally {
+            connection.keyCommands().del(bytes(keys.session(userId))).block(TIMEOUT);
+        }
+    }
+
+    @Test
     void rejectsIncompleteLoginPayload() {
         assertThat(statusOfPost("{\"username\":\"zhangsan\",\"ip\":\"10.0.0.1\"}"))
                 .isEqualTo(HttpStatus.BAD_REQUEST);

@@ -13,6 +13,7 @@ import org.springframework.beans.TypeMismatchException;
 import org.springframework.core.MethodParameter;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import io.lettuce.core.RedisCommandExecutionException;
 import org.springframework.data.redis.serializer.SerializationException;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -199,6 +200,44 @@ public class ApiExceptionHandler {
         ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, error.getMessage());
         detail.setTitle("请求参数不合法");
         detail.setProperty("code", "INVALID_ARGUMENT");
+        return detail;
+    }
+
+    /**
+     * Redis 拒绝了这条命令：最典型的是 {@code WRONGTYPE}——key 存在，但不是我们希望的类型
+     * （会话该是 Hash、榜单该是 ZSet，实际是个 String）。
+     *
+     * <p>和 {@link #onUnreadableRedisValue} 是同一类问题：数据坏了，不是请求错了。
+     * 改前这个异常一条分支都没有，直接落到 WebFlux 的默认错误体，回的是
+     * {@code {"timestamp","path","status":500,"error":"Internal Server Error","trace":"…整条堆栈…",
+     * "message":"WRONGTYPE Operation against a key holding the wrong kind of value"}}——
+     * 与 README 里"没有 timestamp/path/error 这套默认体"的说法正好相反，
+     * 而且把 Redis 原文和框架包名都回给了调用方。</p>
+     */
+    @ExceptionHandler(RedisCommandExecutionException.class)
+    public ProblemDetail onRedisCommandRejected(RedisCommandExecutionException error) {
+        log.warn("Redis 命令被拒绝，通常是 key 类型不对", error);
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR,
+                "Redis 中的数据无法按预期类型读取（需要人工确认后清理该 key）。原因: " + error.getMessage());
+        detail.setTitle("数据无法解析");
+        detail.setProperty("code", "DATA_UNREADABLE");
+        return detail;
+    }
+
+    /**
+     * 兜底：任何没被上面分支接住的异常都不能退回 WebFlux 的默认错误体。
+     *
+     * <p>没有这条分支时，默认错误体带着 {@code trace}（整条堆栈 + 包名）和 {@code message}
+     * 回给调用方，与全模块的 problem+json 信封不是一套形状。这里只给一句固定文案，
+     * 原始异常只进日志。
+     */
+    @ExceptionHandler(Exception.class)
+    public ProblemDetail onUnexpected(Exception error) {
+        log.error("未预期的服务端异常", error);
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR,
+                "服务内部错误，请稍后重试");
+        detail.setTitle("服务内部错误");
+        detail.setProperty("code", "INTERNAL_ERROR");
         return detail;
     }
 

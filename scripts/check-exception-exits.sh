@@ -17,6 +17,13 @@
 #      （asura-postgresql 就是这么写的：状态码本来就是对的，不会变 500；此时它只算"文案不统一"，
 #       不算"把客户端错误洗成服务端故障"，故不判为缺口 —— 该模块仍单独补了三条显式 handler 统一中文文案）
 #
+# WebFlux 模块（WebFlux/Netty 栈）的框架异常是另一套类：
+#   405 org.springframework.web.server.MethodNotAllowedException
+#   415 org.springframework.web.server.UnsupportedMediaTypeStatusException
+#   404 org.springframework.web.reactive.resource.NoResourceFoundException（与 MVC 同名不同包）
+# 只按 MVC 类名判会把它们全报成缺口（asura-redis-reactive 在 4.6.111 补兜底后就是被这样误判的），
+# 所以 405/415 两条各认两个类名。
+#
 # 只看真正的 @ExceptionHandler 注解，不匹配 javadoc 里的 {@code ...} 引用；
 # 也只在注解的参数里比类名，所以 RuntimeException.class 这类"名字带 Exception"的
 # 普通兜底不会被当成 Exception 兜底。
@@ -75,8 +82,10 @@ while IFS= read -r file; do
 
     missing=()
     grep -qx 'NoResourceFoundException' <<< "$types" || missing+=("404")
-    grep -qx 'HttpRequestMethodNotSupportedException' <<< "$types" || missing+=("405")
-    grep -qx 'HttpMediaTypeNotSupportedException' <<< "$types" || missing+=("415")
+    grep -qxE 'HttpRequestMethodNotSupportedException|MethodNotAllowedException' <<< "$types" \
+        || missing+=("405")
+    grep -qxE 'HttpMediaTypeNotSupportedException|UnsupportedMediaTypeStatusException' <<< "$types" \
+        || missing+=("415")
     [[ ${#missing[@]} -eq 0 ]] && continue
 
     gaps=$((gaps + 1))

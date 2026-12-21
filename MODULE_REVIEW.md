@@ -6486,6 +6486,57 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.111 asura-redis-reactive：Redis 回一句 WRONGTYPE，WebFlux 就把整条堆栈吐给调用方（第五轮语义审计）
+
+**怎么发现的**：第五轮照旧——README 里 11 条 curl 的注释当断言，真机 8131 + 临时 `redis:7-alpine`（6380）逐条打。
+十一条全对（登录 201、会话同形、`/raw` 三字段、在线列表、榜单、`?top=0` → 400、缓存回源与失效、stats、登出 204），
+错误表也逐行对上。唯一一处对不上的是**错误表最后一行**："Redis 里的值读不出来 → 500 `DATA_UNREADABLE`"。
+按这一行的说法，往 Redis 里塞一个类型不对的 key 就该得到那个 code。实际：
+
+```
+docker exec <redis> redis-cli SET asura:session:broken "this is a string, not a hash"
+GET /api/sessions/broken
+→ {"timestamp":"…","path":"/api/sessions/broken","status":500,"error":"Internal Server Error",
+   "requestId":"…","message":"WRONGTYPE Operation against a key holding the wrong kind of value",
+   "trace":"io.lettuce.core.RedisCommandExecutionException: …整条堆栈…"}
+```
+
+body 里既没有 `code` 也没有中文 `title`，反倒多出 `timestamp`/`path`/`error`/`trace` —— 和 README 开头
+"所有错误都是 problem+json 一套信封，**没有** `timestamp`/`path`/`error` 这套默认体"正相反。
+
+**根因两条**
+
+1. **advice 只接了"反序列化失败"，没接"命令被拒绝"。** `SerializationException` 有分支，
+   Lettuce 的 `RedisCommandExecutionException`（`WRONGTYPE` 走的就是它）没有，于是落到
+   `DefaultErrorWebExceptionHandler`，那是框架自带的默认错误出口，形状和 advice 无关。
+2. **没有 `Exception` 兜底。** 没有兜底意味着"新出现任何一类异常，都会悄悄退回默认错误体"，而且默认体
+   把 message 和整条堆栈带出去——第七轮那套"错误信封"审计只覆盖了已经有分支的异常，覆盖不到还没出现的。
+
+**改动（2 处主代码 + 1 处配置 + 2 处测试 + 2 处文档）**
+
+- `web/ApiExceptionHandler.java`：新增 `onRedisCommandRejected(RedisCommandExecutionException)` →
+  500 / `DATA_UNREADABLE` / title「数据无法解析」/ detail 带"需要人工确认后清理该 key" + Redis 原文；
+  新增 `onUnexpected(Exception)` → 500 / `INTERNAL_ERROR` / 固定「服务内部错误，请稍后重试」，原始异常只 `log.error`。
+- `src/main/resources/application.yml`：`server.error.include-message` / `include-stacktrace` 设为 `never`，
+  哪怕真有异常绕过 advice，响应里也不带 message 和堆栈。
+- 测试：`ApiExceptionHandlerTest` 20→22（WRONGTYPE 映射、兜底不泄漏 message/地址）；
+  同文件另补 `fallsBackWhenBothNamesAreNull`（历史上那三个 null 防御分支）；`SessionApiIT` 25→26，
+  新增 `wrongTypeKeyFailsAsProblemDetailInsteadOfDefaultErrorBody`——真容器上塞 String 冒充 Hash，
+  断言 500 + `DATA_UNREADABLE` + 响应里**不含** `timestamp`/`trace`/`io.lettuce`/`Internal Server Error`。
+- 文档：模块 `README` 错误表补两行（WRONGTYPE、兜底），第 6 节补第 ⑯ 条，`/api/sessions` 示例从 `u1`
+  改成实测的 `["u1"]`（README 写的是裸值，实际是 JSON 数组），测试口径改 106 单元 / 26 IT / 319 行 100%。
+
+**口径**：单元 105→**106**、IT 25→**26**；行 **319/319 = 100%**、分支 139/140、方法 96/96、类 20/20。
+改后实测（真端口 8131）：`GET /api/sessions/broken` →
+`500 application/problem+json` + `{"detail":"Redis 中的数据无法按预期类型读取（需要人工确认后清理该 key）。原因: WRONGTYPE …","status":500,"title":"数据无法解析","code":"DATA_UNREADABLE"}`，
+body 里没有 `trace`、没有问题外的任何框架字段。
+
+**判定标准补充**：**advice 的分支清单不是"已知异常列表"，而是"默认出口的封条"。** 只要有异常能绕到
+框架默认错误出口，它就一定绕开了你的信封、并且默认会带上 message 甚至堆栈——所以要有一条 `Exception` 兜底，
+再把 `server.error.include-*` 全部关掉，两层保险。触发条件值得记住：**用了 Redis/Lettuce、gRPC、JDBC 这类
+"驱动层自己抛异常"的客户端时最容易漏**，因为驱动抛的异常类不在业务包里，写分支时想不到。
+另一条：**兜底文案必须固定，异常对象只进日志。** 本轮反例里的 `message` 是 Redis 原文，换个场景就是连接串、密码、SQL。
+
 ### 4.6.110 asura-restful：同一个越界参数，两条校验路径给客户端两种错误 key（第五轮语义审计）
 
 **怎么发现的**：第五轮照旧——把 README 里每条 curl 的注释当断言，真机 8141 逐条打（`/api` 前缀 + 纯内存，

@@ -1,10 +1,12 @@
 package org.asura.redis.reactive.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 import java.lang.reflect.Method;
 import java.net.URI;
 import java.util.List;
+import io.lettuce.core.RedisCommandExecutionException;
 import org.asura.redis.reactive.exception.SessionNotFoundException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -66,6 +68,31 @@ class ApiExceptionHandlerTest {
         assertThat(detail.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
         assertThat(detail.getProperties()).containsEntry("code", "DATA_UNREADABLE");
         assertThat(detail.getDetail()).contains("bad token");
+    }
+
+    @Test
+    @DisplayName("WRONGTYPE 这类 Redis 拒绝 → 500 + DATA_UNREADABLE，不落 WebFlux 默认错误体")
+    void mapsRedisCommandRejectedTo500WithCode() {
+        // 改前实测这条路径回的是 {"timestamp","path","status":500,"error":"Internal Server Error",
+        // "trace":"…整条堆栈…","message":"WRONGTYPE Operation against a key holding the wrong kind of value"}
+        ProblemDetail detail = handler.onRedisCommandRejected(
+                new RedisCommandExecutionException("WRONGTYPE Operation against a key holding the wrong kind of value"));
+
+        assertThat(detail.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(detail.getProperties()).containsEntry("code", "DATA_UNREADABLE");
+        assertThat(detail.getDetail()).contains("人工确认后清理该 key", "WRONGTYPE");
+    }
+
+    @Test
+    @DisplayName("未预期异常 → 500 + INTERNAL_ERROR，固定文案，不把原始消息回给调用方")
+    void mapsUnexpectedTo500WithoutLeakingMessage() {
+        ProblemDetail detail = handler.onUnexpected(
+                new IllegalStateException("redis://10.0.0.9:6380 password=secret"));
+
+        assertThat(detail.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(detail.getProperties()).containsEntry("code", "INTERNAL_ERROR");
+        assertThat(detail.getDetail()).isEqualTo("服务内部错误，请稍后重试");
+        assertThat(detail.getDetail()).doesNotContain("10.0.0.9", "secret");
     }
 
     @Test
@@ -281,6 +308,21 @@ class ApiExceptionHandlerTest {
         assertThat(ApiExceptionHandler.parameterNameOf(null, new MethodArgumentTypeMismatchException(
                 "abc", Integer.class, "top", parameter, null))).isEqualTo("top");
         assertThat(ApiExceptionHandler.parameterNameOf(null, null)).isEqualTo("未知参数");
+    }
+
+    @Test
+    @DisplayName("参数名：方法参数名和异常里的名字都是 null 时，不能把 null 拼进给调用方看的文案")
+    void fallsBackWhenBothNamesAreNull() {
+        // 编译时没带 -parameters（或参数被 lambda 抹掉）时 getParameterName() 会是 null
+        MethodParameter unnamed = mock(MethodParameter.class);
+
+        assertThat(ApiExceptionHandler.parameterNameOf(unnamed,
+                new MethodArgumentTypeMismatchException("abc", Integer.class, null, unnamed, null)))
+                .isEqualTo("未知参数");
+        // 异常是 TypeMismatchException 但不是按参数名的那种，instanceof 分支进不去
+        assertThat(ApiExceptionHandler.parameterNameOf(null,
+                new TypeMismatchException("abc", Integer.class)))
+                .isEqualTo("未知参数");
     }
 
     /** 只为拿 MethodParameter 而存在的假控制器方法。 */
