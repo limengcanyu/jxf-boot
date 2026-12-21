@@ -105,6 +105,13 @@ XML 里手写的 SQL 不会，必须自己写，否则删掉的数据还能查�
 一律 `return 500` 等于告诉调用方"服务端故障"。兜底里先判断 `instanceof ErrorResponse && is4xxClientError()`，
 按原状态码返回，剩下的才记 error 日志。
 
+**但"状态码对"不等于"文案对"，404/405/415 仍要显式接。** 走 `ErrorResponse` 转发时，`detail` 是 Spring 的
+英文原话（`No static resource no-such.`、`Method 'DELETE' is not supported.`），`title` 也是英文
+（`Not Found` / `Method Not Allowed`），而同一个接口树的业务错误是 `{"title":"资源不存在"}`——前端按 `title`
+展示就会中英混排、要分两套。现在三条各有一个显式 handler，中文 title + 点名具体路径/方法/Content-Type；
+`ErrorResponse` 转发留着做剩下的 4xx（例如 406 内容协商失败）的安全网。
+`HttpErrorShapeIT` 就是钉这一层的：它断言的是 body 里的中文 title 与具体值，不只断言状态码。
+
 **LIKE 的用户输入要转义**。`name like concat('%', #{keyword}, '%')` 里用户输入一个 `%` 就是全表扫描，
 输入 `_` 会匹配任意单字符，两者都不报错、只返回错误结果。搜索词过一遍 `LikePatterns.escape`，
 SQL 里配 `escape '\'`（XML 里写成 `escape '\'`，PostgreSQL 字符串字面量里就是一个反斜杠）。
@@ -122,8 +129,10 @@ SQL 里配 `escape '\'`（XML 里写成 `escape '\'`，PostgreSQL 字符串字�
 mvn -pl asura-postgresql -am verify -Pintegration
 ```
 
-106 条单元测试（行 238/238 = 100%，分支 69/69 = 100%）+ 22 条集成测试。集成测试继承
-`AbstractPostgresIntegrationTest`（Testcontainers 起 PostgreSQL，Flyway 自动建表）：
+110 条单元测试（行 245/245 = 100%，分支 71/71 = 100%）+ 27 条集成测试。集成测试继承
+`AbstractPostgresIntegrationTest`（Testcontainers 起 `postgres:18-alpine`，Flyway 自动建表）：
+- `HttpErrorShapeIT`（5）：真起 Tomcat 验 404/405/415/400 与业务 404 的**状态码 + problem+json 内容**
+  ——只断言状态码挡不住"状态对、文案漂"（本模块的兜底一直能保状态码，漂的是 title/detail 的语言）
 - `CompanyCrudIT`（9）：主键回填与审计字段、分页过滤、单页上限、乐观锁拦截、逻辑删除后同名重建、自定义 SQL 分页
 - `CompanyQueryIT`（6）：行业聚合、jsonb 按城市查询、`ON CONFLICT` 幂等导入、导入租户来源、
   keyword 里的 `%` / `_` 按字面量匹配（不转义时一个百分号就是全表）
@@ -131,7 +140,7 @@ mvn -pl asura-postgresql -am verify -Pintegration
 - `TenantIsolationIT`（3）：跨租户不可见、跨租户改不动、缺租户上下文报错
 
 单元测试按层分布：`CompanyServiceTest`（14）、`CompanyControllerTest`（17）、`EmployeeControllerTest`（5）、
-`ApiExceptionHandlerTest`（16）、`TenantFilterTest`（10）、`TenantContextTest`（3）、
+`ApiExceptionHandlerTest`（20）、`TenantFilterTest`（10）、`TenantContextTest`（3）、
 `AuditMetaObjectHandlerTest`（6）、`AsuraTenantLineHandlerTest`（4）、`AddressTypeHandlerTest`（7）、
 `MybatisPlusConfigTest`（5）、`LikePatternsTest`（5）、`AsuraPostgresApplicationTest`（6）。
 

@@ -222,4 +222,55 @@ class ApiExceptionHandlerTest {
     private void target(String ignored) {
         // 仅用于构造 MethodParameter
     }
+
+    @Test
+    @DisplayName("路径不存在 → 404，中文 title 且带完整路径（不是 Spring 的英文 detail）")
+    void noResource() {
+        ProblemDetail problem = handler.handleNoResource(new org.springframework.web.servlet.resource
+                .NoResourceFoundException(org.springframework.http.HttpMethod.GET,
+                "No static resource no-such.", "no-such"));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.NOT_FOUND.value());
+        assertThat(problem.getTitle()).isEqualTo("路径不存在");
+        assertThat(problem.getDetail()).isEqualTo("路径不存在: /no-such");
+    }
+
+    @Test
+    @DisplayName("方法不支持 → 405，中文 title 且列出支持的方法")
+    void methodNotSupported() {
+        // 单参构造器不带支持列表（getSupportedHttpMethods() 为 null），要验"列出支持的方法"必须用双参
+        ProblemDetail problem = handler.handleMethodNotSupported(
+                new org.springframework.web.HttpRequestMethodNotSupportedException(
+                        "DELETE", java.util.List.of("GET", "POST")));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED.value());
+        assertThat(problem.getTitle()).isEqualTo("请求方法不支持");
+        assertThat(problem.getDetail()).contains("DELETE").contains("GET");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不支持 → 415，点名收到的类型")
+    void mediaTypeNotSupported() {
+        ProblemDetail problem = handler.handleMediaTypeNotSupported(
+                new org.springframework.web.HttpMediaTypeNotSupportedException(
+                        org.springframework.http.MediaType.TEXT_PLAIN,
+                        java.util.List.of(org.springframework.http.MediaType.APPLICATION_JSON)));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE.value());
+        assertThat(problem.getTitle()).isEqualTo("Content-Type 不支持");
+        assertThat(problem.getDetail()).contains("text/plain");
+    }
+
+    @Test
+    @DisplayName("方法不支持但引擎给不出支持列表时，detail 写“未知”而不是 null")
+    void methodNotSupportedWithoutSupportedList() {
+        var ex = org.mockito.Mockito.mock(org.springframework.web.HttpRequestMethodNotSupportedException.class);
+        org.mockito.Mockito.when(ex.getMethod()).thenReturn("TRACE");
+        org.mockito.Mockito.when(ex.getSupportedHttpMethods()).thenReturn(null);
+
+        ProblemDetail problem = handler.handleMethodNotSupported(ex);
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED.value());
+        assertThat(problem.getDetail()).contains("TRACE").contains("未知");
+    }
 }

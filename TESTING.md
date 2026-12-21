@@ -384,8 +384,13 @@
   所有 `@RestController`，`permitsPerSecond <= 0` / `timeout < 0` 直接让容器起不来并指出 `bean#method`。
   坑：`@Retention(RUNTIME)` 的注解在 JDK 代理上"看不见"这件事没有任何编译期或启动期信号，
   只能靠"方法解析到实现类"这一行代码；别把它当成 Spring 的自动行为。
-- `asura-postgresql`：已整改完成（1.3.0），106 条单元（行 238/238 = 100%，分支 69/69 = 100%）+ 22 条 IT
-  （Testcontainers PostgreSQL + Flyway，真库不是内存库）。四处真问题：① `@Valid @RequestBody List<T>`
+- `asura-postgresql`：已整改完成（第三轮），110 条单元（行 245/245 = 100%，分支 71/71 = 100%）+ 27 条 IT
+  （Testcontainers `postgres:18-alpine` + Flyway，真库不是内存库）。第三轮把 404/405/415 显式接住：
+  本模块兜底里那条 `instanceof ErrorResponse && is4xxClientError()` 一直保住了状态码，但 `title`/`detail`
+  是 Spring 的英文原话（`Not Found` / `No static resource no-such.`），与业务错误的 `{"title":"资源不存在"}`
+  中英混排——**"状态码对"骗过了所有只断言状态码的测试**。现在三条各有一个中文 handler；
+  新增 `HttpErrorShapeIT`（5 条，真起 Tomcat）断言 body 里的中文 title 与具体值；
+  `scripts/check-exception-exits.sh` 同步加了第 4 条放行规则（兜底按 `ErrorResponse` 转发 4xx 不算缺口）。四处真问题：① `@Valid @RequestBody List<T>`
   **不校验元素**——Bean Validation 只校验 List 自身，里面的 `@NotBlank`/`@Size` 一个都不跑，
   空名称（空串不算 null）会静默入库，超长名称撞列宽变 500；改成 `List<@Valid T>` 后抛的是
   `HandlerMethodValidationException`（Spring 7 内建方法校验），与 `@RequestBody` 字段校验的

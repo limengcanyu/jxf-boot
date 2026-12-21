@@ -13,6 +13,9 @@
 #   1. 继承 ResponseEntityExceptionHandler（框架异常由父类按语义处理）
 #   2. 显式接住 NoResourceFoundException、HttpRequestMethodNotSupportedException、
 #      HttpMediaTypeNotSupportedException 三条
+#   3. 兜底里判断 instanceof ErrorResponse 且 4xx 时原样转发状态码
+#      （asura-postgresql 就是这么写的：状态码本来就是对的，不会变 500；此时它只算"文案不统一"，
+#       不算"把客户端错误洗成服务端故障"，故不判为缺口 —— 该模块仍单独补了三条显式 handler 统一中文文案）
 #
 # 只看真正的 @ExceptionHandler 注解，不匹配 javadoc 里的 {@code ...} 引用；
 # 也只在注解的参数里比类名，所以 RuntimeException.class 这类"名字带 Exception"的
@@ -63,6 +66,10 @@ while IFS= read -r file; do
     total=$((total + 1))
 
     if grep -q "extends ResponseEntityExceptionHandler" "$file"; then
+        continue
+    fi
+    # 兜底里按 ErrorResponse 转发 4xx：状态码不会被洗成 500，不算出口缺失
+    if grep -q "instanceof ErrorResponse" "$file"; then
         continue
     fi
 

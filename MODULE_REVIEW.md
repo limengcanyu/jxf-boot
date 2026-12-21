@@ -6486,6 +6486,51 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.82 asura-postgresql：静态扫描说"三条全缺"，实测状态码全对但文案中英混排（第三轮语义审计）
+
+**怎么发现的**：`scripts/check-exception-exits.sh` 把它和 `asura-camunda` 一起列为"404/405/415 全缺"。
+按流程先起真库复现：`postgres:18-alpine` 探针容器（`probe-pg18`，宿主 35432），
+`DB_URL=jdbc:postgresql://127.0.0.1:35432/asura java -jar`，端口 8094。
+
+**改前实测：状态码竟然全对**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /no-such` | 404 + `{"detail":"No static resource no-such.","status":404,"title":"Not Found"}` | 404 + `{"detail":"路径不存在: /no-such","status":404,"title":"路径不存在"}` |
+| 2 | `DELETE /companies` | 405 + `title:"Method Not Allowed"` | 405 + `title:"请求方法不支持"`，detail 列出 `[POST, GET]` |
+| 3 | `POST /companies` 带 `text/plain` | 415 + `title:"Unsupported Media Type"` | 415 + `title:"Content-Type 不支持"`，detail 点名 `text/plain;charset=UTF-8` |
+| 4 | `POST /companies` 空 name | 400 `参数校验失败`（中文） | 不变 |
+| 5 | `GET /companies/999999` | 404 `title:"资源不存在"`（中文） | 不变 |
+
+**为什么静态扫描判错、为什么它仍值得改**
+
+这个模块的兜底在好几轮之前就写对了一半：`if (e instanceof ErrorResponse && statusCode.is4xxClientError())`
+按原状态码转发，于是 404/405/415 从来不会变成 500 —— 与 camunda 那种"500 冒充"完全不是一回事。
+静态扫描只看"有没有显式接住"，看不到这层逻辑，所以判成了缺口。这正是本轮给脚本加第 4 条放行规则的原因
+（兜底按 `ErrorResponse` 转发 4xx 不算缺口，见 4.6.80 脚本注释）。
+
+但"状态码对"不等于"响应对"：转发拿到的是 Spring 的 `title`/`detail` 英文原话，而同一接口树的业务错误是
+`{"title":"资源不存在","detail":"公司不存在: id=999999"}`。前端按 `title` 展示就是中英混排，要分两套；
+`detail` 里也不点名"哪个方法不支持、支持哪些、哪个 Content-Type 不对"。所以本轮仍补三条显式 handler，
+`ErrorResponse` 转发留着兜剩下的 4xx（如 406）。
+
+**改动（1 主代码 + 1 测试类扩容 + 1 新测试类 + 3 文档 + 1 脚本）**
+
+- `web/ApiExceptionHandler`：新增 `NoResourceFoundException` → 404、`HttpRequestMethodNotSupportedException` → 405、
+  `HttpMediaTypeNotSupportedException` → 415 三条中文出口；`handleUnexpected` 里保留 `ErrorResponse` 转发并改注释说明分工。
+- `ApiExceptionHandlerTest` 16 → 20：三条新出口各一条，外加"引擎给不出支持列表时 detail 写未知"的分支。
+  这里踩到一个覆盖率的坑：`new HttpRequestMethodNotSupportedException("DELETE")` 单参构造器的
+  `getSupportedHttpMethods()` **本来就是 null**，用它写"列出支持方法"的断言等于两边都走 null 分支，
+  jacoco 立刻报 `BRANCH 70/71`；要覆盖非空分支必须用 `(String, Collection<String>)` 双参构造器。
+- 新增 `HttpErrorShapeIT`（5 条，`RANDOM_PORT` + 真 PG）：404/405/415/400/业务 404 各一条，
+  断言 body 里的中文 title 与具体值，不只断言状态码。本模块此前**一条 HTTP 层 IT 都没有**，
+  全是 service 层或直接 new handler。
+- 单测 106 → 110，行 245/245、分支 71/71、方法 85/85 全 100%；IT 22 → 27 全绿。
+
+**给后续模块的口径**：遇到"静态扫描说缺、实测状态码对"的模块，别急着照抄补 handler——
+先看它的兜底是不是已经在按 `ErrorResponse` 转发。这类模块的真实缺陷在**文案一致性**，不在状态码；
+对应地，IT 必须断言响应体。本轮起 `scripts/check-exception-exits.sh` 显式承认这种写法。
+
 ### 4.6.81 asura-camunda：404/405/415 三条出口全缺，其中 415 是 500，另两条"状态对、形状错"（第三轮语义审计）
 
 **怎么发现的**：按 `scripts/check-exception-exits.sh` 的扫描结果挑最严重的一个。本模块的
