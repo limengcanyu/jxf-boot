@@ -6486,6 +6486,46 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.113 asura-sse：业务错误全中文，框架 4xx 全英文——同一个端点两种语言（第五轮语义审计）
+
+**怎么发现的**：第五轮按 README 的 curl 逐条打真机（8103，无外部依赖）。8 条 curl 与错误表 4 行**全部对得上**，
+补发、缺口、死连接回收、幂等都验过。真正的问题在 README 之外——拿不该发的请求去试探，框架自己抛的 4xx 全都是英文原文：
+
+```
+GET  /api/nope                                 → {"detail":"No static resource api/nope.","title":"Not Found"}
+PUT  /api/events/stats                         → {"detail":"Method 'PUT' is not supported.","title":"Method Not Allowed"}
+POST /api/orders/ORD-1/status (text/plain)     → {"detail":"Content-Type 'text/plain;charset=UTF-8' is not supported.","title":"Unsupported Media Type"}
+GET  /api/events/z1 (Accept: application/json) → {"detail":"Acceptable representations: [text/event-stream].","title":"Not Acceptable"}
+GET  /api/events/z2 (Last-Event-ID: abc)       → {"detail":"Failed to convert 'Last-Event-ID' with value: 'abc'","title":"Bad Request"}
+```
+
+同一个类里的业务错误却是中文：`{"title":"订单不存在"}`、`{"title":"参数校验失败","errors":["status: 状态不能为空"]}`。
+前端按 `title` 弹提示就得维护两套键；更糟的是 `No static resource api/nope.`、`Failed to convert ...` 是框架内部措辞，
+等于把"我们用的是 Spring、内部怎么拼的错误消息"一并交给调用方。
+
+**根因**：`ApiExceptionHandler` 继承 `ResponseEntityExceptionHandler`，只覆写了 `handleMethodArgumentNotValid`
+与 `handleHttpMessageNotReadable` 两个方法。其余 4xx 走父类的默认实现——父类并不"翻译"，它只是把
+`ErrorResponse#getBody()` 里框架生成的 `detail` 与 `getReasonPhrase()` 的英文标题原样返回。
+README 第 7 条坑写的是"框架异常交给 `ResponseEntityExceptionHandler`"，这条只保证了**状态码**不被兜底成 500，
+从来没保证过文案。
+
+**改动（1 主代码 + 2 测试 + 1 文档）**
+- `web/exception/ApiExceptionHandler.java`：覆写 `handleExceptionInternal`，按异常类型给中文 `title` 与
+  "调用方要改什么"的 `detail`（路径不存在→带路径；方法不支持→列出支持的方法；内容类型不支持→列出只接受哪些；
+  Accept 不匹配→列出只产出哪些；参数类型错→点名参数与目标类型；缺参→点名参数名）。没登记的异常走通用中文兜底，
+  **异常消息只进 `log.debug`**，绝不回给客户端。
+- `ApiExceptionHandlerTest` 4→13：六个分支各一条、目标类型为 null 的退化分支、路径前导斜杠不重复、
+  空路径不拼出孤零零的冒号、未登记异常不外泄消息。
+- `SseApiIT` 9→10：`frameworkClientErrorsUseTheSameChineseEnvelope` 用真 MockMvc 断言 404/405/415 三条中文信封。
+- `README.md`：错误表补 5 行框架错误、坑 7 补"交给父类≠文案可用"、测试口径改 89/17/336/102。
+
+**口径**：单元 79→**89**，集成 16→**17**，行 **336/336 = 100%**，分支 **102/102 = 100%**，方法 108/108，类 28/28。
+本模块不需要 Docker。
+
+**判定标准补充**：错误信封的验收要看**"框架抛的那一半"**。README 的错误表通常只列业务异常，
+而 404/405/406/415/参数类型错这五类全部由框架抛出、全部绕过业务 advice——它们才是调用方最常撞到的。
+一条 `handleExceptionInternal` 覆写就能统一，比逐个 `@ExceptionHandler` 便宜得多。
+
 ### 4.6.112 asura-ai：同一个库，同一条文档，两条查询路径给出两种形状（第五轮语义审计）
 
 **怎么发现的**：第五轮按 README 的 curl 逐条打真机（8132 + 临时 MySQL 8.4）。注册/登录/上传/全文/RAG/带上下文/
