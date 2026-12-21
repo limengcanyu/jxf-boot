@@ -6486,6 +6486,57 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.110 asura-restful：同一个越界参数，两条校验路径给客户端两种错误 key（第五轮语义审计）
+
+**怎么发现的**：第五轮照旧——把 README 里每条 curl 的注释当断言，真机 8141 逐条打（`/api` 前缀 + 纯内存，
+不依赖任何中间件）。八条示例里七条对得上（201/404/405/415/413/邮箱大小写/金额三位小数），
+一条对不上，而且不是文档问题，是**同一个参数在不同校验路径上 key 不同**：
+
+```
+GET /api/users?page=0        → {"code":400,"message":"约束校验失败","data":{"listUsers.page":"最小不能小于1"}}
+GET /api/users?size=101      → {"code":400,"message":"约束校验失败","data":{"listUsers.size":"最大不能超过100"}}
+GET /api/users?sortDir=xx    → {"code":400,"message":"约束校验失败","data":{"listUsers.sortDir":"排序方向只能是 asc 或 desc"}}
+```
+
+`data` 的 key 是 `方法名.参数名`。而同一个 handler 里另一条分支（`HandlerMethodValidationException`）
+用的是 `getMethodParameter().getParameterName()`，给的是光秃秃的 `page`。前端 `<input name="page">`
+按 key 取消息，一半接口能取到、一半取不到，只能退化成正则。
+
+**根因两条**
+
+1. **两条校验路径的 key 拼法没对齐。** 控制器上有 `@Validated` 时，越界先被 Spring AOP 的
+   `MethodValidationInterceptor` 拦下，抛 `ConstraintViolationException`，其 `propertyPath` 是
+   `方法名.参数名`；没有 `@Validated` 时走 Spring 自带的 `HandlerMethodValidationException`，给参数名。
+   handler 里两条分支各写各的，于是同一个语义两种形状。
+2. **测试把缺陷钉成了契约。** `handlesConstraintViolations` 原来断言
+   `containsEntry("listUsers.page", …)`——这条断言让"key 带方法名前缀"变成了被保护的行为，
+   后面谁改谁红。这也是第四次出现"测试名/断言把缺陷写死"（前三次：`manualEndpointAlwaysReturns200`、
+   `HTTP 200 + body code 204`、`reservationId` 串场）。
+
+**改动（1 处主代码 + 2 处测试 + 2 处文档）**
+
+- `exception/GlobalExceptionHandler.java`：新增 `parameterName(Path)`，只取属性路径最后一段，
+  `ConstraintViolationException` 分支改用它；`HandlerMethodValidationException` 分支不动（本来就是参数名）。
+  两条路径从此同一个 key。
+- 测试：`GlobalExceptionHandlerTest` 18→19，原有 `handlesConstraintViolations` 改断言 `page`（并在注释里
+  说明这条断言曾经把缺陷当契约），新增 `bothValidationPathsUseTheSameKeyShape` 同时构造两条路径、
+  断言 `keySet` 完全一致；`AsuraRestfulIT` 13→14，新增 `invalidPagingParamsAreKeyedByParameterName`
+  走真 `@Validated` AOP 路径，断言 body 里有 `"page":` 且**不含** `listUsers.page`。
+- 文档：模块 `README` 第 5 节补"错误 key 就是参数名"一段，测试口径改 105 单元 / 16 IT / 423 行 100%。
+
+**口径**：单元 104→**105**、IT 15→**16**；行 **423/423 = 100%**、分支 120/122、方法 107/107、
+类 18/18、指令 2025/2026。改后实测（真端口 8141）：
+`page=0` → `{"page":"最小不能小于1"}`、`size=101` → `{"size":"最大不能超过100"}`、
+`sortDir=sideways` → `{"sortDir":"排序方向只能是 asc 或 desc"}`，均 400，与内置校验路径同形状。
+
+**判定标准补充**：**同一个语义字段，在不同代码路径上必须用同一个 key。** 这条和第四轮的"同一接口
+不同错误类型要同一套信封"是一对：那个管"形状"，这个管"命名"。触发条件很具体——**只要项目里同时存在
+`@Validated` + AOP 校验和 Spring 内置方法参数校验，就一定会出现两套 key**，因为两套框架对
+"参数路径"的定义本来就不同（一个是 Bean 属性路径，一个是方法参数名）。
+排查方法：把同一个坏参数分别打到"有 `@Validated`"和"没有 `@Validated`"的控制器上，比对 `data` 的 key。
+另一条：**校验类测试要断言 key，而不是只断言 message 存在。** 只断 `contains("最小不能小于1")` 的实现，
+换 key 也不会红；断 `containsEntry("page", …)` 才钉得住契约——本轮那个反例正是断了一个错误的 key。
+
 ### 4.6.109 asura-ddd-structure：三个 409 共用一句话，README 的错误示例和实际响应不是一回事（第五轮语义审计）
 
 **怎么发现的**：第五轮换主题——不再看"错误形状对不对"，而是**把 README 里每条 curl 的注释当断言，逐条去真机打一遍**。

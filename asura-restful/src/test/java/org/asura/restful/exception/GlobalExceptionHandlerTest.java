@@ -8,6 +8,7 @@ import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.asura.restful.dto.response.ApiResponse;
 import org.junit.jupiter.api.DisplayName;
@@ -136,10 +137,12 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("方法参数约束：字段路径作为 key")
+    @DisplayName("方法参数约束：key 只留参数名，与内置校验那条路径同形状")
     void handlesConstraintViolations() {
         ConstraintViolation<?> violation = mock(ConstraintViolation.class);
         Path path = mock(Path.class);
+        // Hibernate Validator 报的是「方法名.参数名」；这条断言曾经把 listUsers.page 当成契约钉下来，
+        // 结果同一个 page=0 走不同校验路径会给客户端两种 key
         when(path.toString()).thenReturn("listUsers.page");
         when(violation.getPropertyPath()).thenReturn(path);
         when(violation.getMessage()).thenReturn("必须大于等于1");
@@ -149,7 +152,35 @@ class GlobalExceptionHandlerTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody().message()).isEqualTo("约束校验失败");
-        assertThat(response.getBody().data()).containsEntry("listUsers.page", "必须大于等于1");
+        assertThat(response.getBody().data()).containsEntry("page", "必须大于等于1");
+    }
+
+    @Test
+    @DisplayName("两条参数校验路径给出同一种 key：客户端不必区分走了哪条")
+    void bothValidationPathsUseTheSameKeyShape() {
+        ConstraintViolation<?> violation = mock(ConstraintViolation.class);
+        Path path = mock(Path.class);
+        when(path.toString()).thenReturn("listUsers.size");
+        when(violation.getPropertyPath()).thenReturn(path);
+        when(violation.getMessage()).thenReturn("最大不能超过100");
+
+        Map<String, String> viaAop = handler
+                .handleConstraintViolationException(new ConstraintViolationException(Set.of(violation)))
+                .getBody().data();
+
+        MethodParameter parameter = mock(MethodParameter.class);
+        when(parameter.getParameterName()).thenReturn("size");
+        ParameterValidationResult result = mock(ParameterValidationResult.class);
+        when(result.getMethodParameter()).thenReturn(parameter);
+        when(result.getResolvableErrors())
+                .thenReturn(List.of(new FieldError("listUsers", "size", "最大不能超过100")));
+        HandlerMethodValidationException builtin = mock(HandlerMethodValidationException.class);
+        when(builtin.getParameterValidationResults()).thenReturn(List.of(result));
+        when(builtin.getCrossParameterValidationResults()).thenReturn(List.of());
+
+        Map<String, String> viaSpring = handler.handleHandlerMethodValidation(builtin).getBody().data();
+
+        assertThat(viaAop.keySet()).isEqualTo(viaSpring.keySet()).containsExactly("size");
     }
 
     @Test

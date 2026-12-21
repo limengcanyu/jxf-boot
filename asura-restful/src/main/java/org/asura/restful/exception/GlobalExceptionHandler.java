@@ -1,6 +1,7 @@
 package org.asura.restful.exception;
 
 import jakarta.validation.ConstraintViolation;
+import jakarta.validation.Path;
 import jakarta.validation.ConstraintViolationException;
 import org.asura.restful.dto.response.ApiResponse;
 import org.slf4j.Logger;
@@ -71,7 +72,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Map<String, String>>> handleConstraintViolationException(ConstraintViolationException e) {
         Map<String, String> errors = new LinkedHashMap<>();
         for (ConstraintViolation<?> violation : e.getConstraintViolations()) {
-            merge(errors, violation.getPropertyPath().toString(), violation.getMessage());
+            merge(errors, parameterName(violation.getPropertyPath()), violation.getMessage());
         }
         log.warn("约束校验失败: {}", errors);
         return ResponseEntity.badRequest()
@@ -98,6 +99,20 @@ public class GlobalExceptionHandler {
         log.warn("方法参数校验失败: {}", errors);
         return ResponseEntity.badRequest()
                 .body(ApiResponse.error(400, "参数校验失败", errors));
+    }
+
+    /**
+     * 只保留属性路径的最后一段。
+     *
+     * <p>Hibernate Validator 给方法参数校验报的是 {@code 方法名.参数名}（{@code listUsers.page}），
+     * 而 Spring 自己的 {@code HandlerMethodValidationException} 给的是光秃秃的 {@code page}——
+     * 同一个越界参数，走哪条校验路径取决于控制器上有没有 {@code @Validated}，客户端却会拿到两种 key。
+     * 前端按 {@code page} 取不到消息，只能去正则匹配，所以这里统一成最后一段。
+     */
+    private static String parameterName(Path path) {
+        String full = Objects.toString(path, "");
+        int lastDot = full.lastIndexOf('.');
+        return lastDot >= 0 && lastDot < full.length() - 1 ? full.substring(lastDot + 1) : full;
     }
 
     /** 同名字段的多条消息合并，而不是后一条盖掉前一条 */

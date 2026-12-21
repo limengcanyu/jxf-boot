@@ -101,6 +101,19 @@ class AsuraRestfulIT {
     }
 
     @Test
+    @DisplayName("参数越界的错误 key 就是参数名，不带方法名前缀")
+    void invalidPagingParamsAreKeyedByParameterName() {
+        // 控制器上有 @Validated，越界由 Hibernate Validator 的 AOP 拦下，propertyPath 是「方法名.参数名」。
+        // 改前实测 data 里是 {"listUsers.page":"最小不能小于1"}，而另一条校验路径给的是 "page"——
+        // 前端按字段名取不到消息，只能正则匹配。
+        ResponseEntity<String> pageZero = restTemplate.getForEntity("/users?page=0", String.class);
+        assertThat(pageZero.getBody()).contains("\"page\":").doesNotContain("listUsers.page");
+
+        ResponseEntity<String> sizeTooBig = restTemplate.getForEntity("/users?size=101", String.class);
+        assertThat(sizeTooBig.getBody()).contains("\"size\":").doesNotContain("listUsers.size");
+    }
+
+    @Test
     @DisplayName("订单状态非法流转回 400；status 传空串也不能炸成 500")
     void illegalOrderTransitionReturns400() throws Exception {
         HttpHeaders headers = new HttpHeaders();

@@ -880,11 +880,18 @@
   "`#{}` 是数据、`${}` 是语法"这件事只有连真库才证得出来；②整改前 pom 里没有 `mysql-connector-j`/`p6spy`，
   而配置写的是 `P6SpyDriver` + `jdbc:p6spy:mysql://`，应用根本起不来；③建表脚本缺 `password` 列而 mapper 却 select 它，
   运行时报 Unknown column——这类"列不齐"只有真库执行才会暴露。
-- `asura-restful`：已整改完成（四轮），104 条纯单元（行覆盖 420/420 = 100%，分支 118/118，指令 2002/2002，方法 106/106）+ 15 条集成（无容器，`RANDOM_PORT` + 真实 HTTP；其中 `UploadLimitIT` 2 条单独把 `max-file-size` 压到 1KB）。
+- `asura-restful`：已整改完成（四轮 + 第五轮 4.6.110），105 条纯单元（行覆盖 423/423 = 100%，
+  分支 120/122，指令 2025/2026，方法 107/107）+ 16 条集成（无容器，`RANDOM_PORT` + 真实 HTTP；
+  其中 `UploadLimitIT` 2 条单独把 `max-file-size` 压到 1KB）。
+  第五轮补的口径：**校验类测试要断言 key，不能只断言 message 存在**。原来 `handlesConstraintViolations`
+  断的是 `containsEntry("listUsers.page", …)`，把"错误 key 带方法名前缀"钉成了契约（而另一条校验路径给的是
+  `page`）；现在改断 `page`，并加 `bothValidationPathsUseTheSameKeyShape` 同时走
+  `ConstraintViolationException` 与 `HandlerMethodValidationException`、断言 `keySet` 完全相等，
+  `AsuraRestfulIT.invalidPagingParamsAreKeyedByParameterName` 再从真 `@Validated` AOP 路径验一遍。
   第三轮盯的是并发语义：`updateUser` 多字段更新的原子性、`createUser` 查重与写入的原子性、`updateOrder` 状态机"读-判-写"的原子性。
   并发测试的写法可作参考：`CountDownLatch` 放闸 + 固定线程池，断言写成"不变量"（同名只能成功一次、最终已支付时不得有取消成功），而不是断言某一次的具体结果。
   `FileUploadControllerTest` 用 `@TempDir` + `MockMultipartFile`，可作为"文件 IO 与文件名安全测试"的参考样例，
-  `AsuraRestfulIT`(13) 集成。可作**"用例之间不许有顺序依赖"**的参考样例：
+  `AsuraRestfulIT`(14) 集成。可作**"用例之间不许有顺序依赖"**的参考样例：
   整改前两个 controller 测试用 `@TestMethodOrder` + `static String createdUserId` 串成一条链，
   单跑第 2 条直接 404，而且第 6 条把 `HTTP 200 + body code 204` 这个自相矛盾的行为写进了断言。
   现在每条用例 `@BeforeEach` 自建独享数据（用户名带 UUID 后缀避开唯一约束），顺序随意、可单跑。
