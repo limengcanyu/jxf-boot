@@ -41,11 +41,21 @@ public class OrderService {
     }
 
     public Order require(Long id) {
+        if (id == null || id <= 0) {
+            // 分表键是 order_id：负数/0 会被 ShardingSphere 拼成 t_order_-1，
+            // 报 "No sharding table route info" 变成 500。这其实是路径参数写错，400 才准确。
+            throw new IllegalArgumentException("订单 id 必须为正数，收到的是 " + id);
+        }
         return orderRepository.findById(id)
                 .orElseThrow(() -> ResourceNotFoundException.of("订单", id));
     }
 
     public List<Order> listByUser(Long userId) {
+        if (userId == null || userId <= 0) {
+            // 分库键是 user_id：负数会被拼成 ds_-1，ShardingSphere 报
+            // "No sharding database route info" 并被翻成 DataIntegrityViolationException → 500
+            throw new IllegalArgumentException("userId 必须为正数，它是分库键，收到的是 " + userId);
+        }
         return orderRepository.findByUserId(userId);
     }
 

@@ -6486,6 +6486,77 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.104 asura-mybatis-plus-sharding-jdbc：分片把它自己的"输入错"包成了"服务错"，坏数据还能把接口永久搞死（第四轮语义审计）
+
+**怎么发现的**：基线只登记"缺 415"，但这家 handler 已经有 `@Order`、400/404/405 也接住了，
+所以按"同一接口的错误是不是同一种形状"逐类打，真机起 MySQL 8.4 单容器双库（3308）+ 应用 8110。
+结果是**标题一半英文**，而且分片层自己抛的两个异常压根没进 handler：
+
+```
+GET /api/orders/999999          → 404 {"detail":"订单 不存在：999999","title":"Not Found"}
+POST /api/orders (text/plain)   → 415 落容器 /error：{timestamp,status,error,trace:"org.springframework...at ..."}
+GET  /api/orders?userId=-1      → 500 DataIntegrityViolationException: No sharding database route info…
+POST amount=999999999999.99     → 500 MysqlDataTruncation: Out of range value for column 'amount'
+```
+
+最严重的是并发同单号：6 并发 `POST orderNo=DUP-1` 得到 **`201 201 409 500 201 201`**（落了 4 行），
+之后**这个单号任何下单永远 500**——`findByOrderNo` 用 `selectOne`，库里一旦有两行就抛
+`TooManyResultsException`，被 `RuntimeException` 兜底成 500。即"坏数据把接口永久搞死"。
+
+**改前实测（真实 MySQL 8.4 双库，端口 8110）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `POST /api/orders` 正常 | 201（分片落 `ds_1.t_order_1`，雪花 id） | 不变 |
+| 2 | `GET /api/orders/999999` | 404 `title:"Not Found"`、`detail:"订单 不存在：999999"` | 404 `"资源不存在"`、`detail:"订单不存在：999999"`、带 `type`/`instance` |
+| 3 | `GET /api/nope` | 404 `detail:"/api/nope"`（半截路径、无方法） | 404 `"接口不存在"`、`detail:"接口不存在：GET /api/nope"` |
+| 4 | `PUT /api/orders` | 405 `detail:"该路径支持：[GET, POST]"`（Java 集合 toString） | 405 `"该接口只支持 GET/POST，收到 PUT"` + `supported` |
+| 5 | `POST` + `Content-Type: text/plain` | **415 落容器 `/error`**：`{timestamp,status,error,trace:…Thread.run}` | 415 `"请求体类型不支持"` + `supported` |
+| 6 | `GET ?userId=1` + `Accept: application/xml` | **406 空 body** | 406 `"无法产出客户端要求的格式"` + `producible` |
+| 7 | `?userId=abc` | 400（本来就对） | 400 `"参数类型不正确"`，文案不变 |
+| 8 | `?userId=-1` | **500** `No sharding database route info` | 400 `"分片键必须为正整数…"` |
+| 9 | `amount=999999999999.99` | **500** `Out of range value for column 'amount'` | 400 `"amount 超出范围：最多 10 位整数 + 2 位小数"` |
+| 10 | `page?size=-1` / `size=201` | 400 但 `title:"Bad Request"`（英文） | 400 `"请求参数不合法"` |
+| 11 | 坏 JSON `{bad` | 400 `detail:"Unexpected character ('b' (code 98))…"` | 400 `"请求体不是合法 JSON，请检查引号、括号与逗号"` |
+| 12 | 6 并发 `POST` 同 `orderNo` | **`201 201 409 500 201 201`**，之后该单号永久 500 | 只有 `201`/`409`；重复写完之后再发是 409 |
+
+**根因四条**
+
+1. 业务异常直接拿 `status().getReasonPhrase()` 当标题：同一个接口 400 中文、404 `Not Found`、500 `Internal Server Error`，
+   客户端没法按 title 展示。`ProblemDetail.forStatusAndDetail` 也不给 `type`。
+2. 415 / 406 / `NoHandlerFound` 没有出口，落到容器 `/error`（devtools 把 `include-stacktrace` 设成 `always`，整条堆栈外泄）。
+3. **分片自己的两个"输入错"被当成数据库故障**：`No sharding database route info`（分片键负数/为空）
+   与 `Out of range value`（金额超 `DECIMAL(12,2)`）都被 Spring 翻成 `DataIntegrityViolationException` → 500。
+4. `selectOne` + 没有唯一约束 = 脏数据 → `TooManyResultsException` → 该单号此后每次都 500。
+
+**改动（6 主代码 + 4 测试 + 4 文档）**
+
+- `web/ApiExceptionHandler`（重写）：出口全改 `ResponseEntity<ProblemDetail>`；`respond()` 写死
+  `application/problem+json`；`problem()` 显式 `type=about:blank` + `instance`；标题改 `TITLES` 表（全中文），
+  `ApiException` 按状态码映射；新增 415（`supported`）/ 406（`producible`）/ `NoHandlerFound` /
+  `DuplicateKeyException → 409` / `DataIntegrityViolationException → 400`（按内层消息分"分片键没有落点"与"数值超出范围"）/
+  `RuntimeException` 兜底（`ErrorResponse` 保留状态码、英文标题汉化、不吐原始 message）。
+  请求体读不懂的文案改成三句人话（缺 body / JSON 语法错 / 字段类型错），分类看**整条异常链**而不是最内层
+  ——只读最内层会把"语法错"误判成"类型错"。
+- `infrastructure/persistence/OrderRepositoryImpl`：`findByOrderNo` 从 `selectOne` 改
+  `selectList(...orderByAsc(id).last("LIMIT 2"))` 取第一条。
+- `service/OrderService`：`listByUser` / `require` 校验分片键与主键为正（负数在进分片层之前就 400）。
+- `domain/Order` + `service/dto/CreateOrderCommand`：金额上限 `AMOUNT_LIMIT = 10^10`（与 `DECIMAL(12,2)` 对齐），
+  两层都挡（转换器/仓储直接构造也拦得住）。
+- `resources/application.yaml`：`server.error.include-stacktrace/include-message: never`（兜底）。
+- `resources/db/schema.sql`：两张物理表各加 `UNIQUE KEY uk_t_order_X_order_no (order_no)`。
+- 测试：`ApiExceptionHandlerTest` 9→24；`WebApiTest` 的 404/500 用例改断言（标题 + `instance` + 不泄露消息）；
+  `OrderRepositoryImplTest` 8→10（`selectList`、两条重复行不炸、查不到为空）；`OrderServiceTest` 9→11；
+  `CreateOrderCommandTest` 4→6；`OrderTest` 8→9；新增 `HttpEnvelopeIT` 14 条（真端口 + 裸 `HttpClient`）与
+  `ConcurrentOrderNoIT` 2 条（6 并发只许 201/409，且重复写之后再发必须 409）。
+- 口径：111 条单元（行 409/409 = 100%，方法 141/141，类 27/27，分支 108/122）+ 33 条集成。
+
+**一条判定标准补充**：**分片层抛的"路由失败"和"截断"不是服务故障，是输入校验漏了**。
+`No sharding database route info`、`Out of range value`、`Data truncation` 这三类消息出现时，
+先去看"这个值是谁传的、有没有在入参层挡住"，而不是给它们配一条 500 文案。另一个更狠的口径：
+**脏数据不能让接口变成永久 500**——分片表给不了全局唯一，就得让"重复"退化成 409，
+而不是让 `selectOne` 撞上两行把整个单号打死。
+
 ### 4.6.103 asura-multi-datasource-transaction：跨库事务是对的，错的是"冲突和下游挂掉"被报成 500（第四轮语义审计）
 
 **怎么发现的**：基线登记"缺 404/405/415"，但这家的旧 handler 用的是 `{"error": ...}` 自造信封，

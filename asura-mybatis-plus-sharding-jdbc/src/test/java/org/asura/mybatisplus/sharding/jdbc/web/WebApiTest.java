@@ -100,7 +100,10 @@ class WebApiTest {
 
         mockMvc.perform(get("/api/orders/9"))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.detail").value("订单 不存在：9"));
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.title").value("资源不存在"))
+                .andExpect(jsonPath("$.detail").value("订单不存在：9"))
+                .andExpect(jsonPath("$.instance").value("/api/orders/9"));
     }
 
     @Test
@@ -118,7 +121,9 @@ class WebApiTest {
 
         mockMvc.perform(get("/api/orders/count"))
                 .andExpect(status().isInternalServerError())
-                .andExpect(jsonPath("$.detail").value("服务内部错误"));
+                .andExpect(jsonPath("$.title").value("服务器内部错误"))
+                // 陌生异常的消息不对外，避免把 SQL / 类名泄露出去
+                .andExpect(jsonPath("$.detail").value("请稍后重试"));
     }
 
     @Test

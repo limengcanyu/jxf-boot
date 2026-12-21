@@ -16,6 +16,9 @@ public record Order(Long id,
                     OrderStatus status,
                     Instant createdAt) {
 
+    /** 金额上限，与物理列 {@code amount DECIMAL(12,2)} 对齐：10 位整数 + 2 位小数，不含。 */
+    public static final BigDecimal AMOUNT_LIMIT = new BigDecimal("10000000000.00");
+
     public Order {
         if (orderNo == null || orderNo.isBlank()) {
             throw new IllegalArgumentException("orderNo 不能为空");
@@ -25,6 +28,10 @@ public record Order(Long id,
         }
         if (amount == null || amount.signum() <= 0) {
             throw new IllegalArgumentException("amount 必须大于 0");
+        }
+        if (amount.compareTo(AMOUNT_LIMIT) >= 0) {
+            throw new IllegalArgumentException("amount 超出范围：最多 10 位整数 + 2 位小数，收到的是 "
+                    + amount.toPlainString());
         }
         if (status == null) {
             status = OrderStatus.CREATED;

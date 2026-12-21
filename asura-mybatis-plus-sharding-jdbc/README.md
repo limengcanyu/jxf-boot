@@ -21,6 +21,7 @@
 | 分页 | `PaginationInnerInterceptor` | `total` / `pages` 由各分片归并得出，与 `count()` 一致 |
 | 全表 update | 无 where 的 `update` | 被 `BlockAttackInnerInterceptor` 拦住，不会放大成 4 个物理表 |
 | 跨库写 + 异常 | `@Transactional` 里写两个库再抛异常 | LOCAL 事务下两个库都回滚，但提交阶段仍是两次独立 commit |
+| 错误信封 | 404 / 405 / 406 / 415 / 分片键越界 / 金额溢出 | 全部 `application/problem+json` + 中文标题 + `type`/`instance`；`415` 不再落容器 `/error` |
 
 ## 2. 目录结构
 
@@ -173,26 +174,46 @@ pool properties 而 NPE，不要用。
 13. **广播分页必须限 `size`**。`/page` 没有分片键，ShardingSphere 会把 SQL 发到 4 张物理表再归并，
     `size=99999` 会让单次 HTTP 请求把四张表的行全拉进内存。上限现在放在 `OrderService.page`
     （`MAX_PAGE_SIZE = 200`），在进仓储之前就挡掉，SQL 根本不会发出去。
-14. **`BlockAttackInnerInterceptor` 的异常文案**是 `Failed to process, Error SQL: UPDATE t_order`，
+15. **没被 advice 接住的 4xx 会落到容器 `/error`，形状完全不受控**。改前 `POST /api/orders` 带
+    `Content-Type: text/plain` 得到的不是 415 信封，而是 `{timestamp,status,error,trace:...}` 加一整条堆栈——
+    本机 devtools 在 runtime classpath，它把 `server.error.include-stacktrace` 设成 `always`。
+    现在补了 415 / 406 / `NoHandlerFound` 三个出口，并在 `application.yaml` 里钉死
+    `server.error.include-stacktrace/include-message: never`（兜底，不是靠它输出错误）。
+16. **`selectOne` 遇到重复行会抛 `TooManyResultsException`，坏数据能把接口永久搞死**。单号不是分片键，
+    分片表建不了全局唯一索引；6 并发同单号实测 `201 201 409 500 201 201`，落了 4 行之后，
+    **这个单号以后每次下单都是 500**。改法：`findByOrderNo` 用 `selectList(...).last("LIMIT 2")` 取第一条，
+    重复数据退化成普通的"已存在（409）"。
+17. **分片键越界不是服务故障**。`userId=-1` 时 ShardingSphere 报 `No sharding database route info`，
+    Spring 翻成 `DataIntegrityViolationException`，原来是 500；`amount=999999999999.99` 超出
+    `DECIMAL(12,2)`，MySQL 报 `Out of range value`，也是 500。两条都是调用方自己能改的输入 → 400。
+    现在分两层挡：`OrderService` 校验 `userId`/`id` 为正，`Order`/`CreateOrderCommand` 校验金额上限。
+18. **`ProblemDetail.forStatusAndDetail` 不给 `type`**（默认 `null`），而 `ResponseEntity` 不显式给
+    `Content-Type` 时错误响应自己也要走内容协商——`Accept: application/xml` 会拿到**空 body**。
+    现在所有错误响应写死 `application/problem+json`，`type` 显式 `about:blank`、`instance` 回填请求路径。
+19. **分片表上的唯一键只在单个物理表内生效**。`db/schema.sql` 给 `t_order_0` / `t_order_1` 各加了
+    `UNIQUE KEY uk_t_order_X_order_no (order_no)`，只把"同一张物理表内的并发重复"变成 409；
+    同一单号落在 `t_order_0` 与 `t_order_1` 各一条仍然可能（`order_id` 是雪花，随机落表）。
+    全局唯一要靠"以 `order_no` 为分片键的登记表"或分布式锁，README 不假装已经解决。
+20. **`BlockAttackInnerInterceptor` 的异常文案**是 `Failed to process, Error SQL: UPDATE t_order`，
    外面还包了一层 `MyBatisSystemException`，断言只能匹配内层这段文字。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（85 条，不启 Spring、不碰真库）
+# 单元测试（111 条，不启 Spring、不碰真库）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（17 条，Testcontainers 起 mysql:8.4，真实分片、真实 HTTP）
+# 集成测试（33 条，Testcontainers 起 mysql:8.4，真实分片、真实 HTTP）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
-#   ShardingRoutingIT 8 / OrderApiIT 8 / ShardTransactionIT 1
+#   ShardingRoutingIT 8 / OrderApiIT 8 / ShardTransactionIT 1 / HttpEnvelopeIT 14 / ConcurrentOrderNoIT 2
 
-# 覆盖率（行 322/322 = 100%，分支 70/70 = 100%，方法 130/130，指令 1473/1473）
+# 覆盖率（行 409/409 = 100%，方法 141/141 = 100%，类 27/27，分支 108/122）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
 ```
 
-单测分布：`OrderTest` 8、`OrderStatusTest` 1、`PageResultTest` 3、`CreateOrderCommandTest` 4、
-`OrderConverterTest` 3、`OrderRepositoryImplTest` 8、`OrderServiceTest` 9、`ShardInspectionServiceTest` 2、
-`ShardTransactionServiceTest` 1、`WebApiTest` 16、`ApiExceptionHandlerTest` 8、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
+单测分布：`OrderTest` 9、`OrderStatusTest` 1、`PageResultTest` 3、`CreateOrderCommandTest` 6、
+`OrderConverterTest` 3、`OrderRepositoryImplTest` 10、`OrderServiceTest` 11、`ShardInspectionServiceTest` 2、
+`ShardTransactionServiceTest` 1、`WebApiTest` 16、`ApiExceptionHandlerTest` 24、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
 `PhysicalDataSourceRegistryTest` 12、`ShardingDataSourceConfigurationTest` 4、`AsuraShardingJdbcApplicationTest` 1。
 
 "建池成功"与"建表成功"这两条路径过去只有 `*IT` 能走（必须有真库），现在把建池动作与建表动作都做成
@@ -204,6 +225,11 @@ mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfN
 - 三个 IT 各自用独立的库名（`it_route_0/1`、`it_api_0/1`、`it_tx_0/1`），互不干扰；容器是 JVM 级单例，
   由 `AbstractShardingIT` 统一启动，Docker 不可用时回落到本机 3306。
 - `OrderApiIT` 用 `RANDOM_PORT` + `HttpApi` 打真实 HTTP，覆盖 201/409/400/404/分页/取消幂等/分布接口。
+- `HttpEnvelopeIT`（14 条）是错误信封的端到端口径：真端口 + 裸 `HttpClient`，每条都断言
+  `application/problem+json` + 中文标题 + `type=about:blank` + `instance` 非空 + body 里没有
+  `org.springframework` / `at java.base` / `"trace"`。换成 `RestClient` 会把 406 在客户端就消化掉，测不到服务端。
+- `ConcurrentOrderNoIT`（2 条）钉并发：6 并发同单号只允许 `201`/`409`，并且**重复写完之后再发一次必须是 409**
+  （改前是 500——`selectOne` 撞上两行就永久报错）。它不断言"只有一条成功"，因为跨物理表的唯一性本模块给不了。
 
 ## 8. 上生产前要补的
 
@@ -214,4 +240,6 @@ mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfN
 - **事务**：跨库写要按业务选 Seata AT/TCC 或本地消息表 + 对账，不要指望 LOCAL 事务。
 - **分页深翻**：`LIMIT offset, size` 在分片下每片都要取 offset+size 行，深翻页需要游标或二次查询。
 - **监控**：ShardingSphere 的 `sql-show` 只能用于开发，生产要接慢 SQL 与路由命中率指标。
+- **单号全局唯一**：`order_no` 不是分片键，唯一索引只能约束单表。生产要么把 `order_no` 做成路由依据
+  （登记表 / 号段服务），要么在网关侧用分布式锁把同一单号串起来。
 - **`asura-shardingsphere` 模块**：那边是"配置大全 + 加密算法"，与本模块的"最小可跑集成"边界要写清楚，避免两份示例互相打架。

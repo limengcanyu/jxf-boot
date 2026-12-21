@@ -65,13 +65,31 @@ class OrderRepositoryImplTest {
     }
 
     @Test
-    void findByOrderNoIsBroadcastAndNullable() {
-        when(orderMapper.selectOne(any())).thenReturn(entity(7L));
+    void findByOrderNoIsBroadcastAndTakesTheFirstRow() {
+        when(orderMapper.selectList(any())).thenReturn(List.of(entity(7L)));
 
         Optional<Order> found = repository.findByOrderNo("SO-7");
 
         assertThat(found).isPresent();
         assertThat(found.get().userId()).isEqualTo(1L);
+    }
+
+    /**
+     * 库里已有两条同单号时，{@code selectOne} 会抛 {@code TooManyResultsException}，
+     * 于是这个单号之后每次下单都 500。改成取第一条后，重复数据退化成普通的"已存在"。
+     */
+    @Test
+    void duplicateOrderNoRowsDoNotExplode() {
+        when(orderMapper.selectList(any())).thenReturn(List.of(entity(7L), entity(8L)));
+
+        assertThat(repository.findByOrderNo("SO-7")).map(Order::id).hasValue(7L);
+    }
+
+    @Test
+    void findByOrderNoReturnsEmptyWhenNobodyHasIt() {
+        when(orderMapper.selectList(any())).thenReturn(List.of());
+
+        assertThat(repository.findByOrderNo("SO-404")).isEmpty();
     }
 
     @Test
