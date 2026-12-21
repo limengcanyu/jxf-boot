@@ -1,6 +1,12 @@
 spring:
   application:
     name: asura-arthas
+  jackson:
+    deserialization:
+      # 金额（分）和件数都是整数字段。Jackson 默认 ACCEPT_FLOAT_AS_INT=true，会把 19.99 静默截成 19、
+      # 把 -0.5 截成 0（正好绕过 @PositiveOrZero，算出 0 元报价）、把 1.9 件截成 1 件。
+      # 关掉后小数/指数形式一律 400，由 ApiExceptionHandler 指出是哪一行的哪个字段。
+      accept-float-as-int: false
 
 server:
   # 8080 归 admin、8081 归 admin-client，这里用一个不冲突的端口

@@ -6486,6 +6486,65 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.120 asura-arthas：`19.99` 被静默截成 19，错误体一半中文一半英文（第六轮语义审计）
+
+**怎么发现的**：第六轮从 `check-framework-titles.sh` 的 baseline 里挑第一家（arthas），先按 README 打真机 8091：
+折扣三档、诊断 ping/state、`/actuator/arthas`、telnet 3658 / http 8563 全对。往下打错误路径，出口先露出问题：
+
+```
+GET  /api/nope                    → 404 {"detail":"No static resource api/nope.","title":"Not Found"}
+DELETE /api/orders/quote          → 405 {"detail":"Method 'DELETE' is not supported.","title":"Method Not Allowed"}
+POST /api/orders/quote text/plain → 415 {"detail":"Content-Type 'text/plain;charset=UTF-8' is not supported."}
+GET  /api/diagnostics/ping Accept: text/plain → 406 "Acceptable representations: [...]" / "Not Acceptable"
+POST /api/orders/quote {bad       → 400 {"detail":"Failed to read request","title":"Bad Request"}
+```
+
+连"业务错"这一侧也是半中半英：`{"detail":"请求参数校验失败","title":"Bad Request","lines[0].quantity":"quantity 必须大于 0"}`。
+同一个信封里只有 `detail` 和字段属性是中文，`title` 全是框架原话。
+
+再往下探"能跑但算错钱"的路径，撞到更严重的一类：
+
+```
+{"lines":[{"sku":"A","unitPriceCents":19.99,"quantity":1}]}   → 200 「0.19 元」（应为 19.99 分或 400）
+{"lines":[{"sku":"A","unitPriceCents":-0.5,"quantity":1}]}    → 200 「0.00 元」（负金额被截成 0，绕过 @PositiveOrZero）
+{"lines":[{"sku":"A","unitPriceCents":100,"quantity":1.9}]}   → 200 「1 件」（少算一件的钱）
+```
+
+README 第 8 条坑自己写着"金额用分传整数，不用浮点"，第 10 条还专门为"溢出会出错价"补了 `multiplyExact`；
+但这条防线在类型转换阶段就被绕过了——校验注解在截断之后才执行。
+
+**根因两条**
+1. `ApiExceptionHandler` 继承了 `ResponseEntityExceptionHandler`，却只覆写了 `handleMethodArgumentNotValid`。
+   框架抛的 404/405/406/415 走父类默认实现（`title=getReasonPhrase()`、`detail=异常原文`），
+   坏 JSON 只回一句 `Failed to read request`。同时自定义 handler 的 `title` 也照抄了英文常量
+   （`Bad Request` / `Internal Server Error`），于是整个模块找不到一处中文标题。
+2. Jackson 的 `DeserializationFeature.ACCEPT_FLOAT_AS_INT` 默认 `true`：给 `Long`/`int` 字段的小数在**反序列化阶段
+   向零取整**。`Long` + `@NotNull` 只解决了"缺字段填 0"，解决不了"给小数"——`-0.5` 截成 `0` 后
+   `@PositiveOrZero` 正好放行，最终报出一份 0 元报价，比缺字段更隐蔽。
+
+**改动（2 主代码 + 1 配置 + 2 测试 + 3 文档）**
+- `web/ApiExceptionHandler`：新增覆写 `handleExceptionInternal`（404 `资源不存在：路径` 补前导斜杠、
+  405 `请求方法不支持：DELETE`、415 `Content-Type 不支持：…`、406 `无法满足 Accept`，其它 4xx/5xx 兜底中文）；
+  新增覆写 `handleHttpMessageNotReadable`，从 Jackson 异常里取字段路径平铺成 `lines[0].unitPriceCents`（无路径则不平铺）；
+  `handleIllegalArgument` 的 title 改中文、message 为 null/空白时回落 `请求参数不合法`；
+  `handleUnexpected` 的 title 改 `服务端错误`（detail 仍只回"服务内部错误"）。
+- `src/main/resources/application.yml`：`spring.jackson.deserialization.accept-float-as-int: false`，
+  小数与指数形式一律 400。
+- 测试：`ApiExceptionHandlerTest` 4→14（框架 404 两种斜杠、405/415/406 中文、其它 4xx/5xx、坏 JSON 有无路径、
+  空白 message 回落），`QuoteApiIT` 9→14（`19.99` / `-0.5` / `1.9` 必须 400 且报出字段名、404/405/415 中文、
+  406 非空体且 `application/problem+json`、坏 JSON 中文）。
+- 文档：`asura-arthas/README.md`（新增"错误响应"表 + 坑 11 浮点截断 + 测试口径 46/14/147）、
+  `MODULE_REVIEW.md`、`TESTING.md`；`scripts/framework-titles-baseline.txt` 删本模块一行。
+
+**口径**：单元 38→**46**、集成 9→**14**，行 **147/147 = 100%**、分支 **66/66 = 100%**、方法 43/43、类 15/15。
+本模块不碰数据库/MQ，跑完无容器残留。
+
+**判定标准补充**：**校验注解挡不住类型转换阶段的"善意截断"，数值字段要按"能不能被 JSON 悄悄改小"来验**。
+这一轮的六条缺陷里，四条是语言（`title` 英文），两条是钱（截断）：`Long` + `@NotNull` 让人以为已经修完了，
+但只要客户端写 `19.99`，Jackson 就在校验跑之前把它改成 `19`；`-0.5 → 0` 更狠，负金额变成合法值。
+凡是"分/件数/数量"这类整数字段，都要在**配置层**关掉 `ACCEPT_FLOAT_AS_INT`，并用 IT 钉住
+"小数必须 400"，而不是靠 DTO 类型或校验注解去补救。
+
 ### 4.6.119 asura-modulith-structure：模块边界守得住，出口全是框架原话（第五轮语义审计）
 
 **怎么发现的**：这是三轮语义审计里唯一一类"业务链路一条不错、错误出口一条没翻译"的模块。起真机 8105 连

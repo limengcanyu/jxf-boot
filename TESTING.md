@@ -158,7 +158,8 @@
   真发一次 Basic Auth 请求"，比事后排查一晚上便宜。
 
 ## 8. 各模块测试现状（逐模块）
-- `asura-arthas`：已整改完成（第二轮，1.3.0），9 个单元类 38 条（行覆盖 107/107 = 100%、分支 34/34）+ 1 个 IT 9 条，
+- `asura-arthas`：已整改完成（第二轮 1.3.0；第六轮 4.6.120 补中文出口与浮点截断），9 个单元类 46 条
+  （行覆盖 147/147 = 100%、分支 66/66 = 100%、方法 43/43）+ 1 个 IT 14 条，
   可作为"被诊断服务"的参考样例：
   单元测试只测能算错的地方（折扣三档的 2/3/4/5 件边界、跨行累计件数、`percentOff` 向上取整、拒绝路径、
   配了演示延迟金额不变）；web 层三块各自单独测：入参 DTO → `OrderLine` 的分不换算、响应的分与元各就各位、
@@ -173,6 +174,13 @@
   `null` 元素，`{"lines":[null]}` 会一路 NPE 成 500。金额乘法一律 `Math.multiplyExact`/`addExact`，
   裸乘溢出会回绕成一个"看着正常"的错价。另外这个模块有 `@ExceptionHandler(Exception.class)` 兜底，
   但 404/405/415 仍由 `ResponseEntityExceptionHandler` 自带的更具体处理器命中，`QuoteApiIT` 里各钉了一条断言。
+  第六轮补上更隐蔽的第三条：**`Long` 也挡不住"给小数"**——Jackson 默认 `ACCEPT_FLOAT_AS_INT=true` 在类型转换阶段
+  就把 `19.99` 截成 `19`、`-0.5` 截成 `0`（正好绕过 `@PositiveOrZero`，200 回一份 0 元报价）、`1.9` 件截成 1 件，
+  校验根本没机会跑。只能在配置层关掉（`spring.jackson.deserialization.accept-float-as-int: false`），
+  IT 里钉三条：`19.99` / `-0.5` / `1.9` 都必须 400 且报出 `lines[0].unitPriceCents`。
+  同轮把错误出口统一成中文：覆写 `handleExceptionInternal`（404/405/406/415）与 `handleHttpMessageNotReadable`
+  （JSON 语法/字段类型），断言要落到 `title` 是中文、而不只是状态码对；406 还要断言
+  `Content-Type: application/problem+json` 且 body 非空——不显式设类型就是空 406。
 - `asura-batch`：已整改完成（第二轮，1.3.0），15 个单元类 54 条 + 4 个 IT 类 17 条（IT 跑在 Testcontainers MySQL 上），
   合并口径行覆盖 **332/334 = 99.4%**、分支 **62/62 = 100%**；剩下 2 行是 `BatchJobExplorerFactoryBean` 里
   "父方法没声明 throws、子方法又要调抛受检异常的方法"逼出来的 catch，父类的 `DataSource` 断言在它之前就失败，
