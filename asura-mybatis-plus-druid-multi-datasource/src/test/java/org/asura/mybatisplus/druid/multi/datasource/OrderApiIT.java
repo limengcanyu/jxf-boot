@@ -182,4 +182,33 @@ class OrderApiIT extends AbstractMultiDataSourceIT {
         assertThat(second.json().get("status").asString()).isEqualTo("CANCELLED");
         assertThat(second.json().get("version").asInt()).isEqualTo(first.json().get("version").asInt());
     }
+
+    @Test
+    void unknownPathIsNotFoundNotServerError() {
+        HttpApi.Response response = api.get("/api/no-such-path");
+
+        assertThat(response.status()).isEqualTo(404);
+        assertThat(response.isProblemJson()).isTrue();
+        assertThat(response.json().get("title").asString()).isEqualTo("路径不存在");
+        assertThat(response.json().get("detail").asString()).isEqualTo("路径不存在: /api/no-such-path");
+    }
+
+    @Test
+    void wrongContentTypeIsUnsupportedMediaTypeNotServerError() {
+        HttpApi.Response response = api.exchange("POST", "/api/orders", "text/plain", "hi");
+
+        assertThat(response.status()).isEqualTo(415);
+        assertThat(response.isProblemJson()).isTrue();
+        assertThat(response.json().get("title").asString()).isEqualTo("Content-Type 不支持");
+        assertThat(response.json().get("detail").asString()).contains("text/plain");
+    }
+
+    @Test
+    void wrongMethodIsMethodNotAllowedWithChineseDetail() {
+        HttpApi.Response response = api.exchange("PUT", "/api/orders", null, null);
+
+        assertThat(response.status()).isEqualTo(405);
+        assertThat(response.json().get("title").asString()).isEqualTo("请求方法不支持");
+        assertThat(response.json().get("detail").asString()).contains("PUT");
+    }
 }

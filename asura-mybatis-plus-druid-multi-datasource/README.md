@@ -187,17 +187,28 @@ RoutingDataSource.getConnection()  ← 读上下文，返回用户库连接
     现在 `decrementOrderCount` 返回 `boolean`，`compensate()` 在 `false` 时打 WARN 等人工核对；
     真正的异常（用户库连不上）仍按第 8 条挂 suppressed，两种账不平分开记。
 
+13. **`ProblemDetail.forStatusAndDetail` 不会给你中文 `title`。** 它只填 detail，title 由框架按 reason phrase
+    填成 `Not Found` / `Method Not Allowed` / `Internal Server Error`，于是响应里是"标题英文、说明中文"的混排，
+    前端按 title 展示就得维护两套。现在统一 `problem(status, detail)` 私有方法：title 按状态码查中文
+    （400 请求参数不合法 / 404 资源不存在 / 405 请求方法不支持 / 409 资源冲突 / 415 Content-Type 不支持，
+    未列举的 4xx 回落「请求失败」、5xx 回落「服务内部错误」）。路径不存在单独把 title 写成「路径不存在」，
+    好在日志与监控里和业务 404 区分开。
+14. **`NoResourceFoundException` / `HttpMediaTypeNotSupportedException` 不显式接就是 500。** 实测
+    `GET /api/nope` 与 `POST /api/orders` 带 `text/plain` 都回 500「服务内部错误」——两者都继承
+    `ServletException`，只留 `Exception` 兜底就被吞。调用方看到 500 会重试，监控会告警，实际只是 URL 或
+    Content-Type 写错。补了 404/415 两条出口，405 的 detail 也改成点名方法 + 列出支持的方法。
+
 ## 7. 测试
 
 ```bash
-# 单元测试（110 条，不连数据库）
+# 单元测试（114 条，不连数据库）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（29 条，起真实 MySQL 容器 / Spring / 真实 HTTP）
+# 集成测试（32 条，起真实 MySQL 容器 / Spring / 真实 HTTP）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单测行覆盖 **432/432 = 100%**，分支 **84/84 = 100%**，方法 **176/176**（`verify -Pcoverage`，排除 `*IT`）。
+单测行覆盖 **452/452 = 100%**，分支 **94/94 = 100%**，方法 **180/180**（`verify -Pcoverage`，排除 `*IT`）。
 
 | 测试 | 条数 | 覆盖 |
 | --- | --- | --- |
@@ -206,11 +217,13 @@ mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='*IT' -Dsurefire
 | `MultiDataSourceRoutingIT` | 5 | 三库各读各的、订单聚合带订单行、上下文用完即清、嵌套调用回到外层库 |
 | `OrderPlacementIT` | 4 | 成功下单、单号重复触发补偿、用户/公司不存在时零副作用 |
 | `OrderTransactionIT` | 3 | 事务内切库打到绑定连接、整段回滚、取消幂等且版本自增 |
-| `OrderApiIT` | 13 | 三库读、跨库 detail、201+Location、409/400/404、取消幂等 |
+| `OrderApiIT` | 16 | 三库读、跨库 detail、201+Location、409/400/404、取消幂等、未知路径 404、`text/plain` 415、`PUT` 405 的中文 detail |
 | `DataSourceInitializerIT` | 3 | 逐库建表+种子计数、三库隔离（公司库查 `t_user` 报错）、重复执行幂等 |
 | `AsuraDruidMultiDatasourceApplicationIT` | 1 | 真实 MySQL 下上下文可起、`@Primary` 是路由数据源 |
 
 IT 基座 `AbstractMultiDataSourceIT` 用 Testcontainers 起 **三个** `mysql:8.4` 容器（`asura_it` 库），
+一次跑 32 条时宿主至少要留够三台 MySQL 的余量（本机曾因另开着 24 个容器、内存吃紧导致三个库都起不来，
+表现是 `Communications link failure` + `Connection refused`，拆成两次跑即全绿）；
 Docker 不可用时整类跳过；每个 IT 类再通过 `asura.test.dataset=<类名>` 拿到独立 Spring 上下文，
 启动时重跑建表脚本，互不污染，可以单跑也可以一起跑。
 

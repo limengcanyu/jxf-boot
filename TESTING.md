@@ -468,7 +468,15 @@
   ③ `TenantAdminService.register` 开库成功后统计失败会留下"接口 500 但库里有租户"的半成品；现在回滚并 `addSuppressed`。
   踩坑：`SQLIntegrityConstraintViolationException(23000)` 在数据源没有产品名时被翻成 `DataIntegrityViolationException`，
   mock 里要把 `DatabaseMetaData.getDatabaseProductName()` 设成 `MySQL` 并给 vendorCode 1062，才会翻成 `DuplicateKeyException`。
-- `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第二轮，1.3.0），110 条单元（行 432/432 = 100%，分支 84/84 = 100%，方法 176/176）+ 29 条 IT（三个真 MySQL 8.4 容器）。
+- `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第三轮，1.4.0，2026-12-21），114 条单元
+  （行 452/452 = 100%，分支 94/94 = 100%，方法 180/180）+ 32 条 IT（三个真 MySQL 8.4 容器）。
+  **第三轮（异常出口）**：真端口 8109 + 真 MySQL 8.4 探针实测——`GET /api/nope` 与
+  `POST /api/orders` 带 `text/plain` 都返回 **500「服务内部错误」**（`NoResourceFoundException` /
+  `HttpMediaTypeNotSupportedException` 同属 `ServletException`，落进 `Exception` 兜底）；另外所有
+  `ProblemDetail` 的 `title` 是框架填的英文 reason phrase（`Not Found` / `Method Not Allowed`），
+  与中文 `detail` 混排。现补 404/415 两条出口、405 的 detail 点名方法与支持列表，并把 title 统一按状态码
+  走中文映射（未列举的 4xx 回落「请求失败」、5xx 回落「服务内部错误」）。IT 侧给 `HttpApi` 加了
+  `exchange(method, path, contentType, body)`，否则 405/415 根本伸不进去。
   第一轮把覆盖从 92.65% 补到 100%，并在补 null 入参时逼出三个真缺陷（`Order.create` 实参先于校验求值、补偿覆盖原始异常、唯一索引冲突没翻成 409）。
   本轮基线也是全满（107 条、行 430/430、分支 80/80），增量全部来自语义审计：
   ①**切面 order 抢了 `ExposeInvocationInterceptor` 的位置（已修）**：`DataSourceAspect` 用 `Ordered.HIGHEST_PRECEDENCE`，
@@ -1239,7 +1247,7 @@
   上限用例单列一类——它会把租户数顶到上限，混在一起会污染同上下文的其他用例。
   池指标断言要看 `pool.max=8`、`pool.idle>=1`：`getDataSources()` 给的是 `ItemDataSource` 包装，
   不对 `getRealDataSource()` 解包就永远拿到 `-1`。
-- `asura-mybatis-plus-druid-multi-datasource`：已整改完成，`DataSourceContextTest`（5 条单元）+
+- `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第三轮起 114 条单元 / 32 条 IT），`DataSourceContextTest`（5 条单元）+
   `OrderItemTest`/`OrderTest`/`UserTest`（13 条）+ `MultiDataSourceRoutingIT`（5 条）+ `OrderPlacementIT`（4 条）+
   `OrderTransactionIT`（3 条）+ `OrderApiIT`（11 条），可作为"多数据源与事务边界怎么验"的参考样例。
   关键用例不是"切库后能查到"，而是**事务边界**：`switchingDataSourceInsideTransactionStillHitsTheBoundConnection`

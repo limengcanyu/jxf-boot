@@ -6486,6 +6486,48 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.85 asura-mybatis-plus-druid-multi-datasource：未知路径与 `text/plain` 都是 500，title 全英文（第三轮语义审计）
+
+**怎么发现的**：baseline 里最后一家并列的是它（缺 404/415）。它要三个真实 MySQL 库，所以按流程起探针：
+`mysql:8.4`（`probe-mp-druid`，宿主 33316，root/PassW0rd321），三个 `DB_*_URL` 全部指向它
+（`createDatabaseIfNotExist=true` 自动建库），端口 8109。
+
+**改前实测（基线覆盖率已经 100%）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/nope` | **500** `{"detail":"服务内部错误","status":500,"title":"Internal Server Error"}` | 404 `{"detail":"路径不存在: /api/nope","title":"路径不存在"}` |
+| 2 | `POST /api/orders` 带 `text/plain` | **500** 同上 | 415 `{"detail":"Content-Type 不支持: text/plain;charset=UTF-8，请用 application/json","title":"Content-Type 不支持"}` |
+| 3 | `PUT /api/orders` | 405，但 detail 只有"请求方法不支持"，title 是英文 `Method Not Allowed` | 405 `{"detail":"请求方法不支持: PUT，该路径支持: [POST, GET]","title":"请求方法不支持"}` |
+| 4 | `GET /api/orders/999999` | 404 `{"detail":"订单 不存在：999999","title":"Not Found"}` | 同 detail，title 变「资源不存在」 |
+| 5 | `GET /api/orders` | 200 列表 | 不变 |
+
+**两类根因**
+
+1. 老问题：`NoResourceFoundException` / `HttpMediaTypeNotSupportedException` 都继承 `ServletException`，
+   只留 `Exception` 兜底就变 500。
+2. 新问题：整份 handler 都走 `ProblemDetail.forStatusAndDetail`，它只填 `detail`，`title` 由框架按
+   reason phrase 填成英文。于是这个模块所有错误都是"标题英文、说明中文"，前端按 title 展示就得维护两套——
+   与 `asura-postgresql`（4.6.82）同一类，但这家连业务 404 都带着英文 title，面积更大。
+
+**改动（1 主代码 + 2 测试 + 3 文档 + 1 baseline）**
+
+- `web/ApiExceptionHandler`：新增 404/415 两条出口；405 的 detail 点名方法并列出支持列表；
+  新增 `problem(HttpStatus, detail)` 与 `titleOf(status)`，title 按状态码走中文映射
+  （400/404/405/409/415 + 未列举 4xx 回落「请求失败」、5xx 回落「服务内部错误」）；
+  路径不存在单独把 title 写成「路径不存在」，好在监控里和业务 404 分开；补 `@Order(HIGHEST_PRECEDENCE)`。
+- `ApiExceptionHandlerTest` 6 → 10：新增 404、415、405 支持列表、405 无列表、418 回落五条中的四条
+  （418 那条要写测试子类，因为 `ApiException` 构造器是 protected）。
+- 测试支持类 `HttpApi` 新增 `exchange(method, path, contentType, body)`——原来只有 `get` 和写死
+  `application/json` 的 `post`，405/415 这类"方法不对、类型不对"根本伸不进去。
+- `OrderApiIT` 13 → 16：未知路径 404、`text/plain` 415、`PUT` 405，断言 title 与 detail 都在。
+- 单测 110 → 114，行 452/452、分支 94/94、方法 180/180 全 100%；IT 32 条全绿。
+
+**一条环境教训（写进了 README）**：第一次把 6 个 IT 类一起跑，32 条全红，报 `Communications link failure`
+与 `Connection refused`——不是代码问题，是宿主机同时开着 24 个容器（其中 `yichen-mall` 整套），
+三个 `mysql:8.4` 抢不到内存起不来。清掉测试容器后拆成两次跑（`OrderApiIT` 16 条 + 其余 16 条）全绿。
+以后遇到"整类 IT 全红且都是连不上库"，先看 `docker ps -q | wc -l` 和宿主余量，再怀疑代码。
+
 ### 4.6.84 asura-i18n：参数错报成 500，URL 写错也是 500，405 文案还不跟语言（第四轮语义审计）
 
 **怎么发现的**：`scripts/check-exception-exits.sh` 报它缺 404/415。进程内模块，不需要中间件，
