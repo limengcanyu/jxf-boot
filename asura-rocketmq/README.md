@@ -163,14 +163,14 @@ producer.send(message, WaybillQueueSelector.INSTANCE, trace.waybillNo());
 ## 7. 测试
 
 ```bash
-# 单元 101 条：不启 Spring、不连 broker
+# 单元 108 条：不启 Spring、不连 broker
 mvn -B -pl asura-rocketmq -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 12 条：起 namesrv + broker 两个容器（首次拉镜像 370MB，broker 约 15 秒）
+# 集成 17 条：起 namesrv + broker 两个容器（首次拉镜像 370MB，broker 约 15 秒）
 mvn -B -pl asura-rocketmq -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **284/295 = 96.27%**。未覆盖的 11 行分两类，都不是漏测：
+行覆盖 **324/335 = 96.72%**。未覆盖的 11 行分两类，都不是漏测：
 
 - `RocketMqConfig:57-60 / 75-78`——消费者**启动成功**之后的日志与返回。名字服务不可达时
   `start()` 会直接抛异常，走不到这几行；要走到就必须有真实 broker，由 `*IT` 覆盖。
@@ -183,7 +183,7 @@ mvn -B -pl asura-rocketmq -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fal
 | `ParcelTraceListenerTest` | 5 | 新轨迹 SUCCESS、重复也 SUCCESS、毒消息跳过不堵队列、业务失败 SUSPEND、一条坏消息不影响后一条 |
 | `ParcelAlertListenerTest` | 6 | ALERT/REMINDER 分流；重投延迟压到 10 秒级；未知 tag 重投；解析失败重投；订阅表达式 `ALERT \|\| REMINDER` |
 | `ParcelControllerTest` | 10 | 三个写接口都是 202 且 tag 对应；EXCEPTION 与 `/traces` 互斥（双向）；列表/详情/告警/计数 |
-| `ApiExceptionHandlerTest` | 6 | 400/404/503 的划分；校验错误逐条拼接；503 不泄露 namesrv |
+| `ApiExceptionHandlerTest` | 13 | 400/404/503 的划分；校验错误逐条拼接；503 不泄露 namesrv；**枚举取值非法时点名字段、收到的值并列出全部合法取值**（不再和坏 JSON 共用一句话）、框架 404/405/415 与 406 的形状 |
 | `ResponseMappingTest` | 9 | 六个响应 DTO 的字段映射；地点去空白；时间缺省取当前；统计字段顺序 |
 | `RocketMqConfigTest` | 3 | 生产者 group/namesrv/超时/重试次数确实生效；namesrv 不可达时消费者快速失败 |
 | `ModuleExceptionTest` | 4 | 异常消息带运单号等定位要素，根因不被吞 |
@@ -195,7 +195,31 @@ mvn -B -pl asura-rocketmq -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fal
 | --- | --- |
 | `TraceOrderingIT` | 8 条同运单轨迹落同一队列、按序进时间线；重复序号被忽略；ALERT 不进时间线 |
 | `DelayedReminderIT` | 提醒刚发出不可见、约 10 秒后到达，`deliveryDelayMillis` ≥ 9 秒 |
-| `ParcelApiIT` | 202/400/404 的边界：EXCEPTION 走 `traces` 被拒、非 EXCEPTION 走 `alerts` 被拒、序号 0 被拒 |
+| `ParcelApiIT` | 202/400/404 的边界：EXCEPTION 走 `traces` 被拒、非 EXCEPTION 走 `alerts` 被拒、序号 0 被拒；框架 404/405/415 与 406 的形状（都断"没有 `timestamp`"），`status=BOGUS` 断"列出全部合法取值" |
+
+### 错误响应
+
+统一 RFC 9457 `ProblemDetail`，`title` 中文、`detail` 说清楚该怎么改：
+
+| 场景 | 状态码 | `title` | `detail` 示例 |
+| :--- | :--- | :--- | :--- |
+| 轨迹违反业务规则（如 EXCEPTION 走 `/traces`） | 400 | 轨迹不合法 | `EXCEPTION 状态请走 /alerts 接口` |
+| 字段校验失败 | 400 | 请求参数不合法 | `sequence 最小不能小于1` |
+| `status` 传了枚举里没有的值 | 400 | 参数取值不合法 | `参数 status 的取值不合法：BOGUS，只接受：PICKED_UP, IN_TRANSIT, OUT_FOR_DELIVERY, DELIVERED, EXCEPTION`（另有 `parameter`、`rejectedValue` 字段） |
+| 请求体不是合法 JSON / 缺 body | 400 | 请求体不合法 | `请求体缺失或不是合法的 JSON` |
+| 运单不存在 | 404 | 运单不存在 | `运单不存在: NOPE-1` |
+| 路径不存在 | 404 | 资源不存在 | `资源不存在：/api/nope` |
+| 动词不对 | 405 | 请求方法不支持 | `请求方法不支持：DELETE，该路径支持：[GET]` |
+| `Content-Type` 不对 | 415 | Content-Type 不支持 | `Content-Type 不支持：text/plain;charset=UTF-8，该路径支持：[application/json, application/*+json]` |
+| `Accept` 满足不了 | 406 | 无法满足 Accept | `Accept 无法满足：该路径只提供 [application/json, application/*+json]` |
+| broker 不可用 | 503 | 发送失败 | `消息中间件暂时不可用，请稍后重试`（不含 namesrv 地址） |
+
+改之前只有前三行和最后一行是这套形状：框架 404/405/415 落到 Spring 默认响应
+`{timestamp,status,error,path}`（`error` 是英文 `Not Found` / `Unsupported Media Type`），
+406 的 body 直接是空的；而且"`status` 传了 BOGUS"与"JSON 语法错"共用一句
+"请求体无法解析，请检查 JSON 结构与 status 取值"——调用方知道有问题，但不知道该填什么。
+`ApiExceptionHandler` 现在逐条接住这几类、加 `@Order(HIGHEST_PRECEDENCE)`，
+并从 Jackson 的 `InvalidFormatException` 里取出字段名、收到的值与目标枚举，直接列出合法取值。
 
 测试约定：每个用例用自己的运单号，计数断言一律用「前后差值」——上一轮的消息可能还在路上。
 

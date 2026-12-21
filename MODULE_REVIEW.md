@@ -6486,6 +6486,53 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.94 asura-rocketmq：`status=BOGUS` 和"JSON 语法错"共用一句话，框架 4xx 仍是英文（第四轮语义审计）
+
+**怎么发现的**：baseline 里的下一家。它已经用了 `ProblemDetail`，也已经接了
+`HttpMessageNotReadableException`——看起来比前面几家都完整。但把 `status` 传成 `BOGUS`
+打一遍就露了：回的是"请求体无法解析，请检查 JSON 结构与 status 取值"，和真正 JSON 语法错一字不差。
+另加 404/405/415/406 四条仍是 Spring 默认形状。
+
+**改前实测（端口 8125，`ROCKETMQ_LISTENER_ENABLED=false`，不需要 broker）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/stats` | 200 | 不变 |
+| 2 | `GET /api/nope` | 404 `{"timestamp":"…","status":404,"error":"Not Found","path":"/api/nope"}` | 404 `{"title":"资源不存在","detail":"资源不存在：/api/nope"}` |
+| 3 | `GET /api/parcels/NOPE-1` | 404 `{"title":"运单不存在","detail":"运单不存在: NOPE-1"}` | 不变（业务异常本来就对） |
+| 4 | `DELETE /api/stats` | 405 `{"timestamp":"…","error":"Method Not Allowed",…}` | 405 `{"title":"请求方法不支持","detail":"请求方法不支持：DELETE，该路径支持：[GET]"}` |
+| 5 | `POST …/traces` + `Content-Type: text/plain` | 415 `{"timestamp":"…","error":"Unsupported Media Type",…}` | 415 `{"title":"Content-Type 不支持","detail":"Content-Type 不支持：text/plain;charset=UTF-8，该路径支持：[application/json, application/*+json]"}` |
+| 6 | `GET /api/stats` + `Accept: text/plain` | 406 **空 body** | 406 `{"type":"about:blank","title":"无法满足 Accept","status":406,"detail":"Accept 无法满足：…"}` |
+| 7 | `POST …/traces` + `{"status":"BOGUS",…}` | 400 `{"title":"请求体不合法","detail":"请求体无法解析，请检查 JSON 结构与 status 取值"}` | 400 `{"title":"参数取值不合法","detail":"参数 status 的取值不合法：BOGUS，只接受：PICKED_UP, IN_TRANSIT, OUT_FOR_DELIVERY, DELIVERED, EXCEPTION","parameter":"status","rejectedValue":"BOGUS"}` |
+| 8 | `POST …/traces` + `{"sequence":` | 400 同第 7 行那句话 | 400 `{"title":"请求体不合法","detail":"请求体缺失或不是合法的 JSON"}` |
+
+**两类缺陷**
+
+1. **"有问题"与"该怎么改"混为一谈**：枚举非法时那句"请检查 status 取值"是让调用方自己去猜合法值。
+   枚举恰恰是唯一能在错误响应里穷举的输入类型，不列出来纯属浪费。
+2. **框架 4xx 的形状与业务错不一致**：`{timestamp,status,error,path}` vs `{title,detail,status}`，
+   且 `error` 是英文。406 的 body 还是空的。
+
+**改动（1 主代码 + 2 测试 + 3 文档）**
+
+- `web/ApiExceptionHandler`：加 `@Order(HIGHEST_PRECEDENCE)`；`onUnreadable` 分流——
+  `getMostSpecificCause()` 是 Jackson 3 的 `InvalidFormatException` 且目标类型是枚举时，
+  取出字段名（`getPath()` 取最后一个非空 `getPropertyName()`，拿不到写"未知"）、收到的值、
+  目标枚举常量，回「参数 status 的取值不合法：BOGUS，只接受：…」并把 `parameter`/`rejectedValue`
+  作为扩展字段；其余原因统一回「请求体缺失或不是合法的 JSON」。
+  另新增 404（路径归一化前导斜杠）、405、415、406（`byte[]`）。
+- `web/ApiExceptionHandlerTest` 6 → 13：枚举分流的两条（真 `ObjectMapper` 造真异常）、
+  非枚举格式错回落、路径拿不到写"未知"、404/405/415/406 四条 + 三处信息缺失边界。
+- `web/ParcelApiIT` 7 → 12：真端口断 404/405/415/406（都断"没有 `timestamp`"）与 `status=BOGUS`
+  列出合法取值。真 Tomcat + 真 RocketMQ 容器。
+- 单测 101 → 108，行 324/335（96.72%，未覆盖的仍是 `RocketMqConfig` 消费者启动成功后的日志与 `main`）；
+  `ParcelApiIT` 12 条绿。
+- `scripts/error-envelope-baseline.txt` 删掉 `asura-rocketmq`（棘轮剩 14 家）。
+
+**一条判定标准补充**：handler 里"一条 catch 兜多种原因"是常见省事写法，但**原因不同、调用方能做的事就不同**。
+判定方法：给每个 400 分支各构造一个真实请求（枚举错、类型错、语法错、缺字段），看返回文案能否区分。
+分不出来的那些，就是调用方要去翻文档的那些。
+
 ### 4.6.93 asura-pulsar：ProblemDetail 只盖了业务异常，坏 JSON 的 400 与框架 4xx 还是别的形状（第四轮语义审计）
 
 **怎么发现的**：baseline 里的下一家。这个模块比前面几家"看起来更对"——它已经用 RFC 9457 的

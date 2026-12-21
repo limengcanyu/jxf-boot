@@ -214,8 +214,8 @@
   只能读注解值（注意 `subscriptionType()` 返回的是数组）；⑤**发送语义用 mock 的 `SendMessageBuilder` 钉**——
   topic 来自配置、schema 必须是 JSON 而非 BYTES、消息 key 是订单号，三条都属于"发出去没报错、
   下游收不到或收错"的静默故障。
-- `asura-rocketmq`：已整改完成，101 条纯单元（行覆盖 284/295 = 96.27%，剩 8 行是消费者启动成功后的
-  日志与返回、只有真 broker 才走得到，另 3 行是 `main`）+ 12 条 `*IT`；可作为"双容器 + 固定端口"
+- `asura-rocketmq`：已整改完成（第四轮补错误信封），108 条纯单元（行覆盖 324/335 = 96.72%，
+  剩 8 行是消费者启动成功后的日志与返回、只有真 broker 才走得到，另 3 行是 `main`）+ 17 条 `*IT`；可作为"双容器 + 固定端口"
   与"**用 mock 的 producer/consumer 钉住发送语义**"的参考样例。
   （`apache/rocketmq:5.3.1`，容器基类在 `asura-test` 的 `AbstractRocketMqIntegrationTest`）。
   三个值得复用的手法：①**broker 用 `FixedHostPortGenericContainer` 固定 10911**——`brokerIP1` 写的是

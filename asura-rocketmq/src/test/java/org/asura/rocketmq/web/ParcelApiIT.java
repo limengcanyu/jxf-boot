@@ -48,9 +48,23 @@ class ParcelApiIT extends AbstractParcelIT {
     }
 
     private HttpResponse<String> get(String path) {
-        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).GET().build();
+        return send("GET", path, null, null, null);
+    }
+
+    /** 一个口子打各种"客户端传错"的请求：方法、Content-Type、Accept 都可控。 */
+    private HttpResponse<String> send(String method, String path, String body, String contentType, String accept) {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path));
+        if (contentType != null) {
+            builder.header("Content-Type", contentType);
+        }
+        if (accept != null) {
+            builder.header("Accept", accept);
+        }
+        builder.method(method, body == null
+                ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(body));
         try {
-            return client.send(request, HttpResponse.BodyHandlers.ofString());
+            return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } catch (InterruptedException e) {
@@ -138,5 +152,60 @@ class ParcelApiIT extends AbstractParcelIT {
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body()).contains("acceptedTraces").contains("skippedDuplicates").contains("publishedMessages");
+    }
+
+    @Test
+    @DisplayName("路径不存在：404 也是 ProblemDetail，不是 Spring 默认的英文体")
+    void shouldReturnProblemDetailForUnknownPath() {
+        HttpResponse<String> response = get("/api/nope");
+
+        assertThat(response.statusCode()).isEqualTo(404);
+        assertThat(response.body()).contains("资源不存在").contains("/api/nope");
+        // 改前这里回的是 {"timestamp","status","error":"Not Found","path"}
+        assertThat(response.body()).doesNotContain("timestamp").doesNotContain("\"error\"");
+    }
+
+    @Test
+    @DisplayName("动词不对：405 也是 ProblemDetail，并说明该路径支持什么")
+    void shouldReturnProblemDetailForWrongMethod() {
+        HttpResponse<String> response = send("DELETE", "/api/stats", null, null, null);
+
+        assertThat(response.statusCode()).isEqualTo(405);
+        assertThat(response.body()).contains("请求方法不支持").contains("DELETE").contains("GET");
+        assertThat(response.body()).doesNotContain("timestamp");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不对：415 也是 ProblemDetail，点名收到的类型")
+    void shouldReturnProblemDetailForWrongContentType() {
+        HttpResponse<String> response = send("POST", "/api/parcels/" + newWaybill() + "/traces",
+                "hi", "text/plain", null);
+
+        assertThat(response.statusCode()).isEqualTo(415);
+        assertThat(response.body()).contains("Content-Type 不支持").contains("text/plain");
+        assertThat(response.body()).doesNotContain("timestamp");
+    }
+
+    @Test
+    @DisplayName("status 传枚举里没有的值：400 列出全部合法取值，不再和坏 JSON 共用一句话")
+    void shouldListAllowedStatusesOnInvalidEnum() {
+        HttpResponse<String> response = post("/api/parcels/" + newWaybill() + "/traces",
+                "{\"sequence\":1,\"status\":\"BOGUS\",\"location\":\"南阳\"}");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(response.body())
+                .contains("参数取值不合法")
+                .contains("BOGUS")
+                .contains("PICKED_UP")
+                .contains("DELIVERED");
+    }
+
+    @Test
+    @DisplayName("Accept 满足不了：406 的 body 不再是空的")
+    void shouldReturnNotAcceptableWithBody() {
+        HttpResponse<String> response = send("GET", "/api/stats", null, null, "text/plain");
+
+        assertThat(response.statusCode()).isEqualTo(406);
+        assertThat(response.body()).contains("无法满足 Accept");
     }
 }

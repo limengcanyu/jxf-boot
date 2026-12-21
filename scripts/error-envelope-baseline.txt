@@ -18,6 +18,5 @@ asura-mybatis-plus-druid-dynamic-datasource
 asura-mybatis-plus-sharding-jdbc
 asura-redis-reactive
 asura-resilience
-asura-rocketmq
 asura-shardingsphere
 asura-webflux
