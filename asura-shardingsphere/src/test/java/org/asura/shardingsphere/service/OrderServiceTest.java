@@ -37,6 +37,21 @@ class OrderServiceTest {
     OrderService orderService;
 
     @Test
+    void pageRejectsOversizedSizeBeforeHittingTheShardLayer() {
+        assertThatThrownBy(() -> orderService.page(1, OrderService.MAX_PAGE_SIZE + 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("size 不能超过");
+        verify(orderRepository, never()).page(anyLong(), anyLong());
+    }
+
+    @Test
+    void pageAcceptsTheBoundarySize() {
+        when(orderRepository.page(1, OrderService.MAX_PAGE_SIZE)).thenReturn(new PageResult<>(List.of(), 0, 1, 200));
+
+        assertThat(orderService.page(1, OrderService.MAX_PAGE_SIZE).size()).isEqualTo(200);
+    }
+
+    @Test
     void placeRejectsDuplicateOrderNoBeforeInsert() {
         when(orderRepository.findByOrderNo("SO-1")).thenReturn(Optional.of(order(1L, OrderStatus.CREATED)));
 

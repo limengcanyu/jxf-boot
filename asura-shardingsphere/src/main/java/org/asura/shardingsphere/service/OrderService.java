@@ -19,6 +19,9 @@ import org.springframework.stereotype.Service;
 @Service
 public class OrderService {
 
+    /** 广播分页的单页上限：`/page` 没有分片键，会被打到所有物理表再归并，越大越容易把行全拉进内存。 */
+    public static final long MAX_PAGE_SIZE = 200;
+
     private final OrderRepository orderRepository;
 
     public OrderService(OrderRepository orderRepository) {
@@ -44,6 +47,9 @@ public class OrderService {
     public PageResult<Order> page(long current, long size) {
         if (current < 1 || size < 1) {
             throw new IllegalArgumentException("页码与每页条数都必须为正");
+        }
+        if (size > MAX_PAGE_SIZE) {
+            throw new IllegalArgumentException("size 不能超过 " + MAX_PAGE_SIZE + "，收到的是 " + size);
         }
         return orderRepository.page(current, size);
     }

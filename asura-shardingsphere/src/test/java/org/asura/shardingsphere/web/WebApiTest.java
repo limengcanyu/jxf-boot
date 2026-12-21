@@ -119,6 +119,32 @@ class WebApiTest {
     }
 
     @Test
+    void missingUserIdIsClientErrorNotServerError() throws Exception {
+        mockMvc.perform(get("/api/orders"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("userId")));
+    }
+
+    @Test
+    void malformedJsonIsClientError() throws Exception {
+        mockMvc.perform(post("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderNo\":}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").exists());
+    }
+
+    @Test
+    void wrongMethodIs405AndListsSupportedMethods() throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("POST")));
+    }
+
+    @Test
     void pageCarriesMergedTotal() throws Exception {
         when(orderService.page(1, 2))
                 .thenReturn(new PageResult<>(List.of(order(9L, OrderStatus.CREATED)), 5, 1, 2));

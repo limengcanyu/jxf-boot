@@ -6486,6 +6486,56 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.76 asura-shardingsphere：客户端错误全 500（第二轮语义审计）
+
+**怎么发现的**：探针 MySQL（`mysql:8.4`，宿主 3311）起 `sharding-tables` 规格，应用以真端口 8111 起，
+逐条 curl 打错误路径，对照 `WebApiTest` 已有的 15 条 happy-path 用例。这个模块首轮只做了覆盖率补测，
+`ApiExceptionHandler` 一直停在"业务异常 / 参数类型 / 校验失败 / `Exception` 兜底"四出口。
+
+**改前实测（5 项）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/orders`（缺 `userId`） | 500 `服务内部错误` | 400 `缺少必要参数：userId` |
+| 2 | `PUT /api/orders` | 500 | 405 `该路径支持：[GET, POST]` |
+| 3 | `GET /api/nope` | 500 | 404 `/api/nope` |
+| 4 | `POST` 坏 JSON `{"orderNo":}` | 500 | 400 `Unexpected character ('}' (code 125)): expected a value` |
+| 5 | `GET /api/orders/page?size=99999` | 200，原样接受 | 400 `size 不能超过 200，收到的是 99999` |
+
+**根因**
+
+1. `web/ApiExceptionHandler` 只挂了 `@ExceptionHandler(Exception.class)` 兜底，框架抛的
+   `MissingServletRequestParameterException` / `HttpMessageNotReadableException` /
+   `NoResourceFoundException` / `HttpRequestMethodNotSupportedException` 全部被它接住 → 500。
+2. 该 advice 没有 `@Order`，默认 `LOWEST_PRECEDENCE`，Boot 的 `ProblemDetailsExceptionHandler` 会抢先。
+3. `/page` 是无分片键的广播查询，`size` 直接透传给分页插件，无上限。
+
+**改动（2 主代码 + 3 测试 + 3 文档）**
+
+- `web/ApiExceptionHandler.java`：`@Order(HIGHEST_PRECEDENCE)`；新增缺参数、请求体不可读（裁掉 Jackson 的
+  `at [Source: ...]` 位置串，沿 cause 链取最后一条非空 message）、404（补前导斜杠）、405（列出支持方法）四条出口；
+  兜底收窄为 `@ExceptionHandler(RuntimeException.class)` 并对 `ErrorResponse` 透传原状态码与响应体；
+  `ApiException` / `IllegalArgumentException` 统一走 `problem(status, title, detail)`，`title` 不再为空。
+- `service/OrderService.java`：新增 `MAX_PAGE_SIZE = 200`，`page()` 在调用仓储之前挡掉超限。
+- `web/WebApiTest.java` 15 → 18：缺 `userId`、坏 JSON、`PUT` 三条 MVC 用例。
+- 新建 `web/ApiExceptionHandlerTest.java` 10 条：业务异常保状态码、类型不匹配点名参数、404 两种 `resourcePath`、
+  Jackson 位置串裁切、无 message 兜底、空白/缺失 cause 不覆盖外层、无位置串时原样返回、
+  `ErrorResponseException` 透传、普通运行时异常隐藏为 500。
+- `service/OrderServiceTest.java` 加 2 条：超限在进仓储之前就 400（`verify(never())`）、边界 200 放行。
+- `README.md`（错误码分档表、§6 新增三条坑、§7 数字）、`MODULE_REVIEW.md`（本节）、`TESTING.md`（条目数字）。
+
+**验证**
+
+- 单测 150 → **165**，行 542/542、分支 136/136、方法 236/236、类 51/51 全 100%。
+- IT 27 条全绿（`ShardingTableRoutingIT` 7 / `ShardingDatabaseRoutingIT` 3 /
+  `ShardingDatabaseTableRoutingIT` 2 / `ReadWriteSplittingIT` 3 / `ReadWriteSplittingRoutingIT` 1 /
+  `EncryptColumnIT` 3 / `OrderApiIT` 8）。
+- 真端口 8111 复测：上表 5 条全部按预期返回；回归——下单 `201`、分页 `200`（`size=200` 边界通过、
+  `size=0` 仍是「页码与每页条数都必须为正」）、客户注册/按手机号查/列表、`/api/shards/info` 正常。
+- 顺带确认一个**不是缺陷**的现象：`GET /api/orders` 缺 `userId` 会打 `listByUser`，但 `GET /api/customers`、
+  `GET /api/addresses` 的不带参数版本本来就是"查全部"的合法入口，不要按同一条规则去改成 400。
+
+
 ### 4.6.75 asura-mybatis-plus-sharding-jdbc：客户端错误全 500 + 广播分页无上限（第二轮语义审计）
 
 **怎么发现的**：探针 MySQL（`mysql:8.4`，宿主 3310）起两库 `asura_shard_0/1`，应用以真端口 8110 起，

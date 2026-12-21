@@ -110,7 +110,7 @@ java -jar asura-shardingsphere/target/asura-shardingsphere-1.4.0-SNAPSHOT.jar \
 | POST | `/api/orders` | 下单，`Location` 指回详情 |
 | GET | `/api/orders/{id}` | 按主键查（分表规格下直接命中单张物理表） |
 | GET | `/api/orders?userId=` | 按用户查（分库规格下命中单库） |
-| GET | `/api/orders/page?current=&size=` | 分页，`total` 由各分片归并 |
+| GET | `/api/orders/page?current=&size=` | 分页，`total` 由各分片归并；`size` 上限 200，超了 `400` |
 | GET | `/api/orders/count` | 总行数（跨全部物理表） |
 | POST | `/api/orders/{id}/cancel` | 取消，幂等；已支付拒绝 |
 | DELETE | `/api/orders/{id}` | 删除，`204` |
@@ -118,6 +118,21 @@ java -jar asura-shardingsphere/target/asura-shardingsphere-1.4.0-SNAPSHOT.jar \
 | POST | `/api/customers` | 客户，加密规格下手机号以密文落库 |
 | GET | `/api/customers?mobile=` | 按手机号查，加密规格下改写为密文等值查询 |
 | GET | `/api/shards/info` | 当前规格、物理库列表、每张物理表的行数 |
+
+错误出口统一是 RFC 9457 `application/problem+json`，按"调用方要改什么"分档：
+
+| 场景 | 状态码 | `detail` 示例 |
+| --- | --- | --- |
+| 缺必填查询参数 | 400 | `缺少必要参数：userId` |
+| 参数类型不对（`?userId=abc`、`/orders/abc`） | 400 | `userId 参数格式不对` |
+| 请求体坏 JSON / 空 body | 400 | `Unexpected character ('}' (code 125)): expected a value`（Jackson 的 `at [Source: ...]` 已裁掉） |
+| 校验失败 | 400 | `请求参数校验失败` + `errors` 字段级提示 |
+| 业务约束（`size>200`、页码非正） | 400 | `size 不能超过 200，收到的是 99999` |
+| 订单/客户不存在 | 404 | `订单不存在：999999` |
+| 路径不存在 | 404 | `/api/nope` |
+| 单号重复 | 409 | `订单号已存在：SO-S2` |
+| 方法不对 | 405 | `该路径支持：[GET, POST]` |
+| 真正没料到的运行时异常 | 500 | `服务内部错误`（原始信息只进日志） |
 
 `/api/shards/info` 是这个模块的"照妖镜"：每张物理表的行数直接查 `DatabaseMetaData` + `COUNT(*)`，
 表名不预设，换规格不用改代码。
@@ -191,10 +206,23 @@ Hikari 的 `jdbcUrl` 直接让 `StorageUnit` NPE。
 20. **`schema.sql` 开头是 `DROP TABLE IF EXISTS`**：每次启动都会把六张表重建，之前的演示数据会被清掉。
     这是示例模块图省事，接生产库前必须把 DDL 换成 Flyway / Liquibase 的版本化迁移。
 
+21. **`@ExceptionHandler(Exception.class)` 会把客户端错误洗成 500**。缺 `userId`、`PUT /api/orders`、
+    未知路径、坏 JSON 在本模块原本全是 500（`{"detail":"服务内部错误"}`），调用方从状态码上看不出"改请求就能成"。
+    现在拆成六条出口（缺参数 / 类型不匹配 / 请求体不可读 / 404 / 405 / 校验失败），兜底只留
+    `@ExceptionHandler(RuntimeException.class)`——Spring 的 404/405 是 `ServletException` 系，
+    收窄到 `RuntimeException` 才不会被吞。同时补 `@Order(Ordered.HIGHEST_PRECEDENCE)`：不写时默认
+    `LOWEST_PRECEDENCE`，Boot 的 `ProblemDetailsExceptionHandler` 会先接走，字段级 `errors` 一条都跑不到。
+22. **`NoResourceFoundException` 的第三个构造参数才是 `resourcePath`**（`(HttpMethod, String message, String resourcePath)`），
+    且 `getResourcePath()` 回的是 `api/nope`（没有前导斜杠），要自己补。按 `(method, path, message)` 传会构造出
+    `resourcePath=""` 的异常，单测假绿，真端口复测才发现。
+23. **广播分页必须限 `size`**。`/api/orders/page` 没有分片键，SQL 会被打到所有物理表再归并，
+    `size=99999` 就是"一次 HTTP 把全部行拉进内存"。上限（`MAX_PAGE_SIZE = 200`）放在 `OrderService.page`，
+    在进仓储之前挡掉，SQL 根本不会发出去。
+
 ## 7. 测试
 
 ```bash
-# 单元测试（150 条，不启 Spring、不连库）
+# 单元测试（165 条，不启 Spring、不连库）
 #   领域/异常/转换器/仓储/服务/三个控制器 + ShardController / 配置 / 两个加密算法 / main
 mvn -B -pl asura-shardingsphere -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
@@ -204,7 +232,10 @@ mvn -B -pl asura-shardingsphere -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTe
 mvn -B -pl asura-shardingsphere -am verify -Pintegration
 ```
 
-单测行覆盖 **518/518 = 100%**，分支 **120/120 = 100%**，方法 **230/230 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
+单测行覆盖 **542/542 = 100%**，分支 **136/136 = 100%**，方法 **236/236 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
+`WebApiTest` 18 条里新增四条"客户端错误不许 500"（缺 `userId`、坏 JSON、`PUT`），`ApiExceptionHandlerTest` 10 条
+逐条钉住各出口（含 `getResourcePath()` 不带前导斜杠、空白 cause、`ErrorResponseException` 透传）；
+`OrderServiceTest` 加两条分页上限用例（超限在进仓储之前就 400，边界 200 放行）。
 两处需要"不连库也能测"的地方靠注入：`PhysicalDataSourceRegistry.create(properties, poolFactory)` 让单测塞 mock 池，
 `ShardingDataSourceConfiguration.dataSource` 用 `mockStatic(YamlShardingSphereDataSourceFactory)` 断言规则里的
 `databaseName` 确实被配置值替换。
