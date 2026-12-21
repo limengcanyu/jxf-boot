@@ -13,6 +13,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -58,7 +59,9 @@ class PlatformSalaryItemApiIT extends AbstractMySQLMongoIntegrationTest {
                         .param("itemCode", "NOPE")
                         .param("itemName", "新名称"))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.error").value("薪资项不存在：NOPE"));
+                .andExpect(content().contentType("application/problem+json"))
+                .andExpect(jsonPath("$.title").value("资源不存在"))
+                .andExpect(jsonPath("$.detail").value("薪资项不存在：NOPE"));
     }
 
     @Test
@@ -70,7 +73,8 @@ class PlatformSalaryItemApiIT extends AbstractMySQLMongoIntegrationTest {
                         .param("itemCode", tooLong)
                         .param("itemName", "名称"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error").value("itemCode 长度不能超过 20，实际 21"));
+                .andExpect(jsonPath("$.title").value("请求参数不合法"))
+                .andExpect(jsonPath("$.detail").value("itemCode 长度不能超过 20，实际 21"));
 
         Integer rows = jdbcTemplate.queryForObject("select count(*) from platform_salary_item", Integer.class);
         org.junit.jupiter.api.Assertions.assertEquals(0, rows);
@@ -88,12 +92,24 @@ class PlatformSalaryItemApiIT extends AbstractMySQLMongoIntegrationTest {
                         .param("itemCode", "ITEM_API_DUP")
                         .param("itemName", "第二次"))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.error").value("记录已存在，不能重复创建"));
+                .andExpect(jsonPath("$.title").value("记录已存在"))
+                .andExpect(jsonPath("$.detail").value("记录已存在，不能重复创建"));
 
         // 原记录不能被覆盖
         mockMvc.perform(get("/platform-salary-item/ITEM_API_DUP"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.itemName").value("第一次"));
+    }
+
+    @Test
+    @DisplayName("查不存在的编码：404 也是 problem+json，不再是空 body")
+    void getMissingIs404Envelope() throws Exception {
+        mockMvc.perform(get("/platform-salary-item/NOPE"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentType("application/problem+json"))
+                .andExpect(jsonPath("$.title").value("资源不存在"))
+                .andExpect(jsonPath("$.detail").value("薪资项不存在：NOPE"))
+                .andExpect(jsonPath("$.instance").value("/platform-salary-item/NOPE"));
     }
 
     @Test

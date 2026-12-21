@@ -1600,9 +1600,16 @@
   ④**注解类行为单测测不到切面**：直接 `new` 出来的 controller 调 `@CircuitBreaker` 方法，异常会原样冒出、
   fallback 不触发，只能用"方法体本身的行为"做断言，切面效果交给 IT；fallback 是 `private`，
   断言兜底文案要 `ReflectionTestUtils.invokeMethod`。
-- `asura-multi-datasource-transaction`：第三轮纵向审计完成。59 条纯单元（行 192/192 = 100%、
-  分支 50/50、方法 54/54）+ 14 条集成（9 条手工 IT + 5 条 MockMvc API IT，MySQL 8.4 + Mongo 7 副本集），
-  可作为"跨库事务 + 多事务管理器"的参考样例。
+- `asura-multi-datasource-transaction`：第四轮 4.6.103 错误信封复验完成。**78 条纯单元**（行 272/272 = 100%、
+  方法 69/69、分支 81/90）+ **26 条集成**（9 条手工 IT + 6 条 MockMvc API IT + 10 条真端口信封 IT +
+  1 条并发改名 IT，MySQL 8.4 + Mongo 7 副本集），可作为"跨库事务 + 多事务管理器 + 错误信封"的参考样例。
+  第四轮补三条：①**乐观锁冲突必须是 409**——原来的 `OptimisticLockingFailureException` 没处理器，六并发改名
+  实测 1×200 + 5×500，body 还带整条堆栈；`ConcurrentRenameIT` 用 10 线程 + `CountDownLatch` 同刻打真端口，
+  断言"只能是 200 或 409、409 是 problem+json 且标题中文、最终 version 等于成功次数"，并且**最多重试三轮
+  直到至少出现一次冲突**——一轮全串行执行掉的话，409 分支等于没验（假绿）；②**下游库不可达是 503 不是 500**：
+  停掉 Mongo 容器打 `/aggregate`，MySQL 正确回滚但对外 500，换成 `DataAccessResourceFailureException → 503`；
+  ③**业务 404 空 body 也是信封缺口**：`ResponseEntity.notFound().build()` 与 `{"error":...}` 两套形状并存时，
+  客户端得写多套解析，改成抛异常走同一条出口，断言里必须带 `$.instance`。
   关键点：①**事务编排与事务语义分开测**——"哪个管理器先开、先提交、失败全回滚"可以用 mock 管理器在单测里断言，
   而"两边是不是真的都回滚了"只有真库 IT 能证（Mongo 事务依赖副本集）；②MyBatis-Plus 3.5.19 的
   `getOne(Wrapper)` 走的是 `mapper.selectOne(wrapper, true)` **两个参数**，单测里只 stub 一个参数会静默返回 null，

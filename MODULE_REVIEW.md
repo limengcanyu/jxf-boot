@@ -6486,6 +6486,67 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.103 asura-multi-datasource-transaction：跨库事务是对的，错的是"冲突和下游挂掉"被报成 500（第四轮语义审计）
+
+**怎么发现的**：基线登记"缺 404/405/415"，但这家的旧 handler 用的是 `{"error": ...}` 自造信封，
+所以先按"同一个接口的错误是不是同一种形状"逐类打。真机起 MySQL 8.4 + Mongo 7 副本集（端口 8145），
+八类错误里有两类压根没进任何 handler：
+
+```
+POST /platform-salary-item/rename  × 6 并发  →  200, 500, 500, 500, 500, 500
+500 body: {"timestamp":"...","status":500,"error":"Internal Server Error",
+           "trace":"org.springframework.dao.OptimisticLockingFailureException: 薪资项已被并发修改…
+	at ..."}
+```
+
+数据是对的（`version` 递增、最终 `item_name` 是某个成功者的名字），但**乐观锁冲突被报成 500**——
+调用方重试一次就能成功的事，表现成"服务挂了"。第二类是停掉 Mongo 后打 `/aggregate`：MySQL 正确回滚
+（不留残行），对外却是 500「服务器内部错误」，同样可重试的场景被报成服务故障。
+
+**改前实测（真实 MySQL 8.4 + Mongo 7 副本集，端口 8145）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /platform-salary-item/NOPE` | 404，**空 body** | 404 `"资源不存在"`，`detail:"薪资项不存在：NOPE"`，带 `type`/`instance` |
+| 2 | 同上 + `Accept: application/xml` | 404，**空 body** | 404 同上，problem+json |
+| 3 | `GET /api/nope` | 404，`{timestamp,status,error,trace:…Thread.run}` | 404 `"接口不存在"`，`detail:"接口不存在：GET /api/nope"` |
+| 4 | `PUT /platform-salary-item` | 405 + 整条堆栈 | 405 `"该接口只支持 POST，收到 PUT"` + `supported:["POST"]` |
+| 5 | 同上 + `Accept: application/xml` | 405 + 堆栈（协商勉强写出 JSON） | 405 同上，带 body |
+| 6 | `GET /platform-salary-item/{存在}` + `Accept: xml` | **406 空 body** | 406 `"本接口只能产出 application/json/application/*+json"` + `producible` |
+| 7 | `POST /platform-salary-item`（缺参） | 400 `{timestamp,status,error,trace,…}` 带堆栈 | 400 `"缺少必需参数 itemCode（String）"` |
+| 8 | `?failAfter=abc` | 400 `{"error":"Invalid boolean value [abc]"}`（英文原话） | 400 `"参数 failAfter 的值 abc 无法转换为需要的类型"` |
+| 9 | `rename` × 6 并发 | **1×200 + 5×500**（带堆栈） | 1×200 + 5×409 `"数据已被并发修改"`，`detail` 带 version |
+| 10 | 停掉 Mongo 后 `POST /aggregate` | 500 `{error:"Internal Server Error"…}` + 堆栈 | 503 `"依赖的数据库暂时不可用"`（MySQL 已回滚，无残行） |
+| 11 | `POST /aggregate?failAfter=true` | 500（落到 `/error`） | 500 `"业务执行失败"`，固定话术「写入已全部回滚，请整单重试」 |
+
+**根因三条**
+
+1. `OptimisticLockingFailureException`、`DataAccessResourceFailureException` 都没处理器，
+   加上没有 `RuntimeException` 兜底，三者全部落到容器 `/error`——形状不受控、状态码语义错（409/503 变成 500）。
+2. 控制器自己 `ResponseEntity.notFound().build()`，业务 404 与框架 4xx 走的是两条完全不同的路径。
+3. advice 没写 `@Order`、没写死 Content-Type：`Accept: application/xml` 时 404/406 都可能写不出 body。
+
+**改动（3 主代码 + 3 测试 + 4 文档）**
+
+- `controller/ApiExceptionHandler`（重写）：`@Order(HIGHEST_PRECEDENCE)`；出口全改
+  `ResponseEntity<ProblemDetail>`、`respond()` 写死 `application/problem+json`、`problem()` 显式
+  `type=about:blank` + `instance`；新增 **乐观锁 → 409**、**依赖库不可用 → 503**、405（`supported`）、
+  406（`producible`）、415（`supported`）、缺参数、参数类型不匹配、未知路径（两种）、请求体读不出、
+  `RuntimeException` 兜底（`ErrorResponse` 保留状态码但英文标题汉化）。
+- `controller/PlatformSalaryItemController`：`get` 查不到改为抛 `ResourceNotFoundException`，404 也走信封。
+- `resources/application-dev.properties`：`server.error.include-stacktrace/include-message: never`。
+- 测试：`ApiExceptionHandlerTest` 7→26（每条处理器都断言信封四件套）；`PlatformSalaryItemControllerTest` 的
+  `get` 用例改为断言抛异常；`PlatformSalaryItemApiIT` 5→6（404 也断言 `problem+json` + `instance`）；
+  新增 `HttpEnvelopeIT` 10 条（真端口 + 裸 `HttpClient`，每条都断言 body 里没有 `org.springframework`/
+  `at java.base`/`"trace"`/`"timestamp"`）；新增 `ConcurrentRenameIT` 1 条（10 并发、最多三轮，
+  只能 200/409 且 `version` 等于成功次数）。
+- 口径：78 条单元（行 272/272 = 100%，方法 69/69，分支 81/90）+ 26 条集成。
+
+**一条判定标准补充**：**"能重试的错误"和"服务故障"必须用状态码分开**。这家把两件事都报成 500——
+乐观锁冲突（409，重读再试）和下游库不可达（503，等会儿再试）。检查方法不是看 handler 里写了几个
+`@ExceptionHandler`，而是**逐个问"这个异常出现时，调用方应该做什么"**：能自己改的 400、能换路径的 404/405/406/415、
+要重试的 409/503、只能报障的 500。四类里只要有一类被塞进 500，这个模块就没做完。
+
 ### 4.6.102 asura-kafka：唯一没被接住的 415，把整条堆栈吐给了客户端（第四轮语义审计）
 
 **怎么发现的**：基线里只登记"缺 415"。这家上一轮已经把 400/404/405 做得挺齐（中文标题、`errors` 映射都有），

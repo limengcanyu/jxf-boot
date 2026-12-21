@@ -53,6 +53,20 @@ java -jar asura-multi-datasource-transaction/target/asura-multi-datasource-trans
 | `POST` | `/platform-salary-item/mongo` | 只写 MongoDB |
 | `POST` | `/platform-salary-item/aggregate?itemCode=&failAfter=` | 跨库写，`failAfter=true` 时两边回滚 |
 
+**所有错误都是同一个信封**（RFC 9457，`Content-Type: application/problem+json`）：
+`{type, title(中文), status, detail, instance}`。状态码按"调用方该怎么办"分：
+
+| 状态码 | 什么时候 | 调用方该做什么 |
+| --- | --- | --- |
+| `400` | 参数缺失 / 类型不对（`?failAfter=abc`）/ 超长 / 其它完整性约束 | 改请求再发 |
+| `404` | 编码不存在、路径写错 | 换编码或换路径 |
+| `405` | 方法写错，`supported` 字段列出可用方法 | 换方法 |
+| `406` | `Accept` 要的格式产不出来，`producible` 列出能产的 | 改 `Accept` |
+| `409` | 编码重复、**乐观锁冲突**（并发改名，`detail` 带 `version`） | 重读一次再重试 |
+| `415` | `Content-Type` 不支持，`supported` 列出接受的 | 改 `Content-Type` |
+| `500` | 业务执行到一半失败（跨库写入已回滚） | 整单重试；还不行就是服务问题 |
+| `503` | 依赖的库连不上（Mongo/MySQL 挂了） | 等一会儿重试 |
+
 ## 4. 类的分工
 
 | 类 | 职责 |
@@ -65,7 +79,7 @@ java -jar asura-multi-datasource-transaction/target/asura-multi-datasource-trans
 | `service/MongoService` | 只写 MongoDB |
 | `service/AggregateService` | 跨两个库的聚合写入，本模块的核心示例 |
 | `exception/ResourceNotFoundException` | "这条数据不存在"，HTTP 层据此回 404 |
-| `controller/ApiExceptionHandler` | 业务异常 → 状态码：404 / 400 / 409 |
+| `controller/ApiExceptionHandler` | 所有错误 → problem+json 信封：400 / 404 / 405 / 406 / 409 / 415 / 500 / 503 |
 
 ## 5. 关键实现说明
 
@@ -133,7 +147,7 @@ mvn -B -pl asura-multi-datasource-transaction -am -Dtest='*IT' \
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-**行覆盖 192/192 = 100%，分支 50/50，方法 54/54，类 12/12，共 59 条单元测试。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
+**行覆盖 272/272 = 100%，分支 81/90，方法 69/69，类 12/12，共 78 条单元测试 + 26 条集成测试。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
 （MySQL 8.4 + Mongo 7 副本集，JVM 级单例，Docker 不可用时跳过）。DDL 用 `@Sql` 执行
 `db/schema-mysql.sql`，每个用例前 `delete from` + `dropCollection` 清场。
 
@@ -146,9 +160,11 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 | `MongoServiceTest` | 3 | 纯单元 | 集合名、文档里的租户/公司/月份维度、`count` 查的集合 |
 | `DataSourceConfigTest` | 3 | 纯单元 | 两个事务管理器包的是传入的数据源/工厂、分页按 MySQL 方言 + 乐观锁插件已挂 |
 | `AsuraMultiDatasourceTransactionApplicationTest` | 1 | 纯单元 | `main` 把启动类交给 `SpringApplication.run` |
-| `ApiExceptionHandlerTest` | 7 | 纯单元 | 404 / 400 / 409 / 其它完整性错误 400（带数据库原话）/ 无 message 时兜底 / 业务中途失败 500 且不回传内部细节 |
+| `ApiExceptionHandlerTest` | 26 | 纯单元 | 每条处理器都断言信封四件套（状态码 / `problem+json` / 中文标题 / `instance`）：404、**乐观锁 409（含无 message 兜底）**、唯一键 409、完整性 400（三种 cause 情况）、400、500 固定话术、类型不匹配回参数名与原值、缺参数、请求体四类文案（含顺着 cause 链找最内层、砍 `at [Source:`）、未知路径 404（两种）、405（两种）、415（两种）、406、**依赖库不可用 503**、兜底 500、`ErrorResponse` 保留状态码但标题汉化 |
 | `AsuraMultiDatasourceTransactionIT` | 9 | 集成 | 写入提交、写入回滚、改名回滚、只写 MySQL、只写 Mongo、跨库提交、跨库回滚、批量写、**外层已有 MySQL 事务时失败，Mongo 不留孤儿文档** |
-| `PlatformSalaryItemApiIT` | 5 | 集成（MockMvc + 真库） | 正常创建回读默认值、改名不存在 404、itemCode 超长 400 且不落库、重复编码 409 且不覆盖原值、跨库写失败 500 且库里无残留 |
+| `PlatformSalaryItemApiIT` | 6 | 集成（MockMvc + 真库） | 正常创建回读默认值、改名不存在 404 信封、**查不存在编码也是 404 信封（原来空 body）**、itemCode 超长 400 且不落库、重复编码 409 且不覆盖原值、跨库写失败 500 且库里无残留 |
+| `HttpEnvelopeIT` | 10 | 集成（真端口 + 裸 `HttpClient`） | 未知路径 404 / `Accept: text/html` / 405 及 `Accept: xml` 变体 / 业务 404 及 `xml` 变体 / 406 / 参数类型错 / 缺参数 / 业务 500；每条都断言 body 里**没有 `org.springframework`、`at java.base`、`"trace"`、`"timestamp"`** |
+| `ConcurrentRenameIT` | 1 | 集成（真端口 + 并发） | 10 并发改名，最多三轮：每个请求只能是 `200` 或 `409`，409 必须是 `problem+json` + 标题「数据已被并发修改」，且最终 `version` 等于成功次数（不丢更新） |
 
 **单测与 IT 的分工**：事务是否真的两头一起回滚，只有 IT 能证（Mongo 事务依赖副本集）；
 单测只盯"编排顺序"（哪个管理器先开、先提交）与"方法体自己干了什么"（异常有没有被吞、是否回读）。
@@ -200,6 +216,24 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 - **`IllegalArgumentException` 一律 500 也是一种错。** 改名不存在的编码、编码超长、重复创建，原来全是 500。
   现在 `ApiExceptionHandler` 把它们分成 404 / 400 / 409；注意 `DuplicateKeyException` 是
   `DataIntegrityViolationException` 的子类，两个 handler 都要保留，否则重复创建会退化成 400。
+- **乐观锁冲突原来是 500。** `rename` 已经会抛 `OptimisticLockingFailureException`，但没有处理器接它，
+  于是掉进容器 `/error`：六并发改名实测 **1 个 200 + 5 个 500**，body 还是带完整堆栈的
+  `{timestamp,status,error,trace}`。数据是对的（`version` 递增、不丢更新），但调用方看到 500 只会以为服务挂了。
+  现在它是 `409`，`detail` 带上 `itemCode` 与 `version`，调用方重读再重试即可。
+- **业务 404 原来是空 body。** `get` 用 `ResponseEntity.notFound().build()`，同一个接口 404 空 body、
+  409 `{"error":...}`、405 又是另一套字段——客户端得写三套解析。现在 `get` 查不到就抛
+  `ResourceNotFoundException`，404 也走同一条出口。
+- **没被接住的 4xx / 5xx 会落到容器 `/error`。** `PUT` 打 405、未知路径打 404 实测都回
+  `{timestamp,status,error,trace,message,path}`，`trace` 里是从 `org.springframework` 一路到
+  `Thread.run` 的堆栈（本机 devtools 在 runtime classpath，它把 `server.error.include-stacktrace` 设成 always）。
+  现在补齐 405 / 406 / 415 / 缺参数 / 类型不匹配 / 未知路径六类处理器，并在 `application-dev.properties`
+  里把 `server.error.include-stacktrace`、`include-message` 都设成 `never` 兜底。
+- **依赖库挂掉原来是 500「服务器内部错误」。** 停掉 Mongo 容器再打 `/aggregate`：MySQL 正确回滚
+  （不留残行），但对外是 500——监控和调用方都会当成"本服务有 bug"。现在 `DataAccessResourceFailureException`
+  → `503`「依赖的数据库暂时不可用」，话术里说明"写入已回滚，请稍后重试"。
+- **`?failAfter=abc` 返回的是英文。** `MethodArgumentTypeMismatchException` 是 `IllegalArgumentException`
+  的子类，被 400 那条捎带接住，detail 直接是 Spring 原话 `Invalid boolean value [abc]`。现在单独接，回
+  「参数 failAfter 的值 abc 无法转换为需要的类型」。
 - **管理器名写成重复的，会在提交时炸。** 同一个名字写两遍，同一个管理器开两次事务、提交两次，
   第二次 `commit` 抛 "Transaction is already completed"——一个配置笔误变成运行期异常。
   现在开启前就校验"非空白 + 不重复"，报错信息直接指向注解。
