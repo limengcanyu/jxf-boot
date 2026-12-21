@@ -141,11 +141,25 @@ java -jar asura-database-samples/target/asura-database-samples-1.4.0-SNAPSHOT.ja
 另有 `GET /api/engine`，四套 profile 下都挂在同一个路径，返回当前生效的 profile。
 `count` 跟着各自主路径走：阻塞侧 `/api/users/count`，r2dbc 下 `/api/reactive/users/count`。
 
-错误体统一是 RFC 9457 `ProblemDetail`：
+错误体统一是 RFC 9457 `ProblemDetail`，`title` 与 `detail` 都是中文：
 
 ```json
-{"title":"Bad Request","status":400,"detail":"请求参数校验失败","name":"name 不能为空","age":"age 不能大于 150"}
+{"title":"参数校验失败","status":400,"detail":"请求参数校验失败","name":"name 不能为空","age":"age 不能大于 150"}
 ```
+
+框架自己抛的错误也一样（`404` / `405` / `415` / `406` / 路径变量类型不对 / 坏 JSON）：
+
+```
+GET  /api/nope              → 404 {"title":"资源不存在","detail":"资源不存在：/api/nope"}
+POST /api/users/1           → 405 {"title":"请求方法不支持","detail":"请求方法不支持：POST"}
+POST text/plain             → 415 {"title":"Content-Type 不支持","detail":"Content-Type 不支持：text/plain;charset=UTF-8"}
+Accept: application/xml     → 406 {"title":"无法满足 Accept","detail":"Accept 无法满足：该路径只提供 application/json"}
+GET  /api/users/abc         → 400 {"title":"请求参数不合法","detail":"参数 id 的值 [abc] 类型不合法"}
+POST body `{bad`            → 400 {"title":"请求体格式错误","detail":"请求体无法解析，请检查 JSON 格式与字段类型"}
+```
+
+数据完整性错误分两种，因为责任方不同：唯一键冲突是「资源已存在」（409，换个邮箱就行），
+其它完整性错误（超长、非空、CHECK）是「你给的值不合规」（400）。见第 6 节第 4 条。
 
 ## 5. 四种写法各差在哪
 
@@ -195,12 +209,18 @@ R2DBC 驱动的列名大小写由数据库决定：MySQL 给的是小写（`id`�
 2. **`rowsUpdated()` 返回 `Long`**，不是 `Integer`。响应式契约的 `insert`/`update`/`deleteById` 因此都是 `Mono<Long>`，
    与阻塞契约的 `int` 不同——想统一成同一个接口就必须装箱拆箱，反而失真。
 3. **`JdbcClient` 没有 `query(Class<T>, RowMapper<T>)`**，第一版照 `JdbcTemplate` 的习惯写，编译期就红。
-4. **`DataIntegrityViolationException` 必须单独处理**。`PUT` 把 email 改成别人占用的值时，
-   服务层的"新 email 是否存在"预检查不到（它查的是别人的行，改的是自己的行），
-   最终由唯一索引拦下。不翻译就是 500，翻译成 409 才是对的。
-5. **不是所有数据库错误都能翻译**。R2DBC 会把唯一约束翻成 `R2dbcDataIntegrityViolationException`，
-   但未注册的 SQLState 仍会抛 `UncategorizedR2dbcException`，`@ExceptionHandler(DataIntegrityViolationException.class)` 接不到。
-   所以长度/格式校验必须在领域层做完，不能指望异常处理器兜住。
+4. **`DataIntegrityViolationException` 要拆成两种，不能一律 409**。`PUT` 把 email 改成别人占用的值时，
+   服务层的"新 email 是否存在"预检查不到（它查的是别人的行，改的是自己的行），最终由唯一索引拦下——
+   这是 409。但**字段超长**也抛同一个异常家族：31 个字符的姓名（DDL 是 `VARCHAR(30)`）原来回
+   `409「数据冲突，请检查唯一字段」`，提示直接把调用方引到"改邮箱"的错误方向。现在按异常类型拆开：
+   `DuplicateKeyException` → 409「email 已存在」，其它 `DataIntegrityViolationException` → 400
+   「字段值不合法：长度超出或违反约束」。
+5. **不是所有数据库错误都能翻译，而且两套驱动的分类不同**。唯一约束两边都能翻成 `DuplicateKeyException`；
+   但 `22001`（字符串超长）在 JDBC 侧是 `DataIntegrityViolationException`（我们回 409），
+   在 r2dbc-mysql 侧被 `ConnectionFactoryUtils` 翻成 `DataAccessResourceFailureException`（回 500）。
+   同一个请求、同一张表、同一个约束，两个 profile 给两个状态码——这正是第 5 节说的"差异会落在具体位置上"。
+   修法不是给 handler 打补丁，而是把长度挡在请求体（`@Size(max = 30)`）与领域对象（`User` 构造器）里，
+   `ReactiveUserApiIT` 钉住"r2dbc 下超长也是 400，不是 500"。
 6. **响应式测试不能用 `@Transactional` 回滚**。信号是异步的，事务边界跟不上 `StepVerifier`；
    `R2dbcEngineIT` 用 `@BeforeEach` 删掉自己造的行（`id >= 1000`），只留种子 1~3，
    断言"总数"才是确定的。
@@ -217,26 +237,32 @@ R2DBC 驱动的列名大小写由数据库决定：MySQL 给的是小写（`id`�
     同一个 JVM 里多个测试上下文共用库名时才不会撞主键——IT 直接给每个上下文分一个 database，双保险。
 11. **MySQL 的 `getSchema()` 返回 null**，"库"在 catalog 里。任何按库枚举元数据的代码都要同时传 catalog 和 schema，
     否则会跨到同实例的其他库（这个坑在 `asura-shardingsphere` 已经踩过一次）。
+12. **`@Size` 的上限必须与 DDL 的列宽逐字对齐**。`name VARCHAR(30)` 配 `@Size(max = 30)`、
+    `email VARCHAR(120)` 配 `@Size(max = 120)` 加 `User` 构造器里同一组判断。少一处，超长就落到库里，
+    而库里怎么翻异常取决于驱动（见第 5 条）。判据不是"加了校验"，是"31 字符的姓名在四个 profile 下都是 400"。
+13. **Jackson 默认会把 `30.9` 静默截成 `30` 交给 `@Min/@Max`**。`age` 是 `Integer`，浮点输入在反序列化阶段就被
+    截断，校验注解轮不到，客户端也拿不到错误——数据库里就多了一个 30 岁的人。关掉
+    `spring.jackson.deserialization.accept-float-as-int` 后，`{"age":30.9}` 是 400，且 body 里带 `age` 字段名。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（79 条，不启 Spring、不连库）
+# 单元测试（92 条，不启 Spring、不连库）
 mvn -B -pl asura-database-samples -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 #   领域/异常/请求体 8；两个 Service 18；两个 Controller 14；四个仓储 25；配置/启动类 4
 #   仓储用 mock（JdbcClient / JpaRepository / DatabaseClient 链）和 jOOQ 自带 MockConnection，
 #   钉住"发了什么 SQL、按什么参数、怎么映射回来"，不靠真库
 
-# 集成测试（27 条，真起 Spring、真连 Testcontainers 的 mysql:8.4、真发 HTTP）
+# 集成测试（44 条，真起 Spring、真连 Testcontainers 的 mysql:8.4、真发 HTTP）
 mvn -B -pl asura-database-samples -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 #   JdbcEngineIT 5 / JpaEngineIT 5 / JooqEngineIT 5  （继承 AbstractUserRepositoryIT 的 5 条）
-#   R2dbcEngineIT 5 / UserApiIT 7
+#   R2dbcEngineIT 5 / UserApiIT 16 / ReactiveUserApiIT 8
 ```
 
-**79 单元 + 27 集成全绿，行覆盖 246/246 = 100%。**
+**92 单元 + 44 集成全绿，行 299/299、分支 73/73、方法 115/115、类 21/21，全部 100%。**
 
 容器是 JVM 级单例（`AbstractDatabaseIT`）：`mysql:8.4` + root + `MYSQL_ROOT_HOST=%` +
-`--innodb-use-native-aio=0`，启动后统一建 `it_jdbc` / `it_jpa` / `it_jooq` / `it_r2dbc` / `it_api` 五个库。
+`--innodb-use-native-aio=0`，启动后统一建 `it_jdbc` / `it_jpa` / `it_jooq` / `it_r2dbc` / `it_r2dbc_api` / `it_api` 六个库。
 **跑完必须销毁测试容器**（只清 Testcontainers 标签，别碰自己的库）：
 
 ```bash
@@ -249,7 +275,9 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 - `R2dbcEngineIT` 用 `StepVerifier` 断言**信号序列**而不是 `block()` 后的值：
   404 必须是 `onError(ResourceNotFoundException)`，不能是先发空值再 complete——这两者在调用方是两种 bug。
 - `UserApiIT` 走 `RANDOM_PORT` + 手写 `HttpApi`（`java.net.http`），断言状态码、`Location` 头、
-  `ProblemDetail` 里的字段级错误，以及"PUT 撞唯一索引返回 409 且原记录没被改掉"。
+  `ProblemDetail` 里的字段级错误、七个框架错误出口的中文文案，以及"PUT 撞唯一索引返回 409 且原记录没被改掉"。
+- `ReactiveUserApiIT` 是同一组请求打到 r2dbc profile 上的对照：**同一份请求体，两个 profile 必须给同一个状态码**。
+  它钉的三条是超长 400（不是 500）、浮点 400（不是静默截断）、重复 email 409。
 - 原模块的 `contextLoads` 空壳已删除：`*Test` 不允许启 Spring（TESTING.md 第 2 节），
   启动验证由 5 个 IT 覆盖，比"上下文能起来"有意义得多。
 

@@ -31,9 +31,21 @@ public class HttpApi {
     }
 
     public Response post(String path, String body) {
+        return post(path, body, "application/json");
+    }
+
+    /** 用别的 Content-Type 发 body：验证 415。 */
+    public Response post(String path, String body, String contentType) {
         return send(HttpRequest.newBuilder(URI.create(baseUrl + path))
-                .header("Content-Type", "application/json")
+                .header("Content-Type", contentType)
                 .POST(HttpRequest.BodyPublishers.ofString(body)));
+    }
+
+    /** 用别的 Accept 取资源：验证 406。 */
+    public Response get(String path, String accept) {
+        return send(HttpRequest.newBuilder(URI.create(baseUrl + path))
+                .header("Accept", accept)
+                .GET());
     }
 
     public Response put(String path, String body) {

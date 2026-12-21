@@ -54,6 +54,17 @@ class CreateUserRequestTest {
     }
 
     @Test
+    void rejectsTooLongNameAndEmail() {
+        assertThat(validator.validate(new CreateUserRequest("a".repeat(31), 30, "z@example.com")))
+                .extracting(v -> v.getPropertyPath().toString())
+                .containsExactly("name");
+
+        assertThat(validator.validate(new CreateUserRequest("张三", 30, "a".repeat(115) + "@e.com")))
+                .extracting(v -> v.getPropertyPath().toString())
+                .contains("email");
+    }
+
+    @Test
     void toCommandKeepsAllFields() {
         CreateUserRequest request = new CreateUserRequest("李四", 20, "l@example.com");
 

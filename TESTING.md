@@ -1527,7 +1527,8 @@
   安全链单独用 `@WebMvcTest` + 探针控制器测：`/api/**` 未认证是 401 + `WWW-Authenticate`、缺角色 403、
   非 API 路径 302 `/login`、`/error` 放行；`@WebMvcTest` 不带 `@EnableWebSecurity`，切片里要自己加一个
   `@TestConfiguration @EnableWebSecurity`，否则 `HttpSecurity` 没有 bean、上下文起不来。
-- `asura-database-samples`：已整改完成，79 条单元 + 5 个 IT 类 27 条（MySQL/Testcontainers），行覆盖 100%，可作为"同一套业务用例跑多种数据访问实现"的参考样例。
+- `asura-database-samples`：已整改完成（第六轮 4.6.123 修"同一请求两种状态码"），92 条单元 + 6 个 IT 类 44 条
+  （MySQL/Testcontainers），行 299/299、分支 73/73、方法 115/115、类 21/21 全 100%，可作为"同一套业务用例跑多种数据访问实现"的参考样例。
   它的手法是**用例只写一份**：`AbstractUserRepositoryIT` 放 5 条通用用例（种子可见 / 建读删 / 更新 / 重复 email 冲突 /
   不存在 404），`JdbcEngineIT`、`JpaEngineIT`、`JooqEngineIT` 只写 `@DynamicPropertySource` 指向 `it_jdbc` / `it_jpa` / `it_jooq` 独立库就继承下来，
   行为跑偏的那套实现会单独红。响应式单独一套：`R2dbcEngineIT` 用 `StepVerifier` 断言信号序列，
@@ -1536,6 +1537,11 @@
   否则 `expectNext(1L,2L,3L).verifyComplete()` 会被上一个用例的残留打破；
   **测试数据的长度要跟 DDL 对齐**，`it-<uuid>@example.com` 是 51 字符，`VARCHAR(50)` 上首跑就红 11 条，改列宽或缩短邮箱都行，
   但必须有一处明确约束。
+  第六轮补的第三条：**多实现模块的用例要"同一请求打两套实现"来对照**。`UserApiIT`（jdbc）与 `ReactiveUserApiIT`
+  （r2dbc）用同一组请求体，断言同一个状态码——31 字符的姓名在 JDBC 侧被翻成 `DataIntegrityViolationException`（409
+  「请检查唯一字段」）、在 r2dbc-mysql 侧被 `ConnectionFactoryUtils` 翻成 `DataAccessResourceFailureException`（500），
+  同一张表、同一个约束两个答案。修法是把长度挡进 `@Size` 与领域构造器，IT 钉住"两个 profile 都是 400"。
+  只写一套实现的行为测试，这种差异永远发现不了；而它恰好是"多实现"模块最该证明的东西。
 - **空壳测试已清零（`@SpringBootTest` + 空 `contextLoads`）**：全仓扫出 7 个，全部是脚手架生成的
   `Asura*ApplicationTests`，逐个核对后删除而非改写——所在模块都已有
   `@SpringBootTest(webEnvironment = RANDOM_PORT)` 的真 IT（`AsuraKnife4jIT`、`AsuraSkywalkingIT`、

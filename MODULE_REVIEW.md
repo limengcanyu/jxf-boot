@@ -6486,6 +6486,77 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.123 asura-database-samples：同一个超长姓名，jdbc 回 409、r2dbc 回 500（第六轮语义审计）
+
+**怎么发现的**：真机 8112 逐个 profile 打四套实现。业务侧全一致：`GET /api/engine` 报当前实现、
+种子三条可见、`POST` 201 + `Location`、重复 email 409、`PUT` 撞唯一索引 409 且原记录不变、`DELETE` 204。
+往下打错误路径与边界：
+
+```
+（四个 profile 都一样）
+GET  /api/nope            → 404 {"title":"Not Found","detail":"No static resource api/nope."}
+POST /api/users/1         → 405 {"title":"Method Not Allowed","detail":"Method 'POST' is not supported."}
+POST text/plain           → 415 英文原话
+Accept: application/xml   → 406 "Acceptable representations: [...]"
+GET  /api/users/abc       → 400 {"detail":"Failed to convert 'id' with value: 'abc'"}
+POST body `{bad`          → 400 {"detail":"Failed to read request"}
+业务 404/409              → {"title":"Not Found"} / {"title":"Conflict"}
+字段校验                  → {"title":"Bad Request","detail":"请求参数校验失败", ...}
+```
+
+真正的分叉在这里——同一个请求，两个 profile 两个答案：
+
+```
+POST {"name":"aaaa…(31 个)","age":30,"email":"l@example.com"}
+  jdbc   → 409 {"title":"Conflict","detail":"数据冲突，请检查唯一字段"}
+  r2dbc  → 500 {"title":"Internal Server Error","detail":"服务内部错误"}
+POST {"age":30.9}
+  四个 profile 都 → 201，库里是 age=30
+```
+
+表格 `sys_user.name` 是 `VARCHAR(30)`。31 个字符在 JDBC 侧抛 `DataIntegrityViolationException`
+（被 handler 一律当唯一冲突 → 409「请检查唯一字段」，提示把调用方引到"改邮箱"），
+在 r2dbc-mysql 侧被 `ConnectionFactoryUtils` 翻成 `DataAccessResourceFailureException`（→ 500）。
+同一个约束、同一张表，两个状态码，两个都不对。浮点那条更安静：Jackson 默认把 `30.9` 截成 `30`，
+`@Min/@Max` 轮不到，客户端拿到 201，库里多了一个 30 岁的人。
+
+**根因五条**
+1. `title` 取 `HttpStatus.getReasonPhrase()`，中文 detail 配英文 title。
+2. `handleExceptionInternal` / `handleHttpMessageNotReadable` 没覆写，框架 4xx 与坏 JSON 全英文原话。
+3. `DataIntegrityViolationException` 一律 409，且文案写死"请检查唯一字段"——把"值不合规"说成"资源已存在"。
+   责任方错了：唯一冲突换个值就行（409），超长要改数据本身（400）。
+4. **长度约束缺一层**：DDL 有 `VARCHAR(30)`，请求体和领域对象都没有上限，超长只能落到库里，
+   而"库里怎么翻异常"取决于驱动——这就是两个 profile 两个答案的来源。
+5. Jackson 的 `ACCEPT_FLOAT_AS_INT` 默认 true，浮点在反序列化阶段被截断，校验注解看不到原值。
+
+**改动（5 主代码 + 4 测试 + 3 文档）**
+- `web/ApiExceptionHandler`：title 中文映射；拆出 `handleDuplicateKey`（409「email 已存在」）与
+  `handleDataIntegrityViolation`（400「字段值不合法：长度超出或违反约束」）；覆写 `handleExceptionInternal`
+  与 `handleHttpMessageNotReadable`（类型不匹配报「参数 id 的值 [abc] 类型不合法」、404 补斜杠）；
+  `handleIllegalArgument` 空 message 回落。
+- `web/dto/CreateUserRequest`：`name` 加 `@Size(max = 30)`、`email` 加 `@Size(max = 120)`，与 DDL 列宽逐字对齐。
+- `domain/User`：构造器加姓名 `> 30` 的判断（四套实现共用同一道领域闸）。
+- `resources/application.yaml`：`spring.jackson.deserialization.accept-float-as-int: false`。
+- 测试：`ApiExceptionHandlerTest` 6→16（两条完整性分支、七个框架出口、类型不匹配、坏 JSON 有无字段路径、
+  列表下标）、`UserTest` 6→8（null 三连、超长姓名）、`CreateUserRequestTest` 4→5（超长 name/email）、
+  `R2dbcUserRepositoryTest#countReadsFirstColumnAsLong` 补执行映射 lambda、`UserApiIT` 7→16（超长 400、
+  浮点 400、框架出口中文、409 文案）、新增 `ReactiveUserApiIT` 8 条（同一组请求打 r2dbc：
+  超长 400 不是 500、浮点 400、重复 409、阻塞路径 404）。
+- 文档：`asura-database-samples/README.md`（错误出口实测段、坑 4/5 重写、新增坑 12/13、测试口径 92/44）、
+  `MODULE_REVIEW.md`、`TESTING.md`；`scripts/framework-titles-baseline.txt` 删本模块（剩 3 家）。
+
+**口径**：单元 79→**92**、集成 27→**44**（新增一个库 `it_r2dbc_api` 与一个上下文），
+行 **299/299**、分支 **73/73**、方法 115/115、类 21/21，全部 100%。
+IT 跑在 Testcontainers `mysql:8.4` 上，跑完按 `label=org.testcontainers=true` 清容器（本次清 4+2 个），
+本机 `asura-mysql` 未动。
+
+**判定标准补充**：**多实现模块的判据是"同一请求、同一答案"，不是"每套都能跑"**。
+这个模块的 README 第一句就是"四种写法到底差在哪、又会在哪里不一致"，但在此之前四套的一致性只在
+happy path 与"重复 email"上被验证过；一碰到超长字段，两套实现给出 409 与 500 两个答案。
+所以多实现/多驱动的模块，验收要成对地打：同一组请求体分别打每套实现，比较状态码与 body 形状；
+差异不是"实现有 bug"，而是"约束缺了一层"——把约束补在请求体与领域对象上，差异自然消失，
+数据库层的差异才轮不到暴露。凡是"库里怎么翻异常"取决于驱动的地方，都不能当作契约的一部分。
+
 ### 4.6.122 asura-batch：409 把 Spring Batch 的英文原话和内部参数对象一起漏给客户端（第六轮语义审计）
 
 **怎么发现的**：真机 8071（真实 MySQL，库 `asura_batch` 自动建）先按 README 走业务：三个 job 列表、
@@ -6544,6 +6615,8 @@ IT 用 Testcontainers MySQL 8.4，跑完按 `label=org.testcontainers=true` 清�
 等于把"调用方可以纠正"的话说成了"看不懂的英文报错"。所以凡是 catch 住框架异常再包一层业务异常的地方，
 都要检查 `detail` 里有没有：①框架英文原话 ②内部对象的 `toString`（`JobParameter{...}` 这类）
 ③调用方看不懂的术语。三条占一条，就是把内部实现漏到了 API 契约上。
+
+### 4.6.121 asura-async：503 说"稍后重试"却不说多久，失败记录器自己会 OOM（第六轮语义审计）
 
 **怎么发现的**：真机 8101 先按 README 走了一遍：三下游并行 120ms（60/90/120 取最大）、租户头透传到
 每个 worker、审计 202、缺 `reason` 400 带 `errors`，全对。往下打错误路径与过载路径：
