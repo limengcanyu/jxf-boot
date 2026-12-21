@@ -6486,6 +6486,55 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.93 asura-pulsar：ProblemDetail 只盖了业务异常，坏 JSON 的 400 与框架 4xx 还是别的形状（第四轮语义审计）
+
+**怎么发现的**：baseline 里的下一家。这个模块比前面几家"看起来更对"——它已经用 RFC 9457 的
+`ProblemDetail`，注释还专门写了"客户端和网关已经认识 `status`/`title`/`detail`"。但实测一遍就裂开了：
+业务错是 `{title,detail,status}`，框架错是 Spring 默认的 `{timestamp,status,error,path}`，
+**连坏 JSON 的 400 都是后者**。同一个 400，两种结构。
+
+**改前实测（端口 8120，`PULSAR_LISTENER_ENABLED=false`，不需要 broker）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /api/stats` | 200 | 不变 |
+| 2 | `GET /api/nope` | 404 `{"timestamp":"…","status":404,"error":"Not Found","path":"/api/nope"}` | 404 `{"title":"资源不存在","detail":"资源不存在：/api/nope","status":404}` |
+| 3 | `GET /api/orders/NOPE-1` | 404 `{"title":"订单不存在","detail":"…"}` | 不变（业务异常本来就对） |
+| 4 | `DELETE /api/stats` | 405 `{"timestamp":"…","error":"Method Not Allowed",…}` | 405 `{"title":"请求方法不支持","detail":"请求方法不支持：DELETE，该路径支持：[GET]"}` |
+| 5 | `POST /api/orders` + `Content-Type: text/plain` | 415 `{"timestamp":"…","error":"Unsupported Media Type",…}` | 415 `{"title":"Content-Type 不支持","detail":"Content-Type 不支持：text/plain;charset=UTF-8，该路径支持：[application/json, application/*+json]"}` |
+| 6 | `GET /api/stats` + `Accept: text/plain` | 406 **空 body** | 406 `{"type":"about:blank","title":"无法满足 Accept","status":406,"detail":"Accept 无法满足：…"}` |
+| 7 | `POST /api/orders` + `{"orderId":` | 400 `{"timestamp":"…","error":"Bad Request","path":"/api/orders"}` | 400 `{"title":"请求体不合法","detail":"请求体缺失或不是合法的 JSON"}` |
+| 8 | `POST` + `{"orderId":"","sequence":1,…}` | 400 `{"title":"请求参数不合法","detail":"orderId 不能为空"}` | 不变（本来就对） |
+
+**三类缺陷**
+
+1. **同一个状态码两种形状**：400 既可能是 `{title,detail,status}`（校验失败），也可能是
+   `{timestamp,status,error,path}`（坏 JSON）。调用方按 400 写的分支要认两种结构。
+2. **框架 4xx 的标题是英文**：`Not Found` / `Method Not Allowed` / `Unsupported Media Type`，
+   与业务错的中文标题混在一起。`error` 这个键名在两套结构里都出现，语义却完全不同
+   （稳定机器码 vs 英文人话）——比"键名不一样"更容易踩。
+3. **406 是空 body**：错误响应自身也要协商，客户端只收 `text/plain` 时连错误都写不出去。
+
+**改动（1 主代码 + 2 测试 + 3 文档）**
+
+- `web/ApiExceptionHandler`：加 `@Order(HIGHEST_PRECEDENCE)`；新增
+  `NoResourceFoundException`（404，`getResourcePath()` 归一化前导斜杠）、
+  `HttpRequestMethodNotSupportedException`（405）、`HttpMediaTypeNotSupportedException`（415）、
+  `HttpMessageNotReadableException`（400「请求体不合法」）、
+  `HttpMediaTypeNotAcceptableException`（406，返回 `byte[]`，body 手写成 ProblemDetail 形状）。
+  原有 400/404/503 四条不动——它们本来就对。
+- `web/ApiExceptionHandlerTest` 5 → 10：新五条出口 + 三处边界（路径 null/空白、支持方法列表 null/空集）。
+- `web/OrderApiIT` 5 → 10：真 HTTP 层断四条框架错误的形状，每条都加 `$.error` 不存在
+  （防退回 Spring 默认体）；406 断 body 有内容。MockMvc 走的是同一套 `HandlerExceptionResolver`，
+  单测钉文案、IT 钉"这套 advice 真的被 Spring 选中"。
+- 单测 82 → 87，行 266/272（97.79%，剩下 6 行是 `main` 与 JaCoCo 对"抛异常的调用"的归因假象，README 有说明）；
+  `OrderApiIT` 10 条绿（`apachepulsar/pulsar:3.3.2` 容器，跑完已清）。
+- `scripts/error-envelope-baseline.txt` 删掉 `asura-pulsar`（棘轮剩 15 家）。
+
+**一条判定标准补充**：用 `ProblemDetail` 不等于"信封已经统一"。它只统一了**你自己抛的**那几类；
+框架异常走的是另一条路（`ProblemDetailsExceptionHandler` 或 Spring 默认 `DefaultHandlerExceptionResolver`）。
+判定方法很直接：`curl` 一个坏 JSON、一个不存在的路径、一个错动词，看 `title` 是不是中文、看有没有 `timestamp`。
+
 ### 4.6.92 asura-disruptor：只管了 429/400，"没拦 Exception"被当成"只管 400"（第四轮语义审计）
 
 **怎么发现的**：baseline 里的下一家。它的 `GlobalExceptionHandler` 注释写得很明确——"不拦 `Exception`，

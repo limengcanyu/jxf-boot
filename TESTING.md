@@ -199,8 +199,8 @@
   使用方自定义 Bean 时让位、非法配置启动失败并点名属性；`AcmeServiceTest` 的签名期望值由 Python `hmac` 独立算出。
   使用方侧 7 条 IT，`AcmeDisabledIT` 的关键用例是 `contextStartsWithoutAcmeServiceButKeepsProperties`
   （钉住"开关关掉应用仍能起来"）与 `signReturnsServiceUnavailable`（503 而非 500）。
-- `asura-pulsar`：已整改完成，82 条单元（行覆盖 240/246 = 97.56%，剩 2 行是 `main`、
-  4 行是 JaCoCo 对"抛异常的调用"的归因假象）+ 12 条 `*IT`，可作为"消息中间件 + Testcontainers"的参考样例。
+- `asura-pulsar`：已整改完成（第四轮补错误信封），87 条单元（行 266/272 = 97.79%，剩 2 行是 `main`、
+  4 行是 JaCoCo 对"抛异常的调用"的归因假象）+ 17 条 `*IT`，可作为"消息中间件 + Testcontainers"的参考样例。
   （`apachepulsar/pulsar:3.3.2` standalone，容器基类在 `asura-test` 的 `AbstractPulsarIntegrationTest`，
   镜像约 440MB、首次启动 30~60 秒，故容器是 JVM 级单例）。三个值得复用的手法：①**topic 名带随机后缀**
   （`@DynamicPropertySource` 注册 `asura.pulsar.order-topic`），本地反复跑不会读到上一次的位点；
