@@ -46,20 +46,28 @@ curl -s -X POST http://localhost:8170/api/java/execute/code \
 # {"code":200,"msg":"操作成功","data":{"success":true,"output":"HELLO-FROM-EXECUTOR\n","compileError":null,"elapsedMs":3181},...}
 ```
 
-失败各有各的返回，都带 `code` 与 `msg`。**HTTP 状态码与 body code 成对**，客户端可以先看状态码分流：
+失败各有各的返回，都带 `code` 与 `msg`。**HTTP 状态码与 body code 永远相等**，客户端只看状态码就够：
 
 | 场景 | HTTP / body code | msg |
 | --- | --- | --- |
 | 接口未开启 / 路径写错 | 404 / 404 | 接口不存在或未开启：/api/java/execute/code |
 | 缺 `javaCode` 参数 | 400 / 400 | 缺少必要参数：javaCode |
-| 方法写错（如 `PUT`） | 405 / 405 | 请求方法不支持，该接口支持：[POST] |
-| 上传接口未带 multipart | 400 / 400 | 上传请求不合法，需要 multipart/form-data：... |
+| 方法写错（如 `GET` 打 `/code`） | 405 / 405 | 请求方法不支持，该接口支持：[POST] |
+| 拿 JSON/文本打上传接口 | 415 / 415 | 该接口只接受 multipart/form-data（含 file 字段），收到的是：application/json |
+| 上传接口没带 `Content-Type` | 415 / 415 | 该接口只接受 multipart/form-data（含 file 字段），请求没有指定 Content-Type |
 | multipart 里没有 `file` | 400 / 400 | 缺少必要参数：file |
 | 上传超限 | 413 / 413 | 上传文件超过大小限制 |
-| 语法错误 | 200 / 400 | 源码未通过校验：语法错误：(line 1,col 64) ... |
-| 命中黑名单 | 200 / 400 | 源码未通过校验：禁止调用 System.exit（实际出现：System.exit） |
-| `javac` 编译失败 | 200 / 400 | 编译失败，`data.compileError` 里是 javac 原文 |
-| 超时 / 非零退出 | 200 / 400 | 执行超时（3 秒），子进程已被强制结束 |
+| `Accept` 只收 XML | 406 / 406 | Accept 无法满足：该路径只产出 [application/json, application/*+json] |
+| 源码为空 | 400 / 400 | Java 源码不能为空 |
+| 语法错误 | 400 / 400 | 源码未通过校验：语法错误：(line 1,col 64) ... |
+| 命中黑名单 | 400 / 400 | 源码未通过校验：禁止调用 System.exit（实际出现：System.exit） |
+| `javac` 编译失败 | 400 / 400 | 编译失败，`data.compileError` 里是 javac 原文 |
+| 超时 / 非零退出 | 400 / 400 | 执行超时（3 秒），子进程已被强制结束 |
+
+**错误体一定是 JSON，不管 `Accept` 写了什么。** 处理器与 controller 的错误分支都显式写
+`Content-Type: application/json`：不写的话错误响应自己要走一遍内容协商，实测 `Accept: application/xml`
+打 404/405 是 404/405 + **空 body**，`Accept: text/html` 打未知路径是 Boot 的 Whitelabel HTML 页。
+成功响应**不写** Content-Type——写了就等于无视 `Accept`，客户端要 XML 时连 406 都拿不到。
 
 ## 4. 类与约定
 
@@ -132,14 +140,14 @@ org.asura.code.executor
 ## 7. 测试
 
 ```bash
-# 纯单元：71 条（其中 JavaSourceRunnerTest 会起真子进程，类约 15 秒）
+# 纯单元：83 条（其中 JavaSourceRunnerTest 会起真子进程，类约 15 秒）
 mvn -B -pl asura-code-executor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：9 条，起真实 Web 服务（随机端口），不启任何容器
+# 集成：14 条，起真实 Web 服务（随机端口），不启任何容器
 mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单元 75 条 + 集成 9 条，行覆盖 **263/281 = 93.59%**、分支 94/106
+单元 83 条 + 集成 14 条，行覆盖 **297/315 = 94.29%**、分支 112/126
 （`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。未覆盖的行落在
 `JavaSourceRunner` 的中断/读流异常与 `toolPath` 的"javac 不可执行"分支——要构造只能改机器环境，
 硬 mock 反而会测成假绿。
@@ -152,13 +160,13 @@ mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTest
 | `util/SystemUtilsTest` | 5 | 进程 ID 与 RuntimeMXBean 一致、JVM 参数、JDK 环境探测、系统信息字段完整 |
 | `config/CodeExecutorPropertiesTest` | 5 | 显式值保留、三类兜底 |
 | `controller/JavaCodeExecuteControllerTest` | 13 | 文本/文件两条入口的全部早退分支：空白源码、UTF-8 字节数与字符数的差别、校验拦截、编译失败与运行失败的文案区分、上传的空/非 `.java`/超限/读流失败 |
-| `exception/GlobalExceptionHandlerTest` | 12 | 业务码与 HTTP 状态码成对；404 未开启（并补回前导斜杠）；缺参数 400、方法不支持 405、非 multipart 400、缺 part 400、超限 413；兜底只回 requestId 且不外泄异常消息 |
+| `exception/GlobalExceptionHandlerTest` | 19 | 业务码与 HTTP 状态码相等（含非法业务码按 500）；404 未开启（并补回前导斜杠）；缺参数 400、方法不支持 405、缺 part 400、超限 413；非 multipart → 415（有/无 `Content-Type` 两种文案）、真 multipart 解析失败 → 400 且不回显英文、`consumes` 不匹配 → 415、`Accept` 不满足 → 406；每条都断 `Content-Type` 是 JSON；兜底只回 requestId 且不外泄异常消息 |
 | `dto/ResponseModelTest` | 4 | `ResultDTO` 三个工厂、requestId 唯一、`BusinessException` 三种构造 |
 | `AsuraCodeExecutorApplicationTest` | 5 | 启动类注解、`main` 委托给 `SpringApplication.run`、就绪日志的开关两态与端口取值 |
 
 | 集成测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `ExecuteEndpointIT` | 7 | 真跑起来、语法错误、`System.exit` 被拦、超时后接口仍可用、空源码、上传 `.java`、拒非 `.java` |
+| `ExecuteEndpointIT` | 12 | 真跑起来、语法错误、`System.exit` 被拦、超时后接口仍可用、空源码（断 400 + body 400）、上传 `.java`、拒非 `.java`，**以及五条框架错误：JSON 打上传 → 415、未知路径 + `Accept: text/html` 仍是 JSON 404、方法错 + `Accept: application/xml` 仍有 body、缺参数 + `Accept: application/xml` 仍有 body、成功但 `Accept` 只收 XML → 406 且有 body** |
 | `ExecuteDisabledIT` | 2 | 默认关闭时 `/code` 返回 404、健康检查仍 UP |
 
 未覆盖的 18 行分三类，都是"要注入故障才能走"的防御分支：
@@ -182,7 +190,15 @@ mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTest
   **注意 `MaxUploadSizeExceededException` 是 `MultipartException` 的子类**，更具体的分支必须写在前面，否则 413 会被 400 顶掉。
 - **接口关掉后返回 500 而不是 404**：路径没有映射，Spring 抛 `NoResourceFoundException`，被兜底 `@ExceptionHandler(Exception.class)` 吞成 500。要单独接住它标 404——"未开启"不是服务器故障。
 - **兜底处理器回 `e.getMessage()`** 等于把类名、路径、SQL 送给外部。现在只回一个 `requestId`，堆栈留在日志。
-- **`IllegalArgumentException` 没标状态码**：body 里 `code=400`，HTTP 却是 200。现在 body code 与 HTTP 状态码成对出现。
+- **`IllegalArgumentException` 没标状态码**：body 里 `code=400`，HTTP 却是 200。
+- **"业务码自己带、HTTP 一律 200"这条约定只覆盖了一半路径**：同一个接口，缺 `javaCode` 是 HTTP 400（框架分支），
+  源码为空却是 HTTP 200 + body `code:400`（controller 早退）。前端按状态码分支会把失败当成功。
+  现在 controller 返回 `ResponseEntity`，`code` 直接当状态码用——一条规矩取代两套。
+- **错误体不显式指定 Content-Type 时会被 `Accept` 卡死**：`Accept: application/xml` 打 404/405 是**空 body**，
+  `Accept: text/html` 拿 Whitelabel HTML 页。错误分支写死 `application/json`；但**成功分支不能写**——
+  写了 Spring 就跳过内容协商，客户端要 XML 也拿不到 406，只会得到 200 + JSON。
+- **这个模块的信封自带 `timestamp` 字段**：写"错误响应里不该有 `timestamp`"这种通用断言会误判
+  （Boot 默认体也有 `timestamp`）。这里判"有没有 `requestId`、是不是 HTML 页"更准。
 - **只传文件名 `.java`**：`endsWith(".java")` 能过，切出来是空类名，接着会去创建 `.java` 文件。`resolveFromFileName` 现在拒掉空名。
 - **`source.length()` 比 `maxSourceBytes`**：一个是字符一个是字节，中文源码会被提前拒。现在统一按 UTF-8 字节数比。
 - **`spring-boot-configuration-processor` 必须写进 `annotationProcessorPaths`**：父 POM 已声明该列表（只含 lombok），一旦声明，classpath 上的 processor 就不再自动发现；而且子模块覆盖是整份覆盖，lombok 也得自己再写一遍，否则 `@Slf4j` 全部失效。

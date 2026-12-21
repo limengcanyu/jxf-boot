@@ -341,7 +341,13 @@
   长连接保持，测试里"连发两条只有一次 connect"就是这条规则的守卫；
   ⑤应用启动测试必须用 `.run("--netty.server.port=...")` 而不是 `.properties(...)`，
   后者优先级低于 `application.yml`，会静默回落 8023 撞上本机实例。
-- `asura-code-executor`：已整改完成（第二轮，1.4.0），**75 条单元**（行覆盖 263/281 = 93.59%、分支 94/106，剩下的是要注入故障才走得到的防御分支）+ `ExecuteEndpointIT`(7) + `ExecuteDisabledIT`(2) 集成。
+- `asura-code-executor`：已整改完成（第四轮，1.4.0），**83 条单元**（行覆盖 297/315 = 94.29%、分支 112/126，剩下的是要注入故障才走得到的防御分支）+ `ExecuteEndpointIT`(12) + `ExecuteDisabledIT`(2) 集成。
+  第四轮补的是**"HTTP 200 + body code 400"这类自相矛盾**：同一个接口，缺 `javaCode` 是 HTTP 400（框架分支），
+  源码为空却是 HTTP 200（controller 早退），前端按状态码分支会把失败当成功——现在 controller 返回
+  `ResponseEntity`，body 的 `code` 直接当状态码，一条规矩取代两套。同一轮还发现错误体没写
+  `Content-Type` 时会被 `Accept` 卡死（`Accept: application/xml` 打 404/405 是**空 body**、
+  `Accept: text/html` 是 Whitelabel HTML 页），于是错误分支写死 `application/json`、
+  **成功分支故意不写**（写了会跳过内容协商，客户端就永远拿不到 406）。第二轮：
   第二轮补的是**异常出口**：真端口实测缺 `javaCode`、`PUT`、非 multipart 打 `/upload`、multipart 没带 `file` 四种都是 `code=500`，现在分别落 400/405/400/400；
   坑在于 **`MaxUploadSizeExceededException` 继承 `MultipartException`**，413 的分支必须与 400 一起注册，否则上传超限会被报成「请求格式不对」。可作**必须真跑外部进程 + 开关关闭态**的参考样例：
   子进程那几条断言不能 mock——编译要真 `javac`、超时要真 `destroyForcibly`、截断要真过管道，mock 掉 `ProcessBuilder` 只能证明"调用了 start"；`Thread.currentThread().isAlive()` 和随后再打一次接口，才证明被杀的是子进程而不是 JVM。`ExecuteDisabledIT` 用默认配置断言`/code` 返回 **404**，这一条同时钉住了"开关真的生效"和"兜底异常处理器没把 `NoResourceFoundException` 吞成 500"——整改前这里正是 500。

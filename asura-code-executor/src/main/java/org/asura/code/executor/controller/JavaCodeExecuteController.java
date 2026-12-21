@@ -8,6 +8,9 @@ import org.asura.code.executor.dto.ExecuteResult;
 import org.asura.code.executor.dto.ResultDTO;
 import org.asura.code.executor.util.ClassNameResolver;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -53,32 +56,53 @@ public class JavaCodeExecuteController {
 
     /** 文本提交。 */
     @PostMapping("/code")
-    public ResultDTO<ExecuteResult> runByCode(
+    public ResponseEntity<ResultDTO<ExecuteResult>> runByCode(
             @RequestParam("javaCode") String javaCode,
             @RequestParam(value = "className", required = false) String className) {
-        return execute(javaCode, className, "文本提交");
+        return respond(execute(javaCode, className, "文本提交"));
     }
 
     /** 文件上传，只接受 .java。 */
     @PostMapping("/upload")
-    public ResultDTO<ExecuteResult> runByFile(@RequestParam("file") MultipartFile file) {
+    public ResponseEntity<ResultDTO<ExecuteResult>> runByFile(@RequestParam("file") MultipartFile file) {
         if (file.isEmpty()) {
-            return ResultDTO.of(400, "上传文件不能为空", null);
+            return respond(ResultDTO.of(400, "上传文件不能为空", null));
         }
         String originalFilename = file.getOriginalFilename();
         if (originalFilename == null || !originalFilename.endsWith(".java")) {
-            return ResultDTO.of(400, "仅支持 .java 文件", null);
+            return respond(ResultDTO.of(400, "仅支持 .java 文件", null));
         }
         if (file.getSize() > properties.maxSourceBytes()) {
-            return ResultDTO.of(400, "源码超过 " + properties.maxSourceBytes() + " 字节", null);
+            return respond(ResultDTO.of(400, "源码超过 " + properties.maxSourceBytes() + " 字节", null));
         }
         String source;
         try (InputStream in = file.getInputStream()) {
             source = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
-            return ResultDTO.of(400, "读取上传文件失败：" + e.getMessage(), null);
+            log.warn("读取上传文件失败：{}", e.getMessage());
+            return respond(ResultDTO.of(400, "读取上传文件失败，请重新上传", null));
         }
-        return execute(source, classNameResolver.resolveFromFileName(originalFilename), "文件上传");
+        return respond(execute(source, classNameResolver.resolveFromFileName(originalFilename), "文件上传"));
+    }
+
+    /**
+     * 业务码 → HTTP 状态码，两者必须一致。
+     *
+     * <p>整改前早退分支一律 HTTP 200 + body {@code code:400}：同一个接口，没传 {@code javaCode}
+     * 是 400、源码为空是 200——前端按 HTTP 分支会把失败当成功，按 body 分支又得给每个接口写两套。
+     *
+     * <p>错误响应额外写死 {@code application/json}：不写的话，{@code Accept: application/xml}
+     * 时错误体自己就发不出去（空 body）。成功响应**不写**——写了就等于无视 {@code Accept}，
+     * 客户端要 XML 也只能拿到 JSON，连 406 都不会有。
+     */
+    private static <T> ResponseEntity<ResultDTO<T>> respond(ResultDTO<T> body) {
+        HttpStatus status = HttpStatus.resolve(body.code());
+        HttpStatus resolved = status == null ? HttpStatus.INTERNAL_SERVER_ERROR : status;
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(resolved);
+        if (resolved.isError()) {
+            builder.contentType(MediaType.APPLICATION_JSON);
+        }
+        return builder.body(body);
     }
 
     private ResultDTO<ExecuteResult> execute(String source, String className, String channel) {

@@ -6486,6 +6486,61 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.98 asura-code-executor：同一个接口，缺参数是 400、源码为空是 200（第四轮语义审计）
+
+**怎么发现的**：按上一家（4.6.97）新增的判定标准，把同一个 4xx 分别带上不同 `Accept` 打一遍。
+这一次多打了一条"业务错"：`POST /code` 传空源码。
+
+**改前实测（端口 8170，`enabled=true`）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | 正常执行 | 200 `{"code":200,…,"requestId":…,"timestamp":…}` | 不变 |
+| 2 | 缺 `javaCode` | **400** `{"code":400,"msg":"缺少必要参数：javaCode"}` | 不变 |
+| 3 | `javaCode=` 空串 | **200** `{"code":400,"msg":"Java 源码不能为空"}` | **400** 同 body |
+| 4 | 命中黑名单（`Runtime.getRuntime`） | **200** `{"code":400,"msg":"源码未通过校验：…"}` | **400** |
+| 5 | 上传 `.txt` | **200** `{"code":400,"msg":"仅支持 .java 文件"}` | **400** |
+| 6 | `GET /api/java/nope` | 404 `{"code":404,…}` | 不变 |
+| 7 | 同上 + `Accept: text/html` | 404 **Whitelabel HTML 页** | 404 JSON |
+| 8 | `GET /code` + `Accept: application/xml` | 405 **空 body** | 405 JSON |
+| 9 | 缺参数 + `Accept: application/xml` | 400 **空 body** | 400 JSON |
+| 10 | `POST /upload` + `Content-Type: application/json` | 400 `{"code":400,"msg":"上传请求不合法，需要 multipart/form-data：Current request is not a multipart request"}` | 415 `…收到的是：application/json` |
+| 11 | 正常执行 + `Accept: application/xml` | 406 **空 body** | 406 `{"code":406,"msg":"Accept 无法满足：该路径只产出 [application/json, application/*+json]"}` |
+
+**三类缺陷**
+
+1. **HTTP 状态码与 body 的 `code` 各说各话**：框架分支（缺参数）是 400，controller 早退分支
+   （空源码、黑名单、非 `.java`）是 200。README 里写着"业务码自己带、HTTP 仍是 200"，可这半边
+   已经被异常处理器补出的 400/404/405 打破——同一个接口两套规矩，前端按状态码判断会把失败当成功。
+2. **错误体没显式 `Content-Type`**：`Accept: application/xml` 打 404/405/400 全是**空 body**，
+   `Accept: text/html` 是 Boot 的 Whitelabel HTML 页。与 4.6.97 同一种病，只是这里发生在 `ResultDTO` 上。
+3. **415 被当成 400，还把框架英文原文拼进 msg**（同 4.6.97 第 2 条）：`Current request is not a multipart request`。
+
+**改动（2 主代码 + 3 测试 + 3 文档）**
+
+- `exception/GlobalExceptionHandler`：全部处理器返回 `ResponseEntity<ResultDTO<Void>>`，
+  **HTTP 状态码 = body 的 `code`**（`statusOf(int)` 认不出的业务码按 500，不悄悄回 200），并显式
+  `application/json`；新增 406 与 415；`MultipartException` 按请求 `Content-Type` 分流 415/400 并去掉英文原文。
+- `controller/JavaCodeExecuteController`：两个接口返回 `ResponseEntity<ResultDTO<…>>`，新增
+  `respond(body)` 把 `code` 当状态码；**错误响应写死 JSON，成功响应故意不写**——写了 Spring 就跳过
+  内容协商，客户端要 XML 也拿不到 406（实测踩到：第一版对成功路径也写了 Content-Type，
+  `Accept: application/xml` 直接回 200 + JSON）。
+- `GlobalExceptionHandlerTest` 13 → 19、`JavaCodeExecuteControllerTest` 全部断言改成
+  "状态码 + body code"双断、`ExecuteEndpointIT` 7 → 12（五条框架错误 + 空源码断 400）。
+- 单测 75 → 83，行 **297/315 = 94.29%**、分支 112/126（未覆盖的 18 行仍是要注入故障才走得到的
+  `JavaSourceRunner` 防御分支）；`ExecuteEndpointIT` 12 + `ExecuteDisabledIT` 2 全绿。
+- 文档：README 错误表改写成"HTTP / body code"两列全相等 + 新增 415/406/空源码行、测试口径、四条坑；
+  `TESTING.md` 条目；`scripts/error-envelope-baseline.txt` 删掉 `asura-code-executor`（棘轮剩 10 家）。
+
+**踩到的坑（设计层面）**：`ResponseEntity` 上只要给了具体的 Content-Type，Spring 就**不再看 `Accept`**。
+所以"错误响应一律 JSON"和"成功响应尊重 `Accept` 并给 406"这两件事必须分开写：
+错误分支写死 JSON，成功分支不写。一件事想两头占，结果就是 406 分支永远走不到。
+
+**一条判定标准补充**：判"错误信封统一"还要加一条——**业务码必须等于 HTTP 状态码**。
+只查"框架 4xx 有没有被接住"会漏掉这种：handler 很完整，controller 的早退分支却回 200 + code 400。
+检查方法是拿每个接口的**每一条错误分支**各打一次，比 `status` 与 body 里的 `code`；
+不相等就说明客户端得同时看两处才知道成功与否。
+
 ### 4.6.97 asura-fastexcel：错误处理器接住了 4xx，但错误信封自己发不出去（第四轮语义审计）
 
 **怎么发现的**：baseline 里这家只差 415，看起来是"顺手补一条"的最小改动。真起端口按六条打了一遍
