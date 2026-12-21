@@ -36,11 +36,20 @@ public class OrderService {
     }
 
     public Order require(Long id) {
+        if (id == null || id <= 0) {
+            // order_id 是分表键：负数会被拼成 t_order_-1，报 "No sharding table route info" 变成 500。
+            // 路径参数写错属于客户端问题，400 才准确。
+            throw new IllegalArgumentException("订单 id 必须为正数，收到的是 " + id);
+        }
         return orderRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("订单不存在：" + id));
     }
 
     public List<Order> listByUser(Long userId) {
+        if (userId == null || userId <= 0) {
+            // 分库 profile 下 user_id 是分库键，负数会被拼成 ds_-1 → "No sharding database route info" → 500
+            throw new IllegalArgumentException("userId 必须为正数，它是分库键，收到的是 " + userId);
+        }
         return orderRepository.findByUserId(userId);
     }
 

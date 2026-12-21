@@ -1,7 +1,7 @@
 # 已知还没把框架 4xx（404/405/415）收进同一套信封的模块（存量清单，棘轮：修好一个删一行，只减不增）。
 # 判定逻辑与理由见 scripts/check-error-envelope.sh 顶部注释；由该脚本 --strict 校验。
 #
-# 棘轮起点是 2026-12 第四轮语义审计时的 20 家，现已修到 5 家（删一行就代表一家接进了同一套信封）。三类：
+# 棘轮起点是 2026-12 第四轮语义审计时的 20 家，现已修到 4 家（删一行就代表一家接进了同一套信封）。三类：
 #   1. 真的形状分裂（400 一套信封、404/405 另一套 ProblemDetail）——逐家按 4.6.87/4.6.88 的做法修；
 #   2. 只差 415（其余已齐）——顺手补，成本很低；
 #   3. 不承担信封职责的专用 advice（RateLimitExceptionHandler、ResilienceExceptionHandler、
@@ -9,4 +9,3 @@
 asura-custom-starter-test
 asura-guava
 asura-resilience
-asura-shardingsphere

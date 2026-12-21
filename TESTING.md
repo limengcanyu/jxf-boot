@@ -1374,7 +1374,13 @@
   两个库行数都不变——但这只说明"异常能回滚"，提交阶段的两库先后 commit 仍是风险，注释里写清楚了没开 XA。
   坑：`BlockAttackInnerInterceptor` 抛的是 `MybatisSystemException` 包着 `MybatisPlusException`，
   文案为 `Failed to process, Error SQL: ...`，断言别去匹配 `Prohibition`（第一版就是这么红的）。
-- `asura-shardingsphere`：已整改完成（第三轮，1.4.0-SNAPSHOT；第二轮语义审计后 165 条单元），165 条单元（行 542/542 = 100%，分支 136/136 = 100%，方法 236/236）+ 7 个 IT 类 27 条（MySQL 8.4 + Testcontainers），可作为"同一份代码跑多套分片规则"的参考样例。客户端错误（缺参数 / 坏 JSON / `PUT`）不许再变 500：`WebApiTest` 18 条 + `ApiExceptionHandlerTest` 10 条钉住；`/api/orders/page?size=99999` 现在是 400。
+- `asura-shardingsphere`：已整改完成（1.4.0-SNAPSHOT；第四轮语义审计后 **193 条单元 + 44 条 IT**），
+  193 条单元（行 638/638 = 100%，方法 247/247 = 100%，类 51/51，分支 193/208）+ 8 个 IT 类 44 条
+  （MySQL 8.4 + Testcontainers），可作为"同一份代码跑多套分片规则"的参考样例。客户端错误不许再变 500：
+  `WebApiTest` + `ApiExceptionHandlerTest` 26 条钉住（分片路由失败/分片表路由失败/数值越界、415/406、
+  绑定结果无字段错误、兜底不泄露消息）；`HttpEnvelopeIT` 16 条是信封的端到端口径
+  （`Accept: xml` 打成功路径得 406 信封、打错误路径仍得错误信封）；`/api/orders/page?size=99999` 是 400；
+  分库 profile 下 `userId=-1` 在服务层就被挡（`ShardingDatabaseRoutingIT`）而不是让它去拼 `ds_-1`。
   基线 120 条、行 476/499、分支 98/110、方法 222/227，缺口全在"必须连库"的地方：`PhysicalDataSourceRegistry.build`
   的成功路径、`initSchema` 的建表 / 回退 / 失败三条路、`listTables` 的 SQL 失败兜底、装配类两个 bean 方法。
   补测靠两个缝：`create(properties, poolFactory)`（生产传 `PhysicalDataSourceRegistry::build`）让单测塞 mock 池，

@@ -6486,6 +6486,80 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.105 asura-shardingsphere：五套规格都能跑，但"哪个 profile 说人话"没统一（第四轮语义审计）
+
+**怎么发现的**：基线只登记"缺 415"，于是按"同一接口的错误是不是同一种形状"逐类打。这家有五个 profile
+（只分表 / 只分库 / 分库分表 / 读写分离 / 字段加密），真机起 MySQL 8.4（3308）+ 应用 8111，
+分别用 `sharding-tables`、`sharding-databases`、`encrypt` 各跑一遍。三套 profile 的错误形状**互不一致**：
+
+```
+sharding-tables
+  GET /api/orders/999999        → 404 {"detail":"订单不存在：999999","title":"Not Found"}
+  GET /api/nope                 → 404 {"detail":"/api/nope","title":"资源不存在"}
+  PUT /api/orders               → 405 {"detail":"该路径支持：[GET, POST]"}
+  POST + Content-Type: text/plain → 415 落容器 /error，body 带整条堆栈
+  GET /api/orders/count + Accept: xml → 406 空 body
+  page?size=-1                  → 400 {"detail":"页码与每页条数都必须为正","title":"Bad Request"}
+  amount=999999999999.99        → 500 {"detail":"服务内部错误"}
+sharding-databases
+  GET /api/orders?userId=-1     → 500 {"detail":"服务内部错误"}   ← No sharding database route info
+encrypt
+  GET /api/customers?mobile=13900000000 → 404 {"title":"Not Found"}
+```
+
+**改前实测（MySQL 8.4 + 应用 8111；分库 profile 用 ds_0/ds_1 两个库）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `POST /api/orders` 正常 | 201（落 `t_order_x`，雪花 id） | 不变 |
+| 2 | `GET /api/orders/999999` | 404 `title:"Not Found"` | 404 `"资源不存在"` + `type`/`instance` |
+| 3 | `GET /api/nope` | 404 `detail:"/api/nope"`（只回路径） | 404 `"接口不存在"`、`detail:"接口不存在：GET /api/nope"` |
+| 4 | `PUT /api/orders` | 405 `detail:"该路径支持：[GET, POST]"`（集合 toString） | 405 `"该接口只支持 GET/POST，收到 PUT"` + `supported` |
+| 5 | `POST` + `text/plain` | **415 落 `/error`**：`{timestamp,status,error,trace:…Thread.run}` | 415 `"请求体类型不支持"` + `supported` |
+| 6 | `GET /api/orders/count` + `Accept: xml` | **406 空 body** | 406 `"无法产出客户端要求的格式"` + `producible` |
+| 7 | 缺 `userId` | 400（本来就对） | 400 `"缺少必要参数：userId（Long）"` |
+| 8 | `?userId=abc` | 400 `"userId 参数格式不对"` | 400 `"参数 userId 的值 abc 无法解析为 Long"` |
+| 9 | 坏 JSON `{"orderNo":}` | 400 `detail:"Unexpected character ('}' (code 125))…"` | 400 `"请求体不是合法 JSON，请检查引号、括号与逗号"` |
+| 10 | 校验失败（空单号/0/0） | 400 + `errors`（本来就对） | 不变，`errors` 按字段名排序 |
+| 11 | `page?size=-1` / `size=201` | 400 但 `title:"Bad Request"` | 400 `"请求参数不合法"` |
+| 12 | `amount=999999999999.99` | **500** `Out of range value for column 'amount'` | 400 `"amount 超出范围：最多 10 位整数 + 2 位小数"` |
+| 13 | 分库 profile `?userId=-1` | **500** `No sharding database route info` | 400 `"userId 必须为正数，它是分库键"` |
+| 14 | `GET /api/orders/-1` | 500（分表键拼成 `t_order_-1`） | 400 `"订单 id 必须为正数"` |
+| 15 | 已支付订单取消 | 500 `"服务内部错误"`（`IllegalStateException` 被兜底） | 409 `"已支付订单不能取消：SO-x"` |
+
+**根因四条**
+
+1. `handleApiException` 直接用 `status.getReasonPhrase()` 当标题：400 走 `IllegalArgumentException`（标题 `Bad Request`）、
+   404 走业务异常（`Not Found`），同一个接口三种语言风格；`ProblemDetail.forStatusAndDetail` 也不给 `type`。
+2. 415 / 406 / `NoHandlerFound` 没有出口，落到容器 `/error`（devtools 让 `include-stacktrace=always`，整条堆栈外泄）。
+3. **分片规则把"调用方传错"翻译成数据库异常**：分库键负数 → `No sharding database route info`，
+   金额超列 → `Out of range value`，都被 Spring 翻成 `DataIntegrityViolationException` → 500。
+4. 状态机冲突（已支付不能取消）用 `IllegalStateException` 表达，而兜底 handler 把它当未知故障 → 500。
+
+**改动（7 主代码 + 6 测试 + 4 文档）**
+
+- `web/ApiExceptionHandler`（重写）：出口全改 `ResponseEntity<ProblemDetail>`；`respond()` 写死
+  `application/problem+json`；`problem()` 显式 `type=about:blank` + `instance`；标题改 `TITLES` 表（全中文）；
+  新增 415（`supported`）/ 406（`producible`）/ `NoHandlerFound` / `DuplicateKey → 409` /
+  `DataIntegrityViolation → 400`（内层消息分"分片键没有落点"与"数值超出范围"）/ `RuntimeException` 兜底
+  （`ErrorResponse` 保留状态码、英文标题汉化、不吐原始 message）。请求体文案改三句人话，分类看整条异常链。
+- `domain/Order`：加 `AMOUNT_LIMIT`（10^10，对齐 `DECIMAL(12,2)`）；`cancel()` 改抛 `ConflictException`（409）。
+- `service/dto/CreateOrderCommand`：加紧凑构造器，校验单号、分库键为正、金额上限。
+- `service/OrderService`：`require`/`listByUser` 校验主键与分库键为正（进分片层之前就 400）。
+- `resources/application.yaml`：`server.error.include-stacktrace/include-message: never`（兜底）。
+- 测试：`ApiExceptionHandlerTest` 10→26；`WebApiTest` 的 500/类型错用例改断言；`OrderTest` 8→9；
+  `OrderServiceTest` 12→14；新增 `service/dto/CreateOrderCommandTest` 6 条；新增 `HttpEnvelopeIT` 16 条
+  （`sharding-tables` profile、真端口 + 裸 `HttpClient`，每条断言 problem+json + 中文标题 + `type`/`instance` +
+  body 无 `org.springframework`/`at java.base`/`"trace"`）；`ShardingDatabaseRoutingIT` 3→4（分库键负数在服务层被挡）。
+- 口径：193 条单元（行 638/638 = 100%，方法 247/247，类 51/51，分支 193/208）+ 44 条集成（8 个 IT 类、8 个 Spring 上下文）。
+
+**一条判定标准补充**：**"多 profile 的模块要把信封当契约，而不是当某个 profile 的附属品"**。
+这家五个 profile 共用同一个 advice，但错误形状取决于"这条路径经过哪一层"——415/406 在 MVC 层被拒，
+分片键错误在 ShardingSphere 层被拒，业务错误在自己的 service 层被拒。检查方法是**每个 profile 都把同一组请求打一遍**
+（尤其 415、`Accept: xml`、分片键负数），形状必须一致。另一个反向口径：**别给 `IllegalStateException`
+配全局 409**——框架自己抛的 `IllegalStateException` 会被误判成"状态冲突"，真 bug 从此看不见；
+状态机冲突要在领域对象里抛业务异常。
+
 ### 4.6.104 asura-mybatis-plus-sharding-jdbc：分片把它自己的"输入错"包成了"服务错"，坏数据还能把接口永久搞死（第四轮语义审计）
 
 **怎么发现的**：基线只登记"缺 415"，但这家 handler 已经有 `@Order`、400/404/405 也接住了，

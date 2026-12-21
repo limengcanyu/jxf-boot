@@ -168,7 +168,8 @@ class WebApiTest {
     void nonNumericPathIdBecomes400() throws Exception {
         mockMvc.perform(get("/api/orders/abc"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.detail").value("id 参数格式不对"));
+                .andExpect(jsonPath("$.title").value("参数类型不正确"))
+                .andExpect(jsonPath("$.detail").value("参数 id 的值 abc 无法解析为 Long"));
     }
 
     @Test
@@ -188,7 +189,9 @@ class WebApiTest {
 
         mockMvc.perform(get("/api/orders/count"))
                 .andExpect(status().isInternalServerError())
-                .andExpect(jsonPath("$.detail").value("服务内部错误"));
+                .andExpect(jsonPath("$.title").value("服务器内部错误"))
+                // 陌生异常的消息不对外，避免把 SQL / 类名泄露出去
+                .andExpect(jsonPath("$.detail").value("请稍后重试"));
     }
 
     @Test

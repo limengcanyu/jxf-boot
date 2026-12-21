@@ -219,28 +219,47 @@ Hikari 的 `jdbcUrl` 直接让 `StorageUnit` NPE。
     `size=99999` 就是"一次 HTTP 把全部行拉进内存"。上限（`MAX_PAGE_SIZE = 200`）放在 `OrderService.page`，
     在进仓储之前挡掉，SQL 根本不会发出去。
 
+15. **没被 advice 接住的 4xx 会落到容器 `/error`**。`POST /api/orders` 带 `Content-Type: text/plain`
+    改前不是 415 信封，而是 `{timestamp,status,error,trace:...}` 加一整条堆栈（devtools 把
+    `include-stacktrace` 设成 `always`）。现在补了 415 / 406 / `NoHandlerFound` 三个出口，
+    并在 `application.yaml` 钉死 `server.error.include-stacktrace/include-message: never`。
+16. **分片规则会把"调用方传错"变成数据库异常**。分库 profile 下 `userId=-1` 被拼成 `ds_-1`，
+    ShardingSphere 报 `No sharding database route info`，Spring 翻成 `DataIntegrityViolationException` → 500；
+    `amount` 超 `DECIMAL(12,2)` 则报 `Out of range value` → 500。两条都是调用方自己能改的输入 → 400。
+    现在分两层挡：`OrderService` 校验 `userId`/`id` 为正，`Order`/`CreateOrderCommand` 校验金额上限。
+17. **`ProblemDetail.forStatusAndDetail` 不给 `type`**，而直接返回 `ProblemDetail`（不写死 Content-Type）
+    时错误响应自己也要走内容协商：`Accept: application/xml` 拿到 406 + 空 body。现在出口统一
+    `ResponseEntity<ProblemDetail>` + `application/problem+json`，`type` 显式 `about:blank`、`instance` 回填路径。
+18. **状态机冲突要抛业务异常，不要抛 `IllegalStateException`**。`Order.cancel()` 对已支付订单原来抛
+    `IllegalStateException`，被 500 兜底成"服务内部错误"；现在抛 `ConflictException`（409）。
+    反过来说，**不要给 `IllegalStateException` 配全局 409 处理器**——框架自己抛的 `IllegalStateException`
+    会被误判成"状态冲突"，真 bug 就看不见了。
+
 ## 7. 测试
 
 ```bash
-# 单元测试（165 条，不启 Spring、不连库）
+# 单元测试（193 条，不启 Spring、不连库）
 #   领域/异常/转换器/仓储/服务/三个控制器 + ShardController / 配置 / 两个加密算法 / main
 mvn -B -pl asura-shardingsphere -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（27 条，起 Spring、真实分片、Testcontainers 的 mysql:8.4、真实 HTTP）
-#   ShardingTableRoutingIT 7 / ShardingDatabaseRoutingIT 3 / ShardingDatabaseTableRoutingIT 2
+# 集成测试（44 条，起 Spring、真实分片、Testcontainers 的 mysql:8.4、真实 HTTP）
+#   ShardingTableRoutingIT 7 / ShardingDatabaseRoutingIT 4 / ShardingDatabaseTableRoutingIT 2
 #   ReadWriteSplittingIT 3 / ReadWriteSplittingRoutingIT 1 / EncryptColumnIT 3 / OrderApiIT 8
+#   HttpEnvelopeIT 16
 mvn -B -pl asura-shardingsphere -am verify -Pintegration
 ```
 
-单测行覆盖 **542/542 = 100%**，分支 **136/136 = 100%**，方法 **236/236 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
-`WebApiTest` 18 条里新增四条"客户端错误不许 500"（缺 `userId`、坏 JSON、`PUT`），`ApiExceptionHandlerTest` 10 条
-逐条钉住各出口（含 `getResourcePath()` 不带前导斜杠、空白 cause、`ErrorResponseException` 透传）；
+单测行覆盖 **638/638 = 100%**，方法 **247/247 = 100%**，类 **51/51**，分支 **193/208**（`verify -Pcoverage`，排除 `*IT`）。
+`WebApiTest` 覆盖"客户端错误不许 500"（缺 `userId`、坏 JSON、`PUT`、类型错），`ApiExceptionHandlerTest` 26 条
+逐条钉住各出口（分片路由失败/分片表路由失败/数值越界、415/406、绑定结果无字段错误、兜底不泄露消息）；
+`HttpEnvelopeIT` 16 条是信封的端到端口径（真端口 + 裸 `HttpClient`，`Accept: xml` 打成功路径得 406 信封、
+打错误路径仍得错误信封）；
 `OrderServiceTest` 加两条分页上限用例（超限在进仓储之前就 400，边界 200 放行）。
 两处需要"不连库也能测"的地方靠注入：`PhysicalDataSourceRegistry.create(properties, poolFactory)` 让单测塞 mock 池，
 `ShardingDataSourceConfiguration.dataSource` 用 `mockStatic(YamlShardingSphereDataSourceFactory)` 断言规则里的
 `databaseName` 确实被配置值替换。
 
-同一个 JVM 里跑 7 个集成测试类，会起 7 个 Spring 上下文，各自用不同的 `database-name` 与不同的 MySQL 库名，
+同一个 JVM 里跑 8 个集成测试类，会起 8 个 Spring 上下文，各自用不同的 `database-name` 与不同的 MySQL 库名，
 互不干扰。行数断言一律用"前后差值"，因为它们共享同一个容器实例。
 
 容器是 JVM 级单例（`AbstractShardingSphereIT`）：`mysql:8.4` + root + `MYSQL_ROOT_HOST=%`

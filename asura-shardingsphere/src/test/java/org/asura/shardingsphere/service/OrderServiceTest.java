@@ -141,4 +141,29 @@ class OrderServiceTest {
     private static Order order(Long id, OrderStatus status) {
         return new Order(id, 1L, "SO-" + id, BigDecimal.ONE, status, LocalDateTime.of(2026, 1, 1, 0, 0));
     }
+
+    /**
+     * 分库 profile 下 user_id 是分库键：负数会被拼成 ds_-1，ShardingSphere 报
+     * "No sharding database route info" 并被翻成 DataIntegrityViolationException → 500。
+     * 这是调用方写错参数，必须在进分片层之前就回 400。
+     */
+    @Test
+    void listByUserRejectsNonPositiveShardKeyBeforeRouting() {
+        assertThatThrownBy(() -> orderService.listByUser(-1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("分库键");
+        assertThatThrownBy(() -> orderService.listByUser(0L))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> orderService.listByUser(null))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(orderRepository, never()).findByUserId(anyLong());
+    }
+
+    @Test
+    void requireRejectsNonPositiveIdBeforeRouting() {
+        assertThatThrownBy(() -> orderService.require(-1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("订单 id");
+        verify(orderRepository, never()).findById(anyLong());
+    }
 }
