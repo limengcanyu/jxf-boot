@@ -119,6 +119,9 @@ curl -s localhost:8103/api/events/stats
 1. **没有心跳，连接会被中间层掐掉**。Nginx `proxy_read_timeout` 默认 60 秒，连接空闲超过就断，
    而服务端还认为自己有几十个活跃连接。表现是"用户十分钟后收不到消息，刷新页面才好"。
    心跳间隔必须小于所有中间层的最小空闲超时。
+   另一半是**帧被攒住**：响应头缺 `Cache-Control: no-cache`、Nginx 默认 `proxy_buffering on`，
+   表现是"连上了却长时间没有任何事件，然后一次来一串"。建流时同时设
+   `Cache-Control: no-cache` 与 `X-Accel-Buffering: no` 就不用改 nginx.conf。
 2. **SSE 没有"连接是否还活着"的探针**，唯一可靠的信号是**写失败**。所以每处 `send()` 都要 catch
    `IOException` / `IllegalStateException` 并注销连接；漏掉就是死连接堆积 + 内存泄漏。
 3. **别为 SSE 自己建线程池**。`SseEmitter.send()` 只是写进容器的响应缓冲，在调用线程上做就够了。
@@ -191,11 +194,11 @@ data: {"requestedFrom":1,"oldestAvailable":11}
 ## 6. 测试
 
 ```bash
-mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 89 条单元
-mvn -B -pl asura-sse -am verify -Pintegration                                           # + 17 条集成（7 真流 + 10 HTTP）
+mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 90 条单元
+mvn -B -pl asura-sse -am verify -Pintegration                                           # + 18 条集成（8 真流 + 10 HTTP）
 ```
 
-行覆盖 **336/336 = 100%**，分支 **102/102 = 100%**，方法 **108/108**，类 **28/28**（`verify -Pcoverage`）。
+行覆盖 **338/338 = 100%**，分支 **102/102 = 100%**，方法 **108/108**，类 **28/28**（`verify -Pcoverage`）。
 本模块不需要 Docker：集成测试起真实 Tomcat、用 JDK `HttpClient` 读真流。
 
 单元：
@@ -210,7 +213,7 @@ mvn -B -pl asura-sse -am verify -Pintegration                                   
 | `SseHeartbeatTest` | 5 | 定时执行、异常不终止调度、`count()` 计数、`stop()` 后可重启容器、**间隔 ≤ 0 时只告警不调度（否则应用起不来）** |
 | `SsePropertiesTest` | 4 | 四个字段缺省兜底（5 分钟 / 15 秒 / 100 / `*`） |
 | `SseConfigTest` | 2 | `SseProperties` 绑定与 CORS 配置 |
-| `SseControllerTest` | 4 | 订阅、退订、断开的返回体 |
+| `SseControllerTest` | 5 | 订阅、退订、断开的返回体、**建流时设 `no-cache` + `X-Accel-Buffering: no`** |
 | `OrderControllerTest` | 3 | 查询、更新状态、404 |
 | `ApiExceptionHandlerTest` | 13 | 404 映射、校验失败 `errors` 结构、**框架 4xx 中文文案（路径/方法/内容类型/Accept/参数类型/缺参）**、**未登记异常走通用兜底且不外泄消息**、**路径前导斜杠不重复** |
 | `RequestValidationTest` | 2 | 缺字段、枚举写错的校验 |
@@ -221,7 +224,7 @@ mvn -B -pl asura-sse -am verify -Pintegration                                   
 
 集成（随机端口，不需要 Docker）：
 
-- `SseStreamIT`（6 条）：JDK `HttpClient` 读真流。`connected` 事件、业务推送带 id 与结构化 data、
+- `SseStreamIT`（8 条）：JDK `HttpClient` 读真流。`connected` 事件、业务推送带 id 与结构化 data、
   未订阅频道收不到、心跳按间隔到达、**`Last-Event-ID` 重连补发**、**缓冲溢出后重连先收 `replay-gap` 再收剩余**、**水位超前（重启/跨节点）同样收 `replay-gap`**。
 - `SseApiIT`（10 条）：统计、订单查询、404（订单/客户端）、`delivered=0` 时事件仍进缓冲、
   **框架 4xx 中文信封（404/405/415 走真 MockMvc）**、

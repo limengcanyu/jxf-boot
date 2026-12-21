@@ -5,8 +5,10 @@ import org.asura.webflux.service.ReadingStream;
 import org.asura.webflux.service.RoomCatalog;
 import org.asura.webflux.web.dto.SensorReadingResponse;
 import org.asura.webflux.web.dto.StreamStatsResponse;
+import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerSentEvent;
+import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -48,8 +50,10 @@ public class StreamController {
     @GetMapping(value = "/rooms/{roomId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ServerSentEvent<SensorReadingResponse>> stream(
             @PathVariable String roomId,
-            @RequestParam(required = false) Integer max) {
+            @RequestParam(required = false) Integer max,
+            ServerHttpResponse response) {
         catalog.require(roomId);
+        markAsUnbufferedStream(response);
         return stream.readings(roomId)
                 .take(resolveLimit(max))
                 .map(reading -> ServerSentEvent.builder(SensorReadingResponse.of(reading))
@@ -63,6 +67,24 @@ public class StreamController {
         return new StreamStatsResponse(stream.activeSubscribers(), stream.totalSubscriptions(),
                 stream.closedSubscriptions(), stream.droppedCount(), properties.bufferSize(),
                 stream.producerAlive(), stream.productionFailures(), stream.publishFailures());
+    }
+
+    /**
+     * 告诉链路上的每一跳"别缓存、别攒"。
+     *
+     * <p>改前实测的响应头只有 {@code Content-Type: text/event-stream;charset=UTF-8} 与
+     * {@code transfer-encoding: chunked}——{@code Cache-Control} 一个都没有。
+     * SSE 的帧很小（几十字节），任何一层愿意攒就直接卡住：</p>
+     * <ul>
+     *   <li>中间的缓存/企业代理会按默认策略缓存 200 响应，客户端拿到的是一份旧流；</li>
+     *   <li>Nginx 默认 {@code proxy_buffering on}，攒够 buffer 才往下发，
+     *       表现为"连上了、几十秒没有一条数据，然后一次来一串"；
+     *       响应头 {@code X-Accel-Buffering: no} 是它认的关闭开关（不必改 nginx.conf）。</li>
+     * </ul>
+     */
+    private static void markAsUnbufferedStream(ServerHttpResponse response) {
+        response.getHeaders().setCacheControl(CacheControl.noCache());
+        response.getHeaders().set("X-Accel-Buffering", "no");
     }
 
     /** 没传 → 默认条数；传了就必须是正整数；超过上限按上限截断。 */

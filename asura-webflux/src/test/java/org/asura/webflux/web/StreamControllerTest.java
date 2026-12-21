@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.codec.ServerSentEvent;
+import org.springframework.mock.http.server.reactive.MockServerHttpResponse;
 import reactor.core.publisher.Flux;
 import reactor.test.StepVerifier;
 
@@ -54,7 +55,7 @@ class StreamControllerTest {
     void buildsServerSentEvents() {
         when(stream.readings("nj-1")).thenReturn(Flux.just(new SensorReading("nj-1", 24.8, false, 1700000000000L)));
 
-        StepVerifier.create(controller.stream("nj-1", 5))
+        StepVerifier.create(controller.stream("nj-1", 5, new MockServerHttpResponse()))
                 .assertNext(event -> {
                     assertThat(event.id()).isEqualTo("1700000000000");
                     assertThat(event.event()).isEqualTo("reading");
@@ -67,7 +68,7 @@ class StreamControllerTest {
     @Test
     @DisplayName("不传 max 时取 defaultMaxEvents，而不是无限推")
     void appliesDefaultLimitWhenMaxAbsent() {
-        StepVerifier.create(controller.stream("nj-1", null))
+        StepVerifier.create(controller.stream("nj-1", null, new MockServerHttpResponse()))
                 .expectNextCount(10)
                 .verifyComplete();
     }
@@ -78,7 +79,7 @@ class StreamControllerTest {
         assertThatThrownBy(() -> controller.resolveLimit(0))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("正整数");
-        assertThatThrownBy(() -> controller.stream("nj-1", 0))
+        assertThatThrownBy(() -> controller.stream("nj-1", 0, new MockServerHttpResponse()))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
@@ -93,7 +94,7 @@ class StreamControllerTest {
     @Test
     @DisplayName("max 超过上限时截到 maxEventsLimit：否则一个参数就能让服务端一直推")
     void capsLimitAtConfiguredMaximum() {
-        StepVerifier.create(controller.stream("nj-1", 100_000))
+        StepVerifier.create(controller.stream("nj-1", 100_000, new MockServerHttpResponse()))
                 .expectNextCount(100)
                 .verifyComplete();
     }
@@ -101,7 +102,7 @@ class StreamControllerTest {
     @Test
     @DisplayName("max 在上限内时按客户端要的数量取")
     void honoursExplicitLimit() {
-        StepVerifier.create(controller.stream("nj-1", 3))
+        StepVerifier.create(controller.stream("nj-1", 3, new MockServerHttpResponse()))
                 .expectNextCount(3)
                 .verifyComplete();
     }
@@ -111,7 +112,7 @@ class StreamControllerTest {
     void rejectsUnknownRoomBeforeSubscribing() {
         when(catalog.require("xx-9")).thenThrow(new RoomNotFoundException("xx-9"));
 
-        assertThatThrownBy(() -> controller.stream("xx-9", 5)).isInstanceOf(RoomNotFoundException.class);
+        assertThatThrownBy(() -> controller.stream("xx-9", 5, new MockServerHttpResponse())).isInstanceOf(RoomNotFoundException.class);
         verify(stream, never()).readings("xx-9");
     }
 
@@ -142,5 +143,16 @@ class StreamControllerTest {
     private static Flux<SensorReading> readings(int count) {
         return Flux.range(0, count)
                 .map(index -> new SensorReading("nj-1", 20.0 + index % 10, false, index + 1L));
+    }
+
+    @Test
+    @DisplayName("SSE 响应头带 no-cache 与 X-Accel-Buffering: no（否则中间层会攒帧）")
+    void marksResponseAsUnbufferedStream() {
+        MockServerHttpResponse response = new MockServerHttpResponse();
+
+        controller.stream("nj-1", 3, response).subscribe();
+
+        assertThat(response.getHeaders().getCacheControl()).isEqualTo("no-cache");
+        assertThat(response.getHeaders().getFirst("X-Accel-Buffering")).isEqualTo("no");
     }
 }

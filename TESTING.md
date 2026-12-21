@@ -738,7 +738,7 @@
   完全没走过（把 `&&` 写成 `||` 照样"短密钥被拒"，感受不到区别），补了 24/32 字节密钥的加解密往返；
   另外补 `aes-key`/`order-no-prefix` 为 **null**（不是空白）、`maskIdCard(null)` 三条，
   以及启动类的 `@EnableConfigurationProperties` 存在性 + `main` 委托。
-- `asura-sse`：已整改完成（第四轮 1.3.0 + 第五轮 4.6.113），89 条单元（行覆盖 336/336 = 100%，分支 102/102 = 100%，方法 108/108、类 28/28）+ 17 条集成（无容器，随机端口 + JDK `HttpClient` 读真流）。第五轮补的是"框架 4xx 也走中文信封"：`ApiExceptionHandlerTest` 4→13 覆盖 `handleExceptionInternal` 六类分支与通用兜底，`SseApiIT` 9→10 用真 MockMvc 断言 404/405/415 三条中文。
+- `asura-sse`：已整改完成（第四轮 1.3.0 + 第五轮 4.6.113/4.6.115），90 条单元（行覆盖 338/338 = 100%，分支 102/102 = 100%，方法 108/108、类 28/28）+ 18 条集成（无容器，随机端口 + JDK `HttpClient` 读真流）。第五轮补的是"框架 4xx 也走中文信封"：`ApiExceptionHandlerTest` 4→13 覆盖 `handleExceptionInternal` 六类分支与通用兜底，`SseApiIT` 9→10 用真 MockMvc 断言 404/405/415 三条中文。
   本轮修两处语义缺陷：**推出去的只是事件、状态没落地**（`updatedAt` 每次查询现算 `Instant.now()`、`remark` 查不到 → 改存 `OrderState(status, remark, updatedAt)`，`computeIfPresent` 一并消掉检查与写入的窗口）、
   **客户端 `Last-Event-ID` 超前时静默不提示**（服务重启后序号归零 / 跨节点重连，`after(id)` 返回空、客户端以为没漏 → `EventReplayBuffer.isAhead` + 同一条 `replay-gap`）。
   第一轮补 `SseBroadcaster` 两个"出错才走"的分支（补发时通道已断返回 0；type 为 null/空白不写 `event:` 空行）；
@@ -1510,8 +1510,11 @@
   **验证命令是 `mvn -pl <module> verify -Pintegration`**，不要因为 `mvn test` 是绿的就以为改对了。
   口径已固化成 `scripts/check-empty-tests.sh --strict`（判据是"`@Test` 方法体里除注释外没有任何语句"，
   不看方法名），随 `verify` 自动执行；反向验证过：临时放回一个空 `contextLoads` 立刻红。
-- `asura-webflux`：已整改完成（四轮，第四轮补错误信封），可作为"响应式/背压"场景的参考样例。
-  111 条单元（行覆盖 272/272 = 100%，分支 110/112，方法 91/91）+ 20 条 `StreamApiIT`（无容器，真起 Netty + `RANDOM_PORT`）。
+- `asura-webflux`：已整改完成（四轮补错误信封 + 第五轮 4.6.115 补 SSE 响应头），可作为"响应式/背压"场景的参考样例。
+  98 条单元（行覆盖 276/276 = 100%，分支 112/112，方法 92/92）+ 21 条 `StreamApiIT`（无容器，真起 Netty + `RANDOM_PORT`）。
+  **SSE 的验收要连同响应头一起看**：只有 `Content-Type` 不够，`Cache-Control: no-cache` 与
+  `X-Accel-Buffering: no` 缺一个，中间缓存/Nginx 就敢把几十字节的帧攒成一批再发。
+  这和"心跳间隔 vs `proxy_read_timeout`"是一对：一个管"连接别断"，一个管"帧别攒"。
   **WebFlux 的框架 4xx 要逐类接**：`NoResourceFoundException`（路径只在消息里，没有 getter）、
   `MethodNotAllowedException` / `UnsupportedMediaTypeStatusException` / `NotAcceptableStatusException`
   都在 `org.springframework.web.server` 下，和 MVC 的同名状态不是同一批类；

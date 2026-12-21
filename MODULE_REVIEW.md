@@ -6486,6 +6486,48 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.115 asura-webflux：流推得对，但没告诉链路上任何一跳"别攒"（第五轮语义审计）
+
+**怎么发现的**：第五轮按 README 的 7 条 curl 打真机（8130，无外部依赖）。业务全对：
+列表/单机房/LIVE 与 DEGRADED 两条摘要/诊断线程名/SSE 帧/统计，`max` 的三条规则（缺省 10、
+`0` 与负数 400、超 100 截断）实测也都对，错误表 8 行同样对得上。顺手把响应头也打出来看：
+
+```
+GET /api/rooms/nj-1/stream?max=1
+HTTP/1.1 200 OK
+transfer-encoding: chunked
+Content-Type: text/event-stream;charset=UTF-8
+                                          ← 没有 Cache-Control，也没有 X-Accel-Buffering
+```
+
+**根因**：`StreamController` 只声明了 `produces = text/event-stream`，响应头全靠框架默认。
+Spring 会写 `Content-Type`，不会写"这个响应不能被缓存、不能被缓冲"——那要靠应用自己声明。
+SSE 的一帧只有几十字节，任何一层愿意攒就直接卡住：
+
+- 中间缓存/企业代理按默认策略缓存 200 响应，客户端拿到的是一份旧流；
+- Nginx 默认 `proxy_buffering on`，攒够 buffer 才下发，表现是"连上了、几十秒没有一条数据，然后一次来一串"。
+
+这和 README 第 6 节坑①（心跳 vs `proxy_read_timeout`）是一对：一个管"连接别被掐"，一个管"帧别被攒"。
+**同一个洞 `asura-sse` 也有**——`SseEmitter` 端点同样只有 `Content-Type: text/event-stream`。
+
+**改动（2 主代码 + 4 测试 + 3 文档）**
+- `asura-webflux/web/StreamController.java`：注入 `ServerHttpResponse`，`markAsUnbufferedStream(response)`
+  设 `Cache-Control: no-cache` + `X-Accel-Buffering: no`。
+- `asura-sse/web/SseController.java`：`connect` 增加 `HttpServletResponse` 参数，设同样的两个头。
+- 测试：`StreamControllerTest` 8→9、`SseControllerTest` 4→5、`StreamApiIT` 20→21、`SseStreamIT` 7→8，
+  四个都是"断言这两个头在"，其中两个走真 Netty / 真 Tomcat。
+  顺带把 `asura-webflux` 里 `parameterNameOf` 的两条 null 防御分支补上（`StreamControllerTest` 那轮遗留：
+  分支 110/112），方法参数名拿不到的退化路径现在也有用例。
+- `README`（两个模块的坑章节与测试口径）、`MODULE_REVIEW.md`、`TESTING.md`。
+
+**口径**：`asura-webflux` 单元 97→**98**、集成 20→**21**，行 **276/276 = 100%**，分支 **112/112 = 100%**；
+`asura-sse` 单元 89→**90**、集成 17→**18**，行 **338/338 = 100%**，分支 **102/102 = 100%**。
+两个模块都不需要 Docker。
+
+**判定标准补充**：**验收 SSE 端点要把响应头当成契约的一部分**。状态码 200 与 `event:` 帧都对，
+不代表客户端能及时收到——`Cache-Control` / `X-Accel-Buffering` 缺一个，故障就跑到部署层去了，
+而本地 `curl` 永远复现不了（直连没有中间层）。测试里断言这两个头，比在 nginx.conf 里写注释可靠。
+
 ### 4.6.114 asura-security：`ADMIN` 比 `admin` 多一个大写字母，管理员就把自己禁掉了（第五轮语义审计）
 
 **怎么发现的**：第五轮按 README 的 curl 逐条打真机（8104 + 真实 MySQL 8.4，`asura-mysql`）。

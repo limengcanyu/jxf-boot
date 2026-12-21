@@ -293,6 +293,25 @@ class ApiExceptionHandlerTest {
         assertThat(ApiExceptionHandler.parameterNameOf(null, null)).isEqualTo("未知参数");
     }
 
+    @Test
+    @DisplayName("拿不到方法参数名时不要拼出「null 的取值不合法」：退回异常里的名字，再退回未知参数")
+    void fallsBackWhenParameterNameIsUnavailable() throws NoSuchMethodException {
+        Method sample = Sample.class.getDeclaredMethod("stream", String.class, Integer.class);
+        // 模拟没开 -parameters 编译的类：MethodParameter 拿不到名字
+        MethodParameter nameless = new MethodParameter(sample, 1) {
+            @Override
+            public String getParameterName() {
+                return null;
+            }
+        };
+
+        assertThat(ApiExceptionHandler.parameterNameOf(nameless, null)).isEqualTo("未知参数");
+        assertThat(ApiExceptionHandler.parameterNameOf(null, new MethodArgumentTypeMismatchException(
+                "abc", Integer.class, null, null, null))).isEqualTo("未知参数");
+        assertThat(ApiExceptionHandler.parameterNameOf(nameless, new MethodArgumentTypeMismatchException(
+                "abc", Integer.class, "max", null, null))).isEqualTo("max");
+    }
+
     /** 只为拿 MethodParameter 而存在的假控制器方法。 */
     private static class Sample {
 

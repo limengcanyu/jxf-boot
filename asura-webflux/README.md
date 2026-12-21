@@ -206,6 +206,13 @@ Mono.fromCallable(() -> jdbcQuery())            // 懒执行
 **⑤ `default-max-events` 不只是体验问题。** 最初不设上限，`curl` 永远不返回、集成测试没法结束。
 设了之后又踩到"慢客户端测不出丢弃"——因为流在 10 条后就正常结束了，根本没积压。
 
+**⑦ SSE 响应头里没有 `Cache-Control`，中间层就敢把帧攒起来。** 改前实测只有
+`Content-Type: text/event-stream;charset=UTF-8` 与 `transfer-encoding: chunked`。
+SSE 的一帧只有几十字节：中间的缓存/企业代理会按默认策略缓存这个 200 响应，客户端拿到一份旧流；
+Nginx 默认 `proxy_buffering on`，攒够 buffer 才下发，表现是"连上了、几十秒没有一条数据，然后一次来一串"。
+两个头就够：`Cache-Control: no-cache` + `X-Accel-Buffering: no`（后者是 Nginx 认的开关，不必改 nginx.conf）。
+`asura-sse` 的 `SseEmitter` 端点同样漏了这两个头，一起补上。
+
 **⑥ `?max=abc` 回的是没有 `code` 的 ProblemDetail。** 参数类型不对抛 `ServerWebInputException`，
 WebFlux 默认按 RFC 9457 回 400，但 body 里只有 `type/title/status/detail`。本模块的错误体约定是
 "`status` 给人看、`code` 给程序分支"，少了 `code` 客户端就落到"未知错误"分支。
@@ -244,15 +251,14 @@ WebFlux 默认按 RFC 9457 回 400，但 body 里只有 `type/title/status/detai
 ## 7. 测试
 
 ```bash
-# 单元 111 条：不启 Spring、不连网络
+# 单元 98 条：不启 Spring、不连网络
 mvn -B -pl asura-webflux -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 20 条：真起 Netty（RANDOM_PORT），全部走真实 HTTP
+# 集成 21 条：真起 Netty（RANDOM_PORT），全部走真实 HTTP
 mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **272/272 = 100%**，分支 110/112（剩两个是「方法参数有名却拿不到名字」的 null 防御分支），
-方法 91/91，类 19/19（`verify -Pcoverage` 读
+行覆盖 **276/276 = 100%**，分支 **112/112 = 100%**，方法 92/92，类 19/19（`verify -Pcoverage` 读
 `target/site/jacoco/jacoco.xml`）。此前 `ReadingStream.publish` 的失败分支一直空着，
 这一轮证实它其实可达（见第 7 节末尾那条），顺手补成了 `publishFailures` 指标。
 
@@ -264,8 +270,8 @@ mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 | `service/DiagnosisServiceTest` | 4 | 阻塞调用跑在 `boundedElastic-*` 而不是 `reactor-http-nio-*`、耗时被 1000ms 截断、未知机房直接抛 |
 | `service/RoomCatalogTest` | 5 | 三个机房的配置、`find` 空结果、`require` 抛 `RoomNotFoundException`、`all()` 排序 |
 | `web/RoomControllerTest` | 8 | `degradedExpected` 由「机房下游耗时 vs 全局超时」算出、单机房详情、聚合结果与配置表名称合并、降级 source 不被改写成 LIVE、诊断映射、**超时超过 int 范围时不许溢出成负数** |
-| `web/StreamControllerTest` | 8 | SSE 帧带 `id`/`event`、不传 `max` 取默认 10、`max` 超限截到 100、正常 `max`、未知机房在订阅前拒掉、stats 计数、**`max=0` 与负数报错** |
-| `web/ApiExceptionHandlerTest` | 23 | 404 + `ROOM_NOT_FOUND`、400 + `INVALID_ARGUMENT`、两个码不同；**第四轮补**：404/405/415/406 各自的中文信封与 `code`、405 无支持列表、415 无内容类型、406 无产出类型、参数类型错（有/无方法参数）、普通 `TypeMismatchException`、请求体读不出来（`INVALID_BODY`）、`NumberFormatException` 有/无消息、原因链自引用、路径与参数名的三种回退 |
+| `web/StreamControllerTest` | 9 | SSE 帧带 `id`/`event`、不传 `max` 取默认 10、`max` 超限截到 100、正常 `max`、未知机房在订阅前拒掉、stats 计数、`max=0` 与负数报错、**响应头 `no-cache` + `X-Accel-Buffering: no`** |
+| `web/ApiExceptionHandlerTest` | 24 | 404 + `ROOM_NOT_FOUND`、400 + `INVALID_ARGUMENT`、两个码不同；**第四轮补**：404/405/415/406 各自的中文信封与 `code`、405 无支持列表、415 无内容类型、406 无产出类型、参数类型错（有/无方法参数）、普通 `TypeMismatchException`、请求体读不出来（`INVALID_BODY`）、`NumberFormatException` 有/无消息、原因链自引用、路径与参数名的三种回退（含「名字拿不到」的两层回退） |
 | `web/dto/ResponseMappingTest` | 4 | 四个 DTO 的 `of` 逐字段对应（每个字段值互不相同，错位立刻暴露） |
 | `config/WebfluxPropertiesTest` | 5 | 三个正数校验、`default-max-events` 非正、max-events 上下限关系、**超时上限（1 小时，正好等于要通过）** |
 | `domain/*Test` | 12 | 机房/采样/聚合结果三条记录的校验（含 `null` 与空白两条分支）与降级判定 |
@@ -273,7 +279,7 @@ mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 
 | 集成测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `StreamApiIT` | 20 | 真 HTTP 拉 SSE、默认与上限条数、未知机房 404、机房列表、LIVE 与 DEGRADED 两条摘要、诊断落在弹性线程、订阅计数归零、`?max=abc` 400 + `INVALID_ARGUMENT`、`?max=0` / `?max=-3` 400、`degradedExpected` 与 `source` 自洽、stats 的 `producerAlive`、actuator 不吐组件明细；**第四轮补**：未知路径 / 不支持的方法 / Accept 不满足 / `?max=abc` / `?max=0` 五条，每条都断言响应里没有 `timestamp`（即没落回默认错误体） |
+| `StreamApiIT` | 21 | 真 HTTP 拉 SSE、默认与上限条数、未知机房 404、机房列表、LIVE 与 DEGRADED 两条摘要、诊断落在弹性线程、订阅计数归零、`?max=abc` 400 + `INVALID_ARGUMENT`、`?max=0` / `?max=-3` 400、`degradedExpected` 与 `source` 自洽、stats 的 `producerAlive`、actuator 不吐组件明细；**第四轮补**：未知路径 / 不支持的方法 / Accept 不满足 / `?max=abc` / `?max=0` 五条，每条都断言响应里没有 `timestamp`（即没落回默认错误体）；**第五轮补**：SSE 响应头 `no-cache` + `X-Accel-Buffering: no` |
 
 三个值得复用的手法：
 

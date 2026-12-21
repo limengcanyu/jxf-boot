@@ -11,6 +11,7 @@ import org.asura.sse.web.dto.SseStatsView;
 import org.asura.sse.web.dto.SubscribeRequest;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -42,10 +43,22 @@ class SseControllerTest {
         SseEmitter emitter = new SseEmitter();
         when(broadcaster.connect("c1", "orders", 5L)).thenReturn(emitter);
 
-        SseEmitter returned = controller.connect("c1", "orders", 5L);
+        SseEmitter returned = controller.connect("c1", "orders", 5L, new MockHttpServletResponse());
 
         assertThat(returned).isSameAs(emitter);
         verify(broadcaster).connect("c1", "orders", 5L);
+    }
+
+    @Test
+    @DisplayName("建流时告诉链路上的缓存与 Nginx 不要攒：no-cache + X-Accel-Buffering: no")
+    void connectMarksResponseAsUnbufferedStream() {
+        when(broadcaster.connect("c1", "orders", null)).thenReturn(new SseEmitter());
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        controller.connect("c1", "orders", null, response);
+
+        assertThat(response.getHeader("Cache-Control")).isEqualTo("no-cache");
+        assertThat(response.getHeader("X-Accel-Buffering")).isEqualTo("no");
     }
 
     @Test

@@ -47,6 +47,22 @@ class StreamApiIT {
     }
 
     @Test
+    void streamResponseTellsCachesAndProxiesNotToBuffer() {
+        // 中间缓存会按默认策略缓存 200；Nginx 默认 proxy_buffering on 会攒够一批才下发。
+        // 这两个头是把"连上了却没有事件"挡在部署之前的地方。
+        var headers = client.get()
+                .uri("/api/rooms/nj-1/stream?max=1")
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .retrieve()
+                .toBodilessEntity()
+                .block(TIMEOUT)
+                .getHeaders();
+
+        assertThat(headers.getFirst("Cache-Control")).contains("no-cache");
+        assertThat(headers.getFirst("X-Accel-Buffering")).isEqualTo("no");
+    }
+
+    @Test
     void streamsRequestedNumberOfEvents() {
         List<SensorReadingResponse> events = client.get()
                 .uri("/api/rooms/nj-1/stream?max=3")
