@@ -2,6 +2,7 @@ package org.asura.caffeine;
 
 import org.asura.caffeine.config.CaffeineCacheConfig;
 import org.asura.caffeine.dto.UserDTO;
+import org.asura.caffeine.exception.ResourceNotFoundException;
 import org.asura.caffeine.repository.GoodsRepository;
 import org.asura.caffeine.repository.UserRepository;
 import org.asura.caffeine.service.BizDataService;
@@ -13,11 +14,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.cache.CacheManager;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 注解式缓存必须经过 Spring 代理才能生效，所以用容器测试验证：
  * {@code @Cacheable} 命中、{@code @CachePut} 覆盖、{@code @CacheEvict} 清除，
- * 以及 {@code unless} 真的拦住了空结果。
+ * 以及"查不到"这条路径既不写缓存、也不把 null 交给调用方（现在抛 404）。
  *
  * <p>用例之间共享同一个 Spring 上下文，缓存和 loadCount 都是全局状态，
  * 所以每条用例前都要清缓存 + 归零计数，否则断言成立与否取决于执行顺序。
@@ -69,24 +71,29 @@ class CacheAnnotationIT {
     }
 
     @Test
-    @DisplayName("@CacheEvict 删除后再次查询会重新回源，且查到的是 null")
+    @DisplayName("@CacheEvict 删除后再次查询会重新回源，并抛 404 异常")
     void cacheEvictForcesReload() {
         assertThat(bizDataService.getUserById(2L)).isNotNull();
         bizDataService.deleteUser(2L);
 
-        assertThat(bizDataService.getUserById(2L)).isNull();
+        assertThatThrownBy(() -> bizDataService.getUserById(2L))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessage("用户不存在：2");
         assertThat(userRepository.loadCount()).isEqualTo(2);
     }
 
     @Test
-    @DisplayName("查不到的 id 不会把 null 缓存起来，每次都回源")
+    @DisplayName("查不到的 id 每次回源并抛 404，缓存里绝不留下空值")
     void nullResultIsNotCached() {
-        assertThat(bizDataService.getUserById(404L)).isNull();
-        assertThat(bizDataService.getUserById(404L)).isNull();
+        assertThatThrownBy(() -> bizDataService.getUserById(404L))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> bizDataService.getUserById(404L))
+                .isInstanceOf(ResourceNotFoundException.class);
 
-        // unless = "#result == null" 没生效的话，第二次会命中"空值缓存"，计数停在 1。
-        // 后果是数据后来写进来了、接口还在返回 null，只能等过期。
+        // 空结果一旦被缓存，第二次就停在 1 次回源；这里是 2 次，说明异常路径没有写缓存
         assertThat(userRepository.loadCount()).isEqualTo(2);
+        assertThat(cacheManager.getCache(CaffeineCacheConfig.USER).get(404L))
+                .as("异常不能留下缓存条目").isNull();
     }
 
     @Test
@@ -94,10 +101,12 @@ class CacheAnnotationIT {
     void goodsCacheIsSeparate() {
         bizDataService.getGoodsById(100L);
         bizDataService.getGoodsById(100L);
-        bizDataService.getGoodsById(999L);
-        bizDataService.getGoodsById(999L);
+        assertThatThrownBy(() -> bizDataService.getGoodsById(999L))
+                .isInstanceOf(ResourceNotFoundException.class);
+        assertThatThrownBy(() -> bizDataService.getGoodsById(999L))
+                .isInstanceOf(ResourceNotFoundException.class);
 
-        // 100L 第二次命中缓存 → 1 次回源；999L 不存在且不缓存空值 → 2 次回源
+        // 100L 第二次命中缓存 → 1 次回源；999L 不存在且不缓存异常 → 2 次回源
         assertThat(goodsRepository.loadCount()).isEqualTo(3);
         assertThat(userRepository.loadCount()).as("商品访问不该打到用户库").isZero();
     }

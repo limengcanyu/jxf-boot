@@ -6486,6 +6486,52 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.78 asura-caffeine：缓存 key 里塞了别人的 id + 少传一个字段就 500（第三轮语义审计）
+
+**怎么发现的**：模块不需要外部中间件（Caffeine 是进程内缓存），直接 `java -jar` 起在 8178，
+按 README 的接口表逐条 curl，包括故意少传字段、塞空白字符串、把路径 id 和请求体 id 写成不同值。
+
+**改前实测（5 项）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `POST /api/users` 不带 `userId` | **500**（`@CachePut(key = "#user.userId")` 的 SpEL NPE） | 400 `userId: userId 不能为空` |
+| 2 | `POST /api/users` `{"userId":4,"userName":"  ","age":-5}` | **200**，脏数据写进 `userCache` | 400，且缓存里不留条目 |
+| 3 | `PUT /api/cache/users/1` 带 `{"userId":999,...}` | **204**，写出 `key=1 / value.userId=999`；随后 `GET /api/cache/users/1` 返回 999 的人 | 400 `路径 userId=1 与请求体 userId=999 不一致` |
+| 4 | `GET /api/users/9999` / `GET /api/goods/9999` | 404 但**空 body** | 404 + `{"error":"user-not-found",...}` |
+| 5 | 全部失败响应 | 两种形状：自定义 `{error, cache}` 与 Boot 默认 `{timestamp,status,error,path}` | 统一 `{error, status, details?}` |
+
+**根因**：三处都把"调用方传错"和"服务端出错"混在一起，外加 DTO 上没有约束、控制器上没有 `@Valid`：
+
+1. `@CachePut` 的 key 取自请求体，请求体没校验 → 缺字段是 NPE（500），脏字段是静默成功；
+2. 手动写缓存只用路径 `userId` 当 key，从不检查 value 里的 `userId` —— 这是最危险的一项，
+   缓存里出现"张三的 key、李四的 value"后，读接口会稳定返回别人的数据，从缓存本身看不出异常；
+3. `GlobalExceptionHandler` 只有一条出口（缓存名不存在），其余 4xx 全走 Boot 默认形状，
+   同一个接口的失败响应要前端解析两遍。
+
+**改动（4 主代码 + 2 测试 + pom + 3 文档）**
+
+- `dto/UserDTO`：加 `@NotNull @Positive userId`、`@NotBlank @Size(max=32) userName`、
+  `@Min(0) @Max(150) age`、`@Pattern(^1[3-9]\d{9}$) phone`。DTO 既是请求体也是缓存 value，
+  约束跟着 value 走，写缓存和读缓存是同一套口径。
+- `dto/ApiErrorResponse`（新增，替代 `CacheErrorResponse`）：`{error, status, details?}`。
+- `exception/ResourceNotFoundException`（新增）：带稳定 error 码的 404，替代各处的
+  `ResponseEntity.notFound().build()`。
+- `exception/GlobalExceptionHandler`：加 `@Order(HIGHEST_PRECEDENCE)`，扩到十条出口
+  （业务 404 ×2、校验 400、`IllegalArgumentException` 400、坏 JSON 400、类型不匹配 400、
+  缺查询参数 400、未知路径 404、方法不支持 405、`Exception` → 500 通用文案）。
+- `controller/BizDataController`：两个请求体加 `@Valid`；查询接口改为直接返回 DTO / 抛异常。
+- `service/BizDataServiceImpl`：查不到抛 `ResourceNotFoundException`（不再返回 `null`，
+  `@Cacheable` 去掉 `unless`——异常本来就不会写缓存）；`putManualCache` 校验路径与请求体 id 一致。
+- `pom.xml`：加 `spring-boot-starter-validation`（`asura-webmvc-deps` 不带它，
+  只写注解不引依赖时 `@Valid` 静默不生效）。
+- 测试：`BizDataControllerTest` 8 → 13，新增 `GlobalExceptionHandlerTest` 7 条；
+  `CacheAnnotationIT` 把"查到 null"改成"抛 404 且不写缓存"。单测 30 → 42，
+  行 186/186、分支 32/32、方法 71/71 全 100%，IT 5 条全绿。
+
+**给后续模块的口径**：只要某个接口的 key 一部分来自路径、一部分来自请求体，
+就必须显式比对两者——否则写入端能造出"张冠李戴"的条目，读端无法自证。
+
 ### 4.6.77 asura-ai：一个 RuntimeException 兜底把服务故障洗成 400（第三轮语义审计）
 
 **怎么发现的**：探针 MySQL（`mysql:8.4`，宿主 3312）起 `asura_ai` 库，应用以真端口 8132 起，
@@ -8197,7 +8243,7 @@ surefire 进程占着，直接跑不起来），README 29~66 行，测试 1~3 �
 
 | 模块 | 现状 | 下一步 |
 | --- | --- | --- |
-| `asura-caffeine` | 已完成，见 4.10 | — |
+| `asura-caffeine` | 已完成，见 4.10；第三轮语义审计见 4.6.78 | — |
 | `asura-disruptor` | 已完成，见 4.10 | — |
 | `asura-hutool` | 已完成，见 4.10 | — |
 | `asura-jackson` | 已完成，见 4.10 | — |

@@ -1,9 +1,12 @@
 package org.asura.caffeine.service;
 
+import java.util.Objects;
+
 import org.asura.caffeine.config.CaffeineCacheConfig;
 import org.asura.caffeine.dto.GoodsDTO;
 import org.asura.caffeine.dto.UserDTO;
 import org.asura.caffeine.exception.CacheNotConfiguredException;
+import org.asura.caffeine.exception.ResourceNotFoundException;
 import org.asura.caffeine.repository.GoodsRepository;
 import org.asura.caffeine.repository.UserRepository;
 import org.springframework.cache.Cache;
@@ -37,10 +40,21 @@ public class BizDataServiceImpl implements BizDataService {
         this.goodsRepository = goodsRepository;
     }
 
+    /**
+     * 查不到直接抛 404。
+     *
+     * <p>不用 {@code @Cacheable(unless = "#result == null")} 来兜"查不到"：
+     * 返回 null 的写法要求调用方每次都记得判空，漏一处就是空 body + 200；
+     * 抛异常则只有一条出口，缓存也不会被写入（异常不产生 result）。
+     */
     @Override
-    @Cacheable(value = CaffeineCacheConfig.USER, key = "#userId", unless = "#result == null")
+    @Cacheable(value = CaffeineCacheConfig.USER, key = "#userId")
     public UserDTO getUserById(Long userId) {
-        return userRepository.findById(userId);
+        UserDTO user = userRepository.findById(userId);
+        if (user == null) {
+            throw new ResourceNotFoundException("user-not-found", "用户不存在：" + userId);
+        }
+        return user;
     }
 
     @Override
@@ -56,19 +70,36 @@ public class BizDataServiceImpl implements BizDataService {
     }
 
     @Override
-    @Cacheable(value = CaffeineCacheConfig.GOODS, key = "#goodsId", unless = "#result == null")
+    @Cacheable(value = CaffeineCacheConfig.GOODS, key = "#goodsId")
     public GoodsDTO getGoodsById(Long goodsId) {
-        return goodsRepository.findById(goodsId);
+        GoodsDTO goods = goodsRepository.findById(goodsId);
+        if (goods == null) {
+            throw new ResourceNotFoundException("goods-not-found", "商品不存在：" + goodsId);
+        }
+        return goods;
     }
 
+    /**
+     * 手动写缓存。key 用路径上的 {@code userId}，value 里也带 {@code userId}，
+     * 两者不一致时必须拒掉：否则缓存里会出现"key=1、value.userId=999"这种条目，
+     * 之后所有读 1 的调用都会拿到别人的数据，而且从缓存里看不出是谁写错了。
+     */
     @Override
     public void putManualCache(Long userId, UserDTO user) {
+        if (!Objects.equals(user.getUserId(), userId)) {
+            throw new IllegalArgumentException(
+                    "路径 userId=" + userId + " 与请求体 userId=" + user.getUserId() + " 不一致");
+        }
         cache(CaffeineCacheConfig.USER).put(userId, user);
     }
 
     @Override
     public UserDTO getManualCache(Long userId) {
-        return cache(CaffeineCacheConfig.USER).get(userId, UserDTO.class);
+        UserDTO cached = cache(CaffeineCacheConfig.USER).get(userId, UserDTO.class);
+        if (cached == null) {
+            throw new ResourceNotFoundException("cache-entry-not-found", "缓存未命中：userId=" + userId);
+        }
+        return cached;
     }
 
     @Override

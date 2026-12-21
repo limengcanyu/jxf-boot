@@ -857,7 +857,11 @@
   MockMvc 下必然 404，只能在 `RANDOM_PORT` 的 IT 里断言；`docHtmlResourcesReachable` 还会从
   `doc.html` 里正则抠出真实带 hash 的 `webjars/js/app.*.js` 再请求一次，
   用来区分"静态页在"和"静态页引用的资源也在"。
-- `asura-caffeine`：已整改完成，30 条纯单元（行覆盖 158/158 = 100%，分支 28/28）+ 5 条集成（无容器）。
+- `asura-caffeine`：已整改完成，42 条纯单元（行覆盖 186/186 = 100%，分支 32/32、方法 71/71）+ 5 条集成（无容器）。
+  第三轮语义审计补了 12 条：`BizDataControllerTest` 8 → 13（缺 `userId` 400 不是 500、脏字段被拒且不写缓存、
+  手动写缓存 key 与 body 不一致 400、坏 JSON/类型错 400、未知路径 404 与方法不支持 405 的统一形状），
+  并新增 `GlobalExceptionHandlerTest` 7 条逐条钉住每个出口。`CacheAnnotationIT` 由"返回 null"改为
+  "抛 404 且不写缓存"——`@Cacheable` 抛异常本来就不会产生缓存写入，"空值不缓存"从此是结构性的。
   测试类分布：`CaffeineCacheConfigTest`(4) + `UserRepositoryTest`(3) + `GoodsRepositoryTest`(2) +
   `UserCacheServiceTest`(6) + `CacheMonitorControllerTest`(4) + `BizDataControllerTest`(8) +
   `AsuraCaffeineApplicationTest`(3)，`CacheAnnotationIT`(5) 集成。

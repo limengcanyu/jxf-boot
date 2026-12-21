@@ -9,8 +9,9 @@ Caffeine 本身只有"一个 Map + 淘汰策略"。真正容易写错的是它�
 1. **所有缓存空间共用一套策略。** 直接 `new CaffeineCacheManager()` 就是这种效果，用户缓存和字典缓存被迫用同样的容量和过期时间。
 2. **注解式缓存悄悄不生效。** 同类内部方法互调不过代理，`@Cacheable` 在自调用里等于一句注释。
 3. **把 `null` 缓存起来。** 一次查不到就把空值钉在缓存里，等数据写进来了接口还返回 `null`，只能等过期。
+4. **失败响应有两种形状。** 自己写的 handler 回 `{error, cache}`，框架默认的 400/404/405 回 `{timestamp, status, error, path}`，前端要写两套解析。
 
-模块把这三件事都做成了可验证的形态：四个空间各自不同策略、注解只经代理调用、所有查询用 `unless = "#result == null"` 挡空值。
+模块把这几件事都做成了可验证的形态：四个空间各自不同策略、注解只经代理调用、查不到直接抛 404（异常不产生缓存写入）、所有失败响应统一成 `{error, status, details?}`。
 
 ## 2. 运行
 
@@ -26,11 +27,11 @@ java -jar asura-caffeine/target/asura-caffeine-1.4.0-SNAPSHOT.jar
 | 接口 | 说明 |
 | --- | --- |
 | `GET /api/users/{userId}` | 走 `@Cacheable(userCache)`，不存在返回 **404** |
-| `POST /api/users` | 走 `@CachePut(userCache)`，不存在则新建 |
+| `POST /api/users` | 走 `@CachePut(userCache)`，不存在则新建；请求体走 Bean Validation，缺 `userId`、空白名字、非法年龄都返回 **400** |
 | `DELETE /api/users/{userId}` | 走 `@CacheEvict(userCache)`，删库 + 清缓存 |
 | `GET /api/goods/{goodsId}` | 走 `@Cacheable(goodsCache)`，不存在返回 **404** |
-| `PUT /api/cache/users/{userId}` | 手动写缓存，204 |
-| `GET /api/cache/users/{userId}` | 手动读缓存，未命中 404 |
+| `PUT /api/cache/users/{userId}` | 手动写缓存，204；请求体里的 `userId` 与路径不一致返回 **400** |
+| `GET /api/cache/users/{userId}` | 手动读缓存，未命中 404（注意它与 `@Cacheable` 共用 `userCache`，查接口查过的 id 在这里会命中） |
 | `DELETE /api/cache/users/{userId}` | 手动清单个 key，204 |
 | `DELETE /api/cache/{cacheName}` | 清空整个空间；空间不存在返回 **404 + 结构化错误** |
 | `GET /api/monitor/caches` | 四个空间的命中率、请求数、驱逐数、估算大小 |
@@ -48,8 +49,27 @@ curl -s -w " [%{http_code}]\n" localhost:8178/api/users/9999
 
 # 缓存名写错也是 404，不是 500
 curl -s -w " [%{http_code}]\n" -X DELETE localhost:8178/api/cache/noSuchCache
-# {"error":"cache-not-configured","cache":"noSuchCache"} [404]
+# {"error":"cache-not-configured","status":404,"details":"未配置的缓存空间：noSuchCache"} [404]
+
+# 请求体缺 userId 是 400，不是 500（改前 @CachePut 的 SpEL 在这里 NPE）
+curl -s -w " [%{http_code}]\n" -X POST localhost:8178/api/users \
+  -H 'Content-Type: application/json' -d '{"userName":"没有ID"}'
+# {"error":"invalid-argument","status":400,"details":"userId: userId 不能为空"} [400]
 ```
+
+### 错误响应分档
+
+| 场景 | 状态码 | `error` |
+| --- | --- | --- |
+| 字段校验失败（`@Valid`） | 400 | `invalid-argument`（`details` 逐字段列出原因） |
+| 业务入参不一致（路径 `userId` ≠ 请求体 `userId`） | 400 | `invalid-argument` |
+| 请求体不是合法 JSON / 字段类型不符 | 400 | `malformed-json` |
+| 路径变量类型错（`/api/users/abc`） | 400 | `invalid-argument` |
+| 用户 / 商品 / 缓存条目不存在 | 404 | `user-not-found` / `goods-not-found` / `cache-entry-not-found` |
+| 缓存空间没配置 | 404 | `cache-not-configured` |
+| 路径不存在 | 404 | `not-found` |
+| 方法不支持 | 405 | `method-not-allowed` |
+| 其它任何异常 | 500 | `internal-error`（只回通用文案） |
 
 ## 4. 类与约定
 
@@ -59,9 +79,11 @@ org.asura.caffeine
 ├── config/CaffeineCacheConfig            逐个构建 CaffeineCache，四个必需空间缺失即启动失败
 ├── controller/BizDataController          注解式缓存 + 手动缓存两组接口
 ├── controller/CacheMonitorController     命中率等指标
-├── dto/UserDTO, GoodsDTO, CacheErrorResponse
-├── exception/CacheNotConfiguredException 缓存名不存在
-├── exception/GlobalExceptionHandler      只把这一个异常转成 404
+├── dto/UserDTO, GoodsDTO                 请求体兼缓存 value，校验约束直接写在 UserDTO 上
+├── dto/ApiErrorResponse                  统一错误体 {error, status, details?}
+├── exception/CacheNotConfiguredException 缓存名不存在（404）
+├── exception/ResourceNotFoundException   用户/商品/缓存条目不存在（404）
+├── exception/GlobalExceptionHandler      统一出口，十条 @ExceptionHandler
 ├── repository/UserRepository             模拟库，loadCount 用于验证"没打到库"
 ├── repository/GoodsRepository            同上，让商品缓存也有回源可观测
 ├── service/BizDataService(+Impl)         @Cacheable/@CachePut/@CacheEvict + 手动 cache 操作
@@ -71,9 +93,9 @@ org.asura.caffeine
 约定：
 
 - **四个空间名是常量**（`CaffeineCacheConfig.USER` 等），注解里不写字面量。改了 yaml 没改常量，启动就会报缺哪个。
-- **查询方法用 `null` 表示"查不到"**，controller 负责转 404。不用 `Optional` 是因为 `@Cacheable` 缓存 `Optional.empty()` 和缓存 `null` 是两种不同语义，容易混。
+- **"查不到"用异常表达，不用 `null`**。service 直接抛 `ResourceNotFoundException`，只有一条出口；返回 `null` 要求每个调用方都记得判空，漏一处就是空 body + 200。异常也不会产生 `@Cacheable` 的缓存写入，所以"空值不缓存"变成结构性的，而不是靠一句 `unless`。
 - **配置类不进组件扫描**：`CaffeineCacheProperties` 不标 `@Component`，由 `CaffeineCacheConfig` 上的 `@EnableConfigurationProperties` 显式引入。用 `@Component` 时"它是不是 bean"藏在包扫描路径里，换启动类就悄悄失效。
-- **`exception/` 只处理一类异常**，不拦 `Exception`。演示模块里 500 应该继续是 500。
+- **错误出口只有一个**：`GlobalExceptionHandler` 带 `@Order(HIGHEST_PRECEDENCE)`，所有失败响应都是 `{error, status, details?}`。兜底虽然接 `Exception`，但只回 `系统内部错误`，状态码仍是 500——不把内部细节透给调用方，也不假装成功。
 
 ## 5. 关键实现说明
 
@@ -81,7 +103,7 @@ org.asura.caffeine
 
 **启动时就校验四个必需空间。** 漏配一个的话，运行期第一次走到 `@Cacheable` 才抛 `NoSuchCacheException`，报错位置离原因很远。现在启动直接说"缺 dictCache"。
 
-**`null` 不缓存。** 仓储层查不到返回 `null`，`@Cacheable(unless = "#result == null")` 挡住它。否则一次查不到会把 key 缓存成空，数据后来写进去了接口还是 `null`。
+**查不到就抛，异常不进缓存。** 仓储层查不到返回 `null`，service 立刻转成 `ResourceNotFoundException`。`@Cacheable` 只在方法正常返回时写缓存，抛异常不写——所以既不会把空值钉在缓存里，也不会出现"数据后来写进去了接口还返回空"。
 
 **`CacheStats.hitRate()` 在零请求时返回 1.0。** 这不是"没有数据"，是"100% 命中"。监控直接乘 100 会显示完美的命中率，而实际一次请求都没有。`CacheMonitorController` 在 `requestCount == 0` 时显式返回 0。
 
@@ -106,7 +128,7 @@ org.asura.caffeine
 ## 7. 测试
 
 ```bash
-# 单元 30 条，秒级
+# 单元 42 条，秒级
 mvn -B -pl asura-caffeine -am test
 
 # 集成 5 条（注解式缓存必须走真代理）
@@ -120,12 +142,13 @@ mvn -B -pl asura-caffeine verify -Pintegration
 | `GoodsRepositoryTest` | 2 | 两个内置商品、未知 id 返回 `null`、回源计数与归零 |
 | `UserCacheServiceTest` | 6 | 二次命中、并发单飞（8 线程只回源 1 次）、驱逐后重载、`put` 直写不回源、`clear` 全清、回源被中断仍返回数据且归还中断标记 |
 | `CacheMonitorControllerTest` | 4 | 零请求 hitRate 是 0 不是 100、一问一中是 50%、四个空间都在、非 `CaffeineCache` 实现被跳过 |
-| `BizDataControllerTest` | 8 | 200/404 两种查询、手动缓存往返、清空已知/未知空间、`@CachePut` 建新用户、`DELETE` 返回 204 并清缓存条目 |
-| `CacheAnnotationIT` | 5 | `@Cacheable` 二次不打库、`@CachePut` 覆盖、`@CacheEvict` 重载、**空值不缓存**、商品走独立空间 |
+| `BizDataControllerTest` | 13 | 200/404 两种查询、手动缓存往返、清空已知/未知空间、`@CachePut` 建新用户、`DELETE` 返回 204 并清缓存条目；缺 `userId` 是 400 不是 500、空白名/越界年龄/非法手机号被拒且不写缓存、路径与请求体 `userId` 不一致是 400、坏 JSON 与路径变量类型错是 400、未知路径 404 与方法不支持 405 的形状 |
+| `GlobalExceptionHandlerTest` | 7 | 字段错误拼成 `字段: 原因`、只有全局错误时的兜底文案、类型不匹配带参数名、缺查询参数、未知路径不拼出双斜杠、405 不被 ServletException 父子关系抬成 500、兜底 500 只回通用文案 |
+| `CacheAnnotationIT` | 5 | `@Cacheable` 二次不打库、`@CachePut` 覆盖、`@CacheEvict` 后重载并抛 404、**查不到时不写缓存**、商品走独立空间 |
 
 `CacheAnnotationIT` 每条用例前都清缓存 + 归零计数 + 恢复被删的用户。共享同一个 Spring 上下文时，缓存和计数都是全局状态，不重置的话断言成立与否取决于执行顺序。
 
-行覆盖 158/158 = 100%，分支 28/28。补测时踩到的两个点：`CacheMonitorController` 的 `instanceof CaffeineCache` 假分支构造不出来，因为 `CaffeineCacheConfig` 只会产出 `CaffeineCache`——只能手工塞一个 `ConcurrentMapCache` 进 `SimpleCacheManager` 才走得到；回源被中断的用例不能"睡一会儿再 interrupt"（时机不可控），改成在子线程里先 `Thread.currentThread().interrupt()` 再调 `get`，`Thread.sleep` 一进就抛，`catch` 稳定命中。
+行覆盖 186/186 = 100%，分支 32/32，方法 71/71。补测时踩到的两个点：`CacheMonitorController` 的 `instanceof CaffeineCache` 假分支构造不出来，因为 `CaffeineCacheConfig` 只会产出 `CaffeineCache`——只能手工塞一个 `ConcurrentMapCache` 进 `SimpleCacheManager` 才走得到；回源被中断的用例不能"睡一会儿再 interrupt"（时机不可控），改成在子线程里先 `Thread.currentThread().interrupt()` 再调 `get`，`Thread.sleep` 一进就抛，`catch` 稳定命中。
 
 ## 8. 踩过的坑
 
@@ -137,6 +160,16 @@ mvn -B -pl asura-caffeine verify -Pintegration
 
 **`@CachePut` 不是"更新缓存里已有的值"。** 它无条件执行方法体，再把返回值写进缓存。所以 `updateUser` 内部还是得真的写库，否则缓存和库会分叉。
 
+**`@CachePut(key = "#user.userId")` 在 `userId` 为 null 时是 500。** SpEL 求值直接 NPE，穿透到全局兜底就是"服务端崩了"，而真正的原因是调用方少传了一个字段。入口加 `@Valid` + `@NotNull` 之后，它变成一条能说清原因的 400。
+
+**手动写缓存的 key 与 value 里带的 id 必须一致。** 改前 `PUT /api/cache/users/1` 带 `{"userId":999}` 会安静地写进 `key=1, value.userId=999`，之后所有读 1 的调用都拿到别人的数据，而且从缓存里看不出是谁写错了。现在不一致直接 400。
+
+**`@Valid` 才让约束注解生效。** 只给 DTO 标 `@NotBlank`/`@Min` 而控制器漏写 `@Valid`，是"看着有校验、实际不校验"的典型：空白名字、`age=-5` 照样 200 并写进缓存。
+
 **`spring-boot-starter-cache` 只是抽象层。** 没有 `caffeine` 依赖时，Boot 会自动退化到 `ConcurrentMapCacheManager`，缓存"能用"，但容量、过期、统计全都不生效——很容易误判成"配了没用"。
 
 **删资源文件后要 `clean`。** `target/classes` 里残留的旧 `application.yml` 会继续被加载，端口看起来"改了没生效"。
+
+**`Caffeine.stats()` 在没开 `recordStats` 时不会抛异常。** 它返回一份全零的统计，`policy().isRecordingStats()` 才是判断依据。所以"忘了开统计"的表现是监控里全是 0，而不是报错——别把它当成"缓存没工作"。
+
+**`NoResourceFoundException` 的构造器参数顺序是 `(HttpMethod, message, resourcePath)`**，第三个才是路径，且 `getResourcePath()` 返回值不带前导斜杠。按 `(method, path, message)` 传，单测会"绿"但其实什么都没断言到。
