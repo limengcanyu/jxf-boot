@@ -202,12 +202,19 @@
   一句 12 层的递归查询就能打穿，注册 `MaxQueryDepthInstrumentation(8)` 由 Boot 装到 `GraphQlSource` 上，
   静态检查在 DataFetcher 之前中止。踩坑：Boot 自己也会注册 `graphQlObservationInstrumentation`，
   测试里按类型注入单个 `Instrumentation` 会 `NoUniqueBeanDefinitionException`，要断言"集合中存在这一条"。
-- `asura-custom-starter` + `asura-custom-starter-test`：已整改完成，可作为"starter 与其使用方"成对写测试的参考样例。
+- `asura-custom-starter` + `asura-custom-starter-test`：已整改完成（使用方侧第四轮 4.6.108 补错误信封与单元测试），
+  可作为"starter 与其使用方"成对写测试的参考样例。
   starter 侧 14 条单元，其中 `AcmeAutoConfigurationTest` 用 `ApplicationContextRunner` 只建最小上下文
   （不启动应用、不绑端口），断言"条件成立时装了什么"——默认装配、`acme.enabled=false` 只关能力不动属性、
   使用方自定义 Bean 时让位、非法配置启动失败并点名属性；`AcmeServiceTest` 的签名期望值由 Python `hmac` 独立算出。
-  使用方侧 7 条 IT，`AcmeDisabledIT` 的关键用例是 `contextStartsWithoutAcmeServiceButKeepsProperties`
+  使用方侧 15 条单元 + 12 条 IT（行 74/77，漏的 3 行是启动类 `main`；方法 23/25、类 8/9、分支 21/29）。
+  `AcmeDisabledIT` 的关键用例是 `contextStartsWithoutAcmeServiceButKeepsProperties`
   （钉住"开关关掉应用仍能起来"）与 `signReturnsServiceUnavailable`（503 而非 500）。
+  第四轮补的两类断言：①`ApiExceptionHandlerTest` 直接调 `handleExceptionInternal` 造 404/405/415/406
+  与 `HttpMessageNotReadableException`（其他模块拿不到真 415，这里可以）——这个模块有带 `@RequestBody` 的 POST，
+  所以 `ErrorEnvelopeIT` 能走全链路把 415 和"报文不可读"真打出来；
+  ②每条信封断言都额外检查 `trace` 字段不存在，因为改前这五类请求全落容器 `/error`、body 里带整条堆栈
+  （而当时 7 条 IT 全绿——**只测 2xx 的 `@SpringBootTest` 证明不了"错的时候长什么样"**）。
 - `asura-pulsar`：已整改完成（第四轮补错误信封），87 条单元（行 266/272 = 97.79%，剩 2 行是 `main`、
   4 行是 JaCoCo 对"抛异常的调用"的归因假象）+ 17 条 `*IT`，可作为"消息中间件 + Testcontainers"的参考样例。
   （`apachepulsar/pulsar:3.3.2` standalone，容器基类在 `asura-test` 的 `AbstractPulsarIntegrationTest`，

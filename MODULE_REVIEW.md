@@ -6486,6 +6486,70 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.108 asura-custom-starter-test：示例应用是别人照着抄的模板，它带堆栈，抄出去的服务就都带堆栈（第四轮语义审计）
+
+**怎么发现的**：这是基线里最后一家。上一轮曾打算"给测试 starter 永久豁免"——理由是它叫 `-test`，
+不像生产模块。勘察把这个理由推翻了：它有自己的启动类、真 HTTP 端点、带 `@RequestBody` 的 `POST /api/acme/sign`，
+415 在真机上确实打得出来；而且它是 `asura-custom-starter` 的**使用方样例**，
+里面的错误处理写法就是使用者要照着抄的模板。于是照第四轮口径修，而不是豁免。
+
+真机 8092（`--server.port=8092`，`acme.enabled=true`），改前六类探测：
+
+```
+GET  /api/nope                                → 404 容器 /error：{"timestamp","status":404,"error":"Not Found","trace":"…NoResourceFoundException 整条堆栈…","message":"No static resource api/nope."}
+PUT  /api/acme/info                           → 405 Allow: GET，仍落 /error（body 空，Content-Type: application/json）
+POST /api/acme/sign  Content-Type: text/plain → 415 落 /error，带 HttpMediaTypeNotSupportedException 整条堆栈 + Caused by
+GET  /api/acme/info  Accept: application/xml    → 406 但 Content-Length: 0（空 body，只有 Accept 头）
+POST /api/acme/sign  {"payload":""}            → 400 problem+json，title 是英文 "Bad Request"，无 type/instance
+POST /api/acme/sign  {oops（非法 JSON）         → 400 落 /error，带 HttpMessageNotReadableException 整条堆栈 + Caused by StreamReadException
+```
+
+**根因四条**
+
+1. **advice 只写了三条业务分支，框架 4xx 全落容器 `/error`。** 于是同一个服务两种形状：业务 400 是 problem+json，
+   框架 404/405/415/400(报文不可读) 是 `{"timestamp","error","trace"}`。这个模块有真 POST 端点，
+   所以 415 和"报文不可读"不是理论缺口，是 curl 一行就能打出来的。
+2. **`ProblemDetail.forStatusAndDetail` 的 title 是英文 reason phrase。** 面向调用方的契约里出现 `"Bad Request"`，
+   等于把服务端内部枚举名泄漏进 API；而且 `type`/`instance` 都没填，网关无法按标准字段做归并与脱敏。
+3. **容器 `/error` 把异常 message 和整条堆栈回给了调用方。** 非法 JSON 那条的 `message` 里带着解析器原文与
+   `byte offset`，`trace` 里带着包名与类名——这是最容易被扫描器当信息泄漏记一笔的形态。
+4. **这个模块一条单元测试都没有。** 只有两个 `@SpringBootTest(RANDOM_PORT)` 的 IT，错误出口靠"没写测试"维持现状：
+   没人断言过 404 长什么样，所以它长什么样都算"没坏"。
+
+**改动（2 处主代码 + 3 处测试 + 4 处文档）**
+
+- `web/ApiExceptionHandler.java`：改为 `extends ResponseEntityExceptionHandler` + `@Order(HIGHEST_PRECEDENCE)`；
+  三条业务分支改返回 `ResponseEntity<ProblemDetail>`（`TITLES` 中文表、`type=about:blank`、`instance=请求 URI`、
+  显式 `Content-Type: application/problem+json`）；新增 `Exception` 兜底 500「服务内部错误」（只记日志不回 message）；
+  覆写 `handleExceptionInternal` 统一改写 404/405/415/406，并把 `HttpMessageNotReadableException` 的 detail
+  固定成「请求体不是合法 JSON，请检查字段名与引号」——解析器原文里有报文片段和偏移量。
+- `application.yml`：`server.error.include-message/include-stacktrace: never`（兜底，框架自身出口也不吐）。
+  注意是**并进已有的 `server:` 块**，另起一个 `server:` 键会让 SnakeYAML 因重复键直接启动失败。
+- 测试：新增 `ApiExceptionHandlerTest` 10（业务码保留、503、400、500 不吐 message、
+  读 `handleExceptionInternal` 的 404/405/415/406/报文不可读）、`AcmeControllerTest` 5
+  （生效配置、开关关掉走 503 而非 NPE、sign 成功与 payload 校验顺序、同源校验三条分支）、
+  `ErrorEnvelopeIT` 5（真端口裸 `HttpClient`：404/405 带 `Allow`/415/报文不可读/业务 400，逐条断言 `trace` 不存在）。
+- 文档：模块 `README`（错误信封一节、测试口径、两条新坑）、本节、`TESTING.md`、
+  `scripts/error-envelope-baseline.txt` 删本行 → **清单清零**（脚本头注释同步改成"已清零"）。
+
+**口径**：单元 0→**15**（这个模块此前没有单元测试）、IT 7→**12**；行 **74/77**（漏的 3 行是启动类 `main`）、
+方法 23/25、类 8/9、分支 21/29。改后实测（真端口 8092）：404 → `application/problem+json`
+`{"title":"资源不存在","type":"about:blank","instance":"/api/nope"}`，无 `trace`；405 保留 `Allow: GET`；
+415 → `{"title":"请求体类型不支持","detail":"请求体只接受 application/json/application/*+json，收到 text/plain"}`；
+非法 JSON → `{"title":"请求不合法","detail":"请求体不是合法 JSON，请检查字段名与引号"}`；
+空 payload → `{"title":"请求不合法","detail":"payload 不能为空","instance":"/api/acme/sign"}`。
+`check-error-envelope.sh` 扫 46 个 advice，**0 个缺口**，棘轮到底。
+
+**判定标准补充**：**"示例/测试模块"不是豁免理由，反而是更高标准。** 判断一个模块该不该修，看的不是它的
+artifactId 里有没有 `test`、`example`、`demo`，而是**它有没有对外的 HTTP 契约**：有端点、有 `@RequestBody`、
+有错误分支，就会被调用方观察到，也就必须和别的模块同形状。样例模块尤其如此——它的错误写法会被使用者复制，
+一处 `trace` 会变成十个服务的 `trace`。
+另一条：**"没有单元测试"本身就是一条缺陷记录，不是"覆盖率数字不好看"。** 本模块 7 条 IT 全绿却没人断言过
+404 的形状，所以 404 落容器 `/error` 带堆栈这件事能一直存在——`@SpringBootTest` 只证明"能起、能得到 200"，
+证明不了"错的时候长什么样"。审这类模块时，先看测试里有没有对非 2xx 的断言，没有就先补断言再改代码。
+第三条操作细节：**在 `application.yml` 里追加 `server.error.*` 时，先看文件里有没有 `server:` 块。**
+YAML 重复键不是"后者覆盖前者"，是本模块直接起不来。
+
 ### 4.6.107 asura-guava：同一个模块里，两条限流链路对"被拒"给出相反答案（第四轮语义审计）
 
 **怎么发现的**：基线里它和 `asura-resilience` 同属"只处理单一业务异常的专用 advice"。真机起 8188，
