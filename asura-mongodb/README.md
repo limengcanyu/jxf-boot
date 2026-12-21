@@ -47,10 +47,29 @@ mvn -pl asura-mongodb -am spring-boot:run
 | :--- | :--- | :--- |
 | 商品不存在（含转移的源/目标） | 404 | 商品不存在 |
 | 库存不足 | 409 | 库存不足 |
-| 并发改同一文档撞乐观锁 | 409 | 并发更新冲突 |
+| 并发改同一文档撞乐观锁 / 事务 WriteConflict | 409 | 并发更新冲突 |
 | 库存相加溢出 | 409 | 库存溢出 |
 | 参数不合法（价格 ≤ 0、数量 ≤ 0、名称为空、源=目标） | 400 | 参数不合法 |
-| 其他未知异常 | 500 | 服务内部错误（detail 固定「请稍后重试」，堆栈只进日志） |
+| 路径不存在 | 404 | 接口不存在 |
+| 方法写错（`PUT /mongo/products`） | 405 | 请求方法不支持（带 `supported`） |
+| `Content-Type` 不是 JSON | 415 | 请求体类型不支持（带 `supported`） |
+| `Accept` 只要 XML | 406 | 无法产出客户端要求的格式（带 `producible`） |
+| JSON 语法错 / 字段类型错（`"price":"abc"`） | 400 | 请求体无法解析 |
+| `?page=abc` | 400 | 参数类型不匹配 |
+| 缺必填参数（`transfer` 没给 `quantity`） | 400 | 缺少必需参数 |
+| 数据库连不上 | 503 | 数据库暂不可用 |
+| 其他未知异常 | 500 | 服务器内部错误（detail 固定「请稍后重试」，堆栈只进日志） |
+
+三条硬约定（改代码时别破）：
+
+1. **必写 `@Order(HIGHEST_PRECEDENCE)`**。Boot 自带的 `ProblemDetailsExceptionHandler` 也是个
+   `@ControllerAdvice`，并且声明了 `HttpMessageNotReadableException`；不写 `@Order` 时它是
+   `LOWEST_PRECEDENCE` 的对手，结果是坏 JSON 回外文 `"Failed to read request."`，中文提示永远跑不到。
+2. **错误响应必须显式写 `application/problem+json`**。不写的话错误体自己要再过一次内容协商，
+   `Accept: application/xml` 打 405/406 就是空 body。
+3. **`type` 要显式写 `about:blank`、`instance` 要指回请求路径**。`ProblemDetail.forStatusAndDetail`
+   造出来的 `type` 默认是 `null`；`spring.mvc.problemdetails.enabled: true` 只换容器不改内容，
+   框架原文仍是英文且不带 `instance`。
 
 ## 4. 关键设计说明
 
@@ -107,6 +126,13 @@ mvn -pl asura-mongodb -am spring-boot:run
 **乐观锁冲突是 409 而不是 500**。`@Version` 冲突在库存场景里是正常的并发结果（重读即可重试），
 映射成 500 会让上游熔断/告警；本模块返回 409 + 「请读取最新数据后重试」。
 
+**事务里的写冲突不是 `OptimisticLockingFailureException`，别只写那一个处理器**。
+12 并发打同一对商品，Spring 翻译出来的是 `DataIntegrityViolationException`，消息里带
+`error 112 (WriteConflict)` 与 `errorLabels:["TransientTransactionError"]`——Mongo 自己都说"可重试"，
+而 `OptimisticLockingFailureException` 的处理器从头到尾没被调用过，10 个请求回 500。
+现在按消息里的 `WriteConflict` / `TransientTransactionError` / `error 112` 判可重试 → 409；
+唯一键冲突之类也是 409，但文案不同（不引导无脑重试）。数据库连不上单独走 503。
+
 **`problemdetails.enabled` 与 `spring:` 块只能有一份**。`spring.mvc.problemdetails.enabled: true`
 是 `ProblemDetail` 被自动 `toProblemDetail()` 的前提；注意同一份 `application.yml` 里出现两个根级
 `spring:` 键时 YAML 后写的会整体覆盖前一个，`mongodb.uri` 会静默丢失（表现为连默认 27017 超时）。
@@ -124,7 +150,8 @@ mvn -pl asura-mongodb -am verify -Pintegration
 > 带 `-am` 会连 `asura-test` 自己的 `ContainerBaseStartupIT` 一起跑，它要 `rabbitmq:4-management`
 > 等镜像，本机没缓存（离线）时会卡 75 秒后失败，与本模块无关。
 
-53 条单元测试（行覆盖 152/152 = 100%，分支 36/36，方法 62/62，指令 653/653）：
+67 条单元测试（行覆盖 229/229 = 100%，方法 77/77，分支 63/74、指令 1002/1008——未覆盖的分支都是
+「框架给不出 supported 列表」这类防御性写法）：
 
 | 测试类 | 条数 | 钉住什么 |
 | :--- | ---: | :--- |
@@ -132,12 +159,12 @@ mvn -pl asura-mongodb -am verify -Pintegration
 | `ProductServiceTest` | 14 | 四个查询分支（含"只有 minPrice"）、`page/size` 夹取、`create` 拒空价/零价/负库存/**空名称**、`$avg` 的 Decimal128/Double/BigDecimal/`null` 四形态 |
 | `InventoryServiceTest` | 8 | 非法数量/源目标相同/源不存在/库存不足/相加溢出都在第一次写之前拦下；目标不存在时确认已扣减（靠事务回滚）；抛的是 404/409 的领域异常 |
 | `ProductControllerTest` | 12 | 路由与参数绑定；`minPrice=abc` 必须 400；创建回 201；库存不足 409 与参数错误 400 区分 |
-| `ApiExceptionHandlerTest` | 7 | 404/409/409/409/400/500 六条出口各一条，500 不漏异常原文，带 `ErrorResponse` 的异常保留自己的状态码 |
+| `ApiExceptionHandlerTest` | 21 | 信封三件套（problem+json/`about:blank`/`instance`）；业务 7 条（404/409 库存/409 乐观锁/409 WriteConflict/409 唯一键/503/409 溢出/400）；框架 10 条（404 路径、404 无处理器、405 带 `supported`、405 无列表、415、406、坏 JSON、字段类型错、`?page=abc`、缺参数）；兜底 2 条（保留 ErrorResponse 状态码并汉化标题、未知异常不漏原文） |
 | `Decimal128ConverterTest` | 4 | 金额往返不丢精度（`0.10` 不能变成 `0.100000000000000005`），标度保留 |
 | `MongoConfigTest` | 4 | 直接看 `MappingMongoConverter` 写出的 BSON：无 `_class`、价格是 Decimal128、`Instant` 落成 `Date`；读回无损 |
 | `AsuraMongodbApplicationTest` | 2 | `@EnableTransactionManagement` 没被删（删了 `@Transactional` 静默失效） |
 
-16 条集成测试，继承 `AbstractMongoIntegrationTest`（Testcontainers 起**单节点副本集**，
+28 条集成测试，继承 `AbstractMongoIntegrationTest`（Testcontainers 起**单节点副本集**，
 否则事务跑不了）：
 - `ProductRepositoryIT`：保存/查询、分页+价格过滤、只按最低价过滤、标签查询与分类计数
 - `ProductIndexIT`：**直接问库要索引列表**——`name` 单字段索引存在、`idx_category_price` 的两列顺序与方向正确
@@ -145,6 +172,11 @@ mvn -pl asura-mongodb -am verify -Pintegration
 - `ProductStatsIT`：按分类聚合（数量/库存/均价）、空集合、404 语义
 - `InventoryTransactionIT`：转移成功、目标不存在整体回滚、库存不足不产生写入、**抛 409 而不是 500**
 - `MongoConversionIT`：无 `_class`、金额是 Decimal128、版本号自增
+- `HttpEnvelopeIT`：真打端口 11 条——未知路径（含 `Accept: text/html`）、405（含 `Accept: application/xml`）、
+  415、406、坏 JSON、字段类型错、`?page=abc`、缺 `quantity`、业务 404；每条都断言 problem+json +
+  中文标题 + `type=about:blank` + `instance`。**只看单元测试发现不了 `Accept: application/xml` 打 405 是空 body**
+- `ConcurrentTransferIT`：8 并发转移同一对商品，失败只能是 `OptimisticLockingFailureException` 或
+  `DataIntegrityViolationException`（都是可重试冲突），且"源减少量 = 目标增加量 = 成功次数"
 
 ## 6. 上生产前请自查
 
@@ -167,6 +199,19 @@ mvn -pl asura-mongodb -am verify -Pintegration
 | 缺 `price` | 500 | 400 |
 | 缺 `name` | 200 且落库 `name: null` | 400 |
 | `POST` 创建 | 200 | 201 |
+| 未知路径 | 404 + `No static resource mongo/nope.`（英文、无 `instance`） | 404「接口不存在：GET /mongo/nope」+ `instance` |
+| 未知路径 + `Accept: text/html` | 同上，英文 | 同上，problem+json |
+| `PUT /mongo/products` | 405 + `Method 'PUT' is not supported.`（英文） | 405「该接口只支持 GET/POST，收到 PUT」+ `supported:["GET","POST"]` |
+| `PUT` + `Accept: application/xml` | 405，body 为空 | 405，body 完整 |
+| `Content-Type: text/plain` | 415 + `Content-Type 'text/plain;charset=UTF-8' is not supported.` | 415「请求体只接受 application/json…」+ `supported` |
+| `Accept: application/xml` 打 `/stats` | 406，body 为空 | 406「本接口只能产出 application/json…」+ `producible` |
+| 坏 JSON `{bad` | 400 + `Failed to read request`（等于没说） | 400「请求体不是合法 JSON，请检查引号、括号与逗号」 |
+| `"price":"abc"` | 400 + `Failed to read request` | 400「字段类型与接口定义不一致：Cannot deserialize … BigDecimal」 |
+| `?page=abc` | 400 + `Failed to convert 'page' with value: 'abc'`（英文） | 400「参数 page 的值 abc 无法转换为需要的类型」 |
+| 缺 `quantity` | 400 + `Required parameter 'quantity' is not present.`（英文） | 400「缺少必需参数 quantity（int）」 |
+| 12 并发各转移 1 件（第二轮） | 2×200 + 10×500（`DataIntegrityViolationException`/WriteConflict） | 1×200 + 11×409，库存 99/1 守恒 |
 
 探针容器（用完即删）：`mongo:7 --replSet rs0`，`rs.initiate` 的 member host 必须写**容器内 hostname**，
 填 `127.0.0.1:27027` 或容器名都会报 `No host described in new configuration ... maps to this node`。
+本地起应用连探针容器时 `MONGODB_URI` 要带 `?replicaSet=rs0`，不然驱动按 standalone 连，
+第一个事务就报 `Transaction numbers are only allowed on a replica set member or mongos`。

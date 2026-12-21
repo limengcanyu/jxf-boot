@@ -799,7 +799,8 @@
   主代码两处改动都是删不可达分支：`VectorStoreServiceImpl.normalize()` 的 `cleaned.isEmpty()` 三元、
   `AgentServiceImpl.extractExpression()` 的 `length() <= 1` 判断（正则最短匹配就是 `1+1`）、
   `ResilientStore.fallback()` 的 `type == REDIS` 复检（调用点只在 `catch` 里，进 catch 时必然是 REDIS）。
-- `asura-mongodb`：已整改完成（第三轮，1.4.0），53 条单元（本轮 +9，行覆盖 152/152 = 100%，分支 36/36，方法 62/62，指令 653/653）+ 16 条集成（Testcontainers `mongo:7` **单节点副本集**）。
+- `asura-mongodb`：已整改完成（第四轮 4.6.101 复验，1.4.0），67 条单元（行覆盖 229/229 = 100%，方法 77/77，分支 63/74）+ 28 条集成（Testcontainers `mongo:7` **单节点副本集**）。
+  第四轮补的两条范式：①`HttpEnvelopeIT` 真打端口验错误信封，必须打**两个变体**（`Accept: text/html`、`Accept: application/xml`）——只跑 MockMvc 看不出 406 是空 body；②`ConcurrentTransferIT` 8 线程打同一对文档，断言失败**只能是** `OptimisticLockingFailureException` / `DataIntegrityViolationException` 且总量守恒——**事务写冲突在 Mongo 上被翻译成后者，只写乐观锁处理器等于没写**（改前 12 并发 10 个 500）。
   可作**"存储形态怎么测"**的参考样例：金额是不是 Decimal128、有没有多写 `_class`，用仓储查回来永远是"对的"，
   必须查原始 BSON（`mongoTemplate.getCollection("product").find().first()`）或者直接拿 `MappingMongoConverter.write(product, new Document())` 看产出。
   关键点：①自己 new `MongoMappingContext` 必须补 `setSimpleTypeHolder(conversions.getSimpleTypeHolder())`，

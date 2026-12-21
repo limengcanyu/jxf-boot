@@ -6486,6 +6486,68 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.101 asura-mongodb：文档写着"并发冲突全部 409"，真机是 12 个里 10 个 500（第四轮语义审计）
+
+**怎么发现的**：基线里只登记"缺 415"。先按 4.6.100 的口径把框架 4xx 各打一遍（含 `Accept: text/html`、
+`Accept: application/xml`、坏 JSON、`"price":"abc"`、`?page=abc`、缺 `quantity`），再复跑上一轮写进
+README 的那条"12 并发转移"。结果后者当场翻车：**2 个 200、10 个 500**，而 README 第 167 行写着
+"成功若干 + 冲突全部 409，数据守恒"。堆栈里是
+`DataIntegrityViolationException: ... error 112 (WriteConflict) ... errorLabels:["TransientTransactionError"]`
+——Spring 把事务写冲突翻译成 `DataIntegrityViolationException`，`OptimisticLockingFailureException`
+那个处理器从头到尾没被调用过。数据是对的（冲突事务整体回滚，源 98 / 目标 2），但 10 个客户端被
+引导去"联系运维"，而 Mongo 自己就在响应里标了"可重试"。
+
+**改前实测（真实 `mongo:7` 单节点副本集，端口 8093）**
+
+| # | 请求 | 改前 | 改后 |
+| --- | --- | --- | --- |
+| 1 | `GET /mongo/nope` | 404 `{"detail":"No static resource mongo/nope.","title":"Not Found"}`，无 `instance` | 404 `"title":"接口不存在","detail":"接口不存在：GET /mongo/nope","instance":"/mongo/nope","type":"about:blank"` |
+| 2 | 同上 + `Accept: text/html` | 同上（英文） | 同上（problem+json） |
+| 3 | `PUT /mongo/products` | 405 `"Method 'PUT' is not supported."`，无 `supported` | 405 `"该接口只支持 GET/POST，收到 PUT"` + `supported:["GET","POST"]` |
+| 4 | 同上 + `Accept: application/xml` | 405，**body 为空** | 405，body 完整 |
+| 5 | `Content-Type: text/plain` | 415 `"Content-Type 'text/plain;charset=UTF-8' is not supported."` | 415 `"请求体只接受 application/json/application/*+json，收到 text/plain…"` + `supported` |
+| 6 | `Accept: application/xml` 打 `/stats` | 406，**body 为空** | 406 `"本接口只能产出 application/json…"` + `producible` |
+| 7 | 坏 JSON `{bad` | 400 `"Failed to read request"`（等于没说） | 400 `"请求体不是合法 JSON，请检查引号、括号与逗号"` |
+| 8 | `"price":"abc"` | 400 `"Failed to read request"` | 400 `"请求体字段类型与接口定义不一致：Cannot deserialize … BigDecimal"`（去掉 `at [Source…]`） |
+| 9 | `?page=abc` | 400 `"Failed to convert 'page' with value: 'abc'"` | 400 `"参数 page 的值 abc 无法转换为需要的类型"` |
+| 10 | `transfer` 缺 `quantity` | 400 `"Required parameter 'quantity' is not present."` | 400 `"缺少必需参数 quantity（int）"` |
+| 11 | 12 并发各转移 1 件 | 2×200 + **10×500** | 1×200 + 11×409「有其他事务正在修改同一条数据，请稍后重试」，库存 99/1 守恒 |
+
+**根因三条**
+
+1. `spring.mvc.problemdetails.enabled: true` 只换容器：标题是英文 reason phrase、detail 是框架内部话术、
+   没有 `instance`。和 4.6.100/4.6.99 是同一个病，这家的"缺 415"只是最容易看见的那一角。
+2. 错误响应没写死 Content-Type，`Accept: application/xml` 打 405/406 时错误体自己协商失败 → 空 body。
+3. 业务面：**事务里的写冲突不是 `OptimisticLockingFailureException`**。`MongoWriteException` 经
+   `MongoExceptionTranslator` 落成 `DataIntegrityViolationException`，原处理器选择器对不上，
+   直接掉进 `RuntimeException` 兜底 → 500。
+
+**改动（1 主代码 + 3 测试 + 3 文档）**
+
+- `web/ApiExceptionHandler`：全部出口改 `ResponseEntity<ProblemDetail>` + `respond()` 写死
+  `application/problem+json`；`problem(...)` 显式 `type=about:blank` + `instance`；补
+  `DataIntegrityViolationException`（按 `WriteConflict`/`TransientTransactionError`/`error 112` 判可重试 → 409，
+  其余 → 409「数据冲突」）、`DataAccessResourceFailureException` → 503、`HttpMessageNotReadableException`（中文分级）、
+  `MethodArgumentTypeMismatchException`、`MissingServletRequestParameterException`、
+  `NoResourceFoundException`/`NoHandlerFoundException`、405（`supported`）、415（`supported`）、406（`producible`）；
+  `titleOf` 换成静态 `Map`（原来的 `switch` 每个 case 一行，为凑行覆盖得写 8 条无意义测试）。
+- 测试：`ApiExceptionHandlerTest` 7 → 21（新增信封三件套、WriteConflict、唯一键、503、框架 10 条、405 无 supported 列表），
+  新增 `HttpEnvelopeIT` 11 条（真打端口，含两条 `Accept` 变体）、`ConcurrentTransferIT` 1 条
+  （8 并发，失败只能是两种可重试冲突，且总量守恒）。
+- `README.md`（错误表补 9 行 + 三条硬约定 + 事务写冲突陷阱 + 实测表补 12 行）、
+  `TESTING.md`（802 行条目改口径）、本文件。
+
+**口径**
+
+单元 53 → 67，行 **229/229 = 100%**、方法 77/77、类 12/12，分支 63/74（未覆盖的都是"框架给不出
+`supported` 列表"这类防御分支）；集成 16 → 28 全绿；七项脚本全过；`label=org.testcontainers=true`
+的容器与 ryuk 已按 session 回收（没碰 `serene_hoover`(postgres:18-alpine) 这类别人的容器）。
+
+**一条判定标准补充**：**"并发冲突回 409"不能靠读代码判断，必须真打并发**。处理器名写着
+`OptimisticLockingFailureException` 很容易让人以为覆盖了并发场景，而事务型数据库/文档库的写冲突
+通常被翻译成 `DataIntegrityViolationException`，两者是不同的选择器。判定方法是：起真实副本集，
+N 个线程打同一文档，看返回码分布与"总量守恒"——只要出现 5xx，就说明有异常类没被接住。
+
 ### 4.6.100 asura-elasticsearch：把 problemdetails 打开就以为统一了，406 和空索引都没人管（第四轮语义审计）
 
 **怎么发现的**：基线里这家只登记"缺 415"。但 `spring.mvc.problemdetails.enabled: true` 只是让框架
