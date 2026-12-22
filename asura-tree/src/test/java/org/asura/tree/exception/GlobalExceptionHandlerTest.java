@@ -5,6 +5,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.asura.tree.dto.ApiErrorResponse;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -15,6 +17,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
@@ -223,5 +226,32 @@ class GlobalExceptionHandlerTest {
     private ResponseEntity<ApiErrorResponse> handle(Throwable cause) {
         return handler.handleNotReadable(
                 new HttpMessageNotReadableException("JSON parse error", cause, NO_BODY));
+    }
+
+    @Test
+    @DisplayName("406 带 JSON body：返回 ApiErrorResponse 会再协商一次，结果还是空响应")
+    void notAcceptableCarriesBody() {
+        var exception = new HttpMediaTypeNotAcceptableException(List.of(MediaType.APPLICATION_XML));
+
+        ResponseEntity<byte[]> response = handler.handleNotAcceptable(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(new String(response.getBody(), StandardCharsets.UTF_8))
+                .contains("\"error\":\"not-acceptable\"")
+                .contains("Accept");
+    }
+
+    @Test
+    @DisplayName("404/405/415 的错误体都带 Content-Type：否则 Accept 不兼容时只剩 Content-Length: 0")
+    void everyResponseDeclaresJson() {
+        assertThat(handler.handleNotFound(new NoResourceFoundException(HttpMethod.GET, "/api/nope", "api/nope"))
+                .getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException(HttpMethod.DELETE.name()))
+                .getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException("text/plain"))
+                .getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
     }
 }

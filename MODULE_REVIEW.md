@@ -6486,6 +6486,53 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.152 asura-tree：深链不报错直接爆栈，错误体在 Accept 不兼容时是空的
+
+这个模块覆盖率早就 165/165 行 100%，建树、剪枝、中文排序的坑前几轮都踩过了。这轮从两个方向摸边界：**非 HTTP 的结构极限**，和**真机的错误响应字节数**。
+
+**问题一：一条没有环的深链，直接打掉请求线程**
+
+`TreeBuilder` 的环检测是"每个节点沿父链向上走，步数超过节点总数就判环"。它只挡环，不挡深：
+
+```
+5000 层直链（n0→n1→…→n4999，无环）
+→ detectCycle 放行
+→ sort() 按层递归 → StackOverflowError
+```
+
+`StackOverflowError` 是 `Error` 不是 `Exception`，`@ExceptionHandler(Exception.class)` 接不住，请求线程直接消失，日志里只剩一行栈溢出。附带的问题是这个检测本身是 O(n × 深度)：一万层链要走约五千万步，单次建树能跑到秒级。
+
+两处一起改：
+
+- 深度与环合进一个 `checkDepth`：走过的节点深度记进 `depthOf`，之后命中缓存直接取；本次路径用 `Set` 判重，命中即环。整体 O(n)。
+- 新增 `DEFAULT_MAX_DEPTH = 64`（代码常量，包内 `TreeBuilder(int maxDepth)` 供测试改值），超限抛 `IllegalArgumentException`，文案带实际深度与上限。
+
+64 这个数不是拍的：组织架构一般不到 20 层、目录树不到 50 层，真超过几乎一定是 `parentId` 拼错。**早抛一个能看懂的异常，好过让一个脏数据把线程打死**——后者连日志都只有栈，看不出是哪条数据。
+
+**问题二：四条错误出口的状态码全对，body 全是零字节**
+
+```
+curl -H 'Accept: application/xml' localhost:8185/api/tree/demo        → 406  Content-Length: 0
+curl -H 'Accept: application/xml' localhost:8185/api/nope             → 404  Content-Length: 0
+curl -X DELETE -H 'Accept: application/xml' localhost:8185/api/tree/demo → 405  Content-Length: 0
+curl -H 'Accept: application/xml' -d '{"nameKeyword":' .../query      → 400  Content-Length: 0
+```
+
+和 4.6.151 的 caffeine 同源，但结果不同：那边是 500 + 零字节（`Failure in @ExceptionHandler` → `sendError(500)`），这边状态码保住了、只丢 body——因为这边四条出口都没走"处理失败"那条路，而是 Spring 在写 body 前按 `Accept` 协商失败后直接放弃写入。
+
+修法同样是把定价权收回来：四条出口统一走 `body(status, error, message)`，一律 `.contentType(MediaType.APPLICATION_JSON)`。另外**补了一条 406 出口**（原实现根本没有）：`Accept` 里没有任何可用格式时，返回预先序列化好的 `byte[]`——协商已经失败，此时再返回 `ResponseEntity<DTO>` 还是会协商一次，结果仍是空响应。
+
+**为什么这次加了 IT**
+
+`GlobalExceptionHandlerTest` 直接 `new` 处理器，四条出口的 `ResponseEntity` 都带着 body，看着完美；它证明不了"Spring 把这份 body 写出去时会不会再协商一次"。所以补了 `TreeErrorShapeIT`（`@SpringBootTest(RANDOM_PORT)` + `TestRestTemplate`）5 条，钉住"状态码对 + `Content-Type` 是 JSON + body 非空"三件事同时成立。为此给 pom 补了 `spring-boot-resttestclient` 与 `spring-boot-restclient`（Boot 4 把它们拆出了 `starter-test`，缺后者起上下文就 `NoClassDefFoundError: RestTemplateBuilder`）。
+
+**顺带修掉的两处语义不一致**
+
+- `TreeQueryService` 的类 javadoc 写"传 `folderId` 时子树根自身始终保留"，而实现与 `TreeQueryServiceTest#returnsEmptyWhenSubtreeHasNoMatch` 都是"整枝不命中就返回空列表"。实现与测试是对的，改的是 javadoc——**返回一个没有子节点的空壳文件夹，前端会以为"这个目录是空的"，而实际是"没有匹配项"**，这是完全不同的两件事。
+- `matchesName` 的 `toLowerCase()` 没带 `Locale`：土耳其语区域下 `"I".toLowerCase()` 是 `"ı"`，`FILE` 与 `file` 匹配不上。改成 `Locale.ROOT`，比较对象是用户输入的名字，与运行环境的区域设置无关。
+
+结果：单测 54 → 60 条，行 194/194、分支 144/144、方法 42/42、类 9/9 全 100%；新增 IT 5 条；pom 补 2 个测试依赖；`TreeBuilder` 深链从"栈溢出"变成"可读异常 + O(n)"。
+
 ### 4.6.151 asura-caffeine：错误体由服务端定，不该由调用方的 Accept 决定
 
 这个模块前几轮已经把注解缓存的坑踩得很干净：`sync = true` 补上单飞、`hitRate()` 零请求返回 1.0 已判空、`@CachePut` 的 SpEL 空 key 被 `@Valid` 挡在入口。覆盖率 203/203 行 100%。所以这轮继续从 curl 摸边界。

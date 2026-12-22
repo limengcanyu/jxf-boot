@@ -57,6 +57,7 @@ curl -s -X POST localhost:8185/api/tree/query \
 | 请求体读不出来 | 400 | `bad-request` | `请求体不能为空` / `请求体不是合法的 JSON 或字段类型不匹配` |
 | 路径不存在 | 404 | `not-found` | `资源不存在：/api/tree/nope` |
 | 方法不对 | 405 | `method-not-allowed` | `请求方法不支持：PUT，该路径支持：[GET]` |
+| `Accept` 里没有 JSON | 406 | `not-acceptable` | `只支持 JSON 响应，请把 Accept 头改为 application/json` |
 | `Content-Type` 不对 | 415 | `unsupported-media-type` | `Content-Type 不支持：text/plain;charset=UTF-8，该路径支持：[application/json]` |
 
 ## 4. 类与约定
@@ -65,11 +66,11 @@ curl -s -X POST localhost:8185/api/tree/query \
 | --- | --- |
 | `domain/TreeNode` | 节点：`id / name / type / parentId / children` |
 | `domain/TreeCriteria` | 查询条件：`nameKeyword`（模糊）、`folderId`（子树）、`type`（精确） |
-| `service/TreeBuilder` | 扁平列表建树，处理孤儿、重复 id、环；按中文名排序 |
+| `service/TreeBuilder` | 扁平列表建树，处理孤儿、重复 id、环、超深链；按中文名排序 |
 | `service/TreeQueryService` | 先建树再剪枝，返回深拷贝 |
 | `service/TreeDemoData` | 固定演示数据 |
 | `controller/TreeController` | 上面两个接口 |
-| `exception/GlobalExceptionHandler` | 400/404/405/415 四条出口，统一成 `ApiErrorResponse`；Jackson 原文换成中文 |
+| `exception/GlobalExceptionHandler` | 400/404/405/406/415 五条出口，统一成 `ApiErrorResponse` 且都带 `Content-Type`；Jackson 原文换成中文 |
 | `dto/ApiErrorResponse` | `error` + `message` 两字段 |
 
 约定：
@@ -86,11 +87,17 @@ curl -s -X POST localhost:8185/api/tree/query \
 
 **重复 id 用 `putIfAbsent` 保留第一个并打 warn。** `Collectors.toMap` 默认遇到重复 key 直接抛 `IllegalStateException`，一条脏数据能让整个接口 500。
 
-**环检测靠父链步数上限。** 建树时不做事前检测，而是在挂载时沿父链向上走；步数超过节点总数就说明绕回来了，抛 `IllegalArgumentException`。
+**环与深度一起算，O(n)。** 建树时不做事前检测，而是在挂载前沿父链向上走一遍：走过的节点把深度记进 `depthOf`，之后遇到同一个节点直接取缓存；本次路径上用 `Set` 判"是否已在栈中"，命中就是环。
+
+改前是每个节点都从自己一路走到根、步数超过节点总数就判环——复杂度 O(n × 深度)，一条一万层的直链要走五千万步。
+
+**树深有上限：64 层。** 只挡环远远不够。一条 5000 层的直链没有环，`detectCycle` 放行，紧接着 `sort` 按层递归就地 `StackOverflowError`；而 `StackOverflowError` 是 `Error` 不是 `Exception`，`@ExceptionHandler(Exception.class)` 接不住，一个脏数据就能打掉请求线程。现在超限抛 `IllegalArgumentException`（文案带实际深度与上限），走 500。64 层对组织架构（一般不到 20）、目录树（不到 50）都够宽，真超过几乎一定是 `parentId` 拼错了。上限是代码常量 `TreeBuilder.DEFAULT_MAX_DEPTH`，`TreeBuilder(int maxDepth)` 这个包内构造器留给测试改小/改大。
 
 **排序用 `Collator.getInstance(Locale.CHINA)`，不用 `String.compareTo`。** 码点序下"乙"（U+4E59）会排在"甲"（U+7532）前面，中文用户一眼就看出不对。实测 demo 数据排序结果是"模版01、文件01、文件夹0101"。
 
 **剪枝保留条件是 `selfMatched || !keptChildren.isEmpty()`。** 不看节点类型、不看有没有 `type=folder`，只要有命中后代就保留自己，从而保住完整路径。
+
+**所有错误响应自己声明 `Content-Type: application/json`。** 不声明的话，Spring 写 body 前还会按请求的 `Accept` 协商一次；客户端写 `Accept: application/xml` 时状态码仍然对、body 却变成 `Content-Length: 0`。406 那条更特殊，必须返回 `byte[]`：协商已经失败，再返回 DTO 还是会协商一次。
 
 ## 6. 配置项
 
@@ -102,24 +109,27 @@ curl -s -X POST localhost:8185/api/tree/query \
 | `spring.application.name` | `asura-tree` | |
 | `logging.level.org.asura.tree` | `DEBUG` | 方便观察建树与剪枝过程 |
 
-没有自定义 `@ConfigurationProperties`：这个模块没有需要外部调整的参数，排序规则与根节点判定都是代码里写死的语义。
+没有自定义 `@ConfigurationProperties`：这个模块没有需要外部调整的参数，排序规则、根节点判定、树深上限（`TreeBuilder.DEFAULT_MAX_DEPTH = 64`）都是代码里写死的语义。
 
 ## 7. 测试
 
 ```bash
-mvn -pl asura-tree -am test
+mvn -pl asura-tree -am test        # 单元，60 条
+mvn -pl asura-tree -Dtest='*IT' verify   # 真起端口，5 条
 ```
 
-6 个类 54 条，全绿；行覆盖 165/165 = 100%，分支 132/132：
+单测 6 个类 60 条，全绿；行覆盖 194/194 = 100%，分支 144/144，方法 42/42，类 9/9。另有 `TreeErrorShapeIT` 5 条（真随机端口）。
 
-- `TreeBuilderTest`（11 条）——建树容错：正常嵌套、孤儿保留、重复 id、成环、中文排序、`id` 为 `null` / 空白、空列表与 `null` 入参、名称缺失节点的排序与同名兜底。
+- `TreeBuilderTest`（14 条）——建树容错：正常嵌套、孤儿保留、重复 id、成环、中文排序、`id` 为 `null` / 空白、空列表与 `null` 入参、名称缺失节点的排序与同名兜底；新增"65 层抛异常""64 层放行""五千层直链不给栈溢出""乱序扁平列表深度算对"。
 - `TreeQueryServiceTest`（12 条）——查询语义：无条件、按名称、按类型、按子树、条件交集、深拷贝、纯空白条件归一，以及那条第 8 节的剪枝回归用例；新增"子树内一个都没命中返回空""名称缺失节点不命中且不 NPE"。
 - `TreeControllerTest`（12 条）——接口契约：完整树结构、字段集合、空条件、`null` body、按名称过滤带路径、未知 `folderId`、坏 JSON、空请求体、数字字段、未知路径 404、方法不对 405、`Content-Type` 415。
   这一个类是完整上下文 + `@AutoConfigureMockMvc`，请求真走 `DispatcherServlet`，所以错误形状是在分派层断言的——
   单测直接 `new` 处理器证明不了"框架抛的异常会不会走到这个处理器"。
-- `GlobalExceptionHandlerTest`（14 条）——错误文案：剥掉 `at [Source: ...]`、空 body 专用文案、Jackson 双层描述解包、清洗后为空时兜底、根因为空/NPE 防御，以及 404/405/415 三条出口（含 `resourcePath` 为 `null`、支持列表为 `null` / 空集合两种缺数据的兜底）、Jackson 2 与 Jackson 3 各抛一次坏 JSON。
+- `GlobalExceptionHandlerTest`（16 条）——错误文案：剥掉 `at [Source: ...]`、空 body 专用文案、Jackson 双层描述解包、清洗后为空时兜底、根因为空/NPE 防御，以及 404/405/415 三条出口（含 `resourcePath` 为 `null`、支持列表为 `null` / 空集合两种缺数据的兜底）、Jackson 2 与 Jackson 3 各抛一次坏 JSON；新增 406 的 body 与四条出口的 `Content-Type`。
 - `TreeNodeTest`（2 条）——无参构造器给出空 `children`、`toString` 不级联子树。
 - `AsuraTreeApplicationTest`（3 条）——注解、构造器、`main` 委托 `SpringApplication.run`。
+- `TreeErrorShapeIT`（5 条，`@SpringBootTest(RANDOM_PORT)` + `TestRestTemplate`）——demo 正常返回、404 带 body、`Accept: application/xml` 下 406 带 body、DELETE 405 带 body、坏 JSON 400 带 body。
+  这五条只能真起端口验：`GlobalExceptionHandlerTest` 直接调方法，看不见"Spring 把它写出去时又协商了一次"。
 
 补测时改了一行主代码：`TreeBuilder.compareId` 里判 `id` 为 `null` 的分支永远走不到（`build` 入口已校验 `id` 非空白），删掉后既少一段死代码，也让分支覆盖能真正到 100%。同时补出一条真缺陷：名称为 `null` 的节点参与排序时，比较器的两个方向原本只有一个被用例走到，补齐后确认排序稳定。
 
@@ -156,6 +166,10 @@ boolean keep = selfMatched || (node.isFolder() && !keptChildren.isEmpty());
 Boot 4 的报文转换已经换成 Jackson 3（`tools.jackson`），但这条 classpath 上 Jackson 2 还活着（jjwt 在用），
 两个包都会出现，所以按包名前缀沿父类走。单测两条分别让 Jackson 3 与 Jackson 2 各解析一次坏 JSON 来钉住。
 
+
+**⑧ 深链不报错，直接栈溢出（真 bug，已修）。** 环检测只看"步数有没有超过节点总数"，一条一万层、没有环的直链完全合法，于是 `sort` 与 `TreeQueryService.filter` 的递归就地爆栈。`StackOverflowError` 是 `Error`，任何 `@ExceptionHandler` 都接不住，请求线程直接被打掉。加了 64 层上限，同时把环检测从 O(n × 深度) 改成 O(n)。
+
+**⑨ `Accept: application/xml` 时错误体是空的（真 bug，已修）。** 四条出口的状态码都对，`Content-Length` 全是 0。`curl -H 'Accept: application/xml'` 打 404/405/415/400 各一次，返回的只有响应头。原因是错误处理器返回 `ResponseEntity<ApiErrorResponse>` 却没声明类型，Spring 写出前再协商一次就失败了。现在统一走 `body()` 加 `.contentType(APPLICATION_JSON)`，406 那条单独返 `byte[]`。
 
 ## 9. 与旧实现的关系
 

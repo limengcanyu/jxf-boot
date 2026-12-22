@@ -1253,10 +1253,10 @@
   `2026-02-31 10:30:00` 分别喂给 `localDateTime` 与 `date`，断言两者都拒绝——改之前一个是
   `2026-02-28`、一个是 `2026-03-03`，都返回 200。写测试时**先把两个结果打印出来对比**，
   比逐个字段猜"这里会不会有问题"有效得多。
-- `asura-tree`：已整改完成，54 条纯单元（行覆盖 165/165 = 100%，分支 132/132）+ 0 条集成（纯内存结构，无容器；
-  HTTP 语义由 `TreeControllerTest` 这一个完整上下文 + `@AutoConfigureMockMvc` 的类承担，请求真走 `DispatcherServlet`）。
-  测试类分布：`TreeBuilderTest`(11) + `TreeQueryServiceTest`(12) + `TreeControllerTest`(12) +
-  `GlobalExceptionHandlerTest`(14) + `TreeNodeTest`(2) + `AsuraTreeApplicationTest`(3)。
+- `asura-tree`：已整改完成，60 条纯单元（行覆盖 194/194 = 100%，分支 144/144，方法 42/42，类 9/9）+
+  5 条集成（纯内存结构、无需容器，但错误形状必须真端口才能验）。
+  测试类分布：`TreeBuilderTest`(14) + `TreeQueryServiceTest`(12) + `TreeControllerTest`(12) +
+  `GlobalExceptionHandlerTest`(16) + `TreeNodeTest`(2) + `AsuraTreeApplicationTest`(3) + `TreeErrorShapeIT`(5)。
   ③（第四轮新增）**同一个接口不能有两套错误形状**。整改前 400 回 `{error, message}`，
   404/405/415 却是 Spring 默认的 `{timestamp, status, error, path}` 且 `error` 为英文 `Not Found`——
   前端得为"哪种错误"写两个分支。四条出口收进同一个 advice、类上加 `@Order(HIGHEST_PRECEDENCE)`
@@ -1291,6 +1291,19 @@
   ⑦**走不到的分支是死代码，删掉比 `exclude` 诚实**。`compareId` 里判 `id` 为 `null` 的分支，
   在 `build` 入口校验过 `id` 非空白之后永远不成立；这类分支留在代码里，只会让人以为"这里可能为 null"，
   实际上把不变量读错了。删掉并在 javadoc 里写明"能走到排序的节点 id 已校验"，比加 `@Generated` 干净。
+  ⑧（第五轮新增）**`Error` 不是 `Exception`，"有兜底"是假象**。深链爆栈时抛的是 `StackOverflowError`，
+  任何 `@ExceptionHandler(Exception.class)` 都接不到，请求线程直接消失、日志里只有一行 `StackOverflowError`。
+  测这类问题不能只看"接口返回了什么"，要断言**抛的是哪种类型**：`deepChainFailsFastWithoutStackOverflow`
+  断言 `IllegalArgumentException`，如果哪天有人把上限去掉，这条会变成 `StackOverflowError` 而失败。
+  另注意 `assertThatThrownBy` 对 `Error` 同样有效，不必特意用 `catch (Throwable)`。
+  ⑨（第五轮新增）**能直接调 handler 的测试，看不见"框架再把响应写一遍"**。
+  `GlobalExceptionHandlerTest` 里四条出口的 `ResponseEntity` 都有 body，看着完美；真起端口才发现
+  `Accept: application/xml` 时 `Content-Length: 0`。一条 `@SpringBootTest(RANDOM_PORT)` 的 IT 才能钉住：
+  断言 `getContentType()` 与 body 内容同时非空。反过来，只有 IT 也漏——IT 断言不了"handler 的文案"，两者都要留。
+  ⑩（第五轮新增）**覆盖率的"最后三个分支"往往藏在缓存命中路径**。`checkDepth` 加了 `depthOf` 记忆化后，
+  `continue`（节点已算过）与 `value > deepest` 的假分支都不会在"父在前、子在后"的顺序数据里出现；
+  只有把扁平列表写成子在前、父在后（`n1→n0, n2→n1, n0→null`）才会走到。这类分支不用专门造怪异数据，
+  现实中"从数据库 `select` 出来不保证顺序"就是这个形状。
 - `asura-hazelcast`：已整改完成，18 条单元（`CounterServiceTest` 5 + `CounterControllerTest` 6 +
   `AsuraHazelcastApplicationTest` 3 + `AsuraHazelcastNodeApplicationsTest` 4，行覆盖 47/47 = 100%）+
   `HazelcastContextIT`(3) + `ClusterShareIT`(3) 集成。可作**"测分布式语义、别让假分布式变假绿"**的参考样例：
