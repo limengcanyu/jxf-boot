@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.163 asura-ai：按正文搜索从来没生效过，分页同秒记录重复又丢
+
+这个模块前几轮修的是入口与出口：换真实 MySQL（HSQLDB 兜住了三处 SQL 错误）、注册接口 DTO 化、
+`GlobalExceptionHandler` 的 415/405/404 出口。覆盖率一直满格。这轮按业务动作走一遍"上传 → 搜索 → 翻页"，
+三处缺陷都在数据形状上。
+
+**问题一：搜索查 `documents.content`，上传路径从不写这一列**
+
+```
+上传 b.txt（正文「折扣 100% 全场促销」）→ 201
+GET /api/documents/search?keyword=折扣  → {"totalElements":0}
+psql> select count(*), sum(content is null) from documents;   → 7, 2
+```
+
+上传只 insert 元数据，正文切块后写进 `document_chunks`；`documents.content` 只对 `data.sql`
+预置的 5 条老数据有值。搜索只 `LIKE` 那一列，等于"按正文搜索"对新文档永远不生效——
+返回 200、不报错、只是搜不到。`advancedSearch`（POST）同样只对 `Document::getContent` 做 like。
+
+修法不是"上传时把正文也写回 `documents.content`"（一份正文两个真源，迟早不一致），
+而是把搜索条件扩成三个：文件名、`documents.content`（老数据）、`EXISTS` 到 `document_chunks`（新数据）。
+
+**问题二：同一个接口上，`%` 与 `_` 是两个免费的全表开关**
+
+```
+keyword=%  → total=7   （本意是搜"百分号"）
+keyword=_  → total=7   （本意是搜"下划线"）
+```
+
+`LIKE concat('%', ?, '%')` 没转义。用户输入一个 `%` 就是全表扫描、输入 `_` 匹配任意单字符，
+都不报错。新增 `utils/LikePatterns.escape`（反斜杠先换，再 `%`、`_`），两个搜索入口 + 作者条件都过一遍；
+MySQL/PG 的 `LIKE` 默认 escape 就是 `\`，SQL 里不必再写 `ESCAPE`。
+
+**问题三：`ORDER BY created_at DESC` 不唯一，翻页重复又丢**
+
+`documents.created_at` 是 `TIMESTAMP`（秒精度），批量上传的多个文件常落在同一秒。
+相同排序键的先后由执行计划决定（走了 `idx_documents_created_at`，同值内按 UUID 主键），
+LIMIT 一切页就对不上：
+
+```
+同秒 pg-1..pg-6 + a.txt/b.txt，size=2
+page=0: pg-6, pg-2
+page=1: pg-2, pg-3     ← 重复
+page=2: pg-3, pg-4     ← 重复
+page=3: pg-5, pg-6     ← 重复，a.txt / b.txt 从未出现
+```
+
+三处排序补 `, id DESC` 后：pg-6…pg-1 各出现一次，page=3 是 a.txt/b.txt。
+把列改成 `TIMESTAMP(3)` 是另一半修法，但对已建好的表不生效（`CREATE TABLE IF NOT EXISTS` 不改列），
+所以"排序带唯一键"是必须的那一半。
+
+**验证**：单测 254 → 259（`LikePatternsTest` 3 条钉转义串的逐字节形状、`DocumentServiceImplTest` +2
+钉两个入口的转义参数与 `document_chunks` 条件），行 1037/1037、分支 343/343、方法 291/291；
+IT 15 → 20（`DocumentMapperIT` 6 → 9：正文只存在 chunks 也能搜到、`%`/`_` 当字面量、同秒六条三页不重不漏）。
+真机复验：搜「折扣」0 → 1 条、搜 `%` 7 → 1 条（只有真含 100% 的那篇）、搜 `_` 7 → 0 条、
+翻页四页拿到 pg-6…pg-1 与 a/b 共 8 条无重复；POST 高级搜索同样命中 chunks 正文。
+
 ### 4.6.162 asura-postgresql：更新接口能把必填字段清成空串，一行坏地址毁掉整页
 
 前几轮修的是框架层的错——`List<T>` 不级联校验、兜底把 MVC 的 4xx 洗成 500、LIKE 通配符没转义、

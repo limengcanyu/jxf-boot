@@ -288,17 +288,56 @@ POST {"username":"  alice  ",...}        → 200，与 alice 是两个账号
 原来 `Map.put` 谁最后谁赢，用户可能收到"至少 3 个字符"这种对他没用的提示。
 现在 `preferRootCause` 定死"不能为空优先"。
 
+**㉑ 搜正文搜的是 `documents.content`，而上传路径从不写这一列。**
+上传时只 insert 元数据（`filename`/`original_filename`/`file_size`…），正文全部落在
+`document_chunks.content`，`documents.content` 对新文档一直是 NULL。于是：
+
+```
+上传 b.txt，正文「折扣 100% 全场促销」
+GET /api/documents/search?keyword=折扣    → total=0    # 正文明明在库里
+GET /api/documents/search?keyword=%       → total=7    # 通配符把整表带出来
+GET /api/documents/search?keyword=_       → total=7
+```
+
+两条并发存在：查错了列，加上 `LIKE` 没转义。`searchByKeyword*` 与 `countByKeyword` 改成
+`original_filename LIKE … OR content LIKE … OR EXISTS (SELECT 1 FROM document_chunks c WHERE c.document_id = d.id AND c.content LIKE …)`——
+`documents.content` 不能删，种子数据与老文档的正文只在那儿；`document_chunks` 是上传路径的真源，两个都要查。
+关键词统一过 `utils/LikePatterns.escape`（`\`→`\\` 先换，再 `%`→`\%`、`_`→`\_`），
+MySQL/PG 的 `LIKE` 默认 escape 就是反斜杠，SQL 里不用再写 `ESCAPE`。
+`advancedSearch` 的 POST 入口同样处理（它对 `content` 做 `like`、对作者也 `like`，两处都会放大）。
+
+**判定标准：一个"搜索"接口必须先确认正文到底存在哪一列/哪张表；`LIKE` 的入参不转义，
+`%` 与 `_` 就是两个免费的全表开关，而且不报错。**
+
+**㉒ `ORDER BY created_at DESC` 不唯一：同一秒的记录翻页会重复、也会丢。**
+`documents.created_at` 是 `TIMESTAMP`（秒精度，没有小数位），批量上传的多个文件常常落在同一秒。
+排序键相同时行的先后由执行计划决定（这里走了 `idx_documents_created_at` 二级索引，同值内按主键、
+而主键是 UUID），LIMIT 一切页就对不上：
+
+```
+同秒 6 条 pg-1..pg-6，size=2
+page=0: pg-6, pg-2
+page=1: pg-2, pg-3      ← pg-2 重复
+page=2: pg-3, pg-4      ← pg-3 重复
+page=3: pg-5, pg-6      ← pg-6 重复，且 a.txt / b.txt 从未出现
+```
+
+修法是给排序补唯一键：`ORDER BY created_at DESC, id DESC`（列表、搜索、高级搜索三处），
+翻页才满足"不重不漏"。**分页 SQL 的排序键必须能唯一确定全序**，时间列除非确认精度足够、
+否则都要再带一个主键。加 `TIMESTAMP(3)` 是另一半修法，但对已经建好的表不会自动生效
+（`CREATE TABLE IF NOT EXISTS` 不改列），所以排序兜底是必须的那一半。
+
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai -am test                          # 254 条单测，行/分支/方法 100%
-mvn -B -pl asura-ai -am -Pintegration verify           # 再加 17 条 IT（真 MySQL 容器）
+mvn -B -pl asura-ai -am test                          # 259 条单测，行/分支/方法 100%
+mvn -B -pl asura-ai -am -Pintegration verify           # 再加 20 条 IT（真 MySQL 容器）
 ```
 
-单测口径（1.4.0 第五轮 + 第七轮注册 DTO + 4.6.134 浮点截断）：**254 条 / 行 1029 全中 / 分支 341 全中 / 方法 290 全中**。
+单测口径（1.4.0 第五轮 + 第七轮注册 DTO + 4.6.134 浮点截断 + 4.6.163 文档检索）：**259 条 / 行 1037 全中 / 分支 343 全中 / 方法 291 全中**。
 起点是 166 条、行 875/875 但分支 214/235——第一轮把行刷满了，分支还留着 21 个没走。
 
-- `DocumentServiceImplTest`（28 条）、`AdminControllerTest`（9 条）：分页是真分页。
+- `DocumentServiceImplTest`（30 条）、`AdminControllerTest`（9 条）：分页是真分页。
   走 `selectByPage`/`countByCategory` 而不是「`selectList(null)` + 内存 subList」后，
   负数页、越界 size、`offset` 溢出、空白关键词都得单独钉住。
 - `DocumentProcessingServiceImplTest`（24 条）：切块 + 落表 + 写向量三件事同一份 id；
@@ -316,7 +355,7 @@ mvn -B -pl asura-ai -am -Pintegration verify           # 再加 17 条 IT（真 
   `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（22 条，
   含 `details` 同字段多 violation 的取舍规则）、
   `MybatisPlusConfigTest`（1 条，断言拦截器链里有分页插件且方言是 MySQL）。
-- IT（`mapper/DocumentMapperIT` 6 条 + `service/impl/PagingIT` 3 条 + `HttpErrorShapeIT` 8 条）：
+- IT（`mapper/DocumentMapperIT` 9 条 + `service/impl/PagingIT` 3 条 + `HttpErrorShapeIT` 8 条）：
   `AbstractMySQLIntegrationTest` 起 Testcontainers MySQL。`PagingIT` 是专门用来证明"分页插件真的装上了"的——
   `Page.total` 不再是 0、`records` 被 LIMIT 住。**没有 IT 的话，插件漏装这类问题单测永远发现不了**：
   假分页不报错，只是把整表塞进内存。
@@ -334,7 +373,7 @@ mvn -B -pl asura-ai -am -Pintegration verify           # 再加 17 条 IT（真 
 
 三个新增的写测试坑：
 - `support` 是禁包。给分页参数建 `org.asura.ai.support.PageParams` 会被根 pom 的
-  `check-skeleton-packages` 判死（`support`/`common`/`api`/`utils` 都在禁名列），
+  `check-skeleton-packages` 判死（`support`/`common`/`api` 在禁名列，`utils` 允许但不要与 `util` 并存），
   校验逻辑最后放进 `dto/PageResponse` 的静态方法。
 - `Document` 的构造器有非空断言：`new Document(text, null)` 直接抛 `metadata cannot be null`。
   要测"解析器给回空 metadata"只能用 `mock(Document.class)`。

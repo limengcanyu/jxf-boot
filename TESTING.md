@@ -1853,12 +1853,12 @@
   只做过滤、不删条目时后者照样通过，测不出问题。
   另记一条实测：WebClient 的 `bodyValue(String)` **不会自动带 `Content-Type`**，期望 400 的用例会先撞上 415。
 
-- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**254 条单测 / 行 1029、分支 341、方法 290 全中**
+- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**259 条单测 / 行 1037、分支 343、方法 291 全中**
   （1.3.0 第一轮从 20.44% 补到 166 条、行 100% 但分支 214/235；第二轮纵向审计补到分支 100%；
   第三轮语义审计把 `GlobalExceptionHandlerTest` 从 5 条扩到 16 条，新增 `BusinessException` 区隔业务拒绝与服务故障；
   第七轮注册接口 DTO 化：`RegisterRequestTest` 8 条 + `AuthServiceImplTest` 16→22 + `GlobalExceptionHandlerTest` 17→22
   + `AuthControllerTest` 3→5），
-  另有 `DocumentMapperIT` 6 条 + `PagingIT` 3 条 + `HttpErrorShapeIT` 8 条跑在 Testcontainers MySQL 上。
+  另有 `DocumentMapperIT` 9 条 + `PagingIT` 3 条 + `HttpErrorShapeIT` 8 条跑在 Testcontainers MySQL 上。
   **第七轮（实体当入参）**：`POST /api/auth/register` 收 `@RequestBody User`，于是请求体里的 `id` 会成为主键、
   `"   "` 能注册、`not-an-email` 能注册、120 字符用户名是 500。改用 `dto/RegisterRequest` 白名单 +
   `@NotBlank/@Size/@Email`，用户名与邮箱在紧凑构造器里 trim（唯一键眼里 `" alice "` ≠ `"alice"`），
@@ -1916,6 +1916,23 @@
   ⑩（第五轮新增）**PATCH 语义的接口，"没传"必须是"不改"。** `updateDocument` 原来只写三个字段（`title` 传了当没收到）
   且无条件 `set`：`PUT {"title":"x"}` 返回 200，标题没变、`original_filename` 与 `file_type` 反被写成 `null`。
   断言要分两条：**传了的字段生效**、**没传的字段保持原值**——只测前者的话，后者被清零也照样绿。
+  **第八轮（4.6.163 文档检索）**：`GET /api/documents/search?keyword=折扣` 返回 `total=0`，
+  而刚上传的 `b.txt` 正文里就写着「折扣 100%」——因为搜索查的是 `documents.content`，
+  上传路径却只写 `document_chunks.content`（`documents.content` 对新文档一直是 NULL）。
+  同一个接口上还有第二个问题：`LIKE concat('%', ?, '%')` 没转义，`keyword=%` 与 `keyword=_` 都返回全部 7 条。
+  修法：`original_filename LIKE … OR content LIKE … OR EXISTS (SELECT 1 FROM document_chunks c WHERE c.document_id = d.id AND c.content LIKE …)`
+  （老数据只在 `documents.content`，新的只在 chunks，两个都得留），关键词统一过 `utils/LikePatterns.escape`
+  （`\`→`\\` 先换，再 `%`→`\%`、`_`→`\_`；MySQL/PG 的 LIKE 默认 escape 就是反斜杠）。
+  第三个问题在列表接口：`ORDER BY created_at DESC` 不唯一（`TIMESTAMP` 秒精度，批量上传常同秒），
+  同秒 6 条 `size=2` 翻页实测 `pg-2/pg-3/pg-6` 重复出现、`a.txt`/`b.txt` 从未出现；
+  三处排序补 `, id DESC` 后 6 条各出现一次。
+  测试要点：①`DocumentMapperIT` 原来把正文写进 `documents.content` 造数据，等于**用老数据的形状测新路径**，
+  所以"正文能搜到"一直是绿的；新用例必须复刻上传路径的写库形状（`content` 为 NULL + 一条 chunk）。
+  ②通配符用例要断言"包含 A、不包含 B"，只断言"包含 A"的话，未转义时结果里 A 也在、用例照样绿。
+  ③同秒分页用例用 `Set` 收集三页的 id 并断言 size=6，重复会立刻撞 `add` 失败——
+  只比较"第一页第一条"发现不了问题。
+  ④转义逻辑要单独测输出串的逐字节形状（`"\\%"` 还是 `"\\\%"`），这类函数差一个反斜杠结果完全不同，
+  而端到端只看"命中/不命中"两个值。
 
 - `asura-mybatis-plus`：15 条单元 + 13 条集成（`UserCrudIT` 10 + `MapperGuardIT` 3），真起端口跑完整
   Controller → Service → 仓储 → H2 链路。两条值得记住的：

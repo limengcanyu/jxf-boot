@@ -413,6 +413,48 @@ class DocumentServiceImplTest {
     }
 
     @Test
+    @DisplayName("搜索前先转义通配符：% _ \\ 都成字面量，两个入口一致")
+    void searchEscapesWildcardsBeforeHittingSql() {
+        service.searchDocuments("50%_A");
+
+        verify(sqlSessionTemplate).selectList("org.asura.ai.mapper.DocumentMapper.searchByKeyword", "50\\%\\_A");
+
+        when(sqlSessionTemplate.<Document>selectList(eq("org.asura.ai.mapper.DocumentMapper.searchByKeywordPage"), any()))
+                .thenReturn(List.of());
+        when(sqlSessionTemplate.<Long>selectOne("org.asura.ai.mapper.DocumentMapper.countByKeyword", "50\\%\\_A"))
+                .thenReturn(0L);
+
+        service.searchDocuments("50%_A", 0, 10);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> params = ArgumentCaptor.forClass(Map.class);
+        verify(sqlSessionTemplate).selectList(eq("org.asura.ai.mapper.DocumentMapper.searchByKeywordPage"), params.capture());
+        // 没转义时搜一个 % 就是全表，而且不报错
+        assertThat(params.getValue()).containsEntry("keyword", "50\\%\\_A");
+        verify(sqlSessionTemplate).selectOne("org.asura.ai.mapper.DocumentMapper.countByKeyword", "50\\%\\_A");
+    }
+
+    @Test
+    @DisplayName("高级搜索的正文条件要查 document_chunks：新上传文档的 documents.content 是 NULL")
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void advancedSearchChecksChunkTableForBody() {
+        AdvancedSearchRequest req = new AdvancedSearchRequest();
+        req.setKeyword("100%");
+
+        service.advancedSearch(req);
+
+        ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.Wrapper> captor =
+                ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.Wrapper.class);
+        verify(documentMapper).selectList(captor.capture());
+        String sql = captor.getValue().getSqlSegment();
+        assertThat(sql).contains("document_chunks").contains("original_filename");
+
+        com.baomidou.mybatisplus.core.conditions.AbstractWrapper<?, ?, ?> wrapper =
+                (com.baomidou.mybatisplus.core.conditions.AbstractWrapper<?, ?, ?>) captor.getValue();
+        assertThat(wrapper.getParamNameValuePairs().values()).contains("%100\\%%");
+    }
+
+    @Test
     @DisplayName("分页搜索也要挡负数页码与非法每页数量")
     void pagedSearchValidatesPaging() {
         assertThatThrownBy(() -> service.searchDocuments("rag", -1, 10))
