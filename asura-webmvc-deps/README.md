@@ -62,7 +62,7 @@ Spring Boot 4 里这条 starter 带的是 Jackson 3（`tools.jackson`）和 Tomc
      <dependencies>
        <dependency>
          <groupId>org.asura.bom</groupId><artifactId>asura-bom</artifactId>
-         <version>1.4.0-SNAPSHOT</version><type>pom</type><scope>import</scope>
+         <version>1.4.0</version><type>pom</type><scope>import</scope>
        </dependency>
      </dependencies>
    </dependencyManagement>

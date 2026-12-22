@@ -5758,7 +5758,7 @@ data: {"sessionId":"...","clientId":"probe-9","heartbeatMillis":15000}
 新增 4 条用例：`rejectedUpdateLeavesUserUntouched`（旧代码必红）、`concurrentCreateKeepsUsernameUnique`
 （旧代码 64 线程全绿）、`concurrentUpdateKeepsSingleWinner`、`concurrentStatusUpdatesDoNotResurrectCancelledOrder`。
 
-真实端口复验（端口 8141，`-1.4.0-SNAPSHOT.jar`）：改名 + 撞邮箱返回 400 且 `username` 仍是 `alice`；
+真实端口复验（端口 8141，`-1.4.0.jar`）：改名 + 撞邮箱返回 400 且 `username` 仍是 `alice`；
 正常改名成功；订单并发 30 轮无非法组合。IT 11 条通过，Testcontainers 容器清理后为 0（用户自己的
 `yichen-*` 容器未动）。
 
@@ -5823,7 +5823,7 @@ data: {"sessionId":"...","clientId":"probe-9","heartbeatMillis":15000}
 `SettlementJobTest` 两条断言改为"processed 5 但 succeeded 3 / failed 2"，正是整改前那种
 "看起来成功 5 条"的记录。
 
-真端口复验（8122，`-1.4.0-SNAPSHOT.jar`）：`max-retry=0` 从"15 轮全 0 条"变为 `DONE` 4 / `DEAD` 2 /
+真端口复验（8122，`-1.4.0.jar`）：`max-retry=0` 从"15 轮全 0 条"变为 `DONE` 4 / `DEAD` 2 /
 `PENDING` 0；`/api/jobs` 首轮 `processed=5, succeeded=3, failed=2, error=null`。
 `batch-size=0` 启动即失败。IT 12 条通过，Testcontainers 容器清理后计数为 0（用户自己的
 `yichen-*`、`asura-mysql` 等容器未动）。
@@ -6168,7 +6168,7 @@ Boot 4 的 starter-test 不再自带 `AutoConfigureMockMvc`）；
 补上版本、但不写 `<type>pom</type>`，换一条错：
 
 ```
-Could not find artifact org.asura.webmvc.deps:asura-webmvc-deps:jar:1.4.0-SNAPSHOT
+Could not find artifact org.asura.webmvc.deps:asura-webmvc-deps:jar:1.4.0
 ```
 
 聚合 POM 没有 jar，Maven 默认按 `jar` 找，必然找不到。兄弟模块的 README
@@ -12335,7 +12335,7 @@ mvn -B versions:set -DnewVersion=1.2.0 -DgenerateBackupPoms=false
 **保留不改的 5 处**：4.20~4.23 节里的 `1.2.0-SNAPSHOT` 是当时的叙述（历史记录）。
 
 > 一个操作坑：批量替换 `-1.2.0-SNAPSHOT` 时，4.20 节"60 个 md 里 87 处改为
-> `xxx-1.2.0-SNAPSHOT.jar`"这行也被命中，改成了 `xxx-1.4.0-SNAPSHOT.jar`，
+> `xxx-1.2.0-SNAPSHOT.jar`"这行也被命中，改成了 `xxx-1.4.0.jar`，
 > 与原文矛盾。已按原文改回。**批量替换后必须回读历史叙述段落**，
 > 4.20 记过"漏 classifier"，这次是反向的坑——历史记录里的旧版本号本身就该留着。
 
@@ -12353,7 +12353,7 @@ mvn -B versions:set -DnewVersion=1.2.0 -DgenerateBackupPoms=false
 
 - tag：`v1.2.0`（annotated，说明包含 CI 三个修复与 bom 拆环的摘要）。
 - 推 tag 后 CI 会跟着跑一次全量 `verify`。
-- 后续开发从 `1.3.0-SNAPSHOT` 起，文档产物名同步改为 `-1.4.0-SNAPSHOT.jar`（60 个文件 76 处）。
+- 后续开发从 `1.3.0-SNAPSHOT` 起，文档产物名同步改为 `-1.4.0.jar`（60 个文件 76 处）。
 
 ### 4.25 接上覆盖率：从"跑过 909 条"到"覆盖了多少"（已完成）
 
@@ -12872,9 +12872,9 @@ mvn -B versions:set -DnewVersion=1.3.0 -DgenerateBackupPoms=false
 
 - tag：`v1.3.0`（annotated），说明写本版三件事（语义审计、H2 清零、example 拆分）。
 - 推 tag 后 CI 会跟着跑一次全量 `verify`（`structure` + `full` 两个 job）。
-- 版本号停在 `1.3.0`，不在 tag 之上直接提交；下一轮开发开始时再切 `1.4.0-SNAPSHOT`。
-- **已执行**：tag 推送后切到 `1.4.0-SNAPSHOT`（75 个 pom），59 个 md 里产物名同步改为
-  `-1.4.0-SNAPSHOT.jar`，本节表格里的 `-1.3.0.jar` 是当时的验证记录，保留不改。
+- 版本号停在 `1.3.0`，不在 tag 之上直接提交；下一轮开发开始时再切 `1.4.0`。
+- **已执行**：tag 推送后切到 `1.4.0`（75 个 pom），59 个 md 里产物名同步改为
+  `-1.4.0.jar`，本节表格里的 `-1.3.0.jar` 是当时的验证记录，保留不改。
 
 ### 4.43 asura-mybatis-plus-druid-multi-datasource：16.03% → 99.76%（已完成）
 

@@ -12,13 +12,13 @@ Spring Boot 4 下的**服务保护**示例模块，同时演示两套主流方�
 
 ```bash
 mvn -pl asura-resilience -am clean package -DskipTests=true
-java -jar asura-resilience/target/asura-resilience-1.4.0-SNAPSHOT.jar
+java -jar asura-resilience/target/asura-resilience-1.4.0.jar
 ```
 
 默认 profile 是 `resilience4j`，端口 **8142**（8080 归 `asura-admin`）。切到 Sentinel：
 
 ```bash
-java -jar asura-resilience/target/asura-resilience-1.4.0-SNAPSHOT.jar --spring.profiles.active=sentinel
+java -jar asura-resilience/target/asura-resilience-1.4.0.jar --spring.profiles.active=sentinel
 ```
 
 ## 3. 端点清单

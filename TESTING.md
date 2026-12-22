@@ -339,7 +339,7 @@
   `any(Message.class), any(MessageQueueSelector.class), any(Object.class)`；`SendResult` 也没有四参构造器
   （`(SendStatus, msgId, offsetMsgId, MessageQueue, offset)`），漏一个 id 断言会拿到 null；
   ④**消费者 `start()` 在 namesrv 不可达时真会抛**，断言"能看出连的哪个 namesrv"必须遍历整条 cause 链。
-- `asura-jwt`：已整改完成（第三轮，1.4.0-SNAPSHOT），62 条纯单元（行 121/123、分支 28/28、方法 30/30、类 9/9）
+- `asura-jwt`：已整改完成（第三轮，1.4.0），62 条纯单元（行 121/123、分支 28/28、方法 30/30、类 9/9）
   + 2 条集成（无容器，`@SpringBootTest` 真起上下文），可作为**加密/签名工具类**的参考样例。
   第一轮铺测试时记录的关键点仍然有效：①常量类里的 `static final` 字面量会被 javac 内联，
   测试"读过"并不会触发静态初始化，覆盖静态块必须碰非编译期常量（`JWT_ID`）；
@@ -616,7 +616,7 @@
   ③ `TenantAdminService.register` 开库成功后统计失败会留下"接口 500 但库里有租户"的半成品；现在回滚并 `addSuppressed`。
   踩坑：`SQLIntegrityConstraintViolationException(23000)` 在数据源没有产品名时被翻成 `DataIntegrityViolationException`，
   mock 里要把 `DatabaseMetaData.getDatabaseProductName()` 设成 `MySQL` 并给 vendorCode 1062，才会翻成 `DuplicateKeyException`。
-- `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第三轮，1.4.0，2026-12-21；第七轮补唯一键归一化，1.4.0-SNAPSHOT），115 条单元
+- `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第三轮，1.4.0，2026-12-21；第七轮补唯一键归一化，1.4.0），115 条单元
   （行 454/454 = 100%，分支 96/96 = 100%，方法 180/180）+ 33 条 IT（三个真 MySQL 8.4 容器）。
   **第七轮（唯一键归一化）**：`" SO-1 "` 与 `"SO-1"` 在 MySQL 眼里是两个单号，同一张单能下两遍、
   `orderCount` +2，`uk_t_order_order_no` 全程不报错——归一化放进 `CreateOrderCommand` 紧凑构造器
@@ -649,7 +649,7 @@
   现在更新路径转 409、插入路径抛 `IllegalStateException`。⑤`UserConverter` 把库里的未知 `status` 包成带 id 的异常
   （原来只有裸的 `No enum constant`，`NULL` 直接 NPE）。⑥`RECORDING` 的"保存/恢复外层值"是死分支：`shouldAudit`
   已经保证进 `record()` 时标记必为空，恢复分支永远走不到，留着只会让覆盖率停在 99%——改回 `remove()` 并把不变量写进注释。
-- `asura-schedule`：已整改完成（第五轮，1.4.0-SNAPSHOT），102 条单元（行 397/397、分支 129/129、方法 109/109、类 26/26 全部 100%）+ 16 条 IT（真 MySQL 容器）。暂停后 `nextFireTime` 为 `null` 是契约的一部分；`handleExceptionInternal` 兜住 400 缺参与 5xx，`titleOf` 不写不可达分支。
+- `asura-schedule`：已整改完成（第五轮，1.4.0），102 条单元（行 397/397、分支 129/129、方法 109/109、类 26/26 全部 100%）+ 16 条 IT（真 MySQL 容器）。暂停后 `nextFireTime` 为 `null` 是契约的一部分；`handleExceptionInternal` 兜住 400 缺参与 5xx，`titleOf` 不写不可达分支。
   第四轮前半补语义层：`max-retry=0` 静默停摆、执行记录缺成功/失败数、配置无启动校验；
   后半补错误出口：业务异常是中文 `ProblemDetail`，框架 404/405/406/400 却由 Boot 自带处理给出英文
   `Not Found` / `Bad Request`（detail 还带 `No static resource api/nope.`），枚举取值不合法只回
@@ -1432,7 +1432,7 @@
   **读流放独立线程**（`SseTestClient` 的 reader），否则 `readLine()` 会把测试线程挂死；
   等待一律带超时断言。关键用例是 `replayMissedEventsOnReconnect`（断线后带 `Last-Event-ID` 重连，
   必须只补到错过的那条、不重复已收到的）。
-- `asura-security`：已整改完成（第四轮 1.4.0-SNAPSHOT + 第五轮 4.6.114），108 条单元（行覆盖 332/332、分支 90/90） + 26 条 IT（`AuthIT` 8 / `AuthorizationIT` 11 /
+- `asura-security`：已整改完成（第四轮 1.4.0 + 第五轮 4.6.114），108 条单元（行覆盖 332/332、分支 90/90） + 26 条 IT（`AuthIT` 8 / `AuthorizationIT` 11 /
   `SecurityFilterChainContextIT` 2 / `SecurityErrorResponseIT` 5），可作为"认证授权"的参考样例。
   第五轮补了两件：**用户名比较统一走 `AccountAccess.isSelf`（忽略大小写）**——
   库里的 `username` 是大小写不敏感的，Java 的 `equals` 不是，实测能绕过自锁保护（`PUT /api/admin/users/ADMIN/enabled` → 200，管理员把自己禁掉）；
@@ -1545,7 +1545,7 @@
   两个库行数都不变——但这只说明"异常能回滚"，提交阶段的两库先后 commit 仍是风险，注释里写清楚了没开 XA。
   坑：`BlockAttackInnerInterceptor` 抛的是 `MybatisSystemException` 包着 `MybatisPlusException`，
   文案为 `Failed to process, Error SQL: ...`，断言别去匹配 `Prohibition`（第一版就是这么红的）。
-- `asura-shardingsphere`：已整改完成（1.4.0-SNAPSHOT；第四轮语义审计后 **193 条单元 + 44 条 IT**），
+- `asura-shardingsphere`：已整改完成（1.4.0；第四轮语义审计后 **193 条单元 + 44 条 IT**），
   193 条单元（行 638/638 = 100%，方法 247/247 = 100%，类 51/51，分支 193/208）+ 8 个 IT 类 44 条
   （MySQL 8.4 + Testcontainers），可作为"同一份代码跑多套分片规则"的参考样例。客户端错误不许再变 500：
   `WebApiTest` + `ApiExceptionHandlerTest` 26 条钉住（分片路由失败/分片表路由失败/数值越界、415/406、
@@ -1863,7 +1863,7 @@
   两边行为不一致；⑩**Boot 4 的 `spring-boot-starter-test` 不再自带 `AutoConfigureMockMvc`**，
   模块要在 pom 里补 `spring-boot-webmvc-test`（test scope），否则 IT 编译期就报
   `程序包 org.springframework.boot.webmvc.test.autoconfigure 不存在`。
-- `asura-temporal`：第三轮纵向审计完成（1.4.0-SNAPSHOT），62 条纯单元（行 224/224 = 100%、分支 64/64 = 100%）
+- `asura-temporal`：第三轮纵向审计完成（1.4.0），62 条纯单元（行 224/224 = 100%、分支 64/64 = 100%）
   + 10 条 `OrderApiIT`，可作为"工作流/长流程 + 不启外部服务测试"的参考样例。
   第三轮新增「覆盖率 100% 也会漏」的三条测法：①**"插库成功、工作流没起来"要用两段式断言**——
   先让 `newWorkflowStub(...).processOrder(...)` 抛 `StatusRuntimeException`（Temporal 不可用），断言 503；
