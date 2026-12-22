@@ -226,6 +226,50 @@ class SessionApiIT extends AbstractRedisIntegrationTest {
     }
 
     @Test
+    void nonNumericLoginAtIsTreatedAsMissingAndCounted() {
+        String userId = newId();
+        // 三个字段都是合法 JSON，只有 loginAt 是字符串形式的数字。
+        // 旧实现 ((Number) loginAt) 抛 ClassCastException → 500「服务内部错误」，脏读计数一动不动；
+        // 而同一个 key 的 /raw 仍然 200，两个接口对同一份数据给出互相矛盾的答案
+        rawHashSet(keys.session(userId), "username", "\"zhangsan\"");
+        rawHashSet(keys.session(userId), "ip", "\"10.0.0.1\"");
+        rawHashSet(keys.session(userId), "loginAt", "\"1796816469114\"");
+
+        long before = corruptReads();
+        assertThat(statusOfGet("/api/sessions/" + userId)).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(corruptReads()).isEqualTo(before + 1);
+        // 同一个 key 至少要在 /raw 上看得见，才能确认"数据还在、只是读不出来"
+        assertThat(statusOfGet("/api/sessions/" + userId + "/raw")).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void whitespaceUserIdCollapsesToOneSessionAndOneRankingEntry() {
+        String userId = newId();
+
+        // 同一个人两种写法：不归一就是两个 key、两个榜位，列表里还会同时出现两种写法
+        login(" " + userId + " ", "zhangsan", "10.0.0.1");
+        login(userId, "zhangsan", "10.0.0.1");
+
+        List<String> online = client.get().uri("/api/sessions")
+                .retrieve()
+                .bodyToMono(new org.springframework.core.ParameterizedTypeReference<List<String>>() {
+                })
+                .block(TIMEOUT);
+        assertThat(online).contains(userId).doesNotContain(" " + userId + " ");
+
+        // 分数是累计登录次数：两次登录都归到同一个成员上，所以是 2 不是两条 1
+        RankingEntryResponse entry = client.get().uri("/api/ranking/{id}", userId)
+                .retrieve().bodyToMono(RankingEntryResponse.class).block(TIMEOUT);
+        assertThat(entry.score()).isEqualTo(2.0);
+        assertThat(entry.userId()).isEqualTo(userId);
+
+        // 带空白去读也读得到同一个会话（入口归一）
+        SessionResponse found = client.get().uri("/api/sessions/{id}", " " + userId + " ")
+                .retrieve().bodyToMono(SessionResponse.class).block(TIMEOUT);
+        assertThat(found.userId()).isEqualTo(userId);
+    }
+
+    @Test
     void rejectsZeroTopInsteadOfReturningFullPage() {
         login(newId(), "zhangsan", "10.0.0.1");
 

@@ -4,6 +4,7 @@ import org.asura.redis.reactive.config.SessionProperties;
 import org.asura.redis.reactive.domain.RankingEntry;
 import org.asura.redis.reactive.SessionKeys;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
+import org.springframework.data.redis.core.ZSetOperations.TypedTuple;
 import org.springframework.stereotype.Service;
 import org.springframework.data.domain.Range;
 import reactor.core.publisher.Flux;
@@ -49,11 +50,26 @@ public class RankingService {
 
         // Spring Data Redis 4 用 Range<Long> 表达下标区间，不再接受 (start, end) 两个参数
         return template.opsForZSet().reverseRangeWithScores(keys.ranking(), Range.closed(0L, (long) (limit - 1)))
-                .filter(tuple -> tuple.getScore() != null && tuple.getScore() > 0)
+                .filter(RankingService::hasPositiveScore)
                 .index()
                 .map(indexed -> new RankingEntry(indexed.getT1() + 1,
                         String.valueOf(indexed.getT2().getValue()),
                         indexed.getT2().getScore()));
+    }
+
+    /**
+     * 是否该出现在榜上。
+     *
+     * <p>拆成显式 {@code if} 而不是 {@code a != null && a > 0}：后者要被完全覆盖得凑齐四种短路组合，
+     * 而 {@code null} 这一支在真机上基本出现不了（Redis 返回的成员总带分数），
+     * 只靠 mock 补一个"假 null"就会留下一条永远测不到的分支。这里顺便只取一次 {@code getScore()}。</p>
+     */
+    private static boolean hasPositiveScore(TypedTuple<Object> tuple) {
+        Double score = tuple.getScore();
+        if (score == null) {
+            return false;
+        }
+        return score > 0;
     }
 
     /** 没传就默认 {@value #DEFAULT_TOP} 条；显式传了非正数属于调用方的错误，不猜意图。 */
@@ -77,12 +93,15 @@ public class RankingService {
      * <p>没上过榜（ZSCORE 空）时返回 {@code rank=0, score=0}，0 是"无名次"的哨兵值，不会与真实名次冲突。</p>
      */
     public Mono<RankingEntry> of(String userId) {
+        // 成员名与 SessionService.login 写入时用的必须是同一个字符串，所以这里也要 trim：
+        // 否则按 " u1 " 能查到分数，按 "u1" 查不到，同一个人两个名次
+        String id = userId.trim();
         String rankingKey = keys.ranking();
-        Mono<Double> score = template.opsForZSet().score(rankingKey, userId).defaultIfEmpty(0.0);
+        Mono<Double> score = template.opsForZSet().score(rankingKey, id).defaultIfEmpty(0.0);
         // ZREVRANK 从 0 开始数，对外 +1；成员不存在时补 -1，再翻成哨兵 0
-        Mono<Long> rank = template.opsForZSet().reverseRank(rankingKey, userId).defaultIfEmpty(-1L);
+        Mono<Long> rank = template.opsForZSet().reverseRank(rankingKey, id).defaultIfEmpty(-1L);
 
         return Mono.zip(score, rank)
-                .map(tuple -> new RankingEntry(tuple.getT2() < 0 ? 0L : tuple.getT2() + 1, userId, tuple.getT1()));
+                .map(tuple -> new RankingEntry(tuple.getT2() < 0 ? 0L : tuple.getT2() + 1, id, tuple.getT1()));
     }
 }

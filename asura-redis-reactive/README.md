@@ -277,34 +277,68 @@ ZSet 里混进一个裸成员（`redis-cli ZADD asura:ranking 1 ghost`）时，�
 **判定标准：advice 里必须有 `Exception` 兜底；`server.error.include-message` / `include-stacktrace` 一律 `never`。**
 兜底文案固定，异常对象只进日志——错误信息里出现 IP、密码、Redis 命令这类内容时，返回给调用方就是泄漏。
 
+**⑰ `loginAt` 被写成字符串时，同一个 key 上两个接口给出互相矛盾的答案。**
+`UserSession.fromHash` 里是 `((Number) loginAt).longValue()`。值不是 JSON 数字时（`redis-cli HSET … loginAt '"123"'`、
+其它语言把毫秒戳当字符串写），反序列化本身是成功的，强转才抛 `ClassCastException`——
+它不在 `SessionService` 的"数据读不出来"白名单（`SerializationException` / `IllegalStateException` /
+`IllegalArgumentException`）里，于是：
+
+```
+GET /api/sessions/dirty1       → 500 {"code":"INTERNAL_ERROR","detail":"服务内部错误，请稍后重试"}
+GET /api/sessions/dirty1/raw   → 200 {"username":"zhangsan","ip":"10.0.0.1","loginAt":"123"}
+/api/stats 的 corruptSessionReads → 0
+```
+
+同一个 key，列表接口说"有这个人"，详情接口说"服务内部错误"，脏读计数一动不动——调用方只会重试，
+运维在监控上也看不到任何异常。根因是同一份坏数据被分成"三种已知形态 + 一种漏网的"，
+而 `find` 的 Javadoc 里其实已经写了"`loginAt` 被写成字符串"属于要翻 404 的那一类，代码却没覆盖。
+现在在 `fromHash` 里显式判 `instanceof Number`，翻成 `IllegalStateException`，落到既有分支上：
+404 `SESSION_NOT_FOUND` + `corruptSessionReads` +1，`/raw` 仍然是 200（数据还在，只是读不出来）。
+
+**⑱ userId 不归一，同一个人能在榜单上占两个名次。**
+`LoginRequest` 只判 `isBlank()`，`SessionKeys` 直接拼字符串，于是 `" u2 "` 与 `"u2"` 是两条完全独立的记录：
+
+```
+POST {"userId":" u2 ", …} → 201   key = asura:session: u2
+POST {"userId":"u2",  …} → 201   key = asura:session:u2
+GET  /api/sessions  → [" u2 ","a/b","dirty1","u2"]
+GET  /api/ranking   → [{"rank":1,"userId":"u2"}, …, {"rank":3,"userId":" u2 "}]
+```
+
+分数语义是"累计登录次数"，`ZINCRBY` 按成员累加；成员名差一个空格，同一个人的两次登录就各得 1 分，
+榜单看起来像两个人，`?top=N` 还会被这种重复项挤掉真实用户。日志和 `KEYS` 扫描结果里也是两种写法，
+排查时先要花时间确认"是不是同一个人"。现在归一只做一次：`SessionKeys` 里 trim（key 的唯一构造点），
+`SessionService.login/find/logout/rawHash` 与 `RankingService.of` 各归一一次（Hash、TTL、榜单成员、404 文案
+用的是同一个字符串）。带空白读、带空白登出都能命中同一个会话，老数据的 `" u2 "` key 因为读时也 trim，
+反而读不到了——这正是要的：带空白的 key 一个都不该有。
+
+
 ## 7. 测试
 
 ```bash
-# 单元：不启 Spring，纯对象，106 条
+# 单元：不启 Spring，纯对象，112 条
 mvn -B -pl asura-redis-reactive -am test
 
-# 集成：起 redis:7-alpine 容器（基类在 asura-test 的 AbstractRedisIntegrationTest），26 条
+# 集成：起 redis:7-alpine 容器（基类在 asura-test 的 AbstractRedisIntegrationTest），28 条
 mvn -B -pl asura-redis-reactive -am verify -Pintegration
 ```
 
-**行覆盖 319/319 = 100%，分支 139/140（剩的一个分支是 `RankingService` 里 `score != null && > 0` 的短路半支：
-mock 出来的 `TypedTuple` 返回值走的是字节码里另一条边，正常请求碰不到），
-方法 96/96。** 单测全部是 mock 掉 `ReactiveRedisTemplate` 的纯对象测试，
+**行覆盖 331/331 = 100%，分支 142/142 = 100%，方法 96/96 = 100%。** 单测全部是 mock 掉 `ReactiveRedisTemplate` 的纯对象测试，
 Redis 命令一条不发；真链路（序列化、TTL、ZSet 计分）由 `SessionApiIT` 在容器上证。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
-| `SessionServiceTest` | 22 | 纯单元 | `putAll → expire → zincr` 的订阅顺序、Hash 收拢成会话、查不到抛 404、登出直接摘成员且不再减分、一条 `DEL` 判存在、`DEL` 空结果按不存在、在线用户剥前缀并排序、stats 的 -1/-2 TTL 翻译；**第三轮补**：三类"读不出来的数据"统一翻 404 并计数、基础设施错误照样冒出去、`rawHash` 对空/脏会话 404 |
-| `RankingServiceTest` | 8 | 纯单元 | 名次从 1 开始、分数 ≤ 0 与 null 分过滤且不留空档、没传 top 时默认 10 且被 `ranking-size` 封顶、`top ≤ 0` 在发命令之前就报错、`of` 用 `ZREVRANK` 给真实名次、未上榜补 0 分与哨兵 rank 0 |
+| `SessionServiceTest` | 25 | 纯单元 | `putAll → expire → zincr` 的订阅顺序、Hash 收拢成会话、查不到抛 404、登出直接摘成员且不再减分、一条 `DEL` 判存在、`DEL` 空结果按不存在、在线用户剥前缀并排序、stats 的 -1/-2 TTL 翻译；**第三轮补**：三类"读不出来的数据"统一翻 404 并计数、基础设施错误照样冒出去、`rawHash` 对空/脏会话 404；**第五轮补**：`login`/`find` 对 userId 归一（Hash/TTL/榜单一处都不许带空白）、`loginAt` 是字符串时同样翻 404 并计数 |
+| `RankingServiceTest` | 9 | 纯单元 | 名次从 1 开始、分数 ≤ 0 与 null 分过滤且不留空档、没传 top 时默认 10 且被 `ranking-size` 封顶、`top ≤ 0` 在发命令之前就报错、`of` 用 `ZREVRANK` 给真实名次、未上榜补 0 分与哨兵 rank 0；**第五轮补**：`of` 用归一后的成员名查，「 u1 」与「u1」是同一个人 |
 | `ProfileServiceTest` | 5 | 纯单元 | 命中缓存不回源、未命中才回源并按 TTL 写回、脏类型当未命中回源并覆盖、evict 把删除计数翻成布尔 |
 | `SessionControllerTest` | 8 | 纯单元 | 登录/查询/登出/在线列表/原始 Hash/统计的 DTO 映射，错误向上冒；在线列表收拢成 List、中途出错在首字节前抛出 |
 | `RankingControllerTest` | 6 | 纯单元 | 榜单（收拢成 List）、`top` 没传时把 `null` 透传、成员读不出来时错误先于第一个元素、单用户分数、资料、缓存失效 |
-| `ApiExceptionHandlerTest` | 22 | 纯单元 | 404 + `SESSION_NOT_FOUND`、400 + `INVALID_ARGUMENT`、500 + `DATA_UNREADABLE` 的 `ProblemDetail`；**第四轮补**：404/405/415/406 五条框架错误各自的中文信封与 `code`、405 无支持列表、415 无内容类型、参数类型错（带/不带方法参数）、普通 `TypeMismatchException`、`NumberFormatException` 有/无消息、原因链自引用不死循环、路径摘取与参数名摘取的三种回退 |
+| `ApiExceptionHandlerTest` | 25 | 纯单元 | 404 + `SESSION_NOT_FOUND`、400 + `INVALID_ARGUMENT`、500 + `DATA_UNREADABLE` 的 `ProblemDetail`；**第四轮补**：404/405/415/406 五条框架错误各自的中文信封与 `code`、405 无支持列表、415 无内容类型、参数类型错（带/不带方法参数）、普通 `TypeMismatchException`、`NumberFormatException` 有/无消息、原因链自引用不死循环、路径摘取与参数名摘取的三种回退 |
 | `DtoMappingTest` | 5 | 纯单元 | 四个 `of` 的字段位置、`UserProfile` 的入参校验 |
 | `RedisReactiveConfigTest` | 3 | 纯单元 | 四个序列化槽位齐全、key 明文可读 |
 | `SessionPropertiesTest` | 9 | 纯单元 | 前缀去冒号、空白/含空白字符前缀、null/负数/亚毫秒 TTL、非正 size 拒绝 |
-| `UserSessionTest` / `SessionKeysTest` / `LoginRequestTest` / `AsuraRedisReactiveApplicationTest` | 7+4+3+1 | 纯单元 | Hash 往返、缺字段报错、key 拼接、请求体 null/空白校验、启动类 |
-| `SessionApiIT` | 26 | 集成 | 真 Redis 上的登录/查询/登出/榜单/名次/资料缓存/TTL 与序列化，含"重复登录后登出仍在榜""脏缓存自愈"，以及第三轮新增的"userId 叫 stats 也能读""`/raw` 对空会话 404""裸 Hash→404 且计数""`top=0`→400""裸 ZSet 成员→5xx 而不是 200 半截数组"；**第四轮补**：未知路径/不支持的方法/不支持的内容类型/Accept 不满足/`top=abc`/坏 JSON 六条，每条都断言响应里没有 `timestamp`（即没落回默认错误体） |
+| `UserSessionTest` / `SessionKeysTest` / `LoginRequestTest` / `AsuraRedisReactiveApplicationTest` | 8+5+3+1 | 纯单元 | Hash 往返、缺字段报错、key 拼接、请求体 null/空白校验、启动类 |
+| `SessionApiIT` | 28 | 集成 | 真 Redis 上的登录/查询/登出/榜单/名次/资料缓存/TTL 与序列化，含"重复登录后登出仍在榜""脏缓存自愈"，以及第三轮新增的"userId 叫 stats 也能读""`/raw` 对空会话 404""裸 Hash→404 且计数""`top=0`→400""裸 ZSet 成员→5xx 而不是 200 半截数组"；**第四轮补**：未知路径/不支持的方法/不支持的内容类型/Accept 不满足/`top=abc`/坏 JSON 六条，每条都断言响应里没有 `timestamp`（即没落回默认错误体） |
 
 几轮补测时的发现，都已改进主代码或断言方式：
 
@@ -318,6 +352,14 @@ Redis 命令一条不发；真链路（序列化、TTL、ZSet 计分）由 `Sess
    `when(...)`，写在 `thenReturn(...)` 的参数里等于嵌套 stubbing；先把 tuple 建成局部变量再 `thenReturn`。
 4. **`a == null || a.isBlank()` 的分支覆盖要测两遍**。只测 `null` 的话，短路之后第二个操作数从没执行过，
    分支覆盖永远停在 50%——`LoginRequest`、`UserSession`、`UserProfile` 三处都是这么补满的。
+
+5. **Mockito 对包装类型的默认返回值不是 `null`，是 `0`/`false`/空集合。**
+   `topSkipsTupleWithNullScore` 原来只 stub 了 `getValue()`，没 stub `getScore()`，
+   而 `TypedTuple#getScore()` 返回 `Double`——mock 给的是 `0.0` 不是 `null`。
+   所以那条用例实际测的是"0 分被过滤"（和下一条用例重复），`score == null` 那一支从头到尾没走到，
+   分支覆盖卡在 139/140；本文上一版把它归因成"字节码里另一条边，正常请求碰不到"，是错的。
+   现在显式 `when(noScore.getScore()).thenReturn(null)`，142/142 全绿。
+   **判定标准：对 mock 的包装类型返回值，要断言"它到底是 null 还是 0"就不能靠默认值，必须显式 stub。**
 
 IT 侧值得复用的手法：
 

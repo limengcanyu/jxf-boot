@@ -6486,6 +6486,65 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.161 asura-redis-reactive：同一个人两个会话两个名次，坏数据上有两个答案
+
+前几轮把这个模块的响应式写法（`then` 串顺序、`switchIfEmpty` + `defer`、`Flux` 直出的半截 JSON）
+和错误信封都钉住了，单测 106 条、行覆盖满格。这轮挑的是**入口不归一**与**坏数据分类漏一支**。
+
+**问题一：userId 没 trim，「 u2 」和「u2」是两个人**
+
+```
+POST {"userId":" u2 ", …} → 201   key = asura:session: u2
+POST {"userId":"u2",   …} → 201   key = asura:session:u2
+GET  /api/sessions  → [" u2 ","a/b","dirty1","u2"]
+GET  /api/ranking   → [{"rank":1,"userId":"u2","score":1.0}, …, {"rank":3,"userId":" u2 ","score":1.0}]
+```
+
+`LoginRequest` 只判 `isBlank()`，`SessionKeys` 直接拼字符串。后果不是"多一条记录"这么轻：
+
+- 会话按 userId 建 key，差一个空格就是另一个会话，TTL、登出、`/raw` 全都对不上；
+- 排行榜的分数语义是"累计登录次数"，`ZINCRBY` 按成员名累加——名字差一个空格，同一个人的两次登录
+  各得 1 分、占两个名次，`?top=N` 还会把真实用户挤出展示位；
+- `KEYS` 扫描与日志里同时出现两种写法，线上排查先要确认"这是不是同一个人"。
+
+修法：归一只做一次，且写读两侧同源。`SessionKeys.session/profile` trim（key 的唯一构造点），
+`SessionService.login` 用归一号同时写 Hash、设 TTL、`ZINCRBY`，`find/logout/rawHash` 与
+`RankingService.of` 各归一一次（404 文案、`ZREM` 成员也用同一个字符串）。修复后同样两个请求：
+列表只有 `u2`、榜单一条 1→2 分，带空白读回的是同一个会话，带空白登出能把榜位摘掉。
+
+**问题二：`loginAt` 是字符串时，详情 500、原始视图 200**
+
+```
+redis-cli HSET asura:session:dirty1 username '"zhangsan"' ip '"10.0.0.1"' loginAt '"123"'
+GET /api/sessions/dirty1      → 500 {"code":"INTERNAL_ERROR","detail":"服务内部错误，请稍后重试"}
+GET /api/sessions/dirty1/raw  → 200 {"username":"zhangsan","ip":"10.0.0.1","loginAt":"123"}
+/api/stats → corruptSessionReads: 0
+```
+
+`fromHash` 里是 `((Number) loginAt).longValue()`。JSON 本身合法（是个字符串），反序列化没问题，
+强转才炸；`ClassCastException` 不在 `isUnreadable` 的白名单里，于是走兜底 500。
+讽刺的是 `find` 的 Javadoc 已经写明"`loginAt` 被写成字符串"属于要翻 404 的那一类，代码没覆盖。
+会话是"可再生"数据，读不出来应当等价于已过期；给 500 只会让调用方重试，脏读监控还看不见。
+现在显式判 `instanceof Number`、抛 `IllegalStateException`，落到既有分支：404 `SESSION_NOT_FOUND`、
+计数 +1，`/raw` 依旧 200（数据在，只是业务视图读不出来）。
+
+**测试与验证**
+
+- `UserSessionTest` +1（`loginAt` 非数字 → `IllegalStateException` 且消息带实际类型）；
+  `SessionKeysTest` +1（带空白与不带空白生成同一个 key，空串前缀不变）；
+  `SessionServiceTest` +3（`login` 三处都用归一号、`find` 用归一号读且返回对象不带空白、
+  `loginAt` 字符串 → 404 + 计数）；`RankingServiceTest` +1（`of` 归一名）。
+- `SessionApiIT` +2（真 Redis + 真 HTTP）：裸 Hash 写字符串型 `loginAt` → 404 且计数 +1、同 key 的 `/raw` 仍 200；
+  「 u1 」与「u1」登录后只有一个会话、榜位一条 score=2、带空白也能读回。
+- 顺手把 `RankingService` 的分数过滤拆成显式 `if`（`hasPositiveScore`），
+  并修正 `topSkipsTupleWithNullScore`：Mockito 对 `Double` 的默认返回值是 `0.0` 不是 `null`，
+  原来那条用例实际测的是"0 分被过滤"，`null` 一支从未执行——文档里"分支 139/140 是 `&&` 的统计口径"
+  的解释是错的。现在 142/142。
+- 单测 106 → 112，行 331/331、分支 142/142、方法 96/96；IT 26 → 28 全绿（Testcontainers `redis:7-alpine`，
+  ryuk 已回收，无残留）。
+- 真机 8131 复验：`loginAt` 字符串 → 404 + 计数 0→1；带空白登录 → 列表/榜单各一条、score 累加到 2；
+  基本流程（201/200/204/404）、`top=0` 与 `top=abc` 的 400、未知路径 404、资料缓存 evict 均无回归。
+
 ### 4.6.160 asura-ai-alibaba：两个中文 namespace 撞成一个库，"产品"里能搜到"订单"的单据
 
 这个模块第三轮起单测就是 670 行 / 344 分支满格，"没 Key 也能起、对话 503 不是 500"这条底线也有 IT 钉着。

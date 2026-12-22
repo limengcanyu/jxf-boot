@@ -2041,9 +2041,19 @@
   ⑤启动类的 `main` 用 `mockConstruction(SpringApplication.class)`
   + `mockStatic(WorkerFactory.class)` 覆盖，顺手钉住"注册工作流与活动 + `factory.start()`"——
   少一行 `start()` 进程照样起、接口照样能调，只是所有工作流都没人消费。
-- `asura-redis-reactive`：第五轮语义审计完成（补 WRONGTYPE 与兜底，4.6.111）。106 条纯单元
-  （行 319/319 = 100%，方法 96/96，分支 139/140——剩一个是 `getScore() != null && > 0` 对 `&&` 的固有统计口径）
-  + 26 条 `SessionApiIT`（redis:7-alpine），可作为"响应式 Redis + WebFlux"的参考样例。
+- `asura-redis-reactive`：第六轮语义审计完成（userId 归一 + `loginAt` 类型，4.6.161）。112 条纯单元
+  （行 331/331 = 100%，分支 142/142 = 100%，方法 96/96）+ 28 条 `SessionApiIT`（redis:7-alpine），
+  可作为"响应式 Redis + WebFlux"的参考样例。
+  **入库前先归一业务 id**：`" u2 "` 与 `"u2"` 各建一条会话、在 ZSet 里各占一个名次，
+  分数语义是"累计登录次数"，于是同一个人看起来是两个用户——key 的唯一构造点（`SessionKeys`）与
+  写入方（`login` 的 Hash/TTL/ZINCRBY）必须用同一个 trim 后的字符串；读取、登出、查名次也要归一，
+  否则"写进去的是 A、读的是 B"。
+  **同一份坏数据不能两个接口两种答案**：`loginAt` 是字符串时 `((Number) x)` 抛 `ClassCastException`，
+  它不在"数据读不出来"的白名单里，于是 `GET /sessions/{id}` 是 500、`/sessions/{id}/raw` 是 200、
+  `corruptSessionReads` 不动。凡是"反序列化成功但类型不对"的路径都要翻成白名单里的异常，
+  让同一份坏数据在详情与原始视图上给出一致结论。
+  **mock 的包装类型默认值是 `0` 不是 `null`**：`TypedTuple#getScore()` 返回 `Double`，
+  不显式 `thenReturn(null)` 就测不到 `score == null` 那一支，分支覆盖会永远差一格。
   **advice 必须有 `Exception` 兜底**：驱动层抛的异常（Lettuce 的 `RedisCommandExecutionException`、JDBC 的
   `SQLException` 包装）不在业务包里，写分支时想不到，一漏就落到 `DefaultErrorWebExceptionHandler`，
   回的是带 `timestamp`/`path`/`trace` 的默认体；配 `server.error.include-message/include-stacktrace: never` 做第二层。

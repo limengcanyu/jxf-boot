@@ -94,6 +94,9 @@ class RankingServiceTest {
     @DisplayName("score 为 null 的条目被过滤：过滤条件不能直接拆箱，否则 NPE")
     void topSkipsTupleWithNullScore() {
         TypedTuple<Object> noScore = mock(TypedTuple.class);
+        // 必须显式 stub 成 null：Mockito 对 Double 这类包装类型默认返回 0.0，
+        // 不写这一行这条用例测的其实是"0 分被过滤"，null 那一支永远走不到
+        when(noScore.getScore()).thenReturn(null);
         when(noScore.getValue()).thenReturn("broken");
         // 必须先造好 tuple 再 stub：tuple() 内部也会调 when()，写在 thenReturn(Flux.just(tuple(...)))
         // 的参数里会把上一条 stubbing 打断，报 UnfinishedStubbingException
@@ -147,6 +150,23 @@ class RankingServiceTest {
                     assertThat(entry.rank()).isZero();
                 })
                 .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("of 用归一后的成员名查：「 u1 」与「u1」是同一个人")
+    void ofTrimsUserId() {
+        when(zSetOps.score("asura:ranking", "u1")).thenReturn(Mono.just(3.0));
+        when(zSetOps.reverseRank("asura:ranking", "u1")).thenReturn(Mono.just(0L));
+
+        StepVerifier.create(service.of(" u1 "))
+                .assertNext(entry -> {
+                    assertThat(entry.userId()).isEqualTo("u1");
+                    assertThat(entry.rank()).isEqualTo(1L);
+                })
+                .verifyComplete();
+
+        verify(zSetOps).score("asura:ranking", "u1");
+        verify(zSetOps).reverseRank("asura:ranking", "u1");
     }
 
     @Test
