@@ -110,6 +110,39 @@ class DocumentMapperIT extends AbstractMySQLIntegrationTest {
     }
 
     @Test
+    @DisplayName("selectByPage / searchByKeyword 都把 title、author 带回来，不能是 null")
+    void pagedQueriesReturnTitleAndAuthor() {
+        // 建数据时 title 写了、author 没写，这里补一条带 author 的
+        Document withAuthor = new Document();
+        withAuthor.setId("doc-" + keyword + "-a");
+        withAuthor.setCategoryId(categoryId);
+        withAuthor.setFilename("a.txt");
+        withAuthor.setOriginalFilename(keyword + "-a.txt");
+        withAuthor.setTitle("带作者 " + keyword);
+        withAuthor.setAuthor("赵强");
+        withAuthor.setFileType("text/plain");
+        withAuthor.setFileSize(2048L);
+        withAuthor.setContent("作者正文 " + keyword);
+        withAuthor.setCreatedAt(LocalDateTime.now().plusMinutes(1));
+        documentMapper.insert(withAuthor);
+
+        Map<String, Object> params = new HashMap<>();
+        params.put("offset", 0);
+        params.put("size", 10);
+        params.put("categoryId", categoryId);
+
+        // 改前 XML 的 resultMap 与 SELECT 都没有 title/author：库里明明有值，
+        // 这一页回来全是 null，而 /all（MyBatis-Plus selectList）却带着值，同一个库两种形状
+        Document paged = documentMapper.selectByPage(params).stream()
+                .filter(d -> d.getId().equals("doc-" + keyword + "-1")).findFirst().orElseThrow();
+        assertThat(paged.getTitle()).isEqualTo("文档 1");
+
+        Document searched = documentMapper.searchByKeyword(keyword + "-a.txt").get(0);
+        assertThat(searched.getTitle()).isEqualTo("带作者 " + keyword);
+        assertThat(searched.getAuthor()).isEqualTo("赵强");
+    }
+
+    @Test
     @DisplayName("countByCategory：按分类精确计数，不存在的分类为 0")
     void countByCategoryHandlesNullAndSpecific() {
         assertThat(documentMapper.countByCategory(categoryId)).isEqualTo(3L);

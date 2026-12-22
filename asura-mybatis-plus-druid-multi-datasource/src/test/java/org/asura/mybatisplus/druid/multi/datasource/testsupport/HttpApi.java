@@ -35,6 +35,23 @@ public class HttpApi {
                 .POST(HttpRequest.BodyPublishers.ofString(body)));
     }
 
+    /**
+     * 任意方法 + 任意 Content-Type。
+     *
+     * <p>原只有 {@code get} 与 {@code post}（写死 application/json），
+     * 想验 405/415 这类"方法不对、类型不对"的出口就伸不进去。</p>
+     */
+    public Response exchange(String method, String path, String contentType, String body) {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path));
+        if (contentType != null) {
+            builder.header("Content-Type", contentType);
+        }
+        builder.method(method, body == null
+                ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(body));
+        return send(builder);
+    }
+
     private Response send(HttpRequest.Builder builder) {
         try {
             HttpResponse<String> response = client.send(builder.timeout(Duration.ofSeconds(10)).build(),

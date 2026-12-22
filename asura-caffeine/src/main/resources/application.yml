@@ -1,4 +1,11 @@
 spring:
+  jackson:
+    deserialization:
+      # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
+      fail-on-unknown-properties: true
+      # UserDTO.userId 有 @Positive、age 有 @Min(0)/@Max(150)。
+      # Jackson 默认会把 -0.5 截成 0、150.9 截成 150，截断后的值恰好都能通过校验。
+      accept-float-as-int: false
   application:
     name: asura-caffeine
 

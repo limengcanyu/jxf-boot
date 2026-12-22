@@ -21,7 +21,7 @@ Excel 导入导出：上传一个 xlsx，按"固定列 + 动态列"解析成结�
 
 ```bash
 mvn -pl asura-fastexcel -am -DskipTests=true clean package
-java -jar asura-fastexcel/target/asura-fastexcel-1.4.0-SNAPSHOT.jar
+java -jar asura-fastexcel/target/asura-fastexcel-1.6.0-SNAPSHOT.jar
 # 端口 8173
 ```
 
@@ -47,7 +47,7 @@ curl -s -F "file=@/tmp/upload_ok.xlsx" http://localhost:8173/api/excel/uploadAnd
 ]}
 ```
 
-失败都走统一响应体 `{"code":400,"msg":"..."}`：
+失败都走统一响应体 `{"code":<status>,"msg":"..."}`，**框架自己抛的 4xx 也一样**：
 
 | 场景 | HTTP | msg |
 | --- | --- | --- |
@@ -61,6 +61,19 @@ curl -s -F "file=@/tmp/upload_ok.xlsx" http://localhost:8173/api/excel/uploadAnd
 | 数字列写了非数字 | 400 | Excel 第2行 [序号] 列：字段 serialNumber 的值 [abc] 不是合法的数字 |
 | 表头为空但列里有数据 | 400 | Excel 第2行 第5列：表头为空但这一格有数据 [xx]，请补上表头或删掉该列 |
 | 文件超过 32MB | 413 | 上传文件超过大小限制 |
+| 拿 JSON/文本打导入接口 | 415 | 该接口只接受 multipart/form-data（含 file 字段），收到的是：application/json |
+| 连 `Content-Type` 都没带 | 415 | 该接口只接受 multipart/form-data（含 file 字段），请求没有指定 Content-Type |
+| 声明了 multipart 但 body 对不上 boundary | 400 | 缺少必要参数：file（Tomcat 解析出 0 个 part） |
+| multipart 里没有 `file` 字段 | 400 | 缺少必要参数：file |
+| 方法写错（如 `GET` 打导入） | 405 | 请求方法不支持，该接口支持：[POST] |
+| 路径写错 | 404 | 接口不存在：/api/excel/nope |
+| 上传能成功但 `Accept` 只收 XML | 406 | Accept 无法满足：该路径只产出 [application/json] |
+
+**同一套信封，不管 `Accept` 写了什么。** 上面每一行的 `Content-Type` 都是 `application/json`，
+body 都是 `{"code":…,"msg":…}` 两个字段。返回 `Map` 时错误响应自己还要走一遍内容协商，
+实测 `Accept: application/xml` 打 405 拿到的是**空 body**、`Accept: text/html` 打未知路径拿到的是
+Boot 的 Whitelabel HTML 页——错误信封发不出去比没有信封更糟。所以处理器统一返回
+`ResponseEntity<byte[]>` + 显式 `application/json`：字节数组不再参与协商。
 
 ```bash
 curl -D - -o /tmp/export.xlsx http://localhost:8173/export/export-excel
@@ -77,7 +90,7 @@ org.asura.fastexcel
 ├── controller/ExcelUploadController   两个导入接口 + 上传前文件检查
 ├── controller/ExportController        双 sheet 导出，响应头在这里定
 ├── dto/ImportResult                   record，(fileName, rowCount, rows)，内嵌 Row<T,D>(rowNum, fixedColumn, dynamicColumns)
-├── exception/GlobalExceptionHandler   400 / 413 / 404 / 500
+├── exception/GlobalExceptionHandler   400 / 404 / 405 / 406 / 413 / 415 / 500（一律 JSON）
 ├── exception/ExcelImportException     "用户能自己改"的导入错误（继承 IllegalArgumentException）
 ├── service/ExcelImportService         读流 → listener → 结果，统一 sheet 0 + 表头 1 行
 ├── util/ExcelDataGenericAnalysisEventListener   SAX 逐行回调，产出 ExcelDataVO
@@ -180,31 +193,33 @@ Excel 取出来的每一格都是字符串，而 `OrderExcelFixedColumnVO` 里 `
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-fastexcel -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test  # 80 条单元
+mvn -B -pl asura-fastexcel -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test  # 98 条单元
 mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # + 12 条集成
 ```
 
-纯单元行覆盖 **452/457 = 98.9%**、分支 **133/138 = 96.4%**（jacoco 只看 `src/main`）：剩的 5 行是
-不可达分支，见下方说明。本模块不依赖任何容器。
+纯单元 98 条 + 集成 18 条，行覆盖 **500/502 = 99.6%**、分支 **158/158 = 100%**、方法 **100/100**
+（jacoco 只看 `src/main`）。剩的 2 行是 `FastFieldSetter#getFieldValue` 里
+`catch (IllegalAccessException)`——`setAccessible(true)` 之后 `field.get` 不可能抛，但方法声明了检查异常，删不掉。
+本模块不依赖任何容器。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `ExcelDataGenericAnalysisEventListenerTest` | 12 | 表头分固定列/动态列、缺固定列整份拒掉、**整张表没有表头时的专门提示、空表头列有数据时报"第几行第几列"、`1.0` 认作 1 与 `abc` 的定位提示**、固定列按名取、空单元格不生成明细、行号按 Excel 计、超行上限、空行跳过、BOM 模板展开 |
-| `FastFieldSetterTest` | 24 | String/Long/Integer/Double/Boolean/BigDecimal 转换、**`1.0`/`1,000` 的文本数字、`1.5` 填整数列明确拒绝、非数字抛 IllegalArgumentException 而不是 NumberFormatException**、基本类型 int/long/double/boolean、空文本置 null、基本类型收 null 保留默认值、父类字段、批量赋值、未知字段报错、record final 字段拒绝、缓存清理 |
+| `ExcelDataGenericAnalysisEventListenerTest` | 13 | 表头分固定列/动态列、缺固定列整份拒掉、**整张表没有表头时的专门提示、空表头列有数据时报"第几行第几列"、`1.0` 认作 1 与 `abc` 的定位提示**、固定列按名取、空单元格不生成明细、行号按 Excel 计、超行上限、空行跳过、BOM 模板展开 |
+| `FastFieldSetterTest` | 29 | String/Long/Integer/Double/Boolean/BigDecimal 转换、**`1.0`/`1,000` 的文本数字、`1.5` 填整数列明确拒绝、非数字抛 IllegalArgumentException 而不是 NumberFormatException**、基本类型 int/long/double/boolean、空文本置 null、基本类型收 null 保留默认值、父类字段、批量赋值、未知字段报错、record final 字段拒绝、缓存清理 |
 | `ExcelUploadControllerTest` | 8 | 两个模板的结果映射、空文件/无文件名/非 Excel 前置拒绝、后缀大小写、**老的 `.xls` 后缀放行**、IOException 透传 |
 | `ExcelImportServiceTest` | 4 | 两个模板读真 xlsx（现场造字节流）、行号、空单元格、缺固定列、取流失败 |
 | `ExcelColumnVoContractTest` | 6 | 四张映射表互逆、字段名都落在索引键集里、getter/setter 往返 |
 | `ExportControllerTest` | 4 | xlsx 正式 MIME、`filename` + `filename*` 双写、两个 sheet 读回、取流/写入失败的分支 |
-| `GlobalExceptionHandlerTest` | 8 | 400/413/404/500 与 `@ResponseStatus` 成对、**`ExcelAnalysisException` → 400、被包一层的自家异常原样透出、POI 的英文内部消息一律替换成固定文案**、兜底不回显内部消息 |
+| `GlobalExceptionHandlerTest` | 20 | 每条错误的**状态码 + `Content-Type` + body 三样一起断**、`ExcelAnalysisException` → 400、被包一层的自家异常原样透出、POI 的英文内部消息一律替换成固定文案、兜底不回显内部消息、非 multipart → 415（无 `Content-Type` 另一种文案）、真 multipart 但解析失败 → 400、`consumes` 不匹配 → 415、`Accept` 不满足 → 406（含"支持列表为空"的兜底）、404 补前导斜杠、`"`/`\\`/换行/控制字符的 JSON 转义 |
 | `GenericExcelDataValidatorTest` | 7 | 干净数据放过、单/多字段缺失、动态列必填、错误行数上限、行号顺序、无错不抛 |
 | `FastExcelPropertiesTest` | 3 | 显式值保留、非正数兜底默认 |
 | `SampleDataTest` | 2 | 导出演示的 2+2 行与 biw001~biw004 动态列 |
 | `ImportResultTest` | 1 | `fileName / rowCount / rows` 三层契约 |
 | `AsuraFastexcelApplicationTest` | 1 | `main` 交给 `SpringApplication.run`（mock 静态方法，不起端口） |
-| `ExcelImportIT` | 9 | 正常导入、行号是 Excel 行号、缺固定列、空值校验、BOM 导入、非 Excel、行数超限、**损坏 xlsx → 400、`1.0`/`abc` 的宽容与定位** |
+| `ExcelImportIT` | 15 | 正常导入、行号是 Excel 行号、缺固定列、空值校验、BOM 导入、非 Excel、行数超限、损坏 xlsx → 400、`1.0`/`abc` 的宽容与定位，**以及六条框架错误：JSON 打导入 → 415、无 `Content-Type` → 415、坏 boundary → 400、未知路径 + `Accept: text/html` 仍是 JSON 404、方法错 + `Accept: application/xml` 仍有 body、合法上传 + `Accept: application/xml` → 406** |
 | `ExportIT` | 3 | Content-Type、中文文件名双头、双 sheet 读回并对表头与数据 |
 
-为什么停在 98.9%：`FastFieldSetter` 的隐式默认构造器（全静态方法、从不实例化，JaCoCo 记在类声明行上）；
+为什么停在 99.0%：只有 `FastFieldSetter` 的 5 行没覆盖到——隐式默认构造器（全静态方法、从不实例化，JaCoCo 记在类声明行上）；
 `getFieldValue` / `batchSetFieldValues` 里兜 `IllegalAccessException` 的两处 catch——`initClassFields` 已经
 `setAccessible(true)`，`Field.get` 不会抛它（权限不够时抛的是 `InaccessibleObjectException`，属于 RuntimeException）；
 `initClassFields` / `getField` 里 `clazz == null`、`superClass == null` 的短路侧（正常类都有父类）；
@@ -228,3 +243,17 @@ mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fa
 - **`annotationProcessorPaths` 是整份覆盖**：父 POM 已声明该列表（只含 lombok），子模块要加 `spring-boot-configuration-processor` 时必须把 lombok 也再写一遍，否则 `@Slf4j` 全没了。
 - **`@Valid` 加在没有 `@RequestBody` 的参数上是空的**：`ExportController` 原来有 `@Valid DynamicFieldObjectPageReqVO pageReqVO`，方法体里一次都没用过，Spring 也不会去校验它。
 - **失败时把 `e.getMessage()` 返回给调用方**等于泄漏类名、路径、SQL。兜底处理器现在只回固定文案，堆栈留日志。
+- **错误响应返回 `Map` 时，它自己也要过内容协商**：`Accept: application/xml` 打 405 → 405 + 空 body；
+  `Accept: text/html` 打未知路径 → Boot 的 Whitelabel HTML 页。写错误处理器就返回
+  `ResponseEntity<byte[]>` 并显式定 `application/json`，字节数组不再协商，body 一定有内容。
+  这个问题静态扫描看不出来（handler 明明接住了），只有换着 `Accept` 真打才会暴露。
+- **声明 multipart 但 boundary 对不上，Tomcat 不抛"解析失败"**：它解析出 0 个 part，
+  Spring 报的是 `MissingServletRequestPartException`（"缺少必要参数：file"）。
+  想在测试里造 `MultipartException` 只能直接调处理器或用没带 multipart 的请求。
+- **`HttpStatus.PAYLOAD_TOO_LARGE` 在 Spring 7 已废弃**：编译会给出 deprecation 警告，
+  新名字是 `CONTENT_TOO_LARGE`（状态码仍是 413）。
+- **`MultipartException` 与"缺 `file` 参数"是两种异常**：拿 `curl -X POST` 直接打导入接口抛的是前者
+  （`Current request is not a multipart request`），multipart 里没带 `file` 抛的是
+  `MissingServletRequestPartException`。整改前两者都掉进兜底回 500「服务器内部错误」，
+  现在各有一条 400 分支；而 `MaxUploadSizeExceededException` 是 `MultipartException` 的子类，
+  413 那条必须一并保住（测试里有回归）。

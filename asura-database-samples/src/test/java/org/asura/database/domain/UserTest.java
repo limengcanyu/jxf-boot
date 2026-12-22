@@ -25,6 +25,28 @@ class UserTest {
     }
 
     @Test
+    void rejectsNullFields() {
+        assertThatThrownBy(() -> new User(1L, null, 30, "z@example.com"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("姓名");
+        assertThatThrownBy(() -> new User(1L, "张三", null, "z@example.com"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("年龄");
+        assertThatThrownBy(() -> new User(1L, "张三", 30, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("邮箱");
+    }
+
+    @Test
+    void rejectsTooLongName() {
+        // 表结构是 VARCHAR(30)：31 个字符在 JDBC 侧被翻成 DataIntegrityViolation、在 r2dbc 侧
+        // 被翻成 DataAccessResourceFailure（500）。领域层先挡住，四套实现的行为才一致。
+        assertThatThrownBy(() -> new User(1L, "a".repeat(31), 30, "z@example.com"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("30");
+    }
+
+    @Test
     void rejectsBlankName() {
         assertThatThrownBy(() -> new User(1L, "  ", 30, "z@example.com"))
                 .isInstanceOf(IllegalArgumentException.class)

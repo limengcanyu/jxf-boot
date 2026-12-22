@@ -1,6 +1,7 @@
 package org.asura.mongodb.service;
 
 import org.asura.mongodb.domain.Product;
+import org.asura.mongodb.exception.ProductNotFoundException;
 import org.asura.mongodb.repository.ProductRepository;
 import org.asura.test.container.AbstractMongoIntegrationTest;
 import org.junit.jupiter.api.BeforeEach;
@@ -59,6 +60,6 @@ class ProductStatsIT extends AbstractMongoIntegrationTest {
     @DisplayName("查询不存在的商品抛 404 语义异常")
     void shouldThrowWhenMissing() {
         assertThatThrownBy(() -> productService.get("not-exists"))
-                .isInstanceOf(ProductService.ProductNotFoundException.class);
+                .isInstanceOf(ProductNotFoundException.class);
     }
 }

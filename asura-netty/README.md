@@ -17,7 +17,7 @@ Spring Boot 里内嵌一个 Netty TCP 服务，同时用一个 HTTP 接口去连
 
 ```bash
 mvn -pl asura-netty -am -DskipTests=true clean package
-java -jar asura-netty/target/asura-netty-1.4.0-SNAPSHOT.jar
+java -jar asura-netty/target/asura-netty-1.6.0-SNAPSHOT.jar
 # Web 端口 8165，Netty TCP 端口 8023
 ```
 

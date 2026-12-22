@@ -54,7 +54,7 @@ public abstract class AbstractShardingSphereIT {
     protected static void registerDataSource(DynamicPropertyRegistry registry, String name, String database) {
         String prefix = "asura.sharding.data-sources." + name + ".";
         registry.add(prefix + "url", () -> baseUrl() + database
-                + "?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC");
+                + "?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&connectionTimeZone=LOCAL");
         registry.add(prefix + "username", AbstractShardingSphereIT::username);
         registry.add(prefix + "password", AbstractShardingSphereIT::password);
         registry.add(prefix + "driver-class-name", () -> "com.mysql.cj.jdbc.Driver");

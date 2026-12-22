@@ -17,9 +17,11 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
@@ -69,11 +71,30 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("校验失败：取第一条字段错误，拼成「字段 提示」")
+    @DisplayName("校验失败：单字段时拼成「字段 提示」")
     void handlesValidationError() throws Exception {
         ResponseEntity<ApiResult<Void>> response = handler.handleInvalid(invalid("tel", "不能为空"));
 
         assertEnvelope(response, HttpStatus.BAD_REQUEST, 400, "tel 不能为空");
+    }
+
+    @Test
+    @DisplayName("校验失败：多个字段都错时全部列出，不只报第一个")
+    void handlesValidationErrorWithMultipleFields() throws Exception {
+        BeanPropertyBindingResult bindingResult = new BeanPropertyBindingResult(new Object(), "request");
+        bindingResult.addError(new FieldError("request", "tel", "不能为空"));
+        bindingResult.addError(new FieldError("request", "name", "不能为空"));
+        MethodArgumentNotValidException exception = new MethodArgumentNotValidException(
+                new MethodParameter(oneParameterMethod(), 0), bindingResult);
+
+        ResponseEntity<ApiResult<Void>> response = handler.handleInvalid(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        // 顺序由 BindingResult 决定，不钉死拼接顺序，只要求两个字段都在、且用中文分号分隔
+        assertThat(response.getBody().getMessage())
+                .contains("tel 不能为空")
+                .contains("name 不能为空")
+                .contains("；");
     }
 
     @Test
@@ -101,13 +122,15 @@ class GlobalExceptionHandlerTest {
     @Test
     @DisplayName("路径不存在：404 并带上请求的资源路径")
     void handlesNoResource() {
+        // 第三个参数是 resourcePath，真实请求下不带前导斜杠（Spring 用去掉斜杠的路径去查静态资源）
         NoResourceFoundException exception =
-                new NoResourceFoundException(HttpMethod.GET, "/api/not-exists", "/api/not-exists");
+                new NoResourceFoundException(HttpMethod.GET, "/api/not-exists", "api/not-exists");
 
         ResponseEntity<ApiResult<Void>> response = handler.handleNoResource(exception);
 
-        assertEnvelope(response, HttpStatus.NOT_FOUND, 404,
-                "接口不存在: " + exception.getResourcePath());
+        // getResourcePath() 不带前导斜杠，文案里要补回去，调用方才能直接照着改
+        assertEnvelope(response, HttpStatus.NOT_FOUND, 404, "接口不存在: /api/not-exists");
+        assertThat(exception.getResourcePath()).isEqualTo("api/not-exists");
     }
 
     @Test
@@ -161,6 +184,30 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("必填请求头没传：400 并带上头名，而不是 500")
+    void missingHeaderIsBadRequest() throws Exception {
+        MissingRequestHeaderException exception =
+                new MissingRequestHeaderException("X-Client-Id", new MethodParameter(oneParameterMethod(), 0));
+
+        assertEnvelope(handler.handleMissingHeader(exception), HttpStatus.BAD_REQUEST, 400,
+                "缺少请求头: X-Client-Id");
+    }
+
+    @Test
+    @DisplayName("Accept 满足不了：406，且响应体是 JSON 信封而不是空体")
+    void notAcceptableCarriesJsonBody() {
+        HttpMediaTypeNotAcceptableException exception =
+                new HttpMediaTypeNotAcceptableException(List.of(MediaType.TEXT_PLAIN));
+
+        ResponseEntity<ApiResult<Void>> response = handler.handleNotAcceptable(exception);
+
+        assertEnvelope(response, HttpStatus.NOT_ACCEPTABLE, 406,
+                "Accept 无法满足：该路径只提供 application/json");
+        // 不显式写 Content-Type 时，Spring 会拿 Accept 再协商一次错误响应本身，结果是空体
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+    }
+
+    @Test
     @DisplayName("必填参数没传：400，而不是 500")
     void missingParameterIsBadRequest() {
         MissingServletRequestParameterException exception =
@@ -168,5 +215,15 @@ class GlobalExceptionHandlerTest {
 
         assertEnvelope(handler.handleMissingParameter(exception), HttpStatus.BAD_REQUEST, 400,
                 "缺少必填参数: keyword");
+    }
+
+    @Test
+    @DisplayName("resourcePath 已经带前导斜杠时不再重复加一个")
+    void noResourceDoesNotDoubleSlash() {
+        NoResourceFoundException exception =
+                new NoResourceFoundException(HttpMethod.GET, "/api/x", "/api/x");
+
+        assertEnvelope(handler.handleNoResource(exception), HttpStatus.NOT_FOUND, 404,
+                "接口不存在: /api/x");
     }
 }

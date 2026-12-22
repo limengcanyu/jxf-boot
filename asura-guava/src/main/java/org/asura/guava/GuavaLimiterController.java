@@ -23,10 +23,12 @@ public class GuavaLimiterController {
 
     @GetMapping("/manual")
     public String manual() {
-        // 最多等 500ms，等不到就走降级
+        // 最多等 500ms，等不到就拒绝——注意必须是"拒绝"而不是"返回一段友好文案"：
+        // 这条链路原来 return 200 + 文案，与 /limit/annotated 的 429 自相矛盾，
+        // 网关、埋点、调用方都把被拦下的流量记成成功（40 并发实测：38 个 200）。
         if (!manualLimiter.tryAcquire(500, TimeUnit.MILLISECONDS)) {
-            log.warn("手写限流命中，返回降级文案");
-            return "当前排队人数较多，请稍后再试！";
+            log.warn("手写限流命中，拒绝本次请求");
+            throw new RateLimitExceededException("当前排队人数较多，请稍后再试！");
         }
         return "请求成功";
     }

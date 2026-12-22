@@ -101,7 +101,7 @@ public class UserServiceImpl implements UserService {
                     && existsByUsername(newUsername, id)) {
                 throw BusinessException.badRequest("用户名已存在");
             }
-            if (newEmail != null && !newEmail.equals(user.getEmail())
+            if (newEmail != null && !newEmail.equalsIgnoreCase(user.getEmail())
                     && existsByEmail(newEmail, id)) {
                 throw BusinessException.badRequest("邮箱已被注册");
             }
@@ -160,10 +160,18 @@ public class UserServiceImpl implements UserService {
                 .anyMatch(u -> username.equals(u.getUsername()));
     }
 
+    /**
+     * 邮箱按大小写不敏感比对，用户名保留大小写敏感。
+     *
+     * <p>原实现两个都用 {@code equals}，实测 {@code Alice@Example.com} 与
+     * {@code alice@example.com} 能注册成两个账号——同一个邮箱等于被注册了两次，
+     * 后续找回密码、发通知都会撞上"一个邮箱对应多个用户"。
+     * 用户名保持敏感是有意的（同 Unix/域账号习惯，{@code alice} 与 {@code Alice} 视为两人）。
+     */
     private boolean existsByEmail(String email, String excludeId) {
         return userStorage.values().stream()
                 .filter(u -> excludeId == null || !u.getId().equals(excludeId))
-                .anyMatch(u -> email.equals(u.getEmail()));
+                .anyMatch(u -> email.equalsIgnoreCase(u.getEmail()));
     }
 
     private Comparator<User> comparator(String sortBy, String sortDir) {

@@ -176,6 +176,82 @@ class UserCrudIT extends AbstractMySQLIntegrationTest {
                 .contains("\"operatorId\":\"ops-zh\"");
     }
 
+    @Test
+    void tooLongEmailIs400Not500AndNeverLeaksSql() {
+        HttpApi api = new HttpApi(port);
+        // local 64 + @ + 域名 64：能通过 @Email，但超过 VARCHAR(128)
+        String tooLong = "a".repeat(64) + "@" + "b".repeat(60) + ".com";
+
+        HttpApi.Response response = api.post("/api/users", body("olive", 30, tooLong));
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(response.json().get("errors").toString()).contains("邮箱最长 128 个字符");
+        assertThat(response.body()).doesNotContain("INSERT").doesNotContain("t_user").doesNotContain("Data too long");
+    }
+
+    @Test
+    void tooLongAddressFieldsAre400Not500() {
+        HttpApi api = new HttpApi(port);
+        long id = api.post("/api/users", body("peggy", 31, "peggy@example.com")).json().get("id").asLong();
+
+        HttpApi.Response receiverTooLong = api.post("/api/users/" + id + "/addresses", """
+                {"receiver":"%s","phone":"13800138000","detail":"x"}""".formatted("名".repeat(33)));
+        assertThat(receiverTooLong.status()).isEqualTo(400);
+        assertThat(receiverTooLong.json().get("errors").toString()).contains("收货人最长 32 个字符");
+
+        HttpApi.Response detailTooLong = api.post("/api/users/" + id + "/addresses", """
+                {"receiver":"张三","phone":"13800138000","detail":"%s"}""".formatted("地".repeat(201)));
+        assertThat(detailTooLong.status()).isEqualTo(400);
+        assertThat(detailTooLong.json().get("errors").toString()).contains("详细地址最长 200 个字符");
+    }
+
+    @Test
+    void likeWildcardIsLiteralInBothSearchEndpoints() {
+        HttpApi api = new HttpApi(port);
+        api.post("/api/users", body("q1", 20, "q1@example.com"));
+
+        // 同一个关键词两个接口必须给同一个 total：% 是字面量而不是"匹配全部"
+        assertThat(api.get("/api/users?keyword=%25").json().get("total").asLong()).isZero();
+        assertThat(api.get("/api/users/summaries?keyword=%25").json().get("total").asLong()).isZero();
+    }
+
+    @Test
+    void frameworkExitsAreChineseOverRealHttp() {
+        HttpApi api = new HttpApi(port);
+
+        HttpApi.Response notFound = api.get("/api/nope");
+        assertThat(notFound.status()).isEqualTo(404);
+        assertThat(notFound.text("title")).isEqualTo("接口不存在");
+        assertThat(notFound.text("detail")).isEqualTo("接口不存在：/api/nope");
+
+        HttpApi.Response methodNotAllowed = api.delete("/api/users");
+        assertThat(methodNotAllowed.status()).isEqualTo(405);
+        assertThat(methodNotAllowed.text("title")).isEqualTo("请求方法不支持");
+        assertThat(methodNotAllowed.text("detail")).contains("DELETE").contains("POST");
+
+        HttpApi.Response notAcceptable = api.get("/api/users", Map.of("Accept", "application/xml"));
+        assertThat(notAcceptable.status()).isEqualTo(406);
+        assertThat(notAcceptable.text("title")).isEqualTo("不支持的响应类型");
+        assertThat(notAcceptable.isProblemJson()).isTrue();
+
+        HttpApi.Response typeMismatch = api.get("/api/users/abc");
+        assertThat(typeMismatch.status()).isEqualTo(400);
+        assertThat(typeMismatch.text("title")).isEqualTo("请求参数格式错误");
+        assertThat(typeMismatch.text("field")).isEqualTo("id");
+    }
+
+    @Test
+    void unknownFieldIsRejectedInsteadOfSilentlyIgnored() {
+        HttpApi api = new HttpApi(port);
+
+        HttpApi.Response response = api.post("/api/users", """
+                {"username":"rex","userAge":30,"email":"rex@example.com"}""");
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(response.text("title")).isEqualTo("请求体格式错误");
+        assertThat(response.text("detail")).contains("未知字段").contains("userAge");
+    }
+
     /** 裸 socket 发一个带非 ASCII 头值的请求；不解析响应，只让服务端把请求走完 */
     private void sendRawUtf8Header(String method, String path, String body,
                                    String headerName, String headerValue) throws IOException {

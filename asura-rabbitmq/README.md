@@ -85,6 +85,14 @@ messageId，等 `CorrelationData#getFuture()`，`!isAck()` 抛 `MessagePublishEx
 **不要手工 `new RabbitTemplate`。** Boot 4 里没有 `RabbitTemplateCustomizer`，手工 new 会丢掉
 `spring.rabbitmq.template.*`（重试、超时、mandatory）。正确做法是注入自动配置的模板再挂回调。
 
+**框架异常不显式接，就会变成 500。** 真端口实测（`GET /orders` 漏了 `/api` 前缀、
+`POST /api/orders` 带 `text/plain`）返回的都是 500「服务内部错误」：
+`NoResourceFoundException` 与 `HttpMediaTypeNotSupportedException` 都继承 `ServletException`，
+只留 `@ExceptionHandler(Exception.class)` 兜底时会被一并吞掉，调用方以为服务端挂了而重试，
+监控也跟着告警，实际只是 URL 或 Content-Type 写错。现在按"调用方该怎么办"分开：400 改请求、
+404 改 URL、405 改方法（detail 里点名 `PUT` 与支持列表）、415 改 Content-Type、503 稍后重试、500 才是服务故障。
+`@Order(HIGHEST_PRECEDENCE)` 一并加上，否则会和 Boot 自带的 problemdetails 处理器抢位置，同一个 400 有时是自己的形状、有时是 Boot 默认的。
+
 **消息里有对象就必须关掉 JDK 序列化。** 默认 `SimpleMessageConverter` 走 JDK 序列化：要求实体
 `implements Serializable`、体积大、跨语言不可读。本模块统一 JSON。
 
@@ -95,15 +103,15 @@ mvn -pl asura-rabbitmq -am test                    # 单元测试，不需要 Do
 mvn -pl asura-rabbitmq -am verify -Pintegration    # 集成测试，Testcontainers 起 rabbitmq:4-management
 ```
 
-**70 条单元测试**（行覆盖 181/181 = 100%，分支 34/34 = 100%）+ **7 条集成测试**，
+**76 条单元测试**（行覆盖 189/189 = 100%，分支 36/36 = 100%，方法 82/82 = 100%）+ **7 条集成测试**，
 集成测试统一继承 `AbstractRabbitIntegrationTest`（Testcontainers 起 `rabbitmq:4-management`）：
 
 | 测试类 | 条数 | 钉住什么 |
 | --- | --- | --- |
 | `RabbitTopologyConfigTest` | 8 | 队列 durable 且不自动删除、DLX 参数、交换机 durable |
 | `ReliablePublisherTest` | 7 | messageId 唯一、PERSISTENT、ack 前不算成功、四种 await 失败路径 |
-| `ApiExceptionHandlerTest` | 7 | 业务异常到 HTTP 状态码的映射 |
-| `OrderControllerWebTest` | 7 | MockMvc 下的下单与查询契约 |
+| `ApiExceptionHandlerTest` | 11 | 业务与框架异常到 HTTP 状态码的映射（含 404 路径、415、405 中文 detail） |
+| `OrderControllerWebTest` | 10 | MockMvc 下的下单与查询契约，含漏前缀 404 / text-plain 415 / PUT 405 的响应体 |
 | `IdempotencyStoreTest` | 6 | 见下 |
 | `OrderServiceTest` | 5 | 订单状态机推进 |
 | `OrderCreatedListenerTest` / `StockResultListenerTest` | 4 / 4 | 消费端幂等与重试边界 |

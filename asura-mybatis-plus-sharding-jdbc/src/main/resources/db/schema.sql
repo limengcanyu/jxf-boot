@@ -10,7 +10,10 @@ CREATE TABLE IF NOT EXISTS t_order_0
     amount     DECIMAL(12, 2) NOT NULL,
     status     VARCHAR(16)    NOT NULL,
     created_at DATETIME(6)    NOT NULL,
-    KEY idx_t_order_0_user (user_id)
+    KEY idx_t_order_0_user (user_id),
+    -- 单号在每个物理表内唯一。跨库跨表的全局唯一靠"以 order_no 为分片键的登记表"，
+    -- 分片表本身给不了；这条索引只负责把"同分片内的并发重复"变成 409 而不是脏数据
+    UNIQUE KEY uk_t_order_0_order_no (order_no)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4;
 
@@ -22,6 +25,7 @@ CREATE TABLE IF NOT EXISTS t_order_1
     amount     DECIMAL(12, 2) NOT NULL,
     status     VARCHAR(16)    NOT NULL,
     created_at DATETIME(6)    NOT NULL,
-    KEY idx_t_order_1_user (user_id)
+    KEY idx_t_order_1_user (user_id),
+    UNIQUE KEY uk_t_order_1_order_no (order_no)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4;

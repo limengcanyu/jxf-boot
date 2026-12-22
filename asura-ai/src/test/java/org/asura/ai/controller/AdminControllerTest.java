@@ -122,7 +122,8 @@ class AdminControllerTest {
         when(userMapper.selectById("ghost")).thenReturn(null);
 
         mvc.perform(get("/api/admin/users/ghost"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("用户不存在：ghost"));
     }
 
     @Test
@@ -142,7 +143,8 @@ class AdminControllerTest {
         when(userMapper.selectById("ghost")).thenReturn(null);
 
         mvc.perform(delete("/api/admin/users/ghost"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("用户不存在：ghost"));
 
         verify(userMapper, never()).deleteById(any(java.io.Serializable.class));
     }

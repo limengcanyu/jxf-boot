@@ -2,7 +2,9 @@ package org.asura.jwt;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
+import io.jsonwebtoken.IncorrectClaimException;
 import io.jsonwebtoken.Jwts;
+import org.asura.jwt.constant.JwtConst;
 import org.asura.jwt.utils.JJwtHsUtils;
 import org.asura.jwt.utils.JwtUtils;
 import org.junit.jupiter.api.DisplayName;
@@ -30,8 +32,50 @@ class JwtUtilsTest {
         assertThat(claims.getId()).isEqualTo("jwt-id-1");
         assertThat(claims.getIssuer()).isEqualTo("rock");
         assertThat(claims.getSubject()).isEqualTo("alice");
-        assertThat(claims.get("user_name", String.class)).isEqualTo("admin");
         assertThat(claims.getExpiration()).isAfter(claims.getIssuedAt());
+    }
+
+    @Test
+    @DisplayName("令牌里不再有模板身份：早先硬编码的 uid/user_name=admin/nick_name 已移除")
+    void noTemplateIdentityClaims() {
+        Claims claims = JwtUtils.parseJWT(JwtUtils.createJWT("jwt-id-9", "rock", "alice", 60_000L));
+
+        assertThat(claims.get("uid")).isNull();
+        assertThat(claims.get("user_name")).isNull();
+        assertThat(claims.get("nick_name")).isNull();
+        assertThat(claims).containsOnlyKeys("jti", "iat", "iss", "sub", "exp");
+    }
+
+    @Test
+    @DisplayName("带期望签发人的解析：自己的 issuer 通过，别的 issuer 被拒")
+    void parseWithExpectedIssuerChecksIssuer() {
+        String own = JwtUtils.createJWT("jwt-id-4", JwtConst.ISSUER, "alice", 60_000L);
+        String foreign = JwtUtils.createJWT("jwt-id-5", "someone-else", "alice", 60_000L);
+
+        assertThat(JwtUtils.parseJWT(own, JwtConst.ISSUER).getSubject()).isEqualTo("alice");
+        assertThatThrownBy(() -> JwtUtils.parseJWT(foreign, JwtConst.ISSUER))
+                .isInstanceOf(IncorrectClaimException.class)
+                .hasMessageContaining("iss");
+    }
+
+    @Test
+    @DisplayName("期望签发人传 null 也拒绝")
+    void nullExpectedIssuerIsRejected() {
+        String token = JwtUtils.createJWT("jwt-id-7", "rock", "alice", 60_000L);
+
+        assertThatThrownBy(() -> JwtUtils.parseJWT(token, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("expectedIssuer 不能为空");
+    }
+
+    @Test
+    @DisplayName("期望签发人为空时直接拒绝，避免误用成「不校验」")
+    void blankExpectedIssuerIsRejected() {
+        String token = JwtUtils.createJWT("jwt-id-6", "rock", "alice", 60_000L);
+
+        assertThatThrownBy(() -> JwtUtils.parseJWT(token, " "))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("expectedIssuer 不能为空");
     }
 
     @Test

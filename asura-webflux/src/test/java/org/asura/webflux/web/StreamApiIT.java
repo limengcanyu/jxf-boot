@@ -14,7 +14,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
@@ -41,6 +44,22 @@ class StreamApiIT {
     @BeforeEach
     void setUp() {
         client = WebClient.builder().baseUrl("http://localhost:" + port).build();
+    }
+
+    @Test
+    void streamResponseTellsCachesAndProxiesNotToBuffer() {
+        // 中间缓存会按默认策略缓存 200；Nginx 默认 proxy_buffering on 会攒够一批才下发。
+        // 这两个头是把"连上了却没有事件"挡在部署之前的地方。
+        var headers = client.get()
+                .uri("/api/rooms/nj-1/stream?max=1")
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .retrieve()
+                .toBodilessEntity()
+                .block(TIMEOUT)
+                .getHeaders();
+
+        assertThat(headers.getFirst("Cache-Control")).contains("no-cache");
+        assertThat(headers.getFirst("X-Accel-Buffering")).isEqualTo("no");
     }
 
     @Test
@@ -198,6 +217,110 @@ class StreamApiIT {
         assertThat(after.totalSubscriptions() - before.totalSubscriptions()).isEqualTo(1L);
         assertThat(after.closedSubscriptions() - before.closedSubscriptions()).isEqualTo(1L);
         assertThat(after.activeSubscribers()).isZero();
+    }
+
+    @Test
+    void rejectsZeroMaxInsteadOfSilentlyStreamingTen() {
+        // ?max=0 曾被当成"没传"，于是明确要 0 条的客户端收到 10 条；现在必须是 400
+        WebClientResponseException.BadRequest error = (WebClientResponseException.BadRequest) org.assertj.core.api.Assertions
+                .catchThrowableOfType(
+                        () -> client.get().uri("/api/rooms/nj-1/stream?max=0")
+                                .accept(MediaType.TEXT_EVENT_STREAM)
+                                .retrieve()
+                                .bodyToFlux(SensorReadingResponse.class)
+                                .collectList()
+                                .block(TIMEOUT),
+                        WebClientResponseException.BadRequest.class);
+
+        assertThat(error.getResponseBodyAsString())
+                .contains("INVALID_ARGUMENT")
+                .contains("max 必须是正整数");
+    }
+
+    @Test
+    void rejectsNegativeMax() {
+        WebClientResponseException.BadRequest error = (WebClientResponseException.BadRequest) org.assertj.core.api.Assertions
+                .catchThrowableOfType(
+                        () -> client.get().uri("/api/rooms/nj-1/stream?max=-3")
+                                .accept(MediaType.TEXT_EVENT_STREAM)
+                                .retrieve()
+                                .bodyToFlux(SensorReadingResponse.class)
+                                .collectList()
+                                .block(TIMEOUT),
+                        WebClientResponseException.BadRequest.class);
+
+        assertThat(error.getResponseBodyAsString()).contains("INVALID_ARGUMENT");
+    }
+
+    @Test
+    void doesNotMarkFastRoomsAsDegraded() {
+        List<RoomViewResponse> rooms = client.get().uri("/api/rooms")
+                .retrieve()
+                .bodyToFlux(RoomViewResponse.class)
+                .collectList()
+                .block(TIMEOUT);
+
+        // degradedExpected 与 /summary 的 source 必须自洽：慢机房才是 DEGRADED 候选
+        assertThat(rooms).filteredOn(RoomViewResponse::degradedExpected)
+                .extracting(RoomViewResponse::roomId).containsExactly("sh-1");
+    }
+
+    @Test
+    void unknownPathReturnsProblemDetailInsteadOfDefaultBody() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/nope-" + System.nanoTime(), null,
+                MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody()).contains("NOT_FOUND").contains("资源不存在");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void unsupportedMethodReturnsProblemDetailWithSupportedMethods() {
+        ResponseEntity<String> response = exchange(HttpMethod.PUT, "/api/rooms/nj-1/summary", null,
+                MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(response.getBody()).contains("METHOD_NOT_ALLOWED").contains("GET");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void unsatisfiableAcceptReturnsProblemDetail() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/rooms", null,
+                MediaType.APPLICATION_XML);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(response.getBody()).contains("NOT_ACCEPTABLE");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void nonNumericMaxIsReportedAsInvalidParameter() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/rooms/nj-1/stream?max=abc", null,
+                MediaType.TEXT_EVENT_STREAM);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("\"parameter\":\"max\"").contains("abc");
+        assertThat(response.getBody()).doesNotContain("For input string");
+    }
+
+    @Test
+    void zeroMaxIsRejectedInsteadOfReturningDefaultPage() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/rooms/nj-1/stream?max=0", null,
+                MediaType.TEXT_EVENT_STREAM);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("max 必须是正整数，实际 0");
+    }
+
+    /** 发一个原始请求，拿状态码 + 原始 body（错误信封要断言形状，不能反序列化成 DTO）。 */
+    private ResponseEntity<String> exchange(HttpMethod method, String uri, String body, MediaType accept) {
+        WebClient.RequestHeadersSpec<?> request = client.method(method).uri(uri).accept(accept);
+        if (body != null) {
+            request = ((WebClient.RequestBodySpec) request).contentType(MediaType.APPLICATION_JSON).bodyValue(body);
+        }
+        return request.exchangeToMono(response -> response.toEntity(String.class)).block(TIMEOUT);
     }
 
     private StreamStatsResponse stats() {

@@ -3,11 +3,14 @@ package org.asura.ai.service.impl;
 import jakarta.annotation.Resource;
 import org.asura.ai.entity.Role;
 import org.asura.ai.entity.User;
+import org.asura.ai.exception.BusinessException;
+import org.asura.ai.exception.ConflictException;
 import org.asura.ai.mapper.UserMapper;
 import org.asura.ai.security.JwtTokenProvider;
 import org.asura.ai.service.AuthService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -42,10 +45,10 @@ public class AuthServiceImpl implements AuthService {
     public Map<String, Object> login(String username, String password) {
         User user = userMapper.selectByUsername(username);
         if (user == null) {
-            throw new RuntimeException("用户名不存在");
+            throw new BusinessException("用户名不存在");
         }
         if (!passwordEncoder.matches(password, user.getPassword())) {
-            throw new RuntimeException("密码错误");
+            throw new BusinessException("密码错误");
         }
 
         String token = tokenProvider.generateToken(user.getId(), user.getUsername(), user.getRole().toString());
@@ -66,21 +69,30 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public User register(User user) {
-        if (user.getUsername() == null || user.getUsername().isEmpty()) {
-            throw new RuntimeException("用户名不能为空");
+        // 归一化放在服务入口：HTTP 走 DTO 已经 trim 过一次，这里兜住内部调用与非 HTTP 入口。
+        // users.username / users.email 都是 UNIQUE，" alice " 与 "alice" 在 MySQL 眼里是两个值，
+        // 不归一化就等价于"同一个用户名可以注册两个账号"，而且登录时两个都能进。
+        user.setUsername(normalise(user.getUsername()));
+        user.setEmail(normalise(user.getEmail()));
+        if (user.getUsername() == null || user.getUsername().isBlank()) {
+            throw new BusinessException("用户名不能为空");
         }
-        if (user.getPassword() == null || user.getPassword().isEmpty()) {
-            throw new RuntimeException("密码不能为空");
+        if (user.getPassword() == null || user.getPassword().isBlank()) {
+            throw new BusinessException("密码不能为空");
         }
-        if (user.getEmail() == null || user.getEmail().isEmpty()) {
-            throw new RuntimeException("邮箱不能为空");
+        if (user.getEmail() == null || user.getEmail().isBlank()) {
+            throw new BusinessException("邮箱不能为空");
         }
+        // 与列宽对齐：不在入库前拦，MySQL 会抛 Data too long，对外是 500「系统内部错误」，
+        // 调用方只会以为是服务坏了
+        requireMaxLength("用户名", user.getUsername(), 100);
+        requireMaxLength("邮箱", user.getEmail(), 255);
 
         if (userMapper.selectByUsername(user.getUsername()) != null) {
-            throw new RuntimeException("用户名已存在");
+            throw new ConflictException("用户名已存在");
         }
         if (userMapper.selectByEmail(user.getEmail()) != null) {
-            throw new RuntimeException("邮箱已被注册");
+            throw new ConflictException("邮箱已被注册");
         }
 
         user.setPassword(passwordEncoder.encode(user.getPassword()));
@@ -90,9 +102,27 @@ public class AuthServiceImpl implements AuthService {
         user.setCreatedAt(LocalDateTime.now());
         user.setUpdatedAt(LocalDateTime.now());
 
-        userMapper.insert(user);
+        try {
+            userMapper.insert(user);
+        } catch (DuplicateKeyException e) {
+            // 预检查只挡住先到的那一个：两个请求同时通过 select 时，真正拦住的是唯一索引。
+            // 不翻译就冒成 500，调用方会当服务故障重试——而它该做的是换个用户名。
+            throw new ConflictException("用户名或邮箱已被注册");
+        }
         logger.info("用户注册成功: {}", user.getUsername());
         return user;
+    }
+
+    /** 去掉首尾空白，{@code null} 原样返回。只 trim，不做大小写折叠（那是业务规则）。 */
+    private static String normalise(String value) {
+        return value == null ? null : value.trim();
+    }
+
+    /** 与列宽对齐的长度校验，超长时给出"谁能改"的文案，而不是让它冒成 500。 */
+    private static void requireMaxLength(String field, String value, int max) {
+        if (value.length() > max) {
+            throw new BusinessException(field + "长度不能超过 " + max + "，实际 " + value.length());
+        }
     }
 
     @Override
@@ -110,15 +140,15 @@ public class AuthServiceImpl implements AuthService {
         // token 有效不代表用户还在：管理员删号之后，手里那张还没过期的 token
         // 会一路走到这里，原来直接 NPE，前端只看到 500 和一句"系统内部错误"。
         if (user == null) {
-            throw new RuntimeException("当前用户不存在，请重新登录");
+            throw new BusinessException("当前用户不存在，请重新登录");
         }
 
         if (!passwordEncoder.matches(oldPassword, user.getPassword())) {
-            throw new RuntimeException("旧密码不正确");
+            throw new BusinessException("旧密码不正确");
         }
 
         if (newPassword == null || newPassword.length() < 6) {
-            throw new RuntimeException("新密码长度不能小于6位");
+            throw new BusinessException("新密码长度不能小于6位");
         }
 
         user.setPassword(passwordEncoder.encode(newPassword));

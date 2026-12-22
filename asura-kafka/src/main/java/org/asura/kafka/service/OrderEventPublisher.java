@@ -46,6 +46,11 @@ public class OrderEventPublisher {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new OrderEventPublishException("等待 Kafka 确认被中断: orderId=" + event.orderId(), e);
+        } catch (org.springframework.kafka.KafkaException | org.apache.kafka.common.KafkaException e) {
+            // broker 不可达时 send() 会先阻塞到 max.block.ms 再同步抛异常（不是返回失败的 future）。
+            // 这一段以前漏了：线上表现为请求挂满一分钟、回 500，调用方以为是自己参数写错了。
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            throw new OrderEventPublishException("写入 Kafka 失败: orderId=" + event.orderId(), cause);
         }
     }
 }

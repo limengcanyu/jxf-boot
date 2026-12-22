@@ -49,6 +49,29 @@ mvn -pl asura-kafka -am spring-boot:run
 
 `quantity` 传 `0` 或负数会被消费者抛出并转投死信，用来验证失败链路。
 
+出错统一返回 `application/problem+json`（RFC 9457），每条都带 `type=about:blank` 与 `instance`：
+
+| 情况 | 状态码 | `title` |
+| :--- | :--- | :--- |
+| 消息没写进 Kafka（broker 不可达 / 确认超时） | 503 | 消息投递失败（可重试） |
+| 字段校验失败（`itemName` 空、`quantity` < 1） | 400 | 参数校验失败（带 `errors` 映射） |
+| 请求体读不懂（坏 JSON / `quantity:"abc"` / 空 body） | 400 | 请求体无法解析 |
+| 参数类型不对 / 缺必填参数 | 400 | 参数类型不匹配 / 缺少必需参数 |
+| 路径不存在 | 404 | 接口不存在 |
+| 方法写错（`PUT /api/order-events`） | 405 | 请求方法不支持（带 `supported`） |
+| `Content-Type` 不是 JSON | 415 | 请求体类型不支持（带 `supported`） |
+| `Accept` 只要 XML | 406 | 无法产出客户端要求的格式（带 `producible`） |
+| 其他未知异常 | 500 | 服务器内部错误（detail 固定「请稍后重试」，堆栈只进日志） |
+
+三条硬约定（改代码时别破）：
+
+1. **必写 `@Order(HIGHEST_PRECEDENCE)`**。Boot 自带的 `ProblemDetailsExceptionHandler` 也是
+   `@ControllerAdvice`，不写 `@Order` 时字段级提示一条都跑不到。
+2. **错误响应必须显式写 `application/problem+json`**。不写的话错误体自己要再过内容协商，
+   `Accept: application/xml` 打 4xx 就是空 body。
+3. **每个可能出现的 4xx 都要显式接住**。没接住的会落到容器 `/error`，回来的既不是 problem+json
+   也不是中文；`application.yml` 里因此显式写死 `server.error.include-stacktrace: never`。
+
 ## 4. 容易踩的坑
 
 **Boot 4 里 Kafka 自动配置被拆成了独立模块。** 只引 `spring-kafka` 不会带来
@@ -64,12 +87,30 @@ topic 名统一放 `KafkaTopic` 里，别在两处各写一遍。
 **死信里的失败原因 header 是 `KafkaHeaders.DLT_EXCEPTION_MESSAGE`。** 转投时 header 会被加
 `kafka_dlt-` 前缀，写 `KafkaHeaders.EXCEPTION_MESSAGE` 永远拿到 null，排查时看不到任何线索。
 
+**没被 advice 接住的 4xx 会落到容器 `/error`，形状和内容都不可控。** 本模块的 415 以前就是这样：
+body 变成 `{timestamp,status,error,trace,message,path}`，与其它错误两套形状；本机实测还带着**完整堆栈**
+（`org.springframework...` 一路到 `Thread.run`），内部类名直接回给客户端。补上 415/406 两个处理器后
+这条路径根本不进 `/error`，另外在 `application.yml` 里显式写了 `server.error.include-stacktrace: never`
+兜底——防的是"哪天又漏接一条异常"。
+
 **消费失败别 try-catch 吞掉。** 吞了就等于"处理失败但提交位移"，消息直接丢。
 本模块让异常抛出去，交给 `DefaultErrorHandler`：`IllegalArgumentException` 不重试、
 其余异常退避 500ms 重试 2 次，仍失败则转投死信，并 `setCommitRecovered(true)` 保证位移推进。
 
 **发送必须等结果。** 只 `send()` 不看 future，broker 不可用、topic 无权限都会静默失败。
 `OrderEventPublisher` 用 `future.get(sendTimeout)`，超时/失败/中断分别抛异常给上层。
+
+**`send()` 还会同步抛异常，不只是返回失败的 future。** broker 不可达时它先阻塞取元数据（默认
+`max.block.ms=60s`），然后直接抛 `org.springframework.kafka.KafkaException: Send failed`。
+只 catch `TimeoutException`/`ExecutionException` 接不住它，表现为"请求挂一分钟、回 500"。
+本模块把 `max.block.ms` 压到与 `asura.kafka.send-timeout` 一致的 5s，并把这个异常也转成
+`OrderEventPublishException`（→503），实测 broker 停掉时 5.1s 返回 503。
+
+**别用一个 `@ExceptionHandler(Exception.class)` 收口所有错误。** 那会把空 body、坏 JSON、
+`quantity:"abc"`、路径写错全抬成 500，调用方拿"改参数就能成功"的请求去无限重试，日志里也分不清谁的错。
+出口按"调用方该怎么办"分：503 可重试、400 改请求、404/405 改 URL 或方法、只有 500 才是服务自身故障。
+并且 `@RestControllerAdvice` 必须写 `@Order(Ordered.HIGHEST_PRECEDENCE)`——不写就是最低优先级，
+Boot 自带的 `ProblemDetailsExceptionHandler` 会先把这些异常接走，字段级提示一条都跑不到。
 
 **`ack-mode: record` 与"处理成功才提交"是两件事。** 记录级提交解决的是批内部分成功的问题；
 真正的语义还取决于异常是否抛出。两者要一起用才不掉消息。
@@ -86,6 +127,22 @@ topic 名统一放 `KafkaTopic` 里，别在两处各写一遍。
 分配前的空窗里，用例 30s 超时、单跑又能过——本模块就踩了这个偶发失败。
 用 `ContainerTestUtils.waitForAssignment(container, 分区数)` 在 `@BeforeEach` 里等分配完。
 
+**Jackson 3 把 `FAIL_ON_UNKNOWN_PROPERTIES` 的默认值改成了关，拼错字段会静默吞掉。**
+`POST {"itemNam":"键盘","quantity":1,"amount":9.9}` 原来回 **202**，落一条 `itemName=null` 的事件，
+消费端再抛 NPE 进死信——错误离现场已经很远。现在 yml 里显式
+`spring.jackson.deserialization.fail-on-unknown-properties: true`，Jackson 抛
+`UnrecognizedPropertyException`，`ApiExceptionHandler` 把它翻成
+`400 {"title":"请求体无法解析","field":"itemNam","detail":"请求体包含未知字段：itemNam，请检查字段拼写"}`。
+两个细节：①只影响 HTTP 层的 ObjectMapper，Kafka 的 `JsonDeserializer` 有自己的 mapper，不受影响；
+②字段名是**按类名 + 反射**取的（`UnrecognizedPropertyException` 在 Jackson 2 是
+`com.fasterxml.jackson.databind.exc`、Jackson 3 是 `tools.jackson.databind.exc`，同名但类型不兼容），
+硬 import 一个就把模块钉死在某条升级路径上。
+
+**standalone 的 MockMvc 复现不了这条。** `MockMvcBuilders.standaloneSetup` 没有 Boot 的
+`spring.jackson.*` 配置、也没有给 `ProblemDetail` 注册 mixin：前者导致不显式给转换器打开开关就测不到 400，
+后者导致 `field`/`errors` 这些自定义属性落在 `properties` 下面而不是平铺。所以"字段名被点名"这条
+只能在 `@SpringBootTest(RANDOM_PORT)` 的真端口上验。
+
 ## 5. 测试
 
 ```bash
@@ -93,7 +150,7 @@ mvn -pl asura-kafka -am test                    # 单元测试，不需要 Docke
 mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broker
 ```
 
-40 条单元测试 + 2 条集成测试，单测行覆盖 **103/103 = 100%**（分支 12/12）：
+70 条单元测试 + 12 条集成测试，单测 **行 200/200、分支 56/56、方法 58/58、类 16/16、指令 925/925 —— 全 100%**：
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
@@ -101,9 +158,9 @@ mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broke
 | `config/KafkaTopicConfigTest` | 3 | 三个 topic 的名字/分区数/副本数，死信名与 `-dlt` 后缀一致 |
 | `service/EventTrackerTest` | 5 | 按 orderId 去重、死信不去重、`clear()` 两个表都清、读出快照不可变、空表返回空列表 |
 | `web/OrderEventControllerTest` | 6 | POST 202、orderId 缺省补 UUID、校验 400、投递失败 503、两个 GET |
-| `web/ApiExceptionHandlerTest` | 4 | RFC 9457 三个 handler 的 status/title/detail |
+| `web/ApiExceptionHandlerTest` | 28 | 信封三件套（problem+json / `about:blank` / `instance`）；503 投递失败；400 字段校验（`errors` 映射、只有全局错误时退回全局消息）；400 请求体三类文案（语法错、类型错、缺 body，均砍 `at [Source:` 且不回控制器签名）；404（`NoResourceFound` + `NoHandlerFound`）；405 带/不带 `supported`；415 带 `supported`；406 带 `producible`；`?page=abc`；缺必填参数；500 不漏内部文本；`ErrorResponse` 保留状态码且英文标题汉化；另三条走 MVC：类型不匹配与空 body 都是 400、拼错字段名 400 且 detail 点名；分支补足：字段错误无 message 退回「不合法」、415 无 Content-Type 写「未知类型」、ErrorResponse 自带中文标题不被覆盖、非标准状态码 999 保留原 body、无请求上下文不写 instance、JSON 提前结束、`cause` 自引用不死循环、类名匹配但取不到 `getPropertyName` 时退回通用文案 |
 | `listener/OrderEventListenerTest` | 6 | 正常入账、`quantity<=0` 抛业务异常、`tracker` 只记成功、死信监听 reason 兜底 `unknown` |
-| `service/OrderEventPublisherTest` | 4 | 以 orderId 为 key 发送、超时/写入失败/中断三种失败都转 `OrderEventPublishException` |
+| `service/OrderEventPublisherTest` | 6 | 以 orderId 为 key 发送、超时/写入失败/中断三种失败都转 `OrderEventPublishException`；`send()` 同步抛 `KafkaException`（有无 cause）同样转换，不抛 NPE |
 | `config/KafkaStreamsConfigTest` | 1 | `orderStatsStream` 真把拓扑挂进 `StreamsBuilder` |
 | `streams/OrderStatsTopologyTest` | 2 | `TopologyTestDriver` 直接喂数据，按商品累计件数；`itemName` 为空归 `unknown` |
 | `exception/OrderEventPublishExceptionTest` | 2 | 两个构造器（带/不带 cause） |
@@ -114,6 +171,7 @@ mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broke
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `listener/OrderEventFlowIT` | 2 | 正常事件被消费；非法事件重试后进死信且不算处理成功 |
+| `web/ApiErrorSemanticsIT` | 10 | 真端口（`RANDOM_PORT`）上的错误语义：缺字段 400、类型不匹配 400、空 body 400、未知路径 404（含 `Accept: text/html`）、错误方法 405（含 `Accept: application/xml`）、415 且 **body 里不能有堆栈**、406 **body 非空**、**拼错字段名 400 且 `field` 平铺在顶层**、正常下单 202 且被消费；每条都断言 problem+json + 中文标题 + `type` + `instance` |
 
 配置类这几条是"配错也不报错、只是消息静默丢失"的地方，所以不写成"拿到非 null 的 Bean"：
 `DefaultErrorHandler` 的内部状态不是公开 API，用 `ReflectionTestUtils` 取出 `failureTracker`

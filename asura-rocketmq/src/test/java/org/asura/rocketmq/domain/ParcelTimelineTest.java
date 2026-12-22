@@ -71,4 +71,12 @@ class ParcelTimelineTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("至少要有一条轨迹");
     }
+
+    @Test
+    @DisplayName("traces 为 null 也不允许构造（不是只有空列表才拦）")
+    void shouldRejectNullTraces() {
+        assertThatThrownBy(() -> new ParcelTimeline("WB-1", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("至少要有一条轨迹");
+    }
 }

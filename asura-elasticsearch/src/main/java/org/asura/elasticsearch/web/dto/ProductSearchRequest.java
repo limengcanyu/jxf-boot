@@ -1,8 +1,10 @@
 package org.asura.elasticsearch.web.dto;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 搜索请求。
@@ -27,6 +29,27 @@ public record ProductSearchRequest(
         RELEVANCE,
         PRICE_ASC,
         PRICE_DESC,
-        NEWEST
+        NEWEST;
+
+        /**
+         * 大小写不敏感地解析排序方式。
+         *
+         * <p>枚举默认按 {@code valueOf} 严格匹配：{@code "price_asc"} 会得到
+         * {@code Cannot deserialize ... not one of the values}，一条 400 却不告诉调用方可选值。
+         * 其它模块的 {@code sortDir} 早就对大小写不敏感，这里保持一致；拼错时抛
+         * {@link IllegalArgumentException}，由 {@code ApiExceptionHandler} 原样翻成 400。</p>
+         */
+        @JsonCreator
+        public static SortOption from(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return null;
+            }
+            try {
+                return valueOf(raw.trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalArgumentException(
+                        "sort 只能是 RELEVANCE / PRICE_ASC / PRICE_DESC / NEWEST，当前收到: " + raw);
+            }
+        }
     }
 }

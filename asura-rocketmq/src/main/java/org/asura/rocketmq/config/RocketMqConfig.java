@@ -43,6 +43,18 @@ public class RocketMqConfig {
     }
 
     /**
+     * 消费者实例的创建点，抽出来是为了让装配逻辑可测。
+     *
+     * <p>{@code DefaultMQPushConsumer.start()} 会去 namesrv 拉路由：本机有没有跑 RocketMQ
+     * 决定了它是抛异常还是正常返回。（曾经有两条单测断言"namesrv 不可达必须抛"，
+     * 开发机装了 broker 就连着红。）现在测试用 mock 替换这个工厂，装配参数与调用顺序
+     * 与环境无关，真链路交给 *IT。</p>
+     */
+    DefaultMQPushConsumer createConsumer(String group) {
+        return new DefaultMQPushConsumer(group);
+    }
+
+    /**
      * 顺序消费者。同一个消费组内，一个队列同一时刻只被一个线程消费，
      * 这是「同一运单的消息按序处理」的落点。
      */
@@ -50,7 +62,7 @@ public class RocketMqConfig {
     @ConditionalOnProperty(name = "asura.rocketmq.listener-enabled", havingValue = "true", matchIfMissing = true)
     DefaultMQPushConsumer parcelTraceConsumer(RocketMqProperties properties, ParcelTraceListener listener)
             throws MQClientException {
-        DefaultMQPushConsumer consumer = new DefaultMQPushConsumer(properties.traceConsumerGroup());
+        DefaultMQPushConsumer consumer = createConsumer(properties.traceConsumerGroup());
         consumer.setNamesrvAddr(properties.namesrvAddr());
         consumer.subscribe(properties.traceTopic(), MessageTags.TRACE_SUBSCRIPTION);
         consumer.registerMessageListener(listener);
@@ -68,7 +80,7 @@ public class RocketMqConfig {
     @ConditionalOnProperty(name = "asura.rocketmq.listener-enabled", havingValue = "true", matchIfMissing = true)
     DefaultMQPushConsumer parcelAlertConsumer(RocketMqProperties properties, ParcelAlertListener listener)
             throws MQClientException {
-        DefaultMQPushConsumer consumer = new DefaultMQPushConsumer(properties.alertConsumerGroup());
+        DefaultMQPushConsumer consumer = createConsumer(properties.alertConsumerGroup());
         consumer.setNamesrvAddr(properties.namesrvAddr());
         consumer.subscribe(properties.traceTopic(), MessageTags.ALERT_SUBSCRIPTION);
         consumer.registerMessageListener(listener);

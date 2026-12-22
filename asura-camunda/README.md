@@ -31,7 +31,7 @@ mvn -pl asura-camunda spring-boot:run
 
 # 或打包后启动
 mvn -pl asura-camunda -am clean package
-java -jar asura-camunda/target/asura-camunda-1.4.0-SNAPSHOT.jar
+java -jar asura-camunda/target/asura-camunda-1.6.0-SNAPSHOT.jar
 ```
 
 示例账号在 `src/main/resources/db/security-data.sql`，四个用户 **admin / manager / director / worker**，密码统一 **`pass123`**（BCrypt）。`admin` 额外有 `ROLE_WORKFLOW_ADMIN`。
@@ -142,10 +142,10 @@ curl -s -X POST localhost:8186/api/leave \
 ## 7. 测试
 
 ```bash
-# 单元测试（137 条，行覆盖 628/628 = 100%，分支 228/228 = 100%，方法 186/186）
+# 单元测试（140 条，行覆盖 642/642 = 100%，分支 228/228 = 100%，方法 189/189）
 mvn -pl asura-camunda -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（3 个类 19 条，Testcontainers 起 MySQL 8.4）
+# 集成测试（3 个类 21 条，Testcontainers 起 MySQL 8.4）
 # IT 由 failsafe 跑，必须在 integration profile 下 verify；-am 会把兄弟模块的 IT 一起带起来，先 install 再单跑更省时
 mvn -pl asura-camunda -am -DskipTests install
 mvn -pl asura-camunda -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pcoverage,integration
@@ -157,12 +157,14 @@ mvn -pl asura-camunda -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -Dsk
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-3 个类 19 条，都是**行为测试**——断言"流程走完没、单据状态对不对"，不是"上下文能启动"：
+3 个类 21 条，都是**行为测试**——断言"流程走完没、单据状态对不对"，不是"上下文能启动"：
 
 - `LeaveApprovalFlowIT`（5 条）：请假 2 天经理通过后结束且单据 `APPROVED`；请假 5 天经理通过后还要总监；经理驳回直接 `REJECTED`；通知下游失败时 `BpmnError` 落到错误边界、流程正常收尾而不是卡在作业重试；同一 `businessKey` 重复提交幂等返回首个实例。
 - `OrderProcessIT`（2 条）：订单消息启动后并行网关同时生成仓库与财务两个任务、全部完成实例结束；同一订单重复投递消息幂等。
-- `HttpApiIT`（12 条）：HTTP 契约——Basic 认证、发起/审批/查询、错误码与状态码，外挂"挂起不存在的实例/定义返回 404"两条，
-  钉住"引擎对不存在的 id 静默成功"和"引擎异常文案翻译"这两个只在真引擎上才暴露的问题。
+- `HttpApiIT`（14 条）：HTTP 契约——Basic 认证、发起/审批/查询、错误码与状态码，外挂"挂起不存在的实例/定义返回 404"两条，
+  钉住"引擎对不存在的 id 静默成功"和"引擎异常文案翻译"这两个只在真引擎上才暴露的问题；
+  另有三条专门验 **404/405/415 的形状**（响应体必须是 `{code,message,data}`，不能是 Boot 默认的
+  `{timestamp,status,error,path}`）——只验状态码会漏掉"状态对、形状不对"。
 
 > 三个 IT 类跑在同一个 JVM、共用一个容器一个库（`it_camunda`），每个类结束用 `@DirtiesContext(AFTER_CLASS)` 关掉上下文。原因有两条：一是 Camunda 的"表是否存在"探测不按库过滤，一容器多库时只有第一个上下文能建表，后两个类必挂 `Table 'it_camunda_xxx.ACT_GE_PROPERTY' doesn't exist`（`surefire` 上的 `reuseForks=false` 只影响单测，管不到 failsafe）；二是三个上下文同时挂着等于三套流程引擎 + 连接池 + 30 张 `ACT_*` 表，实测会把 MySQL 掐死（报 `Communications link failure`、后续 `Connection refused`）。
 
@@ -182,9 +184,11 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 
 **⑦ `history-level` 不要随手改小。** 改成 `audit` 后 `/api/history/instances/{id}/activities` 还能用，但变量级的明细会消失——排查"这个节点为什么没走到"时就没有依据了。要省空间，先把 `full` 用到真出问题。
 
-**⑧ 包移走了，`@RestControllerAdvice(basePackages = ...)` 必须跟着改。** 这个注解按包名限定 advice
-的生效范围，包改名后不改它既不会编译报错、也不会启动失败，只是异常处理静默失效——接口开始返回
-Spring 默认错误体，排查时容易误以为是新包的问题。
+**⑧ `@RestControllerAdvice(basePackages = ...)` 这个限定本身就是坑，已整条去掉。** 它按包名限定 advice
+的生效范围：包改名后不改它既不报错也不失败，异常处理只是静默失效；更麻烦的是"路径不存在""方法不支持"
+这两类请求在 handler 映射阶段就失败、没有 handler 实例，advice 压根匹配不上——**状态码是对的（404/405），
+响应体却是 Boot 默认形状**，前端得写两套解析。现在 advice 全局生效 + `@Order(HIGHEST_PRECEDENCE)`，
+所有失败响应（含 404/405/415）统一成 `{code,message,data}`。
 
 **⑨ MySQL 下 Camunda 的 schema 探测会串库，而且属性名藏在 `schema-name`。** MySQL 元数据里 schema 为 null、库名在 catalog；不显式告诉引擎"表在哪个库"，它查 `ACT_GE_PROPERTY` 就不带库名过滤，同实例任意一个库有这张表，它就判定"已建、跳过 create"，转头在本库查，启动报 `Table 'xxx.ACT_GE_PROPERTY' doesn't exist`。两个坑叠在一起：① 属性名是 `camunda.bpm.database.schema-name`，写成 `camunda.bpm.database.schema` 绑定不上、静默忽略（这行配置曾经就是这么写的，等于没配）；② starter 要求 `table-prefix` 必须以 `schema.` 开头，只给 schema 不给前缀会直接抛 `When setting a schema the prefix has to be schema + '.'`。现在 `application-dev.yml` 与 IT 基类都是 `schema-name` + `table-prefix` 成对出现。
 
@@ -210,5 +214,11 @@ Spring 默认错误体，排查时容易误以为是新包的问题。
 **⑯ 超大页码会把 `offset` 算成负数。** `(page - 1) * size` 是 int 乘法，`page=2_000_000_000, size=100` 直接溢出成负数，
 引擎拿到负 `firstResult` 抛异常 → 500，其实只是页码填得离谱，该返回空页。控制器限了 `size ≤ 100` 但没限 `page`，
 现在 `offset` 用 long 算完再夹到 `Integer.MAX_VALUE`。
+
+**⑰ 404/405/415 三条出口原先全缺，其中 415 直接是 500。** advice 里只有业务异常与 `Exception` 兜底，
+`HttpMediaTypeNotSupportedException`（`ServletException` 子类）落到兜底，`POST /api/tasks/x/complete`
+带 `text/plain` 返回 **500「系统繁忙」**——调用方按服务故障重试，实际是自己 Content-Type 写错了。
+另外两条（`NoResourceFoundException`、`HttpRequestMethodNotSupportedException`）因为缺 handler 实例，
+落到 Boot 默认处理，状态码对、形状错。现在三条都显式接住：404 `WF-404-000`、405 `WF-405-001`、415 `WF-415-001`。
 
 **⑩ JPA 的 `ddl-auto: create-drop` 只清业务表。** `ACT_*` 由 Camunda 自己的 schema 管理，重启后历史与运行实例仍在；想彻底重来要连库一起删（`DROP DATABASE asura_camunda`）。

@@ -179,4 +179,44 @@ class ParcelControllerTest {
     /** 引用一下常量，避免 IDE 提示未使用（同时说明 tag 常量确实被断言依赖） */
     @SuppressWarnings("unused")
     private static final String TRACE_TAG = MessageTags.TRACE;
+
+    /**
+     * 提醒的语义是"还没到就别提醒"。给一条已签收的轨迹排提醒，
+     * 收件箱里就会出现"DELIVERED 滞留预警"这种自相矛盾的条目。
+     */
+    @Test
+    @DisplayName("提醒不能携带终态轨迹 → 400，且不发给 broker")
+    void reminderRejectsTerminalTrace() {
+        assertThatThrownBy(() -> controller.scheduleReminder("WB-1", request(TraceStatus.DELIVERED)))
+                .isInstanceOf(TraceRejectedException.class)
+                .hasMessageContaining("终态");
+
+        verify(publisher, never()).publishReminder(any());
+    }
+
+    @Test
+    @DisplayName("运单已签收时不再排提醒 → 400（哪怕请求体写的是运输中）")
+    void reminderRejectsDeliveredWaybill() {
+        when(projection.find("WB-1")).thenReturn(Optional.of(
+                ParcelTimeline.startingWith(trace(1, TraceStatus.DELIVERED))));
+
+        assertThatThrownBy(() -> controller.scheduleReminder("WB-1", request(TraceStatus.IN_TRANSIT)))
+                .isInstanceOf(TraceRejectedException.class)
+                .hasMessageContaining("已签收");
+
+        verify(publisher, never()).publishReminder(any());
+    }
+
+    @Test
+    @DisplayName("未签收运单的提醒照常发出（回归保护：新校验不能把正常路径掐掉）")
+    void reminderStillWorksForActiveWaybill() {
+        when(projection.find("WB-1")).thenReturn(Optional.of(
+                ParcelTimeline.startingWith(trace(1, TraceStatus.IN_TRANSIT))));
+        when(publisher.publishReminder(any())).thenReturn(new PublishReceipt("MSG-3", 2, 1L));
+
+        ResponseEntity<?> response = controller.scheduleReminder("WB-1", request(TraceStatus.IN_TRANSIT));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        verify(publisher).publishReminder(any());
+    }
 }

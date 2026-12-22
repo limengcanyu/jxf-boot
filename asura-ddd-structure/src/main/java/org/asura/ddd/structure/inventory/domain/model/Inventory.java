@@ -5,6 +5,8 @@ import org.asura.ddd.structure.shared.exception.BadRequestException;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+
+import org.asura.ddd.structure.shared.time.DomainTime;
 import java.util.UUID;
 
 /**
@@ -50,7 +52,7 @@ public class Inventory {
         if (quantity < 0) {
             throw new BadRequestException("初始库存不能为负数：" + quantity);
         }
-        Instant now = Instant.now();
+        Instant now = DomainTime.now();
         return new Inventory(UUID.randomUUID().toString(), productId, productName, unitPrice,
                 quantity, 0, now, now);
     }
@@ -65,7 +67,7 @@ public class Inventory {
     public void restock(int amount) {
         requirePositive(amount);
         this.quantity += amount;
-        this.updatedAt = Instant.now();
+        this.updatedAt = DomainTime.now();
     }
 
     /** 占用库存（下单时调用）：可用量不够直接拒绝，不动任何数字。 */
@@ -75,7 +77,7 @@ public class Inventory {
             throw new InsufficientStockException(productId, amount, available());
         }
         this.reservedQuantity += amount;
-        this.updatedAt = Instant.now();
+        this.updatedAt = DomainTime.now();
     }
 
     /** 释放占用（取消订单时调用）：把占用量退回去。 */
@@ -85,7 +87,7 @@ public class Inventory {
             throw new BadRequestException("释放数量超过已占用数量：已占用 " + reservedQuantity + "，请求 " + amount);
         }
         this.reservedQuantity -= amount;
-        this.updatedAt = Instant.now();
+        this.updatedAt = DomainTime.now();
     }
 
     /** 确认发出（发货时调用）：占用转成真实扣减。 */
@@ -96,7 +98,7 @@ public class Inventory {
         }
         this.reservedQuantity -= amount;
         this.quantity -= amount;
-        this.updatedAt = Instant.now();
+        this.updatedAt = DomainTime.now();
     }
 
     /** 可用量 = 实有 − 已占用。 */

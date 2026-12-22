@@ -1,4 +1,13 @@
+server:
+  # 端口必须显式写：不写就默认 8080，和本机其它服务撞车。ARCHITECTURE.md 的模块表写的就是 8093
+  # （与 asura-redisson 共用——两者不会同时起，都占 8093 是为了让"这套 demo 的默认地址"好记）
+  port: ${SERVER_PORT:8093}
+
 spring:
+  jackson:
+    deserialization:
+      # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
+      fail-on-unknown-properties: true
   application:
     name: asura-mongodb
   # Boot 4 把连接参数挪到了 spring.mongodb.*（旧 spring.data.mongodb.uri 不报错、只是静默连 localhost）
@@ -12,8 +21,11 @@ spring:
       # 不打开的话 @Indexed / @CompoundIndex 全是废注解：能编译、能启动、查询照样全表扫。
       auto-index-creation: true
 
-server:
-  port: 8093
+  mvc:
+    # 统一错误结构：框架自己产生的 400/404 与 ApiExceptionHandler 的 4xx/5xx 都是 ProblemDetail（RFC 9457）
+    # 关着的话同一次会话里会看到两种错误格式（{timestamp,status,error,path} 与 problem+json），前端得写两套解析
+    problemdetails:
+      enabled: true
 
 logging:
   level:

@@ -36,7 +36,7 @@ org.asura.ddd.structure
 ```bash
 mvn -pl asura-ddd-structure -am spring-boot:run
 # 或
-java -jar asura-ddd-structure/target/asura-ddd-structure-1.4.0-SNAPSHOT.jar
+java -jar asura-ddd-structure/target/asura-ddd-structure-1.6.0-SNAPSHOT.jar
 ```
 
 默认连本地真实 MySQL（库名 `asura_ddd`，连接信息可用 `DB_URL`/`DB_USERNAME`/`DB_PASSWORD` 覆盖），
@@ -100,17 +100,35 @@ curl "localhost:8106/api/orders?userId=u1&status=PENDING&page=1&size=20"
 
 ### 错误响应
 
-统一 RFC 9457，`Content-Type: application/problem+json`：
+统一 RFC 9457，`Content-Type: application/problem+json`，**标题和 detail 都是中文**——
+包括框架自己抛的那几类（404/405/415/406），不是英文 reason phrase。改前实测框架错误回的是
+`{"title":"Not Found","detail":"No static resource api/nope."}`，与业务错误两套语言。
 
-```json
-{"title":"当前状态不允许该操作","status":409,
- "detail":"订单当前为 SHIPPED（已发货），无法变更为 CANCELLED（已取消）"}
+```
+# 三个 409 的标题各不相同：同样是"冲突"，业务含义差很远
+库存不足     {"title":"库存不足","status":409,"detail":"商品 p2 库存不足：需要 1，可用 0"}
+账号已占用   {"title":"资源已存在","status":409,"detail":"该用户名已被占用：alice"}
+状态流转非法 {"title":"当前状态不允许该操作","status":409,
+              "detail":"订单当前为 SHIPPED（已发货），无法变更为 CANCELLED（已取消）"}
+
+# 业务 404
 {"title":"资源不存在","status":404,"detail":"用户不存在：nobody"}
 
-// 参数校验失败：detail 是概括，逐字段原因在 errors 里
+# 参数校验失败：detail 是概括，逐字段原因在 errors 里
 {"title":"参数校验失败","status":400,"detail":"请求参数校验未通过",
  "errors":["items[0].quantity: 数量必须为正数"]}
+
+# 框架错误同形状、同语言
+GET  /api/nope                → {"title":"资源不存在","status":404,"detail":"接口不存在：api/nope"}
+PUT  /api/inventory/p1        → {"title":"请求方法不支持","status":405,"detail":"该接口不支持 PUT 方法"}
+POST /api/orders (text/plain) → {"title":"请求体类型不支持","status":415,"detail":"不支持的请求体类型：text/plain;charset=UTF-8"}
+GET  /api/inventory/p1 + Accept: application/xml
+                              → {"title":"响应类型不可接受","status":406,"detail":"无法产出客户端要求的响应类型"}
 ```
+
+标题由异常自己声明（`DomainException#title()`），不是 Web 层按状态码配表：按状态码配的话，
+库存不足、账号占用、状态流转这三个 409 只能共用一句话，就会出现"标题说状态不允许，
+detail 说没货了"的矛盾。
 
 ## 4. 分区边界：跨上下文只走 api 包
 
@@ -168,7 +186,7 @@ inventoryApi.reserve(pid, qty);                                // 占用；不�
 ## 7. 测试
 
 ```bash
-# 单元测试（127 条，不启 Spring、秒级）——行覆盖 724/724 = 100%，分支 132/132 = 100%
+# 单元测试（132 条，不启 Spring、秒级）——行覆盖 747/747 = 100%，分支 137/137 = 100%
 mvn -B -pl asura-ddd-structure -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（13 条，Testcontainers 起真实 MySQL 8.4，约 30 秒）
@@ -188,7 +206,9 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
   以及"订单行只在下单时写一次"（`verify(orderItemMapper, never()).delete(any())`）。
 - `*ControllerTest`（4/4/4）——请求体到命令的翻译、视图字段（含 `available`、`subtotal`）。
 - `*ConverterTest` + `*EntityTest`——主从表字段互转一个不丢。
-- `ApiExceptionHandlerTest`（6）——四类领域异常与校验错误的状态码。
+- `ApiExceptionHandlerTest`（10）——四类领域异常与校验错误的状态码；三个 409 子类型各自的中文标题
+  （`InsufficientStockException` 必须是"库存不足"，不能沿用父类的"请求与当前状态冲突"）；
+  `handleExceptionInternal` 的 404/405/415/406 与兜底文案；`DomainTimeTest`（2）钉住时间截断到毫秒。
 - `OrderFlowIT`（7）——真实 HTTP：下单占库存、发货扣减、取消退回、库存不足 409、商品/用户不存在 404、
   数量 0 被参数校验拦下（400）、按用户分页查询。
 - `UserApiIT`（6）——注册 201、用户名/邮箱重复 409、非法邮箱 400、未知用户 404、
@@ -196,6 +216,13 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 
 集成测试**不用 `@TestMethodOrder` 串场**：每条用例建自己的商品（`k1`..`k7`），
 顺序打乱、单跑一条都成立。
+
+### 时间字段只有一种形状
+
+`createdAt`/`updatedAt` 统一从 `DomainTime.now()` 取（截断到毫秒），库列是 `TIMESTAMP(3)`。
+改前是 `Instant.now()`（纳秒）+ `TIMESTAMP`（秒）：创建响应回
+`"createdAt":"2026-12-21T10:10:47.126155Z"`，同一份数据读回来是 `"2026-12-21T10:10:12Z"`——
+同一字段两种形状，客户端按字符串比对会以为"刚创建就被改过"。
 
 ## 8. 上生产前请自查
 

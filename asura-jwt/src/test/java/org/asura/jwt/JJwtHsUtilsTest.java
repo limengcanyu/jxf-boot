@@ -132,11 +132,56 @@ class JJwtHsUtilsTest {
     }
 
     @Test
-    @DisplayName("自定义 ttl 已过期的令牌解析抛 ExpiredJwtException")
-    void customTtlExpires() {
-        String token = JJwtHsUtils.creatJWS(tokenEntity(), Duration.ofSeconds(-5));
+    @DisplayName("负 ttl 在签发入口就被拒：签一张当场过期的令牌不如直接报错")
+    void negativeTtlIsRejected() {
+        assertThatThrownBy(() -> JJwtHsUtils.creatJWS(tokenEntity(), Duration.ofSeconds(-5)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("令牌有效期必须至少 1000ms");
+    }
 
-        assertThatThrownBy(() -> JJwtHsUtils.readJWS(token))
-                .isInstanceOf(ExpiredJwtException.class);
+    @Test
+    @DisplayName("ttl=0 同样被拒（即签即过期的令牌没有任何用处）")
+    void zeroTtlIsRejected() {
+        assertThatThrownBy(() -> JJwtHsUtils.creatJWS(tokenEntity(), Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("1 秒是最短可用有效期，可以签发")
+    void oneSecondTtlIsAccepted() {
+        Claims claims = JJwtHsUtils.readJWS(JJwtHsUtils.creatJWS(tokenEntity(), Duration.ofSeconds(1)));
+
+        assertThat(claims.getExpiration().getTime() - claims.getIssuedAt().getTime()).isEqualTo(1000L);
+    }
+
+    @Test
+    @DisplayName("缺 userId 不签发：令牌里没有主体，验签能过但做不了授权")
+    void signingWithoutUserIdIsRejected() {
+        TokenEntity noUser = TokenEntity.builder().tenantId("tenant-1").build();
+
+        assertThatThrownBy(() -> JJwtHsUtils.creatJWS(noUser))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("userId 不能为空");
+    }
+
+    @Test
+    @DisplayName("空白的 userId 也算缺失")
+    void signingWithBlankUserIdIsRejected() {
+        TokenEntity blankUser = TokenEntity.builder().userId("   ").build();
+
+        assertThatThrownBy(() -> JJwtHsUtils.creatJWS(blankUser))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("只给 userId 也能签发，其余 claim 缺失时不会写进令牌（读回来是 null，不报错）")
+    void missingOptionalClaimsAreSimplyAbsent() {
+        Claims claims = JJwtHsUtils.readJWS(
+                JJwtHsUtils.creatJWS(TokenEntity.builder().userId("user-1").build()));
+
+        assertThat(claims.get(TokenConst.USER_ID, String.class)).isEqualTo("user-1");
+        assertThat(claims.get(TokenConst.TENANT_ID, String.class)).isNull();
+        assertThat(claims).containsKeys("iat", "exp");
+        assertThat(claims.size()).isEqualTo(3);
     }
 }

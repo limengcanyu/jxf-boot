@@ -37,7 +37,7 @@ public abstract class AbstractDatabaseIT {
 
     private static final String PASSWORD = "PassW0rd321";
 
-    private static final List<String> DATABASES = List.of("it_jdbc", "it_jpa", "it_jooq", "it_r2dbc", "it_api");
+    private static final List<String> DATABASES = List.of("it_jdbc", "it_jpa", "it_jooq", "it_r2dbc", "it_r2dbc_api", "it_api");
 
     private static final MySQLContainer MYSQL = startContainer();
 

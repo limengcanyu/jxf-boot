@@ -6,6 +6,8 @@
         <id column="id" property="id" />
         <result column="filename" property="filename" />
         <result column="original_filename" property="originalFilename" />
+        <result column="title" property="title" />
+        <result column="author" property="author" />
         <result column="file_type" property="fileType" />
         <result column="file_size" property="fileSize" />
         <result column="content" property="content" />
@@ -15,7 +17,7 @@
     </resultMap>
 
     <select id="selectByPage" resultMap="BaseResultMap">
-        SELECT id, filename, original_filename, file_type, file_size, content, category_id, created_at, updated_at
+        SELECT id, filename, original_filename, title, author, file_type, file_size, content, category_id, created_at, updated_at
         FROM documents
         <where>
             <if test="categoryId != null and categoryId != ''">
@@ -36,7 +38,7 @@
     </select>
 
     <select id="searchByKeyword" resultMap="BaseResultMap">
-        SELECT id, filename, original_filename, file_type, file_size, content, category_id, created_at, updated_at
+        SELECT id, filename, original_filename, title, author, file_type, file_size, content, category_id, created_at, updated_at
         FROM documents
         WHERE content LIKE CONCAT('%', #{keyword}, '%') 
            OR original_filename LIKE CONCAT('%', #{keyword}, '%')
@@ -44,7 +46,7 @@
     </select>
 
     <select id="searchByKeywordPage" resultMap="BaseResultMap">
-        SELECT id, filename, original_filename, file_type, file_size, content, category_id, created_at, updated_at
+        SELECT id, filename, original_filename, title, author, file_type, file_size, content, category_id, created_at, updated_at
         FROM documents
         WHERE content LIKE CONCAT('%', #{keyword}, '%') 
            OR original_filename LIKE CONCAT('%', #{keyword}, '%')

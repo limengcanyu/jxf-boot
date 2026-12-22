@@ -65,4 +65,23 @@ class RocketMqPropertiesTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("trace-consumer-group");
     }
+
+    @Test
+    @DisplayName("延迟级别越界被拒绝：0 与 19 都要拦（broker 只认 1~18）")
+    void shouldRejectDelayLevelOutOfRange() {
+        assertThatThrownBy(() -> new RocketMqProperties("127.0.0.1:9876", "p", "t", "g1", "g2", 3000, 0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("reminder-delay-level");
+        assertThatThrownBy(() -> new RocketMqProperties("127.0.0.1:9876", "p", "t", "g1", "g2", 3000, 19))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("reminder-delay-level");
+    }
+
+    @Test
+    @DisplayName("配置项为 null 也被拒绝（绑定不到值时不等于合法）")
+    void shouldRejectNullText() {
+        assertThatThrownBy(() -> new RocketMqProperties("127.0.0.1:9876", "p", "t", null, "g2", 3000, 3))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("trace-consumer-group");
+    }
 }

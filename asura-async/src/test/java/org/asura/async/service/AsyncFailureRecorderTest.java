@@ -50,4 +50,32 @@ class AsyncFailureRecorderTest {
         recorder.clear();
         assertThat(recorder.snapshot()).isEmpty();
     }
+
+    @Test
+    @DisplayName("失败刷屏时只留最近 100 条明细，计数器仍记全量")
+    void keepsOnlyLatestHundredButCountsAll() throws Exception {
+        AsyncFailureRecorder recorder = new AsyncFailureRecorder();
+        for (int i = 0; i < 150; i++) {
+            recorder.record(new IllegalStateException("第 " + i + " 次"), method());
+        }
+
+        assertThat(recorder.snapshot())
+                .as("无界 list 本身就是内存泄漏，只保留故障窗口内的明细")
+                .hasSize(AsyncFailureRecorder.MAX_RETAINED);
+        assertThat(recorder.snapshot().get(AsyncFailureRecorder.MAX_RETAINED - 1))
+                .contains("第 149 次");
+        assertThat(recorder.totalFailures()).isEqualTo(150);
+    }
+
+    @Test
+    @DisplayName("clear 同时清空明细与总数")
+    void clearResetsTotalToo() throws Exception {
+        AsyncFailureRecorder recorder = new AsyncFailureRecorder();
+        recorder.record(new RuntimeException("x"), method());
+
+        recorder.clear();
+
+        assertThat(recorder.snapshot()).isEmpty();
+        assertThat(recorder.totalFailures()).isZero();
+    }
 }

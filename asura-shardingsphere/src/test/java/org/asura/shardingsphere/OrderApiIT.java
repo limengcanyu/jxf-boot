@@ -47,6 +47,24 @@ class OrderApiIT extends AbstractShardingSphereIT {
         assertThat(response.json().get("status").asString()).isEqualTo("CREATED");
     }
 
+    /**
+     * 写入与读回必须是同一个时刻。曾经因为连库参数写成 {@code serverTimezone=UTC}（而库里存的是本地时间），
+     * 刚下单返回 10:43、再查一次变成 18:43——排序和对账都会把这单当成"未来的订单"，
+     * 而单元测试全绿、覆盖率 100%，因为两侧的断言都只比较了自己构造的值。
+     */
+    @Test
+    void createdAtRoundTripsWithoutTimezoneShift() {
+        HttpApi.Response created = api.post("/api/orders",
+                "{\"orderNo\":\"IT-API-TZ\",\"userId\":7,\"amount\":3.30}");
+        String createdAt = created.json().get("createdAt").asString();
+
+        HttpApi.Response fetched = api.get("/api/orders/" + created.json().get("id").asLong());
+
+        assertThat(fetched.json().get("createdAt").asString()).isEqualTo(createdAt);
+        assertThat(java.time.LocalDateTime.parse(createdAt))
+                .isCloseTo(java.time.LocalDateTime.now(), org.assertj.core.api.Assertions.within(5, java.time.temporal.ChronoUnit.MINUTES));
+    }
+
     @Test
     void rejectsDuplicateOrderNoWithConflict() {
         api.post("/api/orders", "{\"orderNo\":\"IT-API-DUP\",\"userId\":2,\"amount\":1.00}");

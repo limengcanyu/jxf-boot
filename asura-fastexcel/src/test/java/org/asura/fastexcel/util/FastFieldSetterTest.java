@@ -354,4 +354,48 @@ class FastFieldSetterTest {
 
     record FrozenVo(String name) {
     }
+
+    @Test
+    @DisplayName("工具类可以被实例化（隐式构造器，JaCoCo 会把类声明行算在它上面）")
+    void instantiable() {
+        assertThat(new FastFieldSetter()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("目标是 Object（没有可写字段）时给「字段不存在」，不是 NPE")
+    void objectTargetHasNoFields() {
+        assertThatThrownBy(() -> FastFieldSetter.setFieldValue(new Object(), "any", "x"))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("字段不存在");
+        assertThatThrownBy(() -> FastFieldSetter.setFieldValue(new Object(), "any", "x"))
+                .hasRootCauseInstanceOf(NoSuchFieldException.class);
+    }
+
+    @Test
+    @DisplayName("整数列收到超出 long 范围的文本：报「不是整数或超出范围」，不是 500")
+    void outOfLongRangeIsIllegalArgument() {
+        TypedVo vo = new TypedVo();
+
+        assertThatThrownBy(() -> FastFieldSetter.setFieldValue(vo, "serial", "9223372036854775808"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("超出范围");
+    }
+
+    @Test
+    @DisplayName("clearCache 之后重新赋值仍能成功（缓存被清掉不会留下半份状态）")
+    void clearCacheDropsFieldEntries() {
+        TypedVo vo = new TypedVo();
+        FastFieldSetter.setFieldValue(vo, "serial", 1L);
+
+        FastFieldSetter.clearCache(TypedVo.class);
+
+        FastFieldSetter.setFieldValue(vo, "serial", 2L);
+        assertThat(vo.getSerial()).isEqualTo(2L);
+    }
+
+    @Test
+    @DisplayName("clearCache(null) 是空操作")
+    void clearCacheNullIsNoOp() {
+        FastFieldSetter.clearCache(null);
+    }
 }

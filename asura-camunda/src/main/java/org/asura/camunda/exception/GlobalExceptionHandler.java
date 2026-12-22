@@ -7,13 +7,18 @@ import org.camunda.bpm.engine.OptimisticLockingException;
 import org.camunda.bpm.engine.ProcessEngineException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.Locale;
 import java.util.stream.Collectors;
@@ -23,8 +28,22 @@ import java.util.stream.Collectors;
  * 1. 可预期的业务异常按错误码映射 HTTP 状态，返回可读消息；
  * 2. 引擎并发冲突单独识别，便于前端提示"刷新重试"；
  * 3. 其它异常一律兜底 500，只在日志里保留堆栈，不把内部信息返回给调用方。
+ *
+ * <p>三处与"只处理业务异常"直接相关的写法：
+ * <ul>
+ *   <li>{@code @Order(HIGHEST_PRECEDENCE)}：不写会和 Boot 自带的 problemdetails 处理器抢位置，
+ *       同一个 400 有时是 {@code {code,message,data}}、有时是 {@code {timestamp,status,error,path}}。</li>
+ *   <li><b>不加 {@code basePackages} 限制</b>：早先写成 {@code basePackages = "org.asura.camunda.controller"}，
+ *       于是"路径不存在""方法不支持"这两类在 handler 映射阶段就失败的请求压根不走这个 advice，
+ *       状态码虽然是 404/405，响应体却是 Boot 默认形状，前端要写两套解析。</li>
+ *   <li>404/405/415 必须显式接：{@code NoResourceFoundException}、
+ *       {@code HttpRequestMethodNotSupportedException}、{@code HttpMediaTypeNotSupportedException}
+ *       都是 {@code ServletException} 的子类，落到 {@code Exception} 兜底里会变成 500
+ *       （实测 {@code POST /api/tasks/x/complete} 带 {@code text/plain} 就是 500「系统繁忙」）。</li>
+ * </ul>
  */
-@RestControllerAdvice(basePackages = "org.asura.camunda.controller")
+@Order(Ordered.HIGHEST_PRECEDENCE)
+@RestControllerAdvice
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
@@ -135,6 +154,32 @@ public class GlobalExceptionHandler {
             return ErrorCode.INSTANCE_NOT_FOUND;
         }
         return ErrorCode.ENGINE_ERROR;
+    }
+
+    /** 路径不存在 */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNoResource(NoResourceFoundException ex) {
+        log.warn("路径不存在 path={}", ex.getResourcePath());
+        return ResponseEntity.status(ErrorCode.PATH_NOT_FOUND.status())
+                .body(ApiResponse.fail(ErrorCode.PATH_NOT_FOUND, "路径不存在：/" + ex.getResourcePath()));
+    }
+
+    /** 请求方法不支持，例如拿 GET 打只接受 POST 的接口 */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMethodNotSupported(HttpRequestMethodNotSupportedException ex) {
+        log.warn("方法不支持 method={} supported={}", ex.getMethod(), ex.getSupportedHttpMethods());
+        return ResponseEntity.status(ErrorCode.METHOD_NOT_ALLOWED.status())
+                .body(ApiResponse.fail(ErrorCode.METHOD_NOT_ALLOWED,
+                        "请求方法不支持：" + ex.getMethod() + "，该路径支持：" + ex.getSupportedHttpMethods()));
+    }
+
+    /** Content-Type 不支持，例如拿 text/plain 往 JSON 接口里发 */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException ex) {
+        log.warn("Content-Type 不支持 contentType={}", ex.getContentType());
+        return ResponseEntity.status(ErrorCode.UNSUPPORTED_MEDIA_TYPE.status())
+                .body(ApiResponse.fail(ErrorCode.UNSUPPORTED_MEDIA_TYPE,
+                        "Content-Type 不支持：" + ex.getContentType() + "，请用 application/json"));
     }
 
     @ExceptionHandler(Exception.class)

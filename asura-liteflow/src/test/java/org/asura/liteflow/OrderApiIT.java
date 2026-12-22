@@ -10,6 +10,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -94,5 +95,72 @@ class OrderApiIT {
                         .content("{\"skuId\":"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.title").value("请求体格式错误"));
+    }
+
+    @Test
+    @DisplayName("未知字段：400 并点名 isVip，而不是静默按非 VIP 成单")
+    void unknownFieldIsRejected() throws Exception {
+        mockMvc.perform(post("/api/orders/place")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"skuId":"SKU-1","quantity":1,"isVip":true}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("请求体格式错误"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("isVip")));
+    }
+
+    @Test
+    @DisplayName("字段类型不匹配：400 且 errors 之外还有 field 指明 quantity")
+    void typeMismatchNamesField() throws Exception {
+        mockMvc.perform(post("/api/orders/place")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"skuId":"SKU-1","quantity":"abc"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.field").value("quantity"));
+    }
+
+    @Test
+    @DisplayName("框架 404：标题「接口不存在」、detail 中文并带路径")
+    void unknownPathIsChinese404() throws Exception {
+        mockMvc.perform(get("/api/nope"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.title").value("接口不存在"))
+                .andExpect(jsonPath("$.detail").value("接口不存在：/api/nope"));
+    }
+
+    @Test
+    @DisplayName("框架 405：标题「请求方法不支持」，Allow 头仍在")
+    void wrongMethodIsChinese405() throws Exception {
+        mockMvc.perform(get("/api/orders/place"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.title").value("请求方法不支持"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("POST")));
+    }
+
+    @Test
+    @DisplayName("框架 415：标题「不支持的请求类型」")
+    void wrongContentTypeIsChinese415() throws Exception {
+        mockMvc.perform(post("/api/orders/place")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("skuId=SKU-1"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.title").value("不支持的请求类型"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("text/plain")));
+    }
+
+    @Test
+    @DisplayName("框架 406：标题「不支持的响应类型」，且响应体是 problem+json")
+    void notAcceptableIsChinese406() throws Exception {
+        mockMvc.perform(post("/api/orders/place")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.APPLICATION_XML)
+                        .content("""
+                                {"skuId":"SKU-1","quantity":1}
+                                """))
+                .andExpect(status().isNotAcceptable())
+                .andExpect(jsonPath("$.title").value("不支持的响应类型"));
     }
 }

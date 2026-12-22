@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -129,7 +130,7 @@ public class JavaSourceRunner {
      * @param limit          输出保留上限（字符）
      * @param timeLimit      这一阶段允许的最长耗时，编译与运行各自传入自己的预算
      */
-    private Captured capture(Process process, int limit, Duration timeLimit) {
+    Captured capture(Process process, int limit, Duration timeLimit) {
         CompletableFuture<Captured> reader =
                 CompletableFuture.supplyAsync(() -> readLimited(process.getInputStream(), limit));
         try {
@@ -153,11 +154,13 @@ public class JavaSourceRunner {
             return new Captured("执行被中断", true);
         } catch (Exception e) {
             process.destroyForcibly();
-            return new Captured("读取输出失败：" + e.getMessage(), true);
+            // TimeoutException 之类的 getMessage() 是 null，直接拼会得到"读取输出失败：null"
+            String reason = Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+            return new Captured("读取输出失败：" + reason, true);
         }
     }
 
-    private Captured readLimited(InputStream in, int limit) {
+    Captured readLimited(InputStream in, int limit) {
         StringBuilder kept = new StringBuilder();
         boolean truncated = false;
         char[] buffer = new char[2048];
@@ -190,7 +193,7 @@ public class JavaSourceRunner {
         return matcher.find() ? matcher.group(1) + "." + className : className;
     }
 
-    private static String toolPath(String tool) {
+    static String toolPath(String tool) {
         Path candidate = Path.of(System.getProperty("java.home"), "bin", tool);
         return Files.isExecutable(candidate) ? candidate.toString() : tool;
     }
@@ -210,7 +213,7 @@ public class JavaSourceRunner {
         return (System.nanoTime() - startNanos) / 1_000_000;
     }
 
-    private static void deleteQuietly(Path dir) {
+    static void deleteQuietly(Path dir) {
         if (dir == null) {
             return;
         }
@@ -231,7 +234,7 @@ public class JavaSourceRunner {
      * <p>javac 的报错自带完整路径（{@code /var/folders/.../asura-code-123/Typ.java:1: 错误}），
      * 把服务器上的目录结构原样丢给调用方既没用又多余。
      */
-    private static String scrub(String text, Path workDir) {
+    static String scrub(String text, Path workDir) {
         if (text == null || workDir == null) {
             return text;
         }
@@ -239,6 +242,6 @@ public class JavaSourceRunner {
         return text.replace(raw + File.separator, "").replace(raw, ".");
     }
 
-    private record Captured(String text, boolean timedOut) {
+    record Captured(String text, boolean timedOut) {
     }
 }

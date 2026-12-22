@@ -1,10 +1,12 @@
 package org.asura.redis.reactive.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -105,16 +107,31 @@ class RankingServiceTest {
     }
 
     @Test
-    @DisplayName("requested ≤ 0 时按 10 条兜底，但都要被 ranking-size 封顶")
-    void topClampsRequestedCount() {
+    @DisplayName("没传 top 用默认 10 条，且仍被 ranking-size 封顶")
+    void topUsesDefaultWhenNotProvided() {
         when(zSetOps.reverseRangeWithScores(eq("asura:ranking"), any())).thenReturn(Flux.empty());
 
-        service.top(0).then().block();
-        service.top(-5).then().block();
+        service.top(null).then().block();
         service.top(10_000).then().block();
 
-        // 配置 ranking-size = 2，三种入参最后都只能取 [0, 1]——用户传 10000 不该把整个 ZSet 拉出来
-        verify(zSetOps, times(3)).reverseRangeWithScores("asura:ranking", Range.closed(0L, 1L));
+        // 配置 ranking-size = 2，两种入参最后都只能取 [0, 1]——用户传 10000 不该把整个 ZSet 拉出来
+        verify(zSetOps, times(2)).reverseRangeWithScores("asura:ranking", Range.closed(0L, 1L));
+    }
+
+    @Test
+    @DisplayName("显式传 0 或负数报 400，不能静默按默认值返回一整页")
+    void topRejectsNonPositiveRequest() {
+        // 原来是 requested <= 0 一律当 10 条：调用方要"一条都不要"，却拿到满满一页，还没有任何信号
+        assertThatThrownBy(() -> service.top(0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("top 必须是正整数")
+                .hasMessageContaining("0");
+        assertThatThrownBy(() -> service.top(-5))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("-5");
+
+        // 报错发生在发命令之前，不该有任何 Redis 往返
+        verify(zSetOps, never()).reverseRangeWithScores(anyString(), any());
     }
 
     @Test
@@ -157,5 +174,19 @@ class RankingServiceTest {
         when(tuple.getValue()).thenReturn(value);
         when(tuple.getScore()).thenReturn(score);
         return tuple;
+    }
+
+    @Test
+    @DisplayName("ranking-size 比默认 10 大时，没传 top 就取 10 条，不是取满")
+    void topUsesTenWhenRankingSizeIsLarger() {
+        SessionProperties roomy = new SessionProperties("asura", Duration.ofMinutes(30), 100);
+        RankingService wide = new RankingService(template, new SessionKeys(roomy), roomy);
+        when(zSetOps.reverseRangeWithScores(eq("asura:ranking"), any())).thenReturn(Flux.empty());
+
+        wide.top(null).then().block();
+        wide.top(50).then().block();
+
+        verify(zSetOps).reverseRangeWithScores("asura:ranking", Range.closed(0L, 9L));
+        verify(zSetOps).reverseRangeWithScores("asura:ranking", Range.closed(0L, 49L));
     }
 }

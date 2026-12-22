@@ -32,9 +32,17 @@ public abstract class AbstractElasticsearchIntegrationTest {
         return ContainerSupport.tryStart(() -> new GenericContainer<>(DockerImageName.parse(IMAGE))
                         .withEnv("discovery.type", "single-node")
                         .withEnv("xpack.security.enabled", "false")
-                        .withEnv("ES_JAVA_OPTS", "-Xms512m -Xmx512m")
+                        // 512m 在 ES 9 上不够：实测（本机 32G、同一台机器还跑着一堆别的容器）
+                        // 索引建得出来但分片永远不 active，bulk 写入报 "primary shard is not active Timeout: [1m]"，
+                        // 整个模块的 IT 全红。1g 起步就能稳定 green，别为了省内存调回去。
+                        .withEnv("ES_JAVA_OPTS", "-Xms1g -Xmx1g")
                         .withExposedPorts(9200)
                         // 首次启动要写系统索引，给足时间，否则 CI 上偶发超时
+                        // 关掉磁盘水位：宿主机 Docker 虚拟盘常年 90%+（这里实测 98%），
+                        // ES 到 flood 水位就拒绝分配分片，索引直接 red，任何写入都回
+                        // "primary shard is not active Timeout: [1m]"——整个模块的 IT 无缘无故全红。
+                        // 一次性测试容器不在乎数据安全，把闸门关掉才能测到应用逻辑。
+                        .withCommand("elasticsearch", "-Ecluster.routing.allocation.disk.threshold_enabled=false")
                         .withStartupTimeout(Duration.ofMinutes(3)),
                 "Elasticsearch 容器(" + IMAGE + ")", log);
     }

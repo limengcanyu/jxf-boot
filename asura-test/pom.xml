@@ -6,7 +6,7 @@
     <parent>
         <groupId>io.github.jiangxingfeng</groupId>
         <artifactId>asura-boot</artifactId>
-        <version>1.4.0-SNAPSHOT</version>
+        <version>1.6.0-SNAPSHOT</version>
     </parent>
 
     <artifactId>asura-test</artifactId>
@@ -50,6 +50,22 @@
         <dependency>
             <groupId>org.testcontainers</groupId>
             <artifactId>testcontainers-neo4j</artifactId>
+        </dependency>
+
+        <!--
+          JdbcDatabaseContainer 的“就绪探测”走 DriverManager + getJdbcUrl，缺 driver 会抛
+          NoDriverFoundException；被 ContainerSupport 吞掉后基类静默回落本地库（127.0.0.1:3306），
+          使用方 IT 看起来全绿。只为本模块自测而加，test scope，不影响使用方。
+        -->
+        <dependency>
+            <groupId>com.mysql</groupId>
+            <artifactId>mysql-connector-j</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
         </dependency>
 
         <dependency>

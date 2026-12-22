@@ -9,14 +9,7 @@ package org.asura.caffeine.exception;
  */
 public class CacheNotConfiguredException extends RuntimeException {
 
-    private final String cacheName;
-
     public CacheNotConfiguredException(String cacheName) {
         super("未配置的缓存空间：" + cacheName);
-        this.cacheName = cacheName;
-    }
-
-    public String getCacheName() {
-        return cacheName;
     }
 }

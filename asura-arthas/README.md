@@ -59,7 +59,7 @@ asura-arthas/src/main/java/org/asura/arthas/
 
 ```bash
 mvn -pl asura-arthas -am -DskipTests package
-java -jar asura-arthas/target/asura-arthas-1.4.0-SNAPSHOT.jar
+java -jar asura-arthas/target/asura-arthas-1.6.0-SNAPSHOT.jar
 ```
 
 ```
@@ -70,7 +70,7 @@ Started AsuraArthasApplication in 4.571 seconds
 演示"慢调用"时用：
 
 ```bash
-ASURA_DEMO_LATENCY_MS=40 java -jar asura-arthas/target/asura-arthas-1.4.0-SNAPSHOT.jar
+ASURA_DEMO_LATENCY_MS=40 java -jar asura-arthas/target/asura-arthas-1.6.0-SNAPSHOT.jar
 ```
 
 四个环境变量把配置全部外置，代码里没有一处地址写死：
@@ -117,7 +117,7 @@ curl -s -X POST localhost:8091/api/orders/quote -H 'Content-Type: application/js
 ```
 [arthas@93825]$ sc -d org.asura.arthas.service.PricingService
  class-info        org.asura.arthas.service.PricingService
- code-source       nested:/Users/rock/IdeaProjects/jxf-boot/asura-arthas/target/asura-arthas-1.4.0-SNAPSHOT.jar/!BOOT-INF/classes!/
+ code-source       nested:/Users/rock/IdeaProjects/jxf-boot/asura-arthas/target/asura-arthas-1.6.0-SNAPSHOT.jar/!BOOT-INF/classes!/
  simple-name       PricingService
  modifier          public
  annotation        org.springframework.stereotype.Service
@@ -182,6 +182,31 @@ ts=2026-12-09 15:09:30.447;thread_name=http-nio-8091-exec-8
 不带表达式时（`watch ... quote`）能正常监听；带花括号表达式时，本机用裸 telnet 脚本注入没能拿到输出
 （引号在 telnet 行输入里被吞），建议在 webconsole 里执行。这是本轮的实测结论，不是命令本身的问题。
 
+### 错误响应
+
+统一 RFC 9457 `application/problem+json`，`title` 一律中文——业务错和框架错是同一种语言：
+
+| 场景 | 状态码 | title |
+| --- | --- | --- |
+| 字段校验失败（`quantity` 为 0、缺 `unitPriceCents`、`{"lines":[]}`） | 400 | 参数校验失败（字段错误平铺成顶层属性） |
+| 金额或件数给了小数（`19.99` / `-0.5` / `1.9`） | 400 | 请求体格式错误（平铺 `lines[0].unitPriceCents`） |
+| JSON 语法错 | 400 | 请求体格式错误 |
+| 领域规则拒绝（在 service 里才发现的问题） | 400 | 请求参数不合法 |
+| 未知路径 | 404 | 资源不存在（`detail` 回显路径） |
+| 方法不支持（如 `DELETE /api/orders/quote`） | 405 | 请求方法不支持 |
+| `Content-Type` 不支持 | 415 | Content-Type 不支持 |
+| `Accept` 只接受 `text/plain` | 406 | 无法满足 Accept |
+| 未预期异常 | 500 | 服务端错误（只回"服务内部错误"，堆栈进日志） |
+
+三处入口各管一类：`@ExceptionHandler(IllegalArgumentException.class)` 管领域校验、
+`handleMethodArgumentNotValid` 管 `@Valid`、`handleHttpMessageNotReadable` 管 JSON 语法与字段类型，
+框架自己抛的 404/405/406/415 统一由覆写的 `handleExceptionInternal` 收口。
+不覆写 `handleExceptionInternal` 的话，这四类会原样吐英文（`No static resource api/nope.`、
+`Method 'DELETE' is not supported.`、`Acceptable representations: [...]`），标题也是 `Not Found` / `Method Not Allowed`；
+`handleHttpMessageNotReadable` 不覆写则只回一句 `Failed to read request`，看不出是哪一行的哪个字段错。
+406 的错误响应必须显式带 `Content-Type: application/problem+json`，否则 Spring 按客户端的 `Accept` 再协商一次，
+协商失败就写出空体——状态码对、一句话都没有。
+
 ## 6. 容易踩的坑（全部本轮实测）
 
 1. **默认配置把诊断通道指向了公网**。`tunnel-server: ws://47.75.156.201:7777/ws` + 写死的 `agent-id`：
@@ -207,18 +232,24 @@ ts=2026-12-09 15:09:30.447;thread_name=http-nio-8091-exec-8
 10. **金额乘法别裸乘**。`percentOff` 原来写的是 `cents * (100 - percent)`，金额接近 `Long` 上界时静默回绕，
    回绕出来的可能仍是正数，报出去的价就是错的。`plus`/`times` 早就用了 `Math.addExact`/`multiplyExact`，
    这里补上 `multiplyExact`/`addExact`：宁可抛 `ArithmeticException` 变 500，也不出错价。
+11. **`19.99` 给整数字段会被静默截断**。Jackson 默认 `ACCEPT_FLOAT_AS_INT=true`，`Long`/`int` 字段收到小数时
+   直接向零取整：`"unitPriceCents":19.99` → `19` 分（报出 0.19 元）、`"quantity":1.9` → `1` 件（少算一件的钱），
+   最狠的是 `"unitPriceCents":-0.5` → `0`——正好绕过 `@PositiveOrZero`，200 返回一份 0 元报价。
+   第 8 条把 `long` 换成 `Long` 只挡住了"缺字段"，挡不住"给小数"，因为截断发生在类型转换阶段、校验之前。
+   修法是关掉这个特性（`spring.jackson.deserialization.accept-float-as-int: false`），让小数/指数形式
+   （`1e3` 也算）一律 400。凡是"分"这类整数字段，都要在配置层关掉浮点截断，而不是在业务代码里补救。
 
 ## 7. 测试
 
 ```bash
-# 单元 38 条，不启 Spring
+# 单元 46 条，不启 Spring
 mvn -pl asura-arthas -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 9 条，真起容器、真发 HTTP（RANDOM_PORT），不启任何 Testcontainers
+# 集成 14 条，真起容器、真发 HTTP（RANDOM_PORT），不启任何 Testcontainers
 mvn -pl asura-arthas -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **107/107 = 100%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+行覆盖 **147/147 = 100%**、分支 **66/66 = 100%**、方法 43/43、类 15/15（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
@@ -226,7 +257,7 @@ mvn -pl asura-arthas -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false te
 | `domain/OrderLineTest` | 4 | 行金额、空白 sku、数量 0、单价为空 |
 | `service/PricingServiceTest` | 7 | 三档折扣的 2/3/4/5 件边界、跨行累计件数、空行与 null、配了延迟仍算对 |
 | `web/OrderControllerTest` | 4 | 入参逐字段转 `OrderLine`（分不换算）、多行保持顺序、响应同时给分与元、领域异常原样冒出 |
-| `web/ApiExceptionHandlerTest` | 4 | 400 带原因、500 只回"服务内部错误"、字段错误平铺成顶层属性、状态码沿用传入值 |
+| `web/ApiExceptionHandlerTest` | 14 | 400 带原因与空白 message 回落、500 只回"服务内部错误"、字段错误平铺、状态码沿用传入值、框架 404/405/406/415 中文、路径斜杠两种入参、坏 JSON 有无字段路径两种 |
 | `web/DiagnosticsControllerTest` | 5 | ping 固定 pong、uptime 是秒、未配 tunnel 时返回 null、配了才回显、state 读配置 |
 | `config/ArthasSettingsTest` | 2 | null/空串/纯空白都算未启用、有地址才算启用 |
 | `web/dto/ResponseMappingTest` | 4 | `QuoteResponse` 六个字段各就各位、零元格式化成 `0.00`、请求与诊断记录 |
@@ -234,7 +265,7 @@ mvn -pl asura-arthas -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false te
 
 | 集成测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `QuoteApiIT` | 9 | 2 件无折扣、5 件 15%、数量 0 的字段错误体、空行 400、缺单价 400、`[null]` 400、未知路径 404 / 405 / 415、tunnel 默认关闭、ping |
+| `QuoteApiIT` | 14 | 2 件无折扣、5 件 15%、数量 0 的字段错误体、空行 400、缺单价 400、`[null]` 400、404/405/415 中文、406 非空体、`19.99` / `-0.5` / `1.9` 一律 400、坏 JSON 中文、tunnel 默认关闭、ping |
 
 单元测试覆盖的是**能算错的地方**：折扣三档的边界（2/3/4/5 件）、跨行累计件数而不是按行数、
 `percentOff` 的向上取整（6997 × 85% = 5947.45 → 5948）、以及数量 0 / 空行 / 负金额这些拒绝路径。
@@ -256,6 +287,9 @@ mvn -pl asura-arthas -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false te
   `ResponseEntityExceptionHandler` 自带的 `NoResourceFoundException`/`HttpRequestMethodNotSupportedException`/
   `HttpMediaTypeNotSupportedException` 处理器更具体，解析时优先命中，所以 404/405/415 不会被兜成 500——
   实测过，加了断言免得以后有人把兜底挪进自定义 `@RestControllerAdvice` 时踩回去。
+- `rejectsFloatingPointUnitPriceInsteadOfTruncating` / `rejectsNegativeFractionInsteadOfQuotingZero` /
+  `rejectsFractionalQuantity`：三条都是"截断后仍能 200"的回归钉——`19.99` 变 0.19 元、`-0.5` 绕过
+  `@PositiveOrZero` 变 0 元报价、`1.9` 件变 1 件。断言到字段名 `lines[0].unitPriceCents`，不只是状态码。
 - `ApiExceptionHandlerTest.flattensFieldErrors`：用 `BeanPropertyBindingResult` + 手搓 `FieldError` + `MethodParameter`
   直接构造 `MethodArgumentNotValidException`，不启 Spring 也能验证"错误码平铺成顶层属性"。
 

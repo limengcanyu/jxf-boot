@@ -73,8 +73,29 @@ public class JobService {
             return JobExecutionResponse.from(execution);
         } catch (JobInstanceAlreadyCompleteException | JobExecutionAlreadyRunningException
                 | JobRestartException | InvalidJobParametersException exception) {
-            throw new JobLaunchConflictException(jobName, exception.getMessage());
+            throw new JobLaunchConflictException(jobName, conflictReason(exception, command.runId()));
         }
+    }
+
+    /**
+     * 把 Spring Batch 的"拒绝启动"翻成一句调用方能照做的中文。
+     *
+     * <p>直接用 {@code exception.getMessage()} 会把框架原话漏给客户端：实测 409 回的是
+     * 「job 无法启动：importPersonJob，A job instance already exists and is complete for identifying
+     * parameters={JobParameter{name='runId', value=audit-1, ...}}.  If you want to run this job again,
+     * change the parameters.」—— 一半中文一半英文，还把 Batch 内部参数对象的 toString 带了出去。
+     */
+    private static String conflictReason(Exception exception, String runId) {
+        if (exception instanceof JobInstanceAlreadyCompleteException) {
+            return "同参数（runId=" + runId + "）的运行已完成，如需重跑请换一个 runId";
+        }
+        if (exception instanceof JobExecutionAlreadyRunningException) {
+            return "同参数（runId=" + runId + "）的运行仍在进行中，请稍后再查执行记录";
+        }
+        if (exception instanceof JobRestartException) {
+            return "上次运行以不可重启的状态结束，请换一个 runId 重新开始";
+        }
+        return "参数不合规，runId 只能是字母、数字、下划线、短横线，长度 1~64";
     }
 
     public List<JobExecutionResponse> executions(String jobName) {

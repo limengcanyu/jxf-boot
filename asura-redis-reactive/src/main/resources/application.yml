@@ -1,7 +1,15 @@
 server:
   port: 8131
+  error:
+    # 兜底：任何漏到 WebFlux 默认错误出口的异常，也不把 message / 堆栈写进响应
+    include-message: never
+    include-stacktrace: never
 
 spring:
+  jackson:
+    deserialization:
+      # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
+      fail-on-unknown-properties: true
   application:
     name: asura-redis-reactive
   data:

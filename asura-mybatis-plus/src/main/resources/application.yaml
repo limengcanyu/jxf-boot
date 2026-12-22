@@ -1,5 +1,10 @@
 server:
   port: 8107
+  error:
+    # 本机 devtools 会把 include-stacktrace 设成 always，异常一路冒到 /error 时
+    # 响应体里会带完整 Java 栈、SQL 语句和内部类名。这里显式关掉。
+    include-stacktrace: never
+    include-message: never
 
 spring:
   application:
@@ -15,6 +20,11 @@ spring:
       maximum-pool-size: ${DB_POOL_SIZE:10}
       minimum-idle: ${DB_MIN_IDLE:2}
       connection-timeout: 3000
+  jackson:
+    deserialization:
+      # 请求体字段拼错（age 写成 userAge）默认被静默忽略，落成 null 后由 @NotNull 报"不能为空"，
+      # 提示指向"没传"而不是"传错了"。开启后直接点名未知字段。
+      fail-on-unknown-properties: true
   sql:
     init:
       # 示例库：每次启动重建三张表并灌种子数据；生产请关掉，改用 Flyway/Liquibase

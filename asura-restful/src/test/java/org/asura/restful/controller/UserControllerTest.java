@@ -212,4 +212,18 @@ class UserControllerTest {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(404));
     }
+
+    @Test
+    @DisplayName("同邮箱换大小写注册被拒：Alice@Example.com 与 alice@example.com 是同一个邮箱")
+    void createUserWithDuplicateEmailIgnoringCase() throws Exception {
+        mockMvc.perform(post("/users")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(UserCreateRequest.builder()
+                                .username("case1")
+                                .email(email.toUpperCase())
+                                .password("password123")
+                                .build())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("邮箱已被注册"));
+    }
 }

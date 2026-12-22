@@ -31,7 +31,7 @@ src/main/resources/application.yml
 
 ```bash
 mvn -B -pl asura-custom-starter-test -am -DskipTests clean package
-java -jar asura-custom-starter-test/target/asura-custom-starter-test-1.4.0-SNAPSHOT.jar
+java -jar asura-custom-starter-test/target/asura-custom-starter-test-1.6.0-SNAPSHOT.jar
 ```
 
 实测启动 `2.727 seconds`，`Tomcat started on port 8092 (http)`。
@@ -59,7 +59,8 @@ curl -s "localhost:8092/api/acme/location?host=api.acme.example.com"   # {"host"
 curl -s "localhost:8092/api/acme/location?host=evil.com"               # {"host":"evil.com","allowed":false}
 
 curl -s -X POST localhost:8092/api/acme/sign -H 'Content-Type: application/json' -d '{}'
-# 400 {"detail":"payload 不能为空","status":400,"title":"Bad Request"}
+# 400 application/problem+json
+# {"title":"请求不合法","status":400,"detail":"payload 不能为空","type":"about:blank","instance":"/api/acme/sign"}
 ```
 
 关掉开关：
@@ -71,7 +72,7 @@ curl -s localhost:8093/api/acme/info
 curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8093/api/acme/sign \
      -H 'Content-Type: application/json' -d '{"payload":"hello"}'
 # 503
-# {"detail":"acme 能力未启用（acme.enabled=false）","status":503,"title":"Service Unavailable"}
+# {"title":"依赖服务不可用","status":503,"detail":"acme 能力未启用（acme.enabled=false）",...}
 ```
 
 ## 5. 关键写法
@@ -79,12 +80,36 @@ curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8093/api/acme/sign \
 - **`ObjectProvider<AcmeService>` 而不是 `@Autowired`**：开关关掉时 Bean 不存在，`ObjectProvider.getIfAvailable()`
   返回 `null`，控制器可以自己决定"降级"还是"报 503"。直接注入则启动就失败，开关形同虚设。
 - **`AcmeProperties` 可以放心直接注入**：starter 把开关放在 `@Bean` 方法上，属性类无条件注册。
-- **错误用 `ProblemDetail`**：Spring 6.1+ 原生，客户端和网关按标准字段（`status`/`detail`/`title`）读。
+- **错误用 `ProblemDetail`**：Spring 6.1+ 原生，客户端和网关按标准字段（`status`/`detail`/`title`/`type`/`instance`）读。
+  title 是中文常量表，不是 `getReasonPhrase()` 的英文。
 - **业务异常带状态码**：`ApiException(status, message)`，`AcmeDisabledException` 固定 503 ——
   "能力没开"是服务不可用，不是内部错误，用 500 会让调用方去查日志。
 - **本模块不 import starter 的内部实现**：只用 `AcmeService` + `AcmeProperties`，其余包不碰。
 
-## 6. 实测踩过的坑
+## 6. 错误信封：一个服务只能有一种"错"的形状
+
+`ApiExceptionHandler` 继承 `ResponseEntityExceptionHandler` 并标 `@Order(HIGHEST_PRECEDENCE)`，
+所以两条路都进同一套 problem+json：
+
+| 请求 | 状态码 | 响应 |
+| --- | --- | --- |
+| `GET /api/nope` | 404 | `{"title":"资源不存在","instance":"/api/nope"}` |
+| `PUT /api/acme/info` | 405 | `{"title":"请求方法不支持","detail":"该接口只支持 GET，收到 PUT"}` + `Allow: GET` |
+| `POST /api/acme/sign` 发 `text/plain` | 415 | `{"title":"请求体类型不支持","detail":"…收到 text/plain"}` |
+| `GET /api/acme/info` 带 `Accept: application/xml` | 406 | `{"title":"响应类型不可接受","detail":"…application/json…"}` |
+| `POST /api/acme/sign` 发 `{oops` | 400 | `{"title":"请求不合法","detail":"请求体不是合法 JSON，请检查字段名与引号"}` |
+| 任何未预期异常 | 500 | `{"title":"服务内部错误","detail":"服务内部错误"}`（原始 message 只进日志） |
+
+三条硬约束：
+
+1. **不继承父类就一定会漏 404/405/415。** 只写业务异常分支的 advice，框架异常仍然走容器 `/error`，
+   回 `{"timestamp","error","trace":"…整条堆栈…"}`——同一个服务两种形状。
+2. **解析器的原文不能回给调用方。** `HttpMessageNotReadableException.getMessage()` 带报文片段和字节偏移，
+   `trace` 带包名类名，属于典型信息泄漏。`server.error.include-message/include-stacktrace: never` 是兜底。
+3. **`ProblemDetail` 的 title 默认英文。** `forStatus/forStatusAndDetail` 用 `getReasonPhrase()`，
+   面向调用方的契约里不该出现 `"Bad Request"`。
+
+## 7. 实测踩过的坑
 
 1. **`--acme.enabled=false` 直接把应用打挂**：
    `Parameter 1 of constructor in ...AcmeController required a bean of type '...AcmeProperties' that could not be found.`
@@ -94,21 +119,37 @@ curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8093/api/acme/sign \
    但和 `@ConfigurationProperties` 的 kebab-case 约定不一致，迁移到 `.yml` 后改成 `check-location` / `login-timeout`。
 3. **原端口 8080 与 asura-admin 冲突**：改到 8092。
 4. **`configprops` 里看到的是 `******`**：Boot 默认脱敏敏感值，属正常现象，不是没绑定。
+5. **在 `application.yml` 末尾另起一个 `server:` 写 `server.error.*` 会直接启动失败**（重复键），
+   必须并进已有的 `server:` 块。
+6. **`getSupportedMethods()` 在 Spring 7 返回 `String[]` 而不是 `Set<HttpMethod>`**，拼 detail 时要先转 `List`。
 
-## 7. 测试
+## 8. 测试
 
-集成测试 7 条，两个类，都是 `@SpringBootTest(RANDOM_PORT)` + 原生 `HttpClient`：
+单元 15 条（行 74/77、方法 23/25、类 8/9、分支 21/29；漏的 3 行是启动类 `main`）：
+
+- `ApiExceptionHandlerTest`（10）：业务异常保留自己的状态码、开关关掉 503、参数错 400、
+  未预期异常 500 且不吐 message、404/405/415/406/报文不可读 五个框架出口的标题与 detail。
+- `AcmeControllerTest`（5）：生效配置可见、开关关掉抛 `AcmeDisabledException`（不是 NPE）、
+  签名算法/摘要/长度、同源四分支、payload 校验发生在取服务之前。
+
+集成 12 条，四个类，都是 `@SpringBootTest(RANDOM_PORT)` + 原生 `HttpClient`：
 
 - `AcmeApiIT`（4）：生效配置可见且不含密钥明文、签名与 Python 独立算出的值相等、空 payload 400、
   同源三分支（子域放行 / 外部域拒绝 / 后缀伪装拒绝）。
 - `AcmeDisabledIT`（3）：`acme.enabled=false` 时容器能起来且 `AcmeService` 不存在、`info` 仍报配置、
   `sign` 返回 503 + ProblemDetail。
+- `ErrorEnvelopeIT`（5）：404 / 405（带 `Allow`）/ 415 / 报文不可读 400 / 业务 400，
+  每条都断言 `Content-Type: application/problem+json` 且 body 里**没有 `trace`**。
 
 ```bash
 mvn -B -pl asura-custom-starter-test -am verify -Pintegration
 ```
 
-## 8. 上生产前要补的
+```bash
+mvn -B -pl asura-custom-starter-test -am verify -Pintegration
+```
+
+## 9. 上生产前要补的
 
 - `application.yml` 里的 `api-key: demo-secret` 必须换成 `${ACME_API_KEY}` 或密钥管理注入。
 - 需要鉴权：现在接口裸奔，只是演示装配，真实服务要挂 Security。

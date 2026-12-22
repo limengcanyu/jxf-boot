@@ -29,7 +29,7 @@
 
 ```bash
 mvn -pl asura-restful -am -DskipTests=true clean package
-java -jar asura-restful/target/asura-restful-1.4.0-SNAPSHOT.jar
+java -jar asura-restful/target/asura-restful-1.6.0-SNAPSHOT.jar
 # 端口 8141，context-path 是 /api，所以所有路径都带 /api 前缀
 ```
 
@@ -41,11 +41,13 @@ Swagger UI：<http://localhost:8141/api/swagger-ui/index.html>
 | --- | --- |
 | `GET /users?page=&size=&sortBy=&sortDir=` | 分页列表，`size` 上限 100 |
 | `GET /users/{id}` | 详情，不存在 404 |
-| `POST /users` | 创建，成功 201；用户名或邮箱重复 400 |
+| `POST /users` | 创建，成功 201；用户名或邮箱重复 400（邮箱按大小写不敏感判重） |
 | `PUT /users/{id}` | 局部更新，字段非空才改 |
 | `DELETE /users/{id}` | 删除，成功 200 + `data: null` |
-| `GET /orders?...` | 同上，另支持 `sortBy=orderNo/status/totalAmount` |
-| `POST /orders` | 创建，订单号 `ORD+yyyyMMdd+6 位流水`，初始状态待支付 |
+| `GET /orders?...` | 同上，另支持 `sortBy=orderNo/status/totalAmount`；`sortDir` 大小写都收，其他值 400 |
+| `POST /orders` | 创建，订单号 `ORD+yyyyMMdd+6 位流水`，初始状态待支付；金额按 `DECIMAL(14,2)` 校验（最多 12 位整数、2 位小数） |
+| `POST /upload` | 单文件上传，上限 `max-file-size=10MB`，超限 413、缺 `file` 部件 400 |
+| `POST /upload-multiple` | 多文件上传，部分失败回 207 |
 | `PATCH /orders/{id}/status?status=` | 状态流转走白名单：待支付→已支付/已取消、已支付→已发货/已取消、已发货→已完成；终态不可改，重复提交同一状态幂等成功 |
 | `GET /health` | 服务标识 + 版本 + 服务器时间 |
 | `GET /actuator/health` | 真实健康状态（`actuator`，只暴露 health/info） |
@@ -66,6 +68,26 @@ curl -s "http://localhost:8141/api/users?page=999&size=10"
 # 路径不存在：404 而不是 500
 curl -s http://localhost:8141/api/nope
 # {"code":404,"message":"接口不存在: /nope",...}
+
+# 上传超过 10MB：413 而不是 500（整改前落到兜底分支，客户端以为服务端挂了）
+head -c 11000000 /dev/zero > big.bin && curl -s -F "file=@big.bin" http://localhost:8141/api/upload
+# {"code":413,"message":"上传文件超过大小限制","data":null,...}
+
+# 忘了带 file 部件：400 并点名缺什么（整改前 500）
+curl -s -X POST -F "other=x" http://localhost:8141/api/upload
+# {"code":400,"message":"缺少文件参数: file",...}
+
+# 邮箱换大小写算同一个：第二个请求 400
+curl -s -X POST http://localhost:8141/api/users -H 'Content-Type: application/json' \
+  -d '{"username":"case1","email":"Case@Test.com","password":"secret1"}'
+curl -s -X POST http://localhost:8141/api/users -H 'Content-Type: application/json' \
+  -d '{"username":"case2","email":"case@test.com","password":"secret1"}'
+# {"code":400,"message":"邮箱已被注册","data":null,...}
+
+# 金额 3 位小数：400，不会落成 9.999 元的订单
+curl -s -X POST http://localhost:8141/api/orders -H 'Content-Type: application/json' \
+  -d '{"userId":"u1","totalAmount":9.999}'
+# {"code":400,"message":"参数校验失败","data":{"totalAmount":"订单金额最多 12 位整数、2 位小数"},...}
 ```
 
 ## 4. 类与约定
@@ -101,6 +123,11 @@ org.asura.restful
 ## 5. 关键实现说明
 
 **分页只在一个地方算下标**
+
+参数越界的错误体统一成 `{"code":400,"message":"约束校验失败","data":{"page":"最小不能小于1"}}`——
+**key 就是参数名**，不带方法名前缀。控制器上有没有 `@Validated` 决定 Spring 走哪条校验路径
+（`ConstraintViolationException` 还是 `HandlerMethodValidationException`），两条路径原本给的是
+`listUsers.page` 和 `page` 两种 key，前一种客户端按字段名取不到消息。
 
 `PageSupport.slice(list, page, size)`：用 `long` 算 `from`，`from >= size` 直接返回 `List.of()`，页码小于 1 按第一页。两个 service 都调它，不再各写一份 `subList`。
 
@@ -176,29 +203,30 @@ pom 里删掉 `knife4j-openapi3-jakarta-spring-boot-starter`，改成 `springdoc
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-restful -am test                 # 95 条单元
-mvn -B -pl asura-restful -am verify -Pintegration # + 11 条集成
+mvn -B -pl asura-restful -am test                 # 110 条单元
+mvn -B -pl asura-restful -am verify -Pintegration # + 16 条集成
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `PageSupportTest` | 8 | 首页、末页不满、页码越界、页码极大不溢出、页码 < 1、`size<=0` 回空、空源、不改原列表 |
 | `PageResponseTest` | 3 | 页数向上取整、`size<=0` 回 0 页、字段透传 |
-| `UserControllerTest` | 12 | 创建/查/改/删、用户名重复、邮箱重复、字段级校验、越界分页、用户名改 1 字符被拒、状态 99 被拒 |
-| `OrderControllerTest` | 11 | 创建、20 单订单号不重复、金额为 0 被拒、备注 201 字被拒、越界分页、size>100 被拒、状态流转、非法状态、删除 |
-| `UserServiceImplTest` | 11 | 改用户名/邮箱的唯一性复查（含"改成自己原来的值"）、四列排序 × 两方向、SHA-256 拿不到时转 500、更新被拒时一个字段都不改、并发注册同名只成功一次、并发改同一用户响应与存储一致 |
+| `UserControllerTest` | 13 | 创建/查/改/删、用户名重复、邮箱重复（含换大小写）、字段级校验、越界分页、用户名改 1 字符被拒、状态 99 被拒 |
+| `OrderControllerTest` | 13 | 创建、20 单订单号不重复、金额为 0 被拒、金额 3 位小数与 21 位整数被拒、备注 201 字被拒、越界分页、size>100 被拒、`sortDir` 大小写与非白名单值、状态流转、非法状态、删除 |
+| `UserServiceImplTest` | 13 | 改用户名/邮箱的唯一性复查（含"改成自己原来的值"、邮箱大小写不敏感、用户名仍敏感）、四列排序 × 两方向、SHA-256 拿不到时转 500、更新被拒时一个字段都不改、并发注册同名只成功一次、并发改同一用户响应与存储一致 |
 | `OrderServiceImplTest` | 14 | 状态机 0→1→2→3、终态/跳级/回退/发货后取消被拒、同状态幂等、`status=null`、非法状态、排序白名单、订单号跨天归零、删除后列表为空、并发打同一单不出现"取消后又变已支付" |
-| `GlobalExceptionHandlerTest` | 14 | 十一个 handler 分支：业务码映射与 999 回落、字段/类级校验错误归集与同字段合并、`HandlerMethodValidationException`（含无名参数与跨参数约束）、约束违反、缺参与类型不匹配、坏 JSON、404/405/415、兜底 500 |
+| `GlobalExceptionHandlerTest` | 24 | 十四个 handler 分支：业务码映射与 999 回落、字段/类级校验错误归集与同字段合并、`HandlerMethodValidationException`（含无名参数与跨参数约束）、约束违反（key 只留参数名）、**两条参数校验路径 key 形状一致**、缺参与类型不匹配、坏 JSON、404/405/415、上传超限 413（含上限未知）、缺 multipart 部件、multipart 解析失败、兜底 500 |
 | `BusinessExceptionTest` | 2 | 四个工厂的码值、带 cause 的构造器 |
 | `FileUploadControllerTest` | 12 | 文件名清洗（穿越、Windows 路径、控制字符、`.`/`..`）、落盘、空文件、多文件 207、磁盘失败、空/null 数组、落盘路径越界被拒 |
 | `HealthControllerTest` | 2 | 服务名/版本/UP 与时间戳、缺省回 unknown |
 | `IdExampleControllerTest` | 3 | hello、UUID v7 与 ULID 可反解时间 |
 | `AsuraRestfulApplicationTest` | 3 | 注解、构造器、`main` 委托 `SpringApplication.run` |
-| `AsuraRestfulIT` | 11 | api-docs 能生成且含 3 组路径、swagger-ui 可访问、越界分页 200、`page=0`/`size=101` 400、日期格式、404、405、415、非法状态流转与空 `status` 400、actuator 收紧、/health 无假明细 |
+| `UploadLimitIT` | 2 | 把 `max-file-size` 压到 1KB 后，4KB 文件回 413、上限内的文件仍 200 |
+| `AsuraRestfulIT` | 14 | api-docs 能生成且含 3 组路径、swagger-ui 可访问、越界分页 200、`page=0`/`size=101` 400、**错误 key 就是参数名（走真 `@Validated` AOP 路径）**、日期格式、404、405、415、非法状态流转与空 `status` 400、缺 `file` 部件 400、金额 3 位小数 400、actuator 收紧、/health 无假明细 |
 
 两个 controller 测试**不再用 `@TestMethodOrder` + `static` 字段**：整改前靠 `static String createdUserId` 把 7 条用例串成一条链，单跑第 2 条直接 404，而第 6 条还把 `HTTP 200 + body code 204` 这个矛盾行为写进了断言。现在每条用例 `@BeforeEach` 自建独享数据（用户名带 UUID 后缀避开唯一约束），顺序随意。
 
-行覆盖 408/408 = 100%，分支 116/116，指令 1953/1953，方法 103/103，类 18/18。第一轮补测时改了四处主代码，第二轮又改了四处，第三轮（并发语义）改了三处，都是"测试逼出来的小缺陷"：
+行覆盖 439/439 = 100%，分支 130/130，指令 2085/2085，方法 109/109，类 18/18。第一轮补测时改了四处主代码，第二轮又改了四处，第三轮（并发语义）改了三处，第四轮（约定与边界）改了四处，都是"测试逼出来的小缺陷"：
 
 1. `GlobalExceptionHandler.handleNoResource` 原来直接 `"接口不存在: /" + getResourcePath()`。手工构造的异常（或换 Spring 版本）路径自带前导斜杠时会拼成 `//nope`；改成先砍掉所有前导斜杠再补一个，`null` 也不 NPE。
 2. `FileUploadController.safeName` 里 `name.isBlank()` 是死判断——入口已排除全空白，替换只会产出下划线，`trim()` 后不可能为空；删掉后只剩 `.` / `..` 两个真正需要挡的名字。
@@ -227,6 +255,26 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 11 条集成
     另外 `getUserById` / `getOrderById` / 两个列表映射都改成锁内取快照（`snapshot(...)`），
     避免读到"新状态配旧时间"这种半更新组合。
 
+第四轮（约定与边界审计）改了四处 —— 全是"HTTP 能通、状态码却是错的"：
+
+12. `GlobalExceptionHandler` 补 `MaxUploadSizeExceededException` → **413**。超过
+    `spring.servlet.multipart.max-file-size`（10MB）的文件原来落到 `Exception` 兜底，回
+    `500 系统内部错误`：调用方以为是服务端故障，于是原样重试、继续失败。实测 11MB 上传整改前 500、
+    整改后 413。上限值不总是有值（请求体超 `max-request-size` 时 `getMaxUploadSize()` 是 `-1`），
+    所以只在 `> 0` 时把字节数写进提示，避免出现"上限 -1 字节"。
+13. 同一个出口补 `MissingServletRequestPartException` → **400**、`MultipartException` → **400**。
+    `POST /upload` 不带 `file` 部件、或部件名拼成 `other`，原来也是 500；现在回
+    `400 缺少文件参数: file`，完全不是 multipart 的请求回 `400 上传请求格式错误`。
+14. `UserServiceImpl.existsByEmail` 改成大小写不敏感（用户名仍敏感）。实测
+    `Alice@Example.com` 与 `alice@example.com` 能注册成两个账号——同一个邮箱被注册了两次，
+    找回密码、发通知都会撞上"一个邮箱对应多个用户"。用户名保持敏感是有意的（同 Unix 账号习惯），
+    这一点在 JavaDoc 里写明了，避免以后有人"顺手统一"。
+15. `OrderCreateRequest.totalAmount` 补 `@Digits(integer = 12, fraction = 2)`，按 `DECIMAL(14,2)` 收口。
+    原来只有 `@DecimalMin(0.01)`：实测 `9.999` 与 21 位整数都能创建成功，落成"9.999 元的订单"。
+    另外两个 controller 的 `sortDir` 正则从 `^(asc|desc)$` 放宽成 `^(?i:asc|desc)$`：service 层一直
+    写着 `equalsIgnoreCase`，而接口层把 `ASC` 当非法值回 400，两头口径不一致；现在统一成大小写都收，
+    非白名单值回 400 且提示用注解上的 message（原来冒出来的是正则原文）。
+
 第 11 条的证据强度要如实说明：内存实现下竞态窗口只有几十纳秒，30 轮 × 16 并发在真实端口**没有**复现出
 "最终已支付、取消也返回 200"的非法组合；单元测试在旧代码上也不一定变红。它是按"读-判-写必须原子"
 的语义缺陷修的，测试以语义不变量的形式守着（`concurrentStatusUpdatesDoNotResurrectCancelledOrder`）。
@@ -246,6 +294,11 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 11 条集成
 - **"先查后写"在并发下不是唯一性**：锁外 `existsByUsername` + 锁外 `put`，64 个线程能全部注册成功。
 - **多字段更新不是原子操作**：改一个字段查下一个字段，后一个字段校验失败时前一个已经落库，客户端收到 400 但数据改了一半。
 - **状态机的"读-判-写"三步必须同锁**：分开写时两个线程能同时读到旧状态、各自通过白名单，支付和取消都能成功。
+- **上传超限的异常没人接**：`MaxUploadSizeExceededException` 落在 `Exception` 兜底里就是 500，客户端会当成服务端故障重试。
+- **`MaxUploadSizeExceededException.getMaxUploadSize()` 可能是 `-1`**：请求体超 `max-request-size`、或嵌套解析时拿不到具体上限，直接拼进提示会写成"上限 -1 字节"。
+- **`@RequestParam MultipartFile` 缺部件抛的是 `MissingServletRequestPartException`**：不是 `MissingServletRequestParameterException`，接错了照样 500。
+- **超限请求用 chunked 客户端测不出来**：JDK HttpClient 发 multipart 走 chunked，服务端读到上限就断开，客户端只看到 I/O error；要稳定读到 413 得用带定长 `Content-Length` 的客户端（`SimpleClientHttpRequestFactory`），或者用 `curl -F`。
+- **`HttpStatus.PAYLOAD_TOO_LARGE` 在 Framework 7 里换了名字**：413 现在叫 `CONTENT_TOO_LARGE`（RFC 9110），旧名是废弃别名，断言里比较枚举会挂。
 - **`TestRestTemplate` 不支持 PATCH**：默认 `SimpleClientHttpRequestFactory` 会报无效方法，IT 里改用 JDK `HttpClient`，根地址从 `restTemplate.getRootUri()` 取（已含 context-path）。
 - **`TestRestTemplate` 用 `String` 当 body 会发 `text/plain`**：`@RequestBody` 拿不到，返回 415。要自己塞 `HttpHeaders`。
 - **Boot 4 的 `TestRestTemplate` 在 `org.springframework.boot.resttestclient`**：需引 `spring-boot-resttestclient` + `spring-boot-restclient`，并加 `@AutoConfigureTestRestTemplate`。

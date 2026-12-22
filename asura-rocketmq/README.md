@@ -82,7 +82,7 @@ docker run -d --name rmq-broker --network rmq -p 10911:10911 -p 10909:10909 \
 
 # 应用
 mvn -pl asura-rocketmq -am -DskipTests=true package
-java -jar asura-rocketmq/target/asura-rocketmq-1.4.0-SNAPSHOT.jar
+java -jar asura-rocketmq/target/asura-rocketmq-1.6.0-SNAPSHOT.jar
 ```
 
 `application.yml` 里 namesrv 默认 `127.0.0.1:9876`，换环境用 `ROCKETMQ_NAMESRV` 覆盖。
@@ -106,7 +106,7 @@ curl -X POST localhost:8125/api/parcels/WB-2/reminders -H 'Content-Type: applica
 curl localhost:8125/api/parcels            # 运单列表
 curl localhost:8125/api/parcels/WB-1       # 时间线
 curl localhost:8125/api/alerts             # 告警收件箱（含真实延迟毫秒）
-curl localhost:8125/api/stats              # 计数：接收 / 判重 / 告警 / 提醒 / 已发送
+curl localhost:8125/api/stats              # 7 个计数：接收 / 判重 / 乱序 / 终态拒绝 / 告警 / 提醒 / 已发送
 ```
 
 写接口返回 **202**：消息进 broker 就算成功，时间线要等消费完才查得到。
@@ -136,6 +136,25 @@ producer.send(message, WaybillQueueSelector.INSTANCE, trace.waybillNo());
 **判重要放在 compute 里**，不能「先查再写」——重投是常态，查与写之间的窗口会让同一条轨迹进两次。
 判重依据是 `sequence` 而不是 `msgId`：业务方重复提交时 msgId 不同，只有序号能看出「这条我已经有了」。
 
+**已签收的单不再前进**。序号更大不代表该收：`TraceStatus.isTerminal()` 为真之后，
+`TraceProjection` 拒绝新轨迹并计入 `rejectedAfterTerminal`，面单状态停在 `DELIVERED`。
+
+```java
+// TraceProjection.apply 里的四类结果，互斥且顺序固定
+if (last == trace.sequence())            -> skippedDuplicates++;   // 同一条，重投
+else if (last > trace.sequence())        -> skippedOutOfOrder++;   // 迟到的旧轨迹
+else if (last < trace.sequence() && latestStatus.isTerminal())
+                                         -> rejectedAfterTerminal++; // 已签收，再来的都是错
+else                                     -> 追加
+```
+
+**两个幂等键，别混用**。时间线按 `sequence`（同一业务事件被重复提交），告警收件箱按 `msgId`
+（同一条消息被 broker 重投，msgId 不变）。判决依据跟着失败模式走：用 `sequence` 去重告警会吞掉
+两次真实故障，用 `msgId` 去重轨迹则拦不住业务方重复提交。
+
+**提醒是「给还没到的包裹发」的动作**，所以 `POST /api/parcels/{no}/reminders` 有两道前置校验：
+提醒本身不能带终态（`提醒不能携带终态轨迹`），运单已签收时直接拒绝（`运单已签收，不需要滞留提醒`）。
+
 **只认 SEND_OK**。`FLUSH_DISK_TIMEOUT`、`SLAVE_NOT_AVAILABLE` 这些状态码也是失败，
 只看「没抛异常」会丢消息。
 
@@ -156,36 +175,64 @@ producer.send(message, WaybillQueueSelector.INSTANCE, trace.waybillNo());
   否则每个用例凭空慢半分钟。
 - **延迟级别只有 1~18**，第 19 级会被 broker 直接拒绝。级别表：1=1s、2=5s、3=10s、4=30s、
   5=1m、…、18=2h。本模块用 3。
+- **broker 的磁盘阈值**：容器内 overlay 用量超过 `diskMaxUsedSpaceRatio`（默认 75%）时，
+  发送全部报 `MQBrokerException: CODE: 14 ... broker's disk is full`。本地磁盘明明还有空间也会这样——
+  看的是容器视角。要么把 store 挂到宿主机目录，要么把这个比例调高。
+- **`rmq-namesrv` 不是 `namesrv`**（同 "NameServer 的 DNS 名" 一条的另一个表现）：手动
+  `docker run --name rmq-namesrv` 时，broker 配置里的 `namesrvAddr=namesrv:9876` 必须配合
+  `--network-alias namesrv`，否则 broker 自身起得来但注册不上。
 - **`rocketmq-spring-boot-starter` 2.x 在 Boot 4 下不自动装配**：它的自动配置还写在
   `META-INF/spring.factories`，Boot 4 只认 `AutoConfiguration.imports`。用它会出现
   「依赖在、Bean 不在」，不如直接用裸客户端加两个 `@Bean`。
 
+## 6.1 消息体只能有 record 组件
+
+`ParcelTrace` 是 record，5 个组件。它另有两个派生方法 `isTerminal()` / `isAlerting()`，
+**这两个方法最初没标 `@JsonIgnore`**，于是 Jackson 把它们当 bean 属性：`encode` 写出 7 个字段，
+`decode` 只认 5 个组件。`fail-on-unknown-properties` 打开之前，多出来的字段被静默忽略，
+一切正常；打开之后消费端抛 `UnrecognizedPropertyException: Unrecognized property "alerting"`，
+消息重投、时间线永远空着，**IT 表现为"等 30 秒超时"，而不是断言失败**。
+
+规矩：消息体类型（以及缓存里存的类型）只允许 record 组件进 JSON，派生方法一律 `@JsonIgnore`。
+`TraceCodecTest` 的 mapper 已改成与容器同口径（`JsonMapper.builder().enable(FAIL_ON_UNKNOWN_PROPERTIES)`），
+并断言编码结果不含 `alerting` / `terminal`——用裸 `new ObjectMapper()` 测往返，这条永远测不出来。
+
 ## 7. 测试
 
 ```bash
-# 单元 101 条：不启 Spring、不连 broker
-mvn -B -pl asura-rocketmq -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+# 单元 128 条：不启 Spring、不连 broker
+mvn -B -pl asura-rocketmq -o -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
 
-# 集成 12 条：起 namesrv + broker 两个容器（首次拉镜像 370MB，broker 约 15 秒）
-mvn -B -pl asura-rocketmq -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
+# 集成 17 条：起 namesrv + broker 两个容器（首次拉镜像 370MB，broker 约 15 秒）
+mvn -B -pl asura-rocketmq -o -DskipTests -DskipITs=false -Pintegration verify
 ```
 
-行覆盖 **284/295 = 96.27%**。未覆盖的 11 行分两类，都不是漏测：
+行覆盖 **379/379 = 100%**、分支 **108/108 = 100%**、方法 112/112、类 30/30。
 
-- `RocketMqConfig:57-60 / 75-78`——消费者**启动成功**之后的日志与返回。名字服务不可达时
-  `start()` 会直接抛异常，走不到这几行；要走到就必须有真实 broker，由 `*IT` 覆盖。
-  单测反过来只钉"namesrv 不可达就快速失败"，避免组件悄悄起一个永远收不到消息的消费者。
-- `AsuraRocketmqApplication:7,10-11`——长驻进程入口，测试里调用会留下不退出的 JVM。
+两处曾经"只能靠真 broker"的覆盖缺口，这次靠抽工厂消掉了：`RocketMqConfig` 的
+`createConsumer(group)` 是包级方法，测试用匿名子类返回 mock，于是 `setNamesrvAddr` / `subscribe` /
+`registerMessageListener` / `start()` 的调用顺序都能在无 broker 环境下断言。原来的
+"namesrv 不可达时 `start()` 必须抛异常"两条用例已删除——它们的结论取决于本机有没有起 broker，
+仓库里出现这种测试，等于把环境状态写成了代码正确性。
+
+跑 IT 有两个必须知道的约束：
+
+- **不要把应用和 IT 同时跑**。两者用同一个 consumer group（`asura-parcel-trace-consumer`），
+  集群消费会把消息分给另一个实例，IT 端表现为"等了 30 秒也没消费到"，看着像代码坏了。
+- **宿主机别自己起 broker 占 10911/10909**。IT 的 broker 用固定端口映射（`brokerIP1=127.0.0.1`），
+  被占时容器起不来，基类降级连 `127.0.0.1:9876`，症状是"整类用例全部连不上"。
 
 | 单测类 | 条数 | 钉住的是什么 |
 | :--- | :--- | :--- |
 | `ParcelTracePublisherTest` | 9 | 只有 `SEND_OK` 才回执；`FLUSH_DISK_TIMEOUT` 当失败；tag/key/delayLevel 写对；失败带运单号与 namesrv；被中断恢复中断标记 |
 | `ParcelTraceListenerTest` | 5 | 新轨迹 SUCCESS、重复也 SUCCESS、毒消息跳过不堵队列、业务失败 SUSPEND、一条坏消息不影响后一条 |
 | `ParcelAlertListenerTest` | 6 | ALERT/REMINDER 分流；重投延迟压到 10 秒级；未知 tag 重投；解析失败重投；订阅表达式 `ALERT \|\| REMINDER` |
-| `ParcelControllerTest` | 10 | 三个写接口都是 202 且 tag 对应；EXCEPTION 与 `/traces` 互斥（双向）；列表/详情/告警/计数 |
-| `ApiExceptionHandlerTest` | 6 | 400/404/503 的划分；校验错误逐条拼接；503 不泄露 namesrv |
+| `ParcelControllerTest` | 13 | 三个写接口都是 202 且 tag 对应；EXCEPTION 与 `/traces` 互斥（双向）；提醒的两道终态校验；列表/详情/告警/计数（含终态拒绝） |
+| `TraceProjection` 相关 | 10+7 | `TraceProjectionTest` 覆盖四类互斥结果（接收/重复/乱序/终态拒绝）与 `clear`；`AlertInboxTest` 覆盖同 msgId 只入箱一次、不同 msgId 同内容各记一条 |
+| `ApiExceptionHandlerTest` | 15 | 400/404/503 的划分；校验错误逐条拼接；503 不泄露 namesrv；**枚举取值非法时点名字段、收到的值并列出全部合法取值**（不再和坏 JSON 共用一句话）、框架 404/405/415 与 406 的形状 |
 | `ResponseMappingTest` | 9 | 六个响应 DTO 的字段映射；地点去空白；时间缺省取当前；统计字段顺序 |
-| `RocketMqConfigTest` | 3 | 生产者 group/namesrv/超时/重试次数确实生效；namesrv 不可达时消费者快速失败 |
+| `RocketMqConfigTest` | 4 | 生产者 group/namesrv/超时/重试次数确实生效；消费者工厂被替换后 namesrv/订阅/监听器/start 全被调到（**不依赖本机有没有 broker**） |
+| `AsuraRocketmqApplicationTest` | 1 | `main` 把本类与参数交给 `SpringApplication.run` |
 | `ModuleExceptionTest` | 4 | 异常消息带运单号等定位要素，根因不被吞 |
 | 既有 7 个类 | 49 | `ParcelTrace` 校验、`ParcelTimeline` 不可变、判重与乱序计数、队列选择、配置绑定、请求校验、编解码往返 |
 
@@ -193,9 +240,35 @@ mvn -B -pl asura-rocketmq -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fal
 
 | 用例 | 验证点 |
 | --- | --- |
-| `TraceOrderingIT` | 8 条同运单轨迹落同一队列、按序进时间线；重复序号被忽略；ALERT 不进时间线 |
+| `TraceOrderingIT` | 8 条同运单轨迹落同一队列、按序进时间线（DELIVERED 只放最后一条：签收后的轨迹会被终态拒绝）；重复序号被忽略；ALERT 不进时间线 |
 | `DelayedReminderIT` | 提醒刚发出不可见、约 10 秒后到达，`deliveryDelayMillis` ≥ 9 秒 |
-| `ParcelApiIT` | 202/400/404 的边界：EXCEPTION 走 `traces` 被拒、非 EXCEPTION 走 `alerts` 被拒、序号 0 被拒 |
+| `ParcelApiIT` | 202/400/404 的边界：EXCEPTION 走 `traces` 被拒、非 EXCEPTION 走 `alerts` 被拒、序号 0 被拒；框架 404/405/415 与 406 的形状（都断"没有 `timestamp`"），`status=BOGUS` 断"列出全部合法取值" |
+
+### 错误响应
+
+统一 RFC 9457 `ProblemDetail`，`title` 中文、`detail` 说清楚该怎么改：
+
+| 场景 | 状态码 | `title` | `detail` 示例 |
+| :--- | :--- | :--- | :--- |
+| 轨迹违反业务规则（如 EXCEPTION 走 `/traces`） | 400 | 轨迹不合法 | `EXCEPTION 状态请走 /alerts 接口` |
+| 字段校验失败 | 400 | 请求参数不合法 | `sequence 最小不能小于1` |
+| `status` 传了枚举里没有的值 | 400 | 参数取值不合法 | `参数 status 的取值不合法：BOGUS，只接受：PICKED_UP, IN_TRANSIT, OUT_FOR_DELIVERY, DELIVERED, EXCEPTION`（另有 `parameter`、`rejectedValue` 字段） |
+| 请求体不是合法 JSON / 缺 body | 400 | 请求体不合法 | `请求体缺失或不是合法的 JSON` |
+| 提醒携带终态轨迹 | 400 | 轨迹不合法 | `提醒不能携带终态轨迹，实际 DELIVERED` |
+| 给已签收的运单发提醒 | 400 | 轨迹不合法 | `运单已签收，不需要滞留提醒：WB-T1` |
+| 运单不存在 | 404 | 运单不存在 | `运单不存在: NOPE-1` |
+| 路径不存在 | 404 | 资源不存在 | `资源不存在：/api/nope` |
+| 动词不对 | 405 | 请求方法不支持 | `请求方法不支持：DELETE，该路径支持：[GET]` |
+| `Content-Type` 不对 | 415 | Content-Type 不支持 | `Content-Type 不支持：text/plain;charset=UTF-8，该路径支持：[application/json, application/*+json]` |
+| `Accept` 满足不了 | 406 | 无法满足 Accept | `Accept 无法满足：该路径只提供 [application/json, application/*+json]` |
+| broker 不可用 | 503 | 发送失败 | `消息中间件暂时不可用，请稍后重试`（不含 namesrv 地址） |
+
+改之前只有前三行和最后一行是这套形状：框架 404/405/415 落到 Spring 默认响应
+`{timestamp,status,error,path}`（`error` 是英文 `Not Found` / `Unsupported Media Type`），
+406 的 body 直接是空的；而且"`status` 传了 BOGUS"与"JSON 语法错"共用一句
+"请求体无法解析，请检查 JSON 结构与 status 取值"——调用方知道有问题，但不知道该填什么。
+`ApiExceptionHandler` 现在逐条接住这几类、加 `@Order(HIGHEST_PRECEDENCE)`，
+并从 Jackson 的 `InvalidFormatException` 里取出字段名、收到的值与目标枚举，直接列出合法取值。
 
 测试约定：每个用例用自己的运单号，计数断言一律用「前后差值」——上一轮的消息可能还在路上。
 

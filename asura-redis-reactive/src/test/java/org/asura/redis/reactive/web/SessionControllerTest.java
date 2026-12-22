@@ -84,13 +84,24 @@ class SessionControllerTest {
     }
 
     @Test
-    @DisplayName("online 是 Flux，不收拢成 List")
-    void onlineStreamsIds() {
+    @DisplayName("online 在出接口前收拢成 List：Flux 直出时错误发生在 200 之后，改不回状态码")
+    void onlineCollectsIdsBeforeWritingResponse() {
         when(sessions.onlineUserIds()).thenReturn(Flux.just("u1", "u2"));
 
         StepVerifier.create(controller.online())
-                .expectNext("u1", "u2")
+                .assertNext(ids -> assertThat(ids).containsExactly("u1", "u2"))
                 .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("online 中途出错时错误在首字节前抛出（收拢的意义就在这儿）")
+    void onlinePropagatesErrorBeforeWritingAnyElement() {
+        when(sessions.onlineUserIds())
+                .thenReturn(Flux.just("u1").concatWith(Flux.error(new IllegalStateException("boom"))));
+
+        StepVerifier.create(controller.online())
+                .expectError(IllegalStateException.class)
+                .verify();
     }
 
     @Test
@@ -106,15 +117,16 @@ class SessionControllerTest {
     }
 
     @Test
-    @DisplayName("stats 映射成带三个字段的响应")
+    @DisplayName("stats 映射成四个字段的响应，脏读计数一并透出")
     void statsMapsToResponse() {
-        when(sessions.stats()).thenReturn(Mono.just(new SessionStats(2L, 3L, -1L)));
+        when(sessions.stats()).thenReturn(Mono.just(new SessionStats(2L, 3L, -1L, 7L)));
 
         StepVerifier.create(controller.stats())
                 .assertNext(response -> {
                     assertThat(response.sessionCount()).isEqualTo(2L);
                     assertThat(response.rankingSize()).isEqualTo(3L);
                     assertThat(response.ttlSeconds()).isEqualTo(-1L);
+                    assertThat(response.corruptSessionReads()).isEqualTo(7L);
                 })
                 .verifyComplete();
     }

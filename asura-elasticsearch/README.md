@@ -48,7 +48,40 @@ mvn -pl asura-elasticsearch -am spring-boot:run
 
 反馈是实时的：**写完立刻搜不一定能搜到**，ES 默认 1 秒后才可见。测试和“写完要立刻看到”的场景先调 refresh。
 
+所有错误统一返回 `application/problem+json`（RFC 9457），业务错与框架错同一套信封：
+
+| 情况 | 状态码 | `title` |
+| :--- | :--- | :--- |
+| 商品不存在 | 404 | 商品不存在 |
+| 搜索条件自相矛盾（`minPrice > maxPrice`、深翻页） | 400 | 搜索条件非法 |
+| 请求体校验失败（漏字段、超范围） | 400 | 参数校验失败（带 `errors` 字段映射） |
+| 请求体不是合法 JSON / `sort` 拼错 | 400 | 请求体无法解析（`sort` 拼错时会列出可选值） |
+| ES 不可用（写入、查询、删除、刷新、聚合、搜索） | 503 | 搜索失败 |
+| 其他未处理异常 | 500 | 服务内部错误（detail 固定「请稍后重试」） |
+| 路径不存在 | 404 | 资源不存在（detail「接口不存在：GET /api/nope」） |
+| 路径对、方法错 | 405 | 请求方法不支持（另带 `supported`） |
+| 请求体 `Content-Type` 不对 | 415 | 请求体类型不支持（另带 `supported`） |
+| `Accept` 要的格式产不出来 | 406 | 无法产出客户端要求的格式（另带 `producible`） |
+
+每条错误体都有 `type: about:blank`、`instance` 指回请求路径，响应头写死 `application/problem+json`
+——错误响应**不参与内容协商**，否则 `Accept: application/xml` 打 405/406 会拿到空 body。
+
+`sort` 大小写不敏感（`price_asc` 与 `PRICE_ASC` 等价）。按价格/时间排序时 ES 不算相关性得分，
+响应里的 `score` 归一成 `0`——直接透 NaN 会被序列化成字符串 `"score":"NaN"`，前端按数字解析就炸。
+
 ## 4. 容易踩的坑
+
+**空索引的 avg 桶是 `null`，不是 `NaN`。** `avg().value()` 返回的是 `Double`，没有文档时 ES 给 `"value": null`，
+直接拆箱就是 NPE——`GET /api/products/stats` 回 500「服务内部错误」，而这是新部署第一天的必然状态。
+归一化要同时接住 `null`、`NaN`、`Infinity` 三种，少一种就是一条 500。
+
+**错误响应自己也要过一次内容协商。** `@ExceptionHandler` 返回 `ProblemDetail` 而不写死 `Content-Type` 时，
+这具 body 仍按 `Accept` 协商：`Accept: application/xml` 打 405/406 得到空 body，`Accept: text/html`
+得到 Whitelabel 页。`ResponseEntity` 上给了具体 Content-Type 后 Spring 就不再协商——错误一律写死
+`application/problem+json`，成功响应才走协商（否则 406 这条分支永远走不到）。
+
+**`ProblemDetail.forStatusAndDetail` 造出来的 `type` 是 `null`。** 序列化时框架会补 `about:blank`，
+但自己断言或手写流时就是 `null`，可以 NPE。信封工厂里显式 `setType`。
 
 **Text 和 Keyword 用错，过滤和聚合会静默失效。** `category` 建成 Text 后，`term` 查询拿整串去匹配分词后的词条，
 永远查不到；`terms` 聚合同理。判断标准：会分词检索的用 `Text`，会精确过滤/排序/聚合的用 `Keyword`。
@@ -104,6 +137,12 @@ co.elastic 的 `ElasticsearchException`，都是 unchecked；原来只有聚合�
 明明是配置写错，却让调用方背锅。现在在 `AsuraElasticsearchProperties` 的紧凑构造器里校验
 （页大小 1~100、超时必须为正）。
 
+**自定义异常出口必须 `@Order(HIGHEST_PRECEDENCE)`。** Boot 自带的
+`ProblemDetailsExceptionHandler` 也是个 `@ControllerAdvice`，并且把
+`MethodArgumentNotValidException`、`HttpMessageNotReadableException` 都声明成了处理器。
+自己的 advice 不写 `@Order` 时是 `LOWEST_PRECEDENCE`，后者的 "Invalid request content."
+"Failed to read request" 会先命中——精心拼的字段级提示永远跑不到，而且没有编译期/启动期报错。
+
 ## 5. 测试
 
 ```bash
@@ -111,22 +150,52 @@ mvn -pl asura-elasticsearch -am test                    # 单元测试，不需�
 mvn -pl asura-elasticsearch -am verify -Pintegration     # 集成测试，Testcontainers 起 ES 9.2.0
 ```
 
-52 条单元测试（行 181/181、分支 76/76、方法 61/61 全中）+ 11 条集成测试：
+95 条单元测试（行 283/283、分支 139/139、方法 87/87，**全 100%**）+ 19 条集成测试。
+
+跑 IT 前先 `export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`：macOS 上 `localhost` 优先解析成 IPv6 `::1`，
+而 Docker Desktop 的端口只发布在 `127.0.0.1`，不加这一行 19 条会全红且报错像"随机端口没人监听"。
 
 - `ProductMappingTest`（3）：索引名与分片副本、Text/Keyword 分工、`name.keyword` 子字段、日期格式——防“悄悄改坏 mapping”
-- `ProductSearchServiceTest`（27）：查询构造本身的契约——关键词进 `must`（参与打分）、
+- `ProductSearchServiceTest`（32）：查询构造本身的契约——关键词进 `must`（参与打分）、
   分类/标签/价格进 `filter`（可缓存）、range 单边边界、空条件不加子句、聚合请求 `size=0` 且带两个聚合；
-  外加超时真的设上了、深翻页被拒、ES 的 unchecked 异常包成 503、聚合桶缺失/NaN/Infinity 的归一
-- `ProductControllerTest`（13）/ `ProductIndexInitializerTest`（4）/ `AsuraElasticsearchPropertiesTest`（3）/
-  `ProductViewTest`（1）/ 启动类：HTTP 状态码与错误体、建索引幂等与失败快速退出、配置下界、tags 为 null 的视图
+  外加超时真的设上了、深翻页被拒、ES 的 unchecked 异常（`DataAccessException` 与客户端
+  `ElasticsearchException` 两种）在**写入/查询/删除/刷新**上都包成 503、聚合桶缺失/类型不符/NaN/Infinity 的归一、
+  排序时 `NaN` 得分归一成 0
+- `ProductControllerTest`（16）/ `ApiExceptionHandlerTest`（25）/ `ProductSearchRequestTest`（3）/
+  `ProductIndexInitializerTest`（4）/ `AsuraElasticsearchPropertiesTest`（3）/ `ProductViewTest`（1）/ 启动类：
+  HTTP 状态码与错误体（含漏传 `price` 时点名 `price`、`sort` 小写可用、`sort` 拼错列可选值）、
+  业务五类出口 + 框架四条（404/405/415/406）各自的 `title`/`detail`、信封三件套（problem+json / `type` / `instance`）、
+  `sort` 的解析约定、建索引幂等与失败快速退出、配置下界、tags 为 null 的视图
 - `ProductSearchIT`（11）：写入读回、关键词命中 + 高亮、分类 + 价格过滤、标签 terms 过滤、
   价格倒序分页、分类聚合与均价、查不到抛异常、区间参数传反被拒，
   以及三条只有真 ES 才能验证的：声明式 Repository 的派生方法与 `@Query` 真能跑、
   `name.keyword` 能排序、深翻页在服务层被拒
 
-集成测试继承 `asura-test` 的 `AbstractElasticsearchIntegrationTest`（GenericContainer 起单节点、关 security）。
+- `HttpEnvelopeIT`（8）：真打随机端口验「框架 4xx 与业务错同形状」——未知路径（含 `Accept: text/html`）、
+  405（含 `Accept: application/xml`）、415、406、坏 JSON、商品不存在。
 
-## 6. 上生产前请自查
+集成测试继承 `asura-test` 的 `AbstractElasticsearchIntegrationTest`（GenericContainer 起单节点、关 security）。
+这个基类有两个必须保留的启动参数：`ES_JAVA_OPTS=-Xms1g -Xmx1g`（512m 时 ES 9 起得来但分片永远不 active）
+和 `-Ecluster.routing.allocation.disk.threshold_enabled=false`（宿主机 Docker 虚拟盘常年 95%+ 时会触发
+flood 水位，索引直接 red，写入全回 `primary shard is not active`）。
+
+## 6. 真实端口实测记录（ES 9.2.0 单节点，端口 8097）
+
+| 场景 | 改造前 | 改造后 |
+| :--- | :--- | :--- |
+| 漏传 `price` | 400「JSON parse error: Cannot map null into type double」 | 400「price: 价格不能为空」+ `errors.price` |
+| 价格 `-1` / 名称为空白 / `size=1000` | 400，`{timestamp,status,error,path}`，不说哪个字段 | 400「参数校验失败」+ 字段级 detail |
+| `sort: price_asc` | 400「not one of the values」 | 200（大小写不敏感） |
+| `sort: cheap` | 400 同上 | 400「请求体无法解析」+ 列出可选值 |
+| ES 挂掉时 `POST /`、`GET /{id}`、`DELETE /{id}`、`refresh` | 500 默认错误体 | 503「搜索服务暂时不可用」 |
+| 按价格排序的 `score` | `"score":"NaN"`（字符串，前端解析失败） | `0.0` |
+| 未知路径 / 错误 method | Spring 带英文 `ProblemDetail`：`Method 'PUT' is not supported.`、`No static resource api/nope.`，无 `supported`/`instance` | 404 / 405 中文信封 + `supported` + `instance` |
+| 同上 + `Accept: application/xml` | 405 空 body | 405 全量 JSON |
+| `Accept: application/xml` 打 `/stats` | 406 空 body | 406 中文信封 + `producible` |
+| `Content-Type: text/plain` 打 `POST /` | 415 英文 `Content-type 'text/plain' is not supported` | 415 中文 + `supported` |
+| 空索引打 `/stats` | **500**（avg 桶 `value` 是 `null`，拆箱 NPE） | 200 `{"byCategory":{},"averagePrice":0.0}` |
+
+## 7. 上生产前请自查
 
 - **开 security**：账号密码走环境变量或密钥管理，本模块演示里关掉了 TLS 和认证，别照抄到生产。
 - **至少 3 个节点、副本数 ≥ 1**：单节点 + 0 副本挂一台就全没了，`@Setting` 里的值只是为了让本地跑得动。

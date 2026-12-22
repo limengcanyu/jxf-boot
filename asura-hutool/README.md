@@ -17,7 +17,7 @@ Hutool 5.8 在生产里最常用的几件事：发号、脱敏、格式校验、
 
 ```bash
 mvn -pl asura-hutool -am clean package
-java -jar asura-hutool/target/asura-hutool-1.4.0-SNAPSHOT.jar
+java -jar asura-hutool/target/asura-hutool-1.6.0-SNAPSHOT.jar
 ```
 
 端口 **8183**。演示用的 AES 密钥有默认值（正好 16 字节），生产必须用环境变量注入：
@@ -26,7 +26,7 @@ java -jar asura-hutool/target/asura-hutool-1.4.0-SNAPSHOT.jar
 ASURA_HUTOOL_AES_KEY=<16/24/32 字节密钥> \
 ASURA_HUTOOL_WORKER_ID=3 \
 ASURA_HUTOOL_DATACENTER_ID=1 \
-java -jar asura-hutool/target/asura-hutool-1.4.0-SNAPSHOT.jar
+java -jar asura-hutool/target/asura-hutool-1.6.0-SNAPSHOT.jar
 ```
 
 密钥长度不对、workerId 越界、前缀为空，都会让**启动直接失败**（exit 1），不会拖到第一次加密才报错。
@@ -46,7 +46,18 @@ java -jar asura-hutool/target/asura-hutool-1.4.0-SNAPSHOT.jar
 | `/summary/json` | `orderNo`、`mobile` | 纯文本 `{"orderNo":"SO1",...}` | 由 Hutool 的 `JSONUtil` 序列化 |
 | `/days` | `start`、`end` | `{"days":6}` | 入参必须正好 `yyyy-MM-dd`（形状不符、日子不存在都 → 400） |
 
-错误统一返回 `{"error":"bad-request","message":"..."}` + 400，**包括少传必填参数**（`{"message":"缺少必填参数: mobile"}`）。
+五类客户端错误共用一个信封 `{"error":"...","message":"..."}`，**包括少传必填参数**：
+
+| 场景 | 状态码 | `error` | `message` 示例 |
+| --- | --- | --- | --- |
+| 入参不合法 / 少传必填参数 | 400 | `bad-request` | `mobile 不是合法的中国大陆手机号`、`缺少必填参数: mobile` |
+| 路径不存在 | 404 | `not-found` | `资源不存在：/api/hutool/nope` |
+| 方法不对 | 405 | `method-not-allowed` | `请求方法不支持：POST，该路径支持：[GET]` |
+| `Accept` 满足不了 | 406 | `not-acceptable` | `Accept 无法满足：该路径只提供 [text/plain]` |
+| `Content-Type` 不对 | 415 | `unsupported-media-type` | `Content-Type 不支持：text/plain，该路径支持：[application/json]` |
+
+406 有一条特殊说明：客户端只收 `text/plain` 时打 JSON 接口，错误响应本身也没法用客户端接受的角度写出去，
+整改前 body 是**空的**；现在用字节数组写出，body 一定有内容（`Content-Type` 可能仍是 `application/json`）。
 
 ## 4. 类与约定
 
@@ -55,7 +66,7 @@ config/HutoolProperties         全部配置项 + 默认值，由启动类 @Enab
 service/HutoolDemoService       能力实现，构造期校验配置，方法级校验入参
 domain/OrderSummary             普通 POJO（getter/setter），因为 Hutool 的 JSONUtil 只认 JavaBean
 dto/*Response                   每个接口一个 record，不用 Map
-exception/GlobalExceptionHandler 只把 IllegalArgumentException 收敛成 400
+exception/GlobalExceptionHandler 把 400/404/405/406/415 收敛成同一个信封，不拦 Exception
 controller/HutoolDemoController 7 个 GET
 ```
 
@@ -100,15 +111,16 @@ controller/HutoolDemoController 7 个 GET
 ## 7. 测试
 
 ```bash
-mvn -pl asura-hutool -am test        # 38 条，全部不依赖外部服务
+mvn -pl asura-hutool -am test        # 47 条，全部不依赖外部服务
 ```
 
-行覆盖 **76/76 = 100%**，分支 **32/32 = 100%**（`verify -Pcoverage`）。
+行覆盖 **96/96 = 100%**，分支 **46/46 = 100%**（`verify -Pcoverage`）。
 
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `HutoolDemoServiceTest`（纯单元） | 20 | 发号唯一性与前缀可配、手机号/身份证脱敏、脱敏对非法输入报错、身份证形状校验、`maskIdCard(null)` 报参数错误、校验类型白名单、AES 往返、**ECB 同明文同密文**、**24/32 字节密钥各自跑通**、JSON 字段、日期差与绝对值、严格日期解析、**尾随内容/时分秒/单位数月日被拒**、**跨夏令时天数差仍按日历日**、密钥 null/空白/长度、节点号越界、前缀 null/空白 |
-| `HutoolDemoControllerTest`（`@SpringBootTest` + MockMvc） | 14 | 7 个接口的正常路径，以及"整改前会返回 200 或 500"的分支——非法手机号 400 且不回显原值、未知校验类型 400、非法日期 400（不是 500）、日期带尾随内容 400、**少传必填参数也是统一信封** |
+| `HutoolDemoControllerTest`（`@SpringBootTest` + MockMvc） | 17 | 7 个接口的正常路径，以及"整改前会返回 200 或 500"的分支——非法手机号 400 且不回显原值、未知校验类型 400、非法日期 400（不是 500）、日期带尾随内容 400、**少传必填参数也是统一信封**；再加 404/405/406 的形状（`error` 码、`message` 内容、`timestamp`/`path` 不出现、406 的 body 不为空） |
+| `GlobalExceptionHandlerTest`（纯单元） | 6 | 五条出口的形状：400 原文案透出、缺参数点名、404 四种 path 形态、405 三种（有列表/`null`/空集合）、415 两种、406 必有 body |
 | `AsuraHutoolApplicationTest` | 3 | `@SpringBootApplication`、**`@EnableConfigurationProperties(HutoolProperties.class)` 在场**、`main` 委托 `SpringApplication.run`（args 原样透传） |
 
 `AsuraHutoolApplicationTest` 单独存在的理由：`@EnableConfigurationProperties` 掉了之后
@@ -116,7 +128,8 @@ mvn -pl asura-hutool -am test        # 38 条，全部不依赖外部服务
 只有真起一次才知道。所以用"注解存在 + value 里就是这个类"来钉，不依赖启动上下文。
 
 本模块没有 `*IT`：唯一的外部依赖是内存里的 AES 与日期工具，HTTP 层由 `HutoolDemoControllerTest`
-用 MockMvc 覆盖（它会真起上下文），再起一个真端口没有新增信息。
+用 MockMvc 覆盖（它会真起上下文，请求真过 `DispatcherServlet`），再起一个真端口没有新增信息。
+所有断言都在 8183 真端口上用 curl 复核过一遍。
 
 ## 8. 踩过的坑
 
@@ -149,7 +162,16 @@ mvn -pl asura-hutool -am test        # 38 条，全部不依赖外部服务
 10. **`DateUnit.DAY` 不是"日历天"。** `DateUtil.between(..., DateUnit.DAY)` 算的是毫秒差 ÷ 86400000 再截断。
     美东 2026-03-08 只有 23 小时：`03-08 → 03-09` 答 0、`03-07 → 03-09` 答 1（正确 2）。中国没有夏令时，
     本机永远测不出来，一部署到有夏令时的时区就整片差一天。天数差用 `ChronoUnit.DAYS.between(LocalDate, LocalDate)`。
-11. **少传 `@RequestParam` 不是 `IllegalArgumentException`。** Spring 抛的是
+11. **同一个接口不能有两套错误形状。** 整改前只接了 400 两条，404/405 落到 Spring 默认响应
+    `{"timestamp","status","error","path"}`，`error` 还是英文 `Not Found` / `Method Not Allowed`。
+    前端按 `error` 判类型就得维护两套映射。四条框架异常（404/405/415/406）显式接住、类上补
+    `@Order(HIGHEST_PRECEDENCE)`（否则 Boot 自带的 `ProblemDetailsExceptionHandler` 会抢），形状才统一。
+    415 在当前这版打不出来——所有接口都是 GET、没有请求体——所以它只有单测钉形状，README 里写明白这点。
+12. **406 的 body 是空的。** `curl -H 'Accept: text/plain' /api/hutool/summary` 整改前回
+    `406` 且响应体为空：错误响应的媒体类型是 `application/json`，而客户端说了只收 `text/plain`，
+    于是协商再失败一次，框架干脆什么都不写。调用方只看到状态码，还以为服务挂了。
+    修法是把 406 的 body 声明成 `byte[]`——字节数组能被任意媒体类型写出，协商不会再失败。
+13. **少传 `@RequestParam` 不是 `IllegalArgumentException`。** Spring 抛的是
     `MissingServletRequestParameterException`，状态码虽然也是 400，但 body 换成
     `{"timestamp","status","error","path"}`——和别的错误不是一个结构，也不说少了哪个参数。
     它单独要一个 handler。

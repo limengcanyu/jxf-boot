@@ -1,12 +1,12 @@
 package org.asura.multi.datasource.transaction.controller;
 
 import org.asura.multi.datasource.transaction.dao.entity.PlatformSalaryItem;
+import org.asura.multi.datasource.transaction.exception.ResourceNotFoundException;
 import org.asura.multi.datasource.transaction.service.AggregateService;
 import org.asura.multi.datasource.transaction.service.MongoService;
 import org.asura.multi.datasource.transaction.service.MysqlService;
 import org.asura.multi.datasource.transaction.service.PlatformSalaryItemService;
 import org.bson.Document;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -86,17 +86,29 @@ public class PlatformSalaryItemController {
     @PostMapping("/aggregate")
     public Map<String, Object> aggregate(@RequestParam String itemCode,
                                         @RequestParam(defaultValue = "false") boolean failAfter) {
-        aggregateService.aggregate(itemCode, failAfter);
+        // 落库值由 service 归一化，回显必须跟着走，否则响应里的编码和表里那条对不上。
+        // itemCode 是 @RequestParam 必填参数，缺失时 Spring 在进方法前就 400，这里不会是 null
+        String normalised = itemCode.trim();
+        aggregateService.aggregate(normalised, failAfter);
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("itemCode", itemCode);
+        body.put("itemCode", normalised);
         body.put("committed", true);
         return body;
     }
 
-    /** 按编码查询，查不到返回 404 而不是 200 + 空 body。 */
+    /**
+     * 按编码查询，查不到抛 {@link ResourceNotFoundException} 让 advise 出 404 信封。
+     *
+     * <p>原来这里用 {@code ResponseEntity.notFound().build()}，状态码对但 **body 是空的**：
+     * 同一个接口 404 是空 body、409 是 {@code {"error":...}}、415 又落到容器 {@code /error}
+     * 变成另一套字段——客户端得写三套解析。抛异常走同一条出口后，所有错误都是 problem+json。</p>
+     */
     @GetMapping("/{itemCode}")
-    public ResponseEntity<PlatformSalaryItem> get(@PathVariable String itemCode) {
+    public PlatformSalaryItem get(@PathVariable String itemCode) {
         PlatformSalaryItem item = platformSalaryItemService.getByItemCode(itemCode);
-        return item == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(item);
+        if (item == null) {
+            throw new ResourceNotFoundException("薪资项不存在：" + itemCode);
+        }
+        return item;
     }
 }

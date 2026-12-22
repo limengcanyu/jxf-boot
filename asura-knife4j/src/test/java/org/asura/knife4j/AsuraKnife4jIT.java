@@ -6,7 +6,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,6 +65,38 @@ class AsuraKnife4jIT {
                 null, String.class).getBody()).contains("PUT");
         assertThat(restTemplate.exchange("/api/methods/profile", org.springframework.http.HttpMethod.DELETE,
                 null, String.class).getBody()).contains("DELETE");
+    }
+
+    @Test
+    @DisplayName("缺请求头是 400 带信封，不是 500")
+    void missingHeaderIsBadRequest() {
+        ResponseEntity<String> response = restTemplate.getForEntity("/api/test/header", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("缺少请求头: X-Client-Id");
+    }
+
+    @Test
+    @DisplayName("Accept 满足不了时是 406，而且响应体不是空的")
+    void notAcceptableStillHasBody() {
+        // MockMvc 里 406 的写出路径与真容器不同，这条必须在真端口上验
+        HttpHeaders headers = new HttpHeaders();
+        headers.setAccept(java.util.List.of(MediaType.TEXT_PLAIN));
+        ResponseEntity<String> response = restTemplate.exchange(
+                "/api/methods/profile", HttpMethod.GET, new HttpEntity<>(headers), String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(response.getBody()).contains("Accept 无法满足");
+    }
+
+    @Test
+    @DisplayName("404 文案里的路径带前导斜杠")
+    void notFoundMessageCarriesLeadingSlash() {
+        ResponseEntity<String> response = restTemplate.getForEntity("/api/not-exists", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody()).contains("接口不存在: /api/not-exists");
     }
 
     @Test

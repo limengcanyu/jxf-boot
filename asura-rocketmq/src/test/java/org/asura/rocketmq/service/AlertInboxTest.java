@@ -71,4 +71,43 @@ class AlertInboxTest {
         assertThat(inbox.all()).isEmpty();
         assertThat(inbox.count(AlertKind.ALERT)).isZero();
     }
+
+    /**
+     * 同一条消息重投时 msgId 不变。
+     *
+     * <p>告警消费失败返回 {@code RECONSUME_LATER}，broker 会重投；这里如果照着追加，
+     * 一条真实故障会在收件箱里出现两次，按条数告警的规则会把它算成第二次故障。</p>
+     */
+    @Test
+    @DisplayName("同一 msgId 只记一次，第二次返回 false 且计数不变")
+    void shouldIgnoreRedeliveredMsgId() {
+        ReceivedAlert alert = record(AlertKind.ALERT, "WB-1", 0, 10);
+
+        assertThat(inbox.record(alert)).isTrue();
+        assertThat(inbox.record(alert)).isFalse();
+
+        assertThat(inbox.all()).hasSize(1);
+        assertThat(inbox.count(AlertKind.ALERT)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("不同 msgId 的同运单告警照常各记一条（重复提交是业务问题，不该被吞）")
+    void shouldKeepDifferentMsgIdsOfSameWaybill() {
+        inbox.record(new ReceivedAlert(AlertKind.ALERT, "WB-1", "EXCEPTION @郑州", "MSG-A", 0, 10));
+        inbox.record(new ReceivedAlert(AlertKind.ALERT, "WB-1", "EXCEPTION @郑州", "MSG-B", 0, 10));
+
+        assertThat(inbox.all()).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("clear 之后同一 msgId 可以重新记录（重置语义要完整）")
+    void shouldForgetMsgIdsOnClear() {
+        ReceivedAlert alert = record(AlertKind.ALERT, "WB-1", 0, 10);
+        inbox.record(alert);
+
+        inbox.clear();
+
+        assertThat(inbox.record(alert)).isTrue();
+        assertThat(inbox.all()).hasSize(1);
+    }
 }

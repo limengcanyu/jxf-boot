@@ -33,4 +33,9 @@ public class IllegalTransitionException extends OrderException {
     public List<OrderEvent> getAllowedEvents() {
         return allowedEvents;
     }
+
+    @Override
+    public String getTitle() {
+        return "状态流转不被允许";
+    }
 }

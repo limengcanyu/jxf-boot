@@ -22,8 +22,11 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.validation.method.ParameterValidationResult;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
  * 统一异常出口，返回 RFC 9457 的 {@code application/problem+json}。
@@ -106,10 +109,38 @@ public class ApiExceptionHandler {
     }
 
     /**
+     * 路径不存在。
+     *
+     * <p>下面 {@link #handleUnexpected} 里已经有一条"框架 4xx 原样转发"的兜底，状态码本来就不会错；
+     * 这里再显式接一次，是为了把文案统一成中文、并说清是哪个路径——兜底转发只能拿到 Spring 的英文
+     * detail（{@code No static resource no-such.}），同一个接口树的错误文案中英混排，前端要分两套展示。</p>
+     */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ProblemDetail handleNoResource(NoResourceFoundException e) {
+        return problem(HttpStatus.NOT_FOUND, "路径不存在", "路径不存在: /" + e.getResourcePath());
+    }
+
+    /** 方法不支持，例如拿 DELETE 打只接受 GET 的集合路径 */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ProblemDetail handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
+        String supported = e.getSupportedHttpMethods() == null
+                ? "未知" : e.getSupportedHttpMethods().toString();
+        return problem(HttpStatus.METHOD_NOT_ALLOWED, "请求方法不支持",
+                "请求方法不支持: " + e.getMethod() + "，该路径支持: " + supported);
+    }
+
+    /** Content-Type 不支持，例如拿 text/plain 往 JSON 接口里发 */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ProblemDetail handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException e) {
+        return problem(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type 不支持",
+                "Content-Type 不支持: " + e.getContentType() + "，请用 application/json");
+    }
+
+    /**
      * 兜底。
      *
-     * <p>先看异常是不是 Spring MVC 自己的"客户端错误"（路径不存在 404、方法不支持 405、
-     * 参数绑定失败等，都实现了 {@link ErrorResponse}）：这些状态码本来就是对的，
+     * <p>先看异常是不是 Spring MVC 自己的"客户端错误"（404/405/415 已在上面的三条显式 handler 里处理，
+     * 这里管剩下那些实现了 {@link ErrorResponse} 的 4xx，例如 406 内容协商失败）：这些状态码本来就是对的，
      * 一律改写成 500 只会让调用方误判成服务端故障，监控里也会多出一批假告警。
      * 真正的未知异常才记 error 日志并回 500。</p>
      */

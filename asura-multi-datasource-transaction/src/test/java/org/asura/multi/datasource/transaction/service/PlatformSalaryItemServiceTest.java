@@ -135,8 +135,9 @@ class PlatformSalaryItemServiceTest {
     void renameRejectsUnknownItemCode() {
         when(mapper.selectOne(any(), eq(true))).thenReturn(null);
 
+        // 专门的不存在异常：HTTP 层要把它翻成 404，而"参数写错"是 400，两者不能混
         assertThatThrownBy(() -> service.rename("NOPE", "新名称"))
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(org.asura.multi.datasource.transaction.exception.ResourceNotFoundException.class)
                 .hasMessageContaining("NOPE");
         verify(mapper, never()).updateById(any(PlatformSalaryItem.class));
     }
@@ -156,6 +157,61 @@ class PlatformSalaryItemServiceTest {
     }
 
     @Test
+    @DisplayName("itemCode 超过 varchar(20) 在入库前拒掉，不等 MySQL 报 Data too long")
+    void createRejectsTooLongItemCodeBeforeInsert() {
+        String tooLong = "Z".repeat(PlatformSalaryItemService.ITEM_CODE_MAX_LENGTH + 1);
+
+        assertThatThrownBy(() -> service.create(tooLong, "名称"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("itemCode")
+                .hasMessageContaining("20");
+        verify(mapper, never()).insert(any(PlatformSalaryItem.class));
+    }
+
+    @Test
+    @DisplayName("itemName 超过 varchar(200) 同样在入库前拒掉")
+    void createRejectsTooLongItemNameBeforeInsert() {
+        String tooLong = "名".repeat(PlatformSalaryItemService.ITEM_NAME_MAX_LENGTH + 1);
+
+        assertThatThrownBy(() -> service.create("ITEM_OK", tooLong))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("itemName");
+        verify(mapper, never()).insert(any(PlatformSalaryItem.class));
+    }
+
+    @Test
+    @DisplayName("itemCode 为空直接拒，不落一条 item_code='' 的脏数据")
+    void createRejectsBlankItemCode() {
+        assertThatThrownBy(() -> service.create("  ", "名称"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("itemCode 不能为空");
+        verify(mapper, never()).insert(any(PlatformSalaryItem.class));
+    }
+
+    @Test
+    @DisplayName("itemName 允许为空（数据库列可空），不能因为名称没填就拒掉")
+    void createAllowsBlankItemName() {
+        when(mapper.insert(any(PlatformSalaryItem.class))).thenReturn(1);
+        when(mapper.selectById(any())).thenReturn(new PlatformSalaryItem());
+
+        service.create("ITEM_NONAME", null);
+
+        verify(mapper).insert(any(PlatformSalaryItem.class));
+    }
+
+    @Test
+    @DisplayName("正好等于列宽要通过，差一个字符才拒")
+    void createAcceptsValueExactlyAtColumnWidth() {
+        String exactly20 = "Z".repeat(PlatformSalaryItemService.ITEM_CODE_MAX_LENGTH);
+        when(mapper.insert(any(PlatformSalaryItem.class))).thenReturn(1);
+        when(mapper.selectById(any())).thenReturn(new PlatformSalaryItem());
+
+        service.create(exactly20, "名称");
+
+        verify(mapper).insert(any(PlatformSalaryItem.class));
+    }
+
+    @Test
     @DisplayName("getByItemCode 把编码放进查询条件，查不到返回 null")
     void getByItemCodeFiltersByCode() {
         when(mapper.selectOne(any(), eq(true))).thenReturn(null);
@@ -166,5 +222,31 @@ class PlatformSalaryItemServiceTest {
         ArgumentCaptor<Wrapper<PlatformSalaryItem>> captor = ArgumentCaptor.forClass(Wrapper.class);
         verify(mapper).selectOne(captor.capture(), eq(true));
         assertThat(captor.getValue().getSqlSegment()).contains("item_code");
+    }
+
+    @Test
+    @DisplayName("create 落库前 trim 编码与名称：唯一索引眼里 \" SA-1 \" 和 \"SA-1\" 是两个值")
+    void createTrimsCodeAndNameBeforeInsert() {
+        when(mapper.insert(any(PlatformSalaryItem.class))).thenReturn(1);
+        when(mapper.selectById(any())).thenReturn(new PlatformSalaryItem());
+
+        service.create("  SA-1  ", "  基本工资  ");
+
+        ArgumentCaptor<PlatformSalaryItem> captor = ArgumentCaptor.forClass(PlatformSalaryItem.class);
+        verify(mapper).insert(captor.capture());
+        assertThat(captor.getValue().getItemCode()).isEqualTo("SA-1");
+        assertThat(captor.getValue().getItemName()).isEqualTo("基本工资");
+    }
+
+    @Test
+    @DisplayName("先 trim 再判长度：\" + 20 个字符 + \" 是 22 个 char，但落库只有 20 个")
+    void createTrimsBeforeLengthCheck() {
+        String padded = " " + "Z".repeat(PlatformSalaryItemService.ITEM_CODE_MAX_LENGTH) + " ";
+        when(mapper.insert(any(PlatformSalaryItem.class))).thenReturn(1);
+        when(mapper.selectById(any())).thenReturn(new PlatformSalaryItem());
+
+        service.create(padded, "名称");
+
+        verify(mapper).insert(any(PlatformSalaryItem.class));
     }
 }

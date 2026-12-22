@@ -53,6 +53,23 @@ class SseStreamIT {
     }
 
     @Test
+    @DisplayName("建流响应带 no-cache 与 X-Accel-Buffering: no——否则中间层会把帧攒起来")
+    void streamResponseTellsCachesAndProxiesNotToBuffer() throws Exception {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + "/api/events/c-header?channel=" + CHANNEL))
+                .timeout(Duration.ofSeconds(3))
+                .header("Accept", "text/event-stream")
+                .GET()
+                .build();
+
+        HttpResponse<Void> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.discarding());
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Cache-Control")).contains("no-cache");
+        assertThat(response.headers().firstValue("X-Accel-Buffering")).contains("no");
+    }
+
+    @Test
     @DisplayName("连接建立后立即收到 connected 事件，带 sessionId 与心跳间隔")
     void connectSendsWelcomeEvent() throws Exception {
         try (SseTestClient client = SseTestClient.open(port, "c-welcome", null, CHANNEL)) {

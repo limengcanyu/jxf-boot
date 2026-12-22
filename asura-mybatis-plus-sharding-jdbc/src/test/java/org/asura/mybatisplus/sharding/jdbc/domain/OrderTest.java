@@ -77,4 +77,16 @@ class OrderTest {
         assertThat(cancelled.id()).isEqualTo(7L);
         assertThat(cancelled.cancel()).isSameAs(cancelled);
     }
+
+    /**
+     * 金额上限与列定义 {@code DECIMAL(12,2)} 对齐，领域对象自己也要挡：
+     * 仓储/转换器直接构造订单时同样不能把超范围的值送进 MySQL。
+     */
+    @Test
+    void rejectsAmountBeyondTheDecimalColumn() {
+        assertThatThrownBy(() -> new Order(null, "SO-1", 1L, new BigDecimal("10000000000.00"),
+                OrderStatus.CREATED, Instant.now()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("10 位整数");
+    }
 }

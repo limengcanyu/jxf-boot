@@ -1,7 +1,15 @@
 server:
   port: 8092
+  error:
+    # 兜底：不让异常 message / 堆栈出现在响应里（框架自身的 /error 出口也不吐）
+    include-message: never
+    include-stacktrace: never
 
 spring:
+  jackson:
+    deserialization:
+      # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
+      fail-on-unknown-properties: true
   application:
     name: asura-custom-starter-test
 

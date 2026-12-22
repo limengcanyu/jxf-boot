@@ -42,6 +42,27 @@ public class HttpApi {
                 .DELETE());
     }
 
+    /**
+     * 任意方法 + 任意 Content-Type / Accept。
+     *
+     * <p>信封测试要发 {@code Content-Type: text/plain}（415）、{@code Accept: application/xml}（406）
+     * 和不常见的动词（405），固定方法帮不上。仍然是裸 {@link HttpClient}：换 {@code RestClient} 时
+     * 406 会在客户端就被拦下来，测不到服务端。</p>
+     */
+    public Response send(String method, String path, String body, String contentType, String accept) {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(baseUrl + path));
+        if (accept != null) {
+            builder.header("Accept", accept);
+        }
+        if (contentType != null) {
+            builder.header("Content-Type", contentType);
+        }
+        builder.method(method, body == null
+                ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(body));
+        return send(builder);
+    }
+
     private Response send(HttpRequest.Builder builder) {
         try {
             HttpResponse<String> response = client.send(builder.timeout(Duration.ofSeconds(10)).build(),

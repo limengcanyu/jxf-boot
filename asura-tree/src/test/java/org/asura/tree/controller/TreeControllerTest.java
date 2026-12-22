@@ -104,20 +104,21 @@ class TreeControllerTest {
     }
 
     @Test
-    @DisplayName("坏 JSON 返回 400，消息里不带包名与字节偏移")
+    @DisplayName("坏 JSON 返回 400，消息全中文，不带 code 98 / JsonToken 这类内部细节")
     void malformedJsonGivesReadableError() throws Exception {
         MvcResult result = mockMvc.perform(post("/api/tree/query")
                         .contentType("application/json")
                         .content("{oops"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("bad-request"))
+                .andExpect(jsonPath("$.message").value("请求体不是合法的 JSON 或字段类型不匹配"))
                 .andReturn();
 
         String body = result.getResponse().getContentAsString();
-        assertThat(body).contains("Unexpected character");
         assertThat(body).doesNotContain("org.asura")
-                .doesNotContain("byte offset")
-                .doesNotContain("StreamReadFeature");
+                .doesNotContain("(code ")
+                .doesNotContain("JsonToken")
+                .doesNotContain("at [Source:");
     }
 
     @Test
@@ -147,9 +148,35 @@ class TreeControllerTest {
     }
 
     @Test
-    @DisplayName("未知路径仍是 404")
+    @DisplayName("未知路径：404，形状与 400 一致（error/message），不是 Spring 默认那套带英文 error 的响应")
     void unknownPath() throws Exception {
         mockMvc.perform(get("/api/tree/nope"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("not-found"))
+                .andExpect(jsonPath("$.message").value("资源不存在：/api/tree/nope"))
+                .andExpect(jsonPath("$.timestamp").doesNotExist())
+                .andExpect(jsonPath("$.path").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("方法不对：405，点名收到的方法并列出支持哪些")
+    void wrongMethod() throws Exception {
+        mockMvc.perform(get("/api/tree/query"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.error").value("method-not-allowed"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("请求方法不支持：GET")))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("POST")));
+    }
+
+    @Test
+    @DisplayName("Content-Type 不对：415，而不是落到框架默认响应")
+    void wrongContentType() throws Exception {
+        mockMvc.perform(post("/api/tree/query")
+                        .contentType("text/plain")
+                        .content("hi"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.error").value("unsupported-media-type"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Content-Type 不支持")))
+                .andExpect(jsonPath("$.timestamp").doesNotExist());
     }
 }

@@ -8,6 +8,7 @@ import org.asura.code.executor.dto.ResultDTO;
 import org.asura.code.executor.util.ClassNameResolver;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -54,11 +55,12 @@ class JavaCodeExecuteControllerTest {
     void runsSourceAndResolvesClassName() {
         when(runner.run("Hello", HELLO)).thenReturn(ExecuteResult.ok("HI\n", 12));
 
-        ResultDTO<ExecuteResult> result = controller(65536).runByCode(HELLO, null);
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(65536).runByCode(HELLO, null);
 
-        assertThat(result.code()).isEqualTo(200);
-        assertThat(result.data().success()).isTrue();
-        assertThat(result.data().output()).isEqualTo("HI\n");
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(response.getBody().code()).isEqualTo(200);
+        assertThat(response.getBody().data().success()).isTrue();
+        assertThat(response.getBody().data().output()).isEqualTo("HI\n");
         verify(runner).run("Hello", HELLO);
     }
 
@@ -75,10 +77,12 @@ class JavaCodeExecuteControllerTest {
     @Test
     @DisplayName("空白源码不启动子进程")
     void blankSourceIsRejected() {
-        ResultDTO<ExecuteResult> result = controller(65536).runByCode("   ", null);
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(65536).runByCode("   ", null);
 
-        assertThat(result.code()).isEqualTo(400);
-        assertThat(result.msg()).contains("不能为空");
+        // 状态码必须跟 body 的 code 一致：整改前这里是 HTTP 200 + body code 400
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().code()).isEqualTo(400);
+        assertThat(response.getBody().msg()).contains("不能为空");
         verify(runner, never()).run(anyString(), anyString());
     }
 
@@ -88,21 +92,21 @@ class JavaCodeExecuteControllerTest {
         // 40 个汉字 = 120 字节，字符数只有 40，按字符比会放过它
         String chinese = "中".repeat(40);
 
-        ResultDTO<ExecuteResult> result = controller(60).runByCode(chinese, "X");
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(60).runByCode(chinese, "X");
 
-        assertThat(result.code()).isEqualTo(400);
-        assertThat(result.msg()).contains("源码超过 60 字节");
+        assertThat(response.getBody().code()).isEqualTo(400);
+        assertThat(response.getBody().msg()).contains("源码超过 60 字节");
         verify(runner, never()).run(anyString(), anyString());
     }
 
     @Test
     @DisplayName("校验不通过时把每条违规都带回去，且不进子进程")
     void validatorProblemsBlockExecution() {
-        ResultDTO<ExecuteResult> result = controller(65536).runByCode(
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(65536).runByCode(
                 "public class Evil { public static void main(String[] a) { System.exit(0); } }", null);
 
-        assertThat(result.code()).isEqualTo(400);
-        assertThat(result.msg()).contains("源码未通过校验").contains("System.exit");
+        assertThat(response.getBody().code()).isEqualTo(400);
+        assertThat(response.getBody().msg()).contains("源码未通过校验").contains("System.exit");
         verify(runner, never()).run(anyString(), anyString());
     }
 
@@ -112,11 +116,12 @@ class JavaCodeExecuteControllerTest {
         when(runner.run(anyString(), anyString()))
                 .thenReturn(ExecuteResult.compileFailed("Hello.java:2: 错误", 8));
 
-        ResultDTO<ExecuteResult> result = controller(65536).runByCode(HELLO, null);
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(65536).runByCode(HELLO, null);
 
-        assertThat(result.code()).isEqualTo(400);
-        assertThat(result.msg()).isEqualTo("编译失败");
-        assertThat(result.data().compileError()).contains("Hello.java");
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().code()).isEqualTo(400);
+        assertThat(response.getBody().msg()).isEqualTo("编译失败");
+        assertThat(response.getBody().data().compileError()).contains("Hello.java");
     }
 
     @Test
@@ -125,11 +130,11 @@ class JavaCodeExecuteControllerTest {
         when(runner.run(anyString(), anyString()))
                 .thenReturn(ExecuteResult.failed("执行超时（1 秒）", 1000));
 
-        ResultDTO<ExecuteResult> result = controller(65536).runByCode(HELLO, null);
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(65536).runByCode(HELLO, null);
 
-        assertThat(result.code()).isEqualTo(400);
-        assertThat(result.msg()).isEqualTo("执行失败");
-        assertThat(result.data().output()).contains("执行超时");
+        assertThat(response.getBody().code()).isEqualTo(400);
+        assertThat(response.getBody().msg()).isEqualTo("执行失败");
+        assertThat(response.getBody().data().output()).contains("执行超时");
     }
 
     @Test
@@ -137,7 +142,8 @@ class JavaCodeExecuteControllerTest {
     void emptyUploadRejected() {
         MultipartFile file = new MockMultipartFile("file", "A.java", null, new byte[0]);
 
-        assertThat(controller(65536).runByFile(file).code()).isEqualTo(400);
+        assertThat(controller(65536).runByFile(file).getStatusCode().value()).isEqualTo(400);
+        assertThat(controller(65536).runByFile(file).getBody().code()).isEqualTo(400);
     }
 
     @Test
@@ -147,10 +153,10 @@ class JavaCodeExecuteControllerTest {
         when(file.isEmpty()).thenReturn(false);
         when(file.getOriginalFilename()).thenReturn(null);
 
-        ResultDTO<ExecuteResult> result = controller(65536).runByFile(file);
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(65536).runByFile(file);
 
-        assertThat(result.code()).isEqualTo(400);
-        assertThat(result.msg()).contains("仅支持 .java");
+        assertThat(response.getBody().code()).isEqualTo(400);
+        assertThat(response.getBody().msg()).contains("仅支持 .java");
     }
 
     @Test
@@ -158,10 +164,10 @@ class JavaCodeExecuteControllerTest {
     void nonJavaUploadRejected() {
         MultipartFile file = new MockMultipartFile("file", "A.txt", null, "hi".getBytes(StandardCharsets.UTF_8));
 
-        ResultDTO<ExecuteResult> result = controller(65536).runByFile(file);
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(65536).runByFile(file);
 
-        assertThat(result.code()).isEqualTo(400);
-        assertThat(result.msg()).contains("仅支持 .java");
+        assertThat(response.getBody().code()).isEqualTo(400);
+        assertThat(response.getBody().msg()).contains("仅支持 .java");
     }
 
     @Test
@@ -169,10 +175,10 @@ class JavaCodeExecuteControllerTest {
     void oversizedUploadRejected() {
         MultipartFile file = new MockMultipartFile("file", "A.java", null, HELLO.getBytes(StandardCharsets.UTF_8));
 
-        ResultDTO<ExecuteResult> result = controller(20).runByFile(file);
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(20).runByFile(file);
 
-        assertThat(result.code()).isEqualTo(400);
-        assertThat(result.msg()).contains("源码超过 20 字节");
+        assertThat(response.getBody().code()).isEqualTo(400);
+        assertThat(response.getBody().msg()).contains("源码超过 20 字节");
     }
 
     @Test
@@ -184,10 +190,13 @@ class JavaCodeExecuteControllerTest {
         when(file.getSize()).thenReturn(10L);
         when(file.getInputStream()).thenThrow(new IOException("磁盘不可读"));
 
-        ResultDTO<ExecuteResult> result = controller(65536).runByFile(file);
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(65536).runByFile(file);
 
-        assertThat(result.code()).isEqualTo(400);
-        assertThat(result.msg()).contains("读取上传文件失败").contains("磁盘不可读");
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().msg())
+                .contains("读取上传文件失败")
+                // 磁盘/路径这类内部细节只进日志，不回给调用方
+                .doesNotContain("磁盘不可读");
     }
 
     @Test
@@ -196,9 +205,41 @@ class JavaCodeExecuteControllerTest {
         MultipartFile file = new MockMultipartFile("file", "FromFile.java", null, HELLO.getBytes(StandardCharsets.UTF_8));
         when(runner.run("FromFile", HELLO)).thenReturn(ExecuteResult.ok("HI\n", 9));
 
-        ResultDTO<ExecuteResult> result = controller(65536).runByFile(file);
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(65536).runByFile(file);
 
-        assertThat(result.code()).isEqualTo(200);
-        assertThat(result.data().output()).isEqualTo("HI\n");
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(response.getBody().code()).isEqualTo(200);
+        assertThat(response.getBody().data().output()).isEqualTo("HI\n");
+    }
+
+    @Test
+    @DisplayName("源码是 null（不是空白）也走同一个 400，不能落进 NPE")
+    void nullSourceIsRejected() {
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(65536).runByCode(null, null);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().msg()).contains("不能为空");
+        verify(runner, never()).run(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("类名传空白串等同于没传，仍从源码解析")
+    void blankClassNameFallsBackToResolver() {
+        when(runner.run("Hello", HELLO)).thenReturn(ExecuteResult.ok("HI\n", 5));
+
+        controller(65536).runByCode(HELLO, "   ");
+
+        verify(runner).run("Hello", HELLO);
+    }
+
+    @Test
+    @DisplayName("认不出来的业务码按 500 出去，不能悄悄回 200")
+    void unknownBusinessCodeBecomes500() {
+        ResponseEntity<ResultDTO<ExecuteResult>> response =
+                JavaCodeExecuteController.respond(ResultDTO.of(999, "自定义码", null));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(500);
+        assertThat(response.getBody().code()).isEqualTo(999);
+        assertThat(response.getHeaders().getContentType().toString()).isEqualTo("application/json");
     }
 }

@@ -32,7 +32,8 @@ public class FastFieldSetter {
      * @param clazz 目标类
      */
     private static void initClassFields(Class<?> clazz) {
-        if (clazz == null || clazz == Object.class) {
+        // 调用方传进来的一定是 target.getClass()，不会是 null；Object 没有可写字段，直接收工
+        if (clazz == Object.class) {
             return;
         }
         // 避免重复初始化
@@ -51,15 +52,13 @@ public class FastFieldSetter {
             fieldNames.add(field.getName());
         }
 
-        // 递归处理父类
-        initClassFields(clazz.getSuperclass());
-        // 合并父类字段
+        // 递归处理父类，再把父类的字段名并进来
         Class<?> superClass = clazz.getSuperclass();
-        if (superClass != null && superClass != Object.class) {
-            Set<String> superFieldNames = CLASS_FIELDS_CACHE.get(superClass);
-            if (superFieldNames != null) {
-                fieldNames.addAll(superFieldNames);
-            }
+        // 走到这里 clazz 一定不是 Object（上面已 return），所以 getSuperclass() 不会给 null
+        if (superClass != Object.class) {
+            initClassFields(superClass);
+            // 上一行刚初始化过，缓存里必然有值
+            fieldNames.addAll(CLASS_FIELDS_CACHE.get(superClass));
         }
 
         CLASS_FIELDS_CACHE.put(clazz, fieldNames);

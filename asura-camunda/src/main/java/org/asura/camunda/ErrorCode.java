@@ -9,6 +9,12 @@ public enum ErrorCode {
 
     /** 请求参数不合法 */
     INVALID_ARGUMENT("WF-400-001", "请求参数不合法", HttpStatus.BAD_REQUEST),
+    /** 路径不存在（URL 写错、接口已被改名） */
+    PATH_NOT_FOUND("WF-404-000", "路径不存在", HttpStatus.NOT_FOUND),
+    /** 请求方法不支持（拿 GET 打只接受 POST 的接口） */
+    METHOD_NOT_ALLOWED("WF-405-001", "请求方法不支持", HttpStatus.METHOD_NOT_ALLOWED),
+    /** Content-Type 不支持（拿 text/plain 往 JSON 接口里发） */
+    UNSUPPORTED_MEDIA_TYPE("WF-415-001", "Content-Type 不支持", HttpStatus.UNSUPPORTED_MEDIA_TYPE),
     /** 流程定义不存在（key 写错、未部署、或版本已被删除） */
     DEFINITION_NOT_FOUND("WF-404-001", "流程定义不存在", HttpStatus.NOT_FOUND),
     /** 流程实例不存在或已结束 */

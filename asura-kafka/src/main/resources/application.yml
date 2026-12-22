@@ -12,6 +12,9 @@ spring:
         enable.idempotence: true
         # 默认会把 Java 类名塞进消息头，跨语言/跨版本消费方会读不懂
         spring.json.add.type.headers: false
+        # broker 不可达时 send() 会先阻塞取元数据，默认 max.block.ms=60s；
+        # 这里压到与 asura.kafka.send-timeout 一致，请求 5 秒内就能拿到 503，不再挂满一分钟。
+        max.block.ms: 5000
     consumer:
       group-id: asura-order
       # 新 group 从头读，本地演示否则永远看不到历史消息
@@ -32,8 +35,22 @@ spring:
         default.key.serde: org.apache.kafka.common.serialization.Serdes$StringSerde
         default.value.serde: org.apache.kafka.common.serialization.Serdes$StringSerde
 
+  jackson:
+    deserialization:
+      # 拼错字段名默认被静默忽略：{"itemNam":"键盘"} 会 202 落一条 itemName=null 的事件，
+      # 消费端再抛 NPE 进死信，问题离现场已经很远了。打开后 Jackson 抛 UnrecognizedPropertyException，
+      # ApiExceptionHandler 把它翻成 400 并点名是哪个字段。只影响 HTTP 层的 ObjectMapper，
+      # Kafka 的 JsonDeserializer 有自己的 mapper，不受这条影响。
+      fail-on-unknown-properties: true
+
 server:
   port: 8096
+  error:
+    # 没被 ApiExceptionHandler 接住的异常会走容器 /error：默认取 ErrorProperties 的 never，
+    # 但本机实测这条兜底路径回过带完整堆栈的 body（devtools 在 runtime classpath 时更明显）。
+    # 显式写死，防的是"哪天又漏接一条异常"时把内部类名和堆栈吐给客户端。
+    include-stacktrace: never
+    include-message: never
 
 asura:
   kafka:

@@ -7,9 +7,11 @@ import org.asura.sse.connection.SseHeartbeat;
 import org.asura.sse.web.dto.DisconnectView;
 import org.asura.sse.web.dto.SseStatsView;
 import org.asura.sse.web.dto.SubscribeRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -60,8 +62,14 @@ public class SseController {
     @GetMapping(value = "/{clientId}", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter connect(@PathVariable String clientId,
                               @RequestParam(required = false) String channel,
-                              @RequestHeader(value = "Last-Event-ID", required = false) Long lastEventId) {
+                              @RequestHeader(value = "Last-Event-ID", required = false) Long lastEventId,
+                              HttpServletResponse response) {
         log.info("收到 SSE 连接请求 clientId={} channel={} lastEventId={}", clientId, channel, lastEventId);
+        // 响应头只有 Content-Type，没有 Cache-Control：中间缓存会按默认策略缓存 200，
+        // Nginx 默认 proxy_buffering on 会攒够一批才下发。SSE 的帧只有几十字节，
+        // 攒一次就是"连上了却长时间没有任何事件"。
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache");
+        response.setHeader("X-Accel-Buffering", "no");
         return broadcaster.connect(clientId, channel, lastEventId);
     }
 

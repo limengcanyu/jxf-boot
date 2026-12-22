@@ -6,6 +6,8 @@ import org.asura.schedule.exception.JobNotScheduledException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.quartz.CronTrigger;
 import org.quartz.JobKey;
 import org.quartz.ObjectAlreadyExistsException;
@@ -163,7 +165,7 @@ class SettlementJobAdminTest {
     }
 
     @Test
-    @DisplayName("状态查询：带触发器时给出 TriggerState 与上下次触发时间")
+    @DisplayName("状态查询：运行时给出 TriggerState 与上下次触发时间")
     void statusWithTrigger() throws SchedulerException {
         Trigger trigger = mock(Trigger.class);
         Date next = Date.from(Instant.parse("2026-01-01T00:00:00Z"));
@@ -172,15 +174,71 @@ class SettlementJobAdminTest {
         when(trigger.getPreviousFireTime()).thenReturn(previous);
         when(scheduler.checkExists(any(JobKey.class))).thenReturn(true);
         when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(true);
+        when(scheduler.getTriggerState(any(TriggerKey.class))).thenReturn(Trigger.TriggerState.NORMAL);
+        when(scheduler.getTrigger(any(TriggerKey.class))).thenReturn(trigger);
+
+        SettlementJobAdmin.JobStatus status = admin.status();
+
+        assertThat(status.triggerState()).isEqualTo("NORMAL");
+        assertThat(status.nextFireTime()).isEqualTo(next.toInstant());
+        assertThat(status.previousFireTime()).isEqualTo(previous.toInstant());
+        assertThat(status.recentExecutions()).isEmpty();
+    }
+
+    /**
+     * Quartz 暂停触发器后不会把 {@link Trigger#getNextFireTime()} 清空：它仍留着暂停那一刻算出的计划时刻，
+     * 而这个时刻往往已经过去了。原样透出时，运维看到 PAUSED + 一个过去的下次触发时间，会判断"任务卡住了"
+     * 而跑去手工补跑——真因是有人按了暂停。暂停态必须报 null。
+     */
+    @Test
+    @DisplayName("状态查询：暂停后不再声称有下次触发时间，上次触发时间仍保留")
+    void pausedTriggerHasNoNextFireTime() throws SchedulerException {
+        Trigger trigger = mock(Trigger.class);
+        Date staleNext = Date.from(Instant.parse("2026-01-01T00:00:00Z"));
+        Date previous = Date.from(Instant.parse("2025-12-31T23:59:00Z"));
+        when(trigger.getNextFireTime()).thenReturn(staleNext);
+        when(trigger.getPreviousFireTime()).thenReturn(previous);
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(true);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(true);
         when(scheduler.getTriggerState(any(TriggerKey.class))).thenReturn(Trigger.TriggerState.PAUSED);
         when(scheduler.getTrigger(any(TriggerKey.class))).thenReturn(trigger);
 
         SettlementJobAdmin.JobStatus status = admin.status();
 
-        assertThat(status.triggerState()).isEqualTo("PAUSED");
-        assertThat(status.nextFireTime()).isEqualTo(next.toInstant());
+        assertThat(status.nextFireTime()).isNull();
         assertThat(status.previousFireTime()).isEqualTo(previous.toInstant());
-        assertThat(status.recentExecutions()).isEmpty();
+    }
+
+    /**
+     * BLOCKED 是"上一轮还在跑，这一轮被 {@code @DisallowConcurrentExecution} 挡住"，
+     * 属于暂时状态，下一轮照旧触发，所以下次触发时间必须保留——否则阻塞期间监控会以为任务停了。
+     */
+    @Test
+    @DisplayName("状态查询：BLOCKED 仍保留下次触发时间（只是暂时挡住）")
+    void blockedTriggerKeepsNextFireTime() throws SchedulerException {
+        Trigger trigger = mock(Trigger.class);
+        Date next = Date.from(Instant.parse("2026-01-01T00:00:00Z"));
+        when(trigger.getNextFireTime()).thenReturn(next);
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(true);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(true);
+        when(scheduler.getTriggerState(any(TriggerKey.class))).thenReturn(Trigger.TriggerState.BLOCKED);
+        when(scheduler.getTrigger(any(TriggerKey.class))).thenReturn(trigger);
+
+        assertThat(admin.status().nextFireTime()).isEqualTo(next.toInstant());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Trigger.TriggerState.class, names = {"COMPLETE", "ERROR"})
+    @DisplayName("状态查询：跑完或出错的触发器同样不该给出下次触发时间")
+    void finishedTriggerHasNoNextFireTime(Trigger.TriggerState state) throws SchedulerException {
+        Trigger trigger = mock(Trigger.class);
+        when(trigger.getNextFireTime()).thenReturn(Date.from(Instant.parse("2026-01-01T00:00:00Z")));
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(true);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(true);
+        when(scheduler.getTriggerState(any(TriggerKey.class))).thenReturn(state);
+        when(scheduler.getTrigger(any(TriggerKey.class))).thenReturn(trigger);
+
+        assertThat(admin.status().nextFireTime()).isNull();
     }
 
     @Test

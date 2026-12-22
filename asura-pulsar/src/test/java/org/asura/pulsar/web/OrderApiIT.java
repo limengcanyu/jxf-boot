@@ -1,5 +1,6 @@
 package org.asura.pulsar.web;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -78,5 +79,56 @@ class OrderApiIT extends AbstractOrderEventIT {
                 .andExpect(jsonPath("$.published").isNumber())
                 .andExpect(jsonPath("$.billingAccepted").isNumber())
                 .andExpect(jsonPath("$.auditAccepted").isNumber());
+    }
+
+    @Test
+    @DisplayName("路径不存在：404 也是 ProblemDetail，不是 Spring 默认的英文体")
+    void shouldReturnProblemDetailForUnknownPath() throws Exception {
+        mockMvc.perform(get("/api/nope"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.title").value("资源不存在"))
+                .andExpect(jsonPath("$.detail").value("资源不存在：/api/nope"))
+                // 改前这里回的是 {"timestamp","status","error":"Not Found","path"}
+                .andExpect(jsonPath("$.timestamp").doesNotExist())
+                .andExpect(jsonPath("$.error").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("动词不对：405 也是 ProblemDetail，并说明该路径支持什么")
+    void shouldReturnProblemDetailForWrongMethod() throws Exception {
+        mockMvc.perform(delete("/api/stats"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.title").value("请求方法不支持"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("DELETE")))
+                .andExpect(jsonPath("$.error").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("Content-Type 不对：415 也是 ProblemDetail，点名收到的类型")
+    void shouldReturnProblemDetailForWrongContentType() throws Exception {
+        mockMvc.perform(post("/api/orders").contentType(MediaType.TEXT_PLAIN).content("hi"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.title").value("Content-Type 不支持"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("text/plain")))
+                .andExpect(jsonPath("$.error").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("坏 JSON：400 与参数校验失败的 400 同一套形状")
+    void shouldReturnProblemDetailForUnreadableBody() throws Exception {
+        mockMvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON).content("{\"orderId\":"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("请求体不合法"))
+                .andExpect(jsonPath("$.detail").value("请求体缺失或不是合法的 JSON"))
+                .andExpect(jsonPath("$.error").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("Accept 满足不了：406 的 body 不再是空的")
+    void shouldReturnNotAcceptableWithBody() throws Exception {
+        mockMvc.perform(get("/api/stats").accept(MediaType.TEXT_PLAIN))
+                .andExpect(status().isNotAcceptable())
+                .andExpect(jsonPath("$.title").value("无法满足 Accept"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("无法满足")));
     }
 }

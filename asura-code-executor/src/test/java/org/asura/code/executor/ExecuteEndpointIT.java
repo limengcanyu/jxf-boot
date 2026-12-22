@@ -9,6 +9,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.LinkedMultiValueMap;
@@ -100,6 +101,8 @@ class ExecuteEndpointIT {
     @DisplayName("空源码返回 400 而不是 500")
     void rejectBlankSource() {
         ResponseEntity<Map> response = postCode("   ");
+        // 状态码与 body 的 code 必须一致：改造前这里是 HTTP 200 + body code 400
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
         assertThat(response.getBody().get("code")).isEqualTo(400);
         assertThat(response.getBody().get("msg").toString()).contains("不能为空");
     }
@@ -150,7 +153,84 @@ class ExecuteEndpointIT {
         ResponseEntity<Map> response = rest.postForEntity(
                 "/api/java/execute/upload", new HttpEntity<>(body, headers), Map.class);
 
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
         assertThat(response.getBody().get("code")).isEqualTo(400);
         assertThat(response.getBody().get("msg").toString()).contains("仅支持 .java");
+    }
+
+    // ------------------------------------------------------------------
+    // 框架自己抛的错误：状态码、body code、形状必须一致
+    // ------------------------------------------------------------------
+
+    private ResponseEntity<String> raw(HttpMethod method, String path, HttpEntity<?> entity, String accept) {
+        HttpHeaders headers = new HttpHeaders();
+        if (entity != null && entity.getHeaders().getContentType() != null) {
+            headers.setContentType(entity.getHeaders().getContentType());
+        }
+        if (accept != null) {
+            headers.set(HttpHeaders.ACCEPT, accept);
+        }
+        return rest.exchange(path, method,
+                entity == null ? new HttpEntity<>(headers) : new HttpEntity<>(entity.getBody(), headers),
+                String.class);
+    }
+
+    private static void assertEnvelope(ResponseEntity<String> response, int status, String mustContain) {
+        assertThat(response.getStatusCode().value()).isEqualTo(status);
+        assertThat(response.getHeaders().getContentType()).isNotNull();
+        assertThat(response.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON))
+                .as("错误响应必须是 JSON，实际是 %s", response.getHeaders().getContentType())
+                .isTrue();
+        assertThat(response.getBody()).contains("\"code\":" + status).contains(mustContain);
+        // 这个模块的信封自带 timestamp/requestId，所以不能按"没有 timestamp"判；
+        // 判的是"不是 Boot 默认体"——那个只有 timestamp/path/status/error，没有 code/requestId
+        assertThat(response.getBody()).contains("\"requestId\"").doesNotContain("Whitelabel");
+    }
+
+    @Test
+    @DisplayName("拿 JSON 打上传接口 → 415，而不是 400 + 框架英文原文")
+    void jsonBodyOnUploadIs415() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        ResponseEntity<String> response = raw(HttpMethod.POST, "/api/java/execute/upload",
+                new HttpEntity<>("{}", headers), null);
+
+        assertEnvelope(response, 415, "该接口只接受 multipart/form-data");
+        assertThat(response.getBody()).doesNotContain("Current request is not a multipart request");
+    }
+
+    @Test
+    @DisplayName("未知路径 + Accept: text/html → 仍是 JSON 404（改造前是 Whitelabel HTML 页）")
+    void unknownPathStaysJson() {
+        assertEnvelope(raw(HttpMethod.GET, "/api/java/nope", null, "text/html"),
+                404, "接口不存在或未开启");
+    }
+
+    @Test
+    @DisplayName("方法写错 + Accept: application/xml → 405 有 body（改造前是空 body）")
+    void wrongMethodKeepsBody() {
+        assertEnvelope(raw(HttpMethod.GET, "/api/java/execute/code", null, "application/xml"),
+                405, "请求方法不支持");
+    }
+
+    @Test
+    @DisplayName("缺参数 + Accept: application/xml → 400 有 body（改造前是空 body）")
+    void missingParameterKeepsBody() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+        assertEnvelope(raw(HttpMethod.POST, "/api/java/execute/code",
+                new HttpEntity<>("", headers), "application/xml"), 400, "缺少必要参数：javaCode");
+    }
+
+    @Test
+    @DisplayName("执行成功但 Accept 只收 XML → 406 且 body 有内容")
+    void unacceptableAcceptIs406() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
+        ResponseEntity<String> response = raw(HttpMethod.POST, "/api/java/execute/code",
+                new HttpEntity<>("javaCode=public+class+Ok+%7B+public+static+void+main%28String%5B%5D+a%29+%7B+%7D+%7D",
+                        headers), "application/xml");
+
+        assertEnvelope(response, 406, "Accept 无法满足");
     }
 }

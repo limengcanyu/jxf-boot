@@ -2,6 +2,13 @@ server:
   port: ${SERVER_PORT:8174}
 
 spring:
+  jackson:
+    deserialization:
+      # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
+      fail-on-unknown-properties: true
+      # Person.age 用 @Min(0)/@Max(200) 约束，但校验发生在反序列化之后。
+      # Jackson 默认会把 -0.5 静默截成 0、200.9 截成 200，两个非法值都能通过校验。
+      accept-float-as-int: false
   application:
     name: asura-basic
 

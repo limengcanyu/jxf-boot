@@ -1,6 +1,8 @@
 package org.asura.mongodb.service;
 
 import org.asura.mongodb.domain.Product;
+import org.asura.mongodb.exception.InsufficientStockException;
+import org.asura.mongodb.exception.ProductNotFoundException;
 import org.asura.mongodb.repository.ProductRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -43,10 +45,12 @@ public class InventoryService {
             // 要么撞 OptimisticLockingFailureException，要么看起来"什么都没变"却多了一次写入
             throw new IllegalArgumentException("源商品与目标商品不能相同: " + fromId);
         }
+        // 源/目标不存在是 404、库存不足是 409。原来两者都是 IllegalStateException，
+        // 统一落到 500「系统内部错误」：调用方拿着一个根本不存在的 id 也会以为服务端挂了
         Product from = productRepository.findById(fromId)
-                .orElseThrow(() -> new IllegalStateException("源商品不存在: " + fromId));
+                .orElseThrow(() -> new ProductNotFoundException(fromId, "源商品"));
         if (from.getStock() < quantity) {
-            throw new IllegalStateException("库存不足: " + from.getStock() + " < " + quantity);
+            throw new InsufficientStockException(fromId, from.getStock(), quantity);
         }
         from.setStock(from.getStock() - quantity);
         productRepository.save(from);
@@ -54,7 +58,7 @@ public class InventoryService {
 
         // 故意放在扣减之后：目标不存在时验证第一步确实回滚
         Product to = productRepository.findById(toId)
-                .orElseThrow(() -> new IllegalStateException("目标商品不存在: " + toId));
+                .orElseThrow(() -> new ProductNotFoundException(toId, "目标商品"));
         // 溢出会让库存变成负数，而库存检查对负数永远放行
         to.setStock(Math.addExact(to.getStock(), quantity));
         productRepository.save(to);

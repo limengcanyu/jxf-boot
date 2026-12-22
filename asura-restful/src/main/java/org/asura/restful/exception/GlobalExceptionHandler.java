@@ -1,6 +1,7 @@
 package org.asura.restful.exception;
 
 import jakarta.validation.ConstraintViolation;
+import jakarta.validation.Path;
 import jakarta.validation.ConstraintViolationException;
 import org.asura.restful.dto.response.ApiResponse;
 import org.slf4j.Logger;
@@ -19,11 +20,16 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 统一异常出口。除下文注明的一处例外，HTTP 状态码与 body 里的 {@code code} 一致。
@@ -41,6 +47,19 @@ import java.util.Objects;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    /**
+     * Jackson 拒绝"小数塞进整型字段"时的措辞，形如
+     * {@code Cannot coerce Floating-point value (0.5) to `int` value}。
+     *
+     * <p>按措辞而不是异常类型判断：链上 Jackson 2 与 3 的包名不同
+     * （{@code tools.jackson.databind.exc} / {@code com.fasterxml.jackson.databind.exc}），措辞一致。
+     */
+    private static final Pattern FLOATING_VALUE =
+            Pattern.compile("Floating-point value \\((-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)\\)");
+
+    /** 引用链的最后一段：{@code ... UserUpdateRequest["status"]} */
+    private static final Pattern LAST_FIELD = Pattern.compile("\\[\"([^\"]+)\"\\]");
 
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException e) {
@@ -68,7 +87,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Map<String, String>>> handleConstraintViolationException(ConstraintViolationException e) {
         Map<String, String> errors = new LinkedHashMap<>();
         for (ConstraintViolation<?> violation : e.getConstraintViolations()) {
-            merge(errors, violation.getPropertyPath().toString(), violation.getMessage());
+            merge(errors, parameterName(violation.getPropertyPath()), violation.getMessage());
         }
         log.warn("约束校验失败: {}", errors);
         return ResponseEntity.badRequest()
@@ -97,6 +116,20 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.error(400, "参数校验失败", errors));
     }
 
+    /**
+     * 只保留属性路径的最后一段。
+     *
+     * <p>Hibernate Validator 给方法参数校验报的是 {@code 方法名.参数名}（{@code listUsers.page}），
+     * 而 Spring 自己的 {@code HandlerMethodValidationException} 给的是光秃秃的 {@code page}——
+     * 同一个越界参数，走哪条校验路径取决于控制器上有没有 {@code @Validated}，客户端却会拿到两种 key。
+     * 前端按 {@code page} 取不到消息，只能去正则匹配，所以这里统一成最后一段。
+     */
+    private static String parameterName(Path path) {
+        String full = Objects.toString(path, "");
+        int lastDot = full.lastIndexOf('.');
+        return lastDot >= 0 && lastDot < full.length() - 1 ? full.substring(lastDot + 1) : full;
+    }
+
     /** 同名字段的多条消息合并，而不是后一条盖掉前一条 */
     private static void merge(Map<String, String> errors, String key, String message) {
         errors.merge(key, Objects.toString(message, "参数不合法"), (first, second) -> first + "; " + second);
@@ -116,11 +149,48 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.error(400, "参数类型错误: " + e.getName()));
     }
 
+    /**
+     * 请求体读不出来：JSON 语法错、字段类型对不上。
+     *
+     * <p>补了"小数给了整数字段"这一条：{@code status} 只允许 0/1，关掉
+     * {@code accept-float-as-int} 之后 {@code 0.5} 不再被静默截成 0 通过校验，
+     * 但原来这里统一回"请求体格式错误，请检查 JSON 结构"——JSON 语法完全正确，
+     * 客户端会去查转义和逗号。现在直接说是哪个字段、收到了什么。
+     */
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiResponse<Void>> handleNotReadable(HttpMessageNotReadableException e) {
-        log.warn("请求体不可读: {}", e.getMessage());
+        String reason = readableReason(e);
+        log.warn("请求体不可读: {}", reason);
+
+        Matcher floating = FLOATING_VALUE.matcher(reason);
+        if (floating.find()) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error(400,
+                            "字段 " + lastFieldOf(reason) + " 只能是整数，收到小数 " + floating.group(1)));
+        }
         return ResponseEntity.badRequest()
                 .body(ApiResponse.error(400, "请求体格式错误，请检查 JSON 结构"));
+    }
+
+    /**
+     * 取最内层原因的消息。
+     *
+     * <p>用 Spring 自带的 {@link org.springframework.core.NestedRuntimeException#getMostSpecificCause()}：
+     * 它内部已经做了 cause 链自引用的防护，自己写循环就得额外写一遍这个防护和对应的测试。
+     */
+    private static String readableReason(Throwable e) {
+        Throwable root = ((org.springframework.core.NestedRuntimeException) e).getMostSpecificCause();
+        return root.getMessage() == null ? "" : root.getMessage();
+    }
+
+    /** 引用链里最后一个字段名；拿不到就说"该字段"，不编一个 */
+    private static String lastFieldOf(String reason) {
+        Matcher matcher = LAST_FIELD.matcher(reason);
+        String field = null;
+        while (matcher.find()) {
+            field = matcher.group(1);
+        }
+        return field == null ? "该字段" : field;
     }
 
     @ExceptionHandler(NoResourceFoundException.class)
@@ -151,6 +221,44 @@ public class GlobalExceptionHandler {
         log.warn("Content-Type 不支持: {}", e.getContentType());
         return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
                 .body(ApiResponse.error(415, "请用 application/json 提交请求体"));
+    }
+
+    /**
+     * 上传超过 {@code spring.servlet.multipart.max-file-size} 上限。
+     *
+     * <p>这个异常由 Tomcat 在解析请求时抛出，原来没有任何分支接它，落到最后的
+     * {@code Exception} 兜底：客户端传一个 11MB 的文件得到 500「系统内部错误」，
+     * 看起来像服务端故障，于是原样重试、继续失败。正确语义是 413，并把上限写进 body。
+     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiResponse<Void>> handleUploadTooLarge(MaxUploadSizeExceededException e) {
+        log.warn("上传超过大小限制: {}", e.getMessage());
+        // maxUploadSize 不总是有值：请求体超 max-request-size、或嵌套解析时拿到的是 -1，
+        // 直接拼进去会出现"上限 -1 字节"这种把人带偏的提示
+        long limit = e.getMaxUploadSize();
+        return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE)
+                .body(ApiResponse.error(413, limit > 0
+                        ? "上传文件超过大小限制（上限 " + limit + " 字节）"
+                        : "上传文件超过大小限制"));
+    }
+
+    /**
+     * multipart 请求里没有约定的文件部件（如 {@code POST /upload} 不带 {@code file}，
+     * 或部件名拼成 {@code other}）。同样是"调用方传错"，原来回 500。
+     */
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMissingPart(MissingServletRequestPartException e) {
+        log.warn("缺少 multipart 部件: {}", e.getRequestPartName());
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error(400, "缺少文件参数: " + e.getRequestPartName()));
+    }
+
+    /** 请求体不是合法 multipart（边界缺失、编码错误等）。兜底成 400，别报成 500。 */
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMultipart(MultipartException e) {
+        log.warn("multipart 请求无法解析: {}", e.getMessage());
+        return ResponseEntity.badRequest()
+                .body(ApiResponse.error(400, "上传请求格式错误，请用 multipart/form-data 提交"));
     }
 
     @ExceptionHandler(Exception.class)

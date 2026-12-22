@@ -100,8 +100,11 @@ public class UserRepositoryImpl implements UserRepository {
 
     @Override
     public PageResult<UserSummary> searchSummaries(String keyword, int page, int size) {
+        // 与 search 同一套 LIKE 语义：不转义时搜 "%" 会命中全表，
+        // 两个接口对同一个关键词给出不同的 total，前端无法解释
+        String pattern = keyword == null || keyword.isBlank() ? null : escapeLike(keyword.trim());
         Page<UserSummaryRow> request = new Page<>(Math.max(page, 1), Math.min(Math.max(size, 1), 200));
-        IPage<UserSummaryRow> result = userMapper.selectSummaryPage(request, keyword);
+        IPage<UserSummaryRow> result = userMapper.selectSummaryPage(request, pattern);
         List<UserSummary> summaries = result.getRecords().stream()
                 .map(row -> new UserSummary(row.getId(), row.getUsername(), row.getAge(), row.getAddressCount()))
                 .toList();

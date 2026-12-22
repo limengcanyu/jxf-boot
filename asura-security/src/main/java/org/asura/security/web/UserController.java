@@ -33,9 +33,13 @@ public class UserController {
      * 自己可以看自己，ADMIN 可以看任何人。
      * <p>
      * {@code authentication.name} 来自令牌里的 sub，不是请求参数，无法伪造。
+     * <p>
+     * 比较走 {@code @accountAccess.isSelf} 而不是 {@code #username == authentication.name}：
+     * 库里的对比是大小写不敏感的，SpEL 的 {@code ==} 不是——实测 {@code GET /api/users/Alice}
+     * 拿 alice 自己的令牌会 403。
      */
     @GetMapping("/{username}")
-    @PreAuthorize("#username == authentication.name or hasRole('ADMIN')")
+    @PreAuthorize("@accountAccess.isSelf(#username, authentication.name) or hasRole('ADMIN')")
     public UserView get(@PathVariable String username) {
         return UserView.from(accountService.requireSnapshot(username));
     }

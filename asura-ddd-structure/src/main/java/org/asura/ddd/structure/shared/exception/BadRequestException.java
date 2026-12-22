@@ -6,4 +6,9 @@ public class BadRequestException extends DomainException {
     public BadRequestException(String message) {
         super(message);
     }
+
+    @Override
+    public String title() {
+        return "请求不合法";
+    }
 }

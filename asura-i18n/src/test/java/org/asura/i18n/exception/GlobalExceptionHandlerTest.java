@@ -9,12 +9,17 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.mock.http.MockHttpInputMessage;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.util.List;
 import java.util.Locale;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -96,16 +101,50 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("请求方法不支持 → 405，带上被拒的方法名")
+    @DisplayName("请求方法不支持 → 405，带上被拒的方法名，且文案跟着 Locale 走")
     void methodNotSupportedIs405() {
-        ResponseEntity<Result<?>> result = handler.handleMethodNotSupported(
+        ResponseEntity<Result<?>> en = handler.handleMethodNotSupported(
                 new HttpRequestMethodNotSupportedException("POST"));
 
-        assertThat(result.getStatusCode().value()).isEqualTo(405);
-        assertThat(result.getBody()).isNotNull();
-        assertThat(result.getBody().code()).isEqualTo(405);
-        assertThat(result.getBody().msg()).contains("请求方法不支持", "POST");
-        assertThat(result.getBody().data()).isNull();
+        assertThat(en.getStatusCode().value()).isEqualTo(405);
+        assertThat(en.getBody()).isNotNull();
+        assertThat(en.getBody().code()).isEqualTo(405);
+        // 原来是硬编码中文 "请求方法不支持：" + method，Accept-Language: en 也回中文
+        assertThat(en.getBody().msg()).isEqualTo("Method not allowed: POST");
+        assertThat(en.getBody().data()).isNull();
+
+        LocaleContextHolder.setLocale(Locale.of("zh", "CN"));
+        assertThat(handler.handleMethodNotSupported(new HttpRequestMethodNotSupportedException("POST"))
+                .getBody().msg()).isEqualTo("请求方法不支持：POST");
+    }
+
+    @Test
+    @DisplayName("路径不存在 → 404，不是 500 系统繁忙")
+    void noResourceIs404() {
+        ResponseEntity<Result<?>> en = handler.handleNoResource(
+                new NoResourceFoundException(HttpMethod.GET, "No static resource nope.", "nope"));
+
+        assertThat(en.getStatusCode().value()).isEqualTo(404);
+        assertThat(en.getBody()).isNotNull();
+        assertThat(en.getBody().code()).isEqualTo(404);
+        assertThat(en.getBody().msg()).isEqualTo("Path not found: /nope");
+
+        LocaleContextHolder.setLocale(Locale.of("zh", "CN"));
+        assertThat(handler.handleNoResource(
+                        new NoResourceFoundException(HttpMethod.GET, "No static resource nope.", "nope"))
+                .getBody().msg()).isEqualTo("路径不存在：/nope");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不支持 → 415，点名具体的 Content-Type")
+    void mediaTypeNotSupportedIs415() {
+        ResponseEntity<Result<?>> en = handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException(MediaType.TEXT_PLAIN, List.of(MediaType.APPLICATION_JSON)));
+
+        assertThat(en.getStatusCode().value()).isEqualTo(415);
+        assertThat(en.getBody()).isNotNull();
+        assertThat(en.getBody().code()).isEqualTo(415);
+        assertThat(en.getBody().msg()).contains("Unsupported media type", "text/plain");
     }
 
 }

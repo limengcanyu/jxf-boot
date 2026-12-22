@@ -166,9 +166,24 @@ public class DocumentServiceImpl implements DocumentService {
     public Document updateDocument(String id, Document document) {
         Document existing = documentMapper.selectById(id);
         if (existing != null) {
-            existing.setOriginalFilename(document.getOriginalFilename());
-            existing.setFileType(document.getFileType());
-            existing.setCategoryId(document.getCategoryId());
+            // 只改传了值的字段：原来无条件 set，PUT {"title":"x"} 会把 originalFilename/fileType
+            // 一起写成 null，前端看不到报错，列表里那两列就空了。title/author 原来干脆没被接收——
+            // 传了也返回 200，改的是旧值，属于"静默不生效"。
+            if (document.getOriginalFilename() != null) {
+                existing.setOriginalFilename(document.getOriginalFilename());
+            }
+            if (document.getFileType() != null) {
+                existing.setFileType(document.getFileType());
+            }
+            if (document.getTitle() != null) {
+                existing.setTitle(document.getTitle());
+            }
+            if (document.getAuthor() != null) {
+                existing.setAuthor(document.getAuthor());
+            }
+            if (document.getCategoryId() != null) {
+                existing.setCategoryId(document.getCategoryId());
+            }
             existing.setUpdatedAt(LocalDateTime.now());
             documentMapper.updateById(existing);
             logger.info("更新文档: {}", id);

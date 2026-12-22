@@ -140,17 +140,45 @@ class OrderControllerTest {
         body.put("orderId", "o-nan");
         body.put("amount", "NaN");
 
-        // "NaN" 能被 Double.parseDouble 解析，但它过不了任何金额比较
+        // "NaN" 能被 Double.parseDouble 解析，是合法 double 字面量，但既不能入 DECIMAL 列
+        // 也不能拿去扣款——现在连解析这一关都过不了
         ResponseEntity<Map<String, Object>> res = controller.createOrder(body);
 
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(res.getBody()).containsEntry("error", "amount 必须是非负的有限数字");
+        assertThat(res.getBody()).containsEntry("error", "amount 不是合法数字");
         verifyNoInteractions(orderService);
+    }
+
+    @Test
+    void amountAboveDecimalRangeIs400NotDatabaseError() {
+        Map<String, Object> body = new HashMap<>();
+        body.put("orderId", "o-huge");
+        body.put("amount", 1_000_000_000L);
+
+        // DECIMAL(10,2) 最大 99999999.99，超了 insert 会 Data truncation → 500；
+        // 这是输入错误，必须在入库前变成 400
+        ResponseEntity<Map<String, Object>> res = controller.createOrder(body);
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(res.getBody()).containsEntry("error",
+                "amount 超过可存储上限 99999999.99");
+        verifyNoInteractions(orderService);
+    }
+
+    @Test
+    void amountIsRoundedToCentsSoChargedAndStoredAgree() {
+        assertThat(OrderController.parseAmount("88.555")).isEqualByComparingTo("88.56");
+        assertThat(OrderController.parseAmount(0.1)).isEqualByComparingTo("0.10");
+        assertThat(OrderController.parseAmount(null).scale()).isEqualTo(2);
+        assertThat(OrderController.parseAmount("99999999.99")).isEqualByComparingTo("99999999.99");
     }
 
     @Test
     void existingOrderIs409AndWorkflowIsNotStarted() {
         when(orderService.getByOrderId("dup")).thenReturn(new OrderInfo());
+        // 409 的前提是"流程真的在跑"：向 Temporal 确认一次，describe 成功才回 409
+        when(workflowClient.newUntypedWorkflowStub("order-workflow-dup"))
+                .thenReturn(org.mockito.Mockito.mock(io.temporal.client.WorkflowStub.class));
 
         ResponseEntity<Map<String, Object>> res = controller.createOrder(Map.of("orderId", "dup", "amount", 10));
 
@@ -160,7 +188,67 @@ class OrderControllerTest {
                 .containsEntry("error", "订单已存在，未重复创建")
                 .containsEntry("workflowId", "order-workflow-dup");
         verify(orderService, never()).createOrder(anyString(), anyDouble());
-        verifyNoInteractions(workflowClient);
+        verify(workflowClient, never()).newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class));
+    }
+
+    @Test
+    void orderPersistedButWorkflowMissingIsRestartedInsteadOfStuckIn409() {
+        // 上一轮实测的现场：插库成功 → Temporal 不可用 → 接口 500，库里留 CREATED；
+        // 服务恢复后再下同一单，旧实现一律 409，这单永远没人处理
+        OrderInfo orphan = new OrderInfo();
+        orphan.setOrderId("stuck");
+        orphan.setAmount(50.0);
+        when(orderService.getByOrderId("stuck")).thenReturn(orphan);
+        io.temporal.client.WorkflowStub missing = org.mockito.Mockito.mock(io.temporal.client.WorkflowStub.class);
+        when(workflowClient.newUntypedWorkflowStub("order-workflow-stuck")).thenReturn(missing);
+        when(missing.describe()).thenThrow(workflowNotFound("order-workflow-stuck"));
+        OrderWorkflow stub = mock(OrderWorkflow.class);
+        when(workflowClient.newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class)))
+                .thenReturn(stub);
+
+        ResponseEntity<Map<String, Object>> res = controller.createOrder(Map.of("orderId", "stuck", "amount", 999));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(res.getBody()).containsEntry("resumed", true);
+        // 金额以库为准：重试时客户端可能带别的数字，不能改单
+        verify(stub).processOrder("stuck", 50.0);
+        verify(orderService, never()).createOrder(anyString(), anyDouble());
+    }
+
+    @Test
+    void concurrentInsertLoserResumesTheWinnerOrder() {
+        // 并发下单：输的一方查到"不存在"却插入失败，重新读到的 winner 也可能没有在跑的流程
+        OrderInfo winner = new OrderInfo();
+        winner.setOrderId("race2");
+        winner.setAmount(null);   // 历史数据 / 字段没填：补启动按 0.0 处理，不能 NPE
+        when(orderService.getByOrderId("race2")).thenReturn(null, winner);
+        doThrow(new DuplicateKeyException("Duplicate entry 'race2'")).when(orderService).createOrder("race2", 10.0);
+        io.temporal.client.WorkflowStub missing = org.mockito.Mockito.mock(io.temporal.client.WorkflowStub.class);
+        when(workflowClient.newUntypedWorkflowStub("order-workflow-race2")).thenReturn(missing);
+        when(missing.describe()).thenThrow(workflowNotFound("order-workflow-race2"));
+        OrderWorkflow stub = mock(OrderWorkflow.class);
+        when(workflowClient.newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class)))
+                .thenReturn(stub);
+
+        ResponseEntity<Map<String, Object>> res = controller.createOrder(Map.of("orderId", "race2", "amount", 10));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        verify(stub).processOrder("race2", 0.0);
+    }
+
+    @Test
+    void workflowStartFailureReturns503SoClientKnowsItCanRetry() {
+        OrderWorkflow stub = mock(OrderWorkflow.class);
+        when(workflowClient.newWorkflowStub(eq(OrderWorkflow.class), any(WorkflowOptions.class)))
+                .thenReturn(stub);
+        doThrow(new io.grpc.StatusRuntimeException(io.grpc.Status.UNAVAILABLE.withDescription("no server")))
+                .when(stub).processOrder("o-down", 10.0);
+
+        ResponseEntity<Map<String, Object>> res = controller.createOrder(Map.of("orderId", "o-down", "amount", 10));
+
+        // 记录已经落库，不能回 500 让调用方以为没建单；503 明说"稍后重试"
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(res.getBody()).containsEntry("workflowId", "order-workflow-o-down");
     }
 
     @Test
@@ -204,5 +292,12 @@ class OrderControllerTest {
 
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
         verify(service).createOrder("o-3", 0.0);
+    }
+
+    /** Temporal 的 describe 对不存在的 workflowId 抛的就是这个异常。 */
+    private static io.temporal.client.WorkflowNotFoundException workflowNotFound(String workflowId) {
+        return new io.temporal.client.WorkflowNotFoundException(
+                WorkflowExecution.newBuilder().setWorkflowId(workflowId).build(),
+                "workflow not found for ID: " + workflowId, null);
     }
 }

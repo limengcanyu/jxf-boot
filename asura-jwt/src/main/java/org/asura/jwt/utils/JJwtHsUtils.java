@@ -49,9 +49,12 @@ public class JJwtHsUtils {
     }
 
     /**
-     * @param ttl 有效期；{@code null} 表示不写 {@code exp}（永不过期，只该用在明确知道后果的场景）
+     * @param ttl 有效期，必须至少 1 秒；{@code null} 表示不写 {@code exp}（永不过期，只该用在明确知道后果的场景）
+     * @throws IllegalArgumentException {@code tokenEntity} 缺 {@code userId}，或 {@code ttl} 小于 1 秒
      */
     public static String creatJWS(TokenEntity tokenEntity, Duration ttl) {
+        tokenEntity.requireUserId();
+        TokenTtl.requireValid(ttl);
         Instant now = Instant.now();
         JwtBuilder builder = Jwts.builder()
                 .claim(TokenConst.TENANT_ID, tokenEntity.getTenantId())

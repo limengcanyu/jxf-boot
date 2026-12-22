@@ -52,7 +52,7 @@ docker run -d --name asura-ai-mysql -p 3306:3306 \
 
 ```bash
 mvn -B -pl asura-ai -am -DskipTests=true clean package
-java -jar asura-ai/target/asura-ai-1.4.0-SNAPSHOT.jar
+java -jar asura-ai/target/asura-ai-1.6.0-SNAPSHOT.jar
 ```
 
 默认连 `127.0.0.1:3306/asura_ai`（库不存在会自动建），账号 `root` / `PassW0rd321`。
@@ -72,7 +72,7 @@ curl localhost:8132/actuator/health   # {"groups":["liveness","readiness"],"stat
 ```bash
 SPRING_AI_MODEL_CHAT=deepseek \
 SPRING_AI_DEEPSEEK_API_KEY=sk-xxx \
-java -jar asura-ai/target/asura-ai-1.4.0-SNAPSHOT.jar
+java -jar asura-ai/target/asura-ai-1.6.0-SNAPSHOT.jar
 ```
 
 不接模型时问答接口照样可用，只是回答里带一段"未配置模型 + 检索到的片段"。
@@ -113,6 +113,22 @@ curl -s -H "Authorization: Bearer $TOKEN" -X POST localhost:8132/api/rag/ask \
 curl -s -X DELETE -H "Authorization: Bearer $TOKEN" localhost:8132/api/rag/conversation/c-1
 curl -s -X POST -H "Authorization: Bearer $TOKEN" localhost:8132/api/auth/logout
 ```
+
+错误响应统一是 `{error, status, details?}`（前端拦截器按 `status` 决定踢回登录页 / 弹文案 / 弹通用提示）：
+
+| 场景 | 状态码 | `error` 示例 |
+| --- | --- | --- |
+| 缺必填查询参数 | 400 | `缺少必要参数：page` |
+| 参数类型不对 | 400 | `参数 page 的值无法解析为 int：abc` |
+| 请求体坏 JSON / 空 body | 400 | `Unexpected character ('}' (code 125)): expected a value`（`at [Source: ...]` 已裁掉） |
+| 请求体校验失败 | 400 | `参数校验失败` + `details` 字段级提示 |
+| 上传不是 multipart / 缺文件部件 / 超限 | 400 | `上传请求必须是 multipart/form-data，且需要带文件部件` / `缺少文件部件：file` / `上传文件大小超过限制` |
+| 业务规则拒绝（`BusinessException`） | 400 | `用户名已存在`、`旧密码不正确`、`每页数量必须在 1..200 之间：size=99999` |
+| 未登录 / token 失效 | 401 | `请先登录` |
+| 路径不存在 | 404 | `资源不存在：/api/nope` |
+| 按 id 查不到文档/分类/用户 | 404 | `文档不存在：nope-123`（同样带 `status`，不再是空 body 的裸 404） |
+| 方法不对 | 405 | `请求方法不支持，该路径支持：[GET]` |
+| 服务端故障（NPE、库连不上、模型返回空） | 500 | `系统内部错误`（原始异常只进日志） |
 
 ## 5. 关键写法
 
@@ -203,33 +219,118 @@ Boot 4 默认禁止覆盖 → `BeanDefinitionOverrideException`，启动直接�
 `jwt.secret` 不足 32 字节时 HS256 会在解析时抛异常，而这个异常发生在"用户提问之后"，
 表现为登录莫名失败。加 `@PostConstruct validateSecret()`，启动即失败并报当前字节数。
 
+**⑭ 一个 `RuntimeException` 兜底把"服务故障"和"请求写错"搅在一起。**
+原来 `@ExceptionHandler(RuntimeException.class)` 一律回 400 + `e.getMessage()`：
+NPE、数据库连不上（实测 `Communications link failure ... 127.0.0.1:3312`）都变成 400，
+调用方以为是自己的请求有问题而重试，还把内部连接信息透给了前端。
+现在分三类：`BusinessException`（新增，业务规则拒绝）与 `IllegalArgumentException` → 400 原文案；
+其余 `RuntimeException` / `Exception` → 500 + `系统内部错误`。登录/注册的六处业务异常已从
+`RuntimeException` 迁到 `BusinessException`。
+
+**⑮ 缺参数、坏 JSON、404、405 全被那个兜底吞成 500。**
+`GET /api/nope`、`PUT /api/documents`、`?page=abc` 在改造前分别是 500/500/400（400 那条还把
+`Method parameter 'page': Failed to convert value of type 'java.lang.String'...` 整句英文吐给前端）。
+补四条出口后：404 带路径、405 带支持方法、类型错误只说"参数 page 的值无法解析为 int：abc"、
+坏 JSON 裁掉 Jackson 的 `at [Source: ...]`。同样要加 `@Order(HIGHEST_PRECEDENCE)`，
+否则 Boot 的 `ProblemDetailsExceptionHandler` 抢先。
+
+**⑯ `Content-Type` 发错也是 500。**
+`POST /api/auth/login` 带 `text/plain` 实测回的是 **500 `{"error":"系统内部错误","status":500}`**——
+`HttpMediaTypeNotSupportedException` 同样继承 `ServletException`，兜底的 `Exception` 将它收走。
+⑮ 补的 404/405 恰好漏了 415，而这正是移动端/第三方接入最常见的手误（少一个 `Content-Type`）。
+现在 415 会点名收到的类型与这条路径接受的类型；这条不看 token，登录接口本身就是 `permitAll`，
+所以是唯一能不注册、不登录就验证的出口。
+
+**⑰ 半修一半的"补列"。** §6 ③ 说 `title`/`author` 两列补上了，但 `DocumentMapper.xml` 的
+`BaseResultMap` 和四条 `SELECT` 里**都没有这两列**。结果是：`GET /api/documents`（走 XML 分页）
+和 `GET /api/documents/search`（走 XML 关键词分页）回来 `"title":null,"author":null`，
+而同一个库、同一条数据在 `GET /api/documents/all`（走 MyBatis-Plus `selectList`）和
+`POST /api/documents/search`（走 `LambdaQueryWrapper`）里标题作者都在。
+一个模块里同一条数据两种形状，前端只能当"这两个字段有时没有"处理。
+**判定标准：加列/加字段要说清"哪几条查询路径"，XML 的 `resultMap` 与 `SELECT` 列清单必须一起改；
+只改 `schema.sql` 等于没改。**
+
+**⑱ 控制器自己拼 `ResponseEntity.notFound()` 会绕过错误信封。**
+`GET /api/documents/{id}`、`/{id}/content`、`PUT /{id}`、`GET /api/categories/{id}`、
+`GET /api/admin/users/{id}` 原来都是 `notFound().build()`：状态码 404 对了，但**响应没有 body、
+也没有 `Content-Type`**，前端按 `{error,status}` 解析拿到空串，只能自己编"操作失败"。
+现在统一抛 `ResourceNotFoundException`，由 `GlobalExceptionHandler` 产出同形状的
+`{"error":"文档不存在：xxx","status":404}`。**判定标准：控制器里不许出现 `.build()` 造 4xx——
+只要绕过 advice，形状就一定和别处不一样。** 单测层面这也是个盲点：`status().isNotFound()` 断不出
+"body 是空的"，必须再断 `$.status` / `$.error`。
+
+**⑲ `PUT` 收整个实体，却只写其中三个字段。** `updateDocument` 原来只 set
+`originalFilename`/`fileType`/`categoryId`：传 `{"title":"新标题"}` 返回 200 但标题没变（静默不生效）；
+更糟的是无条件 set，`{"title":"x"}` 会把 `original_filename`、`file_type` **写成 null**，
+前端看不到任何报错，列表里那两列就空了。现在四个字段 + `categoryId` 都改成"传了才改"。
+**判定标准：PATCH 语义的接口，"没传"必须是"不改"，不能是"置空"；实体的可写字段要和接口承诺一致，
+收下来不用等于说谎。**
+
+**⑳ 注册接口用实体当入参：id 能被客户端指定，`"   "` 能注册，超长直接 500。**
+⑧ 只堵了 `role`，入口仍然是 `@RequestBody User`，于是另外三层还在：
+
+```
+POST {"id":"forged-id","username":"alice","password":"pw123456","email":"a@b.com"}
+  → 200，users.id = "forged-id"          # @TableId(ASSIGN_UUID) 只在 id 为空时生成
+POST {"username":"   ","password":"pw","email":"a@b.com"}         → 200，username 是三个空格
+POST {"username":"alice","password":"pw","email":"not-an-email"}  → 200
+POST {"username":"<120 个 z>",...}       → 500「系统内部错误」    # Data too long
+POST {"username":"  alice  ",...}        → 200，与 alice 是两个账号
+```
+
+改法是入口换成 DTO（`dto/RegisterRequest`）：只有 username / password / email 三个字段，
+`@NotBlank` + `@Size` + `@Email` 在反序列化之后、进控制器之前生效，用户名与邮箱在紧凑构造器里 trim
+（唯一键眼里 `" alice "` 与 `"alice"` 是两个值）。服务层再兜一层 trim + 列宽校验，
+因为内部调用不走 DTO。重复注册从 400 改成 409（请求合法、撞了已有资源），
+并发撞唯一索引时 `DuplicateKeyException` 也翻成 409 而不是 500。
+
+顺带修了 `details` 的文案漂移：`"   "` 同时违反 `@NotBlank` 与 `@Size(min=3)`，
+原来 `Map.put` 谁最后谁赢，用户可能收到"至少 3 个字符"这种对他没用的提示。
+现在 `preferRootCause` 定死"不能为空优先"。
+
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai -am test                          # 211 条单测，行/分支/方法 100%
-mvn -B -pl asura-ai -am -Pintegration verify           # 再加 8 条 IT（真 MySQL 容器）
+mvn -B -pl asura-ai -am test                          # 254 条单测，行/分支/方法 100%
+mvn -B -pl asura-ai -am -Pintegration verify           # 再加 17 条 IT（真 MySQL 容器）
 ```
 
-单测口径（1.3.0 第二轮）：**211 条 / 行 943 全中 / 分支 281 全中 / 方法 267 全中**。
+单测口径（1.4.0 第五轮 + 第七轮注册 DTO + 4.6.134 浮点截断）：**254 条 / 行 1029 全中 / 分支 341 全中 / 方法 290 全中**。
 起点是 166 条、行 875/875 但分支 214/235——第一轮把行刷满了，分支还留着 21 个没走。
 
-- `DocumentServiceImplTest`（26 条）、`AdminControllerTest`（9 条）：分页是真分页。
+- `DocumentServiceImplTest`（28 条）、`AdminControllerTest`（9 条）：分页是真分页。
   走 `selectByPage`/`countByCategory` 而不是「`selectList(null)` + 内存 subList」后，
   负数页、越界 size、`offset` 溢出、空白关键词都得单独钉住。
 - `DocumentProcessingServiceImplTest`（24 条）：切块 + 落表 + 写向量三件事同一份 id；
   事务回滚要删向量、提交不能删。
 - `CategoryServiceImplTest`（17 条）：父子环校验的每一半——挂自己、挂后代、空串当没填、
   祖先链本来就成环时靠 `visited` 兜住。
-- `AuthServiceImplTest`（16 条）：注册强制 USER、改密时用户已被删、登出黑名单带过期时间。
+- `AuthServiceImplTest`（22 条）：注册强制 USER、改密时用户已被删、登出黑名单带过期时间；
+  第七轮补：用户名/邮箱 trim 后再查重、全空白用户名被拦、超列宽在入库前拒、
+  `DuplicateKeyException → 409`、重复按 409 抛、密码不 trim。
+- `RegisterRequestTest`（8 条）：DTO 自身的契约——trim 发生在校验之前（`"  ab  "` 落库只有 2 个字符）、
+  全空白/坏邮箱/短密码/超长各自拦得住、`toUser()` 只带三个字段。
 - `RAGServiceImplTest`（14 条）：问空问题抛 `IllegalArgumentException`（不再被吞成 200 + "查询失败"）、
   异常无 message 时退回类名。
 - `KeywordVectorStoreTest`（11 条）、`JwtAuthenticationFilterTest`（11 条）、
-  `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（5 条）、
+  `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（22 条，
+  含 `details` 同字段多 violation 的取舍规则）、
   `MybatisPlusConfigTest`（1 条，断言拦截器链里有分页插件且方言是 MySQL）。
-- IT（`mapper/DocumentMapperIT` 5 条 + `service/impl/PagingIT` 3 条）：`AbstractMySQLIntegrationTest`
-  起 Testcontainers MySQL。`PagingIT` 是专门用来证明"分页插件真的装上了"的——
+- IT（`mapper/DocumentMapperIT` 6 条 + `service/impl/PagingIT` 3 条 + `HttpErrorShapeIT` 8 条）：
+  `AbstractMySQLIntegrationTest` 起 Testcontainers MySQL。`PagingIT` 是专门用来证明"分页插件真的装上了"的——
   `Page.total` 不再是 0、`records` 被 LIMIT 住。**没有 IT 的话，插件漏装这类问题单测永远发现不了**：
   假分页不报错，只是把整表塞进内存。
+- `HttpErrorShapeIT`（8 条，完整上下文 + MockMvc，过滤链也在）：415 / 405 / 404 / 401 四条出口一起钉住，
+  第七轮加：带空格用户名撞唯一键是 409、请求体里的 `id`/`role` 落不了库、超长与坏邮箱是 400 + `details`，
+  外加"按 id 查不到文档"的 404 也必须带 `{error,status}`（改前是空 body 的裸 404，状态码对、形状错）。
+  为什么要这一层：`GlobalExceptionHandlerTest` 是直接 `new` 处理器调方法，它证明不了"框架抛的异常会不会
+  被这个处理器接住"——兜底 `Exception` 接走的 415 在单测里看起来"没毛病"。
+  两个写法坑：①**`@WithMockUser` 在这条链路上不管用**，`SecurityConfig` 显式挂了
+  `SecurityContextRepository`，`SecurityContextHolderFilter` 会用仓库里的空上下文覆盖测试塞进去的认证对象，
+  结果是 401 而不是 404；要 404 就得真注册 + 真登录拿 token（`registerAndLogin()`）。
+  ②**上下文起来后连不上库**时先看宿主余量：这台机器上还跑着别的项目的构建与容器时，
+  `mysql:8.4` 偶发在 `Container started` 之后立刻退出，报 `Communications link failure`，
+  重跑一遍就好——不是代码问题，别去改数据源配置。
 
 三个新增的写测试坑：
 - `support` 是禁包。给分页参数建 `org.asura.ai.support.PageParams` 会被根 pom 的

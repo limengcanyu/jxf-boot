@@ -6,6 +6,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -35,10 +38,10 @@ class SignalQueryControllerTest {
     @Test
     @DisplayName("确认退款：信号名与布尔值都要对上")
     void confirmRefundSignalsTrue() {
-        String result = controller.confirmRefund("wf-1", Map.of("confirm", true));
+        ResponseEntity<String> result = controller.confirmRefund("wf-1", Map.of("confirm", true));
 
         verify(stub).signal("confirmRefund", true);
-        assertThat(result).isEqualTo("已发送 confirmRefund=true");
+        assertThat(result.getBody()).isEqualTo("已发送 confirmRefund=true");
     }
 
     @Test
@@ -52,10 +55,42 @@ class SignalQueryControllerTest {
     @Test
     @DisplayName("风控审批：信号名与布尔值都要对上")
     void approveRiskSignals() {
-        String result = controller.approveRisk("wf-1", Map.of("approve", true));
+        ResponseEntity<String> result = controller.approveRisk("wf-1", Map.of("approve", true));
 
         verify(stub).signal("approveRisk", true);
-        assertThat(result).isEqualTo("已发送 approveRisk=true");
+        assertThat(result.getBody()).isEqualTo("已发送 approveRisk=true");
+    }
+
+    @Test
+    @DisplayName("给不存在的工作流发退款信号同样 404")
+    void unknownWorkflowRefundSignalIs404() {
+        org.mockito.Mockito.doThrow(workflowNotFound("wf-1")).when(stub).signal("confirmRefund", true);
+
+        ResponseEntity<String> res = controller.confirmRefund("wf-1", Map.of("confirm", true));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    @DisplayName("查询不存在的工作流返回 404，不是 500")
+    void unknownWorkflowQueryIs404() {
+        when(stub.query("status", String.class)).thenThrow(workflowNotFound("wf-1"));
+
+        ResponseEntity<String> res = controller.getStatus("wf-1");
+
+        // 旧实现把 SDK 的 WorkflowNotFoundException 直接漏给 Spring → 500，
+        // 运维会误以为服务挂了；实际只是 workflowId 打错
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    @DisplayName("给不存在的工作流发信号返回 404")
+    void unknownWorkflowSignalIs404() {
+        org.mockito.Mockito.doThrow(workflowNotFound("wf-1")).when(stub).signal("approveRisk", true);
+
+        ResponseEntity<String> res = controller.approveRisk("wf-1", Map.of("approve", true));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @Test
@@ -63,7 +98,13 @@ class SignalQueryControllerTest {
     void statusQueryReturnsWorkflowValue() {
         when(stub.query("status", String.class)).thenReturn("PAID");
 
-        assertThat(controller.getStatus("wf-1")).isEqualTo("PAID");
+        assertThat(controller.getStatus("wf-1").getBody()).isEqualTo("PAID");
         verify(stub).query(eq("status"), eq(String.class));
+    }
+
+    private static io.temporal.client.WorkflowNotFoundException workflowNotFound(String workflowId) {
+        return new io.temporal.client.WorkflowNotFoundException(
+                io.temporal.api.common.v1.WorkflowExecution.newBuilder().setWorkflowId(workflowId).build(),
+                "workflow not found for ID: " + workflowId, null);
     }
 }

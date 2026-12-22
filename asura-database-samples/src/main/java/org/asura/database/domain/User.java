@@ -12,6 +12,9 @@ public record User(Long id, String name, Integer age, String email) {
         if (name == null || name.isBlank()) {
             throw new IllegalArgumentException("姓名不能为空");
         }
+        if (name.length() > 30) {
+            throw new IllegalArgumentException("姓名最长 30 个字符");
+        }
         if (age == null || age < 0 || age > 150) {
             throw new IllegalArgumentException("年龄必须在 0 ~ 150 之间");
         }

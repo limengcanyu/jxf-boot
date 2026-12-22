@@ -74,7 +74,18 @@ public class ParcelController {
     @PostMapping("/parcels/{waybillNo}/reminders")
     public ResponseEntity<PublishResultResponse> scheduleReminder(@PathVariable String waybillNo,
                                                                   @Valid @RequestBody TraceRecordRequest request) {
-        PublishReceipt receipt = publisher.publishReminder(request.toTrace(waybillNo));
+        ParcelTrace trace = request.toTrace(waybillNo);
+        // 提醒是"没动静了才要提醒"，已签收的运单再提醒没有意义，还会把告警收件箱搅浑
+        if (trace.isTerminal()) {
+            throw new TraceRejectedException("提醒不能携带终态轨迹，实际 " + trace.status());
+        }
+        boolean delivered = projection.find(waybillNo)
+                .map(timeline -> timeline.latestStatus().isTerminal())
+                .orElse(false);
+        if (delivered) {
+            throw new TraceRejectedException("运单已签收，不需要滞留提醒：" + waybillNo);
+        }
+        PublishReceipt receipt = publisher.publishReminder(trace);
         return ResponseEntity.accepted().body(PublishResultResponse.of(receipt, MessageTags.REMINDER));
     }
 
@@ -104,6 +115,7 @@ public class ParcelController {
                 projection.acceptedCount(),
                 projection.skippedDuplicateCount(),
                 projection.skippedOutOfOrderCount(),
+                projection.rejectedAfterTerminalCount(),
                 inbox.count(AlertKind.ALERT),
                 inbox.count(AlertKind.REMINDER),
                 publisher.publishedCount());

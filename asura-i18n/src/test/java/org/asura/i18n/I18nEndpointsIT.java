@@ -71,15 +71,38 @@ class I18nEndpointsIT {
     }
 
     @Test
-    @DisplayName("业务异常的提示也跟随语言")
+    @DisplayName("业务异常的提示跟随语言，且状态码取自错误枚举（参数错是 400，不是 500）")
     void exceptionMessageIsLocalized() {
         ResponseEntity<String> zh = get("/enum-exception?lang=zh-CN", null);
-        assertThat(zh.getStatusCode().value()).isEqualTo(500);
-        assertThat(body(zh)).contains("\"code\":500", "参数格式错误");
+        assertThat(zh.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(zh)).contains("\"code\":400", "参数格式错误");
 
         ResponseEntity<String> en = get("/enum-exception?lang=en", null);
-        assertThat(en.getStatusCode().value()).isEqualTo(500);
-        assertThat(body(en)).contains("Parameter format error");
+        assertThat(en.getStatusCode().value()).isEqualTo(400);
+        assertThat(body(en)).contains("\"code\":400", "Parameter format error");
+    }
+
+    @Test
+    @DisplayName("路径不存在是 404，文案跟着语言走，不是 500 系统繁忙")
+    void unknownPathIsNotFound() {
+        ResponseEntity<String> en = get("/no-such-path", null);
+        assertThat(en.getStatusCode().value()).isEqualTo(404);
+        assertThat(body(en)).contains("\"code\":404", "Path not found: /no-such-path");
+
+        ResponseEntity<String> zh = get("/no-such-path", "zh-CN");
+        assertThat(zh.getStatusCode().value()).isEqualTo(404);
+        assertThat(body(zh)).contains("路径不存在：/no-such-path");
+    }
+
+    @Test
+    @DisplayName("方法不支持是 405，且英文请求回英文（原来硬编码中文）")
+    void methodNotAllowedIsLocalized() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.ACCEPT_LANGUAGE, "en");
+        ResponseEntity<String> en = rest.exchange("/enum-desc", HttpMethod.DELETE, new HttpEntity<>(headers), String.class);
+
+        assertThat(en.getStatusCode().value()).isEqualTo(405);
+        assertThat(body(en)).contains("\"code\":405", "Method not allowed: DELETE");
     }
 
     @Test

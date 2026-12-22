@@ -283,4 +283,32 @@ class UserServiceImplTest {
     private List<Integer> statuses(String sortBy, String sortDir) {
         return service.listUsers(1, 10, sortBy, sortDir).data().stream().map(UserResponse::status).toList();
     }
+
+    @Test
+    @DisplayName("邮箱唯一性大小写不敏感：Alice@Example.com 与 alice@example.com 是同一个邮箱")
+    void emailUniquenessIgnoresCase() {
+        create("frank", "Alice@Example.com");
+
+        assertThatThrownBy(() -> create("frank2", "alice@example.com"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("邮箱已被注册");
+
+        // 更新路径同样按大小写不敏感查重；但把自己原邮箱改成不同大小写不算占用
+        UserResponse created = create("grace", "grace@example.com");
+        assertThat(service.updateUser(created.id(),
+                UserUpdateRequest.builder().email("GRACE@example.com").build()).email())
+                .isEqualTo("GRACE@example.com");
+        assertThatThrownBy(() -> service.updateUser(created.id(),
+                UserUpdateRequest.builder().email("ALICE@EXAMPLE.COM").build()))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("邮箱已被注册");
+    }
+
+    @Test
+    @DisplayName("用户名仍然大小写敏感：alice 与 Alice 是两个账号")
+    void usernameUniquenessKeepsCaseSensitivity() {
+        create("alice", "cs1@example.com");
+
+        assertThat(create("Alice", "cs2@example.com").username()).isEqualTo("Alice");
+    }
 }

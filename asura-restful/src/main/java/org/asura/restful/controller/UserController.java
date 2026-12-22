@@ -57,7 +57,7 @@ public class UserController {
             @Parameter(description = "页码") @RequestParam(defaultValue = "1") @Min(1) Integer page,
             @Parameter(description = "每页大小") @RequestParam(defaultValue = "10") @Min(1) @Max(100) Integer size,
             @Parameter(description = "排序字段") @RequestParam(required = false) String sortBy,
-            @Parameter(description = "排序方向") @RequestParam(defaultValue = "desc") @Pattern(regexp = "^(asc|desc)$") String sortDir) {
+            @Parameter(description = "排序方向") @RequestParam(defaultValue = "desc") @Pattern(regexp = "^(?i:asc|desc)$", message = "排序方向只能是 asc 或 desc") String sortDir) {
         log.info("收到查询用户列表请求: page={}, size={}", page, size);
         PageResponse<UserResponse> response = userService.listUsers(page, size, sortBy, sortDir);
         return ResponseEntity.ok(ApiResponse.success(response));

@@ -66,7 +66,8 @@ class OrderTest {
     void paidOrderCannotBeCancelled() {
         Order paid = new Order(1L, 1L, "SO-5", BigDecimal.TEN, OrderStatus.PAID, null);
 
-        assertThatThrownBy(paid::cancel).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(paid::cancel).isInstanceOf(org.asura.shardingsphere.exception.ConflictException.class)
+                .hasMessageContaining("已支付订单不能取消");
         assertThat(OrderStatus.PAID.isFinal()).isFalse();
     }
 
@@ -90,5 +91,14 @@ class OrderTest {
                 java.time.LocalDateTime.of(2026, 1, 1, 0, 0));
         assertThat(cancelled.isCancelled()).isTrue();
         assertThat(cancelled.withId(2L).id()).isEqualTo(2L);
+    }
+
+    /** 金额上限与列定义 {@code DECIMAL(12,2)} 对齐，领域对象自己也要挡。 */
+    @Test
+    void rejectsAmountBeyondTheDecimalColumn() {
+        assertThatThrownBy(() -> new Order(null, 1L, "SO-9", new BigDecimal("10000000000.00"),
+                OrderStatus.CREATED, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("10 位整数");
     }
 }

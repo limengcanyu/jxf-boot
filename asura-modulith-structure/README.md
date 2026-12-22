@@ -45,7 +45,7 @@ order  ──事件──▶  shared.event  ◀──事件──  inventory
 
 ```bash
 mvn -pl asura-modulith-structure -am -DskipTests=true package
-java -jar asura-modulith-structure/target/asura-modulith-structure-1.4.0-SNAPSHOT.jar
+java -jar asura-modulith-structure/target/asura-modulith-structure-1.6.0-SNAPSHOT.jar
 ```
 
 启动后连本地 MySQL 自动建三张业务表（`db/schema.sql`）并插入种子数据（`db/data.sql`，幂等）：用户 `alice`（id=1）、商品 1「机械键盘」库存 5、商品 2「已售罄的显示器」库存 0。
@@ -60,6 +60,7 @@ java -jar asura-modulith-structure/target/asura-modulith-structure-1.4.0-SNAPSHO
 curl -s -X POST localhost:8105/api/users -H 'Content-Type: application/json' \
   -d '{"username":"bob","displayName":"Bob"}'
 # 201 {"id":2,"username":"bob","displayName":"Bob"}
+# 响应头带 Location: /api/users/2
 
 curl -s localhost:8105/api/users/1
 # 200 {"id":1,"username":"alice","displayName":"Alice"}
@@ -76,6 +77,7 @@ curl -s -X POST localhost:8105/api/orders -H 'Content-Type: application/json' \
 ```
 
 返回 **202 而不是 201**：此刻库存还没扣，订单随时可能被拒。201 会让调用方误以为"已成功下单"。
+202 同样带 `Location: /api/orders/{id}`，调用方不必从响应体里再抠一次 id。
 
 等事件跑完再查：
 
@@ -116,6 +118,17 @@ curl -s localhost:8105/api/orders/3
 | 用户名重复 | 409 | 用户名已存在 |
 | `quantity` 为 0 / 字段缺失 | 400 | 参数校验失败（`errors` 给出字段级原因） |
 | JSON 语法错 | 400 | 请求体格式错误 |
+| 未知路径 | 404 | 资源不存在（`detail` 回显路径） |
+| 方法不支持（如 `DELETE /api/users/1`） | 405 | 请求方法不支持 |
+| `Content-Type` 不支持 | 415 | Content-Type 不支持 |
+| `Accept` 只接受 `text/plain` | 406 | 无法满足 Accept |
+| 路径参数不是数字（`/api/users/abc`） | 400 | 请求参数不合法（`detail` 给出参数名与原值） |
+
+后五行走的是框架自己抛的异常（`NoResourceFoundException`、`HttpRequestMethodNotSupportedException`、
+`HttpMediaTypeNotSupportedException`、`HttpMediaTypeNotAcceptableException`、
+`MethodArgumentTypeMismatchException`），由 `handleExceptionInternal` 统一翻译成中文；
+不覆写的话它们会原样吐出 `No static resource api/nope.` 这类英文，前端只能拿状态码猜。
+406 必须显式写 `Content-Type: application/problem+json`，否则 Spring 认为"客户端不接受任何表示"而回空体。
 
 没有 `@ExceptionHandler(Exception.class)` 兜底：它会把 404 变成 500，还会把内部异常原文回传给调用方。
 
@@ -185,7 +198,7 @@ order.OrderSettlementListener
 ## 7. 测试
 
 ```bash
-# 单元 63 条（不连库、不启完整上下文），行覆盖 216/216 = 100%、分支 32/32 = 100%、方法 78/78
+# 单元 76 条（不连库、不启完整上下文），行覆盖 248/248 = 100%、分支 56/56 = 100%、方法 81/81
 mvn -B -pl asura-modulith-structure -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成 15 条（Testcontainers 起真实 MySQL 8.4），IT 归 failsafe，必须在 integration profile 下 verify
@@ -199,7 +212,7 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 - 单元 `OrderRepositoryTest` / `UserRepositoryTest` / `InventoryRepositoryTest`：钉 SQL 的参数绑定、主键回填、列映射顺序，以及"计数为 null 不能当 1"这类异常数据下的坑。
 - 单元 `StockReservationListenerTest`（3）：扣减成功回"已锁定"、不足回"未锁定 + 原因"、商品不存在同样回"未锁定"（订单才能收口成 REJECTED，而不是挂在 PENDING）。
 - 单元 `OrderSettlementListenerTest`（6）：确认与拒绝两条路径互不串台、重复投递影响 0 行静默忽略、拒绝原因照抄库存模块给的 cause、cause 为 `null`/空白时回落成"库存不足"。
-- 单元 `ModulithWebApiTest`（8）：201/404/409、字段校验 400 带 `errors`、坏 JSON 400 有专门文案、路径参数非数字 400、方法不支持 405、未知路径 404——都不是 500。
+- 单元 `ModulithWebApiTest`（12）：201 带 `Location`、404/409、字段校验 400 带 `errors`、坏 JSON 400 有专门文案、路径参数非数字 400、方法不支持 405、未知路径 404、`Content-Type` 不支持 415——都不是 500，且文案是中文。
 - 集成 `OrderFlowIT`（4）：202 → CONFIRMED、库存真的减 2、注册表清空；下单人不存在 404 且不留订单；`quantity=0` 400；商品不存在 → REJECTED 且原因写"商品不存在"、注册表里零 `FAILED` 行。
 - 集成 `OrderRejectedIT`（2）：库存 0 被拒绝且给出可读原因；超量下单不把库存扣成负数。
 - 集成 `InventoryRepositoryIT`（4）/ `UserRepositoryIT`（5）：仓储 SQL 在真库上的行为——`stock >= :quantity`

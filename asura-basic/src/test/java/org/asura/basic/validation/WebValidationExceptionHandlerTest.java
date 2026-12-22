@@ -22,7 +22,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
- * 统一出口的六条分支：四种 400 + 404 + 500 兜底。
+ * 统一出口的分支：四种 400 + 404 + 405 + 415 + 500 兜底。
  *
  * <p>每一条都对应一种真实请求：字段校验失败、查询参数绑定失败、方法参数约束、
  * body 不是 JSON、路径不存在、以及"剩下的都没接住"。状态码错一位，调用方就会走错重试路径。</p>
@@ -90,6 +90,45 @@ class WebValidationExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("小数给整数字段：400 点名 age 与收到的值，不说“JSON 格式不正确”")
+    void fractionalValueIsNamed() {
+        // getMostSpecificCause() 取到的是最内层的 IllegalArgumentException，
+        // 字段名在引用链 (through reference chain: ...["age"]) 里
+        HttpMessageNotReadableException exception = new HttpMessageNotReadableException("JSON parse error",
+                new IllegalArgumentException("Cannot coerce Floating-point value (-0.5) to `int` value"
+                        + " (through reference chain: org.asura.basic.validation.Person[\"age\"])"),
+                new MockHttpInputMessage(new byte[0]));
+
+        ResponseEntity<ApiResult<Void>> response = handler.handleNotReadable(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().msg()).isEqualTo("字段 age 只能是整数，收到小数 -0.5");
+        // 关键：不能再落到"请求体格式不正确，需要合法的 JSON"，JSON 本身没毛病
+        assertThat(response.getBody().msg()).doesNotContain("JSON");
+    }
+
+    @Test
+    @DisplayName("小数给整数字段但拿不到引用链：字段名说“该字段”，不编一个")
+    void fractionalValueWithoutReferenceChain() {
+        HttpMessageNotReadableException exception = new HttpMessageNotReadableException("JSON parse error",
+                new IllegalArgumentException("Cannot coerce Floating-point value (1.5) to `int` value"),
+                new MockHttpInputMessage(new byte[0]));
+
+        assertThat(handler.handleNotReadable(exception).getBody().msg())
+                .isEqualTo("字段 该字段 只能是整数，收到小数 1.5");
+    }
+
+    @Test
+    @DisplayName("异常没有 message：回通用文案，不 NPE")
+    void notReadableWithoutMessage() {
+        HttpMessageNotReadableException exception = new HttpMessageNotReadableException(
+                null, new MockHttpInputMessage(new byte[0]));
+
+        assertThat(handler.handleNotReadable(exception).getBody().msg())
+                .isEqualTo("请求体格式不正确，需要合法的 JSON");
+    }
+
+    @Test
     @DisplayName("缺少必填参数 → 400 并点名缺哪个，而不是兜底 500")
     void missingParameter() {
         var exception = new org.springframework.web.bind.MissingServletRequestParameterException("tenantId", "String");
@@ -114,15 +153,42 @@ class WebValidationExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("方法不支持 → 405，不是 500")
+    void methodNotSupported() {
+        ResponseEntity<ApiResult<Void>> response = handler.handleMethodNotSupported(
+                new org.springframework.web.HttpRequestMethodNotSupportedException("GET"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(response.getBody().code()).isEqualTo(405);
+        assertThat(response.getBody().msg()).contains("GET");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不支持 → 415，不是 500")
+    void mediaTypeNotSupported() {
+        ResponseEntity<ApiResult<Void>> response = handler.handleMediaTypeNotSupported(
+                // 单 String 构造器传的是 message，getContentType() 仍是 null；
+                // 要有类型必须用 (MediaType, List<MediaType>) 这个重载
+                new org.springframework.web.HttpMediaTypeNotSupportedException(
+                        org.springframework.http.MediaType.TEXT_PLAIN, java.util.List.of()));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(response.getBody().code()).isEqualTo(415);
+        assertThat(response.getBody().msg()).contains("text/plain");
+    }
+
+    @Test
     @DisplayName("路径不存在 → 404，并带上请求路径（不是兜底 500）")
     void notFound() {
-        NoResourceFoundException exception = new NoResourceFoundException(HttpMethod.GET, "api/nope", "No static resource api/nope.");
+        NoResourceFoundException exception = // 构造器是 (HttpMethod, message, resourcePath)：第三个参数才是路径，且不带前导斜杠
+                new NoResourceFoundException(HttpMethod.GET, "No static resource api/nope.", "api/nope");
 
         ResponseEntity<ApiResult<Void>> response = handler.handleNotFound(exception);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(response.getBody().code()).isEqualTo(404);
-        assertThat(response.getBody().msg()).contains("api/nope");
+        // getResourcePath() 不带前导斜杠，handler 补一个，msg 才是可点击的完整路径
+        assertThat(response.getBody().msg()).isEqualTo("接口不存在：/api/nope");
     }
 
     @Test

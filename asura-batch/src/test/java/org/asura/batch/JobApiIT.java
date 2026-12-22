@@ -74,6 +74,67 @@ class JobApiIT extends AbstractMySQLIntegrationTest {
 
         assertThat(response.status()).isEqualTo(409);
         assertThat(response.isProblemJson()).isTrue();
+        assertThat(response.text("title")).isEqualTo("请求冲突");
+        // reason 由我们自己写：既带 runId 又告诉调用方下一步；框架原话和 Batch 参数对象的 toString 不许漏出去
+        assertThat(response.text("detail"))
+                .contains("api-dup")
+                .contains("换一个 runId")
+                .doesNotContain("identifying parameters")
+                .doesNotContain("JobParameter{");
+    }
+
+    @Test
+    void unknownPathIsChineseNotFound() {
+        HttpApi.Response response = api.get("/api/nope");
+
+        assertThat(response.status()).isEqualTo(404);
+        assertThat(response.text("title")).isEqualTo("资源不存在");
+        assertThat(response.text("detail")).isEqualTo("资源不存在：/api/nope");
+    }
+
+    @Test
+    void wrongMethodIsChinese() {
+        HttpApi.Response response = api.delete("/api/jobs");
+
+        assertThat(response.status()).isEqualTo(405);
+        assertThat(response.text("title")).isEqualTo("请求方法不支持");
+        assertThat(response.text("detail")).contains("DELETE");
+    }
+
+    @Test
+    void unsupportedContentTypeIsChinese() {
+        HttpApi.Response response = api.post("/api/jobs/importPersonJob/launch", "x", "text/plain");
+
+        assertThat(response.status()).isEqualTo(415);
+        assertThat(response.text("title")).isEqualTo("Content-Type 不支持");
+        assertThat(response.text("detail")).contains("text/plain");
+    }
+
+    @Test
+    void unsupportedAcceptIsChinese() {
+        HttpApi.Response response = api.get("/api/jobs", "application/xml");
+
+        assertThat(response.status()).isEqualTo(406);
+        assertThat(response.text("title")).isEqualTo("无法满足 Accept");
+        assertThat(response.text("detail")).contains("application/json");
+    }
+
+    @Test
+    void nonNumericExecutionIdIsChinese() {
+        HttpApi.Response response = api.get("/api/jobs/executions/abc");
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(response.text("title")).isEqualTo("请求参数不合法");
+        assertThat(response.text("detail")).isEqualTo("参数 executionId 的值 [abc] 类型不合法");
+    }
+
+    @Test
+    void malformedJsonIsChinese() {
+        HttpApi.Response response = api.post("/api/jobs/importPersonJob/launch", "{bad");
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(response.text("title")).isEqualTo("请求体格式错误");
+        assertThat(response.text("detail")).contains("请求体无法解析");
     }
 
     @Test

@@ -9,17 +9,34 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.mock.http.MockHttpInputMessage;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.validation.BeanPropertyBindingResult;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.context.request.ServletWebRequest;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * 错误响应直接决定前端怎么提示，所以逐条验 problem 里的 title 与自定义字段。
@@ -74,7 +91,7 @@ class ApiExceptionHandlerTest {
                 binding);
 
         var response = handler.handleMethodArgumentNotValid(ex, new HttpHeaders(), HttpStatus.BAD_REQUEST,
-                new ServletWebRequest(new org.springframework.mock.web.MockHttpServletRequest()));
+                new ServletWebRequest(new MockHttpServletRequest()));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         ProblemDetail problem = (ProblemDetail) response.getBody();
@@ -91,10 +108,151 @@ class ApiExceptionHandlerTest {
         var response = handler.handleHttpMessageNotReadable(
                 new HttpMessageNotReadableException("bad", new MockHttpInputMessage("{oops".getBytes())),
                 new HttpHeaders(), HttpStatus.BAD_REQUEST,
-                new ServletWebRequest(new org.springframework.mock.web.MockHttpServletRequest()));
+                new ServletWebRequest(new MockHttpServletRequest()));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(((ProblemDetail) response.getBody()).getTitle()).isEqualTo("请求体格式错误");
+        ProblemDetail problem = (ProblemDetail) response.getBody();
+        assertThat(problem.getTitle()).isEqualTo("请求体格式错误");
+        assertThat(problem.getDetail()).isEqualTo("请求体无法解析，请检查 JSON 格式与字段类型");
+        assertThat(problem.getProperties()).isNullOrEmpty();
+    }
+
+    @Test
+    @DisplayName("字段类型不匹配：detail 与 field 都指出是 quantity，不让人猜")
+    void typeMismatchPointsToField() {
+        var mapper = JsonMapper.builder().build();
+        Throwable cause = catchJackson(() -> mapper.readValue(
+                "{\"skuId\":\"SKU-1\",\"quantity\":\"abc\"}", PlaceOrderRequest.class));
+
+        ProblemDetail problem = bodyOf(handler.handleHttpMessageNotReadable(
+                new HttpMessageNotReadableException("bad", cause, new MockHttpInputMessage(new byte[0])),
+                new HttpHeaders(), HttpStatus.BAD_REQUEST, new ServletWebRequest(new MockHttpServletRequest())));
+
+        assertThat(problem.getTitle()).isEqualTo("请求体格式错误");
+        assertThat(problem.getDetail()).contains("quantity");
+        assertThat(problem.getProperties()).containsEntry("field", "quantity");
+    }
+
+    @Test
+    @DisplayName("未知字段：直接点名 isVip，避免 VIP 用户被静默按原价成单")
+    void unknownFieldIsNamed() {
+        var mapper = JsonMapper.builder()
+                .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .build();
+        Throwable cause = catchJackson(() -> mapper.readValue(
+                "{\"skuId\":\"SKU-1\",\"quantity\":1,\"isVip\":true}", PlaceOrderRequest.class));
+
+        ProblemDetail problem = bodyOf(handler.handleHttpMessageNotReadable(
+                new HttpMessageNotReadableException("bad", cause, new MockHttpInputMessage(new byte[0])),
+                new HttpHeaders(), HttpStatus.BAD_REQUEST, new ServletWebRequest(new MockHttpServletRequest())));
+
+        assertThat(problem.getDetail()).contains("未知字段").contains("isVip");
+    }
+
+    @Test
+    @DisplayName("404：标题中文、detail 给出请求的路径")
+    void notFoundIsChinese() {
+        var response = internal(new NoResourceFoundException(HttpMethod.GET, "/api/nope", "api/nope"),
+                HttpStatus.NOT_FOUND);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(bodyOf(response).getTitle()).isEqualTo("接口不存在");
+        assertThat(bodyOf(response).getDetail()).isEqualTo("接口不存在：/api/nope");
+    }
+
+    @Test
+    @DisplayName("405：标题中文、detail 说清不支持哪个方法、可用哪些方法，并保留 Allow 头")
+    void methodNotSupportedIsChinese() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setAllow(Set.of(HttpMethod.POST));
+        var response = handler.handleExceptionInternal(
+                new HttpRequestMethodNotSupportedException("GET", List.of("POST")), null, headers,
+                HttpStatus.METHOD_NOT_ALLOWED, new ServletWebRequest(new MockHttpServletRequest()));
+
+        assertThat(bodyOf(response).getTitle()).isEqualTo("请求方法不支持");
+        assertThat(bodyOf(response).getDetail()).contains("GET").contains("POST");
+        assertThat(response.getHeaders().getAllow()).contains(HttpMethod.POST);
+
+        // 框架没带可用方法集合时不能拼出 "null"，要明确写「无」
+        var bare = internal(new HttpRequestMethodNotSupportedException("GET"), HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(bodyOf(bare).getDetail()).isEqualTo("该接口不支持 GET 方法，可用方法：无");
+    }
+
+    @Test
+    @DisplayName("嵌套数组里的字段：路径拼成 items[0].qty，前端能直接定位")
+    void fieldPathHandlesNestedArray() {
+        var mapper = JsonMapper.builder().build();
+        Throwable cause = catchJackson(() -> mapper.readValue(
+                "{\"items\":[{\"qty\":\"x\"}]}", Basket.class));
+        assertThat(ApiExceptionHandler.fieldPathOf(cause)).isEqualTo("items[0].qty");
+        assertThat(ApiExceptionHandler.readableDetail(cause, ApiExceptionHandler.fieldPathOf(cause)))
+                .isEqualTo("请求体无法解析：字段 items[0].qty 的类型不匹配或格式有误");
+    }
+
+    @Test
+    @DisplayName("既无属性名也无下标的根引用：路径留空，不拼出 \"null\"")
+    void fieldPathIgnoresRootReference() {
+        JacksonException.Reference reference = mock(JacksonException.Reference.class);
+        when(reference.getPropertyName()).thenReturn(null);
+        when(reference.getIndex()).thenReturn(-1);
+        DatabindException cause = mock(DatabindException.class);
+        when(cause.getPath()).thenReturn(List.of(reference));
+
+        assertThat(ApiExceptionHandler.fieldPathOf(cause)).isEmpty();
+    }
+
+    record Basket(List<Item> items) {
+    }
+
+    record Item(int qty) {
+    }
+
+    @Test
+    @DisplayName("415：标题中文、detail 说清不支持的 Content-Type 与可用的")
+    void unsupportedMediaTypeIsChinese() {
+        var response = internal(new HttpMediaTypeNotSupportedException(
+                MediaType.TEXT_PLAIN, List.of(MediaType.APPLICATION_JSON)), HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+
+        assertThat(bodyOf(response).getTitle()).isEqualTo("不支持的请求类型");
+        assertThat(bodyOf(response).getDetail()).contains("text/plain").contains("application/json");
+    }
+
+    @Test
+    @DisplayName("406：标题中文，且强制 problem+json，否则响应体会是空")
+    void notAcceptableIsChinese() {
+        var response = internal(new HttpMediaTypeNotAcceptableException(List.of(MediaType.APPLICATION_JSON)),
+                HttpStatus.NOT_ACCEPTABLE);
+
+        assertThat(bodyOf(response).getTitle()).isEqualTo("不支持的响应类型");
+        assertThat(bodyOf(response).getDetail()).contains("application/json");
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+    }
+
+    @Test
+    @DisplayName("其它 4xx 与 5xx 兜底文案：请求不合法 / 服务内部错误")
+    void genericInternalUsesChineseFallback() {
+        assertThat(bodyOf(internal(new IllegalStateException("x"), HttpStatus.BAD_REQUEST)).getTitle())
+                .isEqualTo("请求不合法");
+        assertThat(bodyOf(internal(new IllegalStateException("x"), HttpStatus.INTERNAL_SERVER_ERROR)).getTitle())
+                .isEqualTo("服务内部错误");
+    }
+
+    private ResponseEntity<Object> internal(Exception ex, HttpStatusCode status) {
+        return handler.handleExceptionInternal(ex, null, new HttpHeaders(), status,
+                new ServletWebRequest(new MockHttpServletRequest()));
+    }
+
+    private static ProblemDetail bodyOf(ResponseEntity<Object> response) {
+        return (ProblemDetail) response.getBody();
+    }
+
+    private static Throwable catchJackson(Runnable action) {
+        try {
+            action.run();
+        } catch (RuntimeException ex) {
+            return ex;
+        }
+        throw new AssertionError("期望 Jackson 抛异常");
     }
 
     /** 只为拿到一个带 {@link PlaceOrderRequest} 参数的 MethodParameter。 */

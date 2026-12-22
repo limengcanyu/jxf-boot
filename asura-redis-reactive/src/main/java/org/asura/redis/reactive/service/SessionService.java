@@ -2,6 +2,7 @@ package org.asura.redis.reactive.service;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 import org.asura.redis.reactive.config.SessionProperties;
 import org.asura.redis.reactive.domain.SessionStats;
 import org.asura.redis.reactive.domain.UserSession;
@@ -10,6 +11,7 @@ import org.asura.redis.reactive.exception.SessionNotFoundException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
+import org.springframework.data.redis.serializer.SerializationException;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -30,6 +32,9 @@ public class SessionService {
     private final ReactiveRedisTemplate<String, Object> template;
     private final SessionKeys keys;
     private final SessionProperties properties;
+
+    /** 本进程启动以来"数据读不出来"的次数。自愈是静默的，没有这个计数就等于没发生。 */
+    private final AtomicLong corruptSessionReads = new AtomicLong();
 
     public SessionService(ReactiveRedisTemplate<String, Object> template, SessionKeys keys,
             SessionProperties properties) {
@@ -58,11 +63,26 @@ public class SessionService {
      * 改成了 {@code Flux<Map.Entry>}——一个 key 的多个字段现在是一条条流出来的。
      * 需要整体时用 {@code collectMap} 收拢；key 不存在时是空 {@code Flux}，
      * 所以这时 {@code switchIfEmpty} 才会正常触发。</p>
+     *
+     * <p>Hash 里的数据读不出来（值不是 JSON、缺字段、空串、{@code loginAt} 被写成字符串）时，
+     * 一律按"会话不存在"返回 404，而不是把三种不同的 400/500 甩给调用方：</p>
+     * <ul>
+     *   <li>缺字段抛 {@code IllegalStateException}、空串抛 {@code IllegalArgumentException}，
+     *       这两个原来一个落 500（没有 handler）、一个落 400 "请求参数不合法"——
+     *       后者尤其误导：请求本身完全合法，坏的是库里那条数据，调用方会去改自己的参数；</li>
+     *   <li>值不是 JSON（redis-cli 手工写、别的语言写的、旧版本遗留）直接抛 {@code SerializationException}，
+     *       这个 key 从此<b>永久</b> 500，重启也治不好。</li>
+     * </ul>
+     *
+     * <p>会话是"可再生"的数据：读不出来等价于已过期，让调用方重新登录、用新 Hash 覆盖它，
+     * 比留一条永远 500 的脏 key 好。真正需要告警的走 warn 日志和 {@code /api/stats} 的
+     * {@code corruptSessionReads}——静默自愈也必须留观测点。</p>
      */
     public Mono<UserSession> find(String userId) {
         return hashOf(userId)
                 .filter(fields -> !fields.isEmpty())
                 .map(fields -> UserSession.fromHash(userId, fields))
+                .onErrorResume(SessionService::isUnreadable, error -> treatAsMissing(userId, error))
                 .switchIfEmpty(Mono.error(new SessionNotFoundException(userId)));
     }
 
@@ -128,12 +148,41 @@ public class SessionService {
                 .defaultIfEmpty(-2L);
 
         return Mono.zip(sessionCount, rankingSize, ttlSeconds)
-                .map(tuple -> new SessionStats(tuple.getT1(), tuple.getT2(), tuple.getT3()));
+                .map(tuple -> new SessionStats(tuple.getT1(), tuple.getT2(), tuple.getT3(),
+                        corruptSessionReads.get()));
     }
 
-    /** 会话的原始 Hash，用于演示"只取单字段"不需要反序列化整个对象。 */
+    /**
+     * 会话的原始 Hash，用于演示"只取单字段"不需要反序列化整个对象。
+     *
+     * <p>会话不存在时同样 404：原来这里返回 200 + {@code {}}，于是同一个 userId 上
+     * {@code GET /api/sessions/{id}} 是 404、{@code /raw} 是 200 空对象，
+     * 调用方按后者判断"存在但没字段"，探针也会把"没有会话"误报成"会话是空的"。</p>
+     */
     public Mono<Map<Object, Object>> rawHash(String userId) {
-        return hashOf(userId);
+        return hashOf(userId)
+                .filter(fields -> !fields.isEmpty())
+                .onErrorResume(SessionService::isUnreadable, error -> treatAsMissing(userId, error))
+                .switchIfEmpty(Mono.error(new SessionNotFoundException(userId)));
+    }
+
+    /**
+     * 三类"数据读不出来"：值不是 JSON、字段缺失、字段不值钱（空串/负数）。
+     *
+     * <p>只在这三类的语境下才把错误翻成 404——别的地方的 {@code IllegalArgumentException}
+     * 仍然是"请求参数不合法"。</p>
+     */
+    private static boolean isUnreadable(Throwable error) {
+        return error instanceof SerializationException
+                || error instanceof IllegalStateException
+                || error instanceof IllegalArgumentException;
+    }
+
+    private <T> Mono<T> treatAsMissing(String userId, Throwable error) {
+        corruptSessionReads.incrementAndGet();
+        log.warn("会话数据读不出来，按不存在处理（删除该 key 后重新登录即可恢复）: userId={}, cause={}",
+                userId, error.toString());
+        return Mono.empty();
     }
 
     /** {@code entries()} 返回 Flux<Entry>，需要整体时在这里收拢，别在每个调用点各收一次。 */

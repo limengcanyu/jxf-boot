@@ -1,6 +1,7 @@
 package org.asura.multi.datasource.transaction.controller;
 
 import org.asura.multi.datasource.transaction.dao.entity.PlatformSalaryItem;
+import org.asura.multi.datasource.transaction.exception.ResourceNotFoundException;
 import org.asura.multi.datasource.transaction.service.AggregateService;
 import org.asura.multi.datasource.transaction.service.MongoService;
 import org.asura.multi.datasource.transaction.service.MysqlService;
@@ -135,17 +136,17 @@ class PlatformSalaryItemControllerTest {
     }
 
     @Test
-    @DisplayName("查得到返回 200 + 实体，查不到返回 404 而不是 200 + 空 body")
-    void getReturns404WhenMissing() {
+    @DisplayName("查得到直接返回实体；查不到抛 ResourceNotFoundException（交给 advise 出 404 信封）")
+    void getReturnsRowOrThrowsWhenMissing() {
         PlatformSalaryItem row = new PlatformSalaryItem();
         when(salaryItemService.getByItemCode("ITEM_008")).thenReturn(row);
-        ResponseEntity<PlatformSalaryItem> found = controller.get("ITEM_008");
-        assertThat(found.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(found.getBody()).isSameAs(row);
+        assertThat(controller.get("ITEM_008")).isSameAs(row);
 
         when(salaryItemService.getByItemCode("ITEM_009")).thenReturn(null);
-        ResponseEntity<PlatformSalaryItem> missing = controller.get("ITEM_009");
-        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(missing.getBody()).isNull();
+        // 原来这里返回 ResponseEntity.notFound().build()：状态码对、body 是空的，
+        // 同一个接口的 404 与 409 两套形状。改成抛异常后所有错误走同一条出口。
+        assertThatThrownBy(() -> controller.get("ITEM_009"))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessage("薪资项不存在：ITEM_009");
     }
 }

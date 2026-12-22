@@ -76,4 +76,31 @@ class AsyncApiIT {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.title").value("请求体格式错误"));
     }
+
+    @Test
+    @DisplayName("框架 4xx 也走中文信封：404 / 405 / 415 / 406")
+    void frameworkErrorsAreChinese() throws Exception {
+        mockMvc.perform(get("/api/nope"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.title").value("资源不存在"))
+                .andExpect(jsonPath("$.detail").value("资源不存在：/api/nope"));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .put("/api/orders/{orderNo}/overview", "SO-105"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.title").value("请求方法不支持"))
+                .andExpect(jsonPath("$.detail").value("请求方法不支持：PUT"));
+
+        mockMvc.perform(post("/api/orders/{orderNo}/audit", "SO-106")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("hello"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.title").value("Content-Type 不支持"));
+
+        mockMvc.perform(get("/api/orders/{orderNo}/overview", "SO-107")
+                        .accept(MediaType.TEXT_PLAIN))
+                .andExpect(status().isNotAcceptable())
+                .andExpect(jsonPath("$.title").value("无法满足 Accept"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("application/json")));
+    }
 }

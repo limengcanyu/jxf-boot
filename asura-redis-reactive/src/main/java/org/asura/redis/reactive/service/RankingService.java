@@ -30,15 +30,22 @@ public class RankingService {
         this.properties = properties;
     }
 
+    /** 没传 {@code top} 时的默认条数。 */
+    public static final int DEFAULT_TOP = 10;
+
     /**
      * 前 N 名，按分数从高到低。分数小于等于 0 的（登出减分减到 0 的）不展示。
      *
-     * <p>{@code requested} 来自 query 参数，所以两条限制都要有：非正数按 10 条兜底，
-     * 任何入参都要再被 {@code ranking-size} 封顶。原写法只在 {@code requested > 0} 分支取 min，
-     * 传 {@code top=0} 时会直接返回 10 条，越过配置上限。
+     * <p>{@code requested} 来自 query 参数，所以两条限制都要有：没传才用默认值，
+     * 任何入参都要再被 {@code ranking-size} 封顶。</p>
+     *
+     * <p>入参用 {@code Integer} 而不是 {@code int + defaultValue}：后者把"没传"和"传了 0"
+     * 压成同一个值，`?top=0` 会静默返回 10 条——调用方要的是"一条都不要"，拿到的却是满满一页，
+     * 而且没有任何信号。{@code null} 才代表没传；{@code <= 0} 直接报错。
+     * `asura-webflux` 的 `?max=0` 是同一个坑，两处规则现在一致。</p>
      */
-    public Flux<RankingEntry> top(int requested) {
-        int limit = Math.min(requested <= 0 ? 10 : requested, properties.rankingSize());
+    public Flux<RankingEntry> top(Integer requested) {
+        int limit = limitOf(requested);
 
         // Spring Data Redis 4 用 Range<Long> 表达下标区间，不再接受 (start, end) 两个参数
         return template.opsForZSet().reverseRangeWithScores(keys.ranking(), Range.closed(0L, (long) (limit - 1)))
@@ -47,6 +54,17 @@ public class RankingService {
                 .map(indexed -> new RankingEntry(indexed.getT1() + 1,
                         String.valueOf(indexed.getT2().getValue()),
                         indexed.getT2().getScore()));
+    }
+
+    /** 没传就默认 {@value #DEFAULT_TOP} 条；显式传了非正数属于调用方的错误，不猜意图。 */
+    private int limitOf(Integer requested) {
+        if (requested == null) {
+            return Math.min(DEFAULT_TOP, properties.rankingSize());
+        }
+        if (requested <= 0) {
+            throw new IllegalArgumentException("top 必须是正整数，实际 " + requested);
+        }
+        return Math.min(requested, properties.rankingSize());
     }
 
     /**

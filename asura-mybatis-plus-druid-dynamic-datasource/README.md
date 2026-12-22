@@ -39,7 +39,7 @@ src/main/java/org/asura/mybatisplus/druid/dynamic/datasource/
 ```bash
 export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
 mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -DskipTests=true clean package
-java -jar asura-mybatis-plus-druid-dynamic-datasource/target/asura-mybatis-plus-druid-dynamic-datasource-1.4.0-SNAPSHOT.jar
+java -jar asura-mybatis-plus-druid-dynamic-datasource/target/asura-mybatis-plus-druid-dynamic-datasource-1.6.0-SNAPSHOT.jar
 ```
 
 端口 **8108**。启动前需要一台 MySQL 8（三个库不存在会自动建）：
@@ -91,7 +91,26 @@ curl -s -X POST localhost:8108/api/tenants \
 curl -s -H 'X-Tenant-Id: tenant_c' localhost:8108/api/users
 ```
 
-错误统一 `application/problem+json`。过滤器层的未知租户（MVC 之前）也返回同样的结构，不会漏成 HTML 错误页。
+所有错误一律 `application/problem+json`（RFC 9457），中文标题、`detail` 里说清应该是什么、`instance` 指回请求路径：
+
+```json
+{"type":"about:blank","title":"请求方法不支持","status":405,
+ "detail":"该接口只支持 GET/POST，收到 PUT","instance":"/api/tenants","supported":["GET","POST"]}
+```
+
+| 场景 | 状态码 | 标题 |
+| --- | --- | --- |
+| 路径不存在 | 404 | 资源不存在 |
+| 路径对、方法错 | 405 | 请求方法不支持 |
+| 请求体 `Content-Type` 不对 | 415 | 请求体类型不支持 |
+| `Accept` 要的格式产不出来 | 406 | 无法产出客户端要求的格式 |
+| 请求体不是合法 JSON | 400 | 请求有误 |
+| 字段校验失败 | 400 | 请求有误（另带 `errors`） |
+| 业务错（`ApiException` 家族） | 400/404/409 | 按状态码 |
+
+三条硬约定：错误体的 `Content-Type` **写死不跟 `Accept` 走**（否则 xml/html 客户端会拿到空 body 或 Whitelabel 页面）；
+过滤器层的未知租户在 MVC 之前，用同一个 `Problems` 工厂写流，和处理器出来的 404 字段集合完全一致；
+状态码不认识的异常不硬翻成"请求失败"，退回标准 reason phrase。
 
 ## 4. 切库是怎么发生的
 
@@ -171,19 +190,34 @@ curl -s -H 'X-Tenant-Id: tenant_c' localhost:8108/api/users
 **9. 一个租户库挂掉不该让整个运维接口挂掉。**
 见 §6 的运维列表容错。判断"库不可用"和"库里有几个人"是两种语义，前者不该用异常把后者连坐。
 
+**10. 错误响应自己也要过一次内容协商。**
+`@ExceptionHandler` 返回 `ProblemDetail`/`Map` 而不显式指定 `Content-Type` 时，这具 body 仍要按请求的 `Accept` 协商：
+`Accept: application/xml` 得到 **405 + 空 body**，`Accept: text/html` 得到 **Whitelabel HTML 页**，`Accept` 要的产不出来时
+连 406 本身都写不出 body。错误体必须写死 `application/problem+json`（`Problems.response` 统一做），
+成功响应才继续走协商——否则 406 这条分支永远走不到，因为错误自己先被协商挡死。
+
+**11. `ProblemDetail.forStatusAndDetail` 造出来的 `type` 是 null。**
+框架在序列化时会补 `about:blank`，但自己手写流（过滤器）或直接断言 `getType()` 时就是 NPE / `"type":null`。
+信封工厂里显式 `setType(URI.create("about:blank"))`，`getProperties()` 也要判空——没设过附加字段时它是 null。
+
+**12. 一个模块不要有第二种 404。**
+未知租户的 404 写在过滤器里（MVC 之前，`@ControllerAdvice` 接不到），原来的实现手拼了一个 `title: "Tenant Not Found"` 的 Map，
+和 `UserNotFoundException` 那条 404（`title: "Not Found"`、无 `instance`）字段集合都不一样，客户端得写两条解析。
+现在过滤器也走 `Problems.of` + `Problems.write`，两边字段集合完全相同，`HttpEnvelopeIT` 里逐条比对。
+
 ## 8. 测试
 
 ```bash
-# 单元 76 条：不连数据库
+# 单元 89 条：不连数据库
 mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -Dtest='!*IT' \
   -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 14 条：Testcontainers 起一个 mysql:8.4，每类用独立库前缀
+# 集成 22 条：Testcontainers 起一个 mysql:8.4，每类用独立库前缀
 mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -Dtest='*IT' \
   -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单测行覆盖 **301/301 = 100%**，分支 **54/54 = 100%**，方法 **116/116 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
+单测行覆盖 **364/364 = 100%**，分支 **79/80 = 98.75%**，方法 **127/127 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
 
 - `tenant/TenantContextTest`（5）：嵌套 push/poll、`callWith` 恢复、异常也恢复、`runWith`。
 - `domain/TenantUserTest`（1）：`create` 不带 id、保留 tag。
@@ -194,11 +228,13 @@ mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -Dtest='*IT' \
 - `service/*Test`（5+2+6）：上下文取 tag、没有上下文拒绝写、逐库统计人数、坏租户只让该行计数为 -1、开库摘要、开库后统计失败要撤租户、撤销失败不盖原异常。
 - `infrastructure/persistence/*Test`（4+2）：自增 id 回填、命中/未命中、字段往返。
 - `web/WebApiTest`（9）：三个控制器的状态码、problem+json、字段校验 errors。
-- `web/ApiExceptionHandlerTest`（4）：404/400 映射、`errors` 结构、缺省提示兜底。
+- `web/ApiExceptionHandlerTest`（13）：404/400 映射、`errors` 结构、缺省提示兜底；404 未知路径、405（含"服务端也不知道支持什么"）、415、406、坏 JSON 五条框架异常；响应头写死 problem+json。
+- `web/ProblemsTest`（4）：中文标题表、`type` 不为 null、过滤器写的错误体字段集合、没有 `instance`/附加字段时不写空壳。
 - `config/DruidMonitorConfigTest` / `PersistenceConfigTest`（2+1）：监控页与 Mapper 扫描。
 - `AsuraDruidDynamicDatasourceApplicationTest`（1）：`main` 委托给 `SpringApplication`。
 - `TenantRoutingIT`（7）：三库隔离、缺头落主库、写入只落当前库、未知租户 404、`@DS` 压过请求头、上下文不泄漏、20 个并发任务各查各库。
 - `TenantAdminIT`（6）：开库带表带种子、重复 409、非法 key 400、下线后 404、内置不可删、租户列表的人数与池指标。
+- `HttpEnvelopeIT`（8）：真打 8108 端口验四条框架错——404（含 `Accept: text/html`）、405（含 `Accept: application/xml`）、415、406、坏 JSON、未知租户与业务 404 同形状。
 - `TenantLimitIT`（1）：上限 409。单独一个类，因为它会把租户数顶到上限，和别的用例共享上下文会互相污染。
 
 IT 基座 `AbstractTenantIT` 起一个 `mysql:8.4` 容器（root 账号，因为运行时开库要 `CREATE DATABASE`），

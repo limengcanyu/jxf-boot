@@ -264,6 +264,48 @@ class DocumentServiceImplTest {
     }
 
     @Test
+    @DisplayName("更新文档：title/author 传了就生效，原来收了也当没收到")
+    void updateDocumentAcceptsTitleAndAuthor() {
+        Document existing = document("d1", "old");
+        existing.setTitle("旧标题");
+        existing.setAuthor("旧作者");
+        when(documentMapper.selectById("d1")).thenReturn(existing);
+
+        Document patch = new Document();
+        patch.setTitle("新标题");
+        patch.setAuthor("赵强");
+
+        Document result = service.updateDocument("d1", patch);
+
+        assertThat(result.getTitle()).isEqualTo("新标题");
+        assertThat(result.getAuthor()).isEqualTo("赵强");
+    }
+
+    @Test
+    @DisplayName("更新文档：没传的字段不能被 null 覆盖")
+    void updateDocumentKeepsFieldsThatAreNotSent() {
+        Document existing = document("d1", "old.txt");
+        existing.setOriginalFilename("old.txt");
+        existing.setFileType("text/plain");
+        existing.setTitle("旧标题");
+        existing.setAuthor("旧作者");
+        existing.setCategoryId("c-old");
+        when(documentMapper.selectById("d1")).thenReturn(existing);
+
+        Document patch = new Document();
+        patch.setTitle("只改标题");
+
+        service.updateDocument("d1", patch);
+
+        // 原来无条件 set：PUT {"title":"x"} 会把这三列全写成 null，前端看不到任何报错
+        assertThat(existing.getOriginalFilename()).isEqualTo("old.txt");
+        assertThat(existing.getFileType()).isEqualTo("text/plain");
+        assertThat(existing.getCategoryId()).isEqualTo("c-old");
+        assertThat(existing.getAuthor()).isEqualTo("旧作者");
+        assertThat(existing.getTitle()).isEqualTo("只改标题");
+    }
+
+    @Test
     @DisplayName("更新不存在的文档：返回 null 且不落库")
     void updateMissingDocumentIsNoop() {
         when(documentMapper.selectById("nope")).thenReturn(null);

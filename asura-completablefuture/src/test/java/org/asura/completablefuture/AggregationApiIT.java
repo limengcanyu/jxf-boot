@@ -68,17 +68,62 @@ class AggregationApiIT {
     }
 
     @Test
-    @DisplayName("路径参数不是数字：400，不是 500")
+    @DisplayName("路径参数不是数字：400，且点名叫错的参数（默认响应只有一个 Bad Request）")
     void nonNumericIdIsBadRequest() {
         HttpResponse<String> res = get("/api/products/abc");
 
         assertThat(res.statusCode()).isEqualTo(400);
+        assertThat(res.body())
+                .contains("\"code\":\"BAD_REQUEST\"")
+                .contains("参数 id 需要 Long 类型")
+                .contains("abc")
+                // 默认响应才有的字段：出现就说明 advice 没接住
+                .doesNotContain("\"timestamp\"")
+                .doesNotContain("\"path\"");
+    }
+
+    @Test
+    @DisplayName("超出 Long 范围的 id 同样是 400 + 本模块信封")
+    void overflowingIdIsBadRequest() {
+        HttpResponse<String> res = get("/api/products/99999999999999999999");
+
+        assertThat(res.statusCode()).isEqualTo(400);
+        assertThat(res.body()).contains("\"code\":\"BAD_REQUEST\"").contains("99999999999999999999");
+    }
+
+    @Test
+    @DisplayName("路径不存在：404 + NOT_FOUND，不是 Spring 默认的英文 Not Found")
+    void unknownPathIsNotFound() {
+        HttpResponse<String> res = get("/api/nope");
+
+        assertThat(res.statusCode()).isEqualTo(404);
+        assertThat(res.body())
+                .contains("\"code\":\"NOT_FOUND\"")
+                .contains("资源不存在：/api/nope")
+                .doesNotContain("\"timestamp\"");
+    }
+
+    @Test
+    @DisplayName("动词不对：405 + METHOD_NOT_ALLOWED，并说明支持 GET")
+    void wrongMethodIsMethodNotAllowed() {
+        HttpResponse<String> res = send("POST", "/api/products/1");
+
+        assertThat(res.statusCode()).isEqualTo(405);
+        assertThat(res.body())
+                .contains("\"code\":\"METHOD_NOT_ALLOWED\"")
+                .contains("POST")
+                .contains("GET")
+                .doesNotContain("\"timestamp\"");
     }
 
     private HttpResponse<String> get(String path) {
+        return send("GET", path);
+    }
+
+    private HttpResponse<String> send(String method, String path) {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
                 .timeout(Duration.ofSeconds(10))
-                .GET()
+                .method(method, HttpRequest.BodyPublishers.noBody())
                 .build();
         try {
             return CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));

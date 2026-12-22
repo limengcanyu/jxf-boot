@@ -6,6 +6,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.asura.redis.reactive.domain.RankingEntry;
+import org.springframework.data.redis.serializer.SerializationException;
 import org.asura.redis.reactive.domain.UserProfile;
 import org.asura.redis.reactive.service.ProfileService;
 import org.asura.redis.reactive.service.RankingService;
@@ -43,12 +44,36 @@ class RankingControllerTest {
         when(ranking.top(5)).thenReturn(Flux.just(new RankingEntry(1L, "u1", 3.0)));
 
         StepVerifier.create(controller.ranking(5))
-                .assertNext(response -> {
-                    assertThat(response.rank()).isEqualTo(1L);
-                    assertThat(response.userId()).isEqualTo("u1");
-                    assertThat(response.score()).isEqualTo(3.0);
+                .assertNext(entries -> {
+                    assertThat(entries).hasSize(1);
+                    assertThat(entries.get(0).rank()).isEqualTo(1L);
+                    assertThat(entries.get(0).userId()).isEqualTo("u1");
+                    assertThat(entries.get(0).score()).isEqualTo(3.0);
                 })
                 .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("没传 top 时把 null 交给服务层：分散在两个地方给默认值迟早对不上")
+    void rankingPassesNullTopThrough() {
+        when(ranking.top(null)).thenReturn(Flux.empty());
+
+        StepVerifier.create(controller.ranking(null))
+                .assertNext(entries -> assertThat(entries).isEmpty())
+                .verifyComplete();
+
+        verify(ranking).top(null);
+    }
+
+    @Test
+    @DisplayName("榜单里某个成员反序列化失败时，错误在写出第一个元素之前抛出")
+    void rankingFailsBeforeFirstElementOnUnreadableMember() {
+        when(ranking.top(10)).thenReturn(Flux.just(new RankingEntry(1L, "u1", 1.0))
+                .concatWith(Flux.error(new SerializationException("Unrecognized token 'ghost'"))));
+
+        StepVerifier.create(controller.ranking(10))
+                .expectError(SerializationException.class)
+                .verify();
     }
 
     @Test

@@ -9,30 +9,48 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
  * 错误响应（RFC 9457）。
  * <p>
- * 唯一需要专门翻译的框架异常是 {@link TaskRejectedException}：线程池满了要告诉调用方
- * "现在不行，稍后重试"（503），而不是让它挂在请求上等到超时。
+ * 需要专门翻译的两类框架异常：
+ * <ul>
+ *   <li>{@link TaskRejectedException}：线程池满了要告诉调用方"现在不行，稍后重试"（503），
+ *       而不是让它挂在请求上等到超时；光回 503 还不够，必须带 {@code Retry-After}——
+ *       不带的话客户端只能立刻重试，正好再打满一次。</li>
+ *   <li>404 / 405 / 406 / 415：父类默认实现回的是英文（{@code No static resource ...}、
+ *       {@code Method 'PUT' is not supported.}），与业务错误的中文信封不是同一种语言。</li>
+ * </ul>
  */
 @RestControllerAdvice
 public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
+    /**
+     * 池满后建议等多久再试。1 秒是按"队列 100 条、8 个 worker、单个任务百毫秒级"估的粗值：
+     * 队列排空要 1~2 秒，宁可给保守值让客户端退避，也别给 0 让它连打。
+     */
+    private static final int RETRY_AFTER_SECONDS = 1;
+
     @ExceptionHandler(TaskRejectedException.class)
-    public ProblemDetail handleTaskRejected(TaskRejectedException ex) {
+    public ResponseEntity<ProblemDetail> handleTaskRejected(TaskRejectedException ex) {
         log.warn("异步线程池已满，拒绝任务：{}", ex.getMessage());
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(
-                HttpStatus.SERVICE_UNAVAILABLE, "服务繁忙，请稍后重试");
+                HttpStatus.SERVICE_UNAVAILABLE, "服务繁忙，请稍后重试（建议 1 秒后重试）");
         problem.setTitle("异步任务被拒绝");
-        return problem;
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(RETRY_AFTER_SECONDS))
+                .body(problem);
     }
 
     @Override
@@ -59,5 +77,49 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                 .map(error -> error.getField() + ": " + error.getDefaultMessage())
                 .toList());
         return ResponseEntity.status(status).headers(headers).body(problem);
+    }
+
+    /**
+     * 框架自己抛的 4xx（没匹配到资源、方法不支持、媒体类型不支持/不可接受）统一译成中文。
+     *
+     * <p>不覆写这个方法，父类默认实现就是 {@code title=getReasonPhrase()}、{@code detail=异常原文}：
+     * 实测 404 回 {@code "No static resource api/nope."}、405 回 {@code "Method 'PUT' is not supported."}、
+     * 415 回 {@code "Content-Type 'text/plain;charset=UTF-8' is not supported."}、406 回
+     * {@code "Acceptable representations: [...]"}，全是英文。
+     */
+    @Override
+    protected ResponseEntity<Object> handleExceptionInternal(Exception ex, Object body, HttpHeaders headers,
+                                                             HttpStatusCode statusCode, WebRequest request) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(statusCode, frameworkDetail(ex, statusCode));
+        problem.setTitle(titleOf(statusCode));
+        return ResponseEntity.status(statusCode).headers(headers).body(problem);
+    }
+
+    private static String titleOf(HttpStatusCode statusCode) {
+        return switch (statusCode.value()) {
+            case 400 -> "请求参数不合法";
+            case 404 -> "资源不存在";
+            case 405 -> "请求方法不支持";
+            case 406 -> "无法满足 Accept";
+            case 415 -> "Content-Type 不支持";
+            default -> statusCode.is5xxServerError() ? "服务端错误" : "请求无法完成";
+        };
+    }
+
+    private static String frameworkDetail(Exception ex, HttpStatusCode statusCode) {
+        if (ex instanceof NoResourceFoundException notFound) {
+            String path = notFound.getResourcePath();
+            return "资源不存在：" + (path.startsWith("/") ? path : "/" + path);
+        }
+        if (ex instanceof HttpRequestMethodNotSupportedException method) {
+            return "请求方法不支持：" + method.getMethod();
+        }
+        if (ex instanceof HttpMediaTypeNotSupportedException mediaType) {
+            return "Content-Type 不支持：" + mediaType.getContentType();
+        }
+        if (ex instanceof HttpMediaTypeNotAcceptableException) {
+            return "Accept 无法满足：该路径只提供 application/json";
+        }
+        return "请求未能完成：HTTP " + statusCode.value();
     }
 }

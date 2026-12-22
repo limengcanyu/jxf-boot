@@ -1,4 +1,8 @@
 spring:
+  jackson:
+    deserialization:
+      # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
+      fail-on-unknown-properties: true
   application:
     name: asura-elasticsearch
   elasticsearch:
@@ -9,6 +13,11 @@ spring:
     # 生产开 security 后在这里填账号，别写进代码
     # username: ${ELASTICSEARCH_USERNAME:}
     # password: ${ELASTICSEARCH_PASSWORD:}
+  mvc:
+    problemdetails:
+      # 让框架自己抛的 404/405/415 也走 ProblemDetail，和 ApiExceptionHandler 的响应形状一致
+      # （注意：只能有一个根级 spring: 块，写成第二个会把上面的 elasticsearch 配置整体覆盖掉）
+      enabled: true
   data:
     elasticsearch:
       repositories:

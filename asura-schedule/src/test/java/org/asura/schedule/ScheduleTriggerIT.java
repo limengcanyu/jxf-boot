@@ -1,6 +1,7 @@
 package org.asura.schedule;
 
 import org.asura.schedule.service.JobExecutionRecorder;
+import org.asura.schedule.service.SettlementJobAdmin;
 import org.asura.test.Wait;
 import org.asura.schedule.testsupport.AbstractScheduleIT;
 import org.junit.jupiter.api.DisplayName;
@@ -28,6 +29,9 @@ class ScheduleTriggerIT extends AbstractScheduleIT {
     @Autowired
     private JobExecutionRecorder recorder;
 
+    @Autowired
+    private SettlementJobAdmin admin;
+
     @Test
     @DisplayName("cron 到点后任务自动执行，不需要任何手动调用")
     void cronTriggersJobAutomatically() {
@@ -37,6 +41,35 @@ class ScheduleTriggerIT extends AbstractScheduleIT {
         JobExecutionRecorder.JobExecution execution = recorder.recent("settlementJob").getFirst();
         assertThat(execution.error()).isNull();
         assertThat(execution.processed()).isPositive();
+    }
+
+    /**
+     * 暂停后接口不该再报"下次触发时间"。
+     * <p>
+     * 真机上这一条最容易骗人：{@code pauseTrigger} 之后 Quartz 仍保留 {@code nextFireTime}，
+     * 于是响应长这样 {@code triggerState=PAUSED, nextFireTime=11:12:20}，而查询时已经是 11:12:29。
+     * 单测只能钉住"我给的是 null"，这条 IT 钉的是"真 Quartz 在暂停态下确实会留下陈旧时间"——
+     * 哪天框架改了行为，这条会先红。
+     */
+    @Test
+    @DisplayName("暂停后不再报下次触发时间，恢复后重新给出")
+    void pausedJobReportsNoNextFireTime() {
+        Wait.until(() -> !recorder.recent("settlementJob").isEmpty(),
+                Duration.ofSeconds(8), "先让 cron 自己跑起来，才有 previousFireTime 可比");
+
+        admin.pause();
+        try {
+            SettlementJobAdmin.JobStatus paused = admin.status();
+            assertThat(paused.triggerState()).isEqualTo("PAUSED");
+            assertThat(paused.nextFireTime()).isNull();
+            assertThat(paused.previousFireTime()).isNotNull();
+        } finally {
+            admin.resume();
+        }
+
+        SettlementJobAdmin.JobStatus resumed = admin.status();
+        assertThat(resumed.triggerState()).isEqualTo("NORMAL");
+        assertThat(resumed.nextFireTime()).isNotNull();
     }
 
     @DynamicPropertySource

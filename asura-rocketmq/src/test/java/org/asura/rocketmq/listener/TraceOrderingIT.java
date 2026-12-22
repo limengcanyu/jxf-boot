@@ -18,12 +18,16 @@ import org.junit.jupiter.api.Test;
  */
 class TraceOrderingIT extends AbstractParcelIT {
 
+    /**
+     * 一条运单只会签收一次：签收之后的轨迹会被投影层按终态拒绝，所以 DELIVERED 只放在最后一条，
+     * 前面的序号复用派送中状态。
+     */
     private static TraceStatus statusAt(int sequence) {
         return switch (sequence) {
             case 1 -> TraceStatus.PICKED_UP;
             case 2, 3 -> TraceStatus.IN_TRANSIT;
-            case 4, 5 -> TraceStatus.OUT_FOR_DELIVERY;
-            default -> TraceStatus.DELIVERED;
+            case 8 -> TraceStatus.DELIVERED;
+            default -> TraceStatus.OUT_FOR_DELIVERY;
         };
     }
 

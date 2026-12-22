@@ -1,7 +1,17 @@
 server:
   port: 8111
+  # 兜底：没被 ApiExceptionHandler 接住的异常会落到容器 /error。
+  # 本机 devtools 在 runtime classpath，它把 include-stacktrace 设成 always——实测 415 的 body
+  # 里带一条从 org.springframework 到 Thread.run 的堆栈
+  error:
+    include-stacktrace: never
+    include-message: never
 
 spring:
+  jackson:
+    deserialization:
+      # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
+      fail-on-unknown-properties: true
   application:
     name: asura-shardingsphere
   profiles:

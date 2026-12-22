@@ -3,6 +3,7 @@ package org.asura.restful;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import java.net.URI;
+import java.util.Map;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -14,6 +15,8 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
 import org.springframework.http.ResponseEntity;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -98,6 +101,19 @@ class AsuraRestfulIT {
     }
 
     @Test
+    @DisplayName("参数越界的错误 key 就是参数名，不带方法名前缀")
+    void invalidPagingParamsAreKeyedByParameterName() {
+        // 控制器上有 @Validated，越界由 Hibernate Validator 的 AOP 拦下，propertyPath 是「方法名.参数名」。
+        // 改前实测 data 里是 {"listUsers.page":"最小不能小于1"}，而另一条校验路径给的是 "page"——
+        // 前端按字段名取不到消息，只能正则匹配。
+        ResponseEntity<String> pageZero = restTemplate.getForEntity("/users?page=0", String.class);
+        assertThat(pageZero.getBody()).contains("\"page\":").doesNotContain("listUsers.page");
+
+        ResponseEntity<String> sizeTooBig = restTemplate.getForEntity("/users?size=101", String.class);
+        assertThat(sizeTooBig.getBody()).contains("\"size\":").doesNotContain("listUsers.size");
+    }
+
+    @Test
     @DisplayName("订单状态非法流转回 400；status 传空串也不能炸成 500")
     void illegalOrderTransitionReturns400() throws Exception {
         HttpHeaders headers = new HttpHeaders();
@@ -177,5 +193,30 @@ class AsuraRestfulIT {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(body.get("data").get("service").asText()).isEqualTo("asura-restful");
         assertThat(body.get("data").has("components")).isFalse();
+    }
+
+    @Test
+    @DisplayName("multipart 里缺 file 部件返回 400（整改前 500）")
+    void uploadWithoutFilePartReturns400() {
+        MultiValueMap<String, Object> form = new LinkedMultiValueMap<>();
+        form.add("other", "not-a-file");
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        ResponseEntity<String> response = restTemplate.postForEntity(
+                "/upload", new HttpEntity<>(form, headers), String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("缺少文件参数: file");
+    }
+
+    @Test
+    @DisplayName("金额 3 位小数整条链路回 400，不会落成 9.999 元的订单")
+    void threeDecimalAmountRejectedOverHttp() {
+        ResponseEntity<String> response = restTemplate.postForEntity("/orders",
+                Map.of("userId", "u-money", "totalAmount", "9.999"), String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("订单金额最多 12 位整数、2 位小数");
     }
 }

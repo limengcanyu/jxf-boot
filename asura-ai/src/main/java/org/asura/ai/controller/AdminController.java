@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.asura.ai.dto.PageResponse;
 import org.asura.ai.entity.OperationLog;
 import org.asura.ai.entity.User;
+import org.asura.ai.exception.ResourceNotFoundException;
 import org.asura.ai.mapper.UserMapper;
 import org.asura.ai.service.OperationLogService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -42,7 +43,7 @@ public class AdminController {
         if (user != null) {
             return ResponseEntity.ok(user);
         }
-        return ResponseEntity.notFound().build();
+        throw new ResourceNotFoundException("用户不存在：" + id);
     }
 
     @DeleteMapping("/users/{id}")
@@ -51,7 +52,7 @@ public class AdminController {
             userMapper.deleteById(id);
             return ResponseEntity.noContent().build();
         }
-        return ResponseEntity.notFound().build();
+        throw new ResourceNotFoundException("用户不存在：" + id);
     }
 
     @GetMapping("/logs")

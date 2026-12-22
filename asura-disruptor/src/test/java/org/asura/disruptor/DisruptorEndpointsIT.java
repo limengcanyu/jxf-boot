@@ -131,6 +131,54 @@ class DisruptorEndpointsIT {
     }
 
     @Test
+    @DisplayName("路径不存在：404 仍是 {error,message}，且不是英文 Not Found、不带 timestamp")
+    void unknownPathUsesSameEnvelope() throws Exception {
+        HttpResponse<String> response = send("GET", "/api/nope", null, null);
+
+        assertThat(response.statusCode()).isEqualTo(404);
+        JsonNode body = mapper.readTree(response.body());
+        assertThat(body.get("error").asText()).isEqualTo("not-found");
+        assertThat(body.get("message").asText()).isEqualTo("资源不存在：/api/nope");
+        // 改前这里回的是 Spring 默认体 {"timestamp","status","error":"Not Found","path"}
+        assertThat(body.get("timestamp")).isNull();
+        assertThat(body.get("path")).isNull();
+    }
+
+    @Test
+    @DisplayName("动词不对：405 仍是 {error,message}，并说明该路径支持什么")
+    void wrongMethodUsesSameEnvelope() throws Exception {
+        HttpResponse<String> response = send("DELETE", "/api/disruptor/stats", null, null);
+
+        assertThat(response.statusCode()).isEqualTo(405);
+        JsonNode body = mapper.readTree(response.body());
+        assertThat(body.get("error").asText()).isEqualTo("method-not-allowed");
+        assertThat(body.get("message").asText()).contains("DELETE").contains("GET");
+    }
+
+    @Test
+    @DisplayName("Content-Type 不对：415 仍是 {error,message}，点名收到的类型")
+    void wrongContentTypeUsesSameEnvelope() throws Exception {
+        HttpResponse<String> response = send("POST", "/api/disruptor/messages", "hi", "text/plain");
+
+        assertThat(response.statusCode()).isEqualTo(415);
+        JsonNode body = mapper.readTree(response.body());
+        assertThat(body.get("error").asText()).isEqualTo("unsupported-media-type");
+        assertThat(body.get("message").asText()).contains("text/plain");
+    }
+
+    @Test
+    @DisplayName("Accept 满足不了：406 的 body 不再是空的")
+    void notAcceptableCarriesBody() throws Exception {
+        HttpResponse<String> response = send("GET", "/api/disruptor/stats", null, null, "text/plain");
+
+        assertThat(response.statusCode()).isEqualTo(406);
+        // 改前这条是 406 + 空 body：错误响应自己也要协商，客户端不收 JSON 就一层层失败
+        JsonNode body = mapper.readTree(response.body());
+        assertThat(body.get("error").asText()).isEqualTo("not-acceptable");
+        assertThat(body.get("message").asText()).contains("无法满足");
+    }
+
+    @Test
     @DisplayName("stats 的容量字段取自环本身")
     void statsReflectRingBuffer() throws Exception {
         JsonNode stats = stats();
@@ -150,13 +198,29 @@ class DisruptorEndpointsIT {
     }
 
     private HttpResponse<String> post(String json) throws Exception {
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("http://localhost:" + port + "/api/disruptor/messages"))
-                .timeout(Duration.ofSeconds(10))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(json))
-                .build();
-        return client.send(request, HttpResponse.BodyHandlers.ofString());
+        return send("POST", "/api/disruptor/messages", json, "application/json");
+    }
+
+    private HttpResponse<String> send(String method, String path, String body, String contentType)
+            throws Exception {
+        return send(method, path, body, contentType, null);
+    }
+
+    private HttpResponse<String> send(String method, String path, String body, String contentType, String accept)
+            throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + path))
+                .timeout(Duration.ofSeconds(10));
+        if (contentType != null) {
+            builder.header("Content-Type", contentType);
+        }
+        if (accept != null) {
+            builder.header("Accept", accept);
+        }
+        builder.method(method, body == null
+                ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(body));
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private JsonNode stats() throws Exception {

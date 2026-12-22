@@ -6,7 +6,7 @@
     <parent>
         <groupId>io.github.jiangxingfeng</groupId>
         <artifactId>asura-boot</artifactId>
-        <version>1.4.0-SNAPSHOT</version>
+        <version>1.6.0-SNAPSHOT</version>
     </parent>
 
     <artifactId>asura-flaw</artifactId>
@@ -15,7 +15,6 @@
         <dependency>
             <groupId>org.asura.webmvc.deps</groupId>
             <artifactId>asura-webmvc-deps</artifactId>
-            <version>${project.version}</version>
             <type>pom</type>
         </dependency>
 
@@ -27,7 +26,6 @@
         <dependency>
             <groupId>org.asura.mybatis.plus.deps</groupId>
             <artifactId>asura-mybatis-plus-deps</artifactId>
-            <version>${project.version}</version>
             <type>pom</type>
         </dependency>
 
@@ -49,7 +47,6 @@
         <dependency>
             <groupId>io.github.jiangxingfeng</groupId>
             <artifactId>asura-test</artifactId>
-            <version>${project.version}</version>
             <scope>test</scope>
         </dependency>
 </dependencies>

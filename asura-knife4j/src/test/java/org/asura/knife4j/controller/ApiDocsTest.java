@@ -50,6 +50,36 @@ class ApiDocsTest {
     }
 
     @Test
+    @DisplayName("参数位置写在参数上：path / query / header 各归各位")
+    void parametersCarryLocation() throws Exception {
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$['paths']['/api/test/path/{id}'].get.parameters[0].in").value("path"))
+                .andExpect(jsonPath("$['paths']['/api/test/path/{id}'].get.parameters[0].name").value("id"))
+                .andExpect(jsonPath("$['paths']['/api/test/header'].get.parameters[0].in").value("header"))
+                .andExpect(jsonPath("$['paths']['/api/test/header'].get.parameters[0].name").value("X-Client-Id"))
+                .andExpect(jsonPath("$['paths']['/api/test/query'].get.parameters[0].in").value("query"))
+                .andExpect(jsonPath("$['paths']['/api/test/query'].get.parameters[0].required").value(true))
+                // page/size 有默认值，文档里必须是 required=false 且带 default
+                .andExpect(jsonPath("$['paths']['/api/test/query'].get.parameters[1].required").value(false))
+                .andExpect(jsonPath("$['paths']['/api/test/query'].get.parameters[1].schema.default").value(1));
+    }
+
+    @Test
+    @DisplayName("表单接口在文档里是 urlencoded 请求体，不是一个叫 request 的 query 参数")
+    void formDocumentedAsUrlEncodedBody() throws Exception {
+        // 不加说明时 springdoc 会把 @ModelAttribute 渲染成 in=query 的单参数 request，
+        // 调用方照着填 ?request=... 只会拿到 400——文档形状错了比没文档更糟
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$['paths']['/api/test/form'].post.parameters").doesNotExist())
+                .andExpect(jsonPath("$['paths']['/api/test/form'].post.requestBody.required").value(true))
+                .andExpect(jsonPath(
+                        "$['paths']['/api/test/form'].post.requestBody.content['application/x-www-form-urlencoded'].schema.$ref")
+                        .value("#/components/schemas/PersonRequest"));
+    }
+
+    @Test
     @DisplayName("swagger-config 指向 api-docs")
     void swaggerConfigAvailable() throws Exception {
         // doc.html 与 webjars 是静态资源，MockMvc 下拿不到（不在 DispatcherServlet 的映射里），
@@ -146,7 +176,9 @@ class ApiDocsTest {
     void errorBranches() throws Exception {
         mockMvc.perform(get("/api/not-exists"))
                 .andExpect(status().isNotFound())
-                .andExpect(jsonPath("$.code").value(404));
+                .andExpect(jsonPath("$.code").value(404))
+                // 文案里的路径要带前导斜杠，调用方能直接拿去查
+                .andExpect(jsonPath("$.message").value("接口不存在: /api/not-exists"));
         mockMvc.perform(post("/api/test/body").contentType(MediaType.TEXT_PLAIN).content("x"))
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(jsonPath("$.code").value(415));

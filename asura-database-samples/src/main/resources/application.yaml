@@ -7,6 +7,13 @@ spring:
   profiles:
     # 四选一：jdbc / jpa / jooq / r2dbc，切 profile 就换一整套数据访问实现
     active: jdbc
+  jackson:
+    deserialization:
+      # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
+      fail-on-unknown-properties: true
+      # 默认 true 会把 30.9 静默截成 30 交给 @Min/@Max 校验——校验轮不到，客户端也拿不到错误。
+      # 关掉后浮点给整数字段会在反序列化阶段就报 400，且带字段路径。
+      accept-float-as-int: false
   sql:
     init:
       # 四种实现共用同一份建表脚本与种子数据；每个 profile 只会有一个初始化器在跑

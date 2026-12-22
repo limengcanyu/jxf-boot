@@ -25,6 +25,7 @@ org.asura.security
 │   ├── JwtTokenService         签发/解析，HS512 + issuer 校验 + 时钟偏移
 │   ├── JwtAuthenticationFilter Bearer 令牌 → SecurityContext
 │   ├── AuthFailure             区分"过期"与"无效"
+│   ├── AccountAccess           "是不是本人"的唯一口径（忽略大小写，@PreAuthorize 也用它）
 │   └── SecurityProblemWriter   过滤器链上的 401/403（problem+json）
 ├── service/
 │   ├── AccountService          注册（建账号 + 授默认角色，同一事务）、查询、启停
@@ -122,6 +123,14 @@ curl -s -X PUT localhost:8104/api/admin/users/bob/enabled \
 | 角色不够 | 403 | 权限不足 |
 | 用户名重复 | 409 | 用户名已存在 |
 | 字段校验失败 | 400 | 参数校验失败（带 `errors` 数组） |
+| 已认证但路径不存在 | 404 | 资源不存在（`资源不存在：/api/nope`） |
+| 请求方法不支持 | 405 | 请求方法不支持（附该路径支持的方法） |
+| `Content-Type` 不支持 | 415 | 请求内容类型不支持（附只接受哪些类型） |
+| `Accept` 不匹配 | 406 | 无法按 Accept 返回（附只产出哪些类型） |
+| 路径变量类型错（如 `/{id}` 传 `abc`） | 400 | 参数类型错误 |
+
+框架自己抛的 4xx 由 `handleExceptionInternal` 统一成中文（与过滤器链上的 401/403、业务异常同一个信封）。
+未认证时 `/api/**` 会先被 401 拦下，所以 404/405/415 这几行要带令牌才看得到。
 
 ## 4. 容易踩的坑
 
@@ -151,6 +160,9 @@ curl -s -X PUT localhost:8104/api/admin/users/bob/enabled \
    本次改造前就是这个状态：bean 写了 20 行，一条都没起作用。
 9. **`allowCredentials(true)` 与 `allowedOrigins("*")` 不能共存**——浏览器直接拒绝。
    列具体来源；`allowedOriginPatterns("*")` 虽然能跑，但等于任何站点都能带着凭证打你的接口。
+   更坑的是它**不在启动期报错**：应用照常 `Started`，然后每个带 `Origin` 的请求都抛
+   `IllegalArgumentException`，客户端只看到 500。`SecurityProperties.Cors` 现在会在绑定时
+   直接拒绝 `"*"`，把 500 提前成启动失败。
 10. **BCrypt 只使用密码前 72 字节**，超出部分静默丢弃。UTF-8 一个汉字 3 字节，
     100 个汉字的"强密码"实际只有前 24 个字生效。所以 `@Size(max = 64)` 是安全上限，不是随意限制。
 11. **登录失败不能区分"用户不存在"和"密码错"**。`DaoAuthenticationProvider` 默认把
@@ -168,6 +180,25 @@ curl -s -X PUT localhost:8104/api/admin/users/bob/enabled \
     只翻译自己的业务异常，框架异常交给 `ResponseEntityExceptionHandler`。
 15. **生产不能靠应用启动去建表**。`application-prod.yml` 里 `spring.sql.init.mode=never`，
     结构变更走 Flyway/Liquibase；否则一次重启就有机会改 schema，回滚时无从对照。
+16. **`exp` 与 `sub` 都是可选声明，不校验就会把坏令牌当成别的东西**。JJWT 只校验"有则合法"：
+    缺 `exp` 时 `claims.getExpiration().toInstant()` 直接 NPE，而过滤器只 catch `JwtException`，
+    NPE 穿透成 **500**；缺 `sub` 时认证仍能建成（`AuthenticatedUser(null, [])`），
+    随后每个授权判断都失败，客户端拿到 **403「权限不足」**——看起来像越权，不像坏令牌。
+    真实端口都复现过。`JwtTokenService.parse` 现在显式要求两者存在，缺一个就抛
+    `MalformedJwtException`，统一落到 401「凭据无效」。
+17. **"是不是本人"必须忽略大小写，否则自锁保护可以被一句大小写绕过**。`users.username` 在 MySQL 里
+    是大小写不敏感的（默认 `utf8mb4_0900_ai_ci`），`WHERE username = ?` 用 `ADMIN` 命中 `admin` 那条记录；
+    而 Java 的 `String.equals` 区分大小写。两处直接写 `equals` 的后果都实测过：
+    `GET /api/users/Alice` 拿 alice 自己的令牌返回 **403**（看自己被拒）；
+    `PUT /api/admin/users/ADMIN/enabled {"enabled":false}` 返回 **200**（管理员把自己禁掉，
+    而正常写法的同一请求是 409）。后者意味着最后一个 ADMIN 可以被自己一句话禁掉，整套管理端锁死。
+    现在两个入口都走 `AccountAccess.isSelf`（`equalsIgnoreCase`，null 一律不相等），
+    SpEL 里写成 `@accountAccess.isSelf(#username, authentication.name) or hasRole('ADMIN')`。
+    这类 bug 只在**真实 MySQL** 上出现——内存库若默认大小写敏感，两个用例都"通过"。
+18. **`Duration` 类型的配置项，裸数字按毫秒解析**。`app.security.jwt.ttl: 15` 不是 15 分钟，
+    是 15 **毫秒**；令牌签发成功、`clockSkew` 再把它兜到 30 秒，之后所有请求 401。
+    配置文件里那一行看起来完全正常，日志里一句警告也没有。`SecurityProperties.Jwt` 现在要求
+    `ttl >= 1s`、`clock-skew` 在 0~5 分钟之间，启动即拦；写配置时始终带单位（`15m`、`30s`）。
 
 ## 5. 鉴权是怎么走的
 
@@ -193,10 +224,10 @@ GET /api/users/alice   Authorization: Bearer <token>
 ## 6. 测试
 
 ```bash
-# 单元：82 条，不启 Spring、不连数据库，行覆盖 277/277 = 100%，分支 30/30 = 100%
+# 单元：108 条，不启 Spring、不连数据库，行覆盖 332/332 = 100%，分支 90/90 = 100%
 mvn -B -ntp -pl asura-security -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：22 条，Testcontainers 起 mysql:8.4，随机端口 + JDK HttpClient 走完整过滤器链
+# 集成：26 条，Testcontainers 起 mysql:8.4，随机端口 + JDK HttpClient 走完整过滤器链
 mvn -B -ntp -pl asura-security -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 跑完必须清掉测试容器（只清 testcontainers 标签，别动自己的库）
@@ -210,8 +241,17 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
   都 `extends AbstractMySQLIntegrationTest`：容器是 JVM 级单例，四个类共用同一个库，
   种子数据靠 `data.sql` 的幂等写法保证"跑几遍都一样"。
 
-- `JwtTokenServiceTest`（5 条）：签发-解析往返、过期被拒、换密钥被拒、异地签发方被拒、载荷被篡改被拒。
-  其中"过期"用负 TTL 签，比 `Thread.sleep` 赌时间可靠。
+- `JwtTokenServiceTest`（9 条）：签发-解析往返、过期被拒、换密钥被拒、异地签发方被拒、载荷被篡改被拒，
+  外加缺 `exp` / 缺 `sub` / 空串 `sub` / 空白 `sub` 四条必须抛 `MalformedJwtException`。
+  "过期"现在用手签的过期令牌：`ttl` 有了启动期校验（负数、毫秒级一律拒绝），
+  不能再拿负 TTL 造过期令牌了；手签还比 `Thread.sleep` 赌时间可靠。
+- `SecurityPropertiesTest`（12 条）：默认值（clockSkew 30s、CORS 回落 localhost:5173）、
+  短密钥校验，以及本轮新增的 `ttl` 下限（15ms/0/负数全拒、1s 起步放行）、
+  `clock-skew` 范围（负与 >5 分钟拒）、CORS `"*"` 拒绝（含混在列表里的 `" * "` 与 `null` 元素）。
+- `AccountAccessTest`（4 条）：「是不是本人」的唯一口径——大小写、不同人、任一方为 null。
+  这几条钉的是两个真实故障：看自己 403、管理员绕过自锁把自己禁掉。
+- `ApiExceptionHandlerTest`（6→18 条）：业务异常映射之外，补框架 4xx 的中文文案
+  （路径/方法/内容类型/Accept/参数类型/缺参 + 通用兜底）。
 - `RegisterRequestValidationTest`（5 条）：直接跑 Bean Validation，覆盖空用户名、非法字符、
   短密码、坏邮箱——这些规则在接口测试里通常只碰到一两条。
 - `AccountServiceTest`（11 条）：注册/改密/启停与错误翻译。其中 `setEnabledSameStateIsNotMissing` 断言
@@ -222,7 +262,10 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 - `AuthorizationIT`（9 条，与 `AuthIT` 共用同一个容器）：无令牌 401 + `WWW-Authenticate`、坏令牌"凭据无效"、过期令牌"凭据已过期"、
   看自己 200、看别人 403（这条同时证明 `@EnableMethodSecurity` 生效）、普通用户打管理端 403、
   管理员可列表、**禁用后旧令牌仍有效但无法重新登录**（刻意断言现状，避免误以为禁用能立即踢人）、
-  **管理员禁用自己 409 且账号仍可用**（删掉这层检查，整套 admin 接口会被当场锁死）。
+  **管理员禁用自己 409 且账号仍可用**（删掉这层检查，整套 admin 接口会被当场锁死）、
+  **`ADMIN` 大写禁用自己仍然 409**（大小写绕过）、**`ALICE` 大写看自己仍然 200**。
+- `SecurityErrorResponseIT`（5 条）：未认证 401 + `WWW-Authenticate`、普通用户 403 中文、
+  **已认证的未知路径 404 中文信封**、**415 中文信封**、首页 `permitAll`。
 
 ## 7. 上生产前请自查
 

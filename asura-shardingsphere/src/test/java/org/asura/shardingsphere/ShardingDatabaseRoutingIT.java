@@ -24,6 +24,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 只分库规格：{@code t_order} 按 user_id 落到 ds_0 / ds_1，{@code t_address} 是广播表。
@@ -96,5 +97,16 @@ class ShardingDatabaseRoutingIT extends AbstractShardingSphereIT {
 
     private static String orderNo() {
         return "IT-DB-" + UUID.randomUUID();
+    }
+
+    /**
+     * 分库规格下 user_id 是分库键：{@code -1} 会让 ShardingSphere 拼出 {@code ds_-1} 并抛
+     * {@code No sharding database route info}（改前对外是 500）。现在在服务层就挡住，如实传进真库也走不到路由。
+     */
+    @Test
+    void negativeShardKeyIsRejectedBeforeRouting() {
+        assertThatThrownBy(() -> orderService.listByUser(-1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("分库键");
     }
 }

@@ -91,13 +91,19 @@ class JobServiceTest {
     }
 
     @Test
-    @DisplayName("四种\"当前状态不允许\"的异常都翻成 409")
+    @DisplayName("四种\"当前状态不允许\"的异常都翻成 409，且 reason 是可照做的中文")
     void launchFailuresBecomeConflict() throws Exception {
+        Map<Class<?>, String> expected = Map.of(
+                JobInstanceAlreadyCompleteException.class, "同参数（runId=r-1）的运行已完成，如需重跑请换一个 runId",
+                JobExecutionAlreadyRunningException.class, "同参数（runId=r-1）的运行仍在进行中",
+                JobRestartException.class, "上次运行以不可重启的状态结束",
+                InvalidJobParametersException.class, "参数不合规");
+
         for (Exception failure : List.of(
-                new JobInstanceAlreadyCompleteException("已完成"),
-                new JobExecutionAlreadyRunningException("正在跑"),
-                new JobRestartException("需要重启"),
-                new InvalidJobParametersException("参数非法"))) {
+                new JobInstanceAlreadyCompleteException("A job instance already exists and is complete"),
+                new JobExecutionAlreadyRunningException("A job execution for this job is already running"),
+                new JobRestartException("Cannot restart"),
+                new InvalidJobParametersException("Invalid parameters"))) {
 
             Map<String, Job> single = new LinkedHashMap<>();
             single.put("importPersonJob", importJob);
@@ -108,7 +114,11 @@ class JobServiceTest {
             assertThatThrownBy(() -> service.launch("importPersonJob", new LaunchCommand("r-1")))
                     .as(failure.getClass().getSimpleName())
                     .isInstanceOf(JobLaunchConflictException.class)
-                    .hasMessageContaining("importPersonJob");
+                    .hasMessageContaining("importPersonJob")
+                    .hasMessageContaining(expected.get(failure.getClass()))
+                    // 框架原话和 Batch 内部参数对象的 toString 都不该漏给客户端
+                    .hasMessageNotContaining("identifying parameters")
+                    .hasMessageNotContaining("JobParameter{");
         }
     }
 

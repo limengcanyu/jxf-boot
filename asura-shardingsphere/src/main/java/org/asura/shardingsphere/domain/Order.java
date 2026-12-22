@@ -3,12 +3,17 @@ package org.asura.shardingsphere.domain;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
+import org.asura.shardingsphere.exception.ConflictException;
+
 /**
  * 订单（分片逻辑表 {@code t_order} 的领域对象）。
  *
  * <p>id 为 null 表示尚未落库，由分片层的雪花算法生成后回填。
  */
 public record Order(Long id, Long userId, String orderNo, BigDecimal amount, OrderStatus status, LocalDateTime createdAt) {
+
+    /** 金额上限，与物理列 {@code amount DECIMAL(12,2)} 对齐：10 位整数 + 2 位小数，不含。 */
+    public static final BigDecimal AMOUNT_LIMIT = new BigDecimal("10000000000.00");
 
     public Order {
         if (orderNo == null || orderNo.isBlank()) {
@@ -19,6 +24,11 @@ public record Order(Long id, Long userId, String orderNo, BigDecimal amount, Ord
         }
         if (amount == null || amount.signum() <= 0) {
             throw new IllegalArgumentException("金额必须为正数");
+        }
+        if (amount.compareTo(AMOUNT_LIMIT) >= 0) {
+            // 不挡的话会一路走到 MySQL 报 "Out of range value for column 'amount'"，对外是 500
+            throw new IllegalArgumentException("金额超出范围：最多 10 位整数 + 2 位小数，收到的是 "
+                    + amount.toPlainString());
         }
         if (status == null) {
             throw new IllegalArgumentException("订单状态不能为空");
@@ -34,7 +44,8 @@ public record Order(Long id, Long userId, String orderNo, BigDecimal amount, Ord
      */
     public Order cancel() {
         if (status == OrderStatus.PAID) {
-            throw new IllegalStateException("已支付订单不能取消");
+            // 状态机不允许：调用方要换指令（退款/撤单），不是服务挂了，所以是 409 而不是 500
+            throw new ConflictException("已支付订单不能取消：" + orderNo);
         }
         if (status == OrderStatus.CANCELLED) {
             return this;

@@ -99,4 +99,59 @@ class JavaCodeValidatorTest {
         assertThat(problems).singleElement()
                 .satisfies(p -> assertThat(p.toString()).contains("禁止使用类型").contains("FileOutputStream"));
     }
+
+    @Test
+    @DisplayName("创建不在黑名单里的对象不算违规：黑名单是白名单式的精确比对，不是「有 new 就报」")
+    void ordinaryObjectCreationPasses() {
+        assertThat(validator.validate("""
+                public class A {
+                    void m() {
+                        StringBuilder sb = new StringBuilder();
+                        sb.append(1);
+                    }
+                }
+                """)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("解析器自己的期望列表太长时，消息截到 300 字并加省略号")
+    void oversizedProblemIsTruncated() {
+        // 400 个字符的标识符后面直接跟 = ;，JavaParser 会把整段非法 token 放进消息里
+        List<String> problems = validator.validate("public class A { int " + "x".repeat(400) + " = ; }");
+
+        assertThat(problems).hasSize(1);
+        String message = problems.getFirst();
+        assertThat(message).startsWith("语法错误：").endsWith("...");
+        assertThat(message.length()).isEqualTo("语法错误：".length() + 300 + 3);
+        assertThat(message).doesNotContain("Problem stacktrace");
+    }
+
+    @Test
+    @DisplayName("空源码不算语法错误：空白由控制器在入口挡掉，这里只管语法")
+    void emptySourceIsNotSyntaxError() {
+        assertThat(validator.validate("")).isEmpty();
+        assertThat(validator.validate("   ")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("全限定方法调用也能拦：java.nio.file.Files.write(...) 不能靠写全包名绕过")
+    void blockFullyQualifiedMethodCall() {
+        assertThat(validator.validate("""
+                public class A {
+                    void m(java.nio.file.Path p) throws Exception {
+                        java.nio.file.Files.write(p, new byte[0]);
+                    }
+                }
+                """)).anySatisfy(problem -> assertThat(problem).contains("Files.write"));
+    }
+
+    @Test
+    @DisplayName("消息本来就短时不截断，原样带回（不能给每条错误都加省略号）")
+    void shortProblemIsKeptAsIs() {
+        // 这条的期望列表很短，裁掉解析器堆栈后只有几十个字
+        List<String> problems = validator.validate("public class A { void m() { 1 2 3 4 5 6 7 8 9; } }");
+
+        assertThat(problems).hasSize(1);
+        assertThat(problems.getFirst()).startsWith("语法错误：").doesNotEndWith("...");
+    }
 }

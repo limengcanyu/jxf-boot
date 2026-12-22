@@ -231,6 +231,13 @@ class JacksonConfigTest {
     }
 
     @Test
+    @DisplayName("数组也不是合法的 Date 值：同样走标准 MismatchedInputException")
+    void dateRejectsArrayValue() {
+        assertThatThrownBy(() -> mapper.readValue("{\"date\":[]}", Person.class))
+                .isInstanceOf(MismatchedInputException.class);
+    }
+
+    @Test
     @DisplayName("空字符串一律按「没填」处理，不当成 1970 年")
     void emptyStringMeansUnset() throws Exception {
         Person parsed = mapper.readValue(

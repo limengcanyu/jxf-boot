@@ -21,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,6 +35,21 @@ class OrderServiceTest {
 
     @InjectMocks
     OrderService orderService;
+
+    @Test
+    void pageRejectsOversizedSizeBeforeHittingTheShardLayer() {
+        assertThatThrownBy(() -> orderService.page(1, OrderService.MAX_PAGE_SIZE + 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("size 不能超过");
+        verify(orderRepository, never()).page(anyLong(), anyLong());
+    }
+
+    @Test
+    void pageAcceptsTheBoundarySize() {
+        when(orderRepository.page(1, OrderService.MAX_PAGE_SIZE)).thenReturn(new PageResult<>(List.of(), 0, 1, 200));
+
+        assertThat(orderService.page(1, OrderService.MAX_PAGE_SIZE).size()).isEqualTo(200);
+    }
 
     @Test
     void placeRejectsDuplicateOrderNoBeforeInserting() {
@@ -116,5 +132,41 @@ class OrderServiceTest {
 
     static Order order(Long id, String orderNo, OrderStatus status) {
         return new Order(id, orderNo, 1L, new BigDecimal("1.00"), status, Instant.EPOCH);
+    }
+
+    /**
+     * 分库键 user_id 传负数时，ShardingSphere 会拼出 {@code ds_-1} 并抛
+     * {@code No sharding database route info}，被翻成 {@code DataIntegrityViolationException} → 500。
+     * 这是调用方写错参数，必须在进分片层之前就回 400。
+     */
+    @Test
+    void listByUserRejectsNonPositiveShardKeyBeforeRouting() {
+        assertThatThrownBy(() -> orderService.listByUser(-1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("分库键");
+        assertThatThrownBy(() -> orderService.listByUser(0L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("分库键");
+        assertThatThrownBy(() -> orderService.listByUser(null))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(orderRepository, never()).findByUserId(anyLong());
+    }
+
+    @Test
+    void requireRejectsNonPositiveIdBeforeRouting() {
+        assertThatThrownBy(() -> orderService.require(-1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("订单 id");
+        verify(orderRepository, never()).findById(anyLong());
+    }
+
+    @Test
+    void requireRejectsNullIdBeforeRouting() {
+        // `id == null || id <= 0` 的另一半：null 会先短路，不能让 null 走到 findById 变成
+        // MyBatis 的 "argument type mismatch"（500），这里是调用方路径参数写错，400 才对
+        assertThatThrownBy(() -> orderService.require(null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("null");
+        verify(orderRepository, never()).findById(anyLong());
     }
 }

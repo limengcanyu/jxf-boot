@@ -3,6 +3,7 @@ package org.asura.sentinel;
 import com.alibaba.csp.sentinel.annotation.SentinelResource;
 import com.alibaba.csp.sentinel.slots.block.BlockException;
 import com.alibaba.csp.sentinel.slots.block.flow.FlowException;
+import org.asura.exception.RateLimitedException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -113,7 +114,10 @@ public class TestService {
 //        log.debug("sayHelloBlockHandler 资源：{} 调用频繁，异常：", name, ex);
 //        log.debug("currentThread id: " + Thread.currentThread().getId() + " name: " + Thread.currentThread().getName()
 //                + " 资源：{} 调用频繁，异常：", name, ex);
-        return "系统繁忙，请稍后再试！" + " currentThread id: " + Thread.currentThread().getId() + " name: " + Thread.currentThread().getName();
+        // 原来这里 return 一段"系统繁忙"文案：注解方式下控制器照常返回 200，
+        // 调用方与网关都以为成功，监控里全是被拦下的"成功请求"。被限流必须是一个可识别的拒绝，
+        // 由 ResilienceExceptionHandler 统一翻成 429 + Retry-After，和 resilience4j 那条链路保持同一语义。
+        throw new RateLimitedException("Sentinel 流控拒绝了资源 sayHello", 1);
     }
 
     public String sayHelloFallback(String name, Throwable ex) {

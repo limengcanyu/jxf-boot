@@ -156,6 +156,26 @@ class SseApiIT {
     }
 
     @Test
+    @DisplayName("框架自己的 4xx 也是中文信封：路径不存在 404、方法不支持 405、Content-Type 不支持 415")
+    void frameworkClientErrorsUseTheSameChineseEnvelope() throws Exception {
+        mockMvc.perform(get("/api/nope"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.title").value("资源不存在"))
+                .andExpect(jsonPath("$.detail").value("资源不存在：/api/nope"));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .put("/api/events/stats"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.title").value("请求方法不支持"));
+
+        mockMvc.perform(post("/api/orders/{orderNo}/status", "ORD-1")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("x"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.title").value("请求内容类型不支持"));
+    }
+
+    @Test
     @DisplayName("断开离线客户端返回 closed=0，幂等且不报错")
     void disconnectUnknownClientIsIdempotent() throws Exception {
         mockMvc.perform(delete("/api/events/{clientId}", "ghost"))

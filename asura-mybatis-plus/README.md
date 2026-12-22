@@ -39,7 +39,7 @@ src/main/java/org/asura/mybatis/plus/
 ```bash
 export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
 mvn -B -pl asura-mybatis-plus -am -DskipTests=true clean package
-java -jar asura-mybatis-plus/target/asura-mybatis-plus-1.4.0-SNAPSHOT.jar
+java -jar asura-mybatis-plus/target/asura-mybatis-plus-1.6.0-SNAPSHOT.jar
 ```
 
 端口 **8107**（8080 是 admin 监控端，8081 已被 `asura-admin` 的 client profile 占用）。启动前需要一台 MySQL 8：
@@ -93,6 +93,25 @@ curl -s 'localhost:8107/api/audit-logs?size=10'
 ```
 
 错误统一为 `application/problem+json`：`type` / `title` / `status` / `detail` / `instance`，参数校验失败额外带 `errors` 数组（每项含 `field`、`message`）。
+
+| 场景 | 状态码 | `title` | 附加字段 |
+| :--- | :--- | :--- | :--- |
+| 用户不存在 / 逻辑删除后访问 | 404 | 资源不存在 | — |
+| 用户名被占用、重复禁用 | 409 | 当前状态不允许该操作 | — |
+| 领域规则不满足（年龄越界、邮箱格式） | 400 | 请求不合法 | — |
+| 请求体字段校验（缺字段、越界、超长） | 400 | 参数校验失败 | `errors` |
+| 字段值超出列宽（库层约束） | 400 | 字段值不合法 | — |
+| `id` 非数字、`status` 非法枚举 | 400 | 请求参数格式错误 | `field` |
+| JSON 坏掉 / 字段类型不对 | 400 | 请求体格式错误 | `field`（类型不对时） |
+| 请求体带未知字段（`userAge`） | 400 | 请求体格式错误 | `field` = `userAge` |
+| 路径不存在 | 404 | 接口不存在 | `detail` 带路径 |
+| 方法不对 | 405 | 请求方法不支持 | 保留 `Allow`，`detail` 列可用方法 |
+| `Content-Type` 不对 | 415 | 不支持的请求类型 | `detail` 列可用类型 |
+| `Accept` 不对 | 406 | 不支持的响应类型 | 固定 `application/problem+json` |
+| 其它数据库异常 | 500 | 服务内部错误 | 只有一句中文，不含 SQL |
+
+框架自己抛的 4xx 走 `handleExceptionInternal` 统一翻中文——Spring 默认会把
+`Method 'DELETE' is not supported.`、`No static resource api/nope.` 原样塞进 `detail`。
 
 ## 4. 分层与边界
 
@@ -169,6 +188,9 @@ Servlet 容器一律按 ISO-8859-1 解码头值：客户端塞进去的 UTF-8 �
 用户搜 `100%` 拼出来是 `LIKE '%100%%'`，直接退化成"匹配全表"，分页 `total` 也跟着变全表行数。
 `UserRepositoryImpl.escapeLike` 先转义反斜杠再转义 `%`、`_`（MySQL 默认转义符就是 `\`，不用写 `ESCAPE`）。
 转义后的值在 `#{}` 参数里，从 Wrapper 的 SQL 片段上看不到，所以这条只能直接单测那个方法。
+**同一个转义必须覆盖所有搜索入口**：`/api/users?keyword=%` 原本是 0 条，`/api/users/summaries?keyword=%`
+却是全表 3 条——走 XML 的那条忘了转义。两个接口对同一个关键词给出不同 `total`，前端无法解释，
+`likeWildcardIsLiteralInBothSearchEndpoints` 就是钉这个的。
 
 **11. 更新成功但回读为空，会变成 500 而不是 409。**
 `save` 的更新分支是"先 `selectById` 拿版本 → `updateById` → 再 `findById` 回读"。第三次查询前如果行被物理删掉，
@@ -183,20 +205,47 @@ Servlet 容器一律按 ISO-8859-1 解码头值：客户端塞进去的 UTF-8 �
 `shouldAudit` 判的是 `statement.getId().startsWith(UserMapper.class.getName() + ".")`，
 这是"示例只演示用户表"的刻意取舍，不是漏配。要覆盖全表，把前缀判断换成按表名白名单（`MappedStatement` 的 result maps / 实体注解）更稳妥。
 
+**14. 长度上限只写一半，超长值会走到库里变成 500，还把 SQL 回给客户端。**
+`username` 有 `@Pattern(3~32)`、`phone` 有 `@Pattern(7~15)`，但 `email`、`receiver`、`detail` 原来只有"非空/格式"，
+上限只存在于 `db/schema.sql`。超一个字符，MySQL 抛 `Data too long for column 'detail'`，
+当时的响应是 `500` 加**完整 Java 栈 + 整条 INSERT 语句 + Mapper 类名**：
+```
+{"timestamp":"...","status":500,"error":"Internal Server Error","trace":"org.springframework.dao.DataIntegrityViolationException:
+ ### Error updating database. Cause: Data truncation: Data too long for column 'detail' at row 1
+ ### SQL: INSERT INTO t_address ( id, user_id, receiver, phone, detail, created_at, updated_at ) VALUES (?,?,?,?,?,?,?) ..."}
+```
+三处一起改才算修完：① DTO 补 `@Size`，与 `schema.sql` 列宽逐字对齐（128 / 32 / 200）；
+② handler 加 `DataIntegrityViolationException → 400「字段值不合法」`，SQL 只进日志；
+③ `server.error.include-stacktrace: never` 兜住所有没被 handler 接住的异常。
+少任何一处都会从别的入口漏出去——只补 `@Size` 的话，别处（比如批量导入）仍然能把 500 打到前端。
+
+**15. 本机 `devtools` 在 runtime classpath，它把 `include-stacktrace` 设成 `always`。**
+这个模块的 `application.yaml` 原来没写这一项，于是任何冒到 `/error` 的异常都会带上完整堆栈。
+仓库里其它模块（`asura-shardingsphere`、`asura-resilience`、`asura-kafka` 等）都显式写了
+`server.error.include-stacktrace: never`，这不是洁癖——不加就等于在生产上把内部结构打印给调用方。
+`spring-boot-devtools` 是可选依赖、`optional=true`，但本机开发时它在 classpath 里，行为与线上不同。
+
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-mybatis-plus -am test                                  # 单元 126 条，行 454/454、分支 92/92、方法 200/200
-mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成 14 条，Testcontainers 起 MySQL
+mvn -B -pl asura-mybatis-plus -am test                                  # 单元 141 条，行 519/519、分支 128/128、方法 207/207
+mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成 19 条，Testcontainers 起 MySQL
 ```
 
-- 纯单元（126 条）：领域规则（`UserTest` 12、`AddressTest` 6、`UserStatusTest` 2）、分页元数据（`PageResultTest` 4）、
+- 纯单元（141 条）：领域规则（`UserTest` 12、`AddressTest` 6、`UserStatusTest` 2）、分页元数据（`PageResultTest` 4）、
   异常族（`ApiExceptionsTest` 3）、转换器（`UserConverterTest` 5、`AddressConverterTest` 2）、
-  仓储（`UserRepositoryImplTest` 15、`AddressRepositoryImplTest` 2、`AuditLogRepositoryImplTest` 2）、
+  仓储（`UserRepositoryImplTest` 17、`AddressRepositoryImplTest` 2、`AuditLogRepositoryImplTest` 2）、
   用例（`UserServiceTest` 11、`AddressServiceTest` 4、`AuditLogServiceTest` 1）、
   审计链路（`AuditLogInterceptorTest` 9、`OperatorContextTest` 3、`OperatorContextFilterTest` 6、`HeaderTextTest` 5）、
-  装配（`MybatisPlusConfigTest` 4）、Web 切片（`UserControllerTest` 14、`AddressControllerTest` 4、`AuditLogControllerTest` 2、`ApiExceptionHandlerTest` 5、`WebDtosTest` 4）、启动入口 1。
-- `web/UserCrudIT`（11）：真开端口，覆盖 201/409/400/404/204、自动填充、版本自增、逻辑删除后不可见、**逻辑删除后同名重建仍是 409（唯一索引兜底，不能变 500）**、关键字+状态分页、XML 联表的地址计数、审计日志内容与中文操作人。
+  装配（`MybatisPlusConfigTest` 4）、- Web 切片（`UserControllerTest` 14、`AddressControllerTest` 4、`AuditLogControllerTest` 2、`ApiExceptionHandlerTest` 15、`WebDtosTest` 4、`RequestSizeValidationTest` 3）、启动入口 1。
+- `ApiExceptionHandlerTest` 后 10 条是这轮补的：`DataIntegrityViolationException` 只给中文且响应体不含 `INSERT`/表名、
+  其它 `DataAccessException` 500 不含 SQL、404/405/415/406 四条框架出口、类型转换带 `field`、
+  未知字段点名、`items[0].qty` 路径、根引用留空。
+- `RequestSizeValidationTest` 直接拿 `Validator` 校 DTO：邮箱 129 字、收货人 33 字、详细地址 201 字都被拦，
+  正好 128/32/200 放行——这条测试的锚点是 `db/schema.sql` 的列宽，改表就要改它。
+- `web/UserCrudIT`（16）：真开端口，覆盖 201/409/400/404/204、自动填充、版本自增、逻辑删除后不可见、**逻辑删除后同名重建仍是 409（唯一索引兜底，不能变 500）**、关键字+状态分页、XML 联表的地址计数、审计日志内容与中文操作人；
+  这轮新增 5 条：超长邮箱/收货人/详细地址都是 400 且响应体不含 `INSERT`/`Data too long`、两个搜索接口的 `%` 一致为 0、
+  404/405/406 中文标题、`/api/users/abc` 带 `field=id`、未知字段 `userAge` 被点名。
 - `infrastructure/MapperGuardIT`（3）：没有 HTTP 入口可走的安全网——无 WHERE 更新被拦、逻辑删除后行仍在但 `deleted=1`、版本号从 0 起。
 
 两个 IT 都 `extends AbstractMySQLIntegrationTest`，由 `asura-test` 提供 JVM 级单例 MySQL 容器（镜像 `mysql:8.4`）；

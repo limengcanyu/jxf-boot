@@ -3,6 +3,7 @@ package org.asura.caffeine.controller;
 import java.util.Map;
 
 import org.asura.caffeine.dto.GoodsDTO;
+import jakarta.validation.Valid;
 import org.asura.caffeine.dto.UserDTO;
 import org.asura.caffeine.service.BizDataService;
 import org.springframework.http.ResponseEntity;
@@ -18,9 +19,9 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 业务接口：注解式缓存走 {@code /api/users}、{@code /api/goods}，手动操作缓存走 {@code /api/cache}。
  *
- * <p>查不到一律 404，不再把 {@code null} 直接回给前端变成空 body + 200。
- * 这个分支只有在仓储层"查不到返回 null"之后才真实存在——整改前仓储用
- * {@code computeIfAbsent} 给任何 id 都造一个用户，404 永远走不到。
+ * <p>查不到一律 404 + 结构化错误体，不再把 {@code null} 直接回给前端变成空 body + 200，
+ * 也不再靠每个方法自己 {@code ResponseEntity.notFound().build()}——404 的判定收到 service 里，
+ * 控制器只负责把结果交回去。
  */
 @RestController
 @RequestMapping("/api")
@@ -33,13 +34,16 @@ public class BizDataController {
     }
 
     @GetMapping("/users/{userId}")
-    public ResponseEntity<UserDTO> getUser(@PathVariable Long userId) {
-        UserDTO user = bizDataService.getUserById(userId);
-        return user == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(user);
+    public UserDTO getUser(@PathVariable Long userId) {
+        return bizDataService.getUserById(userId);
     }
 
+    /**
+     * 新建/更新用户。{@code @Valid} 不能省：{@code userId} 为空时 {@code @CachePut} 的
+     * SpEL {@code #user.userId} 会 NPE 成 500，而空白名字、负年龄会原样写进缓存。
+     */
     @PostMapping("/users")
-    public UserDTO updateUser(@RequestBody UserDTO user) {
+    public UserDTO updateUser(@Valid @RequestBody UserDTO user) {
         return bizDataService.updateUser(user);
     }
 
@@ -50,23 +54,21 @@ public class BizDataController {
     }
 
     @GetMapping("/goods/{goodsId}")
-    public ResponseEntity<GoodsDTO> getGoods(@PathVariable Long goodsId) {
-        GoodsDTO goods = bizDataService.getGoodsById(goodsId);
-        return goods == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(goods);
+    public GoodsDTO getGoods(@PathVariable Long goodsId) {
+        return bizDataService.getGoodsById(goodsId);
     }
 
-    /** 手动写缓存 */
+    /** 手动写缓存；请求体里的 userId 必须与路径一致，不一致由 service 抛 400 */
     @PutMapping("/cache/users/{userId}")
-    public ResponseEntity<Void> putCache(@PathVariable Long userId, @RequestBody UserDTO user) {
+    public ResponseEntity<Void> putCache(@PathVariable Long userId, @Valid @RequestBody UserDTO user) {
         bizDataService.putManualCache(userId, user);
         return ResponseEntity.noContent().build();
     }
 
     /** 手动读缓存，未命中返回 404 */
     @GetMapping("/cache/users/{userId}")
-    public ResponseEntity<UserDTO> getCache(@PathVariable Long userId) {
-        UserDTO cached = bizDataService.getManualCache(userId);
-        return cached == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(cached);
+    public UserDTO getCache(@PathVariable Long userId) {
+        return bizDataService.getManualCache(userId);
     }
 
     @DeleteMapping("/cache/users/{userId}")

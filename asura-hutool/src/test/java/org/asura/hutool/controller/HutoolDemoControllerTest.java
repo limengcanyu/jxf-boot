@@ -135,10 +135,47 @@ class HutoolDemoControllerTest {
     }
 
     @Test
-    @DisplayName("未知路径仍是 404")
+    @DisplayName("未知路径：404，形状与 400 一致，不是 Spring 默认那套带英文 error 的响应")
     void unknownPath() throws Exception {
         mockMvc.perform(get("/api/hutool/nope"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("not-found"))
+                .andExpect(jsonPath("$.message").value("资源不存在：/api/hutool/nope"))
+                .andExpect(jsonPath("$.timestamp").doesNotExist())
+                .andExpect(jsonPath("$.path").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("用 POST 打 GET 接口：405，点名方法并列出支持哪些")
+    void wrongMethod() throws Exception {
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .post("/api/hutool/mask"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.error").value("method-not-allowed"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("请求方法不支持：POST")))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("GET")));
+    }
+
+    @Test
+    @DisplayName("Accept 只要 text/plain 时打 JSON 接口：406 且 body 不为空")
+    void notAcceptableStillHasBody() throws Exception {
+        mockMvc.perform(get("/api/hutool/summary")
+                        .param("orderNo", "SO1")
+                        .param("mobile", "13812345678")
+                        .accept("text/plain"))
+                .andExpect(status().isNotAcceptable())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("not-acceptable")));
+    }
+
+    @Test
+    @DisplayName("Accept 只要 application/json 时打纯文本接口：406 且说明它只提供 text/plain")
+    void notAcceptableOnPlainTextEndpoint() throws Exception {
+        mockMvc.perform(get("/api/hutool/summary/json")
+                        .param("orderNo", "SO1")
+                        .param("mobile", "13812345678")
+                        .accept("application/json"))
+                .andExpect(status().isNotAcceptable())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("text/plain")));
     }
 
     @Test

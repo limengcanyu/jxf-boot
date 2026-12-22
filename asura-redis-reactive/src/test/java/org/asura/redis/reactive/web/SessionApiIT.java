@@ -2,6 +2,8 @@ package org.asura.redis.reactive.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -17,8 +19,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.data.redis.connection.ReactiveRedisConnection;
+import org.springframework.data.redis.connection.ReactiveRedisConnectionFactory;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
@@ -41,6 +48,9 @@ class SessionApiIT extends AbstractRedisIntegrationTest {
 
     @Autowired
     private SessionKeys keys;
+
+    @Autowired
+    private ReactiveRedisConnectionFactory connectionFactory;
 
     private WebClient client;
 
@@ -154,8 +164,13 @@ class SessionApiIT extends AbstractRedisIntegrationTest {
         String userId = newId();
         login(userId, "zhangsan", "10.0.0.1");
 
+        // 接口回的是 JSON 数组（Mono<List<String>>），客户端要按 List 解，别用 bodyToFlux(String)——
+        // 后者会把整个数组当成一个字符串元素，断言里就会出现 "["u1"]" 这种套了两层的结果
         List<String> online = client.get().uri("/api/sessions")
-                .retrieve().bodyToFlux(String.class).collectList().block(TIMEOUT);
+                .retrieve()
+                .bodyToMono(new org.springframework.core.ParameterizedTypeReference<List<String>>() {
+                })
+                .block(TIMEOUT);
 
         assertThat(online).contains(userId);
         assertThat(online).allSatisfy(id -> assertThat(id).doesNotContain(":session:"));
@@ -165,7 +180,7 @@ class SessionApiIT extends AbstractRedisIntegrationTest {
     void statsReportsRankingTtlAsNeverExpires() {
         login(newId(), "zhangsan", "10.0.0.1");
 
-        StatsResponse stats = client.get().uri("/api/sessions/stats")
+        StatsResponse stats = client.get().uri("/api/stats")
                 .retrieve().bodyToMono(StatsResponse.class).block(TIMEOUT);
 
         assertThat(stats.sessionCount()).isPositive();
@@ -173,9 +188,170 @@ class SessionApiIT extends AbstractRedisIntegrationTest {
     }
 
     @Test
+    void statsLiveOutsideCollectionPathSoUserIdStatsStaysReadable() {
+        // 固定段 /stats 原来和 /{userId} 抢同一个 URL，Spring 优先常量段：
+        // userId 叫 stats 的用户能登录成功，但 GET 永远返回统计数据（200，body 是别人的）
+        String userId = "stats";
+
+        login(userId, "zhangsan", "10.0.0.1");
+        SessionResponse found = client.get().uri("/api/sessions/{id}", userId)
+                .retrieve().bodyToMono(SessionResponse.class).block(TIMEOUT);
+
+        assertThat(found.userId()).isEqualTo("stats");
+        assertThat(found.username()).isEqualTo("zhangsan");
+
+        StatsResponse stats = client.get().uri("/api/stats")
+                .retrieve().bodyToMono(StatsResponse.class).block(TIMEOUT);
+        assertThat(stats.sessionCount()).isPositive();
+    }
+
+    @Test
+    void rawOfMissingSessionReturns404InsteadOfEmptyObject() {
+        // 原来 200 + {}：同一个 userId 上 GET /api/sessions/{id} 是 404、/raw 是 200，
+        // 探针按 /raw 判断会得出"会话存在但是空的"
+        assertThat(statusOfGet("/api/sessions/nobody-" + newId() + "/raw")).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void unreadableSessionHashIsTreatedAsMissingAndCounted() {
+        String userId = newId();
+        // 绕过序列化器直接写一个非 JSON 的值：redis-cli HSET、其它语言写的 key 都是这个形态。
+        // 旧实现里这个 userId 会永久 500，重启也治不好
+        rawHashSet(keys.session(userId), "username", "zs");
+
+        long before = corruptReads();
+        assertThat(statusOfGet("/api/sessions/" + userId)).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(statusOfGet("/api/sessions/" + userId + "/raw")).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(corruptReads()).isEqualTo(before + 2);
+    }
+
+    @Test
+    void rejectsZeroTopInsteadOfReturningFullPage() {
+        login(newId(), "zhangsan", "10.0.0.1");
+
+        // top=0 曾经按默认值返回 10 条：调用方要"一条都不要"，却拿到满满一页
+        HttpStatus status = client.get().uri("/api/ranking?top=0")
+                .exchangeToMono(response -> response.bodyToMono(String.class)
+                        .map(body -> {
+                            assertThat(body).contains("INVALID_ARGUMENT");
+                            return HttpStatus.valueOf(response.statusCode().value());
+                        }))
+                .block(TIMEOUT);
+
+        assertThat(status).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    void unreadableRankingMemberFailsLoudlyInsteadOfTruncatingTheArray() {
+        String garbage = "ghost-" + newId();
+        zAddRaw(garbage);
+        try {
+            // 关键：状态码必须是 5xx。直出 Flux 时第一个元素写出去 200 就定了，
+            // 后面这个成员反序列化失败只能断开连接 —— 客户端收到"200 + 半截数组"，和成功无法区分
+            HttpStatus status = client.get().uri("/api/ranking?top=100")
+                    .exchangeToMono(response -> response.bodyToMono(String.class)
+                            .map(body -> {
+                                assertThat(body).contains("DATA_UNREADABLE");
+                                return HttpStatus.valueOf(response.statusCode().value());
+                            }))
+                    .block(TIMEOUT);
+
+            assertThat(status.is5xxServerError()).isTrue();
+        } finally {
+            zRemRaw(garbage);
+        }
+    }
+
+    @Test
+    void wrongTypeKeyFailsAsProblemDetailInsteadOfDefaultErrorBody() {
+        // 会话该是 Hash，这里塞一个 String：Redis 会回 WRONGTYPE。
+        // 改前这条路径没有任何 @ExceptionHandler 接住，落的是 WebFlux 默认错误体
+        // {"timestamp","path","error":"Internal Server Error","trace":"…整条堆栈…"}——
+        // 与"所有错误都是 problem+json 同一套信封"的说法正好相反，还把堆栈回给了调用方。
+        String userId = "wrong-type-" + newId();
+        ReactiveRedisConnection connection = connectionFactory.getReactiveConnection();
+        connection.stringCommands().set(bytes(keys.session(userId)), bytes("not a hash")).block(TIMEOUT);
+        try {
+            ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/sessions/" + userId, null,
+                    MediaType.APPLICATION_JSON, MediaType.APPLICATION_PROBLEM_JSON);
+
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+            assertThat(response.getBody())
+                    .contains("DATA_UNREADABLE")
+                    .contains("数据无法解析")
+                    .doesNotContain("timestamp")
+                    .doesNotContain("trace")
+                    .doesNotContain("io.lettuce")
+                    .doesNotContain("Internal Server Error");
+        } finally {
+            connection.keyCommands().del(bytes(keys.session(userId))).block(TIMEOUT);
+        }
+    }
+
+    @Test
     void rejectsIncompleteLoginPayload() {
         assertThat(statusOfPost("{\"username\":\"zhangsan\",\"ip\":\"10.0.0.1\"}"))
                 .isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    void unknownPathReturnsProblemDetailInsteadOfDefaultBody() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/nope-" + newId(), null,
+                MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody()).contains("NOT_FOUND").contains("资源不存在");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void unsupportedMethodReturnsProblemDetailWithSupportedMethods() {
+        ResponseEntity<String> response = exchange(HttpMethod.PUT, "/api/sessions/" + newId(), "{}",
+                MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(response.getBody()).contains("METHOD_NOT_ALLOWED").contains("DELETE, GET");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void unsupportedContentTypeReturnsProblemDetail() {
+        ResponseEntity<String> response = exchange(HttpMethod.POST, "/api/sessions", "hi",
+                MediaType.TEXT_PLAIN, MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(response.getBody()).contains("UNSUPPORTED_MEDIA_TYPE").contains("text/plain");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void unsatisfiableAcceptReturnsProblemDetail() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/sessions", null,
+                MediaType.APPLICATION_JSON, MediaType.APPLICATION_XML);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(response.getBody()).contains("NOT_ACCEPTABLE");
+        assertThat(response.getBody()).doesNotContain("timestamp");
+    }
+
+    @Test
+    void nonNumericTopIsReportedAsInvalidParameter() {
+        ResponseEntity<String> response = exchange(HttpMethod.GET, "/api/ranking?top=abc", null,
+                MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("\"parameter\":\"top\"").contains("abc");
+        assertThat(response.getBody()).doesNotContain("For input string");
+    }
+
+    @Test
+    void malformedJsonIsReportedAsInvalidBody() {
+        ResponseEntity<String> response = exchange(HttpMethod.POST, "/api/sessions", "{bad",
+                MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("INVALID_BODY");
+        assertThat(response.getBody()).doesNotContain("timestamp");
     }
 
     @Test
@@ -238,6 +414,32 @@ class SessionApiIT extends AbstractRedisIntegrationTest {
                 .isInstanceOf(org.asura.redis.reactive.domain.UserProfile.class);
     }
 
+    private long corruptReads() {
+        return client.get().uri("/api/stats")
+                .retrieve().bodyToMono(StatsResponse.class).block(TIMEOUT).corruptSessionReads();
+    }
+
+    /** 绕过序列化器写 Hash：模拟"别的客户端直接往 Redis 里塞裸字符串"。 */
+    private void rawHashSet(String key, String field, String value) {
+        ReactiveRedisConnection connection = connectionFactory.getReactiveConnection();
+        connection.hashCommands().hSet(bytes(key), bytes(field), bytes(value)).block(TIMEOUT);
+    }
+
+    /** 同样绕过序列化器往 ZSet 塞一个成员，让反序列化在流中间炸。 */
+    private void zAddRaw(String member) {
+        ReactiveRedisConnection connection = connectionFactory.getReactiveConnection();
+        connection.zSetCommands().zAdd(bytes(keys.ranking()), 1.0, bytes(member)).block(TIMEOUT);
+    }
+
+    private void zRemRaw(String member) {
+        ReactiveRedisConnection connection = connectionFactory.getReactiveConnection();
+        connection.zSetCommands().zRem(bytes(keys.ranking()), bytes(member)).block(TIMEOUT);
+    }
+
+    private static ByteBuffer bytes(String value) {
+        return ByteBuffer.wrap(value.getBytes(StandardCharsets.UTF_8));
+    }
+
     private long rankOf(String userId) {
         Long reverseRank = template.opsForZSet().reverseRank(keys.ranking(), userId).block(TIMEOUT);
         assertThat(reverseRank).isNotNull();
@@ -248,6 +450,14 @@ class SessionApiIT extends AbstractRedisIntegrationTest {
         return client.post().uri("/api/sessions")
                 .bodyValue(new LoginRequestBody(userId, username, ip))
                 .retrieve().bodyToMono(SessionResponse.class).block(TIMEOUT);
+    }
+
+    /** 发一个原始请求，拿状态码 + 原始 body（错误信封要断言形状，不能反序列化成 DTO）。 */
+    private ResponseEntity<String> exchange(HttpMethod method, String uri, String body,
+            MediaType contentType, MediaType accept) {
+        WebClient.RequestBodySpec spec = client.method(method).uri(uri).accept(accept);
+        WebClient.RequestHeadersSpec<?> request = body == null ? spec : spec.contentType(contentType).bodyValue(body);
+        return request.exchangeToMono(response -> response.toEntity(String.class)).block(TIMEOUT);
     }
 
     private HttpStatus statusOfGet(String uri) {

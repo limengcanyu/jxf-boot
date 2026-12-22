@@ -1,5 +1,6 @@
 package org.asura.rocketmq.domain;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.util.Objects;
 
 /**
@@ -40,12 +41,21 @@ public record ParcelTrace(
         }
     }
 
-    /** 是否为终态：签收后不应再有新轨迹。 */
+    /**
+     * 是否为终态：签收后不应再有新轨迹。
+     *
+     * <p>{@code @JsonIgnore} 不能省：Jackson 把 {@code isXxx()} 当 bean 属性写出（这里会多出
+     * {@code terminal} 与 {@code alerting} 两个字段），而 record 反序列化只认 5 个组件，
+     * 开关 {@code fail-on-unknown-properties: true} 之后「自己发出去的消息自己解不回来」，
+     * 消费端持续重投直到超时。</p>
+     */
+    @JsonIgnore
     public boolean isTerminal() {
-        return status == TraceStatus.DELIVERED;
+        return status.isTerminal();
     }
 
     /** 是否属于需要告警的轨迹（异常件走 ALERT 标签单独投递）。 */
+    @JsonIgnore
     public boolean isAlerting() {
         return status == TraceStatus.EXCEPTION;
     }

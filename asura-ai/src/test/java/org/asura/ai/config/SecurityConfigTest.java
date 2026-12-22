@@ -110,7 +110,7 @@ class SecurityConfigTest {
 
         mvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"rock\",\"password\":\"pw\",\"email\":\"r@e.c\"}"))
+                        .content("{\"username\":\"rock\",\"password\":\"pw123456\",\"email\":\"r@e.c\"}"))
                 .andExpect(status().isOk());
     }
 

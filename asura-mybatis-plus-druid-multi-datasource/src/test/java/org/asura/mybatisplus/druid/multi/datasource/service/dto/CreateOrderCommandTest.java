@@ -30,6 +30,15 @@ class CreateOrderCommandTest {
     }
 
     @Test
+    @DisplayName("orderNo 去掉首尾空白：\" SO-1 \" 与 \"SO-1\" 是同一个单号")
+    void trimsOrderNo() {
+        assertThat(new CreateOrderCommand("  SO-1  ", 1L, 1L, ITEMS).orderNo()).isEqualTo("SO-1");
+        assertThat(new CreateOrderCommand("\tSO-1\n", 1L, 1L, ITEMS).orderNo()).isEqualTo("SO-1");
+        // 中间空格是业务的一部分，不动
+        assertThat(new CreateOrderCommand(" SO 1 ", 1L, 1L, ITEMS).orderNo()).isEqualTo("SO 1");
+    }
+
+    @Test
     @DisplayName("orderNo 为空拒绝")
     void rejectsBlankOrderNo() {
         assertThatThrownBy(() -> new CreateOrderCommand(null, 1L, 2L, ITEMS))

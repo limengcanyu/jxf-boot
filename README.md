@@ -5,7 +5,7 @@
 
 Spring Boot 4 多模块示例仓库：**75 个模块，一个技术点一个模块**。绝大多数是能直接启动的独立应用，各起各的端口、互不依赖；少数是纯库或依赖聚合包（`asura-bom`、`asura-common`、`asura-webmvc-deps`、`asura-webflux-deps`、`asura-custom-starter`、`asura-mybatis-plus-deps`、`asura-redisson-interface`、`asura-test`），只被别的模块引用。要对比的东西（两套 JSON 栈、三种消息中间件、四种缓存）就各开一个模块。
 
-- Java **25**，Maven 3.9+，Spring Boot **4.2.0**，版本 `1.4.0-SNAPSHOT`（上一版发布为 tag `v1.3.0`）
+- Java **25**，Maven 3.9+，Spring Boot **4.2.0**，版本 `1.4.0`（上一版发布为 tag `v1.3.0`）
 - 一个反直觉的点先说明：Boot 4 的 **HTTP 层用 Jackson 3（`tools.jackson`）**，而应用代码里手写的 `ObjectMapper` 仍是 Jackson 2（`com.fasterxml.jackson`），两套互不影响。要对齐它们的格式，见 `asura-jackson`。
 
 ## 从哪份文档看起
@@ -25,7 +25,7 @@ Spring Boot 4 多模块示例仓库：**75 个模块，一个技术点一个模�
 `<dependencyManagement>` 里），**clone 下来直接就能构建，不需要先装任何东西**：
 
 ```bash
-mvn -B -DskipTests verify     # 全仓编译 + 三项结构检查
+mvn -B -DskipTests verify     # 全仓编译 + 四项结构检查
 ```
 
 `asura-bom` 是对外发布的版本清单，它继承根 pom、不再反向被根 pom `import`——
@@ -43,7 +43,7 @@ mvn -pl asura-jackson spring-boot:run
 
 # 3) 或者打包后直接跑，不依赖本地仓库状态
 mvn -pl asura-jackson -am clean package
-java -jar asura-jackson/target/asura-jackson-1.4.0-SNAPSHOT.jar
+java -jar asura-jackson/target/asura-jackson-1.6.0-SNAPSHOT.jar
 ```
 
 `-am` 的意思是"把这个模块依赖的兄弟模块一起构建"。它**只能配 `install` / `package` 这类生命周期命令**：
@@ -85,14 +85,14 @@ mvn -B verify -Pcoverage -Pintegration             # 全量 + 覆盖率，约 1 
 ./scripts/coverage-summary.sh                      # 覆盖率汇总：全局数字 + 按模块排序
 ```
 
-`verify` 阶段还会自动跑三个结构检查（骨架包黑名单、文档端口对账、空壳测试），在 macOS / Linux 上默认生效，
+`verify` 阶段还会自动跑四个结构检查（骨架包黑名单、文档端口对账、BOM 覆盖、空壳测试），在 macOS / Linux 上默认生效，
 只改文档时用 `-Dstructure.check.skip=true` 跳过。
 
 这三件事在 GitHub Actions 上也跑（`.github/workflows/ci.yml`）：
 
 | Job | 内容 | 触发 |
 | :--- | :--- | :--- |
-| `structure` | 三项结构检查，几十秒出结果 | 每次 push / PR |
+| `structure` | 四项结构检查，几十秒出结果 | 每次 push / PR |
 | `full` | 全量 `verify -Pintegration -Pcoverage`（单测 + Testcontainers 集成 + 覆盖率门槛，失败时上传报告） | 每次 push / PR |
 
 CI 用 ubuntu runner：它有原生 Docker，Testcontainers 的集成测试能真跑；本地 macOS 上

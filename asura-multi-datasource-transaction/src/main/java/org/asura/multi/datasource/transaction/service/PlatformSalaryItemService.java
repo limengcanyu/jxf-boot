@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import org.asura.multi.datasource.transaction.dao.entity.PlatformSalaryItem;
 import org.asura.multi.datasource.transaction.dao.mapper.PlatformSalaryItemMapper;
+import org.asura.multi.datasource.transaction.exception.ResourceNotFoundException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,9 +34,19 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class PlatformSalaryItemService extends ServiceImpl<PlatformSalaryItemMapper, PlatformSalaryItem> {
 
+    /** 与 {@code item_code varchar(20)} 对齐，超长在入库前挡掉，不等 MySQL 报 Data too long。 */
+    static final int ITEM_CODE_MAX_LENGTH = 20;
+
+    /** 与 {@code item_name varchar(200)} 对齐。 */
+    static final int ITEM_NAME_MAX_LENGTH = 200;
+
     /** 写入一条薪资项，正常提交。 */
     @Transactional(rollbackFor = Exception.class)
     public PlatformSalaryItem create(String itemCode, String itemName) {
+        itemCode = normalise(itemCode);
+        itemName = normalise(itemName);
+        requireLength("itemCode", itemCode, ITEM_CODE_MAX_LENGTH, true);
+        requireLength("itemName", itemName, ITEM_NAME_MAX_LENGTH, false);
         PlatformSalaryItem item = new PlatformSalaryItem();
         item.setItemCode(itemCode);
         item.setItemName(itemName);
@@ -64,9 +75,13 @@ public class PlatformSalaryItemService extends ServiceImpl<PlatformSalaryItemMap
      */
     @Transactional(rollbackFor = Exception.class)
     public void rename(String itemCode, String newName) {
+        itemCode = normalise(itemCode);
+        newName = normalise(newName);
+        requireLength("itemCode", itemCode, ITEM_CODE_MAX_LENGTH, true);
+        requireLength("itemName", newName, ITEM_NAME_MAX_LENGTH, false);
         PlatformSalaryItem item = getByItemCode(itemCode);
         if (item == null) {
-            throw new IllegalArgumentException("薪资项不存在：" + itemCode);
+            throw new ResourceNotFoundException("薪资项不存在：" + itemCode);
         }
         item.setItemName(newName);
         // updateById 走的是乐观锁：并发改名时 version 对不上，UPDATE 影响 0 行而**不报错**。
@@ -88,8 +103,42 @@ public class PlatformSalaryItemService extends ServiceImpl<PlatformSalaryItemMap
         throw new IllegalStateException("模拟业务失败：更新后抛异常，事务应回滚");
     }
 
+    /**
+     * 长度与必填校验。
+     *
+     * <p>{@code item_code}/{@code item_name} 都是 {@code varchar}，超长时 MySQL 抛
+     * {@code Data too long for column}，应用层表现为 500——这是客户端能自己改的错误。
+     *
+     * @param required 是否必填（编码必填，名称允许为空）
+     */
+    /**
+     * 去掉首尾空白，{@code null} 原样返回。
+     *
+     * <p>{@code item_code} 上有 {@code uk_platform_salary_item_code}，而 {@code " SA-1 "} 与 {@code "SA-1"}
+     * 在唯一索引眼里是两个值——不做这一步，同一个编码能建两条、改名只改得动带空格那条、
+     * 无空格那条查不到。只 trim，不做大小写折叠（编码是否大小写敏感是业务规则）。
+     * 入口选在这里：Controller 的 5 个入口、{@code MysqlService}、{@code AggregateService}
+     * 最后都汇到这个类的三个方法。
+     */
+    private static String normalise(String value) {
+        return value == null ? null : value.trim();
+    }
+
+    private static void requireLength(String field, String value, int max, boolean required) {
+        if (value == null || value.isBlank()) {
+            if (required) {
+                throw new IllegalArgumentException(field + " 不能为空");
+            }
+            return;
+        }
+        if (value.length() > max) {
+            throw new IllegalArgumentException(field + " 长度不能超过 " + max + "，实际 " + value.length());
+        }
+    }
+
     /** 按 itemCode 查询，找不到返回 {@code null}。 */
     public PlatformSalaryItem getByItemCode(String itemCode) {
+        itemCode = normalise(itemCode);
         return getOne(Wrappers.<PlatformSalaryItem>lambdaQuery().eq(PlatformSalaryItem::getItemCode, itemCode));
     }
 }

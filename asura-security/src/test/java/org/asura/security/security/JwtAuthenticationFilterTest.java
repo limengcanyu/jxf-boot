@@ -96,11 +96,17 @@ class JwtAuthenticationFilterTest {
     @Test
     @DisplayName("过期令牌 → 只挂 EXPIRED，不设置认证、不写响应")
     void expiredTokenRecordsFailure() throws Exception {
-        JwtTokenService expiring = new JwtTokenService(new SecurityProperties(
-                new SecurityProperties.Jwt("asura-filter-test", SECRET, java.time.Duration.ofSeconds(-60),
-                        java.time.Duration.ZERO),
-                new SecurityProperties.Cors(List.of())));
-        String token = expiring.issue("alice", List.of("ROLE_USER")).value();
+        // ttl 现在有启动期校验，负数签不出令牌了；手工签一个已过期的（clockSkew=0，不会被兜住）
+        String token = io.jsonwebtoken.Jwts.builder()
+                .issuer("asura-filter-test")
+                .subject("alice")
+                .id("expired")
+                .issuedAt(java.util.Date.from(java.time.Instant.now().minus(java.time.Duration.ofMinutes(10))))
+                .expiration(java.util.Date.from(java.time.Instant.now().minus(java.time.Duration.ofMinutes(5))))
+                .claim("roles", List.of("ROLE_USER"))
+                .signWith(io.jsonwebtoken.security.Keys.hmacShaKeyFor(
+                        SECRET.getBytes(java.nio.charset.StandardCharsets.UTF_8)), io.jsonwebtoken.Jwts.SIG.HS512)
+                .compact();
 
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader(HttpHeaders.AUTHORIZATION, "Bearer " + token);

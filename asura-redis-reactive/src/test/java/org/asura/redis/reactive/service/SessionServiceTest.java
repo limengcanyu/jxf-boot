@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.ReactiveHashOperations;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
 import org.springframework.data.redis.core.ReactiveZSetOperations;
+import org.springframework.data.redis.serializer.SerializationException;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
@@ -206,6 +207,7 @@ class SessionServiceTest {
                     assertThat(stats.sessionCount()).isEqualTo(2L);
                     assertThat(stats.rankingSize()).isEqualTo(2L);
                     assertThat(stats.ttlSeconds()).isEqualTo(-1L);
+                    assertThat(stats.corruptSessionReads()).isZero();
                 })
                 .verifyComplete();
     }
@@ -242,6 +244,105 @@ class SessionServiceTest {
     }
 
     @Test
+    @DisplayName("Hash 里某个值不是 JSON → 按会话不存在处理，不把 SerializationException 漏成 500")
+    void findTreatsUnreadableValueAsMissing() {
+        // redis-cli 手工 HSET、其它语言写的 key 都是这个形态：反序列化直接炸
+        when(hashOps.entries("asura:session:u1"))
+                .thenReturn(Flux.error(new SerializationException("Unrecognized token 'zs'")));
+
+        StepVerifier.create(service.find("u1"))
+                .expectError(SessionNotFoundException.class)
+                .verify();
+
+        // 自愈是静默的，必须留观测点：/api/stats 的 corruptSessionReads 要能看到
+        assertThat(corruptReads()).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("Hash 缺 username → 按不存在处理；原来抛 IllegalStateException 直接白板 500")
+    void findTreatsMissingFieldAsMissing() {
+        when(hashOps.entries("asura:session:u1")).thenReturn(Flux.just(
+                Map.entry((Object) "ip", (Object) "10.0.0.1"),
+                Map.entry((Object) "loginAt", (Object) 1000L)));
+
+        StepVerifier.create(service.find("u1"))
+                .expectError(SessionNotFoundException.class)
+                .verify();
+
+        assertThat(corruptReads()).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("Hash 里 username 是空串 → 按不存在处理；原来落的是 400「请求参数不合法」，怪到了调用方头上")
+    void findTreatsBlankFieldAsMissing() {
+        when(hashOps.entries("asura:session:u1")).thenReturn(Flux.just(
+                Map.entry((Object) "username", (Object) ""),
+                Map.entry((Object) "ip", (Object) "10.0.0.1"),
+                Map.entry((Object) "loginAt", (Object) 1000L)));
+
+        StepVerifier.create(service.find("u1"))
+                .expectError(SessionNotFoundException.class)
+                .verify();
+
+        assertThat(corruptReads()).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("读会话失败不污染下一次：脏 key 处理完之后正常会话照样能读")
+    void corruptionDoesNotStick() {
+        when(hashOps.entries("asura:session:bad")).thenReturn(Flux.error(new SerializationException("boom")));
+        when(hashOps.entries("asura:session:u1")).thenReturn(Flux.just(
+                Map.entry((Object) "username", (Object) "张三"),
+                Map.entry((Object) "ip", (Object) "10.0.0.1"),
+                Map.entry((Object) "loginAt", (Object) 1000L)));
+
+        service.find("bad").onErrorResume(error -> Mono.empty()).block();
+        UserSession session = service.find("u1").block();
+
+        assertThat(session).isNotNull();
+        assertThat(session.username()).isEqualTo("张三");
+    }
+
+    @Test
+    @DisplayName("Redis 挂了不能伪装成 404：基础设施错误要原样冒出去，且不计入脏读")
+    void findPropagatesInfrastructureErrors() {
+        // 只有"数据读不出来"才该翻成 404。连不上 Redis 是另一回事，
+        // 伪装成"会话不存在"会让调用方重新登录，然后把整个 Redis 事故掩盖过去
+        when(hashOps.entries("asura:session:u1")).thenReturn(Flux.error(new RuntimeException("connection reset")));
+
+        StepVerifier.create(service.find("u1"))
+                .expectErrorSatisfies(error -> assertThat(error)
+                        .isInstanceOf(RuntimeException.class)
+                        .hasMessageContaining("connection reset"))
+                .verify();
+
+        assertThat(corruptReads()).isZero();
+    }
+
+    @Test
+    @DisplayName("rawHash 对不存在的会话报 404：原来 200 + {}，和 GET /api/sessions/{id} 的 404 自相矛盾")
+    void rawHashFailsWithNotFoundWhenKeyMissing() {
+        when(hashOps.entries("asura:session:u404")).thenReturn(Flux.empty());
+
+        StepVerifier.create(service.rawHash("u404"))
+                .expectError(SessionNotFoundException.class)
+                .verify();
+    }
+
+    @Test
+    @DisplayName("rawHash 遇到读不出来的值也报 404，而不是 500")
+    void rawHashTreatsUnreadableValueAsMissing() {
+        when(hashOps.entries("asura:session:u1"))
+                .thenReturn(Flux.error(new SerializationException("Unrecognized token 'zs'")));
+
+        StepVerifier.create(service.rawHash("u1"))
+                .expectError(SessionNotFoundException.class)
+                .verify();
+
+        assertThat(corruptReads()).isEqualTo(1L);
+    }
+
+    @Test
     @DisplayName("rawHash 返回原始字段，值仍是 Redis 里存的类型")
     void rawHashReturnsUntouchedFields() {
         when(hashOps.entries("asura:session:u1")).thenReturn(Flux.just(
@@ -268,5 +369,13 @@ class SessionServiceTest {
 
         assertThat(stats).isNotNull();
         assertThat(stats.ttlSeconds()).isEqualTo(-2L);
+    }
+
+    /** 脏读计数只对外暴露在 stats 里，单测就借 stats 读它，免得为一个计数器开 getter。 */
+    private long corruptReads() {
+        when(template.keys(anyString())).thenReturn(Flux.empty());
+        when(zSetOps.size(anyString())).thenReturn(Mono.just(0L));
+        when(template.getExpire(anyString())).thenReturn(Mono.empty());
+        return service.stats().block().corruptSessionReads();
     }
 }

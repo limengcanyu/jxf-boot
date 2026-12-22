@@ -2,6 +2,7 @@ package org.asura.redis.jedis.controller;
 
 import org.asura.redis.jedis.service.CacheService;
 import org.asura.redis.jedis.service.CounterService;
+import org.asura.redis.jedis.web.ApiExceptionHandler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -42,7 +43,11 @@ class RedisControllerTest {
     void setUp() {
         counterService = mock(CounterService.class);
         cacheService = mock(CacheService.class);
-        mvc = MockMvcBuilders.standaloneSetup(new RedisController(counterService, cacheService)).build();
+        mvc = MockMvcBuilders.standaloneSetup(new RedisController(counterService, cacheService))
+                // standaloneSetup 不会自动装配 @RestControllerAdvice，必须手动挂上，
+                // 否则 400 走 Spring 默认错误页，断言拿不到 detail/field
+                .setControllerAdvice(new ApiExceptionHandler())
+                .build();
     }
 
     @Test
@@ -158,6 +163,21 @@ class RedisControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"value\":\"v\"}"))
                 .andExpect(status().isBadRequest());
+
+        verify(cacheService, org.mockito.Mockito.never()).put(anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("写缓存：ttlSeconds 为 0 或负数返回 400，不再打到 Redis 变 500 或静默永久缓存")
+    void putRejectsNonPositiveTtl() throws Exception {
+        for (int ttl : new int[]{0, -5}) {
+            mvc.perform(post("/redis/cache/k")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"value\":\"v\",\"ttlSeconds\":" + ttl + "}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.title").value("参数不合法"))
+                    .andExpect(jsonPath("$.detail").value("ttlSeconds 必须是正整数，收到 " + ttl));
+        }
 
         verify(cacheService, org.mockito.Mockito.never()).put(anyString(), any(), any());
     }

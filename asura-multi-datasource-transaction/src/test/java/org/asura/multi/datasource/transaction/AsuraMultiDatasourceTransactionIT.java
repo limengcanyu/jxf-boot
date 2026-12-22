@@ -11,9 +11,13 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.jdbc.Sql;
+import org.springframework.transaction.annotation.Transactional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -31,7 +35,32 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
 @Sql(scripts = "/db/schema-mysql.sql")
+@Import(AsuraMultiDatasourceTransactionIT.OuterTransactionConfig.class)
 class AsuraMultiDatasourceTransactionIT extends AbstractMySQLMongoIntegrationTest {
+
+    /** 模拟"业务方法外面还套着一层 @Transactional"（默认走 MySQL 管理器）。 */
+    static class OuterTransactionCaller {
+
+        private final AggregateService aggregateService;
+
+        OuterTransactionCaller(AggregateService aggregateService) {
+            this.aggregateService = aggregateService;
+        }
+
+        @Transactional
+        public void aggregateThenFail(String itemCode) {
+            aggregateService.aggregate(itemCode, false);
+            throw new IllegalStateException("外层事务失败：MySQL 要回滚");
+        }
+    }
+
+    @TestConfiguration
+    static class OuterTransactionConfig {
+        @Bean
+        OuterTransactionCaller outerTransactionCaller(AggregateService aggregateService) {
+            return new OuterTransactionCaller(aggregateService);
+        }
+    }
 
     @Autowired
     private PlatformSalaryItemService platformSalaryItemService;
@@ -50,6 +79,9 @@ class AsuraMultiDatasourceTransactionIT extends AbstractMySQLMongoIntegrationTes
 
     @Autowired
     private MongoTemplate mongoTemplate;
+
+    @Autowired
+    private OuterTransactionCaller outerTransactionCaller;
 
     @BeforeEach
     void cleanUp() {
@@ -122,6 +154,17 @@ class AsuraMultiDatasourceTransactionIT extends AbstractMySQLMongoIntegrationTes
         assertNull(platformSalaryItemService.getByItemCode("ITEM_006"));
         assertEquals(0, mongoService.count(MongoService.ITEM_RECORD_COLLECTION),
                 "MongoDB 侧也必须回滚，否则就是假事务");
+    }
+
+    @Test
+    @DisplayName("外层已有 MySQL 事务时失败：MongoDB 也不能留下孤儿文档")
+    void aggregateInsideOuterTransactionRollsBackBothStores() {
+        assertThrows(IllegalStateException.class,
+                () -> outerTransactionCaller.aggregateThenFail("ITEM_009"));
+
+        assertNull(platformSalaryItemService.getByItemCode("ITEM_009"), "外层事务回滚，MySQL 不该有行");
+        assertEquals(0, mongoService.count(MongoService.ITEM_RECORD_COLLECTION),
+                "MySQL 回滚了，MongoDB 却已提交 —— 这是跨了两个库的孤儿文档");
     }
 
     @Test

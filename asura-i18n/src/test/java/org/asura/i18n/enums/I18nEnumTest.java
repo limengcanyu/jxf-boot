@@ -116,7 +116,19 @@ class I18nEnumTest {
         assertThat(Arrays.stream(BusinessTypeEnum.values()).map(I18nEnum::getMessageCode))
                 .containsExactly("enum.type.pay", "enum.type.refund", "enum.type.pay.param");
         assertThat(Arrays.stream(CommonErrorEnum.values()).map(I18nEnum::getMessageCode))
-                .containsExactly("enum.error.system", "enum.error.param");
+                .containsExactly("enum.error.system", "enum.error.param",
+                        "enum.error.path-not-found", "enum.error.method", "enum.error.media-type");
+    }
+
+    @Test
+    @DisplayName("没 override httpStatus 的枚举默认 500，要 4xx 必须显式标注")
+    void defaultHttpStatusIs500() {
+        assertThat(BrokenEnum.MISSING_KEY.httpStatus()).isEqualTo(500);
+        assertThat(CommonErrorEnum.PARAM_ERROR.httpStatus()).isEqualTo(400);
+        assertThat(CommonErrorEnum.PATH_NOT_FOUND.httpStatus()).isEqualTo(404);
+        assertThat(CommonErrorEnum.METHOD_NOT_ALLOWED.httpStatus()).isEqualTo(405);
+        assertThat(CommonErrorEnum.UNSUPPORTED_MEDIA_TYPE.httpStatus()).isEqualTo(415);
+        assertThat(CommonErrorEnum.SYSTEM_ERROR.httpStatus()).isEqualTo(500);
     }
 
     @Test

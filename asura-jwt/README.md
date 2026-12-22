@@ -27,7 +27,7 @@ JWT 签发与验签的工具库：HS256 对称签名、RS256 非对称签名各�
 `JJwtHsUtils` 与 `JJwtRsaUtils` 是新写法（jjwt 0.13 的 `Jwts.SIG.HS256` / `verifyWith(...)`），
 `JwtUtils` 是旧写法（`SignatureAlgorithm.HS256` + `signWith(key, alg)`）。两种都能跑，新代码用前两个。
 
-## 3. 关键实现说明（也是四个坑）
+## 3. 关键实现说明（也是九个坑）
 
 1. **密钥不要 Base64 解码**。`Keys.hmacShaKeyFor(SECRET_KEY.getBytes(UTF_8))` 直接吃 UTF-8 字节；
    用 `Decoders.BASE64` 解一个普通字符串，长度不满足分组要求时会抛 `IllegalArgumentException`。
@@ -48,6 +48,24 @@ JWT 签发与验签的工具库：HS256 对称签名、RS256 非对称签名各�
    于是公钥配错变成了所有人静默匿名。现在抛 `JwtKeyException`（`IllegalStateException` 子类）：
    令牌非法仍是 `JwtException` → 401，密钥不可用是 `JwtKeyException` → 500 + 告警。
 
+7. **为 null 的业务 claim 会从令牌里消失，不会报错**。`claim(name, null)` 在 jjwt 里是"删掉这个 claim"，
+   不是"写一个 null 进去"。所以 `TokenEntity.builder().build()` 签出来的令牌只有 `iat/exp` 两个声明：
+   验签通过、`get("user_id")` 返回 null，下游一路 `userId = null` 才可能炸在业务里。
+   现在签发入口用 `TokenEntity#requireUserId()` 拦住唯一必须的 `userId`；`tenantId/companyId/loginUUID`
+   允许为空（多租户边界缺失是业务选择），但为 null 时同样不会出现在令牌里，读回来是 null。
+8. **`ttl <= 0` 签出来的是一张当场过期的令牌**。`now.plus(负值)` 得到的 `exp` 在过去，
+   `now.plus(Duration.ZERO)` 得到的 `exp == iat`——签发不报错、落库不报错，只有之后每次解析
+   都抛 `ExpiredJwtException`。这多半是单位写错（想写 15 分钟却给了 `Duration.ofMillis(15)`）。
+   现在 `TokenTtl.requireValid` 统一把关：`ttl` 必须 ≥ 1 秒，只有显式传 `null` 才表示永不过期。
+   还要知道 JWT 的 `exp` 是<b>秒级</b>的 NumericDate：1 秒有效期的令牌实际只能活 0~1 秒，
+   别把它当成"至少一秒"的承诺。
+9. **签发时写 issuer、解析时却不校验，等于没写**。`JwtUtils.parseJWT(String)` 只看签名：
+   多服务共用同一个 `SECRET_KEY` 时，别的服务（或拿到密钥的人）签的令牌一样能过。
+   现在提供 `parseJWT(jwt, expectedIssuer)`（内部 `requireIssuer`），`expectedIssuer` 为空直接拒绝，
+   免得被当成"跳过校验"用。同理，早先 `JwtUtils` 硬编码了 `uid=123456 / user_name=admin / nick_name`
+   三条示例 claim——<b>每一个</b>用它签出来的令牌都声称自己是 admin，接进真实系统后按 `user_name`
+   判权限的地方会对所有令牌放行；这三条已删除，业务声明由调用方给。
+
 另外 `JwtConst.JWT_ID` 是 `UUID.randomUUID()` 在类初始化时算一次，同一进程内恒定、重启就变。
 它只是个示例 jti，不要拿它当分布式唯一 ID（那用 `asura-bom` 里的 cosid）。
 
@@ -58,29 +76,29 @@ JWT 签发与验签的工具库：HS256 对称签名、RS256 非对称签名各�
 
 ```bash
 mvn -pl asura-jwt -am install -DskipTests
-java -jar asura-jwt/target/asura-jwt-1.4.0-SNAPSHOT.jar
+java -jar asura-jwt/target/asura-jwt-1.6.0-SNAPSHOT.jar
 ```
 
-### 4.1 纯单元测试（51 条，秒级，不起容器）
+### 4.1 纯单元测试（62 条，秒级，不起容器）
 
 ```bash
 mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage -o
 ```
 
-行覆盖 **106/108 = 98.15%**（分支 16/16、方法 26/26、类 7/7）。未覆盖的 2 行是
+行覆盖 **121/123 = 98.37%**（分支 28/28 = 100%、方法 30/30、类 9/9）。未覆盖的 2 行是
 `JJwtRsaUtils.generateKeyPair` 里 `NoSuchAlgorithmException` 的 catch——JDK 一定带 RSA 实现，
 这条分支只能靠 mock 静态方法硬造，属于"永远走不到"的防御代码；它是 checked 异常，不写 catch 编译不过。
 其余所有分支（含非 RSA 密钥、空密钥、EC 密钥误用）都已覆盖。
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `JJwtHsUtilsTest` | 9 | `TokenEntity` / `Claims` 往返、篡改抛异常、过期抛 `ExpiredJwtException`、换密钥签的令牌被 `SignatureException` 拒、RS256 令牌送到 HS256 解析器被拒 |
+| `JJwtHsUtilsTest` | 14 | `TokenEntity` / `Claims` 往返、篡改抛异常、过期抛 `ExpiredJwtException`、换密钥签的令牌被 `SignatureException` 拒、RS256 令牌送到 HS256 解析器被拒 |
 | `JJwtHsTest` | 4 | JJWT 原生 HS256：签发后能读 header、篡改失败、换密钥失败、过期抛异常 |
-| `JJwtRsaUtilsTest` | 5 | base64 私钥签发 + 公钥验签后四个字段一致、篡改抛异常、默认带 iat/exp、显式 null ttl 不写 exp、已过期令牌抛 `ExpiredJwtException` |
-| `JJwtRsaUtilsKeyMaterialTest` | 11 | 非法/空/EC 公钥私钥一律抛 `JwtKeyException` 且消息不含密钥本体、下游 `readJWS`/`creatJWS` 同样抛 `JwtKeyException`、合法密钥解析出同模数公私钥、`genRsaKey(2048)` 可用、两次生成密钥不同、`genRsaKey()` 默认 4096 位、低于 2048 位直接拒绝 |
+| `JJwtRsaUtilsTest` | 7 | base64 私钥签发 + 公钥验签后四个字段一致、篡改抛异常、默认带 iat/exp、显式 null ttl 不写 exp、已过期令牌抛 `ExpiredJwtException` |
+| `JJwtRsaUtilsKeyMaterialTest` | 12 | 非法/空/EC 公钥私钥一律抛 `JwtKeyException` 且消息不含密钥本体、下游 `readJWS`/`creatJWS` 同样抛 `JwtKeyException`、合法密钥解析出同模数公私钥、`genRsaKey(2048)` 可用、两次生成密钥不同、`genRsaKey()` 默认 4096 位、低于 2048 位直接拒绝 |
 | `JJwtRsaTest` | 2 | 现生成的密钥对做私签公验、篡改后验签失败 |
-| `JwtUtilsTest` | 6 | 旧写法往返、过期抛异常、负 ttl 不写 `exp`、ttl=0 即签即过期、密钥派生与 `JJwtHsUtils` 一致（交叉验证） |
+| `JwtUtilsTest` | 10 | 旧写法往返、过期抛异常、负 ttl 不写 `exp`、ttl=0 即签即过期、密钥派生与 `JJwtHsUtils` 一致（交叉验证） |
 | `JwtConstTest` | 4 | 静态初始化生成合法 UUID 作 jti、`SECRET_KEY` 与 `JWT_SECRET` 同串且 ≥32 字节、时间常量是毫秒且刷新令牌更长寿、私有构造器不可实例化 |
 | `TokenConstTest` | 2 | 五个 claim 名字面量、类可实例化 |
 | `TokenEntityTest` | 4 | builder 全字段、无参构造 + setter、`equals/hashCode/toString`、空实例字段为 null |
@@ -99,14 +117,18 @@ mvn -pl asura-jwt -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test 
 模块没有任何外部依赖（无数据库、无 MQ、无 Redis），所以**不需要 Testcontainers**，跑完也不会有
 `label=org.testcontainers=true` 的容器残留。
 
-### 4.3 补测时踩到的三个点
+### 4.3 补测时踩到的四个点
 
 1. **常量类的静态初始化容易被 JaCoCo 漏算**：`JwtConst` 里全是 `static final` 字面量，引用处被 javac
    内联，测试"读过 `SECRET_KEY`"并不会触发类初始化。要覆盖静态初始化块，必须碰一下非编译期常量
    （`JWT_ID`）；`jjwt` 相关的初始化错误全靠这行才测得出来。
 2. **ttl=0 的令牌永远解析不过**：`createJWT(id, issuer, subject, 0)` 会把 `exp` 写成等于 `iat`，
    解析时直接 `ExpiredJwtException`。要核对 claims 只能从异常对象里 `getClaims()` 取，别指望正常返回。
-3. **密钥不可用要断言"类型"而不只是"抛了异常"**：传入"合法 Base64 但不是 RSA 密钥"的串，
+3. **JWT 的 `exp` 是秒级 NumericDate，不是毫秒**：`Date` 序列化时被截断到整秒，
+   所以 `ttl=1s` 的令牌实际寿命是 0~1 秒（取决于签发瞬间的毫秒数）。探针里签完立刻读，
+   就撞上过 `ExpiredJwtException: expired 188 milliseconds ago`。断言"1 秒 ttl 能签发"可以，
+   断言"1 秒后还能用"就是自找不稳定——要验证有效期，用 30 秒这种量级。
+4. **密钥不可用要断言"类型"而不只是"抛了异常"**：传入"合法 Base64 但不是 RSA 密钥"的串，
    以前方法静默返回 null、下游抛 `IllegalArgumentException`；现在统一抛 `JwtKeyException`。
    测试要钉住两点——异常类型是 `JwtKeyException`（不是 `JwtException`），且消息里<b>不含</b>密钥原文。
 

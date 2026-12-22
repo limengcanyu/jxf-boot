@@ -99,6 +99,15 @@ class R2dbcUserRepositoryTest {
 
         StepVerifier.create(repository.count()).expectNext(3L).verifyComplete();
         verify(client).sql("SELECT COUNT(*) FROM sys_user");
+
+        // one() 被 mock 掉后映射 lambda 本身不会执行，这里单独喂一行真实 Row 进去：
+        // COUNT(*) 的列类型是 Long，按序号取第 0 列，与别的实现（JDBC 的 getLong）口径一致。
+        ArgumentCaptor<BiFunction<Row, RowMetadata, Long>> captor = ArgumentCaptor.forClass(BiFunction.class);
+        verify(spec).map(captor.capture());
+        Row row = mock(Row.class);
+        when(row.get(0, Long.class)).thenReturn(3L);
+
+        assertThat(captor.getValue().apply(row, mock(RowMetadata.class))).isEqualTo(3L);
     }
 
     @Test

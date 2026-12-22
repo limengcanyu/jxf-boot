@@ -55,7 +55,7 @@ docker run -d --name asura-pulsar-standalone \
 
 PULSAR_SERVICE_URL=pulsar://127.0.0.1:16650 \
 PULSAR_ADMIN_URL=http://127.0.0.1:18080 \
-java -jar asura-pulsar/target/asura-pulsar-1.4.0-SNAPSHOT.jar
+java -jar asura-pulsar/target/asura-pulsar-1.6.0-SNAPSHOT.jar
 ```
 
 端口 8120。没有 broker 时可以用 `PULSAR_LISTENER_ENABLED=false` 启动，但发布接口会返回 503——
@@ -81,6 +81,28 @@ curl localhost:8120/api/orders/A1001
 ```
 
 返回 202 而不是 200：事件进 broker 了，两个订阅还没消费完，此刻查视图可能还是旧值。
+
+### 错误响应
+
+统一 RFC 9457 `ProblemDetail`，`title` 中文、`detail` 说清楚下一步：
+
+| 场景 | 状态码 | `title` | `detail` 示例 |
+| :--- | :--- | :--- | :--- |
+| 订单事件不合法（金额非正、状态跳转非法） | 400 | 订单事件不合法 | `订单 A1 的 PAID 事件金额必须为正数，实际 0` |
+| 请求字段校验失败 | 400 | 请求参数不合法 | `orderId 不能为空; sequence 最小不能小于1` |
+| 请求体缺失/不是合法 JSON | 400 | 请求体不合法 | `请求体缺失或不是合法的 JSON` |
+| 订单还没被消费到 | 404 | 订单不存在 | `订单 A1 尚无记账视图，事件可能仍在队列中` |
+| 路径不存在 | 404 | 资源不存在 | `资源不存在：/api/nope` |
+| 动词不对 | 405 | 请求方法不支持 | `请求方法不支持：DELETE，该路径支持：[GET]` |
+| `Content-Type` 不对 | 415 | Content-Type 不支持 | `Content-Type 不支持：text/plain;charset=UTF-8，该路径支持：[application/json, application/*+json]` |
+| `Accept` 满足不了 | 406 | 无法满足 Accept | `Accept 无法满足：该路径只提供 [application/json, application/*+json]` |
+| broker 不可用 | 503 | 发送失败 | `消息中间件暂时不可用，请稍后重试`（不含 broker 地址） |
+
+后五行（含"请求体不合法"）是这轮补的：在这之前，业务错是 `{title,detail,status}`，而框架 404/405/415 和
+坏 JSON 的 400 落到 Spring 默认响应 `{timestamp,status,error,path}`，`error` 是英文 `Not Found` /
+`Bad Request`；406 更是**空 body**（错误响应自己也要内容协商）。`ApiExceptionHandler` 逐条接住这几类
+并加 `@Order(HIGHEST_PRECEDENCE)`（Boot 自带的 `ProblemDetailsExceptionHandler` 也处理它们，
+优先级不定就时中时不中），406 返回 `byte[]` 让协商不再失败。
 
 ## 5. 关键写法
 
@@ -137,14 +159,14 @@ builder.negativeAckRedeliveryDelay(500, TimeUnit.MILLISECONDS)
 ## 7. 测试
 
 ```bash
-# 纯单元：82 条，不启 Spring、不连 broker
+# 纯单元：87 条，不启 Spring、不连 broker
 mvn -B -pl asura-pulsar -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：12 条，起 apachepulsar/pulsar:3.3.2 容器（首次 30~60 秒，镜像约 440MB）
+# 集成：17 条，起 apachepulsar/pulsar:3.3.2 容器（首次 30~60 秒，镜像约 440MB）
 mvn -B -pl asura-pulsar -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **240/246 = 97.56%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+行覆盖 **266/272 = 97.79%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
 未覆盖的 6 行：`AsuraPulsarApplication:23-24` 是 `main`；
 `BilledOrder:47,50,53,55` 是三元表达式里 `: illegal(...)` 那四行——异常确实抛了
 （`illegal` 方法体第 61 行被覆盖 12 次），但 JaCoCo 把"抛异常的调用"归到被调方法所在行，
@@ -162,7 +184,7 @@ mvn -B -pl asura-pulsar -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false
 | `config/PulsarConsumerConfigTest` | 3 | 负确认延迟 500ms（不是默认 60 秒）、死信策略的最大重投次数与目标 topic 都来自配置 |
 | `listener/OrderListenersTest` | 5 | 两个消费者的注解契约（Shared/Exclusive、`AckMode.RECORD`、审计侧不挂错误处理器）、业务失败原样抛出、审计去重 |
 | `web/OrderControllerTest` | 8 | 202 而非 200、请求到领域事件的翻译、列表排序、单订单视图、404、`/audit` 去重与 `initial` 兜底、统计、清空视图 |
-| `web/ApiExceptionHandlerTest` | 5 | 400/404/503 与标题、多字段错误拼接、默认文案、503 不泄露 broker 地址 |
+| `web/ApiExceptionHandlerTest` | 10 | 400/404/503 与标题、多字段错误拼接、默认文案、503 不泄露 broker 地址；**框架 404/405/415 与坏 JSON 400 也走同一套 ProblemDetail**，406 返 `byte[]` 保住 body |
 | `web/PlaceOrderRequestValidationTest` | 5 | 请求形状校验（`Validator`，不启 Spring） |
 | `web/dto/ResponseMappingTest` | 4 | 枚举输出用名字而不是序号、事件轨迹映射、空轨迹不给 null |
 | `exception/ModuleExceptionTest` | 4 | 三个异常的消息语义与 cause 保留、都是非受检 |
@@ -173,7 +195,7 @@ mvn -B -pl asura-pulsar -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false
 | `listener/OrderFlowIT` | 2 | 端到端折叠到 SHIPPED、两个订阅各收一份 |
 | `listener/DuplicateEventIT` | 2 | 重复投递、迟到事件（计数用差值，避免顺序依赖） |
 | `listener/DeadLetterIT` | 3 | 重试用尽进死信、死信保留原 key、失败不留半成品 |
-| `web/OrderApiIT` | 5 | 202/404/400、统计接口 |
+| `web/OrderApiIT` | 10 | 202/404/400、统计接口；**路径不存在/动词不对/`Content-Type` 不对/坏 JSON 四条框架错误的形状**（都断 `$.error` 不存在，防退回 Spring 默认体）、406 带 body |
 
 集成测试的 topic 名带随机后缀，本地反复跑不会读到上一次的位点。
 

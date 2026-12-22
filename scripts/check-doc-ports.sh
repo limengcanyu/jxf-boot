@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # 端口与文档一致性检查。
 #
-# 两个方向都查：
+# 三个方向都查：
 #   1) 代码里有 server.port，但 ARCHITECTURE.md 的模块表没标端口  -> 缺标注
 #   2) ARCHITECTURE.md 标了端口，但代码里没有这个端口号           -> 标注过期
+#   3) ARCHITECTURE.md 标了端口，代码里压根没有 server.port       -> 缺配置（会静默起在 8080）
 #
 # 只认 web 端口：yml 的 `port: 8080` / `port: ${SERVER_PORT:8173}` 与 properties 的 `server.port=8080`。
 # 中间件端口（6379 / 5672 / 5701）也在文件里，但它们写在别的配置段下，本脚本按行取，
@@ -36,7 +37,10 @@ def code_ports(module):
             st = ln.strip()
             if st.startswith('#') or 'port' not in st:
                 continue
-            m = (re.search(r'port:\s*\$\{\w+:(\d+)\}', st)
+            # properties 里的占位符写法（server.port=${SERVER_PORT:8160}）也要认，
+            # 只认 =\d+ 会把 asura-deploy / asura-neo4j 误判成"没配端口"
+            m = (re.search(r'server\.port\s*=\s*\$\{\w+:(\d+)\}', st)
+                 or re.search(r'port:\s*\$\{\w+:(\d+)\}', st)
                  or re.search(r'port:\s*(\d+)\s*$', st)
                  or re.search(r'server\.port\s*=\s*(\d+)', st))
             if m:
@@ -68,9 +72,15 @@ for mod in modules:
         print(f"[跳过] {mod} 不存在")
         continue
     cp = code_ports(mod)
-    if not cp:
-        continue                      # 纯库 / 没有 server.port 的模块，不要求标注
     dp = doc_ports.get(mod)
+    if not cp:
+        # 文档给了端口、代码却没有 server.port：不是"纯库"，是配置漏了。
+        # 这类模块会安静地起在 8080——asura-mongodb 就这么藏的，README 与模块表都写 8093，
+        # 真机 curl 8093 直接连不上；而下面的 `not dp` 分支永远走不到它。
+        if dp:
+            print(f"[缺配置] {mod}：文档写端口 {sorted(dp)}，代码里没有 server.port（默认起在 8080）")
+            bad += 1
+        continue                      # 两边都没有：纯库 / 不伺候 HTTP 的模块
     if not dp:
         print(f"[缺标注] {mod}：代码端口 {sorted(cp)}，ARCHITECTURE 表里没有端口")
         bad += 1

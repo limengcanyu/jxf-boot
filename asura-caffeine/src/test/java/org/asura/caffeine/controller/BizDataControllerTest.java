@@ -52,10 +52,13 @@ class BizDataControllerTest {
     }
 
     @Test
-    @DisplayName("查不到用户返回 404，不是空 body + 200")
+    @DisplayName("查不到用户返回 404 和结构化错误体，不是空 body + 200")
     void getUserNotFound() throws Exception {
         mockMvc.perform(get("/api/users/9999"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("user-not-found"))
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.details").value("用户不存在：9999"));
     }
 
     @Test
@@ -66,7 +69,8 @@ class BizDataControllerTest {
                 .andExpect(jsonPath("$.goodsName").value("机械键盘"));
 
         mockMvc.perform(get("/api/goods/9999"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("goods-not-found"));
     }
 
     @Test
@@ -85,7 +89,8 @@ class BizDataControllerTest {
                 .andExpect(status().isNoContent());
 
         mockMvc.perform(get("/api/cache/users/7001"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("cache-entry-not-found"));
     }
 
     @Test
@@ -102,7 +107,8 @@ class BizDataControllerTest {
         mockMvc.perform(delete("/api/cache/noSuchCache"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error").value("cache-not-configured"))
-                .andExpect(jsonPath("$.cache").value("noSuchCache"));
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.details").value("未配置的缓存空间：noSuchCache"));
     }
 
     @Test
@@ -132,5 +138,87 @@ class BizDataControllerTest {
         mockMvc.perform(get("/api/users/8001"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.userName").value("新建用户"));
+    }
+
+    // ---- 以下四条是第三轮语义审计补的：真端口探针能复现，单测必须钉住 ----
+
+    @Test
+    @DisplayName("请求体缺 userId 返回 400，不是 500")
+    void missingUserIdIs400() throws Exception {
+        // 改前：@CachePut 的 SpEL #user.userId 直接 NPE，接口 500，看起来像服务端崩了
+        mockMvc.perform(post("/api/users")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userName\":\"没有ID\",\"age\":30}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("invalid-argument"))
+                .andExpect(jsonPath("$.details").value(org.hamcrest.Matchers.containsString("userId")));
+    }
+
+    @Test
+    @DisplayName("空白名字、负年龄、非法手机号一律 400，且不写进缓存")
+    void invalidFieldsAreRejected() throws Exception {
+        mockMvc.perform(post("/api/users")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":4,\"userName\":\"  \",\"age\":-5}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("invalid-argument"));
+
+        mockMvc.perform(post("/api/users")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":5,\"userName\":\"年龄越界\",\"age\":200}"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/users")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":6,\"userName\":\"手机号错\",\"age\":30,\"phone\":\"123\"}"))
+                .andExpect(status().isBadRequest());
+
+        // 关键：被拒的请求不能留下缓存条目，否则后面读缓存会拿到脏数据
+        assertThat(cacheManager.getCache(CaffeineCacheConfig.USER).get(4L))
+                .as("校验失败的用户不能进缓存").isNull();
+        mockMvc.perform(get("/api/users/4")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("手动写缓存时路径 userId 与请求体不一致返回 400，不写脏条目")
+    void mismatchedManualCacheKeyIs400() throws Exception {
+        mockMvc.perform(put("/api/cache/users/1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"userId\":999,\"userName\":\"冒名\",\"age\":1}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("invalid-argument"))
+                .andExpect(jsonPath("$.details").value("路径 userId=1 与请求体 userId=999 不一致"));
+
+        // 改前这条 PUT 会 204，之后 GET /api/cache/users/1 返回 userId=999
+        mockMvc.perform(get("/api/cache/users/1"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("坏 JSON、路径变量类型错都是 400，不是 500")
+    void malformedRequestsAre400() throws Exception {
+        mockMvc.perform(post("/api/users")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{bad}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("malformed-json"));
+
+        mockMvc.perform(get("/api/users/abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("invalid-argument"))
+                .andExpect(jsonPath("$.details").value("参数 userId 的值无法解析：abc"));
+    }
+
+    @Test
+    @DisplayName("未知路径 404、方法不支持 405，且都是统一的错误体形状")
+    void unknownPathAndMethod() throws Exception {
+        mockMvc.perform(get("/api/nope"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error").value("not-found"))
+                .andExpect(jsonPath("$.details").value("路径不存在：/api/nope"));
+
+        mockMvc.perform(post("/api/goods/100"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.error").value("method-not-allowed"));
     }
 }

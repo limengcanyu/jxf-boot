@@ -10,15 +10,31 @@
 | `service/AsyncOrchestrator` | `call` / `parallel` / `anyOf` / `serial` 四种编排 |
 | `service/DemoRemoteService` | 模拟三个下游调用（80ms / 100ms / 60ms） |
 | `controller/AggregationController` | `GET /api/products/{id}` 并行聚合 |
-| `controller/AsyncExceptionHandler` | 把编排层两类异常翻成 504 / 502 |
+| `controller/AsyncExceptionHandler` | 编排层两类异常 → 504 / 502；框架 4xx（400/404/405/406/415）也收进同一信封 |
 | `dto/` | `Product` / `Stock` / `Review` / `ProductDetail` / `AsyncErrorResponse`——响应体与下游数据结构 |
 | `exception/` | `AsyncTaskException` / `AsyncTimeoutException`，都保留原始 cause |
 
 包结构按职责分层：`controller` 只做路由与组装，`service` 放编排，`dto` 放数据结构，`exception` 单独成包。
 
-失败出口只有一处：`AsyncExceptionHandler`。聚合接口自己不产生业务错误，它的失败都是"下游不配合"，
-所以超时给 **504**、下游报错给 **502**，响应体是 `AsyncErrorResponse(code, message)`（`ASYNC_TIMEOUT` / `ASYNC_TASK_FAILED`）。
+失败出口只有一处：`AsyncExceptionHandler`，响应体统一是 `AsyncErrorResponse(code, message)`。
+
+聚合接口自己不产生业务错误，它的失败都是"下游不配合"：超时给 **504**、下游报错给 **502**。
 让它们冒成 500 会把责任算到本服务头上，调用方也没法按状态码决定重试还是降级。
+
+"调用方自己写错了"那半边也走同一个信封，`code` 是稳定的判别码：
+
+| 什么情况 | 状态码 | `code` | `message` 里有什么 |
+| --- | --- | --- | --- |
+| 下游超时 | 504 | `ASYNC_TIMEOUT` | 场景名与超时时长 |
+| 下游报错 | 502 | `ASYNC_TASK_FAILED` | 下游原始说明 |
+| 路径参数类型不对（`/api/products/abc`、超出 `Long`） | 400 | `BAD_REQUEST` | 哪个参数、收到什么、要什么类型 |
+| 路径不存在 | 404 | `NOT_FOUND` | 是哪个路径 |
+| 动词不对 | 405 | `METHOD_NOT_ALLOWED` | 收到的方法 + 支持哪些 |
+| `Content-Type` 不接受 | 415 | `UNSUPPORTED_MEDIA_TYPE` | 收到的类型 + 接受哪几种 |
+| `Accept` 满足不了 | 406 | `NOT_ACCEPTABLE` | 该路径实际只产出什么 |
+
+不接这几条时，`/api/products/abc` 会是 400 但正文只有一个英文 `Bad Request`——调用方看不出是自己拼错了 id；
+404/405 则落到 Spring 默认响应 `{timestamp,status,error,path}`，与本模块的信封不是一套。
 
 ```java
 List<T> results = orchestrator.parallel(tasks, Duration.ofSeconds(2));
@@ -58,14 +74,16 @@ curl http://localhost:8187/api/products/1
 ## 测试
 
 ```bash
-mvn -pl asura-completablefuture -am test            # 单元：30 条，行覆盖 138/138 = 100%，分支 24/24
-mvn -pl asura-completablefuture -am -Dtest='*IT' test  # 集成：3 条
+mvn -pl asura-completablefuture -am test            # 单元：41 条，行覆盖 167/167 = 100%，分支 40/40
+mvn -pl asura-completablefuture -am -Dtest='*IT' test  # 集成：6 条
 ```
 
-单元测试 30 条：
+单元测试 41 条：
 
 - `AsyncOrchestratorTest`（18 条）：返回值、异常传播、超时中断、并行顺序、并行失败、整体超时、最快成功、跳过失败、全部失败、串行依赖，加上七条"边角语义"——空任务列表立刻拒绝、等待中被中断（并行/单任务各一条）、提交后开跑前被取消的任务直接跳过、两个都瞬间成功时只会有一个赢家、`anyOf` 超时后候选中被取消并收到中断、`serial` 超时中断正在跑的那一段、`serial` 两段共用总预算。
-- `AsyncExceptionHandlerTest`（2 条）：超时 504 + `ASYNC_TIMEOUT`、下游失败 502 + `ASYNC_TASK_FAILED`。
+- `AsyncExceptionHandlerTest`（13 条）：超时 504 + `ASYNC_TIMEOUT`、下游失败 502 + `ASYNC_TASK_FAILED`；
+  类型不对 400（含 20 位溢出、`requiredType` 为 null）、404（带斜杠 / 裸路径 / 路径为 null）、
+  405（有列表 / `null` / 空集合）、415（带类型 / 单 String 构造）、406（有支持类型 / 无）。
 - `AggregationControllerTest`（2 条）：三块数据顺序正确；`costMillis < 240ms`，串行实现会立刻变红。
 - `AsyncExecutorConfigTest`（3 条）：虚拟线程执行器提交的任务 `isVirtual()` 为真；平台线程池核心 8 / 最大 32 / 队列 200 / `CallerRunsPolicy`——这些参数被改成无界队列或 `AbortPolicy`，系统在压力下就不是反压而是 OOM 或丢任务；线程名带 `asura-io-` 序号且是守护线程。
 - `DemoRemoteServiceTest`（2 条）：三路下游正常返回；被中断时转 `IllegalStateException` 并**回填中断标记**（吞掉中断等于让上层把"被取消"看成"正常结束"）。
@@ -75,4 +93,8 @@ mvn -pl asura-completablefuture -am -Dtest='*IT' test  # 集成：3 条
 不用 `Thread.sleep` 断言时序；两个"瞬间成功"的用例靠一个当场执行任务的 inline `ExecutorService`
 把时序固定成"注册回调时 future 已完成"，才确定性覆盖到"赢家已有人选"的分支。
 
-HTTP 层用 `mvn -pl asura-completablefuture -am verify -Pintegration`，`AggregationApiIT` 3 条：字段名与顺序稳定、`costMillis` 反映并行、路径参数非数字返回 400（不是 500）。
+HTTP 层用 `mvn -pl asura-completablefuture -am verify -Pintegration`，`AggregationApiIT` 6 条：字段名与顺序稳定、
+`costMillis` 反映并行、路径参数非数字 400（断言 `code` 与"参数 id 需要 Long 类型"、且 `timestamp`/`path` 不出现）、
+溢出 id 400、路径不存在 404 + `NOT_FOUND`、动词不对 405 + `METHOD_NOT_ALLOWED`。
+只断状态码的用例对"形状分裂"是瞎的——404 那条改正之前，本模块接口同时存在 `{code,message}` 与
+`{timestamp,status,error,path}` 两套响应，测试全绿。

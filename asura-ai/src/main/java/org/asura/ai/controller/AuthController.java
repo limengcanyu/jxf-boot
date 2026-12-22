@@ -1,6 +1,8 @@
 package org.asura.ai.controller;
 
 import jakarta.annotation.Resource;
+import jakarta.validation.Valid;
+import org.asura.ai.dto.RegisterRequest;
 import org.asura.ai.entity.User;
 import org.asura.ai.service.AuthService;
 import org.springframework.http.ResponseEntity;
@@ -36,10 +38,15 @@ public class AuthController {
      * 用户注册
      * POST /api/auth/register
      * 请求体: {"username": "用户名", "password": "密码", "email": "邮箱"}
+     *
+     * <p>入参从实体换成了 {@link RegisterRequest}：实体当入参时，请求体里的 {@code id} 会直接成为
+     * 主键、{@code role} 能一路绑到内存。DTO 只有三个字段，其余字段进不来。
+     * 校验失败的响应由 {@code GlobalExceptionHandler#handleValidationException} 统一给出
+     * （400 + {@code details} 逐字段点名）。
      */
     @PostMapping("/register")
-    public ResponseEntity<Map<String, Object>> register(@RequestBody User user) {
-        User registeredUser = authService.register(user);
+    public ResponseEntity<Map<String, Object>> register(@Valid @RequestBody RegisterRequest request) {
+        User registeredUser = authService.register(request.toUser());
         Map<String, Object> result = new HashMap<>();
         result.put("message", "注册成功");
         result.put("user", Map.of(

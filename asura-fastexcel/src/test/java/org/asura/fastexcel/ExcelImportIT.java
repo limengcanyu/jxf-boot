@@ -9,6 +9,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.util.LinkedMultiValueMap;
@@ -210,5 +211,109 @@ class ExcelImportIT {
         assertThat(rest.getForEntity("/api/excel/hello", Map.class).getStatusCode().value()).isEqualTo(404);
         assertThat(upload("/api/excel/upload", "x".getBytes(), "x.xlsx").getStatusCode().value())
                 .isEqualTo(404);
+    }
+
+    // ------------------------------------------------------------------
+    // 框架自己抛的错误：形状必须和业务错一样是 {"code":…,"msg":…} 的 JSON
+    // ------------------------------------------------------------------
+
+    /** 原样发一个请求：可以指定 Content-Type 与 Accept，也可以都不指定。 */
+    private ResponseEntity<String> raw(HttpMethod method, String path, String body,
+                                       MediaType contentType, String accept) {
+        HttpHeaders headers = new HttpHeaders();
+        if (contentType != null) {
+            headers.setContentType(contentType);
+        }
+        if (accept != null) {
+            headers.set(HttpHeaders.ACCEPT, accept);
+        }
+        return rest.exchange(path, method, new HttpEntity<>(body, headers), String.class);
+    }
+
+    private static void assertJsonEnvelope(ResponseEntity<String> response, int status, String mustContain) {
+        assertThat(response.getStatusCode().value()).isEqualTo(status);
+        assertThat(response.getHeaders().getContentType()).isNotNull();
+        assertThat(response.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON))
+                .as("错误响应必须是 JSON，实际是 %s", response.getHeaders().getContentType())
+                .isTrue();
+        assertThat(response.getBody()).contains("\"code\":" + status).contains(mustContain);
+        // Boot 默认体才有的字段，出现就说明这条错误没被接住
+        assertThat(response.getBody()).doesNotContain("\"timestamp\"");
+    }
+
+    @Test
+    @DisplayName("拿 JSON 打导入接口 → 415（改造前是 400 且把框架英文原文回给了调用方）")
+    void jsonBodyOnImportIs415() {
+        ResponseEntity<String> response = raw(HttpMethod.POST, "/api/excel/uploadAndParseExcel",
+                "{\"project\":\"P1\"}", MediaType.APPLICATION_JSON, null);
+
+        assertJsonEnvelope(response, 415, "该接口只接受 multipart/form-data");
+        assertThat(response.getBody()).contains("收到的是：application/json")
+                .doesNotContain("Current request is not a multipart request");
+    }
+
+    @Test
+    @DisplayName("连 Content-Type 都没带 → 415，说清是没指定")
+    void missingContentTypeOnImportIs415() {
+        ResponseEntity<String> response = raw(HttpMethod.POST, "/api/excel/uploadAndParseExcel",
+                null, null, null);
+
+        assertJsonEnvelope(response, 415, "请求没有指定 Content-Type");
+    }
+
+    @Test
+    @DisplayName("声明了 multipart 但 body 对不上 boundary → 400，且仍是 JSON 信封")
+    void brokenMultipartBodyIs400() {
+        ResponseEntity<String> response = raw(HttpMethod.POST, "/api/excel/uploadAndParseExcel",
+                "not really multipart", MediaType.parseMediaType("multipart/form-data; boundary=----broken"), null);
+
+        // 实测：Tomcat 不抛"解析失败"，而是解析出 0 个 part，于是 Spring 报"少了 file"。
+        // 两种情况对调用方都是"请求体没发对"，400 + 点名字段比 500 有用得多
+        assertJsonEnvelope(response, 400, "缺少必要参数：file");
+        assertThat(response.getBody()).doesNotContain("Failed to parse");
+    }
+
+    @Test
+    @DisplayName("未知路径 + Accept: text/html → 仍是 JSON 404（改造前是 Boot 的 Whitelabel HTML 页）")
+    void unknownPathStaysJsonEvenForHtmlClient() {
+        ResponseEntity<String> response = raw(HttpMethod.GET, "/api/excel/nope", null, null, "text/html");
+
+        assertJsonEnvelope(response, 404, "接口不存在：/api/excel/nope");
+        assertThat(response.getBody()).doesNotContain("<html").doesNotContain("Whitelabel");
+    }
+
+    @Test
+    @DisplayName("方法写错 + Accept: application/xml → 405 有 body（改造前是 405 + 空 body）")
+    void wrongMethodKeepsBodyEvenForXmlClient() {
+        ResponseEntity<String> response = raw(HttpMethod.GET, "/api/excel/uploadAndParseExcel",
+                null, null, "application/xml");
+
+        assertJsonEnvelope(response, 405, "请求方法不支持");
+        assertThat(response.getBody()).contains("POST");
+    }
+
+    @Test
+    @DisplayName("合法的 multipart 上传 + Accept: application/xml → 406，不是 500")
+    void acceptableUploadWithXmlAcceptIs406() throws IOException {
+        byte[] xlsx = dynamicSheet(
+                java.util.Arrays.asList("P1", "S1", "ID-1", "备注1", "10"));
+
+        ByteArrayResource file = new ByteArrayResource(xlsx) {
+            @Override
+            public String getFilename() {
+                return "ok.xlsx";
+            }
+        };
+        MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
+        body.add("file", file);
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+        headers.set(HttpHeaders.ACCEPT, "application/xml");
+
+        ResponseEntity<String> response = rest.exchange("/api/excel/uploadAndParseExcel",
+                HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+
+        assertJsonEnvelope(response, 406, "Accept 无法满足");
+        assertThat(response.getBody()).contains("application/json");
     }
 }

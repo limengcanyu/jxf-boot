@@ -23,7 +23,7 @@ Spring 的三件基础设施在同一个进程里各演示一遍：**自定义�
 
 ```bash
 mvn -pl asura-basic -am -DskipTests=true clean package
-java -jar asura-basic/target/asura-basic-1.4.0-SNAPSHOT.jar
+java -jar asura-basic/target/asura-basic-1.6.0-SNAPSHOT.jar
 # 端口 8174，三组演示都在这个进程里
 ```
 
@@ -38,6 +38,20 @@ java -jar asura-basic/target/asura-basic-1.4.0-SNAPSHOT.jar
 | `GET /aop/compute/error` | service 抛异常，两组 `AfterThrowing` 都触发 |
 | `POST /validation/validate` | Controller 层：`@Valid @RequestBody` |
 | `POST /validation/save` | Service 层：进入方法前无框架校验，service 自己调 |
+
+所有失败响应都是 `{"code", "msg", "data"}`，且 `code` 与 HTTP 状态码成对出现：
+
+| 场景 | 状态码 | 例子 |
+| --- | --- | --- |
+| 字段校验失败（`@Valid`） | 400 | `名称不能为空；年龄不能为空` |
+| 缺必填查询参数 | 400 | `缺少必填参数：companyId` |
+| 参数类型不对 | 400 | `参数格式不正确：page` |
+| 请求体不是合法 JSON | 400 | `请求体格式不正确，需要合法的 JSON` |
+| Service 层分组校验失败 | 400 | `新增时不能指定 id` |
+| 路径不存在 | 404 | `接口不存在：/no-such-endpoint` |
+| 方法不支持 | 405 | `不支持 GET，该路径支持：[POST]` |
+| Content-Type 不支持 | 415 | `不支持的 Content-Type：text/plain，请用 application/json` |
+| 其它异常 | 500 | `服务器内部错误`（堆栈只进日志） |
 
 ```bash
 curl -s http://localhost:8174/audit/add
@@ -128,19 +142,24 @@ beanValidator.validate(person, Default.class, Person.Create.class);
 | `logging.level.org.asura.basic` | `DEBUG` | 打开切面演示日志；生产环境改成 `INFO` 就只剩审计日志 |
 | `management.endpoints.web.exposure.include` | `health,info,metrics` | 只开三个端点 |
 
-已删除 `application-annotation.properties` / `application-aop.properties` / `application-validation.properties`：
+已删除 `application.properties`：里面还留着 `spring.profiles.active=aop` 和 `spring.application.name=spring-boot-basic`
+——前者激活一个根本不存在的 profile（启动日志固定打 `The following 1 profile is active: "aop"`，容易让人以为
+真有一套 aop 配置在生效），后者把应用名从 `asura-basic` 改成了 `spring-boot-basic`（yml 里写的那份被覆盖）。
+`.properties` 与 `.yml` 同时存在时 properties 优先，这类"两份配置互相覆盖"的问题从启动参数上看不出来。
+
+更早还删过 `application-annotation.properties` / `application-aop.properties` / `application-validation.properties`：
 三份文件除了端口号，主体都是抄 Boot 2 的 console pattern（`%clr`、`%pid`、`%wEx`），
 `logging.level.com.spring.boot=DEBUG` 的包名也写错了（实际包是 `org.asura`），配了永远不生效。
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-basic -am test                            # 49 条单元
-mvn -B -pl asura-basic -am verify -Pintegration            # 14 条集成
+mvn -B -pl asura-basic -am test                            # 59 条单元
+mvn -B -pl asura-basic -am verify -Pintegration            # 17 条集成
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `AsuraBasicApplicationTest` | 2 | 是 Spring Boot 入口、扫描范围覆盖三组演示所在的 `org.asura`；`main` 签名可打包启动 |
+| `AsuraBasicApplicationTest` | 4 | 是 Spring Boot 入口、扫描范围覆盖三组演示所在的 `org.asura`；构造器无副作用；`main` 把主类与 args 原样交给 `SpringApplication.run`；`main` 签名可打包启动 |
 | `ApiResultTest` | 3 | `success` 固定 200/「操作成功」、无数据时 `data` 为 `null`、`fail` 的 code 由调用方给且 `data` 恒为 `null` |
 | `AspectAdviceUnitTest` | 5 | Controller/Service 两层切面的进入与 around、`args(...)` 绑定到业务参数、两层 AfterThrowing 都收到通知且异常继续上抛 |
 | `SampleEndpointsTest` | 4 | 控制器只做参数透传与打包、不自己抛异常、不吞 service 异常 |
@@ -148,13 +167,14 @@ mvn -B -pl asura-basic -am verify -Pintegration            # 14 条集成
 | `OperationalAuditAspectTest` | 5 | 正常返回透传、`name` 留空用「声明类.方法名」兜底、异常先记「异常结束」再抛原异常、超过 1000 毫秒额外 warn、正好 1000 毫秒不算慢 |
 | `AuditTargetServiceImplTest` | 3 | 实现类正常返回固定文案、异常方法真的抛 `IllegalStateException`、慢调用睡够后返回 |
 | `AuditControllerTest` | 3 | 新增/更新响应形状一致、慢调用不被控制器截断改写 |
-| `BeanValidatorTest` | 8 | 合法、双字段缺失（分号拼接）、年龄越界中文文案、Default 组忽略分组约束、只传 Create 组跳过 Default、两组同传、`null` 对象 |
+| `BeanValidatorTest` | 9 | 合法、双字段缺失（分号拼接）、年龄越界中文文案、Default 组忽略分组约束、只传 Create 组跳过 Default、两组同传、`null` 对象、`groups` 传 `null` 等价于不传 |
 | `PersonControllerTest` | 3 | Controller 层校验通过回显、保存成功 200、保存失败 400 且 msg 指到具体项 |
 | `PersonServiceImplTest` | 2 | service 层成功与失败路径 |
-| `WebValidationExceptionHandlerTest` | 8 | `@RequestBody` 400、表单绑定 400、方法参数约束 400、坏 JSON（不把原始报文回给调用方）、缺参点名、类型不匹配点名、404 带路径、兜底 500 只给固定文案 |
+| `WebValidationExceptionHandlerTest` | 13 | `@RequestBody` 400、表单绑定 400、方法参数约束 400、坏 JSON（不把原始报文回给调用方）、缺参点名、类型不匹配点名、405（方法不支持）、415（Content-Type 不支持）、404 带完整路径、兜底 500 只给固定文案 |
+| `PointcutDeclarationTest` | 2 | 四个 `@Pointcut` 表达式都能被 AspectJ 解析（写错就安静不生效）、切面能真的代理出 `SampleController`/`SampleService` |
 | `AspectOrderIT` | 3 | 四层切面都执行、层切面在外/方法切面在内、异常链路触发两组 AfterThrowing |
 | `AuditAspectIT` | 3 | 新增/更新各打自己的类型名、慢调用额外 warn 且接口仍成功 |
-| `ValidationEndpointIT` | 8 | Controller 与 Service 两层拒绝/通过、分组约束生效、非法 JSON、404 不是 500 |
+| `ValidationEndpointIT` | 11 | Controller 与 Service 两层拒绝/通过、分组约束生效、非法 JSON、404 带完整路径、405 与方法不支持、415 与 Content-Type |
 
 `AuditAspectIT` 与 `AspectOrderIT` 用 `OutputCaptureExtension` 抓日志断言。这个模块的产出就是日志，
 只看接口 200 证明不了切面跑过——整改前四个切面全是 debug，接口照样 200，一行日志都没有。
@@ -168,6 +188,14 @@ mvn -B -pl asura-basic -am verify -Pintegration            # 14 条集成
 - **指定 groups 就只校验该组**：Default 组不会被隐式带上，见第 5 节。
 - **`ApiResult.fail(400, ...)` 不改 HTTP 状态码**：body 与状态码必须成对，用 `ResponseEntity`。
 - **`NoResourceFoundException` 不单独接住会变成 500**：路径不存在不是服务器故障。
+  它的构造器是 `(HttpMethod, message, resourcePath)`，第三个参数才是路径，且 `getResourcePath()` 不带前导斜杠。
+- **`HttpRequestMethodNotSupportedException` / `HttpMediaTypeNotSupportedException` 也要单独接**：
+  两条同样是 `ServletException`/框架异常，落到 `Exception` 兜底就是 500。改前 `GET /validation/validate`
+  与"不带 Content-Type 发 JSON"都回 500「服务器内部错误」，调用方会当服务故障重试。
+- **`@RestControllerAdvice` 要写 `@Order(HIGHEST_PRECEDENCE)`**：兜底那条接的是 `Exception`，
+  不抢在 Boot 的 problemdetails 处理器前面，框架异常的归属就不确定（本次表现就是 405/415 被兜成 500）。
+- **`HttpMediaTypeNotSupportedException` 的单 String 构造器传的是 message**，`getContentType()` 仍是 `null`；
+  要带类型必须用 `(MediaType, List<MediaType>)` 重载。
 - **Boot 4 的 `TestRestTemplate` 要单独引依赖**：`spring-boot-resttestclient` + `spring-boot-restclient`，
   并在测试类上加 `@AutoConfigureTestRestTemplate`。
 - **`@Valid` 用在 service 方法参数上不生效**：没有 `@Validated`、也没走代理。

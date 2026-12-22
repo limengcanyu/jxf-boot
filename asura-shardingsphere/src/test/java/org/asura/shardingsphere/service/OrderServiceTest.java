@@ -37,6 +37,21 @@ class OrderServiceTest {
     OrderService orderService;
 
     @Test
+    void pageRejectsOversizedSizeBeforeHittingTheShardLayer() {
+        assertThatThrownBy(() -> orderService.page(1, OrderService.MAX_PAGE_SIZE + 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("size 不能超过");
+        verify(orderRepository, never()).page(anyLong(), anyLong());
+    }
+
+    @Test
+    void pageAcceptsTheBoundarySize() {
+        when(orderRepository.page(1, OrderService.MAX_PAGE_SIZE)).thenReturn(new PageResult<>(List.of(), 0, 1, 200));
+
+        assertThat(orderService.page(1, OrderService.MAX_PAGE_SIZE).size()).isEqualTo(200);
+    }
+
+    @Test
     void placeRejectsDuplicateOrderNoBeforeInsert() {
         when(orderRepository.findByOrderNo("SO-1")).thenReturn(Optional.of(order(1L, OrderStatus.CREATED)));
 
@@ -125,5 +140,30 @@ class OrderServiceTest {
 
     private static Order order(Long id, OrderStatus status) {
         return new Order(id, 1L, "SO-" + id, BigDecimal.ONE, status, LocalDateTime.of(2026, 1, 1, 0, 0));
+    }
+
+    /**
+     * 分库 profile 下 user_id 是分库键：负数会被拼成 ds_-1，ShardingSphere 报
+     * "No sharding database route info" 并被翻成 DataIntegrityViolationException → 500。
+     * 这是调用方写错参数，必须在进分片层之前就回 400。
+     */
+    @Test
+    void listByUserRejectsNonPositiveShardKeyBeforeRouting() {
+        assertThatThrownBy(() -> orderService.listByUser(-1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("分库键");
+        assertThatThrownBy(() -> orderService.listByUser(0L))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> orderService.listByUser(null))
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(orderRepository, never()).findByUserId(anyLong());
+    }
+
+    @Test
+    void requireRejectsNonPositiveIdBeforeRouting() {
+        assertThatThrownBy(() -> orderService.require(-1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("订单 id");
+        verify(orderRepository, never()).findById(anyLong());
     }
 }

@@ -1,8 +1,8 @@
 package org.asura.rocketmq.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
@@ -41,35 +41,60 @@ class RocketMqConfigTest {
         }
     }
 
+    /**
+     * 装配参数与调用顺序用 mock 钉住，不连任何东西。
+     *
+     * <p>原来的写法是让真的 {@code DefaultMQPushConsumer} 去连 127.0.0.1:9876 并断言"必须抛异常"——
+     * 那等于把"本机有没有跑 RocketMQ"写进了测试：开发机开着 broker 时 {@code start()} 正常返回，
+     * 这两条就红，而 CI 里没 broker 时又是绿的。同一个仓库两种结果，比没有测试更糟。</p>
+     */
     @Test
-    @DisplayName("轨迹消费者：namesrv 不可达就在启动期失败，而不是静默起一个永远收不到消息的消费者")
-    void traceConsumerFailsFastWhenNamesrvUnreachable() {
+    @DisplayName("轨迹消费者：group / namesrv / 订阅 TRACE / 顺序监听，装配完就 start")
+    void traceConsumerWiring() throws Exception {
+        DefaultMQPushConsumer consumer = mock(DefaultMQPushConsumer.class);
+        RocketMqConfig withMock = new RocketMqConfig() {
+            @Override
+            DefaultMQPushConsumer createConsumer(String group) {
+                assertThat(group).isEqualTo("trace-cg");
+                return consumer;
+            }
+        };
         ParcelTraceListener listener = mock(ParcelTraceListener.class);
 
-        Throwable thrown = catchThrowable(() -> config.parcelTraceConsumer(PROPERTIES, listener));
+        assertThat(withMock.parcelTraceConsumer(PROPERTIES, listener)).isSameAs(consumer);
 
-        assertThat(thrown).isNotNull();
-        assertThat(causeMessages(thrown)).as("异常里要能看出连的是哪个 namesrv").contains("127.0.0.1:9876");
+        verify(consumer).setNamesrvAddr("127.0.0.1:9876");
+        verify(consumer).subscribe("trace-topic", MessageTags.TRACE_SUBSCRIPTION);
+        verify(consumer).registerMessageListener(listener);
+        verify(consumer).start();
     }
 
     @Test
-    @DisplayName("告警消费者：同样在 namesrv 不可达时快速失败，不会留下半启动的消费者")
-    void alertConsumerFailsFastWhenNamesrvUnreachable() {
+    @DisplayName("告警消费者：独立消费组、独立订阅表达式（ALERT || REMINDER）")
+    void alertConsumerWiring() throws Exception {
+        DefaultMQPushConsumer consumer = mock(DefaultMQPushConsumer.class);
+        RocketMqConfig withMock = new RocketMqConfig() {
+            @Override
+            DefaultMQPushConsumer createConsumer(String group) {
+                assertThat(group).isEqualTo("alert-cg");
+                return consumer;
+            }
+        };
         ParcelAlertListener listener = mock(ParcelAlertListener.class);
 
-        Throwable thrown = catchThrowable(() -> config.parcelAlertConsumer(PROPERTIES, listener));
+        assertThat(withMock.parcelAlertConsumer(PROPERTIES, listener)).isSameAs(consumer);
 
-        assertThat(thrown).isNotNull();
-        assertThat(causeMessages(thrown)).contains("127.0.0.1:9876");
+        verify(consumer).subscribe("trace-topic", MessageTags.ALERT_SUBSCRIPTION);
+        verify(consumer).registerMessageListener(listener);
+        verify(consumer).start();
     }
 
-    /** 把整条 cause 链的 message 拼起来：RocketMQ 常把根因包在中层异常里 */
-    private static String causeMessages(Throwable thrown) {
-        StringBuilder text = new StringBuilder();
-        for (Throwable current = thrown; current != null; current = current.getCause()) {
-            text.append(current).append('\n');
-        }
-        return text.toString();
-    }
+    @Test
+    @DisplayName("默认工厂返回的是真消费者：抽工厂不能把生产路径改成返回 null")
+    void defaultFactoryCreatesRealConsumer() {
+        DefaultMQPushConsumer consumer = new RocketMqConfig().createConsumer("cg-x");
 
+        assertThat(consumer).isNotNull();
+        assertThat(consumer.getConsumerGroup()).isEqualTo("cg-x");
+    }
 }

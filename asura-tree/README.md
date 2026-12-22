@@ -50,11 +50,14 @@ curl -s -X POST localhost:8185/api/tree/query \
     "children":[{"id":"checklist02","name":"检查单02","type":"checklist","parentId":"folder02","children":[]}]}]}]
 ```
 
-请求体读不出来时统一 400：
+四类客户端错误共用一个响应形状 `{ error, message }`，`error` 是稳定的机器可读码、`message` 是给人看的中文：
 
-```json
-{ "error": "bad-request", "message": "Unexpected character ('}' (code 125)): ..." }
-```
+| 场景 | 状态码 | `error` | `message` 示例 |
+| --- | --- | --- | --- |
+| 请求体读不出来 | 400 | `bad-request` | `请求体不能为空` / `请求体不是合法的 JSON 或字段类型不匹配` |
+| 路径不存在 | 404 | `not-found` | `资源不存在：/api/tree/nope` |
+| 方法不对 | 405 | `method-not-allowed` | `请求方法不支持：PUT，该路径支持：[GET]` |
+| `Content-Type` 不对 | 415 | `unsupported-media-type` | `Content-Type 不支持：text/plain;charset=UTF-8，该路径支持：[application/json]` |
 
 ## 4. 类与约定
 
@@ -66,7 +69,7 @@ curl -s -X POST localhost:8185/api/tree/query \
 | `service/TreeQueryService` | 先建树再剪枝，返回深拷贝 |
 | `service/TreeDemoData` | 固定演示数据 |
 | `controller/TreeController` | 上面两个接口 |
-| `exception/GlobalExceptionHandler` | 只拦 `HttpMessageNotReadableException`，裁剪 Jackson 原始消息 |
+| `exception/GlobalExceptionHandler` | 400/404/405/415 四条出口，统一成 `ApiErrorResponse`；Jackson 原文换成中文 |
 | `dto/ApiErrorResponse` | `error` + `message` 两字段 |
 
 约定：
@@ -107,12 +110,14 @@ curl -s -X POST localhost:8185/api/tree/query \
 mvn -pl asura-tree -am test
 ```
 
-6 个类 44 条，全绿；行覆盖 144/144 = 100%，分支 112/112：
+6 个类 54 条，全绿；行覆盖 165/165 = 100%，分支 132/132：
 
 - `TreeBuilderTest`（11 条）——建树容错：正常嵌套、孤儿保留、重复 id、成环、中文排序、`id` 为 `null` / 空白、空列表与 `null` 入参、名称缺失节点的排序与同名兜底。
 - `TreeQueryServiceTest`（12 条）——查询语义：无条件、按名称、按类型、按子树、条件交集、深拷贝、纯空白条件归一，以及那条第 8 节的剪枝回归用例；新增"子树内一个都没命中返回空""名称缺失节点不命中且不 NPE"。
-- `TreeControllerTest`（10 条）——接口契约：完整树结构、字段集合、空条件、`null` body、按名称过滤带路径、未知 `folderId`、坏 JSON、空请求体、数字字段、未知路径。
-- `GlobalExceptionHandlerTest`（6 条）——错误文案：剥掉 `at [Source: ...]`、空 body 专用文案、Jackson 双层描述解包、清洗后为空时兜底、根因为空/NPE 防御。
+- `TreeControllerTest`（12 条）——接口契约：完整树结构、字段集合、空条件、`null` body、按名称过滤带路径、未知 `folderId`、坏 JSON、空请求体、数字字段、未知路径 404、方法不对 405、`Content-Type` 415。
+  这一个类是完整上下文 + `@AutoConfigureMockMvc`，请求真走 `DispatcherServlet`，所以错误形状是在分派层断言的——
+  单测直接 `new` 处理器证明不了"框架抛的异常会不会走到这个处理器"。
+- `GlobalExceptionHandlerTest`（14 条）——错误文案：剥掉 `at [Source: ...]`、空 body 专用文案、Jackson 双层描述解包、清洗后为空时兜底、根因为空/NPE 防御，以及 404/405/415 三条出口（含 `resourcePath` 为 `null`、支持列表为 `null` / 空集合两种缺数据的兜底）、Jackson 2 与 Jackson 3 各抛一次坏 JSON。
 - `TreeNodeTest`（2 条）——无参构造器给出空 `children`、`toString` 不级联子树。
 - `AsuraTreeApplicationTest`（3 条）——注解、构造器、`main` 委托 `SpringApplication.run`。
 
@@ -135,6 +140,22 @@ boolean keep = selfMatched || (node.isFolder() && !keptChildren.isEmpty());
 **④ 返回 `TreeNode` 会直接暴露可写集合。** `children` 是 `ArrayList`，如果把建树结果直接返回给外部，调用方 `add` 一次就污染了缓存/单例里的源数据。`TreeQueryService` 一律返回深拷贝。
 
 **⑤ `target/classes` 里的旧 `application.properties` 会盖掉新配置。** 从 `properties` 换成 `yaml` 后不 `clean` 直接跑，端口仍是 8080，因为两份配置文件同时存在于 classpath。改资源文件后必须 `mvn clean package`。
+
+**⑥ 一个接口两套错误形状（真缺陷，已修）。** 整改前只有 `HttpMessageNotReadableException` 被接住，
+404/405/415 落到 Spring 默认响应：`{"timestamp":"...","status":404,"error":"Not Found","path":"/api/nope"}`。
+于是同一个接口，400 是 `{error, message}`、404 是 `{timestamp, status, error, path}`，`error` 还是英文 `Not Found`，
+前端得为"哪种错误"写两套分支，文案也没法统一交给后端。现在四条出口都返回 `ApiErrorResponse`，
+`timestamp` / `path` 不再出现。另外类上补了 `@Order(HIGHEST_PRECEDENCE)`，否则 Boot 自带的
+`ProblemDetailsExceptionHandler` 会抢走这几条。
+
+**⑦ 坏 JSON 的中文文案里还夹着 Jackson 的英文（真缺陷，已修）。** 原实现只裁掉 `at [Source: ...]`，
+剩下 `Unexpected character ('b' (code 98)): was expecting double-quote to start property name`、
+`Cannot deserialize value of type ... from Array value (token `JsonToken.START_ARRAY`)` 这种原文，
+`code 98`、`JsonToken` 对调用方毫无意义。现在凡是根因来自 Jackson 就直接给一句
+`请求体不是合法的 JSON 或字段类型不匹配`。判定不能写死 `tools.jackson.core.JacksonException`：
+Boot 4 的报文转换已经换成 Jackson 3（`tools.jackson`），但这条 classpath 上 Jackson 2 还活着（jjwt 在用），
+两个包都会出现，所以按包名前缀沿父类走。单测两条分别让 Jackson 3 与 Jackson 2 各解析一次坏 JSON 来钉住。
+
 
 ## 9. 与旧实现的关系
 

@@ -1,6 +1,7 @@
 package org.asura.mongodb.service;
 
 import org.asura.mongodb.domain.Product;
+import org.asura.mongodb.exception.ProductNotFoundException;
 import org.asura.mongodb.repository.ProductRepository;
 import org.bson.Document;
 import org.bson.types.Decimal128;
@@ -10,11 +11,10 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.aggregation.Aggregation;
 import org.springframework.data.mongodb.core.aggregation.AggregationResults;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.bind.annotation.ResponseStatus;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 
 /**
@@ -25,6 +25,12 @@ import java.util.List;
  */
 @Service
 public class ProductService {
+
+    /** 名称上限：200 个字符足够表达一个 SKU 名，再长就是脏数据（也是 @Indexed 键的负担）。 */
+    static final int NAME_MAX_LENGTH = 200;
+
+    /** 分类上限，与 DTO 上的 {@code @Size(max = 64)} 对齐。 */
+    static final int CATEGORY_MAX_LENGTH = 64;
 
     private final ProductRepository productRepository;
     private final MongoTemplate mongoTemplate;
@@ -42,14 +48,57 @@ public class ProductService {
      * （负数永远小于任何转移量，但也不会抛错，业务上等于凭空造货）。</p>
      */
     public Product create(Product product) {
+        if (product == null) {
+            throw new IllegalArgumentException("商品内容不能为空");
+        }
+        // trim 放在服务层：HTTP 入口走 DTO 已经 trim 过，但从别处（定时任务、消息消费者）直接调进来时
+        // 没有 DTO 这一层，而 "  键盘  " 与 "键盘" 在 @Indexed 眼里是两个值
+        product.setName(normalise(product.getName()));
+        product.setCategory(normalise(product.getCategory()));
+
+        // 名称是 @Indexed 字段，允许落 null 会得到一个"搜不到、也没法按名字补"的脏文档
+        if (product.getName() == null) {
+            throw new IllegalArgumentException("商品名称不能为空");
+        }
+        if (product.getName().length() > NAME_MAX_LENGTH) {
+            throw new IllegalArgumentException("商品名称不能超过 " + NAME_MAX_LENGTH + " 个字符");
+        }
+        if (product.getCategory() != null && product.getCategory().length() > CATEGORY_MAX_LENGTH) {
+            throw new IllegalArgumentException("分类不能超过 " + CATEGORY_MAX_LENGTH + " 个字符");
+        }
         if (product.getPrice() == null || product.getPrice().signum() <= 0) {
             throw new IllegalArgumentException("价格必须大于 0");
         }
         if (product.getStock() < 0) {
             throw new IllegalArgumentException("库存不能为负数");
         }
+        product.setTags(normaliseTags(product.getTags()));
+
+        // 三个服务端字段一律重置，不看请求里给了什么：
+        // id 交给 Mongo（ASSIGN_OBJECT_ID），version 交给 @Version（非空会被当成"已存在的文档"走 update，
+        // 而 id 又是 null，save 定位不到就抛异常——实测传一个 version:9 就能把创建接口打成 500），
+        // createdAt 是审计时间，由服务端定
         product.setId(null);
+        product.setVersion(null);
+        product.setCreatedAt(Instant.now());
         return productRepository.save(product);
+    }
+
+    /** trim 到 null：空串和全空白都当"没填"，而不是当成一个值参与索引与去重。 */
+    private static String normalise(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /** 标签归一：null 合并成空列表，去掉 null 与空白元素，其余 trim。 */
+    private static List<String> normaliseTags(List<String> tags) {
+        if (tags == null) {
+            return List.of();
+        }
+        return tags.stream().filter(t -> t != null && !t.isBlank()).map(String::trim).toList();
     }
 
     public Product get(String id) {
@@ -118,12 +167,5 @@ public class ProductService {
     }
 
     public record CategoryStats(String category, long productCount, long totalStock, BigDecimal avgPrice) {
-    }
-
-    @ResponseStatus(HttpStatus.NOT_FOUND)
-    public static class ProductNotFoundException extends RuntimeException {
-        public ProductNotFoundException(String id) {
-            super("商品不存在: " + id);
-        }
     }
 }

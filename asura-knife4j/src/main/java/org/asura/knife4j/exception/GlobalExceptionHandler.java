@@ -1,14 +1,19 @@
 package org.asura.knife4j.exception;
 
 import org.asura.knife4j.dto.ApiResult;
+import java.util.stream.Collectors;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -32,13 +37,19 @@ public class GlobalExceptionHandler {
                 .body(ApiResult.fail(e.getStatus().value(), e.getMessage()));
     }
 
+    /**
+     * 字段校验失败。
+     *
+     * <p>把所有出错字段都列出来，不只报第一个：两个字段都空时只回「name 不能为空」，
+     * 调用方改完重提又被打回「tel 不能为空」，一来一回两次。
+     */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiResult<Void>> handleInvalid(MethodArgumentNotValidException e) {
         String message = e.getBindingResult().getFieldErrors().stream()
-                .findFirst()
                 .map(error -> error.getField() + " " + error.getDefaultMessage())
-                .orElse("请求参数不合法");
-        return ResponseEntity.badRequest().body(ApiResult.fail(400, message));
+                .collect(Collectors.joining("；"));
+        return ResponseEntity.badRequest()
+                .body(ApiResult.fail(400, message.isEmpty() ? "请求参数不合法" : message));
     }
 
     /**
@@ -65,6 +76,13 @@ public class GlobalExceptionHandler {
                 .body(ApiResult.fail(400, "缺少必填参数: " + e.getParameterName()));
     }
 
+    /** 必填请求头没传（如 {@code /api/test/header} 不带 {@code X-Client-Id}）。也是调用方的错。 */
+    @ExceptionHandler(MissingRequestHeaderException.class)
+    public ResponseEntity<ApiResult<Void>> handleMissingHeader(MissingRequestHeaderException e) {
+        return ResponseEntity.badRequest()
+                .body(ApiResult.fail(400, "缺少请求头: " + e.getHeaderName()));
+    }
+
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiResult<Void>> handleUnreadable(HttpMessageNotReadableException e) {
         return ResponseEntity.badRequest().body(ApiResult.fail(400, "请求体格式不正确"));
@@ -72,8 +90,10 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<ApiResult<Void>> handleNoResource(NoResourceFoundException e) {
+        // getResourcePath() 返回的是去掉前导斜杠的路径（api/not-exists），拼回去才是调用方能直接用的写法
+        String path = e.getResourcePath();
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                .body(ApiResult.fail(404, "接口不存在: " + e.getResourcePath()));
+                .body(ApiResult.fail(404, "接口不存在: " + (path.startsWith("/") ? path : "/" + path)));
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
@@ -86,6 +106,20 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResult<Void>> handleMediaType(HttpMediaTypeNotSupportedException e) {
         return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
                 .body(ApiResult.fail(415, "不支持的内容类型: " + e.getContentType()));
+    }
+
+    /**
+     * {@code Accept} 满足不了。
+     *
+     * <p>不显式指定 {@code Content-Type: application/json} 的话，Spring 会按客户端的 {@code Accept}
+     * 去协商这个错误响应本身——协商再次失败，最终回一个**空体**的 406，前端拿到的既不是
+     * {@code ApiResult} 也没有任何提示。
+     */
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<ApiResult<Void>> handleNotAcceptable(HttpMediaTypeNotAcceptableException e) {
+        return ResponseEntity.status(HttpStatus.NOT_ACCEPTABLE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(ApiResult.fail(406, "Accept 无法满足：该路径只提供 application/json"));
     }
 
     @ExceptionHandler(Exception.class)

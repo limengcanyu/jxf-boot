@@ -7,6 +7,11 @@ spring:
   mvc:
     problemdetails:
       enabled: true
+  jackson:
+    deserialization:
+      # 请求体只认四个字段，多出来的（例如把 vip 拼成 isVip）必须报错。
+      # 默认是静默忽略：客户端拿到 200、VIP 却按原价成单，比 500 更难查。
+      fail-on-unknown-properties: true
 
 liteflow:
   rule-source: config/flow.el.xml

@@ -9,6 +9,6 @@ public class ResourceNotFoundException extends ApiException {
     }
 
     public static ResourceNotFoundException of(String resource, Object id) {
-        return new ResourceNotFoundException(resource + " 不存在：" + id);
+        return new ResourceNotFoundException(resource + "不存在：" + id);
     }
 }

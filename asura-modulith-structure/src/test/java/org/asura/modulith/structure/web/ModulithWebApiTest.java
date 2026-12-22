@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -60,6 +61,9 @@ class ModulithWebApiTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"alice\",\"displayName\":\"Alice\"}"))
                 .andExpect(status().isCreated())
+                // 201 必须带 Location：客户端据此拿到新资源地址，而不是自己拼路径
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                        .header().string("Location", "/api/users/1"))
                 .andExpect(jsonPath("$.id").value(1))
                 .andExpect(jsonPath("$.displayName").value("Alice"));
     }
@@ -140,5 +144,44 @@ class ModulithWebApiTest {
                 .andExpect(status().isMethodNotAllowed());
         mvc.perform(get("/api/none"))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    @DisplayName("框架自带的 4xx 也是中文：路径不存在 404")
+    void unknownPathIsChineseProblem() throws Exception {
+        mvc.perform(get("/api/nope"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.title").value("资源不存在"))
+                .andExpect(jsonPath("$.detail").value("资源不存在：/api/nope"));
+    }
+
+    @Test
+    @DisplayName("框架自带的 4xx 也是中文：方法不支持 405")
+    void unsupportedMethodIsChineseProblem() throws Exception {
+        mvc.perform(delete("/api/users/1"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.title").value("请求方法不支持"))
+                .andExpect(jsonPath("$.detail").value("请求方法不支持：DELETE"));
+    }
+
+    @Test
+    @DisplayName("框架自带的 4xx 也是中文：Content-Type 不对 415")
+    void unsupportedMediaTypeIsChineseProblem() throws Exception {
+        mvc.perform(post("/api/users")
+                        .contentType(MediaType.TEXT_PLAIN)
+                        .content("x"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.title").value("Content-Type 不支持"))
+                .andExpect(jsonPath("$.detail").value(
+                        org.hamcrest.Matchers.startsWith("Content-Type 不支持：")));
+    }
+
+    @Test
+    @DisplayName("路径参数类型不对是 400「请求参数不合法」，不是英文 Failed to convert")
+    void typeMismatchIsChineseProblem() throws Exception {
+        mvc.perform(get("/api/users/abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("请求参数不合法"))
+                .andExpect(jsonPath("$.detail").value("参数 id 的值 [abc] 类型不合法"));
     }
 }

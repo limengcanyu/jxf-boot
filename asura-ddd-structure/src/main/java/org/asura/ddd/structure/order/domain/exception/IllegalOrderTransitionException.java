@@ -14,4 +14,9 @@ public class IllegalOrderTransitionException extends ConflictException {
         super("订单当前为 %s（%s），无法变更为 %s（%s）".formatted(
                 current.name(), current.description(), target.name(), target.description()));
     }
+
+    @Override
+    public String title() {
+        return "当前状态不允许该操作";
+    }
 }

@@ -2,6 +2,13 @@ server:
   port: 8125
 
 spring:
+  jackson:
+    deserialization:
+      # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
+      fail-on-unknown-properties: true
+      # TraceRecordRequest.sequence 是 @Positive Integer，occurredAtEpochMilli 是 @Positive Long。
+      # Jackson 默认会把 1.9 静默截成 1，客户端以为记的是 2。
+      accept-float-as-int: false
   application:
     name: asura-rocketmq
 
