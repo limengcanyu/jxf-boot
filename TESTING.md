@@ -1640,12 +1640,17 @@
   安全链单独用 `@WebMvcTest` + 探针控制器测：`/api/**` 未认证是 401 + `WWW-Authenticate`、缺角色 403、
   非 API 路径 302 `/login`、`/error` 放行；`@WebMvcTest` 不带 `@EnableWebSecurity`，切片里要自己加一个
   `@TestConfiguration @EnableWebSecurity`，否则 `HttpSecurity` 没有 bean、上下文起不来。
-- `asura-database-samples`：已整改完成（第六轮 4.6.123 修"同一请求两种状态码"），92 条单元 + 6 个 IT 类 44 条
-  （MySQL/Testcontainers），行 299/299、分支 73/73、方法 115/115、类 21/21 全 100%，可作为"同一套业务用例跑多种数据访问实现"的参考样例。
-  它的手法是**用例只写一份**：`AbstractUserRepositoryIT` 放 5 条通用用例（种子可见 / 建读删 / 更新 / 重复 email 冲突 /
-  不存在 404），`JdbcEngineIT`、`JpaEngineIT`、`JooqEngineIT` 只写 `@DynamicPropertySource` 指向 `it_jdbc` / `it_jpa` / `it_jooq` 独立库就继承下来，
+- `asura-database-samples`：已整改完成（第六轮 4.6.123 修"同一请求两种状态码"；4.6.142 修"JPA 的 insert 是 upsert"），
+  96 条单元 + 6 个 IT 类 48 条（MySQL/Testcontainers），行 308/308、分支 77/77、方法 117/117、类 21/21 全 100%，
+  可作为"同一套业务用例跑多种数据访问实现"的参考样例。
+  它的手法是**用例只写一份**：`AbstractUserRepositoryIT` 放 6 条通用用例（种子可见 / 建读删 / 更新 / 重复 email 冲突 /
+  不存在 404 / 主键重复必须抛 `DuplicateKeyException` 且原行不改），`JdbcEngineIT`、`JpaEngineIT`、`JooqEngineIT` 只写 `@DynamicPropertySource` 指向 `it_jdbc` / `it_jpa` / `it_jooq` 独立库就继承下来，
   行为跑偏的那套实现会单独红。响应式单独一套：`R2dbcEngineIT` 用 `StepVerifier` 断言信号序列，
   404 必须是 `onError(ResourceNotFoundException)` 而不是"先发空值再 complete"——这两种在调用方是两种 bug。
+  契约测试必须覆盖"**写操作被悄悄做成另一种写操作**"这类缺陷：`JpaRepository.save()` 对主键非空的实体一律
+  走 `merge`，于是 `insert` 退化成 UPDATE，主键重复时不报错、把原行覆盖掉。只有真库 + 真实现才能暴露
+  （单测里 mock 的 `save` 只会验证被调用过）。断言要同时钉"抛了什么异常"和"原行没被改"——
+  只钉异常时，一个"先覆盖再抛异常"的实现也能骗过测试。
   两条实测坑：**响应式用例不能用 `@Transactional` 回滚**（信号异步，事务边界跟不上），要在 `@BeforeEach` 里删自己造的行，
   否则 `expectNext(1L,2L,3L).verifyComplete()` 会被上一个用例的残留打破；
   **测试数据的长度要跟 DDL 对齐**，`it-<uuid>@example.com` 是 51 字符，`VARCHAR(50)` 上首跑就红 11 条，改列宽或缩短邮箱都行，

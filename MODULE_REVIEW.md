@@ -6486,6 +6486,58 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.142 asura-database-samples：JPA 的 `insert` 其实是 upsert，主键重复会静默覆盖别人的行
+
+这个模块的平台已经打好了：四套实现（JdbcClient / JPA / jOOQ / r2dbc）共用一份 `UserRepository` 契约，
+`AbstractUserRepositoryIT` 一份用例跑三遍，覆盖率满分，README 里攒了 13 条实测坑。
+所以这一轮不重跑覆盖率，改问一个更狠的问题：**同一份契约，四套实现的行为真的一样吗**。
+契约里只有 5 条用例（种子可见 / 建读删 / 更新 / 重复 email / 404），没碰"插入一条主键已存在的记录"。
+
+探针 IT 各 profile 跑一遍，同一段代码：
+
+| 实现 | `repository.insert(已有 id 的记录)` | 之后原行 |
+|---|---|---|
+| JDBC | `DuplicateKeyException` | 不变 |
+| jOOQ | `DuplicateKeyException` | 不变 |
+| R2DBC | `DuplicateKeyException` | 不变 |
+| **JPA** | **返回 1，无异常** | **`name` 从"探针"变成"覆盖"，`age` 20→99** |
+
+根因是 `SimpleJpaRepository.save()` 的新旧判定：`JpaMetamodelEntityInformation.isNew()` 对 `Long` 主键
+只问"是不是 null"。本模块主键由应用侧 `IdGenerator` 生成、永远非空 → 判定为"已存在" → 走 `em.merge`
+→ Hibernate 先 SELECT 再 UPDATE → 冲突根本没发生，数据被覆盖还返回成功。
+另外三套是直接发 INSERT，主键重复由数据库拦下、驱动翻成唯一键冲突。
+
+这不是"示例写得糙"，而是**JPA 最容易被当成"save 就是 upsert 挺好用"的那个坑**，而且它的表现是丢数据、
+不是报错。契约 IT 一直是绿的，因为根本没有用例去插一个重复主键。
+
+**修法一**：让 `UserEntity` 实现 `Persistable<Long>`，`isNew` 由调用方显式指定。`insert` 传 `true` 走
+`em.persist`（真 INSERT），`update` 传 `false` 走 `merge`。改完 JPA 侧抛 `DuplicateKeyException` 了。
+
+**修法二（同一个坑的第二层）**：`em.persist` 抛出来的是 Hibernate 的 `ConstraintViolationException`，
+JPA 这条路把它翻成父类 `DataIntegrityViolationException`——而 handler 对父类回 400「字段值不合法」、
+对子类 `DuplicateKeyException` 回 409「email 已存在」。于是同一个主键冲突，JPA 回 400、另外三套回 409。
+在 JPA 仓储里按 MySQL `errorCode == 1062` 细分：重复键转成 `DuplicateKeyException`，其它完整性错误
+（22001 超长）原样抛。**没有把所有 `DataIntegrityViolationException` 一律转 409**——那会让 31 个字符的姓名
+被告知"邮箱重复"，正是这个模块第 4 条坑记录过的事。
+
+**改动**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `infrastructure/jpa/UserEntity.java` | 实现 `Persistable<Long>`，加 `@Transient boolean isNew` 与 5 参构造器 | 让 Spring Data 能区分 insert / merge，不再靠"主键是否为空"猜 |
+| `infrastructure/jpa/JpaUserRepository.java` | `insert` 用 `saveAndFlush(entity, true)`；`update` 用 `false`；新增 `uniqueKeyOr` 按 1062 细分异常 | 真 INSERT + 唯一键冲突翻成 409 语义 |
+| `AbstractUserRepositoryIT` | 5 → 6 条：主键重复必须抛 `DuplicateKeyException`，且原行 name/age 不变 | 三套阻塞实现的契约对齐 |
+| `R2dbcEngineIT` | 5 → 6 条：同上（响应式驱动的异常翻译是另一段代码） | 四套都要各测一遍 |
+| `JpaUserRepositoryTest` | 6 → 10 条：`saveAndFlush` + `isNew` 标志；1062 转 `DuplicateKeyException`；22001 与"非 SQL 成因"原样抛 | 单测钉住翻译逻辑的三个分支 |
+| `UserEntityTest` | 1 → 2 条：无参构造 `isNew()` 为 false、标志与主键无关 | 防止有人把 `isNew` 改回"看主键" |
+| `asura-database-samples/README.md` | §6 新增第 14/15 条、§7 数字与用例数 | 记录 upsert 与异常细分两个坑 |
+| `TESTING.md` | 该模块条目改 96/48，补"写操作被做成另一种写操作"这条通用经验 | 同上 |
+
+**结果**：单测 96/96 绿（原 92），覆盖率 308/308 行、77/77 分支、117/117 方法、21/21 类，全 100%；
+集成 48/48 绿（原 44，真 `mysql:8.4`，`JooqEngineIT` 28.2s / `JpaEngineIT` 12.9s / `ReactiveUserApiIT` 12.4s /
+`UserApiIT` 4.6s / `R2dbcEngineIT` 3.5s / `JdbcEngineIT` 2.5s）。跑完
+`docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")` 清掉 4 个容器，复查为 0。
+
 ### 4.6.141 asura-schedule：cron 跟着 JVM 时区走，换到 UTC 镜像就整体偏 8 小时
 
 这个模块也是覆盖率满分（397/397、分支 129/129），坑位清单写到第 16 条，错误信封逐条覆写。

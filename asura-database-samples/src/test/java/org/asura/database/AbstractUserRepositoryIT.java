@@ -3,6 +3,7 @@ package org.asura.database;
 import java.util.UUID;
 
 import org.asura.database.domain.User;
+import org.asura.database.domain.repository.UserRepository;
 import org.asura.database.service.UserService;
 import org.asura.database.service.dto.CreateUserCommand;
 import org.asura.database.testsupport.AbstractDatabaseIT;
@@ -11,6 +12,7 @@ import org.asura.database.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DuplicateKeyException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -27,6 +29,9 @@ abstract class AbstractUserRepositoryIT extends AbstractDatabaseIT {
 
     @Autowired
     UserService userService;
+
+    @Autowired
+    UserRepository repository;
 
     @Test
     void seededRowsAreVisible() {
@@ -75,6 +80,25 @@ abstract class AbstractUserRepositoryIT extends AbstractDatabaseIT {
                 .isInstanceOf(ResourceNotFoundException.class);
         assertThatThrownBy(() -> userService.delete(999_999L))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    /**
+     * 插入一条主键已存在的记录必须失败，而不是把原行改掉。
+     *
+     * <p>这条是四套实现分歧最大的地方：{@code JpaRepository.save()} 只看主键是否为空，主键由应用侧生成
+     * （永远非空）→ 一律走 {@code merge}，于是"插入"退化成 UPDATE，原行被静默覆盖还返回成功；
+     * JDBC / jOOQ / r2dbc 这时都会抛唯一键冲突。断言里同时钉住"原行没被改"——
+     * 只断异常时，某个实现"先覆盖再抛异常"也能骗过去。
+     */
+    @Test
+    void insertWithExistingIdIsRejectedAndLeavesRowUntouched() {
+        User created = userService.create(new CreateUserCommand("原本", 20, uniqueEmail()));
+
+        assertThatThrownBy(() -> repository.insert(new User(created.id(), "覆盖", 99, "x" + uniqueEmail())))
+                .isInstanceOf(DuplicateKeyException.class);
+
+        assertThat(userService.require(created.id()).name()).isEqualTo("原本");
+        assertThat(userService.require(created.id()).age()).isEqualTo(20);
     }
 
     private static String uniqueEmail() {
