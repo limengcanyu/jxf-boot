@@ -6486,6 +6486,52 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.139 asura-neo4j：能存能读全绿，但保存之后集合里的对象就「找不到」了
+
+这个模块 26 条单测 + 6 条 IT 全绿，覆盖率 96.43%，按覆盖率口径没有可做的地方。
+所以这一轮上了个只打印不断言的探针 IT，把「保存 → 回读 → 再存 → 追加关系 → 删节点」走一遍，
+用 Cypher 直接读图，不去看 Java 侧的对象。四个疑点里三个当场坐实。
+
+| 探针断言 | 实测 | 结论 |
+|---|---|---|
+| `saved.getCities().contains(shanghai)` | **false** | 保存时 `id` 被回填，`@Data` 的 `hashCode` 变了，`HashSet` 里找不到旧桶 |
+| `MATCH (:Actor)-[:LIVED_IN]->(:City)` | **0** | 注解是 `INCOMING`，落库成 `(city)-[:LIVED_IN]->(actor)` |
+| `MATCH (:City)-[:LIVED_IN]->(:Actor)` | 1 | 同上，方向整体反了 |
+| 图里两个同名 `Actor` 再 `findByName` | 抛 `IncorrectResultSizeDataAccessException` | 单值派生查询遇到重名不是"取第一条"，是整条查询失败 |
+| 同一对象 `save` 两次 | 节点数不变、关系数不变 | 幂等，不是缺陷 |
+| 删光 `Actor` 后 | `City`=2、`Movie`=1、关系=0 | SDN 只删关系不删对端节点，符合预期，补测试固定 |
+
+第一条最隐蔽：`@GeneratedValue` 在 `save` 时把 `0L` 写回对象，`@Data` 生成的 `hashCode` 含 `id`，
+于是**同一个对象在保存前后 `hashCode` 不同**。对 `HashSet` 来说等于"元素换了桶"，
+`contains` 返 `false`、`remove` 删不掉、再 `add` 会挂第二条关系。Java 世界里这是老坑，
+但在 SDN 里因为"回填 `id`"是框架行为，很难在 code review 时看出来。修法是
+`@EqualsAndHashCode(onlyExplicitlyIncluded = true)`，只让业务键参与比较：
+`Actor(name+born)`、`City(name+state)`、`Movie(title+released)`。
+
+第二条是"方向写反但读回正常"：`INCOMING` 只影响存边方向，`findByName` 把演员读出来时关系照样挂在对象上，
+所以原来的 IT 断言"能读回城市"是绿的。要抓它只能用 Cypher 断真实边的两端——这也是新 IT 的做法。
+
+第三条属于同族：单值派生查询遇上多行结果直接抛异常，调用方拿不到任何数据。演员重名是常态，
+`findAllByName` 返回 `List`；`CityRepository` 的 `findOneByNameAndState` 同名同理改成 `findAllByNameAndState`。
+
+顺手改的还有两处：`Actor.actors`（装的是 `Set<Movie>`）改名 `movies`、`addActor` 改名 `addMovie`；
+三个关系字段从 `public` 收回 `private`（`@Data` 已有 getter/setter），`City` 的 `protected` 无参构造统一成 `public`。
+
+**改动**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `asura-neo4j/entity/Actor.java` | `@EqualsAndHashCode(onlyExplicitlyIncluded = true)` + `name/born`；`LIVED_IN` 改 `OUTGOING`；`actors`→`movies`、`addActor`→`addMovie`；三个集合字段改 `private` | 修 `HashSet` 丢元素与关系方向；字段名装的是 `Movie` 却叫 `actors`，读代码必误解 |
+| `asura-neo4j/entity/City.java`、`Movie.java` | 同样只让业务键参与相等；`City` 无参构造 `protected`→`public` | 同一条 `hashCode` 陷阱；两个叶子节点构造器可见性统一 |
+| `asura-neo4j/repository/ActorRepository.java` | `findByName` → `List<Actor> findAllByName` | 重名不是异常场景，返回单值会让整次查询抛异常 |
+| `asura-neo4j/repository/CityRepository.java` | `findOneByNameAndState` → `List<City> findAllByNameAndState` | 同上 |
+| `ActorTest` / `ActorRelationshipsTest` / `MovieAndCityTest` | 相等语义改为「只看业务键」；新增 `id` 回填后 `hashCode` 不变且集合仍 `contains`、`addDirector` 追加、三个关系字段必须是 `OUTGOING`（反射读注解） | 原来那条「关系集合参与相等」的测试把 bug 当契约钉住了，必须反过来钉 |
+| `Neo4jRepositoryIT` | 6 → 9 条：`LIVED_IN` 用 Cypher 断方向（正向 1、反向 0）、同名演员两条都返回、删演员只删关系不删城市/电影节点 | 方向与重名这两类缺陷在 Java 侧读回是看不出来的 |
+
+**结果**：单测 30/30 绿（原 26 条）；行覆盖 54/56 = 96.43%、分支 10/10、类 7/7，只剩 `AsuraNeo4jApplication`
+的 `main` 两行（长驻入口不测）。IT 9/9 绿（首次 77.6 秒，之后约 35 秒）。真机 `java -jar` 起 8193 端口，
+`/actuator/health` 返回 200 `UP`，启动 7.6 秒。探针容器与测试容器都已删除，复查 `label=org.testcontainers=true` 为 0。
+
 ### 4.6.138 asura-consul：注册中心挂了以后，「聚合健康」是挂住 60 秒，不是变红
 
 1.5.0 发完收口覆盖率之后回头看这个模块：9 条单测 + 5 条 IT，配置来源、热刷新、服务注册、passing 过滤都有断言，

@@ -1956,17 +1956,21 @@
   并在 `finally` 里清掉 ZSet 成员（容器是 JVM 级单例，脏成员会让同类用例连带失败）；
   ⑭接口从 `Flux` 改 `Mono<List>` 后，客户端断言要换 `ParameterizedTypeReference<List<String>>`，
   `bodyToFlux(String.class)` 会把整个数组当成一个字符串元素。
-- `asura-neo4j`：已整改完成，26 条纯单元（行覆盖 96.43%，只剩 `main` 两行）+ 6 条集成
+- `asura-neo4j`：已整改完成，30 条纯单元（行覆盖 54/56 = 96.43%、分支 10/10，只剩 `main` 两行）+ 9 条集成
   （`neo4j:5.26`），可作为"图数据库实体 + 容器基类"的参考样例。
   关键点：①`@EnableNeo4jRepositories` 的包名写错不会报错，只表现为 `No qualifying bean`，
   而上下文照样能起（SDN 连接懒加载），极易误判成依赖缺失；②测试必须 `@BeforeEach` 清库 + 自造数据，
   原脚本靠执行顺序和库里已有 id（`findById(25L)`）才跑得通；③继承 `asura-test` 的
   `AbstractNeo4jIntegrationTest` 即可，容器是 JVM 级单例，无需在每个类里 `@Container`；
-  ④`@Data` 把关系集合编进了 `equals/hashCode`——同一节点"关系加载前"与"加载后"不相等，
-  所以断言相等性时要连关系字段一起看，这条最容易在改 `equals` 时被悄悄改坏；
-  ⑤无参构造器（含 `City` 的 `protected City()`）删不掉：SDN 读节点走"无参构造 + setter"，
-  删了单测照样绿、只有容器测试会报实例化失败；⑥`Node1:22-23`/`Node2:22-23` 这种空构造器
-  不写 `new Node1()` 就永远是 0 覆盖，别误当成"不可测代码"。
+  ④`@Data` 会把 `id` 编进 `hashCode`，而 `@GeneratedValue` 在 `save` 时回填 `id`——
+  实测 `save` 之后 `cities.contains(city)` 直接变 `false`，`HashSet` 里的元素"失踪"；
+  修法是 `@EqualsAndHashCode(onlyExplicitlyIncluded = true)` 只让业务键参与比较；
+  ⑤`@Relationship` 的 `INCOMING` 方向写反会静默落库成反向边（`(city)-[:LIVED_IN]->(actor)`），
+  IT 里必须用 Cypher 断言真实方向，不能只断言"读回有值"；
+  ⑥派生查询返回单值 + 重名 = 抛 `IncorrectResultSizeDataAccessException`（不是返回第一条），
+  按名字查一律返回 `List`；
+  ⑦无参构造器删不掉：SDN 读节点走"无参构造 + setter"，删了单测照样绿、只有容器测试会报实例化失败；
+  ⑧`Node1:22-23`/`Node2:22-23` 这种空构造器不写 `new Node1()` 就永远是 0 覆盖，别误当成"不可测代码"。
 - **已修的负载敏感 flaky**：`asura-code-executor` 的 `JavaSourceRunnerTest.killOnTimeout` 曾
   在整仓并行构建时偶发失败，报"编译超时（2 秒）"而用例断言的是"执行超时"。根因是
   `properties.timeout()` 同时被当作**编译超时**和**执行超时**：用例传 2 秒，机器满载时 `javac`

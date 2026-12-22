@@ -43,16 +43,35 @@ class ActorTest {
     }
 
     @Test
-    @DisplayName("同名字同生日的两个演员相等；关系集合不同就不相等")
-    void equalityIncludesRelationships() {
+    @DisplayName("相等只看 name + born：关系集合与 id 都不参与")
+    void equalityUsesBusinessKeyOnly() {
         Actor left = new Actor("章子怡", "1979");
         Actor right = new Actor("章子怡", "1979");
 
         assertThat(left).isEqualTo(right).hasSameHashCodeAs(right);
 
+        right.setId(42L);
         right.addCity(new City("上海", "1"));
 
-        assertThat(left).as("关系集合参与相等，这是 @Data 把 public 字段算进去的结果").isNotEqualTo(right);
+        assertThat(left).as("id 和关系集合都不参与相等，否则读回来的同一演员会判不相等")
+                .isEqualTo(right)
+                .hasSameHashCodeAs(right);
+        assertThat(left).isNotEqualTo(new Actor("章子怡", "1980")).isNotEqualTo(new Actor("巩俐", "1979"));
+    }
+
+    @Test
+    @DisplayName("id 回填后 hashCode 不变：否则 HashSet 里的元素会「失踪」")
+    void hashCodeSurvivesIdAssignment() {
+        City shanghai = new City("上海", "1");
+        Actor actor = new Actor("章子怡", "1979");
+        actor.addCity(shanghai);
+
+        assertThat(actor.getCities()).contains(shanghai);
+
+        shanghai.setId(7L);
+
+        assertThat(shanghai).hasSameHashCodeAs(new City("上海", "1"));
+        assertThat(actor.getCities()).as("保存时 id 被回填，集合仍应找得到同一个城市").contains(shanghai);
     }
 
     @Test
@@ -71,7 +90,7 @@ class ActorTest {
         actor.addCity(shanghai);
 
         assertThat(actor.getCities()).containsExactly(shanghai);
-        assertThat(actor.getActors()).as("加城市不应顺带初始化电影集合").isNull();
+        assertThat(actor.getMovies()).as("加城市不应顺带初始化电影集合").isNull();
     }
 
     @Test

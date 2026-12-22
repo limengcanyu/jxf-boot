@@ -11,14 +11,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.neo4j.core.Neo4jClient;
 
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -55,6 +56,9 @@ class Neo4jRepositoryIT extends AbstractNeo4jIntegrationTest {
     @Autowired
     private Node3Repository node3Repository;
 
+    @Autowired
+    private Neo4jClient neo4jClient;
+
     @BeforeEach
     void cleanGraph() {
         // 每个用例都从空图开始，避免用例之间通过共享库产生顺序依赖
@@ -78,10 +82,11 @@ class Neo4jRepositoryIT extends AbstractNeo4jIntegrationTest {
         City shanghai = cityRepository.save(new City("shanghai", "1"));
         cityRepository.save(new City("hangzhou", "5"));
 
-        City found = cityRepository.findOneByNameAndState("shanghai", "1");
-        assertNotNull(found, "按 name + state 应当能查到");
-        assertEquals(shanghai.getId(), found.getId());
-        assertNull(cityRepository.findOneByNameAndState("shanghai", "9"), "state 不匹配时应当查不到");
+        List<City> found = cityRepository.findAllByNameAndState("shanghai", "1");
+        assertEquals(1, found.size(), "按 name + state 应当只查到一条");
+        assertEquals(shanghai.getId(), found.getFirst().getId());
+        assertTrue(cityRepository.findAllByNameAndState("shanghai", "9").isEmpty(),
+                "state 不匹配时应当查不到");
     }
 
     @Test
@@ -90,14 +95,14 @@ class Neo4jRepositoryIT extends AbstractNeo4jIntegrationTest {
         City shanghai = new City("上海", "1");
         Actor zhang = new Actor("章子怡", "1979");
         zhang.addCity(shanghai);
-        zhang.addActor(movie);
+        zhang.addMovie(movie);
         actorRepository.save(zhang);
 
         Movie foundMovie = movieRepository.findByTitle("罗曼蒂克消亡史");
         assertNotNull(foundMovie, "被 ACTED_IN 关系引用的电影应当一并落库");
         assertEquals("2016", foundMovie.getReleased());
 
-        Actor foundActor = actorRepository.findByName("章子怡");
+        Actor foundActor = actorRepository.findAllByName("章子怡").getFirst();
         assertNotNull(foundActor);
         assertTrue(hasCity(foundActor, "上海"), "LIVED_IN（INCOMING 方向）关系应当能被读回");
         assertTrue(hasMovie(foundActor, "罗曼蒂克消亡史"), "ACTED_IN（OUTGOING 方向）关系应当能被读回");
@@ -148,6 +153,50 @@ class Neo4jRepositoryIT extends AbstractNeo4jIntegrationTest {
         assertEquals(0, cityRepository.count(), "deleteAll 之后应当一个节点都不剩");
     }
 
+    @Test
+    void actorRelationshipPointsFromActorToCityAndMovie() {
+        Actor actor = new Actor("章子怡", "1979");
+        actor.addCity(new City("上海", "1"));
+        actor.addMovie(new Movie("罗曼蒂克消亡史", "2016"));
+        actorRepository.save(actor);
+
+        assertEquals(1, count("MATCH (:Actor)-[:LIVED_IN]->(:City) RETURN count(*)"),
+                "LIVED_IN 必须从演员指向城市");
+        assertEquals(0, count("MATCH (:City)-[:LIVED_IN]->(:Actor) RETURN count(*)"),
+                "反向不应存在：INCOMING 会把关系存成 (city)-[:LIVED_IN]->(actor)");
+        assertEquals(1, count("MATCH (:Actor)-[:ACTED_IN]->(:Movie) RETURN count(*)"));
+    }
+
+    @Test
+    void sameNameActorsAreBothReturned() {
+        actorRepository.save(new Actor("章子怡", "1979"));
+        actorRepository.save(new Actor("章子怡", "1990"));
+
+        List<Actor> actors = actorRepository.findAllByName("章子怡");
+        assertEquals(2, actors.size(), "重名演员是两个节点，不能因为查询返回单值就抛异常");
+        assertEquals(Set.of("1979", "1990"),
+                actors.stream().map(Actor::getBorn).collect(Collectors.toSet()));
+    }
+
+    @Test
+    void deletingActorRemovesOnlyRelationsNotTargetNodes() {
+        Actor actor = new Actor("章子怡", "1979");
+        actor.addCity(new City("上海", "1"));
+        actor.addMovie(new Movie("罗曼蒂克消亡史", "2016"));
+        actorRepository.save(actor);
+
+        actorRepository.deleteAll();
+
+        assertEquals(0, count("MATCH (a:Actor) RETURN count(a)"), "演员节点被删除");
+        assertEquals(0, count("MATCH ()-[r:LIVED_IN]->() RETURN count(r)"), "关系随节点一起删除");
+        assertEquals(1, count("MATCH (c:City) RETURN count(c)"), "城市是被引用的主数据，不应被级联删除");
+        assertEquals(1, count("MATCH (m:Movie) RETURN count(m)"), "电影同理");
+    }
+
+    private long count(String cypher) {
+        return neo4jClient.query(cypher).fetchAs(Long.class).one().orElseThrow();
+    }
+
     private boolean hasCity(Actor actor, String cityName) {
         return actor.getCities() != null && actor.getCities().stream()
                 .map(City::getName)
@@ -155,7 +204,7 @@ class Neo4jRepositoryIT extends AbstractNeo4jIntegrationTest {
     }
 
     private boolean hasMovie(Actor actor, String title) {
-        return actor.getActors() != null && actor.getActors().stream()
+        return actor.getMovies() != null && actor.getMovies().stream()
                 .map(Movie::getTitle)
                 .anyMatch(title::equals);
     }
