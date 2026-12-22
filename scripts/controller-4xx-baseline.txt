@@ -1,5 +1,4 @@
 # 已知控制器里还在自己拼 4xx/5xx 响应的模块（存量清单，棘轮：修好一个删一行，只减不增）。
 # 判定逻辑与理由见 scripts/check-controller-4xx.sh 顶部注释。
 # 由 scripts/check-controller-4xx.sh --strict 校验；清单外的新缺口会让严格模式失败。
-asura-redis-jedis
 asura-temporal

@@ -117,6 +117,58 @@ class HttpErrorShapeIT extends AbstractRedisIntegrationTest {
         assertEquals(200, res.statusCode(), res.body());
     }
 
+    @Test
+    @DisplayName("自增的 ttlSeconds 为 0 或负数：400 拦在 Lua 之前，不能 200 后 key 当场被删")
+    void counterNonPositiveTtlIsRejected() {
+        for (String ttl : new String[]{"0", "-5"}) {
+            HttpResponse<String> res = send("GET", "/redis/counter/probe?ttlSeconds=" + ttl, null, null);
+
+            assertEquals(400, res.statusCode(), "ttl=" + ttl + " body=" + res.body());
+            assertTrue(res.body().contains("ttl 必须是正数，收到 " + ttl), res.body());
+        }
+    }
+
+    @Test
+    @DisplayName("自增的 ttlSeconds 超出 Redis 上限：400，不是 invalid expire time 的 500")
+    void counterHugeTtlIsRejected() {
+        HttpResponse<String> res = send("GET", "/redis/counter/probe?ttlSeconds=9999999999999999", null, null);
+
+        assertEquals(400, res.statusCode(), res.body());
+        assertTrue(res.body().contains("Redis 上限"), res.body());
+        assertFalse(res.body().contains("invalid expire time"), res.body());
+    }
+
+    @Test
+    @DisplayName("限流阈值为 0 或负数：400，不能把这个 name 恒 429 封死")
+    void limitNonPositiveLimitIsRejected() {
+        for (String limit : new String[]{"0", "-3"}) {
+            HttpResponse<String> res = send("GET", "/redis/limit/probe?limit=" + limit, null, null);
+
+            assertEquals(400, res.statusCode(), "limit=" + limit + " body=" + res.body());
+            assertTrue(res.body().contains("limit 必须是正整数，收到 " + limit), res.body());
+        }
+    }
+
+    @Test
+    @DisplayName("缓存值为 null：400，不能 200 写进去却永远读不到")
+    void nullCacheValueIsRejected() {
+        HttpResponse<String> res = send("POST", "/redis/cache/nullable",
+                "{\"value\":null,\"ttlSeconds\":30}", "application/json");
+
+        assertEquals(400, res.statusCode(), res.body());
+        assertTrue(res.body().contains("缓存值不能为 null"), res.body());
+    }
+
+    @Test
+    @DisplayName("缓存未命中：404 带 ProblemDetail 信封，不是零字节 body")
+    void cacheMissCarriesProblemDetail() {
+        HttpResponse<String> res = send("GET", "/redis/cache/never-written", null, null);
+
+        assertEquals(404, res.statusCode(), res.body());
+        assertTrue(res.body().contains("缓存未命中：never-written"), res.body());
+        assertTrue(res.body().contains("\"status\":404"), res.body());
+    }
+
     private HttpResponse<String> send(String method, String path, String body, String contentType) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path));
         if (contentType != null) {

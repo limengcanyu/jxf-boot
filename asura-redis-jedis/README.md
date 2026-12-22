@@ -36,6 +36,16 @@ java -jar asura-redis-jedis/target/asura-redis-jedis-1.6.0-SNAPSHOT.jar
 | `GET` | `/redis/cache/{key}` | 读缓存，未命中 404 |
 | `DELETE` | `/redis/cache/{key}` | 删缓存 |
 
+三个入口都有下界校验，全部回 400 + `ProblemDetail`，理由见第 8 节：
+
+| 参数 | 合法范围 | 越界时 |
+| --- | --- | --- |
+| `counter?ttlSeconds=` | `1 .. 9223372036854775`（Redis `EXPIRE` 上限） | `ttl 必须是正数，收到 0` / `ttl 太大，收到 … 秒，Redis 上限 …` |
+| `limit?limit=` | `>= 1` | `limit 必须是正整数，收到 0：0 或负数会让该 name 恒被拒绝` |
+| `cache` 的 `value` | 非 null | `缓存值不能为 null：写进去的 JSON 是 null，读回来一律当未命中` |
+
+未命中不再是零字节 404，而是 `{"detail":"缓存未命中：xxx","status":404,"title":"缓存未命中","key":"xxx"}`。
+
 ## 4. 类与 key 的约定
 
 | 类 | 职责 |
@@ -107,19 +117,19 @@ Redis 里只要能写数据，就能触发 `new` 链。这里用 `BasicPolymorph
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-redis-jedis -am test                  # 47 条纯单元，行覆盖 100%
-mvn -B -pl asura-redis-jedis -am verify -Pintegration  # 16 条集成（RedisDemoIT 9 + HttpErrorShapeIT 7）
+mvn -B -pl asura-redis-jedis -am test                  # 53 条纯单元，行 155/155、分支 38/38 全 100%
+mvn -B -pl asura-redis-jedis -am verify -Pintegration  # 21 条集成（RedisDemoIT 9 + HttpErrorShapeIT 12）
 ```
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
 | `CounterKeyTest` | 4 | 纯单元 | key 前缀、计数器与限流 key 不冲突、缓存前缀独立、两个前缀互不包含 |
-| `CounterServiceTest` | 9 | 纯单元 | KEYS/ARGV 顺序与单位、脚本返回类型是 `Long`、null 返回值兜底（自增→0、限流→拒绝）、TTL 的 -1/-2 归零 |
-| `CacheServiceTest` | 5 | 纯单元 | key 自动带前缀、`set` 带 TTL、命中/未命中、`delete` 返回 false/null 都当 false |
-| `RedisControllerTest` | 11 | 纯单元（standalone MockMvc） | 各接口状态码与字段名、限流 429 不退化成 200、缓存未命中 404、缺 `ttlSeconds` 返回 400 |
-| `ApiExceptionHandlerTest` | 13 | 纯单元 | 浮点值点名到字段（含两段引用链取最后一段、无引用链、null message 三种）、非法参数、类型不匹配、缺参、404/405/415、兜底 500 |
+| `CounterServiceTest` | 13 | 纯单元 | KEYS/ARGV 顺序与单位、脚本返回类型是 `Long`、null 返回值兜底（自增→0、限流→拒绝）、TTL 的 -1/-2 归零、**TTL 为 null/0/负数/超 Redis 上限都在调脚本前拒掉、`limit < 1` 直接拒** |
+| `CacheServiceTest` | 6 | 纯单元 | key 自动带前缀、`set` 带 TTL、命中/未命中、`delete` 返回 false/null 都当 false、**写 null 值直接拒** |
+| `RedisControllerTest` | 11 | 纯单元（standalone MockMvc） | 各接口状态码与字段名、限流 429 不退化成 200、**缓存未命中 404 带 `title/detail/key`**、缺 `ttlSeconds` 返回 400、**自增 TTL 为 0/-5 返回 400** |
+| `ApiExceptionHandlerTest` | 14 | 纯单元 | 浮点值点名到字段（含两段引用链取最后一段、无引用链、null message 三种）、非法参数、类型不匹配、缺参、404/405/415、兜底 500、**缓存未命中 404 带 key** |
 | `RedisConfigTest` | 4 | 纯单元 | key/hashKey 用字符串、value/hashValue/default 三处都是 JSON、写进 Redis 是带 `@class` 的 JSON 且能读回原类型 |
-| `HttpErrorShapeIT` | 7 | 集成（真端口 + 真 Redis） | `ttlSeconds:1.9` 回 400 且点名 `ttlSeconds`、body 不含 `trace` 与 `tools.jackson`、`0` 与 `-5` 都是 400 且不把 Redis 的 `invalid expire time` 漏出去、`?limit=abc` 400、未知路径 404 中文、PUT 405、`text/plain` 415、合法请求仍 200 |
+| `HttpErrorShapeIT` | 12 | 集成（真端口 + 真 Redis） | `ttlSeconds:1.9` 回 400 且点名 `ttlSeconds`、body 不含 `trace` 与 `tools.jackson`、`0` 与 `-5` 都是 400 且不把 Redis 的 `invalid expire time` 漏出去、`?limit=abc` 400、未知路径 404 中文、PUT 405、`text/plain` 415、合法请求仍 200、**自增 TTL 0/-5 与超上限都是 400、`limit=0/-3` 400、`value:null` 400、缓存未命中 404 带信封** |
 | `RedisDemoIT` | 9 | 集成 | 自增从 1 开始、TTL 只在首次设置、限流前 3 放行第 4 拒、key 带前缀、reset 后重来、对象缓存类型不丢、缓存 TTL、删除后读不到、两个模板序列化差异 |
 
 集成测试继承 `asura-test` 的 `AbstractRedisIntegrationTest`（`redis:7-alpine`，JVM 级单例，
@@ -148,3 +158,19 @@ Docker 不可用时跳过）。
 - **`keys()` 在生产环境是 `O(N)` 阻塞命令。** 测试里用它清场没问题，业务代码里用 `SCAN`。
 - **`getExpire` 对不存在的 key 返回负数**（-2），这里统一折成 `Duration.ZERO`，
   否则接口会把 `-2` 当成"还剩 -2 秒"返回给前端。
+- **`EXPIRE key 0` 不是错误，是"立刻删掉这个 key"。** 自增接口的 `ttlSeconds` 原来没有校验，
+  `?ttlSeconds=0` 与 `-5` 都是 200 + `value=1` + `ttlSeconds=0`：Lua 里 `INCR` 刚写进去，`EXPIRE 0`
+  当场把 key 删了，下一次调用又从 1 开始——计数器彻底失效，而客户端看到的每一次都是"自增成功"。
+  这也说明"校验要落在所有入口"：`/cache` 的 `ttlSeconds <= 0` 早就挡了，`/counter` 这个入口漏了一轮。
+- **TTL 太大同样不是 400，而是 500。** Redis 在 `EXPIRE` 里把秒换算成毫秒再判上限，
+  `?ttlSeconds=9999999999999999` 溢出后回 `ERR invalid expire time`，兜底处理器把它翻成
+  "服务器处理请求时出错"——调用方会当线上故障去告警。上限按 Redis 的算法取 `Long.MAX_VALUE / 1000` 秒。
+- **`limit=0` 不是"不限流"，是"永远拒绝"。** 固定窗口里第 1 次就 `current > 0`，接口恒回 429，
+  body 还很正常地写着 `allowed:false, limit:0`。要停用一个接口应该是配置层的事，不该由调用方用 0 表达。
+- **`{"value":null}` 会写成功，但永远读不到。** 存进去的是字面量 `null`，`get` 反序列化成 `null`，
+  `Optional.ofNullable` 判成未命中 → 写 200、读 404。`keys` 里能看到这个 key，所以排查时很容易
+  以为是"读了别的 key"。控制器/Service 两层都不该放过 null 值。
+- **`ResponseEntity.notFound().build()` 的 404 是零字节。** 状态码对、body 空、没有 `Content-Type`，
+  前端按信封解析拿到空串，只能自己编文案；`Accept: application/xml` 时同样是空的。
+  这条是 `scripts/check-controller-4xx.sh` 明确盯着的形状，改成抛 `CacheMissException` 交给 advice 之后，
+  模块从 baseline 里移除。

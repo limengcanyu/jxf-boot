@@ -6486,6 +6486,64 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.155 asura-redis-jedis：`?ttlSeconds=0` 的计数器永远从 1 开始，写 null 的缓存永远读不到
+
+4.6.134 给这个模块补过错误出口（默认错误页带堆栈、`-5` 打到 Redis 变 500、`0` 被当"不过期"）。
+那一轮只检查了 `/cache` 这条路上的 `ttlSeconds`，`/counter` 用的是同一个参数名却是另一个入口，漏了。
+这轮从"同一参数在不同入口是否都校验"重新过一遍，一共摸出四处，都是状态码 200 但语义错。
+
+**问题一：`GET /redis/counter/{name}?ttlSeconds=0` 返回 200，计数却永远停在 1**
+
+Lua 脚本是 `INCR` 之后 `if current == 1 then EXPIRE key ARGV[1] end`。`EXPIRE key 0` 在 Redis 里**不是错误**，
+是"立刻过期"——key 当场被删。于是响应 `{"name":"p1","value":1,"ttlSeconds":0}` 全部正常，
+下一次调用又是 1。`-5` 同理。这是计数器最糟的失效方式：调用方看到"成功"，业务侧永远到不了阈值。
+
+修在 `CounterService.requireTtl`：`null`、`0`、负数直接 `IllegalArgumentException` → 400。
+
+**问题二：`?ttlSeconds=9999999999999999` 是 500「服务器处理请求时出错」**
+
+Redis 在 `EXPIRE` 内部把秒换成毫秒再判上限，超出后回 `ERR invalid expire time`。这个错被兜底处理器
+翻译成"服务器内部错误"——调用方会当成线上故障去告警，实际只是传了个荒谬的 TTL。
+上限按 Redis 自己的算法取 `Long.MAX_VALUE / 1000`（9223372036854775 秒），越界同样 400 并给出上限值。
+
+**问题三：`?limit=0` 不是"不限流"，是这个 name 被永久封死**
+
+固定窗口脚本里 `current > tonumber(ARGV[1])` 在 `limit=0` 时第 1 次就成立，接口恒回 429，
+body 还很"正常"地写着 `{"allowed":false,"limit":0}`，看起来像限流在起作用。负数也一样。
+`requireLimit` 把 `< 1` 拒成 400：要停一个接口应该走配置，不该让调用方用 0 表达。
+
+**问题四：`POST /redis/cache/{key} {"value":null}` 写成功，读永远 404**
+
+`RedisTemplate` 把 `null` 序列化成字面量 `null`，`get` 反序列化回 `null`，`Optional.ofNullable` 判成未命中。
+`keys` 里能看见 `asura:cache:k2`，但 `GET` 一律 404——排查时会怀疑读到了别的 key、怀疑序列化器，
+就是想不到"这个 key 里装的是 null"。`CacheService.put` 直接拒。
+
+**顺手修的：未命中 404 是零字节**
+
+`ResponseEntity.notFound().build()`：状态码对、`Content-Length: 0`、没有 `Content-Type`，
+`Accept: application/xml` 时也一样。前端按 ProblemDetail 解析拿到空串，只能自己编文案。
+改成抛 `exception/CacheMissException`（新建，按结构校验必须在 `exception` 包），
+`ApiExceptionHandler` 加一个 404 出口，body 是 `{"detail":"缓存未命中：xxx","status":404,"title":"缓存未命中","key":"xxx"}`。
+模块同时从 `scripts/controller-4xx-baseline.txt` 里移除——棘轮只减不增。
+
+**踩到的坑**
+
+- **同名的参数在不同入口要各查一遍。** `ttlSeconds` 在 `/cache` 有校验、在 `/counter` 没有，
+  是因为两处校验写在不同层（一个在控制器、一个本该在 service）。现在统一收到 service，
+  控制器只管绑定参数——这样新加调用路径时校验自动跟着走。
+- **`EXPIRE` 的非法值不抛错。** 0 和负数被解释成"立即过期"，只有溢出（秒→毫秒）才报
+  `invalid expire time`。所以"打过 Redis 没报错"不能证明参数合法。
+- **`limit=0` 的坏味道在响应上很隐蔽**：`allowed:false` + 正确的 `limit` 字段，和"刚好超限"完全一样。
+  只有从业务语义上判"0 次配额没有意义"才能发现。
+- **jacoco 会把 `ttl == null ? "null" : ttl.toSeconds()` 算成漏分支**：三元里的 null 分支永远走不到
+  （调用方传的都是非 null），覆盖率停在 153/155。拆成 `if (ttl == null)` 单独一条 + 补一条 `increment(name, null)`
+  用例，才能回到 155/155。
+
+**结果**：单元 47 → 53（`CounterServiceTest` 9 → 13、`CacheServiceTest` 5 → 6、`ApiExceptionHandlerTest` 13 → 14、
+`RedisControllerTest` 的 0-TTL 用例从"断言 200"改成"断言 400"），覆盖 155/155 行、38/38 分支、47/47 方法、8/8 类全 100%；
+IT 16 → 21（`HttpErrorShapeIT` 7 → 12）。真机复验：五种非法输入全部 400 并带中文文案，
+未命中 404 带信封（`Accept: application/xml` 也是 `application/problem+json`），正常自增与缓存读写仍 200。
+
 ### 4.6.154 asura-webflux：采样循环死了探针还是 UP，`max` 被截断客户端看不出来
 
 这个模块前五轮把错误信封、SSE 响应头、背压、超时降级都修过，单测 98 条、行 276/276 全 100%，真机行为也挑不出错：

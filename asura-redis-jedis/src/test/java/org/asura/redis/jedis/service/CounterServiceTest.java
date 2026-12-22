@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -151,4 +152,57 @@ class CounterServiceTest {
 
         verify(template).delete(eq("asura:counter:login"));
     }
+    @Test
+    @DisplayName("自增：TTL 为 0 或负数直接拒，不能交给 Redis 的 EXPIRE——它会把刚写的 key 当场删掉")
+    void incrementRejectsNonPositiveTtl() {
+        // 实测 `?ttlSeconds=0` 与 `-5` 都是 200 + value=1 + ttlSeconds=0：INCR 写进去，
+        // Lua 里的 EXPIRE 0 立刻删掉，下一次又回到 1——计数器失效而客户端看不出来
+        assertThatThrownBy(() -> service.increment("hits", Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("ttl 必须是正数");
+        assertThatThrownBy(() -> service.increment("hits", Duration.ofSeconds(-5)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("收到 -5");
+        assertThatThrownBy(() -> service.increment("hits", null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不能为 null");
+
+        verify(template, org.mockito.Mockito.never())
+                .execute(any(RedisScript.class), anyList(), any());
+    }
+
+    @Test
+    @DisplayName("自增：TTL 超过 Redis 上限直接拒，不再被服务端翻成 invalid expire time 的 500")
+    void incrementRejectsTtlBeyondRedisLimit() {
+        // Redis 把秒换成毫秒再判上限，9999999999999999 秒溢出 → ERR invalid expire time → 500
+        assertThatThrownBy(() -> service.increment("hits", Duration.ofSeconds(9_999_999_999_999_999L)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Redis 上限");
+
+        verify(template, org.mockito.Mockito.never())
+                .execute(any(RedisScript.class), anyList(), any());
+    }
+
+    @Test
+    @DisplayName("限流：limit 为 0 或负数直接拒，否则这个 name 会被恒 429 封死")
+    void tryAcquireRejectsNonPositiveLimit() {
+        assertThatThrownBy(() -> service.tryAcquire("api", 0, Duration.ofSeconds(10)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("limit 必须是正整数");
+        assertThatThrownBy(() -> service.tryAcquire("api", -3, Duration.ofSeconds(10)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("收到 -3");
+
+        verify(template, org.mockito.Mockito.never())
+                .execute(any(RedisScript.class), anyList(), any(), any());
+    }
+
+    @Test
+    @DisplayName("限流：窗口为 0 也要拒，理由和自增的 TTL 一样——EXPIRE 0 会删掉计数 key")
+    void tryAcquireRejectsNonPositiveWindow() {
+        assertThatThrownBy(() -> service.tryAcquire("api", 3, Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("ttl 必须是正数");
+    }
+
 }

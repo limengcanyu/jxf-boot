@@ -33,6 +33,11 @@ public class CacheService {
      * @param ttl      过期时间
      */
     public void put(String key, Object value, Duration ttl) {
+        // value=null 不会报错：写进去的是字面量 "null"，读回来 Jackson 反序列化成 null，
+        // Optional.ofNullable 再判成未命中——写成功 200、读永远 404，调用方以为缓存住了
+        if (value == null) {
+            throw new IllegalArgumentException("缓存值不能为 null：写进去的 JSON 是 null，读回来一律当未命中");
+        }
         redisTemplate.opsForValue().set(key(key), value, ttl);
     }
 

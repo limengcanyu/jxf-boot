@@ -1358,9 +1358,20 @@
   `removeRange(0, 0)`——只删最低的一条，越清理越少且不报错；`increment` 的 NaN/Infinity 让 Redis 回
   "resulting score is not a number"，同样不指向入参。⑦`RedisKeys` 与前缀规范化原本两处实现，慢慢分叉后
   "配置能启动、key 带空格"，现在属性类直接委托 `RedisKeys`。
-- `asura-redis-jedis`：已整改完成，47 条单元（`CacheServiceTest` 5 / `CounterServiceTest` 9 / `RedisControllerTest` 11 /
-  `RedisConfigTest` 4 / `CounterKeyTest` 4 / `ApiExceptionHandlerTest` 13 / 启动类，行 136/136、分支 30/30 全 100%）
-  + `RedisDemoIT` 9 条 + `HttpErrorShapeIT` 7 条（`redis:7-alpine`）。
+- `asura-redis-jedis`：已整改完成（本轮 4.6.155 收的是"下界校验漏了入口"与"404 零字节"），
+  53 条单元（`CacheServiceTest` 6 / `CounterServiceTest` 13 / `RedisControllerTest` 11 /
+  `RedisConfigTest` 4 / `CounterKeyTest` 4 / `ApiExceptionHandlerTest` 14 / 启动类，行 155/155、分支 38/38 全 100%）
+  + `RedisDemoIT` 9 条 + `HttpErrorShapeIT` 12 条（`redis:7-alpine`）。
+  **校验要落在所有入口，不能只落在记得的那个**：`/cache` 的 `ttlSeconds <= 0` 早就挡了，
+  `/counter` 的同一个参数漏了一轮，结果 `?ttlSeconds=0` 是 200 + `value=1`——Lua 里 `INCR` 刚写、
+  `EXPIRE 0` 当场删 key，计数永远从 1 开始，客户端每次看到的都是"自增成功"。
+  **Redis 的上界也会变成 500**：`EXPIRE` 内部按毫秒判上限，超了回 `ERR invalid expire time`，
+  兜底处理器把它翻成"服务器内部错误"；按 `Long.MAX_VALUE / 1000` 在校验层拦掉。
+  **`limit=0` 不是"不限流"而是"永远拒绝"**：固定窗口内第 1 次就超限，接口恒 429。
+  **写进 Redis 的 `null` 等于没写**：`{"value":null}` 存成字面量 `null`，读回来 `Optional.ofNullable` 判成未命中，
+  写 200 / 读 404，`keys` 里还看得见这个 key——排查时最容易被误导的一种。
+  **`ResponseEntity.notFound().build()` 是零字节 404**（`check-controller-4xx.sh` 盯着这个形状）：
+  改成抛 `CacheMissException` 交给 advice，模块同时从 `controller-4xx-baseline.txt` 移除。
   4.6.134 补齐它缺失的错误出口：此前一条 `@ExceptionHandler` 都没有，`ttlSeconds:1.9` 走 Boot 默认错误页
   并把整条堆栈写进 `trace`、`-5` 打到 Redis 变 500、`0` 被当成"不过期"静默永久缓存。
   两个参考样例：①**Lua 与 TTL 必须跑真 Redis**——mock 能证明调用了 `execute`，证明不了脚本语法和过期时间；
