@@ -43,7 +43,7 @@ mvn -pl asura-jackson spring-boot:run
 
 # 3) 或者打包后直接跑，不依赖本地仓库状态
 mvn -pl asura-jackson -am clean package
-java -jar asura-jackson/target/asura-jackson-1.5.0.jar
+java -jar asura-jackson/target/asura-jackson-1.6.0-SNAPSHOT.jar
 ```
 
 `-am` 的意思是"把这个模块依赖的兄弟模块一起构建"。它**只能配 `install` / `package` 这类生命周期命令**：

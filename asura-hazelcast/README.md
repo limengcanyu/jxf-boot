@@ -22,7 +22,7 @@ Hazelcast 这类内存数据网格的价值全在"多进程共享同一份数据
 
 ```bash
 mvn -pl asura-hazelcast -am -DskipTests=true clean package
-java -jar asura-hazelcast/target/asura-hazelcast-1.5.0.jar
+java -jar asura-hazelcast/target/asura-hazelcast-1.6.0-SNAPSHOT.jar
 ```
 
 集群名 `asura-single`，成员数 1，用 `config/my-hazelcast.yaml`。这个入口只用来确认"接口通、自动配置通"。
@@ -32,7 +32,7 @@ java -jar asura-hazelcast/target/asura-hazelcast-1.5.0.jar
 一个 jar 里打包了 3 个启动类，`spring-boot-maven-plugin` 的 `repackage` 只认主类 `AsuraHazelcastApplication`。要跑 A1/A2 得用 Boot 的 `PropertiesLauncher` 指定 `loader.main`：
 
 ```bash
-JAR=asura-hazelcast/target/asura-hazelcast-1.5.0.jar
+JAR=asura-hazelcast/target/asura-hazelcast-1.6.0-SNAPSHOT.jar
 
 java -Dloader.main=org.asura.hazelcast.AsuraHazelcastApplicationA1 \
      -cp $JAR org.springframework.boot.loader.launch.PropertiesLauncher &

@@ -27,7 +27,7 @@
 
 ```bash
 mvn -pl asura-fastexcel -am clean package -DskipTests=true
-java -jar asura-fastexcel/target/asura-fastexcel-1.5.0.jar --server.port=8150
+java -jar asura-fastexcel/target/asura-fastexcel-1.6.0-SNAPSHOT.jar --server.port=8150
 curl -o /tmp/export.xlsx "http://localhost:8150/export/export-excel"
 ```
 
