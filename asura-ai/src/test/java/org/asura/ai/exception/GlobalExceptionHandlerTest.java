@@ -39,6 +39,57 @@ class GlobalExceptionHandlerTest {
     private void sample(String arg) {
     }
 
+
+
+    @Test
+    @DisplayName("两条都不是\u201c不能为空\u201d时保留先到的那条：不猜，也不丢")
+    void keepsFirstMessageWhenNeitherIsBlank() {
+        BeanPropertyBindingResult binding = new BeanPropertyBindingResult(new Object(), "req");
+        binding.addError(new FieldError("req", "email", "邮箱格式不正确"));
+        binding.addError(new FieldError("req", "email", "邮箱长度不能超过 255"));
+        MethodArgumentNotValidException e = new MethodArgumentNotValidException(null, binding);
+
+        Map<?, ?> details = (Map<?, ?>) handler.handleValidationException(e).getBody().get("details");
+
+        assertThat(details.get("email")).isEqualTo("邮箱格式不正确");
+    }
+    @Test
+    @DisplayName("顺序反过来也一样：先\u201c长度\u201d后\u201c不能为空\u201d，仍然留后者")
+    void prefersBlankMessageRegardlessOfOrder() {
+        BeanPropertyBindingResult binding = new BeanPropertyBindingResult(new Object(), "req");
+        binding.addError(new FieldError("req", "username", "用户名长度需在 3-100 之间"));
+        binding.addError(new FieldError("req", "username", "用户名不能为空"));
+        MethodArgumentNotValidException e = new MethodArgumentNotValidException(null, binding);
+
+        Map<?, ?> details = (Map<?, ?>) handler.handleValidationException(e).getBody().get("details");
+
+        assertThat(details.get("username")).isEqualTo("用户名不能为空");
+    }
+    @Test
+    @DisplayName("同一字段两条校验消息时留\u201c不能为空\u201d：文案与遍历顺序无关")
+    void prefersBlankMessageWhenFieldHasTwoViolations() {
+        BeanPropertyBindingResult binding = new BeanPropertyBindingResult(new Object(), "req");
+        binding.addError(new FieldError("req", "username", "用户名不能为空"));
+        binding.addError(new FieldError("req", "username", "用户名长度需在 3-100 之间"));
+        MethodArgumentNotValidException e = new MethodArgumentNotValidException(null, binding);
+
+        ResponseEntity<Map<String, Object>> res = handler.handleValidationException(e);
+
+        assertThat(res.getBody()).isNotNull();
+        Map<?, ?> details = (Map<?, ?>) res.getBody().get("details");
+        assertThat(details.get("username")).isEqualTo("用户名不能为空");
+    }
+
+    @Test
+    @DisplayName("唯一键冲突映射成 409：既不是 400（改格式没用），也不是 500（不是服务故障）")
+    void conflictExceptionBecomesConflict() {
+        ResponseEntity<Map<String, Object>> res =
+                handler.handleConflictException(new ConflictException("用户名已存在"));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(res.getBody()).containsEntry("error", "用户名已存在").containsEntry("status", 409);
+    }
+
     @Test
     @DisplayName("业务规则拒绝映射成 400，并把文案透出来")
     void businessExceptionBecomesBadRequest() {

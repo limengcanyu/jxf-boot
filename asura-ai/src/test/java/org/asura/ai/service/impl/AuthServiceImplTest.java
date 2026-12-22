@@ -2,12 +2,14 @@ package org.asura.ai.service.impl;
 
 import org.asura.ai.entity.Role;
 import org.asura.ai.entity.User;
+import org.asura.ai.exception.ConflictException;
 import org.asura.ai.mapper.UserMapper;
 import org.asura.ai.security.JwtTokenProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -294,6 +296,78 @@ class AuthServiceImplTest {
     private static void authenticateAs(String username) {
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(username, null));
+    }
+
+
+    @Test
+    @DisplayName("注册时用户名与邮箱先 trim 再查重：\"  alice  \" 撞的是 alice 那条")
+    void registerTrimsUsernameAndEmail() {
+        when(userMapper.selectByUsername("alice")).thenReturn(null);
+        when(userMapper.selectByEmail("alice@example.com")).thenReturn(null);
+
+        service.register(userWith("  alice  ", "pw123456", "  alice@example.com  "));
+
+        ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
+        verify(userMapper).insert(captor.capture());
+        assertThat(captor.getValue().getUsername()).isEqualTo("alice");
+        assertThat(captor.getValue().getEmail()).isEqualTo("alice@example.com");
+        verify(userMapper).selectByUsername("alice");
+        verify(userMapper).selectByEmail("alice@example.com");
+    }
+
+    @Test
+    @DisplayName("全空白的用户名被拦：原来 isEmpty() 放过了 \"   \"，库里多一个登录不进去的垃圾账号")
+    void registerRejectsWhitespaceOnlyUsername() {
+        assertThatThrownBy(() -> service.register(userWith("   ", "pw123456", "a@b.com")))
+                .hasMessageContaining("用户名不能为空");
+        verify(userMapper, never()).insert(any(User.class));
+    }
+
+    @Test
+    @DisplayName("用户名/邮箱超过列宽在入库前拒：原来 MySQL 抛 Data too long，对外是 500")
+    void registerRejectsOverlongFields() {
+        assertThatThrownBy(() -> service.register(userWith("z".repeat(101), "pw123456", "a@b.com")))
+                .hasMessageContaining("用户名长度不能超过 100");
+        assertThatThrownBy(() -> service.register(
+                userWith("alice", "pw123456", "a".repeat(250) + "@b.com")))
+                .hasMessageContaining("邮箱长度不能超过 255");
+        verify(userMapper, never()).insert(any(User.class));
+    }
+
+    @Test
+    @DisplayName("并发注册撞唯一索引：DuplicateKeyException 翻成 409，不是 500")
+    void registerTranslatesDuplicateKeyIntoConflict() {
+        when(userMapper.selectByUsername("alice")).thenReturn(null);
+        when(userMapper.selectByEmail("alice@example.com")).thenReturn(null);
+        when(userMapper.insert(any(User.class)))
+                .thenThrow(new DuplicateKeyException("Duplicate entry 'alice' for key 'users.uk_users_username'"));
+
+        assertThatThrownBy(() -> service.register(userWith("alice", "pw123456", "alice@example.com")))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("用户名或邮箱已被注册");
+    }
+
+    @Test
+    @DisplayName("重复的用户名/邮箱按 409 抛，而不是 400：请求合法，只是撞了已有资源")
+    void registerDuplicatesAreConflicts() {
+        when(userMapper.selectByUsername("rock")).thenReturn(existingUser());
+
+        assertThatThrownBy(() -> service.register(userWith("rock", "pw123456", "other@example.com")))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("用户名已存在");
+    }
+
+    @Test
+    @DisplayName("密码不 trim：前后带空格的密码原样参与哈希，登录时也得原样输入")
+    void registerKeepsPasswordSpaces() {
+        when(userMapper.selectByUsername("alice")).thenReturn(null);
+        when(userMapper.selectByEmail("alice@example.com")).thenReturn(null);
+
+        service.register(userWith("alice", " pw 123456 ", "alice@example.com"));
+
+        ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
+        verify(userMapper).insert(captor.capture());
+        assertThat(passwordEncoder.matches(" pw 123456 ", captor.getValue().getPassword())).isTrue();
     }
 
     private static User userWith(String username, String password, String email) {

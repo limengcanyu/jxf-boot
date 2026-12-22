@@ -70,10 +70,14 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleValidationException(MethodArgumentNotValidException e) {
         Map<String, String> errors = new HashMap<>();
 
+        // 同一个字段可能同时违反多条约束（"   " 既是空、又不满足 min=3），而 details 是
+        // Map<字段, 一句话>，只能留一条。原来 put 谁最后谁赢，文案随 Bean Validation 的遍历顺序漂移；
+        // 这里定一条规则：**"不能为空"优先**——空值是最贴近根因的解释，
+        // 告诉用户"至少 3 个字符"对他其实没用。
         e.getBindingResult().getAllErrors().forEach(error -> {
             String fieldName = ((FieldError) error).getField();
             String errorMessage = error.getDefaultMessage();
-            errors.put(fieldName, errorMessage);
+            errors.merge(fieldName, errorMessage, GlobalExceptionHandler::preferRootCause);
         });
 
         Map<String, Object> payload = new HashMap<>();
@@ -130,6 +134,18 @@ public class GlobalExceptionHandler {
         return body(HttpStatus.NOT_FOUND, Map.of("error", String.valueOf(e.getMessage())));
     }
 
+    /**
+     * 唯一键被占用（用户名/邮箱已存在）：409，不是 400 也不是 500。
+     *
+     * <p>400 会让客户端以为是输入格式错了、去改格式；500 会让它当服务故障重试。
+     * 409 才是"请求合法，但与已有资源冲突"的正确表达。
+     */
+    @ExceptionHandler(ConflictException.class)
+    public ResponseEntity<Map<String, Object>> handleConflictException(ConflictException e) {
+        logger.warn("资源冲突: {}", e.getMessage());
+        return body(HttpStatus.CONFLICT, Map.of("error", String.valueOf(e.getMessage())));
+    }
+
     /** 路径写错：404，不是服务故障。 */
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<Map<String, Object>> handleNotFound(NoResourceFoundException e) {
@@ -171,6 +187,14 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, Object>> handleException(Exception e) {
         logger.error("系统异常", e);
         return body(HttpStatus.INTERNAL_SERVER_ERROR, Map.of("error", "系统内部错误"));
+    }
+
+    /** 同一字段多条校验消息时挑一条：空值类优先，其余保留先到的那条。 */
+    private static String preferRootCause(String existing, String candidate) {
+        if (existing.contains("不能为空")) {
+            return existing;
+        }
+        return candidate.contains("不能为空") ? candidate : existing;
     }
 
     private ResponseEntity<Map<String, Object>> body(HttpStatus status, Map<String, Object> payload) {

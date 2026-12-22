@@ -266,14 +266,36 @@ NPE、数据库连不上（实测 `Communications link failure ... 127.0.0.1:331
 **判定标准：PATCH 语义的接口，"没传"必须是"不改"，不能是"置空"；实体的可写字段要和接口承诺一致，
 收下来不用等于说谎。**
 
+**⑳ 注册接口用实体当入参：id 能被客户端指定，`"   "` 能注册，超长直接 500。**
+⑧ 只堵了 `role`，入口仍然是 `@RequestBody User`，于是另外三层还在：
+
+```
+POST {"id":"forged-id","username":"alice","password":"pw123456","email":"a@b.com"}
+  → 200，users.id = "forged-id"          # @TableId(ASSIGN_UUID) 只在 id 为空时生成
+POST {"username":"   ","password":"pw","email":"a@b.com"}         → 200，username 是三个空格
+POST {"username":"alice","password":"pw","email":"not-an-email"}  → 200
+POST {"username":"<120 个 z>",...}       → 500「系统内部错误」    # Data too long
+POST {"username":"  alice  ",...}        → 200，与 alice 是两个账号
+```
+
+改法是入口换成 DTO（`dto/RegisterRequest`）：只有 username / password / email 三个字段，
+`@NotBlank` + `@Size` + `@Email` 在反序列化之后、进控制器之前生效，用户名与邮箱在紧凑构造器里 trim
+（唯一键眼里 `" alice "` 与 `"alice"` 是两个值）。服务层再兜一层 trim + 列宽校验，
+因为内部调用不走 DTO。重复注册从 400 改成 409（请求合法、撞了已有资源），
+并发撞唯一索引时 `DuplicateKeyException` 也翻成 409 而不是 500。
+
+顺带修了 `details` 的文案漂移：`"   "` 同时违反 `@NotBlank` 与 `@Size(min=3)`，
+原来 `Map.put` 谁最后谁赢，用户可能收到"至少 3 个字符"这种对他没用的提示。
+现在 `preferRootCause` 定死"不能为空优先"。
+
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai -am test                          # 227 条单测，行/分支/方法 100%
-mvn -B -pl asura-ai -am -Pintegration verify           # 再加 14 条 IT（真 MySQL 容器）
+mvn -B -pl asura-ai -am test                          # 247 条单测，行/分支/方法 100%
+mvn -B -pl asura-ai -am -Pintegration verify           # 再加 17 条 IT（真 MySQL 容器）
 ```
 
-单测口径（1.4.0 第五轮）：**227 条 / 行 972 全中 / 分支 307 全中 / 方法 281 全中**。
+单测口径（1.4.0 第五轮 + 第七轮注册 DTO）：**247 条 / 行 999 全中 / 分支 319 全中 / 方法 288 全中**。
 起点是 166 条、行 875/875 但分支 214/235——第一轮把行刷满了，分支还留着 21 个没走。
 
 - `DocumentServiceImplTest`（28 条）、`AdminControllerTest`（9 条）：分页是真分页。
@@ -283,17 +305,23 @@ mvn -B -pl asura-ai -am -Pintegration verify           # 再加 14 条 IT（真 
   事务回滚要删向量、提交不能删。
 - `CategoryServiceImplTest`（17 条）：父子环校验的每一半——挂自己、挂后代、空串当没填、
   祖先链本来就成环时靠 `visited` 兜住。
-- `AuthServiceImplTest`（16 条）：注册强制 USER、改密时用户已被删、登出黑名单带过期时间。
+- `AuthServiceImplTest`（22 条）：注册强制 USER、改密时用户已被删、登出黑名单带过期时间；
+  第七轮补：用户名/邮箱 trim 后再查重、全空白用户名被拦、超列宽在入库前拒、
+  `DuplicateKeyException → 409`、重复按 409 抛、密码不 trim。
+- `RegisterRequestTest`（8 条）：DTO 自身的契约——trim 发生在校验之前（`"  ab  "` 落库只有 2 个字符）、
+  全空白/坏邮箱/短密码/超长各自拦得住、`toUser()` 只带三个字段。
 - `RAGServiceImplTest`（14 条）：问空问题抛 `IllegalArgumentException`（不再被吞成 200 + "查询失败"）、
   异常无 message 时退回类名。
 - `KeywordVectorStoreTest`（11 条）、`JwtAuthenticationFilterTest`（11 条）、
-  `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（17 条）、
+  `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（22 条，
+  含 `details` 同字段多 violation 的取舍规则）、
   `MybatisPlusConfigTest`（1 条，断言拦截器链里有分页插件且方言是 MySQL）。
-- IT（`mapper/DocumentMapperIT` 6 条 + `service/impl/PagingIT` 3 条 + `HttpErrorShapeIT` 5 条）：
+- IT（`mapper/DocumentMapperIT` 6 条 + `service/impl/PagingIT` 3 条 + `HttpErrorShapeIT` 8 条）：
   `AbstractMySQLIntegrationTest` 起 Testcontainers MySQL。`PagingIT` 是专门用来证明"分页插件真的装上了"的——
   `Page.total` 不再是 0、`records` 被 LIMIT 住。**没有 IT 的话，插件漏装这类问题单测永远发现不了**：
   假分页不报错，只是把整表塞进内存。
-- `HttpErrorShapeIT`（5 条，完整上下文 + MockMvc，过滤链也在）：415 / 405 / 404 / 401 四条出口一起钉住，
+- `HttpErrorShapeIT`（8 条，完整上下文 + MockMvc，过滤链也在）：415 / 405 / 404 / 401 四条出口一起钉住，
+  第七轮加：带空格用户名撞唯一键是 409、请求体里的 `id`/`role` 落不了库、超长与坏邮箱是 400 + `details`，
   外加"按 id 查不到文档"的 404 也必须带 `{error,status}`（改前是空 body 的裸 404，状态码对、形状错）。
   为什么要这一层：`GlobalExceptionHandlerTest` 是直接 `new` 处理器调方法，它证明不了"框架抛的异常会不会
   被这个处理器接住"——兜底 `Exception` 接走的 415 在单测里看起来"没毛病"。

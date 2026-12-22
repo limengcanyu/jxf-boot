@@ -1623,10 +1623,17 @@
   只做过滤、不删条目时后者照样通过，测不出问题。
   另记一条实测：WebClient 的 `bodyValue(String)` **不会自动带 `Content-Type`**，期望 400 的用例会先撞上 415。
 
-- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**227 条单测 / 行 972、分支 307、方法 281 全中**
+- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**247 条单测 / 行 999、分支 319、方法 288 全中**
   （1.3.0 第一轮从 20.44% 补到 166 条、行 100% 但分支 214/235；第二轮纵向审计补到分支 100%；
-  第三轮语义审计把 `GlobalExceptionHandlerTest` 从 5 条扩到 16 条，新增 `BusinessException` 区隔业务拒绝与服务故障），
-  另有 `DocumentMapperIT` 6 条 + `PagingIT` 3 条 + `HttpErrorShapeIT` 5 条跑在 Testcontainers MySQL 上。
+  第三轮语义审计把 `GlobalExceptionHandlerTest` 从 5 条扩到 16 条，新增 `BusinessException` 区隔业务拒绝与服务故障；
+  第七轮注册接口 DTO 化：`RegisterRequestTest` 8 条 + `AuthServiceImplTest` 16→22 + `GlobalExceptionHandlerTest` 17→22
+  + `AuthControllerTest` 3→5），
+  另有 `DocumentMapperIT` 6 条 + `PagingIT` 3 条 + `HttpErrorShapeIT` 8 条跑在 Testcontainers MySQL 上。
+  **第七轮（实体当入参）**：`POST /api/auth/register` 收 `@RequestBody User`，于是请求体里的 `id` 会成为主键、
+  `"   "` 能注册、`not-an-email` 能注册、120 字符用户名是 500。改用 `dto/RegisterRequest` 白名单 +
+  `@NotBlank/@Size/@Email`，用户名与邮箱在紧凑构造器里 trim（唯一键眼里 `" alice "` ≠ `"alice"`），
+  服务层再兜 trim + 列宽；重复注册与 `DuplicateKeyException` 统一 409。
+  同字段多条 violation 由 `preferRootCause` 定死"不能为空优先"，否则 `details` 文案随遍历顺序漂移。
   七条值得记住的：
   ①**`@WebMvcTest` 会把 `Filter` 类型的 `@Component` 一起捞进容器**。`JwtAuthenticationFilter` 因此被加载，
   而它的依赖 `JwtTokenProvider` 不在切片里，整批用例报 `No qualifying bean`（不是断言失败，是上下文起不来）。

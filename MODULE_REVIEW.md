@@ -6486,6 +6486,60 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.130 asura-ai：注册接口拿实体当入参，主键能被客户端指定、`"   "` 能注册、超长直接 500
+
+**为什么是这一家**：第七轮横切审计扫 UNIQUE 时把 `asura-ai` 记成待办——`users.username`/`users.email`
+都是 `NOT NULL UNIQUE`，而 `POST /api/auth/register` 直接收 `@RequestBody User`，没有 `@Valid`、
+没有任何注解放任。4.6.129 收尾之后回头处理这一家。
+
+**怎么发现的**：真机 8132 + 本机 MySQL（`asura_ai`，`schema.sql` 自动建表）：
+
+```
+POST {"username":"u123","password":"pw123456","email":"u123@example.com"}  → 200
+POST {"username":"  u123  ",...}                    → 200，同一用户名两个账号
+POST {"username":"   ",...}                         → 200，username 就是三个空格
+POST {"email":"not-an-email",...}                   → 200
+POST {"id":"attacker-chosen-id","username":"id1",...}→ 200，users.id = "attacker-chosen-id"
+POST {"username":"<120 个 z>",...}                  → 500「系统内部错误」（Data too long）
+```
+
+五条各自独立，根都在同一个地方：**实体就是入参**。⑧（4.6.x 早期）只把 `role` 强行改回 `USER`，
+那是"事后堵一个字段"，入口本身仍然把整张表暴露给请求体。
+
+**根因三条**
+1. `@TableId(type = ASSIGN_UUID)` 只在 `id` 为空时生成，请求体带了 `id` 就原样落库——攻击者可以先占一个
+   主键，之后真实注册撞上它；`createdAt` / `updatedAt` / `role` 同理能绑进内存。
+2. 校验用 `isEmpty()`：判的是"空串"，`"   "` 既不是 null 也不是空串，直接过。
+3. 没有长度校验也没有 trim：`varchar(100)` 超一位就是 MySQL `Data too long`，对外 500；
+   而 `" alice "` 与 `"alice"` 在唯一索引里是两个值，等于同一个用户名能注册两个账号、两个都能登录。
+
+**改动（3 主代码 + 5 测试 + 3 文档）**
+- 新建 `dto/RegisterRequest`：只有 username / password / email 三个字段，`@NotBlank` + `@Size` + `@Email`；
+  紧凑构造器里 trim 用户名与邮箱（密码不 trim——前后空格可能是密码的一部分），`toUser()` 只带这三个字段。
+  `@Size` 在 trim 之后生效，所以 `"  ab  "` 是"2 个字符"而不是"6 个字符"。
+- 新建 `exception/ConflictException` + `GlobalExceptionHandler#handleConflictException`（409）：
+  用户名/邮箱重复从 400 改成 409——请求本身合法，只是与已有资源撞了。
+- `AuthServiceImpl#register`：入口统一 `normalise`（trim，兜住内部调用与非 HTTP 入口）、
+  `isEmpty` 换 `isBlank`、按列宽 `requireMaxLength`（100 / 255）、`DuplicateKeyException` 翻成 409。
+- `GlobalExceptionHandler#handleValidationException`：同一字段多条 violation 时用 `preferRootCause`
+  定死"不能为空优先"。原来 `Map.put` 谁最后谁赢，`"   "` 可能收到"至少 3 个字符"这种对他没用的提示，
+  而且文案随 Bean Validation 的遍历顺序漂移（测试会偶发红）。
+- 测试：新建 `RegisterRequestTest`（8 条）；`AuthServiceImplTest` 16→**22**；
+  `GlobalExceptionHandlerTest` 17→**22**；`AuthControllerTest` 3→**5**；
+  `HttpErrorShapeIT` 5→**8**（空格撞唯一键 409、`id`/`role` 落不了库、超长与坏邮箱 400 + `details`）。
+  `SecurityConfigTest` 那条"注册接口是 public"的请求体密码从 `"pw"` 改成 `"pw123456"`——
+  它验的是放行规则，不该被密码长度规则拦成 400。
+- 文档：模块 `README.md`（坑 ⑳、测试口径 247/17、999 与 319 全中）、`MODULE_REVIEW.md`、`TESTING.md`。
+
+**口径**：单元 227→**247**、集成 14→**17**，行 **999/999 = 100%**、分支 **319/319 = 100%**、
+方法 288/288、类 37/37（这一家是满覆盖模块，新增的每一行/每个分支都配了用例）。
+
+**判定标准（第七轮的收束）**：**入口用 DTO，不用实体**。实体当入参的代价不只是"多几个字段"，
+而是"客户端能写主键和审计列"，这类问题靠事后 `setRole` 永远堵不全。
+DTO 定的是**白名单**：没写进去的字段，客户端传了也进不来，不需要一条条去禁。
+配套的三件事必须一起做，否则只修了一层：① `@NotBlank` 而不是 `isEmpty`；
+② 唯一键字段在入口 trim（否则唯一索引判的是两个值）；③ 长度与列宽对齐（否则 500 冒充业务错误）。
+
 ### 4.6.129 asura-multi-datasource-transaction：薪资项编码带空格，唯一键判成两个值（第七轮横切审计收尾）
 
 **为什么是这一家**：第七轮 UNIQUE 扫描的最后一家。`uk_platform_salary_item_code` 的入参是

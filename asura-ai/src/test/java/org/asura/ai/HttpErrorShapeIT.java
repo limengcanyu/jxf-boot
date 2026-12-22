@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -32,6 +33,9 @@ class HttpErrorShapeIT extends AbstractMySQLIntegrationTest {
 
     @Autowired
     private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Test
     @DisplayName("Content-Type 不对：415，而不是 500「系统内部错误」")
@@ -113,5 +117,70 @@ class HttpErrorShapeIT extends AbstractMySQLIntegrationTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.status").value(401))
                 .andExpect(jsonPath("$.error").value("请先登录"));
+    }
+
+    @Test
+    @DisplayName("用户名带空格绕不过唯一键：第二次是 409，不是 200 也不是 500")
+    void whitespaceCannotBypassUsernameUniqueness() throws Exception {
+        String username = "ws" + java.util.UUID.randomUUID().toString().substring(0, 8);
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + username + "\",\"password\":\"pw123456\","
+                                + "\"email\":\"" + username + "@example.com\"}"))
+                .andExpect(status().isOk());
+
+        // 不做归一化时这条是 200：users.username 是 UNIQUE，但 " wsxxxx " 是另一个字符串
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"  " + username + "  \",\"password\":\"pw123456\","
+                                + "\"email\":\"other-" + username + "@example.com\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.error").value("用户名已存在"));
+
+        Integer rows = jdbcTemplate.queryForObject(
+                "select count(*) from users where trim(username) = ?", Integer.class, username);
+        org.junit.jupiter.api.Assertions.assertEquals(1, rows);
+    }
+
+    @Test
+    @DisplayName("请求体里的 id / role 不能注入：落库的是服务端生成的 uuid 与 USER")
+    void forgedIdAndRoleAreIgnored() throws Exception {
+        String username = "fg" + java.util.UUID.randomUUID().toString().substring(0, 8);
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"forged-id\",\"role\":\"ADMIN\",\"username\":\"" + username
+                                + "\",\"password\":\"pw123456\",\"email\":\"" + username + "@example.com\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.user.role").value("USER"));
+
+        String id = jdbcTemplate.queryForObject(
+                "select id from users where username = ?", String.class, username);
+        String role = jdbcTemplate.queryForObject(
+                "select role from users where username = ?", String.class, username);
+        org.junit.jupiter.api.Assertions.assertNotEquals("forged-id", id);
+        org.junit.jupiter.api.Assertions.assertEquals("USER", role);
+    }
+
+    @Test
+    @DisplayName("超长用户名 / 坏邮箱是 400 + 逐字段 details，不再是 Data too long 冒出来的 500")
+    void invalidRegisterFieldsAre400() throws Exception {
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"" + "z".repeat(120) + "\",\"password\":\"pw123456\","
+                                + "\"email\":\"not-an-email\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("参数校验失败"))
+                .andExpect(jsonPath("$.details.username").value("用户名长度需在 3-100 之间"))
+                .andExpect(jsonPath("$.details.email").value("邮箱格式不正确"));
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"   \",\"password\":\"pw123456\",\"email\":\"a@b.com\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.details.username").value("用户名不能为空"));
     }
 }
