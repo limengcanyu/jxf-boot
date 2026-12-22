@@ -6486,6 +6486,48 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.128 asura-mybatis-plus-druid-multi-datasource：同一类单号空格缺陷的第二处落点（第七轮横切审计）
+
+**为什么是这一家**：第六轮清空 `framework-titles-baseline.txt` 之后开始的横切审计，先扫全仓 `db/schema.sql`
+的 UNIQUE 约束，再逐个找唯一键的入参校验。12 个业务唯一键里 3 处 `orderNo` 只有 `@NotBlank`：
+`asura-mybatis-plus-sharding-jdbc`（4.6.127 已修）、本模块、`asura-multi-datasource-transaction`（未修）。
+本模块的 `company.code`、`user.username` 是种子数据，没有创建接口，所以只有一个写入口 `POST /api/orders`。
+
+**怎么发现的**：真机 8109 连本机 MySQL（`asura` 三库）：
+
+```
+POST /api/orders {"orderNo":"WS-1797901222","userId":1,...}       → 201，orderCount=1
+POST /api/orders {"orderNo":"  WS-1797901222  ","userId":1,...}   → 201，orderCount=2   ← 同一张单，下了两次
+```
+（修复后同样的第二个请求是 `409 {"detail":"订单号已存在：WS-1797901222","title":"资源冲突"}`，`orderCount` 仍是 1。）
+`uk_t_order_order_no` 全程没报错——它眼里这是两个不同的单号，约束执行得完全正确。
+
+**根因**：与 4.6.127 同源，只是落点不同。
+`CreateOrderCommand` 的紧凑构造器已经有"非空 / 正数 / items 非空 / 金额上限"几道校验（4.6.126 那一轮补的），
+唯独没动字符串本身。`@NotBlank` 的语义是"不是全空白"，不是"首尾没有空白"。
+
+**改动（1 主代码 + 2 测试 + 3 文档）**
+- `service/dto/CreateOrderCommand`：紧凑构造器里 `String trimmedOrderNo = orderNo == null ? null : orderNo.trim();`
+  再判空，非空则 `orderNo = trimmedOrderNo` 回写。这个 record 是 HTTP、集成测试、内部调用唯一的必经点，
+  归一化之后它不存在"带空格的单号"形态。
+- 测试：`CreateOrderCommandTest` 6→**7**（`trimsOrderNo`：`"  SO-1  "`、`"\tSO-1\n"` 归一化，`" SO 1 "` 中间空格保留）、
+  `OrderPlacementIT` 4→**5**（`whitespaceCannotBypassOrderNoUniqueness`：第二次下单必须 409 且用户订单数不变）。
+  后者断言的是"补偿也没被触发"——没有归一化时这个用例是 201 + `orderCount` +1，红得干净。
+- 文档：本模块 `README.md`（新增坑 15、测试口径 115/33、覆盖率 454/454 与 96/96）、`MODULE_REVIEW.md`、`TESTING.md`。
+
+**口径**：单元 112→**115**、集成 32→**33**，行 **454/454 = 100%**、分支 **96/96 = 100%**、方法 180/180、类 44/44
+（本轮新增 3 个用例刚好覆盖新增的 4 个分支：null 三元两侧、`isEmpty` 两侧）。
+
+**判定标准（接 4.6.127）**：唯一键的归一化要放在"**所有调用方的最后一个共同节点**"。
+这一家有条捷径——`DataSourceInitializer` 里也能拦，但那是启动时的种子数据清洗，与请求路径无关；
+真正的共同节点就是这个命令对象。trim 是清洗，大小写折叠 / 全角转半角 / 去重音是业务规则，不能藏在 DTO 里。
+
+**环境侧的一条记录**：跑 IT 时遇到 `Communications link failure` + `Connection refused`，容器启动后 3~10 秒
+`die` 并换名字重试。逐个排查（手工 `docker run` 带同样 env/label 正常、随机端口映射正常、内存 15.6G 富余、
+`docker events` 显示容器被反复重建）后确认是**停电后 Docker Desktop 与 `yichen-mall` 一组容器同时在恢复**导致
+三个 MySQL 同时初始化时 CPU 抢占、wait strategy 打不过；等那批容器稳定后串行重跑 33 条全绿。
+不是代码问题，重跑即得正确结论——但值得记：**这类"环境抖动"必须复现一次再判死**，不能直接改重试参数掩盖。
+
 ### 4.6.127 asura-mybatis-plus-sharding-jdbc：业务单号带空格就成第二张单，校验 detail 拼出重复字段名（第七轮横切审计）
 
 **为什么是这一家**：第六轮把 `framework-titles-baseline.txt` 清空之后，开始横向找"同一类缺陷还有哪些模块有"。

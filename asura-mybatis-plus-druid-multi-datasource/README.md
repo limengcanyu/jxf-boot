@@ -198,31 +198,38 @@ RoutingDataSource.getConnection()  ← 读上下文，返回用户库连接
     `ServletException`，只留 `Exception` 兜底就被吞。调用方看到 500 会重试，监控会告警，实际只是 URL 或
     Content-Type 写错。补了 404/415 两条出口，405 的 detail 也改成点名方法 + 列出支持的方法。
 
+15. **`@NotBlank` 不是"单号没有空格"。** `orderNo` 是 `uk_t_order_order_no` 的唯一键，
+   而 `" SO-1 "` 和 `"SO-1"` 对 MySQL 是两个不相等的字符串——同一张单下一遍带空格就是两张单，
+   用户订单数 +2、金额翻倍，唯一索引全程"正常工作"，因为它忠实地执行了一个错的判等。
+   治法放在 `CreateOrderCommand` 的紧凑构造器里（`orderNo = orderNo.trim()` 再判空），
+   那是所有调用方（HTTP / 测试 / 内部 API）的最后一个共同节点；只 trim 不做大小写折叠，
+   `"SO-1"` 与 `"so-1"` 是否同一张单是业务规则，不能藏在 DTO 里。
+
 ## 7. 测试
 
 ```bash
-# 单元测试（114 条，不连数据库）
+# 单元测试（115 条，不连数据库）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（32 条，起真实 MySQL 容器 / Spring / 真实 HTTP）
+# 集成测试（33 条，起真实 MySQL 容器 / Spring / 真实 HTTP）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单测行覆盖 **452/452 = 100%**，分支 **94/94 = 100%**，方法 **180/180**（`verify -Pcoverage`，排除 `*IT`）。
+单测行覆盖 **454/454 = 100%**，分支 **96/96 = 100%**，方法 **180/180**（`verify -Pcoverage`，排除 `*IT`）。
 
 | 测试 | 条数 | 覆盖 |
 | --- | --- | --- |
 | `DataSourceContextTest` | 5 | 栈式进出、异常路径也恢复、空栈 poll 无害 |
 | `OrderItemTest` / `OrderTest` / `UserTest` | 16 | 金额计算与归一、金额不符、空/null 订单行、取消幂等、null 与空白的字段校验（两条分支都要走） |
 | `MultiDataSourceRoutingIT` | 5 | 三库各读各的、订单聚合带订单行、上下文用完即清、嵌套调用回到外层库 |
-| `OrderPlacementIT` | 4 | 成功下单、单号重复触发补偿、用户/公司不存在时零副作用 |
+| `OrderPlacementIT` | 5 | 成功下单、单号重复触发补偿、带空格单号绕不过唯一键、用户/公司不存在时零副作用 |
 | `OrderTransactionIT` | 3 | 事务内切库打到绑定连接、整段回滚、取消幂等且版本自增 |
 | `OrderApiIT` | 16 | 三库读、跨库 detail、201+Location、409/400/404、取消幂等、未知路径 404、`text/plain` 415、`PUT` 405 的中文 detail |
 | `DataSourceInitializerIT` | 3 | 逐库建表+种子计数、三库隔离（公司库查 `t_user` 报错）、重复执行幂等 |
 | `AsuraDruidMultiDatasourceApplicationIT` | 1 | 真实 MySQL 下上下文可起、`@Primary` 是路由数据源 |
 
 IT 基座 `AbstractMultiDataSourceIT` 用 Testcontainers 起 **三个** `mysql:8.4` 容器（`asura_it` 库），
-一次跑 32 条时宿主至少要留够三台 MySQL 的余量（本机曾因另开着 24 个容器、内存吃紧导致三个库都起不来，
+一次跑 33 条时宿主至少要留够三台 MySQL 的余量（本机曾因另开着 24 个容器、内存吃紧导致三个库都起不来，
 表现是 `Communications link failure` + `Connection refused`，拆成两次跑即全绿）；
 Docker 不可用时整类跳过；每个 IT 类再通过 `asura.test.dataset=<类名>` 拿到独立 Spring 上下文，
 启动时重跑建表脚本，互不污染，可以单跑也可以一起跑。

@@ -64,6 +64,19 @@ class OrderPlacementIT extends AbstractMultiDataSourceIT {
     }
 
     @Test
+    void whitespaceCannotBypassOrderNoUniqueness() {
+        placementService.place(command("SO-PLACE-WS"));
+        int afterFirst = userService.require(1L).orderCount();
+
+        // 不做归一化时这里会成功：uk_t_order_order_no 眼里 " SO-PLACE-WS " 是另一个单号，
+        // 同一张单下两次、用户订单数 +2
+        assertThatThrownBy(() -> placementService.place(command("  SO-PLACE-WS  ")))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("SO-PLACE-WS");
+        assertThat(userService.require(1L).orderCount()).isEqualTo(afterFirst);
+    }
+
+    @Test
     void duplicateOrderNoRollsBackUserCounter() {
         placementService.place(command("SO-PLACE-DUP"));
         int afterFirst = userService.require(1L).orderCount();
