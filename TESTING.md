@@ -268,8 +268,9 @@
   `handleExceptionInternal` 只有在真实 dispatch 里才会被 `handleTypeMismatch` 等父类方法转调，
   单测直接调它是自证。
 
-- `asura-graphql`：已整改完成（第三轮 1.3.0；4.6.143 修"`__typename` 绕过深度限制"），
-  可作为"GraphQL"的参考样例。85 条单元（行 207/207、分支 86/86、方法 73/73、类 21/21 全覆盖）+ 18 条
+- `asura-graphql`：已整改完成（第三轮 1.3.0；4.6.143 修"`__typename` 绕过深度限制"；
+  4.6.166 补 `path`、补解析/校验错误码、开 CORS），
+  可作为"GraphQL"的参考样例。97 条单元（行 254/254、分支 114/114、方法 87/87、类 23/23 全覆盖）+ 22 条
   `GraphQlApiIT`（RANDOM_PORT + 原生 `HttpClient`，不用 `GraphQlTester`——spring-graphql 2.1.0 已移除
   `GraphQlTester.create(GraphQlSource)`）。关键手法是把 N+1 变成可断言的数字：`stats` 暴露批量/单条调用次数，
   `batchesAuthorBooks`/`batchesBookAuthors` 断言**执行前后差值等于 1**，换成 `@SchemaMapping` 会变成 3 而红；
@@ -292,6 +293,15 @@
   一句 12 层的递归查询就能打穿，注册 `MaxQueryDepthInstrumentation(8)` 由 Boot 装到 `GraphQlSource` 上，
   静态检查在 DataFetcher 之前中止。踩坑：Boot 自己也会注册 `graphQlObservationInstrumentation`，
   测试里按类型注入单个 `Instrumentation` 会 `NoUniqueBeanDefinitionException`，要断言"集合中存在这一条"。
+  第三轮（4.6.166）补的是**错误响应里客户端真正依赖的两个字段**：①`path`——`GraphQLError.newError()`
+  只给 message 和空 `locations`，客户端拿不到"是哪个字段错了"，Apollo 的 `errorPolicy:"all"` 靠 path
+  把错误并回 `data`，没有它只能整条响应丢弃；换 `GraphqlErrorBuilder.newError(environment)` 后
+  `"path":["book"]`、`"locations":[{"line":1,"column":3}]` 都有了。②**解析/校验阶段的错误没有 `code`**——
+  未知字段、漏必填参数、类型不符、语法错这四类根本不进 DataFetcher，`DataFetcherExceptionResolver`
+  拦不到，响应里只有 `classification: ValidationError`；补在 `WebGraphQlInterceptor` 里
+  （`GRAPHQL_VALIDATION_FAILED` / `GRAPHQL_PARSE_FAILED`）。顺带发现 `/graphql` 一个 CORS 头都不回，
+  前端在 5173、后端在 8100 时浏览器直接拦，服务端日志干净——补 `GraphQlCorsConfig`。
+  三条都可以用 `curl -D-` 与 `curl -s` 在真端口上验，单测只负责"判据对不对、已有码有没有被覆盖"。
 - `asura-custom-starter` + `asura-custom-starter-test`：已整改完成（使用方侧第四轮 4.6.108 补错误信封与单元测试），
   可作为"starter 与其使用方"成对写测试的参考样例。
   starter 侧 14 条单元，其中 `AcmeAutoConfigurationTest` 用 `ApplicationContextRunner` 只建最小上下文

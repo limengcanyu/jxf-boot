@@ -14,6 +14,12 @@ spring:
       printer:
         enabled: true
 
+asura:
+  graphql:
+    cors:
+      # /graphql 允许的跨域来源，逗号分隔；前端 dev server 换端口时改这里，不用改代码
+      allowed-origins: "*"
+
 management:
   endpoints:
     web:

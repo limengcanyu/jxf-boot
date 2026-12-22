@@ -254,7 +254,7 @@ class GraphQlApiIT {
     }
 
     @Test
-    @DisplayName("写错字段名是 schema 校验错误，HTTP 仍是 200（GraphQL 的约定）")
+    @DisplayName("写错字段名是 schema 校验错误，HTTP 仍是 200（GraphQL 的约定），且错误码可判断")
     void reportsUnknownField() {
         HttpResponse<String> response = post("{\"query\":\"{ bookx { id } }\"}");
 
@@ -262,6 +262,51 @@ class GraphQlApiIT {
         JsonNode body = MAPPER.readTree(response.body());
         assertThat(body.get("errors")).isNotNull();
         assertThat(body.get("errors").get(0).get("message").asString()).contains("bookx");
+    }
+
+    @Test
+    @DisplayName("schema 校验错误也带 code：未知字段是 GRAPHQL_VALIDATION_FAILED，不是 undefined")
+    void codesValidationErrors() {
+        JsonNode error = query("{ bookx { id } }").get("errors").get(0);
+
+        // 修之前这里只有 extensions.classification: ValidationError，客户端按 code 分支拿到 undefined
+        assertThat(error.get("extensions").get("code").asString()).isEqualTo("GRAPHQL_VALIDATION_FAILED");
+        assertThat(error.get("extensions").get("classification").asString()).isEqualTo("ValidationError");
+        assertThat(error.get("locations").get(0).get("line").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("语法错是 GRAPHQL_PARSE_FAILED：和字段写错分开，客户端才知道该看文档还是看 schema")
+    void codesParseErrors() {
+        JsonNode error = query("{ books { ").get("errors").get(0);
+
+        assertThat(error.get("extensions").get("code").asString()).isEqualTo("GRAPHQL_PARSE_FAILED");
+        assertThat(error.get("extensions").get("classification").asString()).isEqualTo("InvalidSyntax");
+    }
+
+    @Test
+    @DisplayName("业务错误带 path 与行列号：客户端把它挂回具体字段，而不是整条响应作废")
+    void errorsCarryPathAndLocation() {
+        JsonNode error = query("{ book(id: \"nope\") { title } }").get("errors").get(0);
+
+        assertThat(error.get("path").toString()).isEqualTo("[\"book\"]");
+        assertThat(error.get("locations").get(0).get("line").asInt()).isEqualTo(1);
+        assertThat(error.get("locations").get(0).get("column").asInt()).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("跨域：预检与真实请求都回 Access-Control-Allow-Origin，前端 dev server 才连得上")
+    void allowsCrossOriginRequests() {
+        HttpResponse<String> preflight = send("OPTIONS", "http://localhost:5173", null);
+        assertThat(preflight.statusCode()).isEqualTo(200);
+        assertThat(preflight.headers().firstValue("Access-Control-Allow-Origin")).hasValue("http://localhost:5173");
+        assertThat(preflight.headers().firstValue("Access-Control-Allow-Methods").orElse("")).contains("POST");
+        assertThat(preflight.headers().firstValue("Access-Control-Allow-Headers").orElse("")).containsIgnoringCase("content-type");
+        assertThat(preflight.headers().firstValue("Access-Control-Max-Age")).hasValue("3600");
+
+        HttpResponse<String> actual = send("POST", "http://localhost:5173", "{\"query\":\"{ stats { totalBooks } }\"}");
+        assertThat(actual.statusCode()).isEqualTo(200);
+        assertThat(actual.headers().firstValue("Access-Control-Allow-Origin")).hasValue("http://localhost:5173");
     }
 
     @Test
@@ -322,6 +367,26 @@ class GraphQlApiIT {
                     .POST(HttpRequest.BodyPublishers.ofString(json))
                     .build();
             return client.send(request, HttpResponse.BodyHandlers.ofString());
+        } catch (Exception exception) {
+            throw new IllegalStateException("请求失败", exception);
+        }
+    }
+
+    /** 带 Origin 的请求：method=OPTIONS 时按浏览器预检的形状发（带 Access-Control-Request-*）。 */
+    private HttpResponse<String> send(String method, String origin, String body) {
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(base() + "/graphql"))
+                    .timeout(Duration.ofSeconds(5))
+                    .header("Origin", origin);
+            if ("OPTIONS".equals(method)) {
+                builder.header("Access-Control-Request-Method", "POST")
+                        .header("Access-Control-Request-Headers", "content-type")
+                        .method(method, HttpRequest.BodyPublishers.noBody());
+            } else {
+                builder.header("Content-Type", "application/json")
+                        .method(method, HttpRequest.BodyPublishers.ofString(body));
+            }
+            return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         } catch (Exception exception) {
             throw new IllegalStateException("请求失败", exception);
         }

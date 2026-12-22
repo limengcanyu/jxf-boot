@@ -6486,6 +6486,72 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.166 asura-graphql：错误里没有 path、解析校验错误没有 code、`/graphql` 不回 CORS 头
+
+这个模块覆盖率已经满格（207/207 行、86/86 分支）、18 条 IT，N+1、深度限制、分页溢出都修过了。
+这轮用 `curl -D-` 从"客户端真正拿到什么"的角度重看一遍，三处缺陷都属于**响应看起来完整、实际不可用**。
+
+**问题一：业务错误没有 `path`，客户端不知道该把错误挂到哪个字段**
+
+```
+POST /graphql  {"query":"{ book(id: \"nope\") { title } }"}
+→ {"errors":[{"message":"书籍不存在：nope","locations":[],
+              "extensions":{"code":"BOOK_NOT_FOUND","classification":"BAD_REQUEST"}}],
+   "data":{"book":null}}
+```
+
+`GraphQlExceptionResolver` 用 `GraphQLError.newError()` 构造错误，它只给 message：`locations` 是空数组，
+`path` 整个字段不存在。`extensions.code` 有了，客户端知道"是数据没了"，但不知道是**哪个字段**没的。
+Apollo 的 `errorPolicy: "all"` 靠 `path` 把错误并回 `data` 的对应节点；没有 path 时它只能把整条响应丢掉——
+一个页面并行查 5 个字段、只有 `book` 失败，用户看到的是整页空白，而不是那一个模块的错误提示。
+
+修法：`GraphqlErrorBuilder.newError(environment)` 代替 `GraphQLError.newError()`。前者从执行环境里取
+`getField().getSourceLocation()` 与 `getExecutionStepInfo().getPath()`，实测同一条请求变成
+`"locations":[{"line":1,"column":3}],"path":["book"]`。`environment == null` 只留给单测，
+生产路径上 `DataFetcherExceptionResolverAdapter` 一定传非空。
+
+**问题二：解析/校验阶段的错误一个 `code` 都没有**
+
+```
+POST /graphql  {"query":"{ bookx { id } }"}
+→ {"errors":[{"message":"Validation error (FieldUndefined@[bookx]) : Field 'bookx' in type 'Query' is undefined",
+              "locations":[{"line":1,"column":3}],"extensions":{"classification":"ValidationError"}}]}
+```
+
+`{ book { title } }`（漏 `id`）、`{ books(page: "abc") }`（类型不符）、`{ books { `（语法错）都一样：
+只有 `classification`，没有 `code`。这四类恰恰是前端最常触发的错误——把 `bookId` 写成 `bookID`、
+把数字当字符串传。模块对外承诺"客户端按 `extensions.code` 判断"，结果最常见的四类拿到 `undefined`，
+前端只能退回匹配英文报错文本，正是引入 code 想避免的事。
+
+它们不进 DataFetcher，所以 `DataFetcherExceptionResolver` 拦不到。补在 `WebGraphQlInterceptor`
+（`GraphQlRequestErrorInterceptor`）：`ErrorType.InvalidSyntax` → `GRAPHQL_PARSE_FAILED`，
+其余 → `GRAPHQL_VALIDATION_FAILED`（Apollo / GraphQL over HTTP 生态的既定名字，客户端不必另写一套分支）。
+三条纪律：只补缺的（`putIfAbsent`，不覆盖 `BOOK_NOT_FOUND` / `QUERY_TOO_DEEP`）；
+一条缺码就整体重建（`builder.errors(...)` 只收完整列表）；空 `path` / 空 `locations` 不设——
+设了会被序列化成 `"path":[]`，客户端会以为错误挂在根上。
+
+**问题三：`/graphql` 一个 `Access-Control-*` 头都不回**
+
+```
+POST /graphql  -H 'Origin: http://localhost:5173'   → 200，无 Access-Control-Allow-Origin
+OPTIONS /graphql -H 'Access-Control-Request-Method: POST'
+  → 200，只有 Allow: GET, HEAD, PATCH, POST, PUT, DELETE, OPTIONS（Spring MVC 的默认 OPTIONS 处理）
+```
+
+curl 手测一切正常，但前端 dev server 在 5173、后端在 8100 时浏览器直接拦掉，服务端日志干干净净——
+和 4.6.165 的 sse 是同一类"站在浏览器里才看得见"的问题。补 `GraphQlCorsConfig`：
+只映射 `/graphql`（`/actuator/*`、`/graphiql` 不放开），`POST` + `OPTIONS`，`Max-Age: 3600`，
+来源由 `asura.graphql.cors.allowed-origins` 控制（默认 `*`，逗号分隔，空串退回 `*` 避免配成空数组后静默全拒）。
+修后预检回 `Access-Control-Allow-Origin: http://localhost:5173`、`Access-Control-Allow-Methods: POST,OPTIONS`、
+`Access-Control-Allow-Headers: content-type`。
+
+**结果**：单测 85 → 97（新增 `GraphQlRequestErrorInterceptorTest` 8 条、`GraphQlCorsConfigTest` 3 条，
+`GraphQlExceptionResolverTest` +1 覆盖 path/行列号），行 207/207 → 254/254、分支 86/86 → 114/114、
+方法 73/73 → 87/87、类 21/21 → 23/23，仍是全满；IT 18 → 22
+（校验错码、语法错码、`path=["book"]` + line/column、跨域预检 + 实际请求），全部通过。
+真机复验（8100）：业务错误带 path/locations、四类校验/语法错都有 code、深查询仍是 `QUERY_TOO_DEEP`
+且 `classification: ExecutionAborted` 不变、`/actuator/health` 不带 CORS 头（证明只放开了 `/graphql`）。
+
 ### 4.6.165 asura-sse：Last-Event-ID 为 0 就把历史全重放，跨域只放开了 SSE 端点
 
 这个模块前几轮修的是错误出口（框架 4xx 走中文信封）与死连接释放（写失败必须 `completeWithError`），
