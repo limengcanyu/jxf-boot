@@ -94,17 +94,38 @@ class StreamControllerTest {
     @Test
     @DisplayName("max 超过上限时截到 maxEventsLimit：否则一个参数就能让服务端一直推")
     void capsLimitAtConfiguredMaximum() {
-        StepVerifier.create(controller.stream("nj-1", 100_000, new MockServerHttpResponse()))
+        MockServerHttpResponse response = new MockServerHttpResponse();
+
+        StepVerifier.create(controller.stream("nj-1", 100_000, response))
                 .expectNextCount(100)
                 .verifyComplete();
+
+        // 被截断了就要说，不能让客户端数到 100 条自己去猜是"推完了"还是"被砍了"
+        assertThat(response.getHeaders().getFirst("X-Max-Events")).isEqualTo("100");
     }
 
     @Test
-    @DisplayName("max 在上限内时按客户端要的数量取")
+    @DisplayName("max 在上限内时按客户端要的数量取，头里写明生效条数")
     void honoursExplicitLimit() {
-        StepVerifier.create(controller.stream("nj-1", 3, new MockServerHttpResponse()))
+        MockServerHttpResponse response = new MockServerHttpResponse();
+
+        StepVerifier.create(controller.stream("nj-1", 3, response))
                 .expectNextCount(3)
                 .verifyComplete();
+
+        assertThat(response.getHeaders().getFirst("X-Max-Events")).isEqualTo("3");
+    }
+
+    @Test
+    @DisplayName("不传 max 时头里也要写实际条数，客户端才知道默认给了多少")
+    void reportsDefaultLimitInHeader() {
+        MockServerHttpResponse response = new MockServerHttpResponse();
+
+        StepVerifier.create(controller.stream("nj-1", null, response))
+                .expectNextCount(10)
+                .verifyComplete();
+
+        assertThat(response.getHeaders().getFirst("X-Max-Events")).isEqualTo("10");
     }
 
     @Test

@@ -63,6 +63,20 @@ class StreamApiIT {
     }
 
     @Test
+    void streamHeaderReportsEffectiveEventCount() {
+        // max=100000 被截到上限时，客户端只能靠数数去猜"推完了还是被砍了"；头里写明生效条数
+        var headers = client.get()
+                .uri("/api/rooms/nj-1/stream?max=100000")
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .retrieve()
+                .toBodilessEntity()
+                .block(TIMEOUT)
+                .getHeaders();
+
+        assertThat(headers.getFirst("X-Max-Events")).isEqualTo(Integer.toString(maxEventsLimit));
+    }
+
+    @Test
     void streamsRequestedNumberOfEvents() {
         List<SensorReadingResponse> events = client.get()
                 .uri("/api/rooms/nj-1/stream?max=3")

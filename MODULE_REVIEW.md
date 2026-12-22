@@ -6486,6 +6486,50 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.154 asura-webflux：采样循环死了探针还是 UP，`max` 被截断客户端看不出来
+
+这个模块前五轮把错误信封、SSE 响应头、背压、超时降级都修过，单测 98 条、行 276/276 全 100%，真机行为也挑不出错：
+SSE 帧齐全、`?max=0/-1/abc` 都 400 带中文文案、未知机房 404、`Accept: application/xml` 下 406/404/405 都带 `ProblemDetail`。
+所以这一轮没找崩溃类缺陷，改从"外部能不能看出内部状态"入手。
+
+**问题一：`producerAlive=false` 只写在 `/api/stats` 里，探针不看它**
+
+采样循环是 `Flux.interval(...).subscribe(tick -> ...)`，`tick` 里抛异常会让 Reactor 取消整条订阅（见 README 第 5 节）。
+生产代码已经每轮 try/catch + 计数，所以"循环真的死了"只剩 `interval` 自身出错一条路——但那条路一旦发生：
+HTTP 全正常、`/api/stats` 照样 200、`/actuator/health` 继续 `UP`，K8s 永远不会重启这个 Pod，
+监控图停在某个点，运维只能靠"图上没数据"发现。`producerAlive` 只是"能看见"，不是"能被自动处置"。
+
+新增 `config/ReadingStreamHealthIndicator`（Boot 4 的接口在 `org.springframework.boot.health.contributor`，
+不是 Boot 3 的 `actuate.health`）：`producerAlive()` 为 false → `Health.down()`，否则 `Health.up()`，
+detail 带 `producerAlive` / `activeSubscribers` / `dropped` / `publishFailures` / `productionFailures`。
+**`dropped` 与 `publishFailures` 不参与 UP/DOWN 判定**——慢客户端丢包是 `onBackpressureBuffer` 的设计内行为，
+拿它判死会变成"客户端越慢、Pod 重启越勤"，这比不重启更糟。
+
+**问题二：`?max=999999` 被截到 100，客户端分不清"推完了"和"被砍了"**
+
+`max-events-limit`（100）的截断发生在服务端内部，响应里没有任何回执：客户端收到 100 条后流正常结束，
+和"这个机房只推 100 条"在协议上完全一样。补 `X-Max-Events` 响应头（`StreamController` 里
+`markEffectiveLimit`，在 `markAsUnbufferedStream` 之后、`take(limit)` 之前写），头里的数就是本次实际会推的条数；
+不传 `max` 时写默认值 10。
+
+**踩到的坑**
+
+- **`@Component("readingStream")` 和 `ReadingStream` 撞 bean 名，容器起不来。** 单测直接 `new` 组件、不走容器，
+  102 条全绿；`StreamApiIT` 22 条全 error，报的是 `ApplicationContext failure threshold (1) exceeded`，
+  真实原因 `ConflictingBeanDefinitionException: Annotation-specified bean name 'readingStream' ... conflicts with
+  ... ReadingStream` 藏在 `target/surefire-reports/*.txt` 的第二个 `Caused by` 里。组件名改成 `readingStreamHealth`。
+  这条也说明了"有 IT 才有意义"：纯单测 100% 覆盖率的组件照样可能让服务起不来。
+- **包级方法的测试必须同包。** `ReadingStream.start()/stop()` 是 `@PostConstruct`/`@PreDestroy` 调的包级方法，
+  测试写在 `config` 包编译报"不是公共的"。把测试挪到 `service` 包即可，不必为了测试放宽可见性。
+- `management.endpoint.health.show-details: never`（上一轮刚从 `always` 改过来）意味着**匿名请求看不到组件与明细**，
+  所以健康检查只能靠单测覆盖，IT 里只能断言 200 + `"status":"UP"`。
+
+**结果**：单元 98 → 102（`ReadingStreamHealthIndicatorTest` 3 条：UP 带五项 detail、`stop()` 后 DOWN、
+只丢包不判死；`StreamControllerTest` 10 条，含截断/显式/不传三种 `X-Max-Events`），
+覆盖 291/291 行、114/114 分支、95/95 方法、20/20 类全 100%；IT 21 → 22（真端口断言 `X-Max-Events=100`）。
+真机复验：`?max=999999` → `X-Max-Events: 100`、不传 → `10`、`/actuator/health` → `{"groups":["liveness","readiness"],"status":"UP"}`、
+`/api/stats` → `producerAlive:true`。
+
 ### 4.6.153 asura-restful：更新接口能把必填字段改成空白，未知排序字段静默不生效
 
 这个模块前四轮已经把分页越界、并发唯一性、浮点截断、上传超限都修过，覆盖率 439/439 行 100%。这轮从"约束的漏洞"和"白名单的兜底"两个方向摸。

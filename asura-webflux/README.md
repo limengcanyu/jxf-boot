@@ -93,6 +93,8 @@ curl -s localhost:8130/api/stats
 
 `max` 的三条规则：**不传** → 按 `default-max-events`（10）推完即止；**传了就必须是正整数**，
 `?max=0` / `?max=-3` 一律 400 + `INVALID_ARGUMENT`；**超过 `max-events-limit`（100）** 按 100 截断。
+实际生效条数写在响应头 `X-Max-Events` 里：`?max=999999` 时客户端看到 `X-Max-Events: 100` 才知道
+"是推完了，不是被砍在半路"——流正常结束和被截断在事件体上长得一模一样。
 
 ```bash
 curl -s "localhost:8130/api/rooms/nj-1/stream?max=0"
@@ -157,6 +159,25 @@ sink.asFlux()
 
 `/api/stats` 里加了 `producerAlive` 与 `productionFailures` 两个字段。没有它们，"静默停摆"和"一切正常"
 在外部看起来完全一样。
+
+**"还活着"必须进健康检查，否则 K8s 不会重启它。** `/api/stats` 有了 `producerAlive` 只是"能看见"，
+探针看的却是 `/actuator/health`——采样循环死后它依旧是 `UP`，Pod 永远不会被重启，监控图就一直停在那个点。
+本模块用一个 `HealthIndicator` 把 `producerAlive` 接进健康检查：
+
+```java
+@Component("readingStreamHealth")   // 注意别叫 "readingStream"
+class ReadingStreamHealthIndicator implements HealthIndicator {
+    public Health health() {
+        return stream.producerAlive()
+                ? Health.up().withDetail("activeSubscribers", ...).build()
+                : Health.down().withDetail("productionFailures", ...).build();
+    }
+}
+```
+
+`dropped` / `publishFailures` / `productionFailures` 只作为 detail 暴露、不参与 UP/DOWN 判定：
+慢客户端丢包是 `onBackpressureBuffer` 的设计内行为，让它把整个实例判死会变成"客户端越慢，Pod 被重启得越勤"。
+Boot 4 里这套接口在 `org.springframework.boot.health.contributor` 包（不是 Boot 3 的 `actuate.health`）。
 
 **超时必须设在聚合之后、兜底之前。**
 
@@ -248,17 +269,31 @@ WebFlux 默认按 RFC 9457 回 400，但 body 里只有 `type/title/status/detai
 现在全程 `long`（`RoomViewResponse.of` / `RoomProfile.slowDownstream` 都收 `long`），
 配置侧再加上限 1 小时，把"34 天超时"这种配置错误变成启动失败。
 
+**⑫ health 组件名取成 `readingStream`，容器直接起不来。** `ReadingStream` 的默认 bean 名就是 `readingStream`，
+`@Component("readingStream")` 与之同名，启动抛 `ConflictingBeanDefinitionException`。
+麻烦的是纯单测不走容器、102 条全绿，一到 `StreamApiIT` 22 条全 error（上下文加载失败，`@SpringBootTest` 的
+失败还会被缓存成 "failure threshold exceeded" 把真实原因埋在第二个 `Caused by` 里）。组件名改成
+`readingStreamHealth`，actuator 里就按这个名字出现。
+
+**⑬ 健康检查只证明"进程还在"，不证明"还在出数据"。** 采样循环被异常杀掉之后 `/actuator/health` 依旧 `UP`、
+`/api/stats` 依旧 200，只有 `producerAlive=false`。改前 K8s 探针看的是前者，所以这种停摆能一直躺到有人
+发现监控图不动为止。
+
+**⑭ 截断没有回执，客户端只能靠数数猜。** `?max=999999` 被截到 100 时，客户端收到 100 条就结束了，
+和"机房只有 100 条"在协议上完全一样。补 `X-Max-Events` 响应头之后，客户端不需要猜：
+头里的数就是这次实际会推的条数。同理不传 `max` 时头里写默认值 10。
+
 ## 7. 测试
 
 ```bash
-# 单元 98 条：不启 Spring、不连网络
+# 单元 102 条：不启 Spring、不连网络
 mvn -B -pl asura-webflux -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 21 条：真起 Netty（RANDOM_PORT），全部走真实 HTTP
+# 集成 22 条：真起 Netty（RANDOM_PORT），全部走真实 HTTP
 mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **276/276 = 100%**，分支 **112/112 = 100%**，方法 92/92，类 19/19（`verify -Pcoverage` 读
+行覆盖 **291/291 = 100%**，分支 **114/114 = 100%**，方法 95/95，类 20/20（`verify -Pcoverage` 读
 `target/site/jacoco/jacoco.xml`）。此前 `ReadingStream.publish` 的失败分支一直空着，
 这一轮证实它其实可达（见第 7 节末尾那条），顺手补成了 `publishFailures` 指标。
 
@@ -267,10 +302,11 @@ mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 | `service/RoomAggregatorTest` | 8 | 快机房 LIVE、过热按超出阈值的度数算告警、慢机房降级、超时阈值真的生效、未知机房在订阅前就抛 |
 | `service/ReadingStreamTest` | 7 | 多播到每个订阅者、机房之间互不串流、背压丢尾（20 条 / 缓冲 8 / 丢 12）、活跃订阅计数、停止时 complete、无订阅时 publish 不炸、**停机后 publish 计入 `publishFailures`** |
 | `service/ReadingStreamProducerTest` | 8 | `start()` 后每个机房都在推、采样值在基准 ±1.5 且一位小数、`stop()` 真的 dispose、重复 stop 幂等、停机后 publish 无害、**单轮异常不杀循环且计数**、`producerAlive` 三态、interval 报错只记日志 |
+| `service/ReadingStreamHealthIndicatorTest` | 3 | 采样循环活着时 `UP` 且带五项 detail、`stop()` 之后 `DOWN`、**只丢包不判死**（慢客户端不是故障） |
 | `service/DiagnosisServiceTest` | 4 | 阻塞调用跑在 `boundedElastic-*` 而不是 `reactor-http-nio-*`、耗时被 1000ms 截断、未知机房直接抛 |
 | `service/RoomCatalogTest` | 5 | 三个机房的配置、`find` 空结果、`require` 抛 `RoomNotFoundException`、`all()` 排序 |
 | `web/RoomControllerTest` | 8 | `degradedExpected` 由「机房下游耗时 vs 全局超时」算出、单机房详情、聚合结果与配置表名称合并、降级 source 不被改写成 LIVE、诊断映射、**超时超过 int 范围时不许溢出成负数** |
-| `web/StreamControllerTest` | 9 | SSE 帧带 `id`/`event`、不传 `max` 取默认 10、`max` 超限截到 100、正常 `max`、未知机房在订阅前拒掉、stats 计数、`max=0` 与负数报错、**响应头 `no-cache` + `X-Accel-Buffering: no`** |
+| `web/StreamControllerTest` | 10 | SSE 帧带 `id`/`event`、不传 `max` 取默认 10、`max` 超限截到 100、正常 `max`、未知机房在订阅前拒掉、stats 计数、`max=0` 与负数报错、**响应头 `no-cache` + `X-Accel-Buffering: no`**、**`X-Max-Events` 写生效条数（截断 / 显式 / 不传三种）** |
 | `web/ApiExceptionHandlerTest` | 24 | 404 + `ROOM_NOT_FOUND`、400 + `INVALID_ARGUMENT`、两个码不同；**第四轮补**：404/405/415/406 各自的中文信封与 `code`、405 无支持列表、415 无内容类型、406 无产出类型、参数类型错（有/无方法参数）、普通 `TypeMismatchException`、请求体读不出来（`INVALID_BODY`）、`NumberFormatException` 有/无消息、原因链自引用、路径与参数名的三种回退（含「名字拿不到」的两层回退） |
 | `web/dto/ResponseMappingTest` | 4 | 四个 DTO 的 `of` 逐字段对应（每个字段值互不相同，错位立刻暴露） |
 | `config/WebfluxPropertiesTest` | 5 | 三个正数校验、`default-max-events` 非正、max-events 上下限关系、**超时上限（1 小时，正好等于要通过）** |
@@ -279,7 +315,7 @@ mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 
 | 集成测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `StreamApiIT` | 21 | 真 HTTP 拉 SSE、默认与上限条数、未知机房 404、机房列表、LIVE 与 DEGRADED 两条摘要、诊断落在弹性线程、订阅计数归零、`?max=abc` 400 + `INVALID_ARGUMENT`、`?max=0` / `?max=-3` 400、`degradedExpected` 与 `source` 自洽、stats 的 `producerAlive`、actuator 不吐组件明细；**第四轮补**：未知路径 / 不支持的方法 / Accept 不满足 / `?max=abc` / `?max=0` 五条，每条都断言响应里没有 `timestamp`（即没落回默认错误体）；**第五轮补**：SSE 响应头 `no-cache` + `X-Accel-Buffering: no` |
+| `StreamApiIT` | 22 | 真 HTTP 拉 SSE、默认与上限条数、未知机房 404、机房列表、LIVE 与 DEGRADED 两条摘要、诊断落在弹性线程、订阅计数归零、`?max=abc` 400 + `INVALID_ARGUMENT`、`?max=0` / `?max=-3` 400、`degradedExpected` 与 `source` 自洽、stats 的 `producerAlive`、actuator 不吐组件明细；**第四轮补**：未知路径 / 不支持的方法 / Accept 不满足 / `?max=abc` / `?max=0` 五条，每条都断言响应里没有 `timestamp`（即没落回默认错误体）；**第五轮补**：SSE 响应头 `no-cache` + `X-Accel-Buffering: no`、`X-Max-Events` 在真端口下等于上限值 |
 
 三个值得复用的手法：
 
@@ -299,6 +335,9 @@ mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 - **`producerAlive` 与 `productionFailures` 才是"停摆"的观测点**：采样循环被异常杀掉后，HTTP、actuator、
   `/api/stats` 全都正常，只有这两个字段会变。测试里用 Mockito 让 `catalog.all()` 第一轮抛异常、之后正常，
   `awaitUntil` 收到数据即证明 interval 没被取消。
+- **包级方法（`@PostConstruct void start()`）的测试必须和生产类同包**。`ReadingStreamHealthIndicator` 在
+  `config` 包，测试原先也放在 `config`，调用 `stream.start()` 编译就报"不是公共的"。挪到 `service` 包即可，
+  不必为了测试把 `start()/stop()` 改成 `public`。
 - **"这个分支构造不出来"往往是没找对入口**。原来 README 写着 `ReadingStream.publish`
   的失败分支不可达，理由是"停机后再 publish 仍是 `FAIL_ZERO_SUBSCRIBER`"。实测是反的：
   `stop()` 里 `tryEmitComplete()` 之后，`tryEmitNext` 返回 `FAIL_TERMINATED`，

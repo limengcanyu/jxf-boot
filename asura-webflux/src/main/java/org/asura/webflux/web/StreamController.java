@@ -54,8 +54,10 @@ public class StreamController {
             ServerHttpResponse response) {
         catalog.require(roomId);
         markAsUnbufferedStream(response);
+        int limit = resolveLimit(max);
+        markEffectiveLimit(response, limit);
         return stream.readings(roomId)
-                .take(resolveLimit(max))
+                .take(limit)
                 .map(reading -> ServerSentEvent.builder(SensorReadingResponse.of(reading))
                         .id(Long.toString(reading.atEpochMilli()))
                         .event("reading")
@@ -67,6 +69,17 @@ public class StreamController {
         return new StreamStatsResponse(stream.activeSubscribers(), stream.totalSubscriptions(),
                 stream.closedSubscriptions(), stream.droppedCount(), properties.bufferSize(),
                 stream.producerAlive(), stream.productionFailures(), stream.publishFailures());
+    }
+
+    /**
+     * 告诉调用方"这次实际会推几条"。
+     *
+     * <p>{@code ?max=999999} 被截到 100 时，客户端原来只能通过"数到 100 条流就断开"去反推，
+     * 分不清是"推完了"还是"被截断了"。头里写明生效条数，配合 {@code take(n)}，
+     * 客户端可以在收到 n 条后主动断开，不必等服务端关连接。</p>
+     */
+    private static void markEffectiveLimit(ServerHttpResponse response, int limit) {
+        response.getHeaders().set("X-Max-Events", Integer.toString(limit));
     }
 
     /**

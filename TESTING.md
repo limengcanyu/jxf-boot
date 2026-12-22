@@ -1743,8 +1743,18 @@
   **验证命令是 `mvn -pl <module> verify -Pintegration`**，不要因为 `mvn test` 是绿的就以为改对了。
   口径已固化成 `scripts/check-empty-tests.sh --strict`（判据是"`@Test` 方法体里除注释外没有任何语句"，
   不看方法名），随 `verify` 自动执行；反向验证过：临时放回一个空 `contextLoads` 立刻红。
-- `asura-webflux`：已整改完成（四轮补错误信封 + 第五轮 4.6.115 补 SSE 响应头），可作为"响应式/背压"场景的参考样例。
-  98 条单元（行覆盖 276/276 = 100%，分支 112/112，方法 92/92）+ 21 条 `StreamApiIT`（无容器，真起 Netty + `RANDOM_PORT`）。
+- `asura-webflux`：已整改完成（四轮补错误信封 + 第五轮 4.6.115 补 SSE 响应头 + 第六轮 4.6.154 补健康检查与
+  `X-Max-Events`），可作为"响应式/背压"场景的参考样例。
+  102 条单元（行覆盖 291/291 = 100%，分支 114/114，方法 95/95，类 20/20）+ 22 条 `StreamApiIT`
+  （无容器，真起 Netty + `RANDOM_PORT`）。**"服务还在出数据"必须单独进健康检查**：采样循环死掉之后
+  `/actuator/health` 仍是 `UP`、`/api/stats` 仍是 200，只有 `producerAlive=false`，探针看不到就等于
+  K8s 永远不重启；`HealthIndicator` 只用 `producerAlive` 判 UP/DOWN，`dropped`/`productionFailures` 只做 detail
+  （慢客户端丢包是设计内行为，不能拿它判死实例）。**`@Component` 显式命名要避开同包业务类的默认 bean 名**：
+  `@Component("readingStream")` 与 `ReadingStream` 撞名，纯单测 102 条全绿、`StreamApiIT` 22 条全 error，
+  而且真实原因（`ConflictingBeanDefinitionException`）藏在 `ApplicationContext failure threshold exceeded`
+  之下，只能翻 `target/surefire-reports/*.txt` 里的第二个 `Caused by`。
+  **包级方法（`@PostConstruct void start()`）的测试必须和生产类同包**，否则编译报"不是公共的"——
+  `ReadingStreamHealthIndicatorTest` 因此从 `config` 包挪到 `service` 包，不必为此放宽方法可见性。
   **SSE 的验收要连同响应头一起看**：只有 `Content-Type` 不够，`Cache-Control: no-cache` 与
   `X-Accel-Buffering: no` 缺一个，中间缓存/Nginx 就敢把几十字节的帧攒成一批再发。
   这和"心跳间隔 vs `proxy_read_timeout`"是一对：一个管"连接别断"，一个管"帧别攒"。
@@ -1773,6 +1783,9 @@
   这里曾写着 `directBestEffort` 的发送失败分支不可达（"停机后仍是 `FAIL_ZERO_SUBSCRIBER`"），
   第三轮实测是反的——`stop()` 调过 `tryEmitComplete()` 之后 `tryEmitNext` 返回 `FAIL_TERMINATED`，
   `stop()` + 两次 `publish` 就走到。留空之前先写一条用例跑一遍，比在文档里断言不可达可靠。
+  另：**"截断"和"推完"在协议上必须能区分**——`?max=999999` 被截到 100 后流正常结束，客户端数到 100 条
+  分不清是被砍还是本来就只有 100 条，所以补了 `X-Max-Events` 响应头（不传 `max` 时写默认值），
+  单测断言三个分支（截断/显式/不传）+ IT 断言真端口下的值，缺一个都会退化成"只能靠数数猜"。
   第二轮（语义审计）补的三个缺陷：①`Flux.interval(...).subscribe(tick -> ...)` 的 `LambdaSubscriber`
   遇到 tick 内异常会**取消整条订阅**——一次抖动采样永久停摆，而 HTTP 全 200、actuator 全 UP；
   改成每轮 try/catch + `productionFailures` 计数，并把 `producerAlive`/`productionFailures` 加进 `/api/stats`
