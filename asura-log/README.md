@@ -18,7 +18,7 @@
 
 ```bash
 mvn -pl asura-log -am clean package -DskipTests=true
-java -jar asura-log/target/asura-log-1.4.0.jar
+java -jar asura-log/target/asura-log-1.5.0-SNAPSHOT.jar
 ```
 
 端口 8155，默认 `dev` profile。

@@ -28,12 +28,12 @@ Spring AI 的坑集中在"看起来跑通了，其实没跑"：
 mvn -pl asura-ai-alibaba -am -DskipTests=true clean package
 
 # 无 Key 演示档：向量检索、计算器、接口清单、健康检查全部可用，对话类接口返回 503
-java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.4.0.jar \
+java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.5.0-SNAPSHOT.jar \
      --spring.profiles.active=local
 
 # 真实模型：必须给 Key，否则启动阶段就失败
 AI_DASHSCOPE_API_KEY=sk-xxxx \
-java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.4.0.jar
+java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.5.0-SNAPSHOT.jar
 ```
 
 端口 **8176**。原来写 8080，本机被 `jxf-cloud/services/athena-order-service` 的 surefire 进程（PID 19040）常驻占用。
