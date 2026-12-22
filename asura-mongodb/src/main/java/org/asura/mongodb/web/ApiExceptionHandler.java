@@ -20,6 +20,8 @@ import org.springframework.web.ErrorResponse;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.validation.FieldError;
+import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -28,6 +30,7 @@ import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.net.URI;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -128,6 +131,31 @@ public class ApiExceptionHandler {
         log.warn("数值溢出: {}", e.getMessage());
         return respond(problem(HttpStatus.CONFLICT, "库存溢出",
                 "库存数量超出可表示范围，请核对转移数量", request));
+    }
+
+    /**
+     * 请求体字段校验失败（{@code @Valid} + Bean Validation）。
+     *
+     * <p>不打这一层的话，{@code MethodArgumentNotValidException} 会被框架的
+     * {@code ProblemDetailsExceptionHandler} 接住，回的是英文 {@code "Invalid request content."}、
+     * 不说是哪个字段错了——而这个模块其余 4xx 都是中文、都带 {@code instance}，
+     * 同一个接口同一个状态码会出现两种错误形状。
+     *
+     * <p>字段顺序按 Bean Validation 的遍历顺序，用 {@code putIfAbsent} 保留先到的一条：
+     * 一个字段被 {@code @NotBlank} 与 {@code @Size} 同时判错时（{@code "@Size"} 不拦 null，
+     * 但 {@code "  "} trim 成 null 后只剩 {@code @NotBlank}），先到的就是根因。
+     */
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ProblemDetail> handleValidation(MethodArgumentNotValidException e,
+                                                          HttpServletRequest request) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        for (FieldError error : e.getBindingResult().getFieldErrors()) {
+            errors.putIfAbsent(error.getField(), error.getDefaultMessage());
+        }
+        log.warn("参数校验失败: {}", errors);
+        ProblemDetail problem = problem(HttpStatus.BAD_REQUEST, "参数校验失败", "请求体字段不合法", request);
+        problem.setProperty("errors", errors);
+        return respond(problem);
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

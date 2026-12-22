@@ -74,6 +74,55 @@ class ProductControllerTest {
     }
 
     @Test
+    @DisplayName("POST 创建：请求体里的 id / version / createdAt 进不了实体（只认白名单五字段）")
+    void createIgnoresServerFields() throws Exception {
+        when(productService.create(any(Product.class))).thenReturn(sample());
+
+        mockMvc.perform(post("/mongo/products")
+                        .contentType("application/json")
+                        .content("{\"id\":\"forged-id\",\"version\":9,\"createdAt\":\"1999-01-01T00:00:00Z\","
+                                + "\"name\":\"机械键盘\",\"price\":599.00,\"stock\":10}"))
+                .andExpect(status().isCreated());
+
+        ArgumentCaptor<Product> captor = ArgumentCaptor.forClass(Product.class);
+        verify(productService).create(captor.capture());
+        assertThat(captor.getValue().getId()).isNull();
+        assertThat(captor.getValue().getVersion()).isNull();
+        assertThat(captor.getValue().getCreatedAt()).isAfter(java.time.Instant.parse("2020-01-01T00:00:00Z"));
+    }
+
+    @Test
+    @DisplayName("POST 创建：名称两侧空格在 DTO 里就被 trim，服务层拿到的已是干净值")
+    void createTrimsName() throws Exception {
+        when(productService.create(any(Product.class))).thenReturn(sample());
+
+        mockMvc.perform(post("/mongo/products")
+                        .contentType("application/json")
+                        .content("{\"name\":\"  机械键盘  \",\"price\":599.00,\"stock\":10}"))
+                .andExpect(status().isCreated());
+
+        ArgumentCaptor<Product> captor = ArgumentCaptor.forClass(Product.class);
+        verify(productService).create(captor.capture());
+        assertThat(captor.getValue().getName()).isEqualTo("机械键盘");
+    }
+
+    @Test
+    @DisplayName("POST 创建：缺名称 / 价格非正 / 负库存在入口就 400，不落库")
+    void createRejectsInvalidFields() throws Exception {
+        for (String body : List.of(
+                "{\"price\":1.00,\"stock\":1}",
+                "{\"name\":\"   \",\"price\":1.00,\"stock\":1}",
+                "{\"name\":\"键盘\",\"price\":0,\"stock\":1}",
+                "{\"name\":\"键盘\",\"price\":1.00,\"stock\":-1}")) {
+            mockMvc.perform(post("/mongo/products").contentType("application/json").content(body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.title").value("参数校验失败"))
+                    .andExpect(jsonPath("$.errors").isNotEmpty());
+        }
+        verify(productService, never()).create(any(Product.class));
+    }
+
+    @Test
     @DisplayName("GET 单个：id 走 path 变量")
     void getById() throws Exception {
         when(productService.get("p-1")).thenReturn(sample());

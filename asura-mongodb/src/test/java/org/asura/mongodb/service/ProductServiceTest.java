@@ -65,6 +65,76 @@ class ProductServiceTest {
     }
 
     @Test
+    @DisplayName("create 清掉客户端给的 version：非空版本号会被 save 当成已存在文档，定位不到 id 就抛异常（实测 500）")
+    void createClearsVersion() {
+        Product input = new Product("键盘", "外设", new BigDecimal("599.00"), 10, List.of());
+        input.setVersion(9L);
+        when(repository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        service.create(input);
+
+        assertThat(input.getVersion()).isNull();
+    }
+
+    @Test
+    @DisplayName("create 用服务端时间覆盖 createdAt：请求里带的创建时间不可信")
+    void createOverwritesCreatedAt() {
+        Product input = new Product("键盘", "外设", new BigDecimal("599.00"), 10, List.of());
+        input.setCreatedAt(java.time.Instant.parse("1999-01-01T00:00:00Z"));
+        when(repository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        java.time.Instant before = java.time.Instant.now().minusSeconds(1);
+        Product saved = service.create(input);
+
+        assertThat(saved.getCreatedAt()).isAfter(before);
+    }
+
+    @Test
+    @DisplayName("create 把名称与分类 trim 掉：@Indexed 眼里 \"  键盘  \" 与 \"键盘\" 是两个值")
+    void createTrimsNameAndCategory() {
+        Product input = new Product("  键盘  ", "  外设  ", new BigDecimal("599.00"), 10, null);
+        when(repository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Product saved = service.create(input);
+
+        assertThat(saved.getName()).isEqualTo("键盘");
+        assertThat(saved.getCategory()).isEqualTo("外设");
+        assertThat(saved.getTags()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("create 拒绝超长名称与分类，也拒绝整包为空")
+    void createRejectsOutOfRange() {
+        when(repository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        assertThatThrownBy(() -> service.create(null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("商品内容不能为空");
+        assertThatThrownBy(() -> service.create(
+                new Product("z".repeat(201), null, new BigDecimal("1"), 1, null)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("商品名称不能超过 200 个字符");
+        assertThatThrownBy(() -> service.create(
+                new Product("键盘", "c".repeat(65), new BigDecimal("1"), 1, null)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("分类不能超过 64 个字符");
+        assertThatThrownBy(() -> service.create(
+                new Product("   ", null, new BigDecimal("1"), 1, null)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("商品名称不能为空");
+    }
+
+    @Test
+    @DisplayName("create 归一整包标签：null 与空白元素丢掉，避免 null 进数组后聚合报错")
+    void createNormalisesTags() {
+        Product input = new Product("键盘", null, new BigDecimal("1"), 1,
+                java.util.Arrays.asList("  hot  ", null, "  "));
+        when(repository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        assertThat(service.create(input).getTags()).containsExactly("hot");
+    }
+
+    @Test
     @DisplayName("get 命中时原样返回文档")
     void getReturnsProduct() {
         Product product = new Product("鼠标", "外设", new BigDecimal("99.00"), 5, List.of());

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Map;
 import org.asura.mongodb.exception.InsufficientStockException;
 import org.asura.mongodb.exception.ProductNotFoundException;
 import org.junit.jupiter.api.DisplayName;
@@ -21,6 +22,9 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.mock.http.client.MockClientHttpResponse;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.validation.MapBindingResult;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.core.MethodParameter;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -275,6 +279,28 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("请求体校验失败：400 + 中文标题 + errors 指明字段（不打这层时框架回英文 Invalid request content）")
+    void validationFailure() throws Exception {
+        // MapBindingResult 而不是 BeanPropertyBindingResult：后者会去 bean 上找 getter，
+        // 而这里只想造"两个字段校验失败"这件事，不需要一个真实的承载对象
+        MapBindingResult binding = new MapBindingResult(new java.util.HashMap<>(), "createProductRequest");
+        binding.rejectValue("name", "NotBlank", "商品名称不能为空");
+        binding.rejectValue("price", "NotNull", "价格不能为空");
+        MethodArgumentNotValidException e = new MethodArgumentNotValidException(
+                new MethodParameter(Object.class.getMethod("toString"), -1), binding);
+
+        ResponseEntity<ProblemDetail> response = handler.handleValidation(e, request);
+        ProblemDetail problem = body(response);
+
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getTitle()).isEqualTo("参数校验失败");
+        assertThat(problem.getInstance()).isEqualTo(URI.create("/mongo/products"));
+        assertThat(problem.getProperties()).containsEntry("errors",
+                Map.of("name", "商品名称不能为空", "price", "价格不能为空"));
+    }
+
+    @Test
     @DisplayName("兜底：带 ErrorResponse 的异常保留自己的状态码，英文标题换中文")
     void unexpectedKeepsOwnStatus() {
         ProblemDetail problem = body(handler.handleUnexpected(
@@ -291,5 +317,143 @@ class ApiExceptionHandlerTest {
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
         assertThat(problem.getDetail()).isEqualTo("请稍后重试").doesNotContain("Mongo");
+    }
+
+    @Test
+    @DisplayName("Content-Type 缺失（null）：detail 写「未知类型」，不拼 null 字符串")
+    void mediaTypeWithoutContentType() {
+        ProblemDetail problem = body(handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException((MediaType) null, List.of(MediaType.APPLICATION_JSON)), request));
+
+        assertThat(problem.getDetail()).contains("收到 未知类型").doesNotContain("null");
+    }
+
+    @Test
+    @DisplayName("Content-Type 有值（text/plain）：detail 把它原样写出来，调用方才知道自己发的是什么")
+    void mediaTypeWithContentType() {
+        ProblemDetail problem = body(handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException(MediaType.TEXT_PLAIN, List.of(MediaType.APPLICATION_JSON)),
+                request));
+
+        assertThat(problem.getDetail()).contains("text/plain").contains("application/json");
+        assertThat(problem.getProperties()).containsKey("supported");
+    }
+
+    @Test
+    @DisplayName("状态码认识、但标题已是业务自己的中文：不覆盖它（只换框架默认的英文 reason phrase）")
+    void unexpectedWithCustomTitleKept() {
+        ProblemDetail body = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "自定义");
+        body.setTitle("业务自己写的标题");
+
+        ProblemDetail problem = body(handler.handleUnexpected(new FakeErrorResponse(body), request));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+        assertThat(problem.getTitle()).isEqualTo("业务自己写的标题");
+    }
+
+    @Test
+    @DisplayName("非标准状态码（999）：HttpStatus.resolve 为 null 时保留原来的 body，不改标题")
+    void unexpectedWithNonStandardStatus() {
+        ProblemDetail body = ProblemDetail.forStatusAndDetail(org.springframework.http.HttpStatusCode.valueOf(999), "自定义");
+
+        ProblemDetail problem = body(handler.handleUnexpected(new FakeErrorResponse(body), request));
+
+        assertThat(problem.getStatus()).isEqualTo(999);
+        assertThat(problem.getTitle()).isNull();
+    }
+
+    @Test
+    @DisplayName("没有请求上下文时也能造信封，只是不写 instance")
+    void envelopeWithoutRequest() {
+        ProblemDetail problem = body(handler.handleNotFound(new ProductNotFoundException("p-1"), null));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.NOT_FOUND.value());
+        assertThat(problem.getInstance()).isNull();
+    }
+
+    @Test
+    @DisplayName("只带 TransientTransactionError 标签（不含 WriteConflict 字样）也算可重试")
+    void transientLabelOnly() {
+        ProblemDetail problem = body(handler.handleDataIntegrity(
+                new DataIntegrityViolationException("MongoDB error, errorLabels: [TransientTransactionError]"), request));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+        assertThat(problem.getTitle()).isEqualTo("并发更新冲突");
+    }
+
+    @Test
+    @DisplayName("只带 error 112（不含标签）也算可重试")
+    void errorCodeOnly() {
+        ProblemDetail problem = body(handler.handleDataIntegrity(
+                new DataIntegrityViolationException("Command failed with error 112"), request));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+        assertThat(problem.getTitle()).isEqualTo("并发更新冲突");
+    }
+
+    @Test
+    @DisplayName("cause 自己指向自己时不能死循环（沿链找根因必须有终止条件）")
+    void selfCausedException() {
+        ProblemDetail problem = body(handler.handleDataIntegrity(
+                new DataIntegrityViolationException("boom", new SelfCausedException("自引用")), request));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+        assertThat(problem.getTitle()).isEqualTo("数据冲突");
+        assertThat(problem.getDetail()).doesNotContain("自引用");
+    }
+
+    @Test
+    @DisplayName("根因没有 message 时退回类名，不拼出 null")
+    void messageLessCause() {
+        ProblemDetail problem = body(handler.handleDataIntegrity(
+                new DataIntegrityViolationException("boom", new RuntimeException((String) null)), request));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+        assertThat(problem.getDetail()).doesNotContain("null");
+    }
+
+    @Test
+    @DisplayName("JSON 提前结束也归到「不是合法 JSON」")
+    void unreadableUnexpectedEnd() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException(
+                "JSON parse error", new IllegalArgumentException("Unexpected end-of-input: expected close marker"),
+                new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+
+        assertThat(body(handler.handleUnreadable(e, request)).getDetail()).contains("不是合法 JSON");
+    }
+
+    /** 一个既是异常、又是 {@link org.springframework.web.ErrorResponse} 的替身：用来测兜底里的状态码分支。 */
+    private static final class FakeErrorResponse extends RuntimeException
+            implements org.springframework.web.ErrorResponse {
+
+        private final ProblemDetail body;
+
+        private FakeErrorResponse(ProblemDetail body) {
+            super("boom");
+            this.body = body;
+        }
+
+        @Override
+        public org.springframework.http.HttpStatusCode getStatusCode() {
+            return org.springframework.http.HttpStatusCode.valueOf(body.getStatus());
+        }
+
+        @Override
+        public ProblemDetail getBody() {
+            return body;
+        }
+    }
+
+    /** cause 指向自己的异常：沿链遍历若不判 {@code cause != cause.getCause()} 会死循环。 */
+    private static final class SelfCausedException extends RuntimeException {
+
+        private SelfCausedException(String message) {
+            super(message);
+        }
+
+        @Override
+        public synchronized Throwable getCause() {
+            return this;
+        }
     }
 }

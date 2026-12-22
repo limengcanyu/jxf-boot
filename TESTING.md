@@ -872,7 +872,17 @@
   主代码两处改动都是删不可达分支：`VectorStoreServiceImpl.normalize()` 的 `cleaned.isEmpty()` 三元、
   `AgentServiceImpl.extractExpression()` 的 `length() <= 1` 判断（正则最短匹配就是 `1+1`）、
   `ResilientStore.fallback()` 的 `type == REDIS` 复检（调用点只在 `catch` 里，进 catch 时必然是 REDIS）。
-- `asura-mongodb`：已整改完成（第四轮 4.6.101 复验，1.4.0），67 条单元（行覆盖 229/229 = 100%，方法 77/77，分支 63/74）+ 28 条集成（Testcontainers `mongo:7` **单节点副本集**）。
+- `asura-mongodb`：已整改完成（第八轮 4.6.131 复验，1.4.0），94 条单元（行 267/267、分支 102/102、
+  方法 85/85、类 13/13、指令 1205/1205，**全 100%**）+ 31 条集成（Testcontainers `mongo:7` **单节点副本集**）。
+  **第八轮（实体当入参 · 第 2 家）**：`POST /mongo/products` 收 `@RequestBody Product`，`id` 被 `setId(null)`
+  挡住了，但 `version` 没人管——`@Version` 的语义是"非空 = 已存在的文档"，`{"version":9}` 会让 save 走 update
+  路径、而 id 已清成 null 定位不到，**一个字段就把创建打成 500**，回的还是「请稍后重试」；`createdAt` 能直接
+  写成 1999 年；`"  键盘  "` 原样落库（`name` 是 `@Indexed`，空格版与不带空格是两个值）。
+  改成 `dto/CreateProductRequest` 白名单 + `@NotBlank/@Size/@DecimalMin/@Min`，service 层再清
+  `version`/`createdAt` 并 trim（内部调用没有 DTO 这层）；`@Valid` 上线后必须补
+  `MethodArgumentNotValidException` 的出口，否则框架回英文 `Invalid request content`。
+  同时补了 `server.port`（原来没配，起在 8080，文档却写 8093）和 `check-doc-ports.sh` 的
+  「文档有端口、代码没配置」方向——这个盲区让缺配置的模块一路绿灯。
   第四轮补的两条范式：①`HttpEnvelopeIT` 真打端口验错误信封，必须打**两个变体**（`Accept: text/html`、`Accept: application/xml`）——只跑 MockMvc 看不出 406 是空 body；②`ConcurrentTransferIT` 8 线程打同一对文档，断言失败**只能是** `OptimisticLockingFailureException` / `DataIntegrityViolationException` 且总量守恒——**事务写冲突在 Mongo 上被翻译成后者，只写乐观锁处理器等于没写**（改前 12 并发 10 个 500）。
   可作**"存储形态怎么测"**的参考样例：金额是不是 Decimal128、有没有多写 `_class`，用仓储查回来永远是"对的"，
   必须查原始 BSON（`mongoTemplate.getCollection("product").find().first()`）或者直接拿 `MappingMongoConverter.write(product, new Document())` 看产出。

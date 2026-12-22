@@ -1,6 +1,8 @@
 package org.asura.mongodb.web;
 
+import jakarta.validation.Valid;
 import org.asura.mongodb.domain.Product;
+import org.asura.mongodb.dto.CreateProductRequest;
 import org.asura.mongodb.service.InventoryService;
 import org.asura.mongodb.service.ProductService;
 import org.springframework.data.domain.Page;
@@ -30,11 +32,17 @@ public class ProductController {
         this.inventoryService = inventoryService;
     }
 
-    /** 创建成功是 201（资源由服务端生成 id），原来回 200。 */
+    /**
+     * 创建成功是 201（资源由服务端生成 id），原来回 200。
+     *
+     * <p>入参是 {@link CreateProductRequest} 而不是 {@code Product}：实体上的 {@code version}
+     * 被客户端写成 9 会让 save 走 update 路径、定位不到 id 直接 500（实测），
+     * {@code createdAt} 也能被伪造成任意时间。</p>
+     */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public Product create(@RequestBody Product product) {
-        return productService.create(product);
+    public Product create(@Valid @RequestBody CreateProductRequest request) {
+        return productService.create(request.toProduct());
     }
 
     @GetMapping("/{id}")

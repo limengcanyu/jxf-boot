@@ -28,7 +28,8 @@ docker exec -it asura-mongo mongosh --eval 'rs.initiate()'
 mvn -pl asura-mongodb -am spring-boot:run
 ```
 
-连接串用 `MONGODB_URI` 覆盖，默认 `mongodb://127.0.0.1:27017/asura?replicaSet=rs0`。端口 8093。
+连接串用 `MONGODB_URI` 覆盖，默认 `mongodb://127.0.0.1:27017/asura?replicaSet=rs0`。端口 8093，
+由 yml 里的 `server.port: ${SERVER_PORT:8093}` 决定（不写就是 8080，会和本机别的服务撞）。
 
 ## 3. 接口
 
@@ -140,6 +141,19 @@ mvn -pl asura-mongodb -am spring-boot:run
 **名称为空要在 service 拦**。`name` 不加 `@NotBlank` 也能存进去，结果是 `name: null` 的脏文档，
 `findByCategory` 能查出来、按名称展示时却空白；`Product` 是可变 POJO，校验只能放 service。
 
+**创建接口用 DTO 收参，不要 `@RequestBody Product`**。实体上有三个服务端字段，实测全都能被客户端写：
+`id` 原来靠 `setId(null)` 挡住了，`version` 没人管——Spring Data 看到非空版本号就认为"这是已存在的文档"、
+走 update 路径，而 id 已经清成 null 定位不到，**传一个 `"version":9` 就把创建接口打成 500**，
+回的还是「请稍后重试」这种越重试越错的引导；`createdAt` 更是直接落库，商品创建时间能写成 1999 年。
+现在入口是 `dto/CreateProductRequest`（五个字段的白名单）+ service 层再清一次 `version`/`createdAt`：
+白名单管 HTTP，服务层管内部调用，两层都要有。顺带把 `name` 与 `category` 的 trim 放进来——
+`name` 是 `@Indexed` 字段，`"  键盘  "` 与 `"键盘"` 在索引眼里是两个值。
+
+**`@Valid` 生效之后必须补一个校验失败的出口**。这个模块原来没有 `MethodArgumentNotValidException`
+的处理器，直接加注解的话框架的 `ProblemDetailsExceptionHandler` 会抢先接走，回英文
+`"Invalid request content."` 且不说哪个字段错了——同一个 400 出现两种错误形状。
+现在统一成 `{"title":"参数校验失败","errors":{"name":"商品名称不能为空"}}`。
+
 ## 5. 测试
 
 ```bash
@@ -150,21 +164,21 @@ mvn -pl asura-mongodb -am verify -Pintegration
 > 带 `-am` 会连 `asura-test` 自己的 `ContainerBaseStartupIT` 一起跑，它要 `rabbitmq:4-management`
 > 等镜像，本机没缓存（离线）时会卡 75 秒后失败，与本模块无关。
 
-67 条单元测试（行覆盖 229/229 = 100%，方法 77/77，分支 63/74、指令 1002/1008——未覆盖的分支都是
-「框架给不出 supported 列表」这类防御性写法）：
+94 条单元测试（行 267/267、分支 102/102、方法 85/85、类 13/13、指令 1205/1205，**全部 100%**）：
 
 | 测试类 | 条数 | 钉住什么 |
 | :--- | ---: | :--- |
 | `ProductTest` | 3 | 构造器自动填 `createdAt`；`version` 必须是 `Long` 而非 `long`（新建时为 `null`） |
-| `ProductServiceTest` | 14 | 四个查询分支（含"只有 minPrice"）、`page/size` 夹取、`create` 拒空价/零价/负库存/**空名称**、`$avg` 的 Decimal128/Double/BigDecimal/`null` 四形态 |
+| `CreateProductRequestTest` | 8 | 白名单（转出来的实体没有 id/version）、trim 发生在校验之前（`"  ab  "` 按 2 个字符算）、全空白名称变 null、名称/标签超长被拦、价格 0 与负库存、标签归一（null 与空白元素丢掉） |
+| `ProductServiceTest` | 19 | 四个查询分支（含"只有 minPrice"）、`page/size` 夹取、`create` 拒空价/零价/负库存/**空名称**/超长名称/超长分类/整包为空、清掉客户端给的 `version`、用服务端时间覆盖 `createdAt`、trim 名称与分类、标签归一、`$avg` 的 Decimal128/Double/BigDecimal/`null` 四形态 |
 | `InventoryServiceTest` | 8 | 非法数量/源目标相同/源不存在/库存不足/相加溢出都在第一次写之前拦下；目标不存在时确认已扣减（靠事务回滚）；抛的是 404/409 的领域异常 |
-| `ProductControllerTest` | 12 | 路由与参数绑定；`minPrice=abc` 必须 400；创建回 201；库存不足 409 与参数错误 400 区分 |
-| `ApiExceptionHandlerTest` | 21 | 信封三件套（problem+json/`about:blank`/`instance`）；业务 7 条（404/409 库存/409 乐观锁/409 WriteConflict/409 唯一键/503/409 溢出/400）；框架 10 条（404 路径、404 无处理器、405 带 `supported`、405 无列表、415、406、坏 JSON、字段类型错、`?page=abc`、缺参数）；兜底 2 条（保留 ErrorResponse 状态码并汉化标题、未知异常不漏原文） |
+| `ProductControllerTest` | 14 | 路由与参数绑定；`minPrice=abc` 必须 400；创建回 201；请求体里的 `id`/`version`/`createdAt` 进不了实体；名称两侧空格在 DTO 里就 trim；缺名称/价格非正/负库存四种非法体都 400 且不落库；库存不足 409 与参数错误 400 区分 |
+| `ApiExceptionHandlerTest` | 32 | 信封三件套（problem+json/`about:blank`/`instance`）；业务 7 条（404/409 库存/409 乐观锁/409 WriteConflict/409 唯一键/503/409 溢出/400）；框架 10 条（404 路径、404 无处理器、405 带 `supported`、405 无列表、415、406、坏 JSON、字段类型错、`?page=abc`、缺参数）；**校验失败 1 条**（400 + `errors` 指明字段）；兜底 2 条（保留 ErrorResponse 状态码并汉化标题、未知异常不漏原文）；分支补足 8 条（Content-Type 为 null 与有值两态、非标准状态码 999、业务自定义标题不被覆盖、无请求上下文、只带 `TransientTransactionError` / 只带 `error 112`、cause 自引用不死循环、根因无 message 退回类名、JSON 提前结束） |
 | `Decimal128ConverterTest` | 4 | 金额往返不丢精度（`0.10` 不能变成 `0.100000000000000005`），标度保留 |
 | `MongoConfigTest` | 4 | 直接看 `MappingMongoConverter` 写出的 BSON：无 `_class`、价格是 Decimal128、`Instant` 落成 `Date`；读回无损 |
 | `AsuraMongodbApplicationTest` | 2 | `@EnableTransactionManagement` 没被删（删了 `@Transactional` 静默失效） |
 
-28 条集成测试，继承 `AbstractMongoIntegrationTest`（Testcontainers 起**单节点副本集**，
+31 条集成测试，继承 `AbstractMongoIntegrationTest`（Testcontainers 起**单节点副本集**，
 否则事务跑不了）：
 - `ProductRepositoryIT`：保存/查询、分页+价格过滤、只按最低价过滤、标签查询与分类计数
 - `ProductIndexIT`：**直接问库要索引列表**——`name` 单字段索引存在、`idx_category_price` 的两列顺序与方向正确
@@ -172,8 +186,9 @@ mvn -pl asura-mongodb -am verify -Pintegration
 - `ProductStatsIT`：按分类聚合（数量/库存/均价）、空集合、404 语义
 - `InventoryTransactionIT`：转移成功、目标不存在整体回滚、库存不足不产生写入、**抛 409 而不是 500**
 - `MongoConversionIT`：无 `_class`、金额是 Decimal128、版本号自增
-- `HttpEnvelopeIT`：真打端口 11 条——未知路径（含 `Accept: text/html`）、405（含 `Accept: application/xml`）、
-  415、406、坏 JSON、字段类型错、`?page=abc`、缺 `quantity`、业务 404；每条都断言 problem+json +
+- `HttpEnvelopeIT`：真打端口 14 条——未知路径（含 `Accept: text/html`）、405（含 `Accept: application/xml`）、
+  415、406、坏 JSON、字段类型错、`?page=abc`、缺 `quantity`、业务 404、**字段越界 400 带 `errors`**、
+  **`version`/`createdAt` 伪造后仍是服务端值**、**名称空格被 trim**；每条都断言 problem+json +
   中文标题 + `type=about:blank` + `instance`。**只看单元测试发现不了 `Accept: application/xml` 打 405 是空 body**
 - `ConcurrentTransferIT`：8 并发转移同一对商品，失败只能是 `OptimisticLockingFailureException` 或
   `DataIntegrityViolationException`（都是可重试冲突），且"源减少量 = 目标增加量 = 成功次数"
@@ -210,6 +225,12 @@ mvn -pl asura-mongodb -am verify -Pintegration
 | `?page=abc` | 400 + `Failed to convert 'page' with value: 'abc'`（英文） | 400「参数 page 的值 abc 无法转换为需要的类型」 |
 | 缺 `quantity` | 400 + `Required parameter 'quantity' is not present.`（英文） | 400「缺少必需参数 quantity（int）」 |
 | 12 并发各转移 1 件（第二轮） | 2×200 + 10×500（`DataIntegrityViolationException`/WriteConflict） | 1×200 + 11×409，库存 99/1 守恒 |
+| `{"version":9,...}` 创建 | 500「服务器内部错误」（引导重试，但永远失败） | 201，落库 `version:0` |
+| `{"createdAt":"1999-01-01T00:00:00Z",...}` 创建 | 201，创建时间是 1999 年 | 201，`createdAt` 是服务端当前时间 |
+| `{"name":"  空格键盘  ",...}` 创建 | 201，库里就是带空格的值 | 201，库里是 `空格键盘` |
+| `{"name":"   ","price":0,"stock":-1}` | 201，落库三个空格 + 0 价 + 负库存 | 400 `errors:{name:"商品名称不能为空",price:"价格必须大于 0",stock:"库存不能为负数"}` |
+| `{"name":"<201 个 z>",...}` | 201 | 400 `errors.name = 商品名称不能超过 200 个字符` |
+| 起服务 | 8093 连不上（yml 没配 `server.port`，实际在 8080） | 8093 正常（`server.port: ${SERVER_PORT:8093}`） |
 
 探针容器（用完即删）：`mongo:7 --replSet rs0`，`rs.initiate` 的 member host 必须写**容器内 hostname**，
 填 `127.0.0.1:27027` 或容器名都会报 `No host described in new configuration ... maps to this node`。

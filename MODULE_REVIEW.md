@@ -6486,6 +6486,64 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.131 asura-mongodb：一个 `"version":9` 就能把创建接口打成 500；8093 只是文档里的端口
+
+第八轮第 2 家。上一家 `asura-ai` 定的判据是「入口用 DTO，不用实体」，扫全仓 `@RequestBody` 的类型时
+这一家是唯一还在收实体做**写操作**的（`asura-jackson`/`asura-basic` 那两处是校验演示，故意收实体）。
+
+**怎么发现的**：起真机时先撞到一个更基础的问题——**curl 8093 连不上**。yml 里根本没有 `server.port`，
+应用安静地起在 8080；而 `README.md`、`ARCHITECTURE.md` 的模块表、`MODULE_REVIEW.md` 三处都写 8093
+（还注明"与 `asura-redisson` 共用"，而 redisson 的 8093 在 `application-redisson.yml` 里是真配了的）。
+`scripts/check-doc-ports.sh` 当时"通过"，因为它对"代码里没有 server.port"的模块直接 `continue`，
+只在"代码有、文档没有"和"两边都有但对不上"两个方向报错——**缺配置这个方向从来没查过**。
+
+改用 8080 直接打接口，五条各自独立：
+
+```
+POST {"id":"forged","version":9,"createdAt":"1999-01-01T00:00:00Z","name":"x","price":2,"stock":3}
+  → 500 {"detail":"请稍后重试","title":"服务器内部错误"}      ← 客户端传一个字段就 500，且引导去重试
+POST {"name":"  键盘  ",...}          → 201，库里就是 "  键盘  "
+POST {"createdAt":"1999-01-01T00:00:00Z",...} → 201，创建时间是 1999 年
+POST {"name":"   ","price":0,"stock":-1}      → 201，三个空格 + 0 价 + 负库存
+```
+
+`id` 是唯一被挡住的（`ProductService#create` 里 `setId(null)`）；`version`、`createdAt`、`name` 都没人管。
+
+**根因**：`@RequestBody Product`。`@Version` 的语义是"非空 = 已存在的文档"，Spring Data 见到 `version:9`
+就走 update 路径，而 id 刚被清成 null 定位不到，抛 `OptimisticLockingFailureException` 之外的异常 →
+兜底 500。这跟 `asura-ai` 的 `id` 注入是同一个病：**实体不是接口契约，是存储契约**。
+
+**改动（5 主代码 + 1 配置 + 1 脚本 + 4 测试 + 3 文档）**
+- 新建 `dto/CreateProductRequest`：五个字段的白名单，`@NotBlank/@Size/@DecimalMin/@Min`；
+  紧凑构造器 trim 名称与分类、把 `tags` 的 null/空白元素丢掉并合并 `null → []`；`toProduct()` 只带业务字段。
+- `ProductController#create` 改 `@Valid @RequestBody CreateProductRequest`。
+- `ProductService#create`：加 `normalise`/`normaliseTags`、名称与分类长度上限（200/64，与 DTO 对齐）、
+  `setVersion(null)`、无条件 `setCreatedAt(Instant.now())`。**服务层这层不能省**——定时任务、消息消费者
+  直连 service 时没有 DTO，而 `"  键盘  "` 在 `@Indexed` 眼里与 `"键盘"` 是两个值。
+- `ApiExceptionHandler` 新增 `handleValidation`：原来这个模块没有 `MethodArgumentNotValidException`
+  的出口，加 `@Valid` 之后框架的 `ProblemDetailsExceptionHandler` 会抢先接走、回英文
+  `"Invalid request content."` 且不说哪个字段错了。现在统一 `400 {"title":"参数校验失败","errors":{...}}`。
+- `pom.xml` 加 `spring-boot-starter-validation`（BOM 管版本）。
+- `application.yml` 加 `server.port: ${SERVER_PORT:8093}`。
+- `scripts/check-doc-ports.sh`：补第三个方向「文档标了端口、代码里没有 `server.port`」→ 报 `[缺配置]`；
+  顺手修了 properties 的占位符写法（`server.port=${SERVER_PORT:8160}`）原来不认，会把
+  `asura-deploy`/`asura-neo4j` 误判成没配端口。改完 74 个模块全绿，并做过负向验证
+  （临时摘掉 mongodb 的 port → 脚本报 `[缺配置] asura-mongodb`，复原后复绿）。
+- 测试：新建 `CreateProductRequestTest`（8 条）；`ProductServiceTest` 14→**19**；
+  `ProductControllerTest` 11→**14**；`ApiExceptionHandlerTest` 21→**32**（含 8 条补分支）；
+  `HttpEnvelopeIT` 11→**14**。顺手把该文件里 11 个未覆盖分支全部补掉——这一家原来的口径是
+  "分支 63/74，缺的都是防御性写法"，实际每一条都能构造出来（cause 自引用、根因无 message、
+  非标准状态码 999、Content-Type 为 null），不存在"测不到"的分支。
+
+**口径**：单元 67→**94**、集成 28→**31**，行 **267/267**、分支 **102/102**、方法 85/85、类 13/13、
+指令 1205/1205 —— 全 100%。真机 8093 六项复验：正常 201；`version`/`createdAt`/`id` 注入后
+落库仍是 `version:0` + 当前时间 + 服务端 id；空格名称存成 `空格键盘`；全空白名称 400；
+0 价 + 负库存 400 且 `errors` 一次给两条；201 字符名称 400。
+
+**判定标准（第八轮的收束）**：**文档写的端口必须有代码兑现**。端口这种"人肉对照"的东西最容易腐烂：
+配置漏一行不报错、不崩、不告警，只是所有人都打不通。校验脚本要按三个方向查
+（文档缺、代码缺、两边不一致），漏一个方向就等于没查——`asura-mongodb` 就藏在这个盲区里。
+
 ### 4.6.130 asura-ai：注册接口拿实体当入参，主键能被客户端指定、`"   "` 能注册、超长直接 500
 
 **为什么是这一家**：第七轮横切审计扫 UNIQUE 时把 `asura-ai` 记成待办——`users.username`/`users.email`

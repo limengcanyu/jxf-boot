@@ -1,3 +1,8 @@
+server:
+  # 端口必须显式写：不写就默认 8080，和本机其它服务撞车。ARCHITECTURE.md 的模块表写的就是 8093
+  # （与 asura-redisson 共用——两者不会同时起，都占 8093 是为了让"这套 demo 的默认地址"好记）
+  port: ${SERVER_PORT:8093}
+
 spring:
   application:
     name: asura-mongodb

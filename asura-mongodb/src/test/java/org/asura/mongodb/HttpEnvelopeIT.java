@@ -181,6 +181,56 @@ class HttpEnvelopeIT extends AbstractMongoIntegrationTest {
     }
 
     @Test
+    @DisplayName("请求体字段越界 → 400「参数校验失败」+ errors 指出字段（改造前框架回英文 Invalid request content）")
+    void validationFailure() {
+        JsonNode json = assertProblem(
+                send("POST", "/mongo/products", "{\"name\":\"   \",\"price\":0,\"stock\":1}",
+                        "application/json", null),
+                400, "参数校验失败", "/mongo/products");
+        assertThat(json.get("errors").get("name").asString()).isEqualTo("商品名称不能为空");
+        assertThat(json.get("errors").get("price").asString()).isEqualTo("价格必须大于 0");
+
+        JsonNode tooLong = assertProblem(
+                send("POST", "/mongo/products",
+                        "{\"name\":\"" + "z".repeat(201) + "\",\"price\":1,\"stock\":1}",
+                        "application/json", null),
+                400, "参数校验失败", "/mongo/products");
+        assertThat(tooLong.get("errors").get("name").asString()).isEqualTo("商品名称不能超过 200 个字符");
+    }
+
+    @Test
+    @DisplayName("请求体里的 version / createdAt 不再能进库：改造前 version:9 直接 500、createdAt 能写成 1999 年")
+    void serverFieldsCannotBeForged() {
+        HttpResponse<String> response = send("POST", "/mongo/products",
+                "{\"id\":\"forged-id\",\"version\":9,\"createdAt\":\"1999-01-01T00:00:00Z\","
+                        + "\"name\":\"注入测试\",\"price\":1.00,\"stock\":1}",
+                "application/json", null);
+
+        dump(response);
+        assertThat(response.statusCode()).isEqualTo(201);
+        JsonNode json = MAPPER.readTree(response.body());
+        assertThat(json.get("id").asString()).isNotEqualTo("forged-id");
+        assertThat(json.get("version").asLong()).isZero();
+        assertThat(json.get("createdAt").asString()).doesNotStartWith("1999");
+
+        productRepository.deleteById(json.get("id").asString());
+    }
+
+    @Test
+    @DisplayName("名称两侧空格被 trim 掉：@Indexed 眼里「  键盘  」与「键盘」是两个值")
+    void nameIsTrimmed() {
+        HttpResponse<String> response = send("POST", "/mongo/products",
+                "{\"name\":\"  空格键盘  \",\"price\":1.00,\"stock\":1}", "application/json", null);
+
+        dump(response);
+        assertThat(response.statusCode()).isEqualTo(201);
+        JsonNode json = MAPPER.readTree(response.body());
+        assertThat(json.get("name").asString()).isEqualTo("空格键盘");
+
+        productRepository.deleteById(json.get("id").asString());
+    }
+
+    @Test
     @DisplayName("业务错与框架错同一个信封：商品不存在也是 problem+json + 中文标题")
     void businessNotFound() {
         JsonNode json = assertProblem(send("GET", "/mongo/products/655000000000000000000000", null, null, null),
