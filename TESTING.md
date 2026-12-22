@@ -528,8 +528,9 @@
   另外补了失败出口：`AsyncExceptionHandler`（`@RestControllerAdvice`）把 `AsyncTimeoutException` 映成 504、
   `AsyncTaskException` 映成 502，响应体 `AsyncErrorResponse(code, message)`；此前这两类异常直接冒成 500，
   把下游故障算到聚合服务头上，调用方也没法按状态码决定重试还是降级。
-- `asura-mybatis-plus-sharding-jdbc`：已整改完成（1.3.0 起；1.4.0 第四轮语义审计后 **111 条单元 + 33 条 IT**），
-  111 条单元（行 409/409 = 100%，方法 141/141 = 100%，类 27/27，分支 108/122）+ 33 条 IT
+- `asura-mybatis-plus-sharding-jdbc`：已整改完成（1.3.0 起；1.4.0 第四轮语义审计后 **111 条单元 + 33 条 IT**；
+  第七轮横切审计后 **113 条单元 + 34 条 IT**，行 414/414、方法 142/142、类 27/27，分支 112/126），
+  113 条单元（行 414/414 = 100%，方法 142/142 = 100%，类 27/27，分支 112/126）+ 34 条 IT
   （Testcontainers mysql:8.4，真实分片 + 真实 HTTP）。`WebApiTest` 16 条覆盖「缺 `userId`/`userId=abc`/坏 JSON/`PUT`
   都是 4xx 而不是 500」与 `size>200` 的 400；`ApiExceptionHandlerTest` 24 条覆盖各出口分支（含 415/406、
   分片键越界、金额溢出、绑定结果无字段错误时的兜底文案）；`HttpEnvelopeIT` 14 条是信封端到端口径；
@@ -1458,7 +1459,7 @@
   注意 advice 不要用 `@annotation(x)` 绑形参，Spring 7 下会抛 `JoinPointMatch was NOT bound`，
   改单形参 + `MethodSignature` 反射取注解。
 - `asura-mybatis-plus-sharding-jdbc`：已整改完成，`OrderTest`（9 条单元）+ `PageResultTest`（3 条）+
-  `OrderConverterTest`（3 条）+ `ShardingRoutingIT`（8 条）+ `OrderApiIT`（8 条）+ `ShardTransactionIT`（1 条）+
+  `OrderConverterTest`（3 条）+ `ShardingRoutingIT`（8 条）+ `OrderApiIT`（9 条）+ `ShardTransactionIT`（1 条）+
   `HttpEnvelopeIT`（14 条）+ `ConcurrentOrderNoIT`（2 条），
   可作为"分片行为怎么验"的参考样例。分片的不确定性决定了断言必须落在**行数差值和 SQL 落点**上，不能断言绝对值：
   三个 IT 共享一个 Spring 上下文和一份内存库，`before` 快照 + 差值才是可重复的。

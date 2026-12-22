@@ -18,6 +18,15 @@ class CreateOrderCommandTest {
     }
 
     @Test
+    void trimsOrderNoSoWhitespaceCannotOccupyASecondUniqueKey() {
+        // " SO-1 " 与 "SO-1" 必须是同一个业务单号：不做归一化会各占一条 uk_t_order_*_order_no
+        assertThat(new CreateOrderCommand("  SO-1  ", 1L, BigDecimal.ONE).orderNo()).isEqualTo("SO-1");
+        assertThat(new CreateOrderCommand("\tSO-1\n", 1L, BigDecimal.ONE).orderNo()).isEqualTo("SO-1");
+        // 只去首尾空白，中间的空格是业务的一部分，不动
+        assertThat(new CreateOrderCommand(" SO 1 ", 1L, BigDecimal.ONE).orderNo()).isEqualTo("SO 1");
+    }
+
+    @Test
     void rejectsBlankOrderNo() {
         assertThatThrownBy(() -> new CreateOrderCommand("   ", 1L, BigDecimal.ONE))
                 .isInstanceOf(IllegalArgumentException.class)

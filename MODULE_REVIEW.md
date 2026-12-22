@@ -6486,6 +6486,64 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.127 asura-mybatis-plus-sharding-jdbc：业务单号带空格就成第二张单，校验 detail 拼出重复字段名（第七轮横切审计）
+
+**为什么是这一家**：第六轮把 `framework-titles-baseline.txt` 清空之后，开始横向找"同一类缺陷还有哪些模块有"。
+第一步扫全仓 `db/schema.sql` 的 UNIQUE 约束，再对每个唯一键找到它的入参校验，看是不是只有 `@NotBlank`。
+12 个业务唯一键里，`username` 那几处都有 `@Pattern("[a-zA-Z0-9_]{3,32}")`——空格根本进不去，天然安全；
+`orderNo` 这三处只有 `@NotBlank`。这一家是其中之一。
+
+**怎么发现的**：真机 8110 连本机 MySQL（`asura_shard_0/1` 两口物理库）。
+
+```
+POST /api/orders {"orderNo":"WS-IT-1","userId":1,"amount":9.90}     → 201
+POST /api/orders {"orderNo":"  WS-IT-1  ","userId":2,"amount":9.90} → 201   ← 同一张单，下了两次
+GET  /api/orders?userId=1  → 一条 WS-IT-1
+GET  /api/orders?userId=2  → 一条 "  WS-IT-1  "
+```
+
+`uk_t_order_0_order_no` / `uk_t_order_1_order_no` 都正常工作，只是它们眼里这两条是**不同的单号**。
+所以这不是"唯一索引坏了"，是"唯一索引忠实地执行了一个错的判等"。
+
+顺手还撞到一条文案缺陷：
+
+```
+POST /api/orders {"orderNo":"   ","userId":1,"amount":1.00}
+  → 400 {"detail":"orderNo orderNo 不能为空", "errors":{"orderNo":"orderNo 不能为空"}}
+```
+
+DTO 上的消息是 `"orderNo 不能为空"`，handler 又拼了 `field + " " + message`，字段名出现两次。
+
+**根因**
+1. 归一化缺位：`CreateOrderCommand` 的紧凑构造器已经做了"非空/正数/金额上限"四道校验，唯独没动字符串本身。
+   `@NotBlank` 的语义是"不是全空白"，不是"首尾没有空白"。
+2. `handleInvalidBody` 无条件给消息加字段名前缀，没有考虑"消息里已经有字段名"这种最常见的情况
+   （本仓库所有 DTO 的 message 都是"字段名 + 原因"的写法）。
+
+**改动（2 主代码 + 3 测试 + 2 文档）**
+- `service/dto/CreateOrderCommand`：紧凑构造器里先 `orderNo.trim()` 再判空，
+  非空则 `orderNo = trimmedOrderNo` 回写（record 紧凑构造器允许给参数赋值 = 改写最终落在字段里的值）。
+  放这里而不是 service：它是 HTTP、测试、内部 API 唯一的必经点，归一化之后这个值对象不存在"带空格的单号"形态。
+  只去首尾空白，不做大小写折叠——`NO-1` 与 `no-1` 是否同一张单是业务规则。
+- `web/ApiExceptionHandler`：抽出 `describe(field, message)`，消息以字段名开头时原样返回，否则才补前缀。
+- 测试：`CreateOrderCommandTest` 6→**7**（`"  SO-1  "`、`"\tSO-1\n"` 归一化，`" SO 1 "` 中间空格保留）、
+  `ApiExceptionHandlerTest` 24→**25**（`"orderNo 不能为空"` 不重复、`"必须大于 0"` 补前缀），
+  `OrderApiIT` 8→**9**（`whitespaceCannotBypassOrderNoUniqueness`）。
+- 文档：本模块 `README.md`（新增坑 21/22、测试口径 113/34）、`MODULE_REVIEW.md`、`TESTING.md`。
+
+**口径**：单元 111→**113**、集成 33→**34**，行 **414/414**、方法 142/142、类 27/27 全 100%，
+分支 112/126（本轮新增的 4 个分支全被新用例覆盖；剩下 14 个是历史遗留的 `||` 短路半支，记在 README 测试段，待专门一轮补）。
+
+**一个容易被测试固化的坑**：`invalidBodyListsEveryFieldOnceInNameOrder` 原本断言的就是
+`"orderNo orderNo 不能为空"`——**测试把缺陷写成了期望**。改完代码这条立刻红，红得对。
+以后写"文案类"断言时，要把"这句话读起来像人话吗"当判据，而不是把当前输出复制进断言。
+
+**判定标准补充**：**唯一键的判等要在值对象构造时定死**。这一轮和 asura-statemachine 是同一个缺陷的两种落点：
+那边放在 service 入口（没有值对象），这边放在 record 紧凑构造器（有这个值对象）。
+选点原则是"**所有调用方的最后一个共同节点**"——再往上就散到各入口，再往下就进仓储、此时已经是 SQL 参数了。
+另外要区分"清洗"与"业务规则"：trim 是清洗（`" A "` 和 `"A"` 在人类语义上就是同一个），
+大小写折叠、全角转半角、去重音都是业务规则，必须由业务显式决定，不能藏在 DTO 里。
+
 ### 4.6.126 asura-statemachine：`" SM-001 "` 与 `"SM-001"` 是两张单，框架 4xx 还是英文（第六轮语义审计，baseline 清空）
 
 **怎么发现的**：真机 8099，先走完整链路，再打"看起来填对了但值不一样"的输入。

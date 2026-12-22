@@ -55,6 +55,18 @@ class OrderApiIT extends AbstractShardingIT {
     }
 
     @Test
+    void whitespaceCannotBypassOrderNoUniqueness() {
+        api.post("/api/orders", "{\"orderNo\":\"IT-API-WS\",\"userId\":2,\"amount\":1.00}");
+
+        HttpApi.Response padded = api.post("/api/orders",
+                "{\"orderNo\":\"  IT-API-WS  \",\"userId\":3,\"amount\":1.00}");
+
+        // 不做归一化时这里会是 201：两条 order_no 在唯一索引眼里不同，同一张单被下了两次
+        assertThat(padded.status()).isEqualTo(409);
+        assertThat(padded.isProblemJson()).isTrue();
+    }
+
+    @Test
     void rejectsInvalidBodyWithFieldErrors() {
         HttpApi.Response response = api.post("/api/orders",
                 "{\"orderNo\":\"\",\"userId\":0,\"amount\":0}");

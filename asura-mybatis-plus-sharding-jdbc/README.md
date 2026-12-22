@@ -197,23 +197,37 @@ pool properties 而 NPE，不要用。
 20. **`BlockAttackInnerInterceptor` 的异常文案**是 `Failed to process, Error SQL: UPDATE t_order`，
    外面还包了一层 `MyBatisSystemException`，断言只能匹配内层这段文字。
 
+21. **`@NotBlank` 拦不住首尾空白，业务唯一键会被空格绕过**。`" IT-API-1 "` 与 `"IT-API-1"` 都是合法字符串，
+    `uk_t_order_*_order_no` 会认为它们是两条不同的单号——同一张单被下两次，而每个物理表内的唯一索引一点没起作用。
+    归一化放在 `CreateOrderCommand` 的紧凑构造器里（`orderNo = orderNo.trim()`，紧凑构造器允许给参数重新赋值）：
+    它是 HTTP、测试、内部 API 唯一的必经点，归一化之后这个值对象就不存在"带空格的单号"这种形态。
+    只去首尾空白，不做大小写折叠——`NO-1` 与 `no-1` 是否同一张单是业务规则，不该由 DTO 替业务决定。
+    另注意：分片表的唯一键只保证"单个物理表内唯一"，跨分片的全局唯一还得靠以 `order_no` 为分片键的登记表。
+
+22. **字段名 + 校验消息拼 detail 时，会拼出重复的字段名**。DTO 上写的是
+    `@NotBlank(message = "orderNo 不能为空")`，handler 再拼 `field + " " + message`，结果是
+    `"orderNo orderNo 不能为空"`——同一句话里字段名出现两次，看起来像 bug 而不是提示。
+    `describe(field, message)` 在消息已经以字段名开头时装原样，否则才补前缀。
+    这个坑的危险之处是它很容易被**测试固化**：`invalidBodyListsEveryFieldOnceInNameOrder` 原本断言的
+    就是那句重复文案，改完代码必须先改这条断言，否则测试会告诉你"改坏了"。
+
 ## 7. 测试
 
 ```bash
-# 单元测试（111 条，不启 Spring、不碰真库）
+# 单元测试（113 条，不启 Spring、不碰真库）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（33 条，Testcontainers 起 mysql:8.4，真实分片、真实 HTTP）
+# 集成测试（34 条，Testcontainers 起 mysql:8.4，真实分片、真实 HTTP）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
-#   ShardingRoutingIT 8 / OrderApiIT 8 / ShardTransactionIT 1 / HttpEnvelopeIT 14 / ConcurrentOrderNoIT 2
+#   ShardingRoutingIT 8 / OrderApiIT 9 / ShardTransactionIT 1 / HttpEnvelopeIT 14 / ConcurrentOrderNoIT 2
 
-# 覆盖率（行 409/409 = 100%，方法 141/141 = 100%，类 27/27，分支 108/122）
+# 覆盖率（行 414/414 = 100%，方法 142/142 = 100%，类 27/27，分支 112/126；剩余分支缺口是历史遗留，待专门一轮补）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
 ```
 
-单测分布：`OrderTest` 9、`OrderStatusTest` 1、`PageResultTest` 3、`CreateOrderCommandTest` 6、
+单测分布：`OrderTest` 9、`OrderStatusTest` 1、`PageResultTest` 3、`CreateOrderCommandTest` 7、
 `OrderConverterTest` 3、`OrderRepositoryImplTest` 10、`OrderServiceTest` 11、`ShardInspectionServiceTest` 2、
-`ShardTransactionServiceTest` 1、`WebApiTest` 16、`ApiExceptionHandlerTest` 24、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
+`ShardTransactionServiceTest` 1、`WebApiTest` 16、`ApiExceptionHandlerTest` 25、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
 `PhysicalDataSourceRegistryTest` 12、`ShardingDataSourceConfigurationTest` 4、`AsuraShardingJdbcApplicationTest` 1。
 
 "建池成功"与"建表成功"这两条路径过去只有 `*IT` 能走（必须有真库），现在把建池动作与建表动作都做成
@@ -224,7 +238,7 @@ mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfN
   单条断言绝对值会在跑第二条时失效。
 - 三个 IT 各自用独立的库名（`it_route_0/1`、`it_api_0/1`、`it_tx_0/1`），互不干扰；容器是 JVM 级单例，
   由 `AbstractShardingIT` 统一启动，Docker 不可用时回落到本机 3306。
-- `OrderApiIT` 用 `RANDOM_PORT` + `HttpApi` 打真实 HTTP，覆盖 201/409/400/404/分页/取消幂等/分布接口。
+- `OrderApiIT` 用 `RANDOM_PORT` + `HttpApi` 打真实 HTTP，覆盖 201/409/400/404/分页/取消幂等/分布接口，以及 `whitespaceCannotBypassOrderNoUniqueness`（`"  IT-API-WS  "` 必须 409——去掉 trim 立刻变成 201）。
 - `HttpEnvelopeIT`（14 条）是错误信封的端到端口径：真端口 + 裸 `HttpClient`，每条都断言
   `application/problem+json` + 中文标题 + `type=about:blank` + `instance` 非空 + body 里没有
   `org.springframework` / `at java.base` / `"trace"`。换成 `RestClient` 会把 406 在客户端就消化掉，测不到服务端。

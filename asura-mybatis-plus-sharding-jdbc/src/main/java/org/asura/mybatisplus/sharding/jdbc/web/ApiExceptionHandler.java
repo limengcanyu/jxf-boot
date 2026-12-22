@@ -196,7 +196,7 @@ public class ApiExceptionHandler {
         String detail = fieldErrors.isEmpty()
                 ? "请求参数校验失败"
                 : fieldErrors.entrySet().stream()
-                        .map(entry -> entry.getKey() + " " + entry.getValue())
+                        .map(entry -> describe(entry.getKey(), entry.getValue()))
                         .findFirst()
                         .orElse("请求参数校验失败");
         ProblemDetail problem = problem(HttpStatus.BAD_REQUEST, "请求参数校验失败", detail, request);
@@ -204,6 +204,20 @@ public class ApiExceptionHandler {
             problem.setProperty("errors", fieldErrors);
         }
         return respond(problem);
+    }
+
+    /**
+     * 字段名 + 原因拼成一句话。
+     * <p>
+     * 消息本身已经以字段名开头时不再加前缀：DTO 上的 {@code @NotBlank(message = "orderNo 不能为空")}
+     * 拼出来是 {@code "orderNo orderNo 不能为空"}——同一句话里字段名出现两次，看起来像 bug。
+     * 只有当消息是"不能为空""不合法"这种不含字段名的短语时才补上前缀。
+     */
+    private static String describe(String field, String message) {
+        if (message.startsWith(field)) {
+            return message;
+        }
+        return field + " " + message;
     }
 
     /**

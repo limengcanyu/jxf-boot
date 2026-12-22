@@ -229,7 +229,21 @@ class ApiExceptionHandlerTest {
                 new MethodArgumentNotValidException(methodParameter(), binding), request));
 
         assertThat(problem.getProperties()).containsKey("errors");
-        assertThat(problem.getDetail()).isEqualTo("orderNo orderNo 不能为空");
+        // 消息已经以字段名开头，不再补前缀；以前这里会拼成 "orderNo orderNo 不能为空"
+        assertThat(problem.getDetail()).isEqualTo("orderNo 不能为空");
+    }
+
+    @Test
+    void invalidBodyPrependsFieldNameOnlyWhenTheMessageDoesNotContainIt() {
+        FieldError amount = new FieldError("CreateOrderRequest", "amount", 0, false, null, null, "必须大于 0");
+        BindingResult binding = mock(BindingResult.class);
+        when(binding.getFieldErrors()).thenReturn(List.of(amount));
+
+        ProblemDetail problem = body(handler.handleInvalidBody(
+                new MethodArgumentNotValidException(methodParameter(), binding), request));
+
+        // 短语本身不带字段名时补上，否则客户端看不出是哪一列
+        assertThat(problem.getDetail()).isEqualTo("amount 必须大于 0");
     }
 
     // ---------- 404 / 405 / 406 / 415 ----------
