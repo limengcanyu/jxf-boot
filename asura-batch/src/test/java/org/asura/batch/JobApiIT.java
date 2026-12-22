@@ -163,6 +163,11 @@ class JobApiIT extends AbstractMySQLIntegrationTest {
         assertThat(response.status()).isEqualTo(200);
         assertThat(response.json().get("executionId").asLong()).isEqualTo(executionId);
         assertThat(response.text("status")).isEqualTo("COMPLETED");
+        // 时间戳必须带偏移，否则客户端按自己时区解析，"10:00 跑的"会被读成另一个时刻
+        assertThat(response.json().get("startTime").asString()).matches(".+[+-]\\d{2}:\\d{2}$");
+        // 两个字段必须存在（哪怕为空），客户端才不用做空判
+        assertThat(response.json().get("failures").isArray()).isTrue();
+        assertThat(response.json().get("jobContext").isObject()).isTrue();
     }
 
     @Test

@@ -1,7 +1,8 @@
 package org.asura.batch.web;
 
-import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 
 import org.asura.batch.service.JobService;
 import org.asura.batch.service.dto.LaunchCommand;
@@ -32,7 +33,7 @@ class JobControllerTest {
 
     private final JobExecutionResponse response = new JobExecutionResponse(
             1L, "importPersonJob", "run", "COMPLETED", "COMPLETED",
-            LocalDateTime.now(), LocalDateTime.now(), 0, 0, 0, List.of());
+            OffsetDateTime.now(), OffsetDateTime.now(), 0, 0, 0, List.of(), Map.of());
 
     @Test
     @DisplayName("没有请求体 → 服务端生成 runId")

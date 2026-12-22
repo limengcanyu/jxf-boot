@@ -6486,6 +6486,69 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.167 asura-batch：失败了说不出原因、跑完了看不到结果、时间戳没有时区
+
+上一轮（1.3.0）把这个模块的语义修到"能跑对"：跳过策略、`Locale.ROOT`、`Math.multiplyExact`、
+统计口径一致、配置在绑定期校验。这轮起真 MySQL（探针容器映射 3307）从"客户端拿到什么"的角度重打一遍
+`/api/jobs/*`，三处问题都是**接口 200、字段齐全，但内容回答不了问题**。
+
+**问题一：`failures` 永远是空数组，原因记在 step 上**
+
+```
+# 六行全脏的 CSV（age 依次 -1..-6），skip-limit=5
+POST /api/jobs/importPersonJob/launch {"runId":"probe-bad6"}
+→ {"status":"FAILED","exitCode":"FAILED","skipCount":5,"failures":[]}
+```
+
+`JobExecutionResponse` 读的是 `JobExecution#getFailureExceptions()`，而 `SkipLimitExceededException`
+记在 `StepExecution#getFailureExceptions()`——两边是分开的列表。结果是"状态对了、跳过数对了、原因一个字没有"，
+排障只能去翻日志。框架另给了 `getAllFailureExceptions()`（job 优先、去重、保序），换成它即可：
+
+```
+→ {"status":"FAILED","skipCount":5,
+   "failures":["SkipLimitExceededException: Skip limit of '5' exceeded"]}
+```
+
+原有 `failuresAreFlattened` 只用了 `execution.addFailureException(...)`，**测试把"只有 job 级"这个错的行为
+钉成了契约**，所以改主代码前先补 `collectsStepLevelFailures`（含一条 `assertThat(execution.getFailureExceptions()).isEmpty()`
+把"job 级确实是空的"写进用例，否则下次又会有人以为该读 job 级）。
+
+**问题二：`ExecutionContextPromotionListener` 提升上去的 `total`，接口不吐**
+
+```
+POST /api/jobs/numberPipelineJob/launch
+→ {"status":"COMPLETED","readCount":0,"writeCount":0,"skipCount":0}
+
+# 但 summary.txt 是 count=10 / total=110，库里 SHORT_CONTEXT 反序列化后也是 total=110
+```
+
+tasklet 形态不读不写，三个计数恒为 0，`total` 是唯一的结果。listener 把它从 step 提升到 job 级
+（写进 `BATCH_JOB_EXECUTION_CONTEXT.SHORT_CONTEXT`，base64 的 Java 序列化流），DTO 却不读——
+客户端"跑完了，结果在哪儿"只能去挂载盘上读 `summary.txt`。加 `jobContext`（`Map<String,Object>`，
+滤掉框架写的 `batch.version`，业务键原样返回）：
+
+```
+→ {"total":110, ...}
+```
+
+**问题三：时间戳没有时区，"早上八点跑的"能被读成半夜**
+
+```
+修前："startTime":"2026-12-23T07:49:16.422817"
+修后："startTime":"2026-12-23T07:49:16.422817+08:00"
+```
+
+Batch 内部存 `LocalDateTime`，Jackson 直接序列化成没有偏移的字符串。浏览器 `new Date("2026-12-23T07:49:16")`
+按**本地时区**解析，UTC 容器里跑的任务在运维页面差 8 小时。DTO 改 `OffsetDateTime`
+（`atZone(ZoneId.systemDefault()).toOffsetDateTime()`），跟随进程时区，换机器也自洽。
+
+**结果**：单测 65 → 70（新增 `collectsStepLevelFailures` / `mergesJobAndStepFailures` / `nullMessageIsExplicit` /
+`exposesJobContextWithoutFrameworkNoise` / `timestampsCarryOffset`），IT 23 → 24（新增 `PersonImportSkipLimitIT`：
+全脏 CSV + `skip-limit=5`，断 `FAILED`、`skipCount=5`、`person` 表为空、`failures` 里有 `SkipLimitExceededException`；
+`PipelineJobIT` 加 `response.jobContext()` 断言；`JobApiIT.returnsExecutionById` 加"时间戳带偏移 + 两个字段必须存在"）。
+合并口径行 398/400、分支 113/115、方法 102/102、类 27/27，剩 2 行仍是 `BatchJobExplorerFactoryBean` 那个进不去的 catch。
+真机复验（8071 + 3307 探针）：`jobContext={"total":110}`、失败快照带异常类型与消息、`+08:00` 偏移。
+
 ### 4.6.166 asura-graphql：错误里没有 path、解析校验错误没有 code、`/graphql` 不回 CORS 头
 
 这个模块覆盖率已经满格（207/207 行、86/86 分支）、18 条 IT，N+1、深度限制、分页溢出都修过了。

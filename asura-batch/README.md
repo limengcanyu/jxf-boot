@@ -101,7 +101,7 @@ Started AsuraBatchApplication in 3.56 seconds
 | GET | `/api/jobs` | 已注册的 job 名，按名字排序 |
 | POST | `/api/jobs/{name}/launch` | 触发一次；body 可省略 |
 | GET | `/api/jobs/{name}/executions` | 该 job 的执行记录，按 `executionId` 倒序，最多 20 条 |
-| GET | `/api/jobs/executions/{id}` | 单条执行详情（含各 step 累加的读写跳过计数） |
+| GET | `/api/jobs/executions/{id}` | 单条执行详情（含各 step 累加的读写跳过、job + step 两级失败原因、job 级 `ExecutionContext`、带时区的时间戳） |
 | GET | `/api/persons` | 导入结果 |
 
 一轮实测（这一组命令按顺序跑）：
@@ -119,6 +119,43 @@ POST /api/jobs/nope/launch            → 404 {"title":"资源不存在","detail
 POST runId=bad id!                    → 400，body 里带 {"runId":"runId 只能是字母、数字、下划线、短横线，长度 1~64"}
 GET  /api/jobs/executions/99          → 404 {"title":"资源不存在","detail":"执行记录不存在：99"}
 ```
+
+### 执行快照要能回答三个问题
+
+`executionId` + `status` 只说明"跑了、成了/挂了"。真正被问到的是另外三件事，缺一个就得去翻日志或读磁盘：
+
+```json
+{
+  "executionId": 28,
+  "jobName": "numberPipelineJob",
+  "runId": "probe-p1",
+  "status": "COMPLETED",
+  "exitCode": "COMPLETED",
+  "startTime": "2026-12-23T07:49:16.422817+08:00",
+  "endTime": "2026-12-23T07:49:16.908345+08:00",
+  "readCount": 0, "writeCount": 0, "skipCount": 0,
+  "failures": [],
+  "jobContext": { "total": 110 }
+}
+```
+
+1. **跑出了什么** → `jobContext`。tasklet 形态不读不写，`readCount`/`writeCount` 恒为 0，
+   结果只在 `ExecutionContext` 里；`total` 靠 `ExecutionContextPromotionListener` 从 step 提到 job 级，
+   不吐出来这个 listener 就是白做的（客户端只能去读 `summary.txt`）。框架写的 `batch.version` 被滤掉。
+2. **为什么失败** → `failures`。取 `getAllFailureExceptions()`（job + step 两级），不是 `getFailureExceptions()`。
+   六行全脏的导入原来返回 `status=FAILED, skipCount=5, failures=[]`——原因（`SkipLimitExceededException`）
+   记在 step 级，job 级列表是空的：
+
+   ```json
+   { "status": "FAILED", "skipCount": 5,
+     "failures": ["SkipLimitExceededException: Skip limit of '5' exceeded"] }
+   ```
+
+3. **什么时候跑的** → 时间戳带偏移。Batch 内部存 `LocalDateTime`，直接序列化成
+   `2026-12-23T07:49:16.422817` 没有时区，客户端 `new Date(...)` 会按自己时区解析，
+   UTC 容器里跑的任务在本地看起来差 8 小时。现在输出 `+08:00`（跟随进程时区）。
+
+失败原因只给"类型 + 消息"，没有 message 的写成 `(无消息)`，不输出 `X: null`；堆栈留在日志里。
 
 ### 错误出口一律中文
 
@@ -212,23 +249,33 @@ step 结束时不提升，这个键就随着 step 上下文一起没了。
     the parameters."——中文前缀 + 英文正文 + 框架内部对象的 `toString`。异常类型本来就能区分原因
     （已完成 / 仍在跑 / 不可重启 / 参数不合规），按类型写四种中文，每种都告诉调用方下一步做什么。
     判据：`detail` 里不出现 `identifying parameters`、`JobParameter{` 这类内部痕迹。
+17. **`JobExecution#getFailureExceptions()` 只有 job 级**。step 抛的异常记在
+    `StepExecution#getFailureExceptions()` 上，两边是分开的。实测六行全脏、`skip-limit=5` 的导入：
+    `status=FAILED`、`skipCount=5`、`failures=[]`——状态对了，原因一个字没有。
+    框架另给了 `getAllFailureExceptions()`（job 优先、去重、保序），一行换掉就够。
+18. **提升到 job 级的变量不会自动出现在响应里**。`ExecutionContextPromotionListener` 只负责"存进
+    `BATCH_JOB_EXECUTION_CONTEXT.SHORT_CONTEXT`"（base64 的 Java 序列化流），接口不读就是不可见。
+    tasklet 形态尤其坑：`readCount`/`writeCount`/`skipCount` 全 0，响应里一个业务数字都没有。
+19. **`LocalDateTime` 序列化不带时区**。`{"startTime":"2026-12-23T07:49:16"}` 这个字符串在客户端
+    被当成本地时间解析，跨时区就错；容器里跑（`TZ=UTC`）时和运维看到的差 8 小时。DTO 用
+    `OffsetDateTime`（`LocalDateTime.atZone(ZoneId.systemDefault()).toOffsetDateTime()`），输出带 `+08:00`。
 
 ## 7. 测试
 
 ```bash
-# 单元测试（65 条，不启 Spring、不建库）
+# 单元测试（70 条，不启 Spring、不建库）
 mvn -pl asura-batch -am test
 #   PersonTest 5 / PersonItemProcessorTest 3 / PersonSkipListenerTest 1
 #   GenerateNumbersTaskletTest 2 / ScaleNumbersTaskletTest 3 / SummarizeTaskletTest 3
 #   WorkDirCleanupTaskletTest 2 / JobServiceTest 6 / JobControllerTest 4 / LaunchCommandTest 4
-#   JobExecutionResponseTest 6 / ApiExceptionHandlerTest 15 / ApiExceptionTest 3
+#   JobExecutionResponseTest 11 / ApiExceptionHandlerTest 15 / ApiExceptionTest 3
 #   BatchPropertiesTest 4 / BatchRepositoryConfigurationTest 2
 
-# 集成测试（23 条，真起上下文、真跑 job、真发 HTTP）
+# 集成测试（24 条，真起上下文、真跑 job、真发 HTTP）
 mvn -pl asura-batch -am verify -Pcoverage,integration
-#   PersonImportJobIT 4 / PersonImportSkipIT 1 / PipelineJobIT 1 / JobApiIT 17
+#   PersonImportJobIT 4 / PersonImportSkipIT 1 / PersonImportSkipLimitIT 1 / PipelineJobIT 1 / JobApiIT 17
 #
-# 合并口径（单测 + IT）：行 386/388 = 99.5%，分支 105/105 = 100%，方法 98/98，类 27/27
+# 合并口径（单测 + IT）：行 398/400 = 99.5%，分支 113/115 = 98.3%，方法 102/102，类 27/27
 # 那 2 行是 BatchJobExplorerFactoryBean 里的 catch——父类的 DataSource 断言在它之前就失败，
 # 这个 catch 永远进不去。它是"父方法没声明 throws、子方法又要调一个抛受检异常的方法"逼出来的，
 # 别为了覆盖率去伪造一个"能过断言又创建不出 DAO"的 DataSource，那种测试只会自证。
@@ -248,7 +295,9 @@ tasklet 的单测不需要 Spring：`ChunkContexts.forStep("...")` 造一个 `St
 关键用例：
 
 - `skipsBadRowAndKeepsGoing`：删掉 `skip(FlatFileParseException.class)`，job 立刻变 FAILED。
-- `runsThreeStepsAndPromotesTotalToJobScope`：删掉 promotion listener，`total` 读不到。
+- `runsThreeStepsAndPromotesTotalToJobScope`：删掉 promotion listener，`total` 读不到；
+  库里读到了但响应里没有也算失败（`response.jobContext()` 断言）。
+- `reportsWhyTheJobFailed`：`failures` 换回 `getFailureExceptions()`，这条立刻红——原因只剩空数组。
 - `rejectsSameRunIdTwice` / `differentRunIdImportsAgain`：一对用例说明 `runId` 是幂等键、不是去重键。
 - `returnsExecutionById` / `unknownExecutionIsNotFound`：钉住第 6 节第 6 条那个 NPE。
 
@@ -262,6 +311,8 @@ tasklet 的单测不需要 Spring：`ChunkContexts.forStep("...")` 造一个 `St
 - **并发与多实例**：同一 job 在多实例上同时触发，靠 `BATCH_JOB_EXECUTION` 的唯一约束只能兜住"同参数"，
   不同参数会并行跑。需要的话加上 `@DisallowConcurrentExecution` 那类思路的分区/加锁策略。
 - **失败告警**：`/executions` 只提供查询，生产要接 `JobExecutionListener` 把 FAILED 推到告警通道。
+- **执行记录列表要分页**：`/executions` 固定取最近 20 条且不告诉调用方"还有更早的"，
+  跑几百次之后翻不到历史。生产加 `?page=&size=`（或游标），响应带 `total`。
 - **大文件与分区**：现在单线程 chunk。百万行级别要拆 `Partitioner` + 多线程 step，或者先落中间表再批处理。
 - **金额与数量类的算术一律显式溢出**：`Math.multiplyExact` / `Math.addExact` / `BigDecimal`，
   批处理跑一夜产出一个负数汇总，比当场 FAILED 贵得多。
