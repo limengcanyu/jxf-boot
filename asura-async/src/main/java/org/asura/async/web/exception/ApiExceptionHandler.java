@@ -1,5 +1,6 @@
 package org.asura.async.web.exception;
 
+import org.asura.async.exception.AggregationTimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.task.TaskRejectedException;
@@ -41,6 +42,20 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
      * 队列排空要 1~2 秒，宁可给保守值让客户端退避，也别给 0 让它连打。
      */
     private static final int RETRY_AFTER_SECONDS = 1;
+
+    /**
+     * 聚合总闸超时：504。
+     *
+     * <p>不能混进 500。500 的意思是"我们的代码错了"，值班的人会去翻堆栈；504 的意思是
+     * "依赖没在约定时间内回来"，该做的是看下游监控、决定要不要降级。两者告警去向都不一样。
+     */
+    @ExceptionHandler(AggregationTimeoutException.class)
+    public ResponseEntity<ProblemDetail> handleAggregationTimeout(AggregationTimeoutException ex) {
+        log.warn("聚合超时：{}", ex.getMessage());
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.GATEWAY_TIMEOUT, ex.getMessage());
+        problem.setTitle("下游响应超时");
+        return ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT).body(problem);
+    }
 
     @ExceptionHandler(TaskRejectedException.class)
     public ResponseEntity<ProblemDetail> handleTaskRejected(TaskRejectedException ex) {

@@ -5,6 +5,7 @@ import org.asura.async.domain.CustomerInfo;
 import org.asura.async.domain.OrderOverview;
 import org.asura.async.domain.ShippingStatus;
 import org.asura.async.domain.StockLevel;
+import org.asura.async.exception.AggregationTimeoutException;
 import org.asura.async.tenant.TenantContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,7 +36,8 @@ class OrderOverviewServiceTest {
         gateway = mock(DownstreamGateway.class);
         service = new OrderOverviewService(gateway, new AsyncProperties(
                 new AsyncProperties.Pool(1, 1, 1, "test-", Duration.ofSeconds(1)),
-                new AsyncProperties.Downstream(Duration.ZERO, Duration.ZERO, Duration.ZERO, Duration.ofSeconds(1))));
+                new AsyncProperties.Downstream(Duration.ZERO, Duration.ZERO, Duration.ZERO, Duration.ofSeconds(1),
+                        Duration.ofSeconds(8))));
     }
 
     @AfterEach
@@ -113,6 +115,44 @@ class OrderOverviewServiceTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.load("O-1", "SKU-1"))
                 .isInstanceOf(java.util.concurrent.CompletionException.class)
                 .hasMessageContaining("客户服务不可用");
+    }
+
+    @Test
+    @DisplayName("总闸到点就失败：下游没回来不再无限等，抛 AggregationTimeoutException")
+    void overallTimeoutFailsFast() {
+        OrderOverviewService tight = new OrderOverviewService(gateway, new AsyncProperties(
+                new AsyncProperties.Pool(1, 1, 1, "test-", Duration.ofSeconds(1)),
+                new AsyncProperties.Downstream(Duration.ZERO, Duration.ZERO, Duration.ZERO,
+                        Duration.ofSeconds(1), Duration.ofMillis(50))));
+        // 三个都不完成：模拟下游挂住（真实场景是 HTTP 客户端没有超时，或者默认 60 秒）
+        when(gateway.customer("O-1")).thenReturn(new CompletableFuture<>());
+        when(gateway.stock("SKU-1")).thenReturn(new CompletableFuture<>());
+        when(gateway.shipping("O-1")).thenReturn(new CompletableFuture<>());
+
+        long start = System.nanoTime();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> tight.load("O-1", "SKU-1"))
+                .isInstanceOf(AggregationTimeoutException.class)
+                .hasMessageContaining("超时")
+                .hasMessageContaining("O-1");
+
+        // 改前这里是 allOf(...).join()，上面三个 future 永远不完成 → 这一行会挂死测试
+        long costMillis = (System.nanoTime() - start) / 1_000_000;
+        assertThat(costMillis).as("总闸 50ms，实际等 %dms", costMillis).isLessThan(2_000);
+    }
+
+    @Test
+    @DisplayName("等待过程中被中断：抛 IllegalStateException 并保留中断标记")
+    void interruptedAggregationKeepsFlag() {
+        when(gateway.customer("O-1")).thenReturn(new CompletableFuture<>());
+        when(gateway.stock("SKU-1")).thenReturn(new CompletableFuture<>());
+        when(gateway.shipping("O-1")).thenReturn(new CompletableFuture<>());
+        Thread.currentThread().interrupt();
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.load("O-1", "SKU-1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("中断");
+
+        assertThat(Thread.interrupted()).as("中断标记必须保留，否则上层看不到取消信号").isTrue();
     }
 
     @Test

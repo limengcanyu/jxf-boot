@@ -1445,14 +1445,21 @@
   并 `log.error`（兜住以后往链尾加节点又忘吞异常）。新增 `NotificationGateway`（`demo.notify.fail` 开关）与
   `NotifyFailureIT`：开关打开时下单照样成功、库存保持已扣、`notify` 有留痕——让 `NotifyComponent` 不再吞异常，这条立即红。
   同轮补的第二个口子：`StockService.deduct` 对 0/负数直接拒——底层是 `available - quantity`，负数量会把库存加上去。
-- `asura-async`：已整改完成（第六轮 4.6.121 补中文出口、503 的 `Retry-After` 与有界记录器），42 条单元
-  （行 176/176、分支 30/30、方法 61/61，全 100%；配置默认值、线程池参数、`AsyncConfigurer` 两个返回值、
-  未捕获异常记录、下游模拟、聚合降级、控制器与异常处理器）+ `AsyncBehaviorIT`（3 条行为）+
-  `AsyncApiIT`（6 条 HTTP）+ `AsyncDegradeIT`（1 条降级），可作为"异步与线程池透传"的参考样例：
+- `asura-async`：已整改完成（第六轮 4.6.121 补中文出口、503 的 `Retry-After` 与有界记录器；
+  第七轮 4.6.149 补聚合总闸），46 条单元
+  （行 194/194、分支 30/30、方法 64/64，全 100%；配置默认值、线程池参数、`AsyncConfigurer` 两个返回值、
+  未捕获异常记录、下游模拟、聚合降级、聚合总闸、控制器与异常处理器）+ `AsyncBehaviorIT`（3 条行为）+
+  `AsyncApiIT`（6 条 HTTP）+ `AsyncDegradeIT`（1 条降级）+ `AsyncOverallTimeoutIT`（1 条总闸），
+  可作为"异步与线程池透传"的参考样例：
   并发、超时、异常这三种"偶尔才出问题"的场景全部可用 `Wait.until` 与计时断言钉住，不启容器、不用 sleep。
   关键用例是 `voidAsyncFailureIsRecorded`（`@Async void` 抛错后 recorder 里必须出现记录，
   删掉 `AsyncConfigurer` 立刻红）与 `TenantContextTest` 里"先 prime 线程再设租户 → 无装饰器读不到"
   （证明 TTL 只在提交时抓快照，不是全局可见）。
+  第七轮补的是**总闸**：`orTimeout` 只给物流一路降级，customer/stock 是 `allOf(...).join()` 无限等——
+  实测 customer 拖 3 秒接口就等 3.2 秒并返回 200，日志里没有任何告警。现在 `get(overallTimeout, MS)`
+  到点抛 `AggregationTimeoutException` → 504。教训：**"某个下游有超时"不等于"这个请求有超时"**，
+  局部超时管降级，总闸管这个请求还能不能按时给出答案；`AsyncOverallTimeoutIT` 用
+  「customer 2s / 总闸 200ms → 504 且 1.5s 内返回」把两件事一起钉住，改前这条用例永远是绿的。
   **过载路径上有两个容易漏的契约**：①503 必须带 `Retry-After`——只回"请稍后重试"而不说多久，
   客户端只能立刻重试、正好再打满一次（实测 150 并发打满队列时约 1~2 秒排空，取 1 秒保守值）；
   `TaskRejectedException` 的处理方法要从返回 `ProblemDetail` 改成返回 `ResponseEntity` 才带得上头。

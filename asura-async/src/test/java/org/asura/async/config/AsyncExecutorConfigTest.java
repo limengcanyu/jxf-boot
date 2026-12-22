@@ -23,7 +23,8 @@ class AsyncExecutorConfigTest {
     private static AsyncProperties properties(int core, int max, int queue, Duration keepAlive) {
         return new AsyncProperties(
                 new AsyncProperties.Pool(core, max, queue, "test-", keepAlive),
-                new AsyncProperties.Downstream(Duration.ZERO, Duration.ZERO, Duration.ZERO, Duration.ofSeconds(1)));
+                new AsyncProperties.Downstream(Duration.ZERO, Duration.ZERO, Duration.ZERO, Duration.ofSeconds(1),
+                        Duration.ofSeconds(8)));
     }
 
     @Test

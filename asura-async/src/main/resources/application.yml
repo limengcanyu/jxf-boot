@@ -27,6 +27,8 @@ async:
     shipping-delay: 120ms
     # 物流允许慢一点，但不能拖垮整个页面
     shipping-timeout: 5s
+    # 整个聚合的总闸，必须大于 shipping-timeout，否则物流降级永远走不到
+    overall-timeout: 8s
 
 logging:
   level:

@@ -6486,6 +6486,31 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.149 asura-async：物流有超时，不代表这个请求有超时
+
+这个模块前几轮修得很细：`CallerRunsPolicy` 换 `AbortPolicy`、503 带 `Retry-After`、失败记录器改成有界、`AsyncUncaughtExceptionHandler` 真正接上了。这轮从"哪个环节还没设边界"入手。
+
+三个下游并行取数，物流那一路写得很讲究——`orTimeout` + `exceptionally` 降级成"暂不可用"，注释还解释了为什么只降级物流。但另外两路是 `allOf(customer, stock, shipping).join()`：**`join()` 没有时间上限**。实测：
+
+```
+$ java -jar asura-async.jar --async.downstream.customer-delay=3s
+$ curl -w "%{time_total}" /api/orders/A1/overview
+耗时 3.211495s  HTTP 200
+```
+
+接口结结实实等 3.2 秒，返回一份"正确的"数据，日志里一条告警都没有。看起来是"下游慢一点"，实际是一个 Tomcat 线程被占住 3 秒。真实下游没配超时（或者默认 60 秒）时这个数字就是 60 秒，并发几十个就把线程池占满——而因为返回的是 200，监控上看不出任何异常，只有"RT 变高"。
+
+这里有个容易混的点：**`orTimeout` 管的是"这个将来降不降级"，总闸管的是"这个请求还能不能按时给出答案"**。两件事都得做。只做前者，等于把一个慢下游的等待责任转移给了 Tomcat 线程池。
+
+**改法**
+
+- `AsyncProperties.Downstream` 增加 `overallTimeout`（默认 8s），必须大于 `shippingTimeout`（默认 5s）——否则总闸先把请求判死，物流的降级分支永远跑不到。这条写在 record 的 javadoc 里，并用 `AsyncPropertiesTest` 钉住默认值关系。
+- `OrderOverviewService` 把 `allOf(...).join()` 换成 `get(overallMillis, MILLISECONDS)`：`TimeoutException` → `AggregationTimeoutException`，`InterruptedException` → 保留中断标记后抛 `IllegalStateException`，`ExecutionException` → 包成 `CompletionException`（与原来 `join()` 的行为保持一致，上层和现有用例不用改）。
+- 新增 `AggregationTimeoutException`，`ApiExceptionHandler` 映射 **504**。不混进 500：500 的意思是"我们的代码错了"，值班的人去翻堆栈；504 的意思是"依赖没在约定时间内回来"，该看下游监控。两者告警去向都不一样。
+- 总闸触发时**不再等剩下那两路**。核心数据没回来就没有正确的概览，拼一份"部分为空"的响应比 504 更糟——调用方会把它当成功存下来。
+
+**结果**：单元 42 → 46（总闸到点失败且不挂死、中断保留标记、默认总闸大于物流超时、504 出口），行 194/194、分支 30/30、方法 64/64、类 25/25 全 100%；集成 10 → 11（新增 `AsyncOverallTimeoutIT`：customer 2s / 总闸 200ms → 504 且 1.5 秒内返回）。真机复验：`customer-delay=3s` + `overall-timeout=300ms` 时 0.47 秒回 504；默认配置仍是 200、126ms，没有回归。
+
 ### 4.6.148 asura-i18n：同一个 URL 会返回两种语言，但没告诉任何缓存这件事
 
 前几轮把这个模块的国际化逻辑修得比较扎实：中文资源从乱码修回来了、`Accept-Language` 按 q 权重选语言、`?lang=` 畸形入参不再 500、状态码从枚举上收。所以这轮换了个方向：不看"选语言选得对不对"，看**选完语言之后，这个事实有没有告诉外面的人**。

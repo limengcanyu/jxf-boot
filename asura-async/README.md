@@ -23,8 +23,9 @@ org.asura.async
 ├── service/
 │   ├── AsyncFailureRecorder         记录 @Async void 的异常（可断言）
 │   ├── DownstreamGateway            3 个 @Async 方法，模拟下游
-│   ├── OrderOverviewService         allOf(...).join() 聚合 + 物流 orTimeout 降级
+│   ├── OrderOverviewService         并行聚合 + 物流 orTimeout 降级 + 整体总闸
 │   └── AuditService                 @Async void，orderNo 以 FAIL 结尾则抛异常（演示用）
+├── exception/                       AggregationTimeoutException（超总闸，映射 504）
 └── web/                             Controller + dto + ProblemDetail 处理器
 ```
 
@@ -90,9 +91,17 @@ curl -s -X POST -H 'Content-Type: application/json' -H 'X-Tenant-Id: acme' \
 | `Content-Type` 不支持 | 415 | Content-Type 不支持 | `detail` 带传入类型 |
 | `Accept` 只接受 `text/plain` | 406 | 无法满足 Accept | — |
 | 线程池满（队列 100 用尽） | 503 | 异步任务被拒绝 | **`Retry-After: 1`** |
+| 聚合超过总闸（`overall-timeout`） | 504 | 下游响应超时 | `detail` 带 orderNo 与时限 |
 
 503 是这套配置的核心取舍：队列**有界 + `AbortPolicy`**，池满时立刻抛 `TaskRejectedException`，
 翻译成"服务繁忙，请稍后重试"。而不是无限队列——那只是把失败从"现在"推迟到"OOM 那一刻"。
+
+**504 是"等不起"，不是"写错了"**：聚合接口有总闸 `async.downstream.overall-timeout`（默认 8s）。
+改之前只有物流那一路有 `orTimeout`，customer 和 stock 是无限等——实测把 customer 拖到 3 秒，
+接口就结结实实等 3.2 秒并返回 200；真实下游没配超时（或者默认 60 秒）时，一个卡住的下游就占住
+一个 Tomcat 线程直到它自己回来，并发一上来线程池先满、日志里却一条告警都没有。
+总闸触发时**不再等剩下那两路**，直接 504：核心数据没回来，拼一份"部分为空"的响应比失败更糟——
+调用方会把它当成功存下来。`overall-timeout` 必须大于 `shipping-timeout`，否则物流降级永远走不到。
 
 **503 必须带 `Retry-After`**：只回"请稍后重试"而不说"多久"，客户端只能立刻重试，正好再打满一次队列。
 1 秒是按"队列 100 条、8 个 worker、单任务百毫秒级"估的保守值（实测 150 并发打满时队列要 1~2 秒排空）。
@@ -135,13 +144,19 @@ curl -s -X POST -H 'Content-Type: application/json' -H 'X-Tenant-Id: acme' \
     下游全挂时失败会连续刷屏，这个"记录器"就成了比它监视的服务更早 OOM 的那一个。
     现在只保留最近 100 条明细、另用计数器记总数（`totalFailures()`）；排查看窗口，趋势看计数。
 
+12. **`allOf(...).join()` 没有时间上限**。物流那一路加了 `orTimeout` 不代表整个接口有超时——
+    另外两路是无限等。改前实测 customer 拖 3 秒，接口等 3.2 秒返回 200，看起来"就是慢一点"，
+    实际已经占住一个 Tomcat 线程 3 秒。改成 `get(overallTimeout, MILLISECONDS)`，超时抛
+    `AggregationTimeoutException` → 504。`orTimeout` 只管单个 future 的"降级判定"，
+    总闸管的是"这个请求还能不能按时给出答案"，两件事不能只做一件。
+
 ## 5. 测试
 
 ```bash
-# 单元：42 条，行 176/176、分支 30/30、方法 61/61，全 100%，不启 Spring
+# 单元：46 条，行 194/194、分支 30/30、方法 64/64，全 100%，不启 Spring
 mvn -B -pl asura-async -am test
 
-# 集成：10 条（3 行为 + 6 HTTP + 1 降级），约 11 秒，不需要 Docker
+# 集成：11 条（3 行为 + 6 HTTP + 1 降级 + 1 总闸），约 13 秒，不需要 Docker
 mvn -B -pl asura-async -am verify -Pintegration
 ```
 
@@ -149,15 +164,15 @@ mvn -B -pl asura-async -am verify -Pintegration
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `AsyncPropertiesTest` | 2 | `pool`/`downstream` 缺省时的默认值、配了值不被覆盖 |
+| `AsyncPropertiesTest` | 3 | `pool`/`downstream` 缺省时的默认值、配了值不被覆盖、**默认总闸大于物流超时**（否则降级走不到） |
 | `AsyncExecutorConfigTest` | 4 | 核心/最大线程数、有界队列、Abort 拒绝策略、keepAlive、线程名前缀、装饰器真的把租户带进池 |
 | `AsyncConfigurerConfigTest` | 2 | 返回注入的执行器；未捕获异常真的交到 `AsyncFailureRecorder` |
 | `AsyncFailureRecorderTest` | 5 | 记录内容含方法名/异常类型/消息、`snapshot` 只读、累积与清空、只留最近 100 条但计数全量 |
 | `AuditServiceTest` | 2 | 正常单号不抛、`FAIL` 结尾必须抛（否则 handler 收不到） |
 | `DownstreamGatewayTest` | 4 | 三个下游返回的租户与线程名、线程中断时抛错并保留中断标记 |
-| `OrderOverviewServiceTest` | 5 | 正常聚合、只降级物流、降级体保留请求线程租户、核心数据失败不降级、`rootCause` 三种入参 |
+| `OrderOverviewServiceTest` | 7 | 正常聚合、只降级物流、降级体保留请求线程租户、核心数据失败不降级、**总闸到点抛 `AggregationTimeoutException` 且不挂死**、**中断时保留中断标记**、`rootCause` 三种入参 |
 | `OrderOverviewControllerTest` | 7 | 视图字段映射、`finally` 清租户、缺省租户与 skuId、审计 202、空原因 400、坏 JSON 400 |
-| `ApiExceptionHandlerTest` | 6 | 线程池满映射 503、503 带 `Retry-After`、框架 404 两种斜杠、405/415/406 中文、其它 4xx/5xx |
+| `ApiExceptionHandlerTest` | 7 | 线程池满映射 503、503 带 `Retry-After`、**聚合超时映射 504**、框架 404 两种斜杠、405/415/406 中文、其它 4xx/5xx |
 | `TenantContextTest` | 4 | TTL 语义边界（见下） |
 | `AsuraAsyncApplicationTest` | 1 | 启动类 main |
 
@@ -169,6 +184,8 @@ mvn -B -pl asura-async -am verify -Pintegration
   缺 `reason` 400 并指出字段、坏 JSON 400 而不是 500、框架 404/405/415/406 全是中文信封。
 - `AsyncDegradeIT`（1 条）：物流 500ms / 超时 100ms → 只降级物流字段，整体 < 450ms，
   且降级体保留了请求线程的租户。
+- `AsyncOverallTimeoutIT`（1 条）：customer 2s / 总闸 200ms → **504 且 1.5 秒内返回**。
+  改前这条会是"等 2 秒返回 200"，测试永远红不了，只有压测和线上才会暴露。
 
 全部等待都用 `Wait.until`（`asura-test`），没有一处 `Thread.sleep` 赌时间——
 异步测试里 sleep 短了会偶发红、长了拖慢构建，是最典型的反模式。
