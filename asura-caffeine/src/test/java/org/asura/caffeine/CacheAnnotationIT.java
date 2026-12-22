@@ -1,5 +1,13 @@
 package org.asura.caffeine;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
 import org.asura.caffeine.config.CaffeineCacheConfig;
 import org.asura.caffeine.dto.UserDTO;
 import org.asura.caffeine.exception.ResourceNotFoundException;
@@ -94,6 +102,34 @@ class CacheAnnotationIT {
         assertThat(userRepository.loadCount()).isEqualTo(2);
         assertThat(cacheManager.getCache(CaffeineCacheConfig.USER).get(404L))
                 .as("异常不能留下缓存条目").isNull();
+    }
+
+    @Test
+    @DisplayName("同一 key 的并发未命中只回源一次（sync = true 的单飞）")
+    void concurrentMissLoadsOnlyOnce() throws Exception {
+        int threads = 20;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<UserDTO>> futures = new ArrayList<>();
+        try {
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return bizDataService.getUserById(1L);
+                }));
+            }
+            start.countDown();
+            for (Future<UserDTO> future : futures) {
+                assertThat(future.get(10, TimeUnit.SECONDS)).isNotNull();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        // 默认的 sync = false 下这里是 20（实测过）；加了 sync 之后其余线程等第一个线程的结果
+        assertThat(userRepository.loadCount())
+                .as("%d 个线程同时未命中，只允许一次回源", threads)
+                .isEqualTo(1);
     }
 
     @Test

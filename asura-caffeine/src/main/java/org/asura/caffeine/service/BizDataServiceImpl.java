@@ -22,8 +22,13 @@ import org.springframework.stereotype.Service;
  * <p>注解只对经过 Spring 代理的外部调用生效：同类内部方法互调不会走缓存，
  * 这是最常见的"缓存没生效"原因。
  *
- * <p>所有查询方法都以 {@code null} 表示"查不到"，配合 {@code unless = "#result == null"}
- * 让空结果不进缓存——否则一次查不到会把这个 key 缓存成空值，等数据写进来之后还在读空。
+ * <p>"查不到"不走"返回 null + unless"：返回 null 要求每个调用方记得判空，漏一处就是空 body + 200；
+ * 这里直接抛 404，异常不产生 result，缓存也就不会被写进空值。
+ *
+ * <p>两个查询都带 {@code sync = true}：默认的 {@code sync = false} 下，同一个 key 的并发未命中
+ * 会**每个线程各回源一次**（实测 20 并发 = 20 次回源），而本模块用原生 Caffeine 的
+ * {@code cache.get(key, loader)} 演示的单飞正好是相反语义。注解路径加上 {@code sync} 之后，
+ * 同一 key 只有一个线程进方法，其余线程等它的结果——两处行为才对得上。
  */
 @Service
 public class BizDataServiceImpl implements BizDataService {
@@ -48,7 +53,7 @@ public class BizDataServiceImpl implements BizDataService {
      * 抛异常则只有一条出口，缓存也不会被写入（异常不产生 result）。
      */
     @Override
-    @Cacheable(value = CaffeineCacheConfig.USER, key = "#userId")
+    @Cacheable(value = CaffeineCacheConfig.USER, key = "#userId", sync = true)
     public UserDTO getUserById(Long userId) {
         UserDTO user = userRepository.findById(userId);
         if (user == null) {
@@ -70,7 +75,7 @@ public class BizDataServiceImpl implements BizDataService {
     }
 
     @Override
-    @Cacheable(value = CaffeineCacheConfig.GOODS, key = "#goodsId")
+    @Cacheable(value = CaffeineCacheConfig.GOODS, key = "#goodsId", sync = true)
     public GoodsDTO getGoodsById(Long goodsId) {
         GoodsDTO goods = goodsRepository.findById(goodsId);
         if (goods == null) {

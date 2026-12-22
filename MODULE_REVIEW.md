@@ -6486,6 +6486,49 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.140 asura-caffeine：覆盖率和文档都说单飞了，可真正对外的那条路是击穿的
+
+这个模块是全仓少数几个覆盖率满分（203/203 = 100%、分支 40/40、方法 75/75）的，
+README 也专门用一整段讲"`cache.get(key, loader)` 自带单飞，不要自己写 get-then-load"。
+按覆盖率口径没有可做的地方，所以这一轮只做一件事：**压并发**。
+
+探针很简单——清掉 `userCache`，20 个线程卡在同一个 `CountDownLatch` 上一齐打 `getUserById(1L)`，
+看 `UserRepository.loadCount()`：
+
+| 版本 | 20 线程并发未命中后 `loadCount` |
+|---|---|
+| 改前（`@Cacheable` 默认 `sync = false`） | **20** |
+| 改后（`sync = true`） | **1** |
+
+真机复核同样干净：起 8178，`DELETE /api/cache/userCache` 之后 20 个 `curl` 并发，
+`GET /api/monitor/caches` 里 `userCache` 是 `requestCount=20 / hitCount=19 / missCount=1`。
+
+**为什么会写成这样**：模块里并存两种写法——`UserCacheService` 用原生 Caffeine 的
+`cache.get(key, loader)`（天然单飞），`BizDataServiceImpl` 用 Spring 的 `@Cacheable`（默认不单飞）。
+两者对应同一个业务语义"同一 key 只回源一次"，但默认行为相反。README 那段话是针对原生 API 写的，
+读者很容易以为整模块都成立；而真正对外提供 HTTP 接口的恰恰是注解那条路。
+
+**顺带钉死的一条**：`buildCache` 里 `expireAfterWrite` 和 `expireAfterAccess` 是两个并列的 `if`，
+写反（比如 access 也去调 `expireAfterWrite`）时，行为差异只在"多久过期"上，
+原来的单测只断"缓存能读写、统计有数"，抓不到。新增断言直接读
+`cache.getNativeCache().policy().expireAfterWrite()` / `.expireAfterAccess()` / `.eviction().getMaximum()`，
+按"只配 access 时 write 必须为空"来断。
+
+**改动**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `service/BizDataServiceImpl.java` | `getUserById`、`getGoodsById` 的 `@Cacheable` 加 `sync = true`；类注释补"默认同步语义是击穿" | 20 并发 = 20 次回源，与模块自己演示的单飞相反 |
+| `CacheAnnotationIT.java` | 5 → 6 条：新增 `concurrentMissLoadsOnlyOnce`（20 线程，断 `loadCount == 1`） | 这条在去掉 `sync = true` 后会立刻变成 20，是能守住回归的断言 |
+| `config/CaffeineCacheConfigTest.java` | 4 → 5 条：新增 `policiesReachNativeCache` | 两个 `if` 写反、容量配了没生效，只有读底层 policy 才看得出来 |
+| `asura-caffeine/README.md` | §5 补 `sync = true` 与"两条路径默认相反"；§7 数字 46→47、10→11；§8 新增击穿一条 | 文档原来只讲了原生 API 的单飞 |
+| `TESTING.md` | asura-caffeine 条目改成 47/11，补四条关键点 | 与 README 口径一致 |
+
+**结果**：单测 47/47 绿，覆盖率仍是 203/203 = 100%、分支 40/40、方法 75/75；集成 11/11 绿
+（`CacheAnnotationIT` 6 条 9.1 秒 + `HttpErrorShapeIT` 5 条 4.4 秒，无容器）。
+真机 `/api/monitor/caches` 复核 `missCount=1`。本轮没有起 Testcontainers 容器，复查
+`label=org.testcontainers=true` 为 0。
+
 ### 4.6.139 asura-neo4j：能存能读全绿，但保存之后集合里的对象就「找不到」了
 
 这个模块 26 条单测 + 6 条 IT 全绿，覆盖率 96.43%，按覆盖率口径没有可做的地方。

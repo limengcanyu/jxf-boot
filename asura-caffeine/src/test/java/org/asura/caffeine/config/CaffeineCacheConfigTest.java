@@ -78,6 +78,31 @@ class CaffeineCacheConfigTest {
         assertThat(cache.getNativeCache().stats().requestCount()).isZero();
     }
 
+    @Test
+    @DisplayName("expireAfterWrite / expireAfterAccess 落到各自的策略上，容量按 maximumSize")
+    void policiesReachNativeCache() {
+        Map<String, CaffeineCacheProperties.CacheSpec> specs = fullConfigs();
+        specs.put(CaffeineCacheConfig.USER, spec(5000, Duration.ofMinutes(1)));
+
+        CaffeineCacheProperties.CacheSpec accessOnly = new CaffeineCacheProperties.CacheSpec();
+        accessOnly.setMaximumSize(2000);
+        accessOnly.setExpireAfterAccess(Duration.ofHours(24));
+        specs.put(CaffeineCacheConfig.DICT, accessOnly);
+
+        CacheManager manager = buildManager(specs);
+        var userPolicy = ((CaffeineCache) manager.getCache(CaffeineCacheConfig.USER)).getNativeCache().policy();
+        var dictPolicy = ((CaffeineCache) manager.getCache(CaffeineCacheConfig.DICT)).getNativeCache().policy();
+
+        assertThat(userPolicy.expireAfterWrite()).as("写后过期要真的挂上").isPresent();
+        assertThat(userPolicy.expireAfterAccess()).as("没配访问后过期就不该有").isEmpty();
+        assertThat(userPolicy.eviction()).isPresent();
+        assertThat(userPolicy.eviction().orElseThrow().getMaximum()).isEqualTo(5000);
+
+        assertThat(dictPolicy.expireAfterAccess()).as("访问后过期要真的挂上").isPresent();
+        assertThat(dictPolicy.expireAfterWrite()).as("两个 if 不能写反：只配 access 时 write 必须为空").isEmpty();
+        assertThat(dictPolicy.eviction().orElseThrow().getMaximum()).isEqualTo(2000);
+    }
+
     private CacheManager buildManager(Map<String, CaffeineCacheProperties.CacheSpec> specs) {
         SimpleCacheManager manager = (SimpleCacheManager) new CaffeineCacheConfig()
                 .cacheManager(propertiesOf(specs));
