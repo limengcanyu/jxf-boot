@@ -18,6 +18,19 @@ import org.springframework.stereotype.Service;
 @Service
 public class MessagePublisher {
 
+    /**
+     * 单条 payload 上限 64KB。
+     *
+     * <p>环是"提前分配好、对象复用"的结构，但复用只省了对象头，<b>不限制引用指向多大的对象</b>：
+     * 每个槽会一直持有它最后一条消息的 payload，直到被下一条覆盖。不设上限时，堆的上限就是
+     * {@code bufferSize × 单条大小}——默认 1024 个槽，配一条 5MB 的 payload 就是 5GB，
+     * 实测这样的请求会直接拿到 202 被接收。64KB × 1024 ≈ 64MB，是可控的量级。
+     */
+    public static final int MAX_PAYLOAD_LENGTH = 64 * 1024;
+
+    /** type 会进日志、进拒绝消息，同样不能无限长 */
+    public static final int MAX_TYPE_LENGTH = 64;
+
     private final RingBuffer<MessageEvent> ringBuffer;
     private final AtomicLong idGenerator = new AtomicLong();
 
@@ -26,6 +39,8 @@ public class MessagePublisher {
     }
 
     public long publish(String type, String payload) {
+        // 校验必须在取 id 之前：被拒绝的请求不该消耗一个 id，否则 id 会跳号
+        validateLength(type, payload);
         long id = idGenerator.incrementAndGet();
         long receivedAt = System.currentTimeMillis();
 
@@ -49,6 +64,22 @@ public class MessagePublisher {
 
     public int bufferSize() {
         return ringBuffer.getBufferSize();
+    }
+
+    private void validateLength(String type, String payload) {
+        if (type == null || type.isBlank()) {
+            // controller 也判了空，但这里是唯一入环口：绕过 HTTP 直接调 service 的路径（比如本地转发、
+            // 定时任务）同样要挡住，否则消费端会出现一条无类型消息，fail 判定也失效
+            throw new IllegalArgumentException("type 不能为空");
+        }
+        if (type.length() > MAX_TYPE_LENGTH) {
+            throw new IllegalArgumentException(
+                    "type 过长，最多 " + MAX_TYPE_LENGTH + " 个字符，当前=" + type.length());
+        }
+        if (payload != null && payload.length() > MAX_PAYLOAD_LENGTH) {
+            throw new IllegalArgumentException(
+                    "payload 过长，最多 " + MAX_PAYLOAD_LENGTH + " 个字符，当前=" + payload.length());
+        }
     }
 
     private record Outbound(long id, String type, String payload, long receivedAt) {

@@ -882,7 +882,12 @@
   首跑直接红（注册后第一次检查要等 10s），加 `Wait.until(40s)` 才稳 —— 这类断言必须带等待。
   踩坑：Consul 1.20 的 `/v1/agent/services`、`/v1/agent/checks`、`/v1/health/service` **都不回显**
   检查的 `HTTP` 与 `DeregisterCriticalServiceAfter`，所以"检查打哪、超时多久"只能在单测里读 yml 断言。
-- `asura-disruptor`：已整改完成（第三轮 1.3.0 起步、第四轮补错误信封），37 条单元（行 135/135、分支 33/33、方法 48/48、类 17/17 全 100%）+ 9 条集成（无容器，`RANDOM_PORT` 起真 Tomcat）。
+- `asura-disruptor`：已整改完成（第三轮 1.3.0 起步、第四轮补错误信封、第五轮补入环上限），41 条单元（行 146/146、分支 43/43、方法 49/49、类 17/17 全 100%）+ 10 条集成（无容器，`RANDOM_PORT` 起真 Tomcat）。
+  第五轮补的是**入环前的长度上限**：真端口实测一条 5MB 的 payload 直接拿到 202。上一轮只做到"消费完放手"，在
+  被覆盖之前每个槽仍然持着最后一条 payload，而长度原本没有上限——1024 槽 × 5MB 就是 5GB，堆是被正常请求吃掉的。
+  现在 `MAX_PAYLOAD_LENGTH = 64KB`、`MAX_TYPE_LENGTH = 64`，校验放在 `incrementAndGet()` 之前（被拒的请求不消耗
+  id，否则 id 跳号像"丢了消息"）；429 同时补上 `Retry-After: 1`，调用方不用猜退避间隔。
+  这个模块的教训是：**上限要按"环大小 × 单条大小"算**，单条 5MB 听着不离谱，乘上槽数就离谱。
   第四轮补的是错误出口：`{error,message}` 只管了 429/400 三条，框架 404/405/415 落到 Spring 默认
   `{timestamp,status,error,path}`（`error` 是英文），406 干脆是空 body。现在六类出口同一套信封，
   406 返 `byte[]` 让协商不再失败。
@@ -1157,7 +1162,7 @@
   ⑦**中断类用例不要"睡一会儿再 interrupt"**。时机不可控，快慢机上时中时不中；改成子线程里先
   `Thread.currentThread().interrupt()` 再调被测方法，`Thread.sleep` 一进入就抛，`catch` 稳定命中，
   再断言"数据照常返回且 `isInterrupted()` 仍为 true"。
-- `asura-disruptor`：已整改完成（37 条单元 + 9 条集成），错误出口这半边另有 `GlobalExceptionHandlerTest`(7)
+- `asura-disruptor`：已整改完成（41 条单元 + 10 条集成），错误出口这半边另有 `GlobalExceptionHandlerTest`(8)
   与 `DisruptorEndpointsIT` 新增的四条真 Tomcat 断言（404 断"没有 `timestamp`/`path`"、406 断"body 不为空"）。
   下面这些是第三轮的口径，`MessageProcessingTest`(3) + `DisruptorConfigTest`(3) +
   `DisruptorPipelineTest`(3) + `DisruptorControllerTest`(7) 单元，共 16 条。
