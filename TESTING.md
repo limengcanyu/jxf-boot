@@ -1136,7 +1136,7 @@
   `totalAmount` 只有 `@DecimalMin` 导致 `9.999` 与 21 位整数都能落库，补 `@Digits(integer=12, fraction=2)` 对齐 `DECIMAL(14,2)`；
   `sortDir` 的 `@Pattern` 只收小写而 service 写着 `equalsIgnoreCase`，两头口径不一致——这类"两处各写一遍"的规则，
   测试要在接口层和 service 层各钉一条。
-- `asura-skywalking`：已整改完成，83 条纯单元（行覆盖 96.64%，分支 64/74）+ 9 条集成（无容器，RANDOM_PORT 真容器）。
+- `asura-skywalking`：已整改完成（第九轮收口，行 278/278 = 100%，分支 78/78，方法 79/79，类 17/17，97 条纯单元）+ 9 条集成（无容器，RANDOM_PORT 真容器）。
   可作**"测降级路径"**与**"给不可达分支写清理由"**的参考样例：
   这个模块的正常路径（链路真的采到）在本机跑不出来——agent 9.8 的 Spring MVC 插件只到 5.x，
   Boot 4 上实测是 `NOT_INSTRUMENTED`。所以测试全部围绕"没采到时怎么办"：
@@ -1146,12 +1146,15 @@
   同一套测试在挂了 agent 的 CI 里也能跑，这是"环境相关断言"的正确写法。
   `AsuraSkywalkingIT` 遍历四个路径断言每个响应都带 `X-Trace-Id` 且值不为空、不为 `Ignored_Trace`。
   补测时新增的两条经验：①三种链路状态可以用 `mockStatic(TraceContext)` 全造出来
-  （`Ignored_Trace` → `NOT_INSTRUMENTED`、真实 id → `TRACED`、空白串 → `AGENT_MISSING`、`spanId` 抛异常 → `-1`），
-  否则 surefire 里永远只走到 `AGENT_MISSING` 一种；②剩下 9 行未覆盖（`asyncGetUser` 的
-  `catch (CompletionException)` 块、`asyncGetUserWithFailure` 的成功返回）**只能靠改主代码才到得了**——
-  任务都是硬编码的成功 lambda、失败接口的 supplier 必然抛异常，所以文档里直接写明理由而不是用
-  `Assumptions` 或反射去伪造。顺带钉住一个反直觉现状：线程池直接拒绝时 `RejectedExecutionException`
-  从 `supplyAsync` 同步冒出，`catch (CompletionException)` 接不住，"异步任务执行失败"的文案有覆盖盲区。
+  （`Ignored_Trace` → `NOT_INSTRUMENTED`、真实 id → `TRACED`、空白串/占位符 `N/A` → `AGENT_MISSING`、`spanId` 抛异常 → `-1`），
+  否则 surefire 里永远只走到 `AGENT_MISSING` 一种；②**"补不上的覆盖率"要先当成 bug 的形状来审**——
+  本轮那 9 行「只能改主代码才到得了」的分支，改完发现全是语义缺陷：`supplyAsync` 在 try 之外导致线程池拒绝
+  走兜底「系统内部错误」，`catch (CompletionException | RejectedExecutionException)` 后才统一成「异步任务执行失败」；
+  失败演示接口的任务体提成字段 `failingTask` 后，成功分支从"死代码"变成可验证行为。
+  同批修的三处语义错：邮箱查重 `equals` → `trim()+equalsIgnoreCase`（`Case@X.com` 与 `case@x.com` 能各注册一次），
+  `UserUpdateRequest.username` 补 `@Pattern("(?s).*\\S.*")`（`PUT {"username":"   "}` 曾把用户名刷成空白，
+  而创建路径有 `@NotBlank` 拦着——两条路径口径必须一致），分页关键词 `isEmpty` → `isBlank`
+  （`username=" "` 曾被当成"搜一个空格"返回恒空）。
 - `asura-ai-alibaba`：已整改完成，`CalculatorTest`(11) + `TextVectorizerTest`(8) + `MemoryServiceImplTest`(7) +
   `VectorStoreServiceImplTest`(8) + `AgentServiceImplTest`(7) + `ChatServiceImplTest`(1) + `AiApiTest`(13) 单元，
   `AsuraAiAlibabaIT`(9) 集成。可作**"测降级路径 + 测外部 Key 缺失"**的参考样例：

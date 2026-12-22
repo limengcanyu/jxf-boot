@@ -19,8 +19,12 @@ public class UserUpdateRequest {
 
     /**
      * 用户名称
+     *
+     * <p>{@code @Size} 只拦长度，{@code "   "} 长度合法能穿过去，更新完用户名就成了空白。
+     * 创建路径有 {@code @NotBlank} 拦着，两条路径口径必须一致；null 仍放行表示"不改"。
      */
     @Size(min = 2, max = 50, message = "用户名长度必须在2-50个字符之间")
+    @Pattern(regexp = "(?s).*\\S.*", message = "用户名不能为空白")
     private String username;
 
     /**

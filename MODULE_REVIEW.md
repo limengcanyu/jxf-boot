@@ -6486,6 +6486,52 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.164 asura-skywalking：同一个异步接口两种失败两种说法，邮箱大小写能注册两次
+
+前几轮这个模块钉的是"没采到链路时怎么办"（agent 9.8 的 Spring MVC 插件只到 5.x，Boot 4 上恒 `NOT_INSTRUMENTED`），
+覆盖率停在 96.64%，剩下 9 行被文档判定"只能改主代码才到得了"。这轮把那 9 行当 bug 形状重审了一遍——
+三处都是真缺陷，覆盖率顺着修完自然满格。
+
+**问题一：`supplyAsync` 在 try 之外，线程池拒绝和任务失败给两句话**
+
+```
+修前：队列满 → RejectedExecutionException 从 execute 同步冒出 → 兜底 handler → 500「系统内部错误」
+      任务内部抛 → catch (CompletionException) → 500「异步任务执行失败」
+```
+
+同一个 `GET /api/users/async`，两种失败两种文案，运维按"系统内部错误"去查会往错方向查。
+三个 `supplyAsync` 挪进 try，`catch (CompletionException | RejectedExecutionException)` 一个出口，
+文案统一 `异步任务执行失败: <原因>`；原因由 `reasonOf` 兜底（cause 无 message 时用类名，不再出现「... : null」）。
+中断标志的处理抽成 `markInterruptIfNeeded`——只有真 `InterruptedException` 才置位，正常异常给线程打标记会让后续 IO 抛
+`ClosedByInterruptException`。
+
+**问题二：邮箱查重 `equals`，大小写不同等于两个邮箱**
+
+```
+POST {"email":"Case@X.com"} → 201
+POST {"email":"case@x.com"} → 201   ← 同一个人注册了两次
+PUT  /api/users/5 {"email":"CASE@x.com"}（撞 id3 的 Case@X.com）→ 200
+```
+
+`existsByEmail` 改成 `trim()` + `equalsIgnoreCase`；`updateUser` 存值时仍保留原写法（用户改成 `CASE@X.com` 要能落库），
+只让冲突判断忽略大小写。`email == null` 的不可达判断删掉——两个调用方都已保证非空。
+
+**问题三：更新路径没有 `@NotBlank`，`PUT {"username":"   "}` 把用户名刷成空白**
+
+```
+POST {"username":"  "} → 400 用户名不能为空
+PUT  /api/users/5 {"username":"   "} → 200，data.username 变成 "   "，查回来还是 "   "
+```
+
+创建拦住了、更新没拦；`@Size(min=2)` 管不住 `"   "`（长度 3，长在空白上）。`UserUpdateRequest.username` 补
+`@Pattern(regexp = "(?s).*\\S.*")`（null 放行 = 不改，拒绝空串/纯空白），两条路径口径一致。
+
+顺带：分页关键词 `isEmpty` → `isBlank`。`GET /api/users?username=%20` 以前返回 0 条（把空格当搜索词），现在当没填返回全量。
+
+**结果**：单测 83 → 97，行 259/268 → **278/278**，分支 64/74 → 78/78，方法 79/79，类 17/17；IT 9 条不变。
+真机复验：大小写重复 400、`PUT "   "` 400「用户名不能为空白」、`?username=%20` 返回全量、
+自己被改成自己邮箱的大小写变体 200 且落库、`/api/users/async/failure` 500。
+
 ### 4.6.163 asura-ai：按正文搜索从来没生效过，分页同秒记录重复又丢
 
 这个模块前几轮修的是入口与出口：换真实 MySQL（HSQLDB 兜住了三处 SQL 错误）、注册接口 DTO 化、

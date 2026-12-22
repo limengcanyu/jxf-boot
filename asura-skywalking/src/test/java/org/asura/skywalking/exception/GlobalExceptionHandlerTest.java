@@ -1,6 +1,8 @@
 package org.asura.skywalking.exception;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Method;
 
@@ -126,6 +128,17 @@ class GlobalExceptionHandlerTest {
                 new NoResourceFoundException(HttpMethod.GET, "/hello", "/hello"));
 
         assertEnvelope(response, HttpStatus.NOT_FOUND, 404, "接口不存在: /hello");
+    }
+
+    @Test
+    @DisplayName("resourcePath 为 null 时退回根路径 /，不能在处理 404 时再 NPE 成 500")
+    void handlesNoResourceWithNullPath() {
+        NoResourceFoundException exception = mock(NoResourceFoundException.class);
+        when(exception.getResourcePath()).thenReturn(null);
+
+        ResponseEntity<CommonResponse<Void>> response = handler.handleNoResource(exception);
+
+        assertEnvelope(response, HttpStatus.NOT_FOUND, 404, "接口不存在: /");
     }
 
     @Test

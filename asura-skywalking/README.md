@@ -151,6 +151,12 @@ org.asura.skywalking
 这会给一个正常结束的线程打上中断标记，后续 IO 会莫名抛 `ClosedByInterruptException`。
 现在只对 `InterruptedException` 恢复中断标志。
 
+还有一处漏网：`supplyAsync` 原来在 try 之外。线程池满时 `execute` 抛的 `RejectedExecutionException`
+是同步冒出来的，`catch (CompletionException)` 接不住，最后由兜底 handler 变成「系统内部错误」——
+同一个异步接口，任务内部失败说「异步任务执行失败」，线程池拒绝说「系统内部错误」。
+现在三个 `supplyAsync` 都在 try 里，两类异常共用 `catch (CompletionException | RejectedExecutionException)`，
+文案统一成 `异步任务执行失败: <原因>`（原因由 `reasonOf` 兜底，cause 没有 message 时用类名）。
+
 **`pages` 的除零**
 
 原来 `(int) Math.ceil((double) total / pageSize)`，`pageSize=0` 时 `total/0` 是 `Infinity`，
@@ -183,9 +189,9 @@ agent 侧的配置不在这个文件里——它是 JVM 参数，见 `HELP.md`�
 ## 7. 测试
 
 ```bash
-# 纯单元（含 MockMvc，不启真实端口）：83 条
+# 纯单元（含 MockMvc，不启真实端口）：97 条
 mvn -B -ntp -pl asura-skywalking -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
-# 覆盖率：259/268 = 96.64%（分支 64/74）
+# 覆盖率：278/278 = 100%（分支 78/78，方法 79/79，类 17/17）
 mvn -B -ntp -pl asura-skywalking -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage -o
 # 集成（RANDOM_PORT 真容器）：9 条
 mvn -B -ntp -pl asura-skywalking -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
@@ -193,13 +199,13 @@ mvn -B -ntp -pl asura-skywalking -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTe
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `controller/MyUserControllerTest` | 19 | CRUD、邮箱重复 400、字段校验、404、分页三种边界、415、`//hello` 404、异步成功与失败、`/api/trace` 三态、路径参数类型错 400、坏 JSON 400、405 |
+| `controller/MyUserControllerTest` | 21 | CRUD、邮箱重复 400（含只差大小写）、用户名空白 400、字段校验、404、分页三种边界、415、`//hello` 404、异步成功与失败、`/api/trace` 三态、路径参数类型错 400、坏 JSON 400、405 |
 | `controller/MyUserControllerUnitTest` | 5 | 控制器自己决定的状态码（创建 201）、分页参数组装成 `UserQueryRequest`、删除返回空 data |
 | `controller/HealthControllerTest` | 3 | 服务名/版本来自注入值、`tracing` 与 `TraceIds.status()` 一致、未配置时回落 `unknown` |
-| `service/impl/MyUserServiceImplTest` | 15 | 创建（id 自增、时间戳）、邮箱重复、查不到 404、更新四个分支（用户名/邮箱改成新值/邮箱改成自己的/邮箱被别人占）、删除成功与 404、分页过滤与默认值、异步合并与失败链路、线程池拒绝 |
-| `exception/GlobalExceptionHandlerTest` | 12 | 十个 handler 各自的状态码 + body code + 文案、未知业务码降级 500、404 消息的单/双斜杠与空路径 |
+| `service/impl/MyUserServiceImplTest` | 25 | 创建（id 自增、时间戳）、邮箱重复（含只差大小写三种）、查不到 404、更新四个分支、删除成功与 404、分页过滤与默认值、空白关键词不过滤、异步合并与失败链路、线程池拒绝两处、转换阶段抛 `CompletionException`、中断标志只在真被中断时置位、`reasonOf` 兜底、存量脏数据字段为 null |
+| `exception/GlobalExceptionHandlerTest` | 13 | 十个 handler 各自的状态码 + body code + 文案、未知业务码降级 500、404 消息的单/双斜杠、空路径与 `resourcePath` 为 null |
 | `exception/BusinessExceptionTest` | 4 | 四个工厂方法的状态码与消息拼装 |
-| `util/TraceIdsStateTest` | 6 | `mockStatic(TraceContext)` 造出 `Ignored_Trace` / 真实 traceId / 空白串 / `spanId` 抛异常；MDC 兜底与占位符过滤 |
+| `util/TraceIdsStateTest` | 7 | `mockStatic(TraceContext)` 造出 `Ignored_Trace` / 真实 traceId / 空白串 / 占位符 `N/A` / `spanId` 抛异常；MDC 兜底与占位符过滤 |
 | `util/TraceIdsTest` | 4 | 永不返回空或 `Ignored_Trace`、状态与值一致、无 agent 时 `AGENT_MISSING`、埋点 API 全 no-op 不抛异常 |
 | `util/PageSupportTest` | 9 | 首页/末页/越界/页码 0 与负数/极大页码溢出/size 非正/总页数除零 |
 | `converter/UserConverterTest` | 3 | null 入参返回 null、六个字段一一对应、空实体映射出全 null |
@@ -210,19 +216,20 @@ mvn -B -ntp -pl asura-skywalking -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTe
 `statusIsAgentMissingWithoutAgent` 用 `Assumptions.assumeTrue` 跳过而不是失败——
 所以同一套测试在挂了 agent 的 CI 里也能跑。
 
-### 未覆盖的 9 行，以及为什么不去硬造
+### 曾经"到不了"的三段，现在都到了
 
-`MyUserServiceImpl:201-208` 是 `asyncGetUser` 的 `catch (CompletionException)` 块，
-`224-225` 是 `asyncGetUserWithFailure` 里 `join()` 成功后的 `return List.of()`。两者都只能靠改主代码才到得了：
+覆盖率从 83 条 / 96.64% 补到 97 条 / 100%，不是靠加 `assertThat(true)`，而是先承认那三段本来就是**真 bug 的形状**：
 
-- 前者要求"线程池里的任务真的抛异常"，但三个任务都是硬编码的成功 lambda；
-- 后者要求"那个必然抛 `IllegalStateException` 的 supplier 不抛"。
+- `asyncGetUser` 的 `catch` 原来只接 `CompletionException`，而 `supplyAsync` 自己的
+  `RejectedExecutionException` 在 try 之外、从 `execute` 同步抛出 → 线程池满时兜底 handler 给的是
+  「系统内部错误」，同一个接口两种失败两种说法。**把三个 `supplyAsync` 挪进 try** 后两类异常共用一个出口。
+- `asyncGetUserWithFailure` 里 `join()` 之后的 `return List.of()` 永远走不到：任务体硬编码抛异常。
+  把任务体提成字段 `failingTask`，单测换成"不失败"的版本即可验证成功分支——顺带钉住"任务没失败时返回空列表"。
+- 邮箱查重 `existsByEmail` 原来用 `email.equals(...)`：`Case@X.com` 与 `case@x.com` 各注册一次都成功。
+  改成 `trim()` + `equalsIgnoreCase`，`email == null` 的不可达判断删掉（调用方已保证非空）。
 
-顺带钉住一个反直觉的现状：**线程池直接拒绝时，`RejectedExecutionException` 是从
-`CompletableFuture.supplyAsync` 同步冒出来的**，`catch (CompletionException)` 接不到它，
-最终由兜底 handler 变成 500「系统内部错误」——所以"异步任务执行失败"这句文案只覆盖任务内部失败。
-`MyUserServiceImplTest.asyncGetUserDoesNotHideExecutorRejection` 把这个行为钉住了，
-将来若改成"拒绝也转业务异常"，这条会先红。
+`pageUsers` 的关键词判断从 `isEmpty` 改成 `isBlank`：`username=" "` 以前被当成"搜一个空格"，
+返回恒空列表；现在当作没填。这三处都是"能跑但语义错"，不是覆盖率的数字游戏。
 
 ## 8. 踩过的坑
 
@@ -237,3 +244,10 @@ mvn -B -ntp -pl asura-skywalking -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTe
 - **`Math.ceil(total/pageSize)` 除零得 `Integer.MAX_VALUE`**：分页参数必须校验 + 兜底两层。
 - **`logback.xml` 里 `scan="true"`**：fat jar 里必然刷 WARN。
 - **`NoResourceFoundException` 不单独接住就是 500**：路径拼错被报成"系统内部错误"。
+- **`getResourcePath()` 可能是 `null`**：`withLeadingSlash` 里先判 `null` 再判 `isEmpty`，否则处理 404 时再 NPE 成 500。
+- **邮箱查重不能 `equals`**：`Case@X.com` 和 `case@x.com` 是同一个邮箱，大小写敏感等于允许同一个人注册两次。
+- **更新 DTO 少了 `@NotBlank` 就是数据破坏**：创建拦住了 `"   "`，更新没拦，`PUT {"username":"   "}` 直接把用户名刷成空白。
+  可省略字段要用 `@Pattern(regexp = "(?s).*\\S.*")`（null 放行）而不是 `@NotBlank`。
+- **`@Size(min=2)` 管不住空白**：`"   "` 长度 3，长在空白上，长度校验一律放行。
+- **`isEmpty` 判关键词会把空格当搜索词**：HTTP 参数 `username=%20` 很常见，一律用 `isBlank`。
+- **`supplyAsync` 在 try 之外**：`RejectedExecutionException` 从 `execute` 同步抛出，`catch (CompletionException)` 接不住。

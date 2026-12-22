@@ -132,6 +132,37 @@ class MyUserControllerTest {
     }
 
     @Test
+    @DisplayName("更新用户：用户名只有空白返回 400，不能把用户名刷成空白")
+    void updateUserRejectsBlankUsername() throws Exception {
+        mockMvc.perform(put("/api/users/{id}", userId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"   \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value("用户名不能为空白"));
+    }
+
+    @Test
+    @DisplayName("更新用户：邮箱只差大小写也算重复，返回 400")
+    void updateUserRejectsEmailDifferingOnlyInCase() throws Exception {
+        mockMvc.perform(post("/api/users")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(UserCreateRequest.builder()
+                                .username("other" + userId)
+                                .email("Other-" + email)
+                                .build())))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(put("/api/users/{id}", userId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(UserUpdateRequest.builder()
+                                .email("other-" + email)
+                                .build())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
+    }
+
+    @Test
     @DisplayName("删除用户：200 + data 为 null")
     void deleteUser() throws Exception {
         mockMvc.perform(delete("/api/users/{id}", userId))
