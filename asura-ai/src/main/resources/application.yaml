@@ -7,6 +7,9 @@ spring:
     deserialization:
       # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
       fail-on-unknown-properties: true
+      # 文档的 fileSize（字节）和分类的 sortOrder 都是整数字段，Web 入口却直接收实体。
+      # Jackson 默认 ACCEPT_FLOAT_AS_INT 会把 1024.9 静默截成 1024、-0.4 截成 0。
+      accept-float-as-int: false
   application:
     name: asura-ai-agent
   servlet:

@@ -28,6 +28,8 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 统一异常出口。除下文注明的一处例外，HTTP 状态码与 body 里的 {@code code} 一致。
@@ -45,6 +47,19 @@ import java.util.Objects;
 public class GlobalExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    /**
+     * Jackson 拒绝"小数塞进整型字段"时的措辞，形如
+     * {@code Cannot coerce Floating-point value (0.5) to `int` value}。
+     *
+     * <p>按措辞而不是异常类型判断：链上 Jackson 2 与 3 的包名不同
+     * （{@code tools.jackson.databind.exc} / {@code com.fasterxml.jackson.databind.exc}），措辞一致。
+     */
+    private static final Pattern FLOATING_VALUE =
+            Pattern.compile("Floating-point value \\((-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)\\)");
+
+    /** 引用链的最后一段：{@code ... UserUpdateRequest["status"]} */
+    private static final Pattern LAST_FIELD = Pattern.compile("\\[\"([^\"]+)\"\\]");
 
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException e) {
@@ -134,11 +149,48 @@ public class GlobalExceptionHandler {
                 .body(ApiResponse.error(400, "参数类型错误: " + e.getName()));
     }
 
+    /**
+     * 请求体读不出来：JSON 语法错、字段类型对不上。
+     *
+     * <p>补了"小数给了整数字段"这一条：{@code status} 只允许 0/1，关掉
+     * {@code accept-float-as-int} 之后 {@code 0.5} 不再被静默截成 0 通过校验，
+     * 但原来这里统一回"请求体格式错误，请检查 JSON 结构"——JSON 语法完全正确，
+     * 客户端会去查转义和逗号。现在直接说是哪个字段、收到了什么。
+     */
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiResponse<Void>> handleNotReadable(HttpMessageNotReadableException e) {
-        log.warn("请求体不可读: {}", e.getMessage());
+        String reason = readableReason(e);
+        log.warn("请求体不可读: {}", reason);
+
+        Matcher floating = FLOATING_VALUE.matcher(reason);
+        if (floating.find()) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.error(400,
+                            "字段 " + lastFieldOf(reason) + " 只能是整数，收到小数 " + floating.group(1)));
+        }
         return ResponseEntity.badRequest()
                 .body(ApiResponse.error(400, "请求体格式错误，请检查 JSON 结构"));
+    }
+
+    /**
+     * 取最内层原因的消息。
+     *
+     * <p>用 Spring 自带的 {@link org.springframework.core.NestedRuntimeException#getMostSpecificCause()}：
+     * 它内部已经做了 cause 链自引用的防护，自己写循环就得额外写一遍这个防护和对应的测试。
+     */
+    private static String readableReason(Throwable e) {
+        Throwable root = ((org.springframework.core.NestedRuntimeException) e).getMostSpecificCause();
+        return root.getMessage() == null ? "" : root.getMessage();
+    }
+
+    /** 引用链里最后一个字段名；拿不到就说"该字段"，不编一个 */
+    private static String lastFieldOf(String reason) {
+        Matcher matcher = LAST_FIELD.matcher(reason);
+        String field = null;
+        while (matcher.find()) {
+            field = matcher.group(1);
+        }
+        return field == null ? "该字段" : field;
     }
 
     @ExceptionHandler(NoResourceFoundException.class)

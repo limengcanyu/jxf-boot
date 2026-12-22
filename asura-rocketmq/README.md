@@ -185,17 +185,29 @@ else                                     -> 追加
   `META-INF/spring.factories`，Boot 4 只认 `AutoConfiguration.imports`。用它会出现
   「依赖在、Bean 不在」，不如直接用裸客户端加两个 `@Bean`。
 
+## 6.1 消息体只能有 record 组件
+
+`ParcelTrace` 是 record，5 个组件。它另有两个派生方法 `isTerminal()` / `isAlerting()`，
+**这两个方法最初没标 `@JsonIgnore`**，于是 Jackson 把它们当 bean 属性：`encode` 写出 7 个字段，
+`decode` 只认 5 个组件。`fail-on-unknown-properties` 打开之前，多出来的字段被静默忽略，
+一切正常；打开之后消费端抛 `UnrecognizedPropertyException: Unrecognized property "alerting"`，
+消息重投、时间线永远空着，**IT 表现为"等 30 秒超时"，而不是断言失败**。
+
+规矩：消息体类型（以及缓存里存的类型）只允许 record 组件进 JSON，派生方法一律 `@JsonIgnore`。
+`TraceCodecTest` 的 mapper 已改成与容器同口径（`JsonMapper.builder().enable(FAIL_ON_UNKNOWN_PROPERTIES)`），
+并断言编码结果不含 `alerting` / `terminal`——用裸 `new ObjectMapper()` 测往返，这条永远测不出来。
+
 ## 7. 测试
 
 ```bash
-# 单元 126 条：不启 Spring、不连 broker
+# 单元 128 条：不启 Spring、不连 broker
 mvn -B -pl asura-rocketmq -o -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
 
 # 集成 17 条：起 namesrv + broker 两个容器（首次拉镜像 370MB，broker 约 15 秒）
 mvn -B -pl asura-rocketmq -o -DskipTests -DskipITs=false -Pintegration verify
 ```
 
-行覆盖 **359/359 = 100%**、分支 **100/100 = 100%**、方法 110/110、类 30/30。
+行覆盖 **379/379 = 100%**、分支 **108/108 = 100%**、方法 112/112、类 30/30。
 
 两处曾经"只能靠真 broker"的覆盖缺口，这次靠抽工厂消掉了：`RocketMqConfig` 的
 `createConsumer(group)` 是包级方法，测试用匿名子类返回 mock，于是 `setNamesrvAddr` / `subscribe` /

@@ -291,11 +291,11 @@ POST {"username":"  alice  ",...}        → 200，与 alice 是两个账号
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai -am test                          # 252 条单测，行/分支/方法 100%
+mvn -B -pl asura-ai -am test                          # 254 条单测，行/分支/方法 100%
 mvn -B -pl asura-ai -am -Pintegration verify           # 再加 17 条 IT（真 MySQL 容器）
 ```
 
-单测口径（1.4.0 第五轮 + 第七轮注册 DTO）：**247 条 / 行 999 全中 / 分支 319 全中 / 方法 288 全中**。
+单测口径（1.4.0 第五轮 + 第七轮注册 DTO + 4.6.134 浮点截断）：**254 条 / 行 1029 全中 / 分支 341 全中 / 方法 290 全中**。
 起点是 166 条、行 875/875 但分支 214/235——第一轮把行刷满了，分支还留着 21 个没走。
 
 - `DocumentServiceImplTest`（28 条）、`AdminControllerTest`（9 条）：分页是真分页。

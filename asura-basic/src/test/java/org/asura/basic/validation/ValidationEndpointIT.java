@@ -41,6 +41,20 @@ class ValidationEndpointIT {
     }
 
     @Test
+    @DisplayName("小数给 age：400 点名 age 与收到的值，不再静默截成 0 通过 @Min(0)")
+    void fractionalAgeIsRejected() {
+        var response = rest.postForEntity("/validation/validate",
+                json("{\"name\":\"张三\",\"age\":-0.5}"), Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().get("msg").toString())
+                .contains("字段 age 只能是整数")
+                .contains("-0.5");
+        // 兜底 500 或 devtools 的 include-stacktrace 会把 trace 带出来
+        assertThat(response.getBody()).doesNotContainKey("trace");
+    }
+
+    @Test
     @DisplayName("Controller 层：合法对象原样返回")
     void controllerLayerAccepts() {
         var response = rest.postForEntity("/validation/validate",

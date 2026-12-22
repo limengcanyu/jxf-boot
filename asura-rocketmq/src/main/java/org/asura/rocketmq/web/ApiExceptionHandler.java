@@ -24,6 +24,8 @@ import tools.jackson.databind.exc.InvalidFormatException;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -42,6 +44,16 @@ import java.util.stream.Collectors;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @RestControllerAdvice
 public class ApiExceptionHandler {
+
+    /**
+     * Jackson 拒绝"小数塞进整型字段"时的措辞，形如
+     * {@code Cannot coerce Floating-point value (1.9) to `int` value}。
+     */
+    private static final Pattern FLOATING_VALUE =
+            Pattern.compile("Floating-point value \\((-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)\\)");
+
+    /** 引用链的最后一段：{@code ... TraceRecordRequest["sequence"]} */
+    private static final Pattern LAST_FIELD = Pattern.compile("\\[\"([^\"]+)\"\\]");
 
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
@@ -95,10 +107,46 @@ public class ApiExceptionHandler {
             detail.setProperty("rejectedValue", rejected);
             return detail;
         }
+        // 小数给了整数字段：sequence 是 @Positive Integer、occurredAtEpochMilli 是 @Positive Long。
+        // Jackson 默认 ACCEPT_FLOAT_AS_INT=true 会把 1.9 静默截成 1，关掉后在这里被拒；
+        // 但如果继续落到下面那条"不是合法的 JSON"，客户端会去查括号而不是看字段。
+        String reason = readableReason(e);
+        Matcher floating = FLOATING_VALUE.matcher(reason);
+        if (floating.find()) {
+            String field = lastFieldOf(reason);
+            ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST,
+                    "字段 " + field + " 只能是整数，收到小数 " + floating.group(1));
+            detail.setTitle("参数类型不对");
+            detail.setProperty("field", field);
+            detail.setProperty("rejectedValue", floating.group(1));
+            return detail;
+        }
+
         ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST,
                 "请求体缺失或不是合法的 JSON");
         detail.setTitle("请求体不合法");
         return detail;
+    }
+
+    /**
+     * 取最内层原因的消息。
+     *
+     * <p>用 Spring 自带的 {@link org.springframework.core.NestedRuntimeException#getMostSpecificCause()}：
+     * 它内部已经做了 cause 链自引用的防护，自己写循环就得额外写一遍这个防护和对应的测试。
+     */
+    private static String readableReason(Throwable e) {
+        Throwable root = ((org.springframework.core.NestedRuntimeException) e).getMostSpecificCause();
+        return root.getMessage() == null ? "" : root.getMessage();
+    }
+
+    /** 引用链里最后一个字段名；拿不到就说"该字段"，不编一个 */
+    private static String lastFieldOf(String reason) {
+        Matcher matcher = LAST_FIELD.matcher(reason);
+        String field = null;
+        while (matcher.find()) {
+            field = matcher.group(1);
+        }
+        return field == null ? "该字段" : field;
     }
 
     /** Jackson 的路径是「字段(索引)」的链，取最后一个非空属性名；拿不到就说"未知"而不是编一个。 */

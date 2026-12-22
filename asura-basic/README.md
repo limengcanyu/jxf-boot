@@ -153,8 +153,8 @@ beanValidator.validate(person, Default.class, Person.Create.class);
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-basic -am test                            # 56 条单元
-mvn -B -pl asura-basic -am verify -Pintegration            # 16 条集成
+mvn -B -pl asura-basic -am test                            # 59 条单元
+mvn -B -pl asura-basic -am verify -Pintegration            # 17 条集成
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
@@ -170,11 +170,11 @@ mvn -B -pl asura-basic -am verify -Pintegration            # 16 条集成
 | `BeanValidatorTest` | 9 | 合法、双字段缺失（分号拼接）、年龄越界中文文案、Default 组忽略分组约束、只传 Create 组跳过 Default、两组同传、`null` 对象、`groups` 传 `null` 等价于不传 |
 | `PersonControllerTest` | 3 | Controller 层校验通过回显、保存成功 200、保存失败 400 且 msg 指到具体项 |
 | `PersonServiceImplTest` | 2 | service 层成功与失败路径 |
-| `WebValidationExceptionHandlerTest` | 10 | `@RequestBody` 400、表单绑定 400、方法参数约束 400、坏 JSON（不把原始报文回给调用方）、缺参点名、类型不匹配点名、405（方法不支持）、415（Content-Type 不支持）、404 带完整路径、兜底 500 只给固定文案 |
+| `WebValidationExceptionHandlerTest` | 13 | `@RequestBody` 400、表单绑定 400、方法参数约束 400、坏 JSON（不把原始报文回给调用方）、缺参点名、类型不匹配点名、405（方法不支持）、415（Content-Type 不支持）、404 带完整路径、兜底 500 只给固定文案 |
 | `PointcutDeclarationTest` | 2 | 四个 `@Pointcut` 表达式都能被 AspectJ 解析（写错就安静不生效）、切面能真的代理出 `SampleController`/`SampleService` |
 | `AspectOrderIT` | 3 | 四层切面都执行、层切面在外/方法切面在内、异常链路触发两组 AfterThrowing |
 | `AuditAspectIT` | 3 | 新增/更新各打自己的类型名、慢调用额外 warn 且接口仍成功 |
-| `ValidationEndpointIT` | 10 | Controller 与 Service 两层拒绝/通过、分组约束生效、非法 JSON、404 带完整路径、405 与方法不支持、415 与 Content-Type |
+| `ValidationEndpointIT` | 11 | Controller 与 Service 两层拒绝/通过、分组约束生效、非法 JSON、404 带完整路径、405 与方法不支持、415 与 Content-Type |
 
 `AuditAspectIT` 与 `AspectOrderIT` 用 `OutputCaptureExtension` 抓日志断言。这个模块的产出就是日志，
 只看接口 200 证明不了切面跑过——整改前四个切面全是 debug，接口照样 200，一行日志都没有。

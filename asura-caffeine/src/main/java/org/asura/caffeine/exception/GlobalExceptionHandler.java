@@ -16,6 +16,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -39,6 +41,18 @@ import java.util.stream.Collectors;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    /**
+     * Jackson 拒绝"小数塞进整型字段"时的措辞，形如
+     * {@code Cannot coerce Floating-point value (0.5) to `int` value}。
+     *
+     * <p>按措辞而不是异常类型判断：Jackson 2 与 3 的包名不同，措辞一致。
+     */
+    private static final Pattern FLOATING_VALUE =
+            Pattern.compile("Floating-point value \\((-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)\\)");
+
+    /** 引用链的最后一段：{@code ... UserDTO["age"]} */
+    private static final Pattern LAST_FIELD = Pattern.compile("\\[\"([^\"]+)\"\\]");
 
     /** 缓存空间没配：调用方传错了名字，是 404 不是 500 */
     @ExceptionHandler(CacheNotConfiguredException.class)
@@ -68,10 +82,45 @@ public class GlobalExceptionHandler {
         return body(HttpStatus.BAD_REQUEST, "invalid-argument", e.getMessage());
     }
 
-    /** 请求体读不出来：JSON 语法错、字段类型对不上 */
+    /**
+     * 请求体读不出来：JSON 语法错、字段类型对不上。
+     *
+     * <p>{@code userId} 有 {@code @Positive}、{@code age} 有 {@code @Min(0)/@Max(150)}，
+     * 但校验发生在反序列化之后：Jackson 默认 {@code ACCEPT_FLOAT_AS_INT=true}，会把
+     * {@code -0.5} 截成 0、{@code 150.9} 截成 150，截断后的值恰好都能过校验。
+     * 关掉之后 {@code 0.5} 在这里被拒——原来统一回"或字段类型不匹配"，
+     * 客户端不知道是哪个字段、也不该去查 JSON 语法。
+     */
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiErrorResponse> handleUnreadable(HttpMessageNotReadableException e) {
+        String reason = readableReason(e);
+        Matcher floating = FLOATING_VALUE.matcher(reason);
+        if (floating.find()) {
+            return body(HttpStatus.BAD_REQUEST, "integer-required",
+                    "字段 " + lastFieldOf(reason) + " 只能是整数，收到小数 " + floating.group(1));
+        }
         return body(HttpStatus.BAD_REQUEST, "malformed-json", "请求体不是合法的 JSON，或字段类型不匹配");
+    }
+
+    /**
+     * 取最内层原因的消息。
+     *
+     * <p>用 Spring 自带的 {@link org.springframework.core.NestedRuntimeException#getMostSpecificCause()}：
+     * 它内部已经做了 cause 链自引用的防护，自己写循环就得额外写一遍这个防护和对应的测试。
+     */
+    private static String readableReason(Throwable e) {
+        Throwable root = ((org.springframework.core.NestedRuntimeException) e).getMostSpecificCause();
+        return root.getMessage() == null ? "" : root.getMessage();
+    }
+
+    /** 引用链里最后一个字段名；拿不到就说"该字段"，不编一个 */
+    private static String lastFieldOf(String reason) {
+        Matcher matcher = LAST_FIELD.matcher(reason);
+        String field = null;
+        while (matcher.find()) {
+            field = matcher.group(1);
+        }
+        return field == null ? "该字段" : field;
     }
 
     /** 路径变量/查询参数类型不对，如 /api/users/abc */

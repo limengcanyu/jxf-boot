@@ -207,6 +207,32 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("小数给整数字段：400 点名 fileSize，不能把 Jackson 原文回给前端")
+    void fractionalValueIsNamed() {
+        ResponseEntity<Map<String, Object>> res = handler.handleUnreadableBody(new HttpMessageNotReadableException(
+                "JSON parse error",
+                new IllegalArgumentException("Cannot coerce Floating-point value (1024.9) to `long` value"
+                        + " at [Source: REDACTED; byte offset: #26]"
+                        + " (through reference chain: org.asura.ai.entity.Document[\"fileSize\"])"),
+                null));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(res.getBody()).containsEntry("error", "字段 fileSize 只能是整数，收到小数 1024.9");
+        assertThat(res.getBody()).containsEntry("field", "fileSize");
+    }
+
+    @Test
+    @DisplayName("小数给整数字段但引用链被裁掉：字段名说“该字段”")
+    void fractionalValueWithoutReferenceChain() {
+        ResponseEntity<Map<String, Object>> res = handler.handleUnreadableBody(new HttpMessageNotReadableException(
+                "JSON parse error",
+                new IllegalArgumentException("Cannot coerce Floating-point value (3.5) to `int` value"),
+                null));
+
+        assertThat(res.getBody()).containsEntry("error", "字段 该字段 只能是整数，收到小数 3.5");
+    }
+
+    @Test
     @DisplayName("类名匹配但取不到字段名（或字段名为空白）时退回通用文案")
     void unknownFieldWithoutNameFallsBack() {
         ResponseEntity<Map<String, Object>> noGetter = handler.handleUnreadableBody(unreadable(new WithoutGetter.UnrecognizedPropertyException()));

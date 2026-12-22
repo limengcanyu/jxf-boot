@@ -15,7 +15,9 @@ import org.asura.rocketmq.exception.TraceEncodeException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.asura.rocketmq.MessageTags;
 
 /**
@@ -24,7 +26,13 @@ import org.asura.rocketmq.MessageTags;
  */
 class TraceCodecTest {
 
-    private final TraceCodec codec = new TraceCodec(new ObjectMapper());
+    /**
+     * 与容器里那份配置对齐：{@code application.yml} 开了 {@code fail-on-unknown-properties}，
+     * 裸 {@code new ObjectMapper()} 是关的——用它测，「编码多写一个字段、解码就不认」这类
+     * 往返断裂永远测不出来（4.6.134 的 IT 超时就是这么漏掉的）。
+     */
+    private final TraceCodec codec = new TraceCodec(
+            JsonMapper.builder().enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build());
 
     private static MessageExt message(byte[] body) {
         MessageExt message = new MessageExt();
@@ -51,7 +59,10 @@ class TraceCodecTest {
 
         String json = new String(codec.encode(trace), StandardCharsets.UTF_8);
 
-        assertThat(json).contains("\"waybillNo\":\"WB-1\"").contains("\"status\":\"PICKED_UP\"");
+        assertThat(json).contains("\"waybillNo\":\"WB-1\"").contains("\"status\":\"PICKED_UP\"")
+                // 派生方法 isTerminal()/isAlerting() 是给 Java 用的视图，不能进线上格式：
+                // 一旦写出去，开了 fail-on-unknown-properties 的消费端就解不回来。
+                .doesNotContain("\"alerting\"").doesNotContain("\"terminal\"");
     }
 
     @Test

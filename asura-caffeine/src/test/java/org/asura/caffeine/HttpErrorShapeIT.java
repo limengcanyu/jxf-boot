@@ -44,6 +44,20 @@ class HttpErrorShapeIT {
     }
 
     @Test
+    @DisplayName("小数给 age：400 + integer-required 点名，而不是 malformed-json")
+    void fractionalAgeUsesIntegerRequired() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        ResponseEntity<Map> response = rest.exchange("/api/users", HttpMethod.POST,
+                new HttpEntity<>("{\"userId\":1,\"userName\":\"a\",\"age\":-0.5}", headers), Map.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).containsEntry("error", "integer-required");
+        assertThat(response.getBody().get("details").toString()).contains("字段 age 只能是整数");
+        assertThat(response.getBody()).doesNotContainKey("trace");
+    }
+
+    @Test
     @DisplayName("方法不支持：405 且列出该路径支持哪些方法")
     void wrongMethodIs405() {
         // GET 打一个只接受 POST/DELETE 的路径；注意这里不能拿 /api/cache/users/{id} 试，

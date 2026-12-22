@@ -156,6 +156,38 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("约束路径没有点号（只有参数名）时原样作为 key，不做 substring")
+    void constraintPathWithoutDotIsUsedAsIs() {
+        ConstraintViolation<?> violation = mock(ConstraintViolation.class);
+        Path path = mock(Path.class);
+        // 类级约束（类上直接标 @Validated 的字段校验）给的 path 就是字段名，没有「方法名.」
+        when(path.toString()).thenReturn("size");
+        when(violation.getPropertyPath()).thenReturn(path);
+        when(violation.getMessage()).thenReturn("最大不能超过100");
+
+        ResponseEntity<ApiResponse<java.util.Map<String, String>>> response =
+                handler.handleConstraintViolationException(new ConstraintViolationException(Set.of(violation)));
+
+        assertThat(response.getBody().data()).containsEntry("size", "最大不能超过100");
+    }
+
+    @Test
+    @DisplayName("约束路径以点号结尾时不 substring 成空串，原样保留")
+    void constraintPathEndingWithDotIsKept() {
+        ConstraintViolation<?> violation = mock(ConstraintViolation.class);
+        Path path = mock(Path.class);
+        // 点在最后一位：lastDot >= 0 但 substring(lastDot+1) 会是空串，key 就丢了
+        when(path.toString()).thenReturn("listUsers.");
+        when(violation.getPropertyPath()).thenReturn(path);
+        when(violation.getMessage()).thenReturn("不能为空");
+
+        ResponseEntity<ApiResponse<java.util.Map<String, String>>> response =
+                handler.handleConstraintViolationException(new ConstraintViolationException(Set.of(violation)));
+
+        assertThat(response.getBody().data()).containsEntry("listUsers.", "不能为空");
+    }
+
+    @Test
     @DisplayName("两条参数校验路径给出同一种 key：客户端不必区分走了哪条")
     void bothValidationPathsUseTheSameKeyShape() {
         ConstraintViolation<?> violation = mock(ConstraintViolation.class);
@@ -216,6 +248,40 @@ class GlobalExceptionHandlerTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody().message()).isEqualTo("请求体格式错误，请检查 JSON 结构");
+    }
+
+    @Test
+    @DisplayName("小数给 status：400 点名字段，而不是“请检查 JSON 结构”")
+    void handlesFractionalStatus() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException("JSON parse error",
+                new IllegalArgumentException("Cannot coerce Floating-point value (0.5) to `int` value"
+                        + " (through reference chain: org.asura.restful.dto.request.UserUpdateRequest[\"status\"])"),
+                null);
+
+        ResponseEntity<ApiResponse<Void>> response = handler.handleNotReadable(e);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().message()).isEqualTo("字段 status 只能是整数，收到小数 0.5");
+    }
+
+    @Test
+    @DisplayName("小数给整数字段但拿不到引用链：说“该字段”")
+    void handlesFractionalValueWithoutReferenceChain() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException("JSON parse error",
+                new IllegalArgumentException("Cannot coerce Floating-point value (2.5) to `int` value"), null);
+
+        assertThat(handler.handleNotReadable(e).getBody().message())
+                .isEqualTo("字段 该字段 只能是整数，收到小数 2.5");
+    }
+
+    @Test
+    @DisplayName("异常没有 message：回通用文案，不 NPE")
+    void handlesUnreadableWithoutMessage() {
+        // 显式给 null message：readableReason 里的 "message == null ? \"\"" 分支只有这条能覆盖
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException(null, null);
+
+        assertThat(handler.handleNotReadable(e).getBody().message())
+                .isEqualTo("请求体格式错误，请检查 JSON 结构");
     }
 
     @Test

@@ -77,9 +77,18 @@ public class RedisController {
         return allowed ? ResponseEntity.ok(body) : ResponseEntity.status(429).body(body);
     }
 
-    /** 写缓存。 */
+    /**
+     * 写缓存。
+     *
+     * <p>{@code ttlSeconds} 必须显式拦住 &le; 0：负数交给 Redis 会得到
+     * {@code ERR invalid expire time}，被翻译成 500"服务故障"；0 会被 Spring Data Redis
+     * 当成"不设过期"，接口回 200 而缓存永久驻留——两种都不是调用方想要的。
+     */
     @PostMapping("/cache/{key}")
     public void put(@PathVariable String key, @RequestBody CacheEntry entry) {
+        if (entry.ttlSeconds() <= 0) {
+            throw new IllegalArgumentException("ttlSeconds 必须是正整数，收到 " + entry.ttlSeconds());
+        }
         cacheService.put(key, entry.value(), Duration.ofSeconds(entry.ttlSeconds()));
     }
 

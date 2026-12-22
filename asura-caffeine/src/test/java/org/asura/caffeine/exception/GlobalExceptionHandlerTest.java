@@ -11,6 +11,8 @@ import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.mock.http.MockHttpInputMessage;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.http.MediaType;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
@@ -132,6 +134,44 @@ class GlobalExceptionHandlerTest {
         assertThat(response.getBody().error()).isEqualTo("internal-error");
         assertThat(response.getBody().details()).isEqualTo("系统内部错误");
         assertThat(response.getBody().details()).doesNotContain("jdbc");
+    }
+
+    @Test
+    @DisplayName("小数给 age/userId：400 用 integer-required 点名，不是 malformed-json")
+    void fractionalValueIsNamed() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException("JSON parse error",
+                new IllegalArgumentException("Cannot coerce Floating-point value (-0.5) to `int` value"
+                        + " (through reference chain: org.asura.caffeine.dto.UserDTO[\"age\"])"),
+                new MockHttpInputMessage(new byte[0]));
+
+        ResponseEntity<ApiErrorResponse> response = handler.handleUnreadable(e);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().error()).isEqualTo("integer-required");
+        assertThat(response.getBody().details()).isEqualTo("字段 age 只能是整数，收到小数 -0.5");
+    }
+
+    @Test
+    @DisplayName("小数给整数字段但拿不到引用链：说“该字段”")
+    void fractionalValueWithoutReferenceChain() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException("JSON parse error",
+                new IllegalArgumentException("Cannot coerce Floating-point value (150.9) to `int` value"),
+                new MockHttpInputMessage(new byte[0]));
+
+        assertThat(handler.handleUnreadable(e).getBody().details())
+                .isEqualTo("字段 该字段 只能是整数，收到小数 150.9");
+    }
+
+    @Test
+    @DisplayName("异常没有 message：回 malformed-json 通用文案，不 NPE")
+    void unreadableWithoutMessage() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException(
+                null, null, new MockHttpInputMessage(new byte[0]));
+
+        ResponseEntity<ApiErrorResponse> response = handler.handleUnreadable(e);
+
+        assertThat(response.getBody().error()).isEqualTo("malformed-json");
+        assertThat(response.getBody().details()).isEqualTo("请求体不是合法的 JSON，或字段类型不匹配");
     }
 
     /** 造一个真实的 MethodParameter，getName() 才有值可读 */

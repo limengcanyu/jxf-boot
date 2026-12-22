@@ -3,6 +3,9 @@ spring:
     deserialization:
       # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
       fail-on-unknown-properties: true
+      # CacheEntry.ttlSeconds 是原始 int 且没有校验，1.9 会被静默截成 1、-0.5 截成 0，
+      # 后者会让 Redis 直接报 TTL 非法。关掉后浮点一律 400。
+      accept-float-as-int: false
   application:
     name: asura-redis-jedis
   data:
@@ -21,6 +24,11 @@ spring:
 
 server:
   port: 8133
+  error:
+    # 双保险：本机 devtools 会把 include-stacktrace 默认成 always，
+    # 于是 400 的 body 里带完整堆栈（包名、类名、框架版本）。异常出口已接管，这里不留给兜底。
+    include-stacktrace: never
+    include-message: never
 
 logging:
   level:

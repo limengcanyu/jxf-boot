@@ -90,6 +90,45 @@ class WebValidationExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("小数给整数字段：400 点名 age 与收到的值，不说“JSON 格式不正确”")
+    void fractionalValueIsNamed() {
+        // getMostSpecificCause() 取到的是最内层的 IllegalArgumentException，
+        // 字段名在引用链 (through reference chain: ...["age"]) 里
+        HttpMessageNotReadableException exception = new HttpMessageNotReadableException("JSON parse error",
+                new IllegalArgumentException("Cannot coerce Floating-point value (-0.5) to `int` value"
+                        + " (through reference chain: org.asura.basic.validation.Person[\"age\"])"),
+                new MockHttpInputMessage(new byte[0]));
+
+        ResponseEntity<ApiResult<Void>> response = handler.handleNotReadable(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().msg()).isEqualTo("字段 age 只能是整数，收到小数 -0.5");
+        // 关键：不能再落到"请求体格式不正确，需要合法的 JSON"，JSON 本身没毛病
+        assertThat(response.getBody().msg()).doesNotContain("JSON");
+    }
+
+    @Test
+    @DisplayName("小数给整数字段但拿不到引用链：字段名说“该字段”，不编一个")
+    void fractionalValueWithoutReferenceChain() {
+        HttpMessageNotReadableException exception = new HttpMessageNotReadableException("JSON parse error",
+                new IllegalArgumentException("Cannot coerce Floating-point value (1.5) to `int` value"),
+                new MockHttpInputMessage(new byte[0]));
+
+        assertThat(handler.handleNotReadable(exception).getBody().msg())
+                .isEqualTo("字段 该字段 只能是整数，收到小数 1.5");
+    }
+
+    @Test
+    @DisplayName("异常没有 message：回通用文案，不 NPE")
+    void notReadableWithoutMessage() {
+        HttpMessageNotReadableException exception = new HttpMessageNotReadableException(
+                null, new MockHttpInputMessage(new byte[0]));
+
+        assertThat(handler.handleNotReadable(exception).getBody().msg())
+                .isEqualTo("请求体格式不正确，需要合法的 JSON");
+    }
+
+    @Test
     @DisplayName("缺少必填参数 → 400 并点名缺哪个，而不是兜底 500")
     void missingParameter() {
         var exception = new org.springframework.web.bind.MissingServletRequestParameterException("tenantId", "String");

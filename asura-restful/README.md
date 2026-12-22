@@ -203,7 +203,7 @@ pom 里删掉 `knife4j-openapi3-jakarta-spring-boot-starter`，改成 `springdoc
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-restful -am test                 # 105 条单元
+mvn -B -pl asura-restful -am test                 # 110 条单元
 mvn -B -pl asura-restful -am verify -Pintegration # + 16 条集成
 ```
 
@@ -215,7 +215,7 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 16 条集成
 | `OrderControllerTest` | 13 | 创建、20 单订单号不重复、金额为 0 被拒、金额 3 位小数与 21 位整数被拒、备注 201 字被拒、越界分页、size>100 被拒、`sortDir` 大小写与非白名单值、状态流转、非法状态、删除 |
 | `UserServiceImplTest` | 13 | 改用户名/邮箱的唯一性复查（含"改成自己原来的值"、邮箱大小写不敏感、用户名仍敏感）、四列排序 × 两方向、SHA-256 拿不到时转 500、更新被拒时一个字段都不改、并发注册同名只成功一次、并发改同一用户响应与存储一致 |
 | `OrderServiceImplTest` | 14 | 状态机 0→1→2→3、终态/跳级/回退/发货后取消被拒、同状态幂等、`status=null`、非法状态、排序白名单、订单号跨天归零、删除后列表为空、并发打同一单不出现"取消后又变已支付" |
-| `GlobalExceptionHandlerTest` | 19 | 十四个 handler 分支：业务码映射与 999 回落、字段/类级校验错误归集与同字段合并、`HandlerMethodValidationException`（含无名参数与跨参数约束）、约束违反（key 只留参数名）、**两条参数校验路径 key 形状一致**、缺参与类型不匹配、坏 JSON、404/405/415、上传超限 413（含上限未知）、缺 multipart 部件、multipart 解析失败、兜底 500 |
+| `GlobalExceptionHandlerTest` | 24 | 十四个 handler 分支：业务码映射与 999 回落、字段/类级校验错误归集与同字段合并、`HandlerMethodValidationException`（含无名参数与跨参数约束）、约束违反（key 只留参数名）、**两条参数校验路径 key 形状一致**、缺参与类型不匹配、坏 JSON、404/405/415、上传超限 413（含上限未知）、缺 multipart 部件、multipart 解析失败、兜底 500 |
 | `BusinessExceptionTest` | 2 | 四个工厂的码值、带 cause 的构造器 |
 | `FileUploadControllerTest` | 12 | 文件名清洗（穿越、Windows 路径、控制字符、`.`/`..`）、落盘、空文件、多文件 207、磁盘失败、空/null 数组、落盘路径越界被拒 |
 | `HealthControllerTest` | 2 | 服务名/版本/UP 与时间戳、缺省回 unknown |
@@ -226,7 +226,7 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 16 条集成
 
 两个 controller 测试**不再用 `@TestMethodOrder` + `static` 字段**：整改前靠 `static String createdUserId` 把 7 条用例串成一条链，单跑第 2 条直接 404，而第 6 条还把 `HTTP 200 + body code 204` 这个矛盾行为写进了断言。现在每条用例 `@BeforeEach` 自建独享数据（用户名带 UUID 后缀避开唯一约束），顺序随意。
 
-行覆盖 423/423 = 100%，分支 120/122，指令 2025/2026，方法 107/107，类 18/18。第一轮补测时改了四处主代码，第二轮又改了四处，第三轮（并发语义）改了三处，第四轮（约定与边界）改了四处，都是"测试逼出来的小缺陷"：
+行覆盖 439/439 = 100%，分支 130/130，指令 2085/2085，方法 109/109，类 18/18。第一轮补测时改了四处主代码，第二轮又改了四处，第三轮（并发语义）改了三处，第四轮（约定与边界）改了四处，都是"测试逼出来的小缺陷"：
 
 1. `GlobalExceptionHandler.handleNoResource` 原来直接 `"接口不存在: /" + getResourcePath()`。手工构造的异常（或换 Spring 版本）路径自带前导斜杠时会拼成 `//nope`；改成先砍掉所有前导斜杠再补一个，`null` 也不 NPE。
 2. `FileUploadController.safeName` 里 `name.isBlank()` 是死判断——入口已排除全空白，替换只会产出下划线，`trim()` 后不可能为空；删掉后只剩 `.` / `..` 两个真正需要挡的名字。

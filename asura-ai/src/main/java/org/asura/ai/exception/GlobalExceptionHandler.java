@@ -23,6 +23,8 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 全局异常处理器。
@@ -44,6 +46,16 @@ import java.util.Map;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    /**
+     * Jackson 拒绝"小数塞进整型字段"时的措辞，形如
+     * {@code Cannot coerce Floating-point value (1.9) to `int` value}。
+     */
+    private static final Pattern FLOATING_VALUE =
+            Pattern.compile("Floating-point value \\((-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)\\)");
+
+    /** 引用链的最后一段：{@code ... Document["fileSize"]} */
+    private static final Pattern LAST_FIELD = Pattern.compile("\\[\"([^\"]+)\"\\]");
 
     private static final Logger logger = LoggerFactory.getLogger(GlobalExceptionHandler.class);
 
@@ -111,7 +123,32 @@ public class GlobalExceptionHandler {
                     "error", "请求体包含未知字段：" + unknownField + "，请检查字段拼写",
                     "field", unknownField));
         }
+        // 小数给了整数字段：fileSize 是 Long、sortOrder 是 Integer。Jackson 默认
+        // ACCEPT_FLOAT_AS_INT=true 会把 1024.9 静默截成 1024，关掉后在这里被拒；
+        // 不加这条就会把 Jackson 原文（含 from Floating-point value）直接回给前端。
+        // 这里必须用未裁剪的原文：readableReason 会把 " at [Source:" 之后整段砍掉，
+        // 而字段名恰恰在后面的引用链 (through reference chain: ...["fileSize"]) 里，
+        // 用裁剪后的消息去取字段只能取到"该字段"。
+        String raw = e.getMostSpecificCause().getMessage() == null
+                ? "" : e.getMostSpecificCause().getMessage();
+        Matcher floating = FLOATING_VALUE.matcher(raw);
+        if (floating.find()) {
+            String field = lastFieldOf(raw);
+            return body(HttpStatus.BAD_REQUEST, Map.of(
+                    "error", "字段 " + field + " 只能是整数，收到小数 " + floating.group(1),
+                    "field", field));
+        }
         return body(HttpStatus.BAD_REQUEST, Map.of("error", readableReason(e)));
+    }
+
+    /** 引用链里最后一个字段名；拿不到就说"该字段"，不编一个 */
+    private static String lastFieldOf(String reason) {
+        Matcher matcher = LAST_FIELD.matcher(reason);
+        String field = null;
+        while (matcher.find()) {
+            field = matcher.group(1);
+        }
+        return field == null ? "该字段" : field;
     }
 
     /** 上传请求不是 multipart（或压根没有文件部件）。 */

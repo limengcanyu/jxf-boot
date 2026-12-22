@@ -101,6 +101,34 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("小数给 sequence：400 点名字段与收到的值，不当成“不是合法的 JSON”")
+    void fractionalSequenceIsNamed() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException("JSON parse error",
+                new IllegalArgumentException("Cannot coerce Floating-point value (1.9) to `int` value"
+                        + " (through reference chain: org.asura.rocketmq.web.dto.TraceRecordRequest[\"sequence\"])"),
+                mock(org.springframework.http.HttpInputMessage.class));
+
+        ProblemDetail detail = handler.onUnreadable(e);
+
+        assertThat(detail.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(detail.getTitle()).isEqualTo("参数类型不对");
+        assertThat(detail.getDetail()).isEqualTo("字段 sequence 只能是整数，收到小数 1.9");
+        assertThat(detail.getProperties())
+                .containsEntry("field", "sequence")
+                .containsEntry("rejectedValue", "1.9");
+    }
+
+    @Test
+    @DisplayName("小数给整数字段但拿不到引用链：说“该字段”")
+    void fractionalValueWithoutReferenceChain() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException("JSON parse error",
+                new IllegalArgumentException("Cannot coerce Floating-point value (0.5) to `long` value"),
+                mock(org.springframework.http.HttpInputMessage.class));
+
+        assertThat(handler.onUnreadable(e).getDetail()).isEqualTo("字段 该字段 只能是整数，收到小数 0.5");
+    }
+
+    @Test
     @DisplayName("status 传了枚举里没有的值 → 400，点名字段、收到的值，并列出合法取值")
     void invalidEnumValueListsAllowedValues() {
         InvalidFormatException invalid = enumMismatch("BOGUS");

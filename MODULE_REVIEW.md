@@ -6486,6 +6486,116 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.134 全仓：`accept-float-as-int` 关掉之后，五家还在说「JSON 语法错」，一家连出口都没有
+
+上一轮（4.6.133）的判据是「**框架默认值变更要当成行为变更加以验证**」。同一张账单上还有一条没结：
+`ACCEPT_FLOAT_AS_INT`。Jackson 默认 `true`，意思是**小数塞进整数字段会被静默截断**——
+`19.99` 变成 `19`、`-0.5` 变成 `0`、`1.9 件` 变成 `1 件`。全仓 74 个模块里，只有
+`asura-arthas` 与 `asura-database-samples` 显式关掉了它，其余全在吃默认值。
+
+**先把范围量出来**：40 个收 `@RequestBody` 的模块里，入参真的带整数字段的有 6 家
+（`asura-ai` 的 `Document.fileSize`/`DocumentCategory.sortOrder`、`asura-basic` 的 `Person.age`、
+`asura-restful` 的 `UserUpdateRequest.status`、`asura-caffeine` 的 `UserDTO.userId/age`、
+`asura-rocketmq` 的 `TraceRecordRequest.sequence`、`asura-redis-jedis` 的 `CacheEntry.ttlSeconds`）。
+其余模块的入参要么全是字符串，要么只收 `Map`，不在本轮范围。
+
+**截断的后果不是"值差一点"，而是校验被绕过。** 这 6 家里 5 家都给字段配了校验注解：
+`status` 只允许 0/1（`@Min(0) @Max(1)`）、`age` 有 `@Min(0) @Max(200)`、`userId` 有 `@Positive`。
+但校验跑在**反序列化之后**——`{"status": 0.5}` 先被截成 0，再送进校验，0 完全合法，请求成功；
+调用方以为自己传了个"半开状态"，服务端记的是"关闭"。`asura-redis-jedis` 更直接：
+`ttlSeconds` 是原始 `int` 且无校验，`1.9` 静默变 1 秒。
+
+**改动（6 个 `application.y*ml` + 6 处异常出口 + 6 个测试类 + 1 个新建出口 + 4 份文档）**
+
+配置层：6 家在 `spring.jackson.deserialization` 下补 `accept-float-as-int: false`，
+每家的注释写的都是自己那个字段被截断会发生什么，不是一句通用的话。
+
+代码层——这才是这一轮真正的坑。开关关掉之后，Jackson 抛
+`Cannot coerce Floating-point value (1.9) to int value`，而 6 家的出口是这么接的：
+
+| 模块 | 改前 | 改后 |
+| --- | --- | --- |
+| `asura-restful` | 「请求体格式错误，请检查 JSON 结构」 | 「字段 status 只能是整数，收到小数 0.5」 |
+| `asura-basic` | 「请求体格式不正确，需要合法的 JSON」 | 「字段 age 只能是整数，收到小数 -0.5」 |
+| `asura-caffeine` | `malformed-json`：「不是合法的 JSON，或字段类型不匹配」 | `integer-required`：「字段 age 只能是整数…」 |
+| `asura-rocketmq` | 「请求体缺失或不是合法的 JSON」 | `title=参数类型不对` + `field`/`rejectedValue` |
+| `asura-ai` | Jackson 原文（含包名与 `from Floating-point value`） | 「字段 fileSize 只能是整数，收到小数 1024.9」+ `field` |
+| `asura-redis-jedis` | **没有出口**，走 Boot 默认错误页 | 新建 `ApiExceptionHandler`，同文案 + `field` |
+
+**这五句文案的共同错**：请求体的 JSON 语法完全正确，括号、引号、逗号一个不缺；
+告诉调用方"请检查 JSON 结构"，等于让他去改一个不存在的问题。判据因此扩展成
+**「类型错误与语法错误必须是两句话」**。
+
+**`asura-redis-jedis` 撞出来的另外三个问题**（它此前一条 `@ExceptionHandler` 都没有）：
+
+1. **400 的 body 里带整条 Java 堆栈**。本机 devtools 把 `server.error.include-stacktrace` 默认成
+   `always`，Boot 默认错误页就把堆栈原样写进 `trace`——包名、类名、框架版本、调用链全长都在。
+   现在出口接管 + `server.error.include-stacktrace: never` 双保险。
+2. **`{"ttlSeconds":-5}` 回 500**。请求一路打到 Redis，`SET ... EX -5` 被拒成
+   `ERR invalid expire time`，Spring 翻译成 `InvalidDataAccessApiUsageException` → 兜底 500。
+   调用方看到 500 会当服务故障重试和告警，实际是自己传了个负数。
+3. **`{"ttlSeconds":0}` 回 200，但缓存永不过期**。Spring Data Redis 把 `0` 当成"不设过期"，
+   接口成功、键永久驻留。这个最隐蔽：没有报错、没有日志、内存缓慢上涨。
+
+改法：`RedisController#put` 显式拦 `ttlSeconds <= 0` → `IllegalArgumentException` → 出口翻成
+400「ttlSeconds 必须是正整数，收到 -5」。同时补 `MethodArgumentTypeMismatch` / `NoResource` /
+`MethodNotSupported` / `MediaTypeNotSupported` / 兜底 500 五个分支——这些在别的模块里早就有，
+它一个都没有。
+
+**测试与口径**
+
+| 模块 | 单元（改前 → 改后） | 覆盖率 | IT |
+| --- | --- | --- | --- |
+| `asura-redis-jedis` | 33 → **47** | 行 136/136、分支 30/30、方法 42/42、类 7/7 | 9 → **16**（新增 `HttpErrorShapeIT` 7 条） |
+| `asura-ai` | 252 → **254** | 行 1029/1029、分支 341/341、方法 290/290 | 17（未变） |
+| `asura-basic` | 56 → **59** | 行 170/170、分支 22/22、方法 74/74 | 16 → **17** |
+| `asura-restful` | 105 → **110** | 行 439/439、分支 130/130、方法 109/109 | 未变（全绿） |
+| `asura-caffeine` | 43 → **46** | 行 203/203、分支 40/40、方法 75/75 | 9 → **10** |
+| `asura-rocketmq` | 126 → **128** | 行 379/379、分支 108/108、方法 112/112 | 未变（全绿） |
+
+顺带补掉 `asura-restful` 里两处历史分支缺口（`parameterName` 的"没有点号"与"点在末尾"两种路径），
+它此前是 127/130，现在是 130/130。
+
+**这一轮踩到的两个框架细节**
+
+1. `ProblemDetail` 的自定义属性（`field`、`rejectedValue`）靠 Boot 的 `ProblemDetailJacksonMixin`
+   才会平铺成顶层字段。`standaloneSetup` 拼的 MockMvc 里没有这个 mixin，`$.field` 断言拿不到，
+   只能在真端口断言——与上一轮 `fail-on-unknown-properties` 的结论一致。
+2. 同一个 `1.9` 在单测里返回 200、在真端口返回 400：`accept-float-as-int` 是 Boot 的
+   `spring.jackson.*` 配置，`standaloneSetup` 读不到 yml。这条已写进 `TESTING.md` §7 反模式。
+
+**IT 才发现的回归：上一轮的开关让 rocketmq 自己发出去的消息自己解不回来**
+
+这一轮的 6 家单测全绿、覆盖率全 100%，但 `asura-rocketmq` 的 17 条 IT 挂了 6 条，全是
+「等待超时（30000ms）」——不是断言失败，是消费端根本没把消息处理掉。日志里的根因是：
+
+```
+UnrecognizedPropertyException: Unrecognized property "alerting"
+    (class org.asura.rocketmq.domain.ParcelTrace), not marked as ignorable
+    (5 known properties: "waybillNo", "sequence", "status", "location", "occurredAtEpochMilli")
+```
+
+`ParcelTrace` 是 record，5 个组件；但它还有两个派生方法 `isTerminal()` / `isAlerting()`。
+Jackson 把 `isXxx()` 当 bean 属性，于是 `encode` 写出 7 个字段的 JSON，`decode` 只认 5 个组件。
+4.6.133 把 `fail-on-unknown-properties` 打开之前，多出来的两个字段被静默忽略；打开之后，
+**这条消息链路的收发两端不兼容了**——同一个类，自己发、自己收，收不了。RocketMQ 侧表现是
+反复重投 + 超时，HTTP 侧完全看不出来。
+
+单测为什么没红：`TraceCodecTest` 里是 `new TraceCodec(new ObjectMapper())`，裸 mapper 的
+`FAIL_ON_UNKNOWN_PROPERTIES` 是关的（Jackson 3 默认 false），与容器里那份配置不一致。
+这正好是「测试用的对象图与生产不一致」的又一例，和 `standaloneSetup` 读不到 `spring.jackson.*` 同源。
+
+修法两处：
+
+1. `ParcelTrace` 的两个派生方法标 `@JsonIgnore`（派生视图是给 Java 用的，不进线上格式）。
+2. `TraceCodecTest` 的 mapper 换成 `JsonMapper.builder().enable(FAIL_ON_UNKNOWN_PROPERTIES).build()`，
+   并在"编码结果是 JSON"那条用例上补 `doesNotContain("alerting")` / `doesNotContain("terminal")`。
+
+扫了全仓其余 12 处 `public boolean isXxx()`（`shardingsphere` 与两个 mybatis-plus 模块的 `Order`、
+`liteflow` 的 `OrderContext`、`knife4j` 的 `ApiResult`、`tree` 的 `TreeCriteria`，以及几个 enum），
+都安全：要么是单向输出（多写一个字段只是响应污染，没人读回），要么发生在 enum 名下（序列化成
+常量名，不走 getter）。**唯一"编码与解码是同一个类"的链路只有消息与缓存，这类改动必须跑 IT。**
+
 ### 4.6.133 全仓横切：Jackson 3 把「未知字段」的默认值翻了个面，33 个模块都在吃这个默认
 
 上一轮在 `asura-kafka` 上验出的判据——**默认值变更要当成行为变更加以验证**——不该只落在一家。

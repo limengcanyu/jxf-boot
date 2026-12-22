@@ -153,6 +153,25 @@
    存量登记在 `scripts/framework-titles-baseline.txt`（初建时 9 家），棘轮只减不增。
    验收要拿**已认证的令牌**去打 404/415：未认证时 `/api/**` 先被 401 拦下，永远看不到框架那层。
 
+17. 关了某个 Jackson 的「宽容」开关吗？关完必须回头看一眼错误文案。
+   `accept-float-as-int=false` 只负责让 `0.5` 变 400；至于 400 里写什么，是各家 handler 的事。
+   4.6.134 扫的 6 家里 5 家把「小数给了整数字段」报成「请求体格式错误，请检查 JSON 结构」——
+   JSON 语法完全正确，调用方会去数括号。判定：一条「类型错」与一条「语法错」必须是**两句不同的话**，
+   两句共用一句就是缺口。顺带两条连带缺陷一起查：负数的 TTL/数量被下游拒绝后是不是 500 而不是 400；
+   `0` 是不是被当成"不过期/不限量"静默接受。
+18. 断言 `ProblemDetail` 的自定义属性（`field`、`errors`）吗？只能在真端口断言。
+   `standaloneSetup` 拼的 MockMvc 没有 Boot 的 `ProblemDetailJacksonMixin`，`$.field` 恒为空；
+   同理 `spring.jackson.*` 一律不生效（4.6.134 里同一个 `1.9` 在单测返回 200、在真端口返回 400）。
+
+19. 动过 `spring.jackson.*` 这类 mapper 级开关吗？动完必须跑 IT，单测绿了不算数。
+   单测里 `new ObjectMapper()` / `new TraceCodec(new ObjectMapper())` 用的是 Jackson 默认值，
+   与容器读 yml 之后那份配置是两套。4.6.134 就是：`fail-on-unknown-properties: true` 打开后，
+   `ParcelTrace` 的 `isTerminal()` / `isAlerting()` 被当属性写出、record 只认 5 个组件，
+   消息「自己发、自己收不了」，RocketMQ 反复重投，IT 六条各自等满 30 秒超时——
+   单测 128 条全绿，因为它们用的是关着开关的裸 mapper。
+   判据：会被 `writeValue` + `readValue` 同一个类的链路（消息、缓存）里，凡有
+   `public boolean isXxx()` 派生方法，都该标 `@JsonIgnore`（或类上 `@JsonIgnoreProperties`）。
+
 ## 7. 反模式
 
 - `@SpringBootTest` + 空 `contextLoads`：只证明能启动，成本是每次构建起一遍容器。
@@ -169,6 +188,17 @@
   `FAIL_ON_UNKNOWN_PROPERTIES=true` 的默认值。Boot 4 换成 Jackson 3 后默认值翻成 `false`，
   防线当场变成"静默接受"，而三条测试一条都没红（因为它们的断言还是成立的）。
   改成显式配置 + 400 点名之后，测试才真的在验证"客户端知道自己错了"。
+- **用裸 `ObjectMapper` 测编解码往返**：它测的是"Jackson 默认配置下能往返"，不是"这个服务能往返"。
+  `fail-on-unknown-properties`、`accept-float-as-int`、命名策略这些都在 yml 里，`new ObjectMapper()`
+  一个都读不到。编解码测试的 mapper 要与容器口径一致（`JsonMapper.builder().enable(...).build()`），
+  否则测试通过的每一天，生产都在重投消息。
+- **关掉一个宽容开关，就以为"错误已经处理好了"**。`accept-float-as-int=false` 把 `{"status":0.5}`
+  从"静默截成 0"变成 400，状态码对了；但五家的 body 还是「请检查 JSON 结构」——问题不在 JSON，
+  在字段类型。开关只决定"拒不拒"，文案决定"调用方下一步做什么"，两件事都要验。
+- **凭 Boot 3 的记忆写 IT 的 import**：`TestRestTemplate` 在 Boot 4 是
+  `org.springframework.boot.resttestclient.TestRestTemplate` + `@AutoConfigureTestRestTemplate`，
+  模块 pom 要额外引 `spring-boot-resttestclient`。§8 里已有三处记过这件事，仍然在 4.6.134
+  踩了第二次（`asura-redis-jedis` 直接编译失败）——写之前 `grep` 一个现成 IT 抄 import，比记更可靠。
 - **示例数据里的 BCrypt 密文不验证就当它对应注释里的密码**：hash 不可读，`{bcrypt}$2a$...` 写错、或者
   编码器不认 `{id}` 前缀，症状都是"密码怎么试都登不上"，而单元测试通常不覆盖登录。加一条"用示例账号
   真发一次 Basic Auth 请求"，比事后排查一晚上便宜。
@@ -279,8 +309,8 @@
   只能读注解值（注意 `subscriptionType()` 返回的是数组）；⑤**发送语义用 mock 的 `SendMessageBuilder` 钉**——
   topic 来自配置、schema 必须是 JSON 而非 BYTES、消息 key 是订单号，三条都属于"发出去没报错、
   下游收不到或收错"的静默故障。
-- `asura-rocketmq`：已整改完成（第五轮语义审计），126 条纯单元（行覆盖 359/359 = 100%、分支 100/100、
-  方法 110/110、类 30/30）+ 17 条 `*IT`；可作为"双容器 + 固定端口"与"**用 mock 的 producer/consumer
+- `asura-rocketmq`：已整改完成（第五轮语义审计 + 4.6.134 浮点截断），128 条纯单元（行覆盖 379/379 = 100%、
+  分支 108/108、方法 112/112、类 30/30）+ 17 条 `*IT`；可作为"双容器 + 固定端口"与"**用 mock 的 producer/consumer
   钉住发送语义**"的参考样例。（`apache/rocketmq:5.3.1`，容器基类在 `asura-test` 的
   `AbstractRocketMqIntegrationTest`）。五个值得复用的手法：①**broker 用 `FixedHostPortGenericContainer`
   固定 10911**——`brokerIP1` 写的是 `127.0.0.1`，宿主端口必须真映射到容器 10911；用
@@ -459,8 +489,8 @@
   测试用的 xlsx 不当二进制夹具提交：`XlsxFixtures` 用 FastExcel 现场写字节流再上传、读回来也用同一个库，
   改一列只要改一行 `List.of(...)`；`ExcelImportIT` 用 `properties = "asura.fastexcel.max-rows=100"`
   起独立上下文，在不改主配置的前提下钉住"超限必须拒绝而不是静默截断"。
-- `asura-basic`：已整改完成，56 条单元（行 155/155、分支 14/14、方法 72/72 全 100%，见 4.6.79）
-  + `AuditAspectIT`(3) + `AspectOrderIT`(3) + `ValidationEndpointIT`(10) 集成。可作**"产出就是日志"**的参考样例：
+- `asura-basic`：已整改完成，59 条单元（行 170/170、分支 22/22、方法 74/74 全 100%，见 4.6.79；4.6.134 补浮点截断）
+  + `AuditAspectIT`(3) + `AspectOrderIT`(3) + `ValidationEndpointIT`(11) 集成。可作**"产出就是日志"**的参考样例：
   审计切面与 AOP 演示的价值全在日志里，接口返回 200 什么也证明不了（整改前四个切面都是 debug，
   请求照样 200，日志 0 条）。用 `OutputCaptureExtension` + `CapturedOutput` 直接断言
   "哪条日志先出现、谁在谁前面"，`@Order` 是否真的生效一目了然。
@@ -961,8 +991,8 @@
   "`#{}` 是数据、`${}` 是语法"这件事只有连真库才证得出来；②整改前 pom 里没有 `mysql-connector-j`/`p6spy`，
   而配置写的是 `P6SpyDriver` + `jdbc:p6spy:mysql://`，应用根本起不来；③建表脚本缺 `password` 列而 mapper 却 select 它，
   运行时报 Unknown column——这类"列不齐"只有真库执行才会暴露。
-- `asura-restful`：已整改完成（四轮 + 第五轮 4.6.110），105 条纯单元（行覆盖 423/423 = 100%，
-  分支 120/122，指令 2025/2026，方法 107/107）+ 16 条集成（无容器，`RANDOM_PORT` + 真实 HTTP；
+- `asura-restful`：已整改完成（四轮 + 第五轮 4.6.110 + 4.6.134 浮点截断），110 条纯单元（行覆盖 439/439 = 100%，
+  分支 130/130，指令 2085/2085，方法 109/109）+ 16 条集成（无容器，`RANDOM_PORT` + 真实 HTTP；
   其中 `UploadLimitIT` 2 条单独把 `max-file-size` 压到 1KB）。
   第五轮补的口径：**校验类测试要断言 key，不能只断言 message 存在**。原来 `handlesConstraintViolations`
   断的是 `containsEntry("listUsers.page", …)`，把"错误 key 带方法名前缀"钉成了契约（而另一条校验路径给的是
@@ -1054,7 +1084,7 @@
   MockMvc 下必然 404，只能在 `RANDOM_PORT` 的 IT 里断言；`docHtmlResourcesReachable` 还会从
   `doc.html` 里正则抠出真实带 hash 的 `webjars/js/app.*.js` 再请求一次，
   用来区分"静态页在"和"静态页引用的资源也在"。
-- `asura-caffeine`：已整改完成，43 条纯单元（行覆盖 188/188 = 100%，分支 32/32、方法 72/72）+ 9 条集成（无容器）：5 条注解式缓存 + 4 条 `HttpErrorShapeIT`。后者是真起端口验 404/405/415/400——框架异常会不会被自己的 `@ExceptionHandler(Exception.class)` 吞成 500，只有真端口测得出（直接 new handler 的单测测不到这一层）。
+- `asura-caffeine`：已整改完成，46 条纯单元（行覆盖 203/203 = 100%，分支 40/40、方法 75/75）+ 10 条集成（无容器）：5 条注解式缓存 + 5 条 `HttpErrorShapeIT`。后者是真起端口验 404/405/415/400——框架异常会不会被自己的 `@ExceptionHandler(Exception.class)` 吞成 500，只有真端口测得出（直接 new handler 的单测测不到这一层）。
   第三轮语义审计补了 12 条：`BizDataControllerTest` 8 → 13（缺 `userId` 400 不是 500、脏字段被拒且不写缓存、
   手动写缓存 key 与 body 不一致 400、坏 JSON/类型错 400、未知路径 404 与方法不支持 405 的统一形状），
   并新增 `GlobalExceptionHandlerTest` 7 条逐条钉住每个出口。`CacheAnnotationIT` 由"返回 null"改为
@@ -1237,8 +1267,11 @@
   `removeRange(0, 0)`——只删最低的一条，越清理越少且不报错；`increment` 的 NaN/Infinity 让 Redis 回
   "resulting score is not a number"，同样不指向入参。⑦`RedisKeys` 与前缀规范化原本两处实现，慢慢分叉后
   "配置能启动、key 带空格"，现在属性类直接委托 `RedisKeys`。
-- `asura-redis-jedis`：已整改完成，33 条单元（`CacheServiceTest` 5 / `CounterServiceTest` 9 / `RedisControllerTest` 10 /
-  `RedisConfigTest` 4 / `CounterKeyTest` 4 / 启动类，单测行覆盖 100%）+ `RedisDemoIT`（9 条集成，`redis:7-alpine`）。
+- `asura-redis-jedis`：已整改完成，47 条单元（`CacheServiceTest` 5 / `CounterServiceTest` 9 / `RedisControllerTest` 11 /
+  `RedisConfigTest` 4 / `CounterKeyTest` 4 / `ApiExceptionHandlerTest` 13 / 启动类，行 136/136、分支 30/30 全 100%）
+  + `RedisDemoIT` 9 条 + `HttpErrorShapeIT` 7 条（`redis:7-alpine`）。
+  4.6.134 补齐它缺失的错误出口：此前一条 `@ExceptionHandler` 都没有，`ttlSeconds:1.9` 走 Boot 默认错误页
+  并把整条堆栈写进 `trace`、`-5` 打到 Redis 变 500、`0` 被当成"不过期"静默永久缓存。
   两个参考样例：①**Lua 与 TTL 必须跑真 Redis**——mock 能证明调用了 `execute`，证明不了脚本语法和过期时间；
   ②**"调用形状"也能单测**——KEYS 带没带前缀、ARGV 是秒还是毫秒、脚本 `getResultType` 是不是 `Long`、
   四个序列化位置各是什么类型，这些 mock 下全能钉住，而且错了在真 Redis 上一样错。
@@ -1658,7 +1691,7 @@
   只做过滤、不删条目时后者照样通过，测不出问题。
   另记一条实测：WebClient 的 `bodyValue(String)` **不会自动带 `Content-Type`**，期望 400 的用例会先撞上 415。
 
-- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**252 条单测 / 行 1014、分支 333、方法 289 全中**
+- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**254 条单测 / 行 1029、分支 341、方法 290 全中**
   （1.3.0 第一轮从 20.44% 补到 166 条、行 100% 但分支 214/235；第二轮纵向审计补到分支 100%；
   第三轮语义审计把 `GlobalExceptionHandlerTest` 从 5 条扩到 16 条，新增 `BusinessException` 区隔业务拒绝与服务故障；
   第七轮注册接口 DTO 化：`RegisterRequestTest` 8 条 + `AuthServiceImplTest` 16→22 + `GlobalExceptionHandlerTest` 17→22
