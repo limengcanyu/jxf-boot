@@ -3,6 +3,8 @@ package org.asura.multi.datasource.transaction.controller;
 import org.asura.multi.datasource.transaction.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
@@ -11,11 +13,13 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -25,6 +29,7 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.net.URI;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -348,6 +353,104 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("完整性错误的 cause 只有空白时也兜底")
+    void integrityViolationWithBlankCauseMessageFallsBack() {
+        ProblemDetail body = assertEnvelope(handler.handleIntegrity(
+                        new DataIntegrityViolationException("insert failed", new RuntimeException("   ")),
+                        request("POST", PATH)),
+                HttpStatus.BAD_REQUEST, "数据不满足约束");
+
+        assertThat(body.getDetail()).isEqualTo("数据不满足约束");
+    }
+
+    @Test
+    @DisplayName("ErrorResponse 的状态码不是标准状态时，标题与状态码都保持原样")
+    void errorResponseWithUnresolvableStatusKeepsItsTitle() {
+        ProblemDetail original = ProblemDetail.forStatusAndDetail(HttpStatusCode.valueOf(999), "自定义");
+        original.setTitle("自定义");
+
+        ResponseEntity<ProblemDetail> res = handler.handleUnexpected(new FakeError(original), request("GET", PATH));
+
+        assertThat(res.getStatusCode().value()).isEqualTo(999);
+        assertThat(res.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+        assertThat(res.getBody().getTitle()).isEqualTo("自定义");
+        assertThat(res.getBody().getInstance()).hasToString(PATH);
+    }
+
+    @Test
+    @DisplayName("ErrorResponse 已经带着中文标题时不再改写")
+    void errorResponseWithChineseTitleIsLeftAlone() {
+        ProblemDetail original = ProblemDetail.forStatusAndDetail(HttpStatus.TOO_MANY_REQUESTS, "请求太多");
+        original.setTitle("请求太多");
+
+        ResponseEntity<ProblemDetail> res = handler.handleUnexpected(new FakeError(original), request("GET", PATH));
+
+        assertThat(res.getBody().getTitle()).isEqualTo("请求太多");
+    }
+
+    @Test
+    @DisplayName("ErrorResponse 已经带着 instance 时不覆盖成当前路径")
+    void errorResponseKeepsItsOwnInstance() {
+        ProblemDetail original = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, "服务不可用");
+        original.setInstance(URI.create("/original/path"));
+
+        ResponseEntity<ProblemDetail> res = handler.handleUnexpected(new FakeError(original), request("GET", PATH));
+
+        assertThat(res.getBody().getInstance()).hasToString("/original/path");
+    }
+
+    @Test
+    @DisplayName("没有 request 时不给 ErrorResponse 补 instance，也不抛 NPE")
+    void errorResponseWithoutRequestLeavesInstanceAlone() {
+        ProblemDetail original = ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, "服务不可用");
+
+        ResponseEntity<ProblemDetail> res = handler.handleUnexpected(new FakeError(original), null);
+
+        assertThat(res.getBody().getInstance()).isNull();
+    }
+
+    @Test
+    @DisplayName("没有 request 时兜底 500 照样能造出信封，instance 留空")
+    void unexpectedWithoutRequestStillBuildsAnEnvelope() {
+        ResponseEntity<ProblemDetail> res = handler.handleUnexpected(new RuntimeException("boom"), null);
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertThat(res.getBody().getTitle()).isEqualTo("服务器内部错误");
+        assertThat(res.getBody().getInstance()).isNull();
+    }
+
+    @Test
+    @DisplayName("cause 链自引用时不会死循环，取到的那句话照常回")
+    void readableReasonStopsOnSelfReferencingCause() {
+        RuntimeException selfReferencing = new RuntimeException("自我引用") {
+            @Override
+            public synchronized Throwable getCause() {
+                return this;
+            }
+        };
+
+        ProblemDetail body = assertEnvelope(handler.handleUnreadableBody(
+                        new HttpMessageNotReadableException("读取失败", selfReferencing, NO_BODY),
+                        request("POST", PATH)),
+                HttpStatus.BAD_REQUEST, "请求体无法解析");
+
+        assertThat(body.getDetail()).contains("自我引用");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "JSON parse error: Unexpected character ('b' (code 98))",
+            "JSON parse error: Unexpected end-of-input"})
+    @DisplayName("两种 JSON 语法错都回同一句人话")
+    void everyJsonSyntaxPhraseIsRecognised(String message) {
+        ProblemDetail body = assertEnvelope(handler.handleUnreadableBody(
+                        new HttpMessageNotReadableException(message, NO_BODY), request("POST", PATH)),
+                HttpStatus.BAD_REQUEST, "请求体无法解析");
+
+        assertThat(body.getDetail()).isEqualTo("请求体不是合法 JSON，请检查引号、括号与逗号");
+    }
+
+    @Test
     @DisplayName("已经是 ErrorResponse 的异常保留状态码，但英文标题换中文、补齐 instance")
     void errorResponseKeepsStatusButTranslatesTitle() {
         ResponseEntity<ProblemDetail> res = handler.handleUnexpected(
@@ -357,5 +460,26 @@ class ApiExceptionHandlerTest {
         assertThat(res.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
         assertThat(res.getBody().getTitle()).isEqualTo("服务不可用");
         assertThat(res.getBody().getInstance()).hasToString(PATH);
+    }
+
+    /** 一个状态码可能不是标准 HTTP 状态的错误响应，用来走「解析不出中文标题」的分支。 */
+    private static final class FakeError extends RuntimeException implements ErrorResponse {
+
+        private final ProblemDetail body;
+
+        private FakeError(ProblemDetail body) {
+            super("假错误");
+            this.body = body;
+        }
+
+        @Override
+        public HttpStatusCode getStatusCode() {
+            return HttpStatusCode.valueOf(body.getStatus());
+        }
+
+        @Override
+        public ProblemDetail getBody() {
+            return body;
+        }
     }
 }

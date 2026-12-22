@@ -159,4 +159,14 @@ class OrderServiceTest {
                 .hasMessageContaining("订单 id");
         verify(orderRepository, never()).findById(anyLong());
     }
+
+    @Test
+    void requireRejectsNullIdBeforeRouting() {
+        // `id == null || id <= 0` 的另一半：null 会先短路，不能让 null 走到 findById 变成
+        // MyBatis 的 "argument type mismatch"（500），这里是调用方路径参数写错，400 才对
+        assertThatThrownBy(() -> orderService.require(null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("null");
+        verify(orderRepository, never()).findById(anyLong());
+    }
 }

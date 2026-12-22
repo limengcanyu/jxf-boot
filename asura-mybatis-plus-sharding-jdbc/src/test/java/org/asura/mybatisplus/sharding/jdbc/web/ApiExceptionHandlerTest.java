@@ -1,5 +1,6 @@
 package org.asura.mybatisplus.sharding.jdbc.web;
 
+import java.net.URI;
 import java.util.List;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -8,11 +9,15 @@ import org.asura.mybatisplus.sharding.jdbc.exception.ApiException;
 import org.asura.mybatisplus.sharding.jdbc.exception.ConflictException;
 import org.asura.mybatisplus.sharding.jdbc.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.MethodParameter;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpInputMessage;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -20,6 +25,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.ErrorResponseException;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
@@ -345,6 +351,102 @@ class ApiExceptionHandlerTest {
         }
     }
 
+    // ---------- 补齐的分支 ----------
+
+    @Test
+    void dataTruncationCountsAsOutOfRangeToo() {
+        // 与 "Out of range value" 同一条出口：`||` 的另一半
+        ProblemDetail problem = body(handler.handleIntegrity(new DataIntegrityViolationException(
+                "Data truncation: Data too long for column 'note' at row 1"), request));
+
+        assertThat(problem.getStatus()).isEqualTo(400);
+        assertThat(problem.getTitle()).isEqualTo("数值超出范围");
+    }
+
+    @Test
+    void integrityViolationWithoutAnyUsableMessageKeepsTheDefaultWording() {
+        // 外层 message 是 null（`getMessage() != null` 短路），内层只有空白（`isBlank()` 为真）：两半各走一次
+        ProblemDetail problem = body(handler.handleIntegrity(
+                new DataIntegrityViolationException(null, new IllegalStateException("   ")), request));
+
+        assertThat(problem.getStatus()).isEqualTo(400);
+        assertThat(problem.getDetail()).isEqualTo("数据不满足约束");
+    }
+
+    @Test
+    void fieldErrorWithoutMessageFallsBackToInvalid() {
+        BindingResult binding = mock(BindingResult.class);
+        when(binding.getFieldErrors()).thenReturn(List.of(
+                new FieldError("CreateOrderRequest", "userId", null, false, null, null, null)));
+
+        ProblemDetail problem = body(handler.handleInvalidBody(
+                new MethodArgumentNotValidException(methodParameter(), binding), request));
+
+        assertThat(problem.getDetail()).isEqualTo("userId 不合法");
+    }
+
+    @Test
+    void errorResponseWhoseStatusCannotBeResolvedKeepsItsOwnTitle() {
+        // ErrorResponseException 的 body 是 final 的，这里要一个「状态码解析不出中文」的响应，只能自己实现接口
+        ProblemDetail original = ProblemDetail.forStatusAndDetail(HttpStatusCode.valueOf(999), "自定义");
+        original.setTitle("自定义");
+
+        ResponseEntity<ProblemDetail> response = handler.handleUnexpected(new UnresolvableError(original), request);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(999);
+        assertThat(body(response).getTitle()).isEqualTo("自定义");
+    }
+
+    @Test
+    void errorResponseWithAReadyChineseTitleIsNotRewritten() {
+        ErrorResponseException exception = new ErrorResponseException(HttpStatus.TOO_MANY_REQUESTS);
+        exception.getBody().setTitle("请求太频繁了");
+
+        ResponseEntity<ProblemDetail> response = handler.handleUnexpected(exception, request);
+
+        assertThat(body(response).getTitle()).isEqualTo("请求太频繁了");
+    }
+
+    @Test
+    void errorResponseKeepsTheInstanceItAlreadyCarries() {
+        ErrorResponseException exception = new ErrorResponseException(HttpStatus.TOO_MANY_REQUESTS);
+        exception.getBody().setInstance(URI.create("/original/path"));
+
+        ResponseEntity<ProblemDetail> response = handler.handleUnexpected(exception, request);
+
+        assertThat(body(response).getInstance()).hasToString("/original/path");
+    }
+
+    @Test
+    void requestMayBeAbsentWhenTheHandlerIsCalledDirectly() {
+        ProblemDetail problem = body(
+                handler.handleIllegalArgument(new IllegalArgumentException("userId 必须为正数"), null));
+
+        assertThat(problem.getDetail()).isEqualTo("userId 必须为正数");
+        assertThat(problem.getInstance()).isNull();
+    }
+
+    @Test
+    void unreadableBodyWithNullMessageFallsBackToTheGenericHint() {
+        ProblemDetail problem = body(handler.handleUnreadableBody(
+                new HttpMessageNotReadableException((String) null, (HttpInputMessage) null), request));
+
+        assertThat(problem.getDetail()).isEqualTo("请求体不是合法 JSON，或字段类型与接口定义不一致");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "JSON parse error: Unexpected end-of-input",
+            "JSON parse error: Unrecognized token 'abc': was expecting (JSON String)",
+            "JSON parse error: was expecting (JSON String, Number, Array, Object or token 'null')",
+            "JSON parse error: Unexpected token (START_OBJECT)"})
+    void everyJsonSyntaxPhraseIsRecognised(String message) {
+        ProblemDetail problem = body(handler.handleUnreadableBody(
+                new HttpMessageNotReadableException(message, (HttpInputMessage) null), request));
+
+        assertThat(problem.getDetail()).isEqualTo("请求体不是合法 JSON，请检查引号、括号与逗号");
+    }
+
     private static ProblemDetail body(ResponseEntity<ProblemDetail> response) {
         assertThat(response.getBody()).isNotNull();
         return response.getBody();
@@ -362,6 +464,27 @@ class ApiExceptionHandlerTest {
             return new MethodParameter(OrderController.class.getDeclaredMethod("list", Long.class), 0);
         } catch (NoSuchMethodException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** 状态码不是标准 HTTP 状态（{@code HttpStatus.resolve} 返回 null）时的错误响应。 */
+    private static final class UnresolvableError extends RuntimeException implements ErrorResponse {
+
+        private final ProblemDetail body;
+
+        private UnresolvableError(ProblemDetail body) {
+            super("状态码解析不出");
+            this.body = body;
+        }
+
+        @Override
+        public HttpStatusCode getStatusCode() {
+            return HttpStatusCode.valueOf(body.getStatus());
+        }
+
+        @Override
+        public ProblemDetail getBody() {
+            return body;
         }
     }
 

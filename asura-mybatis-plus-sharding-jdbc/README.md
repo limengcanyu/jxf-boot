@@ -221,13 +221,13 @@ mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfN
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 #   ShardingRoutingIT 8 / OrderApiIT 9 / ShardTransactionIT 1 / HttpEnvelopeIT 14 / ConcurrentOrderNoIT 2
 
-# 覆盖率（行 414/414 = 100%，方法 142/142 = 100%，类 27/27，分支 112/126；剩余分支缺口是历史遗留，待专门一轮补）
+# 覆盖率（行 414/414、分支 126/126、方法 142/142、类 27/27 全 100%）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
 ```
 
 单测分布：`OrderTest` 9、`OrderStatusTest` 1、`PageResultTest` 3、`CreateOrderCommandTest` 7、
-`OrderConverterTest` 3、`OrderRepositoryImplTest` 10、`OrderServiceTest` 11、`ShardInspectionServiceTest` 2、
-`ShardTransactionServiceTest` 1、`WebApiTest` 16、`ApiExceptionHandlerTest` 25、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
+`OrderConverterTest` 3、`OrderRepositoryImplTest` 10、`OrderServiceTest` 12、`ShardInspectionServiceTest` 2、
+`ShardTransactionServiceTest` 1、`WebApiTest` 16、`ApiExceptionHandlerTest` 41、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
 `PhysicalDataSourceRegistryTest` 12、`ShardingDataSourceConfigurationTest` 4、`AsuraShardingJdbcApplicationTest` 1。
 
 "建池成功"与"建表成功"这两条路径过去只有 `*IT` 能走（必须有真库），现在把建池动作与建表动作都做成

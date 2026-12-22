@@ -147,7 +147,7 @@ mvn -B -pl asura-multi-datasource-transaction -am -Dtest='*IT' \
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-**行覆盖 279/279 = 100%，分支 83/92，方法 70/70，类 12/12，共 80 条单元测试 + 28 条集成测试。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
+**行覆盖 278/278 = 100%，分支 90/90，方法 70/70，类 12/12，共 89 条单元测试 + 28 条集成测试。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
 （MySQL 8.4 + Mongo 7 副本集，JVM 级单例，Docker 不可用时跳过）。DDL 用 `@Sql` 执行
 `db/schema-mysql.sql`，每个用例前 `delete from` + `dropCollection` 清场。
 

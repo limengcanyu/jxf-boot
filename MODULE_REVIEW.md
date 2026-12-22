@@ -6486,6 +6486,35 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.135 两个模块补掉 23 个分支缺口：其中两个是死分支
+
+`asura-mybatis-plus-sharding-jdbc` 与 `asura-multi-datasource-transaction` 的 README 里一直挂着
+「分支 112/126」「分支 83/92，待专门一轮补」。这一轮把它们清零。
+
+**23 个缺口分三类，处理方式完全不同**
+
+| 类型 | 个数 | 例子 | 处理 |
+| --- | --- | --- | --- |
+| 真可达、只是没写用例 | 20 | 「`Data truncation`」是「`Out of range value`」的 `||` 另一半；完整性错误的消息为空白；`FieldError` 没有 message；`ErrorResponse` 的状态码不是标准状态；`ErrorResponse` 已带中文标题 / 已带 instance；handler 被直接调用时 `request` 为 null；cause 链自引用；`Unexpected end-of-input` | 各补一条到两条用例，断言落在"用户能看懂那句话"上 |
+| 缺不了的死代码 | 2 | `integrityDetail` 里 `cause == null ? null : cause.getMessage()`——`NestedRuntimeException#getMostSpecificCause()` 保证非 null（没有 cause 时返回自身） | 删掉判断，改成 `e.getMostSpecificCause().getMessage()`；**不为覆盖率造不可达的输入** |
+| 业务分支 | 1 | `OrderService#require` 的 `id == null || id <= 0`，此前只测了 `-1`，`null` 那半支没走 | 补 `require(null)`：null 会走到 `findById(null)` 被 MyBatis 抛成 500，而这是路径参数写错，必须 400 |
+
+第三条顺带说明一个口径：**别为了"补分支"去 mock 出不可能的输入**。`cause == null` 那条，
+Spring 的 getter 签名上写着返回 `Throwable` 且永不 null，硬造只能反射把字段置空；
+这种覆盖率是假的，删掉判断才是真的。
+
+**数字**
+
+| 模块 | 单元（改前 → 改后） | 覆盖率（改前 → 改后） |
+| --- | --- | --- |
+| `asura-mybatis-plus-sharding-jdbc` | 113 → **126** | 行 414/414、方法 142/142、类 27/27 不变；分支 112/126 → **126/126** |
+| `asura-multi-datasource-transaction` | 80 → **89** | 行 279 → **278**（删掉一行死代码）、分支 83/92 → **90/90**、方法 70/70、类 12/12 |
+
+`ErrorResponseException` 的 `getBody()` 在 Spring 7 是 final，想要一个"状态码解析不出中文"的响应，
+只能自己实现 `ErrorResponse`（两个方法：`getStatusCode`、`getBody`）。另外
+`ProblemDetail.forStatusAndDetail(999, ...)` 会把 title 设成 null（999 没有 reason phrase），
+用例里必须显式 `setTitle`，否则断的是 null。
+
 ### 4.6.134 全仓：`accept-float-as-int` 关掉之后，五家还在说「JSON 语法错」，一家连出口都没有
 
 上一轮（4.6.133）的判据是「**框架默认值变更要当成行为变更加以验证**」。同一张账单上还有一条没结：

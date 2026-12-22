@@ -259,8 +259,8 @@ public class ApiExceptionHandler {
 
     /** 完整性错误的 detail：优先取最内层 cause 的原话（通常是 MySQL 的哪一列），没有就给兜底。 */
     private static String integrityDetail(DataIntegrityViolationException e) {
-        Throwable cause = e.getMostSpecificCause();
-        String message = cause == null ? null : cause.getMessage();
+        // getMostSpecificCause() 保证非 null（没有 cause 时返回自身），所以不需要判空
+        String message = e.getMostSpecificCause().getMessage();
         return message == null || message.isBlank() ? "数据不满足约束" : message;
     }
 
