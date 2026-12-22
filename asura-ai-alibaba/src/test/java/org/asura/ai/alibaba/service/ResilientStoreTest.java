@@ -335,4 +335,63 @@ class ResilientStoreTest {
         assertThat(store.type()).isEqualTo(ResilientStore.Type.MEMORY);
         assertThat(store.members("s")).isEmpty();
     }
+
+    @Test
+    @DisplayName("内存 list 并发左推不丢元素：ArrayDeque 写入必须与读、截断共用一把锁")
+    void concurrentPushDoesNotLoseElements() throws Exception {
+        ResilientStore store = new ResilientStore(null);
+        int threads = 8;
+        int perThread = 200;
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var done = new java.util.concurrent.CountDownLatch(threads * perThread);
+        try {
+            for (int t = 0; t < threads; t++) {
+                int base = t * perThread;
+                pool.execute(() -> {
+                    try {
+                        start.await();
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    for (int i = 0; i < perThread; i++) {
+                        store.pushList("k", String.valueOf(base + i));
+                        done.countDown();
+                    }
+                });
+            }
+            start.countDown();
+            assertThat(done.await(20, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(store.rangeList("k", 0, Integer.MAX_VALUE - 1)).hasSize(threads * perThread);
+    }
+
+    @Test
+    @DisplayName("内存 list 的 trimList 与 pushList 并发时仍有上限，不会越截越长")
+    void concurrentPushAndTrimKeepsBound() throws Exception {
+        ResilientStore store = new ResilientStore(null);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        var done = new java.util.concurrent.CountDownLatch(800);
+        try {
+            for (int t = 0; t < 4; t++) {
+                pool.execute(() -> {
+                    for (int i = 0; i < 200; i++) {
+                        store.pushList("k", "v" + i);
+                        store.trimList("k", 10);
+                        done.countDown();
+                    }
+                });
+            }
+            assertThat(done.await(20, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        } finally {
+            pool.shutdownNow();
+        }
+
+        store.trimList("k", 10);
+        assertThat(store.rangeList("k", 0, Integer.MAX_VALUE - 1)).hasSizeLessThanOrEqualTo(10);
+    }
 }

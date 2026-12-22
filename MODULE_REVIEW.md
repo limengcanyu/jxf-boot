@@ -6486,6 +6486,48 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.160 asura-ai-alibaba：两个中文 namespace 撞成一个库，"产品"里能搜到"订单"的单据
+
+这个模块第三轮起单测就是 670 行 / 344 分支满格，"没 Key 也能起、对话 503 不是 500"这条底线也有 IT 钉着。
+这轮挑的是**看起来对、边界上一用就串**的地方：namespace 归一化与内存列表的并发写。
+
+**问题一：`namespace` 清洗把不同中文名压成同一个 key**
+
+```java
+namespace.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "_")
+```
+
+"产品" → `__`，"订单" → `__`，两个业务的数据落在同一个 key 空间。真机 8176（local profile，内存存储）：
+
+```
+POST /api/ai/embedding/store {"texts":["北京天气预报说明"],"namespace":"产品"}
+POST /api/ai/embedding/store {"texts":["订单支付流程说明"],"namespace":"订单"}
+GET  /api/ai/embedding/search?query=订单支付&namespace=产品
+→ count=1，内容「订单支付流程说明」——A 业务读到了 B 业务的文档
+对照：namespace=prod 里搜同一句话是 count=0
+```
+
+多租户/多业务共用一套向量库时，这是数据越界，不是"搜得不准"。
+修复：清洗结果与原串不一致时补一段原串哈希（`__-1a2b3c4d`），保留可读前缀同时区分；
+纯英文 namespace 的归一化结果不变，Redis 里已有的 key 不受影响。修复后同样两次请求：
+"产品"里搜"订单支付" → 0，"产品"里搜"北京天气" → 1，"订单"里搜"订单支付" → 1。
+
+**问题二：内存 list 的写入没加锁**
+
+`ResilientStore.pushList` 是 `computeIfAbsent(key, k -> new ArrayDeque<>()).addFirst(value)`，
+而 `trimList`/`rangeList` 都写了 `synchronized (deque)`。`ArrayDeque` 不是线程安全的容器，
+并发 `addFirst` 会丢元素、极端情况下把内部数组写坏（读出来是 null 槽）。类注释里"多线程写会互相覆盖"
+本来是描述被修掉的老实现，结果换成了另一个非线程安全容器。现在三处共用同一把锁。
+
+**测试与验证**
+
+- `VectorStoreServiceImplTest` +1 条：中文 namespace 互相隔离；同时把旧的 `sanitizesNamespace` 改成语义更准的
+  "清洗后不与只差分隔符的名字串库"（`a:b c` 与 `a_b_c` 现在是两个库）。
+- `ResilientStoreTest` +2 条：8 线程 × 200 次左推后条数不丢；push 与 trim 并发时列表仍守上限。
+- `AsuraAiAlibabaIT` +1 条（真启动 + 真 HTTP）：两个中文 namespace 互相搜不到对方的文档。
+- 单测 164 → 167，行 677/677、分支 346/346、方法 162/162；IT 9 → 10 全绿（不依赖容器，无需清理）。
+- 真机 8176 复验隔离行为；顺带确认 `topK` 的 `@Min/@Max` 在 Boot 4 上确实生效（0 与 999 都 400），不是装饰注解。
+
 ### 4.6.159 asura-camunda：签收人传空串把任务签给"没人"，缺个流程变量就是 500
 
 这个模块前三轮已经把异常出口（404/405/415）、引擎文案翻译、幂等与并发冲突都补过，单测 642 行满格。

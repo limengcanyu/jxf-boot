@@ -64,6 +64,24 @@ class AsuraAiAlibabaIT {
     }
 
     @Test
+    @DisplayName("两个中文 namespace 在真实 HTTP 下互相隔离，不会因为清洗字符而串库")
+    void cjkNamespacesAreIsolatedOverHttp() {
+        rest.postForEntity("/api/ai/embedding/store",
+                Map.of("texts", List.of("产品侧北京天气预报说明"), "namespace", "产品"), Map.class);
+        rest.postForEntity("/api/ai/embedding/store",
+                Map.of("texts", List.of("订单侧支付流程说明"), "namespace", "订单"), Map.class);
+
+        ResponseEntity<Map> inProduct = rest.getForEntity(
+                "/api/ai/embedding/search?query={q}&namespace={ns}", Map.class, "订单支付", "产品");
+        ResponseEntity<Map> inOrder = rest.getForEntity(
+                "/api/ai/embedding/search?query={q}&namespace={ns}", Map.class, "订单支付", "订单");
+
+        assertThat(inProduct.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat((Integer) inProduct.getBody().get("count")).isZero();
+        assertThat((Integer) inOrder.getBody().get("count")).isPositive();
+    }
+
+    @Test
     @DisplayName("计算器工具在真实 HTTP 下算出 -4")
     void calculatorOverHttp() {
         ResponseEntity<Map> response = rest.postForEntity("/api/ai/agent/chat/tools",

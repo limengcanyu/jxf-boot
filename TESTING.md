@@ -973,7 +973,7 @@
   ③**info 塞成字符串**（`"asura-monitor, dev/prod"` 也能"有内容"，但监控系统读不到字段）——断言 `module` 是嵌套 `Map`；
   ④**DTO 里偷偷回来一个 `password`**——用 `getRecordComponents()` 钉死字段集合，比断言 JSON 里没有 `password` 更难绕过。
   另外 `main()` 也补了：`mockStatic(SpringApplication.class)` 验委托，避免为了 2 行代码去真起一个服务。
-- `asura-ai-alibaba`：已整改完成（第三轮，1.3.0），164 条单元（行 670/670 = 100%，分支 344/344 = 100%，方法 162/162）+ 9 条集成（无容器，靠不可达 Redis 端口模拟外部依赖缺失）。
+- `asura-ai-alibaba`：已整改完成（第四轮，1.3.0），167 条单元（行 677/677 = 100%，分支 346/346 = 100%，方法 162/162）+ 10 条集成（无容器，靠不可达 Redis 端口模拟外部依赖缺失）。
   第三轮基线本来就是满格（161 条、659/659、336/336），所以是纯语义审计，四处真缺陷：
   ① `ChatServiceImpl` 把请求里的 `model` / `temperature` / `maxTokens` 只回显进响应、从不下发给模型，
   调用方以为换了模型、限了输出，实际还是 starter 默认值；现在用 `ChatOptions.builder()` 显式下发。

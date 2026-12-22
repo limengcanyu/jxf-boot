@@ -133,7 +133,12 @@ public class ResilientStore {
                 fallback(e);
             }
         }
-        localLists.computeIfAbsent(key, k -> new ArrayDeque<>()).addFirst(value);
+        // ArrayDeque 不是线程安全的：并发 addFirst 会丢元素、甚至把内部数组写坏。
+        // 读（rangeList）与截断（trimList）都加了锁，写入必须同一把锁。
+        Deque<String> deque = localLists.computeIfAbsent(key, k -> new ArrayDeque<>());
+        synchronized (deque) {
+            deque.addFirst(value);
+        }
     }
 
     /** 只保留列表前 {@code max} 个元素。 */

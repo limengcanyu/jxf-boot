@@ -230,8 +230,8 @@ private ChatClient requireClient() {
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai-alibaba -am test                 # 164 条
-mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 9 条
+mvn -B -pl asura-ai-alibaba -am test                 # 167 条
+mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 10 条
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
@@ -240,10 +240,10 @@ mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 9 条
 | `TextVectorizerTest` | 10 | 同文本同向量、维度固定、L2 归一化、空串零向量、中英边界截断、null 文本 |
 | `CosineSimilarityTest` | 3 | 维度不一致返回 0、零向量返回 0、自身相似度为 1 |
 | `MemoryServiceImplTest` | 10 | 追加、trim 上限、删除返回值、未知/空白会话返回空、坏 JSON 跳过、存储介质上报 |
-| `VectorStoreServiceImplTest` | 16 | 写入计数、namespace 隔离、排序、topK 截断、空库、显式 id/向量、null query、clear 计数 |
+| `VectorStoreServiceImplTest` | 17 | 写入计数、namespace 隔离（含中文名不撞库）、排序、topK 截断、空库、显式 id/向量、null query、clear 计数 |
 | `AgentServiceImplTest` | 16 | 三个工具路由、最长算式、除零、小数、Infinity、超 long 范围不饱和、噪声词回退、空向量库、能力清单 |
 | `ChatServiceImplTest` | 14 | 无 Key 503、历史拼接、token 回填、model/temperature/maxTokens 真的下发、空结果、UUID 生成、Builder 失败回落 ChatModel |
-| `ResilientStoreTest` | 20 | Redis 三态（成功/异常降级/内存）、list/set/string 语义、trim/range/members 透传 |
+| `ResilientStoreTest` | 22 | Redis 三态（成功/异常降级/内存）、list/set/string 语义、trim/range/members 透传、内存 list 并发写不丢元素 |
 | `GlobalExceptionHandlerTest` | 11 | 业务码透传、字段校验拼接与兜底、方法级校验、缺参、类型不符、405/415、500 固定文案 |
 | `BusinessExceptionTest` | 2 | 状态码与文案构造 |
 | `AgentControllerTest` | 4 | `/info` 与工具清单、缺会话 ID 时生成并回填 |
@@ -256,9 +256,9 @@ mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 9 条
 | `VectorDocumentTest` | 3 | id 为空生成 UUID、维度与元数据 |
 | `AiApiTest` | 13 | 400 五类、404、405、415、501 两个、health 字段、info 的 mock 标记 |
 | `AsuraAiAlibabaApplicationTest` | 2 | 上下文加载 |
-| `AsuraAiAlibabaIT` | 9 | 真启动：health、store→search 端到端、计算器两个算式、501、404、无 Key 503 |
+| `AsuraAiAlibabaIT` | 10 | 真启动：health、store→search 端到端、中文 namespace 隔离、计算器两个算式、501、404、无 Key 503 |
 
-单测行覆盖 **670/670 = 100%**，分支 **344/344 = 100%**，方法 **162/162 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
+单测行覆盖 **677/677 = 100%**，分支 **346/346 = 100%**，方法 **162/162 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
 
 `VectorStoreServiceImplTest` 和 `AsuraAiAlibabaIT` 是这一批里最值得抄的：前者钉住"分数必须按相似度降序，不相关的必须被过滤"，后者钉住"没有 API Key 时应用能起来，且对话类接口是 503 不是 500"——这两条正好是整改前最容易假装通过的地方。
 
@@ -296,3 +296,11 @@ mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 9 条
 - **`(long) 大数` 会静默饱和**：`formatNumber` 原来对任何整数值都强转 `long`，`1e21` 会输出
   `9223372036854775807` 这种"看起来很精确"的错数。只有"转过去再转回来还是原值"才用整数形式。
 - **模型回空串也被写进历史**：`save` 原来只挡 `null`，空串会变成下一轮提示词里的一行 `assistant: `。
+- **`namespace` 只做字符替换会把不同的中文名压成一个 key**：`replaceAll("[^a-z0-9_-]", "_")` 之后
+  "产品" 与 "订单" 都是 `__`，两个业务的数据混在一个库里——实测在"产品"库能搜到"订单"库的文档
+  （`count=1`，内容正是别人的单据），而英文 namespace 正常隔离。现在清洗后若与原串不同，
+  补一段原串哈希（`__-1a2b3c4d`）：既保住可读前缀，又能区分。已有的纯英文 namespace 归一化结果不变，
+  Redis 里的旧 key 不受影响。
+- **内存 list 的写入没加锁**：`pushList` 用 `computeIfAbsent(...).addFirst()`，而 `ArrayDeque` 不是
+  线程安全的，`trimList`/`rangeList` 却都加了 `synchronized`。并发写会丢元素、甚至把内部数组写坏。
+  现在写入与读、截断共用同一把锁（`synchronized (deque)`）。
