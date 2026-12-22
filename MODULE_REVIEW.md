@@ -6486,6 +6486,65 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.156 asura-mybatis-plus-druid-multi-datasource：重启一次清一次库，四种超界入参都是 500
+
+这个模块第三轮起就是覆盖率满格（454/454 行、96/96 分支），断言有 115 条。这轮不看覆盖率，只看一件事：
+**把它当真的服务跑起来，重启一次、输入一次超界值**。两件事都不涉及分支没走到，所以全绿的单测和 IT 一条都没拦住。
+
+**问题一：每次重启都清库，而且日志里看不出异常（最严重）**
+
+真机 8109 + 临时 `mysql:8.4` 探针：`POST /api/orders` 建单 `SO-OK-1` → 201，`GET /api/users` 里
+`alice.orderCount` 从 0 变 1。`lsof -ti:8109 | xargs kill -9` 重启同一个 jar，再查：订单列表只剩种子单
+`SO-20260101-0001`，`alice.orderCount` 回到 0。启动日志只有一句「初始化用户库完成」，没有任何 WARN/ERROR。
+
+根因是两个"各自合理"的设计叠在一起：三份 `db/*.sql` 都以 `DROP TABLE IF EXISTS` 开头（为了"重复启动可重入"），
+而 `DataSourceInitializer` 是 `ApplicationRunner`（为了"启动即就绪"），每次启动都跑。合起来就是
+**每次部署都把生产数据清空**，而它跑得"成功"，所以健康检查、集成测试、覆盖率都认为一切正常。
+原 `DataSourceInitializerIT.isIdempotent` 甚至把 DROP 当成前提写在 DisplayName 里——测试在保护这个错误语义。
+
+修法：
+- 三份脚本改幂等：`CREATE TABLE IF NOT EXISTS` + `INSERT IGNORE`，去掉了所有 DROP。
+- DROP 收进显式开关 `asura.datasource.reset-on-startup`（`DB_RESET_ON_STARTUP`，默认 `false`）；
+  `DataSourceInitializer` 加 `resetOnStartup` 字段，只有为真才按 `Database.tables()` 顺序（子表在前）`drop table if exists`。
+- IT 需要干净数据，在 `AbstractMultiDataSourceIT` 里显式 `registry.add("asura.datasource.reset-on-startup", () -> "true")`。
+
+改完立刻撞出第二个问题：`t_order_item` 原来**没有唯一键**，`INSERT IGNORE` 拦不住重复种子——
+连跑两遍脚本订单行从 2 变 4，之前靠 DROP 掩盖了。补 `uk_t_order_item_order_product (order_id, product_name)` 才真正幂等。
+
+**问题二：列宽与精度不对齐，四种入参都是 500「服务内部错误」**
+
+| 入参 | 实测 | 真实原因 |
+| --- | --- | --- |
+| `orderNo` 65 字符 | 500 | `t_order.order_no VARCHAR(64)`，`Data too long` |
+| `productName` 129 字符 | 500 | `t_order_item.product_name VARCHAR(128)` |
+| `price = 99999999999.99` | 500 | `DECIMAL(12,2)`，`Out of range value` |
+| `quantity = 2e9 × price = 9999.99` | 500 | 合计金额超出 `DECIMAL(12,2)` |
+
+这四种都是**调用方传错**，返回的却是「服务内部错误」。按 5xx 处理的代价是调用方重试、监控告警、值班排查，
+而真正该做的是让它 400 并指明哪个字段。列宽不是数据库的实现细节，它是这个接口的契约。
+
+修法：
+- DTO 层（HTTP 入口）：`CreateOrderRequest.orderNo` 加 `@Size(max = 64)`；`OrderItemRequest.productName`
+  加 `@Size(max = 128)`、`price` 加 `@Digits(integer = 10, fraction = 2)`。
+- 领域层（兜住非 HTTP 调用方）：`Order` 加 `MAX_ORDER_NO_LENGTH = 64`、`MAX_AMOUNT = 9999999999.99` 两条校验；
+  `OrderItem` 加 `MAX_PRODUCT_NAME_LENGTH = 128`、`MAX_PRICE_INTEGER_DIGITS = 10`，
+  单价用 `price.precision() - price.scale() > 10` 判整数位（`BigDecimal("99999999999.99")` 的 precision 是 13、scale 是 2）。
+
+**测试**
+- 单测 115 → 123：`DatabaseTest` 加「DDL 顺序子表在前」；`DataSourceInitializerTest` 加「默认一条 drop 都没有」、
+  「显式 reset 才 drop」（用 `indexOfExact` / `indexOfContaining` 定位，`t_order_item` 也以 `t_order` 开头，
+  `startsWith` 会把两条 DROP 混成一条）、「reset 模式下连不上库抛异常并点名库」；
+  `CreateOrderRequestTest` 用 `Validation.buildDefaultValidatorFactory()` 手动校验三种超界；
+  `OrderTest` / `OrderItemTest` 各两条。
+- IT 33 → 35：`OrderApiIT.rejectsValuesWiderThanColumns`（四类输入全 400 且不含「服务内部错误」）、
+  `DataSourceInitializerIT.keepsExistingDataByDefault`（插一行 → 不清库重跑 → 行还在），
+  `isIdempotent` 改成显式 reset + 断言订单行不翻倍。
+- 覆盖：行 481/481、分支 108/108、方法 184/184（新增的 `dropTables` 的 `SQLException` 分支由「数据源不可用」用例覆盖）。
+
+**留给其他模块的检查项**：凡是 `ApplicationRunner` / `CommandLineRunner` 里执行 `*.sql` 的模块，
+都要确认脚本里没有 `DROP`、`CREATE` 是 `IF NOT EXISTS`、种子插入是 `INSERT IGNORE`/`ON DUPLICATE KEY`，
+且这个动作受一个默认关闭的开关控制——否则"启动即就绪"就等于"启动即清空"。
+
 ### 4.6.155 asura-redis-jedis：`?ttlSeconds=0` 的计数器永远从 1 开始，写 null 的缓存永远读不到
 
 4.6.134 给这个模块补过错误出口（默认错误页带堆栈、`-5` 打到 Redis 变 500、`0` 被当"不过期"）。

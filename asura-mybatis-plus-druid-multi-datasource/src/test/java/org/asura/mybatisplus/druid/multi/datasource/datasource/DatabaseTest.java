@@ -26,4 +26,12 @@ class DatabaseTest {
         assertThat(Database.ORDER.label()).isEqualTo("订单库");
     }
 
+    @Test
+    @DisplayName("tables 决定 reset 时 DROP 哪些表：订单库必须先 drop 子表")
+    void tablesAreOrderedChildFirst() {
+        assertThat(Database.USER.tables()).containsExactly("t_user");
+        assertThat(Database.COMPANY.tables()).containsExactly("t_company");
+        assertThat(Database.ORDER.tables()).containsExactly("t_order_item", "t_order");
+    }
+
 }

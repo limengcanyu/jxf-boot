@@ -55,4 +55,18 @@ class OrderItemTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("price");
     }
+    @Test
+    void rejectsProductNameLongerThanColumn() {
+        assertThatThrownBy(() -> new OrderItem("名".repeat(129), 1, new BigDecimal("1.00")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("128");
+    }
+
+    @Test
+    void rejectsPriceWiderThanDecimal() {
+        assertThatThrownBy(() -> new OrderItem("键盘", 1, new BigDecimal("99999999999.99")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("DECIMAL(12,2)");
+    }
+
 }

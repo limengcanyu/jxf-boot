@@ -666,8 +666,17 @@
   ③ `TenantAdminService.register` 开库成功后统计失败会留下"接口 500 但库里有租户"的半成品；现在回滚并 `addSuppressed`。
   踩坑：`SQLIntegrityConstraintViolationException(23000)` 在数据源没有产品名时被翻成 `DataIntegrityViolationException`，
   mock 里要把 `DatabaseMetaData.getDatabaseProductName()` 设成 `MySQL` 并给 vendorCode 1062，才会翻成 `DuplicateKeyException`。
-- `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第三轮，1.4.0，2026-12-21；第七轮补唯一键归一化，1.4.0），115 条单元
-  （行 454/454 = 100%，分支 96/96 = 100%，方法 180/180）+ 33 条 IT（三个真 MySQL 8.4 容器）。
+- `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第三轮，1.4.0，2026-12-21；第八轮补幂等建表与列宽校验，1.6.0，2026-12-22），123 条单元
+  （行 481/481 = 100%，分支 108/108 = 100%，方法 184/184）+ 35 条 IT（三个真 MySQL 8.4 容器）。
+  **第八轮（重启清库 + 列宽精度）**：真机 8109 + 临时 MySQL 8.4 探针实测出两处"能跑但会丢数据/会误报故障"的缺陷。
+  ①建单成功、`orderCount` 从 0 变 1，重启应用后订单只剩种子单、计数回 0——三份 `db/*.sql` 写死 `DROP TABLE IF EXISTS`
+  且 `DataSourceInitializer` 作为 `ApplicationRunner` 每次启动都跑。改法：脚本改幂等（`CREATE TABLE IF NOT EXISTS` +
+  `INSERT IGNORE`），DROP 收进 `asura.datasource.reset-on-startup`（默认 false，IT 显式 true）；
+  `t_order_item` 补 `uk_t_order_item_order_product`，否则种子每次多插一遍（2 行变 4 行）。
+  ②`orderNo` 65 字符、`productName` 129 字符、`price` 超 `DECIMAL(12,2)`、合计超精度，实测全部 **500**（MySQL 的
+  Data too long / Out of range 冒到兜底），现由 `@Size` / `@Digits` 在 DTO 层拦成 400，领域层 `Order` / `OrderItem` 同口径兜底。
+  断言点：`DataSourceInitializerIT.keepsExistingDataByDefault`（插一行 → 不清库重跑 → 行还在）、
+  `DataSourceInitializerIT.isIdempotent`（跑两遍订单行仍是 2）、`OrderApiIT.rejectsValuesWiderThanColumns`（四类输入全 400 且不含「服务内部错误」）。
   **第七轮（唯一键归一化）**：`" SO-1 "` 与 `"SO-1"` 在 MySQL 眼里是两个单号，同一张单能下两遍、
   `orderCount` +2，`uk_t_order_order_no` 全程不报错——归一化放进 `CreateOrderCommand` 紧凑构造器
   （`orderNo = orderNo.trim()` 后回写），断言点选 `OrderPlacementIT.whitespaceCannotBypassOrderNoUniqueness`
@@ -1631,7 +1640,7 @@
   上限用例单列一类——它会把租户数顶到上限，混在一起会污染同上下文的其他用例。
   池指标断言要看 `pool.max=8`、`pool.idle>=1`：`getDataSources()` 给的是 `ItemDataSource` 包装，
   不对 `getRealDataSource()` 解包就永远拿到 `-1`。
-- `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第三轮起 115 条单元 / 33 条 IT），`DataSourceContextTest`（5 条单元）+
+- `asura-mybatis-plus-druid-multi-datasource`：已整改完成（第三轮起 123 条单元 / 35 条 IT），`DataSourceContextTest`（5 条单元）+
   `OrderItemTest`/`OrderTest`/`UserTest`（13 条）+ `MultiDataSourceRoutingIT`（5 条）+ `OrderPlacementIT`（5 条）+
   `OrderTransactionIT`（3 条）+ `OrderApiIT`（11 条），可作为"多数据源与事务边界怎么验"的参考样例。
   关键用例不是"切库后能查到"，而是**事务边界**：`switchingDataSourceInsideTransactionStillHitsTheBoundConnection`

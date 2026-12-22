@@ -96,4 +96,22 @@ class OrderTest {
         assertThat(order.status()).isEqualTo(OrderStatus.CREATED);
         assertThat(order.isCancelled()).isFalse();
     }
+    @Test
+    void rejectsOrderNoLongerThanColumn() {
+        // t_order.order_no 是 VARCHAR(64)：不拦就是 MySQL 的 Data too long，最后变成 500
+        assertThatThrownBy(() -> Order.create("X".repeat(65), 1L, 2L, items()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("64");
+    }
+
+    @Test
+    void rejectsAmountBeyondDecimalPrecision() {
+        // 单价与数量各自合法，乘起来却超出 DECIMAL(12,2)：改前是 MySQL "Out of range value" → 500
+        List<OrderItem> huge = List.of(new OrderItem("贵", 2_000_000_000, new BigDecimal("9999.99")));
+
+        assertThatThrownBy(() -> Order.create("SO-1", 1L, 2L, huge))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("订单金额不能超过");
+    }
+
 }

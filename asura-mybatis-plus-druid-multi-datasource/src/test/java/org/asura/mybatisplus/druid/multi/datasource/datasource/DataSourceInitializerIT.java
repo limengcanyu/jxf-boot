@@ -58,17 +58,40 @@ class DataSourceInitializerIT extends AbstractMultiDataSourceIT {
     }
 
     @Test
-    @DisplayName("重复执行不会因为表已存在而失败（脚本自带 DROP）")
+    @DisplayName("重复执行不会因为表已存在而失败，订单行也不会翻倍（靠唯一键去重）")
     void isIdempotent() {
         DataSource user = dataSource(userUrl());
         DataSource company = dataSource(companyUrl());
         DataSource order = dataSource(orderUrl());
-        DataSourceInitializer initializer = new DataSourceInitializer(user, company, order);
+        DataSourceInitializer initializer = new DataSourceInitializer(user, company, order, true);
 
         initializer.run(mock(ApplicationArguments.class));
         initializer.run(mock(ApplicationArguments.class));
 
         assertThat(new JdbcTemplate(user).queryForObject("select count(*) from t_user", Integer.class))
                 .isEqualTo(3);
+        // 订单行原来没有唯一键：INSERT IGNORE 拦不住，第二次执行会变成 4 行
+        assertThat(new JdbcTemplate(order).queryForObject("select count(*) from t_order_item", Integer.class))
+                .isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("默认不清库：已有业务数据在重启后必须还在")
+    void keepsExistingDataByDefault() {
+        DataSource user = dataSource(userUrl());
+        DataSource company = dataSource(companyUrl());
+        DataSource order = dataSource(orderUrl());
+        new DataSourceInitializer(user, company, order, true).run(mock(ApplicationArguments.class));
+
+        JdbcTemplate orderTemplate = new JdbcTemplate(order);
+        orderTemplate.update("insert into t_order (order_no, user_id, company_id, amount, status, created_at, version) "
+                + "values ('SO-SURVIVE-1', 1, 1, 1.00, 'CREATED', CURRENT_TIMESTAMP, 0)");
+
+        // 模拟一次普通重启（reset-on-startup 关着）
+        new DataSourceInitializer(user, company, order).run(mock(ApplicationArguments.class));
+
+        // 改前脚本写死 DROP TABLE：这一行会消失，订单号从列表里静默不见
+        assertThat(orderTemplate.queryForObject(
+                "select count(*) from t_order where order_no = 'SO-SURVIVE-1'", Integer.class)).isEqualTo(1);
     }
 }
