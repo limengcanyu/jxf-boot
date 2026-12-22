@@ -6486,6 +6486,56 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.144 asura-netty：两端都没有帧解码器，粘包丢消息、拆包直接没回包
+
+服务的 pipeline 只有 `StringDecoder` + `StringEncoder`，中间没有任何帧解码器。Netty 自己的
+`StringDecoder` javadoc 写得很清楚：它只做"字节 ↔ 字符串"，**不负责划分消息边界**，要配
+`LineBasedFrameDecoder` 这类使用。这个模块前两轮整改都在看"连接该不该关""回包交给谁"，
+没碰过帧边界，本机 loopback 的小报文又几乎总是一包到，所以示例一直是"能跑"的。
+
+先坐实。探针 IT（`@SpringBootTest` 起真服务端 19024，裸 `Socket` 连上去，`setSoTimeout(1500)`）：
+
+| 场景 | 结果 |
+| :--- | :--- |
+| 单条 `{"name":"张三","age":21}` | 50 字符完整回包，正常 |
+| 一次 write 两条 JSON 拼接（粘包） | **只回 1 条**，第二条连日志都没有 |
+| 一条 JSON 分两段 write（中间隔 150ms，切在 `substring(0,12)`） | **没有正常回包**，只收到 9 字符 |
+
+粘包丢消息的直接原因是 Jackson 2 的 `ObjectMapper.readValue(String, Class)` 默认
+`FAIL_ON_TRAILING_TOKENS=false`——一段文本里有多余 JSON 时**只读第一个对象，剩下的静默丢弃**，
+既不抛异常也不打日志。拆包则是两段各自解析失败、`JsonMessageDecoder` 各记一条 warn 后丢弃，
+调用方只能看到超时。对一个"消息网关"式的模块来说，这两条都是致命的：丢消息且无可观测信号。
+
+修法：
+
+1. 两端 pipeline 首位各加 `LineBasedFrameDecoder(1MB, true, true)`，出站加
+   `LineEncoder(LineSeparator.UNIX)`——协议定死"一条 JSON 一行"，单帧上限 1MB（两端必须一致，
+   超了直接断开，避免半截报文把缓冲区撑爆）。
+2. `NettyClientConnection.exchange` 发送前把报文里的 `\r` / `\n` 压成空格。`sendPersistent(String)`
+   是公开方法，调用方传一份格式化过的 JSON 进来就会被对端按行切成好几帧、每帧都解析失败。
+   JSON 字符串内部的换行必须是 `\n` 转义，所以替换不影响语义。
+3. 顺手清掉一处不可达分支：`ensureConnected()` 里原来是双检锁，但唯一的调用方 `sendPersistent`
+   本身是 `synchronized`，进到 `synchronized (this)` 时已持有同一把锁、没人能换掉 `channel`，
+   内层 `if (channel == null || !channel.isActive())` 的 false 分支永远走不到（jacoco 一直挂着
+   `mb=1`）。把 `run()` 也改成 `synchronized` 后，所有调用方都持锁，这层双检锁就纯属重复，
+   删掉、留注释说明。
+
+测试：`NettyServerInitializerTest` 3→5（新增"一次读到两条各回一条""一条拆两段能拼回"，
+原断言同步改成 `LineBasedFrameDecoder → StringDecoder → StringEncoder → LineEncoder → …`）、
+`NettyClientInitializerTest` 2→3（新增"回包粘在一起按行切开，不拼成脏字符串"）、
+`NettyClientConnectionTest` 7→8（新增"连接还在但已断，复用前直接换新的"）、
+`NettyPropertiesTest` 5→6（`host` 为 null 也回退）、新建 `NettyFramingIT` 3 条用裸 `Socket`
+在真端口 19025 上钉住这三种真实 TCP 行为。修完复跑同一组探针：粘包回 2 条、拆包回 1 条完整回包。
+
+写 `NettyFramingIT` 时踩了一个自己挖的坑：读回调逐字节 `(char) b` 拼 `StringBuilder`，把 UTF-8
+多字节序列劈开了，回包里"张三"变成 `å¼ ä¸`，三条用例全红——真正失败的是读取方式，不是被测代码。
+改成 `ByteArrayOutputStream` 累积、读完再整体按 UTF-8 解码才对。这类"断言工具本身有 bug"的失败
+最容易被误判成"修复没生效"，所以顺手写进了 `TESTING.md` 的注意事项。
+
+结果：纯单元 61/61、行覆盖 191/193（未覆盖 2 行是 `AsuraNettyApplication.main`，长驻入口不测）、
+分支 44/44 = 100%、IT 7/7 绿；跑完按惯例清理 `label=org.testcontainers=true` 容器并复查为 0
+（本轮清了 2 个更早轮次遗留的容器，用户自己的 `asura-*` 未动）。
+
 ### 4.6.143 asura-graphql：自省豁免的判据写成"含有"，加一个 `__typename` 就绕过深度限制
 
 模块已经整改过一轮（第三轮 1.3.0），覆盖满、`stats` 把 N+1 变成可断言的数字、深度限制也做了双档。

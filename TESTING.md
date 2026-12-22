@@ -440,8 +440,9 @@
   properties 直接按 UTF-8 读出来断言 key 集合一致、不含问号——这三份文件坏掉的时候，
   接口照样返回 200，只是内容是 `??`，启动校验也是绿的；语言优先级用 `MockHttpServletRequest`
   覆盖参数/请求头/`q=0`/默认值，比起服务 curl 更准。
-- `asura-netty`：已整改完成，56 条纯单元（行覆盖 188/190 = 98.95%，仅 `main` 未测）+ 4 条集成
-  （`NettyRoundTripIT`，端口 19023），可作为**用 `EmbeddedChannel` 测 Netty pipeline** 与
+- `asura-netty`：已整改完成，61 条纯单元（行覆盖 191/193 = 98.97%、分支 44/44 = 100%，仅 `main` 未测）
+  + 7 条集成（`NettyRoundTripIT` 19023 走应用内客户端、`NettyFramingIT` 19025 用裸 `Socket` 造粘包/拆包），
+  可作为**用 `EmbeddedChannel` 测 Netty pipeline**、**用裸 `Socket` 测 TCP 帧边界** 与
   **连接生命周期（复用/重连/必关）** 的参考样例。关键点：①`EmbeddedChannel` 不能直接吃
   `ChannelInitializer`——要 `new EmbeddedChannel()` 后 `mock(SocketChannel.class)`，让 `pipeline()`
   返回真实 pipeline，再直接调 `initChannel`，否则 pipeline 里只剩 tail、断言拿到空列表；
@@ -452,7 +453,12 @@
   ④**回包后不关连接**是这个模块最容易复发的问题——临时连接的 `/netty/send` 靠调用方关、
   长连接保持，测试里"连发两条只有一次 connect"就是这条规则的守卫；
   ⑤应用启动测试必须用 `.run("--netty.server.port=...")` 而不是 `.properties(...)`，
-  后者优先级低于 `application.yml`，会静默回落 8023 撞上本机实例。
+  后者优先级低于 `application.yml`，会静默回落 8023 撞上本机实例；
+  ⑥**`StringDecoder` 不是帧解码器**：粘包时 Jackson 只解析第一条、其余静默丢弃
+  （`FAIL_ON_TRAILING_TOKENS` 默认 `false`），拆包时两段各记一条 warn 后消息消失，
+  而 loopback 小报文几乎总是一包到、示例照样"能跑"。两端都要 `LineBasedFrameDecoder` + `LineEncoder`；
+  ⑦这类行为**只能用裸 `Socket` 在真端口上复现**，应用内客户端一问一答、天然不会把两条消息挤进同一个 TCP 段；
+  读侧要按字节累积再整体解码，逐字节 `(char)` 强转会劈开 UTF-8 多字节序列（"张三"变成 `å¼ ä¸`）。
 - `asura-code-executor`：已整改完成（第四轮 1.4.0，第十一轮 4.6.136 补防御分支），**99 条单元**
   （行覆盖 311/313 = 99.36%、分支 122/124、方法 69/69、类 13/13）+ `ExecuteEndpointIT`(12) + `ExecuteDisabledIT`(2) 集成。
   4.6.136 把原来记成"要注入故障才走得到"的 18 行逐个分诊：**一半可达**，靠放开

@@ -1,8 +1,11 @@
 package org.asura.netty.client;
 
+import io.netty.buffer.Unpooled;
 import io.netty.channel.ChannelPipeline;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.socket.SocketChannel;
+import io.netty.handler.codec.LineBasedFrameDecoder;
+import io.netty.handler.codec.string.LineEncoder;
 import io.netty.handler.codec.string.StringDecoder;
 import io.netty.handler.codec.string.StringEncoder;
 import org.junit.jupiter.api.DisplayName;
@@ -28,12 +31,13 @@ import static org.mockito.Mockito.when;
 class NettyClientInitializerTest {
 
     @Test
-    @DisplayName("三个 handler 按 解码 → 编码 → 回包处理 注册")
+    @DisplayName("五个 handler 按 切帧 → 解码 → 编码 → 换行 → 回包处理 注册")
     void registersHandlersInOrder() {
         EmbeddedChannel channel = clientPipeline();
 
         assertThat(handlerTypes(channel.pipeline())).containsExactly(
-                StringDecoder.class, StringEncoder.class, NettyClientHandler.class);
+                LineBasedFrameDecoder.class, StringDecoder.class, StringEncoder.class, LineEncoder.class,
+                NettyClientHandler.class);
     }
 
     @Test
@@ -43,9 +47,24 @@ class NettyClientInitializerTest {
         java.util.concurrent.CompletableFuture<String> pending = new java.util.concurrent.CompletableFuture<>();
         channel.attr(NettyClientHandler.PENDING_REPLY).set(pending);
 
-        channel.writeInbound("{\"name\":\"张三\"}");
+        channel.writeInbound(Unpooled.copiedBuffer("{\"name\":\"张三\"}\n", java.nio.charset.StandardCharsets.UTF_8));
 
         assertThat(pending).isCompletedWithValue("{\"name\":\"张三\"}");
+        channel.finish();
+    }
+
+    @Test
+    @DisplayName("回包粘在一起时按行切开：第一条交给等待者，多余的忽略而不是拼成脏字符串")
+    void gluedRepliesAreSplit() {
+        EmbeddedChannel channel = clientPipeline();
+        java.util.concurrent.CompletableFuture<String> pending = new java.util.concurrent.CompletableFuture<>();
+        channel.attr(NettyClientHandler.PENDING_REPLY).set(pending);
+
+        channel.writeInbound(Unpooled.copiedBuffer("{\"a\":1}\n{\"b\":2}\n",
+                java.nio.charset.StandardCharsets.UTF_8));
+
+        // 修之前整段会被当成一条回包塞进来：调用方拿到的是 {"a":1}{"b":2}，JSON 都解析不了
+        assertThat(pending).isCompletedWithValue("{\"a\":1}");
         channel.finish();
     }
 

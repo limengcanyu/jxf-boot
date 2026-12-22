@@ -48,7 +48,7 @@ public class NettyClientConnection implements CommandLineRunner {
     }
 
     @Override
-    public void run(String... args) throws Exception {
+    public synchronized void run(String... args) throws Exception {
         // 启动时先连一次，演示"长连接"的建立时机；连不上不让整个应用起不来，等真正发送时再重试
         try {
             ensureConnected();
@@ -91,8 +91,12 @@ public class NettyClientConnection implements CommandLineRunner {
             throws InterruptedException, ExecutionException, TimeoutException {
         CompletableFuture<String> reply = new CompletableFuture<>();
         target.attr(NettyClientHandler.PENDING_REPLY).set(reply);
+        // 协议是"一条 JSON 一行"，换行就是帧边界。调用方传进来的 JSON 若是格式化的（带 \n），
+        // 不清洗就会被对端切成好几帧、每帧都解析失败——所以在这里统一压成单行。
+        // JSON 字符串内部不能出现裸换行（必须是 \n 转义），所以替换不影响语义。
+        String payload = json.replace('\r', ' ').replace('\n', ' ');
         // 写失败（缓冲区满、连接已断）在这里就能看到，不用等超时
-        target.writeAndFlush(json).sync();
+        target.writeAndFlush(payload).sync();
         return reply.get(REPLY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
     }
 
@@ -101,13 +105,12 @@ public class NettyClientConnection implements CommandLineRunner {
         if (current != null && current.isActive()) {
             return current;
         }
-        synchronized (this) {
-            if (channel == null || !channel.isActive()) {
-                channel = connect();
-                log.info("已连接服务端 {}", channel.remoteAddress());
-            }
-            return channel;
-        }
+        // 这里不用再 synchronized：唯一的调用方 sendPersistent 本身是 synchronized，
+        // 进到这里时已经持有 this。原来那层双检锁的第二重判断在单线程下永远为真
+        // （进锁后没人能把 channel 换掉），是纯粹的不可达分支。
+        channel = connect();
+        log.info("已连接服务端 {}", channel.remoteAddress());
+        return channel;
     }
 
     private Channel connect() throws InterruptedException {
