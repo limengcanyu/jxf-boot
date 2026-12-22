@@ -143,6 +143,25 @@ class I18nEndpointsIT {
     }
 
     @Test
+    @DisplayName("每条响应都带 Vary: Accept-Language 与 Content-Language（含 404）")
+    void responseDeclaresLanguageVariants() {
+        // 同一个 URL 会返回不同语言，但中间层（浏览器缓存、nginx proxy_cache、CDN）只按 URL 做键。
+        // 没有这两个头时，第一个中文客户端的响应会被缓存下来发给英文客户端——本地 curl 永远复现不出来
+        ResponseEntity<String> zh = get("/enum-desc", "zh-CN");
+        assertThat(zh.getHeaders().getFirst(HttpHeaders.VARY)).contains("Accept-Language");
+        assertThat(zh.getHeaders().getFirst(HttpHeaders.CONTENT_LANGUAGE)).isEqualTo("zh-CN");
+
+        ResponseEntity<String> en = get("/enum-desc", "en");
+        assertThat(en.getHeaders().getFirst(HttpHeaders.CONTENT_LANGUAGE)).isEqualTo("en");
+
+        // 404 走的是 @ExceptionHandler，拦截器的 postHandle 根本不执行，所以必须是 Filter 干的活
+        ResponseEntity<String> notFound = get("/no-such-path", "zh-CN");
+        assertThat(notFound.getStatusCode().value()).isEqualTo(404);
+        assertThat(notFound.getHeaders().getFirst(HttpHeaders.VARY)).contains("Accept-Language");
+        assertThat(notFound.getHeaders().getFirst(HttpHeaders.CONTENT_LANGUAGE)).isEqualTo("zh-CN");
+    }
+
+    @Test
     @DisplayName("@Async 线程里也能取到正确语言的文案")
     void asyncThreadKeepsLocale() {
         assertThat(body(get("/enum-desc-async?lang=zh-CN", null))).contains("异步线程返回：成功");

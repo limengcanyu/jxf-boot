@@ -446,11 +446,16 @@
   一个 prd），断言接口回显的字段跟着变。不用 `@SpringBootTest` + `@ActiveProfiles` 是因为
   一个类只能配一个 profile。镜像与 K8s 清单不在 IT 里测——它们依赖 Docker daemon 和 registry，
   CI 上不一定有。
-- `asura-i18n`：已整改完成（第四轮起 81 条单元 / 13 条集成），`MessageBundleTest`(5) + `LangParameterLocaleResolverTest`(17) 单元，
-  `I18nEndpointsIT`(13) 集成。可作**资源文件本身也要测**与**语言解析规则**的参考样例：
+- `asura-i18n`：已整改完成（第四轮起 85 条单元 / 14 条集成），`MessageBundleTest`(5) + `LangParameterLocaleResolverTest`(17)
+  + `I18nResponseHeaderFilterTest`(4) 单元，`I18nEndpointsIT`(14) 集成。可作**资源文件本身也要测**、
+  **语言解析规则**与**响应头语义**的参考样例：
   properties 直接按 UTF-8 读出来断言 key 集合一致、不含问号——这三份文件坏掉的时候，
   接口照样返回 200，只是内容是 `??`，启动校验也是绿的；语言优先级用 `MockHttpServletRequest`
   覆盖参数/请求头/`q=0`/默认值，比起服务 curl 更准。
+  第五轮补的是**响应头**：同一个 URL 会按 `Accept-Language` 返回不同语言，但改前只有 `Content-Type`——
+  没有 `Vary: Accept-Language`、也没有 `Content-Language`，浏览器缓存 / `proxy_cache` / CDN 那一层
+  会把中文响应发给英文客户端。这类缺陷只能在「中间有缓存」时出现，直连复现不了，所以断言必须写进 IT：
+  200 和 404 两条出口都查这两个头（404 走 `@ExceptionHandler`，`postHandle` 不执行，只有 Filter 能覆盖）。
 - `asura-netty`：已整改完成，61 条纯单元（行覆盖 191/193 = 98.97%、分支 44/44 = 100%，仅 `main` 未测）
   + 7 条集成（`NettyRoundTripIT` 19023 走应用内客户端、`NettyFramingIT` 19025 用裸 `Socket` 造粘包/拆包），
   可作为**用 `EmbeddedChannel` 测 Netty pipeline**、**用裸 `Socket` 测 TCP 帧边界** 与

@@ -6486,6 +6486,38 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.148 asura-i18n：同一个 URL 会返回两种语言，但没告诉任何缓存这件事
+
+前几轮把这个模块的国际化逻辑修得比较扎实：中文资源从乱码修回来了、`Accept-Language` 按 q 权重选语言、`?lang=` 畸形入参不再 500、状态码从枚举上收。所以这轮换了个方向：不看"选语言选得对不对"，看**选完语言之后，这个事实有没有告诉外面的人**。
+
+真端口打同一路径，两种语言，响应头一模一样：
+
+```
+$ curl -si -H 'Accept-Language: en'    /enum-desc
+HTTP/1.1 200
+Content-Type: application/json
+{"code":200,"data":"状态：Success | 类型：Payment"}
+
+$ curl -si -H 'Accept-Language: zh-CN' /enum-desc
+HTTP/1.1 200
+Content-Type: application/json
+{"code":200,"data":"状态：成功 | 类型：支付"}
+```
+
+body 变了，`Content-Type` 没变，但**没有 `Vary`、也没有 `Content-Language`**。按 HTTP 语义，这意味着"这个响应跟请求头无关"，于是：浏览器磁盘缓存、nginx 的 `proxy_cache`、CDN，全都只按 URL 做缓存键。第一个中文客户端把响应缓存下来，之后英文客户端拿到的就是中文错误提示。
+
+这个缺陷的麻烦之处在于**只在"中间有缓存"的环境里出现**。本地直连开发、单元测试、集成测试全都绿——因为它们不缓存。上线接 CDN 那天才开始有人报"英文用户看到中文"。
+
+顺带说清楚为什么必须是 Filter，不能是拦截器：`HandlerInterceptor#postHandle` 在 `@ExceptionHandler` 处理 404/500 时**根本不执行**，而错误响应恰恰是最需要标语言的那种（404 的文案本身就走国际化，实测中英文两版）；`afterCompletion` 又太晚，`Content-Length` 已经写好，头改不动。Filter 在 `chain.doFilter` 之前设，200、404、405、静态资源全覆盖。
+
+**改法**
+
+- 新增 `config/I18nResponseHeaderFilter`（`OncePerRequestFilter`，`HIGHEST_PRECEDENCE`）：设 `Vary: Accept-Language` 与 `Content-Language: zh-CN` / `en`。
+- `Vary` 用**追加**而不是覆盖：已有 `Accept-Encoding` 时不能丢；已有 `accept-language`（大小写不同）时不重复追加，否则头会越来越长。
+- `Content-Language` 用 `locale.toLanguageTag()`；解析复用 `LocaleResolver`，多解析一次换来不用在 request attribute 上做隐形契约——resolver 是无状态纯函数，两次结果必然相同。
+
+**结果**：单元 81 → 85（新增 `I18nResponseHeaderFilterTest` 4 条，把"无 Vary / 有别的 Vary / 已有 Accept-Language / 空白 Vary"四条路径钉住），行 248/248、分支 70/70、方法 88/88、类 17/17 全 100%，集成 14 条全绿（新增一条同时断言 200 与 404 的两个头）。真机复验：`en` 回 `Content-Language: en`，`zh-CN` 回 `zh-CN`，`/nope?lang=zh-CN` 的 404 也带齐两个头。
+
 ### 4.6.147 asura-disruptor：环有多少槽，单条能多大就得一起管
 
 上一轮（第三轮）修过这个模块的内存问题：事件对象在环里复用，`payload` 引用没人放手，1024 个槽会一直持有各自最后一条消息。当时的修法是在 `onEvent` 的 `finally` 里 `setPayload(null)`，实测 GC 后从 206MB 降到 5MB。
