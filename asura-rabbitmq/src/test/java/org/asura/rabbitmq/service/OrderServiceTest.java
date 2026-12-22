@@ -48,13 +48,20 @@ class OrderServiceTest {
     }
 
     @Test
-    @DisplayName("发布失败时异常向上抛（订单已落库，调用方据此决定重试或补偿），不被吞掉")
-    void createPropagatesPublishFailure() {
+    @DisplayName("发布失败：异常上抛，且订单从内存撤回——接口 503 又不给 id，留下没人推进的孤儿单比丢掉更糟")
+    void createRollsBackWhenPublishFails() {
         when(publisher.publish(any(), any(), any()))
                 .thenThrow(new org.asura.rabbitmq.exception.MessagePublishException("broker 拒绝接收消息"));
 
         assertThatThrownBy(() -> service.create("机械键盘", 1, BigDecimal.ONE))
                 .isInstanceOf(org.asura.rabbitmq.exception.MessagePublishException.class);
+
+        ArgumentCaptor<Object> payload = ArgumentCaptor.forClass(Object.class);
+        verify(publisher).publish(any(), any(), payload.capture());
+        String orphanId = ((org.asura.rabbitmq.domain.OrderMessage) payload.getValue()).orderId();
+        assertThatThrownBy(() -> service.require(orphanId))
+                .as("发送失败的订单不能留在内存里")
+                .isInstanceOf(OrderNotFoundException.class);
     }
 
     @Test
@@ -66,19 +73,19 @@ class OrderServiceTest {
     }
 
     @Test
-    @DisplayName("库存结果推进状态；订单不存在时安静跳过（消息早到/订单已清理都可能）")
+    @DisplayName("库存结果推进状态；订单不存在时返回 false（消息早到/订单已清理都可能）")
     void stockResultUpdatesStatusWhenPresent() {
         Order order = createOrder();
 
-        service.markStockConfirmed(order.id());
+        assertThat(service.markStockConfirmed(order.id())).isTrue();
         assertThat(service.require(order.id()).status()).isEqualTo(OrderStatus.STOCK_CONFIRMED);
 
-        service.markStockFailed(order.id());
+        assertThat(service.markStockFailed(order.id())).isTrue();
         assertThat(service.require(order.id()).status()).isEqualTo(OrderStatus.STOCK_FAILED);
 
-        // 不存在的订单不抛异常
-        service.markStockConfirmed("ghost");
-        service.markStockFailed("ghost");
+        // 不存在的订单不抛异常，但要返回 false：调用方据此打 WARN，而不是照常"已确认"
+        assertThat(service.markStockConfirmed("ghost")).isFalse();
+        assertThat(service.markStockFailed("ghost")).isFalse();
 
         verify(publisher, times(1)).publish(any(), any(), any());
     }

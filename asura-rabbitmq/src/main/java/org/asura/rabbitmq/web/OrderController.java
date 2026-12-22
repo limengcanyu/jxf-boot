@@ -4,6 +4,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.asura.rabbitmq.config.RabbitTopology;
 import org.asura.rabbitmq.domain.Order;
+import org.asura.rabbitmq.exception.BlankNoticeException;
 import org.asura.rabbitmq.service.OrderService;
 import org.asura.rabbitmq.service.ReliablePublisher;
 import org.asura.rabbitmq.web.dto.CreateOrderRequest;
@@ -40,10 +41,19 @@ public class OrderController {
         return orderService.require(id);
     }
 
-    /** 广播通知：fanout 交换机会把消息投给邮件与推送两个队列。 */
+    /**
+     * 广播通知：fanout 交换机会把消息投给邮件与推送两个队列。
+     *
+     * <p>{@code message} 为空白直接 400：空串也能被 fanout 正常投递，消费端收到空通知，
+     * 而调用方从 202 里看不出自己发了个寂寞。</p>
+     */
     @PostMapping("/notices")
     @ResponseStatus(HttpStatus.ACCEPTED)
     public NoticeResult broadcast(@RequestParam String message) {
+        // @RequestParam 默认 required=true，缺参在进方法前就是 400，这里只需对付"传了但是空白"
+        if (message.isBlank()) {
+            throw new BlankNoticeException();
+        }
         String messageId = publisher.publish(RabbitTopology.NOTICE_EXCHANGE, "", message);
         return new NoticeResult(messageId);
     }

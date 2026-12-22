@@ -93,6 +93,29 @@ messageId，等 `CorrelationData#getFuture()`，`!isAck()` 抛 `MessagePublishEx
 404 改 URL、405 改方法（detail 里点名 `PUT` 与支持列表）、415 改 Content-Type、503 稍后重试、500 才是服务故障。
 `@Order(HIGHEST_PRECEDENCE)` 一并加上，否则会和 Boot 自带的 problemdetails 处理器抢位置，同一个 400 有时是自己的形状、有时是 Boot 默认的。
 
+**`publish-timeout` 配成 0 或负数，看起来像 broker 挂了。** 实测 `--asura.rabbit.publish-timeout=0s`
+时 broker 完全健康（`rabbitmq-diagnostics ping` 正常），下单与广播却全部 503「等待 broker 确认超时」——
+`CorrelationData#getFuture().get(0, MILLISECONDS)` 在消息真正发出前就抛 `TimeoutException`，被包成
+`MessagePublishException`。这句提示会把排查引向网络、连接池和 broker 性能，实际只是一个配置项写错了。
+现在 `AsuraRabbitProperties` 的紧凑构造器要求它必须大于 0，配错时启动直接
+`APPLICATION FAILED TO START`，并把当前值与后果（「所有发送接口表现为 503」）写进原因里。
+
+**发布失败必须把落库那一步退回去。** 原来先 `orders.put(...)` 再 publish：broker 拒绝或不可用时接口
+503，可订单已经躺在内存里——客户端拿不到 id，这张单永远不会被推进，重试还会再落一张新单（重复下单）。
+现在 `catch` 里先 `orders.remove(id)` 再抛：接口说失败，业务就是没发生。真实项目这一步应换成本地消息表
+（Outbox）：同一个本地事务写业务行 + 待发送行，后台任务重发；靠内存回滚只适用于这种单实例示例。
+
+**空广播也是「成功」。** `POST /api/notices?message=` 与 `message=%20%20` 原来都返回 202：空串被 fanout
+正常投进邮件与推送两个队列，消费端日志里一行「邮件通知: 」，而调用方从 202 看不出自己发了个寂寞。
+现在空白直接 400「请求参数不合法 / message: 广播内容不能为空」。注意别用 `@NotBlank` 打在
+`@RequestParam` 上——那会抛 `HandlerMethodValidationException`，本模块没有对应出口；缺参本身由
+`MissingServletRequestParameterException` 兜成 400，方法里只管「传了但是空白」。
+
+**监听器把「没命中订单」当「已确认」。** `markStockConfirmed` 用的是 `computeIfPresent`，订单不在了
+（实例重启丢了内存、消息比落库先到）时静默返回，监听器仍照打「订单库存已确认」——日志与真实状态相反，
+排障时会被这条日志带着走。现在两个 `mark*` 返回 `boolean`，`false` 时监听器打
+「库存结果没有对应订单，状态未推进」并附 messageId。
+
 **消息里有对象就必须关掉 JDK 序列化。** 默认 `SimpleMessageConverter` 走 JDK 序列化：要求实体
 `implements Serializable`、体积大、跨语言不可读。本模块统一 JSON。
 
@@ -103,19 +126,19 @@ mvn -pl asura-rabbitmq -am test                    # 单元测试，不需要 Do
 mvn -pl asura-rabbitmq -am verify -Pintegration    # 集成测试，Testcontainers 起 rabbitmq:4-management
 ```
 
-**76 条单元测试**（行覆盖 189/189 = 100%，分支 36/36 = 100%，方法 82/82 = 100%）+ **7 条集成测试**，
+**82 条单元测试**（行覆盖 207/207 = 100%，分支 48/48 = 100%，方法 85/85 = 100%）+ **7 条集成测试**，
 集成测试统一继承 `AbstractRabbitIntegrationTest`（Testcontainers 起 `rabbitmq:4-management`）：
 
 | 测试类 | 条数 | 钉住什么 |
 | --- | --- | --- |
 | `RabbitTopologyConfigTest` | 8 | 队列 durable 且不自动删除、DLX 参数、交换机 durable |
 | `ReliablePublisherTest` | 7 | messageId 唯一、PERSISTENT、ack 前不算成功、四种 await 失败路径 |
-| `ApiExceptionHandlerTest` | 11 | 业务与框架异常到 HTTP 状态码的映射（含 404 路径、415、405 中文 detail） |
-| `OrderControllerWebTest` | 10 | MockMvc 下的下单与查询契约，含漏前缀 404 / text-plain 415 / PUT 405 的响应体 |
+| `ApiExceptionHandlerTest` | 11 | 业务与框架异常到 HTTP 状态码的映射（含 404 路径、415、405 中文 detail、空白广播 400） |
+| `OrderControllerWebTest` | 11 | MockMvc 下的下单与查询契约，含漏前缀 404 / text-plain 415 / PUT 405 的响应体 / 空白广播 400 |
 | `IdempotencyStoreTest` | 6 | 见下 |
 | `OrderServiceTest` | 5 | 订单状态机推进 |
-| `OrderCreatedListenerTest` / `StockResultListenerTest` | 4 / 4 | 消费端幂等与重试边界 |
-| 其余（属性绑定、转换器、控制器、领域模型、业务异常、通知监听、启动类） | 22 | 各自契约 |
+| `OrderCreatedListenerTest` / `StockResultListenerTest` | 4 / 5 | 消费端幂等与重试边界；库存结果没命中订单时不许当成功 |
+| 其余（属性绑定、转换器、控制器、领域模型、业务异常、通知监听、启动类） | 25 | 各自契约；属性绑定含 0/负数被拒、500ms 仍合法 |
 
 - `OrderFlowIT`（2）：下单 → 两跳 → `STOCK_CONFIRMED`；消费端直接拿到对象（JSON 生效）
 - `PublishFailureIT`（2）：路由不到抛 `MessageNotRoutableException`、交换机不存在抛 `MessagePublishException`
@@ -138,4 +161,6 @@ mvn -pl asura-rabbitmq -am verify -Pintegration    # 集成测试，Testcontaine
 - **幂等存储换成共享存储**：内存版只在单实例下有效，多实例/重启就失效，生产用 Redis `SET NX EX`
   （见 `asura-redis`）或数据库唯一约束。
 - **大消息别进队列**：超过几十 KB 就存对象存储，消息里只放引用，broker 内存和网络都会被拖垮。
+- **发送侧要 Outbox，不是内存回滚**：本模块 publish 失败就撤回内存订单，保证接口说失败业务就没发生；
+  生产换成「业务行 + 待发送行同事务落库 + 后台重发」，否则进程在落库后、发送前挂掉，消息仍然丢。
 - **延迟/定时消息用插件或业务表**，不要靠 `x-message-ttl` + 死信倒腾，排查成本极高。

@@ -2,6 +2,7 @@ package org.asura.rabbitmq.web;
 
 import java.util.List;
 
+import org.asura.rabbitmq.exception.BlankNoticeException;
 import org.asura.rabbitmq.exception.MessageNotRoutableException;
 import org.asura.rabbitmq.exception.MessagePublishException;
 import org.asura.rabbitmq.exception.OrderNotFoundException;
@@ -172,4 +173,14 @@ class ApiExceptionHandlerTest {
             this.itemName = itemName;
         }
     }
+    @Test
+    @DisplayName("空白广播 → 400，不是 202")
+    void blankNoticeIsBadRequest() {
+        ProblemDetail problem = handler.handleBlankNotice(new BlankNoticeException());
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getTitle()).isEqualTo("请求参数不合法");
+        assertThat(problem.getDetail()).isEqualTo("message: 广播内容不能为空");
+    }
+
 }

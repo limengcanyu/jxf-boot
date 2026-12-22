@@ -6486,6 +6486,95 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.157 asura-rabbitmq：`publish-timeout=0` 让 broker 看起来挂了，503 之后订单还赖在内存里
+
+这个模块第三轮起覆盖率就是满格（189/189 行、36/36 分支），异常出口、幂等、DLQ 都补过一遍。
+这轮换一个角度：**把配置改坏、把 broker 停掉，看它怎么报错、报错之后留下了什么**。
+四处问题都不在分支覆盖里，因为分支都走到了，只是走到之后做的事不对。
+
+**问题一：`publish-timeout=0s` —— broker 健康，所有发送接口 503**
+
+真机 8095 指向健康的 `rabbitmq:4-management`（`rabbitmq-diagnostics ping` 通），带
+`--asura.rabbit.publish-timeout=0s` 启动后：
+
+```
+POST /api/orders    → 503 {"detail":"等待 broker 确认超时: exchange=asura.order.exchange, ..."}
+POST /api/notices   → 503 {"detail":"等待 broker 确认超时: exchange=asura.notice.exchange, ..."}
+```
+
+`CorrelationData#getFuture().get(0, TimeUnit.MILLISECONDS)` 在消息真正发出前就抛 `TimeoutException`。
+错误文案把排查方向固定成「broker 慢 / 网络不通 / 连接池耗尽」，实际只是一个数字写成了 0；
+`-1s` 同理。`AsuraRabbitProperties` 是 `@ConfigurationProperties` record，之前对 `Duration` 只有默认值没有下界。
+
+改法：紧凑构造器要求 `publishTimeout > 0`（下界 1ms，`500ms` 这类合法短超时照常放行），
+配错时 Spring 绑定直接失败：
+
+```
+APPLICATION FAILED TO START
+Failed to bind properties under 'asura.rabbit' to ...AsuraRabbitProperties:
+    Reason: java.lang.IllegalArgumentException: asura.rabbit.publish-timeout 必须大于 0，当前: PT0S；
+            配成 0 或负数时每条消息都会在等待确认前立即超时，所有发送接口表现为 503
+```
+
+启动期失败比运行期 503 好：错配置活不过第一次部署，而不是等线上流量来暴露。
+
+**问题二：发布失败后订单留在内存里，成为没人推进的孤儿单**
+
+`OrderService.create` 的顺序是「`orders.put` → `publish`」。broker 不可用时（实测 `docker stop` 探针）
+接口返回 503，响应体只有错误信息、没有订单号，可订单已经躺在 map 里：状态永远 `CREATED`，
+没有任何代码会再推进它，而客户端按 503 重试时会 `UUID.randomUUID()` 再落一张新单——同一笔业务两张单。
+原单测的 DisplayName 甚至写的是「订单已落库，调用方据此决定重试或补偿」，但调用方手里根本没有 id，
+没有「据此」可做。
+
+改法：`publish` 抛异常时先 `orders.remove(id)` 再抛。语义变得干净——**接口说失败，业务就是没发生**，
+客户端重试是安全的。实测停掉 broker 后下单：
+
+```
+POST /api/orders → 503 消息发送异常
+日志：WARN ... 订单发送失败，已回滚: id=f5d22d61-..., reason=消息发送异常 ...
+```
+
+生产环境这条不能照抄：真实项目要用 Outbox（业务行与待发送行同事务落库，后台任务重发），
+内存回滚只能保证「同一个进程内不留下垃圾」。这一点写进 README 的「上生产前请自查」。
+
+**问题三：空广播也返回 202**
+
+```
+POST /api/notices?message=        → 202 {"messageId":"fa5b77c7-..."}
+POST /api/notices?message=%20%20  → 202 {"messageId":"963d25c2-..."}
+```
+
+fanout 交换机不看路由键，空串照样投进邮件与推送两个队列，消费端日志里就是一行「邮件通知: 」。
+202 让调用方以为自己发出了一条通知。改法：controller 里 `message.isBlank()` → `BlankNoticeException`
+→ handler 400「请求参数不合法 / message: 广播内容不能为空」。
+
+这里刻意**不**在 `@RequestParam` 上加 `@NotBlank`：那会抛 `HandlerMethodValidationException`，
+本模块没有对应出口，反倒又变 500；而缺参本身已经由 `MissingServletRequestParameterException` 兜成 400，
+方法体只需要对付「传了但是空白」这一种。
+
+**问题四：监听器把「没命中订单」当「已确认」**
+
+`markStockConfirmed` 用 `computeIfPresent`，订单不在了（实例重启丢了内存、消息比落库先到）时静默返回，
+`StockResultListener` 下一行照样 `log.info("订单库存已确认")`。日志与真实状态相反，
+排障时会被这条日志带到「库存明明确认过了」的结论上。改法：两个 `mark*` 返回 `boolean`，
+`false` 时监听器 WARN「库存结果没有对应订单，状态未推进」并带 messageId；
+幂等键仍然要记（消息确实处理过了，不能因为订单不在就无限重投）。
+
+**测试**
+- 单测 76 → 82：`AsuraRabbitPropertiesTest` 加「0/负数/null 三路被拒」「500ms 仍合法」；
+  `OrderServiceTest.createRollsBackWhenPublishFails` 用 `ArgumentCaptor` 从 publish 的 payload 里
+  取 orderId，再断言 `require(orderId)` 404（拿不到 id 时这条断言写不出来，这也是它之前没被发现的原因）；
+  `OrderControllerTest` / `OrderControllerWebTest` / `ApiExceptionHandlerTest` 各加空白广播一条；
+  `StockResultListenerTest` 加「订单不在也记幂等键」。
+- 覆盖：行 207/207、分支 48/48、方法 85/85。
+  两处新增分支最初漏覆盖，处理方式不同：`message == null` 是**不可达分支**（`@RequestParam` required=true），
+  直接删掉，只留 `isBlank()`；`publishTimeout == null` 可达（直接 `new` 构造），补一条断言而不是删防御。
+- IT 保持 7 条全绿（`OrderFlowIT` / `PublishFailureIT` / `DeadLetterIT` / `FanoutIT`，真 `rabbitmq:4-management`）。
+
+**留给其他模块的检查项**：凡是 `@ConfigurationProperties` 里带 `Duration` / 超时 / 线程数 / 池大小的，
+都要问一句「配成 0 或负数会怎样」——大多数情况是「服务看起来正常但每条请求都失败」，
+或者「线程池拒绝任务」。这类值应当 fail-fast 在绑定阶段校验，而不是靠运行期日志。
+
 ### 4.6.156 asura-mybatis-plus-druid-multi-datasource：重启一次清一次库，四种超界入参都是 500
 
 这个模块第三轮起就是覆盖率满格（454/454 行、96/96 分支），断言有 115 条。这轮不看覆盖率，只看一件事：

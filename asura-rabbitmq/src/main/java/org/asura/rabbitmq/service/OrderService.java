@@ -30,8 +30,17 @@ public class OrderService {
         Order order = new Order(UUID.randomUUID().toString(), itemName, quantity, amount, OrderStatus.CREATED);
         orders.put(order.id(), order);
 
-        publisher.publish(RabbitTopology.ORDER_EXCHANGE, RabbitTopology.ORDER_ROUTING_KEY,
-                new OrderMessage(order.id(), itemName, quantity, amount));
+        try {
+            publisher.publish(RabbitTopology.ORDER_EXCHANGE, RabbitTopology.ORDER_ROUTING_KEY,
+                    new OrderMessage(order.id(), itemName, quantity, amount));
+        } catch (RuntimeException e) {
+            // 发不出去就等于业务没有真正推进：接口返回 503 又没把 id 交给调用方，
+            // 留在内存里的这张单永远停在 CREATED、没人会去推进，重试还会再落一张新单。
+            // 生产环境用本地消息表（Outbox）+ 补偿任务重发，这里内存实现直接撤回。
+            orders.remove(order.id());
+            log.warn("订单发送失败，已回滚: id={}, reason={}", order.id(), e.getMessage());
+            throw e;
+        }
         log.info("订单已创建: id={}, item={}, quantity={}", order.id(), itemName, quantity);
         return order;
     }
@@ -44,14 +53,31 @@ public class OrderService {
         return order;
     }
 
-    public void markStockConfirmed(String orderId) {
-        orders.computeIfPresent(orderId, (id, order) -> order.withStatus(OrderStatus.STOCK_CONFIRMED));
+    /**
+     * 推进到"库存已确认"。
+     *
+     * @return 是否真的改到了订单；{@code false} 表示订单不在了（消息早于落库 / 实例重启丢了内存），
+     *         调用方要打 WARN 而不是照常打"已确认"
+     */
+    public boolean markStockConfirmed(String orderId) {
+        if (orders.computeIfPresent(orderId, (id, order) -> order.withStatus(OrderStatus.STOCK_CONFIRMED)) == null) {
+            return false;
+        }
         log.info("订单库存已确认: id={}", orderId);
+        return true;
     }
 
-    public void markStockFailed(String orderId) {
-        orders.computeIfPresent(orderId, (id, order) -> order.withStatus(OrderStatus.STOCK_FAILED));
+    /**
+     * 推进到"库存处理失败"。
+     *
+     * @return 是否真的改到了订单，语义同 {@link #markStockConfirmed(String)}
+     */
+    public boolean markStockFailed(String orderId) {
+        if (orders.computeIfPresent(orderId, (id, order) -> order.withStatus(OrderStatus.STOCK_FAILED)) == null) {
+            return false;
+        }
         log.warn("订单库存处理失败: id={}", orderId);
+        return true;
     }
 
     /** 仅测试与演示用：清空内存数据。 */
