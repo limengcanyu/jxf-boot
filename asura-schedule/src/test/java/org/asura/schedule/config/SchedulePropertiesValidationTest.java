@@ -64,6 +64,24 @@ class SchedulePropertiesValidationTest {
     }
 
     @Test
+    @DisplayName("zone 缺省是 Asia/Shanghai；显式给非法时区在启动时就被拒绝")
+    void zoneDefaultsAndRejectsInvalid() {
+        assertThat(new ScheduleProperties.Settlement(
+                "settlementJob", "0/2 * * * * ?", 5, 3, Duration.ZERO, true, null).zone())
+                .as("没配 zone（YAML 漏键就是 null）时走业务默认时区，不是 JVM 默认时区")
+                .isEqualTo(ScheduleProperties.DEFAULT_ZONE);
+        assertThat(new ScheduleProperties.Settlement(
+                "settlementJob", "0/2 * * * * ?", 5, 3, Duration.ZERO, true, " ").zone())
+                .as("YAML 里漏了键或写了空白，都按默认时区处理，而不是让 Quartz 拿到 GMT")
+                .isEqualTo(ScheduleProperties.DEFAULT_ZONE);
+
+        assertThatThrownBy(() -> new ScheduleProperties.Settlement(
+                "settlementJob", "0/2 * * * * ?", 5, 3, Duration.ZERO, true, "Asia/Shang_hai"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("zone");
+    }
+
+    @Test
     @DisplayName("缺 settlement 时给默认值，默认值本身必须过校验")
     void defaultsAreValid() {
         ScheduleProperties properties = new ScheduleProperties(null);
@@ -72,10 +90,12 @@ class SchedulePropertiesValidationTest {
         assertThat(properties.settlement().batchSize()).isEqualTo(5);
         assertThat(properties.settlement().maxRetry()).isEqualTo(3);
         assertThat(properties.settlement().autoRegister()).isTrue();
+        assertThat(properties.settlement().zone()).isEqualTo(ScheduleProperties.DEFAULT_ZONE);
     }
 
     private static ScheduleProperties.Settlement settlement(String jobName, String cron, int batchSize,
                                                            int maxRetry, Duration perRecordMillis) {
-        return new ScheduleProperties.Settlement(jobName, cron, batchSize, maxRetry, perRecordMillis, true);
+        return new ScheduleProperties.Settlement(jobName, cron, batchSize, maxRetry, perRecordMillis, true,
+                ScheduleProperties.DEFAULT_ZONE);
     }
 }

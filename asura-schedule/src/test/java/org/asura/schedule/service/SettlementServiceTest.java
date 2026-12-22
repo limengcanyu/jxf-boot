@@ -39,7 +39,8 @@ class SettlementServiceTest {
         repository = new InMemorySettlementRepository();
         // per-record-millis 设 0：单测不该等真实时间
         service = new SettlementService(repository, new ScheduleProperties(
-                new ScheduleProperties.Settlement("settlementJob", "0/2 * * * * ?", 5, 3, Duration.ZERO, false)));
+                new ScheduleProperties.Settlement("settlementJob", "0/2 * * * * ?", 5, 3, Duration.ZERO, false,
+                        ScheduleProperties.DEFAULT_ZONE)));
     }
 
     @Test
@@ -78,7 +79,8 @@ class SettlementServiceTest {
     @DisplayName("batch-size 限制单轮条数，积压留到下一轮")
     void batchSizeCapsOneRound() {
         service = new SettlementService(repository, new ScheduleProperties(
-                new ScheduleProperties.Settlement("settlementJob", "0/2 * * * * ?", 2, 3, Duration.ZERO, false)));
+                new ScheduleProperties.Settlement("settlementJob", "0/2 * * * * ?", 2, 3, Duration.ZERO, false,
+                        ScheduleProperties.DEFAULT_ZONE)));
 
         assertThat(service.processBatch().picked()).isEqualTo(2);
         assertThat(repository.countByStatuses(java.util.Set.of(SettlementStatus.PENDING))).isEqualTo(4);
@@ -102,7 +104,8 @@ class SettlementServiceTest {
     @DisplayName("线程被中断：转成 IllegalStateException 且保留中断标志，不吞掉")
     void interruptedRunKeepsInterruptFlag() {
         SettlementService slow = new SettlementService(repository, new ScheduleProperties(
-                new ScheduleProperties.Settlement("settlementJob", "0/2 * * * * ?", 5, 3, Duration.ofSeconds(30), false)));
+                new ScheduleProperties.Settlement("settlementJob", "0/2 * * * * ?", 5, 3, Duration.ofSeconds(30), false,
+                        ScheduleProperties.DEFAULT_ZONE)));
         Thread.currentThread().interrupt();
         try {
             assertThatThrownBy(slow::processBatch)
@@ -193,6 +196,7 @@ class SettlementServiceTest {
 
     private static ScheduleProperties properties(int maxRetry) {
         return new ScheduleProperties(new ScheduleProperties.Settlement(
-                "settlementJob", "0/2 * * * * ?", 5, maxRetry, Duration.ZERO, false));
+                "settlementJob", "0/2 * * * * ?", 5, maxRetry, Duration.ZERO, false,
+                ScheduleProperties.DEFAULT_ZONE));
     }
 }

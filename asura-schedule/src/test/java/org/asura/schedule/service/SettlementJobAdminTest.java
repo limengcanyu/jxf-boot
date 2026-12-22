@@ -272,9 +272,32 @@ class SettlementJobAdminTest {
                 .hasMessageContaining("查询任务状态失败");
     }
 
+
+    @Test
+    @DisplayName("触发器按配置的时区解释 cron，不跟 JVM 默认时区走")
+    void triggerCarriesConfiguredZone() throws SchedulerException {
+        // JVM 默认时区是 Asia/Shanghai 时，配成 UTC 才能区分"读配置"和"读默认值"
+        SettlementJobAdmin utcAdmin = new SettlementJobAdmin(scheduler, properties(true, "UTC"), recorder);
+        when(scheduler.checkExists(any(JobKey.class))).thenReturn(false);
+        when(scheduler.checkExists(any(TriggerKey.class))).thenReturn(false);
+
+        utcAdmin.ensureRegistered();
+
+        ArgumentCaptor<Trigger> captor = ArgumentCaptor.forClass(Trigger.class);
+        verify(scheduler).scheduleJob(captor.capture());
+        assertThat(captor.getValue()).isInstanceOf(CronTrigger.class);
+        CronTrigger trigger = (CronTrigger) captor.getValue();
+        assertThat(trigger.getTimeZone().getID()).isEqualTo("UTC");
+        assertThat(trigger.getCronExpression()).isEqualTo("0/2 * * * * ?");
+    }
+
     private static ScheduleProperties properties(boolean autoRegister) {
+        return properties(autoRegister, ScheduleProperties.DEFAULT_ZONE);
+    }
+
+    private static ScheduleProperties properties(boolean autoRegister, String zone) {
         return new ScheduleProperties(new ScheduleProperties.Settlement(
-                "settlementJob", "0/2 * * * * ?", 5, 3, Duration.ZERO, autoRegister));
+                "settlementJob", "0/2 * * * * ?", 5, 3, Duration.ZERO, autoRegister, zone));
     }
 
     @Test

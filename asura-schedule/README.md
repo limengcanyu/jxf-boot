@@ -13,7 +13,7 @@ Quartz 的示例：一个结算批处理任务，覆盖真实项目里最容易�
 org.asura.schedule
 ├── AsuraScheduleApplication        启动类
 ├── config/
-│   ├── ScheduleProperties          schedule.settlement.*（cron、批量、重试上限）
+│   ├── ScheduleProperties          schedule.settlement.*（cron、时区、批量、重试上限）
 │   └── QuartzJobConfig             ApplicationRunner 里幂等注册任务
 ├── domain/                         SettlementRecord（不可变 record）、SettlementStatus
 ├── persist/InMemorySettlementRepository  待结算数据（换库只换这个类）
@@ -187,20 +187,32 @@ detail 用 `请求未能完成：HTTP xxx` 而不是父类塞进来的 `ex.getMe
     记录停在 `PENDING` 永远不被取，实测跑 30 秒 15 轮全空转。现在两条路都堵了：`retryable`
     把上限夹到最小 1（0 = 只跑一次），`Settlement` 的 compact constructor 直接拒绝
     `batch-size < 1`、`max-retry < 0`、空 cron / job-name、负 `per-record-millis`，启动就失败。
+17. **cron 默认跟 JVM 时区走，换镜像就是 8 小时偏移**。`CronScheduleBuilder.cronSchedule(...)` 不传时区时
+    用的是 `TimeZone.getDefault()`：开发机是 `Asia/Shanghai`，`0 0 3 * * ?` 就是凌晨 3 点；
+    同一份配置跑在官方 `eclipse-temurin` 镜像里（默认 UTC）就变成北京时间上午 11 点。
+    这个过程不报错、`/job/status` 也看不出异常，只有对业务时间敏感的人才会发现。
+    实测：`-Duser.timezone=UTC` 起同一个 jar，触发器时区从 `Asia/Shanghai` 变成 `UTC`，
+    `nextFireTime` 也从 `03:00 CST` 变成 `03:00 UTC`。现在 cron 的时区从 `schedule.settlement.zone` 读，
+    缺省 `Asia/Shanghai`，非法时区启动就抛。
+18. **别给 `@ConfigurationProperties` 的 record 加第二个构造器**。这一轮加"方便测试"的 6 参重载后，
+    Boot 的 `BeanUtils.getResolvableConstructor` 解析不出唯一构造器，`Settlement` 绑定结果变成 `null`，
+    整个 `ScheduleProperties` 静默回落到 `new ScheduleProperties(null)` 的默认值——
+    表现是 YAML 里配的 `cron`、`auto-register` 全部不生效，`QuartzJobStoreIT` 和 `ScheduleApiIT` 一起红，
+    但启动日志里没有任何错误。record 保持单一构造器（`@ConstructorBinding` 时代留下的直觉在这里是错的）。
 
 ## 5. 测试
 
 ```bash
-# 单元：102 条，不启 Spring、不连库
+# 单元：104 条，不启 Spring、不连库
 mvn -B -pl asura-schedule -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：16 条（3 存储 + 3 执行行为 + 8 HTTP + 2 cron 自动触发/暂停语义）
+# 集成：18 条（3 存储 + 3 执行行为 + 8 HTTP + 2 cron 自动触发/暂停语义 + 2 cron 时区）
 # 真起 Spring、真连 Testcontainers 的 mysql:8.4、真建 QRTZ_* 表
 mvn -B -pl asura-schedule -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
 容器是一个 JVM 级单例（`testsupport/AbstractScheduleIT`），启动后建
-`it_schedule_store` / `it_schedule_api` / `it_schedule_job` / `it_schedule_trigger` 四个库，
+`it_schedule_store` / `it_schedule_api` / `it_schedule_job` / `it_schedule_trigger` / `it_schedule_tz` 五个库，
 每个 Spring 上下文一个——Quartz 建表脚本会 `DROP TABLE`，共库会让后启动的上下文把前一个的任务表删掉。
 **跑完必须销毁测试容器**（只清 Testcontainers 标签，别碰自己的库）：
 
@@ -208,7 +220,7 @@ mvn -B -pl asura-schedule -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fal
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-单元测试 102 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
+单元测试 104 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
 多实例同时注册的 `ObjectAlreadyExistsException`、cron 变更重排 / 未变不动 / 非 CronTrigger 不碰、
 `auto-register=false` 摘残留触发器、任务在但没挂触发器时 409）、
 `Job` 成功与失败两条路径、四个 DTO 转换、两个 Controller 的 HTTP 契约、`ScheduleProperties` 默认值与启动注册器、
@@ -220,8 +232,11 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 `batch-size` 生效、全部结算完后返回空批次、线程中断保留标志、reset 恢复种子、统计值非法拒绝、
 下游抛非业务异常时逐条记失败不打断整批、失败状态也落不了库时只跳过该条、单轮条数为负直接拒绝。
 `SettlementStatusTest`（5 条）钉住 `retryable` 的边界，含 `max-retry=0` 与负数（夹到 1 次）；
-`SchedulePropertiesValidationTest`（5 条）逐项验证启动校验：`batch-size` 0/负、`max-retry` 负数、
-空/`null` 的 job-name 与 cron、负 `per-record-millis` 都必须抛，默认值本身要能过校验。
+`SchedulePropertiesValidationTest`（6 条）逐项验证启动校验：`batch-size` 0/负、`max-retry` 负数、
+空/`null` 的 job-name 与 cron、负 `per-record-millis`、非法 `zone` 都必须抛，`zone` 缺省是
+`Asia/Shanghai`，默认值本身要能过校验。
+`SettlementJobAdminTest` 里另有一条钉住"触发器带的是配置里的时区"：配 `zone=UTC` 时
+`CronTrigger.getTimeZone()` 必须是 `UTC`——本机 JVM 是 `Asia/Shanghai`，读错了就会假绿。
 - `QuartzJobStoreIT`（3 条）：`QRTZ_JOB_DETAILS` 里有行（证明不是 RAMJobStore）、
   `auto-register=false` 时只建任务不挂触发器、`SettlementJob` 上确实有 `@DisallowConcurrentExecution`。
 - `ScheduleJobIT`（3 条）：`runOnce` 真的执行（线程名来自 `asura-schedule_Worker`）、
@@ -235,6 +250,11 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
   其它用手动触发的测试完全看不出来；另一条在**真 Quartz** 上暂停后断言 `nextFireTime` 为 `null`、
   `previousFireTime` 仍在，恢复后 `nextFireTime` 重新有值。单测只能钉"我给的是 null"，
   这条钉的是"框架在暂停态下确实会留陈旧时间"，哪天行为变了它先红。
+  恢复后不能直接断 `triggerState == NORMAL`：cron 每秒一轮、单轮 60ms，恢复瞬间常常还在
+  `BLOCKED`，得先 `Wait.until` 等它回到 `NORMAL` 再断 `nextFireTime`。
+- `CronTimeZoneIT`（2 条）：zone 配成 `UTC`（故意与开发机 JVM 的 `Asia/Shanghai` 不同），
+  断言触发器的时区是 `UTC`、`nextFireTime` 与 `CronExpression(UTC)` 算出来的时刻**完全相等**。
+  只断"等于 JVM 默认值"在 UTC 机器上会假绿，所以断言的是绝对时刻。
 
 异步等待一律 `Wait.until`，没有 `Thread.sleep` 赌时间；cron 设成凌晨 3 点（测试期不会自动触发），
 只有那条专门验证触发的测试才用 1 秒周期。
@@ -251,7 +271,11 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
    集群抢占都可能让同一周期跑两次。用业务唯一键或状态机兜底，别指望调度器。
 5. **时钟要同步**。集群里节点时间差超过 `misfireThreshold` 会互相抢触发。用 NTP，
    并且把 `misfireThreshold` 设得比正常抖动大。
-6. **`JobExecutionRecorder` 只是内存快照**，重启即清空。生产要把执行结果写表（任务名、开始/结束、耗时、结果）
+6. **时区写进配置，别依赖镜像默认值**。`schedule.settlement.zone` 明确写成业务时区（如 `Asia/Shanghai`），
+   不要指望容器里 `TZ` 设对了——多数官方镜像是 UTC，且 JDK 缓存了启动时的默认时区，
+   运行中改 `TZ` 也不生效。上线后核对一次：`/api/job/status` 的 `nextFireTime` 应该是本地时间，
+   而不是差 8 小时的时刻。
+7. **`JobExecutionRecorder` 只是内存快照**，重启即清空。生产要把执行结果写表（任务名、开始/结束、耗时、结果）
    并接指标告警；`processed=0` 连续多轮、`failed>0` 连续出现、`error` 持续非空，都是该告警的信号。
 7. **长任务要能中断**。`@DisallowConcurrentExecution` 保证不重入，但一个卡死的任务会永远占着 `BLOCKED`。
    给下游调用设超时，必要时用 `scheduler.interrupt(jobKey)` 打断（Job 里要响应 `InterruptedException`）。

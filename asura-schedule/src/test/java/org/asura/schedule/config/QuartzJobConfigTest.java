@@ -69,6 +69,7 @@ class QuartzJobConfigTest {
 
     private static ScheduleProperties properties(boolean autoRegister) {
         return new ScheduleProperties(new ScheduleProperties.Settlement(
-                "settlementJob", "0/2 * * * * ?", 5, 3, Duration.ZERO, autoRegister));
+                "settlementJob", "0/2 * * * * ?", 5, 3, Duration.ZERO, autoRegister,
+                ScheduleProperties.DEFAULT_ZONE));
     }
 }

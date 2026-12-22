@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.141 asura-schedule：cron 跟着 JVM 时区走，换到 UTC 镜像就整体偏 8 小时
+
+这个模块也是覆盖率满分（397/397、分支 129/129），坑位清单写到第 16 条，错误信封逐条覆写。
+所以这一轮不看覆盖率，改看"哪类缺陷只在换机器之后才暴露"。答案是时区。
+
+`newTrigger` 里是 `CronScheduleBuilder.cronSchedule(cron)`，没给 `inTimeZone`。Quartz 在这种情况下
+用 `TimeZone.getDefault()`，也就是 JVM 启动时定下的时区。开发机是 `Asia/Shanghai`，
+`cron: 0 0 3 * * ?` 就是凌晨 3 点；打成 jar 扔进官方 `eclipse-temurin` 镜像（默认 UTC），
+同一份配置变成北京时间**上午 11 点**——不报错、`/api/job/status` 也看不出异常，只有对业务时间敏感的人才会发现。
+
+实测（同一个 jar，只换 JVM 时区）：
+
+| JVM 时区 | `CronTrigger.getTimeZone()` | `nextFireTime` |
+|---|---|---|
+| `Asia/Shanghai`（开发机默认） | `Asia/Shanghai` | `Wed Dec 23 03:00:00 CST 2026` |
+| `UTC`（`-Duser.timezone=UTC`） | `UTC` | `Wed Dec 23 03:00:00 UTC 2026` |
+
+第二行就是生产容器里的样子：本地写着"凌晨 3 点"，实际是本地时间 11 点。
+
+**修法**：`schedule.settlement.zone` 显式配置（缺省 `Asia/Shanghai`，非法时区启动即抛），
+`newTrigger` 里 `.inTimeZone(TimeZone.getTimeZone(zone))`。测试不能只断"等于 JVM 默认值"——
+那在 UTC 机器上是假绿；所以 `CronTimeZoneIT` 把 zone 配成 `UTC`（与开发机刻意不同），
+再拿 `CronExpression(UTC).getNextValidTimeAfter(next - 60s)` 与 `trigger.getNextFireTime()`
+比**绝对时刻**，与 JVM 时区无关。
+
+**过程中自己踩到一个更隐蔽的坑**：为省事给 `Settlement` record 加了个 6 参便利构造器，
+结果 Spring Boot 的 `BeanUtils.getResolvableConstructor` 解析不出唯一构造器，
+`Settlement` 绑定结果变成 `null`，整个 `ScheduleProperties` 静默回落到
+`new ScheduleProperties(null)` 的默认值——`QuartzJobStoreIT`（auto-register=false 却挂了触发器）、
+`ScheduleApiIT`（cron 期望 `0 0 3 * * ?` 实际 `0/2`）、`ScheduleJobIT` 一起红，而**启动日志里没有任何错误**。
+删掉重载、所有调用点补上 `zone` 之后恢复。这条写进了 README 第 18 条：配置 record 只留规范构造器。
+
+**顺带修了一条 flaky**：`ScheduleTriggerIT.pausedJobReportsNoNextFireTime` 在 `resume()` 之后
+立刻断 `triggerState == NORMAL`，而 cron 每秒一轮、单轮 60ms，恢复瞬间经常还在 `BLOCKED`，
+这一轮全量跑时偶发红（单独跑两次都绿）。改成 `Wait.until` 等回 `NORMAL` 再断 `nextFireTime`。
+
+**改动**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `config/ScheduleProperties.java` | `Settlement` 加 `zone`（缺省 `Asia/Shanghai`、非法即抛）；类注释写明"不要给配置 record 加第二个构造器" | cron 的时区不能来自 JVM 默认值；便利构造器会让 Boot 绑定静默失败 |
+| `service/SettlementJobAdmin.java` | `newTrigger` 加 `.inTimeZone(TimeZone.getTimeZone(zone))` | 让触发器按业务时区解释 cron |
+| `resources/application.yml` | 加 `schedule.settlement.zone: Asia/Shanghai` 与注释 | 显式声明，不依赖镜像 `TZ` |
+| `SchedulePropertiesValidationTest` | 5 → 6 条：zone 缺省 / 空白回落默认、非法时区抛 | 配置校验要和其它参数一个标准 |
+| `SettlementJobAdminTest` | 25 → 26 条：配 zone=UTC 时 `CronTrigger.getTimeZone()` 必须是 UTC | 单测就能钉住"读的是配置"，不必起容器 |
+| `CronTimeZoneIT`（新增） | 2 条：触发器时区是 UTC、`nextFireTime` 与按 UTC 解析的 cron 完全相等 | 断绝对时刻，UTC 机器上也不假绿 |
+| `ScheduleTriggerIT` | `resume` 后用 `Wait.until` 等 `NORMAL` 再断 `nextFireTime` | 修偶发红（BLOCKED 是瞬时正常状态） |
+| `testsupport/AbstractScheduleIT` | 建库列表加 `it_schedule_tz` | 新 IT 独立库，避免 Quartz 建表 DROP 互踩 |
+| `asura-schedule/README.md` | 目录说明加时区；§4 新增第 17/18 条；§5 数字 102→104、16→18、四个库→五个；§6 新增时区自查项 | 文档口径与实现一致 |
+| `TESTING.md` | asura-schedule 两处条目改为 104/18，补时区与 flaky 两条经验 | 同上 |
+
+**结果**：单测 104/104 绿（原 102），覆盖率仍是 404/404 = 100%、分支 133/133、方法 109/109、类 26/26；
+集成 18/18 绿（真 `mysql:8.4`，`QuartzJobStoreIT` 28.4s / `ScheduleApiIT` 4.4s / `CronTimeZoneIT` 2.2s /
+`ScheduleTriggerIT` 2.2s / `ScheduleJobIT` 3.2s）。跑完执行
+`docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")`，复查为 0。
+
 ### 4.6.140 asura-caffeine：覆盖率和文档都说单飞了，可真正对外的那条路是击穿的
 
 这个模块是全仓少数几个覆盖率满分（203/203 = 100%、分支 40/40、方法 75/75）的，

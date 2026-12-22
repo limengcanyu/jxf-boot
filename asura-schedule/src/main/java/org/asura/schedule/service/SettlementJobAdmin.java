@@ -22,6 +22,7 @@ import org.springframework.stereotype.Service;
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
+import java.util.TimeZone;
 
 /**
  * 任务管理：注册、暂停、恢复、立即执行、删除、查状态。
@@ -151,11 +152,20 @@ public class SettlementJobAdmin {
         }
     }
 
+    /**
+     * 触发器必须显式带时区。
+     * <p>
+     * {@code CronScheduleBuilder.cronSchedule(...)} 不传时区时用的是 JVM 默认时区，
+     * 而容器镜像默认 UTC：同一份 {@code cron: 0 0 3 * * ?}，在开发机（+8）是凌晨 3 点，
+     * 换到 UTC 容器就变成北京时间上午 11 点。这个偏差不会报错、接口也看不出异常，
+     * 只有对业务时间敏感的人才会发现——所以时区从配置读，并在 {@link ScheduleProperties} 里校验。
+     */
     private CronTrigger newTrigger(JobKey key, String cron) {
         return TriggerBuilder.newTrigger()
                 .withIdentity(triggerKey())
                 .forJob(key)
                 .withSchedule(CronScheduleBuilder.cronSchedule(cron)
+                        .inTimeZone(TimeZone.getTimeZone(properties.settlement().zone()))
                         .withMisfireHandlingInstructionDoNothing())
                 .build();
     }

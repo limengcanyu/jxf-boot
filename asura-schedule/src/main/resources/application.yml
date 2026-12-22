@@ -29,6 +29,9 @@ schedule:
     job-name: settlementJob
     # 每 2 秒跑一轮，方便观察；生产按业务节律（如 0 0/5 * * * ?）
     cron: "0/2 * * * * ?"
+    # cron 按哪个时区解释。不写就跟 JVM 默认时区走，容器镜像一般是 UTC，
+    # 于是 "0 0 3 * * ?" 会变成北京时间 11 点，且日志里没有任何异常
+    zone: Asia/Shanghai
     batch-size: 5
     # 单笔最多尝试 3 次（首次 + 2 次重试），超过进 DEAD 等人工介入；0 表示只跑一次不重试
     max-retry: 3
