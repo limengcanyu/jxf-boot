@@ -770,9 +770,11 @@
   调用方以为通了其实一次网络都没走）、方法签名固定、不声明 checked 异常、DTO 无 setter 且字段类型在白名单内。
   为跑 codec 往返，pom 里加了 **test scope** 的 `redisson-spring-boot-starter`（与asura-redisson 同版本，
   由根 POM 管理），不影响"调用方只依赖接口"这一点。
-- `asura-test`：已整改完成（第二轮，1.3.0），20 条单元（`Wait`/`ContainerSupport` 均 100%）+ `ContainerBaseStartupIT`(1)。
-  这个模块的行覆盖**故意停在 11%**：分母是 11 个容器基类的静态启动块，只有真起 ES/Pulsar/RocketMQ 才会执行，
-  全起一遍十几分钟、几个 G 内存。所以这一轮做的不是"刷行覆盖"，而是把**唯一值得单测的两段逻辑抽出来**：
+- `asura-test`：已整改完成（第二轮，1.3.0；第四轮补 IT，4.6.137），20 条单元（`Wait`/`ContainerSupport` 均 100%）
+  + `ContainerBaseStartupIT` 9 条（11 个基类逐个真起，约 100 秒）。覆盖率**必须说口径**：
+  只跑单元是行 9.7%（分子只有 `Wait`+`ContainerSupport`，分母是 11 个基类的静态启动块），
+  单元+IT 是行 75.5%、类 14/14，剩下 58 行全在"容器起不来"的软失败侧。
+  所以这一轮做的不是"刷行覆盖"，而是把**唯一值得单测的两段逻辑抽出来**：
   11 份重复的 `try/catch(RuntimeException) → null + error 日志` 与 11 份
   `容器 == null ? 本地地址 : 容器地址` 合并成 `ContainerSupport.tryStart/trySupply/valueOr`，
   然后给这三者写 8 条单测（含"工厂返回 null 也要兜底""容器缺失时连 lambda 都不调，否则 `REDIS.getHost()` 立刻 NPE"）。
@@ -1782,7 +1784,8 @@
   换用默认的替换动作后，纯 ASCII 和 latin-1 值会被改成一串 `?` 而测试照样绿。
   `HeaderTextTest` 单独钉住"非法 UTF-8 原样返回"，用 `caf + (char) 0xE9` 这种不是合法 UTF-8 起始字节的输入。
 
-- `asura-test`：测试基座本身，10 条单元（`WaitTest` 5 + `ContainerBaseContractTest` 5）。三条值得记住的：
+- `asura-test`：测试基座本身，20 条单元（`WaitTest` 5 + `ContainerSupportTest` 8 + `ContainerBaseContractTest` 7）
+  + 9 条 `ContainerBaseStartupIT`。四条值得记住的：
   ①**基类的容器必须是 JVM 级单例、不能加 `@Container`**。`@Container` 是"每个测试类起一份、类结束就停"，
   而 Spring 的 `ApplicationContext` 按配置缓存——第二个测试类复用旧上下文时，里面的端口指向已经停掉的容器，
   报出来的是一句莫名的 `Connection reset`。写成静态字段手动 `start()`，Ryuk 负责回收。
@@ -1798,7 +1801,13 @@
   （组合基类用 `getAnnotation` 走继承）、字段不带 `@Container`、容器必须是静态单例（内部类封装也算）。
   校验过"守卫真的会红"：把 Redis 基类的 `disabledWithoutDocker` 改成 false，立刻报
   `AbstractRedisIntegrationTest 的 disabledWithoutDocker 必须是 true`。
-  另记一条判断：`asura-kafka` 用 `@EmbeddedKafka`（进程内 KRaft）而不用容器，是刻意的——启动更快、不占 Docker，
+  ④**软失败会把"真失败"吃干，必须有一条 IT 把 11 个基类逐个真起一遍。** `tryStart` 吞异常返回 null 的设计
+  会让继承方 IT 全部"跳过"，`mvn verify` 依旧全绿——本轮就是靠 `ContainerBaseStartupIT` 才发现的：`asura-test`
+  自己的 classpath 里没有任何 JDBC driver，`JdbcDatabaseContainer` 抛 `NoDriverFoundException` 被吞成 null，
+  MySQL 基类实际上永远连本地 3306。写这条 IT 时又踩到两个反射坑：静态字段不参与继承（`AbstractMySQLMongoIntegrationTest`
+  的 `MYSQL` 声明在父类，`getDeclaredField` 在子类上直接 `NoSuchFieldException`，要沿 `getSuperclass()` 往上找，
+  且要触发**声明类**的 `<clinit>`）；Consul 端口映射成功 ≠ API 可用（agent 还要选一次 leader，探测必须轮询）。
+    另记一条判断：`asura-kafka` 用 `@EmbeddedKafka`（进程内 KRaft）而不用容器，是刻意的——启动更快、不占 Docker，
   不该为了"七个基类统一步调"硬加一个 Kafka 基类。
 
 - `asura-redisson` + `asura-redisson-interface`：远程服务的契约与实现分两个模块，测试也分两层——
@@ -2026,8 +2035,10 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 1. **只许抬，不许降**。门槛低于现值 1~2 个点即可，留出执行顺序带来的抖动余量，
    不要卡在现值上——那会让 CI 变成抽奖。
 2. **抬门槛前先把薄弱的补上**，而不是先改数字。`asura-ai` 已从 20.44% 补到 100%（1.3.0），
-   当前低于 60% 的只剩 `asura-test`(5.60%，测试支撑库，可执行行几乎都在"起容器+注入属性"里，
-   结构性偏低，口径由 `ContainerBaseContractTest` 契约守卫 + 使用方 IT 共同保证)、
+   `asura-test` 是唯一需要**双口径**的模块：只跑单元 9.7%（分子只有 `Wait`+`ContainerSupport`），
+   单元+IT（`-Pintegration -Pcoverage verify`）行 75.5%、类 14/14——剩下 58 行是"容器起不来"才走的分支。
+   它就是测试支撑库，可执行行几乎都在"起容器+注入属性"里，别拿单口径的数字当待办。
+   当前低于 60% 的只剩
    `asura-batch`（已换真实库并完成第二轮）。`asura-camunda` 已从 19.93%、`asura-temporal` 已从 44.37%、
    `asura-resilience` 已从 19.61% 补到 98.04%（剩余 2 行为不可达的 `InterruptedException` 分支）（1.3.0）。
 

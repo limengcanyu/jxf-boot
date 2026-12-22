@@ -114,12 +114,32 @@ Kafka 是唯一的例外：`asura-kafka` 用 `spring-kafka-test` 的 `@EmbeddedK
 **4. 别用 `withCreateContainerCmdModifier` 改 HostConfig。** 想映射固定端口时 `new HostConfig()` 会把
 Testcontainers 已经配好的网络一起覆盖掉，容器起来了但不在预期网络里，两边互相看不见。
 
+**5. 缺 JDBC driver 时容器"起不来"却不报错。** `JdbcDatabaseContainer` 的启动探测走
+`DriverManager` + `getJdbcUrl()`，classpath 里没有 driver 就抛 `NoDriverFoundException`；
+本项目只有 `testcontainers-mysql`（不含 driver），`ContainerSupport.tryStart` 把异常吞掉返回 null，
+表现是"MySQL 基类永远连本地 3306"。已在 pom 里补 `test` scope 的 `mysql-connector-j` 与 `org.postgresql:postgresql`。
+**使用方模块自带的 driver 不能算数**——基类自己的 IT 要在自己的 classpath 上跑得起来。
+
+**6. 静态字段不参与继承。** `AbstractMySQLMongoIntegrationTest` 里没有 `MYSQL` 字段，它声明在父类
+`AbstractMySQLIntegrationTest` 上，`getDeclaredField("MYSQL")` 在子类上直接 `NoSuchFieldException`。
+反射取静态字段必须沿 `getSuperclass()` 往上找，并且要触发的是**声明类**的静态初始化（容器在它的 `<clinit>` 里起）。
+
+**7. Consul 端口映射出来 ≠ API 可用。** 容器 ready 之后 agent 还要选一次 leader，立刻发 HTTP 会 `Connection refused`。
+探测必须轮询（30 秒内每 500ms 打一次 `/v1/status/leader`），不能一次性判死。
+
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-test -am test                    # 20 条单元，不需要 Docker
-mvn -B -pl asura-test -am verify -Pintegration    # + ContainerBaseStartupIT（真起 redis 与 rabbit）
+mvn -B -pl asura-test test                              # 20 条单元，不需要 Docker
+mvn -B -pl asura-test verify -Pintegration              # + ContainerBaseStartupIT 9 条，真起 11 类容器，约 100 秒
 ```
+
+三层分工，谁也不替代谁：
+
+| 层 | 条数 | 需要 Docker | 守什么 |
+|---|---|---|---|
+| `WaitTest` / `ContainerSupportTest` / `ContainerBaseContractTest` | 20 | 否 | 逻辑与写法约定 |
+| `ContainerBaseStartupIT` | 9 | 是 | 每个基类在真 Docker 上到底能不能起来、地址注入对不对 |
 
 `WaitTest` 5 条：条件已成立立刻返回、真在轮询而不是查一次、超时抛 `AssertionError` 且消息含毫秒数与自定义文案、
 线程被中断时抛 `IllegalStateException` 而不是死循环、零超时也要先查一次（`Duration.ZERO` 时循环体不执行，
@@ -131,40 +151,45 @@ mvn -B -pl asura-test -am verify -Pintegration    # + ContainerBaseStartupIT（�
 `REDIS.getHost()` 立刻 NPE）。
 
 `ContainerBaseContractTest` 7 条：**不启动任何容器**，只扫 `target/classes` 与 `src/main/java` 查约定。
-反射那五条查结构——扫到 11 个基类、命名与 `public abstract`、`@Testcontainers(disabledWithoutDocker = true)`
-都在、字段没有 `@Container`、容器是静态单例（RocketMQ 那种"两个容器封进内部类"也算）。
-另外两条读源码：容器启动必须走 `ContainerSupport.tryStart/trySupply`、基类里不许再出现
-`catch (RuntimeException` 与 `容器 == null ? 本地 : 容器地址`（防止有人把抽走的逻辑再抄回来）；
-以及不许注册 Boot 4 已改名的 `spring.data.mongodb` / Boot 2 时代的 `spring.redis` 前缀。
+扫到 11 个基类、`@Testcontainers(disabledWithoutDocker = true)` 全在、字段没有 `@Container`、
+容器是静态单例（RocketMQ 那种"两个容器封进内部类"也算）、每个基类都有静态 `@DynamicPropertySource`
+（Consul 例外，走系统属性）、容器启动必须走 `ContainerSupport.tryStart/trySupply`、
+基类里不许再出现 `catch (RuntimeException` 与 `容器 == null ? 本地 : 容器地址`、
+不许注册 Boot 4 已改名的 `spring.data.mongodb` / Boot 2 时代的 `spring.redis` 前缀。
 
-`ContainerBaseStartupIT` 1 条（集成，需要 Docker）：真起 redis 与 rabbitmq，断言静态字段不为 null、
-映射端口为正、`isRunning()` 为真。**这条专门防"软失败吃掉真失败"**——`tryStart` 把异常吞掉返回 null 时，
-所有继承方的 IT 只会"跳过"，`mvn verify` 依旧全绿，而实际上再也没人连到真数据库。
+`ContainerBaseStartupIT` 9 条（集成，需要 Docker）：**11 个基类逐个真起一遍**，每条验证四件事——
+字段非 null、`isRunning()`、`getMappedPort(...) > 0`、`@DynamicPropertySource` 注册的 key 与取值指向容器——
+验完立刻 `stop()`，所以峰值只占一个容器；`@TestMethodOrder(OrderAnnotation)` 保证串行。
+RocketMQ 那条不 stop（`RocketMqCluster` 是没有关闭入口的私有内部类，交 Ryuk 回收），改为断言 namesrv 可解析、
+topic 带随机后缀。
 
-**行覆盖在这个模块只有 11% 左右，这是设计使然，不要当成待办。** 分母是 11 个基类的静态启动块，
-只有真起对应容器才会执行；把 ES/Pulsar/RocketMQ 全起一遍要十几分钟且吃几个 G 内存。
-真正该被单测守住的两段逻辑（软失败、地址回落）已经抽进 `ContainerSupport` 并 100% 覆盖，
-结构性约定由契约测试守，端到端的"镜像拉得下来、端口注入对"仍由使用方模块的 IT 兜住。
+**这条 IT 专门防"软失败吃掉真失败"**：`tryStart` 把异常吞掉返回 null 时，所有继承方的 IT 只会"跳过"，
+`mvn verify` 依旧全绿，而实际上再也没人连到真数据库。本轮就靠它抓到两个真实缺陷，见 §6 的 5、6 条。
 
-这不是"测 Testcontainers"：断言的是**我们自己的写法约定**，而"镜像能不能拉起来、端口注入对不对"
-仍然由使用方模块的 IT 兜住：
-`asura-redis` 6 个、`asura-redis-reactive` 1 个、`asura-redisson` 4 个、`asura-postgresql` 4 个、`asura-mongodb` 4 个、
-`asura-elasticsearch` 1 个、`asura-rabbitmq` 4 个、`asura-pulsar` 1 个、`asura-rocketmq` 1 个、
-`asura-multi-datasource-transaction` 1 个（双容器基类）继承点，
-任一基类注入错属性，那些 IT 会立刻红。
+### 覆盖率怎么算：两个口径，别混着看
 
-跑本模块测试：
+| 口径 | 命令 | 行 | 分支 | 方法 | 类 |
+|---|---|---|---|---|---|
+| 只跑单元 | `verify -Pcoverage` | 23/237 = **9.7%** | 8/34 | 6/120 | 2/14 |
+| 单元 + IT | `-Pintegration -Pcoverage verify` | 179/237 = **75.5%** | 19/34 | 84/120 | **14/14 = 100%** |
 
-```
-mvn -B -pl asura-test -am test
-```
+只跑单元时分子只有 `Wait` 与 `ContainerSupport`，分母却是 11 个基类的静态启动块——**这个 9.7% 是口径产物，
+不是待办**。要交代基类自身，跑第二个口径：类 14/14 全覆盖，剩下的 58 行集中在三类地方，都是刻意留白：
+
+- 软失败分支（`tryStart` 返回 null 之后的回落、`awaitAmqp` 的超时/中断/容器中途退出）；
+- RocketMQ `start()` 里建 Network、写 `broker.conf`、拼 `RocketMqCluster` 的那段（起得来就走不到异常侧）；
+- 各基类的 `private 构造器` 与常量行。
+
+真要覆盖它们只能"造一个起不来的容器"，那是在测 Testcontainers 自己，收益为零。
 
 ## 8. 上生产前要补的
 
-- **镜像版本靠自觉对齐**。基类里写的是 `redis:7-alpine`、`postgres:16-alpine` 这类具体版本，
-  但和 `docker-compose`、部署环境用的版本是两处维护，容易漂。真要防漂，把镜像名提到父 POM 的 `properties` 里统一引用。
-- **MySQL 基类已补，但老的 `asura-mybatis-plus-*` 还在用 H2。** `AbstractMySQLIntegrationTest`（`mysql:8.4`）
-  是给 `asura-multi-datasource-transaction` 写的，那几个模块要不要迁过来还没定；H2 的 MySQL 兼容模式验不了
-  `ON DUPLICATE KEY UPDATE`、字符集、锁行为。
+- **镜像版本靠自觉对齐**。基类里写死了 `redis:7-alpine`、`postgres:18-alpine`、`mysql:8.4`、
+  `mongo:7`、`neo4j:5.26`、`hashicorp/consul:1.20`、`rabbitmq:4-management`、`apachepulsar/pulsar:3.3.2`、
+  `apache/rocketmq:5.3.1`、`elasticsearch:9.2.0`，和 `docker-compose`、部署环境是两处维护，容易漂。
+  真要防漂，把镜像名提到父 POM 的 `properties` 里统一引用。
+- **全仓已无 H2**。原来用 `jdbc:h2:mem` 冒充 MySQL 的模块（`asura-mybatis-plus-*`、`asura-ddd-structure`、
+  `asura-modulith-structure` 等）已全部换成 Testcontainers 起真实库，基类复用本模块的
+  `AbstractMySQLIntegrationTest`。H2 的 MySQL 兼容模式验不了 `ON DUPLICATE KEY UPDATE`、字符集、锁行为。
 - **容器是串行共享的**。`mvn -T` 并行构建时，多个模块若同时继承同一个基类，会在各自的 JVM 里各起一份容器——
   共享只在同一个 JVM 内成立。当前仓库不用 `-T`，暂不冲突。

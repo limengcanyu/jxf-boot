@@ -6486,6 +6486,48 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.137 asura-test：9.7% 不是待办，但这 11 个基类从来没人真起过
+
+全仓 48 个有报告的模块里，行覆盖最后一个洼地是 `asura-test` 的 9.7%（23/237）。按 4.6.135/136 的口径先分诊：
+分母是 11 个容器基类的静态启动块，分子只有 `Wait`（14 行）与 `ContainerSupport`（9 行）——
+**这是"单元口径"的产物，不是缺口**。真正的问题在另一头：这个模块原来只有一条 `ContainerBaseStartupIT`，
+只起 redis + rabbitmq 两个，剩下 9 个基类**从来没有任何一次执行证明它们能在真 Docker 上起来**。
+
+而 `ContainerSupport.tryStart` 的设计恰恰是"起不来就返回 null，让继承方 `disabledWithoutDocker` 跳过"——
+于是所有使用方 IT 全绿的机器上，可能一个容器都没起来过。这一轮就是把这条 IT 补成 11 个基类逐个真起。
+
+**补完立刻抓到两个真实缺陷，两个都属于"静默回落"这一类：**
+
+| 缺陷 | 表现 | 根因 |
+|---|---|---|
+| `asura-test` 没有任何 JDBC driver | MySQL/PostgreSQL 基类永远返回 null，使用方静默连本地 3306/5432 | 只依赖 `testcontainers-mysql`/`-postgresql`（不含 driver）；`JdbcDatabaseContainer` 的就绪探测走 `DriverManager`，缺 driver 抛 `NoDriverFoundException`，被 `tryStart` 吞掉 |
+| Consul 探测一次性判死 | IT 偶发红 | 容器 ready 后 agent 还要选一次 leader，立刻发 HTTP 得到 `Connection refused`；改成 30 秒内每 500ms 打 `/v1/status/leader` |
+
+第一条尤其值得记：**使用方模块自己带 driver 不算数**，基类模块自己的 IT 要在自己的 classpath 上跑得起来。
+修法是在 `asura-test/pom.xml` 加 `test` scope 的 `mysql-connector-j` + `postgresql`，不污染使用方。
+
+**这条 IT 的写法**：`@TestMethodOrder(OrderAnnotation)` 9 条顺序执行，每条「断言字段非 null + `isRunning()` +
+`getMappedPort(...) > 0` + `@DynamicPropertySource` 注册的 key 与取值指向容器」后立刻 `stop()`，峰值只占一个容器；
+`Recorder implements DynamicPropertyRegistry` 收集 `add(name, supplier)` 做断言；`initialized()` 用
+`Class.forName(name, true, loader)` 触发静态初始化。RocketMQ 那条不 stop——`RocketMqCluster` 是没有关闭入口的私有内部类，
+硬停会把 `namesrvAddr()` 打进未定义状态，交 Ryuk 回收，改为断言 namesrv 不以 `:9876` 结尾、`TRACE_TOPIC` 带随机后缀。
+
+**两个反射坑**：①静态字段不参与继承——`AbstractMySQLMongoIntegrationTest` 的 `MYSQL` 声明在父类
+`AbstractMySQLIntegrationTest` 上，`getDeclaredField` 在子类上直接 `NoSuchFieldException`，必须沿 `getSuperclass()`
+往上找，并且要触发的是**声明类**的 `<clinit>`；②`@DynamicPropertySource` 是包级静态方法，反射取到后要 `setAccessible(true)`
+再 `invoke(null)`，参数是 `DynamicPropertyRegistry`。
+
+**结果是双口径**：
+
+| 口径 | 行 | 分支 | 方法 | 类 |
+|---|---|---|---|---|
+| 只跑单元 | 23/237 = 9.7% | 8/34 | 6/120 | 2/14 |
+| 单元 + IT（`-Pintegration -Pcoverage verify`） | 179/237 = **75.5%** | 19/34 | 84/120 | **14/14** |
+
+剩下 58 行集中在三处，刻意留白：软失败分支（`tryStart` 返回 null 后的回落、`awaitAmqp` 的超时/中断/中途退出）、
+RocketMQ `start()` 里建 Network/写 `broker.conf` 的那段（起得来就走不到异常侧）、各基类的 `private 构造器` 与常量行。
+要覆盖它们只能"造一个起不来的容器"，那是在测 Testcontainers 自己。
+
 ### 4.6.136 两家遗留覆盖率缺口按同一口径分诊：真缺用例 17 条、死分支 3 处、环境不可达 4 行
 
 `asura-code-executor` 与 `asura-fastexcel` 的 README 里都写着"剩下的是不可达防御分支，要注入故障才走得到"。
