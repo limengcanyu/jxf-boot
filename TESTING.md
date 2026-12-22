@@ -902,7 +902,17 @@
   完全没走过（把 `&&` 写成 `||` 照样"短密钥被拒"，感受不到区别），补了 24/32 字节密钥的加解密往返；
   另外补 `aes-key`/`order-no-prefix` 为 **null**（不是空白）、`maskIdCard(null)` 三条，
   以及启动类的 `@EnableConfigurationProperties` 存在性 + `main` 委托。
-- `asura-sse`：已整改完成（第四轮 1.3.0 + 第五轮 4.6.113/4.6.115），90 条单元（行覆盖 338/338 = 100%，分支 102/102 = 100%，方法 108/108、类 28/28）+ 18 条集成（无容器，随机端口 + JDK `HttpClient` 读真流）。第五轮补的是"框架 4xx 也走中文信封"：`ApiExceptionHandlerTest` 4→13 覆盖 `handleExceptionInternal` 六类分支与通用兜底，`SseApiIT` 9→10 用真 MockMvc 断言 404/405/415 三条中文。
+- `asura-sse`：已整改完成（第四轮 1.3.0 + 第五轮 4.6.113/4.6.115 + 第十轮 4.6.165），91 条单元（行覆盖 342/342 = 100%，分支 104/104 = 100%，方法 108/108、类 28/28）+ 20 条集成（无容器，随机端口 + JDK `HttpClient` 读真流）。第五轮补的是"框架 4xx 也走中文信封"：`ApiExceptionHandlerTest` 4→13 覆盖 `handleExceptionInternal` 六类分支与通用兜底，`SseApiIT` 9→10 用真 MockMvc 断言 404/405/415 三条中文。
+  第十轮两处"能跑但语义错"，都是**测试早就钉住了错的行为**：
+  ①`SseBroadcasterTest` 里有两条用例直接 `replay(connection, 0L)` 来构造"补发全部"——
+  而 `EventReplayBuffer.hasGap(<=0)` 早就返回 false（注释写着"首次连接不要补发"），`replay()` 却没有同步短路，
+  `after(0)` 把缓冲里最多 `replayBufferSize` 条历史全推回去。`EventSource` polyfill 初始化 `lastEventId=0`
+  并原样塞进请求头，订单页一进来就把"已支付"弹 N 次。补 `if (lastEventId <= 0) return 0;`，
+  两条旧用例改成先把水位推到 1 再断言。教训：**同一件事在两层各写一遍判断，两层口径必须由用例对着钉**。
+  ②`SseConfigTest.corsAppliesToEventEndpointsOnly` 把"只给 `/api/events/**` 开 CORS"当契约钉住了。
+  实测跨域页面能收推送、点"改状态"按钮调 `POST /api/orders/x/status` 却没有任何 `Access-Control-*` 头，
+  浏览器直接拦——收得通、发不出去，而 curl 测一切正常。CORS 是横切关注点，映射改 `/api/**`，
+  `SseApiIT` 加一条同时断言 orders 与 events 的 `Access-Control-Allow-Origin`。
   本轮修两处语义缺陷：**推出去的只是事件、状态没落地**（`updatedAt` 每次查询现算 `Instant.now()`、`remark` 查不到 → 改存 `OrderState(status, remark, updatedAt)`，`computeIfPresent` 一并消掉检查与写入的窗口）、
   **客户端 `Last-Event-ID` 超前时静默不提示**（服务重启后序号归零 / 跨节点重连，`after(id)` 返回空、客户端以为没漏 → `EventReplayBuffer.isAhead` + 同一条 `replay-gap`）。
   第一轮补 `SseBroadcaster` 两个"出错才走"的分支（补发时通道已断返回 0；type 为 null/空白不写 `event:` 空行）；

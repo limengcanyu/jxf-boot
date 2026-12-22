@@ -155,7 +155,15 @@ curl -s localhost:8103/api/events/stats
     多实例部署下重连落到另一个节点，都会出现这种"水位在未来"的情况。此时 `after(id)` 返回空，
     "补发 0 条"看起来像"你没漏"，客户端于是继续拿这个永远不会达到的 id 当基准——静默错下去。
     判定和缺口一样要发 `replay-gap`（`oldestAvailable` 是当前缓冲最老的一条，空缓冲时为 0）。
-14. **推出去的事件不是存储**。改状态时带了 `remark`、事件里也有 `updatedAt`，但如果只把枚举写进内存表，
+14. **`Last-Event-ID` 可能是 0 或负数**。`EventSource` polyfill、部分 Java/Go 客户端初始化时把
+    `lastEventId` 设成 0 并原样塞进请求头。`after(0)` 会返回缓冲里全部事件——订单页一进来就把
+    "已支付"弹 N 次，而服务端日志显示"补发 N 条"，看起来还像正常工作。`hasGap(<=0)` 已经返回 false，
+    `replay()` 必须同步短路，否则两处判断口径不一致。
+15. **CORS 别只给 SSE 端点开口子**。只映射 `/api/events/**` 时，跨域页面能连上流、能收推送，
+    但点"改状态"按钮调 `POST /api/orders/x/status` 时响应里没有任何 `Access-Control-*` 头，
+    浏览器直接拦——收得通、发不出去，而 curl 测一切正常。CORS 是接口的横切关注点，
+    映射写 `/api/**` 一处即可。
+16. **推出去的事件不是存储**。改状态时带了 `remark`、事件里也有 `updatedAt`，但如果只把枚举写进内存表，
     查询接口拿不到备注，只能拿 `Instant.now()` 顶 `updatedAt`——于是每次刷新看到的"最后更新"都等于
     请求时间，改一百次也看不出先后。存的是 `OrderState(status, remark, updatedAt)`，事件只是它的快照。
 
@@ -165,7 +173,7 @@ curl -s localhost:8103/api/events/stats
 // 连接建立时
 if (lastEventId != null) {
     replay(connection, lastEventId);   // 取缓冲里 id > lastEventId 的事件，按频道过滤后补发
-}
+}                                      // lastEventId <= 0 直接返回 0：0 不等于"从第一条补"
 ```
 
 用 `curl` 手工验证：
@@ -194,25 +202,25 @@ data: {"requestedFrom":1,"oldestAvailable":11}
 ## 6. 测试
 
 ```bash
-mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 90 条单元
-mvn -B -pl asura-sse -am verify -Pintegration                                           # + 18 条集成（8 真流 + 10 HTTP）
+mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 91 条单元
+mvn -B -pl asura-sse -am verify -Pintegration                                           # + 20 条集成（9 真流 + 11 HTTP）
 ```
 
-行覆盖 **338/338 = 100%**，分支 **102/102 = 100%**，方法 **108/108**，类 **28/28**（`verify -Pcoverage`）。
+行覆盖 **342/342 = 100%**，分支 **104/104 = 100%**，方法 **108/108**，类 **28/28**（`verify -Pcoverage`）。
 本模块不需要 Docker：集成测试起真实 Tomcat、用 JDK `HttpClient` 读真流。
 
 单元：
 
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `SseBroadcasterTest` | 20 | 建连接/欢迎事件、按频道过滤、`Last-Event-ID` 补发、发送失败即注销、**发送/心跳失败都要 `completeWithError`**、**容器已关闭时的 `IllegalStateException` 不外溢**、**有缺口先发 `replay-gap`**、**补发时通道已断返回 0**、**type 为 null/空白时不写 event 行**、订阅退订、主动断开、心跳、三个回调与重复注销 |
+| `SseBroadcasterTest` | 21 | 建连接/欢迎事件、按频道过滤、`Last-Event-ID` 补发、**水位为 0/负数按首次连接短路**、发送失败即注销、**发送/心跳失败都要 `completeWithError`**、**容器已关闭时的 `IllegalStateException` 不外溢**、**有缺口先发 `replay-gap`**、**补发时通道已断返回 0**、**type 为 null/空白时不写 event 行**、订阅退订、主动断开、心跳、三个回调与重复注销 |
 | `ConnectionRegistryTest` | 5 | 注销幂等、频道过滤精确、一个 client 多连接（多标签页） |
 | `OrderEventServiceTest` | 7 | 订单状态流转与 404 语义、**`updatedAt` 是变更时刻不是查询时刻**、**`remark` 随状态落库** |
 | `EventReplayBufferTest` | 6 | id 单调递增、容量满淘汰最旧、`after(id)` 严格取之后、清空归零、**`hasGap` 识别已淘汰区间**、**`isAhead` 识别超前水位** |
 | `ClientConnectionTest` | 4 | `open` 时 blank channel 不入集合、`subscribedTo` 对 null/blank 视为全局 |
 | `SseHeartbeatTest` | 5 | 定时执行、异常不终止调度、`count()` 计数、`stop()` 后可重启容器、**间隔 ≤ 0 时只告警不调度（否则应用起不来）** |
 | `SsePropertiesTest` | 4 | 四个字段缺省兜底（5 分钟 / 15 秒 / 100 / `*`） |
-| `SseConfigTest` | 2 | `SseProperties` 绑定与 CORS 配置 |
+| `SseConfigTest` | 2 | `SseProperties` 绑定、CORS 覆盖整个 `/api/**`（不含只给 events 开的口子） |
 | `SseControllerTest` | 5 | 订阅、退订、断开的返回体、**建流时设 `no-cache` + `X-Accel-Buffering: no`** |
 | `OrderControllerTest` | 3 | 查询、更新状态、404 |
 | `ApiExceptionHandlerTest` | 13 | 404 映射、校验失败 `errors` 结构、**框架 4xx 中文文案（路径/方法/内容类型/Accept/参数类型/缺参）**、**未登记异常走通用兜底且不外泄消息**、**路径前导斜杠不重复** |
@@ -224,9 +232,9 @@ mvn -B -pl asura-sse -am verify -Pintegration                                   
 
 集成（随机端口，不需要 Docker）：
 
-- `SseStreamIT`（8 条）：JDK `HttpClient` 读真流。`connected` 事件、业务推送带 id 与结构化 data、
-  未订阅频道收不到、心跳按间隔到达、**`Last-Event-ID` 重连补发**、**缓冲溢出后重连先收 `replay-gap` 再收剩余**、**水位超前（重启/跨节点）同样收 `replay-gap`**。
-- `SseApiIT`（10 条）：统计、订单查询、404（订单/客户端）、`delivered=0` 时事件仍进缓冲、
+- `SseStreamIT`（9 条）：JDK `HttpClient` 读真流。`connected` 事件、业务推送带 id 与结构化 data、
+  未订阅频道收不到、心跳按间隔到达、**`Last-Event-ID` 重连补发**、**缓冲溢出后重连先收 `replay-gap` 再收剩余**、**水位超前（重启/跨节点）同样收 `replay-gap`**、**水位为 0/负数不重放历史**。
+- `SseApiIT`（11 条）：统计、订单查询、404（订单/客户端）、`delivered=0` 时事件仍进缓冲、**跨域对整个 `/api/**` 生效（订单接口也回 `Access-Control-Allow-Origin`）**、
   **框架 4xx 中文信封（404/405/415 走真 MockMvc）**、
   枚举写错 400、缺字段 400 带 `errors`、断开离线客户端幂等、**改状态带的备注能查回且 `updatedAt` 不漂移**。
 

@@ -15,6 +15,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -173,6 +174,26 @@ class SseApiIT {
                         .content("x"))
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(jsonPath("$.title").value("请求内容类型不支持"));
+    }
+
+    @Test
+    @DisplayName("跨域对整个 /api/** 生效：订单接口也要回 Access-Control-Allow-Origin")
+    void corsCoversOrderEndpointsNotOnlyStream() throws Exception {
+        // 只映射 /api/events/** 时：跨域页面能收到推送，但点"改状态"按钮直接被浏览器拦
+        mockMvc.perform(get("/api/orders").header("Origin", "https://app.example"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "*"));
+
+        mockMvc.perform(post("/api/orders/ORD-1/status")
+                        .header("Origin", "https://app.example")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"PAID\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "*"));
+
+        mockMvc.perform(get("/api/events/stats").header("Origin", "https://app.example"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "*"));
     }
 
     @Test

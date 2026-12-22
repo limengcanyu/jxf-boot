@@ -19,17 +19,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SseConfigTest {
 
     @Test
-    @DisplayName("只对 /api/events/** 放开，方法 GET/POST/DELETE/OPTIONS，预检缓存 1 小时")
-    void corsAppliesToEventEndpointsOnly() {
+    @DisplayName("整个 /api/** 都放开（含 /api/orders），方法 GET/POST/DELETE/OPTIONS，预检缓存 1 小时")
+    void corsAppliesToWholeApi() {
         SseConfig config = new SseConfig(new SseProperties(null, null, 10, List.of("*")));
         InspectableCorsRegistry registry = new InspectableCorsRegistry();
 
         config.addCorsMappings(registry);
 
         Map<String, CorsConfiguration> configurations = registry.configurations();
-        assertThat(configurations).containsOnlyKeys("/api/events/**");
+        // 只映射 /api/events/** 时：跨域页面能收到推送，但点"改状态"按钮调 POST /api/orders/x/status
+        // 不带任何 Access-Control-* 头，浏览器直接拦——收得通、发不出去。
+        assertThat(configurations).containsOnlyKeys("/api/**");
 
-        CorsConfiguration cors = configurations.get("/api/events/**");
+        CorsConfiguration cors = configurations.get("/api/**");
         assertThat(cors.getAllowedOrigins()).containsExactly("*");
         assertThat(cors.getAllowedMethods()).containsExactlyInAnyOrder("GET", "POST", "DELETE", "OPTIONS");
         assertThat(cors.getAllowedHeaders()).containsExactly("*");
@@ -45,7 +47,7 @@ class SseConfigTest {
 
         config.addCorsMappings(registry);
 
-        assertThat(registry.configurations().get("/api/events/**").getAllowedOrigins())
+        assertThat(registry.configurations().get("/api/**").getAllowedOrigins())
                 .containsExactly("https://admin.example", "https://app.example");
     }
 

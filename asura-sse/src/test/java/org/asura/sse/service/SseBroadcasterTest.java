@@ -99,6 +99,27 @@ class SseBroadcasterTest {
     }
 
     @Test
+    @DisplayName("水位为 0 或负数：当作首次连接，不补发也不发缺口提示")
+    void replayTreatsNonPositiveWatermarkAsFirstConnect() {
+        broadcaster.publish("orders", "order-status", new TestPayload("A"));
+        broadcaster.publish("orders", "order-status", new TestPayload("B"));
+
+        for (long watermark : new long[]{0L, -1L, -99L}) {
+            SseEmitter emitter = new SseEmitter();
+            ClientConnection connection = ClientConnection.open("s-first-" + watermark, "c-first", "orders", emitter);
+            registry.add(connection);
+
+            // after(0) 会返回缓冲里全部事件；不短路就是把历史当成新事件重放
+            assertThat(broadcaster.replay(connection, watermark))
+                    .as("水位 %s 不该补发任何事件", watermark)
+                    .isZero();
+            assertThat(sentData(emitter))
+                    .as("连 replay-gap 也不发：首次连接没有丢东西")
+                    .isEmpty();
+        }
+    }
+
+    @Test
     @DisplayName("补发有缺口：先发一条 replay-gap 再补还能补的，不能装作补齐了")
     void replayAnnouncesGapBeforeSendingWhatIsLeft() {
         // 容量 10：发 12 条后缓冲只剩 3..12
@@ -146,11 +167,13 @@ class SseBroadcasterTest {
     @Test
     @DisplayName("补发按频道过滤：别的频道的事件不会补给你，全局事件会")
     void replayOnlySendsSubscribedChannels() {
+        // 先把水位推到 1：0 与负数按"首次连接"短路，不再补发任何东西
+        broadcaster.publish("alerts", "warmup", new TestPayload("W"));
         broadcaster.publish("orders", "order-status", new TestPayload("A"));
         broadcaster.publish("alerts", "alert", new TestPayload("B"));
         broadcaster.publish(null, "global", new TestPayload("C"));
 
-        SseEmitter emitter = broadcaster.connect("c1", "orders", 0L);
+        SseEmitter emitter = broadcaster.connect("c1", "orders", 1L);
 
         assertThat(payloads(sentData(emitter)))
                 .filteredOn(payload -> !(payload instanceof ConnectedPayload))
@@ -331,11 +354,13 @@ class SseBroadcasterTest {
     @Test
     @DisplayName("补发时通道已断：replay 返回 0 并注销，不抛异常")
     void replayDropsConnectionWhenSendFails() {
+        // 水位 1 之后还有一条要补，才有"发送失败"的机会
         broadcaster.publish("orders", "order-status", new TestPayload("A"));
+        broadcaster.publish("orders", "order-status", new TestPayload("B"));
         ClientConnection broken = ClientConnection.open("s-broken", "c9", "orders", new FailingEmitter());
         registry.add(broken);
 
-        int replayed = broadcaster.replay(broken, 0L);
+        int replayed = broadcaster.replay(broken, 1L);
 
         // 补发是把"断线期间漏的"补上，通道本身已经断了就只能放弃——返回 0 而不是抛出去打断请求线程
         assertThat(replayed).isZero();

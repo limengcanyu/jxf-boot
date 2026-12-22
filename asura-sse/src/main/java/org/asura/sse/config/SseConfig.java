@@ -24,9 +24,17 @@ public class SseConfig implements WebMvcConfigurer {
         this.properties = properties;
     }
 
+    /**
+     * 映射范围是整个 {@code /api/**}，不只是 {@code /api/events/**}。
+     *
+     * <p>实测：只映射 events 时，跨域页面能连上 SSE 流（{@code GET /api/events/x} 回
+     * {@code Access-Control-Allow-Origin}），但点"改状态"按钮调 {@code POST /api/orders/x/status}
+     * 不带任何 {@code Access-Control-*} 头，浏览器直接拦——演示的前半段（收）通、后半段（发）断，
+     * 而 curl 测起来一切正常。CORS 是接口的横切关注点，没理由只给一半路径开口子。
+     */
     @Override
     public void addCorsMappings(CorsRegistry registry) {
-        registry.addMapping("/api/events/**")
+        registry.addMapping("/api/**")
                 .allowedOrigins(properties.allowedOrigins().toArray(String[]::new))
                 .allowedMethods("GET", "POST", "DELETE", "OPTIONS")
                 .allowedHeaders("*")

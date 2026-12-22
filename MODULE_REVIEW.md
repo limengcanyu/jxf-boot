@@ -6486,6 +6486,49 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.165 asura-sse：Last-Event-ID 为 0 就把历史全重放，跨域只放开了 SSE 端点
+
+这个模块前几轮修的是错误出口（框架 4xx 走中文信封）与死连接释放（写失败必须 `completeWithError`），
+覆盖率满格、18 条 IT。这轮按"浏览器真实用法"走一遍，两处缺陷都不是崩溃，而是**看起来在正常工作**。
+
+**问题一：`Last-Event-ID: 0` 把缓冲里的历史事件全重放一遍**
+
+```
+连接前先改 3 次订单状态（无人订阅，事件仍进缓冲）
+GET /api/events/c?channel=orders  -H 'Last-Event-ID: 0'
+  → event:connected
+  → id:1 order-status PAID      ← 历史
+  → id:2 order-status PAID      ← 历史
+  → id:3 order-status PAID      ← 历史
+-H 'Last-Event-ID: -5' → 同样 3 条
+```
+
+`EventReplayBuffer.hasGap(<=0)` 明确返回 false（注释："首次连接本来就不要补发"），但
+`SseBroadcaster.replay()` 没做同样的短路，直接 `after(0)` —— 而 `after` 的语义是"id > 0 的全部"。
+`EventSource` polyfill、部分 Java/Go 客户端初始化 `lastEventId=0` 并原样塞进请求头，于是订单页一打开就把
+"已支付"弹 N 次；服务端日志只是"补发 N 条"，看不出异常。修：`replay()` 开头 `lastEventId <= 0` 直接返回 0。
+
+顺带暴露一件事：两条既有单测（`replayOnlySendsSubscribedChannels`、`replayDropsConnectionWhenSendFails`）
+正是用 `replay(connection, 0L)` 构造"补发全部"的——**测试把错的行为当成契约钉住了**，改完主代码这两条先红，
+改成"先把水位推到 1"。
+
+**问题二：跨域只给 `/api/events/**` 开了口子**
+
+```
+GET  /api/events/stats  -H 'Origin: https://app.example' → Access-Control-Allow-Origin: *
+GET  /api/orders        -H 'Origin: https://app.example' → （没有任何 Access-Control-* 头）
+OPTIONS /api/orders/ORD-1/status → 200 但同样没有 CORS 头
+```
+
+结果是：跨域页面能连上 SSE 流、能收到推送，但点"改状态"按钮直接被浏览器拦——**演示的前半段（收）通、
+后半段（发）断**。而 curl 手测两个接口都是 200，看不出区别。CORS 是接口的横切关注点，
+`addCorsMappings` 改成 `/api/**`；`SseConfigTest` 里那条 `corsAppliesToEventEndpointsOnly` 同步改名改断言。
+
+**结果**：单测 90 → 91（`SseBroadcasterTest` 21），行 338/338 → **342/342**、分支 102/102 → 104/104；IT 18 → 20
+（`SseStreamIT` 9：水位 0/负数不重放；`SseApiIT` 11：orders 与 events 都回 CORS 头）。
+真机复验（8103）：`Last-Event-ID: 0/-5` 补发 0 条、`Last-Event-ID: 2` 补 1 条、`GET /api/orders` 带 Origin 回
+`Access-Control-Allow-Origin: *`、预检 OPTIONS 回完整的 `Allow-Methods/Allow-Headers/Max-Age`。
+
 ### 4.6.164 asura-skywalking：同一个异步接口两种失败两种说法，邮箱大小写能注册两次
 
 前几轮这个模块钉的是"没采到链路时怎么办"（agent 9.8 的 Spring MVC 插件只到 5.x，Boot 4 上恒 `NOT_INSTRUMENTED`），
