@@ -1,5 +1,6 @@
 package org.asura.caffeine;
 
+import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.DisplayName;
@@ -93,5 +94,33 @@ class HttpErrorShapeIT {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody()).containsEntry("error", "invalid-argument");
         assertThat(String.valueOf(response.getBody().get("details"))).contains("userId");
+    }
+
+    @Test
+    @DisplayName("Accept 只认 XML：406 + JSON body，不是 500 + 0 字节")
+    void notAcceptableIs406() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setAccept(List.of(MediaType.APPLICATION_XML));
+
+        ResponseEntity<Map> response = rest.exchange("/api/users/1", HttpMethod.GET,
+                new HttpEntity<>(headers), Map.class);
+
+        // 改前这里是 500 + Content-Length: 0：写 body 时又按 Accept 协商一次，失败后转 sendError(500)
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(response.getBody()).containsEntry("error", "not-acceptable");
+    }
+
+    @Test
+    @DisplayName("Accept 只认 XML 时 404 也不能退化成 500：错误体的格式不该由调用方决定")
+    void notFoundSurvivesXmlAccept() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setAccept(List.of(MediaType.APPLICATION_XML));
+
+        ResponseEntity<Map> response = rest.exchange("/api/users/999", HttpMethod.GET,
+                new HttpEntity<>(headers), Map.class);
+
+        // 改前 handleNotFound 报 Failure in @ExceptionHandler，客户端收到 500 + 0 字节
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody()).containsEntry("error", "user-not-found");
     }
 }

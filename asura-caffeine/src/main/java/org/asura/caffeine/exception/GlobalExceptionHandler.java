@@ -1,12 +1,15 @@
 package org.asura.caffeine.exception;
 
+import lombok.extern.slf4j.Slf4j;
 import org.asura.caffeine.dto.ApiErrorResponse;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -16,6 +19,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -32,15 +36,27 @@ import java.util.stream.Collectors;
  *       落到 {@code Exception} 兜底里会变成 500。</li>
  *   <li>兜底接 {@code Exception} 但只回通用文案：真实原因进日志，不透给调用方——
  *       否则一个内部异常就能把实现细节带出去。</li>
+ *   <li>每条响应都显式给 {@code Content-Type: application/json}：不设的话写 body 前还要按
+ *       {@code Accept} 协商一次，{@code Accept: application/xml} 时 404 会退化成 500。</li>
  * </ol>
  *
  * <p>业务侧异常只有两种：{@link CacheNotConfiguredException}（缓存空间没配，404）、
  * {@link ResourceNotFoundException}（目标不存在，404）。参数类错误一律走
  * {@link IllegalArgumentException} 或 Bean Validation，映射到 400，不再抛 500。
  */
+@Slf4j
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    /**
+     * 406 的响应体，预先序列化。
+     *
+     * <p>这个位置不能交给 Jackson：正是"没有任何可用的消息转换器"才会走到 406。
+     */
+    private static final byte[] NOT_ACCEPTABLE_BODY =
+            "{\"error\":\"not-acceptable\",\"status\":406,\"details\":\"只支持 JSON 响应，请把 Accept 头改为 application/json\"}"
+                    .getBytes(StandardCharsets.UTF_8);
 
     /**
      * Jackson 拒绝"小数塞进整型字段"时的措辞，形如
@@ -156,9 +172,31 @@ public class GlobalExceptionHandler {
                 "Content-Type 不支持：" + e.getContentType() + "，请用 application/json");
     }
 
-    /** 兜底：状态码仍是 500，但不把内部异常信息透给调用方 */
+    /**
+     * Accept 头里没有任何服务端能产出的格式，例如 {@code Accept: application/xml}。
+     *
+     * <p>这条单独返回字节数组：协商已经失败，再让 Spring 按 Accept 选一次转换器结果一样，
+     * 于是它放弃写 body、把请求转成 {@code sendError(500)}。实测改前是
+     * {@code HTTP/1.1 500} + {@code Content-Length: 0} —— 一次"客户端不该要 XML"的请求，
+     * 被报成服务端故障，告警、重试全都会被触发。
+     */
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<byte[]> handleNotAcceptable(HttpMediaTypeNotAcceptableException e) {
+        return ResponseEntity.status(HttpStatus.NOT_ACCEPTABLE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(NOT_ACCEPTABLE_BODY);
+    }
+
+    /**
+     * 兜底：状态码仍是 500，但不把内部异常信息透给调用方。
+     *
+     * <p>必须记日志：这条分支把唯一的线索（堆栈）从响应里拿掉了，
+     * 再不打日志，500 就成了"客户端看到系统内部错误、服务端日志里什么都没有"。
+     * 改前这个方法没有 {@code log.error}，类上也没有 {@code @Slf4j}。
+     */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiErrorResponse> handleUnexpected(Exception e) {
+        log.error("未预期的异常，已回 500", e);
         return body(HttpStatus.INTERNAL_SERVER_ERROR, "internal-error", "系统内部错误");
     }
 
@@ -166,7 +204,17 @@ public class GlobalExceptionHandler {
         return error.getField() + ": " + error.getDefaultMessage();
     }
 
+    /**
+     * 所有错误响应的唯一出口。
+     *
+     * <p>{@code contentType} 不能省：不设的话 Spring 写入前还要按请求的 {@code Accept} 协商一次，
+     * 客户端写 {@code Accept: application/xml} 时连 404 的 body 都写不出去，实测
+     * {@code handleNotFound} 直接报 {@code Failure in @ExceptionHandler}，404 退化成 500 + 0 字节。
+     * 错误响应的格式是自己定的（就是 JSON），不该由调用方的 Accept 决定。
+     */
     private ResponseEntity<ApiErrorResponse> body(HttpStatus status, String error, String details) {
-        return ResponseEntity.status(status).body(ApiErrorResponse.of(error, status, details));
+        return ResponseEntity.status(status)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(ApiErrorResponse.of(error, status, details));
     }
 }

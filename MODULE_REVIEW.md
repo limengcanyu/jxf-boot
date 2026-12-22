@@ -6486,6 +6486,57 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.151 asura-caffeine：错误体由服务端定，不该由调用方的 Accept 决定
+
+这个模块前几轮已经把注解缓存的坑踩得很干净：`sync = true` 补上单飞、`hitRate()` 零请求返回 1.0 已判空、`@CachePut` 的 SpEL 空 key 被 `@Valid` 挡在入口。覆盖率 203/203 行 100%。所以这轮继续从 curl 摸边界。
+
+**问题一：`Accept: application/xml` 时 500 + 零字节**
+
+```
+curl -H 'Accept: application/xml' localhost:8178/api/users/999
+HTTP/1.1 500
+Content-Length: 0
+```
+
+`/api/users/999` 该是 404。服务端日志里是两行：
+
+```
+WARN  ExceptionHandlerExceptionResolver : Failure in @ExceptionHandler GlobalExceptionHandler#handleNotFound
+ERROR dispatcherServlet : Servlet.service() ... threw exception [Request processing failed: ResourceNotFoundException: 用户不存在：999]
+```
+
+原因不是 404 没接住，而是**写 body 时又协商了一次**：`handleNotFound` 返回 `ResponseEntity<ApiErrorResponse>` 却没设 `Content-Type`，Spring 写之前按调用方的 `Accept` 选转换器——`application/xml` 没有对应转换器，协商失败，于是它记录"异常处理器本身失败"并 `sendError(500)`。
+
+这条比"406 没接"更严重：**不是 406 一条出口的问题，是所有 4xx/5xx 在 `Accept` 不兼容时全都会退化成 500 + 零字节**。调用方看到 500 会重试、会告警；服务端日志里是一条 500，两边都没指向"Accept 头写错了"。
+
+修法是把格式的定价权收回来：`body()` 这个唯一出口统一 `.contentType(MediaType.APPLICATION_JSON)`。错误响应的形状是本服务自己定的（就是 `{error,status,details}`），不该由调用方声明"我只要 XML"来决定能不能写出来。
+
+**问题二：406 自己那条返回 `ApiErrorResponse` 也还是 500**
+
+只把 `body()` 改掉还不够——`HttpMediaTypeNotAcceptableException` 原来落进 `Exception` 兜底，走的是同一个 `body()`。现在有了 `Content-Type`，它能写出去了，但语义不对：客户端要 XML、服务端只有 JSON，这是 406，不是 500。所以单独接一条，body 预渲染成 `byte[]`（避免再走一次转换器协商），显式 `Content-Type: application/json`。
+
+**问题三：兜底 500 一条日志都没有**
+
+```java
+@ExceptionHandler(Exception.class)
+public ResponseEntity<ApiErrorResponse> handleUnexpected(Exception e) {
+    return body(HttpStatus.INTERNAL_SERVER_ERROR, "internal-error", "系统内部错误");
+}
+```
+
+类上没有 `@Slf4j`，方法里没有 `log.error`。这条分支把唯一的线索（堆栈）从响应里拿掉了，同时也没留在服务端——500 发生时，客户端收到"系统内部错误"，服务端日志里什么都没有。对比 `asura-basic` 的同位方法，那边是 `log.error("请求处理失败", e)`。现在补上 `@Slf4j` + `log.error("未预期的异常，已回 500", e)`。
+
+**测试**：单元 47→50（406 带 JSON body、所有错误响应都带 `Content-Type`、兜底 500 真的写日志），行 212/212、分支 40/40、方法 76/76、类 14/14 全 100%；集成 11→13（`Accept: application/xml` 下 406 与 404 都不能退化成 500）。日志那条用 `OutputCaptureExtension` 直接断言输出里出现异常消息——纯单测就够，不需要 Spring 上下文。
+
+真机复验（`java -jar`，8178）：
+
+| 请求 | 改前 | 改后 |
+| --- | --- | --- |
+| `Accept: application/xml` + 存在的用户 | 500 + 0 字节 | 406 + `{"error":"not-acceptable",...}` |
+| `Accept: application/xml` + 不存在的用户 | 500 + 0 字节 | 404 + `{"error":"user-not-found",...}` |
+| `Accept: application/xml` + 路径不存在 | 500 + 0 字节 | 404 + `{"error":"not-found",...}` |
+| 正常 JSON 请求 | 200 | 200（无回归） |
+
 ### 4.6.150 asura-basic：参数"存在"不等于"有值"，406 不等于"不用给 body"
 
 这个模块前几轮已经很干净：三层演示、405/415/404 都显式接住了，覆盖率 170/170 行、22/22 分支全 100%。所以这轮不追覆盖率，改用 curl 逐个摸输入边界。

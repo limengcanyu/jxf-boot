@@ -1142,7 +1142,7 @@
   MockMvc 下必然 404，只能在 `RANDOM_PORT` 的 IT 里断言；`docHtmlResourcesReachable` 还会从
   `doc.html` 里正则抠出真实带 hash 的 `webjars/js/app.*.js` 再请求一次，
   用来区分"静态页在"和"静态页引用的资源也在"。
-- `asura-caffeine`：已整改完成，47 条纯单元（行覆盖 203/203 = 100%，分支 40/40、方法 75/75）+ 11 条集成（无容器）：6 条注解式缓存 + 5 条 `HttpErrorShapeIT`。后者是真起端口验 404/405/415/400——框架异常会不会被自己的 `@ExceptionHandler(Exception.class)` 吞成 500，只有真端口测得出（直接 new handler 的单测测不到这一层）。
+- `asura-caffeine`：已整改完成，50 条纯单元（行覆盖 212/212 = 100%，分支 40/40、方法 76/76）+ 13 条集成（无容器）：6 条注解式缓存 + 7 条 `HttpErrorShapeIT`。后者是真起端口验 404/405/415/400——框架异常会不会被自己的 `@ExceptionHandler(Exception.class)` 吞成 500，只有真端口测得出（直接 new handler 的单测测不到这一层）。
   关键点：①**`@Cacheable` 默认 `sync = false` 就是击穿**——20 线程同时打一个冷 key 会回源 20 次，
   同一模块用原生 `cache.get(key, loader)` 演示的单飞在注解路径上并不成立，必须显式 `sync = true`；
   ②`sync = true` 不能与 `unless` 并用，所以"查不到"要抛异常而不是返回 null（本模块正是这么做的）；
@@ -1153,6 +1153,12 @@
   手动写缓存 key 与 body 不一致 400、坏 JSON/类型错 400、未知路径 404 与方法不支持 405 的统一形状），
   并新增 `GlobalExceptionHandlerTest` 7 条逐条钉住每个出口。`CacheAnnotationIT` 由"返回 null"改为
   "抛 404 且不写缓存"——`@Cacheable` 抛异常本来就不会产生缓存写入，"空值不缓存"从此是结构性的。
+  第八轮（4.6.151）补的两条口径：**错误响应不设 `Content-Type` 时，`Accept` 不兼容会把 404 退化成
+  500 + 0 字节**（Spring 写 body 前再协商一次，失败后 `sendError(500)`，服务端日志里是
+  `Failure in @ExceptionHandler`）——`body()` 统一 `contentType(application/json)` 才修掉；
+  **406 自己那条也必须返回 `byte[]`**，返回 `ResponseEntity<ApiErrorResponse>` 结果一样是 500。
+  另外兜底 500 原来没有 `log.error`，类上也没有 `@Slf4j`：响应里唯一的线索被拿掉了，服务端一条日志都没有，
+  这条用 `OutputCaptureExtension` 钉住（单测即可，不需要 Spring 上下文）。
   测试类分布：`CaffeineCacheConfigTest`(4) + `UserRepositoryTest`(3) + `GoodsRepositoryTest`(2) +
   `UserCacheServiceTest`(6) + `CacheMonitorControllerTest`(4) + `BizDataControllerTest`(8) +
   `AsuraCaffeineApplicationTest`(3)，`CacheAnnotationIT`(5) 集成。
