@@ -125,6 +125,20 @@ class GraphQlApiIT {
     }
 
     @Test
+    @DisplayName("业务查询夹带 __typename 不能绕过深度限制（Apollo 等客户端默认就会加）")
+    void typenameDoesNotBypassDepthLimit() {
+        // 修之前：顶层出现 __typename → 整条请求被判成自省 → 用 20 的预算跑完，
+        // 实测把 9 层查询完整执行、返回几十 KB。修之后必须和纯业务查询一样被拦。
+        JsonNode body = query("""
+                { authors { books { author { books { author { books { author { books { title } } } } } } } } __typename }
+                """);
+
+        assertThat(body.get("errors").get(0).get("extensions").get("code").asString())
+                .isEqualTo("QUERY_TOO_DEEP");
+        assertThat(body.get("data")).isNull();
+    }
+
+    @Test
     @DisplayName("GraphiQL 的标准自省查询（深度 13）不被深度限制挡住")
     void allowsGraphiqlIntrospectionQuery() {
         // 这段就是 GraphiQL 打开页面时发的原样文档；被挡住的话 UI 的 schema 面板全空，服务端日志却没有异常

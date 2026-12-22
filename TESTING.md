@@ -268,12 +268,17 @@
   `handleExceptionInternal` 只有在真实 dispatch 里才会被 `handleTypeMismatch` 等父类方法转调，
   单测直接调它是自证。
 
-- `asura-graphql`：已整改完成（第三轮，1.3.0），可作为"GraphQL"的参考样例。83 条单元（行 208/208、分支 90/90、
-  方法 73/73、类 21/21 全覆盖）+ 17 条
+- `asura-graphql`：已整改完成（第三轮 1.3.0；4.6.143 修"`__typename` 绕过深度限制"），
+  可作为"GraphQL"的参考样例。85 条单元（行 207/207、分支 86/86、方法 73/73、类 21/21 全覆盖）+ 18 条
   `GraphQlApiIT`（RANDOM_PORT + 原生 `HttpClient`，不用 `GraphQlTester`——spring-graphql 2.1.0 已移除
   `GraphQlTester.create(GraphQlSource)`）。关键手法是把 N+1 变成可断言的数字：`stats` 暴露批量/单条调用次数，
   `batchesAuthorBooks`/`batchesBookAuthors` 断言**执行前后差值等于 1**，换成 `@SchemaMapping` 会变成 3 而红；
   所有计数断言都用差值而非绝对值，避免方法执行顺序导致的偶发红。
+  这一轮还说明**安全类判据要按"全部满足"写，不能按"存在即可"写**：深度限制给自省查询留了宽松档，
+  判定写成"顶层含有 `__` 元字段"，而 `__typename` 也是元字段、客户端每次请求都会自动加，
+  于是"9 层业务查询 + `__typename`"直接用 20 层预算跑完（实测返回几十 KB）。
+  修成"顶层每一个选择都是元字段"才算自省，同一份查询重新被拦。测这种事必须走真端口发原始文档：
+  `isIntrospection` 的单测只能证明"我判对了字符串"，证明不了"引擎真的拒绝了这条请求"。
   补测时确认的三条"这一层特有的坑"：①**解析器单元测试断言的是调用次数，不是数据**——
   `@BatchMapping` 退化后返回的 `Map` 内容完全一样，只有 `verify(service).booksByAuthorIds(List.of(...))`
   加 `verifyNoMoreInteractions` 能抓住；②**空列表 ≠ null**：`Author.books` 是 `[Book!]!`，

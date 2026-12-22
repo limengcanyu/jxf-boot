@@ -131,24 +131,34 @@ curl -s localhost:8100/graphql -H 'Content-Type: application/json' \
    `maximum query depth exceeded 13 > 8`（`classification: ExecutionAborted`，无 `data`）。
    13 层是 GraphiQL 打开页面时发的标准 IntrospectionQuery 的深度，于是 `/graphiql` 页面能打开、
    网络请求也是 200，但 schema 面板全空——服务端日志一切正常，只有站在浏览器里的人看得见。
-   修法是按操作分两档：顶层选择里出现 `__` 开头的元字段（含藏在 fragment / inline fragment 里的）
-   就按自省算，用 20 层上限；其余一律 8 层。20 这个数不是随手取的——graphql-java 自己也有
-   `BadFaithIntrospection` 检查，深度超过 20 直接拒，两档正好衔接。
-8. **首版 `StatsResponse` 只有 `authorSingleCalls`**，于是反方向的批量（`Book.author`）在指标上完全看不见：
+   修法是按操作分两档：**顶层每一个**选择都是 `__` 开头的元字段（含藏在 fragment / inline fragment 里的）
+   才按自省算，用 20 层上限；其余一律 8 层。20 这个数不是随手取的——graphql-java 自己也有
+   `BadFaithIntrospection` 检查，深度超过 20 直接拒，两档正好衔接。判据为什么必须是"全部"而不是"含有"，
+   见下面第 9 条。
+9. **自省豁免写宽一个词，深度限制就废了。** 第一版判据是"顶层**含有** `__` 开头的元字段就算自省"，
+   而 `__typename` 也是元字段——Apollo / urql 这类客户端每次请求都会自动补上它。实测同一份 9 层查询：
+   不带 `__typename` 时 `maximum query depth exceeded 9 > 8`；末尾加一个 `__typename` 后，
+   整条请求被当成自省、用 20 层预算**完整执行**，返回几十 KB（3 个作者 × 各自 3 本书 × 4 层递归）。
+   请求体只多 12 个字节，深度限制形同虚设，而且从响应里看不出任何异常。
+   修法是把判据从"含有"改成"**全部**"：`{ __typename }`、`{ __schema { ... } }` 仍算自省，
+   `{ authors { ... } __typename }` 和 `{ __schema { ... } authors { ... } }` 都回到 8 层业务档。
+   教训是**白名单式的安全判定不能用 `any`，只能用 `all`**——只要给"混进去一个"留口子，
+   客户端默认行为就能把口子撑开。
+10. **首版 `StatsResponse` 只有 `authorSingleCalls`**，于是反方向的批量（`Book.author`）在指标上完全看不见：
    实测 `books{items{author{name}}}` 之后 `authorSingleCalls` 仍是 0，看起来像"根本没查"。
    补了 `authorBatchCalls` 才看得到那 1 次批量调用。
 
 ## 7. 测试
 
 ```bash
-# 单元 72 条
+# 单元 85 条
 mvn -B -pl asura-graphql -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 15 条（RANDOM_PORT + 原生 HttpClient），不启任何容器
+# 集成 18 条（RANDOM_PORT + 原生 HttpClient），不启任何容器
 mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **174/174 = 100%**、分支 **66/66**、方法 68/68、类 20/20（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+行覆盖 **207/207 = 100%**、分支 **86/86**、方法 73/73、类 21/21（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
@@ -163,13 +173,13 @@ mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 | `repository/InMemoryAuthorRepositoryTest` | 6 | 批量/单条计数分离、空/null 集合、`existsById` 不污染计数、`findAll` 顺序与快照 |
 | `domain/DomainValidationTest` | 7 | 空白与 null 的 id/名称/authorId 都被拒、`year` 上界与 `priceCents` 下界、record 按值相等、`BookPage` 复制并冻结 items |
 | `config/GraphQlQueryLimitConfigTest` | 2 | 容器里真的有 `DepthLimitInstrumentation` Bean（没注册成 Bean 时限制静默失效）、自省上限高于 GraphiQL 的 13 层 |
-| `config/DepthLimitInstrumentationTest` | 10 | 自省判定的每条分支（元字段 / 具名 fragment / inline fragment / 找不到的 fragment / 套娃超 4 层 / 没有元字段的 fragment）、真跑一次执行验证超限错误码与自省豁免 |
+| `config/DepthLimitInstrumentationTest` | 12 | 自省判定的每条分支（纯元字段 / 具名 fragment / inline fragment / 找不到的 fragment / 套娃超 4 层 / 没有元字段的 fragment / **业务查询夹带 `__typename` 不算自省** / 自省与业务混在顶层也不算）、真跑一次执行验证超限错误码与自省豁免（含 `__typename` 绕过手法必须被拦） |
 | `exception/GraphQlApiExceptionTest` | 3 | 码与消息分离、子类各带稳定码、是 unchecked |
 | `AsuraGraphqlApplicationTest` | 4 | `@SpringBootApplication`、默认构造器无副作用、`main` 委托给 `SpringApplication.run` 且 `args` 透传 |
 
 | 集成测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `GraphQlApiIT` | 17 | 查询带出作者、分页元信息、`size` 超限只一条错且 `data.books=null`、巨大页号返回空页、深嵌套查询被深度限制挡住且一次库查询都没发、第 8 层放行第 9 层拦住的边界、GraphiQL 标准自省查询（深度 13）放行、两个方向的批量差值=1、mutation 后总数 +1 且能查回、两个业务错误码、字段越界、查不到的书 data 不为 null、字段名写错仍 200、`/graphql/schema`、`/graphiql` 307、非 JSON 400 |
+| `GraphQlApiIT` | 18 | 查询带出作者、分页元信息、`size` 超限只一条错且 `data.books=null`、巨大页号返回空页、深嵌套查询被深度限制挡住且一次库查询都没发、夹带 `__typename` 不能绕过深度限制、第 8 层放行第 9 层拦住的边界、GraphiQL 标准自省查询（深度 13）放行、两个方向的批量差值=1、mutation 后总数 +1 且能查回、两个业务错误码、字段越界、查不到的书 data 不为 null、字段名写错仍 200、`/graphql/schema`、`/graphiql` 307、非 JSON 400 |
 
 三条值得单独说明的：
 

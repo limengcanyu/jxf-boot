@@ -6486,6 +6486,47 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.143 asura-graphql：自省豁免的判据写成"含有"，加一个 `__typename` 就绕过深度限制
+
+模块已经整改过一轮（第三轮 1.3.0），覆盖满、`stats` 把 N+1 变成可断言的数字、深度限制也做了双档。
+这一轮盯的是"防护本身有没有洞"。`DepthLimitInstrumentation` 的判定是
+`containsMetaField(操作顶层选择集)` —— 顶层**只要出现**一个 `__` 开头的字段，整条请求就按自省处理，
+用 20 层预算。而 `__typename` 也是 `__` 开头，Apollo / urql / Relay 这类客户端**每次请求都会自动补一个**。
+
+实测（真端口 8100 风格，同一份 9 层自引用查询）：
+
+| 请求 | 结果 |
+|---|---|
+| `{ authors { books { author { books { author { books { author { books { title } } } } } } } } }` | `maximum query depth exceeded 9 > 8`，`code=QUERY_TOO_DEEP` |
+| 同一份 + 末尾 `__typename` | **完整执行**，`data` 里 3 个作者 × 各自 3 本书 × 4 层递归，响应几十 KB |
+
+请求体只多 12 个字节，后端一次库查询都不少发，深度限制等于没有。而且从响应看不出异常——
+它本来就该返回数据。
+
+**修法**：判据从"含有"改成"**全部**"——顶层每一个 selection 都是元字段才算自省。
+`{ __typename }`、`{ __schema { ... } }` 仍是自省（GraphiQL 不受影响），
+`{ authors { ... } __typename }` 与 `{ __schema { ... } authors { ... } }` 回到 8 层业务档。
+顺带把 `containsMetaField` 改名 `allMetaFields`，语义变了名字就该变，不然下一个改代码的人会照旧理解。
+
+实现上还清掉了一个不可覆盖的分支：原来的 `isMetaSelection` 末尾有 `return false` 兜底、
+条件里还有 `getSelections().isEmpty()`，但 graphql-java 的 `Selection` 只有
+`Field` / `InlineFragment` / `FragmentSpread` 三种实现，空选择集在语法上就不存在——
+这两处永远走不到，只会让覆盖率报表长期挂一行红。改成 if / else-if / else 三分支后，
+每条都有测试走到，覆盖回到 100%。
+
+**改动**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `config/DepthLimitInstrumentation.java` | 自省判据改为"顶层全部 selection 都是元字段"；`containsMetaField` → `allMetaFields`；去掉不可达的兜底分支与空集判断 | 堵住 `__typename` 后门 |
+| `config/DepthLimitInstrumentationTest` | 10 → 12 条：业务查询夹带 `__typename` 不算自省、自省与业务混顶层也不算；执行级补"`__typename` 绕过手法必须被拦" | 原来有一条用例把"含 `__typename` 就算自省"当成正确行为钉住了，等于把 bug 写进了规格 |
+| `controller/GraphQlApiIT` | 17 → 18 条：真端口发"9 层 + `__typename`"，断言 `QUERY_TOO_DEEP` 且 `data` 为空 | 单测只能证明"判对了字符串"，证明不了引擎真的拒绝 |
+| `asura-graphql/README.md` | §6 新增第 9 条（含前后对比）、第 7 条补判据说明；§7 数字 85/18、207/207 | 记录这一次绕过与修法 |
+| `TESTING.md` | 该模块条目改 85/18，补"安全判据用 all 不用 any" | 同上 |
+
+**结果**：单测 85/85 绿（原 83），覆盖率 207/207 行、86/86 分支、73/73 方法、21/21 类，全 100%；
+集成 18/18 绿（10.7s，不启容器）。九项结构校验全绿。
+
 ### 4.6.142 asura-database-samples：JPA 的 `insert` 其实是 upsert，主键重复会静默覆盖别人的行
 
 这个模块的平台已经打好了：四套实现（JdbcClient / JPA / jOOQ / r2dbc）共用一份 `UserRepository` 契约，
