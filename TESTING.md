@@ -350,7 +350,7 @@
   `any(Message.class), any(MessageQueueSelector.class), any(Object.class)`；`SendResult` 也没有四参构造器
   （`(SendStatus, msgId, offsetMsgId, MessageQueue, offset)`），漏一个 id 断言会拿到 null；
   ④**消费者 `start()` 在 namesrv 不可达时真会抛**，断言"能看出连的哪个 namesrv"必须遍历整条 cause 链。
-- `asura-jwt`：已整改完成（第三轮，1.4.0），62 条纯单元（行 121/123、分支 28/28、方法 30/30、类 9/9）
+- `asura-jwt`：已整改完成（第四轮，1.6.0），68 条纯单元（行 126/128、分支 28/28、方法 30/30、类 9/9）
   + 2 条集成（无容器，`@SpringBootTest` 真起上下文），可作为**加密/签名工具类**的参考样例。
   第一轮铺测试时记录的关键点仍然有效：①常量类里的 `static final` 字面量会被 javac 内联，
   测试"读过"并不会触发静态初始化，覆盖静态块必须碰非编译期常量（`JWT_ID`）；
@@ -379,6 +379,12 @@
   并补 `parseJWT(jwt, expectedIssuer)`，签发时写的 issuer 终于能被校验。
   另外记一条：JWT 的 `exp` 是秒级 NumericDate，`ttl=1s` 实际只能活 0~1 秒，探针签完立刻读就吃过
   `ExpiredJwtException: expired 188 milliseconds ago`——断言"能签发"可以，断言"1 秒后还能用"必然不稳。
+  第四轮盯的是**两套 API 之间的一致性**：`JwtUtils` 签发时写 `iss=rock` 且提供 `parseJWT(jwt, issuer)`，
+  而文档主推的新写法 `JJwtHsUtils` / `JJwtRsaUtils` 签出来的令牌**没有 `iss`**——用推荐路径去验自己的令牌
+  必然抛 `MissingClaimException`（实测 payload 只有 `tenant_id/user_id/iat/exp`）。
+  修法是让签发与验签对称：三个签发入口统一写 `iss = JwtConst.ISSUER`（`creatJWS(Claims)` 覆盖调用方自带的 iss），
+  两个 `readJWS` 同步 `requireIssuer`，于是"同一把密钥、iss 不同的令牌"再也进不来。
+  这类缺陷的探测方法是**把模块公开的每条路径两两交叉跑一遍**，只看单条路径的测试永远发现不了。
 - `asura-common`：已整改完成，`DynamicFieldObjectRespVOTest`（11 条）+ `HttpUtilsTest`（4 条），全绿 0.2 秒，
   可作为**公共库纯函数**的参考样例：`null` 入参、空集合、返回列表可变性、重复键合并规则、编码边界
   （中文、空格、保留字符、`null`）各有一条；库模块不需要 `*IT`，也就没有容器和端口。

@@ -19,7 +19,7 @@ JWT 签发与验签的工具库：HS256 对称签名、RS256 非对称签名各�
 | `constant/JwtConst` | `SECRET_KEY`、`JWT_TTL`、`ISSUER`、`TOKEN_EXPIRE_TIME` 等常量 |
 | `constant/TokenConst` | claim 名：`tenant_id` / `company_id` / `user_id` / `login_uuid` |
 | `entity/TokenEntity` | 与上面四个 claim 一一对应的载体（Lombok `@Data @Builder`） |
-| `utils/JJwtHsUtils` | HS256：`creatJWS(Claims)`、`creatJWS(TokenEntity[, ttl])`、`readJWS(String)` |
+| `utils/JJwtHsUtils` | HS256：`creatJWS(Claims)`、`creatJWS(TokenEntity[, ttl])`、`readJWS(String)`（签发写 `iss`、验签校验 `iss`） |
 | `utils/JJwtRsaUtils` | RS256：`genRsaKey([keySize])` 返回公私钥、`getRSAPublicKey/getRSAPrivateKey`、`creatJWS(priKey, entity[, ttl])`、`readJWS(pubKey, jws)` |
 | `utils/JwtUtils` | 老式 jjwt 写法（`createJWT` / `parseJWT`），保留作对照，密钥派生已改为复用 `JJwtHsUtils` |
 | `exception/JwtKeyException` | 密钥材料不可用（空、Base64 非法、不是 RSA 密钥），继承 `IllegalStateException` 而非 `JwtException` |
@@ -62,7 +62,12 @@ JWT 签发与验签的工具库：HS256 对称签名、RS256 非对称签名各�
 9. **签发时写 issuer、解析时却不校验，等于没写**。`JwtUtils.parseJWT(String)` 只看签名：
    多服务共用同一个 `SECRET_KEY` 时，别的服务（或拿到密钥的人）签的令牌一样能过。
    现在提供 `parseJWT(jwt, expectedIssuer)`（内部 `requireIssuer`），`expectedIssuer` 为空直接拒绝，
-   免得被当成"跳过校验"用。同理，早先 `JwtUtils` 硬编码了 `uid=123456 / user_name=admin / nick_name`
+   免得被当成"跳过校验"用。
+   **这条曾经只做在旧写法上**：`JJwtHsUtils` / `JJwtRsaUtils` 签出来的令牌压根没有 `iss`，
+   于是 README 推荐的 `parseJWT(jwt, JwtConst.ISSUER)` 对它们必然抛 `MissingClaimException`
+   ——模块自己签的令牌走不通模块自己推荐的验证路径。现在两个新工具签发时统一写 `iss = JwtConst.ISSUER`
+   （`creatJWS(Claims)` 会覆盖调用方自带的 `iss`），`readJWS` 同步 `requireIssuer`：
+   同一把密钥、`iss` 不同的令牌一律拒。要接受外部签发人，用 `parseJWT(jwt, issuer)` 显式给出期望值。同理，早先 `JwtUtils` 硬编码了 `uid=123456 / user_name=admin / nick_name`
    三条示例 claim——<b>每一个</b>用它签出来的令牌都声称自己是 admin，接进真实系统后按 `user_name`
    判权限的地方会对所有令牌放行；这三条已删除，业务声明由调用方给。
 
@@ -79,23 +84,23 @@ mvn -pl asura-jwt -am install -DskipTests
 java -jar asura-jwt/target/asura-jwt-1.6.0-SNAPSHOT.jar
 ```
 
-### 4.1 纯单元测试（62 条，秒级，不起容器）
+### 4.1 纯单元测试（68 条，秒级，不起容器）
 
 ```bash
 mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage -o
 ```
 
-行覆盖 **121/123 = 98.37%**（分支 28/28 = 100%、方法 30/30、类 9/9）。未覆盖的 2 行是
+行覆盖 **126/128 = 98.44%**（分支 28/28 = 100%、方法 30/30、类 9/9）。未覆盖的 2 行是
 `JJwtRsaUtils.generateKeyPair` 里 `NoSuchAlgorithmException` 的 catch——JDK 一定带 RSA 实现，
 这条分支只能靠 mock 静态方法硬造，属于"永远走不到"的防御代码；它是 checked 异常，不写 catch 编译不过。
 其余所有分支（含非 RSA 密钥、空密钥、EC 密钥误用）都已覆盖。
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `JJwtHsUtilsTest` | 14 | `TokenEntity` / `Claims` 往返、篡改抛异常、过期抛 `ExpiredJwtException`、换密钥签的令牌被 `SignatureException` 拒、RS256 令牌送到 HS256 解析器被拒 |
+| `JJwtHsUtilsTest` | 18 | `TokenEntity` / `Claims` 往返、篡改抛异常、过期抛 `ExpiredJwtException`、换密钥签的令牌被 `SignatureException` 拒、RS256 令牌送到 HS256 解析器被拒、**签发带 `iss` 且旧写法 `parseJWT(jwt, issuer)` 能验**、**异 issuer / 缺 issuer 一律拒**、`creatJWS(Claims)` 覆盖调用方 `iss` |
 | `JJwtHsTest` | 4 | JJWT 原生 HS256：签发后能读 header、篡改失败、换密钥失败、过期抛异常 |
-| `JJwtRsaUtilsTest` | 7 | base64 私钥签发 + 公钥验签后四个字段一致、篡改抛异常、默认带 iat/exp、显式 null ttl 不写 exp、已过期令牌抛 `ExpiredJwtException` |
+| `JJwtRsaUtilsTest` | 9 | base64 私钥签发 + 公钥验签后四个字段一致、篡改抛异常、默认带 iat/exp、显式 null ttl 不写 exp、已过期令牌抛 `ExpiredJwtException`、**签发带 `iss`**、**签名正确但 `iss` 不对也要拒** |
 | `JJwtRsaUtilsKeyMaterialTest` | 12 | 非法/空/EC 公钥私钥一律抛 `JwtKeyException` 且消息不含密钥本体、下游 `readJWS`/`creatJWS` 同样抛 `JwtKeyException`、合法密钥解析出同模数公私钥、`genRsaKey(2048)` 可用、两次生成密钥不同、`genRsaKey()` 默认 4096 位、低于 2048 位直接拒绝 |
 | `JJwtRsaTest` | 2 | 现生成的密钥对做私签公验、篡改后验签失败 |
 | `JwtUtilsTest` | 10 | 旧写法往返、过期抛异常、负 ttl 不写 `exp`、ttl=0 即签即过期、密钥派生与 `JJwtHsUtils` 一致（交叉验证） |

@@ -6486,6 +6486,45 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.145 asura-jwt：模块自己签的令牌，走不通模块自己推荐的验证路径
+
+这个模块已经整改过三轮（覆盖满、密钥种子、ttl 下限都修过），这一轮盯的是**两套 API 之间的一致性**：
+`JwtUtils`（老写法）签发时写 `iss = rock`，并且提供了 `parseJWT(jwt, expectedIssuer)`，
+README 第 9 条把"多服务共用密钥时必须校验 issuer"写成了推荐做法；
+但文档同时说"新代码用 `JJwtHsUtils` / `JJwtRsaUtils`"——而这两个工具签出来的令牌**根本没有 `iss`**。
+
+探针实测（三个入口各签一次，把 payload 打出来）：
+
+| 签发入口 | payload |
+| :--- | :--- |
+| `JJwtHsUtils.creatJWS(entity, 5min)` | `{tenant_id=t, user_id=user-1, iat=..., exp=...}` |
+| `JJwtRsaUtils.creatJWS(pri, entity, 5min)` | `{tenant_id=t, user_id=user-1, iat=..., exp=...}` |
+| `JwtUtils.createJWT(id, ISSUER, sub, 60s)` | `{jti=id-1, iat=..., iss=rock, sub=sub-1, exp=...}` |
+
+于是 `JwtUtils.parseJWT(hsToken, JwtConst.ISSUER)` 抛
+`MissingClaimException: Missing 'iss' claim. Expected value: rock`。
+换句话：**模块按推荐做法签发，再按推荐做法验签，验不过**。多服务共用 `SECRET_KEY` 时更危险——
+真正实现"只认自己签发的令牌"的那条路，对新写法完全不可用。
+
+修法是让签发与验签对称，而不是只补一半：
+
+1. 三个签发入口统一 `.issuer(JwtConst.ISSUER)`——`creatJWS(Claims)` 会**覆盖**调用方自带的 `iss`，
+   否则"本模块签发的令牌"没有共同特征可校验；`iat/exp` 的写法保持不变。
+2. 两个 `readJWS` 同步加 `requireIssuer(JwtConst.ISSUER)`。这一步会拒掉"同一把密钥、`iss` 不同"的令牌，
+   是这次改动里唯一的行为破坏点；需要接受外部签发人的场景仍走 `parseJWT(jwt, issuer)` 显式给期望值。
+3. `JwtUtils.parseJWT(String)`（不校验 issuer 的重载）保持原样——它是给"只看签名"的旧场景留的，
+   README 已经写明多服务共用密钥时不要用它。
+
+测试：`JJwtHsUtilsTest` 14→18（签发带 `iss` 且 `parseJWT(jwt, issuer)` 能验、异 issuer 抛
+`IncorrectClaimException`、缺 issuer 抛 `MissingClaimException`、`creatJWS(Claims)` 覆盖调用方的 `iss`；
+原来那条"只有 userId 时 claims 恰好 3 个"的断言改成 4 个并断言 `iss`）、
+`JJwtRsaUtilsTest` 7→9（签发带 `iss`、签名正确但 `iss` 不对仍拒）。
+写 RSA 那条时遇到一个细节：拿别人的私钥签、再用本模块公钥验，抛的是 `SignatureException`（签名先失败），
+`iss` 校验根本没机会执行——所以要断言 `iss` 这一层，必须用**对方自己的公钥**去验。
+
+结果：纯单元 68/68、行覆盖 126/128（未覆盖 2 行仍是 `generateKeyPair` 里 `NoSuchAlgorithmException`
+的 catch，JDK 上不可达）、分支 28/28 = 100%、方法 30/30、类 9/9，IT 2/2 绿，无容器。
+
 ### 4.6.144 asura-netty：两端都没有帧解码器，粘包丢消息、拆包直接没回包
 
 服务的 pipeline 只有 `StringDecoder` + `StringEncoder`，中间没有任何帧解码器。Netty 自己的

@@ -2,7 +2,9 @@ package org.asura.jwt;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
+import io.jsonwebtoken.IncorrectClaimException;
 import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.MissingClaimException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import io.jsonwebtoken.security.SignatureException;
@@ -10,6 +12,7 @@ import org.asura.jwt.constant.JwtConst;
 import org.asura.jwt.constant.TokenConst;
 import org.asura.jwt.entity.TokenEntity;
 import org.asura.jwt.utils.JJwtHsUtils;
+import org.asura.jwt.utils.JwtUtils;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -181,7 +184,55 @@ class JJwtHsUtilsTest {
 
         assertThat(claims.get(TokenConst.USER_ID, String.class)).isEqualTo("user-1");
         assertThat(claims.get(TokenConst.TENANT_ID, String.class)).isNull();
-        assertThat(claims).containsKeys("iat", "exp");
-        assertThat(claims.size()).isEqualTo(3);
+        assertThat(claims).containsKeys("iat", "exp", "iss");
+        // iss 由模块统一写入，所以只有 userId 时也是四个声明（iat / exp / iss / user_id）
+        assertThat(claims.size()).isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("签出来的令牌带本模块的签发人，旧写法 parseJWT(jwt, issuer) 能直接验证")
+    void issuedTokenCarriesModuleIssuer() {
+        String token = JJwtHsUtils.creatJWS(tokenEntity(), Duration.ofMinutes(5));
+
+        assertThat(JJwtHsUtils.readJWS(token).getIssuer()).isEqualTo(JwtConst.ISSUER);
+        // 修之前这里抛 MissingClaimException：新写法不写 iss，而 README 推荐的校验方式要求 iss，
+        // 等于"模块自己签的令牌走不通模块自己推荐的验证路径"
+        assertThat(JwtUtils.parseJWT(token, JwtConst.ISSUER).get(TokenConst.USER_ID, String.class))
+                .isEqualTo("user-1");
+    }
+
+    @Test
+    @DisplayName("别的服务用同一把密钥签的令牌（iss 不同）必须被拒，不能只看签名")
+    void foreignIssuerIsRejected() {
+        SecretKey sharedKey = JJwtHsUtils.getSecretKey();
+        String foreign = Jwts.builder()
+                .subject("alice")
+                .issuer("another-service")
+                .signWith(sharedKey, Jwts.SIG.HS256)
+                .compact();
+
+        assertThatThrownBy(() -> JJwtHsUtils.readJWS(foreign))
+                .isInstanceOf(IncorrectClaimException.class)
+                .hasMessageContaining("iss");
+    }
+
+    @Test
+    @DisplayName("连 iss 都没有的令牌同样被拒：缺声明不等于跳过校验")
+    void missingIssuerIsRejected() {
+        String noIssuer = Jwts.builder()
+                .subject("alice")
+                .signWith(JJwtHsUtils.getSecretKey(), Jwts.SIG.HS256)
+                .compact();
+
+        assertThatThrownBy(() -> JJwtHsUtils.readJWS(noIssuer))
+                .isInstanceOf(MissingClaimException.class);
+    }
+
+    @Test
+    @DisplayName("creatJWS(Claims) 也统一写模块签发人：调用方自带的 iss 会被覆盖")
+    void claimsOverloadOverridesIssuer() {
+        String token = JJwtHsUtils.creatJWS(Jwts.claims().subject("alice").issuer("caller").build());
+
+        assertThat(JJwtHsUtils.readJWS(token).getIssuer()).isEqualTo(JwtConst.ISSUER);
     }
 }

@@ -153,6 +153,7 @@ public class JJwtRsaUtils {
                 .claim(TokenConst.COMPANY_ID, tokenEntity.getCompanyId())
                 .claim(TokenConst.USER_ID, tokenEntity.getUserId())
                 .claim(TokenConst.LOGIN_UUID, tokenEntity.getLoginUUID())
+                .issuer(JwtConst.ISSUER)
                 .issuedAt(Date.from(now));
         if (ttl != null) {
             builder.expiration(Date.from(now.plus(ttl)));
@@ -161,11 +162,15 @@ public class JJwtRsaUtils {
     }
 
     /**
-     * 解析并验签。验签失败抛 JwtException；密钥本身不可用抛 {@link JwtKeyException}，两者要分开处理。
+     * 解析并验签，同时要求 {@code iss} 是本模块的签发人（与 HS 侧一致）。
+     *
+     * <p>验签失败、{@code iss} 不匹配抛 JwtException；密钥本身不可用抛 {@link JwtKeyException}，
+     * 两者要分开处理——前者是 401，后者是 500 + 告警。
      */
     public static Claims readJWS(String publicKey, String jwsString) {
         return Jwts.parser()
                 .verifyWith(getRSAPublicKey(publicKey))
+                .requireIssuer(JwtConst.ISSUER)
                 .build()
                 .parseSignedClaims(jwsString)
                 .getPayload();
