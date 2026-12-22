@@ -21,7 +21,7 @@ Excel 导入导出：上传一个 xlsx，按"固定列 + 动态列"解析成结�
 
 ```bash
 mvn -pl asura-fastexcel -am -DskipTests=true clean package
-java -jar asura-fastexcel/target/asura-fastexcel-1.5.0-SNAPSHOT.jar
+java -jar asura-fastexcel/target/asura-fastexcel-1.5.0.jar
 # 端口 8173
 ```
 

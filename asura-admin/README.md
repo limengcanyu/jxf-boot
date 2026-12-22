@@ -23,7 +23,7 @@ README 第 8 节列了几处踩坑，都是实测出来的。
 mvn -B -pl asura-admin -am -DskipTests=true clean package
 
 # 监控端，8158
-java -jar asura-admin/target/asura-admin-1.5.0-SNAPSHOT.jar
+java -jar asura-admin/target/asura-admin-1.5.0.jar
 
 # 被监控端，8159（另开一个终端）
 java -jar asura-admin/target/asura-admin-1.3.0-client.jar

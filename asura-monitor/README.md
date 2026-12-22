@@ -25,10 +25,10 @@ management.endpoints.web.exposure.include: "*"
 mvn -pl asura-monitor -am clean package -DskipTests=true
 
 # 默认 dev
-java -jar asura-monitor/target/asura-monitor-1.5.0-SNAPSHOT.jar
+java -jar asura-monitor/target/asura-monitor-1.5.0.jar
 
 # 生产配置
-java -jar asura-monitor/target/asura-monitor-1.5.0-SNAPSHOT.jar --spring.profiles.active=prod
+java -jar asura-monitor/target/asura-monitor-1.5.0.jar --spring.profiles.active=prod
 ```
 
 端口 8156。也可以 `PROFILE=prod java -jar ...`。

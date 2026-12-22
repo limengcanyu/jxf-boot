@@ -50,7 +50,7 @@ curl -X PUT -d 'app:
 
 ```bash
 mvn -pl asura-consul -am clean package -DskipTests=true
-java -jar asura-consul/target/asura-consul-1.5.0-SNAPSHOT.jar
+java -jar asura-consul/target/asura-consul-1.5.0.jar
 ```
 
 端口 8153。Consul 不在默认地址时用环境变量：`CONSUL_HOST=10.0.0.5 CONSUL_PORT=8501 java -jar ...`。
@@ -83,7 +83,7 @@ sleep 3 && curl http://localhost:8153/config
 启第二个实例，看服务发现：
 
 ```bash
-java -jar asura-consul/target/asura-consul-1.5.0-SNAPSHOT.jar --server.port=8154
+java -jar asura-consul/target/asura-consul-1.5.0.jar --server.port=8154
 curl -s http://localhost:8500/v1/catalog/service/asura-consul | grep -E 'ServiceName|ServicePort'
 # 两个实例，端口 8153 / 8154
 ```
