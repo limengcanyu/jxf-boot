@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.132 asura-kafka：拼错字段名回 202，落一条 `itemName=null` 的事件；Jackson 3 把这条默认关了
+
+第八轮第 3 家。上两家的判据是「入口用 DTO」与「文档端口要有代码兑现」，这一家盯的是同一类问题的
+第三层：**DTO 有了、校验也加了，但客户端写错一个字母仍然静默通过**。
+
+**怎么发现的**：`asura-liteflow`/`asura-statemachine` 在 1.3.0 就开了
+`fail-on-unknown-properties`，`asura-kafka` 没开。真机（`@SpringBootTest(RANDOM_PORT)` + `@EmbeddedKafka`）
+打一条：
+
+```
+POST /api/order-events {"itemNam":"键盘","quantity":1,"amount":9.9}
+  → 202 {"orderId":"...","itemName":null,"quantity":1,"amount":9.9}
+```
+
+`itemNam` 被 Jackson 静默丢弃，`itemName` 为 null 的事件照样投进 Kafka；消费端
+`OrderEventListener` 拼日志时 NPE、进死信，排查要翻到消费端才发现"源头那个字段根本没传"。
+**拼错一个字母，全链路都"成功"了。**
+
+**根因两层**
+1. 默认值变了。Jackson 2 的 `FAIL_ON_UNKNOWN_PROPERTIES` 默认 **true**，Jackson 3（Boot 4）改成了
+   **false**——"上游多加字段不要炸"成了默认，代价是"自己拼错也当没看见"。而这个仓库一直没有显式配过它，
+   所以从 Boot 3 升上来之后这些模块的行为是**悄悄变的**，编译、启动、日志都没有任何提示。
+2. 就算开了，错误也对调用方没用。Jackson 只在 message 里写一句 `Unrecognized field "itemNam"`，
+   400 的 `detail` 会把这句英文原样吐出去，前端没法据此标红输入框。
+
+**改动（1 配置 + 1 主代码 + 3 测试 + 3 文档）**
+- `application.yml` 加 `spring.jackson.deserialization.fail-on-unknown-properties: true`。
+  只影响 HTTP 层的 ObjectMapper——Kafka 的 `JsonDeserializer` 有自己的 mapper，消费端行为不变。
+- `ApiExceptionHandler#handleUnreadableBody`：命中未识别字段时把 `detail` 换成
+  「请求体包含未知字段：itemNam，请检查字段拼写」，并 `setProperty("field", "itemNam")`，前端可直接标红。
+- 新增 `unknownFieldOf`：沿 cause 链按**类名**找 `UnrecognizedPropertyException`，再用反射取
+  `getPropertyName()`。不硬 import 是因为 Jackson 2 在 `com.fasterxml.jackson.databind.exc`、
+  Jackson 3 在 `tools.jackson.databind.exc`，同名同义但类型不兼容——硬绑一个就把模块钉死在某条升级路径上。
+  取不到字段名时退回通用文案，不因为"取不到名字"再抛一个 500。
+- 测试：`ApiExceptionHandlerTest` 22→**28**（拼错字段的 MVC 用例、cause 链三种退化：无该类异常、
+  类名匹配但无 getter、cause 自引用）；`ValidationErrorSupport` 加 `fieldErrorWithoutMessage`；
+  `ApiErrorSemanticsIT` 9→**10**（真端口上拼错字段 400 且 `field` 平铺顶层）。
+
+**踩到的两个测试坑（都写进 README 了）**
+1. `MockMvcBuilders.standaloneSetup` 里没有 Boot 的 `spring.jackson.*` 配置，用默认转换器测不出 400——
+   必须自己 `new MappingJackson2HttpMessageConverter(new ObjectMapper().enable(FAIL_ON_UNKNOWN_PROPERTIES))`。
+   而且这个转换器是 Jackson 2 那支，抛出来的正好是 2.x 的 `UnrecognizedPropertyException`，
+   顺带把"类名判断跨版本"这条验证了。
+2. standalone 里 `ProblemDetail` 的 mixin 没注册，`field`/`errors` 会落在 `properties` 下面而不是平铺，
+   所以 MVC 用例只钉 `detail`，`field` 交给真端口 IT。`ProblemDetail#getProperties()` 在没有自定义属性时
+   还会返回 null，断言前要先归一。
+
+**口径**：单元 60→**70**、集成 11→**12**，行 **200/200**、分支 **56/56**、方法 58/58、类 16/16、
+指令 925/925 —— 全 100%。原来那 7 个未覆盖分支（字段错误无 message、415 无 Content-Type、
+ErrorResponse 自带中文标题、非标准状态码、无请求上下文、JSON 提前结束、`?`）也都补掉了。
+
+**判定标准（第八轮第 3 层）**：**默认值变更要当成行为变更加以验证**。Jackson 3 把
+`FAIL_ON_UNKNOWN_PROPERTIES` 从 true 改成 false 是文档里的一句话，落到业务上就是"拼错字段静默成功"。
+大版本升级后，凡是"靠默认值兜着"的行为（未知字段、空 bean、日期宽容解析、循环引用）都得显式写死一遍，
+否则新默认值会替你做决定——而且不告诉你。
+
 ### 4.6.131 asura-mongodb：一个 `"version":9` 就能把创建接口打成 500；8093 只是文档里的端口
 
 第八轮第 2 家。上一家 `asura-ai` 定的判据是「入口用 DTO，不用实体」，扫全仓 `@RequestBody` 的类型时

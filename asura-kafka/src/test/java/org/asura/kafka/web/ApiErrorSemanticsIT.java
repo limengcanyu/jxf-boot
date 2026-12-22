@@ -125,6 +125,23 @@ class ApiErrorSemanticsIT {
     }
 
     @Test
+    @DisplayName("拼错字段名 → 400 并点名（改造前静默忽略，回 202 落一条 itemName=null 的事件）")
+    void unknownFieldIsRejected() {
+        ResponseEntity<String> response = client().post()
+                .uri("/api/order-events")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"itemNam\":\"键盘\",\"quantity\":1,\"amount\":9.9}")
+                .retrieve()
+                .toEntity(String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        JsonNode json = MAPPER.readTree(response.getBody());
+        assertThat(json.get("title").asString()).isEqualTo("请求体无法解析");
+        assertThat(json.get("field").asString()).isEqualTo("itemNam");
+        assertThat(json.get("detail").asString()).isEqualTo("请求体包含未知字段：itemNam，请检查字段拼写");
+    }
+
+    @Test
     @DisplayName("空 body → 400，提示缺请求体（不再回控制器方法签名）")
     void emptyBodyIsBadRequest() {
         ResponseEntity<String> response = client().post()

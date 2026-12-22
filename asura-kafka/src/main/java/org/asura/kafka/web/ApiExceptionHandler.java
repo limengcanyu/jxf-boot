@@ -97,10 +97,46 @@ public class ApiExceptionHandler {
      * <p>不接的话框架会把 "Required request body is missing: public org.asura.kafka.domain.OrderEvent
      * org.asura.kafka.web.OrderEventController.publish(...)" 原样回给客户端——内部类名和签名都漏出去了。
      */
+    /**
+     * 请求体读不出来。
+     *
+     * <p>字段拼错（{@code "itemNam"}）与类型不匹配（{@code "quantity":"abc"}）是两种错：
+     * 前者 Jackson 只在 message 里写一句 {@code Unrecognized field "itemNam"}，前端没法据此标红输入框，
+     * 所以单独把字段名提出来放进 {@code field}，detail 也换成中文。</p>
+     */
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ProblemDetail> handleUnreadableBody(HttpMessageNotReadableException e,
                                                               HttpServletRequest request) {
-        return respond(problem(HttpStatus.BAD_REQUEST, "请求体无法解析", readableReason(e), request));
+        ProblemDetail problem = problem(HttpStatus.BAD_REQUEST, "请求体无法解析", readableReason(e), request);
+        String unknownField = unknownFieldOf(e);
+        if (unknownField != null) {
+            problem.setDetail("请求体包含未知字段：" + unknownField + "，请检查字段拼写");
+            problem.setProperty("field", unknownField);
+        }
+        return respond(problem);
+    }
+
+    /**
+     * 从 cause 链上找出"未识别字段"的字段名。
+     *
+     * <p>按类名找而不是硬 import：Jackson 2 的 {@code UnrecognizedPropertyException} 在
+     * {@code com.fasterxml.jackson.databind.exc}、Jackson 3 的在 {@code tools.jackson.databind.exc}，
+     * 两者同名同义但类型不兼容，硬绑一个就把模块钉死在某条升级路径上。
+     * 字段名用反射取 {@code getPropertyName()}（两个版本的方法名一致）。</p>
+     */
+    private static String unknownFieldOf(Throwable e) {
+        for (Throwable cursor = e; cursor != null && cursor != cursor.getCause(); cursor = cursor.getCause()) {
+            if (!"UnrecognizedPropertyException".equals(cursor.getClass().getSimpleName())) {
+                continue;
+            }
+            try {
+                return String.valueOf(cursor.getClass().getMethod("getPropertyName").invoke(cursor));
+            } catch (ReflectiveOperationException ignored) {
+                // 取不到字段名就退回 readableReason 的通用文案，不因为这点小事 500
+                return null;
+            }
+        }
+        return null;
     }
 
     /** {@code ?page=abc} 这类：参数名和原值都要回给调用方，否则它只能猜是哪个参数错了。 */

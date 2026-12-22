@@ -32,6 +32,22 @@ final class ValidationErrorSupport {
         return new MethodArgumentNotValidException(new MethodParameter(method, 0), binding);
     }
 
+    /** 字段错误但没有 message：处理器要退回「不合法」而不是把 null 拼进文档。 */
+    static MethodArgumentNotValidException fieldErrorWithoutMessage(String field) {
+        BeanPropertyBindingResult binding = new BeanPropertyBindingResult(
+                new org.asura.kafka.web.dto.CreateOrderEventRequest(null, "item", 1, java.math.BigDecimal.ONE),
+                "request");
+        binding.rejectValue(field, "invalid", null);
+
+        Method method;
+        try {
+            method = Sample.class.getDeclaredMethod("handle", Object.class);
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
+        }
+        return new MethodArgumentNotValidException(new MethodParameter(method, 0), binding);
+    }
+
     static MethodArgumentNotValidException globalError(String message) {
         BeanPropertyBindingResult binding = new BeanPropertyBindingResult(
                 new org.asura.kafka.web.dto.CreateOrderEventRequest(null, "item", 1, java.math.BigDecimal.ONE),

@@ -35,6 +35,14 @@ spring:
         default.key.serde: org.apache.kafka.common.serialization.Serdes$StringSerde
         default.value.serde: org.apache.kafka.common.serialization.Serdes$StringSerde
 
+  jackson:
+    deserialization:
+      # 拼错字段名默认被静默忽略：{"itemNam":"键盘"} 会 202 落一条 itemName=null 的事件，
+      # 消费端再抛 NPE 进死信，问题离现场已经很远了。打开后 Jackson 抛 UnrecognizedPropertyException，
+      # ApiExceptionHandler 把它翻成 400 并点名是哪个字段。只影响 HTTP 层的 ObjectMapper，
+      # Kafka 的 JsonDeserializer 有自己的 mapper，不受这条影响。
+      fail-on-unknown-properties: true
+
 server:
   port: 8096
   error:

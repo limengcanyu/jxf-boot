@@ -108,6 +108,90 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("字段错误没有 message 时用「不合法」兜底，不把 null 拼进 errors")
+    void validationFieldWithoutMessageFallsBack() {
+        ProblemDetail problem = body(handler.handleValidation(
+                ValidationErrorSupport.fieldErrorWithoutMessage("itemName"), request));
+
+        assertThat(problem.getProperties()).containsEntry("errors", Map.of("itemName", "不合法"));
+    }
+
+    @Test
+    @DisplayName("415 但框架没给出 Content-Type 时写「未知类型」，不拼 null")
+    void unsupportedMediaTypeWithoutContentType() {
+        ProblemDetail problem = body(handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException((MediaType) null, List.of(MediaType.APPLICATION_JSON)),
+                request));
+
+        assertThat(problem.getDetail()).contains("收到 未知类型").doesNotContain("null");
+    }
+
+    @Test
+    @DisplayName("ErrorResponse 自带中文标题时不被英文 reason phrase 替换")
+    void errorResponseWithOwnTitleKept() {
+        ProblemDetail body = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "订单已存在");
+        body.setTitle("业务自己写的标题");
+
+        ProblemDetail problem = body(handler.handleUnexpected(new FakeErrorResponse(body), request));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.CONFLICT.value());
+        assertThat(problem.getTitle()).isEqualTo("业务自己写的标题");
+    }
+
+    @Test
+    @DisplayName("非标准状态码（HttpStatus.resolve 为 null）时保留原 body，不改标题")
+    void errorResponseWithNonStandardStatus() {
+        ProblemDetail body = ProblemDetail.forStatusAndDetail(
+                org.springframework.http.HttpStatusCode.valueOf(999), "自定义");
+
+        ProblemDetail problem = body(handler.handleUnexpected(new FakeErrorResponse(body), request));
+
+        assertThat(problem.getStatus()).isEqualTo(999);
+    }
+
+    @Test
+    @DisplayName("没有请求上下文时也能造信封，只是不写 instance")
+    void envelopeWithoutRequest() {
+        ProblemDetail problem = body(handler.handleValidation(
+                ValidationErrorSupport.globalError("请求不合法"), null));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getInstance()).isNull();
+    }
+
+    @Test
+    @DisplayName("JSON 提前结束也归到「不是合法 JSON」")
+    void unreadableUnexpectedEnd() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException(
+                "JSON parse error", new IllegalArgumentException("Unexpected end-of-input: expected close marker"),
+                new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+
+        assertThat(body(handler.handleUnreadableBody(e, request)).getDetail()).contains("不是合法 JSON");
+    }
+
+    /** 既是异常又是 ErrorResponse 的替身：用来测兜底里的"标题要不要汉化"分支。 */
+    private static final class FakeErrorResponse extends RuntimeException
+            implements org.springframework.web.ErrorResponse {
+
+        private final ProblemDetail body;
+
+        private FakeErrorResponse(ProblemDetail body) {
+            super("boom");
+            this.body = body;
+        }
+
+        @Override
+        public org.springframework.http.HttpStatusCode getStatusCode() {
+            return org.springframework.http.HttpStatusCode.valueOf(body.getStatus());
+        }
+
+        @Override
+        public ProblemDetail getBody() {
+            return body;
+        }
+    }
+
+    @Test
     @DisplayName("外层消息是空白时继续找 cause 里的可读原因")
     void blankOuterMessageFallsBackToCause() {
         HttpMessageNotReadableException e = new HttpMessageNotReadableException(
@@ -311,6 +395,100 @@ class ApiExceptionHandlerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.title").value("请求体无法解析"))
                 .andExpect(jsonPath("$.instance").value("/api/order-events"));
+    }
+
+    @Test
+    @DisplayName("拼错字段名 → 400 点名那个字段（改造前 fail-on-unknown-properties 没开，直接 202 静默吞掉）")
+    void unknownFieldIsNamedOverMvc() throws Exception {
+        MockMvc mockMvc = MockMvcBuilders
+                .standaloneSetup(new OrderEventController(mock(OrderEventPublisher.class), mock(EventTracker.class)))
+                .setControllerAdvice(new ApiExceptionHandler())
+                .setMessageConverters(
+                        new StringHttpMessageConverter(StandardCharsets.UTF_8),
+                        // standalone 里没有 Boot 的 spring.jackson.deserialization 配置，必须显式打开才能复现
+                        // 线上行为；这个转换器是 Jackson 2 的那支，抛出来的也正好是 2.x 的
+                        // UnrecognizedPropertyException——handler 按类名找字段名，两条链都能接住
+                        new MappingJackson2HttpMessageConverter(
+                                new com.fasterxml.jackson.databind.ObjectMapper().enable(
+                                        com.fasterxml.jackson.databind.DeserializationFeature
+                                                .FAIL_ON_UNKNOWN_PROPERTIES)))
+                .build();
+
+        mockMvc.perform(post("/api/order-events")
+                        .contentType("application/json")
+                        .content("{\"itemNam\":\"键盘\",\"quantity\":1,\"amount\":9.9}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("请求体无法解析"))
+                // field 的平铺依赖 Boot 给 ProblemDetail 注册的 mixin，standalone 里没有（会落在 properties 下），
+                // 所以这里只钉 detail；field 由 ApiErrorSemanticsIT 在真端口上验
+                .andExpect(jsonPath("$.detail").value("请求体包含未知字段：itemNam，请检查字段拼写"));
+    }
+
+    @Test
+    @DisplayName("cause 链上没有未识别字段时，detail 保持通用文案、不带 field")
+    void typeMismatchHasNoFieldProperty() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException(
+                "JSON parse error", new IllegalArgumentException("Cannot deserialize value of type int from String \"abc\""),
+                new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+
+        ProblemDetail problem = body(handlerFor().handleUnreadableBody(e, request));
+
+        assertThat(problem.getDetail()).contains("字段类型与接口定义不一致").doesNotContain("未知字段");
+        // 没有任何自定义属性时 ProblemDetail#getProperties 可能为 null，先归一成空 map 再断言
+        assertThat(problem.getProperties() == null ? Map.of() : problem.getProperties())
+                .doesNotContainKey("field");
+    }
+
+    @Test
+    @DisplayName("类名叫 UnrecognizedPropertyException、但取不到字段名时退回通用文案（不为这点小事 500）")
+    void unrecognizedWithoutGetterFallsBack() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException(
+                "boom", new UnrecognizedPropertyException("no getPropertyName here"),
+                new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+
+        ProblemDetail problem = body(handlerFor().handleUnreadableBody(e, request));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getProperties() == null ? Map.of() : problem.getProperties())
+                .doesNotContainKey("field");
+    }
+
+    @Test
+    @DisplayName("cause 自己指向自己时沿链遍历不死循环")
+    void selfCausedBodyErrorDoesNotHang() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException(
+                "boom", new SelfCausedException("自引用"),
+                new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+
+        ProblemDetail problem = body(handlerFor().handleUnreadableBody(e, request));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getDetail()).isNotBlank();
+    }
+
+    private static ApiExceptionHandler handlerFor() {
+        return new ApiExceptionHandler();
+    }
+
+    /** 类名刻意与 Jackson 的异常同名：模拟"取不到 getPropertyName"的退化路径。 */
+    private static final class UnrecognizedPropertyException extends RuntimeException {
+
+        private UnrecognizedPropertyException(String message) {
+            super(message);
+        }
+    }
+
+    /** cause 指向自己：遍历不判 {@code cursor != cursor.getCause()} 就会死循环。 */
+    private static final class SelfCausedException extends RuntimeException {
+
+        private SelfCausedException(String message) {
+            super(message);
+        }
+
+        @Override
+        public synchronized Throwable getCause() {
+            return this;
+        }
     }
 
     @Test

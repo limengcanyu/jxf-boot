@@ -1234,8 +1234,14 @@
 - `asura-rabbitmq`：已整改完成（第三轮起 76 条单元，含 404/405/415 出口），`RabbitTopologyConfigTest`/`IdempotencyStoreTest`（6 条单元）+
   `OrderFlowIT`/`PublishFailureIT`/`DeadLetterIT`/`FanoutIT`（7 条集成，`rabbitmq:4-management`），
   可作为"失败路径也要测"的参考样例：死信、路由不到、消费幂等都各有断言。
-- `asura-kafka`：已整改完成（第四轮 4.6.102 错误信封复验，1.4.0），**60 条单元** + **11 条集成**，单测行 188/188、
-  方法 57/57、类 16/16（分支 41/48）。第四轮补的两条：①**每个可能出现的 4xx 都要显式接住**——这家唯一没接的 415
+- `asura-kafka`：已整改完成（第八轮 4.6.132 复验，1.4.0），**70 条单元** + **12 条集成**，
+  单测行 200/200、分支 56/56、方法 58/58、类 16/16（全 100%）。
+  **第八轮（未知字段 · 第 3 家）**：Jackson 3 把 `FAIL_ON_UNKNOWN_PROPERTIES` 的默认值从 true 改成 false，
+  这家又没显式配过，于是 `POST {"itemNam":"键盘"}` 回 **202**、落一条 `itemName=null` 的事件，
+  消费端 NPE 进死信——拼错一个字母全链路都"成功"。现在 yml 显式打开，`ApiExceptionHandler` 把
+  `UnrecognizedPropertyException` 翻成 400 并把字段名放进 `field`（按类名 + 反射取，因为 Jackson 2/3
+  的包不同、类型不兼容）。两个测试坑：standalone 的 MockMvc 没有 `spring.jackson.*` 配置与 `ProblemDetail`
+  mixin，既测不出 400、`field` 也不会平铺，只能靠真端口 IT 验。第四轮补的两条：①**每个可能出现的 4xx 都要显式接住**——这家唯一没接的 415
   会穿过 advice 落到容器 `/error`，body 变成 `{timestamp,status,error,trace,message,path}` 且**带完整堆栈**
   （本机实测从 Spring 一路到 `Thread.run`），`ApiErrorSemanticsIT` 因此加了一条"415 的 body 里不能出现
   `org.springframework`/`at java.base`"的断言；②`Accept: application/xml` 打 4xx 必须有非空 body——用裸
