@@ -6486,6 +6486,53 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.153 asura-restful：更新接口能把必填字段改成空白，未知排序字段静默不生效
+
+这个模块前四轮已经把分页越界、并发唯一性、浮点截断、上传超限都修过，覆盖率 439/439 行 100%。这轮从"约束的漏洞"和"白名单的兜底"两个方向摸。
+
+**问题一：`@Size(min = 3)` 挡不住三个空格，`@Email` 挡不住空串**
+
+创建接口有 `@NotBlank`，更新接口没有——因为更新语义是"字段为 null 才表示不改"，加 `@NotBlank` 会把 null 也判成违规。但两边的结果就是不对称：
+
+```
+PUT /api/users/{id} {"username":"   "}   → 200，用户名真的变成三个空格
+PUT /api/users/{id} {"email":""}         → 200，邮箱变成空串
+PUT /api/users/{id2} {"email":""}        → 400「邮箱已被注册」（被自己刚才写进去的空串占了位）
+```
+
+第二条的错误文案尤其坑：两个用户各自把邮箱清空，第二个却被告知"邮箱已被注册"，指向的是一个空字符串。
+
+改法是用**对 null 放行**的约束补上：
+- `username` 加 `@Pattern(regexp = ".*\S.*")`（null 不匹配 `@Pattern` 的正则校验，视为通过）；
+- `email` 加 `@Size(min = 1)`（空串长度 0 被拒，null 通过）。
+
+同时必须补一条"只传昵称仍 200"的用例——否则将来有人"顺手"换成 `@NotBlank`，整个局部更新语义就废了，而没有断言会拦住。
+
+**问题二：未知 `sortBy` 静默回落成 `createdAt`**
+
+```
+GET /api/users?sortBy=password   → 200，按创建时间排
+GET /api/users?sortBy=id         → 200
+```
+
+客户端以为按自己指定的字段排好了，实际拿到的是创建时间序。**排序没生效不会报错**，只有翻到第二页发现记录重复或缺失才看得出来。同一份接口的 JSON 侧已经开着 `fail-on-unknown-properties: true`（拼错字段直接 400），排序字段却一路宽容，两套脾气。
+
+改法：`case ""` 显式表示"没传"，`default` 抛 `BusinessException.badRequest` 并列出可选值。两个 service 各一处。
+
+**问题三：错误信封一遇到 `Accept: application/xml` 就只剩状态码**
+
+```
+curl -H 'Accept: application/xml' /api/users   → 406  Content-Length: 0
+curl -H 'Accept: application/xml' /api/nope    → 404  Content-Length: 0
+curl -X DELETE -H 'Accept: application/xml' /api/users → 405  Content-Length: 0
+```
+
+与 4.6.152 的 asura-tree 同源：状态码都对，body 是空的。原因是每个 handler 都 `ResponseEntity.status(...).body(...)` 而没声明媒体类型，Spring 写出前按 `Accept` 再协商一次，失败就放弃写入。
+
+改法：14 个出口统一收进私有 `json(HttpStatusCode, T)`，一律 `.contentType(APPLICATION_JSON)`；再补一条 406 出口（原实现没有），返回预先序列化的 `byte[]`——协商已经失败，此时返回 `ApiResponse` 会被协商第二次，结果还是空。行数因此少了 5 行（439 → 434），覆盖率仍是 100%。
+
+**结果**：单测 110 → 115（controller +3、handler +2），IT 16 → 20，行 434/434、分支 132/132、方法 111/111、类 18/18 全 100%。
+
 ### 4.6.152 asura-tree：深链不报错直接爆栈，错误体在 Accept 不兼容时是空的
 
 这个模块覆盖率早就 165/165 行 100%，建树、剪枝、中文排序的坑前几轮都踩过了。这轮从两个方向摸边界：**非 HTTP 的结构极限**，和**真机的错误响应字节数**。

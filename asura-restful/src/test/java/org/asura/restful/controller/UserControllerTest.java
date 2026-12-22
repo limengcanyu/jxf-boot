@@ -186,6 +186,36 @@ class UserControllerTest {
     }
 
     @Test
+    @DisplayName("更新用户：用户名改成三个空格被拒（@Size(min=3) 对空白串是合法的）")
+    void updateUserWithBlankUsername() throws Exception {
+        mockMvc.perform(put("/users/{id}", userId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"   \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.username").value("用户名不能全是空白字符"));
+    }
+
+    @Test
+    @DisplayName("更新用户：邮箱改成空串被拒（@Email 对空串返回 true，原来能清空）")
+    void updateUserWithEmptyEmail() throws Exception {
+        mockMvc.perform(put("/users/{id}", userId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.data.email").value("邮箱不能为空"));
+    }
+
+    @Test
+    @DisplayName("更新用户：只传昵称时用户名/邮箱为 null，不受新增约束影响")
+    void updateUserWithoutUsernameOrEmailPassesValidation() throws Exception {
+        mockMvc.perform(put("/users/{id}", userId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"nickname\":\"只改昵称\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.nickname").value("只改昵称"));
+    }
+
+    @Test
     @DisplayName("更新用户：状态只能是 0 或 1（原来能写 99）")
     void updateUserWithInvalidStatus() throws Exception {
         mockMvc.perform(put("/users/{id}", userId)

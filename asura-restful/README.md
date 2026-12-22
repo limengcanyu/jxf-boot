@@ -39,10 +39,10 @@ Swagger UI：<http://localhost:8141/api/swagger-ui/index.html>
 
 | 接口 | 说明 |
 | --- | --- |
-| `GET /users?page=&size=&sortBy=&sortDir=` | 分页列表，`size` 上限 100 |
+| `GET /users?page=&size=&sortBy=&sortDir=` | 分页列表，`size` 上限 100；`sortBy` 只收 `createdAt/username/email/status`，其他值 400 |
 | `GET /users/{id}` | 详情，不存在 404 |
 | `POST /users` | 创建，成功 201；用户名或邮箱重复 400（邮箱按大小写不敏感判重） |
-| `PUT /users/{id}` | 局部更新，字段非空才改 |
+| `PUT /users/{id}` | 局部更新，字段非空才改；`null` 表示不改，空白用户名与空串邮箱 400 |
 | `DELETE /users/{id}` | 删除，成功 200 + `data: null` |
 | `GET /orders?...` | 同上，另支持 `sortBy=orderNo/status/totalAmount`；`sortDir` 大小写都收，其他值 400 |
 | `POST /orders` | 创建，订单号 `ORD+yyyyMMdd+6 位流水`，初始状态待支付；金额按 `DECIMAL(14,2)` 校验（最多 12 位整数、2 位小数） |
@@ -83,6 +83,18 @@ curl -s -X POST http://localhost:8141/api/users -H 'Content-Type: application/js
 curl -s -X POST http://localhost:8141/api/users -H 'Content-Type: application/json' \
   -d '{"username":"case2","email":"case@test.com","password":"secret1"}'
 # {"code":400,"message":"邮箱已被注册","data":null,...}
+
+# 更新成空白用户名：400（整改前 200，用户名字面变成三个空格）
+curl -s -X PUT http://localhost:8141/api/users/$ID -H 'Content-Type: application/json' -d '{"username":"   "}'
+# {"code":400,"message":"参数校验失败","data":{"username":"用户名不能全是空白字符"},...}
+
+# 未知排序字段：400（整改前静默按创建时间排，翻页才发现顺序不对）
+curl -s "http://localhost:8141/api/users?sortBy=password"
+# {"code":400,"message":"不支持的排序字段: password，可选 createdAt、username、email、status",...}
+
+# Accept 只写 XML：406 仍带 JSON body（整改前状态码对、body 为空）
+curl -s -H 'Accept: application/xml' http://localhost:8141/api/users
+# {"code":406,"message":"只支持 JSON 响应，请把 Accept 头改为 application/json","data":null}
 
 # 金额 3 位小数：400，不会落成 9.999 元的订单
 curl -s -X POST http://localhost:8141/api/orders -H 'Content-Type: application/json' \
@@ -203,30 +215,30 @@ pom 里删掉 `knife4j-openapi3-jakarta-spring-boot-starter`，改成 `springdoc
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-restful -am test                 # 110 条单元
-mvn -B -pl asura-restful -am verify -Pintegration # + 16 条集成
+mvn -B -pl asura-restful -am test                 # 115 条单元
+mvn -B -pl asura-restful -am verify -Pintegration # + 20 条集成
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `PageSupportTest` | 8 | 首页、末页不满、页码越界、页码极大不溢出、页码 < 1、`size<=0` 回空、空源、不改原列表 |
 | `PageResponseTest` | 3 | 页数向上取整、`size<=0` 回 0 页、字段透传 |
-| `UserControllerTest` | 13 | 创建/查/改/删、用户名重复、邮箱重复（含换大小写）、字段级校验、越界分页、用户名改 1 字符被拒、状态 99 被拒 |
+| `UserControllerTest` | 16 | 创建/查/改/删、用户名重复、邮箱重复（含换大小写）、字段级校验、越界分页、用户名改 1 字符被拒、状态 99 被拒；新增用户名改三个空格被拒、邮箱改空串被拒、只改昵称不受新约束影响 |
 | `OrderControllerTest` | 13 | 创建、20 单订单号不重复、金额为 0 被拒、金额 3 位小数与 21 位整数被拒、备注 201 字被拒、越界分页、size>100 被拒、`sortDir` 大小写与非白名单值、状态流转、非法状态、删除 |
 | `UserServiceImplTest` | 13 | 改用户名/邮箱的唯一性复查（含"改成自己原来的值"、邮箱大小写不敏感、用户名仍敏感）、四列排序 × 两方向、SHA-256 拿不到时转 500、更新被拒时一个字段都不改、并发注册同名只成功一次、并发改同一用户响应与存储一致 |
 | `OrderServiceImplTest` | 14 | 状态机 0→1→2→3、终态/跳级/回退/发货后取消被拒、同状态幂等、`status=null`、非法状态、排序白名单、订单号跨天归零、删除后列表为空、并发打同一单不出现"取消后又变已支付" |
-| `GlobalExceptionHandlerTest` | 24 | 十四个 handler 分支：业务码映射与 999 回落、字段/类级校验错误归集与同字段合并、`HandlerMethodValidationException`（含无名参数与跨参数约束）、约束违反（key 只留参数名）、**两条参数校验路径 key 形状一致**、缺参与类型不匹配、坏 JSON、404/405/415、上传超限 413（含上限未知）、缺 multipart 部件、multipart 解析失败、兜底 500 |
+| `GlobalExceptionHandlerTest` | 26 | 十五个 handler 分支（新增 406）：业务码映射与 999 回落、字段/类级校验错误归集与同字段合并、`HandlerMethodValidationException`（含无名参数与跨参数约束）、约束违反（key 只留参数名）、**两条参数校验路径 key 形状一致**、缺参与类型不匹配、坏 JSON、404/405/415、上传超限 413（含上限未知）、缺 multipart 部件、multipart 解析失败、兜底 500；另两条钉住"406 带 body"与"每条出口都声明 `Content-Type`" |
 | `BusinessExceptionTest` | 2 | 四个工厂的码值、带 cause 的构造器 |
 | `FileUploadControllerTest` | 12 | 文件名清洗（穿越、Windows 路径、控制字符、`.`/`..`）、落盘、空文件、多文件 207、磁盘失败、空/null 数组、落盘路径越界被拒 |
 | `HealthControllerTest` | 2 | 服务名/版本/UP 与时间戳、缺省回 unknown |
 | `IdExampleControllerTest` | 3 | hello、UUID v7 与 ULID 可反解时间 |
 | `AsuraRestfulApplicationTest` | 3 | 注解、构造器、`main` 委托 `SpringApplication.run` |
 | `UploadLimitIT` | 2 | 把 `max-file-size` 压到 1KB 后，4KB 文件回 413、上限内的文件仍 200 |
-| `AsuraRestfulIT` | 14 | api-docs 能生成且含 3 组路径、swagger-ui 可访问、越界分页 200、`page=0`/`size=101` 400、**错误 key 就是参数名（走真 `@Validated` AOP 路径）**、日期格式、404、405、415、非法状态流转与空 `status` 400、缺 `file` 部件 400、金额 3 位小数 400、actuator 收紧、/health 无假明细 |
+| `AsuraRestfulIT` | 18 | api-docs 能生成且含 3 组路径、swagger-ui 可访问、越界分页 200、`page=0`/`size=101` 400、**错误 key 就是参数名（走真 `@Validated` AOP 路径）**、日期格式、404、405、415、非法状态流转与空 `status` 400、缺 `file` 部件 400、金额 3 位小数 400、actuator 收紧、/health 无假明细；新增 `Accept: application/xml` 下 406/404 仍带 body、空白用户名 400、未知 `sortBy` 400 |
 
 两个 controller 测试**不再用 `@TestMethodOrder` + `static` 字段**：整改前靠 `static String createdUserId` 把 7 条用例串成一条链，单跑第 2 条直接 404，而第 6 条还把 `HTTP 200 + body code 204` 这个矛盾行为写进了断言。现在每条用例 `@BeforeEach` 自建独享数据（用户名带 UUID 后缀避开唯一约束），顺序随意。
 
-行覆盖 439/439 = 100%，分支 130/130，指令 2085/2085，方法 109/109，类 18/18。第一轮补测时改了四处主代码，第二轮又改了四处，第三轮（并发语义）改了三处，第四轮（约定与边界）改了四处，都是"测试逼出来的小缺陷"：
+行覆盖 434/434 = 100%，分支 132/132，方法 111/111，类 18/18（行数比上一轮少 5 行：14 个错误出口合并进 `json()` 一个方法）。第一轮补测时改了四处主代码，第二轮又改了四处，第三轮（并发语义）改了三处，第四轮（约定与边界）改了四处，都是"测试逼出来的小缺陷"（第五轮：更新接口的空白值、排序字段白名单、错误信封的 `Content-Type`）：
 
 1. `GlobalExceptionHandler.handleNoResource` 原来直接 `"接口不存在: /" + getResourcePath()`。手工构造的异常（或换 Spring 版本）路径自带前导斜杠时会拼成 `//nope`；改成先砍掉所有前导斜杠再补一个，`null` 也不 NPE。
 2. `FileUploadController.safeName` 里 `name.isBlank()` 是死判断——入口已排除全空白，替换只会产出下划线，`trim()` 后不可能为空；删掉后只剩 `.` / `..` 两个真正需要挡的名字。
@@ -301,4 +313,8 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 16 条集成
 - **`HttpStatus.PAYLOAD_TOO_LARGE` 在 Framework 7 里换了名字**：413 现在叫 `CONTENT_TOO_LARGE`（RFC 9110），旧名是废弃别名，断言里比较枚举会挂。
 - **`TestRestTemplate` 不支持 PATCH**：默认 `SimpleClientHttpRequestFactory` 会报无效方法，IT 里改用 JDK `HttpClient`，根地址从 `restTemplate.getRootUri()` 取（已含 context-path）。
 - **`TestRestTemplate` 用 `String` 当 body 会发 `text/plain`**：`@RequestBody` 拿不到，返回 415。要自己塞 `HttpHeaders`。
+- **`@Size(min = 3)` 对 `"   "` 是合法的**：三个空格长度就是 3，更新接口能把用户名改成空白；创建接口有 `@NotBlank` 挡住，两边约束不对称。
+- **`@Email` 对空串返回 `true`**：`{"email":""}` 能把邮箱清空，之后第二个用户再清空会被判成"邮箱已被注册"。更新语义是"null 表示不改"，所以不能用 `@NotBlank`（它会连 null 一起判违规），要用对 null 放行的 `@Pattern` / `@Size(min = 1)`。
+- **排序字段的白名单不能靠 `default` 兜**：未知 `sortBy` 静默回落成 `createdAt`，接口 200、排序没生效，只有翻到第二页才看得出来；同一份接口 JSON 侧开着 `fail-on-unknown-properties`，两套脾气。
+- **错误信封不声明 `Content-Type`，`Accept` 一写 XML 就只剩状态码**：实测 406/404/405 全是 `Content-Length: 0`。
 - **Boot 4 的 `TestRestTemplate` 在 `org.springframework.boot.resttestclient`**：需引 `spring-boot-resttestclient` + `spring-boot-restclient`，并加 `@AutoConfigureTestRestTemplate`。

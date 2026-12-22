@@ -1049,9 +1049,17 @@
   "`#{}` 是数据、`${}` 是语法"这件事只有连真库才证得出来；②整改前 pom 里没有 `mysql-connector-j`/`p6spy`，
   而配置写的是 `P6SpyDriver` + `jdbc:p6spy:mysql://`，应用根本起不来；③建表脚本缺 `password` 列而 mapper 却 select 它，
   运行时报 Unknown column——这类"列不齐"只有真库执行才会暴露。
-- `asura-restful`：已整改完成（四轮 + 第五轮 4.6.110 + 4.6.134 浮点截断），110 条纯单元（行覆盖 439/439 = 100%，
-  分支 130/130，指令 2085/2085，方法 109/109）+ 16 条集成（无容器，`RANDOM_PORT` + 真实 HTTP；
-  其中 `UploadLimitIT` 2 条单独把 `max-file-size` 压到 1KB）。
+- `asura-restful`：已整改完成（四轮 + 4.6.110 + 4.6.134 浮点截断 + 4.6.153 空白值/排序白名单/错误体），
+  115 条纯单元（行覆盖 434/434 = 100%，分支 132/132，方法 111/111，类 18/18）+ 20 条集成
+  （无容器，`RANDOM_PORT` + 真实 HTTP；其中 `UploadLimitIT` 2 条单独把 `max-file-size` 压到 1KB）。
+  4.6.153 补的三条口径：①**"字段有长度下限"不等于"字段有内容"**——`@Size(min = 3)` 对 `"   "` 返回 true，
+  更新接口实测能把用户名改成三个空格；`@Email` 对空串返回 true，能把邮箱清空、并让下一个清空的人收到"邮箱已被注册"。
+  更新语义是"null 表示不改"，所以约束必须挑"对 null 放行"的（`@Pattern` / `@Size(min = 1)`），
+  **不能顺手加 `@NotBlank`**——那样连"只改昵称"都会 400，必须以一条"只传昵称仍 200"的用例钉住。
+  ②**白名单的 `default` 分支不能静默兜底**：未知 `sortBy` 回落 `createdAt`，接口 200、排序没生效，
+  只有翻页才发现；改后断言异常类型与文案里列出的可选值（`contains("不支持的排序字段: unknown")`）。
+  ③**错误信封的 `Content-Type` 要真端口才能验**：`Accept: application/xml` 下 406/404/405 全是零字节，
+  单测直接调 handler 看到的是"body 完好"，只有 IT 断言 `getContentType()` + body 内容同时成立才暴露。
   第五轮补的口径：**校验类测试要断言 key，不能只断言 message 存在**。原来 `handlesConstraintViolations`
   断的是 `containsEntry("listUsers.page", …)`，把"错误 key 带方法名前缀"钉成了契约（而另一条校验路径给的是
   `page`）；现在改断 `page`，并加 `bothValidationPathsUseTheSameKeyShape` 同时走

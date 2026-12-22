@@ -13,6 +13,7 @@ import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRe
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.util.LinkedMultiValueMap;
@@ -218,5 +219,62 @@ class AsuraRestfulIT {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody()).contains("订单金额最多 12 位整数、2 位小数");
+    }
+
+    @Test
+    @DisplayName("Accept: application/xml 时 406 也带 JSON body（整改前 Content-Length: 0）")
+    void notAcceptableReturns406WithBody() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setAccept(java.util.List.of(MediaType.APPLICATION_XML));
+
+        ResponseEntity<String> response = restTemplate.exchange("/users", HttpMethod.GET,
+                new HttpEntity<>(headers), String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(response.getBody()).contains("\"code\":406").contains("Accept");
+    }
+
+    @Test
+    @DisplayName("Accept: application/xml 时 404 仍带 body：状态码对、body 却是空的最难排查")
+    void notFoundKeepsBodyUnderXmlAccept() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setAccept(java.util.List.of(MediaType.APPLICATION_XML));
+
+        ResponseEntity<String> response = restTemplate.exchange("/no-such-endpoint", HttpMethod.GET,
+                new HttpEntity<>(headers), String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody()).contains("\"code\":404");
+    }
+
+    @Test
+    @DisplayName("用户名改成三个空格整条链路回 400（整改前 200，用户名字面变成空格）")
+    void blankUsernameRejectedOverHttp() throws Exception {
+        ResponseEntity<String> created = restTemplate.postForEntity("/users",
+                Map.of("username", "blank-check", "email", "blank-check@example.com", "password", "123456"),
+                String.class);
+        String id = objectMapper.readTree(created.getBody()).get("data").get("id").asText();
+
+        ResponseEntity<String> response = restTemplate.exchange("/users/" + id, HttpMethod.PUT,
+                new HttpEntity<>(Map.of("username", "   "), jsonHeaders()), String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("用户名不能全是空白字符");
+    }
+
+    @Test
+    @DisplayName("未知排序字段整条链路回 400（整改前静默按创建时间排）")
+    void unknownSortFieldRejectedOverHttp() {
+        ResponseEntity<String> response = restTemplate.getForEntity("/users?sortBy=password", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).contains("不支持的排序字段: password");
+    }
+
+    private static HttpHeaders jsonHeaders() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        return headers;
     }
 }
