@@ -67,7 +67,7 @@ class OrderCacheIT extends AbstractRedisIntegrationTest {
 | 基类 | 镜像 | 注入的属性 |
 |---|---|---|
 | `AbstractRedisIntegrationTest` | `redis:7-alpine` | `spring.data.redis.host` / `.port` |
-| `AbstractPostgresIntegrationTest` | `postgres:16-alpine` | `spring.datasource.url` / `.username` / `.password` / `.driver-class-name`（库 `asura_test`，账号 `asura/asura`） |
+| `AbstractPostgresIntegrationTest` | `postgres:18-alpine` | `spring.datasource.url` / `.username` / `.password` / `.driver-class-name`（库 `asura_test`，账号 `asura/asura`） |
 | `AbstractMySQLIntegrationTest` | `mysql:8.4` | `spring.datasource.url` / `.username` / `.password`（库 `asura_test`，账号 `asura/asura`） |
 | `AbstractMongoIntegrationTest` | `mongo:7` | `spring.mongodb.uri`（副本集，库 `asura_test`） |
 | `AbstractMySQLMongoIntegrationTest` | 上面两个 | 两个都注入；给跨 MySQL/MongoDB 事务的模块用 |
@@ -75,7 +75,7 @@ class OrderCacheIT extends AbstractRedisIntegrationTest {
 | `AbstractRabbitIntegrationTest` | `rabbitmq:4-management` | `spring.rabbitmq.host` / `.port` / `.username` / `.password` |
 | `AbstractPulsarIntegrationTest` | `apachepulsar/pulsar:3.3.2` | `spring.pulsar.client.service-url` / `spring.pulsar.admin.service-url`，另有 `httpServiceUrl()` 给排查用 |
 | `AbstractRocketMqIntegrationTest` | `apache/rocketmq:5.3.1` | `asura.rocketmq.namesrv-addr` / `asura.rocketmq.trace-topic`，另有 `namesrvAddr()` |
-| `AbstractConsulIntegrationTest` | `hashicorp/consul:1.20` | `spring.cloud.consul.host` / `.port`，另有 `consulHttpUrl()` 供直接读写 KV。**用 `System.setProperty` 注入**：`spring.config.import` 在 `EnvironmentPostProcessor` 阶段解析，`@DynamicPropertySource` 太晚看不到 |
+| `AbstractConsulIntegrationTest` | `hashicorp/consul:1.20` | `spring.cloud.consul.host` / `.port`，另有 `consulHttpUrl()` 供直接读写 KV。**用 `System.setProperty` 注入**：`spring.config.import` 在 `EnvironmentPostProcessor` 阶段解析，`@DynamicPropertySource` 太晚看不到。暂停/恢复用 `pauseConsul()` / `resumeConsul()`（`docker pause`，不是 `stop`+`start`——dev 模式重启会让 Raft index 回退，客户端的 ConfigWatch 从此忽略所有更新） |
 
 Kafka 是唯一的例外：`asura-kafka` 用 `spring-kafka-test` 的 `@EmbeddedKafka`（进程内 KRaft），不走容器。
 理由写在那个模块的 IT 里——Kafka 的嵌入式 broker 启动比容器快、且不占 Docker 资源，没必要统一。
@@ -170,13 +170,14 @@ topic 带随机后缀。
 
 | 口径 | 命令 | 行 | 分支 | 方法 | 类 |
 |---|---|---|---|---|---|
-| 只跑单元 | `verify -Pcoverage` | 23/237 = **9.7%** | 8/34 | 6/120 | 2/14 |
-| 单元 + IT | `-Pintegration -Pcoverage verify` | 179/237 = **75.5%** | 19/34 | 84/120 | **14/14 = 100%** |
+| 只跑单元 | `verify -Pcoverage` | 23/258 = **8.9%** | 8/40 | 6/123 | 2/14 |
+| 单元 + IT | `-Pintegration -Pcoverage verify` | 193/258 = **74.8%** | 22/40 | 87/123 | **14/14 = 100%** |
 
-只跑单元时分子只有 `Wait` 与 `ContainerSupport`，分母却是 11 个基类的静态启动块——**这个 9.7% 是口径产物，
-不是待办**。要交代基类自身，跑第二个口径：类 14/14 全覆盖，剩下的 58 行集中在三类地方，都是刻意留白：
+只跑单元时分子只有 `Wait` 与 `ContainerSupport`，分母却是 11 个基类的静态启动块——**这个 8.9% 是口径产物，
+不是待办**。要交代基类自身，跑第二个口径：类 14/14 全覆盖，剩下的 65 行集中在三类地方，都是刻意留白：
 
-- 软失败分支（`tryStart` 返回 null 之后的回落、`awaitAmqp` 的超时/中断/容器中途退出）；
+- 软失败分支（`tryStart` 返回 null 之后的回落、`awaitAmqp` 的超时/中断/容器中途退出、
+  `pauseConsul`/`resumeConsul` 在 Docker 不可用时的早返回）；
 - RocketMQ `start()` 里建 Network、写 `broker.conf`、拼 `RocketMqCluster` 的那段（起得来就走不到异常侧）；
 - 各基类的 `private 构造器` 与常量行。
 

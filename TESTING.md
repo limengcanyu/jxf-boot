@@ -396,8 +396,8 @@
   + `ConfigurationMetadataTest`（4 条），全绿 1.1 秒，可作为**编译期产物**的参考样例：
   元数据没生成时编译和启动都不报错，只有读一眼 `META-INF/spring-configuration-metadata.json`
   才知道 processor 跑没跑——这类"静默失效"的东西必须有一条测试盯着。
-- `asura-consul`：已整改完成，`AsuraConsulIT`（5 条集成，`AbstractConsulIntegrationTest` 起
-  `hashicorp/consul:1.20`），全绿 10 秒，可作为**配置中心**的参考样例：配置是否真从 Consul 来、
+- `asura-consul`：已整改完成，`AsuraConsulIT`（6 条集成，`AbstractConsulIntegrationTest` 起
+  `hashicorp/consul:1.20`），可作为**配置中心**的参考样例：配置是否真从 Consul 来、
   改 KV 后是否真的热更新、服务是否真的注册到 catalog，三件事各有一条断言——本地默认值和
   "看起来刷新了"都骗得过纯单元测试。测试侧两个坑：`@DynamicPropertySource` 注入的属性对
   `spring.config.import` 不可见（须 `System.setProperty`）；`ConsulContainer` 不要追加
@@ -772,8 +772,8 @@
   由根 POM 管理），不影响"调用方只依赖接口"这一点。
 - `asura-test`：已整改完成（第二轮，1.3.0；第四轮补 IT，4.6.137），20 条单元（`Wait`/`ContainerSupport` 均 100%）
   + `ContainerBaseStartupIT` 9 条（11 个基类逐个真起，约 100 秒）。覆盖率**必须说口径**：
-  只跑单元是行 9.7%（分子只有 `Wait`+`ContainerSupport`，分母是 11 个基类的静态启动块），
-  单元+IT 是行 75.5%、类 14/14，剩下 58 行全在"容器起不来"的软失败侧。
+  只跑单元是行 8.9%（分子只有 `Wait`+`ContainerSupport`，分母是 11 个基类的静态启动块），
+  单元+IT 是行 74.8%、类 14/14，剩下 65 行全在"容器起不来"的软失败侧。
   所以这一轮做的不是"刷行覆盖"，而是把**唯一值得单测的两段逻辑抽出来**：
   11 份重复的 `try/catch(RuntimeException) → null + error 日志` 与 11 份
   `容器 == null ? 本地地址 : 容器地址` 合并成 `ContainerSupport.tryStart/trySupply/valueOr`，
@@ -845,7 +845,7 @@
   本轮修三处语义缺陷：**写失败只摘表不结束异步请求**（`timeout=0` 时死连接永不释放，改 `completeWithError`）、
   **补发缺口不告知**（缓冲淘汰后只补剩下的，客户端以为没丢过 → 新增 `replay-gap` 事件，且不带 `id`）、
   **`heartbeat-interval<=0` 让应用起不来**（`scheduleAtFixedRate` 抛 `IllegalArgumentException` 炸 `@PostConstruct`）。
-- `asura-consul`：已整改完成（第三轮，1.3.0），12 条单元（行覆盖 6/6 = 100%，无分支）+ 5 条集成（Testcontainers 起 `hashicorp/consul:1.20`）。
+- `asura-consul`：已整改完成（第三轮，1.3.0；第四轮补一条抖动用例，4.6.138），12 条单元（行覆盖 6/6 = 100%，无分支）+ 6 条集成（Testcontainers 起 `hashicorp/consul:1.20`）。
   第二轮补的是**配置类"静默失效"**：`application.yml` 用 SnakeYAML 读原文再断言 ——
   `spring.config.import` 必须是 `consul:`（写成 `consul:localhost:8500` 之后 `spring.cloud.consul.host/port` 全线不生效）、
   KV 路径由 `prefixes`+`default-context`+`data-key` 拼出、`instance-id` 带 `${random.uuid}`
@@ -2035,8 +2035,8 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 1. **只许抬，不许降**。门槛低于现值 1~2 个点即可，留出执行顺序带来的抖动余量，
    不要卡在现值上——那会让 CI 变成抽奖。
 2. **抬门槛前先把薄弱的补上**，而不是先改数字。`asura-ai` 已从 20.44% 补到 100%（1.3.0），
-   `asura-test` 是唯一需要**双口径**的模块：只跑单元 9.7%（分子只有 `Wait`+`ContainerSupport`），
-   单元+IT（`-Pintegration -Pcoverage verify`）行 75.5%、类 14/14——剩下 58 行是"容器起不来"才走的分支。
+   `asura-test` 是唯一需要**双口径**的模块：只跑单元 8.9%（分子只有 `Wait`+`ContainerSupport`），
+   单元+IT（`-Pintegration -Pcoverage verify`）行 74.8%、类 14/14——剩下 65 行是"容器起不来"才走的分支。
    它就是测试支撑库，可执行行几乎都在"起容器+注入属性"里，别拿单口径的数字当待办。
    当前低于 60% 的只剩
    `asura-batch`（已换真实库并完成第二轮）。`asura-camunda` 已从 19.93%、`asura-temporal` 已从 44.37%、

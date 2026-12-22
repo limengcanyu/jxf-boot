@@ -6486,6 +6486,45 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.138 asura-consul：注册中心挂了以后，「聚合健康」是挂住 60 秒，不是变红
+
+1.5.0 发完收口覆盖率之后回头看这个模块：9 条单测 + 5 条 IT，配置来源、热刷新、服务注册、passing 过滤都有断言，
+表面上没有洼地。所以这一轮换了打法——**不数用例，起真机按"注册中心抖动"这条故障路径走一遍**。
+
+把 Consul 进程冻结（`docker pause`）之后，两个端点的表现完全不同：
+
+| 端点 | Consul 冻结时的表现 | 后果 |
+|---|---|---|
+| `/actuator/health/readiness` | **0 秒返回 200 `UP`** | 实例不会被摘掉，符合设计 |
+| `/actuator/health` | **60 秒不返回**（curl 超时，不是 503） | 拿它当 `health-check-path`，Consul 的检查 10 秒一轮、轮轮超时，实例始终 critical |
+
+第二条是这轮真正抓到的东西。README 原来写的是"聚合健康里包含 consul 组件，Consul 抖动时所有实例同时 critical"——
+实测比这更难看：`ConsulHealthIndicator` 没有自己的超时，**它是把整个 health 请求挂住**，不是快速失败。
+"同时 critical"和"同时超时"对编排系统是两件事：前者至少能读到 503，后者连响应都没有。
+
+**为什么 readiness 不受影响**：这个分组只反映 `ApplicationAvailability`（进程能不能接流量），不含 consul 指标。
+所以 yml 里那句注释（"readiness 只反映进程准备好接流量，没有这个回路"）是对的，但此前**没有任何测试守住它**——
+这一轮把它变成了断言。
+
+**顺带发现 dev 模式的第二个陷阱**（写进 README 第 9 条）：`stop` + `start` 容器模拟抖动是不行的。
+dev 模式数据在内存里，重启后 Raft index 从头开始，而客户端 `ConfigWatch` 记着重启前的 index，
+`index` 比服务端大时变更被当成过期响应忽略——表现是"删了 KV 值还在、改了 KV 不刷新"，
+日志里只有一行 `Error querying consul Key/Values`。必须用 `docker pause`（内存与 index 都冻结），
+`POST /actuator/refresh` 是这种状态下的唯一兜底。
+
+**改动**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `asura-test` 的 `AbstractConsulIntegrationTest` | 新增 `pauseConsul()` / `resumeConsul()`（`docker pause`/`unpause` + 等 leader 端点 200 才返回） | "模拟注册中心抖动"是使用方 IT 的真实需求，不该让每个模块自己写 docker-java |
+| `asura-consul` 的 `AsuraConsulIT` | 新增 `consulOutageDoesNotTakeInstanceOutOfService`（5→6 条） | 把"readiness 不自摘 + health 会挂住 + 解冻后 watch 自愈"三件事钉死 |
+| `asura-test` 的 `ContainerBaseStartupIT` | consul 那条加 pause/resume 自测（断言 pause 后 2 秒超时、resume 返回时已能应答） | 新 API 自己也要有测试；`resumeConsul` 若不等就绪，调用方紧接着的请求会假失败 |
+
+**结果**：`AsuraConsulIT` 6/6 绿（15.5 秒）；`asura-test` 的 IT 9/9 绿（126.7 秒）；
+`asura-test` 双口径变为单元 23/258 = 8.9%、单元+IT 193/258 = 74.8%（类 14/14），
+新增 21 行里只有 Docker 不可用时的早返回没覆盖。`asura-consul` 单测口径仍是 6/6 = 100%。
+容器清理后为 0（`asura-mysql`、`yichen-*` 未动）。
+
 ### 4.6.137 asura-test：9.7% 不是待办，但这 11 个基类从来没人真起过
 
 全仓 48 个有报告的模块里，行覆盖最后一个洼地是 `asura-test` 的 9.7%（23/237）。按 4.6.135/136 的口径先分诊：
