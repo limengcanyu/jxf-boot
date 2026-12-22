@@ -6486,6 +6486,43 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.146 asura-log：脱敏名单只认"原样的 key"，四个密码字段盖住了一个
+
+这个模块修过一次"脱敏只换 key 不换值"（正则惰性匹配只吃到 `password=`），类注释里还留着那次事故。
+这一轮发现的是同一件事的另一个版本：**名单正确、值也换了，但 key 的形态对不上**。
+
+`mask()` 原来写的是 `SENSITIVE_KEYS.contains(key.toLowerCase())`。而真正进到
+`getParameterMap()` 的 key 至少有四种形态，后三种都在名单外：
+
+| key | 来源 | 修复前 |
+| :--- | :--- | :--- |
+| `password` | 普通 query 参数 | `***` ✓ |
+| `password[]` | 前端 `FormData.append("password[]", ...)` | 明文 |
+| `user.password` | Spring 嵌套属性绑定 | 明文 |
+| `loginPwd` | 带前缀的驼峰命名 | 明文 |
+
+探针一次打印四个：`{password=***, password[]=654321, user.password=888888, loginPwd=abc123}`。
+只有第一个被盖住。这种"部分脱敏"比完全不脱敏更危险——review 时看到 `password=***` 就以为这条过了。
+
+修法是把判断从"原样比对"改成"归一化后比对"：小写、去空白（`password [ ]` 这种写法也见过）、
+剥掉末尾的 `[]`（可能有多层）、取最后一个 `.` 之后的部分（`credentials.accessToken` → `accesstoken`），
+然后做"等于"或"**以敏感词结尾**"。用 `endsWith` 是有意的取舍：`hotel` 会因为 `tel` 被一并盖掉，
+`userMobile` 因为 `mobile` 被盖——多盖一个只是日志少点信息，漏盖一个就是密码进日志。
+
+顺手核了同一类问题的另一处：`TraceIdFilter` 对上游 `X-Trace-Id` 只判了非空就沿用。这个值会进
+MDC、响应头和该请求的**每一条**日志，而 HTTP 头挡不住超长与可打印怪字符（空格、`|`、制表符都合法）。
+现在限制 `[A-Za-z0-9._-]{1,64}`，不合格就自己生成 ULID；`SensitiveDataUtils.getClientIp` 早就有
+`isSafeIpLiteral` 做同样的事，这条属于漏掉的同类保护。
+
+测试：`SensitiveDataUtilsTest` 12→17（一张 Map 里同时放四类 key 变体一次断言、`hotel` 的 endsWith
+误伤也钉住、空 key 不命中、`X-Forwarded-For` 为 `unknown` / 空白 / 超长时一律退回 `remoteAddr`）、
+`TraceIdFilterTest` 5→7（超长、含空格、含 `|`、含制表符都要重新生成；长度刚好 64 仍沿用）、
+`RequestMonitorIT` 6→9（真端口带 `password[]` 与 `user.password` 请求，日志里没有明文；
+200 字符的 `X-Trace-Id` 被换成合法 ULID；合法上游 ID 原样沿用）。
+覆盖率补齐过程中还删掉一处死分支：`normalizeKey` 的 `key == null` 判断——入参来自 `TreeMap`，不可能为 null。
+
+结果：纯单元 53/53，167/167 行、68/68 分支、44/44 方法、9/9 类全 100%，IT 9/9 绿，无容器。
+
 ### 4.6.145 asura-jwt：模块自己签的令牌，走不通模块自己推荐的验证路径
 
 这个模块已经整改过三轮（覆盖满、密钥种子、ttl 下限都修过），这一轮盯的是**两套 API 之间的一致性**：

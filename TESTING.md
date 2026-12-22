@@ -418,7 +418,7 @@
   "真发出去"用 `ServerSocket` 起个假 Logstash 收一行 JSON 来测——不必装 Logstash 容器。
   这类中间件地址配错时会静默失效（appender 报 `No destination was configured` 后完全不通，
   应用照常启动），只有端到端发一次才看得见。
-- `asura-log`：已整改完成，46 条纯单元（行覆盖 100%）+ 6 条 `RequestMonitorIT`，可作为
+- `asura-log`：已整改完成，53 条纯单元（167/167 行、68/68 分支、44/44 方法、9/9 类，全 100%）+ 9 条 `RequestMonitorIT`，可作为
   **指标与日志内容**的参考样例。关键点：①指标用 `SimpleMeterRegistry` 直接断言数值单位
   （602ms 必须是 0.602 秒，不是 602）；②"日志里到底写了什么"用 logback `ListAppender` 抓日志行来断言
   （状态码对不对、密码有没有出现），这两类问题错的时候接口一样返回 200，只看返回值永远测不出来；
@@ -426,6 +426,11 @@
   以及 `finally` 里减活跃数——指标记录自己抛异常时也必须减；④`WebConfig.addInterceptors` 的注册结果
   没有公开读接口（`getInterceptors()` 是 protected），只能用 `ReflectionTestUtils` 读 `registrations`
   字段断言 `/**` 与 `/actuator/**`、`/error` 的排除，Spring 升级后失败优先怀疑框架改名。
+  第五轮修的是**脱敏名单的 key 变体**与**上游 traceId 的输入校验**：名单里有 `password`，但真实 key
+  可能是 `password[]`（`FormData` 默认形态）、`user.password`（Spring 嵌套属性）、`loginPwd`（带前缀驼峰），
+  实测一次只盖住一个。教训是**安全名单要拿真实请求跑一遍再定**，编造一个"标准 key"去测等于自证清白；
+  同理 `X-Trace-Id` 会被写进每一条日志，不能"非空就沿用"，要按字符集和长度过滤。
+  这类"列举型防护"的测试写法：把每个变体都放**同一个 Map** 里一次断言，比一条测试一个变体更容易发现漏网。
 - `asura-monitor`：已整改完成，`ProdExposureIT`(3) + `DemoEndpointsIT`(5)，全在 `verify`
   阶段（本模块没有能脱离 Spring 测的东西）。可作**配置差异**的参考样例：同一份代码用
   `@SpringBootTest(properties = "spring.profiles.active=prod")` 起第二个上下文，

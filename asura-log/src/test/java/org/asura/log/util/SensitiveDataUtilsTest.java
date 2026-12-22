@@ -1,11 +1,13 @@
 package org.asura.log.util;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -135,6 +137,72 @@ class SensitiveDataUtilsTest {
 		when(request.getHeader("X-Forwarded-For")).thenReturn("admin\nFAKE-LOG-LINE");
 
 		assertThat(SensitiveDataUtils.getClientIp(request, true)).isEqualTo("10.1.2.3");
+	}
+
+	@Test
+	@DisplayName("key 的常见变体不能绕过脱敏：数组、嵌套属性、驼峰前后缀")
+	void keyVariantsDoNotBypassMasking() {
+		Map<String, String> params = new LinkedHashMap<>();
+		params.put("password", "plain-1");
+		params.put("password[]", "plain-2");
+		params.put("password[][]", "plain-3");
+		params.put("password [ ]", "plain-4");
+		params.put("user.password", "plain-5");
+		params.put("loginPwd", "plain-6");
+		params.put("userMobile", "13800138000");
+		params.put("username", "zhang");
+		params.put("name", "test");
+
+		String actual = SensitiveDataUtils.desensitizeParams(params);
+
+		// 修复前：password[] / password [ ] / user.password / loginPwd 四个变体全是明文
+		assertThat(actual).doesNotContain("plain-1", "plain-2", "plain-3", "plain-4", "plain-5", "plain-6");
+		assertThat(actual).doesNotContain("13800138000");
+		// 不能误伤普通字段
+		assertThat(actual).contains("username=zhang", "name=test");
+	}
+
+	@Test
+	@DisplayName("endsWith 判据的边界：含敏感词但不是敏感字段的 key 也一并盖掉（宁可多盖）")
+	void sensitiveSuffixMatchesGreeting() {
+		assertThat(SensitiveDataUtils.desensitizeParams(Map.of("hotel", "beijing")))
+				.as("tel 是敏感后缀，hotel 会被一并盖掉——方向必须偏向安全")
+				.isEqualTo("{hotel=***}");
+	}
+
+	@Test
+	@DisplayName("空参数名不当敏感字段处理，值仍走兜底掩码")
+	void blankKeyIsNotSensitive() {
+		assertThat(SensitiveDataUtils.desensitizeParams(Map.of("", "13800138000")))
+				.as("空 key 归一化后为空，不该命中任何敏感词；手机号仍应被兜底盖掉")
+				.isEqualTo("{=138****8000}");
+	}
+
+	@Test
+	@DisplayName("X-Forwarded-For 是 unknown 或空白时不采用（nginx 的 $remote_addr 可能就是 unknown）")
+	void unusableForwardedHeaderFallsBack() {
+		MockHttpServletRequest request = new MockHttpServletRequest();
+		request.setRemoteAddr("10.0.0.7");
+
+		request.addHeader("X-Forwarded-For", "unknown");
+		assertThat(SensitiveDataUtils.getClientIp(request, true)).isEqualTo("10.0.0.7");
+
+		request.removeHeader("X-Forwarded-For");
+		request.addHeader("X-Forwarded-For", "   ");
+		assertThat(SensitiveDataUtils.getClientIp(request, true)).isEqualTo("10.0.0.7");
+
+		request.removeHeader("X-Forwarded-For");
+		assertThat(SensitiveDataUtils.getClientIp(request, true)).isEqualTo("10.0.0.7");
+	}
+
+	@Test
+	@DisplayName("超长的转发地址（>45 字符）不采用：IPv6 最长 45，再长就是有人在塞东西")
+	void oversizedForwardedValueFallsBack() {
+		MockHttpServletRequest request = new MockHttpServletRequest();
+		request.setRemoteAddr("10.0.0.8");
+		request.addHeader("X-Forwarded-For", "1".repeat(46));
+
+		assertThat(SensitiveDataUtils.getClientIp(request, true)).isEqualTo("10.0.0.8");
 	}
 
 }

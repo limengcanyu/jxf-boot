@@ -87,6 +87,10 @@ curl -s http://localhost:8155/actuator/prometheus | grep http_request
 
 **参数用 `TreeMap` 排序。** 原来直接 `HashMap.toString()`，同一个接口两次请求的参数顺序可能不同，日志没法 diff。
 
+**敏感字段按 key 归一化后判断，不是按原样比对集合。** 进到 `getParameterMap()` 的 key 有四种常见形态——`password`、`password[]`（表单数组）、`user.password`（Spring 嵌套属性）、`loginPwd`（带前缀的驼峰）。只比对原样小写，后三种全是明文。现在先归一化（小写、去空白、剥掉末尾 `[]`、取最后一个 `.` 之后的部分），再做"等于"或"以敏感词结尾"判断；`endsWith` 会顺带盖掉 `hotel` 这类误伤，但漏盖一个就是密码进日志，偏差必须偏向安全。
+
+**上游 `X-Trace-Id` 要过格式校验才沿用。** 它会被写进 MDC、响应头和这一请求的每一条日志。原来是"非空就用"，客户端塞一个 8KB 的串或带空格、`|`、制表符的串都能进日志。现在只认 `[A-Za-z0-9._-]{1,64}`，不合格就自己生成 ULID——跨服务串联断一次，好过让一份日志不可读。
+
 **`management.metrics.tags.application` 跟 `spring.application.name` 保持一致。** 原来名字是 `spring-boot-log`、tag 值写死 `request-monitor-demo`，Prometheus 里按应用过滤会漏。
 
 ## 6. 配置项
@@ -102,23 +106,24 @@ curl -s http://localhost:8155/actuator/prometheus | grep http_request
 ## 7. 测试
 
 ```bash
-mvn -pl asura-log -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # 46 条单元
-mvn -pl asura-log -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test    # + 6 条 IT
+mvn -pl asura-log -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # 53 条单元
+mvn -pl asura-log -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test    # + 9 条 IT
 ```
 
-纯单元行覆盖 **145/145 = 100%**（jacoco 只看 `src/main`，IT 不计入这一口径）。本模块不依赖任何容器。
+纯单元 **167/167 行、68/68 分支、44/44 方法、9/9 类，全 100%**（jacoco 只看 `src/main`，IT 不计入这一口径）。
+本模块不依赖任何容器。
 
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
 | `RequestMonitorInterceptorTest` | 10 | 异步二次 `preHandle` 只计一次活跃数；没有开始时间的子请求直接跳过；异常时响应码 200 按 500 记、已显式 4xx 则保留；慢请求才发事件、事件里带的是脱敏参数；指标抛异常也一定减活跃数；`X-Forwarded-For` 默认不信任 |
-| `SensitiveDataUtilsTest` | 12 | 密码/手机号/身份证/token 的值整个消失；key 大小写不敏感；顺序稳定；自由文本兜底（手机号/身份证/邮箱）；空白内容返回空串；超长串截断；`X-Forwarded-For` 只取第一段、塞非 IP 内容时拒绝 |
+| `SensitiveDataUtilsTest` | 17 | 密码/手机号/身份证/token 的值整个消失；key 大小写不敏感；顺序稳定；自由文本兜底（手机号/身份证/邮箱）；空白内容返回空串；超长串截断；`X-Forwarded-For` 只取第一段、塞非 IP 内容时拒绝；**`password[]` / `user.password` / `loginPwd` 三类别名照样盖掉且不误伤 `username`**；`hotel` 这类 endsWith 误伤是有意的；空 key 不命中；`unknown` / 空白 / 超长转发地址一律退回 `remoteAddr` |
 | `TestMonitorControllerTest` | 8 | `delayMs` 越界 400、边界内正常返回、线程被中断时 503 且归还中断标记；异常端点开关；敏感参数不回显 |
 | `RequestMetricsTest` | 5 | 602ms 记成 0.602 秒（不是 602）；亚毫秒不丢；同一接口累加；只有失败才计异常；活跃数进出成对 |
-| `TraceIdFilterTest` | 5 | 无上游 `X-Trace-Id` 时生成 ULID 并回写；上游透传沿用；空白当没传；链路抛异常也清 MDC；每个请求 ID 不同 |
+| `TraceIdFilterTest` | 7 | 无上游 `X-Trace-Id` 时生成 ULID 并回写；上游透传沿用；空白当没传；链路抛异常也清 MDC；每个请求 ID 不同；**超长 / 含空格 / 含 `|` / 含制表符一律重新生成**；长度刚好 64 仍沿用 |
 | `WebConfigTest` | 3 | 注册的是同一个拦截器实例；`/**` 含入、`/actuator/**` 与 `/error` 排除；阈值/信任开关从配置注入 |
 | `SlowRequestHandlerTest` | 2 | 事件四个字段原样可读；慢请求打 WARN 且耗时保留两位小数 |
 | `AsuraLogApplicationTest` | 1 | `main` 把启动类交给 `SpringApplication.run`（mock 静态方法，不起端口） |
-| `RequestMonitorIT` | 6 | 端到端：耗时单位、慢请求是 WARN、异常请求日志写 500、活跃数归零、密码不进日志、`delayMs` 越界 400 |
+| `RequestMonitorIT` | 9 | 端到端：耗时单位、慢请求是 WARN、异常请求日志写 500、活跃数归零、密码不进日志、`delayMs` 越界 400；**真请求带 `password[]` / `user.password` 也不进日志**；**200 字符的 `X-Trace-Id` 被换成 ULID**；合法上游 ID 原样沿用 |
 
 两处分工需要说明：`RequestMonitorInterceptor` 与 `SlowRequestHandler` 的日志用 logback `ListAppender` 抓日志行来断言——"日志里到底写了什么"只测返回值测不到；`WebConfig.addInterceptors` 的注册结果 Spring 没给公开读接口（`getInterceptors()` 是 protected），用 `ReflectionTestUtils` 读 `registrations` / `includePatterns` / `excludePatterns` 字段，升级 Spring 后若失败应优先怀疑框架改名。
 
@@ -132,3 +137,10 @@ mvn -pl asura-log -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test 
 6. **无条件信任 `X-Forwarded-For`。** 实测 `-H "X-Forwarded-For: 9.9.9.9"` 之后日志里 `IP:9.9.9.9`——任何人能往日志里写任意 IP，还能塞换行伪造日志行。现在默认关，只在前面有自己的代理时打开。
 7. **慢请求打 ERROR。** 慢不等于错，ERROR 会污染错误率、触发不该触发的告警。现在 WARN。
 8. **`/delay?delayMs=` 无上限。** 一个 `delayMs=600000` 就能占住 Tomcat 线程 10 分钟。现在上限 5000，越界 400。
+9. **脱敏名单只认"原样的 key"。** 第 1 条修的是"值没换掉"，这一条是同一件事的另一种绕过：名单里有 `password`，但真实的 key 可能是 `password[]`（前端 `FormData` 的默认写法）、`user.password`（Spring 嵌套属性）、`loginPwd`（带前缀的驼峰）。实测一次打印
+   `{password=***, password[]=654321, user.password=888888, loginPwd=abc123}`——**四个里只有一个被盖住**。
+   review 时看到 `password=***` 就以为没事了，这种"部分脱敏"比完全不脱敏更容易骗过眼睛。
+10. **上游 `X-Trace-Id` 照单全收。** 只判了非空就沿用，而它会被写进 MDC、响应头和该请求的每一条日志。
+    HTTP 头挡不住超长和可打印怪字符（空格、`|`、制表符都合法），一条 8KB 的 `X-Trace-Id` 能让整份日志不可读。
+    现在限制成 `[A-Za-z0-9._-]{1,64}`，不合格就自己生成——和第 6 条给 IP 加白名单是同一个道理，
+    差别只是这条更早被漏掉。
