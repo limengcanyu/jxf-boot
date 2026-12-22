@@ -1719,8 +1719,8 @@
   所以不能断言"两张物理表都非空"，只能断言"两表都存在且增量之和等于插入条数"；
   **分片键超出物理表范围**（`order_id = -1`）会算成 `t_order_-1` 并抛 `TableNotFoundException`，
   验"记录不存在"必须用范围内的 id。
-- `asura-camunda`：已整改完成（第三轮），140 条单元 + 3 个 IT 类 21 条（MySQL 8.4/Testcontainers），
-  行 642/642、分支 228/228、方法 189/189 全 100%，可作为"引擎类模块换真实库"的参考样例。
+- `asura-camunda`：已整改完成（第四轮），148 条单元 + 3 个 IT 类 26 条（MySQL 8.4/Testcontainers），
+  行 660/660、分支 237/237、方法 191/191 全 100%，可作为"引擎类模块换真实库"的参考样例。
   第三轮只做一件事：404/405/415 三条出口。`@RestControllerAdvice` 上有 `basePackages = "…controller"`，
   于是"路径不存在""方法不支持"在 handler 映射阶段就失败、没有 handler 实例，advice 匹配不上——**状态码对、形状错**
   （`{timestamp,status,error,path}`），而 415 因为命中了某个真 controller 的入参解析，直接落进 `Exception` 兜底变成 500。

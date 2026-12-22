@@ -6486,6 +6486,74 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.159 asura-camunda：签收人传空串把任务签给"没人"，缺个流程变量就是 500
+
+这个模块前三轮已经把异常出口（404/405/415）、引擎文案翻译、幂等与并发冲突都补过，单测 642 行满格。
+这轮换角度：**拿"看起来合法但语义是坏的"参数打到真引擎上**——分支全走到了、状态码全 200，
+坏在落库之后。
+
+**问题一：`?userId=`（空串）签收，任务从此谁也签不动**
+
+```
+POST /api/tasks/{id}/claim?userId=      → 200 OK
+DB: ACT_RU_TASK.ASSIGNEE_ = ''
+真人再签：409 {"code":"WF-409-001","message":"任务状态已变更，请刷新后重试：任务已被  签收"}
+GET /api/tasks?assignee=                → total=1（blank 被跳过过滤，返回的是全量）
+```
+
+任务显示"已签收"，签收人是个空名字；查询按空名过滤又被当成"没传条件"，取消签收得改库。
+修复：`requireUserId` 先判空白 → 400；`claim` 的"已被签收"判定跳过空白，历史脏数据 `''` 视为未签收，
+不再把任务永久锁死。
+
+**问题二：`userId` 300 字符是 MySQL 的 500**
+
+`ACT_RU_TASK.ASSIGNEE_` 是 `varchar(255)`，引擎不校验长度，SQL 直接打到 MySQL：
+
+```
+POST .../claim?userId=uuu…（300 个） → 500 {"code":"WF-500-001","message":"流程引擎处理失败"}
+日志：Data too long for column 'ASSIGNEE_' at row 1
+```
+
+"流程引擎处理失败"意味着调用方会重试，重试还是 500。现在 `MAX_USER_ID_LENGTH = 255`，400 并带当前长度。
+
+**问题三：`" liu "` 与 `"liu"` 是两个人**
+
+```
+POST .../claim?userId=%20liu%20 → 200，DB 里 = ' liu '
+GET /api/tasks?assignee=liu     → total=0
+```
+
+签收人按自己的名字查不到自己的待办。`claim`/`delegate` 共用 `requireUserId`（trim → 非空 → 长度），
+分页过滤的 `assignee` 也先 trim，写读口径一致。
+
+**问题四：`?name=%` 把全部流程定义捞出来**
+
+`processDefinitionNameLike("%" + name + "%")` 入参直进 SQL 模式：`?name=%` → `total=2`（全部定义），
+`?name=_` 匹配任意单字。补 `escapeLike`（`\`、`%`、`_`）并 trim；MySQL 默认反斜杠转义，SQL 不变。
+修复后 `%`/`_` 都是 0 条，`?name=审批` 仍是 1 条。
+
+**问题五：BPMN 依赖的流程变量没传 → 500**
+
+```
+POST /api/instances {"processDefinitionKey":"leaveApproval","businessKey":"F-1"}   → 500「流程引擎处理失败」
+日志：Unknown property used in expression: ${applicant}. Cause: Cannot resolve identifier 'applicant'
+```
+
+调用方少传了变量，却拿到 5xx 去查服务端。`resolveEngineError` 增加这条文案 → 400 `WF-400-001`，
+响应体前缀「流程变量缺失或表达式无法求值」，并把变量名原样带出（对调用方有定位价值）。
+
+**测试与验证**
+
+- `WorkflowTaskServiceTest` +6 条：`claim` trim、空白 400、超长 400（且 `never().claim()`）、
+  空串 assignee 视为未签收、`delegate` 同样校验、分页 `assignee` 先 trim。
+- `ProcessDefinitionServiceTest` +1 条：`50%_a\b` → `%50\%\_a\\b%`。
+- `GlobalExceptionHandlerTest` +1 条：`Unknown property used in expression` → 400 且带变量名。
+- `HttpApiIT` +5 条（真 Tomcat + 真 MySQL）：`?name=%`/`_` 为 0 条；空 `userId` 400 且随后真人能签收；
+  300 字符 400；`"  manager  "` 签收后按 `manager` 查得到；缺 `applicant` 启动 400。
+- 单测 140 → 148，行 660/660、分支 237/237、方法 191/191；IT 21 → 26 全绿。
+- 真机 8186 复验五项修复全部符合预期；收尾时按容器 id 差集核对，未删任何他人容器
+  （当时 `jxf-cloud` 有并行构建在跑，新增的 `seata_order` 库容器不是本模块的，故一个未动）。
+
 ### 4.6.158 asura-flowable：搜一个 `%` 捞出全部待办，签收人带空格就把自己的任务弄丢
 
 这个模块第二轮起单测就是 675 行 / 160 分支满格，异常出口、事务回滚、委派状态机都补过。

@@ -142,10 +142,10 @@ curl -s -X POST localhost:8186/api/leave \
 ## 7. 测试
 
 ```bash
-# 单元测试（140 条，行覆盖 642/642 = 100%，分支 228/228 = 100%，方法 189/189）
+# 单元测试（148 条，行覆盖 660/660 = 100%，分支 237/237 = 100%，方法 191/191）
 mvn -pl asura-camunda -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（3 个类 21 条，Testcontainers 起 MySQL 8.4）
+# 集成测试（3 个类 26 条，Testcontainers 起 MySQL 8.4）
 # IT 由 failsafe 跑，必须在 integration profile 下 verify；-am 会把兄弟模块的 IT 一起带起来，先 install 再单跑更省时
 mvn -pl asura-camunda -am -DskipTests install
 mvn -pl asura-camunda -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pcoverage,integration
@@ -157,11 +157,11 @@ mvn -pl asura-camunda -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -Dsk
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-3 个类 21 条，都是**行为测试**——断言"流程走完没、单据状态对不对"，不是"上下文能启动"：
+3 个类 26 条，都是**行为测试**——断言"流程走完没、单据状态对不对"，不是"上下文能启动"：
 
 - `LeaveApprovalFlowIT`（5 条）：请假 2 天经理通过后结束且单据 `APPROVED`；请假 5 天经理通过后还要总监；经理驳回直接 `REJECTED`；通知下游失败时 `BpmnError` 落到错误边界、流程正常收尾而不是卡在作业重试；同一 `businessKey` 重复提交幂等返回首个实例。
 - `OrderProcessIT`（2 条）：订单消息启动后并行网关同时生成仓库与财务两个任务、全部完成实例结束；同一订单重复投递消息幂等。
-- `HttpApiIT`（14 条）：HTTP 契约——Basic 认证、发起/审批/查询、错误码与状态码，外挂"挂起不存在的实例/定义返回 404"两条，
+- `HttpApiIT`（19 条）：HTTP 契约——Basic 认证、发起/审批/查询、错误码与状态码，外挂"挂起不存在的实例/定义返回 404"两条，
   钉住"引擎对不存在的 id 静默成功"和"引擎异常文案翻译"这两个只在真引擎上才暴露的问题；
   另有三条专门验 **404/405/415 的形状**（响应体必须是 `{code,message,data}`，不能是 Boot 默认的
   `{timestamp,status,error,path}`）——只验状态码会漏掉"状态对、形状不对"。
@@ -222,3 +222,21 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 落到 Boot 默认处理，状态码对、形状错。现在三条都显式接住：404 `WF-404-000`、405 `WF-405-001`、415 `WF-415-001`。
 
 **⑩ JPA 的 `ddl-auto: create-drop` 只清业务表。** `ACT_*` 由 Camunda 自己的 schema 管理，重启后历史与运行实例仍在；想彻底重来要连库一起删（`DROP DATABASE asura_camunda`）。
+
+**⑱ 待办/流程定义查询里的 LIKE 元字符没转义。** `?name=%` 原来返回全部流程定义（`total=2`），
+`?name=_` 匹配任意单字——调用方以为按名字筛过了。`ProcessDefinitionService` 里补 `escapeLike`（`\` → `\\`、
+`%` → `\%`、`_` → `\_`）并先 trim；MySQL 不写 `ESCAPE` 时默认转义符就是反斜杠，SQL 不用改。
+
+**⑲ 签收人传空串会把任务签给"没人"，之后谁也签不动。** `POST /api/tasks/{id}/claim?userId=` 原来 200，
+引擎把 `ASSIGNEE_` 写成 `''`：任务看起来"已签收"，真人再 claim 撞上"已被  签收"的 409（名字是两个空格的空串），
+而 `GET /api/tasks?assignee=` 因为 blank 被跳过过滤，又查不回来——只能改库或 admin 手工 unclaim。
+现在 `requireUserId` 先判空白拦成 400；已签收判定也跳过空白，历史脏数据的 `''` 当成未签收，不再把任务锁死。
+
+**⑳ `userId` 超 255 是 MySQL 的 500，带前后空白则是"同一个人两个身份"。** 300 个字符时引擎把 SQL 打到
+`ACT_RU_TASK.ASSIGNEE_`（`varchar(255)`），抛 `Data too long for column 'ASSIGNEE_'`，被兜底成
+`WF-500-001 流程引擎处理失败`；`" liu "` 落库成 `' liu '`，按 `assignee=liu` 查自己是 0 条。
+`claim`/`delegate` 共用 `requireUserId`（trim → 非空 → 长度 ≤ 255），分页过滤的 `assignee` 也先 trim，写读口径一致。
+
+**㉑ BPMN 表达式引用的流程变量没传，是 500 而不是 400。** `POST /api/instances` 不带 `applicant` 时引擎抛
+`Unknown property used in expression: ${applicant}`，落到 `ProcessEngineException` 兜底 → 500「流程引擎处理失败」，
+调用方当服务端坏了去查日志。现在这条文案映射成 400 `WF-400-001`，响应体前缀「流程变量缺失或表达式无法求值」并带上变量名。
