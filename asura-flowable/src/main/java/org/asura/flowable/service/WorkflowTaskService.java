@@ -34,6 +34,15 @@ public class WorkflowTaskService {
     /** 审批结果变量名，必须与 BPMN 网关里的条件表达式一致。 */
     private static final String VARIABLE_APPROVED = "approved";
 
+    /**
+     * 处理人标识的上限，取 Flowable {@code ACT_RU_TASK.ASSIGNEE_} / {@code OWNER_} 的列宽。
+     *
+     * <p>实测 {@code PUT /api/tasks/{id}/claim?assignee=<300 个字符>} 返回 500「系统内部错误」：
+     * MySQL 报 {@code Data too long for column 'ASSIGNEE_'}，冒到兜底处理器变成服务故障。
+     * 这是调用方传了一个不合法的人名，应该是 400。</p>
+     */
+    private static final int MAX_ASSIGNEE_LENGTH = 255;
+
     private final TaskService taskService;
     private final WorkflowViewConverter converter;
 
@@ -48,7 +57,9 @@ public class WorkflowTaskService {
         TaskQuery query = taskService.createTaskQuery();
         if (request != null) {
             if (StringUtils.hasText(request.taskName())) {
-                query.taskNameLike("%" + request.taskName() + "%");
+                // 用户输入里的 % 和 _ 是字面量，不能当通配符：实测 taskName="%" 会返回全部待办，
+                // taskName="_" 会匹配任意单字任务名——一次"搜索百分号"就把整个待办列表捞出来了。
+                query.taskNameLike("%" + escapeLike(request.taskName().trim()) + "%");
             }
             if (StringUtils.hasText(request.taskKey())) {
                 query.taskDefinitionKey(request.taskKey());
@@ -99,12 +110,10 @@ public class WorkflowTaskService {
     }
 
     public void claim(String taskId, String assignee) {
-        if (!StringUtils.hasText(assignee)) {
-            throw new InvalidRequestException("assignee 不能为空");
-        }
+        String who = requireAssignee(assignee);
         requireTask(taskId);
         try {
-            taskService.claim(taskId, assignee);
+            taskService.claim(taskId, who);
         } catch (FlowableTaskAlreadyClaimedException e) {
             // 已被别人签走时 Flowable 抛的正是这个子类，是并发冲突不是服务错误。
             throw new WorkflowException("TASK_ALREADY_CLAIMED", HttpStatus.CONFLICT,
@@ -160,12 +169,10 @@ public class WorkflowTaskService {
 
     @Transactional
     public void delegate(String taskId, String assignee, String comment) {
-        if (!StringUtils.hasText(assignee)) {
-            throw new InvalidRequestException("assignee 不能为空");
-        }
+        String who = requireAssignee(assignee);
         Task task = requireTask(taskId);
         runOnTask(taskId, () -> {
-            taskService.delegateTask(taskId, assignee);
+            taskService.delegateTask(taskId, who);
             if (StringUtils.hasText(comment)) {
                 taskService.addComment(taskId, task.getProcessInstanceId(), "委派: " + comment);
             }
@@ -192,11 +199,9 @@ public class WorkflowTaskService {
     }
 
     public void assign(String taskId, String assignee) {
-        if (!StringUtils.hasText(assignee)) {
-            throw new InvalidRequestException("assignee 不能为空");
-        }
+        String who = requireAssignee(assignee);
         requireTask(taskId);
-        runOnTask(taskId, () -> taskService.setAssignee(taskId, assignee),
+        runOnTask(taskId, () -> taskService.setAssignee(taskId, who),
                 "TASK_NOT_OPERABLE", "任务当前不能改派: " + taskId);
     }
 
@@ -217,6 +222,34 @@ public class WorkflowTaskService {
             throw new WorkflowException(conflictCode, HttpStatus.CONFLICT,
                     conflictMessage + "（" + e.getMessage() + "）", e);
         }
+    }
+
+    /**
+     * 校验并归一处理人标识。
+     *
+     * <p>三个入口（签收/转办/委派）共用一处，避免"改了一个漏了两个"。两件事：
+     * 去掉首尾空白——{@code " liu "} 与 {@code "liu"} 在库里是两个人，签收后按 {@code assignee=liu}
+     * 查不到自己的待办；卡住长度——超过 Flowable 列宽会变 500。</p>
+     */
+    private static String requireAssignee(String assignee) {
+        if (!StringUtils.hasText(assignee)) {
+            throw new InvalidRequestException("assignee 不能为空");
+        }
+        String trimmed = assignee.trim();
+        if (trimmed.length() > MAX_ASSIGNEE_LENGTH) {
+            throw new InvalidRequestException(
+                    "assignee 长度不能超过 " + MAX_ASSIGNEE_LENGTH + "，当前 " + trimmed.length());
+        }
+        return trimmed;
+    }
+
+    /**
+     * 把 LIKE 里的元字符转义成字面量。MySQL 未指定 ESCAPE 时默认转义符就是反斜杠。
+     */
+    private static String escapeLike(String raw) {
+        return raw.replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
     }
 
     private Task requireTask(String taskId) {

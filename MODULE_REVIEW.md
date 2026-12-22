@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.158 asura-flowable：搜一个 `%` 捞出全部待办，签收人带空格就把自己的任务弄丢
+
+这个模块第二轮起单测就是 675 行 / 160 分支满格，异常出口、事务回滚、委派状态机都补过。
+这轮换个角度：**不数分支，直接把奇怪的入参打到真引擎上，看它回什么**。
+三处问题的共同点是"分支都走到了、都返回 204/200"，只是语义错了。
+
+**问题一：`taskName` 的 LIKE 元字符没有转义**
+
+`WorkflowTaskService.query` 原来是 `taskNameLike("%" + taskName + "%")`，入参直接进 SQL 模式。真机 8098：
+
+```
+POST /api/tasks/query {"taskName":"%"}   → totalElements: 1，content[0].taskName = "部门经理审批"
+POST /api/tasks/query {"taskName":"_"}   → totalElements: 1，同样命中
+```
+
+用户搜一个百分号就把全部待办捞出来，`_` 匹配任意单字。这不是"搜不到"，是"搜出别人的单子"。
+改成 `escapeLike` 后再拼（`\` → `\\`、`%` → `\%`、`_` → `\_`），MySQL 不写 `ESCAPE` 时默认转义符就是反斜杠，
+SQL 本身不用改。修复后同样两个入参都是 `totalElements: 0`，搜"经理"仍是 3 条。
+
+**问题二：`assignee` 超 255 直接 500**
+
+`ACT_RU_TASK.ASSIGNEE_` 是 `varchar(255)`，原代码不校验长度，300 个字符时引擎把 SQL 打到 MySQL：
+
+```
+PUT /api/tasks/{id}/claim?assignee=uuu...（300 个） → 500 {"title":"Internal Server Error"}
+日志：Data too long for column 'ASSIGNEE_' at row 1
+```
+
+"系统内部错误"意味着调用方会重试，重试还是 500。新增 `MAX_ASSIGNEE_LENGTH = 255`，`requireAssignee` 在调引擎前拦：
+
+```
+→ 400 {"code":"INVALID_REQUEST","detail":"assignee 长度不能超过 255，当前 300"}
+任务仍是无人签收（`GET /api/tasks/{id}` 的 `assignee` 为空），不是"改了一半"。
+```
+
+**问题三：`assignee` 前后空白原样落库**
+
+```
+PUT .../claim?assignee=%20liu%20  → 204，DB 里 ASSIGNEE_ = ' liu '
+POST /api/tasks/query {"assignee":"liu"} → totalElements: 0
+```
+
+同一个人两种写法，签收之后按自己的名字查不到自己的待办——用户只会以为任务凭空消失了。
+`claim`/`assign`/`delegate` 三处共用 `requireAssignee`（`hasText` 判空 → `trim` → 长度校验），修复后
+`claim " liu "` 落库是 `liu`，`{"assignee":"liu"}` 查得到。
+
+**测试与验证**
+
+- `WorkflowTaskServiceTest` +4 条：元字符转义断言（`50%_a\b` → `%50\%\_a\\b%`）、`claim`/`delegate` 传给引擎的是 trim 后的值、
+  300 字符抛 `InvalidRequestException` 且 `never().claim()`。
+- `ProcessApiIT` +3 条（真端口 + Testcontainers MySQL）：`" liu "` 签收后按 `liu` 能查回、300 字符 400 且任务仍无 assignee、
+  `taskName` 传 `%`/`_` 返回 0 条而"经理"仍 ≥1 条。
+- 单测 137 → 141 条，行 682/682、分支 158/158、方法 167/167（分支总数从 160 变 158：
+  `requireAssignee` 的 `assignee == null` 分支被合并进 `hasText` 判断，少两个不可达分支）。
+- IT 21 → 24 条全绿；跑完删掉本次起的 `mysql:8.4` 与对应 ryuk，未动用户容器（当时 `jxf-cloud` 有并行构建在跑，按容器 id 差集清理）。
+
 ### 4.6.157 asura-rabbitmq：`publish-timeout=0` 让 broker 看起来挂了，503 之后订单还赖在内存里
 
 这个模块第三轮起覆盖率就是满格（189/189 行、36/36 分支），异常出口、幂等、DLQ 都补过一遍。

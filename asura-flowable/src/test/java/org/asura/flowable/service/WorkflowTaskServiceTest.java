@@ -510,4 +510,51 @@ class WorkflowTaskServiceTest {
         verify(query, never()).taskAssigned();
         verify(query, never()).taskUnassigned();
     }
+    @Test
+    @DisplayName("taskName 里的 % 与 _ 是字面量，不能当通配符（否则搜一个百分号就捞出全部待办）")
+    void taskNameWildcardsAreEscaped() {
+        when(query.count()).thenReturn(0L);
+        when(query.listPage(anyInt(), anyInt())).thenReturn(List.of());
+
+        service.query(new TaskQueryRequest("50%_a\\b", null, null, null, null, null, null, null, null), 1, 10);
+
+        // 期望 SQL 里的模式：%50\%\_a\\b%（先转义反斜杠，再转义 % 和 _）
+        verify(query).taskNameLike("%50\\%\\_a\\\\b%");
+    }
+
+    @Test
+    @DisplayName("签收前把 assignee 首尾空白去掉：\" liu \" 与 \"liu\" 必须是同一个人")
+    void claimTrimsAssignee() {
+        Task existing = task("t-1", "pi-1");
+        when(query.singleResult()).thenReturn(existing);
+
+        service.claim("t-1", "  liu  ");
+
+        verify(taskService).claim("t-1", "liu");
+    }
+
+    @Test
+    @DisplayName("assignee 超过 255 列宽直接 400，不落到引擎（否则 MySQL Data too long → 500）")
+    void claimRejectsOverlongAssignee() {
+        assertThatThrownBy(() -> service.claim("t-1", "u".repeat(300)))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessageContaining("255");
+        assertThatThrownBy(() -> service.assign("t-1", "u".repeat(300)))
+                .isInstanceOf(InvalidRequestException.class);
+
+        verify(taskService, never()).claim(anyString(), anyString());
+        verify(taskService, never()).setAssignee(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("委派同样 trim：被委派人标识带空格会让 resolve 后按人查不到任务")
+    void delegateTrimsAssignee() {
+        Task existing = task("t-1", "pi-1");
+        when(query.singleResult()).thenReturn(existing);
+
+        service.delegate("t-1", " bob ", "请帮忙");
+
+        verify(taskService).delegateTask("t-1", "bob");
+    }
+
 }

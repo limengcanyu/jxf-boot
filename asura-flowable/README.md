@@ -172,14 +172,25 @@ curl -s -o leave.png localhost:8098/api/process-instances/<id>/diagram
    引擎拿到负的 `listPage(offset, count)` 抛异常 → 500；改 long 计算后夹到 `Integer.MAX_VALUE`，退化成空页。
 17. **delegate 里别把流程变量直接强转 String。** 发起时 `variables` 里的 `applicant` 可能是数字或对象，
    `(String) execution.getVariable("applicant")` 会在归档节点抛 `ClassCastException`，审批最后一步 500。
+18. **`taskName` 里的 `%` 和 `_` 会被拼进 LIKE 当通配符。** 待办查询原来是
+   `taskNameLike("%" + taskName + "%")`，用户搜一个 `%` 就把全部待办捞出来，`_` 匹配任意单字——
+   搜不到东西倒还好，怕的是有人拿它当"模糊搜一切"去翻别人的单子。现在先 `escapeLike`（`\` → `\\`、
+   `%` → `\%`、`_` → `\_`）再拼：MySQL 不写 `ESCAPE` 子句时默认转义符就是反斜杠，不用改 SQL。
+19. **`assignee` 有 255 的列宽上限，超了是 500 而不是 400。** `ACT_RU_TASK.ASSIGNEE_` 是 `varchar(255)`，
+   传 300 个字符时引擎把 SQL 直接打到 MySQL，抛 `Data too long for column 'ASSIGNEE_'`，
+   `Exception` 兜底成"系统内部错误"。现在 `requireAssignee` 在调引擎前就拦成 400，
+   错误体带上当前长度（`assignee 长度不能超过 255，当前 300`）。
+20. **`assignee` 前后的空白会原样落库。** `claim?assignee=" liu "` 存成 `' liu '`，之后按 `assignee=liu`
+   查自己的待办是 0 条——同一个人两种写法，用户只会以为"签收了但任务没了"。`claim`/`assign`/`delegate`
+   三处共用 `requireAssignee`，先 `trim` 再交给引擎。
 
 ## 5. 测试
 
 ```bash
-# 单元测试（137 条，无 Spring 上下文、秒级）
+# 单元测试（141 条，无 Spring 上下文、秒级）
 mvn -B -pl asura-flowable -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（21 条，完整上下文 + Testcontainers MySQL 8.4，约 2 分钟）
+# 集成测试（24 条，完整上下文 + Testcontainers MySQL 8.4，约 2 分钟）
 # IT 归 failsafe 管，必须在 integration profile 下 verify 才会执行
 mvn -B -pl asura-flowable -am -DskipTests install
 mvn -B -pl asura-flowable -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pcoverage,integration
@@ -188,7 +199,7 @@ mvn -B -pl asura-flowable -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false 
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-单测行覆盖 **675/675 = 100%、分支 160/160 = 100%、方法 165/165 = 100%**。集成测试不需要本机 MySQL，Testcontainers 自己起库。
+单测行覆盖 **682/682 = 100%、分支 158/158 = 100%、方法 167/167 = 100%**。集成测试不需要本机 MySQL，Testcontainers 自己起库。
 两个 IT 类**共用一个库 `it_flowable`**，每个类结束 `@DirtiesContext(AFTER_CLASS)` 关上下文：一类一库时
 第二个类起来会再跑一遍建库与 schema 探测，加上两套 Flowable 引擎各 30 张 `ACT_*` 表、各一个连接池，
 在这台还跑着其它容器的机器上实测会把 MySQL 掐掉（`Communications link failure` → `Connection refused`，
@@ -201,7 +212,10 @@ HTTP 用例每条卡 30 秒后 500）。`reuseForks=false` 只作用于 surefire
   人工终止、流程图片（含已结束实例的图）、挂起后不可发起、分页越界；以及三条只有真引擎才暴露的：
   审批失败意见回滚、挂起实例下签收不误报"已被签收"、委派 → 409 → 交回 → 委派人完成。
   断言落在业务结果上（轨迹、变量、状态），不是"没抛异常"。
-- `ProcessApiIT`（7 条）：201 + Location、400 校验错误体、404/未知路径错误码、分页越界、图片 Content-Type。
+- `WorkflowTaskServiceTest`（新增 4 条）：`taskName` 元字符转义、`claim`/`delegate` 落库前 trim、
+  超 255 字符在调引擎前就 400。
+- `ProcessApiIT`（10 条）：201 + Location、400 校验错误体、404/未知路径错误码、分页越界、图片 Content-Type；
+  以及 `" liu "` 签收后按 `liu` 能查回、300 字符 400 且任务仍无人签收、`taskName` 传 `%`/`_` 返回 0 条。
 
 流程是同步推进的（`flowable.async-executor-activate: false`），测试不需要 `Thread.sleep`。
 

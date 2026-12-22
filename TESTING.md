@@ -1469,8 +1469,8 @@
   ⑨**同一次 `verify` 会把 `*IT` 跑两遍**：`-Dtest='*IT'` 会同时命中 surefire 与 failsafe，
   两次各起一个 ES 容器；第二次常因上一个容器还在收尾而连不上（`Connection refused`）。
   只跑本模块 IT 用 `-Dsurefire.skip=true -DskipITs=false -Pintegration`，一次即可。
-- `asura-flowable`：已整改完成（第二轮），137 条单元（行 675/675 = 100%、分支 160/160 = 100%、方法 165/165 = 100%）+
-  `FlowableProcessIT`（14 条行为）+ `ProcessApiIT`（7 条 HTTP，`@SpringBootTest` + `@AutoConfigureMockMvc` 全上下文），
+- `asura-flowable`：已整改完成（第三轮），141 条单元（行 682/682 = 100%、分支 158/158 = 100%、方法 167/167 = 100%）+
+  `FlowableProcessIT`（14 条行为）+ `ProcessApiIT`（10 条 HTTP，`@SpringBootTest` + `@AutoConfigureMockMvc` 全上下文），
   可作为"流程行为测试"与"不要用 `@WebMvcTest` 切片"的参考样例：真实 MySQL 由 Testcontainers 提供；
   断言落在轨迹（`HistoricActivityInstance`）、变量、实例状态上；HTTP 层只测状态码、错误码和错误体，
   切片测试缺 Jackson/引擎时会退化成 mock 自证。两个 IT 类共用一个库 `it_flowable` + `@DirtiesContext(AFTER_CLASS)`：
