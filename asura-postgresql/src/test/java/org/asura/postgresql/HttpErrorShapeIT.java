@@ -1,15 +1,20 @@
 package org.asura.postgresql;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.UUID;
 
+import org.asura.postgresql.service.CompanyService;
+import org.asura.postgresql.tenant.TenantContext;
 import org.asura.test.container.AbstractPostgresIntegrationTest;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 
@@ -34,6 +39,31 @@ class HttpErrorShapeIT extends AbstractPostgresIntegrationTest {
 
     @LocalServerPort
     private int port;
+
+    @Autowired
+    private CompanyService companyService;
+
+    @Test
+    @DisplayName("PUT 把必填字段改成空白：400 参数校验失败，库里原名不变")
+    void blankFieldOnUpdateReturns400() {
+        String tenant = "tenant_shape_" + UUID.randomUUID().toString().substring(0, 8);
+        Long id;
+        TenantContext.set(tenant);
+        try {
+            id = companyService.create("形状甲", "IT", new BigDecimal("1.00"), null).getId();
+        } finally {
+            TenantContext.clear();
+        }
+
+        HttpResponse<String> res = send("PUT", "/companies/" + id, "{\"name\":\"   \"}", "application/json", tenant);
+
+        assertThat(res.statusCode()).isEqualTo(400);
+        assertThat(res.body()).contains("参数校验失败").contains("name");
+
+        HttpResponse<String> after = send("GET", "/companies/" + id, null, "application/json", tenant);
+        assertThat(after.statusCode()).isEqualTo(200);
+        assertThat(after.body()).contains("形状甲");
+    }
 
     @Test
     @DisplayName("路径不存在：404 problem+json，title 是中文，detail 带完整路径")
@@ -83,9 +113,16 @@ class HttpErrorShapeIT extends AbstractPostgresIntegrationTest {
     }
 
     private HttpResponse<String> send(String method, String path, String body, String contentType) {
+        return send(method, path, body, contentType, null);
+    }
+
+    private HttpResponse<String> send(String method, String path, String body, String contentType, String tenantId) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
                 .timeout(Duration.ofSeconds(20))
                 .header("Content-Type", contentType);
+        if (tenantId != null) {
+            builder.header("X-Tenant-Id", tenantId);
+        }
         builder.method(method, body == null
                 ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));

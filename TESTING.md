@@ -571,7 +571,7 @@
   所有 `@RestController`，`permitsPerSecond <= 0` / `timeout < 0` 直接让容器起不来并指出 `bean#method`。
   坑：`@Retention(RUNTIME)` 的注解在 JDK 代理上"看不见"这件事没有任何编译期或启动期信号，
   只能靠"方法解析到实现类"这一行代码；别把它当成 Spring 的自动行为。
-- `asura-postgresql`：已整改完成（第三轮），110 条单元（行 245/245 = 100%，分支 71/71 = 100%）+ 27 条 IT
+- `asura-postgresql`：已整改完成（第七轮），112 条单元（行 251/251 = 100%，分支 73/73 = 100%）+ 29 条 IT
   （Testcontainers `postgres:18-alpine` + Flyway，真库不是内存库）。第三轮把 404/405/415 显式接住：
   本模块兜底里那条 `instanceof ErrorResponse && is4xxClientError()` 一直保住了状态码，但 `title`/`detail`
   是 Spring 的英文原话（`Not Found` / `No static resource no-such.`），与业务错误的 `{"title":"资源不存在"}`
@@ -594,6 +594,16 @@
   坑：Spring 7 把 `HandlerMethodValidationException#getAllValidationResults()` 改成了
   `getParameterValidationResults()`，`ParameterValidationResult` 也从 `web.method.support` 移到
   `validation.method` 包——照 Spring 6 的写法直接编译失败。
+  第七轮再修两处「能跑但语义错」：① 更新接口只留 `@Size(max)`，`PUT {"name":""}` 返回 200 把必填字段清成空串，
+  创建时的 `@NotBlank` 被整条绕过；下游不是"一个字段变空"——行业统计凭空多一个 `"industry":""` 分组，
+  两家都改空名后第二家撞 `uk_company_tenant_name` 报 409「同名记录已存在」，运维看到"重名"而非"被清空"。
+  改法：`@Pattern(regexp="(?s).*\\S.*")`，对 null 放行（表示不改）、对空串与纯空白拒绝；
+  测试要点是**三个输入一起钉**——`""`、`"   "`、`{"name":null}`，前两个 400、最后一个 200 且原名不变，
+  只测 `""` 会漏掉"null 被 @NotBlank 误伤"这个反向回归。② jsonb 列没有 schema 约束，库里可能有
+  `'"abc"'`/`'[1,2]'`/`'123'`，`AddressTypeHandler` 直接 `readValue` 抛 `MismatchedInputException` →
+  整行 `ResultMapException` → **一页 10 条里混 1 条坏地址，整页 500**；改为解析失败按"没有地址"降级（warn 带截断后的原值），
+  公司其余字段照常可读。IT 用 `JdbcTemplate` 直接 `update ... = '"abc"'::jsonb` 造脏，断言"同页另一家照常返回、
+  坏的那家 address 为 null"——只测单条详情看不出"整页被拖垮"这个问题。
 - `asura-flaw`：已整改完成（1.3.0），25 条单元（行 39/39 = 100%，分支 2/2 = 100%）+ 5 条 IT（Testcontainers mysql:8.4）。
   这是"反面教材"模块，基线 18 条、行 35/35 已经满，所以这轮不是补覆盖率，而是把"文档说了、代码没做"的地方补齐：
   README 第 4 节第 3 条写着"LIKE 通配符必须转义并显式写 ESCAPE"，实际代码是 `like concat('%', #{userId}, '%')`，

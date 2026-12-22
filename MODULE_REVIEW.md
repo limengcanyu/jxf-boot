@@ -6486,6 +6486,64 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.162 asura-postgresql：更新接口能把必填字段清成空串，一行坏地址毁掉整页
+
+前几轮修的是框架层的错——`List<T>` 不级联校验、兜底把 MVC 的 4xx 洗成 500、LIKE 通配符没转义、
+租户头没校验形态。这轮起真机（8094 + `postgres:18-alpine` @ 5433）按业务流程走，抓到两处
+「能跑但语义错」。
+
+**问题一：`PUT` 比 `POST` 松，必填字段可以被"更新"成空串**
+
+`CreateCompanyRequest` 的 `name`/`industry` 是 `@NotBlank`，`UpdateCompanyRequest` 只有 `@Size(max)`——
+因为更新语义是"null 表示这个字段不动"，而 `@NotBlank` 连 null 一起拒绝。结果：
+
+```
+POST {"name":"阿尔法","industry":"制造"}      → 201
+PUT  /companies/1 {"name":""}                → 200   name 变 ""
+PUT  /companies/1 {"industry":""}            → 200   industry 变 ""
+GET  /companies                              → {"name":"","industry":""}
+```
+
+破坏面不止"一个字段变空"：
+
+```
+GET /companies/stats
+[{"industry":"","companyCount":1,...},{"industry":"制造","companyCount":1,...}]   ← 多出一个空行业分组
+
+两家公司都改成空名，第二家：
+PUT /companies/8 {"name":""} → 409 {"title":"数据重复","detail":"同名记录已存在"}
+                                                      ↑ 运维看到的是"重名"，不是"有人把名字清空了"
+```
+
+唯一索引 `uk_company_tenant_name on (tenant_id, name) where deleted = false` 把空串当成一个合法的名字，
+第一条占位、第二条撞车。修法不是给更新接口补 `@NotBlank`（那会拒绝"不改"的 null），而是
+`@Pattern(regexp = "(?s).*\\S.*")`：null 放行、空串与纯空白拒绝，语义刚好是"可省略但不可为空"。
+`(?s)` 让 `.` 匹配换行，避免 `"\n"` 这种只有换行的名字漏过去。
+
+**问题二：jsonb 列里的非对象值，让一行坏数据变成整页 500**
+
+`address` 是 `jsonb`，列本身不做 schema 约束——历史迁移、别的写入方、直接改库都可能写进
+`'"abc"'`、`'[1,2]'`、`'123'`。`AddressTypeHandler.parse` 直接 `JSON.readValue`，抛
+`MismatchedInputException` → MyBatis `ResultMapException` → 整行读不出来：
+
+```
+psql> update company set address='"abc"'::jsonb where id=2
+GET /companies/2              → 500 {"title":"服务内部错误"}
+GET /companies?industry=mfg   → 500   ← 一页 10 条里只有 1 条坏地址，另外 9 条是好的
+```
+
+`GET /companies/{id}` 500 还能说是"这条数据坏了"，整页 500 就是可用性问题：同一租户下所有公司的列表、
+搜索、统计全部打不开。修法按"这条数据还有没有价值"来分：地址是展示性可选字段，
+读不出来就按"没有地址"降级（返回 null）、打一条带原始值（截断 120 字符）的 warn 供排查；
+公司本身仍然可读。这与会话模块的处理相反——那边坏数据当 404 自愈，因为会话可再生；
+公司不可再生，不能把"读不出来"说成"不存在"，所以降级而不是 404。
+
+**验证**：单测 110 → 112（`updateRejectsBlankFields` 一次钉住 `""`/`"   "` 两个输入且 service 零交互、
+`nonObjectJsonDegradesToNull` 覆盖字符串/数组/数字/坏 JSON/超长脏值），行 251/251、分支 73/73、方法 86/86；
+IT 27 → 29（`HttpErrorShapeIT` 端到端验 400 且库里原名不变、`CompanyQueryIT` 用 `JdbcTemplate` 造脏
+验"同页另一家照常返回、坏的那家 address 为 null"）。真机复验：三个入参都是 400 且 detail 点名字段，
+正经改名仍 200 且未传字段不动，脏 address 下详情与列表均 200、warn 日志带原始值。
+
 ### 4.6.161 asura-redis-reactive：同一个人两个会话两个名次，坏数据上有两个答案
 
 前几轮把这个模块的响应式写法（`then` 串顺序、`switchIfEmpty` + `defer`、`Flux` 直出的半截 JSON）
