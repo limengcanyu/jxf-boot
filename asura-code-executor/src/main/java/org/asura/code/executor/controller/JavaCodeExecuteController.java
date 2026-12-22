@@ -95,7 +95,7 @@ public class JavaCodeExecuteController {
      * 时错误体自己就发不出去（空 body）。成功响应**不写**——写了就等于无视 {@code Accept}，
      * 客户端要 XML 也只能拿到 JSON，连 406 都不会有。
      */
-    private static <T> ResponseEntity<ResultDTO<T>> respond(ResultDTO<T> body) {
+    static <T> ResponseEntity<ResultDTO<T>> respond(ResultDTO<T> body) {
         HttpStatus status = HttpStatus.resolve(body.code());
         HttpStatus resolved = status == null ? HttpStatus.INTERNAL_SERVER_ERROR : status;
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(resolved);

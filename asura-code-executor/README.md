@@ -147,20 +147,23 @@ mvn -B -pl asura-code-executor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTes
 mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单元 83 条 + 集成 14 条，行覆盖 **297/315 = 94.29%**、分支 112/126
-（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。未覆盖的行落在
-`JavaSourceRunner` 的中断/读流异常与 `toolPath` 的"javac 不可执行"分支——要构造只能改机器环境，
-硬 mock 反而会测成假绿。
+单元 99 条 + 集成 14 条，行覆盖 **311/313 = 99.36%**、分支 **122/124**、方法 69/69、类 13/13
+（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。剩下 2 行 2 分支全是环境不可达：
+`main` 的 JRE 兜底（跑起来就会 `System.exit(1)` 关掉测试 JVM）与 `isJdkEnvironment()` 的 null 侧。
+
+`JavaSourceRunner` 的中断、读取超时、读流 IOException、`toolPath` 退化这些，原来记成"要注入故障"，
+实际把 `capture`/`readLimited`/`toolPath`/`deleteQuietly`/`scrub` 放到包级之后，用桩 `Process`
+（`waitFor` 抛中断 / 立即返回 / 永不返回）和桩 `InputStream`（先吐一段再抛 / 卡 N 秒）就能直接打进去。
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `core/JavaSourceRunnerTest` | 10 | 正常输出（含中文）、编译失败抹路径、package 类、输出截断、死循环超时、运行预算与编译预算互不侵占、非零退出、非法类名回结构化失败 |
-| `core/JavaCodeValidatorTest` | 10 | 干净源码放过、方法/类型两类黑名单（含全限定名）、语法错误消息长度、多违规去重 |
+| `core/JavaSourceRunnerTest` | 17 | 正常输出（含中文）、编译失败抹路径、package 类、输出截断、死循环超时、运行预算与编译预算互不侵占、非零退出、非法类名回结构化失败；**桩进程/桩流打的六条意外路径**：读输出被中断、进程退了但流迟迟不 EOF（文案不能出现 `null`）、超时强杀后拿不到尾巴、读流读到一半 IOException 保留前半段、`java.home` 下没有可执行 `javac` 退化成裸命令名、`deleteQuietly(null)`/`scrub(null, ...)` 空操作 |
+| `core/JavaCodeValidatorTest` | 15 | 干净源码放过、方法/类型两类黑名单（**短名 `System.exit` 与全限定 `java.nio.file.Files.write` 两种写法**）、普通对象创建不误报、语法错误消息裁剪（>300 截断 / 短消息不截断 / 不带解析器堆栈）、空源码不算语法错、多违规去重 |
 | `util/ClassNameResolverTest` | 12 | 文件名去后缀、非 `.java`、`.java` 空名、源码取类名、带 package |
 | `util/SystemUtilsTest` | 5 | 进程 ID 与 RuntimeMXBean 一致、JVM 参数、JDK 环境探测、系统信息字段完整 |
 | `config/CodeExecutorPropertiesTest` | 5 | 显式值保留、三类兜底 |
-| `controller/JavaCodeExecuteControllerTest` | 13 | 文本/文件两条入口的全部早退分支：空白源码、UTF-8 字节数与字符数的差别、校验拦截、编译失败与运行失败的文案区分、上传的空/非 `.java`/超限/读流失败 |
-| `exception/GlobalExceptionHandlerTest` | 19 | 业务码与 HTTP 状态码相等（含非法业务码按 500）；404 未开启（并补回前导斜杠）；缺参数 400、方法不支持 405、缺 part 400、超限 413；非 multipart → 415（有/无 `Content-Type` 两种文案）、真 multipart 解析失败 → 400 且不回显英文、`consumes` 不匹配 → 415、`Accept` 不满足 → 406；每条都断 `Content-Type` 是 JSON；兜底只回 requestId 且不外泄异常消息 |
+| `controller/JavaCodeExecuteControllerTest` | 16 | 文本/文件两条入口的全部早退分支：空白源码与 **null 源码**、UTF-8 字节数与字符数的差别、**空白类名回落解析**、校验拦截、编译失败与运行失败的文案区分、**非标准业务码按 500 出去**、上传的空/非 `.java`/超限/读流失败 |
+| `exception/GlobalExceptionHandlerTest` | 20 | 业务码与 HTTP 状态码相等（含非法业务码按 500）；404 未开启（并补回前导斜杠）；缺参数 400、方法不支持 405、缺 part 400、超限 413；非 multipart → 415（有/无 `Content-Type` 两种文案）、真 multipart 解析失败 → 400 且不回显英文、`consumes` 不匹配 → 415、`Accept` 不满足 → 406；每条都断 `Content-Type` 是 JSON；兜底只回 requestId 且不外泄异常消息；**`Content-Type` 为空白串按没指定处理** |
 | `dto/ResponseModelTest` | 4 | `ResultDTO` 三个工厂、requestId 唯一、`BusinessException` 三种构造 |
 | `AsuraCodeExecutorApplicationTest` | 5 | 启动类注解、`main` 委托给 `SpringApplication.run`、就绪日志的开关两态与端口取值 |
 

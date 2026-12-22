@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.136 两家遗留覆盖率缺口按同一口径分诊：真缺用例 17 条、死分支 3 处、环境不可达 4 行
+
+`asura-code-executor` 与 `asura-fastexcel` 的 README 里都写着"剩下的是不可达防御分支，要注入故障才走得到"。
+这一轮按 4.6.135 的口径逐条分诊，结论是那句话只对了一半：**有一半其实可达，只是没写用例**。
+
+**分诊表**
+
+| 模块 | 缺口 | 判定 | 处理 |
+| --- | --- | --- | --- |
+| `asura-code-executor` | `respond` 的 `status == null ? 500` | 可达，但要造非标准业务码 | `respond` 放开到包级，直接传 `ResultDTO.of(999, ...)` 断言 500 + `application/json` |
+| | `source == null`、`className` 为空白串 | 可达 | 各补一条：null 不能落进 NPE；空白类名等同没传，仍从源码解析 |
+| | `declaredMediaType` 的 `contentType.isBlank()` | 可达 | 方法放开到包级，断言 `"   "` → null，顺带断言 `Multipart/Form-Data` 转小写去参数 |
+| | 语法错误消息的三元两侧 | 可达 | `"x".repeat(400)` 让解析器把非法 token 拼进消息（裁掉堆栈后 495 字 > 300）；再补一条期望列表很短的（71 字）走不截断侧 |
+| | `new` 了不在黑名单里的类型 | 可达 | `new StringBuilder()` 放过——黑名单是精确比对，不是"有 new 就报" |
+| | 全限定方法调用 | 可达 | `java.nio.file.Files.write(...)` 命中 `endsWith` 侧 |
+| | `JavaSourceRunner` 的中断 / 读取超时 / 读流 IOException / `toolPath` 退化 / `deleteQuietly(null)` / `scrub(null, ...)` | 可达，只是要桩注入 | `capture`/`readLimited`/`toolPath`/`deleteQuietly`/`scrub` 放开到包级；用桩 `Process`（`waitFor` 抛中断 / 立即返回 / 永不返回）和桩 `InputStream`（先吐一段再抛 / 卡 N 秒）打进去 |
+| | `!parsed.isSuccessful() \|\| parsed.getResult().isEmpty()` | **死分支** | 解析成功时 `getResult()` 一定有值，第二侧永远走不到 → 只留 `!parsed.isSuccessful()` |
+| | `indexOf("\nProblem stacktrace") > 0` | **死分支** | 只要有问题，`Problem.toString()` 必带堆栈标记 → 改成 `split("\nProblem stacktrace", 2)[0]`，一行无分支 |
+| | `main` 的 JRE 兜底 3 行、`isJdkEnvironment()` 的 null 侧 | 环境不可达 | 触发方式是让 `javac` 消失，会 `System.exit(1)` 关掉测试 JVM；登记留白 |
+| `asura-fastexcel` | `FastFieldSetter` 的构造器 | 可达 | 加实例化用例（隐式构造器，JaCoCo 算在类声明行上） |
+| | 目标是 `Object` | 可达 | `setFieldValue(new Object(), ...)` → 「字段不存在」+ root cause `NoSuchFieldException`，不是 NPE |
+| | 整数列超 long 范围 | 可达 | `"9223372036854775808"` → `longValueExact()` 抛 `ArithmeticException` → 「不是整数或超出范围」 |
+| | `clearCache` 的 `removeIf` lambda | 可达 | 先赋值填充 `FIELD_CACHE` 再 `clearCache`，然后重新赋值验证仍能成功 |
+| | `initClassFields` 的 `superClass != null` / `superFieldNames != null` | **死分支** | 走到这里 `clazz` 必非 `Object`（上面已 return），`getSuperclass()` 不会给 null；父类前一行刚初始化，缓存必有值 → 合并成 `if (superClass != Object.class)` + 直接 `addAll` |
+| | 字段映射指向表头没声明的列 | 可达 | 测试内部类把 `identifier` 映射到 `ghostColumnIndex`，断言该字段按空处理 |
+| | `declaredMediaType` 的空白侧 | 可达 | 同 code-executor |
+| | `catch (IllegalAccessException)`（`getFieldValue`） | 语言强制 | `setAccessible(true)` 之后 `field.get` 不可能抛，但 `Field#get` 声明了检查异常，catch 块删不掉 → 登记留白 |
+
+**两个顺带修出来的真缺陷**
+
+1. `JavaSourceRunner` 读输出超时时回的是 `"读取输出失败：null"`——`TimeoutException` 的 `getMessage()` 就是 null。
+   改成 `Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName())`，文案变成 `"读取输出失败：TimeoutException"`。
+   触发条件很窄（进程已退出但管道迟迟不 EOF），但一旦触发，用户看到的是 "null"，比不提示更糟。
+2. `SystemUtils.isJdkEnvironment()` 原来探 `Class.forName("javax.tools.JavaCompiler")`。这个接口在裁剪过的运行时里
+   也可能加载成功，而真正决定"能不能编译"的是 `ToolProvider.getSystemJavaCompiler()` 是否为 null。改成后者：
+   语义对齐、少一个 try/catch 死分支。
+
+**一条差点误伤的教训**
+
+`JavaCodeValidator` 里 `name.equals(forbidden) || name.endsWith("." + forbidden)`，看第一眼会以为
+`equals` 那半支是死的（`name` 是"作用域.方法"，怎么可能等于 `"System.exit"`——它正好就等于）。
+删掉之后 `System.exit`、`Files.write` 全部漏拦，四条既有用例当场变红，`controllerProblemsBlockExecution` 直接 NPE。
+真正需要同时保留的原因：`name` 对短名调用就是 `"System.exit"`（equals 命中），对全限定调用是
+`"java.nio.file.Files.write"`（endsWith 命中）。**删分支之前先跑一遍删掉后的测试**，比读代码可靠。
+
+**数字**
+
+| 模块 | 单元（改前 → 改后） | 覆盖率（改前 → 改后） |
+| --- | --- | --- |
+| `asura-code-executor` | 83 → **99** | 行 297/315 → **311/313**、分支 112/126 → **122/124**、指令漏 53 → **6**、方法 69/69、类 13/13；IT 14 条全绿 |
+| `asura-fastexcel` | 91 → **98** | 行 499/504 → **500/502**、分支 158/164 → **158/158（100%）**、方法 98/100 → **100/100**、类 18/18；IT 18 条全绿 |
+
+剩下 4 行 / 2 个分支的构成完全一致：`main` 的 JRE 兜底（`System.exit(1)`，跑了就关测试 JVM）、
+`isJdkEnvironment()` 的 null 侧、`getFieldValue` 里 Java 检查异常强制的那个 catch。
+三家（含 4.6.135 的 `multi-datasource-transaction`）现在用同一句话记录：**不为覆盖率造不可达的输入。**
+
 ### 4.6.135 两个模块补掉 23 个分支缺口：其中两个是死分支
 
 `asura-mybatis-plus-sharding-jdbc` 与 `asura-multi-datasource-transaction` 的 README 里一直挂着

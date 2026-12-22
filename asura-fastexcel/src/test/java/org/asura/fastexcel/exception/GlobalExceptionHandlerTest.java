@@ -225,6 +225,16 @@ class GlobalExceptionHandlerTest {
         assertThat(GlobalExceptionHandler.escapeJson("正常中文")).isEqualTo("正常中文");
     }
 
+
+    @Test
+    @DisplayName("Content-Type 是空白串时按「没指定」处理")
+    void blankContentTypeIsTreatedAsMissing() {
+        assertThat(GlobalExceptionHandler.declaredMediaType(null)).isNull();
+        assertThat(GlobalExceptionHandler.declaredMediaType("   ")).isNull();
+        assertThat(GlobalExceptionHandler.declaredMediaType("Multipart/Form-Data; boundary=----x"))
+                .isEqualTo("multipart/form-data");
+    }
+
     private static String text(ResponseEntity<byte[]> response) {
         return new String(response.getBody(), StandardCharsets.UTF_8);
     }

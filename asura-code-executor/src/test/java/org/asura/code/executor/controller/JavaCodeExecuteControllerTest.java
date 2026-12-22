@@ -211,4 +211,35 @@ class JavaCodeExecuteControllerTest {
         assertThat(response.getBody().code()).isEqualTo(200);
         assertThat(response.getBody().data().output()).isEqualTo("HI\n");
     }
+
+    @Test
+    @DisplayName("源码是 null（不是空白）也走同一个 400，不能落进 NPE")
+    void nullSourceIsRejected() {
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(65536).runByCode(null, null);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().msg()).contains("不能为空");
+        verify(runner, never()).run(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("类名传空白串等同于没传，仍从源码解析")
+    void blankClassNameFallsBackToResolver() {
+        when(runner.run("Hello", HELLO)).thenReturn(ExecuteResult.ok("HI\n", 5));
+
+        controller(65536).runByCode(HELLO, "   ");
+
+        verify(runner).run("Hello", HELLO);
+    }
+
+    @Test
+    @DisplayName("认不出来的业务码按 500 出去，不能悄悄回 200")
+    void unknownBusinessCodeBecomes500() {
+        ResponseEntity<ResultDTO<ExecuteResult>> response =
+                JavaCodeExecuteController.respond(ResultDTO.of(999, "自定义码", null));
+
+        assertThat(response.getStatusCode().value()).isEqualTo(500);
+        assertThat(response.getBody().code()).isEqualTo(999);
+        assertThat(response.getHeaders().getContentType().toString()).isEqualTo("application/json");
+    }
 }

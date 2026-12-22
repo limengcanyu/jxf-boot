@@ -199,6 +199,12 @@
   `org.springframework.boot.resttestclient.TestRestTemplate` + `@AutoConfigureTestRestTemplate`，
   模块 pom 要额外引 `spring-boot-resttestclient`。§8 里已有三处记过这件事，仍然在 4.6.134
   踩了第二次（`asura-redis-jedis` 直接编译失败）——写之前 `grep` 一个现成 IT 抄 import，比记更可靠。
+- **看到"这半支不可能走到"就直接删分支**。`JavaCodeValidator` 的
+  `name.equals(forbidden) || name.endsWith("." + forbidden)` 看第一眼像死的——`name` 是"作用域.方法"，
+  怎么可能等于 `"System.exit"`，偏偏短名调用算出来就是 `"System.exit"`。删掉 `equals` 之后
+  `System.exit`/`Files.write` 全部漏拦，四条既有用例当场红、一条 controller 用例 NPE。删除前先跑一遍，
+  比读代码可靠；确实不可达的（解析成功必有 `getResult()`、`Object#getSuperclass()` 为 null 但上游已挡）
+  才删，并在 `MODULE_REVIEW` 里留一条"为什么它不可达"。
 - **示例数据里的 BCrypt 密文不验证就当它对应注释里的密码**：hash 不可读，`{bcrypt}$2a$...` 写错、或者
   编码器不认 `{id}` 前缀，症状都是"密码怎么试都登不上"，而单元测试通常不覆盖登录。加一条"用示例账号
   真发一次 Basic Auth 请求"，比事后排查一晚上便宜。
@@ -442,7 +448,13 @@
   长连接保持，测试里"连发两条只有一次 connect"就是这条规则的守卫；
   ⑤应用启动测试必须用 `.run("--netty.server.port=...")` 而不是 `.properties(...)`，
   后者优先级低于 `application.yml`，会静默回落 8023 撞上本机实例。
-- `asura-code-executor`：已整改完成（第四轮，1.4.0），**83 条单元**（行覆盖 297/315 = 94.29%、分支 112/126，剩下的是要注入故障才走得到的防御分支）+ `ExecuteEndpointIT`(12) + `ExecuteDisabledIT`(2) 集成。
+- `asura-code-executor`：已整改完成（第四轮 1.4.0，第十一轮 4.6.136 补防御分支），**99 条单元**
+  （行覆盖 311/313 = 99.36%、分支 122/124、方法 69/69、类 13/13）+ `ExecuteEndpointIT`(12) + `ExecuteDisabledIT`(2) 集成。
+  4.6.136 把原来记成"要注入故障才走得到"的 18 行逐个分诊：**一半可达**，靠放开
+  `capture`/`readLimited`/`toolPath`/`deleteQuietly`/`scrub`/`respond`/`declaredMediaType` 到包级，
+  用桩 `Process`（waitFor 抛中断 / 立即返回 / 永不返回）和桩 `InputStream`（先吐一段再抛 / 卡 N 秒）打进去；
+  死分支两处删掉（`getResult().isEmpty()`、`indexOf("\nProblem stacktrace")`）。
+  剩 2 行 2 分支全是环境不可达：`main` 的 JRE 兜底会 `System.exit(1)`、`isJdkEnvironment()` 的 null 侧。
   第四轮补的是**"HTTP 200 + body code 400"这类自相矛盾**：同一个接口，缺 `javaCode` 是 HTTP 400（框架分支），
   源码为空却是 HTTP 200（controller 早退），前端按状态码分支会把失败当成功——现在 controller 返回
   `ResponseEntity`，body 的 `code` 直接当状态码，一条规矩取代两套。同一轮还发现错误体没写
@@ -459,8 +471,12 @@
   覆盖 4 行防御代码换来偶发红灯不划算。另一条值得保留的单测手法：`main` 里那个 JRE 兜底分支会执行
   `System.exit(1)`，不能测；能测的是另一半——用 `mockStatic(SpringApplication.class)` 钉住
   "探到 JDK 之后确实调了 `SpringApplication.run(主类, args)`"，然后断言传进去的参数和类都对。
-- `asura-fastexcel`：已整改完成（第四轮，1.4.0），**91 条纯单元**（行覆盖 499/504 = 99.0%、分支 158/164 = 96.3%，
-  剩 5 行都是 `FastFieldSetter` 的不可达防御分支）+ 18 条集成（`ExcelImportIT` 15 + `ExportIT` 3）。
+- `asura-fastexcel`：已整改完成（第四轮 1.4.0，第十一轮 4.6.136 清零分支），**98 条纯单元**
+  （行覆盖 500/502、分支 **158/158 = 100%**、方法 **100/100**、类 18/18）+ 18 条集成（`ExcelImportIT` 15 + `ExportIT` 3）。
+  4.6.136 补的是 `FastFieldSetter` 的 Object target / 超 long 范围 / clearCache 后的重新赋值 / 构造器，
+  以及 listener 里"VO 映射指向表头没声明的列"（断言按空处理，不是 NPE）；`initClassFields` 的两处死防御
+  （`superClass != null`、`superFieldNames != null`）合并掉。剩 2 行是 `getFieldValue` 里
+  `catch (IllegalAccessException)`——`setAccessible(true)` 之后不可能抛，但 `Field#get` 声明了检查异常，删不掉。
   第四轮补的是**错误信封本身发不出去**这类问题：处理器原来返回 `Map`，错误响应自己还要过一遍内容协商，
   实测 `Accept: application/xml` 打 405 是 405 + **空 body**、`Accept: text/html` 打未知路径是
   Boot 的 **Whitelabel HTML 页**、合法上传 + `Accept: application/xml` 直接 500；现在统一返回

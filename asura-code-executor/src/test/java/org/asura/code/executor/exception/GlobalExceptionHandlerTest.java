@@ -247,4 +247,14 @@ class GlobalExceptionHandlerTest {
         assertThat(result.requestId()).isNotBlank().hasSize(32);
         assertThat(result.timestamp()).isPositive();
     }
+
+    @Test
+    @DisplayName("Content-Type 是空白串时按「没指定」处理，不能回显一个空类型")
+    void blankContentTypeIsTreatedAsMissing() {
+        assertThat(GlobalExceptionHandler.declaredMediaType(null)).isNull();
+        assertThat(GlobalExceptionHandler.declaredMediaType("   ")).isNull();
+        assertThat(GlobalExceptionHandler.declaredMediaType("Multipart/Form-Data; boundary=----x"))
+                .as("带参数只要主类型，且统一小写")
+                .isEqualTo("multipart/form-data");
+    }
 }

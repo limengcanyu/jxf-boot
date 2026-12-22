@@ -58,18 +58,19 @@ public class JavaCodeValidator {
         List<String> problems = new ArrayList<>();
 
         ParseResult<CompilationUnit> parsed = new JavaParser().parse(source);
-        if (!parsed.isSuccessful() || parsed.getResult().isEmpty()) {
-            // Problem.getMessage() 后面跟着整条解析器堆栈，直接返回给调用方是一屏垃圾。
-            // 只保留"第几行第几列 + 期望什么"这一段。
+        // 只看 isSuccessful：解析成功时 getResult() 一定有值，那个再判一次 isEmpty 的分支永远走不到。
+        if (!parsed.isSuccessful()) {
+            // Problem.toString() 后面跟着整条解析器堆栈，直接返回给调用方是一屏垃圾。
+            // 只保留"第几行第几列 + 期望什么"这一段：切在堆栈标记处，没有标记就原样留下。
             String raw = parsed.getProblems().stream()
                     .findFirst()
                     .map(Object::toString)
-                    .orElse("无法解析");
-            int stackTrace = raw.indexOf("\nProblem stacktrace");
-            if (stackTrace > 0) {
-                raw = raw.substring(0, stackTrace);
+                    .orElse("无法解析")
+                    .split("\nProblem stacktrace", 2)[0];
+            if (raw.length() > 300) {
+                raw = raw.substring(0, 300) + "...";
             }
-            problems.add("语法错误：" + (raw.length() > 300 ? raw.substring(0, 300) + "..." : raw));
+            problems.add("语法错误：" + raw);
             return problems;
         }
 
@@ -81,6 +82,10 @@ public class JavaCodeValidator {
                         .map(scope -> scope + "." + call.getNameAsString())
                         .orElseGet(call::getNameAsString);
                 for (String forbidden : FORBIDDEN_METHODS) {
+                    // 两个判据各管一类写法，缺一不可：
+                    // equals  —— 短名调用（System.exit、Files.write），name 就是"作用域.方法"；
+                    // endsWith —— 全限定调用（java.nio.file.Files.write），name 前面还挂着包名。
+                    // 都不比对裸方法名：用户自定义的 exit()、write() 与黑名单无关，按简单名匹配会误伤。
                     if (name.equals(forbidden) || name.endsWith("." + forbidden)) {
                         found.add("禁止调用 " + forbidden + "（实际出现：" + name + "）");
                     }

@@ -192,7 +192,7 @@ public class GlobalExceptionHandler {
     }
 
     /** `multipart/form-data; boundary=xxx` → `multipart/form-data`；没带 Content-Type 时回 null。 */
-    private static String declaredMediaType(String contentType) {
+    static String declaredMediaType(String contentType) {
         if (contentType == null || contentType.isBlank()) {
             return null;
         }

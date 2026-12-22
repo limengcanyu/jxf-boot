@@ -234,4 +234,31 @@ class ExcelDataGenericAnalysisEventListenerTest {
         });
     }
 
+    @Test
+    @DisplayName("VO 的字段映射指向一个表头没声明的列：那一格按空处理，不是 NPE")
+    void fieldMappedToUndeclaredColumnReadsAsEmpty() {
+        List<ExcelDataVO<ExcelFixedColumnVO, ExcelDynamicColumnVO>> captured = new ArrayList<>();
+        ExcelDataGenericAnalysisEventListener<ExcelFixedColumnVO, ExcelDynamicColumnVO> ghostListener =
+                new ExcelDataGenericAnalysisEventListener<>(captured, new GhostColumnVo(),
+                        new ExcelDynamicColumnVO(), 100);
+
+        ghostListener.invokeHeadMap(head("项目", "阶段", "标识", "备注"), contextAt(0));
+        ghostListener.invoke(rowOf("P1", "S1", "I1", "R1"), contextAt(1));
+
+        ExcelFixedColumnVO fixed = captured.getFirst().getFixedColumn();
+        assertThat(fixed.getProject()).isEqualTo("P1");
+        // identifier 被一条指向不存在的列映射覆盖成空——这正说明缺列时按空处理，而不是抛异常
+        assertThat(fixed.getIdentifier()).isEmpty();
+    }
+
+    /** 故意把 identifier 映射到一个 getHeadToIndexName() 里没有的列名，模拟 VO 配置写错。 */
+    static class GhostColumnVo extends ExcelFixedColumnVO {
+
+        @Override
+        public Map<String, String> getFieldNameToIndexName() {
+            Map<String, String> mapping = new java.util.LinkedHashMap<>(super.getFieldNameToIndexName());
+            mapping.put("identifier", "ghostColumnIndex");
+            return mapping;
+        }
+    }
 }

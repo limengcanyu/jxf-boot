@@ -4,6 +4,8 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.RuntimeMXBean;
 import java.util.List;
 
+import javax.tools.ToolProvider;
+
 /**
  * 系统工具类
  */
@@ -27,15 +29,14 @@ public class SystemUtils {
     }
 
     /**
-     * 检查是否为JDK环境
+     * 检查是否为JDK环境。
+     *
+     * <p>判据是"能不能拿到编译器实现"，不是"能不能加载 {@code JavaCompiler} 接口"：
+     * 后者是 JDK 模块里的普通接口，在裁剪过的运行时里也可能加载成功，但 {@code getSystemJavaCompiler()}
+     * 会返回 null。直接问工具提供方，答案才和 {@link javax.tools.ToolProvider} 的实际行为一致。
      */
     public static boolean isJdkEnvironment() {
-        try {
-            Class.forName("javax.tools.JavaCompiler");
-            return true;
-        } catch (ClassNotFoundException e) {
-            return false;
-        }
+        return ToolProvider.getSystemJavaCompiler() != null;
     }
 
     /**
