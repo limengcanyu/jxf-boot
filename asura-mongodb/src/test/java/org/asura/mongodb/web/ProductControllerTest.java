@@ -74,21 +74,18 @@ class ProductControllerTest {
     }
 
     @Test
-    @DisplayName("POST 创建：请求体里的 id / version / createdAt 进不了实体（只认白名单五字段）")
-    void createIgnoresServerFields() throws Exception {
-        when(productService.create(any(Product.class))).thenReturn(sample());
-
+    @DisplayName("POST 创建：请求体里带 id / version / createdAt 这类服务端字段 → 400 点名，不进服务层")
+    void createRejectsServerFields() throws Exception {
         mockMvc.perform(post("/mongo/products")
                         .contentType("application/json")
                         .content("{\"id\":\"forged-id\",\"version\":9,\"createdAt\":\"1999-01-01T00:00:00Z\","
                                 + "\"name\":\"机械键盘\",\"price\":599.00,\"stock\":10}"))
-                .andExpect(status().isCreated());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("请求体无法解析"))
+                .andExpect(jsonPath("$.detail").value("请求体包含未知字段：id，请检查字段拼写"))
+                .andExpect(jsonPath("$.field").value("id"));
 
-        ArgumentCaptor<Product> captor = ArgumentCaptor.forClass(Product.class);
-        verify(productService).create(captor.capture());
-        assertThat(captor.getValue().getId()).isNull();
-        assertThat(captor.getValue().getVersion()).isNull();
-        assertThat(captor.getValue().getCreatedAt()).isAfter(java.time.Instant.parse("2020-01-01T00:00:00Z"));
+        verify(productService, never()).create(any(Product.class));
     }
 
     @Test

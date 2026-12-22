@@ -199,21 +199,20 @@ class HttpEnvelopeIT extends AbstractMongoIntegrationTest {
     }
 
     @Test
-    @DisplayName("请求体里的 version / createdAt 不再能进库：改造前 version:9 直接 500、createdAt 能写成 1999 年")
-    void serverFieldsCannotBeForged() {
+    @DisplayName("请求体里的 id / version / createdAt 一律 400 点名：改造前 version:9 直接 500、createdAt 能写成 1999 年")
+    void serverFieldsAreRejected() {
         HttpResponse<String> response = send("POST", "/mongo/products",
                 "{\"id\":\"forged-id\",\"version\":9,\"createdAt\":\"1999-01-01T00:00:00Z\","
                         + "\"name\":\"注入测试\",\"price\":1.00,\"stock\":1}",
                 "application/json", null);
 
         dump(response);
-        assertThat(response.statusCode()).isEqualTo(201);
-        JsonNode json = MAPPER.readTree(response.body());
-        assertThat(json.get("id").asString()).isNotEqualTo("forged-id");
-        assertThat(json.get("version").asLong()).isZero();
-        assertThat(json.get("createdAt").asString()).doesNotStartWith("1999");
+        JsonNode json = assertProblem(response, 400, "请求体无法解析", "/mongo/products");
+        assertThat(json.get("detail").asString()).isEqualTo("请求体包含未知字段：id，请检查字段拼写");
+        assertThat(json.get("field").asString()).isEqualTo("id");
 
-        productRepository.deleteById(json.get("id").asString());
+        // 名字唯一，确认库里的确没有落库
+        assertThat(productRepository.findAll()).noneMatch(p -> "注入测试".equals(p.getName()));
     }
 
     @Test

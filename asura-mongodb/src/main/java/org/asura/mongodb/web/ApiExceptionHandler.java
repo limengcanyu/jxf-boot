@@ -174,7 +174,15 @@ public class ApiExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ProblemDetail> handleUnreadable(HttpMessageNotReadableException e,
                                                           HttpServletRequest request) {
-        return respond(problem(HttpStatus.BAD_REQUEST, "请求体无法解析", unreadableDetail(e), request));
+        ProblemDetail detail = problem(HttpStatus.BAD_REQUEST, "请求体无法解析", unreadableDetail(e), request);
+        String unknownField = unknownFieldOf(e);
+        if (unknownField != null) {
+            // Jackson 原文是 `Unrecognized field "id" (class org.asura.mongodb.domain.Product), not marked as ignorable`：
+            // 带全类名，且被当成"类型不一致"讲会误导调用方。换成人话并把字段名单独平铺出去。
+            detail.setDetail("请求体包含未知字段：" + unknownField + "，请检查字段拼写");
+            detail.setProperty("field", unknownField);
+        }
+        return respond(detail);
     }
 
     /** {@code ?page=abc} 这类：参数名和原值都要回给调用方，否则它只能猜是哪个参数错了。 */
@@ -319,6 +327,29 @@ public class ApiExceptionHandler {
     }
 
     /** 取根因的消息；没有消息时退回异常类名，避免拼出 "null"。 */
+    /**
+     * 从异常链里找出「未知字段」的名字，找不到返回 {@code null}。
+     *
+     * <p>Jackson 2 把这个异常放在 {@code com.fasterxml.jackson.databind.exc}，Jackson 3 放在
+     * {@code tools.jackson.databind.exc}——同名同义但类型不兼容，硬 import 一个就把模块钉死在某条升级路径上。
+     */
+    private static String unknownFieldOf(Throwable throwable) {
+        for (Throwable cursor = throwable; cursor != null; ) {
+            if ("UnrecognizedPropertyException".equals(cursor.getClass().getSimpleName())) {
+                try {
+                    Object name = cursor.getClass().getMethod("getPropertyName").invoke(cursor);
+                    return name instanceof String field && !field.isBlank() ? field : null;
+                } catch (Exception ignored) {
+                    // 方法不存在、不可访问、或目标方法自己抛了异常：都只是"取不到名字"，退回通用文案
+                    return null;
+                }
+            }
+            Throwable next = cursor.getCause();
+            cursor = next == cursor ? null : next;
+        }
+        return null;
+    }
+
     private static String mostSpecificMessage(Throwable e) {
         Throwable cursor = e;
         while (cursor.getCause() != null && cursor.getCause() != cursor) {

@@ -12,6 +12,9 @@ spring:
       max-file-size: 10MB
       max-request-size: 100MB
   jackson:
+    deserialization:
+      # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
+      fail-on-unknown-properties: true
     # 只对 java.util.Date 生效；LocalDateTime 的格式化靠 DTO 上的 @JsonFormat
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai

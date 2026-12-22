@@ -99,7 +99,15 @@ public class ApiExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ProblemDetail> handleUnreadable(HttpMessageNotReadableException e,
                                                           HttpServletRequest request) {
-        return respond(problem(HttpStatus.BAD_REQUEST, "请求体无法解析", readableReason(e), request));
+        ProblemDetail detail = problem(HttpStatus.BAD_REQUEST, "请求体无法解析", readableReason(e), request);
+        String unknownField = unknownFieldOf(e);
+        if (unknownField != null) {
+            // Jackson 原文是 `Unrecognized field "id" (class ...IndexProductRequest), not marked as ignorable`：
+            // 带全类名，还会被当成"字段类型不一致"讲。换成人话，并把字段名单独平铺出去。
+            detail.setDetail("请求体包含未知字段：" + unknownField + "，请检查字段拼写");
+            detail.setProperty("field", unknownField);
+        }
+        return respond(detail);
     }
 
     @ExceptionHandler(ProductSearchException.class)
@@ -234,8 +242,31 @@ public class ApiExceptionHandler {
         };
     }
 
+    /**
+     * 从异常链里找出「未知字段」的名字，找不到返回 {@code null}。
+     *
+     * <p>Jackson 2 把这个异常放在 {@code com.fasterxml.jackson.databind.exc}，Jackson 3 放在
+     * {@code tools.jackson.databind.exc}——同名同义但类型不兼容，硬 import 一个就把模块钉死在某条升级路径上。
+     */
+    private static String unknownFieldOf(Throwable throwable) {
+        for (Throwable cursor = throwable; cursor != null; ) {
+            if ("UnrecognizedPropertyException".equals(cursor.getClass().getSimpleName())) {
+                try {
+                    Object name = cursor.getClass().getMethod("getPropertyName").invoke(cursor);
+                    return name instanceof String field && !field.isBlank() ? field : null;
+                } catch (Exception ignored) {
+                    // 方法不存在、不可访问、或目标方法自己抛了异常：都只是"取不到名字"，退回通用文案
+                    return null;
+                }
+            }
+            Throwable next = cursor.getCause();
+            cursor = next == cursor ? null : next;
+        }
+        return null;
+    }
+
     private static String readableReason(HttpMessageNotReadableException e) {
-        for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+        for (Throwable cause = e; cause != null; ) {
             if (cause instanceof IllegalArgumentException && cause.getMessage() != null) {
                 return cause.getMessage();
             }
@@ -245,6 +276,9 @@ public class ApiExceptionHandler {
                 int cut = message.indexOf(" at [Source");
                 return cut > 0 ? message.substring(0, cut) : message;
             }
+            // 防御自引用的 cause 链（getCause() 返回 this）：照原样走下去会死循环，请求永远不返回
+            Throwable next = cause.getCause();
+            cause = next == cause ? null : next;
         }
         return "请求体不是合法 JSON，或字段类型不匹配（name、category、price、stock 必填）";
     }

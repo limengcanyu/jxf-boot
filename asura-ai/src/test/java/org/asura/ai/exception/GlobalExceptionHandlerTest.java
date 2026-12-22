@@ -197,6 +197,45 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("字段名拼错：400，文案点名并单独给出 field，不外漏全类名")
+    void unknownFieldIsNamed() {
+        ResponseEntity<Map<String, Object>> res = handler.handleUnreadableBody(unreadable(new UnrecognizedPropertyException("id")));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(res.getBody()).containsEntry("error", "请求体包含未知字段：id，请检查字段拼写");
+        assertThat(res.getBody()).containsEntry("field", "id");
+    }
+
+    @Test
+    @DisplayName("类名匹配但取不到字段名（或字段名为空白）时退回通用文案")
+    void unknownFieldWithoutNameFallsBack() {
+        ResponseEntity<Map<String, Object>> noGetter = handler.handleUnreadableBody(unreadable(new WithoutGetter.UnrecognizedPropertyException()));
+        ResponseEntity<Map<String, Object>> blankName = handler.handleUnreadableBody(unreadable(new UnrecognizedPropertyException("   ")));
+
+        assertThat(noGetter.getBody()).containsEntry("error", "Unrecognized field");
+        assertThat(noGetter.getBody()).doesNotContainKey("field");
+        assertThat(blankName.getBody()).containsEntry("error", "Unrecognized field");
+    }
+
+    @Test
+    @DisplayName("getPropertyName 返回的不是字符串（版本差异）：当作取不到名字，退回通用文案")
+    void unknownFieldWithOddNameTypeFallsBack() {
+        ResponseEntity<Map<String, Object>> res = handler.handleUnreadableBody(unreadable(new OddName.UnrecognizedPropertyException()));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(res.getBody()).containsEntry("error", "Unrecognized field").doesNotContainKey("field");
+    }
+
+    @Test
+    @DisplayName("cause 自引用（getCause 返回 this）：不死循环，照常出 400")
+    void selfCausedExceptionDoesNotHang() {
+        ResponseEntity<Map<String, Object>> res = handler.handleUnreadableBody(unreadable(new SelfCausedException("boom")));
+
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(res.getBody()).containsEntry("error", "boom");
+    }
+
+    @Test
     @DisplayName("cause 里 message 为空时不能覆盖外层的")
     void blankOrAbsentCauseMessageKeepsOuter() {
         ResponseEntity<Map<String, Object>> blank = handler.handleUnreadableBody(
@@ -316,6 +355,65 @@ class GlobalExceptionHandlerTest {
             return new MethodParameter(GlobalExceptionHandlerTest.class.getDeclaredMethod("sample", String.class), 0);
         } catch (NoSuchMethodException e) {
             throw new IllegalStateException(e);
+        }
+    }
+    private static HttpMessageNotReadableException unreadable(Throwable cause) {
+        return new HttpMessageNotReadableException(cause.getMessage(), cause, null);
+    }
+
+    /** 与 Jackson 2/3 的 {@code UnrecognizedPropertyException} 同名：处理器靠类名识别，不靠 import。 */
+    private static final class UnrecognizedPropertyException extends RuntimeException {
+
+        private final String propertyName;
+
+        private UnrecognizedPropertyException(String propertyName) {
+            super("Unrecognized field");
+            this.propertyName = propertyName;
+        }
+
+        public String getPropertyName() {
+            return propertyName;
+        }
+    }
+
+
+    /** JDK 允许覆盖 getCause()，这里是"cause 链自引用"的最短复现。 */
+    private static final class SelfCausedException extends RuntimeException {
+
+        private SelfCausedException(String message) {
+            super(message);
+        }
+
+        @Override
+        public synchronized Throwable getCause() {
+            return this;
+        }
+    }
+
+    /** 只用它的嵌套类名：处理器按 {@code getSimpleName()} 比对，外层前缀会让匹配失败。 */
+    private static final class WithoutGetter {
+
+        /** 类名恰好是 UnrecognizedPropertyException，但没有 {@code getPropertyName}（版本差异下取不到名字）。 */
+        private static final class UnrecognizedPropertyException extends RuntimeException {
+
+            private UnrecognizedPropertyException() {
+                super("Unrecognized field");
+            }
+        }
+    }
+
+    private static final class OddName {
+
+        /** 类名对、方法也在，但返回的不是 String。 */
+        private static final class UnrecognizedPropertyException extends RuntimeException {
+
+            private UnrecognizedPropertyException() {
+                super("Unrecognized field");
+            }
+
+            public Object getPropertyName() {
+                return 42;
+            }
         }
     }
 }

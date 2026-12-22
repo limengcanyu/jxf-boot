@@ -144,6 +144,46 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("未知字段：400 说人话并把字段名平铺到 field，不再拿全类名当「类型不一致」讲")
+    void unreadableUnknownFieldIsNamed() {
+        ProblemDetail problem = handler.handleUnreadable(unreadable(
+                new UnrecognizedPropertyException("id", "Unrecognized field \"id\" "
+                        + "(class org.asura.elasticsearch.web.dto.IndexProductRequest), not marked as ignorable")), request).getBody();
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getDetail()).isEqualTo("请求体包含未知字段：id，请检查字段拼写");
+        assertThat(problem.getProperties()).containsEntry("field", "id");
+    }
+
+    @Test
+    @DisplayName("同名异常取不到字段名（或名字为空白）：退回通用文案，不额外抛错")
+    void unknownFieldWithoutNameFallsBack() {
+        ProblemDetail noGetter = handler.handleUnreadable(unreadable(new WithoutGetter.UnrecognizedPropertyException()), request).getBody();
+        ProblemDetail blankName = handler.handleUnreadable(
+                unreadable(new UnrecognizedPropertyException("   ", "Unrecognized field")), request).getBody();
+
+        assertThat(noGetter.getDetail()).contains("字段类型不匹配");
+        assertThat(noGetter.getProperties() == null ? java.util.Map.of() : noGetter.getProperties()).doesNotContainKey("field");
+        assertThat(blankName.getDetail()).contains("字段类型不匹配");
+    }
+
+    @Test
+    @DisplayName("getPropertyName 返回的不是字符串：当作取不到名字，退回通用文案")
+    void unknownFieldWithOddNameTypeFallsBack() {
+        ProblemDetail problem = handler.handleUnreadable(unreadable(new OddName.UnrecognizedPropertyException()), request).getBody();
+
+        assertThat(problem.getDetail()).contains("字段类型不匹配").doesNotContain("未知字段");
+    }
+
+    @Test
+    @DisplayName("cause 自引用（getCause 返回 this）：不死循环，照常出 400")
+    void selfCausedExceptionDoesNotHang() {
+        ProblemDetail problem = handler.handleUnreadable(unreadable(new SelfCausedException("boom")), request).getBody();
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+    }
+
+    @Test
     @DisplayName("Jackson 连 originalMessage 都是 null 时也给兜底提示，不给 null detail")
     void unreadableFromJacksonWithoutOriginalMessage() {
         ProblemDetail problem = handler.handleUnreadable(unreadable(
@@ -278,6 +318,29 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("自带中文标题时不被覆盖；非标准状态码（HttpStatus.resolve 为 null）原样保留")
+    void unexpectedKeepsCustomTitleAndOddStatus() {
+        ProblemDetail custom = ProblemDetail.forStatusAndDetail(org.springframework.http.HttpStatusCode.valueOf(400), "自定义");
+        custom.setTitle("业务自定义");
+        ProblemDetail kept = handler.handleUnexpected(new FakeErrorResponse(custom), request).getBody();
+
+        ProblemDetail odd = ProblemDetail.forStatusAndDetail(org.springframework.http.HttpStatusCode.valueOf(999), "自定义");
+        ProblemDetail oddBody = handler.handleUnexpected(new FakeErrorResponse(odd), request).getBody();
+
+        assertThat(kept.getTitle()).isEqualTo("业务自定义");
+        assertThat(oddBody.getStatus()).isEqualTo(999);
+    }
+
+    @Test
+    @DisplayName("没有请求上下文（request 为 null）时也能造信封，只是不写 instance")
+    void unexpectedWithoutRequestStillAnswers() {
+        ProblemDetail problem = handler.handleUnexpected(new IllegalStateException("boom"), null).getBody();
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
+        assertThat(problem.getInstance()).isNull();
+    }
+
+    @Test
     @DisplayName("兜底的标题表覆盖 400/500/503，别只翻 404 和 409")
     void unexpectedTranslatesEveryCommonStatus() {
         assertThat(handler.handleUnexpected(
@@ -333,6 +396,82 @@ class ApiExceptionHandlerTest {
     static class Handler {
         @SuppressWarnings("unused")
         void handle(Object body) {
+        }
+    }
+    /** 与 Jackson 2/3 的 {@code UnrecognizedPropertyException} 同名：按类名识别，不靠 import。 */
+    private static final class UnrecognizedPropertyException extends RuntimeException {
+
+        private final String propertyName;
+
+        private UnrecognizedPropertyException(String propertyName, String message) {
+            super(message);
+            this.propertyName = propertyName;
+        }
+
+        public String getPropertyName() {
+            return propertyName;
+        }
+    }
+
+
+    /** cause 链自引用：验证 readableReason 的循环有出口。 */
+    private static final class SelfCausedException extends RuntimeException {
+
+        private SelfCausedException(String message) {
+            super(message);
+        }
+
+        @Override
+        public synchronized Throwable getCause() {
+            return this;
+        }
+    }
+
+    /** 只用它的嵌套类名：处理器按 {@code getSimpleName()} 比对，外层前缀会让匹配失败。 */
+    private static final class WithoutGetter {
+
+        /** 类名恰好是 UnrecognizedPropertyException，但没有 {@code getPropertyName}（版本差异下取不到名字）。 */
+        private static final class UnrecognizedPropertyException extends RuntimeException {
+
+            private UnrecognizedPropertyException() {
+                super("Unrecognized field");
+            }
+        }
+    }
+
+    private static final class OddName {
+
+        /** 类名对、方法也在，但返回的不是 String。 */
+        private static final class UnrecognizedPropertyException extends RuntimeException {
+
+            private UnrecognizedPropertyException() {
+                super("Unrecognized field");
+            }
+
+            public Object getPropertyName() {
+                return 42;
+            }
+        }
+    }
+    /** 只为了带上一个自定义的 {@link ProblemDetail}：异常本身是 RuntimeException + ErrorResponse。 */
+    private static final class FakeErrorResponse extends RuntimeException
+            implements org.springframework.web.ErrorResponse {
+
+        private final ProblemDetail body;
+
+        private FakeErrorResponse(ProblemDetail body) {
+            super(body.getDetail());
+            this.body = body;
+        }
+
+        @Override
+        public org.springframework.http.HttpStatusCode getStatusCode() {
+            return org.springframework.http.HttpStatusCode.valueOf(body.getStatus());
+        }
+
+        @Override
+        public ProblemDetail getBody() {
+            return body;
         }
     }
 }

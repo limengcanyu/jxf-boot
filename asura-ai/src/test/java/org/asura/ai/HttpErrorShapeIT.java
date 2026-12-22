@@ -145,23 +145,22 @@ class HttpErrorShapeIT extends AbstractMySQLIntegrationTest {
     }
 
     @Test
-    @DisplayName("请求体里的 id / role 不能注入：落库的是服务端生成的 uuid 与 USER")
-    void forgedIdAndRoleAreIgnored() throws Exception {
+    @DisplayName("请求体里带 id / role：400 当场点名，库里不会多出一条用户")
+    void forgedIdAndRoleAreRejected() throws Exception {
         String username = "fg" + java.util.UUID.randomUUID().toString().substring(0, 8);
 
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"id\":\"forged-id\",\"role\":\"ADMIN\",\"username\":\"" + username
+                        .content("{\"id\":\"forged-id\",\"username\":\"" + username
                                 + "\",\"password\":\"pw123456\",\"email\":\"" + username + "@example.com\"}"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.user.role").value("USER"));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("请求体包含未知字段：id，请检查字段拼写"))
+                .andExpect(jsonPath("$.field").value("id"));
 
-        String id = jdbcTemplate.queryForObject(
-                "select id from users where username = ?", String.class, username);
-        String role = jdbcTemplate.queryForObject(
-                "select role from users where username = ?", String.class, username);
-        org.junit.jupiter.api.Assertions.assertNotEquals("forged-id", id);
-        org.junit.jupiter.api.Assertions.assertEquals("USER", role);
+        Integer rows = jdbcTemplate.queryForObject(
+                "select count(*) from users where username = ?", Integer.class, username);
+        org.junit.jupiter.api.Assertions.assertEquals(0, rows);
     }
 
     @Test

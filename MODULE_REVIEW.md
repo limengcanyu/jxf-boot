@@ -6486,6 +6486,93 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.133 全仓横切：Jackson 3 把「未知字段」的默认值翻了个面，33 个模块都在吃这个默认
+
+上一轮在 `asura-kafka` 上验出的判据——**默认值变更要当成行为变更加以验证**——不该只落在一家。
+这一轮把它推到全仓：74 个模块里，**40 个收 `@RequestBody`**，其中只有 4 个显式写过
+`fail-on-unknown-properties`（liteflow、statemachine、mybatis-plus、kafka），剩下 36 个全在吃
+Jackson 3 的新默认值。也就是说：**这些模块的客户端拼错字段名，全都会"成功"。**
+
+**改动（33 个 `application.y*ml` + 3 家主代码 + 3 家测试 + 4 份文档）**
+
+配置层：给 33 个模块在 `spring.jackson.deserialization` 下补 `fail-on-unknown-properties: true`
+（有 `spring:` 段的插在段首、已有 `jackson:` 段的插在 `deserialization:` 下、多文档 yml 只动第一个文档）。
+两个模块没有 yml（`asura-http-client`、`asura-log`），它们的 `@RequestBody` 是演示用的 `Map`，
+本轮不动。**`asura-jackson` 刻意保留 `false`**：那个模块就是演示"宽松反序列化"的，
+它的注释也写清了"只作用于 HTTP 层，应用里的 Jackson 2 ObjectMapper 由 JacksonConfig 单独配"。
+
+改完先跑一遍全仓单测，**33 个模块里挂 3 个**——恰好都是把"静默忽略"写成了安全边界的模块：
+
+| 模块 | 原来怎么写的 | 现在 |
+| --- | --- | --- |
+| `asura-ai` | `AuthControllerTest.registerForwardsOnlyWhitelistedFields` 发 `{"id":"forged-id","role":"ADMIN"}` 断言 **200**、`id`/`role` 进不了实体 | 400 + 点名 `id`，`verify(never()).register(...)` |
+| `asura-mongodb` | `ProductControllerTest.createIgnoresServerFields` 发 `{"version":9,"createdAt":"1999-..."}` 断言 **201**、`setVersion(null)` 兜住 | 400 + 点名 `id`（第一个未知字段），服务层那道防线保留给内部调用方 |
+| `asura-elasticsearch` | `ProductControllerTest.indexGeneratesIdAndReturnsCreated` 发 `{"id":"client-chosen"}` 断言 **201** 且 id 被重新生成 | 400 + 点名 `id`，`verify(never()).index(...)` |
+
+这三条测试原来都在说"多传的字段会被丢掉，所以伪造不了"——听着是防御，其实是**靠一个默认值在做安全**。
+默认值一翻，防线立刻变成"静默接受"。而且它们验证的只是"结果对"，没有验证"调用方知道自己错了"：
+客户端传了 `id`、拿到 201、以为 ID 是自己定的，回头查不到记录。
+
+主代码：三家各自补"未知字段点名"。三家的错误信封不同（`asura-ai` 是 `{error,status}` Map，
+另外两家是 `ProblemDetail`），所以出口不同、判据相同——
+
+- `asura-ai#GlobalExceptionHandler#handleUnreadableBody`：命中未识别字段时回
+  `{"error":"请求体包含未知字段：id，请检查字段拼写","field":"id"}`。原来这条路径会把 Jackson 原文
+  （`Unrecognized field "id" (class org.asura.ai.dto.RegisterRequest), not marked as ignorable`）
+  截掉 `at [Source:` 后直接吐给前端，带全类名、且读起来像内部报错。
+- `asura-mongodb#ApiExceptionHandler#handleUnreadable`：`detail` 换成同一句中文 + `setProperty("field")`。
+  原来它把未识别字段归到"类型不一致"分支，文案是「请求体字段类型与接口定义不一致：Unrecognized field ...」——
+  **判断错类**：字段名拼错不是类型不对。
+- `asura-elasticsearch#ApiExceptionHandler#handleUnreadable`：同上。
+
+三家共用一个 `unknownFieldOf(Throwable)`：沿 cause 链按**类名**匹配 `UnrecognizedPropertyException`，
+再反射取 `getPropertyName()`。不硬 import 的原因和 kafka 那家一样——Jackson 2 在
+`com.fasterxml.jackson.databind.exc`、Jackson 3 在 `tools.jackson.databind.exc`，同名同义但类型不兼容。
+
+顺手修的一处真缺陷：`asura-ai` 与 `asura-elasticsearch` 的 `readableReason` 都是
+`while (cause != null) cause = cause.getCause()`，遇到**自引用的 cause 链**（`getCause()` 返回 `this`）
+会死循环——请求永不返回，线程池慢慢被打满。`asura-mongodb` 早先已经防住了（`getCause() != cursor`），
+这两家没有。现在三处统一成 `next == cursor ? null : next`。
+
+**测试**
+
+三家共补 13 条：
+- `asura-ai`：`GlobalExceptionHandlerTest` 22→**27**（未知字段点名、同名异常无 `getPropertyName`、
+  `getPropertyName` 返回非 String、cause 自引用）；`AuthControllerTest` 5→**6**（拆出"400 点名 + 不进服务层"
+  与"三字段透传 + DTO 已 trim"两条）；`HttpErrorShapeIT` 的 `forgedIdAndRoleAreIgnored` 改成
+  `forgedIdAndRoleAreRejected`，断言 400 + 库里 `count(*) = 0`。
+- `asura-mongodb`：`ApiExceptionHandlerTest` 34→**37**、`ProductControllerTest` 保持 14（改写一条）、
+  `HttpEnvelopeIT` 的 `serverFieldsCannotBeForged` 改成 `serverFieldsAreRejected`（400 + 点名 + 库里没有该条）。
+- `asura-elasticsearch`：`ApiExceptionHandlerTest` 28→**31**、`ProductControllerTest` 16→**17**
+  （拆出 400 与 201 两条），`HttpEnvelopeIT` 9 条不变。
+
+**覆盖率**（三家均 100%，只跑了改过的模块）
+
+| 模块 | 单元 | 集成 | 行 | 分支 | 方法 | 类 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `asura-ai` | 247→**252** | 17 | 1014/1014 | 333/333 | 289/289 | 37/37 |
+| `asura-mongodb` | 94→**99** | 31 | 282/282 | 114/114 | 86/86 | 13/13 |
+| `asura-elasticsearch` | 88→**95** | 19 | 283/283 | 139/139 | 87/87 | 16/16 |
+
+**踩到的两个坑**
+
+1. **内部类名必须精确**。`unknownFieldOf` 是按 `getClass().getSimpleName()` 比对的，我第一版把测试用的
+   假异常命名成 `BareUnrecognizedPropertyException`、`OddNameUnrecognizedPropertyException`——simpleName
+   带了前缀，**永远匹配不上**，测试照样"通过"（因为退回通用文案的断言也是松的），jacoco 却报 catch 块
+   和三元分支没覆盖。改成一个外层容器类 + 内层类名恰好叫 `UnrecognizedPropertyException` 才行。
+   这是"按类名做鸭子类型"的固有代价：**类名就是契约的一部分**，测试替身的命名不能随手加前缀。
+2. **`asura-elasticsearch` 的 IT 在本机全红，跟代码无关**。症状：19 条全 `Connection refused`，
+   报错地址是 `http://localhost:55176`，但容器那时已经起来了。根因是 macOS + Docker Desktop 下
+   `localhost` 优先解析成 IPv6 `::1`，而端口只映射在 `127.0.0.1`，Testcontainers 的等待策略探不通、
+   Spring 侧也连不上。加 `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1` 后 19 条全绿。
+   验证方式：手动 `docker run` 同一镜像、同一组环境变量与 command（`ES_JAVA_OPTS=-Xms1g -Xmx1g`、
+   `elasticsearch -Ecluster.routing.allocation.disk.threshold_enabled=false`）能起、`curl` 回 200——
+   排除镜像与参数问题后，剩下的只能是 host 解析。这条已写进 `TESTING.md` §5。
+
+**判定标准（横切层）**：**开关类配置要全仓扫，不能只修被点名的那一家**。同一个默认值在 36 个模块里
+生效，修 1 个、留 35 个，等于没修。扫的动作是机械的（补 yml → 跑单测 → 看哪几家挂），
+挂的那几家才是要人判断的地方——因为"被自动化测试挂掉"恰恰说明那里原本有一条依赖默认值的断言。
+
 ### 4.6.132 asura-kafka：拼错字段名回 202，落一条 `itemName=null` 的事件；Jackson 3 把这条默认关了
 
 第八轮第 3 家。上两家的判据是「入口用 DTO」与「文档端口要有代码兑现」，这一家盯的是同一类问题的

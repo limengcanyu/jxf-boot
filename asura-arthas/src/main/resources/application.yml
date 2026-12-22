@@ -3,6 +3,8 @@ spring:
     name: asura-arthas
   jackson:
     deserialization:
+      # Jackson 3（Boot 4）把默认值从 true 改成 false：不显式打开，拼错的字段会被静默忽略
+      fail-on-unknown-properties: true
       # 金额（分）和件数都是整数字段。Jackson 默认 ACCEPT_FLOAT_AS_INT=true，会把 19.99 静默截成 19、
       # 把 -0.5 截成 0（正好绕过 @PositiveOrZero，算出 0 元报价）、把 1.9 件截成 1 件。
       # 关掉后小数/指数形式一律 400，由 ApiExceptionHandler 指出是哪一行的哪个字段。

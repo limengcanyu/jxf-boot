@@ -291,7 +291,7 @@ POST {"username":"  alice  ",...}        → 200，与 alice 是两个账号
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai -am test                          # 247 条单测，行/分支/方法 100%
+mvn -B -pl asura-ai -am test                          # 252 条单测，行/分支/方法 100%
 mvn -B -pl asura-ai -am -Pintegration verify           # 再加 17 条 IT（真 MySQL 容器）
 ```
 

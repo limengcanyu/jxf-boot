@@ -79,6 +79,14 @@
   }
   ```
   配套要求：监听器写显式 `id`（`@KafkaListener(id = "orderEventsListener", ...)`），否则容器 id 是自动生成的、测试拿不到；topic 只在一处声明（应用自己的 `TopicBuilder` 配置），不要在 `@EmbeddedKafka(topics = ...)` 里再写一遍，否则两边分区数不一致会静默用错配置。
+- **macOS + Docker Desktop 上 `localhost` 会先把容器探丢（4.6.133 实锤）**。症状：容器确实起来了、
+  `docker ps` 里 Up，但 Testcontainers 的端口等待策略探 `localhost:<port>` 一律 `Connection refused`，
+  等满 3 分钟后容器被回收，Spring 接着连同一个地址、再拒一次，报出来的地址像"随机端口没人监听"。
+  根因是 `localhost` 优先解析成 IPv6 `::1`，而 Docker Desktop 的端口只发布在 `127.0.0.1`。
+  跑 IT 前加一行：`export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`。
+  判断顺序固定成三步，别急着改代码：①手动 `docker run` 同一镜像同一组环境变量，`curl` 通不通；
+  ②通 → 是 host 解析或等待策略，加 override；③不通 → 才是镜像/参数/资源问题。
+  `asura-elasticsearch` 19 条 IT 就是这样从"全红"到"全绿"的，代码一行没动。
 
 ## 6. 改动一个模块时的检查清单
 
@@ -88,6 +96,9 @@
 4. 断言是否落在业务结果上（状态、数量、历史轨迹），而不是"没抛异常"。
 5. 异步/定时/重试路径是否覆盖？至少在一条用例里显式触发。
 6. 失败路径是否覆盖？错误码、边界事件、回滚语义。
+7. **改的是"默认值/开关"这类横切配置吗？** 是就不要只改被点名的那一个模块——
+   同一个默认值在几十个模块里生效，`grep` 一遍、批量补配置、全仓跑一遍单测，看哪几家挂。
+   挂的那几家是"原本有一条依赖默认值的断言"的信号，要逐条判断是新行为更对还是旧断言更对。
 7. 测试能否在干净环境重复跑？不依赖执行顺序、不依赖上一次留下的数据。
 8. 包结构是否合规？跑 `./scripts/check-module-structure.sh <module>`，必须输出"合规"（见 `ARCHITECTURE.md` 第 4.1 节）。
 9. 端口改了吗？改了就跑 `./scripts/check-doc-ports.sh`，它会比对代码里的 `server.port` 与 `ARCHITECTURE.md`
@@ -153,6 +164,11 @@
   导致所有错误响应变 302、缺参返回 500 这三个问题一个都没暴露——它们全在 HTTP 层，而 IT 直接注入 service
   调方法，不经过 Tomcat。涉及安全链的模块，要么 `webEnvironment = RANDOM_PORT` 发真请求，
   要么按 `MODULE_REVIEW` 4.12 的清单 `java -jar` 起服务逐条 curl。
+- **把"框架默认值会帮我兜住"当成防御写进测试**。`asura-ai`/`asura-mongodb`/`asura-elasticsearch` 三条用例
+  原本都发 `{"id":"forged-id"}` 断言 200/201、再断言实体里 `id` 是 null——靠的是 Jackson 2 那个
+  `FAIL_ON_UNKNOWN_PROPERTIES=true` 的默认值。Boot 4 换成 Jackson 3 后默认值翻成 `false`，
+  防线当场变成"静默接受"，而三条测试一条都没红（因为它们的断言还是成立的）。
+  改成显式配置 + 400 点名之后，测试才真的在验证"客户端知道自己错了"。
 - **示例数据里的 BCrypt 密文不验证就当它对应注释里的密码**：hash 不可读，`{bcrypt}$2a$...` 写错、或者
   编码器不认 `{id}` 前缀，症状都是"密码怎么试都登不上"，而单元测试通常不覆盖登录。加一条"用示例账号
   真发一次 Basic Auth 请求"，比事后排查一晚上便宜。
@@ -872,8 +888,11 @@
   主代码两处改动都是删不可达分支：`VectorStoreServiceImpl.normalize()` 的 `cleaned.isEmpty()` 三元、
   `AgentServiceImpl.extractExpression()` 的 `length() <= 1` 判断（正则最短匹配就是 `1+1`）、
   `ResilientStore.fallback()` 的 `type == REDIS` 复检（调用点只在 `catch` 里，进 catch 时必然是 REDIS）。
-- `asura-mongodb`：已整改完成（第八轮 4.6.131 复验，1.4.0），94 条单元（行 267/267、分支 102/102、
-  方法 85/85、类 13/13、指令 1205/1205，**全 100%**）+ 31 条集成（Testcontainers `mongo:7` **单节点副本集**）。
+- `asura-mongodb`：已整改完成（第八轮 4.6.133 复验，1.4.0），99 条单元（行 282/282、分支 114/114、
+  方法 86/86、类 13/13、指令 1270/1270，**全 100%**）+ 31 条集成（Testcontainers `mongo:7` **单节点副本集**）。
+  **4.6.133（横切：未知字段）**：`fail-on-unknown-properties` 打开后，`ProductControllerTest` 里那条
+  「发 `{"version":9,"createdAt":"1999-..."}` 断言 201、靠 `setVersion(null)` 兜住」的用例直接变红——
+  现在入口就 400 并点名 `id`，服务层那道兜底保留给内部调用方。`HttpEnvelopeIT` 同步改成验 400 + 库里没落库。
   **第八轮（实体当入参 · 第 2 家）**：`POST /mongo/products` 收 `@RequestBody Product`，`id` 被 `setId(null)`
   挡住了，但 `version` 没人管——`@Version` 的语义是"非空 = 已存在的文档"，`{"version":9}` 会让 save 走 update
   路径、而 id 已清成 null 定位不到，**一个字段就把创建打成 500**，回的还是「请稍后重试」；`createdAt` 能直接
@@ -1261,10 +1280,10 @@
   可作为"嵌入式 broker 范式"、"等分区分配"与**配置类怎么测**的参考样例：`DefaultErrorHandler`
   的 recoverer/backOff/commitRecovered 不是公开 API，用 `ReflectionTestUtils` 取 `failureTracker` 再断言；
   "某异常不重试"用 `removeClassification(...)` 返回 `FALSE` 验证，并同时断言未登记的异常为 `null`。
-- `asura-elasticsearch`：已整改完成（第四轮 4.6.100 错误信封），**88 条单元**（`ProductMappingTest` 3 条只校验注解、
-  `ProductSearchServiceTest` 32 条 mock 住 ES 客户端、`ProductControllerTest` 16、`ApiExceptionHandlerTest` 25、
+- `asura-elasticsearch`：已整改完成（第八轮 4.6.133 复验），**95 条单元**（`ProductMappingTest` 3 条只校验注解、
+  `ProductSearchServiceTest` 32 条 mock 住 ES 客户端、`ProductControllerTest` 17、`ApiExceptionHandlerTest` 31、
   `ProductSearchRequestTest` 3、`ProductIndexInitializerTest` 4、`ProductViewTest` 1、
-  `AsuraElasticsearchPropertiesTest` 3、启动类 1；行 265/265 = 100%、分支 122/125、方法 86/86）+
+  `AsuraElasticsearchPropertiesTest` 3、启动类 1；行 283/283、分支 139/139、方法 87/87 全 100%）+
   `ProductSearchIT`（11 条）+ `HttpEnvelopeIT`（8 条，真打端口验框架 4xx 与业务错同形状），基类 `AbstractElasticsearchIntegrationTest`。
   错误信封的验收口径（4.6.100）：`Content-Type` 必须是 `application/problem+json`、标题是中文、
   `instance` 等于请求路径——只断言状态码会漏掉"框架英文信封"和"空 body"两种。两个参考样例：
@@ -1639,7 +1658,7 @@
   只做过滤、不删条目时后者照样通过，测不出问题。
   另记一条实测：WebClient 的 `bodyValue(String)` **不会自动带 `Content-Type`**，期望 400 的用例会先撞上 415。
 
-- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**247 条单测 / 行 999、分支 319、方法 288 全中**
+- `asura-ai`：Web 切片 + 纯单元 + 集成三层，**252 条单测 / 行 1014、分支 333、方法 289 全中**
   （1.3.0 第一轮从 20.44% 补到 166 条、行 100% 但分支 214/235；第二轮纵向审计补到分支 100%；
   第三轮语义审计把 `GlobalExceptionHandlerTest` 从 5 条扩到 16 条，新增 `BusinessException` 区隔业务拒绝与服务故障；
   第七轮注册接口 DTO 化：`RegisterRequestTest` 8 条 + `AuthServiceImplTest` 16→22 + `GlobalExceptionHandlerTest` 17→22

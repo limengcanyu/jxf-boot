@@ -100,9 +100,17 @@ public class GlobalExceptionHandler {
                 Map.of("error", "参数 " + e.getName() + " 的值无法解析为 " + expected + "：" + e.getValue()));
     }
 
-    /** 请求体读不出来：空 body、坏 JSON、字段类型不对。 */
+    /** 请求体读不出来：空 body、坏 JSON、字段类型不对、字段名拼错。 */
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Map<String, Object>> handleUnreadableBody(HttpMessageNotReadableException e) {
+        String unknownField = unknownFieldOf(e);
+        if (unknownField != null) {
+            // Jackson 原文是 `Unrecognized field "id" (class org.asura.ai.dto.RegisterRequest), not marked as ignorable`，
+            // 里面带着全类名，对调用方没有意义；这里换成一句能直接贴到前端提示里的话，并单独给出字段名。
+            return body(HttpStatus.BAD_REQUEST, Map.of(
+                    "error", "请求体包含未知字段：" + unknownField + "，请检查字段拼写",
+                    "field", unknownField));
+        }
         return body(HttpStatus.BAD_REQUEST, Map.of("error", readableReason(e)));
     }
 
@@ -203,6 +211,30 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(status).body(response);
     }
 
+    /**
+     * 从异常链里找出「未知字段」的名字，找不到返回 {@code null}。
+     *
+     * <p>Jackson 2 把这个异常放在 {@code com.fasterxml.jackson.databind.exc}，Jackson 3 放在
+     * {@code tools.jackson.databind.exc}——同名同义但类型不兼容，硬 import 一个就把模块钉死在某条升级路径上。
+     * 所以按类名匹配，再用反射取字段名；取不到就退回通用文案，不因为"读不到名字"再抛一个 500。
+     */
+    private static String unknownFieldOf(Throwable throwable) {
+        for (Throwable cursor = throwable; cursor != null; ) {
+            if ("UnrecognizedPropertyException".equals(cursor.getClass().getSimpleName())) {
+                try {
+                    Object name = cursor.getClass().getMethod("getPropertyName").invoke(cursor);
+                    return name instanceof String field && !field.isBlank() ? field : null;
+                } catch (Exception ignored) {
+                    // 方法不存在、不可访问、或目标方法自己抛了异常：都只是"取不到名字"，退回通用文案
+                    return null;
+                }
+            }
+            Throwable next = cursor.getCause();
+            cursor = next == cursor ? null : next;
+        }
+        return null;
+    }
+
     private static String readableReason(Throwable throwable) {
         Throwable current = throwable;
         String message = null;
@@ -210,7 +242,9 @@ public class GlobalExceptionHandler {
             if (current.getMessage() != null && !current.getMessage().isBlank()) {
                 message = current.getMessage();
             }
-            current = current.getCause();
+            // 防御自引用的 cause 链（getCause() 返回 this）：照原样 while 下去会死循环，请求永远不返回
+            Throwable next = current.getCause();
+            current = next == current ? null : next;
         }
         if (message == null) {
             return "请求体无法解析";

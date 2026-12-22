@@ -150,7 +150,10 @@ mvn -pl asura-elasticsearch -am test                    # 单元测试，不需�
 mvn -pl asura-elasticsearch -am verify -Pintegration     # 集成测试，Testcontainers 起 ES 9.2.0
 ```
 
-88 条单元测试（行 265/265 = 100%、分支 122/125、方法 86/86）+ 19 条集成测试：
+95 条单元测试（行 283/283、分支 139/139、方法 87/87，**全 100%**）+ 19 条集成测试。
+
+跑 IT 前先 `export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`：macOS 上 `localhost` 优先解析成 IPv6 `::1`，
+而 Docker Desktop 的端口只发布在 `127.0.0.1`，不加这一行 19 条会全红且报错像"随机端口没人监听"。
 
 - `ProductMappingTest`（3）：索引名与分片副本、Text/Keyword 分工、`name.keyword` 子字段、日期格式——防“悄悄改坏 mapping”
 - `ProductSearchServiceTest`（32）：查询构造本身的契约——关键词进 `must`（参与打分）、

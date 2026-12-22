@@ -16,6 +16,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -79,7 +80,21 @@ class AuthControllerTest {
     }
 
     @Test
-    @DisplayName("注册只透传三个字段：请求体里的 id / role 进不了实体")
+    @DisplayName("注册体里带 id / role 这类不认识的字段：400 当场点名，不进服务层")
+    void registerRejectsUnknownFields() throws Exception {
+        mvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"alice\",\"password\":\"pw123456\","
+                                + "\"email\":\"a@b.com\",\"id\":\"forged-id\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("请求体包含未知字段：id，请检查字段拼写"))
+                .andExpect(jsonPath("$.field").value("id"));
+
+        verify(authService, never()).register(any(User.class));
+    }
+
+    @Test
+    @DisplayName("注册只透传三个字段：DTO 里已 trim，主键与角色都是空的")
     void registerForwardsOnlyWhitelistedFields() throws Exception {
         User created = new User();
         created.setId("u-9");
@@ -91,7 +106,7 @@ class AuthControllerTest {
         mvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"  alice  \",\"password\":\"pw123456\","
-                                + "\"email\":\"  a@b.com  \",\"id\":\"forged-id\",\"role\":\"ADMIN\"}"))
+                                + "\"email\":\"  a@b.com  \"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.user.username").value("alice"))
                 .andExpect(jsonPath("$.user.role").value("USER"));

@@ -179,6 +179,72 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("未知字段：400 说人话并把字段名平铺到 field，不再拿全类名当「类型不一致」讲")
+    void unreadableUnknownFieldIsNamed() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException(
+                "JSON parse error",
+                new UnrecognizedPropertyException("id", "Unrecognized field \"id\" "
+                        + "(class org.asura.mongodb.domain.Product), not marked as ignorable"),
+                new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+
+        ProblemDetail problem = body(handler.handleUnreadable(e, request));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getDetail()).isEqualTo("请求体包含未知字段：id，请检查字段拼写");
+        assertThat(problem.getProperties()).containsEntry("field", "id");
+    }
+
+    @Test
+    @DisplayName("请求体异常链自引用（getCause 返回 this）：不死循环，照常出 400")
+    void selfCausedBodyErrorDoesNotHang() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException("JSON parse error",
+                new SelfCausedException("boom"), new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+
+        ProblemDetail problem = body(handler.handleUnreadable(e, request));
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getDetail()).contains("boom");
+    }
+
+    @Test
+    @DisplayName("未知字段且异常自己没 message：detail 照样点名，不抛 NPE")
+    void unknownFieldWithoutMessageStillNamed() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException("JSON parse error",
+                new UnrecognizedPropertyException("id", null), new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+
+        ProblemDetail problem = body(handler.handleUnreadable(e, request));
+
+        assertThat(problem.getDetail()).isEqualTo("请求体包含未知字段：id，请检查字段拼写");
+    }
+
+    @Test
+    @DisplayName("同名异常但取不到字段名（或名字为空白）：退回原文，不额外抛错")
+    void unknownFieldWithoutNameFallsBack() {
+        HttpMessageNotReadableException noGetter = new HttpMessageNotReadableException("JSON parse error",
+                new WithoutGetter.UnrecognizedPropertyException(), new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+        HttpMessageNotReadableException blankName = new HttpMessageNotReadableException("JSON parse error",
+                new UnrecognizedPropertyException("   ", "Unrecognized field"), new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+
+        ProblemDetail first = body(handler.handleUnreadable(noGetter, request));
+        ProblemDetail second = body(handler.handleUnreadable(blankName, request));
+
+        assertThat(first.getDetail()).contains("Unrecognized field").doesNotContain("未知字段");
+        assertThat(first.getProperties() == null ? Map.of() : first.getProperties()).doesNotContainKey("field");
+        assertThat(second.getDetail()).contains("Unrecognized field");
+    }
+
+    @Test
+    @DisplayName("getPropertyName 返回的不是字符串：当作取不到名字，退回原文")
+    void unknownFieldWithOddNameTypeFallsBack() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException("JSON parse error",
+                new OddName.UnrecognizedPropertyException(), new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+
+        ProblemDetail problem = body(handler.handleUnreadable(e, request));
+
+        assertThat(problem.getDetail()).contains("Unrecognized field").doesNotContain("未知字段");
+    }
+
+    @Test
     @DisplayName("?page=abc：400 回参数名和原值")
     void typeMismatch() {
         MethodArgumentTypeMismatchException e = new MethodArgumentTypeMismatchException(
@@ -454,6 +520,48 @@ class ApiExceptionHandlerTest {
         @Override
         public synchronized Throwable getCause() {
             return this;
+        }
+    }
+    /** 与 Jackson 2/3 的 {@code UnrecognizedPropertyException} 同名：按类名识别，不靠 import。 */
+    private static final class UnrecognizedPropertyException extends RuntimeException {
+
+        private final String propertyName;
+
+        private UnrecognizedPropertyException(String propertyName, String message) {
+            super(message);
+            this.propertyName = propertyName;
+        }
+
+        public String getPropertyName() {
+            return propertyName;
+        }
+    }
+
+
+    /** 只用它的嵌套类名：处理器按 {@code getSimpleName()} 比对，外层前缀会让匹配失败。 */
+    private static final class WithoutGetter {
+
+        /** 类名恰好是 UnrecognizedPropertyException，但没有 {@code getPropertyName}（版本差异下取不到名字）。 */
+        private static final class UnrecognizedPropertyException extends RuntimeException {
+
+            private UnrecognizedPropertyException() {
+                super("Unrecognized field");
+            }
+        }
+    }
+
+    private static final class OddName {
+
+        /** 类名对、方法也在，但返回的不是 String。 */
+        private static final class UnrecognizedPropertyException extends RuntimeException {
+
+            private UnrecognizedPropertyException() {
+                super("Unrecognized field");
+            }
+
+            public Object getPropertyName() {
+                return 42;
+            }
         }
     }
 }
