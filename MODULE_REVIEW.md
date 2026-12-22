@@ -6486,6 +6486,72 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.150 asura-basic：参数"存在"不等于"有值"，406 不等于"不用给 body"
+
+这个模块前几轮已经很干净：三层演示、405/415/404 都显式接住了，覆盖率 170/170 行、22/22 分支全 100%。所以这轮不追覆盖率，改用 curl 逐个摸输入边界。
+
+**问题一：`?tenantId=&companyId=&salaryMonth=` 返回 200**
+
+`@RequestParam` 的 `required = true` 只表示"URL 里要有这个 key"，不表示"值要有内容"。三个参数全传空串：
+
+```
+GET /aop/compute?tenantId=&companyId=&salaryMonth=
+HTTP/1.1 200 {"code":200,"msg":"操作成功","data":"compute successfully"}
+```
+
+租户是空的、公司是空的、薪资月份也是空的，"计算"照样跑完并成功返回。这类请求的后果比报错更麻烦：日志里一切正常，事后要查"这笔数据算在哪个租户下"时无从下手。同一类问题还有 `salaryMonth=2020-13`——`2020` 年 `13` 月，接口照样 200。
+
+修法：三个参数加 `@NotBlank`，`salaryMonth` 再加 `@Pattern(regexp = "\\d{4}-(0[1-9]|1[0-2])")`。注意不能只加 `@NotNull`：空串不是 `null`，`@NotNull` 放行。
+
+**问题二：加了约束之后，请求变成 500**
+
+这才是这轮真正有意思的地方。Spring Framework 6.1 起，controller 方法参数上的约束由框架内置校验处理（不需要类上 `@Validated`），抛出的异常是 `HandlerMethodValidationException`，而**不是** `ConstraintViolationException`。处理器里只接了后者，于是：
+
+```
+GET /aop/compute?tenantId=&companyId=c1&salaryMonth=2020-01
+（只加约束、不接异常时）
+HTTP/1.1 500 {"code":500,"msg":"服务器内部错误","data":null}
+```
+
+参数写错的请求被报成服务端故障——调用方会去重试、会去告警、会去看服务堆栈，而那里什么都没有。所以约束和异常出口必须成对改：`handleHandlerMethodValidation` 取 `getAllErrors()` 拼成「；」分隔的中文提示，回 400。`ConstraintViolationException` 那条继续保留，给非 controller 的 `@Validated` 类用。
+
+**问题三：406 的响应体是空的**
+
+`Accept: application/xml` 请求任何一个 JSON 接口：
+
+```
+HTTP/1.1 406
+Accept: application/json, application/*+json
+Content-Length: 0
+```
+
+框架抛 `HttpMediaTypeNotAcceptableException`，落进 `Exception` 兜底后返回 `ResponseEntity<ApiResult>`——**写这个 body 时又要按 `Accept` 协商一次**，结果还是失败，于是 Spring 放弃写 body，只剩状态码和一个空的 `Content-Length`。仓库其它模块的错误信封都是 `{"code","msg","data"}`，这里是零字节，客户端连"是我不该要 XML"都读不出来。
+
+修法：这条单独返回 `ResponseEntity<byte[]>`，body 预渲染成 JSON 字节，并显式 `contentType(MediaType.APPLICATION_JSON)`。响应头里已经有具体媒体类型时，Spring 直接拿它选转换器，不再走 `Accept` 协商。
+
+**问题四：`Person.name` 没有长度上限**
+
+1MB 的 `name` 被接收，`200`，并把 1MB 原样回显：
+
+```
+POST /validation/validate  {"name":"aaaa...(1MB)","age":1}
+HTTP/1.1 200  1000070 bytes
+```
+
+姓名不可能是 1MB。加 `@Size(max = 64)`，与 `asura-disruptor` 那条"5MB payload 被 202 接收"同源：**没有上限的字段，等于留给调用方一个免费的堆分配入口**。
+
+**测试**：单元 59→61（`HandlerMethodValidationException` 400、406 带 JSON body），行 179/179、分支 22/22、方法 76/76、类 16/16 全 100%；集成 17→21（空串参数 400、`2020-13` 400、65 字符 400、406 带 body）。改 `AspectOrderIT` 时踩了一下：它把 `salaryMonth=m` 当占位值传，加了 `@Pattern` 后变成 400、`expected: 500` 失败——**给参数加格式约束会打到所有"随便填个值"的既有测试**，这本身也是约束真的生效的证据。
+
+真机复验（`java -jar`，8174）：
+
+| 请求 | 改前 | 改后 |
+| --- | --- | --- |
+| `?tenantId=&companyId=c1&salaryMonth=2020-01` | 200 | 400 `租户不能为空` |
+| `?salaryMonth=2020-13` | 200 | 400 `薪资月份格式应为 yyyy-MM` |
+| 正常三参数 | 200 | 200（无回归） |
+| `name` 65 字符 | 200 | 400 `名称不能超过 64 个字符` |
+| `Accept: application/xml` | 406 + 0 字节 | 406 + `{"code":406,...}` |
+
 ### 4.6.149 asura-async：物流有超时，不代表这个请求有超时
 
 这个模块前几轮修得很细：`CallerRunsPolicy` 换 `AbortPolicy`、503 带 `Retry-After`、失败记录器改成有界、`AsyncUncaughtExceptionHandler` 真正接上了。这轮从"哪个环节还没设边界"入手。

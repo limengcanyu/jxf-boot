@@ -4,9 +4,12 @@ import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.basic.dto.ApiResult;
+import org.springframework.context.MessageSourceResolvable;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.http.ResponseEntity;
@@ -17,9 +20,11 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -36,6 +41,8 @@ import java.util.stream.Collectors;
  * 只要它比 Boot 自带的 problemdetails 处理器先生效，框架异常就会全部落到兜底里变成 500。
  * 405（方法不支持）与 415（Content-Type 不支持）就是这个位置漏的两条——改前分别表现为
  * {@code GET /validation/validate} 和"不带 Content-Type 发 JSON"都回 500"服务器内部错误"。
+ * 反过来的一端是 406：{@code Accept: application/xml} 时框架连错误体都写不出来，
+ * 只能回一个空响应，所以那条单独用字节数组返回。
  */
 @Slf4j
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -53,6 +60,15 @@ public class WebValidationExceptionHandler {
 
     /** 引用链的最后一段：{@code ... Person["age"]} */
     private static final Pattern LAST_FIELD = Pattern.compile("\\[\"([^\"]+)\"\\]");
+
+    /**
+     * 406 的响应体，预先序列化。
+     *
+     * <p>这个位置不能交给 Jackson：正因为没有任何可用的消息转换器，才会走到 406。
+     */
+    private static final byte[] NOT_ACCEPTABLE_BODY =
+            "{\"code\":406,\"msg\":\"只支持 JSON 响应，请把 Accept 头改为 application/json\",\"data\":null}"
+                    .getBytes(StandardCharsets.UTF_8);
 
     /** {@code @Valid @RequestBody} 校验失败 */
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -77,6 +93,25 @@ public class WebValidationExceptionHandler {
     public ResponseEntity<ApiResult<Void>> handleConstraintViolation(ConstraintViolationException e) {
         String message = e.getConstraintViolations().stream()
                 .map(ConstraintViolation::getMessage)
+                .collect(Collectors.joining("；"));
+        return ResponseEntity.badRequest().body(ApiResult.fail(400, message));
+    }
+
+    /**
+     * Controller 方法参数上的约束（{@code @RequestParam @NotBlank} 这类）校验失败。
+     *
+     * <p>Spring Framework 6.1 起，controller 参数上的约束由框架内置校验处理，抛出的是
+     * {@link HandlerMethodValidationException}（{@code ResponseStatusException} 的子类），
+     * 而不是 {@link ConstraintViolationException}——后者只在类上加了 {@code @Validated}、
+     * 走 AOP 方法校验时才会出现。两个都接：同一份约束，两种接入方式给出的必须是同一种响应。
+     *
+     * <p>不接的后果很具体：{@code @NotBlank} 把空串挡住了，但异常落到兜底处理器，
+     * 客户端拿到 500"服务器内部错误"——对着一次参数写错的请求去查服务端故障。
+     */
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    public ResponseEntity<ApiResult<Void>> handleHandlerMethodValidation(HandlerMethodValidationException e) {
+        String message = e.getAllErrors().stream()
+                .map(MessageSourceResolvable::getDefaultMessage)
                 .collect(Collectors.joining("；"));
         return ResponseEntity.badRequest().body(ApiResult.fail(400, message));
     }
@@ -172,6 +207,23 @@ public class WebValidationExceptionHandler {
     public ResponseEntity<ApiResult<Void>> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException e) {
         return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
                 .body(ApiResult.fail(415, "不支持的 Content-Type：" + e.getContentType() + "，请用 application/json"));
+    }
+
+    /**
+     * Accept 头里没有任何服务端能产出的格式，例如 {@code Accept: application/xml}。
+     *
+     * <p>这条不能返回 {@code ResponseEntity<ApiResult>}：协商失败正是"写不出 JSON"这件事本身，
+     * 再让 Spring 按 Accept 选一次转换器，结果还是 406，而且
+     * {@code Content-Length: 0} —— 调用方拿到一个连状态码含义都没写的空响应。
+     *
+     * <p>所以 body 预渲染成 {@code byte[]}，并显式给出 {@code Content-Type: application/json}：
+     * 响应头里已经有具体媒体类型时，Spring 直接拿它选转换器，不再走 Accept 协商。
+     */
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<byte[]> handleNotAcceptable(HttpMediaTypeNotAcceptableException e) {
+        return ResponseEntity.status(HttpStatus.NOT_ACCEPTABLE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(NOT_ACCEPTABLE_BODY);
     }
 
     /** 兜底：只回固定文案，堆栈留日志 */

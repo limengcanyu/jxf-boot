@@ -532,8 +532,8 @@
   测试用的 xlsx 不当二进制夹具提交：`XlsxFixtures` 用 FastExcel 现场写字节流再上传、读回来也用同一个库，
   改一列只要改一行 `List.of(...)`；`ExcelImportIT` 用 `properties = "asura.fastexcel.max-rows=100"`
   起独立上下文，在不改主配置的前提下钉住"超限必须拒绝而不是静默截断"。
-- `asura-basic`：已整改完成，59 条单元（行 170/170、分支 22/22、方法 74/74 全 100%，见 4.6.79；4.6.134 补浮点截断）
-  + `AuditAspectIT`(3) + `AspectOrderIT`(3) + `ValidationEndpointIT`(11) 集成。可作**"产出就是日志"**的参考样例：
+- `asura-basic`：已整改完成，61 条单元（行 179/179、分支 22/22、方法 76/76 全 100%，见 4.6.79；4.6.134 补浮点截断；
+  4.6.150 补参数空值与 406） + `AuditAspectIT`(3) + `AspectOrderIT`(3) + `ValidationEndpointIT`(15) 集成。可作**"产出就是日志"**的参考样例：
   审计切面与 AOP 演示的价值全在日志里，接口返回 200 什么也证明不了（整改前四个切面都是 debug，
   请求照样 200，日志 0 条）。用 `OutputCaptureExtension` + `CapturedOutput` 直接断言
   "哪条日志先出现、谁在谁前面"，`@Order` 是否真的生效一目了然。
@@ -543,6 +543,13 @@
   `BeanValidatorTest` 则钉住分组语义的两个反直觉点：不传 groups 走 Default 组、
   只传自定义组时 Default 组的 `@NotNull` 会被整体跳过——这两条都是写实现时踩出来的，
   不写断言下次改代码还会踩。
+  第七轮（4.6.150）补的三条口径：**`@RequestParam` 的 `required=true` 只保证参数 key 存在，
+  `?tenantId=` 这种空串照样进方法**（改前三个参数全空也 200，等于一次跨租户、无月份的薪资计算）； 
+  **controller 参数约束在 Framework 6.1+ 抛 `HandlerMethodValidationException`**，
+  只接 `ConstraintViolationException` 会漏成 500；**406 处理器返回 `ApiResult` 仍是空 body**，
+  因为写响应时又要按 `Accept` 协商一次，必须预渲染 `byte[]` + 显式 `Content-Type`。
+  这三条的共同点是"加约束/加处理器看起来都对，但落地的响应是 500 或空"——所以每条都配一条真端口的 IT，
+  用 curl 能复现、用单测也能钉住。
 - `asura-guava`：已整改完成（1.3.0 + 第四轮 4.6.107 错误信封），29 条单元（行 121/121 = 100%，方法 34/34，类 8/8，分支 30/36）+ 6 条 IT（MockMvc + 真端口裸 `HttpClient`）。
   本轮的核心缺陷是"同一模块内两条限流链路对'被拒'给出相反答案"：`/limit/manual` 拿不到令牌时 `return "当前排队人数较多，请稍后再试！"`（HTTP 200），
   而 `/limit/annotated` 给 429；40 并发实测 38 个 200，网关和埋点全记成成功。IT 里原来还写着 `manualEndpointAlwaysReturns200`，

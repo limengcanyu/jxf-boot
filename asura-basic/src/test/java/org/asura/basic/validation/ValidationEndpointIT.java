@@ -8,6 +8,7 @@ import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRe
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 
 import java.util.Map;
@@ -145,5 +146,47 @@ class ValidationEndpointIT {
         assertThat(response.getStatusCode().value()).isEqualTo(400);
         assertThat(response.getBody().get("code")).isEqualTo(400);
         assertThat(response.getBody().get("msg")).isEqualTo("缺少必填参数：companyId");
+    }
+
+    @Test
+    @DisplayName("参数存在但为空串是 400：@RequestParam 的 required 只保证参数在，不保证有值")
+    void blankParameterIsRejected() {
+        // 修复前 ?tenantId= 返回 200，租户上下文是空的却跑完了一次计算
+        var response = rest.getForEntity("/aop/compute?tenantId=&companyId=c1&salaryMonth=2020-01", Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().get("msg")).isEqualTo("租户不能为空");
+    }
+
+    @Test
+    @DisplayName("薪资月份格式不对是 400：2020-13 这种月份不存在")
+    void malformedSalaryMonthIsRejected() {
+        var response = rest.getForEntity("/aop/compute?tenantId=t1&companyId=c1&salaryMonth=2020-13", Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().get("msg")).isEqualTo("薪资月份格式应为 yyyy-MM");
+    }
+
+    @Test
+    @DisplayName("名称超长是 400：改前 1MB 的 name 会被接收并原样回显")
+    void tooLongNameIsRejected() {
+        var response = rest.postForEntity("/validation/validate",
+                json("{\"name\":\"" + "a".repeat(65) + "\",\"age\":30}"), Map.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(400);
+        assertThat(response.getBody().get("msg")).isEqualTo("名称不能超过 64 个字符");
+    }
+
+    @Test
+    @DisplayName("Accept 无可用格式时 406 也带 JSON body，不是空响应")
+    void notAcceptableCarriesBody() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setAccept(java.util.List.of(MediaType.APPLICATION_XML));
+
+        var response = rest.exchange("/audit/add", HttpMethod.GET, new HttpEntity<>(headers), String.class);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(406);
+        // 修复前 Content-Length: 0，调用方拿到一个连说明都没有的响应
+        assertThat(response.getBody()).contains("\"code\":406");
     }
 }

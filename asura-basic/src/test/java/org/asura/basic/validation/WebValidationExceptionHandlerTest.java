@@ -6,19 +6,28 @@ import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Validation;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Set;
+import org.asura.basic.aop.SampleController;
 import org.asura.basic.dto.ApiResult;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.support.DefaultMessageSourceResolvable;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.mock.http.MockHttpInputMessage;
 import org.springframework.validation.BindException;
 import org.springframework.validation.BeanPropertyBindingResult;
+import org.springframework.validation.method.MethodValidationResult;
+import org.springframework.validation.method.ParameterValidationResult;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
@@ -200,5 +209,38 @@ class WebValidationExceptionHandlerTest {
         assertThat(response.getBody().code()).isEqualTo(500);
         assertThat(response.getBody().msg()).isEqualTo("服务器内部错误");
         assertThat(response.getBody().msg()).doesNotContain("内部细节");
+    }
+
+    @Test
+    @DisplayName("controller 方法参数约束失败（Framework 6.1+ 内置校验）→ 400，不是兜底 500")
+    void handlerMethodValidation() throws Exception {
+        Method method = SampleController.class.getMethod("compute", String.class, String.class, String.class);
+        ParameterValidationResult result = new ParameterValidationResult(
+                new MethodParameter(method, 0),
+                "",
+                List.of(new DefaultMessageSourceResolvable(new String[0], new Object[0], "租户不能为空")),
+                null, null, null, null);
+        MethodValidationResult validation = MethodValidationResult.create(new SampleController(null), method, List.of(result));
+
+        ResponseEntity<ApiResult<Void>> response =
+                handler.handleHandlerMethodValidation(new HandlerMethodValidationException(validation));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().code()).isEqualTo(400);
+        assertThat(response.getBody().msg()).isEqualTo("租户不能为空");
+    }
+
+    @Test
+    @DisplayName("406 也必须带 body：返回 ApiResult 会被再协商一次，又变成空响应")
+    void notAcceptableCarriesJsonBody() {
+        var exception = new HttpMediaTypeNotAcceptableException(List.of(MediaType.APPLICATION_XML));
+
+        ResponseEntity<byte[]> response = handler.handleNotAcceptable(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        // 关键：显式给具体媒体类型，Spring 才会跳过 Accept 协商直接用字节数组
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        String body = new String(response.getBody(), StandardCharsets.UTF_8);
+        assertThat(body).contains("\"code\":406").contains("Accept");
     }
 }
