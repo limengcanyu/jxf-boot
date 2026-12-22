@@ -6486,6 +6486,49 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.129 asura-multi-datasource-transaction：薪资项编码带空格，唯一键判成两个值（第七轮横切审计收尾）
+
+**为什么是这一家**：第七轮 UNIQUE 扫描的最后一家。`uk_platform_salary_item_code` 的入参是
+`@RequestParam String itemCode`（四个写入口 + 一个查询入口），既没有 `@Pattern` 也没有 trim。
+
+**怎么发现的**：真机 8145 + 本机 MySQL（`artanis`）+ 临时 Mongo 副本集：
+
+```
+POST /platform-salary-item?itemCode=TR-1&itemName=基本工资          → 200 {"itemCode":"TR-1",...}
+POST /platform-salary-item?itemCode=%20%20TR-1%20%20&itemName=第二次  → 修复前 200，两条 TR-1
+POST /platform-salary-item/rename?itemCode=  TR-1  &itemName=新名字   → 修复前 404（查的是"  TR-1  "）
+GET  /platform-salary-item/TR-1                                     → 修复前还是旧名字
+```
+修复后：第二个 POST 是 `409 {"title":"记录已存在"}`，带空格的 rename 改到的是同一条（`version` 0→1），
+`/aggregate?itemCode=  AG-1  ` 的回显也是 `{"itemCode":"AG-1","committed":true}`。
+
+**根因**：与 4.6.127 / 4.6.128 同源。这一家多一层：`rename` 与 `getByItemCode` 也用原始入参查，
+所以空格不但能造重复，还能让"改名/查询"静默打空——404 或者改到带空格那条影子记录上。
+
+**改动（2 主代码 + 2 测试 + 3 文档）**
+- `service/PlatformSalaryItemService`：新增 `normalise`（trim，null 原样返回），
+  `create` / `rename` / `getByItemCode` 三个入口先归一化再判长度、再入库/查询。
+  放这里是因为 Controller 的五个入口、`MysqlService`、`AggregateService` 最后都汇到这三个方法。
+- `controller/PlatformSalaryItemController#aggregate`：回显用归一化后的编码。这是"响应必须与落库一致"
+  的一条：落库值被 service 改了，回显还打原入参，客户端拿去查就是 404。
+- 测试：`PlatformSalaryItemServiceTest` 13→**15**（`createTrimsCodeAndNameBeforeInsert`、
+  `createTrimsBeforeLengthCheck`——`" " + 20 个 Z + " "` 是 22 个 char，先判长度就会被误拒）、
+  `PlatformSalaryItemApiIT` 6→**8**（`whitespaceCannotBypassItemCodeUniqueness`、
+  `renameAndGetMatchTrimmedCode`）。
+- 文档：本模块 `README.md`（新增坑一条、覆盖 279/279、分支 83/92、80+28）、`MODULE_REVIEW.md`、`TESTING.md`。
+
+**口径**：单元 78→**80**、集成 26→**28**，行 **279/279 = 100%**、方法 70/70、类 12/12，分支 83/92
+（剩下 9 个缺口全在 `ApiExceptionHandler` 的短路半支，与 4.6.127 那 14 个同性质，属历史遗留）。
+
+**顺手清掉一处死分支**：`aggregate` 里原本写 `itemCode == null ? null : itemCode.trim()`，
+jacoco 直接把 `null` 那侧标红——`@RequestParam` 是必填参数，缺失时 Spring 在进方法前就 400，
+方法体里不可能为 null。改成 `itemCode.trim()`，既是事实也更少一层猜测。
+
+**判定标准收束（第七轮三家合起来）**：唯一键的归一化只有一条准则——
+**放在"所有调用方最后一个共同节点"上，并且同一份归一化要同时作用于写、改、查**。
+只修写不管查，就会出现这一家的第二层病症：能建重复、但改名和查询都打空。
+另外 trim 之外的一切（大小写、全角、去重音）都是业务规则，得业务显式决定。
+
 ### 4.6.128 asura-mybatis-plus-druid-multi-datasource：同一类单号空格缺陷的第二处落点（第七轮横切审计）
 
 **为什么是这一家**：第六轮清空 `framework-titles-baseline.txt` 之后开始的横切审计，先扫全仓 `db/schema.sql`

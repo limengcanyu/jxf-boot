@@ -223,4 +223,30 @@ class PlatformSalaryItemServiceTest {
         verify(mapper).selectOne(captor.capture(), eq(true));
         assertThat(captor.getValue().getSqlSegment()).contains("item_code");
     }
+
+    @Test
+    @DisplayName("create 落库前 trim 编码与名称：唯一索引眼里 \" SA-1 \" 和 \"SA-1\" 是两个值")
+    void createTrimsCodeAndNameBeforeInsert() {
+        when(mapper.insert(any(PlatformSalaryItem.class))).thenReturn(1);
+        when(mapper.selectById(any())).thenReturn(new PlatformSalaryItem());
+
+        service.create("  SA-1  ", "  基本工资  ");
+
+        ArgumentCaptor<PlatformSalaryItem> captor = ArgumentCaptor.forClass(PlatformSalaryItem.class);
+        verify(mapper).insert(captor.capture());
+        assertThat(captor.getValue().getItemCode()).isEqualTo("SA-1");
+        assertThat(captor.getValue().getItemName()).isEqualTo("基本工资");
+    }
+
+    @Test
+    @DisplayName("先 trim 再判长度：\" + 20 个字符 + \" 是 22 个 char，但落库只有 20 个")
+    void createTrimsBeforeLengthCheck() {
+        String padded = " " + "Z".repeat(PlatformSalaryItemService.ITEM_CODE_MAX_LENGTH) + " ";
+        when(mapper.insert(any(PlatformSalaryItem.class))).thenReturn(1);
+        when(mapper.selectById(any())).thenReturn(new PlatformSalaryItem());
+
+        service.create(padded, "名称");
+
+        verify(mapper).insert(any(PlatformSalaryItem.class));
+    }
 }

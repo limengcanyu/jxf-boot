@@ -123,4 +123,41 @@ class PlatformSalaryItemApiIT extends AbstractMySQLMongoIntegrationTest {
         Integer rows = jdbcTemplate.queryForObject("select count(*) from platform_salary_item", Integer.class);
         org.junit.jupiter.api.Assertions.assertEquals(0, rows);
     }
+
+    @Test
+    @DisplayName("编码带空格绕不过唯一键：第二次 409，且原记录不被覆盖")
+    void whitespaceCannotBypassItemCodeUniqueness() throws Exception {
+        mockMvc.perform(post("/platform-salary-item")
+                        .param("itemCode", "ITEM_API_WS")
+                        .param("itemName", "第一次"))
+                .andExpect(status().isOk());
+
+        // 不做归一化时这条是 200：uk_platform_salary_item_code 眼里 "  ITEM_API_WS  " 是另一个编码
+        mockMvc.perform(post("/platform-salary-item")
+                        .param("itemCode", "  ITEM_API_WS  ")
+                        .param("itemName", "第二次"))
+                .andExpect(status().isConflict());
+
+        Integer rows = jdbcTemplate.queryForObject(
+                "select count(*) from platform_salary_item where item_code = ?", Integer.class, "ITEM_API_WS");
+        org.junit.jupiter.api.Assertions.assertEquals(1, rows);
+    }
+
+    @Test
+    @DisplayName("改名与查询都按 trim 后的编码命中：带空格也能改到、查到同一条")
+    void renameAndGetMatchTrimmedCode() throws Exception {
+        mockMvc.perform(post("/platform-salary-item")
+                        .param("itemCode", "ITEM_API_TRIM")
+                        .param("itemName", "旧名"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/platform-salary-item/rename")
+                        .param("itemCode", "  ITEM_API_TRIM  ")
+                        .param("itemName", "新名"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/platform-salary-item/ITEM_API_TRIM"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.itemName").value("新名"));
+    }
 }

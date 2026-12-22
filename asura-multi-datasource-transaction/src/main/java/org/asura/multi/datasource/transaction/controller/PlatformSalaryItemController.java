@@ -86,9 +86,12 @@ public class PlatformSalaryItemController {
     @PostMapping("/aggregate")
     public Map<String, Object> aggregate(@RequestParam String itemCode,
                                         @RequestParam(defaultValue = "false") boolean failAfter) {
-        aggregateService.aggregate(itemCode, failAfter);
+        // 落库值由 service 归一化，回显必须跟着走，否则响应里的编码和表里那条对不上。
+        // itemCode 是 @RequestParam 必填参数，缺失时 Spring 在进方法前就 400，这里不会是 null
+        String normalised = itemCode.trim();
+        aggregateService.aggregate(normalised, failAfter);
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("itemCode", itemCode);
+        body.put("itemCode", normalised);
         body.put("committed", true);
         return body;
     }

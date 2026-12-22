@@ -1748,9 +1748,15 @@
   ④**注解类行为单测测不到切面**：直接 `new` 出来的 controller 调 `@CircuitBreaker` 方法，异常会原样冒出、
   fallback 不触发，只能用"方法体本身的行为"做断言，切面效果交给 IT；fallback 是 `private`，
   断言兜底文案要 `ReflectionTestUtils.invokeMethod`。
-- `asura-multi-datasource-transaction`：第四轮 4.6.103 错误信封复验完成。**78 条纯单元**（行 272/272 = 100%、
-  方法 69/69、分支 81/90）+ **26 条集成**（9 条手工 IT + 6 条 MockMvc API IT + 10 条真端口信封 IT +
-  1 条并发改名 IT，MySQL 8.4 + Mongo 7 副本集），可作为"跨库事务 + 多事务管理器 + 错误信封"的参考样例。
+- `asura-multi-datasource-transaction`：第四轮 4.6.103 错误信封复验完成，第七轮补唯一键归一化。
+  **80 条纯单元**（行 279/279 = 100%、方法 70/70、分支 83/92）+ **28 条集成**（9 条手工 IT + 8 条 MockMvc API IT +
+  10 条真端口信封 IT + 1 条并发改名 IT，MySQL 8.4 + Mongo 7 副本集），可作为"跨库事务 + 多事务管理器 + 错误信封"
+  的参考样例。
+  **第七轮（唯一键归一化）**：`uk_platform_salary_item_code` 的入参是裸 `@RequestParam`，`" TR-1 "` 与 `TR-1`
+  在 MySQL 眼里两个值——同一编码能建两条，而且因为 `rename`/`getByItemCode` 也拿原始入参查，
+  带空格改名会 404 或改到影子记录。修法是 service 三个入口统一 `normalise`（写、改、查同一份归一化），
+  `/aggregate` 回显跟着归一化值走；断言点 `whitespaceCannotBypassItemCodeUniqueness` +
+  `renameAndGetMatchTrimmedCode`。
   第四轮补三条：①**乐观锁冲突必须是 409**——原来的 `OptimisticLockingFailureException` 没处理器，六并发改名
   实测 1×200 + 5×500，body 还带整条堆栈；`ConcurrentRenameIT` 用 10 线程 + `CountDownLatch` 同刻打真端口，
   断言"只能是 200 或 409、409 是 problem+json 且标题中文、最终 version 等于成功次数"，并且**最多重试三轮

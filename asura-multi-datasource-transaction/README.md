@@ -147,14 +147,14 @@ mvn -B -pl asura-multi-datasource-transaction -am -Dtest='*IT' \
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-**行覆盖 272/272 = 100%，分支 81/90，方法 69/69，类 12/12，共 78 条单元测试 + 26 条集成测试。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
+**行覆盖 279/279 = 100%，分支 83/92，方法 70/70，类 12/12，共 80 条单元测试 + 28 条集成测试。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
 （MySQL 8.4 + Mongo 7 副本集，JVM 级单例，Docker 不可用时跳过）。DDL 用 `@Sql` 执行
 `db/schema-mysql.sql`，每个用例前 `delete from` + `dropCollection` 清场。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
 | `MultiTransactionAopTest` | 16 | 纯单元 | 全部提交、逆序提交、失败全回滚、第二个管理器取不到时回滚已开启的、未配置管理器时直接放过、回滚自身报错不覆盖业务异常、**提交阶段失败要回滚剩下的**、重复/空白/null 管理器名被拒、`@Order` 落在 `ExposeInvocationInterceptor` 之后、切点方法可调用、**外层已有事务时延迟提交 / 外层回滚时回滚 / 没有新事务时不注册回调 / 延迟提交失败只记日志** |
-| `PlatformSalaryItemServiceTest` | 13 | 纯单元 | 回读而非返回入参、插入 0 行时不假装成功、失败路径异常必须冒出去、改名走 `updateById` 并保留 version、**乐观锁返回 false 必须报错**、编码不存在抛 `ResourceNotFoundException`、查询条件带编码、**itemCode/itemName 超长在入库前拒（含正好等于列宽的边界）**、**空编码拒、空名称放过** |
+| `PlatformSalaryItemServiceTest` | 15 | 纯单元 | 回读而非返回入参、插入 0 行时不假装成功、失败路径异常必须冒出去、改名走 `updateById` 并保留 version、**乐观锁返回 false 必须报错**、编码不存在抛 `ResourceNotFoundException`、查询条件带编码、**itemCode/itemName 超长在入库前拒（含正好等于列宽的边界）**、**空编码拒、空名称放过**、**落库前 trim 编码与名称**、**先 trim 再判长度（22 个 char 填 20 宽的列不该被拒）** |
 | `PlatformSalaryItemControllerTest` | 9 | 纯单元 | 各端点转发、两个 rollback 端点纯转发、异常不被 catch、`get` 命中 200 / 未命中 404 |
 | `AggregateServiceTest` | 7 | 纯单元 | 跨库写的先后顺序、`failAfter` 抛异常、批量写 3 行 + 1 文档、**空数组在写任何库之前就被拒**、MysqlService 只碰 MySQL |
 | `MongoServiceTest` | 3 | 纯单元 | 集合名、文档里的租户/公司/月份维度、`count` 查的集合 |
@@ -162,7 +162,7 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 | `AsuraMultiDatasourceTransactionApplicationTest` | 1 | 纯单元 | `main` 把启动类交给 `SpringApplication.run` |
 | `ApiExceptionHandlerTest` | 26 | 纯单元 | 每条处理器都断言信封四件套（状态码 / `problem+json` / 中文标题 / `instance`）：404、**乐观锁 409（含无 message 兜底）**、唯一键 409、完整性 400（三种 cause 情况）、400、500 固定话术、类型不匹配回参数名与原值、缺参数、请求体四类文案（含顺着 cause 链找最内层、砍 `at [Source:`）、未知路径 404（两种）、405（两种）、415（两种）、406、**依赖库不可用 503**、兜底 500、`ErrorResponse` 保留状态码但标题汉化 |
 | `AsuraMultiDatasourceTransactionIT` | 9 | 集成 | 写入提交、写入回滚、改名回滚、只写 MySQL、只写 Mongo、跨库提交、跨库回滚、批量写、**外层已有 MySQL 事务时失败，Mongo 不留孤儿文档** |
-| `PlatformSalaryItemApiIT` | 6 | 集成（MockMvc + 真库） | 正常创建回读默认值、改名不存在 404 信封、**查不存在编码也是 404 信封（原来空 body）**、itemCode 超长 400 且不落库、重复编码 409 且不覆盖原值、跨库写失败 500 且库里无残留 |
+| `PlatformSalaryItemApiIT` | 8 | 集成（MockMvc + 真库） | 正常创建回读默认值、改名不存在 404 信封、**查不存在编码也是 404 信封（原来空 body）**、itemCode 超长 400 且不落库、重复编码 409 且不覆盖原值、跨库写失败 500 且库里无残留、**编码带空格绕不过唯一键**、**带空格改名也能命中同一条** |
 | `HttpEnvelopeIT` | 10 | 集成（真端口 + 裸 `HttpClient`） | 未知路径 404 / `Accept: text/html` / 405 及 `Accept: xml` 变体 / 业务 404 及 `xml` 变体 / 406 / 参数类型错 / 缺参数 / 业务 500；每条都断言 body 里**没有 `org.springframework`、`at java.base`、`"trace"`、`"timestamp"`** |
 | `ConcurrentRenameIT` | 1 | 集成（真端口 + 并发） | 10 并发改名，最多三轮：每个请求只能是 `200` 或 `409`，409 必须是 `problem+json` + 标题「数据已被并发修改」，且最终 `version` 等于成功次数（不丢更新） |
 
@@ -173,6 +173,11 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 
 ## 8. 踩过的坑
 
+- **`@NotBlank` 挡不住"带空格的编码"，`uk_platform_salary_item_code` 也挡不住。**
+  `" SA-1 "` 与 `"SA-1"` 在 MySQL 眼里是两个值：同一编码能建两条、改名只改得动带空格那条、
+  无空格那条查不到。现在 `create` / `rename` / `getByItemCode` 三个入口统一 `normalise`（trim），
+  只看编码一列——编码是否大小写敏感是业务规则，不能顺手折叠。`/aggregate` 的响应回显也跟着
+  归一化后的值，否则返回的编码和表里那条对不上。
 - **`@Primary` 决定默认管理器。** 不写 `transactionManager` 的 `@Transactional` 走 `@Primary` 那个；
   正因如此 `AggregateService` 内部调 `PlatformSalaryItemService.create()` 时，MySQL 事务按 `REQUIRED`
   参与切面已经开启的那个，不会新开一个。
