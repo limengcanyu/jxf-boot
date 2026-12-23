@@ -6486,6 +6486,38 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.226 IT 客户端换掉弃用的 TestRestTemplate：先迁 2 个模块 6 个 IT，把写法定成范式（4.6.226）
+
+Boot 4.2 把 `org.springframework.boot.resttestclient.TestRestTemplate` 与 `@AutoConfigureTestRestTemplate` 标成
+`@Deprecated(forRemoval = true)`，编译时每个用到的模块 8 条警告。替代品是 spring-test 7 的 `RestTestClient`
+（`org.springframework.test.web.servlet.client.RestTestClient`），它不靠 `@AutoConfigureXxx` 注册 bean，
+绑 `RANDOM_PORT` 时要自己拿 `@LocalServerPort` 拼 baseUrl。全仓 36 个测试类引用了这个类，属于一次性全仓迁移，
+但 74 个模块的 IT 加起来要跑很久，所以按模块分批迁、每批跑通再提交，不在一个模块里混两套写法。
+
+这一轮迁了 6 个 IT：`asura-netty` 的 `NettyRoundTripIT`/`NettyErrorEnvelopeIT`/`NettyTimeoutEnvelopeIT`，
+`asura-basic` 的 `AspectOrderIT`/`AuditAspectIT`/`ValidationEndpointIT`。修完实跑：netty 4+3+1=8 条、
+basic 3+3+15=21 条全绿，测试容器清零。
+
+**两个模块各暴露了一个写法问题，都写进了 `TESTING.md` 的范式。**
+
+一是"状态码不是断言"。`TestRestTemplate` 给你一个 `ResponseEntity`，`assertThat(response.getStatusCode().value()).isEqualTo(400)`
+是断言；换到 `RestTestClient` 后如果照抄成 `.exchange().returnResult()` 再比状态码，就等于放弃了框架自带的失败信息
+（`expectStatus()` 挂掉时会打印实际响应体）。所以状态码一律写进链上：`.exchange().expectStatus().isEqualTo(400)`，
+用例名里的"400/405/415/406"才真的被验住。
+
+二是多用例文件别逐行摊开。`ValidationEndpointIT` 有 15 条用例、每条都要"发请求 + 点状态码 + 取 body"，
+逐条写链会让文件翻一倍。改成两个私有 helper（`get(uri, expectedStatus)` / `postJson(uri, body, expectedStatus)`，
+`expectBody(MAP)` 用 `ParameterizedTypeReference<Map<String,Object>>`），调用点回到一行，断言仍是原来的 AssertJ 断言。
+单用例的 IT（两个切面模块）反过来不要 helper，直接链式读起来更清楚。
+
+**两个文件不该迁，已核对不算漏项**：`asura-guava/HttpEnvelopeIT`、`asura-redis-jedis/HttpErrorShapeIT`
+用的是裸 `java.net.http.HttpClient`（注释里提到 `TestRestTemplate` 只是解释为什么不能用它），
+406/405/413/畸形 multipart 这类低层语义必须留着裸客户端。另有两个是测客户端包装器本身的单测
+（`asura-http-client/RestTemplateTest`、`asura-logstash/LogstashControllerTest`），按各自被测对象决定，不跟着 IT 迁。
+
+剩余 33 个测试类按模块分批走，下一批从 `asura-monitor`（3 个 IT）与 `asura-code-executor`（2 个）开始——
+这两个都是"错误码/开关"型用例，正好复用上面两条写法。
+
 ### 4.6.225 依赖升到最新稳定版：26 项升、2 项按住、一堆"假更新"不碰（4.6.225）
 
 上一轮把 74 个模块的代码与测试收口了，这一轮只动**版本号**，验证方式是全仓编译 + 5365 条单测。

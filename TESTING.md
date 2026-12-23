@@ -2480,11 +2480,53 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | 12 | 文档数字 | `check-doc-numbers.sh` | README 写的测试条数与报告不符 |
 | 13 | 测试卫生 | `check-test-hygiene.sh` | `@MockBean`/`@SpyBean`，或方法内新建 HTTP 客户端 |
 
-已知缺口（4.6.219 登记）：Boot 4.2 已把 `org.springframework.boot.resttestclient.TestRestTemplate` 与
+已知缺口（4.6.219 登记，4.6.226 起迁移中）：Boot 4.2 已把 `org.springframework.boot.resttestclient.TestRestTemplate` 与
 `@AutoConfigureTestRestTemplate` 标为 `@Deprecated(forRemoval = true)`——编译时 8 条警告/模块。
-全仓 36 个测试类都用它，替代品是 spring-test 的 `RestTestClient`（绑 `RANDOM_PORT` 需要 `@LocalServerPort`）。
-这是**一次全仓性迁移**，不在单模块轮次里做：单独排一轮把 36 处换掉，同步改 `TESTING.md` 的范式说明与本节三条相关经验。
-在那一轮之前，新写 IT 仍按现范式用 `TestRestTemplate`，不要在一个模块里混两套。
+替代品是 spring-test 7 的 `RestTestClient`（`org.springframework.test.web.servlet.client.RestTestClient`）。
+**从 4.6.226 起新写 IT 一律用 `RestTestClient`，不再新增 `TestRestTemplate`**；存量按模块分批迁移，
+每批跑通该模块的 IT 再提交，不在一个模块里混两套。
+
+标准写法（三件套）：
+
+```java
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class XxxIT {
+    @LocalServerPort private int port;
+    private RestTestClient client;
+
+    @BeforeEach
+    void setUp() {
+        client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+    }
+}
+```
+
+断言写进链上，不要事后取值：
+
+```java
+Map<String, Object> body = client.get().uri("/aop/compute?tenantId=t1")
+        .exchange()
+        .expectStatus().isEqualTo(400)          // 这才是断言；getStatusCode() 只是取值
+        .expectBody(new ParameterizedTypeReference<Map<String, Object>>() {})
+        .returnResult().getResponseBody();
+assertThat(body.get("msg")).isEqualTo("缺少必填参数：companyId");
+```
+
+多用例文件（一条用例一次请求）抽两个私有 helper（`get(uri, expectedStatus)` / `postJson(uri, body, expectedStatus)`），
+调用点回到一行；单用例的 IT 直接链式写，别包 helper。
+
+与 `TestRestTemplate` 的差异，迁移时会撞上的：
+
+1. `.uri(String, Object...)` 走模板变量、只编码一次，`?name={name}` 可以照搬；但手工 encode 过的串再交给它会被二次编码。
+2. 没有 `getForEntity`/`postForEntity`：`post` 是 `.post().uri(..).contentType(..).body(..)`；不带 `contentType` 时
+   `body(String)` 按 `text/plain` 发，415 那条用例仍成立。
+3. `expectStatus()` 失败抛 `AssertionError` 并带上实际响应体，比 `assertEquals` 好排查；代价是"看状态码"必须写在链上。
+4. 自己 new 的 client 没有 `TestRestTemplate` 的 cookie/会话复用语义，需要会话的用例自己带 header 或 cookie。
+5. 406/405/413/畸形 multipart 这类低层语义原来靠裸 `java.net.http.HttpClient` 绕开模板的"内容协商掩盖"，
+   迁移时先确认 `RestTestClient` 没把语义抹平，抹平了就继续用裸客户端（先例 `asura-guava/HttpEnvelopeIT`）。
+
+进度：4.6.226 已迁 `asura-netty`（3 个 IT / 8 条）与 `asura-basic`（3 个 IT / 21 条）；
+剩余清单与"哪几个不该迁"的判定见 `MODULE_REVIEW.md` 4.6.226。
 
 已知缺口：脚本只认 `N 条单元` / `N 条集成` 的语序；写成 `单元 N 条` 的 README 会被判"没有可校验的数字"而静默跳过（`asura-webflux` 就因此长期没被发现 102 条对不上 105 条）。轮到某个模块时顺手把 README 改成前者，让它真正进入校验。
 

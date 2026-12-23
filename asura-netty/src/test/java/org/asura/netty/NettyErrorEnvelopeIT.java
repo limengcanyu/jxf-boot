@@ -2,15 +2,12 @@ package org.asura.netty;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.HttpEntity;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -29,20 +26,28 @@ import static org.assertj.core.api.Assertions.assertThat;
                 // 没有人监听：连接直接被拒，不用等超时，也不会误连到别的进程
                 "netty.client.port=19099"
         })
-@AutoConfigureTestRestTemplate
 class NettyErrorEnvelopeIT {
 
-    @Autowired
-    private TestRestTemplate rest;
+    @LocalServerPort
+    private int port;
+
+    private RestTestClient client;
+
+    @org.junit.jupiter.api.BeforeEach
+    void setUp() {
+        client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+    }
 
     @Test
     @DisplayName("发不出去时是 502，并且带上失败原因，不是 Spring 默认体")
     void sendFailureCarriesReason() {
-        ResponseEntity<String> response = rest.getForEntity("/netty/send?name=张三", String.class);
+        String body = client.get().uri("/netty/send?name={name}", "张三")
+                .exchange()
+                .expectStatus().isEqualTo(HttpStatus.BAD_GATEWAY)
+                .expectHeader().contentType(MediaType.APPLICATION_JSON)
+                .expectBody(String.class).returnResult().getResponseBody();
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
-        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
-        assertThat(response.getBody())
+        assertThat(body)
                 .contains("\"error\":\"bad-gateway\"")
                 .contains("发送失败")
                 // 默认体的特征字段一个都不该有
@@ -53,10 +58,12 @@ class NettyErrorEnvelopeIT {
     @Test
     @DisplayName("路径不存在是 404，同一套信封")
     void notFoundUsesEnvelope() {
-        ResponseEntity<String> response = rest.getForEntity("/netty/not-exists", String.class);
+        String body = client.get().uri("/netty/not-exists")
+                .exchange()
+                .expectStatus().isEqualTo(HttpStatus.NOT_FOUND)
+                .expectBody(String.class).returnResult().getResponseBody();
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(response.getBody())
+        assertThat(body)
                 .contains("\"error\":\"not-found\"")
                 .contains("资源不存在：/netty/not-exists")
                 .doesNotContain("\"timestamp\"");
@@ -65,10 +72,12 @@ class NettyErrorEnvelopeIT {
     @Test
     @DisplayName("方法不对是 405，并且列出该路径支持哪些方法")
     void methodNotAllowedUsesEnvelope() {
-        ResponseEntity<String> response = rest.exchange("/netty/send", HttpMethod.POST, HttpEntity.EMPTY, String.class);
+        String body = client.method(HttpMethod.POST).uri("/netty/send")
+                .exchange()
+                .expectStatus().isEqualTo(HttpStatus.METHOD_NOT_ALLOWED)
+                .expectBody(String.class).returnResult().getResponseBody();
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
-        assertThat(response.getBody())
+        assertThat(body)
                 .contains("\"error\":\"method-not-allowed\"")
                 .contains("GET")
                 .doesNotContain("\"timestamp\"");
