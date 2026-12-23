@@ -55,7 +55,7 @@ mvn -pl asura-elasticsearch -am spring-boot:run
 | 商品不存在 | 404 | 商品不存在 |
 | 搜索条件自相矛盾（`minPrice > maxPrice`、深翻页） | 400 | 搜索条件非法 |
 | 请求体校验失败（漏字段、超范围） | 400 | 参数校验失败（带 `errors` 字段映射） |
-| 请求体不是合法 JSON / `sort` 拼错 | 400 | 请求体无法解析（`sort` 拼错时会列出可选值） |
+| 请求体不是合法 JSON / 值类型不对 / `sort` 拼错 | 400 | 请求体无法解析（`sort` 拼错时列出可选值；类型不对时透出 Jackson 原话第一句，如 `Cannot deserialize value of type java.lang.Double from String "abc"`，不带 `at [Source: ...]`） |
 | ES 不可用（写入、查询、删除、刷新、聚合、搜索） | 503 | 搜索失败 |
 | 其他未处理异常 | 500 | 服务内部错误（detail 固定「请稍后重试」） |
 | 路径不存在 | 404 | 资源不存在（detail「接口不存在：GET /api/nope」） |
@@ -187,6 +187,7 @@ flood 水位，索引直接 red，写入全回 `primary shard is not active`）�
 | 价格 `-1` / 名称为空白 / `size=1000` | 400，`{timestamp,status,error,path}`，不说哪个字段 | 400「参数校验失败」+ 字段级 detail |
 | `sort: price_asc` | 400「not one of the values」 | 200（大小写不敏感） |
 | `sort: cheap` | 400 同上 | 400「请求体无法解析」+ 列出可选值 |
+| `"price":"abc"` | 400「请求体不是合法 JSON，或字段类型不匹配（…必填）」（通用兜底，不提 abc） | 400「请求体无法解析」+ Jackson 原话：`Cannot deserialize value of type java.lang.Double from String "abc"` |
 | ES 挂掉时 `POST /`、`GET /{id}`、`DELETE /{id}`、`refresh` | 500 默认错误体 | 503「搜索服务暂时不可用」 |
 | 按价格排序的 `score` | `"score":"NaN"`（字符串，前端解析失败） | `0.0` |
 | 未知路径 / 错误 method | Spring 带英文 `ProblemDetail`：`Method 'PUT' is not supported.`、`No static resource api/nope.`，无 `supported`/`instance` | 404 / 405 中文信封 + `supported` + `instance` |

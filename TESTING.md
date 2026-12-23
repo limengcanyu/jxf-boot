@@ -195,6 +195,13 @@
   `FAIL_ON_UNKNOWN_PROPERTIES=true` 的默认值。Boot 4 换成 Jackson 3 后默认值翻成 `false`，
   防线当场变成"静默接受"，而三条测试一条都没红（因为它们的断言还是成立的）。
   改成显式配置 + 400 点名之后，测试才真的在验证"客户端知道自己错了"。
+- **`instanceof` 一个 Jackson 异常类，等于把这段代码钉死在 Jackson 2**。Boot 4 的 HTTP 层跑 Jackson 3，
+  `HttpMessageNotReadableException` 的 cause 是 `tools.jackson.databind.exc.MismatchedInputException`，
+  和 Jackson 2 的 `com.fasterxml.jackson.databind.JsonMappingException` 同名同义、**类型不兼容**。
+  `asura-elasticsearch` 的 `readableReason` 里那个 `instanceof JsonMappingException` 因此永不命中，
+  `"price":"abc"` 只回一句「字段类型不匹配」，Jackson 说的"收到 abc、期望 Double"全丢了（4.6.182）。
+  修法是按类名认 + 反射调 `getOriginalMessage()`，和 `unknownFieldOf` 同一套路。
+  测这条必须发**结构合法、值类型错**的请求体：`@JsonCreator` 抛的 `IllegalArgumentException` 走另一条分支，测不到它。
 - **用裸 `ObjectMapper` 测编解码往返**：它测的是"Jackson 默认配置下能往返"，不是"这个服务能往返"。
   `fail-on-unknown-properties`、`accept-float-as-int`、命名策略这些都在 yml 里，`new ObjectMapper()`
   一个都读不到。编解码测试的 mapper 要与容器口径一致（`JsonMapper.builder().enable(...).build()`），

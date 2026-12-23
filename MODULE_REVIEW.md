@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.182 asura-elasticsearch：Jackson 3 的异常，被一个 `instanceof` 判成了"不认识"
+
+这个模块第 4.6.100 轮修过 406 和空索引。这轮换了个角度：**不测行为，测依赖声明撑不撑得住行为**。
+全仓跑 `dependency:analyze` 时，这个模块出现在"用了没声明"的名单里；顺着看下来，问题不在 pom，在
+`ApiExceptionHandler.readableReason`。
+
+**那行 `instanceof` 永远是 false**
+
+处理器对「请求体读不出来」有两种口径：
+
+```java
+if (cause instanceof IllegalArgumentException ...) return cause.getMessage();          // 业务自抛的，直接透出
+if (cause instanceof JsonMappingException mapping ...) return firstSentence(...);      // Jackson 说的，只留第一句
+return "请求体不是合法 JSON，或字段类型不匹配（name、category、price、stock 必填）";   // 兜底
+```
+
+第二条 import 的是 `com.fasterxml.jackson.databind.JsonMappingException`——**Jackson 2**。而这个模块的
+HTTP 层跑的是 Boot 4 的 Jackson 3，解析失败抛 `tools.jackson.databind.exc.MismatchedInputException`。
+两者同名同义、类型不兼容，所以这条分支对真实请求**一次都没命中过**。
+
+实测（`"price": "abc"`）：
+
+```
+改造前  detail = "请求体不是合法 JSON，或字段类型不匹配（name、category、price、stock 必填）"
+改造后  detail = "Cannot deserialize value of type `java.lang.Double` from String \"abc\": not a valid `Double` value"
+```
+
+改造前那句兜底甚至把「name、category、price、stock 必填」也带上了——可这次四个字段全都传了，
+是 `price` 的值类型不对。对调用方来说，这是一条**指错方向**的提示。
+
+**为什么一直没红**
+
+覆盖这条分支的测试一共两类，都不经过它：`sort: cheap` 走的是 `@JsonCreator` 抛的
+`IllegalArgumentException`（第一条分支），漏传 `price` 走的是 `@Valid` 的
+`MethodArgumentNotValidException`（另一个处理器）。要打到第二条分支，必须发一个
+**JSON 结构合法、某个值类型不对**的请求体——这个用例以前没有。
+
+**修法：按类名认，别按类型认**
+
+同一个类里的 `unknownFieldOf` 早就用「类名字符串 + 反射」绕开了这个坑（`UnrecognizedPropertyException`
+在两个版本里也是同名不同类），`readableReason` 漏了。现在抽了 `originalJacksonMessage(Throwable)`：
+沿父类链找 `JsonMappingException` / `DatabindException`，命中就反射调 `getOriginalMessage()`，
+取不到返回 null 走兜底。`instanceof` 换成它，Jackson 2 的 import 也一并删掉。
+
+**验证**：`ProductControllerTest` 18 → 19 条，新用例同时钉三件事——detail 含收到的值（`abc`）、
+含期望类型（`Double`）、**不含** `at [Source`（"只留第一句"的裁剪没被反射改坏）。
+`asura-elasticsearch` 单测 96 条 + `ProductSearchIT`/`HttpEnvelopeIT` 19 条（真 ES 容器，跑完清 4 个
+`label=org.testcontainers=true` 容器）全绿。
+
+**顺带留下的线索（下一轮）**：根 pom 的 `<dependencies>` 给全部 74 个模块硬塞了 11 个 compile 依赖，
+其中 `com.fasterxml.jackson.core:jackson-databind` 2.21.8 与 `jackson-datatype-jsr310` 2.21.8 是 Jackson 2，
+而 Boot 4 的 HTTP 层用 Jackson 3——`dependency:analyze` 显示 66 / 68 个模块**从不使用**这两个坐标，
+真正需要的只有 `asura-jackson`、`asura-netty`、`asura-redisson`（Redisson codec 必须 Jackson 2）、
+`asura-elasticsearch`（只剩 `@JsonCreator` 注解）和 4 个 test。也就是说消费者引入任何一个小模块，
+都会被强行带上 Jackson 2。
+
 ### 4.6.181 依赖版本：ES 高层客户端和传输层差了 0.0.1，编译过、启动过、第一次发请求才炸
 
 这一轮不是某个模块的功能问题，是把全仓 75 个 pom 的版本管理横着扫了一遍。
