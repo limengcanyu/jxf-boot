@@ -6486,6 +6486,37 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.211 asura-consul：无功能缺陷，清掉最后一处测试卫生存量并补上注册地址断言
+
+P3 第一个模块。12 条单测 + 6 条 IT，行 6/6 = 100%（本模块没有分支代码），healthcheck 16/16 PASS。
+
+这个模块在 4.6.190 那轮已经大改过（`consul:localhost:8500` → `consul:`、检查路径从 `/actuator/health`
+换到 readiness、`@RefreshScope`、critical 超时、IT 单客户端复用），README 第 8 节十条坑都有实测。
+本轮把剩下的三件事收掉，**没有找到功能缺陷**，结论如实写在这里：
+
+**一、最后一处测试卫生存量**：`consulOutageDoesNotTakeInstanceOutOfService` 里为了"短超时"又
+`HttpClient.newBuilder().connectTimeout(2s)` 了一个客户端，是 `check-test-hygiene.sh` 在 consul 唯一的一条登记。
+但它其实不起作用：连接早就通了，真正给的是**请求级** `.timeout(5s)`；`connectTimeout` 只影响 TCP 建连。
+改成复用静态 `HTTP` 后，`scripts/test-hygiene-baseline.txt` 删掉这一行，本模块零命中。
+
+**二、注册地址没有断言**：`serviceIsRegistered` 只断言了 `ServiceName` 和 `ServicePort`。而 README 第 10 条
+记的坑恰恰是**地址**——Docker Desktop 上注册成 `192.168.x.x` 时 catalog 里条目齐全、端口也对，
+`?passing=true` 却永远为空（容器回连不到宿主局域网 IP），"注册成功但发现不到"。
+只断端口等于这条坑没有测试守。现在补 `ServiceAddress == host.docker.internal`，与基类的
+`spring.cloud.consul.discovery.hostname` 对齐。
+
+**三、核实"没有 Consul 起不来"这句文档**：`spring.config.import: consul:` 是非 optional 的 import，
+实测 `--spring.cloud.consul.port=1`：
+
+```
+Config data resource '[ConsulConfigDataResource@..., context = 'config/asura-consul,default/', ...,
+  failFast = true, ...]' via location 'consul:' does not exist
+Check that the value 'consul:' at ... application.yml is correct, or prefix it with 'optional:'
+```
+
+进程在装配阶段退出，符合预期。顺带记下 Spring Cloud Consul 5.1 的 `fail-fast` 默认就是 `true`，
+把这条写进 README，免得有人为了"容错"把它关掉、把 `optional:` 的静默降级请回来。
+
 ### 4.6.210 asura-async：依赖挂了报成 500，还多垫了一层 ExecutionException
 
 P2 第六个模块（P2 收尾）。49 条单测 + 12 条 IT，行 207/207、分支 34/34、方法 67/67，全 100%。

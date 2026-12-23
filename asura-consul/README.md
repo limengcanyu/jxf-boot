@@ -57,6 +57,17 @@ java -jar asura-consul/target/asura-consul-1.6.1-SNAPSHOT.jar
 
 **没有 Consul 时应用起不来**——这是刻意的。原来的 `optional:consul:...` 会让应用静默降级成"全是默认值"，看起来一切正常，实际什么配置都没读到。
 
+实测（`--spring.cloud.consul.port=1` 指向一个死端口）：进程在装配阶段就退出，报
+
+```
+Config data resource '[ConsulConfigDataResource@... context = 'config/asura-consul,default/', ...,
+  failFast = true, ...]' via location 'consul:' does not exist
+Check that the value 'consul:' at ... application.yml is correct, or prefix it with 'optional:'
+```
+
+Spring Cloud Consul 5.1 里 `spring.cloud.consul.config.fail-fast` 默认就是 `true`，**别去把它改成 false**：
+那等于把 `optional:` 的静默降级又请回来。
+
 ## 3. 接口
 
 | 方法 | 路径 | 说明 |
@@ -161,7 +172,7 @@ mvn -pl asura-consul -am verify -Pintegration      # + 6 条集成
 | 用例 | 断言 |
 | --- | --- |
 | `configComesFromConsul` | `/config` 返回的是 KV 里的 `from-consul`/`prod`，不是默认值 |
-| `serviceIsRegistered` | Consul catalog 里有 `asura-consul`，`ServicePort` 等于当前实例端口 |
+| `serviceIsRegistered` | Consul catalog 里有 `asura-consul`，`ServicePort` 等于当前实例端口，**`ServiceAddress` 是 Consul 能回连的地址** |
 | `healthIsUp` | `/actuator/health` 是 `UP` |
 | `instanceIsPassingTheHealthCheck` | `/v1/health/service/asura-consul?passing=true` 40 秒内非空（注册成功 ≠ 能被发现）；`/actuator/health/readiness` 可访问且 `UP` |
 | `configReloadsAfterKvChange` | 改 KV 后 30 秒内 `/config` 变成新值，无需重启 |
@@ -199,8 +210,13 @@ IT 侧三个坑：`@DynamicPropertySource` 注入的属性对 `spring.config.imp
     却是空，`/actuator/health` 一直 `DOWN`。修法是测试基类里设
     `spring.cloud.consul.discovery.hostname=host.docker.internal`（注意是 **`hostname`**，`...discovery.host`
     这个键不存在，设了静默无效）。生产环境注册真实 IP / hostname，不用这个值。
+    地址错了的表现是"catalog 里有、端口对、`?passing=true` 空"，所以 IT 除了端口还要断言 `ServiceAddress`——
+    只断端口的话这条坑永远不会被测试发现。
 11. **测试里每个请求 `HttpClient.newHttpClient()` 会把 Consul 打到限流。** 每次 new 都是一个独立连接池，
     而且从不 `close`，连接全堆在 Consul 侧；攒到上限后 Consul 返回
     `429 Your IP is issuing too many concurrent connections, please rate limit your calls`——正文不是 JSON，
     下一步 `readValue` 抛的是 `Unrecognized token 'Your'`，看着像"JSON 解析出错"，实际是测试自己把连接打满了。
     两处一起改：客户端提成静态常量复用；`get()` 里补状态码检查，非 2xx 直接把状态码和正文抛出来。
+    遗留的一处（`consulOutageDoesNotTakeInstanceOutOfService` 为"短超时"又 new 了一个）已清掉：真正生效的是
+    **请求级** `.timeout(5s)`，`connectTimeout` 对一个已经连通的 localhost 没有意义，多 new 一个只是又开一个
+    永不关闭的连接池。至此本模块 `check-test-hygiene.sh` 零命中。
