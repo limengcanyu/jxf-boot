@@ -1,6 +1,6 @@
 # 模块体检总表
 
-生成时间：2026-12-23 18:04　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-23 18:08　|　生成命令：`./scripts/healthcheck-report.sh`
 
 本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，全仓一次跑完约 50 秒（纯文本扫描，不起容器）。
 

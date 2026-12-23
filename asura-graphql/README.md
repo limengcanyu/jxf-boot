@@ -188,6 +188,13 @@ curl -s localhost:8100/graphql -H 'Content-Type: application/json' -d '{"query":
    实测 `books{items{author{name}}}` 之后 `authorSingleCalls` 仍是 0，看起来像"根本没查"。
    补了 `authorBatchCalls` 才看得到那 1 次批量调用。
 
+12. **跨域 GET 得到的是 `403 Invalid CORS request`，不是 `405`。**
+   实测三种组合：同源 `GET /graphql?query=...` → `405`（空体）；带 `Origin` 的同一个 GET →
+   `403 Invalid CORS request`（空体）；`POST` + `Origin` → `200` + `Access-Control-Allow-Origin`。
+   原因是 CORS 配置只放行 `POST, OPTIONS`，过滤器在进 MVC 之前就按方法拒了，所以连 405 都轮不到。
+   这符合 GraphQL over HTTP 的用法（查询与变更都是 POST），但如果将来要支持 GET 查询，
+   必须同时把 `GET` 加进 `allowedMethods`，否则浏览器拿到的永远是 403，而 curl 一切正常。
+
 ## 7. 测试
 
 ```bash

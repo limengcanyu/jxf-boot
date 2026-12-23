@@ -6486,6 +6486,34 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.215 asura-graphql：本轮未发现功能缺陷（六轮之后审计仍全绿）
+
+P3 第五个模块。97 条单测 + 22 条 IT，行 100%、分支 100%、方法 100%、类 100%，16/16 体检全 PASS。
+
+这个模块前面已经过五轮（4.6.45 分页乘法溢出 + 自引用 schema 不设深度上限、4.6.57 深度限制把 GraphiQL
+锁在门外、4.6.143 自省豁免判据写成"含有"、4.6.166 错误没有 path / 解析校验错误没有 code / `/graphql`
+不回 CORS 头），本轮按体检清单逐项复核，**未发现功能性缺陷**。做了什么：
+
+**逐项核对过的语义**（都对得上）：
+- 分页：`page` 无上限但偏移量用 `long` 算，`page=2_000_000_000` 落成空页 + 正确 `total`；
+  `size` 上限 20，越界只产生一条 `INVALID_INPUT`、`data.books=null`；`BookPage.items` 做了 `List.copyOf` 快照。
+- N+1：`Author.books` 与 `Book.author` 两个方向都是 `@BatchMapping`，`stats` 把批量/单条分开计，
+  IT 用"执行前后差值"断言只多查一次（不写死绝对值，避免共享内存仓储导致偶发红）。
+- 错误契约：业务码在 `GraphQlExceptionResolver`（带 path 与行列号）、解析/校验错误在
+  `GraphQlRequestErrorInterceptor` 补 `GRAPHQL_PARSE_FAILED` / `GRAPHQL_VALIDATION_FAILED`、
+  深度超限在 `DepthLimitInstrumentation` 补 `QUERY_TOO_DEEP`，三条路径的 key 一致。
+- 深度限制：自省判据是"顶层每一个 selection 都是元字段"，`{authors{...} __typename}` 仍走业务档 8 层；
+  fragment 查找有 4 层上限，防套娃。
+- 输入校验：`AddBookInput` 不挂注解，靠 `Book` 紧凑构造器兜（null/空白/年份区间/金额），
+  异常经解析器变成 `INVALID_INPUT`——校验只有一处，不会出现"注解拦一半、构造器拦另一半"。
+
+**实测补的三条事实**（写进 README §6 第 12 条）：
+同源 `GET /graphql?query=...` → **405 空体**；带 `Origin` 的同一个 GET → **403 `Invalid CORS request` 空体**；
+`POST` + `Origin` → 200 + `Access-Control-Allow-Origin`。也就是 CORS 过滤器在进 MVC 之前按方法拒了，
+将来若要支持 GET 查询，必须同时把 `GET` 加进 `allowedMethods`，否则浏览器永远 403 而 curl 一切正常。
+
+本轮无代码改动、无测试改动，只补了这条实测结论。**下轮该模块可跳过**，除非 schema 或依赖大版本变化。
+
 ### 4.6.214 asura-sse：序号在锁内分配、发送在锁外，两个并发发布能把 1 和 2 发反
 
 P3 第四个模块。92 条单测 + 20 条 IT，行 347/347、分支 104/104、方法 108/108、类 28/28，全 100%。
