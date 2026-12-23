@@ -185,6 +185,12 @@ pom 打包的带 `<type>pom</type>`）——否则"导出物"导出不到自己�
 再声明 `asura-webmvc-deps` 仍然报 `dependencies.dependency.version is missing`。
 仓库内模块因此不再写 `<version>`，切版本只改根 pom 一处；`check-bom-coverage.sh` 负责钉住这件事。
 
+但"能集中管"不等于"都该集中管"。Boot BOM 已经管、而且**成对存在**的坐标不要在根 pom 里再覆盖一半：
+Elasticsearch 客户端就是活例——`elasticsearch-java`（高层 API）和 `elasticsearch-rest5-client`（传输层）
+必须同版本，后者由 `spring-boot-elasticsearch` 传递进来、版本只由 Boot BOM 决定；只把前者抬高，
+编译和启动都不报，第一次真正发请求才 `NoSuchMethodError`（4.6.181）。所以这两个坐标**一律交给 Boot BOM**，
+`check-bom-coverage.sh` 的第 5 项会拦下任何试图在根 pom 里管理它们的人。
+
 方向必须是"父自身完整、子继承父"。反过来（根 pom `import` `asura-bom`）有两个死结：
 子必须先存在于本地或远程仓库，否则 Maven 读根 pom 就报 `Non-resolvable import POM`——
 clone 下来第一条命令都是死的；而如果 bom 同时又继承根 pom，解析直接成环。
@@ -232,13 +238,13 @@ clone 下来第一条命令都是死的；而如果 bom 同时又继承根 pom�
 ./scripts/check-module-structure.sh                # 全仓（按文件名判包）
 ./scripts/check-module-structure.sh asura-kafka    # 单模块，0 违规才返回 0
 ./scripts/check-skeleton-packages.sh --strict      # 全仓（按包名判包），有命中返回 1
-./scripts/check-bom-coverage.sh                    # 全仓（模块是否都被根 pom 管理），有缺口返回 1
+./scripts/check-bom-coverage.sh                    # 全仓（模块是否都被根 pom 管理、ES 客户端是否被越权覆盖），有缺口返回 1
 ./scripts/check-empty-tests.sh --strict           # 全仓（@Test 方法体为空），有命中返回 1
 ```
 
 脚本分工：`check-module-structure.sh` 查"这个类有没有放进它该在的包"；
 `check-skeleton-packages.sh` 查"这个包该不该存在"；`check-bom-coverage.sh` 查"这个模块的坐标有没有
-被根 pom 管住"（顺带禁止模块 pom 里写死内部版本）；`check-empty-tests.sh` 查"这条测试有没有断言"。
+被根 pom 管住"（顺带禁止模块 pom 里写死内部版本、禁止覆盖 Elasticsearch 客户端那两个坐标）；`check-empty-tests.sh` 查"这条测试有没有断言"。
 1.1.0 周期已把三项清零：黑名单 71 个模块 0 命中，空壳测试 320 个测试文件 0 命中。
 
 **四个检查已接进 `verify`**：根 `pom.xml` 里 `structure-check-mac` / `structure-check-unix`

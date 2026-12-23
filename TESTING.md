@@ -47,6 +47,13 @@
 ## 5. 中间件模块的约定
 
 - **容器基类放在 `asura-test`**（以 `test` scope 引入）。当前已提供 `AbstractRedisIntegrationTest`、`AbstractPostgresIntegrationTest`、`AbstractMySQLIntegrationTest`、`AbstractMongoIntegrationTest`（副本集）、`AbstractMySQLMongoIntegrationTest`（两个库同时起，给跨库事务用）、`AbstractRabbitIntegrationTest`、`AbstractElasticsearchIntegrationTest`、`AbstractNeo4jIntegrationTest`、`AbstractPulsarIntegrationTest`、`AbstractRocketMqIntegrationTest`。Kafka 不用容器，见下条的例外说明。
+- **ES 客户端有两个坐标，必须同版本；镜像版本对齐的是"它们共同的大版本"**（4.6.181 实锤）：
+  `co.elastic.clients:elasticsearch-java` 是高层 API，`co.elastic.clients:elasticsearch-rest5-client` 是传输层。
+  后者由 `spring-boot-elasticsearch` 传递引入、版本只由 Boot BOM 决定，前者如果被根 pom 单独提到更高版本
+  （实测曾经是 9.5.7 vs 9.5.6），编译和启动都不报，**第一次真正发请求才 `NoSuchMethodError`**。
+  所以根 pom 一律不管这两个坐标，`scripts/check-bom-coverage.sh` 的第 5 项就是拦这个。
+  排查手法：`mvn -pl asura-elasticsearch -am dependency:tree | grep -iE "elasticsearch-java|rest5-client"`，
+  两行版本号必须一模一样。
 - **ES 的容器不用 `testcontainers-elasticsearch` 模块**：它就是 `GenericContainer` 的薄封装。在基类里起官方镜像（`discovery.type=single-node` + 关 security），并通过 `@DynamicPropertySource` 注入 `spring.elasticsearch.uris`。镜像大版本要和客户端对齐（本项目客户端 9.x，镜像也用 9.x）。
 - **ES 容器必须给够堆、并关掉磁盘水位**（4.6.100 实锤）：`ES_JAVA_OPTS=-Xms1g -Xmx1g`（512m 时 ES 9 起得来，
   但索引建出来后分片永远不 active）；`-Ecluster.routing.allocation.disk.threshold_enabled=false`

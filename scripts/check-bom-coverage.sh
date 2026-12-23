@@ -6,6 +6,7 @@
 #   2) 管理条目的 <type> 与模块 packaging 一致（pom 打包必须是 pom，否则使用方解析成 jar 找不到）
 #   3) 模块 pom 引用内部坐标时不许硬编码 <version>（切版本靠 ${project.version}，漏改一处就取到旧包）
 #   4) 每个 asura-* 模块都在根 pom 的 <modules> 里（漏登记 = 不进构建，也不进 BOM）
+#   5) Elasticsearch 客户端坐标不在根 pom 里管（它们的版本必须与 Boot BOM 联动）
 #
 # 用法：
 #   ./scripts/check-bom-coverage.sh
@@ -77,6 +78,17 @@ for gid, aid, pkg, path in modules.values():
         problems.append(f'{path}: {gid}:{aid} 不在根 pom 的 dependencyManagement 里（对外 BOM 里就没有版本）')
     elif got != pkg:
         problems.append(f'{path}: {gid}:{aid} 管理条目 type={got}，但 packaging={pkg}')
+
+# 5) Elasticsearch 客户端族不许在根 pom 里覆盖版本
+#    elasticsearch-java（高层 API）与 elasticsearch-rest5-client（传输层）必须同版本，
+#    而后者由 spring-boot-elasticsearch 传递引入、版本只由 Boot BOM 决定。
+#    只覆盖前者会得到 9.5.7 / 9.5.6 混搭：编译过、启动过，第一次真正发请求才 NoSuchMethodError。
+ES_FAMILIES = ('co.elastic.clients', 'org.elasticsearch.client')
+for (gid, aid) in managed:
+    if gid in ES_FAMILIES:
+        problems.append(
+            f'根 pom 管理了 {gid}:{aid}：ES 客户端版本必须与 Boot BOM 一起走，'
+            f'覆盖一半就是版本混搭（见 pom.xml 里那段注释）')
 
 # 3) 模块 pom 里引用内部坐标不许带 <version>
 for gid, aid, pkg, path in modules.values():

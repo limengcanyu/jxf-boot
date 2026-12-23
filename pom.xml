@@ -662,11 +662,15 @@
 
             <!-- ==================== 其它第三方 ==================== -->
 
-            <dependency>
-                <groupId>co.elastic.clients</groupId>
-                <artifactId>elasticsearch-java</artifactId>
-                <version>9.5.7</version>
-            </dependency>
+            <!--
+                Elasticsearch 客户端不在这里管。它有两个必须同版本的坐标：
+                elasticsearch-java（高层 API）和 elasticsearch-rest5-client（传输层），
+                而后者由 spring-boot-elasticsearch 传递引入、版本只由 Boot BOM 决定。
+                这里单独把 elasticsearch-java 提到 9.5.7（Boot 管 9.5.6）的后果是
+                dependency:tree 里出现 9.5.7 / 9.5.6 混搭——高层 API 调传输层的接口一旦
+                对不上就是运行期 NoSuchMethodError，编译和启动都不会报。两边只能一起动，
+                而传输层不在我们手上，所以统一交给 Boot BOM。
+            -->
 
             <dependency>
                 <groupId>com.alibaba</groupId>

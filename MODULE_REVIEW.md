@@ -6486,6 +6486,58 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.181 依赖版本：ES 高层客户端和传输层差了 0.0.1，编译过、启动过、第一次发请求才炸
+
+这一轮不是某个模块的功能问题，是把全仓 75 个 pom 的版本管理横着扫了一遍。
+
+**模块层是干净的**
+
+74 个模块自己写 `<version>` 的地方是 0 处——内部坐标、第三方坐标全靠根 pom 和各级 BOM 决定。
+这一点先确认过，因为"模块里偷偷钉个版本"是这类问题最脏的形态：本地能跑、换台机器就换版本。
+
+**根 pom 覆盖了 Boot BOM 的 20 个坐标，其中 8 个版本不同**
+
+把根 pom 的 173 条 `dependencyManagement` 和 Boot 4.2.0 BOM（650 条）+ 10 个 import BOM（525 条）
+求交集，20 个坐标既被我们管、也被 Boot 管；这 20 个里有 8 个版本不一样。多数是"我们主动往上升"
+（`guava` 33.8.0-jre、`commons-lang3` 3.22.0、`gson` 2.15.0、`druid` 1.2.28……），单个库自己升不算问题。
+真正的问题只有一个：
+
+**`elasticsearch-java` 9.5.7 配 `elasticsearch-rest5-client` 9.5.6**
+
+ES 的 Java 客户端拆成两层：`elasticsearch-java`（高层 API，`ElasticsearchClient`）和
+`elasticsearch-rest5-client`（传输层）。根 pom 只把前者提到了 9.5.7，而后者是
+`spring-boot-elasticsearch` 传递带进来的，版本**只由 Boot BOM 决定**，我们没管。结果：
+
+```
+co.elastic.clients:elasticsearch-java:9.5.6 → 原本
+co.elastic.clients:elasticsearch-java:9.5.7 → 覆盖后
+co.elastic.clients:elasticsearch-rest5-client:9.5.6 → 一直没动
+```
+
+这个错配的恶劣之处在于**它不在编译期暴露**：高层那层调传输层的接口，签名差一点就是运行期
+`NoSuchMethodError`，而且只在真正发请求那一刻出现——单测里 mock 掉 client 是测不出来的，
+`@SpringBootTest` 上下文能起来也不代表能查。本地 `~/.m2` 里也只有 `rest5-client/9.5.6`，
+离线环境根本没法两边一起升。
+
+所以处理方式是**不给它单独设版本**：删掉根 pom 里这条管理项，两个坐标全部回到 Boot BOM 的 9.5.6。
+`dependency:tree` 现在两行都是 9.5.6，`asura-elasticsearch` 单测 95 条 + `ProductSearchIT`/`HttpEnvelopeIT`
+19 条（真 ES 9.x 容器）全绿——之前能跑是因为单测没走到那个分支，IT 才是唯一能证伪的地方。
+
+**把这条钉成规则**
+
+`scripts/check-bom-coverage.sh` 加第 5 项：根 pom `<dependencyManagement>` 里出现
+`co.elastic.clients:*` 或 `org.elasticsearch.client:*` 一律失败。理由和 ES 的版本策略一样——
+这两个族必须跟 Boot BOM 一起动，只覆盖一半就是混搭。反向验证过：把 9.5.7 那条塞回去，
+脚本立刻红并指名坐标，删掉恢复绿。
+
+顺带确认了两组"必须同版本"的族本来就是一致的，不需要改：`druid` 与
+`druid-spring-boot-4-starter` 都是 1.2.28；`mybatis-plus` 的 5 个坐标都是 3.5.19
+（同一个值写了 5 遍，属风格问题，抽不抽 property 不影响正确性）；
+`rocketmq-client` 5.5.1 与传递来的 `rocketmq-remoting` 5.5.1 同版本。
+
+**验证**：`check-bom-coverage.sh` exit=0（74 个模块）；ES 单测 95 条、IT 19 条全绿，
+跑完清掉 10 个 `label=org.testcontainers=true` 容器。
+
 ### 4.6.180 asura-redisson-interface：repeat 防住了 CPU，name 却没有任何上限
 
 这个契约模块前四轮修的都是"能不能跨进程活下来"（codec、record、形状约束）。这轮把两个入参当外部输入
