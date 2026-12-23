@@ -18,7 +18,7 @@ Spring Boot 默认往控制台打人类可读的文本，ELK 那边要的是结�
 
 ```bash
 mvn -pl asura-logstash -am clean package -DskipTests=true
-java -jar asura-logstash/target/asura-logstash-1.6.1-SNAPSHOT.jar
+java -jar asura-logstash/target/asura-logstash-1.6.1.jar
 ```
 
 端口 8154，试一下：
@@ -32,7 +32,7 @@ curl "http://localhost:8154/printLog?level=warn&count=3" # 三条 WARN
 
 ```bash
 PROFILE=prd LOGSTASH_HOST=10.0.0.7 LOGSTASH_PORT=5000 \
-  java -jar asura-logstash/target/asura-logstash-1.6.1-SNAPSHOT.jar
+  java -jar asura-logstash/target/asura-logstash-1.6.1.jar
 ```
 
 不想装 Logstash 也能验证，随便起个 TCP 端口就行：

@@ -22,7 +22,7 @@ docker run -d --name asura-neo4j -p 7687:7687 -p 7474:7474 \
 
 ```bash
 mvn -pl asura-neo4j -am clean package -DskipTests=true
-java -jar asura-neo4j/target/asura-neo4j-1.6.1-SNAPSHOT.jar
+java -jar asura-neo4j/target/asura-neo4j-1.6.1.jar
 ```
 
 端口 **8193**（`SERVER_PORT` 可覆盖）。这个模块没有 REST 接口，端口只为和其它模块保持一致的启动方式；
