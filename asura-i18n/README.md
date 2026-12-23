@@ -18,7 +18,7 @@
 
 ```bash
 mvn -pl asura-i18n -am -DskipTests=true clean package
-java -jar asura-i18n/target/asura-i18n-1.6.1.jar
+java -jar asura-i18n/target/asura-i18n-1.6.2-SNAPSHOT.jar
 # 端口 8164，默认 profile 无（`cache-duration: 3600s`）；开发时加 --spring.profiles.active=dev 让资源改动即时生效
 ```
 

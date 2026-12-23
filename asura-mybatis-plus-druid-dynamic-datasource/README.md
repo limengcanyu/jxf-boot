@@ -39,7 +39,7 @@ src/main/java/org/asura/mybatisplus/druid/dynamic/datasource/
 ```bash
 export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
 mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -DskipTests=true clean package
-java -jar asura-mybatis-plus-druid-dynamic-datasource/target/asura-mybatis-plus-druid-dynamic-datasource-1.6.1.jar
+java -jar asura-mybatis-plus-druid-dynamic-datasource/target/asura-mybatis-plus-druid-dynamic-datasource-1.6.2-SNAPSHOT.jar
 ```
 
 端口 **8108**。启动前需要一台 MySQL 8（三个库不存在会自动建）：
