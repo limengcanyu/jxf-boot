@@ -1,15 +1,13 @@
 package org.asura.code.executor;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 
@@ -25,35 +23,48 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 这一条顺手验证兜底异常处理器没把它吞成 500。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@AutoConfigureTestRestTemplate
 @DisplayName("执行接口：默认关闭")
 class ExecuteDisabledIT {
 
-    @Autowired
-    private TestRestTemplate rest;
+    private static final ParameterizedTypeReference<Map<String, Object>> MAP =
+            new ParameterizedTypeReference<>() {
+            };
+
+    @LocalServerPort
+    private int port;
+
+    private RestTestClient client;
+
+    @BeforeEach
+    void setUp() {
+        client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+    }
 
     @Test
     @DisplayName("默认配置下 /code 返回 404")
     void codeEndpointAbsent() {
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
         form.add("javaCode", "public class A { }");
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
 
-        ResponseEntity<Map> response = rest.postForEntity(
-                "/api/java/execute/code", new HttpEntity<>(form, headers), Map.class);
+        Map<String, Object> body = client.post().uri("/api/java/execute/code")
+                .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                .body(form)
+                .exchange()
+                .expectStatus().isEqualTo(404)
+                .expectBody(MAP).returnResult().getResponseBody();
 
-        assertThat(response.getStatusCode().value()).isEqualTo(404);
-        assertThat(response.getBody().get("code")).isEqualTo(404);
-        assertThat(response.getBody().get("msg").toString()).contains("未开启");
+        assertThat(body.get("code")).isEqualTo(404);
+        assertThat(body.get("msg").toString()).contains("未开启");
     }
 
     @Test
     @DisplayName("关闭时健康检查仍然可用，开关不影响应用启动")
     void healthStillUp() {
-        ResponseEntity<Map> response = rest.getForEntity("/actuator/health", Map.class);
+        Map<String, Object> body = client.get().uri("/actuator/health")
+                .exchange()
+                .expectStatus().isEqualTo(200)
+                .expectBody(MAP).returnResult().getResponseBody();
 
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getBody().get("status")).isEqualTo("UP");
+        assertThat(body.get("status")).isEqualTo("UP");
     }
 }

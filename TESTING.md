@@ -2524,8 +2524,17 @@ assertThat(body.get("msg")).isEqualTo("缺少必填参数：companyId");
 4. 自己 new 的 client 没有 `TestRestTemplate` 的 cookie/会话复用语义，需要会话的用例自己带 header 或 cookie。
 5. 406/405/413/畸形 multipart 这类低层语义原来靠裸 `java.net.http.HttpClient` 绕开模板的"内容协商掩盖"，
    迁移时先确认 `RestTestClient` 没把语义抹平，抹平了就继续用裸客户端（先例 `asura-guava/HttpEnvelopeIT`）。
+6. 表单与 multipart 都能直接过：`contentType(APPLICATION_FORM_URLENCODED).body(MultiValueMap<String,String>)`、
+   `contentType(MULTIPART_FORM_DATA).body(MultiValueMap<String,Object>)`（文件用 `ByteArrayResource` 重写 `getFilename()`），
+   默认转换器里有 form 转换器，不需要额外配。`asura-code-executor` 的 14 条用例就是这么过的。
+7. 要"先拿结果再断言"（比如统一判信封形状）就用 `EntityExchangeResult<T>` 代替 `ResponseEntity`：
+   `getStatus()` / `getResponseHeaders()` / `getResponseBody()` 一一对应。
+8. 链式类型会断：`client.method(HttpMethod)` 返回 `RequestBodySpec`，而 `body(Object)` 返回的是
+   `RequestHeadersSpec<?>`，之后不能再点 `contentType`。写 `raw(method, path, contentType, body, accept)` 这类 helper 时，
+   把中间态声明成 `RestTestClient.RequestBodySpec`，最后一步 `body` 的返回值接成 `RequestHeadersSpec<?>` 再 `exchange()`。
 
-进度：4.6.226 已迁 `asura-netty`（3 个 IT / 8 条）与 `asura-basic`（3 个 IT / 21 条）；
+进度：4.6.226 已迁 13 个测试类 / 65 条 IT——`asura-netty`（3 个 / 8 条）、`asura-basic`（3 个 / 21 条）、
+`asura-monitor`（3 个 / 13 条）、`asura-code-executor`（2 个 / 16 条）、`asura-auto-configuration`（2 个 / 7 条）。
 剩余清单与"哪几个不该迁"的判定见 `MODULE_REVIEW.md` 4.6.226。
 
 已知缺口：脚本只认 `N 条单元` / `N 条集成` 的语序；写成 `单元 N 条` 的 README 会被判"没有可校验的数字"而静默跳过（`asura-webflux` 就因此长期没被发现 102 条对不上 105 条）。轮到某个模块时顺手把 README 改成前者，让它真正进入校验。

@@ -3,16 +3,17 @@ package org.asura.auto.configuration.app;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.asura.auto.configuration.other.OtherGreeter;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.ApplicationContext;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 /**
  * 真起应用走 HTTP：自动配置在"完整应用"里是否生效。
@@ -22,11 +23,24 @@ import org.springframework.http.ResponseEntity;
  * 请求能拿到问候语，就说明装配确实来自 {@code AutoConfiguration.imports}。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@AutoConfigureTestRestTemplate
 class OtherEndpointIT {
 
-    @Autowired
-    private TestRestTemplate restTemplate;
+    @LocalServerPort
+    private int port;
+
+    private RestTestClient client;
+
+    @BeforeEach
+    void setUp() {
+        client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+    }
+
+    /** 三样都要：状态码、Content-Type、body。用 expectStatus 点名，body 交给 AssertJ 比原文。 */
+    private EntityExchangeResult<String> get(String uri, int expectedStatus) {
+        return client.get().uri(uri).exchange()
+                .expectStatus().isEqualTo(expectedStatus)
+                .expectBody(String.class).returnResult();
+    }
 
     @Autowired
     private ApplicationContext context;
@@ -41,29 +55,23 @@ class OtherEndpointIT {
     @Test
     @DisplayName("/other/greet 用 application.properties 里的前缀 Hi")
     void greetUsesConfiguredPrefix() {
-        ResponseEntity<String> response = restTemplate.getForEntity("/other/greet?name=asura", String.class);
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).isEqualTo("Hi, asura");
+        EntityExchangeResult<String> response = get("/other/greet?name=asura", HttpStatus.OK.value());
+        assertThat(response.getResponseBody()).isEqualTo("Hi, asura");
     }
 
     @Test
     @DisplayName("/other/greet 不传 name 时是 world")
     void greetDefaultsToWorld() {
-        ResponseEntity<String> response = restTemplate.getForEntity("/other/greet", String.class);
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).isEqualTo("Hi, world");
+        EntityExchangeResult<String> response = get("/other/greet", HttpStatus.OK.value());
+        assertThat(response.getResponseBody()).isEqualTo("Hi, world");
     }
 
     @Test
     @DisplayName("/other/properties 返回 JSON，字段名是契约而不是 record 的 toString")
     void propertiesAreBound() {
-        ResponseEntity<String> response = restTemplate.getForEntity("/other/properties", String.class);
-
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getHeaders().getContentType()).isNotNull();
-        assertThat(response.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON)).isTrue();
-        assertThat(response.getBody()).isEqualTo("{\"greeting\":\"Hi\"}");
+        EntityExchangeResult<String> response = get("/other/properties", HttpStatus.OK.value());
+        assertThat(response.getResponseHeaders().getContentType()).isNotNull();
+        assertThat(response.getResponseHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON)).isTrue();
+        assertThat(response.getResponseBody()).isEqualTo("{\"greeting\":\"Hi\"}");
     }
 }

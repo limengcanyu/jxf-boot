@@ -6515,8 +6515,19 @@ basic 3+3+15=21 条全绿，测试容器清零。
 406/405/413/畸形 multipart 这类低层语义必须留着裸客户端。另有两个是测客户端包装器本身的单测
 （`asura-http-client/RestTemplateTest`、`asura-logstash/LogstashControllerTest`），按各自被测对象决定，不跟着 IT 迁。
 
-剩余 33 个测试类按模块分批走，下一批从 `asura-monitor`（3 个 IT）与 `asura-code-executor`（2 个）开始——
-这两个都是"错误码/开关"型用例，正好复用上面两条写法。
+**后续三批（同属 4.6.226）**：`asura-monitor` 3 个 IT / 13 条（`status(uri)`/`body(uri)` 两个 helper，
+这一组验的是端点暴露与否，只取状态码）；`asura-code-executor` 2 个 IT / 16 条（表单 + multipart 上传 + 一个
+`raw(method, path, contentType, body, accept)` 的错误信封 helper）；`asura-auto-configuration` 2 个 IT / 7 条
+（503 开关态 + 自动配置生效态）。至此 13 个类 / 65 条 IT 迁移完毕、逐批实跑全绿。
+
+**这一批新踩到的三件事，已补进 `TESTING.md` 差异清单**：表单与 multipart 用 `contentType(...).body(MultiValueMap)`
+可直接过（默认转换器里有 form 转换器，文件用重写 `getFilename()` 的 `ByteArrayResource`）；
+"统一判信封形状"的 helper 要把 `ResponseEntity` 换成 `EntityExchangeResult<T>`；链式类型会断——
+`method(HttpMethod)` 给 `RequestBodySpec`，而 `body(Object)` 返回 `RequestHeadersSpec<?>`，helper 里必须把中间态
+显式声明成 `RequestBodySpec`，最后一步接 `RequestHeadersSpec<?>`。
+
+剩余 20 个测试类按模块分批走，下一批从 `asura-admin`（2 个 IT，客户端注册与安全各一）与
+`asura-basic` 遗留之外的 `asura-configuration-processor`/`asura-deploy`（各 1 个）开始。
 
 ### 4.6.225 依赖升到最新稳定版：26 项升、2 项按住、一堆"假更新"不碰（4.6.225）
 
