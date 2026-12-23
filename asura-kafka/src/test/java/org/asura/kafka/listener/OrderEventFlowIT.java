@@ -20,7 +20,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.kafka.support.serializer.ErrorHandlingDeserializer;
+import org.springframework.kafka.support.serializer.JacksonJsonSerializer;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.test.EmbeddedKafkaBroker;
 import org.springframework.kafka.test.context.EmbeddedKafka;
@@ -51,6 +54,10 @@ class OrderEventFlowIT {
 
     @Autowired
     private EmbeddedKafkaBroker embeddedKafka;
+
+    @Autowired
+    private KafkaProperties kafkaProperties;
+
 
     /**
      * 绕过应用的 {@code JsonSerializer} 直接发原始字节。
@@ -110,6 +117,24 @@ class OrderEventFlowIT {
         // 失败原因来自被抛出的业务异常，说明是"消费失败后转投"，不是普通消息
         assertThat(dead.reason()).contains("订单数量非法");
         assertThat(tracker.processed()).noneMatch(event -> "order-bad".equals(event.orderId()));
+    }
+
+    @Test
+    @DisplayName("Kafka 这条链路跑在 Jackson 3 上，不是 Jackson 2")
+    void kafkaJsonStackIsJackson3() {
+        // 这个只能用"断言跑的是哪个实现"来验：换回 Jackson 2 的 JsonSerializer/JsonDeserializer，
+        // 所有功能用例照样全绿（报文形状一样、Offset 一样），但进程里就又有了两套 JSON 默认值。
+        assertThat(kafkaProperties.getProducer().getValueSerializer()).isEqualTo(JacksonJsonSerializer.class);
+        assertThat(kafkaProperties.getConsumer().getProperties())
+                .containsEntry("spring.deserializer.value.delegate.class",
+                        "org.springframework.kafka.support.serializer.JacksonJsonDeserializer");
+
+        // 消费端同理：外层是兜异常的 ErrorHandlingDeserializer，真正干活的 delegate 必须是 Jackson 3 的那支
+        assertThat(kafkaProperties.getConsumer().getValueDeserializer())
+                .isEqualTo(ErrorHandlingDeserializer.class);
+        assertThat(kafkaProperties.getConsumer().getProperties())
+                .containsEntry("spring.deserializer.value.delegate.class",
+                        "org.springframework.kafka.support.serializer.JacksonJsonDeserializer");
     }
 
     @Test

@@ -6486,6 +6486,52 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.189 asura-kafka：早就有了 Jackson 3 版的 Kafka 序列化器，是我一直以为"只能等"
+
+`ARCHITECTURE.md` 里原来写着"spring-kafka 的 `JsonSerializer`/`JsonDeserializer` 签名就是 Jackson 2 的
+`ObjectMapper`，**没有 Jackson 3 版本可选**，只能等上游"。这句是错的，而且错了不止一轮——它在文档里躺了好几个批次。
+
+反编译 `spring-kafka-4.2.0.jar` 的 `support/serializer/` 目录：
+
+| 类 | 内部 mapper |
+| :--- | :--- |
+| `JsonSerializer` / `JsonDeserializer` / `JsonSerde` | `com.fasterxml.jackson.databind.ObjectMapper`（Jackson 2） |
+| `JacksonJsonSerializer` / `JacksonJsonDeserializer` / `JacksonJsonSerde` | `tools.jackson.databind.json.JsonMapper`（Jackson 3） |
+
+Jackson 3 那组的配置键完全一样（`spring.json.value.default.type`、`spring.json.trusted.packages`、
+`spring.json.add.type.headers`），也就是说换类名即可，一条配置都不用改语义。
+
+**改了什么**
+
+| 文件 | 改动 |
+| :--- | :--- |
+| `asura-kafka/src/main/resources/application.yml` | producer `value-serializer` → `JacksonJsonSerializer`；consumer delegate → `JacksonJsonDeserializer` |
+| `asura-kafka/pom.xml` | 删掉 `com.fasterxml.jackson.core:jackson-databind` 的显式声明（它存在只是因为老序列化器要它） |
+| `.../streams/OrderStatsTopology.java` | `JsonSerde` → `JacksonJsonSerde`（这个类直接暴露 `ObjectMapper` 类型，不换就连编译都过不去） |
+| `.../web/ApiExceptionHandlerTest.java` | standalone MockMvc 里的 `MappingJackson2HttpMessageConverter` + Jackson 2 `ObjectMapper` → `JacksonJsonHttpMessageConverter` + `JsonMapper.builder().enable(FAIL_ON_UNKNOWN_PROPERTIES)`；三处一起换，否则测试跑的还是另一代 |
+| `.../listener/OrderEventFlowIT.java` | 4 → 5 条，新增 `kafkaJsonStackIsJackson3` |
+| `asura-kafka/README.md` | 坑点里讲清"两代序列化器"与为什么必须换 |
+
+**为什么删了 pom 里那条依赖，`dependency:tree` 里还有 Jackson 2**
+
+`spring-web` 的 `MappingJackson2HttpMessageConverter` 在 Spring Framework 7.1 里**仍然是 Jackson 2** 实现
+（Jackson 3 对应的是 `JacksonJsonHttpMessageConverter`，Boot 4 的 `HttpMessageConverters` 默认用它）。
+所以运行时 `com.fasterxml.jackson.core:jackson-databind` 会作为 runtime 依赖继续存在。
+这轮能做到的是：**`asura-kafka` 自己的代码与配置不再声明、不再使用 Jackson 2**，
+`dependency:analyze` 里也确认没有"声明了没用"的 Jackson 坐标。
+
+**验证**
+
+- 单元 73 条全绿，指令 97.5% / 分支 100%（与 4.6.188 持平，本轮没有新增分支代码）。
+- `OrderEventFlowIT` 5 条 + `ApiErrorSemanticsIT` 10 条全绿；死信链路、payload 原文、分区不卡死三条都还在。
+- 新断言证明"换的那个真的在跑"：`kafkaProperties.getProducer().getValueSerializer()` 等于
+  `JacksonJsonSerializer.class`、consumer delegate 是 `JacksonJsonDeserializer` 的全类名。
+  试过用 `DefaultKafkaProducerFactory#getValueSerializer()` 拿运行时对象，它在 `KafkaTemplate` 上是 null
+  （序列化器由 supplier 延迟初始化），所以最终落在配置层断言 + 全链路 IT 上。
+
+**教训**：文档里"上游没有 X，只能等"这种判决，必须带着 `javap`/`unzip -l` 的证据，
+否则它会把后面每一轮都挡在门外——这次是两个批次之后才偶然打开 jar 看见的。
+
 ### 4.6.188 asura-kafka：一条读不懂的消息能卡死整个分区，而死信里只剩一串 base64
 
 这一轮不是"找茬"，是本机实测出来的。往 `asura.order.events` 发一条 `{"orderId":`（截断的 JSON），

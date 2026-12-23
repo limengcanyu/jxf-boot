@@ -5,7 +5,9 @@ spring:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:127.0.0.1:9092}
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
-      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      # Jackson 3 版（spring-kafka 4.x 的 JacksonJson* 系列用的是 tools.jackson 的 JsonMapper）。
+      # 老的 JsonSerializer 是 Jackson 2 的 ObjectMapper，会让本模块成为全仓唯一还在跑第二套 JSON 栈的地方。
+      value-serializer: org.springframework.kafka.support.serializer.JacksonJsonSerializer
       # 可靠性三件套：全副本确认 + 幂等生产者（重试不会写出重复消息）+ 由幂等保证重试次数
       acks: all
       properties:
@@ -27,7 +29,7 @@ spring:
       value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
       properties:
         # 真正的活由 delegate 干；ErrorHandlingDeserializer 只负责兜住它的异常
-        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JacksonJsonDeserializer
         # 生产者没写类型头，消费端必须显式指定目标类型；信任名单也不能少
         spring.json.value.default.type: org.asura.kafka.domain.OrderEvent
         spring.json.trusted.packages: org.asura.kafka.domain
@@ -45,8 +47,8 @@ spring:
     deserialization:
       # 拼错字段名默认被静默忽略：{"itemNam":"键盘"} 会 202 落一条 itemName=null 的事件，
       # 消费端再抛 NPE 进死信，问题离现场已经很远了。打开后 Jackson 抛 UnrecognizedPropertyException，
-      # ApiExceptionHandler 把它翻成 400 并点名是哪个字段。只影响 HTTP 层的 ObjectMapper，
-      # Kafka 的 JsonDeserializer 有自己的 mapper，不受这条影响。
+      # ApiExceptionHandler 把它翻成 400 并点名是哪个字段。这条只作用于 HTTP 层的 ObjectMapper；
+      # Kafka 的 JacksonJsonDeserializer 有自己的 mapper，默认不报未知字段。
       fail-on-unknown-properties: true
 
 server:

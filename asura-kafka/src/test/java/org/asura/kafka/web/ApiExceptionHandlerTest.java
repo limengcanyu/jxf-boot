@@ -25,7 +25,7 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.http.converter.StringHttpMessageConverter;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.mock.http.client.MockClientHttpResponse;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.web.servlet.MockMvc;
@@ -386,7 +386,7 @@ class ApiExceptionHandlerTest {
                 .setControllerAdvice(new ApiExceptionHandler())
                 .setMessageConverters(
                         new StringHttpMessageConverter(StandardCharsets.UTF_8),
-                        new MappingJackson2HttpMessageConverter())
+                        new JacksonJsonHttpMessageConverter())
                 .build();
 
         mockMvc.perform(post("/api/order-events")
@@ -406,12 +406,13 @@ class ApiExceptionHandlerTest {
                 .setMessageConverters(
                         new StringHttpMessageConverter(StandardCharsets.UTF_8),
                         // standalone 里没有 Boot 的 spring.jackson.deserialization 配置，必须显式打开才能复现
-                        // 线上行为；这个转换器是 Jackson 2 的那支，抛出来的也正好是 2.x 的
-                        // UnrecognizedPropertyException——handler 按类名找字段名，两条链都能接住
-                        new MappingJackson2HttpMessageConverter(
-                                new com.fasterxml.jackson.databind.ObjectMapper().enable(
-                                        com.fasterxml.jackson.databind.DeserializationFeature
-                                                .FAIL_ON_UNKNOWN_PROPERTIES)))
+                        // 线上行为；用 Jackson 3 的转换器，抛的正是线上那种
+                        // tools.jackson.databind.exc.UnrecognizedPropertyException
+                        new JacksonJsonHttpMessageConverter(
+                                tools.jackson.databind.json.JsonMapper.builder()
+                                        .enable(tools.jackson.databind.DeserializationFeature
+                                                .FAIL_ON_UNKNOWN_PROPERTIES)
+                                        .build()))
                 .build();
 
         mockMvc.perform(post("/api/order-events")
@@ -499,7 +500,7 @@ class ApiExceptionHandlerTest {
                 .setControllerAdvice(new ApiExceptionHandler())
                 .setMessageConverters(
                         new StringHttpMessageConverter(StandardCharsets.UTF_8),
-                        new MappingJackson2HttpMessageConverter())
+                        new JacksonJsonHttpMessageConverter())
                 .build();
 
         mockMvc.perform(post("/api/order-events").contentType("application/json").content(""))

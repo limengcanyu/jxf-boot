@@ -74,6 +74,13 @@ mvn -pl asura-kafka -am spring-boot:run
 
 ## 4. 容易踩的坑
 
+**Spring Kafka 的 JSON 有两代，`JsonSerializer` 是 Jackson 2 那一代。** 4.x 同时提供了
+`JacksonJsonSerializer` / `JacksonJsonDeserializer` / `JacksonJsonSerde`（内部 `tools.jackson` 的 `JsonMapper`），
+`spring.json.*` 的配置键完全一样。本模块用的是 Jackson 3 那几个——用老的 `JsonSerializer` 会在同一个进程里
+再造一套 JSON 默认值（`FAIL_ON_UNKNOWN_PROPERTIES`、`java.time` 格式都跟 HTTP 层不一致），
+而且必须为它显式依赖 `com.fasterxml.jackson.core:jackson-databind`。换掉之后 pom 里那条 Jackson 2 依赖已删除。
+这类改动功能测试测不出来（报文形状、offset 全都一样），`OrderEventFlowIT.kafkaJsonStackIsJackson3` 专门断言"跑的是哪个类"。
+
 **Boot 4 里 Kafka 自动配置被拆成了独立模块。** 只引 `spring-kafka` 不会带来
 `KafkaTemplate`、`@KafkaListener` 的处理基础设施，`spring.kafka.*` 全部不生效，而且启动不报错——
 症状是"监听器根本不工作"。必须显式加 `org.springframework.boot:spring-boot-kafka`。
@@ -170,7 +177,7 @@ mvn -pl asura-kafka -am test                    # 单元测试，不需要 Docke
 mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broker
 ```
 
-73 条单元测试 + 14 条集成测试，单测 **指令 97.5%、分支 100%**（未覆盖的 27 条指令是两处日志 lambda 的消息体）：
+73 条单元测试 + 15 条集成测试，单测 **指令 97.5%、分支 100%**（未覆盖的 27 条指令是两处日志 lambda 的消息体）：
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
@@ -190,7 +197,7 @@ mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broke
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `listener/OrderEventFlowIT` | 4 | 正常事件被消费；非法事件重试后进死信且不算处理成功；读不懂的报文也进死信且 payload 是**原文**（不是 base64）；坏报文之后同一分区的好消息照样被消费（分区没被卡死） |
+| `listener/OrderEventFlowIT` | 5 | 正常事件被消费；非法事件重试后进死信且不算处理成功；读不懂的报文也进死信且 payload 是**原文**（不是 base64）；坏报文之后同一分区的好消息照样被消费（分区没被卡死）；JSON 编解码跑在 Jackson 3 的 `JacksonJson*` 上（不是 Jackson 2 的 `Json*`） |
 | `web/ApiErrorSemanticsIT` | 10 | 真端口（`RANDOM_PORT`）上的错误语义：缺字段 400、类型不匹配 400、空 body 400、未知路径 404（含 `Accept: text/html`）、错误方法 405（含 `Accept: application/xml`）、415 且 **body 里不能有堆栈**、406 **body 非空**、**拼错字段名 400 且 `field` 平铺在顶层**、正常下单 202 且被消费；每条都断言 problem+json + 中文标题 + `type` + `instance` |
 
 配置类这几条是"配错也不报错、只是消息静默丢失"的地方，所以不写成"拿到非 null 的 Bean"：

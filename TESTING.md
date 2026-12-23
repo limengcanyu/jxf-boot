@@ -224,6 +224,11 @@
   配套三件事一起做：consumer 换 `ErrorHandlingDeserializer` + `spring.deserializer.value.delegate.class`；
   `addNotRetryableExceptions(DeserializationException.class)`；死信消费者换 `StringDeserializer`
   （继续用 `JsonDeserializer` 会再炸一次、被转投成 `<dlt>-dlt`，一层层加后缀）。
+- **"上游没有新版本，只能等"这句话要先反编译再信**。文档里长期写着"spring-kafka 只有 Jackson 2 版序列化器"，
+  实际 `spring-kafka-4.2.0.jar` 的 `support/serializer/` 里同时有 `JsonSerializer`（Jackson 2）和
+  `JacksonJsonSerializer`（Jackson 3，内部 `tools.jackson` 的 `JsonMapper`），配置键一模一样。
+  判据永远是 `unzip -l` + `javap -p` 看类型签名，不是记忆、不是文档、也不是"上次谁说的"。
+  换实现这类改动同样只有断言类型才测得出来（4.6.189）。
   两个测试侧的坑：①`kafkaTemplate.send(topic, key, "{\"orderId\":")` 造不出"坏 JSON"——
   `JsonSerializer` 会把这串字符再包一层引号，落到 topic 上是合法 JSON 字符串，要发原始字节就得另开
   `KafkaProducer` + `ByteArraySerializer`；②死信里 `byte[]` 被 `JsonSerializer` 编成 base64

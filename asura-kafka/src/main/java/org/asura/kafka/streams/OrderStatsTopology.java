@@ -11,7 +11,7 @@ import org.apache.kafka.streams.kstream.Produced;
 import org.apache.kafka.streams.state.KeyValueStore;
 import org.asura.kafka.config.KafkaTopic;
 import org.asura.kafka.domain.OrderEvent;
-import org.springframework.kafka.support.serializer.JsonSerde;
+import org.springframework.kafka.support.serializer.JacksonJsonSerde;
 
 /**
  * 流处理拓扑：按商品名统计累计下单件数，结果落到 {@code asura.order.stats}。
@@ -25,7 +25,7 @@ import org.springframework.kafka.support.serializer.JsonSerde;
 public final class OrderStatsTopology {
 
     /** 输入/分组用的 JSON Serde。显式给类型，避免依赖消息头里的类型信息。 */
-    public static final JsonSerde<OrderEvent> ORDER_EVENT_SERDE = new JsonSerde<>(OrderEvent.class);
+    public static final JacksonJsonSerde<OrderEvent> ORDER_EVENT_SERDE = new JacksonJsonSerde<>(OrderEvent.class);
 
     /** 状态存储名，排查时能按这个名字在日志里找到 RocksDB 目录。 */
     public static final String COUNT_STORE = "order-item-counts";

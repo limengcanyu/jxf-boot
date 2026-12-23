@@ -17,7 +17,7 @@ import org.asura.kafka.config.KafkaTopic;
 import org.asura.kafka.domain.OrderEvent;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.kafka.support.serializer.JsonSerializer;
+import org.springframework.kafka.support.serializer.JacksonJsonSerializer;
 
 /**
  * 拓扑测试：用 TopologyTestDriver 在内存里跑，不需要 broker，毫秒级。
@@ -37,7 +37,7 @@ class OrderStatsTopologyTest {
 
         try (TopologyTestDriver driver = new TopologyTestDriver(builder.build(), props)) {
             TestInputTopic<String, OrderEvent> input = driver.createInputTopic(
-                    KafkaTopic.ORDER_EVENTS, new StringSerializer(), new JsonSerializer<>());
+                    KafkaTopic.ORDER_EVENTS, new StringSerializer(), new JacksonJsonSerializer<>());
             TestOutputTopic<String, Long> output = driver.createOutputTopic(
                     KafkaTopic.ORDER_STATS, new StringDeserializer(), new LongDeserializer());
 
@@ -65,7 +65,7 @@ class OrderStatsTopologyTest {
 
         try (TopologyTestDriver driver = new TopologyTestDriver(builder.build(), props)) {
             TestInputTopic<String, OrderEvent> input = driver.createInputTopic(
-                    KafkaTopic.ORDER_EVENTS, new StringSerializer(), new JsonSerializer<>());
+                    KafkaTopic.ORDER_EVENTS, new StringSerializer(), new JacksonJsonSerializer<>());
             TestOutputTopic<String, Long> output = driver.createOutputTopic(
                     KafkaTopic.ORDER_STATS, new StringDeserializer(), new LongDeserializer());
 
