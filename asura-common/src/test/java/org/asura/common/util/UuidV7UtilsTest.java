@@ -89,6 +89,19 @@ class UuidV7UtilsTest {
     }
 
     @Test
+    @DisplayName("UUID.fromString 很宽松：短横线随便放都能解析，校验器不能跟着宽容")
+    void isValidV7StringRejectsLenientForms() {
+        // JDK 的 UUID.fromString 接受 "1-1-1-1-1" 这种横线乱放的写法：
+        // "0-0-7000-8000-0" 解析出来是 00000000-0000-7000-8000-000000000000，版本位恰好是 7。
+        // 只靠 fromString + 版本位判断，这个 17 字符的串会被判成"合法的 v7 UUID"——
+        // 存进 varchar(36) 的是它，发给别的服务是另一个值，按它查库永远查不到。
+        assertFalse(UuidV7Utils.isValidV7String("0-0-7000-8000-0"), "横线错位、长度不足的不是 UUID 串");
+        assertFalse(UuidV7Utils.isValidV7String("0000000-0000-7000-8000-00000000000"), "少一位也不行");
+        // 大小写仍然都收：UUID 本身不区分大小写，只要求是规范形式（36 字符、8-4-4-4-12）
+        assertTrue(UuidV7Utils.isValidV7String("018E9A6B-1C3D-7E8F-90AB-CDEF01234567"));
+    }
+
+    @Test
     @DisplayName("非 v7 的 UUID 解析时间戳必须报错，而不是返回一个假时间")
     void parseTimestampRejectsNonV7() {
         // v4 的随机 UUID：前 48 位是随机数，右移出来约合公元 8885 年

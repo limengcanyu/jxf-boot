@@ -54,7 +54,11 @@ public class DynamicFieldObjectRespVO {
     /**
      * 拼表头：前三列固定，之后按传入顺序追加动态列。
      *
-     * @param dynamicFieldList 动态列名，可为 {@code null}
+     * <p>列名是 {@code null} 的给一个空表头而不是 {@code List.of(null)}——后者直接 NPE，
+     * 整张表都导不出来；{@link #getData} 对同一个 {@code null} 列名是照常落空值的，
+     * 两个方法对同一种输入不能一个有反应一个崩。</p>
+     *
+     * @param dynamicFieldList 动态列名，可为 {@code null}；元素可为 {@code null}
      * @return 表头，每个元素是一列
      */
     public static List<List<String>> getHead(List<String> dynamicFieldList) {
@@ -63,7 +67,7 @@ public class DynamicFieldObjectRespVO {
         head.add(List.of("阶段"));
         head.add(List.of("标识"));
         if (dynamicFieldList != null) {
-            dynamicFieldList.forEach(column -> head.add(List.of(column)));
+            dynamicFieldList.forEach(column -> head.add(List.of(column == null ? "" : column)));
         }
         return head;
     }

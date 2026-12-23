@@ -36,11 +36,11 @@ curl -o /tmp/export.xlsx "http://localhost:8150/export/export-excel"
 | 类型 | 方法 | 说明 |
 | --- | --- | --- |
 | `DynamicFieldObjectRespVO` | `getDynamicFieldList(List<VO>)` | 取所有行的零件号并集，去重 + 字典序；返回可修改列表 |
-| `DynamicFieldObjectRespVO` | `getHead(List<String>)` | 拼表头：`项目` / `阶段` / `标识` + 动态列 |
+| `DynamicFieldObjectRespVO` | `getHead(List<String>)` | 拼表头：`项目` / `阶段` / `标识` + 动态列；列名为 `null` 时给空表头 |
 | `DynamicFieldObjectRespVO` | `getData(List<String>, List<VO>)` | 按列顺序拼数据行，缺的列填空串 |
 | `HttpUtils` | `encodeUtf8(String)` | UTF-8 百分号编码，空格编码成 `%20` |
 
-三个方法都接受 `null`，输入为空时返回空集合；`encodeUtf8(null)` 抛带 `value` 信息的 `NullPointerException`。
+三个方法都接受 `null`（包括列表里的 `null` 行、`null` 列名），输入为空时返回空集合；`encodeUtf8(null)` 抛带 `value` 信息的 `NullPointerException`。
 
 ## 4. 类与约定
 
@@ -106,6 +106,18 @@ org.asura.common
 现在包装成 `时间超出 ULID 可表示范围（1970-01-01 00:00 UTC 至 10889-08-02）: 1800-01-01T00:00 @ UTC`，
 原始异常用 `cause` 保留。
 
+**UUID 字符串校验必须是"规范形式"，不能只比版本位。** `UUID.fromString` 比名字看起来宽松得多：它接受
+`"1-1-1-1-1"` 这种横线乱放、每组位数不足的写法，`"0-0-7000-8000-0"` 会被解析成
+`00000000-0000-7000-8000-000000000000`——版本位恰好是 7。只比版本位，这个 **17 个字符**的串就被判成
+"合法的 v7 UUID"：存进 `varchar(36)` 的是它、发给别的服务是另一个值、按它查库永远查不到。
+现在解析后要求 `uuid.toString()` 与入参（忽略大小写）往返一致，也就是 36 字符、`8-4-4-4-12` 的规范布局；
+大写仍然照收。
+
+**表头对 `null` 列名的口径和 `getData` 对齐了。** `getHead` 里是 `List.of(column)`，列名传 `null` 时
+`List.of` 直接抛 NPE——整张表导不出来；而 `getData` 对同一个 `null` 列名只是查不到值、落空串。
+两个方法对同一种输入一个崩一个照常，正是本模块 README 第 8 节第 1 条警告过的"按类对齐 `null` 口径"。
+现在 `null` 列名给一个空表头，导出继续。
+
 **删掉了 `User`。** `org.asura.common.entity.User`（`name` + `age`）全仓零引用，也没有 `serialVersionUID`。没有消费者的小实体留着只会让人以为它是某种约定。
 
 ## 6. 配置项
@@ -118,13 +130,13 @@ org.asura.common
 mvn -pl asura-common -am test
 ```
 
-45 条纯单元用例，不带 Spring 上下文，0.4 秒跑完，行覆盖 91/91 = 100%，分支 38/38 = 100%，方法 24/24，类 4/4：
+47 条单元用例，不带 Spring 上下文，0.4 秒跑完，行覆盖 91/91 = 100%，分支 44/44 = 100%，方法 24/24：
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `DynamicFieldObjectRespVOTest` | 15 | 取列去重排序、明细为空的行走跳过、两种输入返回同类型列表、表头拼接、缺列填空、`null` 入参、空列表、列表里的 `null` 行跳过、重复零件号先到先得、零件号为 `null` 的明细不挤占列位、数量为 `null` 填空串 |
+| `DynamicFieldObjectRespVOTest` | 16 | 取列去重排序、明细为空的行走跳过、两种输入返回同类型列表、表头拼接、缺列填空、`null` 入参、空列表、列表里的 `null` 行跳过、重复零件号先到先得、零件号为 `null` 的明细不挤占列位、数量为 `null` 填空串 |
 | `UlidGeneratorTest` | 17 | 26 位长度、时区换算、同一时刻不同时区等价、UTC 反解、小写与混合大小写合法、`i/l/o/u` 大小写都拒绝、溢出（首位 > 7）、非法字母表、`null`、**解析入口拒绝字母表合法但值非法的串**、解析 `null` 的报错信息、解析拒绝溢出首位、越界时间的边界提示、三个入参的 `null`、加校验后合法往返不变 |
-| `UuidV7UtilsTest` | 9 | 版本位、时间戳落在生成窗内、字符串往返、时间戳不倒退、**2000 次连续生成严格递增且不重复**、非 v7 字符串被拒、`isValidV7String(null)` 返回 `false`、`parseTimestamp` 对 v4/v1 抛异常、`isVersion7(null)` 的报错信息 |
+| `UuidV7UtilsTest` | 10 | 版本位、时间戳落在生成窗内、字符串往返、时间戳不倒退、**2000 次连续生成严格递增且不重复**、非 v7 字符串被拒、`isValidV7String(null)` 返回 `false`、**`0-0-7000-8000-0` 这种横线乱放的串被拒（大小写仍收）**、`parseTimestamp` 对 v4/v1 抛异常、`isVersion7(null)` 的报错信息 |
 | `HttpUtilsTest` | 4 | 中文编码、空格编码成 `%20`、保留字符编码、`null` 的异常信息 |
 
 几组是**回归测试**，修之前它们是红的：
@@ -146,4 +158,7 @@ mvn -pl asura-common -am test
    断言"校验说非法"和"解析抛异常"一致；只测 `isValid` 永远发现不了。
 5. **第三方异常消息是给别人看的，不是给排查的人看的。** `Invalid time value` 丢掉了越界值、时区和边界，
    调用方只能靠二分法试。包装时三样都要带上：边界、实际值、原始 cause。
-4. **公共模块里放演示数据。** 一旦业务字段（`biw` = 白车身零件号）进了 `common`，这个模块就再也没法被别的项目复用了。演示数据只属于演示模块。
+6. **公共模块里放演示数据。** 一旦业务字段（`biw` = 白车身零件号）进了 `common`，这个模块就再也没法被别的项目复用了。演示数据只属于演示模块。
+
+7. **`UUID.fromString` 不是格式校验器。** 它按 `-` 切五段、每段最多 16 位十六进制，段长不足照样解析成功（`"1-1-1-1-1"` 也行），所以"能解析 + 版本位是 7"离"这是一个 v7 UUID 串"还差一次规范化往返。这类缺陷的可怕之处是它**通过了**所有看起来合理的断言：版本位对、能存库、能 toString。验证方法只能是拿一个明显不是 UUID 的串去问校验器。
+8. **`List.of(x)` 是隐藏的 `null` 检查。** 它比 `Arrays.asList` / `Collections.singletonList` 严格得多，元素为 `null` 直接 NPE——在拼表头、拼一行数据这种"元素来自数据库、可能为 null"的地方，这个 NPE 会在最不该出错的时候出现（导出 1000 行数据，第 837 行有个 null 列名）。

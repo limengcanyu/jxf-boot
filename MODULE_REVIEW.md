@@ -6486,6 +6486,39 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.221 asura-common：`isValidV7String("0-0-7000-8000-0")` 返回 true——17 个字符的串被当成合法 UUID
+
+**缺陷一（校验器比它校验的格式宽松）。** `UUID.fromString` 不是格式校验器：它按 `-` 切五段、每段最多 16 位
+十六进制，段长不足照样解析成功。于是
+
+```java
+UUID.fromString("0-0-7000-8000-0")   // -> 00000000-0000-7000-8000-000000000000
+                                     //    版本位 (msb >>> 12) & 0xF == 7
+isValidV7String("0-0-7000-8000-0")   // 修复前：true
+```
+
+一个 **17 个字符**、既不是 36 位也没按 `8-4-4-4-12` 分段、更不是任何系统写出来的值，被判定为"合法的 v7 UUID"。
+拿它做入参校验的接口会放行，然后 `parseTimestamp` 给出 `0`（1970-01-01）；存进 `varchar(36)` 的是它，
+发给别的服务是另一个值，按它查库永远查不到。这与本模块已经修过的"校验器说非法、解析器照样给 3120 年"
+是同一类漏洞的镜像：**校验器说合法，值却不是那个值**。
+
+**修法。** 解析后要求 `uuid.toString()` 与入参（忽略大小写）往返一致——即必须是 36 字符、`8-4-4-4-12`
+的规范布局。大写仍然照收（UUID 本身不区分大小写）。实测红：`isValidV7StringRejectsLenientForms:98
+横线错位、长度不足的不是 UUID 串 ==> expected: <false> but was: <true>`。
+
+**缺陷二（`getHead` 对 `null` 列名 NPE）。** 类注释写着"三个方法在 `null` / 空输入下都返回空集合，
+不抛 `NullPointerException`"，`getData` 遇到 `null` 列名也确实只是查不到值、落空串；
+`getHead` 用的是 `List.of(column)`，列名 `null` 直接 NPE——导出 1000 行，第 837 行有个 `null` 零件号，
+整张表就导不出来。实测红：`NullPointerException at DynamicFieldObjectRespVOTest.getHeadToleratesNullColumn:181`。
+修法：`null` 列名给空表头（`""`），与"缺列填空串"的口径一致。
+
+**测试。** 45 → 47（`UuidV7UtilsTest` 9 → 10、`DynamicFieldObjectRespVOTest` 15 → 16），
+行 91/91、分支 44/44、方法 24/24 全 100%；15/15 体检 PASS，无容器。
+
+**踩坑。** ①`UUID.fromString` 的宽松度只能靠"明显不是 UUID 的串"试出来，正常随机串、大小写、版本位
+全都通过；②`List.of()` 是隐藏的 `null` 检查，比 `Arrays.asList` 严格，拼表格数据这类"元素来自数据库"的场景
+要用允许 `null` 的容器或显式判空。
+
 ### 4.6.220 asura-logstash：日志管道一断，实例就被重启——把故障放大成雪崩的那一步
 
 **缺陷一（聚合健康被当探针用）。** `LogstashHealthIndicator` 挂的是聚合健康，Logstash 一断就是 503。
