@@ -6486,6 +6486,37 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.197 asura-mybatis-plus：审计的操作人来自请求头却按列宽硬写，超长就整条留痕消失
+
+P1 第六个模块。144 条单测 + 20 条 IT，行 523/523、分支 130/130、方法 207/207 全 100%。
+这个模块的分层（domain / infrastructure.persistence / service / web）和
+`UserRepositoryImpl` 的两处易错点（先读回再更新保住 `@Version`、`updateById` 返 0 就是 409）
+前面几轮已经钉住了，本轮两处：
+
+**缺陷一：`t_audit_log.operator_id` / `operator_name` 是 `VARCHAR(32)`，值来自 `X-Operator-Id` 请求头**
+
+操作人完全由客户端决定，拦截器直接 `setOperatorId(operator.id())`，没有任何长度约束。
+33 个字符的头就让审计 insert 撞 `Data too long for column 'operator_id'`——而按设计
+"审计写不进去只记 error、不让业务失败"，于是 **业务写成功、一条审计痕迹都没有**，
+调用方和用户都以为是正常的。修法：`AuditLogInterceptor` 加 `MAX_OPERATOR_LENGTH = 32`，
+两列都过 `truncate`；`truncate(String)` 泛化为 `truncate(String, int)` 顺便处理 `null`
+（原实现对 `sql_text` 假定非空）。
+
+**缺陷二：`User.requireActive()` 写好了却没人调用，禁用账号照样能加收货地址**
+
+`AddressService.add` 只 `userService.require(userId)` 判了"这个人存在"，没判"这个人是活的"。
+`User` 里 `requireActive()` 有实现、有单测，但全仓没有一处业务调用——正是"领域规则写了没接入用例"
+的典型。停用账号继续新增收货地址，在电商语境里就是停用账号还能下单。修法：`add` 拿到聚合根后
+先 `requireActive()`（409）；`list` 保持只判存在——禁用用户也要能看自己已有的地址。
+
+**踩坑：新加的 IT 用 `quinn` 造数据，把同类里 `pageFiltersByKeywordAndStatus` 弄红。**
+`UserCrudIT` 所有用例共享同一个 MySQL 容器库、执行顺序不定。新用例把 `quinn` 创建后 disable，
+于是那条 `keyword=quinn&status=ACTIVE` 的断言拿到 `total=0`。**同一 IT 类里每个用例必须用自己的用户名**，
+否则"我改我的、你红你的"。改成 `tina` 后 20 条 IT 全绿。
+
+**体检**：`bash scripts/healthcheck.sh asura-mybatis-plus --with-it` →
+PASS 16 / FAIL 0，单测 144 条、IT 20 条，跑完自动清 testcontainers 容器。
+
 ### 4.6.196 asura-multi-datasource-transaction：延迟提交失败只记日志，剩下的事务既不提交也不回滚
 
 P1 第五个模块。89 条单测 + 28 条 IT，行 283/283、分支 90/90、方法 71/71 全 100%。

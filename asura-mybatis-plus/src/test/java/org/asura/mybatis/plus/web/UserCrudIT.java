@@ -190,6 +190,22 @@ class UserCrudIT extends AbstractMySQLIntegrationTest {
     }
 
     @Test
+    void disabledOwnerCannotAddAddress() {
+        HttpApi api = new HttpApi(port);
+        // 用户名不能和 pageFiltersByKeywordAndStatus 撞：同一个库、用例顺序不定，
+        // 这里会把目标用户禁用掉，撞名会让那条 status=ACTIVE 的断言变成 0
+        long id = api.post("/api/users", body("tina", 30, "tina@example.com")).json().get("id").asLong();
+        assertThat(api.post("/api/users/" + id + "/disable", "{}").status()).isEqualTo(200);
+
+        HttpApi.Response denied = api.post("/api/users/" + id + "/addresses", """
+                {"receiver":"张三","phone":"13800138000","detail":"文三路 100 号"}""");
+
+        // 409 而不是 201：读地址不受限（禁用也要能看自己已有的地址），但新增必须拦住
+        assertThat(denied.status()).isEqualTo(409);
+        assertThat(api.get("/api/users/" + id + "/addresses").body()).isEqualTo("[]");
+    }
+
+    @Test
     void tooLongAddressFieldsAre400Not500() {
         HttpApi api = new HttpApi(port);
         long id = api.post("/api/users", body("peggy", 31, "peggy@example.com")).json().get("id").asLong();

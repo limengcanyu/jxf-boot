@@ -41,6 +41,14 @@ public class AuditLogInterceptor implements Interceptor {
     /** 审计列宽：{@code t_audit_log.sql_text} 是 1000 字符。 */
     private static final int MAX_SQL_TEXT = 1000;
 
+    /**
+     * {@code t_audit_log.operator_id} / {@code operator_name} 都是 32 字符，而操作人来自
+     * {@code X-Operator-Id} 请求头——完全由客户端决定。不截断的话，一个 33 字符的头就会让
+     * 审计 insert 撞 {@code Data too long}，异常被吞掉，这次写操作**一点痕迹都不留**，
+     * 而调用方以为成功了。留痕宁可残缺也不能整条丢。
+     */
+    private static final int MAX_OPERATOR_LENGTH = 32;
+
     private static final Logger log = LoggerFactory.getLogger(AuditLogInterceptor.class);
 
     private static final ThreadLocal<Boolean> RECORDING = new ThreadLocal<>();
@@ -80,13 +88,13 @@ public class AuditLogInterceptor implements Interceptor {
         try {
             AuditLogEntity entity = new AuditLogEntity();
             Operator operator = OperatorContext.current();
-            entity.setOperatorId(operator == null ? null : operator.id());
-            entity.setOperatorName(operator == null ? null : operator.name());
+            entity.setOperatorId(operator == null ? null : truncate(operator.id(), MAX_OPERATOR_LENGTH));
+            entity.setOperatorName(operator == null ? null : truncate(operator.name(), MAX_OPERATOR_LENGTH));
             entity.setTableName("t_user");
             entity.setCommandType(statement.getSqlCommandType().name());
             // 必须传真实参数再取 BoundSql：动态 SQL 的 <if>/<foreach> 段只有拿到参数才拼得出来，
             // 传 null 会得到一条缺列、缺条件、跑不通的半截 SQL
-            entity.setSqlText(truncate(statement.getBoundSql(parameter).getSql()));
+            entity.setSqlText(truncate(statement.getBoundSql(parameter).getSql(), MAX_SQL_TEXT));
             entity.setOccurredAt(LocalDateTime.now());
             auditLogMapper.getObject().insert(entity);
         } catch (Exception e) {
@@ -96,13 +104,16 @@ public class AuditLogInterceptor implements Interceptor {
         }
     }
 
-    private static String truncate(String sql) {
-        String normalized = sql.replaceAll("\\s+", " ").trim();
+    static String truncate(String value, int max) {
+        if (value == null) {
+            return null;
+        }
+        String normalized = value.replaceAll("\\s+", " ").trim();
         int length = normalized.length();
-        if (length <= MAX_SQL_TEXT) {
+        if (length <= max) {
             return normalized;
         }
-        int end = MAX_SQL_TEXT;
+        int end = max;
         // 按 char 硬切可能把 emoji 之类的代理对切成半个，落 utf8mb4 列会报 "Incorrect string value"
         if (Character.isHighSurrogate(normalized.charAt(end - 1))) {
             end--;

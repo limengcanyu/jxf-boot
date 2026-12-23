@@ -1,6 +1,6 @@
 # 模块体检总表
 
-生成时间：2026-12-23 14:04　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-23 14:09　|　生成命令：`./scripts/healthcheck-report.sh`
 
 本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，全仓一次跑完约 50 秒（纯文本扫描，不起容器）。
 
@@ -77,7 +77,7 @@ PASS 13 / FAIL 0
 | 41 | `asura-monitor` | P3 注册配置与 Web 出口 | 应用 | 8156 | 17 | 10 | 2 | 嵌入式 | 数字待复核 |
 | 42 | `asura-mongodb` | P4 其余模块 | 应用 | 8093 | 99 | 31 | 7 | 需 Docker | 数字待复核 |
 | 43 | `asura-multi-datasource-transaction` | P1 安全与数据一致性 | 应用 | 8145 | 89 | 28 | 4 | 需 Docker | — |
-| 44 | `asura-mybatis-plus` | P1 安全与数据一致性 | 应用 | 8107 | 141 | 19 | 2 | 需 Docker | — |
+| 44 | `asura-mybatis-plus` | P1 安全与数据一致性 | 应用 | 8107 | 144 | 20 | 2 | 需 Docker | — |
 | 45 | `asura-mybatis-plus-deps` | P4 其余模块 | 纯 pom | — | — | — | 0 | — | — |
 | 46 | `asura-mybatis-plus-druid-dynamic-datasource` | P1 安全与数据一致性 | 应用 | 8108 | 89 | 22 | 5 | 需 Docker | — |
 | 47 | `asura-mybatis-plus-druid-multi-datasource` | P1 安全与数据一致性 | 应用 | 8109 | 123 | 33 | 7 | 需 Docker | — |
