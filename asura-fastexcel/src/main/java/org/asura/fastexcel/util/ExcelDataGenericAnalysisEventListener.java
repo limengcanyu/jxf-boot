@@ -133,6 +133,7 @@ public class ExcelDataGenericAnalysisEventListener<T extends ExcelFixedColumnAbl
 
         int rowNum = context.readRowHolder().getRowIndex() + 1;
         rejectBlankHeadWithData(rowData, rowNum);
+        rejectCellsOutsideHead(rowData, rowNum);
 
         @SuppressWarnings("unchecked")
         T fixedVo = (T) BeanUtils.instantiateClass(fixedColumnClass);
@@ -202,6 +203,27 @@ public class ExcelDataGenericAnalysisEventListener<T extends ExcelFixedColumnAbl
             if (StringUtils.hasText(value)) {
                 throw new ExcelImportException("Excel 第" + rowNum + "行 第" + (columnIndex + 1)
                         + "列：表头为空但这一格有数据 [" + value + "]，请补上表头或删掉该列");
+            }
+        }
+    }
+
+    /**
+     * 表头范围之外的格子不允许有数据。
+     *
+     * <p>表头只有 5 列、数据行多出第 6 列（表格右侧被追加过一列但表头没补）：这一格既不是固定列
+     * 也不是动态列，取值时根本不会被读到——不做检查就<b>安静消失</b>，用户看到"导入成功 20 行"，
+     * 实际少了一整个零件号的数量。它和"表头为空但有数据"是同一类问题，口径也要一致：报错，不丢。</p>
+     */
+    private void rejectCellsOutsideHead(Map<Integer, String> rowData, int rowNum) {
+        for (Map.Entry<Integer, String> cell : rowData.entrySet()) {
+            Integer columnIndex = cell.getKey();
+            if (columnIndex == null || columnIndexToHead.containsKey(columnIndex)) {
+                continue;
+            }
+            if (StringUtils.hasText(cell.getValue())) {
+                throw new ExcelImportException("Excel 第" + rowNum + "行 第" + (columnIndex + 1)
+                        + "列：表头里没有这一列（表头共 " + columnIndexToHead.size() + " 列），这一格的数据 ["
+                        + cell.getValue() + "] 不会被导入，请补上表头或删掉该列");
             }
         }
     }

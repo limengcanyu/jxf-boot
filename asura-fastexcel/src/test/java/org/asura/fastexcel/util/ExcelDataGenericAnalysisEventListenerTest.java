@@ -3,6 +3,7 @@ package org.asura.fastexcel.util;
 import cn.idev.excel.context.AnalysisContext;
 import cn.idev.excel.enums.RowTypeEnum;
 import cn.idev.excel.read.metadata.holder.ReadRowHolder;
+import org.asura.fastexcel.exception.ExcelImportException;
 import org.asura.fastexcel.vo.ExcelDataVO;
 import org.asura.fastexcel.vo.ExcelDynamicColumnVO;
 import org.asura.fastexcel.vo.ExcelFixedColumnVO;
@@ -80,6 +81,31 @@ class ExcelDataGenericAnalysisEventListenerTest {
                 .hasMessageContaining("Excel 缺少必填固定列")
                 .hasMessageContaining("标识")
                 .hasMessageContaining("备注");
+    }
+
+    @Test
+    @DisplayName("超出表头范围的单元格有数据时必须报错，不能静默丢掉")
+    void rejectsDataBeyondHead() {
+        readHead("项目", "阶段", "标识", "备注", "biw001");
+
+        // 第 6 列（索引 5）在表头里根本不存在：这一格的值既进不了固定列也成不了动态列，
+        // 不做检查就会安静消失——用户看到"导入成功、2 行"，实际少了一整个零件号的数量
+        assertThatThrownBy(() -> listener.invoke(
+                rowOf("P1", "S1", "ID-1", "", "3", "9"), contextAt(1)))
+                .isInstanceOf(ExcelImportException.class)
+                .hasMessageContaining("第6列")
+                .hasMessageContaining("表头");
+    }
+
+    @Test
+    @DisplayName("超出表头范围但格子是空的：静默跳过，不算错")
+    void toleratesBlankCellBeyondHead() {
+        readHead("项目", "阶段", "标识", "备注", "biw001");
+
+        listener.invoke(rowOf("P1", "S1", "ID-1", "", "3", "  "), contextAt(1));
+
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).getDynamicColumns()).hasSize(1);
     }
 
     @Test

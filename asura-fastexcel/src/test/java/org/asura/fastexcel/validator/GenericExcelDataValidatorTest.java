@@ -144,6 +144,20 @@ class GenericExcelDataValidatorTest {
     }
 
     @Test
+    @DisplayName("错误行数恰好等于上限且全表就这几行：不能谎报还有后续问题")
+    void doesNotClaimMoreErrorsWhenExactlyAtLimit() {
+        List<ExcelDataVO<ExcelFixedColumnVO, ExcelDynamicColumnVO>> rows = List.of(
+                row(2, "", "S1", "ID-1"),
+                row(3, "", "S1", "ID-2"),
+                row(4, "", "S1", "ID-3"));
+
+        assertThatThrownBy(() -> validatorWith(3).validateAndThrow(rows))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Excel 第4行")
+                .hasMessageNotContaining("后续问题");
+    }
+
+    @Test
     @DisplayName("抛出的消息里行号是 Excel 里看得见的行号")
     void thrownMessageUsesExcelRowNumber() {
         List<ExcelDataVO<ExcelFixedColumnVO, ExcelDynamicColumnVO>> rows = List.of(

@@ -41,10 +41,27 @@ public class GenericExcelDataValidator {
      */
     public <T extends ExcelFixedColumnAble, D extends ExcelDynamicColumnAble>
     Map<Integer, List<String>> validate(List<ExcelDataVO<T, D>> rows) {
+        return validateCapped(rows).errors();
+    }
+
+    /**
+     * 校验结果：错误明细 + 是否因上限被截断（还有没检查到的行）。
+     *
+     * <p>{@code truncated} 必须由循环自己判断"后面还有行吗"，不能拿
+     * {@code errors.size() >= maxErrorRows} 反推——错误行数恰好等于上限时反推会得出
+     * "后面还有问题"，用户改完这 3 行重新导入，发现根本没有后续问题。</p>
+     */
+    private record ValidationResult(Map<Integer, List<String>> errors, boolean truncated) {
+    }
+
+    private <T extends ExcelFixedColumnAble, D extends ExcelDynamicColumnAble>
+    ValidationResult validateCapped(List<ExcelDataVO<T, D>> rows) {
         // 原来是 HashMap，错误提示里的行号顺序随哈希值飘
         Map<Integer, List<String>> errors = new LinkedHashMap<>();
+        boolean truncated = false;
 
-        for (ExcelDataVO<T, D> row : rows) {
+        for (int i = 0; i < rows.size(); i++) {
+            ExcelDataVO<T, D> row = rows.get(i);
             List<String> rowErrors = new ArrayList<>();
 
             Set<ConstraintViolation<T>> fixedViolations = validator.validate(row.getFixedColumn());
@@ -68,11 +85,12 @@ public class GenericExcelDataValidator {
             // 原来写死"错到 2 行就停"。一份 500 行的表要用户改 250 次才能看到全部问题。
             // 上限改成配置项，并且把"没显示完"如实告诉调用方。
             if (errors.size() >= maxErrorRows) {
+                truncated = i < rows.size() - 1;
                 break;
             }
         }
 
-        return errors;
+        return new ValidationResult(errors, truncated);
     }
 
     /**
@@ -80,14 +98,15 @@ public class GenericExcelDataValidator {
      */
     public <T extends ExcelFixedColumnAble, D extends ExcelDynamicColumnAble>
     void validateAndThrow(List<ExcelDataVO<T, D>> rows) {
-        Map<Integer, List<String>> errors = validate(rows);
+        ValidationResult result = validateCapped(rows);
+        Map<Integer, List<String>> errors = result.errors();
         if (errors.isEmpty()) {
             return;
         }
         StringBuilder message = new StringBuilder("Excel 数据校验失败：");
         errors.forEach((rowNum, rowErrors) ->
                 message.append("\nExcel 第").append(rowNum).append("行：").append(String.join("；", rowErrors)));
-        if (errors.size() >= maxErrorRows) {
+        if (result.truncated()) {
             message.append("\n（每份文件最多列出 ").append(maxErrorRows).append(" 行的错误，修正后重新导入即可看到后续问题）");
         }
         throw new ExcelImportException(message.toString());

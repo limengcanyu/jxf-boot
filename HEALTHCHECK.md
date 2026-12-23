@@ -1,6 +1,6 @@
 # 模块体检总表
 
-生成时间：2026-12-23 18:51　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-23 18:57　|　生成命令：`./scripts/healthcheck-report.sh`
 
 本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，全仓一次跑完约 50 秒（纯文本扫描，不起容器）。
 
@@ -57,7 +57,7 @@ PASS 13 / FAIL 0
 | 21 | `asura-deploy` | P4 其余模块 | 应用 | 8160 | 12 | 4 | 1 | 嵌入式 | — |
 | 22 | `asura-disruptor` | P2 消息中间件 | 应用 | 8179 | 42 | — | 1 | 嵌入式 | — |
 | 23 | `asura-elasticsearch` | P4 其余模块 | 应用 | 8097 | 96 | 19 | 2 | 需 Docker | 数字待复核 |
-| 24 | `asura-fastexcel` | P4 其余模块 | 应用 | 8173 | 98 | 18 | 2 | 嵌入式 | 数字待复核 |
+| 24 | `asura-fastexcel` | P4 其余模块 | 应用 | 8173 | 101 | 18 | 2 | 嵌入式 | — |
 | 25 | `asura-flaw` | P4 其余模块 | 应用 | 8140 | 25 | — | 1 | 需 Docker | — |
 | 26 | `asura-flowable` | P4 其余模块 | 应用 | 8098 | 141 | 24 | 3 | 嵌入式 | — |
 | 27 | `asura-graphql` | P3 注册配置与 Web 出口 | 应用 | 8100 | 97 | 22 | 1 | 嵌入式 | — |

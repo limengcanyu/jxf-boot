@@ -6486,6 +6486,48 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.222 asura-fastexcel：表格右侧多出一列，数据就凭空消失——"导入成功 20 行"里少了一整个零件号
+
+**缺陷一（静默丢弃，最危险的一种"成功"）。** 表头 5 列、数据行第 6 列有值时，这一格既不在
+`columnIndexToHead` 里（不是固定列也不是动态列），取值循环根本不会看它一眼：
+
+```java
+readHead("项目", "阶段", "标识", "备注", "biw001");
+listener.invoke(rowOf("P1", "S1", "ID-1", "", "3", "9"), contextAt(1));
+// 修复前：无异常，rows 里 1 行、动态列 1 条，最后的 "9" 不在任何地方
+```
+
+现场就是这样：BOM 表被人从右边追加了一列数量（或从别的系统导出时列数不一样），表头没跟着补。
+用户拿到的是 `{"total": 20}` 的成功响应，里面每一行的这一格都缺——**没有任何报错、没有任何日志**。
+同一份文件里"表头为空但有数据"是报错的，唯独"表头里根本没这一列"被放过，两条规则的口径不一致。
+实测红：`rejectsDataBeyondHead:93 Expecting code to raise a throwable.`。
+
+修法：`invoke` 里在 `rejectBlankHeadWithData` 之后再加一道 `rejectCellsOutsideHead`——行的列索引不在
+表头键集里、且这一格非空白，就按同一口径报 400：`Excel 第2行 第6列：表头里没有这一列（表头共 5 列），
+这一格的数据 [9] 不会被导入，请补上表头或删掉该列`。格子是空的照旧跳过（行尾常有一串空列，
+那不是错误）；空白串（`"  "`）也不算有数据。
+
+**缺陷二（错误提示谎报"还有后续问题"）。** `validateAndThrow` 拿 `errors.size() >= maxErrorRows`
+反推"没显示完"：
+
+```java
+validatorWith(3).validateAndThrow(rows);  // rows 里恰好 3 行有错，全表就这 3 行
+// 修复前消息末尾："（每份文件最多列出 3 行的错误，修正后重新导入即可看到后续问题）"
+```
+
+用户改完这 3 行重新导入，发现根本没有后续问题——上限判定被当成了"是否截断"的判定。
+修法：让循环自己回答"后面还有行吗"——新增 `validateCapped` 返回 `record ValidationResult(errors, truncated)`，
+`truncated = i < rows.size() - 1`（在 break 的那一刻算），`validate` 仍只返回 map（对调用方零改动），
+`validateAndThrow` 只在 `truncated` 为真时才追加那句提示。
+
+**顺带一处文案。** `FastFieldSetter#getFieldValue` 读字段时 `catch (IllegalAccessException)` 抛的是
+"字段**赋值**失败"，复制的 set 分支没改——改成"字段读取失败"，免得排查时往写方向找。
+
+测试：单测 98 → 101（`ExcelDataGenericAnalysisEventListenerTest` 13→15，`GenericExcelDataValidatorTest` 7→8），
+集成 18 条不变；行 **516/518 = 99.6%**、分支 **167/168 = 99.4%**、方法 **103/103**。剩的 2 行仍是
+`getFieldValue` 那个删不掉的检查异常分支。README 顺带把"12 条集成"改成实测的 **18 条集成**（原先漏记），
+并把测试条数改成 `N 条单元` / `N 条集成` 语序，否则 `check-doc-numbers.sh` 静默跳过。
+
 ### 4.6.221 asura-common：`isValidV7String("0-0-7000-8000-0")` 返回 true——17 个字符的串被当成合法 UUID
 
 **缺陷一（校验器比它校验的格式宽松）。** `UUID.fromString` 不是格式校验器：它按 `-` 切五段、每段最多 16 位

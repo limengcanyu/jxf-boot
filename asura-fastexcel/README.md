@@ -60,6 +60,7 @@ curl -s -F "file=@/tmp/upload_ok.xlsx" http://localhost:8173/api/excel/uploadAnd
 | 整张表没有表头 | 400 | Excel 第一个 sheet 的第 1 行没有表头：文件可能是空的，或者不是有效的 xlsx/xls |
 | 数字列写了非数字 | 400 | Excel 第2行 [序号] 列：字段 serialNumber 的值 [abc] 不是合法的数字 |
 | 表头为空但列里有数据 | 400 | Excel 第2行 第5列：表头为空但这一格有数据 [xx]，请补上表头或删掉该列 |
+| 数据在了表头范围之外的列 | 400 | Excel 第2行 第6列：表头里没有这一列（表头共 5 列），这一格的数据 [9] 不会被导入，请补上表头或删掉该列 |
 | 文件超过 32MB | 413 | 上传文件超过大小限制 |
 | 拿 JSON/文本打导入接口 | 415 | 该接口只接受 multipart/form-data（含 file 字段），收到的是：application/json |
 | 连 `Content-Type` 都没带 | 415 | 该接口只接受 multipart/form-data（含 file 字段），请求没有指定 Content-Type |
@@ -175,6 +176,13 @@ Excel 里的数字格被人存成文本时常带小数点或千分位（`1.0`、
 现在空表头列不进动态列，只在"该列有数据"时报 `第 N 行 第 M 列：表头为空但这一格有数据`；
 整张表连表头都没有时（典型是 txt 改名成 .xlsx）报"第 1 行没有表头"，而不是"缺少全部固定列"。
 
+**表头范围之外的列不再静默丢弃**
+
+表头 5 列、数据行第 6 列有值（表格右侧被追加了一列，表头没跟着补）时，这一格既不是固定列
+也不是动态列，**取数时根本不会读到**：原来整份文件"导入成功"，只是那一格的数据凭空消失，
+用户没有任何线索。现在按"表头为空但有数据"同一口径直接报 400 并指出第几行第几列，
+格子是空的则不打扰（`rowOf` 里常有的尾随空列不算错）。
+
 **`FastFieldSetter` 要自己做类型转换**
 
 Excel 取出来的每一格都是字符串，而 `OrderExcelFixedColumnVO` 里 `serialNumber` 是 `Long`、`level`/`usageQuantity` 是 `Integer`。直接 `field.set(target, "1")` 抛 `Can not set java.lang.Integer field ... to java.lang.String`。`batchSetFieldValues` 原来没有这层转换（单个赋值有），单元测试一跑就炸——现在两条路径共用同一个 `coerce()`。
@@ -193,25 +201,25 @@ Excel 取出来的每一格都是字符串，而 `OrderExcelFixedColumnVO` 里 `
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-fastexcel -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test  # 98 条单元
-mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # + 12 条集成
+mvn -B -pl asura-fastexcel -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test  # 101 条单元
+mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # + 18 条集成
 ```
 
-纯单元 98 条 + 集成 18 条，行覆盖 **500/502 = 99.6%**、分支 **158/158 = 100%**、方法 **100/100**
+101 条单元 + 18 条集成，行覆盖 **516/518 = 99.6%**、分支 **167/168 = 99.4%**、方法 **103/103**
 （jacoco 只看 `src/main`）。剩的 2 行是 `FastFieldSetter#getFieldValue` 里
 `catch (IllegalAccessException)`——`setAccessible(true)` 之后 `field.get` 不可能抛，但方法声明了检查异常，删不掉。
 本模块不依赖任何容器。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `ExcelDataGenericAnalysisEventListenerTest` | 13 | 表头分固定列/动态列、缺固定列整份拒掉、**整张表没有表头时的专门提示、空表头列有数据时报"第几行第几列"、`1.0` 认作 1 与 `abc` 的定位提示**、固定列按名取、空单元格不生成明细、行号按 Excel 计、超行上限、空行跳过、BOM 模板展开 |
+| `ExcelDataGenericAnalysisEventListenerTest` | 15 | 表头分固定列/动态列、缺固定列整份拒掉、**整张表没有表头时的专门提示、空表头列有数据时报"第几行第几列"、`1.0` 认作 1 与 `abc` 的定位提示**、固定列按名取、空单元格不生成明细、**表头范围之外的列有数据时报"第几行第几列"而不是静默丢掉**、行号按 Excel 计、超行上限、空行跳过、BOM 模板展开 |
 | `FastFieldSetterTest` | 29 | String/Long/Integer/Double/Boolean/BigDecimal 转换、**`1.0`/`1,000` 的文本数字、`1.5` 填整数列明确拒绝、非数字抛 IllegalArgumentException 而不是 NumberFormatException**、基本类型 int/long/double/boolean、空文本置 null、基本类型收 null 保留默认值、父类字段、批量赋值、未知字段报错、record final 字段拒绝、缓存清理 |
 | `ExcelUploadControllerTest` | 8 | 两个模板的结果映射、空文件/无文件名/非 Excel 前置拒绝、后缀大小写、**老的 `.xls` 后缀放行**、IOException 透传 |
 | `ExcelImportServiceTest` | 4 | 两个模板读真 xlsx（现场造字节流）、行号、空单元格、缺固定列、取流失败 |
 | `ExcelColumnVoContractTest` | 6 | 四张映射表互逆、字段名都落在索引键集里、getter/setter 往返 |
 | `ExportControllerTest` | 4 | xlsx 正式 MIME、`filename` + `filename*` 双写、两个 sheet 读回、取流/写入失败的分支 |
 | `GlobalExceptionHandlerTest` | 20 | 每条错误的**状态码 + `Content-Type` + body 三样一起断**、`ExcelAnalysisException` → 400、被包一层的自家异常原样透出、POI 的英文内部消息一律替换成固定文案、兜底不回显内部消息、非 multipart → 415（无 `Content-Type` 另一种文案）、真 multipart 但解析失败 → 400、`consumes` 不匹配 → 415、`Accept` 不满足 → 406（含"支持列表为空"的兜底）、404 补前导斜杠、`"`/`\\`/换行/控制字符的 JSON 转义 |
-| `GenericExcelDataValidatorTest` | 7 | 干净数据放过、单/多字段缺失、动态列必填、错误行数上限、行号顺序、无错不抛 |
+| `GenericExcelDataValidatorTest` | 8 | 干净数据放过、单/多字段缺失、动态列必填、错误行数上限、**错误数恰好等于上限时不谎报"还有后续问题"**、行号顺序、无错不抛 |
 | `FastExcelPropertiesTest` | 3 | 显式值保留、非正数兜底默认 |
 | `SampleDataTest` | 2 | 导出演示的 2+2 行与 biw001~biw004 动态列 |
 | `ImportResultTest` | 1 | `fileName / rowCount / rows` 三层契约 |
