@@ -6486,6 +6486,69 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.169 asura-liteflow：降级只做了一半、有痕迹但看不见、金额一个 0 一个 0.00
+
+这个模块前几轮修的是"能跑对"（补偿边界、负数量、未知字段静默、框架 4xx 中文化），覆盖率已经是 377/377。
+这轮起真服务（8100）从"调用方拿到什么"重打一遍，三处都是**200 或 409 都对，但信息不完整**。
+
+**问题一：`WHEN(notify, audit)` 里只有 `notify` 会降级**
+
+README 第 11 条写得很清楚：支付之后的节点不能抛异常，否则 LiteFlow 逆序回滚——库存还回去、钱却收了。
+但代码里只有 `NotifyComponent` 有 try-catch，`AuditComponent` 光秃秃地 `log.info` 就 `markExecuted`。
+现在它确实不会失败（只打日志），可注释写着"真实实现写审计表或投递消息"——那一天一到，
+审计表一不可写，`WHEN` 就让整链失败，`StockComponent.rollback()` 因 `paid=true` 拒绝还库存并 `log.error`，
+接口返回 500：钱收了、货发了、调用方以为失败。同一个 `WHEN` 里两个旁路节点，一个降级一个不降级，说不通。
+
+修：抽 `AuditRecorder` 接口（`Slf4jAuditRecorder` 为默认实现，与原日志一字不差），`AuditComponent` 注入它并 try-catch，
+失败记 `markBypassFailed("audit")`。抽接口不是为了好看——没有可替换的实现，"审计写不进去"这条路径根本没法测。
+
+**问题二：`bypassFailures` 记了，但只有服务器知道**
+
+```
+java -jar asura-liteflow.jar --demo.notify.fail=true
+POST /api/orders/place {"skuId":"SKU-1","quantity":1}
+→ 200 {"orderNo":"...","executedNodes":[...,"notify","audit"],"costMillis":39}
+（日志里两次 通知发送失败，响应里一个字都没有）
+```
+
+`OrderContext.bypassFailures` 是 `CopyOnWriteArrayList`，`NotifyComponent` 确实往里写了，
+但 `PlaceOrderResult` / `PlaceOrderView` 两个 record 都没这个字段——请求一结束它就没地方去了。
+对账方拿到 200 会当成一切正常，用户也不会收到短信。和 4.6.167 的 `jobContext`、4.6.166 的 `path` 同一类：
+**记了但不回传，等于没记**。
+
+修：两个 record 都加 `bypassFailures`（`List<String>`，成功路径恒非 null，空表示全部成功），
+`OrderFlowService` 从上下文搬，HTTP 状态不变——订单成立就该是 200，只是把"哪几个旁路没成功"说清楚。
+`OrderFlowService` 的完成日志也顺手带上它。
+
+**问题三：三个金额字段的 scale 不一致**
+
+```
+POST {"skuId":"SKU-1","quantity":1,"couponCode":"SAVE50"}   # 100 元，未达 300 门槛
+→ "originalAmount":100.00,"discountAmount":0,"payableAmount":100.00
+```
+
+`OrderContext` 的初始值是 `BigDecimal.ZERO`（scale 0），`PricingService` 算出来的是 `setScale(2)`。
+没走任何折扣时，`discountAmount` 输出 `0`；走了 VIP 折扣它又变成 `20.00`。JSON 语义上没错，
+但字符串比对、导出的对账文件、前端按位展示全都不一样——金融字段的格式是契约的一部分。
+
+修：`OrderContext` 加 `ZERO_MONEY = new BigDecimal("0.00")` 与 `money(v) = v.setScale(2, HALF_UP)`，
+`setOriginalAmount` / `applyDiscount` 写入前都过 `money()`，应付金额也一并规范化。
+
+**结果**：单测 81 → 84（`AuditComponentTest` 1→2：审计抛异常也降级、仍留痕；
+`OrderContextTest` 6→7：`moneyAlwaysKeepsTwoDecimals` 断言 `toPlainString()`；新增 `Slf4jAuditRecorderTest` 1 条），
+行 392/392、分支 74/74、方法 117/117、类 31/31（`AuditRecorder` 是接口，jacoco 不计）。
+IT 18 → 19（新增 `AuditFailureIT`：`@MockitoBean` 让 `record` 必抛，断言订单成立、库存保持已扣、`bypassFailures=["audit"]`），
+`NotifyFailureIT` 补 `bypassFailures=["notify"]`，`OrderApiIT` 补原始串断言 `"discountAmount":0.00`。
+九项结构校验全过；本模块不用 Testcontainers，无容器残留。
+
+真机复验（8100）：
+```
+无折扣      → "originalAmount":100.00,"discountAmount":0.00,"payableAmount":100.00,"bypassFailures":[]
+notify 必挂 → 200，"bypassFailures":["notify"]
+VIP+券      → 200，"discountAmount":20.00，"bypassFailures":[]
+SKU-3 库存0 → 409 库存不足；SKU-1 买 8 后买 1 → 409 可用 0（回滚仍正确）
+```
+
 ### 4.6.168 asura-code-executor：超时把"死之前的输出"扔了、注释里的 class 决定文件名、`args` 没进命令行
 
 这个模块前几轮已经把"HTTP 码与 body 码一致"、错误体 Content-Type、防御分支覆盖都修过了，覆盖率 311/313。

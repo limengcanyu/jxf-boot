@@ -33,12 +33,14 @@ class NotifyFailureIT {
     }
 
     @Test
-    @DisplayName("通知网关不可达：订单照样成立，库存保持已扣，节点留痕（是降级不是跳过）")
+    @DisplayName("通知网关不可达：订单照样成立，库存保持已扣，失败节点回传给调用方（是降级不是跳过）")
     void notifyFailureKeepsOrderAndStock() {
         PlaceOrderResult result = orderFlowService.place("SKU-1", 2, false, null);
 
         assertThat(result.payableAmount()).isEqualByComparingTo("200.00");
-        assertThat(result.executedNodes()).contains("notify");
+        assertThat(result.executedNodes()).contains("notify", "audit");
+        // 200 之外还要有痕迹：只有服务器日志知道"没发出去"等于没留痕
+        assertThat(result.bypassFailures()).containsExactly("notify");
         assertThat(stockRepository.find("SKU-1").orElseThrow().available()).isEqualTo(8);
     }
 }

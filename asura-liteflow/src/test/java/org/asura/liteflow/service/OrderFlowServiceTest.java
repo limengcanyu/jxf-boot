@@ -40,7 +40,7 @@ class OrderFlowServiceTest {
     }
 
     @Test
-    @DisplayName("引擎成功：返回订单号、金额、执行轨迹与耗时，订单号带 SO- 前缀")
+    @DisplayName("引擎成功：返回订单号、金额、执行轨迹、旁路失败与耗时，订单号带 SO- 前缀")
     void successBuildsResult() {
         when(flowExecutor.execute2Resp(eq(OrderFlowService.ORDER_PLACE_CHAIN), any(), any(Object[].class)))
                 .thenAnswer(invocation -> {
@@ -54,6 +54,8 @@ class OrderFlowServiceTest {
                     context.applyDiscount(new BigDecimal("50.00"));
                     context.markExecuted("validate");
                     context.markExecuted("coupon");
+                    // 旁路节点失败只记在上下文里，服务层必须把它带回结果
+                    context.markBypassFailed("notify");
                     LiteflowResponse response = new LiteflowResponse();
                     response.setSuccess(true);
                     return response;
@@ -69,6 +71,7 @@ class OrderFlowServiceTest {
         assertThat(result.discountAmount()).isEqualByComparingTo("50.00");
         assertThat(result.payableAmount()).isEqualByComparingTo("250.00");
         assertThat(result.executedNodes()).containsExactly("validate", "coupon");
+        assertThat(result.bypassFailures()).containsExactly("notify");
         assertThat(result.costMillis()).isGreaterThanOrEqualTo(0);
     }
 

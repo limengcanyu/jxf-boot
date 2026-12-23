@@ -1530,8 +1530,8 @@
   这一轮新增的两条范式值得抄：`whitespaceCannotBypassOrderNoUniqueness`（先建 `NO-WS-x`，再用 `"  NO-WS-x  "`
   建，必须 409——去掉 trim 立刻红）、`unknownFieldIsRejected`（带 `orderNoX` 必须 400 且 `field=orderNoX`，
   关掉 `fail-on-unknown-properties` 就会变成 201，静默吞掉拼错的字段）。
-- `asura-liteflow`：已整改完成，81 条单元（9 个节点各测“该留痕/不该留痕”、计价与券规则、库存仓储、
-  支付网关、通知网关、流程服务接缝、控制器、异常处理器、启动类，行覆盖 377/377 = 100%、分支 74/74）+ `OrderFlowIT`（6 条链路行为）+
+- `asura-liteflow`：已整改完成，84 条单元（9 个节点各测“该留痕/不该留痕”、计价与券规则、库存仓储、
+  支付网关、通知网关、审计出口、流程服务接缝、控制器、异常处理器、启动类，行覆盖 392/392 = 100%、分支 74/74、方法 117/117）+ `OrderFlowIT`（6 条链路行为）+
   `OrderApiIT`（11 条 HTTP，含未知字段 400 点名 `isVip`、类型不匹配带 `field`、框架 404/405/415/406 中文标题），
   可作为"编排框架行为测试"的参考样例：把规则下沉到 service 后规则可单测，
   链路只断言"跑了哪些节点、算出什么金额"；关键用例是 `paymentRejectedRollsBackStock`——
@@ -1545,6 +1545,15 @@
   并 `log.error`（兜住以后往链尾加节点又忘吞异常）。新增 `NotificationGateway`（`demo.notify.fail` 开关）与
   `NotifyFailureIT`：开关打开时下单照样成功、库存保持已扣、`notify` 有留痕——让 `NotifyComponent` 不再吞异常，这条立即红。
   同轮补的第二个口子：`StockService.deduct` 对 0/负数直接拒——底层是 `available - quantity`，负数量会把库存加上去。
+  第十二轮（4.6.169）补的是"降级只做了一半"和"有痕迹但看不见"：`WHEN(notify, audit)` 里只有 `notify` 吞异常，
+  `audit` 一旦写不进审计表（真实现必然有这一天）就会让整链失败——`StockComponent.rollback()` 因 `paid=true`
+  拒绝还库存，接口却 500；抽出 `AuditRecorder` 接口后这条可注入，`AuditComponentTest` 与新增的 `AuditFailureIT`
+  （`@MockitoBean` 让 `record` 必抛）分别钉在单测和整链两层。另一半是 `bypassFailures` 只存在 `OrderContext` 里、
+  请求一结束就没了：通知网关挂了照样 200、响应里一个字都没有，对账方看不出这张单要补发。
+  现在 `PlaceOrderResult`/`PlaceOrderView` 都带 `bypassFailures`，`NotifyFailureIT` 断言 `["notify"]`、
+  `AuditFailureIT` 断言 `["audit"]`。顺带统一金额 scale：`discountAmount` 没走折扣时是 `0`（`BigDecimal.ZERO`
+  的 scale 0）而同响应的 `originalAmount` 是 `200.00`，`OrderContext.money()` 一律 `setScale(2, HALF_UP)`，
+  `OrderContextTest.moneyAlwaysKeepsTwoDecimals` 与 `OrderApiIT` 的原始串断言各钉一次。
 - `asura-async`：已整改完成（第六轮 4.6.121 补中文出口、503 的 `Retry-After` 与有界记录器；
   第七轮 4.6.149 补聚合总闸），46 条单元
   （行 194/194、分支 30/30、方法 64/64，全 100%；配置默认值、线程池参数、`AsyncConfigurer` 两个返回值、

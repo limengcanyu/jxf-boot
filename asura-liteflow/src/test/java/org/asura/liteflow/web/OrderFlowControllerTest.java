@@ -40,7 +40,7 @@ class OrderFlowControllerTest {
         when(orderFlowService.place(eq("SKU-1"), eq(2), eq(false), eq(null)))
                 .thenReturn(new PlaceOrderResult("SO-1", "SKU-1", "机械键盘", 2,
                         new BigDecimal("200.00"), new BigDecimal("20.00"), new BigDecimal("180.00"),
-                        List.of("validate", "price"), 9L));
+                        List.of("validate", "price", "notify", "audit"), List.of("notify"), 9L));
 
         mvc.perform(post("/api/orders/place")
                         .contentType("application/json")
@@ -51,7 +51,8 @@ class OrderFlowControllerTest {
                 .andExpect(jsonPath("$.orderNo").value("SO-1"))
                 .andExpect(jsonPath("$.skuName").value("机械键盘"))
                 .andExpect(jsonPath("$.payableAmount").value(180.00))
-                .andExpect(jsonPath("$.executedNodes[0]").value("validate"));
+                .andExpect(jsonPath("$.executedNodes[0]").value("validate"))
+                .andExpect(jsonPath("$.bypassFailures[0]").value("notify"));
 
         verify(orderFlowService).place("SKU-1", 2, false, null);
     }
@@ -62,7 +63,7 @@ class OrderFlowControllerTest {
         when(orderFlowService.place(anyString(), anyInt(), anyBoolean(), anyString()))
                 .thenReturn(new PlaceOrderResult("SO-2", "SKU-2", "显示器", 1,
                         new BigDecimal("3999.00"), new BigDecimal("399.90"), new BigDecimal("3599.10"),
-                        List.of("vipDiscount"), 5L));
+                        List.of("vipDiscount"), List.of(), 5L));
 
         mvc.perform(post("/api/orders/place")
                         .contentType("application/json")

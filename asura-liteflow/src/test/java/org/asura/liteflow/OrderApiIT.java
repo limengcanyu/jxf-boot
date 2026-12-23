@@ -12,6 +12,8 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.hamcrest.Matchers.containsString;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -46,7 +48,11 @@ class OrderApiIT {
                 .andExpect(jsonPath("$.originalAmount").value(200.00))
                 .andExpect(jsonPath("$.payableAmount").value(200.00))
                 .andExpect(jsonPath("$.executedNodes").isArray())
-                .andExpect(jsonPath("$.executedNodes[0]").value("validate"));
+                .andExpect(jsonPath("$.executedNodes[0]").value("validate"))
+                // 三个金额字段的 scale 必须一致：没有折扣时是 0.00 而不是 0
+                .andExpect(content().string(containsString("\"discountAmount\":0.00")))
+                .andExpect(content().string(containsString("\"originalAmount\":200.00")))
+                .andExpect(jsonPath("$.bypassFailures").isEmpty());
     }
 
     @Test

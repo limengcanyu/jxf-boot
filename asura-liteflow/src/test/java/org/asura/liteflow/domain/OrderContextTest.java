@@ -33,6 +33,19 @@ class OrderContextTest {
     }
 
     @Test
+    @DisplayName("金额 scale 固定两位：没走折扣时也得是 0.00，不能和其它金额字段一个 0 一个 100.00")
+    void moneyAlwaysKeepsTwoDecimals() {
+        OrderContext context = context();
+
+        context.setOriginalAmount(new BigDecimal("100"));
+        context.applyDiscount(BigDecimal.ZERO);
+
+        assertThat(context.getOriginalAmount().toPlainString()).isEqualTo("100.00");
+        assertThat(context.getDiscountAmount().toPlainString()).isEqualTo("0.00");
+        assertThat(context.getPayableAmount().toPlainString()).isEqualTo("100.00");
+    }
+
+    @Test
     @DisplayName("多笔折扣累加，而不是后一笔覆盖前一笔")
     void discountsAccumulate() {
         OrderContext context = context();
@@ -54,6 +67,7 @@ class OrderContextTest {
         context.applyDiscount(new BigDecimal("50.00"));
 
         assertThat(context.getPayableAmount()).isEqualByComparingTo("0");
+        assertThat(context.getPayableAmount().toPlainString()).isEqualTo("0.00");
     }
 
     @Test

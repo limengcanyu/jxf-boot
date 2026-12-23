@@ -1,6 +1,7 @@
 package org.asura.liteflow.domain;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -16,6 +17,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 public class OrderContext {
 
+    /** 金额零点：scale 必须与其它金额一致，否则没走折扣时序列化出 {@code 0} 而不是 {@code 0.00} */
+    private static final BigDecimal ZERO_MONEY = new BigDecimal("0.00");
+
     /** 入参：订单号（服务端生成）、商品、数量、是否 VIP、优惠券码 */
     private final String orderNo;
     private final String skuId;
@@ -23,12 +27,12 @@ public class OrderContext {
     private final boolean vip;
     private final String couponCode;
 
-    /** 由 price 组件写入 */
-    private BigDecimal originalAmount = BigDecimal.ZERO;
+    /** 由 price 组件写入。金额一律两位小数，见 {@link #money} */
+    private BigDecimal originalAmount = ZERO_MONEY;
     /** 由 vipDiscount / coupon 组件写入 */
-    private BigDecimal discountAmount = BigDecimal.ZERO;
+    private BigDecimal discountAmount = ZERO_MONEY;
     /** 由 vipDiscount / coupon 组件写入 */
-    private BigDecimal payableAmount = BigDecimal.ZERO;
+    private BigDecimal payableAmount = ZERO_MONEY;
     /** 由 stock 组件写入，rollback 时读它决定要不要还库存 */
     private boolean stockDeducted;
     /**
@@ -80,8 +84,8 @@ public class OrderContext {
     }
 
     public void setOriginalAmount(BigDecimal originalAmount) {
-        this.originalAmount = originalAmount;
-        this.payableAmount = originalAmount;
+        this.originalAmount = money(originalAmount);
+        this.payableAmount = this.originalAmount;
     }
 
     public BigDecimal getDiscountAmount() {
@@ -92,8 +96,13 @@ public class OrderContext {
      * 折扣按"在应付金额上继续减"累加，最后不会小于 0。
      */
     public void applyDiscount(BigDecimal discount) {
-        this.discountAmount = this.discountAmount.add(discount);
-        this.payableAmount = this.originalAmount.subtract(this.discountAmount).max(BigDecimal.ZERO);
+        this.discountAmount = money(this.discountAmount.add(money(discount)));
+        this.payableAmount = money(this.originalAmount.subtract(this.discountAmount).max(BigDecimal.ZERO));
+    }
+
+    /** 金额只允许两位小数：同一个响应里三个金额字段的 scale 必须一致 */
+    private static BigDecimal money(BigDecimal value) {
+        return value.setScale(2, RoundingMode.HALF_UP);
     }
 
     public BigDecimal getPayableAmount() {

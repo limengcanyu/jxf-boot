@@ -20,6 +20,8 @@ org.asura.liteflow
 │   ├── StockService              查货、扣减、补偿
 │   ├── PaymentGateway            支付渠道（超限额拒付）
 │   ├── NotificationGateway       通知网关（demo.notify.fail 模拟不可达，演示旁路降级）
+│   ├── AuditRecorder             审计出口（接口，便于把"写不进审计表"注入进来测）
+│   ├── Slf4jAuditRecorder        默认实现：只打一行审计日志
 │   ├── OrderFlowService          唯一接触 FlowExecutor 的地方
 │   └── exception/                OrderFlowException 及 4 个子类
 ├── flow/                         9 个 LiteFlow 组件，一个节点一个类
@@ -51,10 +53,12 @@ curl -s -X POST localhost:8100/api/orders/place \
 {"orderNo":"SO-20261208191938-1768","skuId":"SKU-1","skuName":"机械键盘","quantity":4,
  "originalAmount":400.00,"discountAmount":50.00,"payableAmount":350.00,
  "executedNodes":["validate","price","vip","coupon","stock","payment","notify","audit"],
- "costMillis":2}
+ "bypassFailures":[],"costMillis":2}
 ```
 
 `executedNodes` 是这条链真实走过的节点顺序——排查"为什么没打折"时先看它，比翻日志快。
+`bypassFailures` 是"订单已经成立、但支付之后的通知/审计没成功"的节点 id：非空时 HTTP 仍是 200，
+但调用方必须知道这条单需要补发/重记，不能因为它返回成功就当作一切正常。
 
 ### 预置数据
 
@@ -128,24 +132,33 @@ curl -s -X POST localhost:8100/api/orders/place \
 11. **支付成功之后不能再有"会失败"的节点**。`WHEN(notify, audit)` 排在 `payment` 后面，任一节点抛异常，
     LiteFlow 就把整条链判失败并逆序回滚——`stock` 的 `rollback()` 会把库存还回去，而钱已经收了：
     **货放出去了、钱也收了单却报失败**，用户重试还会再扣一次库存、再付一次款。两道闸：
-    ①旁路节点（`notify`）自己 try-catch，只记 `context.markBypassFailed(...)`，不抛；
+    ①`WHEN` 里**每个**旁路节点（`notify`、`audit`）都自己 try-catch，只记 `context.markBypassFailed(...)`，不抛——
+    只给 `notify` 加、漏掉 `audit`，审计表一不可写就是同一个"钱收了单报失败"；
     ②`StockComponent.rollback()` 里看到 `context.isPaid()` 就拒绝回滚并 `log.error`——这道闸兜住"以后有人往链尾加节点又忘了吞异常"。
-    真正接入短信/推送时，旁路失败要落重试表或 MQ，不能只打日志。`demo.notify.fail=true` 可以复现这条路径（`NotifyFailureIT`）。
+    真正接入短信/推送时，旁路失败要落重试表或 MQ，不能只打日志；并且必须回传给调用方，
+    否则 200 响应里没有任何痕迹，对账方永远不知道通知没发出去（`bypassFailures` 就是干这个的）。
+    `demo.notify.fail=true` 复现通知失败（`NotifyFailureIT`），`AuditFailureIT` 复现审计失败。
 12. **Jackson 默认静默忽略未知字段**，这是比 500 更难查的坑：客户端把 `vip` 写成 `isVip`，
    服务端照常 200、VIP 用户按原价成单，日志里没有任何异常。本模块把
    `spring.jackson.deserialization.fail-on-unknown-properties` 打开，让拼错字段直接 400 并点名。
    对外接口一旦发布过，就要权衡"加字段的向前兼容"，那时只能靠契约测试而不是这条开关。
-13. **`getMostSpecificCause()` 才是 Jackson 的异常**。`HttpMessageNotReadableException` 包装层没有
+13. **金额字段的 `scale` 也得统一**。`BigDecimal.ZERO` 的 scale 是 0，`PricingService` 算出来的
+    是 `200.00`（scale 2）：没走任何折扣时，同一个响应里会出现 `"originalAmount":200.00` 配
+    `"discountAmount":0`——JSON 上没差，字符串比对、对账文件和前端展示全都不一样。`OrderContext`
+    里所有金额写入都过一遍 `money()`（`setScale(2, HALF_UP)`），零点也用 `new BigDecimal("0.00")`。
+    顺带一提 `BigDecimal.equals` 比 scale，`isEqualByComparingTo` 不比，断言金额要用后者，
+    要断言格式只能用 `toPlainString()`。
+14. **`getMostSpecificCause()` 才是 Jackson 的异常**。`HttpMessageNotReadableException` 包装层没有
    `getPath()`，直接从它身上取字段路径永远是空的；要先把 cause 剥出来，
    再拼 `items[0].qty` 这种路径给前端。
 
 ## 5. 测试
 
 ```bash
-# 单元：81 条，不启 Spring、不需要 Docker，行覆盖 377/377 = 100%，分支 74/74
+# 单元：84 条，不启 Spring、不需要 Docker，行覆盖 392/392 = 100%，分支 74/74、方法 117/117
 mvn -B -pl asura-liteflow -am test -Dtest='!*IT'
 
-# 集成：18 条（6 条链路行为 + 11 条 HTTP + 1 条旁路失败），约 10 秒，不需要 Docker
+# 集成：19 条（6 条链路行为 + 11 条 HTTP + 1 条旁路失败 + 1 条审计失败），约 12 秒，不需要 Docker
 mvn -B -pl asura-liteflow -am test -Dtest='*IT'
 ```
 
@@ -161,14 +174,15 @@ mvn -B -pl asura-liteflow -am test -Dtest='*IT'
 | `VipDiscountComponentTest` | 1 | 九折：200 减 20 |
 | `StockComponentTest` | 5 | 扣减成功打标记；**库存不足不能打标记**；回滚只还一次；没扣过回滚是空操作；**已支付后拒绝回滚** |
 | `PaymentComponentTest` | 2 | 成功留痕；超限抛出触发回滚且不留 payment 痕 |
-| `NotifyComponentTest` / `AuditComponentTest` | 2 + 1 | 正常只留痕；**网关抛异常时吞掉并记 `bypassFailures`** / 只留痕不改金额 |
+| `NotifyComponentTest` / `AuditComponentTest` | 2 + 2 | 正常只留痕；**网关抛异常时吞掉并记 `bypassFailures`** / 审计正常留痕不改金额、**审计抛异常也吞掉并记 `bypassFailures`** |
+| `Slf4jAuditRecorderTest` | 1 | 默认审计实现只打日志：不抛异常、不改上下文的金额与轨迹 |
 | `NotificationGatewayTest` | 2 | 正常发送不抛；`demo.notify.fail=true` 时抛出去交给调用方降级 |
-| `OrderFlowServiceTest` | 6 | 成功组装结果；上下文必须作为第三个参数传给引擎；业务异常原样抛（不抹成 500）；非业务异常包成 500 并保留 cause；无 cause 也不 NPE |
-| `OrderFlowControllerTest` | 3 | 200 契约、vip/券码透传、库存不足异常向上抛 |
+| `OrderFlowServiceTest` | 6 | 成功组装结果（含 `bypassFailures` 透传）；上下文必须作为第三个参数传给引擎；业务异常原样抛（不抹成 500）；非业务异常包成 500 并保留 cause；无 cause 也不 NPE |
+| `OrderFlowControllerTest` | 3 | 200 契约（含 `bypassFailures`）、vip/券码透传、库存不足异常向上抛 |
 | `ApiExceptionHandlerTest` | 14 | 409 带 skuId/限额；4xx 标题「下单失败」、5xx「流程执行失败」；校验错误按字段去重；坏 JSON 400；类型不匹配给出 `field`；未知字段点名 `isVip`；404/405/415/406 中文化且保留 `Allow`、强制 problem+json；嵌套数组路径 `items[0].qty` |
 | `InMemoryStockRepositoryTest` | 6 | 扣减要么全成要么不成；扣到 0 允许、再扣失败；restore/reset |
 | `StockServiceTest` / `PaymentGatewayTest` | 5 + 3 | 不存在商品 vs 库存不足的状态码区别；数量 0/负数直接拒（否则库存会被加回去）；刚好等于限额放行（`>` 不是 `>=`） |
-| `OrderContextTest` / `CouponTest` / `StockItemTest` / 两个 DTO / `PaymentPropertiesTest` / 启动类 | 6 + 3 + 1 + 1 + 1 + 2 + 1 | 折扣累加且应付不为负、轨迹是快照、券码大小写不敏感、`vip` 为 null 当 false、限额兜底 5000 |
+| `OrderContextTest` / `CouponTest` / `StockItemTest` / 两个 DTO / `PaymentPropertiesTest` / 启动类 | 7 + 3 + 1 + 1 + 1 + 2 + 1 | 折扣累加且应付不为负、**金额 scale 固定两位**、轨迹是快照、券码大小写不敏感、`vip` 为 null 当 false、限额兜底 5000 |
 
 节点单测的关键手法：节点从 LiteFlow 的 Slot 取上下文，`spy(new XxxComponent(dep))` 后
 `doReturn(context).when(component).getContextBean(OrderContext.class)`，就能脱离引擎直接调 `process()`。
@@ -180,12 +194,15 @@ mvn -B -pl asura-liteflow -am test -Dtest='*IT'
 - `OrderApiIT`（11 条）：200 契约、库存不足 409 带 `available`、支付被拒 409 带 `singleLimit`、
   缺字段 400 指向字段、坏 JSON 400 而不是 500；未知字段 400 点名 `isVip`、类型不匹配带 `field`、
   框架 404/405/415/406 四条出口标题全中文。
-- `NotifyFailureIT`（1 条，`demo.notify.fail=true`）：通知网关必挂时下单照样成功、库存保持已扣、`notify` 节点有留痕
-  （证明是"降级"而不是"被跳过"）。
+- `NotifyFailureIT`（1 条，`demo.notify.fail=true`）：通知网关必挂时下单照样成功、库存保持已扣、
+  `notify`/`audit` 都留痕（证明是"降级"而不是"被跳过"）、`bypassFailures = ["notify"]` 随响应回传。
+- `AuditFailureIT`（1 条，`@MockitoBean` 让 `AuditRecorder` 必挂）：审计写不进去时订单照样成立、
+  库存保持已扣、`bypassFailures = ["audit"]`——只让 `notify` 降级而漏掉 `audit`，这条立即红。
 
-最有价值的两条：`paymentRejectedRollsBackStock` 是第 1 条坑的回归测试——删掉 `StockComponent.rollback()` 立即红；
-`notifyFailureKeepsOrderAndStock` 是第 11 条坑的回归测试——让 `NotifyComponent` 不再吞异常，
-库存会被回滚到 10，这条立即红。
+最有价值的三条：`paymentRejectedRollsBackStock` 是第 1 条坑的回归测试——删掉 `StockComponent.rollback()` 立即红；
+`notifyFailureKeepsOrderAndStock` 与 `auditFailureKeepsOrderAndStock` 是第 11 条坑的两个半边——
+分别让 `NotifyComponent`、`AuditComponent` 不再吞异常，库存都会被回滚到 10（已付款的那道闸拦住，
+但接口变成 500），两条立即红。
 
 ## 6. 上生产前请自查
 
@@ -200,5 +217,7 @@ mvn -B -pl asura-liteflow -am test -Dtest='*IT'
    并确认改规则后 `flowExecutor.reloadRule()` 的生效范围——热更新不该需要重启。
 5. 组件里不要写业务规则的判断链（`if (amount > 300) ...`），一律下沉到 service；
    测试用 service，不用伪造成"跑一条链看看"。
-6. 需要"某节点失败继续走"时用 `isContinueOnError()`，需要"失败走兜底"时用 `@FallbackCmp`，
+6. 审计要真落库（`AuditRecorder` 换成写表/MQ 的实现），并给 `bypassFailures` 建一张重试表：
+   响应里回传只是让调用方知道，真正的补偿靠后台任务按订单号重放。
+7. 需要"某节点失败继续走"时用 `isContinueOnError()`，需要"失败走兜底"时用 `@FallbackCmp`，
    两者都会掩盖错误，必须在日志和监控里留痕。
