@@ -277,6 +277,19 @@ clone 下来第一条命令都是死的；而如果 bom 同时又继承根 pom�
 - Windows：`os family` 不是 mac/unix，两个 profile 都不激活，构建照旧。
 - 注意 `-P` 关不掉条件激活的 profile，要跳过只能用上面那个属性。
 
+**体检入口**：4.6.191 起，上述脚本与三项新的"测试绿了也发现不了"的检查
+（Jackson 代际、H2 残留、文档数字、测试卫生）统一收到一条命令：
+
+```bash
+./scripts/healthcheck.sh                        # 全仓 13 项，约 50 秒，不起容器
+./scripts/healthcheck.sh asura-kafka            # 单模块 13 项 + 单测 + 覆盖率
+./scripts/healthcheck.sh asura-kafka --with-it  # 再加 IT，结束后自动清 testcontainers 容器
+```
+
+`--with-it` 只清 `label=org.testcontainers=true`，不碰用户自己的容器。
+模块级总表在 `HEALTHCHECK.md`（`./scripts/healthcheck-report.sh` 可重新生成），
+13 项的判据与 baseline 规则见 `TESTING.md` 第 10 节。
+
 ## 5. 核心技术栈版本
 
 | 技术 | 版本 | 说明 |

@@ -1,0 +1,18 @@
+# 测试资源卫生存量登记（棘轮：修好一个删一行，只减不增）
+#
+# 格式：模块名  文件名  说明
+# 登记的是"当前还没修、但已知不是新引入"的命中。
+# 新增命中必须直接修掉，不要往这里加。
+#
+# 处理原则：
+#   - 同一方法被调用多次（轮询、循环）→ 必须提到字段，否则每次一个新连接池
+#   - 只需一个罕见配置（超时、TLS、无重定向）→ 可保留方法内创建，但要登记理由
+asura-admin    AdminClientRegistrationIT.java  健康检查轮询，待改字段复用（P1 admin 闭环时处理）
+asura-consul   AsuraConsulIT.java              超时场景需要独立短超时客户端，一次性使用
+asura-kafka    ApiErrorSemanticsIT.java        4xx 信封测试需要独立 RestClient 配置
+asura-restful  AsuraRestfulIT.java             待改字段复用（P3 Web 出口闭环时处理）
+asura-sse      SseTestClient.java              流式连接需要独立客户端
+asura-sse      SseStreamIT.java                流式连接需要独立客户端
+asura-ssl      HttpsEchoIT.java                信任自签证书，需要独立 SSLContext 的客户端
+asura-ssl      ConnectorRedirectIT.java        HTTP→HTTPS 重定向跟随策略不同，需独立客户端
+asura-test     ContainerBaseStartupIT.java     基类启动探测，一次性

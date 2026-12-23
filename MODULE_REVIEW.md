@@ -6486,6 +6486,66 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.191 全仓体检基础设施：把"这一轮有没有想起来查"变成一条命令
+
+前面每一轮都是"发现一个问题 → 修它 → 补测试 → 提交"，一个缺陷一个 commit。这种做法单轮质量还行，
+但有个结构性缺陷：**能查出什么，取决于这一轮有没有想起来去查**。4.6.190 的 HttpClient 泄漏就是例子——
+它不在任何一条检查命令的覆盖范围里，纯粹是改 consul IT 时顺手撞见的；如果那次没撞见，它能一直躺到线上。
+
+所以这轮不做业务模块，只做体检基础设施，目标是把质量判定从"记忆驱动"改成"脚本驱动"。
+
+**一、13 项体检**
+
+原九项（包结构、端口标注、BOM 覆盖、空壳测试、异常出口、错误信封、控制器 4xx、框架文案、骨架包）
+基础上新增四项：
+
+| 新增项 | 抓什么 | 为什么单测抓不到 |
+| :--- | :--- | :--- |
+| Jackson 代际 | main 代码 `import com.fasterxml.jackson.databind/core`、pom 声明 `com.fasterxml.jackson.core:jackson-databind` | 两代序列化普通 POJO 的输出几乎一样，换回去断言照样绿（4.6.189 实证） |
+| H2 残留 | pom 的 `com.h2database:h2`、配置里的 `jdbc:h2`、`import org.h2` | H2 兼容模式能跑通 80% 的 SQL，剩下 20% 恰好是生产才踩的 |
+| 文档数字 | README 写的"N 条单元/集成"与报告实际条数 | 文档最不该错的就是这种可校验的硬数字，而它全靠手改 |
+| 测试卫生 | `@MockBean`/`@SpyBean`（Boot 4 已移除）、方法内 `HttpClient.newHttpClient()` | 测试照样绿，代价在别处（连接池泄漏把中间件打到 429） |
+
+**二、四个新脚本，每个都先被自己的 bug 打了一次脸**
+
+`check-jackson2-residue.sh` 第一版只匹配 `<artifactId>jackson-databind</artifactId>`，跑出来 4 处残留。
+逐个看 pom 才发现 3 处的 groupId 是 `tools.jackson.core`（Jackson 3 的坐标，artifactId 完全同名），
+真正的 Jackson 2 只有 `asura-tree` 一处。**只看 artifactId 的检查器会把"已经迁完"误报成"没迁"**，
+改成同时校验 groupId 才归零。
+
+`asura-tree` 那一处是正当的：`GlobalExceptionHandler` 同时识别 `tools.jackson.*` 与
+`com.fasterxml.jackson.*` 的异常类名前缀（运行时 classpath 上仍有 Jackson 2 databind，
+第三方库可能抛它的 `MismatchedInputException`），测试必须用 Jackson 2 的 `ObjectMapper`
+构造真实异常，否则这条兼容分支永远没被执行过。于是给脚本加了 baseline 机制（棘轮，只减不增），
+而不是硬编码豁免。
+
+`check-doc-numbers.sh` 连着踩了三个坑，都不是文档错、是脚本错：
+
+1. **孤儿 XML**：surefire 不清理已删除测试类的旧报告，直接求和会把它们算进去。改成按类名反查
+   `src/test/java`，找不到源文件的算孤儿、不计入。
+2. **IT 混进单测报告**：手工执行 `-Dtest='*IT' verify` 时 surefire 也跑 IT，报告落进
+   `surefire-reports`。`asura-kafka` 因此虚高到 88 条（真实 73，混进了 `ApiErrorSemanticsIT` 10 条
+   与 `OrderEventFlowIT` 5 条）。改成按类名 `IT` 后缀区分。
+3. **嵌套测试类**：报告文件名是 `Outer$Inner`，源文件只有 `Outer.java`。按 `$` 截断再反查。
+
+修完这三个，`asura-kafka` 73/73、`asura-consul` 12/12 全部对上——之前那份"10 处文档不一致"的清单
+里，大部分是脚本自己的噪声。**检查器必须先自证，否则它批量生产的是一堆假工单。**
+
+`check-test-hygiene.sh` 抓到 10 处方法内新建 HTTP 客户端，9 处登记进 baseline（都有正当理由：
+SSL 信任自签、SSE 流式、超时场景），`asura-admin` 与 `asura-restful` 留作待修（P1/P3 闭环时处理）。
+
+**三、三层体检与资源约束**
+
+L1 静态（13 项，全仓 50 秒，纯文本，不起容器）→ L2 单模块单测 + 覆盖率（分钟级）→
+L3 单模块 IT（十分钟级，起容器）。用户明确要求"不要一次跑完所有模块，一个一个跑，跑完清容器"，
+所以 `healthcheck.sh <模块> --with-it` 在 IT 结束后立即执行
+`docker rm -f $(docker ps -a --filter label=org.testcontainers=true --format {{.ID}})`，
+峰值只占一个模块的容器。
+
+**结果**：`./scripts/healthcheck.sh` 全仓 PASS 13 / FAIL 0（49 秒）；
+新增 `HEALTHCHECK.md` 作为 74 个模块的持久化总表（分组、端口、类型、单测/集成条数、IT 依赖、待办）；
+`healthcheck-report.sh` 可随时重新生成，避免手写表格漂移。
+
 ### 4.6.190 asura-consul：注册成功、端口也对，但在 Docker Desktop 上健康检查永远是 critical
 
 这轮本来只是"把三个模块测试代码里的 Jackson 2 换成 Jackson 3"（admin / consul / disruptor 的 IT 都在用

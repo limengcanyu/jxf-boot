@@ -2453,3 +2453,84 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 1. 这个模块的测试是单测还是 `*IT`？纯 IT 的模块在单测口径下永远是 0%，别拿那个数字当质量问题。
 2. 有没有时间敏感用例？插桩会慢 10%~40%，慢机器上更明显，先把窗口拉够再打开覆盖率。
 3. 门槛是护栏还是目标？护栏设"现值 -1~2 个点"，目标写在 `MODULE_REVIEW` 里，两者不要混。
+
+## 10. 模块体检：13 项与一条命令
+
+### 为什么要有这一层
+
+前面九节的规则都很具体，但散在九个脚本里。每轮改完一个模块要手工拼 9 条 `bash` + 2 条 `mvn`，
+**漏一条就不会发现**。4.6.190 的 `HttpClient` 连接泄漏就是这么漏的——它不在任何一条命令的覆盖范围里，
+是改 consul IT 时顺手撞见的。质量不能取决于"这一轮有没有想起来查"。
+
+### 13 项
+
+| # | 检查项 | 脚本 | 失败意味着 |
+| --: | :--- | :--- | :--- |
+| 1 | 包结构 | `check-module-structure.sh` | 骨架包不合规（controller/service/mapper 混放） |
+| 2 | 端口标注 | `check-doc-ports.sh` | 代码端口与 `ARCHITECTURE.md` 模块表不一致 |
+| 3 | BOM 覆盖 | `check-bom-coverage.sh` | 模块没进 `dependencyManagement`，或 `type` 与 packaging 不匹配 |
+| 4 | 空壳测试 | `check-empty-tests.sh` | 存在只断言 `true` 的 `@Test` |
+| 5 | 异常出口 | `check-exception-exits.sh` | 4xx 会被 `Exception` 兜底洗成 500 |
+| 6 | 错误信封 | `check-error-envelope.sh` | 4xx 响应体形状不统一 |
+| 7 | 控制器 4xx | `check-controller-4xx.sh` | 控制器里 `ResponseEntity.notFound().build()` 绕过 advice |
+| 8 | 框架文案 | `check-framework-titles.sh` | 框架英文原文被回给客户端 |
+| 9 | 骨架包 | `check-skeleton-packages.sh` | 出现明令禁止的包名 |
+| 10 | Jackson 代际 | `check-jackson2-residue.sh` | main 里还有 Jackson 2 的 `import`/依赖 |
+| 11 | H2 残留 | `check-h2-residue.sh` | 出现 H2 依赖或 `jdbc:h2` 连接串 |
+| 12 | 文档数字 | `check-doc-numbers.sh` | README 写的测试条数与报告不符 |
+| 13 | 测试卫生 | `check-test-hygiene.sh` | `@MockBean`/`@SpyBean`，或方法内新建 HTTP 客户端 |
+
+第 10~13 项是 4.6.191 新增的。四项的共同点是：**测试全绿也发现不了**。
+Jackson 2 与 3 序列化普通 POJO 的输出一致；H2 兼容模式能跑通大部分 SQL；
+文档数字没人会去数；测试里漏连接池的代价在中间件那边（429），不在断言这边。
+
+### 怎么跑
+
+```bash
+./scripts/healthcheck.sh                        # 全仓 13 项，50 秒，不起容器
+./scripts/healthcheck.sh asura-kafka            # 该模块 13 项 + 单测 + 覆盖率
+./scripts/healthcheck.sh asura-kafka --with-it  # 再加 IT，结束后自动清容器
+./scripts/healthcheck.sh asura-kafka --no-test  # 只跑静态
+./scripts/healthcheck-report.sh                 # 重新生成 HEALTHCHECK.md
+```
+
+单模块模式会先删掉该模块的 `surefire-reports` / `failsafe-reports` 再跑，
+因为 surefire 不清理已删除测试类的旧 XML，不删的话"实际条数"是错的。
+
+### 四个新检查项的三个设计约束
+
+1. **检查器必须先自证**。`check-doc-numbers.sh` 第一版报出"10 处文档不一致"，
+   逐个核对发现大部分是脚本自己的 bug：孤儿 XML、`-Dtest='*IT'` 时 IT 报告混进
+   `surefire-reports`、嵌套类 `Outer$Inner` 反查不到源文件。修完只剩真实问题。
+   **一个批量生产假工单的检查器，比没有检查器更糟**——它会消耗掉对体检结果的信任。
+2. **artifactId 不能单独用**。Jackson 3 的坐标是 `tools.jackson.core:jackson-databind`，
+   artifactId 与 Jackson 2 完全同名，只看 artifactId 会把已迁移的模块误报成残留。
+3. **棘轮优于豁免**。`asura-tree` 确实需要 Jackson 2 的异常类（验证 `GlobalExceptionHandler`
+   两代兼容分支），9 处方法内 HTTP 客户端也确实各有理由。这些登记进
+   `scripts/jackson2-baseline.txt` 与 `scripts/test-hygiene-baseline.txt`，
+   修好一个删一行，只减不增；新增的一律直接修，不许往 baseline 里加。
+
+### 三层与资源约束
+
+| 层 | 内容 | 成本 | 起容器 |
+| :--- | :--- | :--- | :--- |
+| L1 | 13 项静态，全仓 | 50 秒 | 否 |
+| L2 | 单模块单测 + 覆盖率 | 1~3 分钟 | 否 |
+| L3 | 单模块 IT | 1~10 分钟 | 是 |
+
+L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就吃紧，中途 kill 构建会留下孤儿容器占满内存。
+`--with-it` 在 IT 结束后立即清理：
+
+```bash
+docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")
+```
+
+只清 `label=org.testcontainers=true`，不碰用户自己的容器（`asura-mysql`、`asura-consul-probe`、`yichen-*`、`yc-*` 等）。
+
+### 单模块验收标准
+
+1. `./scripts/healthcheck.sh <模块>` 13 项全 PASS；
+2. 单测通过，分支覆盖率不低于 85%（低于时在 `MODULE_REVIEW` 写明理由）；
+3. 该模块 IT 全绿，跑完 `docker ps -a --filter label=org.testcontainers=true` 为空；
+4. 四份文档同步：模块 `README.md`、`TESTING.md`、`MODULE_REVIEW.md`、`ARCHITECTURE.md`；
+5. 一个模块一个 commit，message 按缺陷分条。
