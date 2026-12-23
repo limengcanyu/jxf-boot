@@ -2532,11 +2532,15 @@ assertThat(body.get("msg")).isEqualTo("缺少必填参数：companyId");
 8. 链式类型会断：`client.method(HttpMethod)` 返回 `RequestBodySpec`，而 `body(Object)` 返回的是
    `RequestHeadersSpec<?>`，之后不能再点 `contentType`。写 `raw(method, path, contentType, body, accept)` 这类 helper 时，
    把中间态声明成 `RestTestClient.RequestBodySpec`，最后一步 `body` 的返回值接成 `RequestHeadersSpec<?>` 再 `exchange()`。
+   注意 helper 里 body 可为 null（"连 Content-Type 都不带"的用例），要写成
+   `RequestHeadersSpec<?> ready = body == null ? spec : spec.body(body);`，否则会发出空字符串体、把 415 变成 400。
+   `accept` 用 `spec.accept(MediaType.parseMediaType(accept))`，不要手搓 header。
 
-进度：4.6.226 已迁 21 个测试类 / 121 条 IT——`asura-netty`（3 个 / 8 条）、`asura-basic`（3 个 / 21 条）、
+进度：4.6.226 已迁 25 个测试类 / 162 条 IT——`asura-netty`（3 个 / 8 条）、`asura-basic`（3 个 / 21 条）、
 `asura-monitor`（3 个 / 13 条）、`asura-code-executor`（2 个 / 16 条）、`asura-auto-configuration`（2 个 / 7 条）、
 `asura-admin`（2 个 / 12 条）、`asura-configuration-processor`（1 个 / 7 条）、`asura-deploy`（1 个 / 4 条）、
-`asura-resilience`（2 个 / 8 条）、`asura-restful`（2 个 / 20 条）。
+`asura-resilience`（2 个 / 8 条）、`asura-restful`（2 个 / 20 条）、`asura-i18n`（1 个 / 14 条）、
+`asura-log`（1 个 / 9 条）、`asura-fastexcel`（2 个 / 18 条）。
 剩余清单与"哪几个不该迁"的判定见 `MODULE_REVIEW.md` 4.6.226。
 
 两条只有迁到 `asura-restful`/`asura-resilience` 才会撞上的：

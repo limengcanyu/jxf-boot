@@ -19,14 +19,12 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.ResponseEntity;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -37,11 +35,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>每个用例走不同路径，避免共用 Spring 上下文时指标互相污染。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@AutoConfigureTestRestTemplate
 class RequestMonitorIT {
 
-	@Autowired
-	private TestRestTemplate rest;
+	@LocalServerPort
+	private int port;
+
+	private RestTestClient client;
 
 	@Autowired
 	private RequestMetrics requestMetrics;
@@ -55,8 +54,27 @@ class RequestMonitorIT {
 
 	@BeforeEach
 	void attachAppenders() {
+		client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
 		attach(RequestMonitorInterceptor.class, interceptorLogs);
 		attach(SlowRequestHandler.class, alertLogs);
+	}
+
+	/** 只发请求、不关心响应：日志/指标类用例看的是旁路产物。 */
+	private void read(String uri) {
+		client.get().uri(uri).exchange().expectBody(String.class).returnResult();
+	}
+
+	private EntityExchangeResult<String> get(String uri, HttpStatus expectedStatus) {
+		return client.get().uri(uri).exchange()
+				.expectStatus().isEqualTo(expectedStatus)
+				.expectBody(String.class).returnResult();
+	}
+
+	private EntityExchangeResult<String> getWithTrace(String uri, String traceId) {
+		return client.get().uri(uri)
+				.header(TraceIdFilter.TRACE_ID_HEADER, traceId)
+				.exchange()
+				.expectBody(String.class).returnResult();
 	}
 
 	@AfterEach
@@ -68,8 +86,7 @@ class RequestMonitorIT {
 	@Test
 	@DisplayName("普通请求耗时记为秒，不会放大 1000 倍")
 	void recordsDurationInSeconds() {
-		ResponseEntity<String> response = rest.getForEntity("/api/test/basic", String.class);
-		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+		get("/api/test/basic", HttpStatus.OK);
 
 		Timer timer = meterRegistry.find("http.request.duration").tag("request", "GET:/api/test/basic").timer();
 		assertThat(timer).isNotNull();
@@ -83,7 +100,7 @@ class RequestMonitorIT {
 	@DisplayName("超过阈值的请求发慢请求事件，且用 WARN 不用 ERROR")
 	void raisesSlowRequestAlert() {
 		long startedAt = System.nanoTime();
-		rest.getForEntity("/api/test/delay?delayMs=600", String.class);
+		read("/api/test/delay?delayMs=600");
 		long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
 
 		assertThat(elapsedMs).isGreaterThanOrEqualTo(500);
@@ -98,8 +115,7 @@ class RequestMonitorIT {
 	@Test
 	@DisplayName("异常请求的日志状态码与真实响应一致")
 	void logsRealStatusOnException() {
-		ResponseEntity<String> response = rest.getForEntity("/api/test/with-exception?throwException=true", String.class);
-		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+		get("/api/test/with-exception?throwException=true", HttpStatus.INTERNAL_SERVER_ERROR);
 
 		assertThat(interceptorLogs.list).anySatisfy(event ->
 				assertThat(event.getFormattedMessage()).contains("GET:/api/test/with-exception", "状态:500"));
@@ -112,7 +128,11 @@ class RequestMonitorIT {
 	@Test
 	@DisplayName("请求结束后活跃请求数回到 0")
 	void releasesActiveRequestCounter() {
-		rest.postForEntity("/api/test/json-body", java.util.Map.of("a", 1), String.class);
+		client.post().uri("/api/test/json-body")
+			.contentType(MediaType.APPLICATION_JSON)
+			.body(java.util.Map.of("a", 1))
+			.exchange()
+			.expectBody(String.class).returnResult();
 
 		assertThat(requestMetrics.activeRequests()).isZero();
 	}
@@ -120,7 +140,7 @@ class RequestMonitorIT {
 	@Test
 	@DisplayName("参数里的敏感值不进日志")
 	void neverLogsRawPasswords() {
-		rest.getForEntity("/api/test/with-params?name=test&age=20&mobile=13800138000&password=123456", String.class);
+		read("/api/test/with-params?name=test&age=20&mobile=13800138000&password=123456");
 
 		assertThat(interceptorLogs.list)
 			.extracting(ILoggingEvent::getFormattedMessage)
@@ -131,16 +151,14 @@ class RequestMonitorIT {
 	@Test
 	@DisplayName("delayMs 越界返回 400，不会挂住线程")
 	void rejectsOutOfRangeDelay() {
-		assertThat(rest.getForEntity("/api/test/delay?delayMs=-1", String.class).getStatusCode())
-			.isEqualTo(HttpStatus.BAD_REQUEST);
-		assertThat(rest.getForEntity("/api/test/delay?delayMs=600000", String.class).getStatusCode())
-			.isEqualTo(HttpStatus.BAD_REQUEST);
+		get("/api/test/delay?delayMs=-1", HttpStatus.BAD_REQUEST);
+		get("/api/test/delay?delayMs=600000", HttpStatus.BAD_REQUEST);
 	}
 
 	@Test
 	@DisplayName("表单数组与嵌套属性的 key 也脱敏：password[] / user.password 是真会出现的形态")
 	void masksArrayAndNestedKeys() {
-		rest.getForEntity("/api/test/with-params?name=test&password[]=654321&user.password=888888", String.class);
+		read("/api/test/with-params?name=test&password[]=654321&user.password=888888");
 
 		assertThat(interceptorLogs.list)
 			.extracting(ILoggingEvent::getFormattedMessage)
@@ -151,13 +169,9 @@ class RequestMonitorIT {
 	@Test
 	@DisplayName("超长的 X-Trace-Id 不采用：响应头换成自己生成的 ULID，不把 200 字符的串写回去")
 	void unsafeTraceIdHeaderIsReplaced() {
-		HttpHeaders headers = new HttpHeaders();
-		headers.add(TraceIdFilter.TRACE_ID_HEADER, "a".repeat(200));
+		EntityExchangeResult<String> response = getWithTrace("/api/test/basic", "a".repeat(200));
 
-		ResponseEntity<String> response = rest.exchange("/api/test/basic", HttpMethod.GET,
-				new HttpEntity<>(headers), String.class);
-
-		String traceId = response.getHeaders().getFirst(TraceIdFilter.TRACE_ID_HEADER);
+		String traceId = response.getResponseHeaders().getFirst(TraceIdFilter.TRACE_ID_HEADER);
 		assertThat(traceId).isNotNull();
 		assertThat(UlidGenerator.isValid(traceId)).isTrue();
 	}
@@ -165,13 +179,9 @@ class RequestMonitorIT {
 	@Test
 	@DisplayName("合法的上游 traceId 原样沿用，跨服务串联不被打断")
 	void safeTraceIdHeaderIsReused() {
-		HttpHeaders headers = new HttpHeaders();
-		headers.add(TraceIdFilter.TRACE_ID_HEADER, "gateway-abc_1.2");
+		EntityExchangeResult<String> response = getWithTrace("/api/test/basic", "gateway-abc_1.2");
 
-		ResponseEntity<String> response = rest.exchange("/api/test/basic", HttpMethod.GET,
-				new HttpEntity<>(headers), String.class);
-
-		assertThat(response.getHeaders().getFirst(TraceIdFilter.TRACE_ID_HEADER)).isEqualTo("gateway-abc_1.2");
+		assertThat(response.getResponseHeaders().getFirst(TraceIdFilter.TRACE_ID_HEADER)).isEqualTo("gateway-abc_1.2");
 	}
 
 	private static void attach(Class<?> type, ListAppender<ILoggingEvent> appender) {

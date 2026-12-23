@@ -1,15 +1,15 @@
 package org.asura.i18n;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
-import org.springframework.http.ResponseEntity;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -21,11 +21,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "spring.profiles.active=dev")
-@AutoConfigureTestRestTemplate
 class I18nEndpointsIT {
 
-    @Autowired
-    private TestRestTemplate rest;
+    @LocalServerPort
+    private int port;
+
+    private RestTestClient client;
+
+    @BeforeEach
+    void setUp() {
+        client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+    }
 
     @Test
     @DisplayName("不指定语言时默认英文")
@@ -73,55 +79,56 @@ class I18nEndpointsIT {
     @Test
     @DisplayName("业务异常的提示跟随语言，且状态码取自错误枚举（参数错是 400，不是 500）")
     void exceptionMessageIsLocalized() {
-        ResponseEntity<String> zh = get("/enum-exception?lang=zh-CN", null);
-        assertThat(zh.getStatusCode().value()).isEqualTo(400);
+        EntityExchangeResult<String> zh = get("/enum-exception?lang=zh-CN", null);
+        assertThat(statusOf(zh)).isEqualTo(400);
         assertThat(body(zh)).contains("\"code\":400", "参数格式错误");
 
-        ResponseEntity<String> en = get("/enum-exception?lang=en", null);
-        assertThat(en.getStatusCode().value()).isEqualTo(400);
+        EntityExchangeResult<String> en = get("/enum-exception?lang=en", null);
+        assertThat(statusOf(en)).isEqualTo(400);
         assertThat(body(en)).contains("\"code\":400", "Parameter format error");
     }
 
     @Test
     @DisplayName("路径不存在是 404，文案跟着语言走，不是 500 系统繁忙")
     void unknownPathIsNotFound() {
-        ResponseEntity<String> en = get("/no-such-path", null);
-        assertThat(en.getStatusCode().value()).isEqualTo(404);
+        EntityExchangeResult<String> en = get("/no-such-path", null);
+        assertThat(statusOf(en)).isEqualTo(404);
         assertThat(body(en)).contains("\"code\":404", "Path not found: /no-such-path");
 
-        ResponseEntity<String> zh = get("/no-such-path", "zh-CN");
-        assertThat(zh.getStatusCode().value()).isEqualTo(404);
+        EntityExchangeResult<String> zh = get("/no-such-path", "zh-CN");
+        assertThat(statusOf(zh)).isEqualTo(404);
         assertThat(body(zh)).contains("路径不存在：/no-such-path");
     }
 
     @Test
     @DisplayName("方法不支持是 405，且英文请求回英文（原来硬编码中文）")
     void methodNotAllowedIsLocalized() {
-        HttpHeaders headers = new HttpHeaders();
-        headers.set(HttpHeaders.ACCEPT_LANGUAGE, "en");
-        ResponseEntity<String> en = rest.exchange("/enum-desc", HttpMethod.DELETE, new HttpEntity<>(headers), String.class);
+        EntityExchangeResult<String> en = client.method(HttpMethod.DELETE).uri("/enum-desc")
+                .header(HttpHeaders.ACCEPT_LANGUAGE, "en")
+                .exchange()
+                .expectBody(String.class).returnResult();
 
-        assertThat(en.getStatusCode().value()).isEqualTo(405);
+        assertThat(en.getStatus().value()).isEqualTo(405);
         assertThat(body(en)).contains("\"code\":405", "Method not allowed: DELETE");
     }
 
     @Test
     @DisplayName("缺必填参数是 400 而不是 500，文案跟着语言走")
     void missingParameterIsBadRequest() {
-        ResponseEntity<String> en = get("/enum-desc-param?operate=pay&orderNo=1", null);
-        assertThat(en.getStatusCode().value()).isEqualTo(400);
+        EntityExchangeResult<String> en = get("/enum-desc-param?operate=pay&orderNo=1", null);
+        assertThat(statusOf(en)).isEqualTo(400);
         assertThat(body(en)).contains("\"code\":400", "Parameter format error");
 
-        ResponseEntity<String> zh = get("/enum-desc-param?operate=pay&orderNo=1", "zh-CN");
-        assertThat(zh.getStatusCode().value()).isEqualTo(400);
+        EntityExchangeResult<String> zh = get("/enum-desc-param?operate=pay&orderNo=1", "zh-CN");
+        assertThat(statusOf(zh)).isEqualTo(400);
         assertThat(body(zh)).contains("\"code\":400", "参数格式错误");
     }
 
     @Test
     @DisplayName("lang 参数写畸形（-、--）不 500，退回 Accept-Language / 默认语言")
     void malformedLangParameterDoesNotFail() {
-        ResponseEntity<String> dash = get("/enum-desc?lang=-", null);
-        assertThat(dash.getStatusCode().is2xxSuccessful()).isTrue();
+        EntityExchangeResult<String> dash = get("/enum-desc?lang=-", null);
+        assertThat(dash.getStatus().is2xxSuccessful()).isTrue();
         assertThat(body(dash)).contains("\"data\":\"状态：Success | 类型：Payment\"");
 
         assertThat(body(get("/enum-desc?lang=--", "zh-CN"))).contains("\"data\":\"状态：成功 | 类型：支付\"");
@@ -147,18 +154,18 @@ class I18nEndpointsIT {
     void responseDeclaresLanguageVariants() {
         // 同一个 URL 会返回不同语言，但中间层（浏览器缓存、nginx proxy_cache、CDN）只按 URL 做键。
         // 没有这两个头时，第一个中文客户端的响应会被缓存下来发给英文客户端——本地 curl 永远复现不出来
-        ResponseEntity<String> zh = get("/enum-desc", "zh-CN");
-        assertThat(zh.getHeaders().getFirst(HttpHeaders.VARY)).contains("Accept-Language");
-        assertThat(zh.getHeaders().getFirst(HttpHeaders.CONTENT_LANGUAGE)).isEqualTo("zh-CN");
+        EntityExchangeResult<String> zh = get("/enum-desc", "zh-CN");
+        assertThat(zh.getResponseHeaders().getFirst(HttpHeaders.VARY)).contains("Accept-Language");
+        assertThat(zh.getResponseHeaders().getFirst(HttpHeaders.CONTENT_LANGUAGE)).isEqualTo("zh-CN");
 
-        ResponseEntity<String> en = get("/enum-desc", "en");
-        assertThat(en.getHeaders().getFirst(HttpHeaders.CONTENT_LANGUAGE)).isEqualTo("en");
+        EntityExchangeResult<String> en = get("/enum-desc", "en");
+        assertThat(en.getResponseHeaders().getFirst(HttpHeaders.CONTENT_LANGUAGE)).isEqualTo("en");
 
         // 404 走的是 @ExceptionHandler，拦截器的 postHandle 根本不执行，所以必须是 Filter 干的活
-        ResponseEntity<String> notFound = get("/no-such-path", "zh-CN");
-        assertThat(notFound.getStatusCode().value()).isEqualTo(404);
-        assertThat(notFound.getHeaders().getFirst(HttpHeaders.VARY)).contains("Accept-Language");
-        assertThat(notFound.getHeaders().getFirst(HttpHeaders.CONTENT_LANGUAGE)).isEqualTo("zh-CN");
+        EntityExchangeResult<String> notFound = get("/no-such-path", "zh-CN");
+        assertThat(statusOf(notFound)).isEqualTo(404);
+        assertThat(notFound.getResponseHeaders().getFirst(HttpHeaders.VARY)).contains("Accept-Language");
+        assertThat(notFound.getResponseHeaders().getFirst(HttpHeaders.CONTENT_LANGUAGE)).isEqualTo("zh-CN");
     }
 
     @Test
@@ -168,17 +175,21 @@ class I18nEndpointsIT {
         assertThat(body(get("/enum-desc-async?lang=en", null))).contains("异步线程返回：Success");
     }
 
-    private ResponseEntity<String> get(String path, String acceptLanguage) {
-        HttpHeaders headers = new HttpHeaders();
+    private EntityExchangeResult<String> get(String path, String acceptLanguage) {
+        RestTestClient.RequestHeadersSpec<?> ready = client.get().uri(path);
         if (acceptLanguage != null) {
-            headers.set(HttpHeaders.ACCEPT_LANGUAGE, acceptLanguage);
+            ready = ready.header(HttpHeaders.ACCEPT_LANGUAGE, acceptLanguage);
         }
-        return rest.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+        return ready.exchange().expectBody(String.class).returnResult();
     }
 
-    /** 只看响应体：错误类接口已经是真实 4xx/5xx，TestRestTemplate 不会因为状态码抛异常。 */
-    private static String body(ResponseEntity<String> response) {
-        assertThat(response.getBody()).isNotNull();
-        return response.getBody();
+    private static int statusOf(EntityExchangeResult<String> response) {
+        return response.getStatus().value();
+    }
+
+    /** 只看响应体：错误类接口已经是真实 4xx/5xx，客户端不会因为状态码抛异常。 */
+    private static String body(EntityExchangeResult<String> response) {
+        assertThat(response.getResponseBody()).isNotNull();
+        return response.getResponseBody();
     }
 }

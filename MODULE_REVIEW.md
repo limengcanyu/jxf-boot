@@ -6544,10 +6544,28 @@ basic 3+3+15=21 条全绿，测试容器清零。
    迁后仍是 `expectBody(byte[].class)`，`Retry-After` 这类响应头从 `getResponseHeaders()` 取。
 3. 迁移时补上"创建成功"的状态码断言（原来是 `postForEntity` 后不看状态码），实测是 **201 CREATED**，不是 200。
 
-剩余 11 个文件里，`asura-guava`/`asura-redis-jedis` 两个用裸 `HttpClient`、`asura-http-client`/`asura-logstash`
-两个是包装器单测（合计 4 个不迁），真正待迁 7 个：`asura-ai-alibaba`、`asura-caffeine`、`asura-fastexcel`（2 个，含
-multipart 导入导出）、`asura-i18n`、`asura-knife4j`、`asura-log`、`asura-logstash` 的 `LogstashHealthGroupsIT`、
-`asura-skywalking`、`asura-tree`。
+**第六批（`asura-i18n` / `asura-log` / `asura-fastexcel`，4 个类 41 条）：**
+
+- `asura-i18n/I18nEndpointsIT`（14 条）：抽 `get(path, acceptLanguage)` / `statusOf(...)` / `body(...)` 三个 helper，
+  `Accept-Language` 走 `.header(...)` 而不是 `setAcceptLanguage`（`RestTestClient` 没这个便捷方法）；
+  `DELETE` 这类非 GET 方法用 `client.method(DELETE).uri(...).header(...)`。
+- `asura-log/RequestMonitorIT`（9 条）：三条 helper 分别对应"只关心有没有响应"（`read(uri)`，返回
+  `EntityExchangeResult<byte[]>` 不解析）、"只关心状态码"（`get(uri, HttpStatus)`）、"要 traceId 头"（`getWithTrace`）。
+  `postForEntity(..., Map.of("a", 1))` 改成 `client.post().contentType(JSON).body(Map.of(...))`——`body(Object)`
+  自动走 Jackson 转换器，不需要手写 JSON 字符串。
+- `asura-fastexcel/ExcelImportIT`（15 条）+ `ExportIT`（3 条）：multipart 抽成 `multipart(content, fileName)` 返回
+  `MultiValueMap<String,Object>`（文件仍是重写 `getFilename()` 的 `ByteArrayResource`），
+  `upload(...)` 再包一层 `.contentType(MULTIPART_FORM_DATA).body(form)`；`ResponseEntity<Map>` 整体换成
+  `EntityExchangeResult<Map>`（**保留裸 `Map`**，不写 `Map<String,Object>`，这样 `body.get("msg").toString()`
+  这类既有断言一个字都不用改）。`raw(method, path, body, contentType, accept)` 是这批唯一的坑：
+  `body` 允许为 null（"连 Content-Type 都不带 → 415"用例），写成 `spec.body(null)` 会退化成空字符串体、
+  服务端当成有体无类型，415 变 400；必须 `RequestHeadersSpec<?> ready = body == null ? spec : spec.body(body);`。
+  导出侧 `expectBody(byte[].class)` 照旧，只把 `getStatusCode()/getBody()/getHeaders()` 换成
+  `getStatus()/getResponseBody()/getResponseHeaders()`。
+
+剩余待迁 9 个文件：`asura-ai-alibaba`、`asura-caffeine`、`asura-knife4j`、`asura-logstash` 的 `LogstashHealthGroupsIT`、
+`asura-skywalking`、`asura-tree`（另 `asura-guava`/`asura-redis-jedis` 用裸 `HttpClient`、`asura-http-client`/`asura-logstash`
+两个包装器单测，合计 4 个不迁）。已完成 25 个类 / 162 条。
 
 ### 4.6.225 依赖升到最新稳定版：26 项升、2 项按住、一堆"假更新"不碰（4.6.225）
 
