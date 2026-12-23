@@ -3,6 +3,7 @@ package org.asura.okhttp.controller;
 import org.asura.okhttp.model.User;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -32,7 +33,7 @@ class JdControllerTest {
     private final MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller)
                     .setMessageConverters(
                             new org.springframework.http.converter.StringHttpMessageConverter(StandardCharsets.UTF_8),
-                            new org.springframework.http.converter.json.MappingJackson2HttpMessageConverter())
+                            new JacksonJsonHttpMessageConverter())
                     .build();
 
     @Test

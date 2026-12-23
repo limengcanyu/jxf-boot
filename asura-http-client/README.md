@@ -79,6 +79,14 @@ curl -sk "https://localhost:9527/template/getRequestParam?id=9"
 
 **OkHttp 单例不再用双重检查锁。** `httpClient` / `httpsClient` 没有 `volatile` 时，DCL 是坏的：别的线程可能看到"引用已赋值、对象没构造完"的半成品。改成 `synchronized` 方法——初始化只发生一次，之后只是一次空判断，和一次网络往返比起来锁开销可以忽略。
 
+**"校验证书"的客户端不能做成无键单例。** `httpClient` / `httpsClient` 只有一个，是因为它们不带参数；
+而 CA 是调用方传进来的：不同业务访问不同服务端，各用各的证书。原来也是
+`if (verifyCaHttpsClient == null) init(...)`，于是第二张证书被静默丢掉、
+拿第一张 CA 去验链——调用方声明"只信任 other-ca"，实际信任集合是 ds.crt，
+该失败的握手成功、该成功的握手全失败（`unable to find valid certification path`）。
+现在按证书内容的 SHA-256 分桶缓存：同一张证书复用（连接池一份），换一张就是另一个客户端。
+参数校验放在查缓存之前，缓存建好后传 `null` 一样报错。
+
 **端点要绑死 HTTP 方法。** `TemplateController` 原来用不带 method 的 `@RequestMapping`，`DELETE /template/getRequestParam` 也返回 200。现在 `@GetMapping` / `@PostMapping`，方法不对是 405。
 
 **资源读取的三种方式。** 都用 `Resource` 抽象，差别在于对"jar 包内资源"的支持：
@@ -105,17 +113,18 @@ curl -sk "https://localhost:9527/template/getRequestParam?id=9"
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-http-client -am test                                  # 62 条单元
+mvn -B -pl asura-http-client -am test                                  # 64 条单元
 mvn -B -pl asura-http-client -am verify -Pintegration -DskipITs=false   # + 11 条集成
 ```
 
-行覆盖 184/184 = 100%，分支 52/52 = 100%（指令 780/782：剩下 2 条是信任所有证书的 `checkServerTrusted`
-空实现，只在 IT 真握手时执行，单测覆盖口径里看不到）。
+行覆盖 200/209 = 95.7%，分支 53/54 = 98.1%（指令 841/871）。没盖到的集中在两处：
+信任所有证书的 `checkServerTrusted` 空实现（只在 IT 真握手时执行），
+以及 `catch` 里的 `IllegalStateException` 兜底（JRE 连 SHA-256 都没有才可能进）。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
 | `ResourceServiceTest` | 19 | 纯单元 | 三种读取方式、`../` 穿越、软链接越界、软链接指向根内（放行）、成环/失效链接、1 MiB 上限与边界、缺失资源、空参数、IO 失败映射、**`file:` 越界被同一套检查拦下**、**`http:`/`ftp:` 协议被拒**、**裸路径按 classpath 处理**、`classpath:` 仍可读 |
-| `OkHttpClientUtilTest` | 9 | 纯单元 | 三个客户端的单例复用、超时、连接池参数（反射读 OkHttp 的私有字段）、SSL 工厂替换、空参数校验、`TrustManager` 结果校验 |
+| `OkHttpClientUtilTest` | 12 | 纯单元 | 三个客户端的单例复用、超时、连接池参数（反射读 OkHttp 的私有字段）、SSL 工厂替换、空参数校验、`TrustManager` 结果校验、**换一张 CA 拿到另一个客户端**、**缓存建好后传 `null`/空证书/空白别名仍报错** |
 | `JdControllerTest` | 10 | 纯单元 | 五种请求形态（查询参数、JSON、表单、裸流、多文件）、随机字段落在候选集内、缺参 400、**裸流超 1 MiB 抛 413**、**刚好 1 MiB 放行** |
 | `TemplateControllerTest` | 5 | 纯单元 | GET 回显、缺参 400、**动词不匹配 405**、POST body 合并 |
 | `ResourceControllerTest` | 5 | 纯单元 | 三端点路由与默认值、非法参数 400、缺参 400、超限 400 |
@@ -140,6 +149,12 @@ mvn -B -pl asura-http-client -am verify -Pintegration -DskipITs=false   # + 11 �
 - **`random.nextInt(1)` 恒为 0**，原代码"性别"永远返回"男"、"座右铭"永远取不到第三条，已改为 `nextInt(数组长度)`。
 - **双重检查锁必须有 `volatile`**。少了它，代码能跑、压测也可能过，但在多核 + JIT 重排下会漏出半构造实例。要么加 `volatile`，要么干脆用 `synchronized` 方法。
 - **`Files.exists(path)` 会吞掉 ELOOP/ENOENT 返回 `false`**。想判断"这个符号链接条目本身存在吗"必须用 `Files.exists(path, LinkOption.NOFOLLOW_LINKS)`，否则成环、失效的链接会被当成"文件不存在"，报错方向完全错。
+- **"按参数区分"的东西不能塞进无键单例**。`OkHttpClientUtil` 里 `verifyCaHttpsClient` 是静态单例，
+  而 CA 是入参：第二张证书进来时 `if (x == null)` 直接跳过初始化、返回第一张证书建好的实例。
+  这类 bug 不会抛异常，表现是"配了证书还是握手失败"，或者更糟——本该被拒的对端被放行。
+  判据是"这个方法有没有参数参与构造"，有就必须以参数为键。
+- **非 X509 / 空 null 元素不会在 `sslContext.init` 处报错，而是报一个完全无关的异常**，
+  所以在交给 `SSLContext` 之前先校验 `TrustManager[]` 的形状（`requireSingleX509TrustManager`）。
 - **Spring 7 的 Jackson 转换器改名了**：`MappingJackson2HttpMessageConverter` → `JacksonJsonHttpMessageConverter`。测试里按实现类写死会红在名字上，按"有 JSON 转换器"断言更稳。
 - **`ResourceLoader.getResource(location)` 是"什么前缀都认"的**。它会把 `file:` 的绝对路径、`http:` 的远端地址
   一并接住，于是"根目录越界检查"和"SSRF 防护"两个都得在调用它之前做。只做 `normalize()+startsWith` 的

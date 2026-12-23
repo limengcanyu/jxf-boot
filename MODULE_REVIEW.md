@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.216 asura-http-client：CA 客户端是无键静态单例，第二张证书被静默丢弃
+
+**缺陷（信任集合与调用方声明不一致）。** `OkHttpClientUtil.getHttpsClient(InputStream ca, String alias)`
+把"需要校验证书"的客户端也做成了无键静态单例：
+
+```java
+if (verifyCaHttpsClient == null) { ... initHttpsClient(true, ca, alias); }
+return verifyCaHttpsClient;   // 第二张证书进来时直接命中这里
+```
+
+CA 是调用方传进来的参数，不同业务访问不同服务端时各用各的证书。先装 `ds.crt` 建好实例，
+之后用 `other-ca.crt` 调用直接返回第一个实例——**传入的 CA 被丢掉**：
+
+- 该失败的成功：本该只信任 other-ca 的调用，拿 ds.crt 去验链，信任集合与声明不符；
+- 该成功的失败：本就该信任 other-ca 的握手全部报 `unable to find valid certification path`，
+  而代码上看证书确实"装过了"。
+
+参数校验同样被缓存吞掉：缓存建好后 `getHttpsClient(null, null)` 不报错，返回旧实例；
+原测试甚至把这条写成期望（`assertSame(client, getHttpsClient(null, null), "建好后复用同一个实例")`）。
+
+**实测（红）。** 新增 `differentCaGetsItsOwnClient`，用 `src/test/resources/client/other-ca.crt`
+（openssl 自签，另一张 CA）与 `ds.crt` 各建一次：
+
+```
+differentCaGetsItsOwnClient:114 两台不同 CA 的客户端被合成了一个 ==> expected: not same but was: <okhttp3.OkHttpClient@44d70181>
+caArgumentsAreValidatedBeforeCacheLookup:123 缓存已建好时传 null 证书也要报错 ==> Expected RuntimeException to be thrown, but nothing was thrown
+```
+
+**修法。** 以证书内容的 SHA-256 为键分桶缓存（`VERIFY_CA_CLIENTS`，`ConcurrentHashMap`）：
+同一张证书换别名/换路径仍复用同一个客户端（连接池一份），换一张就是另一个客户端；
+入参校验前移到查缓存之前（`null` / 空流 / 空白别名一律 `IllegalArgumentException`）。
+`httpsHelper(boolean, ...)` 那条"同一个方法按布尔分叉"的写法一并拆掉：
+校验证书走 `buildVerifyCaClient`，不校验证书走 `initTrustAllSslContext`，
+`if (false)` 这种残留分支不允许留在主干。
+
+**顺带修掉：两个测试类的 Jackson 2 转换器。** `JdControllerTest`、`TemplateControllerTest` 里
+`setMessageConverters(new MappingJackson2HttpMessageConverter())` 在 Spring 7 下编译能过、
+运行必炸——Jackson 2 的 databind 已不在运行期类路径：
+
+```
+java.lang.NoClassDefFoundError: com/fasterxml/jackson/databind/exc/InvalidDefinitionException
+  at org.asura.okhttp.controller.JdControllerTest.<init>(JdControllerTest.java:32)
+```
+
+15 条用例（JdControllerTest 10 + TemplateControllerTest 5）全部 error，等于这两个 controller
+一直没有被真正测过。换成 `JacksonJsonHttpMessageConverter` 后 64 条全绿。
+
+**测试与验收。** 单测 49 通过 + 15 error → **64 条全通过**；IT 11 条全绿；行 200/209（95.7%）、
+分支 53/54（98.1%）、方法 53/54。13 项体检与文档数字全 PASS，容器清理后复查为 0。
+`OkHttpClientUtilTest` 9 → 12 条。README §5/§7/§8 同步（新增"无键单例吞参数"这条坑）。
+
+**踩坑。** ①"按参数区分"的东西不能塞进无键单例，判据是"参数是否参与构造"；
+②`CertificateFactory.generateCertificate` 读流时会被读掉，要算指纹必须先读成 `byte[]`
+再包 `ByteArrayInputStream`；③缓存键取证书内容而不是别名——别名由调用方随手起，
+两张不同证书完全可能同名。
+
 ### 4.6.215 asura-graphql：本轮未发现功能缺陷（六轮之后审计仍全绿）
 
 P3 第五个模块。97 条单测 + 22 条 IT，行 100%、分支 100%、方法 100%、类 100%，16/16 体检全 PASS。

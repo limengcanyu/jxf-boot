@@ -5,6 +5,7 @@ import okhttp3.ConnectionPool;
 import okhttp3.OkHttpClient;
 
 import javax.net.ssl.*;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.*;
@@ -12,6 +13,9 @@ import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 
@@ -56,18 +60,19 @@ public class OkHttpClientUtil {
     private static X509TrustManager trustManager = null;
 
     /**
-     * HTTPS实例(需要校验CA)
-     * <p>
-     * 确保本条指令不会因编译器的优化而省略，且要求每次直接读值
+     * HTTPS实例(需要校验CA)，按"证书指纹 + 别名"分桶。
+     *
+     * <p>不能像另外两个客户端那样做成无键的单例：CA 是调用方传进来的参数，
+     * 不同业务访问不同服务端时用的是不同 CA。原来只有一个静态字段，
+     * 第二张证书传进来时被 {@code if (x == null)} 直接挡掉、返回第一个实例——
+     * 调用方声明"只信任 other-ca"，实际拿第一张 CA 去验链，信任集合和声明不一致。
+     * 反过来也报错得很隐蔽：本该信任新 CA 的请求全部握手失败，报 "unable to find valid
+     * certification path"，看代码却以为证书已经装了。</p>
+     *
+     * <p>键取证书内容的 SHA-256：同一张证书换个别名（或从不同路径读）仍复用同一客户端，
+     * 换一张就必须是不同的客户端。</p>
      */
-    private static OkHttpClient verifyCaHttpsClient;
-
-    /**
-     * ssl socket工厂（需要校验CA）
-     */
-    private static SSLSocketFactory sslSocketFactoryVerifyCa = null;
-
-    private static X509TrustManager trustManagerVerifyCa = null;
+    private static final Map<String, OkHttpClient> VERIFY_CA_CLIENTS = new ConcurrentHashMap<>();
 
     /**
      * 超时时间等参数设置
@@ -102,9 +107,9 @@ public class OkHttpClientUtil {
      * @return OkHttpClient客户端实例
      */
     public static synchronized OkHttpClient getHttpsClient()
-            throws CertificateException, NoSuchAlgorithmException, KeyStoreException, IOException, KeyManagementException {
+            throws NoSuchAlgorithmException, KeyManagementException {
         if (httpsClient == null) {
-            initHttpsClient(false, null, null);
+            initHttpsClient();
         }
         return httpsClient;
     }
@@ -112,22 +117,109 @@ public class OkHttpClientUtil {
     /**
      * 获取https客户端(需要校验证书)
      *
+     * <p>同一张 CA 复用同一个客户端（连接池、线程池都是一份），换一张 CA 得到另一个客户端。
+     * 参数校验在查缓存之前做：缓存已经建好时传 {@code null} 也必须报错，
+     * 否则调用方会拿到一个"和自己传的证书没关系"的实例还以为在按新证书校验。</p>
+     *
      * @param caInputStream CA证书(此证书应由要访问的服务端提供)
      * @param cAalias       别名
      *                      注意:别名应该是唯一的， 别名不要和其他的别名一样，否者会覆盖之前的相同别名的证书信息。别名即key-value中的key。
      * @return OkHttpClient客户端实例
      */
-    public static synchronized OkHttpClient getHttpsClient(InputStream caInputStream, String cAalias)
-            throws CertificateException, NoSuchAlgorithmException, KeyStoreException, IOException, KeyManagementException {
-        if (verifyCaHttpsClient == null) {
-            // 如果需要校验证书，那么【证书】和【别名】不能为空
-            if (caInputStream == null || cAalias == null) {
-                throw new RuntimeException("[ca] and [alias] must not be null!");
-            }
+    public static OkHttpClient getHttpsClient(InputStream caInputStream, String cAalias) throws CertificateException {
+        byte[] certificate = readCertificate(caInputStream, cAalias);
 
-            initHttpsClient(true, caInputStream, cAalias);
+        OkHttpClient cached = VERIFY_CA_CLIENTS.get(fingerprint(certificate));
+        if (cached != null) {
+            return cached;
         }
-        return verifyCaHttpsClient;
+        synchronized (VERIFY_CA_CLIENTS) {
+            // 双重检查：并发首次调用时别各自建一个，后者覆盖前者白白泄漏一个连接池
+            OkHttpClient raced = VERIFY_CA_CLIENTS.get(fingerprint(certificate));
+            if (raced != null) {
+                return raced;
+            }
+            OkHttpClient built = buildVerifyCaClient(certificate, cAalias);
+            VERIFY_CA_CLIENTS.put(fingerprint(certificate), built);
+            return built;
+        }
+    }
+
+    /**
+     * 读完证书内容并校验入参。
+     *
+     * <p>先把流读成字节再建 KeyStore：既要拿内容算指纹当缓存键，也要避免建 KeyStore
+     * 时流已被读掉一半。这里不关调用方的流（谁打开谁关闭）。
+     */
+    private static byte[] readCertificate(InputStream caInputStream, String cAalias) {
+        if (caInputStream == null || cAalias == null || cAalias.isBlank()) {
+            throw new IllegalArgumentException("[ca] and [alias] must not be null!");
+        }
+        byte[] certificate;
+        try {
+            certificate = caInputStream.readAllBytes();
+        } catch (IOException e) {
+            throw new IllegalArgumentException("读取 CA 证书失败", e);
+        }
+        if (certificate.length == 0) {
+            throw new IllegalArgumentException("[ca] must not be empty!");
+        }
+        return certificate;
+    }
+
+    /**
+     * 证书内容指纹，用作缓存键。取 SHA-256 而不是别名：别名由调用方随手起，
+     * 两张不同证书完全可能叫同一个名字。
+     */
+    private static String fingerprint(byte[] certificate) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(certificate));
+        } catch (NoSuchAlgorithmException e) {
+            // SHA-256 是 JDK 必须支持的，走到这里说明 JRE 被裁过
+            throw new IllegalStateException("SHA-256 not available", e);
+        }
+    }
+
+    /**
+     * 按传入的 CA 构建"需要校验证书"的客户端。
+     */
+    private static OkHttpClient buildVerifyCaClient(byte[] certificate, String cAalias) throws CertificateException {
+        X509TrustManager verifyCaTrustManager;
+        SSLSocketFactory verifyCaSocketFactory;
+        try {
+            KeyStore keyStore = getKeyStore(new ByteArrayInputStream(certificate), cAalias);
+            TrustManagerFactory trustManagerFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            trustManagerFactory.init(keyStore);
+            verifyCaTrustManager = requireSingleX509TrustManager(trustManagerFactory.getTrustManagers());
+
+            // 这里传TLS或SSL其实都可以的
+            SSLContext sslContext = SSLContext.getInstance("TLS");
+            sslContext.init(null, new TrustManager[]{verifyCaTrustManager}, new SecureRandom());
+            verifyCaSocketFactory = sslContext.getSocketFactory();
+        } catch (CertificateException e) {
+            // 证书本身不合法：原样抛出去，调用方传了坏证书要能一眼看出来
+            throw e;
+        } catch (IOException | NoSuchAlgorithmException | KeyStoreException | KeyManagementException e) {
+            throw new IllegalStateException("初始化校验 CA 的 SSLContext 失败", e);
+        }
+
+        /*
+         * 证书里预设有 hostname 时，默认的 hostname 校验就够了，不要再覆写；
+         * 只有服务端证书不含 hostname 的少数场景才需要 hostnameVerifier 恒 true，
+         * 那是调用方的决定，不该由工具类替所有人关掉。
+         */
+        return new OkHttpClient.Builder()
+                // 设置读取超时时间
+                .readTimeout(READ_TIMEOUT, TimeUnit.SECONDS)
+                // 设置写的超时时间
+                .writeTimeout(WRITE_TIMEOUT, TimeUnit.SECONDS)
+                // 设置连接超时时间
+                .connectTimeout(CONNECT_TIMEOUT, TimeUnit.SECONDS)
+                // 使用连接池
+                .connectionPool(pool())
+                .sslSocketFactory(verifyCaSocketFactory, verifyCaTrustManager)
+                .build();
     }
 
     /**
@@ -149,17 +241,13 @@ public class OkHttpClientUtil {
     }
 
     /**
-     * 初始化HTTPS客户端
+     * 初始化"不校验证书"的HTTPS客户端。
      *
-     * @param needVerifyCa  是否需要检验CA证书(即:是否需要检验服务器的身份)
-     * @param caInputStream CA证书。(若不需要检验证书，那么此处传null即可)
-     * @param cAalias       别名。(若不需要检验证书，那么此处传null即可)
-     *                      注意:别名应该是唯一的， 别名不要和其他的别名一样，否者会覆盖之前的相同别名的证书信息。别名即key-value中的key。
+     * <p>校验证书的那种不是单例，入口在 {@link #getHttpsClient(InputStream, String)}。
      */
-    private static void initHttpsClient(boolean needVerifyCa, InputStream caInputStream, String cAalias)
-            throws CertificateException, NoSuchAlgorithmException, KeyStoreException, KeyManagementException, IOException {
+    private static void initHttpsClient() throws NoSuchAlgorithmException, KeyManagementException {
         // 先调用helper方法，初始化
-        httpsHelper(needVerifyCa, caInputStream, cAalias);
+        initTrustAllSslContext();
 
         // 进行数据初始化
         OkHttpClient.Builder builder = new OkHttpClient.Builder()
@@ -172,29 +260,7 @@ public class OkHttpClientUtil {
                 // 使用连接池
                 .connectionPool(pool());
 
-        // 需要校验证书
-        if (needVerifyCa) {
-            builder.sslSocketFactory(sslSocketFactoryVerifyCa, trustManagerVerifyCa);
-            /*
-             * 情况一: 证书中预设有 hostname
-             *    证书中会预设一些hostname(即: 预设一些ip、域名)， 只有当请求url中的ip/域名，是包含在预设的那些hostname中的时，
-             * 才会认证通过，否者会报【The certificate hostname does not match】之类的问题。如果证书中预设有一些hostname
-             * 的话，我们这里就不需要在再设置hostname校验规则了，会走默认的hostname校验。
-             *
-             *
-             * 情况二: 证书中没有预设 hostname
-             *    如果连证书中都没有预设hostname的话，即:服务端认为不需要验证hostname, 这时，我们作为客户端，需要重写hostname校验规则，
-             * 不让其走默认的校验规则(因为默认会对hostname进行校验)。即:不论是什么，直接返回true即可，表示所有的hostname都成功，
-             * 在此处代码里，只需要builder.hostnameVerifier((String hostname, SSLSession session) -> true)即可达到设
-             * 置不作hostname校验的效果。
-             *    当然，如果你非要校验，你也可以自己在客户端通过builder.hostnameVerifier(HostnameVerifier hostnameVerifier)
-             * 设置hostname校验规则。
-             */
-            verifyCaHttpsClient = builder.build();
-            return;
-        }
-
-        // 不需要校验证书
+        // 不需要校验证书：换成"什么都不验"的 SSL 工厂
         builder.sslSocketFactory(sslSocketFactory, trustManager);
 
         // 不校验 url中的hostname(直接返回true，表示不校验hostname)
@@ -230,35 +296,11 @@ public class OkHttpClientUtil {
     }
 
     /**
-     * HTTPS辅助方法, 为HTTPS请求 创建SSLSocketFactory实例、TrustManager实例
+     * 为"不校验证书"的客户端准备 SSL 工厂与 TrustManager。
      *
-     * @param needVerifyCa  是否需要检验CA证书(即:是否需要检验服务器的身份)
-     * @param caInputStream CA证书。(若不需要检验证书，那么此处传null即可)
-     * @param cAalias       别名。(若不需要检验证书，那么此处传null即可)
-     *                      注意:别名应该是唯一的， 别名不要和其他的别名一样，否者会覆盖之前的相同别名的证书信息。别名即key-value中的key。
-     * @throws NoSuchAlgorithmException 异常信息
-     * @throws CertificateException     异常信息
-     * @throws KeyStoreException        异常信息
-     * @throws IOException              异常信息
-     * @throws KeyManagementException   异常信息
+     * <p>需要校验证书时不再走这里：那条路按 CA 指纹各建一套，见 {@link #buildVerifyCaClient}。
      */
-    private static void httpsHelper(boolean needVerifyCa, InputStream caInputStream, String cAalias)
-            throws CertificateException, NoSuchAlgorithmException, KeyStoreException, IOException, KeyManagementException {
-        // https请求，需要校验证书
-        if (needVerifyCa) {
-            KeyStore keyStore = getKeyStore(caInputStream, cAalias);
-            TrustManagerFactory trustManagerFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            trustManagerFactory.init(keyStore);
-            trustManagerVerifyCa = requireSingleX509TrustManager(trustManagerFactory.getTrustManagers());
-
-            // 这里传TLS或SSL其实都可以的
-            SSLContext sslContext = SSLContext.getInstance("TLS");
-            sslContext.init(null, new TrustManager[]{trustManagerVerifyCa}, new SecureRandom());
-            sslSocketFactoryVerifyCa = sslContext.getSocketFactory();
-
-            return;
-        }
-
+    private static void initTrustAllSslContext() throws NoSuchAlgorithmException, KeyManagementException {
         // https请求，不作证书校验
         trustManager = new X509TrustManager() {
             @Override
