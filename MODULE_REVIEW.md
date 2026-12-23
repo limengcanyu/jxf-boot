@@ -6486,6 +6486,79 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.175 asura-auto-configuration：这个"自动配置示例"交出去就让人起不来、属性里有个从没被读的开关、返回的是 Java 的 toString
+
+模块主题是"自动配置怎么才生效"，前两轮把重点放在 `spring.factories` → `AutoConfiguration.imports`
+这个历史事故上，20 条单测、行覆盖 27/27。这轮把它当**一个库**用了一次——`mvn package` 拿产物、
+扔进别人的 `-cp`——结果比"自动配置不生效"更糟：应用直接起不来。
+
+**问题一（最贵）：主 artifact 是 fat jar，依赖方启动即失败**
+
+`spring-boot-maven-plugin` 父 POM 里已经配了 `repackage`，本模块又声明了一次插件，于是 `mvn package`
+把 `target/asura-auto-configuration-1.6.0-SNAPSHOT.jar` 换成了 41MB 的 fat jar：
+
+```
+BOOT-INF/classes/org/asura/auto/configuration/other/OtherAutoConfiguration.class
+BOOT-INF/classes/...（业务类和 imports 都挪进去了）
+META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports   ← 被提升到 jar 根
+```
+
+注意最后一行：Boot 4 的 repackage 会把 `AutoConfiguration.imports` **提升到 jar 根**。于是别人把这个 jar
+当依赖时，`ImportCandidates` 读得到登记项，去加载类却找不到——普通 classpath 上没有 `BOOT-INF/classes`
+这一层：
+
+```
+java.lang.IllegalStateException: Unable to read meta-data for class org.asura.auto.configuration.other.OtherAutoConfiguration
+  Caused by: java.io.FileNotFoundException: class path resource
+    [org/asura/auto/configuration/other/OtherAutoConfiguration.class] cannot be opened because it does not exist
+```
+
+复现方式（真跑过，不是推测）：把 jar 加进 `-cp`，跑一个只有 `@Configuration + @EnableAutoConfiguration` 的空应用。
+
+```
+java -cp "asura-auto-configuration-1.6.0-SNAPSHOT.jar:$(依赖)" Probe.java
+→ RESULT FAILED: java.lang.IllegalStateException: Unable to read meta-data ...
+```
+
+修法：`<classifier>exec</classifier>`。主 artifact 回到普通 jar（8.9KB，类与 imports 都在根目录），
+可执行包单独叫 `-exec.jar`。改完同样两条命令复验：
+
+```
+java -cp "...SNAPSHOT.jar:$(依赖)" Probe.java                 → RESULT otherGreeter=true
+java -jar ...SNAPSHOT-exec.jar                               → 8151 起来，/other/greet 返回 Hi, asura
+```
+
+这条错误的隐蔽性在于：**单元测试和 IT 全绿**。测试跑的是 `target/classes`，根本没经过 jar 这一层。
+一个专门讲"自动配置不生效"的模块，自己成了同一类事故的另一个版本——只是这次报错更响。
+
+**问题二：属性类里有个从没被读过的 `enabled`**
+
+`OtherProperties` 声明了 `enabled`，而开关判断在 `@ConditionalOnProperty` 里读的是原始属性，两处互不相干。
+更糟的是测试还拿 `properties.enabled()` 做了断言——给一处死字段盖了章。删掉，只留 `greeting`，
+并用 `getRecordComponents()` 钉死字段集合；再补一条"配置里写 `asura.other.enabled=false` 也不会因为
+属性类不认识这个键而绑定失败"（默认忽略未知字段，但这个默认行为值得有断言，否则哪天有人加上严格校验就把开关弄坏了）。
+
+**问题三：`/other/properties` 返回的是 record 的 `toString()`**
+
+```
+$ curl localhost:8151/other/properties
+OtherProperties[enabled=true, greeting=Hi]
+```
+
+`String.valueOf(properties)` 把 Java 实现细节当成了接口契约：给 record 加个字段、调个顺序，响应体就变，
+解析方全崩。改成 JSON `{"greeting":"Hi"}`，IT 从 `contains("greeting=Hi")` 改成断言
+Content-Type 兼容 `application/json` 且 body 精确等于 `{"greeting":"Hi"}`。
+
+**问题四：`trim()` 和 `isBlank()` 两套空白口径**
+
+`greet` 用 `isBlank()` 判空、用 `trim()` 去空格。`isBlank()` 认 `Character.isWhitespace`，认为全角空格
+（`U+3000`）是空白；`trim()` 只去 `<= U+0020`。于是 `"　asura　"` 既不算空、又去不掉空格，拼出
+`"Hi, 　asura　"`。换成 `strip()`，真机复验 `curl --data-urlencode "name=　asura　"` 得到 `Hi, asura`。
+
+**验证**：单元 23 条（行 27/27 = 100%，分支 10/10，方法 12/12，类 5/5），IT 7 条全绿。
+真机三组——exec jar 默认（`Hi, asura`、`{"greeting":"Hi"}`、日志"自动配置装配：true"）、
+`--asura.other.enabled=false`（8152 上 503、日志 270 beans / false）、以及依赖探针（`otherGreeter=true`）。
+
 ### 4.6.174 asura-monitor：耗时指标混成一个 timer、只能看平均值、info 里的 profile 是写死的
 
 这个模块第二轮（1.3.0）已经把"`include: "*"` 进生产""示例接口返回明文密码""uptime 用 EPOCH 算出 Unix 时间戳"

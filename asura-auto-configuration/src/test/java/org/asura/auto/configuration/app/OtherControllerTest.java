@@ -12,6 +12,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
+import java.util.Map;
+
 /**
  * 控制器只做一件事：把"有没有这个 Bean"翻译成 HTTP。
  *
@@ -21,7 +23,7 @@ import org.springframework.http.ResponseEntity;
  */
 class OtherControllerTest {
 
-    private final OtherGreeter greeter = new OtherGreeter(new OtherProperties(true, "Hi"));
+    private final OtherGreeter greeter = new OtherGreeter(new OtherProperties("Hi"));
 
     private OtherController controllerWith(OtherGreeter available) {
         @SuppressWarnings("unchecked")
@@ -40,12 +42,14 @@ class OtherControllerTest {
     }
 
     @Test
-    @DisplayName("Bean 在：properties 返回 200 与属性内容")
+    @DisplayName("Bean 在：properties 返回 200 与 JSON 字段，而不是 record 的 toString")
     void propertiesWhenBeanPresent() {
-        ResponseEntity<String> response = controllerWith(greeter).properties();
+        ResponseEntity<Object> response = controllerWith(greeter).properties();
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).isEqualTo("OtherProperties[enabled=true, greeting=Hi]");
+        // 曾经返回 String.valueOf(properties) = "OtherProperties[enabled=true, greeting=Hi]"：
+        // 客户端拿到的是 Java 实现细节，record 一改字段响应体就变
+        assertThat(response.getBody()).isEqualTo(Map.of("greeting", "Hi"));
     }
 
     @Test
@@ -60,7 +64,7 @@ class OtherControllerTest {
     @Test
     @DisplayName("Bean 不在：properties 同样返回 503")
     void propertiesWhenBeanMissing() {
-        ResponseEntity<String> response = controllerWith(null).properties();
+        ResponseEntity<Object> response = controllerWith(null).properties();
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThat(response.getBody()).isEqualTo("asura.other.enabled=false，OtherGreeter 未装配");

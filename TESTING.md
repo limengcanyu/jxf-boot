@@ -409,11 +409,14 @@
   就匹配不上，版本照样缺——这一条最容易想当然；
   ④这类"约定"要用脚本钉住而不是靠记：`./scripts/check-bom-coverage.sh` 随 `verify` 跑，
   删掉任意一条管理条目就报错（负向测过）。
-- `asura-auto-configuration`：已整改完成，`OtherAutoConfigurationTest`（6 条，`ApplicationContextRunner`）
+- `asura-auto-configuration`：已整改完成（第三轮 4.6.175），`OtherAutoConfigurationTest`（8 条，`ApplicationContextRunner`）
   + `AutoConfigurationRegistrationTest`（4 条，真起上下文），可作为**自动配置**的参考样例：
   条件注解能证明"条件写对了"，证明不了"注册文件写对了"——后者要么读 `AutoConfiguration.imports`，
   要么用只有 `@EnableAutoConfiguration` 的空配置起一次上下文；自动配置类还要放在启动类扫描范围外，
   否则组件扫描会替它兜底，测试永远绿。
+  **测试测不到的那一半是打包**：`mvn` 出来的 jar 要是 fat jar，类进 `BOOT-INF/classes/`，
+  依赖方启动会 `Unable to read meta-data`。这条只能在 `mvn package` 之后拿 jar 当 `-cp` 跑探针验，
+  所以 pom 里的 `<classifier>exec</classifier>` 是"没有测试守着"的约定，改 pom 要手动复验一次。
 - `asura-configuration-processor`：已整改完成，`PropertiesBindingTest`（4 条）+ `AsyncTaskConfigTest`（2 条）
   + `ConfigurationMetadataTest`（4 条），全绿 1.1 秒，可作为**编译期产物**的参考样例：
   元数据没生成时编译和启动都不报错，只有读一眼 `META-INF/spring-configuration-metadata.json`
@@ -1123,12 +1126,19 @@
   `META-INF/spring-configuration-metadata.json` 做断言——元数据没生成时编译和启动都不报错，只有读这个文件才知道 processor 跑没跑。
   关键点：①`TaskController` 的三条失败路径（中断/执行异常/超时）只能 mock `Future.get` 让它抛，真线程池造不出来；
   ②中断分支要断言中断标记被返还，否则下一个请求会莫名中断；③`/task/run` 只允许带超时的 `get`，无参 `get` 会把请求线程挂死。
-- `asura-auto-configuration`：已整改完成，19 条纯单元（行覆盖 27/27 = 100%，分支 10/10）+ 7 条集成（真 Tomcat + `TestRestTemplate`，开关打开/关闭各一次）。
+- `asura-auto-configuration`：已整改完成（第三轮 4.6.175），23 条纯单元（行覆盖 27/27 = 100%，分支 10/10，方法 12/12，类 5/5）+ 7 条集成（真 Tomcat + `TestRestTemplate`，开关打开/关闭各一次）。
   可作**"自动配置怎么测"**的参考样例：注册文件（`AutoConfiguration.imports` 而非 `spring.factories`）、
   `ApplicationContextRunner` 的条件与绑定、以及"完整应用 + 真 HTTP"三层都覆盖。
   关键点：①启动类只扫 `app` 包，自动配置类在 `other` 包——组件扫描帮不上忙，能装配上就只能是注册文件生效；
   ②`asura.other.enabled=false` 时控制器用 `ObjectProvider` 返回 503 而不是启动失败，这条路径必须有 IT 守着；
-  ③Boot 4 的 `TestRestTemplate` 需要同时引 `spring-boot-restclient` 与 `spring-boot-resttestclient`。
+  ③Boot 4 的 `TestRestTemplate` 需要同时引 `spring-boot-restclient` 与 `spring-boot-resttestclient`；
+  ④（第三轮新增）**"属性类里有开关字段"是个陷阱**：`OtherProperties` 原来声明了 `enabled`，但条件注解读的是原始属性，
+  这个字段从没被用过——测试里却拿它断言"属性与配置一致"，等于给一处死代码盖章。现在用
+  `getRecordComponents()` 钉死"只有 greeting"，并补一条"配置里多写 `enabled` 也不影响绑定"，两头都堵上；
+  ⑤（第三轮新增）**接口返回 `String.valueOf(record)` 会把实现细节变成契约**，断言不能只写 `contains("greeting=Hi")`，
+  要断言 Content-Type 是 JSON 且响应体精确等于 `{"greeting":"Hi"}`；
+  ⑥（第三轮新增）**`trim()` 与 `isBlank()` 口径不一致**：判空认为全角空格是空白，`trim()` 却去不掉 `U+3000`，
+  于是"看着是空名字"和"拼出来的字符串"对不上。一条 `"\u3000asura\u3000"` 的用例就把 `strip()` 的必要性钉住了。
 - `asura-flaw`：已整改完成，18 条纯单元（行覆盖 35/35 = 100%，无分支）+ 4 条集成（Testcontainers `mysql:8.4`）。
   这是**反面教材模块**，`SQLInjectionUtils` 是故意保留的错例，不要"修好"它；测试的作用是把它的失效点钉死。
   关键点：①`ExampleTableFlowIT` 用同一条输入做对照——`getListByUserId("1' OR '1'='1")` 返回空列表而 `service.list()` 有两行，

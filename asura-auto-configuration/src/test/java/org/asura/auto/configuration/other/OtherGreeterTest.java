@@ -14,7 +14,7 @@ class OtherGreeterTest {
     @Test
     @DisplayName("properties() 原样返回构造时拿到的属性对象")
     void exposesProperties() {
-        OtherProperties properties = new OtherProperties(false, "Hey");
+        OtherProperties properties = new OtherProperties("Hey");
 
         assertThat(new OtherGreeter(properties).properties()).isSameAs(properties);
     }
@@ -29,12 +29,24 @@ class OtherGreeterTest {
 
     @Test
     @DisplayName("名字前后空格被去掉，空串与全空白都退回 world")
-    void trimsNameAndFallsBackToWorld() {
-        OtherGreeter greeter = new OtherGreeter(new OtherProperties(true, "Hello"));
+    void stripsNameAndFallsBackToWorld() {
+        OtherGreeter greeter = new OtherGreeter(new OtherProperties("Hello"));
 
         assertThat(greeter.greet(" asura ")).isEqualTo("Hello, asura");
         assertThat(greeter.greet("")).isEqualTo("Hello, world");
         assertThat(greeter.greet("   ")).isEqualTo("Hello, world");
         assertThat(greeter.greet(null)).isEqualTo("Hello, world");
+    }
+
+    @Test
+    @DisplayName("全角空格也算空白：既判为空、也不会留在结果里")
+    void treatsFullWidthSpaceAsBlank() {
+        OtherGreeter greeter = new OtherGreeter(new OtherProperties("Hello"));
+        String fullWidth = "\u3000";
+
+        // 纯全角空格：isBlank 认为是空白，直接回退 world
+        assertThat(greeter.greet(fullWidth)).isEqualTo("Hello, world");
+        // 前后夹着全角空格：trim 去不掉 U+3000，strip 才能去掉
+        assertThat(greeter.greet(fullWidth + "asura" + fullWidth)).isEqualTo("Hello, asura");
     }
 }
