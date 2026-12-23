@@ -6486,6 +6486,66 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.172 asura-hazelcast：删一个不存在的计数器反而创建了它、整个模块没有错误信封
+
+上一轮（1.6.0）把这个模块从"`computePiDecimal` 里 `int result = i + 1`"改成真跨节点的
+`IMap.merge` 计数器，单元 18 条、行覆盖 47/47。这轮起真机（8180 单机 + 8181/8182 双节点，
+Hazelcast 端口顺延到 5702/5703）重看了一遍，`size=2`、A 写 B 读、`member` 不同，分布式语义是对的，
+但有两个"用起来才发现"的缺陷。
+
+**问题一：`DELETE` 一个从未存在的计数器会把它创建出来**
+
+```bash
+curl -s -X DELETE localhost:8181/api/counters/never-used   # 200
+curl -s localhost:8181/api/counters                        # {"never-used":0}
+curl -s localhost:8182/api/counters                        # {"never-used":0}  两个节点都有
+```
+
+根因是 `CounterService.reset` 用 `map().set(name, 0L)`：`set` 是 upsert，对不存在的 key 也写 0。
+"删一个不存在的东西"本该什么都不做，结果它在集群里凭空造出一条记录，而且因为 `backup-count: 1`，
+两个节点都能看到。快照接口会把这条幽灵记录一直带下去。改成
+`map().computeIfPresent(name, (key, value) -> 0L)`：key 在就置 0，不在就不动。
+
+原来的单测 `resetKeepsKeyAlive` 一直是绿的——它只测"已存在的 key 清零后仍是 0"，`set` 在这个场景下行为完全正确。
+漏的是"存在性"这一侧，补 `resetDoesNotCreateMissingCounter` 同时断言 `containsKey == false` 与快照不含该 key。
+
+**问题二：模块里一个 `@RestControllerAdvice` 都没有**
+
+真机实测：
+
+```
+GET /api/nope                → {"timestamp":"...","status":404,"error":"Not Found","path":"/api/nope"}
+GET /api/counters/demo/increment  → {"error":"Method Not Allowed",...}
+Accept: application/xml      → 406，空 body
+```
+
+接口自己的 200 是中文业务数据，框架抛的 4xx 却是 Spring 的英文原话；而 Hazelcast 一抖动
+（`HazelcastInstanceNotActiveException` / `TargetDisconnectedException` / `OperationTimeoutException`）
+直接 500，调用方分不清"我请求写错了"和"集群正在恢复，过一秒重试就好"。
+`scripts/error-envelope-baseline.txt` 里也没有这个模块——脚本只扫含 `@RestControllerAdvice` 的文件，
+**没有 advice 的模块完全不进扫描范围**，这是基线脚本的结构性盲区（这轮之后它才第一次进入扫描）。
+
+新增 `web/exception/ApiExceptionHandler`（`extends ResponseEntityExceptionHandler`）：
+404「接口不存在」、405「请求方法不支持，可用方法：POST」、406「不支持的响应类型，可用：application/json」、
+415「不支持的请求类型」全部中文且带可操作信息；集群侧异常回 503 + `Retry-After: 1`，
+`reason` 放异常简名，方便区分是掉线还是超时。
+
+踩到的坑：`HazelcastInstanceNotActiveException` **不是** `HazelcastException` 的子类——它 `extends IllegalStateException`。
+第一版只写 `@ExceptionHandler(HazelcastException.class)`，单测直接把异常穿成 `ServletException`（500）。
+必须两个类型一起列。可重试的 `RetryableHazelcastException` / `TargetDisconnectedException` /
+`OperationTimeoutException` 都在 `HazelcastException` 之下，已被覆盖。
+
+**顺手做的一处结构对齐**：`ClusterController` 原来直接注入 `HazelcastInstance`，与 README §4
+"controller 不直接碰 `HazelcastInstance`"的约定矛盾，且成员 id 的 `substring(0, 8)` 在它和
+`CounterService.localMemberId()` 里各写一份。现在 controller 只调 service 的四个方法，
+service 新增 `memberAddresses()`。行为不变，真机双节点复验 `size:2`、`members` 一致。
+
+**文档**：删掉 `HELP.md`（与 README §2/§7 高度重复，且"单元 10 条""匹配 1.0.0 的收尾脚本"
+都已过时），把它独有的排查表并入 README 新的 §9，并按本轮结论补了 7 行症状与一条冒烟命令。
+
+**验证**：单元 25 条（行 84/84 = 100%、分支 17/18、方法 32/32、类 9/9），IT 6 条全绿，
+真机三处全部复验（DELETE 幂等、404/405/406 中文信封、集群视图仍 `size:2`）。
+
 ### 4.6.171 asura-ssl：安全重定向指向 443、出站请求永不超时
 
 这个模块 1.3.0 那一轮清掉了三处"照抄会出事"的写法（信任所有证书、强制 TLSv1、吞异常），

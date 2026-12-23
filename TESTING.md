@@ -1380,8 +1380,9 @@
   `continue`（节点已算过）与 `value > deepest` 的假分支都不会在"父在前、子在后"的顺序数据里出现；
   只有把扁平列表写成子在前、父在后（`n1→n0, n2→n1, n0→null`）才会走到。这类分支不用专门造怪异数据，
   现实中"从数据库 `select` 出来不保证顺序"就是这个形状。
-- `asura-hazelcast`：已整改完成，18 条单元（`CounterServiceTest` 5 + `CounterControllerTest` 6 +
-  `AsuraHazelcastApplicationTest` 3 + `AsuraHazelcastNodeApplicationsTest` 4，行覆盖 47/47 = 100%）+
+- `asura-hazelcast`：已整改完成（第二轮 4.6.172），25 条单元（`CounterServiceTest` 6 + `CounterControllerTest` 9 +
+  `AsuraHazelcastApplicationTest` 3 + `AsuraHazelcastNodeApplicationsTest` 4 + `ApiExceptionHandlerTest` 3，
+  行覆盖 84/84 = 100%、分支 17/18、方法 32/32、类 9/9）+
   `HazelcastContextIT`(3) + `ClusterShareIT`(3) 集成。可作**"测分布式语义、别让假分布式变假绿"**的参考样例：
   ①**最危险的是"每个用例都绿"**。单机配置下两个进程各自是独立集群，所有接口返回 200、日志全正常，
   漏掉的只有"B 读不到 A 写的值"——而没有任何用例跨节点读，就永远发现不了。所以必须有 `ClusterShareIT`：
@@ -1398,6 +1399,19 @@
   ⑥**多入口模块的测试必须指定 `classes`**：模块里有 3 个 `@SpringBootApplication`（主类 + 模拟两个节点），
   不写 `@SpringBootTest(classes = AsuraHazelcastApplication.class)` 就报
   "Found multiple @SpringBootConfiguration annotated classes"。
+  ⑦（第二轮新增）**"删一个不存在的东西"必须单独断言**。`reset` 从 `set(name, 0L)` 改成 `computeIfPresent` 之前，
+  `resetKeepsKeyAlive` 这条用例一直是绿的——它只测"已存在的 key 清零后仍是 0"，而 `set` 对已存在的 key 行为完全正确。
+  漏的是"DELETE 一个从没出现过的名字会把快照污染成 `{"ghost":0}`"，只有 `resetDoesNotCreateMissingCounter`
+  同时断言 `containsKey == false` 和 `snapshot() 不含该 key` 才能钉住。**幂等性要用"不存在"这一侧去测**，
+  测"存在"那一侧永远测不出多写。
+  ⑧（第二轮新增）**异常处理器要按"真实异常的父类"去测，别信类名**。`HazelcastInstanceNotActiveException`
+  听名字像 `HazelcastException` 的子类，实际 `extends IllegalStateException`，第一版 `@ExceptionHandler(HazelcastException.class)`
+  在单测里直接穿成 `ServletException`（提示信息是 500 而不是 503）。写 advice 的测试时，异常实例必须是
+  **运行时真的会抛出来的那个类型**，而不是"看起来属于这一族"的类型。
+  ⑨（第二轮新增）**没有 `@RequestBody` 的接口，HTTP 层打不出 415**。这个模块所有接口都不收 body，
+  415 分支只能通过直接调 `handleExceptionInternal(...)` 覆盖；同包测试可以直接访问 `protected` 方法，
+  不需要反射。同一份 handler 因此有两类测试：`MockMvc` 测"真的走 HTTP 的 404/405/406"，
+  直接调测"HTTP 打不出来的 415 与兜底分支"。
   ⑦**删资源文件后跑测试前必须 `clean`**：`target/classes` 里残留的 `application-dev.properties`
   会把 `server.port` 覆盖回 8080，表现为一个跟代码毫无关系的"端口被占"。
   ⑧**双节点启动类用 `mockConstruction(SpringApplication.class)` 测**：真跑会去抢 5701/5702，

@@ -98,6 +98,38 @@ class CounterControllerTest {
     void methodIsDeclared() throws Exception {
         // 整改前 @RequestMapping 不带 method，GET 也会进到同一个方法把计数加一
         mockMvc.perform(get("/api/counters/demo/increment"))
-                .andExpect(status().isMethodNotAllowed());
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.title").value("请求方法不支持"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("POST")));
+    }
+
+    @Test
+    @DisplayName("不存在的路径回中文信封，而不是 Spring 的 error=Not Found")
+    void unknownPathHasChineseEnvelope() throws Exception {
+        mockMvc.perform(get("/api/nope"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.title").value("接口不存在"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("/api/nope")))
+                .andExpect(jsonPath("$.error").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("Accept 是 xml 时回中文 406，不是空 body")
+    void notAcceptableHasChineseEnvelope() throws Exception {
+        mockMvc.perform(get("/api/counters/demo").accept(org.springframework.http.MediaType.APPLICATION_XML))
+                .andExpect(status().isNotAcceptable())
+                .andExpect(jsonPath("$.title").value("不支持的响应类型"));
+    }
+
+    @Test
+    @DisplayName("DELETE 一个从未存在的计数器是幂等的，快照里不会多出这一条")
+    void deleteMissingCounterIsIdempotent() throws Exception {
+        mockMvc.perform(delete("/api/counters/never-existed"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.value").value(0));
+
+        mockMvc.perform(get("/api/counters"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.never-existed").doesNotExist());
     }
 }
