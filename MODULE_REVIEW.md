@@ -6486,6 +6486,45 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.205 asura-kafka：一条空值能把统计流打死，负数还悄悄扣件数
+
+P2 第一个模块。76 条单测 + 15 条 IT，分支 100%、指令 99.1%（未覆盖的指令全在两处日志 lambda 的
+消息体里）。这个模块前几轮已经钉得很细：异步 `send` 没人取结果（改成同步等 + 三种失败都翻译）、
+坏报文在 poll 阶段把分区卡死（换 `ErrorHandlingDeserializer`）、死信里只剩 base64（按 payload 类型选模板）、
+DLT 消费者再失败一次就 `-dlt-dlt` 逐层加后缀（专用容器工厂 + 不重试）。本轮抓到的是**同一条主题下
+Streams 那一侧**的两个洞：
+
+**缺陷一：拓扑对 `null` 值没有任何判断，一条空值就让 Streams 线程死掉并反复重启**
+
+`OrderStatsTopology` 的 key mapper 直接 `event.itemName()`。topic 上出现值为 `null` 的记录
+（压缩 topic 的删除标记、或生产者手滑发了空值）时这里是 NPE——Streams 的处理线程抛未捕获异常后
+会重新加入消费组、再重放同一条，表现是"应用不断重启、lag 永远不下降"，日志里只有一行 NPE。
+实测（`TopologyTestDriver`）：`pipeInput("o-null", null)` 直接抛
+`NullPointerException: Cannot invoke "OrderEvent.itemName()" because "event" is null`。
+
+**缺陷二：`quantity <= 0` 的事件进了死信，却照样被计入累计件数**
+
+消费端把 `quantity <= 0` 判成非法、重试后转 DLT（`shouldDeadLetterInvalidEvent` 一直盯着这条）。
+统计拓扑是同一个 topic 的另一个消费者，无条件累加：一条 `quantity = -5` 就把"机械键盘"的累计件数
+扣掉 5。两份"结论"对同一批数据不一致，而且扣减无声——报表上只是"卖得少了"，没有任何线索。
+
+修法只在拓扑一处：`groupBy` 之前加 `.filter((key, event) -> event != null && event.quantity() > 0,
+Named.as("valid-order-events"))`，并把 `itemName` 空白的判定从 `== null` 放宽到 `isBlank()`。
+后者的理由是"空串会在报表里变成一个看不见的分组"——`@NotBlank` 只挡住了 HTTP 入口，绕过接口直发的
+消息没人挡。
+
+**顺带清掉一条体检存量**：`ApiErrorSemanticsIT` 每个用例 `RestClient.builder()` 建一个连接池且从不关闭，
+`test-hygiene-baseline.txt` 里登记着。端口是 `@LocalServerPort` 注入、字段初始化时拿不到，所以改成
+`private static final RestClient` + `url(path)` 拼绝对地址，十条用例共用一个池。基线删掉一行（棘轮只减不增）。
+
+**踩坑**：① 先试过注入 `RestClient.Builder`（体检脚本推荐的第二种修法）——本仓库里没有这个 Bean，
+十来个 IT 全部 `UnsatisfiedDependencyException`，`RestClientAutoConfiguration` 并不在 kafka 模块的
+classpath 上；② 也想当然怀疑过"死信 topic 只有 1 个分区而源 topic 3 个，recoverer 沿用原分区号会转投失败"，
+写了个 12 条非法事件分散到 3 个分区的探针，全部落到 DLT——Spring 的 `DeadLetterPublishingRecoverer`
+在这点上没问题，探针删掉了，结论别当经验留。
+
+**体检**：`bash scripts/healthcheck.sh asura-kafka --with-it` → PASS 16 / FAIL 0。
+
 ### 4.6.204 asura-database-samples：同一份 PUT 在 JPA 下回 400、在另外三套下回 409
 
 P1 第十三个模块（P1 至此全部收敛）。102 条单测 + 53 条 IT，行 319/319、分支 81/81 全 100%。

@@ -7,6 +7,7 @@ import org.apache.kafka.streams.kstream.Consumed;
 import org.apache.kafka.streams.kstream.Grouped;
 import org.apache.kafka.streams.kstream.KStream;
 import org.apache.kafka.streams.kstream.Materialized;
+import org.apache.kafka.streams.kstream.Named;
 import org.apache.kafka.streams.kstream.Produced;
 import org.apache.kafka.streams.state.KeyValueStore;
 import org.asura.kafka.config.KafkaTopic;
@@ -43,7 +44,16 @@ public final class OrderStatsTopology {
                 KafkaTopic.ORDER_EVENTS, Consumed.with(Serdes.String(), ORDER_EVENT_SERDE));
 
         events
-                .groupBy((key, event) -> event.itemName() == null ? "unknown" : event.itemName(),
+                // 先剔掉"不该进统计"的记录，两条理由各对应一种真实事故：
+                // ①值为 null（压缩 topic 的删除标记、生产者发了空值）：直接在 key mapper 里 NPE，
+                //   Streams 线程死掉后会重新加入组、重放同一条——应用变成"不断重启、永远追不上"；
+                // ②数量非正：消费端已经把它判成非法、重试后进死信，统计这边若无条件累加，
+                //   一条 quantity=-5 就把累计件数扣掉 5，报表上看是"卖得少了"，没有任何线索。
+                .filter((key, event) -> event != null && event.quantity() > 0, Named.as("valid-order-events"))
+                // 商品名空白（null 或空串）归到 unknown：空串会在报表里变成一个看不见的分组
+                .groupBy((key, event) -> event.itemName() == null || event.itemName().isBlank()
+                                ? "unknown"
+                                : event.itemName(),
                         Grouped.with(Serdes.String(), ORDER_EVENT_SERDE))
                 // 累加件数而不是 count() 记录条数：一条事件可能代表 10 件
                 .aggregate(

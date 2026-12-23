@@ -177,7 +177,7 @@ mvn -pl asura-kafka -am test                    # 单元测试，不需要 Docke
 mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broker
 ```
 
-73 条单元测试 + 15 条集成测试，单测 **指令 97.5%、分支 100%**（未覆盖的 27 条指令是两处日志 lambda 的消息体）：
+76 条单元测试 + 15 条集成测试，单测 **指令 99.1%、分支 100%**（未覆盖的指令全在两处日志 lambda 的消息体里）：
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
@@ -189,7 +189,7 @@ mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broke
 | `listener/OrderEventListenerTest` | 6 | 正常入账、`quantity<=0` 抛业务异常、`tracker` 只记成功、死信监听 reason 兜底 `unknown` |
 | `service/OrderEventPublisherTest` | 6 | 以 orderId 为 key 发送、超时/写入失败/中断三种失败都转 `OrderEventPublishException`；`send()` 同步抛 `KafkaException`（有无 cause）同样转换，不抛 NPE |
 | `config/KafkaStreamsConfigTest` | 1 | `orderStatsStream` 真把拓扑挂进 `StreamsBuilder` |
-| `streams/OrderStatsTopologyTest` | 2 | `TopologyTestDriver` 直接喂数据，按商品累计件数；`itemName` 为空归 `unknown` |
+| `streams/OrderStatsTopologyTest` | 5 | `TopologyTestDriver` 直接喂数据，按商品累计件数；`itemName` 为 null 或空白归 `unknown`；值为 `null` 的记录被跳过（不在 key mapper 里 NPE）；`quantity<=0` 不计入 |
 | `exception/OrderEventPublishExceptionTest` | 2 | 两个构造器（带/不带 cause） |
 | `AsuraKafkaApplicationTest` | 3 | 注解齐全、构造器无副作用、`main` 原样委托 |
 

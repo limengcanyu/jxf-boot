@@ -52,13 +52,19 @@ class ApiErrorSemanticsIT {
     @Autowired
     private EventTracker tracker;
 
-    private RestClient client() {
-        return RestClient.builder()
-                .baseUrl("http://127.0.0.1:" + port)
-                .defaultStatusHandler(status -> true, (request, response) -> {
-                    // 4xx/5xx 也要能拿到 body，不做异常转换
-                })
-                .build();
+    /**
+     * 一个实例一个连接池：原来每次调用都 {@code RestClient.builder()}，十个用例就是十个池且从不关闭
+     * （体检项"测试卫生"拦的就是这个）。端口是 {@code @LocalServerPort} 注入的、字段初始化时还拿不到，
+     * 所以客户端建在字段上、请求时用绝对 URL——{@link #url(String)} 负责拼。
+     */
+    private static final RestClient CLIENT = RestClient.builder()
+            .defaultStatusHandler(status -> true, (request, response) -> {
+                // 4xx/5xx 也要能拿到 body，不做异常转换
+            })
+            .build();
+
+    private String url(String path) {
+        return "http://127.0.0.1:" + port + path;
     }
 
     /** 需要精确控制 {@code Accept}/{@code Content-Type} 时用裸 HttpClient：RestClient 会把 406 提前处理掉。 */
@@ -97,8 +103,8 @@ class ApiErrorSemanticsIT {
     @Test
     @DisplayName("缺必填字段 → 400，errors 里点名 itemName")
     void missingFieldIsBadRequest() {
-        ResponseEntity<String> response = client().post()
-                .uri("/api/order-events")
+        ResponseEntity<String> response = CLIENT.post()
+                .uri(url("/api/order-events"))
                 .contentType(MediaType.APPLICATION_JSON)
                 .body("{\"quantity\":2,\"amount\":9.9}")
                 .retrieve()
@@ -113,8 +119,8 @@ class ApiErrorSemanticsIT {
     @Test
     @DisplayName("字段类型不对（quantity 传字符串）→ 400 请求体无法解析，而不是 500")
     void typeMismatchIsBadRequest() {
-        ResponseEntity<String> response = client().post()
-                .uri("/api/order-events")
+        ResponseEntity<String> response = CLIENT.post()
+                .uri(url("/api/order-events"))
                 .contentType(MediaType.APPLICATION_JSON)
                 .body("{\"itemName\":\"键盘\",\"quantity\":\"abc\",\"amount\":9.9}")
                 .retrieve()
@@ -127,8 +133,8 @@ class ApiErrorSemanticsIT {
     @Test
     @DisplayName("拼错字段名 → 400 并点名（改造前静默忽略，回 202 落一条 itemName=null 的事件）")
     void unknownFieldIsRejected() {
-        ResponseEntity<String> response = client().post()
-                .uri("/api/order-events")
+        ResponseEntity<String> response = CLIENT.post()
+                .uri(url("/api/order-events"))
                 .contentType(MediaType.APPLICATION_JSON)
                 .body("{\"itemNam\":\"键盘\",\"quantity\":1,\"amount\":9.9}")
                 .retrieve()
@@ -144,8 +150,8 @@ class ApiErrorSemanticsIT {
     @Test
     @DisplayName("空 body → 400，提示缺请求体（不再回控制器方法签名）")
     void emptyBodyIsBadRequest() {
-        ResponseEntity<String> response = client().post()
-                .uri("/api/order-events")
+        ResponseEntity<String> response = CLIENT.post()
+                .uri(url("/api/order-events"))
                 .contentType(MediaType.APPLICATION_JSON)
                 .body("")
                 .retrieve()
@@ -216,8 +222,8 @@ class ApiErrorSemanticsIT {
         Wait.until(() -> tracker.processed().stream().anyMatch(e -> orderId.equals(e.orderId())),
                 java.time.Duration.ofSeconds(30), "事件没有被消费");
 
-        ResponseEntity<String> response = client().post()
-                .uri("/api/order-events")
+        ResponseEntity<String> response = CLIENT.post()
+                .uri(url("/api/order-events"))
                 .contentType(MediaType.APPLICATION_JSON)
                 .body("{\"orderId\":\"" + orderId + "-2\",\"itemName\":\"鼠标\",\"quantity\":1,\"amount\":19.9}")
                 .retrieve()
