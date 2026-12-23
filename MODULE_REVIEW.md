@@ -6486,6 +6486,47 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.193 asura-ssl：信任库格式硬编码，换 JKS 的信任库会被当成文件损坏
+
+P1 第二个模块。这个模块前面几轮已经被打磨得很细（信任一切、强制 TLSv1、`printStackTrace`、
+写死 8080、`redirectPort` 未对齐、RestTemplate 超时 0 都修过且有测试钉住），16/16 体检项全绿、
+行与分支覆盖都是 100%。本轮只剩两处能做实的问题。
+
+**缺陷一：`KeyStore.getInstance("PKCS12")` 硬编码，信任库格式不可配**
+
+keystore 侧是配置项（`server.ssl.key-store-type`），truststore 侧却写死 `PKCS12`。用户把信任库换成
+JKS 时，`KeyStore.getInstance("PKCS12")` 读一个 JKS 文件抛 `IOException: keystore password was incorrect`
+或直接找不到条目——消息看起来像"文件损坏"，而实际是格式不匹配。
+
+修法：`SslConfig.sslContext` 增加第三个参数 `@Value("${asura.ssl.trust-store-type:PKCS12}")`，
+传给 `KeyStore.getInstance`；`application.properties` 补 `asura.ssl.trust-store-type=${SSL_TRUSTSTORE_TYPE:PKCS12}`。
+默认值保持 `PKCS12`，老配置零改动。
+
+**缺陷二：两处方法内 `HttpClient`（`check-test-hygiene.sh` baseline 登记项）**
+
+`HttpsEchoIT:49` 与 `ConnectorRedirectIT:95` 都在方法里 `HttpClient.newHttpClient()`。这两处虽然只调一次，
+但同一个类里留着"方法内建连接池"的写法，下一个人照抄进循环就是 4.6.190 那个把 Consul 打到 429 的形状。
+修法：提到 `private static final` 字段并复用，从 `scripts/test-hygiene-baseline.txt` 删掉这两行。
+
+**测试**：14 → 16 条。新增"信任库格式写成 `BOGUS` 必须抛 `KeyStoreException`"与
+"`type=JKS` 时也能读到同一张 PKCS12 证书"。行覆盖仍是 42/42 = 100%，分支 8/8。
+4 条 IT（真起 Tomcat 做 TLS 握手）全绿，不产容器。
+
+**踩坑**：最初写了一条"用 JKS 读 PKCS12 文件必须失败"的断言，直接红了——JDK 9 起
+`KeyStore.getInstance("JKS")` 返回的是 `DualFormatJKS`，同时认 JKS 与 PKCS12 两种编码。
+这条断言改成"JKS 别名也能读到同一张证书"，把事实钉进测试，并写进 README 第 11 节。
+
+**顺带修的体检基础设施缺陷**（两处都会让体检结论失真）：
+
+1. `healthcheck.sh` 第 170 行 `echo "集成测试：$MODULE（会起容器…"` —— `$MODULE` 后面紧跟全角括号，
+   在非 UTF-8 locale 下 bash 把首字节当成变量名的一部分，`set -u` 直接报
+   `MODULE: unbound variable`，`--with-it` 根本跑不起来。改成 `${MODULE}`。
+   顺带全仓扫了一遍"`$VAR` 紧跟非 ASCII"的写法，只有这一处。
+2. `check-doc-numbers.sh` 只从 `failsafe-reports` 数集成测试，但本仓库的 IT 一律用
+   `-Dtest='*IT' verify` 跑，报告落在 `surefire-reports`，failsafe 目录根本不生成——
+   "集成 N 条"永远判成"未跑测试"。改成 failsafe 无报告时回退到 surefire 里按 `IT` 后缀数。
+   同时把"文档数字"检查从单测之后挪到 IT 之后，两边报告齐全时才能同时核对单元与集成两个数字。
+
 ### 4.6.192 asura-jwt：同一个类的两条签发路径，一条 1 小时过期一条永不过期
 
 P1 的第一个模块，按 4.6.191 的 13 项体检走闭环。静态 13 项全绿、覆盖率 98.62%、2 条 IT 也绿，

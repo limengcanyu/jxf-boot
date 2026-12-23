@@ -115,6 +115,11 @@ for mod in modules:
         f'{mod}/target/surefire-reports/TEST-*.xml', mod, want_it=False)
     int_actual, int_files, int_mtime, int_orphans = count_tests(
         f'{mod}/target/failsafe-reports/TEST-*.xml', mod, want_it=True)
+    if not int_files:
+        # 本仓库的 IT 一律用 `-Dtest='*IT' verify` 跑，报告落在 surefire-reports 里，
+        # failsafe 目录根本不生成。只看 failsafe 会把"集成 N 条"判成"未跑测试"。
+        int_actual, int_files, int_mtime, int_orphans = count_tests(
+            f'{mod}/target/surefire-reports/TEST-*.xml', mod, want_it=True)
 
     src_mtime = newest_source(mod)
     stale = []

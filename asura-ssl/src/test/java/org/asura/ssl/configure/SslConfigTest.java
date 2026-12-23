@@ -26,7 +26,7 @@ class SslConfigTest {
     @Test
     @DisplayName("用 classpath 里的 truststore.p12 构建 TLS 上下文")
     void buildsTlsContextFromTrustStore() throws Exception {
-        SSLContext context = config.sslContext(new ClassPathResource("truststore.p12"), "changeit");
+        SSLContext context = config.sslContext(new ClassPathResource("truststore.p12"), "changeit", "PKCS12");
 
         assertThat(context).isNotNull();
         assertThat(context.getProtocol()).isEqualTo("TLS");
@@ -41,14 +41,31 @@ class SslConfigTest {
     @DisplayName("信任库口令错误时抛异常，不允许静默退化成「不校验」")
     void failsFastOnWrongPassword() {
         // PKCS12 口令校验失败抛 IOException（keystore password was incorrect）
-        assertThatThrownBy(() -> config.sslContext(new ClassPathResource("truststore.p12"), "wrong"))
+        assertThatThrownBy(() -> config.sslContext(new ClassPathResource("truststore.p12"), "wrong", "PKCS12"))
                 .isInstanceOf(IOException.class);
+    }
+
+    @Test
+    @DisplayName("信任库格式由配置决定：写错的格式在启动期就报 KeyStoreException，不会静默降级")
+    void rejectsUnknownTrustStoreType() {
+        assertThatThrownBy(() -> config.sslContext(new ClassPathResource("truststore.p12"), "changeit", "BOGUS"))
+                .isInstanceOf(java.security.KeyStoreException.class)
+                .hasMessageContaining("BOGUS");
+    }
+
+    @Test
+    @DisplayName("配置成 JKS 时也能读到同一张证书——JDK 9 起 JKS 实现是 DualFormat，别指望靠写错格式报错")
+    void jksAliasAlsoReadsPkcs12File() throws Exception {
+        // sun.security.provider.JavaKeyStore$DualFormatJKS 同时认 JKS 与 PKCS12 两种编码。
+        // 所以"用户把 type 写成 JKS"不会炸，只有真正不存在的格式才会（见上一条）。
+        // 这个测试不是为了复制信任库的实现，而是钉住"格式参数确实被传给 KeyStore.getInstance"。
+        assertThat(config.sslContext(new ClassPathResource("truststore.p12"), "changeit", "JKS")).isNotNull();
     }
 
     @Test
     @DisplayName("信任库缺失时抛 IO 异常，而不是返回一个空上下文")
     void failsWhenTrustStoreMissing() {
-        assertThatThrownBy(() -> config.sslContext(new ClassPathResource("no-such-truststore.p12"), "changeit"))
+        assertThatThrownBy(() -> config.sslContext(new ClassPathResource("no-such-truststore.p12"), "changeit", "PKCS12"))
                 .isInstanceOf(IOException.class);
     }
 }

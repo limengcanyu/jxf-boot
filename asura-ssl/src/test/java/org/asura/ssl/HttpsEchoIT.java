@@ -9,6 +9,7 @@ import org.springframework.web.client.RestTemplate;
 
 import java.io.IOException;
 import java.net.URI;
+import java.time.Duration;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -33,6 +34,17 @@ class HttpsEchoIT {
     @Autowired
     private RestTemplate restTemplate;
 
+    /**
+     * JDK 默认信任库的客户端，用来做"反向断言"。
+     *
+     * <p>提到字段而不是在方法里 {@code newHttpClient()}：每次新建都是一个独立连接池，
+     * 且没有 close 的时机。这里虽然只调一次，但同一个类里出现"方法内建池"的写法，
+     * 下一个人照抄到循环里就是 4.6.190 那个把 Consul 打到 429 的形状。
+     */
+    private static final HttpClient DEFAULT_TRUST_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
+
     private String url() {
         return "https://localhost:" + port + "/echo";
     }
@@ -46,11 +58,10 @@ class HttpsEchoIT {
     @Test
     @DisplayName("默认信任库不认自签证书，握手必须失败——否则说明校验被放过了")
     void defaultTrustStoreRejectsSelfSignedCertificate() {
-        HttpClient client = HttpClient.newHttpClient();
         HttpRequest request = HttpRequest.newBuilder(URI.create(url())).GET().build();
 
         assertThrows(IOException.class,
-                () -> client.send(request, HttpResponse.BodyHandlers.ofString()),
+                () -> DEFAULT_TRUST_CLIENT.send(request, HttpResponse.BodyHandlers.ofString()),
                 "JDK 默认信任库不该认可自签证书；能通说明有人把证书校验关掉了");
     }
 }

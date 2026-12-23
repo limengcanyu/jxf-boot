@@ -1,6 +1,6 @@
 # 模块体检总表
 
-生成时间：2026-12-23 13:26　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-23 13:33　|　生成命令：`./scripts/healthcheck-report.sh`
 
 本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，全仓一次跑完约 50 秒（纯文本扫描，不起容器）。
 
@@ -34,12 +34,12 @@ PASS 13 / FAIL 0
 
 | # | 模块 | 分组 | 类型 | 端口 | 单测 | 集成 | IT 文件 | IT 依赖 | 待办 |
 | --: | :--- | :--- | :--- | --: | --: | --: | --: | :--- | :--- |
-| 1 | `asura-admin` | P1 安全与数据一致性 | 应用 | 8158 | 24 | — | 2 | 嵌入式 | 测试卫生 1 处 |
+| 1 | `asura-admin` | P1 安全与数据一致性 | 应用 | 8158 | 24 | 11 | 2 | 嵌入式 | 测试卫生 1 处 |
 | 2 | `asura-ai` | P4 其余模块 | 应用 | 8132 | 259 | 17 | 3 | 需 Docker | — |
-| 3 | `asura-ai-alibaba` | P4 其余模块 | 应用 | 8176 | 167 | — | 1 | 嵌入式 | — |
-| 4 | `asura-arthas` | P4 其余模块 | 应用 | 8091 | 46 | — | 1 | 嵌入式 | — |
-| 5 | `asura-async` | P2 消息中间件 | 应用 | 8101 | 46 | — | 4 | 嵌入式 | — |
-| 6 | `asura-auto-configuration` | P4 其余模块 | 应用 | 8151 | 23 | — | 2 | 嵌入式 | — |
+| 3 | `asura-ai-alibaba` | P4 其余模块 | 应用 | 8176 | 167 | 10 | 1 | 嵌入式 | — |
+| 4 | `asura-arthas` | P4 其余模块 | 应用 | 8091 | 46 | 14 | 1 | 嵌入式 | — |
+| 5 | `asura-async` | P2 消息中间件 | 应用 | 8101 | 46 | 11 | 4 | 嵌入式 | — |
+| 6 | `asura-auto-configuration` | P4 其余模块 | 应用 | 8151 | 23 | 7 | 2 | 嵌入式 | 数字待复核 |
 | 7 | `asura-basic` | P4 其余模块 | 应用 | 8174 | 61 | 17 | 3 | 嵌入式 | 数字待复核 |
 | 8 | `asura-batch` | P1 安全与数据一致性 | 应用 | 8071 | 70 | 23 | 5 | 需 Docker | — |
 | 9 | `asura-bom` | P4 其余模块 | 纯 pom | — | — | — | 0 | — | — |
@@ -49,20 +49,20 @@ PASS 13 / FAIL 0
 | 13 | `asura-database-samples` | P1 安全与数据一致性 | 应用 | 8112 | 96 | 44 | 8 | 需 Docker | — |
 | 14 | `asura-common` | P4 其余模块 | 库 | — | 45 | — | 0 | — | — |
 | 15 | `asura-completablefuture` | P4 其余模块 | 应用 | 8187 | 41 | 6 | 1 | 嵌入式 | — |
-| 16 | `asura-configuration-processor` | P4 其余模块 | 应用 | 8152 | 32 | — | 1 | 嵌入式 | — |
+| 16 | `asura-configuration-processor` | P4 其余模块 | 应用 | 8152 | 32 | 7 | 1 | 嵌入式 | 数字待复核 |
 | 17 | `asura-consul` | P3 注册配置与 Web 出口 | 应用 | 8153 | 12 | 6 | 1 | 需 Docker | 数字待复核；测试卫生 1 处 |
 | 18 | `asura-custom-starter` | P4 其余模块 | 库 | — | 22 | — | 0 | — | — |
 | 19 | `asura-custom-starter-test` | P4 其余模块 | 应用 | 8092 | 15 | 7 | 3 | 嵌入式 | — |
 | 20 | `asura-ddd-structure` | P4 其余模块 | 应用 | 8106 | 132 | 13 | 2 | 需 Docker | — |
-| 21 | `asura-deploy` | P4 其余模块 | 应用 | 8160 | 12 | — | 1 | 嵌入式 | — |
+| 21 | `asura-deploy` | P4 其余模块 | 应用 | 8160 | 12 | 4 | 1 | 嵌入式 | — |
 | 22 | `asura-disruptor` | P2 消息中间件 | 应用 | 8179 | 41 | 9 | 1 | 嵌入式 | 数字待复核 |
 | 23 | `asura-elasticsearch` | P4 其余模块 | 应用 | 8097 | 96 | 19 | 2 | 需 Docker | 数字待复核 |
 | 24 | `asura-fastexcel` | P4 其余模块 | 应用 | 8173 | 98 | 18 | 2 | 嵌入式 | 数字待复核 |
 | 25 | `asura-flaw` | P4 其余模块 | 应用 | 8140 | 25 | — | 1 | 需 Docker | — |
-| 26 | `asura-flowable` | P4 其余模块 | 应用 | 8098 | 141 | — | 3 | 嵌入式 | — |
-| 27 | `asura-graphql` | P3 注册配置与 Web 出口 | 应用 | 8100 | 97 | — | 1 | 嵌入式 | — |
+| 26 | `asura-flowable` | P4 其余模块 | 应用 | 8098 | 141 | 24 | 3 | 嵌入式 | — |
+| 27 | `asura-graphql` | P3 注册配置与 Web 出口 | 应用 | 8100 | 97 | 22 | 1 | 嵌入式 | — |
 | 28 | `asura-guava` | P4 其余模块 | 应用 | 8188 | 29 | — | 2 | 嵌入式 | — |
-| 29 | `asura-hazelcast` | P4 其余模块 | 应用 | 8182 | 25 | — | 2 | 嵌入式 | — |
+| 29 | `asura-hazelcast` | P4 其余模块 | 应用 | 8182 | 25 | 6 | 2 | 嵌入式 | — |
 | 30 | `asura-hutool` | P4 其余模块 | 应用 | 8183 | 47 | — | 0 | — | — |
 | 31 | `asura-http-client` | P3 注册配置与 Web 出口 | 应用 | 9527 | 62 | — | 2 | 嵌入式 | — |
 | 32 | `asura-i18n` | P4 其余模块 | 应用 | 8164 | 85 | 13 | 1 | 嵌入式 | 数字待复核 |
@@ -71,10 +71,10 @@ PASS 13 / FAIL 0
 | 35 | `asura-kafka` | P2 消息中间件 | 应用 | 8096 | 73 | 12 | 2 | 嵌入式 | 数字待复核；测试卫生 1 处 |
 | 36 | `asura-knife4j` | P3 注册配置与 Web 出口 | 应用 | 8177 | 49 | 9 | 1 | 嵌入式 | — |
 | 37 | `asura-liteflow` | P4 其余模块 | 应用 | 8100 | 84 | 18 | 4 | 嵌入式 | — |
-| 38 | `asura-log` | P4 其余模块 | 应用 | 8155 | 53 | — | 1 | 嵌入式 | — |
-| 39 | `asura-logstash` | P3 注册配置与 Web 出口 | 应用 | 8154 | 34 | — | 2 | 嵌入式 | 数字待复核 |
+| 38 | `asura-log` | P4 其余模块 | 应用 | 8155 | 53 | 9 | 1 | 嵌入式 | — |
+| 39 | `asura-logstash` | P3 注册配置与 Web 出口 | 应用 | 8154 | 34 | 5 | 2 | 嵌入式 | 数字待复核 |
 | 40 | `asura-modulith-structure` | P4 其余模块 | 应用 | 8105 | 76 | 15 | 4 | 需 Docker | — |
-| 41 | `asura-monitor` | P3 注册配置与 Web 出口 | 应用 | 8156 | 17 | — | 2 | 嵌入式 | — |
+| 41 | `asura-monitor` | P3 注册配置与 Web 出口 | 应用 | 8156 | 17 | 10 | 2 | 嵌入式 | 数字待复核 |
 | 42 | `asura-mongodb` | P4 其余模块 | 应用 | 8093 | 99 | 31 | 7 | 需 Docker | 数字待复核 |
 | 43 | `asura-multi-datasource-transaction` | P1 安全与数据一致性 | 应用 | 8145 | 89 | 28 | 4 | 需 Docker | 数字待复核 |
 | 44 | `asura-mybatis-plus` | P1 安全与数据一致性 | 应用 | 8107 | 141 | 19 | 2 | 需 Docker | — |
@@ -83,14 +83,14 @@ PASS 13 / FAIL 0
 | 47 | `asura-mybatis-plus-druid-multi-datasource` | P1 安全与数据一致性 | 应用 | 8109 | 123 | 33 | 7 | 需 Docker | — |
 | 48 | `asura-mybatis-plus-sharding-jdbc` | P1 安全与数据一致性 | 应用 | 8110 | 126 | 34 | 6 | 需 Docker | — |
 | 49 | `asura-neo4j` | P4 其余模块 | 应用 | 8193 | 30 | 9 | 1 | 需 Docker | — |
-| 50 | `asura-netty` | P3 注册配置与 Web 出口 | 应用 | 8023 | 62 | — | 2 | 嵌入式 | — |
+| 50 | `asura-netty` | P3 注册配置与 Web 出口 | 应用 | 8023 | 62 | 7 | 2 | 嵌入式 | — |
 | 51 | `asura-postgresql` | P1 安全与数据一致性 | 应用 | 8094 | 112 | 27 | 5 | 需 Docker | 数字待复核 |
 | 52 | `asura-pulsar` | P2 消息中间件 | 应用 | 8120 | 87 | 10 | 5 | 需 Docker | — |
 | 53 | `asura-rabbitmq` | P2 消息中间件 | 应用 | 5672 | 82 | 7 | 4 | 需 Docker | 数字待复核 |
 | 54 | `asura-redis` | P4 其余模块 | 应用 | 8091 | 94 | — | 6 | 需 Docker | — |
 | 55 | `asura-redis-jedis` | P4 其余模块 | 应用 | 6379 | 53 | 16 | 2 | 需 Docker | 数字待复核 |
 | 56 | `asura-redis-reactive` | P4 其余模块 | 应用 | 8131 | 112 | 26 | 1 | 需 Docker | — |
-| 57 | `asura-redisson` | P4 其余模块 | 应用 | 8093 | 86 | — | 5 | 需 Docker | — |
+| 57 | `asura-redisson` | P4 其余模块 | 应用 | 8093 | 86 | 4 | 5 | 需 Docker | 集成条数 15→4 |
 | 58 | `asura-redisson-interface` | P4 其余模块 | 库 | — | 22 | — | 0 | — | — |
 | 59 | `asura-resilience` | P4 其余模块 | 应用 | 8142 | 42 | 18 | 4 | 嵌入式 | 数字待复核 |
 | 60 | `asura-restful` | P3 注册配置与 Web 出口 | 应用 | 8141 | 115 | 16 | 2 | 嵌入式 | 数字待复核；测试卫生 1 处 |
@@ -98,13 +98,13 @@ PASS 13 / FAIL 0
 | 62 | `asura-schedule` | P4 其余模块 | 应用 | 8102 | 104 | 18 | 6 | 需 Docker | — |
 | 63 | `asura-security` | P1 安全与数据一致性 | 应用 | 8104 | 108 | 26 | 4 | 需 Docker | — |
 | 64 | `asura-shardingsphere` | P1 安全与数据一致性 | 应用 | 8111 | 193 | 44 | 9 | 需 Docker | — |
-| 65 | `asura-skywalking` | P4 其余模块 | 应用 | 8175 | 97 | — | 1 | 嵌入式 | — |
+| 65 | `asura-skywalking` | P4 其余模块 | 应用 | 8175 | 97 | 9 | 1 | 嵌入式 | — |
 | 66 | `asura-sse` | P3 注册配置与 Web 出口 | 应用 | 8103 | 91 | 18 | 2 | 嵌入式 | 数字待复核；测试卫生 2 处 |
-| 67 | `asura-ssl` | P1 安全与数据一致性 | 应用 | 8146 | 14 | — | 2 | 嵌入式 | 数字待复核；测试卫生 2 处 |
+| 67 | `asura-ssl` | P1 安全与数据一致性 | 应用 | 8146 | 16 | 4 | 2 | 嵌入式 | — |
 | 68 | `asura-statemachine` | P4 其余模块 | 应用 | 8099 | 73 | 14 | 1 | 嵌入式 | — |
 | 69 | `asura-temporal` | P4 其余模块 | 应用 | 8143 | 62 | 10 | 1 | 需 Docker | — |
 | 70 | `asura-test` | P4 其余模块 | 库 | — | 20 | 9 | 1 | 需 Docker | 数字待复核；测试卫生 1 处 |
-| 71 | `asura-tree` | P4 其余模块 | 应用 | 8185 | 60 | — | 1 | 嵌入式 | Jackson2 已登记 |
+| 71 | `asura-tree` | P4 其余模块 | 应用 | 8185 | 60 | 5 | 1 | 嵌入式 | Jackson2 已登记 |
 | 72 | `asura-webflux` | P3 注册配置与 Web 出口 | 应用 | 8130 | 102 | 21 | 1 | 嵌入式 | — |
 | 73 | `asura-webflux-deps` | P4 其余模块 | 纯 pom | — | — | — | 0 | — | — |
 | 74 | `asura-webmvc-deps` | P4 其余模块 | 纯 pom | — | — | — | 0 | — | — |

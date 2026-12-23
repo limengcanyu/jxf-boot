@@ -13,6 +13,4 @@ asura-kafka    ApiErrorSemanticsIT.java        4xx 信封测试需要独立 Rest
 asura-restful  AsuraRestfulIT.java             待改字段复用（P3 Web 出口闭环时处理）
 asura-sse      SseTestClient.java              流式连接需要独立客户端
 asura-sse      SseStreamIT.java                流式连接需要独立客户端
-asura-ssl      HttpsEchoIT.java                信任自签证书，需要独立 SSLContext 的客户端
-asura-ssl      ConnectorRedirectIT.java        HTTP→HTTPS 重定向跟随策略不同，需独立客户端
 asura-test     ContainerBaseStartupIT.java     基类启动探测，一次性

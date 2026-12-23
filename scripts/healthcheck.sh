@@ -161,13 +161,10 @@ PY
         record FAIL "覆盖率" "没有 jacoco.xml（测试未通过？）"
     fi
 
-    # 报告已经是本次生成的，这时判文档数字才是可信的
-    run_check "文档数字" check-doc-numbers.sh --strict "$MODULE"
-
     if [[ $WITH_IT -eq 1 ]]; then
         echo
         echo "--------------------------------------------------------------"
-        echo "集成测试：$MODULE（会起容器，结束后自动清理）"
+        echo "集成测试：${MODULE}（会起容器，结束后自动清理）"
         echo "--------------------------------------------------------------"
         rm -rf "$MODULE/target/failsafe-reports"
         LOG_IT="/tmp/healthcheck-${MODULE}-it.log"
@@ -186,6 +183,9 @@ PY
         docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}") >/dev/null 2>&1
         echo "  已清理 $cleared 个"
     fi
+
+    # 放在单测与 IT 都跑完之后：两边报告齐全，README 的"N 条单元 / N 条集成"才都能核对
+    run_check "文档数字" check-doc-numbers.sh --strict "$MODULE"
 fi
 
 T1=$(date +%s)

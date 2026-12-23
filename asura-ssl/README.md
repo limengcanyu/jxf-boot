@@ -105,6 +105,7 @@ public void checkServerTrusted(X509Certificate[] certs, String authType) {
 | `server.ssl.key-alias` | `asura-ssl` | 原为 `tomcat` |
 | `asura.ssl.trust-store` | `classpath:truststore.p12` | 客户端信任库 |
 | `asura.ssl.trust-store-password` | `${SSL_TRUSTSTORE_PASSWORD:changeit}` | |
+| `asura.ssl.trust-store-type` | `${SSL_TRUSTSTORE_TYPE:PKCS12}` | 原为硬编码 `PKCS12`，换 JKS 信任库会在启动期报 not found |
 | `asura.ssl.http-port` | `${HTTP_PORT:0}` | 0 表示不挂明文 connector |
 | `asura.ssl.connect-timeout` | `${SSL_CONNECT_TIMEOUT:3s}` | 出站连接超时；`SimpleClientHttpRequestFactory` 默认 0 = 无限等 |
 | `asura.ssl.read-timeout` | `${SSL_READ_TIMEOUT:10s}` | 出站读取超时，同上 |
@@ -112,16 +113,16 @@ public void checkServerTrusted(X509Certificate[] certs, String authType) {
 ## 7. 测试
 
 ```bash
-mvn -B -o -pl asura-ssl -Dtest='!*IT' verify -Pcoverage   # 14 条纯单元 + 覆盖率
+mvn -B -o -pl asura-ssl -Dtest='!*IT' verify -Pcoverage   # 16 条纯单元 + 覆盖率
 mvn -B -o -pl asura-ssl -Dtest='*IT' test                  # 4 条集成，真起 Tomcat 做 TLS 握手
 ```
 
-14 条单元 + 4 条集成，单测行覆盖 **42/42 = 100%**（分支 8/8、方法 13/13、类 5/5）：
+16 条单元 + 4 条集成，单测行覆盖 **42/42 = 100%**（分支 8/8、方法 13/13、类 5/5）：
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
 | `configure/SslConfigureTest` | 4 | 纯单元 | `http-port=0` 不挂 connector、配置了端口时挂一个且端口/scheme/redirectPort 正确、主 connector 的 redirectPort 被 customizer 从 443 改成 HTTPS 端口、`server.port=0` 时不碰 redirectPort |
-| `configure/SslConfigTest` | 3 | 纯单元 | 用 `truststore.p12` 造出 TLS 上下文、启用的协议里没有 TLSv1/SSLv3；口令错、信任库缺失都必须抛 `IOException` |
+| `configure/SslConfigTest` | 5 | 纯单元 | 用 `truststore.p12` 造出 TLS 上下文、启用的协议里没有 TLSv1/SSLv3；口令错、信任库缺失、信任库格式写成都必须抛异常；`type=JKS` 时也能读到同一张证书（JDK 9 起 JKS 实现是 DualFormat，见第 11 节） |
 | `configure/HttpsClientRequestFactoryTest` | 2 | 纯单元 | HTTPS 连接装上传进来的 socket factory 且 HostnameVerifier 保持默认；明文连接原样走父类（分支两条都踩到） |
 | `configure/RestConfigTest` | 2 | 纯单元 | `RestTemplate` 用的是 `HttpsClientRequestFactory` 且持有注入的 `SSLContext`；**读超时真的生效**——真起一个只 `accept` 不回包的 server，1 秒超时的请求必须抛 `ResourceAccessException`（根因 `SocketTimeoutException`）且在 5 秒内返回 |
 | `AsuraSslApplicationTest` | 3 | 纯单元 | 启动类同时是控制器、`/echo` 返回明文、`main` 原样委托 |
@@ -164,6 +165,12 @@ mvn -B -o -pl asura-ssl -Dtest='*IT' test                  # 4 条集成，真�
 - **Spring 7 的 `SimpleClientHttpRequestFactory` 没有超时 getter。** 想断言"超时设上了"只能从行为上验：
   起一个 `ServerSocket` 接住连接就不说话，请求必须在配置的时间内抛 `SocketTimeoutException`。
   断言 `getConnectTimeout()` 的办法在 Spring 6/7 之间反复变过，别依赖。
+- **别指望"用 JKS 去读 PKCS12 文件"能报错。** JDK 9 起 `KeyStore.getInstance("JKS")` 拿到的是
+  `DualFormatJKS`，它同时认 JKS 与 PKCS12 两种编码，读 PKCS12 文件照样成功。所以"信任库格式配错"只有
+  写成真正不存在的名字（如 `BOGUS`）才会抛 `KeyStoreException`——写测试时先按这个事实设计断言，
+  不然会得到一条永远红的用例。
+- **信任库格式原先硬编码 `PKCS12`。** 用户换 JKS 信任库会在启动期报 "not found"，看起来像文件损坏。
+  现在由 `asura.ssl.trust-store-type` 控制，与 keystore 侧的 `server.ssl.key-store-type` 对齐。
 - **Boot 4 的 logback 不注册 `%pid`。** 原 `application.properties` 里自定义了
   `logging.pattern.console` 并带 `%clr`/`%pid`/`%wEx`，启动就会报
   "no conversion supplier registered for conversion word [pid]"。已删除，用 Boot 默认 pattern。
