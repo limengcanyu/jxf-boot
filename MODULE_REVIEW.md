@@ -6486,6 +6486,36 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.219 asura-monitor：警告别人别把 `include: "*"` 带进生产的模块，自己默认就是 `*`
+
+**缺陷一（默认配置就是它警告的那个事故）。** `application.yml` 写的是
+
+```yaml
+spring.profiles.active: ${PROFILE:dev}
+```
+
+漏配 `PROFILE` 的机器（本地打包直接扔上服务器、容器里忘了传环境变量）落进 `application-dev.yml`：
+`exposure.include: "*"` + `env.show-values: always` + `configprops.show-values: always` +
+`health.show-details: always`。实测 13 个端点在匿名状态下 200，`/actuator/health` 带
+`diskSpace.details.path = /Users/rock/IdeaProjects/jxf-boot/asura-monitor/.` 与剩余字节数。
+README 第 1 节自己在讲"这一行跟着示例进生产就是事故"，而模块自己的 jar 默认就是这一行。
+
+**修法。** 删掉 `active`，改 `spring.profiles.default: prod`：没有显式 profile 时生效的是收紧的那套，
+要全开必须写 `--spring.profiles.active=dev`。失败方向从"多暴露 11 个内部端点"变成"少看几个端点"。
+
+**缺陷二（文档数字对不上实测）。** README 写 dev `20 个（实测）`、prod `7 个：health info metrics prometheus`
+（列了 4 个却写 7），`/actuator/info` 的示例输出还是 `"profiles":"..."`——代码在 4.6.170 那轮就改成
+`"activeProfiles":["dev"]` 了。实测（探针遍历 `/actuator/*` 记状态码）：**dev 13 个、prod 4 个**。
+三处全部按实测改写。
+
+**测试。** 单测 17 不变、IT 10 → 13（新增 `DefaultProfileIT` 3 条：不传 profile 时
+`activeProfiles` 为空且 `defaultProfiles` 是 `prod`、`env`/`beans`/`threaddump` 全 404、
+`health` 仅 `{"status":"UP"}` 而 `prometheus` 仍 200）。行 100%、无分支；16/16 体检 PASS。
+
+**顺手登记（不在本模块修）。** Boot 4.2 把 `TestRestTemplate` 与 `@AutoConfigureTestRestTemplate` 标了
+`@Deprecated(forRemoval = true)`，编译 8 条警告/模块，全仓 36 个测试类都用它。已写进 `TESTING.md` 已知缺口：
+单独排一轮全仓迁到 `RestTestClient`，不在单模块轮次里混两套。
+
 ### 4.6.218 asura-netty：连不上时是 500 而不是 502，失败文案一个字都到不了调用方
 
 **缺陷一（状态码错 + 文案丢）。** `NettyClientConnection.connect()` 直接

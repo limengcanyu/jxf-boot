@@ -2480,6 +2480,12 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | 12 | 文档数字 | `check-doc-numbers.sh` | README 写的测试条数与报告不符 |
 | 13 | 测试卫生 | `check-test-hygiene.sh` | `@MockBean`/`@SpyBean`，或方法内新建 HTTP 客户端 |
 
+已知缺口（4.6.219 登记）：Boot 4.2 已把 `org.springframework.boot.resttestclient.TestRestTemplate` 与
+`@AutoConfigureTestRestTemplate` 标为 `@Deprecated(forRemoval = true)`——编译时 8 条警告/模块。
+全仓 36 个测试类都用它，替代品是 spring-test 的 `RestTestClient`（绑 `RANDOM_PORT` 需要 `@LocalServerPort`）。
+这是**一次全仓性迁移**，不在单模块轮次里做：单独排一轮把 36 处换掉，同步改 `TESTING.md` 的范式说明与本节三条相关经验。
+在那一轮之前，新写 IT 仍按现范式用 `TestRestTemplate`，不要在一个模块里混两套。
+
 已知缺口：脚本只认 `N 条单元` / `N 条集成` 的语序；写成 `单元 N 条` 的 README 会被判"没有可校验的数字"而静默跳过（`asura-webflux` 就因此长期没被发现 102 条对不上 105 条）。轮到某个模块时顺手把 README 改成前者，让它真正进入校验。
 
 第 10~13 项是 4.6.191 新增的。四项的共同点是：**测试全绿也发现不了**。

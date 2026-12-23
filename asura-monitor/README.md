@@ -14,7 +14,7 @@ management.endpoints.web.exposure.include: "*"
 
 | | `dev` | `prod` |
 | --- | --- | --- |
-| 暴露端点 | 20 个（实测） | 7 个：`health` `info` `metrics` `prometheus` |
+| 暴露端点 | 13 个（实测） | 4 个：`health` `info` `metrics` `prometheus` |
 | `/actuator/env` | 200，值可见 | 404 |
 | `/actuator/beans` `/conditions` `/configprops` `/threaddump` `/mappings` | 200 | 404 |
 | `/actuator/health` | 带 `components` 详情 | 只有 `{"status":"UP"}` |
@@ -24,14 +24,14 @@ management.endpoints.web.exposure.include: "*"
 ```bash
 mvn -pl asura-monitor -am clean package -DskipTests=true
 
-# 默认 dev
+# 什么都不带 = prod（收紧）：只开 health/info/metrics/prometheus
 java -jar asura-monitor/target/asura-monitor-1.6.1-SNAPSHOT.jar
 
-# 生产配置
-java -jar asura-monitor/target/asura-monitor-1.6.1-SNAPSHOT.jar --spring.profiles.active=prod
+# 本地要把端点全打开，显式指定
+java -jar asura-monitor/target/asura-monitor-1.6.1-SNAPSHOT.jar --spring.profiles.active=dev
 ```
 
-端口 8156。也可以 `PROFILE=prod java -jar ...`。
+端口 8156。**默认 profile 是 `prod`**：漏配环境变量时只会少看几个端点，而不是把 `env`/`beans`/`threaddump` 一起交出去。
 
 ## 3. 接口与端点
 
@@ -59,7 +59,7 @@ curl http://localhost:8156/actuator/health
 # {"components":{"demo":{"details":{"module":"asura-monitor","uptime":"15s"},"status":"UP"},...},"status":"UP"}
 
 curl http://localhost:8156/actuator/info
-# {"module":{"purpose":"actuator + prometheus 示例","name":"asura-monitor","profiles":"..."}}
+# {"module":{"purpose":"actuator + prometheus 示例","name":"asura-monitor","activeProfiles":["dev"]}}
 
 curl -s http://localhost:8156/actuator/prometheus | grep asura_monitor
 # asura_monitor_query_total{type="company"} 1.0
@@ -108,7 +108,7 @@ curl -s http://localhost:8156/actuator/prometheus | grep asura_monitor
 | 配置 | dev | prod | 说明 |
 | --- | --- | --- | --- |
 | `server.port` | 8156 | 8156 | HTTP 端口 |
-| `spring.profiles.active` | `dev` | `prod` | 也可 `PROFILE=prod` 覆盖 |
+| `spring.profiles.default` | `prod` | `prod` | 不指定 profile 时生效的那套是 prod；dev 必须显式 `--spring.profiles.active=dev` |
 | `management.endpoints.web.exposure.include` | `*` | `health,info,metrics,prometheus` | 暴露范围 |
 | `management.endpoint.health.show-details` | `always` | `when-authorized` | 健康详情 |
 | `management.endpoint.env.show-values` | `always` | 不配置 | prod 的 `exposure` 里没有 `env`，写了也没用，见下面说明 |
@@ -118,7 +118,7 @@ curl -s http://localhost:8156/actuator/prometheus | grep asura_monitor
 
 ```bash
 mvn -pl asura-monitor -am test                      # 17 条单测
-mvn -pl asura-monitor -am verify -Pintegration      # + 10 条集成
+mvn -pl asura-monitor -am verify -Pintegration      # + 13 条集成
 ```
 
 单测（不起容器、不起 Tomcat）：
@@ -131,10 +131,11 @@ mvn -pl asura-monitor -am verify -Pintegration      # + 10 条集成
 | `MonitorRecordsTest` | 2 | `UserInfoDTO` 的 record 组件集合就是 `recordId`/`username`（用反射钉住，防止密码字段回来） |
 | `AsuraMonitorApplicationTest` | 4 | 三个自定义组件各一个、`MeterRegistry` 由 Actuator 提供、`@SpringBootApplication` 存在、`main` 委托 `SpringApplication.run` |
 
-集成（两个 profile 起两个上下文）：
+集成（三个上下文：dev、prod、**一个 profile 都不指定**）：
 
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
+| `DefaultProfileIT` | 3 | 不传任何 profile 时生效的是 `prod`（`activeProfiles` 为空、`defaultProfiles` 是 `prod`）；内部结构端点 404；`health`/`prometheus` 仍 200 且 `health` 不含 `components` |
 | `ProdExposureIT` | 3 | prod 下 `env`/`configprops`/`beans`/`threaddump`/`mappings` 全 404；`health`/`info`/`metrics`/`prometheus` 仍 200；`health` 不含 `components`/`diskSpace`/`path` |
 | `DemoEndpointsIT` | 7 | dev 下内部端点可达；自定义 `demo` 健康组件；`/actuator/info` 非空且 `activeProfiles` 是 `dev`；业务调用让 Counter +1；Prometheus 文本里按 `type` 分桶且有 `_bucket`；用户接口无 `password` |
 
@@ -145,7 +146,7 @@ mvn -pl asura-monitor -am verify -Pintegration      # + 10 条集成
 
 ## 8. 踩过的坑
 
-1. **`include: "*"` 一次暴露 20 个端点。** 实测 `beans` `conditions` `configprops` `env` `mappings` `threaddump` `scheduledtasks` `sbom` 全在。`beans` 能推断框架版本，`threaddump` 能看到业务类名和方法名，`configprops` 能列出所有配置 key。
+1. **`include: "*"` 一次暴露 13 个端点。** 实测 `beans` `conditions` `configprops` `env` `mappings` `threaddump` `scheduledtasks` `sbom` 全在。`beans` 能推断框架版本，`threaddump` 能看到业务类名和方法名，`configprops` 能列出所有配置 key。
 2. **`show-details: always` 把服务器细节给出去了。** 实测 `/actuator/health` 返回 `diskSpace.details.path = /Users/rock/IdeaProjects/jxf-boot/asura-monitor/.`、`total/free` 字节数、SSL 证书链。匿名可访问。
 3. **一个模块两个 `@SpringBootApplication`。** `org.asura.actuator` 与 `org.asura.prometheus` 各一个，`mainClass` 只指前者。后者既不是入口，也没被任何 `@ComponentScan` 覆盖，`org.asura.prometheus` 整个包是死代码。
 4. **示例接口返回明文密码。** `/userInfo/selectUserInfo` → `{"password":"123456",...}`。一个讲"怎么把系统暴露出去"的模块，反过来教人把密码暴露出去。
@@ -156,3 +157,5 @@ mvn -pl asura-monitor -am verify -Pintegration      # + 10 条集成
 9. **只发布 `_count`/`_sum` 等于只能看平均值。** Micrometer 的 `Timer` 默认不产直方图，Prometheus 里算不出 P95/P99；要 `publishPercentileHistogram()`。`SimpleMeterRegistry` 也不产 bucket（它只记 count/total/max），验这件事必须换成 `PrometheusMeterRegistry` 看 `scrape()` 文本。
 10. **`show-values: never` 写在没暴露的端点上，是自我安慰。** prod 的 `exposure` 里没有 `env`/`configprops`，那两个 `endpoint.env.show-values: never` 一行作用都没有，却让人误以为"生产是靠它脱敏的"。真正起作用的是"端点根本不存在"，取决于 `exposure`。
 11. **`DemoHealthIndicator` 里用 `Instant.EPOCH` 算 uptime**，减出来的是 Unix 时间戳（`1796894886s`），不是运行时长。已改成记录启动时间。
+
+12. **默认 profile 指向"全开"那套，等于给自己留了个事故入口。** 原来 `spring.profiles.active: ${PROFILE:dev}`：漏配环境变量的机器直接落进 `include: "*"` + `show-values: always`，正是这个模块开头警告的那件事。现在用 `spring.profiles.default: prod`，没有 `active` 时落进收紧的那套，`DefaultProfileIT` 钉住这个行为（不传 profile → `env` 404、`health` 只有 `{"status":"UP"}`）。
