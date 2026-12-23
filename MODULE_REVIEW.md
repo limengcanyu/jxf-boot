@@ -6486,6 +6486,44 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.220 asura-logstash：日志管道一断，实例就被重启——把故障放大成雪崩的那一步
+
+**缺陷一（聚合健康被当探针用）。** `LogstashHealthIndicator` 挂的是聚合健康，Logstash 一断就是 503。
+这个判断本身是对的（管道确实断了），但它同时是编排系统眼里"这个实例坏了，重启它"的信号：
+
+```
+prd + Logstash 端口不通
+GET /actuator/health            -> 503  {"status":"DOWN","components":{"logstash":{"status":"DOWN",
+                                        "details":{"reason":"没有连上任何 Logstash 节点，日志正在丢弃"}}, ...}}
+```
+
+重启期间日志继续丢、起来还是连不上，于是循环。一个"日志发不出去"的故障最后变成了"服务反复重启"。
+而且 `show-details: always` 会顺带把 `diskSpace.path`、可用字节数、`ssl` 证书链一起交给匿名调用者。
+
+**修法。** 开 `management.endpoint.health.probes.enabled: true`，并显式把
+`group.liveness.include` / `group.readiness.include` 限定为 `livenessState` / `readinessState`——
+不依赖"框架默认不往里加自定义指标"这件事。聚合健康保持原样：断了仍然 503，给监控与告警。
+同一次故障实测：`/actuator/health` 503 且 detail 说清"日志正在丢弃"，`/actuator/health/liveness`、
+`/actuator/health/readiness` 都是 200 `{"status":"UP"}` 且不含 `logstash`。
+
+**缺陷二（`count=abc` 的 400 不说是哪个参数）。** `MethodArgumentTypeMismatchException` 落进兜底分支：
+
+```
+GET /printLog?count=abc
+-> 400 {"detail":"请求无法处理，请检查请求参数","status":400,"title":"请求不合法"}
+```
+
+调用方既不知道是 `count` 写错了，也不知道该填什么。修法：`detailFor` 加一条分支，
+输出 `参数 count 的值 "abc" 不合法，需要 int`（框架没给目标类型时退回"正确类型"，不把 `null` 拼进去）。
+
+**测试。** 单测 34 → 38（`ApiExceptionHandlerTest` 8 → 11：参数类型两条 + `headers` 为 null 不 NPE；
+`LogstashControllerTest` 14 → 15：`count=abc` 的中文信封），IT 5 → 8（新增 `LogstashHealthGroupsIT` 3 条）。
+行 120/120、分支 56/56、方法 24/24 全 100%；16/16 体检 PASS。
+
+**踩坑。** ①断言 JSON 响应体时不能拼带引号的整串——`"` 在响应里是 `\"`，要分段断言；
+②`show-details: always` 在管道断开时会把磁盘绝对路径和剩余容量一起吐给匿名调用者，
+示例里为教学保留，真部署时聚合应改 `never`、详情走带鉴权的组。
+
 ### 4.6.219 asura-monitor：警告别人别把 `include: "*"` 带进生产的模块，自己默认就是 `*`
 
 **缺陷一（默认配置就是它警告的那个事故）。** `application.yml` 写的是

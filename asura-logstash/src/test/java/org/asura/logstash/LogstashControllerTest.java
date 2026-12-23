@@ -117,6 +117,18 @@ class LogstashControllerTest {
 	}
 
 	@Test
+	@DisplayName("count 不是数字时回 400 中文信封，而不是框架的 Failed to convert value of type")
+	void rejectsNonNumericCount() {
+		ResponseEntity<String> response = rest.getForEntity("/printLog?count=abc", String.class);
+
+		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+		assertThat(response.getBody()).contains("请求不合法");
+		// 响应体是 JSON，引号被转义成 \" —— 分段断言，不拼整串
+		assertThat(response.getBody()).contains("参数 count 的值").contains("abc").contains("需要 int");
+		assertThat(response.getBody()).doesNotContain("Failed to convert", "MethodArgumentTypeMismatchException");
+	}
+
+	@Test
 	@DisplayName("五个级别都能打：trace/debug/info/warn/error 一一映射到 slf4j，没有一个落空")
 	void supportsAllFiveLevels() {
 		for (String level : List.of("trace", "debug", "info", "warn", "error")) {

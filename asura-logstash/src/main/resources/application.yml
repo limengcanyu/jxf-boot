@@ -19,3 +19,14 @@ management:
       # 示例模块：把 logstash 通道的 detail 露出来，否则只看到一个聚合的 UP/DOWN，
       # 分不清是"没启用"还是"启用了但连不上"
       show-details: always
+      # 探针组。/actuator/health 这个聚合会把 logstash 一起算进去——管道断了就 503，
+      # 而编排系统拿它当"重启我"的信号：日志发不出去 → 实例被反复重启 → 日志更发不出去。
+      # 所以探针必须打 liveness / readiness，这两个组里只有存活状态（显式 include，
+      # 不依赖"框架默认不往里加"这件事）。
+      probes:
+        enabled: true
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState

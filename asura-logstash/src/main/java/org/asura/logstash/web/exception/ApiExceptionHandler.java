@@ -17,6 +17,7 @@ import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 import org.springframework.web.server.ResponseStatusException;
@@ -119,6 +120,13 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
                     + (method.getSupportedHttpMethods() == null ? "无"
                     : method.getSupportedHttpMethods().stream().map(Object::toString).sorted()
                             .collect(Collectors.joining("、")));
+        }
+        if (ex instanceof MethodArgumentTypeMismatchException mismatch) {
+            // "参数不对"和"哪个参数、收到什么、要什么"是两件事。整改前这里回的是
+            // "请求无法处理，请检查请求参数"——调用方传了 count=abc，拿到的 400 里一个字都没提 count
+            return "参数 " + mismatch.getName() + " 的值 \"" + mismatch.getValue() + "\" 不合法，需要 "
+                    + (mismatch.getRequiredType() == null ? "正确类型"
+                    : mismatch.getRequiredType().getSimpleName());
         }
         if (ex instanceof HttpMediaTypeNotSupportedException mediaType) {
             return "不支持的 Content-Type：" + mediaType.getContentType() + "，可用："
