@@ -6486,6 +6486,31 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.223 纯 pom 四兄弟（bom / mybatis-plus-deps / webflux-deps / webmvc-deps）：没有代码的模块怎么算达标
+
+这四个模块一行 Java 都没有（`packaging=pom`），覆盖率、集成测试、错误信封这些判定项对它们不适用——
+"没有测试"不是欠债，是它们本来就没有行为。它们的达标标准只有三条，本轮逐条核对：
+
+**一、版本只有一个来源。** 74 个模块的 `artifactId` 全部能在根 `pom.xml` 的 `dependencyManagement` 里找到
+（脚本核对：74 管理 / 74 模块，`未被 BOM 管理：[]`）。这才是 `asura-bom` 存在的意义——它是**对外**的坐标
+（`org.asura.bom:asura-bom`），内容全靠继承根 pom，自己不再写一份版本号；文件里的注释也解释了为什么
+不能反过来"父 import 子"（子不存在时 Maven 连根 pom 都读不出来，clone 下来第一条命令就是死的）。
+
+**二、聚合包里只放"必须一起出现"的东西。** `asura-mybatis-plus-deps` 只带 starter + extension + jsqlparser，
+原因写在 pom 末尾那五条"刻意不放"里——`mybatis-plus-generator`（生成器不该进所有下游的 compile 路径）、
+`mysql-connector-j`（驱动按库选，塞进来会让跑 H2 的示例也拖上 MySQL 驱动）、`mybatis-plus-join-boot-starter`
+（全仓零引用且依赖 MP 已删的 `SelectOne`，一进 classpath 就可能 `NoClassDefFoundError`）。这三条都是踩过的坑，
+留在 pom 里比留在某人的记忆里可靠。
+
+**三、两个 web 栈的聚合包不能互相污染。** `asura-webmvc-deps` 只引 `spring-boot-starter-web`，
+`asura-webflux-deps` 只引 `spring-boot-starter-webflux`。混进同一个 classpath 的后果是 Spring Boot 直接拒启
+（`Spring MVC found on classpath, which is incompatible with Spring Cloud Gateway` 那一类）。
+两者原来都缺 `<name>`/`<description>`，`mvn help:effective-pom` 里显示为 `Unnamed - org.asura.webmvc.deps:...`，
+补上并写清"只放一个 starter、不许混栈"，`mvn -pl ... validate` 四个模块一起通过。
+
+本轮无 Java 改动；`HEALTHCHECK.md` 里这四个模块的单元/集成列保持 `—`（纯 pom 不计测试数），
+13 项体检照常 PASS。
+
 ### 4.6.222 asura-fastexcel：表格右侧多出一列，数据就凭空消失——"导入成功 20 行"里少了一整个零件号
 
 **缺陷一（静默丢弃，最危险的一种"成功"）。** 表头 5 列、数据行第 6 列有值时，这一格既不在

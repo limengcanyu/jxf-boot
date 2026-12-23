@@ -13,6 +13,9 @@
     <artifactId>asura-webmvc-deps</artifactId>
     <packaging>pom</packaging>
 
+    <name>asura-webmvc-deps</name>
+    <description>Spring MVC 依赖聚合：内容只有 spring-boot-starter-web，让 Servlet 栈模块不必各自声明、也不会误引 webflux（Reactor 栈）</description>
+
     <dependencies>
         <dependency>
             <groupId>org.springframework.boot</groupId>
