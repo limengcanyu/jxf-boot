@@ -1,5 +1,6 @@
 package org.asura.redisson.interfaces.dto;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,5 +49,54 @@ class HelloRequestTest {
         assertThatThrownBy(() -> new HelloRequest("asura", 11))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("repeat");
+    }
+
+    @Test
+    @DisplayName("超长 name 被拒：repeat 有上限防 CPU，name 也得有上限防带宽")
+    void rejectsOverlongName() {
+        String tooLong = "x".repeat(HelloRequest.MAX_NAME_LENGTH + 1);
+
+        assertThatThrownBy(() -> new HelloRequest(tooLong, 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("name")
+                .hasMessageContaining(String.valueOf(HelloRequest.MAX_NAME_LENGTH + 1));
+    }
+
+    @Test
+    @DisplayName("刚好等于上限的 name 能用")
+    void acceptsNameAtLimit() {
+        String atLimit = "x".repeat(HelloRequest.MAX_NAME_LENGTH);
+
+        assertThat(new HelloRequest(atLimit, 1).name()).hasSize(HelloRequest.MAX_NAME_LENGTH);
+    }
+
+    @Test
+    @DisplayName("长度是在 strip 之后量的，首尾空格不算进上限")
+    void measuresLengthAfterStripping() {
+        String padded = "  " + "x".repeat(HelloRequest.MAX_NAME_LENGTH) + "  ";
+
+        assertThat(new HelloRequest(padded, 1).name()).hasSize(HelloRequest.MAX_NAME_LENGTH);
+    }
+
+    @Test
+    @DisplayName("控制字符被拒：换行会把服务端日志一行变两行")
+    void rejectsControlCharacters() {
+        assertThatThrownBy(() -> new HelloRequest("ro\nck", 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("控制字符");
+        assertThatThrownBy(() -> new HelloRequest("ro\tck", 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("控制字符");
+        assertThatThrownBy(() -> new HelloRequest("ro\u0000ck", 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("控制字符");
+    }
+
+    @Test
+    @DisplayName("全角空格算空白，strip 之后被拦")
+    void fullWidthSpaceIsBlankAfterStrip() {
+        assertThatThrownBy(() -> new HelloRequest("\u3000\u3000", 1))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("name");
     }
 }

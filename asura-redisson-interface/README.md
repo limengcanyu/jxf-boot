@@ -35,7 +35,12 @@ public interface HelloService {
 }
 ```
 
-`HelloRequest(name, repeat)`：`name` 不能空白（自动 `strip`），`repeat` 限制在 1~10。
+`HelloRequest(name, repeat)`：`name` 先 `strip` 再校验——不能空白、最长 `MAX_NAME_LENGTH`（64）个字符、
+不能含控制字符；`repeat` 限制在 1~10。
+
+三个上限对着两头：`repeat` 防"一次请求把服务端 CPU 打满"，`name` 的长度防"一次请求把 Redis 和响应打满"
+（这个 DTO 要进 Redis 请求队列再原样回显到 `HelloReply.text`，1MB 的 name 配 `repeat=10` 就是 10MB 响应），
+控制字符防日志伪造（`\n` 会让服务端日志一行变两行）。只给 `repeat` 设上限、放开 `name`，等于把同一类风险留了一半。
 `HelloReply(text, servedBy, servedAt)`：`servedBy` 是执行这次调用的实例标识，多实例部署时用它确认"被谁接走了"；
 `servedAt` 是 `Instant`。
 
@@ -96,15 +101,23 @@ org.redisson.remote.RemoteServiceAckTimeoutException: No ACK response after 1000
 `HelloRequest` 的紧凑构造器既在客户端构造时执行，也在服务端反序列化时执行。不用担心"客户端绕过校验"，
 也不用把校验规则复制一份到服务端。
 
+**校验只防一半等于没防。** `repeat` 一开始就有 1~10 的上限（理由是"别让一句请求把服务端 CPU 打满"），
+而 `name` 完全没有上限——实测 `new HelloRequest("x".repeat(1_000_000), 10)` 一路通过。
+这个 DTO 要进 Redis 请求队列、再由服务端拼进 `HelloReply.text` 回显，一个 1MB 的 name 配 `repeat=10`
+就是 10MB 的响应，`repeat` 那道上限白设了。同理，`"ro\nck"` 和带 NUL 的 name 也能通过，
+服务端把它打进日志就是两行（日志伪造）。现在三个都拦：长度 ≤ 64、不含 `Character.isISOControl` 字符，
+且长度在 `strip` **之后**量——否则"64 个字符 + 首尾空格"会被误判超长。
+
 ## 6. 测试
 
-17 条单元测试，行覆盖 9/9 = 100%，分支 8/8 = 100%：
+22 条单元测试，行覆盖 14/14 = 100%，分支 16/16 = 100%：
 
 ```
 mvn -B -pl asura-redisson-interface -am test
 ```
 
-- `HelloRequestTest`（5）：默认 repeat、`strip`、空白名、null 名、repeat 越界。
+- `HelloRequestTest`（10）：默认 repeat、`strip`、空白名、null 名、repeat 越界、超长 name 被拒、
+  刚好等于上限能用、长度在 `strip` 之后量（首尾空格不算进上限）、换行/制表符/NUL 被拒、全角空格 strip 后算空白。
 - `DtoJsonTest`（6）：用**与服务端完全相同的 mapper 设置**（`JavaTimeModule` + 关 `WRITE_DATES_AS_TIMESTAMPS`
   + 关 `FAIL_ON_UNKNOWN_PROPERTIES`）跑 JSON 往返——`Instant` 输出 ISO-8601 字符串且往返相等；
   裸 `ObjectMapper` 处理 `Instant` 会抛 `InvalidDefinitionException`（反向钉住"为什么必须装模块"）；

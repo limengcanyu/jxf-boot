@@ -124,7 +124,10 @@ public class RedissonDemoController {
     @GetMapping("/remote/hello")
     public HelloReply remoteHello(@RequestParam(defaultValue = "asura") String name,
                                   @RequestParam(defaultValue = "1") int repeat) {
-        return remoteService().hello(new HelloRequest(name, repeat));
+        // 先构造再取代理：Java 从左到右求值，写成 remoteService().hello(new HelloRequest(..))
+        // 会先碰一次 RedissonClient，参数非法时也白拿了一遍代理
+        HelloRequest request = new HelloRequest(name, repeat);
+        return remoteService().hello(request);
     }
 
     /** 远程服务的存活探测：返回服务端时刻与客户端时刻，差值是两端时钟偏差的粗估。 */

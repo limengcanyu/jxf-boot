@@ -47,10 +47,17 @@ Redis 地址用 `REDIS_HOST` / `REDIS_PORT` 覆盖，默认 `127.0.0.1:6379`。
 | 分布式 Map | `curl -X POST "localhost:8093/redisson/cache/demo/k1?value=v1&ttlSeconds=30"` | 返回 `ttlMillis`；GET 带命中与剩余 TTL |
 | 令牌桶 | `curl "localhost:8093/redisson/rate-limit?name=api&permits=3&windowSeconds=10"` | 超过配额返回 429 |
 | 分布式任务 | `curl -X POST "localhost:8093/redisson/tasks/sum?from=1&to=100"` | 返回 taskId 与结果 5050 |
-| 远程服务 | `curl "localhost:8093/redisson/remote/hello?name=asura&repeat=2"` | 通过 Redis 调用到注册的实例，返回文本/实例 id/服务端时刻 |
+| 远程服务 | `curl "localhost:8093/redisson/remote/hello?name=asura&repeat=2"` | 通过 Redis 调用到注册的实例，返回文本/实例 id/服务端时刻；`name` 超 64 字符或含控制字符、`repeat` 越界都是 400 |
 | 远程探测 | `curl "localhost:8093/redisson/remote/ping"` | 服务端时刻与往返耗时；`clockSkewMillis` 是两端时钟偏差的粗估 |
 
 ## 4. 关键设计说明
+
+**参数校验要发生在拿远程代理之前。** `remoteHello()` 原来写成
+`return remoteService().hello(new HelloRequest(name, repeat))`——Java 从左到右求值，先执行的是
+`remoteService()`，参数非法时也已经碰过一次 `RedissonClient`。改成先 `new HelloRequest(...)`
+再取代理：校验失败直接由类上的 `@ExceptionHandler(IllegalArgumentException.class)` 变成 400，
+一次远程链路的准备工作都不做。这个顺序问题是在补"超长 name → 400"的测试时才暴露的
+（不打桩 `redissonClient` 就 NPE）。
 
 **锁必须 try/finally + 判断持有者**。`unlock()` 前要 `isHeldByCurrentThread()`：如果业务超时导致锁已过期，
 不判断就会把**别人刚拿到的锁**删掉，这是分布式锁最典型的生产事故。`DistributedLockService` 已经封好。

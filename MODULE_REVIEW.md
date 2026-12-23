@@ -6486,6 +6486,50 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.180 asura-redisson-interface：repeat 防住了 CPU，name 却没有任何上限
+
+这个契约模块前四轮修的都是"能不能跨进程活下来"（codec、record、形状约束）。这轮把两个入参当外部输入
+各试了一遍，发现上限只设了一边。
+
+**`repeat` 有 1~10，`name` 无限长**
+
+`repeat` 的上限写得很清楚——"超过上限直接拒绝，避免一句请求把服务端 CPU 打满"。
+但 `name` 只有"不能空白"这一条：
+
+```java
+new HelloRequest("x".repeat(1_000_000), 10)   // 通过，name 长度 1000000
+```
+
+这个 DTO 的旅程是：进 Redis 的请求队列 → 服务端拼进 `HelloReply.text` → 编回来。`repeat=10` 时
+一个 1MB 的 name 就是 10MB 的响应体，而 `repeat` 那道上限拦的正是"一句话把服务端打满"——
+同一类风险，一半有一半没有。更糟的是这条路径不需要攻击者：客户端拼错变量、把整个配置串传进来就够了。
+
+**控制字符也能过**
+
+`"ro\nck"` 和带 NUL 的 name 同样通过。服务端把 name 打进日志，一条日志变两行——日志伪造的经典入口；
+NUL 到下游某些 C 实现还会直接截断。
+
+现在三个都拦：`name.length() > 64` 拒绝、`Character.isISOControl` 拒绝、长度在 `strip()` **之后**量。
+最后一点容易写反：先量长度再 strip，`"  64 个字符  "` 会被误判超长（实测确认过这个顺序差别，
+`measuresLengthAfterStripping` 就是钉它的）。
+
+**顺带修一个求值顺序**
+
+补"HTTP 上传超长 name → 400"的测试时故意没打桩 `redissonClient`，结果 NPE 而不是 400：
+
+```java
+return remoteService().hello(new HelloRequest(name, repeat));
+```
+
+Java 从左到右求值，`remoteService()` 先跑。参数非法时也确实先碰了一次 `RedissonClient`——虽然
+`getRemoteService().get(Class)` 只在本地建代理、不访问网络，但"校验没过就开始准备远程调用"这个顺序是错的。
+改成先 `new HelloRequest(...)` 再取代理，非法参数直接落到类上的 `@ExceptionHandler(IllegalArgumentException.class)`，
+400 + `ProblemDetail`，链路一步都不走。
+
+**验证**：契约模块单元 22 条（行 14/14、分支 16/16、方法 3/3、类 2/2 全 100%）；
+`asura-redisson` 87 条单元 + `RemoteServiceIT` 4 条（真 Redis，跑完清 `label=org.testcontainers=true` 容器）全绿。
+真机探针先复现了 `1MB name OK / newline OK / NUL OK`，改后三者全部抛 `IllegalArgumentException`。
+
 ### 4.6.179 asura-deploy：测试传的是命令行参数，容器里走的却是环境变量——占位符写错了照样全绿
 
 这个模块前四轮已经把 pom 里四处会错位的配置钉在一起了。这轮的问题在**测试选的路径**上。

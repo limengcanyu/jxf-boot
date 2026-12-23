@@ -843,7 +843,7 @@
   只认大写会让 `parse(小写)` 能跑而 `isValid(小写)` 说非法，别的系统吐小写 ULID 时合法数据被判成脏数据。
   `consecutiveIdsAreMonotonic`（2000 次严格递增且不重复）与 `parseTimestampRejectsNonV7` 是回归用例。
   下游 `asura-fastexcel` / `asura-log` / `asura-restful` 全量复测通过（84 条）。
-- `asura-redisson-interface`：已整改完成（第二轮，1.3.0），17 条单元（行 9/9 = 100%，分支 8/8 = 100%）。
+- `asura-redisson-interface`：已整改完成（第五轮 4.6.180，第二轮起 1.3.0），22 条单元（行 14/14 = 100%，分支 16/16 = 100%）。
   三个源文件里两个是 record，覆盖本来就 88.9%，缺的是 `HelloReply` 从未被构造。所以这一轮不是补行覆盖，
   而是补**"契约能不能跨进程活下来"**：`DtoJsonTest` 用与服务端 `RedissonConfig` 完全相同的 mapper 设置
   跑 JSON 往返，把 `Instant` 的坑两侧都钉住——正确设置下输出 ISO-8601 字符串且往返相等；
@@ -854,6 +854,11 @@
   调用方以为通了其实一次网络都没走）、方法签名固定、不声明 checked 异常、DTO 无 setter 且字段类型在白名单内。
   为跑 codec 往返，pom 里加了 **test scope** 的 `redisson-spring-boot-starter`（与asura-redisson 同版本，
   由根 POM 管理），不影响"调用方只依赖接口"这一点。
+  **第五轮补的是"校验不对称"**：`repeat` 有 1~10 的上限（防 CPU），`name` 却完全没有——实测
+  `new HelloRequest("x".repeat(1_000_000), 10)` 通过，而这个 DTO 要进 Redis 队列再回显到 `HelloReply.text`，
+  一次请求就能搞出 10MB 响应；带 `\n`/NUL 的 name 也通过，服务端打日志就是两行。
+  现在长度上限 64、拒绝 `Character.isISOControl`，且**长度在 `strip` 之后量**（顺序错了 "64 字 + 首尾空格" 会被误判超长）。
+  这类"同一类风险只防了一半"的缺陷，只有把每个参数都当外部输入试一遍才看得见——`repeat` 的测试一直是绿的。
 - `asura-test`：已整改完成（第二轮，1.3.0；第四轮补 IT，4.6.137），20 条单元（`Wait`/`ContainerSupport` 均 100%）
   + `ContainerBaseStartupIT` 9 条（11 个基类逐个真起，约 100 秒）。覆盖率**必须说口径**：
   只跑单元是行 8.9%（分子只有 `Wait`+`ContainerSupport`，分母是 11 个基类的静态启动块），
@@ -2103,8 +2108,12 @@
   不该为了"七个基类统一步调"硬加一个 Kafka 基类。
 
 - `asura-redisson` + `asura-redisson-interface`：远程服务的契约与实现分两个模块，测试也分两层——
-  契约模块 5 条 DTO 单测（`HelloRequestTest`，校验规则在紧凑构造器里，客户端和服务端共用同一份），
-  服务模块 4 条 `RemoteServiceIT`（真经 Redis 发出去、由注册的实例执行、结果编码回来）。
+  契约模块 10 条 DTO 单测（`HelloRequestTest`，校验规则在紧凑构造器里，客户端和服务端共用同一份），
+  服务模块 87 条单元 + 4 条 `RemoteServiceIT`（真经 Redis 发出去、由注册的实例执行、结果编码回来）。
+  第五轮（4.6.180）补的一条值得记：**校验要在拿远程代理之前**。`remoteHello()` 原来写
+  `return remoteService().hello(new HelloRequest(name, repeat))`，Java 从左到右求值，先执行 `remoteService()`——
+  参数非法时也已经碰过一次 `RedissonClient`。补"超长 name → 400"的测试时（故意不打桩 `redissonClient`）
+  直接 NPE 才暴露出来，改成先构造 DTO 再取代理。
   最值得记的一条：**远程调用的失败模式是超时，不是报错**。DTO 里一个 `Instant` 字段没被 codec 支持，
   服务端抛 `InvalidDefinitionException`，但这个异常不回到调用方——客户端等 30 秒拿 `RemoteServiceTimeoutException`，
   之后连返回 `long` 的 `ping()` 都报 `No ACK response`。一次序列化失败废掉整条通道，日志里只有"超时"。
