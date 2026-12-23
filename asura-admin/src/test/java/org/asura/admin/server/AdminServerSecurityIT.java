@@ -71,6 +71,25 @@ class AdminServerSecurityIT {
     }
 
     @Test
+    @DisplayName("注册指向内网或云元数据的实例被 SSRF 防护拦下")
+    void registeringInternalAddressIsBlocked() {
+        TestRestTemplate admin = new TestRestTemplate("admin", "asura");
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(java.util.List.of(MediaType.APPLICATION_JSON));
+        String body = "{\"name\":\"evil\",\"healthUrl\":\"http://10.0.0.1/actuator/health\","
+                + "\"serviceUrl\":\"http://10.0.0.1/\"}";
+
+        ResponseEntity<String> response = admin.exchange("http://localhost:" + port + "/instances",
+                HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+
+        // SsrfProtectionException 没被 SBA 映射成 4xx，直接抛成 500；只要不是 2xx 就说明拦住了
+        assertThat(response.getStatusCode().is5xxServerError()).isTrue();
+        // 被拦下的实例不会进列表
+        assertThat(getAsJson(admin, "/instances").getBody()).isEqualTo("[]");
+    }
+
+    @Test
     @DisplayName("带凭据能读到 /instances，尚未注册任何实例时是空数组")
     void authenticatedReadsEmptyInstanceList() {
         TestRestTemplate admin = new TestRestTemplate("admin", "asura");

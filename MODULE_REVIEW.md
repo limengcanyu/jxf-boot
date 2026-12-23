@@ -6486,6 +6486,101 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.170 asura-admin：控制台一个按钮都点不动、被监控端谁都能改日志级别、SSRF 默认不设防
+
+这个模块的上一轮（1.3.0）已经把"匿名进不去、密码错进不去、只开四个端点"钉住了，
+覆盖率 35/35。这轮起真机（8158 监控端 / 8159 被监控端）按"**浏览器里点一下**"重新走一遍，
+三处都是**页面能打开、状态显示 UP、日志无异常**，但实际不可用或不安全。
+
+**问题一：CSRF token 不进 cookie，控制台所有写操作 403**
+
+```
+POST /instances/a97b4d0dad5b/actuator/loggers/org.asura   -u admin:asura  → 403
+DELETE /instances/a97b4d0dad5b                                           → 403
+GET  /instances                                                          → 200
+```
+页面能打开、实例列表有数据，改了日志级别点保存没反应。根因不在服务端配置"漏了 CSRF"，
+而在仓库用的还是默认的 `HttpSessionCsrfTokenRepository`：token 只放 session，浏览器端没有任何
+cookie。SBA 前端是 axios，`xsrfCookieName` 默认就是 `XSRF-TOKEN`，它从 cookie 取值再放进
+`X-XSRF-TOKEN` 头——cookie 不存在，头就是空的，每个写请求都被 CSRF filter 挡掉。
+（从 SBA UI jar 里的 `sba-*.js` 与 `sba-settings.js` 模板确认：`xsrfHeaderName` 取自服务端下发的
+`SBA.csrf.headerName`，而那个值由 Thymeleaf 用 `${_csrf.headerName}` 渲染。）
+
+修：`CookieCsrfTokenRepository.withHttpOnlyFalse()` + `setCookiePath("/")`，配明文
+`CsrfTokenRequestAttributeHandler`（默认的 BREACH 保护会对 token 做 XOR 编码，与 cookie 里的原值对不上）。
+
+**这里踩了一个坑**：只换 repository 不够。Spring Security 6 起 token 是延迟加载的，
+`CsrfFilter` 只把 `CsrfToken` 包成 supplier 塞进请求属性，真正生成并 `saveToken` 要有人调
+`getToken()`；而 GET 请求不做校验，没人调。第一次跑测试就是 `No cookie with name 'XSRF-TOKEN'`。
+补 `CsrfCookieFilter`（`OncePerRequestFilter`，挂在 `BasicAuthenticationFilter` 之后）显式取一次才解决。
+
+**问题二：被监控端 actuator 匿名可读可写**
+
+```
+匿名 POST /actuator/loggers/org.asura {"configuredLevel":"DEBUG"} → 204
+匿名 GET  /actuator/loggers/org.asura  → {"configuredLevel":"DEBUG","effectiveLevel":"DEBUG"}
+匿名 GET  /actuator/loggers            → 200（全部 logger）
+匿名 GET  /actuator/health             → 200，details 里有 diskSpace.path=/Users/rock/...
+```
+日志级别是真的被改掉了，不是"只读演示"。这条漏洞在上一轮的测试里被当成"正确行为"钉着
+（`ClientSecurityConfigTest` 断言"未认证也能读 `/actuator/metrics`"），因为当时的判断是
+"示例应用没必要登录"。问题在于 8159 这个端口本身就是可达的，注册到监控端并不会让它变安全；
+而且它是这个仓库里最容易被复制进真实项目的模块。
+
+修：`ClientSecurityConfig` 改为 `anyRequest().authenticated()` + `httpBasic()`；账号来自
+`spring.security.user.*`（`application-client.yml`），监控端用
+`spring.boot.admin.instance-auth.default-user-name/password` 带同一组凭据探测。
+CSRF 继续 disable——调用方是机器，没有浏览器会话。
+随之把 `AsuraAdminClientApplication` 上的 `exclude = UserDetailsServiceAutoConfiguration.class` 去掉：
+当初排除它是为了消掉 "Using generated security password" 那句日志，但账号正是这条自动配置按
+`spring.security.user.*` 装配的，排掉它等于把"消日志噪音"和"整站放行"绑在一起了。
+
+**问题三：配置归属混乱，监控端上下文里也有被监控端凭据**
+
+`application.yml` 顶层重复写了 `spring.boot.admin.client.username/password`（与 `application-client.yml` 重复）。
+监控端进程读的是顶层 + `application-server.yml`，于是它自己上下文里也有一份被监控端凭据——
+哪天谁给监控端配了 `client.url`，监控端就会把自己注册到自己身上，界面上多一个奇怪的实例。
+修：顶层只留 `spring.application.name` 与注释，凭据只出现在各自角色的 yml 里。
+
+**问题四（本轮新增）：SSRF 防护默认是 false**
+
+`spring.boot.admin.ssrf-protection.enabled` 在 SBA 4.1.6 里**默认 false**。这个开关关着时，
+任何拿到控制台账号的人都能 `POST /instances` 注册一个 `healthUrl` 指向 `169.254.169.254`
+（云元数据）或内网地址，SBA 服务端会主动去请求它。`POST /instances` 又是免 CSRF 的，
+等于这条路只靠"有账号"这一道门。
+
+修：`application-server.yml` 打开防护，`allowed-schemes: http,https`，`allowed-cidrs` 默认
+`127.0.0.0/8,::1/128`（可用 `ADMIN_ALLOWED_CIDRS` 覆盖）。
+**第二个坑**：只写 `127.0.0.0/8` 时本机注册会失败——`localhost` 在 macOS 上先解析成 `::1`，
+日志是 `address '0:0:0:0:0:0:0:1' for host 'localhost' is not permitted`。
+
+数据：单测 20 → 24（新增 `csrfTokenIsPublishedInCookie`、`writeWithoutTokenIsForbidden`、
+`writeWithCookieTokenPasses`；`ClientSecurityConfigTest` 4 → 5 条并翻转"匿名可读"为"匿名 401"；
+`AsuraAdminClientApplicationTest` 的"排除 `UserDetailsServiceAutoConfiguration`"改为"不排除"），
+行 35/35 → **47/47**、分支 100%（无分支）、方法 19/19、类 7/7。
+IT 8 → 11（`AdminClientRegistrationIT` 4 → 6：新增 `clientActuatorRequiresCredentials`、
+`consoleCanChangeLogLevel`（用 `java.net.http.HttpClient` 取 `Set-Cookie` 再带 token POST，断言 204 并回读 DEBUG）；
+`AdminServerSecurityIT` 4 → 5：新增 `registeringInternalAddressIsBlocked`）。
+
+真机复验：
+```
+GET  /（带凭据）                     → 200 + Set-Cookie: XSRF-TOKEN=...; Path=/
+POST loggers 不带 token              → 403
+POST loggers 带 cookie + X-XSRF-TOKEN → 204，回读 {"configuredLevel":"DEBUG"}
+匿名 GET /actuator/health            → 401；带凭据 → 200
+匿名 POST /actuator/loggers          → 401（原来是 204）
+POST /instances healthUrl=169.254.169.254 → 500，日志 URL ... is blocked
+POST /instances healthUrl=10.0.0.1        → 500，日志 URL ... is blocked
+实例列表                             → a97b4d0dad5b UP（回环放行后注册正常）
+```
+
+九项结构校验全过；本模块不用 Testcontainers，无容器残留（8080/8158/8159 已停）。
+
+**已知取舍**：SSRF 拦截返回 500 而不是 400——`SsrfUrlValidator` 直接抛 `SsrfProtectionException`，
+SBA 没给它做异常映射，控制台上注册非法地址看到的是 "Internal Server Error"。
+要改成 400 得包一层 `@RestControllerAdvice`，但异常来自 SBA 的 filter 层，收益与改动不成比例，
+先记录在这里。
+
 ### 4.6.169 asura-liteflow：降级只做了一半、有痕迹但看不见、金额一个 0 一个 0.00
 
 这个模块前几轮修的是"能跑对"（补偿边界、负数量、未知字段静默、框架 4xx 中文化），覆盖率已经是 377/377。

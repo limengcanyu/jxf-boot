@@ -447,7 +447,7 @@
   `@SpringBootTest(properties = "spring.profiles.active=prod")` 起第二个上下文，
   直接断言"prod 下 `/actuator/env` 是 404、dev 下是 200"——这类"某个 profile 千万别开"的约定，
   靠 review 记不住，靠一条断言才守得住。
-- `asura-admin`：已整改完成，`AdminServerSecurityIT`(4) + `AdminClientRegistrationIT`(4)，全在
+- `asura-admin`：已整改完成，`AdminServerSecurityIT`(5) + `AdminClientRegistrationIT`(6)，全在
   `verify` 阶段。可作**跨上下文联调**的参考样例：同一个 JVM 里用 `SpringApplicationBuilder`
   起两个上下文（监控端随机端口 + 被监控端指过去），再从一端的接口断言另一端的表现。
   这个模块的两种故障——被监控端拿错启动类跑（自己也是监控端）、被监控端被默认登录页挡住
@@ -997,6 +997,19 @@
   因为 `/actuator` 索引是 401，所以断言必须落在"**未认证**也能读 `/actuator/metrics`"上。
   另外两个启动类的 `main` 用 `mockConstruction(SpringApplication.class)` 验，
   重点是 `setAdditionalProfiles("server"/"client")` 这一句：少了它 yml 里的端口与暴露策略全不生效。
+  第三轮（4.6.170）把"安全配置怎么测"又往前推了一层，24 条单元（行 47/47 = 100%，无分支、方法 19/19、类 7/7）+ 11 条集成。
+  这轮的三条断言值得抄：①**CSRF token 必须真的写进 cookie**——`csrfTokenIsPublishedInCookie` 直接读响应的
+  `Set-Cookie`，因为 Spring Security 6 起 token 延迟加载，只换 `CookieCsrfTokenRepository` 而没人调 `getToken()` 时，
+  配置看着对、cookie 一个没有，前端 axios 读不到、所有写操作 403；配套 `writeWithoutTokenIsForbidden`(403) 与
+  `writeWithCookieTokenPasses`(200) 把"必须有 token"和"有 token 就放行"分开钉。
+  ②**"匿名能读"必须反向断言**——上一轮那条 `permitAll` 的断言（未认证也能读 `/actuator/metrics`）这轮被翻过来，
+  因为它钉住的是一个真漏洞：匿名 `POST /actuator/loggers` 实测返回 204、日志级别真被改了。改成匿名 401 / 带凭据 200 两条。
+  ③**SSRF 用"注册一个内网实例"来测**——`registeringInternalAddressIsBlocked` 直接 `POST /instances` 带
+  `healthUrl: http://10.0.0.1/actuator/health`，断言 5xx 且列表仍为空；这个开关默认是 false，
+  不写这条就永远发现不了"谁拿到控制台账号谁就能让服务端去请求云元数据"。
+  最值钱的一条是集成里的 `consoleCanChangeLogLevel`：`java.net.http.HttpClient` 先 GET 首页取
+  `Set-Cookie` 里的 `XSRF-TOKEN`，再带 `Cookie` + `X-XSRF-TOKEN` POST loggers，断言 204 并回读 DEBUG——
+  "能打开首页"和"按钮点得动"是两件事，只有这条链能把两者区分开。
 - `asura-monitor`：已整改完成（第二轮，1.3.0），15 条单元（行覆盖 33/33 = 100%，本模块无分支）+ 8 条集成（无容器，两个 profile 起两个上下文）。
   可作**"指标与健康检查怎么测"**的参考样例：这个模块最容易写成"端点能打开就算过"，但真正会出错的是
   ①**tag 拼错**（`type=company` 写成 `type=Company` 后 Prometheus 查询全部落空，接口照常 200）——

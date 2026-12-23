@@ -17,7 +17,10 @@ import org.springframework.http.MediaType;
 
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -106,13 +109,67 @@ class AdminClientRegistrationIT {
     }
 
     @Test
-    @DisplayName("被监控端自身不是监控端：没有 /instances，也没有控制台首页")
+    @DisplayName("被监控端自家不是监控端：带凭据访问 /instances 和 / 都是 404")
     void clientIsNotAnAdminServerItself() {
         // 早期版本用同一个启动类加 profile=client 起，8159 上是一个完整的 Spring Boot Admin
         assertThat(ADMIN.getForEntity("http://localhost:" + clientPort + "/instances", String.class)
                 .getStatusCode().value()).isEqualTo(404);
         assertThat(ADMIN.getForEntity("http://localhost:" + clientPort + "/", String.class)
                 .getStatusCode().value()).isEqualTo(404);
+    }
+
+    @Test
+    @DisplayName("被监控端的 actuator 不再裸奔：匿名 GET/POST 都是 401，带凭据才行")
+    void clientActuatorRequiresCredentials() {
+        TestRestTemplate anonymous = new TestRestTemplate();
+        assertThat(anonymous.getForEntity("http://localhost:" + clientPort + "/actuator/loggers", String.class)
+                .getStatusCode().value()).isEqualTo(401);
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        int post = anonymous.exchange("http://localhost:" + clientPort + "/actuator/loggers/org.asura",
+                        HttpMethod.POST, new HttpEntity<>("{\"configuredLevel\":\"DEBUG\"}", headers), String.class)
+                .getStatusCode().value();
+        assertThat(post).isEqualTo(401);
+    }
+
+    @Test
+    @DisplayName("控制台带 CSRF token 真能改被监控端的日志级别——cookie 里的 token 直接放进请求头")
+    void consoleCanChangeLogLevel() throws Exception {
+        JsonNode instance = awaitRegisteredInstance();
+        String id = instance.path("id").asText();
+
+        java.net.http.HttpClient http = java.net.http.HttpClient.newHttpClient();
+        String basic = "Basic " + Base64.getEncoder()
+                .encodeToString((USERNAME + ":" + PASSWORD).getBytes(StandardCharsets.UTF_8));
+        String base = "http://localhost:" + serverPort;
+
+        // 1. 打开控制台首页，取浏览器会拿到的那个 cookie
+        java.net.http.HttpResponse<String> page = http.send(java.net.http.HttpRequest.newBuilder(URI.create(base + "/"))
+                .header("Authorization", basic).GET().build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        assertThat(page.statusCode()).isEqualTo(200);
+        String cookie = page.headers().allValues("Set-Cookie").stream()
+                .filter(c -> c.startsWith("XSRF-TOKEN="))
+                .map(c -> c.substring(0, c.indexOf(';')))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("控制台首页没有下发 XSRF-TOKEN cookie，前端必然 403"));
+        String token = cookie.substring("XSRF-TOKEN=".length());
+
+        // 2. 按 SBA 前端的方式写：cookie 原值 -> X-XSRF-TOKEN 头
+        java.net.http.HttpResponse<String> post = http.send(java.net.http.HttpRequest.newBuilder(
+                        URI.create(base + "/instances/" + id + "/actuator/loggers/org.asura"))
+                .header("Authorization", basic)
+                .header("Content-Type", "application/json")
+                .header("Cookie", cookie)
+                .header("X-XSRF-TOKEN", token)
+                .POST(java.net.http.HttpRequest.BodyPublishers.ofString("{\"configuredLevel\":\"DEBUG\"}"))
+                .build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        assertThat(post.statusCode()).isEqualTo(204);
+
+        // 3. 被监控端真的是 DEBUG 了，不是"接口返回成功但没生效"
+        String loggers = ADMIN.getForObject(
+                "http://localhost:" + clientPort + "/actuator/loggers/org.asura", String.class);
+        assertThat(loggers).contains("DEBUG");
     }
 
     @Test

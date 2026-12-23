@@ -1,9 +1,12 @@
 package org.asura.admin.server.config;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import org.junit.jupiter.api.DisplayName;
@@ -14,6 +17,9 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+import jakarta.servlet.http.Cookie;
 
 /**
  * 监控端的访问控制。
@@ -91,6 +97,37 @@ class AdminServerSecurityConfigTest {
 	void otherRequestsKeepCsrfProtection() throws Exception {
 		mockMvc.perform(post("/instances").with(httpBasic("admin", "asura")).with(csrf()))
 				.andExpect(status().is4xxClientError());
+	}
+
+	@Test
+	@DisplayName("CSRF token 必须写进 XSRF-TOKEN cookie——控制台前端（axios）只能从 cookie 取值")
+	void csrfTokenIsPublishedInCookie() throws Exception {
+		mockMvc.perform(get("/").with(httpBasic("admin", "asura")))
+				.andExpect(cookie().exists("XSRF-TOKEN"));
+	}
+
+	@Test
+	@DisplayName("不带 token 的写操作是 403——这就是控制台按钮点了没反应的原因")
+	void writeWithoutTokenIsForbidden() throws Exception {
+		mockMvc.perform(delete("/instances/abc").with(httpBasic("admin", "asura")))
+				.andExpect(status().isForbidden());
+	}
+
+	@Test
+	@DisplayName("把 cookie 里的 token 原样放进 X-XSRF-TOKEN 就能过：不能再做 XOR 编码")
+	void writeWithCookieTokenPasses() throws Exception {
+		MvcResult first = mockMvc.perform(get("/").with(httpBasic("admin", "asura"))).andReturn();
+		Cookie token = first.getResponse().getCookie("XSRF-TOKEN");
+		assertThat(token).isNotNull();
+
+		int status = mockMvc.perform(delete("/instances/abc")
+						.with(httpBasic("admin", "asura"))
+						.cookie(token)
+						.header("X-XSRF-TOKEN", token.getValue()))
+				.andReturn().getResponse().getStatus();
+
+		// 404/405 都说明请求进了 SBA 的处理器；403 才是还卡在 CSRF 上
+		assertThat(status).isNotIn(403);
 	}
 
 	@Test

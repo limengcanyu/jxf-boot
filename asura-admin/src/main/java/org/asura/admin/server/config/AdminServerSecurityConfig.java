@@ -6,7 +6,10 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.web.authentication.www.BasicAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 
@@ -22,6 +25,13 @@ import org.springframework.security.web.util.matcher.RequestMatcher;
  *   <li>{@code POST /instances} —— 被监控端注册用的接口，它带的是自己的用户名密码，
  *       不是控制台用户的，走 CSRF 校验会直接 403，实例永远注册不上。</li>
  * </ul>
+ *
+ * <p><b>CSRF token 必须写进 cookie（{@code XSRF-TOKEN}）。</b>控制台前端是纯静态 SPA，
+ * 所有写操作（改日志级别、注销实例、登出）都是 axios 发 POST/DELETE。axios 的取值方式是
+ * 「读 {@code XSRF-TOKEN} cookie，放进 {@code X-XSRF-TOKEN} 头」——token 只存在
+ * {@code HttpSession} 里的话，JS 永远拿不到，控制台能打开、能看，但每个按钮点下去都是 403。
+ * 同时要把 request handler 换成明文的 {@link CsrfTokenRequestAttributeHandler}：
+ * 默认的 XOR 编码会让「cookie 里的原值」与「服务端期望的值」对不上，一样 403。
  */
 @Configuration
 public class AdminServerSecurityConfig {
@@ -32,6 +42,10 @@ public class AdminServerSecurityConfig {
 
     @Bean
     SecurityFilterChain adminServerFilterChain(HttpSecurity http) throws Exception {
+        CookieCsrfTokenRepository csrfTokens = CookieCsrfTokenRepository.withHttpOnlyFalse();
+        // 控制台的静态资源在根路径下，cookie 也必须覆盖整站
+        csrfTokens.setCookiePath("/");
+
         http.authorizeHttpRequests(authorize -> authorize
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers("/assets/**", "/variables.css", "/sba-settings.js",
@@ -40,7 +54,12 @@ public class AdminServerSecurityConfig {
                 .httpBasic(Customizer.withDefaults())
                 .formLogin(Customizer.withDefaults())
                 .logout(logout -> logout.logoutSuccessUrl("/"))
-                .csrf(csrf -> csrf.ignoringRequestMatchers(INSTANCES));
+                .csrf(csrf -> csrf
+                        .csrfTokenRepository(csrfTokens)
+                        .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
+                        .ignoringRequestMatchers(INSTANCES))
+                // token 是延迟加载的，GET 请求没人调 getToken() 就不会写 cookie
+                .addFilterAfter(new CsrfCookieFilter(), BasicAuthenticationFilter.class);
         return http.build();
     }
 
