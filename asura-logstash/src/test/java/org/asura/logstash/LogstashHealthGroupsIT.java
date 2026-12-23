@@ -6,14 +6,14 @@ import java.io.IOException;
 import java.net.ServerSocket;
 
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 /**
  * prd profile + Logstash 端口不通时，聚合健康与探针组的分工。
@@ -24,7 +24,6 @@ import org.springframework.http.ResponseEntity;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
 		properties = "spring.profiles.active=prd")
-@AutoConfigureTestRestTemplate
 class LogstashHealthGroupsIT {
 
 	/** 先占一个端口再放掉，保证这个端口上一定没人监听。 */
@@ -39,38 +38,49 @@ class LogstashHealthGroupsIT {
 		System.setProperty("LOGSTASH_PORT", String.valueOf(DEAD_PORT));
 	}
 
-	@Autowired
-	private TestRestTemplate rest;
+	@LocalServerPort
+	private int port;
+
+	private RestTestClient client;
+
+	@BeforeEach
+	void setUp() {
+		client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+	}
+
+	private EntityExchangeResult<String> health(String path) {
+		return client.get().uri(path).exchange().expectBody(String.class).returnResult();
+	}
 
 	@Test
 	@DisplayName("Logstash 断开时聚合健康是 503，detail 说清日志正在丢弃")
 	void aggregateTurnsDownWhenLogstashUnreachable() {
-		ResponseEntity<String> response = rest.getForEntity("/actuator/health", String.class);
+		EntityExchangeResult<String> response = health("/actuator/health");
 
-		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
-		assertThat(response.getBody()).contains("\"logstash\"").contains("日志正在丢弃");
-		assertThat(response.getBody()).contains("\"status\":\"DOWN\"");
+		assertThat(response.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+		assertThat(response.getResponseBody()).contains("\"logstash\"").contains("日志正在丢弃");
+		assertThat(response.getResponseBody()).contains("\"status\":\"DOWN\"");
 	}
 
 	@Test
 	@DisplayName("同一次故障里 liveness 仍是 200 UP，且不含 logstash 组件")
 	void livenessIgnoresLogstash() {
-		ResponseEntity<String> response = rest.getForEntity("/actuator/health/liveness", String.class);
+		EntityExchangeResult<String> response = health("/actuator/health/liveness");
 
-		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-		assertThat(response.getBody()).contains("\"status\":\"UP\"");
-		assertThat(response.getBody()).as("logstash 进探针组就等于把日志故障升级成重启风暴")
+		assertThat(response.getStatus()).isEqualTo(HttpStatus.OK);
+		assertThat(response.getResponseBody()).contains("\"status\":\"UP\"");
+		assertThat(response.getResponseBody()).as("logstash 进探针组就等于把日志故障升级成重启风暴")
 			.doesNotContain("logstash");
 	}
 
 	@Test
 	@DisplayName("readiness 同样不跟着 Logstash 掉")
 	void readinessIgnoresLogstash() {
-		ResponseEntity<String> response = rest.getForEntity("/actuator/health/readiness", String.class);
+		EntityExchangeResult<String> response = health("/actuator/health/readiness");
 
-		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-		assertThat(response.getBody()).contains("\"status\":\"UP\"");
-		assertThat(response.getBody()).doesNotContain("logstash");
+		assertThat(response.getStatus()).isEqualTo(HttpStatus.OK);
+		assertThat(response.getResponseBody()).contains("\"status\":\"UP\"");
+		assertThat(response.getResponseBody()).doesNotContain("logstash");
 	}
 
 	private static int deadPort() {

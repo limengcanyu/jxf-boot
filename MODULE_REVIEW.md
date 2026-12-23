@@ -6563,9 +6563,24 @@ basic 3+3+15=21 条全绿，测试容器清零。
   导出侧 `expectBody(byte[].class)` 照旧，只把 `getStatusCode()/getBody()/getHeaders()` 换成
   `getStatus()/getResponseBody()/getResponseHeaders()`。
 
-剩余待迁 9 个文件：`asura-ai-alibaba`、`asura-caffeine`、`asura-knife4j`、`asura-logstash` 的 `LogstashHealthGroupsIT`、
-`asura-skywalking`、`asura-tree`（另 `asura-guava`/`asura-redis-jedis` 用裸 `HttpClient`、`asura-http-client`/`asura-logstash`
-两个包装器单测，合计 4 个不迁）。已完成 25 个类 / 162 条。
+**第七、八批（收尾，全仓清零）：** `asura-ai-alibaba/AsuraAiAlibabaIT`（10 条）、`asura-caffeine/HttpErrorShapeIT`（7 条）、
+`asura-tree/TreeErrorShapeIT`（5 条）、`asura-knife4j/AsuraKnife4jIT`（11 条）、`asura-logstash/LogstashHealthGroupsIT`（3 条）、
+`asura-skywalking/AsuraSkywalkingIT`（9 条），以及原先被判"不迁"的两支 `*Test`：`asura-http-client/RestTemplateTest`（3 条）、
+`asura-logstash/LogstashControllerTest`（15 条）——复查发现它们不是"注释里提到"，而是真把 `TestRestTemplate` 当客户端用，
+目标既然是全仓去掉弃用 API 就必须一起迁，否则编译警告永远剩这两处。
+
+这两批新增两条经验：
+
+1. `rest.getForEntity(path, Map.class, vars)` 里的 `Map.class` 是**响应类型**，不是 uri 变量。批量换成
+   `client.get().uri(path, vars)` 时如果忘了删掉它，会被当成第一个 uri 变量塞进 `{q}`，
+   表现是"查询结果为空"而不是编译错——`AsuraAiAlibabaIT.storeThenSearch` 就是这么红了一次。
+   迁移脚本按 `httpMethod(..., X.class)` 正则替换后，务必再 grep 一遍 `, Map.class` 的残留。
+2. `getForObject(path, T.class)` 一律换成 `expectBody(T.class).returnResult().getResponseBody()`；
+   `LogstashControllerTest` 那种"只取业务 DTO"的用例，抽一个 `body(path, type)` 比每条写全链更接近原意。
+
+**收官状态：**`grep -rn "resttestclient.TestRestTemplate\|AutoConfigureTestRestTemplate" --include=*.java .` 返回 0 条。
+合计 33 个测试类 / 225 条（31 个 IT 共 207 条 + 2 个 `*Test` 共 18 条）。`asura-guava`/`asura-redis-jedis` 的
+`HttpEnvelopeIT`/`HttpErrorShapeIT` 原本就用裸 `java.net.http.HttpClient`，无需改动。
 
 ### 4.6.225 依赖升到最新稳定版：26 项升、2 项按住、一堆"假更新"不碰（4.6.225）
 

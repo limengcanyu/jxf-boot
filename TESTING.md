@@ -2536,11 +2536,14 @@ assertThat(body.get("msg")).isEqualTo("缺少必填参数：companyId");
    `RequestHeadersSpec<?> ready = body == null ? spec : spec.body(body);`，否则会发出空字符串体、把 415 变成 400。
    `accept` 用 `spec.accept(MediaType.parseMediaType(accept))`，不要手搓 header。
 
-进度：4.6.226 已迁 25 个测试类 / 162 条 IT——`asura-netty`（3 个 / 8 条）、`asura-basic`（3 个 / 21 条）、
+进度：4.6.226 **全仓已清零**——33 个测试类 / 225 条（31 个 IT 共 207 条 + 2 个 `*Test` 共 18 条），`grep -rn "resttestclient.TestRestTemplate"` 结果为 0。分布：`asura-netty`（3 个 / 8 条）、`asura-basic`（3 个 / 21 条）、
 `asura-monitor`（3 个 / 13 条）、`asura-code-executor`（2 个 / 16 条）、`asura-auto-configuration`（2 个 / 7 条）、
 `asura-admin`（2 个 / 12 条）、`asura-configuration-processor`（1 个 / 7 条）、`asura-deploy`（1 个 / 4 条）、
 `asura-resilience`（2 个 / 8 条）、`asura-restful`（2 个 / 20 条）、`asura-i18n`（1 个 / 14 条）、
-`asura-log`（1 个 / 9 条）、`asura-fastexcel`（2 个 / 18 条）。
+`asura-log`（1 个 / 9 条）、`asura-fastexcel`（2 个 / 18 条）、`asura-ai-alibaba`（1 个 / 10 条）、
+`asura-caffeine`（1 个 / 7 条）、`asura-tree`（1 个 / 5 条）、`asura-knife4j`（1 个 / 11 条）、
+`asura-logstash`（`LogstashHealthGroupsIT` 3 条 + `LogstashControllerTest` 15 条）、`asura-skywalking`（1 个 / 9 条）、
+`asura-http-client`（`RestTemplateTest` 3 条）。
 剩余清单与"哪几个不该迁"的判定见 `MODULE_REVIEW.md` 4.6.226。
 
 两条只有迁到 `asura-restful`/`asura-resilience` 才会撞上的：
