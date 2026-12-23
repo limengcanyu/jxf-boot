@@ -137,13 +137,25 @@ SQL 里配 `escape '\'`（XML 里写成 `escape '\'`，PostgreSQL 字符串字�
 warn 供排查：公司的名称、行业、预算照常可用，坏数据在响应里可见为 `address: null`。
 判断依据是"这条数据能不能提供价值"：会话读坏了可以当不存在，公司不能——所以这里降级而不是 404。
 
+**逻辑删除下外键拦不住"员工挂在已删除公司下"，必须靠行锁串行化**。`company.deleted` 上有 `@TableLogic`，
+`deleteById` 发的是一条 `UPDATE company SET deleted = true`——公司行一直在，`employee.company_id`
+的外键检查永远通过，任何"先数员工、再删公司"的实现都能被并发插入穿透。两个方向各要一把锁：
+`CompanyService.delete` 在数员工之前对该公司行 `SELECT ... FOR UPDATE`，`EmployeeService.hire`
+在读公司时用 `FOR SHARE`。两者互斥之后只有两种合法结局——入职方先提交则删除方数到 1（409），
+删除方先提交则入职方的锁定读按 `deleted = false` 重新判定后 404。注意这把锁**必须**是锁定读：
+普通 `SELECT` 读的是快照，`UPDATE` 拿的 `FOR NO KEY UPDATE` 与插入时外键要的 `FOR KEY SHARE` 并不冲突，
+挡不住任何东西。`EmployeeTransactionIT` 的两个 `shouldReject...When...CommitsFirst` 就是这两条的手型，
+摘掉锁立刻变红。
+
+
+
 ## 5. 测试
 
 ```bash
 mvn -pl asura-postgresql -am verify -Pintegration
 ```
 
-112 条单元测试（行 251/251 = 100%，分支 73/73 = 100%）+ 29 条集成测试。集成测试继承
+115 条单元测试（行 258/258 = 100%，分支 75/75 = 100%）+ 31 条集成测试。集成测试继承
 `AbstractPostgresIntegrationTest`（Testcontainers 起 `postgres:18-alpine`，Flyway 自动建表）：
 - `HttpErrorShapeIT`（6）：真起 Tomcat 验 404/405/415/400 与业务 404 的**状态码 + problem+json 内容**
   ——只断言状态码挡不住"状态对、文案漂"（本模块的兜底一直能保状态码，漂的是 title/detail 的语言）；
@@ -152,11 +164,12 @@ mvn -pl asura-postgresql -am verify -Pintegration
 - `CompanyQueryIT`（7）：行业聚合、jsonb 按城市查询、`ON CONFLICT` 幂等导入、导入租户来源、
   keyword 里的 `%` / `_` 按字面量匹配（不转义时一个百分号就是全表）、
   一条脏 address 不毁整页（其余公司照常返回，坏的那条地址为 null）
-- `EmployeeTransactionIT`（4）：有员工禁止删公司、预算不足整体回滚、目标公司不存在 404、正常调动
+- `EmployeeTransactionIT`（6）：有员工禁止删公司、预算不足整体回滚、目标公司不存在 404、正常调动，
+  外加两个并发方向（删除先提交 → hire 404；入职先提交 → delete 409），摘掉行锁立刻红
 - `TenantIsolationIT`（3）：跨租户不可见、跨租户改不动、缺租户上下文报错
 
-单元测试按层分布：`CompanyServiceTest`（14）、`CompanyControllerTest`（18）、`EmployeeControllerTest`（5）、
-`EmployeeServiceTest`（8）、`ApiExceptionHandlerTest`（20）、`TenantFilterTest`（10）、`TenantContextTest`（3）、
+单元测试按层分布：`CompanyServiceTest`（16）、`CompanyControllerTest`（18）、`EmployeeControllerTest`（5）、
+`EmployeeServiceTest`（9）、`ApiExceptionHandlerTest`（20）、`TenantFilterTest`（10）、`TenantContextTest`（3）、
 `AuditMetaObjectHandlerTest`（6）、`AsuraTenantLineHandlerTest`（4）、`AddressTypeHandlerTest`（8）、
 `MybatisPlusConfigTest`（5）、`LikePatternsTest`（5）、`AsuraPostgresApplicationTest`（6）。
 

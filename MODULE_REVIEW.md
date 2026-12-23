@@ -6486,6 +6486,39 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.203 asura-postgresql：逻辑删除下外键兜不住并发，员工会挂到已删除的公司下
+
+P1 第十二个模块。115 条单测 + 31 条 IT，行 258/258、分支 75/75 全 100%。租户注入（ThreadLocal + 校验头 +
+无 tenant_id 的表白名单）、LIKE 元字符转义、jsonb 读方向降级、乐观锁、`ON CONFLICT` 幂等导入这些
+前几轮已经钉得很死，本轮只有一处，但它是**文档写着"外键兜底"、实际根本兜不住**的那种：
+
+**缺陷：`delete` 的"数员工 → 逻辑删除"与 `hire` 的"查公司 → 插员工"之间没有任何互斥**
+
+`CompanyService.delete` 的注释原话是"如果并发往这家公司插员工，靠 `employee.company_id` 的外键约束兜底"。
+这句话在物理删除下成立，在本模块不成立：`deleted` 上是 `@TableLogic`，`deleteById` 发的是
+`UPDATE company SET deleted = true`，公司行一直存在，外键检查**永远通过**。于是两个方向都能穿透：
+
+1. 删除方先删（已提交），入职方读的是删除前快照 → 插入成功 → 员工挂在已删除公司下，`GET /companies/{id}` 404、
+   `listByCompany` 却还能查到这名员工；
+2. 入职方先插入（未提交），删除方数员工时看不到它 → 逻辑删除成功 → 同样留下孤儿。
+
+修法：`CompanyService.delete` 先 `SELECT ... FOR UPDATE` 锁公司行再数员工（新增私有 `requireForUpdate`），
+`EmployeeService.hire` 读公司时用 `FOR SHARE`。两把锁互斥后只剩两种合法结局：入职先提交 → 删除方数到 1 → 409；
+删除先提交 → 入职方的**锁定读**在 READ COMMITTED 下按 `deleted = false` 重新判定 → 404。
+
+**踩坑（两个，都是实测撞出来的）**：
+① 第一版用例只断言"hire 在 300ms 内没完成"，摘掉 `FOR SHARE` 依然通过——因为插入时外键会拿 `FOR KEY SHARE`，
+它和删除方的 `FOR UPDATE` 已经互斥，**卡住不等于挡住了**；改成断言"最终结果是 404 还是插入成功"才具备判别力。
+② 同一段代码里的 `AtomicBoolean` 式断言也骗人：普通 `SELECT` 读快照、`UPDATE` 拿的是 `FOR NO KEY UPDATE`，
+它和 `FOR KEY SHARE` **不冲突**，所以"删除方占用公司行"这件事对不带锁的 hire 毫无影响。
+两个方向的用例都先摘锁跑成红色、装回锁跑成绿色，`EmployeeTransactionIT` 现在 6 条。
+
+**顺带**：`EmployeeTransactionIT` 里跨线程调 service 时必须自己 `TenantContext.set(...)`——
+租户是 ThreadLocal，池里那个线程拿到的是默认租户，第一版用例因此直接 404（这本身是模块的正确行为）。
+
+**体检**：`bash scripts/healthcheck.sh asura-postgresql --with-it` → PASS 16 / FAIL 0，
+单测 115 条、IT 31 条，跑完自动清 testcontainers 容器。
+
 ### 4.6.202 asura-batch：失败原因的合并顺序跟着框架版本走，测试在 Batch 6 上直接红
 
 P1 第十一个模块。71 条单测 + 24 条 IT，分支 119/125，合并口径行 398/400。模块整体成熟度高

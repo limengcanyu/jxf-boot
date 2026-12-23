@@ -25,9 +25,19 @@ public class EmployeeService {
     private final EmployeeMapper employeeMapper;
     private final CompanyMapper companyMapper;
 
+    /**
+     * 入职：公司不存在（或已被删除）就 404。
+     *
+     * <p>这里的读带 {@code FOR SHARE}：它与 {@code CompanyService.delete} 的 {@code FOR UPDATE} 互斥，
+     * 于是"统计员工数 → 逻辑删除"和"检查公司存在 → 插入员工"这两对操作被排在同一个行锁上。
+     * 否则会出现员工插入成功、公司同时被逻辑删除的孤儿数据（{@code deleted} 是逻辑删除，
+     * 外键检查永远通过，拦不住）。</p>
+     */
     @Transactional(rollbackFor = Exception.class)
     public Employee hire(Long companyId, String name, BigDecimal salary) {
-        if (companyMapper.selectById(companyId) == null) {
+        Company company = companyMapper.selectOne(
+                Wrappers.lambdaQuery(Company.class).eq(Company::getId, companyId).last("FOR SHARE"));
+        if (company == null) {
             throw new CompanyNotFoundException(companyId);
         }
         Employee employee = new Employee();

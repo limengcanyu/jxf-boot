@@ -59,6 +59,20 @@ public class CompanyService {
         return company;
     }
 
+    /**
+     * 与 {@link #require(Long)} 同一个语义，额外对该公司行加 {@code FOR UPDATE} 行锁。
+     *
+     * <p>只给"读完之后要据此做写决策"的路径用（目前是删除）；普通查询不要带锁，否则并发度白掉。</p>
+     */
+    private Company requireForUpdate(Long id) {
+        Company company = companyMapper.selectOne(
+                Wrappers.lambdaQuery(Company.class).eq(Company::getId, id).last("FOR UPDATE"));
+        if (company == null) {
+            throw new CompanyNotFoundException(id);
+        }
+        return company;
+    }
+
     public PageResult<Company> page(String industry, String keyword, long page, long size) {
         long safeSize = Math.min(Math.max(size, 1), properties.pageMaxLimit());
         Page<Company> pageParam = Page.of(Math.max(page, 1), safeSize);
@@ -98,12 +112,16 @@ public class CompanyService {
     /**
      * 删除公司：有员工就拒绝。
      *
-     * <p>先统计再删除，两步在同一事务里；如果并发往这家公司插员工，靠
-     * {@code employee.company_id} 的外键约束兜底，删除会直接失败而不是留下孤儿数据。</p>
+     * <p><b>外键拦不住这件事</b>：{@code deleted} 上有 {@code @TableLogic}，{@code deleteById} 发的是一条
+     * {@code UPDATE ... SET deleted = true}，公司行一直在，{@code employee.company_id} 的外键检查永远通过。
+     * 所以"统计员工数"与"并发插入员工"之间必须自己串行化：这里先 {@code SELECT ... FOR UPDATE} 锁住公司行，
+     * {@code EmployeeService.hire} 用 {@code FOR SHARE} 读同一行，两者互斥——hire 先提交则统计能看到员工（409），
+     * delete 先提交则 hire 的锁定读再也看不到这一行（404）。不这么做就会出现"员工挂在已删除公司下"的孤儿数据。</p>
      */
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long id) {
-        require(id);
+        // 锁定读：等价于 require(id)，但同时持有行锁直到事务结束
+        requireForUpdate(id);
         long employees = employeeMapper.selectCount(
                 Wrappers.lambdaQuery(Employee.class).eq(Employee::getCompanyId, id));
         if (employees > 0) {

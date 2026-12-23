@@ -10,6 +10,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import org.mockito.ArgumentCaptor;
+
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import java.math.BigDecimal;
@@ -176,7 +179,7 @@ class CompanyServiceTest {
     @Test
     @DisplayName("delete：还有员工时 409，且不执行删除")
     void deleteRejectsCompanyWithEmployees() {
-        when(companyMapper.selectById(1L)).thenReturn(company(1L, 0));
+        when(companyMapper.selectOne(any())).thenReturn(company(1L, 0));
         when(employeeMapper.selectCount(any())).thenReturn(3L);
 
         assertThatThrownBy(() -> service.delete(1L))
@@ -187,15 +190,46 @@ class CompanyServiceTest {
     }
 
     @Test
+    @DisplayName("delete：公司不存在时 404，不统计也不删")
+    void deleteMissingCompany() {
+        when(companyMapper.selectOne(any())).thenReturn(null);
+
+        assertThatThrownBy(() -> service.delete(404L))
+                .isInstanceOf(CompanyNotFoundException.class)
+                .hasMessageContaining("404");
+
+        verify(employeeMapper, never()).selectCount(any());
+        verify(companyMapper, never()).deleteById(any(Long.class));
+    }
+
+    @Test
     @DisplayName("delete：没有员工才删")
     void deleteWithoutEmployees() {
-        when(companyMapper.selectById(1L)).thenReturn(company(1L, 0));
+        when(companyMapper.selectOne(any())).thenReturn(company(1L, 0));
         when(employeeMapper.selectCount(any())).thenReturn(0L);
         when(companyMapper.deleteById(1L)).thenReturn(1);
 
         service.delete(1L);
 
         verify(companyMapper).deleteById(1L);
+    }
+
+    /**
+     * 逻辑删除下外键拦不住"员工挂在已删除公司下"：{@code deleteById} 只是 UPDATE，公司行还在。
+     * 唯一能拦住的做法是统计员工之前先锁住公司行，与 {@code EmployeeService.hire} 的 FOR SHARE 互斥。
+     */
+    @Test
+    @DisplayName("delete：统计员工之前先对该公司行加 FOR UPDATE")
+    void deleteLocksTheCompanyRowBeforeCountingEmployees() {
+        when(companyMapper.selectOne(any())).thenReturn(company(1L, 0));
+        when(employeeMapper.selectCount(any())).thenReturn(0L);
+        when(companyMapper.deleteById(1L)).thenReturn(1);
+
+        service.delete(1L);
+
+        ArgumentCaptor<Wrapper<Company>> captor = ArgumentCaptor.captor();
+        verify(companyMapper).selectOne(captor.capture());
+        assertThat(captor.getValue().getSqlSegment()).containsIgnoringCase("FOR UPDATE");
     }
 
     @Test
