@@ -6486,6 +6486,31 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.224 收尾：全仓 5365 条单测跑一遍，把最后一处卫生存量清零（4.6.224）
+
+**全仓回归。** 74 个模块 `mvn -o -Dtest='!*IT' test` 一次跑完：**70 个模块有测试的、合计 5365 条全绿**，
+BUILD SUCCESS。这一步不是为了找 bug（每个模块自己的轮次已经跑过），而是确认"一个模块一个 commit"的三十多次
+改动拼起来仍然是绿的——跨模块的破坏（改公共基类、改 BOM、改父 pom 的插件配置）只有一次全量构建能暴露。
+顺手清掉回归过程中残留的 9 个 `label=org.testcontainers=true` 容器，复查为 0。
+
+**最后一处测试卫生存量清零。** `asura-test` 的 `ContainerBaseStartupIT` 在 Consul 探针里方法内 `new HttpClient`：
+一次 IT 要发十几次请求（轮询 leader、`pause` 后等超时、`resume` 后确认能应答），每次新建就是一个独立连接池。
+改成 `private static final HttpClient PROBE_CLIENT` 后，`scripts/test-hygiene-baseline.txt` 里那一行删掉——
+棘轮只减不增，现在这份基线**空了**。踩坑：检查脚本的 `FIELD_DECL` 只认"行首就是修饰符"的声明，
+把 `HttpClient.newBuilder()` 换行写在第二行照样算命中，字段声明必须一行起头。
+
+**两个报告数字的真相。** `asura-redisson` 的待办写着"集成条数 15→4"，重跑一次 `--with-it` 是 **15 条全绿**——
+原报告是上一次跑到一半的记录，不是模块缺测试；`asura-elasticsearch` 的 README 写 95 条，实测 96 条（补测时漏改），
+改成 `96 条单元 + 19 条集成` 并统一语序。教训：`HEALTHCHECK.md` 的"待办"列是**快照的差值**，
+差值不等于缺陷，先重跑再改文档。
+
+**报告脚本不再写死存量条数。** `healthcheck-report.sh` 原来有一句硬编码的"测试卫生（9 处存量）"，
+基线清空后它会继续说 9 处——改成从两个 baseline 文件里数行数（跳过注释），
+现在生成的是"Jackson 代际（1 条）、测试卫生（0 处存量）"。
+
+`HEALTHCHECK.md` 增加两节：**跑完 IT 清容器的固定步骤**（只清 `label=org.testcontainers=true`，
+`asura-mysql`/`yichen-*` 那些一个都不碰）和**闭环结论**（74/74 有记录、13 项全 PASS、5365 条单测）。
+
 ### 4.6.223 纯 pom 四兄弟（bom / mybatis-plus-deps / webflux-deps / webmvc-deps）：没有代码的模块怎么算达标
 
 这四个模块一行 Java 都没有（`packaging=pom`），覆盖率、集成测试、错误信封这些判定项对它们不适用——

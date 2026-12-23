@@ -1,6 +1,6 @@
 # 模块体检总表
 
-生成时间：2026-12-23 18:57　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-23 19:19　|　生成命令：`./scripts/healthcheck-report.sh`
 
 本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，全仓一次跑完约 50 秒（纯文本扫描，不起容器）。
 
@@ -28,7 +28,7 @@
 PASS 13 / FAIL 0
 ```
 
-三项带 baseline 棘轮：Jackson 代际（asura-tree 已登记理由）、测试卫生（9 处存量）、文档数字（全仓模式只提示，单模块模式才判定）。
+三项带 baseline 棘轮：Jackson 代际（1 条，asura-tree 已登记理由）、测试卫生（0 处存量）、文档数字（全仓模式只提示，单模块模式才判定）。
 
 ## 三、模块总表
 
@@ -56,9 +56,9 @@ PASS 13 / FAIL 0
 | 20 | `asura-ddd-structure` | P4 其余模块 | 应用 | 8106 | 132 | 13 | 2 | 需 Docker | — |
 | 21 | `asura-deploy` | P4 其余模块 | 应用 | 8160 | 12 | 4 | 1 | 嵌入式 | — |
 | 22 | `asura-disruptor` | P2 消息中间件 | 应用 | 8179 | 42 | — | 1 | 嵌入式 | — |
-| 23 | `asura-elasticsearch` | P4 其余模块 | 应用 | 8097 | 96 | 19 | 2 | 需 Docker | 数字待复核 |
-| 24 | `asura-fastexcel` | P4 其余模块 | 应用 | 8173 | 101 | 18 | 2 | 嵌入式 | — |
-| 25 | `asura-flaw` | P4 其余模块 | 应用 | 8140 | 25 | — | 1 | 需 Docker | — |
+| 23 | `asura-elasticsearch` | P4 其余模块 | 应用 | 8097 | 96 | — | 2 | 需 Docker | — |
+| 24 | `asura-fastexcel` | P4 其余模块 | 应用 | 8173 | 101 | — | 2 | 嵌入式 | — |
+| 25 | `asura-flaw` | P4 其余模块 | 应用 | 8140 | 25 | 5 | 1 | 需 Docker | — |
 | 26 | `asura-flowable` | P4 其余模块 | 应用 | 8098 | 141 | 24 | 3 | 嵌入式 | — |
 | 27 | `asura-graphql` | P3 注册配置与 Web 出口 | 应用 | 8100 | 97 | 22 | 1 | 嵌入式 | — |
 | 28 | `asura-guava` | P4 其余模块 | 应用 | 8188 | 29 | — | 2 | 嵌入式 | — |
@@ -90,7 +90,7 @@ PASS 13 / FAIL 0
 | 54 | `asura-redis` | P4 其余模块 | 应用 | 8091 | 94 | — | 6 | 需 Docker | — |
 | 55 | `asura-redis-jedis` | P4 其余模块 | 应用 | 6379 | 53 | 16 | 2 | 需 Docker | 数字待复核 |
 | 56 | `asura-redis-reactive` | P4 其余模块 | 应用 | 8131 | 112 | 26 | 1 | 需 Docker | — |
-| 57 | `asura-redisson` | P4 其余模块 | 应用 | 8093 | 86 | 4 | 5 | 需 Docker | 集成条数 15→4 |
+| 57 | `asura-redisson` | P4 其余模块 | 应用 | 8093 | 86 | 15 | 5 | 需 Docker | — |
 | 58 | `asura-redisson-interface` | P4 其余模块 | 库 | — | 22 | — | 0 | — | — |
 | 59 | `asura-resilience` | P4 其余模块 | 应用 | 8142 | 42 | 18 | 4 | 嵌入式 | 数字待复核 |
 | 60 | `asura-restful` | P3 注册配置与 Web 出口 | 应用 | 8141 | 116 | 20 | 2 | 嵌入式 | — |
@@ -103,7 +103,7 @@ PASS 13 / FAIL 0
 | 67 | `asura-ssl` | P1 安全与数据一致性 | 应用 | 8146 | 16 | 4 | 2 | 嵌入式 | — |
 | 68 | `asura-statemachine` | P4 其余模块 | 应用 | 8099 | 73 | 14 | 1 | 嵌入式 | — |
 | 69 | `asura-temporal` | P4 其余模块 | 应用 | 8143 | 62 | 10 | 1 | 需 Docker | — |
-| 70 | `asura-test` | P4 其余模块 | 库 | — | 20 | 9 | 1 | 需 Docker | 测试卫生 1 处 |
+| 70 | `asura-test` | P4 其余模块 | 库 | — | 20 | 9 | 1 | 需 Docker | 数字待复核 |
 | 71 | `asura-tree` | P4 其余模块 | 应用 | 8185 | 60 | 5 | 1 | 嵌入式 | Jackson2 已登记 |
 | 72 | `asura-webflux` | P3 注册配置与 Web 出口 | 应用 | 8130 | 105 | 22 | 1 | 嵌入式 | — |
 | 73 | `asura-webflux-deps` | P4 其余模块 | 纯 pom | — | — | — | 0 | — | — |
@@ -138,3 +138,30 @@ PASS 13 / FAIL 0
 3. 该模块的 IT 全绿；跑完容器数归零
 4. 四份文档同步：模块 README、TESTING.md、MODULE_REVIEW.md、ARCHITECTURE.md
 5. 一个模块一个 commit，message 按缺陷分条
+
+## 六、跑完 IT 必须清容器（固定步骤）
+
+```bash
+docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")
+```
+
+只清 `label=org.testcontainers=true` 的容器，`asura-mysql`、`asura-temporal-server`、`asura-consul-probe`、
+`asura-redis-reactive`、`yichen-*`、`yc-*`、`athena-mysql` 这些自己起的容器一个都不许碰。
+中途 `kill` 构建会留下孤儿容器占内存，下一轮容器就起不来——所以这条不是"顺手清一下"，是每轮结束的固定动作，
+清完用 `docker ps -a --filter "label=org.testcontainers=true" | wc -l` 复查为 0。
+
+## 七、闭环结论
+
+| 项 | 结果 |
+| :--- | :--- |
+| 模块覆盖 | **74 / 74**，每个模块在 `MODULE_REVIEW.md` 都有一条 `4.6.NNN` 记录 |
+| 13 项体检（全仓） | PASS 13 / FAIL 0 |
+| 单模块体检 | P1（13）、P2（6）、P3（10）逐个走完；P4 里 `common`、`fastexcel`、纯 pom 四兄弟、`redisson`、`elasticsearch` 在本轮复核，其余模块在更早的 `4.6.x` 轮次已闭环 |
+| 全仓回归 | `mvn -o -Dtest='!*IT' test`：70 个有测试的模块 **5365 条单测全绿**（2026-12-23） |
+| 存量基线 | 测试卫生 **0 处**；Jackson 2 余 **1 条**（asura-tree，理由见 `scripts/jackson2-baseline.txt`） |
+| 文档数字 | 全仓可机器核对（README 统一 `N 条单元` / `N 条集成` 语序） |
+
+剩下的不是"待办"，是**已知取舍**：`asura-tree` 的 `GlobalExceptionHandler` 必须同时认 Jackson 2 与
+Jackson 3 的异常类型（运行时 classpath 上两代都在），那一条 import 是功能代码而不是残留；
+`TestRestTemplate` 的 `@Deprecated(forRemoval = true)` 已在 `TESTING.md` 登记，
+等 Spring 给出 `RestTestClient` 的完整替代再整体迁移。

@@ -166,7 +166,7 @@ mvn -pl asura-elasticsearch -am test                    # 单元测试，不需�
 mvn -pl asura-elasticsearch -am verify -Pintegration     # 集成测试，Testcontainers 起 ES 9.2.0
 ```
 
-95 条单元测试（行 283/283、分支 139/139、方法 87/87，**全 100%**）+ 19 条集成测试。
+96 条单元 + 19 条集成（行 283/283、分支 139/139、方法 87/87，**全 100%**）。
 
 跑 IT 前先 `export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`：macOS 上 `localhost` 优先解析成 IPv6 `::1`，
 而 Docker Desktop 的端口只发布在 `127.0.0.1`，不加这一行 19 条会全红且报错像"随机端口没人监听"。

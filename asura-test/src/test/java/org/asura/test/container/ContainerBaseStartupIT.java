@@ -46,6 +46,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class ContainerBaseStartupIT {
 
+    /**
+     * 探针用的 HTTP 客户端：一次 IT 里要发十几次请求（轮询 leader、pause 后等超时），
+     * 每个方法各建一个就是十几个独立连接池。提到字段上，随 JVM 复用。
+     */
+    private static final HttpClient PROBE_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(2)).build();
+
     @BeforeAll
     static void requireDocker() {
         Assumptions.assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "没有 Docker，跳过");
@@ -151,10 +158,9 @@ class ContainerBaseStartupIT {
         HttpResponse<String> response = null;
         IOException lastFailure = null;
         long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
         while (System.nanoTime() < deadline) {
             try {
-                response = client.send(
+                response = PROBE_CLIENT.send(
                         HttpRequest.newBuilder(URI.create(
                                         AbstractConsulIntegrationTest.consulHttpUrl() + "/v1/status/leader"))
                                 .timeout(Duration.ofSeconds(5)).GET().build(),
@@ -174,7 +180,7 @@ class ContainerBaseStartupIT {
         // pause 后进程被冻住：TCP 连得上但永远不应答，所以断言超时而不是连接被拒。
         AbstractConsulIntegrationTest.pauseConsul();
         try {
-            assertThatThrownBy(() -> client.send(
+            assertThatThrownBy(() -> PROBE_CLIENT.send(
                     HttpRequest.newBuilder(URI.create(
                                     AbstractConsulIntegrationTest.consulHttpUrl() + "/v1/status/leader"))
                             .timeout(Duration.ofSeconds(2)).GET().build(),
@@ -184,7 +190,7 @@ class ContainerBaseStartupIT {
         } finally {
             AbstractConsulIntegrationTest.resumeConsul();
         }
-        assertThat(client.send(
+        assertThat(PROBE_CLIENT.send(
                 HttpRequest.newBuilder(URI.create(AbstractConsulIntegrationTest.consulHttpUrl() + "/v1/status/leader"))
                         .timeout(Duration.ofSeconds(10)).GET().build(),
                 HttpResponse.BodyHandlers.ofString()).statusCode())
