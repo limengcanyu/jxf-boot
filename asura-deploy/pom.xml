@@ -121,6 +121,9 @@
                         <env>
                             <PROFILE>prd</PROFILE>
                             <SERVER_PORT>8160</SERVER_PORT>
+                            <!-- 镜像默认 UTC。Jib 那条路的 docker run 里写了 -e TZ=Asia/Shanghai，
+                                 走 K8s 时如果这里不补，同一个镜像两条路的时间戳就不一样 -->
+                            <TZ>Asia/Shanghai</TZ>
                         </env>
                         <services>
                             <service>

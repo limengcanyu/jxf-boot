@@ -6486,6 +6486,54 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.179 asura-deploy：测试传的是命令行参数，容器里走的却是环境变量——占位符写错了照样全绿
+
+这个模块前四轮已经把 pom 里四处会错位的配置钉在一起了。这轮的问题在**测试选的路径**上。
+
+**问题一：`DeployProfilesIT` 从来没测过 `PROFILE` 环境变量**
+
+真实部署是 `docker run -e PROFILE=prd` / K8s 清单里 `name: PROFILE`。这条链路上，
+`PROFILE` 要经过 `application.properties` 里的一行占位符才变成 active profile：
+
+```properties
+spring.profiles.active=${PROFILE:dev}
+```
+
+而两条测试传的是 `--spring.profiles.active=dev|prd`——命令行参数直接就是 `spring.profiles.active`，
+**根本不经过那行占位符**。于是把键名拼错（`${PROFILE_X:dev}`）之后：
+
+```
+mvn test  →  12 条单元 + 2 条 IT 全绿
+容器里    →  -e PROFILE=prd 完全无效，env 永远是 dev
+```
+
+实测确认：改坏占位符后补的 `profileEnvironmentVariableIsHonoured` 报
+`expected: "prd" but was: "dev"`，其余全过。也就是说这行占位符此前**没有任何测试看着**，
+而它是"环境变量能否驱动 profile"的唯一环节。
+
+补两条走环境变量的（`System.setProperty("PROFILE", ...)` 模拟，Environment 会从 systemProperties 里解析）：
+一条验真能切到 `prd`，一条验传了不存在的名字时应用照起、`env` 回落 `unknown`。
+后一条把"`unknown` 不是正常值，而是 profile 名字打错"这个语义写进测试——`${env.current:unknown}`
+的降级是刻意的（Pod 不该因为 profile 名打错就崩），但代价是错误只剩一个 `unknown` 可见。
+
+**问题二：K8s 那条路少了 `TZ`**
+
+README 里 `docker run` 写的是 `-e PROFILE=prd -e TZ=Asia/Shanghai`，而 pom 里 JKube 的 `<resources><env>`
+只有 `PROFILE` 和 `SERVER_PORT`。同一个镜像：
+
+```
+docker run 路径   →  at 带 +08:00
+K8s 路径          →  at 带 Z（容器默认 UTC）
+```
+
+README 第 8 节自己都写了"JKube 清单里也可以这样配"，但没配。补上 `<TZ>Asia/Shanghai</TZ>`，
+`k8s:resource` 后实测清单里出现 `- name: TZ / value: Asia/Shanghai`；
+`DeployConfigConsistencyTest.jkubeEnvMatchesProperties` 加一条断言钉住它——这类"两条路不一致"
+构建期不会报错，只能读 pom 断言。
+
+**验证**：单元 12 条（行 8/8 = 100%）+ IT 4 条全绿。反向验证做过一次：把 `application.properties` 的
+`${PROFILE:dev}` 改成 `${PROFILE_X:dev}`，新加的那条立刻红，改回来恢复绿。
+
 ### 4.6.178 asura-configuration-processor：queue-capacity 配成 -1 不报错，队列就这么没了
 
 这模块前四轮改的是"元数据要生成""属性要有人读"。这轮把四个线程池参数当外部输入打了一遍，

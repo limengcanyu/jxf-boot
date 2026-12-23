@@ -462,11 +462,16 @@
   起两个上下文（监控端随机端口 + 被监控端指过去），再从一端的接口断言另一端的表现。
   这个模块的两种故障——被监控端拿错启动类跑（自己也是监控端）、被监控端被默认登录页挡住
   （注册 UP 但只有一个端点）——单上下文测试全都测不出来，只有两边都真起来才暴露。
-- `asura-deploy`：已整改完成，`DeployProfilesIT`(2)，全在 `verify` 阶段。可作**同一份代码跑多套
-  profile** 的参考样例：一个测试里用 `SpringApplicationBuilder` 起两个独立上下文（一个 dev
-  一个 prd），断言接口回显的字段跟着变。不用 `@SpringBootTest` + `@ActiveProfiles` 是因为
-  一个类只能配一个 profile。镜像与 K8s 清单不在 IT 里测——它们依赖 Docker daemon 和 registry，
-  CI 上不一定有。
+- `asura-deploy`：已整改完成（第五轮 4.6.179），`DeployProfilesIT`(4)，全在 `verify` 阶段。可作**同一份代码跑多套
+  profile** 的参考样例：一个测试里用 `SpringApplicationBuilder` 起独立上下文，断言接口回显的字段跟着变。
+  不用 `@SpringBootTest` + `@ActiveProfiles` 是因为一个类只能配一个 profile。
+  镜像与 K8s 清单不在 IT 里测——它们依赖 Docker daemon 和 registry，CI 上不一定有。
+  **第五轮新增的教训**：前两条测试传的是 `--spring.profiles.active=dev|prd`，而容器里注入的是
+  `-e PROFILE=prd`——后者要先经过 `application.properties` 里的 `${PROFILE:dev}` 占位符，
+  命令行那条路直接写 `spring.profiles.active`，**完全绕开了占位符**。于是把占位符键名拼错
+  （`${PROFILE_X:dev}`）所有测试依旧全绿，容器里却永远停在 `dev`。补两条走环境变量
+  （`System.setProperty("PROFILE", ...)` 模拟），一条验真能切到 `prd`、一条验传了不存在的名字
+  应用照起且 `env` 回落 `unknown`。改坏占位符后只有这两条会红——测试必须能红才算测到。
 - `asura-i18n`：已整改完成（第四轮起 85 条单元 / 14 条集成），`MessageBundleTest`(5) + `LangParameterLocaleResolverTest`(17)
   + `I18nResponseHeaderFilterTest`(4) 单元，`I18nEndpointsIT`(14) 集成。可作**资源文件本身也要测**、
   **语言解析规则**与**响应头语义**的参考样例：
@@ -891,7 +896,7 @@
   所以把清理改成 `synchronized` + 普通 `long lastPurge`——语义完全相同（同一时刻只有一个线程扫表），
   但少了一个不可达分支，也让 `lastPurge` 从 `AtomicLong` 变回原始类型、测试里少一层包装。
   另外补了启动类的 `main` 委托（`same(args)`）和"十分钟内不重复扫表"。
-- `asura-deploy`：已整改完成（第二轮，1.3.0），12 条单元（行覆盖 8/8 = 100%，无分支）+ `DeployProfilesIT`(2)。
+- `asura-deploy`：已整改完成（第五轮 4.6.179，第二轮起 1.3.0），12 条单元（行覆盖 8/8 = 100%，无分支）+ `DeployProfilesIT`(4)。
   这是**"测文件"而不是"测代码"**的样本：应用代码只有 8 行可执行语句，天然 100%，出事的地方全在配置。
   端口与 profile 在四处各写一遍——`application.properties` 的 `${SERVER_PORT:8160}`、JKube 注入的
   `SERVER_PORT`/`PROFILE`、Service 的 `port`/`targetPort`、以及 `<finalName>` 与 `entryPoint` 里那段
@@ -901,6 +906,10 @@
   另外 `HelloControllerTest` 用 `AnnotationConfigApplicationContext` 手搓两个 bean 的上下文，
   钉住 `${env.current:unknown}` 的默认值——删掉默认值后不传 profile 直接 `java -jar` 就起不来，
   而这个错误只有在"手动跑一次镜像"时才会暴露。
+  **"两条路的环境变量"也要钉住**：Jib 走 `docker run -e`，K8s 走 pom 的 `<resources><env>`，
+  同一个镜像两份清单没人保证同步——`TZ` 曾只写在 README 的 `docker run` 里，上 K8s 后时间戳
+  从 `+08:00` 变 `Z`。现在 `DeployConfigConsistencyTest.jkubeEnvMatchesProperties` 断言 `<env>` 里
+  有 `TZ=Asia/Shanghai`，这类"构建期不会失败的错位"只能靠读文件断言。
 - `asura-jackson`：已整改完成（第四轮语义审计，1.4.0），60 条单元（行覆盖 147/147，分支 34/34，方法 44/44）+ `JacksonWiringIT`(2)。
   第三轮是语义审计，重点是**反序列化的静默修正**：`2026-02-31` 原来在两条链路上都被"就近修正"——
   `LocalDate`/`LocalDateTime` 变 2 月 28 日（`ResolverStyle.SMART` 夹取），`java.util.Date` 变成 3 月 3 日

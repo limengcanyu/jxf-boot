@@ -70,6 +70,9 @@ class DeployConfigConsistencyTest {
         assertThat(env).containsEntry("SERVER_PORT", defaultPort);
         // PROFILE=prd 是"镜像默认按生产跑"，而 properties 里不传时默认 dev——两者是不同场景，各自钉住
         assertThat(env).containsEntry("PROFILE", "prd");
+        // Jib 那条路在 docker run 里写了 -e TZ=Asia/Shanghai，K8s 清单里必须有同一项，
+        // 否则同一个镜像两条路的时间戳一个本地一个 UTC
+        assertThat(env).containsEntry("TZ", "Asia/Shanghai");
         assertThat(placeholderDefault(properties("application.properties").getProperty("spring.profiles.active")))
                 .isEqualTo("dev");
     }
