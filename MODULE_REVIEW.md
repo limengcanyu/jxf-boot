@@ -6486,6 +6486,37 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.206 asura-rocketmq：三类跳过全记成"重复"，运维读数是猜
+
+P2 第二个模块。129 条单测 + 17 条 IT，行 383/383、分支 108/108、方法 113/113、类 31/31，全 100%。
+
+这个模块上一轮已经把顺序消费、毒消息、告警重投延迟都钉住了，本轮唯一的缺陷在 `TraceProjection.apply`
+的计数语义上：README 的「判重」一节写的是**"四类结果，互斥且顺序固定"**（同序号→`skippedDuplicates`、
+旧轨迹→`skippedOutOfOrder`、已签收→`rejectedAfterTerminal`、否则追加），实现却是"先无条件把
+`skippedDuplicates++`，再按情况额外 +1"。
+
+后果是 `GET /api/stats` 的七个计数会双计：一条迟到的旧轨迹让"重复"和"乱序"同时 +1，一条签收后的
+轨迹让"重复"和"终态拒绝"同时 +1。运维看见 `skippedDuplicates` 涨，本该能判定"上游在重投"，
+实际上可能是队列映射错（乱序）或状态机倒退（终态拒绝）——三种完全不同的故障压成一个数，
+读数的人只能猜。日志里也不会留下能区分的痕迹，因为三者都是静默忽略。
+
+修法：`apply` 里改用 `AtomicReference<Outcome>` 携带判定结果出 compute，compute 之后按枚举各记各的。
+中途试过枚举 `switch`，JaCoCo 会一直报"分支 106/107"——它的编译产物带一个"没有匹配的枚举常量"
+的合成分支，业务上走不到。最终写成 `if / else if` 链，四条分支各自可达，分支重新回到 100%。
+
+**验证手法**：单测先红——新增 `countersAreMutuallyExclusive`（重复/乱序/终态各发一条，断言三个跳过
+计数各为 1、接收为 2），并把 `shouldIgnoreOlderSequence` 的"重复 == 1"改成 0、
+`shouldRejectTraceAfterTerminal` 同样改成 0。三条同时红（`Tests run: 11, Failures: 3`）。
+
+**IT 顺带暴露一条旧用例自身的错**：`TraceOrderingIT#shouldIgnoreDuplicateSequence` 在时间线到 3
+之后重发 `sequence = 2`，那其实是"迟到的旧轨迹"而不是重复——它能通过，恰恰是因为兜底的重复计数
+把乱序也算了进去。改写成 `shouldCountDuplicateAndOutOfOrderSeparately`：先重投 seq 3（重复）、
+再发 seq 2（乱序），用前后差值分别断言各 +1，并断言时间线仍是 3 条。
+
+踩坑两条（已写进 README 第 7 节）：①枚举 `switch` 的合成分支让覆盖率永远差一个，改用 `if` 链；
+②IT 里"重发一个更小的序号"不等价于"重复"，写用例时得先想清楚这条消息在业务上属于哪一类，
+否则用例只是把实现的错误语义又抄了一遍。
+
 ### 4.6.205 asura-kafka：一条空值能把统计流打死，负数还悄悄扣件数
 
 P2 第一个模块。76 条单测 + 15 条 IT，分支 100%、指令 99.1%（未覆盖的指令全在两处日志 lambda 的

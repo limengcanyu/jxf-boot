@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.asura.rocketmq.domain.ParcelTimeline;
 import org.asura.rocketmq.domain.ParcelTrace;
@@ -36,45 +36,61 @@ public class TraceProjection {
      * @return {@code true} 表示已追加；{@code false} 表示序号不比已有的新，已忽略
      */
     public boolean apply(ParcelTrace trace) {
-        AtomicBoolean acceptedNow = new AtomicBoolean(false);
-        AtomicBoolean outOfOrder = new AtomicBoolean(false);
-        AtomicBoolean afterTerminal = new AtomicBoolean(false);
+        // compute 里只能返回"新的映射值"，判定结果得带出来。用一个枚举而不是三个布尔：
+        // 三面标志位写出来必然有"三者皆假"的组合，那条分支永远走不到，覆盖率上是个假洞，
+        // 读代码的人也会问"三个都假时算什么"。
+        AtomicReference<Outcome> outcome = new AtomicReference<>(Outcome.DUPLICATE);
         timelines.compute(trace.waybillNo(), (waybillNo, current) -> {
             if (current == null) {
-                acceptedNow.set(true);
+                outcome.set(Outcome.ACCEPTED);
                 return ParcelTimeline.startingWith(trace);
             }
             // 序号相等是重投造成的重复，序号更小才是真的乱序（生产端或队列映射出了错）。
             // 两者都忽略，但分开计数：重复是正常的，乱序是需要查的。
             if (current.lastSequence() == trace.sequence()) {
+                outcome.set(Outcome.DUPLICATE);
                 return current;
             }
             if (current.lastSequence() > trace.sequence()) {
-                outOfOrder.set(true);
+                outcome.set(Outcome.OUT_OF_ORDER);
                 return current;
             }
             // 序号是新的，但时间线已经签收：再往后的轨迹一律不收。
             // 不拦的话「已签收」会被后来的 IN_TRANSIT 覆盖回去，latestStatus 从 DELIVERED 倒退，
             // 面单状态跟着错，而 {@code ParcelTrace#isTerminal()} 就成了一句没人执行的约定。
             if (current.latestStatus().isTerminal()) {
-                afterTerminal.set(true);
+                outcome.set(Outcome.AFTER_TERMINAL);
                 return current;
             }
-            acceptedNow.set(true);
+            outcome.set(Outcome.ACCEPTED);
             return current.append(trace);
         });
-        if (acceptedNow.get()) {
+        // 四类结果互斥，各自只记自己那一类。原来是"先给重复 +1，再按情况追加"：
+        // 一次乱序会让"重复"和"乱序"同时 +1，一次终态拒绝会让"重复"和"终态拒绝"同时 +1。
+        // 于是 /api/stats 上的"重复"既可能是上游重投、也可能是队列映射错了、还可能是签收后状态机倒退，
+        // 三种故障压成一个数，读数的人只能猜。
+        // 写成 if 链而不是 switch：枚举 switch 的编译器产物里有一个"没有匹配的枚举常量"的合成分支，
+        // 永远走不到，JaCoCo 会一直留一个缺口。四条分支各自可达，覆盖率才代表真实行为。
+        if (outcome.get() == Outcome.ACCEPTED) {
             accepted.incrementAndGet();
             return true;
         }
-        skippedDuplicates.incrementAndGet();
-        if (outOfOrder.get()) {
+        if (outcome.get() == Outcome.DUPLICATE) {
+            skippedDuplicates.incrementAndGet();
+        } else if (outcome.get() == Outcome.OUT_OF_ORDER) {
             skippedOutOfOrder.incrementAndGet();
-        }
-        if (afterTerminal.get()) {
+        } else {
             rejectedAfterTerminal.incrementAndGet();
         }
         return false;
+    }
+
+    /** {@link #apply} 的四类结果，互斥且顺序固定（见 README「判重」一节）。 */
+    private enum Outcome {
+        ACCEPTED,
+        DUPLICATE,
+        OUT_OF_ORDER,
+        AFTER_TERMINAL
     }
 
     public Optional<ParcelTimeline> find(String waybillNo) {
@@ -91,6 +107,7 @@ public class TraceProjection {
         return accepted.get();
     }
 
+    /** 序号与已有相同的条数（重投）。不含乱序与终态拒绝——那两类各有自己的计数。 */
     public int skippedDuplicateCount() {
         return skippedDuplicates.get();
     }

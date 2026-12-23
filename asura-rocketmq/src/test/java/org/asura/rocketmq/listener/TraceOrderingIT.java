@@ -55,9 +55,16 @@ class TraceOrderingIT extends AbstractParcelIT {
         assertThat(queueIds).hasSize(1);
     }
 
+    /**
+     * 重复（序号与最后一条相同）与乱序（序号比最后一条小）是两件事，计数也要分开。
+     *
+     * <p>之前这条用例发的是 {@code sequence = 2}，而时间线已经到 3——那是"迟到的旧轨迹"，不是重复。
+     * 它能通过是因为 {@code skippedDuplicates} 当时是个兜底计数，乱序也算进去；计数互斥之后，
+     * 用例必须按真实语义各发一条，否则测的是"两个数一起涨"。
+     */
     @Test
-    @DisplayName("重复序号被消费端识别并忽略，时间线长度不变")
-    void shouldIgnoreDuplicateSequence() {
+    @DisplayName("重复与乱序分别计数，时间线长度都不变")
+    void shouldCountDuplicateAndOutOfOrderSeparately() {
         String waybill = newWaybill();
         publisher.publishTrace(trace(waybill, 1, TraceStatus.PICKED_UP));
         publisher.publishTrace(trace(waybill, 2, TraceStatus.IN_TRANSIT));
@@ -66,14 +73,22 @@ class TraceOrderingIT extends AbstractParcelIT {
         Wait.until(() -> projection.find(waybill).map(timeline -> timeline.size() == 3).orElse(false),
                 WAIT, "前三条轨迹应被消费");
 
-        int skippedBefore = projection.skippedDuplicateCount();
-        publisher.publishTrace(trace(waybill, 2, TraceStatus.IN_TRANSIT));
+        int duplicatesBefore = projection.skippedDuplicateCount();
+        int outOfOrderBefore = projection.skippedOutOfOrderCount();
 
-        Wait.until(() -> projection.skippedDuplicateCount() > skippedBefore,
-                WAIT, "重复序号应被记为跳过");
+        // 重投最后一条：序号相同 → 重复
+        publisher.publishTrace(trace(waybill, 3, TraceStatus.OUT_FOR_DELIVERY));
+        Wait.until(() -> projection.skippedDuplicateCount() > duplicatesBefore,
+                WAIT, "重复序号应记为重复");
+
+        // 迟到的旧轨迹：序号小于最后一条 → 乱序，且不能同时算成重复
+        publisher.publishTrace(trace(waybill, 2, TraceStatus.IN_TRANSIT));
+        Wait.until(() -> projection.skippedOutOfOrderCount() > outOfOrderBefore,
+                WAIT, "迟到的旧轨迹应记为乱序");
 
         assertThat(projection.find(waybill).orElseThrow().size()).isEqualTo(3);
-        assertThat(projection.skippedDuplicateCount()).isGreaterThan(skippedBefore);
+        assertThat(projection.skippedDuplicateCount()).isEqualTo(duplicatesBefore + 1);
+        assertThat(projection.skippedOutOfOrderCount()).isEqualTo(outOfOrderBefore + 1);
     }
 
     @Test
