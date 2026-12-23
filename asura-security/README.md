@@ -200,6 +200,15 @@ curl -s -X PUT localhost:8104/api/admin/users/bob/enabled \
     配置文件里那一行看起来完全正常，日志里一句警告也没有。`SecurityProperties.Jwt` 现在要求
     `ttl >= 1s`、`clock-skew` 在 0~5 分钟之间，启动即拦；写配置时始终带单位（`15m`、`30s`）。
 
+19. **BCrypt 的边界是 72 字节，不是 72 字符；而 Spring Security 7 不再静默截断。**
+    `@Size(max = 64)` 计的是字符数——64 个汉字是 64 字符（校验通过）、192 字节（远超 BCrypt 上限）。
+    老版本 BCrypt 实现会把超出的部分悄悄丢掉，现在 `BCryptPasswordEncoder.encode` 直接抛
+    `IllegalArgumentException: password cannot be more than 72 bytes`。两者叠加的结果是：
+    **一个完全合法的注册请求（64 个汉字密码）在 service 里炸成 500**，客户端拿到的是服务端故障。
+    `LoginRequest` 侧稍好一点：`matches` 对超长输入返回 `false`（401），但也白白跑了一次 BCrypt。
+    现在 `RegisterRequest.isPasswordWithinBcryptByteLimit()` 按 UTF-8 字节数在入口拦住（回 400），
+    `LoginRequest` 补 72 字符上限省掉那次无意义的哈希。**只要用 BCrypt，密码必须同时有字符上限和字节上限。**
+
 ## 5. 鉴权是怎么走的
 
 ```
@@ -224,10 +233,10 @@ GET /api/users/alice   Authorization: Bearer <token>
 ## 6. 测试
 
 ```bash
-# 单元：108 条，不启 Spring、不连数据库，行覆盖 332/332 = 100%，分支 90/90 = 100%
+# 单元：112 条，不启 Spring、不连数据库，行覆盖 333/333 = 100%，分支 94/94 = 100%
 mvn -B -ntp -pl asura-security -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：26 条，Testcontainers 起 mysql:8.4，随机端口 + JDK HttpClient 走完整过滤器链
+# 集成：27 条，Testcontainers 起 mysql:8.4，随机端口 + JDK HttpClient 走完整过滤器链
 mvn -B -ntp -pl asura-security -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 跑完必须清掉测试容器（只清 testcontainers 标签，别动自己的库）
@@ -252,13 +261,17 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
   这几条钉的是两个真实故障：看自己 403、管理员绕过自锁把自己禁掉。
 - `ApiExceptionHandlerTest`（6→18 条）：业务异常映射之外，补框架 4xx 的中文文案
   （路径/方法/内容类型/Accept/参数类型/缺参 + 通用兜底）。
-- `RegisterRequestValidationTest`（5 条）：直接跑 Bean Validation，覆盖空用户名、非法字符、
-  短密码、坏邮箱——这些规则在接口测试里通常只碰到一两条。
+- `RegisterRequestValidationTest`（9 条）：直接跑 Bean Validation，覆盖空用户名、非法字符、
+  短密码、坏邮箱，以及**密码的 72 字节边界**——24 个汉字（72 字节）放行、25 个汉字（75 字节）拒、
+  64 个汉字（192 字节，字符数合法）拒、null 只报 `@NotBlank` 不报字节。
+  这四条钉的是一个真 500：`@Size(max = 64)` 计的是字符，而 Spring Security 7 的 BCrypt
+  对超过 72 **字节**的密码直接抛 `IllegalArgumentException`，见第 4 节第 19 条。
 - `AccountServiceTest`（11 条）：注册/改密/启停与错误翻译。其中 `setEnabledSameStateIsNotMissing` 断言
   "UPDATE 影响 0 行但账号存在" 仍然成功，`concurrentDuplicateInsertIsMappedToConflict` 断言唯一键冲突
   被翻成 409——两条都是被真实故障逼出来的回归用例，见第 8 节。
-- `AuthIT`（8 条，真库 + 随机端口）：登录返令牌与角色、密码错 401、未知用户与密码错**文案完全相同**（防枚举）、
-  禁用账号 403、注册 201 且能立刻用新账号登录并访问自己、重复注册 409、弱密码 400、坏 JSON 400。
+- `AuthIT`（9 条，真库 + 随机端口）：登录返令牌与角色、密码错 401、未知用户与密码错**文案完全相同**（防枚举）、
+  禁用账号 403、注册 201 且能立刻用新账号登录并访问自己、重复注册 409、弱密码 400、坏 JSON 400、
+  **64 个汉字密码 400 而不是 500**（这条是字节校验的端到端证据）。
 - `AuthorizationIT`（9 条，与 `AuthIT` 共用同一个容器）：无令牌 401 + `WWW-Authenticate`、坏令牌"凭据无效"、过期令牌"凭据已过期"、
   看自己 200、看别人 403（这条同时证明 `@EnableMethodSecurity` 生效）、普通用户打管理端 403、
   管理员可列表、**禁用后旧令牌仍有效但无法重新登录**（刻意断言现状，避免误以为禁用能立即踢人）、

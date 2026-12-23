@@ -6486,6 +6486,44 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.194 asura-security：密码上限按字符算，BCrypt 按字节卡——合法注册请求换来 500
+
+P1 第三个模块，也是 P1 里最重的一个（112 条单测 + 27 条 IT，IT 起真 MySQL）。
+基线 15/15 全绿、行与分支覆盖 100%，前面几轮已经把大小写绕过、`@EnableMethodSecurity` 静默失效、
+`Duration` 裸数字按毫秒解析、CORS `"*"` 带凭证这些坑都钉住了。本轮找到的是一个"注释写对了、
+校验没做到"的缺陷。
+
+**缺陷一：`@Size(max = 64)` 管字符，BCrypt 管字节，两者不同口径**
+
+`RegisterRequest` 的注释写着：
+
+> BCrypt 只使用密码的**前 72 字节**，超出部分被静默丢弃。UTF-8 下一个汉字 3 字节，
+> 64 个汉字就是 192 字节——用户以为设了长密码，实际只有前 24 个字生效。
+
+注释是对的，校验却不是：`@Size(min = 8, max = 64)` 计的是**字符**数。64 个汉字正好 64 字符，
+通过校验；然后交给 `BCryptPasswordEncoder.encode`，Spring Security 7 直接抛
+`IllegalArgumentException: password cannot be more than 72 bytes`（实测确认为抛异常，
+不是注释里说的"静默丢弃"——那是老版本的行为）。结果是**一个完全合法的用户输入换来 500**。
+
+修法：`RegisterRequest` 增加类级 `@AssertTrue isPasswordWithinBcryptByteLimit()`，按 UTF-8
+字节数卡 72；字符上限 64 保留（管"别提交 1MB 密码"）。`LoginRequest` 补 `@Size(max = 72)`：
+超长密码在 `matches` 侧只会得到 `false`（401），但每次都要白跑一次约 100ms 的哈希。
+
+**实测数据（决定断言怎么写）**：
+
+| 输入 | 字节数 | `encode` | `matches` |
+| --- | --- | --- | --- |
+| 72 个 ASCII | 72 | 成功 | — |
+| 73 个 ASCII | 73 | 抛 `IllegalArgumentException` | — |
+| 24 个汉字 | 72 | 成功 | — |
+| 25 个汉字 | 75 | 抛异常 | — |
+| 90 字节对已有哈希 | 90 | — | 返回 `false`（不抛） |
+
+**测试**：108 → 112 条单元（新增 72 字节边界放行、75 字节拒绝、64 汉字拒绝、null 只报
+`@NotBlank`），26 → 27 条 IT（新增"64 个汉字密码回 400 而不是 500"，真 MySQL 端到端）。
+行 333/333 = 100%、分支 94/94 = 100%。IT 跑完按固定步骤清掉 testcontainers 容器，
+用户自己的 38 个容器未动。
+
 ### 4.6.193 asura-ssl：信任库格式硬编码，换 JKS 的信任库会被当成文件损坏
 
 P1 第二个模块。这个模块前面几轮已经被打磨得很细（信任一切、强制 TLSv1、`printStackTrace`、

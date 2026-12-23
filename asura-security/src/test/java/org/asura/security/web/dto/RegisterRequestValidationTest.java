@@ -8,6 +8,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -62,6 +63,46 @@ class RegisterRequestValidationTest {
         assertThat(violations(new RegisterRequest("alice", "1234567", null, null)))
                 .extracting(v -> v.getPropertyPath().toString())
                 .contains("password");
+    }
+
+    @Test
+    void passwordAtExactly72BytesPasses() {
+        // 24 个汉字 = 72 字节，正好是 BCrypt 的边界，必须放行
+        String password = "密".repeat(24);
+        assertThat(password.getBytes(StandardCharsets.UTF_8)).hasSize(72);
+        assertThat(violations(new RegisterRequest("alice", password, null, null))).isEmpty();
+    }
+
+    @Test
+    void passwordOver72BytesIsRejectedEvenIfCharacterCountIsLegal() {
+        // 25 个汉字 = 75 字节：字符数远小于 64，但字节数超了 → 必须在入口拒掉
+        String password = "密".repeat(25);
+        assertThat(password.getBytes(StandardCharsets.UTF_8)).hasSize(75);
+        assertThat(violations(new RegisterRequest("alice", password, null, null)))
+                .extracting(v -> v.getPropertyPath().toString())
+                .contains("passwordWithinBcryptByteLimit");
+    }
+
+    @Test
+    void sixtyFourChineseCharactersAreRejected() {
+        // 这一条是缺陷的原始形态：64 个汉字满足 @Size(max = 64)，
+        // 但 192 字节，交给 BCryptPasswordEncoder.encode 会抛 IllegalArgumentException（500）
+        String password = "密".repeat(64);
+        assertThat(password).hasSize(64);
+        assertThat(password.getBytes(StandardCharsets.UTF_8)).hasSize(192);
+        assertThat(violations(new RegisterRequest("alice", password, null, null)))
+                .extracting(v -> v.getMessage())
+                .anyMatch(message -> message.contains("72 字节"));
+    }
+
+    @Test
+    void nullPasswordReportsOnlyNotBlank() {
+        // 密码为 null 时字节校验必须短路为通过，只留 @NotBlank 一条——
+        // 否则前端会同时收到"密码不能为空"和"密码超过 72 字节"两条互相矛盾的提示
+        assertThat(violations(new RegisterRequest("alice", null, null, null)))
+                .extracting(v -> v.getPropertyPath().toString())
+                .contains("password")
+                .doesNotContain("passwordWithinBcryptByteLimit");
     }
 
     @Test
