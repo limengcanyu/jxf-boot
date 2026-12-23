@@ -6486,6 +6486,34 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.202 asura-batch：失败原因的合并顺序跟着框架版本走，测试在 Batch 6 上直接红
+
+P1 第十一个模块。71 条单测 + 24 条 IT，分支 119/125，合并口径行 398/400。模块整体成熟度高
+（chunk 跳过策略、tasklet 流水线的 ExecutionContext 传递、SQL 初始化的重复建表、执行记录落库、
+时间戳带时区都在前几轮钉过了），本轮只有一处，但它是**测试已经红着**的那种：
+
+**缺陷：`failuresOf` 直接用了 `getAllFailureExceptions()`，顺序由框架实现决定**
+
+`GET /api/jobs/executions/{id}` 的 `failures` 契约是"job 级在前、按异常去重"。原实现直接返回
+`execution.getAllFailureExceptions()`，注释里写着"框架那边已经按 job 优先、去重、保序聚好了"——
+在 Spring Batch 4.x 成立，升到 6 之后不成立：实测同一个 job，step 级异常排在 job 级之前，
+`JobExecutionResponseTest.mergesJobAndStepFailures`（断言 job 级在前）在 HEAD 上就是红的，
+`healthcheck.sh asura-batch` 的"单元测试"与"覆盖率"两项因此双双失败（覆盖率那项是因为 surefire
+失败后根本没生成 jacoco.xml）。
+
+修法：自己合并——先 job 级 `getFailureExceptions()`，再逐个 step 的，用
+`Collections.newSetFromMap(new IdentityHashMap<>())` 按**异常实例**去重。按实例而不是按文案是关键：
+两行不同的脏数据会产生两条消息完全相同的 `IllegalArgumentException`，按文案去重会把第二条吞掉，
+运维就少看到一条被丢掉的行。补 `failuresAreDedupedByInstanceNotByMessage` 钉住这一点。
+
+**顺带**：README 第 6 节第 17 条原写"getAllFailureExceptions()（job 优先、去重、保序），一行换掉就够"，
+这句现在是错的，改成"顺序跟版本走，自己拼"；测试节补上单测口径的覆盖率（行 73.7%）与其原因——
+`BatchConfiguration`、`PersonImportJobListener`、`JdbcPersonRepository`、`PersonController` 合计 92 行
+只在真起上下文跑真 job 时有意义，由 24 条 IT 覆盖，不为了数字去伪造单测。
+
+**体检**：`bash scripts/healthcheck.sh asura-batch --with-it` → PASS 16 / FAIL 0，
+单测 71 条、IT 24 条，跑完自动清 testcontainers 容器。
+
 ### 4.6.201 asura-shardingsphere：单号唯一性预检读的是副本，取消后的回读返回旧状态
 
 P1 第十个模块（五套规格：只分表 / 只分库 / 分库分表 / 读写分离 / 字段加密）。197 条单测 + 45 条 IT，
