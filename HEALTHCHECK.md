@@ -1,6 +1,6 @@
 # 模块体检总表
 
-生成时间：2026-12-23 15:39　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-23 15:46　|　生成命令：`./scripts/healthcheck-report.sh`
 
 本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，全仓一次跑完约 50 秒（纯文本扫描，不起容器）。
 
@@ -86,7 +86,7 @@ PASS 13 / FAIL 0
 | 50 | `asura-netty` | P3 注册配置与 Web 出口 | 应用 | 8023 | 62 | 7 | 2 | 嵌入式 | — |
 | 51 | `asura-postgresql` | P1 安全与数据一致性 | 应用 | 8094 | 115 | 31 | 5 | 需 Docker | — |
 | 52 | `asura-pulsar` | P2 消息中间件 | 应用 | 8120 | 90 | 18 | 5 | 需 Docker | — |
-| 53 | `asura-rabbitmq` | P2 消息中间件 | 应用 | 5672 | 82 | 7 | 4 | 需 Docker | 数字待复核 |
+| 53 | `asura-rabbitmq` | P2 消息中间件 | 应用 | 5672 | 82 | — | 4 | 需 Docker | — |
 | 54 | `asura-redis` | P4 其余模块 | 应用 | 8091 | 94 | — | 6 | 需 Docker | — |
 | 55 | `asura-redis-jedis` | P4 其余模块 | 应用 | 6379 | 53 | 16 | 2 | 需 Docker | 数字待复核 |
 | 56 | `asura-redis-reactive` | P4 其余模块 | 应用 | 8131 | 112 | 26 | 1 | 需 Docker | — |

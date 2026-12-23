@@ -25,7 +25,9 @@ public class StockResultListener {
     private final IdempotencyStore idempotencyStore;
 
     @RabbitListener(queues = RabbitTopology.STOCK_RESULT_QUEUE)
-    public void onStockResult(StockResult result, @Header(AmqpHeaders.MESSAGE_ID) String messageId) {
+    public void onStockResult(StockResult result,
+            @Header(name = AmqpHeaders.MESSAGE_ID, required = false) String messageId) {
+        // 同 OrderCreatedListener：messageId 可以为空，缺了它不该让消息进死信
         if (idempotencyStore.isProcessed(messageId)) {
             log.info("重复投递，跳过: messageId={}", messageId);
             return;

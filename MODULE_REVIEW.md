@@ -6486,6 +6486,36 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.208 asura-rabbitmq：合法的消息被判成失败，只因为它没带 messageId
+
+P2 第四个模块。82 条单测 + 8 条 IT，行 207/207、分支 48/48、方法 85/85，全 100%。
+
+**缺陷：`@Header(AmqpHeaders.MESSAGE_ID)` 默认 `required = true`，没有这个头的消息在参数解析阶段就被判失败**
+
+两个消费者都写成
+`public void onOrderCreated(OrderMessage message, @Header(AmqpHeaders.MESSAGE_ID) String messageId)`。
+自己发的消息都经 `ReliablePublisher`，一定带 `messageId`，所以四类 IT 全绿。但真实环境里不带它的消息
+很常见：别的系统直接往队列投的消息、运维手工投的测试消息、用 shovel / 控制台把死信搬回来重放的消息。
+
+实测（`OrderFlowIT#shouldProcessMessageWithoutMessageIdHeader`，`convertAndSend` 不设 messageId）：
+消息在 **1.7 秒**内进了 `asura.order.dlq`，`x-death` 里记的是 `reason=rejected`，日志只有
+`Required header 'message_id' not present`。一条业务上完全合法的订单事件，就这样被"参数缺失"这条
+基础设施原因判死了。
+
+更讽刺的是 `IdempotencyStore` 里专门写了一段约定：`isProcessed(null)` 返回 `false`、
+`markProcessed(null)` 什么都不做——「少一个标识就丢一条消息，比重复处理更糟」。
+可这条约定根本执行不到：容器在进方法之前就抛了。
+
+修法：两个监听器都改成
+`@Header(name = AmqpHeaders.MESSAGE_ID, required = false) String messageId`。
+`messageId` 为空时去重放行，代价是这类消息的重投会被重复处理一次（业务侧幂等仍靠订单状态机兜底）——
+这个取舍比"静默进死信"好得多。
+
+**测试**：`OrderFlowIT` 新增一条，用 `convertAndSend` 发不带 messageId 的合法事件，然后开一个
+**3 秒观察窗口**，窗口内 `asura.order.dlq` 的 `messageCount` 必须一直是 0。
+只断言"此刻为空"会假绿——消息还在重试（2 次 × 200ms）时死信里当然没有东西；改坏之后它会在
+1.7 秒内落地，所以窗口是必要的。（这也是本轮唯一一次给 IT 加固定观察窗口，其余地方仍用 `Wait.until` 轮询。）
+
 ### 4.6.207 asura-pulsar：注定失败的事件拿到了 202，两个监听器还能共用一个订阅名
 
 P2 第三个模块。90 条单测 + 18 条 IT，行 269/275、分支 75/80、指令 99%（未覆盖的 6 行是 `main`
