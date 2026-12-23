@@ -2533,9 +2533,14 @@ assertThat(body.get("msg")).isEqualTo("缺少必填参数：companyId");
    `RequestHeadersSpec<?>`，之后不能再点 `contentType`。写 `raw(method, path, contentType, body, accept)` 这类 helper 时，
    把中间态声明成 `RestTestClient.RequestBodySpec`，最后一步 `body` 的返回值接成 `RequestHeadersSpec<?>` 再 `exchange()`。
 
-进度：4.6.226 已迁 13 个测试类 / 65 条 IT——`asura-netty`（3 个 / 8 条）、`asura-basic`（3 个 / 21 条）、
-`asura-monitor`（3 个 / 13 条）、`asura-code-executor`（2 个 / 16 条）、`asura-auto-configuration`（2 个 / 7 条）。
+进度：4.6.226 已迁 17 个测试类 / 88 条 IT——`asura-netty`（3 个 / 8 条）、`asura-basic`（3 个 / 21 条）、
+`asura-monitor`（3 个 / 13 条）、`asura-code-executor`（2 个 / 16 条）、`asura-auto-configuration`（2 个 / 7 条）、
+`asura-admin`（2 个 / 12 条）、`asura-configuration-processor`（1 个 / 7 条）、`asura-deploy`（1 个 / 4 条）。
 剩余清单与"哪几个不该迁"的判定见 `MODULE_REVIEW.md` 4.6.226。
+
+需要 Basic 认证的用例（`asura-admin`）：`RestTestClient` 没有"构造时带用户名口令"的重载，
+用 `.defaultHeader("Authorization", "Basic " + Base64...)` 预置，等价且更好读；只有"错口令"这类用例
+才需要按不同凭据另建一个客户端。自己起上下文（非 `@SpringBootTest`）的用例可以不绑 baseUrl，直接打绝对 URL。
 
 已知缺口：脚本只认 `N 条单元` / `N 条集成` 的语序；写成 `单元 N 条` 的 README 会被判"没有可校验的数字"而静默跳过（`asura-webflux` 就因此长期没被发现 102 条对不上 105 条）。轮到某个模块时顺手把 README 改成前者，让它真正进入校验。
 

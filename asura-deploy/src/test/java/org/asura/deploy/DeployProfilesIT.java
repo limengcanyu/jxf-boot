@@ -3,8 +3,8 @@ package org.asura.deploy;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.builder.SpringApplicationBuilder;
-import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -21,7 +21,11 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class DeployProfilesIT {
 
-    private static final TestRestTemplate CLIENT = new TestRestTemplate();
+    /**
+     * 上下文是自己起的（不是 {@code @SpringBootTest}），所以只建一个不绑 baseUrl 的客户端，
+     * 每条请求用绝对 URL 打过去。
+     */
+    private static final RestTestClient CLIENT = RestTestClient.bindToServer().build();
 
     @Test
     @DisplayName("dev profile 下 /hello 回显 env=dev")
@@ -35,7 +39,8 @@ class DeployProfilesIT {
     @DisplayName("prd profile 下 /hello 回显 env=prd，且时间戳带时区")
     void prdProfileIsApplied() {
         try (ConfigurableApplicationContext context = start("prd")) {
-            String body = CLIENT.getForObject(url(context), String.class);
+            String body = CLIENT.get().uri(url(context)).exchange()
+                    .expectBody(String.class).returnResult().getResponseBody();
             assertThat(body).contains("\"env\":\"prd\"");
             // OffsetDateTime 序列化出来必须带 offset（Z 或 +08:00），
             // 容器里默认 UTC，配了 TZ 就是本地时区，两种都算对，只要不是裸 LocalDateTime
@@ -85,7 +90,8 @@ class DeployProfilesIT {
     }
 
     private String readEnv(ConfigurableApplicationContext context) {
-        String body = CLIENT.getForObject(url(context), String.class);
+        String body = CLIENT.get().uri(url(context)).exchange()
+                .expectBody(String.class).returnResult().getResponseBody();
         assertThat(body).isNotNull();
         int start = body.indexOf("\"env\":\"") + 7;
         return body.substring(start, body.indexOf('"', start));

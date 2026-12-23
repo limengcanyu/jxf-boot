@@ -6526,8 +6526,15 @@ basic 3+3+15=21 条全绿，测试容器清零。
 `method(HttpMethod)` 给 `RequestBodySpec`，而 `body(Object)` 返回 `RequestHeadersSpec<?>`，helper 里必须把中间态
 显式声明成 `RequestBodySpec`，最后一步接 `RequestHeadersSpec<?>`。
 
-剩余 20 个测试类按模块分批走，下一批从 `asura-admin`（2 个 IT，客户端注册与安全各一）与
-`asura-basic` 遗留之外的 `asura-configuration-processor`/`asura-deploy`（各 1 个）开始。
+**第四批**：`asura-admin`（2 个 IT / 12 条：客户端注册、监控端安全）、`asura-configuration-processor`（1 个 / 7 条）、
+`asura-deploy`（1 个 / 4 条）。admin 这组暴露出 `TestRestTemplate` 独有的"构造时带用户名口令"没有对应 API——
+改用 `.defaultHeader("Authorization", "Basic " + Base64...)` 预置，错口令那条另建一个客户端；`asura-deploy`
+是自己起上下文、一个类跑两套 profile 的形态，client 不绑 baseUrl 直接打绝对 URL 即可。至此 17 个类 / 88 条 IT 迁完。
+
+剩余 15 个文件里，`asura-guava`/`asura-redis-jedis` 两个用裸 `HttpClient`、`asura-http-client`/`asura-logstash`
+两个是包装器单测（合计 4 个不迁），真正待迁 11 个：`asura-ai-alibaba`、`asura-caffeine`、`asura-fastexcel`（2 个，含
+multipart 导入导出）、`asura-i18n`、`asura-knife4j`、`asura-log`、`asura-logstash` 的 `LogstashHealthGroupsIT`、
+`asura-resilience`（3 个）、`asura-restful`（2 个，含 413 与 multipart 上传上限）、`asura-skywalking`、`asura-tree`。
 
 ### 4.6.225 依赖升到最新稳定版：26 项升、2 项按住、一堆"假更新"不碰（4.6.225）
 
