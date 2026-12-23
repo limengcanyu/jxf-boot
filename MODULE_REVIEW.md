@@ -6486,6 +6486,55 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.188 asura-kafka：一条读不懂的消息能卡死整个分区，而死信里只剩一串 base64
+
+这一轮不是"找茬"，是本机实测出来的。往 `asura.order.events` 发一条 `{"orderId":`（截断的 JSON），
+日志里同一条 `partition asura.order.events-0 at offset 1` 的 `RecordDeserializationException` 反复刷，
+**partition 0 从此再没有前进过一条**——后面排队的合法订单全被堵死。
+
+原因是消费失败其实有两条完全不同的路径：
+
+| 失败位置 | 抛什么 | 谁处理 |
+| :--- | :--- | :--- |
+| 监听器方法体里（业务校验、下游超时） | 业务异常 | `DefaultErrorHandler`：重试 2 次后转投死信 |
+| `poll()` 阶段反序列化 | `RecordDeserializationException` | **没人**。容器直接 seek 回原 offset 重试 |
+
+第二条路径上 `DefaultErrorHandler` 根本不参与，所以"配了错误处理器"给人一种"失败都兜住了"的错觉。
+
+**改了什么**
+
+| 文件 | 改动 |
+| :--- | :--- |
+| `asura-kafka/src/main/resources/application.yml` | consumer `value-deserializer` → `ErrorHandlingDeserializer`，配 `spring.deserializer.value.delegate.class: JsonDeserializer`（保留 `default.type` / `trusted.packages`） |
+| `.../config/KafkaErrorHandlingConfig.java` | `addNotRetryableExceptions` 加 `DeserializationException`；新增 `dltContainerFactory`（`StringDeserializer` 双向、`AckMode.RECORD`、`FixedBackOff(0,0)` + `setCommitRecovered(true)` 的错误处理器、剔掉 `spring.deserializer.*`/`spring.json.*`）；recoverer 改为按 payload 类型注册模板（`byte[].class` → `ByteArraySerializer`，其余 → `JsonSerializer`） |
+| `.../listener/DeadLetterListener.java` | 改接 `ConsumerRecord<String, String>` + `containerFactory = "dltContainerFactory"`，原样记录 key/payload/reason |
+| `.../service/EventTracker.java` | `recordDeadLetter(String key, String payload, String reason)`，`DeadLetter` 改为 `(key, payload, reason)` + 便捷方法 `orderId()` |
+| `.../listener/OrderEventFlowIT.java` | 2 → 4 条：新增"读不懂的报文进死信且 payload 是原文""坏报文之后同分区的好消息照样被消费"；坏报文改用独立 `KafkaProducer` + `ByteArraySerializer` 发原始字节 |
+| `.../config/KafkaErrorHandlingConfigTest.java` | 4 → 7 条：`DeserializationException` 不重试、模板按类型分派、死信容器（字符串读 + 逐条提交 + 不重试不转投 + 剔掉 delegate 配置） |
+| `asura-kafka/README.md` | 坑点补三条：分区卡死、死信 payload 变 base64、死信消费者不能再用 `JsonDeserializer` |
+
+**过程中踩到的三个具体坑**
+
+1. **死信消费者如果继续用 `JsonDeserializer`，会变成死信风暴。** 坏报文在 `asura.order.events-dlt`
+   上再炸一次，`DeadLetterPublishingRecoverer` 又转投到 `...-dlt-dlt`，一层层加后缀。
+   必须给它一个 `StringDeserializer` 的专用 `containerFactory`，并显式关掉重试与转投。
+2. **转投时 `byte[]` 会被 `JsonSerializer` 编成 base64。** 实测死信记录里是
+   `payload="IntcIm9yZGVySWRcIjoi"`——正是 `{"orderId":` 的 base64。死信唯一的价值就是让人看到原文，
+   所以 recoverer 要按类型选模板（`DeadLetterPublishingRecoverer(Map<Class<?>, KafkaOperations<?,?>>)`）。
+   这个不能靠功能测试验出来，断言 `dead.payload()` 等于原文才算。
+3. **用 `kafkaTemplate.send(topic, key, "字符串")` 造不出"坏 JSON"。** `JsonSerializer` 会把这串字符
+   再包一层引号，落到 topic 上是合法的 JSON 字符串——测到的报文不是想测的那个。
+   上一版 IT 就是这样，好消息 `order-after-poison` 也被判成 `failed to deserialize`，
+   我一开始还以为是"分区真卡了"。
+
+**验证**
+
+- `asura-kafka` 单元 73 条全绿；单测覆盖率从 91.5% → **指令 97.5%、分支 100%**（剩下 27 条指令是两处
+  日志 lambda 的消息体）。
+- `OrderEventFlowIT` 4 条 + `ApiErrorSemanticsIT` 10 条全绿。IT 日志里的死信记录现在是
+  `payload={"orderId":`，可读。
+- Kafka IT 用 `@EmbeddedKafka`（进程内 KRaft），不产生容器，无需清理。
+
 ### 4.6.187 asura-elasticsearch：ES 客户端还在用 Jackson 2 的 mapper，而 Boot 4.2 不提供 Jackson 3 选项
 
 4.6.185/4.6.186 之后，应用层只剩 `asura-jackson`（演示）一处故意保留的 Jackson 2。但还有一条隐形的：

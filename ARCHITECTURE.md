@@ -84,7 +84,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-kafka` | spring-kafka 4.x + Kafka Streams | 声明式建 topic、可靠发送（`acks=all` + 幂等）、手动提交位移、重试与死信、Streams 聚合（合并原 `asura-kafka-streams`）（端口 8096） |
+| `asura-kafka` | spring-kafka 4.x + Kafka Streams | 声明式建 topic、可靠发送（`acks=all` + 幂等）、手动提交位移、消费失败两条路径分开处理（业务异常 → `DefaultErrorHandler`；反序列化失败 → `ErrorHandlingDeserializer` + `DeserializationException` 不重试，否则一条坏报文会 seek 卡死整个分区）、死信 payload 保留原文（`byte[]` 走 `ByteArraySerializer`，不被编成 base64）、死信消费者独立容器（`StringDeserializer`，防止 `<dlt>-dlt` 死信风暴）、Streams 聚合（合并原 `asura-kafka-streams`）（端口 8096） |
 | `asura-rocketmq` | rocketmq-client 5.5 | **顺序与分流范例**：按运单固定队列的顺序发送 + `MessageListenerOrderly` 顺序消费、单 topic 三 tag 过滤、延迟消息（端口 8125） |
 | `asura-pulsar` | Spring Pulsar | **多订阅与消费语义范例**：一个 topic 两个订阅（Shared/Exclusive）、幂等折叠、原生死信（端口 8120） |
 | `asura-rabbitmq` | Spring AMQP 4.x | durable 拓扑 + 死信队列、可靠发送（confirm/return）、JSON 转换器、消费幂等、重试与死信、fanout 广播（端口 8095） |

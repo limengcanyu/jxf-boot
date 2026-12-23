@@ -122,11 +122,13 @@ class OrderEventControllerTest {
     @DisplayName("GET dead-letters 返回事件与原因")
     void listsDeadLetters() throws Exception {
         when(tracker.deadLetters()).thenReturn(List.of(new EventTracker.DeadLetter(
-                new OrderEvent("o-9", "键盘", 1, new BigDecimal("1.00")), "订单数量非法")));
+                "o-9", "{\"orderId\":\"o-9\",\"quantity\":0}", "订单数量非法")));
 
         mockMvc.perform(get("/api/order-events/dead-letters"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].event.orderId").value("o-9"))
+                // record 只按组件序列化：orderId() 是 Java 层便捷方法，不会出现在 JSON 里
+                .andExpect(jsonPath("$[0].key").value("o-9"))
+                .andExpect(jsonPath("$[0].payload").value("{\"orderId\":\"o-9\",\"quantity\":0}"))
                 .andExpect(jsonPath("$[0].reason").value("订单数量非法"));
     }
 }

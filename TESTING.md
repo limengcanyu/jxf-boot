@@ -216,6 +216,19 @@
   读写全都正常，所有功能用例一条都不会红——所以 `ProductSearchIT` 里专门留了一条
   `assertThat(jsonpMapper).isInstanceOf(Jackson3JsonpMapper.class)`（4.6.187）。
   同理，任何"换掉框架默认实现"的改动，都要有一条断言"换的那个真的在跑"。
+- **消息消费失败分两条路，只有一条能被 `DefaultErrorHandler` 接住**。反序列化失败发生在 `poll()` 阶段，
+  抛的是 `RecordDeserializationException`，异常根本没进监听器；容器对它的处理是 seek 回原 offset，
+  **一条坏报文能把整个分区卡死**（`asura-kafka` 实测：同一条 offset 反复刷，后面的好消息永远轮不到）。
+  所以"坏报文之后的好消息还能消费"这条用例（`partitionIsNotStuckAfterBadPayload`）才是真正的回归测试，
+  只测"坏报文进了死信"发现不了卡死——坏消息照样进 DLT，只是分区从此不再前进。
+  配套三件事一起做：consumer 换 `ErrorHandlingDeserializer` + `spring.deserializer.value.delegate.class`；
+  `addNotRetryableExceptions(DeserializationException.class)`；死信消费者换 `StringDeserializer`
+  （继续用 `JsonDeserializer` 会再炸一次、被转投成 `<dlt>-dlt`，一层层加后缀）。
+  两个测试侧的坑：①`kafkaTemplate.send(topic, key, "{\"orderId\":")` 造不出"坏 JSON"——
+  `JsonSerializer` 会把这串字符再包一层引号，落到 topic 上是合法 JSON 字符串，要发原始字节就得另开
+  `KafkaProducer` + `ByteArraySerializer`；②死信里 `byte[]` 被 `JsonSerializer` 编成 base64
+  （`{"orderId":` → `"IntcIm9yZGVySWRcIjoi"`），看不出原文，得给 recoverer 按类型注册
+  `byte[].class → ByteArraySerializer` 的模板，并断言 `dead.payload()` 等于原文（4.6.188）。
 - **给 Redisson 的 `JsonJackson3Codec` 传自定义 `ObjectMapper`，等于关掉了 default typing**。
   `JsonJackson3Codec(ObjectMapper)` 只把 mapper 存下来，不做 `activateDefaultTyping`；远程服务的参数放在 `Object[]` 里，
   没有类型信息，服务端读成 `LinkedHashMap`，方法一调用就炸。表现是**客户端 ACK 超时、服务端一行 `Can't process the remote service request`**，

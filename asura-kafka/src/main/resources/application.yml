@@ -20,8 +20,14 @@ spring:
       # 新 group 从头读，本地演示否则永远看不到历史消息
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
-      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      # 不能直接用 JsonDeserializer：坏报文在 poll() 阶段就抛 RecordDeserializationException，
+      # 容器会 seek 回同一 offset 无限重试，整条分区卡死（实测：日志里同一条 offset 反复刷）。
+      # ErrorHandlingDeserializer 把失败包成 DeserializationException 当"消息体"交给监听器，
+      # DefaultErrorHandler 才有机会把它转进死信。
+      value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
       properties:
+        # 真正的活由 delegate 干；ErrorHandlingDeserializer 只负责兜住它的异常
+        spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
         # 生产者没写类型头，消费端必须显式指定目标类型；信任名单也不能少
         spring.json.value.default.type: org.asura.kafka.domain.OrderEvent
         spring.json.trusted.packages: org.asura.kafka.domain

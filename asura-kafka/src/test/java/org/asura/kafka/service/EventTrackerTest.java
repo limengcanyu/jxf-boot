@@ -40,12 +40,13 @@ class EventTrackerTest {
     @Test
     @DisplayName("死信按发生顺序全量保留，不去重（同一条消息可以多次失败）")
     void deadLettersKeepEveryEntry() {
-        tracker.recordDeadLetter(event("order-bad"), "订单数量非法");
-        tracker.recordDeadLetter(event("order-bad"), "订单数量非法");
+        tracker.recordDeadLetter("order-bad", "{\"orderId\":\"order-bad\"}", "订单数量非法");
+        tracker.recordDeadLetter("order-bad", "{\"orderId\":\"order-bad\"}", "订单数量非法");
 
         assertThat(tracker.deadLetters()).hasSize(2)
                 .allSatisfy(dead -> {
-                    assertThat(dead.event().orderId()).isEqualTo("order-bad");
+                    assertThat(dead.orderId()).isEqualTo("order-bad");
+                    assertThat(dead.payload()).contains("order-bad");
                     assertThat(dead.reason()).isEqualTo("订单数量非法");
                 });
     }
@@ -54,7 +55,7 @@ class EventTrackerTest {
     @DisplayName("clear 把两个列表都清空")
     void clearRemovesProcessedAndDeadLetters() {
         tracker.recordProcessed(event("order-1"));
-        tracker.recordDeadLetter(event("order-2"), "boom");
+        tracker.recordDeadLetter("order-2", "{}", "boom");
 
         tracker.clear();
 
@@ -69,7 +70,7 @@ class EventTrackerTest {
 
         assertThatThrownBy(() -> tracker.processed().add(event("order-2")))
                 .isInstanceOf(UnsupportedOperationException.class);
-        assertThatThrownBy(() -> tracker.deadLetters().add(new EventTracker.DeadLetter(event("order-2"), "boom")))
+        assertThatThrownBy(() -> tracker.deadLetters().add(new EventTracker.DeadLetter("order-2", "{}", "boom")))
                 .isInstanceOf(UnsupportedOperationException.class);
     }
 

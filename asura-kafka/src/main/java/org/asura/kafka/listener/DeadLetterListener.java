@@ -2,8 +2,8 @@ package org.asura.kafka.listener;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.asura.kafka.config.KafkaTopic;
-import org.asura.kafka.domain.OrderEvent;
 import org.asura.kafka.service.EventTracker;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.kafka.support.KafkaHeaders;
@@ -25,12 +25,15 @@ public class DeadLetterListener {
     private final EventTracker tracker;
 
     @KafkaListener(id = "deadLetterListener", topics = KafkaTopic.ORDER_EVENTS_DLT,
-        groupId = "asura-order-dlt", concurrency = "1")
-    public void onDeadLetter(OrderEvent event,
+        groupId = "asura-order-dlt", concurrency = "1",
+        // 必须用 DLT 专用工厂：这里按原始字符串读，不挂 JsonDeserializer。
+        // 坏报文在死信 topic 上再解析失败一次，就会被 recoverer 转投到 "-dlt-dlt"，无限加后缀。
+        containerFactory = "dltContainerFactory")
+    public void onDeadLetter(ConsumerRecord<String, String> record,
                              // 转移时 header 会被加上 kafka_dlt- 前缀，用 DLT_EXCEPTION_MESSAGE 才是对的；
                              // 写成 EXCEPTION_MESSAGE 永远拿到 null，排查时看不到原因
                              @Header(name = KafkaHeaders.DLT_EXCEPTION_MESSAGE, required = false) String reason) {
-        log.error("订单事件进入死信: orderId={}, reason={}", event.orderId(), reason);
-        tracker.recordDeadLetter(event, reason == null ? "unknown" : reason);
+        log.error("订单事件进入死信: key={}, reason={}, payload={}", record.key(), reason, record.value());
+        tracker.recordDeadLetter(record.key(), record.value(), reason == null ? "unknown" : reason);
     }
 }
