@@ -13,12 +13,6 @@
 
     <dependencies>
 
-        <!-- IT 里解析 Consul 响应，只在测试期需要 -->
-        <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
-            <artifactId>jackson-databind</artifactId>
-            <scope>test</scope>
-        </dependency>
         <dependency>
             <groupId>org.asura.webmvc.deps</groupId>
             <artifactId>asura-webmvc-deps</artifactId>

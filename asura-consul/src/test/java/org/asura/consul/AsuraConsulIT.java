@@ -1,7 +1,7 @@
 package org.asura.consul;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 import org.asura.consul.controller.ConfigController;
 import org.asura.test.Wait;
 import org.asura.test.container.AbstractConsulIntegrationTest;
@@ -47,7 +47,19 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
               name: hot-reloaded
               env: staging""";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final JsonMapper MAPPER = JsonMapper.shared();
+
+    /**
+     * 全类共用一个客户端。
+     *
+     * <p>每个请求 {@code HttpClient.newHttpClient()} 是错的：每次都会新建连接池，而且从不 close，
+     * 连接全部堆在 Consul 侧，攒到上限就返回
+     * {@code 429 Your IP is issuing too many concurrent connections}——正文不是 JSON，
+     * 上面那句 {@code readValue} 会抛 "Unrecognized token 'Your'"，看着像解析出错，其实是测试自己把连接打满了。</p>
+     */
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
 
     /**
      * 必须在 Spring 上下文启动前把 KV 写好，否则 {@code spring.config.import} 读到的就是空。
@@ -212,8 +224,7 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
             HttpRequest request = HttpRequest.newBuilder(URI.create(consulHttpUrl() + "/v1/kv/" + path))
                     .PUT(HttpRequest.BodyPublishers.ofString(yaml))
                     .build();
-            HttpResponse<String> response = HttpClient.newHttpClient()
-                    .send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
                 throw new IllegalStateException("写 Consul KV 失败：" + response.statusCode() + " " + response.body());
             }
@@ -227,9 +238,14 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
 
     private static String get(String url) throws IOException {
         try {
-            HttpResponse<String> response = HttpClient.newHttpClient()
-                    .send(HttpRequest.newBuilder(URI.create(url)).GET().build(),
-                            HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = HTTP.send(
+                    HttpRequest.newBuilder(URI.create(url)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            // 不查状态码就会把 429/500 的正文当 JSON 往下传，报出来的是"解析失败"，看不出真实原因
+            if (response.statusCode() / 100 != 2) {
+                throw new IOException("请求 Consul 失败：" + response.statusCode() + " " + url
+                        + " body=" + response.body());
+            }
             return response.body();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

@@ -224,6 +224,16 @@
   配套三件事一起做：consumer 换 `ErrorHandlingDeserializer` + `spring.deserializer.value.delegate.class`；
   `addNotRetryableExceptions(DeserializationException.class)`；死信消费者换 `StringDeserializer`
   （继续用 `JsonDeserializer` 会再炸一次、被转投成 `<dlt>-dlt`，一层层加后缀）。
+- **服务注册类模块的 IT，注册地址必须是"容器能回连到的宿主"**。Consul/Nacos 这类注册中心跑在容器里时会主动回连
+  实例的健康检查 URL。IT 里如果让它探测本机网卡（得到 `192.168.x.x`），macOS/Windows 的 Docker Desktop 里
+  容器访问宿主局域网 IP 是不通的（`curl` 直接 000，`host.docker.internal` 才 200），于是注册成功、
+  端口也对，但 `/v1/health/service?passing=true` 永远为空、`/actuator/health` 一直 `DOWN`。
+  修法是在测试基类里设 `spring.cloud.consul.discovery.hostname=host.docker.internal`
+  （键名是 `hostname`，不是 `host`，写错静默无效）。生产注册真实地址，这条只属于测试环境（4.6.190）。
+- **测试代码自己也会把中间件打到限流**。`HttpClient.newHttpClient()` 每个请求都新建一个连接池且从不 close，
+  Consul 侧连接一路堆积，最后回 `429 Your IP is issuing too many concurrent connections`——正文不是 JSON，
+  下一步 `readValue` 抛 `Unrecognized token 'Your'`，看着像 JSON 解析问题。两条一起改：客户端提成静态常量复用；
+  封装方法里检查状态码，非 2xx 直接抛"状态码 + URL + body"，别让错误信息停在"解析失败"（4.6.190）。
 - **"上游没有新版本，只能等"这句话要先反编译再信**。文档里长期写着"spring-kafka 只有 Jackson 2 版序列化器"，
   实际 `spring-kafka-4.2.0.jar` 的 `support/serializer/` 里同时有 `JsonSerializer`（Jackson 2）和
   `JacksonJsonSerializer`（Jackson 3，内部 `tools.jackson` 的 `JsonMapper`），配置键一模一样。

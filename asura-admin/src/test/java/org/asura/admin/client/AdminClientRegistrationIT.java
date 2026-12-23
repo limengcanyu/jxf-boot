@@ -1,7 +1,7 @@
 package org.asura.admin.client;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import org.asura.admin.server.AsuraAdminServerApplication;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -52,7 +52,7 @@ class AdminClientRegistrationIT {
     private static int clientPort;
 
     private static final TestRestTemplate ADMIN = new TestRestTemplate(USERNAME, PASSWORD);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final JsonMapper MAPPER = JsonMapper.shared();
 
     @BeforeAll
     static void startBoth() throws IOException {

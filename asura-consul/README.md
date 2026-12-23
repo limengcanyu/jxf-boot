@@ -167,8 +167,9 @@ mvn -pl asura-consul -am verify -Pintegration      # + 6 条集成
 | `configReloadsAfterKvChange` | 改 KV 后 30 秒内 `/config` 变成新值，无需重启 |
 | `consulOutageDoesNotTakeInstanceOutOfService` | 冻结 Consul（`docker pause`）：`/actuator/health/readiness` 仍 200 且 `UP`；`/actuator/health` 5 秒内不返回（`HttpTimeoutException`）；解冻后 30 秒内配置自动刷回 |
 
-IT 侧两个坑：`@DynamicPropertySource` 注入的属性对 `spring.config.import` 不可见（须 `System.setProperty`）；
-`ConsulContainer` 不要追加 `withConsulCommand("agent -dev")`，默认已经带了，重复追加会在容器里起第二个 agent。
+IT 侧三个坑：`@DynamicPropertySource` 注入的属性对 `spring.config.import` 不可见（须 `System.setProperty`）；
+`ConsulContainer` 不要追加 `withConsulCommand("agent -dev")`，默认已经带了，重复追加会在容器里起第二个 agent；
+**注册地址必须是 `host.docker.internal`**（见下面第 10 条），否则健康检查永远 critical。
 
 ## 8. 踩过的坑
 
@@ -191,3 +192,15 @@ IT 侧两个坑：`@DynamicPropertySource` 注入的属性对 `spring.config.imp
    要么 `POST /actuator/refresh`（这也是 `management.endpoints.web.exposure.include: ...,refresh` 存在的运维意义）。
    测试里模拟"注册中心抖动"必须用 `docker pause` 而不是 `stop`+`start`，原因就是这个 index 回退——
    `AsuraConsulIT` 用的是基类的 `pauseConsul()` / `resumeConsul()`。
+10. **在 Docker Desktop 上，注册地址用宿主局域网 IP 会让健康检查永远失败。** IT 里 Consul 跑在容器里，
+    它要主动回连宿主的 `<port>/actuator/health/readiness`。不显式指定地址时 Spring Cloud Consul 探测网卡得到
+    `192.168.x.x`，而 macOS/Windows 的 Docker Desktop 里**容器访问宿主局域网 IP 是不通的**（实测 `curl` 直接 000，
+    访问 `host.docker.internal` 才是 200）。症状很隐蔽：catalog 里注册成功、端口也对，`/v1/health/service?passing=true`
+    却是空，`/actuator/health` 一直 `DOWN`。修法是测试基类里设
+    `spring.cloud.consul.discovery.hostname=host.docker.internal`（注意是 **`hostname`**，`...discovery.host`
+    这个键不存在，设了静默无效）。生产环境注册真实 IP / hostname，不用这个值。
+11. **测试里每个请求 `HttpClient.newHttpClient()` 会把 Consul 打到限流。** 每次 new 都是一个独立连接池，
+    而且从不 `close`，连接全堆在 Consul 侧；攒到上限后 Consul 返回
+    `429 Your IP is issuing too many concurrent connections, please rate limit your calls`——正文不是 JSON，
+    下一步 `readValue` 抛的是 `Unrecognized token 'Your'`，看着像"JSON 解析出错"，实际是测试自己把连接打满了。
+    两处一起改：客户端提成静态常量复用；`get()` 里补状态码检查，非 2xx 直接把状态码和正文抛出来。

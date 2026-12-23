@@ -32,6 +32,11 @@ public abstract class AbstractConsulIntegrationTest {
 
     private static final Logger log = LoggerFactory.getLogger(AbstractConsulIntegrationTest.class);
 
+    /** 复用同一个客户端：每个请求 new 一个 HttpClient 会各自建连接池且用完不关，连接会一路堆到 Consul 限流。 */
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
+
     private static final ConsulContainer CONSUL = startContainer();
 
     static {
@@ -43,6 +48,12 @@ public abstract class AbstractConsulIntegrationTest {
             // 系统属性优先级高于 application.yml，是这个阶段唯一可靠的入口。
             System.setProperty("spring.cloud.consul.host", CONSUL.getHost());
             System.setProperty("spring.cloud.consul.port", String.valueOf(CONSUL.getMappedPort(CONSUL_PORT)));
+            // 服务注册到 Consul 的地址：必须是"Consul 容器能回连到的宿主地址"。
+            // 不写这条，Spring Cloud Consul 会探测本机网卡得到 192.168.x.x 并把健康检查 URL 写成
+            // http://192.168.x.x:<port>/actuator/health/readiness——macOS/Windows 的 Docker Desktop 里
+            // 容器访问宿主局域网 IP 是不通的（实测 curl 直接 000），健康检查永远 critical，
+            // readiness 一直 DOWN，表现是"注册成功但发现不到实例"。生产环境注册真实 IP/hostname，不用这条。
+            System.setProperty("spring.cloud.consul.discovery.hostname", "host.docker.internal");
         }
     }
 
@@ -101,8 +112,7 @@ public abstract class AbstractConsulIntegrationTest {
         CONSUL.getDockerClient().unpauseContainerCmd(CONSUL.getContainerId()).exec();
         Wait.until(() -> {
             try {
-                HttpResponse<String> response = HttpClient.newBuilder()
-                        .connectTimeout(Duration.ofSeconds(2)).build()
+                HttpResponse<String> response = HTTP
                         .send(HttpRequest.newBuilder(URI.create(consulHttpUrl() + "/v1/status/leader"))
                                         .timeout(Duration.ofSeconds(2)).GET().build(),
                                 HttpResponse.BodyHandlers.ofString());

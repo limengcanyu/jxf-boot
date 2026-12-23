@@ -6486,6 +6486,56 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.190 asura-consul：注册成功、端口也对，但在 Docker Desktop 上健康检查永远是 critical
+
+这轮本来只是"把三个模块测试代码里的 Jackson 2 换成 Jackson 3"（admin / consul / disruptor 的 IT 都在用
+`com.fasterxml.jackson.databind.ObjectMapper` 解析 JSON）。改完跑 consul 的 IT，6 条里 4 条红，
+才挖出两个和 Jackson 无关的老问题。
+
+**问题一：注册地址是宿主局域网 IP，而容器访问不到它**
+
+日志里注册的 `address = '192.168.0.179'`，健康检查 URL 是
+`http://192.168.0.179:<port>/actuator/health/readiness`。Consul 跑在容器里，它要回连这个地址——
+macOS/Windows 的 Docker Desktop 里**容器访问宿主局域网 IP 是不通的**。实测：
+
+| 从 Consul 容器访问 | 结果 |
+| :--- | :--- |
+| `http://192.168.0.179:18999/`（宿主机 `python -m http.server`） | `000`（连不上） |
+| `http://host.docker.internal:18999/` | `200` |
+
+于是 catalog 里注册成功、端口也对，`/v1/health/service?passing=true` 永远空，`/actuator/health` 一直 `DOWN`。
+修法是在 `AbstractConsulIntegrationTest` 里设
+`spring.cloud.consul.discovery.hostname=host.docker.internal`。
+注意键名是 **`hostname`**：先试的 `spring.cloud.consul.discovery.host` 静默无效（这个键根本不存在），
+注册地址依旧是 `192.168.0.179`，跑一轮 55 秒才看出来。
+
+**问题二：测试自己每个请求 new 一个 HttpClient，把 Consul 打到限流**
+
+`429 Your IP is issuing too many concurrent connections, please rate limit your calls`——这句正文不是 JSON，
+`readValue` 抛的是 `Unrecognized token 'Your'`，第一眼看像"Jackson 3 解析不了"，其实是连接堆满了。
+每个 `HttpClient.newHttpClient()` 都是一个独立连接池，而且从不 `close`。改成静态常量复用，
+并在 `get()` 里补状态码检查（非 2xx 直接抛"状态码 + URL + body"），以后同类问题能一眼看出来。
+
+**改了什么**
+
+| 文件 | 改动 |
+| :--- | :--- |
+| `asura-test/.../AbstractConsulIntegrationTest.java` | 设 `spring.cloud.consul.discovery.hostname=host.docker.internal`；`resumeConsul()` 复用静态 `HttpClient` |
+| `asura-consul/.../AsuraConsulIT.java` | `ObjectMapper`/`TypeReference` 换 `tools.jackson`；`HttpClient` 提成静态常量；`get()` 校验状态码 |
+| `asura-admin/.../AdminClientRegistrationIT.java`、`asura-disruptor/.../DisruptorEndpointsIT.java` | 同上（`JsonNode`/`ObjectMapper` → `tools.jackson`） |
+| 三个模块的 `pom.xml` | 删掉 `com.fasterxml.jackson.core:jackson-databind`（test scope） |
+| `asura-consul/README.md` | 坑点加两条（第 10、11 条） |
+
+**验证**
+
+- `AsuraConsulIT` 6 条全绿（注册地址 `host.docker.internal`，readiness `UP`，限流不再出现）。
+- `AdminClientRegistrationIT` 6 条、`DisruptorEndpointsIT` 10 条全绿；三个模块单元 24 + 12 + 41 = 77 条全绿。
+- 跑完按固定步骤清了 `label=org.testcontainers=true` 容器。
+
+**这也解释了为什么之前"看着是绿的"**：这轮的 consul 失败有 4 条，其中 3 条是 429（测试自己打满连接），
+1 条是 readiness DOWN。两个问题都跟业务代码无关，但都会让 IT 变成"靠运气通过"——
+注册中心类模块的 IT 必须显式指定"容器能回连的宿主地址"，这条已写进 `TESTING.md`。
+
 ### 4.6.189 asura-kafka：早就有了 Jackson 3 版的 Kafka 序列化器，是我一直以为"只能等"
 
 `ARCHITECTURE.md` 里原来写着"spring-kafka 的 `JsonSerializer`/`JsonDeserializer` 签名就是 Jackson 2 的

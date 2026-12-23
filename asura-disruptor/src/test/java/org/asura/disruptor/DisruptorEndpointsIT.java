@@ -1,7 +1,7 @@
 package org.asura.disruptor;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 import org.asura.disruptor.service.MessagePublisher;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -44,7 +44,7 @@ class DisruptorEndpointsIT {
             .connectTimeout(Duration.ofSeconds(5))
             .build();
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final JsonMapper mapper = JsonMapper.shared();
 
     @Test
     @DisplayName("发布返回 202，消费是异步的：stats 稍后才追上")
