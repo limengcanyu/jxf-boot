@@ -1,5 +1,7 @@
 package org.asura.knife4j;
 
+import java.util.Iterator;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,6 +14,9 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -38,6 +43,40 @@ class AsuraKnife4jIT {
                 .contains("\"openapi\"")
                 .contains("asura-knife4j OpenAPI 示例")
                 .contains("/api/methods/profile");
+    }
+
+    @Test
+    @DisplayName("servers 用相对地址，写死 localhost:端口 换个访问方式就是错的")
+    void serversIsRelative() throws Exception {
+        // 原来 servers.url = "http://localhost:" + server.port + contextPath。
+        // 只要不是"本机开着 8177 直接访问"这一种情况，文档里的"试一试"就打到别处：
+        // 局域网里同事打开是 http://localhost:8177（他自己的机器），
+        // 反代/HTTPS 域名下是混合内容被浏览器拦掉，server.port=0（随机端口）时甚至写进 http://localhost:0。
+        // OpenAPI 允许 servers[].url 是相对地址，Swagger UI 会按"文档所在页面"解析。
+        JsonNode servers = readDocs().path("servers");
+
+        assertThat(servers).hasSize(1);
+        assertThat(servers.get(0).path("url").asText()).isEqualTo("/");
+    }
+
+    @Test
+    @DisplayName("文档里的响应内容类型是 application/json，不是 */*")
+    void responsesDeclareJsonContentType() throws Exception {
+        // 控制器不加 produces 时 springdoc 统一写成 "*/*"，等于告诉调用方"回什么都可能"：
+        // 生成客户端会退化成字符串、文档里的示例值也不渲染。实现只回 JSON，文档就该这么写。
+        JsonNode paths = readDocs().path("paths");
+        int checked = 0;
+        for (JsonNode path : paths) {
+            for (JsonNode operation : path) {
+                for (JsonNode response : operation.path("responses")) {
+                    for (Iterator<String> it = response.path("content").propertyNames().iterator(); it.hasNext(); ) {
+                        assertThat(it.next()).as("响应内容类型").isEqualTo(MediaType.APPLICATION_JSON_VALUE);
+                        checked++;
+                    }
+                }
+            }
+        }
+        assertThat(checked).isGreaterThan(0);
     }
 
     @Test
@@ -106,6 +145,11 @@ class AsuraKnife4jIT {
                 .isEqualTo(HttpStatus.OK);
         assertThat(restTemplate.getForEntity("/actuator/env", String.class).getStatusCode())
                 .isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    private JsonNode readDocs() {
+        String body = restTemplate.getForObject("/v3/api-docs", String.class);
+        return JsonMapper.builder().build().readTree(body);
     }
 
     @Test

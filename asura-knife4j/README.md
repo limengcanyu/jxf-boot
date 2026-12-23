@@ -130,6 +130,22 @@ curl /v3/api-docs  → 500
 
 现在配置里显式写 `springdoc.swagger-ui.enabled: true` 并留了注释，`ApiDocsTest.swaggerConfigAvailable` 钉住这条。
 
+**`servers.url` 用相对地址，不拼 `localhost:端口`**
+
+原来 `OpenApiConfig` 把 `${server.port}` 与 context-path 拼成 `http://localhost:8177` 写进文档。
+这只在"本机、8177、浏览器直接访问"这一种情形成立：同事在局域网打开文档，"试一试"打到他自己的
+localhost；挂在反代 / HTTPS 域名下，这个 `http://` 地址被浏览器按混合内容拦掉；
+`server.port=0`（随机端口）时文档里干脆是 `http://localhost:0`——测试环境就是这个值，一眼能看出来。
+
+OpenAPI 允许 `servers[].url` 是相对地址，Swagger UI 按"文档所在页面"解析。现在写 `"/"`，
+上面几种情况都对，也顺手删掉了那段拼接与两个 `@Value`。
+
+**控制器要声明 `produces = application/json`**
+
+不声明时 springdoc 把每个响应的 content 写成 `*/*`，等于对调用方说"回什么都可能"：
+按文档生成的客户端会退化成字符串类型、响应示例也不渲染。实现只回 JSON，文档就该这么写。
+三个控制器在类级 `@RequestMapping` 上统一声明，避免逐个方法重复。
+
 **统一信封合并**
 
 原来 `Rest<T>` 和 `RestMessage`（`data` 是 `Object`）字段完全相同，`Rest.data()` 里还塞了一套 `errCode=8200` 的编码，全仓没有任何对应约定。合并成 `ApiResult<T>`，`ok(data)` / `fail(code, message)` 两个工厂，业务码 0 表示成功。
@@ -184,11 +200,11 @@ curl /v3/api-docs  → 500
 ## 7. 测试
 
 ```bash
-# 纯单元（含 MockMvc，不启真实端口）：49 条
+# 纯单元（含 MockMvc，不启真实端口）：49 条单元
 mvn -B -ntp -pl asura-knife4j -o -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 # 覆盖率：133/133 = 100%（分支 12/12，方法 65/65，类 10/10）
 mvn -B -ntp -pl asura-knife4j -o -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
-# 集成（RANDOM_PORT 真端口）：9 条，IT 归 failsafe，必须走 -Pintegration
+# 集成（RANDOM_PORT 真端口）：11 条集成，IT 归 failsafe，必须走 -Pintegration
 mvn -B -ntp -pl asura-knife4j -o -DskipTests -DskipITs=false -Pintegration verify
 ```
 
@@ -201,7 +217,7 @@ mvn -B -ntp -pl asura-knife4j -o -DskipTests -DskipITs=false -Pintegration verif
 | `dto/WorkExperienceTest` | 3 | 全参构造、无参构造 + setter、空实例 |
 | `dto/PersonRequestTest` | 3 | `workExperiences` 默认是空列表、三个 setter、显式置 null 归一成空列表 |
 | `AsuraKnife4jApplicationTest` | 3 | `@SpringBootApplication`、构造器、`main` 把主类与 args 原样传给 `SpringApplication.run` |
-| `AsuraKnife4jIT` | 9 | 真容器：api-docs、swagger-config、doc.html 与 webjars 可取、四 method 独立、actuator 收紧、doc.html 引用的 JS 能取到、**缺请求头 400 带信封**、**406 在真端口上仍有 JSON 体**、**404 文案带前导斜杠** |
+| `AsuraKnife4jIT` | 11 | 真容器：api-docs、swagger-config、doc.html 与 webjars 可取、四 method 独立、actuator 收紧、doc.html 引用的 JS 能取到、**缺请求头 400 带信封**、**406 在真端口上仍有 JSON 体**、**404 文案带前导斜杠**、**`servers[0].url` 是相对地址 `/`**、**每个响应的 content 都是 `application/json` 而不是 `*/*`** |
 
 `ApiDocsTest.sameUrlIsSplitByHttpMethod` 是这个模块最该抄的一条：它断言的不是"路径存在"，而是"这个路径下 get/post/put/delete 四个键都存在"。只断言路径存在的话，退回成单个 `@RequestMapping` 也能过——而这正是整改前的状态。
 
@@ -232,6 +248,10 @@ mvn -B -ntp -pl asura-knife4j -o -DskipTests -DskipITs=false -Pintegration verif
 - **406 不显式写 `Content-Type` 就是空体**：错误响应本身要参与协商，协商失败连错误信息都写不出去。
 - **`MissingRequestHeaderException` 不在校验异常家族里**：`@RequestHeader` 缺头会落到 `Exception` 兜底，
   表现是调用方少传一个头、服务端回 500 并打一条"未预期异常"日志。
+- **文档里的 `servers.url` 不要拼 `localhost:端口`**：换台机器、加个反代、端口随机，文档里的"试一试"
+  就指向别处（随机端口时是 `http://localhost:0`），而页面本身看着完全正常。相对地址 `/` 才是同源。
+- **不写 `produces` 的响应在文档里是 `*/*`**：生成客户端会退化成 `String`，示例也不渲染。
+  这不是"文档小瑕疵"——调用方按它写代码会拿不到结构化数据。
 - **`@RequestMapping` 不带 method**：所有 HTTP 方法都命中，演示"多 method"时一个路径只能看到一个操作。
 - **隐式参数绑定不进文档**：`String code` 不写 `@RequestParam` 能跑，但 OpenAPI 里没有它。
 - **`logging.level.com.spring.boot.knife4j`**：包名是抄 demo 留下的，实际包是 `org.asura.knife4j`，这条配置从来没生效过。

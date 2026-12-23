@@ -12,6 +12,7 @@ import org.asura.knife4j.dto.ApiResult;
 import org.asura.knife4j.dto.PersonRequest;
 import org.asura.knife4j.dto.WorkExperience;
 import org.asura.knife4j.exception.BusinessException;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -27,7 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @Tag(name = "响应与校验", description = "统一信封 + @ApiResponses 声明的错误码")
 @RestController
-@RequestMapping("/api/response")
+@RequestMapping(value = "/api/response", produces = MediaType.APPLICATION_JSON_VALUE)
 public class ApiResponseController {
 
     @Operation(summary = "创建人员", description = "校验通过则回显入参；name 或 tel 为空返回 400")

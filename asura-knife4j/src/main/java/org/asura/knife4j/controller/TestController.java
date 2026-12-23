@@ -34,7 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @Tag(name = "参数绑定", description = "@PathVariable / @RequestParam / @RequestHeader / @RequestBody / @ModelAttribute")
 @RestController
-@RequestMapping("/api/test")
+@RequestMapping(value = "/api/test", produces = MediaType.APPLICATION_JSON_VALUE)
 public class TestController {
 
     @Operation(summary = "路径参数", description = "GET /api/test/path/{id}，参数位置 path")

@@ -6486,6 +6486,38 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.217 asura-knife4j：文档里的服务器地址写死 localhost:端口，响应类型是 `*/*`
+
+这个模块的价值就是"文档 = 真实契约"，所以两处文档失真都算功能缺陷。
+
+**缺陷一（`servers.url`）。** `OpenApiConfig` 用 `"http://localhost:" + server.port + contextPath`
+拼服务器地址。只在"本机、该端口、浏览器直连"这一种情形成立：
+
+- 同事在局域网打开 `doc.html`，"试一试"打到**他自己的** localhost；
+- 反代 / HTTPS 域名下是 `http://...` 的混合内容，被浏览器拦掉；
+- `server.port=0`（随机端口，测试环境即如此）文档里直接是 `http://localhost:0`。
+
+实测（红）：
+
+```
+AsuraKnife4jIT.serversIsRelative:59  expected: "/" but was: "http://localhost:0"
+```
+
+**缺陷二（响应内容类型）。** 三个控制器都没声明 `produces`，springdoc 把每个响应写成 `*/*`——
+对调用方等于"回什么都可能"，按文档生成的客户端会退化成字符串类型，响应示例也不渲染。
+实测（红）：`AsuraKnife4jIT.responsesDeclareJsonContentType` 遍历 `paths.*.*.responses.*.content`
+的每个键，断言它们都是 `application/json`，实际全部是 `*/*`。
+
+**修法。** ①`servers` 写相对地址 `"/"`（OpenAPI 允许，Swagger UI 按文档所在页面解析），
+删掉拼接逻辑与两个 `@Value`；②三个控制器类级 `@RequestMapping` 加
+`produces = MediaType.APPLICATION_JSON_VALUE`。
+
+**测试与验收。** 单测 49 条不变、IT 9 → 11 条，行/分支/方法 100%，
+13 项体检 + 文档数字 16/16 PASS。本模块不碰数据库/MQ，无 Testcontainers 容器。
+
+**踩坑。** ①`servers[].url` 是绝对地址时，"文档能打开"完全不代表"试一试能打到正确的服务"，
+这两种失败不会互相暴露；②`*/*` 不是排版问题，它进的是机器可读的契约。
+
 ### 4.6.216 asura-http-client：CA 客户端是无键静态单例，第二张证书被静默丢弃
 
 **缺陷（信任集合与调用方声明不一致）。** `OkHttpClientUtil.getHttpsClient(InputStream ca, String alias)`

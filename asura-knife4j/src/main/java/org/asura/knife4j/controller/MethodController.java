@@ -3,6 +3,7 @@ package org.asura.knife4j.controller;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.asura.knife4j.dto.ApiResult;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -21,7 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @Tag(name = "同 URL 多方法", description = "一个路径四个 method，用于验证文档是否按 method 拆分")
 @RestController
-@RequestMapping("/api/methods")
+@RequestMapping(value = "/api/methods", produces = MediaType.APPLICATION_JSON_VALUE)
 public class MethodController {
 
     @Operation(summary = "查询", description = "GET /api/methods/profile")
