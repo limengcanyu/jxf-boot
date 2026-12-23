@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -83,7 +84,8 @@ public class JavaSourceRunner {
             Captured compile = capture(javac, properties.maxOutputBytes(), properties.compileTimeout());
             if (compile.timedOut()) {
                 return ExecuteResult.failed(
-                        "编译超时（" + formatLimit(properties.compileTimeout()) + "）", elapsedMs(start));
+                        withDiagnostics("编译超时（" + formatLimit(properties.compileTimeout()) + "）", compile.text()),
+                        elapsedMs(start));
             }
             if (javac.exitValue() != 0) {
                 return ExecuteResult.compileFailed(scrub(compile.text(), workDir), elapsedMs(start));
@@ -91,13 +93,20 @@ public class JavaSourceRunner {
 
             // 2) 运行：class 文件已经在 workDir，注意带 package 的源码要把包名拼进去
             String mainClass = qualify(className, source);
-            Process java = new ProcessBuilder(
+            // 方法签名上的 args 是"传给 main 的参数"，必须在命令行末尾真的传过去：
+            // 少了这一步，run("X", src, "a", "b") 的子进程 main 收到的还是空数组，
+            // 签名承诺的能力等于没有（原来就是这样，只是没有调用方传参所以没人发现）。
+            List<String> command = new ArrayList<>(List.of(
                     toolPath("java"),
                     HEAP_LIMIT,
                     "-XX:ActiveProcessorCount=1",
                     "-Dfile.encoding=UTF-8",
                     "-cp", workDir.toString(),
-                    mainClass)
+                    mainClass));
+            if (args != null) {
+                command.addAll(Arrays.asList(args));
+            }
+            Process java = new ProcessBuilder(command)
                     .directory(workDir.toFile())
                     .redirectErrorStream(true)
                     .start();
@@ -105,7 +114,9 @@ public class JavaSourceRunner {
             Captured run = capture(java, properties.maxOutputBytes(), properties.timeout());
             if (run.timedOut()) {
                 return ExecuteResult.failed(
-                        "执行超时（" + formatLimit(properties.timeout()) + "），子进程已被强制结束", elapsedMs(start));
+                        withDiagnostics("执行超时（" + formatLimit(properties.timeout()) + "），子进程已被强制结束",
+                                run.text()),
+                        elapsedMs(start));
             }
             String output = scrub(run.text(), workDir);
             if (java.exitValue() != 0) {
@@ -204,6 +215,26 @@ public class JavaSourceRunner {
      * <p>不能只用 {@code toSeconds()}：配置允许写 {@code 500ms}、{@code 1ms}（测试里就在用），
      * 直接取秒会显示成"编译超时（0 秒）"，看起来像是没配置。
      */
+    /**
+     * 把"超时前已经产生的输出"附到错误消息里。
+     *
+     * <p>{@link #capture} 在强杀之后会尽力补读一段尾巴（"这里通常能拿到死之前的输出"），
+     * 但两个超时分支原来都把它扔掉了：调用方只看到"执行超时（10 秒）"，
+     * 死循环之前打印的 {@code tick0/tick1} 全丢——而那几行正是判断"卡在哪一步"的唯一线索。
+     *
+     * <p>capture 拿不到尾巴时会返回自己合成的文案（{@code 执行被中断}、{@code 读取输出失败：…}），
+     * 那两句不是子进程的输出，单独成段附上，不套"已产生的输出"这个标题。
+     */
+    static String withDiagnostics(String message, String output) {
+        if (output == null || output.isBlank()) {
+            return message;
+        }
+        if (output.startsWith("执行被中断") || output.startsWith("读取输出失败")) {
+            return message + "\n" + output;
+        }
+        return message + "\n--- 超时前已产生的输出 ---\n" + output;
+    }
+
     private static String formatLimit(Duration limit) {
         long millis = limit.toMillis();
         return millis < 1000 ? millis + " 毫秒" : limit.toSeconds() + " 秒";

@@ -486,8 +486,9 @@
   而 loopback 小报文几乎总是一包到、示例照样"能跑"。两端都要 `LineBasedFrameDecoder` + `LineEncoder`；
   ⑦这类行为**只能用裸 `Socket` 在真端口上复现**，应用内客户端一问一答、天然不会把两条消息挤进同一个 TCP 段；
   读侧要按字节累积再整体解码，逐字节 `(char)` 强转会劈开 UTF-8 多字节序列（"张三"变成 `å¼ ä¸`）。
-- `asura-code-executor`：已整改完成（第四轮 1.4.0，第十一轮 4.6.136 补防御分支），**99 条单元**
-  （行覆盖 311/313 = 99.36%、分支 122/124、方法 69/69、类 13/13）+ `ExecuteEndpointIT`(12) + `ExecuteDisabledIT`(2) 集成。
+- `asura-code-executor`：已整改完成（第四轮 1.4.0，第十一轮 4.6.136 补防御分支，第十二轮 4.6.168 修超时输出/类名解析/args），
+  **109 条单元**（行覆盖 328/330 = 99.4%、分支 134/136、方法 72/72、类 13/13）
+  + `ExecuteEndpointIT`(14) + `ExecuteDisabledIT`(2) 集成。
   4.6.136 把原来记成"要注入故障才走得到"的 18 行逐个分诊：**一半可达**，靠放开
   `capture`/`readLimited`/`toolPath`/`deleteQuietly`/`scrub`/`respond`/`declaredMediaType` 到包级，
   用桩 `Process`（waitFor 抛中断 / 立即返回 / 永不返回）和桩 `InputStream`（先吐一段再抛 / 卡 N 秒）打进去；

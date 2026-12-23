@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.168 asura-code-executor：超时把"死之前的输出"扔了、注释里的 class 决定文件名、`args` 没进命令行
+
+这个模块前几轮已经把"HTTP 码与 body 码一致"、错误体 Content-Type、防御分支覆盖都修过了，覆盖率 311/313。
+这轮起真服务（8170）打三个"看起来正常、实际丢信息"的地方。
+
+**问题一：超时分支把补读回来的尾巴扔了**
+
+```
+POST /api/java/execute/code
+  javaCode=for(...) println("tick"+i); while(true){}
+→ {"code":400,"msg":"执行失败",
+   "data":{"output":"执行超时（10 秒），子进程已被强制结束","elapsedMs":11180}}
+```
+
+`capture()` 在 `destroyForcibly` 之后特意 `reader.get(2, SECONDS)` 补一段尾巴，注释写着"这里通常能拿到死之前的输出"，
+但两个 `if (timedOut)` 分支（编译、运行）都只返回一句固定文案。死循环之前打印的 `tick0/tick1/tick2` 全丢——
+而那几行正是判断"卡在哪一步"的唯一线索，用户只能猜。
+
+修：`withDiagnostics(message, tail)` 把尾巴附在消息后面，并用前缀区分"真尾巴"与 `capture` 自己合成的文案
+（`执行被中断`、`读取输出失败：…`），后者不套"已产生的输出"标题——否则等于替子进程伪造输出。
+
+**问题二：注释里的 `class` 决定文件名**
+
+```
+javaCode=// class Helper 只是说明
+         public class T3 { ... }
+→ {"code":400,"msg":"编译失败",
+   "data":{"compileError":"Helper.java:2: 错误: 类 T3 是公共的, 应在名为 T3.java 的文件中声明 ..."}}
+```
+
+`ClassNameResolver.resolveClassName()` 用正则 `(public\s+)?class\s+(\w+)` 捞第一处 `class`，
+注释、字符串字面量一样命中。命中的后果不是"名字不准"：源码被写进 `Helper.java`，用户提交的是 `T3`，
+看到的是自己从没写过的文件名。带 `// TODO 参考 class OrderService` 的源码几乎必然踩到。
+
+修：与 `JavaCodeValidator` 同一个解析器（javaparser）取 AST——`unit.getTypes()` 只看顶层声明，
+注释/字符串/嵌套类天然排除，`interface` 也排除（能编译，但 `java X` 报 `Main method not found`）。
+顺带把 controller 顺序调成**先校验、后取类名**：反过来的话语法错误会先在取类名那步被拦成
+"源码有语法错误，无法确定类名"，把「第几行第几列期望什么」挤掉。
+
+**问题三：`run(..., args)` 的 args 从头到尾没进命令行**
+
+`JavaSourceRunner.run(String className, String source, String... args)` 的 javadoc 写着"传给 main 的参数"，
+`ProcessBuilder` 的命令行却没拼 `args`：`run("X", src, "a", "b")` 的子进程 `args.length` 是 0。
+没有调用方传参，所以这个洞一直没暴露，但也意味着"传参运行"这个能力是假的。
+修：`command.addAll(Arrays.asList(args))`，`args == null` 按无参。
+
+**结果**：单测 99 → 109（`JavaSourceRunnerTest` 17→22：超时带尾巴、args 生效、args 为 null、`withDiagnostics` 三态；
+`ClassNameResolverTest` 12→16：注释/字符串/嵌套类/语法错误；`JavaCodeExecuteControllerTest` 16→17：注释里的 class 不改变建名）。
+IT 14 → 16（`ExecuteEndpointIT`：注释里带 class 照常 200、超时响应 `data.output` 里有 `IT-TICK`）。
+合并行 328/330 = 99.4%、分支 134/136、方法 72/72、类 13/13；剩 2 行仍是环境不可达
+（`main` 的 JRE 兜底会 `System.exit(1)`；`SystemUtils` 的 `getSystemJavaCompiler() == null` 侧）。
+九项结构校验全过，无容器（本模块不用 Testcontainers），仓库根 `target/` 临时工作目录已清。
+
+真机复验（8170）：注释带 class → `200 / ok-real`；超时 → `tick0 tick1 tick2` 三行跟随"超时前已产生的输出"标题；
+语法错误仍是 `源码未通过校验：语法错误：(line 1,col 26) ...`（顺序调整没把具体提示挤掉）。
+
 ### 4.6.167 asura-batch：失败了说不出原因、跑完了看不到结果、时间戳没有时区
 
 上一轮（1.3.0）把这个模块的语义修到"能跑对"：跳过策略、`Locale.ROOT`、`Math.multiplyExact`、

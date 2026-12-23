@@ -114,16 +114,18 @@ public class JavaCodeExecuteController {
             return ResultDTO.of(400, "源码超过 " + properties.maxSourceBytes() + " 字节", null);
         }
 
-        String resolvedName = (className == null || className.isBlank())
-                ? classNameResolver.resolveClassName(source)
-                : className;
-
+        // 顺序：先跑解析/黑名单，再取类名。反过来的话，语法错误的源码会先在取类名那一步
+        // 被拦成"源码有语法错误，无法确定类名"，把"第几行第几列期望什么"的具体提示挤掉。
         List<String> problems = validator.validate(source);
         if (!problems.isEmpty()) {
             // 这是黑名单，能挡掉常见的误用和明显的恶意写法，但不是安全边界。
             // 真正的隔离在 JavaSourceRunner 的子进程里。
             return ResultDTO.of(400, "源码未通过校验：" + String.join("；", problems), null);
         }
+
+        String resolvedName = (className == null || className.isBlank())
+                ? classNameResolver.resolveClassName(source)
+                : className;
 
         log.info("[{}] 执行 {}，{} 字符", channel, resolvedName, source.length());
         ExecuteResult result = runner.run(resolvedName, source);

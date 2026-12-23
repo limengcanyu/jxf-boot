@@ -65,6 +65,22 @@ class JavaCodeExecuteControllerTest {
     }
 
     @Test
+    @DisplayName("注释里先出现 class 时，仍按真实类型建文件")
+    void commentDoesNotDerailClassName() {
+        String source = """
+                // class Helper 是辅助类
+                public class Real {
+                    public static void main(String[] args) { }
+                }
+                """;
+        when(runner.run("Real", source)).thenReturn(ExecuteResult.ok("", 5));
+
+        controller(65536).runByCode(source, null);
+
+        verify(runner).run("Real", source);
+    }
+
+    @Test
     @DisplayName("显式给了类名就用调用方的，不再从源码里猜")
     void explicitClassNameWins() {
         when(runner.run("Given", HELLO)).thenReturn(ExecuteResult.ok("HI\n", 12));

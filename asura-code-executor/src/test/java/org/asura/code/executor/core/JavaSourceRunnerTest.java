@@ -124,6 +124,79 @@ class JavaSourceRunnerTest {
     }
 
     @Test
+    @DisplayName("超时诊断：没有尾巴就只报超时，不拼空标题")
+    void diagnosticsWithoutTail() {
+        assertThat(JavaSourceRunner.withDiagnostics("执行超时", null)).isEqualTo("执行超时");
+        assertThat(JavaSourceRunner.withDiagnostics("执行超时", "  ")).isEqualTo("执行超时");
+    }
+
+    @Test
+    @DisplayName("超时诊断：真尾巴套标题，capture 自己合成的文案不套")
+    void diagnosticsWithTail() {
+        assertThat(JavaSourceRunner.withDiagnostics("执行超时", "tick0\n"))
+                .isEqualTo("执行超时\n--- 超时前已产生的输出 ---\ntick0\n");
+        // capture 拿不到尾巴时返回的是它自己写的话，不是子进程输出
+        assertThat(JavaSourceRunner.withDiagnostics("执行超时", "读取输出失败：TimeoutException"))
+                .isEqualTo("执行超时\n读取输出失败：TimeoutException")
+                .doesNotContain("已产生的输出");
+        assertThat(JavaSourceRunner.withDiagnostics("执行超时", "执行被中断"))
+                .isEqualTo("执行超时\n执行被中断")
+                .doesNotContain("已产生的输出");
+    }
+
+    @Test
+    @DisplayName("超时被杀时，死之前打印的内容要跟着回来")
+    void timeoutKeepsPartialOutput() {
+        ExecuteResult result = runner(Duration.ofSeconds(3), 16384).run("Chatty", """
+                public class Chatty {
+                    public static void main(String[] args) {
+                        System.out.println("tick0");
+                        System.out.flush();
+                        while (true) { }
+                    }
+                }
+                """);
+
+        // 原来两个超时分支都把 capture() 补读回来的尾巴扔了，只剩一句"执行超时"，
+        // 调用方无法判断卡在哪一步——而那几行 tick 正是唯一的线索。
+        assertThat(result.success()).isFalse();
+        assertThat(result.output())
+                .contains("执行超时")
+                .contains("--- 超时前已产生的输出 ---")
+                .contains("tick0");
+    }
+
+    @Test
+    @DisplayName("args 真的传给了 main，不是只写在签名上")
+    void passesArgsToMain() {
+        ExecuteResult result = runner(Duration.ofSeconds(20), 16384).run("Args", """
+                public class Args {
+                    public static void main(String[] args) {
+                        System.out.println("count=" + args.length + " first=" + (args.length > 0 ? args[0] : "-"));
+                    }
+                }
+                """, "alpha", "beta");
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.output()).contains("count=2 first=alpha");
+    }
+
+    @Test
+    @DisplayName("args 为 null 时按没有参数处理，不抛 NPE")
+    void nullArgsMeansNoArguments() {
+        ExecuteResult result = runner(Duration.ofSeconds(20), 16384).run("Plain", """
+                public class Plain {
+                    public static void main(String[] args) {
+                        System.out.println("count=" + args.length);
+                    }
+                }
+                """, (String[]) null);
+
+        assertThat(result.success()).isTrue();
+        assertThat(result.output()).contains("count=0");
+    }
+
+    @Test
     @DisplayName("运行超时很短时报的是执行超时，且用的是运行预算而不是编译预算")
     void runTimeoutUsesRunBudgetNotCompileBudget() {
         // 编译给 60 秒、运行只给 1 秒，线程睡 3 秒必然被运行超时杀掉。
