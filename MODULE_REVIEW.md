@@ -6486,6 +6486,34 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.209 asura-disruptor：环满被拒也吃掉一个 id，日志里像丢了一条
+
+P2 第五个模块。42 条单测 + 10 条 IT，行 149/149、分支 41/41、方法 48/48、类 16/16，全 100%。
+
+这个模块前几轮已经把"环里对象复用却不放手 payload"和"单条 payload 无上限"两件事修掉了，README 第 8 节
+写得很细。本轮抓到的是同一段代码里剩下的半个洞：
+
+**缺陷：`tryPublishEvent` 的写法逼着 id 先取，环满被拒那一次把 id 用掉了**
+
+`MessagePublisher.publish` 原来是 `long id = idGenerator.incrementAndGet();` 然后
+`ringBuffer.tryPublishEvent(translator, new Outbound(id, ...))`。id 必须在 translator 里写进事件，
+所以只能提前取；而 `tryPublishEvent` 返回 `false`（环满）时，那个 id 已经涨上去了。
+
+README 自己写着「长度校验放在 `incrementAndGet()` 之前，被拒绝的请求不消耗 id——否则 id 会跳号，
+排查日志时看着像'有一条消息丢了'」。长度校验这条守住了，环满这条没守住：**恰恰是高负载下最容易
+出 429 的路径，会稳定地每次跳掉一个 id**。运维对着日志找"丢的那条"，实际上是没发出去的那条。
+
+修法：改成 `ringBuffer.tryNext()` —— 先抢槽位，抢到才取 id、才填事件，`finally` 里 `publish(sequence)`。
+抢不到抛 `InsufficientCapacityException`，转成 `BufferFullException` 并**保留成 cause**（原来直接
+`new BufferFullException(message)`，Disruptor 那层的信息全丢了）。顺带删掉 `Outbound` 这个只为了
+translator 传参的 record，每次发布少一次对象分配。
+
+**测试**：`DisruptorPipelineTest#rejectedPublishDoesNotBurnId` —— 用 `CountDownLatch` 卡住消费者，
+一直发到被拒，记下最后一次成功的 id，放行消费者等容量恢复，再发一条，断言它的 id 正好是
+`lastAccepted + 1`。改坏之后这里拿到的是 `+2`，用例当场红。
+
+覆盖率没掉（149/149、41/41），分支数从 43 降到 41 是因为删掉了 `if (!published)` 那个判断。
+
 ### 4.6.208 asura-rabbitmq：合法的消息被判成失败，只因为它没带 messageId
 
 P2 第四个模块。82 条单测 + 8 条 IT，行 207/207、分支 48/48、方法 85/85，全 100%。

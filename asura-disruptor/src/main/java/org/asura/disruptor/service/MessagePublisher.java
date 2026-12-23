@@ -2,6 +2,7 @@ package org.asura.disruptor.service;
 
 import java.util.concurrent.atomic.AtomicLong;
 
+import com.lmax.disruptor.InsufficientCapacityException;
 import com.lmax.disruptor.RingBuffer;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.disruptor.event.MessageEvent;
@@ -41,19 +42,30 @@ public class MessagePublisher {
     public long publish(String type, String payload) {
         // 校验必须在取 id 之前：被拒绝的请求不该消耗一个 id，否则 id 会跳号
         validateLength(type, payload);
-        long id = idGenerator.incrementAndGet();
         long receivedAt = System.currentTimeMillis();
 
-        boolean published = ringBuffer.tryPublishEvent((event, sequence, source) -> {
-            event.setId(source.id());
-            event.setType(source.type());
-            event.setPayload(source.payload());
-            event.setReceivedAt(source.receivedAt());
-        }, new Outbound(id, type, payload, receivedAt));
+        // 先用 tryNext() 抢一个槽位，抢到了才取 id。
+        // 用 tryPublishEvent 的话 id 必须在 translator 里赋值，只能提前 incrementAndGet()——
+        // 环满被拒的那一次就把 id 用掉了，成功的那条 id 比上一条大 2，日志里看着像丢了一条。
+        // tryNext() 失败时什么都没占，id 也一个没用。
+        long sequence;
+        try {
+            sequence = ringBuffer.tryNext();
+        } catch (InsufficientCapacityException e) {
+            log.warn("环形缓冲区已满，拒绝消息 type={}", type);
+            throw new BufferFullException("Disruptor 缓冲区已满，拒绝消息 type=" + type, e);
+        }
 
-        if (!published) {
-            log.warn("环形缓冲区已满，拒绝消息 id={} type={}", id, type);
-            throw new BufferFullException("Disruptor 缓冲区已满，拒绝消息 type=" + type);
+        long id = idGenerator.incrementAndGet();
+        try {
+            MessageEvent event = ringBuffer.get(sequence);
+            event.setId(id);
+            event.setType(type);
+            event.setPayload(payload);
+            event.setReceivedAt(receivedAt);
+        } finally {
+            // 中途抛异常也必须 publish：槽位已经占住，不 publish 会卡死后续所有生产者
+            ringBuffer.publish(sequence);
         }
         return id;
     }
@@ -80,8 +92,5 @@ public class MessagePublisher {
             throw new IllegalArgumentException(
                     "payload 过长，最多 " + MAX_PAYLOAD_LENGTH + " 个字符，当前=" + payload.length());
         }
-    }
-
-    private record Outbound(long id, String type, String payload, long receivedAt) {
     }
 }
