@@ -13,6 +13,13 @@
     <artifactId>asura-kafka</artifactId>
 
     <dependencies>
+
+        <!-- Jackson 2：Spring Kafka 的 JsonSerializer / JsonDeserializer 签名就是 Jackson 2 的 ObjectMapper，
+             从根 pom 的公共依赖里挪出来的 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.asura.webmvc.deps</groupId>
             <artifactId>asura-webmvc-deps</artifactId>

@@ -6486,6 +6486,85 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.183 依赖声明：根 pom 的 `<dependencies>` 把六个工具库塞给了全部 74 个模块
+
+`dependency:analyze` 跑完，"声明了没用"那一列前几名全是同一个形状：**70 / 74 个模块都在背同一个库**。
+
+```
+70 个模块未使用  com.alibaba.fastjson2:fastjson2
+70 个模块未使用  com.xuxueli:xxl-tool
+70 个模块未使用  com.github.ifeilong:feilong
+69 个模块未使用  org.apache.commons:commons-lang3
+69 个模块未使用  cn.hutool:hutool-all
+69 个模块未使用  com.google.guava:guava
+66 个模块未使用  com.fasterxml.jackson.core:jackson-databind
+68 个模块未使用  com.fasterxml.jackson.datatype:jackson-datatype-jsr310
+```
+
+原因不在模块，在根 pom：它的 `<dependencies>`（**不是** `dependencyManagement`）里有 14 条，11 条是 compile。
+父 pom 的 `<dependencies>` 会被每个子模块**继承成真实依赖**，所以这 11 条等于"全仓硬塞"。
+
+**先查清楚到底有谁用**
+
+| 坐标 | main/test 真实使用 |
+| :--- | :--- |
+| `fastjson2` | **0 个模块** |
+| `feilong` | **0 个模块** |
+| `xxl-tool` | **0 个模块** |
+| `hutool-all` | 只有 `asura-hutool` |
+| `guava` | 只有 `asura-guava` |
+| `commons-lang3` | 只有 `asura-log` |
+| `jackson-databind`（2.x） | `asura-jackson`、`asura-netty`、`asura-redisson`、`asura-kafka`（Spring Kafka 的 `JsonSerializer` 签名）、4 个 test |
+| `jackson-datatype-jsr310`（2.x） | `asura-jackson`、`asura-redisson`、1 个 test |
+
+三个库全仓零使用却覆盖了所有模块——这不是"预留"，是没人清理的历史沉积。
+
+**代价是什么**
+
+`asura-common` 这种基座模块，改前依赖树里挂着：`jackson-databind 2.21.8` + `jackson-annotations 2.21`
++ `jackson-datatype-jsr310 2.21.8` + `fastjson2` + `hutool-all` + `feilong` + `xxl-tool` + `guava`
++ `commons-lang3`。**任何一个消费者引入 `asura-common`，classpath 里就多出两套 JSON 库（Jackson 2 与
+Boot 4 的 Jackson 3）、四个工具库。** 这类"传递依赖污染"在实际项目里就是版本冲突和 `NoSuchMethodError` 的源头，
+而且极难定位——因为它不是本模块声明的。
+
+**改动**
+
+1. 根 pom `<dependencies>` 删 8 条：`fastjson2`、`feilong`、`xxl-tool`、`hutool-all`、`guava`、
+   `commons-lang3`、`jackson-databind`、`jackson-datatype-jsr310`。`<dependencyManagement>` 里的条目**全部保留**
+   （外部消费者仍需要知道我们验证过的版本）。
+2. Jackson 2 的版本改成 import 官方 `com.fasterxml.jackson:jackson-bom:2.21.8`，不再手写 databind 一个版本、
+   annotations 另一个版本（`2.21` 与 `2.21.8` 本来就不一致，靠传递碰巧对上）。
+3. 按"谁用谁声明"补 16 个模块的 pom：
+   - compile `jackson-databind`：`asura-netty`、`asura-redisson`、`asura-kafka`
+   - compile `jackson-datatype-jsr310`：`asura-redisson`
+   - compile `jackson-annotations`（只用到注解，不引 databind）：`asura-ai`、`asura-ai-alibaba`、`asura-elasticsearch`、
+     `asura-fastexcel`、`asura-restful`、`asura-rocketmq`、`asura-skywalking`
+   - test `jackson-databind`：`asura-admin`、`asura-consul`、`asura-disruptor`、`asura-redisson-interface`、`asura-tree`
+   - test `jackson-datatype-jsr310`：`asura-redisson-interface`
+   - compile `commons-lang3`：`asura-log`
+4. `scripts/check-bom-coverage.sh` 加第 6 项：根 pom `<dependencies>` 里只允许 `org.springframework.boot` 与
+   `org.projectlombok`，其余一律失败。反向验证过（塞回 `fastjson2` 立刻红并指名坐标）。
+
+**结果**
+
+| 指标 | 改前 | 改后 |
+| :--- | ---: | ---: |
+| 根 pom 公共 `<dependencies>` | 14 | 6（actuator / aspectj / validation / test / devtools / lombok） |
+| `dependency:analyze` "声明没用"总条数 | 1067 | 932 |
+| `jackson-databind` 未被使用的模块数 | 66 | 1（ES 客户端自己传递的，不是我们的声明） |
+| `jackson-datatype-jsr310` 未被使用的模块数 | 68 | 0 |
+| `asura-common` 依赖树里的 Jackson | 3 条（2.x） | 0 条 |
+
+**验证**：全仓 74 模块 `package` BUILD SUCCESS；改动涉及的 20 个模块单测（`-Dtest='!*IT'`）全绿——
+`asura-log` 29、`asura-hutool` 47、`asura-guava` 70、`asura-kafka` 53、`asura-tree` 60、`asura-redisson` 87、
+`asura-common` 45、`asura-admin` 47、`asura-skywalking` 97、`asura-elasticsearch` 96 等；
+九项结构校验全部 exit=0。
+
+**仍留在根 pom 的 6 条，各有理由**：`starter-actuator`（监控端点全仓共享）、`starter-aspectj`（`@Aspect` 的
+自动代理，不给就等于 AOP 半残）、`starter-validation`（`@Valid` 的 `hibernate-validator` 实现）、
+`starter-test`（test scope，测试基座必需）、`devtools`（optional，不传递）、`lombok`（optional，不传递）。
+这四条 starter 属于"框架能力"而不是"某个库"，拆到模块级反而会让每个模块都要写一遍。
+
 ### 4.6.182 asura-elasticsearch：Jackson 3 的异常，被一个 `instanceof` 判成了"不认识"
 
 这个模块第 4.6.100 轮修过 406 和空索引。这轮换了个角度：**不测行为，测依赖声明撑不撑得住行为**。

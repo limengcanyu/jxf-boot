@@ -12,6 +12,19 @@
     <artifactId>asura-redisson-interface</artifactId>
 
     <dependencies>
+
+        <!-- DTO 的 JSON 往返测试用，只在测试期需要 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>com.fasterxml.jackson.datatype</groupId>
+            <artifactId>jackson-datatype-jsr310</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!--
             仅 test scope：验证"契约里的 DTO 真的能被服务端使用的那个 codec 处理"。
             用 starter 而不是裸 redisson，是为了跟 asura-redisson 里实际运行的版本保持一致

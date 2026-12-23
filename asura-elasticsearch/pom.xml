@@ -12,6 +12,12 @@
     <artifactId>asura-elasticsearch</artifactId>
 
     <dependencies>
+
+        <!-- @JsonCreator 来自注解 jar，Jackson 2/3 共用这一份 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-annotations</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.asura.webmvc.deps</groupId>
             <artifactId>asura-webmvc-deps</artifactId>

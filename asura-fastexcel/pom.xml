@@ -12,6 +12,12 @@
     <artifactId>asura-fastexcel</artifactId>
 
     <dependencies>
+
+        <!-- 只用到注解；注解 jar 是 Jackson 2/3 共用的那一份 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-annotations</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.asura.webmvc.deps</groupId>
             <artifactId>asura-webmvc-deps</artifactId>

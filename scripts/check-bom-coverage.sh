@@ -7,6 +7,7 @@
 #   3) 模块 pom 引用内部坐标时不许硬编码 <version>（切版本靠 ${project.version}，漏改一处就取到旧包）
 #   4) 每个 asura-* 模块都在根 pom 的 <modules> 里（漏登记 = 不进构建，也不进 BOM）
 #   5) Elasticsearch 客户端坐标不在根 pom 里管（它们的版本必须与 Boot BOM 联动）
+#   6) 根 pom 的 <dependencies>（公共依赖）只放框架基座，不放具体工具库
 #
 # 用法：
 #   ./scripts/check-bom-coverage.sh
@@ -78,6 +79,30 @@ for gid, aid, pkg, path in modules.values():
         problems.append(f'{path}: {gid}:{aid} 不在根 pom 的 dependencyManagement 里（对外 BOM 里就没有版本）')
     elif got != pkg:
         problems.append(f'{path}: {gid}:{aid} 管理条目 type={got}，但 packaging={pkg}')
+
+# 6) 根 pom 的 <dependencies> 只许放框架基座
+#    父 pom 的 <dependencies> 会被**每个**模块继承，等于把库硬塞给全部消费者：
+#    曾经这里有 fastjson2 / feilong / xxl-tool（全仓零使用）、guava / hutool-all / commons-lang3 /
+#    jackson-databind（只有一两个模块用）。消费者引入任何一个小模块，classpath 里就多出两套 JSON 库、
+#    四个工具库。工具库一律由用它的模块自己声明；根 pom 只留 Boot 的 starter 和 lombok。
+# 注意：<dependencyManagement> 内部也有一个 <dependencies>，必须先切掉，否则会把 173 条管理项当成公共依赖
+root_no_mgmt = re.sub(r'<dependencyManagement>.*?</dependencyManagement>', '', root, flags=re.S)
+root_pub_start = root_no_mgmt.find('<dependencies>')
+root_pub_end = root_no_mgmt.find('</dependencies>')
+root_public_deps = []
+if root_pub_start >= 0 and root_pub_end > root_pub_start:
+    for block in re.findall(r'<dependency>.*?</dependency>', root_no_mgmt[root_pub_start:root_pub_end], flags=re.S):
+        g = re.search(r'<groupId>(.*?)</groupId>', block)
+        a = re.search(r'<artifactId>(.*?)</artifactId>', block)
+        if g and a:
+            root_public_deps.append((g.group(1).strip(), a.group(1).strip()))
+
+BASE_ALLOWED = ('org.springframework.boot', 'org.projectlombok')
+for (group, artifact) in root_public_deps:
+    if group not in BASE_ALLOWED:
+        problems.append(
+            f'根 pom 的 <dependencies> 放了 {group}:{artifact}：父 pom 的依赖会被全部模块继承，'
+            f'请挪到真正使用它的模块')
 
 # 5) Elasticsearch 客户端族不许在根 pom 里覆盖版本
 #    elasticsearch-java（高层 API）与 elasticsearch-rest5-client（传输层）必须同版本，

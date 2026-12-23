@@ -132,6 +132,18 @@
              根 pom 不 import asura-bom：那样会让"空本地仓库 clone 下来第一条命令就失败"，
              而 asura-bom 现在反过来继承本 pom，版本号自动跟随，不再需要 -DprocessAllModules。 -->
         <dependencies>
+            <!-- Jackson 2 全族版本：databind / annotations / core / datatype / module 由这个 BOM 一起定。
+                 本仓库的 HTTP 层是 Boot 4 的 Jackson 3（tools.jackson），但 Redisson codec、Netty 编解码、
+                 asura-jackson 演示模块和若干 @JsonCreator 注解仍走 Jackson 2，两者必须并存——
+                 分族手写版本号迟早写歪，交给官方 BOM。 -->
+            <dependency>
+                <groupId>com.fasterxml.jackson</groupId>
+                <artifactId>jackson-bom</artifactId>
+                <version>2.21.8</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
             <!-- ==================== spring cloud ==================== -->
 
             <!-- https://mvnrepository.com/artifact/org.springframework.cloud/spring-cloud-dependencies -->
@@ -688,12 +700,6 @@
                 <groupId>com.auth0</groupId>
                 <artifactId>jwks-rsa</artifactId>
                 <version>0.24.2</version>
-            </dependency>
-
-            <dependency>
-                <groupId>com.fasterxml.jackson.core</groupId>
-                <artifactId>jackson-databind</artifactId>
-                <version>2.21.8</version>
             </dependency>
 
             <dependency>
@@ -1391,45 +1397,13 @@
             <optional>true</optional>
         </dependency>
 
-        <dependency>
-            <groupId>com.alibaba.fastjson2</groupId>
-            <artifactId>fastjson2</artifactId>
-        </dependency>
 
         <!-- Spring Boot 4 默认使用 Jackson 3，项目内仍有大量 Jackson 2 API 用法，显式保留 -->
-        <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
-            <artifactId>jackson-databind</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>com.fasterxml.jackson.datatype</groupId>
-            <artifactId>jackson-datatype-jsr310</artifactId>
-        </dependency>
 
-        <dependency>
-            <groupId>com.google.guava</groupId>
-            <artifactId>guava</artifactId>
-        </dependency>
 
-        <dependency>
-            <groupId>cn.hutool</groupId>
-            <artifactId>hutool-all</artifactId>
-        </dependency>
 
-        <dependency>
-            <groupId>com.github.ifeilong</groupId>
-            <artifactId>feilong</artifactId>
-        </dependency>
 
-        <dependency>
-            <groupId>org.apache.commons</groupId>
-            <artifactId>commons-lang3</artifactId>
-        </dependency>
 
-        <dependency>
-            <groupId>com.xuxueli</groupId>
-            <artifactId>xxl-tool</artifactId>
-        </dependency>
     </dependencies>
 
     <build>

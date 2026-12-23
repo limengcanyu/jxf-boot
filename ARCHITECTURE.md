@@ -191,6 +191,12 @@ Elasticsearch 客户端就是活例——`elasticsearch-java`（高层 API）和
 编译和启动都不报，第一次真正发请求才 `NoSuchMethodError`（4.6.181）。所以这两个坐标**一律交给 Boot BOM**，
 `check-bom-coverage.sh` 的第 5 项会拦下任何试图在根 pom 里管理它们的人。
 
+**根 pom 的 `<dependencies>` 只放框架基座。** 父 pom 的 `<dependencies>` 会被每个子模块继承成真实依赖，
+等于把库硬塞给全部 74 个模块和它们的消费者——历史上这里挂着 `fastjson2`、`feilong`、`xxl-tool`（全仓零使用）
+和 `guava`、`hutool-all`、`commons-lang3`、Jackson 2（各只有一两个模块用），引入任一模块就是"两套 JSON 库 +
+四个工具库"（4.6.183）。现在只留 `spring-boot-starter-actuator/aspectj/validation/test`、`devtools`、`lombok`；
+工具库一律由使用它的模块自己声明，`check-bom-coverage.sh` 的第 6 项拦回归。
+
 方向必须是"父自身完整、子继承父"。反过来（根 pom `import` `asura-bom`）有两个死结：
 子必须先存在于本地或远程仓库，否则 Maven 读根 pom 就报 `Non-resolvable import POM`——
 clone 下来第一条命令都是死的；而如果 bom 同时又继承根 pom，解析直接成环。
@@ -244,7 +250,8 @@ clone 下来第一条命令都是死的；而如果 bom 同时又继承根 pom�
 
 脚本分工：`check-module-structure.sh` 查"这个类有没有放进它该在的包"；
 `check-skeleton-packages.sh` 查"这个包该不该存在"；`check-bom-coverage.sh` 查"这个模块的坐标有没有
-被根 pom 管住"（顺带禁止模块 pom 里写死内部版本、禁止覆盖 Elasticsearch 客户端那两个坐标）；`check-empty-tests.sh` 查"这条测试有没有断言"。
+被根 pom 管住"（顺带禁止模块 pom 里写死内部版本、禁止覆盖 Elasticsearch 客户端那两个坐标、
+禁止把工具库塞进根 pom 的公共依赖）；`check-empty-tests.sh` 查"这条测试有没有断言"。
 1.1.0 周期已把三项清零：黑名单 71 个模块 0 命中，空壳测试 320 个测试文件 0 命中。
 
 **四个检查已接进 `verify`**：根 `pom.xml` 里 `structure-check-mac` / `structure-check-unix`

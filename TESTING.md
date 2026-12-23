@@ -195,6 +195,11 @@
   `FAIL_ON_UNKNOWN_PROPERTIES=true` 的默认值。Boot 4 换成 Jackson 3 后默认值翻成 `false`，
   防线当场变成"静默接受"，而三条测试一条都没红（因为它们的断言还是成立的）。
   改成显式配置 + 400 点名之后，测试才真的在验证"客户端知道自己错了"。
+- **判断"这个依赖到底谁在用"，别靠 grep，靠 `dependency:analyze`**。全仓一条命令：
+  `mvn -o dependency:analyze -DignoreNonCompile=true`，输出分"Used undeclared（用了却没声明，靠传递活着）"
+  和"Unused declared（声明了没人用）"两栏。前者在 BOM 一动就会消失，后者是纯粹的负担。
+  `-DignoreNonCompile=true` 只看 compile/runtime/provided，更适合判断生产代码的真实依赖；
+  报"某个坐标 70 个模块 unused"这种大面积命中时，先怀疑**根 pom 的 `<dependencies>`**——那是继承，不是声明（4.6.183）。
 - **`instanceof` 一个 Jackson 异常类，等于把这段代码钉死在 Jackson 2**。Boot 4 的 HTTP 层跑 Jackson 3，
   `HttpMessageNotReadableException` 的 cause 是 `tools.jackson.databind.exc.MismatchedInputException`，
   和 Jackson 2 的 `com.fasterxml.jackson.databind.JsonMappingException` 同名同义、**类型不兼容**。

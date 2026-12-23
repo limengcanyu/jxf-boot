@@ -13,6 +13,12 @@
     <artifactId>asura-restful</artifactId>
 
     <dependencies>
+
+        <!-- @JsonFormat 来自注解 jar，Jackson 2/3 共用这一份 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-annotations</artifactId>
+        </dependency>
         <!-- 有序 ID 工具（UUID v7 / ULID），来自 asura-common -->
         <dependency>
             <groupId>io.github.jiangxingfeng</groupId>

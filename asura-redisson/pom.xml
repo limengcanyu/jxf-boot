@@ -12,6 +12,17 @@
 	<artifactId>asura-redisson</artifactId>
 
 	<dependencies>
+
+		<!-- Jackson 2：Redisson 的 JsonJacksonCodec 用它，从根 pom 的公共依赖里挪出来的 -->
+		<dependency>
+			<groupId>com.fasterxml.jackson.core</groupId>
+			<artifactId>jackson-databind</artifactId>
+		</dependency>
+
+		<dependency>
+			<groupId>com.fasterxml.jackson.datatype</groupId>
+			<artifactId>jackson-datatype-jsr310</artifactId>
+		</dependency>
 		<dependency>
 			<groupId>io.github.jiangxingfeng</groupId>
 			<artifactId>asura-redisson-interface</artifactId>

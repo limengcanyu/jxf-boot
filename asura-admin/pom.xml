@@ -24,6 +24,13 @@
         先起监控端，再起被监控端，浏览器打开 http://localhost:8158（admin/asura）。
     -->
     <dependencies>
+
+        <!-- IT 里手工拼 JSON 用，只在测试期需要 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.asura.webmvc.deps</groupId>
             <artifactId>asura-webmvc-deps</artifactId>
