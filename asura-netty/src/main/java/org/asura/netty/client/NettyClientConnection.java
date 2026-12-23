@@ -3,6 +3,7 @@ package org.asura.netty.client;
 import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.Channel;
 import lombok.extern.slf4j.Slf4j;
+import org.asura.netty.exception.NettyTransportException;
 import org.asura.netty.properties.NettyProperties;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.core.annotation.Order;
@@ -95,8 +96,20 @@ public class NettyClientConnection implements CommandLineRunner {
         // 不清洗就会被对端切成好几帧、每帧都解析失败——所以在这里统一压成单行。
         // JSON 字符串内部不能出现裸换行（必须是 \n 转义），所以替换不影响语义。
         String payload = json.replace('\r', ' ').replace('\n', ' ');
-        // 写失败（缓冲区满、连接已断）在这里就能看到，不用等超时
-        target.writeAndFlush(payload).sync();
+        // 写失败（缓冲区满、连接已断）在这里就能看到，不用等超时。
+        // sync() 失败时抛的是 cause 本身（unchecked），统一包成 NettyTransportException，
+        // 上层才能稳定判"没发出去 → 502"，而不是落进兜底 500。
+        try {
+            target.writeAndFlush(payload).sync();
+        } catch (InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            // 注意这里必须是 Exception 而不是 RuntimeException：Netty 的 Promise.sync() 失败时走
+            // PlatformDependent.throwException(cause)（泛型 sneaky throw），抛出来的可能是
+            // 静态类型上根本不存在的受检异常 —— 连接被拒就是 java.net.ConnectException（IOException）。
+            // 只接 RuntimeException 会漏掉最常见的那一种，最后落到兜底 500。
+            throw new NettyTransportException("消息写出失败", e);
+        }
         return reply.get(REPLY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
     }
 
@@ -114,9 +127,18 @@ public class NettyClientConnection implements CommandLineRunner {
     }
 
     private Channel connect() throws InterruptedException {
-        return bootstrap.connect(properties.client().host(), properties.client().port())
-                .sync()
-                .channel();
+        String host = properties.client().host();
+        int port = properties.client().port();
+        try {
+            return bootstrap.connect(host, port).sync().channel();
+        } catch (InterruptedException e) {
+            throw e;
+        } catch (Exception e) {
+            // Netty 用 PlatformDependent.throwException 做 sneaky throw：连接被拒抛的是
+            // java.net.ConnectException，静态类型上属于受检异常，编译器不要求处理、运行期却会冒出来。
+            // 所以这里必须接 Exception —— 只接 RuntimeException 时"端口没人监听"会漏到兜底 500。
+            throw new NettyTransportException("连接 " + host + ":" + port + " 失败", e);
+        }
     }
 
     private void closeQuietly() {

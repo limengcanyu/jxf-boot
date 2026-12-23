@@ -4,6 +4,7 @@ import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFuture;
 import io.netty.util.Attribute;
+import org.asura.netty.exception.NettyTransportException;
 import org.asura.netty.properties.NettyProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -190,4 +191,65 @@ class NettyClientConnectionTest {
         });
     }
 
+
+    @Test
+    @DisplayName("连接被拒：Netty 用 sneaky throw 抛受检 IOException，必须包成 NettyTransportException")
+    void connectRefusedBecomesTransportException() {
+        // Netty 的 Promise.sync() 失败时走 PlatformDependent.throwException(cause)，
+        // 抛出来的是 java.net.ConnectException —— 静态类型上是受检异常。
+        // 只 catch RuntimeException 的话它会一路冒到兜底 500，接口看起来像"服务崩了"。
+        when(bootstrap.connect(HOST, PORT)).thenAnswer(invocation -> {
+            throw new java.net.ConnectException("Connection refused");
+        });
+
+        assertThatThrownBy(() -> connection.sendTemporary("{}"))
+                .isInstanceOf(NettyTransportException.class)
+                .hasMessageContaining("连接 " + HOST + ":" + PORT)
+                .hasRootCauseInstanceOf(java.net.ConnectException.class);
+    }
+
+    @Test
+    @DisplayName("写出失败：也包成 NettyTransportException，别落进兜底 500")
+    @SuppressWarnings("unchecked")
+    void writeFailureBecomesTransportException() throws Exception {
+        Channel channel = mock(Channel.class);
+        Attribute<CompletableFuture<String>> pending = mock(Attribute.class);
+        when(channel.attr(NettyClientHandler.PENDING_REPLY)).thenReturn(pending);
+        wired(channel);
+        // 覆盖 wired 里那个"写成功"的默认桩：写出这一步就失败
+        ChannelFuture write = mock(ChannelFuture.class);
+        when(write.sync()).thenThrow(new IllegalStateException("缓冲区已关闭"));
+        when(channel.writeAndFlush(any())).thenReturn(write);
+        when(bootstrap.connect(HOST, PORT)).thenReturn(connected(channel));
+
+        assertThatThrownBy(() -> connection.sendTemporary("{}"))
+                .isInstanceOf(NettyTransportException.class)
+                .hasMessageContaining("消息写出失败");
+    }
+
+    @Test
+    @DisplayName("等连接时被打断：InterruptedException 原样上抛，不能被包成传输异常")
+    void interruptedWhileConnectingPropagates() throws Exception {
+        ChannelFuture pending = mock(ChannelFuture.class);
+        when(pending.sync()).thenThrow(new InterruptedException("interrupted"));
+        when(bootstrap.connect(HOST, PORT)).thenReturn(pending);
+
+        assertThatThrownBy(() -> connection.sendTemporary("{}")).isInstanceOf(InterruptedException.class);
+    }
+
+    @Test
+    @DisplayName("等写出时被打断：同样原样上抛")
+    @SuppressWarnings("unchecked")
+    void interruptedWhileWritingPropagates() throws Exception {
+        Channel channel = mock(Channel.class);
+        Attribute<CompletableFuture<String>> pending = mock(Attribute.class);
+        when(channel.attr(NettyClientHandler.PENDING_REPLY)).thenReturn(pending);
+        wired(channel);
+        ChannelFuture write = mock(ChannelFuture.class);
+        when(write.sync()).thenThrow(new InterruptedException("interrupted"));
+        when(channel.writeAndFlush(any())).thenReturn(write);
+        when(bootstrap.connect(HOST, PORT)).thenReturn(connected(channel));
+
+        assertThatThrownBy(() -> connection.sendTemporary("{}")).isInstanceOf(InterruptedException.class);
+    }
 }

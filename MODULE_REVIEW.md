@@ -6486,6 +6486,50 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.218 asura-netty：连不上时是 500 而不是 502，失败文案一个字都到不了调用方
+
+**缺陷一（状态码错 + 文案丢）。** `NettyClientConnection.connect()` 直接
+`bootstrap.connect(...).sync().channel()`。Netty 的 `Promise.sync()` 失败时走
+`PlatformDependent.throwException(cause)`（泛型 sneaky throw），连接被拒抛出来的是
+`java.net.ConnectException`（IOException）——**静态类型上这条路径只声明 `InterruptedException`**。
+控制器的分支是 `catch (ExecutionException)`，接不住它，异常一路冒到兜底：
+
+```
+GET /netty/send?name=张三（客户端端口指向没人监听的 19099）
+→ 500 INTERNAL_SERVER_ERROR
+{"error":"internal-error","message":"服务器内部错误"}
+```
+
+调用方看到的是"服务崩了"，其实是**下游连不上**；控制器里那句"发送失败：Connection refused"从未产生。
+
+**缺陷二（两套形状）。** 模块没有任何 `@RestControllerAdvice`：成功回 `SendResult`，
+失败回 Spring 默认体。`ResponseStatusException` 的 reason 被 `server.error.include-message=never`
+丢掉，404/405 又是另一套：
+
+```
+GET /netty/not-exists  → {"timestamp":"...","status":404,"error":"Not Found","path":"/netty/not-exists"}
+POST /netty/send       → {"timestamp":"...","status":405,"error":"Method Not Allowed",...}
+```
+
+控制器里写的"服务端 3 秒内没有回包，检查 netty 日志里这条消息是否被路由到"同样一个字都到不了调用方。
+
+**修法。** ①连接与写出两处 `sync()` 改 `catch (Exception)` 后包成 `NettyTransportException`，
+控制器新增该分支 → 502（`InterruptedException` 仍原样上抛，中断标记不丢）；
+②新增 `dto/ApiErrorResponse(error, message)` 与 `exception/GlobalExceptionHandler`
+（`@Order(HIGHEST_PRECEDENCE)`）：`ResponseStatusException` 保留原状态码与 reason，
+404/405/415/400 与 406（预序列化字节数组）统一成同一套信封，兜底 500 只回一句人话、不泄堆栈。
+
+**测试。** 单测 61 → 74、IT 7 → 11。新增：
+`NettyClientConnectionTest` 三条（连接被拒 → 传输异常、写出失败 → 传输异常、两种"等待中被中断"原样上抛）、
+`GlobalExceptionHandlerTest` 七条、`NettyErrorEnvelopeIT` 三条（502/404/405 在真端口上验信封）、
+`NettyTimeoutEnvelopeIT` 一条（服务端丢弃消息 → 504 且带"3 秒内没有回包"）。
+行 234/240（97.5%）、分支 59/65（90.8%）、方法 72/73；13 项体检 + 文档数字 16/16 PASS。
+
+**踩坑。** ①`catch (RuntimeException)` 接不住 Netty 的 sneaky throw，`sync()` 一律 `catch (Exception)`；
+②`ResponseStatusException` 的 reason 默认不进响应体；③已编码的 `%20` 拼进 RestTemplate URL 会二次编码成
+`%2520`（首版 504 用例因此假绿，服务端收到的是字面量 `%20`）；④mock 的 `Channel.close()` 返回 null，
+`finally` 里的 `close().awaitUninterruptibly(...)` 会先抛 NPE 盖掉真正要断言的异常。
+
 ### 4.6.217 asura-knife4j：文档里的服务器地址写死 localhost:端口，响应类型是 `*/*`
 
 这个模块的价值就是"文档 = 真实契约"，所以两处文档失真都算功能缺陷。

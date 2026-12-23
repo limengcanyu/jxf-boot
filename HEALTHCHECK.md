@@ -1,6 +1,6 @@
 # 模块体检总表
 
-生成时间：2026-12-23 18:13　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-23 18:33　|　生成命令：`./scripts/healthcheck-report.sh`
 
 本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，全仓一次跑完约 50 秒（纯文本扫描，不起容器）。
 
@@ -64,7 +64,7 @@ PASS 13 / FAIL 0
 | 28 | `asura-guava` | P4 其余模块 | 应用 | 8188 | 29 | — | 2 | 嵌入式 | — |
 | 29 | `asura-hazelcast` | P4 其余模块 | 应用 | 8182 | 25 | 6 | 2 | 嵌入式 | — |
 | 30 | `asura-hutool` | P4 其余模块 | 应用 | 8183 | 47 | — | 0 | — | — |
-| 31 | `asura-http-client` | P3 注册配置与 Web 出口 | 应用 | 9527 | 64 | 11 | 2 | 嵌入式 | — |
+| 31 | `asura-http-client` | P3 注册配置与 Web 出口 | 应用 | 9527 | 64 | — | 2 | 嵌入式 | — |
 | 32 | `asura-i18n` | P4 其余模块 | 应用 | 8164 | 85 | 13 | 1 | 嵌入式 | 数字待复核 |
 | 33 | `asura-jackson` | P4 其余模块 | 应用 | 8184 | 60 | 2 | 1 | 嵌入式 | — |
 | 34 | `asura-jwt` | P1 安全与数据一致性 | 应用 | 8189 | 77 | — | 1 | 嵌入式 | — |
@@ -83,7 +83,7 @@ PASS 13 / FAIL 0
 | 47 | `asura-mybatis-plus-druid-multi-datasource` | P1 安全与数据一致性 | 应用 | 8109 | 124 | 36 | 7 | 需 Docker | — |
 | 48 | `asura-mybatis-plus-sharding-jdbc` | P1 安全与数据一致性 | 应用 | 8110 | 130 | 34 | 6 | 需 Docker | — |
 | 49 | `asura-neo4j` | P4 其余模块 | 应用 | 8193 | 30 | 9 | 1 | 需 Docker | — |
-| 50 | `asura-netty` | P3 注册配置与 Web 出口 | 应用 | 8023 | 62 | 7 | 2 | 嵌入式 | — |
+| 50 | `asura-netty` | P3 注册配置与 Web 出口 | 应用 | 8023 | 74 | 11 | 4 | 嵌入式 | — |
 | 51 | `asura-postgresql` | P1 安全与数据一致性 | 应用 | 8094 | 115 | 31 | 5 | 需 Docker | — |
 | 52 | `asura-pulsar` | P2 消息中间件 | 应用 | 8120 | 90 | 18 | 5 | 需 Docker | — |
 | 53 | `asura-rabbitmq` | P2 消息中间件 | 应用 | 5672 | 82 | — | 4 | 需 Docker | — |

@@ -93,6 +93,17 @@ pipeline.addLast(NameRouteHandler.fallback());   // 其它 → 兜底
 
 **回包怎么拿到**：`NettyClientHandler` 在 channel 上挂一个 `AttributeKey<CompletableFuture<String>>`，发送方 `reply.get(3, SECONDS)`。连接断开时 `channelInactive` 里 `completeExceptionally`，不会让 HTTP 线程一直挂着。
 
+**失败响应的形状**：成功回 `SendResult`，失败一律回 `{error, message}`（`GlobalExceptionHandler`）。
+原来这个模块没有任何 advice：控制器里精心写的说明（"服务端 3 秒内没有回包，检查 netty 日志…"）
+作为 `ResponseStatusException` 的 reason 被直接丢掉（`server.error.include-message` 默认 `never`），
+调用方只拿到一个光秃秃的 504；404/405 更是另一套 `{timestamp,status,error,path}`。
+
+**Netty 的 `sync()` 抛的是"编译器看不见的受检异常"**：`Promise.sync()` 失败时走
+`PlatformDependent.throwException(cause)`，连接被拒抛出来的是 `java.net.ConnectException`（IOException），
+而这条路径的静态类型只声明 `InterruptedException`。所以 `catch (RuntimeException)` 接不住它——
+"端口没人监听"会一路冒到兜底 500，接口看起来像"服务崩了"。必须 `catch (Exception)` 再包成
+`NettyTransportException`，控制器才能稳定判 502。
+
 **三个 EventLoopGroup 怎么区分**：服务端 `bossGroup` / `workerGroup`、客户端 `clientGroup` 类型完全相同，原来靠字段名兜底匹配。现在改成方法参数 + `@Qualifier`，关系写在签名上；线程也起了名字（`netty-boss` / `netty-worker` / `netty-client`），日志里能分辨。
 
 ## 6. 配置项
@@ -109,21 +120,23 @@ pipeline.addLast(NameRouteHandler.fallback());   // 其它 → 兜底
 ## 7. 测试
 
 ```bash
-# 纯单元 61 条，不开端口、不起容器
+# 74 条单元，不开端口、不起容器
 mvn -B -pl asura-netty -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
-# 集成 7 条：真起服务端（19023 走应用内客户端、19025 用裸 Socket 造粘包/拆包）+ 真连自己
+# 11 条集成：真起服务端（19023 走应用内客户端、19025 用裸 Socket 造粘包/拆包）
+#            + 19123/19099 造"连不上"、19124 造"服务端丢弃消息"两条失败路径
 mvn -B -pl asura-netty -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **191/193 = 98.97%**、分支 **44/44 = 100%**、方法 59/60、类 17/17。
+行覆盖 **234/240 = 97.5%**、分支 **59/65 = 90.8%**、方法 72/73。
 未覆盖的 2 行是 `AsuraNettyApplication.main`——长驻进程入口，测试里去调用它会留下一个不退出的 JVM，
-所以不测，不是漏测。
+所以不测，不是漏测；其余是异常处理里几条"再兜一层"的分支（如 `getCause()` 为 null、
+`getSupportedHttpMethods()` 为 null），逻辑上走不到，留着是防御。
 
 | 测试类 | 条数 | 钉住的是什么 |
 | :--- | :--- | :--- |
 | `NettyClientHandlerTest` | 6 | 回包交给等待者；没有等待者时静默；连接断开让 pending 失败并带"未收到回包"；`fireExceptionCaught` 时 pending 拿到**原始** cause |
-| `NettyClientConnectionTest` | 8 | 临时连接用完必关（失败也关）；长连接复用同一条；**复用前发现连接已断就直接换新的**；发送失败重连一次；连不上也重试一次；启动连不上只 warn |
-| `NettyClientControllerTest` | 5 | 回包原样返回；超时 → 504、打断 → 503 且保留中断标记、断连 → 502 带根因 |
+| `NettyClientConnectionTest` | 12 | 临时连接用完必关（失败也关）；长连接复用同一条；**复用前发现连接已断就直接换新的**；发送失败重连一次；连不上也重试一次；启动连不上只 warn；**连接被拒（Netty sneaky throw 的受检 `ConnectException`）包成 `NettyTransportException`**；写出失败同样包装；两种"等待中被中断"都原样上抛 |
+| `NettyClientControllerTest` | 6 | 回包原样返回；超时 → 504、打断 → 503 且保留中断标记、断连 → 502 带根因；**`NettyTransportException` → 502 而不是 500** |
 | `NettyClientInitializerTest` | 3 | 客户端 pipeline 顺序 `LineBasedFrameDecoder → StringDecoder → StringEncoder → LineEncoder → NettyClientHandler`；回包真能到 handler；**回包粘在一起时按行切开，不拼成脏字符串** |
 | `NettyClientConfigTest` | 1 | `Bootstrap` 用的是同一个 `clientGroup`，channel 是 `NioSocketChannel` |
 | `NettyServerInitializerTest` | 5 | 服务端 pipeline 顺序（切帧 → 编解码 → JSON → 两条具名路由 → 兜底）；按这条链能真回包，张三/赵四各走自己那条；**一次读到两条各回一条**；**一条拆两段能拼回** |
@@ -137,6 +150,9 @@ mvn -B -pl asura-netty -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false 
 | `SendResultTest` | 2 | 出参字段就是 JSON key，同值相等 |
 | `AsuraNettyApplicationTest` | 1 | 整上下文能起：Spring + 服务端监听 + 客户端连上（端口全取空闲端口） |
 | `NettyRoundTripIT` | 4 | 临时连接三个名字都拿到带地址的回包；长连接连发三次；回包来自服务端；不传 name 走默认值 |
+| `GlobalExceptionHandlerTest` | 7 | 502/503/504 的 reason 原样进 message、无 reason 时给可读兜底、404/405/415/400 同一套信封、406 回字节数组、兜底 500 不泄堆栈 |
+| `NettyErrorEnvelopeIT` | 3 | 真端口上验信封：客户端端口指向没人监听的 19099 → **502 且带"发送失败：…"**、404、405 都不再是 Spring 默认体 |
+| `NettyTimeoutEnvelopeIT` | 1 | 服务端丢弃消息（name 是一个空格）→ **504 且带"3 秒内没有回包…"** |
 | `NettyFramingIT` | 3 | 裸 `Socket` 造真实 TCP 行为：单条正常回；**一次写两条回两条**；**一条分两段写仍能回**（端口 19025） |
 
 `EmbeddedChannel` 是这组测试的关键：不用开端口、不用等网络，路由责任链的每条分支都能单独钉死。
@@ -156,7 +172,7 @@ mvn -B -pl asura-netty -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false 
    `SocketChannel`，转换失败后 pipeline 里只剩 tail，断言只会得到"空列表"（看起来像 initializer 没写 handler）。
    正确做法：`new EmbeddedChannel()` 后 `mock(SocketChannel.class)` 并让 `pipeline()` 返回它，
    再直接 `new XxxInitializer().initChannel(socket)`（protected，同包可见）。
-10. **Netty 4.2 的 `EmbeddedChannel.checkException()` 返回 `void`**（4.1 是 `<T extends Throwable> T`）。
+14. **Netty 4.2 的 `EmbeddedChannel.checkException()` 返回 `void`**（4.1 是 `<T extends Throwable> T`）。
    `assertThat(channel.checkException()).isNull()` 直接编译报"此处不允许使用'空'类型"，
    改成 `assertThatCode(channel::checkException).doesNotThrowAnyException()`。
 11. **`readInbound()` / `readOutbound()` 是 `<T> T`**：直接喂给 `assertThat(...)` 会撞
@@ -171,3 +187,15 @@ mvn -B -pl asura-netty -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false 
     两端 pipeline 都要 `LineBasedFrameDecoder` + `LineEncoder`，并且发送前把报文里的换行压掉。
 15. **`SpringApplicationBuilder.properties(...)` 的优先级低于 `application.yml`**：本模块 yml 里也有
    `netty.server.port`，测试里传 properties 会静默回落到 8023、撞上本机在跑的实例。要用 `.run("--netty.server.port=...")`。
+
+16. **`Promise.sync()` 失败抛的是 sneaky throw 的受检异常**：连接被拒抛的是 `java.net.ConnectException`
+    （IOException），而这条路径的静态类型只声明 `InterruptedException`，`catch (RuntimeException)` 接不住——
+    最常见的"端口没人监听"会一路冒到兜底 500。凡是接 Netty future 的 `sync()` 都要 `catch (Exception)`。
+17. **控制器抛 `ResponseStatusException` 时 reason 默认不进响应体**：`server.error.include-message` 默认
+    `never`，Boot 的错误页只有 `{timestamp,status,error,path}`。要么开 `include-message`（把所有异常文案
+    都暴露给调用方），要么自己写 advice 把 reason 取出来——本模块选后者。
+18. **已编码的 `%20` 再拼进 RestTemplate 的 URL 会被二次编码**：`"/netty/send?name=%20"` 到服务端是
+    字面量 `%20`（4 个字符），看起来"参数传对了"，实际走的是兜底路由，用例假绿。用
+    `"/netty/send?name={name}"` + 参数。
+19. **mock 的 `Channel.close()` 默认返回 null**：`sendTemporary` 的 `finally` 里 `close().awaitUninterruptibly(...)`
+    会先抛 NPE，把你真正想断言的异常盖掉。造发送失败场景时 `close()` 必须一起桩上。

@@ -4,6 +4,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.asura.netty.client.NettyClientConnection;
 import org.asura.netty.dto.SendResult;
 import org.asura.netty.dto.UserMessage;
+import org.asura.netty.exception.NettyTransportException;
 import org.asura.netty.utils.JsonUtils;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -67,6 +68,10 @@ public class NettyClientController {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "发送被中断", e);
+        } catch (NettyTransportException e) {
+            // 连不上 / 写出失败：这类是"下游不可用"，502 而不是 500
+            String cause = e.getCause() == null ? e.getMessage() : e.getCause().getMessage();
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "发送失败：" + cause, e);
         } catch (ExecutionException e) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "发送失败：" + e.getCause().getMessage(), e);
         }
