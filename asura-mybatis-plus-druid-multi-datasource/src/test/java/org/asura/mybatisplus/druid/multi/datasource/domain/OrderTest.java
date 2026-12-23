@@ -42,6 +42,20 @@ class OrderTest {
     }
 
     @Test
+    void rejectsDuplicateProductNameAcrossItems() {
+        // 库里 t_order_item 有 uk_t_order_item_order_product，重复会抛 DuplicateKeyException，
+        // 而它会被翻译成"订单号已存在"——必须在这里拦成 400，而不是让客户端去改订单号
+        List<OrderItem> duplicated = List.of(
+                new OrderItem("机械键盘", 1, new BigDecimal("199.00")),
+                new OrderItem("机械键盘", 2, new BigDecimal("189.00")));
+
+        assertThatThrownBy(() -> Order.create("SO-1", 1L, 2L, duplicated))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("商品名不能重复")
+                .hasMessageContaining("机械键盘");
+    }
+
+    @Test
     void cancelMovesToCancelledAndKeepsItems() {
         Order order = new Order(7L, "SO-1", 1L, 2L, null, OrderStatus.CREATED, items(), null, 3);
 

@@ -6486,6 +6486,29 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.199 asura-mybatis-plus-druid-multi-datasource：同一订单里两个同名商品，报的是"订单号已存在"
+
+P1 第八个模块。124 条单测 + 36 条 IT，行 486/486、分支 112/112、方法 184/184 全 100%。
+这模块"切库与事务的先后"这块做得很扎实：切面 {@code HIGHEST_PRECEDENCE + 10}（在事务拦截器与
+`ExposeInvocationInterceptor` 之间）、`@UseDataSource` 只标在事务边界外层、跨库下单拆成两个本地事务
++ 补偿（补偿失败挂 suppressed 不覆盖原始原因）、`decrementOrderCount` 用 `GREATEST(...,0)` 兜底、
+`reset-on-startup` 默认关、`NoResourceFound`/`HttpMediaTypeNotSupported`/`MethodArgumentTypeMismatch`
+都显式接住（否则会落进 `Exception` 兜底变 500）。本轮一处：
+
+**缺陷：`t_order_item` 有 `uk_t_order_item_order_product`，但领域层不查重**
+
+`POST /api/orders` 里两个订单行同名（"机械键盘" ×2，价格不同）是完全合法的 JSON、也过了
+`@Valid`，`Order` 构造器只校验了金额与行数。执行到 `orderItemMapper.insert` 第二行时撞唯一键，
+抛 `DuplicateKeyException`，而 `OrderService.create` 里那个 catch 的文案是
+**"订单号已存在：SO-xxx"**——订单号本身一点问题没有。客户端按提示改订单号，重试多少次都是同一个 409。
+
+修法：`Order` 构造器加商品名查重，抛 `IllegalArgumentException("同一订单里商品名不能重复：X")` → 400。
+放在领域层的原因：这是请求数据本身有误，不是并发冲突；也就顺带把 `create` 里那个 catch 的语义收回到
+"只剩订单号冲突"。
+
+**体检**：`bash scripts/healthcheck.sh asura-mybatis-plus-druid-multi-datasource --with-it` →
+PASS 16 / FAIL 0，单测 124 条、IT 36 条，跑完自动清 testcontainers 容器。
+
 ### 4.6.198 asura-mybatis-plus-druid-dynamic-datasource：`/api/users/abc` 回的是 Boot 默认错误页，不是本模块的信封
 
 P1 第七个模块。92 条单测 + 23 条 IT，行 370/370、分支 82/82、方法 128/128 全 100%。

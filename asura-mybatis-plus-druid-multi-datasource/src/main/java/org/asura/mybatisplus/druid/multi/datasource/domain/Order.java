@@ -3,7 +3,9 @@ package org.asura.mybatisplus.druid.multi.datasource.domain;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 订单聚合，住在订单库。订单头 {@code t_order} 与订单行 {@code t_order_item} 同库，
@@ -42,6 +44,15 @@ public record Order(Long id,
             throw new IllegalArgumentException("订单至少需要一个订单行");
         }
         items = List.copyOf(items);
+        // 同一订单里不能有两个同名商品：t_order_item 上有 uk_t_order_item_order_product，
+        // 撞进去抛的是 DuplicateKeyException，而 OrderService 把它翻译成"订单号已存在"——
+        // 客户端会拿着一个正确的订单号反复改、永远失败。这条属于请求数据有误，该在领域层回 400。
+        Set<String> names = new HashSet<>();
+        for (OrderItem item : items) {
+            if (!names.add(item.productName())) {
+                throw new IllegalArgumentException("同一订单里商品名不能重复：" + item.productName());
+            }
+        }
         BigDecimal expected = totalOf(items);
         if (amount == null) {
             amount = expected;
