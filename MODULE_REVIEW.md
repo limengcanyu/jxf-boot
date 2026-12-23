@@ -6486,6 +6486,36 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.212 asura-restful：锁住被改的那一行，锁不住用户名唯一性
+
+P3 第二个模块。116 条单测 + 20 条 IT，行 435/435、分支 132/132、方法 111/111、类 18/18，全 100%。
+
+这个模块已经过五轮（错误出口、并发语义、约定边界、错误信封 `Content-Type`……），README 第 7 节把每处都
+带证据写清了。本轮从"唯一性的临界区到底应该锁什么"这个角度再查一遍，抓到第五轮遗留的半个洞：
+
+**缺陷：`updateUser` 只锁了用户对象，跨用户的唯一性检查形同虚设**
+
+第 9 条把"校验 + 赋值"整段放进了 `synchronized (user)`，解决了同一用户的并发修改与半更新。但
+唯一性检查 `existsByUsername/Email` 扫的是**全库**，而锁只覆盖**被修改的那一行**：
+两个不同用户同时把用户名改成同一个值时，各自持有自己的 `user` 锁，互不阻塞，
+都能扫到"这个名字没人用"，然后各自写进去。create 路径早就锁 `userStorage` 了，update 路径没有。
+
+实测（旧代码）：先垫 300 个存量用户把查重扫描拖长，8 个用户并发改成同一个名字，一轮里
+`dup0 成功 2 次`——两个 200，两条记录同名。新用例
+`UserServiceImplTest#concurrentUpdateAcrossUsersKeepsUsernameUnique` 在旧代码上是红的。
+
+**修法**：临界区扩成"外层锁 `userStorage`（与 `createUser` 同一把）+ 内层锁 `user`"。
+外层保证"扫全库 + 写入全库"这个整体互斥，创建与更新之间也互斥；内层保留，因为读路径
+`snapshot(...)` 拿的是它，字段是逐个 `set` 的，不锁会读到半更新组合。顺带把 `find(id)` 挪进外层锁：
+已被删除的用户不会在并发更新里被"复活"成一个 200。
+
+**顺带清掉最后一处 IT 卫生存量**：`AsuraRestfulIT#patch()` 每次 `HttpClient.newHttpClient()`（PATCH
+要靠 JDK 客户端，`TestRestTemplate` 不支持）。提成 `private static final HttpClient HTTP`，
+`scripts/test-hygiene-baseline.txt` 删掉这一行。至此 baseline 只剩 `asura-sse`×2、`asura-test` 三条。
+
+**测试**：`UserServiceImplTest` 13 → 14 条（多轮 × 8 并发 × 300 存量用户，断言每轮只有一个成功）。
+覆盖率没掉（435/435、132/132、111/111）。
+
 ### 4.6.211 asura-consul：无功能缺陷，清掉最后一处测试卫生存量并补上注册地址断言
 
 P3 第一个模块。12 条单测 + 6 条 IT，行 6/6 = 100%（本模块没有分支代码），healthcheck 16/16 PASS。

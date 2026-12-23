@@ -277,6 +277,59 @@ class UserServiceImplTest {
         assertThat(accepted).extracting(UserResponse::username).contains(stored);
     }
 
+    @Test
+    @DisplayName("两个不同用户并发改成同一个用户名：只能有一个成功，另一个必须被唯一性挡住")
+    void concurrentUpdateAcrossUsersKeepsUsernameUnique() throws Exception {
+        // 锁 user 只能串行化"同一个用户"的修改。两个不同用户同时改成同一个用户名时，
+        // 各自持有自己的 user 锁，都能扫到"这个名字没人用"，然后各自写进去——唯一性形同虚设。
+        // 为了让"查重 → 写入"这段窗口真的重叠，先垫几百个用户把扫描拖长，再多轮放大命中概率。
+        for (int i = 0; i < 300; i++) {
+            create("seed" + i, "seed" + i + "@example.com");
+        }
+        int rounds = 10;
+        int racers = 8;
+        List<String> violations = new ArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(racers);
+        try {
+            for (int round = 0; round < rounds; round++) {
+                String target = "dup" + round;
+                List<String> ids = new ArrayList<>();
+                for (int i = 0; i < racers; i++) {
+                    ids.add(create("racer" + round + "-" + i, "racer" + round + "-" + i + "@example.com").id());
+                }
+                CountDownLatch start = new CountDownLatch(1);
+                CountDownLatch done = new CountDownLatch(racers);
+                AtomicInteger success = new AtomicInteger();
+                for (String id : ids) {
+                    pool.execute(() -> {
+                        try {
+                            start.await();
+                            service.updateUser(id, UserUpdateRequest.builder().username(target).build());
+                            success.incrementAndGet();
+                        } catch (BusinessException ignored) {
+                            // 预期：被别人抢先占用了
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        } finally {
+                            done.countDown();
+                        }
+                    });
+                }
+                start.countDown();
+                assertThat(done.await(20, TimeUnit.SECONDS)).isTrue();
+                if (success.get() != 1) {
+                    violations.add(target + " 成功 " + success.get() + " 次");
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(violations)
+                .as("同一个用户名被两个用户同时改成，说明更新路径的唯一性检查与写入不在同一个临界区")
+                .isEmpty();
+    }
+
     private List<String> usernames(String sortBy, String sortDir) {
         return service.listUsers(1, 10, sortBy, sortDir).data().stream().map(UserResponse::username).toList();
     }
