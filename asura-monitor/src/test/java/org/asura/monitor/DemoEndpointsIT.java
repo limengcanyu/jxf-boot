@@ -65,6 +65,29 @@ class DemoEndpointsIT {
 	}
 
 	@Test
+	@DisplayName("Prometheus 抓取文本里按 type 分桶，且带 _bucket 能算分位数")
+	void prometheusExposesTaggedHistogram() {
+		rest.getForEntity("/api/company/1", String.class);
+		rest.getForEntity("/api/user/1", String.class);
+
+		String scrape = rest.getForObject("/actuator/prometheus", String.class);
+
+		assertThat(scrape).contains("asura_monitor_query_total{type=\"company\"}");
+		assertThat(scrape).contains("asura_monitor_query_total{type=\"user\"}");
+		assertThat(scrape).contains("asura_monitor_query_duration_seconds_bucket{type=\"company\"");
+		assertThat(scrape).contains("asura_monitor_query_duration_seconds_bucket{type=\"user\"");
+	}
+
+	@Test
+	@DisplayName("/actuator/info 里的 activeProfiles 是运行时真值，不是写死的说明文字")
+	void infoReportsActiveProfiles() {
+		String body = rest.getForObject("/actuator/info", String.class);
+
+		assertThat(body).contains("\"activeProfiles\":");
+		assertThat(body).contains("\"dev\"");
+	}
+
+	@Test
 	@DisplayName("prod profile 里关掉的端点，dev 里是开的——这正是两套配置的意义")
 	void devExposesInternalEndpoints() {
 		assertThat(rest.getForEntity("/actuator/env", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);

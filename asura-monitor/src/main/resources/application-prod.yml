@@ -9,10 +9,9 @@ management:
     health:
       # 未认证只能看到 {"status":"UP"}，组件详情要授权后才给
       show-details: when-authorized
-    env:
-      show-values: never
-    configprops:
-      show-values: never
+  # 这里刻意不写 endpoint.env.show-values / configprops.show-values：
+  # 上面 exposure 里根本没有 env/configprops，写 show-values 只会让人误以为
+  # "生产是靠它脱敏的"，实际靠的是端点根本没暴露
   info:
     env:
       enabled: true

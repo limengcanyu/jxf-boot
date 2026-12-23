@@ -443,7 +443,7 @@
   实测一次只盖住一个。教训是**安全名单要拿真实请求跑一遍再定**，编造一个"标准 key"去测等于自证清白；
   同理 `X-Trace-Id` 会被写进每一条日志，不能"非空就沿用"，要按字符集和长度过滤。
   这类"列举型防护"的测试写法：把每个变体都放**同一个 Map** 里一次断言，比一条测试一个变体更容易发现漏网。
-- `asura-monitor`：已整改完成，`ProdExposureIT`(3) + `DemoEndpointsIT`(5)，全在 `verify`
+- `asura-monitor`：已整改完成（第三轮 4.6.174），`ProdExposureIT`(3) + `DemoEndpointsIT`(7)，全在 `verify`
   阶段（本模块没有能脱离 Spring 测的东西）。可作**配置差异**的参考样例：同一份代码用
   `@SpringBootTest(properties = "spring.profiles.active=prod")` 起第二个上下文，
   直接断言"prod 下 `/actuator/env` 是 404、dev 下是 200"——这类"某个 profile 千万别开"的约定，
@@ -1011,7 +1011,7 @@
   最值钱的一条是集成里的 `consoleCanChangeLogLevel`：`java.net.http.HttpClient` 先 GET 首页取
   `Set-Cookie` 里的 `XSRF-TOKEN`，再带 `Cookie` + `X-XSRF-TOKEN` POST loggers，断言 204 并回读 DEBUG——
   "能打开首页"和"按钮点得动"是两件事，只有这条链能把两者区分开。
-- `asura-monitor`：已整改完成（第二轮，1.3.0），15 条单元（行覆盖 33/33 = 100%，本模块无分支）+ 8 条集成（无容器，两个 profile 起两个上下文）。
+- `asura-monitor`：已整改完成（第三轮 4.6.174），17 条单元（行覆盖 43/43 = 100%，本模块无分支，方法 13/13，类 6/6）+ 10 条集成（无容器，两个 profile 起两个上下文）。
   可作**"指标与健康检查怎么测"**的参考样例：这个模块最容易写成"端点能打开就算过"，但真正会出错的是
   ①**tag 拼错**（`type=company` 写成 `type=Company` 后 Prometheus 查询全部落空，接口照常 200）——
   用 `SimpleMeterRegistry` 真注册再按 `tag("type","company")` 取计数器，mock `MeterRegistry` 验不出来；
@@ -1019,6 +1019,15 @@
   ③**info 塞成字符串**（`"asura-monitor, dev/prod"` 也能"有内容"，但监控系统读不到字段）——断言 `module` 是嵌套 `Map`；
   ④**DTO 里偷偷回来一个 `password`**——用 `getRecordComponents()` 钉死字段集合，比断言 JSON 里没有 `password` 更难绕过。
   另外 `main()` 也补了：`mockStatic(SpringApplication.class)` 验委托，避免为了 2 行代码去真起一个服务。
+  ⑤（第三轮新增）**"指标存在"和"指标能定位问题"是两回事**。上一轮只断言了 tag 拼对，没断言**该不该有 tag**——
+  counter 有 `type`、timer 却没有，`asura.monitor.query.duration` 把两个接口混成一个，P99 是叠加值。
+  补断言时发现真实口径该是"两个接口各一个 timer"，于是 `getMeters()` 从 3 变 4、测试跟着改。
+  ⑥（第三轮新增）**验直方图不能用 `SimpleMeterRegistry`**。它只记 count/total/max，不产 bucket，
+  `takeSnapshot().histogramCounts()` 恒空——要换成 `PrometheusMeterRegistry(PrometheusConfig.DEFAULT)`
+  看 `scrape()` 文本里有没有 `_bucket`。这类"注册表能力差异"只能靠真用它才暴露。
+  ⑦（第三轮新增）**写死的信息字段迟早骗人**。`/actuator/info` 里 `"profiles": "dev（全暴露）/ prod（只暴露需要的）"`
+  不管跑哪个 profile 都长这样，排障时毫无价值；注入 `Environment`（测试用 `MockEnvironment`）后
+  `activeProfiles` 才是运行时真值，断言也从"包含 dev 和 prod 两个字"变成 `List.of("prod")` 精确匹配。
 - `asura-ai-alibaba`：已整改完成（第四轮，1.3.0），167 条单元（行 677/677 = 100%，分支 346/346 = 100%，方法 162/162）+ 10 条集成（无容器，靠不可达 Redis 端口模拟外部依赖缺失）。
   第三轮基线本来就是满格（161 条、659/659、336/336），所以是纯语义审计，四处真缺陷：
   ① `ChatServiceImpl` 把请求里的 `model` / `temperature` / `maxTokens` 只回显进响应、从不下发给模型，

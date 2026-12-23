@@ -6486,6 +6486,51 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.174 asura-monitor：耗时指标混成一个 timer、只能看平均值、info 里的 profile 是写死的
+
+这个模块第二轮（1.3.0）已经把"`include: "*"` 进生产""示例接口返回明文密码""uptime 用 EPOCH 算出 Unix 时间戳"
+这些扫过一遍，15 条单元、行覆盖 33/33。这轮起真机（8156，dev + prod 两个 profile）从"指标拿去看板之后能得出什么结论"
+再看，三处都是**指标在、端点 200、但信息不够用甚至误导**。
+
+**问题一：两个接口的耗时混在一个 timer 里**
+
+```
+asura_monitor_query_total{type="company"} 2.0
+asura_monitor_query_total{type="user"}    1.0
+asura_monitor_query_duration_seconds_count 3        ← 没有 type
+```
+
+计数器有 `type`，耗时却没有——`company` 与 `user` 的耗时加在一起，`_count=3` 说不清哪次属于哪个接口，
+P99 是两条链路的叠加值。慢的到底是公司查询还是用户查询，看板答不出来。改成两个 timer，
+各带 `type` tag。
+
+**问题二：只有 `_count`/`_sum`/`_max`，算不出分位数**
+
+Micrometer 的 `Timer` 默认不发布直方图，Prometheus 里能算的只有平均耗时与最大值。平均值会把长尾抹平，
+而"偶发 800ms"恰恰是排查时最该看到的东西。加 `publishPercentileHistogram()`，多出 `_bucket{le=...}`，
+`histogram_quantile(0.95, ...)` 才有意义。实测 prod 下 `_bucket` 行数从 0 变成 138（69 个桶 × 2 个 type）。
+
+**问题三：`/actuator/info` 里的 profile 是写死的说明文字**
+
+```json
+{"module":{"name":"asura-monitor","purpose":"actuator + prometheus 示例","profiles":"dev（全暴露）/ prod（只暴露需要的）"}}
+```
+
+不管这台机器实际跑哪个 profile，这行字都一样。排障第一件事就是确认"现在跑的是哪套配置"，写死的字符串答不了。
+改成注入 `Environment`，输出 `"activeProfiles":["prod"]`（真机两种 profile 都验过）。
+
+**顺带清掉一处自我安慰的配置**：`application-prod.yml` 里 `endpoint.env.show-values: never` 与
+`configprops.show-values: never` 对没暴露的端点毫无作用（`exposure` 里只有 `health,info,metrics,prometheus`），
+留着只会让人以为"生产是靠它脱敏的"。删掉，并在注释里写清真正的保护来自"端点根本没暴露"。
+
+**验证**：单元 17 条（行 43/43 = 100%，方法 13/13，类 6/6），IT 10 条全绿。
+真机两种组合——dev（`_bucket{type=...}` 出现、`activeProfiles:["dev"]`）、
+prod（health 只有 `{"groups":[...],"status":"UP"}` 无详情、`activeProfiles:["prod"]`、138 行 bucket、`/actuator/env` 404）。
+
+**测试侧一个真结论**：`SimpleMeterRegistry` **不产 bucket**（只记 count/total/max），
+`takeSnapshot().histogramCounts()` 恒空，验直方图必须换 `PrometheusMeterRegistry` 看 `scrape()` 文本——
+第一版就是拿 `SimpleMeterRegistry` 断言的，直接红。
+
 ### 4.6.173 asura-logstash：接口说打了 5 条实际 0 条、日志全丢健康检查还是 UP
 
 上一轮（1.6.0）修掉了这个模块最要命的两个坑：`log.debug` 而 root 是 INFO（唯一的功能从来没跑通过）、
