@@ -196,7 +196,14 @@ Elasticsearch 客户端就是活例——`elasticsearch-java`（高层 API）和
 和 `guava`、`hutool-all`、`commons-lang3`、Jackson 2（各只有一两个模块用），引入任一模块就是"两套 JSON 库 +
 四个工具库"（4.6.183）。Jackson 2 的版本由 `com.fasterxml.jackson:jackson-bom` 统一决定（当前 2.23.1，
 4.6.184 升过一次），不再逐坐标手写。现在只留 `spring-boot-starter-actuator/aspectj/validation/test`、`devtools`、`lombok`；
-工具库一律由使用它的模块自己声明，`check-bom-coverage.sh` 的第 6 项拦回归。
+
+
+**Jackson 2 只剩三处，而且各有各的理由。** Boot 4 的 HTTP 层是 Jackson 3（`tools.jackson`），仓库里剩下的
+Jackson 2 用途可以归成三类：①**注解 jar**——Jackson 3 的 databind 仍依赖 `com.fasterxml.jackson.core:jackson-annotations` 2.x，
+两代共用，不算"过时依赖"；②**外部生态强制**——`spring-kafka` 的 `JsonSerializer`/`JsonDeserializer` 签名就是 Jackson 2 的
+`ObjectMapper`，`elasticsearch-java` 的 `JacksonJsonpMapper` 同理；③**演示模块** `asura-jackson`，专门演示
+"HTTP 走 3、非 HTTP 走 2"的分工。Redisson 这条链路已在 4.6.185 切到 `JsonJackson3Codec`，
+它的自定义 `ObjectMapper` 也随之删除——Jackson 3 内建 `java.time`，`Instant` 默认就是 ISO 字符串。
 
 方向必须是"父自身完整、子继承父"。反过来（根 pom `import` `asura-bom`）有两个死结：
 子必须先存在于本地或远程仓库，否则 Maven 读根 pom 就报 `Non-resolvable import POM`——

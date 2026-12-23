@@ -6486,6 +6486,53 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.185 asura-redisson：把 Redisson 的 codec 从 Jackson 2 换成 Jackson 3，结果四条 IT 一起红
+
+4.6.184 之后，Jackson 2 在本仓库还有三个用途：Spring Kafka 的 `JsonSerializer`（上游没得选）、
+ES 客户端内部的 `JacksonJsonpMapper`（可选 `Jackson3JsonpMapper`）、以及 **Redisson 的 `JsonJacksonCodec`**。
+第三处完全在我们自己手里，而且 Redisson 4.8.0 已经提供 `JsonJackson3Codec`，于是这轮把它切掉，
+顺带删掉 `asura-redisson` 的两个 Jackson 2 依赖。
+
+**第一版写法是错的，而且错得很典型**
+
+```java
+config.setCodec(new JsonJackson3Codec(objectMapper()));   // objectMapper 是我们自己 build 的
+```
+
+`RedissonConfigTest` 三条全绿——因为测的是我们自己那个 mapper 的 `writeValueAsString`；
+`RemoteServiceIT` 四条全红——服务端日志只有 `Can't process the remote service request`，客户端全是
+`RemoteServiceAckTimeout: No ACK response after 1000ms`。
+
+原因是 `JsonJackson3Codec(ObjectMapper)` 这个构造器**只把 mapper 存下来**（反编译看到的就是两行赋值），
+不做 Redisson 必须的 `activateDefaultTyping`。远程服务把方法参数塞进 `Object[]` 传输，
+没有类型信息时服务端读出一堆 `LinkedHashMap`，反射调用方法直接 `IllegalArgumentException`。
+Jackson 2 时代 `JsonJacksonCodec(ObjectMapper)` 会在构造器里 `init()` 补 typing，所以同样的写法以前能用；
+Jackson 3 的 `ObjectMapper` 是不可变的，同样的补救做不到了，官方答案就是**用无参构造**。
+
+改成 `new JsonJackson3Codec()` 后 IT 立刻转绿。代价是不能再往 mapper 上塞配置——但我们本来也不需要：
+Jackson 3 把 `java.time` 内建进 databind，`Instant` 默认写 ISO-8601 字符串、
+`WRITE_DATES_AS_TIMESTAMPS` 默认就是关的，`JavaTimeModule` 在新栈里已经不存在。
+
+**改了什么**
+
+| 文件 | 改动 |
+| :--- | :--- |
+| `asura-redisson/.../RedissonConfig.java` | `JsonJacksonCodec` + 自建 mapper → `new JsonJackson3Codec()`；删掉 `objectMapper()` 方法与四个 Jackson 2 import；类注释写清"为什么不能传自定义 mapper" |
+| `asura-redisson/pom.xml` | 删 `com.fasterxml.jackson.core:jackson-databind`、`com.fasterxml.jackson.datatype:jackson-datatype-jsr310`；补 `tools.jackson.core:jackson-databind`（版本走 Boot BOM） |
+| `asura-redisson-interface/pom.xml` | test 依赖从 Jackson 2 的 databind + jsr310 换成 `tools.jackson.core:jackson-databind` |
+| `asura-redisson/.../RedissonConfigTest.java` | 4 条 → 3 条；不再反射拿 mapper，直接用 `JsonJackson3Codec` 的 encoder 验"`Instant` 与契约 DTO 的时间都是 ISO 字符串"；断言 `getCodec()` 是 `JsonJackson3Codec` |
+| `asura-redisson-interface/.../DtoJsonTest.java` | 6 条全部改到 `tools.jackson`；原来那条"裸 mapper 处理 `Instant` 必抛"在 Jackson 3 下不成立（内建支持），改成"裸 `JsonMapper` 就能输出 ISO 字符串"——钉住的是"默认行为没被换回去" |
+
+**验证**
+
+- `asura-redisson-interface` 22 条、`asura-redisson` 86 条单元全绿（少的那一条是被合并掉的时间往返用例）。
+- `RemoteServiceIT` 4 条全绿（真 Redis）：DTO 字段完整、`repeat` 生效、`ping` 返回时钟、并发不串结果。
+- 跑完按固定步骤清了 8 个 `label=org.testcontainers=true` 容器。
+
+**顺带盘清了 Jackson 2 还剩什么**（已写进 `ARCHITECTURE.md`）：注解 jar（2.x 的 `jackson-annotations` 被 Jackson 3 复用，
+不算过时）、Spring Kafka 的 `JsonSerializer`、ES 客户端内部的 `JacksonJsonpMapper`、演示模块 `asura-jackson`、
+以及 `asura-netty` 的 `JsonUtils`（下轮处理）。前两个只能等上游，后面两个是我们自己的。
+
 ### 4.6.184 依赖升级：Jackson 2 从 2.21.8 提到 2.23.1，跨两个 minor 后靠 IT 证明没坏
 
 上一轮把 Jackson 2 的版本收进 `jackson-bom`，但 bom 还停在 `2.21.8`——这是仓库里为数不多**明显落后**的

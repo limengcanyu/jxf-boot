@@ -1,14 +1,13 @@
 package org.asura.redisson.interfaces.dto;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.databind.exc.InvalidDefinitionException;
-import com.fasterxml.jackson.databind.exc.ValueInstantiationException;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.cfg.DateTimeFeature;
+import tools.jackson.databind.exc.ValueInstantiationException;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Instant;
 
@@ -23,9 +22,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *
  * <ol>
  *   <li>时间类型必须是 ISO-8601 字符串，往返后<b>相等</b>——服务端的
- *       {@code RedissonConfig} 装了 {@code JavaTimeModule} 且关了
- *       {@code WRITE_DATES_AS_TIMESTAMPS}，这里用同一套设置；</li>
- *   <li>裸 mapper 处理 {@link Instant} 会直接失败（见第 4 条），这正是"必须装模块"的理由；</li>
+ *       {@code RedissonConfig} 用 Jackson 3 的 {@code Jackson3Codec}，
+ *       而 Jackson 3 把 {@code java.time} 内建进了 databind，不再需要 {@code JavaTimeModule}；</li>
+ *   <li>同一个 DTO 用裸 mapper（不做任何配置）也必须能往返——这是 Jackson 3 相对 Jackson 2 的变化，
+ *       老经验"必须装 JavaTimeModule"在这条链路上已经不成立；</li>
  *   <li>多出来的字段不炸：跨版本升级时新服务端要能读旧客户端发的数据；</li>
  *   <li>非法入参从 JSON 反序列化时同样被拒——校验写在 record 的紧凑构造器里，两端跑的是同一份判断。</li>
  * </ol>
@@ -34,15 +34,15 @@ class DtoJsonTest {
 
     /** 与服务端 {@code RedissonConfig#objectMapper()} 完全一致的设置。 */
     private static ObjectMapper serverLikeMapper() {
-        return new ObjectMapper()
-                .registerModule(new JavaTimeModule())
-                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
-                .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        return JsonMapper.builder()
+                .disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS)
+                .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .build();
     }
 
     @Test
     @DisplayName("HelloReply 往返相等，时间序列化成 ISO-8601 字符串而不是数字")
-    void replyRoundTripsWithIsoInstant() throws Exception {
+    void replyRoundTripsWithIsoInstant() {
         ObjectMapper mapper = serverLikeMapper();
         HelloReply source = new HelloReply("你好 asura", "instance-1", Instant.parse("2026-12-15T02:30:00Z"));
 
@@ -55,22 +55,21 @@ class DtoJsonTest {
     }
 
     @Test
-    @DisplayName("裸 ObjectMapper 处理 Instant 直接抛：这就是 RedissonConfig 必须装 JavaTimeModule 的理由")
-    void bareMapperRejectsInstant() {
-        HelloReply reply = new HelloReply("hi", "instance-1", Instant.now());
+    @DisplayName("裸 JsonMapper 就能处理 Instant：Jackson 3 内建 java.time，不再需要 JavaTimeModule")
+    void bareMapperHandlesInstantOnJackson3() {
+        HelloReply reply = new HelloReply("hi", "instance-1", Instant.parse("2026-12-15T02:30:00Z"));
 
-        // 早期版本这里会写成 1765763... 这样的浮点秒数，随后服务端反序列化失败；
-        // 现在的 Jackson 更直接：序列化阶段就报"Java 8 date/time type not supported by default"。
-        // 两种表现的共同点是——不装 JavaTimeModule，契约里的 Instant 就是坏的。
-        assertThatThrownBy(() -> new ObjectMapper().writeValueAsString(reply))
-                .isInstanceOf(InvalidDefinitionException.class)
-                .hasMessageContaining("Java 8 date/time type")
-                .hasMessageContaining("java.time.Instant");
+        // Jackson 2 时代这里会抛 "Java 8 date/time type not supported by default"，
+        // 于是每个用 codec 的地方都得记得装 JavaTimeModule；Jackson 3 把这块收进 databind，
+        // 默认就是 ISO 字符串。保留这条测试是为了钉住"默认行为没被换回去"。
+        String json = JsonMapper.builder().build().writeValueAsString(reply);
+
+        assertThat(json).contains("\"servedAt\":\"2026-12-15T02:30:00Z\"");
     }
 
     @Test
     @DisplayName("HelloRequest 往返：name 已经 strip 过，再走一遍不会二次变化")
-    void requestRoundTrips() throws Exception {
+    void requestRoundTrips() {
         ObjectMapper mapper = serverLikeMapper();
         HelloRequest source = new HelloRequest("  asura  ", 3);
 
@@ -83,7 +82,7 @@ class DtoJsonTest {
 
     @Test
     @DisplayName("多出来的字段不炸：新服务端能读旧客户端发的报文")
-    void unknownFieldsAreTolerated() throws Exception {
+    void unknownFieldsAreTolerated() {
         ObjectMapper mapper = serverLikeMapper();
         // 模拟"客户端还是老版本，多了/少了字段"
         String json = "{\"name\":\"asura\",\"repeat\":2,\"priority\":\"high\"}";
@@ -110,7 +109,7 @@ class DtoJsonTest {
 
     @Test
     @DisplayName("泛型位置上的 DTO 也能往返：远程调用常把返回值塞进集合")
-    void replyRoundTripsInsideGenerics() throws Exception {
+    void replyRoundTripsInsideGenerics() {
         ObjectMapper mapper = serverLikeMapper();
         var source = java.util.List.of(
                 new HelloReply("a", "instance-1", Instant.parse("2026-12-15T02:30:00Z")),

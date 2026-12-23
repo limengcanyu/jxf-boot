@@ -13,16 +13,14 @@
 
     <dependencies>
 
-        <!-- DTO 的 JSON 往返测试用，只在测试期需要 -->
+        <!--
+            DTO 的 JSON 往返测试用，只在测试期需要。
+            用 Jackson 3（tools.jackson）而不是 Jackson 2：服务端 codec 已经是 Jackson3Codec，
+            测试要模拟的正是这一套，否则测的是"另一条链路的配置"。
+        -->
         <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
+            <groupId>tools.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
-            <scope>test</scope>
-        </dependency>
-
-        <dependency>
-            <groupId>com.fasterxml.jackson.datatype</groupId>
-            <artifactId>jackson-datatype-jsr310</artifactId>
             <scope>test</scope>
         </dependency>
         <!--

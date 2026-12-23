@@ -8,7 +8,7 @@ Redisson 的生产级用法：分布式锁（模板 + 注解 + 看门狗续期�
 ```
 org.asura.redisson
 ├── config
-│   ├── RedissonConfig          # JsonJacksonCodec、线程数（连接参数走 spring.data.redis.*）
+│   ├── RedissonConfig          # JsonJackson3Codec、线程数（连接参数走 spring.data.redis.*）
 │   └── AsuraLockProperties     # 锁的默认 waitTime / leaseTime / key 前缀
 ├── lock
 │   ├── DistributedLockService  # tryLock / execute（推荐入口）
@@ -79,11 +79,18 @@ Redis 地址用 `REDIS_HOST` / `REDIS_PORT` 覆盖，默认 `127.0.0.1:6379`。
 **worker 线程池必须可关闭**。`Executors.newFixedThreadPool` 默认非守护线程，测试/JVM 退出会卡住；
 `TaskWorkerRegistrar` 用守护线程 + `@PreDestroy deregisterWorkers()`，否则 Redis 里会残留已死实例的 worker 记录。
 
-**编解码器换成 JSON，并且必须自己装 JavaTimeModule**。Redisson 默认 Kryo，写进 Redis 是二进制，线上排障只能靠猜；
-`JsonJacksonCodec` 可读、可用 `redis-cli` 核对。但 `new JsonJacksonCodec()` 内部是**裸的 ObjectMapper**——
-`Instant`/`LocalDateTime` 一个都不认识，序列化直接抛 `InvalidDefinitionException`。
-所以 `RedissonConfig` 自己构了一个 ObjectMapper：注册 `JavaTimeModule`、关掉 `WRITE_DATES_AS_TIMESTAMPS`
-（否则写进 Redis 的是浮点秒数）。这条是远程服务踩出来的，见下一段。
+**编解码器换成 JSON，用 Jackson 3 的 `JsonJackson3Codec`，且不要传自己的 ObjectMapper**。Redisson 默认 Kryo，
+写进 Redis 是二进制，线上排障只能靠猜；JSON 可读、可用 `redis-cli` 核对。
+
+迁移时踩到一个坑：`JsonJackson3Codec(ObjectMapper)` 这个构造器**只是把 mapper 存下来**，不启用 Redisson 需要的
+default typing。远程服务把参数序列化进 `Object[]`，没有类型信息，服务端读出来是一堆 `LinkedHashMap`，
+方法一调用就炸——`RemoteServiceIT` 四条全红，服务端日志只有一句 `Can't process the remote service request`，
+客户端则统一表现为 ACK 超时。正确用法是无参构造 `new JsonJackson3Codec()`：它自己 build 的 mapper 带了
+default typing 和 `UuidMixin`/`ThrowableMixIn`。
+
+`Instant` 的格式不用再管：Jackson 3 把 `java.time` 内建进 databind，默认就写 ISO-8601 字符串
+（`WRITE_DATES_AS_TIMESTAMPS` 默认关），也不再需要 Jackson 2 时代的 `JavaTimeModule`。
+这条是远程服务踩出来的历史教训，见下一段。
 
 **远程服务的失败模式是"超时"，不是"报错"**。DTO 里有一个 `Instant` 字段没被 codec 支持，服务端抛了
 `InvalidDefinitionException`，但异常没有回到调用方——客户端等 30 秒拿到 `RemoteServiceTimeoutException`，
@@ -127,7 +134,7 @@ mvn -pl asura-redisson -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false 
 | --- | --- | --- |
 | `DistributedLockAspectTest` | 6 | SpEL 拼 key、拿不到锁直接失败、方法抛异常也解锁、key 空/`null` 退化成 `类名#方法名`、解析出空白 key 立刻拒绝 |
 | `DistributedLockServiceTest` | — | 默认参数、超时/中断、只释放自己持有的锁、可重入计数 |
-| `RedissonConfigTest` | 4 | 定制器换 JSON codec 并把线程数放到 `max(4, 核数*2)`；时间写成 ISO 字符串、能往返；未知字段不炸 |
+| `RedissonConfigTest` | 3 | 定制器换 `JsonJackson3Codec` 并把线程数放到 `max(4, 核数*2)`；codec 编码 `Instant` 与契约 DTO 时时间都是 ISO 字符串 |
 | `HelloServiceImplTest` / `RemoteServiceRegistrarTest` | 3 + 3 | 服务端实现按 repeat 拼文本、带回实例标识与 `Instant`；注册时按接口类型登记、下线时按接口类型反注册、Redis 不可用也不抛 |
 | `TaskWorkerRegistrarTest` | 7 | 注册传 workerCount、注销先于关池、Redis 不可用时只记日志、worker 线程是守护线程且带序号、worker 数 < 1 构造期拒绝 |
 | `DistributedTaskServiceTest` | 9 | 成功/超时/中断三种结局、远端异常透出 message、无 message 兜底成异常类名、timeout 为 null/0/负数在提交前拒绝 |
@@ -136,9 +143,10 @@ mvn -pl asura-redisson -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false 
 | `LockAcquisitionExceptionTest` | 2 | 消息里带锁名与等待毫秒数、`null` 等待时间记 `-1ms`（不 NPE） |
 | 其余 | — | 缓存 TTL 校验、令牌桶参数校验、`SumTask`、controller 契约 |
 
-`RedissonConfigTest` 是这次补的重点：`new JsonJacksonCodec()` 内部是**裸的 ObjectMapper**，
-不装 `JavaTimeModule` 时 `Instant` 会被写成浮点秒数，出问题的位置在反序列化那一刻、离现场很远。
-所以直接验"时间写成 ISO 字符串、能读回、未知字段不炸"。
+`RedissonConfigTest` 是这次补的重点：它不走我们自己的 ObjectMapper，而是直接用 `JsonJackson3Codec` 的
+**编解码器**——线上跑的就是 codec 内部那个带 default typing 的 mapper，拿另一个 mapper 测等于没测。
+Jackson 2 时代这里验的是"装了 `JavaTimeModule` 才能往返"，现在验的是"不装模块也是 ISO 字符串"，
+因为 Jackson 3 已经把 `java.time` 收进了 databind。
 
 ## 6. 上生产前请自查
 

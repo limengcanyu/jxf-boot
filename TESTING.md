@@ -207,6 +207,11 @@
   `"price":"abc"` 只回一句「字段类型不匹配」，Jackson 说的"收到 abc、期望 Double"全丢了（4.6.182）。
   修法是按类名认 + 反射调 `getOriginalMessage()`，和 `unknownFieldOf` 同一套路。
   测这条必须发**结构合法、值类型错**的请求体：`@JsonCreator` 抛的 `IllegalArgumentException` 走另一条分支，测不到它。
+- **给 Redisson 的 `JsonJackson3Codec` 传自定义 `ObjectMapper`，等于关掉了 default typing**。
+  `JsonJackson3Codec(ObjectMapper)` 只把 mapper 存下来，不做 `activateDefaultTyping`；远程服务的参数放在 `Object[]` 里，
+  没有类型信息，服务端读成 `LinkedHashMap`，方法一调用就炸。表现是**客户端 ACK 超时、服务端一行 `Can't process the remote service request`**，
+  四条 IT 一起红。正确用法是无参构造（它自己 build 带 typing 的 mapper），要改时间格式也只能在它建的 mapper 上想办法，
+  别换 mapper。Jackson 3 已内建 `java.time`，`Instant` 默认就是 ISO 字符串，本来也不需要再配（4.6.185）。
 - **用裸 `ObjectMapper` 测编解码往返**：它测的是"Jackson 默认配置下能往返"，不是"这个服务能往返"。
   `fail-on-unknown-properties`、`accept-float-as-int`、命名策略这些都在 yml 里，`new ObjectMapper()`
   一个都读不到。编解码测试的 mapper 要与容器口径一致（`JsonMapper.builder().enable(...).build()`），
@@ -1138,8 +1143,9 @@
   yml 还有一个坑：`spring.mvc.problemdetails.enabled` 必须并进**同一个** `spring:` 块，写第二个根级 `spring:`
   会把 `mongodb.uri` 整块覆盖掉，表现为连默认 27017 超时。
 - `asura-redisson`：已整改完成（第二轮，1.3.0），86 条单元（本轮 +9，行覆盖 259/259 = 100%，分支 82/82，方法 83/83）+ 15 条集成（Testcontainers `redis:7-alpine`）。
-  第一轮的三条仍是根基：①`RedissonConfigTest` 直接验"`Instant` 写成 ISO 字符串、能往返、未知字段不炸"——`new JsonJacksonCodec()` 内部是裸 ObjectMapper，
-  没装 `JavaTimeModule` 时错误出现在反序列化那一刻，离现场很远；②切面的 key 为空/为 `null` 都要退化成 `类名#方法名`，
+  第一轮的三条仍是根基：①`RedissonConfigTest` 直接验"`Instant` 写成 ISO 字符串"——Jackson 2 时代是
+  `new JsonJacksonCodec()` 内部裸 ObjectMapper、没装 `JavaTimeModule` 就写不进时间；4.6.185 迁到 Jackson 3 的
+  `JsonJackson3Codec()` 后改为"不装模块也必须输出 ISO 字符串"，并补了"别传自定义 mapper"这条死路；②切面的 key 为空/为 `null` 都要退化成 `类名#方法名`，
   解析出空白 key 必须立刻失败；③`TaskWorkerRegistrar` 的 worker 线程必须是守护线程，否则测试 JVM 不退出。
   第二轮补的是"看起来在保护你、其实没保护"的四处：①`@DistributedLock` 声明了 `@Target(TYPE)` 但切点是 `@annotation`，
   标在类上静默不加锁——收窄成 `METHOD` 后用 `DistributedLockContractTest` 反射钉住；②`RemoteServiceRegistrar` 缺 `@PreDestroy`，
