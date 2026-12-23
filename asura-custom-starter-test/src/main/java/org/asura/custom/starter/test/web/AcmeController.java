@@ -40,7 +40,7 @@ public class AcmeController {
     public AcmeInfoResponse info() {
         return new AcmeInfoResponse(
                 serviceProvider.getIfAvailable() != null,
-                properties.baseUrl().toString(),
+                properties.displayBaseUrl(),
                 properties.checkLocation(),
                 properties.loginTimeout().toMillis() + "ms",
                 properties.hasApiKey());

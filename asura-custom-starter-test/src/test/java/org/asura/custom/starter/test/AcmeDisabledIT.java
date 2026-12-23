@@ -45,7 +45,9 @@ class AcmeDisabledIT {
     @Test
     void contextStartsWithoutAcmeServiceButKeepsProperties() {
         assertThat(context.getBeanNamesForType(AcmeService.class)).isEmpty();
-        assertThat(context.getBean(AcmeProperties.class).enabled()).isFalse();
+        // acme.enabled 不进属性类：开关由 @ConditionalOnProperty 读原始属性，
+        // 属性类里再放一个同名字段就是第二处真值
+        assertThat(context.getBean(AcmeProperties.class)).isNotNull();
     }
 
     @Test

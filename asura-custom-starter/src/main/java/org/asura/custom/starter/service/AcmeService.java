@@ -1,6 +1,6 @@
 package org.asura.custom.starter.service;
 
-import java.net.URI;
+
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
@@ -31,8 +31,22 @@ public class AcmeService {
         this.properties = properties;
     }
 
+    /**
+     * 完整地址，含 userInfo——真正要发请求的地方才用。
+     *
+     * @return {@code acme.base-url} 的原样字符串
+     */
     public String baseUrl() {
         return properties.baseUrl().toString();
+    }
+
+    /**
+     * 可展示的地址，去掉 userInfo。
+     *
+     * @return 不含凭据的地址
+     */
+    public String displayBaseUrl() {
+        return properties.displayBaseUrl();
     }
 
     public Duration loginTimeout() {
@@ -82,8 +96,7 @@ public class AcmeService {
 
     /** 只读摘要，替代原来返回 {@code toString()} 的做法。 */
     public String describe() {
-        URI baseUrl = properties.baseUrl();
-        return "acme{baseUrl=" + baseUrl + ", checkLocation=" + properties.checkLocation()
+        return "acme{baseUrl=" + properties.displayBaseUrl() + ", checkLocation=" + properties.checkLocation()
                 + ", loginTimeout=" + properties.loginTimeout() + ", apiKeyConfigured="
                 + properties.hasApiKey() + "}";
     }

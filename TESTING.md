@@ -303,11 +303,14 @@
   （`GRAPHQL_VALIDATION_FAILED` / `GRAPHQL_PARSE_FAILED`）。顺带发现 `/graphql` 一个 CORS 头都不回，
   前端在 5173、后端在 8100 时浏览器直接拦，服务端日志干净——补 `GraphQlCorsConfig`。
   三条都可以用 `curl -D-` 与 `curl -s` 在真端口上验，单测只负责"判据对不对、已有码有没有被覆盖"。
-- `asura-custom-starter` + `asura-custom-starter-test`：已整改完成（使用方侧第四轮 4.6.108 补错误信封与单元测试），
+- `asura-custom-starter` + `asura-custom-starter-test`：已整改完成（starter 侧第五轮 4.6.177，使用方侧第四轮 4.6.108），
   可作为"starter 与其使用方"成对写测试的参考样例。
-  starter 侧 14 条单元，其中 `AcmeAutoConfigurationTest` 用 `ApplicationContextRunner` 只建最小上下文
-  （不启动应用、不绑端口），断言"条件成立时装了什么"——默认装配、`acme.enabled=false` 只关能力不动属性、
+  starter 侧 22 条单元（行 40/42、分支 38/38 = 100%、方法 13/13、类 3/3；未覆盖的 2 行是 `HmacSHA256` 的
+  `GeneralSecurityException` catch，实际不可达），其中 `AcmeAutoConfigurationTest` 用 `ApplicationContextRunner`
+  只建最小上下文（不启动应用、不绑端口），断言"条件成立时装了什么"——默认装配、`acme.enabled=false` 只关能力不动属性、
   使用方自定义 Bean 时让位、非法配置启动失败并点名属性；`AcmeServiceTest` 的签名期望值由 Python `hmac` 独立算出。
+  **属性类要按"形状"测**：`AcmePropertiesTest` 里展示地址那组把带端口/带路径/带查询串/纯裸地址四种形状都走了一遍，
+  顺手把三个三元表达式的两个分支都覆盖上——只测一种地址会留下半分之一的空分支。
   使用方侧 15 条单元 + 12 条 IT（行 74/77，漏的 3 行是启动类 `main`；方法 23/25、类 8/9、分支 21/29）。
   `AcmeDisabledIT` 的关键用例是 `contextStartsWithoutAcmeServiceButKeepsProperties`
   （钉住"开关关掉应用仍能起来"）与 `signReturnsServiceUnavailable`（503 而非 500）。

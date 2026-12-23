@@ -22,8 +22,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class AcmeControllerTest {
 
-    private static final AcmeProperties PROPERTIES = new AcmeProperties(
-            true, URI.create("https://acme.example.com"), "demo-secret", true, Duration.ofSeconds(2));
+    private static final AcmeProperties PROPERTIES = new AcmeProperties(URI.create("https://acme.example.com"), "demo-secret", true, Duration.ofSeconds(2));
 
     @Test
     @DisplayName("服务在时 info 反映的是生效配置")

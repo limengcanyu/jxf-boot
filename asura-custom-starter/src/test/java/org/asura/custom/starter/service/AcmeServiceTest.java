@@ -16,7 +16,7 @@ class AcmeServiceTest {
     private static final URI BASE_URL = URI.create("https://acme.example.com");
 
     private static AcmeService service(String apiKey, boolean checkLocation) {
-        return new AcmeService(new AcmeProperties(true, BASE_URL, apiKey, checkLocation, Duration.ofSeconds(3)));
+        return new AcmeService(new AcmeProperties(BASE_URL, apiKey, checkLocation, Duration.ofSeconds(3)));
     }
 
     @Test
@@ -87,6 +87,7 @@ class AcmeServiceTest {
         AcmeService service = service("secret", true);
 
         assertThat(service.baseUrl()).isEqualTo("https://acme.example.com");
+        assertThat(service.displayBaseUrl()).isEqualTo("https://acme.example.com");
         assertThat(service.loginTimeout()).isEqualTo(Duration.ofSeconds(3));
         assertThat(service.checkLocation()).isTrue();
     }

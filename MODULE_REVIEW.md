@@ -6486,6 +6486,63 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.177 asura-custom-starter：校验说"必须是绝对地址"实际只判了 host，base-url 里的 user:pass 被原样吐到接口和日志
+
+这个 starter 前四轮改得比较扎实：开关不写在类上（否则 `AcmeProperties` 会被一起跳过）、不引 `asura-webmvc-deps`、
+`sign()` 的期望值由 Python `hmac` 独立算出。这轮把 `acme.base-url` 当外部输入看，两处都不对。
+
+**问题一：`//evil.com` 能当 base-url，而错误文案说的是"绝对地址"**
+
+紧凑构造器里原来只判 `baseUrl.getHost() == null`。`URI.create("//evil.com")` 是**网络路径引用**：
+host 有值（`evil.com`）、scheme 为 null、`isAbsolute()` 为 false。于是这条配置能正常启动：
+
+```
+acme.base-url=//evil.com  →  baseUrl() 返回 "//evil.com"，启动成功
+```
+
+同源校验仍然"能跑"（`getHost()` 是 evil.com），但它不是绝对地址，拿它拼请求地址会得到一个相对引用。
+报错文案却写着"必须是带 host 的绝对地址"——校验和承诺不一致。
+
+改成 `baseUrl.getHost() != null && baseUrl.isAbsolute()`，失败消息带上实际值：
+
+```
+acme.base-url 必须是带 host 的绝对地址（含 scheme，如 https://acme.example.com），实际为：//evil.com
+```
+
+真机 `java -jar ... --acme.base-url=//evil.com`：`APPLICATION FAILED TO START`，Reason 就是上面这句。
+
+**问题二：`base-url` 里的 `user:pass@` 被原样返回**
+
+`https://user:pass@acme.example.com` 是完全合法的 base-url，真实部署里把 basic auth 写进 URL 也很常见。
+而 `URI.toString()` 会把 userInfo 一起带出来，于是：
+
+```
+GET /api/acme/info  →  {"baseUrl":"https://user:pass@acme.example.com", ...}
+AcmeService.describe()  →  acme{baseUrl=https://user:pass@acme.example.com, ...}
+```
+
+接口响应是浏览器可见的，`describe()` 会进日志——两处都在泄露凭据。这个模块前几轮专门给 apiKey 做了脱敏
+（只回 `apiKeyConfigured`），却漏了 base-url 上的另一种凭据。
+
+修法：`baseUrl()` 保留完整值（真正发请求要用），新增 `displayBaseUrl()` 去掉 userInfo，
+`describe()` 与 `/api/acme/info` 都改走它。实现用 raw 段拼接而不是重建 `URI` 对象——后者抛受检异常，
+而"重建失败"是不可能发生的分支，留下只会多两行永远覆盖不到的代码。
+
+真机复验：`--acme.base-url=https://user:pass@acme.example.com` 起 8093，
+`/api/acme/info` 返回 `"baseUrl":"https://acme.example.com"`，启动日志里 `user:pass` 出现 **0** 次；
+`/actuator/configprops` 里值全是 `******`（Boot 4 默认 `show-values=never`），也不泄露。
+
+**顺带删掉属性类里的 `enabled`**
+
+和刚改完的 `asura-auto-configuration` 同一个毛病：`acme.enabled` 由 `@ConditionalOnProperty` 读原始属性判断，
+record 里的 `enabled` 没有任何生产代码读，测试却拿它断言（`assertThat(properties.enabled()).isFalse()`），
+等于给一处死字段盖章。删掉，`additional-spring-configuration-metadata.json` 里那条 `acme.enabled` 反而更名副其实——
+它本来就是给"不在属性类里但可配置的键"写文档的。
+
+**验证**：单元 22 条（行 40/42、分支 38/38 = 100%、方法 13/13、类 3/3；未覆盖的 2 行是 `HmacSHA256` 的
+`GeneralSecurityException` catch，`HmacSHA256` 必然存在、空密钥又被 `hasApiKey()` 挡住，实际不可达，保留为防御）。
+使用方侧 15 条单元 + 12 条 IT 全绿。
+
 ### 4.6.176 asura-common：校验器说这串非法，解析器却给出公元 3120 年
 
 这个模块第二轮已经把工具类扫过一遍：UUID v7 生成器每次 `new` 导致 2000 次里 1010 次倒序、
