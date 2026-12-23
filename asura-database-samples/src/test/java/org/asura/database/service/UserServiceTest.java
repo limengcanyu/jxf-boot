@@ -90,6 +90,28 @@ class UserServiceTest {
     }
 
     @Test
+    void updateRejectsEmailTakenByAnotherUserBeforeWrite() {
+        when(repository.findById(2L)).thenReturn(Optional.of(user(2L)));
+        when(repository.findByEmail("taken@example.com")).thenReturn(Optional.of(user(1L)));
+
+        assertThatThrownBy(() -> service.update(2L, new CreateUserCommand("乙", 21, "taken@example.com")))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("邮箱已存在");
+        verify(repository, never()).update(any());
+    }
+
+    /** 改自己的其它字段时邮箱不变，不能把自己判成冲突。 */
+    @Test
+    void updateAllowsKeepingOwnEmail() {
+        User changed = new User(1L, "改名", 31, "u@example.com");
+        when(repository.findById(1L)).thenReturn(Optional.of(user(1L)), Optional.of(changed));
+        when(repository.findByEmail("u@example.com")).thenReturn(Optional.of(user(1L)));
+        when(repository.update(any())).thenReturn(1);
+
+        assertThat(service.update(1L, new CreateUserCommand("改名", 31, "u@example.com"))).isEqualTo(changed);
+    }
+
+    @Test
     void updateMissingRowIs404BeforeWrite() {
         when(repository.findById(9L)).thenReturn(Optional.empty());
 

@@ -94,6 +94,29 @@ class ReactiveUserApiIT extends AbstractDatabaseIT {
         assertThat(response.json().get("detail").asString()).contains("邮箱已存在");
     }
 
+    /**
+     * PUT 把 email 改成别人已占用的值，必须是 409 且提示"邮箱已存在"。
+     *
+     * <p>状态码原来就对（r2dbc 把 1062 翻成 {@code DuplicateKeyException}），错的是提示：
+     * 回的是 handler 里写死的"email 已存在，请换一个邮箱"，与新增接口的"邮箱已存在：xxx"不是同一句、
+     * 也不带具体值。真正会错状态码的是 JPA 那条路（400「长度超出或违反约束」），
+     * 由 {@code JpaEngineIT} 的共用契约盯着。
+     */
+    @Test
+    void updateToExistingEmailIsConflict() {
+        api.post("/api/reactive/users", "{\"name\":\"甲\",\"age\":20,\"email\":\"rapi-a@example.com\"}");
+        long id = api.post("/api/reactive/users",
+                "{\"name\":\"乙\",\"age\":21,\"email\":\"rapi-b@example.com\"}").json().get("id").asLong();
+
+        HttpApi.Response response = api.put("/api/reactive/users/" + id,
+                "{\"name\":\"乙\",\"age\":21,\"email\":\"rapi-a@example.com\"}");
+
+        assertThat(response.status()).isEqualTo(409);
+        assertThat(response.json().get("title").asString()).isEqualTo("数据冲突");
+        assertThat(response.json().get("detail").asString()).contains("邮箱已存在");
+        assertThat(api.get("/api/reactive/users/" + id).json().get("email").asString()).isEqualTo("rapi-b@example.com");
+    }
+
     @Test
     void missingUserIsChineseNotFound() {
         HttpApi.Response response = api.get("/api/reactive/users/999999");

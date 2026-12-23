@@ -146,6 +146,31 @@ class R2dbcEngineIT extends AbstractDatabaseIT {
                 .verifyComplete();
     }
 
+    /**
+     * 阻塞侧契约的响应式版本：改邮箱撞车必须是 409 的 {@code ConflictException}。
+     *
+     * <p>响应式侧状态码本来是对的（r2dbc-mysql 把 1062 翻成 {@code DuplicateKeyException}），
+     * 但那是驱动翻译层给出的结果、文案与 create 不一致。断言成业务异常，保证四套实现给的是
+     * 同一条契约，而不是同一个巧合。
+     */
+    @Test
+    void updateToTakenEmailFailsWithConflict() {
+        String firstEmail = uniqueEmail();
+        userService.create(new CreateUserCommand("甲", 20, firstEmail)).block();
+        User second = userService.create(new CreateUserCommand("乙", 21, uniqueEmail())).block();
+
+        StepVerifier.create(userService.update(second.id(), new CreateUserCommand("乙改名", 21, firstEmail)))
+                .expectError(ConflictException.class)
+                .verify();
+
+        StepVerifier.create(userService.require(second.id()))
+                .assertNext(found -> {
+                    org.assertj.core.api.Assertions.assertThat(found.email()).isEqualTo(second.email());
+                    org.assertj.core.api.Assertions.assertThat(found.name()).isEqualTo("乙");
+                })
+                .verifyComplete();
+    }
+
     @Test
     void missingRowFailsWithNotFound() {
         StepVerifier.create(userService.require(999_999L))

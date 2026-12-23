@@ -1,6 +1,6 @@
 # 模块体检总表
 
-生成时间：2026-12-23 14:56　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-23 15:08　|　生成命令：`./scripts/healthcheck-report.sh`
 
 本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，全仓一次跑完约 50 秒（纯文本扫描，不起容器）。
 
@@ -46,7 +46,7 @@ PASS 13 / FAIL 0
 | 10 | `asura-caffeine` | P4 其余模块 | 应用 | 8178 | 50 | 11 | 2 | 嵌入式 | — |
 | 11 | `asura-camunda` | P4 其余模块 | 应用 | 8186 | 148 | 21 | 4 | 嵌入式 | — |
 | 12 | `asura-code-executor` | P4 其余模块 | 应用 | 8170 | 109 | 14 | 2 | 嵌入式 | — |
-| 13 | `asura-database-samples` | P1 安全与数据一致性 | 应用 | 8112 | 96 | 44 | 8 | 需 Docker | — |
+| 13 | `asura-database-samples` | P1 安全与数据一致性 | 应用 | 8112 | 102 | 53 | 8 | 需 Docker | — |
 | 14 | `asura-common` | P4 其余模块 | 库 | — | 45 | — | 0 | — | — |
 | 15 | `asura-completablefuture` | P4 其余模块 | 应用 | 8187 | 41 | 6 | 1 | 嵌入式 | — |
 | 16 | `asura-configuration-processor` | P4 其余模块 | 应用 | 8152 | 32 | 7 | 1 | 嵌入式 | 数字待复核 |

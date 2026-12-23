@@ -6486,6 +6486,47 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.204 asura-database-samples：同一份 PUT 在 JPA 下回 400、在另外三套下回 409
+
+P1 第十三个模块（P1 至此全部收敛）。102 条单测 + 53 条 IT，行 319/319、分支 81/81 全 100%。
+这个模块前几轮已经处理过：`save()` 把插入做成静默 UPDATE（改成 `Persistable.isNew`）、超长字段被说成
+"邮箱重复"（把 `DataIntegrityViolationException` 按 1062 细分）、`22001` 在 r2dbc 侧变 500（把长度挡在
+请求体和领域对象里）、浮点 age 被静默截断。本轮抓到的是同一族问题的**第四处**，而且它只在 JPA 上出现：
+
+**缺陷：改邮箱撞车没有业务检查，谁去翻译数据库异常决定了 HTTP 状态码**
+
+`UserService.update` 只做 `require(id)`，然后直接写。`create` 那道"email 是否已存在"的预检管不到它——
+改的是自己的行，撞的是别人的邮箱。所以撞车最终由 `uk_sys_user_email` 拦下，而拦截结果的形态由各家
+翻译层决定：
+
+| profile | 异常 | HTTP |
+| --- | --- | --- |
+| jdbc / jooq / r2dbc | `DuplicateKeyException` | 409，文案是 handler 里写死的"email 已存在，请换一个邮箱" |
+| jpa | `DataIntegrityViolationException`（父类） | **400「字段值不合法：长度超出或违反约束」** |
+
+实测：`JpaEngineIT` 加同一个用例先红（`Expecting ConflictException but was DataIntegrityViolationException
+[... Duplicate entry ... for key 'sys_user.uk_sys_user_email']`），`JdbcEngineIT` 是绿的——所以原来的
+`UserApiIT#rejectsUpdateToExistingEmailWithConflict` 虽然写着这条契约，但它只跑 jdbc profile，
+等于没人看住 JPA。这是示例模块最不该有的状态：它存在的意义就是"四套写法的差异"，差异却没人测。
+
+修法分两层：
+1. `UserService.update` / `ReactiveUserService.update` 在写之前查"这个 email 属于别人"——
+   `.filter(existing -> !existing.id().equals(id))`，只判"别人的"，自更新才不会被自己挡住。四套实现
+   从此都给 409 + `邮箱已存在：xxx`（带具体值），与 `create` 同一句话。
+2. `JpaUserRepository.update` 复用已有的 `uniqueKeyOr`（1062 → `DuplicateKeyException`），兜"两个请求同时
+   改成同一个邮箱"这个服务层检查漏掉的窗口。
+
+**踩坑**：① 先把契约写进 `AbstractUserRepositoryIT`（三个阻塞 profile 共用），再补 `R2dbcEngineIT`
+与 `ReactiveUserApiIT`——后者故意断言**文案**而不只是状态码，因为 r2dbc 的状态码本来就对（409），
+错的只有文案，只断言状态码会让"文案不一致"这个真实缺陷留在这儿继续漂。
+② 第一版响应式写法把 `Mono.<User>error` 和 `Mono<Long>` 的 update 串在一条 `flatMap` 链里，编译期就红
+（`推论变量 T 具有不兼容的上限：User / Long`）——改成 `Mono.<Void>error(...).then(Mono.defer(...))`。
+③ `ReactiveUserServiceTest` 里 mock 的 `findByEmail` 默认返回 `null`（不是 `Mono.empty()`），
+加了检查之后两条老用例直接 NPE——Mockito 只对 `Optional` 给空值，`Mono` 得自己打桩。
+
+**体检**：`bash scripts/healthcheck.sh asura-database-samples --with-it` → PASS 16 / FAIL 0，
+单测 102、IT 53，跑完自动清 testcontainers 容器。
+
 ### 4.6.203 asura-postgresql：逻辑删除下外键兜不住并发，员工会挂到已删除的公司下
 
 P1 第十二个模块。115 条单测 + 31 条 IT，行 258/258、分支 75/75 全 100%。租户注入（ThreadLocal + 校验头 +
