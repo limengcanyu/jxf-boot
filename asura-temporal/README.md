@@ -150,4 +150,4 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 - **"插库成功 + 启动失败"会留下永久死单**：成功路径是"先落库、再 `WorkflowClient.start`"，而启动这一步要 Temporal 服务。服务抖一下接口 500，库里却已有一条 `CREATED`；之后任何重试都被"订单已存在"挡成 409，客户永远付不了款，`query/status` 也查不到这条流程。现在重复下单会先 `describe()` 确认工作流**真的存在**，不在就按库里金额补启动（响应带 `"resumed": true`）；启动失败也从 `500` 改成 `503`，明确"可以重试"。
 - **`double` 和 `DECIMAL(10,2)` 对不上账**：`88.555` 按 88.555 扣款、库里按 88.56 记账；`1e9` 超出列宽直接 `Data truncation` → 500。现在 `amount` 全用 `BigDecimal` 解析、`setScale(2, HALF_UP)` 规整到分再往下传，超过 `99999999.99` 在入库前回 400。注意工作流签名里仍是 `double`（改参数类型会破坏已有流程的重放），所以规整必须发生在调用工作流之前。
 - **SDK 的 `WorkflowNotFoundException` 是运行时异常，不接住就是 500**：`query`/`signal` 一个拼错的 workflowId 会让运维以为服务挂了。三个接口现在都把它转成 404。
-- **Temporal 1.41.1 的 `temporal-testing` 需要和 `temporal-sdk` 版本严格一致**，且 `asura-bom` 原本只管理了 `temporal-sdk`，漏管 `temporal-testing` 会导致 "dependency version is missing"。
+- **Temporal 1.42.0 的 `temporal-testing` 需要和 `temporal-sdk` 版本严格一致**，且 `asura-bom` 原本只管理了 `temporal-sdk`，漏管 `temporal-testing` 会导致 "dependency version is missing"。

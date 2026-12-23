@@ -6486,6 +6486,36 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.225 依赖升到最新稳定版：26 项升、2 项按住、一堆"假更新"不碰（4.6.225）
+
+上一轮把 74 个模块的代码与测试收口了，这一轮只动**版本号**，验证方式是全仓编译 + 5365 条单测。
+
+**先解决"最新版"怎么判。** `versions:display-dependency-updates` 报上来一百来项，其中相当一部分是仓库元数据的噪声：
+`commons-codec 1.23.0 -> 20041127.091804`、`commons-io 2.22.0 -> 20030203.000550`（那是 2002/2004 年的快照串）、
+`guava 33.8.0-jre -> r03`、`jedis 8.1.0 -> jedis-3.6.2`（带前缀的老版本号）、
+`graphql-java 26.1 -> 230521-nf-execution`（不是版本号）、`protobuf 5.38.0-RC1`、`sentinel 2.0.0-alpha`。
+所以没有用插件"一把梭"，而是拿每个 `groupId:artifactId` 去 Central 拉 `maven-metadata.xml`，过滤掉
+`alpha/beta/RC/M/preview/SNAPSHOT` 再比大小，最后**逐个 HEAD 请求确认目标版本的 pom 真的存在**（28 个全 200）才落笔。
+
+**升了 26 项**（只列会被人看见的）：Spring AI BOM 2.1.0→2.1.1、springdoc 3.2.1→3.3.0、Spring Boot Admin 4.1.6→4.2.0、
+Redisson 4.8.0→4.9.0、Netty 4.2.21→4.2.22.Final、fastjson2 2.0.66→2.0.67、POI 6.0.0→6.0.1、
+Temporal 1.41.1→1.42.0（sdk 与 testing 一起，两者版本必须一致）、javaparser 3.28.2→3.29.0、jdt.core 3.47.0→3.48.0、
+zxing 3.5.4→3.6.0、aliyun-sdk-core 4.7.10→4.8.0、cosid 5.1.0→5.1.1、wiremock 3.13.2→3.13.3、
+micrometer-registry-prometheus 1.18.0→1.18.1、jwks-rsa 0.24.2→0.24.3、java-uuid-generator 5.1.0→5.2.0、
+ulid-creator 5.2.3→5.2.4、r2dbc-postgresql 1.1.3→1.1.4.RELEASE、questdb 10.2.0→10.4.0、error_prone 2.53→2.54。
+
+**按住两项，理由写在这里而不是留在脑子里：**
+
+- `knife4j 4.5.0 -> 5.0.0`：major 版本，等于"按 springdoc 3.x 重写这套集成"，`asura-knife4j` 的 README 整篇都是围绕
+  4.5.0 + springdoc 3.x 的实测结论（UI 能用、服务端增强 `NoSuchMethodError`），要重写要重测，单开一轮。
+  本轮只把 springdoc 升到 3.3.0 之后**重新核对过结论仍然成立**：`javap` 3.3.0 的
+  `SpringDocConfigProperties#getGroupConfigs()` 依旧返回 `Set`，knife4j 4.5.0 仍按 `List` 调用。
+- `camunda 7.21.0 -> 7.24.0`：跨三个小版本，带数据库 schema 升级与 Boot 4 兼容性复核，适合单独一轮配真库验证。
+
+**验证。** `mvn -DskipTests package` 全仓 BUILD SUCCESS（新构件都是在线拉下来的），随后
+`mvn -o -Dtest='!*IT' test` **5365 条单测全绿**，测试容器清零。文档同步：`ARCHITECTURE.md` 依赖表、
+`asura-bom/README.md` 清单、`asura-knife4j/README.md`（6 处 springdoc 版本）、`asura-temporal/README.md`、`TESTING.md`。
+
 ### 4.6.224 收尾：全仓 5365 条单测跑一遍，把最后一处卫生存量清零（4.6.224）
 
 **全仓回归。** 74 个模块 `mvn -o -Dtest='!*IT' test` 一次跑完：**70 个模块有测试的、合计 5365 条全绿**，

@@ -1,6 +1,6 @@
 # asura-knife4j
 
-演示 knife4j 4.5.0 在 **Spring Boot 4 + springdoc 3.2.1** 上的真实可用范围：UI 能用，服务端增强不能用，以及不能用的时候报的到底是什么错。
+演示 knife4j 4.5.0 在 **Spring Boot 4 + springdoc 3.3.0** 上的真实可用范围：UI 能用，服务端增强不能用，以及不能用的时候报的到底是什么错。
 
 这个模块的价值不在业务接口，而在"版本组合的边界在哪"——接口只是承载 `@Tag` / `@Operation` / `@Parameter` / `@ApiResponse` / `@Schema` 五种注解的壳。
 
@@ -12,7 +12,7 @@ Spring Boot 4 把 springdoc 推到 3.x，而 knife4j 还停在按 springdoc 2.x 
 - 打开文档列表却是空的，或者 `/v3/api-docs` 直接 500；
 - 报的是 `NoSuchMethodError`，不是任何配置能修的错。
 
-> **本机实测的结论**（Java 25 + Boot 4.2 + springdoc 3.2.1 + knife4j 4.5.0）：
+> **本机实测的结论**（Java 25 + Boot 4.2 + springdoc 3.3.0 + knife4j 4.5.0）：
 > `knife4j.enable=false`（默认）时一切正常：`/v3/api-docs` 200、`/doc.html` 200、`/v3/api-docs/swagger-config` 200。
 > `knife4j.enable=true` 时 `/v3/api-docs` **必然 500**：
 >
@@ -21,7 +21,7 @@ Spring Boot 4 把 springdoc 推到 3.x，而 knife4j 还停在按 springdoc 2.x 
 > ```
 >
 > 因为 knife4j 4.5.0 的 `Knife4jOpenApiCustomizer.addOrderExtension()` 按
-> `getGroupConfigs()Ljava/util/List;` 调用，而 springdoc 3.2.1 里这个方法的返回值已经变成 `Set`。
+> `getGroupConfigs()Ljava/util/List;` 调用，而 springdoc 3.3.0 里这个方法的返回值已经变成 `Set`。
 > **Maven Central 上 knife4j 最新就是 4.5.0，没有官方声称支持 springdoc 3.x 的版本**，
 > 所以这不是"升级一下就好"的问题，是"等上游"或"换官方 springdoc"的二选一。
 >
@@ -109,8 +109,8 @@ org.asura.knife4j
 
 三步定位，都不需要猜：
 
-1. `mvn dependency:tree` 显示 classpath 里只有 `springdoc-openapi-starter-webmvc-ui:3.2.1`，没有 2.x 残留——所以不是"版本打架"这种笼统说法。
-2. `javap` 看 springdoc 3.2.1：`public java.util.Set<...GroupConfig> getGroupConfigs();`
+1. `mvn dependency:tree` 显示 classpath 里只有 `springdoc-openapi-starter-webmvc-ui:3.3.0`，没有 2.x 残留——所以不是"版本打架"这种笼统说法。
+2. `javap` 看 springdoc 3.3.0：`public java.util.Set<...GroupConfig> getGroupConfigs();`
 3. `javap -c` 看 knife4j 4.5.0 的 `Knife4jOpenApiCustomizer.addOrderExtension()`：
    `invokevirtual org/springdoc/core/properties/SpringDocConfigProperties.getGroupConfigs:()Ljava/util/List;`
 
@@ -238,7 +238,7 @@ mvn -B -ntp -pl asura-knife4j -o -DskipTests -DskipITs=false -Pintegration verif
 
 ## 8. 踩过的坑
 
-- **knife4j 4.5.0 与 springdoc 3.2.1 的方法描述符不兼容**：`getGroupConfigs()` 从 `List` 变 `Set`，`invokevirtual` 直接 `NoSuchMethodError`。
+- **knife4j 4.5.0 与 springdoc 3.3.0 的方法描述符不兼容**：`getGroupConfigs()` 从 `List` 变 `Set`，`invokevirtual` 直接 `NoSuchMethodError`。
 - **knife4j 没有支持 springdoc 3.x 的版本**：Maven Central 上最新是 4.5.0，`4.6.0` 不存在。所谓"升级 knife4j 就好"不成立。
 - **默认 `knife4j.enable=false` 掩盖了故障**：启动正常、`/doc.html` 200，只有真正请求文档时才炸。
 - **`springdoc.swagger-ui.enabled=false` 会打断 knife4j UI**：`swagger-config` 404，页面打开但列表为空。

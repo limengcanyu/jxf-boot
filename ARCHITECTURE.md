@@ -33,7 +33,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
 | `asura-restful` | Spring MVC、springdoc | RESTful 接口规范：统一响应体、统一异常出口（400/404/405/415/500）、`PageSupport` 分页越界返回空列表、`@JsonFormat` 修 `LocalDateTime`；文档换掉 knife4j（4.5.0 与 springdoc 3.x 不兼容导致 `/v3/api-docs` 500）改用官方 springdoc；另有文件上传（单/多文件、防路径穿越、部分失败返 207）与有序 ID 示例端点 `/example/id/*`（端口 8141，context-path `/api`） |
-| `asura-knife4j` | Knife4j 4.5.0（OpenAPI 3）、springdoc 3.2.1 | 演示 knife4j 在 Boot 4 上的可用边界：UI（`/doc.html`）与服务端增强分开看——`knife4j.enable=true` 时 `Knife4jOpenApiCustomizer` 按 springdoc 2.x 的方法描述符调用 `getGroupConfigs()`，`/v3/api-docs` 必然 `NoSuchMethodError`，故保持 false 只用 UI；同 url 四 method、五种参数绑定、`@ApiResponses`/`@Schema` 用法各一例（端口 8177） |
+| `asura-knife4j` | Knife4j 4.5.0（OpenAPI 3）、springdoc 3.3.0 | 演示 knife4j 在 Boot 4 上的可用边界：UI（`/doc.html`）与服务端增强分开看——`knife4j.enable=true` 时 `Knife4jOpenApiCustomizer` 按 springdoc 2.x 的方法描述符调用 `getGroupConfigs()`，`/v3/api-docs` 必然 `NoSuchMethodError`，故保持 false 只用 UI；同 url 四 method、五种参数绑定、`@ApiResponses`/`@Schema` 用法各一例（端口 8177） |
 | `asura-http-client` | RestTemplate、OkHttp 5 | HTTP 调用示例：单一启动类同开 HTTPS 9527 + 明文 8082；`Resource` 三种读法与路径穿越拦截；`TestRestTemplate` 集成验证（端口 9527/8082） |
 | `asura-sse` | Spring MVC SSE | 订单状态推送：连接注册、心跳保活、发送失败即注销、Last-Event-ID 断线补发（端口 8103） |
 | `asura-ssl` | HttpsUrlConnection、RestTemplate | 单向 TLS：服务端自签 p12 + 客户端独立信任库校验、可选并行明文端口；反向断言证明证书校验未被绕过（端口 8146） |
@@ -106,7 +106,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | :--- | :--- | :--- |
 | `asura-security` | Spring Security 7、MySQL 8 | JWT 登录（HS512 + issuer 校验）、URL 级与方法级双重鉴权、401/403 分开返回 problem+json（端口 8104） |
 | `asura-jwt` | JJWT 0.13、java-jwt、jwks-rsa | JWT 签发/校验、JWKS 公钥校验；HS256 与 RS256 各一套工具类，claim 名走常量（端口 8189，`dev` profile） |
-| `asura-admin` | Spring Boot Admin 4.1.6 | 监控端与被监控端一个模块打两个 jar（端口：监控端 8158 走 HTTP Basic，被监控端 8159） |
+| `asura-admin` | Spring Boot Admin 4.2.0 | 监控端与被监控端一个模块打两个 jar（端口：监控端 8158 走 HTTP Basic，被监控端 8159） |
 
 ### 2.10 可观测性
 
@@ -298,14 +298,14 @@ clone 下来第一条命令都是死的；而如果 bom 同时又继承根 pom�
 | Spring Boot | 4.2.0 | 基础框架（Spring Framework 7） |
 | Spring Cloud | 2026.0.0 | 微服务基础 |
 | Spring Cloud Alibaba | 2025.1.0.0 | Sentinel、Nacos 等 |
-| Spring AI | 2.1.0 | AI 集成 |
+| Spring AI | 2.1.1 | AI 集成 |
 | Spring AI Alibaba | 2.1.0.1 | DashScope 接入 |
 | Spring Modulith | 2.2.0 | 模块化单体 |
 | MyBatis-Plus | 3.5.19 | ORM（Boot 4 专用 starter） |
-| Redisson | 4.8.0 | Redis 客户端与分布式锁 |
-| Netty | 4.2.21.Final | 网络框架 |
-| Spring Boot Admin | 4.1.6 | 应用监控 |
-| springdoc-openapi | 3.2.1 | OpenAPI 3 文档 |
+| Redisson | 4.9.0 | Redis 客户端与分布式锁 |
+| Netty | 4.2.22.Final | 网络框架 |
+| Spring Boot Admin | 4.2.0 | 应用监控 |
+| springdoc-openapi | 3.3.0 | OpenAPI 3 文档 |
 | Hutool | 5.8.48 | 工具库 |
 | JJWT | 0.13.0 | JWT |
 
