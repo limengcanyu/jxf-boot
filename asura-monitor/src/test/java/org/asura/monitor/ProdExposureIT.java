@@ -1,11 +1,12 @@
 package org.asura.monitor;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.http.HttpStatus;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -19,39 +20,56 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
 		properties = "spring.profiles.active=prod")
-@AutoConfigureTestRestTemplate
 class ProdExposureIT {
 
-	@Autowired
-	private TestRestTemplate rest;
+	@LocalServerPort
+	private int port;
+
+	private RestTestClient client;
+
+	@BeforeEach
+	void setUp() {
+		client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+	}
+
+	/** 只取状态码：这一组用例验的是"暴露/不暴露"，不是 body 结构。 */
+	private HttpStatusCode status(String uri) {
+		return client.get().uri(uri).exchange()
+				.expectBody(String.class).returnResult().getStatus();
+	}
+
+	private String body(String uri) {
+		return client.get().uri(uri).exchange()
+				.expectBody(String.class).returnResult().getResponseBody();
+	}
 
 	@Test
 	@DisplayName("内部结构端点在生产 profile 下不可访问")
 	void internalEndpointsAreNotExposed() {
-		assertThat(rest.getForEntity("/actuator/env", String.class).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-		assertThat(rest.getForEntity("/actuator/configprops", String.class).getStatusCode())
+		assertThat(status("/actuator/env")).isEqualTo(HttpStatus.NOT_FOUND);
+		assertThat(status("/actuator/configprops"))
 			.isEqualTo(HttpStatus.NOT_FOUND);
-		assertThat(rest.getForEntity("/actuator/beans", String.class).getStatusCode())
+		assertThat(status("/actuator/beans"))
 			.isEqualTo(HttpStatus.NOT_FOUND);
-		assertThat(rest.getForEntity("/actuator/threaddump", String.class).getStatusCode())
+		assertThat(status("/actuator/threaddump"))
 			.isEqualTo(HttpStatus.NOT_FOUND);
-		assertThat(rest.getForEntity("/actuator/mappings", String.class).getStatusCode())
+		assertThat(status("/actuator/mappings"))
 			.isEqualTo(HttpStatus.NOT_FOUND);
 	}
 
 	@Test
 	@DisplayName("health / info / metrics / prometheus 仍然可用——监控系统要能抓")
 	void monitoringEndpointsStayAvailable() {
-		assertThat(rest.getForEntity("/actuator/health", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
-		assertThat(rest.getForEntity("/actuator/info", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
-		assertThat(rest.getForEntity("/actuator/metrics", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
-		assertThat(rest.getForEntity("/actuator/prometheus", String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+		assertThat(status("/actuator/health")).isEqualTo(HttpStatus.OK);
+		assertThat(status("/actuator/info")).isEqualTo(HttpStatus.OK);
+		assertThat(status("/actuator/metrics")).isEqualTo(HttpStatus.OK);
+		assertThat(status("/actuator/prometheus")).isEqualTo(HttpStatus.OK);
 	}
 
 	@Test
 	@DisplayName("health 不向未认证调用者暴露组件详情")
 	void healthHidesDetailsWithoutAuth() {
-		String body = rest.getForObject("/actuator/health", String.class);
+		String body = body("/actuator/health");
 
 		assertThat(body).contains("\"status\":\"UP\"");
 		assertThat(body).as("组件详情里有磁盘绝对路径、容量、证书链，不该给匿名调用者")
