@@ -1,16 +1,14 @@
 package org.asura.resilience4j;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -40,19 +38,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
                 // 断言的语义（超额必须 429 而不是 500）没有放宽。主代码的示例配置不动。
                 "resilience4j.ratelimiter.configs.default.limitRefreshPeriod=10s"
         })
-@AutoConfigureTestRestTemplate
 class ResilienceApiIT {
 
-    @Autowired
-    private TestRestTemplate restTemplate;
+    @LocalServerPort
+    private int port;
+
+    private RestTestClient client;
+
+    @BeforeEach
+    void setUp() {
+        client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+    }
 
     @Test
     void rateLimiterRejectsWithTooManyRequestsInsteadOfInternalError() {
         List<HttpStatus> statuses = new ArrayList<>();
         for (int i = 0; i < 5; i++) {
-            ResponseEntity<String> response =
-                    read("/ratelimiter/limiter1");
-            statuses.add(HttpStatus.valueOf(response.getStatusCode().value()));
+            statuses.add(statusOf(read(HttpMethod.GET, "/ratelimiter/limiter1")));
         }
         assertEquals(HttpStatus.OK, statuses.get(0), "第 1 次应当通过");
         assertEquals(HttpStatus.OK, statuses.get(2), "backendA 配置为 3 次/秒，第 3 次仍应通过");
@@ -61,18 +63,16 @@ class ResilienceApiIT {
 
         // 退避时长必须出现在响应头里：标准客户端、网关、SDK 读的是 Retry-After，
         // 不是 body 里的私有字段。原来只有 body 的 retryAfterSeconds，头是空的。
-        ResponseEntity<String> limited = read("/ratelimiter/limiter1");
-        assertEquals(HttpStatus.TOO_MANY_REQUESTS, HttpStatus.valueOf(limited.getStatusCode().value()));
-        assertEquals("1", limited.getHeaders().getFirst("Retry-After"), "429 必须带 Retry-After 头");
+        EntityExchangeResult<byte[]> limited = read(HttpMethod.GET, "/ratelimiter/limiter1");
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, statusOf(limited));
+        assertEquals("1", limited.getResponseHeaders().getFirst("Retry-After"), "429 必须带 Retry-After 头");
     }
 
     @Test
     void rateLimitedEndpointRejectsNonGetWithoutSpendingAPermit() {
         // 端点原来是不限方法的 @RequestMapping：HEAD / OPTIONS / POST 都命中方法体、各吃一个令牌，
         // 监控探活会把自己的限流配额吃掉。现在只映射 GET，其它方法在进入方法体前就被 405 拦下。
-        ResponseEntity<byte[]> post = restTemplate.exchange(
-                "/ratelimiter/limiter1", HttpMethod.POST, null, byte[].class);
-        assertEquals(HttpStatus.METHOD_NOT_ALLOWED, HttpStatus.valueOf(post.getStatusCode().value()));
+        assertEquals(HttpStatus.METHOD_NOT_ALLOWED, statusOf(read(HttpMethod.POST, "/ratelimiter/limiter1")));
     }
 
     @Test
@@ -82,10 +82,10 @@ class ResilienceApiIT {
         List<HttpStatus> statuses = new ArrayList<>();
         List<String> bodies = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
-            ResponseEntity<String> response =
-                    read("/circuitbreaker/circuitBreakerWithFallbackMethod?fail=true");
-            statuses.add(HttpStatus.valueOf(response.getStatusCode().value()));
-            bodies.add(response.getBody());
+            EntityExchangeResult<byte[]> response =
+                    read(HttpMethod.GET, "/circuitbreaker/circuitBreakerWithFallbackMethod?fail=true");
+            statuses.add(statusOf(response));
+            bodies.add(bodyOf(response));
         }
         assertEquals(List.of(HttpStatus.OK, HttpStatus.OK, HttpStatus.OK, HttpStatus.OK, HttpStatus.OK, HttpStatus.OK),
                 statuses, "配了 fallback 就该一直有兜底文案，不能有 500");
@@ -96,9 +96,7 @@ class ResilienceApiIT {
     void circuitBreakerOpensAfterConfiguredThresholdAndReturnsServiceUnavailable() {
         List<HttpStatus> statuses = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
-            ResponseEntity<String> response =
-                    read("/circuitbreaker/circuitBreakerNoFallbackMethod");
-            statuses.add(HttpStatus.valueOf(response.getStatusCode().value()));
+            statuses.add(statusOf(read(HttpMethod.GET, "/circuitbreaker/circuitBreakerNoFallbackMethod")));
         }
         // backendA：slidingWindowSize=5、minimumNumberOfCalls=3、failureRateThreshold=50
         long failures = statuses.stream().filter(s -> s == HttpStatus.INTERNAL_SERVER_ERROR).count();
@@ -112,11 +110,11 @@ class ResilienceApiIT {
     @Test
     void rateLimiterWithFallbackReturnsFallbackBody() {
         // backendC：3 次 / 10 秒，超过后走 fallback 而不是抛异常
-        String first = read("/ratelimiter/limiter3").getBody();
+        String first = bodyOf(read(HttpMethod.GET, "/ratelimiter/limiter3"));
         assertEquals("limiter3 result", first);
-        read("/ratelimiter/limiter3").getBody();
-        read("/ratelimiter/limiter3").getBody();
-        String fourth = read("/ratelimiter/limiter3").getBody();
+        read(HttpMethod.GET, "/ratelimiter/limiter3");
+        read(HttpMethod.GET, "/ratelimiter/limiter3");
+        String fourth = bodyOf(read(HttpMethod.GET, "/ratelimiter/limiter3"));
         assertEquals("限流回调结果", fourth, "配置了 fallbackMethod 的端点应返回兜底文案而不是 429");
     }
 
@@ -128,15 +126,20 @@ class ResilienceApiIT {
      * 于是客户端在用 String 提取时既可能报 "Error while extracting response"，
      * 也可能协商到 JSON 拿到一个带引号的字符串。这不是服务端缺陷，是测试客户端选错了读取类型。
      */
-    private ResponseEntity<String> read(String path) {
-        // Accept 必须显式写：RestTemplate 默认协商到 application/json，String 返回值会变成
-        // 带引号的 JSON 字符串（"limiter3 result"），断言文案就永远对不上真实内容。
-        // 也不加 */*——那又回到 JSON 了。
-        HttpHeaders headers = new HttpHeaders();
-        headers.setAccept(List.of(MediaType.TEXT_PLAIN, MediaType.APPLICATION_PROBLEM_JSON));
-        ResponseEntity<byte[]> raw = restTemplate.exchange(path, HttpMethod.GET,
-                new HttpEntity<>(headers), byte[].class);
-        String body = raw.getBody() == null ? null : new String(raw.getBody(), StandardCharsets.UTF_8);
-        return ResponseEntity.status(raw.getStatusCode()).headers(raw.getHeaders()).body(body);
+    private EntityExchangeResult<byte[]> read(HttpMethod method, String path) {
+        // Accept 必须显式写：默认会协商到 application/json，String 返回值就变成带引号的
+        // JSON 字符串（"limiter3 result"），断言文案永远对不上真实内容。也不加 */*——那又回到 JSON。
+        RestTestClient.RequestBodySpec spec = client.method(method).uri(path)
+                .accept(MediaType.TEXT_PLAIN, MediaType.APPLICATION_PROBLEM_JSON);
+        return spec.exchange().expectBody(byte[].class).returnResult();
+    }
+
+    private static HttpStatus statusOf(EntityExchangeResult<byte[]> result) {
+        return HttpStatus.valueOf(result.getStatus().value());
+    }
+
+    private static String bodyOf(EntityExchangeResult<byte[]> result) {
+        byte[] bytes = result.getResponseBody();
+        return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
     }
 }

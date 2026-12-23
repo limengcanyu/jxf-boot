@@ -4,10 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -26,19 +24,19 @@ import org.springframework.web.client.RestTemplate;
  * <p>单独一个类，是因为要把 {@code max-file-size} 压到 1KB：发一个 4KB 文件就能触发
  * {@code MaxUploadSizeExceededException}，不必真造 11MB 的请求体。
  *
- * <p>为什么不用共享的 {@link TestRestTemplate}：它底层的 JDK HttpClient 对 multipart 会走
- * chunked 编码，服务端读到上限就拒绝、连接被重置，客户端只能看到 I/O error 而不是 413。
+ * <p>为什么不用封装好的测试客户端：它们底层都是 JDK HttpClient，对 multipart 会走 chunked 编码，
+ * 服务端读到上限就拒绝、连接被重置，客户端只能看到 I/O error 而不是 413。
  * 这里换成 {@link SimpleClientHttpRequestFactory}，请求体先缓冲再带定长 Content-Length 发出，
- * 才能稳定读到服务端的响应。
+ * 才能稳定读到服务端的响应。这也是这组用例仍然直接用 {@link RestTemplate} 的原因——它没被弃用，
+ * 被弃用并已迁走的是"自带测试便利"的那层封装。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.servlet.multipart.max-file-size=1KB",
         "spring.servlet.multipart.max-request-size=2KB"})
-@AutoConfigureTestRestTemplate
 class UploadLimitIT {
 
-    @Autowired
-    private TestRestTemplate restTemplate;
+    @LocalServerPort
+    private int port;
 
     private final RestTemplate fixedLength = new RestTemplate(new SimpleClientHttpRequestFactory());
 
@@ -72,7 +70,7 @@ class UploadLimitIT {
         headers.setContentType(MediaType.MULTIPART_FORM_DATA);
         try {
             return fixedLength.postForEntity(
-                    restTemplate.getRootUri() + "/upload", new HttpEntity<>(form, headers), String.class);
+                    "http://localhost:" + port + "/api/upload", new HttpEntity<>(form, headers), String.class);
         } catch (HttpStatusCodeException e) {
             // RestTemplate 默认把 4xx 当异常抛；这里要看的就是 413 的 body
             return ResponseEntity.status(e.getStatusCode()).body(e.getResponseBodyAsString());

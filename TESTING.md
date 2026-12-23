@@ -2533,10 +2533,22 @@ assertThat(body.get("msg")).isEqualTo("缺少必填参数：companyId");
    `RequestHeadersSpec<?>`，之后不能再点 `contentType`。写 `raw(method, path, contentType, body, accept)` 这类 helper 时，
    把中间态声明成 `RestTestClient.RequestBodySpec`，最后一步 `body` 的返回值接成 `RequestHeadersSpec<?>` 再 `exchange()`。
 
-进度：4.6.226 已迁 17 个测试类 / 88 条 IT——`asura-netty`（3 个 / 8 条）、`asura-basic`（3 个 / 21 条）、
+进度：4.6.226 已迁 21 个测试类 / 121 条 IT——`asura-netty`（3 个 / 8 条）、`asura-basic`（3 个 / 21 条）、
 `asura-monitor`（3 个 / 13 条）、`asura-code-executor`（2 个 / 16 条）、`asura-auto-configuration`（2 个 / 7 条）、
-`asura-admin`（2 个 / 12 条）、`asura-configuration-processor`（1 个 / 7 条）、`asura-deploy`（1 个 / 4 条）。
+`asura-admin`（2 个 / 12 条）、`asura-configuration-processor`（1 个 / 7 条）、`asura-deploy`（1 个 / 4 条）、
+`asura-resilience`（2 个 / 8 条）、`asura-restful`（2 个 / 20 条）。
 剩余清单与"哪几个不该迁"的判定见 `MODULE_REVIEW.md` 4.6.226。
+
+两条只有迁到 `asura-restful`/`asura-resilience` 才会撞上的：
+
+- **context-path 不会自动带上**。`restTemplate.getRootUri()` 以前帮忙拼了 `server.servlet.context-path`，
+  `RestTestClient` 只认你给的 baseUrl。有 context-path 的应用要写成
+  `bindToServer().baseUrl("http://localhost:" + port + "/api")`，否则每条请求都打到 `/` 上、全成 404。
+- **413 仍然测不出来**，原因没变：`RestTestClient` 底层也是 JDK HttpClient，multipart 走 chunked，
+  服务端读到上限就断连，客户端只看到 I/O error。要验 `MaxUploadSizeExceededException` 的 413，
+  继续用 `RestTemplate` + `SimpleClientHttpRequestFactory`（定长 Content-Length）——被弃用的是
+  `TestRestTemplate` 那层封装，`RestTemplate` 本身没弃用。`asura-restful/UploadLimitIT` 就是这么留的，
+  只把"取根地址"从前置 bean 换成 `@LocalServerPort`。
 
 需要 Basic 认证的用例（`asura-admin`）：`RestTestClient` 没有"构造时带用户名口令"的重载，
 用 `.defaultHeader("Authorization", "Basic " + Base64...)` 预置，等价且更好读；只有"错口令"这类用例

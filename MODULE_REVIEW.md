@@ -6531,10 +6531,23 @@ basic 3+3+15=21 条全绿，测试容器清零。
 改用 `.defaultHeader("Authorization", "Basic " + Base64...)` 预置，错口令那条另建一个客户端；`asura-deploy`
 是自己起上下文、一个类跑两套 profile 的形态，client 不绑 baseUrl 直接打绝对 URL 即可。至此 17 个类 / 88 条 IT 迁完。
 
-剩余 15 个文件里，`asura-guava`/`asura-redis-jedis` 两个用裸 `HttpClient`、`asura-http-client`/`asura-logstash`
-两个是包装器单测（合计 4 个不迁），真正待迁 11 个：`asura-ai-alibaba`、`asura-caffeine`、`asura-fastexcel`（2 个，含
+**第五批**：`asura-resilience`（`ResilienceApiIT` 5 条 + `SentinelFlowControlIT` 3 条；`HttpEnvelopeIT` 本来就用裸
+`HttpClient`，不迁）、`asura-restful`（`AsuraRestfulIT` 18 条 + `UploadLimitIT` 2 条）。这批有两处"迁了会坏"，
+都是踩过才知道的：
+
+1. **context-path**：`restTemplate.getRootUri()` 以前替我们拼了 `server.servlet.context-path`，`RestTestClient` 不会读。
+   `asura-restful` 的 baseUrl 必须写成 `http://localhost:{port}/api`，漏掉就是"整套用例全 404"。
+2. **413 依然测不出来**：`RestTestClient` 底层同样是 JDK HttpClient、multipart 走 chunked，服务端读到上限断连，
+   客户端只见 I/O error。`UploadLimitIT` 因此保留 `RestTemplate` + `SimpleClientHttpRequestFactory`（定长 Content-Length）——
+   被弃用的是 `TestRestTemplate` 这层封装，`RestTemplate` 本身没弃用；只把"取根地址"改成 `@LocalServerPort`。
+   顺带：`ResilienceApiIT`/`SentinelFlowControlIT` 原来靠 `byte[]` + 手工解码绕开"字符串转换器只认 text/plain"，
+   迁后仍是 `expectBody(byte[].class)`，`Retry-After` 这类响应头从 `getResponseHeaders()` 取。
+3. 迁移时补上"创建成功"的状态码断言（原来是 `postForEntity` 后不看状态码），实测是 **201 CREATED**，不是 200。
+
+剩余 11 个文件里，`asura-guava`/`asura-redis-jedis` 两个用裸 `HttpClient`、`asura-http-client`/`asura-logstash`
+两个是包装器单测（合计 4 个不迁），真正待迁 7 个：`asura-ai-alibaba`、`asura-caffeine`、`asura-fastexcel`（2 个，含
 multipart 导入导出）、`asura-i18n`、`asura-knife4j`、`asura-log`、`asura-logstash` 的 `LogstashHealthGroupsIT`、
-`asura-resilience`（3 个）、`asura-restful`（2 个，含 413 与 multipart 上传上限）、`asura-skywalking`、`asura-tree`。
+`asura-skywalking`、`asura-tree`。
 
 ### 4.6.225 依赖升到最新稳定版：26 项升、2 项按住、一堆"假更新"不碰（4.6.225）
 
