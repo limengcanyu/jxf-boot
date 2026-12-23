@@ -195,6 +195,10 @@
   `FAIL_ON_UNKNOWN_PROPERTIES=true` 的默认值。Boot 4 换成 Jackson 3 后默认值翻成 `false`，
   防线当场变成"静默接受"，而三条测试一条都没红（因为它们的断言还是成立的）。
   改成显式配置 + 400 点名之后，测试才真的在验证"客户端知道自己错了"。
+  同一个版本还翻了另一个默认值：`FAIL_ON_TRAILING_TOKENS` 从 `false` 变 `true`。粘包报文在 Jackson 2 下
+  "静默只解析第一条"，在 Jackson 3 下抛 `MismatchedInputException`。看起来"变好了"，但对自定义协议栈来说
+  失败模式只是从"静默丢"变成"报错后照样整帧丢"，帧解码器该写还得写（4.6.186）。
+  **升级大版本时，默认值翻转要逐个 `isEnabled()` 实测**，别背 Jackson 2 的默认值。
 - **判断"这个依赖到底谁在用"，别靠 grep，靠 `dependency:analyze`**。全仓一条命令：
   `mvn -o dependency:analyze -DignoreNonCompile=true`，输出分"Used undeclared（用了却没声明，靠传递活着）"
   和"Unused declared（声明了没人用）"两栏。前者在 BOM 一动就会消失，后者是纯粹的负担。

@@ -13,9 +13,9 @@
 
     <dependencies>
 
-        <!-- Jackson 2（Boot 4 的 HTTP 层是 Jackson 3；这里是本模块自己用的那套，从根 pom 的公共依赖里挪出来的） -->
+        <!-- Jackson 3：JsonUtils 用它（Boot 4 的 HTTP 层也是这套，版本由 Boot BOM 管） -->
         <dependency>
-            <groupId>com.fasterxml.jackson.core</groupId>
+            <groupId>tools.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
         </dependency>
         <dependency>

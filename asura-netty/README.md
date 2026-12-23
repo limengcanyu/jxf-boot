@@ -80,9 +80,11 @@ pipeline.addLast(NameRouteHandler.fallback());   // 其它 → 兜底
 **为什么 handler 里不关连接**：原来每条回完就 `ctx.close()`，于是"长连接"只活到第一次发送之后——客户端第二次往后全在往已关闭的 channel 写，`writeAndFlush` 的失败 future 没人看，接口照样返回成功。现在关连接的时机交给发起方：临时连接的客户端自己关，长连接保持。
 
 **为什么两端都要帧解码器**：TCP 是字节流，"一条消息"在网络上没有边界。只挂 `StringDecoder` 时，
-一次读到 `{"name":"张三"}{"name":"赵四"}` 会被当成一个字符串交给 Jackson，而 Jackson 2 的
-`readValue` 默认 `FAIL_ON_TRAILING_TOKENS=false`——**只解析第一个对象，后面的静默丢掉，连日志都没有**；
-反过来一条 JSON 被 TCP 拆成两段，两段各自解析失败、各记一条 warn，消息凭空消失。
+一次读到 `{"name":"张三"}{"name":"赵四"}` 会被当成一个字符串交给 Jackson。Jackson 2 时代这里更糟：
+`readValue` 默认 `FAIL_ON_TRAILING_TOKENS=false`，**只解析第一个对象、后面的静默丢掉，连日志都没有**；
+迁移到 Jackson 3 后这个默认值翻成了 `true`，粘包会抛 `MismatchedInputException`，
+`JsonMessageDecoder` 能记一条 warn——但报文依然整帧丢弃，第二条照样丢。反过来一条 JSON 被 TCP 拆成两段，
+两段各自解析失败、各记一条 warn，消息同样凭空消失。
 本机 loopback 的报文小、几乎总是一包到，示例因此一直"能跑"。
 现在协议定死"一条 JSON 一行"：入站 `LineBasedFrameDecoder`、出站 `LineEncoder`，
 单帧上限 1MB（两端必须一致，超了直接断开而不是把缓冲区撑爆）。
@@ -130,7 +132,7 @@ mvn -B -pl asura-netty -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false 
 | `JsonMessageDecoderTest` | 3 | 合法报文解成 `UserMessage`；非法 JSON 丢弃且连接不断；缺 name / 全空白丢弃 |
 | `NameRouteHandlerFailureTest` | 3 | 非 `UserMessage` 不认领；回写失败关连接；链路异常记 warn 并关闭、异常不再上冒 |
 | `NameRouteHandlerTest` | 7 | 三条路由规则各命中一次、非法报文丢弃、**回包后连接仍 active**、同连接连发三条 |
-| `JsonUtilsTest` | 6 | 往返、缺字段、非法报文带原文、类型不匹配、序列化失败带对象、`withAddress` 不改原对象 |
+| `JsonUtilsTest` | 7 | 往返、缺字段、非法报文带原文、类型不匹配、序列化失败带对象、未知字段被忽略、`withAddress` 不改原对象 |
 | `NettyPropertiesTest` | 6 | 默认值、客户端端口跟随服务端、两端独立、越界端口快速失败、空白 host 回退、null host 也回退 |
 | `SendResultTest` | 2 | 出参字段就是 JSON key，同值相等 |
 | `AsuraNettyApplicationTest` | 1 | 整上下文能起：Spring + 服务端监听 + 客户端连上（端口全取空闲端口） |

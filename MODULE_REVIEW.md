@@ -6486,6 +6486,41 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.186 asura-netty：`JsonUtils` 迁到 Jackson 3，顺手发现两个默认值都翻了
+
+4.6.185 把 Redisson 切到 Jackson 3 之后，`asura-netty` 的 `JsonUtils` 成了仓库里**唯一一处我们自己的、
+还在用 Jackson 2 的应用代码**（`asura-jackson` 是演示模块，故意保留）。它只有两个方法、一个静态 mapper，
+迁移本身很小，但暴露的问题不小。
+
+**改了什么**
+
+| 文件 | 改动 |
+| :--- | :--- |
+| `asura-netty/.../utils/JsonUtils.java` | `new ObjectMapper()` → `JsonMapper.shared()`；`catch (JsonProcessingException)` → `catch (JacksonException)`（Jackson 3 的异常已 unchecked，旧 catch 编译不过）；注释写明"别换成带 default typing 的 mapper" |
+| `asura-netty/pom.xml` | `com.fasterxml.jackson.core:jackson-databind` → `tools.jackson.core:jackson-databind` |
+| `asura-netty/.../JsonUtilsTest.java` | 6 条 → 7 条，新增"未知字段被忽略"，钉住默认值翻转后的行为 |
+
+**两个默认值翻转，都是实测出来的**
+
+| Feature | Jackson 2 | Jackson 3 | 影响 |
+| :--- | :--- | :--- | :--- |
+| `FAIL_ON_UNKNOWN_PROPERTIES` | `true` | `false` | 老客户端多发字段不再报错。对 netty 是对的方向，但它是行为变化，必须有测试钉住，否则"哪天又翻回去"没人知道 |
+| `FAIL_ON_TRAILING_TOKENS` | `false` | `true` | 粘包时从"静默只解析第一条"变成抛 `MismatchedInputException`。看起来变好，实际仍是整帧丢弃——`JsonMessageDecoder` 记一条 warn 就完了，第二条报文照样丢，**帧解码器该写还得写** |
+
+第二个是这轮最有价值的发现，因为它会让人误以为"升级 Jackson 3 顺手把粘包问题解决了"。
+`asura-netty/README.md` 里"为什么两端都要帧解码器"那段已经按新失败模式重写，
+`TESTING.md` 里也加了"升级大版本要逐个 `isEnabled()` 实测默认值"这条。
+
+**验证**
+
+- `asura-netty` 单元 62 条全绿（`JsonUtilsTest` 7 条，含新增的未知字段用例）。
+- `NettyRoundTripIT` 4 条 + `NettyFramingIT` 3 条全绿：真实 socket，含"一次写两条回两条""一条分两段写仍能回"。
+  这两条 IT 恰好是"粘包/拆包仍然必须靠切帧"的活证据——Jackson 3 换成抛异常也没让它们变成可选项。
+- 不涉及容器，无需清理。
+
+**迁移后的 Jackson 2 清单**：注解 jar（被 Jackson 3 复用）、Spring Kafka 的 `JsonSerializer`、ES 客户端内部的
+`JacksonJsonpMapper`、演示模块 `asura-jackson`。前三个只能等上游，最后一个是我们故意留的对照样本。
+
 ### 4.6.185 asura-redisson：把 Redisson 的 codec 从 Jackson 2 换成 Jackson 3，结果四条 IT 一起红
 
 4.6.184 之后，Jackson 2 在本仓库还有三个用途：Spring Kafka 的 `JsonSerializer`（上游没得选）、

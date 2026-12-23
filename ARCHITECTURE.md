@@ -204,6 +204,8 @@ Jackson 2 用途可以归成三类：①**注解 jar**——Jackson 3 的 databi
 `ObjectMapper`，`elasticsearch-java` 的 `JacksonJsonpMapper` 同理；③**演示模块** `asura-jackson`，专门演示
 "HTTP 走 3、非 HTTP 走 2"的分工。Redisson 这条链路已在 4.6.185 切到 `JsonJackson3Codec`，
 它的自定义 `ObjectMapper` 也随之删除——Jackson 3 内建 `java.time`，`Instant` 默认就是 ISO 字符串。
+`asura-netty` 的 `JsonUtils` 在 4.6.186 迁到 `JsonMapper.shared()`，迁移时要留意的不是 API 形态，
+而是**默认值翻转**：`FAIL_ON_UNKNOWN_PROPERTIES` 由 `true` 变 `false`、`FAIL_ON_TRAILING_TOKENS` 由 `false` 变 `true`。
 
 方向必须是"父自身完整、子继承父"。反过来（根 pom `import` `asura-bom`）有两个死结：
 子必须先存在于本地或远程仓库，否则 Maven 读根 pom 就报 `Non-resolvable import POM`——
