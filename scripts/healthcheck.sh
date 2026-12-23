@@ -151,9 +151,17 @@ import sys, xml.etree.ElementTree as ET
 r = ET.parse(sys.argv[1]).getroot()
 c = {x.get('type'): (int(x.get('missed')), int(x.get('covered'))) for x in r.findall('counter')}
 def p(t):
-    m, cv = c.get(t, (0, 0)); tot = m + cv
-    return 0.0 if tot == 0 else cv * 100.0 / tot
-print(f"行 {p('LINE'):.1f}% 分支 {p('BRANCH'):.1f}%")
+    m, cv = c.get(t, (0, 0))
+    # 0/0 表示这段代码里没有分支（直线代码），不是"分支覆盖 0%"。
+    # 早先返回 0.0，asura-admin 这种没有 if/else 的模块就被判成"分支 0.0%"，
+    # 看起来像一条分支都没测到，实际是根本没有分支可测。
+    return None if m + cv == 0 else cv * 100.0 / (m + cv)
+
+def fmt(t):
+    v = p(t)
+    return "无" if v is None else f"{v:.1f}%"
+
+print(f"行 {fmt('LINE')} 分支 {fmt('BRANCH')}")
 PY
 )
         record PASS "覆盖率" "$cov"

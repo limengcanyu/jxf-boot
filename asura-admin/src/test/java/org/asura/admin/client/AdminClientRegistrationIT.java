@@ -18,6 +18,7 @@ import org.springframework.http.MediaType;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -53,6 +54,15 @@ class AdminClientRegistrationIT {
 
     private static final TestRestTemplate ADMIN = new TestRestTemplate(USERNAME, PASSWORD);
     private static final JsonMapper MAPPER = JsonMapper.shared();
+
+    /**
+     * 控制台侧的请求客户端。
+     *
+     * <p>提到字段而不是在方法里 {@code newHttpClient()}：这个方法要连着发 3 个请求，
+     * 每次新建都是一个独立连接池，且没有 close 的时机。卫生检查对"方法内建池"一律报点，
+     * 这里本来就该复用。
+     */
+    private static final HttpClient CONSOLE = HttpClient.newHttpClient();
 
     @BeforeAll
     static void startBoth() throws IOException {
@@ -139,13 +149,12 @@ class AdminClientRegistrationIT {
         JsonNode instance = awaitRegisteredInstance();
         String id = instance.path("id").asText();
 
-        java.net.http.HttpClient http = java.net.http.HttpClient.newHttpClient();
         String basic = "Basic " + Base64.getEncoder()
                 .encodeToString((USERNAME + ":" + PASSWORD).getBytes(StandardCharsets.UTF_8));
         String base = "http://localhost:" + serverPort;
 
         // 1. 打开控制台首页，取浏览器会拿到的那个 cookie
-        java.net.http.HttpResponse<String> page = http.send(java.net.http.HttpRequest.newBuilder(URI.create(base + "/"))
+        java.net.http.HttpResponse<String> page = CONSOLE.send(java.net.http.HttpRequest.newBuilder(URI.create(base + "/"))
                 .header("Authorization", basic).GET().build(), java.net.http.HttpResponse.BodyHandlers.ofString());
         assertThat(page.statusCode()).isEqualTo(200);
         String cookie = page.headers().allValues("Set-Cookie").stream()
@@ -156,7 +165,7 @@ class AdminClientRegistrationIT {
         String token = cookie.substring("XSRF-TOKEN=".length());
 
         // 2. 按 SBA 前端的方式写：cookie 原值 -> X-XSRF-TOKEN 头
-        java.net.http.HttpResponse<String> post = http.send(java.net.http.HttpRequest.newBuilder(
+        java.net.http.HttpResponse<String> post = CONSOLE.send(java.net.http.HttpRequest.newBuilder(
                         URI.create(base + "/instances/" + id + "/actuator/loggers/org.asura"))
                 .header("Authorization", basic)
                 .header("Content-Type", "application/json")

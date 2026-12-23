@@ -53,7 +53,12 @@ public class AdminServerSecurityConfig {
                         .anyRequest().authenticated())
                 .httpBasic(Customizer.withDefaults())
                 .formLogin(Customizer.withDefaults())
-                .logout(logout -> logout.logoutSuccessUrl("/"))
+                // 登出必须顺手删掉 XSRF-TOKEN cookie：session 销毁后服务端不再认这个 token，
+                // 但浏览器还留着它，SPA 会把失效 token 放进 X-XSRF-TOKEN，
+                // 拿到的是 403「拒绝访问」而不是 401「请重新登录」——用户看到的是"点了没反应"。
+                .logout(logout -> logout
+                        .logoutSuccessUrl("/")
+                        .deleteCookies("XSRF-TOKEN"))
                 .csrf(csrf -> csrf
                         .csrfTokenRepository(csrfTokens)
                         .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())

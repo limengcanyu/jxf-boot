@@ -6486,6 +6486,43 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.195 asura-admin：登出清了 session 却没清 CSRF cookie，SPA 重新登录后每个按钮都 403
+
+P1 第四个模块。两个应用（监控端 / 被监控端）共 24 条单测 + 12 条 IT，行覆盖 49/49，
+模块本身是直线代码、没有分支。CSRF cookie 下发、`POST /instances` 免校验、
+被监控端 actuator 不能裸奔这些坑前面几轮都钉住了。本轮三处：
+
+**缺陷一：`logout` 只清 session，`XSRF-TOKEN` cookie 留在浏览器里**
+
+控制台是纯静态 SPA，写操作靠 axios 读 `XSRF-TOKEN` cookie 放进 `X-XSRF-TOKEN` 头。
+登出时 session 销毁、服务端不再认这个 token，但浏览器还留着它——用户重新登录后，
+第一个写操作会把失效 token 发上来，拿到 **403「拒绝访问」而不是 401「请重新登录」**，
+表现是"按钮点了没反应"，排查时完全看不出是 CSRF。修法：`logout.deleteCookies("XSRF-TOKEN")`。
+
+**踩坑一：Tomcat 用 `Expires=Thu, 01 Jan 1970` 表达删除，不是 `Max-Age=0`。**
+断言只认 `Max-Age=0` 会假失败，两种写法都要接受。
+
+**踩坑二：这个场景用 MockMvc 测不出来，而且会让别的测试变红。**
+先在 `AdminServerSecurityConfigTest` 里加了 `cookie().maxAge("XSRF-TOKEN", 0)` 的断言，
+它自己过了，却把同一个类里 `writeWithCookieTokenPasses` 弄红了——诊断打印显示：
+MockMvc 里 logout 之后的 `GET /` 响应完全不带 `Set-Cookie`，而单独跑同一个用例又有。
+最后把断言整体挪到真端口的 `AdminServerSecurityIT`：GET 首页拿 cookie → POST /logout
+断言清 cookie → 再 GET 首页断言拿到新的非空 token，三步全绿。
+**凡是依赖 `Set-Cookie` 生命周期的断言，一律放 IT，不要放 MockMvc。**
+
+**改进三：体检脚本把"没有分支"显示成"分支 0.0%"**
+
+`asura-admin` 全是直线代码，jacoco 报 `BRANCH 0/0`。脚本的 `p()` 在 `tot == 0` 时返回 `0.0`，
+于是体检表上写"分支 0.0%"——看起来像一条分支都没测到，实际是没有分支可测。
+改成返回 `None`，显示"分支 无"。
+
+**顺带**：`AdminClientRegistrationIT` 里方法内 `HttpClient.newHttpClient()` 提到 `static final`
+字段复用（这条在 baseline 里登记了两轮，本轮清掉），`scripts/test-hygiene-baseline.txt` 删掉
+`asura-admin` 那一行。
+
+**测试**：24 条单元不变（删掉了那条放错位置的 MockMvc 断言），IT 11 → 12 条。
+行 49/49、方法 19/19。IT 都是同 JVM 起两个上下文，不产容器。
+
 ### 4.6.194 asura-security：密码上限按字符算，BCrypt 按字节卡——合法注册请求换来 500
 
 P1 第三个模块，也是 P1 里最重的一个（112 条单测 + 27 条 IT，IT 起真 MySQL）。

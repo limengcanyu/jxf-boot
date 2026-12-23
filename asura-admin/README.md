@@ -162,7 +162,7 @@ CSRF 仍然 disable：调用方是机器，没有浏览器会话。
 
 ```bash
 mvn -B -o -pl asura-admin -Dtest='!*IT' verify -Pcoverage   # 24 条单测 + 覆盖率
-mvn -B -o -pl asura-admin -Dtest='*IT' test                  # 11 条集成
+mvn -B -o -pl asura-admin -Dtest='*IT' test                  # 12 条集成
 ```
 
 单测（MockMvc，不起真端口）：
@@ -179,10 +179,10 @@ mvn -B -o -pl asura-admin -Dtest='*IT' test                  # 11 条集成
 
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
-| `AdminServerSecurityIT` | 5 | 匿名读 `/instances` 401、匿名看不到控制台、密码错 401、**注册指向内网的实例被 SSRF 拦下**、带凭据读到空数组 |
+| `AdminServerSecurityIT` | 6 | 匿名读 `/instances` 401、匿名看不到控制台、密码错 401、**注册指向内网的实例被 SSRF 拦下**、带凭据读到空数组、**登出清掉 `XSRF-TOKEN` 且重新打开首页立刻拿到新 token** |
 | `AdminClientRegistrationIT` | 6 | 真起监控端 + 被监控端：注册成功且 UP、上报端点只有白名单四项、被监控端自身没有 `/instances` 与首页、业务接口可访问、**被监控端 actuator 要凭据**、**控制台改日志级别走通（取 cookie token 再 POST）** |
 
-覆盖率：行 47/47、分支 100%（无分支）、方法 19/19、类 7/7。
+覆盖率：行 49/49、分支 0/0（这个模块是直线代码，没有 if/else）、方法 19/19、类 7/7。
 
 单测用 `MockMvc` 而不是再起一个 `RANDOM_PORT`：两条 filter chain 的差异（放行哪些路径、免不免 CSRF）
 用 MockMvc 一条请求就能验，比起真容器快一个数量级；真端口的连通性由两个 IT 负责。
@@ -196,6 +196,16 @@ mvn -B -o -pl asura-admin -Dtest='*IT' test                  # 11 条集成
 `assertThat(ids).doesNotContain("beans", "env", "threaddump")`——把 `exposure.include` 改成 `*` 会立刻红。
 
 ## 8. 踩过的坑
+
+**登出只清 session 不清理 `XSRF-TOKEN` cookie。** 浏览器留着已经失效的 token，
+SPA 会把它放进 `X-XSRF-TOKEN`，拿到的是 403「拒绝访问」而不是 401「请重新登录」——
+用户看到的是"点了没反应"。`logout.deleteCookies("XSRF-TOKEN")` 补上这一环，
+并且要验证**登出后重新打开首页能立刻拿到新 token**，否则重新登录后每个写操作都 403。
+注意 Tomcat 用 `Expires=Thu, 01 Jan 1970` 表达删除，不是 `Max-Age=0`，断言两种都要认。
+
+**这个场景用 MockMvc 测不出来。** MockMvc 里 logout 之后的 `GET /` 响应不带 `Set-Cookie`
+（会话模拟与真实容器不一致），单测会得到"没有 cookie"的假失败；换成真端口的
+`AdminServerSecurityIT` 才能看到真实行为。凡是依赖 `Set-Cookie` 生命周期的断言，一律放 IT。
 
 **只换 CSRF repository 不写 cookie。** Spring Security 6 起 token 是延迟加载的：
 `CsrfFilter` 只把 `CsrfToken` 包成一个 supplier 放进请求属性，真正生成并 `saveToken`

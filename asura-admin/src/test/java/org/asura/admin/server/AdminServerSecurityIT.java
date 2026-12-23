@@ -15,6 +15,14 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Base64;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -35,6 +43,12 @@ class AdminServerSecurityIT {
 
     @LocalServerPort
     private int port;
+
+    /** 需要看 Set-Cookie 的用例用它：TestRestTemplate 不方便原样读响应头。 */
+    private static final HttpClient RAW = HttpClient.newBuilder()
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
 
     @Autowired
     private TestRestTemplate anonymous;
@@ -87,6 +101,51 @@ class AdminServerSecurityIT {
         assertThat(response.getStatusCode().is5xxServerError()).isTrue();
         // 被拦下的实例不会进列表
         assertThat(getAsJson(admin, "/instances").getBody()).isEqualTo("[]");
+    }
+
+    @Test
+    @DisplayName("登出清掉 XSRF-TOKEN cookie，重新打开首页立刻拿到新 token——否则重新登录后每个写操作都 403")
+    void logoutClearsCsrfCookieAndNextVisitIssuesANewOne() throws Exception {
+        String basic = "Basic " + Base64.getEncoder()
+                .encodeToString("admin:asura".getBytes(StandardCharsets.UTF_8));
+        String base = "http://localhost:" + port;
+
+        // 1. 打开控制台，拿到前端会读到的那对 cookie/值
+        HttpResponse<String> first = RAW.send(HttpRequest.newBuilder(URI.create(base + "/"))
+                .header("Authorization", basic).GET().build(), HttpResponse.BodyHandlers.ofString());
+        String cookiePair = first.headers().allValues("Set-Cookie").stream()
+                .filter(c -> c.startsWith("XSRF-TOKEN="))
+                .map(c -> c.substring(0, c.indexOf(';')))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("首页没有下发 XSRF-TOKEN"));
+        String token = cookiePair.substring("XSRF-TOKEN=".length());
+        assertThat(token).isNotBlank();
+
+        // 2. 按 SPA 的方式登出：cookie + 同值请求头
+        HttpResponse<String> logout = RAW.send(HttpRequest.newBuilder(URI.create(base + "/logout"))
+                .header("Authorization", basic)
+                .header("Cookie", cookiePair)
+                .header("X-XSRF-TOKEN", token)
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+
+        assertThat(logout.statusCode()).isIn(200, 302, 204);
+        assertThat(logout.headers().allValues("Set-Cookie"))
+                .as("登出必须把 XSRF-TOKEN 清掉，否则浏览器继续带着失效 token")
+                // Tomcat 用 Expires=1970 表达删除，Max-Age=0 是另一种等价写法，两种都认
+                .anyMatch(c -> c.startsWith("XSRF-TOKEN=;")
+                        && (c.contains("Max-Age=0") || c.contains("Expires=Thu, 01 Jan 1970")));
+
+        // 3. 重新打开首页：必须重新下发一个非空 token
+        HttpResponse<String> again = RAW.send(HttpRequest.newBuilder(URI.create(base + "/"))
+                .header("Authorization", basic).GET().build(), HttpResponse.BodyHandlers.ofString());
+        String fresh = again.headers().allValues("Set-Cookie").stream()
+                .filter(c -> c.startsWith("XSRF-TOKEN="))
+                .map(c -> c.substring(0, c.indexOf(';')))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("登出后重新打开首页拿不到新的 XSRF-TOKEN"));
+        assertThat(fresh.substring("XSRF-TOKEN=".length()))
+                .as("新 token 不能沿用被登出清空的那个空值")
+                .isNotBlank();
     }
 
     @Test
