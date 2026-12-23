@@ -7,13 +7,15 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 树查询：先建树，再按条件剪枝。
  *
  * 规则：
  * - 不传条件返回整棵树；
- * - 传 folderId 只返回该节点的子树，子树根自身始终保留；
+ * - 传 folderId 只返回该节点的子树；子树根自身也按条件判定，整枝一个都不命中时返回空列表
+ *   （返回一个没有子节点的空壳文件夹会让前端以为"这个目录是空的"，而实际是"没有匹配项"）；
  * - name / type 对节点逐个匹配，"自身命中或有命中后代"的节点保留，保证层级路径完整；
  * - 返回的节点全部是新建的（{@link TreeBuilder#build} 入口即逐个复制），调用方改结果不会污染入参；
   注意"无条件查询"分支直接返回建好的森林、没有再拷一层，这是刻意的，不是漏写。
@@ -83,7 +85,10 @@ public class TreeQueryService {
         if (name == null) {
             return true;
         }
-        return node.getName() != null && node.getName().toLowerCase().contains(name.toLowerCase());
+        // 用 Locale.ROOT：土耳其语环境里 "I".toLowerCase() 是 "ı"，"FILE" 与 "file" 会匹配不上。
+        // 这里的比较对象是用户输入的中英文名，与运行环境的区域设置无关。
+        return node.getName() != null
+                && node.getName().toLowerCase(Locale.ROOT).contains(name.toLowerCase(Locale.ROOT));
     }
 
     private boolean matchesType(TreeNode node, String type) {

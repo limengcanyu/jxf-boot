@@ -1,5 +1,6 @@
 package org.asura.redis.jedis.web;
 
+import org.asura.redis.jedis.exception.CacheMissException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
@@ -221,4 +222,15 @@ class ApiExceptionHandlerTest {
             // 仅用于反射取 MethodParameter
         }
     }
+    @Test
+    @DisplayName("缓存未命中：404 带信封与 key，不再是零字节 body")
+    void cacheMiss() {
+        ProblemDetail detail = handler.onCacheMiss(new CacheMissException("user:1"));
+
+        assertEquals(HttpStatus.NOT_FOUND.value(), detail.getStatus());
+        assertEquals("缓存未命中", detail.getTitle());
+        assertEquals("缓存未命中：user:1", detail.getDetail());
+        assertEquals("user:1", detail.getProperties().get("key"));
+    }
+
 }

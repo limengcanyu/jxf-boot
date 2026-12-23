@@ -67,6 +67,43 @@ class ExecuteEndpointIT {
     }
 
     @Test
+    @DisplayName("注释里带 class 关键字的源码照常能跑")
+    void commentWithClassKeywordStillRuns() {
+        ResponseEntity<Map> response = postCode("""
+                // class Helper 只是说明
+                public class RealOne {
+                    public static void main(String[] args) {
+                        System.out.println("IT-REAL");
+                    }
+                }
+                """);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        Map data = (Map) response.getBody().get("data");
+        assertThat(data.get("output").toString()).contains("IT-REAL");
+    }
+
+    @Test
+    @DisplayName("超时被杀，死之前打印的内容也要回给调用方")
+    void timeoutKeepsPartialOutput() {
+        ResponseEntity<Map> response = postCode("""
+                public class Chatty {
+                    public static void main(String[] args) {
+                        System.out.println("IT-TICK");
+                        System.out.flush();
+                        while (true) { }
+                    }
+                }
+                """);
+
+        assertThat(response.getBody().get("code")).isEqualTo(400);
+        Map data = (Map) response.getBody().get("data");
+        assertThat(data.get("output").toString())
+                .contains("执行超时")
+                .contains("IT-TICK");
+    }
+
+    @Test
     @DisplayName("语法错误在编译前就被校验挡住")
     void rejectSyntaxError() {
         ResponseEntity<Map> response = postCode("public class Bad { int x = ; }");

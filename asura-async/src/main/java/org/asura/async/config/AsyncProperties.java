@@ -20,7 +20,7 @@ public record AsyncProperties(Pool pool, Downstream downstream) {
         if (downstream == null) {
             downstream = new Downstream(
                     Duration.ofMillis(60), Duration.ofMillis(90), Duration.ofMillis(120),
-                    Duration.ofSeconds(5));
+                    Duration.ofSeconds(5), Duration.ofSeconds(8));
         }
     }
 
@@ -32,8 +32,12 @@ public record AsyncProperties(Pool pool, Downstream downstream) {
 
     /**
      * 模拟下游延迟与超时。
+     *
+     * @param shippingTimeout 只管物流这一个降级项
+     * @param overallTimeout  整个聚合的总闸。必须大于 {@code shippingTimeout}，否则物流降级永远走不到——
+     *                        总闸会先把整个请求判死。要改其中一个，两个一起看。
      */
     public record Downstream(Duration customerDelay, Duration stockDelay, Duration shippingDelay,
-                            Duration shippingTimeout) {
+                            Duration shippingTimeout, Duration overallTimeout) {
     }
 }

@@ -33,6 +33,9 @@ public class JJwtHsUtils {
     public static String creatJWS(Claims claims) {
         return Jwts.builder()
                 .claims(claims)
+                // 签发人统一由本模块写死：调用方传进来的 claims 里即使带了 iss 也会被覆盖，
+                // 否则"同模块签发的令牌"这件事就没有可校验的共同特征
+                .issuer(JwtConst.ISSUER)
                 .signWith(getSecretKey(), Jwts.SIG.HS256)
                 .compact();
     }
@@ -61,6 +64,7 @@ public class JJwtHsUtils {
                 .claim(TokenConst.COMPANY_ID, tokenEntity.getCompanyId())
                 .claim(TokenConst.USER_ID, tokenEntity.getUserId())
                 .claim(TokenConst.LOGIN_UUID, tokenEntity.getLoginUUID())
+                .issuer(JwtConst.ISSUER)
                 .issuedAt(Date.from(now));
         if (ttl != null) {
             builder.expiration(Date.from(now.plus(ttl)));
@@ -69,12 +73,19 @@ public class JJwtHsUtils {
     }
 
     /**
-     * 解析并验签。签名不合法、令牌过期、格式错误都会抛 JwtException，由调用方决定如何响应，
-     * 这里不做 try/catch 吞异常。
+     * 解析并验签，<b>同时要求 {@code iss} 就是本模块的签发人</b>。
+     *
+     * <p>签名不合法、令牌过期、格式错误、{@code iss} 缺失或不匹配都抛 JwtException，
+     * 由调用方决定如何响应，这里不做 try/catch 吞异常。
+     *
+     * <p>为什么要校验 {@code iss}：多服务共用同一把 {@code SECRET_KEY} 时，验证方只看签名，
+     * 别的服务（或任何拿到密钥的人）签的令牌一样能过——签的时候写了签发人、验的时候不看，等于没写。
+     * 真正需要接受外部签发人的场景请用 {@link JwtUtils#parseJWT(String, String)} 显式给出期望值。
      */
     public static Claims readJWS(String jwsString) {
         return Jwts.parser()
                 .verifyWith(getSecretKey())
+                .requireIssuer(JwtConst.ISSUER)
                 .build()
                 .parseSignedClaims(jwsString)
                 .getPayload();

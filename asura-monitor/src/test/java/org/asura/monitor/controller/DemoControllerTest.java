@@ -3,6 +3,8 @@ package org.asura.monitor.controller;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import org.asura.monitor.dto.CompanyInfoDTO;
 import org.asura.monitor.dto.UserInfoDTO;
 import org.junit.jupiter.api.BeforeEach;
@@ -48,14 +50,30 @@ class DemoControllerTest {
 	}
 
 	@Test
-	@DisplayName("计时器对两个接口都计时，调用两次记两次")
-	void timerRecordsEveryCall() {
+	@DisplayName("耗时按 type 分开记：company 两次不进 user 的 timer")
+	void timerIsTaggedByType() {
 		controller.company(1L);
-		controller.user(1L);
+		controller.company(2L);
+		controller.user(3L);
 
-		assertThat(registry.get("asura.monitor.query.duration").timer().count()).isEqualTo(2L);
-		assertThat(registry.get("asura.monitor.query.duration").timer().totalTime(java.util.concurrent.TimeUnit.NANOSECONDS))
-				.isGreaterThanOrEqualTo(0.0);
+		assertThat(registry.get("asura.monitor.query.duration").tag("type", "company").timer().count()).isEqualTo(2L);
+		assertThat(registry.get("asura.monitor.query.duration").tag("type", "user").timer().count()).isEqualTo(1L);
+	}
+
+	@Test
+	@DisplayName("耗时 timer 发布了直方图，Prometheus 里才有 _bucket 可算分位数")
+	void timerPublishesHistogram() {
+		// SimpleMeterRegistry 不产 bucket（它只记 count/total/max），
+		// 只能换成真正的 Prometheus registry 看抓取文本
+		PrometheusMeterRegistry prometheus = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+		new DemoController(prometheus).company(1L);
+
+		String scrape = prometheus.scrape();
+
+		assertThat(scrape).contains("asura_monitor_query_duration_seconds_bucket");
+		assertThat(scrape).contains("type=\"company\"");
+		// 没有 histogram 时只有 count/sum，平均值算得出来、长尾算不出来
+		assertThat(scrape).contains("asura_monitor_query_duration_seconds_count");
 	}
 
 	@Test
@@ -67,6 +85,7 @@ class DemoControllerTest {
 
 		assertThat(registry.get("asura.monitor.query").tag("type", "company").counter().count()).isEqualTo(2.0);
 		assertThat(registry.get("asura.monitor.query").tag("type", "user").counter().count()).isEqualTo(1.0);
-		assertThat(registry.getMeters()).hasSize(3);
+		// 2 个 counter（按 type 分）+ 2 个 timer（按 type 分）
+		assertThat(registry.getMeters()).hasSize(4);
 	}
 }

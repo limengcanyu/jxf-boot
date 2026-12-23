@@ -21,9 +21,19 @@ public record Order(Long id,
                     Instant createdAt,
                     Integer version) {
 
+    /** {@code t_order.order_no} 是 {@code VARCHAR(64)}。 */
+    public static final int MAX_ORDER_NO_LENGTH = 64;
+
+    /** {@code t_order.amount} 是 {@code DECIMAL(12,2)} 的上限：10 位整数 + 2 位小数。 */
+    public static final BigDecimal MAX_AMOUNT = new BigDecimal("9999999999.99");
+
     public Order {
         if (orderNo == null || orderNo.isBlank()) {
             throw new IllegalArgumentException("orderNo 不能为空");
+        }
+        if (orderNo.length() > MAX_ORDER_NO_LENGTH) {
+            throw new IllegalArgumentException("orderNo 不能超过 " + MAX_ORDER_NO_LENGTH
+                    + " 个字符，收到 " + orderNo.length());
         }
         if (userId == null || companyId == null) {
             throw new IllegalArgumentException("userId 与 companyId 不能为空");
@@ -38,6 +48,11 @@ public record Order(Long id,
         }
         if (amount.compareTo(expected) != 0) {
             throw new IllegalArgumentException("amount 与订单行合计不一致：" + amount + " != " + expected);
+        }
+        // 数量与单价都合法、乘起来却可能超出列精度（例：2000000000 × 9999.99）。
+        // 不在这里拦，就是 MySQL 的 "Out of range value" 一路冒到兜底，变成 500
+        if (amount.compareTo(MAX_AMOUNT) > 0) {
+            throw new IllegalArgumentException("订单金额不能超过 " + MAX_AMOUNT + "，实际 " + amount);
         }
         if (status == null) {
             status = OrderStatus.CREATED;

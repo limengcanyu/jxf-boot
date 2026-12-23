@@ -3,6 +3,7 @@ package org.asura.disruptor.exception;
 import org.asura.disruptor.dto.ErrorResponse;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -42,6 +43,15 @@ class GlobalExceptionHandlerTest {
         assertThat(res.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         assertThat(res.getBody().error()).isEqualTo("buffer-full");
         assertThat(res.getBody().message()).contains("缓冲区已满");
+    }
+
+    @Test
+    @DisplayName("环满的 429 带 Retry-After，调用方不用猜退避间隔")
+    void bufferFullCarriesRetryAfter() {
+        ResponseEntity<ErrorResponse> res = handler.handleBufferFull(
+                new BufferFullException("Disruptor 缓冲区已满"));
+
+        assertThat(res.getHeaders().getFirst(HttpHeaders.RETRY_AFTER)).isEqualTo("1");
     }
 
     @Test

@@ -25,7 +25,7 @@
 
 ```bash
 mvn -B -pl asura-deploy -am -DskipTests=true clean package
-java -jar asura-deploy/target/asura-deploy-1.6.0-SNAPSHOT.jar
+java -jar asura-deploy/target/asura-deploy-1.6.1-SNAPSHOT.jar
 curl http://localhost:8160/hello
 # {"env":"dev","at":"2026-12-10T18:02:37.591294+08:00"}
 ```
@@ -90,6 +90,7 @@ spec:
         env:
         - {name: PROFILE, value: prd}
         - {name: SERVER_PORT, value: "8160"}
+        - {name: TZ, value: Asia/Shanghai}
 ---
 kind: Service
 metadata: {name: asura-deploy}
@@ -122,6 +123,12 @@ profile 配没配对从外部完全看不出来。现在 `HelloController` 把�
 而端口写在 `application.properties` 里，插件看不到。不写的结果是只产出 Deployment——
 Pod 起着，集群内外都访问不到，排查时会误以为是网络策略问题。
 
+**两条路的环境变量必须一样。** Jib 那条路是 `docker run -e PROFILE=prd -e TZ=Asia/Shanghai`，
+K8s 那条路的环境变量来自 pom 里的 `<resources><env>`。这两份清单没人保证同步：
+`TZ` 一度只写在 README 的 `docker run` 命令里，pom 里没有，于是同一个镜像本地跑是 `+08:00`、
+上 K8s 变 `Z`，看日志时容易误判成时钟错了。现在 `<env>` 里补上了 `TZ`，
+`DeployConfigConsistencyTest` 会断言它存在。
+
 **为什么根 POM 里补了 `<scm>`。** 不写的话它从 `spring-boot-starter-parent` 继承，
 JKube 把它拼成 `https://github.com/spring-projects/spring-boot/asura-boot/asura-deploy`
 写进 Deployment 的注解里，一个不存在的仓库地址。
@@ -132,7 +139,7 @@ JKube 把它拼成 `https://github.com/spring-projects/spring-boot/asura-boot/as
 | --- | --- | --- |
 | `SERVER_PORT` | `8160` | 服务端口 |
 | `PROFILE` | `dev` | Spring profile，决定 `env.current` 是 `dev` 还是 `prd` |
-| `TZ` | 容器默认 UTC | 不加时区，返回的时间是 `...Z`；设 `Asia/Shanghai` 才是本地时间 |
+| `TZ` | 容器默认 UTC | 不加时区，返回的时间是 `...Z`；设 `Asia/Shanghai` 才是本地时间。Jib 走 `docker run -e`，K8s 走 pom 的 `<env>`，两处都写了 |
 | `jib.skip` | `true` | 改成 `false` 才在 `compile` 阶段产出镜像 |
 | `jib.base.image` | `eclipse-temurin:25.0.3_9-jre-jammy` | 基础镜像，可换 `docker://...` 走本地缓存 |
 
@@ -140,7 +147,7 @@ JKube 把它拼成 `https://github.com/spring-projects/spring-boot/asura-boot/as
 
 ```bash
 mvn -pl asura-deploy -am test                 # 12 条单元
-mvn -pl asura-deploy -am verify -Pintegration # + DeployProfilesIT(2)
+mvn -pl asura-deploy -am verify -Pintegration # + DeployProfilesIT(4)
 ```
 
 - `HelloControllerTest`（3，纯单元）：`env` 原样回显且时间戳带 offset；`env.current` 缺失时给
@@ -149,9 +156,17 @@ mvn -pl asura-deploy -am verify -Pintegration # + DeployProfilesIT(2)
   的上下文，200 毫秒跑完，不必起 Boot。
 - `DeployConfigConsistencyTest`（6，纯单元）：**端口、profile、jar 名在四个地方各写了一遍**，
   这六条把它们钉在一起（详见下方"为什么测的是文件而不是代码"）。
-- `DeployProfilesIT`（2，集成）：在同一个测试里用 `SpringApplicationBuilder` 起两个独立上下文，
-  分别带 `dev` 和 `prd`，断言 `/hello` 回显的 `env` 与其对应，且时间戳带时区偏移。
+- `DeployProfilesIT`（4，集成）：在同一个测试里用 `SpringApplicationBuilder` 起独立上下文，
+  断言 `/hello` 回显的 `env` 与传入的 profile 对应。前两条走 `--spring.profiles.active=dev|prd`；
+  后两条走 **`PROFILE` 环境变量**（`System.setProperty` 模拟），一条验它真能切到 `prd`，
+  一条验传了不存在的名字时应用照起、`env` 回落 `unknown`。
   不用 `@SpringBootTest` + `@ActiveProfiles` 是因为一个类只能配一个 profile，跑两套要两个类。
+
+  **为什么环境变量那两条是必需的。** 容器里注入的是 `-e PROFILE=prd`，它要先经过
+  `application.properties` 里的 `${PROFILE:dev}` 才变成 active profile；而命令行参数那条路
+  直接就是 `spring.profiles.active`，**绕开了占位符**。只测命令行的话，把占位符键名拼错
+  （`${PROFILE_X:dev}`）所有测试依然全绿，容器里却永远停在 `dev`——实测过：
+  改坏占位符后只有 `profileEnvironmentVariableIsHonoured` 会红（`expected "prd" but was "dev"`）。
 
 **为什么测的是文件而不是代码。** 这个模块的应用代码只有 8 行可执行语句（一个 `main` 委托、一个
 getter、一个 record），覆盖率天生就能到 100%，真正会出事的地方全在配置里：`server.port` 的默认值、
@@ -183,6 +198,9 @@ mirror 配置，它自己直连 registry。解法是 `-Djib.base.image=docker://
 
 **只生成了 Deployment，没有 Service。** 见第 5 节。JKube 没有报错也没有警告，
 `k8s:resource` 显示 BUILD SUCCESS，事后不 `cat` 一下清单根本发现不了。
+
+**K8s 那条路的 `TZ` 漏了。** 见第 5 节：`docker run` 里写了 `-e TZ=Asia/Shanghai`，pom 的 `<env>` 里没有，
+同一个镜像两条路的时间戳不一致。清单里补上即可，`k8s:resource` 之后 `grep TZ kubernetes.yml` 能确认。
 
 **容器里时间是 UTC。** 镜像默认时区是 UTC，`OffsetDateTime` 返回 `...T10:09:32Z`，
 本地看是 18:09，容易误判成"时钟错了"。加 `-e TZ=Asia/Shanghai` 即可，

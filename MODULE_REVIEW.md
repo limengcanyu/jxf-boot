@@ -6486,6 +6486,2278 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.180 asura-redisson-interface：repeat 防住了 CPU，name 却没有任何上限
+
+这个契约模块前四轮修的都是"能不能跨进程活下来"（codec、record、形状约束）。这轮把两个入参当外部输入
+各试了一遍，发现上限只设了一边。
+
+**`repeat` 有 1~10，`name` 无限长**
+
+`repeat` 的上限写得很清楚——"超过上限直接拒绝，避免一句请求把服务端 CPU 打满"。
+但 `name` 只有"不能空白"这一条：
+
+```java
+new HelloRequest("x".repeat(1_000_000), 10)   // 通过，name 长度 1000000
+```
+
+这个 DTO 的旅程是：进 Redis 的请求队列 → 服务端拼进 `HelloReply.text` → 编回来。`repeat=10` 时
+一个 1MB 的 name 就是 10MB 的响应体，而 `repeat` 那道上限拦的正是"一句话把服务端打满"——
+同一类风险，一半有一半没有。更糟的是这条路径不需要攻击者：客户端拼错变量、把整个配置串传进来就够了。
+
+**控制字符也能过**
+
+`"ro\nck"` 和带 NUL 的 name 同样通过。服务端把 name 打进日志，一条日志变两行——日志伪造的经典入口；
+NUL 到下游某些 C 实现还会直接截断。
+
+现在三个都拦：`name.length() > 64` 拒绝、`Character.isISOControl` 拒绝、长度在 `strip()` **之后**量。
+最后一点容易写反：先量长度再 strip，`"  64 个字符  "` 会被误判超长（实测确认过这个顺序差别，
+`measuresLengthAfterStripping` 就是钉它的）。
+
+**顺带修一个求值顺序**
+
+补"HTTP 上传超长 name → 400"的测试时故意没打桩 `redissonClient`，结果 NPE 而不是 400：
+
+```java
+return remoteService().hello(new HelloRequest(name, repeat));
+```
+
+Java 从左到右求值，`remoteService()` 先跑。参数非法时也确实先碰了一次 `RedissonClient`——虽然
+`getRemoteService().get(Class)` 只在本地建代理、不访问网络，但"校验没过就开始准备远程调用"这个顺序是错的。
+改成先 `new HelloRequest(...)` 再取代理，非法参数直接落到类上的 `@ExceptionHandler(IllegalArgumentException.class)`，
+400 + `ProblemDetail`，链路一步都不走。
+
+**验证**：契约模块单元 22 条（行 14/14、分支 16/16、方法 3/3、类 2/2 全 100%）；
+`asura-redisson` 87 条单元 + `RemoteServiceIT` 4 条（真 Redis，跑完清 `label=org.testcontainers=true` 容器）全绿。
+真机探针先复现了 `1MB name OK / newline OK / NUL OK`，改后三者全部抛 `IllegalArgumentException`。
+
+### 4.6.179 asura-deploy：测试传的是命令行参数，容器里走的却是环境变量——占位符写错了照样全绿
+
+这个模块前四轮已经把 pom 里四处会错位的配置钉在一起了。这轮的问题在**测试选的路径**上。
+
+**问题一：`DeployProfilesIT` 从来没测过 `PROFILE` 环境变量**
+
+真实部署是 `docker run -e PROFILE=prd` / K8s 清单里 `name: PROFILE`。这条链路上，
+`PROFILE` 要经过 `application.properties` 里的一行占位符才变成 active profile：
+
+```properties
+spring.profiles.active=${PROFILE:dev}
+```
+
+而两条测试传的是 `--spring.profiles.active=dev|prd`——命令行参数直接就是 `spring.profiles.active`，
+**根本不经过那行占位符**。于是把键名拼错（`${PROFILE_X:dev}`）之后：
+
+```
+mvn test  →  12 条单元 + 2 条 IT 全绿
+容器里    →  -e PROFILE=prd 完全无效，env 永远是 dev
+```
+
+实测确认：改坏占位符后补的 `profileEnvironmentVariableIsHonoured` 报
+`expected: "prd" but was: "dev"`，其余全过。也就是说这行占位符此前**没有任何测试看着**，
+而它是"环境变量能否驱动 profile"的唯一环节。
+
+补两条走环境变量的（`System.setProperty("PROFILE", ...)` 模拟，Environment 会从 systemProperties 里解析）：
+一条验真能切到 `prd`，一条验传了不存在的名字时应用照起、`env` 回落 `unknown`。
+后一条把"`unknown` 不是正常值，而是 profile 名字打错"这个语义写进测试——`${env.current:unknown}`
+的降级是刻意的（Pod 不该因为 profile 名打错就崩），但代价是错误只剩一个 `unknown` 可见。
+
+**问题二：K8s 那条路少了 `TZ`**
+
+README 里 `docker run` 写的是 `-e PROFILE=prd -e TZ=Asia/Shanghai`，而 pom 里 JKube 的 `<resources><env>`
+只有 `PROFILE` 和 `SERVER_PORT`。同一个镜像：
+
+```
+docker run 路径   →  at 带 +08:00
+K8s 路径          →  at 带 Z（容器默认 UTC）
+```
+
+README 第 8 节自己都写了"JKube 清单里也可以这样配"，但没配。补上 `<TZ>Asia/Shanghai</TZ>`，
+`k8s:resource` 后实测清单里出现 `- name: TZ / value: Asia/Shanghai`；
+`DeployConfigConsistencyTest.jkubeEnvMatchesProperties` 加一条断言钉住它——这类"两条路不一致"
+构建期不会报错，只能读 pom 断言。
+
+**验证**：单元 12 条（行 8/8 = 100%）+ IT 4 条全绿。反向验证做过一次：把 `application.properties` 的
+`${PROFILE:dev}` 改成 `${PROFILE_X:dev}`，新加的那条立刻红，改回来恢复绿。
+
+### 4.6.178 asura-configuration-processor：queue-capacity 配成 -1 不报错，队列就这么没了
+
+这模块前四轮改的是"元数据要生成""属性要有人读"。这轮把四个线程池参数当外部输入打了一遍，
+问题不在绑定，在**框架的静默容忍**。
+
+**问题一：`queue-capacity=-1` 启动成功，队列凭空消失**
+
+`ThreadPoolTaskExecutor` 的 `queueCapacity` 语义是：`< 0` 和 `== 0` 都换成 `SynchronousQueue`，
+`> 0` 才建 `LinkedBlockingQueue`。于是这条配置能正常起、`/task/pool` 还老老实实打印 `queue=200`（配置文件里的值）：
+
+```
+--async.task.queue-capacity=-1  →  APPLICATION STARTED，配置里写着 200 的队列其实早没了
+```
+
+实测探针给出了这个结论——`AsyncTaskProperties(1,1,-1,"x-")` 一路通过，直到 `ThreadPoolExecutor`
+压根不看这个参数。队列没了意味着 `max-pool-size` 突然变成真上限、超出立刻 `RejectedExecutionException`，
+而这跟配置里写的"队列 200"完全相反。
+
+**问题二：另外三个越界值的报错不提键名**
+
+`core-pool-size=-3`、`max-pool-size=0`、`max-pool-size < core-pool-size` 都会启动失败，但原因链最底下是：
+
+```
+java.lang.IllegalArgumentException: corePoolSize must be non-negative
+java.lang.IllegalArgumentException: maximumPoolSize must be positive
+java.lang.IllegalArgumentException: maximumPoolSize must be greater than or equal to corePoolSize
+```
+
+失败发生在 `ThreadPoolExecutor` 构造函数里，它只知道数字不知道键名。用户看到 `corePoolSize` 得自己去猜是
+`async.task.core-pool-size` 还是别的什么。
+
+修法：四个参数在 `AsyncTaskProperties` 紧凑构造器里校验，消息点名键、带实际值，`queue-capacity=0`
+仍然合法（它是"不排队、直接扩到 max"的正经配置，和负数不是一回事）：
+
+```
+Reason: java.lang.IllegalArgumentException: async.task.queue-capacity 不能为负（0 表示不排队、直接扩到 max-pool-size），实际为：-1
+Reason: java.lang.IllegalArgumentException: async.task.max-pool-size（5）不能小于 async.task.core-pool-size（10）
+```
+
+**顺带钉住一个不是缺陷但会咬人的事实**
+
+`TaskExecutionAutoConfiguration` 的 `applicationTaskExecutor` 条件是 `@ConditionalOnMissingBean(Executor.class)`。
+`asuraTaskExecutor` 是 `Executor`，所以它一存在，Boot 那个默认池就不建了：
+
+```
+容器里只有 asuraTaskExecutor  →  applicationTaskExecutor 不存在  →  spring.task.execution.* 全部失效
+```
+
+探针实测：把 `spring.task.execution.pool.core-size=7` 配上也没用，池的 core 还是 `async.task.*` 给的 10。
+这不需要改代码（示例模块本来就该只用自己的池），但得有测试钉住，否则只测"我的参数对不对"
+永远发现不了"用户配的那份参数没人读"。`AsyncTaskConfigTest.bootDefaultExecutorIsReplaced` 就是干这个的。
+
+**验证**：单元 32 条（行 56/56 = 100%、分支 20/20、方法 12/13、类 6/6；未覆盖的 1 个方法是启动类
+`main` 之外的一处 lambda 归因，行覆盖仍是满的）；IT 7 条全绿。真机三组：
+`--async.task.queue-capacity=-1` 与 `--async.task.core-pool-size=10 --async.task.max-pool-size=5`
+各自 `APPLICATION FAILED TO START` 且 Reason 是上面那两句；正常启动 `/task/pool` 仍返回
+`core=50 max=60 queue=200 prefix=samuro- active=0`，`/task/run?count=3` 返回三条 `samuro-*`。
+
+### 4.6.177 asura-custom-starter：校验说"必须是绝对地址"实际只判了 host，base-url 里的 user:pass 被原样吐到接口和日志
+
+这个 starter 前四轮改得比较扎实：开关不写在类上（否则 `AcmeProperties` 会被一起跳过）、不引 `asura-webmvc-deps`、
+`sign()` 的期望值由 Python `hmac` 独立算出。这轮把 `acme.base-url` 当外部输入看，两处都不对。
+
+**问题一：`//evil.com` 能当 base-url，而错误文案说的是"绝对地址"**
+
+紧凑构造器里原来只判 `baseUrl.getHost() == null`。`URI.create("//evil.com")` 是**网络路径引用**：
+host 有值（`evil.com`）、scheme 为 null、`isAbsolute()` 为 false。于是这条配置能正常启动：
+
+```
+acme.base-url=//evil.com  →  baseUrl() 返回 "//evil.com"，启动成功
+```
+
+同源校验仍然"能跑"（`getHost()` 是 evil.com），但它不是绝对地址，拿它拼请求地址会得到一个相对引用。
+报错文案却写着"必须是带 host 的绝对地址"——校验和承诺不一致。
+
+改成 `baseUrl.getHost() != null && baseUrl.isAbsolute()`，失败消息带上实际值：
+
+```
+acme.base-url 必须是带 host 的绝对地址（含 scheme，如 https://acme.example.com），实际为：//evil.com
+```
+
+真机 `java -jar ... --acme.base-url=//evil.com`：`APPLICATION FAILED TO START`，Reason 就是上面这句。
+
+**问题二：`base-url` 里的 `user:pass@` 被原样返回**
+
+`https://user:pass@acme.example.com` 是完全合法的 base-url，真实部署里把 basic auth 写进 URL 也很常见。
+而 `URI.toString()` 会把 userInfo 一起带出来，于是：
+
+```
+GET /api/acme/info  →  {"baseUrl":"https://user:pass@acme.example.com", ...}
+AcmeService.describe()  →  acme{baseUrl=https://user:pass@acme.example.com, ...}
+```
+
+接口响应是浏览器可见的，`describe()` 会进日志——两处都在泄露凭据。这个模块前几轮专门给 apiKey 做了脱敏
+（只回 `apiKeyConfigured`），却漏了 base-url 上的另一种凭据。
+
+修法：`baseUrl()` 保留完整值（真正发请求要用），新增 `displayBaseUrl()` 去掉 userInfo，
+`describe()` 与 `/api/acme/info` 都改走它。实现用 raw 段拼接而不是重建 `URI` 对象——后者抛受检异常，
+而"重建失败"是不可能发生的分支，留下只会多两行永远覆盖不到的代码。
+
+真机复验：`--acme.base-url=https://user:pass@acme.example.com` 起 8093，
+`/api/acme/info` 返回 `"baseUrl":"https://acme.example.com"`，启动日志里 `user:pass` 出现 **0** 次；
+`/actuator/configprops` 里值全是 `******`（Boot 4 默认 `show-values=never`），也不泄露。
+
+**顺带删掉属性类里的 `enabled`**
+
+和刚改完的 `asura-auto-configuration` 同一个毛病：`acme.enabled` 由 `@ConditionalOnProperty` 读原始属性判断，
+record 里的 `enabled` 没有任何生产代码读，测试却拿它断言（`assertThat(properties.enabled()).isFalse()`），
+等于给一处死字段盖章。删掉，`additional-spring-configuration-metadata.json` 里那条 `acme.enabled` 反而更名副其实——
+它本来就是给"不在属性类里但可配置的键"写文档的。
+
+**验证**：单元 22 条（行 40/42、分支 38/38 = 100%、方法 13/13、类 3/3；未覆盖的 2 行是 `HmacSHA256` 的
+`GeneralSecurityException` catch，`HmacSHA256` 必然存在、空密钥又被 `hasApiKey()` 挡住，实际不可达，保留为防御）。
+使用方侧 15 条单元 + 12 条 IT 全绿。
+
+### 4.6.176 asura-common：校验器说这串非法，解析器却给出公元 3120 年
+
+这个模块第二轮已经把工具类扫过一遍：UUID v7 生成器每次 `new` 导致 2000 次里 1010 次倒序、
+`parseTimestamp` 把 v4 的位当时间戳解析出公元 8885 年、两个 `isValid` 对 `null` 口径相反。行覆盖 84/84。
+
+这轮从"同一份输入喂给不同入口，结论一致吗"再看，ULID 这边还漏了一个：**`isValid` 判非法的串，`parse` 照样返回一个时间**。
+
+**问题一：解析入口绕过了自家的校验**
+
+```
+UlidGenerator.isValid("IIIIIIIIIIIIIIIIIIIIIIIIII")   → false
+UlidGenerator.parse("IIIIIIIIIIIIIIIIIIIIIIIIII")     → 3120-12-01T04:50:33.633   ← 静默
+UlidGenerator.parseInstant(同上)                      → 3120-11-30T20:50:33.633Z  ← 静默
+```
+
+原因是 `parse` 里直接 `Ulid.from(ulid)`，而 `Ulid.from` 只保证"能按 Crockford Base32 凑出 128 位"，
+对含 `I/L/O/U`（被字母表排除的四个易混字符）的输入**不抛异常**，照样算出一个数。
+`isValid` 里那句注释明明写着这件事，却没被解析入口用上。
+
+危害比抛异常大得多：3120 年是个"看起来完全合理"的时间，脏数据会一路静默流下去；
+调用方如果"先 isValid 再 parse"，那没问题，可一旦直接 parse 外部数据（日志、消息、导入文件），
+得到的时间谁都看不出错。
+
+修法：三个解析入口统一走 `requireValid`，非法就抛 `IllegalArgumentException`，消息带上原值：
+
+```
+parse(null)         → 不是合法的 ULID: null            （原来是 JDK 的 Invalid ULID: "null"）
+parseInstant(bad)   → 不是合法的 ULID: IIII...II       （原来返回 3120 年）
+parse("8ZZZ...")    → 不是合法的 ULID: 8ZZZ...         （原来靠 Ulid.from 抛，消息里没有原值）
+```
+
+**问题二：越界时间只说 `Invalid time value`**
+
+ULID 的时间戳只有 48 位，1970 以前和 10889 年以后放不下。`UlidCreator.getUlid(-1)` 抛的是
+`IllegalArgumentException: Invalid time value`——没说哪个值、没说时区、也没说边界在哪：
+
+```
+generate(1800-01-01 @ UTC)  → Invalid time value
+```
+
+包装之后：
+
+```
+时间超出 ULID 可表示范围（1970-01-01 00:00 UTC 至 10889-08-02）: 1800-01-01T00:00 @ UTC
+```
+
+原始异常用 `cause` 保留，堆栈不丢。同时给三个入参补了 `requireNonNull`（带参数名），
+和 `UuidV7Utils.isVersion7` 的风格一致。
+
+**验证**：单元 45 条（行 91/91 = 100%，分支 38/38，方法 24/24，类 4/4）。
+探针复验：`parse(bad)` / `parseInstant(bad)` / `parse(null)` / `generate(1800)` / `generate(12000)` 全部按预期抛，
+合法往返不变。下游 `asura-log`（`TraceIdFilter` 只用 `generate()`）与 `asura-restful`
+（`IdExampleController` 用 `generate()` + `parseInstant(id)`，id 一定合法）的 115 条单测全绿，没有行为变更风险。
+
+### 4.6.175 asura-auto-configuration：这个"自动配置示例"交出去就让人起不来、属性里有个从没被读的开关、返回的是 Java 的 toString
+
+模块主题是"自动配置怎么才生效"，前两轮把重点放在 `spring.factories` → `AutoConfiguration.imports`
+这个历史事故上，20 条单测、行覆盖 27/27。这轮把它当**一个库**用了一次——`mvn package` 拿产物、
+扔进别人的 `-cp`——结果比"自动配置不生效"更糟：应用直接起不来。
+
+**问题一（最贵）：主 artifact 是 fat jar，依赖方启动即失败**
+
+`spring-boot-maven-plugin` 父 POM 里已经配了 `repackage`，本模块又声明了一次插件，于是 `mvn package`
+把 `target/asura-auto-configuration-1.6.0-SNAPSHOT.jar` 换成了 41MB 的 fat jar：
+
+```
+BOOT-INF/classes/org/asura/auto/configuration/other/OtherAutoConfiguration.class
+BOOT-INF/classes/...（业务类和 imports 都挪进去了）
+META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports   ← 被提升到 jar 根
+```
+
+注意最后一行：Boot 4 的 repackage 会把 `AutoConfiguration.imports` **提升到 jar 根**。于是别人把这个 jar
+当依赖时，`ImportCandidates` 读得到登记项，去加载类却找不到——普通 classpath 上没有 `BOOT-INF/classes`
+这一层：
+
+```
+java.lang.IllegalStateException: Unable to read meta-data for class org.asura.auto.configuration.other.OtherAutoConfiguration
+  Caused by: java.io.FileNotFoundException: class path resource
+    [org/asura/auto/configuration/other/OtherAutoConfiguration.class] cannot be opened because it does not exist
+```
+
+复现方式（真跑过，不是推测）：把 jar 加进 `-cp`，跑一个只有 `@Configuration + @EnableAutoConfiguration` 的空应用。
+
+```
+java -cp "asura-auto-configuration-1.6.0-SNAPSHOT.jar:$(依赖)" Probe.java
+→ RESULT FAILED: java.lang.IllegalStateException: Unable to read meta-data ...
+```
+
+修法：`<classifier>exec</classifier>`。主 artifact 回到普通 jar（8.9KB，类与 imports 都在根目录），
+可执行包单独叫 `-exec.jar`。改完同样两条命令复验：
+
+```
+java -cp "...SNAPSHOT.jar:$(依赖)" Probe.java                 → RESULT otherGreeter=true
+java -jar ...SNAPSHOT-exec.jar                               → 8151 起来，/other/greet 返回 Hi, asura
+```
+
+这条错误的隐蔽性在于：**单元测试和 IT 全绿**。测试跑的是 `target/classes`，根本没经过 jar 这一层。
+一个专门讲"自动配置不生效"的模块，自己成了同一类事故的另一个版本——只是这次报错更响。
+
+**问题二：属性类里有个从没被读过的 `enabled`**
+
+`OtherProperties` 声明了 `enabled`，而开关判断在 `@ConditionalOnProperty` 里读的是原始属性，两处互不相干。
+更糟的是测试还拿 `properties.enabled()` 做了断言——给一处死字段盖了章。删掉，只留 `greeting`，
+并用 `getRecordComponents()` 钉死字段集合；再补一条"配置里写 `asura.other.enabled=false` 也不会因为
+属性类不认识这个键而绑定失败"（默认忽略未知字段，但这个默认行为值得有断言，否则哪天有人加上严格校验就把开关弄坏了）。
+
+**问题三：`/other/properties` 返回的是 record 的 `toString()`**
+
+```
+$ curl localhost:8151/other/properties
+OtherProperties[enabled=true, greeting=Hi]
+```
+
+`String.valueOf(properties)` 把 Java 实现细节当成了接口契约：给 record 加个字段、调个顺序，响应体就变，
+解析方全崩。改成 JSON `{"greeting":"Hi"}`，IT 从 `contains("greeting=Hi")` 改成断言
+Content-Type 兼容 `application/json` 且 body 精确等于 `{"greeting":"Hi"}`。
+
+**问题四：`trim()` 和 `isBlank()` 两套空白口径**
+
+`greet` 用 `isBlank()` 判空、用 `trim()` 去空格。`isBlank()` 认 `Character.isWhitespace`，认为全角空格
+（`U+3000`）是空白；`trim()` 只去 `<= U+0020`。于是 `"　asura　"` 既不算空、又去不掉空格，拼出
+`"Hi, 　asura　"`。换成 `strip()`，真机复验 `curl --data-urlencode "name=　asura　"` 得到 `Hi, asura`。
+
+**验证**：单元 23 条（行 27/27 = 100%，分支 10/10，方法 12/12，类 5/5），IT 7 条全绿。
+真机三组——exec jar 默认（`Hi, asura`、`{"greeting":"Hi"}`、日志"自动配置装配：true"）、
+`--asura.other.enabled=false`（8152 上 503、日志 270 beans / false）、以及依赖探针（`otherGreeter=true`）。
+
+### 4.6.174 asura-monitor：耗时指标混成一个 timer、只能看平均值、info 里的 profile 是写死的
+
+这个模块第二轮（1.3.0）已经把"`include: "*"` 进生产""示例接口返回明文密码""uptime 用 EPOCH 算出 Unix 时间戳"
+这些扫过一遍，15 条单元、行覆盖 33/33。这轮起真机（8156，dev + prod 两个 profile）从"指标拿去看板之后能得出什么结论"
+再看，三处都是**指标在、端点 200、但信息不够用甚至误导**。
+
+**问题一：两个接口的耗时混在一个 timer 里**
+
+```
+asura_monitor_query_total{type="company"} 2.0
+asura_monitor_query_total{type="user"}    1.0
+asura_monitor_query_duration_seconds_count 3        ← 没有 type
+```
+
+计数器有 `type`，耗时却没有——`company` 与 `user` 的耗时加在一起，`_count=3` 说不清哪次属于哪个接口，
+P99 是两条链路的叠加值。慢的到底是公司查询还是用户查询，看板答不出来。改成两个 timer，
+各带 `type` tag。
+
+**问题二：只有 `_count`/`_sum`/`_max`，算不出分位数**
+
+Micrometer 的 `Timer` 默认不发布直方图，Prometheus 里能算的只有平均耗时与最大值。平均值会把长尾抹平，
+而"偶发 800ms"恰恰是排查时最该看到的东西。加 `publishPercentileHistogram()`，多出 `_bucket{le=...}`，
+`histogram_quantile(0.95, ...)` 才有意义。实测 prod 下 `_bucket` 行数从 0 变成 138（69 个桶 × 2 个 type）。
+
+**问题三：`/actuator/info` 里的 profile 是写死的说明文字**
+
+```json
+{"module":{"name":"asura-monitor","purpose":"actuator + prometheus 示例","profiles":"dev（全暴露）/ prod（只暴露需要的）"}}
+```
+
+不管这台机器实际跑哪个 profile，这行字都一样。排障第一件事就是确认"现在跑的是哪套配置"，写死的字符串答不了。
+改成注入 `Environment`，输出 `"activeProfiles":["prod"]`（真机两种 profile 都验过）。
+
+**顺带清掉一处自我安慰的配置**：`application-prod.yml` 里 `endpoint.env.show-values: never` 与
+`configprops.show-values: never` 对没暴露的端点毫无作用（`exposure` 里只有 `health,info,metrics,prometheus`），
+留着只会让人以为"生产是靠它脱敏的"。删掉，并在注释里写清真正的保护来自"端点根本没暴露"。
+
+**验证**：单元 17 条（行 43/43 = 100%，方法 13/13，类 6/6），IT 10 条全绿。
+真机两种组合——dev（`_bucket{type=...}` 出现、`activeProfiles:["dev"]`）、
+prod（health 只有 `{"groups":[...],"status":"UP"}` 无详情、`activeProfiles:["prod"]`、138 行 bucket、`/actuator/env` 404）。
+
+**测试侧一个真结论**：`SimpleMeterRegistry` **不产 bucket**（只记 count/total/max），
+`takeSnapshot().histogramCounts()` 恒空，验直方图必须换 `PrometheusMeterRegistry` 看 `scrape()` 文本——
+第一版就是拿 `SimpleMeterRegistry` 断言的，直接红。
+
+### 4.6.173 asura-logstash：接口说打了 5 条实际 0 条、日志全丢健康检查还是 UP
+
+上一轮（1.6.0）修掉了这个模块最要命的两个坑：`log.debug` 而 root 是 INFO（唯一的功能从来没跑通过）、
+`LOGSTASH_HOST` 拼 `DOCKER_HOST` 拼出非法地址（appender 整个废掉）。15 条单元、行覆盖 30/30。
+这轮起真机（8154，dev + prd 两种 profile）重看，发现三个"返回 200 但说的不是真话"的地方。
+
+**问题一：`level=trace` 返回 `count:5`，容器里 0 条**
+
+```
+GET /printLog?level=trace&count=5  → {"level":"TRACE","count":5,...}
+grep -c TRACE 容器日志              → 0
+```
+
+prd 的 `org.asura.logstash: info` 让 TRACE/DEBUG 一条都出不去，接口却把请求条数原样当结果返回。
+上一轮只顾着把默认值从 DEBUG 改成 INFO，没动语义——**显式指定一个被过滤的级别时，接口依然是谎报**。
+改成每条写入前先问 `logger.isTraceEnabled()` 之类的开关，`LogRecord` 增加 `written`：
+`{"level":"TRACE","count":5,"written":0,...}`。级别过滤本身不是错误，但调用方必须看得见。
+
+**问题二：400 的中文原因到不了客户端**
+
+```
+GET /printLog?level=verbose
+→ {"timestamp":"...","status":400,"error":"Bad Request","path":"/printLog"}
+```
+
+代码里写着"不支持的日志级别：verbose，可用 trace/debug/info/warn/error"，但它只进了
+`ResponseStatusException` 的 message，默认 `server.error.include-message=never` 让它一个字都没出去。
+调用方拿到 400，既不知道错在哪，也不知道可用值是哪五个。`count` 越界同样只有 `Bad Request`。
+
+新增 `ApiExceptionHandler`（`extends ResponseEntityExceptionHandler`）：`ResponseStatusException` 的 reason 进
+`detail`，404/405/406/415 翻中文并按需带"可用方法 / 可用类型"。
+
+踩到两个坑：
+- `ResponseStatusException` 走 `handleException` 时传下来的 `body` 可能是 `null`，但 reason 还在异常自己身上，
+  要从 `ErrorResponse.getBody()` 取回来；
+- `NoResourceFoundException` / `HttpRequestMethodNotSupportedException` 也实现了 `ErrorResponse`，
+  `getBody().getDetail()` 是英文原话（`No static resource nope.`）。第一版"detail 非空就保留"把英文原样漏了出去，
+  必须区分"业务抛的（保留）"与"框架抛的（覆盖成中文）"。
+
+**问题三：Logstash 端口不通、日志全丢，`/actuator/health` 仍是 UP**
+
+```
+LOGSTASH_PORT=5999（没人监听）java -jar ... --spring.profiles.active=prd
+curl /actuator/health → {"status":"UP"}
+```
+
+健康检查的作用就是"现在能不能用"。日志管道断了属于不健康——线上最怕的就是"日志里什么都没有，但所有监控都绿"。
+新增 `health/LogstashHealthIndicator`：从 `LoggerContext` 按名字取 `LOGSTASH` appender，用
+`getConnectedDestination()` 判断是否真连着（这是该 appender 唯一可靠的连接状态接口）。
+三个状态分开：dev 没挂 appender → `UP` + `enabled:false`（设计如此，不能因此报 DOWN）；
+挂了没连上 → `DOWN` + 目标地址 + 重连间隔 + "日志正在丢弃"；连上 → `UP` + 当前地址。
+配合 `management.endpoint.health.show-details: always`，`/actuator/health` 里能直接看到 `logstash` 组件。
+
+**验证**：单元 34 条（行 116/116 = 100%、分支 51/52、方法 24/24、类 6/6），IT 5 条全绿。
+真机四种组合跑过——dev（`written:0`、400/404/405 中文、health `enabled:false`）、
+prd + 死端口（health `DOWN` + `destinations` + `reconnectionDelay`）、prd + 假 Logstash 起来（health `UP` + `destination`，
+日志真收到 14 行 JSON，含 `written:2` 的两条 WARN）。
+
+**顺带确认的一条反面结论**：`LogstashTcpSocketAppender` 在目标不可达时**不会阻塞业务线程**——
+连打 12 次 × 1000 条（12000 > 默认 ringBufferSize 8192），每次都是 0~1 秒返回。
+原本怀疑"队列满会拖死业务线程"，实测证伪，所以本轮没动 `ringBufferSize` / `neverBlock`。
+
+### 4.6.172 asura-hazelcast：删一个不存在的计数器反而创建了它、整个模块没有错误信封
+
+上一轮（1.6.0）把这个模块从"`computePiDecimal` 里 `int result = i + 1`"改成真跨节点的
+`IMap.merge` 计数器，单元 18 条、行覆盖 47/47。这轮起真机（8180 单机 + 8181/8182 双节点，
+Hazelcast 端口顺延到 5702/5703）重看了一遍，`size=2`、A 写 B 读、`member` 不同，分布式语义是对的，
+但有两个"用起来才发现"的缺陷。
+
+**问题一：`DELETE` 一个从未存在的计数器会把它创建出来**
+
+```bash
+curl -s -X DELETE localhost:8181/api/counters/never-used   # 200
+curl -s localhost:8181/api/counters                        # {"never-used":0}
+curl -s localhost:8182/api/counters                        # {"never-used":0}  两个节点都有
+```
+
+根因是 `CounterService.reset` 用 `map().set(name, 0L)`：`set` 是 upsert，对不存在的 key 也写 0。
+"删一个不存在的东西"本该什么都不做，结果它在集群里凭空造出一条记录，而且因为 `backup-count: 1`，
+两个节点都能看到。快照接口会把这条幽灵记录一直带下去。改成
+`map().computeIfPresent(name, (key, value) -> 0L)`：key 在就置 0，不在就不动。
+
+原来的单测 `resetKeepsKeyAlive` 一直是绿的——它只测"已存在的 key 清零后仍是 0"，`set` 在这个场景下行为完全正确。
+漏的是"存在性"这一侧，补 `resetDoesNotCreateMissingCounter` 同时断言 `containsKey == false` 与快照不含该 key。
+
+**问题二：模块里一个 `@RestControllerAdvice` 都没有**
+
+真机实测：
+
+```
+GET /api/nope                → {"timestamp":"...","status":404,"error":"Not Found","path":"/api/nope"}
+GET /api/counters/demo/increment  → {"error":"Method Not Allowed",...}
+Accept: application/xml      → 406，空 body
+```
+
+接口自己的 200 是中文业务数据，框架抛的 4xx 却是 Spring 的英文原话；而 Hazelcast 一抖动
+（`HazelcastInstanceNotActiveException` / `TargetDisconnectedException` / `OperationTimeoutException`）
+直接 500，调用方分不清"我请求写错了"和"集群正在恢复，过一秒重试就好"。
+`scripts/error-envelope-baseline.txt` 里也没有这个模块——脚本只扫含 `@RestControllerAdvice` 的文件，
+**没有 advice 的模块完全不进扫描范围**，这是基线脚本的结构性盲区（这轮之后它才第一次进入扫描）。
+
+新增 `web/exception/ApiExceptionHandler`（`extends ResponseEntityExceptionHandler`）：
+404「接口不存在」、405「请求方法不支持，可用方法：POST」、406「不支持的响应类型，可用：application/json」、
+415「不支持的请求类型」全部中文且带可操作信息；集群侧异常回 503 + `Retry-After: 1`，
+`reason` 放异常简名，方便区分是掉线还是超时。
+
+踩到的坑：`HazelcastInstanceNotActiveException` **不是** `HazelcastException` 的子类——它 `extends IllegalStateException`。
+第一版只写 `@ExceptionHandler(HazelcastException.class)`，单测直接把异常穿成 `ServletException`（500）。
+必须两个类型一起列。可重试的 `RetryableHazelcastException` / `TargetDisconnectedException` /
+`OperationTimeoutException` 都在 `HazelcastException` 之下，已被覆盖。
+
+**顺手做的一处结构对齐**：`ClusterController` 原来直接注入 `HazelcastInstance`，与 README §4
+"controller 不直接碰 `HazelcastInstance`"的约定矛盾，且成员 id 的 `substring(0, 8)` 在它和
+`CounterService.localMemberId()` 里各写一份。现在 controller 只调 service 的四个方法，
+service 新增 `memberAddresses()`。行为不变，真机双节点复验 `size:2`、`members` 一致。
+
+**文档**：删掉 `HELP.md`（与 README §2/§7 高度重复，且"单元 10 条""匹配 1.0.0 的收尾脚本"
+都已过时），把它独有的排查表并入 README 新的 §9，并按本轮结论补了 7 行症状与一条冒烟命令。
+
+**验证**：单元 25 条（行 84/84 = 100%、分支 17/18、方法 32/32、类 9/9），IT 6 条全绿，
+真机三处全部复验（DELETE 幂等、404/405/406 中文信封、集群视图仍 `size:2`）。
+
+### 4.6.171 asura-ssl：安全重定向指向 443、出站请求永不超时
+
+这个模块 1.3.0 那一轮清掉了三处"照抄会出事"的写法（信任所有证书、强制 TLSv1、吞异常），
+覆盖率 34/34。这轮起真机（8146 https / 18080 http）从"这份代码被抄进生产之后会怎样"再看一遍，
+两处都是**页面能打开、接口 200、日志干净**，但踩上去后果很重。
+
+**问题一：两个 connector 的 `redirectPort` 都是 443，而不是 8146**
+
+从运行时对象读出来（真起 Tomcat，`TomcatWebServer.getTomcat().getService().findConnectors()`）：
+
+```
+scheme=https port=0  secure=true  redirectPort=443 localPort=49202
+scheme=http  port=18093 secure=false redirectPort=443 localPort=18093
+```
+`Connector` 的 `redirectPort` 默认就是 443，Boot 只负责把 `server.ssl.*` 应用上去，从不改它。
+在"HTTPS 就跑在 443"的环境里恰好对，而这个模块的 HTTPS 跑在 8146。后果：一旦应用里出现
+"必须走安全通道"的约束（Spring Security 的 `requiresSecure()`、web.xml 的
+`transport-guarantee=CONFIDENTIAL`），Tomcat 会把明文请求 302 到 `https://host:443`——
+那里没有任何东西在监听，浏览器只显示"拒绝连接"。日志里既没有这条重定向、也没有错误，
+排查方向会一路跑到 TLS 握手上去。
+
+修：主 connector 用 `addConnectorCustomizers(c -> c.setRedirectPort(server.port))`，
+附加的明文 connector 在创建时自己设一次（`addAdditionalConnectors` 塞进去的不保证经过 factory 的
+customizer）。`server.port` 为 0（随机端口）时不设，保留默认值——把 0 写进 `redirectPort` 只会换来
+一个更奇怪的失败。
+
+**问题二：出站 `RestTemplate` 的连接与读取超时都是 0（无限等）**
+
+`SimpleClientHttpRequestFactory` 的两个超时默认值在 `HttpURLConnection` 语义里是"永远等"。
+这个模块教的就是"客户端怎么调 HTTPS"，抄走之后第一件事就是发请求：对端接了 TCP 连接却不回包
+（负载高、被墙、忘配 keep-alive），调用线程会一直挂着，线程池占满之后整个应用一起不可用——
+一个"网络慢"变成"全站不可用"，而监控上只看到线程数升高。
+
+修：`asura.ssl.connect-timeout`（默认 3s）、`asura.ssl.read-timeout`（默认 10s），由 `RestConfig` 设到工厂上。
+
+数据：单测 11 → 14，行 34/34 → **42/42**、分支 4/4 → **8/8**、方法 13/13、类 5/5。
+IT 2 → 4：新增 `ConnectorRedirectIT`（端口用 `ServerSocket(0)` 现取 + `@DynamicPropertySource` 注入，
+断言两个 connector 的 `redirectPort` 都是主端口、两个端口都能走到同一个 `/echo`）。
+`RestConfigTest` 加了行为断言：真起一个只 `accept` 不回包的 `ServerSocket`，1s 超时的请求必须抛
+`ResourceAccessException`（根因 `SocketTimeoutException`）且在 5s 内返回——Spring 7 的工厂没有超时 getter，
+只能这么验。
+
+真机复验（8146 https / 18080 http）：
+```
+java -jar asura-ssl.jar  → Tomcat started on ports 8146 (https), 18080 (http)
+curl --cacert /tmp/asura-ssl.pem https://localhost:8146/echo → 200 hello ssl
+curl https://localhost:8146/echo（不加 --cacert）              → exit 60（默认信任库不认自签证书）
+curl http://localhost:18080/echo                              → 200 hello ssl
+curl http://localhost:8146/echo（明文打 HTTPS 口）              → 400
+```
+
+九项结构校验全过；本模块不用 Testcontainers，无容器残留（8146/18080 已停）。
+
+**顺手改的**：`get-requests.http` 里还是 8443（端口早就改成 8146 了），且注释写着"http 调用失败"，
+而明文口现在默认就不开——照着点只会以为路由坏了。
+
+### 4.6.170 asura-admin：控制台一个按钮都点不动、被监控端谁都能改日志级别、SSRF 默认不设防
+
+这个模块的上一轮（1.3.0）已经把"匿名进不去、密码错进不去、只开四个端点"钉住了，
+覆盖率 35/35。这轮起真机（8158 监控端 / 8159 被监控端）按"**浏览器里点一下**"重新走一遍，
+三处都是**页面能打开、状态显示 UP、日志无异常**，但实际不可用或不安全。
+
+**问题一：CSRF token 不进 cookie，控制台所有写操作 403**
+
+```
+POST /instances/a97b4d0dad5b/actuator/loggers/org.asura   -u admin:asura  → 403
+DELETE /instances/a97b4d0dad5b                                           → 403
+GET  /instances                                                          → 200
+```
+页面能打开、实例列表有数据，改了日志级别点保存没反应。根因不在服务端配置"漏了 CSRF"，
+而在仓库用的还是默认的 `HttpSessionCsrfTokenRepository`：token 只放 session，浏览器端没有任何
+cookie。SBA 前端是 axios，`xsrfCookieName` 默认就是 `XSRF-TOKEN`，它从 cookie 取值再放进
+`X-XSRF-TOKEN` 头——cookie 不存在，头就是空的，每个写请求都被 CSRF filter 挡掉。
+（从 SBA UI jar 里的 `sba-*.js` 与 `sba-settings.js` 模板确认：`xsrfHeaderName` 取自服务端下发的
+`SBA.csrf.headerName`，而那个值由 Thymeleaf 用 `${_csrf.headerName}` 渲染。）
+
+修：`CookieCsrfTokenRepository.withHttpOnlyFalse()` + `setCookiePath("/")`，配明文
+`CsrfTokenRequestAttributeHandler`（默认的 BREACH 保护会对 token 做 XOR 编码，与 cookie 里的原值对不上）。
+
+**这里踩了一个坑**：只换 repository 不够。Spring Security 6 起 token 是延迟加载的，
+`CsrfFilter` 只把 `CsrfToken` 包成 supplier 塞进请求属性，真正生成并 `saveToken` 要有人调
+`getToken()`；而 GET 请求不做校验，没人调。第一次跑测试就是 `No cookie with name 'XSRF-TOKEN'`。
+补 `CsrfCookieFilter`（`OncePerRequestFilter`，挂在 `BasicAuthenticationFilter` 之后）显式取一次才解决。
+
+**问题二：被监控端 actuator 匿名可读可写**
+
+```
+匿名 POST /actuator/loggers/org.asura {"configuredLevel":"DEBUG"} → 204
+匿名 GET  /actuator/loggers/org.asura  → {"configuredLevel":"DEBUG","effectiveLevel":"DEBUG"}
+匿名 GET  /actuator/loggers            → 200（全部 logger）
+匿名 GET  /actuator/health             → 200，details 里有 diskSpace.path=/Users/rock/...
+```
+日志级别是真的被改掉了，不是"只读演示"。这条漏洞在上一轮的测试里被当成"正确行为"钉着
+（`ClientSecurityConfigTest` 断言"未认证也能读 `/actuator/metrics`"），因为当时的判断是
+"示例应用没必要登录"。问题在于 8159 这个端口本身就是可达的，注册到监控端并不会让它变安全；
+而且它是这个仓库里最容易被复制进真实项目的模块。
+
+修：`ClientSecurityConfig` 改为 `anyRequest().authenticated()` + `httpBasic()`；账号来自
+`spring.security.user.*`（`application-client.yml`），监控端用
+`spring.boot.admin.instance-auth.default-user-name/password` 带同一组凭据探测。
+CSRF 继续 disable——调用方是机器，没有浏览器会话。
+随之把 `AsuraAdminClientApplication` 上的 `exclude = UserDetailsServiceAutoConfiguration.class` 去掉：
+当初排除它是为了消掉 "Using generated security password" 那句日志，但账号正是这条自动配置按
+`spring.security.user.*` 装配的，排掉它等于把"消日志噪音"和"整站放行"绑在一起了。
+
+**问题三：配置归属混乱，监控端上下文里也有被监控端凭据**
+
+`application.yml` 顶层重复写了 `spring.boot.admin.client.username/password`（与 `application-client.yml` 重复）。
+监控端进程读的是顶层 + `application-server.yml`，于是它自己上下文里也有一份被监控端凭据——
+哪天谁给监控端配了 `client.url`，监控端就会把自己注册到自己身上，界面上多一个奇怪的实例。
+修：顶层只留 `spring.application.name` 与注释，凭据只出现在各自角色的 yml 里。
+
+**问题四（本轮新增）：SSRF 防护默认是 false**
+
+`spring.boot.admin.ssrf-protection.enabled` 在 SBA 4.1.6 里**默认 false**。这个开关关着时，
+任何拿到控制台账号的人都能 `POST /instances` 注册一个 `healthUrl` 指向 `169.254.169.254`
+（云元数据）或内网地址，SBA 服务端会主动去请求它。`POST /instances` 又是免 CSRF 的，
+等于这条路只靠"有账号"这一道门。
+
+修：`application-server.yml` 打开防护，`allowed-schemes: http,https`，`allowed-cidrs` 默认
+`127.0.0.0/8,::1/128`（可用 `ADMIN_ALLOWED_CIDRS` 覆盖）。
+**第二个坑**：只写 `127.0.0.0/8` 时本机注册会失败——`localhost` 在 macOS 上先解析成 `::1`，
+日志是 `address '0:0:0:0:0:0:0:1' for host 'localhost' is not permitted`。
+
+数据：单测 20 → 24（新增 `csrfTokenIsPublishedInCookie`、`writeWithoutTokenIsForbidden`、
+`writeWithCookieTokenPasses`；`ClientSecurityConfigTest` 4 → 5 条并翻转"匿名可读"为"匿名 401"；
+`AsuraAdminClientApplicationTest` 的"排除 `UserDetailsServiceAutoConfiguration`"改为"不排除"），
+行 35/35 → **47/47**、分支 100%（无分支）、方法 19/19、类 7/7。
+IT 8 → 11（`AdminClientRegistrationIT` 4 → 6：新增 `clientActuatorRequiresCredentials`、
+`consoleCanChangeLogLevel`（用 `java.net.http.HttpClient` 取 `Set-Cookie` 再带 token POST，断言 204 并回读 DEBUG）；
+`AdminServerSecurityIT` 4 → 5：新增 `registeringInternalAddressIsBlocked`）。
+
+真机复验：
+```
+GET  /（带凭据）                     → 200 + Set-Cookie: XSRF-TOKEN=...; Path=/
+POST loggers 不带 token              → 403
+POST loggers 带 cookie + X-XSRF-TOKEN → 204，回读 {"configuredLevel":"DEBUG"}
+匿名 GET /actuator/health            → 401；带凭据 → 200
+匿名 POST /actuator/loggers          → 401（原来是 204）
+POST /instances healthUrl=169.254.169.254 → 500，日志 URL ... is blocked
+POST /instances healthUrl=10.0.0.1        → 500，日志 URL ... is blocked
+实例列表                             → a97b4d0dad5b UP（回环放行后注册正常）
+```
+
+九项结构校验全过；本模块不用 Testcontainers，无容器残留（8080/8158/8159 已停）。
+
+**已知取舍**：SSRF 拦截返回 500 而不是 400——`SsrfUrlValidator` 直接抛 `SsrfProtectionException`，
+SBA 没给它做异常映射，控制台上注册非法地址看到的是 "Internal Server Error"。
+要改成 400 得包一层 `@RestControllerAdvice`，但异常来自 SBA 的 filter 层，收益与改动不成比例，
+先记录在这里。
+
+### 4.6.169 asura-liteflow：降级只做了一半、有痕迹但看不见、金额一个 0 一个 0.00
+
+这个模块前几轮修的是"能跑对"（补偿边界、负数量、未知字段静默、框架 4xx 中文化），覆盖率已经是 377/377。
+这轮起真服务（8100）从"调用方拿到什么"重打一遍，三处都是**200 或 409 都对，但信息不完整**。
+
+**问题一：`WHEN(notify, audit)` 里只有 `notify` 会降级**
+
+README 第 11 条写得很清楚：支付之后的节点不能抛异常，否则 LiteFlow 逆序回滚——库存还回去、钱却收了。
+但代码里只有 `NotifyComponent` 有 try-catch，`AuditComponent` 光秃秃地 `log.info` 就 `markExecuted`。
+现在它确实不会失败（只打日志），可注释写着"真实实现写审计表或投递消息"——那一天一到，
+审计表一不可写，`WHEN` 就让整链失败，`StockComponent.rollback()` 因 `paid=true` 拒绝还库存并 `log.error`，
+接口返回 500：钱收了、货发了、调用方以为失败。同一个 `WHEN` 里两个旁路节点，一个降级一个不降级，说不通。
+
+修：抽 `AuditRecorder` 接口（`Slf4jAuditRecorder` 为默认实现，与原日志一字不差），`AuditComponent` 注入它并 try-catch，
+失败记 `markBypassFailed("audit")`。抽接口不是为了好看——没有可替换的实现，"审计写不进去"这条路径根本没法测。
+
+**问题二：`bypassFailures` 记了，但只有服务器知道**
+
+```
+java -jar asura-liteflow.jar --demo.notify.fail=true
+POST /api/orders/place {"skuId":"SKU-1","quantity":1}
+→ 200 {"orderNo":"...","executedNodes":[...,"notify","audit"],"costMillis":39}
+（日志里两次 通知发送失败，响应里一个字都没有）
+```
+
+`OrderContext.bypassFailures` 是 `CopyOnWriteArrayList`，`NotifyComponent` 确实往里写了，
+但 `PlaceOrderResult` / `PlaceOrderView` 两个 record 都没这个字段——请求一结束它就没地方去了。
+对账方拿到 200 会当成一切正常，用户也不会收到短信。和 4.6.167 的 `jobContext`、4.6.166 的 `path` 同一类：
+**记了但不回传，等于没记**。
+
+修：两个 record 都加 `bypassFailures`（`List<String>`，成功路径恒非 null，空表示全部成功），
+`OrderFlowService` 从上下文搬，HTTP 状态不变——订单成立就该是 200，只是把"哪几个旁路没成功"说清楚。
+`OrderFlowService` 的完成日志也顺手带上它。
+
+**问题三：三个金额字段的 scale 不一致**
+
+```
+POST {"skuId":"SKU-1","quantity":1,"couponCode":"SAVE50"}   # 100 元，未达 300 门槛
+→ "originalAmount":100.00,"discountAmount":0,"payableAmount":100.00
+```
+
+`OrderContext` 的初始值是 `BigDecimal.ZERO`（scale 0），`PricingService` 算出来的是 `setScale(2)`。
+没走任何折扣时，`discountAmount` 输出 `0`；走了 VIP 折扣它又变成 `20.00`。JSON 语义上没错，
+但字符串比对、导出的对账文件、前端按位展示全都不一样——金融字段的格式是契约的一部分。
+
+修：`OrderContext` 加 `ZERO_MONEY = new BigDecimal("0.00")` 与 `money(v) = v.setScale(2, HALF_UP)`，
+`setOriginalAmount` / `applyDiscount` 写入前都过 `money()`，应付金额也一并规范化。
+
+**结果**：单测 81 → 84（`AuditComponentTest` 1→2：审计抛异常也降级、仍留痕；
+`OrderContextTest` 6→7：`moneyAlwaysKeepsTwoDecimals` 断言 `toPlainString()`；新增 `Slf4jAuditRecorderTest` 1 条），
+行 392/392、分支 74/74、方法 117/117、类 31/31（`AuditRecorder` 是接口，jacoco 不计）。
+IT 18 → 19（新增 `AuditFailureIT`：`@MockitoBean` 让 `record` 必抛，断言订单成立、库存保持已扣、`bypassFailures=["audit"]`），
+`NotifyFailureIT` 补 `bypassFailures=["notify"]`，`OrderApiIT` 补原始串断言 `"discountAmount":0.00`。
+九项结构校验全过；本模块不用 Testcontainers，无容器残留。
+
+真机复验（8100）：
+```
+无折扣      → "originalAmount":100.00,"discountAmount":0.00,"payableAmount":100.00,"bypassFailures":[]
+notify 必挂 → 200，"bypassFailures":["notify"]
+VIP+券      → 200，"discountAmount":20.00，"bypassFailures":[]
+SKU-3 库存0 → 409 库存不足；SKU-1 买 8 后买 1 → 409 可用 0（回滚仍正确）
+```
+
+### 4.6.168 asura-code-executor：超时把"死之前的输出"扔了、注释里的 class 决定文件名、`args` 没进命令行
+
+这个模块前几轮已经把"HTTP 码与 body 码一致"、错误体 Content-Type、防御分支覆盖都修过了，覆盖率 311/313。
+这轮起真服务（8170）打三个"看起来正常、实际丢信息"的地方。
+
+**问题一：超时分支把补读回来的尾巴扔了**
+
+```
+POST /api/java/execute/code
+  javaCode=for(...) println("tick"+i); while(true){}
+→ {"code":400,"msg":"执行失败",
+   "data":{"output":"执行超时（10 秒），子进程已被强制结束","elapsedMs":11180}}
+```
+
+`capture()` 在 `destroyForcibly` 之后特意 `reader.get(2, SECONDS)` 补一段尾巴，注释写着"这里通常能拿到死之前的输出"，
+但两个 `if (timedOut)` 分支（编译、运行）都只返回一句固定文案。死循环之前打印的 `tick0/tick1/tick2` 全丢——
+而那几行正是判断"卡在哪一步"的唯一线索，用户只能猜。
+
+修：`withDiagnostics(message, tail)` 把尾巴附在消息后面，并用前缀区分"真尾巴"与 `capture` 自己合成的文案
+（`执行被中断`、`读取输出失败：…`），后者不套"已产生的输出"标题——否则等于替子进程伪造输出。
+
+**问题二：注释里的 `class` 决定文件名**
+
+```
+javaCode=// class Helper 只是说明
+         public class T3 { ... }
+→ {"code":400,"msg":"编译失败",
+   "data":{"compileError":"Helper.java:2: 错误: 类 T3 是公共的, 应在名为 T3.java 的文件中声明 ..."}}
+```
+
+`ClassNameResolver.resolveClassName()` 用正则 `(public\s+)?class\s+(\w+)` 捞第一处 `class`，
+注释、字符串字面量一样命中。命中的后果不是"名字不准"：源码被写进 `Helper.java`，用户提交的是 `T3`，
+看到的是自己从没写过的文件名。带 `// TODO 参考 class OrderService` 的源码几乎必然踩到。
+
+修：与 `JavaCodeValidator` 同一个解析器（javaparser）取 AST——`unit.getTypes()` 只看顶层声明，
+注释/字符串/嵌套类天然排除，`interface` 也排除（能编译，但 `java X` 报 `Main method not found`）。
+顺带把 controller 顺序调成**先校验、后取类名**：反过来的话语法错误会先在取类名那步被拦成
+"源码有语法错误，无法确定类名"，把「第几行第几列期望什么」挤掉。
+
+**问题三：`run(..., args)` 的 args 从头到尾没进命令行**
+
+`JavaSourceRunner.run(String className, String source, String... args)` 的 javadoc 写着"传给 main 的参数"，
+`ProcessBuilder` 的命令行却没拼 `args`：`run("X", src, "a", "b")` 的子进程 `args.length` 是 0。
+没有调用方传参，所以这个洞一直没暴露，但也意味着"传参运行"这个能力是假的。
+修：`command.addAll(Arrays.asList(args))`，`args == null` 按无参。
+
+**结果**：单测 99 → 109（`JavaSourceRunnerTest` 17→22：超时带尾巴、args 生效、args 为 null、`withDiagnostics` 三态；
+`ClassNameResolverTest` 12→16：注释/字符串/嵌套类/语法错误；`JavaCodeExecuteControllerTest` 16→17：注释里的 class 不改变建名）。
+IT 14 → 16（`ExecuteEndpointIT`：注释里带 class 照常 200、超时响应 `data.output` 里有 `IT-TICK`）。
+合并行 328/330 = 99.4%、分支 134/136、方法 72/72、类 13/13；剩 2 行仍是环境不可达
+（`main` 的 JRE 兜底会 `System.exit(1)`；`SystemUtils` 的 `getSystemJavaCompiler() == null` 侧）。
+九项结构校验全过，无容器（本模块不用 Testcontainers），仓库根 `target/` 临时工作目录已清。
+
+真机复验（8170）：注释带 class → `200 / ok-real`；超时 → `tick0 tick1 tick2` 三行跟随"超时前已产生的输出"标题；
+语法错误仍是 `源码未通过校验：语法错误：(line 1,col 26) ...`（顺序调整没把具体提示挤掉）。
+
+### 4.6.167 asura-batch：失败了说不出原因、跑完了看不到结果、时间戳没有时区
+
+上一轮（1.3.0）把这个模块的语义修到"能跑对"：跳过策略、`Locale.ROOT`、`Math.multiplyExact`、
+统计口径一致、配置在绑定期校验。这轮起真 MySQL（探针容器映射 3307）从"客户端拿到什么"的角度重打一遍
+`/api/jobs/*`，三处问题都是**接口 200、字段齐全，但内容回答不了问题**。
+
+**问题一：`failures` 永远是空数组，原因记在 step 上**
+
+```
+# 六行全脏的 CSV（age 依次 -1..-6），skip-limit=5
+POST /api/jobs/importPersonJob/launch {"runId":"probe-bad6"}
+→ {"status":"FAILED","exitCode":"FAILED","skipCount":5,"failures":[]}
+```
+
+`JobExecutionResponse` 读的是 `JobExecution#getFailureExceptions()`，而 `SkipLimitExceededException`
+记在 `StepExecution#getFailureExceptions()`——两边是分开的列表。结果是"状态对了、跳过数对了、原因一个字没有"，
+排障只能去翻日志。框架另给了 `getAllFailureExceptions()`（job 优先、去重、保序），换成它即可：
+
+```
+→ {"status":"FAILED","skipCount":5,
+   "failures":["SkipLimitExceededException: Skip limit of '5' exceeded"]}
+```
+
+原有 `failuresAreFlattened` 只用了 `execution.addFailureException(...)`，**测试把"只有 job 级"这个错的行为
+钉成了契约**，所以改主代码前先补 `collectsStepLevelFailures`（含一条 `assertThat(execution.getFailureExceptions()).isEmpty()`
+把"job 级确实是空的"写进用例，否则下次又会有人以为该读 job 级）。
+
+**问题二：`ExecutionContextPromotionListener` 提升上去的 `total`，接口不吐**
+
+```
+POST /api/jobs/numberPipelineJob/launch
+→ {"status":"COMPLETED","readCount":0,"writeCount":0,"skipCount":0}
+
+# 但 summary.txt 是 count=10 / total=110，库里 SHORT_CONTEXT 反序列化后也是 total=110
+```
+
+tasklet 形态不读不写，三个计数恒为 0，`total` 是唯一的结果。listener 把它从 step 提升到 job 级
+（写进 `BATCH_JOB_EXECUTION_CONTEXT.SHORT_CONTEXT`，base64 的 Java 序列化流），DTO 却不读——
+客户端"跑完了，结果在哪儿"只能去挂载盘上读 `summary.txt`。加 `jobContext`（`Map<String,Object>`，
+滤掉框架写的 `batch.version`，业务键原样返回）：
+
+```
+→ {"total":110, ...}
+```
+
+**问题三：时间戳没有时区，"早上八点跑的"能被读成半夜**
+
+```
+修前："startTime":"2026-12-23T07:49:16.422817"
+修后："startTime":"2026-12-23T07:49:16.422817+08:00"
+```
+
+Batch 内部存 `LocalDateTime`，Jackson 直接序列化成没有偏移的字符串。浏览器 `new Date("2026-12-23T07:49:16")`
+按**本地时区**解析，UTC 容器里跑的任务在运维页面差 8 小时。DTO 改 `OffsetDateTime`
+（`atZone(ZoneId.systemDefault()).toOffsetDateTime()`），跟随进程时区，换机器也自洽。
+
+**结果**：单测 65 → 70（新增 `collectsStepLevelFailures` / `mergesJobAndStepFailures` / `nullMessageIsExplicit` /
+`exposesJobContextWithoutFrameworkNoise` / `timestampsCarryOffset`），IT 23 → 24（新增 `PersonImportSkipLimitIT`：
+全脏 CSV + `skip-limit=5`，断 `FAILED`、`skipCount=5`、`person` 表为空、`failures` 里有 `SkipLimitExceededException`；
+`PipelineJobIT` 加 `response.jobContext()` 断言；`JobApiIT.returnsExecutionById` 加"时间戳带偏移 + 两个字段必须存在"）。
+合并口径行 398/400、分支 113/115、方法 102/102、类 27/27，剩 2 行仍是 `BatchJobExplorerFactoryBean` 那个进不去的 catch。
+真机复验（8071 + 3307 探针）：`jobContext={"total":110}`、失败快照带异常类型与消息、`+08:00` 偏移。
+
+### 4.6.166 asura-graphql：错误里没有 path、解析校验错误没有 code、`/graphql` 不回 CORS 头
+
+这个模块覆盖率已经满格（207/207 行、86/86 分支）、18 条 IT，N+1、深度限制、分页溢出都修过了。
+这轮用 `curl -D-` 从"客户端真正拿到什么"的角度重看一遍，三处缺陷都属于**响应看起来完整、实际不可用**。
+
+**问题一：业务错误没有 `path`，客户端不知道该把错误挂到哪个字段**
+
+```
+POST /graphql  {"query":"{ book(id: \"nope\") { title } }"}
+→ {"errors":[{"message":"书籍不存在：nope","locations":[],
+              "extensions":{"code":"BOOK_NOT_FOUND","classification":"BAD_REQUEST"}}],
+   "data":{"book":null}}
+```
+
+`GraphQlExceptionResolver` 用 `GraphQLError.newError()` 构造错误，它只给 message：`locations` 是空数组，
+`path` 整个字段不存在。`extensions.code` 有了，客户端知道"是数据没了"，但不知道是**哪个字段**没的。
+Apollo 的 `errorPolicy: "all"` 靠 `path` 把错误并回 `data` 的对应节点；没有 path 时它只能把整条响应丢掉——
+一个页面并行查 5 个字段、只有 `book` 失败，用户看到的是整页空白，而不是那一个模块的错误提示。
+
+修法：`GraphqlErrorBuilder.newError(environment)` 代替 `GraphQLError.newError()`。前者从执行环境里取
+`getField().getSourceLocation()` 与 `getExecutionStepInfo().getPath()`，实测同一条请求变成
+`"locations":[{"line":1,"column":3}],"path":["book"]`。`environment == null` 只留给单测，
+生产路径上 `DataFetcherExceptionResolverAdapter` 一定传非空。
+
+**问题二：解析/校验阶段的错误一个 `code` 都没有**
+
+```
+POST /graphql  {"query":"{ bookx { id } }"}
+→ {"errors":[{"message":"Validation error (FieldUndefined@[bookx]) : Field 'bookx' in type 'Query' is undefined",
+              "locations":[{"line":1,"column":3}],"extensions":{"classification":"ValidationError"}}]}
+```
+
+`{ book { title } }`（漏 `id`）、`{ books(page: "abc") }`（类型不符）、`{ books { `（语法错）都一样：
+只有 `classification`，没有 `code`。这四类恰恰是前端最常触发的错误——把 `bookId` 写成 `bookID`、
+把数字当字符串传。模块对外承诺"客户端按 `extensions.code` 判断"，结果最常见的四类拿到 `undefined`，
+前端只能退回匹配英文报错文本，正是引入 code 想避免的事。
+
+它们不进 DataFetcher，所以 `DataFetcherExceptionResolver` 拦不到。补在 `WebGraphQlInterceptor`
+（`GraphQlRequestErrorInterceptor`）：`ErrorType.InvalidSyntax` → `GRAPHQL_PARSE_FAILED`，
+其余 → `GRAPHQL_VALIDATION_FAILED`（Apollo / GraphQL over HTTP 生态的既定名字，客户端不必另写一套分支）。
+三条纪律：只补缺的（`putIfAbsent`，不覆盖 `BOOK_NOT_FOUND` / `QUERY_TOO_DEEP`）；
+一条缺码就整体重建（`builder.errors(...)` 只收完整列表）；空 `path` / 空 `locations` 不设——
+设了会被序列化成 `"path":[]`，客户端会以为错误挂在根上。
+
+**问题三：`/graphql` 一个 `Access-Control-*` 头都不回**
+
+```
+POST /graphql  -H 'Origin: http://localhost:5173'   → 200，无 Access-Control-Allow-Origin
+OPTIONS /graphql -H 'Access-Control-Request-Method: POST'
+  → 200，只有 Allow: GET, HEAD, PATCH, POST, PUT, DELETE, OPTIONS（Spring MVC 的默认 OPTIONS 处理）
+```
+
+curl 手测一切正常，但前端 dev server 在 5173、后端在 8100 时浏览器直接拦掉，服务端日志干干净净——
+和 4.6.165 的 sse 是同一类"站在浏览器里才看得见"的问题。补 `GraphQlCorsConfig`：
+只映射 `/graphql`（`/actuator/*`、`/graphiql` 不放开），`POST` + `OPTIONS`，`Max-Age: 3600`，
+来源由 `asura.graphql.cors.allowed-origins` 控制（默认 `*`，逗号分隔，空串退回 `*` 避免配成空数组后静默全拒）。
+修后预检回 `Access-Control-Allow-Origin: http://localhost:5173`、`Access-Control-Allow-Methods: POST,OPTIONS`、
+`Access-Control-Allow-Headers: content-type`。
+
+**结果**：单测 85 → 97（新增 `GraphQlRequestErrorInterceptorTest` 8 条、`GraphQlCorsConfigTest` 3 条，
+`GraphQlExceptionResolverTest` +1 覆盖 path/行列号），行 207/207 → 254/254、分支 86/86 → 114/114、
+方法 73/73 → 87/87、类 21/21 → 23/23，仍是全满；IT 18 → 22
+（校验错码、语法错码、`path=["book"]` + line/column、跨域预检 + 实际请求），全部通过。
+真机复验（8100）：业务错误带 path/locations、四类校验/语法错都有 code、深查询仍是 `QUERY_TOO_DEEP`
+且 `classification: ExecutionAborted` 不变、`/actuator/health` 不带 CORS 头（证明只放开了 `/graphql`）。
+
+### 4.6.165 asura-sse：Last-Event-ID 为 0 就把历史全重放，跨域只放开了 SSE 端点
+
+这个模块前几轮修的是错误出口（框架 4xx 走中文信封）与死连接释放（写失败必须 `completeWithError`），
+覆盖率满格、18 条 IT。这轮按"浏览器真实用法"走一遍，两处缺陷都不是崩溃，而是**看起来在正常工作**。
+
+**问题一：`Last-Event-ID: 0` 把缓冲里的历史事件全重放一遍**
+
+```
+连接前先改 3 次订单状态（无人订阅，事件仍进缓冲）
+GET /api/events/c?channel=orders  -H 'Last-Event-ID: 0'
+  → event:connected
+  → id:1 order-status PAID      ← 历史
+  → id:2 order-status PAID      ← 历史
+  → id:3 order-status PAID      ← 历史
+-H 'Last-Event-ID: -5' → 同样 3 条
+```
+
+`EventReplayBuffer.hasGap(<=0)` 明确返回 false（注释："首次连接本来就不要补发"），但
+`SseBroadcaster.replay()` 没做同样的短路，直接 `after(0)` —— 而 `after` 的语义是"id > 0 的全部"。
+`EventSource` polyfill、部分 Java/Go 客户端初始化 `lastEventId=0` 并原样塞进请求头，于是订单页一打开就把
+"已支付"弹 N 次；服务端日志只是"补发 N 条"，看不出异常。修：`replay()` 开头 `lastEventId <= 0` 直接返回 0。
+
+顺带暴露一件事：两条既有单测（`replayOnlySendsSubscribedChannels`、`replayDropsConnectionWhenSendFails`）
+正是用 `replay(connection, 0L)` 构造"补发全部"的——**测试把错的行为当成契约钉住了**，改完主代码这两条先红，
+改成"先把水位推到 1"。
+
+**问题二：跨域只给 `/api/events/**` 开了口子**
+
+```
+GET  /api/events/stats  -H 'Origin: https://app.example' → Access-Control-Allow-Origin: *
+GET  /api/orders        -H 'Origin: https://app.example' → （没有任何 Access-Control-* 头）
+OPTIONS /api/orders/ORD-1/status → 200 但同样没有 CORS 头
+```
+
+结果是：跨域页面能连上 SSE 流、能收到推送，但点"改状态"按钮直接被浏览器拦——**演示的前半段（收）通、
+后半段（发）断**。而 curl 手测两个接口都是 200，看不出区别。CORS 是接口的横切关注点，
+`addCorsMappings` 改成 `/api/**`；`SseConfigTest` 里那条 `corsAppliesToEventEndpointsOnly` 同步改名改断言。
+
+**结果**：单测 90 → 91（`SseBroadcasterTest` 21），行 338/338 → **342/342**、分支 102/102 → 104/104；IT 18 → 20
+（`SseStreamIT` 9：水位 0/负数不重放；`SseApiIT` 11：orders 与 events 都回 CORS 头）。
+真机复验（8103）：`Last-Event-ID: 0/-5` 补发 0 条、`Last-Event-ID: 2` 补 1 条、`GET /api/orders` 带 Origin 回
+`Access-Control-Allow-Origin: *`、预检 OPTIONS 回完整的 `Allow-Methods/Allow-Headers/Max-Age`。
+
+### 4.6.164 asura-skywalking：同一个异步接口两种失败两种说法，邮箱大小写能注册两次
+
+前几轮这个模块钉的是"没采到链路时怎么办"（agent 9.8 的 Spring MVC 插件只到 5.x，Boot 4 上恒 `NOT_INSTRUMENTED`），
+覆盖率停在 96.64%，剩下 9 行被文档判定"只能改主代码才到得了"。这轮把那 9 行当 bug 形状重审了一遍——
+三处都是真缺陷，覆盖率顺着修完自然满格。
+
+**问题一：`supplyAsync` 在 try 之外，线程池拒绝和任务失败给两句话**
+
+```
+修前：队列满 → RejectedExecutionException 从 execute 同步冒出 → 兜底 handler → 500「系统内部错误」
+      任务内部抛 → catch (CompletionException) → 500「异步任务执行失败」
+```
+
+同一个 `GET /api/users/async`，两种失败两种文案，运维按"系统内部错误"去查会往错方向查。
+三个 `supplyAsync` 挪进 try，`catch (CompletionException | RejectedExecutionException)` 一个出口，
+文案统一 `异步任务执行失败: <原因>`；原因由 `reasonOf` 兜底（cause 无 message 时用类名，不再出现「... : null」）。
+中断标志的处理抽成 `markInterruptIfNeeded`——只有真 `InterruptedException` 才置位，正常异常给线程打标记会让后续 IO 抛
+`ClosedByInterruptException`。
+
+**问题二：邮箱查重 `equals`，大小写不同等于两个邮箱**
+
+```
+POST {"email":"Case@X.com"} → 201
+POST {"email":"case@x.com"} → 201   ← 同一个人注册了两次
+PUT  /api/users/5 {"email":"CASE@x.com"}（撞 id3 的 Case@X.com）→ 200
+```
+
+`existsByEmail` 改成 `trim()` + `equalsIgnoreCase`；`updateUser` 存值时仍保留原写法（用户改成 `CASE@X.com` 要能落库），
+只让冲突判断忽略大小写。`email == null` 的不可达判断删掉——两个调用方都已保证非空。
+
+**问题三：更新路径没有 `@NotBlank`，`PUT {"username":"   "}` 把用户名刷成空白**
+
+```
+POST {"username":"  "} → 400 用户名不能为空
+PUT  /api/users/5 {"username":"   "} → 200，data.username 变成 "   "，查回来还是 "   "
+```
+
+创建拦住了、更新没拦；`@Size(min=2)` 管不住 `"   "`（长度 3，长在空白上）。`UserUpdateRequest.username` 补
+`@Pattern(regexp = "(?s).*\\S.*")`（null 放行 = 不改，拒绝空串/纯空白），两条路径口径一致。
+
+顺带：分页关键词 `isEmpty` → `isBlank`。`GET /api/users?username=%20` 以前返回 0 条（把空格当搜索词），现在当没填返回全量。
+
+**结果**：单测 83 → 97，行 259/268 → **278/278**，分支 64/74 → 78/78，方法 79/79，类 17/17；IT 9 条不变。
+真机复验：大小写重复 400、`PUT "   "` 400「用户名不能为空白」、`?username=%20` 返回全量、
+自己被改成自己邮箱的大小写变体 200 且落库、`/api/users/async/failure` 500。
+
+### 4.6.163 asura-ai：按正文搜索从来没生效过，分页同秒记录重复又丢
+
+这个模块前几轮修的是入口与出口：换真实 MySQL（HSQLDB 兜住了三处 SQL 错误）、注册接口 DTO 化、
+`GlobalExceptionHandler` 的 415/405/404 出口。覆盖率一直满格。这轮按业务动作走一遍"上传 → 搜索 → 翻页"，
+三处缺陷都在数据形状上。
+
+**问题一：搜索查 `documents.content`，上传路径从不写这一列**
+
+```
+上传 b.txt（正文「折扣 100% 全场促销」）→ 201
+GET /api/documents/search?keyword=折扣  → {"totalElements":0}
+psql> select count(*), sum(content is null) from documents;   → 7, 2
+```
+
+上传只 insert 元数据，正文切块后写进 `document_chunks`；`documents.content` 只对 `data.sql`
+预置的 5 条老数据有值。搜索只 `LIKE` 那一列，等于"按正文搜索"对新文档永远不生效——
+返回 200、不报错、只是搜不到。`advancedSearch`（POST）同样只对 `Document::getContent` 做 like。
+
+修法不是"上传时把正文也写回 `documents.content`"（一份正文两个真源，迟早不一致），
+而是把搜索条件扩成三个：文件名、`documents.content`（老数据）、`EXISTS` 到 `document_chunks`（新数据）。
+
+**问题二：同一个接口上，`%` 与 `_` 是两个免费的全表开关**
+
+```
+keyword=%  → total=7   （本意是搜"百分号"）
+keyword=_  → total=7   （本意是搜"下划线"）
+```
+
+`LIKE concat('%', ?, '%')` 没转义。用户输入一个 `%` 就是全表扫描、输入 `_` 匹配任意单字符，
+都不报错。新增 `utils/LikePatterns.escape`（反斜杠先换，再 `%`、`_`），两个搜索入口 + 作者条件都过一遍；
+MySQL/PG 的 `LIKE` 默认 escape 就是 `\`，SQL 里不必再写 `ESCAPE`。
+
+**问题三：`ORDER BY created_at DESC` 不唯一，翻页重复又丢**
+
+`documents.created_at` 是 `TIMESTAMP`（秒精度），批量上传的多个文件常落在同一秒。
+相同排序键的先后由执行计划决定（走了 `idx_documents_created_at`，同值内按 UUID 主键），
+LIMIT 一切页就对不上：
+
+```
+同秒 pg-1..pg-6 + a.txt/b.txt，size=2
+page=0: pg-6, pg-2
+page=1: pg-2, pg-3     ← 重复
+page=2: pg-3, pg-4     ← 重复
+page=3: pg-5, pg-6     ← 重复，a.txt / b.txt 从未出现
+```
+
+三处排序补 `, id DESC` 后：pg-6…pg-1 各出现一次，page=3 是 a.txt/b.txt。
+把列改成 `TIMESTAMP(3)` 是另一半修法，但对已建好的表不生效（`CREATE TABLE IF NOT EXISTS` 不改列），
+所以"排序带唯一键"是必须的那一半。
+
+**验证**：单测 254 → 259（`LikePatternsTest` 3 条钉转义串的逐字节形状、`DocumentServiceImplTest` +2
+钉两个入口的转义参数与 `document_chunks` 条件），行 1037/1037、分支 343/343、方法 291/291；
+IT 15 → 20（`DocumentMapperIT` 6 → 9：正文只存在 chunks 也能搜到、`%`/`_` 当字面量、同秒六条三页不重不漏）。
+真机复验：搜「折扣」0 → 1 条、搜 `%` 7 → 1 条（只有真含 100% 的那篇）、搜 `_` 7 → 0 条、
+翻页四页拿到 pg-6…pg-1 与 a/b 共 8 条无重复；POST 高级搜索同样命中 chunks 正文。
+
+### 4.6.162 asura-postgresql：更新接口能把必填字段清成空串，一行坏地址毁掉整页
+
+前几轮修的是框架层的错——`List<T>` 不级联校验、兜底把 MVC 的 4xx 洗成 500、LIKE 通配符没转义、
+租户头没校验形态。这轮起真机（8094 + `postgres:18-alpine` @ 5433）按业务流程走，抓到两处
+「能跑但语义错」。
+
+**问题一：`PUT` 比 `POST` 松，必填字段可以被"更新"成空串**
+
+`CreateCompanyRequest` 的 `name`/`industry` 是 `@NotBlank`，`UpdateCompanyRequest` 只有 `@Size(max)`——
+因为更新语义是"null 表示这个字段不动"，而 `@NotBlank` 连 null 一起拒绝。结果：
+
+```
+POST {"name":"阿尔法","industry":"制造"}      → 201
+PUT  /companies/1 {"name":""}                → 200   name 变 ""
+PUT  /companies/1 {"industry":""}            → 200   industry 变 ""
+GET  /companies                              → {"name":"","industry":""}
+```
+
+破坏面不止"一个字段变空"：
+
+```
+GET /companies/stats
+[{"industry":"","companyCount":1,...},{"industry":"制造","companyCount":1,...}]   ← 多出一个空行业分组
+
+两家公司都改成空名，第二家：
+PUT /companies/8 {"name":""} → 409 {"title":"数据重复","detail":"同名记录已存在"}
+                                                      ↑ 运维看到的是"重名"，不是"有人把名字清空了"
+```
+
+唯一索引 `uk_company_tenant_name on (tenant_id, name) where deleted = false` 把空串当成一个合法的名字，
+第一条占位、第二条撞车。修法不是给更新接口补 `@NotBlank`（那会拒绝"不改"的 null），而是
+`@Pattern(regexp = "(?s).*\\S.*")`：null 放行、空串与纯空白拒绝，语义刚好是"可省略但不可为空"。
+`(?s)` 让 `.` 匹配换行，避免 `"\n"` 这种只有换行的名字漏过去。
+
+**问题二：jsonb 列里的非对象值，让一行坏数据变成整页 500**
+
+`address` 是 `jsonb`，列本身不做 schema 约束——历史迁移、别的写入方、直接改库都可能写进
+`'"abc"'`、`'[1,2]'`、`'123'`。`AddressTypeHandler.parse` 直接 `JSON.readValue`，抛
+`MismatchedInputException` → MyBatis `ResultMapException` → 整行读不出来：
+
+```
+psql> update company set address='"abc"'::jsonb where id=2
+GET /companies/2              → 500 {"title":"服务内部错误"}
+GET /companies?industry=mfg   → 500   ← 一页 10 条里只有 1 条坏地址，另外 9 条是好的
+```
+
+`GET /companies/{id}` 500 还能说是"这条数据坏了"，整页 500 就是可用性问题：同一租户下所有公司的列表、
+搜索、统计全部打不开。修法按"这条数据还有没有价值"来分：地址是展示性可选字段，
+读不出来就按"没有地址"降级（返回 null）、打一条带原始值（截断 120 字符）的 warn 供排查；
+公司本身仍然可读。这与会话模块的处理相反——那边坏数据当 404 自愈，因为会话可再生；
+公司不可再生，不能把"读不出来"说成"不存在"，所以降级而不是 404。
+
+**验证**：单测 110 → 112（`updateRejectsBlankFields` 一次钉住 `""`/`"   "` 两个输入且 service 零交互、
+`nonObjectJsonDegradesToNull` 覆盖字符串/数组/数字/坏 JSON/超长脏值），行 251/251、分支 73/73、方法 86/86；
+IT 27 → 29（`HttpErrorShapeIT` 端到端验 400 且库里原名不变、`CompanyQueryIT` 用 `JdbcTemplate` 造脏
+验"同页另一家照常返回、坏的那家 address 为 null"）。真机复验：三个入参都是 400 且 detail 点名字段，
+正经改名仍 200 且未传字段不动，脏 address 下详情与列表均 200、warn 日志带原始值。
+
+### 4.6.161 asura-redis-reactive：同一个人两个会话两个名次，坏数据上有两个答案
+
+前几轮把这个模块的响应式写法（`then` 串顺序、`switchIfEmpty` + `defer`、`Flux` 直出的半截 JSON）
+和错误信封都钉住了，单测 106 条、行覆盖满格。这轮挑的是**入口不归一**与**坏数据分类漏一支**。
+
+**问题一：userId 没 trim，「 u2 」和「u2」是两个人**
+
+```
+POST {"userId":" u2 ", …} → 201   key = asura:session: u2
+POST {"userId":"u2",   …} → 201   key = asura:session:u2
+GET  /api/sessions  → [" u2 ","a/b","dirty1","u2"]
+GET  /api/ranking   → [{"rank":1,"userId":"u2","score":1.0}, …, {"rank":3,"userId":" u2 ","score":1.0}]
+```
+
+`LoginRequest` 只判 `isBlank()`，`SessionKeys` 直接拼字符串。后果不是"多一条记录"这么轻：
+
+- 会话按 userId 建 key，差一个空格就是另一个会话，TTL、登出、`/raw` 全都对不上；
+- 排行榜的分数语义是"累计登录次数"，`ZINCRBY` 按成员名累加——名字差一个空格，同一个人的两次登录
+  各得 1 分、占两个名次，`?top=N` 还会把真实用户挤出展示位；
+- `KEYS` 扫描与日志里同时出现两种写法，线上排查先要确认"这是不是同一个人"。
+
+修法：归一只做一次，且写读两侧同源。`SessionKeys.session/profile` trim（key 的唯一构造点），
+`SessionService.login` 用归一号同时写 Hash、设 TTL、`ZINCRBY`，`find/logout/rawHash` 与
+`RankingService.of` 各归一一次（404 文案、`ZREM` 成员也用同一个字符串）。修复后同样两个请求：
+列表只有 `u2`、榜单一条 1→2 分，带空白读回的是同一个会话，带空白登出能把榜位摘掉。
+
+**问题二：`loginAt` 是字符串时，详情 500、原始视图 200**
+
+```
+redis-cli HSET asura:session:dirty1 username '"zhangsan"' ip '"10.0.0.1"' loginAt '"123"'
+GET /api/sessions/dirty1      → 500 {"code":"INTERNAL_ERROR","detail":"服务内部错误，请稍后重试"}
+GET /api/sessions/dirty1/raw  → 200 {"username":"zhangsan","ip":"10.0.0.1","loginAt":"123"}
+/api/stats → corruptSessionReads: 0
+```
+
+`fromHash` 里是 `((Number) loginAt).longValue()`。JSON 本身合法（是个字符串），反序列化没问题，
+强转才炸；`ClassCastException` 不在 `isUnreadable` 的白名单里，于是走兜底 500。
+讽刺的是 `find` 的 Javadoc 已经写明"`loginAt` 被写成字符串"属于要翻 404 的那一类，代码没覆盖。
+会话是"可再生"数据，读不出来应当等价于已过期；给 500 只会让调用方重试，脏读监控还看不见。
+现在显式判 `instanceof Number`、抛 `IllegalStateException`，落到既有分支：404 `SESSION_NOT_FOUND`、
+计数 +1，`/raw` 依旧 200（数据在，只是业务视图读不出来）。
+
+**测试与验证**
+
+- `UserSessionTest` +1（`loginAt` 非数字 → `IllegalStateException` 且消息带实际类型）；
+  `SessionKeysTest` +1（带空白与不带空白生成同一个 key，空串前缀不变）；
+  `SessionServiceTest` +3（`login` 三处都用归一号、`find` 用归一号读且返回对象不带空白、
+  `loginAt` 字符串 → 404 + 计数）；`RankingServiceTest` +1（`of` 归一名）。
+- `SessionApiIT` +2（真 Redis + 真 HTTP）：裸 Hash 写字符串型 `loginAt` → 404 且计数 +1、同 key 的 `/raw` 仍 200；
+  「 u1 」与「u1」登录后只有一个会话、榜位一条 score=2、带空白也能读回。
+- 顺手把 `RankingService` 的分数过滤拆成显式 `if`（`hasPositiveScore`），
+  并修正 `topSkipsTupleWithNullScore`：Mockito 对 `Double` 的默认返回值是 `0.0` 不是 `null`，
+  原来那条用例实际测的是"0 分被过滤"，`null` 一支从未执行——文档里"分支 139/140 是 `&&` 的统计口径"
+  的解释是错的。现在 142/142。
+- 单测 106 → 112，行 331/331、分支 142/142、方法 96/96；IT 26 → 28 全绿（Testcontainers `redis:7-alpine`，
+  ryuk 已回收，无残留）。
+- 真机 8131 复验：`loginAt` 字符串 → 404 + 计数 0→1；带空白登录 → 列表/榜单各一条、score 累加到 2；
+  基本流程（201/200/204/404）、`top=0` 与 `top=abc` 的 400、未知路径 404、资料缓存 evict 均无回归。
+
+### 4.6.160 asura-ai-alibaba：两个中文 namespace 撞成一个库，"产品"里能搜到"订单"的单据
+
+这个模块第三轮起单测就是 670 行 / 344 分支满格，"没 Key 也能起、对话 503 不是 500"这条底线也有 IT 钉着。
+这轮挑的是**看起来对、边界上一用就串**的地方：namespace 归一化与内存列表的并发写。
+
+**问题一：`namespace` 清洗把不同中文名压成同一个 key**
+
+```java
+namespace.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "_")
+```
+
+"产品" → `__`，"订单" → `__`，两个业务的数据落在同一个 key 空间。真机 8176（local profile，内存存储）：
+
+```
+POST /api/ai/embedding/store {"texts":["北京天气预报说明"],"namespace":"产品"}
+POST /api/ai/embedding/store {"texts":["订单支付流程说明"],"namespace":"订单"}
+GET  /api/ai/embedding/search?query=订单支付&namespace=产品
+→ count=1，内容「订单支付流程说明」——A 业务读到了 B 业务的文档
+对照：namespace=prod 里搜同一句话是 count=0
+```
+
+多租户/多业务共用一套向量库时，这是数据越界，不是"搜得不准"。
+修复：清洗结果与原串不一致时补一段原串哈希（`__-1a2b3c4d`），保留可读前缀同时区分；
+纯英文 namespace 的归一化结果不变，Redis 里已有的 key 不受影响。修复后同样两次请求：
+"产品"里搜"订单支付" → 0，"产品"里搜"北京天气" → 1，"订单"里搜"订单支付" → 1。
+
+**问题二：内存 list 的写入没加锁**
+
+`ResilientStore.pushList` 是 `computeIfAbsent(key, k -> new ArrayDeque<>()).addFirst(value)`，
+而 `trimList`/`rangeList` 都写了 `synchronized (deque)`。`ArrayDeque` 不是线程安全的容器，
+并发 `addFirst` 会丢元素、极端情况下把内部数组写坏（读出来是 null 槽）。类注释里"多线程写会互相覆盖"
+本来是描述被修掉的老实现，结果换成了另一个非线程安全容器。现在三处共用同一把锁。
+
+**测试与验证**
+
+- `VectorStoreServiceImplTest` +1 条：中文 namespace 互相隔离；同时把旧的 `sanitizesNamespace` 改成语义更准的
+  "清洗后不与只差分隔符的名字串库"（`a:b c` 与 `a_b_c` 现在是两个库）。
+- `ResilientStoreTest` +2 条：8 线程 × 200 次左推后条数不丢；push 与 trim 并发时列表仍守上限。
+- `AsuraAiAlibabaIT` +1 条（真启动 + 真 HTTP）：两个中文 namespace 互相搜不到对方的文档。
+- 单测 164 → 167，行 677/677、分支 346/346、方法 162/162；IT 9 → 10 全绿（不依赖容器，无需清理）。
+- 真机 8176 复验隔离行为；顺带确认 `topK` 的 `@Min/@Max` 在 Boot 4 上确实生效（0 与 999 都 400），不是装饰注解。
+
+### 4.6.159 asura-camunda：签收人传空串把任务签给"没人"，缺个流程变量就是 500
+
+这个模块前三轮已经把异常出口（404/405/415）、引擎文案翻译、幂等与并发冲突都补过，单测 642 行满格。
+这轮换角度：**拿"看起来合法但语义是坏的"参数打到真引擎上**——分支全走到了、状态码全 200，
+坏在落库之后。
+
+**问题一：`?userId=`（空串）签收，任务从此谁也签不动**
+
+```
+POST /api/tasks/{id}/claim?userId=      → 200 OK
+DB: ACT_RU_TASK.ASSIGNEE_ = ''
+真人再签：409 {"code":"WF-409-001","message":"任务状态已变更，请刷新后重试：任务已被  签收"}
+GET /api/tasks?assignee=                → total=1（blank 被跳过过滤，返回的是全量）
+```
+
+任务显示"已签收"，签收人是个空名字；查询按空名过滤又被当成"没传条件"，取消签收得改库。
+修复：`requireUserId` 先判空白 → 400；`claim` 的"已被签收"判定跳过空白，历史脏数据 `''` 视为未签收，
+不再把任务永久锁死。
+
+**问题二：`userId` 300 字符是 MySQL 的 500**
+
+`ACT_RU_TASK.ASSIGNEE_` 是 `varchar(255)`，引擎不校验长度，SQL 直接打到 MySQL：
+
+```
+POST .../claim?userId=uuu…（300 个） → 500 {"code":"WF-500-001","message":"流程引擎处理失败"}
+日志：Data too long for column 'ASSIGNEE_' at row 1
+```
+
+"流程引擎处理失败"意味着调用方会重试，重试还是 500。现在 `MAX_USER_ID_LENGTH = 255`，400 并带当前长度。
+
+**问题三：`" liu "` 与 `"liu"` 是两个人**
+
+```
+POST .../claim?userId=%20liu%20 → 200，DB 里 = ' liu '
+GET /api/tasks?assignee=liu     → total=0
+```
+
+签收人按自己的名字查不到自己的待办。`claim`/`delegate` 共用 `requireUserId`（trim → 非空 → 长度），
+分页过滤的 `assignee` 也先 trim，写读口径一致。
+
+**问题四：`?name=%` 把全部流程定义捞出来**
+
+`processDefinitionNameLike("%" + name + "%")` 入参直进 SQL 模式：`?name=%` → `total=2`（全部定义），
+`?name=_` 匹配任意单字。补 `escapeLike`（`\`、`%`、`_`）并 trim；MySQL 默认反斜杠转义，SQL 不变。
+修复后 `%`/`_` 都是 0 条，`?name=审批` 仍是 1 条。
+
+**问题五：BPMN 依赖的流程变量没传 → 500**
+
+```
+POST /api/instances {"processDefinitionKey":"leaveApproval","businessKey":"F-1"}   → 500「流程引擎处理失败」
+日志：Unknown property used in expression: ${applicant}. Cause: Cannot resolve identifier 'applicant'
+```
+
+调用方少传了变量，却拿到 5xx 去查服务端。`resolveEngineError` 增加这条文案 → 400 `WF-400-001`，
+响应体前缀「流程变量缺失或表达式无法求值」，并把变量名原样带出（对调用方有定位价值）。
+
+**测试与验证**
+
+- `WorkflowTaskServiceTest` +6 条：`claim` trim、空白 400、超长 400（且 `never().claim()`）、
+  空串 assignee 视为未签收、`delegate` 同样校验、分页 `assignee` 先 trim。
+- `ProcessDefinitionServiceTest` +1 条：`50%_a\b` → `%50\%\_a\\b%`。
+- `GlobalExceptionHandlerTest` +1 条：`Unknown property used in expression` → 400 且带变量名。
+- `HttpApiIT` +5 条（真 Tomcat + 真 MySQL）：`?name=%`/`_` 为 0 条；空 `userId` 400 且随后真人能签收；
+  300 字符 400；`"  manager  "` 签收后按 `manager` 查得到；缺 `applicant` 启动 400。
+- 单测 140 → 148，行 660/660、分支 237/237、方法 191/191；IT 21 → 26 全绿。
+- 真机 8186 复验五项修复全部符合预期；收尾时按容器 id 差集核对，未删任何他人容器
+  （当时 `jxf-cloud` 有并行构建在跑，新增的 `seata_order` 库容器不是本模块的，故一个未动）。
+
+### 4.6.158 asura-flowable：搜一个 `%` 捞出全部待办，签收人带空格就把自己的任务弄丢
+
+这个模块第二轮起单测就是 675 行 / 160 分支满格，异常出口、事务回滚、委派状态机都补过。
+这轮换个角度：**不数分支，直接把奇怪的入参打到真引擎上，看它回什么**。
+三处问题的共同点是"分支都走到了、都返回 204/200"，只是语义错了。
+
+**问题一：`taskName` 的 LIKE 元字符没有转义**
+
+`WorkflowTaskService.query` 原来是 `taskNameLike("%" + taskName + "%")`，入参直接进 SQL 模式。真机 8098：
+
+```
+POST /api/tasks/query {"taskName":"%"}   → totalElements: 1，content[0].taskName = "部门经理审批"
+POST /api/tasks/query {"taskName":"_"}   → totalElements: 1，同样命中
+```
+
+用户搜一个百分号就把全部待办捞出来，`_` 匹配任意单字。这不是"搜不到"，是"搜出别人的单子"。
+改成 `escapeLike` 后再拼（`\` → `\\`、`%` → `\%`、`_` → `\_`），MySQL 不写 `ESCAPE` 时默认转义符就是反斜杠，
+SQL 本身不用改。修复后同样两个入参都是 `totalElements: 0`，搜"经理"仍是 3 条。
+
+**问题二：`assignee` 超 255 直接 500**
+
+`ACT_RU_TASK.ASSIGNEE_` 是 `varchar(255)`，原代码不校验长度，300 个字符时引擎把 SQL 打到 MySQL：
+
+```
+PUT /api/tasks/{id}/claim?assignee=uuu...（300 个） → 500 {"title":"Internal Server Error"}
+日志：Data too long for column 'ASSIGNEE_' at row 1
+```
+
+"系统内部错误"意味着调用方会重试，重试还是 500。新增 `MAX_ASSIGNEE_LENGTH = 255`，`requireAssignee` 在调引擎前拦：
+
+```
+→ 400 {"code":"INVALID_REQUEST","detail":"assignee 长度不能超过 255，当前 300"}
+任务仍是无人签收（`GET /api/tasks/{id}` 的 `assignee` 为空），不是"改了一半"。
+```
+
+**问题三：`assignee` 前后空白原样落库**
+
+```
+PUT .../claim?assignee=%20liu%20  → 204，DB 里 ASSIGNEE_ = ' liu '
+POST /api/tasks/query {"assignee":"liu"} → totalElements: 0
+```
+
+同一个人两种写法，签收之后按自己的名字查不到自己的待办——用户只会以为任务凭空消失了。
+`claim`/`assign`/`delegate` 三处共用 `requireAssignee`（`hasText` 判空 → `trim` → 长度校验），修复后
+`claim " liu "` 落库是 `liu`，`{"assignee":"liu"}` 查得到。
+
+**测试与验证**
+
+- `WorkflowTaskServiceTest` +4 条：元字符转义断言（`50%_a\b` → `%50\%\_a\\b%`）、`claim`/`delegate` 传给引擎的是 trim 后的值、
+  300 字符抛 `InvalidRequestException` 且 `never().claim()`。
+- `ProcessApiIT` +3 条（真端口 + Testcontainers MySQL）：`" liu "` 签收后按 `liu` 能查回、300 字符 400 且任务仍无 assignee、
+  `taskName` 传 `%`/`_` 返回 0 条而"经理"仍 ≥1 条。
+- 单测 137 → 141 条，行 682/682、分支 158/158、方法 167/167（分支总数从 160 变 158：
+  `requireAssignee` 的 `assignee == null` 分支被合并进 `hasText` 判断，少两个不可达分支）。
+- IT 21 → 24 条全绿；跑完删掉本次起的 `mysql:8.4` 与对应 ryuk，未动用户容器（当时 `jxf-cloud` 有并行构建在跑，按容器 id 差集清理）。
+
+### 4.6.157 asura-rabbitmq：`publish-timeout=0` 让 broker 看起来挂了，503 之后订单还赖在内存里
+
+这个模块第三轮起覆盖率就是满格（189/189 行、36/36 分支），异常出口、幂等、DLQ 都补过一遍。
+这轮换一个角度：**把配置改坏、把 broker 停掉，看它怎么报错、报错之后留下了什么**。
+四处问题都不在分支覆盖里，因为分支都走到了，只是走到之后做的事不对。
+
+**问题一：`publish-timeout=0s` —— broker 健康，所有发送接口 503**
+
+真机 8095 指向健康的 `rabbitmq:4-management`（`rabbitmq-diagnostics ping` 通），带
+`--asura.rabbit.publish-timeout=0s` 启动后：
+
+```
+POST /api/orders    → 503 {"detail":"等待 broker 确认超时: exchange=asura.order.exchange, ..."}
+POST /api/notices   → 503 {"detail":"等待 broker 确认超时: exchange=asura.notice.exchange, ..."}
+```
+
+`CorrelationData#getFuture().get(0, TimeUnit.MILLISECONDS)` 在消息真正发出前就抛 `TimeoutException`。
+错误文案把排查方向固定成「broker 慢 / 网络不通 / 连接池耗尽」，实际只是一个数字写成了 0；
+`-1s` 同理。`AsuraRabbitProperties` 是 `@ConfigurationProperties` record，之前对 `Duration` 只有默认值没有下界。
+
+改法：紧凑构造器要求 `publishTimeout > 0`（下界 1ms，`500ms` 这类合法短超时照常放行），
+配错时 Spring 绑定直接失败：
+
+```
+APPLICATION FAILED TO START
+Failed to bind properties under 'asura.rabbit' to ...AsuraRabbitProperties:
+    Reason: java.lang.IllegalArgumentException: asura.rabbit.publish-timeout 必须大于 0，当前: PT0S；
+            配成 0 或负数时每条消息都会在等待确认前立即超时，所有发送接口表现为 503
+```
+
+启动期失败比运行期 503 好：错配置活不过第一次部署，而不是等线上流量来暴露。
+
+**问题二：发布失败后订单留在内存里，成为没人推进的孤儿单**
+
+`OrderService.create` 的顺序是「`orders.put` → `publish`」。broker 不可用时（实测 `docker stop` 探针）
+接口返回 503，响应体只有错误信息、没有订单号，可订单已经躺在 map 里：状态永远 `CREATED`，
+没有任何代码会再推进它，而客户端按 503 重试时会 `UUID.randomUUID()` 再落一张新单——同一笔业务两张单。
+原单测的 DisplayName 甚至写的是「订单已落库，调用方据此决定重试或补偿」，但调用方手里根本没有 id，
+没有「据此」可做。
+
+改法：`publish` 抛异常时先 `orders.remove(id)` 再抛。语义变得干净——**接口说失败，业务就是没发生**，
+客户端重试是安全的。实测停掉 broker 后下单：
+
+```
+POST /api/orders → 503 消息发送异常
+日志：WARN ... 订单发送失败，已回滚: id=f5d22d61-..., reason=消息发送异常 ...
+```
+
+生产环境这条不能照抄：真实项目要用 Outbox（业务行与待发送行同事务落库，后台任务重发），
+内存回滚只能保证「同一个进程内不留下垃圾」。这一点写进 README 的「上生产前请自查」。
+
+**问题三：空广播也返回 202**
+
+```
+POST /api/notices?message=        → 202 {"messageId":"fa5b77c7-..."}
+POST /api/notices?message=%20%20  → 202 {"messageId":"963d25c2-..."}
+```
+
+fanout 交换机不看路由键，空串照样投进邮件与推送两个队列，消费端日志里就是一行「邮件通知: 」。
+202 让调用方以为自己发出了一条通知。改法：controller 里 `message.isBlank()` → `BlankNoticeException`
+→ handler 400「请求参数不合法 / message: 广播内容不能为空」。
+
+这里刻意**不**在 `@RequestParam` 上加 `@NotBlank`：那会抛 `HandlerMethodValidationException`，
+本模块没有对应出口，反倒又变 500；而缺参本身已经由 `MissingServletRequestParameterException` 兜成 400，
+方法体只需要对付「传了但是空白」这一种。
+
+**问题四：监听器把「没命中订单」当「已确认」**
+
+`markStockConfirmed` 用 `computeIfPresent`，订单不在了（实例重启丢了内存、消息比落库先到）时静默返回，
+`StockResultListener` 下一行照样 `log.info("订单库存已确认")`。日志与真实状态相反，
+排障时会被这条日志带到「库存明明确认过了」的结论上。改法：两个 `mark*` 返回 `boolean`，
+`false` 时监听器 WARN「库存结果没有对应订单，状态未推进」并带 messageId；
+幂等键仍然要记（消息确实处理过了，不能因为订单不在就无限重投）。
+
+**测试**
+- 单测 76 → 82：`AsuraRabbitPropertiesTest` 加「0/负数/null 三路被拒」「500ms 仍合法」；
+  `OrderServiceTest.createRollsBackWhenPublishFails` 用 `ArgumentCaptor` 从 publish 的 payload 里
+  取 orderId，再断言 `require(orderId)` 404（拿不到 id 时这条断言写不出来，这也是它之前没被发现的原因）；
+  `OrderControllerTest` / `OrderControllerWebTest` / `ApiExceptionHandlerTest` 各加空白广播一条；
+  `StockResultListenerTest` 加「订单不在也记幂等键」。
+- 覆盖：行 207/207、分支 48/48、方法 85/85。
+  两处新增分支最初漏覆盖，处理方式不同：`message == null` 是**不可达分支**（`@RequestParam` required=true），
+  直接删掉，只留 `isBlank()`；`publishTimeout == null` 可达（直接 `new` 构造），补一条断言而不是删防御。
+- IT 保持 7 条全绿（`OrderFlowIT` / `PublishFailureIT` / `DeadLetterIT` / `FanoutIT`，真 `rabbitmq:4-management`）。
+
+**留给其他模块的检查项**：凡是 `@ConfigurationProperties` 里带 `Duration` / 超时 / 线程数 / 池大小的，
+都要问一句「配成 0 或负数会怎样」——大多数情况是「服务看起来正常但每条请求都失败」，
+或者「线程池拒绝任务」。这类值应当 fail-fast 在绑定阶段校验，而不是靠运行期日志。
+
+### 4.6.156 asura-mybatis-plus-druid-multi-datasource：重启一次清一次库，四种超界入参都是 500
+
+这个模块第三轮起就是覆盖率满格（454/454 行、96/96 分支），断言有 115 条。这轮不看覆盖率，只看一件事：
+**把它当真的服务跑起来，重启一次、输入一次超界值**。两件事都不涉及分支没走到，所以全绿的单测和 IT 一条都没拦住。
+
+**问题一：每次重启都清库，而且日志里看不出异常（最严重）**
+
+真机 8109 + 临时 `mysql:8.4` 探针：`POST /api/orders` 建单 `SO-OK-1` → 201，`GET /api/users` 里
+`alice.orderCount` 从 0 变 1。`lsof -ti:8109 | xargs kill -9` 重启同一个 jar，再查：订单列表只剩种子单
+`SO-20260101-0001`，`alice.orderCount` 回到 0。启动日志只有一句「初始化用户库完成」，没有任何 WARN/ERROR。
+
+根因是两个"各自合理"的设计叠在一起：三份 `db/*.sql` 都以 `DROP TABLE IF EXISTS` 开头（为了"重复启动可重入"），
+而 `DataSourceInitializer` 是 `ApplicationRunner`（为了"启动即就绪"），每次启动都跑。合起来就是
+**每次部署都把生产数据清空**，而它跑得"成功"，所以健康检查、集成测试、覆盖率都认为一切正常。
+原 `DataSourceInitializerIT.isIdempotent` 甚至把 DROP 当成前提写在 DisplayName 里——测试在保护这个错误语义。
+
+修法：
+- 三份脚本改幂等：`CREATE TABLE IF NOT EXISTS` + `INSERT IGNORE`，去掉了所有 DROP。
+- DROP 收进显式开关 `asura.datasource.reset-on-startup`（`DB_RESET_ON_STARTUP`，默认 `false`）；
+  `DataSourceInitializer` 加 `resetOnStartup` 字段，只有为真才按 `Database.tables()` 顺序（子表在前）`drop table if exists`。
+- IT 需要干净数据，在 `AbstractMultiDataSourceIT` 里显式 `registry.add("asura.datasource.reset-on-startup", () -> "true")`。
+
+改完立刻撞出第二个问题：`t_order_item` 原来**没有唯一键**，`INSERT IGNORE` 拦不住重复种子——
+连跑两遍脚本订单行从 2 变 4，之前靠 DROP 掩盖了。补 `uk_t_order_item_order_product (order_id, product_name)` 才真正幂等。
+
+**问题二：列宽与精度不对齐，四种入参都是 500「服务内部错误」**
+
+| 入参 | 实测 | 真实原因 |
+| --- | --- | --- |
+| `orderNo` 65 字符 | 500 | `t_order.order_no VARCHAR(64)`，`Data too long` |
+| `productName` 129 字符 | 500 | `t_order_item.product_name VARCHAR(128)` |
+| `price = 99999999999.99` | 500 | `DECIMAL(12,2)`，`Out of range value` |
+| `quantity = 2e9 × price = 9999.99` | 500 | 合计金额超出 `DECIMAL(12,2)` |
+
+这四种都是**调用方传错**，返回的却是「服务内部错误」。按 5xx 处理的代价是调用方重试、监控告警、值班排查，
+而真正该做的是让它 400 并指明哪个字段。列宽不是数据库的实现细节，它是这个接口的契约。
+
+修法：
+- DTO 层（HTTP 入口）：`CreateOrderRequest.orderNo` 加 `@Size(max = 64)`；`OrderItemRequest.productName`
+  加 `@Size(max = 128)`、`price` 加 `@Digits(integer = 10, fraction = 2)`。
+- 领域层（兜住非 HTTP 调用方）：`Order` 加 `MAX_ORDER_NO_LENGTH = 64`、`MAX_AMOUNT = 9999999999.99` 两条校验；
+  `OrderItem` 加 `MAX_PRODUCT_NAME_LENGTH = 128`、`MAX_PRICE_INTEGER_DIGITS = 10`，
+  单价用 `price.precision() - price.scale() > 10` 判整数位（`BigDecimal("99999999999.99")` 的 precision 是 13、scale 是 2）。
+
+**测试**
+- 单测 115 → 123：`DatabaseTest` 加「DDL 顺序子表在前」；`DataSourceInitializerTest` 加「默认一条 drop 都没有」、
+  「显式 reset 才 drop」（用 `indexOfExact` / `indexOfContaining` 定位，`t_order_item` 也以 `t_order` 开头，
+  `startsWith` 会把两条 DROP 混成一条）、「reset 模式下连不上库抛异常并点名库」；
+  `CreateOrderRequestTest` 用 `Validation.buildDefaultValidatorFactory()` 手动校验三种超界；
+  `OrderTest` / `OrderItemTest` 各两条。
+- IT 33 → 35：`OrderApiIT.rejectsValuesWiderThanColumns`（四类输入全 400 且不含「服务内部错误」）、
+  `DataSourceInitializerIT.keepsExistingDataByDefault`（插一行 → 不清库重跑 → 行还在），
+  `isIdempotent` 改成显式 reset + 断言订单行不翻倍。
+- 覆盖：行 481/481、分支 108/108、方法 184/184（新增的 `dropTables` 的 `SQLException` 分支由「数据源不可用」用例覆盖）。
+
+**留给其他模块的检查项**：凡是 `ApplicationRunner` / `CommandLineRunner` 里执行 `*.sql` 的模块，
+都要确认脚本里没有 `DROP`、`CREATE` 是 `IF NOT EXISTS`、种子插入是 `INSERT IGNORE`/`ON DUPLICATE KEY`，
+且这个动作受一个默认关闭的开关控制——否则"启动即就绪"就等于"启动即清空"。
+
+### 4.6.155 asura-redis-jedis：`?ttlSeconds=0` 的计数器永远从 1 开始，写 null 的缓存永远读不到
+
+4.6.134 给这个模块补过错误出口（默认错误页带堆栈、`-5` 打到 Redis 变 500、`0` 被当"不过期"）。
+那一轮只检查了 `/cache` 这条路上的 `ttlSeconds`，`/counter` 用的是同一个参数名却是另一个入口，漏了。
+这轮从"同一参数在不同入口是否都校验"重新过一遍，一共摸出四处，都是状态码 200 但语义错。
+
+**问题一：`GET /redis/counter/{name}?ttlSeconds=0` 返回 200，计数却永远停在 1**
+
+Lua 脚本是 `INCR` 之后 `if current == 1 then EXPIRE key ARGV[1] end`。`EXPIRE key 0` 在 Redis 里**不是错误**，
+是"立刻过期"——key 当场被删。于是响应 `{"name":"p1","value":1,"ttlSeconds":0}` 全部正常，
+下一次调用又是 1。`-5` 同理。这是计数器最糟的失效方式：调用方看到"成功"，业务侧永远到不了阈值。
+
+修在 `CounterService.requireTtl`：`null`、`0`、负数直接 `IllegalArgumentException` → 400。
+
+**问题二：`?ttlSeconds=9999999999999999` 是 500「服务器处理请求时出错」**
+
+Redis 在 `EXPIRE` 内部把秒换成毫秒再判上限，超出后回 `ERR invalid expire time`。这个错被兜底处理器
+翻译成"服务器内部错误"——调用方会当成线上故障去告警，实际只是传了个荒谬的 TTL。
+上限按 Redis 自己的算法取 `Long.MAX_VALUE / 1000`（9223372036854775 秒），越界同样 400 并给出上限值。
+
+**问题三：`?limit=0` 不是"不限流"，是这个 name 被永久封死**
+
+固定窗口脚本里 `current > tonumber(ARGV[1])` 在 `limit=0` 时第 1 次就成立，接口恒回 429，
+body 还很"正常"地写着 `{"allowed":false,"limit":0}`，看起来像限流在起作用。负数也一样。
+`requireLimit` 把 `< 1` 拒成 400：要停一个接口应该走配置，不该让调用方用 0 表达。
+
+**问题四：`POST /redis/cache/{key} {"value":null}` 写成功，读永远 404**
+
+`RedisTemplate` 把 `null` 序列化成字面量 `null`，`get` 反序列化回 `null`，`Optional.ofNullable` 判成未命中。
+`keys` 里能看见 `asura:cache:k2`，但 `GET` 一律 404——排查时会怀疑读到了别的 key、怀疑序列化器，
+就是想不到"这个 key 里装的是 null"。`CacheService.put` 直接拒。
+
+**顺手修的：未命中 404 是零字节**
+
+`ResponseEntity.notFound().build()`：状态码对、`Content-Length: 0`、没有 `Content-Type`，
+`Accept: application/xml` 时也一样。前端按 ProblemDetail 解析拿到空串，只能自己编文案。
+改成抛 `exception/CacheMissException`（新建，按结构校验必须在 `exception` 包），
+`ApiExceptionHandler` 加一个 404 出口，body 是 `{"detail":"缓存未命中：xxx","status":404,"title":"缓存未命中","key":"xxx"}`。
+模块同时从 `scripts/controller-4xx-baseline.txt` 里移除——棘轮只减不增。
+
+**踩到的坑**
+
+- **同名的参数在不同入口要各查一遍。** `ttlSeconds` 在 `/cache` 有校验、在 `/counter` 没有，
+  是因为两处校验写在不同层（一个在控制器、一个本该在 service）。现在统一收到 service，
+  控制器只管绑定参数——这样新加调用路径时校验自动跟着走。
+- **`EXPIRE` 的非法值不抛错。** 0 和负数被解释成"立即过期"，只有溢出（秒→毫秒）才报
+  `invalid expire time`。所以"打过 Redis 没报错"不能证明参数合法。
+- **`limit=0` 的坏味道在响应上很隐蔽**：`allowed:false` + 正确的 `limit` 字段，和"刚好超限"完全一样。
+  只有从业务语义上判"0 次配额没有意义"才能发现。
+- **jacoco 会把 `ttl == null ? "null" : ttl.toSeconds()` 算成漏分支**：三元里的 null 分支永远走不到
+  （调用方传的都是非 null），覆盖率停在 153/155。拆成 `if (ttl == null)` 单独一条 + 补一条 `increment(name, null)`
+  用例，才能回到 155/155。
+
+**结果**：单元 47 → 53（`CounterServiceTest` 9 → 13、`CacheServiceTest` 5 → 6、`ApiExceptionHandlerTest` 13 → 14、
+`RedisControllerTest` 的 0-TTL 用例从"断言 200"改成"断言 400"），覆盖 155/155 行、38/38 分支、47/47 方法、8/8 类全 100%；
+IT 16 → 21（`HttpErrorShapeIT` 7 → 12）。真机复验：五种非法输入全部 400 并带中文文案，
+未命中 404 带信封（`Accept: application/xml` 也是 `application/problem+json`），正常自增与缓存读写仍 200。
+
+### 4.6.154 asura-webflux：采样循环死了探针还是 UP，`max` 被截断客户端看不出来
+
+这个模块前五轮把错误信封、SSE 响应头、背压、超时降级都修过，单测 98 条、行 276/276 全 100%，真机行为也挑不出错：
+SSE 帧齐全、`?max=0/-1/abc` 都 400 带中文文案、未知机房 404、`Accept: application/xml` 下 406/404/405 都带 `ProblemDetail`。
+所以这一轮没找崩溃类缺陷，改从"外部能不能看出内部状态"入手。
+
+**问题一：`producerAlive=false` 只写在 `/api/stats` 里，探针不看它**
+
+采样循环是 `Flux.interval(...).subscribe(tick -> ...)`，`tick` 里抛异常会让 Reactor 取消整条订阅（见 README 第 5 节）。
+生产代码已经每轮 try/catch + 计数，所以"循环真的死了"只剩 `interval` 自身出错一条路——但那条路一旦发生：
+HTTP 全正常、`/api/stats` 照样 200、`/actuator/health` 继续 `UP`，K8s 永远不会重启这个 Pod，
+监控图停在某个点，运维只能靠"图上没数据"发现。`producerAlive` 只是"能看见"，不是"能被自动处置"。
+
+新增 `config/ReadingStreamHealthIndicator`（Boot 4 的接口在 `org.springframework.boot.health.contributor`，
+不是 Boot 3 的 `actuate.health`）：`producerAlive()` 为 false → `Health.down()`，否则 `Health.up()`，
+detail 带 `producerAlive` / `activeSubscribers` / `dropped` / `publishFailures` / `productionFailures`。
+**`dropped` 与 `publishFailures` 不参与 UP/DOWN 判定**——慢客户端丢包是 `onBackpressureBuffer` 的设计内行为，
+拿它判死会变成"客户端越慢、Pod 重启越勤"，这比不重启更糟。
+
+**问题二：`?max=999999` 被截到 100，客户端分不清"推完了"和"被砍了"**
+
+`max-events-limit`（100）的截断发生在服务端内部，响应里没有任何回执：客户端收到 100 条后流正常结束，
+和"这个机房只推 100 条"在协议上完全一样。补 `X-Max-Events` 响应头（`StreamController` 里
+`markEffectiveLimit`，在 `markAsUnbufferedStream` 之后、`take(limit)` 之前写），头里的数就是本次实际会推的条数；
+不传 `max` 时写默认值 10。
+
+**踩到的坑**
+
+- **`@Component("readingStream")` 和 `ReadingStream` 撞 bean 名，容器起不来。** 单测直接 `new` 组件、不走容器，
+  102 条全绿；`StreamApiIT` 22 条全 error，报的是 `ApplicationContext failure threshold (1) exceeded`，
+  真实原因 `ConflictingBeanDefinitionException: Annotation-specified bean name 'readingStream' ... conflicts with
+  ... ReadingStream` 藏在 `target/surefire-reports/*.txt` 的第二个 `Caused by` 里。组件名改成 `readingStreamHealth`。
+  这条也说明了"有 IT 才有意义"：纯单测 100% 覆盖率的组件照样可能让服务起不来。
+- **包级方法的测试必须同包。** `ReadingStream.start()/stop()` 是 `@PostConstruct`/`@PreDestroy` 调的包级方法，
+  测试写在 `config` 包编译报"不是公共的"。把测试挪到 `service` 包即可，不必为了测试放宽可见性。
+- `management.endpoint.health.show-details: never`（上一轮刚从 `always` 改过来）意味着**匿名请求看不到组件与明细**，
+  所以健康检查只能靠单测覆盖，IT 里只能断言 200 + `"status":"UP"`。
+
+**结果**：单元 98 → 102（`ReadingStreamHealthIndicatorTest` 3 条：UP 带五项 detail、`stop()` 后 DOWN、
+只丢包不判死；`StreamControllerTest` 10 条，含截断/显式/不传三种 `X-Max-Events`），
+覆盖 291/291 行、114/114 分支、95/95 方法、20/20 类全 100%；IT 21 → 22（真端口断言 `X-Max-Events=100`）。
+真机复验：`?max=999999` → `X-Max-Events: 100`、不传 → `10`、`/actuator/health` → `{"groups":["liveness","readiness"],"status":"UP"}`、
+`/api/stats` → `producerAlive:true`。
+
+### 4.6.153 asura-restful：更新接口能把必填字段改成空白，未知排序字段静默不生效
+
+这个模块前四轮已经把分页越界、并发唯一性、浮点截断、上传超限都修过，覆盖率 439/439 行 100%。这轮从"约束的漏洞"和"白名单的兜底"两个方向摸。
+
+**问题一：`@Size(min = 3)` 挡不住三个空格，`@Email` 挡不住空串**
+
+创建接口有 `@NotBlank`，更新接口没有——因为更新语义是"字段为 null 才表示不改"，加 `@NotBlank` 会把 null 也判成违规。但两边的结果就是不对称：
+
+```
+PUT /api/users/{id} {"username":"   "}   → 200，用户名真的变成三个空格
+PUT /api/users/{id} {"email":""}         → 200，邮箱变成空串
+PUT /api/users/{id2} {"email":""}        → 400「邮箱已被注册」（被自己刚才写进去的空串占了位）
+```
+
+第二条的错误文案尤其坑：两个用户各自把邮箱清空，第二个却被告知"邮箱已被注册"，指向的是一个空字符串。
+
+改法是用**对 null 放行**的约束补上：
+- `username` 加 `@Pattern(regexp = ".*\S.*")`（null 不匹配 `@Pattern` 的正则校验，视为通过）；
+- `email` 加 `@Size(min = 1)`（空串长度 0 被拒，null 通过）。
+
+同时必须补一条"只传昵称仍 200"的用例——否则将来有人"顺手"换成 `@NotBlank`，整个局部更新语义就废了，而没有断言会拦住。
+
+**问题二：未知 `sortBy` 静默回落成 `createdAt`**
+
+```
+GET /api/users?sortBy=password   → 200，按创建时间排
+GET /api/users?sortBy=id         → 200
+```
+
+客户端以为按自己指定的字段排好了，实际拿到的是创建时间序。**排序没生效不会报错**，只有翻到第二页发现记录重复或缺失才看得出来。同一份接口的 JSON 侧已经开着 `fail-on-unknown-properties: true`（拼错字段直接 400），排序字段却一路宽容，两套脾气。
+
+改法：`case ""` 显式表示"没传"，`default` 抛 `BusinessException.badRequest` 并列出可选值。两个 service 各一处。
+
+**问题三：错误信封一遇到 `Accept: application/xml` 就只剩状态码**
+
+```
+curl -H 'Accept: application/xml' /api/users   → 406  Content-Length: 0
+curl -H 'Accept: application/xml' /api/nope    → 404  Content-Length: 0
+curl -X DELETE -H 'Accept: application/xml' /api/users → 405  Content-Length: 0
+```
+
+与 4.6.152 的 asura-tree 同源：状态码都对，body 是空的。原因是每个 handler 都 `ResponseEntity.status(...).body(...)` 而没声明媒体类型，Spring 写出前按 `Accept` 再协商一次，失败就放弃写入。
+
+改法：14 个出口统一收进私有 `json(HttpStatusCode, T)`，一律 `.contentType(APPLICATION_JSON)`；再补一条 406 出口（原实现没有），返回预先序列化的 `byte[]`——协商已经失败，此时返回 `ApiResponse` 会被协商第二次，结果还是空。行数因此少了 5 行（439 → 434），覆盖率仍是 100%。
+
+**结果**：单测 110 → 115（controller +3、handler +2），IT 16 → 20，行 434/434、分支 132/132、方法 111/111、类 18/18 全 100%。
+
+### 4.6.152 asura-tree：深链不报错直接爆栈，错误体在 Accept 不兼容时是空的
+
+这个模块覆盖率早就 165/165 行 100%，建树、剪枝、中文排序的坑前几轮都踩过了。这轮从两个方向摸边界：**非 HTTP 的结构极限**，和**真机的错误响应字节数**。
+
+**问题一：一条没有环的深链，直接打掉请求线程**
+
+`TreeBuilder` 的环检测是"每个节点沿父链向上走，步数超过节点总数就判环"。它只挡环，不挡深：
+
+```
+5000 层直链（n0→n1→…→n4999，无环）
+→ detectCycle 放行
+→ sort() 按层递归 → StackOverflowError
+```
+
+`StackOverflowError` 是 `Error` 不是 `Exception`，`@ExceptionHandler(Exception.class)` 接不住，请求线程直接消失，日志里只剩一行栈溢出。附带的问题是这个检测本身是 O(n × 深度)：一万层链要走约五千万步，单次建树能跑到秒级。
+
+两处一起改：
+
+- 深度与环合进一个 `checkDepth`：走过的节点深度记进 `depthOf`，之后命中缓存直接取；本次路径用 `Set` 判重，命中即环。整体 O(n)。
+- 新增 `DEFAULT_MAX_DEPTH = 64`（代码常量，包内 `TreeBuilder(int maxDepth)` 供测试改值），超限抛 `IllegalArgumentException`，文案带实际深度与上限。
+
+64 这个数不是拍的：组织架构一般不到 20 层、目录树不到 50 层，真超过几乎一定是 `parentId` 拼错。**早抛一个能看懂的异常，好过让一个脏数据把线程打死**——后者连日志都只有栈，看不出是哪条数据。
+
+**问题二：四条错误出口的状态码全对，body 全是零字节**
+
+```
+curl -H 'Accept: application/xml' localhost:8185/api/tree/demo        → 406  Content-Length: 0
+curl -H 'Accept: application/xml' localhost:8185/api/nope             → 404  Content-Length: 0
+curl -X DELETE -H 'Accept: application/xml' localhost:8185/api/tree/demo → 405  Content-Length: 0
+curl -H 'Accept: application/xml' -d '{"nameKeyword":' .../query      → 400  Content-Length: 0
+```
+
+和 4.6.151 的 caffeine 同源，但结果不同：那边是 500 + 零字节（`Failure in @ExceptionHandler` → `sendError(500)`），这边状态码保住了、只丢 body——因为这边四条出口都没走"处理失败"那条路，而是 Spring 在写 body 前按 `Accept` 协商失败后直接放弃写入。
+
+修法同样是把定价权收回来：四条出口统一走 `body(status, error, message)`，一律 `.contentType(MediaType.APPLICATION_JSON)`。另外**补了一条 406 出口**（原实现根本没有）：`Accept` 里没有任何可用格式时，返回预先序列化好的 `byte[]`——协商已经失败，此时再返回 `ResponseEntity<DTO>` 还是会协商一次，结果仍是空响应。
+
+**为什么这次加了 IT**
+
+`GlobalExceptionHandlerTest` 直接 `new` 处理器，四条出口的 `ResponseEntity` 都带着 body，看着完美；它证明不了"Spring 把这份 body 写出去时会不会再协商一次"。所以补了 `TreeErrorShapeIT`（`@SpringBootTest(RANDOM_PORT)` + `TestRestTemplate`）5 条，钉住"状态码对 + `Content-Type` 是 JSON + body 非空"三件事同时成立。为此给 pom 补了 `spring-boot-resttestclient` 与 `spring-boot-restclient`（Boot 4 把它们拆出了 `starter-test`，缺后者起上下文就 `NoClassDefFoundError: RestTemplateBuilder`）。
+
+**顺带修掉的两处语义不一致**
+
+- `TreeQueryService` 的类 javadoc 写"传 `folderId` 时子树根自身始终保留"，而实现与 `TreeQueryServiceTest#returnsEmptyWhenSubtreeHasNoMatch` 都是"整枝不命中就返回空列表"。实现与测试是对的，改的是 javadoc——**返回一个没有子节点的空壳文件夹，前端会以为"这个目录是空的"，而实际是"没有匹配项"**，这是完全不同的两件事。
+- `matchesName` 的 `toLowerCase()` 没带 `Locale`：土耳其语区域下 `"I".toLowerCase()` 是 `"ı"`，`FILE` 与 `file` 匹配不上。改成 `Locale.ROOT`，比较对象是用户输入的名字，与运行环境的区域设置无关。
+
+结果：单测 54 → 60 条，行 194/194、分支 144/144、方法 42/42、类 9/9 全 100%；新增 IT 5 条；pom 补 2 个测试依赖；`TreeBuilder` 深链从"栈溢出"变成"可读异常 + O(n)"。
+
+### 4.6.151 asura-caffeine：错误体由服务端定，不该由调用方的 Accept 决定
+
+这个模块前几轮已经把注解缓存的坑踩得很干净：`sync = true` 补上单飞、`hitRate()` 零请求返回 1.0 已判空、`@CachePut` 的 SpEL 空 key 被 `@Valid` 挡在入口。覆盖率 203/203 行 100%。所以这轮继续从 curl 摸边界。
+
+**问题一：`Accept: application/xml` 时 500 + 零字节**
+
+```
+curl -H 'Accept: application/xml' localhost:8178/api/users/999
+HTTP/1.1 500
+Content-Length: 0
+```
+
+`/api/users/999` 该是 404。服务端日志里是两行：
+
+```
+WARN  ExceptionHandlerExceptionResolver : Failure in @ExceptionHandler GlobalExceptionHandler#handleNotFound
+ERROR dispatcherServlet : Servlet.service() ... threw exception [Request processing failed: ResourceNotFoundException: 用户不存在：999]
+```
+
+原因不是 404 没接住，而是**写 body 时又协商了一次**：`handleNotFound` 返回 `ResponseEntity<ApiErrorResponse>` 却没设 `Content-Type`，Spring 写之前按调用方的 `Accept` 选转换器——`application/xml` 没有对应转换器，协商失败，于是它记录"异常处理器本身失败"并 `sendError(500)`。
+
+这条比"406 没接"更严重：**不是 406 一条出口的问题，是所有 4xx/5xx 在 `Accept` 不兼容时全都会退化成 500 + 零字节**。调用方看到 500 会重试、会告警；服务端日志里是一条 500，两边都没指向"Accept 头写错了"。
+
+修法是把格式的定价权收回来：`body()` 这个唯一出口统一 `.contentType(MediaType.APPLICATION_JSON)`。错误响应的形状是本服务自己定的（就是 `{error,status,details}`），不该由调用方声明"我只要 XML"来决定能不能写出来。
+
+**问题二：406 自己那条返回 `ApiErrorResponse` 也还是 500**
+
+只把 `body()` 改掉还不够——`HttpMediaTypeNotAcceptableException` 原来落进 `Exception` 兜底，走的是同一个 `body()`。现在有了 `Content-Type`，它能写出去了，但语义不对：客户端要 XML、服务端只有 JSON，这是 406，不是 500。所以单独接一条，body 预渲染成 `byte[]`（避免再走一次转换器协商），显式 `Content-Type: application/json`。
+
+**问题三：兜底 500 一条日志都没有**
+
+```java
+@ExceptionHandler(Exception.class)
+public ResponseEntity<ApiErrorResponse> handleUnexpected(Exception e) {
+    return body(HttpStatus.INTERNAL_SERVER_ERROR, "internal-error", "系统内部错误");
+}
+```
+
+类上没有 `@Slf4j`，方法里没有 `log.error`。这条分支把唯一的线索（堆栈）从响应里拿掉了，同时也没留在服务端——500 发生时，客户端收到"系统内部错误"，服务端日志里什么都没有。对比 `asura-basic` 的同位方法，那边是 `log.error("请求处理失败", e)`。现在补上 `@Slf4j` + `log.error("未预期的异常，已回 500", e)`。
+
+**测试**：单元 47→50（406 带 JSON body、所有错误响应都带 `Content-Type`、兜底 500 真的写日志），行 212/212、分支 40/40、方法 76/76、类 14/14 全 100%；集成 11→13（`Accept: application/xml` 下 406 与 404 都不能退化成 500）。日志那条用 `OutputCaptureExtension` 直接断言输出里出现异常消息——纯单测就够，不需要 Spring 上下文。
+
+真机复验（`java -jar`，8178）：
+
+| 请求 | 改前 | 改后 |
+| --- | --- | --- |
+| `Accept: application/xml` + 存在的用户 | 500 + 0 字节 | 406 + `{"error":"not-acceptable",...}` |
+| `Accept: application/xml` + 不存在的用户 | 500 + 0 字节 | 404 + `{"error":"user-not-found",...}` |
+| `Accept: application/xml` + 路径不存在 | 500 + 0 字节 | 404 + `{"error":"not-found",...}` |
+| 正常 JSON 请求 | 200 | 200（无回归） |
+
+### 4.6.150 asura-basic：参数"存在"不等于"有值"，406 不等于"不用给 body"
+
+这个模块前几轮已经很干净：三层演示、405/415/404 都显式接住了，覆盖率 170/170 行、22/22 分支全 100%。所以这轮不追覆盖率，改用 curl 逐个摸输入边界。
+
+**问题一：`?tenantId=&companyId=&salaryMonth=` 返回 200**
+
+`@RequestParam` 的 `required = true` 只表示"URL 里要有这个 key"，不表示"值要有内容"。三个参数全传空串：
+
+```
+GET /aop/compute?tenantId=&companyId=&salaryMonth=
+HTTP/1.1 200 {"code":200,"msg":"操作成功","data":"compute successfully"}
+```
+
+租户是空的、公司是空的、薪资月份也是空的，"计算"照样跑完并成功返回。这类请求的后果比报错更麻烦：日志里一切正常，事后要查"这笔数据算在哪个租户下"时无从下手。同一类问题还有 `salaryMonth=2020-13`——`2020` 年 `13` 月，接口照样 200。
+
+修法：三个参数加 `@NotBlank`，`salaryMonth` 再加 `@Pattern(regexp = "\\d{4}-(0[1-9]|1[0-2])")`。注意不能只加 `@NotNull`：空串不是 `null`，`@NotNull` 放行。
+
+**问题二：加了约束之后，请求变成 500**
+
+这才是这轮真正有意思的地方。Spring Framework 6.1 起，controller 方法参数上的约束由框架内置校验处理（不需要类上 `@Validated`），抛出的异常是 `HandlerMethodValidationException`，而**不是** `ConstraintViolationException`。处理器里只接了后者，于是：
+
+```
+GET /aop/compute?tenantId=&companyId=c1&salaryMonth=2020-01
+（只加约束、不接异常时）
+HTTP/1.1 500 {"code":500,"msg":"服务器内部错误","data":null}
+```
+
+参数写错的请求被报成服务端故障——调用方会去重试、会去告警、会去看服务堆栈，而那里什么都没有。所以约束和异常出口必须成对改：`handleHandlerMethodValidation` 取 `getAllErrors()` 拼成「；」分隔的中文提示，回 400。`ConstraintViolationException` 那条继续保留，给非 controller 的 `@Validated` 类用。
+
+**问题三：406 的响应体是空的**
+
+`Accept: application/xml` 请求任何一个 JSON 接口：
+
+```
+HTTP/1.1 406
+Accept: application/json, application/*+json
+Content-Length: 0
+```
+
+框架抛 `HttpMediaTypeNotAcceptableException`，落进 `Exception` 兜底后返回 `ResponseEntity<ApiResult>`——**写这个 body 时又要按 `Accept` 协商一次**，结果还是失败，于是 Spring 放弃写 body，只剩状态码和一个空的 `Content-Length`。仓库其它模块的错误信封都是 `{"code","msg","data"}`，这里是零字节，客户端连"是我不该要 XML"都读不出来。
+
+修法：这条单独返回 `ResponseEntity<byte[]>`，body 预渲染成 JSON 字节，并显式 `contentType(MediaType.APPLICATION_JSON)`。响应头里已经有具体媒体类型时，Spring 直接拿它选转换器，不再走 `Accept` 协商。
+
+**问题四：`Person.name` 没有长度上限**
+
+1MB 的 `name` 被接收，`200`，并把 1MB 原样回显：
+
+```
+POST /validation/validate  {"name":"aaaa...(1MB)","age":1}
+HTTP/1.1 200  1000070 bytes
+```
+
+姓名不可能是 1MB。加 `@Size(max = 64)`，与 `asura-disruptor` 那条"5MB payload 被 202 接收"同源：**没有上限的字段，等于留给调用方一个免费的堆分配入口**。
+
+**测试**：单元 59→61（`HandlerMethodValidationException` 400、406 带 JSON body），行 179/179、分支 22/22、方法 76/76、类 16/16 全 100%；集成 17→21（空串参数 400、`2020-13` 400、65 字符 400、406 带 body）。改 `AspectOrderIT` 时踩了一下：它把 `salaryMonth=m` 当占位值传，加了 `@Pattern` 后变成 400、`expected: 500` 失败——**给参数加格式约束会打到所有"随便填个值"的既有测试**，这本身也是约束真的生效的证据。
+
+真机复验（`java -jar`，8174）：
+
+| 请求 | 改前 | 改后 |
+| --- | --- | --- |
+| `?tenantId=&companyId=c1&salaryMonth=2020-01` | 200 | 400 `租户不能为空` |
+| `?salaryMonth=2020-13` | 200 | 400 `薪资月份格式应为 yyyy-MM` |
+| 正常三参数 | 200 | 200（无回归） |
+| `name` 65 字符 | 200 | 400 `名称不能超过 64 个字符` |
+| `Accept: application/xml` | 406 + 0 字节 | 406 + `{"code":406,...}` |
+
+### 4.6.149 asura-async：物流有超时，不代表这个请求有超时
+
+这个模块前几轮修得很细：`CallerRunsPolicy` 换 `AbortPolicy`、503 带 `Retry-After`、失败记录器改成有界、`AsyncUncaughtExceptionHandler` 真正接上了。这轮从"哪个环节还没设边界"入手。
+
+三个下游并行取数，物流那一路写得很讲究——`orTimeout` + `exceptionally` 降级成"暂不可用"，注释还解释了为什么只降级物流。但另外两路是 `allOf(customer, stock, shipping).join()`：**`join()` 没有时间上限**。实测：
+
+```
+$ java -jar asura-async.jar --async.downstream.customer-delay=3s
+$ curl -w "%{time_total}" /api/orders/A1/overview
+耗时 3.211495s  HTTP 200
+```
+
+接口结结实实等 3.2 秒，返回一份"正确的"数据，日志里一条告警都没有。看起来是"下游慢一点"，实际是一个 Tomcat 线程被占住 3 秒。真实下游没配超时（或者默认 60 秒）时这个数字就是 60 秒，并发几十个就把线程池占满——而因为返回的是 200，监控上看不出任何异常，只有"RT 变高"。
+
+这里有个容易混的点：**`orTimeout` 管的是"这个将来降不降级"，总闸管的是"这个请求还能不能按时给出答案"**。两件事都得做。只做前者，等于把一个慢下游的等待责任转移给了 Tomcat 线程池。
+
+**改法**
+
+- `AsyncProperties.Downstream` 增加 `overallTimeout`（默认 8s），必须大于 `shippingTimeout`（默认 5s）——否则总闸先把请求判死，物流的降级分支永远跑不到。这条写在 record 的 javadoc 里，并用 `AsyncPropertiesTest` 钉住默认值关系。
+- `OrderOverviewService` 把 `allOf(...).join()` 换成 `get(overallMillis, MILLISECONDS)`：`TimeoutException` → `AggregationTimeoutException`，`InterruptedException` → 保留中断标记后抛 `IllegalStateException`，`ExecutionException` → 包成 `CompletionException`（与原来 `join()` 的行为保持一致，上层和现有用例不用改）。
+- 新增 `AggregationTimeoutException`，`ApiExceptionHandler` 映射 **504**。不混进 500：500 的意思是"我们的代码错了"，值班的人去翻堆栈；504 的意思是"依赖没在约定时间内回来"，该看下游监控。两者告警去向都不一样。
+- 总闸触发时**不再等剩下那两路**。核心数据没回来就没有正确的概览，拼一份"部分为空"的响应比 504 更糟——调用方会把它当成功存下来。
+
+**结果**：单元 42 → 46（总闸到点失败且不挂死、中断保留标记、默认总闸大于物流超时、504 出口），行 194/194、分支 30/30、方法 64/64、类 25/25 全 100%；集成 10 → 11（新增 `AsyncOverallTimeoutIT`：customer 2s / 总闸 200ms → 504 且 1.5 秒内返回）。真机复验：`customer-delay=3s` + `overall-timeout=300ms` 时 0.47 秒回 504；默认配置仍是 200、126ms，没有回归。
+
+### 4.6.148 asura-i18n：同一个 URL 会返回两种语言，但没告诉任何缓存这件事
+
+前几轮把这个模块的国际化逻辑修得比较扎实：中文资源从乱码修回来了、`Accept-Language` 按 q 权重选语言、`?lang=` 畸形入参不再 500、状态码从枚举上收。所以这轮换了个方向：不看"选语言选得对不对"，看**选完语言之后，这个事实有没有告诉外面的人**。
+
+真端口打同一路径，两种语言，响应头一模一样：
+
+```
+$ curl -si -H 'Accept-Language: en'    /enum-desc
+HTTP/1.1 200
+Content-Type: application/json
+{"code":200,"data":"状态：Success | 类型：Payment"}
+
+$ curl -si -H 'Accept-Language: zh-CN' /enum-desc
+HTTP/1.1 200
+Content-Type: application/json
+{"code":200,"data":"状态：成功 | 类型：支付"}
+```
+
+body 变了，`Content-Type` 没变，但**没有 `Vary`、也没有 `Content-Language`**。按 HTTP 语义，这意味着"这个响应跟请求头无关"，于是：浏览器磁盘缓存、nginx 的 `proxy_cache`、CDN，全都只按 URL 做缓存键。第一个中文客户端把响应缓存下来，之后英文客户端拿到的就是中文错误提示。
+
+这个缺陷的麻烦之处在于**只在"中间有缓存"的环境里出现**。本地直连开发、单元测试、集成测试全都绿——因为它们不缓存。上线接 CDN 那天才开始有人报"英文用户看到中文"。
+
+顺带说清楚为什么必须是 Filter，不能是拦截器：`HandlerInterceptor#postHandle` 在 `@ExceptionHandler` 处理 404/500 时**根本不执行**，而错误响应恰恰是最需要标语言的那种（404 的文案本身就走国际化，实测中英文两版）；`afterCompletion` 又太晚，`Content-Length` 已经写好，头改不动。Filter 在 `chain.doFilter` 之前设，200、404、405、静态资源全覆盖。
+
+**改法**
+
+- 新增 `config/I18nResponseHeaderFilter`（`OncePerRequestFilter`，`HIGHEST_PRECEDENCE`）：设 `Vary: Accept-Language` 与 `Content-Language: zh-CN` / `en`。
+- `Vary` 用**追加**而不是覆盖：已有 `Accept-Encoding` 时不能丢；已有 `accept-language`（大小写不同）时不重复追加，否则头会越来越长。
+- `Content-Language` 用 `locale.toLanguageTag()`；解析复用 `LocaleResolver`，多解析一次换来不用在 request attribute 上做隐形契约——resolver 是无状态纯函数，两次结果必然相同。
+
+**结果**：单元 81 → 85（新增 `I18nResponseHeaderFilterTest` 4 条，把"无 Vary / 有别的 Vary / 已有 Accept-Language / 空白 Vary"四条路径钉住），行 248/248、分支 70/70、方法 88/88、类 17/17 全 100%，集成 14 条全绿（新增一条同时断言 200 与 404 的两个头）。真机复验：`en` 回 `Content-Language: en`，`zh-CN` 回 `zh-CN`，`/nope?lang=zh-CN` 的 404 也带齐两个头。
+
+### 4.6.147 asura-disruptor：环有多少槽，单条能多大就得一起管
+
+上一轮（第三轮）修过这个模块的内存问题：事件对象在环里复用，`payload` 引用没人放手，1024 个槽会一直持有各自最后一条消息。当时的修法是在 `onEvent` 的 `finally` 里 `setPayload(null)`，实测 GC 后从 206MB 降到 5MB。
+
+这轮发现那条只解决了一半。**"消费完放手"管的是时间维度，"单条能多大"管的是空间维度**，而后者完全没设防。真端口实测：
+
+```
+$ curl -X POST .../messages --data-binary @(5MB 的 payload)
+{"id":1,"status":"accepted"}   HTTP 202
+```
+
+5MB 被正常接受。算式很直白：1024 个槽，在被覆盖之前每个都持有自己的 payload，5MB × 1024 = 5GB。这不是攻击能做到的事——一个普通的上传接口转手把文件内容塞进消息就能触发，而且监控上什么异常都看不到，只是"最近内存有点高"。堆被正常请求吃掉是最难查的一类。
+
+顺带查出第二处：`payload` 的校验如果放在 `idGenerator.incrementAndGet()` 之后，被拒绝的请求也会消耗一个 id。id 会跳号，排查时看着像"中间丢了一条消息"，但环里根本没有这条——比不编号更误导。
+
+**改法**
+
+- `MessagePublisher.MAX_PAYLOAD_LENGTH = 64 * 1024`、`MAX_TYPE_LENGTH = 64`，在 `publish` 最前面校验，**在取 id 之前**。64KB × 1024 ≈ 64MB，把上限从"输入说了算"变成"配置说了算"。
+- 校验放在 service 而不是只放 controller：`publish` 是唯一入环口，绕过 HTTP 直接调的路径（本地转发、定时任务）同样要挡住。controller 原有的空 `type` 校验保留——那是最早失败的位置，能省掉一次 service 调用。
+- 429 补 `Retry-After: 1`。429 的语义就是"过会儿再来"，不带这个头调用方只能猜：猜短了继续打满，猜长了延迟白白变大。环满通常几十毫秒缓解，1 秒是保守值。
+
+**结果**：单元 37 → 41，行 146/146、分支 43/43、方法 49/49、类 17/17 全 100%，集成 10 条全绿。新增用例钉住三件事：超长 payload/type 在环外被拒、**被拒时环容量不变且不消耗 id**（这条直接对着上面第二个缺陷写）、64KB 与 64 字符的边界值放行。真机复验：5MB 与 5000 字符 type 都回 400 带中文原因和当前长度，随后正常消息拿到 `id=1`——证明被拒的两次确实没占 id。
+
+### 4.6.146 asura-log：脱敏名单只认"原样的 key"，四个密码字段盖住了一个
+
+这个模块修过一次"脱敏只换 key 不换值"（正则惰性匹配只吃到 `password=`），类注释里还留着那次事故。
+这一轮发现的是同一件事的另一个版本：**名单正确、值也换了，但 key 的形态对不上**。
+
+`mask()` 原来写的是 `SENSITIVE_KEYS.contains(key.toLowerCase())`。而真正进到
+`getParameterMap()` 的 key 至少有四种形态，后三种都在名单外：
+
+| key | 来源 | 修复前 |
+| :--- | :--- | :--- |
+| `password` | 普通 query 参数 | `***` ✓ |
+| `password[]` | 前端 `FormData.append("password[]", ...)` | 明文 |
+| `user.password` | Spring 嵌套属性绑定 | 明文 |
+| `loginPwd` | 带前缀的驼峰命名 | 明文 |
+
+探针一次打印四个：`{password=***, password[]=654321, user.password=888888, loginPwd=abc123}`。
+只有第一个被盖住。这种"部分脱敏"比完全不脱敏更危险——review 时看到 `password=***` 就以为这条过了。
+
+修法是把判断从"原样比对"改成"归一化后比对"：小写、去空白（`password [ ]` 这种写法也见过）、
+剥掉末尾的 `[]`（可能有多层）、取最后一个 `.` 之后的部分（`credentials.accessToken` → `accesstoken`），
+然后做"等于"或"**以敏感词结尾**"。用 `endsWith` 是有意的取舍：`hotel` 会因为 `tel` 被一并盖掉，
+`userMobile` 因为 `mobile` 被盖——多盖一个只是日志少点信息，漏盖一个就是密码进日志。
+
+顺手核了同一类问题的另一处：`TraceIdFilter` 对上游 `X-Trace-Id` 只判了非空就沿用。这个值会进
+MDC、响应头和该请求的**每一条**日志，而 HTTP 头挡不住超长与可打印怪字符（空格、`|`、制表符都合法）。
+现在限制 `[A-Za-z0-9._-]{1,64}`，不合格就自己生成 ULID；`SensitiveDataUtils.getClientIp` 早就有
+`isSafeIpLiteral` 做同样的事，这条属于漏掉的同类保护。
+
+测试：`SensitiveDataUtilsTest` 12→17（一张 Map 里同时放四类 key 变体一次断言、`hotel` 的 endsWith
+误伤也钉住、空 key 不命中、`X-Forwarded-For` 为 `unknown` / 空白 / 超长时一律退回 `remoteAddr`）、
+`TraceIdFilterTest` 5→7（超长、含空格、含 `|`、含制表符都要重新生成；长度刚好 64 仍沿用）、
+`RequestMonitorIT` 6→9（真端口带 `password[]` 与 `user.password` 请求，日志里没有明文；
+200 字符的 `X-Trace-Id` 被换成合法 ULID；合法上游 ID 原样沿用）。
+覆盖率补齐过程中还删掉一处死分支：`normalizeKey` 的 `key == null` 判断——入参来自 `TreeMap`，不可能为 null。
+
+结果：纯单元 53/53，167/167 行、68/68 分支、44/44 方法、9/9 类全 100%，IT 9/9 绿，无容器。
+
+### 4.6.145 asura-jwt：模块自己签的令牌，走不通模块自己推荐的验证路径
+
+这个模块已经整改过三轮（覆盖满、密钥种子、ttl 下限都修过），这一轮盯的是**两套 API 之间的一致性**：
+`JwtUtils`（老写法）签发时写 `iss = rock`，并且提供了 `parseJWT(jwt, expectedIssuer)`，
+README 第 9 条把"多服务共用密钥时必须校验 issuer"写成了推荐做法；
+但文档同时说"新代码用 `JJwtHsUtils` / `JJwtRsaUtils`"——而这两个工具签出来的令牌**根本没有 `iss`**。
+
+探针实测（三个入口各签一次，把 payload 打出来）：
+
+| 签发入口 | payload |
+| :--- | :--- |
+| `JJwtHsUtils.creatJWS(entity, 5min)` | `{tenant_id=t, user_id=user-1, iat=..., exp=...}` |
+| `JJwtRsaUtils.creatJWS(pri, entity, 5min)` | `{tenant_id=t, user_id=user-1, iat=..., exp=...}` |
+| `JwtUtils.createJWT(id, ISSUER, sub, 60s)` | `{jti=id-1, iat=..., iss=rock, sub=sub-1, exp=...}` |
+
+于是 `JwtUtils.parseJWT(hsToken, JwtConst.ISSUER)` 抛
+`MissingClaimException: Missing 'iss' claim. Expected value: rock`。
+换句话：**模块按推荐做法签发，再按推荐做法验签，验不过**。多服务共用 `SECRET_KEY` 时更危险——
+真正实现"只认自己签发的令牌"的那条路，对新写法完全不可用。
+
+修法是让签发与验签对称，而不是只补一半：
+
+1. 三个签发入口统一 `.issuer(JwtConst.ISSUER)`——`creatJWS(Claims)` 会**覆盖**调用方自带的 `iss`，
+   否则"本模块签发的令牌"没有共同特征可校验；`iat/exp` 的写法保持不变。
+2. 两个 `readJWS` 同步加 `requireIssuer(JwtConst.ISSUER)`。这一步会拒掉"同一把密钥、`iss` 不同"的令牌，
+   是这次改动里唯一的行为破坏点；需要接受外部签发人的场景仍走 `parseJWT(jwt, issuer)` 显式给期望值。
+3. `JwtUtils.parseJWT(String)`（不校验 issuer 的重载）保持原样——它是给"只看签名"的旧场景留的，
+   README 已经写明多服务共用密钥时不要用它。
+
+测试：`JJwtHsUtilsTest` 14→18（签发带 `iss` 且 `parseJWT(jwt, issuer)` 能验、异 issuer 抛
+`IncorrectClaimException`、缺 issuer 抛 `MissingClaimException`、`creatJWS(Claims)` 覆盖调用方的 `iss`；
+原来那条"只有 userId 时 claims 恰好 3 个"的断言改成 4 个并断言 `iss`）、
+`JJwtRsaUtilsTest` 7→9（签发带 `iss`、签名正确但 `iss` 不对仍拒）。
+写 RSA 那条时遇到一个细节：拿别人的私钥签、再用本模块公钥验，抛的是 `SignatureException`（签名先失败），
+`iss` 校验根本没机会执行——所以要断言 `iss` 这一层，必须用**对方自己的公钥**去验。
+
+结果：纯单元 68/68、行覆盖 126/128（未覆盖 2 行仍是 `generateKeyPair` 里 `NoSuchAlgorithmException`
+的 catch，JDK 上不可达）、分支 28/28 = 100%、方法 30/30、类 9/9，IT 2/2 绿，无容器。
+
+### 4.6.144 asura-netty：两端都没有帧解码器，粘包丢消息、拆包直接没回包
+
+服务的 pipeline 只有 `StringDecoder` + `StringEncoder`，中间没有任何帧解码器。Netty 自己的
+`StringDecoder` javadoc 写得很清楚：它只做"字节 ↔ 字符串"，**不负责划分消息边界**，要配
+`LineBasedFrameDecoder` 这类使用。这个模块前两轮整改都在看"连接该不该关""回包交给谁"，
+没碰过帧边界，本机 loopback 的小报文又几乎总是一包到，所以示例一直是"能跑"的。
+
+先坐实。探针 IT（`@SpringBootTest` 起真服务端 19024，裸 `Socket` 连上去，`setSoTimeout(1500)`）：
+
+| 场景 | 结果 |
+| :--- | :--- |
+| 单条 `{"name":"张三","age":21}` | 50 字符完整回包，正常 |
+| 一次 write 两条 JSON 拼接（粘包） | **只回 1 条**，第二条连日志都没有 |
+| 一条 JSON 分两段 write（中间隔 150ms，切在 `substring(0,12)`） | **没有正常回包**，只收到 9 字符 |
+
+粘包丢消息的直接原因是 Jackson 2 的 `ObjectMapper.readValue(String, Class)` 默认
+`FAIL_ON_TRAILING_TOKENS=false`——一段文本里有多余 JSON 时**只读第一个对象，剩下的静默丢弃**，
+既不抛异常也不打日志。拆包则是两段各自解析失败、`JsonMessageDecoder` 各记一条 warn 后丢弃，
+调用方只能看到超时。对一个"消息网关"式的模块来说，这两条都是致命的：丢消息且无可观测信号。
+
+修法：
+
+1. 两端 pipeline 首位各加 `LineBasedFrameDecoder(1MB, true, true)`，出站加
+   `LineEncoder(LineSeparator.UNIX)`——协议定死"一条 JSON 一行"，单帧上限 1MB（两端必须一致，
+   超了直接断开，避免半截报文把缓冲区撑爆）。
+2. `NettyClientConnection.exchange` 发送前把报文里的 `\r` / `\n` 压成空格。`sendPersistent(String)`
+   是公开方法，调用方传一份格式化过的 JSON 进来就会被对端按行切成好几帧、每帧都解析失败。
+   JSON 字符串内部的换行必须是 `\n` 转义，所以替换不影响语义。
+3. 顺手清掉一处不可达分支：`ensureConnected()` 里原来是双检锁，但唯一的调用方 `sendPersistent`
+   本身是 `synchronized`，进到 `synchronized (this)` 时已持有同一把锁、没人能换掉 `channel`，
+   内层 `if (channel == null || !channel.isActive())` 的 false 分支永远走不到（jacoco 一直挂着
+   `mb=1`）。把 `run()` 也改成 `synchronized` 后，所有调用方都持锁，这层双检锁就纯属重复，
+   删掉、留注释说明。
+
+测试：`NettyServerInitializerTest` 3→5（新增"一次读到两条各回一条""一条拆两段能拼回"，
+原断言同步改成 `LineBasedFrameDecoder → StringDecoder → StringEncoder → LineEncoder → …`）、
+`NettyClientInitializerTest` 2→3（新增"回包粘在一起按行切开，不拼成脏字符串"）、
+`NettyClientConnectionTest` 7→8（新增"连接还在但已断，复用前直接换新的"）、
+`NettyPropertiesTest` 5→6（`host` 为 null 也回退）、新建 `NettyFramingIT` 3 条用裸 `Socket`
+在真端口 19025 上钉住这三种真实 TCP 行为。修完复跑同一组探针：粘包回 2 条、拆包回 1 条完整回包。
+
+写 `NettyFramingIT` 时踩了一个自己挖的坑：读回调逐字节 `(char) b` 拼 `StringBuilder`，把 UTF-8
+多字节序列劈开了，回包里"张三"变成 `å¼ ä¸`，三条用例全红——真正失败的是读取方式，不是被测代码。
+改成 `ByteArrayOutputStream` 累积、读完再整体按 UTF-8 解码才对。这类"断言工具本身有 bug"的失败
+最容易被误判成"修复没生效"，所以顺手写进了 `TESTING.md` 的注意事项。
+
+结果：纯单元 61/61、行覆盖 191/193（未覆盖 2 行是 `AsuraNettyApplication.main`，长驻入口不测）、
+分支 44/44 = 100%、IT 7/7 绿；跑完按惯例清理 `label=org.testcontainers=true` 容器并复查为 0
+（本轮清了 2 个更早轮次遗留的容器，用户自己的 `asura-*` 未动）。
+
+### 4.6.143 asura-graphql：自省豁免的判据写成"含有"，加一个 `__typename` 就绕过深度限制
+
+模块已经整改过一轮（第三轮 1.3.0），覆盖满、`stats` 把 N+1 变成可断言的数字、深度限制也做了双档。
+这一轮盯的是"防护本身有没有洞"。`DepthLimitInstrumentation` 的判定是
+`containsMetaField(操作顶层选择集)` —— 顶层**只要出现**一个 `__` 开头的字段，整条请求就按自省处理，
+用 20 层预算。而 `__typename` 也是 `__` 开头，Apollo / urql / Relay 这类客户端**每次请求都会自动补一个**。
+
+实测（真端口 8100 风格，同一份 9 层自引用查询）：
+
+| 请求 | 结果 |
+|---|---|
+| `{ authors { books { author { books { author { books { author { books { title } } } } } } } } }` | `maximum query depth exceeded 9 > 8`，`code=QUERY_TOO_DEEP` |
+| 同一份 + 末尾 `__typename` | **完整执行**，`data` 里 3 个作者 × 各自 3 本书 × 4 层递归，响应几十 KB |
+
+请求体只多 12 个字节，后端一次库查询都不少发，深度限制等于没有。而且从响应看不出异常——
+它本来就该返回数据。
+
+**修法**：判据从"含有"改成"**全部**"——顶层每一个 selection 都是元字段才算自省。
+`{ __typename }`、`{ __schema { ... } }` 仍是自省（GraphiQL 不受影响），
+`{ authors { ... } __typename }` 与 `{ __schema { ... } authors { ... } }` 回到 8 层业务档。
+顺带把 `containsMetaField` 改名 `allMetaFields`，语义变了名字就该变，不然下一个改代码的人会照旧理解。
+
+实现上还清掉了一个不可覆盖的分支：原来的 `isMetaSelection` 末尾有 `return false` 兜底、
+条件里还有 `getSelections().isEmpty()`，但 graphql-java 的 `Selection` 只有
+`Field` / `InlineFragment` / `FragmentSpread` 三种实现，空选择集在语法上就不存在——
+这两处永远走不到，只会让覆盖率报表长期挂一行红。改成 if / else-if / else 三分支后，
+每条都有测试走到，覆盖回到 100%。
+
+**改动**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `config/DepthLimitInstrumentation.java` | 自省判据改为"顶层全部 selection 都是元字段"；`containsMetaField` → `allMetaFields`；去掉不可达的兜底分支与空集判断 | 堵住 `__typename` 后门 |
+| `config/DepthLimitInstrumentationTest` | 10 → 12 条：业务查询夹带 `__typename` 不算自省、自省与业务混顶层也不算；执行级补"`__typename` 绕过手法必须被拦" | 原来有一条用例把"含 `__typename` 就算自省"当成正确行为钉住了，等于把 bug 写进了规格 |
+| `controller/GraphQlApiIT` | 17 → 18 条：真端口发"9 层 + `__typename`"，断言 `QUERY_TOO_DEEP` 且 `data` 为空 | 单测只能证明"判对了字符串"，证明不了引擎真的拒绝 |
+| `asura-graphql/README.md` | §6 新增第 9 条（含前后对比）、第 7 条补判据说明；§7 数字 85/18、207/207 | 记录这一次绕过与修法 |
+| `TESTING.md` | 该模块条目改 85/18，补"安全判据用 all 不用 any" | 同上 |
+
+**结果**：单测 85/85 绿（原 83），覆盖率 207/207 行、86/86 分支、73/73 方法、21/21 类，全 100%；
+集成 18/18 绿（10.7s，不启容器）。九项结构校验全绿。
+
+### 4.6.142 asura-database-samples：JPA 的 `insert` 其实是 upsert，主键重复会静默覆盖别人的行
+
+这个模块的平台已经打好了：四套实现（JdbcClient / JPA / jOOQ / r2dbc）共用一份 `UserRepository` 契约，
+`AbstractUserRepositoryIT` 一份用例跑三遍，覆盖率满分，README 里攒了 13 条实测坑。
+所以这一轮不重跑覆盖率，改问一个更狠的问题：**同一份契约，四套实现的行为真的一样吗**。
+契约里只有 5 条用例（种子可见 / 建读删 / 更新 / 重复 email / 404），没碰"插入一条主键已存在的记录"。
+
+探针 IT 各 profile 跑一遍，同一段代码：
+
+| 实现 | `repository.insert(已有 id 的记录)` | 之后原行 |
+|---|---|---|
+| JDBC | `DuplicateKeyException` | 不变 |
+| jOOQ | `DuplicateKeyException` | 不变 |
+| R2DBC | `DuplicateKeyException` | 不变 |
+| **JPA** | **返回 1，无异常** | **`name` 从"探针"变成"覆盖"，`age` 20→99** |
+
+根因是 `SimpleJpaRepository.save()` 的新旧判定：`JpaMetamodelEntityInformation.isNew()` 对 `Long` 主键
+只问"是不是 null"。本模块主键由应用侧 `IdGenerator` 生成、永远非空 → 判定为"已存在" → 走 `em.merge`
+→ Hibernate 先 SELECT 再 UPDATE → 冲突根本没发生，数据被覆盖还返回成功。
+另外三套是直接发 INSERT，主键重复由数据库拦下、驱动翻成唯一键冲突。
+
+这不是"示例写得糙"，而是**JPA 最容易被当成"save 就是 upsert 挺好用"的那个坑**，而且它的表现是丢数据、
+不是报错。契约 IT 一直是绿的，因为根本没有用例去插一个重复主键。
+
+**修法一**：让 `UserEntity` 实现 `Persistable<Long>`，`isNew` 由调用方显式指定。`insert` 传 `true` 走
+`em.persist`（真 INSERT），`update` 传 `false` 走 `merge`。改完 JPA 侧抛 `DuplicateKeyException` 了。
+
+**修法二（同一个坑的第二层）**：`em.persist` 抛出来的是 Hibernate 的 `ConstraintViolationException`，
+JPA 这条路把它翻成父类 `DataIntegrityViolationException`——而 handler 对父类回 400「字段值不合法」、
+对子类 `DuplicateKeyException` 回 409「email 已存在」。于是同一个主键冲突，JPA 回 400、另外三套回 409。
+在 JPA 仓储里按 MySQL `errorCode == 1062` 细分：重复键转成 `DuplicateKeyException`，其它完整性错误
+（22001 超长）原样抛。**没有把所有 `DataIntegrityViolationException` 一律转 409**——那会让 31 个字符的姓名
+被告知"邮箱重复"，正是这个模块第 4 条坑记录过的事。
+
+**改动**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `infrastructure/jpa/UserEntity.java` | 实现 `Persistable<Long>`，加 `@Transient boolean isNew` 与 5 参构造器 | 让 Spring Data 能区分 insert / merge，不再靠"主键是否为空"猜 |
+| `infrastructure/jpa/JpaUserRepository.java` | `insert` 用 `saveAndFlush(entity, true)`；`update` 用 `false`；新增 `uniqueKeyOr` 按 1062 细分异常 | 真 INSERT + 唯一键冲突翻成 409 语义 |
+| `AbstractUserRepositoryIT` | 5 → 6 条：主键重复必须抛 `DuplicateKeyException`，且原行 name/age 不变 | 三套阻塞实现的契约对齐 |
+| `R2dbcEngineIT` | 5 → 6 条：同上（响应式驱动的异常翻译是另一段代码） | 四套都要各测一遍 |
+| `JpaUserRepositoryTest` | 6 → 10 条：`saveAndFlush` + `isNew` 标志；1062 转 `DuplicateKeyException`；22001 与"非 SQL 成因"原样抛 | 单测钉住翻译逻辑的三个分支 |
+| `UserEntityTest` | 1 → 2 条：无参构造 `isNew()` 为 false、标志与主键无关 | 防止有人把 `isNew` 改回"看主键" |
+| `asura-database-samples/README.md` | §6 新增第 14/15 条、§7 数字与用例数 | 记录 upsert 与异常细分两个坑 |
+| `TESTING.md` | 该模块条目改 96/48，补"写操作被做成另一种写操作"这条通用经验 | 同上 |
+
+**结果**：单测 96/96 绿（原 92），覆盖率 308/308 行、77/77 分支、117/117 方法、21/21 类，全 100%；
+集成 48/48 绿（原 44，真 `mysql:8.4`，`JooqEngineIT` 28.2s / `JpaEngineIT` 12.9s / `ReactiveUserApiIT` 12.4s /
+`UserApiIT` 4.6s / `R2dbcEngineIT` 3.5s / `JdbcEngineIT` 2.5s）。跑完
+`docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")` 清掉 4 个容器，复查为 0。
+
+### 4.6.141 asura-schedule：cron 跟着 JVM 时区走，换到 UTC 镜像就整体偏 8 小时
+
+这个模块也是覆盖率满分（397/397、分支 129/129），坑位清单写到第 16 条，错误信封逐条覆写。
+所以这一轮不看覆盖率，改看"哪类缺陷只在换机器之后才暴露"。答案是时区。
+
+`newTrigger` 里是 `CronScheduleBuilder.cronSchedule(cron)`，没给 `inTimeZone`。Quartz 在这种情况下
+用 `TimeZone.getDefault()`，也就是 JVM 启动时定下的时区。开发机是 `Asia/Shanghai`，
+`cron: 0 0 3 * * ?` 就是凌晨 3 点；打成 jar 扔进官方 `eclipse-temurin` 镜像（默认 UTC），
+同一份配置变成北京时间**上午 11 点**——不报错、`/api/job/status` 也看不出异常，只有对业务时间敏感的人才会发现。
+
+实测（同一个 jar，只换 JVM 时区）：
+
+| JVM 时区 | `CronTrigger.getTimeZone()` | `nextFireTime` |
+|---|---|---|
+| `Asia/Shanghai`（开发机默认） | `Asia/Shanghai` | `Wed Dec 23 03:00:00 CST 2026` |
+| `UTC`（`-Duser.timezone=UTC`） | `UTC` | `Wed Dec 23 03:00:00 UTC 2026` |
+
+第二行就是生产容器里的样子：本地写着"凌晨 3 点"，实际是本地时间 11 点。
+
+**修法**：`schedule.settlement.zone` 显式配置（缺省 `Asia/Shanghai`，非法时区启动即抛），
+`newTrigger` 里 `.inTimeZone(TimeZone.getTimeZone(zone))`。测试不能只断"等于 JVM 默认值"——
+那在 UTC 机器上是假绿；所以 `CronTimeZoneIT` 把 zone 配成 `UTC`（与开发机刻意不同），
+再拿 `CronExpression(UTC).getNextValidTimeAfter(next - 60s)` 与 `trigger.getNextFireTime()`
+比**绝对时刻**，与 JVM 时区无关。
+
+**过程中自己踩到一个更隐蔽的坑**：为省事给 `Settlement` record 加了个 6 参便利构造器，
+结果 Spring Boot 的 `BeanUtils.getResolvableConstructor` 解析不出唯一构造器，
+`Settlement` 绑定结果变成 `null`，整个 `ScheduleProperties` 静默回落到
+`new ScheduleProperties(null)` 的默认值——`QuartzJobStoreIT`（auto-register=false 却挂了触发器）、
+`ScheduleApiIT`（cron 期望 `0 0 3 * * ?` 实际 `0/2`）、`ScheduleJobIT` 一起红，而**启动日志里没有任何错误**。
+删掉重载、所有调用点补上 `zone` 之后恢复。这条写进了 README 第 18 条：配置 record 只留规范构造器。
+
+**顺带修了一条 flaky**：`ScheduleTriggerIT.pausedJobReportsNoNextFireTime` 在 `resume()` 之后
+立刻断 `triggerState == NORMAL`，而 cron 每秒一轮、单轮 60ms，恢复瞬间经常还在 `BLOCKED`，
+这一轮全量跑时偶发红（单独跑两次都绿）。改成 `Wait.until` 等回 `NORMAL` 再断 `nextFireTime`。
+
+**改动**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `config/ScheduleProperties.java` | `Settlement` 加 `zone`（缺省 `Asia/Shanghai`、非法即抛）；类注释写明"不要给配置 record 加第二个构造器" | cron 的时区不能来自 JVM 默认值；便利构造器会让 Boot 绑定静默失败 |
+| `service/SettlementJobAdmin.java` | `newTrigger` 加 `.inTimeZone(TimeZone.getTimeZone(zone))` | 让触发器按业务时区解释 cron |
+| `resources/application.yml` | 加 `schedule.settlement.zone: Asia/Shanghai` 与注释 | 显式声明，不依赖镜像 `TZ` |
+| `SchedulePropertiesValidationTest` | 5 → 6 条：zone 缺省 / 空白回落默认、非法时区抛 | 配置校验要和其它参数一个标准 |
+| `SettlementJobAdminTest` | 25 → 26 条：配 zone=UTC 时 `CronTrigger.getTimeZone()` 必须是 UTC | 单测就能钉住"读的是配置"，不必起容器 |
+| `CronTimeZoneIT`（新增） | 2 条：触发器时区是 UTC、`nextFireTime` 与按 UTC 解析的 cron 完全相等 | 断绝对时刻，UTC 机器上也不假绿 |
+| `ScheduleTriggerIT` | `resume` 后用 `Wait.until` 等 `NORMAL` 再断 `nextFireTime` | 修偶发红（BLOCKED 是瞬时正常状态） |
+| `testsupport/AbstractScheduleIT` | 建库列表加 `it_schedule_tz` | 新 IT 独立库，避免 Quartz 建表 DROP 互踩 |
+| `asura-schedule/README.md` | 目录说明加时区；§4 新增第 17/18 条；§5 数字 102→104、16→18、四个库→五个；§6 新增时区自查项 | 文档口径与实现一致 |
+| `TESTING.md` | asura-schedule 两处条目改为 104/18，补时区与 flaky 两条经验 | 同上 |
+
+**结果**：单测 104/104 绿（原 102），覆盖率仍是 404/404 = 100%、分支 133/133、方法 109/109、类 26/26；
+集成 18/18 绿（真 `mysql:8.4`，`QuartzJobStoreIT` 28.4s / `ScheduleApiIT` 4.4s / `CronTimeZoneIT` 2.2s /
+`ScheduleTriggerIT` 2.2s / `ScheduleJobIT` 3.2s）。跑完执行
+`docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")`，复查为 0。
+
+### 4.6.140 asura-caffeine：覆盖率和文档都说单飞了，可真正对外的那条路是击穿的
+
+这个模块是全仓少数几个覆盖率满分（203/203 = 100%、分支 40/40、方法 75/75）的，
+README 也专门用一整段讲"`cache.get(key, loader)` 自带单飞，不要自己写 get-then-load"。
+按覆盖率口径没有可做的地方，所以这一轮只做一件事：**压并发**。
+
+探针很简单——清掉 `userCache`，20 个线程卡在同一个 `CountDownLatch` 上一齐打 `getUserById(1L)`，
+看 `UserRepository.loadCount()`：
+
+| 版本 | 20 线程并发未命中后 `loadCount` |
+|---|---|
+| 改前（`@Cacheable` 默认 `sync = false`） | **20** |
+| 改后（`sync = true`） | **1** |
+
+真机复核同样干净：起 8178，`DELETE /api/cache/userCache` 之后 20 个 `curl` 并发，
+`GET /api/monitor/caches` 里 `userCache` 是 `requestCount=20 / hitCount=19 / missCount=1`。
+
+**为什么会写成这样**：模块里并存两种写法——`UserCacheService` 用原生 Caffeine 的
+`cache.get(key, loader)`（天然单飞），`BizDataServiceImpl` 用 Spring 的 `@Cacheable`（默认不单飞）。
+两者对应同一个业务语义"同一 key 只回源一次"，但默认行为相反。README 那段话是针对原生 API 写的，
+读者很容易以为整模块都成立；而真正对外提供 HTTP 接口的恰恰是注解那条路。
+
+**顺带钉死的一条**：`buildCache` 里 `expireAfterWrite` 和 `expireAfterAccess` 是两个并列的 `if`，
+写反（比如 access 也去调 `expireAfterWrite`）时，行为差异只在"多久过期"上，
+原来的单测只断"缓存能读写、统计有数"，抓不到。新增断言直接读
+`cache.getNativeCache().policy().expireAfterWrite()` / `.expireAfterAccess()` / `.eviction().getMaximum()`，
+按"只配 access 时 write 必须为空"来断。
+
+**改动**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `service/BizDataServiceImpl.java` | `getUserById`、`getGoodsById` 的 `@Cacheable` 加 `sync = true`；类注释补"默认同步语义是击穿" | 20 并发 = 20 次回源，与模块自己演示的单飞相反 |
+| `CacheAnnotationIT.java` | 5 → 6 条：新增 `concurrentMissLoadsOnlyOnce`（20 线程，断 `loadCount == 1`） | 这条在去掉 `sync = true` 后会立刻变成 20，是能守住回归的断言 |
+| `config/CaffeineCacheConfigTest.java` | 4 → 5 条：新增 `policiesReachNativeCache` | 两个 `if` 写反、容量配了没生效，只有读底层 policy 才看得出来 |
+| `asura-caffeine/README.md` | §5 补 `sync = true` 与"两条路径默认相反"；§7 数字 46→47、10→11；§8 新增击穿一条 | 文档原来只讲了原生 API 的单飞 |
+| `TESTING.md` | asura-caffeine 条目改成 47/11，补四条关键点 | 与 README 口径一致 |
+
+**结果**：单测 47/47 绿，覆盖率仍是 203/203 = 100%、分支 40/40、方法 75/75；集成 11/11 绿
+（`CacheAnnotationIT` 6 条 9.1 秒 + `HttpErrorShapeIT` 5 条 4.4 秒，无容器）。
+真机 `/api/monitor/caches` 复核 `missCount=1`。本轮没有起 Testcontainers 容器，复查
+`label=org.testcontainers=true` 为 0。
+
+### 4.6.139 asura-neo4j：能存能读全绿，但保存之后集合里的对象就「找不到」了
+
+这个模块 26 条单测 + 6 条 IT 全绿，覆盖率 96.43%，按覆盖率口径没有可做的地方。
+所以这一轮上了个只打印不断言的探针 IT，把「保存 → 回读 → 再存 → 追加关系 → 删节点」走一遍，
+用 Cypher 直接读图，不去看 Java 侧的对象。四个疑点里三个当场坐实。
+
+| 探针断言 | 实测 | 结论 |
+|---|---|---|
+| `saved.getCities().contains(shanghai)` | **false** | 保存时 `id` 被回填，`@Data` 的 `hashCode` 变了，`HashSet` 里找不到旧桶 |
+| `MATCH (:Actor)-[:LIVED_IN]->(:City)` | **0** | 注解是 `INCOMING`，落库成 `(city)-[:LIVED_IN]->(actor)` |
+| `MATCH (:City)-[:LIVED_IN]->(:Actor)` | 1 | 同上，方向整体反了 |
+| 图里两个同名 `Actor` 再 `findByName` | 抛 `IncorrectResultSizeDataAccessException` | 单值派生查询遇到重名不是"取第一条"，是整条查询失败 |
+| 同一对象 `save` 两次 | 节点数不变、关系数不变 | 幂等，不是缺陷 |
+| 删光 `Actor` 后 | `City`=2、`Movie`=1、关系=0 | SDN 只删关系不删对端节点，符合预期，补测试固定 |
+
+第一条最隐蔽：`@GeneratedValue` 在 `save` 时把 `0L` 写回对象，`@Data` 生成的 `hashCode` 含 `id`，
+于是**同一个对象在保存前后 `hashCode` 不同**。对 `HashSet` 来说等于"元素换了桶"，
+`contains` 返 `false`、`remove` 删不掉、再 `add` 会挂第二条关系。Java 世界里这是老坑，
+但在 SDN 里因为"回填 `id`"是框架行为，很难在 code review 时看出来。修法是
+`@EqualsAndHashCode(onlyExplicitlyIncluded = true)`，只让业务键参与比较：
+`Actor(name+born)`、`City(name+state)`、`Movie(title+released)`。
+
+第二条是"方向写反但读回正常"：`INCOMING` 只影响存边方向，`findByName` 把演员读出来时关系照样挂在对象上，
+所以原来的 IT 断言"能读回城市"是绿的。要抓它只能用 Cypher 断真实边的两端——这也是新 IT 的做法。
+
+第三条属于同族：单值派生查询遇上多行结果直接抛异常，调用方拿不到任何数据。演员重名是常态，
+`findAllByName` 返回 `List`；`CityRepository` 的 `findOneByNameAndState` 同名同理改成 `findAllByNameAndState`。
+
+顺手改的还有两处：`Actor.actors`（装的是 `Set<Movie>`）改名 `movies`、`addActor` 改名 `addMovie`；
+三个关系字段从 `public` 收回 `private`（`@Data` 已有 getter/setter），`City` 的 `protected` 无参构造统一成 `public`。
+
+**改动**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `asura-neo4j/entity/Actor.java` | `@EqualsAndHashCode(onlyExplicitlyIncluded = true)` + `name/born`；`LIVED_IN` 改 `OUTGOING`；`actors`→`movies`、`addActor`→`addMovie`；三个集合字段改 `private` | 修 `HashSet` 丢元素与关系方向；字段名装的是 `Movie` 却叫 `actors`，读代码必误解 |
+| `asura-neo4j/entity/City.java`、`Movie.java` | 同样只让业务键参与相等；`City` 无参构造 `protected`→`public` | 同一条 `hashCode` 陷阱；两个叶子节点构造器可见性统一 |
+| `asura-neo4j/repository/ActorRepository.java` | `findByName` → `List<Actor> findAllByName` | 重名不是异常场景，返回单值会让整次查询抛异常 |
+| `asura-neo4j/repository/CityRepository.java` | `findOneByNameAndState` → `List<City> findAllByNameAndState` | 同上 |
+| `ActorTest` / `ActorRelationshipsTest` / `MovieAndCityTest` | 相等语义改为「只看业务键」；新增 `id` 回填后 `hashCode` 不变且集合仍 `contains`、`addDirector` 追加、三个关系字段必须是 `OUTGOING`（反射读注解） | 原来那条「关系集合参与相等」的测试把 bug 当契约钉住了，必须反过来钉 |
+| `Neo4jRepositoryIT` | 6 → 9 条：`LIVED_IN` 用 Cypher 断方向（正向 1、反向 0）、同名演员两条都返回、删演员只删关系不删城市/电影节点 | 方向与重名这两类缺陷在 Java 侧读回是看不出来的 |
+
+**结果**：单测 30/30 绿（原 26 条）；行覆盖 54/56 = 96.43%、分支 10/10、类 7/7，只剩 `AsuraNeo4jApplication`
+的 `main` 两行（长驻入口不测）。IT 9/9 绿（首次 77.6 秒，之后约 35 秒）。真机 `java -jar` 起 8193 端口，
+`/actuator/health` 返回 200 `UP`，启动 7.6 秒。探针容器与测试容器都已删除，复查 `label=org.testcontainers=true` 为 0。
+
+### 4.6.138 asura-consul：注册中心挂了以后，「聚合健康」是挂住 60 秒，不是变红
+
+1.5.0 发完收口覆盖率之后回头看这个模块：9 条单测 + 5 条 IT，配置来源、热刷新、服务注册、passing 过滤都有断言，
+表面上没有洼地。所以这一轮换了打法——**不数用例，起真机按"注册中心抖动"这条故障路径走一遍**。
+
+把 Consul 进程冻结（`docker pause`）之后，两个端点的表现完全不同：
+
+| 端点 | Consul 冻结时的表现 | 后果 |
+|---|---|---|
+| `/actuator/health/readiness` | **0 秒返回 200 `UP`** | 实例不会被摘掉，符合设计 |
+| `/actuator/health` | **60 秒不返回**（curl 超时，不是 503） | 拿它当 `health-check-path`，Consul 的检查 10 秒一轮、轮轮超时，实例始终 critical |
+
+第二条是这轮真正抓到的东西。README 原来写的是"聚合健康里包含 consul 组件，Consul 抖动时所有实例同时 critical"——
+实测比这更难看：`ConsulHealthIndicator` 没有自己的超时，**它是把整个 health 请求挂住**，不是快速失败。
+"同时 critical"和"同时超时"对编排系统是两件事：前者至少能读到 503，后者连响应都没有。
+
+**为什么 readiness 不受影响**：这个分组只反映 `ApplicationAvailability`（进程能不能接流量），不含 consul 指标。
+所以 yml 里那句注释（"readiness 只反映进程准备好接流量，没有这个回路"）是对的，但此前**没有任何测试守住它**——
+这一轮把它变成了断言。
+
+**顺带发现 dev 模式的第二个陷阱**（写进 README 第 9 条）：`stop` + `start` 容器模拟抖动是不行的。
+dev 模式数据在内存里，重启后 Raft index 从头开始，而客户端 `ConfigWatch` 记着重启前的 index，
+`index` 比服务端大时变更被当成过期响应忽略——表现是"删了 KV 值还在、改了 KV 不刷新"，
+日志里只有一行 `Error querying consul Key/Values`。必须用 `docker pause`（内存与 index 都冻结），
+`POST /actuator/refresh` 是这种状态下的唯一兜底。
+
+**改动**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `asura-test` 的 `AbstractConsulIntegrationTest` | 新增 `pauseConsul()` / `resumeConsul()`（`docker pause`/`unpause` + 等 leader 端点 200 才返回） | "模拟注册中心抖动"是使用方 IT 的真实需求，不该让每个模块自己写 docker-java |
+| `asura-consul` 的 `AsuraConsulIT` | 新增 `consulOutageDoesNotTakeInstanceOutOfService`（5→6 条） | 把"readiness 不自摘 + health 会挂住 + 解冻后 watch 自愈"三件事钉死 |
+| `asura-test` 的 `ContainerBaseStartupIT` | consul 那条加 pause/resume 自测（断言 pause 后 2 秒超时、resume 返回时已能应答） | 新 API 自己也要有测试；`resumeConsul` 若不等就绪，调用方紧接着的请求会假失败 |
+
+**结果**：`AsuraConsulIT` 6/6 绿（15.5 秒）；`asura-test` 的 IT 9/9 绿（126.7 秒）；
+`asura-test` 双口径变为单元 23/258 = 8.9%、单元+IT 193/258 = 74.8%（类 14/14），
+新增 21 行里只有 Docker 不可用时的早返回没覆盖。`asura-consul` 单测口径仍是 6/6 = 100%。
+容器清理后为 0（`asura-mysql`、`yichen-*` 未动）。
+
 ### 4.6.137 asura-test：9.7% 不是待办，但这 11 个基类从来没人真起过
 
 全仓 48 个有报告的模块里，行覆盖最后一个洼地是 `asura-test` 的 9.7%（23/237）。按 4.6.135/136 的口径先分诊：

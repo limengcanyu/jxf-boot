@@ -163,6 +163,30 @@ class CompanyControllerTest {
     }
 
     @Test
+    @DisplayName("PUT 传空串或纯空白 → 400：必填字段不能被「更新」成空白")
+    void updateRejectsBlankFields() throws Exception {
+        mockMvc.perform(put("/companies/1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":""}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(PROBLEM_JSON))
+                .andExpect(jsonPath("$.title").value("参数校验失败"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("name")));
+
+        mockMvc.perform(put("/companies/1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"industry":"   "}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("industry")));
+
+        then(companyService).shouldHaveNoInteractions();
+    }
+
+    @Test
     @DisplayName("PUT 乐观锁冲突 → 409")
     void updateConflict() throws Exception {
         given(companyService.update(anyLong(), any(), any(), any(), any()))

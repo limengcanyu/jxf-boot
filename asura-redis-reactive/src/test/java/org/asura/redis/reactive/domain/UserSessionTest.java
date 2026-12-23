@@ -82,6 +82,22 @@ class UserSessionTest {
     }
 
     @Test
+    void failsLoudlyWhenLoginAtIsNotANumber() {
+        // redis-cli 写成 JSON 字符串、别的语言把毫秒戳当字符串：反序列化成功、类型却是 String。
+        // 旧实现 ((Number) loginAt) 抛 ClassCastException，不在"数据读不出来"的白名单里，
+        // 于是同一个 key 的 GET 是 500、/raw 是 200，脏读计数也不动
+        Map<Object, Object> fields = new HashMap<>();
+        fields.put("username", "张三");
+        fields.put("ip", "10.0.0.1");
+        fields.put("loginAt", "123");
+
+        assertThatThrownBy(() -> UserSession.fromHash("u1", fields))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("不是数字")
+                .hasMessageContaining("String");
+    }
+
+    @Test
     void failsLoudlyWhenUsernameOrIpMissing() {
         // 原实现用 String.valueOf(null)，得到字符串 "null" 一路通过校验，
         // 最后表现为"用户名就是 null"，比直接报错难查得多

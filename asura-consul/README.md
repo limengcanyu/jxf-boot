@@ -50,7 +50,7 @@ curl -X PUT -d 'app:
 
 ```bash
 mvn -pl asura-consul -am clean package -DskipTests=true
-java -jar asura-consul/target/asura-consul-1.6.0-SNAPSHOT.jar
+java -jar asura-consul/target/asura-consul-1.6.1-SNAPSHOT.jar
 ```
 
 端口 8153。Consul 不在默认地址时用环境变量：`CONSUL_HOST=10.0.0.5 CONSUL_PORT=8501 java -jar ...`。
@@ -83,7 +83,7 @@ sleep 3 && curl http://localhost:8153/config
 启第二个实例，看服务发现：
 
 ```bash
-java -jar asura-consul/target/asura-consul-1.6.0-SNAPSHOT.jar --server.port=8154
+java -jar asura-consul/target/asura-consul-1.6.1-SNAPSHOT.jar --server.port=8154
 curl -s http://localhost:8500/v1/catalog/service/asura-consul | grep -E 'ServiceName|ServicePort'
 # 两个实例，端口 8153 / 8154
 ```
@@ -139,7 +139,7 @@ curl -s http://localhost:8500/v1/catalog/service/asura-consul | grep -E 'Service
 
 ```bash
 mvn -pl asura-consul -am test                      # 12 条单元
-mvn -pl asura-consul -am verify -Pintegration      # + 5 条集成
+mvn -pl asura-consul -am verify -Pintegration      # + 6 条集成
 ```
 
 行覆盖 **6/6 = 100%**（本模块没有分支代码）。
@@ -165,6 +165,7 @@ mvn -pl asura-consul -am verify -Pintegration      # + 5 条集成
 | `healthIsUp` | `/actuator/health` 是 `UP` |
 | `instanceIsPassingTheHealthCheck` | `/v1/health/service/asura-consul?passing=true` 40 秒内非空（注册成功 ≠ 能被发现）；`/actuator/health/readiness` 可访问且 `UP` |
 | `configReloadsAfterKvChange` | 改 KV 后 30 秒内 `/config` 变成新值，无需重启 |
+| `consulOutageDoesNotTakeInstanceOutOfService` | 冻结 Consul（`docker pause`）：`/actuator/health/readiness` 仍 200 且 `UP`；`/actuator/health` 5 秒内不返回（`HttpTimeoutException`）；解冻后 30 秒内配置自动刷回 |
 
 IT 侧两个坑：`@DynamicPropertySource` 注入的属性对 `spring.config.import` 不可见（须 `System.setProperty`）；
 `ConsulContainer` 不要追加 `withConsulCommand("agent -dev")`，默认已经带了，重复追加会在容器里起第二个 agent。
@@ -176,6 +177,17 @@ IT 侧两个坑：`@DynamicPropertySource` 注入的属性对 `spring.config.imp
 3. **`ConsulContainer.withConsulCommand("agent -dev ...")` 会起两个 agent。** 容器默认命令已经带 `agent -dev -client 0.0.0.0`，再追加一次报 `listen tcp 127.0.0.1:8300: bind: address already in use`。直接用默认构造即可。
 4. **`optional:` 会让失败变成静默。** 连不上 Consul 时应用照常启动、`/config` 返回默认值，最容易被当成"功能正常"。
 5. **`@RefreshScope` + record 不行。** `@RefreshScope` 靠 CGLIB 代理，record 是 final 类。需要热更新的 Bean 用普通类。
-6. **service check 指向 `/actuator/health` = 自我引用。** 聚合健康里包含 consul 组件，Consul 抖动时所有实例同时 critical，发现列表被清空。用 `/actuator/health/readiness`，并打开 `management.endpoint.health.probes.enabled`，否则该路径 404、实例永远 critical。
+6. **service check 指向 `/actuator/health` = 自我引用，而且它是"挂住"不是"变红"。** 聚合健康里包含 consul 组件，
+   Consul 抖动时所有实例同时 critical，发现列表被清空。实测更糟：`ConsulHealthIndicator` 没有自己的超时，
+   `docker pause` 掉 Consul 后 `/actuator/health` **60 秒都不返回**（不是快速 503）——Consul 的检查 10 秒一轮，
+   结果就是每一轮都超时，实例始终 critical。用 `/actuator/health/readiness`（同一个时刻它 0 秒返回 200 `UP`，
+   因为这个分组只反映"进程能接流量"），并打开 `management.endpoint.health.probes.enabled`，
+   否则该路径 404、实例永远 critical。这条现在由 IT 的 `consulOutageDoesNotTakeInstanceOutOfService` 守着。
 7. **没有 `health-check-critical-timeout` 就会留死实例。** `instance-id` 是随机 UUID，`kill -9` / 断电时无人注销，旧条目永久占位，客户端按 passing 过滤仍会选中它。设 `1m` 让 Consul 自己摘。
 8. **Consul 的 agent API 不回显检查定义。** 想从 `/v1/agent/services`、`/v1/agent/checks`、`/v1/health/service` 读出 `Check.HTTP` 或 `DeregisterCriticalServiceAfter` 是读不到的（实测 1.20 三个端点都不给），所以"检查打哪、超时多久"只能在单测里读 `application.yml` 断言，IT 侧退一步验证 readiness 端点真的可用。
+9. **dev 模式的 Consul 重启后，客户端会"看不见"KV 更新。** dev 模式数据在内存里，重启后 Raft index 从头开始；
+   客户端 `ConfigWatch` 记着重启前的 index，服务端 index 比客户端小时，变更被当成过期响应忽略——表现是
+   "删了 KV 值还在、改了 KV 不刷新"，日志里只有一行 `Error querying consul Key/Values`。要么重启应用，
+   要么 `POST /actuator/refresh`（这也是 `management.endpoints.web.exposure.include: ...,refresh` 存在的运维意义）。
+   测试里模拟"注册中心抖动"必须用 `docker pause` 而不是 `stop`+`start`，原因就是这个 index 回退——
+   `AsuraConsulIT` 用的是基类的 `pauseConsul()` / `resumeConsul()`。

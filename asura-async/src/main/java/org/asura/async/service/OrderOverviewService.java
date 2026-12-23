@@ -5,6 +5,7 @@ import org.asura.async.domain.CustomerInfo;
 import org.asura.async.domain.OrderOverview;
 import org.asura.async.domain.ShippingStatus;
 import org.asura.async.domain.StockLevel;
+import org.asura.async.exception.AggregationTimeoutException;
 import org.asura.async.tenant.TenantContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -12,7 +13,9 @@ import org.springframework.stereotype.Service;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * 订单概览聚合：三个互不依赖的下游并行取数。
@@ -56,7 +59,7 @@ public class OrderOverviewService {
                     return ShippingStatus.unavailable(orderNo, tenant);
                 });
 
-        CompletableFuture.allOf(customerFuture, stockFuture, shippingFuture).join();
+        awaitAll(orderNo, customerFuture, stockFuture, shippingFuture);
 
         long costMillis = (System.nanoTime() - startNanos) / 1_000_000;
         return new OrderOverview(
@@ -65,6 +68,40 @@ public class OrderOverviewService {
                 stockFuture.join(),
                 shippingFuture.join(),
                 costMillis);
+    }
+
+    /**
+     * 等齐三个下游，但**有总闸**。
+     *
+     * <p>原来直接 {@code allOf(...).join()}：物流那一路虽然有 {@code orTimeout}，customer 和 stock
+     * 却是无限等。实测把 customer 拖到 3 秒，接口就结结实实等 3.2 秒；真实下游没有超时（或者
+     * 默认 60 秒）时，一个卡住的下游就能占住一个 Tomcat 线程直到它自己回来——并发一上来，
+     * 线程池先满，然后整站不可用，而日志里一条告警都没有。
+     *
+     * <p>总闸触发时不再等剩下那两路，直接判失败：核心数据没回来就没有正确的概览可展示，
+     * 拼一个"部分为空"的响应比 504 更糟——调用方会把它当成功存下来。
+     *
+     * <p>总闸必须大于 {@code shippingTimeout}，否则物流的降级分支永远跑不到（总闸先判死），
+     * 这一点写在 {@link AsyncProperties.Downstream} 的注释里。
+     */
+    private void awaitAll(String orderNo, CompletableFuture<CustomerInfo> customerFuture,
+                          CompletableFuture<StockLevel> stockFuture,
+                          CompletableFuture<ShippingStatus> shippingFuture) {
+        long overallMillis = properties.downstream().overallTimeout().toMillis();
+        try {
+            CompletableFuture.allOf(customerFuture, stockFuture, shippingFuture)
+                    .get(overallMillis, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw new AggregationTimeoutException(
+                    "订单概览聚合超时（" + overallMillis + "ms 内未取齐下游），orderNo=" + orderNo);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("订单概览聚合被中断，orderNo=" + orderNo, e);
+        } catch (ExecutionException e) {
+            // 核心下游失败要原样抛出去：包成 CompletionException 与原来的 join() 行为一致，
+            // 上层和测试看到的都是同一个异常类型
+            throw new CompletionException(rootCause(e));
+        }
     }
 
     /**

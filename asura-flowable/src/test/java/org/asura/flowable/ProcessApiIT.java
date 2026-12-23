@@ -15,6 +15,7 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -135,5 +136,73 @@ class ProcessApiIT extends AbstractFlowableIT {
                 .andExpect(status().isNotFound())
                 .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
                 .andExpect(jsonPath("$.code").value("API_NOT_FOUND"));
+    }
+    private String startAndFirstTask(String businessKey) throws Exception {
+        MvcResult created = mockMvc.perform(post("/api/process-instances")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processDefinitionKey\": \"leaveApproval\", \"businessKey\": \"" + businessKey + "\"}"))
+                .andExpect(status().isCreated())
+                .andReturn();
+        String instanceId = created.getResponse().getContentAsString().split("\"processInstanceId\":\"")[1].split("\"")[0];
+
+        MvcResult tasks = mockMvc.perform(post("/api/tasks/query")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"processInstanceId\": \"" + instanceId + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        return tasks.getResponse().getContentAsString().split("\"taskId\":\"")[1].split("\"")[0];
+    }
+
+    @Test
+    @DisplayName("签收时 assignee 前后带空格：落库前去掉，之后按干净名字能查回自己的待办")
+    void paddedAssigneeIsNormalized() throws Exception {
+        String taskId = startAndFirstTask("API-010");
+
+        mockMvc.perform(put("/api/tasks/{taskId}/claim", taskId).param("assignee", "  liu  "))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/tasks/query")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"assignee\": \"liu\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[?(@.taskId == '" + taskId + "')]").exists());
+    }
+
+    @Test
+    @DisplayName("assignee 超过 255 列宽：400 INVALID_REQUEST，不再是 MySQL Data too long 的 500")
+    void overlongAssigneeReturnsBadRequest() throws Exception {
+        String taskId = startAndFirstTask("API-011");
+
+        mockMvc.perform(put("/api/tasks/{taskId}/claim", taskId).param("assignee", "u".repeat(300)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+
+        mockMvc.perform(get("/api/tasks/{taskId}", taskId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assignee").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("taskName 传 % 或 _：按字面量匹配，返回 0 条而不是捞出全部待办")
+    void wildcardTaskNameIsLiteral() throws Exception {
+        startAndFirstTask("API-012");
+
+        mockMvc.perform(post("/api/tasks/query")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"taskName\": \"%\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+
+        mockMvc.perform(post("/api/tasks/query")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"taskName\": \"_\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(0));
+
+        mockMvc.perform(post("/api/tasks/query")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"taskName\": \"经理\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)));
     }
 }

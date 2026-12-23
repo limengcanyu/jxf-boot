@@ -3,6 +3,7 @@ package org.asura.mybatisplus.druid.multi.datasource;
 import org.asura.mybatisplus.druid.multi.datasource.testsupport.AbstractMultiDataSourceIT;
 import org.asura.mybatisplus.druid.multi.datasource.testsupport.HttpApi;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -211,4 +212,25 @@ class OrderApiIT extends AbstractMultiDataSourceIT {
         assertThat(response.json().get("title").asString()).isEqualTo("请求方法不支持");
         assertThat(response.json().get("detail").asString()).contains("PUT");
     }
+    @Test
+    @DisplayName("超长/超精度的字段是 400 而不是 500：列宽与精度必须在请求体这一层拦住")
+    void rejectsValuesWiderThanColumns() {
+        // 改前这四条全部 500「服务内部错误」：MySQL 的 Data too long / Out of range value
+        // 冒到兜底处理器，调用方会按"服务故障"去重试和告警，实际是自己传了不合法的东西
+        String tooLongOrderNo = "{\"orderNo\": \"" + "X".repeat(65) + "\", \"userId\": 1, \"companyId\": 1, "
+                + "\"items\": [{\"productName\": \"a\", \"quantity\": 1, \"price\": 1.00}]}";
+        String tooLongName = "{\"orderNo\": \"SO-LONG-N\", \"userId\": 1, \"companyId\": 1, "
+                + "\"items\": [{\"productName\": \"" + "名".repeat(129) + "\", \"quantity\": 1, \"price\": 1.00}]}";
+        String tooPrecisePrice = "{\"orderNo\": \"SO-BIG-P\", \"userId\": 1, \"companyId\": 1, "
+                + "\"items\": [{\"productName\": \"a\", \"quantity\": 1, \"price\": 99999999999.99}]}";
+        String hugeAmount = "{\"orderNo\": \"SO-BIG-Q\", \"userId\": 1, \"companyId\": 1, "
+                + "\"items\": [{\"productName\": \"a\", \"quantity\": 2000000000, \"price\": 9999.99}]}";
+
+        for (String body : new String[]{tooLongOrderNo, tooLongName, tooPrecisePrice, hugeAmount}) {
+            HttpApi.Response response = api.post("/api/orders", body);
+            assertThat(response.status()).as(body).isEqualTo(400);
+            assertThat(response.body()).doesNotContain("服务内部错误");
+        }
+    }
+
 }

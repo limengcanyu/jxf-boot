@@ -18,7 +18,7 @@
 
 ```bash
 mvn -pl asura-configuration-processor -am clean package -DskipTests=true
-java -jar asura-configuration-processor/target/asura-configuration-processor-1.6.0-SNAPSHOT.jar
+java -jar asura-configuration-processor/target/asura-configuration-processor-1.6.1-SNAPSHOT.jar
 ```
 
 端口 8152。验证元数据真的生成了：
@@ -46,7 +46,7 @@ curl "http://localhost:8152/task/run?count=3" # ["samuro-1","samuro-2","samuro-3
 | 类 | 职责 |
 | --- | --- |
 | `config/ProcessorProperties` | `@ConfigurationProperties("processor")`，record，字段 `name` |
-| `config/AsyncTaskProperties` | `@ConfigurationProperties("async.task")`，record，四个线程池参数 |
+| `config/AsyncTaskProperties` | `@ConfigurationProperties("async.task")`，record，四个线程池参数，紧凑构造器做校验 |
 | `config/AsyncTaskConfig` | `@Configuration`，用上面两个属性建 `asuraTaskExecutor` |
 | `controller/IndexController` | 读 `processor.name` |
 | `controller/TaskController` | 把任务丢给线程池，返回线程名 |
@@ -66,6 +66,18 @@ curl "http://localhost:8152/task/run?count=3" # ["samuro-1","samuro-2","samuro-3
 
 **属性类不要打 `@Configuration`。** `@Configuration` 的类会被 CGLIB 代理、并且更早实例化用于解析 `@Bean` 方法；`@ConfigurationProperties` 的绑定是在 `BeanPostProcessor` 阶段做的。两者叠在一起，绑定时序就落到了框架实现细节上。标准做法是普通类 + `@EnableConfigurationProperties` 或 `@ConfigurationPropertiesScan`。
 
+**四个参数在属性类里校验，不留给 `ThreadPoolExecutor`。** 交给它有两个后果：`core-pool-size`/`max-pool-size`
+越界时抛的是 `maximumPoolSize must be positive` 这种英文，既不说哪个键错了也不带实际值；
+`queue-capacity` 为负数时它**根本不报错**——`ThreadPoolTaskExecutor` 把负数当 0 处理，队列静默变成
+`SynchronousQueue`，本该排队的任务直接撞上拒绝策略。现在越界一律在绑定阶段失败：
+
+```
+Reason: java.lang.IllegalArgumentException: async.task.queue-capacity 不能为负（0 表示不排队、直接扩到 max-pool-size），实际为：-1
+Reason: java.lang.IllegalArgumentException: async.task.max-pool-size（5）不能小于 async.task.core-pool-size（10）
+```
+
+`queue-capacity=0` 仍然合法，它的语义是"不排队、满了直接扩到 `max-pool-size`"，和负数不是一回事。
+
 **配置项要有人读。** 原来那四个线程池参数没有任何消费者——写在那儿没人用，改错了也看不出来。现在 `AsyncTaskConfig` 真的建了一个 `ThreadPoolTaskExecutor`，`/task/pool` 和 `/task/run` 让参数和线程名前缀肉眼可验。
 
 **删掉了自定义 `logging.pattern.console`。** 原来那行带 `%clr`、`%pid`、`%wEx`，是 Boot 2 时代的默认 pattern 抄过来的。Boot 4 的 logback 已经没有 `%pid` 的 conversion supplier，一旦某个模块没引入 Boot 的 logback 扩展就会启动失败（`asura-ssl` 踩过同一个坑）。用框架默认 pattern 就好。顺带删了 `logging.level.com.spring.boot=DEBUG`——这个包名根本不存在。
@@ -78,7 +90,7 @@ curl "http://localhost:8152/task/run?count=3" # ["samuro-1","samuro-2","samuro-3
 | `processor.name` | `asura` | 处理器名字，`/getProcessorName` 返回它 |
 | `async.task.core-pool-size` | `10` | 核心线程数 |
 | `async.task.max-pool-size` | `200` | 最大线程数 |
-| `async.task.queue-capacity` | `10` | 队列容量 |
+| `async.task.queue-capacity` | `10` | 队列容量；`0` 表示不排队、直接扩到 `max-pool-size`，负数启动失败 |
 | `async.task.thread-name-prefix` | `asura-` | 线程名前缀 |
 
 kebab-case 与 camelCase 都能绑（`core-pool-size` / `corePoolSize`），推荐前者。
@@ -89,7 +101,7 @@ kebab-case 与 camelCase 都能绑（`core-pool-size` / `corePoolSize`），推�
 mvn -pl asura-configuration-processor -am test
 ```
 
-24 条纯单元 + 7 条集成，行覆盖 **45/45 = 100%**，分支 8/8。
+32 条纯单元 + 7 条集成，行覆盖 **56/56 = 100%**，分支 20/20。
 
 ```bash
 # 单元测试（不起服务器）
@@ -102,7 +114,8 @@ mvn -pl asura-configuration-processor -am -Dtest='*IT' -Dsurefire.failIfNoSpecif
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
 | `PropertiesBindingTest` | 4 | 默认值、kebab-case 覆盖、camelCase 也能绑、线程池参数确实来自绑定结果 |
-| `AsyncTaskConfigTest` | 2 | 任务的线程名带配置前缀、Bean 名固定可注入 |
+| `AsyncTaskPropertiesTest` | 7 | 默认值合法、`queue-capacity=0` 允许、负数/`max=0`/`max<core` 各自失败并点名键、`thread-name-prefix` 空白与 null、直接构造也受校验 |
+| `AsyncTaskConfigTest` | 3 | 任务的线程名带配置前缀、Bean 名固定可注入、这个池顶掉了 Boot 的 `applicationTaskExecutor` |
 | `ConfigurationMetadataTest` | 4 | 元数据里有 `processor.name` 与 `async.task.*` 四个键、类型与默认值正确、两个 group 都注册、描述里没有残留 Javadoc 标签 |
 | `IndexControllerTest` | 2 | `/` 固定问候语、`/getProcessorName` 读的是绑定结果 |
 | `TaskControllerTest` | 9 | count 上下越界各 400、正常返回三条线程名、提交被拒直接上抛、中断（500 且返还中断标记）、执行异常、超时、`/task/pool` 输出绑定值、只用带超时的 `get` |
@@ -121,4 +134,11 @@ mvn -pl asura-configuration-processor -am -Dtest='*IT' -Dsurefire.failIfNoSpecif
 3. **Javadoc 标签会原样进元数据。** `{@code asura}` 在 IDE 的提示框里就是这七个字符，写 `asura` 才对。
 4. **`@Configuration` 上的 `@ConfigurationProperties` 是老代码的常见写法，不是推荐写法。** 能跑，但绑定时序依赖框架内部顺序。
 5. **模块有 `main` 不一定能 `java -jar`。** 父 POM 只在 `pluginManagement` 里配了 `spring-boot-maven-plugin`，子模块不显式声明就不会 `repackage`，打出来的 jar 没有 `Main-Class`/`Start-Class`。
-6. **`thenReturn(helper())` 里的 helper 不能自带 stubbing。** 写 `when(executor.submit(..)).thenReturn(futureReturning("x"))` 会 `UnfinishedStubbingException`——helper 内部的 `when(...)` 把外层挂断了。先把 future 造成局部变量再传。
+6. **`ThreadPoolExecutor` 不校验 `queueCapacity` 的负数。** `ThreadPoolTaskExecutor` 见 `queueCapacity < 0` 直接换成
+   `SynchronousQueue`，队列凭空消失、启动一点错都不报。另外三个参数虽然会失败，但消息是英文且不提键名——
+   所以要自己校验，别指望框架兜底。
+7. **注册任何 `Executor` 都会顶掉 Boot 的 `applicationTaskExecutor`。** `TaskExecutionAutoConfiguration` 上的条件是
+   `@ConditionalOnMissingBean(Executor.class)`，`asuraTaskExecutor` 一存在它就不建了。于是
+   `spring.task.execution.*` 全部失效（`AsyncTaskConfigTest.bootDefaultExecutorIsReplaced` 钉住了这一点），
+   `@Async` 也会跑在这个池上。不是缺陷，但要写清楚——否则配了 `spring.task.execution.pool.core-size` 却发现没反应。
+8. **`thenReturn(helper())` 里的 helper 不能自带 stubbing。** 写 `when(executor.submit(..)).thenReturn(futureReturning("x"))` 会 `UnfinishedStubbingException`——helper 内部的 `when(...)` 把外层挂断了。先把 future 造成局部变量再传。

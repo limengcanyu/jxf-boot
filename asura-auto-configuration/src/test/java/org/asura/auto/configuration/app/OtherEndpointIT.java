@@ -11,6 +11,7 @@ import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRe
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.ApplicationContext;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
 /**
@@ -56,11 +57,13 @@ class OtherEndpointIT {
     }
 
     @Test
-    @DisplayName("/other/properties 返回绑定后的属性")
+    @DisplayName("/other/properties 返回 JSON，字段名是契约而不是 record 的 toString")
     void propertiesAreBound() {
         ResponseEntity<String> response = restTemplate.getForEntity("/other/properties", String.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).contains("enabled=true").contains("greeting=Hi");
+        assertThat(response.getHeaders().getContentType()).isNotNull();
+        assertThat(response.getHeaders().getContentType().isCompatibleWith(MediaType.APPLICATION_JSON)).isTrue();
+        assertThat(response.getBody()).isEqualTo("{\"greeting\":\"Hi\"}");
     }
 }

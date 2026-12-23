@@ -45,7 +45,7 @@ class AsuraAutoConfigurationApplicationTest {
     void mainLogsAutoConfigurationVerdict() {
         String[] args = {"--server.port=0"};
         ConfigurableApplicationContext context =
-                contextMock(new OtherGreeter(new OtherProperties(true, "Hi")));
+                contextMock(new OtherGreeter(new OtherProperties("Hi")));
 
         try (MockedStatic<SpringApplication> spring = mockStatic(SpringApplication.class)) {
             spring.when(() -> SpringApplication.run(AsuraAutoConfigurationApplication.class, args))

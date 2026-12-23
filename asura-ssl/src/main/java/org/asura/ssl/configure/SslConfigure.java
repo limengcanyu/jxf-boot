@@ -20,14 +20,24 @@ import org.springframework.context.annotation.Configuration;
 public class SslConfigure {
 
     private final int httpPort;
+    private final int httpsPort;
 
-    public SslConfigure(@Value("${asura.ssl.http-port:0}") int httpPort) {
+    public SslConfigure(@Value("${asura.ssl.http-port:0}") int httpPort,
+                        @Value("${server.port:0}") int httpsPort) {
         this.httpPort = httpPort;
+        this.httpsPort = httpsPort;
     }
 
     @Bean
     public ServletWebServerFactory servletContainer() {
         TomcatServletWebServerFactory tomcat = new TomcatServletWebServerFactory();
+        if (httpsPort > 0) {
+            // Tomcat 的 redirectPort 默认是 443，而这里的 HTTPS 跑在 server.port（8146）。
+            // 不设的话，一旦应用里出现"必须走安全通道"的约束（Spring Security 的 requiresSecure、
+            // web.xml 的 CONFIDENTIAL），Tomcat 会把明文请求重定向到 https://host:443，
+            // 那里没有任何东西在监听——浏览器只看到"拒绝连接"，看不出是端口没对齐。
+            tomcat.addConnectorCustomizers(connector -> connector.setRedirectPort(httpsPort));
+        }
         if (httpPort > 0) {
             tomcat.addAdditionalConnectors(httpConnector());
         }
@@ -39,6 +49,10 @@ public class SslConfigure {
         connector.setPort(httpPort);
         connector.setSecure(false);
         connector.setScheme("http");
+        if (httpsPort > 0) {
+            // 附加 connector 不经过 factory 的 connectorCustomizers，得自己设一次
+            connector.setRedirectPort(httpsPort);
+        }
         return connector;
     }
 }

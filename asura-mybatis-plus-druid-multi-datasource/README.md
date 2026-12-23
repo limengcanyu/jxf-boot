@@ -16,6 +16,10 @@ docker run -d --name asura-mysql -e MYSQL_ROOT_PASSWORD=PassW0rd321 \
 默认连 `asura_user` / `asura_company` / `asura_order` 三个库（`createDatabaseIfNotExist=true`，首次启动自动创建），
 `DB_USER_URL` / `DB_COMPANY_URL` / `DB_ORDER_URL` 可整体替换连接串。
 
+建表脚本是**幂等**的：重启只补建缺的表、补插缺的种子，不会动已有数据。
+需要回到干净状态时显式打开 `DB_RESET_ON_STARTUP=true`（对应 `asura.datasource.reset-on-startup`），
+此时启动前会先 `drop table if exists` 掉本模块托管的表。
+
 ## 1. 它演示了什么
 
 | 场景 | 做法 | 结论 |
@@ -55,7 +59,7 @@ org/asura/mybatisplus/druid/multi/datasource
 ```bash
 export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -DskipTests=true clean package
-java -jar asura-mybatis-plus-druid-multi-datasource/target/asura-mybatis-plus-druid-multi-datasource-1.6.0-SNAPSHOT.jar
+java -jar asura-mybatis-plus-druid-multi-datasource/target/asura-mybatis-plus-druid-multi-datasource-1.6.1-SNAPSHOT.jar
 ```
 
 | 方法 | 路径 | 落在哪个库 | 说明 |
@@ -205,31 +209,49 @@ RoutingDataSource.getConnection()  ← 读上下文，返回用户库连接
    那是所有调用方（HTTP / 测试 / 内部 API）的最后一个共同节点；只 trim 不做大小写折叠，
    `"SO-1"` 与 `"so-1"` 是否同一张单是业务规则，不能藏在 DTO 里。
 
+16. **建表脚本写死 `DROP TABLE` + `ApplicationRunner` 无条件执行 = 每次重启清库。**
+    这是本轮最严重的缺陷，也是唯一一条"能跑、测试全绿、数据却没了"的：实测建单 `SO-OK-1` 成功、
+    `alice.orderCount` 从 0 变 1，重启应用后订单列表只剩种子单、计数回到 0，日志里只有一句"初始化完成"，
+    看不出任何异常。原因是三份 `db/*.sql` 都以 `DROP TABLE IF EXISTS` 开头，而 `DataSourceInitializer`
+    作为 `ApplicationRunner` 每次启动都跑。现在脚本全部改成 `CREATE TABLE IF NOT EXISTS` + `INSERT IGNORE`，
+    DROP 只在 `reset-on-startup=true` 时执行（IT 为了隔离显式打开，生产默认关）。
+    顺带暴露第二个问题：`t_order_item` 原来没有唯一键，`INSERT IGNORE` 拦不住重复种子，第二次启动订单行从 2 变 4，
+    补 `uk_t_order_item_order_product (order_id, product_name)` 才真正幂等。
+17. **列宽与精度是接口契约的一部分，不是数据库的实现细节。** 实测四种入参全部 **500「服务内部错误」**：
+    `orderNo` 70 字符（列 `VARCHAR(64)`）、`productName` 200 字符（列 `VARCHAR(128)`）、
+    `price = 99999999999.99`（列 `DECIMAL(12,2)`）、`quantity = 2000000000` × `price = 9999.99`（合计超出 `DECIMAL(12,2)`）。
+    调用方拿到 500 会按服务故障重试、监控会告警，而真实原因只是自己传了不合法的东西。现在
+    `CreateOrderRequest` / `OrderItemRequest` 用 `@Size(max=64)` / `@Size(max=128)` / `@Digits(integer=10, fraction=2)`
+    在请求体这一层就拦成 400；领域层 `Order` / `OrderItem` 各留一条同口径校验（`MAX_AMOUNT = 9999999999.99`、
+    `price.precision() - price.scale() > 10`），兜住不走 HTTP 的调用方。
+
 ## 7. 测试
 
 ```bash
-# 单元测试（115 条，不连数据库）
+# 单元测试（123 条，不连数据库）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（33 条，起真实 MySQL 容器 / Spring / 真实 HTTP）
+# 集成测试（35 条，起真实 MySQL 容器 / Spring / 真实 HTTP）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单测行覆盖 **454/454 = 100%**，分支 **96/96 = 100%**，方法 **180/180**（`verify -Pcoverage`，排除 `*IT`）。
+单测行覆盖 **481/481 = 100%**，分支 **108/108 = 100%**，方法 **184/184**（`verify -Pcoverage`，排除 `*IT`）。
 
 | 测试 | 条数 | 覆盖 |
 | --- | --- | --- |
 | `DataSourceContextTest` | 5 | 栈式进出、异常路径也恢复、空栈 poll 无害 |
-| `OrderItemTest` / `OrderTest` / `UserTest` | 16 | 金额计算与归一、金额不符、空/null 订单行、取消幂等、null 与空白的字段校验（两条分支都要走） |
+| `OrderItemTest` / `OrderTest` / `UserTest` | 23 | 金额计算与归一、金额不符、空/null 订单行、取消幂等、null 与空白的字段校验、单号长度与金额/单价的列宽精度上限 |
+| `DataSourceInitializerTest` | 4 | 逐库各跑自己的脚本、默认一条 drop 都没有、显式 reset 才 drop、连不上时抛异常并点名库 |
+| `CreateOrderRequestTest` | 3 | 请求体逐项映射、命令里没有金额字段、超长/超精度在 DTO 层就被拦下 |
 | `MultiDataSourceRoutingIT` | 5 | 三库各读各的、订单聚合带订单行、上下文用完即清、嵌套调用回到外层库 |
 | `OrderPlacementIT` | 5 | 成功下单、单号重复触发补偿、带空格单号绕不过唯一键、用户/公司不存在时零副作用 |
 | `OrderTransactionIT` | 3 | 事务内切库打到绑定连接、整段回滚、取消幂等且版本自增 |
-| `OrderApiIT` | 16 | 三库读、跨库 detail、201+Location、409/400/404、取消幂等、未知路径 404、`text/plain` 415、`PUT` 405 的中文 detail |
-| `DataSourceInitializerIT` | 3 | 逐库建表+种子计数、三库隔离（公司库查 `t_user` 报错）、重复执行幂等 |
+| `OrderApiIT` | 17 | 三库读、跨库 detail、201+Location、409/400/404、取消幂等、未知路径 404、`text/plain` 415、`PUT` 405 的中文 detail、四类超界入参是 400 而不是 500 |
+| `DataSourceInitializerIT` | 4 | 逐库建表+种子计数、三库隔离（公司库查 `t_user` 报错）、重复执行幂等且订单行不翻倍、默认不清库（重启后已有订单还在） |
 | `AsuraDruidMultiDatasourceApplicationIT` | 1 | 真实 MySQL 下上下文可起、`@Primary` 是路由数据源 |
 
 IT 基座 `AbstractMultiDataSourceIT` 用 Testcontainers 起 **三个** `mysql:8.4` 容器（`asura_it` 库），
-一次跑 33 条时宿主至少要留够三台 MySQL 的余量（本机曾因另开着 24 个容器、内存吃紧导致三个库都起不来，
+一次跑 35 条时宿主至少要留够三台 MySQL 的余量（本机曾因另开着 24 个容器、内存吃紧导致三个库都起不来，
 表现是 `Communications link failure` + `Connection refused`，拆成两次跑即全绿）；
 Docker 不可用时整类跳过；每个 IT 类再通过 `asura.test.dataset=<类名>` 拿到独立 Spring 上下文，
 启动时重跑建表脚本，互不污染，可以单跑也可以一起跑。

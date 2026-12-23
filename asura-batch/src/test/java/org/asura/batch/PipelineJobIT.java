@@ -54,9 +54,16 @@ class PipelineJobIT extends AbstractMySQLIntegrationTest {
                 .contains("count=10")
                 .contains("total=110");
 
+        // 库里确实有（listener 生效）……
         assertThat(jobExplorer.getJobExecution(response.executionId())
                 .getExecutionContext()
                 .getLong(SummarizeTasklet.TOTAL_KEY))
                 .isEqualTo(110L);
+        // ……而且 API 直接吐出来。tasklet 模式 read/write/skip 全是 0，
+        // 不暴露 jobContext 的话响应里一个业务数字都没有，只能去读 summary.txt。
+        assertThat(response.jobContext()).containsEntry(SummarizeTasklet.TOTAL_KEY, 110L);
+        // tasklet 模式不读不写，计数为 0 是正常的——这条断言说明"结果"不在这三个字段里
+        assertThat(response.readCount()).isZero();
+        assertThat(response.writeCount()).isZero();
     }
 }

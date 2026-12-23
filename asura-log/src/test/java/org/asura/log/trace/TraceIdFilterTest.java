@@ -96,4 +96,38 @@ class TraceIdFilterTest {
         assertThat(first.getHeader(TraceIdFilter.TRACE_ID_HEADER))
                 .isNotEqualTo(second.getHeader(TraceIdFilter.TRACE_ID_HEADER));
     }
+    @Test
+    @DisplayName("超长或含非法字符的上游 traceId 不采用，重新生成——它要进每一条日志")
+    void unsafeUpstreamTraceIdIsReplaced() throws Exception {
+        String oversized = "a".repeat(TraceIdFilter.MAX_TRACE_ID_LENGTH + 1);
+        String withSpace = "abc def";
+        String withPipe = "abc|def";
+        String withTab = "abc\tdef";
+
+        for (String bad : new String[] {oversized, withSpace, withPipe, withTab}) {
+            MockHttpServletRequest request = new MockHttpServletRequest();
+            request.addHeader(TraceIdFilter.TRACE_ID_HEADER, bad);
+            MockHttpServletResponse response = new MockHttpServletResponse();
+
+            java.util.concurrent.atomic.AtomicReference<String> seen = new java.util.concurrent.atomic.AtomicReference<>();
+            filter.doFilter(request, response, (req, res) -> seen.set(MDC.get(TraceIdFilter.TRACE_ID)));
+
+            assertThat(seen.get()).as("上游值 %s 不该被沿用", bad).isNotEqualTo(bad);
+            assertThat(UlidGenerator.isValid(seen.get())).isTrue();
+            assertThat(response.getHeader(TraceIdFilter.TRACE_ID_HEADER)).isEqualTo(seen.get());
+        }
+    }
+
+    @Test
+    @DisplayName("长度刚好到上限、字符集合法的上游 traceId 仍然沿用")
+    void traceIdAtLengthLimitIsReused() throws Exception {
+        String atLimit = "a".repeat(TraceIdFilter.MAX_TRACE_ID_LENGTH);
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.addHeader(TraceIdFilter.TRACE_ID_HEADER, atLimit);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        filter.doFilter(request, response, (req, res) ->
+                assertThat(MDC.get(TraceIdFilter.TRACE_ID)).isEqualTo(atLimit));
+    }
+
 }

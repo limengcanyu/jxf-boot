@@ -159,4 +159,15 @@ class OrderControllerWebTest {
                 .andExpect(jsonPath("$.title").value("请求方法不支持"))
                 .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("PUT")));
     }
+    @Test
+    @DisplayName("空白广播：400 请求参数不合法，而不是 202 把空消息投进两个队列")
+    void blankBroadcastIsBadRequest() throws Exception {
+        mockMvc.perform(post("/api/notices").param("message", "   "))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("请求参数不合法"))
+                .andExpect(jsonPath("$.detail").value("message: 广播内容不能为空"));
+
+        verify(publisher, never()).publish(anyString(), anyString(), any());
+    }
+
 }

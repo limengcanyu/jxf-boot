@@ -4,6 +4,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Null;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 /**
@@ -22,6 +23,7 @@ public class Person {
     private String id;
 
     @NotNull(message = "名称不能为空")
+    @Size(max = 64, message = "名称不能超过 64 个字符")
     private String name;
 
     @NotNull(message = "年龄不能为空")

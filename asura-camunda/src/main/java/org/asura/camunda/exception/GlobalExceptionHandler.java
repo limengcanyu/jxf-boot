@@ -125,8 +125,12 @@ public class GlobalExceptionHandler {
         } else {
             log.warn("流程引擎业务异常 code={} message={}", code.code(), message);
         }
-        return ResponseEntity.status(code.status())
-                .body(ApiResponse.fail(code, code == ErrorCode.ENGINE_ERROR ? code.message() : message));
+        String body = switch (code) {
+            case ENGINE_ERROR -> code.message();
+            case INVALID_ARGUMENT -> "流程变量缺失或表达式无法求值：" + message;
+            default -> message;
+        };
+        return ResponseEntity.status(code.status()).body(ApiResponse.fail(code, body));
     }
 
     /**
@@ -147,6 +151,12 @@ public class GlobalExceptionHandler {
         }
         if (text.contains("cannot find task") || (text.contains("task") && text.contains("does not exist"))) {
             return ErrorCode.TASK_NOT_FOUND;
+        }
+        // 启动/推进流程时表达式引用了没传的变量：是调用方少传了流程变量，不是服务端坏了。
+        // 例如 BPMN 里 ${applicant}，POST /api/instances 没带 applicant 时引擎抛
+        // "Unknown property used in expression: ${applicant}. Cause: Cannot resolve identifier 'applicant'"。
+        if (text.contains("unknown property used in expression")) {
+            return ErrorCode.INVALID_ARGUMENT;
         }
         if (text.contains("cannot find execution")
                 || text.contains("cannot find process instance")

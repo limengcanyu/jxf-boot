@@ -48,7 +48,7 @@ class AspectOrderIT {
     @DisplayName("层切面（-100）在外、方法切面（-50）在内：进入顺序固定")
     void orderIsDeterministic(CapturedOutput output) {
         rest.getForEntity(
-                "/aop/compute?tenantId=t&companyId=c&salaryMonth=m", Map.class);
+                "/aop/compute?tenantId=t&companyId=c&salaryMonth=2020-01", Map.class);
 
         String log = output.getAll();
         // 层切面的 around 前置先于方法切面的参数日志
@@ -62,7 +62,7 @@ class AspectOrderIT {
     @Test
     @DisplayName("service 抛异常时，Service 与 Controller 两组 AfterThrowing 都被触发")
     void afterThrowingOnBothLayers(CapturedOutput output) {
-        var response = rest.getForEntity("/aop/compute/error?tenantId=t&companyId=c&salaryMonth=m", Map.class);
+        var response = rest.getForEntity("/aop/compute/error?tenantId=t&companyId=c&salaryMonth=2020-01", Map.class);
 
         assertThat(response.getStatusCode().value()).isEqualTo(500);
         assertThat(response.getBody().get("msg")).isEqualTo("服务器内部错误");

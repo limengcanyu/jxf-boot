@@ -6,6 +6,7 @@ import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.actuate.info.Info;
+import org.springframework.mock.env.MockEnvironment;
 
 /**
  * 自定义 {@code InfoContributor}。
@@ -15,7 +16,9 @@ import org.springframework.boot.actuate.info.Info;
  */
 class MonitorInfoContributorTest {
 
-	private final MonitorInfoContributor contributor = new MonitorInfoContributor();
+	private final MockEnvironment environment = new MockEnvironment();
+
+	private final MonitorInfoContributor contributor = new MonitorInfoContributor(environment);
 
 	@SuppressWarnings("unchecked")
 	@Test
@@ -30,7 +33,22 @@ class MonitorInfoContributorTest {
 		Map<String, Object> details = (Map<String, Object>) module;
 		assertThat(details).containsEntry("name", "asura-monitor");
 		assertThat(details).containsEntry("purpose", "actuator + prometheus 示例");
-		assertThat(String.valueOf(details.get("profiles"))).contains("dev").contains("prod");
+		// 整改前这里是写死的说明文字"dev（全暴露）/ prod（只暴露需要的）"，
+		// 排障时想看的是"这台机器实际跑哪个 profile"，写死的字符串答不了
+		assertThat(details).containsEntry("activeProfiles", java.util.List.of());
+	}
+
+	@Test
+	@DisplayName("激活的 profile 来自 Environment，是运行时真值")
+	void reflectsActiveProfiles() {
+		environment.setActiveProfiles("prod");
+
+		Info.Builder builder = new Info.Builder();
+		contributor.contribute(builder);
+
+		@SuppressWarnings("unchecked")
+		Map<String, Object> details = (Map<String, Object>) builder.build().getDetails().get("module");
+		assertThat(details).containsEntry("activeProfiles", java.util.List.of("prod"));
 	}
 
 	@Test

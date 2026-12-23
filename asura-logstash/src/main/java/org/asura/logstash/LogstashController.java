@@ -45,26 +45,39 @@ public class LogstashController {
 		}
 
 		String traceId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+		int written = 0;
 		try (MDC.MDCCloseable ignored = MDC.putCloseable("traceId", traceId)) {
 			for (int i = 1; i <= count; i++) {
-				write(target, i, count);
+				if (write(target, i, count)) {
+					written++;
+				}
 			}
 		}
-		return new LogRecord(target.name(), count, traceId);
+		return new LogRecord(target.name(), count, written, traceId);
 	}
 
-	private void write(Level level, int index, int total) {
+	/**
+	 * @return 这条日志是否真的被写出去。级别被 root 或包级 level 过滤掉时返回 {@code false}——
+	 * 接口要如实报告，否则 {@code count=5} 看起来打了 5 条，实际容器里一条都没有。
+	 */
+	private boolean write(Level level, int index, int total) {
+		if (!level.enabled(log)) {
+			return false;
+		}
 		level.log(log, "第 {} / {} 条日志", index, total);
+		return true;
 	}
 
 	/**
 	 * 本次请求的结果。
 	 *
 	 * @param level   实际使用的级别（大写）
-	 * @param count   打了多少条
+	 * @param count   请求打多少条
+	 * @param written 实际写出去多少条。{@code written < count} 说明这个级别被运行时 level 过滤了，
+	 *                不是接口出错——但必须让调用方看见，否则 {@code level=trace} 会一直"成功"地什么都不打
 	 * @param traceId 写进 MDC 的 trackId，也是接口返回值——拿去 Logstash 里搜这个值
 	 */
-	public record LogRecord(String level, int count, String traceId) {
+	public record LogRecord(String level, int count, int written, String traceId) {
 	}
 
 	/**
@@ -75,16 +88,23 @@ public class LogstashController {
 	 */
 	enum Level {
 
-		TRACE(Logger::trace),
-		DEBUG(Logger::debug),
-		INFO(Logger::info),
-		WARN(Logger::warn),
-		ERROR(Logger::error);
+		TRACE(Logger::trace, Logger::isTraceEnabled),
+		DEBUG(Logger::debug, Logger::isDebugEnabled),
+		INFO(Logger::info, Logger::isInfoEnabled),
+		WARN(Logger::warn, Logger::isWarnEnabled),
+		ERROR(Logger::error, Logger::isErrorEnabled);
 
 		private final LogAction action;
 
-		Level(LogAction action) {
+		private final LevelCheck check;
+
+		Level(LogAction action, LevelCheck check) {
 			this.action = action;
+			this.check = check;
+		}
+
+		boolean enabled(Logger logger) {
+			return check.enabled(logger);
 		}
 
 		void log(Logger logger, String message, Object first, Object second) {
@@ -106,6 +126,14 @@ public class LogstashController {
 		interface LogAction {
 
 			void log(Logger logger, String message, Object first, Object second);
+
+		}
+
+		/** 对应的 {@code isXxxEnabled()}，用来判断这条日志会不会真被打出来。 */
+		@FunctionalInterface
+		interface LevelCheck {
+
+			boolean enabled(Logger logger);
 
 		}
 	}

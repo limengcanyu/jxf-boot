@@ -1,7 +1,12 @@
 package org.asura.batch.web.dto;
 
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.batch.core.job.JobExecution;
 import org.springframework.batch.core.step.StepExecution;
@@ -12,6 +17,21 @@ import org.springframework.batch.core.step.StepExecution;
  * <p>读写跳过三个计数是**所有 step 累加**的结果：chunk 模式下 read/write 按 item 计，
  * 与"处理了多少条业务数据"对齐；失败原因只取 {@code Throwable} 的类型和消息，
  * 不把整个堆栈塞进响应体。
+ *
+ * <p>这份快照必须能回答三个问题，否则调用方只能去翻日志：
+ * <ol>
+ *   <li><b>为什么失败</b>：取 {@code getAllFailureExceptions()} 而不是 {@code getFailureExceptions()}。
+ *       后者只有 job 级的异常；chunk 里跳过数超限（{@code SkipLimitExceededException}）、
+ *       tasklet 抛 {@code IllegalStateException} 都记在 <b>step</b> 级，实测 6 行全脏的导入
+ *       返回 {@code status=FAILED}、{@code skipCount=5}、{@code failures=[]}——原因一个字都没有。</li>
+ *   <li><b>跑出了什么</b>：{@code jobContext} 暴露 job 级 {@code ExecutionContext}。
+ *       {@code numberPipelineJob} 把 {@code total} 从 step 提升到 job 级（{@code ExecutionContextPromotionListener}），
+ *       但接口不吐出来的话，这个 listener 白做：tasklet 模式 read/write/skip 全是 0，
+ *       响应里没有一个数字能说明结果，只能去读 {@code summary.txt}。</li>
+ *   <li><b>什么时候跑的</b>：时间戳带时区。Batch 内部存的是 {@code LocalDateTime}，
+ *       直接序列化成 {@code 2026-12-23T07:43:52.880448}，客户端按自己时区解析，
+ *       运维在 UTC 容器里看到的和本地看到的会差 8 小时。</li>
+ * </ol>
  */
 public record JobExecutionResponse(
         long executionId,
@@ -19,12 +39,13 @@ public record JobExecutionResponse(
         String runId,
         String status,
         String exitCode,
-        LocalDateTime startTime,
-        LocalDateTime endTime,
+        OffsetDateTime startTime,
+        OffsetDateTime endTime,
         long readCount,
         long writeCount,
         long skipCount,
-        List<String> failures) {
+        List<String> failures,
+        Map<String, Object> jobContext) {
 
     public static JobExecutionResponse from(JobExecution execution) {
         long read = 0;
@@ -36,21 +57,53 @@ public record JobExecutionResponse(
             skip += stepExecution.getSkipCount();
         }
 
-        List<String> failures = execution.getFailureExceptions().stream()
-                .map(throwable -> throwable.getClass().getSimpleName() + ": " + throwable.getMessage())
-                .toList();
-
         return new JobExecutionResponse(
                 execution.getId(),
                 execution.getJobInstance().getJobName(),
                 execution.getJobParameters().getString("runId"),
                 execution.getStatus().name(),
                 execution.getExitStatus().getExitCode(),
-                execution.getStartTime(),
-                execution.getEndTime(),
+                toOffset(execution.getStartTime()),
+                toOffset(execution.getEndTime()),
                 read,
                 write,
                 skip,
-                failures);
+                failuresOf(execution),
+                visibleContextOf(execution));
+    }
+
+    /** job 级 + 所有 step 级的失败原因，框架那边已经按"job 优先、去重、保序"聚好了。 */
+    private static List<String> failuresOf(JobExecution execution) {
+        return execution.getAllFailureExceptions().stream()
+                .map(JobExecutionResponse::describe)
+                .toList();
+    }
+
+    private static String describe(Throwable throwable) {
+        String message = throwable.getMessage();
+        // 有些异常（如 NullPointerException）没有 message，拼成 "X: null" 会让人以为消息丢了
+        return throwable.getClass().getSimpleName()
+                + ": " + (message == null || message.isBlank() ? "(无消息)" : message);
+    }
+
+    /**
+     * job 级上下文里真正是"结果"的键。
+     *
+     * <p>{@code batch.version} 是框架自己写进去的元数据，对调用方没有意义，滤掉；
+     * 业务键（{@code total}、{@code numberCount}、{@code deletedCount}）原样返回，
+     * 数值类型（Integer/Long）由 Jackson 直接序列化成 JSON 数字。
+     */
+    private static Map<String, Object> visibleContextOf(JobExecution execution) {
+        Map<String, Object> visible = new LinkedHashMap<>();
+        execution.getExecutionContext().toMap().forEach((key, value) -> {
+            if (key != null && !key.startsWith("batch.")) {
+                visible.put(key, value);
+            }
+        });
+        return Collections.unmodifiableMap(visible);
+    }
+
+    private static OffsetDateTime toOffset(LocalDateTime time) {
+        return time == null ? null : time.atZone(ZoneId.systemDefault()).toOffsetDateTime();
     }
 }

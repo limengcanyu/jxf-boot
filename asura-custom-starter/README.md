@@ -60,13 +60,14 @@ acme:
 | --- | --- |
 | `sign(String payload)` | HMAC-SHA256，返回小写 hex；`api-key` 未配置时抛 `IllegalStateException` |
 | `locationAllowed(String host)` | `check-location=false` 一律放行；`true` 时只放行同源与子域（大小写不敏感） |
-| `describe()` | 只读摘要，说明 apiKey 是否配置，不回显密钥 |
-| `baseUrl()` / `loginTimeout()` / `checkLocation()` | 原样暴露生效配置 |
+| `describe()` | 只读摘要，说明 apiKey 是否配置，不回显密钥，base-url 也不带凭据 |
+| `baseUrl()` / `loginTimeout()` / `checkLocation()` | 原样暴露生效配置（`baseUrl()` 含 userInfo，给真正发请求用） |
+| `displayBaseUrl()` | 脱敏后的地址，去掉 userInfo，给日志和接口响应用 |
 
 | 属性 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `acme.enabled` | boolean | `true` | 关掉后 `AcmeService` 不装配，`AcmeProperties` 仍可注入 |
-| `acme.base-url` | URI | `https://acme.example.com` | 必须是带 host 的绝对地址 |
+| `acme.enabled` | boolean | `true` | 关掉后 `AcmeService` 不装配，`AcmeProperties` 仍可注入。**不进属性类**，只由条件注解读 |
+| `acme.base-url` | URI | `https://acme.example.com` | 必须是带 host 的**绝对**地址（`//evil.com` 这种只有 host 没有 scheme 的一律拒） |
 | `acme.api-key` | String | 空 | 未配置时 `sign` 明确报错，不签空密钥 |
 | `acme.check-location` | boolean | `true` | 同源校验开关 |
 | `acme.login-timeout` | Duration | `3s` | 必须大于 0 |
@@ -78,6 +79,11 @@ acme:
 - **开关加在 `@Bean` 方法上，不加在类上**：加在类上的话 `@EnableConfigurationProperties` 会被一起跳过，`AcmeProperties` 随之消失（见第 6 节实测）。
 - **`@DefaultValue` 而不是构造器兜底**：默认值写在注解上才能被元数据和 `configprops` 一致地反映出来。
 - **使用方必须用 `ObjectProvider` 取能力 Bean**：开关关掉后 Bean 不存在，直接 `@Autowired` 会把"关功能"变成"起不来"。
+- **开关不进属性类**：`acme.enabled` 只由 `@ConditionalOnProperty` 读原始属性判断。原来的 record 里还有个同名字段，
+  但没有任何生产代码读它——两处"真值"迟早对不上（属性里写着 `true`、Bean 却没装配）。
+- **展示与使用用两个方法**：`baseUrl()` 保留完整地址（含可能存在的 `user:pass@`），
+  `displayBaseUrl()` 去掉 userInfo。日志和 `/api/acme/info` 一律走后者——凭据写进 URL 在真实部署里很常见，
+  而 `URI.toString()` 会把它原样吐出来。
 
 ## 6. 实测踩过的坑
 
@@ -96,15 +102,26 @@ acme:
    每一个只想用签名能力的使用方。改造后本模块只依赖 `spring-boot-autoconfigure`。
 5. **不要把 `toString()` 当接口**：原 `AcmeService.print()` 返回 `this.toString()`，字段一改返回值就变，
    既不能对外承诺，也没法写稳定断言。
+6. **只判 `getHost()` 不等于"绝对地址"。** `URI.create("//evil.com")` 有 host、没有 scheme，`isAbsolute()` 是
+   `false`——它是网络路径引用。原来校验只判 host，于是 `acme.base-url=//evil.com` 能正常启动，
+   `baseUrl()` 返回 `//evil.com`，而报错文案写着"必须是绝对地址"。现在 `getHost() != null && isAbsolute()` 一起判，
+   失败消息带上实际值。
+7. **`URI.toString()` 会把 `user:pass@` 原样带出来。** `https://user:pass@host` 是合法的 base-url，
+   但如果直接把它写进 `/api/acme/info` 或 `describe()` 的日志，等于把 basic auth 凭据贴在响应和日志里。
+   实测脱敏前后：`info` 的 `baseUrl` 从 `https://user:pass@acme.example.com` 变成 `https://acme.example.com`，
+   启动日志里 `user:pass` 出现 0 次。`/actuator/configprops` 那边 Boot 4 默认 `show-values=never`，值全是 `******`。
 
 ## 7. 测试
 
-单元测试 14 条，全部不起 Spring Boot 应用：
+单元测试 22 条，全部不起 Spring Boot 应用；行覆盖 40/42，分支 38/38 = 100%，方法 13/13，类 3/3。
+未覆盖的 2 行是 `sign()` 里 `GeneralSecurityException` 的 catch——`HmacSHA256` 必然存在、
+空密钥又已被 `hasApiKey()` 挡住，这条分支实际不可达，刻意保留做防御而不为它造假路径。
 
-- `AcmePropertiesTest`（3）：`base-url` 缺 host、`login-timeout` 非正数、`api-key` 空白。
+- `AcmePropertiesTest`（11）：`base-url` 缺 host、缺 scheme（`//evil.com`）、为 null、`login-timeout` 非正数与 null、
+  `api-key` 空白、展示地址去掉 userInfo（带端口/路径/查询串/纯裸地址四种形状）、属性类里没有 `enabled` 字段。
 - `AcmeServiceTest`（7）：签名确定性（期望值由 Python `hmac` 独立算出，不是从实现里抄的）、
   无 key 报错、null payload、同源五分支（同源/大小写/子域/外部域/后缀伪装 `acme.example.com.evil.com`）、
-  关闭开关后一律放行、`describe` 不泄露密钥。
+  关闭开关后一律放行、`describe` 不泄露密钥且不带凭据。
 - `AcmeAutoConfigurationTest`（4）：默认装配、`acme.enabled=false` 只关能力不动属性、使用方自定义 Bean 时让位、
   非法配置启动失败并点名属性。
 

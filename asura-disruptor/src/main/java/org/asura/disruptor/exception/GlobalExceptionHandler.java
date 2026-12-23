@@ -3,6 +3,7 @@ package org.asura.disruptor.exception;
 import org.asura.disruptor.dto.ErrorResponse;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -33,9 +34,17 @@ import java.nio.charset.StandardCharsets;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
+    /**
+     * 环满：429 + {@code Retry-After}。
+     *
+     * <p>429 的语义是"现在不行、过一会儿再来"，不带 {@code Retry-After} 时调用方只能自己猜退避间隔：
+     * 猜短了继续打满，猜长了消息延迟白白变大。环满通常在几十毫秒内就缓解（消费是单线程但很快），
+     * 给 1 秒是偏保守的值——宁可多等一秒，也不要让调用方无间隔重试。
+     */
     @ExceptionHandler(BufferFullException.class)
     public ResponseEntity<ErrorResponse> handleBufferFull(BufferFullException e) {
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, "1")
                 .body(new ErrorResponse("buffer-full", e.getMessage()));
     }
 

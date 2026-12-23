@@ -4,6 +4,7 @@ import java.util.List;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 
@@ -13,6 +14,7 @@ import org.asura.mybatisplus.druid.multi.datasource.service.dto.CreateOrderComma
 public record CreateOrderRequest(
 
         @NotBlank(message = "orderNo 不能为空")
+        @Size(max = 64, message = "orderNo 不能超过 64 个字符")
         String orderNo,
 
         @NotNull(message = "userId 不能为空")

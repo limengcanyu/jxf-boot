@@ -23,11 +23,11 @@
 mvn -pl asura-code-executor -am -DskipTests=true clean package
 
 # 默认：接口不注册，只有健康检查
-java -jar asura-code-executor/target/asura-code-executor-1.6.0-SNAPSHOT.jar
+java -jar asura-code-executor/target/asura-code-executor-1.6.1-SNAPSHOT.jar
 # → 代码执行接口未开启（asura.code-executor.enabled=false），仅健康检查可用
 
 # 打开接口
-java -jar asura-code-executor/target/asura-code-executor-1.6.0-SNAPSHOT.jar --spring.profiles.active=dev
+java -jar asura-code-executor/target/asura-code-executor-1.6.1-SNAPSHOT.jar --spring.profiles.active=dev
 # 端口 8170；dev profile 里 enabled=true、timeout=5s（编译另有 30s 的独立预算）
 ```
 
@@ -62,7 +62,8 @@ curl -s -X POST http://localhost:8170/api/java/execute/code \
 | 语法错误 | 400 / 400 | 源码未通过校验：语法错误：(line 1,col 64) ... |
 | 命中黑名单 | 400 / 400 | 源码未通过校验：禁止调用 System.exit（实际出现：System.exit） |
 | `javac` 编译失败 | 400 / 400 | 编译失败，`data.compileError` 里是 javac 原文 |
-| 超时 / 非零退出 | 400 / 400 | 执行超时（3 秒），子进程已被强制结束 |
+| 超时 / 非零退出 | 400 / 400 | 执行超时（3 秒），子进程已被强制结束 + 超时前已产生的输出 |
+| 源码里有注释 `// class X` | 200 / 200 | 按真实类型建文件（注释里的名字不参与） |
 
 **错误体一定是 JSON，不管 `Accept` 写了什么。** 处理器与 controller 的错误分支都显式写
 `Content-Type: application/json`：不写的话错误响应自己要走一遍内容协商，实测 `Accept: application/xml`
@@ -103,6 +104,43 @@ org.asura.code.executor
 
 `ProcessBuilder` 的管道缓冲区通常 64KB。先 `waitFor` 再读流，遇到输出多的程序双方互等直接死锁。所以 `capture()` 里用 `CompletableFuture` 起一个线程 `readLimited()`，主线程同时 `waitFor(阶段自己的超时)`。
 
+**超时也要把"死之前的输出"带回来**
+
+`capture()` 强杀进程后会尽力补读一段尾巴（`reader.get(2, SECONDS)`），但最初两个超时分支都把这个返回值扔了：
+调用方只看到「执行超时（10 秒）」，而 `while(true)` 之前打印的 `tick0/tick1` 全丢——那几行正是判断"卡在哪一步"的唯一线索。
+现在 `withDiagnostics()` 把尾巴附在消息后面：
+
+```
+执行超时（10 秒），子进程已被强制结束
+--- 超时前已产生的输出 ---
+tick0
+tick1
+tick2
+```
+
+`capture()` 在拿不到尾巴时会返回自己合成的文案（`执行被中断`、`读取输出失败：…`），
+那两句不是子进程的输出，前缀不同，单独成段附上，不套"已产生的输出"这个标题——否则等于替子进程"伪造"了一行输出。
+
+**类名不能拿正则从源码里捞**
+
+`resolveClassName()` 原来用 `(public\s+)?class\s+(\w+)` 找第一处 `class`：注释里的
+`// class Helper`、字符串里的 `"class Foo"` 一样命中。命中的后果不是"类名不准"这么轻——
+源码会被写进以这个名字命名的文件，对方提交的是 `T3`，收到的却是
+
+```
+Helper.java:2: 错误: 类 T3 是公共的, 应在名为 T3.java 的文件中声明
+```
+
+带 `// TODO 参考 class OrderService` 这类注释的源码几乎必然踩到。改成与 `JavaCodeValidator` 同一个解析器
+（javaparser）取 AST：`unit.getTypes()` 只看顶层声明，注释、字符串、嵌套类天然排除；`interface` 也排除
+（它能编译，但 `java X` 会报 `Main method not found`）。顺带把 controller 的顺序调成**先校验、后取类名**——
+反过来的话语法错误会先在取类名那步被拦成"源码有语法错误，无法确定类名"，把「第几行第几列期望什么」挤掉。
+
+**`run(..., args)` 的 args 必须真的传进命令行**
+
+签名写着"传给 main 的参数"，实现里 `ProcessBuilder` 却没带上去：`run("X", src, "a", "b")` 的子进程 `args.length`
+还是 0。没有调用方传参，所以这个洞一直没暴露。现在 `command.addAll(Arrays.asList(args))`，`args == null` 按无参处理。
+
 **编译超时与运行超时是两个预算**
 
 `capture()` 的第三个参数就是这个阶段的超时上限：编译传 `compile-timeout`（默认 30s），运行传 `timeout`（默认 10s）。两者共用一个预算会出一个很隐蔽的错：把 `timeout` 调到 2 秒再跑一个死循环，机器满载时 `javac` 冷启动就要 2 秒以上，于是返回的其实是"编译超时"，而调用方以为自己在测"执行超时"。编译的是调用方提交的源码，它的耗时与"这段代码能跑多久"没有关系，不该占用那份预算。
@@ -140,14 +178,14 @@ org.asura.code.executor
 ## 7. 测试
 
 ```bash
-# 纯单元：83 条（其中 JavaSourceRunnerTest 会起真子进程，类约 15 秒）
+# 纯单元：109 条（其中 JavaSourceRunnerTest 会起真子进程，类约 20 秒）
 mvn -B -pl asura-code-executor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：14 条，起真实 Web 服务（随机端口），不启任何容器
+# 集成：16 条，起真实 Web 服务（随机端口），不启任何容器
 mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单元 99 条 + 集成 14 条，行覆盖 **311/313 = 99.36%**、分支 **122/124**、方法 69/69、类 13/13
+单元 109 条 + 集成 16 条，行覆盖 **328/330 = 99.4%**、分支 **134/136**、方法 72/72、类 13/13
 （`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。剩下 2 行 2 分支全是环境不可达：
 `main` 的 JRE 兜底（跑起来就会 `System.exit(1)` 关掉测试 JVM）与 `isJdkEnvironment()` 的 null 侧。
 
@@ -157,31 +195,31 @@ mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTest
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `core/JavaSourceRunnerTest` | 17 | 正常输出（含中文）、编译失败抹路径、package 类、输出截断、死循环超时、运行预算与编译预算互不侵占、非零退出、非法类名回结构化失败；**桩进程/桩流打的六条意外路径**：读输出被中断、进程退了但流迟迟不 EOF（文案不能出现 `null`）、超时强杀后拿不到尾巴、读流读到一半 IOException 保留前半段、`java.home` 下没有可执行 `javac` 退化成裸命令名、`deleteQuietly(null)`/`scrub(null, ...)` 空操作 |
+| `core/JavaSourceRunnerTest` | 22 | 正常输出（含中文）、编译失败抹路径、package 类、输出截断、死循环超时、运行预算与编译预算互不侵占、非零退出、非法类名回结构化失败；**桩进程/桩流打的六条意外路径**：读输出被中断、进程退了但流迟迟不 EOF（文案不能出现 `null`）、超时强杀后拿不到尾巴、读流读到一半 IOException 保留前半段、`java.home` 下没有可执行 `javac` 退化成裸命令名、`deleteQuietly(null)`/`scrub(null, ...)` 空操作；**超时把尾巴带回来**（`tick0` + 标题）、**`args` 真传给 main**（`count=2 first=alpha`）、`args == null` 按无参、`withDiagnostics` 三态（空尾巴 / 真尾巴 / capture 合成文案） |
 | `core/JavaCodeValidatorTest` | 15 | 干净源码放过、方法/类型两类黑名单（**短名 `System.exit` 与全限定 `java.nio.file.Files.write` 两种写法**）、普通对象创建不误报、语法错误消息裁剪（>300 截断 / 短消息不截断 / 不带解析器堆栈）、空源码不算语法错、多违规去重 |
-| `util/ClassNameResolverTest` | 12 | 文件名去后缀、非 `.java`、`.java` 空名、源码取类名、带 package |
+| `util/ClassNameResolverTest` | 16 | 文件名去后缀、非 `.java`、`.java` 空名、源码取类名、带 package；**注释里的 `class` 不算、字符串字面量里的不算、嵌套类不算、语法错误直接报"语法错误"** |
 | `util/SystemUtilsTest` | 5 | 进程 ID 与 RuntimeMXBean 一致、JVM 参数、JDK 环境探测、系统信息字段完整 |
 | `config/CodeExecutorPropertiesTest` | 5 | 显式值保留、三类兜底 |
-| `controller/JavaCodeExecuteControllerTest` | 16 | 文本/文件两条入口的全部早退分支：空白源码与 **null 源码**、UTF-8 字节数与字符数的差别、**空白类名回落解析**、校验拦截、编译失败与运行失败的文案区分、**非标准业务码按 500 出去**、上传的空/非 `.java`/超限/读流失败 |
+| `controller/JavaCodeExecuteControllerTest` | 17 | 文本/文件两条入口的全部早退分支：空白源码与 **null 源码**、UTF-8 字节数与字符数的差别、**空白类名回落解析**、校验拦截、编译失败与运行失败的文案区分、**非标准业务码按 500 出去**、上传的空/非 `.java`/超限/读流失败；**注释里先出现 `class` 时仍按真实类型建文件** |
 | `exception/GlobalExceptionHandlerTest` | 20 | 业务码与 HTTP 状态码相等（含非法业务码按 500）；404 未开启（并补回前导斜杠）；缺参数 400、方法不支持 405、缺 part 400、超限 413；非 multipart → 415（有/无 `Content-Type` 两种文案）、真 multipart 解析失败 → 400 且不回显英文、`consumes` 不匹配 → 415、`Accept` 不满足 → 406；每条都断 `Content-Type` 是 JSON；兜底只回 requestId 且不外泄异常消息；**`Content-Type` 为空白串按没指定处理** |
 | `dto/ResponseModelTest` | 4 | `ResultDTO` 三个工厂、requestId 唯一、`BusinessException` 三种构造 |
 | `AsuraCodeExecutorApplicationTest` | 5 | 启动类注解、`main` 委托给 `SpringApplication.run`、就绪日志的开关两态与端口取值 |
 
 | 集成测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `ExecuteEndpointIT` | 12 | 真跑起来、语法错误、`System.exit` 被拦、超时后接口仍可用、空源码（断 400 + body 400）、上传 `.java`、拒非 `.java`，**以及五条框架错误：JSON 打上传 → 415、未知路径 + `Accept: text/html` 仍是 JSON 404、方法错 + `Accept: application/xml` 仍有 body、缺参数 + `Accept: application/xml` 仍有 body、成功但 `Accept` 只收 XML → 406 且有 body** |
+| `ExecuteEndpointIT` | 14 | 真跑起来、语法错误、`System.exit` 被拦、超时后接口仍可用、空源码（断 400 + body 400）、上传 `.java`、拒非 `.java`，**以及五条框架错误：JSON 打上传 → 415、未知路径 + `Accept: text/html` 仍是 JSON 404、方法错 + `Accept: application/xml` 仍有 body、缺参数 + `Accept: application/xml` 仍有 body、成功但 `Accept` 只收 XML → 406 且有 body**；**注释里带 `class` 照常跑通、超时响应的 `data.output` 里有超时前打印的内容** |
 | `ExecuteDisabledIT` | 2 | 默认关闭时 `/code` 返回 404、健康检查仍 UP |
 
-未覆盖的 18 行分三类，都是"要注入故障才能走"的防御分支：
+未覆盖只剩 2 行 2 分支，两类都是环境不可达：
 
-- `JavaSourceRunner`：读残留输出、捕获线程中断、读流失败、删临时目录失败——12 行。
-  构造它们要么改 `java.io.tmpdir`（JDK 在 `TempFileHelper` 初始化时就缓存了，进程内改属性无效），
-  要么靠"打断时刚好停在运行阶段"的竞态。后者正是本模块历史上那个负载敏感 flaky 的成因，
-  用测试去覆盖它等于把 flaky 引回来，收益为负。
-- `SystemUtils:36-37`：`javax.tools.JavaCompiler` 找不到的分支。在 JDK 上跑测试永远进不去，
-  要进就是换 JRE，而那时整个模块已经不成立了。
-- `AsuraCodeExecutorApplication:20-21`：JRE 兜底分支里执行 `System.exit(1)`。测它就是关掉测试 JVM，
+- `AsuraCodeExecutorApplication:20-21`：JRE 兜底分支里 `log.error` + `System.exit(1)`。测它就是关掉测试 JVM，
   故意不测；`main` 的另一半（探到 JDK 后启动上下文）用 mock 的 `SpringApplication.run` 钉住了。
+- `SystemUtils:39` 的 `!= null` 的 false 侧：在 JDK 上跑测试 `getSystemJavaCompiler()` 永远非 null，
+  要走到它就得换 JRE——那时整个模块已经不成立了。
+
+4.6.136 那轮记的"读残留输出、捕获线程中断、读流失败、删临时目录失败"12 行，已靠把 `capture`/`readLimited`
+放开到包级 + 桩 `Process`/桩 `InputStream` 全部覆盖；`while(true)` 这类时序敏感的路径仍不写断言，
+避免把负载敏感的 flaky 引回来。
 
 ## 8. 踩过的坑
 
@@ -205,4 +243,13 @@ mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTest
 - **只传文件名 `.java`**：`endsWith(".java")` 能过，切出来是空类名，接着会去创建 `.java` 文件。`resolveFromFileName` 现在拒掉空名。
 - **`source.length()` 比 `maxSourceBytes`**：一个是字符一个是字节，中文源码会被提前拒。现在统一按 UTF-8 字节数比。
 - **`spring-boot-configuration-processor` 必须写进 `annotationProcessorPaths`**：父 POM 已声明该列表（只含 lombok），一旦声明，classpath 上的 processor 就不再自动发现；而且子模块覆盖是整份覆盖，lombok 也得自己再写一遍，否则 `@Slf4j` 全部失效。
+- **超时分支把补读回来的尾巴扔了**：`capture()` 明明 `reader.get(2, SECONDS)` 尽力拿到"死之前的输出"，
+  两个 `if (timedOut)` 却只返回一句"执行超时"。调用方唯一的线索是 `while(true)` 之前那几行 `println`，
+  丢掉它等于让人去猜。现在 `withDiagnostics()` 附在消息后面，并用前缀区分"真尾巴"与 capture 自己合成的文案。
+- **正则从源码里捞类名会捞到注释里的**：`// class Helper` 命中后，源码被写进 `Helper.java`，
+  javac 回一句"类 T3 是公共的, 应在名为 T3.java 的文件中声明"，用户看到的是从没写过的文件名。
+  改用 javaparser 取 AST 的顶层类型声明；`interface` 也排除（能编译，但 `java X` 报 `Main method not found`）。
+  同时把 controller 的顺序调成"先校验后取类名"，否则语法错误的精确提示会被"无法确定类名"挤掉。
+- **`String... args` 写在签名上但没进命令行**：`run(className, source, args)` 的子进程 `main` 收到的永远是空数组。
+  这类"参数收下了但没用"的洞不会被编译器和 static analysis 发现，只有一条 `count=args.length` 的断言能钉住。
 - **`TestRestTemplate` 在 Boot 4 是独立模块**：`org.springframework.boot.resttestclient`，还要引 `spring-boot-restclient` 提供 `RestTemplateBuilder`，并加 `@AutoConfigureTestRestTemplate`。

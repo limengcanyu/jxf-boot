@@ -1,5 +1,6 @@
 package org.asura.async.web.exception;
 
+import org.asura.async.exception.AggregationTimeoutException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.task.TaskRejectedException;
@@ -42,6 +43,17 @@ class ApiExceptionHandlerTest {
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value());
         assertThat(problem.getTitle()).isEqualTo("异步任务被拒绝");
         assertThat(problem.getDetail()).contains("稍后重试");
+    }
+
+    @Test
+    @DisplayName("聚合总闸超时映射为 504（不是 500），标题说明是下游慢")
+    void aggregationTimeoutBecomes504() {
+        ResponseEntity<ProblemDetail> response = handler.handleAggregationTimeout(
+                new AggregationTimeoutException("订单概览聚合超时（50ms 内未取齐下游），orderNo=O-1"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT);
+        assertThat(response.getBody().getTitle()).isEqualTo("下游响应超时");
+        assertThat(response.getBody().getDetail()).contains("O-1");
     }
 
     @Test

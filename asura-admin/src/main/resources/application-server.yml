@@ -7,6 +7,22 @@ spring:
       # 控制台的登录账号。改成环境变量再上线，别把默认值带到生产。
       name: ${ADMIN_USER:admin}
       password: ${ADMIN_PASSWORD:asura}
+  boot:
+    admin:
+      instance-auth:
+        # 被监控端的 /actuator 现在有 Basic 认证，监控端探测时得带上它的账号。
+        # 这两个键作用于所有实例；单个实例想用别的账号用 instance-auth.service-map.*
+        default-user-name: ${ADMIN_USER:admin}
+        default-password: ${ADMIN_PASSWORD:asura}
+      ssrf-protection:
+        # 默认是 false：谁拿到控制台账号，谁就能 POST /instances 注册一个指向
+        # 内网或云元数据（169.254.169.254）的 healthUrl，让服务端主动去请求。
+        # 打开后 SBA 会校验 scheme 与目标地址，loopback/私网默认被拦，要放行得显式列 CIDR。
+        enabled: true
+        allowed-schemes: http,https
+        # 本机演示得放行回环地址；注意 localhost 在 macOS 上常常先解析成 ::1，
+        # 只写 127.0.0.0/8 会把注册拦下（SBA 会去连 IPv6 回环）
+        allowed-cidrs: ${ADMIN_ALLOWED_CIDRS:127.0.0.0/8,::1/128}
 
 management:
   endpoints:

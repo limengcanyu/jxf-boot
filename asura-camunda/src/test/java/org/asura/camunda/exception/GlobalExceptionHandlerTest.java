@@ -232,4 +232,15 @@ class GlobalExceptionHandlerTest {
         assertThat(response.getBody().message()).contains("text/plain");
     }
 
+
+    @Test
+    @DisplayName("流程变量缺失导致表达式求值失败：400 并说明原因，不是 500「系统繁忙」")
+    void unknownVariableIsBadRequest() {
+        ResponseEntity<ApiResponse<Void>> response = handler.handleEngine(new ProcessEngineException(
+                "Unknown property used in expression: ${applicant}. Cause: Cannot resolve identifier 'applicant'"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody().code()).isEqualTo("WF-400-001");
+        assertThat(response.getBody().message()).contains("流程变量缺失").contains("applicant");
+    }
 }

@@ -11,7 +11,8 @@ GraphQL over HTTP 的**可运行范例**：schema 驱动、双向批量加载（
 | schema | `resources/graphql/schema.graphqls`，字段与 record 一一对应 | 无 schema，GraphQL 无处可查 |
 | N+1 | 两个方向都用 `@BatchMapping`，`stats` 暴露批量次数 | 无 |
 | 分页 | `books(page,size)`，`size` 上限 20 | 无 |
-| 错误 | 错误码进 `errors[].extensions.code`（`INVALID_INPUT`/`AUTHOR_NOT_FOUND`/`BOOK_NOT_FOUND`） | 异常裸奔，客户端只能看 message |
+| 错误 | 错误码进 `errors[].extensions.code`（业务码 + `GRAPHQL_VALIDATION_FAILED`/`GRAPHQL_PARSE_FAILED`/`QUERY_TOO_DEEP`），出错字段在 `errors[].path` | 异常裸奔，客户端只能看 message；校验错连 code 都没有 |
+| 跨域 | `/graphql` 放开 CORS（来源可配） | 浏览器里一个请求都发不出去，服务端日志无异常 |
 | 可空性 | 可能失败的字段声明为可空，避免规范噪音错误 | 全 `!`，每个业务错误变成两条 |
 | 调试 | `/graphiql` + `/graphql/schema`（SDL） | 无 |
 | 端口 | 8100 | 8080（与 admin 冲突，且实际没启动容器） |
@@ -28,7 +29,11 @@ src/main/java/org/asura/graphql/
 │   ├── BookAuthorResolver.java      # @BatchMapping：Book.author（反方向同样批量）
 │   └── dto/{AddBookInput,StatsResponse}
 ├── config/
-│   ├── GraphQlExceptionResolver.java # 异常 → 带 code 的 GraphQLError
+│   ├── GraphQlExceptionResolver.java # DataFetcher 异常 → 带 code + path 的 GraphQLError
+│   ├── GraphQlRequestErrorInterceptor.java # 解析/校验错误补 GRAPHQL_*_FAILED
+│   ├── GraphQlCorsConfig.java        # /graphql 的 CORS（来源由 yml 配）
+│   ├── DepthLimitInstrumentation.java # 业务 8 层 / 自省 20 层
+│   ├── GraphQlQueryLimitConfig.java  # 注册上一个 Bean
 │   └── LibrarySeedData.java          # 3 位作者 8 本书，幂等
 ├── domain/{Author,Book,BookPage}
 ├── repository/{InMemoryAuthorRepository,InMemoryBookRepository}
@@ -41,7 +46,7 @@ src/main/resources/graphql/schema.graphqls
 
 ```bash
 mvn -B -pl asura-graphql -am -DskipTests clean package
-java -jar asura-graphql/target/asura-graphql-1.6.0-SNAPSHOT.jar
+java -jar asura-graphql/target/asura-graphql-1.6.1-SNAPSHOT.jar
 ```
 
 实测 `Started ... in 3.212 seconds`、`Tomcat started on port 8100`。
@@ -75,11 +80,20 @@ curl -s localhost:8100/graphql -H 'Content-Type: application/json' \
 curl -s localhost:8100/graphql -H 'Content-Type: application/json' \
   -d '{"query":"mutation { addBook(input:{title:\"新书\", authorId:\"a2\", year:2020, priceCents:1900}) { id title } }"}'
 
-# 错误：错误码在 extensions.code
+# 错误：错误码在 extensions.code，出错字段在 path，行列号在 locations
 curl -s localhost:8100/graphql -H 'Content-Type: application/json' \
   -d '{"query":"mutation { addBook(input:{title:\"x\", authorId:\"nobody\", year:2020, priceCents:100}) { id } }"}'
-# {"errors":[{"message":"作者不存在：nobody","extensions":{"code":"AUTHOR_NOT_FOUND","classification":"BAD_REQUEST"}}],"data":{"addBook":null}}
+# {"errors":[{"message":"作者不存在：nobody","locations":[{"line":1,"column":3}],"path":["addBook"],
+#   "extensions":{"code":"AUTHOR_NOT_FOUND","classification":"BAD_REQUEST"}}],"data":{"addBook":null}}
+
+# 写错字段名 / 漏参数 / 语法错：解析校验阶段的错误同样带 code
+curl -s localhost:8100/graphql -H 'Content-Type: application/json' -d '{"query":"{ bookx { id } }"}'
+# extensions.code = GRAPHQL_VALIDATION_FAILED（语法错是 GRAPHQL_PARSE_FAILED）
 ```
+
+跨域：`/graphql` 允许跨域，来源由 `asura.graphql.cors.allowed-origins` 控制（默认 `*`，逗号分隔）。
+预检回 `Access-Control-Allow-Origin`（回显来源）、`Allow-Methods: POST,OPTIONS`、`Max-Age: 3600`；
+`/actuator/*` 与 `/graphiql` 不放开。
 
 ## 5. 关键写法
 
@@ -105,6 +119,14 @@ curl -s localhost:8100/graphql -H 'Content-Type: application/json' \
   `Instrumentation` Bean 装到 `GraphQlSource` 上，注意它自己也会注册 `graphQlObservationInstrumentation`，
   所以测试里断言"集合中有这一条"而不是"只有一条"。
 - **深度上限必须给自省查询留一档**：业务 8 层，自省 20 层。原因见坑 7——GraphiQL 的自省文档就是 13 层。
+- **错误必须带 `path`，不只是 `code`**：用 `GraphqlErrorBuilder.newError(environment)` 而不是
+  `GraphQLError.newError()`——前者从执行环境里取 `ResultPath` 与字段的源码位置。没有 path 的错误
+  在 Apollo 的 `errorPolicy: "all"` 下无法并回 `data`，一个页面并行查 5 个字段、只错 1 个，
+  用户看到的是整页空白而不是那一个模块的提示。修前实测 `errors[0]` 只有 `"locations":[]`。
+- **解析/校验错误在 DataFetcher 之外失败，`DataFetcherExceptionResolver` 管不到**：未知字段、缺参数、
+  类型不符、语法错这四类要么走 `WebGraphQlInterceptor` 补 `extensions.code`，要么客户端只能拿到
+  `classification: ValidationError`。补的码沿用 GraphQL over HTTP 生态的名字
+  （`GRAPHQL_VALIDATION_FAILED` / `GRAPHQL_PARSE_FAILED`），客户端不必为本模块另写一套分支。
 
 ## 6. 实测踩过的坑
 
@@ -131,24 +153,52 @@ curl -s localhost:8100/graphql -H 'Content-Type: application/json' \
    `maximum query depth exceeded 13 > 8`（`classification: ExecutionAborted`，无 `data`）。
    13 层是 GraphiQL 打开页面时发的标准 IntrospectionQuery 的深度，于是 `/graphiql` 页面能打开、
    网络请求也是 200，但 schema 面板全空——服务端日志一切正常，只有站在浏览器里的人看得见。
-   修法是按操作分两档：顶层选择里出现 `__` 开头的元字段（含藏在 fragment / inline fragment 里的）
-   就按自省算，用 20 层上限；其余一律 8 层。20 这个数不是随手取的——graphql-java 自己也有
-   `BadFaithIntrospection` 检查，深度超过 20 直接拒，两档正好衔接。
-8. **首版 `StatsResponse` 只有 `authorSingleCalls`**，于是反方向的批量（`Book.author`）在指标上完全看不见：
+   修法是按操作分两档：**顶层每一个**选择都是 `__` 开头的元字段（含藏在 fragment / inline fragment 里的）
+   才按自省算，用 20 层上限；其余一律 8 层。20 这个数不是随手取的——graphql-java 自己也有
+   `BadFaithIntrospection` 检查，深度超过 20 直接拒，两档正好衔接。判据为什么必须是"全部"而不是"含有"，
+   见下面第 9 条。
+9. **自省豁免写宽一个词，深度限制就废了。** 第一版判据是"顶层**含有** `__` 开头的元字段就算自省"，
+   而 `__typename` 也是元字段——Apollo / urql 这类客户端每次请求都会自动补上它。实测同一份 9 层查询：
+   不带 `__typename` 时 `maximum query depth exceeded 9 > 8`；末尾加一个 `__typename` 后，
+   整条请求被当成自省、用 20 层预算**完整执行**，返回几十 KB（3 个作者 × 各自 3 本书 × 4 层递归）。
+   请求体只多 12 个字节，深度限制形同虚设，而且从响应里看不出任何异常。
+   修法是把判据从"含有"改成"**全部**"：`{ __typename }`、`{ __schema { ... } }` 仍算自省，
+   `{ authors { ... } __typename }` 和 `{ __schema { ... } authors { ... } }` 都回到 8 层业务档。
+   教训是**白名单式的安全判定不能用 `any`，只能用 `all`**——只要给"混进去一个"留口子，
+   客户端默认行为就能把口子撑开。
+10. **错误里没有 `path`，客户端无法定位到字段。** `GraphQLError.newError()` 只给 message 和空 `locations`：
+    `{ book(id:"nope") { title } }` 修前返回 `{"locations":[],"extensions":{"code":"BOOK_NOT_FOUND"}}`，
+    `path` 整个字段不存在。curl 看着"错误码都有、挺规范"，但前端拿不到它是哪个字段失败的：
+    Apollo 的 `errorPolicy: "all"` 靠 path 把错误合并进 `data`，没有 path 就只能把整条响应丢掉。
+    实测一个页面并行查 5 个字段、只错 1 个，用户看到的是整页空白。
+    换成 `GraphqlErrorBuilder.newError(environment)` 后同一条请求变成
+    `"locations":[{"line":1,"column":3}],"path":["book"]`。
+11. **解析/校验阶段的错误一个 `code` 都没有。** 修前：`{ bookx { id } }`、`{ book { title } }`（漏 id）、
+    `{ books(page:"abc") }`、`{ books { `（语法错）——这四类最常被前端触发的错误，响应里只有
+    `extensions.classification: ValidationError`，没有 `code`。模块对外承诺的是"客户端按 code 判断"，
+    而恰恰是这四类拿到 `undefined`，前端只能退回匹配英文报错文本。
+    它们都不进 DataFetcher，所以 `GraphQlExceptionResolver` 拦不到；补在 `WebGraphQlInterceptor`
+    里（`GraphQlRequestErrorInterceptor`），只补缺的、不覆盖业务错误已有的码。
+12. **`/graphql` 一个 CORS 头都不回。** curl 手测 200 + 正确 JSON，但前端跑在 `localhost:5173`、
+    后端 8100 时浏览器直接拦掉，服务端日志干干净净。补 `GraphQlCorsConfig`（只映射 `/graphql`，
+    `POST` + `OPTIONS`，`Max-Age: 3600`），放开前后对比：修前预检只回 `Allow: GET, HEAD, ...`（Spring MVC
+    的默认 OPTIONS 处理），修后回 `Access-Control-Allow-Origin: http://localhost:5173`、
+    `Access-Control-Allow-Methods: POST,OPTIONS`。
+13. **首版 `StatsResponse` 只有 `authorSingleCalls`**，于是反方向的批量（`Book.author`）在指标上完全看不见：
    实测 `books{items{author{name}}}` 之后 `authorSingleCalls` 仍是 0，看起来像"根本没查"。
    补了 `authorBatchCalls` 才看得到那 1 次批量调用。
 
 ## 7. 测试
 
 ```bash
-# 单元 72 条
+# 单元 97 条
 mvn -B -pl asura-graphql -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 15 条（RANDOM_PORT + 原生 HttpClient），不启任何容器
+# 集成 22 条（RANDOM_PORT + 原生 HttpClient），不启任何容器
 mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **174/174 = 100%**、分支 **66/66**、方法 68/68、类 20/20（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+行覆盖 **254/254 = 100%**、分支 **114/114**、方法 87/87、类 23/23（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
@@ -156,20 +206,22 @@ mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 | `controller/BookAuthorResolverTest` | 5 | 同作者去重成 1 个 id、每本书独立 key、作者缺失整批失败并点名书与 authorId、空入参 |
 | `controller/LibraryQueryControllerTest` | 5 | 五个查询全是纯转发：id 原样下传、null 不被控制器填默认值、返回值原样上抛 |
 | `controller/LibraryMutationControllerTest` | 4 | `input=null` 提前拒且不碰服务层、四个字段按位置映射、价格单位不做换算、服务层异常原样冒出 |
-| `config/GraphQlExceptionResolverTest` | 5 | 业务异常码进 `extensions.code`、两个码互不相同、`IllegalArgumentException` 归 `INVALID_INPUT`、认不出的返回 null、extensions 只有 code |
+| `config/GraphQlExceptionResolverTest` | 6 | 业务异常码进 `extensions.code`、两个码互不相同、`IllegalArgumentException` 归 `INVALID_INPUT`、认不出的返回 null、extensions 只有 code、**错误带 `path` 与行列号**（mock 出 `getField()` / `getExecutionStepInfo().getPath()`） |
+| `config/GraphQlRequestErrorInterceptorTest` | 8 | 校验错补 `GRAPHQL_VALIDATION_FAILED`、语法错补 `GRAPHQL_PARSE_FAILED`、已有码不覆盖但 path 保留、一条缺码就整体重建、`extensions` 为 null 不 NPE、空 locations 不设、`intercept` 的三条短路（补码 / 零错误原样 / 已带码原样）、三字段全 null 不崩 |
 | `config/LibrarySeedDataTest` | 5 | 空库播种 3 作者 8 书、跑两次不重复、已有数据整体跳过、每本书的 authorId 都真实存在、种子数据过得了 `Book` 校验 |
 | `service/LibraryServiceTest` | 13 | 分页默认值/上限/下界、`page` 取 int 上限返回空页、书与作者不存在、三个字段校验、写入后可查、分组、去重、stats 分列、authors |
 | `repository/InMemoryBookRepositoryTest` | 9 | 插入顺序、页码越界仍给正确 total、巨大页号不溢出、最后一页截断、批量计一次、空/null 集合不计、单/批分离、`nextId`、`findAll` |
 | `repository/InMemoryAuthorRepositoryTest` | 6 | 批量/单条计数分离、空/null 集合、`existsById` 不污染计数、`findAll` 顺序与快照 |
 | `domain/DomainValidationTest` | 7 | 空白与 null 的 id/名称/authorId 都被拒、`year` 上界与 `priceCents` 下界、record 按值相等、`BookPage` 复制并冻结 items |
 | `config/GraphQlQueryLimitConfigTest` | 2 | 容器里真的有 `DepthLimitInstrumentation` Bean（没注册成 Bean 时限制静默失效）、自省上限高于 GraphiQL 的 13 层 |
-| `config/DepthLimitInstrumentationTest` | 10 | 自省判定的每条分支（元字段 / 具名 fragment / inline fragment / 找不到的 fragment / 套娃超 4 层 / 没有元字段的 fragment）、真跑一次执行验证超限错误码与自省豁免 |
+| `config/DepthLimitInstrumentationTest` | 12 | 自省判定的每条分支（纯元字段 / 具名 fragment / inline fragment / 找不到的 fragment / 套娃超 4 层 / 没有元字段的 fragment / **业务查询夹带 `__typename` 不算自省** / 自省与业务混在顶层也不算）、真跑一次执行验证超限错误码与自省豁免（含 `__typename` 绕过手法必须被拦） |
+| `config/GraphQlCorsConfigTest` | 3 | 只映射 `/graphql`、方法 `POST`+`OPTIONS`、`Max-Age=3600`、不开 credentials、逗号拆分来源、空串/null 退回 `*` |
 | `exception/GraphQlApiExceptionTest` | 3 | 码与消息分离、子类各带稳定码、是 unchecked |
 | `AsuraGraphqlApplicationTest` | 4 | `@SpringBootApplication`、默认构造器无副作用、`main` 委托给 `SpringApplication.run` 且 `args` 透传 |
 
 | 集成测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `GraphQlApiIT` | 17 | 查询带出作者、分页元信息、`size` 超限只一条错且 `data.books=null`、巨大页号返回空页、深嵌套查询被深度限制挡住且一次库查询都没发、第 8 层放行第 9 层拦住的边界、GraphiQL 标准自省查询（深度 13）放行、两个方向的批量差值=1、mutation 后总数 +1 且能查回、两个业务错误码、字段越界、查不到的书 data 不为 null、字段名写错仍 200、`/graphql/schema`、`/graphiql` 307、非 JSON 400 |
+| `GraphQlApiIT` | 22 | 查询带出作者、分页元信息、`size` 超限只一条错且 `data.books=null`、巨大页号返回空页、深嵌套查询被深度限制挡住且一次库查询都没发、夹带 `__typename` 不能绕过深度限制、第 8 层放行第 9 层拦住的边界、GraphiQL 标准自省查询（深度 13）放行、两个方向的批量差值=1、mutation 后总数 +1 且能查回、两个业务错误码、字段越界、查不到的书 data 不为 null、字段名写错仍 200、`/graphql/schema`、`/graphiql` 307、非 JSON 400、**校验错 `code=GRAPHQL_VALIDATION_FAILED`**、**语法错 `code=GRAPHQL_PARSE_FAILED`**、**业务错误带 `path=["book"]` 与 line/column**、**跨域预检与实际请求都回 `Allow-Origin`** |
 
 三条值得单独说明的：
 
@@ -181,8 +233,10 @@ mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
   `BookAuthorResolver` 反方向更进一步：作者数据坏了主动抛 `IllegalStateException` 并带上书 id 与 authorId，
   半成功比整批失败更难查。
 - **`GraphQlExceptionResolver` 用子类把 `protected resolveToSingleError` 提成 public 来测**，
-  而不是走公开的 `resolveException(环境, 异常)`：后者要造 `DataFetchingEnvironment`，
-  而实现压根不读它，为不读的参数造 mock 只是把测试绑在 Spring GraphQL 的内部分发逻辑上。
+  而不是走公开的 `resolveException(环境, 异常)`。传 `null` 环境时主代码走"不带 path"的兜底分支，
+  code/message 照样可断言；只有验证 path/行列号时才 mock 那两个成员——
+  `GraphqlErrorBuilder.newError(environment)` 实际只读 `getField().getSourceLocation()`
+  与 `getExecutionStepInfo().getPath()`，多 mock 一个成员就多一处和框架实现耦合。
 
 ## 8. 上生产前要补的
 
@@ -193,6 +247,9 @@ mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 - **mutation 用结果联合类型**（`AddBookResult = Book | UserError`）代替"异常 + 可空"，
   这是 Relay 风格的做法，客户端能显式处理失败分支。
 - **鉴权**：字段级授权（`@PreAuthorize` + `SecurityContext`），现在接口完全开放。
+- **收紧跨域来源**：默认 `asura.graphql.cors.allowed-origins: "*"` 是为了本地调试，
+  上线改成具体域名（逗号分隔）；同时确认没有顺带依赖 `allowCredentials`——本模块没开，
+  开了之后规范不允许来源写 `*`。
 - **生产关掉 `/graphiql` 与 `/graphql/schema`**：`spring.graphql.graphiql.enabled=false`、`schema.printer.enabled=false`。
 - **`stats` 挪出业务 schema**：诊断数据应该在 actuator 或在非生产 profile 下才暴露。
 - **换成真正的 DataLoader 配置**：现在靠 `@BatchMapping` 的默认行为；有跨多个关联的复杂图时，

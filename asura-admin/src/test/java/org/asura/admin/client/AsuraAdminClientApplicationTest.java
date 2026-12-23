@@ -20,8 +20,8 @@ import org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoCon
  * <ul>
  *   <li>不能带 {@code @EnableAdminServer}——带了之后 8159 上也是一个完整控制台，
  *       而它把 actuator 转发出来是没有任何鉴权的；</li>
- *   <li>必须排除 {@code UserDetailsServiceAutoConfiguration}——不排除会生成随机密码并打日志，
- *       让人以为被监控端需要登录。</li>
+ *   <li>不能排除 {@code UserDetailsServiceAutoConfiguration}——被监控端的 {@code /actuator}
+ *       现在要 Basic 认证，账号由它按 {@code spring.security.user.*} 装配。</li>
  * </ul>
  */
 class AsuraAdminClientApplicationTest {
@@ -34,11 +34,13 @@ class AsuraAdminClientApplicationTest {
 	}
 
 	@Test
-	@DisplayName("排除 UserDetailsServiceAutoConfiguration，避免「Using generated security password」")
-	void excludesUserDetailsAutoConfiguration() {
+	@DisplayName("不能排除 UserDetailsServiceAutoConfiguration：被监控端的 Basic 账号要靠它装配")
+	void keepsUserDetailsAutoConfiguration() {
 		SpringBootApplication annotation = AsuraAdminClientApplication.class.getAnnotation(SpringBootApplication.class);
 
-		assertThat(annotation.exclude()).containsExactly(UserDetailsServiceAutoConfiguration.class);
+		// 早先为了不打印「Using generated security password」把它排除了，顺带把整站放行；
+		// 现在账号来自 spring.security.user.*，这条自动配置必须留着
+		assertThat(annotation.exclude()).doesNotContain(UserDetailsServiceAutoConfiguration.class);
 	}
 
 	@Test

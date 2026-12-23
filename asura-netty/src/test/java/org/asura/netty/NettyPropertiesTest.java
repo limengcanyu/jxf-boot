@@ -68,4 +68,14 @@ class NettyPropertiesTest {
 
         assertThat(properties.client().host()).isEqualTo("127.0.0.1");
     }
+
+    @Test
+    @DisplayName("主机名给 null 时同样回退，不能把 null 传给 Bootstrap")
+    void nullHostFallsBack() {
+        NettyProperties properties = new NettyProperties(
+                new NettyProperties.Server(8023),
+                new NettyProperties.Client(null, 8023));
+
+        assertThat(properties.client().host()).isEqualTo("127.0.0.1");
+    }
 }

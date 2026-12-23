@@ -24,7 +24,8 @@ class DownstreamGatewayTest {
 
     private final DownstreamGateway gateway = new DownstreamGateway(new AsyncProperties(
             new AsyncProperties.Pool(1, 1, 1, "test-", Duration.ofSeconds(1)),
-            new AsyncProperties.Downstream(Duration.ZERO, Duration.ZERO, Duration.ZERO, Duration.ofSeconds(1))));
+            new AsyncProperties.Downstream(Duration.ZERO, Duration.ZERO, Duration.ZERO, Duration.ofSeconds(1),
+                    Duration.ofSeconds(8))));
 
     @AfterEach
     void tearDown() {
@@ -76,7 +77,7 @@ class DownstreamGatewayTest {
         DownstreamGateway slow = new DownstreamGateway(new AsyncProperties(
                 new AsyncProperties.Pool(1, 1, 1, "test-", Duration.ofSeconds(1)),
                 new AsyncProperties.Downstream(Duration.ofSeconds(5), Duration.ZERO, Duration.ZERO,
-                        Duration.ofSeconds(1))));
+                        Duration.ofSeconds(1), Duration.ofSeconds(8))));
         Thread.currentThread().interrupt();
 
         assertThatThrownBy(() -> slow.customer("O-3"))

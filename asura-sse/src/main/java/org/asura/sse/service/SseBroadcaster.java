@@ -108,6 +108,15 @@ public class SseBroadcaster {
      * 两种情况下都先发一条 {@code replay-gap} 再补剩下的。
      */
     public int replay(ClientConnection connection, long lastEventId) {
+        // 0 与负数都是"没有水位"，不是"从第 0 条开始补"：EventSource polyfill、部分 Java/Go 客户端
+        // 初始化时就把 lastEventId 设成 0 并原样塞进请求头。真按 after(0) 走，会把缓冲里最多
+        // replayBufferSize 条历史事件全部重放一遍——订单页一进来就把"已支付"弹 N 次。
+        // hasGap(<=0) 已经返回 false，这里必须同步短路，否则两处判断口径不一致。
+        if (lastEventId <= 0) {
+            log.debug("水位为非正数，视为首次连接，不补发 sessionId={} lastEventId={}",
+                    connection.sessionId(), lastEventId);
+            return 0;
+        }
         boolean ahead = replayBuffer.isAhead(lastEventId);
         if (ahead || replayBuffer.hasGap(lastEventId)) {
             long oldest = replayBuffer.firstId();

@@ -234,6 +234,69 @@ class HttpApiIT extends AbstractCamundaIT {
         assertThat(detail.body()).contains("\"status\":\"APPROVED\"").contains(instanceId);
     }
 
+    @Test
+    @DisplayName("流程定义按名字过滤：% 与 _ 是字面量，不能把全部定义当命中")
+    void definitionNameWildcardIsLiteral() {
+        HttpResponse<String> all = call("GET", "/api/definitions", "admin", "pass123", null);
+        assertThat(all.statusCode()).isEqualTo(200);
+        assertThat(all.body()).doesNotContain("\"total\":0");
+
+        HttpResponse<String> percent = call("GET", "/api/definitions?name=%25", "admin", "pass123", null);
+        assertThat(percent.statusCode()).isEqualTo(200);
+        assertThat(percent.body()).contains("\"total\":0");
+
+        HttpResponse<String> underscore = call("GET", "/api/definitions?name=_", "admin", "pass123", null);
+        assertThat(underscore.statusCode()).isEqualTo(200);
+        assertThat(underscore.body()).contains("\"total\":0");
+    }
+
+    @Test
+    @DisplayName("签收时 userId 为空：400 WF-400-001，任务保持未签收（空串会把任务签给\"没人\"并锁死）")
+    void claimBlankUserIdIsBadRequest() {
+        String taskId = newManagerTask("HTTP-CLAIM-BLANK-" + UUID.randomUUID());
+
+        HttpResponse<String> blank = claim(taskId, "");
+        assertThat(blank.statusCode()).isEqualTo(400);
+        assertThat(blank.body()).contains("WF-400-001").contains("userId");
+
+        // 任务没被"签给没人"：真人随后能签收
+        assertThat(claim(taskId, "manager").statusCode()).isEqualTo(200);
+        HttpResponse<String> tasks = call("GET", "/api/tasks?assignee=manager&page=1&size=50", "admin", "pass123", null);
+        assertThat(tasks.body()).contains(taskId);
+    }
+
+    @Test
+    @DisplayName("签收时 userId 超过 255 列宽：400，不是 MySQL 的 500")
+    void claimOverlongUserIdIsBadRequest() {
+        String taskId = newManagerTask("HTTP-CLAIM-LONG-" + UUID.randomUUID());
+
+        HttpResponse<String> res = claim(taskId, "u".repeat(300));
+
+        assertThat(res.statusCode()).isEqualTo(400);
+        assertThat(res.body()).contains("WF-400-001").contains("255");
+    }
+
+    @Test
+    @DisplayName("签收时 userId 带前后空白：落库前去掉，之后按干净名字查得到")
+    void paddedUserIdIsNormalized() {
+        String taskId = newManagerTask("HTTP-CLAIM-PAD-" + UUID.randomUUID());
+
+        assertThat(claim(taskId, encode("  manager  ")).statusCode()).isEqualTo(200);
+
+        HttpResponse<String> tasks = call("GET", "/api/tasks?assignee=manager&page=1&size=50", "admin", "pass123", null);
+        assertThat(tasks.body()).contains(taskId);
+    }
+
+    @Test
+    @DisplayName("启动流程缺 BPMN 依赖的变量：400 并点出变量名，不是 500「系统繁忙」")
+    void startWithoutRequiredVariableIsBadRequest() {
+        HttpResponse<String> res = call("POST", "/api/instances", "admin", "pass123",
+                "{\"processDefinitionKey\":\"leaveApproval\",\"businessKey\":\"HTTP-NOVAR-" + UUID.randomUUID() + "\"}");
+
+        assertThat(res.statusCode()).isEqualTo(400);
+        assertThat(res.body()).contains("WF-400-001").contains("applicant");
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private HttpResponse<String> call(String method, String path, String user, String password, String json) {
@@ -258,6 +321,23 @@ class HttpApiIT extends AbstractCamundaIT {
         } catch (Exception e) {
             throw new IllegalStateException(method + " " + path + " 请求失败", e);
         }
+    }
+
+    /**
+     * 起一张请假单并走掉申请人的「确认申请」，返回当前待办的经理审批任务 id。
+     * 用 processInstanceId 精确定位任务，避免同一库里其它用例的待办互相干扰。
+     */
+    private String newManagerTask(String businessKey) {
+        HttpResponse<String> start = call("POST", "/api/instances", "admin", "pass123",
+                "{\"processDefinitionKey\":\"leaveApproval\",\"businessKey\":\"" + businessKey
+                        + "\",\"variables\":{\"applicant\":\"zhangsan\",\"leaveDays\":1}}");
+        assertThat(start.statusCode()).as("发起流程 %s", start.body()).isIn(200, 201);
+        String instanceId = field(start.body(), "id");
+        assertThat(instanceId).isNotBlank();
+
+        String submitTask = firstTaskId("/api/tasks?processInstanceId=" + instanceId);
+        assertThat(completeTask(submitTask, "{\"comment\":\"提交\"}").statusCode()).isEqualTo(200);
+        return firstTaskId("/api/tasks?processInstanceId=" + instanceId);
     }
 
     private String firstTaskId(String query) {

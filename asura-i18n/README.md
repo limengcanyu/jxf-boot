@@ -18,7 +18,7 @@
 
 ```bash
 mvn -pl asura-i18n -am -DskipTests=true clean package
-java -jar asura-i18n/target/asura-i18n-1.6.0-SNAPSHOT.jar
+java -jar asura-i18n/target/asura-i18n-1.6.1-SNAPSHOT.jar
 # 端口 8164，默认 profile 无（`cache-duration: 3600s`）；开发时加 --spring.profiles.active=dev 让资源改动即时生效
 ```
 
@@ -56,7 +56,7 @@ curl -s "http://localhost:8164/actuator/metrics/i18n.enum.resolve"
 ```
 org.asura.i18n
 ├── enums/        I18nEnum（接口默认方法）、BusinessStatusEnum、BusinessTypeEnum、CommonErrorEnum
-├── config/       I18nConfig（LocaleResolver bean）、LangParameterLocaleResolver、NonWebI18nConfig
+├── config/       I18nConfig（LocaleResolver bean）、LangParameterLocaleResolver、I18nResponseHeaderFilter、NonWebI18nConfig
 ├── startup/      EnumCodeValidator（启动校验编码）
 ├── service/      AsyncI18nService（@Async 取文案）
 ├── utils/        I18nEnumUtils（静态入口 + Timer）、Result（record）
@@ -80,6 +80,15 @@ org.asura.i18n
 
 **静态方法怎么拿到 `MessageSource`**：枚举常量不能注入容器，所以 `I18nEnumUtils` 用「单例把自己放进静态字段」的方式（`@PostConstruct` 里 `instance = this`）。容器没启动时 `instance` 为 null，原样返回 code，不抛异常。
 
+**每条响应都要标语言、并声明它随 `Accept-Language` 变化**：`I18nResponseHeaderFilter` 加两个头——
+`Vary: Accept-Language` 和 `Content-Language: zh-CN`。同一个 URL 会返回不同语言的 body，但浏览器磁盘缓存、
+nginx 的 `proxy_cache`、CDN 都只按 URL 做缓存键：第一个中文客户端把 `{"code":404,"msg":"路径不存在：/x"}`
+缓存下来，英文客户端之后拿到的就是中文。这个错**只在有缓存的环境里出现**，本地 `curl` 永远复现不出来。
+
+用 Filter 不用拦截器：`HandlerInterceptor#postHandle` 在 `@ExceptionHandler` 处理 404/500 时不执行，
+而这恰恰是最需要标语言的地方；`afterCompletion` 又太晚，`Content-Length` 已写好，头改不动了。
+`Vary` 用追加而不是覆盖，已有 `Accept-Encoding` 时不能丢掉。
+
 **非 Web 线程的 Locale**：`LocaleContextHolder` 底层是不可继承的 `ThreadLocal`。正确做法两种，本模块用第一种：
 
 - 显式把 Locale 当参数传，在任务内部 `I18nEnumUtils.withLocale` 包一层（`AsyncI18nService`）
@@ -101,11 +110,11 @@ org.asura.i18n
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-i18n -am test                      # 81 条单测
-mvn -B -pl asura-i18n -am verify -Pintegration      # + 13 条集成
+mvn -B -pl asura-i18n -am test                      # 85 条单测
+mvn -B -pl asura-i18n -am verify -Pintegration      # + 14 条集成
 ```
 
-行覆盖 **232/232 = 100%**，分支 **64/64 = 100%**，方法 **85/85**，类 **16/16**（`verify -Pcoverage` 跑 JaCoCo）。
+行覆盖 **248/248 = 100%**，分支 **70/70 = 100%**，方法 **88/88**，类 **17/17**（`verify -Pcoverage` 跑 JaCoCo）。
 
 单测（不起容器、不起 Tomcat）：
 
@@ -123,13 +132,14 @@ mvn -B -pl asura-i18n -am verify -Pintegration      # + 13 条集成
 | `BusinessExceptionTest` | 3 | 只给枚举时 code 取枚举的 `httpStatus()`（`PARAM_ERROR` 是 400 不是 500）、显式 code 优先、`errorEnum` 保留 |
 | `ResultTest` | 2 | `success` 固定 200/"success"，`error` 的 data 为 null |
 | `I18nConfigTest` | 1 | 只定义 `localeResolver`，不抢 Boot 的 `MessageSource` 自动配置 |
+| `I18nResponseHeaderFilterTest` | 4 | 无 `Vary` 时设成 `Accept-Language`、已有 `Vary` 时**追加而不覆盖**、已有 `accept-language`（大小写不同）不重复追加、空白 `Vary` 视为没有；`Content-Language` 跟随 `lang` 参数 / `Accept-Language` / 默认 en |
 | `AsuraI18nApplicationTest` | 3 | 上下文装配、`@SpringBootApplication` 存在、`main` 委托 `SpringApplication.run` |
 
 集成：
 
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
-| `I18nEndpointsIT` | 11 | 默认英文、`?lang=zh-CN` 中文、`Accept-Language` 中文、**按 q 权重选语言**、占位符填充无残留、批量列表、异常提示跟随语言且是 **HTTP 500**、缺参是 **HTTP 400**、`?lang=-` 畸形不 500、显式语言、`@Async` 线程 |
+| `I18nEndpointsIT` | 14 | 默认英文、`?lang=zh-CN` 中文、`Accept-Language` 中文、**按 q 权重选语言**、占位符填充无残留、批量列表、异常提示跟随语言且是 **HTTP 500**、缺参是 **HTTP 400**、`?lang=-` 畸形不 500、显式语言、`@Async` 线程、**200 与 404 的响应都带 `Vary: Accept-Language` 和 `Content-Language`** |
 
 `AsuraI18nApplicationTest.mainDelegatesToSpringApplication` 用 `mockStatic(SpringApplication)` 并
 `same(args)` 断言同一个数组被透传——`main` 里手写 `SpringApplication.run(X.class)` 不传 args
@@ -163,3 +173,9 @@ mvn -B -pl asura-i18n -am verify -Pintegration      # + 13 条集成
    改成 `ResponseEntity.status(code).body(...)` 后，体里的 `code` 与响应行状态码一致。
 9. **`Locale.getDefault()` 在本机是 `zh_CN_#Hans`**（JDK 21+ CLDR 的 script 扩展），资源仍能正常回退到 `messages_zh_CN`。而 `Locale.of("zh","CN").toString()` 是 `zh_CN`，测试断言看的是后者。
 7. **8080 可能被别的项目占着**。原模块没有 `server.port`，实测被另一个项目的 surefire 进程占用，启动直接 `Port 8080 was already in use`。现在固定 8164。
+10. **响应随 `Accept-Language` 变语言，但没告诉任何缓存这件事**。同一个 URL，`curl -H 'Accept-Language: en'`
+    与 `-H 'Accept-Language: zh-CN'` 拿到的是 `"状态：Success"` 和 `"状态：成功"`，而响应头里只有
+    `Content-Type`——没有 `Vary`，也没有 `Content-Language`。浏览器磁盘缓存、`proxy_cache`、CDN 全都按 URL
+    做缓存键，于是第一个中文客户端的响应会被原样发给英文客户端。这个错只在「中间有缓存」时出现，
+    本地直连永远复现不出来，所以最容易被漏掉。现在 `I18nResponseHeaderFilter` 给每个响应（含 404）加
+    `Vary: Accept-Language` 与 `Content-Language`。

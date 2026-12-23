@@ -67,6 +67,17 @@ class CounterServiceTest {
     }
 
     @Test
+    @DisplayName("清零一个从未存在的计数器不会把它创建出来——DELETE 必须幂等")
+    void resetDoesNotCreateMissingCounter() {
+        // 改回 set(name, 0L) 的话，这里 containsKey 会变成 true，
+        // 快照里从此多一条 ghost:0，两个节点都能看到
+        assertThat(counterService.reset("ghost")).isZero();
+        assertThat(instance.getMap(CounterService.MAP_NAME).containsKey("ghost")).isFalse();
+        assertThat(counterService.snapshot()).doesNotContainKey("ghost");
+        assertThat(counterService.get("ghost")).isZero();
+    }
+
+    @Test
     @DisplayName("快照包含所有计数器")
     void snapshotContainsAllCounters() {
         counterService.increment("a");
@@ -83,5 +94,7 @@ class CounterServiceTest {
         assertThat(counterService.memberCount()).isEqualTo(1);
         assertThat(counterService.localMemberId()).hasSize(8);
         assertThat(counterService.clusterName()).startsWith("test-");
+        assertThat(counterService.memberAddresses()).hasSize(1);
+        assertThat(counterService.memberAddresses().get(0)).contains(":");
     }
 }

@@ -99,6 +99,23 @@ class SessionServiceTest {
     }
 
     @Test
+    @DisplayName("login 把 userId 归一：Hash、TTL、榜单成员三处都是 trim 后的同一个字符串")
+    void loginTrimsUserIdEverywhere() {
+        when(hashOps.putAll(anyString(), any())).thenReturn(Mono.just(true));
+        when(template.expire(anyString(), any())).thenReturn(Mono.just(true));
+        when(zSetOps.incrementScore(anyString(), anyString(), anyDouble())).thenReturn(Mono.just(1.0));
+
+        UserSession session = service.login(" u1 ", "张三", "10.0.0.1").block();
+
+        assertThat(session).isNotNull();
+        assertThat(session.userId()).isEqualTo("u1");
+        verify(hashOps).putAll(eq("asura:session:u1"), any());
+        verify(template).expire("asura:session:u1", Duration.ofMinutes(30));
+        // 榜单成员也必须是 u1：写成 " u1 " 就是同一个人两个名次
+        verify(zSetOps).incrementScore("asura:ranking", "u1", 1.0);
+    }
+
+    @Test
     @DisplayName("find 把 Flux<Entry> 收成 Map 后还原会话")
     void findCollectsEntriesIntoSession() {
         when(hashOps.entries("asura:session:u1")).thenReturn(Flux.just(
@@ -112,6 +129,37 @@ class SessionServiceTest {
                     assertThat(session.loginAtEpochMilli()).isEqualTo(1796816469114L);
                 })
                 .verifyComplete();
+    }
+
+    @Test
+    @DisplayName("find 用归一后的 userId 读 key，返回的对象里也不带空白")
+    void findTrimsUserId() {
+        when(hashOps.entries("asura:session:u1")).thenReturn(Flux.just(
+                Map.entry((Object) "username", (Object) "张三"),
+                Map.entry((Object) "ip", (Object) "10.0.0.1"),
+                Map.entry((Object) "loginAt", (Object) 1000L)));
+
+        UserSession session = service.find(" u1 ").block();
+
+        assertThat(session).isNotNull();
+        assertThat(session.userId()).isEqualTo("u1");
+        verify(hashOps).entries("asura:session:u1");
+    }
+
+    @Test
+    @DisplayName("loginAt 是字符串 → 按会话不存在处理；原来是 ClassCastException 落 500，脏读计数还不动")
+    void findTreatsNonNumericLoginAtAsMissing() {
+        when(hashOps.entries("asura:session:u1")).thenReturn(Flux.just(
+                Map.entry((Object) "username", (Object) "张三"),
+                Map.entry((Object) "ip", (Object) "10.0.0.1"),
+                Map.entry((Object) "loginAt", (Object) "123")));
+
+        StepVerifier.create(service.find("u1"))
+                .expectError(SessionNotFoundException.class)
+                .verify();
+
+        // 500 会说"服务内部错误"，调用方只会重试；404 + 计数才说明是这条数据坏了
+        assertThat(corruptReads()).isEqualTo(1L);
     }
 
     @Test

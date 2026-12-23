@@ -63,6 +63,17 @@ class TraceIdsStateTest {
     }
 
     @Test
+    @DisplayName("agent 直接返回占位符 N/A：也是 AGENT_MISSING，不能当成真实 traceId")
+    void noTracePlaceholderMeansAgentMissing() {
+        try (MockedStatic<TraceContext> context = mockStatic(TraceContext.class)) {
+            context.when(TraceContext::traceId).thenReturn("N/A");
+
+            assertThat(TraceIds.status()).isEqualTo(TraceIds.Status.AGENT_MISSING);
+            assertThat(TraceIds.current()).isEqualTo(TraceIds.NO_TRACE);
+        }
+    }
+
+    @Test
     @DisplayName("spanId 读取抛异常时降级为 -1，不把异常抛给业务")
     void spanIdFailureDegradesToMinusOne() {
         try (MockedStatic<TraceContext> context = mockStatic(TraceContext.class)) {

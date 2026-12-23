@@ -153,7 +153,15 @@ public class VectorStoreServiceImpl implements VectorStoreService {
         }
         // 非空 namespace 经过 replaceAll 之后至少剩一个 "_"，不可能变成空串，
         // 所以这里不再判断 cleaned.isEmpty()——那条分支永远走不到。
-        return namespace.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "_");
+        String trimmed = namespace.trim().toLowerCase(Locale.ROOT);
+        String cleaned = trimmed.replaceAll("[^a-z0-9_-]", "_");
+        // 只做字符替换会把不同的中文名压成同一个 key："产品" 与 "订单" 都变成 "__"，
+        // 两个业务的数据混在一个库里，在"产品"库能搜到"订单"库的文档。
+        // 发生过替换时补一段原串的哈希，既保住可读前缀，又能区分。
+        if (cleaned.equals(trimmed)) {
+            return cleaned;
+        }
+        return cleaned + "-" + Integer.toHexString(trimmed.hashCode());
     }
 
     private String docKey(String namespace, String id) {

@@ -94,6 +94,22 @@ class NettyClientConnectionTest {
     }
 
     @Test
+    @DisplayName("长连接：连接还在但已经断了，下一次发送跳过它直接重连")
+    void persistentSkipsDeadChannel() throws Exception {
+        // 建连时不判 active，所以这里第一次被问到就是"第二次发送"，直接给 false
+        Channel dead = replying("OK");
+        when(dead.isActive()).thenReturn(false);
+        Channel healthy = replying("OK");
+        when(bootstrap.connect(HOST, PORT)).thenReturn(connected(dead), connected(healthy));
+
+        assertThat(connection.sendPersistent("{}")).isEqualTo("OK");
+        assertThat(connection.sendPersistent("{}")).isEqualTo("OK");
+
+        // 复用前先判 active：死连接不能再往里写，否则只能等到超时
+        verify(bootstrap, times(2)).connect(anyString(), anyInt());
+    }
+
+    @Test
     @DisplayName("连不上时也重试一次，重试成功才算发送成功")
     void persistentRetriesAfterConnectFailure() throws Exception {
         Channel healthy = replying("OK");

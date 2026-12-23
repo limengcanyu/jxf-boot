@@ -19,7 +19,7 @@ Disruptor 的官方示例几乎都是"单线程生产 + 一个死循环"的最�
 
 ```bash
 mvn -pl asura-disruptor -am -DskipTests=true clean package
-java -jar asura-disruptor/target/asura-disruptor-1.6.0-SNAPSHOT.jar
+java -jar asura-disruptor/target/asura-disruptor-1.6.1-SNAPSHOT.jar
 ```
 
 端口 **8179**（原来是 8080，被本机常驻的 surefire 进程占着）。
@@ -48,6 +48,12 @@ curl -s -w " [%{http_code}]\n" -X POST localhost:8179/api/disruptor/messages \
   -H 'Content-Type: application/json' -d '{"type":"","payload":"x"}'
 # {"error":"bad-request","message":"type 不能为空"} [400]
 
+# 超长 payload 也是 400：环里 1024 个槽会一直持有 payload，不设上限就是堆不设上限
+python3 -c "import json;print(json.dumps({'type':'order','payload':'x'*1048576}))" > /tmp/big.json
+curl -s -w " [%{http_code}]\n" -X POST localhost:8179/api/disruptor/messages \
+  -H 'Content-Type: application/json' --data-binary @/tmp/big.json
+# {"error":"bad-request","message":"payload 过长，最多 65536 个字符，当前=1048576"} [400]
+
 # type=fail 演示消费失败：日志记一笔，failed 加一，后续消息继续
 curl -s -o /dev/null -X POST localhost:8179/api/disruptor/messages \
   -H 'Content-Type: application/json' -d '{"type":"fail","payload":"boom"}'
@@ -59,14 +65,18 @@ curl -s localhost:8179/api/disruptor/stats
 
 **`remainingCapacity` 是瞬时值**，下一次消费就会变。判满只有发布时 `tryPublishEvent` 的返回值说了算，不能拿这个数去"预判能不能发"。
 
+**429 一定带 `Retry-After: 1`**。没有这个头，调用方只能自己猜退避间隔：猜短了继续打满，猜长了消息延迟白白变大。环满通常几十毫秒就缓解，给 1 秒是偏保守的选择。
+
 ### 错误响应
 
 所有错误都是同一套 `{"error","message"}`——包括框架层抛的 404/405/406/415：
 
 | 场景 | 状态码 | `error` | `message` 示例 |
 | :--- | :--- | :--- | :--- |
-| 环满（`tryPublishEvent` 返回 false） | 429 | `buffer-full` | `Disruptor 缓冲区已满，拒绝消息 type=order` |
+| 环满（`tryPublishEvent` 返回 false） | 429 + `Retry-After: 1` | `buffer-full` | `Disruptor 缓冲区已满，拒绝消息 type=order` |
 | `type` 为空/空白 | 400 | `bad-request` | `type 不能为空` |
+| `type` 超过 64 字符 | 400 | `bad-request` | `type 过长，最多 64 个字符，当前=5000` |
+| `payload` 超过 64KB | 400 | `bad-request` | `payload 过长，最多 65536 个字符，当前=5242880` |
 | 请求体缺失、JSON 语法错 | 400 | `bad-request` | `请求体缺失或不是合法的 JSON` |
 | 路径不存在 | 404 | `not-found` | `资源不存在：/api/nope` |
 | 动词不对 | 405 | `method-not-allowed` | `请求方法不支持：DELETE，该路径支持：[GET]` |
@@ -112,6 +122,11 @@ org.asura.disruptor
 
 **环大小必须是 2 的幂。** Disruptor 用 `sequence & (size - 1)` 取下标，非 2 的幂不报错，只是事件落到错的槽位——表现为"偶发丢消息"，排查成本极高。`DisruptorConfig` 在装配前就校验，配错启动即失败。
 
+**入环前先卡长度，而且要在取 id 之前。** `MessagePublisher.MAX_PAYLOAD_LENGTH = 64KB`、
+`MAX_TYPE_LENGTH = 64`。长度校验放在 `incrementAndGet()` 之前，被拒绝的请求不消耗 id——
+否则 id 会跳号，排查日志时看着像"有一条消息丢了"。校验也放在 service 而不是只放 controller：
+绕过 HTTP 直接调 `publish` 的路径（本地转发、定时任务）同样要挡住。
+
 **消费端必须轻。** 消费是单线程串行，里面一次 1 秒的阻塞就等于整条链路 1 TPS。要调下游就在 `MessageProcessor` 里转异步或批量提交，不要在 `onEvent` 里等。
 
 **异常处理用 `LoggingExceptionHandler` 而不是默认的 `FatalExceptionHandler`。** 后者会让该消费者线程直接退出，之后消息全堆积且接口看不出来。记录后继续适合"跳过坏消息"；如果业务要求严格顺序且不能跳过，那就该停下来告警——这是策略选择，不是默认值。
@@ -136,11 +151,11 @@ org.asura.disruptor
 ## 7. 测试
 
 ```bash
-mvn -pl asura-disruptor -am test                       # 37 条单元
-mvn -pl asura-disruptor -am verify -Pintegration       # + 9 条集成
+mvn -pl asura-disruptor -am test                       # 41 条单元
+mvn -pl asura-disruptor -am verify -Pintegration       # + 10 条集成
 ```
 
-行覆盖 **135/135 = 100%**、分支 **33/33 = 100%**、方法 **48/48**、类 **17/17**（`verify -Pcoverage`）。
+行覆盖 **146/146 = 100%**、分支 **43/43 = 100%**、方法 **49/49**、类 **17/17**（`verify -Pcoverage`）。
 
 单元（自己起 Disruptor 线程，不依赖外部环境，所以不是 `*IT`）：
 
@@ -148,18 +163,18 @@ mvn -pl asura-disruptor -am verify -Pintegration       # + 9 条集成
 | --- | --- | --- |
 | `DisruptorConfigTest` | 6 | 非 2 的幂 / 0 / 1 拒绝启动；合法值建出对应大小的环；三种等待策略映射到三个 `WaitStrategy` 实现，且每个都能真跑通；消费线程名带 `asura-disruptor-` 前缀 |
 | `DisruptorControllerTest` | 7 | 202 + id、`type` 空白 400、**缺 `type` 字段也是 400**（null 走另一条分支）、stats 四字段、环满映射 429、**缺请求体与坏 JSON 都是统一信封** |
-| `DisruptorPipelineTest` | 3 | 50 条有序消费、环满拒绝而不是卡住请求线程、消费异常后链路继续 |
+| `DisruptorPipelineTest` | 6 | 50 条有序消费、环满拒绝而不是卡住请求线程、消费异常后链路继续、**超长 payload/type 在环外被拒且不占槽不消耗 id**、64KB 与 64 字符的边界值放行 |
 | `AsuraDisruptorApplicationTest` | 4 | `Disruptor` 与 `RingBuffer` 同一个环、`buffer-size` 绑定、**bean 声明了 `destroyMethod=shutdown`**、`main` 委托 `SpringApplication.run` |
 | `MessageProcessingTest` | 3 | 事件复用与 reset、正常消费计数、失败计数 |
 | `LoggingExceptionHandlerTest` | 3 | 消费/启动/停止三处异常都只记录不重抛，日志里带 sequence/id/type |
 | `MessageEventHandlerTest` | 4 | logger 调到 TRACE 时打逐条日志、调到 INFO 时一条不打、**消费后释放 `payload` 引用**（失败路径也释放，但保留 id/type 给异常日志） |
-| `GlobalExceptionHandlerTest` | 7 | 六条框架/业务出口的形状与文案；重点是"拿不到信息"的边界（`getResourcePath()` 为 null/空白、支持方法列表为 null/空集、406 的两条构造） |
+| `GlobalExceptionHandlerTest` | 8 | 六条框架/业务出口的形状与文案、429 带 `Retry-After`；重点是"拿不到信息"的边界（`getResourcePath()` 为 null/空白、支持方法列表为 null/空集、406 的两条构造） |
 
 集成（真 Tomcat，随机端口）：
 
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `DisruptorEndpointsIT` | 9 | 202 后 stats 才追上（消费是异步的）、缺/空 `type` 都 400、**8 线程并发发 200 条不丢且 id 不重复**、`type=fail` 之后链路继续、容量字段取自环、**404/405/415/406 都是同一套信封**（404 还断"没有 `timestamp`/`path`"、406 断"body 不是空的"） |
+| `DisruptorEndpointsIT` | 10 | 202 后 stats 才追上（消费是异步的）、缺/空 `type` 都 400、**超长 payload（64KB+1）与超长 type（64+1 字符）都 400**、**8 线程并发发 200 条不丢且 id 不重复**、`type=fail` 之后链路继续、容量字段取自环、**404/405/415/406 都是同一套信封**（404 还断"没有 `timestamp`/`path`"、406 断"body 不是空的"） |
 
 为什么要 `DisruptorEndpointsIT`：`ProducerType` 配成 `SINGLE` 时单线程发布一切正常，
 `DisruptorControllerTest` 那种一条一条打的走法照样绿，只有多请求线程同时写环才会暴露序号冲突——
@@ -196,5 +211,7 @@ mvn -pl asura-disruptor -am verify -Pintegration       # + 9 条集成
 | 消费后 `setPayload(null)` | 5 MB |
 
 不能一把 `reset()`：`process` 抛异常时 `LoggingExceptionHandler` 正是靠 `id`/`type` 定位坏消息，`reset()` 会把它们抹成 `0`/`null`。所以只清 `payload`，放在 `finally` 里。
+
+**"消费后放手 payload"只解决了一半：单条能多大，没人管。** 上面那条修完，槽在消费完就松手了；但在**被覆盖之前**，每个槽仍然持有它最后一条消息的 payload，而 `payload` 长度原本是无上限的。实测一条 5MB 的请求直接拿到 202：1024 个槽 × 5MB 就是 5GB，堆是被"正常请求"吃掉的，不是被攻击打垮的——这种最难受，监控上看只是"发了些消息"。现在 `MAX_PAYLOAD_LENGTH = 64KB`、`MAX_TYPE_LENGTH = 64`，64KB × 1024 ≈ 64MB 封顶。**上限要按"环大小 × 单条大小"算，不能只看单条**：单条 5MB 听起来不算离谱，乘上槽数就离谱了。
 
 **缺请求体和坏 JSON 是 `HttpMessageNotReadableException`，不是 `IllegalArgumentException`。** 状态码同样是 400，但 body 换成 Spring 默认的 `{"timestamp","status","error","path"}`，按 `{"error","message"}` 写的客户端拿不到 message。要单独一个 handler。

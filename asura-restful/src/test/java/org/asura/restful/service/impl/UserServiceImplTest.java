@@ -131,8 +131,13 @@ class UserServiceImplTest {
         assertThat(usernames("username", "asc")).containsExactly("amy", "zoe");
         assertThat(usernames("username", "desc")).containsExactly("zoe", "amy");
         assertThat(emails("email", "asc")).containsExactly("amy@example.com", "zoe@example.com");
-        assertThat(usernames(null, "asc")).hasSize(2);          // 未知字段回落创建时间
-        assertThat(usernames("unknown", "desc")).hasSize(2);
+        assertThat(usernames(null, "asc")).hasSize(2);          // 没传字段仍按创建时间
+        assertThat(usernames("", "asc")).hasSize(2);            // ?sortBy= 空串同上
+        // 未知字段不再静默回落：客户端以为排好了、实际拿的是创建时间序，只有翻页才发现
+        assertThatThrownBy(() -> usernames("unknown", "desc"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("不支持的排序字段: unknown")
+                .hasMessageContaining("username");
         assertThat(statuses("status", "asc")).containsExactly(1, 1);
         // sortDir 大小写不敏感
         assertThat(usernames("username", "ASC")).containsExactly("amy", "zoe");

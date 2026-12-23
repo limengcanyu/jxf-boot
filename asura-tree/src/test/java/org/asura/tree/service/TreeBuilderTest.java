@@ -128,4 +128,69 @@ class TreeBuilderTest {
 
         assertThat(roots).extracting(TreeNode::getId).containsExactly("r1", "r2");
     }
+
+    @Test
+    @DisplayName("直链深到 65 层抛异常：不成环也不能放行，否则 sort 递归会 StackOverflowError")
+    void rejectsTooDeepChain() {
+        java.util.List<TreeNode> flat = new java.util.ArrayList<>();
+        flat.add(new TreeNode("n0", "n0", "folder", null));
+        for (int i = 1; i <= 65; i++) {
+            flat.add(new TreeNode("n" + i, "n" + i, "folder", "n" + (i - 1)));
+        }
+
+        assertThatThrownBy(() -> builder.build(flat))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("最大深度 65")
+                .hasMessageContaining("上限 64");
+    }
+
+    @Test
+    @DisplayName("64 层的链仍然放行：上限是上限，不是把正常深树也挡掉")
+    void acceptsChainAtLimit() {
+        java.util.List<TreeNode> flat = new java.util.ArrayList<>();
+        flat.add(new TreeNode("n0", "n0", "folder", null));
+        for (int i = 1; i <= 64; i++) {
+            flat.add(new TreeNode("n" + i, "n" + i, "folder", "n" + (i - 1)));
+        }
+
+        List<TreeNode> roots = builder.build(flat);
+
+        assertThat(roots).hasSize(1);
+        // 顺着 children 往下走 64 次，走到最深那个
+        TreeNode cursor = roots.get(0);
+        int walked = 0;
+        while (!cursor.getChildren().isEmpty()) {
+            cursor = cursor.getChildren().get(0);
+            walked++;
+        }
+        assertThat(walked).isEqualTo(64);
+        assertThat(cursor.getId()).isEqualTo("n64");
+    }
+
+    @Test
+    @DisplayName("五千层直链不再把栈打爆：报的是能看懂的异常，不是 StackOverflowError")
+    void deepChainFailsFastWithoutStackOverflow() {
+        java.util.List<TreeNode> flat = new java.util.ArrayList<>();
+        flat.add(new TreeNode("n0", "n0", "folder", null));
+        for (int i = 1; i < 5000; i++) {
+            flat.add(new TreeNode("n" + i, "n" + i, "folder", "n" + (i - 1)));
+        }
+
+        assertThatThrownBy(() -> builder.build(flat)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("扁平列表乱序也能算对深度：子节点排在父节点前面时，后到的父节点直接吃缓存")
+    void handlesOutOfOrderRows() {
+        List<TreeNode> roots = builder.build(List.of(
+                new TreeNode("n1", "n1", "folder", "n0"),
+                new TreeNode("n2", "n2", "folder", "n1"),
+                new TreeNode("n0", "n0", "folder", null)));
+
+        assertThat(roots).hasSize(1);
+        assertThat(roots.get(0).getId()).isEqualTo("n0");
+        assertThat(roots.get(0).getChildren()).extracting(TreeNode::getId).containsExactly("n1");
+        assertThat(roots.get(0).getChildren().get(0).getChildren())
+                .extracting(TreeNode::getId).containsExactly("n2");
+    }
 }

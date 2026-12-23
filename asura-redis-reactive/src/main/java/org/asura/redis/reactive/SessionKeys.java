@@ -18,9 +18,16 @@ public class SessionKeys {
         this.prefix = properties.normalizedPrefix();
     }
 
-    /** 传空串等于"会话 key 的前缀"，用于剥前缀或做模式匹配。 */
+    /**
+     * 会话 key。
+     *
+     * <p>{@code userId} 在这里统一 trim：{@code "u1"} 与 {@code " u1 "} 必须是同一个会话。
+     * 不归一的话，同一个人在 Redis 里占两个 key、在排行榜上占两个名次，而且列表里会同时出现
+     * 两种写法，运维根本分不清是两个人还是一个人。传空串时得到的是会话 key 的前缀，
+     * {@code onlineUserIds()} 靠它剥前缀。</p>
+     */
     public String session(String userId) {
-        return prefix + ":session:" + userId;
+        return prefix + ":session:" + userId.trim();
     }
 
     public String sessionPattern() {
@@ -32,6 +39,6 @@ public class SessionKeys {
     }
 
     public String profile(String userId) {
-        return prefix + ":user:" + userId;
+        return prefix + ":user:" + userId.trim();
     }
 }

@@ -27,7 +27,7 @@ public abstract class AbstractScheduleIT {
     protected static final String PASSWORD = "PassW0rd321";
 
     private static final List<String> DATABASES = List.of(
-            "it_schedule_store", "it_schedule_api", "it_schedule_job", "it_schedule_trigger");
+            "it_schedule_store", "it_schedule_api", "it_schedule_job", "it_schedule_trigger", "it_schedule_tz");
 
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
             .withDatabaseName("asura_schedule")

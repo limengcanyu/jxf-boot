@@ -225,4 +225,15 @@ class RedissonDemoControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.detail").value("ttl 必须大于 0"));
     }
+
+    @Test
+    @DisplayName("远程调用的 name 超长 → 400，校验在 DTO 里、出口在这个 handler 上")
+    void oversizedRemoteNameBecomes400() throws Exception {
+        // HelloRequest 的紧凑构造器会拒掉超长 name，但它是在 controller 方法体里抛的，
+        // 能不能变成 400 取决于这个类上的 @ExceptionHandler(IllegalArgumentException)。
+        // 远程调用这一步根本不该发生——所以 redissonClient 这里不打桩，真调了会 NPE/失败。
+        mvc.perform(get("/redisson/remote/hello").param("name", "x".repeat(65)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("name")));
+    }
 }

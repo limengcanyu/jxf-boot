@@ -48,8 +48,9 @@ public class OrderFlowService {
         if (!response.isSuccess()) {
             throw translate(response, orderNo);
         }
-        log.info("下单完成 orderNo={} 应付={} 耗时={}ms steps={}",
-                orderNo, context.getPayableAmount(), costMillis, context.getExecutedNodes());
+        log.info("下单完成 orderNo={} 应付={} 耗时={}ms steps={} 旁路失败={}",
+                orderNo, context.getPayableAmount(), costMillis,
+                context.getExecutedNodes(), context.getBypassFailures());
         return new PlaceOrderResult(
                 orderNo,
                 skuId,
@@ -59,6 +60,7 @@ public class OrderFlowService {
                 context.getDiscountAmount(),
                 context.getPayableAmount(),
                 context.getExecutedNodes(),
+                context.getBypassFailures(),
                 costMillis);
     }
 

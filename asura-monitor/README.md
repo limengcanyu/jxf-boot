@@ -25,10 +25,10 @@ management.endpoints.web.exposure.include: "*"
 mvn -pl asura-monitor -am clean package -DskipTests=true
 
 # 默认 dev
-java -jar asura-monitor/target/asura-monitor-1.6.0-SNAPSHOT.jar
+java -jar asura-monitor/target/asura-monitor-1.6.1-SNAPSHOT.jar
 
 # 生产配置
-java -jar asura-monitor/target/asura-monitor-1.6.0-SNAPSHOT.jar --spring.profiles.active=prod
+java -jar asura-monitor/target/asura-monitor-1.6.1-SNAPSHOT.jar --spring.profiles.active=prod
 ```
 
 端口 8156。也可以 `PROFILE=prod java -jar ...`。
@@ -39,8 +39,8 @@ java -jar asura-monitor/target/asura-monitor-1.6.0-SNAPSHOT.jar --spring.profile
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/api/company/{id}` | 返回公司信息，`asura.monitor.query{type="company"}` +1 |
-| `GET` | `/api/user/{id}` | 返回用户信息（**没有密码字段**），`type="user"` +1 |
+| `GET` | `/api/company/{id}` | 返回公司信息，`asura.monitor.query{type="company"}` +1，`asura.monitor.query.duration{type="company"}` 记耗时 |
+| `GET` | `/api/user/{id}` | 返回用户信息（**没有密码字段**），`type="user"` +1，耗时单独一个 timer |
 
 监控端点：
 
@@ -63,7 +63,8 @@ curl http://localhost:8156/actuator/info
 
 curl -s http://localhost:8156/actuator/prometheus | grep asura_monitor
 # asura_monitor_query_total{type="company"} 1.0
-# asura_monitor_query_duration_seconds_count 1
+# asura_monitor_query_duration_seconds_bucket{type="company",le="0.001"} 1
+# asura_monitor_query_duration_seconds_count{type="company"} 1
 ```
 
 ## 4. 类与约定
@@ -92,8 +93,15 @@ curl -s http://localhost:8156/actuator/prometheus | grep asura_monitor
 **`show-details: when-authorized` 在没有配 Security 时的表现**：未认证调用者拿不到 `components`，只有 `{"status":"UP"}`。这正是想要的——磁盘路径、容量、证书链不外露。
 
 **`env` / `configprops` 的 `show-values`。** Boot 3.3 起，`/actuator/env` 默认不显示值（返回 `******`）。要本地方便看，得显式 `management.endpoint.env.show-values: always`；生产必须是 `never`。注意即使 `never`，**属性名照样全暴露**——看到 `spring.datasource.password` 这个 key 存在本身就是信息。
+反过来说，prod 里根本没暴露 `env`，所以那边不写 `show-values`：写了也不起作用，只会让人误判"生产是被它保护住的"。
 
 **`/actuator/info` 默认是空的。** 不是坏了，需要 `InfoContributor` 或 `management.info.env.enabled=true` + `info.*` 属性。
+
+**耗时指标带 `type` 标签，两个接口各一个 timer。** 整改前只有一个 `asura.monitor.query.duration`，company 和 user 混在一个 meter 里——`_count` 是 3，但说得出哪次是哪个接口吗？P99 是两者的叠加，慢的到底是谁查不出来。计数器本来就分了 `type`，耗时却没分，这是同一个模块里两套口径。
+
+**耗时 timer 发布直方图。** 没有 `publishPercentileHistogram()` 时，Prometheus 里只有 `_count` / `_sum` / `_max`，能算的只有平均值和最大值——平均值会把长尾抹平，而"偶发 800ms"恰恰是排查时最该看到的。开了之后多出 `_bucket{le=...}`，`histogram_quantile(0.95, ...)` 才有意义。
+
+**`/actuator/info` 里的 profile 要取运行时真值。** 整改前写的是 `"profiles": "dev（全暴露）/ prod（只暴露需要的）"`——一句说明文字，不管这台机器实际跑哪个 profile 都长这样。排障第一件事就是确认"现在跑的是哪套配置"，写死的字符串答不了这个问题。现在注入 `Environment`，输出 `"activeProfiles": ["prod"]`。
 
 ## 6. 配置项
 
@@ -103,23 +111,23 @@ curl -s http://localhost:8156/actuator/prometheus | grep asura_monitor
 | `spring.profiles.active` | `dev` | `prod` | 也可 `PROFILE=prod` 覆盖 |
 | `management.endpoints.web.exposure.include` | `*` | `health,info,metrics,prometheus` | 暴露范围 |
 | `management.endpoint.health.show-details` | `always` | `when-authorized` | 健康详情 |
-| `management.endpoint.env.show-values` | `always` | `never` | env 值可见性 |
-| `management.endpoint.configprops.show-values` | `always` | `never` | 同上 |
+| `management.endpoint.env.show-values` | `always` | 不配置 | prod 的 `exposure` 里没有 `env`，写了也没用，见下面说明 |
+| `management.endpoint.configprops.show-values` | `always` | 不配置 | 同上 |
 
 ## 7. 测试
 
 ```bash
-mvn -pl asura-monitor -am test                      # 15 条单测
-mvn -pl asura-monitor -am verify -Pintegration      # + 8 条集成
+mvn -pl asura-monitor -am test                      # 17 条单测
+mvn -pl asura-monitor -am verify -Pintegration      # + 10 条集成
 ```
 
 单测（不起容器、不起 Tomcat）：
 
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
-| `DemoControllerTest` | 4 | 两个接口的返回值；`asura.monitor.query` 按 `type` 分开计数；计时器每次调用都记；meter 总数 3 个 |
+| `DemoControllerTest` | 5 | 两个接口的返回值；`asura.monitor.query` 按 `type` 分开计数；耗时也按 `type` 分开；`PrometheusMeterRegistry` 抓取文本里有 `_bucket`；meter 总数 4 个 |
 | `DemoHealthIndicatorTest` | 3 | 状态 `UP`、`module` 详情；`uptime` 是「秒 + s」而不是 Unix 时间戳；跨秒调用单调不减 |
-| `MonitorInfoContributorTest` | 2 | `module` 详情是**嵌套 Map**（不是拼好的字符串），字段可逐项读；与别的 detail 共存 |
+| `MonitorInfoContributorTest` | 3 | `module` 详情是**嵌套 Map**（不是拼好的字符串），字段可逐项读；`activeProfiles` 来自 `Environment`；与别的 detail 共存 |
 | `MonitorRecordsTest` | 2 | `UserInfoDTO` 的 record 组件集合就是 `recordId`/`username`（用反射钉住，防止密码字段回来） |
 | `AsuraMonitorApplicationTest` | 4 | 三个自定义组件各一个、`MeterRegistry` 由 Actuator 提供、`@SpringBootApplication` 存在、`main` 委托 `SpringApplication.run` |
 
@@ -128,7 +136,7 @@ mvn -pl asura-monitor -am verify -Pintegration      # + 8 条集成
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
 | `ProdExposureIT` | 3 | prod 下 `env`/`configprops`/`beans`/`threaddump`/`mappings` 全 404；`health`/`info`/`metrics`/`prometheus` 仍 200；`health` 不含 `components`/`diskSpace`/`path` |
-| `DemoEndpointsIT` | 5 | dev 下内部端点可达；自定义 `demo` 健康组件；`/actuator/info` 非空；业务调用让 Counter +1；用户接口无 `password` |
+| `DemoEndpointsIT` | 7 | dev 下内部端点可达；自定义 `demo` 健康组件；`/actuator/info` 非空且 `activeProfiles` 是 `dev`；业务调用让 Counter +1；Prometheus 文本里按 `type` 分桶且有 `_bucket`；用户接口无 `password` |
 
 单测用 `SimpleMeterRegistry` 而不是 mock `MeterRegistry`：mock 只能验"increment 被调过"，
 验不了 tag 拼错——`type=company` 写成 `type=Company` 之后 Prometheus 查询会全部落空，而单测照样绿。
@@ -144,4 +152,7 @@ mvn -pl asura-monitor -am verify -Pintegration      # + 8 条集成
 5. **`logging.pattern.console` 又抄了带 `%4line` 的 Boot 2 模板。** 同一个复制粘贴问题在本仓库出现四次（configuration-processor、logstash、log、monitor）。
 6. **三个不同名字的 `spring.application.name`。** `spring-boot-monitor`（根）、`asura-actuator`（actuator profile）、`spring-boot-prometheus`（prometheus profile），Prometheus 里按应用过滤会漏。
 7. **端口 8080 / 8091 / 8081 / 8082 全部与既有模块冲突。** 现在统一 8156。
-8. **`DemoHealthIndicator` 里用 `Instant.EPOCH` 算 uptime**，减出来的是 Unix 时间戳（`1796894886s`），不是运行时长。已改成记录启动时间。
+8. **指标分了 tag，耗时没分。** 计数器有 `type=company` / `type=user`，耗时只有一个 timer——`_count` 是两者之和，P99 是叠加值。同一份数据里两套口径，比都没分更难查。
+9. **只发布 `_count`/`_sum` 等于只能看平均值。** Micrometer 的 `Timer` 默认不产直方图，Prometheus 里算不出 P95/P99；要 `publishPercentileHistogram()`。`SimpleMeterRegistry` 也不产 bucket（它只记 count/total/max），验这件事必须换成 `PrometheusMeterRegistry` 看 `scrape()` 文本。
+10. **`show-values: never` 写在没暴露的端点上，是自我安慰。** prod 的 `exposure` 里没有 `env`/`configprops`，那两个 `endpoint.env.show-values: never` 一行作用都没有，却让人误以为"生产是靠它脱敏的"。真正起作用的是"端点根本不存在"，取决于 `exposure`。
+11. **`DemoHealthIndicator` 里用 `Instant.EPOCH` 算 uptime**，减出来的是 Unix 时间戳（`1796894886s`），不是运行时长。已改成记录启动时间。

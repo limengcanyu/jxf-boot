@@ -49,6 +49,36 @@ class DeployProfilesIT {
                 .run("--server.port=0", "--spring.profiles.active=" + profile);
     }
 
+    @Test
+    @DisplayName("PROFILE 环境变量能驱动 profile —— 容器里走的是这条路，不是命令行参数")
+    void profileEnvironmentVariableIsHonoured() {
+        // deployment 用的是 -e PROFILE=prd，而上面两条测试传的是 --spring.profiles.active。
+        // 两者不等价：前者要靠 application.properties 里的 ${PROFILE:dev} 占位符解析出来。
+        // 占位符写错（键名拼错、少了默认值）时，命令行那条路仍然全绿，容器里却永远停在 dev。
+        System.setProperty("PROFILE", "prd");
+        try (ConfigurableApplicationContext context = new SpringApplicationBuilder(AsuraDeployApplication.class)
+                .run("--server.port=0")) {
+            assertThat(readEnv(context)).isEqualTo("prd");
+        } finally {
+            System.clearProperty("PROFILE");
+        }
+    }
+
+    @Test
+    @DisplayName("PROFILE 传了不存在的名字时应用照起，env 回落成 unknown")
+    void unknownProfileFallsBackToUnknown() {
+        // 这是刻意的降级：profile 名字打错不该让 Pod 起不来。但也意味着
+        // "返回 unknown" 本身就是"profile 名字不对"的信号——不要把它当成正常值。
+        System.setProperty("PROFILE", "no-such-profile");
+        try (ConfigurableApplicationContext context = new SpringApplicationBuilder(AsuraDeployApplication.class)
+                .run("--server.port=0")) {
+            assertThat(context.isActive()).isTrue();
+            assertThat(readEnv(context)).isEqualTo("unknown");
+        } finally {
+            System.clearProperty("PROFILE");
+        }
+    }
+
     private String url(ConfigurableApplicationContext context) {
         String port = context.getEnvironment().getProperty("local.server.port", "0");
         return "http://localhost:" + port + "/hello";

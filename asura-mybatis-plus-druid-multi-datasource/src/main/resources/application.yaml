@@ -14,6 +14,10 @@ spring:
 # 库不存在时由 JDBC 参数自动创建（root 账号才有这个权限）
 asura:
   datasource:
+    # 不是数据源，给 DataSourceInitializer 读。默认 false：脚本是幂等的（CREATE TABLE IF NOT EXISTS
+    # + INSERT IGNORE），已有数据原样保留。设 true 会按 Database.tables() 先 DROP 再建，
+    # 只在集成测试和本地演示里用——改前脚本写死 DROP，每次重启都把三个库清空。
+    reset-on-startup: ${DB_RESET_ON_STARTUP:false}
     user:
       url: ${DB_USER_URL:jdbc:mysql://127.0.0.1:3306/asura_user?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
       driver-class-name: com.mysql.cj.jdbc.Driver

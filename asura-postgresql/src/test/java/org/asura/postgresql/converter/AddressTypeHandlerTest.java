@@ -100,6 +100,24 @@ class AddressTypeHandlerTest {
     }
 
     @Test
+    @DisplayName("非对象 jsonb（字符串/数组/数字）与坏 JSON → 按 null 处理，不抛异常")
+    void nonObjectJsonDegradesToNull() throws SQLException {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getString("str")).thenReturn("\"abc\"");
+        when(rs.getString("arr")).thenReturn("[1,2]");
+        when(rs.getString("num")).thenReturn("123");
+        when(rs.getString("broken")).thenReturn("{oops");
+        when(rs.getString("huge")).thenReturn("\"" + "x".repeat(500) + "\"");
+
+        assertThat(handler.getNullableResult(rs, "str")).isNull();
+        assertThat(handler.getNullableResult(rs, "arr")).isNull();
+        assertThat(handler.getNullableResult(rs, "num")).isNull();
+        assertThat(handler.getNullableResult(rs, "broken")).isNull();
+        // 超长脏值只截断日志，不影响返回
+        assertThat(handler.getNullableResult(rs, "huge")).isNull();
+    }
+
+    @Test
     @DisplayName("setNonNullParameter 不调用 setString（避免被 PG 当 text）")
     void doesNotUseSetString() throws SQLException {
         PreparedStatement ps = mock(PreparedStatement.class);

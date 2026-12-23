@@ -162,12 +162,17 @@ public class OrderServiceImpl implements OrderService {
      * 注意基准比较器必须是**正序**，再由 sortDir 翻转——写成"默认分支已倒序、再翻转"的话，
      * {@code ?sortBy=xxx&sortDir=asc} 会得到与改动前相反的结果。
      */
+    /**
+     * 排序白名单。未知字段直接 400，不再静默回落成 createdAt（原因见 {@code UserServiceImpl#comparator}）。
+     */
     private Comparator<Order> comparator(String sortBy, String sortDir) {
         Comparator<Order> by = switch (sortBy == null ? "" : sortBy) {
+            case "" -> Comparator.comparing(Order::getCreatedAt);
             case "orderNo" -> Comparator.comparing(Order::getOrderNo);
             case "status" -> Comparator.comparing(Order::getStatus);
             case "totalAmount" -> Comparator.comparing(Order::getTotalAmount);
-            default -> Comparator.comparing(Order::getCreatedAt);
+            default -> throw BusinessException.badRequest(
+                    "不支持的排序字段: " + sortBy + "，可选 createdAt、orderNo、status、totalAmount");
         };
         return "asc".equalsIgnoreCase(sortDir) ? by : by.reversed();
     }

@@ -18,7 +18,7 @@ Spring Boot 默认往控制台打人类可读的文本，ELK 那边要的是结�
 
 ```bash
 mvn -pl asura-logstash -am clean package -DskipTests=true
-java -jar asura-logstash/target/asura-logstash-1.6.0-SNAPSHOT.jar
+java -jar asura-logstash/target/asura-logstash-1.6.1-SNAPSHOT.jar
 ```
 
 端口 8154，试一下：
@@ -32,7 +32,7 @@ curl "http://localhost:8154/printLog?level=warn&count=3" # 三条 WARN
 
 ```bash
 PROFILE=prd LOGSTASH_HOST=10.0.0.7 LOGSTASH_PORT=5000 \
-  java -jar asura-logstash/target/asura-logstash-1.6.0-SNAPSHOT.jar
+  java -jar asura-logstash/target/asura-logstash-1.6.1-SNAPSHOT.jar
 ```
 
 不想装 Logstash 也能验证，随便起个 TCP 端口就行：
@@ -45,17 +45,28 @@ python3 -c "import socket;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socke
 
 | 方法 | 路径 | 参数 | 说明 |
 | --- | --- | --- | --- |
-| `GET` | `/printLog` | `level`（默认 `info`）、`count`（默认 `1`，1~1000） | 打 `count` 条指定级别的日志，返回本次 traceId |
+| `GET` | `/printLog` | `level`（默认 `info`）、`count`（默认 `1`，1~1000） | 打 `count` 条指定级别的日志，返回本次 traceId 与实际写出的条数 |
 | `GET` | `/actuator/health` | - | 健康检查 |
 
 ```bash
 curl "http://localhost:8154/printLog?level=warn&count=2"
-# {"level":"WARN","count":2,"traceId":"ef33b9a6a4024919"}
+# {"level":"WARN","count":2,"written":2,"traceId":"ef33b9a6a4024919"}
 ```
 
 返回的 `traceId` 就是写进 MDC 的那个值。拿到 Logstash 里搜它，能捞出同一次请求的所有日志。
 
-非法级别、`count` 越界都返回 **400**，不会静默什么都不打。
+`written` 是**实际写出去的条数**，不等于 `count` 时说明这个级别被运行时 level 过滤了：
+
+```bash
+curl "http://localhost:8154/printLog?level=trace&count=3"
+# {"level":"TRACE","count":3,"written":0,"traceId":"e41dc18467ae4664"}
+```
+
+非法级别、`count` 越界都返回 **400**，并且 `detail` 里写清原因与可用值：
+
+```json
+{"detail":"不支持的日志级别：verbose，可用 trace/debug/info/warn/error","status":400,"title":"请求不合法"}
+```
 
 ## 4. 类与约定
 
@@ -66,6 +77,8 @@ curl "http://localhost:8154/printLog?level=warn&count=2"
 | `logstash.xml` | 只定义 `LOGSTASH` appender，不定义 root |
 | `logback-spring-dev.xml` | 只挂 CONSOLE |
 | `logback-spring-prd.xml` | 挂 CONSOLE + LOGSTASH |
+| `health/LogstashHealthIndicator` | `/actuator/health` 里的 `logstash` 组件：没启用 / 连不上 / 已连接 |
+| `web/exception/ApiExceptionHandler` | RFC 9457 出口：4xx 中文 + 业务 reason 进 `detail` |
 
 约定：
 
@@ -84,6 +97,12 @@ curl "http://localhost:8154/printLog?level=warn&count=2"
 
 **`count` 有上限。** 不然 `/printLog?count=100000000` 就是一个免费的日志炸弹。
 
+**接口如实报告 `written`，不是把 `count` 原样回给你。** 上一版修掉了"默认打 DEBUG 但 root 是 INFO"这个坑，只修了默认值——显式传 `level=trace` 时接口照样返回 `count=5`，而 prd 的 `org.asura.logstash: info` 让这 5 条一条都出不去。现在每条写入前先问 `logger.isTraceEnabled()` 之类的开关，累计真正写出的条数。`written < count` 不是错误（级别过滤是运行时行为），但调用方必须看得见。
+
+**400 的中文原因要进响应体。** `ResponseStatusException` 的 reason 只存在 message 里，默认 `server.error.include-message=never` 让它一个字都到不了客户端——调用方拿到 `{"error":"Bad Request"}`，既不知道错在哪，也不知道能用哪些值。现在统一走 RFC 9457：业务抛的 `ResponseStatusException` 保留 `detail`，框架抛的 404/405/406/415 换成中文并按需带上"可用方法 / 可用类型"。
+
+**健康检查要看通道，不是只看进程。** 整改前 `/actuator/health` 恒为 `UP`：Logstash 端口根本不通、日志全丢，健康检查照样是绿的。排查线上问题时最怕"日志里什么都没有，但一切显示正常"。`LogstashHealthIndicator` 从 `LoggerContext` 按名字取 `LOGSTASH` appender，用 `getConnectedDestination()` 判断是否真连上：没挂 appender（dev）→ `UP` + `enabled:false`；挂了没连上 → `DOWN` + 目标地址与重连间隔；连上 → `UP` + 当前地址。
+
 ## 6. 配置项
 
 | 配置 | 默认值 | 说明 |
@@ -92,24 +111,27 @@ curl "http://localhost:8154/printLog?level=warn&count=2"
 | `PROFILE` / `spring.profiles.active` | `dev` | `dev` 只打控制台，`prd` 额外发 Logstash |
 | `LOGSTASH_HOST` | `localhost` | Logstash 地址 |
 | `LOGSTASH_PORT` | `5000` | Logstash TCP 端口 |
-| `logging.level.org.asura.logstash` | dev `debug` / prd `info` | 本模块日志级别 |
+| `logging.level.org.asura.logstash` | dev `debug` / prd `info` | 本模块日志级别；`trace` 会被它过滤，`written` 会如实变小 |
+| `management.endpoint.health.show-details` | `always` | 示例模块：把 `logstash` 组件的 detail 露出来 |
 
 ## 7. 测试
 
 ```bash
-# 15 条单元（含真起 Tomcat 的接口测试）
+# 34 条单元（含真起 Tomcat 的接口测试）
 mvn -pl asura-logstash -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 
 # 5 条集成
 mvn -pl asura-logstash -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 ```
 
-行覆盖 **30/30 = 100%**，分支 6/6。
+行覆盖 **116/116 = 100%**，分支 51/52，方法 24/24，类 6/6。
 
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
 | `LogstashEncoderTest` | 3 | 编码结果是一行 JSON、字段名是 Logstash 认识的（`@timestamp`/`level`/`level_value`/`logger_name`）、MDC 是顶层字段、异常进 `stack_trace` 而不是拼进 message |
-| `LogstashControllerTest` | 10 | 接口契约：默认 INFO 且返回 16 位 traceId、五个级别都能打、大小写不敏感、`Level.parse` 会 trim 且非法值报 400 并列出可用级别、count 越界 400、每条请求 traceId 不同 |
+| `LogstashControllerTest` | 14 | 接口契约：默认 INFO 且返回 16 位 traceId、五个级别都能打、大小写不敏感、`Level.parse` 会 trim 且非法值报 400 并列出可用级别、count 越界 400 且说明区间、每条请求 traceId 不同、`written` 在过滤时是 0、404/405 中文信封 |
+| `LogstashHealthIndicatorTest` | 7 | 没挂 appender（UP + `enabled:false`）、端口不通（DOWN + 目标地址）、真连上（UP + 地址）、appender 未 start（DOWN）、类型不对（DOWN）、没有 LoggerContext（UNKNOWN）、无参构造走全局 context |
+| `ApiExceptionHandlerTest` | 8 | 业务 reason 进 `detail`、415 列出可用类型、406 显式 `problem+json`、405 有/无可用方法两种文案、未知 4xx 与 5xx 的兜底、已存在的 `ProblemDetail` 复用、`IllegalStateException` 兜成 500 |
 | `AsuraLogstashApplicationTest` | 2 | 注解与实例化、`main` 委托 `SpringApplication.run` |
 | `LogstashAppenderIT` | 2 | 开一个真 `ServerSocket` 当 Logstash，加载 `logstash.xml`，断言 JSON 真的发出来了（含 `traceId`）；地址配置不合法时 appender 不会"看起来挂上了" |
 | `LogstashProfileIT` | 3 | dev 只挂 CONSOLE 不挂 LOGSTASH；prd 两个都挂；prd 下日志真的发到 `LOGSTASH_PORT` 指向的端口 |
@@ -126,4 +148,7 @@ mvn -pl asura-logstash -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false 
 4. **`logging.level.com.spring.boot: debug` 包名不存在。** 想开本模块的 DEBUG 却写成别人的包，于是 `/printLog` 的 `log.debug` 永远不输出。正确是 `org.asura.logstash`。
 5. **`@RequestMapping("/printLog")` 不限方法。** POST/PUT/DELETE 全都能进来打日志。用 `@GetMapping` 明确。
 6. **`application.yml` 没有 `server.port`。** 落回 8080，和 `asura-admin` 撞。
-7. **新建 `LoggerContext` 没有 MDCAdapter。** 单元测试里自己 new 一个 `LoggerContext` 去编码日志时，`LogstashEncoder` 读 MDC 会 NPE（`mdcAdapter is null`）。要么 `ctx.setMDCAdapter(new LogbackMDCAdapter())`，要么直接 `event.setMDCPropertyMap(...)`。
+7. **`ResponseStatusException` 的 reason 不会自动进响应体。** 它只在 `getMessage()` 里，而 Spring Boot 默认 `server.error.include-message=never`。不写 advice 的话，业务精心写的"可用级别列表"永远到不了客户端，返回的只有 `{"error":"Bad Request"}`。
+8. **框架异常的 `ProblemDetail.detail` 是英文，会顶掉你的中文。** `NoResourceFoundException` / `HttpRequestMethodNotSupportedException` 都实现了 `ErrorResponse`，`getBody().getDetail()` 分别是 `No static resource nope.` 与 `Method 'POST' is not supported.`。写 advice 时如果"detail 非空就保留"，英文原话会原样漏出去；必须区分"业务抛的 `ResponseStatusException`（保留）"和"框架异常（覆盖成中文）"。
+9. **Boot 4 的 `Health` 换了包。** `org.springframework.boot.actuate.health.Health` 在 Boot 4 拆到了 `spring-boot-health`，新包是 `org.springframework.boot.health.contributor`（`Health`、`HealthIndicator`、`Status` 都在这里）。
+10. **新建 `LoggerContext` 没有 MDCAdapter。** 单元测试里自己 new 一个 `LoggerContext` 去编码日志时，`LogstashEncoder` 读 MDC 会 NPE（`mdcAdapter is null`）。要么 `ctx.setMDCAdapter(new LogbackMDCAdapter())`，要么直接 `event.setMDCPropertyMap(...)`。

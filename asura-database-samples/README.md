@@ -121,7 +121,7 @@ profile 之间靠 `spring.autoconfigure.exclude` 隔离。**这不是可选优�
 
 ```bash
 mvn -q -pl asura-database-samples -am -DskipTests clean package
-java -jar asura-database-samples/target/asura-database-samples-1.6.0-SNAPSHOT.jar
+java -jar asura-database-samples/target/asura-database-samples-1.6.1-SNAPSHOT.jar
 ```
 
 阻塞三套（`jdbc` / `jpa` / `jooq`）挂 `/api/users`：
@@ -240,6 +240,19 @@ R2DBC 驱动的列名大小写由数据库决定：MySQL 给的是小写（`id`�
 12. **`@Size` 的上限必须与 DDL 的列宽逐字对齐**。`name VARCHAR(30)` 配 `@Size(max = 30)`、
     `email VARCHAR(120)` 配 `@Size(max = 120)` 加 `User` 构造器里同一组判断。少一处，超长就落到库里，
     而库里怎么翻异常取决于驱动（见第 5 条）。判据不是"加了校验"，是"31 字符的姓名在四个 profile 下都是 400"。
+14. **`JpaRepository.save()` 对"主键非空"的实体一律走 merge，`insert` 会变成静默 UPDATE**。
+    四套实现里只有 JPA 这样：主键由应用侧生成（`IdGenerator`，永远非空），`SimpleJpaRepository.save`
+    只看 `isNew(entity)`（Long 主键非空即 false）→ `merge` → 行已存在就 UPDATE，把别人的记录覆盖掉
+    还返回成功；JDBC / jOOQ / r2dbc 这时都抛唯一键冲突。本轮实测：同一条已有 id 的记录各插一次，
+    前三套抛 `DuplicateKeyException`，JPA 返回 1 且原行 `name` 从"探针"变成"覆盖"（数据丢了）。
+    修法是让实体实现 `Persistable`，由调用方显式指定 `isNew`：`insert` 置 true 走 `persist`（真 INSERT），
+    `update` 置 false 走 `merge`。**不能靠"主键是否为空"判断新增**——应用生成主键时这个判断永远为假。
+15. **Hibernate 的约束违反不会细分成 `DuplicateKeyException`，它永远是父类**。
+    JPA 这条路上 `ConstraintViolationException` 被翻成 `DataIntegrityViolationException`，
+    而 handler 对父类回 400（"字段值不合法"）、对子类回 409（"已存在"）——于是同一个主键冲突，
+    JPA 回 400、另外三套回 409。修法是在 JPA 仓储里按 MySQL 的 `errorCode == 1062`（ER_DUP_ENTRY）细分，
+    其它完整性错误（22001 超长）原样抛出。**别图省事把 `DataIntegrityViolationException` 一律转 409**：
+    那正是第 4 条那个坑（31 个字符的姓名被告知"邮箱重复"）。
 13. **Jackson 默认会把 `30.9` 静默截成 `30` 交给 `@Min/@Max`**。`age` 是 `Integer`，浮点输入在反序列化阶段就被
     截断，校验注解轮不到，客户端也拿不到错误——数据库里就多了一个 30 岁的人。关掉
     `spring.jackson.deserialization.accept-float-as-int` 后，`{"age":30.9}` 是 400，且 body 里带 `age` 字段名。
@@ -247,19 +260,19 @@ R2DBC 驱动的列名大小写由数据库决定：MySQL 给的是小写（`id`�
 ## 7. 测试
 
 ```bash
-# 单元测试（92 条，不启 Spring、不连库）
+# 单元测试（96 条，不启 Spring、不连库）
 mvn -B -pl asura-database-samples -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
-#   领域/异常/请求体 8；两个 Service 18；两个 Controller 14；四个仓储 25；配置/启动类 4
+#   领域/异常/请求体 9；两个 Service 18；两个 Controller 14；四个仓储 29；配置/启动类 4
 #   仓储用 mock（JdbcClient / JpaRepository / DatabaseClient 链）和 jOOQ 自带 MockConnection，
 #   钉住"发了什么 SQL、按什么参数、怎么映射回来"，不靠真库
 
-# 集成测试（44 条，真起 Spring、真连 Testcontainers 的 mysql:8.4、真发 HTTP）
+# 集成测试（48 条，真起 Spring、真连 Testcontainers 的 mysql:8.4、真发 HTTP）
 mvn -B -pl asura-database-samples -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
-#   JdbcEngineIT 5 / JpaEngineIT 5 / JooqEngineIT 5  （继承 AbstractUserRepositoryIT 的 5 条）
-#   R2dbcEngineIT 5 / UserApiIT 16 / ReactiveUserApiIT 8
+#   JdbcEngineIT 6 / JpaEngineIT 6 / JooqEngineIT 6  （继承 AbstractUserRepositoryIT 的 6 条）
+#   R2dbcEngineIT 6 / UserApiIT 16 / ReactiveUserApiIT 8
 ```
 
-**92 单元 + 44 集成全绿，行 299/299、分支 73/73、方法 115/115、类 21/21，全部 100%。**
+**96 单元 + 48 集成全绿，行 308/308、分支 77/77、方法 117/117、类 21/21，全部 100%。**
 
 容器是 JVM 级单例（`AbstractDatabaseIT`）：`mysql:8.4` + root + `MYSQL_ROOT_HOST=%` +
 `--innodb-use-native-aio=0`，启动后统一建 `it_jdbc` / `it_jpa` / `it_jooq` / `it_r2dbc` / `it_r2dbc_api` / `it_api` 六个库。
@@ -270,8 +283,9 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
 - 三个阻塞子类**只写 `@ActiveProfiles` 与独立库名**，用例全部继承 `AbstractUserRepositoryIT`：
-  种子可见、建读删、更新重写字段、重复 email 冲突、不存在 404。用例只有一份，实现有四套，
-  跑偏的那套会单独红。
+  种子可见、建读删、更新重写字段、重复 email 冲突、不存在 404、主键重复必须抛 `DuplicateKeyException`
+  且原行不被改动。用例只有一份，实现有四套，跑偏的那套会单独红——最后这条就是本轮抓出来的：
+  JPA 用 `save()` 时它一直是绿的，因为 `save()` 把"插入主键已存在的记录"做成了静默 UPDATE。
 - `R2dbcEngineIT` 用 `StepVerifier` 断言**信号序列**而不是 `block()` 后的值：
   404 必须是 `onError(ResourceNotFoundException)`，不能是先发空值再 complete——这两者在调用方是两种 bug。
 - `UserApiIT` 走 `RANDOM_PORT` + 手写 `HttpApi`（`java.net.http`），断言状态码、`Location` 头、

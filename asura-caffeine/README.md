@@ -17,7 +17,7 @@ Caffeine 本身只有"一个 Map + 淘汰策略"。真正容易写错的是它�
 
 ```bash
 mvn -pl asura-caffeine -am -DskipTests=true clean package
-java -jar asura-caffeine/target/asura-caffeine-1.6.0-SNAPSHOT.jar
+java -jar asura-caffeine/target/asura-caffeine-1.6.1-SNAPSHOT.jar
 ```
 
 端口 **8178**（原来是 8080，本机有个常驻 surefire 进程一直占着 8080，起不来）。
@@ -70,6 +70,7 @@ curl -s -w " [%{http_code}]\n" -X POST localhost:8178/api/users \
 | 路径不存在 | 404 | `not-found` |
 | 方法不支持 | 405 | `method-not-allowed` |
 | Content-Type 不支持（`text/plain` 打 JSON 接口） | 415 | `unsupported-media-type` |
+| Accept 里没有 JSON（`application/xml`） | 406 | `not-acceptable` |
 | 其它任何异常 | 500 | `internal-error`（只回通用文案） |
 
 ## 4. 类与约定
@@ -110,6 +111,22 @@ org.asura.caffeine
 
 **`cache.get(key, loader)` 自带单飞。** 并发未命中同一 key 时只有一个线程回源，其余等结果。不要在外面写 `if (get==null) { load(); put(); }`——那就是缓存击穿。
 
+**`@Cacheable` 默认不单飞，必须显式 `sync = true`。** 这一条和上一条是同一个 key、同一份数据，但两条路径默认行为相反：
+`sync = false`（默认）时 20 个线程同时打一个冷 key，**20 个线程各回源一次**（实测 `loadCount = 20`）；
+加 `sync = true` 之后同一 key 只有一个线程进方法，其余等它的结果（`loadCount = 1`，真机 `/api/monitor/caches`
+的 `missCount` 也是 1）。两个查询方法都带了 `sync = true`，否则"演示单飞"和"实际业务"就是各说各话。
+注意 `sync = true` 不能与 `unless` 同时使用——这也正好和本模块"查不到就抛异常"的选择相容。
+
+**错误响应自己定格式，不看 `Accept`。** `body()` 里统一设 `contentType(application/json)`。
+不设的话 Spring 写 body 前还要按调用方的 `Accept` 协商一次：客户端写 `Accept: application/xml` 时，
+连"用户不存在"这种 404 的 body 都写不出去，Spring 记一条 `Failure in @ExceptionHandler`
+然后把响应转成 `sendError(500)`。实测改前 `curl -H 'Accept: application/xml' /api/users/999`
+拿到的是 **500 + `Content-Length: 0`** —— 一次客户端写错 Accept 的请求，表现成服务端崩了。
+
+**406 单独接，并且返回字节数组。** 协商已经失败，处理器再返回 `ResponseEntity<ApiErrorResponse>`
+仍然会被协商一次，结果一样是 500。所以 406 那条把 body 预渲染成 `byte[]` + 显式 `Content-Type`：
+响应头里已有具体媒体类型时 Spring 直接用它选转换器，不再协商。
+
 **移除监听不打 value。** 只记 key 和 `RemovalCause`，级别 DEBUG。过期高峰时 INFO 打印整个对象会把日志打爆。
 
 ## 6. 配置项
@@ -129,32 +146,37 @@ org.asura.caffeine
 ## 7. 测试
 
 ```bash
-# 单元 46 条，秒级
+# 单元 50 条，秒级
 mvn -B -pl asura-caffeine -am test
 
-# 集成 10 条：5 条注解式缓存（必须走真代理）+ 5 条 HTTP 错误形状（必须真起端口）
+# 集成 13 条：6 条注解式缓存（必须走真代理）+ 7 条 HTTP 错误形状（必须真起端口）
 mvn -B -pl asura-caffeine verify -Pintegration
 ```
 
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `CaffeineCacheConfigTest` | 4 | 按配置建缓存、零配置启动失败、缺必需空间点名报错、`recordStats` 开关真的生效 |
+| `CaffeineCacheConfigTest` | 5 | 按配置建缓存、零配置启动失败、缺必需空间点名报错、`recordStats` 开关真的生效、`expireAfterWrite`/`expireAfterAccess`/`maximumSize` 真的落到 Caffeine 的 policy 上（两个 `if` 写反会被抓） |
 | `UserRepositoryTest` | 3 | 未知 id 返回 `null` 而不是造人、`save`/`delete` 往返、回源计数与归零 |
 | `GoodsRepositoryTest` | 2 | 两个内置商品、未知 id 返回 `null`、回源计数与归零 |
 | `UserCacheServiceTest` | 6 | 二次命中、并发单飞（8 线程只回源 1 次）、驱逐后重载、`put` 直写不回源、`clear` 全清、回源被中断仍返回数据且归还中断标记 |
 | `CacheMonitorControllerTest` | 4 | 零请求 hitRate 是 0 不是 100、一问一中是 50%、四个空间都在、非 `CaffeineCache` 实现被跳过 |
 | `BizDataControllerTest` | 13 | 200/404 两种查询、手动缓存往返、清空已知/未知空间、`@CachePut` 建新用户、`DELETE` 返回 204 并清缓存条目；缺 `userId` 是 400 不是 500、空白名/越界年龄/非法手机号被拒且不写缓存、路径与请求体 `userId` 不一致是 400、坏 JSON 与路径变量类型错是 400、未知路径 404 与方法不支持 405 的形状 |
-| `GlobalExceptionHandlerTest` | 11 | 字段错误拼成 `字段: 原因`、只有全局错误时的兜底文案、类型不匹配带参数名、缺查询参数、未知路径不拼出双斜杠、405 与 415 都不被 ServletException 父子关系抬成 500、兜底 500 只回通用文案 |
-| `HttpErrorShapeIT` | 5 | 真起端口验 404/405/415/400 的状态码与 `{error,status,details}` 形状——框架异常有没有被自己的兜底吞成 500，只有这条路测得出 |
-| `CacheAnnotationIT` | 5 | `@Cacheable` 二次不打库、`@CachePut` 覆盖、`@CacheEvict` 后重载并抛 404、**查不到时不写缓存**、商品走独立空间 |
+| `GlobalExceptionHandlerTest` | 14 | 字段错误拼成 `字段: 原因`、只有全局错误时的兜底文案、类型不匹配带参数名、缺查询参数、未知路径不拼出双斜杠、405 与 415 都不被 ServletException 父子关系抬成 500、兜底 500 只回通用文案且**真的写日志**、406 带 JSON body、所有错误响应都带 `Content-Type` |
+| `HttpErrorShapeIT` | 7 | 真起端口验 404/405/415/400/406 的状态码与 `{error,status,details}` 形状——框架异常有没有被自己的兜底吞成 500，只有这条路测得出；其中两条专测 `Accept: application/xml` 下 404 与 406 都不能退化成 500 |
+| `CacheAnnotationIT` | 6 | `@Cacheable` 二次不打库、`@CachePut` 覆盖、`@CacheEvict` 后重载并抛 404、**查不到时不写缓存**、商品走独立空间、**20 线程并发未命中只回源一次**（去掉 `sync = true` 这条立刻变 20） |
 
 `CacheAnnotationIT` 每条用例前都清缓存 + 归零计数 + 恢复被删的用户。共享同一个 Spring 上下文时，缓存和计数都是全局状态，不重置的话断言成立与否取决于执行顺序。
 
-行覆盖 203/203 = 100%，分支 40/40，方法 75/75。补测时踩到的两个点：`CacheMonitorController` 的 `instanceof CaffeineCache` 假分支构造不出来，因为 `CaffeineCacheConfig` 只会产出 `CaffeineCache`——只能手工塞一个 `ConcurrentMapCache` 进 `SimpleCacheManager` 才走得到；回源被中断的用例不能"睡一会儿再 interrupt"（时机不可控），改成在子线程里先 `Thread.currentThread().interrupt()` 再调 `get`，`Thread.sleep` 一进就抛，`catch` 稳定命中。
+行覆盖 212/212 = 100%，分支 40/40，方法 76/76（本轮改动后重新跑过，仍是满覆盖）。补测时踩到的两个点：`CacheMonitorController` 的 `instanceof CaffeineCache` 假分支构造不出来，因为 `CaffeineCacheConfig` 只会产出 `CaffeineCache`——只能手工塞一个 `ConcurrentMapCache` 进 `SimpleCacheManager` 才走得到；回源被中断的用例不能"睡一会儿再 interrupt"（时机不可控），改成在子线程里先 `Thread.currentThread().interrupt()` 再调 `get`，`Thread.sleep` 一进就抛，`catch` 稳定命中。
 
 ## 8. 踩过的坑
 
 **监控显示 100% 命中率，其实一次请求都没有。** `CacheStats.hitRate()` 在 `requestCount == 0` 时返回 `1.0`。刚启动的缓存看起来"完美"，比不显示更危险。判空后显式返回 0。
+
+**注解缓存默认是击穿的：20 并发 = 20 次回源。** `@Cacheable(sync = false)` 是默认值，同一 key 的并发未命中
+不会合并，每个线程各进一次方法。这个模块另一半（`UserCacheService`）用原生 `cache.get(key, loader)` 演示了单飞，
+文档也写着"不要自己写 get-then-load"，但真正对外提供接口的注解路径却是击穿的——两处写着同一件事、行为相反。
+判断依据不能只看文档，要压并发看回源次数：`sync = true` 前后是 20 与 1。
 
 **`computeIfAbsent` 让 404 永远走不到。** 原仓储 `findById` 用 `computeIfAbsent` 给任何 id 都造一个用户，于是"查不到"这个分支不存在，`unless = "#result == null"` 也从没生效过。改成 `store.get()` 返回 `null` 之后，404 和"不缓存空值"才同时成为可测的行为。
 
@@ -175,3 +197,8 @@ mvn -B -pl asura-caffeine verify -Pintegration
 **`Caffeine.stats()` 在没开 `recordStats` 时不会抛异常。** 它返回一份全零的统计，`policy().isRecordingStats()` 才是判断依据。所以"忘了开统计"的表现是监控里全是 0，而不是报错——别把它当成"缓存没工作"。
 
 **`NoResourceFoundException` 的构造器参数顺序是 `(HttpMethod, message, resourcePath)`**，第三个才是路径，且 `getResourcePath()` 返回值不带前导斜杠。按 `(method, path, message)` 传，单测会"绿"但其实什么都没断言到。
+
+**`Accept` 不兼容时，404 会变成 500 + 0 字节。** 错误处理器返回 `ResponseEntity<ApiErrorResponse>` 而不设 `Content-Type`，
+Spring 写 body 前还要协商一次；客户端写 `Accept: application/xml` 时协商必然失败，Spring 记
+`Failure in @ExceptionHandler` 后放弃写 body，把响应转成 `sendError(500)`。服务端日志里是一条 500，
+客户端拿到零字节——两边的线索都不是"Accept 头写错了"。修法：错误响应统一带 `contentType(application/json)`。

@@ -152,6 +152,33 @@ class SseStreamIT {
     }
 
     @Test
+    @DisplayName("Last-Event-ID 为 0 或负数：按首次连接处理，不把缓冲里的历史事件重放一遍")
+    void nonPositiveWatermarkIsTreatedAsFirstConnect() throws Exception {
+        // 连接之前先攒下三条历史：没人订阅也进缓冲
+        updateStatus("ORD-1", "PAID");
+        updateStatus("ORD-1", "SHIPPED");
+        updateStatus("ORD-2", "PAID");
+
+        for (long watermark : new long[]{0L, -1L}) {
+            try (SseTestClient client = SseTestClient.open(port, "c-zero-" + watermark, watermark, CHANNEL)) {
+                // 欢迎事件照发
+                client.awaitBlock(block -> "connected".equals(block.event()), Duration.ofSeconds(5));
+
+                // 再发一条新事件：只该收到这一条，前面三条不能重放
+                updateStatus("ORD-1", "DELIVERED");
+                long publishedAt = replayBuffer.currentSequence();
+                SseTestClient.Block received = client.awaitBlock(
+                        block -> "order-status".equals(block.event()), Duration.ofSeconds(5));
+
+                // 重放历史的话，这里收到的会是 id=1 那条 PAID
+                assertThat(received.id())
+                        .as("水位 %s 时第一条业务事件必须是刚发布的 id=%s，不能是历史 id", watermark, publishedAt)
+                        .isEqualTo(String.valueOf(publishedAt));
+            }
+        }
+    }
+
+    @Test
     @DisplayName("断太久：要的那一段已被淘汰，先收到 replay-gap 再收剩下的，客户端才知道要全量刷新")
     void replayAnnouncesGapWhenBufferOverflowed() throws Exception {
         // 缓冲 50：连发 60 条后只剩 11..60，最老的是 11

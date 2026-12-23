@@ -28,6 +28,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Supplier;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -49,6 +51,16 @@ public class MyUserServiceImpl implements MyUserService {
     private final Map<Long, User> userStorage = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicLong idGenerator = new AtomicLong(1);
     private final Executor asyncTaskExecutor;
+
+    /**
+     * 失败链路演示的任务体。
+     *
+     * <p>字段化不是为了让业务替换它，而是让单测能把"演示恒失败"换成"演示成功"——
+     * 否则 {@code join()} 之后的 return 永远走不到，那段就成了一段谁也没验证过的死代码。
+     */
+    Supplier<String> failingTask = () -> {
+        throw new IllegalStateException("模拟下游服务超时");
+    };
 
     /** 构造注入：原来两个字段各自 {@code @Autowired}，@Qualifier 都没法写 */
     public MyUserServiceImpl(@Qualifier(AsyncConfig.EXECUTOR_NAME) Executor asyncTaskExecutor) {
@@ -166,46 +178,48 @@ public class MyUserServiceImpl implements MyUserService {
      *       给一个正常返回的线程打上中断标记，会让后续的 IO 莫名抛
      *       {@code ClosedByInterruptException}。</li>
      * </ol>
+     *
+     * <p>另外 {@code supplyAsync} 本身要放在 try 里：线程池满了会从 {@code execute} 抛
+     * {@code RejectedExecutionException}，它发生在 {@code join()} 之前，接不到就落到兜底
+     * handler，用户看到的是"系统内部错误"而不是"异步任务执行失败"——同一个接口两种失败两种说法。
      */
     @Override
     @Trace(operationName = "UserService/asyncGetUser")
     public List<UserResponse> asyncGetUser() {
         log.info("异步获取用户列表, 当前 traceId={}", TraceIds.current());
 
-        CompletableFuture<List<User>> first = CompletableFuture.supplyAsync(
-                new SupplierWrapper<>(() -> {
-                    // 有 agent 时这里的 traceId 与上面那行相同——上下文被 Wrapper 带过来了
-                    log.debug("异步任务1 执行, traceId={}", TraceIds.current());
-                    return List.of(
-                            user(1L, "asura"), user(2L, "alice"));
-                }),
-                asyncTaskExecutor);
-
-        CompletableFuture<List<User>> second = CompletableFuture.supplyAsync(
-                new SupplierWrapper<>(() -> {
-                    log.debug("异步任务2 执行, traceId={}", TraceIds.current());
-                    return List.of(
-                            user(3L, "artanis"), user(4L, "bob"));
-                }),
-                asyncTaskExecutor);
-
-        CompletableFuture<Void> sideEffect = CompletableFuture.runAsync(
-                new RunnableWrapper(() -> log.debug("异步任务3 执行（无返回值）, traceId={}", TraceIds.current())),
-                asyncTaskExecutor);
-
         try {
+            CompletableFuture<List<User>> first = CompletableFuture.supplyAsync(
+                    new SupplierWrapper<>(() -> {
+                        // 有 agent 时这里的 traceId 与上面那行相同——上下文被 Wrapper 带过来了
+                        log.debug("异步任务1 执行, traceId={}", TraceIds.current());
+                        return List.of(
+                                user(1L, "asura"), user(2L, "alice"));
+                    }),
+                    asyncTaskExecutor);
+
+            CompletableFuture<List<User>> second = CompletableFuture.supplyAsync(
+                    new SupplierWrapper<>(() -> {
+                        log.debug("异步任务2 执行, traceId={}", TraceIds.current());
+                        return List.of(
+                                user(3L, "artanis"), user(4L, "bob"));
+                    }),
+                    asyncTaskExecutor);
+
+            CompletableFuture<Void> sideEffect = CompletableFuture.runAsync(
+                    new RunnableWrapper(() -> log.debug("异步任务3 执行（无返回值）, traceId={}", TraceIds.current())),
+                    asyncTaskExecutor);
+
             CompletableFuture.allOf(first, second, sideEffect).join();
             List<User> merged = new ArrayList<>(first.join());
             merged.addAll(second.join());
             return merged.stream().map(UserConverter::toResponse).toList();
-        } catch (CompletionException e) {
+        } catch (CompletionException | RejectedExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
-            if (cause instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
+            markInterruptIfNeeded(cause);
             ActiveSpan.error(cause);
             log.error("异步任务执行失败", cause);
-            throw BusinessException.internalError("异步任务执行失败");
+            throw BusinessException.internalError("异步任务执行失败: " + reasonOf(cause));
         }
     }
 
@@ -214,20 +228,19 @@ public class MyUserServiceImpl implements MyUserService {
     public List<UserResponse> asyncGetUserWithFailure() {
         log.info("异步失败链路演示, 当前 traceId={}", TraceIds.current());
 
-        CompletableFuture<String> failing = CompletableFuture.supplyAsync(
-                new SupplierWrapper<>(() -> {
-                    throw new IllegalStateException("模拟下游服务超时");
-                }),
-                asyncTaskExecutor);
-
         try {
+            CompletableFuture<String> failing = CompletableFuture.supplyAsync(
+                    new SupplierWrapper<>(failingTask),
+                    asyncTaskExecutor);
+
             CompletableFuture.allOf(failing).join();
             return List.of();
-        } catch (CompletionException e) {
+        } catch (CompletionException | RejectedExecutionException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
+            markInterruptIfNeeded(cause);
             ActiveSpan.error(cause);
             log.error("异步任务执行失败，已转成业务异常", cause);
-            throw BusinessException.internalError("异步任务执行失败: " + cause.getMessage());
+            throw BusinessException.internalError("异步任务执行失败: " + reasonOf(cause));
         }
     }
 
@@ -240,13 +253,50 @@ public class MyUserServiceImpl implements MyUserService {
         return user;
     }
 
+    /**
+     * 邮箱是否已被别人占用。
+     *
+     * <p>忽略大小写：{@code "Case@X.com"} 和 {@code "case@x.com"} 是同一个邮箱，
+     * 大小写敏感时能被当成两个不同邮箱各注册一次（已实测），之后按邮箱找回/登录就会打架。
+     */
     private boolean existsByEmail(String email, Long excludeId) {
+        // email 非空由调用方保证：create 走 @NotBlank，update 先判过 != null
+        String normalized = email.trim();
         return userStorage.values().stream()
-                .anyMatch(u -> email.equals(u.getEmail()) && !u.getId().equals(excludeId));
+                .anyMatch(u -> u.getEmail() != null
+                        && normalized.equalsIgnoreCase(u.getEmail())
+                        && !u.getId().equals(excludeId));
     }
 
+    /**
+     * 关键词为空（含只有空白）就不过滤。
+     *
+     * <p>用 {@code isBlank} 而不是 {@code isEmpty}：{@code username=" "} 这种请求
+     * 是"没填"而不是"搜一个空格"，按 isEmpty 判会把它当关键词，结果恒为空列表。
+     */
     private static boolean blankOrContains(String keyword, String value) {
-        return keyword == null || keyword.isEmpty() || (value != null && value.contains(keyword));
+        if (keyword == null || keyword.isBlank()) {
+            return true;
+        }
+        return value != null && value.contains(keyword.trim());
+    }
+
+    /**
+     * 真的被中断时才给当前线程置中断标志。
+     *
+     * <p>包级可见只为让单测直接打到：任务体里抛 {@code InterruptedException} 的场景业务上走不到，
+     * 但这段一旦写错（比如无条件 interrupt），正常请求的线程会被打上中断标记，后续 IO 会莫名抛
+     * {@code ClosedByInterruptException}。
+     */
+    static void markInterruptIfNeeded(Throwable cause) {
+        if (cause instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** 异常文案：没有 message 时退回类名，避免拼出「异步任务执行失败: null」 */
+    static String reasonOf(Throwable cause) {
+        return cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
     }
 
     private static User user(long id, String username) {

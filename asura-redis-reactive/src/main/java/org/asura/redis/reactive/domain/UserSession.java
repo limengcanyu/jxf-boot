@@ -51,12 +51,21 @@ public record UserSession(String userId, String username, String ip, long loginA
         if (loginAt == null) {
             throw new IllegalStateException("会话缺少 loginAt 字段: " + userId);
         }
+        // 值不是 JSON 数字时（redis-cli 写成 "123"、别的语言把毫秒戳当字符串）不能直接强转：
+        // ((Number) x) 抛的是 ClassCastException，它不在"数据读不出来"的白名单里，
+        // 于是同一个 key 的 GET /sessions/{id} 是 500、/sessions/{id}/raw 却是 200，
+        // 而且 corruptSessionReads 一动不动——脏读监控上看不出任何异常。
+        // 翻成 IllegalStateException 才能和"缺字段"一样走 404 自愈。
+        if (!(loginAt instanceof Number millis)) {
+            throw new IllegalStateException("会话的 loginAt 不是数字: " + userId
+                    + "，实际类型 " + loginAt.getClass().getSimpleName());
+        }
         // username/ip 不能走 String.valueOf(null)：那会得到字符串 "null"，一路通过非空校验，
         // 最终把"字段丢了"显示成用户名 "null"，比直接报错难查得多
         return new UserSession(userId,
                 requiredText(fields, "username", userId),
                 requiredText(fields, "ip", userId),
-                ((Number) loginAt).longValue());
+                millis.longValue());
     }
 
     private static String requiredText(Map<Object, Object> fields, String field, String userId) {

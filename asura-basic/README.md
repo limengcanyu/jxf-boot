@@ -23,7 +23,7 @@ Spring 的三件基础设施在同一个进程里各演示一遍：**自定义�
 
 ```bash
 mvn -pl asura-basic -am -DskipTests=true clean package
-java -jar asura-basic/target/asura-basic-1.6.0-SNAPSHOT.jar
+java -jar asura-basic/target/asura-basic-1.6.1-SNAPSHOT.jar
 # 端口 8174，三组演示都在这个进程里
 ```
 
@@ -34,7 +34,7 @@ java -jar asura-basic/target/asura-basic-1.6.0-SNAPSHOT.jar
 | `GET /audit/add` | 带 `@OperationalAudit(type = ADD)` 的方法，日志里有类型名与耗时 |
 | `GET /audit/update` | 另一种操作类型 |
 | `GET /audit/slow` | 睡 1200 毫秒，触发"耗时超过 1000 毫秒"的 warn |
-| `GET /aop/compute?tenantId=&companyId=&salaryMonth=` | 四层切面全走一遍，可观察顺序 |
+| `GET /aop/compute?tenantId=&companyId=&salaryMonth=` | 四层切面全走一遍，可观察顺序；三个参数都必填（`@NotBlank`），`salaryMonth` 还要 `yyyy-MM` |
 | `GET /aop/compute/error` | service 抛异常，两组 `AfterThrowing` 都触发 |
 | `POST /validation/validate` | Controller 层：`@Valid @RequestBody` |
 | `POST /validation/save` | Service 层：进入方法前无框架校验，service 自己调 |
@@ -45,12 +45,16 @@ java -jar asura-basic/target/asura-basic-1.6.0-SNAPSHOT.jar
 | --- | --- | --- |
 | 字段校验失败（`@Valid`） | 400 | `名称不能为空；年龄不能为空` |
 | 缺必填查询参数 | 400 | `缺少必填参数：companyId` |
+| 查询参数为空串 | 400 | `租户不能为空` |
+| 查询参数格式不对 | 400 | `薪资月份格式应为 yyyy-MM` |
+| 字段超长 | 400 | `名称不能超过 64 个字符` |
 | 参数类型不对 | 400 | `参数格式不正确：page` |
 | 请求体不是合法 JSON | 400 | `请求体格式不正确，需要合法的 JSON` |
 | Service 层分组校验失败 | 400 | `新增时不能指定 id` |
 | 路径不存在 | 404 | `接口不存在：/no-such-endpoint` |
 | 方法不支持 | 405 | `不支持 GET，该路径支持：[POST]` |
 | Content-Type 不支持 | 415 | `不支持的 Content-Type：text/plain，请用 application/json` |
+| Accept 无可用格式 | 406 | `只支持 JSON 响应，请把 Accept 头改为 application/json` |
 | 其它异常 | 500 | `服务器内部错误`（堆栈只进日志） |
 
 ```bash
@@ -84,7 +88,7 @@ org.asura.basic
 │   ├── SampleController              /aop/**
 │   └── SampleService(+Impl)
 └── validation/                       两层校验
-    ├── Person                        被校验对象，内嵌 Create 分组
+    ├── Person                        被校验对象，内嵌 Create 分组；name 有 64 字符上限
     ├── BeanValidator(+Impl)          非 Controller 层复用校验，groups 真的传下去
     ├── PersonService(+Impl)          保存前自己校验（Default + Create）
     ├── PersonController              /validation/**
@@ -130,6 +134,29 @@ beanValidator.validate(person, Default.class, Person.Create.class);
 
 整改前 `GlobalExceptionHandler` 三个方法都 `return String`，HTTP 恒 200、body 是纯文本。改完又踩了一次同样的坑：`PersonController.save` 里 `return ApiResult.fail(400, msg)`，body 是 `{"code":400}` 而 HTTP 还是 200。现在返回 `ResponseEntity`，用 `badRequest()` 把状态码一起改掉。
 
+**`required = true` 只保证参数在，不保证有值**
+
+`@RequestParam` 默认 `required = true`，但它的语义只是"URL 里出现这个 key"。
+`?tenantId=&companyId=&salaryMonth=` 三个都空着，改前照样 200 —— 一次跨租户边界、
+月份为空的薪资计算就这么跑完了，日志里看不出任何异常。加 `@NotBlank` 才把"存在"变成"有值"，
+`salaryMonth` 再加 `@Pattern` 挡住 `2020-13` 这种不存在的月份。
+
+**controller 参数约束抛的是 `HandlerMethodValidationException`**
+
+Spring Framework 6.1 起，controller 方法参数上的约束由框架内置校验处理，不需要类上写 `@Validated`，
+抛出的异常是 `HandlerMethodValidationException`（`ResponseStatusException` 的子类），**不是**
+`ConstraintViolationException`——后者只在走 AOP 方法校验（类上 `@Validated`）时出现。
+两条都要接：只接后者的话，加了 `@NotBlank` 的请求会落到 `Exception` 兜底变成 500，
+客户端对着一次参数写错的请求去查服务端故障。`ConstraintViolationException` 那条留着给非 controller 的 `@Validated` 类。
+
+**406 不能用 `ResponseEntity<ApiResult>`**
+
+`Accept: application/xml` 时没有任何转换器能写 JSON，框架抛 `HttpMediaTypeNotAcceptableException`。
+如果处理器照样返回 `ResponseEntity<ApiResult>`，Spring 写响应时又要按 `Accept` 协商一次，
+结果还是失败：`406` + `Content-Length: 0`——调用方拿到一个连状态码含义都没写的空响应。
+正确做法是 body 预渲染成 `byte[]` 并显式给 `Content-Type: application/json`：
+响应头里已有具体媒体类型时 Spring 直接拿它选转换器，不再走协商。
+
 **`@Valid` 标在 service 接口的方法参数上是装饰**
 
 `PersonService.save(@Valid Person person)`：方法参数校验需要类上有 `@Validated` 且经 Spring 代理调用，这里两个条件都不满足。真正起作用的是方法体里手工调的 `beanValidator.validate(...)`。去掉注解，避免"以为框架在校验"。
@@ -153,8 +180,8 @@ beanValidator.validate(person, Default.class, Person.Create.class);
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-basic -am test                            # 59 条单元
-mvn -B -pl asura-basic -am verify -Pintegration            # 17 条集成
+mvn -B -pl asura-basic -am test                            # 61 条单元
+mvn -B -pl asura-basic -am verify -Pintegration            # 21 条集成
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
@@ -170,11 +197,11 @@ mvn -B -pl asura-basic -am verify -Pintegration            # 17 条集成
 | `BeanValidatorTest` | 9 | 合法、双字段缺失（分号拼接）、年龄越界中文文案、Default 组忽略分组约束、只传 Create 组跳过 Default、两组同传、`null` 对象、`groups` 传 `null` 等价于不传 |
 | `PersonControllerTest` | 3 | Controller 层校验通过回显、保存成功 200、保存失败 400 且 msg 指到具体项 |
 | `PersonServiceImplTest` | 2 | service 层成功与失败路径 |
-| `WebValidationExceptionHandlerTest` | 13 | `@RequestBody` 400、表单绑定 400、方法参数约束 400、坏 JSON（不把原始报文回给调用方）、缺参点名、类型不匹配点名、405（方法不支持）、415（Content-Type 不支持）、404 带完整路径、兜底 500 只给固定文案 |
+| `WebValidationExceptionHandlerTest` | 15 | `@RequestBody` 400、表单绑定 400、方法参数约束 400、controller 参数约束（`HandlerMethodValidationException`）400、坏 JSON（不把原始报文回给调用方）、缺参点名、类型不匹配点名、405（方法不支持）、415（Content-Type 不支持）、406 必须带 JSON body、404 带完整路径、兜底 500 只给固定文案 |
 | `PointcutDeclarationTest` | 2 | 四个 `@Pointcut` 表达式都能被 AspectJ 解析（写错就安静不生效）、切面能真的代理出 `SampleController`/`SampleService` |
 | `AspectOrderIT` | 3 | 四层切面都执行、层切面在外/方法切面在内、异常链路触发两组 AfterThrowing |
 | `AuditAspectIT` | 3 | 新增/更新各打自己的类型名、慢调用额外 warn 且接口仍成功 |
-| `ValidationEndpointIT` | 11 | Controller 与 Service 两层拒绝/通过、分组约束生效、非法 JSON、404 带完整路径、405 与方法不支持、415 与 Content-Type |
+| `ValidationEndpointIT` | 15 | Controller 与 Service 两层拒绝/通过、分组约束生效、空串参数拒绝、月份格式拒绝、名称超长拒绝、406 带 body、非法 JSON、404 带完整路径、405 与方法不支持、415 与 Content-Type |
 
 `AuditAspectIT` 与 `AspectOrderIT` 用 `OutputCaptureExtension` 抓日志断言。这个模块的产出就是日志，
 只看接口 200 证明不了切面跑过——整改前四个切面全是 debug，接口照样 200，一行日志都没有。
@@ -199,3 +226,11 @@ mvn -B -pl asura-basic -am verify -Pintegration            # 17 条集成
 - **Boot 4 的 `TestRestTemplate` 要单独引依赖**：`spring-boot-resttestclient` + `spring-boot-restclient`，
   并在测试类上加 `@AutoConfigureTestRestTemplate`。
 - **`@Valid` 用在 service 方法参数上不生效**：没有 `@Validated`、也没走代理。
+- **`@RequestParam` 的 `required` 不管空串**：`?tenantId=` 算"参数存在"，方法照常执行。
+  要挡住空值必须加 `@NotBlank`（`@NotNull` 只挡 `null`，空串照样过）。
+- **Framework 6.1+ 内置方法校验抛 `HandlerMethodValidationException`**：
+  不再需要 `@Validated`，但异常类型变了，只接 `ConstraintViolationException` 会漏成 500。
+- **406 处理器返回 `ApiResult` 仍然是空 body**：协商已经失败，再让它协商一次结果一样；
+  body 预渲染成 `byte[]` + 显式 `Content-Type` 才能落地。
+- **`MethodValidationResult.create(...)` 造的是真对象**：测 `HandlerMethodValidationException`
+  不用 mock 那个异常，拼一个 `ParameterValidationResult` 更接近真实调用。

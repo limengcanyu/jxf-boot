@@ -44,10 +44,25 @@ class DepthLimitInstrumentationTest {
     }
 
     @Test
-    @DisplayName("顶层 __type / __typename 也算：都是元字段，不该被业务预算拖累")
+    @DisplayName("顶层只查元字段才算自省：纯 __type / 纯 __typename 都算")
     void metaFieldsAreIntrospection() {
         assertThat(isIntrospection("{ __type(name: \"Book\") { name } }")).isTrue();
         assertThat(isIntrospection("{ __typename }")).isTrue();
+    }
+
+    @Test
+    @DisplayName("业务查询里混一个 __typename 不能算自省：客户端默认就会加它，否则深度限制形同虚设")
+    void businessQueryWithTypenameStaysStrict() {
+        // 真实教训：Apollo / urql 每次请求都会自动补 __typename，判定若是"含有元字段"，
+        // 一份 9 层的查询就能拿自省的 20 层预算跑完（实测返回几十 KB 数据）
+        assertThat(isIntrospection("{ authors { books { author { name } } } __typename }")).isFalse();
+        assertThat(isIntrospection("{ __typename authors { name } }")).isFalse();
+    }
+
+    @Test
+    @DisplayName("自省与业务混在顶层也按业务档：__schema 不能给同一次请求里的业务字段开后门")
+    void mixedIntrospectionAndBusinessStaysStrict() {
+        assertThat(isIntrospection("{ __schema { queryType { name } } authors { name } }")).isFalse();
     }
 
     @Test
@@ -85,7 +100,7 @@ class DepthLimitInstrumentationTest {
     void fragmentsWithoutMetaFieldStayStrict() {
         assertThat(isIntrospection("query Q { ...F } fragment F on Query { authors { name } }")).isFalse();
         assertThat(isIntrospection("{ ... on Query { authors { name } } }")).isFalse();
-        assertThat(DepthLimitInstrumentation.containsMetaField(null, Map.of(), 0)).isFalse();
+        assertThat(DepthLimitInstrumentation.allMetaFields(null, Map.of(), 0)).isFalse();
     }
 
     @Test
@@ -119,6 +134,12 @@ class DepthLimitInstrumentationTest {
         ExecutionResult business = graph.execute("{ self { name } }");
         assertThat(business.getErrors()).singleElement()
                 .satisfies(error -> assertThat(error.getExtensions()).containsEntry("code", "QUERY_TOO_DEEP"));
+
+        // 这行就是绕过手法：业务查询 + 顶层 __typename。修之前它会用自省预算跑过去
+        ExecutionResult withTypename = graph.execute("{ self { self { name } } __typename }");
+        assertThat(withTypename.getErrors()).singleElement()
+                .satisfies(error -> assertThat(error.getExtensions()).containsEntry("code", "QUERY_TOO_DEEP"));
+        assertThat((Object) withTypename.getData()).isNull();
     }
 
     /** 最小自引用 schema：{@code Query.self: Query}，用来造深查询而不牵扯业务代码。 */

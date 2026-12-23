@@ -47,7 +47,7 @@ class MovieAndCityTest {
     }
 
     @Test
-    @DisplayName("City：无参构造是 protected，同包可见，SDN 也要用它")
+    @DisplayName("City：无参构造是 SDN 读节点的入口，和 Movie 一样是 public")
     void cityNoArgConstructor() {
         City city = new City();
 
@@ -68,5 +68,22 @@ class MovieAndCityTest {
         assertThat(shanghai).isEqualTo(new City("上海", "1"));
         assertThat(shanghai).isNotEqualTo(new City("上海", "2"));
         assertThat(shanghai).isNotEqualTo(new City("杭州", "1"));
+    }
+
+    @Test
+    @DisplayName("id 回填不改变城市与电影的相等性：HashSet 里不会丢元素")
+    void idDoesNotAffectEquality() {
+        City city = new City("上海", "1");
+        Movie movie = new Movie("罗曼蒂克消亡史", "2016");
+        int cityHash = city.hashCode();
+        int movieHash = movie.hashCode();
+
+        city.setId(1L);
+        movie.setId(2L);
+
+        assertThat(city.hashCode()).isEqualTo(cityHash);
+        assertThat(movie.hashCode()).isEqualTo(movieHash);
+        assertThat(city).isEqualTo(new City("上海", "1"));
+        assertThat(movie).isEqualTo(new Movie("罗曼蒂克消亡史", "2016"));
     }
 }

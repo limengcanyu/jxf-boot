@@ -30,10 +30,12 @@ public class StockResultListener {
             log.info("重复投递，跳过: messageId={}", messageId);
             return;
         }
-        if (result.success()) {
-            orderService.markStockConfirmed(result.orderId());
-        } else {
-            orderService.markStockFailed(result.orderId());
+        boolean applied = result.success()
+                ? orderService.markStockConfirmed(result.orderId())
+                : orderService.markStockFailed(result.orderId());
+        if (!applied) {
+            // 订单不在了（实例重启丢了内存、消息比落库先到）：原来这里照打"已确认"，日志与事实相反
+            log.warn("库存结果没有对应订单，状态未推进: orderId={}, messageId={}", result.orderId(), messageId);
         }
         // 处理成功了才记；抛异常的分支不会走到这里
         idempotencyStore.markProcessed(messageId);

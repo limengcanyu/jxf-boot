@@ -18,11 +18,13 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Consul 配置中心与服务发现的端到端验证。
@@ -148,6 +150,43 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
         assertThat(currentConfig().env()).isEqualTo("staging");
 
         putKv(KV_PATH, BASE_CONFIG);
+    }
+
+    @Test
+    @Order(5)
+    @DisplayName("注册中心抖动时不自摘：readiness 仍 UP，而 /actuator/health 会挂住——这就是探针不能打它的原因")
+    void consulOutageDoesNotTakeInstanceOutOfService() throws Exception {
+        HttpClient shortTimeout = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+        try {
+            pauseConsul();
+
+            // readiness 只反映"进程能不能接流量"，不含 consul 指标 → 注册中心抖动不会让实例被摘掉
+            HttpResponse<String> readiness = shortTimeout.send(
+                    HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/actuator/health/readiness"))
+                            .timeout(Duration.ofSeconds(5)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(readiness.statusCode())
+                    .as("注册中心挂了不等于实例不能干活：readiness 必须还是 200，否则 Consul 一抖动所有实例同时被摘")
+                    .isEqualTo(200);
+            assertThat(readiness.body()).contains("\"status\":\"UP\"");
+
+            // 聚合的 /actuator/health 会去问 Consul，而 ConsulHealthIndicator 没有自己的超时，
+            // 实测 60 秒都不返回。拿它当 health-check-path，Consul 抖动时所有实例的检查同时超时，
+            // 全部被判 critical——等于自己把自己摘出发现列表。
+            assertThatThrownBy(() -> shortTimeout.send(
+                    HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/actuator/health"))
+                            .timeout(Duration.ofSeconds(5)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString()))
+                    .as("/actuator/health 在 Consul 不可达时应当挂住；如果它能秒回，说明 consul 指标根本没参与聚合")
+                    .isInstanceOf(HttpTimeoutException.class);
+        } finally {
+            resumeConsul();
+        }
+
+        // pause 不动 Consul 的内存与 Raft index，长轮询恢复后能直接续上——这验证了"抖动可自愈"
+        putKv(KV_PATH, BASE_CONFIG);
+        Wait.until(() -> "from-consul".equals(readAppNameQuietly()), Duration.ofSeconds(30),
+                "Consul 恢复后 30 秒内配置没有自动刷回，watch 没接上");
     }
 
     private List<Map<String, Object>> passingInstances() {

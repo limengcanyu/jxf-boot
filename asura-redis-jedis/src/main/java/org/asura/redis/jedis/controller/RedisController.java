@@ -1,6 +1,7 @@
 package org.asura.redis.jedis.controller;
 
 import org.asura.redis.jedis.dto.CacheEntry;
+import org.asura.redis.jedis.exception.CacheMissException;
 import org.asura.redis.jedis.service.CacheService;
 import org.asura.redis.jedis.service.CounterService;
 import org.springframework.http.ResponseEntity;
@@ -92,12 +93,10 @@ public class RedisController {
         cacheService.put(key, entry.value(), Duration.ofSeconds(entry.ttlSeconds()));
     }
 
-    /** 读缓存，未命中返回 404。 */
+    /** 读缓存，未命中返回 404（带 ProblemDetail 信封，不再是零字节）。 */
     @GetMapping("/cache/{key}")
-    public ResponseEntity<Object> get(@PathVariable String key) {
-        return cacheService.get(key)
-                .map(ResponseEntity::ok)
-                .orElseGet(() -> ResponseEntity.notFound().build());
+    public Object get(@PathVariable String key) {
+        return cacheService.get(key).orElseThrow(() -> new CacheMissException(key));
     }
 
     /** 删缓存。 */

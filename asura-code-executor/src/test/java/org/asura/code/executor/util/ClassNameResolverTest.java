@@ -63,6 +63,51 @@ class ClassNameResolverTest {
     }
 
     @Test
+    @DisplayName("注释里的 class 不算")
+    void ignoresClassInComment() {
+        String source = """
+                // class Helper 只是说明，真正的类在下面
+                public class Real {
+                    public static void main(String[] args) { }
+                }
+                """;
+        assertThat(resolver.resolveClassName(source)).isEqualTo("Real");
+    }
+
+    @Test
+    @DisplayName("字符串字面量里的 class 不算")
+    void ignoresClassInStringLiteral() {
+        String source = """
+                public class Real {
+                    public static void main(String[] args) {
+                        System.out.println("class Fake");
+                    }
+                }
+                """;
+        assertThat(resolver.resolveClassName(source)).isEqualTo("Real");
+    }
+
+    @Test
+    @DisplayName("嵌套类不算主类型")
+    void ignoresNestedClass() {
+        String source = """
+                public class Outer {
+                    static class Inner { }
+                    public static void main(String[] args) { }
+                }
+                """;
+        assertThat(resolver.resolveClassName(source)).isEqualTo("Outer");
+    }
+
+    @Test
+    @DisplayName("语法错误直接报出来，不再去猜类名")
+    void rejectsSyntaxError() {
+        assertThatThrownBy(() -> resolver.resolveClassName("public class Broken { "))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("语法错误");
+    }
+
+    @Test
     @DisplayName("没有 class 关键字就报错")
     void rejectSourceWithoutClass() {
         assertThatThrownBy(() -> resolver.resolveClassName("public interface X { }"))

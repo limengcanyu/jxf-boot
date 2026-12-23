@@ -2,31 +2,43 @@ package org.asura.schedule.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.time.DateTimeException;
 import java.time.Duration;
+import java.time.ZoneId;
 
 /**
  * 定时任务配置。
  * <p>
  * cron 与批量参数全部外置：改调度节律不该重新编译，更不该让测试等真实时间。
+ *
+ * <p>cron 的时区必须显式给：{@code CronScheduleBuilder} 默认取 JVM 默认时区，
+ * 容器镜像基本都是 UTC，于是 {@code 0 0 3 * * ?} 会在北京时间 11 点跑——时区问题上一次
+ * 只在"换机器/换镜像"之后暴露，日志里还看不出任何异常。
  */
 @ConfigurationProperties(prefix = "schedule")
 public record ScheduleProperties(Settlement settlement) {
 
+    /** 业务时区默认值。cron 不跟 JVM 默认时区走，见 {@link Settlement#zone()}。 */
+    public static final String DEFAULT_ZONE = "Asia/Shanghai";
+
     public ScheduleProperties {
         if (settlement == null) {
-            settlement = new Settlement("settlementJob", "0/2 * * * * ?", 5, 3, Duration.ofMillis(60), true);
+            settlement = new Settlement("settlementJob", "0/2 * * * * ?", 5, 3, Duration.ofMillis(60), true,
+                    DEFAULT_ZONE);
         }
     }
 
     /**
      * @param autoRegister 启动时是否直接挂上 cron 触发器；测试里关掉，改用手动触发
+     * @param zone         cron 按哪个时区解释，缺省 {@code Asia/Shanghai}
      */
     public record Settlement(String jobName,
                              String cron,
                              int batchSize,
                              int maxRetry,
                              Duration perRecordMillis,
-                             boolean autoRegister) {
+                             boolean autoRegister,
+                             String zone) {
 
         /**
          * 启动即校验配置，不要等第一次触发才发现"参数没意义"。
@@ -50,6 +62,15 @@ public record ScheduleProperties(Settlement settlement) {
             }
             if (perRecordMillis == null || perRecordMillis.isNegative()) {
                 throw new IllegalArgumentException("schedule.settlement.per-record-millis 不能为负：" + perRecordMillis);
+            }
+            if (zone == null || zone.isBlank()) {
+                zone = DEFAULT_ZONE;
+            } else {
+                try {
+                    ZoneId.of(zone);
+                } catch (DateTimeException ex) {
+                    throw new IllegalArgumentException("schedule.settlement.zone 不是合法时区：" + zone, ex);
+                }
             }
         }
     }

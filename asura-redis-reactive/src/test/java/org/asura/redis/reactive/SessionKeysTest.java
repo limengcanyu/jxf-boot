@@ -28,6 +28,15 @@ class SessionKeysTest {
     }
 
     @Test
+    void trimsUserIdSoOneUserKeepsOneKey() {
+        // 不 trim 的话 " u1 " 与 "u1" 是两个 key、两个榜位，列表里还会同时出现两种写法
+        assertThat(keys.session(" u1 ")).isEqualTo(keys.session("u1"));
+        assertThat(keys.profile("\tu1\n")).isEqualTo(keys.profile("u1"));
+        // 剥前缀用的空串前缀不受影响
+        assertThat(keys.session("")).isEqualTo("asura:session:");
+    }
+
+    @Test
     void patternMatchesSessionKeysOnly() {
         assertThat(keys.sessionPattern()).isEqualTo("asura:session:*");
         assertThat(keys.profile("u1")).doesNotStartWith("asura:session:");

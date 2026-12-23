@@ -33,7 +33,8 @@ class SettlementJobTest {
     @BeforeEach
     void setUp() {
         service = new SettlementService(new InMemorySettlementRepository(), new ScheduleProperties(
-                new ScheduleProperties.Settlement("settlementJob", "0/2 * * * * ?", 5, 3, Duration.ZERO, false)));
+                new ScheduleProperties.Settlement("settlementJob", "0/2 * * * * ?", 5, 3, Duration.ZERO, false,
+                        ScheduleProperties.DEFAULT_ZONE)));
         recorder = new JobExecutionRecorder();
         job = new SettlementJob();
         job.setSettlementService(service);

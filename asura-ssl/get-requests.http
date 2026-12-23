@@ -1,7 +1,7 @@
-### GET request with a header http调用失败
-GET http://localhost:8443/echo
+### HTTPS：服务端挂的是自签证书，不加 --insecure 时客户端会报 PKIX 校验失败，属正常
+GET https://localhost:8146/echo
 Accept: application/json
 
-### GET request with a header https调用成功
-GET https://localhost:8443/echo
+### 明文口：只有用 HTTP_PORT=18080 起服务时这个端口才存在（默认 0 = 不挂）
+GET http://localhost:18080/echo
 Accept: application/json

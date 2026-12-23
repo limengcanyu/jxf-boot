@@ -30,7 +30,6 @@ class AcmeAutoConfigurationTest {
         runner.run(context -> {
             assertThat(context).hasSingleBean(AcmeService.class);
             AcmeProperties properties = context.getBean(AcmeProperties.class);
-            assertThat(properties.enabled()).isTrue();
             assertThat(properties.baseUrl()).hasToString("https://acme.example.com");
             assertThat(properties.checkLocation()).isTrue();
             assertThat(properties.loginTimeout()).isEqualTo(Duration.ofSeconds(3));
@@ -44,7 +43,6 @@ class AcmeAutoConfigurationTest {
         runner.withPropertyValues("acme.enabled=false", "acme.api-key=secret").run(context -> {
             assertThat(context).doesNotHaveBean(AcmeService.class);
             assertThat(context).hasSingleBean(AcmeProperties.class);
-            assertThat(context.getBean(AcmeProperties.class).enabled()).isFalse();
             assertThat(context).hasNotFailed();
         });
     }
@@ -66,7 +64,9 @@ class AcmeAutoConfigurationTest {
         runner.withPropertyValues("acme.base-url=/relative").run(context -> {
             assertThat(context).hasFailed();
             assertThat(context.getStartupFailure())
-                    .hasRootCauseMessage("acme.base-url 必须是带 host 的绝对地址，例如 https://acme.example.com");
+                    .rootCause()
+                    .hasMessageContaining("acme.base-url 必须是带 host 的绝对地址")
+                    .hasMessageContaining("/relative");
         });
     }
 

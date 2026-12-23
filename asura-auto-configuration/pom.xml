@@ -6,7 +6,7 @@
     <parent>
         <groupId>io.github.jiangxingfeng</groupId>
         <artifactId>asura-boot</artifactId>
-        <version>1.6.0-SNAPSHOT</version>
+        <version>1.6.1-SNAPSHOT</version>
     </parent>
 
     <artifactId>asura-auto-configuration</artifactId>
@@ -35,9 +35,18 @@
 
     <build>
         <plugins>
+            <!-- 本模块同时是「可被依赖的自动配置库」和「可运行的示例」。
+                 不配 classifier 的话，repackage 会把主 artifact 换成 fat jar，
+                 类落到 BOOT-INF/classes/，而 imports 文件留在 jar 根——
+                 别人把这个 jar 当依赖时 ImportCandidates 读得到登记，
+                 却加载不到类，应用直接 IllegalStateException: Unable to read meta-data 起不来。
+                 classifier=exec 让主 artifact 保持普通 jar（可依赖），可执行包单独叫 -exec.jar。 -->
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <configuration>
+                    <classifier>exec</classifier>
+                </configuration>
             </plugin>
         </plugins>
     </build>

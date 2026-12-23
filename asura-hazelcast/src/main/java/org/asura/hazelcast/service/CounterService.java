@@ -1,6 +1,7 @@
 package org.asura.hazelcast.service;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import com.hazelcast.core.HazelcastInstance;
@@ -46,9 +47,14 @@ public class CounterService {
 
     /**
      * 清零（不是删除 key，避免后续读返回 null）。
+     *
+     * <p>用 {@code computeIfPresent} 而不是 {@code set(name, 0L)}：后者对**从未存在**的计数器
+     * 也会写入一个 0，于是"删一个不存在的东西"反而把它创建出来了——快照 `GET /api/counters`
+     * 从此多一条 {@code "ghost":0}，两个节点都能看到。DELETE 应该是幂等的，
+     * 不存在就什么都不做。
      */
     public long reset(String name) {
-        map().set(name, 0L);
+        map().computeIfPresent(name, (key, value) -> 0L);
         return 0L;
     }
 
@@ -72,6 +78,15 @@ public class CounterService {
 
     public int memberCount() {
         return hazelcastInstance.getCluster().getMembers().size();
+    }
+
+    /**
+     * 集群成员的地址列表（{@code host:port}）。顺序不保证稳定，跨节点比对时先排序。
+     */
+    public List<String> memberAddresses() {
+        return hazelcastInstance.getCluster().getMembers().stream()
+                .map(member -> member.getSocketAddress().toString())
+                .toList();
     }
 
     private IMap<String, Long> map() {

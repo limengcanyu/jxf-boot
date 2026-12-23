@@ -1,6 +1,8 @@
 package org.asura.graphql.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import org.asura.graphql.exception.AuthorNotFoundException;
 import org.asura.graphql.exception.BookNotFoundException;
@@ -9,14 +11,19 @@ import org.junit.jupiter.api.Test;
 import org.springframework.graphql.execution.ErrorType;
 
 import graphql.GraphQLError;
+import graphql.execution.ExecutionStepInfo;
+import graphql.execution.ResultPath;
+import graphql.language.Field;
+import graphql.language.SourceLocation;
 import graphql.schema.DataFetchingEnvironment;
 
 /**
  * 异常 → GraphQL 错误 的翻译。
  *
- * <p>用子类把 {@code protected resolveToSingleError} 提成 public 来测：走公开的
- * {@code resolveException(环境, 异常)} 需要造 {@link DataFetchingEnvironment}，
- * 而这个方法的实现压根不读它——为不读的参数造 mock，把测试绑在了 Spring GraphQL 的内部分发逻辑上。
+ * <p>用子类把 {@code protected resolveToSingleError} 提成 public 来测。
+ * {@code environment} 为 {@code null} 时主代码走"不带 path"的兜底分支，测 code/message 就够了；
+ * 需要验证 path/行列号时才 mock 出 {@code getField()} 与 {@code getExecutionStepInfo().getPath()}
+ * ——这两个正是 {@code GraphqlErrorBuilder.newError(environment)} 实际读的成员。
  */
 class GraphQlExceptionResolverTest {
 
@@ -68,11 +75,32 @@ class GraphQlExceptionResolverTest {
                 .containsOnlyKeys("code");
     }
 
+    @Test
+    @DisplayName("错误带 path 与行列号：客户端才能把错误挂回具体字段，而不是整条响应作废")
+    void carriesPathAndLocation() {
+        DataFetchingEnvironment environment = mock(DataFetchingEnvironment.class);
+        when(environment.getField()).thenReturn(
+                Field.newField("book").sourceLocation(new SourceLocation(1, 3)).build());
+        ExecutionStepInfo stepInfo = mock(ExecutionStepInfo.class);
+        when(stepInfo.getPath()).thenReturn(ResultPath.parse("/book"));
+        when(environment.getExecutionStepInfo()).thenReturn(stepInfo);
+
+        GraphQLError error = resolver.translate(new BookNotFoundException("b1"), environment);
+
+        assertThat(error.getPath()).containsExactly("book");
+        assertThat(error.getLocations()).containsExactly(new SourceLocation(1, 3));
+        assertThat(error.getExtensions()).containsEntry("code", "BOOK_NOT_FOUND");
+    }
+
     /** 只为了把 protected 方法露出来。 */
     private static final class ExposedResolver extends GraphQlExceptionResolver {
 
         GraphQLError translate(Throwable exception) {
             return resolveToSingleError(exception, (DataFetchingEnvironment) null);
+        }
+
+        GraphQLError translate(Throwable exception, DataFetchingEnvironment environment) {
+            return resolveToSingleError(exception, environment);
         }
     }
 }

@@ -24,7 +24,10 @@
                 AND category_id = #{categoryId}
             </if>
         </where>
-        ORDER BY created_at DESC
+        <!-- created_at 是秒精度（TIMESTAMP 无小数位），批量上传的文档常常同秒；
+             只按它排序时相同键的先后由执行计划决定，翻页会重复也会漏。
+             补 id 做唯一兜底，保证排序确定。 -->
+        ORDER BY created_at DESC, id DESC
         LIMIT #{offset}, #{size}
     </select>
 
@@ -37,27 +40,42 @@
         </where>
     </select>
 
+    <!-- 正文有两个来源：老数据在 documents.content，新上传路径只写 document_chunks
+         （documents.content 为 NULL）。原来只 LIKE documents.content，于是"按正文搜索"
+         只能命中文件名与种子数据，新上传的内容搜不到。三个条件都要保留。
+         关键词由调用方 LikePatterns.escape 转义过（% _ \ 都成字面量）。 -->
     <select id="searchByKeyword" resultMap="BaseResultMap">
-        SELECT id, filename, original_filename, title, author, file_type, file_size, content, category_id, created_at, updated_at
-        FROM documents
-        WHERE content LIKE CONCAT('%', #{keyword}, '%') 
-           OR original_filename LIKE CONCAT('%', #{keyword}, '%')
-        ORDER BY created_at DESC
+        SELECT d.id, d.filename, d.original_filename, d.title, d.author, d.file_type,
+               d.file_size, d.content, d.category_id, d.created_at, d.updated_at
+        FROM documents d
+        WHERE d.original_filename LIKE CONCAT('%', #{keyword}, '%')
+           OR d.content LIKE CONCAT('%', #{keyword}, '%')
+           OR EXISTS (SELECT 1 FROM document_chunks c
+                      WHERE c.document_id = d.id
+                        AND c.content LIKE CONCAT('%', #{keyword}, '%'))
+        ORDER BY d.created_at DESC, d.id DESC
     </select>
 
     <select id="searchByKeywordPage" resultMap="BaseResultMap">
-        SELECT id, filename, original_filename, title, author, file_type, file_size, content, category_id, created_at, updated_at
-        FROM documents
-        WHERE content LIKE CONCAT('%', #{keyword}, '%') 
-           OR original_filename LIKE CONCAT('%', #{keyword}, '%')
-        ORDER BY created_at DESC
+        SELECT d.id, d.filename, d.original_filename, d.title, d.author, d.file_type,
+               d.file_size, d.content, d.category_id, d.created_at, d.updated_at
+        FROM documents d
+        WHERE d.original_filename LIKE CONCAT('%', #{keyword}, '%')
+           OR d.content LIKE CONCAT('%', #{keyword}, '%')
+           OR EXISTS (SELECT 1 FROM document_chunks c
+                      WHERE c.document_id = d.id
+                        AND c.content LIKE CONCAT('%', #{keyword}, '%'))
+        ORDER BY d.created_at DESC, d.id DESC
         LIMIT #{offset}, #{size}
     </select>
 
     <select id="countByKeyword" resultType="java.lang.Long">
-        SELECT COUNT(*) FROM documents
-        WHERE content LIKE CONCAT('%', #{keyword}, '%') 
-           OR original_filename LIKE CONCAT('%', #{keyword}, '%')
+        SELECT COUNT(*) FROM documents d
+        WHERE d.original_filename LIKE CONCAT('%', #{keyword}, '%')
+           OR d.content LIKE CONCAT('%', #{keyword}, '%')
+           OR EXISTS (SELECT 1 FROM document_chunks c
+                      WHERE c.document_id = d.id
+                        AND c.content LIKE CONCAT('%', #{keyword}, '%'))
     </select>
 
 </mapper>

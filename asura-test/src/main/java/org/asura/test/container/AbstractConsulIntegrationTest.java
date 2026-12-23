@@ -1,5 +1,6 @@
 package org.asura.test.container;
 
+import org.asura.test.Wait;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -7,6 +8,13 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.consul.ConsulContainer;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 
 /**
  * Consul 容器测试基类。
@@ -64,5 +72,47 @@ public abstract class AbstractConsulIntegrationTest {
                 () -> ContainerSupport.valueOr(CONSUL, () -> CONSUL.getHost(), "127.0.0.1"));
         registry.add("spring.cloud.consul.port", () -> ContainerSupport.valueOr(CONSUL,
                 () -> String.valueOf(CONSUL.getMappedPort(CONSUL_PORT)), String.valueOf(CONSUL_PORT)));
+    }
+
+    /**
+     * 冻结 Consul 进程（{@code docker pause}），模拟"注册中心抖动/不可达"。
+     *
+     * <p>为什么用 pause 而不是 {@code stop()} + {@code start()}：dev 模式的 Consul 把数据放在内存里，
+     * 重启后 Raft index 从头开始，而客户端 ConfigWatch 记着的是重启前的 index；服务端 index 比客户端小时，
+     * 变更会被当成"过期响应"忽略——之后改 KV 不再自动刷新，看起来像"热更新彻底坏了"。
+     * pause 只是冻结进程，内存与 index 都不动，恢复后长轮询立刻接上。</p>
+     *
+     * <p>使用方必须 {@code try/finally} 配 {@link #resumeConsul()}，否则整个测试类的后续用例都在等超时。</p>
+     */
+    protected static void pauseConsul() {
+        if (CONSUL == null) {
+            return;
+        }
+        CONSUL.getDockerClient().pauseContainerCmd(CONSUL.getContainerId()).exec();
+    }
+
+    /**
+     * 解冻 Consul，并等到 HTTP 端口真的能应答再返回（pause 刚解除时连接仍会被拒）。
+     */
+    protected static void resumeConsul() {
+        if (CONSUL == null) {
+            return;
+        }
+        CONSUL.getDockerClient().unpauseContainerCmd(CONSUL.getContainerId()).exec();
+        Wait.until(() -> {
+            try {
+                HttpResponse<String> response = HttpClient.newBuilder()
+                        .connectTimeout(Duration.ofSeconds(2)).build()
+                        .send(HttpRequest.newBuilder(URI.create(consulHttpUrl() + "/v1/status/leader"))
+                                        .timeout(Duration.ofSeconds(2)).GET().build(),
+                                HttpResponse.BodyHandlers.ofString());
+                return response.statusCode() == 200;
+            } catch (IOException e) {
+                return false;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }, Duration.ofSeconds(30), "Consul 解冻后 30 秒内仍未恢复应答");
     }
 }

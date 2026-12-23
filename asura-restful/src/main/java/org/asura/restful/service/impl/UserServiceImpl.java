@@ -174,12 +174,24 @@ public class UserServiceImpl implements UserService {
                 .anyMatch(u -> email.equalsIgnoreCase(u.getEmail()));
     }
 
+    /**
+     * 排序白名单。
+     *
+     * <p>原来 {@code default} 静默回落成 {@code createdAt}：{@code ?sortBy=id}、{@code ?sortBy=password}
+     * 都返回 200，客户端以为按自己指定的字段排好了，实际拿到的是创建时间序——排序没生效不会报错，
+     * 只有翻到第二页发现顺序不对才看得出来。本模块的 JSON 侧已经开着
+     * {@code fail-on-unknown-properties: true}（拼错字段直接 400），排序字段却宽容，同一份接口两套脾气。
+     *
+     * <p>现在未知字段直接 400 并列出可选值。空值（没传、或 {@code ?sortBy=}）仍按 createdAt 排。
+     */
     private Comparator<User> comparator(String sortBy, String sortDir) {
         Comparator<User> by = switch (sortBy == null ? "" : sortBy) {
+            case "" -> Comparator.comparing(User::getCreatedAt);
             case "username" -> Comparator.comparing(User::getUsername);
             case "email" -> Comparator.comparing(User::getEmail);
             case "status" -> Comparator.comparing(User::getStatus);
-            default -> Comparator.comparing(User::getCreatedAt);
+            default -> throw BusinessException.badRequest(
+                    "不支持的排序字段: " + sortBy + "，可选 createdAt、username、email、status");
         };
         return "asc".equalsIgnoreCase(sortDir) ? by : by.reversed();
     }

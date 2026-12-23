@@ -18,12 +18,14 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 冒烟：11 个基类在真实 Docker 上**每一个都能把容器拉起来、并把地址注入 Environment**。
@@ -167,6 +169,27 @@ class ContainerBaseStartupIT {
         }
         assertThat(response).as("Consul HTTP 30s 内没起来：%s", lastFailure).isNotNull();
         assertThat(response.statusCode()).as("Consul HTTP 不通").isEqualTo(200);
+
+        // 冻结/解冻是使用方模拟"注册中心抖动"的入口，自己也得能跑通。
+        // pause 后进程被冻住：TCP 连得上但永远不应答，所以断言超时而不是连接被拒。
+        AbstractConsulIntegrationTest.pauseConsul();
+        try {
+            assertThatThrownBy(() -> client.send(
+                    HttpRequest.newBuilder(URI.create(
+                                    AbstractConsulIntegrationTest.consulHttpUrl() + "/v1/status/leader"))
+                            .timeout(Duration.ofSeconds(2)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString()))
+                    .as("pause 后请求必须在 2 秒内超时，否则 pauseConsul 没生效")
+                    .isInstanceOf(HttpTimeoutException.class);
+        } finally {
+            AbstractConsulIntegrationTest.resumeConsul();
+        }
+        assertThat(client.send(
+                HttpRequest.newBuilder(URI.create(AbstractConsulIntegrationTest.consulHttpUrl() + "/v1/status/leader"))
+                        .timeout(Duration.ofSeconds(10)).GET().build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode())
+                .as("resumeConsul 返回时 Consul 必须已经能应答，否则调用方紧接着的请求会假失败")
+                .isEqualTo(200);
 
         stop(owner, "CONSUL");
     }

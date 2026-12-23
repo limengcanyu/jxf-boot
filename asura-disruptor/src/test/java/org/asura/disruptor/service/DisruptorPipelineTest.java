@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 
 /**
@@ -105,6 +106,76 @@ class DisruptorPipelineTest {
         // FatalExceptionHandler（后者会让该消费者线程直接退出，之后消息全堆积）
         await(() -> consumed.size() == 6);
         assertThat(consumed).containsExactly(1L, 2L, 3L, 4L, 5L, 6L);
+    }
+
+    @Test
+    @DisplayName("超长 payload 被拒在环外：容量不变、不消耗 id")
+    void rejectsOversizedPayloadBeforeTouchingRing() throws InterruptedException {
+        List<Long> consumed = new CopyOnWriteArrayList<>();
+        // 卡住消费：不卡的化第一条会被异步取走，remainingCapacity 会自己回升，
+        // 断言"容量没变"就变成跟消费者赛跑
+        CountDownLatch gate = new CountDownLatch(1);
+        disruptor = createDisruptor(8, (event, sequence, endOfBatch) -> {
+            try {
+                gate.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            consumed.add(event.getId());
+        });
+        MessagePublisher publisher = new MessagePublisher(disruptor.getRingBuffer());
+
+        long firstId = publisher.publish("order", "ok");
+        long capacityAfterFirst = publisher.remainingCapacity();
+        assertThat(capacityAfterFirst).isEqualTo(7);
+
+        String giant = "x".repeat(MessagePublisher.MAX_PAYLOAD_LENGTH + 1);
+        assertThatThrownBy(() -> publisher.publish("order", giant))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("payload 过长")
+                .hasMessageContaining(String.valueOf(MessagePublisher.MAX_PAYLOAD_LENGTH));
+
+        // 被拒的请求既没占槽（容量不变），也没浪费一个 id：下一条仍是 2 而不是 3。
+        // 原来校验放在 incrementAndGet() 之后，id 会跳号，排查日志时像是"丢了一条消息"
+        assertThat(publisher.remainingCapacity()).isEqualTo(capacityAfterFirst);
+        assertThat(publisher.publish("order", "ok")).isEqualTo(firstId + 1);
+        gate.countDown();
+
+        await(() -> consumed.size() == 2);
+        assertThat(consumed).containsExactly(firstId, firstId + 1);
+    }
+
+    @Test
+    @DisplayName("payload 恰好 64KB 通过，type 恰好 64 字符通过")
+    void acceptsBoundaryLengths() {
+        disruptor = createDisruptor(8, (event, sequence, endOfBatch) -> {
+        });
+        MessagePublisher publisher = new MessagePublisher(disruptor.getRingBuffer());
+
+        assertThat(publisher.publish("t".repeat(MessagePublisher.MAX_TYPE_LENGTH),
+                "x".repeat(MessagePublisher.MAX_PAYLOAD_LENGTH))).isPositive();
+        assertThat(publisher.publish("order", null)).isPositive();
+    }
+
+    @Test
+    @DisplayName("超长 type 与空 type 都在环外被拒")
+    void rejectsBadTypeBeforeTouchingRing() {
+        disruptor = createDisruptor(8, (event, sequence, endOfBatch) -> {
+        });
+        MessagePublisher publisher = new MessagePublisher(disruptor.getRingBuffer());
+        long capacity = publisher.remainingCapacity();
+
+        assertThatThrownBy(() -> publisher.publish("t".repeat(MessagePublisher.MAX_TYPE_LENGTH + 1), "p"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("type 过长");
+        assertThatThrownBy(() -> publisher.publish(null, "p"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("type 不能为空");
+        assertThatThrownBy(() -> publisher.publish("  ", "p"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("type 不能为空");
+
+        assertThat(publisher.remainingCapacity()).isEqualTo(capacity);
     }
 
     private Disruptor<MessageEvent> createDisruptor(int bufferSize,

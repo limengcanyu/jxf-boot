@@ -79,10 +79,12 @@ class VectorStoreServiceImplTest {
     }
 
     @Test
-    @DisplayName("namespace 里的特殊字符被清洗，不会污染 key 结构")
+    @DisplayName("namespace 里的特殊字符被清洗，且不会与「只差分隔符」的另一个名字串库")
     void sanitizesNamespace() {
         store.addDocuments("a:b c", List.of(document("带冒号的命名空间")));
-        assertThat(store.search("a_b_c", "带冒号的命名空间", 5)).hasSize(1);
+
+        assertThat(store.search("a:b c", "带冒号的命名空间", 5)).hasSize(1);
+        assertThat(store.search("a_b_c", "带冒号的命名空间", 5)).isEmpty();
     }
 
     @Test
@@ -209,5 +211,18 @@ class VectorStoreServiceImplTest {
         assertThat(store.search("default", "空白命名空间的文档", 5))
                 .extracting(VectorMatch::content)
                 .contains("空白命名空间的文档");
+    }
+
+    @Test
+    @DisplayName("两个中文 namespace 不会因为字符替换而撞成一个库：产品库里搜不到订单库的文档")
+    void cjkNamespacesStayIsolated() {
+        store.addDocuments("产品", List.of(document("北京天气预报说明")));
+        store.addDocuments("订单", List.of(document("订单支付流程说明")));
+
+        List<VectorMatch> inProduct = store.search("产品", "订单支付", 5);
+        List<VectorMatch> inOrder = store.search("订单", "订单支付", 5);
+
+        assertThat(inProduct).noneMatch(match -> match.content().contains("订单支付"));
+        assertThat(inOrder).anyMatch(match -> match.content().contains("订单支付"));
     }
 }

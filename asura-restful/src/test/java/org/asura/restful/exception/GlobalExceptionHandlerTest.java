@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Path;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -26,6 +27,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.validation.ObjectError;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -376,5 +378,35 @@ class GlobalExceptionHandlerTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody().message()).contains("multipart/form-data");
+    }
+
+    @Test
+    @DisplayName("406 带 JSON body：协商已失败，返回 ApiResponse 会被协商第二次，还是空响应")
+    void notAcceptableCarriesBody() {
+        ResponseEntity<byte[]> response = handler.handleNotAcceptable(
+                new HttpMediaTypeNotAcceptableException(List.of(MediaType.APPLICATION_XML)));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(new String(response.getBody(), StandardCharsets.UTF_8))
+                .contains("\"code\":406")
+                .contains("Accept");
+    }
+
+    @Test
+    @DisplayName("每条错误响应都声明 Content-Type：否则 Accept: application/xml 时 body 写不出去")
+    void everyResponseDeclaresJson() {
+        assertThat(handler.handleNoResource(
+                new org.springframework.web.servlet.resource.NoResourceFoundException(
+                        HttpMethod.GET, "No static resource api/nope", "nope"))
+                .getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(handler.handleMethodNotSupported(new HttpRequestMethodNotSupportedException("DELETE"))
+                .getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(handler.handleMediaTypeNotSupported(new HttpMediaTypeNotSupportedException("text/plain"))
+                .getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(handler.handleMissingParameterException(new org.springframework.web.bind.MissingServletRequestParameterException(
+                        "page", "Integer")).getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(handler.handleException(new IllegalStateException("x"))
+                .getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
     }
 }

@@ -11,6 +11,9 @@ import java.time.Duration;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -82,4 +85,15 @@ class CacheServiceTest {
         assertThat(service.evict("a")).isFalse();
         assertThat(service.evict("b")).isFalse();
     }
+    @Test
+    @DisplayName("写 null 直接拒：写进去的是字面量 null，读回来一律未命中——200 成功但缓存永远读不到")
+    void putRejectsNullValue() {
+        // 实测 POST {"value":null} 返回 200，keys 里 asura:cache:k2 也在，但 GET 永远 404
+        assertThatThrownBy(() -> service.put("k", null, Duration.ofSeconds(30)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不能为 null");
+
+        verify(valueOps, org.mockito.Mockito.never()).set(anyString(), any(), any(Duration.class));
+    }
+
 }

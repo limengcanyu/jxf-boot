@@ -2,6 +2,7 @@ package org.asura.disruptor;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.asura.disruptor.service.MessagePublisher;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -69,6 +70,24 @@ class DisruptorEndpointsIT {
 
         HttpResponse<String> blankType = post("{\"type\":\"   \",\"payload\":\"hello\"}");
         assertThat(blankType.statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("超长 payload / type 在 400 被拒，不进环、不占堆")
+    void oversizedPayloadIs400() throws Exception {
+        // 改前：这样的请求直接拿到 202。环 1024 个槽会在被覆盖前一直持有 payload，
+        // 一条 5MB 就是 5GB 的量级，堆在没人察觉的时候被吃掉
+        String giant = "x".repeat(MessagePublisher.MAX_PAYLOAD_LENGTH + 1);
+        HttpResponse<String> big = post("{\"type\":\"order\",\"payload\":\"" + giant + "\"}");
+        assertThat(big.statusCode()).isEqualTo(400);
+        JsonNode bigBody = mapper.readTree(big.body());
+        assertThat(bigBody.get("error").asText()).isEqualTo("bad-request");
+        assertThat(bigBody.get("message").asText()).contains("payload 过长");
+
+        String longType = "t".repeat(MessagePublisher.MAX_TYPE_LENGTH + 1);
+        HttpResponse<String> badType = post("{\"type\":\"" + longType + "\",\"payload\":\"p\"}");
+        assertThat(badType.statusCode()).isEqualTo(400);
+        assertThat(mapper.readTree(badType.body()).get("message").asText()).contains("type 过长");
     }
 
     @Test

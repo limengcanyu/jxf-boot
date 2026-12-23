@@ -26,7 +26,9 @@ public class DemoController {
 
 	private final Counter userQueries;
 
-	private final Timer queryTimer;
+	private final Timer companyTimer;
+
+	private final Timer userTimer;
 
 	public DemoController(MeterRegistry registry) {
 		this.companyQueries = Counter.builder("asura.monitor.query")
@@ -37,14 +39,24 @@ public class DemoController {
 			.tag("type", "user")
 			.description("用户信息查询次数")
 			.register(registry);
-		this.queryTimer = Timer.builder("asura.monitor.query.duration")
-			.description("查询耗时")
+		// 两条耗时指标都带 type，且发布直方图：
+		// 不带 type 时 company 与 user 混在一个 timer 里，P99 是两者叠加，慢的是哪个接口查不出来；
+		// 不发布直方图时 Prometheus 只有 _count/_sum，算出来的是平均值，长尾永远看不见。
+		this.companyTimer = Timer.builder("asura.monitor.query.duration")
+			.tag("type", "company")
+			.description("公司信息查询耗时")
+			.publishPercentileHistogram()
+			.register(registry);
+		this.userTimer = Timer.builder("asura.monitor.query.duration")
+			.tag("type", "user")
+			.description("用户信息查询耗时")
+			.publishPercentileHistogram()
 			.register(registry);
 	}
 
 	@GetMapping("/company/{id}")
 	public CompanyInfoDTO company(@PathVariable long id) {
-		return queryTimer.record(() -> {
+		return companyTimer.record(() -> {
 			companyQueries.increment();
 			return new CompanyInfoDTO(id, "C00001", "公司C00001");
 		});
@@ -52,7 +64,7 @@ public class DemoController {
 
 	@GetMapping("/user/{id}")
 	public UserInfoDTO user(@PathVariable long id) {
-		return queryTimer.record(() -> {
+		return userTimer.record(() -> {
 			userQueries.increment();
 			return new UserInfoDTO(id, "rock");
 		});

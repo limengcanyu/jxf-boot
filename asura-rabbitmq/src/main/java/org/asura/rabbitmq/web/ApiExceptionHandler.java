@@ -1,6 +1,7 @@
 package org.asura.rabbitmq.web;
 
 import lombok.extern.slf4j.Slf4j;
+import org.asura.rabbitmq.exception.BlankNoticeException;
 import org.asura.rabbitmq.exception.MessageNotRoutableException;
 import org.asura.rabbitmq.exception.MessagePublishException;
 import org.asura.rabbitmq.exception.OrderNotFoundException;
@@ -36,6 +37,11 @@ public class ApiExceptionHandler {
     @ExceptionHandler(OrderNotFoundException.class)
     public ProblemDetail handleNotFound(OrderNotFoundException e) {
         return problem(HttpStatus.NOT_FOUND, "资源不存在", e.getMessage());
+    }
+
+    @ExceptionHandler(BlankNoticeException.class)
+    public ProblemDetail handleBlankNotice(BlankNoticeException e) {
+        return problem(HttpStatus.BAD_REQUEST, "请求参数不合法", e.getMessage());
     }
 
     @ExceptionHandler({MessagePublishException.class, MessageNotRoutableException.class})

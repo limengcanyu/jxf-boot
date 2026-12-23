@@ -67,9 +67,12 @@ class ScheduleTriggerIT extends AbstractScheduleIT {
             admin.resume();
         }
 
+        // 恢复的瞬间可能正好卡在"上一轮还在跑"的 BLOCKED 上（cron 每秒一次、单轮 60ms），
+        // 直接断 NORMAL 会偶发红；这里等它回到可调度状态，再断真正要验的"下次触发时间回来了"
+        Wait.until(() -> "NORMAL".equals(admin.status().triggerState()),
+                Duration.ofSeconds(8), "等待触发器恢复为 NORMAL");
         SettlementJobAdmin.JobStatus resumed = admin.status();
-        assertThat(resumed.triggerState()).isEqualTo("NORMAL");
-        assertThat(resumed.nextFireTime()).isNotNull();
+        assertThat(resumed.nextFireTime()).as("恢复后必须重新给出下次触发时间").isNotNull();
     }
 
     @DynamicPropertySource

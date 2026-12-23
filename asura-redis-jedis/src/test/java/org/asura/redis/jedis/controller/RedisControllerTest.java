@@ -64,14 +64,21 @@ class RedisControllerTest {
     }
 
     @Test
-    @DisplayName("TTL 查询带 0 时不能报错——Duration.ZERO 的 toSeconds() 必须能正常序列化")
-    void incrementWithZeroTtl() throws Exception {
-        when(counterService.increment("x", Duration.ofSeconds(0))).thenReturn(1L);
-        when(counterService.ttl("x")).thenReturn(Duration.ZERO);
+    @DisplayName("自增接口 TTL 为 0 或负数返回 400：EXPIRE 0 会让 Redis 立刻删 key，计数永远从 1 开始")
+    void incrementRejectsNonPositiveTtl() throws Exception {
+        // 改前是 200 + value=1 + ttlSeconds=0：看起来自增成功，实际 key 当场被删，
+        // 下一次调用又从 1 开始，客户端完全看不出计数器失效
+        when(counterService.increment("x", Duration.ofSeconds(0)))
+                .thenThrow(new IllegalArgumentException("ttl 必须是正数，收到 0"));
+        when(counterService.increment("x", Duration.ofSeconds(-5)))
+                .thenThrow(new IllegalArgumentException("ttl 必须是正数，收到 -5"));
 
-        mvc.perform(get("/redis/counter/x").param("ttlSeconds", "0"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.ttlSeconds").value(0));
+        for (String ttl : new String[]{"0", "-5"}) {
+            mvc.perform(get("/redis/counter/x").param("ttlSeconds", ttl))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.title").value("参数不合法"))
+                    .andExpect(jsonPath("$.detail").value("ttl 必须是正数，收到 " + ttl));
+        }
     }
 
     @Test
@@ -137,7 +144,11 @@ class RedisControllerTest {
         when(cacheService.get(anyString())).thenReturn(Optional.empty());
 
         mvc.perform(get("/redis/cache/none"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                // 改前是零字节 body：前端按信封解析拿到空串，只能自己编"缓存不存在"
+                .andExpect(jsonPath("$.title").value("缓存未命中"))
+                .andExpect(jsonPath("$.detail").value("缓存未命中：none"))
+                .andExpect(jsonPath("$.key").value("none"));
     }
 
     @Test

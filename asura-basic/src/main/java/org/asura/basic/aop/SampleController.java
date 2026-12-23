@@ -1,5 +1,7 @@
 package org.asura.basic.aop;
 
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import org.asura.basic.dto.ApiResult;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -28,9 +30,11 @@ public class SampleController {
 
     /** curl "http://localhost:8174/aop/compute?tenantId=tenant_001&companyId=company_001&salaryMonth=2020-01" */
     @GetMapping("/compute")
-    public ApiResult<String> compute(@RequestParam String tenantId,
-                                     @RequestParam String companyId,
-                                     @RequestParam String salaryMonth) {
+    public ApiResult<String> compute(
+            @RequestParam @NotBlank(message = "租户不能为空") String tenantId,
+            @RequestParam @NotBlank(message = "公司不能为空") String companyId,
+            @RequestParam @NotBlank(message = "薪资月份不能为空")
+            @Pattern(regexp = "\\d{4}-(0[1-9]|1[0-2])", message = "薪资月份格式应为 yyyy-MM") String salaryMonth) {
         return ApiResult.ok(sampleService.compute());
     }
 
@@ -42,9 +46,11 @@ public class SampleController {
      * 于是"方法级切面也能看到异常"这件事从未真正演示过。
      */
     @GetMapping("/compute/error")
-    public ApiResult<String> computeError(@RequestParam String tenantId,
-                                          @RequestParam String companyId,
-                                          @RequestParam String salaryMonth) {
+    public ApiResult<String> computeError(
+            @RequestParam @NotBlank(message = "租户不能为空") String tenantId,
+            @RequestParam @NotBlank(message = "公司不能为空") String companyId,
+            @RequestParam @NotBlank(message = "薪资月份不能为空")
+            @Pattern(regexp = "\\d{4}-(0[1-9]|1[0-2])", message = "薪资月份格式应为 yyyy-MM") String salaryMonth) {
         return ApiResult.ok(sampleService.computeAndFail());
     }
 }

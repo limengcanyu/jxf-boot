@@ -8,9 +8,11 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.micrometer.core.instrument.Timer;
+import org.asura.common.util.UlidGenerator;
 import org.asura.log.alert.SlowRequestHandler;
 import org.asura.log.interceptor.RequestMonitorInterceptor;
 import org.asura.log.metrics.RequestMetrics;
+import org.asura.log.trace.TraceIdFilter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -21,6 +23,9 @@ import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -130,6 +135,43 @@ class RequestMonitorIT {
 			.isEqualTo(HttpStatus.BAD_REQUEST);
 		assertThat(rest.getForEntity("/api/test/delay?delayMs=600000", String.class).getStatusCode())
 			.isEqualTo(HttpStatus.BAD_REQUEST);
+	}
+
+	@Test
+	@DisplayName("表单数组与嵌套属性的 key 也脱敏：password[] / user.password 是真会出现的形态")
+	void masksArrayAndNestedKeys() {
+		rest.getForEntity("/api/test/with-params?name=test&password[]=654321&user.password=888888", String.class);
+
+		assertThat(interceptorLogs.list)
+			.extracting(ILoggingEvent::getFormattedMessage)
+			.anySatisfy(message -> assertThat(message).contains("GET:/api/test/with-params"))
+			.allSatisfy(message -> assertThat(message).doesNotContain("654321", "888888"));
+	}
+
+	@Test
+	@DisplayName("超长的 X-Trace-Id 不采用：响应头换成自己生成的 ULID，不把 200 字符的串写回去")
+	void unsafeTraceIdHeaderIsReplaced() {
+		HttpHeaders headers = new HttpHeaders();
+		headers.add(TraceIdFilter.TRACE_ID_HEADER, "a".repeat(200));
+
+		ResponseEntity<String> response = rest.exchange("/api/test/basic", HttpMethod.GET,
+				new HttpEntity<>(headers), String.class);
+
+		String traceId = response.getHeaders().getFirst(TraceIdFilter.TRACE_ID_HEADER);
+		assertThat(traceId).isNotNull();
+		assertThat(UlidGenerator.isValid(traceId)).isTrue();
+	}
+
+	@Test
+	@DisplayName("合法的上游 traceId 原样沿用，跨服务串联不被打断")
+	void safeTraceIdHeaderIsReused() {
+		HttpHeaders headers = new HttpHeaders();
+		headers.add(TraceIdFilter.TRACE_ID_HEADER, "gateway-abc_1.2");
+
+		ResponseEntity<String> response = rest.exchange("/api/test/basic", HttpMethod.GET,
+				new HttpEntity<>(headers), String.class);
+
+		assertThat(response.getHeaders().getFirst(TraceIdFilter.TRACE_ID_HEADER)).isEqualTo("gateway-abc_1.2");
 	}
 
 	private static void attach(Class<?> type, ListAppender<ILoggingEvent> appender) {

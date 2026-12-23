@@ -1,5 +1,6 @@
 package org.asura.redis.jedis.web;
 
+import org.asura.redis.jedis.exception.CacheMissException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
@@ -111,6 +112,20 @@ public class ApiExceptionHandler {
         ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST,
                 "缺少必填参数：" + e.getParameterName());
         detail.setTitle("缺少参数");
+        return detail;
+    }
+
+    /**
+     * 缓存未命中。
+     *
+     * <p>以前控制器 {@code ResponseEntity.notFound().build()}，状态码 404 但 body 零字节；
+     * 统一到这里之后前端拿到的是 {@code {"detail":"缓存未命中：xxx","status":404,"title":"缓存未命中"}}。
+     */
+    @ExceptionHandler(CacheMissException.class)
+    public ProblemDetail onCacheMiss(CacheMissException e) {
+        ProblemDetail detail = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, e.getMessage());
+        detail.setTitle("缓存未命中");
+        detail.setProperty("key", e.key());
         return detail;
     }
 

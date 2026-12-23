@@ -35,6 +35,11 @@ import graphql.language.SelectionSet;
  * {@code __type}）的自省查询用更宽松的上限。自省不会进业务 DataFetcher，不必和业务查询抢同一个预算，
  * 但也不能干脆不限——{@code ofType { ofType { ofType ... } }} 一样能被写深。
  *
+ * <p>判定的口径是"**顶层每一个** selection 都是元字段"，不是"含有元字段"。后者等于给了一条免费的后门：
+ * Apollo / urql 这类客户端每次请求都会自动加一个 {@code __typename}，只要它出现在顶层，
+ * 一份 9 层的业务查询就被当成自省、拿 20 的预算跑完——深度限制形同虚设。
+ * 严格"全部"之后，{@code { __schema { ... } }} 仍是自省，{@code { authors { ... } __typename }} 回到业务档。
+ *
  * <p>另外把中止异常的 {@code extensions.code} 补成 {@code QUERY_TOO_DEEP}：模块里其余错误都带 code，
  * 客户端按 code 分支，只有深度超限这条露出的是骨架 {@code classification: ExecutionAborted}，
  * 前端只能去匹配英文报错文本。
@@ -71,35 +76,41 @@ public class DepthLimitInstrumentation extends SimplePerformantInstrumentation {
         }
     }
 
-    /** 操作的顶层选择里出现元字段即视为自省查询。 */
+    /**
+     * 自省查询的判据：顶层<b>每一个</b> selection 都是元字段。
+     *
+     * <p>不能用"含有元字段"——{@code __typename} 也是元字段，而客户端默认就会加它，
+     * 于是"业务查询 + __typename"会被判成自省、拿宽松上限跑完。
+     */
     static boolean isIntrospection(OperationDefinition operation, Map<String, FragmentDefinition> fragments) {
         if (operation == null) {
             return false;
         }
-        return containsMetaField(operation.getSelectionSet(), fragments, 0);
+        return allMetaFields(operation.getSelectionSet(), fragments, 0);
     }
 
-    static boolean containsMetaField(SelectionSet selectionSet, Map<String, FragmentDefinition> fragments,
-            int depth) {
+    static boolean allMetaFields(SelectionSet selectionSet, Map<String, FragmentDefinition> fragments, int depth) {
         if (selectionSet == null || depth > MAX_FRAGMENT_LOOKUP_DEPTH) {
             return false;
         }
         for (Selection<?> selection : selectionSet.getSelections()) {
-            if (selection instanceof Field field && field.getName().startsWith("__")) {
-                return true;
+            // graphql-java 里 Selection 只有三种实现：Field / InlineFragment / FragmentSpread。
+            // 所以最后一个 else 不必再判类型、也不需要"其它类型"的兜底分支——
+            // 那种分支永远走不到，只会让覆盖率报表出现一行永远红的假缺口。
+            boolean metaField;
+            if (selection instanceof Field field) {
+                metaField = field.getName().startsWith("__");
+            } else if (selection instanceof InlineFragment inline) {
+                metaField = allMetaFields(inline.getSelectionSet(), fragments, depth + 1);
+            } else {
+                FragmentDefinition fragment = fragments.get(((FragmentSpread) selection).getName());
+                metaField = fragment != null && allMetaFields(fragment.getSelectionSet(), fragments, depth + 1);
             }
-            if (selection instanceof InlineFragment inline
-                    && containsMetaField(inline.getSelectionSet(), fragments, depth + 1)) {
-                return true;
-            }
-            if (selection instanceof FragmentSpread spread) {
-                FragmentDefinition fragment = fragments.get(spread.getName());
-                if (fragment != null && containsMetaField(fragment.getSelectionSet(), fragments, depth + 1)) {
-                    return true;
-                }
+            if (!metaField) {
+                return false;
             }
         }
-        return false;
+        return true;
     }
 
     private static AbortExecutionException withCode(AbortExecutionException abort) {

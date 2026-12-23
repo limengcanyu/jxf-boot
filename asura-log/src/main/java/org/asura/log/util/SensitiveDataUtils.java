@@ -28,6 +28,9 @@ public final class SensitiveDataUtils {
 			"password", "passwd", "pwd", "secret", "token", "accesstoken", "refreshtoken",
 			"mobile", "phone", "tel", "idcard", "idno", "cardno", "bankcard");
 
+	/** key 归一化时要去掉的空白（{@code password [ ]} 这种写法也见过）。 */
+	private static final Pattern WHITESPACE = Pattern.compile("\\s");
+
 	private static final Pattern MOBILE = Pattern.compile("(?<!\\d)(1[3-9]\\d)\\d{4}(\\d{4})(?!\\d)");
 
 	private static final Pattern ID_CARD = Pattern.compile("(?<!\\d)(\\d{6})\\d{8}(\\d{3}[\\dXx])(?!\\d)");
@@ -101,10 +104,56 @@ public final class SensitiveDataUtils {
 		if (value == null) {
 			return "null";
 		}
-		if (SENSITIVE_KEYS.contains(key.toLowerCase(Locale.ROOT))) {
+		if (isSensitiveKey(key)) {
 			return "***";
 		}
 		return desensitize(value);
+	}
+
+	/**
+	 * 判断这个参数名是不是敏感字段。
+	 *
+	 * <p>只做 {@code key.toLowerCase()} 是不够的——实际进到 {@code getParameterMap()} 的 key
+	 * 有好几种形态，逐个都在名单外：
+	 * <ul>
+	 *   <li>表单数组：{@code password[]}、{@code password[][]}（前端 {@code FormData.append} 的默认写法）</li>
+	 *   <li>对象绑定：{@code user.password}、{@code credentials.accessToken}（Spring 的嵌套属性）</li>
+	 *   <li>带前后缀的驼峰：{@code loginPwd}、{@code userMobile}</li>
+	 * </ul>
+	 * 实测这四种在修复前都是<b>明文进日志</b>：{@code {password=***, password[]=654321, user.password=888888, loginPwd=abc123}}。
+	 * 这和本类注释里记的老坑是同一件事的另一个版本——那时是正则只吃半截，这次是 key 变体不在名单里。
+	 *
+	 * <p>所以先归一化（小写、去空白、剥掉末尾的 {@code []}、取最后一个 {@code .} 之后的部分），
+	 * 再做"等于"或"以敏感词结尾"的判断。{@code endsWith} 会顺带盖掉 {@code hotel} 这类误伤，
+	 * 但多盖一个字段只是日志少点信息，漏盖一个就是密码进日志——这个方向上的偏差必须偏向安全。
+	 */
+	private static boolean isSensitiveKey(String key) {
+		String normalized = normalizeKey(key);
+		if (normalized.isEmpty()) {
+			return false;
+		}
+		if (SENSITIVE_KEYS.contains(normalized)) {
+			return true;
+		}
+		for (String sensitive : SENSITIVE_KEYS) {
+			if (normalized.endsWith(sensitive)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** 入参 key 来自 {@link #desensitizeParams(Map)} 的 {@link TreeMap}，不可能是 null，故不再兜空。 */
+	private static String normalizeKey(String key) {
+		String normalized = WHITESPACE.matcher(key.toLowerCase(Locale.ROOT)).replaceAll("");
+		while (normalized.endsWith("[]")) {
+			normalized = normalized.substring(0, normalized.length() - 2);
+		}
+		int lastDot = normalized.lastIndexOf('.');
+		if (lastDot >= 0) {
+			normalized = normalized.substring(lastDot + 1);
+		}
+		return normalized;
 	}
 
 }

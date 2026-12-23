@@ -2,7 +2,9 @@ package org.asura.jwt;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
+import io.jsonwebtoken.IncorrectClaimException;
 import io.jsonwebtoken.JwtException;
+import io.jsonwebtoken.Jwts;
 import org.asura.jwt.constant.JwtConst;
 import org.asura.jwt.constant.TokenConst;
 import org.asura.jwt.entity.TokenEntity;
@@ -86,6 +88,39 @@ class JJwtRsaUtilsTest {
 
         assertThat(claims.getIssuedAt()).isNotNull();
         assertThat(claims.getExpiration()).isNull();
+    }
+
+    @Test
+    @DisplayName("签出来的令牌带本模块签发人，iss 与 HS 侧同一个值")
+    void issuedTokenCarriesModuleIssuer() {
+        Claims claims = JJwtRsaUtils.readJWS(publicKey, JJwtRsaUtils.creatJWS(privateKey, tokenEntity()));
+
+        assertThat(claims.getIssuer()).isEqualTo(JwtConst.ISSUER);
+    }
+
+    @Test
+    @DisplayName("iss 不是本模块的令牌一律拒：换一把私钥签也一样，不能只看签名")
+    void foreignIssuerIsRejected() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        KeyPair other = generator.generateKeyPair();
+        String otherPrivate = Base64.getEncoder().encodeToString(other.getPrivate().getEncoded());
+        String foreign = JJwtRsaUtils.creatJWS(otherPrivate, tokenEntity());
+
+        // 换成别人的公钥验，先过的是"签名不匹配"；用同一把公钥验 iss 才会暴露 issuer 问题
+        assertThatThrownBy(() -> JJwtRsaUtils.readJWS(publicKey, foreign))
+                .isInstanceOf(JwtException.class);
+
+        // 直接篡改 iss 但用同一把私钥重签：签名是对的，只有 iss 不对
+        String wrongIssuer = Jwts.builder()
+                .claim(TokenConst.USER_ID, "user-1")
+                .issuer("another-service")
+                .signWith(other.getPrivate(), Jwts.SIG.RS256)
+                .compact();
+        String otherPublic = Base64.getEncoder().encodeToString(other.getPublic().getEncoded());
+        assertThatThrownBy(() -> JJwtRsaUtils.readJWS(otherPublic, wrongIssuer))
+                .isInstanceOf(IncorrectClaimException.class)
+                .hasMessageContaining("iss");
     }
 
     @Test

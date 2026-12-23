@@ -5,11 +5,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.UUID;
+import javax.sql.DataSource;
 import org.asura.postgresql.domain.Address;
 import org.asura.postgresql.domain.Company;
 import org.asura.postgresql.domain.IndustryStat;
 import org.asura.postgresql.service.CompanyService;
 import org.asura.postgresql.tenant.TenantContext;
+import org.asura.postgresql.web.PageResult;
 import org.asura.test.container.AbstractPostgresIntegrationTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -17,6 +19,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * PostgreSQL 特有能力的验证：分组聚合、jsonb 查询、ON CONFLICT 幂等导入。
@@ -27,10 +30,16 @@ class CompanyQueryIT extends AbstractPostgresIntegrationTest {
     @Autowired
     private CompanyService companyService;
 
+    @Autowired
+    private DataSource dataSource;
+
+    private JdbcTemplate jdbcTemplate;
+
     @BeforeEach
     void bindTenant() {
         // 每个测试用独立租户，避免聚合统计互相干扰
         TenantContext.set("tenant_query_" + UUID.randomUUID().toString().substring(0, 8));
+        jdbcTemplate = new JdbcTemplate(dataSource);
     }
 
     @AfterEach
@@ -111,6 +120,28 @@ class CompanyQueryIT extends AbstractPostgresIntegrationTest {
         List<Company> hit = companyService.page(null, "a_c", 1, 100).records();
 
         assertThat(hit).extracting(Company::getName).containsExactly("a_c");
+    }
+
+    @Test
+    @DisplayName("一条坏 address 不毁整页：其余公司照常返回，坏的那条地址为 null")
+    void dirtyAddressDoesNotBreakPage() {
+        Company good = companyService.create("好地址公司", "IT", new BigDecimal("1.00"),
+                new Address("浙江省", "杭州市", "文一路"));
+        Company bad = companyService.create("坏地址公司", "IT", new BigDecimal("2.00"), null);
+        // 直接写库造脏：jsonb 列没有 schema 约束，历史数据可能是字符串/数组/数字
+        jdbcTemplate.update("update company set address = '\"abc\"'::jsonb where id = ?", bad.getId());
+
+        PageResult<Company> page = companyService.page("IT", null, 1, 10);
+
+        assertThat(page.records()).hasSize(2);
+        assertThat(page.records()).filteredOn(c -> c.getId().equals(good.getId()))
+                .singleElement()
+                .satisfies(c -> assertThat(c.getAddress()).isEqualTo(new Address("浙江省", "杭州市", "文一路")));
+
+        Company reloaded = companyService.require(bad.getId());
+        assertThat(reloaded.getName()).isEqualTo("坏地址公司");
+        assertThat(reloaded.getIndustry()).isEqualTo("IT");
+        assertThat(reloaded.getAddress()).isNull();
     }
 
     private Company company(String name) {

@@ -10,6 +10,7 @@ import org.asura.ai.mapper.DocumentChunkMapper;
 import org.asura.ai.mapper.DocumentMapper;
 import org.asura.ai.service.DocumentProcessingService;
 import org.asura.ai.service.DocumentService;
+import org.asura.ai.utils.LikePatterns;
 import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.ai.vectorstore.VectorStore;
 import org.slf4j.Logger;
@@ -231,7 +232,8 @@ public class DocumentServiceImpl implements DocumentService {
      */
     @Override
     public List<Document> searchDocuments(String keyword) {
-        return sqlSessionTemplate.selectList("org.asura.ai.mapper.DocumentMapper.searchByKeyword", keyword);
+        return sqlSessionTemplate.selectList("org.asura.ai.mapper.DocumentMapper.searchByKeyword",
+                LikePatterns.escape(keyword));
     }
 
     /**
@@ -250,13 +252,16 @@ public class DocumentServiceImpl implements DocumentService {
         }
         PageResponse.requireValidPage(page, size);
 
+        // 转义后再拼 LIKE：否则搜一个 % 就是全表、搜 _ 匹配任意单字符（都不报错，只返回错结果）
+        String pattern = LikePatterns.escape(keyword);
+
         Map<String, Object> params = new HashMap<>();
-        params.put("keyword", keyword);
+        params.put("keyword", pattern);
         params.put("offset", PageResponse.offsetOf(page, size));
         params.put("size", size);
 
         List<Document> content = sqlSessionTemplate.selectList("org.asura.ai.mapper.DocumentMapper.searchByKeywordPage", params);
-        Long totalElements = sqlSessionTemplate.selectOne("org.asura.ai.mapper.DocumentMapper.countByKeyword", keyword);
+        Long totalElements = sqlSessionTemplate.selectOne("org.asura.ai.mapper.DocumentMapper.countByKeyword", pattern);
 
         return new PageResponse<>(content, totalElements == null ? 0L : totalElements, page, size);
     }
@@ -266,8 +271,16 @@ public class DocumentServiceImpl implements DocumentService {
         LambdaQueryWrapper<Document> query = new LambdaQueryWrapper<>();
 
         if (StringUtils.hasText(request.getKeyword())) {
-            query.and(q -> q.like(Document::getTitle, request.getKeyword())
-                    .or().like(Document::getContent, request.getKeyword()));
+            String pattern = LikePatterns.escape(request.getKeyword());
+            // 正文有两个来源：老数据（种子/迁移）在 documents.content，
+            // 新的上传路径只写 document_chunks（documents.content 为 NULL）。
+            // 两个都要查，否则修好一边就漏另一边。
+            query.and(q -> q.like(Document::getTitle, pattern)
+                    .or().like(Document::getOriginalFilename, pattern)
+                    .or().like(Document::getContent, pattern)
+                    .or().exists("SELECT 1 FROM document_chunks c "
+                            + "WHERE c.document_id = documents.id "
+                            + "AND c.content LIKE {0}", "%" + pattern + "%"));
         }
 
         if (request.getCategoryId() != null) {
@@ -275,7 +288,7 @@ public class DocumentServiceImpl implements DocumentService {
         }
 
         if (StringUtils.hasText(request.getAuthor())) {
-            query.like(Document::getAuthor, request.getAuthor());
+            query.like(Document::getAuthor, LikePatterns.escape(request.getAuthor()));
         }
 
         if (request.getStartDate() != null) {
@@ -286,7 +299,8 @@ public class DocumentServiceImpl implements DocumentService {
             query.le(Document::getCreatedAt, request.getEndDate());
         }
 
-        query.orderByDesc(Document::getCreatedAt);
+        // created_at 秒精度，同秒多条时只按它排序先后不定；补 id 让顺序确定
+        query.orderByDesc(Document::getCreatedAt).orderByDesc(Document::getId);
 
         return documentMapper.selectList(query);
     }

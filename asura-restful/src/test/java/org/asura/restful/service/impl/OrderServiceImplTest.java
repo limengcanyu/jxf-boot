@@ -184,7 +184,11 @@ class OrderServiceImplTest {
         assertThat(amounts("totalAmount", "asc")).containsExactly(new BigDecimal("10.00"), new BigDecimal("20.00"));
         assertThat(amounts("totalAmount", "desc")).containsExactly(new BigDecimal("20.00"), new BigDecimal("10.00"));
         assertThat(statuses("status", "asc")).containsExactly(0, 2);
-        assertThat(orderNos("unknown", "asc")).hasSize(2);        // 未知字段回落创建时间
+        // 未知字段不再静默回落成 createdAt（见 UserServiceImplTest 同条用例的说明）
+        assertThatThrownBy(() -> orderNos("unknown", "asc"))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("不支持的排序字段: unknown")
+                .hasMessageContaining("totalAmount");
         assertThat(orderNos(null, "desc")).hasSize(2);            // 不传字段同样不报错
     }
 

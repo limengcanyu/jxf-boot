@@ -10,7 +10,7 @@
 | 取能力 Bean | `ObjectProvider<AcmeService>` | `@Resource` 字段注入，开关一关就起不来 |
 | 暴露能力 | `POST /api/acme/sign` 返回算法名+签名+原文长度 | `GET /print` 返回 `acmeService.print()` |
 | 错误响应 | RFC 9457 `ProblemDetail`，业务码分开（400/503） | 无异常处理，全 500 |
-| 配置可见性 | `GET /api/acme/info` 只说 apiKey 是否配置 | 直接把配置打印出来 |
+| 配置可见性 | `GET /api/acme/info` 只说 apiKey 是否配置，base-url 去掉 `user:pass@` | 直接把配置打印出来 |
 | 包结构 | `web` / `web.dto` / `exception` | 控制器、异常、DTO 全塞在启动类里 |
 | 端口 | 8092（避开 8080 admin、8091 arthas） | 8080，和 admin 冲突 |
 
@@ -31,7 +31,7 @@ src/main/resources/application.yml
 
 ```bash
 mvn -B -pl asura-custom-starter-test -am -DskipTests clean package
-java -jar asura-custom-starter-test/target/asura-custom-starter-test-1.6.0-SNAPSHOT.jar
+java -jar asura-custom-starter-test/target/asura-custom-starter-test-1.6.1-SNAPSHOT.jar
 ```
 
 实测启动 `2.727 seconds`，`Tomcat started on port 8092 (http)`。
@@ -119,6 +119,8 @@ curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8093/api/acme/sign \
    但和 `@ConfigurationProperties` 的 kebab-case 约定不一致，迁移到 `.yml` 后改成 `check-location` / `login-timeout`。
 3. **原端口 8080 与 asura-admin 冲突**：改到 8092。
 4. **`configprops` 里看到的是 `******`**：Boot 默认脱敏敏感值，属正常现象，不是没绑定。
+   同理，`/api/acme/info` 里的 `baseUrl` 也做了脱敏：`acme.base-url=https://user:pass@acme.example.com`
+   起服务后返回的是 `https://acme.example.com`，启动日志里 `user:pass` 出现 0 次。
 5. **在 `application.yml` 末尾另起一个 `server:` 写 `server.error.*` 会直接启动失败**（重复键），
    必须并进已有的 `server:` 块。
 6. **`getSupportedMethods()` 在 Spring 7 返回 `String[]` 而不是 `Set<HttpMethod>`**，拼 detail 时要先转 `List`。

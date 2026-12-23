@@ -329,4 +329,75 @@ class WorkflowTaskServiceTest {
         when(link.getGroupId()).thenReturn(groupId);
         return link;
     }
+
+    @Test
+    @DisplayName("签收：userId 前后空白去掉后再交给引擎，否则 \" liu \" 和 \"liu\" 成了两个人")
+    void claimTrimsUserId() {
+        stubTaskQuery(taskWithAssignee("t-20", "pi-20", null));
+
+        service.claim("t-20", "  liu  ");
+
+        verify(taskService).claim("t-20", "liu");
+    }
+
+    @Test
+    @DisplayName("签收：userId 全是空白直接 400，不下发引擎（空串会把任务签给\"没人\"，从此锁死）")
+    void claimRejectsBlankUserId() {
+        assertThatThrownBy(() -> service.claim("t-21", "   "))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("userId 不能为空")
+                .satisfies(ex -> assertThat(((BizException) ex).getErrorCode()).isEqualTo(ErrorCode.INVALID_ARGUMENT));
+
+        verify(taskService, never()).claim(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("签收：userId 超过 255 列宽直接 400（引擎会把它写进 varchar(255) 的 ASSIGNEE_，超了是 MySQL 500）")
+    void claimRejectsOverlongUserId() {
+        String longUserId = "u".repeat(300);
+
+        assertThatThrownBy(() -> service.claim("t-22", longUserId))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("255")
+                .hasMessageContaining("300")
+                .satisfies(ex -> assertThat(((BizException) ex).getErrorCode()).isEqualTo(ErrorCode.INVALID_ARGUMENT));
+
+        verify(taskService, never()).claim(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("签收：库里遗留的空串 assignee 当作未签收，不能把任务永远锁死")
+    void claimTreatsBlankStoredAssigneeAsFree() {
+        stubTaskQuery(taskWithAssignee("t-23", "pi-23", ""));
+
+        service.claim("t-23", "alice");
+
+        verify(taskService).claim("t-23", "alice");
+    }
+
+    @Test
+    @DisplayName("委派：userId 空白或超长同样 400，不调 delegateTask")
+    void delegateRejectsInvalidUserId() {
+        assertThatThrownBy(() -> service.delegate("t-24", ""))
+                .isInstanceOf(BizException.class)
+                .satisfies(ex -> assertThat(((BizException) ex).getErrorCode()).isEqualTo(ErrorCode.INVALID_ARGUMENT));
+        assertThatThrownBy(() -> service.delegate("t-24", "u".repeat(300)))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("255");
+
+        verify(taskService, never()).delegateTask(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("分页：assignee 过滤条件先 trim 再下推，与签收时的规范化口径一致")
+    void pageTrimsAssigneeFilter() {
+        TaskQuery query = mock(TaskQuery.class, withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        when(taskService.createTaskQuery()).thenReturn(query);
+        when(query.count()).thenReturn(0L);
+        when(query.listPage(0, 20)).thenReturn(List.of());
+
+        service.page("  liu  ", null, null, null, null, 1, 20);
+
+        verify(query).taskAssignee("liu");
+    }
 }

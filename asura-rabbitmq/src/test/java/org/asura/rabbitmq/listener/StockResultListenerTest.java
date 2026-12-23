@@ -25,6 +25,7 @@ class StockResultListenerTest {
     @DisplayName("库存成功：订单置为 STOCK_CONFIRMED 并记幂等键")
     void successMarksConfirmed() {
         when(store.isProcessed("msg-1")).thenReturn(false);
+        when(orderService.markStockConfirmed("order-1")).thenReturn(true);
 
         listener.onStockResult(new StockResult("order-1", true, "库存扣减成功"), "msg-1");
 
@@ -36,6 +37,7 @@ class StockResultListenerTest {
     @DisplayName("库存失败：订单置为 STOCK_FAILED（补偿任务据此介入）")
     void failureMarksFailed() {
         when(store.isProcessed("msg-2")).thenReturn(false);
+        when(orderService.markStockFailed("order-2")).thenReturn(true);
 
         listener.onStockResult(new StockResult("order-2", false, "库存不足"), "msg-2");
 
@@ -68,4 +70,15 @@ class StockResultListenerTest {
 
         verify(store, never()).markProcessed(anyString());
     }
+    @Test
+    @DisplayName("订单已不在：状态没推进也要打 WARN，别把「没命中」当成「已确认」")
+    void missingOrderIsWarnedButMessageStillMarked() {
+        when(store.isProcessed("msg-5")).thenReturn(false);
+        when(orderService.markStockConfirmed("ghost")).thenReturn(false);
+
+        listener.onStockResult(new StockResult("ghost", true, "库存扣减成功"), "msg-5");
+
+        verify(store).markProcessed("msg-5");
+    }
+
 }

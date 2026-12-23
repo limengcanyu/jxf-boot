@@ -84,6 +84,9 @@ public abstract class AbstractMultiDataSourceIT {
         registry.add("asura.datasource.order.username", AbstractMultiDataSourceIT::username);
         registry.add("asura.datasource.order.password", AbstractMultiDataSourceIT::password);
         registry.add("asura.test.dataset", () -> dataset);
+        // IT 之间靠"每次重启把种子数据恢复干净"隔离，所以这里必须显式打开重置；
+        // 生产默认关（脚本幂等，不清库）
+        registry.add("asura.datasource.reset-on-startup", () -> "true");
     }
 
     private static String url(MySQLContainer container) {

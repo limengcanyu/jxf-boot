@@ -8,9 +8,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -25,6 +27,7 @@ import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -36,6 +39,9 @@ import java.util.regex.Pattern;
  *
  * <p>例外：{@link BusinessException} 的 code 没能映射到合法 HTTP 状态（如自造的 999）时，
  * HTTP 回落到 500、body 里保留原始业务码——调用方据此能区分"未知业务码"与"真的 500"。
+ *
+ * <p>每条错误响应都显式声明 {@code Content-Type: application/json}：不声明时 Spring 会按调用方的
+ * {@code Accept} 再协商一次，{@code Accept: application/xml} 下所有错误都变成"状态码对、body 为空"。
  *
  * <p>补三类原来漏掉的：路径不存在（{@link NoResourceFoundException}）、方法不支持
  * （{@link HttpRequestMethodNotSupportedException}）、请求体不可读
@@ -64,9 +70,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException e) {
         log.warn("业务异常: code={}, message={}", e.getCode(), e.getMessage());
-        return ResponseEntity
-                .status(toStatus(e.getCode()))
-                .body(ApiResponse.error(e.getCode(), e.getMessage()));
+        return json(toStatus(e.getCode()), ApiResponse.error(e.getCode(), e.getMessage()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -79,8 +83,7 @@ public class GlobalExceptionHandler {
             merge(errors, fieldName, error.getDefaultMessage());
         });
         log.warn("参数校验失败: {}", errors);
-        return ResponseEntity.badRequest()
-                .body(ApiResponse.error(400, "参数校验失败", errors));
+        return json(HttpStatus.BAD_REQUEST, ApiResponse.error(400, "参数校验失败", errors));
     }
 
     @ExceptionHandler(ConstraintViolationException.class)
@@ -90,8 +93,7 @@ public class GlobalExceptionHandler {
             merge(errors, parameterName(violation.getPropertyPath()), violation.getMessage());
         }
         log.warn("约束校验失败: {}", errors);
-        return ResponseEntity.badRequest()
-                .body(ApiResponse.error(400, "约束校验失败", errors));
+        return json(HttpStatus.BAD_REQUEST, ApiResponse.error(400, "约束校验失败", errors));
     }
 
     /**
@@ -112,8 +114,7 @@ public class GlobalExceptionHandler {
         e.getCrossParameterValidationResults()
                 .forEach(error -> merge(errors, "参数", error.getDefaultMessage()));
         log.warn("方法参数校验失败: {}", errors);
-        return ResponseEntity.badRequest()
-                .body(ApiResponse.error(400, "参数校验失败", errors));
+        return json(HttpStatus.BAD_REQUEST, ApiResponse.error(400, "参数校验失败", errors));
     }
 
     /**
@@ -138,15 +139,13 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(MissingServletRequestParameterException.class)
     public ResponseEntity<ApiResponse<Void>> handleMissingParameterException(MissingServletRequestParameterException e) {
         log.warn("缺少请求参数: {}", e.getParameterName());
-        return ResponseEntity.badRequest()
-                .body(ApiResponse.error(400, "缺少必要参数: " + e.getParameterName()));
+        return json(HttpStatus.BAD_REQUEST, ApiResponse.error(400, "缺少必要参数: " + e.getParameterName()));
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<ApiResponse<Void>> handleTypeMismatchException(MethodArgumentTypeMismatchException e) {
         log.warn("参数类型错误: {}={}", e.getName(), e.getValue());
-        return ResponseEntity.badRequest()
-                .body(ApiResponse.error(400, "参数类型错误: " + e.getName()));
+        return json(HttpStatus.BAD_REQUEST, ApiResponse.error(400, "参数类型错误: " + e.getName()));
     }
 
     /**
@@ -164,12 +163,10 @@ public class GlobalExceptionHandler {
 
         Matcher floating = FLOATING_VALUE.matcher(reason);
         if (floating.find()) {
-            return ResponseEntity.badRequest()
-                    .body(ApiResponse.error(400,
+            return json(HttpStatus.BAD_REQUEST, ApiResponse.error(400,
                             "字段 " + lastFieldOf(reason) + " 只能是整数，收到小数 " + floating.group(1)));
         }
-        return ResponseEntity.badRequest()
-                .body(ApiResponse.error(400, "请求体格式错误，请检查 JSON 结构"));
+        return json(HttpStatus.BAD_REQUEST, ApiResponse.error(400, "请求体格式错误，请检查 JSON 结构"));
     }
 
     /**
@@ -196,8 +193,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<ApiResponse<Void>> handleNoResource(NoResourceFoundException e) {
         log.warn("路径不存在: {} {}", e.getHttpMethod(), e.getResourcePath());
-        return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                .body(ApiResponse.error(404, "接口不存在: " + withLeadingSlash(e.getResourcePath())));
+        return json(HttpStatus.NOT_FOUND, ApiResponse.error(404, "接口不存在: " + withLeadingSlash(e.getResourcePath())));
     }
 
     /**
@@ -212,15 +208,13 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<ApiResponse<Void>> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
         log.warn("请求方法不支持: {}", e.getMethod());
-        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
-                .body(ApiResponse.error(405, "不支持的请求方法: " + e.getMethod()));
+        return json(HttpStatus.METHOD_NOT_ALLOWED, ApiResponse.error(405, "不支持的请求方法: " + e.getMethod()));
     }
 
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
     public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException e) {
         log.warn("Content-Type 不支持: {}", e.getContentType());
-        return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
-                .body(ApiResponse.error(415, "请用 application/json 提交请求体"));
+        return json(HttpStatus.UNSUPPORTED_MEDIA_TYPE, ApiResponse.error(415, "请用 application/json 提交请求体"));
     }
 
     /**
@@ -236,8 +230,7 @@ public class GlobalExceptionHandler {
         // maxUploadSize 不总是有值：请求体超 max-request-size、或嵌套解析时拿到的是 -1，
         // 直接拼进去会出现"上限 -1 字节"这种把人带偏的提示
         long limit = e.getMaxUploadSize();
-        return ResponseEntity.status(HttpStatus.CONTENT_TOO_LARGE)
-                .body(ApiResponse.error(413, limit > 0
+        return json(HttpStatus.CONTENT_TOO_LARGE, ApiResponse.error(413, limit > 0
                         ? "上传文件超过大小限制（上限 " + limit + " 字节）"
                         : "上传文件超过大小限制"));
     }
@@ -249,24 +242,54 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(MissingServletRequestPartException.class)
     public ResponseEntity<ApiResponse<Void>> handleMissingPart(MissingServletRequestPartException e) {
         log.warn("缺少 multipart 部件: {}", e.getRequestPartName());
-        return ResponseEntity.badRequest()
-                .body(ApiResponse.error(400, "缺少文件参数: " + e.getRequestPartName()));
+        return json(HttpStatus.BAD_REQUEST, ApiResponse.error(400, "缺少文件参数: " + e.getRequestPartName()));
     }
 
     /** 请求体不是合法 multipart（边界缺失、编码错误等）。兜底成 400，别报成 500。 */
     @ExceptionHandler(MultipartException.class)
     public ResponseEntity<ApiResponse<Void>> handleMultipart(MultipartException e) {
         log.warn("multipart 请求无法解析: {}", e.getMessage());
-        return ResponseEntity.badRequest()
-                .body(ApiResponse.error(400, "上传请求格式错误，请用 multipart/form-data 提交"));
+        return json(HttpStatus.BAD_REQUEST, ApiResponse.error(400, "上传请求格式错误，请用 multipart/form-data 提交"));
     }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Void>> handleException(Exception e) {
         log.error("系统异常", e);
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ApiResponse.error(500, "系统内部错误，请稍后重试"));
+        return json(HttpStatus.INTERNAL_SERVER_ERROR, ApiResponse.error(500, "系统内部错误，请稍后重试"));
     }
+
+    /**
+     * 所有错误响应的唯一出口，统一带 {@code Content-Type: application/json}。
+     *
+     * <p>不设的话 Spring 写 body 前还要按请求的 {@code Accept} 协商一次：实测
+     * {@code curl -H 'Accept: application/xml'} 打 {@code /users}、{@code /nope}、{@code DELETE /users}
+     * 分别拿到 406 / 404 / 405，状态码全对但 {@code Content-Length} 都是 0——调用方只能看到状态码，
+     * 连"错误码是 404 还是别的"都读不出来。错误信封的形状是本服务自己定的，不该由调用方声明决定。
+     */
+    private static <T> ResponseEntity<T> json(HttpStatusCode status, T body) {
+        return ResponseEntity.status(status)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body);
+    }
+
+    /**
+     * {@code Accept} 里没有任何服务端能产出的格式。
+     *
+     * <p>必须返回字节数组：协商已经失败，再返回 {@code ApiResponse} 会被协商第二次，
+     * 结果还是空响应。响应头里已经有具体媒体类型时，Spring 直接拿它选转换器，不再看 {@code Accept}。
+     */
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<byte[]> handleNotAcceptable(HttpMediaTypeNotAcceptableException e) {
+        log.warn("Accept 无法满足: {}", e.getMessage());
+        return ResponseEntity.status(HttpStatus.NOT_ACCEPTABLE)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(NOT_ACCEPTABLE_BODY);
+    }
+
+    /** 406 的响应体，预先序列化：这个位置没有可用的消息转换器。 */
+    private static final byte[] NOT_ACCEPTABLE_BODY = ("{\"code\":406,\"message\":\""
+            + "只支持 JSON 响应，请把 Accept 头改为 application/json\",\"data\":null}")
+            .getBytes(StandardCharsets.UTF_8);
 
     /**
      * 把业务码转成 HTTP 状态。{@code HttpStatus.valueOf(999)} 会抛

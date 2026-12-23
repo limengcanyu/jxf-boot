@@ -1,13 +1,21 @@
 package org.asura.skywalking.service.impl;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mockStatic;
 
 import org.assertj.core.api.ThrowableAssert;
 
+import java.util.Map;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+
+import org.asura.skywalking.converter.UserConverter;
+import org.asura.skywalking.entity.User;
+import org.mockito.MockedStatic;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import org.asura.skywalking.dto.request.UserCreateRequest;
 import org.asura.skywalking.dto.request.UserQueryRequest;
@@ -106,6 +114,56 @@ class MyUserServiceImplTest {
         // 三个字段都不传：只刷新 updatedAt，不把已有值清成 null
         UserResponse untouched = service.updateUser(created.id(), UserUpdateRequest.builder().build());
         assertThat(untouched.email()).isEqualTo("a@example.com");
+    }
+
+    @Test
+    @DisplayName("创建：邮箱只差大小写也算重复，不能同一邮箱注册两次")
+    void createRejectsEmailDifferingOnlyInCase() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        service.createUser(create("alice", "Case@Example.com", null));
+
+        BusinessException exception = businessExceptionOf(
+                () -> service.createUser(create("alice2", "case@example.com", null)));
+
+        assertThat(exception.getCode()).isEqualTo(400);
+        assertThat(exception.getMessage()).contains("case@example.com");
+    }
+
+    @Test
+    @DisplayName("更新：改成别人邮箱的大小写变体也算冲突（否则两条记录同邮箱）")
+    void updateRejectsEmailDifferingOnlyInCase() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        service.createUser(create("alice", "Case@Example.com", null));
+        Long second = service.createUser(create("bob", "bob@example.com", null)).id();
+
+        BusinessException exception = businessExceptionOf(() -> service.updateUser(second,
+                UserUpdateRequest.builder().email("CASE@example.com").build()));
+
+        assertThat(exception.getCode()).isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("更新：改成自己邮箱的大小写变体不算冲突，且新写法要落库")
+    void updateAllowsOwnEmailCaseChange() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        Long id = service.createUser(create("alice", "Case@Example.com", null)).id();
+
+        UserResponse response = service.updateUser(id,
+                UserUpdateRequest.builder().email("case@example.com").build());
+
+        assertThat(response.email()).isEqualTo("case@example.com");
+    }
+
+    @Test
+    @DisplayName("分页：关键词只有空白当作没填，不能当成「搜一个空格」返回空列表")
+    void pageTreatsBlankKeywordAsNoFilter() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        service.createUser(create("alice", "alice@example.com", null));
+        service.createUser(create("bob", "bob@example.com", null));
+        // 业务上不会有叫" "的用户，先把现状摆出来：两条都要出现
+        UserQueryRequest blank = UserQueryRequest.builder().username("  ").pageNum(1).pageSize(10).build();
+
+        assertThat(service.queryUsers(blank).total()).isEqualTo(2L);
     }
 
     @Test
@@ -222,14 +280,88 @@ class MyUserServiceImplTest {
     }
 
     @Test
-    @DisplayName("异步：线程池直接拒绝时异常同步穿透（CompletableFuture 不包装 execute 抛出的异常）")
-    void asyncGetUserDoesNotHideExecutorRejection() {
+    @DisplayName("异步：线程池拒绝也转成 500「异步任务执行失败」，不漏给兜底 handler")
+    void asyncGetUserWrapsExecutorRejection() {
         MyUserServiceImpl service = new MyUserServiceImpl(rejectingExecutor);
 
-        // 钉住现状：supplyAsync 里 executor.execute 抛出的异常会直接冒出来，
-        // 服务方法的 catch (CompletionException) 接不到它，最后由兜底 handler 变成 500。
-        // 也就是说"异步任务执行失败"这句文案只覆盖任务内部失败，不覆盖线程池拒绝。
-        assertThatThrownBy(service::asyncGetUser).isInstanceOf(RejectedExecutionException.class);
+        // supplyAsync 在 try 外时，execute 抛的 RejectedExecutionException 会直接冒到兜底 handler，
+        // 用户看到的是"系统内部错误"；同一个接口两种失败两种说法。
+        BusinessException exception = businessExceptionOf(service::asyncGetUser);
+
+        assertThat(exception.getCode()).isEqualTo(500);
+        assertThat(exception.getMessage()).isEqualTo("异步任务执行失败: pool full");
+    }
+
+    @Test
+    @DisplayName("异步失败链路：线程池拒绝走同一句文案，不因为多了个接口就两种说法")
+    void asyncFailureWrapsExecutorRejection() {
+        MyUserServiceImpl service = new MyUserServiceImpl(rejectingExecutor);
+
+        BusinessException exception = businessExceptionOf(service::asyncGetUserWithFailure);
+
+        assertThat(exception.getCode()).isEqualTo(500);
+        assertThat(exception.getMessage()).isEqualTo("异步任务执行失败: pool full");
+    }
+
+    @Test
+    @DisplayName("异步：结果转换阶段抛 CompletionException 也转成 500，不漏给框架")
+    void asyncGetUserWrapsConverterFailure() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        try (MockedStatic<UserConverter> converter = mockStatic(UserConverter.class)) {
+            converter.when(() -> UserConverter.toResponse(any(User.class)))
+                    .thenThrow(new CompletionException(new IllegalStateException("转换失败")));
+
+            BusinessException exception = businessExceptionOf(service::asyncGetUser);
+
+            assertThat(exception.getCode()).isEqualTo(500);
+            assertThat(exception.getMessage()).isEqualTo("异步任务执行失败: 转换失败");
+        }
+    }
+
+    @Test
+    @DisplayName("异步失败链路：任务真的没失败时返回空列表，不为了演示硬造异常")
+    void asyncFailureReturnsEmptyWhenTaskSucceeds() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        service.failingTask = () -> "ok";
+
+        assertThat(service.asyncGetUserWithFailure()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("存量脏数据：字段为 null 的记录不能把过滤/查重打成 NPE")
+    @SuppressWarnings("unchecked")
+    void toleratesNullFieldsInStorage() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        Map<Long, User> storage = (Map<Long, User>) ReflectionTestUtils.getField(service, "userStorage");
+        assertThat(storage).isNotNull();
+        // email 和 username 都是 null：真实库里历史数据/手改数据完全可能长这样
+        storage.put(99L, User.builder().id(99L).build());
+
+        assertThat(service.createUser(create("alice", "alice@example.com", null)).id()).isEqualTo(1L);
+        assertThat(service.queryUsers(UserQueryRequest.builder()
+                .username("ali").pageNum(1).pageSize(10).build()).total()).isEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("异步：只有真被中断才置中断标志，正常异常不能给线程打标记")
+    void markInterruptOnlyForInterruptedException() {
+        try {
+            // 正常异常：不能置位，否则当前线程后续 IO 会莫名 ClosedByInterruptException
+            MyUserServiceImpl.markInterruptIfNeeded(new IllegalStateException("x"));
+            assertThat(Thread.currentThread().isInterrupted()).isFalse();
+
+            MyUserServiceImpl.markInterruptIfNeeded(new InterruptedException("interrupted"));
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    @DisplayName("异常文案：cause 没有 message 时退回类名，不能拼出「... : null」")
+    void reasonOfFallsBackToClassName() {
+        assertThat(MyUserServiceImpl.reasonOf(new IllegalStateException("boom"))).isEqualTo("boom");
+        assertThat(MyUserServiceImpl.reasonOf(new IllegalStateException())).isEqualTo("IllegalStateException");
     }
 
     @Test

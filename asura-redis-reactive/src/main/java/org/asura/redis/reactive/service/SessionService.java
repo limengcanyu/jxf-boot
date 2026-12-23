@@ -45,14 +45,17 @@ public class SessionService {
 
     /** 登录：写 Hash → 设 TTL → 排行榜加分。三步有顺序依赖，用 then 串。 */
     public Mono<UserSession> login(String userId, String username, String ip) {
-        UserSession session = new UserSession(userId, username, ip, System.currentTimeMillis());
-        String sessionKey = keys.session(userId);
+        // 归一号同时用于 Hash、过期时间与排行榜成员：三处必须同一个字符串，
+        // 否则 " u1 " 会在 ZSet 里变成另一个成员，榜单上同一个人占两个名次（实测过）
+        String id = userId.trim();
+        UserSession session = new UserSession(id, username, ip, System.currentTimeMillis());
+        String sessionKey = keys.session(id);
 
         return template.opsForHash().putAll(sessionKey, session.toHash())
                 .then(template.expire(sessionKey, properties.sessionTtl()))
                 // 分数就是"累计登录次数"，所以这里用累加（ZINCRBY）。别用 ZADD 覆盖成 1——
                 // 那样排行榜上所有人的分数都相等，榜单退化成"按 userId 字典序"的在线名单
-                .then(template.opsForZSet().incrementScore(keys.ranking(), userId, 1.0))
+                .then(template.opsForZSet().incrementScore(keys.ranking(), id, 1.0))
                 .thenReturn(session);
     }
 
@@ -79,11 +82,12 @@ public class SessionService {
      * {@code corruptSessionReads}——静默自愈也必须留观测点。</p>
      */
     public Mono<UserSession> find(String userId) {
-        return hashOf(userId)
+        String id = userId.trim();
+        return hashOf(id)
                 .filter(fields -> !fields.isEmpty())
-                .map(fields -> UserSession.fromHash(userId, fields))
-                .onErrorResume(SessionService::isUnreadable, error -> treatAsMissing(userId, error))
-                .switchIfEmpty(Mono.error(new SessionNotFoundException(userId)));
+                .map(fields -> UserSession.fromHash(id, fields))
+                .onErrorResume(SessionService::isUnreadable, error -> treatAsMissing(id, error))
+                .switchIfEmpty(Mono.error(new SessionNotFoundException(id)));
     }
 
     /**
@@ -99,7 +103,8 @@ public class SessionService {
      * <p>{@code ZREM} 是幂等的，并发登出也不会把分数减成负数。</p>
      */
     public Mono<Void> logout(String userId) {
-        String sessionKey = keys.session(userId);
+        String id = userId.trim();
+        String sessionKey = keys.session(id);
         String rankingKey = keys.ranking();
 
         return template.delete(sessionKey)
@@ -109,8 +114,8 @@ public class SessionService {
                 // 不能让登出静默返回 204 —— 调用方以为登出了，会话其实还在
                 .defaultIfEmpty(0L)
                 .flatMap(deleted -> deleted > 0
-                        ? template.opsForZSet().remove(rankingKey, userId).then()
-                        : Mono.<Void>error(new SessionNotFoundException(userId)))
+                        ? template.opsForZSet().remove(rankingKey, id).then()
+                        : Mono.<Void>error(new SessionNotFoundException(id)))
                 .doOnSuccess(ignored -> log.debug("会话已删除: userId={}", userId))
                 .then();
     }
@@ -160,10 +165,11 @@ public class SessionService {
      * 调用方按后者判断"存在但没字段"，探针也会把"没有会话"误报成"会话是空的"。</p>
      */
     public Mono<Map<Object, Object>> rawHash(String userId) {
-        return hashOf(userId)
+        String id = userId.trim();
+        return hashOf(id)
                 .filter(fields -> !fields.isEmpty())
-                .onErrorResume(SessionService::isUnreadable, error -> treatAsMissing(userId, error))
-                .switchIfEmpty(Mono.error(new SessionNotFoundException(userId)));
+                .onErrorResume(SessionService::isUnreadable, error -> treatAsMissing(id, error))
+                .switchIfEmpty(Mono.error(new SessionNotFoundException(id)));
     }
 
     /**

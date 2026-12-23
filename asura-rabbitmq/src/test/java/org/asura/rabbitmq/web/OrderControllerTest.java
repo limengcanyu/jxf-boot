@@ -2,6 +2,7 @@ package org.asura.rabbitmq.web;
 
 import org.asura.rabbitmq.domain.Order;
 import org.asura.rabbitmq.domain.OrderStatus;
+import org.asura.rabbitmq.exception.BlankNoticeException;
 import org.asura.rabbitmq.exception.OrderNotFoundException;
 import org.asura.rabbitmq.service.OrderService;
 import org.asura.rabbitmq.service.ReliablePublisher;
@@ -14,8 +15,10 @@ import java.math.BigDecimal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -64,4 +67,14 @@ class OrderControllerTest {
         assertThat(result.messageId()).isEqualTo("msg-9");
         verify(publisher).publish("asura.notice.exchange", "", "订单已发货");
     }
+    @Test
+    @DisplayName("空白广播：直接拒，不往 broker 里塞空消息")
+    void blankBroadcastIsRejected() {
+        assertThatThrownBy(() -> controller.broadcast("   "))
+                .isInstanceOf(BlankNoticeException.class)
+                .hasMessageContaining("广播内容不能为空");
+
+        verify(publisher, never()).publish(anyString(), anyString(), any());
+    }
+
 }

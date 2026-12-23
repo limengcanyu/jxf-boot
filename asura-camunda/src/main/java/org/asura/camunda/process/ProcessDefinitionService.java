@@ -36,7 +36,7 @@ public class ProcessDefinitionService {
             query.processDefinitionKey(key);
         }
         if (name != null && !name.isBlank()) {
-            query.processDefinitionNameLike("%" + name + "%");
+            query.processDefinitionNameLike("%" + escapeLike(name.trim()) + "%");
         }
         long total = query.count();
         List<ProcessDefinition> definitions = query.orderByProcessDefinitionKey().asc()
@@ -126,6 +126,18 @@ public class ProcessDefinitionService {
      * 在 int 上会溢出成负数，引擎拿到负的 firstResult 直接抛异常，调用方看到 500，
      * 实际只是页码填得离谱，应该返回空页。
      */
+    /**
+     * 把 LIKE 里的元字符转义成字面量。
+     *
+     * <p>不转义时 {@code ?name=%} 会返回全部流程定义、{@code ?name=_} 匹配任意单字，
+     * 调用方以为按名字筛过了。MySQL 未指定 {@code ESCAPE} 时默认转义符就是反斜杠，SQL 不用改。
+     */
+    static String escapeLike(String raw) {
+        return raw.replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
+    }
+
     static int offset(int page, int size) {
         long first = (Math.max(page, 1) - 1L) * Math.max(size, 0);
         return (int) Math.min(first, Integer.MAX_VALUE);

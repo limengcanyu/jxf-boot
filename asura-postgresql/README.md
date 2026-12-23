@@ -51,7 +51,7 @@ mvn -pl asura-postgresql -am spring-boot:run
 | 新增 | `curl -X POST localhost:8094/companies -H 'Content-Type: application/json' -H 'X-Tenant-Id: t1' -d '{"name":"云储科技","industry":"IT","salaryBudget":1200000.00,"address":{"province":"浙江省","city":"杭州市","street":"文一西路 100 号"}}'` |
 | 查询 | `curl localhost:8094/companies/1 -H 'X-Tenant-Id: t1'` |
 | 分页过滤 | `curl "localhost:8094/companies?industry=IT&keyword=云储&page=1&size=10" -H 'X-Tenant-Id: t1'` |
-| 局部更新 | `curl -X PUT localhost:8094/companies/1 -H 'Content-Type: application/json' -H 'X-Tenant-Id: t1' -d '{"industry":"金融"}'` |
+| 局部更新 | `curl -X PUT localhost:8094/companies/1 -H 'Content-Type: application/json' -H 'X-Tenant-Id: t1' -d '{"industry":"金融"}'`（不传的字段不动；传了 `""` 或纯空白 → 400） |
 | 删除（有员工会被拒） | `curl -X DELETE localhost:8094/companies/1 -H 'X-Tenant-Id: t1'` |
 | 行业聚合 | `curl localhost:8094/companies/stats -H 'X-Tenant-Id: t1'` |
 | jsonb 查城市 | `curl localhost:8094/companies/city/杭州市/count -H 'X-Tenant-Id: t1'` |
@@ -123,25 +123,41 @@ SQL 里配 `escape '\'`（XML 里写成 `escape '\'`，PostgreSQL 字符串字�
 **分页要有上限**。`PaginationInnerInterceptor#setMaxLimit` 和 `overflow=false` 都设了：
 前者防 `size=100000`，后者让超界页码返回空页而不是偷偷回到第一页。
 
+**部分更新的"null = 不动"和 `@NotBlank` 是冲突的**。`UpdateCompanyRequest` 的字段为 null 表示这个字段不改，
+可 `@NotBlank` 连 null 一起拒绝，于是给更新接口只留了 `@Size(max)`——`PUT /companies/1 {"name":""}` 返回 200
+把名字清成空串，创建时的那层完整性校验被整条绕过。后果不是"一个字段变空"：行业统计里多出一个
+`"industry":""` 的分组，两家公司都改成空名后第二家撞 `uk_company_tenant_name` 报 409「同名记录已存在」，
+运维看到的是"重名"而不是"有人把名字清空了"。办法是换成 `@Pattern(regexp = "(?s).*\\S.*")`：
+它对 null 放行（表示不改）、对空串和纯空白拒绝，正好是"可省略但不可为空"。
+
+**jsonb 列没有 schema 约束，读方向必须容错**。库里可能躺着 `'"abc"'`、`'[1,2]'`、`'123'` 这类非对象值
+（历史迁移、别的写入方、直接改库）。`AddressTypeHandler` 原来直接 `readValue`，抛出的
+`MismatchedInputException` 会让 MyBatis 整行 `ResultMapException`，一层层变成 500——**一行坏地址毁掉整页列表**，
+而这一页里其它公司本身是好的。现在解析失败按"没有地址"降级返回 null，并打一条带原始值（截断 120 字符）的
+warn 供排查：公司的名称、行业、预算照常可用，坏数据在响应里可见为 `address: null`。
+判断依据是"这条数据能不能提供价值"：会话读坏了可以当不存在，公司不能——所以这里降级而不是 404。
+
 ## 5. 测试
 
 ```bash
 mvn -pl asura-postgresql -am verify -Pintegration
 ```
 
-110 条单元测试（行 245/245 = 100%，分支 71/71 = 100%）+ 27 条集成测试。集成测试继承
+112 条单元测试（行 251/251 = 100%，分支 73/73 = 100%）+ 29 条集成测试。集成测试继承
 `AbstractPostgresIntegrationTest`（Testcontainers 起 `postgres:18-alpine`，Flyway 自动建表）：
-- `HttpErrorShapeIT`（5）：真起 Tomcat 验 404/405/415/400 与业务 404 的**状态码 + problem+json 内容**
-  ——只断言状态码挡不住"状态对、文案漂"（本模块的兜底一直能保状态码，漂的是 title/detail 的语言）
+- `HttpErrorShapeIT`（6）：真起 Tomcat 验 404/405/415/400 与业务 404 的**状态码 + problem+json 内容**
+  ——只断言状态码挡不住"状态对、文案漂"（本模块的兜底一直能保状态码，漂的是 title/detail 的语言）；
+  另有一条端到端验"PUT 把必填字段改成空白"是 400 且库里原名不变
 - `CompanyCrudIT`（9）：主键回填与审计字段、分页过滤、单页上限、乐观锁拦截、逻辑删除后同名重建、自定义 SQL 分页
-- `CompanyQueryIT`（6）：行业聚合、jsonb 按城市查询、`ON CONFLICT` 幂等导入、导入租户来源、
-  keyword 里的 `%` / `_` 按字面量匹配（不转义时一个百分号就是全表）
+- `CompanyQueryIT`（7）：行业聚合、jsonb 按城市查询、`ON CONFLICT` 幂等导入、导入租户来源、
+  keyword 里的 `%` / `_` 按字面量匹配（不转义时一个百分号就是全表）、
+  一条脏 address 不毁整页（其余公司照常返回，坏的那条地址为 null）
 - `EmployeeTransactionIT`（4）：有员工禁止删公司、预算不足整体回滚、目标公司不存在 404、正常调动
 - `TenantIsolationIT`（3）：跨租户不可见、跨租户改不动、缺租户上下文报错
 
-单元测试按层分布：`CompanyServiceTest`（14）、`CompanyControllerTest`（17）、`EmployeeControllerTest`（5）、
-`ApiExceptionHandlerTest`（20）、`TenantFilterTest`（10）、`TenantContextTest`（3）、
-`AuditMetaObjectHandlerTest`（6）、`AsuraTenantLineHandlerTest`（4）、`AddressTypeHandlerTest`（7）、
+单元测试按层分布：`CompanyServiceTest`（14）、`CompanyControllerTest`（18）、`EmployeeControllerTest`（5）、
+`EmployeeServiceTest`（8）、`ApiExceptionHandlerTest`（20）、`TenantFilterTest`（10）、`TenantContextTest`（3）、
+`AuditMetaObjectHandlerTest`（6）、`AsuraTenantLineHandlerTest`（4）、`AddressTypeHandlerTest`（8）、
 `MybatisPlusConfigTest`（5）、`LikePatternsTest`（5）、`AsuraPostgresApplicationTest`（6）。
 
 ## 6. 上生产前请自查

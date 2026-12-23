@@ -7,6 +7,9 @@ import org.asura.caffeine.dto.ApiErrorResponse;
 import org.asura.caffeine.dto.UserDTO;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -15,6 +18,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.mock.http.MockHttpInputMessage;
 import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.http.MediaType;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -31,6 +35,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 一是 {@code MethodArgumentNotValidException} 只有全局错误、没有字段错误时的那句兜底文案，
  * 二是 {@code Exception} 兜底本身（业务代码不该有能触发它的入口，但它的状态码必须钉死是 500）。
  */
+@ExtendWith(OutputCaptureExtension.class)
 class GlobalExceptionHandlerTest {
 
     private final GlobalExceptionHandler handler = new GlobalExceptionHandler();
@@ -185,5 +190,38 @@ class GlobalExceptionHandlerTest {
         void handle(Long userId) {
             // 只为拿一个带名字的参数
         }
+    }
+
+    @Test
+    @DisplayName("406 带 JSON body：交给 Jackson 会再一次协商失败，最后变成 500 + 0 字节")
+    void notAcceptableCarriesBody() {
+        var exception = new HttpMediaTypeNotAcceptableException(List.of(MediaType.APPLICATION_XML));
+
+        ResponseEntity<byte[]> response = handler.handleNotAcceptable(exception);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(new String(response.getBody(), java.nio.charset.StandardCharsets.UTF_8))
+                .contains("\"error\":\"not-acceptable\"")
+                .contains("Accept");
+    }
+
+    @Test
+    @DisplayName("所有错误响应都带 Content-Type：否则 Accept 不兼容时连 404 的 body 都写不出去")
+    void everyErrorResponseDeclaresJson() {
+        ResponseEntity<ApiErrorResponse> response =
+                handler.handleNotFound(new ResourceNotFoundException("user-not-found", "用户不存在：999"));
+
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+    }
+
+    @Test
+    @DisplayName("兜底 500 必须留下堆栈：响应里已经拿掉了唯一线索")
+    void unexpectedIsLogged(CapturedOutput output) {
+        ResponseEntity<ApiErrorResponse> response = handler.handleUnexpected(new IllegalStateException("缓存内部炸了"));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        // 改前这个方法没有 log.error，500 时服务端日志里一条都没有
+        assertThat(output).contains("未预期的异常").contains("缓存内部炸了");
     }
 }

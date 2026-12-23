@@ -8,6 +8,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Map;
+
 /**
  * 用自动配置装配出来的 Bean。
  *
@@ -39,15 +41,21 @@ public class OtherController {
     }
 
     /**
-     * @return 当前生效的属性；自动配置关闭时 503
+     * 返回当前生效的属性。
+     *
+     * <p>返回 {@code Map} 而<b>不是</b> {@code String.valueOf(properties)}：后者把 record 的
+     * {@code toString()} 当成了接口契约，外面拿到的是 {@code OtherProperties[greeting=Hi]}——
+     * 一旦给 record 加个字段、调个顺序，响应体就跟着变，解析方全崩。JSON 的字段名才是契约。</p>
+     *
+     * @return 形如 {@code {"greeting":"Hi"}}；自动配置关闭时 503
      */
     @GetMapping("/properties")
-    public ResponseEntity<String> properties() {
+    public ResponseEntity<Object> properties() {
         OtherGreeter greeter = greeterProvider.getIfAvailable();
         if (greeter == null) {
             return ResponseEntity.status(503).body("asura.other.enabled=false，OtherGreeter 未装配");
         }
-        return ResponseEntity.ok(String.valueOf(greeter.properties()));
+        return ResponseEntity.ok(Map.of("greeting", greeter.properties().greeting()));
     }
 
 }

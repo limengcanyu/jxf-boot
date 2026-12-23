@@ -2,11 +2,16 @@ package org.asura.mybatisplus.druid.multi.datasource.web.dto;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Set;
 
 import org.asura.mybatisplus.druid.multi.datasource.domain.OrderItem;
 import org.asura.mybatisplus.druid.multi.datasource.service.dto.CreateOrderCommand;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.Validation;
+import jakarta.validation.Validator;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -38,6 +43,31 @@ class CreateOrderRequestTest {
         assertThat(request.toCommand().getClass().getRecordComponents())
                 .extracting(component -> component.getName())
                 .doesNotContain("amount");
+    }
+
+    @Test
+    @DisplayName("列宽与精度在请求体这一层就拦住：超长/超精度直接是 400，不会打到 MySQL 变 500")
+    void rejectsValuesWiderThanColumns() {
+        Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
+
+        // 实测改前这三种都是 500「服务内部错误」：MySQL 报 Data truncation / Out of range
+        Set<ConstraintViolation<CreateOrderRequest>> tooLongOrderNo = validator.validate(
+                new CreateOrderRequest("X".repeat(65), 1L, 2L, List.of(
+                        new OrderItemRequest("键盘", 1, new BigDecimal("1.00")))));
+        assertThat(tooLongOrderNo).extracting(v -> v.getMessage())
+                .anyMatch(message -> message.contains("64"));
+
+        Set<ConstraintViolation<CreateOrderRequest>> tooLongName = validator.validate(
+                new CreateOrderRequest("SO-1", 1L, 2L, List.of(
+                        new OrderItemRequest("名".repeat(129), 1, new BigDecimal("1.00")))));
+        assertThat(tooLongName).extracting(v -> v.getMessage())
+                .anyMatch(message -> message.contains("128"));
+
+        Set<ConstraintViolation<CreateOrderRequest>> tooPrecisePrice = validator.validate(
+                new CreateOrderRequest("SO-1", 1L, 2L, List.of(
+                        new OrderItemRequest("键盘", 1, new BigDecimal("99999999999.99")))));
+        assertThat(tooPrecisePrice).extracting(v -> v.getMessage())
+                .anyMatch(message -> message.contains("DECIMAL(12,2)"));
     }
 
 }

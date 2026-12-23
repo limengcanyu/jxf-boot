@@ -3,6 +3,7 @@ package org.asura.database;
 import java.util.UUID;
 
 import org.asura.database.domain.User;
+import org.asura.database.domain.repository.ReactiveUserRepository;
 import org.asura.database.service.ReactiveUserService;
 import org.asura.database.service.dto.CreateUserCommand;
 import org.asura.database.testsupport.AbstractDatabaseIT;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.r2dbc.core.DatabaseClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -38,6 +40,9 @@ class R2dbcEngineIT extends AbstractDatabaseIT {
     ReactiveUserService userService;
 
     @Autowired
+    ReactiveUserRepository repository;
+
+    @Autowired
     DatabaseClient databaseClient;
 
     /**
@@ -47,6 +52,10 @@ class R2dbcEngineIT extends AbstractDatabaseIT {
     @BeforeEach
     void resetRows() {
         databaseClient.sql("DELETE FROM sys_user WHERE id >= 1000").then().block();
+    }
+
+    private static String uniqueEmail() {
+        return "it-r2dbc-" + UUID.randomUUID() + "@example.com";
     }
 
     @Test
@@ -115,6 +124,26 @@ class R2dbcEngineIT extends AbstractDatabaseIT {
         StepVerifier.create(userService.create(new CreateUserCommand("张二", 22, email)))
                 .expectError(ConflictException.class)
                 .verify();
+    }
+
+    /**
+     * 与阻塞侧同一个契约：主键重复必须抛 {@code DuplicateKeyException}，而不是覆盖已有行。
+     * 响应式驱动的异常翻译走 {@code R2dbcDialect}，与 JDBC/JPA 不是同一段代码——所以四套实现要各测一遍。
+     */
+    @Test
+    void insertWithExistingIdFailsWithDuplicateKey() {
+        User created = userService.create(new CreateUserCommand("原本", 20, uniqueEmail())).block();
+
+        StepVerifier.create(repository.insert(new User(created.id(), "覆盖", 99, "x" + uniqueEmail())))
+                .expectError(DuplicateKeyException.class)
+                .verify();
+
+        StepVerifier.create(userService.require(created.id()))
+                .assertNext(found -> {
+                    org.assertj.core.api.Assertions.assertThat(found.name()).isEqualTo("原本");
+                    org.assertj.core.api.Assertions.assertThat(found.age()).isEqualTo(20);
+                })
+                .verifyComplete();
     }
 
     @Test

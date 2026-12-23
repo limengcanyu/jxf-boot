@@ -216,4 +216,15 @@ class ProcessDefinitionServiceTest {
         when(definition.getResourceName()).thenReturn("processes/leave-approval.bpmn");
         return definition;
     }
+
+    @Test
+    @DisplayName("分页：name 里的 % 与 _ 是字面量，否则 ?name=% 会返回全部流程定义")
+    void pageEscapesNameWildcards() {
+        when(query.count()).thenReturn(0L);
+        when(query.listPage(0, 10)).thenReturn(List.of());
+
+        service.page(null, "50%_a\\b", 1, 10);
+
+        verify(query).processDefinitionNameLike("%50\\%\\_a\\\\b%");
+    }
 }

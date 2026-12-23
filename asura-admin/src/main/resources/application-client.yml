@@ -4,6 +4,12 @@ server:
 spring:
   application:
     name: asura-admin-client
+  security:
+    user:
+      # 被监控端自己的 Basic 账号：别人（包括监控端）读 /actuator 都要它。
+      # 与下面注册用的账号是两回事，示例里故意用同一对，少记一个密码。
+      name: ${ADMIN_USER:admin}
+      password: ${ADMIN_PASSWORD:asura}
   boot:
     admin:
       client:
