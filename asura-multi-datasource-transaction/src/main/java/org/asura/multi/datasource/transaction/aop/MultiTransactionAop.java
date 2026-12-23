@@ -23,7 +23,6 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -63,6 +62,16 @@ public class MultiTransactionAop {
 
     private final ApplicationContext applicationContext;
 
+    /**
+     * 已开启的一个事务。
+     *
+     * <p>带上 bean 名而不是只有 manager 对象：两个 JDBC 管理器的类名都是
+     * {@code DataSourceTransactionManager}，"部分提交"的 error 日志里只打类名等于没说是哪个库，
+     * 而这正是唯一需要人工核对的那种故障。
+     */
+    private record Started(String name, PlatformTransactionManager manager, TransactionStatus status) {
+    }
+
     /** 事务定义：传播行为 REQUIRED、默认隔离级别，与原实现保持一致。 */
     private final TransactionDefinition definition = new DefaultTransactionDefinition();
 
@@ -86,13 +95,13 @@ public class MultiTransactionAop {
         // 必须在开启任何事务之前采样：切开事务之后这里恒为 true，判断不出事务边界在哪一层
         boolean transactionBoundaryIsHere = !TransactionSynchronizationManager.isActualTransactionActive();
 
-        Deque<Map.Entry<PlatformTransactionManager, TransactionStatus>> started = new ArrayDeque<>();
+        Deque<Started> started = new ArrayDeque<>();
         Set<String> seen = new LinkedHashSet<>();
         try {
             for (String name : names) {
                 requireManagerName(name, seen);
                 PlatformTransactionManager manager = applicationContext.getBean(name, PlatformTransactionManager.class);
-                started.push(Map.entry(manager, manager.getTransaction(definition)));
+                started.push(new Started(name, manager, manager.getTransaction(definition)));
                 log.debug("开启事务：管理器={}", name);
             }
             Object result = pjp.proceed();
@@ -121,10 +130,10 @@ public class MultiTransactionAop {
      * <p>外层提交后再提交 Mongo，意味着"Mongo 提交失败"时 MySQL 已经落盘，只能记 error 让人工核对——
      * 这是没有 XA 的必然代价，但比"外层回滚、Mongo 已提交"好得多：后者是**静默的数据错误**。
      */
-    private void deferToOuterTransaction(Deque<Map.Entry<PlatformTransactionManager, TransactionStatus>> started) {
-        List<Map.Entry<PlatformTransactionManager, TransactionStatus>> owned = new ArrayList<>();
-        for (Map.Entry<PlatformTransactionManager, TransactionStatus> entry : started) {
-            if (entry.getValue().isNewTransaction()) {
+    private void deferToOuterTransaction(Deque<Started> started) {
+        List<Started> owned = new ArrayList<>();
+        for (Started entry : started) {
+            if (entry.status().isNewTransaction()) {
                 owned.add(entry);
             }
         }
@@ -135,13 +144,18 @@ public class MultiTransactionAop {
             @Override
             public void afterCompletion(int status) {
                 // 副本顺序与 started 一致（栈顶在前），commitAll / rollbackAll 照旧逆序处理
-                Deque<Map.Entry<PlatformTransactionManager, TransactionStatus>> pending = new ArrayDeque<>(owned);
+                Deque<Started> pending = new ArrayDeque<>(owned);
                 if (status == TransactionSynchronization.STATUS_COMMITTED) {
                     try {
                         commitAll(pending);
                     } catch (RuntimeException e) {
-                        // afterCompletion 里抛异常只会被 Spring 记一笔，这里显式说明后果
-                        log.error("外层事务已提交，但本切面的事务提交失败：请人工核对这些库的数据", e);
+                        // afterCompletion 里抛异常只会被 Spring 记一笔，这里显式说明后果。
+                        // 但"只记日志"是不够的：commitAll 失败时栈里剩下的还没提交，
+                        // 此时外层事务已经结束，这些 TransactionStatus 既不会被提交也不会被回滚，
+                        // 连接与 TransactionSynchronization 一直挂在（已清理的）线程上下文上。
+                        // 所以必须先回滚剩下的，再记日志。
+                        rollbackAll(pending);
+                        log.error("外层事务已提交，但本切面的事务提交失败，剩余事务已回滚：请人工核对这些库的数据", e);
                     }
                 } else {
                     rollbackAll(pending);
@@ -172,31 +186,33 @@ public class MultiTransactionAop {
      * <p>这里必须记 error 而不是 debug：跨两个库没有 XA，先提交的那个已经落盘、回滚不回来，
      * 剩下的只能回滚——也就是"部分提交"。这种状态只能靠人工核对，日志要能直接定位是哪几个库。</p>
      */
-    private void commitAll(Deque<Map.Entry<PlatformTransactionManager, TransactionStatus>> started) {
+    private void commitAll(Deque<Started> started) {
         int committed = 0;
+        List<String> committedNames = new ArrayList<>();
         try {
             while (!started.isEmpty()) {
-                Map.Entry<PlatformTransactionManager, TransactionStatus> entry = started.pop();
-                entry.getKey().commit(entry.getValue());
+                Started entry = started.pop();
+                entry.manager().commit(entry.status());
                 committed++;
-                log.debug("提交事务：管理器={}", entry.getKey().getClass().getSimpleName());
+                committedNames.add(entry.name());
+                log.debug("提交事务：管理器={}", entry.name());
             }
         } catch (RuntimeException e) {
-            log.error("事务提交失败：已提交 {} 个管理器，剩余 {} 个将回滚。跨库无 XA，已提交的部分无法撤销，请人工核对",
-                    committed, started.size(), e);
+            log.error("事务提交失败：已提交 {} 个（{}），剩余 {} 个将回滚。跨库无 XA，已提交的部分无法撤销，请人工核对",
+                    committed, committedNames, started.size(), e);
             throw e;
         }
     }
 
-    private void rollbackAll(Deque<Map.Entry<PlatformTransactionManager, TransactionStatus>> started) {
+    private void rollbackAll(Deque<Started> started) {
         while (!started.isEmpty()) {
-            Map.Entry<PlatformTransactionManager, TransactionStatus> entry = started.pop();
+            Started entry = started.pop();
             try {
-                entry.getKey().rollback(entry.getValue());
-                log.debug("回滚事务：管理器={}", entry.getKey().getClass().getSimpleName());
+                entry.manager().rollback(entry.status());
+                log.debug("回滚事务：管理器={}", entry.name());
             } catch (RuntimeException e) {
                 // 回滚失败不能覆盖原始异常，否则真正的失败原因会被吞掉
-                log.error("回滚事务失败：管理器={}", entry.getKey().getClass().getSimpleName(), e);
+                log.error("回滚事务失败：管理器={}", entry.name(), e);
             }
         }
     }

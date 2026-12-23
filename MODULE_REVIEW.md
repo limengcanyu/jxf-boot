@@ -6486,6 +6486,38 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.196 asura-multi-datasource-transaction：延迟提交失败只记日志，剩下的事务既不提交也不回滚
+
+P1 第五个模块。89 条单测 + 28 条 IT，行 283/283、分支 90/90、方法 71/71 全 100%。
+这个模块前面打磨得很细（切点顺序、外层事务边界采样、`@Transactional` 吞异常、乐观锁、
+编码空格绕唯一键、空 body 的 404…都已钉住并有测试）。本轮两处：
+
+**缺陷一：`deferToOuterTransaction` 的 `afterCompletion` 里，补提交失败后没有回滚剩下的事务**
+
+外层事务提交后，本切面把新建的 Mongo 事务挂在外层 `afterCompletion` 上补提交。补提交失败时
+原实现只 `log.error`，`pending` 里剩下那些 `TransactionStatus` 就此不提交也不回滚——
+外层事务已经结束，没人会再来收尾，连接和 `TransactionSynchronization` 一直挂着。
+修法：catch 里先 `rollbackAll(pending)` 再记 error。测试
+`deferredCommitFailureIsLoggedInsteadOfEscapingFromAfterCompletion` 加强断言：
+提交失败后必须有 `rollback`、且不能再有 `commit`。
+
+**踩坑：加强这条断言时它是绿的假通过。** 补 `verify(mysqlManager).rollback(mysqlStatus)` 先跑绿了，
+因为 mock 的 `mysqlStatus.isNewTransaction()` 默认 `false`，`owned` 里只有 Mongo，栈里没有 MySQL
+可回滚，`rollback` 从未被调到却也没被断言到。补 `when(mysqlStatus.isNewTransaction()).thenReturn(true)`
+之后断言才真正生效。**给 mock 的 `TransactionStatus` 写断言时，`isNewTransaction()` 必须显式打桩**，
+否则"参与型事务"的分支被静默跳过。
+
+**缺陷二：`commitAll` 的日志打类名，两个 JDBC 管理器都叫 `DataSourceTransactionManager`**
+
+"部分提交"是这套方案唯一需要人工核对的故障：已提交的几个库撤不掉，剩下几个被回滚，
+值班的人需要知道**是哪几个库**。原实现 `entry.getKey().getClass().getSimpleName()` 打出来
+两个 JDBC 管理器一模一样，MySQL 和第二个库分不清。注释里写着"日志要能直接定位是哪几个库"，
+代码没做到。修法：`Deque<Map.Entry<manager, status>>` 换成 `Deque<Started(name, manager, status)>`，
+日志一律打 bean 名；提交失败的 error 里同时列出"已提交的库名列表"与"剩余个数"。
+
+**体检**：`bash scripts/healthcheck.sh asura-multi-datasource-transaction --with-it` →
+PASS 16 / FAIL 0，单测 89 条、IT 28 条，跑完自动清 testcontainers 容器（0 个需清）。
+
 ### 4.6.195 asura-admin：登出清了 session 却没清 CSRF cookie，SPA 重新登录后每个按钮都 403
 
 P1 第四个模块。两个应用（监控端 / 被监控端）共 24 条单测 + 12 条 IT，行覆盖 49/49，
