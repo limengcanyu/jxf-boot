@@ -28,6 +28,12 @@ public record PulsarTopics(
         if (orderTopic.equals(deadLetterTopic)) {
             throw new IllegalArgumentException("死信 topic 不能与业务 topic 相同");
         }
+        // 同一个 topic 上的两个监听器共用订阅名，等于变成一个订阅：消息在两者之间分摊，
+        // 记账拿到一半、审计拿到另一半，两边都不报错，只是数据悄悄少了一半。
+        if (billingSubscription.equals(auditSubscription)) {
+            throw new IllegalArgumentException(
+                    "记账与审计不能共用订阅名 " + billingSubscription + "：会变成一个订阅，消息被两边分走");
+        }
     }
 
     private static void requireText(String value, String key) {

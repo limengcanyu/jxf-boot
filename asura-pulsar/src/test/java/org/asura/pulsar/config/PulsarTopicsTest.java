@@ -41,6 +41,15 @@ class PulsarTopicsTest {
     }
 
     @Test
+    @DisplayName("记账与审计共用一个订阅名会被拒绝，否则消息被两边分走、各收一半")
+    void shouldRejectSharedSubscriptionName() {
+        assertThatThrownBy(() -> new PulsarTopics(ORDER, ORDER + "-dlq", "same", "same"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("订阅名")
+                .hasMessageContaining("same");
+    }
+
+    @Test
     @DisplayName("死信 topic 与业务 topic 相同会被拒绝，否则会自己消费自己")
     void shouldRejectSameTopicForDeadLetter() {
         assertThatThrownBy(() -> new PulsarTopics(ORDER, ORDER, "billing", "audit"))

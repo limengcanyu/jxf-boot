@@ -6486,6 +6486,40 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.207 asura-pulsar：注定失败的事件拿到了 202，两个监听器还能共用一个订阅名
+
+P2 第三个模块。90 条单测 + 18 条 IT，行 269/275、分支 75/80、指令 99%（未覆盖的 6 行是 `main`
+与 `BilledOrder` 里 `: illegal(...)` 的归因假象，README 已解释）。
+
+**缺陷一：`POST /api/orders` 对"消费端必然拒绝"的请求回 202**
+
+`CREATED` / `PAID` / `CANCELLED` 在消费端必须带正数金额（`BilledOrder.apply` 里
+`amountRequired()` 那一条），但请求体只校验了形状（`@NotBlank` 订单号、`@Min(1)` 序号、
+`@NotNull` 类型），`amount` 完全不校验。实测 `curl -d '{"orderId":"A1","sequence":1,"type":"CREATED"}'`
+拿到 **202 + messageId**，然后：消费端抛 `OrderEventRejectedException` → 负确认重投两次
+（每次 500ms）→ 进 `asura-orders-dlq`，订单视图里永远是 404。调用方手上只有一个 202，
+以为受理成功了——对账时才发现这笔单子根本没进来。
+
+修法：`PlaceOrderRequest` 加 `@AssertTrue isAmountConsistentWithType()`，把"类型要金额时金额必须为正"
+提到边界，返回 400 并点名 `amount`。消费端的校验一条没删——topic 里还有别的系统写的消息，
+边界校验只挡"自己造的错误请求"，权威判断仍在消费端（纵深防御）。这条规则写在记录里：
+**请求体本身就能判死的事件不许拿到 202**，因为 202 的语义是"已入队、待消费"。
+
+**缺陷二：`billing-subscription` 与 `audit-subscription` 写成同一个名字，消息静默少一半**
+
+`PulsarTopics` 只校验了非空和"死信 topic ≠ 业务 topic"。两个订阅名撞车时，同 topic 上两个
+`@PulsarListener` 共享一个订阅，broker 把它们当成同一订阅的两个消费者，消息在两者之间分摊：
+记账收到单数条、审计收到双数条，`/api/stats` 上两个 accepted 都不到发布数，却没有任何报错。
+这种配置错在样例里尤其危险——照抄的人改配置时复制粘贴一下就会踩到，而症状（"数据少了几条"）
+要等到对账才暴露。构造器直接拒绝，消息里带上撞车的那个名字。
+
+**验证**：`shouldRejectMissingAmountForCreated`（断言 propertyPath 是 `amountConsistentWithType`、
+消息里含 `SHIPPED`）、`shouldRejectNonPositiveAmount`（对三种要求金额的类型各试零与负数）、
+`OrderApiIT#shouldReturnBadRequestWhenAmountMissingForCreated`（400 + `published` 计数前后不变，
+证明没进 broker）、`PulsarTopicsTest#shouldRejectSharedSubscriptionName`。
+
+覆盖率没往下掉（分支 92.9% → 93.8%），因为两条新校验都被上面的用例走全了。
+
 ### 4.6.206 asura-rocketmq：三类跳过全记成"重复"，运维读数是猜
 
 P2 第二个模块。129 条单测 + 17 条 IT，行 383/383、分支 108/108、方法 113/113、类 31/31，全 100%。
