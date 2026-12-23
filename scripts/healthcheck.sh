@@ -111,8 +111,11 @@ else
     run_check "端口标注"      check-doc-ports.sh "$MODULE"
     run_check "Jackson 代际"  check-jackson2-residue.sh --strict "$MODULE"
     run_check "H2 残留"       check-h2-residue.sh --strict "$MODULE"
-    run_check "文档数字"      check-doc-numbers.sh --strict "$MODULE"
     run_check "测试卫生"      check-test-hygiene.sh --strict "$MODULE"
+    # 文档数字依赖本次测试的报告，放到测试之后再判（--no-test 时只能看旧报告，见下）
+    if [[ $NO_TEST -eq 1 ]]; then
+        run_check "文档数字(NO_TEST，依据旧报告)" check-doc-numbers.sh --strict "$MODULE"
+    fi
     run_check "骨架包"        check-skeleton-packages.sh --strict "$MODULE"
     run_check "BOM 覆盖[全仓项]"      check-bom-coverage.sh
     run_check "空壳测试[全仓项]"      check-empty-tests.sh --strict
@@ -157,6 +160,9 @@ PY
     else
         record FAIL "覆盖率" "没有 jacoco.xml（测试未通过？）"
     fi
+
+    # 报告已经是本次生成的，这时判文档数字才是可信的
+    run_check "文档数字" check-doc-numbers.sh --strict "$MODULE"
 
     if [[ $WITH_IT -eq 1 ]]; then
         echo

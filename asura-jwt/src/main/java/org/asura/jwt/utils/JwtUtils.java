@@ -40,6 +40,12 @@ public class JwtUtils {
     }
 
     public static String createJWT(String id, String issuer, String subject, long ttlMillis) {
+        if (issuer == null || issuer.isBlank()) {
+            // 与 parseJWT(jwt, expectedIssuer) 的入参校验对齐：那边拒绝空期望值，这边就必须拒绝空签发人，
+            // 否则签出来的令牌没有 iss，走 requireIssuer 的验证路径必然抛 MissingClaimException
+            throw new IllegalArgumentException(
+                    "issuer 不能为空：签的时候不写，带期望签发人的解析（parseJWT(jwt, expectedIssuer)）必然失败");
+        }
         // 指定签名的时候使用的签名算法，也就是header那部分，jjwt已经将这部分内容封装好了。
         SignatureAlgorithm signatureAlgorithm = SignatureAlgorithm.HS256;
 

@@ -6486,6 +6486,60 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.192 asura-jwt：同一个类的两条签发路径，一条 1 小时过期一条永不过期
+
+P1 的第一个模块，按 4.6.191 的 13 项体检走闭环。静态 13 项全绿、覆盖率 98.62%、2 条 IT 也绿，
+问题在"读代码对文档"这一步——README 承诺的行为和代码实际行为不一致，而没有任何测试覆盖那个位置。
+
+**缺陷一：`creatJWS(Claims)` 签出来的是永不过期令牌**
+
+README 第 5 条写得很明确："现在默认按 `JWT_TTL` 写 `iat/exp`，要永不过期必须显式传 `null`"。
+但 `creatJWS(Claims)` 的实现是：
+
+```java
+Jwts.builder().claims(claims).issuer(JwtConst.ISSUER).signWith(...).compact();
+```
+
+没有 `iat`，没有 `exp`。而它的兄弟重载 `creatJWS(TokenEntity)` 有。**同一个类的两条签发路径，
+一条签 1 小时，一条签永久**——调用方选哪个纯粹看习惯。更糟的是这个重载此前一条测试都没有
+（覆盖它的 5 处调用只断言 `iss` 或往返能解析，没人看 `exp`），所以静态检查和覆盖率都拦不住。
+
+修法：两个重载统一语义——没有 `exp` 就按 `JWT_TTL` 补；调用方自带的 `iat/exp` 原样保留
+（`.claims()` 之后再 `setExpiration` 会覆盖，所以按 `null` 判断，不能无条件写）。
+`creatJWS(claims, null)` 才表示"这一张不要 `exp`"，与 `TokenEntity` 侧一致。
+
+**缺陷二：签发放行空 `issuer`，验证却拒绝空期望值**
+
+`parseJWT(jwt, expectedIssuer)` 对空 `expectedIssuer` 抛 `IllegalArgumentException`（理由是不许被当成"跳过校验"），
+但 `createJWT(id, issuer, subject, ttl)` 对空 `issuer` 一声不吭地签出一张没有 `iss` 的令牌。
+结果是**自己签的令牌，走自己推荐的验证路径必然抛 `MissingClaimException`**——和 README 第 9 条记录的
+历史问题一模一样的形状，只是从"新工具没写 iss"变成了"旧工具允许不写 iss"。
+修法：签发入口同样拒绝空 `issuer`，两侧对齐。
+
+**缺陷三：HS256 的密钥只能改源码**
+
+`JwtConst.SECRET_KEY` 是一串写在源码里的示例密钥，没有任何注入入口。README 第 4 条正在批评
+"把密钥放源码 = 签发权公开"——那一条只修了 RSA 侧的示例私钥，对称密钥那半没动。
+对一个"拿去做项目就得用"的工具库来说，使用者要么 fork 改常量，要么接受公开密钥。
+
+修法：所有签发/验签入口加带 `secret` 的重载（`getSecretKey(String)`、
+`creatJWS(entity, ttl, secret)`、`readJWS(token, secret)`），无参重载保留给示例与测试；
+密钥按 UTF-8 取字节，不足 32 字节在签发前抛 `IllegalArgumentException`，
+而不是等 jjwt 抛 `WeakKeyException` 让人去猜"是不是配置填短了"。
+
+**测试**：68 → 77 条。新增 9 条专钉这次的行为——`Claims` 重载默认写 `iat/exp`、
+保留调用方自带的 `iat`/`exp`、`ttl=null` 不补 `exp`、`ttl<1s` 拒绝、自定义密钥与内置密钥互不认、
+短密钥/空密钥拒绝、`createJWT` 拒绝空 `issuer`。
+行 143/145 = 98.62%、**分支 44/44 = 100%**、方法 34/34；未覆盖的 2 行仍是
+`generateKeyPair` 里 `NoSuchAlgorithmException` 那条不可达分支。
+
+**踩到的坑**：断言"保留调用方自带的 `exp`"时用 `isEqualTo(explicit.toInstant())` 直接红了——
+JWT 的 `exp` 是秒级 NumericDate，毫秒部分会被截掉。这是格式约束不是实现丢精度，
+断言要 `truncatedTo(ChronoUnit.SECONDS)`。README 4.3 第 3 条早写过这件事，我还是先写错了一次。
+
+**容器**：本模块无外部依赖，IT 不启容器；但跑完发现机器上躺着 11 个历史构建遗留的
+`label=org.testcontainers=true` 容器（含 Ryuk），按固定步骤清空，用户自己的 33 个容器未动。
+
 ### 4.6.191 全仓体检基础设施：把"这一轮有没有想起来查"变成一条命令
 
 前面每一轮都是"发现一个问题 → 修它 → 补测试 → 提交"，一个缺陷一个 commit。这种做法单轮质量还行，

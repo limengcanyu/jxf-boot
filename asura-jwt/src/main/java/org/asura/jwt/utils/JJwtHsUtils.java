@@ -17,27 +17,80 @@ import java.util.Date;
 /**
  * HS256 对称签名工具。
  *
- * 说明：密钥直接取 SECRET_KEY 的 UTF-8 字节，不要再做 Base64 解码——
+ * 说明：密钥直接取密钥原文的 UTF-8 字节，不要再做 Base64 解码——
  * 那会把普通字符串当成 Base64，长度不满足分组要求时直接抛 IllegalArgumentException。
- * HS256 要求密钥至少 32 字节，JwtConst.SECRET_KEY 已满足。
+ * HS256 要求密钥至少 32 字节。
+ *
+ * <p><b>密钥从哪来</b>：无参重载用的是 {@link JwtConst#SECRET_KEY}，那把密钥写在源码里，
+ * 只适合示例与测试。生产请用带 {@code secret} 参数的重载，从配置中心 / 环境变量取，
+ * 并保证签发方与验证方拿到的是同一个值。
  */
 public class JJwtHsUtils {
 
     private JJwtHsUtils() {
     }
 
+    /**
+     * 用模块内置的示例密钥派生（{@link JwtConst#SECRET_KEY}）。
+     *
+     * <p><b>这把密钥写在源码里，等于公开</b>——任何拿到代码的人都能签出与你一模一样的令牌。
+     * 保留无参重载只是为了示例跑得起来；生产环境请用 {@link #getSecretKey(String)}
+     * 从配置中心 / 环境变量取密钥。
+     */
     public static SecretKey getSecretKey() {
-        return Keys.hmacShaKeyFor(JwtConst.SECRET_KEY.getBytes(StandardCharsets.UTF_8));
+        return getSecretKey(JwtConst.SECRET_KEY);
     }
 
+    /**
+     * 由调用方给出的密钥派生。
+     *
+     * @param secret 密钥原文，按 UTF-8 取字节，<b>不要</b>先做 Base64 解码
+     * @throws IllegalArgumentException 密钥为空，或不足 32 字节
+     */
+    public static SecretKey getSecretKey(String secret) {
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalArgumentException("HS256 密钥不能为空：想用模块内置示例密钥请调无参重载");
+        }
+        byte[] bytes = secret.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length < 32) {
+            // 不交给 jjwt 抛 WeakKeyException：那条消息只说 "The signing key's size is ... bits"，
+            // 看不出是"配置里填短了"，而这是最常见的配置错误
+            throw new IllegalArgumentException(
+                    "HS256 密钥至少需要 32 字节，当前 " + bytes.length + " 字节（UTF-8 计）");
+        }
+        return Keys.hmacShaKeyFor(bytes);
+    }
+
+    /**
+     * 用模块内置密钥与默认有效期签发。
+     *
+     * <p><b>注意这个重载早先不写 {@code iat}/{@code exp}</b>，签出来是永不过期令牌，
+     * 与 {@link #creatJWS(TokenEntity)} 的行为相反；现在两者一致。
+     * 调用方自带的 {@code iat}/{@code exp} 会保留，不会被默认值覆盖。
+     */
     public static String creatJWS(Claims claims) {
-        return Jwts.builder()
+        return creatJWS(claims, Duration.ofMillis(JwtConst.JWT_TTL));
+    }
+
+    /**
+     * @param ttl {@code claims} 自身没带 {@code exp} 时才写入的有效期；{@code null} 表示不补 {@code exp}
+     * @throws IllegalArgumentException {@code ttl} 小于 1 秒
+     */
+    public static String creatJWS(Claims claims, Duration ttl) {
+        TokenTtl.requireValid(ttl);
+        Instant now = Instant.now();
+        JwtBuilder builder = Jwts.builder()
                 .claims(claims)
                 // 签发人统一由本模块写死：调用方传进来的 claims 里即使带了 iss 也会被覆盖，
                 // 否则"同模块签发的令牌"这件事就没有可校验的共同特征
-                .issuer(JwtConst.ISSUER)
-                .signWith(getSecretKey(), Jwts.SIG.HS256)
-                .compact();
+                .issuer(JwtConst.ISSUER);
+        if (claims.getIssuedAt() == null) {
+            builder.issuedAt(Date.from(now));
+        }
+        if (claims.getExpiration() == null && ttl != null) {
+            builder.expiration(Date.from(now.plus(ttl)));
+        }
+        return builder.signWith(getSecretKey(), Jwts.SIG.HS256).compact();
     }
 
     /**
@@ -56,8 +109,21 @@ public class JJwtHsUtils {
      * @throws IllegalArgumentException {@code tokenEntity} 缺 {@code userId}，或 {@code ttl} 小于 1 秒
      */
     public static String creatJWS(TokenEntity tokenEntity, Duration ttl) {
+        return creatJWS(tokenEntity, ttl, JwtConst.SECRET_KEY);
+    }
+
+    /**
+     * 用调用方给的密钥签发。
+     *
+     * <p>生产环境用这个重载：密钥从配置中心 / 环境变量取，不进源码。
+     *
+     * @param secret HS256 密钥原文，至少 32 字节
+     * @throws IllegalArgumentException {@code tokenEntity} 缺 {@code userId}、{@code ttl} 小于 1 秒、{@code secret} 不足 32 字节
+     */
+    public static String creatJWS(TokenEntity tokenEntity, Duration ttl, String secret) {
         tokenEntity.requireUserId();
         TokenTtl.requireValid(ttl);
+        SecretKey key = getSecretKey(secret);
         Instant now = Instant.now();
         JwtBuilder builder = Jwts.builder()
                 .claim(TokenConst.TENANT_ID, tokenEntity.getTenantId())
@@ -69,7 +135,7 @@ public class JJwtHsUtils {
         if (ttl != null) {
             builder.expiration(Date.from(now.plus(ttl)));
         }
-        return builder.signWith(getSecretKey(), Jwts.SIG.HS256).compact();
+        return builder.signWith(key, Jwts.SIG.HS256).compact();
     }
 
     /**
@@ -83,8 +149,17 @@ public class JJwtHsUtils {
      * 真正需要接受外部签发人的场景请用 {@link JwtUtils#parseJWT(String, String)} 显式给出期望值。
      */
     public static Claims readJWS(String jwsString) {
+        return readJWS(jwsString, JwtConst.SECRET_KEY);
+    }
+
+    /**
+     * 用调用方给的密钥验签，同样要求 {@code iss} 是本模块签发人。
+     *
+     * @param secret 必须与签发方一致；用错密钥抛 {@link io.jsonwebtoken.security.SignatureException}
+     */
+    public static Claims readJWS(String jwsString, String secret) {
         return Jwts.parser()
-                .verifyWith(getSecretKey())
+                .verifyWith(getSecretKey(secret))
                 .requireIssuer(JwtConst.ISSUER)
                 .build()
                 .parseSignedClaims(jwsString)
