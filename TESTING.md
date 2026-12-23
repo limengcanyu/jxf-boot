@@ -1189,7 +1189,7 @@
   实例下线后 Redis 残留服务记录、调用打到死实例只表现为超时——补 `deregister` 并断言 Redis 挂掉时不抛；③远端异常无 message 时
   `TaskResult.error` 直接是 `null`，调用方分不清成功与否——兜底成异常类名；④`asura.task.workers<=0` 与 `asura.lock.wait-time` 为负
   都只在更深处炸（`nThreads <= 0` / 静默变成"只试一次"）——全部前置到绑定/构造期拒绝。
-  反编译 `redisson-4.8.0` 验证过两条别猜的语义：`waitTime<=0` 不是"无限等待"而是**只尝试一次**；`leaseTime<=0`（含 0）都退化成
+  反编译 `redisson-4.9.0` 验证过两条别猜的语义：`waitTime<=0` 不是"无限等待"而是**只尝试一次**；`leaseTime<=0`（含 0）都退化成
   看门狗续期，所以配 0 与配 -1 等价。
 - `asura-logstash`：已整改完成（第二轮 4.6.173），34 条单元（行覆盖 116/116 = 100%，分支 51/52，方法 24/24，类 6/6，
   其中 `LogstashControllerTest` 真起 Tomcat）+ 5 条集成（无容器）。

@@ -46,13 +46,13 @@
 
 | 分组 | 内容 |
 | --- | --- |
-| 平台 BOM | Spring Cloud 2026.0.0、Spring Cloud Alibaba 2025.1.0.0、Spring Modulith 2.2.0、Spring AI 2.1.0、Spring AI Alibaba 2.1.0.1、Testcontainers 2.0.5、springdoc 3.2.1、Spring Statemachine 4.0.2、Spring Boot Admin 4.1.6 |
-| 数据访问 | MySQL 驱动、H2、Druid、MyBatis-Plus 3.5.19 全家桶、dynamic-datasource 4.6.0、ShardingSphere 5.5.3、p6spy、jedis 8.1.0、redisson 4.8.0 |
+| 平台 BOM | Spring Cloud 2026.0.0、Spring Cloud Alibaba 2025.1.0.0、Spring Modulith 2.2.0、Spring AI 2.1.1、Spring AI Alibaba 2.1.0.1、Testcontainers 2.0.5、springdoc 3.3.0、Spring Statemachine 4.0.2、Spring Boot Admin 4.2.0 |
+| 数据访问 | MySQL 驱动、H2、Druid、MyBatis-Plus 3.5.19 全家桶、dynamic-datasource 4.6.0、ShardingSphere 5.5.3、p6spy、jedis 8.1.0、redisson 4.9.0 |
 | 流程引擎 | Camunda 7.21.0（含 `camunda-bpm-assert`）、Flowable 8.0.0 |
-| Excel | EasyExcel 4.0.3、FastExcel 1.3.0、POI 6.0.0 |
+| Excel | EasyExcel 4.0.3、FastExcel 1.3.0、POI 6.0.1 |
 | JWT | jjwt 0.13.0 三件套、auth0 java-jwt 4.6.2 + jwks-rsa |
 | 工具 | Guava、Hutool、commons-lang3/pool2/collections4/text/compress/io/codec、fastjson2、Gson、Jsoup、Caffeine、Disruptor |
-| 其它 | Netty 4.2.21、LiteFlow 2.16.3.1、Arthas 4.3.6、Temporal 1.41.1、RocketMQ 5.5.1、Elasticsearch Java 9.5.7、Kubernetes client 28.0.0、SkyWalking 9.8.0 |
+| 其它 | Netty 4.2.22、LiteFlow 2.16.3.1、Arthas 4.3.6、Temporal 1.42.0、RocketMQ 5.5.1、Elasticsearch Java 9.5.7、Kubernetes client 28.0.0、SkyWalking 9.8.0 |
 
 ## 4. 维护约定
 
