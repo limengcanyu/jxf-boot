@@ -6486,6 +6486,40 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.187 asura-elasticsearch：ES 客户端还在用 Jackson 2 的 mapper，而 Boot 4.2 不提供 Jackson 3 选项
+
+4.6.185/4.6.186 之后，应用层只剩 `asura-jackson`（演示）一处故意保留的 Jackson 2。但还有一条隐形的：
+**ES 客户端内部**用的是 `JacksonJsonpMapper`，它自带一套 Jackson 2 `ObjectMapper`，
+和 HTTP 层（Jackson 3）默认值不同——同一个进程两套 JSON 行为，排查"HTTP 收下的字段在 ES 里丢了"会非常费劲。
+
+`elasticsearch-java` 9.5.6 其实同时提供了 `JacksonJsonpMapper` 与 `Jackson3JsonpMapper`，能自己切；
+卡点在 Boot：`ElasticsearchClientConfigurations` 只准备了 Jackson 2 / JSON-B / Simple 三套内部配置，
+按 classpath 里"有哪个类"选择，不读任何配置属性——`spring.elasticsearch.*` 里也没有 mapper 相关项。
+
+**改了什么**
+
+| 文件 | 改动 |
+| :--- | :--- |
+| `asura-elasticsearch/.../config/ElasticsearchJsonMapperConfig.java` | 新增；声明 `@Bean @ConditionalOnMissingBean(JsonpMapper.class)` 返回 `new Jackson3JsonpMapper()`。Boot 的内部配置都带 `@ConditionalOnMissingBean`，用户 bean 先注册，自动配置就让位 |
+| `asura-elasticsearch/.../ProductSearchIT.java` | 11 → 12 条，新增 `clientUsesJackson3Mapper`：注入真实 `JsonpMapper` 断言类型 |
+| `asura-elasticsearch/README.md` | 目录树加 config 类；新增 4.1 节讲清"为什么值得换、Boot 为什么挡路、唯一证据是哪条断言" |
+
+**为什么必须靠断言类型，而不是靠功能测试**
+
+如果 bean 没生效，Boot 会自己建 `JacksonJsonpMapper`，索引写入、查询、聚合**全都正常**——
+`ProductSearchIT` 原有 11 条一条都不会红，`HttpEnvelopeIT` 也不会。这类"换框架默认实现"的改动，
+功能测试天然测不出来，只有断言"跑的是哪个实现"才有意义。这条经验已写进 `TESTING.md`。
+
+**验证**
+
+- `asura-elasticsearch` 单元 96 条全绿；`AsuraElasticsearchApplicationTest` 启动无 bean 冲突，
+  说明 `@ConditionalOnMissingBean` 的让位顺序符合预期。
+- `ProductSearchIT` 12 条 + `HttpEnvelopeIT` 8 条全绿（真 ES 9.x 容器），含新加的 mapper 类型断言。
+- 跑完按固定步骤清了测试容器。
+
+**这轮之后 Jackson 2 的真实位置**：注解 jar（被 Jackson 3 复用）、Spring Kafka 的 `JsonSerializer`
+（上游无 Jackson 3 版本，只能等）、`asura-jackson`（演示）。ES 那条已从"运行时两套"收敛成"classpath 里有、但不用"。
+
 ### 4.6.186 asura-netty：`JsonUtils` 迁到 Jackson 3，顺手发现两个默认值都翻了
 
 4.6.185 把 Redisson 切到 Jackson 3 之后，`asura-netty` 的 `JsonUtils` 成了仓库里**唯一一处我们自己的、

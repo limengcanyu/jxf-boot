@@ -211,6 +211,11 @@
   `"price":"abc"` 只回一句「字段类型不匹配」，Jackson 说的"收到 abc、期望 Double"全丢了（4.6.182）。
   修法是按类名认 + 反射调 `getOriginalMessage()`，和 `unknownFieldOf` 同一套路。
   测这条必须发**结构合法、值类型错**的请求体：`@JsonCreator` 抛的 `IllegalArgumentException` 走另一条分支，测不到它。
+- **"两套 JSON 栈"这类问题，只有断言类型才看得出来**。Boot 4.2 的 ES 自动配置只给 Jackson 2 的
+  `JacksonJsonpMapper`，想换 `Jackson3JsonpMapper` 必须自己声明 `JsonpMapper` bean。bean 没生效时
+  读写全都正常，所有功能用例一条都不会红——所以 `ProductSearchIT` 里专门留了一条
+  `assertThat(jsonpMapper).isInstanceOf(Jackson3JsonpMapper.class)`（4.6.187）。
+  同理，任何"换掉框架默认实现"的改动，都要有一条断言"换的那个真的在跑"。
 - **给 Redisson 的 `JsonJackson3Codec` 传自定义 `ObjectMapper`，等于关掉了 default typing**。
   `JsonJackson3Codec(ObjectMapper)` 只把 mapper 存下来，不做 `activateDefaultTyping`；远程服务的参数放在 `Object[]` 里，
   没有类型信息，服务端读成 `LinkedHashMap`，方法一调用就炸。表现是**客户端 ACK 超时、服务端一行 `Can't process the remote service request`**，

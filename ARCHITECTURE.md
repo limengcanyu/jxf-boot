@@ -201,7 +201,8 @@ Elasticsearch 客户端就是活例——`elasticsearch-java`（高层 API）和
 **Jackson 2 只剩三处，而且各有各的理由。** Boot 4 的 HTTP 层是 Jackson 3（`tools.jackson`），仓库里剩下的
 Jackson 2 用途可以归成三类：①**注解 jar**——Jackson 3 的 databind 仍依赖 `com.fasterxml.jackson.core:jackson-annotations` 2.x，
 两代共用，不算"过时依赖"；②**外部生态强制**——`spring-kafka` 的 `JsonSerializer`/`JsonDeserializer` 签名就是 Jackson 2 的
-`ObjectMapper`，`elasticsearch-java` 的 `JacksonJsonpMapper` 同理；③**演示模块** `asura-jackson`，专门演示
+`ObjectMapper`，没有 Jackson 3 版本可选；ES 客户端虽然提供 `Jackson3JsonpMapper`，但 Boot 4.2 的自动配置
+只认 Jackson 2 那个，需要自己声明 bean 才能覆盖（4.6.187，`asura-elasticsearch` 已这么做）；③**演示模块** `asura-jackson`，专门演示
 "HTTP 走 3、非 HTTP 走 2"的分工。Redisson 这条链路已在 4.6.185 切到 `JsonJackson3Codec`，
 它的自定义 `ObjectMapper` 也随之删除——Jackson 3 内建 `java.time`，`Instant` 默认就是 ISO 字符串。
 `asura-netty` 的 `JsonUtils` 在 4.6.186 迁到 `JsonMapper.shared()`，迁移时要留意的不是 API 形态，
