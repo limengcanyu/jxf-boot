@@ -2,7 +2,9 @@ package org.asura.webflux.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
 import org.asura.webflux.config.WebfluxProperties;
+import org.asura.webflux.domain.RoomProfile;
 import org.asura.webflux.domain.SensorReading;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -104,5 +106,52 @@ class ReadingStreamTest {
 
         // 流已终止还继续写：数据一条都到不了订阅者，必须在 /api/stats 里看得见
         assertThat(stream.publishFailures()).isEqualTo(2L);
+    }
+
+    @Test
+    void oneRoomFailureDoesNotSkipOtherRoomsInSameRound() {
+        // 采集层承诺的是"一个机房出错不影响同一轮其它机房"。roomId 排序后出问题的机房租在最前，
+        // 只要它抛一次，后面所有机房这一轮就拿不到读数。
+        RoomCatalog brokenFirst = new RoomCatalog() {
+            @Override
+            public List<RoomProfile> all() {
+                return List.of(new RoomProfile("aa-broken", "坏机房", 26.0, 500.0, 1),
+                        new RoomProfile("nj-1", "南阳一号机房", 24.5, 28.0, 30));
+            }
+        };
+        ReadingStream flaky = new ReadingStream(properties, brokenFirst);
+        try {
+            RecordingSubscriber<SensorReading> healthy =
+                    flaky.readings("nj-1").subscribeWith(new RecordingSubscriber<>(10));
+
+            flaky.tick();
+
+            assertThat(flaky.productionFailures()).isEqualTo(1L);
+            assertThat(healthy.values()).as("坏机房不该把同一轮的其它机房带停").hasSize(1);
+        } finally {
+            flaky.stop();
+        }
+    }
+
+    @Test
+    void catalogFailureEndsTheRoundWithoutKillingTheLoop() {
+        // 连"本轮有哪些机房"都拿不到时，同样只能记一次失败、不能把异常抛进 onNext——
+        // 那会取消 interval 订阅，采样永久停摆
+        RoomCatalog brokenCatalog = new RoomCatalog() {
+            @Override
+            public List<RoomProfile> all() {
+                throw new IllegalStateException("配置中心不可用（模拟）");
+            }
+        };
+        ReadingStream flaky = new ReadingStream(properties, brokenCatalog);
+        try {
+            flaky.tick();
+            flaky.tick();
+
+            // 每轮各记一次，说明异常没有逃出 tick（逃出去会取消 interval 订阅）
+            assertThat(flaky.productionFailures()).isEqualTo(2L);
+        } finally {
+            flaky.stop();
+        }
     }
 }

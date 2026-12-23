@@ -283,24 +283,30 @@ WebFlux 默认按 RFC 9457 回 400，但 body 里只有 `type/title/status/detai
 和"机房只有 100 条"在协议上完全一样。补 `X-Max-Events` 响应头之后，客户端不需要猜：
 头里的数就是这次实际会推的条数。同理不传 `max` 时头里写默认值 10。
 
+- **`forEach` 包一个 try，"隔离"就是假的**：一个机房抛异常，同一轮排在它后面的机房全部没有读数，
+  `productionFailures` 也只加 1。隔离要落在被循环的那个对象上——每个机房自己一把 try。
+- **降级不是"什么都不热"**：`degraded(...)` 里把 `overheating` 写死成 `false`，又慢又热的机房就会返回
+  `{celsius: 27.8, threshold: 26.0, overheating: false}`。温度给了基准值，判定就必须拿同一个值算，
+  否则前端按布尔字段判断永远不会报警。
+
 ## 7. 测试
 
 ```bash
-# 单元 102 条：不启 Spring、不连网络
+# 105 条单元：不启 Spring、不连网络
 mvn -B -pl asura-webflux -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 22 条：真起 Netty（RANDOM_PORT），全部走真实 HTTP
+# + 22 条集成：真起 Netty（RANDOM_PORT），全部走真实 HTTP
 mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **291/291 = 100%**，分支 **114/114 = 100%**，方法 95/95，类 20/20（`verify -Pcoverage` 读
+行覆盖 **298/298 = 100%**，分支 **116/116 = 100%**，方法 95/95，类 20/20（`verify -Pcoverage` 读
 `target/site/jacoco/jacoco.xml`）。此前 `ReadingStream.publish` 的失败分支一直空着，
 这一轮证实它其实可达（见第 7 节末尾那条），顺手补成了 `publishFailures` 指标。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `service/RoomAggregatorTest` | 8 | 快机房 LIVE、过热按超出阈值的度数算告警、慢机房降级、超时阈值真的生效、未知机房在订阅前就抛 |
-| `service/ReadingStreamTest` | 7 | 多播到每个订阅者、机房之间互不串流、背压丢尾（20 条 / 缓冲 8 / 丢 12）、活跃订阅计数、停止时 complete、无订阅时 publish 不炸、**停机后 publish 计入 `publishFailures`** |
+| `service/RoomAggregatorTest` | 9 | 快机房 LIVE、过热按超出阈值的度数算告警、慢机房降级、超时阈值真的生效、未知机房在订阅前就抛、**降级时的过热判定跟着基准值算（又慢又热的机房不能报不热）** |
+| `service/ReadingStreamTest` | 9 | 多播到每个订阅者、机房之间互不串流、背压丢尾（20 条 / 缓冲 8 / 丢 12）、活跃订阅计数、停止时 complete、无订阅时 publish 不炸、停机后 publish 计入 `publishFailures`、**一个机房抛异常不带停同一轮**、**连机房清单都拿不到时只记一次失败** |
 | `service/ReadingStreamProducerTest` | 8 | `start()` 后每个机房都在推、采样值在基准 ±1.5 且一位小数、`stop()` 真的 dispose、重复 stop 幂等、停机后 publish 无害、**单轮异常不杀循环且计数**、`producerAlive` 三态、interval 报错只记日志 |
 | `service/ReadingStreamHealthIndicatorTest` | 3 | 采样循环活着时 `UP` 且带五项 detail、`stop()` 之后 `DOWN`、**只丢包不判死**（慢客户端不是故障） |
 | `service/DiagnosisServiceTest` | 4 | 阻塞调用跑在 `boundedElastic-*` 而不是 `reactor-http-nio-*`、耗时被 1000ms 截断、未知机房直接抛 |

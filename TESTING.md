@@ -2480,6 +2480,8 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | 12 | 文档数字 | `check-doc-numbers.sh` | README 写的测试条数与报告不符 |
 | 13 | 测试卫生 | `check-test-hygiene.sh` | `@MockBean`/`@SpyBean`，或方法内新建 HTTP 客户端 |
 
+已知缺口：脚本只认 `N 条单元` / `N 条集成` 的语序；写成 `单元 N 条` 的 README 会被判"没有可校验的数字"而静默跳过（`asura-webflux` 就因此长期没被发现 102 条对不上 105 条）。轮到某个模块时顺手把 README 改成前者，让它真正进入校验。
+
 第 10~13 项是 4.6.191 新增的。四项的共同点是：**测试全绿也发现不了**。
 Jackson 2 与 3 序列化普通 POJO 的输出一致；H2 兼容模式能跑通大部分 SQL；
 文档数字没人会去数；测试里漏连接池的代价在中间件那边（429），不在断言这边。

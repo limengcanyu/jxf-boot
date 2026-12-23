@@ -147,10 +147,28 @@ public class ReadingStream {
      */
     void tick() {
         try {
-            catalog.all().forEach(profile -> publish(sample(profile)));
+            catalog.all().forEach(this::sampleOne);
         } catch (RuntimeException error) {
             productionFailures.incrementAndGet();
-            log.warn("本轮采样失败，跳过: {}", error.toString());
+            log.warn("本轮采样未能开始，跳过: {}", error.toString());
+        }
+    }
+
+    /**
+     * 单个机房的采样，失败只记自己。
+     *
+     * <p>改前整个 {@code forEach} 包在一个 try 里：第一个机房抛了（温度越界、配置写错、
+     * 真实场景里是某个传感器返回值解析失败），同一轮排在它后面的机房一条数据都拿不到，
+     * 而 {@code productionFailures} 只加 1。采样间隔 8ms 时看不出来，
+     * 间隔配成 30s 就是"半分钟里一半机房没有数据"，只能靠人盯日志。
+     * 隔离必须做到机房粒度：一个坏了只影响它自己这一轮。</p>
+     */
+    private void sampleOne(RoomProfile profile) {
+        try {
+            publish(sample(profile));
+        } catch (RuntimeException error) {
+            productionFailures.incrementAndGet();
+            log.warn("机房采样失败，跳过本轮: room={}, {}", profile.roomId(), error.toString());
         }
     }
 

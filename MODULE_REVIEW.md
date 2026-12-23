@@ -6486,6 +6486,43 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.213 asura-webflux：一个机房抛异常，同一轮后面的机房全都没数据
+
+P3 第三个模块。105 条单测 + 22 条 IT，行 298/298、分支 116/116、方法 95/95、类 20/20，全 100%。
+
+这个模块前面已经过三轮（4.6.48 采样循环静默停摆、4.6.67 `?max=0` 被当成默认值、4.6.154 探针 UP
+而循环已死）。本轮从"承诺的隔离粒度 vs 实现的隔离粒度"入手，抓到两处：
+
+**缺陷一：`tick()` 把整个 `forEach` 包在一个 try 里，隔离只做到"轮"级**
+
+Javadoc 写的是"一个机房出错不影响同一轮其它机房"。实现是
+`try { catalog.all().forEach(profile -> publish(sample(profile))); } catch ...`——
+第一个机房抛了（温度越界、传感器返回值解析失败、配置写错），同一轮排在它后面的机房**一条都拿不到**，
+`productionFailures` 也只加 1，看起来"只坏了一个"。采样间隔 8ms 时下一轮就补上了；
+间隔配成 30s 就是"半分钟里一半机房没数据"，而且 stats 里只有一个失败计数，看不出波及范围。
+
+实测（旧代码）：机房清单给两个——`aa-broken`（基准 500℃，`SensorReading` 直接拒）排在
+`nj-1` 前面，`flaky.tick()` 之后 `nj-1` 的订阅者收到 **0 条**，`productionFailures == 1`。
+新用例 `oneRoomFailureDoesNotSkipOtherRoomsInSameRound` 在旧代码上红。
+
+修法：抽 `sampleOne(RoomProfile)`，每个机房自己一把 try（失败计数 + 带 roomId 的 warn）；
+外层保留一把 try 兜 `catalog.all()` 本身失败——那是"本轮有哪些机房都拿不到"，
+异常逃出 `tick()` 会取消 `Flux.interval` 的订阅，就是 4.6.48 那个静默停摆。
+补用例 `catalogFailureEndsTheRoundWithoutKillingTheLoop`（连打两轮，计数 2，证明异常没逃出 `tick`）。
+
+**缺陷二：降级时 `overheating` 写死 `false`，响应体自相矛盾**
+
+`RoomSummary.degraded(...)` 温度给的是基准值，过热却固定 `false`。现有三个机房里只有 `sh-1`
+（25℃ 基准 / 27℃ 阈值）会走降级，所以一直没暴露；换成"又慢又热"的机房
+（基准 27.8℃、阈值 26.0℃、下游 800ms）就返回 `{celsius: 27.8, overheating: false, source: DEGRADED}`
+——温度明明高于阈值，布尔字段说不热，前端按它判断就永远不报警。降级的语义是"这个温度不是刚测的、
+告警数也不知道"，不是"不热"。改成拿基准值算 `celsius > thresholdCelsius`，现有 `sh-1` 断言不变。
+
+**文档口径**：该模块 README 原来写 `# 单元 102 条`，`check-doc-numbers.sh` 只认 `N 条单元` 这种语序，
+于是这条一直是"未校验"状态（脚本跳过、体检判 PASS）。本轮顺手把 README 改成 `105 条单元` +
+`+ 22 条集成`，让它真的进入校验；同时记下一个已知缺口：全仓还有约 20 个 README 用
+`单元 N 条` 语序，都没被校验到，轮到那个模块时统一改成 `N 条单元`。
+
 ### 4.6.212 asura-restful：锁住被改的那一行，锁不住用户名唯一性
 
 P3 第二个模块。116 条单测 + 20 条 IT，行 435/435、分支 132/132、方法 111/111、类 18/18，全 100%。

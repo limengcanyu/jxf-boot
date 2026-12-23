@@ -1,6 +1,6 @@
 # 模块体检总表
 
-生成时间：2026-12-23 17:51　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-23 17:56　|　生成命令：`./scripts/healthcheck-report.sh`
 
 本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，全仓一次跑完约 50 秒（纯文本扫描，不起容器）。
 
@@ -105,7 +105,7 @@ PASS 13 / FAIL 0
 | 69 | `asura-temporal` | P4 其余模块 | 应用 | 8143 | 62 | 10 | 1 | 需 Docker | — |
 | 70 | `asura-test` | P4 其余模块 | 库 | — | 20 | 9 | 1 | 需 Docker | 测试卫生 1 处 |
 | 71 | `asura-tree` | P4 其余模块 | 应用 | 8185 | 60 | 5 | 1 | 嵌入式 | Jackson2 已登记 |
-| 72 | `asura-webflux` | P3 注册配置与 Web 出口 | 应用 | 8130 | 102 | 21 | 1 | 嵌入式 | — |
+| 72 | `asura-webflux` | P3 注册配置与 Web 出口 | 应用 | 8130 | 105 | 22 | 1 | 嵌入式 | — |
 | 73 | `asura-webflux-deps` | P4 其余模块 | 纯 pom | — | — | — | 0 | — | — |
 | 74 | `asura-webmvc-deps` | P4 其余模块 | 纯 pom | — | — | — | 0 | — | — |
 
