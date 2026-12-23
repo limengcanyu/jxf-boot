@@ -6486,6 +6486,64 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.178 asura-configuration-processor：queue-capacity 配成 -1 不报错，队列就这么没了
+
+这模块前四轮改的是"元数据要生成""属性要有人读"。这轮把四个线程池参数当外部输入打了一遍，
+问题不在绑定，在**框架的静默容忍**。
+
+**问题一：`queue-capacity=-1` 启动成功，队列凭空消失**
+
+`ThreadPoolTaskExecutor` 的 `queueCapacity` 语义是：`< 0` 和 `== 0` 都换成 `SynchronousQueue`，
+`> 0` 才建 `LinkedBlockingQueue`。于是这条配置能正常起、`/task/pool` 还老老实实打印 `queue=200`（配置文件里的值）：
+
+```
+--async.task.queue-capacity=-1  →  APPLICATION STARTED，配置里写着 200 的队列其实早没了
+```
+
+实测探针给出了这个结论——`AsyncTaskProperties(1,1,-1,"x-")` 一路通过，直到 `ThreadPoolExecutor`
+压根不看这个参数。队列没了意味着 `max-pool-size` 突然变成真上限、超出立刻 `RejectedExecutionException`，
+而这跟配置里写的"队列 200"完全相反。
+
+**问题二：另外三个越界值的报错不提键名**
+
+`core-pool-size=-3`、`max-pool-size=0`、`max-pool-size < core-pool-size` 都会启动失败，但原因链最底下是：
+
+```
+java.lang.IllegalArgumentException: corePoolSize must be non-negative
+java.lang.IllegalArgumentException: maximumPoolSize must be positive
+java.lang.IllegalArgumentException: maximumPoolSize must be greater than or equal to corePoolSize
+```
+
+失败发生在 `ThreadPoolExecutor` 构造函数里，它只知道数字不知道键名。用户看到 `corePoolSize` 得自己去猜是
+`async.task.core-pool-size` 还是别的什么。
+
+修法：四个参数在 `AsyncTaskProperties` 紧凑构造器里校验，消息点名键、带实际值，`queue-capacity=0`
+仍然合法（它是"不排队、直接扩到 max"的正经配置，和负数不是一回事）：
+
+```
+Reason: java.lang.IllegalArgumentException: async.task.queue-capacity 不能为负（0 表示不排队、直接扩到 max-pool-size），实际为：-1
+Reason: java.lang.IllegalArgumentException: async.task.max-pool-size（5）不能小于 async.task.core-pool-size（10）
+```
+
+**顺带钉住一个不是缺陷但会咬人的事实**
+
+`TaskExecutionAutoConfiguration` 的 `applicationTaskExecutor` 条件是 `@ConditionalOnMissingBean(Executor.class)`。
+`asuraTaskExecutor` 是 `Executor`，所以它一存在，Boot 那个默认池就不建了：
+
+```
+容器里只有 asuraTaskExecutor  →  applicationTaskExecutor 不存在  →  spring.task.execution.* 全部失效
+```
+
+探针实测：把 `spring.task.execution.pool.core-size=7` 配上也没用，池的 core 还是 `async.task.*` 给的 10。
+这不需要改代码（示例模块本来就该只用自己的池），但得有测试钉住，否则只测"我的参数对不对"
+永远发现不了"用户配的那份参数没人读"。`AsyncTaskConfigTest.bootDefaultExecutorIsReplaced` 就是干这个的。
+
+**验证**：单元 32 条（行 56/56 = 100%、分支 20/20、方法 12/13、类 6/6；未覆盖的 1 个方法是启动类
+`main` 之外的一处 lambda 归因，行覆盖仍是满的）；IT 7 条全绿。真机三组：
+`--async.task.queue-capacity=-1` 与 `--async.task.core-pool-size=10 --async.task.max-pool-size=5`
+各自 `APPLICATION FAILED TO START` 且 Reason 是上面那两句；正常启动 `/task/pool` 仍返回
+`core=50 max=60 queue=200 prefix=samuro- active=0`，`/task/run?count=3` 返回三条 `samuro-*`。
+
 ### 4.6.177 asura-custom-starter：校验说"必须是绝对地址"实际只判了 host，base-url 里的 user:pass 被原样吐到接口和日志
 
 这个 starter 前四轮改得比较扎实：开关不写在类上（否则 `AcmeProperties` 会被一起跳过）、不引 `asura-webmvc-deps`、

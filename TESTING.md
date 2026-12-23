@@ -423,8 +423,8 @@
   **测试测不到的那一半是打包**：`mvn` 出来的 jar 要是 fat jar，类进 `BOOT-INF/classes/`，
   依赖方启动会 `Unable to read meta-data`。这条只能在 `mvn package` 之后拿 jar 当 `-cp` 跑探针验，
   所以 pom 里的 `<classifier>exec</classifier>` 是"没有测试守着"的约定，改 pom 要手动复验一次。
-- `asura-configuration-processor`：已整改完成，`PropertiesBindingTest`（4 条）+ `AsyncTaskConfigTest`（2 条）
-  + `ConfigurationMetadataTest`（4 条），全绿 1.1 秒，可作为**编译期产物**的参考样例：
+- `asura-configuration-processor`：已整改完成（第五轮 4.6.178），`PropertiesBindingTest`（4 条）+ `AsyncTaskConfigTest`（3 条）
+  + `AsyncTaskPropertiesTest`（7 条）+ `ConfigurationMetadataTest`（4 条），全绿 1.9 秒，可作为**编译期产物**的参考样例：
   元数据没生成时编译和启动都不报错，只有读一眼 `META-INF/spring-configuration-metadata.json`
   才知道 processor 跑没跑——这类"静默失效"的东西必须有一条测试盯着。
 - `asura-consul`：已整改完成，`AsuraConsulIT`（6 条集成，`AbstractConsulIntegrationTest` 起
@@ -1131,11 +1131,18 @@
   ⑤（第二轮新增）**同一份 advice 要分两条路测**：HTTP 层能触发的（404/405/406）走 `TestRestTemplate`，
   只能直接构造异常的（415、未知 4xx、5xx）同包直接调 `protected handleExceptionInternal`。
   只写 HTTP 测试会漏掉 415 与 5xx，只写直调测试则发现不了"`problem+json` 没设、响应体被写成空"。
-- `asura-configuration-processor`：已整改完成，24 条纯单元（行覆盖 45/45 = 100%，分支 8/8）+ 7 条集成（真 Tomcat + `TestRestTemplate`）。
+- `asura-configuration-processor`：已整改完成（第五轮 4.6.178），32 条纯单元（行覆盖 56/56 = 100%，分支 20/20）+ 7 条集成（真 Tomcat + `TestRestTemplate`）。
   可作**"带注解处理器的模块怎么测"**的参考样例：`ConfigurationMetadataTest` 直接读编译期生成的
   `META-INF/spring-configuration-metadata.json` 做断言——元数据没生成时编译和启动都不报错，只有读这个文件才知道 processor 跑没跑。
   关键点：①`TaskController` 的三条失败路径（中断/执行异常/超时）只能 mock `Future.get` 让它抛，真线程池造不出来；
-  ②中断分支要断言中断标记被返还，否则下一个请求会莫名中断；③`/task/run` 只允许带超时的 `get`，无参 `get` 会把请求线程挂死。
+  ②中断分支要断言中断标记被返还，否则下一个请求会莫名中断；③`/task/run` 只允许带超时的 `get`，无参 `get` 会把请求线程挂死；
+  ④（第五轮新增）**线程池参数的校验要自己写**：`ThreadPoolTaskExecutor` 对 `queueCapacity < 0` 不报错，
+  静默换成 `SynchronousQueue`（队列消失），另外三个越界值抛的是 `maximumPoolSize must be positive`
+  这种英文、不提键名。所以校验放在属性类紧凑构造器里，测试用 `ApplicationContextRunner` 逐条验"配错了启动就失败、
+  消息里既有键名又有实际值"，并单独留一条 `queue-capacity=0` 证明它不是非法值；
+  ⑤（第五轮新增）**注册 `Executor` 会顶掉 Boot 的 `applicationTaskExecutor`**（条件是
+  `@ConditionalOnMissingBean(Executor.class)`），`spring.task.execution.*` 随之全部失效。
+  这不是缺陷但必须钉住，否则只测"我的池参数对"永远发现不了"用户配置的那份参数没人读"。
 - `asura-auto-configuration`：已整改完成（第三轮 4.6.175），23 条纯单元（行覆盖 27/27 = 100%，分支 10/10，方法 12/12，类 5/5）+ 7 条集成（真 Tomcat + `TestRestTemplate`，开关打开/关闭各一次）。
   可作**"自动配置怎么测"**的参考样例：注册文件（`AutoConfiguration.imports` 而非 `spring.factories`）、
   `ApplicationContextRunner` 的条件与绑定、以及"完整应用 + 真 HTTP"三层都覆盖。
