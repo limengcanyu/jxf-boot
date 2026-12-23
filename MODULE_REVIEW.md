@@ -6486,6 +6486,76 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.214 asura-sse：序号在锁内分配、发送在锁外，两个并发发布能把 1 和 2 发反
+
+P3 第四个模块。92 条单测 + 20 条 IT，行 347/347、分支 104/104、方法 108/108、类 28/28，全 100%。
+
+这个模块前几轮已经覆盖了错误信封、`Last-Event-ID` 为 0/负数、水位超前、缺口提示、连接泄漏……
+本轮从"并发"这一维切进去，抓到一处**会永久丢事件**的缺陷：
+
+**缺陷：`publish` 的序号分配和写出不在同一个临界区**
+
+`EventReplayBuffer.next()` 在 `synchronized` 里分配 id 并入缓冲，之后 `send(...)` 在锁外写 socket。
+两个线程同时发布时，拿到 id=1 的线程可能还没写出去，拿到 id=2 的线程已经写完：
+客户端按到达顺序记 `Last-Event-ID`，先记成 2，紧接着才收到 1。**重连时 `after(2)` 不会再补 1**
+——这条事件不是"重复"，是永久丢失，而且客户端毫无感知（它会以为自己看全了）。
+
+实测：用一个"第一次 send 就 await 住"的 `SseEmitter` 子类当连接，两个线程并发
+`publish("orders", ...)`，旧代码的帧顺序是 **`id:2` 在前**，新用例
+`concurrentPublishesArriveInIdOrder` 必红；修复后固定为 `id:1` 在前。
+
+修法：新增 `publishLock`，把"分配序号 + 遍历连接写出"整段放进去；`connect()` 的
+**欢迎事件 + 补发**也放进去——否则重连的客户端可能先收到一条编号更大的实时事件，
+补发随后把更老的几条塞进来，页面表现为"新状态之后又跳回旧状态"。
+`replay()` 自己也加锁（`synchronized` 可重入，`connect` 里已持有时不会死锁）。
+
+代价写进注释与 README 了：发布之间串行，某个客户端 socket 满会拖住其它发布。
+正确性优先——`SseEmitter.send` 只是写容器缓冲区，正常情况下微秒级；要真正隔离慢客户端
+得给每条连接配独立队列，那是消息队列的职责，不在本示例范围。
+
+**测试手法**（README 也记了）：`SseEventBuilderImpl` 没有 `toString`，要看 id 必须
+`builder.build()` 后挑 `id:` 前缀的字符串；`ResponseBodyEmitter.Handler` 是包级私有接口
+（实现了编译不过），只能 `extends SseEmitter` 覆盖 `send(SseEventBuilder)`。
+
+**顺带清掉最后两处 IT 卫生存量**：`SseTestClient` 每次 `open` 都 `new HttpClient()` 且从不 close，
+`SseStreamIT` 里两处同样。都改成 `private static final HttpClient HTTP`，
+`scripts/test-hygiene-baseline.txt` 删掉这两行——baseline 现在只剩 `asura-test` 一条。
+
+### 4.6.214 asura-sse：序号在锁内分配、发送在锁外，两个并发发布能把 1 和 2 发反
+
+P3 第四个模块。92 条单测 + 20 条 IT，行 347/347、分支 104/104、方法 108/108、类 28/28，全 100%。
+
+这个模块前几轮已经覆盖了错误信封、`Last-Event-ID` 为 0/负数、水位超前、缺口提示、连接泄漏……
+本轮从"并发"这一维切进去，抓到一处**会永久丢事件**的缺陷：
+
+**缺陷：`publish` 的序号分配和写出不在同一个临界区**
+
+`EventReplayBuffer.next()` 在 `synchronized` 里分配 id 并入缓冲，之后 `send(...)` 在锁外写 socket。
+两个线程同时发布时，拿到 id=1 的线程可能还没写出去，拿到 id=2 的线程已经写完：
+客户端按到达顺序记 `Last-Event-ID`，先记成 2，紧接着才收到 1。**重连时 `after(2)` 不会再补 1**
+——这条事件不是"重复"，是永久丢失，而且客户端毫无感知（它会以为自己看全了）。
+
+实测：用一个"第一次 send 就 await 住"的 `SseEmitter` 子类当连接，两个线程并发
+`publish("orders", ...)`，旧代码的帧顺序是 **`id:2` 在前**，新用例
+`concurrentPublishesArriveInIdOrder` 必红；修复后固定为 `id:1` 在前。
+
+修法：新增 `publishLock`，把"分配序号 + 遍历连接写出"整段放进去；`connect()` 的
+**欢迎事件 + 补发**也放进去——否则重连的客户端可能先收到一条编号更大的实时事件，
+补发随后把更老的几条塞进来，页面表现为"新状态之后又跳回旧状态"。
+`replay()` 自己也加锁（`synchronized` 可重入，`connect` 里已持有时不会死锁）。
+
+代价写进注释与 README 了：发布之间串行，某个客户端 socket 满会拖住其它发布。
+正确性优先——`SseEmitter.send` 只是写容器缓冲区，正常情况下微秒级；要真正隔离慢客户端
+得给每条连接配独立队列，那是消息队列的职责，不在本示例范围。
+
+**测试手法**（README 也记了）：`SseEventBuilderImpl` 没有 `toString`，要看 id 必须
+`builder.build()` 后挑 `id:` 前缀的字符串；`ResponseBodyEmitter.Handler` 是包级私有接口
+（实现了编译不过），只能 `extends SseEmitter` 覆盖 `send(SseEventBuilder)`。
+
+**顺带清掉最后两处 IT 卫生存量**：`SseTestClient` 每次 `open` 都 `new HttpClient()` 且从不 close，
+`SseStreamIT` 里两处同样。都改成 `private static final HttpClient HTTP`，
+`scripts/test-hygiene-baseline.txt` 删掉这两行——baseline 现在只剩 `asura-test` 一条。
+
 ### 4.6.213 asura-webflux：一个机房抛异常，同一轮后面的机房全都没数据
 
 P3 第三个模块。105 条单测 + 22 条 IT，行 298/298、分支 116/116、方法 95/95、类 20/20，全 100%。

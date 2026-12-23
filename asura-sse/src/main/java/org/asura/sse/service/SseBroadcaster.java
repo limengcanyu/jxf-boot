@@ -38,6 +38,21 @@ public class SseBroadcaster {
     private final EventReplayBuffer replayBuffer;
     private final SseProperties properties;
 
+    /**
+     * 序号分配与"写进连接"必须在同一个临界区。
+     *
+     * <p>改前 {@link EventReplayBuffer#next} 在锁内拿 id，{@code send} 在锁外写 socket：
+     * 两个线程同时发布时，拿到 id=1 的线程可能还没写出去，拿到 id=2 的线程先写完了。
+     * 客户端按到达顺序记 {@code Last-Event-ID}，于是先记成 2、紧接着才收到 1——
+     * 而重连时 {@code after(2)} 永远不会再补 1，这条事件就是永久丢失，不是重复。
+     * 实测：一个发送被卡住的连接，两线程发布后帧顺序是 {@code id:2} 在前。</p>
+     *
+     * <p>代价是发布之间串行：某个客户端的 socket 缓冲区满了会拖住其它发布。
+     * 这是"正确性优先"的取舍——{@code SseEmitter.send} 只是写容器缓冲区，正常情况下是微秒级；
+     * 真要隔离慢客户端，得给每条连接配独立队列，那是消息队列的事，不在本示例范围内。</p>
+     */
+    private final Object publishLock = new Object();
+
     public SseBroadcaster(ConnectionRegistry registry, EventReplayBuffer replayBuffer, SseProperties properties) {
         this.registry = registry;
         this.replayBuffer = replayBuffer;
@@ -66,12 +81,16 @@ public class SseBroadcaster {
 
         registry.add(connection);
 
-        // 欢迎事件带上 sessionId 与心跳间隔：前端可以据此决定多久没收到东西就该重连
-        send(connection, new SseEvent(0L, null, "connected", new ConnectedPayload(
-                sessionId, clientId, properties.heartbeatInterval().toMillis()), java.time.Instant.now()));
+        // 欢迎事件与补发也要和"实时发布"互斥：不互斥的话，客户端可能在补发之前先收到一条
+        // 编号更大的实时事件，补发随后把更老的几条塞进来，前端看到的就是"新状态之后又回到旧状态"
+        synchronized (publishLock) {
+            // 欢迎事件带上 sessionId 与心跳间隔：前端可以据此决定多久没收到东西就该重连
+            send(connection, new SseEvent(0L, null, "connected", new ConnectedPayload(
+                    sessionId, clientId, properties.heartbeatInterval().toMillis()), java.time.Instant.now()));
 
-        if (lastEventId != null) {
-            replay(connection, lastEventId);
+            if (lastEventId != null) {
+                replay(connection, lastEventId);
+            }
         }
 
         log.info("SSE 连接建立 clientId={} sessionId={} channel={} lastEventId={} 当前连接数={}",
@@ -83,17 +102,19 @@ public class SseBroadcaster {
      * 发布一条事件：先入回放缓冲，再发给匹配的连接。返回事件本身，调用方可拿到 id 做审计。
      */
     public PublishOutcome publish(String channel, String type, Object payload) {
-        SseEvent event = replayBuffer.next(channel, type, payload);
-        List<ClientConnection> targets = registry.byChannel(channel);
-        int delivered = 0;
-        for (ClientConnection connection : targets) {
-            if (send(connection, event)) {
-                delivered++;
+        synchronized (publishLock) {
+            SseEvent event = replayBuffer.next(channel, type, payload);
+            List<ClientConnection> targets = registry.byChannel(channel);
+            int delivered = 0;
+            for (ClientConnection connection : targets) {
+                if (send(connection, event)) {
+                    delivered++;
+                }
             }
+            log.info("发布事件 id={} channel={} type={} 目标={} 送达={}",
+                    event.id(), channel, type, targets.size(), delivered);
+            return new PublishOutcome(event, targets.size(), delivered);
         }
-        log.info("发布事件 id={} channel={} type={} 目标={} 送达={}",
-                event.id(), channel, type, targets.size(), delivered);
-        return new PublishOutcome(event, targets.size(), delivered);
     }
 
     /**
@@ -117,6 +138,7 @@ public class SseBroadcaster {
                     connection.sessionId(), lastEventId);
             return 0;
         }
+        synchronized (publishLock) {
         boolean ahead = replayBuffer.isAhead(lastEventId);
         if (ahead || replayBuffer.hasGap(lastEventId)) {
             long oldest = replayBuffer.firstId();
@@ -144,6 +166,7 @@ public class SseBroadcaster {
         }
         log.info("断线补发 sessionId={} lastEventId={} 补发={}", connection.sessionId(), lastEventId, replayed);
         return replayed;
+        }
     }
 
     public void subscribe(String clientId, String channel) {

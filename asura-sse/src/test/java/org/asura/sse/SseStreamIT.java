@@ -31,6 +31,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 })
 class SseStreamIT {
 
+    /** 复用同一个客户端：SSE 用例多，每个都 new 一个会堆到对端拒绝连接。 */
+    private static final HttpClient HTTP = HttpClient.newHttpClient();
+
     private static final String CHANNEL = OrderEventService.CHANNEL;
 
     @LocalServerPort
@@ -62,7 +65,7 @@ class SseStreamIT {
                 .GET()
                 .build();
 
-        HttpResponse<Void> response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.discarding());
+        HttpResponse<Void> response = HTTP.send(request, HttpResponse.BodyHandlers.discarding());
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.headers().firstValue("Cache-Control")).contains("no-cache");
@@ -223,7 +226,7 @@ class SseStreamIT {
                 .timeout(Duration.ofSeconds(5))
                 .POST(HttpRequest.BodyPublishers.ofString("{\"status\":\"" + status + "\",\"remark\":\"test\"}"))
                 .build();
-        HttpResponse<String> response = HttpClient.newHttpClient()
+        HttpResponse<String> response = HTTP
                 .send(request, HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).as("改状态应成功：%s", response.body()).isEqualTo(200);
     }

@@ -7,6 +7,4 @@
 # 处理原则：
 #   - 同一方法被调用多次（轮询、循环）→ 必须提到字段，否则每次一个新连接池
 #   - 只需一个罕见配置（超时、TLS、无重定向）→ 可保留方法内创建，但要登记理由
-asura-sse      SseTestClient.java              流式连接需要独立客户端
-asura-sse      SseStreamIT.java                流式连接需要独立客户端
 asura-test     ContainerBaseStartupIT.java     基类启动探测，一次性
