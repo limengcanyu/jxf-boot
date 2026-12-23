@@ -194,7 +194,8 @@ Elasticsearch 客户端就是活例——`elasticsearch-java`（高层 API）和
 **根 pom 的 `<dependencies>` 只放框架基座。** 父 pom 的 `<dependencies>` 会被每个子模块继承成真实依赖，
 等于把库硬塞给全部 74 个模块和它们的消费者——历史上这里挂着 `fastjson2`、`feilong`、`xxl-tool`（全仓零使用）
 和 `guava`、`hutool-all`、`commons-lang3`、Jackson 2（各只有一两个模块用），引入任一模块就是"两套 JSON 库 +
-四个工具库"（4.6.183）。现在只留 `spring-boot-starter-actuator/aspectj/validation/test`、`devtools`、`lombok`；
+四个工具库"（4.6.183）。Jackson 2 的版本由 `com.fasterxml.jackson:jackson-bom` 统一决定（当前 2.23.1，
+4.6.184 升过一次），不再逐坐标手写。现在只留 `spring-boot-starter-actuator/aspectj/validation/test`、`devtools`、`lombok`；
 工具库一律由使用它的模块自己声明，`check-bom-coverage.sh` 的第 6 项拦回归。
 
 方向必须是"父自身完整、子继承父"。反过来（根 pom `import` `asura-bom`）有两个死结：

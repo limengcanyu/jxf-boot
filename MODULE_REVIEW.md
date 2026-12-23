@@ -6486,6 +6486,43 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.184 依赖升级：Jackson 2 从 2.21.8 提到 2.23.1，跨两个 minor 后靠 IT 证明没坏
+
+上一轮把 Jackson 2 的版本收进 `jackson-bom`，但 bom 还停在 `2.21.8`——这是仓库里为数不多**明显落后**的
+第三方坐标。2.22、2.23 两个 minor 的修复一条没拿到，而本项目同时跑 Jackson 2（Redisson codec、
+Spring Kafka 序列化、ES 客户端内部、`asura-jackson`）和 Jackson 3（HTTP 层），2.x 越旧，两套栈的行为差异越大。
+
+**改了什么**
+
+`pom.xml` 里 `com.fasterxml.jackson:jackson-bom` 的版本 `2.21.8` → `2.23.1`。**只改这一行**——
+databind / annotations / core / datatype-jsr310 / module-parameter-names 全部由 bom 决定，
+上一轮 import bom 的收益在这里体现出来：升级不再是"改五个地方、漏一个就混搭"。
+
+本地 `~/.m2` 里 `jackson-module-parameter-names` 只到 2.21.8，缺 2.23.1，离线构建会失败；
+先用 `dependency:get` 补下来，之后仍按 `-o` 离线跑。这一点值得记：**bom 跨 minor 升级时，
+第一时间要确认的是"最冷门的那个子模块"是否可达**，而不是 databind。
+
+**为什么专门挑 IT 跑**
+
+Jackson 2 在这个仓库里全在"传输链路"上，单测大多 mock 掉 client，测不出编解码差异：
+
+| 链路 | 用的什么 | 验证手段 |
+| :--- | :--- | :--- |
+| Redisson 跨进程调用 | `JsonJacksonCodec` 内部的 Jackson 2 `ObjectMapper` | `RemoteServiceIT`：真 Redis，请求/响应都要过 codec |
+| 严格日期口径 | `asura-jackson` 的 `@Bean ObjectMapper`（`LocalDateTime` 严格 `uuuu` + `Date` 严格解析） | 60 条单测 + `JacksonWiringIT` 真 HTTP |
+| ES 客户端 | `elasticsearch-java` 内部用 Jackson 2 序列化请求体 | `ProductSearchIT` / `HttpEnvelopeIT`：真 ES 9.x 容器 |
+| Kafka 序列化器 | Spring Kafka 的 `JsonSerializer`（Jackson 2 签名） | 53 条单测 |
+
+**结果**：16 个相关模块的单测全绿（jackson 60、redisson 87、redisson-interface 22、kafka 53、netty 41、
+elasticsearch 96、tree 60、admin 47、consul 12、disruptor 61、restful 98、ai 259、ai-alibaba 167、
+fastexcel 24、rocketmq 115、skywalking 97），`RemoteServiceIT` 4 条 + `JacksonWiringIT` 2 条 +
+ES 两套 IT 19 条全绿；跑完清 `label=org.testcontainers=true` 容器。
+
+**顺手核对了其它第三方**：`druid 1.2.28`、`gson 2.15.0`、`guava 33.8.0-jre`、`jedis 8.1.0`、
+`rocketmq-client 5.5.1`、`commons-codec 1.23.0`、`commons-lang3 3.22.0` 都已是本地可达的最新，
+没有第二个"落后两个 minor"的坐标。Spring Boot / Spring Cloud / Alibaba / Testcontainers 这些由 BOM 决定，
+不手升。
+
 ### 4.6.183 依赖声明：根 pom 的 `<dependencies>` 把六个工具库塞给了全部 74 个模块
 
 `dependency:analyze` 跑完，"声明了没用"那一列前几名全是同一个形状：**70 / 74 个模块都在背同一个库**。
