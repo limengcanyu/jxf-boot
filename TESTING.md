@@ -424,8 +424,9 @@
   "看起来刷新了"都骗得过纯单元测试。测试侧两个坑：`@DynamicPropertySource` 注入的属性对
   `spring.config.import` 不可见（须 `System.setProperty`）；`ConsulContainer` 不要追加
   `withConsulCommand`，默认已带 `agent -dev`。
-- `asura-logstash`：已整改完成，`LogstashEncoderTest`(3) + `LogstashAppenderIT`(2) +
-  `LogstashControllerTest`(4)。可作**日志通道**的参考样例：编码格式用纯单元测（字段名对不对），
+- `asura-logstash`：已整改完成（第二轮 4.6.173），34 条单元（`LogstashEncoderTest` 3 + `LogstashControllerTest` 14 +
+  `LogstashHealthIndicatorTest` 7 + `ApiExceptionHandlerTest` 8 + `AsuraLogstashApplicationTest` 2，
+  行覆盖 116/116 = 100%、分支 51/52、方法 24/24、类 6/6）+ 5 条集成。可作**日志通道**的参考样例：编码格式用纯单元测（字段名对不对），
   "真发出去"用 `ServerSocket` 起个假 Logstash 收一行 JSON 来测——不必装 Logstash 容器。
   这类中间件地址配错时会静默失效（appender 报 `No destination was configured` 后完全不通，
   应用照常启动），只有端到端发一次才看得见。
@@ -1092,11 +1093,22 @@
   都只在更深处炸（`nThreads <= 0` / 静默变成"只试一次"）——全部前置到绑定/构造期拒绝。
   反编译 `redisson-4.8.0` 验证过两条别猜的语义：`waitTime<=0` 不是"无限等待"而是**只尝试一次**；`leaseTime<=0`（含 0）都退化成
   看门狗续期，所以配 0 与配 -1 等价。
-- `asura-logstash`：已整改完成，15 条单元（行覆盖 30/30 = 100%，分支 6/6，其中 `LogstashControllerTest` 真起 Tomcat）+ 5 条集成（无容器）。
+- `asura-logstash`：已整改完成（第二轮 4.6.173），34 条单元（行覆盖 116/116 = 100%，分支 51/52，方法 24/24，类 6/6，
+  其中 `LogstashControllerTest` 真起 Tomcat）+ 5 条集成（无容器）。
   可作**"日志链路怎么测"**的参考样例：`LogstashAppenderIT` 用 `ServerSocket` 冒充 Logstash 收一行 JSON，
   `LogstashProfileIT` 断言 dev 不挂 LOGSTASH、prd 挂上且真能发出去。
   关键点：①appender 地址写错时会静默失效（应用照常启动、日志一条不通），只有真发一次才查得出来；
   ②级别用 switch 覆盖全部枚举常量也会留一条不可达分支，把"怎么打"放进枚举常量（`Logger::trace` 之类）后既没有死分支也不怕漏加。
+  ③（第二轮新增）**"接口说打了"和"真的打了"是两件事**。`/printLog?level=trace` 在 root 为 INFO 时返回 `written:0`——
+  上一版只测了五个级别都能返回 200，测不出"一条都没打"。凡是"执行了但没有效果"的接口，返回值里必须有可断言的
+  实际结果（这里 `written`），否则绿的是 HTTP 状态码，坏的是功能本身。
+  ④（第二轮新增）**健康检查要能"坏"才有价值**。`LogstashHealthIndicatorTest` 的四个 DOWN 用例全部用真 appender 造
+  （端口不通、未 start、类型不对、连上后再断），不 mock 连接状态——mock 出来的"连不上"永远测不出阈值和文案，
+  而健康检查最容易犯的错就是恒 UP。顺带记两个 API 事实：`LogstashTcpSocketAppender.getConnectedDestination()`
+  返回 `Optional`，是唯一可靠的"当前是否真连着"的判断；`Health.getDetails()` 里的值要按 `Object` 断言。
+  ⑤（第二轮新增）**同一份 advice 要分两条路测**：HTTP 层能触发的（404/405/406）走 `TestRestTemplate`，
+  只能直接构造异常的（415、未知 4xx、5xx）同包直接调 `protected handleExceptionInternal`。
+  只写 HTTP 测试会漏掉 415 与 5xx，只写直调测试则发现不了"`problem+json` 没设、响应体被写成空"。
 - `asura-configuration-processor`：已整改完成，24 条纯单元（行覆盖 45/45 = 100%，分支 8/8）+ 7 条集成（真 Tomcat + `TestRestTemplate`）。
   可作**"带注解处理器的模块怎么测"**的参考样例：`ConfigurationMetadataTest` 直接读编译期生成的
   `META-INF/spring-configuration-metadata.json` 做断言——元数据没生成时编译和启动都不报错，只有读这个文件才知道 processor 跑没跑。

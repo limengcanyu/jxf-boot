@@ -38,6 +38,7 @@ class LogstashControllerTest {
 		assertThat(response.getBody()).isNotNull();
 		assertThat(response.getBody().level()).isEqualTo("INFO");
 		assertThat(response.getBody().count()).isEqualTo(1);
+		assertThat(response.getBody().written()).isEqualTo(1);
 		assertThat(response.getBody().traceId()).hasSize(16);
 	}
 
@@ -58,15 +59,61 @@ class LogstashControllerTest {
 		ResponseEntity<String> response = rest.getForEntity("/printLog?level=verbose", String.class);
 
 		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+		// 整改前这里只有一个英文 "Bad Request"，中文原因躺在 message 里没人看得见
+		assertThat(response.getBody()).contains("不支持的日志级别：verbose");
+		assertThat(response.getBody()).contains("trace/debug/info/warn/error");
 	}
 
 	@Test
-	@DisplayName("count 越界返回 400")
+	@DisplayName("运行时级别过滤掉的条数如实报告：level=trace 时 written=0，而不是假装打了 count 条")
+	void reportsWrittenZeroWhenFiltered() {
+		LogstashController.LogRecord body =
+				rest.getForObject("/printLog?level=trace&count=5", LogstashController.LogRecord.class);
+
+		assertThat(body).isNotNull();
+		assertThat(body.count()).as("请求条数").isEqualTo(5);
+		assertThat(body.written()).as("测试上下文 root 是 INFO，TRACE 一条都出不去").isZero();
+	}
+
+	@Test
+	@DisplayName("没被过滤的级别 written 等于 count")
+	void reportsWrittenEqualToCountWhenNotFiltered() {
+		LogstashController.LogRecord body =
+				rest.getForObject("/printLog?level=warn&count=3", LogstashController.LogRecord.class);
+
+		assertThat(body).isNotNull();
+		assertThat(body.written()).isEqualTo(3);
+	}
+
+	@Test
+	@DisplayName("不存在的路径回中文信封，而不是 Spring 的 error=Not Found")
+	void unknownPathHasChineseEnvelope() {
+		ResponseEntity<String> response = rest.getForEntity("/nope", String.class);
+
+		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+		assertThat(response.getBody()).contains("接口不存在").contains("/nope");
+		assertThat(response.getBody()).doesNotContain("\"error\"");
+	}
+
+	@Test
+	@DisplayName("POST 打到只接受 GET 的接口回 405 中文信封")
+	void wrongMethodHasChineseEnvelope() {
+		ResponseEntity<String> response = rest.postForEntity("/printLog", null, String.class);
+
+		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+		assertThat(response.getBody()).contains("请求方法不支持").contains("GET");
+	}
+
+	@Test
+	@DisplayName("count 越界返回 400，并说明合法区间")
 	void rejectsOutOfRangeCount() {
-		assertThat(rest.getForEntity("/printLog?count=0", String.class).getStatusCode())
-			.isEqualTo(HttpStatus.BAD_REQUEST);
-		assertThat(rest.getForEntity("/printLog?count=1001", String.class).getStatusCode())
-			.isEqualTo(HttpStatus.BAD_REQUEST);
+		ResponseEntity<String> zero = rest.getForEntity("/printLog?count=0", String.class);
+		assertThat(zero.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+		assertThat(zero.getBody()).contains("count 必须在 1 ~ 1000 之间").contains("收到 0");
+
+		ResponseEntity<String> tooBig = rest.getForEntity("/printLog?count=1001", String.class);
+		assertThat(tooBig.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+		assertThat(tooBig.getBody()).contains("收到 1001");
 	}
 
 	@Test

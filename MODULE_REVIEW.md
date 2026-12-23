@@ -6486,6 +6486,68 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.173 asura-logstash：接口说打了 5 条实际 0 条、日志全丢健康检查还是 UP
+
+上一轮（1.6.0）修掉了这个模块最要命的两个坑：`log.debug` 而 root 是 INFO（唯一的功能从来没跑通过）、
+`LOGSTASH_HOST` 拼 `DOCKER_HOST` 拼出非法地址（appender 整个废掉）。15 条单元、行覆盖 30/30。
+这轮起真机（8154，dev + prd 两种 profile）重看，发现三个"返回 200 但说的不是真话"的地方。
+
+**问题一：`level=trace` 返回 `count:5`，容器里 0 条**
+
+```
+GET /printLog?level=trace&count=5  → {"level":"TRACE","count":5,...}
+grep -c TRACE 容器日志              → 0
+```
+
+prd 的 `org.asura.logstash: info` 让 TRACE/DEBUG 一条都出不去，接口却把请求条数原样当结果返回。
+上一轮只顾着把默认值从 DEBUG 改成 INFO，没动语义——**显式指定一个被过滤的级别时，接口依然是谎报**。
+改成每条写入前先问 `logger.isTraceEnabled()` 之类的开关，`LogRecord` 增加 `written`：
+`{"level":"TRACE","count":5,"written":0,...}`。级别过滤本身不是错误，但调用方必须看得见。
+
+**问题二：400 的中文原因到不了客户端**
+
+```
+GET /printLog?level=verbose
+→ {"timestamp":"...","status":400,"error":"Bad Request","path":"/printLog"}
+```
+
+代码里写着"不支持的日志级别：verbose，可用 trace/debug/info/warn/error"，但它只进了
+`ResponseStatusException` 的 message，默认 `server.error.include-message=never` 让它一个字都没出去。
+调用方拿到 400，既不知道错在哪，也不知道可用值是哪五个。`count` 越界同样只有 `Bad Request`。
+
+新增 `ApiExceptionHandler`（`extends ResponseEntityExceptionHandler`）：`ResponseStatusException` 的 reason 进
+`detail`，404/405/406/415 翻中文并按需带"可用方法 / 可用类型"。
+
+踩到两个坑：
+- `ResponseStatusException` 走 `handleException` 时传下来的 `body` 可能是 `null`，但 reason 还在异常自己身上，
+  要从 `ErrorResponse.getBody()` 取回来；
+- `NoResourceFoundException` / `HttpRequestMethodNotSupportedException` 也实现了 `ErrorResponse`，
+  `getBody().getDetail()` 是英文原话（`No static resource nope.`）。第一版"detail 非空就保留"把英文原样漏了出去，
+  必须区分"业务抛的（保留）"与"框架抛的（覆盖成中文）"。
+
+**问题三：Logstash 端口不通、日志全丢，`/actuator/health` 仍是 UP**
+
+```
+LOGSTASH_PORT=5999（没人监听）java -jar ... --spring.profiles.active=prd
+curl /actuator/health → {"status":"UP"}
+```
+
+健康检查的作用就是"现在能不能用"。日志管道断了属于不健康——线上最怕的就是"日志里什么都没有，但所有监控都绿"。
+新增 `health/LogstashHealthIndicator`：从 `LoggerContext` 按名字取 `LOGSTASH` appender，用
+`getConnectedDestination()` 判断是否真连着（这是该 appender 唯一可靠的连接状态接口）。
+三个状态分开：dev 没挂 appender → `UP` + `enabled:false`（设计如此，不能因此报 DOWN）；
+挂了没连上 → `DOWN` + 目标地址 + 重连间隔 + "日志正在丢弃"；连上 → `UP` + 当前地址。
+配合 `management.endpoint.health.show-details: always`，`/actuator/health` 里能直接看到 `logstash` 组件。
+
+**验证**：单元 34 条（行 116/116 = 100%、分支 51/52、方法 24/24、类 6/6），IT 5 条全绿。
+真机四种组合跑过——dev（`written:0`、400/404/405 中文、health `enabled:false`）、
+prd + 死端口（health `DOWN` + `destinations` + `reconnectionDelay`）、prd + 假 Logstash 起来（health `UP` + `destination`，
+日志真收到 14 行 JSON，含 `written:2` 的两条 WARN）。
+
+**顺带确认的一条反面结论**：`LogstashTcpSocketAppender` 在目标不可达时**不会阻塞业务线程**——
+连打 12 次 × 1000 条（12000 > 默认 ringBufferSize 8192），每次都是 0~1 秒返回。
+原本怀疑"队列满会拖死业务线程"，实测证伪，所以本轮没动 `ringBufferSize` / `neverBlock`。
+
 ### 4.6.172 asura-hazelcast：删一个不存在的计数器反而创建了它、整个模块没有错误信封
 
 上一轮（1.6.0）把这个模块从"`computePiDecimal` 里 `int result = i + 1`"改成真跨节点的
