@@ -22,10 +22,10 @@ org.asura.async
 ├── domain/                          CustomerInfo / StockLevel / ShippingStatus / OrderOverview
 ├── service/
 │   ├── AsyncFailureRecorder         记录 @Async void 的异常（可断言）
-│   ├── DownstreamGateway            3 个 @Async 方法，模拟下游
+│   ├── DownstreamGateway            3 个 @Async 方法，模拟下游（key 以 FAIL 结尾则抛错，给 502 留入口）
 │   ├── OrderOverviewService         并行聚合 + 物流 orTimeout 降级 + 整体总闸
 │   └── AuditService                 @Async void，orderNo 以 FAIL 结尾则抛异常（演示用）
-├── exception/                       AggregationTimeoutException（超总闸，映射 504）
+├── exception/                       AggregationTimeoutException（超总闸→504）/ DownstreamFailureException（核心下游失败→502）
 └── web/                             Controller + dto + ProblemDetail 处理器
 ```
 
@@ -91,10 +91,24 @@ curl -s -X POST -H 'Content-Type: application/json' -H 'X-Tenant-Id: acme' \
 | `Content-Type` 不支持 | 415 | Content-Type 不支持 | `detail` 带传入类型 |
 | `Accept` 只接受 `text/plain` | 406 | 无法满足 Accept | — |
 | 线程池满（队列 100 用尽） | 503 | 异步任务被拒绝 | **`Retry-After: 1`** |
+| 核心下游（客户/库存）失败 | 502 | 下游调用失败 | `detail` 只说依赖不可用，原因只进服务端日志 |
 | 聚合超过总闸（`overall-timeout`） | 504 | 下游响应超时 | `detail` 带 orderNo 与时限 |
 
 503 是这套配置的核心取舍：队列**有界 + `AbortPolicy`**，池满时立刻抛 `TaskRejectedException`，
 翻译成"服务繁忙，请稍后重试"。而不是无限队列——那只是把失败从"现在"推迟到"OOM 那一刻"。
+
+**502 是"对方错了"，不是"我们错了"**：核心下游（客户/库存）失败原来抛的是
+`CompletionException`——它不匹配任何 `@ExceptionHandler`，最后落成 **500**。500 的含义是
+"服务端代码有缺陷"，值班的人会去翻堆栈、发告警；把依赖故障报成 500，等于每天制造一次假告警，
+真出缺陷时反而没人看。现在改成 `DownstreamFailureException` → 502，响应体只说"依赖服务暂时不可用"，
+不把下游的内部异常文案透给调用方。`GET /api/orders/SO-FAIL/overview` 可以复现（客户服务以 `FAIL` 结尾时抛错）。
+
+**三种"没拿到数据"必须分开报**：502 依赖明确失败了、503 我们自己忙不过来、504 依赖太慢还没回。
+改前实测红态堆栈是 `CompletionException: java.util.concurrent.ExecutionException:
+java.lang.IllegalStateException: 客户服务不可用`——除了状态码错，还多垫了一层 `ExecutionException`：
+`allOf(...).get()` 抛的是 `ExecutionException`，它的 `cause` 才是下游真正抛的东西，而原来的
+`rootCause(e)` 只剥 `CompletionException` 不剥 `ExecutionException`，于是 `new CompletionException(e)`
+把包装层又套了一遍。现在用 `e.getCause()` 直接取下游异常（`Objects.requireNonNullElse(e.getCause(), e)`）。
 
 **504 是"等不起"，不是"写错了"**：聚合接口有总闸 `async.downstream.overall-timeout`（默认 8s）。
 改之前只有物流那一路有 `orTimeout`，customer 和 stock 是无限等——实测把 customer 拖到 3 秒，
@@ -150,13 +164,18 @@ curl -s -X POST -H 'Content-Type: application/json' -H 'X-Tenant-Id: acme' \
     `AggregationTimeoutException` → 504。`orTimeout` 只管单个 future 的"降级判定"，
     总闸管的是"这个请求还能不能按时给出答案"，两件事不能只做一件。
 
+13. **依赖失败别让它落成 500**。`@Async` 方法返回的 future 在 `allOf(...).get()` 里失败会抛
+    `ExecutionException`；随手 `new CompletionException(...)` 抛出去，没有任何 handler 接它，
+    最后就是 500——和"我们的代码有 bug"混在一起。要么抛自有异常并映射 502，要么明确它就是 500 的语义。
+    顺带：`ExecutionException` 也是包装层，剥 cause 时别只盯着 `CompletionException` 一种。
+
 ## 5. 测试
 
 ```bash
-# 单元：46 条，行 194/194、分支 30/30、方法 64/64，全 100%，不启 Spring
+# 单元：49 条，行 207/207、分支 34/34、方法 67/67，全 100%，不启 Spring
 mvn -B -pl asura-async -am test
 
-# 集成：11 条（3 行为 + 6 HTTP + 1 降级 + 1 总闸），约 13 秒，不需要 Docker
+# 集成：12 条（3 行为 + 7 HTTP + 1 降级 + 1 总闸），约 20 秒，不需要 Docker
 mvn -B -pl asura-async -am verify -Pintegration
 ```
 
@@ -169,10 +188,10 @@ mvn -B -pl asura-async -am verify -Pintegration
 | `AsyncConfigurerConfigTest` | 2 | 返回注入的执行器；未捕获异常真的交到 `AsyncFailureRecorder` |
 | `AsyncFailureRecorderTest` | 5 | 记录内容含方法名/异常类型/消息、`snapshot` 只读、累积与清空、只留最近 100 条但计数全量 |
 | `AuditServiceTest` | 2 | 正常单号不抛、`FAIL` 结尾必须抛（否则 handler 收不到） |
-| `DownstreamGatewayTest` | 4 | 三个下游返回的租户与线程名、线程中断时抛错并保留中断标记 |
-| `OrderOverviewServiceTest` | 7 | 正常聚合、只降级物流、降级体保留请求线程租户、核心数据失败不降级、**总闸到点抛 `AggregationTimeoutException` 且不挂死**、**中断时保留中断标记**、`rootCause` 三种入参 |
+| `DownstreamGatewayTest` | 5 | 三个下游返回的租户与线程名、线程中断时抛错并保留中断标记、**`FAIL` 结尾抛错（给 502 留入口）** |
+| `OrderOverviewServiceTest` | 8 | 正常聚合、只降级物流、降级体保留请求线程租户、**核心数据失败抛 `DownstreamFailureException` 且 cause 不带 `ExecutionException`（不是 `CompletionException`）**、**总闸到点抛 `AggregationTimeoutException` 且不挂死**、**中断时保留中断标记**、`rootCause` 三种入参 |
 | `OrderOverviewControllerTest` | 7 | 视图字段映射、`finally` 清租户、缺省租户与 skuId、审计 202、空原因 400、坏 JSON 400 |
-| `ApiExceptionHandlerTest` | 7 | 线程池满映射 503、503 带 `Retry-After`、**聚合超时映射 504**、框架 404 两种斜杠、405/415/406 中文、其它 4xx/5xx |
+| `ApiExceptionHandlerTest` | 8 | 线程池满映射 503、503 带 `Retry-After`、**核心下游失败映射 502 且不透下游文案**、**聚合超时映射 504**、框架 404 两种斜杠、405/415/406 中文、其它 4xx/5xx |
 | `TenantContextTest` | 4 | TTL 语义边界（见下） |
 | `AsuraAsyncApplicationTest` | 1 | 启动类 main |
 
@@ -180,8 +199,9 @@ mvn -B -pl asura-async -am verify -Pintegration
   证明 TTL 只在**建线程/提交任务的那一刻**抓快照，不是"设了就全局可见"。
 - `AsyncBehaviorIT`（3 条）：租户进到每个 worker 且线程名前缀是 `asura-async-`；
   三下游并行总耗时 < 500ms（串行需要 270ms 起步）；**`@Async void` 抛错被 recorder 接住**。
-- `AsyncApiIT`（6 条）：租户头透传到三个字段、无头时 `public` 兜底、审计 202、
-  缺 `reason` 400 并指出字段、坏 JSON 400 而不是 500、框架 404/405/415/406 全是中文信封。
+- `AsyncApiIT`（7 条）：租户头透传到三个字段、无头时 `public` 兜底、审计 202、
+  缺 `reason` 400 并指出字段、坏 JSON 400 而不是 500、框架 404/405/415/406 全是中文信封、
+  **`SO-FAIL` 的核心下游失败回 502**（改前是 500，红态堆栈见第 3 节）。
 - `AsyncDegradeIT`（1 条）：物流 500ms / 超时 100ms → 只降级物流字段，整体 < 450ms，
   且降级体保留了请求线程的租户。
 - `AsyncOverallTimeoutIT`（1 条）：customer 2s / 总闸 200ms → **504 且 1.5 秒内返回**。

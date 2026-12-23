@@ -6,11 +6,13 @@ import org.asura.async.domain.OrderOverview;
 import org.asura.async.domain.ShippingStatus;
 import org.asura.async.domain.StockLevel;
 import org.asura.async.exception.AggregationTimeoutException;
+import org.asura.async.exception.DownstreamFailureException;
 import org.asura.async.tenant.TenantContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
@@ -98,9 +100,16 @@ public class OrderOverviewService {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("订单概览聚合被中断，orderNo=" + orderNo, e);
         } catch (ExecutionException e) {
-            // 核心下游失败要原样抛出去：包成 CompletionException 与原来的 join() 行为一致，
-            // 上层和测试看到的都是同一个异常类型
-            throw new CompletionException(rootCause(e));
+            // 核心下游失败：抛独立类型，交给 502。原来包成 CompletionException 抛出去，
+            // 它不匹配任何 @ExceptionHandler，最后落成 500——等于把"依赖挂了"报成"我们代码错了"，
+            // 值班的人按 500 去翻堆栈，真缺陷反而被这些假告警埋掉。
+            //
+            // 注意这里是 e.getCause() 而不是 rootCause(e)：ExecutionException 才是 get() 包装的那层，
+            // 它的 cause 才是下游真正抛的东西。用 rootCause(e) 会把 ExecutionException 自己塞进
+            // "cause"，调用方拿到的异常链里永远多一层 "java.util.concurrent.ExecutionException:" 前缀。
+            Throwable cause = Objects.requireNonNullElse(e.getCause(), e);
+            log.warn("核心下游调用失败 orderNo={} 原因={}", orderNo, cause.toString());
+            throw new DownstreamFailureException("订单概览核心下游调用失败，orderNo=" + orderNo, cause);
         }
     }
 

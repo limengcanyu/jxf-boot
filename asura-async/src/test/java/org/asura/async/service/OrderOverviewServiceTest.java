@@ -6,6 +6,7 @@ import org.asura.async.domain.OrderOverview;
 import org.asura.async.domain.ShippingStatus;
 import org.asura.async.domain.StockLevel;
 import org.asura.async.exception.AggregationTimeoutException;
+import org.asura.async.exception.DownstreamFailureException;
 import org.asura.async.tenant.TenantContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -113,8 +114,34 @@ class OrderOverviewServiceTest {
                 new ShippingStatus("O-1", "运输中", false, "tenant-a", "w-3")));
 
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.load("O-1", "SKU-1"))
-                .isInstanceOf(java.util.concurrent.CompletionException.class)
-                .hasMessageContaining("客户服务不可用");
+                .isInstanceOf(DownstreamFailureException.class)
+                .hasMessageContaining("O-1")
+                // 下游真正抛的异常是 cause：不许多垫一层 ExecutionException，
+                // 否则日志里每条都带 "java.util.concurrent.ExecutionException:" 前缀
+                .hasCauseInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage("客户服务不可用");
+    }
+
+    @Test
+    @DisplayName("核心下游失败抛的是 DownstreamFailureException（→502），不是 CompletionException（→500）")
+    void coreFailureIsNotReportedAsServerFault() {
+        when(gateway.customer("O-2")).thenReturn(CompletableFuture.completedFuture(
+                new CustomerInfo("C-O-2", "张三", "tenant-a", "w-1")));
+        when(gateway.stock("SKU-2")).thenReturn(
+                CompletableFuture.failedFuture(new IllegalStateException("库存服务不可用")));
+        when(gateway.shipping("O-2")).thenReturn(CompletableFuture.completedFuture(
+                new ShippingStatus("O-2", "运输中", false, "tenant-a", "w-3")));
+
+        Throwable thrown = org.assertj.core.api.Assertions.catchThrowable(() -> service.load("O-2", "SKU-2"));
+
+        assertThat(thrown)
+                .as("依赖挂了不该表现得像我们代码错了：既不是 CompletionException，也不能是裸的 500 路径")
+                .isInstanceOf(DownstreamFailureException.class)
+                .isNotInstanceOf(java.util.concurrent.CompletionException.class);
+        assertThat(thrown.getCause())
+                .as("cause 必须是下游异常本身，而不是包装它的 ExecutionException")
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("库存服务不可用");
     }
 
     @Test

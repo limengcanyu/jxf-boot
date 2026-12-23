@@ -6486,6 +6486,55 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.210 asura-async：依赖挂了报成 500，还多垫了一层 ExecutionException
+
+P2 第六个模块（P2 收尾）。49 条单测 + 12 条 IT，行 207/207、分支 34/34、方法 67/67，全 100%。
+
+这个模块前面几轮已经把"只降级物流 + 总闸"、"TTL 装饰器"、"失败记录器无界"、"Spring Framework 7 不再
+自动发现 `AsyncUncaughtExceptionHandler`"几件事修掉了，四个 IT 分别守着行为、HTTP、降级、总闸。
+本轮抓到的是**错误语义**这一层：
+
+**缺陷一：核心下游失败抛 `CompletionException`，最后落成 500**
+
+`OrderOverviewService.awaitAll` 的 `ExecutionException` 分支原来是
+`throw new CompletionException(rootCause(e))`，注释写的是"与原来的 join() 行为一致，上层和测试看到的
+都是同一个异常类型"。但 `CompletionException` 是 `CompletableFuture.join()` 的产物，本模块的控制器
+从来没有 `join()` 抛到 MVC 层——它不匹配任何 `@ExceptionHandler`，最后由 Spring 兜底成 **500**。
+
+500 的语义是"服务端代码有缺陷"。客户服务/库存服务挂掉时，值班的人按 500 去翻堆栈、发告警，
+翻完发现是自己依赖挂了；假告警多了，真缺陷反而没人看。实测红态（把异常换回 `CompletionException`）
+`GET /api/orders/SO-FAIL/overview` 直接出 `jakarta.servlet.ServletException: Request processing failed`，
+HTTP 500。
+
+**缺陷二：剥 cause 只剥 `CompletionException`，`ExecutionException` 漏在链子里**
+
+同一个红态堆栈里还多一层：
+`java.util.concurrent.CompletionException: java.util.concurrent.ExecutionException:
+java.lang.IllegalStateException: 客户服务不可用（模拟）：SO-FAIL`。
+`allOf(...).get()` 抛的是 `ExecutionException`，它的 `cause` 才是下游真正抛的东西；`rootCause()` 只认
+`CompletionException`，于是 `new CompletionException(rootCause(e))` 把包装层又套了一遍。日志、告警去重
+（按异常类型分组）全被这一层污染。
+
+**修法**：新增 `DownstreamFailureException`（`exception` 包），`awaitAll` 在 `ExecutionException` 分支取
+`Objects.requireNonNullElse(e.getCause(), e)` 作为 cause 抛出；`ApiExceptionHandler` 新增映射 →
+**502**，`title` 是"下游调用失败"，`detail` 只说"依赖服务暂时不可用，请稍后重试"，**不把下游异常文案
+透给调用方**（原因只进服务端日志）。到这里 5xx 的四种含义全部各就各位：502 依赖明确失败、503 我们
+自己忙不过来（带 `Retry-After`）、504 依赖太慢、500 才是我们写错了。
+
+为了让 502 这条路端到端可达（否则只能靠单测伪造 future），`DownstreamGateway` 加了与 `AuditService`
+同款的演示开关：key 以 `FAIL` 结尾时在工作线程里抛 `IllegalStateException`——放在 `@Async` 方法体内，
+表现和真实失败一致（future 异常完成，而不是提交时就抛）。
+
+**测试**：`OrderOverviewServiceTest#customerFailurePropagates` 改断言（异常类型 + cause 必须是下游异常、
+root cause 消息是"客户服务不可用"），新增 `coreFailureIsNotReportedAsServerFault`（库存失败同样走 502 语义，
+且 `isNotInstanceOf(CompletionException.class)`）；`DownstreamGatewayTest` 加 `FAIL` 开关一条（顺带守住
+`null` key 不 NPE）；`ApiExceptionHandlerTest` 加 502 一条（断言 `detail` 里**不含**下游文案和单号）；
+`AsyncApiIT` 加 `coreDownstreamFailureIsBadGateway`（`SO-FAIL` → 502 中文信封）。
+
+**踩坑**：`e.getCause() != null ? e.getCause() : e` 和 `ex.getCause() == null ? "未知" : ...` 各留一个
+`ExecutionException` 造不出来的假分支（`get()` 完成的 future 永远带 cause），JaCoCo 卡在 35/38。
+改成 `Objects.requireNonNullElse`、日志直接打 `ex.getCause()`（SLF4J 自己会打 null）后回到 34/34。
+
 ### 4.6.209 asura-disruptor：环满被拒也吃掉一个 id，日志里像丢了一条
 
 P2 第五个模块。42 条单测 + 10 条 IT，行 149/149、分支 41/41、方法 48/48、类 16/16，全 100%。

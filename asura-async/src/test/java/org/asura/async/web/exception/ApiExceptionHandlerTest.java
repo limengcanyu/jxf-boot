@@ -1,6 +1,7 @@
 package org.asura.async.web.exception;
 
 import org.asura.async.exception.AggregationTimeoutException;
+import org.asura.async.exception.DownstreamFailureException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.task.TaskRejectedException;
@@ -54,6 +55,20 @@ class ApiExceptionHandlerTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.GATEWAY_TIMEOUT);
         assertThat(response.getBody().getTitle()).isEqualTo("下游响应超时");
         assertThat(response.getBody().getDetail()).contains("O-1");
+    }
+
+    @Test
+    @DisplayName("核心下游失败映射为 502（不是 500），且不把下游内部文案透给调用方")
+    void downstreamFailureBecomes502() {
+        ResponseEntity<ProblemDetail> response = handler.handleDownstreamFailure(
+                new DownstreamFailureException("订单概览核心下游调用失败，orderNo=O-1",
+                        new IllegalStateException("客户服务不可用（模拟）：O-1")));
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+        assertThat(response.getBody().getTitle()).isEqualTo("下游调用失败");
+        assertThat(response.getBody().getDetail())
+                .isEqualTo("依赖服务暂时不可用，请稍后重试")
+                .doesNotContain("客户服务不可用", "O-1");
     }
 
     @Test

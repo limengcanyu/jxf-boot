@@ -72,6 +72,19 @@ class DownstreamGatewayTest {
     }
 
     @Test
+    @DisplayName("key 以 FAIL 结尾时下游抛错，给 502 那条路留一个可复现的入口")
+    void failSuffixTriggersDownstreamError() {
+        assertThatThrownBy(() -> gateway.customer("SO-FAIL"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("客户服务不可用");
+        assertThatThrownBy(() -> gateway.stock("SKU-FAIL"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("库存服务不可用");
+        assertThat(gateway.customer("SO-OK")).isNotNull();
+        assertThat(gateway.customer(null)).as("null key 不能 NPE").isNotNull();
+    }
+
+    @Test
     @DisplayName("线程被中断时抛 IllegalStateException 并保留中断标记，不能静默返回一份假数据")
     void interruptedSleepThrowsAndKeepsFlag() {
         DownstreamGateway slow = new DownstreamGateway(new AsyncProperties(

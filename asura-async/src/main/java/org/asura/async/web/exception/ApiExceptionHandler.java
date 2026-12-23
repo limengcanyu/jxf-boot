@@ -1,6 +1,7 @@
 package org.asura.async.web.exception;
 
 import org.asura.async.exception.AggregationTimeoutException;
+import org.asura.async.exception.DownstreamFailureException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.task.TaskRejectedException;
@@ -55,6 +56,22 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.GATEWAY_TIMEOUT, ex.getMessage());
         problem.setTitle("下游响应超时");
         return ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT).body(problem);
+    }
+
+    /**
+     * 核心下游失败：502。
+     *
+     * <p>与 504（{@link AggregationTimeoutException}，"下游太慢"）、503（线程池满，"我们自己忙"）、
+     * 500（"我们代码错了"）区分开——四种 5xx 的处置方向完全不同。响应体只说"依赖不可用"，
+     * 不把下游的内部异常文案透给调用方；具体原因留在服务端日志里。
+     */
+    @ExceptionHandler(DownstreamFailureException.class)
+    public ResponseEntity<ProblemDetail> handleDownstreamFailure(DownstreamFailureException ex) {
+        log.warn("核心下游失败：{} 原因={}", ex.getMessage(), ex.getCause());
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_GATEWAY, "依赖服务暂时不可用，请稍后重试");
+        problem.setTitle("下游调用失败");
+        return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(problem);
     }
 
     @ExceptionHandler(TaskRejectedException.class)
