@@ -17,9 +17,17 @@ public record RoomSummary(
         return new RoomSummary(profile.roomId(), celsius, celsius > profile.thresholdCelsius(), alertCount, "LIVE");
     }
 
-    /** 降级：温度取基准值，告警数按 0 处理，并标明不可信。 */
+    /**
+     * 降级：温度取基准值，告警数按 0 处理，并标明不可信。
+     *
+     * <p>过热判定必须跟着这个基准值算，不能写死 {@code false}：降级说明的是"这个温度不是刚测的、
+     * 告警数也不知道"，不是"这个机房不热"。写死之后又慢又热的机房会返回
+     * {@code {celsius: 27.8, threshold: 26.0, overheating: false}}——同一个响应体自相矛盾，
+     * 前端按 {@code overheating} 判断就不会报警。</p>
+     */
     public static RoomSummary degraded(RoomProfile profile) {
-        return new RoomSummary(profile.roomId(), profile.baselineCelsius(), false, 0L, "DEGRADED");
+        double celsius = profile.baselineCelsius();
+        return new RoomSummary(profile.roomId(), celsius, celsius > profile.thresholdCelsius(), 0L, "DEGRADED");
     }
 
     public boolean degradedMode() {

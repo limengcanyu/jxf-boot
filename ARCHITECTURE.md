@@ -84,7 +84,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 
 | 模块名称 | 核心技术 | 内容 |
 | :--- | :--- | :--- |
-| `asura-kafka` | spring-kafka 4.x + Kafka Streams | 声明式建 topic、可靠发送（`acks=all` + 幂等）、手动提交位移、重试与死信、Streams 聚合（合并原 `asura-kafka-streams`）（端口 8096） |
+| `asura-kafka` | spring-kafka 4.x + Kafka Streams | 声明式建 topic、可靠发送（`acks=all` + 幂等）、手动提交位移、消费失败两条路径分开处理（业务异常 → `DefaultErrorHandler`；反序列化失败 → `ErrorHandlingDeserializer` + `DeserializationException` 不重试，否则一条坏报文会 seek 卡死整个分区）、死信 payload 保留原文（`byte[]` 走 `ByteArraySerializer`，不被编成 base64）、死信消费者独立容器（`StringDeserializer`，防止 `<dlt>-dlt` 死信风暴）、Streams 聚合（合并原 `asura-kafka-streams`）（端口 8096） |
 | `asura-rocketmq` | rocketmq-client 5.5 | **顺序与分流范例**：按运单固定队列的顺序发送 + `MessageListenerOrderly` 顺序消费、单 topic 三 tag 过滤、延迟消息（端口 8125） |
 | `asura-pulsar` | Spring Pulsar | **多订阅与消费语义范例**：一个 topic 两个订阅（Shared/Exclusive）、幂等折叠、原生死信（端口 8120） |
 | `asura-rabbitmq` | Spring AMQP 4.x | durable 拓扑 + 死信队列、可靠发送（confirm/return）、JSON 转换器、消费幂等、重试与死信、fanout 广播（端口 8095） |
@@ -185,6 +185,31 @@ pom 打包的带 `<type>pom</type>`）——否则"导出物"导出不到自己�
 再声明 `asura-webmvc-deps` 仍然报 `dependencies.dependency.version is missing`。
 仓库内模块因此不再写 `<version>`，切版本只改根 pom 一处；`check-bom-coverage.sh` 负责钉住这件事。
 
+但"能集中管"不等于"都该集中管"。Boot BOM 已经管、而且**成对存在**的坐标不要在根 pom 里再覆盖一半：
+Elasticsearch 客户端就是活例——`elasticsearch-java`（高层 API）和 `elasticsearch-rest5-client`（传输层）
+必须同版本，后者由 `spring-boot-elasticsearch` 传递进来、版本只由 Boot BOM 决定；只把前者抬高，
+编译和启动都不报，第一次真正发请求才 `NoSuchMethodError`（4.6.181）。所以这两个坐标**一律交给 Boot BOM**，
+`check-bom-coverage.sh` 的第 5 项会拦下任何试图在根 pom 里管理它们的人。
+
+**根 pom 的 `<dependencies>` 只放框架基座。** 父 pom 的 `<dependencies>` 会被每个子模块继承成真实依赖，
+等于把库硬塞给全部 74 个模块和它们的消费者——历史上这里挂着 `fastjson2`、`feilong`、`xxl-tool`（全仓零使用）
+和 `guava`、`hutool-all`、`commons-lang3`、Jackson 2（各只有一两个模块用），引入任一模块就是"两套 JSON 库 +
+四个工具库"（4.6.183）。Jackson 2 的版本由 `com.fasterxml.jackson:jackson-bom` 统一决定（当前 2.23.1，
+4.6.184 升过一次），不再逐坐标手写。现在只留 `spring-boot-starter-actuator/aspectj/validation/test`、`devtools`、`lombok`；
+
+
+**Jackson 2 只剩两处，而且都不是"业务代码在用"。** Boot 4 的 HTTP 层是 Jackson 3（`tools.jackson`），仓库里剩下的
+Jackson 2 用途可以归成两类：①**注解 jar**——Jackson 3 的 databind 仍依赖 `com.fasterxml.jackson.core:jackson-annotations` 2.x，
+两代共用，不算"过时依赖"；②**演示模块** `asura-jackson`，专门演示"HTTP 走 3、非 HTTP 走 2"的分工。
+原来记的"spring-kafka 没有 Jackson 3 版本可选"是**错的**：spring-kafka 4.x 早就提供了
+`JacksonJsonSerializer`/`JacksonJsonDeserializer`/`JacksonJsonSerde`（内部用的是 `tools.jackson` 的 `JsonMapper`），
+`spring.json.*` 那套配置键完全一样，4.6.189 已把 `asura-kafka` 切过去并删掉了模块里对 `jackson-databind` 的声明。
+ES 客户端那条在 4.6.187 用自定义 `JsonpMapper` bean 解决。运行时 classpath 里仍会有 Jackson 2 的 databind——
+`spring-web` 的 `MappingJackson2HttpMessageConverter` 需要它——但仓库代码不再主动用它。Redisson 这条链路已在 4.6.185 切到 `JsonJackson3Codec`，
+它的自定义 `ObjectMapper` 也随之删除——Jackson 3 内建 `java.time`，`Instant` 默认就是 ISO 字符串。
+`asura-netty` 的 `JsonUtils` 在 4.6.186 迁到 `JsonMapper.shared()`，迁移时要留意的不是 API 形态，
+而是**默认值翻转**：`FAIL_ON_UNKNOWN_PROPERTIES` 由 `true` 变 `false`、`FAIL_ON_TRAILING_TOKENS` 由 `false` 变 `true`。
+
 方向必须是"父自身完整、子继承父"。反过来（根 pom `import` `asura-bom`）有两个死结：
 子必须先存在于本地或远程仓库，否则 Maven 读根 pom 就报 `Non-resolvable import POM`——
 clone 下来第一条命令都是死的；而如果 bom 同时又继承根 pom，解析直接成环。
@@ -232,13 +257,14 @@ clone 下来第一条命令都是死的；而如果 bom 同时又继承根 pom�
 ./scripts/check-module-structure.sh                # 全仓（按文件名判包）
 ./scripts/check-module-structure.sh asura-kafka    # 单模块，0 违规才返回 0
 ./scripts/check-skeleton-packages.sh --strict      # 全仓（按包名判包），有命中返回 1
-./scripts/check-bom-coverage.sh                    # 全仓（模块是否都被根 pom 管理），有缺口返回 1
+./scripts/check-bom-coverage.sh                    # 全仓（模块是否都被根 pom 管理、ES 客户端是否被越权覆盖），有缺口返回 1
 ./scripts/check-empty-tests.sh --strict           # 全仓（@Test 方法体为空），有命中返回 1
 ```
 
 脚本分工：`check-module-structure.sh` 查"这个类有没有放进它该在的包"；
 `check-skeleton-packages.sh` 查"这个包该不该存在"；`check-bom-coverage.sh` 查"这个模块的坐标有没有
-被根 pom 管住"（顺带禁止模块 pom 里写死内部版本）；`check-empty-tests.sh` 查"这条测试有没有断言"。
+被根 pom 管住"（顺带禁止模块 pom 里写死内部版本、禁止覆盖 Elasticsearch 客户端那两个坐标、
+禁止把工具库塞进根 pom 的公共依赖）；`check-empty-tests.sh` 查"这条测试有没有断言"。
 1.1.0 周期已把三项清零：黑名单 71 个模块 0 命中，空壳测试 320 个测试文件 0 命中。
 
 **四个检查已接进 `verify`**：根 `pom.xml` 里 `structure-check-mac` / `structure-check-unix`
@@ -250,6 +276,19 @@ clone 下来第一条命令都是死的；而如果 bom 同时又继承根 pom�
 - 只改文档、想跳过：`-Dstructure.check.skip=true`。
 - Windows：`os family` 不是 mac/unix，两个 profile 都不激活，构建照旧。
 - 注意 `-P` 关不掉条件激活的 profile，要跳过只能用上面那个属性。
+
+**体检入口**：4.6.191 起，上述脚本与三项新的"测试绿了也发现不了"的检查
+（Jackson 代际、H2 残留、文档数字、测试卫生）统一收到一条命令：
+
+```bash
+./scripts/healthcheck.sh                        # 全仓 13 项，约 50 秒，不起容器
+./scripts/healthcheck.sh asura-kafka            # 单模块 13 项 + 单测 + 覆盖率
+./scripts/healthcheck.sh asura-kafka --with-it  # 再加 IT，结束后自动清 testcontainers 容器
+```
+
+`--with-it` 只清 `label=org.testcontainers=true`，不碰用户自己的容器。
+模块级总表在 `HEALTHCHECK.md`（`./scripts/healthcheck-report.sh` 可重新生成），
+13 项的判据与 baseline 规则见 `TESTING.md` 第 10 节。
 
 ## 5. 核心技术栈版本
 
@@ -282,7 +321,7 @@ mvn -B -DskipTests=true clean package
 mvn -B -pl asura-redis -am -DskipTests=true package
 
 # 运行某个示例
-java -jar asura-redis/target/asura-redis-1.6.1-SNAPSHOT.jar
+java -jar asura-redis/target/asura-redis-1.6.2-SNAPSHOT.jar
 ```
 
 注意两点：

@@ -2,7 +2,7 @@ package org.asura.template.controller;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -26,7 +26,7 @@ class TemplateControllerTest {
 
     private final MockMvc mockMvc = MockMvcBuilders
             .standaloneSetup(new TemplateController())
-            .setMessageConverters(new MappingJackson2HttpMessageConverter())
+            .setMessageConverters(new JacksonJsonHttpMessageConverter())
             .defaultResponseCharacterEncoding(StandardCharsets.UTF_8)
             .build();
 

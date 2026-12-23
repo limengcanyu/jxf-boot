@@ -189,6 +189,28 @@ class AuditLogInterceptorTest {
         assertThat(Character.isHighSurrogate(sqlText.charAt(sqlText.length() - 1))).isFalse();
     }
 
+    @Test
+    void overlongOperatorIsTruncatedToColumnWidthInsteadOfLosingTheRecord() throws Throwable {
+        when(provider.getObject()).thenReturn(auditLogMapper);
+        // 操作人来自请求头，客户端能随意塞：33 个字符就会让 operator_id VARCHAR(32) 撞 Data too long，
+        // 而那个异常会被吞掉——写操作成功、一条痕迹都没有，比截断残缺严重得多
+        OperatorContext.set(new Operator("x".repeat(40), "y".repeat(40)));
+        MappedStatement statement = statement(UserMapper.class.getName() + ".insert",
+                "INSERT INTO t_user (username) VALUES (?)", SqlCommandType.INSERT);
+
+        interceptor.intercept(invocation(statement, "alice"));
+
+        ArgumentCaptor<AuditLogEntity> captor = ArgumentCaptor.forClass(AuditLogEntity.class);
+        verify(auditLogMapper).insert(captor.capture());
+        assertThat(captor.getValue().getOperatorId()).hasSize(32);
+        assertThat(captor.getValue().getOperatorName()).hasSize(32);
+    }
+
+    @Test
+    void nullValueTruncatesToNull() {
+        assertThat(AuditLogInterceptor.truncate(null, 32)).isNull();
+    }
+
     private static MappedStatement statement(String id, String sql, SqlCommandType type) {
         SqlSource sqlSource = parameterObject ->
                 new BoundSql(CONFIGURATION, sql, List.of(), parameterObject);

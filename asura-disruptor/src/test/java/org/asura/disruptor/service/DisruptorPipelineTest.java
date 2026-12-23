@@ -87,6 +87,38 @@ class DisruptorPipelineTest {
     }
 
     @Test
+    @DisplayName("环满被拒的那一次不消耗 id：下一条成功的消息 id 紧接上一条")
+    void rejectedPublishDoesNotBurnId() throws InterruptedException {
+        CountDownLatch gate = new CountDownLatch(1);
+        disruptor = createDisruptor(4, (event, sequence, endOfBatch) -> {
+            try {
+                gate.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        MessagePublisher publisher = new MessagePublisher(disruptor.getRingBuffer());
+
+        long lastAccepted = 0;
+        boolean rejected = false;
+        for (int i = 0; i < 64 && !rejected; i++) {
+            try {
+                lastAccepted = publisher.publish("order", "payload-" + i);
+            } catch (BufferFullException e) {
+                rejected = true;
+            }
+        }
+        assertThat(rejected).as("环只有 4 个槽，一直发下去必须被拒").isTrue();
+
+        // 放行消费者，等环重新腾出槽位
+        gate.countDown();
+        await(() -> publisher.remainingCapacity() > 0);
+
+        // 被拒的那次如果把 id 用掉了，这里会拿到 lastAccepted + 2，日志里像是丢了一条
+        assertThat(publisher.publish("order", "after-reject")).isEqualTo(lastAccepted + 1);
+    }
+
+    @Test
     @DisplayName("消费端抛异常不会让链路停掉，后续消息继续被处理")
     void consumerExceptionDoesNotStopPipeline() throws InterruptedException {
         List<Long> consumed = new CopyOnWriteArrayList<>();

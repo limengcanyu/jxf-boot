@@ -3,6 +3,7 @@ package org.asura.webflux.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
 import java.util.concurrent.TimeoutException;
 import org.asura.webflux.config.WebfluxProperties;
 import org.asura.webflux.domain.RoomProfile;
@@ -97,5 +98,32 @@ class RoomAggregatorTest {
         // 钉住捕获的异常类型：Reactor 的 timeout 抛 java.util.concurrent.TimeoutException，
         // 写成 reactor 自己的异常类会导致 onErrorResume 不生效、异常直接冒到调用方
         assertThat(TimeoutException.class.getPackageName()).isEqualTo("java.util.concurrent");
+    }
+
+    @Test
+    void degradedSummaryStillReportsOverheatingWhenBaselineExceedsThreshold() {
+        // 又慢又热的机房：降级只意味着"温度不可信、告警数未知"，不意味着"不热"。
+        // 温度字段给的是基准值，过热判定就必须和这个基准值一致，否则同一个响应体自相矛盾。
+        RoomCatalog hotAndSlow = new RoomCatalog() {
+            @Override
+            public List<RoomProfile> all() {
+                return List.of(new RoomProfile("hot-slow", "又慢又热", 26.0, 27.8, 800));
+            }
+
+            @Override
+            public java.util.Optional<RoomProfile> find(String roomId) {
+                return all().stream().filter(profile -> profile.roomId().equals(roomId)).findFirst();
+            }
+        };
+        RoomAggregator degraded = new RoomAggregator(hotAndSlow,
+                new WebfluxProperties(100, 8, 200, 10, 100));
+
+        StepVerifier.create(degraded.summarize("hot-slow"))
+                .assertNext(summary -> {
+                    assertThat(summary.source()).isEqualTo("DEGRADED");
+                    assertThat(summary.celsius()).isEqualTo(27.8);
+                    assertThat(summary.overheating()).as("27.8℃ 高于 26.0℃ 的阈值").isTrue();
+                })
+                .verifyComplete();
     }
 }

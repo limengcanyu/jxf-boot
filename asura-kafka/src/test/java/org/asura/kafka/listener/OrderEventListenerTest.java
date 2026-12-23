@@ -7,6 +7,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import java.math.BigDecimal;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.asura.kafka.config.KafkaTopic;
 import org.asura.kafka.domain.OrderEvent;
 import org.asura.kafka.service.EventTracker;
 import org.junit.jupiter.api.DisplayName;
@@ -25,6 +27,11 @@ class OrderEventListenerTest {
 
     private static OrderEvent event(int quantity) {
         return new OrderEvent("o-1", "机械键盘", quantity, new BigDecimal("599.00"));
+    }
+
+    /** 死信消费者现在接原始报文：坏掉的 payload 也能记下来，而不是在解析阶段再炸一次。 */
+    private static ConsumerRecord<String, String> dltRecord(OrderEvent event, String payload) {
+        return new ConsumerRecord<>(KafkaTopic.ORDER_EVENTS_DLT, 0, 0L, event.orderId(), payload);
     }
 
     @Test
@@ -60,11 +67,12 @@ class OrderEventListenerTest {
     void deadLetterRecordsReason() {
         DeadLetterListener dlt = new DeadLetterListener(tracker);
 
-        dlt.onDeadLetter(event(0), "订单数量非法: orderId=o-1");
+        dlt.onDeadLetter(dltRecord(event(0), "{\"orderId\":\"o-1\",\"quantity\":0}"), "订单数量非法: orderId=o-1");
 
         assertThat(tracker.deadLetters()).hasSize(1);
         EventTracker.DeadLetter letter = tracker.deadLetters().getFirst();
-        assertThat(letter.event().orderId()).isEqualTo("o-1");
+        assertThat(letter.orderId()).isEqualTo("o-1");
+        assertThat(letter.payload()).contains("\"o-1\"");
         assertThat(letter.reason()).isEqualTo("订单数量非法: orderId=o-1");
     }
 
@@ -73,7 +81,7 @@ class OrderEventListenerTest {
     void deadLetterWithoutReasonFallsBackToUnknown() {
         DeadLetterListener dlt = new DeadLetterListener(tracker);
 
-        dlt.onDeadLetter(event(0), null);
+        dlt.onDeadLetter(dltRecord(event(0), "{\"orderId\":\"o-1\"}"), null);
 
         assertThat(tracker.deadLetters().getFirst().reason()).isEqualTo("unknown");
     }
@@ -84,7 +92,7 @@ class OrderEventListenerTest {
         DeadLetterListener dlt = new DeadLetterListener(tracker);
         OrderEventListener normal = mock(OrderEventListener.class);
 
-        dlt.onDeadLetter(event(0), "boom");
+        dlt.onDeadLetter(dltRecord(event(0), "{\"orderId\":\"o-1\"}"), "boom");
 
         verify(normal, never()).onOrderEvent(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
         assertThat(tracker.processed()).isEmpty();

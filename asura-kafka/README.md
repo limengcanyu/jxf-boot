@@ -12,7 +12,7 @@ org.asura.kafka
 │   ├── KafkaTopic               # topic 名的唯一出处，代码里不写字符串字面量
 │   ├── AsuraKafkaProperties     # asura.kafka.*，目前只有 send-timeout
 │   ├── KafkaTopicConfig         # 用 TopicBuilder 声明三个 topic
-│   ├── KafkaErrorHandlingConfig # 重试 + 死信（DeadLetterPublishingRecoverer）
+│   ├── KafkaErrorHandlingConfig # 重试 + 死信（DeadLetterPublishingRecoverer）+ 死信专用容器工厂
 │   └── KafkaStreamsConfig       # 开关控制，默认关闭
 ├── domain/OrderEvent            # record
 ├── service
@@ -74,6 +74,13 @@ mvn -pl asura-kafka -am spring-boot:run
 
 ## 4. 容易踩的坑
 
+**Spring Kafka 的 JSON 有两代，`JsonSerializer` 是 Jackson 2 那一代。** 4.x 同时提供了
+`JacksonJsonSerializer` / `JacksonJsonDeserializer` / `JacksonJsonSerde`（内部 `tools.jackson` 的 `JsonMapper`），
+`spring.json.*` 的配置键完全一样。本模块用的是 Jackson 3 那几个——用老的 `JsonSerializer` 会在同一个进程里
+再造一套 JSON 默认值（`FAIL_ON_UNKNOWN_PROPERTIES`、`java.time` 格式都跟 HTTP 层不一致），
+而且必须为它显式依赖 `com.fasterxml.jackson.core:jackson-databind`。换掉之后 pom 里那条 Jackson 2 依赖已删除。
+这类改动功能测试测不出来（报文形状、offset 全都一样），`OrderEventFlowIT.kafkaJsonStackIsJackson3` 专门断言"跑的是哪个类"。
+
 **Boot 4 里 Kafka 自动配置被拆成了独立模块。** 只引 `spring-kafka` 不会带来
 `KafkaTemplate`、`@KafkaListener` 的处理基础设施，`spring.kafka.*` 全部不生效，而且启动不报错——
 症状是"监听器根本不工作"。必须显式加 `org.springframework.boot:spring-boot-kafka`。
@@ -96,6 +103,26 @@ body 变成 `{timestamp,status,error,trace,message,path}`，与其它错误两�
 **消费失败别 try-catch 吞掉。** 吞了就等于"处理失败但提交位移"，消息直接丢。
 本模块让异常抛出去，交给 `DefaultErrorHandler`：`IllegalArgumentException` 不重试、
 其余异常退避 500ms 重试 2 次，仍失败则转投死信，并 `setCommitRecovered(true)` 保证位移推进。
+
+**一条读不懂的消息能把整个分区卡死——而且现成的错误处理器救不了你。**
+`JsonDeserializer` 反序列化失败是在 `poll()` 阶段抛 `RecordDeserializationException`，异常根本没进监听器，
+`DefaultErrorHandler` 不参与；容器对它的处理是 seek 回原 offset 重试，于是同一条 offset 无限刷日志，
+**后面排队的好消息永远轮不到**（本机实测：一条 `{"orderId":` 之后，partition 0 彻底不再前进）。
+解法是 consumer 的 `value-deserializer` 换 `ErrorHandlingDeserializer` + 配
+`spring.deserializer.value.delegate.class`：它把失败包成 `DeserializationException` 当消息体往下传，
+错误处理器才接得住，`addNotRetryableExceptions(DeserializationException.class)` 后直接进死信、位移推进。
+
+**死信 topic 上的 payload 是 `byte[]`，用 JSON 序列化器发出去会变成 base64。**
+`DeadLetterPublishingRecoverer` 在"反序列化失败"这条路径上拿到的是原始字节；如果转投用的模板是
+`JsonSerializer`，它会把 `byte[]` 编成 `"IntcIm9yZGVySWRcIjoi"`——**死信里只剩一串看不懂的字符，
+而"能看到原始报文"恰恰是死信存在的理由**。所以 `kafkaErrorHandler` 按 payload 类型注册了两个模板：
+`byte[].class` 走 `ByteArraySerializer`（原样写入），其余走正常 JSON。实测死信记录里能直接看到 `{"orderId":`。
+
+**死信消费者绝不能继续用 `JsonDeserializer`。** 坏报文在死信 topic 上会再炸一次，
+又被 `DeadLetterPublishingRecoverer` 转投到 `asura.order.events-dlt-dlt`，一层层加后缀变成死信风暴。
+本模块给它单独的 `dltContainerFactory`：`StringDeserializer` 双向 + `AckMode.RECORD` +
+`FixedBackOff(0, 0)` 的错误处理器（只记日志、`setCommitRecovered(true)`、不转投）。
+另外要把主消费者的 `spring.deserializer.*` / `spring.json.*` 从 props 里剔掉，否则 delegate 配置会把 DLT 也带偏。
 
 **发送必须等结果。** 只 `send()` 不看 future，broker 不可用、topic 无权限都会静默失败。
 `OrderEventPublisher` 用 `future.get(sendTimeout)`，超时/失败/中断分别抛异常给上层。
@@ -150,11 +177,11 @@ mvn -pl asura-kafka -am test                    # 单元测试，不需要 Docke
 mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broker
 ```
 
-70 条单元测试 + 12 条集成测试，单测 **行 200/200、分支 56/56、方法 58/58、类 16/16、指令 925/925 —— 全 100%**：
+76 条单元测试 + 15 条集成测试，单测 **指令 99.1%、分支 100%**（未覆盖的指令全在两处日志 lambda 的消息体里）：
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `config/KafkaErrorHandlingConfigTest` | 4 | 死信转投器、500ms×2 退避、`commitRecovered`、`IllegalArgumentException` 不重试、重试监听器日志 |
+| `config/KafkaErrorHandlingConfigTest` | 7 | 死信转投器、500ms×2 退避、`commitRecovered`、`IllegalArgumentException`/`DeserializationException` 不重试、重试监听器日志、按 payload 类型选模板（`byte[]` 不走 JSON）、死信容器（`StringDeserializer` + `AckMode.RECORD` + 不重试不转投 + 剔掉 `spring.deserializer.*`） |
 | `config/KafkaTopicConfigTest` | 3 | 三个 topic 的名字/分区数/副本数，死信名与 `-dlt` 后缀一致 |
 | `service/EventTrackerTest` | 5 | 按 orderId 去重、死信不去重、`clear()` 两个表都清、读出快照不可变、空表返回空列表 |
 | `web/OrderEventControllerTest` | 6 | POST 202、orderId 缺省补 UUID、校验 400、投递失败 503、两个 GET |
@@ -162,7 +189,7 @@ mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broke
 | `listener/OrderEventListenerTest` | 6 | 正常入账、`quantity<=0` 抛业务异常、`tracker` 只记成功、死信监听 reason 兜底 `unknown` |
 | `service/OrderEventPublisherTest` | 6 | 以 orderId 为 key 发送、超时/写入失败/中断三种失败都转 `OrderEventPublishException`；`send()` 同步抛 `KafkaException`（有无 cause）同样转换，不抛 NPE |
 | `config/KafkaStreamsConfigTest` | 1 | `orderStatsStream` 真把拓扑挂进 `StreamsBuilder` |
-| `streams/OrderStatsTopologyTest` | 2 | `TopologyTestDriver` 直接喂数据，按商品累计件数；`itemName` 为空归 `unknown` |
+| `streams/OrderStatsTopologyTest` | 5 | `TopologyTestDriver` 直接喂数据，按商品累计件数；`itemName` 为 null 或空白归 `unknown`；值为 `null` 的记录被跳过（不在 key mapper 里 NPE）；`quantity<=0` 不计入 |
 | `exception/OrderEventPublishExceptionTest` | 2 | 两个构造器（带/不带 cause） |
 | `AsuraKafkaApplicationTest` | 3 | 注解齐全、构造器无副作用、`main` 原样委托 |
 
@@ -170,7 +197,7 @@ mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broke
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `listener/OrderEventFlowIT` | 2 | 正常事件被消费；非法事件重试后进死信且不算处理成功 |
+| `listener/OrderEventFlowIT` | 5 | 正常事件被消费；非法事件重试后进死信且不算处理成功；读不懂的报文也进死信且 payload 是**原文**（不是 base64）；坏报文之后同一分区的好消息照样被消费（分区没被卡死）；JSON 编解码跑在 Jackson 3 的 `JacksonJson*` 上（不是 Jackson 2 的 `Json*`） |
 | `web/ApiErrorSemanticsIT` | 10 | 真端口（`RANDOM_PORT`）上的错误语义：缺字段 400、类型不匹配 400、空 body 400、未知路径 404（含 `Accept: text/html`）、错误方法 405（含 `Accept: application/xml`）、415 且 **body 里不能有堆栈**、406 **body 非空**、**拼错字段名 400 且 `field` 平铺在顶层**、正常下单 202 且被消费；每条都断言 problem+json + 中文标题 + `type` + `instance` |
 
 配置类这几条是"配错也不报错、只是消息静默丢失"的地方，所以不写成"拿到非 null 的 Bean"：

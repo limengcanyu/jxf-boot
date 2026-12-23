@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -102,13 +103,32 @@ class OrderServiceTest {
     }
 
     @Test
-    void cancelWritesThenReReads() {
-        Order created = order(3L, OrderStatus.CREATED);
-        Order cancelled = order(3L, OrderStatus.CANCELLED);
-        when(orderRepository.findById(3L)).thenReturn(Optional.of(created), Optional.of(cancelled));
+    void cancelWritesAndDoesNotReRead() {
+        when(orderRepository.findById(3L)).thenReturn(Optional.of(order(3L, OrderStatus.CREATED)));
 
-        assertThat(orderService.cancel(3L).status()).isEqualTo(OrderStatus.CANCELLED);
+        Order cancelled = orderService.cancel(3L);
+
+        assertThat(cancelled.status()).isEqualTo(OrderStatus.CANCELLED);
         verify(orderRepository).updateStatus(3L, OrderStatus.CANCELLED);
+        // 只许读一次（require 里那次）。回读会落到副本，复制延迟期间读到的是 CREATED
+        verify(orderRepository, times(1)).findById(3L);
+    }
+
+    @Test
+    void cancelIsIdempotentWithoutTouchingTheRowAgain() {
+        when(orderRepository.findById(6L)).thenReturn(Optional.of(order(6L, OrderStatus.CANCELLED)));
+
+        assertThat(orderService.cancel(6L).status()).isEqualTo(OrderStatus.CANCELLED);
+        verify(orderRepository, times(1)).updateStatus(6L, OrderStatus.CANCELLED);
+        verify(orderRepository, times(1)).findById(6L);
+    }
+
+    @Test
+    void requireRejectsNullIdBeforeRouting() {
+        assertThatThrownBy(() -> orderService.require(null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("订单 id");
+        verify(orderRepository, never()).findById(any());
     }
 
     @Test

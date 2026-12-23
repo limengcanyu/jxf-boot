@@ -19,7 +19,7 @@ Spring Boot 4 有两套 JSON 栈：HTTP 层是 Jackson 3（`tools.jackson`），
 
 ```bash
 mvn -pl asura-jackson -am clean package
-java -jar asura-jackson/target/asura-jackson-1.6.1-SNAPSHOT.jar
+java -jar asura-jackson/target/asura-jackson-1.6.2-SNAPSHOT.jar
 ```
 
 端口 **8184**，无外部依赖。

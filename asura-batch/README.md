@@ -87,7 +87,7 @@ curl -X POST localhost:8071/api/jobs/importPersonJob/launch \
 docker run -d --name asura-batch-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
 
 mvn -pl asura-batch -am -DskipTests package
-java -jar asura-batch/target/asura-batch-1.6.1-SNAPSHOT.jar
+java -jar asura-batch/target/asura-batch-1.6.2-SNAPSHOT.jar
 ```
 
 默认连 `127.0.0.1:3306/asura_batch`，账号 `root` / `PassW0rd321`；换库改 `DB_URL` / `DB_USERNAME` / `DB_PASSWORD`。
@@ -252,7 +252,9 @@ step 结束时不提升，这个键就随着 step 上下文一起没了。
 17. **`JobExecution#getFailureExceptions()` 只有 job 级**。step 抛的异常记在
     `StepExecution#getFailureExceptions()` 上，两边是分开的。实测六行全脏、`skip-limit=5` 的导入：
     `status=FAILED`、`skipCount=5`、`failures=[]`——状态对了，原因一个字没有。
-    框架另给了 `getAllFailureExceptions()`（job 优先、去重、保序），一行换掉就够。
+    框架另给了 `getAllFailureExceptions()`，但它只是"两边拼起来"，**顺序跟版本走**：Spring Batch 6 里
+    step 级排在 job 级**之前**，4.x 相反（本模块升级到 6 之后 `mergesJobAndStepFailures` 直接红）。
+    所以照样要两级都取，但合并顺序自己拼（job → step，按异常**实例**去重），别让接口契约跟着框架实现走。
 18. **提升到 job 级的变量不会自动出现在响应里**。`ExecutionContextPromotionListener` 只负责"存进
     `BATCH_JOB_EXECUTION_CONTEXT.SHORT_CONTEXT`"（base64 的 Java 序列化流），接口不读就是不可见。
     tasklet 形态尤其坑：`readCount`/`writeCount`/`skipCount` 全 0，响应里一个业务数字都没有。
@@ -263,19 +265,22 @@ step 结束时不提升，这个键就随着 step 上下文一起没了。
 ## 7. 测试
 
 ```bash
-# 单元测试（70 条，不启 Spring、不建库）
+# 单元测试（71 条，不启 Spring、不建库）
 mvn -pl asura-batch -am test
 #   PersonTest 5 / PersonItemProcessorTest 3 / PersonSkipListenerTest 1
 #   GenerateNumbersTaskletTest 2 / ScaleNumbersTaskletTest 3 / SummarizeTaskletTest 3
 #   WorkDirCleanupTaskletTest 2 / JobServiceTest 6 / JobControllerTest 4 / LaunchCommandTest 4
-#   JobExecutionResponseTest 11 / ApiExceptionHandlerTest 15 / ApiExceptionTest 3
+#   JobExecutionResponseTest 12 / ApiExceptionHandlerTest 15 / ApiExceptionTest 3
 #   BatchPropertiesTest 4 / BatchRepositoryConfigurationTest 2
 
 # 集成测试（24 条，真起上下文、真跑 job、真发 HTTP）
 mvn -pl asura-batch -am verify -Pcoverage,integration
 #   PersonImportJobIT 4 / PersonImportSkipIT 1 / PersonImportSkipLimitIT 1 / PipelineJobIT 1 / JobApiIT 17
 #
+# 只跑单测（`verify -Pcoverage`）：行 303/411 = 73.7%，分支 119/125 = 95.2%
 # 合并口径（单测 + IT）：行 398/400 = 99.5%，分支 113/115 = 98.3%，方法 102/102，类 27/27
+# 单测口径下那 73.7% 不是缺口：BatchConfiguration（两个 job 的装配）0/61、PersonImportJobListener 0/15、
+# JdbcPersonRepository 0/10、PersonController 0/6 都只在真起上下文跑真 job 时有意义，由 24 条 IT 覆盖
 # 那 2 行是 BatchJobExplorerFactoryBean 里的 catch——父类的 DataSource 断言在它之前就失败，
 # 这个 catch 永远进不去。它是"父方法没声明 throws、子方法又要调一个抛受检异常的方法"逼出来的，
 # 别为了覆盖率去伪造一个"能过断言又创建不出 DAO"的 DataSource，那种测试只会自证。
@@ -298,6 +303,8 @@ tasklet 的单测不需要 Spring：`ChunkContexts.forStep("...")` 造一个 `St
 - `runsThreeStepsAndPromotesTotalToJobScope`：删掉 promotion listener，`total` 读不到；
   库里读到了但响应里没有也算失败（`response.jobContext()` 断言）。
 - `reportsWhyTheJobFailed`：`failures` 换回 `getFailureExceptions()`，这条立刻红——原因只剩空数组。
+- `mergesJobAndStepFailures` / `failuresAreDedupedByInstanceNotByMessage`：`failures` 直接用
+  `getAllFailureExceptions()` 会红——顺序随框架版本变（6 里 step 在前），同一异常挂在两级时也会重复。
 - `rejectsSameRunIdTwice` / `differentRunIdImportsAgain`：一对用例说明 `runId` 是幂等键、不是去重键。
 - `returnsExecutionById` / `unknownExecutionIsNotFound`：钉住第 6 节第 6 条那个 NPE。
 

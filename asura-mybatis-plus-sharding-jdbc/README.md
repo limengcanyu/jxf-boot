@@ -61,7 +61,7 @@ docker run -d --name asura-sharding-mysql -e MYSQL_ROOT_PASSWORD=PassW0rd321 -p 
 
 ```bash
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -DskipTests=true package
-java -jar asura-mybatis-plus-sharding-jdbc/target/asura-mybatis-plus-sharding-jdbc-1.6.1-SNAPSHOT.jar
+java -jar asura-mybatis-plus-sharding-jdbc/target/asura-mybatis-plus-sharding-jdbc-1.6.2-SNAPSHOT.jar
 ```
 
 连接串与账号都可以覆盖：`DB_SHARD_0_URL`、`DB_SHARD_1_URL`、`DB_USERNAME`、`DB_PASSWORD`。
@@ -211,22 +211,30 @@ pool properties 而 NPE，不要用。
     这个坑的危险之处是它很容易被**测试固化**：`invalidBodyListsEveryFieldOnceInNameOrder` 原本断言的
     就是那句重复文案，改完代码必须先改这条断言，否则测试会告诉你"改坏了"。
 
+23. **`user_id % 2` / `order_id % 2` 在 Java 里被抄了四遍，负数就是那第四遍的破口**。ShardingSphere 的
+    `database_inline` 表达式对负数按 Java 取模算（`-1 % 2 == -1`），Java 侧手写的换算同样返回负数：改前
+    `ShardInspectionService.dataSourceOf(-1L)` 会返回字符串 `"ds_-1"`——一个形状合法、实际不存在的库名，
+    调用方看不出任何异常，只会拿到"该分库没有数据"。现在换算只有一份 `domain/ShardKeys`（`databaseOf` /
+    `tableOf`），非正数直接 `IllegalArgumentException`，`OrderService.require`、`OrderService.listByUser`、
+    `ShardInspectionService.dataSourceOf` 三处全部改为调它。**改了规则文件就得改这里**：`ShardKeysTest`
+    的三条断言就是 `sharding-rules.yaml` 的镜像。
+
 ## 7. 测试
 
 ```bash
-# 单元测试（113 条，不启 Spring、不碰真库）
+# 单元测试（130 条，不启 Spring、不碰真库）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（34 条，Testcontainers 起 mysql:8.4，真实分片、真实 HTTP）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 #   ShardingRoutingIT 8 / OrderApiIT 9 / ShardTransactionIT 1 / HttpEnvelopeIT 14 / ConcurrentOrderNoIT 2
 
-# 覆盖率（行 414/414、分支 126/126、方法 142/142、类 27/27 全 100%）
+# 覆盖率（行 418/418、分支 126/126、方法 144/144、类 28/28 全 100%）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
 ```
 
 单测分布：`OrderTest` 9、`OrderStatusTest` 1、`PageResultTest` 3、`CreateOrderCommandTest` 7、
-`OrderConverterTest` 3、`OrderRepositoryImplTest` 10、`OrderServiceTest` 12、`ShardInspectionServiceTest` 2、
+`OrderConverterTest` 3、`OrderRepositoryImplTest` 10、`OrderServiceTest` 12、`ShardInspectionServiceTest` 3、`ShardKeysTest` 3、
 `ShardTransactionServiceTest` 1、`WebApiTest` 16、`ApiExceptionHandlerTest` 41、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
 `PhysicalDataSourceRegistryTest` 12、`ShardingDataSourceConfigurationTest` 4、`AsuraShardingJdbcApplicationTest` 1。
 

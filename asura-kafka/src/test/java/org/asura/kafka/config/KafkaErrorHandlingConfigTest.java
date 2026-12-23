@@ -6,10 +6,16 @@ import static org.mockito.Mockito.mock;
 
 import java.util.List;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
+import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
+import org.springframework.kafka.core.KafkaOperations;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.listener.CommonErrorHandler;
+import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.listener.RetryListener;
@@ -29,7 +35,7 @@ class KafkaErrorHandlingConfigTest {
     private final KafkaTemplate<Object, Object> kafkaTemplate = mock(KafkaTemplate.class);
 
     private final CommonErrorHandler handler =
-            new KafkaErrorHandlingConfig().kafkaErrorHandler(kafkaTemplate);
+            new KafkaErrorHandlingConfig().kafkaErrorHandler(kafkaTemplate, new KafkaProperties());
 
     @Test
     @DisplayName("产出的是带死信转投的 DefaultErrorHandler")
@@ -40,6 +46,37 @@ class KafkaErrorHandlingConfigTest {
         Object recoverer = ReflectionTestUtils.getField(tracker, "recoverer");
 
         assertThat(recoverer).isInstanceOf(DeadLetterPublishingRecoverer.class);
+    }
+
+    @Test
+    @DisplayName("反序列化失败不重试：一条坏报文重试多少次都还是坏的")
+    void doesNotRetryDeserializationFailure() {
+        assertThat(((DefaultErrorHandler) handler)
+                .removeClassification(org.springframework.kafka.support.serializer.DeserializationException.class))
+                .isEqualTo(false);
+    }
+
+    @Test
+    @DisplayName("死信按 payload 类型选模板：byte[] 走原始字节模板，其余走 JSON")
+    @SuppressWarnings("unchecked")
+    void deadLetterRecovererPicksTemplateByPayloadType() {
+        Object tracker = ReflectionTestUtils.getField(handler, "failureTracker");
+        DeadLetterPublishingRecoverer recoverer =
+                (DeadLetterPublishingRecoverer) ReflectionTestUtils.getField(tracker, "recoverer");
+
+        @SuppressWarnings("unchecked")
+        java.util.function.Function<ProducerRecord<?, ?>, KafkaOperations<?, ?>> resolver =
+                (java.util.function.Function<ProducerRecord<?, ?>, KafkaOperations<?, ?>>)
+                        ReflectionTestUtils.getField(recoverer, "templateResolver");
+
+        // 反序列化失败时 value 是 byte[]：必须走原始字节模板，
+        // 否则 JsonSerializer 会把它编成 base64，死信里看不到原文
+        assertThat(resolver.apply(new ProducerRecord<>(KafkaTopic.ORDER_EVENTS_DLT, "k", "坏报文".getBytes())))
+                .isNotSameAs(kafkaTemplate);
+        // 业务异常时 value 是已反序列化的对象：走正常 JSON 模板
+        assertThat(resolver.apply(new ProducerRecord<>(KafkaTopic.ORDER_EVENTS_DLT, "k",
+                new org.asura.kafka.domain.OrderEvent("o-1", "显示器", 2, java.math.BigDecimal.ONE))))
+                .isSameAs(kafkaTemplate);
     }
 
     @Test
@@ -65,6 +102,39 @@ class KafkaErrorHandlingConfigTest {
         // 没登记过的异常保持默认（无分类），说明不是把所有异常都一棍子打成不重试
         assertThat(((DefaultErrorHandler) handler)
                 .removeClassification(java.util.concurrent.TimeoutException.class)).isNull();
+    }
+
+    @Test
+    @DisplayName("死信容器：按字符串读、逐条提交、失败不再转投（否则死信风暴）")
+    void dltContainerReadsRawStringsAndNeverRedelivers() {
+        KafkaProperties properties = new KafkaProperties();
+        properties.getConsumer().getProperties()
+                .put("spring.deserializer.value.delegate.class", "com.example.Whatever");
+        properties.getConsumer().getProperties().put("spring.json.value.default.type", "com.example.OrderEvent");
+
+        var factory = new KafkaErrorHandlingConfig().dltContainerFactory(properties);
+        var consumerFactory = (DefaultKafkaConsumerFactory<String, String>) factory.getConsumerFactory();
+
+        // 死信 payload 可能根本不是 JSON，必须按字符串读
+        assertThat(consumerFactory.getKeyDeserializer()).isInstanceOf(StringDeserializer.class);
+        assertThat(consumerFactory.getValueDeserializer()).isInstanceOf(StringDeserializer.class);
+
+        // 逐条提交：死信消费失败也不该把整批回滚
+        assertThat(factory.getContainerProperties().getAckMode()).isEqualTo(ContainerProperties.AckMode.RECORD);
+
+        // 主消费者的 delegate/default-type 不能漏到死信容器，否则坏报文在这里再炸一次
+        assertThat(consumerFactory.getConfigurationProperties().keySet())
+                .noneMatch(key -> key.startsWith("spring.deserializer.") || key.startsWith("spring.json."));
+
+        DefaultErrorHandler dltHandler = (DefaultErrorHandler)
+                ReflectionTestUtils.getField(factory, "commonErrorHandler");
+        assertThat(dltHandler).isNotNull();
+        assertThat(ReflectionTestUtils.getField(dltHandler, "commitRecovered")).isEqualTo(true);
+        // 不重试、不再往下一级 DLT 转投
+        Object tracker = ReflectionTestUtils.getField(dltHandler, "failureTracker");
+        Object backOff = ReflectionTestUtils.getField(tracker, "backOff");
+        assertThat(((FixedBackOff) backOff).getInterval()).isZero();
+        assertThat(((FixedBackOff) backOff).getMaxAttempts()).isZero();
     }
 
     @Test

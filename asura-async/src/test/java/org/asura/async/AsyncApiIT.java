@@ -44,6 +44,16 @@ class AsyncApiIT {
     }
 
     @Test
+    @DisplayName("核心下游挂了回 502 中文信封，不是 500——别让依赖故障看起来像我们的代码缺陷")
+    void coreDownstreamFailureIsBadGateway() throws Exception {
+        mockMvc.perform(get("/api/orders/{orderNo}/overview", "SO-FAIL")
+                        .header("X-Tenant-Id", "tenant-abc"))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.title").value("下游调用失败"))
+                .andExpect(jsonPath("$.detail").value("依赖服务暂时不可用，请稍后重试"));
+    }
+
+    @Test
     @DisplayName("异步审计立刻返回 202，不等落库")
     void auditReturnsAccepted() throws Exception {
         mockMvc.perform(post("/api/orders/{orderNo}/audit", "SO-102")

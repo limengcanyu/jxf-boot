@@ -96,6 +96,13 @@ public final class UuidV7Utils {
      * 原来的实现只 catch {@link IllegalArgumentException}，而 {@code UUID.fromString(null)}
      * 抛的是 {@code NullPointerException}（{@code Cannot invoke "String.length()" because "name" is null}），
      * 直接从校验器里漏出去。</p>
+     *
+     * <p><b>还要求是规范形式（36 字符、8-4-4-4-12）。</b> {@code UUID.fromString} 比名字看起来宽松得多：
+     * 它接受 {@code "1-1-1-1-1"} 这种横线乱放、每组位数不足的写法，
+     * {@code "0-0-7000-8000-0"} 会解析成 {@code 00000000-0000-7000-8000-000000000000}——版本位恰好是 7。
+     * 只比版本位，这个 17 字符的串就会被判成"合法的 v7 UUID"：存进 {@code varchar(36)} 的是它、
+     * 发给别的服务是另一个值、按它查库永远查不到。所以解析后再让它 {@code toString()} 往返一次，
+     * 和入参（忽略大小写）对不上就说明不是规范形式。</p>
      */
     public static boolean isValidV7String(String uuidStr) {
         if (uuidStr == null) {
@@ -103,7 +110,7 @@ public final class UuidV7Utils {
         }
         try {
             UUID uuid = UUID.fromString(uuidStr);
-            return isVersion7(uuid);
+            return uuid.toString().equalsIgnoreCase(uuidStr) && isVersion7(uuid);
         } catch (IllegalArgumentException e) {
             return false; // 格式错误
         }

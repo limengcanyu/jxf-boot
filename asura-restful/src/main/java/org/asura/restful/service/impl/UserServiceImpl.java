@@ -86,48 +86,57 @@ public class UserServiceImpl implements UserService {
     @Override
     public UserResponse updateUser(String id, UserUpdateRequest request) {
         log.info("更新用户: id={}", id);
-        User user = find(id);
 
-        // 两件事都靠这把锁：
-        // 1. 原子性——原来是"改一个字段、查下一个字段"，请求 {username: alice2, email: 别人在用}
-        //    会在返回 400「邮箱已被注册」的同时把用户名改掉，客户端以为整单失败；
-        // 2. 互斥——两个并发更新都基于同一份旧值判断唯一性，可以各自把用户名改成两个不同的
-        //    值，其中一个用户名的唯一性检查形同虚设。
-        // 所以先在锁内把所有校验跑完，全部通过后再统一赋值。
-        synchronized (user) {
-            String newUsername = request.getUsername();
-            String newEmail = request.getEmail();
-            if (newUsername != null && !newUsername.equals(user.getUsername())
-                    && existsByUsername(newUsername, id)) {
-                throw BusinessException.badRequest("用户名已存在");
-            }
-            if (newEmail != null && !newEmail.equalsIgnoreCase(user.getEmail())
-                    && existsByEmail(newEmail, id)) {
-                throw BusinessException.badRequest("邮箱已被注册");
-            }
+        // 两层锁，管的是两件不同的事，缺一层都不成立：
+        //
+        // 1. 外层锁 userStorage（与 createUser 同一把）：唯一性检查是"扫全库"、写入也落在全库，
+        //    两者必须在同一个临界区。只锁 user 不够——它只能串行化"同一个用户"的修改；
+        //    两个**不同**用户同时改成同一个用户名时，各自持有自己的 user 锁，都能扫到
+        //    "这个名字没人用"，然后各自写进去。实测 300 个存量用户 + 8 个并发改名，
+        //    一轮里就出现 2 个 200（UserServiceImplTest#concurrentUpdateAcrossUsersKeepsUsernameUnique）。
+        //    顺带把 find 也挪进这把锁：已被删除的用户不该在并发更新里"复活"成一个 200。
+        // 2. 内层锁 user：snapshot 读快照也拿的是这把锁。字段是逐个 set 的，
+        //    不锁就可能读到"改了一半"的组合（新用户名配旧邮箱）。
+        //
+        // 所有校验必须在任一赋值之前全部跑完：原来是"改一个字段、查下一个字段"，
+        // 请求 {username: alice2, email: 别人在用} 会在返回 400 的同时把用户名改掉。
+        synchronized (userStorage) {
+            User user = find(id);
+            synchronized (user) {
+                String newUsername = request.getUsername();
+                String newEmail = request.getEmail();
+                if (newUsername != null && !newUsername.equals(user.getUsername())
+                        && existsByUsername(newUsername, id)) {
+                    throw BusinessException.badRequest("用户名已存在");
+                }
+                if (newEmail != null && !newEmail.equalsIgnoreCase(user.getEmail())
+                        && existsByEmail(newEmail, id)) {
+                    throw BusinessException.badRequest("邮箱已被注册");
+                }
 
-            if (newUsername != null) {
-                user.setUsername(newUsername);
-            }
-            if (newEmail != null) {
-                user.setEmail(newEmail);
-            }
-            if (request.getPhone() != null) {
-                user.setPhone(request.getPhone());
-            }
-            if (request.getPassword() != null) {
-                user.setPassword(hashPassword(request.getPassword()));
-            }
-            if (request.getNickname() != null) {
-                user.setNickname(request.getNickname());
-            }
-            if (request.getStatus() != null) {
-                user.setStatus(request.getStatus());
-            }
+                if (newUsername != null) {
+                    user.setUsername(newUsername);
+                }
+                if (newEmail != null) {
+                    user.setEmail(newEmail);
+                }
+                if (request.getPhone() != null) {
+                    user.setPhone(request.getPhone());
+                }
+                if (request.getPassword() != null) {
+                    user.setPassword(hashPassword(request.getPassword()));
+                }
+                if (request.getNickname() != null) {
+                    user.setNickname(request.getNickname());
+                }
+                if (request.getStatus() != null) {
+                    user.setStatus(request.getStatus());
+                }
 
-            user.setUpdatedAt(LocalDateTime.now());
-            log.info("用户更新成功: id={}", id);
-            return toResponse(user);
+                user.setUpdatedAt(LocalDateTime.now());
+                log.info("用户更新成功: id={}", id);
+                return toResponse(user);
+            }
         }
     }
 

@@ -174,4 +174,17 @@ class DynamicFieldObjectRespVOTest {
         assertThat(DynamicFieldObjectRespVO.getData(List.of("biw001"), List.of(row)).get(0))
                 .containsExactly("project001", "stage001", "bli001", "");
     }
+
+    @Test
+    @DisplayName("表头遇到 null 列名时给空列，不抛 NPE（同类的 getData 早就容忍了）")
+    void getHeadToleratesNullColumn() {
+        List<List<String>> head = DynamicFieldObjectRespVO.getHead(
+                java.util.Arrays.asList("biw001", null, "biw002"));
+
+        assertThat(head).hasSize(6);
+        assertThat(head.get(3)).containsExactly("biw001");
+        assertThat(head.get(4)).as("null 列名当空表头，不能 List.of(null) 炸掉整张表").containsExactly("");
+        assertThat(head.get(5)).containsExactly("biw002");
+    }
+
 }

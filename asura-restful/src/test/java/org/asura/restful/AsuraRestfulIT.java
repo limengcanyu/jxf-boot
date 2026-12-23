@@ -134,6 +134,9 @@ class AsuraRestfulIT {
         assertThat(blank.body()).contains("\"code\":400");
     }
 
+    /** 一个客户端一个连接池：每个请求 new 一个且从不 close，会把连接堆到对端限流（见 asura-consul §8-11）。 */
+    private static final HttpClient HTTP = HttpClient.newHttpClient();
+
     /**
      * TestRestTemplate 默认的 SimpleClientHttpRequestFactory 不支持 PATCH，
      * 这里用 JDK 的 HttpClient；根地址从 TestRestTemplate 取，context-path 已包含在内。
@@ -142,7 +145,7 @@ class AsuraRestfulIT {
         HttpRequest request = HttpRequest.newBuilder(URI.create(restTemplate.getRootUri() + path))
                 .method("PATCH", HttpRequest.BodyPublishers.noBody())
                 .build();
-        return HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
     @Test

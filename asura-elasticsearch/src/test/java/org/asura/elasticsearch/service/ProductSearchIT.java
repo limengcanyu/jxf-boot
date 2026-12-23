@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
+import co.elastic.clients.json.JsonpMapper;
+import co.elastic.clients.json.jackson.Jackson3JsonpMapper;
 import org.springframework.data.elasticsearch.client.elc.NativeQuery;
 import org.springframework.data.elasticsearch.core.IndexOperations;
 
@@ -35,6 +37,17 @@ class ProductSearchIT extends AbstractElasticsearchIntegrationTest {
 
     @Autowired
     private ElasticsearchOperations operations;
+
+    @Autowired
+    private JsonpMapper jsonpMapper;
+
+    @Test
+    @DisplayName("ES 客户端用的是 Jackson 3 的 mapper，不是 Boot 默认的 Jackson 2")
+    void clientUsesJackson3Mapper() {
+        // 这条是唯一能证明 ElasticsearchJsonMapperConfig 真的生效的地方：Boot 默认会装配
+        // JacksonJsonpMapper，功能上照样能读写（所以别的用例不会红），只有断言类型才看得出来。
+        assertThat(jsonpMapper).isInstanceOf(Jackson3JsonpMapper.class);
+    }
 
     @BeforeEach
     void reseedIndex() {

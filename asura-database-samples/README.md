@@ -121,7 +121,7 @@ profile 之间靠 `spring.autoconfigure.exclude` 隔离。**这不是可选优�
 
 ```bash
 mvn -q -pl asura-database-samples -am -DskipTests clean package
-java -jar asura-database-samples/target/asura-database-samples-1.6.1-SNAPSHOT.jar
+java -jar asura-database-samples/target/asura-database-samples-1.6.2-SNAPSHOT.jar
 ```
 
 阻塞三套（`jdbc` / `jpa` / `jooq`）挂 `/api/users`：
@@ -253,6 +253,17 @@ R2DBC 驱动的列名大小写由数据库决定：MySQL 给的是小写（`id`�
     JPA 回 400、另外三套回 409。修法是在 JPA 仓储里按 MySQL 的 `errorCode == 1062`（ER_DUP_ENTRY）细分，
     其它完整性错误（22001 超长）原样抛出。**别图省事把 `DataIntegrityViolationException` 一律转 409**：
     那正是第 4 条那个坑（31 个字符的姓名被告知"邮箱重复"）。
+16. **"改邮箱撞车"在四套实现里原来给出两个状态码**。`PUT` 把 email 改成别人已占用的值时，
+    `create` 那道"新 email 是否存在"的预检管不到（改的是自己的行），最终由唯一索引拦。拦下来的异常
+    各家翻译层不一样：JDBC/jOOQ/r2dbc 给 `DuplicateKeyException`（409，但文案是 handler 里写死的
+    "email 已存在，请换一个邮箱"，不带具体值），**JPA 只给父类 `DataIntegrityViolationException`**
+    （handler 判 400「长度超出或违反约束」——调用方会去改字段长度，永远改不对）。实测：同一个请求打
+    `JpaEngineIT` 回 400、打 `JdbcEngineIT` 回 409。修法是把唯一性检查提到 `UserService` /
+    `ReactiveUserService` 的 `update` 里（判"这个 email 属于别人"而不是"这个 email 存在"，
+    自更新才不会被自己挡住），`JpaUserRepository.update` 再把 1062 细分一次兜并发窗口。
+    注意断言要断言**业务异常 + 状态码**，只断言"抛了异常"的话 `DuplicateKeyException` 也能满足，
+    而这正是两套实现分叉的地方。
+
 13. **Jackson 默认会把 `30.9` 静默截成 `30` 交给 `@Min/@Max`**。`age` 是 `Integer`，浮点输入在反序列化阶段就被
     截断，校验注解轮不到，客户端也拿不到错误——数据库里就多了一个 30 岁的人。关掉
     `spring.jackson.deserialization.accept-float-as-int` 后，`{"age":30.9}` 是 400，且 body 里带 `age` 字段名。
@@ -260,19 +271,19 @@ R2DBC 驱动的列名大小写由数据库决定：MySQL 给的是小写（`id`�
 ## 7. 测试
 
 ```bash
-# 单元测试（96 条，不启 Spring、不连库）
+# 单元测试（102 条，不启 Spring、不连库）
 mvn -B -pl asura-database-samples -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
-#   领域/异常/请求体 9；两个 Service 18；两个 Controller 14；四个仓储 29；配置/启动类 4
+#   领域/异常/请求体 15；两个 Service 22；两个 Controller + 异常处理 30；四个仓储 + 实体 33；启动类/工具 2
 #   仓储用 mock（JdbcClient / JpaRepository / DatabaseClient 链）和 jOOQ 自带 MockConnection，
 #   钉住"发了什么 SQL、按什么参数、怎么映射回来"，不靠真库
 
-# 集成测试（48 条，真起 Spring、真连 Testcontainers 的 mysql:8.4、真发 HTTP）
+# 集成测试（53 条，真起 Spring、真连 Testcontainers 的 mysql:8.4、真发 HTTP）
 mvn -B -pl asura-database-samples -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
-#   JdbcEngineIT 6 / JpaEngineIT 6 / JooqEngineIT 6  （继承 AbstractUserRepositoryIT 的 6 条）
-#   R2dbcEngineIT 6 / UserApiIT 16 / ReactiveUserApiIT 8
+#   JdbcEngineIT 7 / JpaEngineIT 7 / JooqEngineIT 7  （继承 AbstractUserRepositoryIT 的 7 条）
+#   R2dbcEngineIT 7 / UserApiIT 16 / ReactiveUserApiIT 9
 ```
 
-**96 单元 + 48 集成全绿，行 308/308、分支 77/77、方法 117/117、类 21/21，全部 100%。**
+**102 单元 + 53 集成全绿，行 319/319、分支 81/81、方法 122/122、类 21/21，全部 100%。**
 
 容器是 JVM 级单例（`AbstractDatabaseIT`）：`mysql:8.4` + root + `MYSQL_ROOT_HOST=%` +
 `--innodb-use-native-aio=0`，启动后统一建 `it_jdbc` / `it_jpa` / `it_jooq` / `it_r2dbc` / `it_r2dbc_api` / `it_api` 六个库。
@@ -283,15 +294,16 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
 - 三个阻塞子类**只写 `@ActiveProfiles` 与独立库名**，用例全部继承 `AbstractUserRepositoryIT`：
-  种子可见、建读删、更新重写字段、重复 email 冲突、不存在 404、主键重复必须抛 `DuplicateKeyException`
-  且原行不被改动。用例只有一份，实现有四套，跑偏的那套会单独红——最后这条就是本轮抓出来的：
+  种子可见、建读删、更新重写字段、重复 email 冲突、改邮箱撞车必须是 409 的业务异常、不存在 404、
+  主键重复必须抛 `DuplicateKeyException` 且原行不被改动。用例只有一份，实现有四套，跑偏的那套会单独红——最后这条就是本轮抓出来的：
   JPA 用 `save()` 时它一直是绿的，因为 `save()` 把"插入主键已存在的记录"做成了静默 UPDATE。
 - `R2dbcEngineIT` 用 `StepVerifier` 断言**信号序列**而不是 `block()` 后的值：
   404 必须是 `onError(ResourceNotFoundException)`，不能是先发空值再 complete——这两者在调用方是两种 bug。
 - `UserApiIT` 走 `RANDOM_PORT` + 手写 `HttpApi`（`java.net.http`），断言状态码、`Location` 头、
   `ProblemDetail` 里的字段级错误、七个框架错误出口的中文文案，以及"PUT 撞唯一索引返回 409 且原记录没被改掉"。
 - `ReactiveUserApiIT` 是同一组请求打到 r2dbc profile 上的对照：**同一份请求体，两个 profile 必须给同一个状态码**。
-  它钉的三条是超长 400（不是 500）、浮点 400（不是静默截断）、重复 email 409。
+  它钉的四条是超长 400（不是 500）、浮点 400（不是静默截断）、重复 email 409、
+以及"PUT 改成别人的 email 回 409 且提示带具体的邮箱值"。
 - 原模块的 `contextLoads` 空壳已删除：`*Test` 不允许启 Spring（TESTING.md 第 2 节），
   启动验证由 5 个 IT 覆盖，比"上下文能起来"有意义得多。
 

@@ -72,6 +72,29 @@ abstract class AbstractUserRepositoryIT extends AbstractDatabaseIT {
                 .hasMessageContaining("邮箱");
     }
 
+    /**
+     * 把 email 改成别人已占用的值：这是"同一份请求、四种实现给出不同答案"的典型场景。
+     *
+     * <p>只靠数据库唯一索引兜的话，结果由各家的翻译层决定：JDBC/jOOQ 翻成 {@code DuplicateKeyException}
+     * （409，但文案是 handler 里通用的"email 已存在"），JPA 翻成父类
+     * {@code DataIntegrityViolationException}（handler 判成 400「长度超出或违反约束」）。
+     * 同一个业务错误，两个状态码、三种提示；且 {@code DuplicateKeyException} 是数据访问层的异常，
+     * 调用方拿不到"哪个值冲突了"。契约定在服务层：改邮箱撞车就是 409 的 {@link ConflictException}，
+     * 与 create 同一句话、带具体值。
+     */
+    @Test
+    void updateToEmailTakenByAnotherUserIsConflictAndLeavesRowUntouched() {
+        User first = userService.create(new CreateUserCommand("甲", 20, uniqueEmail()));
+        User second = userService.create(new CreateUserCommand("乙", 21, uniqueEmail()));
+
+        assertThatThrownBy(() -> userService.update(second.id(), new CreateUserCommand("乙改名", 21, first.email())))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("邮箱");
+
+        assertThat(userService.require(second.id()).email()).isEqualTo(second.email());
+        assertThat(userService.require(second.id()).name()).isEqualTo("乙");
+    }
+
     @Test
     void missingRowsAreNotFound() {
         assertThatThrownBy(() -> userService.require(999_999L))

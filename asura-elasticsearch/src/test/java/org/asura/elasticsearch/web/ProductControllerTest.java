@@ -138,6 +138,24 @@ class ProductControllerTest {
     }
 
     @Test
+    @DisplayName("price 传字符串：400 且透出 Jackson 的原话，不是一句通用兜底")
+    void indexWithStringPriceReportsJacksonReason() throws Exception {
+        mvc.perform(post("/api/products")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"键盘\",\"category\":\"keyboard\",\"price\":\"abc\",\"stock\":1}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("请求体无法解析"))
+                // Jackson 原话点名收到的值（abc）与期望的类型；通用兜底文案里两者都没有
+                // 同时钉住"只留第一句"：原话后面那段 " at [Source: ...]" 不该外泄
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.allOf(
+                        org.hamcrest.Matchers.containsString("abc"),
+                        org.hamcrest.Matchers.containsString("Double"),
+                        org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("at [Source")))));
+
+        verify(productSearchService, never()).index(any(Product.class));
+    }
+
+    @Test
     @DisplayName("sort 小写也认（price_asc），和 sortDir 的大小写不敏感保持一致")
     void sortIsCaseInsensitive() throws Exception {
         when(productSearchService.search(any())).thenReturn(new SearchPage<>(List.of(), 0, 0, 10));

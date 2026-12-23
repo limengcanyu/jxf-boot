@@ -108,6 +108,25 @@ class JobExecutionResponseTest {
     }
 
     @Test
+    @DisplayName("同一个异常对象同时挂在 job 和 step 上时只出现一次，但两条同文案的不同异常都要留")
+    void failuresAreDedupedByInstanceNotByMessage() {
+        JobExecution execution = execution(14L, "importPersonJob", "run-14");
+        IllegalStateException shared = new IllegalStateException("写库失败");
+        execution.addFailureException(shared);
+        StepExecution step = step(execution, "importPersonStep", 2, 0, 2);
+        step.addFailureException(shared);
+        // 两行不同的脏数据，消息完全一样：按文案去重会把第二条吞掉，运维就少看到一条被丢的行
+        step.addFailureException(new IllegalArgumentException("age 不是数字"));
+        step.addFailureException(new IllegalArgumentException("age 不是数字"));
+        execution.addStepExecutions(List.of(step));
+
+        assertThat(JobExecutionResponse.from(execution).failures()).containsExactly(
+                "IllegalStateException: 写库失败",
+                "IllegalArgumentException: age 不是数字",
+                "IllegalArgumentException: age 不是数字");
+    }
+
+    @Test
     @DisplayName("没有消息的异常写成「(无消息)」，不产出 X: null")
     void nullMessageIsExplicit() {
         JobExecution execution = execution(13L, "x", "r");

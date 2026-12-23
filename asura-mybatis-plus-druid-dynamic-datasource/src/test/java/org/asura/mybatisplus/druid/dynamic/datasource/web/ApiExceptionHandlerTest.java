@@ -19,6 +19,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
@@ -42,12 +43,56 @@ class ApiExceptionHandlerTest {
     private void accepts(String value) {
     }
 
+    @SuppressWarnings("unused")
+    private void acceptsLong(Long value) {
+    }
+
     private MethodArgumentNotValidException validationException(String field, String message) throws Exception {
         BeanPropertyBindingResult binding = new BeanPropertyBindingResult(new Object(), "request");
         binding.addError(new FieldError("request", field, message));
         MethodParameter parameter = new MethodParameter(
                 ApiExceptionHandlerTest.class.getDeclaredMethod("accepts", String.class), 0);
         return new MethodArgumentNotValidException(parameter, binding);
+    }
+
+    @Test
+    @DisplayName("路径参数类型不对回 400 统一信封，而不是 Boot 默认错误页")
+    void mapsTypeMismatch() throws Exception {
+        MethodParameter parameter = new MethodParameter(
+                ApiExceptionHandlerTest.class.getDeclaredMethod("acceptsLong", Long.class), 0);
+        MethodArgumentTypeMismatchException e = new MethodArgumentTypeMismatchException(
+                "abc", Long.class, "id", parameter, new NumberFormatException("For input string: \"abc\""));
+
+        ProblemDetail detail = handler.handleTypeMismatch(e, request).getBody();
+
+        assertThat(detail.getStatus()).isEqualTo(400);
+        assertThat(detail.getTitle()).isEqualTo("请求有误");
+        assertThat(detail.getDetail()).isEqualTo("参数 id 的值 abc 无法转换为 Long");
+        assertThat(detail.getProperties()).containsEntry("field", "id");
+    }
+
+    @Test
+    @DisplayName("拿不到目标类型时 detail 里写「期望类型」，不能出现 null")
+    void mapsTypeMismatchWithoutRequiredType() {
+        MethodArgumentTypeMismatchException e = new MethodArgumentTypeMismatchException(
+                "abc", null, "id", null, null);
+
+        ProblemDetail detail = handler.handleTypeMismatch(e, request).getBody();
+
+        assertThat(detail.getStatus()).isEqualTo(400);
+        assertThat(detail.getDetail()).doesNotContain("null").contains("期望类型");
+    }
+
+    @Test
+    @DisplayName("没给 Content-Type 时 415 的 detail 写「未知类型」而不是 null")
+    void mapsMediaTypeNotSupportedWithoutContentType() {
+        HttpMediaTypeNotSupportedException e = new HttpMediaTypeNotSupportedException(
+                (MediaType) null, List.of(MediaType.APPLICATION_JSON));
+
+        ProblemDetail detail = handler.handleMediaTypeNotSupported(e, request).getBody();
+
+        assertThat(detail.getStatus()).isEqualTo(415);
+        assertThat(detail.getDetail()).contains("未知类型");
     }
 
     @Test

@@ -109,6 +109,25 @@ class OrderApiIT extends AbstractMultiDataSourceIT {
     }
 
     @Test
+    void rejectsDuplicateProductNameWithinOneOrder() {
+        // 改造前：这条走到 t_order_item 的 uk_t_order_item_order_product，抛 DuplicateKeyException，
+        // 被翻译成 409「订单号已存在」——订单号是对的，客户端只会反复改订单号
+        HttpApi.Response response = api.post("/api/orders", """
+                {"orderNo": "SO-API-DUPITEM", "userId": 1, "companyId": 1,
+                 "items": [
+                   {"productName": "机械键盘", "quantity": 1, "price": 199.00},
+                   {"productName": "机械键盘", "quantity": 2, "price": 189.00}
+                 ]}
+                """);
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(response.isProblemJson()).isTrue();
+        assertThat(response.json().get("detail").asString()).contains("商品名不能重复");
+        // 事务回滚，订单头与订单行都不能留下
+        assertThat(api.get("/api/orders").body()).doesNotContain("SO-API-DUPITEM");
+    }
+
+    @Test
     void rejectsMalformedJsonWithBadRequest() {
         HttpApi.Response response = api.post("/api/orders", "{not-json");
 

@@ -1,0 +1,12 @@
+# Jackson 2 保留登记（棘轮：理由消失就删行，只减不增）
+#
+# 格式：模块名  理由
+# 只有"确实需要 Jackson 2 才能表达某种语义"的模块才登记；
+# 单纯的漏删、习惯性 import，一律按违规处理（跑 check-jackson2-residue.sh 修掉）。
+#
+# asura-tree：GlobalExceptionHandler 同时识别 tools.jackson.* 与 com.fasterxml.jackson.*
+#   的异常类名前缀，因为运行时 classpath 上仍有 Jackson 2 databind（Spring Web 的
+#   MappingJackson2HttpMessageConverter 是 Jackson 2 实现），第三方库可能抛 Jackson 2 的
+#   MismatchedInputException。测试必须用 Jackson 2 的 ObjectMapper 构造真实异常，
+#   否则这条兼容分支永远没有被执行过。
+asura-tree  防御性兼容 Jackson 2 异常类，测试需构造真实的 Jackson 2 解析异常

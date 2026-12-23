@@ -87,8 +87,32 @@ class ReactiveUserServiceTest {
     }
 
     @Test
+    void updateRejectsEmailTakenByAnotherUser() {
+        when(repository.findById(2L)).thenReturn(Mono.just(user(2L)));
+        when(repository.findByEmail("taken@example.com")).thenReturn(Mono.just(user(1L)));
+
+        StepVerifier.create(service.update(2L, new CreateUserCommand("乙", 21, "taken@example.com")))
+                .expectError(ConflictException.class)
+                .verify();
+        verify(repository, never()).update(any());
+    }
+
+    @Test
+    void updateAllowsKeepingOwnEmail() {
+        User changed = new User(1L, "改名", 31, "u@example.com");
+        when(repository.findById(1L)).thenReturn(Mono.just(user(1L)), Mono.just(changed));
+        when(repository.findByEmail("u@example.com")).thenReturn(Mono.just(user(1L)));
+        when(repository.update(any())).thenReturn(Mono.just(1L));
+
+        StepVerifier.create(service.update(1L, new CreateUserCommand("改名", 31, "u@example.com")))
+                .expectNext(changed)
+                .verifyComplete();
+    }
+
+    @Test
     void updateEmitsNotFoundWhenNothingUpdated() {
         when(repository.findById(1L)).thenReturn(Mono.just(user(1L)));
+        when(repository.findByEmail("u@example.com")).thenReturn(Mono.empty());
         when(repository.update(any())).thenReturn(Mono.just(0L));
 
         StepVerifier.create(service.update(1L, new CreateUserCommand("改名", 31, "u@example.com")))
@@ -100,6 +124,7 @@ class ReactiveUserServiceTest {
     void updateReloadsRowAfterWrite() {
         User changed = new User(1L, "改名", 31, "u@example.com");
         when(repository.findById(1L)).thenReturn(Mono.just(user(1L)), Mono.just(changed));
+        when(repository.findByEmail("u@example.com")).thenReturn(Mono.empty());
         when(repository.update(any())).thenReturn(Mono.just(1L));
 
         StepVerifier.create(service.update(1L, new CreateUserCommand("改名", 31, "u@example.com")))

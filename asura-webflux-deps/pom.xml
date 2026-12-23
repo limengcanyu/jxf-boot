@@ -6,12 +6,15 @@
     <parent>
         <groupId>io.github.jiangxingfeng</groupId>
         <artifactId>asura-boot</artifactId>
-        <version>1.6.1-SNAPSHOT</version>
+        <version>1.6.2-SNAPSHOT</version>
     </parent>
 
     <groupId>org.asura.webflux.deps</groupId>
     <artifactId>asura-webflux-deps</artifactId>
     <packaging>pom</packaging>
+
+    <name>asura-webflux-deps</name>
+    <description>WebFlux 依赖聚合：内容只有 spring-boot-starter-webflux，让 WebFlux 模块不必各自声明、也不会误引 spring-boot-starter-web（Servlet 栈）</description>
 
     <dependencies>
         <dependency>

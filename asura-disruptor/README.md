@@ -19,7 +19,7 @@ Disruptor 的官方示例几乎都是"单线程生产 + 一个死循环"的最�
 
 ```bash
 mvn -pl asura-disruptor -am -DskipTests=true clean package
-java -jar asura-disruptor/target/asura-disruptor-1.6.1-SNAPSHOT.jar
+java -jar asura-disruptor/target/asura-disruptor-1.6.2-SNAPSHOT.jar
 ```
 
 端口 **8179**（原来是 8080，被本机常驻的 surefire 进程占着）。
@@ -122,6 +122,12 @@ org.asura.disruptor
 
 **环大小必须是 2 的幂。** Disruptor 用 `sequence & (size - 1)` 取下标，非 2 的幂不报错，只是事件落到错的槽位——表现为"偶发丢消息"，排查成本极高。`DisruptorConfig` 在装配前就校验，配错启动即失败。
 
+**环满被拒也不能消耗 id。** 这条和上一条是同一个症状：日志里 id 跳过 1，看起来像丢了一条。原来用
+`tryPublishEvent`，id 只能在 translator 里赋，于是必须先 `incrementAndGet()`——环满被拒的那一次就把 id
+用掉了。现在改成 `tryNext()`：先抢槽位（失败抛 `InsufficientCapacityException`，转成 `BufferFullException`
+并**保留作 cause**），抢到了才取 id、才填事件。`finally` 里必须 `publish(sequence)`：槽位已经占住，
+不 publish 会把后续所有生产者卡死。
+
 **入环前先卡长度，而且要在取 id 之前。** `MessagePublisher.MAX_PAYLOAD_LENGTH = 64KB`、
 `MAX_TYPE_LENGTH = 64`。长度校验放在 `incrementAndGet()` 之前，被拒绝的请求不消耗 id——
 否则 id 会跳号，排查日志时看着像"有一条消息丢了"。校验也放在 service 而不是只放 controller：
@@ -151,11 +157,11 @@ org.asura.disruptor
 ## 7. 测试
 
 ```bash
-mvn -pl asura-disruptor -am test                       # 41 条单元
+mvn -pl asura-disruptor -am test                       # 42 条单元
 mvn -pl asura-disruptor -am verify -Pintegration       # + 10 条集成
 ```
 
-行覆盖 **146/146 = 100%**、分支 **43/43 = 100%**、方法 **49/49**、类 **17/17**（`verify -Pcoverage`）。
+行覆盖 **149/149 = 100%**、分支 **41/41 = 100%**、方法 **48/48**、类 **16/16**（`verify -Pcoverage`）。
 
 单元（自己起 Disruptor 线程，不依赖外部环境，所以不是 `*IT`）：
 
@@ -163,7 +169,7 @@ mvn -pl asura-disruptor -am verify -Pintegration       # + 10 条集成
 | --- | --- | --- |
 | `DisruptorConfigTest` | 6 | 非 2 的幂 / 0 / 1 拒绝启动；合法值建出对应大小的环；三种等待策略映射到三个 `WaitStrategy` 实现，且每个都能真跑通；消费线程名带 `asura-disruptor-` 前缀 |
 | `DisruptorControllerTest` | 7 | 202 + id、`type` 空白 400、**缺 `type` 字段也是 400**（null 走另一条分支）、stats 四字段、环满映射 429、**缺请求体与坏 JSON 都是统一信封** |
-| `DisruptorPipelineTest` | 6 | 50 条有序消费、环满拒绝而不是卡住请求线程、消费异常后链路继续、**超长 payload/type 在环外被拒且不占槽不消耗 id**、64KB 与 64 字符的边界值放行 |
+| `DisruptorPipelineTest` | 7 | 50 条有序消费、环满拒绝而不是卡住请求线程、消费异常后链路继续、**超长 payload/type 在环外被拒且不占槽不消耗 id**、64KB 与 64 字符的边界值放行、**环满被拒的那一次也不消耗 id（下一条成功的 id 紧接上一条）** |
 | `AsuraDisruptorApplicationTest` | 4 | `Disruptor` 与 `RingBuffer` 同一个环、`buffer-size` 绑定、**bean 声明了 `destroyMethod=shutdown`**、`main` 委托 `SpringApplication.run` |
 | `MessageProcessingTest` | 3 | 事件复用与 reset、正常消费计数、失败计数 |
 | `LoggingExceptionHandlerTest` | 3 | 消费/启动/停止三处异常都只记录不重抛，日志里带 sequence/id/type |

@@ -12,13 +12,18 @@ import org.asura.sse.service.SseBroadcaster.ReplayGapPayload;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -464,6 +469,71 @@ class SseBroadcasterTest {
         @Override
         public void complete() {
             throw new IllegalStateException("ResponseBodyEmitter has already completed");
+        }
+    }
+
+    @Test
+    @DisplayName("并发发布：序号在锁内分配、发送在锁外，两个线程就能把 1 和 2 发反")
+    void concurrentPublishesArriveInIdOrder() throws Exception {
+        // 客户端只有一个 socket，谁先写谁先到。id=2 先到、id=1 后到的话，
+        // 浏览器把 Last-Event-ID 记成 2，接着 id=1 才到——重连时 after(2) 永远不会再补它，
+        // 这条事件就永久丢了（不是"重复"，是"丢"）。
+        CountDownLatch firstSendEntered = new CountDownLatch(1);
+        CountDownLatch releaseFirstSend = new CountDownLatch(1);
+        SlowEmitter slow = new SlowEmitter(firstSendEntered, releaseFirstSend);
+        registry.add(ClientConnection.open("s1", "c1", "orders", slow));
+
+        Thread first = new Thread(() -> broadcaster.publish("orders", "order-status", "first"));
+        first.start();
+        assertThat(firstSendEntered.await(5, TimeUnit.SECONDS)).as("第一线程应已进入发送").isTrue();
+
+        Thread second = new Thread(() -> broadcaster.publish("orders", "order-status", "second"));
+        second.start();
+        second.join(1000);
+        releaseFirstSend.countDown();
+        first.join(5000);
+        second.join(5000);
+
+        List<String> frames = slow.frames();
+        assertThat(frames).as("同一条连接上的事件必须按 id 递增到达").hasSize(2);
+        assertThat(frames.get(0)).as("先到的应该是 id:1").contains("id:1");
+        assertThat(frames.get(1)).as("后到的应该是 id:2").contains("id:2");
+    }
+
+    /** 第一次发送就卡住的 emitter：把"发送"这一步人为拉长，让两个并发 publish 真的能交错。 */
+    private static final class SlowEmitter extends SseEmitter {
+
+        private final List<String> frames = Collections.synchronizedList(new ArrayList<>());
+        private final java.util.concurrent.atomic.AtomicBoolean blocked = new java.util.concurrent.atomic.AtomicBoolean();
+        private final CountDownLatch entered;
+        private final CountDownLatch release;
+
+        private SlowEmitter(CountDownLatch entered, CountDownLatch release) {
+            this.entered = entered;
+            this.release = release;
+        }
+
+        @Override
+        public void send(SseEventBuilder builder) {
+            // SseEventBuilderImpl 没有 toString，build() 出来是一组 "id:1\n" / "event:x\n" / data
+            String frame = builder.build().stream()
+                    .map(element -> String.valueOf(element.getData()))
+                    .filter(text -> text.startsWith("id:") || text.equals("first") || text.equals("second"))
+                    .collect(java.util.stream.Collectors.joining("|"));
+            // 只卡住第一次调用：第二次必须能立刻写出去，否则测不出"谁先到"
+            if (blocked.compareAndSet(false, true)) {
+                entered.countDown();
+                try {
+                    release.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            frames.add(frame);
+        }
+
+        List<String> frames() {
+            return frames;
         }
     }
 }

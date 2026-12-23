@@ -1,6 +1,5 @@
 package org.asura.elasticsearch.web.exception;
 
-import com.fasterxml.jackson.databind.JsonMappingException;
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
 import java.util.Comparator;
@@ -265,16 +264,43 @@ public class ApiExceptionHandler {
         return null;
     }
 
+    /**
+     * 取 Jackson 的原始消息（{@code getOriginalMessage()}），取不到或类型不是 Jackson 异常时返回 {@code null}。
+     *
+     * <p>这里**不能**写 {@code instanceof JsonMappingException}：HTTP 层跑的是 Jackson 3，
+     * 解析失败抛的是 {@code tools.jackson.databind.exc.MismatchedInputException}，与 Jackson 2 的
+     * {@code com.fasterxml.jackson.databind.JsonMappingException} 同名同义但类型不兼容——那个 {@code instanceof}
+     * 永远是 false，整段退化成一句通用兜底，Jackson 说的"收到的值是什么、期望什么类型"全丢了
+     * （4.6.182 实锤：{@code "price":"abc"} 只回「字段类型不匹配」，不提 abc）。
+     * 两个版本的异常都有 {@code getOriginalMessage()}，所以按类名认、反射调用，和 {@link #unknownFieldOf} 同一套路。
+     */
+    private static String originalJacksonMessage(Throwable cause) {
+        for (Class<?> type = cause.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+            String name = type.getSimpleName();
+            if (!"JsonMappingException".equals(name) && !"DatabindException".equals(name)) {
+                continue;
+            }
+            try {
+                Object message = type.getMethod("getOriginalMessage").invoke(cause);
+                return message instanceof String text && !text.isBlank() ? text : null;
+            } catch (Exception ignored) {
+                // 方法不可访问或目标方法自己抛了：只是"取不到原话"，退回通用文案
+                return null;
+            }
+        }
+        return null;
+    }
+
     private static String readableReason(HttpMessageNotReadableException e) {
         for (Throwable cause = e; cause != null; ) {
             if (cause instanceof IllegalArgumentException && cause.getMessage() != null) {
                 return cause.getMessage();
             }
-            if (cause instanceof JsonMappingException mapping && mapping.getOriginalMessage() != null) {
+            String original = originalJacksonMessage(cause);
+            if (original != null) {
                 // Jackson 的原始信息里常带 "through reference chain"，对调用方没有意义，只保留第一句
-                String message = mapping.getOriginalMessage();
-                int cut = message.indexOf(" at [Source");
-                return cut > 0 ? message.substring(0, cut) : message;
+                int cut = original.indexOf(" at [Source");
+                return cut > 0 ? original.substring(0, cut) : original;
             }
             // 防御自引用的 cause 链（getCause() 返回 this）：照原样走下去会死循环，请求永远不返回
             Throwable next = cause.getCause();

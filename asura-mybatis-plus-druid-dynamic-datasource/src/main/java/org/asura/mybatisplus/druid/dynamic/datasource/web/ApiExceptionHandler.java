@@ -16,6 +16,7 @@ import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.NoHandlerFoundException;
@@ -59,6 +60,24 @@ public class ApiExceptionHandler {
                 .toList();
         problem.setProperty("errors", errors);
         log.debug("参数校验失败：{}", errors);
+        return Problems.response(problem);
+    }
+
+    /**
+     * 路径变量/查询参数类型不对：{@code GET /api/users/abc} 要的是 {@code Long}。
+     * <p>
+     * 这条曾经没人接：它既不是 {@code ApiException} 也不在框架的"已映射"清单里，
+     * 于是直接落到 Boot 的默认错误页——英文 title、带 {@code timestamp}，
+     * 与本模块"所有错误同一套信封"的承诺正好相反。而前端把 id 传成空串/字符串是很常见的错。
+     */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ProblemDetail> handleTypeMismatch(MethodArgumentTypeMismatchException e,
+                                                            HttpServletRequest request) {
+        String expected = e.getRequiredType() == null ? "期望类型" : e.getRequiredType().getSimpleName();
+        ProblemDetail problem = Problems.of(HttpStatus.BAD_REQUEST,
+                "参数 " + e.getName() + " 的值 " + e.getValue() + " 无法转换为 " + expected,
+                request.getRequestURI());
+        problem.setProperty("field", e.getName());
         return Problems.response(problem);
     }
 

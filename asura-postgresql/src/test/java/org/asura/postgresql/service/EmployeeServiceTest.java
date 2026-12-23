@@ -8,6 +8,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import org.mockito.ArgumentCaptor;
+
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
@@ -66,7 +69,7 @@ class EmployeeServiceTest {
     @Test
     @DisplayName("hire：公司不存在 → 404 语义，不插员工")
     void hireRequiresCompany() {
-        when(companyMapper.selectById(5L)).thenReturn(null);
+        when(companyMapper.selectOne(any())).thenReturn(null);
 
         assertThatThrownBy(() -> service.hire(5L, "张三", new BigDecimal("10000")))
                 .isInstanceOf(CompanyNotFoundException.class);
@@ -77,7 +80,7 @@ class EmployeeServiceTest {
     @Test
     @DisplayName("hire：插入后回查一次，返回带数据库默认值的员工")
     void hireReturnsPersistedRow() {
-        when(companyMapper.selectById(5L)).thenReturn(company(5L, "100000"));
+        when(companyMapper.selectOne(any())).thenReturn(company(5L, "100000"));
         when(employeeMapper.insert(any(Employee.class))).thenAnswer(inv -> {
             Employee e = inv.getArgument(0);
             e.setId(11L);
@@ -89,6 +92,24 @@ class EmployeeServiceTest {
 
         assertThat(hired.getId()).isEqualTo(11L);
         assertThat(hired.getCompanyId()).isEqualTo(5L);
+    }
+
+    /**
+     * 与 {@code CompanyService.delete} 的 FOR UPDATE 互斥：没有这把锁，hire 的"公司存在"判断
+     * 可能读到删除前快照，插入成功后公司已被逻辑删除，员工就成了孤儿数据。
+     */
+    @Test
+    @DisplayName("hire：读公司时带 FOR SHARE，与删除方的 FOR UPDATE 互斥")
+    void hireLocksTheCompanyRowForShare() {
+        when(companyMapper.selectOne(any())).thenReturn(company(5L, "100000"));
+        when(employeeMapper.insert(any(Employee.class))).thenReturn(1);
+        when(employeeMapper.selectById(any())).thenReturn(employee(11L, 5L, "10000", 0));
+
+        service.hire(5L, "张三", new BigDecimal("10000"));
+
+        ArgumentCaptor<Wrapper<Company>> captor = ArgumentCaptor.captor();
+        verify(companyMapper).selectOne(captor.capture());
+        assertThat(captor.getValue().getSqlSegment()).containsIgnoringCase("FOR SHARE");
     }
 
     @Test

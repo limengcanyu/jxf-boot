@@ -6,7 +6,7 @@
     <parent>
         <groupId>io.github.jiangxingfeng</groupId>
         <artifactId>asura-boot</artifactId>
-        <version>1.6.1-SNAPSHOT</version>
+        <version>1.6.2-SNAPSHOT</version>
     </parent>
 
     <artifactId>asura-admin</artifactId>
@@ -24,6 +24,7 @@
         先起监控端，再起被监控端，浏览器打开 http://localhost:8158（admin/asura）。
     -->
     <dependencies>
+
         <dependency>
             <groupId>org.asura.webmvc.deps</groupId>
             <artifactId>asura-webmvc-deps</artifactId>

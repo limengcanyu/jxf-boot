@@ -29,7 +29,7 @@
 
 ```bash
 mvn -pl asura-restful -am -DskipTests=true clean package
-java -jar asura-restful/target/asura-restful-1.6.1-SNAPSHOT.jar
+java -jar asura-restful/target/asura-restful-1.6.2-SNAPSHOT.jar
 # 端口 8141，context-path 是 /api，所以所有路径都带 /api 前缀
 ```
 
@@ -215,7 +215,7 @@ pom 里删掉 `knife4j-openapi3-jakarta-spring-boot-starter`，改成 `springdoc
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-restful -am test                 # 115 条单元
+mvn -B -pl asura-restful -am test                 # 116 条单元
 mvn -B -pl asura-restful -am verify -Pintegration # + 20 条集成
 ```
 
@@ -225,7 +225,7 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 20 条集成
 | `PageResponseTest` | 3 | 页数向上取整、`size<=0` 回 0 页、字段透传 |
 | `UserControllerTest` | 16 | 创建/查/改/删、用户名重复、邮箱重复（含换大小写）、字段级校验、越界分页、用户名改 1 字符被拒、状态 99 被拒；新增用户名改三个空格被拒、邮箱改空串被拒、只改昵称不受新约束影响 |
 | `OrderControllerTest` | 13 | 创建、20 单订单号不重复、金额为 0 被拒、金额 3 位小数与 21 位整数被拒、备注 201 字被拒、越界分页、size>100 被拒、`sortDir` 大小写与非白名单值、状态流转、非法状态、删除 |
-| `UserServiceImplTest` | 13 | 改用户名/邮箱的唯一性复查（含"改成自己原来的值"、邮箱大小写不敏感、用户名仍敏感）、四列排序 × 两方向、SHA-256 拿不到时转 500、更新被拒时一个字段都不改、并发注册同名只成功一次、并发改同一用户响应与存储一致 |
+| `UserServiceImplTest` | 14 | 改用户名/邮箱的唯一性复查（含"改成自己原来的值"、邮箱大小写不敏感、用户名仍敏感）、四列排序 × 两方向、SHA-256 拿不到时转 500、更新被拒时一个字段都不改、并发注册同名只成功一次、并发改同一用户响应与存储一致、**两个不同用户并发改成同一个用户名只成功一次** |
 | `OrderServiceImplTest` | 14 | 状态机 0→1→2→3、终态/跳级/回退/发货后取消被拒、同状态幂等、`status=null`、非法状态、排序白名单、订单号跨天归零、删除后列表为空、并发打同一单不出现"取消后又变已支付" |
 | `GlobalExceptionHandlerTest` | 26 | 十五个 handler 分支（新增 406）：业务码映射与 999 回落、字段/类级校验错误归集与同字段合并、`HandlerMethodValidationException`（含无名参数与跨参数约束）、约束违反（key 只留参数名）、**两条参数校验路径 key 形状一致**、缺参与类型不匹配、坏 JSON、404/405/415、上传超限 413（含上限未知）、缺 multipart 部件、multipart 解析失败、兜底 500；另两条钉住"406 带 body"与"每条出口都声明 `Content-Type`" |
 | `BusinessExceptionTest` | 2 | 四个工厂的码值、带 cause 的构造器 |
@@ -238,7 +238,7 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 20 条集成
 
 两个 controller 测试**不再用 `@TestMethodOrder` + `static` 字段**：整改前靠 `static String createdUserId` 把 7 条用例串成一条链，单跑第 2 条直接 404，而第 6 条还把 `HTTP 200 + body code 204` 这个矛盾行为写进了断言。现在每条用例 `@BeforeEach` 自建独享数据（用户名带 UUID 后缀避开唯一约束），顺序随意。
 
-行覆盖 434/434 = 100%，分支 132/132，方法 111/111，类 18/18（行数比上一轮少 5 行：14 个错误出口合并进 `json()` 一个方法）。第一轮补测时改了四处主代码，第二轮又改了四处，第三轮（并发语义）改了三处，第四轮（约定与边界）改了四处，都是"测试逼出来的小缺陷"（第五轮：更新接口的空白值、排序字段白名单、错误信封的 `Content-Type`）：
+行覆盖 435/435 = 100%，分支 132/132，方法 111/111，类 18/18（行数比上一轮少 5 行：14 个错误出口合并进 `json()` 一个方法）。第一轮补测时改了四处主代码，第二轮又改了四处，第三轮（并发语义）改了三处，第四轮（约定与边界）改了四处，都是"测试逼出来的小缺陷"（第五轮：更新接口的空白值、排序字段白名单、错误信封的 `Content-Type`）：
 
 1. `GlobalExceptionHandler.handleNoResource` 原来直接 `"接口不存在: /" + getResourcePath()`。手工构造的异常（或换 Spring 版本）路径自带前导斜杠时会拼成 `//nope`；改成先砍掉所有前导斜杠再补一个，`null` 也不 NPE。
 2. `FileUploadController.safeName` 里 `name.isBlank()` 是死判断——入口已排除全空白，替换只会产出下划线，`trim()` 后不可能为空；删掉后只剩 `.` / `..` 两个真正需要挡的名字。
@@ -292,6 +292,20 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 20 条集成
 的语义缺陷修的，测试以语义不变量的形式守着（`concurrentStatusUpdatesDoNotResurrectCancelledOrder`）。
 第 9、10 条则是硬证据：第 9 条旧代码下单元测试必红、真实端口可直接观察，第 10 条旧代码下 64 线程全部注册成功。
 
+第六轮（唯一性的临界区范围）改了一处：
+
+16. `UserServiceImpl.updateUser` 的临界区从"锁用户对象"扩成"锁 `userStorage` + 锁用户对象"。
+    第 9 条把校验和赋值合进 `synchronized (user)` 之后，"同一个用户的并发修改"确实串行化了，
+    但**两个不同用户**同时改成同一个用户名时，各自持有自己的 `user` 锁，都能扫到"这个名字没人用"，
+    然后各自写进去——用户名/邮箱唯一性在这条路径上等于没做。实测：垫 300 个存量用户把查重扫描拖长，
+    8 个用户并发改同一个名字，一轮里出现 **2 个 200**（`concurrentUpdateAcrossUsersKeepsUsernameUnique`
+    在旧代码上必红）。现在外层与 `createUser` 共用同一把 `userStorage` 锁，创建与更新之间也互斥；
+    `find` 也挪进了这把锁，已被删除的用户不会在并发更新里"复活"成 200。内层 `user` 锁保留，
+    因为读路径（`snapshot`）拿的是它，字段是逐个 set 的。
+
+**唯一性检查的临界区必须是"被检查的那个集合"本身**：检查扫的是全库，锁就必须是全库级的。
+只锁被修改的那一行，挡住的只是"同一行被改两次"，挡不住"两行改成同一个值"。
+
 ## 8. 踩过的坑
 
 - **`Math.max(0, fromIndex)` 只夹了一半**：上界不夹，`subList(9980, 0)` 直接抛异常。
@@ -304,6 +318,7 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 20 条集成
 - **`Map.of()` 的 `containsKey(null)` 抛 NPE**：不可变集合不做 null 判断，`?status=` 空串正好喂进来。
 - **`@RequestParam` 约束失败抛 `HandlerMethodValidationException`**：不接住就是 500；Framework 7 还把这个异常的结果拆成参数级 + 跨参数两组。
 - **"先查后写"在并发下不是唯一性**：锁外 `existsByUsername` + 锁外 `put`，64 个线程能全部注册成功。
+- **锁住被改的那一行，不等于锁住了唯一性**：两个不同用户改成同一个名字，各自的行锁互不阻塞，查重都能通过。检查的范围是全库，锁就得是全库。
 - **多字段更新不是原子操作**：改一个字段查下一个字段，后一个字段校验失败时前一个已经落库，客户端收到 400 但数据改了一半。
 - **状态机的"读-判-写"三步必须同锁**：分开写时两个线程能同时读到旧状态、各自通过白名单，支付和取消都能成功。
 - **上传超限的异常没人接**：`MaxUploadSizeExceededException` 落在 `Exception` 兜底里就是 500，客户端会当成服务端故障重试。

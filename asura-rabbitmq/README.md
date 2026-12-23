@@ -116,6 +116,13 @@ messageId，等 `CorrelationData#getFuture()`，`!isAck()` 抛 `MessagePublishEx
 排障时会被这条日志带着走。现在两个 `mark*` 返回 `boolean`，`false` 时监听器打
 「库存结果没有对应订单，状态未推进」并附 messageId。
 
+**`messageId` 是监听器的可选参数，不是必填。** 两个消费者原来写
+`@Header(AmqpHeaders.MESSAGE_ID) String messageId`（默认 `required = true`）。我们自己发的消息都带这个头，
+所以测试一路绿；可别的系统直接投的、运维用 shovel 搬回来的消息没有它，容器在**参数解析阶段**就抛
+`Required header 'message_id' not present`，重试两次后进死信——一条完全合法的消息被判成失败，
+而 `IdempotencyStore` 对空 id 的约定恰恰是「照常处理」。现在两个监听器都写 `required = false`，
+`messageId` 为 `null` 时去重直接放行（宁可重复处理，也不丢消息）。
+
 **消息里有对象就必须关掉 JDK 序列化。** 默认 `SimpleMessageConverter` 走 JDK 序列化：要求实体
 `implements Serializable`、体积大、跨语言不可读。本模块统一 JSON。
 
@@ -126,7 +133,7 @@ mvn -pl asura-rabbitmq -am test                    # 单元测试，不需要 Do
 mvn -pl asura-rabbitmq -am verify -Pintegration    # 集成测试，Testcontainers 起 rabbitmq:4-management
 ```
 
-**82 条单元测试**（行覆盖 207/207 = 100%，分支 48/48 = 100%，方法 85/85 = 100%）+ **7 条集成测试**，
+**82 条单元测试**（行覆盖 207/207 = 100%，分支 48/48 = 100%，方法 85/85 = 100%）+ **8 条集成测试**，
 集成测试统一继承 `AbstractRabbitIntegrationTest`（Testcontainers 起 `rabbitmq:4-management`）：
 
 | 测试类 | 条数 | 钉住什么 |
@@ -140,7 +147,8 @@ mvn -pl asura-rabbitmq -am verify -Pintegration    # 集成测试，Testcontaine
 | `OrderCreatedListenerTest` / `StockResultListenerTest` | 4 / 5 | 消费端幂等与重试边界；库存结果没命中订单时不许当成功 |
 | 其余（属性绑定、转换器、控制器、领域模型、业务异常、通知监听、启动类） | 25 | 各自契约；属性绑定含 0/负数被拒、500ms 仍合法 |
 
-- `OrderFlowIT`（2）：下单 → 两跳 → `STOCK_CONFIRMED`；消费端直接拿到对象（JSON 生效）
+- `OrderFlowIT`（3）：下单 → 两跳 → `STOCK_CONFIRMED`；消费端直接拿到对象（JSON 生效）；
+  不带 `messageId` 头的消息照常处理（3 秒观察窗口内死信队列必须一直是空的，否则就是被误判成失败）
 - `PublishFailureIT`（2）：路由不到抛 `MessageNotRoutableException`、交换机不存在抛 `MessagePublishException`
 - `DeadLetterIT`（2）：非法订单重试后进 DLQ 且带 `x-death`（`reason=rejected`）、失败路径不产生库存结果
 - `FanoutIT`（1）：一条广播被邮件与推送两个队列各消费一次

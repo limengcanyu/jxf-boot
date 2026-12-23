@@ -39,7 +39,7 @@ src/main/java/org/asura/mybatisplus/druid/dynamic/datasource/
 ```bash
 export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
 mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -DskipTests=true clean package
-java -jar asura-mybatis-plus-druid-dynamic-datasource/target/asura-mybatis-plus-druid-dynamic-datasource-1.6.1-SNAPSHOT.jar
+java -jar asura-mybatis-plus-druid-dynamic-datasource/target/asura-mybatis-plus-druid-dynamic-datasource-1.6.2-SNAPSHOT.jar
 ```
 
 端口 **8108**。启动前需要一台 MySQL 8（三个库不存在会自动建）：
@@ -205,19 +205,28 @@ curl -s -H 'X-Tenant-Id: tenant_c' localhost:8108/api/users
 和 `UserNotFoundException` 那条 404（`title: "Not Found"`、无 `instance`）字段集合都不一样，客户端得写两条解析。
 现在过滤器也走 `Problems.of` + `Problems.write`，两边字段集合完全相同，`HttpEnvelopeIT` 里逐条比对。
 
+**13. 路径变量类型不对，会落到 Boot 默认错误页。**
+`GET /api/users/abc` 要的是 `Long`，抛出的是 `MethodArgumentTypeMismatchException`——
+它既不是本模块的 `ApiException`，也**不在** Spring 自带的"已映射清单"里（那份清单只覆盖
+`MethodArgumentNotValid`、`HttpMessageNotReadable`、`NoResourceFound`、405/415/406 等）。
+没人接就一路落到 `/error`：`{"timestamp":...,"status":400,"error":"Bad Request","path":...}`，
+英文标题、多一个 `timestamp`。而前端把 id 传成空串/字符串、把 `?size=abc` 打错，是最常见的错。
+`ApiExceptionHandler` 现在显式接住它，回 400 + problem+json + `field`；`requiredType` 拿不到时
+detail 写"期望类型"而不是 `null`。`HttpEnvelopeIT.typeMismatchOnPathVariable` 真打端口验证。
+
 ## 8. 测试
 
 ```bash
-# 单元 89 条：不连数据库
+# 单元 92 条：不连数据库
 mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -Dtest='!*IT' \
   -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 22 条：Testcontainers 起一个 mysql:8.4，每类用独立库前缀
+# 集成 23 条：Testcontainers 起一个 mysql:8.4，每类用独立库前缀
 mvn -B -pl asura-mybatis-plus-druid-dynamic-datasource -am -Dtest='*IT' \
   -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单测行覆盖 **364/364 = 100%**，分支 **79/80 = 98.75%**，方法 **127/127 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
+单测行覆盖 **370/370 = 100%**，分支 **82/82 = 100%**，方法 **128/128 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
 
 - `tenant/TenantContextTest`（5）：嵌套 push/poll、`callWith` 恢复、异常也恢复、`runWith`。
 - `domain/TenantUserTest`（1）：`create` 不带 id、保留 tag。

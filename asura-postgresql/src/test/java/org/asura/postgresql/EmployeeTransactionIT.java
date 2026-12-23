@@ -4,7 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.asura.postgresql.domain.Company;
 import org.asura.postgresql.domain.Employee;
 import org.asura.postgresql.exception.CompanyHasEmployeesException;
@@ -33,6 +40,9 @@ class EmployeeTransactionIT extends AbstractPostgresIntegrationTest {
     @Autowired
     private EmployeeService employeeService;
 
+    @Autowired
+    private DataSource dataSource;
+
     @BeforeEach
     void bindTenant() {
         TenantContext.set("tenant_emp");
@@ -56,6 +66,107 @@ class EmployeeTransactionIT extends AbstractPostgresIntegrationTest {
 
         assertThat(companyService.require(company.getId())).isNotNull();
         assertThat(companyService.countEmployees(company.getId())).isEqualTo(1);
+    }
+
+    /**
+     * 并发方向一：删除方先提交，入职方必须看到"公司已删除"。
+     *
+     * <p>这里用一条未提交的 {@code UPDATE company SET deleted = true}（模拟 {@code CompanyService.delete}
+     * 里那条 {@code deleteById} 发出的 SQL）占住公司行，再从另一个线程调 {@code hire}。
+     * {@code hire} 的锁定读是 {@code FOR SHARE}，与 {@code FOR NO KEY UPDATE} 互斥：它会等删除方提交，
+     * 提交后重新按 {@code deleted = false} 判定，于是抛 404。
+     * 换成普通 {@code selectById}（不带锁）时读的是旧快照，插入也不会被挡住（普通 UPDATE 拿的是
+     * {@code FOR NO KEY UPDATE}，和插入时外键要的 {@code FOR KEY SHARE} 不冲突），
+     * 员工就挂到了已逻辑删除的公司下——这条用例正是那个孤儿数据的守门人。</p>
+     */
+    @Test
+    @DisplayName("删除方先提交：hire 必须 404，而不是把员工挂到已删除公司下")
+    void shouldRejectHireWhenDeleteCommitsFirst() throws Exception {
+        Company company = companyService.create("并发删除-" + UUID.randomUUID(), "IT",
+                new BigDecimal("1000.00"), null);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try (Connection deleting = dataSource.getConnection()) {
+            deleting.setAutoCommit(false);
+            try (PreparedStatement statement = deleting.prepareStatement(
+                    "UPDATE company SET deleted = true WHERE id = ?")) {
+                statement.setLong(1, company.getId());
+                statement.executeUpdate();
+            }
+
+            Future<Employee> hiring = pool.submit(() -> hireOnOwnThread(company.getId()));
+
+            Thread.sleep(300);
+            assertThat(hiring.isDone()).as("hire 的 FOR SHARE 应该等删除方的事务结束").isFalse();
+
+            deleting.commit();
+            assertThatThrownBy(() -> hiring.get(10, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(CompanyNotFoundException.class);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(companyService.countEmployees(company.getId())).isZero();
+    }
+
+    /**
+     * 并发方向二：入职方先提交，删除方统计员工数时必须看到它。
+     *
+     * <p>未提交的事务里 {@code FOR SHARE} 锁住公司行并插入员工，另一个线程调 {@code delete}：
+     * {@code delete} 的 {@code FOR UPDATE} 与那把共享锁互斥，等入职方提交后才去数员工，于是看到 1 个 → 409。
+     * 不带这把锁时统计发生在等待之前（看到 0），等到锁释放后照样把公司逻辑删除——
+     * 员工就留在了已删除的公司下。</p>
+     */
+    @Test
+    @DisplayName("入职方先提交：delete 统计到这名员工并 409")
+    void shouldRejectDeleteWhenHireCommitsFirst() throws Exception {
+        Company company = companyService.create("并发入职-" + UUID.randomUUID(), "IT",
+                new BigDecimal("1000.00"), null);
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try (Connection hiring = dataSource.getConnection()) {
+            hiring.setAutoCommit(false);
+            try (PreparedStatement lock = hiring.prepareStatement(
+                    "SELECT id FROM company WHERE id = ? FOR SHARE")) {
+                lock.setLong(1, company.getId());
+                lock.executeQuery().close();
+            }
+            try (PreparedStatement insert = hiring.prepareStatement(
+                    "INSERT INTO employee (tenant_id, company_id, name, salary) VALUES (?, ?, ?, ?)")) {
+                insert.setString(1, "tenant_emp");
+                insert.setLong(2, company.getId());
+                insert.setString(3, "并发入职");
+                insert.setBigDecimal(4, new BigDecimal("10.00"));
+                insert.executeUpdate();
+            }
+
+            Future<?> deleting = pool.submit(() -> deleteOnOwnThread(company.getId()));
+
+            Thread.sleep(300);
+            hiring.commit();
+
+            assertThatThrownBy(() -> deleting.get(10, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(CompanyHasEmployeesException.class);
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(companyService.require(company.getId())).isNotNull();
+    }
+
+    /** 租户是 ThreadLocal：换线程必须自己再设一次，否则会以默认租户去查（那会直接 404）。 */
+    private Employee hireOnOwnThread(Long companyId) {
+        TenantContext.set("tenant_emp");
+        try {
+            return employeeService.hire(companyId, "并发入职", new BigDecimal("10.00"));
+        } finally {
+            TenantContext.clear();
+        }
+    }
+
+    private void deleteOnOwnThread(Long companyId) {
+        TenantContext.set("tenant_emp");
+        try {
+            companyService.delete(companyId);
+        } finally {
+            TenantContext.clear();
+        }
     }
 
     @Test

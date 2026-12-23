@@ -59,7 +59,7 @@ org/asura/mybatisplus/druid/multi/datasource
 ```bash
 export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -DskipTests=true clean package
-java -jar asura-mybatis-plus-druid-multi-datasource/target/asura-mybatis-plus-druid-multi-datasource-1.6.1-SNAPSHOT.jar
+java -jar asura-mybatis-plus-druid-multi-datasource/target/asura-mybatis-plus-druid-multi-datasource-1.6.2-SNAPSHOT.jar
 ```
 
 | 方法 | 路径 | 落在哪个库 | 说明 |
@@ -225,17 +225,23 @@ RoutingDataSource.getConnection()  ← 读上下文，返回用户库连接
     在请求体这一层就拦成 400；领域层 `Order` / `OrderItem` 各留一条同口径校验（`MAX_AMOUNT = 9999999999.99`、
     `price.precision() - price.scale() > 10`），兜住不走 HTTP 的调用方。
 
+18. **唯一键冲突会被翻译成"订单号已存在"，哪怕冲突的是商品名。**
+    `t_order_item` 上有 `uk_t_order_item_order_product(order_id, product_name)`，同一订单里两个同名商品
+    （价格不同）会撞它；而 `OrderService.create` 的 catch 是给订单号准备的，文案写死"订单号已存在"。
+    客户端拿着正确的订单号反复重试，永远是同一个 409。现在 `Order` 构造器先查重商品名 → 400
+    "同一订单里商品名不能重复"，能走到 DB 唯一键的只剩订单号冲突。
+
 ## 7. 测试
 
 ```bash
-# 单元测试（123 条，不连数据库）
+# 单元测试（124 条，不连数据库）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（35 条，起真实 MySQL 容器 / Spring / 真实 HTTP）
+# 集成测试（36 条，起真实 MySQL 容器 / Spring / 真实 HTTP）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单测行覆盖 **481/481 = 100%**，分支 **108/108 = 100%**，方法 **184/184**（`verify -Pcoverage`，排除 `*IT`）。
+单测行覆盖 **486/486 = 100%**，分支 **112/112 = 100%**，方法 **184/184**（`verify -Pcoverage`，排除 `*IT`）。
 
 | 测试 | 条数 | 覆盖 |
 | --- | --- | --- |
@@ -251,7 +257,7 @@ mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='*IT' -Dsurefire
 | `AsuraDruidMultiDatasourceApplicationIT` | 1 | 真实 MySQL 下上下文可起、`@Primary` 是路由数据源 |
 
 IT 基座 `AbstractMultiDataSourceIT` 用 Testcontainers 起 **三个** `mysql:8.4` 容器（`asura_it` 库），
-一次跑 35 条时宿主至少要留够三台 MySQL 的余量（本机曾因另开着 24 个容器、内存吃紧导致三个库都起不来，
+一次跑 36 条时宿主至少要留够三台 MySQL 的余量（本机曾因另开着 24 个容器、内存吃紧导致三个库都起不来，
 表现是 `Communications link failure` + `Connection refused`，拆成两次跑即全绿）；
 Docker 不可用时整类跳过；每个 IT 类再通过 `asura.test.dataset=<类名>` 拿到独立 Spring 上下文，
 启动时重跑建表脚本，互不污染，可以单跑也可以一起跑。

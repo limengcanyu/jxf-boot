@@ -6,13 +6,19 @@
     <parent>
         <groupId>io.github.jiangxingfeng</groupId>
         <artifactId>asura-boot</artifactId>
-        <version>1.6.1-SNAPSHOT</version>
+        <version>1.6.2-SNAPSHOT</version>
     </parent>
 
     <artifactId>asura-rocketmq</artifactId>
     <description>RocketMQ 消息：按运单顺序发送与顺序消费、tag 过滤、延迟消息</description>
 
     <dependencies>
+
+        <!-- 只用到注解；注解 jar 是 Jackson 2/3 共用的那一份 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-annotations</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.asura.webmvc.deps</groupId>
             <artifactId>asura-webmvc-deps</artifactId>

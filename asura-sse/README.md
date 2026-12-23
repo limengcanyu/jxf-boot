@@ -167,6 +167,15 @@ curl -s localhost:8103/api/events/stats
     查询接口拿不到备注，只能拿 `Instant.now()` 顶 `updatedAt`——于是每次刷新看到的"最后更新"都等于
     请求时间，改一百次也看不出先后。存的是 `OrderState(status, remark, updatedAt)`，事件只是它的快照。
 
+- **序号在锁内分配、发送在锁外，等于允许乱序**。客户端只有一个 socket，谁先写谁先到；
+  id=2 先到、id=1 后到之后，浏览器把 `Last-Event-ID` 记成 2，重连时 `after(2)` 永远不会再补 1
+  ——这条事件是**永久丢失**，不是重复。发布与"欢迎事件 + 补发"都要和实时发布互斥。
+  代价是发布之间串行（慢客户端会拖住别人），真要隔离得给每条连接配独立队列。
+- **测乱序得能卡住"写出去"这一步**：`SseEventBuilderImpl` 没有 `toString`，要看 id 只能
+  `builder.build()` 后挑出 `id:` 前缀的字符串；再用一个 `extends SseEmitter` 的测试类覆盖
+  `send(SseEventBuilder)`，第一次调用 `await` 住、第二次放行，两线程的先后才可复现。
+  `ResponseBodyEmitter.Handler` 是包级私有接口，测试里实现不了，别在这上面浪费时间。
+
 ## 5. 断线补发是怎么工作的
 
 ```java
@@ -202,18 +211,18 @@ data: {"requestedFrom":1,"oldestAvailable":11}
 ## 6. 测试
 
 ```bash
-mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 91 条单元
+mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 92 条单元
 mvn -B -pl asura-sse -am verify -Pintegration                                           # + 20 条集成（9 真流 + 11 HTTP）
 ```
 
-行覆盖 **342/342 = 100%**，分支 **104/104 = 100%**，方法 **108/108**，类 **28/28**（`verify -Pcoverage`）。
+行覆盖 **347/347 = 100%**，分支 **104/104 = 100%**，方法 **108/108**，类 **28/28**（`verify -Pcoverage`）。
 本模块不需要 Docker：集成测试起真实 Tomcat、用 JDK `HttpClient` 读真流。
 
 单元：
 
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `SseBroadcasterTest` | 21 | 建连接/欢迎事件、按频道过滤、`Last-Event-ID` 补发、**水位为 0/负数按首次连接短路**、发送失败即注销、**发送/心跳失败都要 `completeWithError`**、**容器已关闭时的 `IllegalStateException` 不外溢**、**有缺口先发 `replay-gap`**、**补发时通道已断返回 0**、**type 为 null/空白时不写 event 行**、订阅退订、主动断开、心跳、三个回调与重复注销 |
+| `SseBroadcasterTest` | 22 | 建连接/欢迎事件、按频道过滤、`Last-Event-ID` 补发、**水位为 0/负数按首次连接短路**、发送失败即注销、**发送/心跳失败都要 `completeWithError`**、**容器已关闭时的 `IllegalStateException` 不外溢**、**有缺口先发 `replay-gap`**、**补发时通道已断返回 0**、**type 为 null/空白时不写 event 行**、订阅退订、主动断开、心跳、三个回调与重复注销、**并发发布必须按 id 递增到达（锁内分配序号 + 锁内写出）** |
 | `ConnectionRegistryTest` | 5 | 注销幂等、频道过滤精确、一个 client 多连接（多标签页） |
 | `OrderEventServiceTest` | 7 | 订单状态流转与 404 语义、**`updatedAt` 是变更时刻不是查询时刻**、**`remark` 随状态落库** |
 | `EventReplayBufferTest` | 6 | id 单调递增、容量满淘汰最旧、`after(id)` 严格取之后、清空归零、**`hasGap` 识别已淘汰区间**、**`isAhead` 识别超前水位** |

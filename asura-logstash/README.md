@@ -18,7 +18,7 @@ Spring Boot 默认往控制台打人类可读的文本，ELK 那边要的是结�
 
 ```bash
 mvn -pl asura-logstash -am clean package -DskipTests=true
-java -jar asura-logstash/target/asura-logstash-1.6.1-SNAPSHOT.jar
+java -jar asura-logstash/target/asura-logstash-1.6.2-SNAPSHOT.jar
 ```
 
 端口 8154，试一下：
@@ -32,7 +32,7 @@ curl "http://localhost:8154/printLog?level=warn&count=3" # 三条 WARN
 
 ```bash
 PROFILE=prd LOGSTASH_HOST=10.0.0.7 LOGSTASH_PORT=5000 \
-  java -jar asura-logstash/target/asura-logstash-1.6.1-SNAPSHOT.jar
+  java -jar asura-logstash/target/asura-logstash-1.6.2-SNAPSHOT.jar
 ```
 
 不想装 Logstash 也能验证，随便起个 TCP 端口就行：
@@ -46,7 +46,8 @@ python3 -c "import socket;s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socke
 | 方法 | 路径 | 参数 | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/printLog` | `level`（默认 `info`）、`count`（默认 `1`，1~1000） | 打 `count` 条指定级别的日志，返回本次 traceId 与实际写出的条数 |
-| `GET` | `/actuator/health` | - | 健康检查 |
+| `GET` | `/actuator/health` | - | 聚合健康：Logstash 断了就是 **503**，给监控看 |
+| `GET` | `/actuator/health/liveness`、`/readiness` | - | 探针组：只含存活状态，**不含 logstash**，给编排系统看 |
 
 ```bash
 curl "http://localhost:8154/printLog?level=warn&count=2"
@@ -99,7 +100,11 @@ curl "http://localhost:8154/printLog?level=trace&count=3"
 
 **接口如实报告 `written`，不是把 `count` 原样回给你。** 上一版修掉了"默认打 DEBUG 但 root 是 INFO"这个坑，只修了默认值——显式传 `level=trace` 时接口照样返回 `count=5`，而 prd 的 `org.asura.logstash: info` 让这 5 条一条都出不去。现在每条写入前先问 `logger.isTraceEnabled()` 之类的开关，累计真正写出的条数。`written < count` 不是错误（级别过滤是运行时行为），但调用方必须看得见。
 
+**参数类型错的 400 要点名是哪个参数。** `count=abc` 原来回的是"请求无法处理，请检查请求参数"——调用方不知道自己哪里写错了，也不知道该填什么。现在 `MethodArgumentTypeMismatchException` 单独一条分支：`参数 count 的值 "abc" 不合法，需要 int`；框架没给目标类型时退回"正确类型"，不把 `null` 拼进文案。
+
 **400 的中文原因要进响应体。** `ResponseStatusException` 的 reason 只存在 message 里，默认 `server.error.include-message=never` 让它一个字都到不了客户端——调用方拿到 `{"error":"Bad Request"}`，既不知道错在哪，也不知道能用哪些值。现在统一走 RFC 9457：业务抛的 `ResponseStatusException` 保留 `detail`，框架抛的 404/405/406/415 换成中文并按需带上"可用方法 / 可用类型"。
+
+**聚合健康和探针组得分家。** `logstash` 组件挂在聚合上，管道一断 `/actuator/health` 就 503——这是对的，监控要看得见。但编排系统拿这个接口当"重启我"的信号：日志发不出去 → 实例被重启 → 重启期间日志继续丢 → 起来还是连不上，循环放大。所以 `management.endpoint.health.probes.enabled: true` 并显式把 `liveness` / `readiness` 组限定成 `livenessState` / `readinessState`，探针打 `/actuator/health/liveness`，聚合留给监控与告警。实测同一次故障：聚合 503 + `"reason":"没有连上任何 Logstash 节点，日志正在丢弃"`，liveness/readiness 都是 200 `{"status":"UP"}` 且不含 `logstash`。
 
 **健康检查要看通道，不是只看进程。** 整改前 `/actuator/health` 恒为 `UP`：Logstash 端口根本不通、日志全丢，健康检查照样是绿的。排查线上问题时最怕"日志里什么都没有，但一切显示正常"。`LogstashHealthIndicator` 从 `LoggerContext` 按名字取 `LOGSTASH` appender，用 `getConnectedDestination()` 判断是否真连上：没挂 appender（dev）→ `UP` + `enabled:false`；挂了没连上 → `DOWN` + 目标地址与重连间隔；连上 → `UP` + 当前地址。
 
@@ -113,28 +118,32 @@ curl "http://localhost:8154/printLog?level=trace&count=3"
 | `LOGSTASH_PORT` | `5000` | Logstash TCP 端口 |
 | `logging.level.org.asura.logstash` | dev `debug` / prd `info` | 本模块日志级别；`trace` 会被它过滤，`written` 会如实变小 |
 | `management.endpoint.health.show-details` | `always` | 示例模块：把 `logstash` 组件的 detail 露出来 |
+| `management.endpoint.health.probes.enabled` | `true` | 打开 `liveness` / `readiness` 组 |
+| `management.endpoint.health.group.liveness.include` | `livenessState` | 探针组只含存活状态，**不含 logstash** |
+| `management.endpoint.health.group.readiness.include` | `readinessState` | 同上 |
 
 ## 7. 测试
 
 ```bash
-# 34 条单元（含真起 Tomcat 的接口测试）
+# 38 条单元（含真起 Tomcat 的接口测试）
 mvn -pl asura-logstash -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 
-# 5 条集成
+# 8 条集成
 mvn -pl asura-logstash -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 ```
 
-行覆盖 **116/116 = 100%**，分支 51/52，方法 24/24，类 6/6。
+行覆盖 **120/120 = 100%**，分支 56/56，方法 24/24。
 
 | 测试 | 条数 | 测什么 |
 | --- | --- | --- |
 | `LogstashEncoderTest` | 3 | 编码结果是一行 JSON、字段名是 Logstash 认识的（`@timestamp`/`level`/`level_value`/`logger_name`）、MDC 是顶层字段、异常进 `stack_trace` 而不是拼进 message |
-| `LogstashControllerTest` | 14 | 接口契约：默认 INFO 且返回 16 位 traceId、五个级别都能打、大小写不敏感、`Level.parse` 会 trim 且非法值报 400 并列出可用级别、count 越界 400 且说明区间、每条请求 traceId 不同、`written` 在过滤时是 0、404/405 中文信封 |
+| `LogstashControllerTest` | 15 | 接口契约：默认 INFO 且返回 16 位 traceId、五个级别都能打、大小写不敏感、`Level.parse` 会 trim 且非法值报 400 并列出可用级别、count 越界 400 且说明区间、每条请求 traceId 不同、`written` 在过滤时是 0、404/405 中文信封 |
 | `LogstashHealthIndicatorTest` | 7 | 没挂 appender（UP + `enabled:false`）、端口不通（DOWN + 目标地址）、真连上（UP + 地址）、appender 未 start（DOWN）、类型不对（DOWN）、没有 LoggerContext（UNKNOWN）、无参构造走全局 context |
-| `ApiExceptionHandlerTest` | 8 | 业务 reason 进 `detail`、415 列出可用类型、406 显式 `problem+json`、405 有/无可用方法两种文案、未知 4xx 与 5xx 的兜底、已存在的 `ProblemDetail` 复用、`IllegalStateException` 兜成 500 |
+| `ApiExceptionHandlerTest` | 11 | 业务 reason 进 `detail`、415 列出可用类型、406 显式 `problem+json`、405 有/无可用方法两种文案、**参数类型错点名参数与值（含框架没给目标类型时）**、未知 4xx 与 5xx 的兜底、已存在的 `ProblemDetail` 复用、`headers` 为 null 不 NPE、`IllegalStateException` 兜成 500 |
 | `AsuraLogstashApplicationTest` | 2 | 注解与实例化、`main` 委托 `SpringApplication.run` |
 | `LogstashAppenderIT` | 2 | 开一个真 `ServerSocket` 当 Logstash，加载 `logstash.xml`，断言 JSON 真的发出来了（含 `traceId`）；地址配置不合法时 appender 不会"看起来挂上了" |
 | `LogstashProfileIT` | 3 | dev 只挂 CONSOLE 不挂 LOGSTASH；prd 两个都挂；prd 下日志真的发到 `LOGSTASH_PORT` 指向的端口 |
+| `LogstashHealthGroupsIT` | 3 | prd + 端口不通：聚合 503 且 detail 说"日志正在丢弃"；同一次故障里 `liveness` / `readiness` 都是 200 `UP` 且不含 `logstash` |
 
 `LogstashAppenderIT` 不依赖 Logstash 容器——`LogstashTcpSocketAppender` 要的只是一个能收字节的 socket。这是这个模块最该有的测试：地址拼错时 appender 会静默失效，只有真发一次才知道。
 
@@ -152,3 +161,6 @@ mvn -pl asura-logstash -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false 
 8. **框架异常的 `ProblemDetail.detail` 是英文，会顶掉你的中文。** `NoResourceFoundException` / `HttpRequestMethodNotSupportedException` 都实现了 `ErrorResponse`，`getBody().getDetail()` 分别是 `No static resource nope.` 与 `Method 'POST' is not supported.`。写 advice 时如果"detail 非空就保留"，英文原话会原样漏出去；必须区分"业务抛的 `ResponseStatusException`（保留）"和"框架异常（覆盖成中文）"。
 9. **Boot 4 的 `Health` 换了包。** `org.springframework.boot.actuate.health.Health` 在 Boot 4 拆到了 `spring-boot-health`，新包是 `org.springframework.boot.health.contributor`（`Health`、`HealthIndicator`、`Status` 都在这里）。
 10. **新建 `LoggerContext` 没有 MDCAdapter。** 单元测试里自己 new 一个 `LoggerContext` 去编码日志时，`LogstashEncoder` 读 MDC 会 NPE（`mdcAdapter is null`）。要么 `ctx.setMDCAdapter(new LogbackMDCAdapter())`，要么直接 `event.setMDCPropertyMap(...)`。
+
+12. **把"依赖是否可达"放进聚合健康，等于给编排系统装了个重启开关。** Logstash 断开时 `/actuator/health` 是 503；k8s 的 liveness 探针如果打这个地址，就会在日志管道故障时反复重启实例——日志丢得更多。探针要用 `liveness`/`readiness` 组（只含存活状态），聚合健康留给监控。`LogstashHealthGroupsIT` 把这条分工钉住了。
+13. **`count=abc` 的 400 只说"请求无法处理"。** 参数类型转换失败在 Spring 里是 `MethodArgumentTypeMismatchException`，默认 detail 是英文原话，被"统一成中文"时又容易被兜底文案吞掉——调用方拿到的 400 里既没参数名也没错误值。要单独一条分支把 `getName()` / `getValue()` / `getRequiredType()` 拼出来。

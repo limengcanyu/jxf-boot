@@ -7,7 +7,6 @@ import io.swagger.v3.oas.models.info.Contact;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.info.License;
 import io.swagger.v3.oas.models.servers.Server;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -18,18 +17,15 @@ import org.springframework.context.annotation.Configuration;
  * 分组（{@code GroupedOpenApi}）在这套版本组合下会把 knife4j 的增强路径引出来，
  * 而那条路径在 springdoc 3.2.1 上必然失败，见 README 第 5 节。
  *
- * <p>{@code servers.url} 从 {@code server.port} 拼，不再硬编码端口——
- * 原来文档里写死 {@code localhost:8080}，改了端口文档里的"试一试"就打到别处。
+ * <p>{@code servers.url} 用相对地址 {@code "/"}，不拼 {@code localhost:端口}。
+ * 拼绝对地址的写法只对"本机、开着文档里那个端口、直接用浏览器访问"这一种情形成立：
+ * 同事在局域网打开文档，"试一试"会打到他自己的 localhost；挂在反代或 HTTPS 域名下，
+ * {@code http://localhost:8177} 是被浏览器按混合内容拦掉的；{@code server.port=0} 的随机端口场景
+ * 更是直接写进 {@code http://localhost:0}。相对地址由 Swagger UI 按"文档所在页面"解析，
+ * 上面几种情况都对。
  */
 @Configuration
 public class OpenApiConfig {
-
-    private final String serverUrl;
-
-    public OpenApiConfig(@Value("${server.port:8177}") String serverPort,
-                         @Value("${server.servlet.context-path:}") String contextPath) {
-        this.serverUrl = "http://localhost:" + serverPort + contextPath;
-    }
 
     @Bean
     public OpenAPI knife4jOpenApi() {
@@ -46,6 +42,7 @@ public class OpenApiConfig {
                         .license(new License()
                                 .name("Apache 2.0")
                                 .url("https://www.apache.org/licenses/LICENSE-2.0")))
-                .servers(List.of(new Server().url(serverUrl).description("本地开发服务器")));
+                // "/" 表示"和文档同源"，OpenAPI 允许 servers[].url 是相对地址
+                .servers(List.of(new Server().url("/").description("同源（文档所在的地址）")));
     }
 }

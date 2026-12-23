@@ -126,6 +126,17 @@ class JwtUtilsTest {
     }
 
     @Test
+    @DisplayName("签发时 issuer 为空直接拒绝：与「带期望签发人的解析」对称，避免自己签的自己验不过")
+    void rejectsBlankIssuerOnCreate() {
+        assertThatThrownBy(() -> JwtUtils.createJWT("jwt-id-4", null, "alice", 1000L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("issuer");
+        assertThatThrownBy(() -> JwtUtils.createJWT("jwt-id-5", "   ", "alice", 1000L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("issuer");
+    }
+
+    @Test
     @DisplayName("默认构造器可用（工具类，实例化只为覆盖构造路径）")
     void isInstantiable() {
         assertThat(new JwtUtils()).isNotNull();

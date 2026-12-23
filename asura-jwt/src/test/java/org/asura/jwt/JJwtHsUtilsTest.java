@@ -22,6 +22,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Date;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -234,5 +235,92 @@ class JJwtHsUtilsTest {
         String token = JJwtHsUtils.creatJWS(Jwts.claims().subject("alice").issuer("caller").build());
 
         assertThat(JJwtHsUtils.readJWS(token).getIssuer()).isEqualTo(JwtConst.ISSUER);
+    }
+
+    @Test
+    @DisplayName("creatJWS(Claims) 默认补 iat 与 exp：这个重载早先签出来是永不过期令牌")
+    void claimsOverloadWritesDefaultExpiration() {
+        Claims claims = JJwtHsUtils.readJWS(JJwtHsUtils.creatJWS(Jwts.claims().subject("alice").build()));
+
+        assertThat(claims.getIssuedAt()).isNotNull();
+        assertThat(claims.getExpiration()).isNotNull();
+        // 默认有效期就是 JwtConst.JWT_TTL，允许一点执行耗时
+        long ttlMillis = claims.getExpiration().getTime() - claims.getIssuedAt().getTime();
+        assertThat(ttlMillis).isEqualTo(JwtConst.JWT_TTL);
+    }
+
+    @Test
+    @DisplayName("creatJWS(Claims) 保留调用方自带的 exp，不被默认值覆盖")
+    void claimsOverloadKeepsCallerExpiration() {
+        Date explicit = Date.from(Instant.now().plus(Duration.ofMinutes(30)));
+        Claims source = Jwts.claims().subject("alice").expiration(explicit).build();
+
+        Claims claims = JJwtHsUtils.readJWS(JJwtHsUtils.creatJWS(source));
+
+        // JWT 的 exp 是秒级 NumericDate，毫秒部分会被截掉——这是格式本身的约束，不是实现丢精度
+        assertThat(claims.getExpiration().toInstant())
+                .isEqualTo(explicit.toInstant().truncatedTo(ChronoUnit.SECONDS));
+    }
+
+    @Test
+    @DisplayName("creatJWS(Claims, null) 不补 exp（显式选择永不过期），但仍写 iat")
+    void claimsOverloadWithNullTtlSkipsExpiration() {
+        Claims claims = JJwtHsUtils.readJWS(
+                JJwtHsUtils.creatJWS(Jwts.claims().subject("alice").build(), null));
+
+        assertThat(claims.getIssuedAt()).isNotNull();
+        assertThat(claims.getExpiration()).isNull();
+    }
+
+    @Test
+    @DisplayName("creatJWS(Claims) 保留调用方自带的 iat，不被 now 覆盖")
+    void claimsOverloadKeepsCallerIssuedAt() {
+        Date explicit = Date.from(Instant.now().minus(Duration.ofHours(1)));
+        Claims source = Jwts.claims().subject("alice").issuedAt(explicit).build();
+
+        Claims claims = JJwtHsUtils.readJWS(JJwtHsUtils.creatJWS(source));
+
+        assertThat(claims.getIssuedAt().toInstant())
+                .isEqualTo(explicit.toInstant().truncatedTo(ChronoUnit.SECONDS));
+    }
+
+    @Test
+    @DisplayName("creatJWS(Claims, 小于 1 秒) 直接拒绝，与 TokenEntity 重载同一把尺子")
+    void claimsOverloadRejectsTooShortTtl() {
+        Claims source = Jwts.claims().subject("alice").build();
+
+        assertThatThrownBy(() -> JJwtHsUtils.creatJWS(source, Duration.ZERO))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("至少");
+    }
+
+    @Test
+    @DisplayName("自定义密钥：同密钥能验通，换默认密钥验不过")
+    void customSecretIsIsolatedFromBuiltInKey() {
+        String custom = "custom-secret-for-testing-0123456789abcdef";
+        String token = JJwtHsUtils.creatJWS(tokenEntity(), Duration.ofMinutes(5), custom);
+
+        assertThat(JJwtHsUtils.readJWS(token, custom).get("user_id", String.class)).isEqualTo("user-1");
+        assertThatThrownBy(() -> JJwtHsUtils.readJWS(token))
+                .isInstanceOf(SignatureException.class);
+    }
+
+    @Test
+    @DisplayName("密钥不足 32 字节时在签发前就拒绝，而不是交给 jjwt 抛 WeakKeyException")
+    void shortSecretIsRejectedBeforeSigning() {
+        assertThatThrownBy(() -> JJwtHsUtils.getSecretKey("too-short"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("32 字节");
+    }
+
+    @Test
+    @DisplayName("空密钥与空白密钥都拒绝")
+    void blankSecretIsRejected() {
+        assertThatThrownBy(() -> JJwtHsUtils.getSecretKey((String) null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不能为空");
+        assertThatThrownBy(() -> JJwtHsUtils.getSecretKey("   "))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("不能为空");
     }
 }

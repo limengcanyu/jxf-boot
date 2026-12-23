@@ -27,7 +27,12 @@ public class OrderCreatedListener {
     private final IdempotencyStore idempotencyStore;
 
     @RabbitListener(queues = RabbitTopology.ORDER_QUEUE)
-    public void onOrderCreated(OrderMessage message, @Header(AmqpHeaders.MESSAGE_ID) String messageId) {
+    public void onOrderCreated(OrderMessage message,
+            @Header(name = AmqpHeaders.MESSAGE_ID, required = false) String messageId) {
+        // required = false：messageId 是"我们自己发的消息"才有的头。别的系统直接投的、
+        // 运维用 shovel 搬回来的消息都没有它，设成必填会在参数解析阶段就抛
+        // "Required header 'message_id' not present"，重试两次后进死信——
+        // 一条完全合法的消息被判失败，而 IdempotencyStore 对空 id 的约定本是"照常处理"。
         if (idempotencyStore.isProcessed(messageId)) {
             log.info("重复投递，跳过: messageId={}, orderId={}", messageId, message.orderId());
             return;

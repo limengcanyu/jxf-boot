@@ -129,6 +129,31 @@ class JpaUserRepositoryTest {
         verify(jpaRepository, never()).saveAndFlush(argThat(entity -> entity.getId().equals(2L)));
     }
 
+    /** 并发改成同一个邮箱时，update 这条路径也要把 1062 细分出来，否则只有 JPA 回 400。 */
+    @Test
+    void updateTranslatesDuplicateKeyToo() {
+        when(jpaRepository.existsById(1L)).thenReturn(true);
+        when(jpaRepository.saveAndFlush(any(UserEntity.class))).thenThrow(new DataIntegrityViolationException(
+                "could not execute statement",
+                new SQLIntegrityConstraintViolationException("Duplicate entry 'x' for key 'uk_sys_user_email'",
+                        "23000", 1062)));
+
+        assertThatThrownBy(() -> repository.update(user(1L))).isInstanceOf(DuplicateKeyException.class);
+    }
+
+    @Test
+    void updateKeepsOtherIntegrityViolation() {
+        DataIntegrityViolationException tooLong = new DataIntegrityViolationException(
+                "could not execute statement", new SQLException("Data too long for column 'name'", "22001", 1406));
+        when(jpaRepository.existsById(1L)).thenReturn(true);
+        when(jpaRepository.saveAndFlush(any(UserEntity.class))).thenThrow(tooLong);
+
+        assertThatThrownBy(() -> repository.update(user(1L)))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .isNotInstanceOf(DuplicateKeyException.class)
+                .isSameAs(tooLong);
+    }
+
     @Test
     void deleteOnlyWhenRowExists() {
         when(jpaRepository.existsById(1L)).thenReturn(true);

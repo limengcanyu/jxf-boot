@@ -22,8 +22,15 @@ public class EventTracker {
         processed.put(event.orderId(), event);
     }
 
-    public void recordDeadLetter(OrderEvent event, String reason) {
-        deadLetters.add(new DeadLetter(event, reason));
+    /**
+     * 记一条死信。
+     *
+     * <p>载荷按<b>原始报文</b>存，不存 {@link OrderEvent}：反序列化失败的那条路径里根本没有
+     * 能构造出来的 {@code OrderEvent}，能拿到的只有字节。两条路径统一成"key + 原文 + 原因"，
+     * 查询接口也不用分情况。</p>
+     */
+    public void recordDeadLetter(String key, String payload, String reason) {
+        deadLetters.add(new DeadLetter(key, payload, reason));
     }
 
     public List<OrderEvent> processed() {
@@ -42,9 +49,15 @@ public class EventTracker {
     /**
      * 一条死信。
      *
-     * @param event  原始事件
-     * @param reason 失败原因（多个异常串起来时只取最外层消息）
+     * @param key     消息 key（正常路径就是 orderId）
+     * @param payload 原始报文；反序列化失败时它是坏掉的那段字符串
+     * @param reason  失败原因（多个异常串起来时只取最外层消息）
      */
-    public record DeadLetter(OrderEvent event, String reason) {
+    public record DeadLetter(String key, String payload, String reason) {
+
+        /** 便于断言：约定 key 就是 orderId。 */
+        public String orderId() {
+            return key;
+        }
     }
 }

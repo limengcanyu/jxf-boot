@@ -13,6 +13,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.server.ResponseStatusException;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -88,6 +89,29 @@ class ApiExceptionHandlerTest {
 	}
 
 	@Test
+	@DisplayName("参数类型不对：点名是哪个参数、收到什么值、要什么类型")
+	void typeMismatchNamesParameterAndValue() {
+		MethodArgumentTypeMismatchException ex = new MethodArgumentTypeMismatchException(
+				"abc", Integer.class, "count", null, new IllegalArgumentException("abc"));
+
+		ProblemDetail problem = call(ex, null, HttpStatus.BAD_REQUEST);
+
+		assertThat(problem.getTitle()).isEqualTo("请求不合法");
+		assertThat(problem.getDetail()).contains("count").contains("abc").contains("Integer");
+	}
+
+	@Test
+	@DisplayName("参数类型不对但框架没给目标类型时，不把 null 拼进文案")
+	void typeMismatchWithoutRequiredType() {
+		MethodArgumentTypeMismatchException ex = new MethodArgumentTypeMismatchException(
+				"abc", null, "count", null, new IllegalArgumentException("abc"));
+
+		ProblemDetail problem = call(ex, null, HttpStatus.BAD_REQUEST);
+
+		assertThat(problem.getDetail()).contains("count").contains("正确类型").doesNotContain("null");
+	}
+
+	@Test
 	@DisplayName("没有专门识别的 4xx：请求不合法；5xx：服务内部错误")
 	void fallbackSplitsByStatusFamily() {
 		ProblemDetail client = call(new IllegalArgumentException("x"), null, HttpStatus.BAD_REQUEST);
@@ -107,6 +131,17 @@ class ApiExceptionHandlerTest {
 		ProblemDetail problem = call(new IllegalArgumentException("x"), given, HttpStatus.BAD_REQUEST);
 
 		assertThat(problem).isSameAs(given);
+	}
+
+	@Test
+	@DisplayName("headers 为 null 时不能 NPE，业务 detail 照样带出去")
+	void toleratesNullHeaders() {
+		ResponseEntity<Object> response = handler.handleExceptionInternal(
+				new ResponseStatusException(HttpStatus.BAD_REQUEST, "count 必须在 1 ~ 1000 之间"),
+				null, null, HttpStatus.BAD_REQUEST, null);
+
+		assertThat(response.getStatusCode().value()).isEqualTo(400);
+		assertThat(((ProblemDetail) response.getBody()).getDetail()).contains("count 必须在 1 ~ 1000 之间");
 	}
 
 	@Test

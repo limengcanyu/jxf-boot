@@ -2,8 +2,10 @@ spring:
   application:
     name: asura-monitor
   profiles:
-    # dev：端点全开，本地方便看；prod：只留需要的，详情不外露。
-    active: ${PROFILE:dev}
+    # 没有显式指定 profile 时落在 prod（收紧）：漏配 --spring.profiles.active 时只会少看几个端点，
+    # 而不是把 env / beans / threaddump 一起交出去。
+    # 本地要用全开的那套，显式 --spring.profiles.active=dev。
+    default: prod
 
 server:
   port: 8156

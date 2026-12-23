@@ -6,6 +6,7 @@ import java.util.UUID;
 import org.asura.shardingsphere.domain.Order;
 import org.asura.shardingsphere.service.OrderService;
 import org.asura.shardingsphere.service.dto.CreateOrderCommand;
+import org.asura.shardingsphere.exception.ConflictException;
 import org.asura.shardingsphere.exception.ResourceNotFoundException;
 import org.asura.shardingsphere.testsupport.AbstractShardingSphereIT;
 import org.junit.jupiter.api.Test;
@@ -38,6 +39,22 @@ class ReadWriteSplittingRoutingIT extends AbstractShardingSphereIT {
 
     @Autowired
     OrderService orderService;
+
+    /**
+     * 副本还没追上时，唯一性预检也必须看到主库刚提交的那一单。
+     *
+     * <p>这里 {@code ds_read} 是一个空库（模拟"副本严重滞后"），如果预检读副本，第二单的同号就会被放过：
+     * {@code t_order} 上没有 {@code order_no} 唯一键，一行同号订单就这么写进去了，而且永远查不出来。
+     */
+    @Test
+    void duplicateOrderNoIsRejectedEvenWhenTheReplicaIsEmpty() {
+        String orderNo = "IT-RW-DUP-" + UUID.randomUUID();
+        orderService.place(new CreateOrderCommand(orderNo, 5L, new BigDecimal("1.00")));
+
+        assertThatThrownBy(() -> orderService.place(new CreateOrderCommand(orderNo, 5L, new BigDecimal("1.00"))))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining(orderNo);
+    }
 
     @Test
     void writeLandsOnPrimaryWhileReadGoesToEmptyReplica() {

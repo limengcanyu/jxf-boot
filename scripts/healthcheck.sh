@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+# 一体化体检入口。把散落的检查脚本收成一个命令，一个模块一次跑完并给出 PASS/FAIL 摘要。
+#
+# 为什么要有这个脚本：
+#   之前每轮都是手工拼 9 条 bash + 2 条 mvn，漏一条就不会发现（4.6.190 的
+#   HttpClient 泄漏就是这么漏掉的——没有任何一条命令会去查它）。
+#   流程不脚本化，质量就取决于"这一轮有没有想起来"。
+#
+# 两种模式：
+#   全仓（默认 / --all）：只跑 13 项静态检查，纯文本扫描，秒级，不起任何容器
+#   单模块：13 项里能限定到模块的就限定，剩下 6 项是全仓脚本（BOM/空壳/4xx/
+#          异常出口/信封/文案），照跑但标注"[全仓项]"，并额外跑单测与覆盖率
+#
+# 资源约束（用户明确要求）：
+#   单模块跑测试时先清掉该模块的旧报告，保证数字可信；
+#   --with-it 才会起容器，且结束后立即清理 label=org.testcontainers=true，
+#   绝不碰 asura-mysql / asura-consul-probe / yichen-* / yc-* 这些用户自己的容器。
+#
+# 用法：
+#   ./scripts/healthcheck.sh                          # 全仓 13 项
+#   ./scripts/healthcheck.sh --all                    # 同上
+#   ./scripts/healthcheck.sh asura-kafka              # 该模块 13 项 + 单测 + 覆盖率
+#   ./scripts/healthcheck.sh asura-kafka --with-it    # 再加集成测试（会起容器）
+#   ./scripts/healthcheck.sh asura-kafka --no-test    # 只跑静态 13 项
+#
+# 退出码：0 全绿；1 有 FAIL。
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT" || exit 2
+
+if ! command -v mvn >/dev/null 2>&1; then
+    export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
+fi
+
+MODULE=""
+WITH_IT=0
+NO_TEST=0
+for arg in "$@"; do
+    case "$arg" in
+        --all) MODULE="" ;;
+        --with-it) WITH_IT=1 ;;
+        --no-test) NO_TEST=1 ;;
+        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+        -*) echo "未知参数：$arg" >&2; exit 2 ;;
+        *) MODULE="$arg" ;;
+    esac
+done
+
+if [[ -n "$MODULE" && ! -d "$MODULE" ]]; then
+    echo "模块不存在：$MODULE" >&2
+    exit 2
+fi
+
+PASS=0
+FAIL=0
+declare -a RESULTS=()
+
+record() { # $1=状态 $2=名称 $3=备注
+    RESULTS+=("$1|$2|$3")
+    if [[ "$1" == "PASS" ]]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+}
+
+run_check() { # $1=显示名 $2=脚本 $3...=参数
+    local name="$1"; shift
+    local script="$1"; shift
+    local out code
+    out="$(bash "scripts/$script" "$@" 2>&1)"
+    code=$?
+    if [[ $code -eq 0 ]]; then
+        record PASS "$name" ""
+    else
+        local brief
+        brief="$(printf '%s\n' "$out" | grep -E '✗|缺口|不一致|残留|失败|命中|发现 [0-9]+ 处' | head -2 | tr '\n' ' ' | cut -c1-90)"
+        record FAIL "$name" "${brief:-退出码 $code}"
+        if [[ -n "${HEALTHCHECK_VERBOSE:-}" ]]; then
+            printf '%s\n' "$out" | sed 's/^/      /'
+        fi
+    fi
+}
+
+echo "=============================================================="
+if [[ -z "$MODULE" ]]; then
+    echo "全仓静态体检（13 项）"
+else
+    echo "模块体检：$MODULE"
+fi
+echo "时间：$(date '+%Y-%m-%d %H:%M:%S')"
+echo "=============================================================="
+
+T0=$(date +%s)
+
+if [[ -z "$MODULE" ]]; then
+    # 全仓：13 项一次跑完
+    run_check "包结构"        check-module-structure.sh
+    run_check "端口标注"      check-doc-ports.sh
+    run_check "BOM 覆盖"      check-bom-coverage.sh
+    run_check "空壳测试"      check-empty-tests.sh --strict
+    run_check "异常出口"      check-exception-exits.sh --strict
+    run_check "错误信封"      check-error-envelope.sh --strict
+    run_check "控制器 4xx"    check-controller-4xx.sh --strict
+    run_check "框架文案"      check-framework-titles.sh
+    run_check "骨架包"        check-skeleton-packages.sh --strict
+    run_check "Jackson 代际"  check-jackson2-residue.sh --strict
+    run_check "H2 残留"       check-h2-residue.sh --strict
+    run_check "文档数字"      check-doc-numbers.sh --strict
+    run_check "测试卫生"      check-test-hygiene.sh --strict
+else
+    # 单模块：能限定的限定，不能的照跑全仓并标注
+    run_check "包结构"        check-module-structure.sh "$MODULE"
+    run_check "端口标注"      check-doc-ports.sh "$MODULE"
+    run_check "Jackson 代际"  check-jackson2-residue.sh --strict "$MODULE"
+    run_check "H2 残留"       check-h2-residue.sh --strict "$MODULE"
+    run_check "测试卫生"      check-test-hygiene.sh --strict "$MODULE"
+    # 文档数字依赖本次测试的报告，放到测试之后再判（--no-test 时只能看旧报告，见下）
+    if [[ $NO_TEST -eq 1 ]]; then
+        run_check "文档数字(NO_TEST，依据旧报告)" check-doc-numbers.sh --strict "$MODULE"
+    fi
+    run_check "骨架包"        check-skeleton-packages.sh --strict "$MODULE"
+    run_check "BOM 覆盖[全仓项]"      check-bom-coverage.sh
+    run_check "空壳测试[全仓项]"      check-empty-tests.sh --strict
+    run_check "异常出口[全仓项]"      check-exception-exits.sh --strict
+    run_check "错误信封[全仓项]"      check-error-envelope.sh --strict
+    run_check "控制器 4xx[全仓项]"    check-controller-4xx.sh --strict
+    run_check "框架文案[全仓项]"      check-framework-titles.sh
+fi
+
+# ---- 单模块：单测 + 覆盖率 ----
+if [[ -n "$MODULE" && $NO_TEST -eq 0 ]]; then
+    echo
+    echo "--------------------------------------------------------------"
+    echo "单测 + 覆盖率：$MODULE"
+    echo "--------------------------------------------------------------"
+    rm -rf "$MODULE/target/surefire-reports" "$MODULE/target/failsafe-reports" \
+           "$MODULE/target/site" "$MODULE/target/jacoco.exec"
+    LOG="/tmp/healthcheck-${MODULE}-unit.log"
+    if mvn -B -ntp -o -pl "$MODULE" -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false \
+            verify -Pcoverage > "$LOG" 2>&1; then
+        tests=$(grep -ho 'Tests run: [0-9]*' "$LOG" | tail -1 | grep -o '[0-9]*')
+        record PASS "单元测试" "${tests:-0} 条"
+    else
+        brief="$(grep -E '<<< (FAILURE|ERROR)|Tests run:.*Failures: [1-9]' "$LOG" | head -2 | tr '\n' ' ' | cut -c1-90)"
+        record FAIL "单元测试" "${brief:-见 $LOG}"
+        echo "  日志：$LOG"
+    fi
+
+    JX="$MODULE/target/site/jacoco/jacoco.xml"
+    if [[ -f "$JX" ]]; then
+        cov=$(python3 - "$JX" <<'PY'
+import sys, xml.etree.ElementTree as ET
+r = ET.parse(sys.argv[1]).getroot()
+c = {x.get('type'): (int(x.get('missed')), int(x.get('covered'))) for x in r.findall('counter')}
+def p(t):
+    m, cv = c.get(t, (0, 0))
+    # 0/0 表示这段代码里没有分支（直线代码），不是"分支覆盖 0%"。
+    # 早先返回 0.0，asura-admin 这种没有 if/else 的模块就被判成"分支 0.0%"，
+    # 看起来像一条分支都没测到，实际是根本没有分支可测。
+    return None if m + cv == 0 else cv * 100.0 / (m + cv)
+
+def fmt(t):
+    v = p(t)
+    return "无" if v is None else f"{v:.1f}%"
+
+print(f"行 {fmt('LINE')} 分支 {fmt('BRANCH')}")
+PY
+)
+        record PASS "覆盖率" "$cov"
+    else
+        record FAIL "覆盖率" "没有 jacoco.xml（测试未通过？）"
+    fi
+
+    if [[ $WITH_IT -eq 1 ]]; then
+        echo
+        echo "--------------------------------------------------------------"
+        echo "集成测试：${MODULE}（会起容器，结束后自动清理）"
+        echo "--------------------------------------------------------------"
+        rm -rf "$MODULE/target/failsafe-reports"
+        LOG_IT="/tmp/healthcheck-${MODULE}-it.log"
+        if mvn -B -ntp -o -pl "$MODULE" -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false \
+                verify > "$LOG_IT" 2>&1; then
+            tests=$(grep -ho 'Tests run: [0-9]*' "$LOG_IT" | tail -1 | grep -o '[0-9]*')
+            record PASS "集成测试" "${tests:-0} 条"
+        else
+            brief="$(grep -E '<<< (FAILURE|ERROR)' "$LOG_IT" | head -2 | tr '\n' ' ' | cut -c1-90)"
+            record FAIL "集成测试" "${brief:-见 $LOG_IT}"
+            echo "  日志：$LOG_IT"
+        fi
+        echo
+        echo "清理测试容器（只清 label=org.testcontainers=true）..."
+        cleared=$(docker ps -aq --filter "label=org.testcontainers=true" 2>/dev/null | wc -l | tr -d ' ')
+        docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}") >/dev/null 2>&1
+        echo "  已清理 $cleared 个"
+    fi
+
+    # 放在单测与 IT 都跑完之后：两边报告齐全，README 的"N 条单元 / N 条集成"才都能核对
+    run_check "文档数字" check-doc-numbers.sh --strict "$MODULE"
+fi
+
+T1=$(date +%s)
+
+echo
+echo "=============================================================="
+printf "  %-8s %-30s %s\n" "结果" "检查项" "备注"
+echo "--------------------------------------------------------------"
+for row in "${RESULTS[@]}"; do
+    IFS='|' read -r st name note <<< "$row"
+    printf "  %-8s %-30s %s\n" "$st" "$name" "$note"
+done
+echo "--------------------------------------------------------------"
+echo "PASS $PASS / FAIL $FAIL     耗时 $((T1 - T0))s"
+echo "=============================================================="
+
+if [[ $FAIL -gt 0 ]]; then
+    echo
+    echo "下一步："
+    echo "  HEALTHCHECK_VERBOSE=1 ./scripts/healthcheck.sh ${MODULE:-} 会打印失败项的完整输出"
+    exit 1
+fi
+exit 0

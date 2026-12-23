@@ -61,7 +61,14 @@ public class JpaUserRepository implements UserRepository {
         if (!jpaRepository.existsById(user.id())) {
             return 0;
         }
-        jpaRepository.saveAndFlush(toEntity(user, false));
+        try {
+            jpaRepository.saveAndFlush(toEntity(user, false));
+        } catch (DataIntegrityViolationException exception) {
+            // 服务层已经查过一次邮箱，这里兜的是"两个请求同时改成同一个邮箱"的并发窗口：
+            // Hibernate 只抛父类 DataIntegrityViolationException，不细分 1062 的话这条路径回 400
+            // 「长度超出或违反约束」，与 JDBC/jOOQ/r2dbc 的 409 不一致。
+            throw uniqueKeyOr(exception);
+        }
         return 1;
     }
 

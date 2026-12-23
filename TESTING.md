@@ -47,6 +47,13 @@
 ## 5. 中间件模块的约定
 
 - **容器基类放在 `asura-test`**（以 `test` scope 引入）。当前已提供 `AbstractRedisIntegrationTest`、`AbstractPostgresIntegrationTest`、`AbstractMySQLIntegrationTest`、`AbstractMongoIntegrationTest`（副本集）、`AbstractMySQLMongoIntegrationTest`（两个库同时起，给跨库事务用）、`AbstractRabbitIntegrationTest`、`AbstractElasticsearchIntegrationTest`、`AbstractNeo4jIntegrationTest`、`AbstractPulsarIntegrationTest`、`AbstractRocketMqIntegrationTest`。Kafka 不用容器，见下条的例外说明。
+- **ES 客户端有两个坐标，必须同版本；镜像版本对齐的是"它们共同的大版本"**（4.6.181 实锤）：
+  `co.elastic.clients:elasticsearch-java` 是高层 API，`co.elastic.clients:elasticsearch-rest5-client` 是传输层。
+  后者由 `spring-boot-elasticsearch` 传递引入、版本只由 Boot BOM 决定，前者如果被根 pom 单独提到更高版本
+  （实测曾经是 9.5.7 vs 9.5.6），编译和启动都不报，**第一次真正发请求才 `NoSuchMethodError`**。
+  所以根 pom 一律不管这两个坐标，`scripts/check-bom-coverage.sh` 的第 5 项就是拦这个。
+  排查手法：`mvn -pl asura-elasticsearch -am dependency:tree | grep -iE "elasticsearch-java|rest5-client"`，
+  两行版本号必须一模一样。
 - **ES 的容器不用 `testcontainers-elasticsearch` 模块**：它就是 `GenericContainer` 的薄封装。在基类里起官方镜像（`discovery.type=single-node` + 关 security），并通过 `@DynamicPropertySource` 注入 `spring.elasticsearch.uris`。镜像大版本要和客户端对齐（本项目客户端 9.x，镜像也用 9.x）。
 - **ES 容器必须给够堆、并关掉磁盘水位**（4.6.100 实锤）：`ES_JAVA_OPTS=-Xms1g -Xmx1g`（512m 时 ES 9 起得来，
   但索引建出来后分片永远不 active）；`-Ecluster.routing.allocation.disk.threshold_enabled=false`
@@ -188,6 +195,60 @@
   `FAIL_ON_UNKNOWN_PROPERTIES=true` 的默认值。Boot 4 换成 Jackson 3 后默认值翻成 `false`，
   防线当场变成"静默接受"，而三条测试一条都没红（因为它们的断言还是成立的）。
   改成显式配置 + 400 点名之后，测试才真的在验证"客户端知道自己错了"。
+  同一个版本还翻了另一个默认值：`FAIL_ON_TRAILING_TOKENS` 从 `false` 变 `true`。粘包报文在 Jackson 2 下
+  "静默只解析第一条"，在 Jackson 3 下抛 `MismatchedInputException`。看起来"变好了"，但对自定义协议栈来说
+  失败模式只是从"静默丢"变成"报错后照样整帧丢"，帧解码器该写还得写（4.6.186）。
+  **升级大版本时，默认值翻转要逐个 `isEnabled()` 实测**，别背 Jackson 2 的默认值。
+- **判断"这个依赖到底谁在用"，别靠 grep，靠 `dependency:analyze`**。全仓一条命令：
+  `mvn -o dependency:analyze -DignoreNonCompile=true`，输出分"Used undeclared（用了却没声明，靠传递活着）"
+  和"Unused declared（声明了没人用）"两栏。前者在 BOM 一动就会消失，后者是纯粹的负担。
+  `-DignoreNonCompile=true` 只看 compile/runtime/provided，更适合判断生产代码的真实依赖；
+  报"某个坐标 70 个模块 unused"这种大面积命中时，先怀疑**根 pom 的 `<dependencies>`**——那是继承，不是声明（4.6.183）。
+- **`instanceof` 一个 Jackson 异常类，等于把这段代码钉死在 Jackson 2**。Boot 4 的 HTTP 层跑 Jackson 3，
+  `HttpMessageNotReadableException` 的 cause 是 `tools.jackson.databind.exc.MismatchedInputException`，
+  和 Jackson 2 的 `com.fasterxml.jackson.databind.JsonMappingException` 同名同义、**类型不兼容**。
+  `asura-elasticsearch` 的 `readableReason` 里那个 `instanceof JsonMappingException` 因此永不命中，
+  `"price":"abc"` 只回一句「字段类型不匹配」，Jackson 说的"收到 abc、期望 Double"全丢了（4.6.182）。
+  修法是按类名认 + 反射调 `getOriginalMessage()`，和 `unknownFieldOf` 同一套路。
+  测这条必须发**结构合法、值类型错**的请求体：`@JsonCreator` 抛的 `IllegalArgumentException` 走另一条分支，测不到它。
+- **"两套 JSON 栈"这类问题，只有断言类型才看得出来**。Boot 4.2 的 ES 自动配置只给 Jackson 2 的
+  `JacksonJsonpMapper`，想换 `Jackson3JsonpMapper` 必须自己声明 `JsonpMapper` bean。bean 没生效时
+  读写全都正常，所有功能用例一条都不会红——所以 `ProductSearchIT` 里专门留了一条
+  `assertThat(jsonpMapper).isInstanceOf(Jackson3JsonpMapper.class)`（4.6.187）。
+  同理，任何"换掉框架默认实现"的改动，都要有一条断言"换的那个真的在跑"。
+- **消息消费失败分两条路，只有一条能被 `DefaultErrorHandler` 接住**。反序列化失败发生在 `poll()` 阶段，
+  抛的是 `RecordDeserializationException`，异常根本没进监听器；容器对它的处理是 seek 回原 offset，
+  **一条坏报文能把整个分区卡死**（`asura-kafka` 实测：同一条 offset 反复刷，后面的好消息永远轮不到）。
+  所以"坏报文之后的好消息还能消费"这条用例（`partitionIsNotStuckAfterBadPayload`）才是真正的回归测试，
+  只测"坏报文进了死信"发现不了卡死——坏消息照样进 DLT，只是分区从此不再前进。
+  配套三件事一起做：consumer 换 `ErrorHandlingDeserializer` + `spring.deserializer.value.delegate.class`；
+  `addNotRetryableExceptions(DeserializationException.class)`；死信消费者换 `StringDeserializer`
+  （继续用 `JsonDeserializer` 会再炸一次、被转投成 `<dlt>-dlt`，一层层加后缀）。
+- **服务注册类模块的 IT，注册地址必须是"容器能回连到的宿主"**。Consul/Nacos 这类注册中心跑在容器里时会主动回连
+  实例的健康检查 URL。IT 里如果让它探测本机网卡（得到 `192.168.x.x`），macOS/Windows 的 Docker Desktop 里
+  容器访问宿主局域网 IP 是不通的（`curl` 直接 000，`host.docker.internal` 才 200），于是注册成功、
+  端口也对，但 `/v1/health/service?passing=true` 永远为空、`/actuator/health` 一直 `DOWN`。
+  修法是在测试基类里设 `spring.cloud.consul.discovery.hostname=host.docker.internal`
+  （键名是 `hostname`，不是 `host`，写错静默无效）。生产注册真实地址，这条只属于测试环境（4.6.190）。
+- **测试代码自己也会把中间件打到限流**。`HttpClient.newHttpClient()` 每个请求都新建一个连接池且从不 close，
+  Consul 侧连接一路堆积，最后回 `429 Your IP is issuing too many concurrent connections`——正文不是 JSON，
+  下一步 `readValue` 抛 `Unrecognized token 'Your'`，看着像 JSON 解析问题。两条一起改：客户端提成静态常量复用；
+  封装方法里检查状态码，非 2xx 直接抛"状态码 + URL + body"，别让错误信息停在"解析失败"（4.6.190）。
+- **"上游没有新版本，只能等"这句话要先反编译再信**。文档里长期写着"spring-kafka 只有 Jackson 2 版序列化器"，
+  实际 `spring-kafka-4.2.0.jar` 的 `support/serializer/` 里同时有 `JsonSerializer`（Jackson 2）和
+  `JacksonJsonSerializer`（Jackson 3，内部 `tools.jackson` 的 `JsonMapper`），配置键一模一样。
+  判据永远是 `unzip -l` + `javap -p` 看类型签名，不是记忆、不是文档、也不是"上次谁说的"。
+  换实现这类改动同样只有断言类型才测得出来（4.6.189）。
+  两个测试侧的坑：①`kafkaTemplate.send(topic, key, "{\"orderId\":")` 造不出"坏 JSON"——
+  `JsonSerializer` 会把这串字符再包一层引号，落到 topic 上是合法 JSON 字符串，要发原始字节就得另开
+  `KafkaProducer` + `ByteArraySerializer`；②死信里 `byte[]` 被 `JsonSerializer` 编成 base64
+  （`{"orderId":` → `"IntcIm9yZGVySWRcIjoi"`），看不出原文，得给 recoverer 按类型注册
+  `byte[].class → ByteArraySerializer` 的模板，并断言 `dead.payload()` 等于原文（4.6.188）。
+- **给 Redisson 的 `JsonJackson3Codec` 传自定义 `ObjectMapper`，等于关掉了 default typing**。
+  `JsonJackson3Codec(ObjectMapper)` 只把 mapper 存下来，不做 `activateDefaultTyping`；远程服务的参数放在 `Object[]` 里，
+  没有类型信息，服务端读成 `LinkedHashMap`，方法一调用就炸。表现是**客户端 ACK 超时、服务端一行 `Can't process the remote service request`**，
+  四条 IT 一起红。正确用法是无参构造（它自己 build 带 typing 的 mapper），要改时间格式也只能在它建的 mapper 上想办法，
+  别换 mapper。Jackson 3 已内建 `java.time`，`Instant` 默认就是 ISO 字符串，本来也不需要再配（4.6.185）。
 - **用裸 `ObjectMapper` 测编解码往返**：它测的是"Jackson 默认配置下能往返"，不是"这个服务能往返"。
   `fail-on-unknown-properties`、`accept-float-as-int`、命名策略这些都在 yml 里，`new ObjectMapper()`
   一个都读不到。编解码测试的 mapper 要与容器口径一致（`JsonMapper.builder().enable(...).build()`），
@@ -1119,8 +1180,9 @@
   yml 还有一个坑：`spring.mvc.problemdetails.enabled` 必须并进**同一个** `spring:` 块，写第二个根级 `spring:`
   会把 `mongodb.uri` 整块覆盖掉，表现为连默认 27017 超时。
 - `asura-redisson`：已整改完成（第二轮，1.3.0），86 条单元（本轮 +9，行覆盖 259/259 = 100%，分支 82/82，方法 83/83）+ 15 条集成（Testcontainers `redis:7-alpine`）。
-  第一轮的三条仍是根基：①`RedissonConfigTest` 直接验"`Instant` 写成 ISO 字符串、能往返、未知字段不炸"——`new JsonJacksonCodec()` 内部是裸 ObjectMapper，
-  没装 `JavaTimeModule` 时错误出现在反序列化那一刻，离现场很远；②切面的 key 为空/为 `null` 都要退化成 `类名#方法名`，
+  第一轮的三条仍是根基：①`RedissonConfigTest` 直接验"`Instant` 写成 ISO 字符串"——Jackson 2 时代是
+  `new JsonJacksonCodec()` 内部裸 ObjectMapper、没装 `JavaTimeModule` 就写不进时间；4.6.185 迁到 Jackson 3 的
+  `JsonJackson3Codec()` 后改为"不装模块也必须输出 ISO 字符串"，并补了"别传自定义 mapper"这条死路；②切面的 key 为空/为 `null` 都要退化成 `类名#方法名`，
   解析出空白 key 必须立刻失败；③`TaskWorkerRegistrar` 的 worker 线程必须是守护线程，否则测试 JVM 不退出。
   第二轮补的是"看起来在保护你、其实没保护"的四处：①`@DistributedLock` 声明了 `@Target(TYPE)` 但切点是 `@annotation`，
   标在类上静默不加锁——收窄成 `METHOD` 后用 `DistributedLockContractTest` 反射钉住；②`RemoteServiceRegistrar` 缺 `@PreDestroy`，
@@ -2391,3 +2453,92 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 1. 这个模块的测试是单测还是 `*IT`？纯 IT 的模块在单测口径下永远是 0%，别拿那个数字当质量问题。
 2. 有没有时间敏感用例？插桩会慢 10%~40%，慢机器上更明显，先把窗口拉够再打开覆盖率。
 3. 门槛是护栏还是目标？护栏设"现值 -1~2 个点"，目标写在 `MODULE_REVIEW` 里，两者不要混。
+
+## 10. 模块体检：13 项与一条命令
+
+### 为什么要有这一层
+
+前面九节的规则都很具体，但散在九个脚本里。每轮改完一个模块要手工拼 9 条 `bash` + 2 条 `mvn`，
+**漏一条就不会发现**。4.6.190 的 `HttpClient` 连接泄漏就是这么漏的——它不在任何一条命令的覆盖范围里，
+是改 consul IT 时顺手撞见的。质量不能取决于"这一轮有没有想起来查"。
+
+### 13 项
+
+| # | 检查项 | 脚本 | 失败意味着 |
+| --: | :--- | :--- | :--- |
+| 1 | 包结构 | `check-module-structure.sh` | 骨架包不合规（controller/service/mapper 混放） |
+| 2 | 端口标注 | `check-doc-ports.sh` | 代码端口与 `ARCHITECTURE.md` 模块表不一致 |
+| 3 | BOM 覆盖 | `check-bom-coverage.sh` | 模块没进 `dependencyManagement`，或 `type` 与 packaging 不匹配 |
+| 4 | 空壳测试 | `check-empty-tests.sh` | 存在只断言 `true` 的 `@Test` |
+| 5 | 异常出口 | `check-exception-exits.sh` | 4xx 会被 `Exception` 兜底洗成 500 |
+| 6 | 错误信封 | `check-error-envelope.sh` | 4xx 响应体形状不统一 |
+| 7 | 控制器 4xx | `check-controller-4xx.sh` | 控制器里 `ResponseEntity.notFound().build()` 绕过 advice |
+| 8 | 框架文案 | `check-framework-titles.sh` | 框架英文原文被回给客户端 |
+| 9 | 骨架包 | `check-skeleton-packages.sh` | 出现明令禁止的包名 |
+| 10 | Jackson 代际 | `check-jackson2-residue.sh` | main 里还有 Jackson 2 的 `import`/依赖 |
+| 11 | H2 残留 | `check-h2-residue.sh` | 出现 H2 依赖或 `jdbc:h2` 连接串 |
+| 12 | 文档数字 | `check-doc-numbers.sh` | README 写的测试条数与报告不符 |
+| 13 | 测试卫生 | `check-test-hygiene.sh` | `@MockBean`/`@SpyBean`，或方法内新建 HTTP 客户端 |
+
+已知缺口（4.6.219 登记）：Boot 4.2 已把 `org.springframework.boot.resttestclient.TestRestTemplate` 与
+`@AutoConfigureTestRestTemplate` 标为 `@Deprecated(forRemoval = true)`——编译时 8 条警告/模块。
+全仓 36 个测试类都用它，替代品是 spring-test 的 `RestTestClient`（绑 `RANDOM_PORT` 需要 `@LocalServerPort`）。
+这是**一次全仓性迁移**，不在单模块轮次里做：单独排一轮把 36 处换掉，同步改 `TESTING.md` 的范式说明与本节三条相关经验。
+在那一轮之前，新写 IT 仍按现范式用 `TestRestTemplate`，不要在一个模块里混两套。
+
+已知缺口：脚本只认 `N 条单元` / `N 条集成` 的语序；写成 `单元 N 条` 的 README 会被判"没有可校验的数字"而静默跳过（`asura-webflux` 就因此长期没被发现 102 条对不上 105 条）。轮到某个模块时顺手把 README 改成前者，让它真正进入校验。
+
+第 10~13 项是 4.6.191 新增的。四项的共同点是：**测试全绿也发现不了**。
+Jackson 2 与 3 序列化普通 POJO 的输出一致；H2 兼容模式能跑通大部分 SQL；
+文档数字没人会去数；测试里漏连接池的代价在中间件那边（429），不在断言这边。
+
+### 怎么跑
+
+```bash
+./scripts/healthcheck.sh                        # 全仓 13 项，50 秒，不起容器
+./scripts/healthcheck.sh asura-kafka            # 该模块 13 项 + 单测 + 覆盖率
+./scripts/healthcheck.sh asura-kafka --with-it  # 再加 IT，结束后自动清容器
+./scripts/healthcheck.sh asura-kafka --no-test  # 只跑静态
+./scripts/healthcheck-report.sh                 # 重新生成 HEALTHCHECK.md
+```
+
+单模块模式会先删掉该模块的 `surefire-reports` / `failsafe-reports` 再跑，
+因为 surefire 不清理已删除测试类的旧 XML，不删的话"实际条数"是错的。
+
+### 四个新检查项的三个设计约束
+
+1. **检查器必须先自证**。`check-doc-numbers.sh` 第一版报出"10 处文档不一致"，
+   逐个核对发现大部分是脚本自己的 bug：孤儿 XML、`-Dtest='*IT'` 时 IT 报告混进
+   `surefire-reports`、嵌套类 `Outer$Inner` 反查不到源文件。修完只剩真实问题。
+   **一个批量生产假工单的检查器，比没有检查器更糟**——它会消耗掉对体检结果的信任。
+2. **artifactId 不能单独用**。Jackson 3 的坐标是 `tools.jackson.core:jackson-databind`，
+   artifactId 与 Jackson 2 完全同名，只看 artifactId 会把已迁移的模块误报成残留。
+3. **棘轮优于豁免**。`asura-tree` 确实需要 Jackson 2 的异常类（验证 `GlobalExceptionHandler`
+   两代兼容分支），9 处方法内 HTTP 客户端也确实各有理由。这些登记进
+   `scripts/jackson2-baseline.txt` 与 `scripts/test-hygiene-baseline.txt`，
+   修好一个删一行，只减不增；新增的一律直接修，不许往 baseline 里加。
+
+### 三层与资源约束
+
+| 层 | 内容 | 成本 | 起容器 |
+| :--- | :--- | :--- | :--- |
+| L1 | 13 项静态，全仓 | 50 秒 | 否 |
+| L2 | 单模块单测 + 覆盖率 | 1~3 分钟 | 否 |
+| L3 | 单模块 IT | 1~10 分钟 | 是 |
+
+L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就吃紧，中途 kill 构建会留下孤儿容器占满内存。
+`--with-it` 在 IT 结束后立即清理：
+
+```bash
+docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")
+```
+
+只清 `label=org.testcontainers=true`，不碰用户自己的容器（`asura-mysql`、`asura-consul-probe`、`yichen-*`、`yc-*` 等）。
+
+### 单模块验收标准
+
+1. `./scripts/healthcheck.sh <模块>` 13 项全 PASS；
+2. 单测通过，分支覆盖率不低于 85%（低于时在 `MODULE_REVIEW` 写明理由）；
+3. 该模块 IT 全绿，跑完 `docker ps -a --filter label=org.testcontainers=true` 为空；
+4. 四份文档同步：模块 `README.md`、`TESTING.md`、`MODULE_REVIEW.md`、`ARCHITECTURE.md`；
+5. 一个模块一个 commit，message 按缺陷分条。

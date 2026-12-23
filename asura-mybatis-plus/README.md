@@ -39,7 +39,7 @@ src/main/java/org/asura/mybatis/plus/
 ```bash
 export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
 mvn -B -pl asura-mybatis-plus -am -DskipTests=true clean package
-java -jar asura-mybatis-plus/target/asura-mybatis-plus-1.6.1-SNAPSHOT.jar
+java -jar asura-mybatis-plus/target/asura-mybatis-plus-1.6.2-SNAPSHOT.jar
 ```
 
 端口 **8107**（8080 是 admin 监控端，8081 已被 `asura-admin` 的 client profile 占用）。启动前需要一台 MySQL 8：
@@ -173,18 +173,29 @@ Servlet 容器一律按 ISO-8859-1 解码头值：客户端塞进去的 UTF-8 �
 **7. `BlockAttackInnerInterceptor` 抛的是 `MybatisPlusException` 的包装。**
 直接调 Mapper 时拿到的是 `org.mybatis.spring.MyBatisSystemException`，真正原因在 rootCause。断言要写 `hasRootCauseInstanceOf(MybatisPlusException.class)`。
 
-**8. 审计写不进去，别把业务一起拖死。**
+**8. 操作人是请求头带进来的，落库前必须按列宽截断。**
+`t_audit_log.operator_id` / `operator_name` 都是 `VARCHAR(32)`，而 `X-Operator-Id` 完全由客户端决定。
+33 个字符的头就会让审计 insert 撞 `Data too long`，异常按第 10 条被吞掉——**这次写操作成功，但一条痕迹都没有**，
+比截断残缺严重得多。拦截器里两列都过 `truncate(value, 32)`（顺带把换行归一成空格、按代理对安全切）。
+同一条思路也适用于 `sql_text`（1000）。
+
+**9. 禁用账号还能新增收货地址。**
+`User.requireActive()` 早就写在领域对象里，但没有任何用例调用它——地址用例只 `require(userId)` 判了"存在"，
+没判"状态"。结果是被 disable 的用户照样能加地址。现在 `AddressService.add` 拿到聚合根后先 `requireActive()`（409），
+`list` 不受限（禁用也要能看自己已有的地址）。
+
+**10. 审计写不进去，别把业务一起拖死。**
 拦截点是 `invocation.proceed()` **之后**：业务 SQL 已经执行完才轮到写 `t_audit_log`。原来这里不接异常，
 审计表不存在、`sql_text` 撞列宽、字段里混进半个代理对，任何一个都会让异常继续往上抛——
 事务内表现为"业务写入被整体回滚"，事务外表现为"数据已写成功但接口 500、调用方重试再写一遍"。
 现在的策略是 `catch (Exception)` + `log.error` 跳过本次留痕，业务照常返回；需要"审计与业务同生共死"时，
 正确做法是事务内写 outbox、事务外消费落库，而不是在拦截器里抛异常。
 
-**9. `sql_text` 按字符数硬截断会切断代理对。**
+**11. `sql_text` 按字符数硬截断会切断代理对。**
 `substring(0, 1000)` 切在 emoji 的 UTF-16 代理对中间时，落 `utf8mb4` 列报 `Incorrect string value`，
-再叠加第 8 条就是"业务成功、审计失败、整笔回滚"。截断前要判 `Character.isHighSurrogate(charAt(end - 1))` 并退一格。
+再叠加第 10 条就是"业务成功、审计失败、整笔回滚"。截断前要判 `Character.isHighSurrogate(charAt(end - 1))` 并退一格。
 
-**10. `LIKE` 的关键字不转义，`%` 就是通配符。**
+**12. `LIKE` 的关键字不转义，`%` 就是通配符。**
 用户搜 `100%` 拼出来是 `LIKE '%100%%'`，直接退化成"匹配全表"，分页 `total` 也跟着变全表行数。
 `UserRepositoryImpl.escapeLike` 先转义反斜杠再转义 `%`、`_`（MySQL 默认转义符就是 `\`，不用写 `ESCAPE`）。
 转义后的值在 `#{}` 参数里，从 Wrapper 的 SQL 片段上看不到，所以这条只能直接单测那个方法。
@@ -192,20 +203,20 @@ Servlet 容器一律按 ISO-8859-1 解码头值：客户端塞进去的 UTF-8 �
 却是全表 3 条——走 XML 的那条忘了转义。两个接口对同一个关键词给出不同 `total`，前端无法解释，
 `likeWildcardIsLiteralInBothSearchEndpoints` 就是钉这个的。
 
-**11. 更新成功但回读为空，会变成 500 而不是 409。**
+**13. 更新成功但回读为空，会变成 500 而不是 409。**
 `save` 的更新分支是"先 `selectById` 拿版本 → `updateById` → 再 `findById` 回读"。第三次查询前如果行被物理删掉，
 原来的 `orElseThrow()` 抛的是 `NoSuchElementException`，被兜底成 500，调用方分不清该重试还是该放弃。
 现在两个回读点都给了明确异常：更新路径转 409（并发删除），插入路径抛 `IllegalStateException`（插入后读不回来是映射/库不一致的硬故障）。
 
-**12. `UserStatus.valueOf(库里读到的字符串)` 的异常没有上下文。**
+**14. `UserStatus.valueOf(库里读到的字符串)` 的异常没有上下文。**
 手工改库或迁移回滚留下 `status='FROZEN'` 时，只会得到 `No enum constant ...`，既不知道是哪一行、也不知道取到了什么，
 `status` 为 `NULL` 时更是直接 NPE。`UserConverter.statusOf` 把它转成带 id 与原始取值的 `IllegalStateException`。
 
-**13. 审计拦截器只认 `UserMapper`，`AddressMapper` 的增删改不留痕。**
+**15. 审计拦截器只认 `UserMapper`，`AddressMapper` 的增删改不留痕。**
 `shouldAudit` 判的是 `statement.getId().startsWith(UserMapper.class.getName() + ".")`，
 这是"示例只演示用户表"的刻意取舍，不是漏配。要覆盖全表，把前缀判断换成按表名白名单（`MappedStatement` 的 result maps / 实体注解）更稳妥。
 
-**14. 长度上限只写一半，超长值会走到库里变成 500，还把 SQL 回给客户端。**
+**16. 长度上限只写一半，超长值会走到库里变成 500，还把 SQL 回给客户端。**
 `username` 有 `@Pattern(3~32)`、`phone` 有 `@Pattern(7~15)`，但 `email`、`receiver`、`detail` 原来只有"非空/格式"，
 上限只存在于 `db/schema.sql`。超一个字符，MySQL 抛 `Data too long for column 'detail'`，
 当时的响应是 `500` 加**完整 Java 栈 + 整条 INSERT 语句 + Mapper 类名**：
@@ -219,7 +230,7 @@ Servlet 容器一律按 ISO-8859-1 解码头值：客户端塞进去的 UTF-8 �
 ③ `server.error.include-stacktrace: never` 兜住所有没被 handler 接住的异常。
 少任何一处都会从别的入口漏出去——只补 `@Size` 的话，别处（比如批量导入）仍然能把 500 打到前端。
 
-**15. 本机 `devtools` 在 runtime classpath，它把 `include-stacktrace` 设成 `always`。**
+**17. 本机 `devtools` 在 runtime classpath，它把 `include-stacktrace` 设成 `always`。**
 这个模块的 `application.yaml` 原来没写这一项，于是任何冒到 `/error` 的异常都会带上完整堆栈。
 仓库里其它模块（`asura-shardingsphere`、`asura-resilience`、`asura-kafka` 等）都显式写了
 `server.error.include-stacktrace: never`，这不是洁癖——不加就等于在生产上把内部结构打印给调用方。
@@ -228,22 +239,22 @@ Servlet 容器一律按 ISO-8859-1 解码头值：客户端塞进去的 UTF-8 �
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-mybatis-plus -am test                                  # 单元 141 条，行 519/519、分支 128/128、方法 207/207
-mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成 19 条，Testcontainers 起 MySQL
+mvn -B -pl asura-mybatis-plus -am test                                  # 单元 144 条，行 523/523、分支 130/130、方法 207/207
+mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成 20 条，Testcontainers 起 MySQL
 ```
 
-- 纯单元（141 条）：领域规则（`UserTest` 12、`AddressTest` 6、`UserStatusTest` 2）、分页元数据（`PageResultTest` 4）、
+- 纯单元（144 条）：领域规则（`UserTest` 12、`AddressTest` 6、`UserStatusTest` 2）、分页元数据（`PageResultTest` 4）、
   异常族（`ApiExceptionsTest` 3）、转换器（`UserConverterTest` 5、`AddressConverterTest` 2）、
   仓储（`UserRepositoryImplTest` 17、`AddressRepositoryImplTest` 2、`AuditLogRepositoryImplTest` 2）、
-  用例（`UserServiceTest` 11、`AddressServiceTest` 4、`AuditLogServiceTest` 1）、
-  审计链路（`AuditLogInterceptorTest` 9、`OperatorContextTest` 3、`OperatorContextFilterTest` 6、`HeaderTextTest` 5）、
+  用例（`UserServiceTest` 11、`AddressServiceTest` 5、`AuditLogServiceTest` 1）、
+  审计链路（`AuditLogInterceptorTest` 10、`OperatorContextTest` 3、`OperatorContextFilterTest` 6、`HeaderTextTest` 5）、
   装配（`MybatisPlusConfigTest` 4）、- Web 切片（`UserControllerTest` 14、`AddressControllerTest` 4、`AuditLogControllerTest` 2、`ApiExceptionHandlerTest` 15、`WebDtosTest` 4、`RequestSizeValidationTest` 3）、启动入口 1。
 - `ApiExceptionHandlerTest` 后 10 条是这轮补的：`DataIntegrityViolationException` 只给中文且响应体不含 `INSERT`/表名、
   其它 `DataAccessException` 500 不含 SQL、404/405/415/406 四条框架出口、类型转换带 `field`、
   未知字段点名、`items[0].qty` 路径、根引用留空。
 - `RequestSizeValidationTest` 直接拿 `Validator` 校 DTO：邮箱 129 字、收货人 33 字、详细地址 201 字都被拦，
   正好 128/32/200 放行——这条测试的锚点是 `db/schema.sql` 的列宽，改表就要改它。
-- `web/UserCrudIT`（16）：真开端口，覆盖 201/409/400/404/204、自动填充、版本自增、逻辑删除后不可见、**逻辑删除后同名重建仍是 409（唯一索引兜底，不能变 500）**、关键字+状态分页、XML 联表的地址计数、审计日志内容与中文操作人；
+- `web/UserCrudIT`（17）：真开端口，覆盖 201/409/400/404/204、自动填充、版本自增、逻辑删除后不可见、**逻辑删除后同名重建仍是 409（唯一索引兜底，不能变 500）**、关键字+状态分页、XML 联表的地址计数、审计日志内容与中文操作人；
   这轮新增 5 条：超长邮箱/收货人/详细地址都是 400 且响应体不含 `INSERT`/`Data too long`、两个搜索接口的 `%` 一致为 0、
   404/405/406 中文标题、`/api/users/abc` 带 `field=id`、未知字段 `userAge` 被点名。
 - `infrastructure/MapperGuardIT`（3）：没有 HTTP 入口可走的安全网——无 WHERE 更新被拦、逻辑删除后行仍在但 `deleted=1`、版本号从 0 起。

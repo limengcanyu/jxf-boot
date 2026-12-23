@@ -4,6 +4,7 @@ import org.asura.mybatis.plus.domain.Address;
 import org.asura.mybatis.plus.domain.User;
 import org.asura.mybatis.plus.domain.UserStatus;
 import org.asura.mybatis.plus.domain.repository.AddressRepository;
+import org.asura.mybatis.plus.exception.ConflictException;
 import org.asura.mybatis.plus.exception.UserNotFoundException;
 import org.asura.mybatis.plus.service.dto.CreateAddressCommand;
 import org.junit.jupiter.api.Test;
@@ -58,6 +59,20 @@ class AddressServiceTest {
 
         assertThatThrownBy(() -> service.add(7L, new CreateAddressCommand("张三", "abc", "地址")))
                 .isInstanceOf(org.asura.mybatis.plus.exception.BadRequestException.class);
+        verify(addressRepository, never()).save(any());
+    }
+
+    @Test
+    void addRejectsDisabledOwnerWithoutWriting() {
+        // requireActive() 早就写在领域对象里了，但没有任何用例调用它——
+        // 结果是"禁用的账号照样能新增收货地址"
+        LocalDateTime now = LocalDateTime.of(2024, 5, 1, 10, 0);
+        when(userService.require(7L)).thenReturn(
+                User.reconstruct(7L, "alice", 28, "alice@example.com", UserStatus.DISABLED, 1L, now, now));
+
+        assertThatThrownBy(() -> service.add(7L, new CreateAddressCommand("张三", "13800138000", "地址")))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("DISABLED");
         verify(addressRepository, never()).save(any());
     }
 

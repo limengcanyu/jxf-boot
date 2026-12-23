@@ -1,7 +1,7 @@
 package org.asura.consul;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 import org.asura.consul.controller.ConfigController;
 import org.asura.test.Wait;
 import org.asura.test.container.AbstractConsulIntegrationTest;
@@ -47,7 +47,19 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
               name: hot-reloaded
               env: staging""";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final JsonMapper MAPPER = JsonMapper.shared();
+
+    /**
+     * 全类共用一个客户端。
+     *
+     * <p>每个请求 {@code HttpClient.newHttpClient()} 是错的：每次都会新建连接池，而且从不 close，
+     * 连接全部堆在 Consul 侧，攒到上限就返回
+     * {@code 429 Your IP is issuing too many concurrent connections}——正文不是 JSON，
+     * 上面那句 {@code readValue} 会抛 "Unrecognized token 'Your'"，看着像解析出错，其实是测试自己把连接打满了。</p>
+     */
+    private static final HttpClient HTTP = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
 
     /**
      * 必须在 Spring 上下文启动前把 KV 写好，否则 {@code spring.config.import} 读到的就是空。
@@ -88,6 +100,12 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
         assertThat(services).anySatisfy(service -> {
             assertThat(service.get("ServiceName")).isEqualTo("asura-consul");
             assertThat(service.get("ServicePort")).isEqualTo(port);
+            // 断言注册地址，而不只是端口：地址不对时 catalog 里照样有条目、端口也对，
+            // 但 Consul 回连不到健康检查（Docker Desktop 上写成 192.168.x.x 就是这种症状），
+            // 表现为 /v1/health/service?passing=true 永远为空——注册成功、发现不到。
+            assertThat(service.get("ServiceAddress"))
+                    .as("注册地址必须是 Consul 容器能回连的宿主地址，基类用 discovery.hostname 指定")
+                    .isEqualTo("host.docker.internal");
         });
     }
 
@@ -156,12 +174,13 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
     @Order(5)
     @DisplayName("注册中心抖动时不自摘：readiness 仍 UP，而 /actuator/health 会挂住——这就是探针不能打它的原因")
     void consulOutageDoesNotTakeInstanceOutOfService() throws Exception {
-        HttpClient shortTimeout = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+        // 复用静态客户端：这里要的是"每个请求一个 5 秒上限"，请求级 timeout 已经给了，
+        // 再 new 一个客户端只是又开一个连接池（而且永不 close），正是 §8 第 11 条踩过的坑。
         try {
             pauseConsul();
 
             // readiness 只反映"进程能不能接流量"，不含 consul 指标 → 注册中心抖动不会让实例被摘掉
-            HttpResponse<String> readiness = shortTimeout.send(
+            HttpResponse<String> readiness = HTTP.send(
                     HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/actuator/health/readiness"))
                             .timeout(Duration.ofSeconds(5)).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
@@ -173,7 +192,7 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
             // 聚合的 /actuator/health 会去问 Consul，而 ConsulHealthIndicator 没有自己的超时，
             // 实测 60 秒都不返回。拿它当 health-check-path，Consul 抖动时所有实例的检查同时超时，
             // 全部被判 critical——等于自己把自己摘出发现列表。
-            assertThatThrownBy(() -> shortTimeout.send(
+            assertThatThrownBy(() -> HTTP.send(
                     HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/actuator/health"))
                             .timeout(Duration.ofSeconds(5)).GET().build(),
                     HttpResponse.BodyHandlers.ofString()))
@@ -212,8 +231,7 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
             HttpRequest request = HttpRequest.newBuilder(URI.create(consulHttpUrl() + "/v1/kv/" + path))
                     .PUT(HttpRequest.BodyPublishers.ofString(yaml))
                     .build();
-            HttpResponse<String> response = HttpClient.newHttpClient()
-                    .send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
                 throw new IllegalStateException("写 Consul KV 失败：" + response.statusCode() + " " + response.body());
             }
@@ -227,9 +245,14 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
 
     private static String get(String url) throws IOException {
         try {
-            HttpResponse<String> response = HttpClient.newHttpClient()
-                    .send(HttpRequest.newBuilder(URI.create(url)).GET().build(),
-                            HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response = HTTP.send(
+                    HttpRequest.newBuilder(URI.create(url)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            // 不查状态码就会把 429/500 的正文当 JSON 往下传，报出来的是"解析失败"，看不出真实原因
+            if (response.statusCode() / 100 != 2) {
+                throw new IOException("请求 Consul 失败：" + response.statusCode() + " " + url
+                        + " body=" + response.body());
+            }
             return response.body();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

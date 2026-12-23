@@ -221,7 +221,7 @@ public class FastFieldSetter {
         } catch (NoSuchFieldException e) {
             throw new RuntimeException("字段不存在：" + fieldName, e);
         } catch (IllegalAccessException e) {
-            throw new RuntimeException("字段赋值失败：" + fieldName, e);
+            throw new RuntimeException("字段读取失败：" + fieldName, e);
         }
     }
 

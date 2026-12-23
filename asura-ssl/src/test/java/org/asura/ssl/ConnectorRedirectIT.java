@@ -18,6 +18,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -38,6 +39,11 @@ class ConnectorRedirectIT {
 
     private static final int HTTPS_PORT = freePort();
     private static final int HTTP_PORT = freePort();
+
+    /** 明文请求用，字段复用（不在方法里 newHttpClient，见 TESTING.md 第 10 节）。 */
+    private static final HttpClient PLAIN_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5))
+            .build();
 
     @Autowired
     private WebServerApplicationContext context;
@@ -92,7 +98,7 @@ class ConnectorRedirectIT {
         assertThat(restTemplate.getForObject("https://localhost:" + HTTPS_PORT + "/echo", String.class))
                 .isEqualTo("hello ssl");
 
-        HttpResponse<String> plain = HttpClient.newHttpClient().send(
+        HttpResponse<String> plain = PLAIN_CLIENT.send(
                 HttpRequest.newBuilder(URI.create("http://localhost:" + HTTP_PORT + "/echo")).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertThat(plain.statusCode()).isEqualTo(200);

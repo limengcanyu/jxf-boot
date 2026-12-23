@@ -1,5 +1,6 @@
 package org.asura.shardingsphere.web;
 
+import java.net.URI;
 import java.util.List;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -124,6 +125,15 @@ class ApiExceptionHandlerTest {
 
         assertThat(problem.getStatus()).isEqualTo(400);
         assertThat(problem.getDetail()).isEqualTo("内层的列约束");
+    }
+
+    @Test
+    void integrityViolationWithoutAnyMessageStillHasADetail() {
+        ProblemDetail problem = body(handler.handleIntegrity(new DataIntegrityViolationException(""), request));
+
+        assertThat(problem.getStatus()).isEqualTo(400);
+        assertThat(problem.getTitle()).isEqualTo("数据不满足约束");
+        assertThat(problem.getDetail()).isEqualTo("数据不满足约束");
     }
 
     @Test
@@ -324,6 +334,21 @@ class ApiExceptionHandlerTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         assertThat(body(response).getTitle()).isEqualTo("请求过于频繁");
         assertThat(body(response).getType()).hasToString("about:blank");
+    }
+
+    @Test
+    void errorResponseThatAlreadyHasTitleTypeAndInstanceIsLeftAlone() {
+        ErrorResponseException exception = new ErrorResponseException(HttpStatus.BAD_REQUEST);
+        exception.getBody().setTitle("库存不足");
+        exception.getBody().setType(URI.create("https://example.com/problems/stock"));
+        exception.getBody().setInstance(URI.create("/api/orders/1/cancel"));
+
+        ProblemDetail problem = body(handler.handleUnexpected(exception, request));
+
+        // 三个字段都已经由抛异常的人写好了，兜底只负责缺的那部分，不许覆盖
+        assertThat(problem.getTitle()).isEqualTo("库存不足");
+        assertThat(problem.getType()).hasToString("https://example.com/problems/stock");
+        assertThat(problem.getInstance()).hasToString("/api/orders/1/cancel");
     }
 
     @Test

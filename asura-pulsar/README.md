@@ -55,7 +55,7 @@ docker run -d --name asura-pulsar-standalone \
 
 PULSAR_SERVICE_URL=pulsar://127.0.0.1:16650 \
 PULSAR_ADMIN_URL=http://127.0.0.1:18080 \
-java -jar asura-pulsar/target/asura-pulsar-1.6.1-SNAPSHOT.jar
+java -jar asura-pulsar/target/asura-pulsar-1.6.2-SNAPSHOT.jar
 ```
 
 端口 8120。没有 broker 时可以用 `PULSAR_LISTENER_ENABLED=false` 启动，但发布接口会返回 503——
@@ -90,6 +90,7 @@ curl localhost:8120/api/orders/A1001
 | :--- | :--- | :--- | :--- |
 | 订单事件不合法（金额非正、状态跳转非法） | 400 | 订单事件不合法 | `订单 A1 的 PAID 事件金额必须为正数，实际 0` |
 | 请求字段校验失败 | 400 | 请求参数不合法 | `orderId 不能为空; sequence 最小不能小于1` |
+| 事件类型要金额，但 `amount` 为空/非正 | 400 | 请求参数不合法 | `amountConsistentWithType amount 必须为正数：CREATED / PAID / CANCELLED 都带金额，只有 SHIPPED 可以省略` |
 | 请求体缺失/不是合法 JSON | 400 | 请求体不合法 | `请求体缺失或不是合法的 JSON` |
 | 订单还没被消费到 | 404 | 订单不存在 | `订单 A1 尚无记账视图，事件可能仍在队列中` |
 | 路径不存在 | 404 | 资源不存在 | `资源不存在：/api/nope` |
@@ -155,18 +156,25 @@ builder.negativeAckRedeliveryDelay(500, TimeUnit.MILLISECONDS)
   不要用 `Instant`。
 - **重启应用不会重放历史消息**：`subscriptionInitialPosition=earliest` 只在**新建订阅**时生效，
   已有位点会接着上次的位置。所以内存视图重启是空的，broker 里却还有历史消息——这是正常的。
+- **`202` 不等于"能处理"**：只校验请求形状的话，一条 `CREATED` 不带 `amount` 也能拿到 202，
+  然后消费端拒绝、重试两次、进死信——调用方一点错都没看到。能在边界判死的事件必须拦在边界，
+  这类校验不要求"当前状态"，只看请求体就够（`PlaceOrderRequest.isAmountConsistentWithType`）。
+  消费端的同类校验不要因此删掉：topic 里还有别人的消息。
+- **两个监听器的订阅名撞车，消息会静默少一半**：同一 topic 上若 `billing-subscription` 与
+  `audit-subscription` 写成同一个名字，两个监听器等于共用一个订阅，消息在它们之间分摊，
+  记账拿到单数条、审计拿到双数条，两边都不报错。`PulsarTopics` 构造器直接拒绝这种配置。
 
 ## 7. 测试
 
 ```bash
-# 纯单元：87 条，不启 Spring、不连 broker
+# 纯单元：90 条，不启 Spring、不连 broker
 mvn -B -pl asura-pulsar -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：17 条，起 apachepulsar/pulsar:3.3.2 容器（首次 30~60 秒，镜像约 440MB）
+# 集成：18 条，起 apachepulsar/pulsar:3.3.2 容器（首次 30~60 秒，镜像约 440MB）
 mvn -B -pl asura-pulsar -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **266/272 = 97.79%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+行覆盖 **269/275 = 97.82%**、分支 **75/80 = 93.75%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
 未覆盖的 6 行：`AsuraPulsarApplication:23-24` 是 `main`；
 `BilledOrder:47,50,53,55` 是三元表达式里 `: illegal(...)` 那四行——异常确实抛了
 （`illegal` 方法体第 61 行被覆盖 12 次），但 JaCoCo 把"抛异常的调用"归到被调方法所在行，
@@ -180,12 +188,12 @@ mvn -B -pl asura-pulsar -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false
 | `service/BillingProjectionTest` | 7 | 折叠、重复丢弃、**失败事件不被记为已处理**、乱序 |
 | `service/AuditTrailTest` | 5 | 顺序、去重、快照不可变 |
 | `service/OrderEventPublisherTest` | 5 | 返回 broker 的 messageId、topic 来自配置、schema 是 JSON 而非 BYTES、消息 key 是订单号、发送失败包成 `OrderPublishException` 且不计数 |
-| `config/PulsarTopicsTest` | 4 | 配置为空、死信 topic 与业务 topic 相同 |
+| `config/PulsarTopicsTest` | 5 | 配置为空、死信 topic 与业务 topic 相同、记账与审计共用订阅名被拒 |
 | `config/PulsarConsumerConfigTest` | 3 | 负确认延迟 500ms（不是默认 60 秒）、死信策略的最大重投次数与目标 topic 都来自配置 |
 | `listener/OrderListenersTest` | 5 | 两个消费者的注解契约（Shared/Exclusive、`AckMode.RECORD`、审计侧不挂错误处理器）、业务失败原样抛出、审计去重 |
 | `web/OrderControllerTest` | 8 | 202 而非 200、请求到领域事件的翻译、列表排序、单订单视图、404、`/audit` 去重与 `initial` 兜底、统计、清空视图 |
 | `web/ApiExceptionHandlerTest` | 10 | 400/404/503 与标题、多字段错误拼接、默认文案、503 不泄露 broker 地址；**框架 404/405/415 与坏 JSON 400 也走同一套 ProblemDetail**，406 返 `byte[]` 保住 body |
-| `web/PlaceOrderRequestValidationTest` | 5 | 请求形状校验（`Validator`，不启 Spring） |
+| `web/PlaceOrderRequestValidationTest` | 7 | 请求形状校验（`Validator`，不启 Spring）；事件类型要金额时 `amount` 必须为正（四种类型的空/零/负数组合），`SHIPPED` 可以不带 |
 | `web/dto/ResponseMappingTest` | 4 | 枚举输出用名字而不是序号、事件轨迹映射、空轨迹不给 null |
 | `exception/ModuleExceptionTest` | 4 | 三个异常的消息语义与 cause 保留、都是非受检 |
 | `AsuraPulsarApplicationTest` | 3 | `@ConfigurationPropertiesScan` 在位（record 否则不成 bean）、包层级、可实例化 |
@@ -195,7 +203,7 @@ mvn -B -pl asura-pulsar -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false
 | `listener/OrderFlowIT` | 2 | 端到端折叠到 SHIPPED、两个订阅各收一份 |
 | `listener/DuplicateEventIT` | 2 | 重复投递、迟到事件（计数用差值，避免顺序依赖） |
 | `listener/DeadLetterIT` | 3 | 重试用尽进死信、死信保留原 key、失败不留半成品 |
-| `web/OrderApiIT` | 10 | 202/404/400、统计接口；**路径不存在/动词不对/`Content-Type` 不对/坏 JSON 四条框架错误的形状**（都断 `$.error` 不存在，防退回 Spring 默认体）、406 带 body |
+| `web/OrderApiIT` | 11 | 202/404/400、统计接口；`CREATED` 缺金额是 400 且 `published` 计数不动（事件没进 broker）；**路径不存在/动词不对/`Content-Type` 不对/坏 JSON 四条框架错误的形状**（都断 `$.error` 不存在，防退回 Spring 默认体）、406 带 body |
 
 集成测试的 topic 名带随机后缀，本地反复跑不会读到上一次的位点。
 

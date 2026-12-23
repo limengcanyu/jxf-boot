@@ -137,6 +137,19 @@ class AuthIT extends AbstractMySQLIntegrationTest {
     }
 
     @Test
+    void passwordOver72BytesReturnsBadRequestNotServerError() {
+        // 64 个汉字 = 192 字节，能过 @Size(max = 64) 的字符校验；
+        // 修前会一路走到 BCryptPasswordEncoder.encode，抛
+        // "password cannot be more than 72 bytes" 变成 500。
+        String password = "密".repeat(64);
+        var result = client.post("/api/auth/register", """
+                {"username":"toolongpw","password":"%s"}""".formatted(password));
+
+        assertThat(result.status()).isEqualTo(400);
+        assertThat(result.body()).contains("72 字节");
+    }
+
+    @Test
     void malformedJsonReturnsBadRequestNotServerError() {
         var result = client.post("/api/auth/login", "{\"username\": ");
 

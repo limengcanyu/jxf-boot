@@ -22,6 +22,9 @@ import java.util.concurrent.TimeUnit;
  */
 final class SseTestClient implements AutoCloseable {
 
+    /** 一个客户端复用连接池：每次 open 都 new 一个且从不 close，几十条用例下来对端就开始拒连。 */
+    private static final HttpClient HTTP = HttpClient.newHttpClient();
+
     private final BlockingQueue<String> lines = new LinkedBlockingQueue<>();
     private final HttpResponse<InputStream> response;
     private final Thread reader;
@@ -56,7 +59,7 @@ final class SseTestClient implements AutoCloseable {
         if (lastEventId != null) {
             builder.header("Last-Event-ID", Long.toString(lastEventId));
         }
-        HttpResponse<InputStream> response = HttpClient.newHttpClient()
+        HttpResponse<InputStream> response = HTTP
                 .send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
         return new SseTestClient(response);
     }

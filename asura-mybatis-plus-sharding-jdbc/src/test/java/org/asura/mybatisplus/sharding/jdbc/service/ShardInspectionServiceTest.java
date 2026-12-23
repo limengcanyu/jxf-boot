@@ -7,6 +7,7 @@ import org.asura.mybatisplus.sharding.jdbc.service.dto.ShardTableStat;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -38,5 +39,15 @@ class ShardInspectionServiceTest {
         assertThat(service.dataSourceOf(1L)).isEqualTo("ds_1");
         assertThat(service.dataSourceOf(2L)).isEqualTo("ds_0");
         assertThat(service.dataSourceOf(100L)).isEqualTo("ds_0");
+    }
+
+    @Test
+    void dataSourceOfRejectsNonPositiveKeyInsteadOfReturningDs_1() {
+        ShardInspectionService service = new ShardInspectionService(registry);
+
+        // 改造前这里返回 "ds_-1"：一个看起来合法、实际不存在的库名，负数就这么静默流过了校验
+        assertThatThrownBy(() -> service.dataSourceOf(-1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("分库键");
     }
 }

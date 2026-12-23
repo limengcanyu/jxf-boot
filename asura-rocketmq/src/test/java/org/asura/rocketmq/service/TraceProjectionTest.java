@@ -80,6 +80,31 @@ class TraceProjectionTest {
 
         assertThat(projection.find("WB-1").orElseThrow().lastSequence()).isEqualTo(3);
         assertThat(projection.skippedOutOfOrderCount()).isEqualTo(1);
+        // 乱序不是重复：README 写的是"四类结果互斥"，混在一个计数里就没法判断上游到底在重投还是乱序
+        assertThat(projection.skippedDuplicateCount()).isZero();
+    }
+
+    /**
+     * 四个计数必须互斥，各自只记自己那一类。
+     *
+     * <p>原来 {@code skippedDuplicates} 是个"兜底计数"：乱序、终态拒绝都会往里加一次。
+     * 于是 {@code GET /api/stats} 上"重复 3 条"既可能是上游在重投，也可能是队列映射出了错、
+     * 还可能是签收后上游状态机倒退——三种完全不同的故障被压成一个数，读数的人只能猜。
+     */
+    @Test
+    @DisplayName("重复 / 乱序 / 终态拒绝各记各的，互不叠加")
+    void countersAreMutuallyExclusive() {
+        projection.apply(trace("WB-1", 1, TraceStatus.PICKED_UP));
+        projection.apply(trace("WB-1", 2, TraceStatus.DELIVERED));
+
+        assertThat(projection.apply(trace("WB-1", 2, TraceStatus.DELIVERED))).isFalse();  // 重复
+        assertThat(projection.apply(trace("WB-1", 1, TraceStatus.IN_TRANSIT))).isFalse(); // 乱序
+        assertThat(projection.apply(trace("WB-1", 3, TraceStatus.IN_TRANSIT))).isFalse(); // 终态拒绝
+
+        assertThat(projection.skippedDuplicateCount()).isEqualTo(1);
+        assertThat(projection.skippedOutOfOrderCount()).isEqualTo(1);
+        assertThat(projection.rejectedAfterTerminalCount()).isEqualTo(1);
+        assertThat(projection.acceptedCount()).isEqualTo(2);
     }
 
     @Test
@@ -155,7 +180,8 @@ class TraceProjectionTest {
         assertThat(projection.find("WB-1").orElseThrow().latestStatus()).isEqualTo(TraceStatus.DELIVERED);
         assertThat(projection.find("WB-1").orElseThrow().size()).isEqualTo(2);
         assertThat(projection.rejectedAfterTerminalCount()).isEqualTo(1);
-        assertThat(projection.skippedDuplicateCount()).isEqualTo(1);
+        // 终态拒绝既不是重复也不是乱序，两个计数都不能跟着涨
+        assertThat(projection.skippedDuplicateCount()).isZero();
         // 终态拒绝不算乱序：两者要分开计数，否则"上游状态机在倒退"和"生产端乱序"混成一个数
         assertThat(projection.skippedOutOfOrderCount()).isZero();
     }

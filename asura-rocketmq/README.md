@@ -82,7 +82,7 @@ docker run -d --name rmq-broker --network rmq -p 10911:10911 -p 10909:10909 \
 
 # 应用
 mvn -pl asura-rocketmq -am -DskipTests=true package
-java -jar asura-rocketmq/target/asura-rocketmq-1.6.1-SNAPSHOT.jar
+java -jar asura-rocketmq/target/asura-rocketmq-1.6.2-SNAPSHOT.jar
 ```
 
 `application.yml` 里 namesrv 默认 `127.0.0.1:9876`，换环境用 `ROCKETMQ_NAMESRV` 覆盖。
@@ -200,14 +200,14 @@ else                                     -> 追加
 ## 7. 测试
 
 ```bash
-# 单元 128 条：不启 Spring、不连 broker
+# 单元 129 条：不启 Spring、不连 broker
 mvn -B -pl asura-rocketmq -o -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
 
 # 集成 17 条：起 namesrv + broker 两个容器（首次拉镜像 370MB，broker 约 15 秒）
 mvn -B -pl asura-rocketmq -o -DskipTests -DskipITs=false -Pintegration verify
 ```
 
-行覆盖 **379/379 = 100%**、分支 **108/108 = 100%**、方法 112/112、类 30/30。
+行覆盖 **383/383 = 100%**、分支 **108/108 = 100%**、方法 113/113、类 31/31。
 
 两处曾经"只能靠真 broker"的覆盖缺口，这次靠抽工厂消掉了：`RocketMqConfig` 的
 `createConsumer(group)` 是包级方法，测试用匿名子类返回 mock，于是 `setNamesrvAddr` / `subscribe` /
@@ -228,7 +228,7 @@ mvn -B -pl asura-rocketmq -o -DskipTests -DskipITs=false -Pintegration verify
 | `ParcelTraceListenerTest` | 5 | 新轨迹 SUCCESS、重复也 SUCCESS、毒消息跳过不堵队列、业务失败 SUSPEND、一条坏消息不影响后一条 |
 | `ParcelAlertListenerTest` | 6 | ALERT/REMINDER 分流；重投延迟压到 10 秒级；未知 tag 重投；解析失败重投；订阅表达式 `ALERT \|\| REMINDER` |
 | `ParcelControllerTest` | 13 | 三个写接口都是 202 且 tag 对应；EXCEPTION 与 `/traces` 互斥（双向）；提醒的两道终态校验；列表/详情/告警/计数（含终态拒绝） |
-| `TraceProjection` 相关 | 10+7 | `TraceProjectionTest` 覆盖四类互斥结果（接收/重复/乱序/终态拒绝）与 `clear`；`AlertInboxTest` 覆盖同 msgId 只入箱一次、不同 msgId 同内容各记一条 |
+| `TraceProjection` 相关 | 11+7 | `TraceProjectionTest` 覆盖四类互斥结果（接收/重复/乱序/终态拒绝）与 `clear`，`countersAreMutuallyExclusive` 一条用例连发重复+乱序+终态各一次，断言三个跳过计数各为 1、接收为 2；`AlertInboxTest` 覆盖同 msgId 只入箱一次、不同 msgId 同内容各记一条 |
 | `ApiExceptionHandlerTest` | 15 | 400/404/503 的划分；校验错误逐条拼接；503 不泄露 namesrv；**枚举取值非法时点名字段、收到的值并列出全部合法取值**（不再和坏 JSON 共用一句话）、框架 404/405/415 与 406 的形状 |
 | `ResponseMappingTest` | 9 | 六个响应 DTO 的字段映射；地点去空白；时间缺省取当前；统计字段顺序 |
 | `RocketMqConfigTest` | 4 | 生产者 group/namesrv/超时/重试次数确实生效；消费者工厂被替换后 namesrv/订阅/监听器/start 全被调到（**不依赖本机有没有 broker**） |
@@ -240,7 +240,7 @@ mvn -B -pl asura-rocketmq -o -DskipTests -DskipITs=false -Pintegration verify
 
 | 用例 | 验证点 |
 | --- | --- |
-| `TraceOrderingIT` | 8 条同运单轨迹落同一队列、按序进时间线（DELIVERED 只放最后一条：签收后的轨迹会被终态拒绝）；重复序号被忽略；ALERT 不进时间线 |
+| `TraceOrderingIT` | 8 条同运单轨迹落同一队列、按序进时间线（DELIVERED 只放最后一条：签收后的轨迹会被终态拒绝）；重复序号与迟到的旧轨迹分开计数（重投 seq 3 只涨 `skippedDuplicates`，再发 seq 2 只涨 `skippedOutOfOrder`，时间线仍是 3 条）；ALERT 不进时间线 |
 | `DelayedReminderIT` | 提醒刚发出不可见、约 10 秒后到达，`deliveryDelayMillis` ≥ 9 秒 |
 | `ParcelApiIT` | 202/400/404 的边界：EXCEPTION 走 `traces` 被拒、非 EXCEPTION 走 `alerts` 被拒、序号 0 被拒；框架 404/405/415 与 406 的形状（都断"没有 `timestamp`"），`status=BOGUS` 断"列出全部合法取值" |
 
@@ -272,7 +272,7 @@ mvn -B -pl asura-rocketmq -o -DskipTests -DskipITs=false -Pintegration verify
 
 测试约定：每个用例用自己的运单号，计数断言一律用「前后差值」——上一轮的消息可能还在路上。
 
-写单元测试时撞到的四个坑（都跟 RocketMQ 客户端 API 的形状有关）：
+写单元测试时撞到的五个坑（前四个跟 RocketMQ 客户端 API 的形状有关，最后一个跟覆盖率统计有关）：
 
 1. **`DefaultMQProducer.send` 有 12 个重载**，`any(), any()` 会同时匹配
    `send(Message, MessageQueue, SendCallback)`（返回 void）与 `send(Message, MessageQueueSelector, Object)`
@@ -285,6 +285,10 @@ mvn -B -pl asura-rocketmq -o -DskipTests -DskipITs=false -Pintegration verify
 4. **消费者 `start()` 在 namesrv 不可达时会真抛异常**（`RemotingConnectException` 包在中层异常里）。
    这本身是有价值的断言，但断言"消息里能看出连的是哪个 namesrv"必须遍历整条 cause 链，
    顶层异常消息只有一句 `connect to 127.0.0.1:9876 failed`。
+5. **枚举 `switch` 在 JaCoCo 里永远差一个分支**。`switch (outcome) { case A -> ...; case B -> ...; }`
+   编译产物带一个"没有匹配的枚举常量"的合成分支（抛 `IncompatibleClassChangeError` 那条），
+   业务上走不到，JaCoCo 记成 missed，于是四条结果全测遍也只有 99.1%。想保住 100%,
+   就把它写成 `if / else if` 链——四个分支各自可达，缺口消失。
 
 ## 8. 上生产前要补的
 

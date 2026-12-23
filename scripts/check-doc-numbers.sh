@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# 文档数字一致性检查：README 里写的"N 条单元测试 / N 条集成测试"必须和实际报告对得上。
+#
+# 背景：这个仓库每轮改动都要同步 README 的测试条数与覆盖率数字，全靠手改。
+# 手改必然漂移：加了两条测试忘了改数字、删了测试数字还留着，
+# 读者看到的"73 条"其实是两个月前的事实。文档里最不该错的恰恰是这种可校验的硬数字。
+#
+# 判定：
+#   1) README 里 `N 条单元` 与实际 surefire-reports/*.xml 的 tests 总数对比
+#   2) README 里 `N 条集成` 与实际 failsafe-reports/*.xml 的 tests 总数对比
+#   3) README 内部同一口径出现两个不同数字 -> 文档自相矛盾
+#   4) 报告文件的 mtime 早于模块 src 下最新改动 -> 标注"报告可能过期"（不算失败）
+#
+# 只对比"两边都有"的情况：README 没写数字、或测试没跑过（无报告），都算 SKIP。
+# 报告过期时同样只提示不判失败——过期报告里的数字本身就是错的，
+# 拿它去判 README 对不对毫无意义。要拿到可信数字，先删报告目录重跑：
+#   rm -rf <模块>/target/surefire-reports <模块>/target/failsafe-reports
+#   （根本原因是 surefire 不清理已删除测试类的旧 XML，求和会把它们算进去）
+#
+# 用法：
+#   ./scripts/check-doc-numbers.sh                 # 全仓报告
+#   ./scripts/check-doc-numbers.sh --strict        # 数字不一致即退出码 1
+#   ./scripts/check-doc-numbers.sh asura-kafka      # 只看某几个模块
+#
+# 退出码：0 一致（或报告模式）；1 有不一致（仅 --strict）。
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT" || exit 2
+
+exec python3 - "$@" <<'PY'
+import glob
+import os
+import re
+import sys
+
+UNIT = re.compile(r'(\d+)\s*条单元')
+INTEG = re.compile(r'(\d+)\s*条集成')
+TESTS_ATTR = re.compile(r'<testsuite[^>]*?\btests="(\d+)"')
+
+args = sys.argv[1:]
+strict = '--strict' in args
+targets = [a for a in args if not a.startswith('-')]
+is_full_scan = not targets
+
+modules = targets or sorted(
+    d for d in os.listdir('.')
+    if d.startswith('asura-') and os.path.isdir(d)
+)
+
+
+def count_tests(pattern, module, want_it):
+    """返回 (tests 总数, 有效报告数, 最新 mtime, 孤儿报告数)。
+
+    两个陷阱，都会让数字虚高：
+    1) surefire 不清理已删除/改名测试类的旧 XML —— 按类名反查 src/test/java，
+       找不到源文件的就是孤儿，不计入。
+    2) 手工执行 `-Dtest='*IT' verify` 时 surefire 也跑 IT，报告混进
+       surefire-reports —— 所以必须按类名 `IT` 后缀区分，单测只数非 IT 类。
+       asura-kafka 就是这样从 88 虚高到"真实 73"的。
+    """
+    total = 0
+    files = 0
+    newest = 0.0
+    orphans = 0
+    for f in glob.glob(pattern):
+        cls = os.path.basename(f)[5:-4]
+        # 嵌套测试类的报告文件名是 Outer$Inner，源文件只有 Outer.java
+        outer = cls.split('$')[0]
+        src = os.path.join(module, 'src', 'test', 'java', outer.replace('.', '/') + '.java')
+        if not os.path.isfile(src):
+            orphans += 1
+            continue
+        if outer.split('.')[-1].endswith('IT') != want_it:
+            continue
+        try:
+            head = open(f, encoding='utf-8', errors='ignore').read(4000)
+        except OSError:
+            continue
+        m = TESTS_ATTR.search(head)
+        if m:
+            total += int(m.group(1))
+        files += 1
+        newest = max(newest, os.path.getmtime(f))
+    return total, files, newest, orphans
+
+
+def newest_source(module):
+    newest = 0.0
+    for root, _, files in os.walk(os.path.join(module, 'src')):
+        for n in files:
+            if n.endswith(('.java', '.yml', '.yaml', '.properties')):
+                newest = max(newest, os.path.getmtime(os.path.join(root, n)))
+    return newest
+
+
+rows = []
+problems = []
+
+for mod in modules:
+    readme = os.path.join(mod, 'README.md')
+    if not os.path.isfile(readme):
+        continue
+    text = open(readme, encoding='utf-8', errors='ignore').read()
+
+    doc_unit = sorted({int(x) for x in UNIT.findall(text)})
+    doc_int = sorted({int(x) for x in INTEG.findall(text)})
+
+    if len(doc_unit) > 1:
+        problems.append(f'{mod}: README 里单元测试条数自相矛盾 {doc_unit}')
+    if len(doc_int) > 1:
+        problems.append(f'{mod}: README 里集成测试条数自相矛盾 {doc_int}')
+
+    unit_actual, unit_files, unit_mtime, unit_orphans = count_tests(
+        f'{mod}/target/surefire-reports/TEST-*.xml', mod, want_it=False)
+    int_actual, int_files, int_mtime, int_orphans = count_tests(
+        f'{mod}/target/failsafe-reports/TEST-*.xml', mod, want_it=True)
+    if not int_files:
+        # 本仓库的 IT 一律用 `-Dtest='*IT' verify` 跑，报告落在 surefire-reports 里，
+        # failsafe 目录根本不生成。只看 failsafe 会把"集成 N 条"判成"未跑测试"。
+        int_actual, int_files, int_mtime, int_orphans = count_tests(
+            f'{mod}/target/surefire-reports/TEST-*.xml', mod, want_it=True)
+
+    src_mtime = newest_source(mod)
+    stale = []
+    if unit_files and unit_mtime < src_mtime:
+        stale.append('单测')
+    if int_files and int_mtime < src_mtime:
+        stale.append('集成')
+
+    def judge(doc, actual, files, is_stale, label):
+        if not doc:
+            return ('-', 'README 未标注', False)
+        if not files:
+            return ('?', '未跑测试', False)
+        if is_stale:
+            return ('⏳', '报告过期未核对', False)
+        d = doc[-1]
+        if d == actual:
+            return ('✓', '', False)
+        return ('✗', f'README {d} vs 实际 {actual}', True)
+
+    u_mark, u_note, u_bad = judge(doc_unit, unit_actual, unit_files, '单测' in stale, '单元')
+    i_mark, i_note, i_bad = judge(doc_int, int_actual, int_files, '集成' in stale, '集成')
+
+    if u_bad or i_bad:
+        problems.append(f'{mod}: ' + '；'.join(x for x in (u_note, i_note) if x))
+
+    orphans = []
+    if unit_orphans:
+        orphans.append(f'单测 {unit_orphans} 个孤儿 XML')
+    if int_orphans:
+        orphans.append(f'集成 {int_orphans} 个孤儿 XML')
+    rows.append((mod, u_mark, doc_unit[-1] if doc_unit else None, unit_actual if unit_files else None,
+                 i_mark, doc_int[-1] if doc_int else None, int_actual if int_files else None,
+                 ','.join(stale), '；'.join(orphans)))
+
+if not rows:
+    print('没有找到带 README 的模块。')
+    sys.exit(0)
+
+if '--tsv' in args:
+    # 机器可读：模块\t单元文档\t单元实际\t集成文档\t集成实际\t单元状态\t集成状态
+    for mod, u_mark, u_doc, u_act, i_mark, i_doc, i_act, _stale, _orphan in rows:
+        print('\t'.join(str(x) if x is not None else '' for x in
+                        (mod, u_doc, u_act, i_doc, i_act, u_mark, i_mark)))
+    sys.exit(0)
+
+width = max(len(r[0]) for r in rows) + 2
+print(f"{'模块':<{width}} {'单元(文档/实际)':<20} {'集成(文档/实际)':<20} 备注")
+print('-' * (width + 60))
+for mod, u_mark, u_doc, u_act, i_mark, i_doc, i_act, stale, orphan in rows:
+    u = f'{u_mark} {u_doc if u_doc is not None else "-"}/{u_act if u_act is not None else "-"}'
+    i = f'{i_mark} {i_doc if i_doc is not None else "-"}/{i_act if i_act is not None else "-"}'
+    note = []
+    if stale:
+        note.append(f'报告可能过期({stale})')
+    if orphan:
+        note.append(f'⚠{orphan}，数字不可信')
+    print(f'{mod:<{width}} {u:<20} {i:<20} {" ".join(note)}')
+
+verified = sum(1 for r in rows if r[1] in ('✓', '✗') or r[4] in ('✓', '✗'))
+skipped = sum(1 for r in rows if r[1] in ('-', '?', '⏳') and r[4] in ('-', '?', '⏳'))
+print(f'\n共 {len(rows)} 个模块：{verified} 个数字已核对，{skipped} 个整模块跳过，问题 {len(problems)} 处。')
+
+if problems:
+    print('\n不一致明细：')
+    for p in problems:
+        print(f'  - {p}')
+    print('\n修法：改 README 里的数字（以实际报告为准），或补跑测试后重新核对。')
+    if strict and not is_full_scan:
+        sys.exit(1)
+    if is_full_scan:
+        print('（全仓扫描时报告可能陈旧、或含已删除类的孤儿 XML，"实际值"只作线索；')
+        print('  判定请在单模块模式做：./scripts/healthcheck.sh <模块> —— 它会先清报告再跑测试）')
+else:
+    print('文档数字与实际测试条数一致。')
+
+sys.exit(0)
+PY

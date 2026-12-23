@@ -13,4 +13,9 @@ public class BufferFullException extends RuntimeException {
     public BufferFullException(String message) {
         super(message);
     }
+
+    /** 保留 Disruptor 的 {@code InsufficientCapacityException} 作 cause，排障时能看到是哪个环、多大。 */
+    public BufferFullException(String message, Throwable cause) {
+        super(message, cause);
+    }
 }

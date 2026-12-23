@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * HTTP 层：发布用 202、查不到的订单用 404、参数非法用 400。
@@ -23,6 +24,13 @@ import org.springframework.test.web.servlet.MockMvc;
  */
 @AutoConfigureMockMvc
 class OrderApiIT extends AbstractOrderEventIT {
+
+    private int publishedCount() throws Exception {
+        String json = mockMvc.perform(get("/api/stats"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        return com.jayway.jsonpath.JsonPath.<Integer>read(json, "$.published");
+    }
 
     @Autowired
     private MockMvc mockMvc;
@@ -69,6 +77,22 @@ class OrderApiIT extends AbstractOrderEventIT {
 
         mockMvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("CREATED 不给金额：400 直接打回，且事件没有进 broker")
+    void shouldReturnBadRequestWhenAmountMissingForCreated() throws Exception {
+        String body = """
+                {"orderId":"API-%s","sequence":1,"type":"CREATED"}
+                """.formatted(UUID.randomUUID());
+
+        int publishedBefore = publishedCount();
+        mockMvc.perform(post("/api/orders").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("请求参数不合法"))
+                .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("amount")));
+        // 拦在边界上的意义就在这里：不拦的话是 202 + 一条注定进死信的消息
+        assertThat(publishedCount()).isEqualTo(publishedBefore);
     }
 
     @Test

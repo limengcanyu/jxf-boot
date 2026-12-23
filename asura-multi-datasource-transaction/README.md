@@ -35,7 +35,7 @@ mvn -pl asura-multi-datasource-transaction -am clean package -DskipTests=true
 DB_URL='jdbc:mysql://127.0.0.1:13306/asura_test?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=Asia/Shanghai' \
 DB_USERNAME=root DB_PASSWORD=asura \
 MONGO_URI='mongodb://127.0.0.1:27017/asura_test?directConnection=true' \
-java -jar asura-multi-datasource-transaction/target/asura-multi-datasource-transaction-1.6.1-SNAPSHOT.jar
+java -jar asura-multi-datasource-transaction/target/asura-multi-datasource-transaction-1.6.2-SNAPSHOT.jar
 ```
 
 端口 8145（原来写 8080，与 `asura-admin` 冲突）。
@@ -147,13 +147,13 @@ mvn -B -pl asura-multi-datasource-transaction -am -Dtest='*IT' \
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-**行覆盖 278/278 = 100%，分支 90/90，方法 70/70，类 12/12，共 89 条单元测试 + 28 条集成测试。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
+**行覆盖 283/283 = 100%，分支 90/90，方法 71/71，类 13/13，共 89 条单元测试 + 28 条集成测试。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
 （MySQL 8.4 + Mongo 7 副本集，JVM 级单例，Docker 不可用时跳过）。DDL 用 `@Sql` 执行
 `db/schema-mysql.sql`，每个用例前 `delete from` + `dropCollection` 清场。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
-| `MultiTransactionAopTest` | 16 | 纯单元 | 全部提交、逆序提交、失败全回滚、第二个管理器取不到时回滚已开启的、未配置管理器时直接放过、回滚自身报错不覆盖业务异常、**提交阶段失败要回滚剩下的**、重复/空白/null 管理器名被拒、`@Order` 落在 `ExposeInvocationInterceptor` 之后、切点方法可调用、**外层已有事务时延迟提交 / 外层回滚时回滚 / 没有新事务时不注册回调 / 延迟提交失败只记日志** |
+| `MultiTransactionAopTest` | 16 | 纯单元 | 全部提交、逆序提交、失败全回滚、第二个管理器取不到时回滚已开启的、未配置管理器时直接放过、回滚自身报错不覆盖业务异常、**提交阶段失败要回滚剩下的**、重复/空白/null 管理器名被拒、`@Order` 落在 `ExposeInvocationInterceptor` 之后、切点方法可调用、**外层已有事务时延迟提交 / 外层回滚时回滚 / 没有新事务时不注册回调 / 延迟提交失败要回滚剩下的事务（不能只记日志）** |
 | `PlatformSalaryItemServiceTest` | 15 | 纯单元 | 回读而非返回入参、插入 0 行时不假装成功、失败路径异常必须冒出去、改名走 `updateById` 并保留 version、**乐观锁返回 false 必须报错**、编码不存在抛 `ResourceNotFoundException`、查询条件带编码、**itemCode/itemName 超长在入库前拒（含正好等于列宽的边界）**、**空编码拒、空名称放过**、**落库前 trim 编码与名称**、**先 trim 再判长度（22 个 char 填 20 宽的列不该被拒）** |
 | `PlatformSalaryItemControllerTest` | 9 | 纯单元 | 各端点转发、两个 rollback 端点纯转发、异常不被 catch、`get` 命中 200 / 未命中 404 |
 | `AggregateServiceTest` | 7 | 纯单元 | 跨库写的先后顺序、`failAfter` 抛异常、批量写 3 行 + 1 文档、**空数组在写任何库之前就被拒**、MysqlService 只碰 MySQL |
@@ -213,8 +213,11 @@ docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
   外层随后回滚 MySQL，结果就是 **MySQL 没行、Mongo 有文档**——实测能稳定复现（`ITEM_009`：
   `expected: <0> but was: <1>`）。现在切面在**开启任何事务之前**采样
   `TransactionSynchronizationManager.isActualTransactionActive()`，边界不在本层时把新建的事务注册到
-  外层 `afterCompletion`：外层提交才补提交，外层回滚就跟着回滚，补提交失败只记 error（没有 XA，
-  这是能拿到的最好结果），绝不静默留下半条数据。
+  外层 `afterCompletion`：外层提交才补提交，外层回滚就跟着回滚。补提交失败时**先把剩下未提交的
+  事务回滚掉再记 error**（没有 XA，已提交的那部分撤不掉，但剩下那些既不能提交也不能就这么挂着，
+  否则连接和 `TransactionSynchronization` 一直不释放）。日志里打的是管理器的 **bean 名**而不是类名：
+  两个 JDBC 管理器的类名都叫 `DataSourceTransactionManager`，只打类名等于没说是哪个库，
+  而"部分提交"恰好是唯一需要人工核对的那种故障。
 - **`Double` 那类"能解析就放行"的问题这里换成"能存下就放行"。** `item_code varchar(20)`、
   `item_name varchar(200)`，超长时 MySQL 抛 `Data too long`，应用层是 500——客户端自己就能改的错误。
   现在在 service 入口按列宽校验（含"正好等于 20 要通过"的边界用例）。

@@ -6,12 +6,18 @@
 	<parent>
 		<groupId>io.github.jiangxingfeng</groupId>
 		<artifactId>asura-boot</artifactId>
-		<version>1.6.1-SNAPSHOT</version>
+		<version>1.6.2-SNAPSHOT</version>
 	</parent>
 
 	<artifactId>asura-log</artifactId>
 
 	<dependencies>
+
+		<!-- 工具库按需声明：只有本模块用 StringUtils 之类，从根 pom 的公共依赖里挪出来的 -->
+		<dependency>
+			<groupId>org.apache.commons</groupId>
+			<artifactId>commons-lang3</artifactId>
+		</dependency>
 		<!-- 通用工具：traceId 用 ULID 生成 -->
 		<dependency>
 			<groupId>io.github.jiangxingfeng</groupId>

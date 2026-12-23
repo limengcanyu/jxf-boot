@@ -39,6 +39,17 @@ class JsonUtilsTest {
     }
 
     @Test
+    @DisplayName("多出来的字段不炸：Jackson 3 默认忽略未知字段，跨版本升级时老报文仍能解")
+    void unknownFieldIsIgnored() {
+        // Jackson 2 的默认值是 FAIL_ON_UNKNOWN_PROPERTIES=true，这里会抛；Jackson 3 翻成了 false。
+        // 对 netty 这种"客户端可能比服务端旧"的链路是好事，但它是行为变化，必须钉住。
+        UserMessage parsed = JsonUtils.fromJson("{\"name\":\"李四\",\"age\":30,\"vip\":true}", UserMessage.class);
+
+        assertThat(parsed.name()).isEqualTo("李四");
+        assertThat(parsed.age()).isEqualTo(30);
+    }
+
+    @Test
     @DisplayName("非法报文抛 IllegalArgumentException，异常里带原始报文")
     void invalidJsonCarriesPayload() {
         assertThatThrownBy(() -> JsonUtils.fromJson("not-a-json", UserMessage.class))

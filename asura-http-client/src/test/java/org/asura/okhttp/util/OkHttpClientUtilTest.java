@@ -92,19 +92,45 @@ class OkHttpClientUtilTest {
     @Test
     @Order(2)
     void httpsClientWithRealCaBuildsVerifyClient() throws Exception {
-        // 必须是第二个跑：一旦建好 verifyCa 客户端就被静态缓存，但参数校验在其之前
-        try (InputStream ca = new ClassPathResource("client/ds.crt").getInputStream()) {
-            OkHttpClient client = OkHttpClientUtil.getHttpsClient(ca, "asura-test");
+        OkHttpClient client = verifyCaClient("client/ds.crt", "asura-test");
 
-            assertNotNull(client.sslSocketFactory(), "校验证书的客户端要换上装了 CA 的 SSL 工厂");
-            assertSame(client, OkHttpClientUtil.getHttpsClient(null, null), "建好后复用同一个实例");
-            // 校验 CA 的客户端不应跳过 hostname 校验
-            assertNotSame(Boolean.TRUE, client.hostnameVerifier() == null);
-        }
+        assertNotNull(client.sslSocketFactory(), "校验证书的客户端要换上装了 CA 的 SSL 工厂");
+        // 同一张证书再来一次：应当复用，别每次握手都重建 SSLContext
+        assertSame(client, verifyCaClient("client/ds.crt", "asura-test"), "同一张 CA、同一个别名应当复用同一个实例");
+        // 校验 CA 的客户端不应把 hostname 校验关掉
+        assertNotNull(client.hostnameVerifier(), "校验证书的客户端必须保留默认 hostname 校验");
     }
 
     @Test
-    @Order(3)
+    @DisplayName("换一张 CA 必须拿到另一个客户端，否则第二个 CA 被静默丢弃")
+    void differentCaGetsItsOwnClient() throws Exception {
+        // 原实现把"校验证书"的客户端也做成无键静态单例：先装 ds.crt 建好实例，
+        // 再用 other-ca.crt 调用时直接返回第一个实例 —— 传入的 CA 被丢掉。
+        // 后果不是"多一次握手失败"那么简单：本该只信任 other-ca 的调用，
+        // 实际拿 ds.crt 去验链，信任集合与调用方声明的不一致。
+        OkHttpClient ds = verifyCaClient("client/ds.crt", "ds");
+        OkHttpClient other = verifyCaClient("client/other-ca.crt", "other-ca");
+
+        assertNotSame(ds, other, "两台不同 CA 的客户端被合成了一个");
+        assertNotSame(ds.sslSocketFactory(), other.sslSocketFactory(), "SSL 工厂跟着 CA 走，不能共享");
+    }
+
+    @Test
+    @DisplayName("CA 与别名先校验，再查缓存——缓存命中不能把参数校验吞掉")
+    void caArgumentsAreValidatedBeforeCacheLookup() throws Exception {
+        verifyCaClient("client/ds.crt", "asura-test");
+
+        assertThrows(RuntimeException.class, () -> OkHttpClientUtil.getHttpsClient(null, "asura-test"),
+                "缓存已建好时传 null 证书也要报错，不能悄悄返回旧实例");
+        assertThrows(RuntimeException.class, () -> OkHttpClientUtil.getHttpsClient(InputStream.nullInputStream(), "asura-test"),
+                "空证书要报错");
+        assertThrows(RuntimeException.class, () -> OkHttpClientUtil.getHttpsClient(
+                new ClassPathResource("client/ds.crt").getInputStream(), " "),
+                "空白别名要报错");
+    }
+
+    @Test
+    @Order(4)
     @SuppressWarnings("unchecked")
     void trustAllTrustManagerAcceptsAnything() throws Exception {
         OkHttpClientUtil.getHttpsClient();
@@ -145,6 +171,12 @@ class OkHttpClientUtilTest {
             two.execute();
         } catch (Throwable e) {
             assertTrue(e.getMessage().contains("Unexpected default trust managers"), "报错要带上实际拿到的数组：" + e.getMessage());
+        }
+    }
+
+    private static OkHttpClient verifyCaClient(String classpathLocation, String alias) throws Exception {
+        try (InputStream ca = new ClassPathResource(classpathLocation).getInputStream()) {
+            return OkHttpClientUtil.getHttpsClient(ca, alias);
         }
     }
 

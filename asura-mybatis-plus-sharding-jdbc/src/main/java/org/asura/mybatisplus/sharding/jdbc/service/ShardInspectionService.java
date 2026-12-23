@@ -3,6 +3,7 @@ package org.asura.mybatisplus.sharding.jdbc.service;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.asura.mybatisplus.sharding.jdbc.domain.ShardKeys;
 import org.asura.mybatisplus.sharding.jdbc.service.dto.ShardTableStat;
 import org.asura.mybatisplus.sharding.jdbc.config.PhysicalDataSourceRegistry;
 import org.springframework.stereotype.Service;
@@ -35,9 +36,10 @@ public class ShardInspectionService {
     }
 
     /**
-     * 校验分片键与落点是否一致，返回实际库名，供测试断言。
+     * 分库键 → 物理库名，供测试与运维核对落点。与真正路由用的是同一份规则（{@link ShardKeys}），
+     * 早先这里自己写了一遍 {@code "ds_" + userId % 2}，负数会返回一个不存在的 {@code ds_-1}。
      */
     public String dataSourceOf(Long userId) {
-        return "ds_" + (userId % 2);
+        return ShardKeys.databaseOf(userId);
     }
 }

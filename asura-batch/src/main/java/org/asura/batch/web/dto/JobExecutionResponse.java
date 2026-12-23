@@ -3,10 +3,14 @@ package org.asura.batch.web.dto;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.springframework.batch.core.job.JobExecution;
 import org.springframework.batch.core.step.StepExecution;
@@ -20,7 +24,7 @@ import org.springframework.batch.core.step.StepExecution;
  *
  * <p>这份快照必须能回答三个问题，否则调用方只能去翻日志：
  * <ol>
- *   <li><b>为什么失败</b>：取 {@code getAllFailureExceptions()} 而不是 {@code getFailureExceptions()}。
+ *   <li><b>为什么失败</b>：job 级与 step 级都要取（只用 {@code getFailureExceptions()} 不够）。
  *       后者只有 job 级的异常；chunk 里跳过数超限（{@code SkipLimitExceededException}）、
  *       tasklet 抛 {@code IllegalStateException} 都记在 <b>step</b> 级，实测 6 行全脏的导入
  *       返回 {@code status=FAILED}、{@code skipCount=5}、{@code failures=[]}——原因一个字都没有。</li>
@@ -72,11 +76,34 @@ public record JobExecutionResponse(
                 visibleContextOf(execution));
     }
 
-    /** job 级 + 所有 step 级的失败原因，框架那边已经按"job 优先、去重、保序"聚好了。 */
+    /**
+     * job 级 + 所有 step 级的失败原因，job 级在前、按异常实例去重。
+     *
+     * <p>不用 {@code getAllFailureExceptions()}：它只是把两边拼起来，顺序取决于框架版本——
+     * Spring Batch 6 里 step 级排在 job 级之前，4.x 相反。顺序是接口契约的一部分
+     * （"根因在前"），由我们自己按 job → step 拼，不跟着框架实现走。
+     */
     private static List<String> failuresOf(JobExecution execution) {
-        return execution.getAllFailureExceptions().stream()
-                .map(JobExecutionResponse::describe)
-                .toList();
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        List<String> failures = new ArrayList<>();
+        collect(failures, seen, execution.getFailureExceptions());
+        for (StepExecution stepExecution : execution.getStepExecutions()) {
+            collect(failures, seen, stepExecution.getFailureExceptions());
+        }
+        return List.copyOf(failures);
+    }
+
+    private static void collect(List<String> target, Set<Throwable> seen, Collection<Throwable> throwables) {
+        if (throwables == null) {
+            return;
+        }
+        for (Throwable throwable : throwables) {
+            // 同一个异常对象可能同时挂在 job 和 step 上，去重按实例而不是按文案：
+            // 两行脏数据产生两条消息完全相同的跳过异常是正常的，按文案去重会把它们吞掉
+            if (throwable != null && seen.add(throwable)) {
+                target.add(describe(throwable));
+            }
+        }
     }
 
     private static String describe(Throwable throwable) {

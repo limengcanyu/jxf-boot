@@ -128,6 +128,18 @@ class HttpEnvelopeIT extends AbstractTenantIT {
     }
 
     @Test
+    @DisplayName("路径变量类型不对 → 400 统一信封（改造前落到 Boot 默认错误页）")
+    void typeMismatchOnPathVariable() {
+        HttpApi api = new HttpApi(port);
+        HttpApi.Response response = api.get("/api/users/abc", Map.of("X-Tenant-Id", "tenant_a"));
+
+        assertProblem(response, 400, "请求有误");
+        assertThat(response.json().get("detail").asString()).contains("id").contains("abc");
+        // Boot 默认错误页的特征字段，出现任何一个就说明它没走我们的处理器
+        assertThat(response.body()).doesNotContain("timestamp").doesNotContain("org.springframework");
+    }
+
+    @Test
     @DisplayName("业务错与框架错同一个信封：业务 404 也是 problem+json + 中文标题")
     void businessErrorKeepsSameShape() {
         HttpApi api = new HttpApi(port);

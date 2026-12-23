@@ -22,10 +22,16 @@ import java.security.KeyStore;
 @Configuration
 public class SslConfig {
 
+    /**
+     * @param trustStoreType 信任库格式；只支持 {@code PKCS12} 时，用户换成 JKS 的信任库会在启动期报
+     *                       "not found"，看起来像文件损坏。这是配置项而不是常量。
+     */
     @Bean
     public SSLContext sslContext(@Value("${asura.ssl.trust-store}") Resource trustStore,
-                                 @Value("${asura.ssl.trust-store-password}") String password) throws Exception {
-        KeyStore keyStore = KeyStore.getInstance("PKCS12");
+                                 @Value("${asura.ssl.trust-store-password}") String password,
+                                 @Value("${asura.ssl.trust-store-type:PKCS12}") String trustStoreType)
+            throws Exception {
+        KeyStore keyStore = KeyStore.getInstance(trustStoreType);
         try (InputStream in = trustStore.getInputStream()) {
             keyStore.load(in, password.toCharArray());
         }

@@ -52,10 +52,21 @@ public class ReactiveUserService {
                 }));
     }
 
+    /**
+     * 与阻塞侧同一条契约：改邮箱撞车回 409，且"留住自己的邮箱"必须放行（自更新不该被自己挡住）。
+     *
+     * <p>响应式侧的状态码本来就对（r2dbc-mysql 把 1062 翻成 {@code DuplicateKeyException}，handler 判 409），
+     * 差异在文案：走数据库兜底时回的是那句通用的"email 已存在，请换一个邮箱"，与 create 的
+     * "邮箱已存在：xxx"不是同一句、也不带具体值。放进服务层检查，四套实现才真正共用一条契约。
+     */
     public Mono<User> update(Long id, CreateUserCommand command) {
         return repository.findById(id)
                 .switchIfEmpty(Mono.error(() -> new ResourceNotFoundException("用户不存在：" + id)))
-                .flatMap(existing -> repository.update(new User(id, command.name(), command.age(), command.email())))
+                .flatMap(existing -> repository.findByEmail(command.email())
+                        .filter(other -> !other.id().equals(id))
+                        .flatMap(other -> Mono.<Void>error(new ConflictException("邮箱已存在：" + command.email())))
+                        .then(Mono.defer(
+                                () -> repository.update(new User(id, command.name(), command.age(), command.email())))))
                 .flatMap(affected -> affected == 0
                         ? Mono.error(new ResourceNotFoundException("用户不存在：" + id))
                         : repository.findById(id));

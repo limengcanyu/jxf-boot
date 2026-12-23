@@ -285,6 +285,9 @@ class MultiTransactionAopTest {
         // 所以必须自己吞掉并留 error 日志（数据要不要人工核对，日志里说清楚）
         when(joinPoint.proceed()).thenReturn("ok");
         when(mongoStatus.isNewTransaction()).thenReturn(true);
+        // MySQL 也必须是"本切面新建的"，才能验证"提交失败后剩余事务被回滚"：
+        // 否则 owned 里只有 Mongo 一项，提交失败后栈是空的，断言不到任何回滚
+        when(mysqlStatus.isNewTransaction()).thenReturn(true);
         org.mockito.Mockito.doThrow(new RuntimeException("mongo commit failed"))
                 .when(mongoManager).commit(mongoStatus);
         List<org.springframework.transaction.support.TransactionSynchronization> registered = new ArrayList<>();
@@ -306,6 +309,9 @@ class MultiTransactionAopTest {
         registered.get(0).afterCompletion(
                 org.springframework.transaction.support.TransactionSynchronization.STATUS_COMMITTED);
         verify(mongoManager).commit(mongoStatus);
+        // 关键断言：Mongo 提交失败后，还没提交的 MySQL 必须回滚，不能留在"既没提交也没回滚"的状态
+        verify(mysqlManager).rollback(mysqlStatus);
+        verify(mysqlManager, never()).commit(mysqlStatus);
     }
 
     @Test
