@@ -22,7 +22,7 @@ docker run -d --name asura-temporal-server -p 7233:7233 -p 8233:8233 \
 
 ```bash
 mvn -pl asura-temporal -am clean package -DskipTests=true
-java -jar asura-temporal/target/asura-temporal-1.6.0.jar
+java -jar asura-temporal/target/asura-temporal-1.6.1-SNAPSHOT.jar
 ```
 
 数据库默认连本地真实 MySQL（`jdbc:mysql://127.0.0.1:3306/asura_temporal`，库不存在自动建），

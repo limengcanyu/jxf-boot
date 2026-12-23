@@ -35,7 +35,7 @@ mvn -pl asura-multi-datasource-transaction -am clean package -DskipTests=true
 DB_URL='jdbc:mysql://127.0.0.1:13306/asura_test?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=Asia/Shanghai' \
 DB_USERNAME=root DB_PASSWORD=asura \
 MONGO_URI='mongodb://127.0.0.1:27017/asura_test?directConnection=true' \
-java -jar asura-multi-datasource-transaction/target/asura-multi-datasource-transaction-1.6.0.jar
+java -jar asura-multi-datasource-transaction/target/asura-multi-datasource-transaction-1.6.1-SNAPSHOT.jar
 ```
 
 端口 8145（原来写 8080，与 `asura-admin` 冲突）。

@@ -29,7 +29,7 @@
 
 ```bash
 mvn -pl asura-restful -am -DskipTests=true clean package
-java -jar asura-restful/target/asura-restful-1.6.0.jar
+java -jar asura-restful/target/asura-restful-1.6.1-SNAPSHOT.jar
 # 端口 8141，context-path 是 /api，所以所有路径都带 /api 前缀
 ```
 

@@ -59,7 +59,7 @@ org/asura/mybatisplus/druid/multi/datasource
 ```bash
 export PATH="/Applications/IntelliJ IDEA.app/Contents/plugins/maven/lib/maven3/bin:$PATH"
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -DskipTests=true clean package
-java -jar asura-mybatis-plus-druid-multi-datasource/target/asura-mybatis-plus-druid-multi-datasource-1.6.0.jar
+java -jar asura-mybatis-plus-druid-multi-datasource/target/asura-mybatis-plus-druid-multi-datasource-1.6.1-SNAPSHOT.jar
 ```
 
 | 方法 | 路径 | 落在哪个库 | 说明 |
