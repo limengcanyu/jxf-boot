@@ -62,7 +62,8 @@ class HttpsClientRequestFactoryTest {
 
         assertThat(connection).isNotInstanceOf(HttpsURLConnection.class);
         assertThat(connection.getRequestMethod()).isEqualTo("POST");
-        // 超时沿用父类的默认值（未设置时为 0），说明父类逻辑确实被执行到了
+        // 这个工厂自己不给默认值（超时由创建它的 RestConfig 设），连接上仍是 0，
+        // 说明父类逻辑确实被执行到了、没有被我们拦住
         assertThat(connection.getConnectTimeout()).isZero();
     }
 }

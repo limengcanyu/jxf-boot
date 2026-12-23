@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.171 asura-ssl：安全重定向指向 443、出站请求永不超时
+
+这个模块 1.3.0 那一轮清掉了三处"照抄会出事"的写法（信任所有证书、强制 TLSv1、吞异常），
+覆盖率 34/34。这轮起真机（8146 https / 18080 http）从"这份代码被抄进生产之后会怎样"再看一遍，
+两处都是**页面能打开、接口 200、日志干净**，但踩上去后果很重。
+
+**问题一：两个 connector 的 `redirectPort` 都是 443，而不是 8146**
+
+从运行时对象读出来（真起 Tomcat，`TomcatWebServer.getTomcat().getService().findConnectors()`）：
+
+```
+scheme=https port=0  secure=true  redirectPort=443 localPort=49202
+scheme=http  port=18093 secure=false redirectPort=443 localPort=18093
+```
+`Connector` 的 `redirectPort` 默认就是 443，Boot 只负责把 `server.ssl.*` 应用上去，从不改它。
+在"HTTPS 就跑在 443"的环境里恰好对，而这个模块的 HTTPS 跑在 8146。后果：一旦应用里出现
+"必须走安全通道"的约束（Spring Security 的 `requiresSecure()`、web.xml 的
+`transport-guarantee=CONFIDENTIAL`），Tomcat 会把明文请求 302 到 `https://host:443`——
+那里没有任何东西在监听，浏览器只显示"拒绝连接"。日志里既没有这条重定向、也没有错误，
+排查方向会一路跑到 TLS 握手上去。
+
+修：主 connector 用 `addConnectorCustomizers(c -> c.setRedirectPort(server.port))`，
+附加的明文 connector 在创建时自己设一次（`addAdditionalConnectors` 塞进去的不保证经过 factory 的
+customizer）。`server.port` 为 0（随机端口）时不设，保留默认值——把 0 写进 `redirectPort` 只会换来
+一个更奇怪的失败。
+
+**问题二：出站 `RestTemplate` 的连接与读取超时都是 0（无限等）**
+
+`SimpleClientHttpRequestFactory` 的两个超时默认值在 `HttpURLConnection` 语义里是"永远等"。
+这个模块教的就是"客户端怎么调 HTTPS"，抄走之后第一件事就是发请求：对端接了 TCP 连接却不回包
+（负载高、被墙、忘配 keep-alive），调用线程会一直挂着，线程池占满之后整个应用一起不可用——
+一个"网络慢"变成"全站不可用"，而监控上只看到线程数升高。
+
+修：`asura.ssl.connect-timeout`（默认 3s）、`asura.ssl.read-timeout`（默认 10s），由 `RestConfig` 设到工厂上。
+
+数据：单测 11 → 14，行 34/34 → **42/42**、分支 4/4 → **8/8**、方法 13/13、类 5/5。
+IT 2 → 4：新增 `ConnectorRedirectIT`（端口用 `ServerSocket(0)` 现取 + `@DynamicPropertySource` 注入，
+断言两个 connector 的 `redirectPort` 都是主端口、两个端口都能走到同一个 `/echo`）。
+`RestConfigTest` 加了行为断言：真起一个只 `accept` 不回包的 `ServerSocket`，1s 超时的请求必须抛
+`ResourceAccessException`（根因 `SocketTimeoutException`）且在 5s 内返回——Spring 7 的工厂没有超时 getter，
+只能这么验。
+
+真机复验（8146 https / 18080 http）：
+```
+java -jar asura-ssl.jar  → Tomcat started on ports 8146 (https), 18080 (http)
+curl --cacert /tmp/asura-ssl.pem https://localhost:8146/echo → 200 hello ssl
+curl https://localhost:8146/echo（不加 --cacert）              → exit 60（默认信任库不认自签证书）
+curl http://localhost:18080/echo                              → 200 hello ssl
+curl http://localhost:8146/echo（明文打 HTTPS 口）              → 400
+```
+
+九项结构校验全过；本模块不用 Testcontainers，无容器残留（8146/18080 已停）。
+
+**顺手改的**：`get-requests.http` 里还是 8443（端口早就改成 8146 了），且注释写着"http 调用失败"，
+而明文口现在默认就不开——照着点只会以为路由坏了。
+
 ### 4.6.170 asura-admin：控制台一个按钮都点不动、被监控端谁都能改日志级别、SSRF 默认不设防
 
 这个模块的上一轮（1.3.0）已经把"匿名进不去、密码错进不去、只开四个端点"钉住了，

@@ -1445,7 +1445,8 @@
   两个参考样例：①**Lua 与 TTL 必须跑真 Redis**——mock 能证明调用了 `execute`，证明不了脚本语法和过期时间；
   ②**"调用形状"也能单测**——KEYS 带没带前缀、ARGV 是秒还是毫秒、脚本 `getResultType` 是不是 `Long`、
   四个序列化位置各是什么类型，这些 mock 下全能钉住，而且错了在真 Redis 上一样错。
-- `asura-ssl`：已整改完成，11 条纯单元（行覆盖 34/34 = 100%，分支 4/4）+ `HttpsEchoIT`（2 条集成，`RANDOM_PORT` 真起 Tomcat），
+- `asura-ssl`：已整改完成（第二轮 4.6.171），14 条纯单元（行覆盖 42/42 = 100%，分支 8/8、方法 13/13、类 5/5）+
+  `HttpsEchoIT`(2) + `ConnectorRedirectIT`(2)（`RANDOM_PORT` / `DEFINED_PORT` 真起 Tomcat），
   可作为**反向断言**的参考样例：除了"配了信任库能通"，还要断言"默认信任库必须握手失败"——
   只有正向 200 的话，"信任所有证书"的写法同样能过。单元侧守的是同一类回退：
   `SslConfigTest` 要求口令错/信任库缺失时抛 `IOException`（不是给个空上下文），
@@ -1453,6 +1454,19 @@
   ——默认 `RestTemplate` 也能发 HTTPS，只断言"bean 非 null"发现不了回退。
   另一条小坑：`SSLContext#getSocketFactory()` 每次调用返回**新实例**，断言要落在类型与
   "不是 JDK 默认那一份"上，`isSameAs` 必然失败。
+  第二轮补的两条都属于"配置看着对、行为不对"：①**两个 connector 的 `redirectPort` 要指向真正的
+  HTTPS 端口**——Tomcat 的 `Connector` 默认 `redirectPort=443`，Boot 从不为它做任何事；HTTPS 跑在 8146 时，
+  一旦出现 `requiresSecure()`/`CONFIDENTIAL` 约束，Tomcat 把明文请求重定向到 `https://host:443`，
+  那里没有监听，浏览器只显示"拒绝连接"。断言方式是在 IT 里从 `TomcatWebServer.getTomcat().getService()
+  .findConnectors()` 取运行时 connector，断言 `getRedirectPort()` 等于主端口——这条只有真起 Tomcat 才测得到，
+  `SslConfigureTest` 的纯单元只能验 customizer 把 443 改成了 8146。
+  ②**出站 `RestTemplate` 必须有超时**——`SimpleClientHttpRequestFactory` 默认 0 = 无限等，
+  对端接了连接不回包就把调用线程永久挂住。这条**没法用 getter 断言**（Spring 7 的工厂没有超时 getter），
+  只能从行为验：单测里起一个 `ServerSocket` 只 `accept` 不说话，1s 超时的请求必须抛
+  `ResourceAccessException`（根因 `SocketTimeoutException`）且在 5s 内返回，`@Timeout(20)` 兜住"没超时就挂死"。
+  一个可复用的写法：`ConnectorRedirectIT` 的端口用 `ServerSocket(0)` 现取、经 `@DynamicPropertySource`
+  注入 `server.port`，不能留 `server.port=0`——那样 `SslConfigure` 读到的端口是 0，`redirectPort` 对不齐，
+  测试会退化成"断言 443 等于 443"的自证。
 - `asura-rabbitmq`：已整改完成（第三轮起 82 条单元，含 404/405/415 出口与配置下界），`RabbitTopologyConfigTest`/`IdempotencyStoreTest`（6 条单元）+
   `OrderFlowIT`/`PublishFailureIT`/`DeadLetterIT`/`FanoutIT`（7 条集成，`rabbitmq:4-management`），
   可作为"失败路径也要测"的参考样例：死信、路由不到、消费幂等都各有断言。
