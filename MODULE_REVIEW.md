@@ -6486,6 +6486,42 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.198 asura-mybatis-plus-druid-dynamic-datasource：`/api/users/abc` 回的是 Boot 默认错误页，不是本模块的信封
+
+P1 第七个模块。92 条单测 + 23 条 IT，行 370/370、分支 82/82、方法 128/128 全 100%。
+多租户这块的核心防线前面都在：`strict: true`（未知 key 抛异常而不是静默落主库）、
+Filter 里 finally poll、`register` 串行化 + 失败回滚池、种子靠唯一键而不是"先数再插"、
+过滤器手写 404 与处理器逐字段同形。本轮一处，附带把分支覆盖从 98.75% 补到 100%：
+
+**缺陷：`MethodArgumentTypeMismatchException` 没有任何处理器**
+
+`GET /api/users/{id}` 的 id 是 `Long`，前端传 `abc`、传空串、或者把 `?size=abc` 打错，
+Spring 抛的都是 `MethodArgumentTypeMismatchException`。它既不是本模块的 `ApiException`，
+**也不在 Spring 自带的那份"已映射清单"里**——`ResponseEntityExceptionHandler` 只覆盖
+`MethodArgumentNotValid`、`HttpMessageNotReadable`、`NoResourceFound`、405/415/406 这几类。
+没人接就一路落到 `/error`，回的是 `{"timestamp":…,"status":400,"error":"Bad Request","path":…}`：
+英文标题、多一个 `timestamp`、形状与 `Problems` 信封不同。这与模块自己立的
+"全模块唯一信封"正好相反，而且这是最常触发的一类客户端错误。
+
+修法：`ApiExceptionHandler` 显式接住，回 400 + `application/problem+json`，detail 说清
+"参数 id 的值 abc 无法转换为 Long"，并带上 `field`；`getRequiredType()` 为 null 时写"期望类型"
+而不是把 `null` 拼进文案。
+
+**顺带补齐的覆盖率**：`handleMediaTypeNotSupported` 里 `received == null` 那条
+（请求压根没带 `Content-Type`）一直没测，分支停在 79/80。补一条单测后 82/82。
+
+**踩坑一：新 IT 一开始传 `X-Tenant-Id: it_envelope` 拿到 404「租户不存在」。**
+`AbstractTenantIT.registerTenantDataSources(registry, dataset)` 里的 `dataset` 只是**库名前缀**
+（`it_envelope_platform`），数据源的 key 仍是 `platform`/`tenant_a`/`tenant_b`。
+请求头要传 key，不是 dataset 名。
+
+**踩坑二：`new HttpMediaTypeNotSupportedException(null, List.of(...))` 编译不过。**
+Spring 6.2+ 有两个构造器（`@Nullable String` 与 `@Nullable MediaType` 作首参），传 `null`
+是 ambiguous，必须写成 `(MediaType) null`。
+
+**体检**：`bash scripts/healthcheck.sh asura-mybatis-plus-druid-dynamic-datasource --with-it` →
+PASS 16 / FAIL 0，单测 92 条、IT 23 条，跑完自动清 testcontainers 容器。
+
 ### 4.6.197 asura-mybatis-plus：审计的操作人来自请求头却按列宽硬写，超长就整条留痕消失
 
 P1 第六个模块。144 条单测 + 20 条 IT，行 523/523、分支 130/130、方法 207/207 全 100%。
