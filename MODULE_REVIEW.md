@@ -6486,6 +6486,33 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.200 asura-mybatis-plus-sharding-jdbc：分片键换算抄了四份，负数一路拼出 `ds_-1`
+
+P1 第九个模块。130 条单测 + 34 条 IT，行 418/418、分支 126/126、方法 144/144、类 28/28 全 100%。
+这模块的分片本体做得扎实：物理池只用 Druid（ShardingSphere 的 `StorageUnit` 从标准属性里取 `url`，
+Hikari 的 `jdbcUrl` 取不到会 NPE）、建表脚本必须先在物理库执行、建池/建表都做成
+`create(properties, poolFactory, schemaInitializer)` 的参数以便单测覆盖补偿逻辑、路由断言一律用行数差值。
+本轮一处：
+
+**缺陷：`% 2` 的换算散在四处，没有一处挡负数**
+
+规则文件写的是 `ds_${user_id % 2}` 与 `t_order_${order_id % 2}`，Java 侧为了"提前算出落点"（给分页、
+给巡检接口回报库名）手写了同样的取模：`OrderService.require`、`OrderService.listByUser`、
+`ShardInspectionService.dataSourceOf` 各一份。Java 的 `%` 对负数返回负数——`dataSourceOf(-1L)` 会返回字符串
+**`"ds_-1"`**，形状与 `ds_0`/`ds_1` 完全同构，调用方不会察觉，只会拿到"该分库没有数据"。
+一个不存在的库名被当成正常返回值往下传，比抛异常难查得多。
+
+修法：新增 `domain/ShardKeys`（`DATABASE_COUNT`/`TABLE_COUNT`、`databaseOf(Long)`、`tableOf(Long)`），
+非正数与 null 直接 `IllegalArgumentException`（消息带"分库键"/"分表键"/"null"，能从日志直接定位是哪个入参），
+三处调用点全部改为调它，`ShardInspectionServiceTest` 补一条"负数必须抛而不是回 ds_-1"的回归。
+
+**踩坑**：`ShardKeysTest` 是 `sharding-rules.yaml` 的镜像，不是自由断言——任何调整分片数或表达式的人
+必须同时改这两处，否则会出现"规则说 4 库、代码算 2 库"这种只在生产数据量上来后才暴露的错位。
+这条约束写在测试类注释里，靠人的自觉与 README 第 6 节第 23 条互指。
+
+**体检**：`bash scripts/healthcheck.sh asura-mybatis-plus-sharding-jdbc --with-it` →
+PASS 16 / FAIL 0，单测 130 条、IT 34 条，跑完自动清 testcontainers 容器。
+
 ### 4.6.199 asura-mybatis-plus-druid-multi-datasource：同一订单里两个同名商品，报的是"订单号已存在"
 
 P1 第八个模块。124 条单测 + 36 条 IT，行 486/486、分支 112/112、方法 184/184 全 100%。
