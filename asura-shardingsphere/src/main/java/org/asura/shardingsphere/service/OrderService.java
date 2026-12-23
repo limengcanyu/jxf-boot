@@ -29,7 +29,9 @@ public class OrderService {
     }
 
     public Order place(CreateOrderCommand command) {
-        orderRepository.findByOrderNo(command.orderNo()).ifPresent(existing -> {
+        // 唯一性预检必须读主库：读写分离下副本有延迟，读副本会放过刚提交的单号，
+        // 而 t_order 上没有 order_no 唯一键（分片规格下它也只能保证单表内唯一），这条读是唯一的闸。
+        PrimaryReadHint.read(() -> orderRepository.findByOrderNo(command.orderNo())).ifPresent(existing -> {
             throw new ConflictException("订单号已存在：" + command.orderNo());
         });
         return orderRepository.save(Order.create(command.orderNo(), command.userId(), command.amount()));
@@ -70,7 +72,9 @@ public class OrderService {
     public Order cancel(Long id) {
         Order cancelled = require(id).cancel();
         orderRepository.updateStatus(id, cancelled.status());
-        return require(id);
+        // 不再回读：读写分离下这次 SELECT 会落到副本，复制延迟期间读回来的还是 CREATED，
+        // 客户端看到"取消没生效"就会一直重试。状态就是刚写下去的那个值，没必要再问一次库。
+        return cancelled;
     }
 
     public void delete(Long id) {

@@ -6486,6 +6486,40 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.201 asura-shardingsphere：单号唯一性预检读的是副本，取消后的回读返回旧状态
+
+P1 第十个模块（五套规格：只分表 / 只分库 / 分库分表 / 读写分离 / 字段加密）。197 条单测 + 45 条 IT，
+行 641/641、方法 249/249、类 52/52 全 100%，分支 198/208。这轮的两处缺陷都只出现在**读写分离**规格：
+其余规格下 `ds_write` 与 `ds_read` 是同一批库，任何"写后立刻读"都能读到，缺陷被掩盖。
+
+**缺陷一：`place` 的唯一性预检被路由到副本，同号订单能写进去**
+
+`OrderService.place` 先 `findByOrderNo` 判重，再 `save`。这是普通 `SELECT`，读写分离下按规则落到
+`ds_read`；副本有复制延迟时看不到主库刚提交的那一单，预检返回"可用"，紧接着就写入第二条同号订单。
+数据库侧兜不住：`t_order` 上没有 `order_no` 唯一键（分片规格下唯一键最多只能保证单个物理表内唯一，
+所以这些 schema 一个唯一键都没建），这条读是唯一的闸。
+
+修法：新增 `service/PrimaryReadHint`，用 `HintManager.setWriteRouteOnly()` 把这次读钉在主库；
+`HintManager` 是线程级的，且必须 try-with-resources（漏掉 `close()` 会让 Tomcat 复用的线程此后一直打主库）。
+只分片的规格下这条提示没有对应规则，会被忽略，调用点不需要按 profile 分支。
+
+验证方式是**先红后绿**：在 `ReadWriteSplittingRoutingIT`（`ds_read` 指向空库，模拟"副本严重滞后"）里加
+`duplicateOrderNoIsRejectedEvenWhenTheReplicaIsEmpty`，把 `PrimaryReadHint` 摘掉跑一次 → 失败
+（两单同号都成功），装回去 → 通过。
+
+**缺陷二：`cancel` 写完之后回读一次，读回来还是旧状态**
+
+`cancel` = `require(id).cancel()` → `updateStatus` → `require(id)`。第二次 `require` 同样是 `SELECT`，
+落到副本，延迟期间读回 `CREATED`：客户端看到"取消没生效"会一直重试，列表页也永远不变。这次回读本身也是多余的——
+状态就是刚写下去的那个值。修法：直接返回内存里的 `cancelled`，并把 `cancelWritesThenReReads` 改成
+`cancelWritesAndDoesNotReRead`（`verify(repository, times(1)).findById(...)`），补一条幂等取消的读次数断言。
+
+**顺带**：`OrderServiceTest` 补 `require(null)`（原覆盖缺口）、`ApiExceptionHandlerTest` 补"约束异常无任何
+消息时 detail 不许是空"与"ErrorResponse 自带 title/type/instance 时兜底不许覆盖"，分支 193/208 → 198/208。
+
+**体检**：`bash scripts/healthcheck.sh asura-shardingsphere --with-it` → PASS 16 / FAIL 0，
+单测 197 条、IT 45 条，跑完自动清 testcontainers 容器。
+
 ### 4.6.200 asura-mybatis-plus-sharding-jdbc：分片键换算抄了四份，负数一路拼出 `ds_-1`
 
 P1 第九个模块。130 条单测 + 34 条 IT，行 418/418、分支 126/126、方法 144/144、类 28/28 全 100%。

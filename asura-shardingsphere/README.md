@@ -234,27 +234,39 @@ Hikari 的 `jdbcUrl` 直接让 `StorageUnit` NPE。
     `IllegalStateException`，被 500 兜底成"服务内部错误"；现在抛 `ConflictException`（409）。
     反过来说，**不要给 `IllegalStateException` 配全局 409 处理器**——框架自己抛的 `IllegalStateException`
     会被误判成"状态冲突"，真 bug 就看不见了。
+19. **“这次读的结果要决定能不能写”的读，必须读主库**。`place` 里的单号唯一性预检是普通的 `SELECT`，
+    读写分离规格下它被路由到副本；副本延迟期间看不到主库刚提交的那一单，预检说“单号可用”，
+    紧接着就多出一条同号订单——而 `t_order` 上没有 `order_no` 唯一键（分片规格下它也只能保证单表内唯一），
+    这条读就是唯一的闸。现在用 `PrimaryReadHint`（`HintManager.setWriteRouteOnly()`）把这次读钉在主库。
+    **`HintManager` 是线程级的，必须 try-with-resources**：漏了 `close()`，Tomcat 复用的那个线程之后所有
+    查询都会继续打主库，读库白搭。`ReadWriteSplittingRoutingIT#duplicateOrderNoIsRejectedEvenWhenTheReplicaIsEmpty`
+    （副本换成空库）是它的守门用例。
+20. **写完再回读一次，在读写分离下就是“读到旧值”**。`cancel` 原来是 `require(id).cancel()` → `updateStatus`
+    → `require(id)`，第二次读落到副本，延迟期间读回来还是 `CREATED`：客户端看到“取消没生效”会一直重试，
+    UI 永远不变成已取消。状态就是刚写下去的那个值，直接返回内存里的对象即可（顺带省一次查询）。
+    这类“写后回读”的断言要盯住**读了几次**（`verify(repository, times(1))`），否则回读消失或回来都不会被发现。
+
 
 ## 7. 测试
 
 ```bash
-# 单元测试（193 条，不启 Spring、不连库）
+# 单元测试（197 条，不启 Spring、不连库）
 #   领域/异常/转换器/仓储/服务/三个控制器 + ShardController / 配置 / 两个加密算法 / main
 mvn -B -pl asura-shardingsphere -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（44 条，起 Spring、真实分片、Testcontainers 的 mysql:8.4、真实 HTTP）
+# 集成测试（45 条，起 Spring、真实分片、Testcontainers 的 mysql:8.4、真实 HTTP）
 #   ShardingTableRoutingIT 7 / ShardingDatabaseRoutingIT 4 / ShardingDatabaseTableRoutingIT 2
-#   ReadWriteSplittingIT 3 / ReadWriteSplittingRoutingIT 1 / EncryptColumnIT 3 / OrderApiIT 8
+#   ReadWriteSplittingIT 3 / ReadWriteSplittingRoutingIT 2 / EncryptColumnIT 3 / OrderApiIT 8
 #   HttpEnvelopeIT 16
 mvn -B -pl asura-shardingsphere -am verify -Pintegration
 ```
 
-单测行覆盖 **638/638 = 100%**，方法 **247/247 = 100%**，类 **51/51**，分支 **193/208**（`verify -Pcoverage`，排除 `*IT`）。
-`WebApiTest` 覆盖"客户端错误不许 500"（缺 `userId`、坏 JSON、`PUT`、类型错），`ApiExceptionHandlerTest` 26 条
+单测行覆盖 **641/641 = 100%**，方法 **249/249 = 100%**，类 **52/52**，分支 **198/208**（`verify -Pcoverage`，排除 `*IT`）。
+`WebApiTest` 覆盖"客户端错误不许 500"（缺 `userId`、坏 JSON、`PUT`、类型错），`ApiExceptionHandlerTest` 28 条
 逐条钉住各出口（分片路由失败/分片表路由失败/数值越界、415/406、绑定结果无字段错误、兜底不泄露消息）；
 `HttpEnvelopeIT` 16 条是信封的端到端口径（真端口 + 裸 `HttpClient`，`Accept: xml` 打成功路径得 406 信封、
 打错误路径仍得错误信封）；
-`OrderServiceTest` 加两条分页上限用例（超限在进仓储之前就 400，边界 200 放行）。
+`OrderServiceTest` 加两条分页上限用例（超限在进仓储之前就 400，边界 200 放行），以及三条“取消不许回读”（`findById` 只许调一次）。
 两处需要"不连库也能测"的地方靠注入：`PhysicalDataSourceRegistry.create(properties, poolFactory)` 让单测塞 mock 池，
 `ShardingDataSourceConfiguration.dataSource` 用 `mockStatic(YamlShardingSphereDataSourceFactory)` 断言规则里的
 `databaseName` 确实被配置值替换。
