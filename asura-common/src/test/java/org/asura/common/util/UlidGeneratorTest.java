@@ -7,6 +7,7 @@ import java.time.ZoneId;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** {@link UlidGenerator} 的纯单元测试：长度、时区换算、时间往返。 */
@@ -102,5 +103,66 @@ class UlidGeneratorTest {
         assertFalse(UlidGenerator.isValid("01ARZ3NDEKTSV4RRFFQ69G5FAI"));
         assertFalse(UlidGenerator.isValid("too-short"));
         assertFalse(UlidGenerator.isValid(null));
+    }
+
+    @Test
+    void parseRejectsUlidThatIsValidAlphabetButIllegalValue() {
+        // 26 个字符都在字母表里、长度也对，但 I 是被 Crockford 排除的字符。
+        // Ulid.from 不会抛，原来 parse 直接给出公元 3120 年——校验器和解析器两套口径
+        String bad = "IIIIIIIIIIIIIIIIIIIIIIIIII";
+        assertFalse(UlidGenerator.isValid(bad));
+
+        assertThrows(IllegalArgumentException.class, () -> UlidGenerator.parse(bad));
+        assertThrows(IllegalArgumentException.class, () -> UlidGenerator.parseInstant(bad));
+        assertThrows(IllegalArgumentException.class, () -> UlidGenerator.parse(bad, ZoneId.of("UTC")));
+    }
+
+    @Test
+    void parseRejectsNullInsteadOfJdkMessage() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> UlidGenerator.parse(null));
+        assertTrue(e.getMessage().contains("ULID"), "消息要说明是 ULID 不合法，而不是 JDK 的 Invalid ULID: \"null\"");
+        assertThrows(IllegalArgumentException.class, () -> UlidGenerator.parseInstant(null));
+    }
+
+    @Test
+    void parseRejectsOverflowingFirstChar() {
+        assertThrows(IllegalArgumentException.class,
+                () -> UlidGenerator.parse("8ZZZZZZZZZZZZZZZZZZZZZZZZZ"),
+                "8 开头的 26 位是 128 位溢出，isValid 已判非法，parse 必须一致");
+    }
+
+    @Test
+    void generateExplainsOutOfRangeTime() {
+        // ULID 的时间戳只有 48 位，1970 之前与 10890 年之后都放不下。
+        // ulid-creator 原话是 Invalid time value，看不出是哪个值越界、也不知道边界在哪
+        IllegalArgumentException before = assertThrows(IllegalArgumentException.class,
+                () -> UlidGenerator.generate(LocalDateTime.of(1800, 1, 1, 0, 0), ZoneId.of("UTC")));
+        assertTrue(before.getMessage().contains("10889"), "消息要给出上界");
+        assertTrue(before.getMessage().contains("1800"), "消息要带上越界的实际时间");
+        assertTrue(before.getCause() instanceof IllegalArgumentException, "原始异常要保留");
+
+        IllegalArgumentException after = assertThrows(IllegalArgumentException.class,
+                () -> UlidGenerator.generate(LocalDateTime.of(12000, 1, 1, 0, 0), ZoneId.of("UTC")));
+        assertTrue(after.getMessage().contains("12000"));
+    }
+
+    @Test
+    void generateRejectsNullArguments() {
+        assertThrows(NullPointerException.class, () -> UlidGenerator.generate(null, ZoneId.of("UTC")));
+        assertThrows(NullPointerException.class,
+                () -> UlidGenerator.generate(LocalDateTime.of(2024, 1, 1, 0, 0), null));
+        assertThrows(NullPointerException.class, () -> UlidGenerator.parse(UlidGenerator.generate(), null));
+    }
+
+    @Test
+    void stillParsesAfterValidationAdded() {
+        // 加了校验之后合法输入的往返不能变
+        LocalDateTime time = LocalDateTime.of(2024, 6, 1, 12, 30, 15);
+        String ulid = UlidGenerator.generate(time);
+
+        assertEquals(time, UlidGenerator.parse(ulid));
+        assertEquals(UlidGenerator.parse(ulid).atZone(UlidGenerator.DEFAULT_ZONE).toInstant(),
+                UlidGenerator.parseInstant(ulid));
     }
 }

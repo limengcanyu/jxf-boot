@@ -6486,6 +6486,60 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.176 asura-common：校验器说这串非法，解析器却给出公元 3120 年
+
+这个模块第二轮已经把工具类扫过一遍：UUID v7 生成器每次 `new` 导致 2000 次里 1010 次倒序、
+`parseTimestamp` 把 v4 的位当时间戳解析出公元 8885 年、两个 `isValid` 对 `null` 口径相反。行覆盖 84/84。
+
+这轮从"同一份输入喂给不同入口，结论一致吗"再看，ULID 这边还漏了一个：**`isValid` 判非法的串，`parse` 照样返回一个时间**。
+
+**问题一：解析入口绕过了自家的校验**
+
+```
+UlidGenerator.isValid("IIIIIIIIIIIIIIIIIIIIIIIIII")   → false
+UlidGenerator.parse("IIIIIIIIIIIIIIIIIIIIIIIIII")     → 3120-12-01T04:50:33.633   ← 静默
+UlidGenerator.parseInstant(同上)                      → 3120-11-30T20:50:33.633Z  ← 静默
+```
+
+原因是 `parse` 里直接 `Ulid.from(ulid)`，而 `Ulid.from` 只保证"能按 Crockford Base32 凑出 128 位"，
+对含 `I/L/O/U`（被字母表排除的四个易混字符）的输入**不抛异常**，照样算出一个数。
+`isValid` 里那句注释明明写着这件事，却没被解析入口用上。
+
+危害比抛异常大得多：3120 年是个"看起来完全合理"的时间，脏数据会一路静默流下去；
+调用方如果"先 isValid 再 parse"，那没问题，可一旦直接 parse 外部数据（日志、消息、导入文件），
+得到的时间谁都看不出错。
+
+修法：三个解析入口统一走 `requireValid`，非法就抛 `IllegalArgumentException`，消息带上原值：
+
+```
+parse(null)         → 不是合法的 ULID: null            （原来是 JDK 的 Invalid ULID: "null"）
+parseInstant(bad)   → 不是合法的 ULID: IIII...II       （原来返回 3120 年）
+parse("8ZZZ...")    → 不是合法的 ULID: 8ZZZ...         （原来靠 Ulid.from 抛，消息里没有原值）
+```
+
+**问题二：越界时间只说 `Invalid time value`**
+
+ULID 的时间戳只有 48 位，1970 以前和 10889 年以后放不下。`UlidCreator.getUlid(-1)` 抛的是
+`IllegalArgumentException: Invalid time value`——没说哪个值、没说时区、也没说边界在哪：
+
+```
+generate(1800-01-01 @ UTC)  → Invalid time value
+```
+
+包装之后：
+
+```
+时间超出 ULID 可表示范围（1970-01-01 00:00 UTC 至 10889-08-02）: 1800-01-01T00:00 @ UTC
+```
+
+原始异常用 `cause` 保留，堆栈不丢。同时给三个入参补了 `requireNonNull`（带参数名），
+和 `UuidV7Utils.isVersion7` 的风格一致。
+
+**验证**：单元 45 条（行 91/91 = 100%，分支 38/38，方法 24/24，类 4/4）。
+探针复验：`parse(bad)` / `parseInstant(bad)` / `parse(null)` / `generate(1800)` / `generate(12000)` 全部按预期抛，
+合法往返不变。下游 `asura-log`（`TraceIdFilter` 只用 `generate()`）与 `asura-restful`
+（`IdExampleController` 用 `generate()` + `parseInstant(id)`，id 一定合法）的 115 条单测全绿，没有行为变更风险。
+
 ### 4.6.175 asura-auto-configuration：这个"自动配置示例"交出去就让人起不来、属性里有个从没被读的开关、返回的是 Java 的 toString
 
 模块主题是"自动配置怎么才生效"，前两轮把重点放在 `spring.factories` → `AutoConfiguration.imports`

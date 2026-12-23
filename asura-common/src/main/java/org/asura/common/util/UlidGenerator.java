@@ -7,11 +7,15 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.Instant;
+import java.util.Objects;
 import java.util.regex.Pattern;
 
 /**
  * ULID生成工具类
  * 默认使用中国时区（Asia/Shanghai），同时支持指定其他时区
+ *
+ * <p>生成与解析两个方向对"非法时间"的处理是一致的：都抛 {@link IllegalArgumentException}，
+ * 不返回一个看着像真的、实际是垃圾的值。</p>
  */
 public final class UlidGenerator {
 
@@ -45,12 +49,22 @@ public final class UlidGenerator {
      * @param zoneId 时区（如ZoneId.of("UTC")、ZoneId.of("America/New_York")等）
      */
     public static String generate(LocalDateTime localDateTime, ZoneId zoneId) {
+        Objects.requireNonNull(localDateTime, "localDateTime");
+        Objects.requireNonNull(zoneId, "zoneId");
+
         // 将本地时间转换为UTC时间戳（ULID要求基于UTC时间戳）
         ZonedDateTime zonedDateTime = localDateTime.atZone(zoneId);
         Instant instant = zonedDateTime.toInstant();
         long timestampMs = instant.toEpochMilli();
 
-        return UlidCreator.getUlid(timestampMs).toString();
+        try {
+            return UlidCreator.getUlid(timestampMs).toString();
+        } catch (IllegalArgumentException e) {
+            // ulid-creator 只说 "Invalid time value"，看不出是哪个值、也不是范围问题还是格式问题
+            throw new IllegalArgumentException(
+                    "时间超出 ULID 可表示范围（1970-01-01 00:00 UTC 至 10889-08-02）: "
+                            + localDateTime + " @ " + zoneId, e);
+        }
     }
 
     /**
@@ -64,8 +78,8 @@ public final class UlidGenerator {
      * 解析ULID的生成时间（转换为指定时区的LocalDateTime）
      */
     public static LocalDateTime parse(String ulid, ZoneId zoneId) {
-        Ulid ulidObj = Ulid.from(ulid);
-        Instant instant = Instant.ofEpochMilli(ulidObj.getTime());
+        Objects.requireNonNull(zoneId, "zoneId");
+        Instant instant = Instant.ofEpochMilli(requireValid(ulid).getTime());
         return LocalDateTime.ofInstant(instant, zoneId);
     }
 
@@ -86,7 +100,22 @@ public final class UlidGenerator {
      * 拿去做接口返回值会和 UUID v7 的 UTC 口径对不上。
      */
     public static Instant parseInstant(String ulid) {
-        return Instant.ofEpochMilli(Ulid.from(ulid).getTime());
+        return Instant.ofEpochMilli(requireValid(ulid).getTime());
+    }
+
+    /**
+     * 解析前必须过这一步。
+     *
+     * <p>{@link Ulid#from(String)} 只保证"能按 Crockford Base32 凑出 128 位"，不保证输入是 ULID：
+     * {@code Ulid.from("IIIIIIIIIIIIIIIIIIIIIIIIII")} 不抛异常，解析出来是公元 3120 年。
+     * 也就是说 {@link #isValid} 判成非法的字符串，直接丢给 {@link #parse} 会得到一个
+     * <b>看起来完全合理</b>的时间戳——脏数据会一路静默流到下游，比抛异常难查得多。</p>
+     */
+    private static Ulid requireValid(String ulid) {
+        if (!isValid(ulid)) {
+            throw new IllegalArgumentException("不是合法的 ULID: " + (ulid == null ? "null" : ulid));
+        }
+        return Ulid.from(ulid);
     }
 
     /**

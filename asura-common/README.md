@@ -94,6 +94,18 @@ org.asura.common
 （不少 JS 实现直接 `toLowerCase()`）时，调用方按 `isValid` 校验就会把合法数据当脏数据丢掉。
 现在正则加 `CASE_INSENSITIVE`，`i / l / o / u` 的大小写仍然都被拒。
 
+**解析入口现在自己也校验了。** 上一轮把 `isValid` 改成了大小写不敏感、能识别溢出，
+但 `parse` / `parseInstant` 里还是直接 `Ulid.from(ulid)`——于是出现一个很别扭的状态：
+`isValid("IIIIIIIIIIIIIIIIIIIIIIIIII")` 返回 `false`，可 `parse` 对同一个串给出 **公元 3120 年**。
+`Ulid.from` 只保证"能按 Crockford Base32 凑出 128 位"，不保证输入是 ULID，也不会抛异常。
+现在三个解析入口统一走 `requireValid`，非法输入抛 `IllegalArgumentException`（消息带原值），
+"校验器说非法、解析器照样给值"这种情况不会再出现。
+
+**`generate` 越界时给得出边界。** ULID 的时间戳只有 48 位，1970 以前和 10889 年以后都放不下。
+`ulid-creator` 的原话是 `Invalid time value`——看不出是哪个值越界，也不知道边界在哪，排查时只能猜。
+现在包装成 `时间超出 ULID 可表示范围（1970-01-01 00:00 UTC 至 10889-08-02）: 1800-01-01T00:00 @ UTC`，
+原始异常用 `cause` 保留。
+
 **删掉了 `User`。** `org.asura.common.entity.User`（`name` + `age`）全仓零引用，也没有 `serialVersionUID`。没有消费者的小实体留着只会让人以为它是某种约定。
 
 ## 6. 配置项
@@ -106,12 +118,12 @@ org.asura.common
 mvn -pl asura-common -am test
 ```
 
-39 条纯单元用例，不带 Spring 上下文，0.3 秒跑完，行覆盖 84/84 = 100%，分支 34/34 = 100%：
+45 条纯单元用例，不带 Spring 上下文，0.4 秒跑完，行覆盖 91/91 = 100%，分支 38/38 = 100%，方法 24/24，类 4/4：
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
 | `DynamicFieldObjectRespVOTest` | 15 | 取列去重排序、明细为空的行走跳过、两种输入返回同类型列表、表头拼接、缺列填空、`null` 入参、空列表、列表里的 `null` 行跳过、重复零件号先到先得、零件号为 `null` 的明细不挤占列位、数量为 `null` 填空串 |
-| `UlidGeneratorTest` | 11 | 26 位长度、时区换算、同一时刻不同时区等价、UTC 反解、小写与混合大小写合法、`i/l/o/u` 大小写都拒绝、溢出（首位 > 7）、非法字母表、`null` |
+| `UlidGeneratorTest` | 17 | 26 位长度、时区换算、同一时刻不同时区等价、UTC 反解、小写与混合大小写合法、`i/l/o/u` 大小写都拒绝、溢出（首位 > 7）、非法字母表、`null`、**解析入口拒绝字母表合法但值非法的串**、解析 `null` 的报错信息、解析拒绝溢出首位、越界时间的边界提示、三个入参的 `null`、加校验后合法往返不变 |
 | `UuidV7UtilsTest` | 9 | 版本位、时间戳落在生成窗内、字符串往返、时间戳不倒退、**2000 次连续生成严格递增且不重复**、非 v7 字符串被拒、`isValidV7String(null)` 返回 `false`、`parseTimestamp` 对 v4/v1 抛异常、`isVersion7(null)` 的报错信息 |
 | `HttpUtilsTest` | 4 | 中文编码、空格编码成 `%20`、保留字符编码、`null` 的异常信息 |
 
@@ -120,11 +132,18 @@ mvn -pl asura-common -am test
 - `null` 入参三连与"返回列表可修改"——对应上面 `getData` 不判空、`toList()` 不可变两个坑；
 - `consecutiveIdsAreMonotonic`——对应生成器每次 `new` 导致的倒序（改成静态实例前，2000 次里 1010 次失败）；
 - `parseTimestampRejectsNonV7`——改成抛异常之前的实现会返回公元 8885 年；
-- `isValidV7StringRejectsNull`、`acceptsLowercaseBecauseParserDoes`——对应两个校验器口径不一致。
+- `isValidV7StringRejectsNull`、`acceptsLowercaseBecauseParserDoes`——对应两个校验器口径不一致；
+- `parseRejectsUlidThatIsValidAlphabetButIllegalValue`、`generateExplainsOutOfRangeTime`——对应"校验器说非法、
+  解析器照样返回 3120 年"和"越界只说 Invalid time value"。
 
 ## 8. 踩过的坑
 
 1. **同一个类里两种 `null` 风格。** `getHead(null)` 能跑、`getData(null, rows)` 不能，写在同一个类里，看代码的人只会记住"它判空"，然后在 `getData` 上炸。判空要按方法对齐，不能按类对齐。
 2. **`toList()` 返回不可变列表。** Java 16 之后 `Stream.toList()` 很方便，但它是不可变的，和 `new ArrayList<>()` 混用就会出现"同一方法有时能改有时不能改"。要么全可变（`Collectors.toCollection(ArrayList::new)`），要么全不可变并写进文档，不能一半一半。
 3. **`URLEncoder.encode` 不是通用 URL 编码。** 名字里没有 `form`，但它就是 form 编码。凡是要拼路径、拼文件名，都得把 `+` 换回 `%20`。
+4. **有校验器不代表解析入口在用。** `isValid` 写得再细，`parse` 里绕过它就是零——`Ulid.from` 对含 `I/L/O/U`
+   的串不抛异常，直接给出一个"看起来很合理"的时间。这类 bug 的测试要写成**同一个输入同时喂给两个入口**，
+   断言"校验说非法"和"解析抛异常"一致；只测 `isValid` 永远发现不了。
+5. **第三方异常消息是给别人看的，不是给排查的人看的。** `Invalid time value` 丢掉了越界值、时区和边界，
+   调用方只能靠二分法试。包装时三样都要带上：边界、实际值、原始 cause。
 4. **公共模块里放演示数据。** 一旦业务字段（`biw` = 白车身零件号）进了 `common`，这个模块就再也没法被别的项目复用了。演示数据只属于演示模块。

@@ -396,9 +396,12 @@
   修法是让签发与验签对称：三个签发入口统一写 `iss = JwtConst.ISSUER`（`creatJWS(Claims)` 覆盖调用方自带的 iss），
   两个 `readJWS` 同步 `requireIssuer`，于是"同一把密钥、iss 不同的令牌"再也进不来。
   这类缺陷的探测方法是**把模块公开的每条路径两两交叉跑一遍**，只看单条路径的测试永远发现不了。
-- `asura-common`：已整改完成，`DynamicFieldObjectRespVOTest`（11 条）+ `HttpUtilsTest`（4 条），全绿 0.2 秒，
+- `asura-common`：已整改完成（第三轮 4.6.176），`DynamicFieldObjectRespVOTest`（15 条）+ `HttpUtilsTest`（4 条）
+  + `UlidGeneratorTest`（17 条）+ `UuidV7UtilsTest`（9 条），全绿 0.4 秒，
   可作为**公共库纯函数**的参考样例：`null` 入参、空集合、返回列表可变性、重复键合并规则、编码边界
   （中文、空格、保留字符、`null`）各有一条；库模块不需要 `*IT`，也就没有容器和端口。
+  **测试写法上有一条值得抄**：同一个非法输入要同时喂给"校验器"和"解析器"两个入口，断言两边结论一致
+  （`assertFalse(isValid(bad))` 紧跟 `assertThrows(..., parse(bad))`）——只测校验器，永远发现不了解析入口绕过它。
 - `asura-webmvc-deps`（`asura-webflux-deps` / `asura-mybatis-plus-deps` 同理）：**没有代码，也没有单测**，
   验证方式是"仓库外的探针工程 + 脚本守卫"，可作为**聚合 POM 类模块**的参考样例：
   ①不要在仓库内写个空测试凑数——`packaging=pom` 的模块连 `src/test` 都没有意义；
@@ -813,7 +816,11 @@
   测试侧新增 `HttpClientIT`（WireMock standalone，无传递依赖、不需要 Docker）：HTTP GET、自签 HTTPS（并用默认客户端反向断言必然失败，
   否则桩服务没走握手的假绿）、OkHttp/RestTemplate 读超时真掐断、4xx 映射。根 POM 的 dependencyManagement 加了 `wiremock-standalone`。
   顺手修掉 `OkHttpClientUtilTest` 里 `assertEquals(100, count + 100)` 这种恒等式断言，改成反射读连接池私有字段。
-- `asura-common`：已整改完成（第二轮，1.3.0），39 条单元（行 84/84 = 100%，分支 34/34 = 100%）。
+- `asura-common`：已整改完成（第三轮 4.6.176），45 条单元（行 91/91 = 100%，分支 38/38 = 100%，方法 24/24，类 4/4）。
+  第三轮两处：①`parse` / `parseInstant` 绕过自家的 `isValid` 直接 `Ulid.from`——含 `I/L/O/U` 的 26 位串
+  `isValid` 判非法、`parse` 却给出**公元 3120 年**（`Ulid.from` 对这种输入不抛异常），三个解析入口统一走 `requireValid`；
+  ②`generate` 越界只抛第三方的 `Invalid time value`，既没说边界、也没带实际值，包装成带范围与原始 cause 的消息。
+  下面是第二轮记录。
   基线 28 条、行 77/78、分支 27/30，三个缺口都是"输入形状"（空列表、列表里的 `null` 行、零件号为 `null` 的明细），
   补完就满了。真正的收获是这一轮逼出来的**三个真缺陷**：
   ① `UuidV7Utils.generate()` 每次 `new` 一个 `TimeBasedEpochGenerator`——单调递增靠实例内的
