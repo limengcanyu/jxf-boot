@@ -6513,6 +6513,14 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 让 failsafe 真正执行）。重生成 `HEALTHCHECK.md` 后"数字待复核"从 21 降到 **0**，
 全仓 `check-doc-numbers.sh` 报"34 个已核对、40 个整模块跳过、问题 0 处"。
 
+**脚本也一起修了。** `scripts/healthcheck.sh` 单模块模式（`--with-it`）用的是同一句
+`-Dtest='*IT' verify`，也就是说这个坑它自己也有：跑出来的 IT 不写 failsafe 报告，
+后面紧跟的"文档数字"核对就必然报过期。改成
+`mvn -o -Pintegration -pl <模块> -Dsurefire.skip=true -DskipITs=false verify`，
+单测与 IT 分开两次跑（单测那次仍带 `-Pcoverage` 取覆盖率）。用 `asura-knife4j`
+（49 单测 + 11 IT）与 `asura-redis-jedis`（53 单测 + 21 IT，带 Redis 容器）
+各验一次，都是 PASS 16 / FAIL 0、覆盖率行与分支 100%，容器自动清零。
+
 **知识进文档**：`TESTING.md` 第 2 节的约定后面补了这段——不加 `-Pintegration` 时 failsafe 不执行，
 `-Dtest='*IT'` 只是让 surefire 代跑，报告不更新会让体检表永久报"过期"；并给出刷新报告的两条正确命令。
 这条坑比"某模块数字写错"值钱得多，因为它会让任何一次"验证通过"变成假阳性。

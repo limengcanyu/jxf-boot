@@ -176,7 +176,10 @@ PY
         echo "--------------------------------------------------------------"
         rm -rf "$MODULE/target/failsafe-reports"
         LOG_IT="/tmp/healthcheck-${MODULE}-it.log"
-        if mvn -B -ntp -o -pl "$MODULE" -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false \
+        # 必须带 -Pintegration：failsafe 只声明在这个 profile 里，不加的话 IT 会被 surefire
+        # 用 -Dtest 代跑一遍——日志一样绿，但 target/failsafe-reports 不更新，
+        # 下面这步"文档数字"核对就会永远报"报告可能过期"（4.6.230 踩过）。
+        if mvn -B -ntp -o -Pintegration -pl "$MODULE" -Dsurefire.skip=true -DskipITs=false \
                 verify > "$LOG_IT" 2>&1; then
             tests=$(grep -ho 'Tests run: [0-9]*' "$LOG_IT" | tail -1 | grep -o '[0-9]*')
             record PASS "集成测试" "${tests:-0} 条"
