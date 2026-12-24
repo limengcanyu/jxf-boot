@@ -22,6 +22,7 @@ asura-disruptor	100.0	48
 asura-flaw	100.0	17
 asura-graphql	98.6	141
 asura-guava	100.0	43
+asura-hazelcast	100.0	33
 asura-http-client	98.6	74
 asura-hutool	100.0	54
 asura-i18n	99.1	116
@@ -32,6 +33,8 @@ asura-logstash	100.0	65
 asura-modulith-structure	100.0	92
 asura-monitor	100.0	7
 asura-neo4j	100.0	5
+asura-rabbitmq	98.9	92
+asura-redis-jedis	95.0	80
 asura-redisson-interface	100.0	13
 asura-resilience	100.0	51
 asura-sse	99.4	173

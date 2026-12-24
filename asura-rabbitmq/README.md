@@ -133,19 +133,20 @@ mvn -pl asura-rabbitmq -am test                    # 单元测试，不需要 Do
 mvn -pl asura-rabbitmq -am verify -Pintegration    # 集成测试，Testcontainers 起 rabbitmq:4-management
 ```
 
-**82 条单元测试**（行覆盖 207/207 = 100%，分支 48/48 = 100%，方法 85/85 = 100%）+ **8 条集成测试**，
+**86 条单元测试**（行覆盖 207/207 = 100%，分支 48/48 = 100%，方法 85/85 = 100%）+ **8 条集成测试**，
 集成测试统一继承 `AbstractRabbitIntegrationTest`（Testcontainers 起 `rabbitmq:4-management`）：
 
 | 测试类 | 条数 | 钉住什么 |
 | --- | --- | --- |
 | `RabbitTopologyConfigTest` | 8 | 队列 durable 且不自动删除、DLX 参数、交换机 durable |
-| `ReliablePublisherTest` | 7 | messageId 唯一、PERSISTENT、ack 前不算成功、四种 await 失败路径 |
+| `ReliablePublisherTest` | 7 | messageId 唯一、PERSISTENT（入参故意设成 NON_PERSISTENT，才能测出处理器真的改了投递模式）、ack 前不算成功、五种 await 失败路径 |
 | `ApiExceptionHandlerTest` | 11 | 业务与框架异常到 HTTP 状态码的映射（含 404 路径、415、405 中文 detail、空白广播 400） |
 | `OrderControllerWebTest` | 11 | MockMvc 下的下单与查询契约，含漏前缀 404 / text-plain 415 / PUT 405 的响应体 / 空白广播 400 |
-| `IdempotencyStoreTest` | 6 | 见下 |
+| `IdempotencyStoreTest` | 6 | 见下（含非零 `size()` 断言：只断言 `isZero()` 时把它写成 `return 0` 也照样绿） |
 | `OrderServiceTest` | 5 | 订单状态机推进 |
-| `OrderCreatedListenerTest` / `StockResultListenerTest` | 4 / 5 | 消费端幂等与重试边界；库存结果没命中订单时不许当成功 |
-| 其余（属性绑定、转换器、控制器、领域模型、业务异常、通知监听、启动类） | 25 | 各自契约；属性绑定含 0/负数被拒、500ms 仍合法 |
+| `OrderCreatedListenerTest` / `StockResultListenerTest` | 4 / 6 | 消费端幂等与重试边界；库存结果没命中订单时不许当成功（并断言 WARN 文案，成功路径不许打这句） |
+| `RabbitTemplateConfigTest` | 4 | mandatory 打开；nack 才刷 WARN 且带 messageId（correlation 为 null 打 `id=null`）、退回日志带 exchange/routingKey/replyCode/replyText |
+| 其余（属性绑定、转换器、控制器、领域模型、业务异常、通知监听、启动类） | 26 | 各自契约；属性绑定含 0/负数/1ms 边界、500ms 仍合法 |
 
 - `OrderFlowIT`（3）：下单 → 两跳 → `STOCK_CONFIRMED`；消费端直接拿到对象（JSON 生效）；
   不带 `messageId` 头的消息照常处理（3 秒观察窗口内死信队列必须一直是空的，否则就是被误判成失败）

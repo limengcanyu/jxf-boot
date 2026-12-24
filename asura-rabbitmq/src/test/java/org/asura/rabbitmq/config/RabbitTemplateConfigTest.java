@@ -1,8 +1,12 @@
 package org.asura.rabbitmq.config;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.ReturnedMessage;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
@@ -53,5 +57,51 @@ class RabbitTemplateConfigTest {
         returns.getValue().returnedMessage(new ReturnedMessage(
                 new Message(new byte[0]), 312, "NO_ROUTE", RabbitTopology.ORDER_EXCHANGE,
                 RabbitTopology.ORDER_ROUTING_KEY));
+    }
+
+    @Test
+    @DisplayName("nack 日志里必须能认出是哪条消息：ack 不刷 WARN，nack 带 messageId，correlation 为空打 null")
+    void confirmCallbackLogsOnlyOnNackWithMessageId() {
+        new RabbitTemplateConfig(rabbitTemplate);
+        ArgumentCaptor<RabbitTemplate.ConfirmCallback> confirm =
+                ArgumentCaptor.forClass(RabbitTemplate.ConfirmCallback.class);
+        verify(rabbitTemplate).setConfirmCallback(confirm.capture());
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(RabbitTemplateConfig.class)).addAppender(appender);
+
+        confirm.getValue().confirm(new CorrelationData("m-1"), true, null);
+        assertThat(appender.list).as("确认成功不该刷 WARN").isEmpty();
+
+        confirm.getValue().confirm(new CorrelationData("m-2"), false, "channel error");
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .anyMatch(message -> message.contains("id=m-2") && message.contains("channel error"));
+
+        appender.list.clear();
+        confirm.getValue().confirm(null, false, "unknown");
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .anyMatch(message -> message.contains("id=null"));
+    }
+
+    @Test
+    @DisplayName("退回日志要带 exchange / routingKey / replyCode / replyText，光写一句「退回了」等于没信息")
+    void returnsCallbackLogsRoutingDetails() {
+        new RabbitTemplateConfig(rabbitTemplate);
+        ArgumentCaptor<RabbitTemplate.ReturnsCallback> returns =
+                ArgumentCaptor.forClass(RabbitTemplate.ReturnsCallback.class);
+        verify(rabbitTemplate).setReturnsCallback(returns.capture());
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(RabbitTemplateConfig.class)).addAppender(appender);
+
+        returns.getValue().returnedMessage(new ReturnedMessage(
+                new Message(new byte[0]), 312, "NO_ROUTE", RabbitTopology.ORDER_EXCHANGE,
+                RabbitTopology.ORDER_ROUTING_KEY));
+
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .anyMatch(message -> message.contains(RabbitTopology.ORDER_EXCHANGE)
+                        && message.contains(RabbitTopology.ORDER_ROUTING_KEY)
+                        && message.contains("312")
+                        && message.contains("NO_ROUTE"));
     }
 }

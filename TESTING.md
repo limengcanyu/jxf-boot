@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 32 个模块，约 13 分钟
+./scripts/mutation-check.sh --all                # 白名单 35 个模块，约 15 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2522,17 +2522,17 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 三条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 32 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   白名单现在 35 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
    `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
    `asura-database-samples` / `asura-ddd-structure` / `asura-disruptor` / `asura-flaw` /
-   `asura-graphql` / `asura-guava` / `asura-http-client` / `asura-hutool` / `asura-i18n` /
-   `asura-jackson` / `asura-knife4j` / `asura-log` / `asura-logstash` /
-   `asura-modulith-structure` / `asura-monitor` / `asura-neo4j` /
-   `asura-redisson-interface` / `asura-resilience` / `asura-sse` / `asura-ssl` /
-   `asura-statemachine` / `asura-tree`
-   ——纯单测、有真实断言。`--all` 32 个模块、1900 多个变异约 13 分钟
+   `asura-graphql` / `asura-guava` / `asura-hazelcast` / `asura-http-client` /
+   `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-knife4j` / `asura-log` /
+   `asura-logstash` / `asura-modulith-structure` / `asura-monitor` / `asura-neo4j` /
+   `asura-rabbitmq` / `asura-redis-jedis` / `asura-redisson-interface` /
+   `asura-resilience` / `asura-sse` / `asura-ssl` / `asura-statemachine` / `asura-tree`
+   ——纯单测、有真实断言。`--all` 35 个模块、2000 多个变异约 15 分钟
    （带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **口径是 killed / (全部变异 − NO_COVERAGE)**，与 PIT 的 "Test strength" 一致。
@@ -2614,16 +2614,29 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-modulith-structure` | 100.0% | 92 | 首跑 94.5%，补「406 的 detail」「findById/findName 命中要返回行」「影响 0 行时不能打已确认/已拒绝」后满分（1 个 NO_COVERAGE 不计分母） |
 | `asura-database-samples` | 100.0% | 157 | 首跑 93.0%，补「校验失败带 title/detail」「update 响应体」「delete 真的调到 service」「findByEmail 命中」「update 返回 1」「name 30 / age 0-150 / email 120 边界」「兜底 detail」后满分 |
 | `asura-ddd-structure` | 100.0% | 358 | 首跑 88.0%（43 个存活），补「三个 Converter 每个 setter 都写对」「save 两分支返回值 + 既有行值故意不同」「四个状态迁移各自的前置检查」「库存三个变更入口都拒非正数」「reserve 恰好用满可用量」「地址四段文本各自校验」「0 元行/0 元商品合法」「时间戳非 null」后满分 |
+| `asura-hazelcast` | 100.0% | 33 | 首跑 87.9%，4 个存活全在 `ApiExceptionHandler.handleExceptionInternal`：补「兜底分支的 detail 随 4xx/5xx 分开」「406 才写 problem+json、其它分支不准带这个头」「上游传入的响应头原样带出」后满分 |
+| `asura-rabbitmq` | 98.9% | 92 | 首跑 92.4%，7 个存活 + 1 个 NO_COVERAGE：补 `IdempotencyStore` 的 24 小时 TTL、十分钟扫表间隔、`size`、`ReliablePublisher` 的 PERSISTENT/确认/nack/退回/异常/超时/中断七条路径、`RabbitTemplateConfig` 的 mandatory 与两处日志文案后 98.9%，1 个等价变异（扫表间隔的毫秒等号边界） |
+| `asura-redis-jedis` | 95.0% | 80 | 首跑 85.0%，12 个存活：6 条是 `ApiExceptionHandler` 各分支缺 title、2 条是 `CounterService` 的 `ttl` 上界与 `limit` 下界（补齐「恰好等于上限要放行」「limit=1 合法」）、4 条是 `RedisConfig` 与 `ttl` 归零的等价变异（见 `mutation-equivalents.txt`） |
 
-**还没做的**：白名单 32 个模块（占 75 个模块的 43%）。扩白名单是下一步，
+**还没做的**：白名单 35 个模块（占 75 个模块的 47%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 
-**两个模块被明确挡在白名单外**：`asura-deploy` 与 `asura-consul`。它们的 `src/main/java` 里
-只有一个 Controller 加一个被 `excludedClasses` 排除掉的 `*Application`，跑出来变异基数是 1 个。
-一个变异的"100%"没有任何统计意义——它只能告诉你那唯一一行的断言在不在，不能代表模块质量，
-写进基线反而会让人误以为这两个模块已经被守住了。这类"薄壳模块"要守住的是接线本身（配置能起、
-端点能通），那属于 IT 的活，不是变异测试的活。
+**三个模块被明确挡在白名单外**：`asura-deploy`、`asura-consul` 与 `asura-admin`。
+
+前两个是"薄壳模块"：`src/main/java` 里只有一个 Controller 加一个被 `excludedClasses` 排除掉的
+`*Application`，跑出来变异基数是 1 个。一个变异的"100%"没有任何统计意义——它只能告诉你那唯一一行的
+断言在不在，不能代表模块质量，写进基线反而会让人误以为这两个模块已经被守住了。这类"薄壳模块"要守住的
+是接线本身（配置能起、端点能通），那属于 IT 的活，不是变异测试的活。
+
+`asura-admin` 是另一类，它跑出 6 个变异（91 行 `src/main/java`，绝大多数是被 `excludedClasses` 排除的
+`*Application`），基数同样撑不起"模块质量"这个结论；更关键的是它唯一的存活
+`ClientSecurityConfig.clientFilterChain:34`（改成 `return null`）**人工改会红**：`ClientSecurityConfigTest`
+5 条里 1 条失败，返回 null 后 Spring Security 走默认链，匿名 `GET /actuator/loggers` 变成 200。
+这是典型的"PIT 漏选测试"而不是语义等价（该类是 `@SpringBootTest` + `@AutoConfigureMockMvc`，
+PIT 下测试选择出问题）。它没有进白名单的真正理由和白名单标准一致：**这个模块的测试不是纯单测**，
+跑一次变异要起完整 Spring 上下文，收益（6 个变异）与耗时不成比例。等它的测试按 TESTING.md 的口径
+拆出纯单测部分，再单独评估。
 
 **这一批学到的一条新东西：变异"存活"有时不是你漏测，而是框架已经把这件事做了。**
 `asura-sse` 的 `SseBroadcaster.lambda$connect$1:78`（超时回调里的 `emitter.complete()`）怎么补都杀不掉，

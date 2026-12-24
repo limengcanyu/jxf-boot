@@ -1,11 +1,16 @@
 package org.asura.rabbitmq.listener;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.asura.rabbitmq.domain.StockResult;
 import org.asura.rabbitmq.service.IdempotencyStore;
 import org.asura.rabbitmq.service.OrderService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -20,6 +25,13 @@ class StockResultListenerTest {
     private final OrderService orderService = mock(OrderService.class);
     private final IdempotencyStore store = mock(IdempotencyStore.class);
     private final StockResultListener listener = new StockResultListener(orderService, store);
+
+    private ListAppender<ILoggingEvent> attachAppender() {
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(StockResultListener.class)).addAppender(appender);
+        return appender;
+    }
 
     @Test
     @DisplayName("库存成功：订单置为 STOCK_CONFIRMED 并记幂等键")
@@ -76,9 +88,26 @@ class StockResultListenerTest {
         when(store.isProcessed("msg-5")).thenReturn(false);
         when(orderService.markStockConfirmed("ghost")).thenReturn(false);
 
+        ListAppender<ILoggingEvent> appender = attachAppender();
+
         listener.onStockResult(new StockResult("ghost", true, "库存扣减成功"), "msg-5");
 
         verify(store).markProcessed("msg-5");
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .anyMatch(message -> message.contains("库存结果没有对应订单") && message.contains("ghost"));
+    }
+
+    @Test
+    @DisplayName("状态推进成功时绝不能打「没有对应订单」，否则同一批日志里成功和失败分不清")
+    void successfulApplyIsNotWarned() {
+        when(store.isProcessed("msg-6")).thenReturn(false);
+        when(orderService.markStockConfirmed("real")).thenReturn(true);
+        ListAppender<ILoggingEvent> appender = attachAppender();
+
+        listener.onStockResult(new StockResult("real", true, "库存扣减成功"), "msg-6");
+
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .noneMatch(message -> message.contains("库存结果没有对应订单"));
     }
 
 }

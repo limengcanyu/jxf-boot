@@ -6486,6 +6486,52 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.250 asura-hazelcast / asura-rabbitmq / asura-redis-jedis 进白名单（32 → 35）
+
+**首跑探针**：hazelcast 87.9%（29/33）、rabbitmq 92.4%（85/92，另有 1 个 NO_COVERAGE）、
+redis-jedis 85.0%（68/80）。共 17 个存活，补完剩 5 个（全部等价，已登记），其余 12 个杀掉。
+`asura-admin` 探针 83.3%（5/6）**没进白名单**，理由见 `TESTING.md` 9.5。
+
+**这一批的共同点**：存活几乎全在「框架出口」和「配置类」——`ApiExceptionHandler` 的 title、
+`RedisTemplate` 的序列化器、`RabbitTemplate` 的 mandatory/回调、`IdempotencyStore` 的 TTL。
+这些代码的共同特征是「写了但看起来没作用」，所以测试也只断言了「不抛异常」。
+
+**asura-hazelcast（87.9% → 100%）**：4 个存活全在 `ApiExceptionHandler.handleExceptionInternal`：
+- 兜底分支的 `detail` 随 4xx/5xx 分开（标题断言了、正文没断言）；
+- `responseHeaders.putAll(headers)` 删掉后上游传进来的响应头（`Retry-After`）全丢 →
+  补一条断言，传自定义 `X-Trace` 与 `Retry-After`，必须原样出现在响应里；
+- 406 分支的 `setContentType(problem+json)`：内容协商已经失败，不显式写这个头响应体可能是空的 →
+  补「406 必须是 `application/problem+json`，其它分支不能带这个头」一组断言（同时杀掉取反变异）。
+
+**asura-rabbitmq（92.4% → 98.9%）**：
+- `IdempotencyStore.size()` 写成 `return 0` 没人发现——因为现有两条断言都是 `isZero()`。
+  补一条非零断言即可杀。这条说明「只断言空集合」和「断言了集合内容」是两件事。
+- `ReliablePublisher` 的 `setDeliveryMode(PERSISTENT)`：`MessageProperties` 的默认值本来就是
+  `PERSISTENT`，用默认值造消息时删掉这一行断言照样过 → 测试里把入参显式设成 `NON_PERSISTENT`。
+- `RabbitTemplateConfig.idOf` 与 confirm 回调的 `if (!ack)`：原测试只断言「回调不抛异常」，
+  取反/改写后也只是日志内容不同 → 用 Logback `ListAppender` 钉住「ack 不刷 WARN、nack 带 `id=m-2`、
+  correlation 为 null 打 `id=null`」「退回日志四段信息齐全」。
+- `StockResultListener` 的 `if (!applied)`：同上，补「没命中订单必须打 WARN 且带 orderId」
+  与「推进成功不许打这句」两条。
+- 1 个 NO_COVERAGE（`awaitConfirm` 的 `Thread.currentThread().interrupt()`）：
+  用「mock 模板时先 `interrupt()` 当前线程」让 `future.get` 抛 `InterruptedException`，
+  再断言中断标志被保留。这条以前在 `completablefuture` 也踩过，属于「只有中断路径才会执行」的行。
+- 1 条等价：`purgeIfNeeded` 的十分钟间隔比较，分歧只在两次取时钟恰好同一毫秒，无法稳定复现。
+
+**asura-redis-jedis（85.0% → 95.0%）**：
+- 6 条是 `ApiExceptionHandler` 各分支缺 `getTitle()` 断言（已有 detail 断言，标题没人看）；
+- 2 条是 `CounterService` 的边界：`ttl.toSeconds() > MAX` 的等号侧（补「恰好等于上限要放行」）、
+  `limit < 1` 的等号侧（补「limit=1 是最严格的限流，必须合法」）；
+- 4 条等价，其中 3 条是 `RedisConfig` 的 `setValueSerializer` / `setHashValueSerializer` /
+  `afterPropertiesSet`：这三行**互相兜底**——`afterPropertiesSet()` 在 valueSerializer 为 null 时
+  会填成 defaultSerializer，而 defaultSerializer 传的是同一个 JSON 实例，所以逐条删都无差异。
+  但**三行一起删会红**（实测 1 failure + 1 error：没有 defaultSerializer 兜底后
+  `getValueSerializer()` 回落到 null，序列化直接 NPE）。所以它们不是「整组冗余」，任何一行被删都要另外两行在。
+  补的那条反射断言（`valueSerializer` / `hashValueSerializer` 字段非空）留住，是为了让
+  「显式设置」这件事可读、可回退；
+- 第 4 条等价是 `CounterService.ttl` 的 `seconds < 0` → `<= 0`：`Duration.ofSeconds(0)` 与
+  `Duration.ZERO` 相等，返回值一字不差。
+
 ### 4.6.249 asura-ssl / asura-modulith-structure / asura-database-samples / asura-ddd-structure 进白名单
 
 **首跑探针**：ssl 88.0%（22/25）、modulith-structure 94.5%（86/92）、database-samples 93.0%（146/157）、

@@ -51,6 +51,7 @@ MUTATION_MODULES=(
   asura-flaw
   asura-graphql
   asura-guava
+  asura-hazelcast
   asura-http-client
   asura-hutool
   asura-i18n
@@ -61,6 +62,8 @@ MUTATION_MODULES=(
   asura-modulith-structure
   asura-monitor
   asura-neo4j
+  asura-rabbitmq
+  asura-redis-jedis
   asura-redisson-interface
   asura-resilience
   asura-sse
