@@ -147,14 +147,14 @@ mvn -B -pl asura-multi-datasource-transaction -am -Dtest='*IT' \
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-**行覆盖 283/283 = 100%，分支 90/90，方法 71/71，类 13/13，共 89 条单元测试 + 28 条集成测试。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
+**行覆盖 283/283 = 100%，分支 90/90，方法 71/71，类 13/13，共 91 条单元测试 + 28 条集成测试。** 集成测试继承 `asura-test` 的 `AbstractMySQLMongoIntegrationTest`
 （MySQL 8.4 + Mongo 7 副本集，JVM 级单例，Docker 不可用时跳过）。DDL 用 `@Sql` 执行
 `db/schema-mysql.sql`，每个用例前 `delete from` + `dropCollection` 清场。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
-| `MultiTransactionAopTest` | 16 | 纯单元 | 全部提交、逆序提交、失败全回滚、第二个管理器取不到时回滚已开启的、未配置管理器时直接放过、回滚自身报错不覆盖业务异常、**提交阶段失败要回滚剩下的**、重复/空白/null 管理器名被拒、`@Order` 落在 `ExposeInvocationInterceptor` 之后、切点方法可调用、**外层已有事务时延迟提交 / 外层回滚时回滚 / 没有新事务时不注册回调 / 延迟提交失败要回滚剩下的事务（不能只记日志）** |
-| `PlatformSalaryItemServiceTest` | 15 | 纯单元 | 回读而非返回入参、插入 0 行时不假装成功、失败路径异常必须冒出去、改名走 `updateById` 并保留 version、**乐观锁返回 false 必须报错**、编码不存在抛 `ResourceNotFoundException`、查询条件带编码、**itemCode/itemName 超长在入库前拒（含正好等于列宽的边界）**、**空编码拒、空名称放过**、**落库前 trim 编码与名称**、**先 trim 再判长度（22 个 char 填 20 宽的列不该被拒）** |
+| `MultiTransactionAopTest` | 17 | 纯单元 | 全部提交、逆序提交、失败全回滚、第二个管理器取不到时回滚已开启的、未配置管理器时直接放过、回滚自身报错不覆盖业务异常、**提交阶段失败要回滚剩下的**、重复/空白/null 管理器名被拒、`@Order` 落在 `ExposeInvocationInterceptor` 之后、切点方法可调用、**外层已有事务时延迟提交 / 外层回滚时回滚 / 没有新事务时不注册回调 / 延迟提交失败要回滚剩下的事务（不能只记日志）**、**提交阶段失败时日志里的「已提交 N 个」计数要对（运维核对部分提交的唯一线索）** |
+| `PlatformSalaryItemServiceTest` | 16 | 纯单元 | 回读而非返回入参、插入 0 行时不假装成功、失败路径异常必须冒出去、改名走 `updateById` 并保留 version、**乐观锁返回 false 必须报错**、编码不存在抛 `ResourceNotFoundException`、查询条件带编码、**itemCode/itemName 超长在入库前拒（含正好等于列宽的边界）**、**空编码拒、空名称放过**、**落库前 trim 编码与名称**、**先 trim 再判长度（22 个 char 填 20 宽的列不该被拒）**、**rename 的超长编码/名称在查库前就拒** |
 | `PlatformSalaryItemControllerTest` | 9 | 纯单元 | 各端点转发、两个 rollback 端点纯转发、异常不被 catch、`get` 命中 200 / 未命中 404 |
 | `AggregateServiceTest` | 7 | 纯单元 | 跨库写的先后顺序、`failAfter` 抛异常、批量写 3 行 + 1 文档、**空数组在写任何库之前就被拒**、MysqlService 只碰 MySQL |
 | `MongoServiceTest` | 3 | 纯单元 | 集合名、文档里的租户/公司/月份维度、`count` 查的集合 |

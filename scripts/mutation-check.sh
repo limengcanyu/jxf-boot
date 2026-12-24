@@ -62,6 +62,7 @@ MUTATION_MODULES=(
   asura-modulith-structure
   asura-mongodb
   asura-monitor
+  asura-multi-datasource-transaction
   asura-neo4j
   asura-postgresql
   asura-rabbitmq
@@ -121,6 +122,11 @@ baseline_of() {
 MVN="${MVN:-mvn}"
 command -v "$MVN" >/dev/null 2>&1 || { echo "找不到 mvn，先 export PATH 指到 Maven 目录" >&2; exit 2; }
 
+# 本地默认离线（依赖都在 ~/.m2，省掉每次查远端）；CI 的 runner 是空仓库，离线会直接
+# ProjectBuildingException 退出，所以 CI 里显式清空这个变量：
+#   MAVEN_OFFLINE= ./scripts/mutation-check.sh --all
+MAVEN_OFFLINE="${MAVEN_OFFLINE--o}"
+
 echo "阈值 ${THRESHOLD}%　并行 ${THREADS}　模块 ${#MODULES[@]} 个"
 echo
 
@@ -162,7 +168,7 @@ PY
   # 必须先 test-compile：直接调 mutationCoverage goal 不会触发测试编译，
   # 结果就是"用上一版的测试类跑新代码"，补了测试也看不到分涨（这个坑实测踩过）。
   LOG="/tmp/mutation-$MOD.log"
-  if ! "$MVN" -B -ntp -o -pl "$MOD" test-compile \
+  if ! "$MVN" -B -ntp $MAVEN_OFFLINE -pl "$MOD" test-compile \
         org.pitest:pitest-maven:mutationCoverage \
         -DtargetClasses="${PKG}.*" \
         -DtargetTests="${PKG}.*Test" \
