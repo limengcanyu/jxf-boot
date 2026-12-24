@@ -97,6 +97,13 @@ else
 fi
 
 step "2. 全仓 install + 覆盖率（完整模式含集成测试，--skip-it 只跑单测）"
+# 完整模式下先把上一轮的 IT 报告全清掉：本地 build 不 clean，留着旧报告时，
+# 本轮"某模块根本没跑 IT"和"跑了且全过"在报告里长得一模一样。
+if [[ $SKIP_IT -eq 0 ]]; then
+  OLD_REPORTS="$(find . -type d -path '*/target/failsafe-reports' -prune 2>/dev/null | wc -l | tr -d ' ')"
+  find . -type d -path '*/target/failsafe-reports' -prune -exec rm -rf {} + 2>/dev/null
+  echo "  已清掉 $OLD_REPORTS 个旧 failsafe 报告目录（只统计本轮生成的）"
+fi
 LOG=/tmp/release-check-build.log
 # -Pcoverage 两种模式都开：基线是"仅单测"口径，--skip-it 正好产出同口径报告，
 # 于是没有 Docker 的机器也能查到模块级覆盖率回退（这是平时最常跑的一条路）。
@@ -118,33 +125,15 @@ fi
 if [[ $SKIP_IT -eq 1 ]]; then
   record SKIP "集成测试跳过数" "--skip-it，留到发版时查"
 else
-  step "3. 集成测试跳过数必须为 0"
-  # 无 Docker 时基类会跳过整个测试类，BUILD 仍然是 SUCCESS。汇总行进不了报告，
-  # 所以逐个读 failsafe 报告里的 skipped 属性。
-  SKIP_INFO="$(python3 - <<'PY'
-import glob, re
-total = skipped = files = 0
-for f in glob.glob('*/target/failsafe-reports/TEST-*.xml'):
-    s = open(f, encoding='utf-8', errors='ignore').read(4000)
-    t = re.search(r'tests="(\d+)"', s)
-    k = re.search(r'skipped="(\d+)"', s)
-    if t:
-        files += 1
-        total += int(t.group(1))
-        skipped += int(k.group(1)) if k else 0
-print(f'{files}\t{total}\t{skipped}')
-PY
-)"
-  IT_FILES="${SKIP_INFO%%$'\t'*}"
-  REST="${SKIP_INFO#*$'\t'}"
-  IT_TOTAL="${REST%%$'\t'*}"
-  IT_SKIPPED="${REST#*$'\t'}"
-  if [[ "$IT_FILES" -eq 0 ]]; then
-    record FAIL "集成测试报告" "一条报告都没有：failsafe 没执行（忘了 -Pintegration？）"
-  elif [[ "$IT_SKIPPED" -gt 0 ]]; then
-    record FAIL "集成测试跳过" "跳过 $IT_SKIPPED / $IT_TOTAL 条：Docker 或镜像有问题，跳过不等于通过"
+  step "3. 集成测试有没有「没跑却说通过」"
+  # 判定逻辑单独成脚本：CI 与本地必须用同一份，否则两处实现早晚漂移。
+  # 它查三件事：报告数 0（failsafe 没执行）、skipped > 0、报告里还有 failures/errors。
+  IT_LOG=/tmp/release-check-it.log
+  if bash scripts/check-it-not-skipped.sh > "$IT_LOG" 2>&1; then
+    record PASS "集成测试跳过" "$(grep -Eo '集成测试 [0-9]+ 条全部执行' "$IT_LOG" | head -1)"
   else
-    record PASS "集成测试跳过" "0 条（共 $IT_TOTAL 条，$IT_FILES 个报告）"
+    IT_WHY="$(grep -E '^✗' "$IT_LOG" | head -1 | cut -c1-90)"
+    record FAIL "集成测试跳过" "${IT_WHY:-见 $IT_LOG}"
   fi
 fi
 

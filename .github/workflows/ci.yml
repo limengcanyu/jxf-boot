@@ -117,6 +117,20 @@ jobs:
           set -o pipefail
           mvn -B -ntp -fae verify -Pintegration -Pcoverage 2>&1 | tee /tmp/verify.log
 
+      # `disabledWithoutDocker=true` 让 IT 在容器起不来时整类**跳过**，BUILD 仍是 SUCCESS。
+      # 只在有报告时才算"跑过了"：报告数为 0 直接失败（failsafe 没执行 / 忘了 -Pintegration）。
+      - name: 集成测试不许静默跳过
+        if: success()
+        run: |
+          chmod +x scripts/check-it-not-skipped.sh
+          ./scripts/check-it-not-skipped.sh | tee /tmp/it.txt
+          {
+            echo "### 集成测试"
+            echo '```'
+            cat /tmp/it.txt
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
+
       # 覆盖率不进 Maven 的失败判定（技术原因见 TESTING.md 第 9 节），
       # 而由脚本统一算全局数字：一是能按模块排出"谁只有浅层测试"，
       # 二是门槛值集中在一个地方，抬门槛时只改这里。

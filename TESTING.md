@@ -2653,7 +2653,7 @@ docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{
 | --: | :--- | :--- | :--- |
 | 1 | 脚本自检 | `check-script-safety.sh --strict` | `scripts/` 里有脚本语法错误，或写了 `$VAR（` 这种"裸变量紧贴全角字符"——`set -u` 下会被当成变量名的一部分，脚本静默炸在半路 |
 | 2 | 全仓 install + 覆盖率 | `mvn -B -ntp -fae install -Pcoverage`（完整模式再加 `-Pintegration`） | 有模块编译不过或测试红；`-fae` 一次给全部清单 |
-| 3 | 集成测试跳过数 = 0 | 读 `*/target/failsafe-reports/TEST-*.xml` 的 `skipped` | **跳过不等于通过**：`disabledWithoutDocker=true` 在没有 Docker 的环境里让整类测试静默跳过，汇总行还是 SUCCESS |
+| 3 | 集成测试不许静默跳过 | `check-it-not-skipped.sh`（读 failsafe 报告的 `tests/skipped/failures/errors`） | **跳过不等于通过**：`disabledWithoutDocker=true` 让整类测试静默跳过、汇总行还是 SUCCESS；报告数为 0 同样判失败 |
 | 4 | 覆盖率：全局 ≥ 75% **且** 无模块跌破基线 | `coverage-summary.sh --fail-under 75` + `--check-baseline` | 全局门槛挡不住单模块退化，见下节。`--skip-it` 模式也跑这条 |
 | 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字 等 13 项 |
 | 6 | 清容器 | `docker rm -f` 只清 `label=org.testcontainers=true` | 不清会占满 Docker 内存，后面的容器起不来（`io_setup() failed with EAGAIN`） |
@@ -2691,11 +2691,25 @@ docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{
 
 `AbstractXxxIntegrationTest` 上的 `@Testcontainers(disabledWithoutDocker = true)` 是**必要**的：
 没装 Docker 的人不应该连编译都过不去。但它的副作用是"测试没跑却显示成功"。
-第 2 步把 `skipped > 0` 判成失败，把"没跑"重新变成可见的事实——这条规则和第 5 节的
-"容器必须 JVM 级单例"、"跑完必须销毁容器"是同一类：**测试基础设施的失败不能被伪装成通过**。
+判定的活交给 `scripts/check-it-not-skipped.sh`，它判三件事：
 
-同一个坑还有一个变体：failsafe 报告目录根本不存在，而 `BUILD SUCCESS` 照旧
-（`-Dtest='*IT'` 不带 `-Pintegration` 时出现，见第 2 节）。所以第 2 步对"0 个报告"也判失败。
+| 情形 | 结果 | 为什么 |
+| :--- | :--- | :--- |
+| 一个 failsafe 报告都没有 | 失败 | failsafe 根本没执行：忘了 `-Pintegration`、`-DskipITs=true` 没关、或用 `-Dtest='*IT'` 让 surefire 代跑了（报告会落在 surefire 目录） |
+| `skipped` 合计 > 0 | 失败 | 有 IT 被跳过：Docker 不可用、镜像没缓存、内存不足起不来容器——都是"测试没跑" |
+| 报告里还有 failures / errors | 失败 | Maven 本该已经红了，这里再兜一次，防止 `-fae` + 日志滚动把某个模块的红遮掉 |
+
+**CI 与本地必须用同一份判定**，所以它是独立脚本而不是两段内联 Python：`release-check.sh`
+第 3 步调它，CI 的 `full` job 在 verify 之后也调它。以前这条只在 `release-check.sh` 里有，
+CI 上即使整个 IT 全被跳过也只显示绿灯——这正是"只有发版那天才查"的老毛病。
+
+**旧报告是新风险**：本地 `mvn install` 不做 `clean`，上一轮的 failsafe 报告会留在 `target/` 里。
+那时"本轮某模块根本没跑 IT"和"跑了且全过"在报告里长得一模一样。所以完整模式在构建**之前**
+先把所有 `target/failsafe-reports` 删掉，只统计本轮生成的；`--clean` 参数做同一件事，
+单独用它时也一样。CI 是干净 checkout，天然没有这个问题。
+
+这条规则和第 5 节的"容器必须 JVM 级单例"、"跑完必须销毁容器"是同一类：
+**测试基础设施的失败不能被伪装成通过**。
 
 ### 用法
 
