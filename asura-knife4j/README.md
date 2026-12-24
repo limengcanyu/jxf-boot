@@ -33,7 +33,7 @@ Spring Boot 4 把 springdoc 推到 3.x。knife4j 4.5.0 是按 springdoc 2.x 编�
 
 ```bash
 mvn -pl asura-knife4j -am -DskipTests=true clean package
-java -jar asura-knife4j/target/asura-knife4j-1.6.3-SNAPSHOT.jar
+java -jar asura-knife4j/target/asura-knife4j-1.6.3.jar
 ```
 
 端口 **8177**，原来 8080（被本机一个 surefire 进程常驻占用）。

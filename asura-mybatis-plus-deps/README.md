@@ -11,7 +11,7 @@ MyBatis-Plus 依赖聚合 POM。**接入 MP 的模块只引这一个**，不用�
 </dependency>
 ```
 
-`<type>pom</type>` 不能省——聚合模块没有 jar，漏了会去仓库找 `asura-mybatis-plus-deps-1.6.3-SNAPSHOT.jar` 然后失败。
+`<type>pom</type>` 不能省——聚合模块没有 jar，漏了会去仓库找 `asura-mybatis-plus-deps-1.6.3.jar` 然后失败。
 
 ## 里面有什么
 
