@@ -9,13 +9,13 @@ spring:
   application:
     name: asura-knife4j
 
-# knife4j 的服务端增强开关，**必须保持 false**。
-# 打开后 Knife4jOpenApiCustomizer 会调用 SpringDocConfigProperties.getGroupConfigs()，
-# 该方法在 springdoc 3.2.1 里返回 Set，而 knife4j 4.5.0 是按 List 编译的，
-# 结果是 /v3/api-docs 抛 NoSuchMethodError 变成 500（UI 页面还在，但拿不到文档）。
-# 默认 false 时增强整体早返回，UI 与官方 springdoc 端点都正常。详见 README 第 5 节。
+# knife4j 的服务端增强开关，现在**可以打开**了。
+# 4.5.0 时代它按 springdoc 2.x 编译，调 SpringDocConfigProperties.getGroupConfigs() 用的是
+# List 签名，而 springdoc 3.x 返回 Set，一开就 /v3/api-docs 500（NoSuchMethodError）。
+# 5.0.0 的 boot4 starter 按 springdoc 3.3.0 编译，签名对上了；这里保持 true 并用 IT 钉住，
+# 防止以后谁把 artifact 换回 -jakarta- 那支又把增强悄悄关掉。
 knife4j:
-  enable: false
+  enable: true
 
 springdoc:
   api-docs:

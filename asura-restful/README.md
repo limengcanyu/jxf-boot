@@ -190,7 +190,11 @@ Framework 7 里这个异常把 `getAllValidationResults()` 拆成了 `getParamet
 
 **OpenAPI：knife4j 换成官方 springdoc**
 
-pom 里删掉 `knife4j-openapi3-jakarta-spring-boot-starter`，改成 `springdoc-openapi-starter-webmvc-ui`（版本由父 POM / `asura-bom` 管，子 pom 不写 `version`）。knife4j 4.5.0 编译时对的是 springdoc 2.x 的 `SpringDocConfigProperties`，而它自己把 springdoc 顶到 3.2.1，于是 `/v3/api-docs` 直接 `NoSuchMethodError`。knife4j 的增强 UI 也一并没了，用官方 `swagger-ui`。
+pom 里删掉 `knife4j-openapi3-jakarta-spring-boot-starter`，改成 `springdoc-openapi-starter-webmvc-ui`（版本由父 POM / `asura-bom` 管，子 pom 不写 `version`）。当时 knife4j 4.5.0 编译时对的是 springdoc 2.x 的 `SpringDocConfigProperties`，而它自己把 springdoc 顶到 3.2.1，于是 `/v3/api-docs` 直接 `NoSuchMethodError`。knife4j 的增强 UI 也一并没了，用官方 `swagger-ui`。
+
+> knife4j 5.0.0 起官方给了 Boot 4 专用 starter（`knife4j-openapi3-boot4-spring-boot-starter`，对齐 springdoc 3.3.0），
+> 这条路已经通了，演示在 `asura-knife4j`。本模块仍只用裸 springdoc——RESTful 规范演示不需要那套 UI，
+> 少一层依赖少一次"谁顶版本"的排查。
 
 **`/health/detail` 删了**
 
@@ -311,7 +315,7 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 20 条集成
 - **`Math.max(0, fromIndex)` 只夹了一半**：上界不夹，`subList(9980, 0)` 直接抛异常。
 - **`(page - 1) * size` 用 `int` 会溢出**：`page=Integer.MAX_VALUE` 时变负数，`subList` 再抛 `IndexOutOfBounds`。
 - **`spring.jackson.date-format` 不管 `LocalDateTime`**：必须 `@JsonFormat`。
-- **knife4j 4.5.0 + springdoc 3.x 是 `NoSuchMethodError`**：两个依赖的编译基线不同，且它顶版本。
+- **knife4j 4.5.0 + springdoc 3.x 是 `NoSuchMethodError`**：两个依赖的编译基线不同，且它顶版本。5.0.0 有 Boot 4 专用 starter 可解，见 `asura-knife4j`。
 - **`@ExceptionHandler(Exception.class)` 吃掉 404/405/415**：路径拼错被报成"系统内部错误"。
 - **`HttpStatus.valueOf` 对未知 code 抛异常**：异常处理器自己炸了就是 500 无响应体。
 - **`ResponseEntity.ok(ApiResponse.noContent())`**：HTTP 200 + body 204，前端两套判断都会错。

@@ -1,18 +1,19 @@
 # asura-knife4j
 
-演示 knife4j 4.5.0 在 **Spring Boot 4 + springdoc 3.3.0** 上的真实可用范围：UI 能用，服务端增强不能用，以及不能用的时候报的到底是什么错。
+演示 knife4j **5.0.0 的 Boot 4 专用 starter** 在 **Spring Boot 4.2 + springdoc 3.3.0** 上的真实可用范围：
+UI 能用、服务端增强也能用。这个结论是换过 artifact 才拿到的，不是升个版本号就来的（见第 5 节）。
 
 这个模块的价值不在业务接口，而在"版本组合的边界在哪"——接口只是承载 `@Tag` / `@Operation` / `@Parameter` / `@ApiResponse` / `@Schema` 五种注解的壳。
 
 ## 1. 这个模块解决什么问题
 
-Spring Boot 4 把 springdoc 推到 3.x，而 knife4j 还停在按 springdoc 2.x 编译的 4.5.0。于是出现一个很容易被误判的状态：
+Spring Boot 4 把 springdoc 推到 3.x。knife4j 4.5.0 是按 springdoc 2.x 编译的，装到这套组合上会出现一个很容易被误判的状态：
 
 - 应用启动完全正常，`/doc.html` 打得开，页面框架也在；
 - 打开文档列表却是空的，或者 `/v3/api-docs` 直接 500；
 - 报的是 `NoSuchMethodError`，不是任何配置能修的错。
 
-> **本机实测的结论**（Java 25 + Boot 4.2 + springdoc 3.3.0 + knife4j 4.5.0）：
+> **4.5.0 时代的历史结论**（Java 25 + Boot 4.2 + springdoc 3.3.0 + knife4j 4.5.0）：
 > `knife4j.enable=false`（默认）时一切正常：`/v3/api-docs` 200、`/doc.html` 200、`/v3/api-docs/swagger-config` 200。
 > `knife4j.enable=true` 时 `/v3/api-docs` **必然 500**：
 >
@@ -20,12 +21,11 @@ Spring Boot 4 把 springdoc 推到 3.x，而 knife4j 还停在按 springdoc 2.x 
 > NoSuchMethodError: 'java.util.List org.springdoc.core.properties.SpringDocConfigProperties.getGroupConfigs()'
 > ```
 >
-> 因为 knife4j 4.5.0 的 `Knife4jOpenApiCustomizer.addOrderExtension()` 按
-> `getGroupConfigs()Ljava/util/List;` 调用，而 springdoc 3.3.0 里这个方法的返回值已经变成 `Set`。
-> **Maven Central 上 knife4j 最新就是 4.5.0，没有官方声称支持 springdoc 3.x 的版本**，
-> 所以这不是"升级一下就好"的问题，是"等上游"或"换官方 springdoc"的二选一。
+> 因为 `Knife4jOpenApiCustomizer.addOrderExtension()` 按 `getGroupConfigs()Ljava/util/List;` 调用，
+> 而 springdoc 3.x 里这个方法返回 `Set`。当时 Maven Central 上最新就是 4.5.0，只能"等上游"。
 >
-> 本模块选择保留 UI、关掉增强，并把这条限制写成可验证的断言。
+> **上游 2026-12 发了 5.0.0，并且给 Boot 4 单独出了 starter**（`knife4j-openapi3-boot4-spring-boot-starter`，
+> 按 springdoc 3.3.0 编译），本模块随即换过去，`knife4j.enable` 恢复成 `true` 并由 IT 钉住。
 
 整改前：405 行、只有 `contextLoads` 一条测试；端口 8080（本机被占）；两个字段完全相同的响应信封类 `Rest` / `RestMessage` 并存；`logging.level.com.spring.boot.knife4j=DEBUG` 指向一个根本不存在的包；三个 controller 的演示全是复制粘贴的空壳。
 
@@ -40,7 +40,7 @@ java -jar asura-knife4j/target/asura-knife4j-1.6.3-SNAPSHOT.jar
 
 打开 `http://localhost:8177/doc.html` 看 knife4j 的 UI，`http://localhost:8177/v3/api-docs` 看原始 OpenAPI JSON。
 
-**不要加 `--knife4j.enable=true`**，理由见第 5 节。真想复现故障时可以加，`/v3/api-docs` 会立刻 500。
+`knife4j.enable=true` 现在是**默认值**，也是本模块要演示的重点：增强开着时 `/v3/api-docs` 必须仍能生成（`AsuraKnife4jIT.apiDocsGenerated` 钉住）。
 
 ## 3. 接口
 
@@ -98,31 +98,43 @@ org.asura.knife4j
 
 约定：
 
-- **不声明 `GroupedOpenApi`**。分组会把文档拆成多个 `/v3/api-docs/{group}`，而在当前版本组合下这条路只会让"增强失败"更难定位。
+- **不声明 `GroupedOpenApi`**。分组会把文档拆成多个 `/v3/api-docs/{group}`，UI 与增强都要跟着处理分组配置，演示"最小可用组合"时没必要引入这层复杂度。
 - **`@Parameter` 必须写在方法参数上**，不要写在方法上。写在方法上时文档里它不归属任何位置，UI 里会显示成一个孤立参数。
 - **响应一律 `ApiResult`**，业务码 0 表示成功；HTTP 状态码由异常出口决定，不靠 body 里的 code 表达成败。
 - **`doc.html` / `webjars` 是静态资源**，MockMvc 测不到（不在 DispatcherServlet 映射里），只在 IT 里用真容器断言。
 
 ## 5. 关键实现说明
 
-**`knife4j.enable=true` 为什么必然 500**
+**升 5.0.0 换的是 artifact，不是版本号**
 
-三步定位，都不需要猜：
+只把 `4.5.0` 改成 `5.0.0` 是不对的：`knife4j-openapi3-jakarta-spring-boot-starter` 这条线在 5.0.0 里
+仍然传递 `springdoc 2.10.2`（父 pom 里 `springdoc.boot3.version`），装到 Boot 4 上会和 BOM 顶出来的
+springdoc 3.3.0 打架。5.0.0 新增的是另一条坐标：
 
-1. `mvn dependency:tree` 显示 classpath 里只有 `springdoc-openapi-starter-webmvc-ui:3.3.0`，没有 2.x 残留——所以不是"版本打架"这种笼统说法。
+```
+com.github.xiaoymin:knife4j-openapi3-boot4-spring-boot-starter:5.0.0
+  └─ org.springdoc:springdoc-openapi-starter-webmvc-ui:${springdoc.boot4.version} = 3.3.0
+```
+
+所以根 pom 的 dependencyManagement 与模块 pom 里换的都是 artifactId。判断"到底该用哪条线"的方法很简单：
+看 knife4j 父 pom 里的 `springdoc.boot3.version` / `springdoc.boot4.version`，两者对应两个 starter。
+
+历史故障的定位过程留档（4.5.0 时代，仍然值得记，因为换回 `-jakarta-` 那支就会复现）：
+
+1. `mvn dependency:tree` 显示 classpath 里只有 `springdoc-openapi-starter-webmvc-ui:3.3.0`，没有 2.x 残留——不是"版本打架"这种笼统说法。
 2. `javap` 看 springdoc 3.3.0：`public java.util.Set<...GroupConfig> getGroupConfigs();`
 3. `javap -c` 看 knife4j 4.5.0 的 `Knife4jOpenApiCustomizer.addOrderExtension()`：
    `invokevirtual org/springdoc/core/properties/SpringDocConfigProperties.getGroupConfigs:()Ljava/util/List;`
 
 描述符里的 `List` 与 `Set` 对不上，`invokevirtual` 在链接阶段就抛 `NoSuchMethodError`。**返回类型是方法描述符的一部分**，这就是为什么换包版本、加 `exclusions` 都没用。
 
-`customise()` 的第一句是 `if (!knife4jProperties.isEnable()) return;`，所以默认 false 时整段增强早返回，这就是"平时看着好好的"。真实请求下才会炸：
+**UI 从 Vue2 换成了 Next.js（5.0 的另一个大变化）**
 
-```
---knife4j.enable=true
-curl /v3/api-docs  → 500
-日志：NoSuchMethodError: 'java.util.List org.springdoc.core.properties.SpringDocConfigProperties.getGroupConfigs()'
-```
+4.5.0 的 `doc.html` 引的是 `webjars/js/app.<hash>.js`（Vue 2 + webpack）。5.0.0 的 UI 整体重写成
+Next.js/React，入口仍是 `/doc.html`，但所有资源搬到 `webjars/knife4j/5/_next/static/**`，
+HTML 里带着 `_next` 的 RSC 载荷。影响只有一处：原来"抓 `webjars/js/app.xxx.js` 再回取"的
+静态资源断言必须改，`AsuraKnife4jIT.docHtmlResourcesReachable` 现在抓的是
+`webjars/knife4j/5/_next/static/chunks/webpack-<hash>.js`。
 
 **`doc.html` 依赖 `/v3/api-docs/swagger-config`，别关 swagger-ui**
 
@@ -239,8 +251,11 @@ mvn -B -ntp -pl asura-knife4j -o -DskipTests -DskipITs=false -Pintegration verif
 ## 8. 踩过的坑
 
 - **knife4j 4.5.0 与 springdoc 3.3.0 的方法描述符不兼容**：`getGroupConfigs()` 从 `List` 变 `Set`，`invokevirtual` 直接 `NoSuchMethodError`。
-- **knife4j 没有支持 springdoc 3.x 的版本**：Maven Central 上最新是 4.5.0，`4.6.0` 不存在。所谓"升级 knife4j 就好"不成立。
-- **默认 `knife4j.enable=false` 掩盖了故障**：启动正常、`/doc.html` 200，只有真正请求文档时才炸。
+- **"升级 knife4j 就好"在 2026-12 之前不成立**：当时 Central 上最新是 4.5.0，且它整条线都锁 springdoc 2.x。
+- **5.0.0 要换 artifact 而不是版本号**：`-jakarta-` 那支升到 5.0.0 仍是 springdoc 2.10.2，必须改用
+  `knife4j-openapi3-boot4-spring-boot-starter`（对应父 pom 里的 `springdoc.boot4.version` = 3.3.0）。
+- **默认 `knife4j.enable=false` 会把故障藏起来**：启动正常、`/doc.html` 200，只有真正请求文档时才炸。所以现在配置里显式写 `true`，让 IT 每次都走到增强代码。
+- **5.0 的 UI 是 Next.js 不是 Vue2**：静态资源断言不能再找 `webjars/js/app.*.js`，要抓 `webjars/knife4j/5/_next/static/**`。
 - **`springdoc.swagger-ui.enabled=false` 会打断 knife4j UI**：`swagger-config` 404，页面打开但列表为空。
 - **`@Parameter` 挂在方法上等于白写**：文档里它不归属任何参数位置，必须挂在参数上。
 - **`@ModelAttribute` 不加说明就是一个 `in: query` 的 `request` 参数**：文档里看着"有个参数"，按它填必然 400；
