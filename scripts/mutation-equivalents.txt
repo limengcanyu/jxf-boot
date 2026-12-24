@@ -9,4 +9,4 @@
 # 注意：登记不是豁免扣分，是解释。得分不变，只是不再有人以为那是漏测。
 
 asura-tree	TreeBuilder.checkDepth:132	`new HashMap<>(byId.size() * 2)` 改成 `/ 2`：初始容量是纯性能提示，容量小一点只是多一次扩容，任何输入下的返回值都一样。
-asura-tree	TreeBuilder.checkDepth:167	`if (value > deepest)` 改成 `>=`：deepest 只用于和 maxDepth 比较，相等时是否重新赋值不改变最终的比较结果。
+asura-tree	TreeBuilder.checkDepth:167	`if (value > deepest)` 改成 `>=`：deepest 只用于和 maxDepth 比较，相等时是否重新赋值不改变最终的比较结果。asura-http-client	ResourceService.readFromResourceLoader:76	`colon < 0` 改成 `<= 0`：indexOf 只返回 -1 或 >=0，colon == 0 是两个分支的唯一分歧点，而那时 `substring(0, 0)` 本来就是空串，所谓"走错分支"得到的 scheme 一模一样。

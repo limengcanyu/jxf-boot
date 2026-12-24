@@ -6486,7 +6486,39 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
-### 4.6.241 变异测试进仓库：覆盖率到 99.5% 之后，唯一还挡得住"断言被删"的东西
+### 4.6.242 asura-http-client / custom-starter-test / neo4j 进变异白名单
+
+**起因**：4.6.241 只把 3 个模块接进变异测试。按 9.5 节写的标准（纯单测 + 高行覆盖）还有三个够格：
+`asura-custom-starter-test`（100%）、`asura-neo4j`（100%）、`asura-http-client`（98.08%）。
+
+**结果**：前两个一次通过（100% / 30 个、100% / 5 个）。`asura-http-client` 首跑 89.2%（74 个变异，8 个存活）。
+
+**8 个存活里有 7 个是假的**。手工把 `OkHttpClientUtil.getHttpClient()` 里的 `initHttpClient()` 注释掉，
+`mvn test` 当场 4 条 NPE——断言是有的，问题在于 PIT 只跑"覆盖该块"的那条测试，
+而 `httpClient` / `httpsClient` / `sslSocketFactory` / `trustManager` 是静态单例：
+测试类里第一个调用者把它们填满之后，初始化那几行对所有后续测试都不再执行，
+于是"删掉初始化"这种变异谁都碰不到。verbose 日志坐实了这一点——
+`getHttpClient:99` 的 `testsInOrder` 只有 `httpsClientSkipsCertificateValidation` 一条，
+它调用 `getHttpClient()` 拿到的实例是前面测试留下的。
+
+**修法**：测试加 `@BeforeEach`/`@AfterEach` 反射清空四个静态字段 + 清 `VERIFY_CA_CLIENTS`。
+
+**另外两处真的没断言**：
+- `getKeyStore` 的 `setCertificateEntry` 删掉后没人红。因为 `TrustManagerFactory.init(null)` 是合法调用，
+  空仓库/`null` 仓库都会悄悄退回"JDK 默认信任集"，不握手根本看不出来。
+  把 `getKeyStore` 从 `private` 放宽成包内可见，直接断言 `size()==1` / `containsAlias` / 证书是 X509。
+- `RestTemplateConfig.restTemplate()` 这个 `@Bean` 方法本身没测过，只在测 `build()`。返回 `null` 时容器照样启动，
+  第一次请求才炸。补一条直接调 bean 方法、断言工厂与转换器非空。
+
+**结果**：89.2% → 98.6%（73/74），剩 1 个等价变异（`ResourceService.readFromResourceLoader:76` 的
+`colon < 0` → `<= 0`，`colon == 0` 时 `substring(0,0)` 本来就是空串）。耗时 33 秒。
+
+**白名单**：6/75 个模块，`--all` 约 3 分钟。基线新增三行。
+
+**留下的一条硬规矩**（写进 TESTING.md 9.5）：被测类持有静态单例/静态缓存的，测试必须在 `@BeforeEach`
+里重置，否则变异测试的结论不可信——"存活"可能是假的，"被杀"也可能是别的测试顺手杀的。
+
+## 4.6.241 变异测试进仓库：覆盖率到 99.5% 之后，唯一还挡得住"断言被删"的东西
 
 4.6.238 的反向验收留了一个明确的空：**删测试、删断言，覆盖率一声不吭**。当时的结论是
 "要根治得上变异测试，成本高一个数量级，暂不做"。这一轮把它做了，因为覆盖率已经 99.47%，

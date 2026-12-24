@@ -336,7 +336,9 @@ public class OkHttpClientUtil {
      * @throws IOException              异常信息
      * @throws NoSuchAlgorithmException 异常信息
      */
-    private static KeyStore getKeyStore(InputStream caInputStream, String cAalias)
+    // 包内可见（而非 private）是给单测留的观测口：仓库里装了几张证书，只有直接读 KeyStore 才能断言。
+    // 走 getHttpsClient 间接验证做不到——TrustManagerFactory.init(null) 是合法调用，会悄悄退回 JDK 默认信任集。
+    static KeyStore getKeyStore(InputStream caInputStream, String cAalias)
             throws KeyStoreException, CertificateException, IOException, NoSuchAlgorithmException {
         // 证书工厂
         CertificateFactory certificateFactory = CertificateFactory.getInstance("X.509");

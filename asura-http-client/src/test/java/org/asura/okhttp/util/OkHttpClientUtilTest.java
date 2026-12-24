@@ -2,6 +2,8 @@ package org.asura.okhttp.util;
 
 import okhttp3.ConnectionPool;
 import okhttp3.OkHttpClient;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -14,6 +16,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -47,6 +50,7 @@ class OkHttpClientUtilTest {
     void httpClientIsSingleton() {
         OkHttpClient first = OkHttpClientUtil.getHttpClient();
         OkHttpClient second = OkHttpClientUtil.getHttpClient();
+        assertNotNull(first, "getHttpClient 不能返回 null：调用方一路 .newCall() 才发现就晚了");
         assertSame(first, second, "工具类方法注释承诺同一个实例，不能每次新建");
     }
 
@@ -184,6 +188,37 @@ class OkHttpClientUtilTest {
             two.execute();
         } catch (Throwable e) {
             assertTrue(e.getMessage().contains("Unexpected default trust managers"), "报错要带上实际拿到的数组：" + e.getMessage());
+        }
+    }
+
+    @BeforeEach
+    @AfterEach
+    void resetStatics() throws Exception {
+        // 这几个字段是静态单例：不重置的话，一个测试建好的客户端会"顺带"满足下一个测试，
+        // 断言就变成在测上一个测试的产物。变异测试尤其怕这个——某个变异体的测试跑起来时，
+        // 静态字段已经被前一个变异体填过，initHttpClient() 那行压根不执行，于是"改了也不红"。
+        setStatic("httpClient", null);
+        setStatic("httpsClient", null);
+        setStatic("sslSocketFactory", null);
+        setStatic("trustManager", null);
+        verifyCaCache().clear();
+    }
+
+    private static void setStatic(String name, Object value) throws Exception {
+        Field field = OkHttpClientUtil.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(null, value);
+    }
+
+    @Test
+    @DisplayName("证书真的进了仓库：别名能查到、证书是 X509——装不上就变成信任 JDK 默认那一堆 CA")
+    void keyStoreHoldsExactlyTheGivenCertificate() throws Exception {
+        try (InputStream ca = new ClassPathResource("client/ds.crt").getInputStream()) {
+            KeyStore keyStore = OkHttpClientUtil.getKeyStore(ca, "ds");
+
+            assertEquals(1, keyStore.size(), "仓库里只该有调用方给的那一张证书");
+            assertTrue(keyStore.containsAlias("ds"), "别名必须用调用方传的那个");
+            assertTrue(keyStore.getCertificate("ds") instanceof X509Certificate, "存进去的要是 X509 证书本身");
         }
     }
 

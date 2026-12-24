@@ -8,4 +8,7 @@
 # 写基线：./scripts/mutation-check.sh --all --write-baseline
 asura-common	100.0	52
 asura-cosid	100.0	36
+asura-custom-starter-test	100.0	30
+asura-http-client	98.6	74
+asura-neo4j	100.0	5
 asura-tree	98.3	118
