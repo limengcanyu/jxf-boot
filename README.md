@@ -5,7 +5,7 @@
 
 Spring Boot 4 多模块示例仓库：**76 个模块，一个技术点一个模块**。绝大多数是能直接启动的独立应用，各起各的端口、互不依赖；少数是纯库或依赖聚合包（`asura-bom`、`asura-common`、`asura-webmvc-deps`、`asura-webflux-deps`、`asura-custom-starter`、`asura-mybatis-plus-deps`、`asura-redisson-interface`、`asura-test`），只被别的模块引用。要对比的东西（两套 JSON 栈、三种消息中间件、四种缓存）就各开一个模块。
 
-- Java **25**，Maven 3.9+，Spring Boot **4.2.1**，版本 `1.6.5-SNAPSHOT`（上一版发布为 tag `v1.6.4`）
+- Java **25**，Maven 3.9+，Spring Boot **4.2.1**，版本 `1.6.5`（本次发布，tag `v1.6.5`；上一版 `v1.6.4`）
 - 一个反直觉的点先说明：Boot 4 的 **HTTP 层用 Jackson 3（`tools.jackson`）**，而应用代码里手写的 `ObjectMapper` 仍是 Jackson 2（`com.fasterxml.jackson`），两套互不影响。要对齐它们的格式，见 `asura-jackson`。
 
 ## 从哪份文档看起
@@ -43,7 +43,7 @@ mvn -pl asura-jackson spring-boot:run
 
 # 3) 或者打包后直接跑，不依赖本地仓库状态
 mvn -pl asura-jackson -am clean package
-java -jar asura-jackson/target/asura-jackson-1.6.5-SNAPSHOT.jar
+java -jar asura-jackson/target/asura-jackson-1.6.5.jar
 ```
 
 `-am` 的意思是"把这个模块依赖的兄弟模块一起构建"。它**只能配 `install` / `package` 这类生命周期命令**：
