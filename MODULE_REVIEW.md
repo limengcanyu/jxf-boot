@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.245 asura-basic / asura-guava / asura-statemachine / asura-sse / asura-i18n 进白名单
+
+**结果**：五个模块首跑共 23 个存活（basic 2、guava 1、statemachine 3、sse 7、i18n 10），
+补完断言后剩 4 个，全部登记为等价变异。白名单 10 → 15 个模块，`--all` 1062 个变异、约 6 分钟。
+
+**basic（2 → 1）**：
+- `OperationalAuditAspect.audit:42`：耗时算式 `System.currentTimeMillis() - begin` 改成 `+`，
+  异常分支打出的耗时会变成"现在 + 开始"的荒唐值，而原测试只断言"有耗时字样"。改成从日志里
+  正则抠出 `耗时 N 毫秒` 并断言 `N < 1000`。
+- `report:49` 的 `costMs > 1000` → `>=` 登记等价：分歧只在恰好 1000ms，类里没有时钟注入，
+  靠 `Thread.sleep(1000)` 去凑只会得到 999/1001 抖动的脆弱测试。
+
+**guava（1 → 0）**：
+- `GuavaLimiterAop.around:45` 的 `limiter.key().isBlank()` 取反。原来只测了"写 key 时按 key 限流"，
+  没测"不写 key 时按什么限流"。补两条：两个都不写 key 的方法各自成桶（变异后会共用一个桶），
+  以及同 key 的两个方法共用一个桶（变异后会被拆开）。这两个方向一对，取反必死。
+
+**statemachine（3 → 0）**：
+- `handleExceptionInternal:129`：兜底 detail 的三元取反后 4xx 会显示 5xx 文案。原测试只断言
+  "不含内部细节"，两句话都不含。改成断言完整句子。
+- `handleExceptionInternal:137`：`responseHeaders.putAll(headers)` 被删掉，`Retry-After`、`Allow`
+  这类头就丢了。所有现有用例都传 `HttpHeaders.EMPTY`，白删。补一条带 `Retry-After` 的 429 用例。
+- `OrderStateMachineConfig.stateMachineService:81`：返回 null 也不影响容器启动（spring-statemachine 4.x
+  不再自动注册这个 bean），第一次按 orderId 取状态机才 NPE。新增 `OrderStateMachineConfigTest`
+  直接调 bean 方法断言 `isInstanceOf(DefaultStateMachineService)`。
+
+**sse（7 → 1）**：
+- `SseBroadcaster.replay:145`：`if (ahead)` 取反后"水位超前"与"真有缺口"两条告警互换。两者都会发
+  `replay-gap` 事件，区别只在日志文案，而原测试没读日志。补一条：容量 10 发 15 条把前 5 条挤掉，
+  水位 1 走"缺口"、水位 99 走"超前"，用 Logback `ListAppender` 断言两句话各归其位。
+- `EventReplayBuffer.hasGap:65`：`lastEventId <= 0` → `< 0` 的分歧在 0。原用例测 0 时缓冲是空的，
+  两条路都返回 false。补"缓冲非空（最老已是 3）且 lastEventId=0"仍然 false。
+- `OrderEventService.reset:45`：删掉 `orders.clear()` 时，`put` 会把两条种子覆盖回去，现有断言
+  （status 回 CREATED、size 2）照样绿。补一条：反射往 `orders` 塞一条 `ORD-EXTRA`，reset 后必须消失。
+- `SseHeartbeat.beat:62` 两个变异：`alive > 0` 取反 / 改 `>=`。补一条把 Logger 调成 DEBUG 的用例，
+  第一轮 alive=0、第二轮 alive=3，断言出现"存活连接 3"且**绝不出现**"存活连接 0"。
+- `SseHeartbeat.lambda$new$0:35`：删 `thread.setDaemon(true)`。补一条从字段取出 scheduler、
+  submit `Thread::currentThread`，断言线程名 `sse-heartbeat` 且 `isDaemon()`。
+- 剩下的 `SseBroadcaster.lambda$connect$1:78` 登记等价，理由见 TESTING.md 9.5 末尾那段：
+  Spring 7 的 `DefaultCallback.run()` 先置 `complete` 字段再调回调，单测读字段看不出差别，
+  真正的语义（`handler.complete()`）只在有容器的 IT 里存在。
+
+**i18n（10 → 1）**：
+- `NonWebI18nConfig.taskScheduler:70/71/72/73` 与 `$1.getAsyncExecutor:84/85/86/87/88`：
+  九个 setter（池大小、线程名前缀、关闭时等任务、等多久）删掉都不会让任何测试红——现有用例只验证
+  线程工厂跑出来的 Locale 与线程名，池参数没人管。补一条钉住两边池参数的用例。
+  坑：Spring 7 把 `awaitTerminationSeconds` 字段改成了 `awaitTerminationMillis`（long），
+  而且这组开关都没有 getter，只能 `ReflectionTestUtils.getField`。
+- `LangParameterLocaleResolver.parse:65` 的 `dash >= 0` → `> 0` 登记等价：分歧只在 tag 以分隔符
+  开头（`-en`），空串与 `-en` 都不匹配支持列表，最终都返回 null。
+
+**结果**：basic 96.5% → 98.2%、guava 97.7% → 100%、statemachine 97.5% → 100%、
+sse 96.0% → 99.4%、i18n 91.4% → 99.1%。五模块覆盖率保持 100%（新增测试只加断言）。
+
+**白名单**：15/75 个模块，`--all` 1062 个变异、约 6 分钟，存活 11 个全部有登记。
+
 ### 4.6.244 asura-arthas / asura-redisson-interface 进白名单
 
 **结果**：arthas 首跑 88.5%（69/78），redisson-interface 首跑 92.3%（12/13）。

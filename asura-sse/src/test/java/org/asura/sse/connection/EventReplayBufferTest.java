@@ -71,6 +71,8 @@ class EventReplayBufferTest {
         }
 
         assertThat(buffer.firstId()).as("只剩 3、4、5").isEqualTo(3L);
+        assertThat(buffer.hasGap(0)).as("lastEventId 为 0 同样是首次连接：缓冲非空、最老已是 3，也不能把「不补发」报成缺口")
+                .isFalse();
         assertThat(buffer.hasGap(2)).as("要的是 3，缓冲里还有，没缺口").isFalse();
         assertThat(buffer.hasGap(1)).as("要的是 2，已经被淘汰").isTrue();
         assertThat(buffer.hasGap(5)).as("已经追平").isFalse();

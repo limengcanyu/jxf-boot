@@ -2571,10 +2571,22 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-log` | 96.6% | 88 | 首跑 93.2%，补 45 字符 IP、`.password`、5000 边界后 96.6%，3 个等价变异 |
 | `asura-arthas` | 98.7% | 78 | 首跑 88.5%，补 uptime/detail/数量边界与一条计时断言后 98.7%，1 个等价变异 |
 | `asura-redisson-interface` | 100.0% | 13 | 首跑 92.3%，补 repeat 边界 1/10 后满分 |
+| `asura-basic` | 98.2% | 57 | 首跑 96.5%，补「异常分支耗时不得为负」后 98.2%，1 个等价变异（计时阈值碰不到恰好 1000） |
+| `asura-guava` | 100.0% | 43 | 首跑 97.7%，补「不写 key 各自成桶 / 同 key 跨方法共桶」后满分 |
+| `asura-statemachine` | 100.0% | 121 | 首跑 97.5%，补兜底 detail 文案、响应头透传、`stateMachineService` 非 null 后满分 |
+| `asura-sse` | 99.4% | 173 | 首跑 96.0%，补「超前 vs 缺口两条告警可区分」「心跳只为存活连接打日志」「线程是命名 daemon」「reset 真清空」后 99.4%，1 个等价变异（见下） |
+| `asura-i18n` | 99.1% | 116 | 首跑 91.4%，补两个线程池的池参数（线程数/前缀/关闭等待）后 99.1%，1 个等价变异（`parse` 的分隔符下标） |
 
-**还没做的**：白名单 10 个模块（占 75 个模块的 13%）。扩白名单是下一步，
+**还没做的**：白名单 15 个模块（占 75 个模块的 20%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
+
+**这一批学到的一条新东西：变异"存活"有时不是你漏测，而是框架已经把这件事做了。**
+`asura-sse` 的 `SseBroadcaster.lambda$connect$1:78`（超时回调里的 `emitter.complete()`）怎么补都杀不掉，
+最后 `javap` 看出原因：Spring 7 的 `ResponseBodyEmitter$DefaultCallback.run()` 在调用注册的回调**之前**
+就把 `complete` 字段置成了 true，所以单测里读这个字段，删不删那行都一样。显式 `complete()` 真正多做的是
+`handler.complete()`（结束异步请求），而单测里 emitter 没有 handler。这类"只在真实容器里才有语义"的行，
+正确处置是登记进 `mutation-equivalents.txt` 并注明**验收要走 IT**，而不是硬造一条只能读实现字段的脆弱测试。
 
 ### 一个必须提前排除的坑：测试之间共享静态状态
 

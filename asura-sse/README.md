@@ -211,7 +211,7 @@ data: {"requestedFrom":1,"oldestAvailable":11}
 ## 6. 测试
 
 ```bash
-mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 92 条单元
+mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 96 条单元
 mvn -B -pl asura-sse -am verify -Pintegration                                           # + 20 条集成（9 真流 + 11 HTTP）
 ```
 

@@ -179,9 +179,23 @@ class ApiExceptionHandlerTest {
                 null, HttpHeaders.EMPTY, HttpStatus.INTERNAL_SERVER_ERROR, null).getBody();
 
         assertThat(client.getTitle()).isEqualTo("请求不合法");
+        assertThat(client.getDetail()).isEqualTo("请求无法处理，请检查请求参数");
         assertThat(client.getDetail()).doesNotContain("内部细节");
         assertThat(server.getTitle()).isEqualTo("服务内部错误");
+        assertThat(server.getDetail()).isEqualTo("服务处理请求时发生内部错误");
         assertThat(server.getDetail()).doesNotContain("内部细节");
+    }
+
+    @Test
+    @DisplayName("传进来的响应头原样带出去：丢掉 Allow / Retry-After，客户端就不知道还能怎么重试")
+    void forwardsGivenHeaders() {
+        HttpHeaders given = new HttpHeaders();
+        given.set("Retry-After", "5");
+
+        ResponseEntity<Object> response = handler.handleExceptionInternal(
+                new IllegalStateException("x"), null, given, HttpStatus.TOO_MANY_REQUESTS, null);
+
+        assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo("5");
     }
 
     @Test

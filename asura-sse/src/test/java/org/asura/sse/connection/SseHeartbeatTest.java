@@ -1,13 +1,22 @@
 package org.asura.sse.connection;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.asura.sse.config.SseProperties;
 import org.asura.sse.service.SseBroadcaster;
 import org.asura.test.Wait;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -92,6 +101,49 @@ class SseHeartbeatTest {
 
         sleep(200);
         assertThat(heartbeat.count()).isEqualTo(afterShutdown);
+    }
+
+    @Test
+    @DisplayName("只有真有存活连接才打「存活连接 N」：别在日志里刷「存活连接 0」")
+    void beatLogsAliveCountOnlyWhenPositive() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SseHeartbeat.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
+        SseHeartbeat heartbeat = new SseHeartbeat(broadcaster, PROPERTIES);
+        try {
+            // 第一轮 0 条，第二轮 3 条
+            when(broadcaster.heartbeat()).thenReturn(0, 3);
+
+            heartbeat.start();
+            Wait.until(() -> heartbeat.count() >= 2, Duration.ofSeconds(2), "心跳应至少跑两轮");
+
+            List<String> messages = appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
+            assertThat(messages).anySatisfy(message -> assertThat(message).contains("存活连接 3"));
+            assertThat(messages).noneSatisfy(message -> assertThat(message).contains("存活连接 0"));
+        } finally {
+            heartbeat.stop();
+            logger.detachAppender(appender);
+            logger.setLevel(null);
+        }
+    }
+
+    @Test
+    @DisplayName("心跳线程必须是带名字的 daemon：否则 JVM 退不出去，jstack 里也认不出是谁")
+    void heartbeatThreadIsNamedDaemon() throws Exception {
+        SseHeartbeat heartbeat = new SseHeartbeat(broadcaster, PROPERTIES);
+        try {
+            ScheduledExecutorService scheduler =
+                    (ScheduledExecutorService) ReflectionTestUtils.getField(heartbeat, "scheduler");
+            Future<Thread> self = scheduler.submit(Thread::currentThread);
+            Thread thread = self.get(2, TimeUnit.SECONDS);
+
+            assertThat(thread.isDaemon()).isTrue();
+            assertThat(thread.getName()).isEqualTo("sse-heartbeat");
+        } finally {
+            heartbeat.stop();
+        }
     }
 
     @Test
