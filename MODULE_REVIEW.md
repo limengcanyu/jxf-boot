@@ -6486,6 +6486,34 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.229 Spring Boot 4.2.0 → 4.2.1，连带 springdoc 3.3.1 / cosid 5.1.2
+
+跑了一遍全量版本巡检（172 个受管第三方坐标逐个比对 Central 的 `maven-metadata.xml`），
+只有三个真过时，都是一位补丁，合并成一轮：
+
+| 坐标 | 原 | 新 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `spring-boot-starter-parent` | 4.2.0 | **4.2.1** | 2026-12-17 发；Framework 仍 7.1.1，Jackson 3 3.1.8→3.1.9，spring-kafka 4.2.1，Tomcat 11.0.30 |
+| `springdoc-openapi-bom` | 3.3.0 | **3.3.1** | 2026-12-23 发；knife4j 5.0.0 的 boot4 starter 声明的是 3.3.0，由本 BOM 统一顶到 3.3.1 |
+| `cosid-spring-boot-starter` | 5.1.1 | **5.1.2** | 仅 BOM 管理位，当前无模块引用 |
+
+**没有跟着 Boot 走的东西。** 根 pom 里 Jackson 2 的 `jackson-bom` 2.23.1 与 Boot 管的 Jackson 3 分属两族，
+不受影响；Hibernate / spring-security / spring-kafka / Tomcat 本仓都没有显式钉版本，交给 Boot BOM 即可。
+巡检里另有几项"疑似过时"是 `<latest>` 排序造成的假阳性（`neo4j-ogm-bolt-driver` 的 `v3.2.13`、
+`jedis` 的怪 tag `jedis-3.6.2`、`spring-cloud-dependencies` 的 `Hoxton.SR9`），逐个人工核对后确认现用版本已是最新。
+
+**验证。**
+- 在线 `mvn install -DskipTests` 全仓 BUILD SUCCESS（新构件是拉下来的，不能带 `-o`）。
+- 全仓单测 **5365 条全绿**，与基线逐条对齐；跑完清掉 6 个 label=org.testcontainers 的容器（`yichen-*` 未动）。
+- 受 springdoc 影响的两个出口单独复跑 IT：`asura-knife4j/AsuraKnife4jIT` **11 条全绿**（`knife4j.enable=true`
+  下 `/v3/api-docs` 与 Next.js 静态资源都在 3.3.1 上正常）、`asura-restful` 的 `AsuraRestfulIT` 18 +
+  `UploadLimitIT` 2 = **20 条全绿**。这两处是 springdoc 补丁唯一可能打破的地方，重点盯过。
+
+文档：`README.md` / `PROJECT_CONTEXT.md` / `ARCHITECTURE.md`（父 POM 行、技术栈表、模块表）、
+`asura-bom/README.md` 平台 BOM 行、`asura-camunda/doc/{DEPLOYMENT,PROJECT_SUMMARY}.md`、
+`asura-knife4j/README.md` 开头的版本口径，统一改成 4.2.1 / springdoc 3.3.1。
+`HEALTHCHECK.md` 重生成，13 项体检 PASS 13 / FAIL 0。
+
 ### 4.6.228 knife4j 4.5.0 → 5.0.0：上游终于出了 Boot 4 专用 starter，增强可以开了（4.6.228）
 
 上一轮把 knife4j 按在 4.5.0 的理由是"它按 springdoc 2.x 编译，`knife4j.enable=true` 必然

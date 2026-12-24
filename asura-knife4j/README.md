@@ -1,6 +1,6 @@
 # asura-knife4j
 
-演示 knife4j **5.0.0 的 Boot 4 专用 starter** 在 **Spring Boot 4.2 + springdoc 3.3.0** 上的真实可用范围：
+演示 knife4j **5.0.0 的 Boot 4 专用 starter** 在 **Spring Boot 4.2 + springdoc 3.3.x** 上的真实可用范围：
 UI 能用、服务端增强也能用。这个结论是换过 artifact 才拿到的，不是升个版本号就来的（见第 5 节）。
 
 这个模块的价值不在业务接口，而在"版本组合的边界在哪"——接口只是承载 `@Tag` / `@Operation` / `@Parameter` / `@ApiResponse` / `@Schema` 五种注解的壳。

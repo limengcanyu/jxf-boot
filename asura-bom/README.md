@@ -46,7 +46,7 @@
 
 | 分组 | 内容 |
 | --- | --- |
-| 平台 BOM | Spring Cloud 2026.0.0、Spring Cloud Alibaba 2025.1.0.0、Spring Modulith 2.2.0、Spring AI 2.1.1、Spring AI Alibaba 2.1.0.1、Testcontainers 2.0.5、springdoc 3.3.0、Spring Statemachine 4.0.2、Spring Boot Admin 4.2.0 |
+| 平台 BOM | Spring Cloud 2026.0.0、Spring Cloud Alibaba 2025.1.0.0、Spring Modulith 2.2.0、Spring AI 2.1.1、Spring AI Alibaba 2.1.0.1、Testcontainers 2.0.5、springdoc 3.3.1、Spring Statemachine 4.0.2、Spring Boot Admin 4.2.0 |
 | 数据访问 | MySQL 驱动、H2、Druid、MyBatis-Plus 3.5.19 全家桶、dynamic-datasource 4.6.0、ShardingSphere 5.5.3、p6spy、jedis 8.1.0、redisson 4.9.0 |
 | 流程引擎 | Camunda 7.24.0（含 `camunda-bpm-assert`，社区版最后一个 Central 发行版）、Flowable 8.0.0 |
 | Excel | EasyExcel 4.0.3、FastExcel 1.3.0、POI 6.0.1 |
