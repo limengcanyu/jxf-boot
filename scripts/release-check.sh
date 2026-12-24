@@ -6,12 +6,15 @@
 # 唯一一次"对外承诺质量"的动作，反而是回归最弱的一步。
 #
 # 它做的事（顺序固定，前面失败后面照跑，最后一次性给结论）：
-#   1. 全仓 install，带 -Pintegration 与 -Pcoverage：单测 + 集成测试 + 打包 + 覆盖率
-#   2. 集成测试跳过数必须为 0：`@Testcontainers(disabledWithoutDocker = true)`
+#   1. 脚本自检：scripts/*.sh 语法 + 裸变量紧贴非 ASCII（4.6.235 踩过）
+#   2. 全仓 install + 覆盖率：完整模式带 -Pintegration（单测 + 集成测试 + 打包），
+#      --skip-it 只跑单测（报告因此是"仅单测"口径，正好和覆盖率基线同口径）
+#   3. 集成测试跳过数必须为 0：`@Testcontainers(disabledWithoutDocker = true)`
 #      在无 Docker 时让测试**跳过**而不是失败，汇总行里的 skipped 很容易被忽略
-#   3. 覆盖率门槛（scripts/coverage-summary.sh --fail-under 75，与 CI 同一门槛）
-#   4. 全仓体检 13 项（--with-deps 时再加依赖巡检，需要联网）
-#   5. 清理 Testcontainers 容器（只清 label=org.testcontainers=true）
+#   4. 覆盖率门槛：全局 ≥75%（与 CI 同一门槛）+ 71 个模块逐个不跌破
+#      scripts/coverage-baseline.txt 的基线（--skip-it 也跑这条，口径均为仅单测）
+#   5. 全仓体检 13 项（--with-deps 时再加依赖巡检，需要联网）
+#   6. 清理 Testcontainers 容器（只清 label=org.testcontainers=true）
 #
 # 用法：
 #   ./scripts/release-check.sh              # 完整回归（要 Docker，约 60-90 分钟）
@@ -35,7 +38,7 @@ for arg in "$@"; do
     --with-deps) WITH_DEPS=1 ;;
     --offline) OFFLINE=1 ;;
     -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
-    *) echo "未知参数：$arg（--help 看用法）" >&2; exit 2 ;;
+    *) echo "未知参数：${arg}（--help 看用法）" >&2; exit 2 ;;
   esac
 done
 
@@ -84,11 +87,22 @@ else
   record SKIP "Docker" "--skip-it，不需要容器"
 fi
 
-step "1. 全仓 install（单测 + 集成测试 + 打包 + 覆盖率）"
+step "1. 脚本自检（scripts/ 能不能活下来）"
+# 4.6.235 的教训：`$VAR（`这种写法在 set -u 下会把全角括号吃进变量名，脚本自己炸掉，
+# 而炸在中间步骤时退出码仍是 0——关卡脚本"什么都没查却说通过"比不查更坏。
+if bash scripts/check-script-safety.sh --strict > /tmp/release-check-script-safety.log 2>&1; then
+  record PASS "脚本自检" "$(grep -Eo '[0-9]+ 个脚本' /tmp/release-check-script-safety.log | head -1)"
+else
+  record FAIL "脚本自检" "见 /tmp/release-check-script-safety.log"
+fi
+
+step "2. 全仓 install + 覆盖率（完整模式含集成测试，--skip-it 只跑单测）"
 LOG=/tmp/release-check-build.log
-MVN_ARGS=(-B -ntp -fae install)
+# -Pcoverage 两种模式都开：基线是"仅单测"口径，--skip-it 正好产出同口径报告，
+# 于是没有 Docker 的机器也能查到模块级覆盖率回退（这是平时最常跑的一条路）。
+MVN_ARGS=(-B -ntp -fae install -Pcoverage)
 if [[ $SKIP_IT -eq 0 ]]; then
-  MVN_ARGS+=(-Pintegration -Pcoverage)
+  MVN_ARGS+=(-Pintegration)
 fi
 [[ $OFFLINE -eq 1 ]] && MVN_ARGS+=(-o)
 BUILD_START=$(date +%s)
@@ -103,9 +117,8 @@ fi
 
 if [[ $SKIP_IT -eq 1 ]]; then
   record SKIP "集成测试跳过数" "--skip-it，留到发版时查"
-  record SKIP "覆盖率 ≥75%" "--skip-it，未生成 jacoco 报告"
 else
-  step "2. 集成测试跳过数必须为 0"
+  step "3. 集成测试跳过数必须为 0"
   # 无 Docker 时基类会跳过整个测试类，BUILD 仍然是 SUCCESS。汇总行进不了报告，
   # 所以逐个读 failsafe 报告里的 skipped 属性。
   SKIP_INFO="$(python3 - <<'PY'
@@ -133,18 +146,35 @@ PY
   else
     record PASS "集成测试跳过" "0 条（共 $IT_TOTAL 条，$IT_FILES 个报告）"
   fi
-
-  step "3. 覆盖率门槛"
-  COV_LOG=/tmp/release-check-coverage.log
-  if bash scripts/coverage-summary.sh --fail-under 75 > "$COV_LOG" 2>&1; then
-    LINE="$(grep -Eo '全局行覆盖率 [0-9.]+%' "$COV_LOG" | tail -1)"
-    record PASS "覆盖率 ≥75%" "${LINE:-见 $COV_LOG}"
-  else
-    record FAIL "覆盖率 <75%" "见 $COV_LOG（按模块排的明细在里面）"
-  fi
 fi
 
-step "4. 全仓体检"
+# 覆盖率放在 IT 判断之外：--skip-it 时报告是"仅单测"口径，与基线文件完全同口径，查得最准；
+# 完整模式报告是"单测 + IT"口径，数字只会更高，比对不会误报下跌。
+step "4. 覆盖率门槛（全局 75% + 模块级基线）"
+COV_SCOPE="单测+集成测试"
+[[ $SKIP_IT -eq 1 ]] && COV_SCOPE="仅单测"
+echo "  口径：${COV_SCOPE}（基线文件按仅单测口径记录）"
+COV_LOG=/tmp/release-check-coverage.log
+if bash scripts/coverage-summary.sh --fail-under 75 > "$COV_LOG" 2>&1; then
+  LINE="$(grep -Eo '全局行覆盖率 [0-9.]+%' "$COV_LOG" | tail -1)"
+  record PASS "覆盖率 ≥75%" "${LINE:-见 $COV_LOG}"
+else
+  record FAIL "覆盖率 <75%" "见 ${COV_LOG}（按模块排的明细在里面）"
+fi
+
+# 全局 75% 挡不住"某个模块从 98 掉到 80"：全局还很高，退化被稀释。基线按模块记数字。
+BASE_LOG=/tmp/release-check-baseline.log
+if [[ ! -f scripts/coverage-baseline.txt ]]; then
+  record SKIP "模块级基线" "基线文件不存在，先跑 coverage-summary.sh --reset-baseline"
+elif bash scripts/coverage-summary.sh --check-baseline > "$BASE_LOG" 2>&1; then
+  BASE_LINE="$(grep -Eo '跌破 [0-9]+' "$BASE_LOG" | tail -1)"
+  record PASS "模块级基线" "无回退（${BASE_LINE:-见 $BASE_LOG}）"
+else
+  DROP_LINE="$(grep -E '^  DROP' "$BASE_LOG" | head -3 | sed 's/^  DROP  //' | tr '\n' ';' | cut -c1-90)"
+  record FAIL "模块级基线" "${DROP_LINE:-见 $BASE_LOG}"
+fi
+
+step "5. 全仓体检"
 HC_LOG=/tmp/release-check-healthcheck.log
 if [[ $WITH_DEPS -eq 1 ]]; then
   bash scripts/healthcheck.sh --all --with-deps > "$HC_LOG" 2>&1
@@ -159,7 +189,7 @@ else
   echo "  日志：$HC_LOG"
 fi
 
-step "5. 清理测试容器"
+step "6. 清理测试容器"
 # 固定步骤：只清 Testcontainers 的，绝不碰 asura-mysql / yc-* / yichen-* 等业务容器。
 LEFT="$(docker ps -aq --filter "label=org.testcontainers=true" 2>/dev/null | wc -l | tr -d ' ')"
 if [[ "$LEFT" -gt 0 ]]; then
