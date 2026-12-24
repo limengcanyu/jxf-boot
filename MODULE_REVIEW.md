@@ -6486,6 +6486,60 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.234 发版一键回归 `scripts/release-check.sh`：把"发版"从回归最弱的一步补成最严的一步
+
+**问题是怎么被发现的。** 1.6.5 发版那一步，实际执行的只有 `mvn install -DskipTests`。5719 条单测、
+28 个模块共 412 条集成测试、13 项静态体检，一条没跑，tag 就打出去并合进 main 了。CI 会跑，
+但 CI 是**推上去之后**才跑——红的时候 tag 已经在远端，删 tag 比补测试贵得多。
+
+顺着这条线又摸出两处同类问题：
+
+| 漏洞 | 表现 | 为什么危险 |
+| :--- | :--- | :--- |
+| 发版不跑测试 | 只有 `-DskipTests` 的 install | 唯一一次对外承诺质量的动作，回归最弱 |
+| 覆盖率只有全局门槛 | 全仓 98.46% vs 门槛 75% | 全局 98% 时单模块掉 20 个点仍过线，护栏形同虚设 |
+| IT 静默跳过 | `disabledWithoutDocker=true`，无 Docker 时整类 skip | 汇总行仍是 `BUILD SUCCESS`，报告里才看得见 |
+
+第三条尤其值得单说：`disabledWithoutDocker=true` 本身是**对的**（没装 Docker 的人不该连编译都过不去），
+错的是"没人看 skipped"。同一类毛病这仓库已经踩过两次——容器必须 JVM 级单例、跑完必须销毁，
+本质上都是**测试基础设施的失败被伪装成通过**。
+
+**做法：一个脚本，五步固定顺序，前面失败后面照跑，最后一次性给结论。**
+
+| # | 步骤 | 判失败的条件 |
+| --: | :--- | :--- |
+| 0 | 环境 | 无 Docker（`--skip-it` 时跳过这项） |
+| 1 | `mvn -B -ntp -fae install -Pintegration -Pcoverage` | 任何模块编译/测试红，`-fae` 一次给全清单 |
+| 2 | 读 `*/target/failsafe-reports/TEST-*.xml` | 报告数 = 0，或 `skipped` 合计 > 0 |
+| 3 | `coverage-summary.sh --fail-under 75` | 低于 75（与 CI 同门槛） |
+| 4 | `healthcheck.sh --all` | 任一项 FAIL |
+| 5 | `docker rm -f` 只清 `label=org.testcontainers=true` | 残留 > 0 |
+
+**两个实现上的坑（都是实测撞出来的）：**
+
+1. 覆盖率取值不能用 `grep '行[^,]*'`。`coverage-summary.sh` 的末行形如
+   `✓ 全局行覆盖率 98.46% 不低于门槛 0.0%`，要 `grep -Eo '全局行覆盖率 [0-9.]+%'`。
+   写成前者只是取不到值、脚本仍然"通过"——一个静默失效的断言，比没有断言更坏。
+2. 步骤 2 的统计用 Python 读 XML 前 4000 字符即可（`tests`/`skipped` 都是 `<testsuite>` 的属性），
+   不必解析整棵树。拿现有 28 个模块的报告跑过一遍：**文件 64、用例 412、skipped 0**，
+   与体检表口径一致。
+
+**验证到什么程度。** `--skip-it --offline` 完整跑了一次：16 分 0 秒，四行全 PASS
+（Java 25.0.5 / 构建 15 分 10 秒 / 体检 13 项 PASS 0 FAIL / 容器残留 0）。完整模式（含 412 条 IT
+与覆盖率）留到 1.6.6 发版时真跑——它本身就是发版前那一步，没必要为验证而多跑一次 60 分钟。
+
+`--skip-it` 时步骤 2/3 不执行，但表格里**留 SKIP 行**而不是消失：少了两行会被误读成"这两步也过了"。
+
+**顺手修掉一处旧错**：`PROJECT_CONTEXT.md` 的集成测试示例是
+`-Dtest='*IT' ... verify -Pintegration`，同时带了 `-Dtest` 与 profile，surefire 与 failsafe
+各跑一遍（4.6.230 记过这个坑，但示例没改）。改成 `-Pintegration -Dsurefire.skip=true -DskipITs=false verify`。
+各模块 README 里 `-Dtest='*IT' ... test`（不带 profile、只用 surefire 代跑）是另一套范式，报告落
+`surefire-reports`，不依赖 failsafe，保持不动。
+
+**还没做的（用户尚未拍板）**：模块级覆盖率棘轮 `scripts/coverage-baseline.txt`——
+把每个模块当前覆盖率写成基线，低于基线 0.5 点即失败。这才是"全局 98% 遮住单模块退化"的正解，
+本轮只做了发版这一层。
+
 ### 4.6.233 `asura-cosid` 补 Redis 存储对照：把"换存储只改配置"从文档承诺变成 6 条 IT
 
 上一轮（4.6.232）在设计文档里写了"换存储（jdbc→redis）只改配置"。这句话只有两种命运：

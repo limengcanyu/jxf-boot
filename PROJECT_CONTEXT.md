@@ -70,11 +70,29 @@ mvn -B -pl asura-restful -am -DskipTests package
 mvn -B -pl asura-restful -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（*IT，failsafe + Testcontainers）
-mvn -B -pl asura-restful -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pintegration
+# 注意：不要写成 -Dtest='*IT' 再带 -Pintegration——surefire 与 failsafe 会各跑一遍（TESTING 第 2 节）
+mvn -B -pl asura-restful -am -Pintegration -Dsurefire.skip=true -DskipITs=false verify
+# 只跑某个 IT 类：在上面基础上加 -Dit.test='XxxIT'
 
 # 启动某个模块
 java -jar asura-restful/target/asura-restful-1.6.6-SNAPSHOT.jar
+
+# 发版前的一键回归（全仓单测 + 集成测试 + 覆盖率门槛 + 体检 + 清容器）
+./scripts/release-check.sh
 ```
+
+## 发版流程（顺序固定，不许省步）
+
+1. `./scripts/release-check.sh --with-deps` 跑通（失败就别往下走）。
+2. 批量改版本：76 个 pom 的 `<版本>-SNAPSHOT` → `<版本>`、57 份 md 里的 `-<版本>-SNAPSHOT.jar` → `-<版本>.jar`、
+   `README.md` 与 `PROJECT_CONTEXT.md` 的版本行。
+3. `mvn -B install -DskipTests` 确认发布版能打包，然后 commit + `git tag -a v<版本>`。
+4. 反向切下一个 `<下一版>-SNAPSHOT`（含文档版本行），再 install 一次，commit。
+5. push 分支 + tag，`git checkout main && git merge --no-ff <分支> && git push`。
+
+第 1 步是新增的硬要求：1.6.5 发版时只跑了 `install -DskipTests`，一条测试都没跑就打了 tag——
+发版是唯一一次"对外承诺质量"的动作，不能是回归最弱的一步。commit message 里贴
+`release-check.sh` 的结论行，不要只写版本号。
 
 ## 三条全局硬约束
 
