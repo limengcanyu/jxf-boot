@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单六个模块，约 3 分钟
+./scripts/mutation-check.sh --all                # 白名单八个模块，约 4 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2523,7 +2523,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
    现在的白名单是 `asura-cosid` / `asura-tree` / `asura-common` / `asura-http-client` /
-   `asura-custom-starter-test` / `asura-neo4j`——纯单测、毫秒级、有真实断言。
+   `asura-custom-starter-test` / `asura-neo4j` / `asura-hutool` / `asura-log`——纯单测、毫秒级、有真实断言。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **口径是 killed / (全部变异 − NO_COVERAGE)**，与 PIT 的 "Test strength" 一致。
    "代码没被测到"归覆盖率管，"测到了却没断言住"归它管，两个分母不能混。
@@ -2566,8 +2566,10 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-http-client` | 98.6% | 74 | 89.2% → 98.6%（静态单例不隔离造成 7 个假存活），1 个等价变异 |
 | `asura-custom-starter-test` | 100.0% | 30 | 一次通过 |
 | `asura-neo4j` | 100.0% | 5 | 类少、面窄，一次通过 |
+| `asura-hutool` | 100.0% | 54 | 首跑 96.3%，补雪花节点 0/31 边界后满分 |
+| `asura-log` | 96.6% | 88 | 首跑 93.2%，补 45 字符 IP、`.password`、5000 边界后 96.6%，3 个等价变异 |
 
-**还没做的**：白名单 6 个模块（占 75 个模块的 8%）。扩白名单是下一步，
+**还没做的**：白名单 8 个模块（占 75 个模块的 11%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

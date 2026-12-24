@@ -59,6 +59,24 @@ class TestMonitorControllerTest {
 	}
 
 	@Test
+	@DisplayName("上界 5000 放行：边界写成 `>=` 会让最长的合法延迟直接 400")
+	void acceptsDelayUpperBound() throws Exception {
+		// 不能真睡 5 秒。先用中断把 sleep 打成立刻返回的 InterruptedException：
+		// 拿到 503 说明校验放行了、走到了 sleep；拿到 400 就是边界写错。
+		Thread.currentThread().interrupt();
+		try {
+			assertThatThrownBy(() -> controller.delayOperation(5000))
+				.isInstanceOf(ResponseStatusException.class)
+				.satisfies(ex -> assertThat(((ResponseStatusException) ex).getStatusCode())
+					.as("5000 是合法上界，应当放行到 sleep 才被中断")
+					.isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+		}
+		finally {
+			Thread.interrupted();
+		}
+	}
+
+	@Test
 	@DisplayName("delayMs 越界（-1 / 5001）返回 400，不睡线程")
 	void delayOutOfRange() {
 		assertThatThrownBy(() -> controller.delayOperation(-1))

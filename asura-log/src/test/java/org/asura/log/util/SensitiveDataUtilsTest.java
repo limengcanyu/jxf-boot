@@ -163,6 +163,16 @@ class SensitiveDataUtilsTest {
 	}
 
 	@Test
+	@DisplayName("以点开头的 key（.password）也要脱敏：最后一段的下标是 0，截断位置算错就漏")
+	void leadingDotKeyDoesNotBypassMasking() {
+		// normalizeKey 用 lastIndexOf('.') + 1 取最后一段。下标为 0 时 `+ 1` 写成 `- 1`、
+		// 或 `>= 0` 写成 `> 0`，这一种写法下一整类 key 全部漏脱敏——真实报文里就有 `.password`
+		assertThat(SensitiveDataUtils.desensitizeParams(Map.of(".password", "plain-7")))
+			.doesNotContain("plain-7")
+			.contains(".password=***");
+	}
+
+	@Test
 	@DisplayName("endsWith 判据的边界：含敏感词但不是敏感字段的 key 也一并盖掉（宁可多盖）")
 	void sensitiveSuffixMatchesGreeting() {
 		assertThat(SensitiveDataUtils.desensitizeParams(Map.of("hotel", "beijing")))
@@ -193,6 +203,17 @@ class SensitiveDataUtilsTest {
 
 		request.removeHeader("X-Forwarded-For");
 		assertThat(SensitiveDataUtils.getClientIp(request, true)).isEqualTo("10.0.0.7");
+	}
+
+	@Test
+	@DisplayName("正好 45 字符的地址仍然采用：IPv6 最长就是 45，边界收紧一个字符就会错杀")
+	void longestValidForwardedValueIsAccepted() {
+		MockHttpServletRequest request = new MockHttpServletRequest();
+		request.setRemoteAddr("10.0.0.9");
+		String longest = "f".repeat(45);
+		request.addHeader("X-Forwarded-For", longest);
+
+		assertThat(SensitiveDataUtils.getClientIp(request, true)).isEqualTo(longest);
 	}
 
 	@Test
