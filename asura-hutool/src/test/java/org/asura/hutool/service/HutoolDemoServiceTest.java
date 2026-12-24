@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.TimeZone;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
@@ -221,6 +222,22 @@ class HutoolDemoServiceTest {
         assertThatThrownBy(() -> new HutoolDemoService(blankPrefix))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("order-no-prefix");
+    }
+
+    @Test
+    @DisplayName("节点号边界 0 与 31 合法：把 `>` 写成 `>=` 会让 31 号节点直接起不来")
+    void acceptsNodeIdBoundaries() {
+        // 上面那条只测了越界（32 / -1），没测边界本身。边界正好错一格时，
+        // "31 号节点启动就抛异常"这种故障只在真实部署分到末位节点时出现。
+        HutoolProperties lowest = properties(DEMO_KEY);
+        lowest.setWorkerId(0);
+        lowest.setDatacenterId(0);
+        assertThatCode(() -> new HutoolDemoService(lowest)).doesNotThrowAnyException();
+
+        HutoolProperties highest = properties(DEMO_KEY);
+        highest.setWorkerId(31);
+        highest.setDatacenterId(31);
+        assertThatCode(() -> new HutoolDemoService(highest)).doesNotThrowAnyException();
     }
 
     @Test

@@ -41,6 +41,8 @@ MUTATION_MODULES=(
   asura-http-client
   asura-custom-starter-test
   asura-neo4j
+  asura-hutool
+  asura-log
 )
 
 THRESHOLD=80

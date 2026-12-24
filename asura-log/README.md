@@ -106,7 +106,7 @@ curl -s http://localhost:8155/actuator/prometheus | grep http_request
 ## 7. 测试
 
 ```bash
-mvn -pl asura-log -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # 53 条单元
+mvn -pl asura-log -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # 56 条单元
 mvn -pl asura-log -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test    # + 9 条 IT
 ```
 

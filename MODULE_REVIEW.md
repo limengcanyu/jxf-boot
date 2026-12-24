@@ -6486,7 +6486,31 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
-### 4.6.242 asura-http-client / custom-starter-test / neo4j 进变异白名单
+### 4.6.243 asura-hutool / asura-log 进白名单
+
+**结果**：hutool 首跑 96.3%（52/54），log 首跑 93.2%（82/88）。
+
+**补的断言**：
+- `HutoolDemoService.requireNodeRange`：只测了越界（32 / -1），没测边界本身。补 0 与 31 合法——
+  `>` 写成 `>=` 时"31 号节点启动就抛异常"，这种故障只在真实部署分到末位节点时出现。
+- `SensitiveDataUtils.isSafeIpLiteral`：有"46 字符拒绝"，没有"正好 45 字符采用"。IPv6 最长就是 45，
+  边界收紧一个字符就把合法转发地址错杀。
+- `SensitiveDataUtils.normalizeKey`：补 key 以点开头（`.password`）的用例。`lastIndexOf('.') + 1`
+  在下标为 0 时写成 `- 1` 会直接越界，`>= 0` 写成 `> 0` 则整类 key 漏脱敏。
+- `TestMonitorController.delayOperation`：有 0 合法、-1/5001 非法，缺上界 5000 合法。
+  不能真睡 5 秒——先 `interrupt()`，拿到 503 说明放行到了 sleep，拿到 400 就是边界写错。
+
+**3 个等价变异（已逐条验证并登记）**：
+- `normalizeKey:153` 边界与取反：只影响"截不截前缀"，而 `isSensitiveKey` 的判据是先 `contains` 再
+  `endsWith`，`.password` 与 `password` 命中结果一样。手工改 `> 0` / `< 0` 各跑一次，56 条单测全绿。
+- `RequestMonitorInterceptor.afterCompletion:86`：`costMs` 是 `System.nanoTime()` 差值换算的 double，
+  要恰好等于阈值只能构造特定纳秒差，类里也没有注入时钟的口子。改 `>=` 后 56 条全绿。
+
+**结果**：hutool 100%（54/54），log 96.6%（85/88）。两个模块覆盖率都保持 100%（log 167 行、hutool 96 行，分支全满）。
+
+**白名单**：8/75，`--all` 约 4 分钟。
+
+## 4.6.242 asura-http-client / custom-starter-test / neo4j 进变异白名单
 
 **起因**：4.6.241 只把 3 个模块接进变异测试。按 9.5 节写的标准（纯单测 + 高行覆盖）还有三个够格：
 `asura-custom-starter-test`（100%）、`asura-neo4j`（100%）、`asura-http-client`（98.08%）。

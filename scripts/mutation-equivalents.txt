@@ -10,3 +10,6 @@
 
 asura-tree	TreeBuilder.checkDepth:132	`new HashMap<>(byId.size() * 2)` 改成 `/ 2`：初始容量是纯性能提示，容量小一点只是多一次扩容，任何输入下的返回值都一样。
 asura-tree	TreeBuilder.checkDepth:167	`if (value > deepest)` 改成 `>=`：deepest 只用于和 maxDepth 比较，相等时是否重新赋值不改变最终的比较结果。asura-http-client	ResourceService.readFromResourceLoader:76	`colon < 0` 改成 `<= 0`：indexOf 只返回 -1 或 >=0，colon == 0 是两个分支的唯一分歧点，而那时 `substring(0, 0)` 本来就是空串，所谓"走错分支"得到的 scheme 一模一样。
+asura-log	SensitiveDataUtils.normalizeKey:153	`lastDot >= 0` 改成 `> 0`：只影响 key 以点开头（lastDot == 0）这一种情形。截不截断都无所谓——isSensitiveKey 先做 contains 再做 endsWith，`.password` 与 `password` 两种写法命中结果相同。实测把该行改成 `> 0` 后 asura-log 56 条单测全绿。
+asura-log	SensitiveDataUtils.normalizeKey:153	`lastDot >= 0` 取反：同理，截不截前缀都不影响"尾部是否命中敏感词"，而 isSensitiveKey 的判据只有 contains 与 endsWith。实测改成 `lastDot < 0` 后 56 条单测全绿。
+asura-log	RequestMonitorInterceptor.afterCompletion:86	`costMs > slowThresholdMs` 改成 `>=`：costMs 是 System.nanoTime() 差值换算出的 double（纳秒 / 1e6），要让它恰好等于阈值只能构造特定的纳秒差；类里也没有注入时钟的口子。实测改成 `>=` 后 56 条单测全绿。
