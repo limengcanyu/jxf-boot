@@ -2538,16 +2538,21 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    `asura-graphql` / `asura-guava` / `asura-hazelcast` / `asura-http-client` /
    `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-knife4j` / `asura-log` /
    `asura-logstash` / `asura-modulith-structure` / `asura-mongodb` / `asura-monitor` /
-   `asura-multi-datasource-transaction` / `asura-neo4j` / `asura-postgresql` / `asura-rabbitmq` / `asura-redis-jedis` /
-   `asura-redisson` / `asura-redisson-interface` /
-   `asura-resilience` / `asura-sse` / `asura-skywalking` / `asura-ssl` /
-   `asura-statemachine` / `asura-tree`
-   ——纯单测、有真实断言。`--all` 40 个模块、3200 多个变异约 13 分钟（Intel Mac 实测 39 个模块 751 秒）
-   （带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
+   `asura-multi-datasource-transaction` / `asura-neo4j` / `asura-postgresql` /
+   `asura-rabbitmq` / `asura-redis-jedis` / `asura-redisson` /
+   `asura-redisson-interface` / `asura-resilience` / `asura-skywalking` / `asura-sse` /
+   `asura-ssl` / `asura-statemachine` / `asura-tree`
+   ——纯单测、有真实断言。`--all` 40 个模块、3200 多个变异，Intel Mac 实测约 13 分钟
+   （39 个模块 751 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
-2. **口径是 killed / (全部变异 − NO_COVERAGE)**，与 PIT 的 "Test strength" 一致。
+2. **探针必须一个模块一个模块跑**。`--keep-going` 一次跑四个模块时，PIT 的 minion 与四个
+   Maven 进程抢 CPU/内存，会出现大量**假存活**（实测同一份代码：四模块并发报 `asura-postgresql`
+   84.1%（21 个存活）、`asura-skywalking` 82.1%（25 个存活），单模块重跑是 97.7%（3 个）与
+   97.9%（3 个），而那 3 条早就登记在等价表里）。并发只适合对已达标模块做例行复查，
+   判断"要不要补断言"必须单跑。看到存活数突然翻几倍，先怀疑并发，别急着写测试。
+3. **口径是 killed / (全部变异 − NO_COVERAGE)**，与 PIT 的 "Test strength" 一致。
    "代码没被测到"归覆盖率管，"测到了却没断言住"归它管，两个分母不能混。
-3. **等价变异必须登记**。有些字节码改动在语义上与原文完全一致（`HashMap` 初始容量乘 2 改除 2、
+4. **等价变异必须登记**。有些字节码改动在语义上与原文完全一致（`HashMap` 初始容量乘 2 改除 2、
    `>` 改 `>=` 而结果只用于比较），任何测试都杀不掉——除非去读实现细节，那就变成脆弱测试。
    这类登记在 `scripts/mutation-equivalents.txt`，逐条写理由。登记不是豁免扣分，是解释。
 
@@ -2629,6 +2634,8 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-redis-jedis` | 95.0% | 80 | 首跑 85.0%，12 个存活：6 条是 `ApiExceptionHandler` 各分支缺 title、2 条是 `CounterService` 的 `ttl` 上界与 `limit` 下界（补齐「恰好等于上限要放行」「limit=1 合法」）、4 条是 `RedisConfig` 与 `ttl` 归零的等价变异（见 `mutation-equivalents.txt`） |
 | `asura-redisson` | 100.0% | 126 | 首跑 95.2%，6 个存活：补「无参 tryLock 拿到锁返回 true」「reset 原样返回 Redis 的删除结果（false 场景）」「SumTask 那 20ms 模拟耗时真的执行」「remotePing 的 `clockSkewMillis` 落在毫秒级」后满分 |
 | `asura-mongodb` | 99.4% | 159 | 首跑 95.6%，7 个存活：补「create 前把客户端 id 置空」「名称 200/分类 64/库存 0 的合法边界」「findByTag 原样带回仓储结果」「name 为 null 归一成 null 而非空串」后 99.4%，1 条等价（`unreadableDetail` 的 `sourceAt > 0`，真实 Jackson 报错不可能以位置尾巴开头） |
+| `asura-postgresql` | 97.7% | 132 | 3 个存活全部是早前登记过的等价变异（`requireForUpdate` 的 `return null`、`TenantFilter` 的 `setCharacterEncoding`、`PaginationInnerInterceptor.setOverflow`），本轮直接进白名单 |
+| `asura-skywalking` | 97.9% | 140 | 同上：`PageSupport.slice` 的两条边界与 `AsyncConfig.setKeepAliveSeconds(60)` 都已在等价表写明（线程池默认 keepAlive 就是 60 秒） |
 | `asura-postgresql` | 97.7% | 132 | 首跑 84.1%，21 个存活：`CompanyService`/`EmployeeService` 的 11 个 setter 靠 `AtomicReference` 抓入参逐个断言、`CompanyController.importBatch` 补 address 字段与 `update` 响应体、`AddressTypeHandler.abbreviate` 用 Logback `ListAppender` 钉住「120 字符不截断 / 500 字符截断加省略号」后 97.7%，3 条等价（`requireForUpdate` 返回值无消费方、`setCharacterEncoding` 被外层 `CharacterEncodingFilter` 兜底、`setOverflow(false)` 与 MP 3.5.19 默认值一致） |
 | `asura-skywalking` | 97.9% | 140 | 首跑 82.1%，25 个存活：`AsyncConfig` 的 12 个 setter/`initialize`/线程工厂逐个回读（真的造两个线程看命名与 daemon）、`MyUserServiceImpl` 的五处 `ActiveSpan.error`/两处 `tag` 用 `mockStatic` 钉住、更新必须刷新 `updatedAt`、异步 `InterruptedException` 必须把中断标记还给调用线程，剩 3 条等价（`PageSupport.slice` 两条边界实测改后 9 条全绿、`setKeepAliveSeconds(60)` 与 Spring 7 默认值一致） |
 | `asura-multi-datasource-transaction` | 99.2% | 120 | 首跑 96.7%，4 个存活：提交阶段第二个管理器失败时日志「已提交 N 个」的计数（`committed++` 写成 `--` 会让运维以为什么都没提交）、`rename` 的两处 `requireLength`（超长编码/名称要在查库前拒），1 条等价（`readableReason` 的 `sourceAt > 0`，与 mongodb 同构） |
