@@ -6486,6 +6486,56 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.231 依赖巡检脚本化（第 14 项体检），一口气抓出三处"以为升过了"
+
+4.6.225 和 4.6.229 两次"依赖全量升级"都是我临时写 Python 比对的：跑完脚本就丢，
+下一轮再重写一遍。这轮把它做成 `scripts/check-deps-latest.sh`，并且**第一次跑就抓到
+三处真问题**——其中一处说明上一轮的升级根本没生效。
+
+**脚本的四条规则，每条都是假阳性踩出来的：**
+
+1. 范围：所有 pom 的 `<dependencyManagement>` 里显式写了版本的第三方坐标
+   （`org.asura.*` / `io.github.jiangxingfeng.*` 是自身，跳过）。Boot BOM 传递管理的
+   hibernate / tomcat / spring-kafka 不在这里，它们跟着 `spring-boot-dependencies` 走。
+2. 候选必须"以数字开头"。Central 上存在 `v3.2.13`（neo4j-ogm-bolt-driver）、
+   `jedis-3.6.2`、`Hoxton.SR9`（spring-cloud）这类别人乱打的 tag，按字符串排序会把它们
+   当最新、按语义排序又会因为首段不是数字抛异常。`4.1.115.Final`、`1.0.7.RELEASE`
+   这类量词后缀必须保留，所以规则是"以数字开头 + 去掉尾部非数字段再比"。
+3. 预发布不参与：`-M1 / -RC1 / -alpha / -beta / -SNAPSHOT / -preview / -incubating`。
+4. 段数不同末尾补 0（4.2 与 4.2.1 是 patch，不是两个无关版本）。
+
+另外顺带查**版本分裂**：同一坐标在多个 pom 里写了不同版本——那比"过时"严重，
+意味着某个模块实际用的版本取决于 pom 顺序。
+
+**抓到三处：**
+
+| 坐标 | 当前 | 最新 | 性质 |
+| :--- | :--- | :--- | :--- |
+| `org.springdoc:springdoc-openapi-starter-webmvc-ui` | 3.3.0 | 3.3.1 | **升级没生效** |
+| `com.fasterxml.uuid:java-uuid-generator` | 5.2.0 | 5.2.1 | patch |
+| `org.springframework.cloud:spring-cloud-dependencies` | 2026.0.0 | 2026.0.1 | patch |
+
+第一处最值得记：4.6.229 把 `springdoc-openapi-bom` 从 3.3.0 升到 3.3.1，但根 pom 的
+`<dependencyManagement>` 里**还留着一条显式的** `springdoc-openapi-starter-webmvc-ui:3.3.0`。
+Maven 的规则是同一 depth 后声明者胜，于是 BOM 里那个 3.3.1 被这条 3.3.0 盖掉，
+**全仓实际跑的还是 3.3.0**，上一轮那步升级等于白做——而单测、IT 全绿，没有任何信号。
+修法是删掉这条显式声明（注释留档），版本一律交给 `springdoc-openapi-bom`。
+
+**自证。** 检查器必须能报错，否则"0 处过时"毫无意义：把 BOM 临时改回 3.3.0，
+脚本报"过时 1 处"、`--strict` 退出码 1；还原后退出码 0。另外 `commons-fileupload2`
+这种全线只有 `2.0.0-M1..M5` 的构件，用 metadata 的 `<release>` 兜底判"当前即最新"，
+不塞进"无法查询"里制造噪音。
+
+**接入体检。** 它是唯一需要联网的检查，所以**不并入默认 13 项**（否则断网就等于整张表判红）：
+`./scripts/healthcheck.sh --all --with-deps` 才跑，作为第 14 项；`healthcheck-report.sh`
+生成的 `HEALTHCHECK.md` 里也单列了这一行并注明"可选、联网"。缓存
+`/tmp/asura-deps-meta-cache.json` 6 小时有效，连续跑不会反复打 Central（107 个坐标约 20 秒）。
+
+**验证。** 在线全仓 `install` SUCCESS；全仓单测 **5365 条全绿**；7 个受影响模块的 IT
+（`-Pintegration`）：knife4j 11、restful 20、fastexcel 18、ai-alibaba 10、skywalking 9、
+consul 6、resilience 18，合计 **92 条全绿**，容器清零。`--all --with-deps` 跑出
+**PASS 14 / FAIL 0**（39 秒）。
+
 ### 4.6.230 把体检表里 21 个"数字待复核"清零，顺带挖出 failsafe 的 profile 坑
 
 `HEALTHCHECK.md` 从 1.6.2 之后一直挂着 21 个模块的"数字待复核"。起初以为是迁移期改测试时

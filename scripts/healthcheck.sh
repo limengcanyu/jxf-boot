@@ -8,6 +8,7 @@
 #
 # 两种模式：
 #   全仓（默认 / --all）：只跑 13 项静态检查，纯文本扫描，秒级，不起任何容器
+#                        加 --with-deps 才跑第 14 项「依赖最新版」（唯一联网的检查）
 #   单模块：13 项里能限定到模块的就限定，剩下 6 项是全仓脚本（BOM/空壳/4xx/
 #          异常出口/信封/文案），照跑但标注"[全仓项]"，并额外跑单测与覆盖率
 #
@@ -19,6 +20,7 @@
 # 用法：
 #   ./scripts/healthcheck.sh                          # 全仓 13 项
 #   ./scripts/healthcheck.sh --all                    # 同上
+#   ./scripts/healthcheck.sh --all --with-deps         # 再加依赖版本巡检（联网）
 #   ./scripts/healthcheck.sh asura-kafka              # 该模块 13 项 + 单测 + 覆盖率
 #   ./scripts/healthcheck.sh asura-kafka --with-it    # 再加集成测试（会起容器）
 #   ./scripts/healthcheck.sh asura-kafka --no-test    # 只跑静态 13 项
@@ -36,11 +38,13 @@ fi
 MODULE=""
 WITH_IT=0
 NO_TEST=0
+WITH_DEPS=0
 for arg in "$@"; do
     case "$arg" in
         --all) MODULE="" ;;
         --with-it) WITH_IT=1 ;;
         --no-test) NO_TEST=1 ;;
+        --with-deps) WITH_DEPS=1 ;;
         -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
         -*) echo "未知参数：$arg" >&2; exit 2 ;;
         *) MODULE="$arg" ;;
@@ -105,6 +109,10 @@ if [[ -z "$MODULE" ]]; then
     run_check "H2 残留"       check-h2-residue.sh --strict
     run_check "文档数字"      check-doc-numbers.sh --strict
     run_check "测试卫生"      check-test-hygiene.sh --strict
+    # 第 14 项单独开关：它要打 repo1.maven.org，离线或断网时不该把整张体检表判红。
+    if [[ $WITH_DEPS -eq 1 ]]; then
+        run_check "依赖最新版"  check-deps-latest.sh --strict
+    fi
 else
     # 单模块：能限定的限定，不能的照跑全仓并标注
     run_check "包结构"        check-module-structure.sh "$MODULE"
