@@ -6486,6 +6486,42 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.237 集成测试"没跑却说通过"进 CI：判定逻辑抽成一份脚本，顺带治旧报告
+
+4.6.234 把"IT 跳过数必须为 0"写进了 `release-check.sh`，但**只有发版那天才查**。
+CI 的 `full` job 虽然带着 Docker 跑 `-Pintegration`，却在"整个 IT 全被跳过"时照样绿灯——
+而这恰好是最危险的形态：一条 IT 都没跑，全绿，然后合并。
+
+**先把判定抽成一份脚本** `scripts/check-it-not-skipped.sh`。原来那段是 `release-check.sh`
+里的内联 Python，CI 要用就得复制一遍；两处实现早晚漂移，而"漂移的那一天"正是它在
+判断错误的时候。抽出来后 `release-check.sh` 第 3 步与 CI 都调它，判三件事：
+
+| 情形 | 为什么判失败 |
+| :--- | :--- |
+| 报告数 = 0 | failsafe 根本没执行：忘了 `-Pintegration`、`-DskipITs=true` 没关、或 `-Dtest='*IT'` 让 surefire 代跑（报告落在 surefire 目录） |
+| `skipped` 合计 > 0 | 容器没起来、镜像没缓存、内存不足——都是"测试没跑"，而汇总行仍是 SUCCESS |
+| 报告里有 failures / errors | Maven 本该已红，再兜一次，防 `-fae` 的长日志把某个模块的红冲掉 |
+
+**顺带发现一个本地特有、CI 没有的坑**：`mvn install` 不 `clean`，上一轮的 failsafe 报告
+留在 `target/` 里。第一次试跑脚本就撞上了——本地 85 个报告里有 1 个 `errors=1`
+（`asura-admin` 的 `AdminClientRegistrationIT`，`webServerStartStop` 起不来，是更早某轮的残留）。
+那时"本轮某模块压根没跑 IT"和"跑了且全过"在报告里长得一模一样。所以完整模式在构建**之前**
+清掉所有 `target/failsafe-reports`，`--clean` 参数单独提供同一能力。CI 干净 checkout，天生没这问题。
+
+**四种场景都验过**（造假仓库 + 真实链路各一遍）：
+
+| 场景 | 期望 | 实测 |
+| :--- | :--- | :--- |
+| 无任何报告 | 失败 | `✗ 一条报告都没有`，exit 1 |
+| 报告全过（9 条） | 通过 | `✓ 集成测试 9 条全部执行`，exit 0 |
+| 2 条被跳过 | 失败并点名模块 | `✗ 被跳过 2 / 15 条`，exit 1 |
+| 报告含 1 个 error | 失败 | `✗ failures=0 errors=1`，exit 1 |
+| 真实链路：清旧报告 → 跑 `asura-cosid` 15 条 IT → 判定 | 通过 | `✓ 15 条全部执行，skipped 0（2 个报告）`，容器残留 0 |
+
+**又一次被自己的自检抓到**：写这个脚本时我又写了 `errors=$ERRORS（`，`check-script-safety.sh`
+立刻报 `scripts/check-it-not-skipped.sh:96: $ERRORS（`。4.6.235 加的那道自检，第二天就抓到了
+同一个人的同一个错误——这类"规则要靠工具守，不能靠记性"的例子，值得留在账上。
+
 ### 4.6.236 `asura-completablefuture` 那条"并行 < 240ms"的断言，是测试基础设施在骗人
 
 跑全仓覆盖率时，`AggregationControllerTest.runsDownstreamsInParallel` 红了：
