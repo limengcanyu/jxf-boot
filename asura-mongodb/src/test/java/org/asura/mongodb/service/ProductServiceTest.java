@@ -307,6 +307,47 @@ class ProductServiceTest {
     }
 
     @Test
+    @DisplayName("create 把客户端给的 id 置空后交给 Mongo：只断言返回值时，把 setId(null) 删掉照样绿")
+    void createBlankIdBeforeSave() {
+        Product input = new Product("键盘", "外设", new BigDecimal("599.00"), 10, List.of());
+        input.setId("client-supplied");
+        when(repository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        service.create(input);
+
+        assertThat(input.getId()).isNull();
+    }
+
+    @Test
+    @DisplayName("长度与库存的边界是「上限+1 才拒」：名称 200、分类 64 合法，库存 0 合法")
+    void createAcceptsBoundaryValues() {
+        when(repository.save(any(Product.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        Product atLimits = new Product("z".repeat(200), "c".repeat(64), new BigDecimal("1.00"), 0, List.of());
+        assertThat(service.create(atLimits)).isNotNull();
+
+        assertThatThrownBy(() -> service.create(
+                new Product("z".repeat(201), "外设", new BigDecimal("1.00"), 1, List.of())))
+                .hasMessageContaining("名称");
+        assertThatThrownBy(() -> service.create(
+                new Product("键盘", "c".repeat(65), new BigDecimal("1.00"), 1, List.of())))
+                .hasMessageContaining("分类");
+        assertThatThrownBy(() -> service.create(
+                new Product("键盘", "外设", new BigDecimal("1.00"), -1, List.of())))
+                .hasMessageContaining("库存");
+    }
+
+    @Test
+    @DisplayName("findByTag 必须把仓储返回的结果原样带回：写成 return emptyList 会让按标签搜索永远是空页")
+    void findByTagReturnsRepositoryResult() {
+        List<Product> found = List.of(
+                new Product("键盘", "外设", new BigDecimal("599.00"), 10, List.of("hot")));
+        when(repository.findByTagsContaining("hot")).thenReturn(found);
+
+        assertThat(service.findByTag("hot")).isSameAs(found);
+    }
+
+    @Test
     @DisplayName("create 拒绝空名称：name 是 @Indexed 字段，落 null 会得到搜不到的脏文档")
     void createRejectsBlankName() {
         Product noName = new Product(null, "外设", new BigDecimal("1.00"), 1, List.of());

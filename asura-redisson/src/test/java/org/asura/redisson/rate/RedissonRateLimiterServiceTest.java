@@ -84,4 +84,13 @@ class RedissonRateLimiterServiceTest {
         assertThat(service.reset("api")).isTrue();
         verify(redissonClient).getRateLimiter("asura:rate:api");
     }
+
+    @Test
+    @DisplayName("reset 必须原样返回 Redis 的删除结果：key 本来就不存在时是 false，写成 return true 会骗调用方")
+    void resetPropagatesFalseWhenKeyMissing() {
+        when(redissonClient.getRateLimiter("asura:rate:api")).thenReturn(limiter);
+        when(limiter.delete()).thenReturn(false);
+
+        assertThat(service.reset("api")).isFalse();
+    }
 }

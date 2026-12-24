@@ -6486,6 +6486,32 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.251 asura-redisson / asura-mongodb 进白名单（35 → 37）
+
+**首跑探针**：redisson 95.2%（120/126）、mongodb 95.6%（152/159）。13 个存活，补完剩 1 个（等价）。
+
+**asura-redisson（95.2% → 100%）**：
+- `remotePing` 只断言了 `serverTime` 与「往返耗时 < 1000」，`clockSkewMillis` 的公式
+  `server - (before + after) / 2` 一个断言都没有——把 `+` 改成 `-`、把 `/` 改成 `*` 都算出天文数字照样绿。
+  补一条「偏差在 ±1 秒内」，三条数学变异一起杀掉。
+- `DistributedLockService.tryLock(name)` 的默认参数重载只断言过 `false` 分支：写成 `return false` 照样绿。
+  补拿到锁返回 `true` 的用例。
+- `RedissonRateLimiterService.reset` 只测过 `delete()` 返回 `true`：写成 `return true` 骗调用方。
+  补 `delete()` 返回 `false`（key 本来不存在）的用例。
+- `SumTask.call` 里那 20ms 模拟耗时只被注释提过：删掉后任务瞬间完成，演示里看不出任务落在哪个实例。
+  补耗时下界断言。
+
+**asura-mongodb（95.6% → 99.4%）**：
+- 四个边界全缺等号侧：名称 200 / 分类 64 / 库存 0 都该合法，只测了「超长、负数被拒」。
+  一条用例里把三个上限的合法值与上限+1 一起钉住。
+- `product.setId(null)` 删除后没差异：`createClearsId` 断言的是**返回值**（save 的答案里另设了 id），
+  入参自己的 id 没人看。补一条不带 answer 的用例，直接断言 `input.getId()` 为 null。
+- `findByTag` 直接返回仓储结果，但没有任何用例走这条路径（写成 `return emptyList` 也绿）。
+- `CreateProductRequest.trimToNull` 的 `value == null` 分支没人覆盖：`"    "` 走的是
+  `trimmed.isEmpty()` 那条；补 `name = null` 的 DTO 用例（空串会绕过 `@NotBlank` 的语义）。
+- 1 条等价：`unreadableDetail` 的 `sourceAt > 0`，分歧要求首行以 `" at [Source"` 开头，
+  Jackson 的真实报错不可能这样开头——这是**输入不可达**，不是断言缺口，已在等价表写明。
+
 ### 4.6.250 asura-hazelcast / asura-rabbitmq / asura-redis-jedis 进白名单（32 → 35）
 
 **首跑探针**：hazelcast 87.9%（29/33）、rabbitmq 92.4%（85/92，另有 1 个 NO_COVERAGE）、

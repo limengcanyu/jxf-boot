@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 35 个模块，约 15 分钟
+./scripts/mutation-check.sh --all                # 白名单 37 个模块，约 16 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2522,17 +2522,18 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 三条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 35 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   白名单现在 37 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
    `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
    `asura-database-samples` / `asura-ddd-structure` / `asura-disruptor` / `asura-flaw` /
    `asura-graphql` / `asura-guava` / `asura-hazelcast` / `asura-http-client` /
    `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-knife4j` / `asura-log` /
-   `asura-logstash` / `asura-modulith-structure` / `asura-monitor` / `asura-neo4j` /
-   `asura-rabbitmq` / `asura-redis-jedis` / `asura-redisson-interface` /
+   `asura-logstash` / `asura-modulith-structure` / `asura-mongodb` / `asura-monitor` /
+   `asura-neo4j` / `asura-rabbitmq` / `asura-redis-jedis` / `asura-redisson` /
+   `asura-redisson-interface` /
    `asura-resilience` / `asura-sse` / `asura-ssl` / `asura-statemachine` / `asura-tree`
-   ——纯单测、有真实断言。`--all` 35 个模块、2000 多个变异约 15 分钟
+   ——纯单测、有真实断言。`--all` 37 个模块、2300 多个变异约 16 分钟
    （带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **口径是 killed / (全部变异 − NO_COVERAGE)**，与 PIT 的 "Test strength" 一致。
@@ -2617,8 +2618,10 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-hazelcast` | 100.0% | 33 | 首跑 87.9%，4 个存活全在 `ApiExceptionHandler.handleExceptionInternal`：补「兜底分支的 detail 随 4xx/5xx 分开」「406 才写 problem+json、其它分支不准带这个头」「上游传入的响应头原样带出」后满分 |
 | `asura-rabbitmq` | 98.9% | 92 | 首跑 92.4%，7 个存活 + 1 个 NO_COVERAGE：补 `IdempotencyStore` 的 24 小时 TTL、十分钟扫表间隔、`size`、`ReliablePublisher` 的 PERSISTENT/确认/nack/退回/异常/超时/中断七条路径、`RabbitTemplateConfig` 的 mandatory 与两处日志文案后 98.9%，1 个等价变异（扫表间隔的毫秒等号边界） |
 | `asura-redis-jedis` | 95.0% | 80 | 首跑 85.0%，12 个存活：6 条是 `ApiExceptionHandler` 各分支缺 title、2 条是 `CounterService` 的 `ttl` 上界与 `limit` 下界（补齐「恰好等于上限要放行」「limit=1 合法」）、4 条是 `RedisConfig` 与 `ttl` 归零的等价变异（见 `mutation-equivalents.txt`） |
+| `asura-redisson` | 100.0% | 126 | 首跑 95.2%，6 个存活：补「无参 tryLock 拿到锁返回 true」「reset 原样返回 Redis 的删除结果（false 场景）」「SumTask 那 20ms 模拟耗时真的执行」「remotePing 的 `clockSkewMillis` 落在毫秒级」后满分 |
+| `asura-mongodb` | 99.4% | 159 | 首跑 95.6%，7 个存活：补「create 前把客户端 id 置空」「名称 200/分类 64/库存 0 的合法边界」「findByTag 原样带回仓储结果」「name 为 null 归一成 null 而非空串」后 99.4%，1 条等价（`unreadableDetail` 的 `sourceAt > 0`，真实 Jackson 报错不可能以位置尾巴开头） |
 
-**还没做的**：白名单 35 个模块（占 75 个模块的 47%）。扩白名单是下一步，
+**还没做的**：白名单 37 个模块（占 75 个模块的 49%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

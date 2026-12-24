@@ -29,6 +29,17 @@ class SumTaskTest {
     }
 
     @Test
+    @DisplayName("call 里那 20ms 的模拟耗时真的执行了：删掉它任务会瞬间完成，演示就看不出任务落在哪个实例")
+    void callSleepsToSimulateWork() throws Exception {
+        long start = System.nanoTime();
+
+        new SumTask(1, 10).call();
+
+        long elapsedMillis = (System.nanoTime() - start) / 1_000_000;
+        assertThat(elapsedMillis).isGreaterThanOrEqualTo(20);
+    }
+
+    @Test
     @DisplayName("单元素区间就是它自己，from > to 时和为 0")
     void edgeRanges() throws Exception {
         assertThat(new SumTask(7, 7).call()).isEqualTo(7L);

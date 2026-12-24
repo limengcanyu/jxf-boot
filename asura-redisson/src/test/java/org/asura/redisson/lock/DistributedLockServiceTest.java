@@ -74,6 +74,15 @@ class DistributedLockServiceTest {
     }
 
     @Test
+    @DisplayName("无参 tryLock 拿到锁时要返回 true——只断言 false 的话，把整个方法写成 return false 也绿")
+    void tryLockWithDefaultsReturnsTrueWhenAcquired() throws InterruptedException {
+        stubLock();
+        when(lock.tryLock(anyLong(), anyLong(), eq(TimeUnit.MILLISECONDS))).thenReturn(true);
+
+        assertThat(service.tryLock("job")).isTrue();
+    }
+
+    @Test
     @DisplayName("等待被中断：恢复中断标记并返回 false，不把 InterruptedException 抛给上层")
     void interruptedReturnsFalse() throws InterruptedException {
         stubLock();

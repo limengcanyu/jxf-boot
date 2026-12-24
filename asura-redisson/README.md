@@ -128,7 +128,7 @@ mvn -pl asura-redisson -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false 
 令牌桶配额、任务序列化执行、远程服务 DTO 字段往返与并发调用。容器基类见 `asura-test`，
 跑完记得清容器（只清 `label=org.testcontainers=true`）。
 
-当前规模：86 条单元 + 15 条集成：
+当前规模：89 条单元 + 15 条集成：
 
 | 单元测试类 | 条数 | 测什么 |
 | --- | --- | --- |
