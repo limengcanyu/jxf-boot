@@ -59,7 +59,7 @@ asura-arthas/src/main/java/org/asura/arthas/
 
 ```bash
 mvn -pl asura-arthas -am -DskipTests package
-java -jar asura-arthas/target/asura-arthas-1.6.4-SNAPSHOT.jar
+java -jar asura-arthas/target/asura-arthas-1.6.5-SNAPSHOT.jar
 ```
 
 ```
@@ -70,7 +70,7 @@ Started AsuraArthasApplication in 4.571 seconds
 演示"慢调用"时用：
 
 ```bash
-ASURA_DEMO_LATENCY_MS=40 java -jar asura-arthas/target/asura-arthas-1.6.4-SNAPSHOT.jar
+ASURA_DEMO_LATENCY_MS=40 java -jar asura-arthas/target/asura-arthas-1.6.5-SNAPSHOT.jar
 ```
 
 四个环境变量把配置全部外置，代码里没有一处地址写死：
@@ -117,7 +117,7 @@ curl -s -X POST localhost:8091/api/orders/quote -H 'Content-Type: application/js
 ```
 [arthas@93825]$ sc -d org.asura.arthas.service.PricingService
  class-info        org.asura.arthas.service.PricingService
- code-source       nested:/Users/rock/IdeaProjects/jxf-boot/asura-arthas/target/asura-arthas-1.6.4-SNAPSHOT.jar/!BOOT-INF/classes!/
+ code-source       nested:/Users/rock/IdeaProjects/jxf-boot/asura-arthas/target/asura-arthas-1.6.5-SNAPSHOT.jar/!BOOT-INF/classes!/
  simple-name       PricingService
  modifier          public
  annotation        org.springframework.stereotype.Service

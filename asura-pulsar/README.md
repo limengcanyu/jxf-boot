@@ -55,7 +55,7 @@ docker run -d --name asura-pulsar-standalone \
 
 PULSAR_SERVICE_URL=pulsar://127.0.0.1:16650 \
 PULSAR_ADMIN_URL=http://127.0.0.1:18080 \
-java -jar asura-pulsar/target/asura-pulsar-1.6.4-SNAPSHOT.jar
+java -jar asura-pulsar/target/asura-pulsar-1.6.5-SNAPSHOT.jar
 ```
 
 端口 8120。没有 broker 时可以用 `PULSAR_LISTENER_ENABLED=false` 启动，但发布接口会返回 503——
