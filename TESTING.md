@@ -2629,3 +2629,51 @@ docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{
 3. 该模块 IT 全绿，跑完 `docker ps -a --filter label=org.testcontainers=true` 为空；
 4. 四份文档同步：模块 `README.md`、`TESTING.md`、`MODULE_REVIEW.md`、`ARCHITECTURE.md`；
 5. 一个模块一个 commit，message 按缺陷分条。
+
+## 11. 发版前的回归：`scripts/release-check.sh`
+
+### 为什么单独一节
+
+前十节都在讲"改一个模块怎么测"。发版是另一件事：**它是唯一一次对外的质量承诺**，
+而 1.6.5 发版时只跑了 `mvn install -DskipTests`——5719 条单测、15 个模块的集成测试、
+16 项静态体检，一条没跑就把 tag 打了。CI 会跑，但那是**推上去之后**，
+如果 CI 红了，tag 已经在远端了。
+
+### 五个步骤与各自的失败含义
+
+| # | 步骤 | 命令 | 失败意味着 |
+| --: | :--- | :--- | :--- |
+| 1 | 全仓 install（单测 + IT + 打包 + 覆盖率） | `mvn -B -ntp -fae install -Pintegration -Pcoverage` | 有模块编译不过或测试红；`-fae` 一次给全部清单 |
+| 2 | 集成测试跳过数 = 0 | 读 `*/target/failsafe-reports/TEST-*.xml` 的 `skipped` | **跳过不等于通过**：`disabledWithoutDocker=true` 在没有 Docker 的环境里让整类测试静默跳过，汇总行还是 SUCCESS |
+| 3 | 覆盖率 ≥ 75% | `coverage-summary.sh --fail-under 75` | 与 CI 同一个门槛；按模块的明细在日志里 |
+| 4 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字 等 13 项 |
+| 5 | 清容器 | `docker rm -f` 只清 `label=org.testcontainers=true` | 不清会占满 Docker 内存，后面的容器起不来（`io_setup() failed with EAGAIN`） |
+
+### 第 2 步为什么不能省
+
+`AbstractXxxIntegrationTest` 上的 `@Testcontainers(disabledWithoutDocker = true)` 是**必要**的：
+没装 Docker 的人不应该连编译都过不去。但它的副作用是"测试没跑却显示成功"。
+第 2 步把 `skipped > 0` 判成失败，把"没跑"重新变成可见的事实——这条规则和第 5 节的
+"容器必须 JVM 级单例"、"跑完必须销毁容器"是同一类：**测试基础设施的失败不能被伪装成通过**。
+
+同一个坑还有一个变体：failsafe 报告目录根本不存在，而 `BUILD SUCCESS` 照旧
+（`-Dtest='*IT'` 不带 `-Pintegration` 时出现，见第 2 节）。所以第 2 步对"0 个报告"也判失败。
+
+### 用法
+
+```bash
+./scripts/release-check.sh               # 完整回归（要 Docker，约 60-90 分钟）
+./scripts/release-check.sh --skip-it     # 只跑单测 + 体检（无 Docker 时用，约 25 分钟）
+./scripts/release-check.sh --with-deps   # 再跑依赖最新版巡检（联网）
+./scripts/release-check.sh --offline     # 强制离线（依赖都在本地仓库时更快）
+```
+
+结论行要贴进发版 commit message，例如：
+
+```
+release: 1.6.6
+
+发版前回归：release-check.sh 全绿（单测 57xx、IT xxx 条 skipped=0、覆盖 98.x%、体检 PASS 13/FAIL 0）
+```
+
+不要只写版本号——半年后回看这条 commit，唯一想知道的就是"当时跑过什么"。
