@@ -48,6 +48,7 @@
         <module>asura-completablefuture</module>
         <module>asura-configuration-processor</module>
         <module>asura-consul</module>
+        <module>asura-cosid</module>
         <module>asura-custom-starter</module>
         <module>asura-custom-starter-test</module>
         <module>asura-ddd-structure</module>
@@ -270,12 +271,16 @@
 
             <!-- ==================== ID ==================== -->
 
-            <!-- Source: https://mvnrepository.com/artifact/me.ahoo.cosid/cosid-spring-boot-starter -->
+            <!-- Source: https://mvnrepository.com/artifact/me.ahoo.cosid/cosid-bom -->
+            <!-- 5.x 起 cosid 拆成一个无版本的 BOM + 若干 starter/存储实现：starter 与
+                 cosid-store-jdbc / -redis / -mongo 必须同版本，逐条 pin 必然漂移，
+                 所以 import BOM 管版本，模块里只写 artifactId。 -->
             <dependency>
                 <groupId>me.ahoo.cosid</groupId>
-                <artifactId>cosid-spring-boot-starter</artifactId>
+                <artifactId>cosid-bom</artifactId>
                 <version>5.1.2</version>
-                <scope>compile</scope>
+                <type>pom</type>
+                <scope>import</scope>
             </dependency>
 
             <!-- ==================== Redis ==================== -->
@@ -1062,6 +1067,11 @@
             <dependency>
                 <groupId>io.github.jiangxingfeng</groupId>
                 <artifactId>asura-consul</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.jiangxingfeng</groupId>
+                <artifactId>asura-cosid</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

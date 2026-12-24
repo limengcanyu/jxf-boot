@@ -1,0 +1,148 @@
+# asura-cosid
+
+分布式 ID：**雪花号**与**号段号**两种策略，机器号不靠人工配置，重启不重号。
+设计取舍写在 [doc/DESIGN.md](doc/DESIGN.md)，生产 DDL 在 [doc/schema-mysql.sql](doc/schema-mysql.sql)。
+
+## 1. 这个模块解决什么问题
+
+发号这件事看着简单，坑全在"多副本 + 重启"上：
+
+- **手写 `machineId: 1` 的雪花**：单副本能跑，一扩到两个 Pod 就开始撞号，而且撞得很隐蔽——
+  两个实例的 `(时间戳, 机器号, 序列号)` 全等，ID 完全一样，业务侧直到主键冲突才发现。
+- **自己写"从 Redis 取一个自增当机器号"**：进程崩了不释放，机器号池迟早被占满；
+  重启后拿新号，旧号上未落库的号段就成了空洞。
+- **纯号段（DB 自增）**：每次取号一次 DB 往返，吞吐上不去；一次领一大段进程崩了又浪费一大截。
+
+CosId 5 的做法是把这三件事拆开：**槽位从存储租、按 TTL 续租**（`cosid_slot`），
+**号段从存储领、本地慢慢发**（`cosid_range`），两者都落在同一张 JDBC 存储里。
+本模块就是把它接到 Spring Boot 4 上，并把"怎么用才对"固化成端点与测试。
+
+## 2. 运行前提
+
+MySQL 8.4+（表里用了 `utf8mb4_0900_bin`，8.0 之前没有这个排序规则）：
+
+```bash
+docker run -d --name asura-cosid-mysql -p 3306:3306 \
+  -e MYSQL_ROOT_PASSWORD=PassW0rd321 -e MYSQL_DATABASE=asura mysql:8.4
+```
+
+`application.yaml` 里 `stores.db.options.initSchema: true` 会在启动时建三张表——
+demo 与测试用它可以，**生产要改成 false 并先跑 `doc/schema-mysql.sql`**（设计文档 D5）：
+建表语句跟着 cosid 版本走，生产不该由应用在每次启动时去改 schema。
+
+## 3. 接口
+
+| 方法 | 路径 | 说明 |
+| :--- | :--- | :--- |
+| GET | `/api/ids/snowflake` | 雪花号，返回 `id`（long）+ `text`（base62 × 11） |
+| GET | `/api/ids/snowflake/batch?count=N` | 批量，`N` 取 1..1000，默认 10；返回 `ids` 与 `texts` 两个等长数组 |
+| GET | `/api/ids/order` | 号段号，`text` 是 `O-` + 6 位补零 |
+| GET | `/api/ids/machine` | 当前实例的槽位：槽号、namespace、剩余秒数、`floor`/`ceiling` |
+| GET | `/api/ids/strategies` | 全部生成器的策略与存储画像 |
+
+```bash
+curl -s localhost:8192/api/ids/snowflake
+# {"id":7264081844295831553,"text":"1mQ0vJ8tWk3"}
+curl -s "localhost:8192/api/ids/snowflake/batch?count=3"
+# {"ids":[7264081844295831554,...],"texts":["1mQ0vJ8tWk4",...]}
+curl -s localhost:8192/api/ids/order
+# {"id":101,"text":"O-000101"}
+curl -s localhost:8192/api/ids/machine
+# {"namespace":"asura-cosid","slot":3,"fence":1,"owner":"...","expiresAt":...,"remainingSeconds":21,"floor":0,"ceiling":4194303}
+```
+
+两处必须注意：
+
+- **`id` 不要塞进 JS 的 `number`**。雪花号是 63 位，超过 `2^53`，前端 `JSON.parse` 后末几位会变。
+  参与计算就直接用 `text`，或者让后端序列化成字符串（本项目保留 long，是因为它是内部号）。
+- **`id` 与 `text` 指向同一个号**。它们由同一个 `StringIdGenerator` 的 `ids()` 与 `codec()` 产出，
+  不是"取两次号"。这条有单测钉住（`IdGeneratorServiceTest#batchReturnsPairedIdsAndTexts`）。
+
+## 4. 类与约定
+
+| 类 | 位置 | 职责 |
+| :--- | :--- | :--- |
+| `AsuraCosidApplication` | `org.asura.cosid` | 启动类，无额外配置 |
+| `IdGeneratorService` | `org.asura.cosid.service` | 唯一取号出口：按名字取生成器、编码、批量、槽位快照 |
+| `IdGeneratorController` | `org.asura.cosid.controller` | 五个 GET 端点，只做参数接收与转发 |
+| `IdView` / `BatchIdView` / `SlotView` / `StrategyView` | `org.asura.cosid.controller.dto` | record，响应形状 |
+| `ApiExceptionHandler` | `org.asura.cosid.web` | ProblemDetail 统一错误体（400/404/405/415 同一套中文） |
+
+`default` 与 `order` 两个生成器名是**配置里的名字**，不是常量表：`IdGeneratorService` 按名取，
+新增生成器只改 `application.yaml`，不动 Java 代码。
+
+## 5. 关键实现说明
+
+**为什么 `order` 用号段而不是第二个雪花。** 两个雪花生成器共用同一个机器号（同一个 namespace
+下 `machine.leased` 只租一个槽）时，它们各自维护自己的序列号：同一毫秒内两个生成器都从 0 开始发，
+`(时间戳, 机器号, 序列)` 就会撞。要么给 `order` 单独租一个 namespace/槽，要么换策略。
+订单号本来就需要短、连续、可读，号段是更自然的选择——顺带把两种策略都演示到了。
+
+**为什么用 `StringIdGenerator` 而不是注入 `IdGenerator` + 自己编码。** cosid 的 `StringIdGenerator`
+是个 record：`ids()` 给号、`codec()` 编码同一个号。分开注入就得自己管 codec 从哪来，
+而 codec 是配置出来的（`radix`/`prefix` 链），代码里重复一份必然漂移。
+
+**为什么 `machineSlotIsLeasedInDatabase` 断言的是"恰好一行被租走"而不是"表里只有一行"。**
+`cosid_slot` 会按 `slot_limit` 预建全部槽位行（默认 10 位 = 1024 行），
+真正被占用的才有 `owner_key` 与未来的 `expires_at`。断言整表 1024 行 + 已租 1 行，
+才能同时钉住"预建了槽位"和"只租了一个"。
+
+## 6. 配置项
+
+```yaml
+cosid:
+  namespace: asura-cosid        # 隔离一套槽位与号段
+  stores:
+    db:
+      type: jdbc                # 复用 spring.datasource 的连接池
+      timeout: 2s
+      options:
+        initSchema: true        # 生产改 false，先跑 doc/schema-mysql.sql
+  machine:
+    leased:
+      store: db                 # 机器号从 db 租，TTL 到期回收
+  generators:
+    default:
+      strategy: snowflake
+      epoch: 2024-01-01T00:00:00Z
+      codec:
+        - radix: { radix: 62, width: 11, pad-start: true }
+    order:
+      strategy: segment
+      store: db
+      step: 100
+      codec:
+        - radix: { radix: 10, width: 6, pad-start: true }
+        - prefix: "O-"
+```
+
+`epoch` 上线后**不能再改**：改一次等于把已发出的号重排，历史号全落在新纪元之前。
+
+## 7. 测试
+
+```bash
+# 单测：7 条单元测试，不启 Spring、不连库
+mvn -B -o -pl asura-cosid test
+
+# IT：9 条集成测试，Testcontainers 起 mysql:8.4，走真实 HTTP
+export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1   # macOS 上必须，见 TESTING.md 第 5 节
+mvn -B -o -Pintegration -pl asura-cosid -Dsurefire.skip=true -DskipITs=false verify
+
+# 跑完清容器（固定步骤，只清 Testcontainers 的）
+docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")
+```
+
+IT 钉住的行为：两个视图同号、单调递增、批量唯一且默认 10、越界/非数字走同一套 ProblemDetail、
+`O-` 前缀与补零、槽位真的落库（1024 预建 + 1 已租）、两个生成器的策略、404/405 也是中文信封。
+
+## 8. 踩过的坑
+
+- **5.x 与 4.x 的配置模型完全不同**。`cosid.snowflake.*` / `cosid.segment.*` 在 5.x 已删除，
+  照 4.x 文档抄 yaml 不会报错，只会静默用默认值——表现是"我明明配了 epoch，发出来的号还是从 2020 算"。
+- **`cosid-store-jdbc` 不建连接池**。它只依赖 `cosid-core`，`uses the context's DataSource`：
+  没有 `spring-boot-starter-jdbc` 就没有 `DataSource` bean，启动直接失败。
+- **`stores.db` 不必再写 url/username/password**。写了会走它自己的 `DriverManagerDataSource`，
+  绕开 Hikari，池参数（`maximum-pool-size`）全部失效。
+- **`cosid-slot` 的键列是 `utf8mb4_0900_bin`（NO PAD）**。手工建表时抄成 `utf8mb4_general_ci`，
+  `Order` 与 `order` 会变成同一个 key，号段被另一个租户悄悄吃掉。
+- **cosid 5 要求 Java 21+、Boot 4.1.2+**，Boot 4.0.x 不支持（官方 D49）。本项目是 Java 25 + Boot 4.2.1，正好在支持区间。

@@ -7,7 +7,7 @@
 - **父 POM**：Spring Boot **4.2.1**（Spring Framework 7）
 - **Java**：25；Maven 3.9+
 - **版本**：`1.6.5-SNAPSHOT`（上一版发布为 tag `v1.6.4`）
-- **模块数**：74 个子模块（根 POM 里 74 个 `<module>`，含 `asura-bom`），全仓共 75 个 `pom.xml`
+- **模块数**：75 个子模块（根 POM 里 75 个 `<module>`，含 `asura-bom`），全仓共 76 个 `pom.xml`
 - **定位**：多模块示例仓库，一个技术点一个模块；多数是可独立启动的应用（各占一个端口），少数是纯库或依赖聚合包
 
 ## 核心依赖管理模块
@@ -27,7 +27,7 @@
 - **Web 与接口层**：`asura-restful`、`asura-knife4j`、`asura-http-client`、`asura-sse`、`asura-ssl`、`asura-i18n`、`asura-jackson`、`asura-webflux`、`asura-graphql`
 - **数据访问与 ORM**：`asura-database-samples`、`asura-mybatis-plus`、`asura-mybatis-plus-druid-dynamic-datasource`、`asura-mybatis-plus-druid-multi-datasource`、`asura-mybatis-plus-sharding-jdbc`、`asura-shardingsphere`、`asura-postgresql`、`asura-multi-datasource-transaction`、`asura-flaw`（反面教材，故意留错例）、`asura-ddd-structure`、`asura-modulith-structure`、`asura-batch`
 - **NoSQL**：`asura-mongodb`、`asura-elasticsearch`、`asura-neo4j`
-- **缓存与分布式**：`asura-redis`、`asura-redis-jedis`、`asura-redis-reactive`、`asura-redisson`、`asura-redisson-interface`、`asura-caffeine`、`asura-hazelcast`
+- **缓存与分布式**：`asura-redis`、`asura-redis-jedis`、`asura-redis-reactive`、`asura-redisson`、`asura-redisson-interface`、`asura-caffeine`、`asura-hazelcast`、`asura-cosid`
 - **消息队列**：`asura-kafka`（含 Streams）、`asura-rocketmq`、`asura-pulsar`、`asura-rabbitmq`
 - **工作流与调度**：`asura-flowable`、`asura-camunda`、`asura-liteflow`、`asura-statemachine`、`asura-schedule`、`asura-temporal`
 - **安全**：`asura-security`、`asura-jwt`

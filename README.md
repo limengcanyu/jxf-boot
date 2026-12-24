@@ -3,7 +3,7 @@
 [![CI](https://github.com/limengcanyu/jxf-boot/actions/workflows/ci.yml/badge.svg?branch=spring-boot-4.x)](https://github.com/limengcanyu/jxf-boot/actions/workflows/ci.yml)
 [![release](https://img.shields.io/badge/release-v1.6.0-blue)](https://github.com/limengcanyu/jxf-boot/releases/tag/v1.6.0)
 
-Spring Boot 4 多模块示例仓库：**75 个模块，一个技术点一个模块**。绝大多数是能直接启动的独立应用，各起各的端口、互不依赖；少数是纯库或依赖聚合包（`asura-bom`、`asura-common`、`asura-webmvc-deps`、`asura-webflux-deps`、`asura-custom-starter`、`asura-mybatis-plus-deps`、`asura-redisson-interface`、`asura-test`），只被别的模块引用。要对比的东西（两套 JSON 栈、三种消息中间件、四种缓存）就各开一个模块。
+Spring Boot 4 多模块示例仓库：**76 个模块，一个技术点一个模块**。绝大多数是能直接启动的独立应用，各起各的端口、互不依赖；少数是纯库或依赖聚合包（`asura-bom`、`asura-common`、`asura-webmvc-deps`、`asura-webflux-deps`、`asura-custom-starter`、`asura-mybatis-plus-deps`、`asura-redisson-interface`、`asura-test`），只被别的模块引用。要对比的东西（两套 JSON 栈、三种消息中间件、四种缓存）就各开一个模块。
 
 - Java **25**，Maven 3.9+，Spring Boot **4.2.1**，版本 `1.6.5-SNAPSHOT`（上一版发布为 tag `v1.6.4`）
 - 一个反直觉的点先说明：Boot 4 的 **HTTP 层用 Jackson 3（`tools.jackson`）**，而应用代码里手写的 `ObjectMapper` 仍是 Jackson 2（`com.fasterxml.jackson`），两套互不影响。要对齐它们的格式，见 `asura-jackson`。

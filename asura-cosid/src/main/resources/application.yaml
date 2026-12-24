@@ -1,0 +1,58 @@
+server:
+  port: 8192
+  error:
+    # devtools 会把 include-stacktrace 设成 always，异常冒到 /error 时响应体里带完整 Java 栈；
+    # 本模块自带 ApiExceptionHandler，这里再关一次是为了兜住它的漏网异常。
+    include-stacktrace: never
+    include-message: never
+
+spring:
+  application:
+    name: asura-cosid
+  datasource:
+    # 默认连本地 MySQL 8（见模块 README 的 docker run），全部可用环境变量覆盖。
+    # 不用 H2：cosid 的三张表用了 utf8mb4_0900_bin（NO PAD，大小写敏感），
+    # H2 没有这个排序规则，装出来的行为是假的。
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/asura?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:PassW0rd321}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+      minimum-idle: ${DB_MIN_IDLE:2}
+      connection-timeout: 3000
+
+# cosid 5.x 的配置模型：namespace 隔离一套槽位与号段，
+# stores 声明存储（同名可被 machine / generator 引用），machine 决定机器号怎么来，
+# generators 决定每种号怎么发、怎么编码成文本。4.x 的 cosid.snowflake.* / cosid.segment.*
+# 在 5.x 已删除，别照旧文档抄。
+cosid:
+  namespace: asura-cosid
+  stores:
+    db:
+      type: jdbc
+      timeout: 2s
+      options:
+        # 复用 spring.datasource 的连接池，不在这里再写一份 url/username/password。
+        initSchema: true  # demo 用：启动时建三张表。生产关掉，跑 doc/schema-mysql.sql（见 D5）
+  machine:
+    leased:
+      # 机器号从 db 租：TTL 到期自动回收，实例崩了下一个实例能接管，重启也不会发重号。
+      # 这是本模块最值得看的一处——手写 machineId 在多副本下必然撞号。
+      store: db
+  generators:
+    default:
+      strategy: snowflake
+      epoch: 2024-01-01T00:00:00Z  # 纪元一旦上线不能再改，改一次等于把已发的号重排
+      codec:
+        # base62 × 11 位：比 19 位十进制短一半，且不丢字符前导零（pad-start）
+        - radix: { radix: 62, width: 11, pad-start: true }
+    order:
+      # 订单号要短、要连续可读，所以走号段：一次从 cosid_range 领 step 个，本地发完再领。
+      # 与 default 用不同策略是刻意的：两个 snowflake 生成器共用同一个机器号会撞号。
+      strategy: segment
+      store: db
+      step: 100
+      codec:
+        - radix: { radix: 10, width: 6, pad-start: true }
+        - prefix: "O-"

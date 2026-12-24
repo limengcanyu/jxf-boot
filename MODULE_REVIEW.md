@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.232 新增 `asura-cosid`：分布式 ID（租约机器号 + 号段），补上根 pom 里"管了却没模块用"的坐标
+
+根 pom 从很早就在 `<dependencyManagement>` 里写着 `cosid-spring-boot-starter:5.1.2`，
+但全仓**没有一个模块引用它**——一个被管着、从没被验证过的坐标，比没有更危险：
+BOM 里写了版本不等于装得上，真装的时候才会撞上"5.x 的配置模型与 4.x 完全不同"。
+
+**为什么选它补，而不是再找一个中间件。** 分布式 ID 是一小段代码但一大片坑：机器号怎么来、
+重启会不会重号、多副本怎么不撞、号长不长、前端能不能直接显示。这四问正好撑起一份设计文档
+（`asura-cosid/doc/DESIGN.md`，11 节）+ 一份生产 DDL + 9 条 IT，规模与"一次只做一个组件"对得上。
+
+**五个决策**（细节在设计文档，这里只记结论与代价）：
+
+| 决策 | 结论 | 代价 |
+| :--- | :--- | :--- |
+| D1 机器号来源 | 从存储**租**（`cosid_slot` + TTL 续租），不写死 `machineId` | 启动要连库；库挂了发不出新号（已持槽的可继续到 TTL） |
+| D2 对外形态 | 同时给 `id`（long）与 `text`（codec 编码），且**必须同号** | 前端不能把 `id` 塞进 JS `number`（>2^53） |
+| D3 codec | 雪花 base62 × 11（`pad-start`），订单 `O-` + 十进制 6 位 | 不丢前导零的前提是 pad-start，漏了会变成变长 |
+| D4 号段 step | 100 | 进程崩溃浪费 ≤99 个号（可接受，换来 100 倍少的 DB 往返） |
+| D5 建表 | 生产跑 `doc/schema-mysql.sql` 且 `initSchema: false` | 要人工执行一次 DDL |
+
+**`order` 用号段而不是第二个雪花，是被撞号逼出来的。** 同一 namespace 下 `machine.leased`
+只租一个槽，两个雪花生成器共用机器号、各自维护序列号：同一毫秒两边都从 0 发，
+`(时间戳, 机器号, 序列)` 一模一样。要么给 `order` 再租一套 namespace，要么换策略。
+订单号本来就要短、连续，号段更自然，顺带把两种策略都演到。
+
+**同号两个视图的写法。** cosid 的 `StringIdGenerator` 是 record（`ids()` + `codec()`），
+`id = ids().generate()`、`text = codec().encode(id)`——一个号两次使用，而不是取两次号。
+分成两次取号的话响应里的两个字段指向两张单，前端对不上账。这条有单测钉住。
+
+**踩到的坑（四处，都在 README 第 8 节留档）：**
+
+1. 5.x 删掉了 `cosid.snowflake.*` / `cosid.segment.*`，照 4.x 抄 yaml **不报错**，
+   只是静默用默认值——配了 `epoch` 却不生效，号还是从默认纪元算。
+2. `cosid-store-jdbc` 只依赖 `cosid-core`，`uses the context's DataSource`：
+   不加 `spring-boot-starter-jdbc` 就没有 `DataSource` bean，启动直接失败。
+3. `stores.db.options` 里再写 `url/username/password` 会绕开 Hikari 自建 `DriverManagerDataSource`，
+   `maximum-pool-size` 全部失效——所以连接只留在 `spring.datasource`。
+4. IT 第一版断言 `select count(*) from cosid_slot` = 1，实际 **1024**：cosid 按 `slot_limit`
+   （10 位）预建全部槽位行，被租的才带 `owner_key` 与未来 `expires_at`。
+   断言改成"整表 1024 + 已租 1"，同时钉住"预建"与"只租一个"。
+
+**根 pom 的连带改动。** 把单条 `cosid-spring-boot-starter:5.1.2` 换成 `import cosid-bom:5.1.2`：
+5.x 是"一个 starter + 若干存储实现"，starter 与 `cosid-store-jdbc` 必须同版本，
+逐条 pin 早晚漂移；模块里只写 artifactId。
+
+**测试。** 单测 7 条（不启 Spring：批量越界两条、两个视图同号、按名取生成器、无租约返回空、
+槽位字段映射与剩余秒数（用 `expiresAt - storeNow`，用本地 now 会在时钟偏快时算错）、过期钳 0、describe 透传），
+IT 9 条（`RANDOM_PORT` 真 HTTP + Testcontainers `mysql:8.4`）：同号两视图、单调递增、
+批量唯一且默认 10、`count=0/1001/abc` 走同一套 `ProblemDetail`（含 `application/problem+json`）、
+`O-` 前缀与补零、槽位落库（1024/1）、两个生成器策略、404/405 也是中文信封。
+镜像与 DDL 都按 MySQL 8.4+：键列 `utf8mb4_0900_bin`，H2 装不出来（TESTING.md 第 5 节）。
+跑完按固定步骤清容器，`label=org.testcontainers=true` 计数归零。
+
+**文档。** 新增 `asura-cosid/{README.md,doc/DESIGN.md,doc/schema-mysql.sql}`；
+`ARCHITECTURE.md` 第 2.6 节加一行（端口 8192）；本条目。
+
 ### 4.6.231 依赖巡检脚本化（第 14 项体检），一口气抓出三处"以为升过了"
 
 4.6.225 和 4.6.229 两次"依赖全量升级"都是我临时写 Python 比对的：跑完脚本就丢，
