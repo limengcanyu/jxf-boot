@@ -82,7 +82,7 @@ docker run -d --name rmq-broker --network rmq -p 10911:10911 -p 10909:10909 \
 
 # 应用
 mvn -pl asura-rocketmq -am -DskipTests=true package
-java -jar asura-rocketmq/target/asura-rocketmq-1.6.5.jar
+java -jar asura-rocketmq/target/asura-rocketmq-1.6.6-SNAPSHOT.jar
 ```
 
 `application.yml` 里 namesrv 默认 `127.0.0.1:9876`，换环境用 `ROCKETMQ_NAMESRV` 覆盖。

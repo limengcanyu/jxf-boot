@@ -6,7 +6,7 @@
 - **分支**：`spring-boot-4.x`
 - **父 POM**：Spring Boot **4.2.1**（Spring Framework 7）
 - **Java**：25；Maven 3.9+
-- **版本**：`1.6.5`（本次发布，tag `v1.6.5`；上一版 `v1.6.4`）
+- **版本**：`1.6.6-SNAPSHOT`（上一版发布为 tag `v1.6.5`）
 - **模块数**：75 个子模块（根 POM 里 75 个 `<module>`，含 `asura-bom`），全仓共 76 个 `pom.xml`
 - **定位**：多模块示例仓库，一个技术点一个模块；多数是可独立启动的应用（各占一个端口），少数是纯库或依赖聚合包
 
@@ -73,7 +73,7 @@ mvn -B -pl asura-restful -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=fal
 mvn -B -pl asura-restful -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pintegration
 
 # 启动某个模块
-java -jar asura-restful/target/asura-restful-1.6.5.jar
+java -jar asura-restful/target/asura-restful-1.6.6-SNAPSHOT.jar
 ```
 
 ## 三条全局硬约束

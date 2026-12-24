@@ -32,13 +32,13 @@
 mvn -pl asura-skywalking -am -DskipTests=true clean package
 
 # 不挂 agent（默认，埋点全部 no-op）
-java -jar asura-skywalking/target/asura-skywalking-1.6.5.jar
+java -jar asura-skywalking/target/asura-skywalking-1.6.6-SNAPSHOT.jar
 
 # 挂 agent
 java -javaagent:/path/to/skywalking-agent/skywalking-agent.jar \
      -Dskywalking.agent.service_name=asura-skywalking \
      -Dskywalking.collector.backend_service=127.0.0.1:11800 \
-     -jar asura-skywalking/target/asura-skywalking-1.6.5.jar
+     -jar asura-skywalking/target/asura-skywalking-1.6.6-SNAPSHOT.jar
 ```
 
 端口 **8175**。原来写的是 8081，而本机 8081 被 Docker 占着（`com.docke` 监听 `127.0.0.1:8081`）——

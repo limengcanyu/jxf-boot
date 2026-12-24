@@ -13,7 +13,7 @@
 
     <groupId>io.github.jiangxingfeng</groupId>
     <artifactId>asura-boot</artifactId>
-    <version>1.6.5</version>
+    <version>1.6.6-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <!--
