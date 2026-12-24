@@ -76,18 +76,25 @@ class CompanyServiceTest {
     @Test
     @DisplayName("create：insert 回填 id 后重新查一次，返回数据库默认值（version/createdAt）")
     void createReturnsPersistedRow() {
+        AtomicReference<Company> inserted = new AtomicReference<>();
         when(companyMapper.insert(any(Company.class))).thenAnswer(inv -> {
             Company c = inv.getArgument(0);
             c.setId(7L);
+            inserted.set(c);
             return 1;
         });
         when(companyMapper.selectById(7L)).thenReturn(company(7L, 0));
+        Address address = new Address("杭州", "西湖区", "文三路 1 号");
 
-        Company created = service.create("阿斯", "软件", new BigDecimal("100000.00"),
-                new Address("杭州", "西湖区", "文三路 1 号"));
+        Company created = service.create("阿斯", "软件", new BigDecimal("100000.00"), address);
 
         assertThat(created.getId()).isEqualTo(7L);
         assertThat(created.getVersion()).isZero();
+        // 四个 setter 必须逐个断言：只断言返回值时，删掉任何一个都不会红（返回值来自 selectById）
+        assertThat(inserted.get().getName()).isEqualTo("阿斯");
+        assertThat(inserted.get().getIndustry()).isEqualTo("软件");
+        assertThat(inserted.get().getSalaryBudget()).isEqualByComparingTo("100000.00");
+        assertThat(inserted.get().getAddress()).isEqualTo(address);
     }
 
     @Test
@@ -139,6 +146,25 @@ class CompanyServiceTest {
 
         assertThat(pageRef.get().getCurrent()).isEqualTo(2);
         assertThat(pageRef.get().getSize()).isEqualTo(100);
+    }
+
+    @Test
+    @DisplayName("update：四个字段都给了就都进 patch——只测 null 分支时，删掉任一 setter 都不会红")
+    void updatePatchesAllProvidedFields() {
+        when(companyMapper.selectById(1L)).thenReturn(company(1L, 3), company(1L, 4));
+        AtomicReference<Company> patchRef = new AtomicReference<>();
+        when(companyMapper.updateById(any(Company.class))).thenAnswer(inv -> {
+            patchRef.set(inv.getArgument(0));
+            return 1;
+        });
+        Address address = new Address("宁波", "鄞州区", "宁穿路 2 号");
+
+        service.update(1L, "新名字", "制造业", new BigDecimal("200000.00"), address);
+
+        assertThat(patchRef.get().getName()).isEqualTo("新名字");
+        assertThat(patchRef.get().getIndustry()).isEqualTo("制造业");
+        assertThat(patchRef.get().getSalaryBudget()).isEqualByComparingTo("200000.00");
+        assertThat(patchRef.get().getAddress()).isEqualTo(address);
     }
 
     @Test

@@ -81,9 +81,11 @@ class EmployeeServiceTest {
     @DisplayName("hire：插入后回查一次，返回带数据库默认值的员工")
     void hireReturnsPersistedRow() {
         when(companyMapper.selectOne(any())).thenReturn(company(5L, "100000"));
+        AtomicReference<Employee> inserted = new AtomicReference<>();
         when(employeeMapper.insert(any(Employee.class))).thenAnswer(inv -> {
             Employee e = inv.getArgument(0);
             e.setId(11L);
+            inserted.set(e);
             return 1;
         });
         when(employeeMapper.selectById(11L)).thenReturn(employee(11L, 5L, "10000", 0));
@@ -92,6 +94,10 @@ class EmployeeServiceTest {
 
         assertThat(hired.getId()).isEqualTo(11L);
         assertThat(hired.getCompanyId()).isEqualTo(5L);
+        // 返回值是回查出来的那一行，插进去的对象没人看——三个 setter 必须逐个断言
+        assertThat(inserted.get().getCompanyId()).isEqualTo(5L);
+        assertThat(inserted.get().getName()).isEqualTo("张三");
+        assertThat(inserted.get().getSalary()).isEqualByComparingTo("10000");
     }
 
     /**
@@ -193,6 +199,7 @@ class EmployeeServiceTest {
 
         Employee moved = service.transfer(1L, 2L);
 
+        assertThat(patch.get().getId()).as("patch 必须带 id，否则 updateById 会打成全表更新").isEqualTo(1L);
         assertThat(patch.get().getCompanyId()).isEqualTo(2L);
         assertThat(patch.get().getVersion()).isZero();
         assertThat(moved.getCompanyId()).isEqualTo(2L);

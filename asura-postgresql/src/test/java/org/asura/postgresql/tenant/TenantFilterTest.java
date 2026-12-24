@@ -129,6 +129,8 @@ class TenantFilterTest {
 
         assertThat(response.getStatus()).isEqualTo(400);
         assertThat(response.getContentType()).startsWith("application/problem+json");
+        // 不显式写编码时容器按自己的默认值发，中文标题在客户端会变乱码
+        assertThat(response.getCharacterEncoding()).isEqualToIgnoringCase("UTF-8");
         assertThat(response.getContentAsString(java.nio.charset.StandardCharsets.UTF_8))
                 .contains("租户标识不合法");
         assertThat(seen.get()).isNull();

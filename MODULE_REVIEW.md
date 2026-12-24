@@ -6486,6 +6486,74 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.253 asura-skywalking 进白名单（38 → 39）
+
+**首跑探针**：82.1%（115/140），25 个存活。补完 137/140 = **97.9%**，剩 3 条（全部等价，实测过）。
+
+**存活集中在两类**：①`AsyncConfig` 的 12 个配置行——「配置对了但没人回读」；②`MyUserServiceImpl` 里的
+`ActiveSpan.error` / `ActiveSpan.tag`——只在 SkyWalking UI 里可见的副作用，删掉测试完全无感。
+
+**async 线程池（-12）**：`AsyncConfigTest` 原来不存在，新建 2 条：
+- 参数逐个回读：core=2 / max=5 / queue=100 / keepAlive=60 / prefix=`async-task-` /
+  拒绝策略是 `CallerRunsPolicy` / 关闭等待两个字段 / `initialize()` 真的被调过（用
+  `getThreadPoolExecutor()` 不抛 `IllegalStateException` 来钉——没 initialize 的池在容器关闭时不会 shutdown）。
+  注意 Spring 7 里 `getThreadNamePrefix()` / `getAwaitTerminationSeconds()` 都已不存在，只能反射读
+  `threadNamePrefix` 与 `awaitTerminationMillis` 字段。
+- 线程工厂必须真的造线程：`newThread` 两个，名字是 `async-task-1`、`async-task-2`，且 `isDaemon()` 为 true。
+  只看前缀分不清「自己写的工厂」和「框架按前缀兜的工厂」——框架工厂 daemon 是 false。
+
+**链路留痕（-10）**：`MyUserServiceImplTest` 25 → 32 条，`mockStatic(ActiveSpan.class)` 后逐处 verify：
+- `createUser` 邮箱重复的 `error("邮箱已存在: ...")`、成功的两个 `tag("biz.userId"/"biz.username")`；
+- `getUserById` 查不到的 `error("用户不存在: 42")`；`updateUser` 邮箱被占的 `error("邮箱已被占用: ...")`；
+- 两条异步失败路径：`Error` 必须带 `InterruptedException` 参数，且**调用线程的中断标记必须被置回**
+  （executor 抛 `CompletionException(new InterruptedException(...))` 构造这条路径，finally 里 `Thread.interrupted()` 清标记，
+  否则会污染同一线程里「正常异常不能置位」的那条断言）；
+- `updateUser` 的 `setUpdatedAt`：把存储里的 `updatedAt` 改成 2000-01-01 再更新，断言刷新到当前时间且
+  `createdAt` 不动（删掉这行就是「改了不记时间」）。
+
+**3 条等价（都实测过，不是推断）**：
+- `PageSupport.slice:25` 两条边界：`from > list.size()` 在 `from == size` 时走 `subList(size, size)` 仍是空列表；
+  `size < 0` 在 `size == 0` 时 `from` 恒为 0、`subList(0,0)` 也是空。各人工改一次跑 9 条全绿。
+- `AsyncConfig.setKeepAliveSeconds(60)`：Spring 7 `ThreadPoolTaskExecutor` 的 `keepAliveSeconds` 字段默认值就是 60，
+  删掉后 `getKeepAliveSeconds()` 仍返回 60（人工删行实测 2 条全绿）。
+
+### 4.6.252 asura-postgresql 进白名单（37 → 38）
+
+**首跑探针**：84.1%（111/132），21 个存活。补完 129/132 = **97.7%**，剩 3 条（全部等价，已登记）。
+
+**这一批的存活形态高度集中**：14 个是 `Company`/`Employee` 的 setter（`VoidMethodCallMutator`），
+来自「service 是 mock，只断言了条数/状态码，没断言传进去的对象」。这是**最容易漏的一类**——
+Controller 里四个 setter 逐个删、只要有 `importBatch(any())` 就绿。
+
+**service 层（-11）**：
+- `CompanyService.create`：`insert` 的入参没人看。测试里加 `AtomicReference<Company>` 作为
+  `insert` 的 answer 存下入参，逐个断言 name/industry/salaryBudget/address 四个字段。
+- `CompanyService.update`：原来只覆盖「部分字段给了、部分没给」，`industry`/`salaryBudget`/`address`
+  三条 patch 语句从未被执行到差异。补一条「三个字段全给」的用例，并断言返回实体。
+- `EmployeeService.hire` / `transfer`：同样用 `AtomicReference` 抓 `insert` 入参断言
+  companyId/name/salary；`transfer` 的 `patch.getId()` 补断言（写不写就是动错人）。
+
+**web 层（-5）**：
+- `CompanyController.importBatch`：原来请求体里根本没有 `address`，删掉 `setAddress` 无语义差异。
+  请求体补一个完整 `address` 对象，captor 断言反序列化出来的 record 四个字段。
+- `CompanyController.update`：只断言了状态码与 id，补 `name` 与 `version` 的响应体断言。
+
+**工具类（-2）**：
+- `AddressTypeHandler.abbreviate`：日志截断逻辑完全没断言。用 Logback `ListAppender` attach 到
+  `AddressTypeHandler` 的 logger，两条输入钉住边界——长度**恰好 120** 的非法 JSON 必须原样出现且不带
+  省略号，500 个字符的脏值必须截成「引号 + 119 字符 + ...」。注意日志第二段是 Jackson 的
+  `getOriginalMessage()`，它会带完整脏值，**断言只能盯「原始值」那一段**，否则 `doesNotContain` 必然失败。
+- `TenantFilter.rejectInvalidTenant`：400 分支补 `getCharacterEncoding()` 断言。
+
+**3 条等价（人工验证后登记）**：
+- `CompanyService.requireForUpdate` 返回值改成 null：`delete()` 里是 `requireForUpdate(id);`，
+  只取行锁不用返回值，没有消费方。
+- `TenantFilter.setCharacterEncoding`：外层 `CharacterEncodingFilter`（`force=true`）已把响应编码钉成
+  UTF-8，**人工删这一行跑 10 条全绿**（实测一次），不是断言缺口。
+- `MybatisPlusConfig.setOverflow(false)`：MyBatis-Plus **3.5.19** 的
+  `PaginationInnerInterceptor(DbType.POSTGRE_SQL).isOverflow()` 默认就是 `false`（`javap` + 独立
+  `javac`/`java` 探针实测）。代码注释里「默认值容易让人误判」的说法与实际默认值相反，保留这行只为可读契约。
+
 ### 4.6.251 asura-redisson / asura-mongodb 进白名单（35 → 37）
 
 **首跑探针**：redisson 95.2%（120/126）、mongodb 95.6%（152/159）。13 个存活，补完剩 1 个（等价）。

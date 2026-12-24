@@ -63,6 +63,7 @@ MUTATION_MODULES=(
   asura-mongodb
   asura-monitor
   asura-neo4j
+  asura-postgresql
   asura-rabbitmq
   asura-redis-jedis
   asura-redisson
@@ -70,6 +71,7 @@ MUTATION_MODULES=(
   asura-resilience
   asura-sse
   asura-ssl
+  asura-skywalking
   asura-statemachine
   asura-tree
 )

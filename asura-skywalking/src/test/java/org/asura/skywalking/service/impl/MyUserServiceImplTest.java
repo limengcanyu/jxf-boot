@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mockStatic;
 
+import org.apache.skywalking.apm.toolkit.trace.ActiveSpan;
 import org.assertj.core.api.ThrowableAssert;
 
+import java.time.LocalDateTime;
 import java.util.Map;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
@@ -383,5 +385,130 @@ class MyUserServiceImplTest {
         service.asyncGetUser();
 
         assertThat(Thread.currentThread().isInterrupted()).isFalse();
+    }
+
+    // —— 链路留痕：ActiveSpan.error/tag 是"只在 UI 里看得到"的副作用，最容易写成删了也绿 ——
+
+    @Test
+    @DisplayName("创建：邮箱重复要 ActiveSpan.error 留痕，否则 UI 里这个 span 不标红")
+    void createUserMarksSpanErrorOnDuplicateEmail() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        service.createUser(create("alice", "alice@example.com", null));
+
+        try (MockedStatic<ActiveSpan> span = mockStatic(ActiveSpan.class)) {
+            BusinessException exception = businessExceptionOf(
+                    () -> service.createUser(create("bob", "alice@example.com", null)));
+
+            assertThat(exception.getCode()).isEqualTo(400);
+            span.verify(() -> ActiveSpan.error("邮箱已存在: alice@example.com"));
+        }
+    }
+
+    @Test
+    @DisplayName("创建成功：按 biz.userId / biz.username 打两个 tag，顺序与取值都要钉住")
+    void createUserTagsBizFields() {
+        try (MockedStatic<ActiveSpan> span = mockStatic(ActiveSpan.class)) {
+            MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+
+            UserResponse created = service.createUser(create("alice", "alice@example.com", null));
+
+            span.verify(() -> ActiveSpan.tag("biz.userId", String.valueOf(created.id())));
+            span.verify(() -> ActiveSpan.tag("biz.username", "alice"));
+        }
+    }
+
+    @Test
+    @DisplayName("查询不存在：ActiveSpan.error 带上 id，再抛 404")
+    void findMarksSpanErrorWhenUserMissing() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+
+        try (MockedStatic<ActiveSpan> span = mockStatic(ActiveSpan.class)) {
+            BusinessException exception = businessExceptionOf(() -> service.getUserById(42L));
+
+            assertThat(exception.getCode()).isEqualTo(404);
+            span.verify(() -> ActiveSpan.error("用户不存在: 42"));
+        }
+    }
+
+    @Test
+    @DisplayName("更新成别人的邮箱：ActiveSpan.error 留痕，且原邮箱不被改")
+    void updateUserMarksSpanErrorOnDuplicateEmail() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        UserResponse alice = service.createUser(create("alice", "alice@example.com", null));
+        service.createUser(create("bob", "bob@example.com", null));
+
+        try (MockedStatic<ActiveSpan> span = mockStatic(ActiveSpan.class)) {
+            BusinessException exception = businessExceptionOf(
+                    () -> service.updateUser(alice.id(), UserUpdateRequest.builder()
+                            .email("bob@example.com").build()));
+
+            assertThat(exception.getCode()).isEqualTo(400);
+            span.verify(() -> ActiveSpan.error("邮箱已被占用: bob@example.com"));
+        }
+        assertThat(service.getUserById(alice.id()).email()).isEqualTo("alice@example.com");
+    }
+
+    @Test
+    @DisplayName("更新成功：updatedAt 必须刷新成当前时间（删掉就是「改了不记时间」）")
+    void updateUserRefreshesUpdatedAt() {
+        MyUserServiceImpl service = new MyUserServiceImpl(directExecutor);
+        UserResponse created = service.createUser(create("alice", "alice@example.com", null));
+        LocalDateTime longAgo = LocalDateTime.of(2000, 1, 1, 0, 0);
+        Map<Long, User> storage = storageOf(service);
+        storage.get(created.id()).setUpdatedAt(longAgo);
+
+        UserResponse updated = service.updateUser(created.id(),
+                UserUpdateRequest.builder().username("alice2").build());
+
+        assertThat(updated.updatedAt()).isAfter(longAgo);
+        assertThat(updated.createdAt()).isEqualTo(created.createdAt());
+    }
+
+    @Test
+    @DisplayName("异步：cause 是 InterruptedException 时要给调用线程打中断标记，并 ActiveSpan.error")
+    void asyncGetUserMarksInterruptAndSpanError() {
+        Executor interruptOnce = command -> {
+            throw new CompletionException(new InterruptedException("被中断"));
+        };
+        MyUserServiceImpl service = new MyUserServiceImpl(interruptOnce);
+
+        try (MockedStatic<ActiveSpan> span = mockStatic(ActiveSpan.class)) {
+            try {
+                BusinessException exception = businessExceptionOf(service::asyncGetUser);
+
+                assertThat(exception.getCode()).isEqualTo(500);
+                assertThat(Thread.currentThread().isInterrupted())
+                        .as("InterruptedException 必须把中断标记还给调用线程").isTrue();
+                span.verify(() -> ActiveSpan.error(any(InterruptedException.class)));
+            } finally {
+                Thread.interrupted();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("异步失败链路：同样要打中断标记并 ActiveSpan.error")
+    void asyncGetUserWithFailureMarksInterruptAndSpanError() {
+        Executor interruptOnce = command -> {
+            throw new CompletionException(new InterruptedException("被中断"));
+        };
+        MyUserServiceImpl service = new MyUserServiceImpl(interruptOnce);
+
+        try (MockedStatic<ActiveSpan> span = mockStatic(ActiveSpan.class)) {
+            try {
+                BusinessException exception = businessExceptionOf(service::asyncGetUserWithFailure);
+
+                assertThat(exception.getCode()).isEqualTo(500);
+                assertThat(Thread.currentThread().isInterrupted()).isTrue();
+                span.verify(() -> ActiveSpan.error(any(InterruptedException.class)));
+            } finally {
+                Thread.interrupted();
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<Long, User> storageOf(MyUserServiceImpl service) {
+        return (Map<Long, User>) ReflectionTestUtils.getField(service, "userStorage");
     }
 }
