@@ -43,6 +43,15 @@ class AsyncExecutorConfigTest {
             assertThat(pool.getKeepAliveTime(TimeUnit.SECONDS)).isEqualTo(30);
             assertThat(pool.getRejectedExecutionHandler()).isInstanceOf(ThreadPoolExecutor.AbortPolicy.class);
             assertThat(executor.getThreadNamePrefix()).isEqualTo("test-");
+            // 这两项没有 getter（Spring 7 把 awaitTerminationSeconds 改成了 awaitTerminationMillis），
+            // 只能读字段：关池时不等任务跑完，正在写的审计日志会丢
+            assertThat(org.springframework.test.util.ReflectionTestUtils
+                    .getField(executor, "waitForTasksToCompleteOnShutdown"))
+                    .as("默认 false：删掉这行之后 replaceShutdown 不再等任务")
+                    .isEqualTo(true);
+            assertThat(org.springframework.test.util.ReflectionTestUtils
+                    .getField(executor, "awaitTerminationMillis"))
+                    .isEqualTo(10_000L);
         } finally {
             executor.shutdown();
         }

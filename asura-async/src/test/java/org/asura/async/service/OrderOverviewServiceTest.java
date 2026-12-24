@@ -66,7 +66,9 @@ class OrderOverviewServiceTest {
         assertThat(overview.customer().customerId()).isEqualTo("C-O-1");
         assertThat(overview.stock().available()).isEqualTo(42);
         assertThat(overview.shipping().status()).isEqualTo("运输中");
-        assertThat(overview.costMillis()).isNotNegative();
+        assertThat(overview.costMillis())
+                .as("减法改成加法会变成 epoch 天文数字，除法改成乘法同样离谱")
+                .isBetween(0L, 2_000L);
     }
 
     @Test

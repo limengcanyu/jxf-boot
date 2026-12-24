@@ -36,8 +36,10 @@ cd "$ROOT" || exit 2
 # 加新模块前先单独跑一次看耗时，超过 2 分钟的不进。
 MUTATION_MODULES=(
   asura-arthas
+  asura-async
   asura-auto-configuration
   asura-basic
+  asura-caffeine
   asura-common
   asura-completablefuture
   asura-configuration-processor
@@ -49,9 +51,11 @@ MUTATION_MODULES=(
   asura-http-client
   asura-hutool
   asura-i18n
+  asura-jackson
   asura-log
   asura-neo4j
   asura-redisson-interface
+  asura-resilience
   asura-sse
   asura-statemachine
   asura-tree

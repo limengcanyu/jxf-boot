@@ -34,6 +34,21 @@ class UserCacheServiceTest {
     }
 
     @Test
+    @DisplayName("回源真的会等 latencyMillis：睡眠被删掉时并发窗口撑不开，单飞用例就变成了假并发")
+    void loadWaitsForConfiguredLatency() {
+        UserCacheService service = new UserCacheService(300);
+
+        long begin = System.nanoTime();
+        UserDTO user = service.get(1L);
+        long elapsedMillis = (System.nanoTime() - begin) / 1_000_000;
+
+        assertThat(user.getUserId()).isEqualTo(1L);
+        assertThat(elapsedMillis)
+                .as("只断下界：配 300ms 就要求至少 250ms，反方向断上界才会在 CI 上抖")
+                .isGreaterThanOrEqualTo(250);
+    }
+
+    @Test
     @DisplayName("并发未命中同一 key 时只有一次回源（单飞）")
     void concurrentMissLoadsOnce() throws Exception {
         UserCacheService service = new UserCacheService(50);

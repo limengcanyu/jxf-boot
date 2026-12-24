@@ -6486,6 +6486,60 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.247 asura-jackson / asura-resilience / asura-caffeine / asura-async 进白名单
+
+**首跑探针**：jackson 91.8%（45/49）、resilience 94.1%（48/51）、caffeine 94.1%（80/85）、
+async 87.8%（72/82）。共 22 个存活，补完剩 3 个，全部登记为等价变异。
+
+**这一批四模块都是带 Spring 上下文的示例应用**，单模块 PIT 30-50 秒，仍在可接受区间。
+
+**jackson（91.8% → 98.0%）**：
+- `JacksonConfigTest` 补「dateFormat 不是 lenient」：`SimpleDateFormat` 默认 lenient=true，
+  会把 2026-02-31 滚成 3 月 3 日。原测试只验证了自定义 `StrictDateDeserializer` 的严格解析，
+  而 `Calendar` 等仍由 dateFormat 处理的类型走的是另一条路。
+- 新增 `JacksonHttpConfigTest`：直接调 `javaTimeFormatCustomizer()` 断言非 null，
+  并把它 apply 到 `JsonMapper.builder()` 上验证 Date 严格解析。原先只有 HTTP 链路测试，
+  把 `return builder -> ...` 改成 `return null` 时容器里别处补的 module 会让链路测试照样绿。
+- `StrictDateDeserializer.deserialize:102` 的 `return null`（空字符串按未填处理）被 PIT 生成
+  NullReturnValsMutator，替换值与原值相同 → 等价（已在 4.6.245 那批讨论过同类情况）。
+
+**resilience（94.1% → 100%）**：
+- `TimeLimiterExecutorConfig` 只断言了线程名，没断言 daemon。补 `isDaemon()`：
+  删掉 `setDaemon(true)` 后演示应用关不掉。
+- `BulkheadController.bulkhead` 的 `Thread.sleep(500)` 没人管：原测试走 mock，慢接口的"慢"从来没人验。
+  补单侧耗时下界（≥400ms）——这只断下界，反方向断上界才会在 CI 上抖。
+- `TimelimiterController` 的 catch 里 `Thread.currentThread().interrupt()`：原测试只断言
+  "future 以异常结束"。改成用自定义线程工厂把工作线程捕获出来，`shutdownNow` 之后断言
+  `worker.isInterrupted()`——不恢复标记的话上层只看得到一层 RuntimeException。
+- 三个类各自命中一条，没有需要登记的等价变异。
+
+**caffeine（94.1% → 98.8%）**：
+- `BizDataServiceImpl` 之前没有任何单测（注解路径由 `CacheAnnotationIT` 覆盖，但 IT 被 PIT 排除）。
+  新增 `BizDataServiceImplTest`：①`getGoodsById` 返回的字段是真的（返回 null 会让上游 NPE）；
+  ②`clearCache` 真的清空（先 put 一条再 clear，再读必须为 null）。
+- `UserCacheService.load` 的 `Thread.sleep(latencyMillis)` 没人管：现有并发用例传 latency=50 只看到
+  "只回源一次"，没验"真的等了"。补非零延迟的耗时下界。
+- 剩 1 个等价：`latencyMillis > 0` → `>= 0`，分歧只在 0，那时 `sleep(0)` 立即返回。
+
+**async（87.8% → 98.8%）**：
+- `ApiExceptionHandler`：校验失败没断言 title（删 `setTitle` 会退回英文 "Bad Request"），
+  兜底 detail 没断言（返回空串时 RFC 9457 体里 detail 是空的）。各补一条。
+- `DownstreamGateway` 的 stock/shipping 延迟：测试里 properties 全是 `Duration.ZERO`，
+  删掉 sleep 毫无反应。补一条用 150ms 延迟、串行 join、断言总耗时 ≥250ms。
+- `AsyncExecutorConfig`：`setWaitForTasksToCompleteOnShutdown` 与 `setAwaitTerminationSeconds`
+  两项没有 getter（Spring 7 字段改名 `awaitTerminationMillis`），只能反射读。
+- `OrderOverviewService.load` 的 `costMillis` 只断 `isNotNegative`：减法改加法会变成 epoch 天文数字，
+  改成 `isBetween(0, 2000)` 同时杀掉减法和除法两条。
+- `OrderOverviewController.audit` 的 `TenantContext.set`：原测试只 verify 了参数，
+  没验"后台任务能不能读到租户"。改成在 mock 里捕获 `TenantContext.get()`。
+- 剩 1 个等价：`setRejectedExecutionHandler(new AbortPolicy())`，底层 `ThreadPoolExecutor`
+  默认就是 AbortPolicy。
+
+**结果**：jackson 98.0%、resilience 100%、caffeine 98.8%、async 98.8%；四模块覆盖率保持
+脚本口径 100%（647 / 669 / 939 / 1029 行）。
+
+**白名单**：24/75 个模块（32%），`--all` 24 模块约 10 分钟，存活 14 个全部有登记。
+
 ### 4.6.246 asura-completablefuture / asura-configuration-processor / asura-disruptor / asura-flaw / asura-auto-configuration 进白名单
 
 **首跑探针**：flaw 100%（17/17）、auto-configuration 100%（11/11）一次通过；
