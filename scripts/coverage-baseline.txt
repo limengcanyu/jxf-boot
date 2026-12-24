@@ -7,6 +7,11 @@
 # 检查：scripts/coverage-summary.sh --check-baseline [--tolerance 0.5]
 # 合并写：scripts/coverage-summary.sh --write-baseline（只更新本次有报告的模块）
 # 全量重写：scripts/coverage-summary.sh --reset-baseline
+# 已知的结构性低值（不是洼地，别去刷）：
+#   asura-test 75 —— 未覆盖行全在 container/Abstract*IntegrationTest 的"起容器"行，
+#                    这些抽象基类只在子类 IT 里执行，单测口径必然低；要刷就得在本模块单测里
+#                    同时起 consul/rabbit/rocketmq/pulsar/mysql/postgres/redis/mongo/neo4j/es
+#                    十种容器，纯为数字服务。这一格掉下去才要管。
 asura-admin	100.00	49
 asura-ai	100.00	1037
 asura-ai-alibaba	100.00	677
@@ -24,7 +29,7 @@ asura-configuration-processor	100.00	56
 asura-consul	100.00	6
 asura-cosid	100.00	79
 asura-custom-starter	95.24	42
-asura-custom-starter-test	96.10	77
+asura-custom-starter-test	100.00	77
 asura-database-samples	100.00	319
 asura-ddd-structure	100.00	747
 asura-deploy	100.00	8
@@ -36,7 +41,7 @@ asura-flowable	100.00	682
 asura-graphql	100.00	254
 asura-guava	100.00	121
 asura-hazelcast	100.00	84
-asura-http-client	95.67	208
+asura-http-client	98.08	208
 asura-hutool	100.00	96
 asura-i18n	100.00	248
 asura-jackson	100.00	147
@@ -54,7 +59,7 @@ asura-mybatis-plus	100.00	522
 asura-mybatis-plus-druid-dynamic-datasource	100.00	370
 asura-mybatis-plus-druid-multi-datasource	100.00	486
 asura-mybatis-plus-sharding-jdbc	100.00	418
-asura-neo4j	96.43	56
+asura-neo4j	100.00	56
 asura-netty	97.50	240
 asura-postgresql	100.00	258
 asura-pulsar	97.82	275

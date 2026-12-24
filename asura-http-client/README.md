@@ -113,7 +113,7 @@ curl -sk "https://localhost:9527/template/getRequestParam?id=9"
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-http-client -am test                                  # 64 条单元
+mvn -B -pl asura-http-client -am test                                  # 68 条单元
 mvn -B -pl asura-http-client -am verify -Pintegration -DskipITs=false   # + 11 条集成
 ```
 

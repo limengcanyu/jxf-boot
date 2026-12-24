@@ -9,9 +9,22 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.core.io.ClassPathResource;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.TrustManager;
@@ -178,6 +191,74 @@ class OkHttpClientUtilTest {
         try (InputStream ca = new ClassPathResource(classpathLocation).getInputStream()) {
             return OkHttpClientUtil.getHttpsClient(ca, alias);
         }
+    }
+        @Test
+    @DisplayName("不校验 CA 时 hostnameVerifier 恒 true，否则\"关掉证书校验\"在域名不匹配时照样失败")
+    void trustAllClientAcceptsAnyHostname() throws Exception {
+        // lambda 的方法体只有一行（`-> true`），不真正调一次就永远不算被覆盖——
+        // 而它的意义恰恰是"调用时返回什么"，只看"设没设 verifier"证明不了。
+        assertTrue(OkHttpClientUtil.getHttpsClient().hostnameVerifier().verify("any.host.example.com", null));
+    }
+
+    @Test
+    @DisplayName("读 CA 流失败要包装成 IllegalArgumentException，别把 IOException 直接抛给调用方")
+    void readFailureIsWrapped() {
+        InputStream broken = new InputStream() {
+            @Override
+            public int read() throws IOException {
+                throw new IOException("磁盘已拔出");
+            }
+        };
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> OkHttpClientUtil.getHttpsClient(broken, "asura-test"));
+        assertEquals("读取 CA 证书失败", error.getMessage());
+        assertTrue(error.getCause() instanceof IOException, "原始 IOException 要作为 cause 保留，否则排查时丢了现场");
+    }
+
+    @Test
+    @DisplayName("给了非空但不是证书的字节：CertificateException 原样抛出，说清是\"证书不合法\"")
+    void garbageBytesSurfaceAsCertificateException() {
+        InputStream garbage = new ByteArrayInputStream("这不是证书".getBytes(StandardCharsets.UTF_8));
+
+        // 这个分支存在的理由就是"调用方传了坏证书要能一眼看出来"：
+        // 包成 IllegalStateException 的话，调用方会以为是工具类初始化失败，去查 TLS 配置
+        assertThrows(CertificateException.class, () -> OkHttpClientUtil.getHttpsClient(garbage, "asura-test"));
+    }
+
+    @Test
+    @DisplayName("并发首次调用同一张 CA：只建一个客户端，其余复用——否则每线程泄漏一个连接池和线程池")
+    void concurrentFirstCallsShareOneClient() throws Exception {
+        verifyCaCache().clear();
+        int threads = 16;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            List<Future<OkHttpClient>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    return verifyCaClient("client/ds.crt", "asura-test");
+                }));
+            }
+            start.countDown();
+
+            Set<OkHttpClient> distinct = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (Future<OkHttpClient> future : futures) {
+                distinct.add(future.get(30, TimeUnit.SECONDS));
+            }
+            assertEquals(1, distinct.size(), "同一张 CA 被建成了 " + distinct.size() + " 个客户端");
+            assertEquals(1, verifyCaCache().size(), "缓存里应当只有一条，残留的条目就是泄漏的连接池");
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Map<String, OkHttpClient> verifyCaCache() throws Exception {
+        Field field = OkHttpClientUtil.class.getDeclaredField("VERIFY_CA_CLIENTS");
+        field.setAccessible(true);
+        return (java.util.Map<String, OkHttpClient>) field.get(null);
     }
 
     private static X509TrustManager newTrustAllManager() {

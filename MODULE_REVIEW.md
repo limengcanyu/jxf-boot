@@ -6486,6 +6486,49 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.240 三个模块的低洼覆盖率收口：`http-client` 98.08、`neo4j` 100、`custom-starter-test` 100
+
+`asura-cosid` 填平后，基线里剩下的低格按"缺的行数"排：`asura-test 75.10`（豁免，见下）、
+`asura-http-client 95.67`、`asura-custom-starter-test 96.10`、`asura-neo4j 96.43`。
+后两个各缺 3 行和 2 行，都是"主类的三行代码"——`main` 一行、`run` 一行、构造器一行。
+
+**为什么主类的三行也值得测**：仓库里 70 多个主类几乎全是从别的模块复制来的。复制时最容易忘记
+改的是 `SpringApplication.run(???Application.class, args)` 里的那个类名。写错的症状不是启动失败，
+而是"启动成功、日志正常，但我改的配置不生效"——排查成本远高于启动失败。一条 `mockStatic` 就钉死，
+`asura-neo4j` 的 `mainDelegatesToSpringApplication` 与新建的 `AsuraCustomStarterTestApplicationTest`
+（3 条：注解在、构造器无副作用、main 只委托 `run`）都是这个目的。
+
+**`asura-http-client` 补的 4 条（64 → 68 条）**，每条对应一段"只在特定输入下才执行"的代码：
+
+| 新测试 | 覆盖的行为 | 为什么值得写 |
+| :--- | :--- | :--- |
+| `trustAllClientAcceptsAnyHostname` | `hostnameVerifier` 的 lambda 体 `-> true` | lambda 只有一行，不真正调一次永远不算覆盖；而"关掉证书校验"在域名不匹配时是否真的放过，只能由 `verify(...)` 的返回值证明 |
+| `readFailureIsWrapped` | 读 CA 流抛 `IOException` → 包成 `IllegalArgumentException` | 不包的话调用方分不清"我的流坏了"和"TLS 配错了"；同时断言 `getCause()` 是原始 `IOException`，排查现场不能丢 |
+| `garbageBytesSurfaceAsCertificateException` | 非空但不是证书的字节 → `CertificateException` 原样抛 | 这条分支存在的理由就是"传了坏证书要一眼看出来"，包成 `IllegalStateException` 会把人引去查 TLS 配置 |
+| `concurrentFirstCallsShareOneClient` | 双重检查的第二道 `raced != null` | 16 线程同时首次请求同一张 CA，断言最终只有 1 个实例、缓存里只有 1 条。写错时每个线程各建一个客户端，泄漏的是一整个连接池 + 线程池，而单线程测试永远发现不了 |
+
+最后一条特意做成"与时间无关"的断言（只断言实例同一性与缓存条数），不用 `Thread.sleep`、
+不依赖哪个线程先拿到锁——这跟 4.6.236 那条"并行 < 240ms"的教训是同一条：并发测试断言状态，不断言时序。
+
+**剩下 4 行不补**（`OkHttpClientUtil` 178/180、203/204）：分别是 `MessageDigest.getInstance("SHA-256")`
+的 `NoSuchAlgorithmException`（JDK 必须支持，走到这里说明 JRE 被裁过）与 `SSLContext` 初始化的
+`IOException|KeyStoreException|KeyManagementException`。这两处是防御性代码，正常 JRE 上不可达，
+硬凑覆盖率只能靠字节码注入或篡改 `java.security`，收益为零。分支覆盖率已达 54/54（100%），
+行 204/208，剩下 4 行就是上面这两处。
+
+**`asura-test 75.10` 是结构性豁免，不是洼地**：它的未覆盖行 65 行全在
+`container/Abstract*IntegrationTest`（consul 14、rabbit 16、rocketmq 15+5、pulsar 3、mysql 3、
+postgres 2、redis 2、neo4j 2、mongo 1、mysql+mongo 1、elasticsearch 1），这些抽象基类的
+起容器行只在**子类 IT** 里执行；单测口径不跑 IT，所以必然是 75%。它们被 20 多个模块的 IT 继承，
+真正覆盖它们的位置是那些模块的 IT。要刷到这个数只有一个办法：在 `asura-test` 自己的单测里起
+consul + rabbit + rocketmq + pulsar + mysql + postgres + redis + mongo + neo4j + elasticsearch
+十种容器——纯为数字服务，没有任何回归价值。基线里这格就该停在 75，代码审查时看到它掉下去才要管。
+
+**结果**：全局 99.42% → **99.47%**（18537/18635）；`asura-http-client 95.67 → 98.08`、
+`asura-neo4j 96.43 → 100.00`、`asura-custom-starter-test 96.10 → 100.00`，基线三行 `UP`、
+无跌破，已 `--write-baseline` 抬高。顺带抓出 `asura-http-client` README 写的是"64 条单元"、
+实际 68 条——`check-doc-numbers.sh` 判 `✗`，已改。
+
 ### 4.6.239 `asura-cosid` 单测 46.84% → 100%：把基线里最后一块洼地填平，顺带治"体检表一跑关卡就变马赛克"
 
 护栏建完之后，`coverage-baseline.txt` 里最低的一格是 `asura-cosid 46.84%（79 行）`。这个数字
