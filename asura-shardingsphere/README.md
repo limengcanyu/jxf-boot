@@ -101,7 +101,7 @@ docker run -d --name asura-mysql -p 3306:3306 \
 
 ```bash
 mvn -B -pl asura-shardingsphere -am -DskipTests=true package
-java -jar asura-shardingsphere/target/asura-shardingsphere-1.6.4.jar \
+java -jar asura-shardingsphere/target/asura-shardingsphere-1.6.5-SNAPSHOT.jar \
      --spring.profiles.active=sharding-tables
 ```
 

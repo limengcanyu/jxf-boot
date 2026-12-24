@@ -19,7 +19,7 @@ Disruptor 的官方示例几乎都是"单线程生产 + 一个死循环"的最�
 
 ```bash
 mvn -pl asura-disruptor -am -DskipTests=true clean package
-java -jar asura-disruptor/target/asura-disruptor-1.6.4.jar
+java -jar asura-disruptor/target/asura-disruptor-1.6.5-SNAPSHOT.jar
 ```
 
 端口 **8179**（原来是 8080，被本机常驻的 surefire 进程占着）。

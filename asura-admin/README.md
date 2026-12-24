@@ -24,7 +24,7 @@ Spring Boot Admin（SBA）是一个独立的可视化控制台：它把各个 Sp
 mvn -B -pl asura-admin -am -DskipTests=true clean package
 
 # 监控端，8158
-java -jar asura-admin/target/asura-admin-1.6.4.jar
+java -jar asura-admin/target/asura-admin-1.6.5-SNAPSHOT.jar
 
 # 被监控端，8159（另开一个终端）
 java -jar asura-admin/target/asura-admin-1.6.0-client.jar

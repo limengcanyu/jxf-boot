@@ -25,10 +25,10 @@ management.endpoints.web.exposure.include: "*"
 mvn -pl asura-monitor -am clean package -DskipTests=true
 
 # 什么都不带 = prod（收紧）：只开 health/info/metrics/prometheus
-java -jar asura-monitor/target/asura-monitor-1.6.4.jar
+java -jar asura-monitor/target/asura-monitor-1.6.5-SNAPSHOT.jar
 
 # 本地要把端点全打开，显式指定
-java -jar asura-monitor/target/asura-monitor-1.6.4.jar --spring.profiles.active=dev
+java -jar asura-monitor/target/asura-monitor-1.6.5-SNAPSHOT.jar --spring.profiles.active=dev
 ```
 
 端口 8156。**默认 profile 是 `prod`**：漏配环境变量时只会少看几个端点，而不是把 `env`/`beans`/`threaddump` 一起交出去。
