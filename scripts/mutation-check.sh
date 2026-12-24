@@ -71,6 +71,7 @@ MUTATION_MODULES=(
   asura-resilience
   asura-sse
   asura-ssl
+  asura-skywalking
   asura-statemachine
   asura-tree
 )

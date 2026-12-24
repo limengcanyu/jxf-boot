@@ -189,7 +189,7 @@ agent 侧的配置不在这个文件里——它是 JVM 参数，见 `HELP.md`�
 ## 7. 测试
 
 ```bash
-# 纯单元（含 MockMvc，不启真实端口）：97 条
+# 纯单元（含 MockMvc，不启真实端口）：106 条
 mvn -B -ntp -pl asura-skywalking -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 # 覆盖率：278/278 = 100%（分支 78/78，方法 79/79，类 17/17）
 mvn -B -ntp -pl asura-skywalking -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage -o
@@ -202,7 +202,8 @@ mvn -B -ntp -pl asura-skywalking -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTe
 | `controller/MyUserControllerTest` | 21 | CRUD、邮箱重复 400（含只差大小写）、用户名空白 400、字段校验、404、分页三种边界、415、`//hello` 404、异步成功与失败、`/api/trace` 三态、路径参数类型错 400、坏 JSON 400、405 |
 | `controller/MyUserControllerUnitTest` | 5 | 控制器自己决定的状态码（创建 201）、分页参数组装成 `UserQueryRequest`、删除返回空 data |
 | `controller/HealthControllerTest` | 3 | 服务名/版本来自注入值、`tracing` 与 `TraceIds.status()` 一致、未配置时回落 `unknown` |
-| `service/impl/MyUserServiceImplTest` | 25 | 创建（id 自增、时间戳）、邮箱重复（含只差大小写三种）、查不到 404、更新四个分支、删除成功与 404、分页过滤与默认值、空白关键词不过滤、异步合并与失败链路、线程池拒绝两处、转换阶段抛 `CompletionException`、中断标志只在真被中断时置位、`reasonOf` 兜底、存量脏数据字段为 null |
+| `service/impl/MyUserServiceImplTest` | 32 | 创建（id 自增、时间戳）、邮箱重复（含只差大小写三种）、查不到 404、更新四个分支、删除成功与 404、分页过滤与默认值、空白关键词不过滤、异步合并与失败链路、线程池拒绝两处、转换阶段抛 `CompletionException`、中断标志只在真被中断时置位、`reasonOf` 兜底、存量脏数据字段为 null、`ActiveSpan.error`/`tag` 五处链路留痕、更新刷新 `updatedAt` |
+| `config/AsyncConfigTest` | 2 | 核心/最大/队列/存活/前缀/拒绝策略（`CallerRunsPolicy`）/关闭等待/`initialize` 逐个回读；线程工厂真的造两个线程，从 1 开始自增且是守护线程 |
 | `exception/GlobalExceptionHandlerTest` | 13 | 十个 handler 各自的状态码 + body code + 文案、未知业务码降级 500、404 消息的单/双斜杠、空路径与 `resourcePath` 为 null |
 | `exception/BusinessExceptionTest` | 4 | 四个工厂方法的状态码与消息拼装 |
 | `util/TraceIdsStateTest` | 7 | `mockStatic(TraceContext)` 造出 `Ignored_Trace` / 真实 traceId / 空白串 / 占位符 `N/A` / `spanId` 抛异常；MDC 兜底与占位符过滤 |
@@ -218,7 +219,7 @@ mvn -B -ntp -pl asura-skywalking -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTe
 
 ### 曾经"到不了"的三段，现在都到了
 
-覆盖率从 83 条 / 96.64% 补到 97 条 / 100%，不是靠加 `assertThat(true)`，而是先承认那三段本来就是**真 bug 的形状**：
+覆盖率从 83 条 / 96.64% 补到 97 条 / 100%（本轮补到 106 条），不是靠加 `assertThat(true)`，而是先承认那三段本来就是**真 bug 的形状**：
 
 - `asyncGetUser` 的 `catch` 原来只接 `CompletionException`，而 `supplyAsync` 自己的
   `RejectedExecutionException` 在 try 之外、从 `execute` 同步抛出 → 线程池满时兜底 handler 给的是

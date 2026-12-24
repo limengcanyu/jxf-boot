@@ -6486,6 +6486,37 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.253 asura-skywalking 进白名单（38 → 39）
+
+**首跑探针**：82.1%（115/140），25 个存活。补完 137/140 = **97.9%**，剩 3 条（全部等价，实测过）。
+
+**存活集中在两类**：①`AsyncConfig` 的 12 个配置行——「配置对了但没人回读」；②`MyUserServiceImpl` 里的
+`ActiveSpan.error` / `ActiveSpan.tag`——只在 SkyWalking UI 里可见的副作用，删掉测试完全无感。
+
+**async 线程池（-12）**：`AsyncConfigTest` 原来不存在，新建 2 条：
+- 参数逐个回读：core=2 / max=5 / queue=100 / keepAlive=60 / prefix=`async-task-` /
+  拒绝策略是 `CallerRunsPolicy` / 关闭等待两个字段 / `initialize()` 真的被调过（用
+  `getThreadPoolExecutor()` 不抛 `IllegalStateException` 来钉——没 initialize 的池在容器关闭时不会 shutdown）。
+  注意 Spring 7 里 `getThreadNamePrefix()` / `getAwaitTerminationSeconds()` 都已不存在，只能反射读
+  `threadNamePrefix` 与 `awaitTerminationMillis` 字段。
+- 线程工厂必须真的造线程：`newThread` 两个，名字是 `async-task-1`、`async-task-2`，且 `isDaemon()` 为 true。
+  只看前缀分不清「自己写的工厂」和「框架按前缀兜的工厂」——框架工厂 daemon 是 false。
+
+**链路留痕（-10）**：`MyUserServiceImplTest` 25 → 32 条，`mockStatic(ActiveSpan.class)` 后逐处 verify：
+- `createUser` 邮箱重复的 `error("邮箱已存在: ...")`、成功的两个 `tag("biz.userId"/"biz.username")`；
+- `getUserById` 查不到的 `error("用户不存在: 42")`；`updateUser` 邮箱被占的 `error("邮箱已被占用: ...")`；
+- 两条异步失败路径：`Error` 必须带 `InterruptedException` 参数，且**调用线程的中断标记必须被置回**
+  （executor 抛 `CompletionException(new InterruptedException(...))` 构造这条路径，finally 里 `Thread.interrupted()` 清标记，
+  否则会污染同一线程里「正常异常不能置位」的那条断言）；
+- `updateUser` 的 `setUpdatedAt`：把存储里的 `updatedAt` 改成 2000-01-01 再更新，断言刷新到当前时间且
+  `createdAt` 不动（删掉这行就是「改了不记时间」）。
+
+**3 条等价（都实测过，不是推断）**：
+- `PageSupport.slice:25` 两条边界：`from > list.size()` 在 `from == size` 时走 `subList(size, size)` 仍是空列表；
+  `size < 0` 在 `size == 0` 时 `from` 恒为 0、`subList(0,0)` 也是空。各人工改一次跑 9 条全绿。
+- `AsyncConfig.setKeepAliveSeconds(60)`：Spring 7 `ThreadPoolTaskExecutor` 的 `keepAliveSeconds` 字段默认值就是 60，
+  删掉后 `getKeepAliveSeconds()` 仍返回 60（人工删行实测 2 条全绿）。
+
 ### 4.6.252 asura-postgresql 进白名单（37 → 38）
 
 **首跑探针**：84.1%（111/132），21 个存活。补完 129/132 = **97.7%**，剩 3 条（全部等价，已登记）。

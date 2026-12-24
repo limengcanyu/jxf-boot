@@ -40,6 +40,7 @@ asura-redis-jedis	95.0	80
 asura-redisson	100.0	126
 asura-redisson-interface	100.0	13
 asura-resilience	100.0	51
+asura-skywalking	97.9	140
 asura-sse	99.4	173
 asura-ssl	92.0	25
 asura-statemachine	100.0	121
