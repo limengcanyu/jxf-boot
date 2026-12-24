@@ -10,6 +10,7 @@ import org.asura.disruptor.handler.MessageEventHandler;
 import org.asura.disruptor.handler.MessageProcessor;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Method;
 
@@ -41,6 +42,45 @@ class DisruptorConfigTest {
                 .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> new DisruptorConfig().messageDisruptor(handler(), properties(1)))
                 .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("2 是最小合法环：把 <2 写成 <=2 会让最小可用配置启动失败")
+    void smallestBufferSizeIsAccepted() {
+        Disruptor<MessageEvent> disruptor = new DisruptorConfig().messageDisruptor(handler(), properties(2));
+        try {
+            assertThat(disruptor.getRingBuffer().getBufferSize()).isEqualTo(2);
+        } finally {
+            disruptor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("必须挂上默认异常处理器：少了它，消费端抛异常时线程静默退出，环还在收消息但再没人消费")
+    void defaultExceptionHandlerIsInstalled() {
+        Disruptor<MessageEvent> disruptor = new DisruptorConfig().messageDisruptor(handler(), properties(16));
+        try {
+            // Disruptor 4.x 没有 getter 读它，只能读字段；setDefaultExceptionHandler 塞进去的实例
+            // 会被包进 ExceptionHandlerWrapper 的 delegate。删掉那行后 start() 会把 delegate 换成
+            // FatalExceptionHandler（抛异常就停掉消费线程），所以必须往里看一眼而不是只判非 null。
+            Object wrapper = ReflectionTestUtils.getField(disruptor, "exceptionHandler");
+            assertThat(ReflectionTestUtils.getField(wrapper, "delegate"))
+                    .isInstanceOf(org.asura.disruptor.handler.LoggingExceptionHandler.class);
+        } finally {
+            disruptor.shutdown();
+        }
+    }
+
+    @Test
+    @DisplayName("messageRingBuffer 交给容器的是同一个环，不是新造一个（新造的那个没接消费者）")
+    void messageRingBufferExposesRunningRingBuffer() {
+        Disruptor<MessageEvent> disruptor = new DisruptorConfig().messageDisruptor(handler(), properties(16));
+        try {
+            assertThat(new DisruptorConfig().messageRingBuffer(disruptor))
+                    .isSameAs(disruptor.getRingBuffer());
+        } finally {
+            disruptor.shutdown();
+        }
     }
 
     @Test

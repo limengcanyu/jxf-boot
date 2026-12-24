@@ -81,6 +81,12 @@ public class AsyncOrchestrator {
     /**
      * 并行执行，全部成功后按提交顺序返回结果。
      * 任一任务失败或整体超时：取消其余任务并抛异常。
+     *
+     * <p>不用 {@code CompletableFuture.allOf(...).get(...)}：实测（JDK 25）allOf 不会因为
+     * 其中一个 future 异常完成而提前完成，它会等所有任务都结束。于是"一个下游立刻失败"的请求
+     * 仍要陪跑最慢的那个下游（三个下游各 100ms，失败也要等满 100ms），而且此刻其它任务
+     * 早已跑完，cancelAll 变成了一句安慰话。这里自己聚合：全成功才算成功，任一失败立即失败
+     * ——失败能马上返回，剩下的任务也才真的取消得掉。</p>
      */
     public <T> List<T> parallel(List<Supplier<T>> tasks, Duration timeout) {
         List<CompletableFuture<T>> futures = new ArrayList<>(tasks.size());
@@ -88,9 +94,20 @@ public class AsyncOrchestrator {
             futures.add(supply(task));
         }
 
+        CompletableFuture<Void> allDone = new CompletableFuture<>();
+        AtomicInteger remaining = new AtomicInteger(futures.size());
+        for (CompletableFuture<T> future : futures) {
+            future.whenComplete((value, error) -> {
+                if (error != null) {
+                    allDone.completeExceptionally(error);
+                } else if (remaining.decrementAndGet() == 0) {
+                    allDone.complete(null);
+                }
+            });
+        }
+
         try {
-            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
-                    .get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            allDone.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
             cancelAll(futures);
             throw new AsyncTimeoutException("并行任务超时：" + timeout, e);

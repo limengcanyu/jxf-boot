@@ -28,6 +28,15 @@ class DemoRemoteServiceTest {
     }
 
     @Test
+    @DisplayName("三个下游的模拟延迟各有长短：删掉任何一处 sleep，演示里「并行比串行快」就失真")
+    void eachDownstreamKeepsItsOwnLatency() {
+        // 单侧断言：只要求"至少睡了这么久"，多一点无所谓（抗调度抖动）
+        assertThat(elapsedMillis(() -> service.queryProduct(1L))).isGreaterThanOrEqualTo(70L);
+        assertThat(elapsedMillis(() -> service.queryStock(1L))).isGreaterThanOrEqualTo(90L);
+        assertThat(elapsedMillis(() -> service.queryReviews(1L))).isGreaterThanOrEqualTo(50L);
+    }
+
+    @Test
     @DisplayName("被中断时转成 IllegalStateException（带原因），并回填中断标记")
     void wrapsInterruption() throws InterruptedException {
         AtomicReference<Throwable> thrown = new AtomicReference<>();
@@ -51,5 +60,10 @@ class DemoRemoteServiceTest {
                 .hasMessage("下游调用被中断")
                 .hasCauseInstanceOf(InterruptedException.class);
         assertThat(interruptFlag.get()).as("中断标记必须回填，不能吞掉").isTrue();
+    }
+    private static long elapsedMillis(Runnable call) {
+        long start = System.nanoTime();
+        call.run();
+        return java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
     }
 }

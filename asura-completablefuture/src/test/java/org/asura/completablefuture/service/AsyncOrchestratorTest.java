@@ -107,13 +107,55 @@ class AsyncOrchestratorTest {
     }
 
     @Test
-    @DisplayName("并行整体超时会取消所有任务")
-    void parallelTimesOut() {
+    @DisplayName("并行整体超时会取消所有任务：只把 future 标成取消不算，任务线程必须真收到中断")
+    void parallelTimesOut() throws InterruptedException {
+        CountDownLatch interrupted = new CountDownLatch(2);
         List<Supplier<String>> tasks = List.of(
-                () -> { sleep(2_000); return "a"; },
-                () -> { sleep(2_000); return "b"; });
+                () -> sleepUntilInterrupted(interrupted, "a"),
+                () -> sleepUntilInterrupted(interrupted, "b"));
 
         assertThatThrownBy(() -> orchestrator.parallel(tasks, Duration.ofMillis(80)))
+                .isInstanceOf(AsyncTimeoutException.class);
+
+        assertThat(interrupted.await(2, TimeUnit.SECONDS))
+                .as("超时后两个任务都必须被取消，否则它们会在虚拟线程里各自跑满 5 秒")
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("并行中一个失败要立刻失败并取消其余：不能陪跑最慢的那个下游")
+    void parallelFailureCancelsTheRest() throws InterruptedException {
+        CountDownLatch interrupted = new CountDownLatch(1);
+        // 失败任务等慢任务真的跑起来再抛：否则 cancel 会落在"线程还没登记"的窗口里，
+        // supply() 会把慢任务直接跳过（那是另一条正确路径），这条用例就观测不到 interrupt
+        CountDownLatch slowRunning = new CountDownLatch(1);
+        List<Supplier<String>> tasks = List.of(
+                () -> {
+                    slowRunning.countDown();
+                    return sleepUntilInterrupted(interrupted, "慢任务");
+                },
+                () -> {
+                    await(slowRunning);
+                    throw new IllegalArgumentException("库存服务不可用");
+                });
+
+        assertThatThrownBy(() -> orchestrator.parallel(tasks, Duration.ofSeconds(10)))
+                .isInstanceOf(AsyncTaskException.class)
+                .hasMessageContaining("库存服务不可用");
+
+        assertThat(interrupted.await(2, TimeUnit.SECONDS))
+                .as("失败分支必须 cancelAll，否则慢任务会继续跑到自己结束")
+                .isTrue();
+    }
+
+    @Test
+    @DisplayName("超时按整体算：快任务先完成不能让 parallel 提前放行，慢任务该超时还得超时")
+    void parallelTimeoutCoversAllTasksNotJustTheFirst() {
+        List<Supplier<String>> tasks = List.of(
+                () -> "fast",
+                () -> { sleep(600); return "slow"; });
+
+        assertThatThrownBy(() -> orchestrator.parallel(tasks, Duration.ofMillis(200)))
                 .isInstanceOf(AsyncTimeoutException.class);
     }
 
@@ -125,6 +167,21 @@ class AsyncOrchestratorTest {
                 () -> { sleep(20); return "fast"; });
 
         assertThat(orchestrator.anyOf(tasks, Duration.ofSeconds(2))).isEqualTo("fast");
+    }
+
+    @Test
+    @DisplayName("anyOf 拿到赢家后立刻取消其余任务：赢家自己不能被取消")
+    void anyOfCancelsLosersOnceWinnerArrives() throws InterruptedException {
+        CountDownLatch loserInterrupted = new CountDownLatch(1);
+        List<Supplier<String>> tasks = List.of(
+                () -> { sleep(20); return "fast"; },
+                () -> sleepUntilInterrupted(loserInterrupted, "慢通道"));
+
+        assertThat(orchestrator.anyOf(tasks, Duration.ofSeconds(3))).isEqualTo("fast");
+
+        assertThat(loserInterrupted.await(2, TimeUnit.SECONDS))
+                .as("赢家产生后，没跑完的候选必须被取消")
+                .isTrue();
     }
 
     @Test
@@ -230,9 +287,10 @@ class AsyncOrchestratorTest {
     @DisplayName("等待并行结果时被中断：取消任务、抛 AsyncTaskException、回填中断标记")
     void parallelRethrowsInterruption() throws InterruptedException {
         AtomicReference<Throwable> thrown = new AtomicReference<>();
+        CountDownLatch taskInterrupted = new CountDownLatch(1);
         Thread worker = new Thread(() -> {
             try {
-                orchestrator.parallel(List.of(() -> { sleep(3_000); return "a"; }),
+                orchestrator.parallel(List.of(() -> sleepUntilInterrupted(taskInterrupted, "a")),
                         Duration.ofSeconds(5));
             } catch (Throwable error) {
                 thrown.set(error);
@@ -248,6 +306,12 @@ class AsyncOrchestratorTest {
                 .isInstanceOf(AsyncTaskException.class)
                 .hasMessageContaining("并行任务被中断")
                 .hasCauseInstanceOf(InterruptedException.class);
+        assertThat(worker.isInterrupted())
+                .as("中断标记必须回填给调用线程，否则上层再也看不出「是有人要我停」")
+                .isTrue();
+        assertThat(taskInterrupted.await(2, TimeUnit.SECONDS))
+                .as("调用方被中断时，正在跑的任务也要被取消，否则它会继续占着虚拟线程")
+                .isTrue();
     }
 
     @Test
@@ -270,6 +334,9 @@ class AsyncOrchestratorTest {
                 .isInstanceOf(AsyncTaskException.class)
                 .hasMessageContaining("call 被中断")
                 .hasCauseInstanceOf(InterruptedException.class);
+        assertThat(worker.isInterrupted())
+                .as("中断标记必须回填给调用线程")
+                .isTrue();
     }
 
     @Test
