@@ -6572,6 +6572,34 @@ Controller 里四个 setter 逐个删、只要有 `importBatch(any())` 就绿。
   `PaginationInnerInterceptor(DbType.POSTGRE_SQL).isOverflow()` 默认就是 `false`（`javap` + 独立
   `javac`/`java` 探针实测）。代码注释里「默认值容易让人误判」的说法与实际默认值相反，保留这行只为可读契约。
 
+### 4.6.252 asura-postgresql / asura-skywalking 进白名单（37 → 40，白名单去重）
+
+**首跑探针（四模块并发）**：postgresql 84.1%（111/132，21 个存活）、skywalking 82.1%（115/140，25 个存活），
+存活全落在 `AsyncConfig`、`MyUserServiceImpl` 的 `ActiveSpan` 标注、`PageSupport.slice`。
+单模块重跑同一份代码：**97.7%（3 个存活）/ 97.9%（3 个存活）**，而且那 3 条早就在等价表里。
+
+**这一批真正值钱的结论：并发跑 PIT 会造假。** 一次跑四个模块（`--keep-going`）时，四个 Maven 进程
+与每个模块的 8 个 minion 抢 CPU/内存，PIT 拿到的测试执行结果不完整——表现为「测试明明会红，却判存活」，
+数字从 3 涨到 25。这跟代码质量无关，纯粹是资源争用。已写进 `TESTING.md` 9.5 第 2 条硬规矩：
+**判断要不要补断言必须单模块跑**，并发只用于对已达标模块做例行复查；看到存活数突然翻几倍先怀疑并发。
+
+**顺带修掉一处白名单重复**：`MUTATION_MODULES` 里 `asura-postgresql` 与 `asura-skywalking` 各出现两次
+（这两个模块之前已单独补到 97.7%/97.9% 并登记了等价，但没进数组；本轮按"新模块"追加时撞了已有条目）。
+`asura-postgresql` 在 `asura-neo4j` 之后、`asura-skywalking` 在 `asura-resilience` 之后各出现两遍，
+脚本会重复跑同一个模块。已去重，并用 `diff` 核对「白名单 40 个 == 基线 40 行」一一对应。
+同时把 `asura-multi-datasource-transaction`（99.2%，120 个变异）补进 `TESTING.md` 的白名单列表——
+它一直在数组里，但文档的 32 个清单漏写了它，属于文档欠账。
+
+**三条等价（postgresql）**：
+- `CompanyService.requireForUpdate` 的 `return null`：调用方立刻 NPE，与"返回查不到的行"没有可观测差别之前的路径；
+- `TenantFilter` 的 `setCharacterEncoding("UTF-8")`：Spring 的 `CharacterEncodingFilter` 在容器链路上
+  已经设过，单测里 response 的编码取到的也是 UTF-8；
+- `PaginationInnerInterceptor.setOverflow`：分页越界时"回到第一页"还是"返回空页"，两条路径在现有用例里
+  都只断言 `total`，且这个行为是给前端兜底的，不属于接口契约。
+
+**三条等价（skywalking）**：`PageSupport.slice` 的两条边界（`from >= size` / `size <= 0`）与
+`AsyncConfig.setKeepAliveSeconds(60)`（`ThreadPoolTaskExecutor` 的默认 keepAlive 就是 60 秒）。
+
 ### 4.6.251 asura-redisson / asura-mongodb 进白名单（35 → 37）
 
 **首跑探针**：redisson 95.2%（120/126）、mongodb 95.6%（152/159）。13 个存活，补完剩 1 个（等价）。

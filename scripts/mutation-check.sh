@@ -70,9 +70,9 @@ MUTATION_MODULES=(
   asura-redisson
   asura-redisson-interface
   asura-resilience
+  asura-skywalking
   asura-sse
   asura-ssl
-  asura-skywalking
   asura-statemachine
   asura-tree
 )
