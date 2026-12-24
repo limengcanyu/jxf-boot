@@ -17,7 +17,7 @@ Hutool 5.8 在生产里最常用的几件事：发号、脱敏、格式校验、
 
 ```bash
 mvn -pl asura-hutool -am clean package
-java -jar asura-hutool/target/asura-hutool-1.6.2.jar
+java -jar asura-hutool/target/asura-hutool-1.6.3-SNAPSHOT.jar
 ```
 
 端口 **8183**。演示用的 AES 密钥有默认值（正好 16 字节），生产必须用环境变量注入：
@@ -26,7 +26,7 @@ java -jar asura-hutool/target/asura-hutool-1.6.2.jar
 ASURA_HUTOOL_AES_KEY=<16/24/32 字节密钥> \
 ASURA_HUTOOL_WORKER_ID=3 \
 ASURA_HUTOOL_DATACENTER_ID=1 \
-java -jar asura-hutool/target/asura-hutool-1.6.2.jar
+java -jar asura-hutool/target/asura-hutool-1.6.3-SNAPSHOT.jar
 ```
 
 密钥长度不对、workerId 越界、前缀为空，都会让**启动直接失败**（exit 1），不会拖到第一次加密才报错。

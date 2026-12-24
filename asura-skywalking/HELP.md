@@ -60,7 +60,7 @@ mvn -pl asura-skywalking -am -DskipTests=true clean package
 java -javaagent:/path/to/skywalking-agent/skywalking-agent.jar \
      -Dskywalking.agent.service_name=asura-skywalking \
      -Dskywalking.collector.backend_service=127.0.0.1:11800 \
-     -jar asura-skywalking/target/asura-skywalking-1.6.2.jar
+     -jar asura-skywalking/target/asura-skywalking-1.6.3-SNAPSHOT.jar
 ```
 
 `skywalking.agent.service_name` 决定 UI 里显示的服务名；`collector.backend_service` 是 OAP 的 gRPC 端口（11800，不是 12800）。

@@ -61,7 +61,7 @@ docker run -d --name asura-sharding-mysql -e MYSQL_ROOT_PASSWORD=PassW0rd321 -p 
 
 ```bash
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -DskipTests=true package
-java -jar asura-mybatis-plus-sharding-jdbc/target/asura-mybatis-plus-sharding-jdbc-1.6.2.jar
+java -jar asura-mybatis-plus-sharding-jdbc/target/asura-mybatis-plus-sharding-jdbc-1.6.3-SNAPSHOT.jar
 ```
 
 连接串与账号都可以覆盖：`DB_SHARD_0_URL`、`DB_SHARD_1_URL`、`DB_USERNAME`、`DB_PASSWORD`。
