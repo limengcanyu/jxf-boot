@@ -6486,6 +6486,53 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.239 `asura-cosid` 单测 46.84% → 100%：把基线里最后一块洼地填平，顺带治"体检表一跑关卡就变马赛克"
+
+护栏建完之后，`coverage-baseline.txt` 里最低的一格是 `asura-cosid 46.84%（79 行）`。这个数字
+不代表它没测试——它有 15 条 IT 且全绿——而是**它的测试全在需要 Docker 的那一侧**。缺口三处、
+全是 0%：`IdGeneratorController`（8 行）、`ApiExceptionHandler`（31 行 / 17 分支）、
+`AsuraCosidApplication`（3 行）。`IdGeneratorService` 本来就 100%（7/8 分支）。
+
+按 `TESTING.md` 的范式补了三个类（`asura-tree` 的 Application/异常出口测试是模板）：
+
+| 类 | 条数 | 钉住什么 |
+| :--- | --: | :--- |
+| `IdGeneratorControllerTest` | 6 | 五个端点 → Service 的委托（snowflake / batch / order / machine / strategies），以及没有槽位时抛 `NoSuchElementException` |
+| `ApiExceptionHandlerTest` | 12 | 业务 400/404/500 的 status+title+detail 三件套；框架 400/404/405/406/415/5xx/403 的中文兜底；405 的 `Allow` 头不被吞 |
+| `AsuraCosidApplicationTest` | 3 | 注解在、构造器无副作用、`main` 只委托 `SpringApplication.run` |
+
+几个刻意的选择：
+
+- **为什么不启 Spring 上下文**：这个模块的启动要连库（jdbc store 会 `initSchema`），
+  单测为此起容器就把"单测"变成了"IT"。能否启动成功由 15 条 IT 证明，单测只负责
+  "HTTP 层与错误映射在没 Docker 的机器上也被测过"。
+- **为什么断言 title 而不只断言 status**：这个 handler 存在的唯一理由是"前端只需要一套映射"。
+  父类默认给英文原因短语（`Not Found`），和业务 400 的中文 title 混在一起，前端就得维护两套。
+  所以每条用例钉 status + title + detail 三个值，而不是"有没有返回"。
+- **为什么钉 `Allow` 头**：框架 405 会在响应头里写支持的方法，丢了前端没法自动纠正。
+- **为什么 500 的 detail 断言 `doesNotContain`**：未预期异常不能把堆栈或 JDBC URL 回给调用方，
+  detail 必须是固定文案——这条断言防的是将来有人"顺手把 e.getMessage() 塞进去"。
+
+**结果**：单测 7 → 28 条全绿；模块行覆盖率 **46.84% → 100.00%**，基线比对
+`UP asura-cosid 46.84% → 100.00% (+53.16)`，无回退；全局 99.20% → **99.42%**。
+15 条 IT 重跑一遍全绿（9 jdbc + 6 redis），容器清零。基线已用 `--write-baseline` 抬到 100.00，
+复查"跌破 0"。
+
+**顺带修的第二个问题：体检表一跑关卡就变马赛克。** 抬基线的标准动作是"跑覆盖率和 `install`、
+再重生成 `HEALTHCHECK.md`"。但 `release-check.sh` 完整模式在构建**之前**清掉所有
+`target/failsafe-reports`（否则"本轮没跑 IT"和"跑了全过"分不出来），之后只跑单测就重生成，
+几十个模块的集成列会一起变成 `—`。那不是"没有集成测试"，只是报告被清了。
+
+`healthcheck-report.sh` 加了回退：本次某模块没报告、而上一份快照里有数字时，保留旧值并标 `*`，
+脚注写明"`*` = 本次没重跑，沿用上次快照"。改完重生成，diff 从"17 个模块退化成 `—`"变成
+"5 个模块的集成条数被修正 + 其余标 `*` 保留"，并且顺手核出这 5 个数字都是**旧值错、新值对**：
+`asura-ai 17→20`、`asura-caffeine 11→13`、`asura-camunda 21→26`、`asura-code-executor 14→16`、
+`asura-liteflow 18→19`，逐个与源码 `@Test` 数核对一致。旧表里这些值来自更早的 failsafe 报告，
+源码加了 IT 之后一直没重跑。
+
+教训：报告类文档的"重新生成"不是无副作用操作——**它的输入是易失的（`target/` 会被清）**，
+所以生成器必须能从上一份快照回退，否则每次都会把"未知"当成"零"写进仓库。
+
 ### 4.6.238 反向验收：故意改坏两处，看三道闸是不是真会拦
 
 4.6.234~237 建的三道闸只有**正向**证据（正常时全绿）。"正常时绿"证明不了"异常时会红"——
