@@ -45,7 +45,7 @@ order  ──事件──▶  shared.event  ◀──事件──  inventory
 
 ```bash
 mvn -pl asura-modulith-structure -am -DskipTests=true package
-java -jar asura-modulith-structure/target/asura-modulith-structure-1.6.4-SNAPSHOT.jar
+java -jar asura-modulith-structure/target/asura-modulith-structure-1.6.4.jar
 ```
 
 启动后连本地 MySQL 自动建三张业务表（`db/schema.sql`）并插入种子数据（`db/data.sql`，幂等）：用户 `alice`（id=1）、商品 1「机械键盘」库存 5、商品 2「已售罄的显示器」库存 0。

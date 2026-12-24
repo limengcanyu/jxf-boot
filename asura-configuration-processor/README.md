@@ -18,7 +18,7 @@
 
 ```bash
 mvn -pl asura-configuration-processor -am clean package -DskipTests=true
-java -jar asura-configuration-processor/target/asura-configuration-processor-1.6.4-SNAPSHOT.jar
+java -jar asura-configuration-processor/target/asura-configuration-processor-1.6.4.jar
 ```
 
 端口 8152。验证元数据真的生成了：

@@ -23,11 +23,11 @@
 mvn -pl asura-code-executor -am -DskipTests=true clean package
 
 # 默认：接口不注册，只有健康检查
-java -jar asura-code-executor/target/asura-code-executor-1.6.4-SNAPSHOT.jar
+java -jar asura-code-executor/target/asura-code-executor-1.6.4.jar
 # → 代码执行接口未开启（asura.code-executor.enabled=false），仅健康检查可用
 
 # 打开接口
-java -jar asura-code-executor/target/asura-code-executor-1.6.4-SNAPSHOT.jar --spring.profiles.active=dev
+java -jar asura-code-executor/target/asura-code-executor-1.6.4.jar --spring.profiles.active=dev
 # 端口 8170；dev profile 里 enabled=true、timeout=5s（编译另有 30s 的独立预算）
 ```
 
