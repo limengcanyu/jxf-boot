@@ -9,6 +9,11 @@ server:
 spring:
   application:
     name: asura-cosid
+  profiles:
+    # 默认用 JDBC 存储（MySQL）；`--spring.profiles.active=redis` 换成 Redis。
+    # 存储声明只出现在 application-jdbc.yaml / application-redis.yaml 里，
+    # 业务配置（generators 的策略与编码）留在这个文件，换存储不必动它。
+    default: jdbc
   datasource:
     # 默认连本地 MySQL 8（见模块 README 的 docker run），全部可用环境变量覆盖。
     # 不用 H2：cosid 的三张表用了 utf8mb4_0900_bin（NO PAD，大小写敏感），
@@ -28,18 +33,6 @@ spring:
 # 在 5.x 已删除，别照旧文档抄。
 cosid:
   namespace: asura-cosid
-  stores:
-    db:
-      type: jdbc
-      timeout: 2s
-      options:
-        # 复用 spring.datasource 的连接池，不在这里再写一份 url/username/password。
-        initSchema: true  # demo 用：启动时建三张表。生产关掉，跑 doc/schema-mysql.sql（见 D5）
-  machine:
-    leased:
-      # 机器号从 db 租：TTL 到期自动回收，实例崩了下一个实例能接管，重启也不会发重号。
-      # 这是本模块最值得看的一处——手写 machineId 在多副本下必然撞号。
-      store: db
   generators:
     default:
       strategy: snowflake
@@ -48,10 +41,10 @@ cosid:
         # base62 × 11 位：比 19 位十进制短一半，且不丢字符前导零（pad-start）
         - radix: { radix: 62, width: 11, pad-start: true }
     order:
-      # 订单号要短、要连续可读，所以走号段：一次从 cosid_range 领 step 个，本地发完再领。
+      # 订单号要短、要连续可读，所以走号段：一次从存储领 step 个，本地发完再领。
       # 与 default 用不同策略是刻意的：两个 snowflake 生成器共用同一个机器号会撞号。
+      # store 与 machine.leased.store 由 profile 决定（jdbc / redis）。
       strategy: segment
-      store: db
       step: 100
       codec:
         - radix: { radix: 10, width: 6, pad-start: true }

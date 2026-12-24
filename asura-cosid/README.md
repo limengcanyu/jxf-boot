@@ -26,9 +26,18 @@ docker run -d --name asura-cosid-mysql -p 3306:3306 \
   -e MYSQL_ROOT_PASSWORD=PassW0rd321 -e MYSQL_DATABASE=asura mysql:8.4
 ```
 
-`application.yaml` 里 `stores.db.options.initSchema: true` 会在启动时建三张表——
+`application-jdbc.yaml` 里 `stores.db.options.initSchema: true` 会在启动时建三张表——
 demo 与测试用它可以，**生产要改成 false 并先跑 `doc/schema-mysql.sql`**（设计文档 D5）：
 建表语句跟着 cosid 版本走，生产不该由应用在每次启动时去改 schema。
+
+不想装 MySQL 也行，换 Redis profile（唯一前提变成一个 Redis）：
+
+```bash
+docker run -d --name asura-cosid-redis -p 6379:6379 redis:7-alpine
+java -jar asura-cosid/target/asura-cosid-<版本>.jar --spring.profiles.active=redis
+```
+
+两个存储的差别与取舍见第 6 节"存储怎么选"。
 
 ## 3. 接口
 
@@ -89,9 +98,35 @@ curl -s localhost:8192/api/ids/machine
 
 ## 6. 配置项
 
+配置拆成三份，**存储只在 profile 文件里出现**：
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `application.yaml` | 端口、数据源、`cosid.namespace`、两个生成器的策略与 codec（不含 store） |
+| `application-jdbc.yaml` | 默认 profile：`stores.db`（type=jdbc）+ 机器号与号段指向 `db` |
+| `application-redis.yaml` | `--spring.profiles.active=redis`：`stores.redis`（type=redis）+ 机器号与号段指向 `redis` |
+
 ```yaml
+# application.yaml（片段）：策略与编码是业务属性，两个 profile 共用
 cosid:
   namespace: asura-cosid        # 隔离一套槽位与号段
+  generators:
+    default:
+      strategy: snowflake
+      epoch: 2024-01-01T00:00:00Z
+      codec:
+        - radix: { radix: 62, width: 11, pad-start: true }
+    order:
+      strategy: segment
+      step: 100
+      codec:
+        - radix: { radix: 10, width: 6, pad-start: true }
+        - prefix: "O-"
+```
+
+```yaml
+# application-jdbc.yaml（默认 profile，片段）
+cosid:
   stores:
     db:
       type: jdbc                # 复用 spring.datasource 的连接池
@@ -102,21 +137,44 @@ cosid:
     leased:
       store: db                 # 机器号从 db 租，TTL 到期回收
   generators:
-    default:
-      strategy: snowflake
-      epoch: 2024-01-01T00:00:00Z
-      codec:
-        - radix: { radix: 62, width: 11, pad-start: true }
     order:
-      strategy: segment
       store: db
-      step: 100
-      codec:
-        - radix: { radix: 10, width: 6, pad-start: true }
-        - prefix: "O-"
 ```
 
+```yaml
+# application-redis.yaml（片段）：换成 Redis，整个应用不再需要 MySQL
+cosid:
+  stores:
+    redis:
+      type: redis
+      timeout: 2s
+      options:
+        uri: redis://${spring.data.redis.host:127.0.0.1}:${spring.data.redis.port:6379}
+  machine:
+    leased:
+      store: redis
+  generators:
+    order:
+      store: redis
+```
+
+两个 profile 共用同一份生成器配置（策略、`epoch`、codec 都在 `application.yaml`），
+**换存储只动 store 那两行**——这一点由 `RedisStoreEndpointsIT` 钉住，不是"看起来可以"。
+
 `epoch` 上线后**不能再改**：改一次等于把已发出的号重排，历史号全落在新纪元之前。
+
+### 存储怎么选
+
+| | JDBC（MySQL） | Redis |
+| :--- | :--- | :--- |
+| 依赖 | `cosid-store-jdbc` + `spring-boot-starter-jdbc` + MySQL 8.4+ | `cosid-store-redis`（自带 lettuce-core，自己建连接） |
+| 建表 | 要（`initSchema` 或 `doc/schema-mysql.sql`） | 不要，key 首次用到时创建 |
+| 槽位行 | 按 `slot_limit`（默认 1024）预建，被租的才有 owner | 没有"预建"概念，槽位 key 按需创建 |
+| 适合 | 已经有 MySQL、想少一个中间件；要 SQL 视角排查（直接查 `cosid_slot`） | 号段/槽位往返量大、或本来就有 Redis；不想要 DDL |
+| 代价 | 每次领号段一次 DB 往返（step 越大越省） | Redis 抗不住要上集群时，`uri`/`cluster`/`wait` 三个 option 得跟着调 |
+
+**切换存储不会迁移已发出的号**：号段值存在存储里，从 jdbc 切到 redis 等于换了一套号源，
+号段号会从 1 重新开始。要迁移得单独搬数据，别在生产低峰之外动手。
 
 ## 7. 测试
 
@@ -124,7 +182,7 @@ cosid:
 # 单测：7 条单元测试，不启 Spring、不连库
 mvn -B -o -pl asura-cosid test
 
-# IT：9 条集成测试，Testcontainers 起 mysql:8.4，走真实 HTTP
+# IT：15 条集成测试（jdbc 9 + redis 6），Testcontainers 起 mysql:8.4 / redis:7-alpine，走真实 HTTP
 export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1   # macOS 上必须，见 TESTING.md 第 5 节
 mvn -B -o -Pintegration -pl asura-cosid -Dsurefire.skip=true -DskipITs=false verify
 
@@ -132,8 +190,13 @@ mvn -B -o -Pintegration -pl asura-cosid -Dsurefire.skip=true -DskipITs=false ver
 docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")
 ```
 
-IT 钉住的行为：两个视图同号、单调递增、批量唯一且默认 10、越界/非数字走同一套 ProblemDetail、
-`O-` 前缀与补零、槽位真的落库（1024 预建 + 1 已租）、两个生成器的策略、404/405 也是中文信封。
+两个 IT 类：
+
+- `IdEndpointsIT`（9 条，jdbc profile + MySQL 容器）：两个视图同号、单调递增、批量唯一且默认 10、
+  越界/非数字走同一套 ProblemDetail、`O-` 前缀与补零、槽位真的落库（1024 预建 + 1 已租）、
+  两个生成器的策略、404/405 也是中文信封。
+- `RedisStoreEndpointsIT`（6 条，redis profile + Redis 容器）：同一批端点换成 Redis 跑，
+  并且把 `spring.datasource.url` 故意指到 `127.0.0.1:1`——**能启动并取号，就说明 cosid 没碰 MySQL**。
 
 ## 8. 踩过的坑
 
@@ -145,4 +208,9 @@ IT 钉住的行为：两个视图同号、单调递增、批量唯一且默认 1
   绕开 Hikari，池参数（`maximum-pool-size`）全部失效。
 - **`cosid-slot` 的键列是 `utf8mb4_0900_bin`（NO PAD）**。手工建表时抄成 `utf8mb4_general_ci`，
   `Order` 与 `order` 会变成同一个 key，号段被另一个租户悄悄吃掉。
+- **redis store 的 `uri` 是裸连接串**，不是 Spring 的 `spring.data.redis.*`。它自带 lettuce、自己建连接，
+  写错（少 `://`、漏端口）报的是 lettuce 的 URI 解析异常，看不出跟配置有关。
+- **两个 store 可以同时声明**（`stores` 是 Map），但只有被 `machine.leased.store` 与
+  `generators.<name>.store` 引用的那个会被用到；jdbc store 一旦被引用就会执行 `initSchema`，
+  所以"想只切一半"的写法（机器号留 jdbc、号段走 redis）会导致启动仍要连 MySQL。
 - **cosid 5 要求 Java 21+、Boot 4.1.2+**，Boot 4.0.x 不支持（官方 D49）。本项目是 Java 25 + Boot 4.2.1，正好在支持区间。

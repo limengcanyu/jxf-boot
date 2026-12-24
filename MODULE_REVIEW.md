@@ -6486,6 +6486,50 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.233 `asura-cosid` 补 Redis 存储对照：把"换存储只改配置"从文档承诺变成 6 条 IT
+
+上一轮（4.6.232）在设计文档里写了"换存储（jdbc→redis）只改配置"。这句话只有两种命运：
+被 IT 证明，或者半年后被人发现是假的。所以这轮加 `redis` profile 与一组对照 IT。
+
+**先改结构，否则做不到"不依赖 MySQL"。** 直觉写法是把两个 store 都塞进 `application.yaml`
+（cosid 的 `stores` 是 Map，声明多个合法），再用 `machine.leased.store` 指过去。实际不行：
+**被引用的 jdbc store 会在启动时执行 `initSchema`**，只要它还挂在 `machine.leased.store` 上，
+redis profile 就仍然要连 MySQL，"切了就不用 MySQL"是空话。改成三份文件：
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `application.yaml` | 端口、数据源、namespace、两个生成器的策略/codec（不含 store） |
+| `application-jdbc.yaml` | 默认 profile：`stores.db` + 两处引用指向 `db` |
+| `application-redis.yaml` | redis profile：`stores.redis` + 两处引用指向 `redis` |
+
+`spring.profiles.default: jdbc` 让默认启动行为与上一版完全一致（9 条 jdbc IT 原样通过）。
+
+**三处会踩的坑（都进 README 第 8 节）：**
+
+1. redis store 的 `uri` 是**裸连接串**，不是 `spring.data.redis.*`。它自带 lettuce-core 7.9.0
+   （`cosid-store-redis` 的 pom 里写死），自己建连接，不复用 Spring 的 `RedisConnectionFactory`。
+   写错（少 `://`、漏端口）报的是 lettuce 的 URI 解析异常，看不出跟配置有关。
+2. 没有 `initSchema` 这回事，也没有"预建 1024 个槽位行"。所以 `RedisStoreEndpointsIT` 只断言
+   "有槽、`ceiling > floor`、namespace 正确"，**不断言槽号具体值**——那是实现细节，不是契约。
+3. 同 namespace 下两个 store 并存时，号段计数各算各的：切存储等于换号源，号段号从 1 重来。
+   这条写进"存储怎么选"表，避免有人以为切存储是"无缝迁移"。
+
+**测试怎么写才叫证明。** 只靠"IT 不继承 MySQL 容器基类"证明不了什么：默认 yaml 的
+`spring.datasource.url` 仍指向 `3306`，Hikari 懒连接，看起来也是绿的。所以 `RedisStoreEndpointsIT`
+把 `spring.datasource.url` 显式指到 `127.0.0.1:1`（必然连不上）+ `initialization-fail-timeout=-1`：
+如果 cosid 在 redis profile 下还碰 DataSource，`initSchema` 立刻失败、上下文起不来。
+能启动、能发号、`/strategies` 里 `order.store=redis`，才算证完。
+
+顺带一个手法：`uri` 里用 `redis://${spring.data.redis.host}:${spring.data.redis.port}` 接
+Testcontainers 的 `@DynamicPropertySource`（绑定时解析占位符），测试里不用手拼连接串，
+也不用给 `asura-test` 的 Redis 基类加访问器。
+
+**结果。** 单测 7 条不变；IT 9 → 15（jdbc 9 + redis 6）。`healthcheck.sh asura-cosid --with-it`
+全绿，容器清零。全仓 install SUCCESS（新依赖 `cosid-store-redis` 走 `cosid-bom` 管版本，无需改根 pom）。
+
+**文档。** README 新增"存储怎么选"对照表与 redis 启动方式、第 8 节补两条坑；
+DESIGN.md 新增 9.1（D6 存储可替换，含"为什么不能只放一个文件"）；ARCHITECTURE.md 模块行同步。
+
 ### 4.6.232 新增 `asura-cosid`：分布式 ID（租约机器号 + 号段），补上根 pom 里"管了却没模块用"的坐标
 
 根 pom 从很早就在 `<dependencyManagement>` 里写着 `cosid-spring-boot-starter:5.1.2`，
