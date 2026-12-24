@@ -6486,6 +6486,47 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.227 Camunda 7.21.0 → 7.24.0：升到社区版最后一个 Central 发行版，撞上隔离级别硬校验（4.6.227）
+
+`camunda-bpm-spring-boot-starter` / `-webapp` 从 7.21.0 升到 **7.24.0**。这个版本号是终点不是起点：
+7.24.0 的 pom 里官方写明了 "7.24.0 is the last community edition release published on Maven Central"，
+之后只有企业版维护。所以这项按住项一旦升上去，就没有"再升一档"的余地，只能等换产品线。
+
+**升级本身零改动**：`camunda-engine-spring-6` 在 Spring Framework 7 下照常工作，148 条单测原样全绿，
+没有 API 变更要跟。
+
+**真正的坑在启动阶段，而且只在真库上出现。** 26 条 IT（Testcontainers MySQL 8.4）第一次跑全红，
+每个类都是 `Failed to load ApplicationContext`，根因是引擎初始化时抛：
+
+```
+ENGINE-12019 The transaction isolation level set for the database is 'REPEATABLE_READ'
+which differs from the recommended value. Please change the isolation level to 'READ_COMMITTED'
+or set property 'skipIsolationLevelCheck' to true.
+```
+
+7.21 对隔离级别只是"不推荐、照跑"，7.24 改成**硬校验、直接拒绝建引擎**；MySQL 的默认隔离级别正是
+`REPEATABLE_READ`，于是所有连 MySQL 的上下文一起挂。修法选的是把数据源调成引擎要的级别，而不是开
+`skipIsolationLevelCheck`：
+
+```yaml
+spring:
+  datasource:
+    hikari:
+      transaction-isolation: TRANSACTION_READ_COMMITTED
+```
+
+理由是 Camunda 的乐观锁与 job executor 抢锁本来就按 `READ_COMMITTED` 设计（`REPEATABLE_READ` 下行锁
+持有更久、更容易死锁），这台机器上"能启动"不是验收标准，跑得对才是。`application-dev.yml` 与
+`application-prod.yml` 都加上了，注释里写明是 `ENGINE-12019` 导致的、不要当调优参数随手删。
+
+**schema 升级**：dev 走 `camunda.bpm.database.schema-update: true`，7.21 → 7.24 的增量列由引擎自己
+`ALTER` 补齐；prod 仍是 `schema-update: false` + `ddl-auto: validate`，真实升级要单独出 DBA 脚本。
+
+**验证**：单测 148 条全绿；IT 26 条（`LeaveApprovalFlowIT` 5 + `HttpApiIT` 19 + `OrderProcessIT` 2）
+在 MySQL 8.4 容器上全绿，跑完按 label 清容器。文档同步：`ARCHITECTURE.md`、`asura-bom/README.md`、
+`asura-camunda/README.md`（补 `ENGINE-12019` 与隔离级别说明）、`asura-camunda/doc/{DEPLOYMENT,PROJECT_SUMMARY}.md`
+（里面还写着 Spring Boot 3.2.2，一并改成 4.2.0）。
+
 ### 4.6.226 IT 客户端换掉弃用的 TestRestTemplate：先迁 2 个模块 6 个 IT，把写法定成范式（4.6.226）
 
 Boot 4.2 把 `org.springframework.boot.resttestclient.TestRestTemplate` 与 `@AutoConfigureTestRestTemplate` 标成
@@ -6607,6 +6648,7 @@ ulid-creator 5.2.3→5.2.4、r2dbc-postgresql 1.1.3→1.1.4.RELEASE、questdb 10
   本轮只把 springdoc 升到 3.3.0 之后**重新核对过结论仍然成立**：`javap` 3.3.0 的
   `SpringDocConfigProperties#getGroupConfigs()` 依旧返回 `Set`，knife4j 4.5.0 仍按 `List` 调用。
 - `camunda 7.21.0 -> 7.24.0`：跨三个小版本，带数据库 schema 升级与 Boot 4 兼容性复核，适合单独一轮配真库验证。
+  **→ 已在 4.6.227 完成**，真库上撞到 `ENGINE-12019`（隔离级别硬校验），修法与验证见该节。
 
 **验证。** `mvn -DskipTests package` 全仓 BUILD SUCCESS（新构件都是在线拉下来的），随后
 `mvn -o -Dtest='!*IT' test` **5365 条单测全绿**，测试容器清零。文档同步：`ARCHITECTURE.md` 依赖表、

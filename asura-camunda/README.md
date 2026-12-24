@@ -135,7 +135,9 @@ curl -s -X POST localhost:8186/api/leave \
 | `camunda.bpm.job-execution.lock-time-in-millis` | `300000` | 作业锁 5 分钟，节点崩溃后由其他实例接管 |
 | `camunda.bpm.auto-deployment.resource-patterns` | `classpath*:/processes/**/*.bpmn` | 启动时自动部署 BPMN |
 
-`application-dev.yml`：MySQL（`jdbc:mysql://127.0.0.1:3306/asura_camunda?createDatabaseIfNotExist=true`，账号 `${DB_USERNAME:root}` / `${DB_PASSWORD:PassW0rd321}`）、`camunda.bpm.database.type: mysql` + `schema-update: true`（引擎自动建 `ACT_*` 表）、`database.schema-name: asura_camunda` + `database.table-prefix: asura_camunda.`（把表存在性探测钉在本库，见坑 ⑨）、JPA `ddl-auto: create-drop`、启动时执行 `db/security-schema.sql` 与 `db/security-data.sql`（`INSERT IGNORE`，重复启动幂等）、`management.endpoints.web.exposure.include: health,info,metrics`。
+`spring.datasource.hikari.transaction-isolation: TRANSACTION_READ_COMMITTED` 是**必须**的，不是调优：Camunda 7.24 起对隔离级别做硬校验（`ENGINE-12019`），MySQL 默认的 `REPEATABLE_READ` 会让引擎直接拒绝启动。引擎本身也只在 `READ_COMMITTED` 下才保证它那套乐观锁语义，所以这里改隔离级别，而不是用 `skipIsolationLevelCheck` 把校验绕过去。
+
+`application-dev.yml`：MySQL（`jdbc:mysql://127.0.0.1:3306/asura_camunda?createDatabaseIfNotExist=true`，账号 `${DB_USERNAME:root}` / `${DB_PASSWORD:PassW0rd321}`）、`camunda.bpm.database.type: mysql` + `schema-update: true`（引擎自动建 `ACT_*` 表；7.21→7.24 的增量列也由它 ALTER）、`database.schema-name: asura_camunda` + `database.table-prefix: asura_camunda.`（把表存在性探测钉在本库，见坑 ⑨）、JPA `ddl-auto: create-drop`、启动时执行 `db/security-schema.sql` 与 `db/security-data.sql`（`INSERT IGNORE`，重复启动幂等）、`management.endpoints.web.exposure.include: health,info,metrics`。
 
 `application-prod.yml` 同为 MySQL，但 `schema-update: false`、`sql.init.mode: never`、`ddl-auto: validate`——建表交给迁移脚本，启动只校验。
 

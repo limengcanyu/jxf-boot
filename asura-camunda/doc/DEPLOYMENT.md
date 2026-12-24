@@ -15,10 +15,10 @@
 
 ## 📊 项目概述
 
-这是一个基于Spring Boot 3.2.2和Camunda 7.21.0的工作流管理系统，提供完整的请假流程管理功能。
+这是一个基于 Spring Boot 4.2.0 和 Camunda 7.24.0 的工作流管理系统，提供完整的请假流程管理功能。
 
 ### 主要特性
-- ✅ Spring Boot 3.2.2 + Camunda 7.21.0
+- ✅ Spring Boot 4.2.0 + Camunda 7.24.0
 - ✅ 完整的请假审批流程
 - ✅ RESTful API接口
 - ✅ Service层接口与实现分离
@@ -652,7 +652,7 @@ curl http://localhost:8080/api/workflow/definitions
 
 ### v1.0.0 (2024-08-24)
 - ✅ 初始版本发布
-- ✅ Spring Boot 3.2.2 + Camunda 7.21.0
+- ✅ Spring Boot 4.2.0 + Camunda 7.24.0
 - ✅ 完整的请假流程
 - ✅ RESTful API
 - ✅ 管理界面
