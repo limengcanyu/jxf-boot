@@ -87,7 +87,7 @@ curl -X POST localhost:8071/api/jobs/importPersonJob/launch \
 docker run -d --name asura-batch-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
 
 mvn -pl asura-batch -am -DskipTests package
-java -jar asura-batch/target/asura-batch-1.6.3.jar
+java -jar asura-batch/target/asura-batch-1.6.4-SNAPSHOT.jar
 ```
 
 默认连 `127.0.0.1:3306/asura_batch`，账号 `root` / `PassW0rd321`；换库改 `DB_URL` / `DB_USERNAME` / `DB_PASSWORD`。

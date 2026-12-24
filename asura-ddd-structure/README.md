@@ -36,7 +36,7 @@ org.asura.ddd.structure
 ```bash
 mvn -pl asura-ddd-structure -am spring-boot:run
 # 或
-java -jar asura-ddd-structure/target/asura-ddd-structure-1.6.3.jar
+java -jar asura-ddd-structure/target/asura-ddd-structure-1.6.4-SNAPSHOT.jar
 ```
 
 默认连本地真实 MySQL（库名 `asura_ddd`，连接信息可用 `DB_URL`/`DB_USERNAME`/`DB_PASSWORD` 覆盖），
