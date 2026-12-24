@@ -1,5 +1,6 @@
 package org.asura.arthas.domain;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -24,6 +25,14 @@ class OrderLineTest {
                 .hasMessageContaining("sku");
         assertThatThrownBy(() -> new OrderLine(null, new Money(100), 1))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("数量 1 是合法下界：`< 1` 写成 `<= 1` 会让「只买一件」整单失败")
+    void acceptsSingleQuantity() {
+        OrderLine line = new OrderLine("A-1", new Money(1999), 1);
+
+        assertThat(line.amount().cents()).isEqualTo(1999);
     }
 
     @Test

@@ -110,7 +110,7 @@ org.redisson.remote.RemoteServiceAckTimeoutException: No ACK response after 1000
 
 ## 6. 测试
 
-22 条单元测试，行覆盖 14/14 = 100%，分支 16/16 = 100%：
+23 条单元测试，行覆盖 14/14 = 100%，分支 16/16 = 100%：
 
 ```
 mvn -B -pl asura-redisson-interface -am test

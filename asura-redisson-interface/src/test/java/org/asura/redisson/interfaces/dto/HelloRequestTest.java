@@ -52,6 +52,13 @@ class HelloRequestTest {
     }
 
     @Test
+    @DisplayName("repeat 边界 1 与 10 合法：`<` 写成 `<=` 会让「只回一次」和「回满十次」都 400")
+    void acceptsRepeatBoundaries() {
+        assertThat(new HelloRequest("asura", 1).repeat()).isEqualTo(1);
+        assertThat(new HelloRequest("asura", 10).repeat()).isEqualTo(10);
+    }
+
+    @Test
     @DisplayName("超长 name 被拒：repeat 有上限防 CPU，name 也得有上限防带宽")
     void rejectsOverlongName() {
         String tooLong = "x".repeat(HelloRequest.MAX_NAME_LENGTH + 1);

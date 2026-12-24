@@ -6,6 +6,7 @@
 # 格式：模块<TAB>得分<TAB>变异数
 # 检查：./scripts/mutation-check.sh --all
 # 写基线：./scripts/mutation-check.sh --all --write-baseline
+asura-arthas	98.7	78
 asura-common	100.0	52
 asura-cosid	100.0	36
 asura-custom-starter-test	100.0	30
@@ -13,4 +14,5 @@ asura-http-client	98.6	74
 asura-hutool	100.0	54
 asura-log	96.6	88
 asura-neo4j	100.0	5
+asura-redisson-interface	100.0	13
 asura-tree	98.3	118

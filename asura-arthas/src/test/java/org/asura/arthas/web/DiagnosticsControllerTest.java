@@ -32,7 +32,7 @@ class DiagnosticsControllerTest {
 
         assertThat(response.pong()).isTrue();
         assertThat(response.applicationName()).isEqualTo("asura-arthas");
-        assertThat(response.uptimeSeconds()).isGreaterThanOrEqualTo(0);
+        assertThat(response.uptimeSeconds()).isGreaterThan(0);
     }
 
     @Test
@@ -80,6 +80,8 @@ class DiagnosticsControllerTest {
         assertThat(state.telnetPort()).isEqualTo(3658);
         assertThat(state.httpPort()).isEqualTo(8563);
         assertThat(state.latencyMillis()).isEqualTo(7L);
-        assertThat(state.uptimeSeconds()).isGreaterThanOrEqualTo(0);
+        assertThat(state.uptimeSeconds())
+                .as("JVM 跑到这里早已超过 1 秒，返回 0 说明算的是个常量")
+                .isGreaterThan(0);
     }
 }
