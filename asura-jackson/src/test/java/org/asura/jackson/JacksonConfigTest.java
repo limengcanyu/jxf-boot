@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.text.DateFormat;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,6 +38,16 @@ class JacksonConfigTest {
     @BeforeEach
     void setUp() {
         mapper = new JacksonConfig().objectMapper();
+    }
+
+    @Test
+    @DisplayName("dateFormat 是非 lenient 的：Calendar 类解析 2 月 31 日也直接报错，不滚到 3 月")
+    void dateFormatIsNotLenient() {
+        DateFormat dateFormat = mapper.getDateFormat();
+
+        assertThat(dateFormat.isLenient())
+                .as("SimpleDateFormat 默认 lenient=true，会把 2026-02-31 滚成 3 月 3 日")
+                .isFalse();
     }
 
     @Test

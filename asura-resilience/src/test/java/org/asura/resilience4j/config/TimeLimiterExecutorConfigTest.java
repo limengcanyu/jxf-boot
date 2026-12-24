@@ -29,9 +29,11 @@ class TimeLimiterExecutorConfigTest {
             assertThat(pool.getQueue().remainingCapacity()).isEqualTo(64);
 
             AtomicReference<String> threadName = new AtomicReference<>();
+            AtomicReference<Boolean> daemon = new AtomicReference<>();
             CountDownLatch done = new CountDownLatch(1);
             pool.submit(() -> {
                 threadName.set(Thread.currentThread().getName());
+                daemon.set(Thread.currentThread().isDaemon());
                 done.countDown();
             });
 
@@ -39,6 +41,9 @@ class TimeLimiterExecutorConfigTest {
             assertThat(threadName.get())
                     .as("线程名要能一眼看出是哪个池，别混进 ForkJoinPool.commonPool")
                     .startsWith("timelimiter-");
+            assertThat(daemon.get())
+                    .as("演示应用的池不能挡住 JVM 退出：删除 setDaemon(true) 后这些线程会是非 daemon 的")
+                    .isTrue();
         } finally {
             executor.shutdownNow();
         }

@@ -123,6 +123,37 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("校验失败不只回 400：标题写清楚是参数校验失败，errors 指明是哪一项")
+    void validationFailureNamesTheField() {
+        org.springframework.validation.BeanPropertyBindingResult binding =
+                new org.springframework.validation.BeanPropertyBindingResult(
+                        new org.asura.async.web.dto.AuditRequest("", "rock"), "auditRequest");
+        binding.rejectValue("reason", "NotBlank", "审计原因不能为空");
+        var ex = new org.springframework.web.bind.MethodArgumentNotValidException(null, binding);
+
+        ProblemDetail problem = body(handler.handleMethodArgumentNotValid(
+                ex, new HttpHeaders(), HttpStatus.BAD_REQUEST, mock(WebRequest.class)));
+
+        assertThat(problem.getTitle())
+                .as("删掉 setTitle 之后这里会退回框架默认的「Bad Request」英文标题")
+                .isEqualTo("参数校验失败");
+        assertThat(problem.getDetail()).isEqualTo("请求参数校验未通过");
+        assertThat(problem.getProperties().get("errors"))
+                .isEqualTo(List.of("reason: 审计原因不能为空"));
+    }
+
+    @Test
+    @DisplayName("没有专门分支的状态码走兜底文案：带上状态码，不是空字符串")
+    void unexpectedStatusFallsBackToStatusCode() {
+        ProblemDetail problem = body(handler.handleExceptionInternal(new IllegalStateException("x"),
+                null, new HttpHeaders(), HttpStatus.TOO_MANY_REQUESTS, mock(WebRequest.class)));
+
+        assertThat(problem.getDetail())
+                .as("返回空字符串时调用方只看到一个没有 detail 的 RFC 9457 体")
+                .isEqualTo("请求未能完成：HTTP 429");
+    }
+
+    @Test
     @DisplayName("其它 4xx / 5xx 兜底也是中文")
     void otherStatusesFallBackToChinese() {
         assertThat(body(handler.handleExceptionInternal(new IllegalStateException("x"),

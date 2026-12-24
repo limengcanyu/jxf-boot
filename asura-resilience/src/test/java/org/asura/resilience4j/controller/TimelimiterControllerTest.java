@@ -11,6 +11,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -26,12 +27,15 @@ class TimelimiterControllerTest {
 
     private TimelimiterController controller;
     private ExecutorService executor;
+    /** 线程工厂建出来的第一个工作线程，用来验证"打断后有没有把中断标记还回去" */
+    private final AtomicReference<Thread> worker = new AtomicReference<>();
 
     @BeforeEach
     void setUp() {
         controller = new TimelimiterController();
         executor = Executors.newFixedThreadPool(2, runnable -> {
             Thread thread = new Thread(runnable, "timelimiter-test");
+            worker.compareAndSet(null, thread);
             thread.setDaemon(true);
             return thread;
         });
@@ -83,6 +87,11 @@ class TimelimiterControllerTest {
         assertThatThrownBy(() -> future.get(2, TimeUnit.SECONDS))
                 .isInstanceOf(ExecutionException.class)
                 .hasCauseInstanceOf(RuntimeException.class);
+
+        assertThat(worker.get()).isNotNull();
+        assertThat(worker.get().isInterrupted())
+                .as("catch 里必须恢复中断标记：不恢复的话上层只能看到一层 RuntimeException，看不出这次是被打断的")
+                .isTrue();
     }
 
     @Test

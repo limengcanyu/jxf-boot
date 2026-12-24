@@ -2522,13 +2522,16 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 三条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 20 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
-   `asura-arthas` / `asura-auto-configuration` / `asura-basic` / `asura-common` /
-   `asura-completablefuture` / `asura-configuration-processor` / `asura-cosid` /
-   `asura-custom-starter-test` / `asura-disruptor` / `asura-flaw` / `asura-guava` /
-   `asura-http-client` / `asura-hutool` / `asura-i18n` / `asura-log` / `asura-neo4j` /
-   `asura-redisson-interface` / `asura-sse` / `asura-statemachine` / `asura-tree`
-   ——纯单测、毫秒级、有真实断言。`--all` 20 个模块、1200 多个变异约 6 分钟。
+   白名单现在 24 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
+   `asura-caffeine` / `asura-common` / `asura-completablefuture` /
+   `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
+   `asura-disruptor` / `asura-flaw` / `asura-guava` / `asura-http-client` /
+   `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-log` / `asura-neo4j` /
+   `asura-redisson-interface` / `asura-resilience` / `asura-sse` /
+   `asura-statemachine` / `asura-tree`
+   ——纯单测、有真实断言。`--all` 24 个模块、1400 多个变异约 10 分钟
+   （带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **口径是 killed / (全部变异 − NO_COVERAGE)**，与 PIT 的 "Test strength" 一致。
    "代码没被测到"归覆盖率管，"测到了却没断言住"归它管，两个分母不能混。
@@ -2585,8 +2588,12 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-configuration-processor` | 100.0% | 32 | 首跑 87.1%，补 `count` 的 1/20 合法边界、`core-pool-size=0`、关闭等待两项后满分（1 个 NO_COVERAGE 不计入分母） |
 | `asura-disruptor` | 100.0% | 48 | 首跑 87.5%，补「入环事件字段齐全」「2 是最小合法环」「`messageRingBuffer` 是同一个对象」「默认异常处理器真的装上」后满分 |
 | `asura-completablefuture` | 100.0% | 67 | 首跑 84.6%，补中断标记回填、各下游独立耗时、`costMillis` 量级、整体超时不被快任务提前放行后满分——过程中改了一处生产代码（见下） |
+| `asura-jackson` | 98.0% | 49 | 首跑 91.8%，补「dateFormat 非 lenient」「customizer 不能返回 null 且真的装了 module」后 98.0%，1 个等价变异（dateFormat 时区被 mapper 覆盖） |
+| `asura-resilience` | 100.0% | 51 | 首跑 94.1%，补「池线程是 daemon」「bulkhead 真的睡 500ms」「打断后中断标记回填」后满分 |
+| `asura-caffeine` | 98.8% | 85 | 首跑 94.1%，补「clearCache 真的清空」「商品返回真实字段」「回源真的等 latencyMillis」后 98.8%，1 个等价变异（`sleep(0)`） |
+| `asura-async` | 98.8% | 82 | 首跑 87.8%，补「校验失败带 title」「兜底 detail 带状态码」「下游延迟真的睡」「costMillis 量级」「关池等任务两项」「审计前先设租户」后 98.8%，1 个等价变异（默认 AbortPolicy） |
 
-**还没做的**：白名单 20 个模块（占 75 个模块的 27%）。扩白名单是下一步，
+**还没做的**：白名单 24 个模块（占 75 个模块的 32%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

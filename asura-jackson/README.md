@@ -119,7 +119,7 @@ Jackson 2 的 `ObjectMapper` 不读上表，它在 `JacksonConfig` 里写死同�
 ## 7. 测试
 
 ```bash
-mvn -pl asura-jackson -am test          # 60 条单元
+mvn -pl asura-jackson -am test          # 63 条单元
 mvn -pl asura-jackson verify -Pintegration   # + JacksonWiringIT(2)
 ```
 

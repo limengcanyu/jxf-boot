@@ -34,6 +34,24 @@ class DownstreamGatewayTest {
     }
 
     @Test
+    @DisplayName("下游延迟配了就会真等：睡眠被删掉时三个下游全是 0ms，「并行聚合」这条演示就失去意义")
+    void configuredDelayIsActuallySlept() {
+        DownstreamGateway slow = new DownstreamGateway(new AsyncProperties(
+                new AsyncProperties.Pool(1, 1, 1, "test-", Duration.ofSeconds(1)),
+                new AsyncProperties.Downstream(Duration.ZERO, Duration.ofMillis(150), Duration.ofMillis(150),
+                        Duration.ofSeconds(1), Duration.ofSeconds(8))));
+
+        long begin = System.nanoTime();
+        slow.stock("SKU-1").join();
+        slow.shipping("O-1").join();
+        long elapsedMillis = (System.nanoTime() - begin) / 1_000_000;
+
+        assertThat(elapsedMillis)
+                .as("两个 150ms 的下游串行等，至少 250ms；只断下界，避免 CI 调度抖动")
+                .isGreaterThanOrEqualTo(250);
+    }
+
+    @Test
     @DisplayName("客户信息带上订单号与当前租户，线程名不为空（能证明异步真的跑了）")
     void customerCarriesTenantAndThread() {
         TenantContext.set("tenant-a");

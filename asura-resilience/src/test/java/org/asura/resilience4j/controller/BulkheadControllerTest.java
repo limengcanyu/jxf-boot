@@ -34,6 +34,19 @@ class BulkheadControllerTest {
     }
 
     @Test
+    @DisplayName("bulkhead 慢接口真的会占住调用线程：睡眠被删掉时舱壁永远压不满，并发保护就失去演示意义")
+    void bulkheadHoldsCallerForSimulatedWork() throws Exception {
+        long begin = System.nanoTime();
+        String result = controller.bulkhead();
+        long elapsedMillis = (System.nanoTime() - begin) / 1_000_000;
+
+        assertThat(result).isEqualTo("result");
+        assertThat(elapsedMillis)
+                .as("只断下界：配 500ms 就要求至少 400ms，反方向断上界才会在 CI 上抖")
+                .isGreaterThanOrEqualTo(400);
+    }
+
+    @Test
     @DisplayName("舱壁满时返回降级文案，并读得到当前并发指标")
     void fallbackReturnsMessage() {
         Bulkhead bulkhead = mock(Bulkhead.class);

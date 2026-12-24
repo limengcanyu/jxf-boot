@@ -19,6 +19,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -118,6 +119,14 @@ class OrderOverviewControllerTest {
     @Test
     @DisplayName("审计接口返回 202，因为任务还没执行完")
     void auditReturns202() throws Exception {
+        // 异步任务在别的线程跑，租户必须在提交前放进上下文；这里在工作线程还没起来之前抓现场
+        java.util.concurrent.atomic.AtomicReference<String> tenantSeenByTask =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        doAnswer(invocation -> {
+            tenantSeenByTask.set(TenantContext.get());
+            return null;
+        }).when(auditService).recordAccess(anyString(), anyString(), anyString());
+
         mvc.perform(post("/api/orders/O-1/audit")
                         .header("X-Tenant-Id", "tenant-a")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -129,6 +138,9 @@ class OrderOverviewControllerTest {
                 .andExpect(jsonPath("$.acceptedAt").exists());
 
         verify(auditService).recordAccess(eq("O-1"), eq("客户要求改地址"), eq("rock"));
+        assertThat(tenantSeenByTask.get())
+                .as("删掉 TenantContext.set 之后后台任务读到的是上一轮残留或 null，审计日志串租户")
+                .isEqualTo("tenant-a");
         assertThat(TenantContext.get()).isNull();
     }
 
@@ -141,6 +153,7 @@ class OrderOverviewControllerTest {
                                 {"reason":"  ","operator":"rock"}
                                 """))
                 .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("参数校验失败"))
                 .andExpect(jsonPath("$.errors[0]").value("reason: 审计原因不能为空"));
 
         verify(auditService, never()).recordAccess(anyString(), anyString(), anyString());
