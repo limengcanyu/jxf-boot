@@ -2474,6 +2474,99 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 2. 有没有时间敏感用例？插桩会慢 10%~40%，慢机器上更明显，先把窗口拉够再打开覆盖率。
 3. 门槛是护栏还是目标？护栏设"现值 -1~2 个点"，目标写在 `MODULE_REVIEW` 里，两者不要混。
 
+## 9.5 变异测试：覆盖率之后的那一问
+
+### 覆盖率挡不住什么
+
+行覆盖率记录的是"这一行**执行过**"。它不记录"这一行的结果被**检查过**"。两件事在真实项目里差得很远：
+
+- 删掉一个测试类，另一个测试顺着同一条调用链把同样的行跑一遍 → 覆盖率不掉（4.6.238 实验 A 实测）
+- 把 `assertEquals(3, list.size())` 改成 `assertNotNull(list)` → 覆盖率不掉
+- 把 `count < 1` 写成 `count <= 1` → 覆盖率不掉，分支两侧都被走过，只是走错了一侧
+
+第三种最阴：测试永远绿，边界正好错一格。`asura-cosid` 就是这样——100% 行覆盖率，
+但 `batch(1)` 会抛异常、`batch(1000)` 会抛异常，没有任何测试说得出来。
+
+### 它怎么工作
+
+把编译后的字节码故意改坏，然后跑测试：
+
+| 改动 | 测试反应 | 含义 |
+| :--- | :--- | :--- |
+| `<` 改成 `<=` | 红 | KILLED：有断言在管这个边界 |
+| `return x` 改成 `return null` | 红 | KILLED：有断言在检查返回值 |
+| 删掉一次方法调用 | 绿 | SURVIVED：**这一行被执行了，但没人看结果** |
+
+存活变异不是"覆盖率漏洞"，是"断言漏洞"。补法也完全不同：不是加测试把行跑到，而是加断言把结果钉住。
+
+### 怎么跑
+
+```bash
+./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
+./scripts/mutation-check.sh --all                # 白名单三个模块，约 100 秒
+./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
+./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
+```
+
+结果长这样：
+
+```
+▶ asura-tree（org.asura.tree.*）
+  变异得分 98.3%　killed 116/118　存活 2　未测到 0　PASS
+    TreeBuilder.build:95　NegateConditionalsMutator　negated conditional
+  Total  : 56 seconds
+```
+
+每行存活变异都直接给到 `类.方法:行号`，照着补断言即可。
+
+### 三条硬规矩
+
+1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
+   现在的白名单是 `asura-cosid` / `asura-tree` / `asura-common`——纯单测、毫秒级、有真实断言。
+   加新模块前先单跑一次看耗时，超过 2 分钟的不进。
+2. **口径是 killed / (全部变异 − NO_COVERAGE)**，与 PIT 的 "Test strength" 一致。
+   "代码没被测到"归覆盖率管，"测到了却没断言住"归它管，两个分母不能混。
+3. **等价变异必须登记**。有些字节码改动在语义上与原文完全一致（`HashMap` 初始容量乘 2 改除 2、
+   `>` 改 `>=` 而结果只用于比较），任何测试都杀不掉——除非去读实现细节，那就变成脆弱测试。
+   这类登记在 `scripts/mutation-equivalents.txt`，逐条写理由。登记不是豁免扣分，是解释。
+
+### 与覆盖率的关系
+
+两者是**串联**的，不是替代：
+
+| 层 | 回答的问题 | 门槛 |
+| :--- | :--- | :--- |
+| 单测全绿 | 现有行为对不对 | 必须 0 失败 |
+| 覆盖率基线 | 有没有代码从来没被跑到 | 模块级 71 个不跌破（`coverage-baseline.txt`） |
+| 变异基线 | 跑到的代码有没有被断言住 | 白名单不跌破（`mutation-baseline.txt`） |
+
+顺序也重要：覆盖率低的时候先补覆盖率（连"跑到"都没做到），覆盖率满之后再补变异（这时候只剩"没断言住"）。
+
+### 反向验收（证明它会红）
+
+把 `batchAcceptsBothBoundaries` 里两处边界调用整个删掉（覆盖率**仍然 100%**，因为别处也调过 `batch`）：
+
+| 环节 | 结果 |
+| :--- | :--- |
+| 单测 | 全绿，`BUILD SUCCESS` |
+| 覆盖率 | 100.00%，一点没掉 |
+| 变异得分 | 100.0% → **94.4%**（34/36），两个存活变异点名 `IdGeneratorService.batch:63` |
+| 棘轮 | 基线 100.0 → 本次 94.4，判 FAIL，退出码 1 |
+
+这一组对比就是它存在的理由：**覆盖率对"删掉边界断言"完全没有反应，变异测试一眼看出并指出行号。**
+
+### 现在的位置
+
+| 模块 | 变异得分 | 变异数 | 说明 |
+| :--- | --: | --: | :--- |
+| `asura-cosid` | 100.0% | 36 | 补完边界断言后满分 |
+| `asura-tree` | 98.3% | 118 | 2 个等价变异已登记 |
+| `asura-common` | 100.0% | 52 | — |
+
+**还没做的**：白名单只有 3 个模块（占 75 个模块的 4%）。扩白名单是下一步，
+判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
+补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
+
 ## 10. 模块体检：13 项与一条命令
 
 ### 为什么要有这一层
@@ -2647,7 +2740,7 @@ docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{
 16 项静态体检，一条没跑就把 tag 打了。CI 会跑，但那是**推上去之后**，
 如果 CI 红了，tag 已经在远端了。
 
-### 六个步骤与各自的失败含义
+### 七个步骤与各自的失败含义
 
 | # | 步骤 | 命令 | 失败意味着 |
 | --: | :--- | :--- | :--- |
@@ -2656,7 +2749,8 @@ docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{
 | 3 | 集成测试不许静默跳过 | `check-it-not-skipped.sh`（读 failsafe 报告的 `tests/skipped/failures/errors`） | **跳过不等于通过**：`disabledWithoutDocker=true` 让整类测试静默跳过、汇总行还是 SUCCESS；报告数为 0 同样判失败 |
 | 4 | 覆盖率：全局 ≥ 75% **且** 无模块跌破基线 | `coverage-summary.sh --fail-under 75` + `--check-baseline` | 全局门槛挡不住单模块退化，见下节。`--skip-it` 模式也跑这条 |
 | 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字 等 13 项 |
-| 6 | 清容器 | `docker rm -f` 只清 `label=org.testcontainers=true` | 不清会占满 Docker 内存，后面的容器起不来（`io_setup() failed with EAGAIN`） |
+| 6 | 变异测试（仅 `--with-mutation`） | `mutation-check.sh --all` | 白名单模块的断言被写弱/被删，覆盖率看不出来（见 9.5 节），约 2 分钟 |
+| 7 | 清容器 | `docker rm -f` 只清 `label=org.testcontainers=true` | 不清会占满 Docker 内存，后面的容器起不来（`io_setup() failed with EAGAIN`） |
 
 ### 第 4 步为什么要两条：全局门槛 + 模块级基线
 
@@ -2693,8 +2787,9 @@ docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{
 
 | 挡不住 | 为什么 | 现在靠什么 |
 | :--- | :--- | :--- |
-| 删掉测试类、但保留原有调用路径 | 行覆盖率记的是"执行过"不是"断言过"：删掉 `TreeQueryServiceTest` 后 `TreeControllerTest` 仍把该类的每一行跑了一遍，覆盖率停在 100.00% | 没有自动化手段。要根治得上变异测试（改生产代码看测试红不红），成本高一个数量级，暂不做 |
-| 断言被改弱（`assertThat(x).isEqualTo(1)` → 只要不为 null） | 同上，覆盖率不变，测试也照样绿 | code review。能自动发现的是"测试没跑"和"代码没测"，不是"测得不严" |
+| 删掉测试类、但保留原有调用路径 | 行覆盖率记的是"执行过"不是"断言过"：删掉 `TreeQueryServiceTest` 后 `TreeControllerTest` 仍把该类的每一行跑了一遍，覆盖率停在 100.00% | 变异测试（第 9.5 节）：改的是**生产的字节码**而不是测试，删掉断言后变异立刻存活。已覆盖 3 个白名单模块，其余模块靠 code review |
+| 断言被改弱（`assertThat(x).isEqualTo(1)` → 只要不为 null） | 同上，覆盖率不变，测试也照样绿 | 同上。变异测试对"弱断言"敏感，因为它改的是返回值/边界，弱断言挡不住 |
+| 白名单之外模块的断言强度 | 变异测试要重跑每个变异对应的测试，Spring 上下文模块一分钟起步，全仓跑不现实 | 只对 3 个纯单测模块把关；扩白名单的标准写在 9.5 节 |
 
 能挡住的是这三类，且都在真实退化形态下验过：**新增代码没有测试**（模块级基线 -
 13 点，全局只掉 0.16 点）、**集成测试被跳过**（Maven 报绿、脚本报红）、**关卡脚本自己坏了**

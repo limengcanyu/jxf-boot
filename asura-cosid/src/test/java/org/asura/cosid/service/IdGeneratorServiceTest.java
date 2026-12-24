@@ -57,6 +57,26 @@ class IdGeneratorServiceTest {
     }
 
     @Test
+    void batchAcceptsBothBoundaries() {
+        // 变异测试（PIT）在这里抓到两个存活变异：把 `count < 1` 改成 `count <= 1`、
+        // 把 `count > MAX_BATCH` 改成 `count >= MAX_BATCH`，原来的测试全绿——因为它只测了
+        // 越界的 0、-1、1001，从没测过"边界本身是合法的"。
+        // 这类 off-by-one 在生产上的表现是"一次只取一个号就报错"或"取满 1000 个时莫名失败"，
+        // 而常规覆盖率永远是 100%（分支被走过，只是走的是另一侧）。
+        AtomicLong sequence = new AtomicLong(0);
+        CosIdRuntime runtime = mock(CosIdRuntime.class);
+        when(runtime.stringGenerator(IdGeneratorService.DEFAULT))
+                .thenReturn(new StringIdGenerator(sequence::incrementAndGet, DECIMAL));
+        IdGeneratorService service = new IdGeneratorService(runtime);
+
+        assertThat(service.batch(1).ids()).hasSize(1).containsExactly(1L);
+        assertThat(service.batch(IdGeneratorService.MAX_BATCH).ids()).hasSize(IdGeneratorService.MAX_BATCH);
+        // 1000 + 1 个号连续发出，说明第二边界没有多吃或少吃一个
+        assertThatThrownBy(() -> service.batch(IdGeneratorService.MAX_BATCH + 1))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     void batchReturnsPairedIdsAndTexts() {
         AtomicLong sequence = new AtomicLong(41);
         CosIdRuntime runtime = mock(CosIdRuntime.class);

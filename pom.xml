@@ -126,6 +126,11 @@
         <!-- 覆盖率采集：0.8.14 起官方支持 Java 25，0.8.16 支持到 Java 27。
              默认不采（会拖慢 10% 左右），-Pcoverage 才开。 -->
         <jacoco.version>0.8.16</jacoco.version>
+        <!-- 变异测试（PIT）：默认一条命令都不会跑到它，只有 scripts/mutation-check.sh 显式调用。
+             它回答的是覆盖率回答不了的问题——"测试有没有断言"。行覆盖率记的是"执行过"，
+             删测试、写成 assertNotNull 都能保持 100%（见 MODULE_REVIEW 4.6.238 实验 A）。 -->
+        <pitest.version>1.31.1</pitest.version>
+        <pitest.junit5.version>1.2.3</pitest.junit5.version>
     </properties>
 
     <dependencyManagement>
@@ -1492,6 +1497,48 @@
                     <groupId>org.jacoco</groupId>
                     <artifactId>jacoco-maven-plugin</artifactId>
                     <version>${jacoco.version}</version>
+                </plugin>
+
+                <!--
+                  变异测试：故意把字节码改坏（换运算符、删返回值、改边界），看测试会不会红。
+                  覆盖率能告诉你"这行被执行过"，只有变异测试能告诉你"这行被断言住了"。
+
+                  这里是 pluginManagement，不带 <executions>：任何常规构建（install / verify / test）
+                  都不会触发它。要跑必须显式点名：
+                      ./scripts/mutation-check.sh asura-cosid
+                  参数由脚本按模块传（targetClasses / targetTests / threads / thresholds）。
+                -->
+                <plugin>
+                    <groupId>org.pitest</groupId>
+                    <artifactId>pitest-maven</artifactId>
+                    <version>${pitest.version}</version>
+                    <dependencies>
+                        <!-- 本仓库测试全是 JUnit 5；不挂这个插件 PIT 认不出 @Test -->
+                        <dependency>
+                            <groupId>org.pitest</groupId>
+                            <artifactId>pitest-junit5-plugin</artifactId>
+                            <version>${pitest.junit5.version}</version>
+                        </dependency>
+                    </dependencies>
+                    <configuration>
+                        <outputFormats>
+                            <param>XML</param>
+                            <param>HTML</param>
+                        </outputFormats>
+                        <!-- 固定目录（target/pit-reports），否则每次带时间戳，脚本没法稳定解析 -->
+                        <timestampedReports>false</timestampedReports>
+                        <withHistory>false</withHistory>
+                        <failWhenNoMutations>false</failWhenNoMutations>
+                        <!-- 集成测试不参与：起容器、慢，且变异测试要的是"某一条断言挡住某个变异" -->
+                        <excludedTestClasses>
+                            <param>**.*IT</param>
+                        </excludedTestClasses>
+                        <!-- 启动类不参与：main 里只有 SpringApplication.run，变异它只会得到
+                             "启动失败"这种无信息的红，不是我们想要的信号 -->
+                        <excludedClasses>
+                            <param>**.*Application</param>
+                        </excludedClasses>
+                    </configuration>
                 </plugin>
             </plugins>
         </pluginManagement>

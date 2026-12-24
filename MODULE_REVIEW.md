@@ -6486,6 +6486,61 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.241 变异测试进仓库：覆盖率到 99.5% 之后，唯一还挡得住"断言被删"的东西
+
+4.6.238 的反向验收留了一个明确的空：**删测试、删断言，覆盖率一声不吭**。当时的结论是
+"要根治得上变异测试，成本高一个数量级，暂不做"。这一轮把它做了，因为覆盖率已经 99.47%，
+再往上刷行数没有意义——18635 行里只剩 98 行没覆盖，其中 65 行是 `asura-test` 的结构性豁免。
+
+**引入的东西**
+
+| 文件 | 作用 |
+| :--- | :--- |
+| 根 `pom.xml` | `pluginManagement` 里加 `pitest-maven 1.31.1` + `pitest-junit5-plugin 1.2.3`，**没有 `<executions>`**：任何常规构建都不会触发，只有脚本显式点名才跑 |
+| `scripts/mutation-check.sh` | 按模块跑 PIT、解析 `mutations.xml`、算得分、与基线比对、列出存活变异的位置 |
+| `scripts/mutation-baseline.txt` | 模块级棘轮（得分只许升不许降），三口之家：cosid 100 / tree 98.3 / common 100 |
+| `scripts/mutation-equivalents.txt` | 等价变异登记表，逐条写"为什么杀不掉"，两行来自 `TreeBuilder` |
+| `.github/workflows/ci.yml` | 新增 `mutation` job，与 `full` 并行，约 2 分钟 |
+| `scripts/release-check.sh` | 第 6 步 `--with-mutation`（可选，默认不跑，完整关卡已经 60-90 分钟） |
+
+**第一次跑就抓出 8 个真实空洞**（覆盖率全是 100%）：
+
+| 位置 | 存活原因 | 是不是真问题 |
+| :--- | :--- | :--- |
+| `IdGeneratorService.batch:63` ×2 | 只测了越界的 0/-1/1001，没测边界本身（1 和 1000 合法） | **是**：改成 `<=`/`>=` 后"取一个号就报错" |
+| `TreeBuilder.checkDepth:165` | 深度值只在乱序输入下才会走到回填分支，而断言只查了树结构、没查深度 | **是**：算错深度后 65 层直链不再被拦，sort 递归 StackOverflow |
+| `TreeBuilder.build:95` | 只断言"重复 id 保留第一个"，没断言"只在这种情况下才告警" | **是**：告警条件反了，正常数据每条都刷 warn |
+| `TreeBuilder.build:86` | `new ArrayList<>()` 改成 `emptyList()`，`isEmpty()` 看不出差别 | **是**：调用方 add 时抛 `UnsupportedOperationException` |
+| `DynamicFieldObjectRespVO.getData:87` | 同上 | **是** |
+| `DynamicFieldObjectRespVO` 的 filter:100 | 后续没有 null 列名，多出来的 null 键永远查不到 | **是**：列名含 null 时张冠李戴 |
+| `UlidGenerator.requireValid:116` | 没有任何测试进过抛错分支；变异只改异常消息里的 null 表达 | **是**：`parse("IIII…")` 的防线从没被验证 |
+| `TreeBuilder.checkDepth:132` / `:167` | HashMap 初始容量、`>` 改 `>=` | 否，等价变异，已登记 |
+
+补完 8 条断言后的成绩：`asura-cosid 100%`（36/36）、`asura-common 100%`（52/52）、
+`asura-tree 98.3%`（116/118，剩两个等价变异）。总耗时约 100 秒。
+
+**一个必须记住的坑**：直接调 `mvn pitest:mutationCoverage` 不触发测试编译，用的是上一版的
+测试类。第一轮补完 `batch` 边界断言后重跑，分数还是 94%——不是变异顽固，是测试根本没重新编译。
+脚本里固定成 `test-compile org.pitest:pitest-maven:mutationCoverage`，注释写明了原因。
+
+**反向验收（这一次专门验它）**：把 `batchAcceptsBothBoundaries` 里两处边界调用整个删掉。
+
+| 环节 | 结果 |
+| :--- | :--- |
+| 单测 | 全绿 |
+| 行覆盖率 | 仍是 100.00%（别处也调过 `batch`，每一行都执行了） |
+| 变异得分 | 100.0% → **94.4%**（34/36），点名 `IdGeneratorService.batch:63` 两处 |
+| 棘轮 | 基线 100.0 → 本次 94.4，判 FAIL；`--threshold 100.5` 也验了退出码确实是 1 |
+
+这一组数据把 4.6.238 留下的那句话补完了：**覆盖率对"删掉边界断言"没有任何反应，变异测试一眼看出并给出源码行号。**
+恢复测试后重跑回到 100%，工作区干净。
+
+**顺带修的两个自身问题**：
+- 脚本里写了 `grep -c … || echo 0`，无匹配时 `grep -c` 输出 `0` 且退出码 1，`||` 又补一个 `0`，
+  变成 `[: 0\n0: integer expression expected`。改成 `${KNOWN:-0}`。
+- `$MOD（` 又犯了 4.6.235 的裸变量紧贴全角字符，`check-script-safety.sh` 立刻抓到 3 处
+  （第 82、104、110 行）。这已经是该检查脚本第三次拦住同类问题，说明"新脚本必须过自检"这条规则值钱。
+
 ### 4.6.240 三个模块的低洼覆盖率收口：`http-client` 98.08、`neo4j` 100、`custom-starter-test` 100
 
 `asura-cosid` 填平后，基线里剩下的低格按"缺的行数"排：`asura-test 75.10`（豁免，见下）、

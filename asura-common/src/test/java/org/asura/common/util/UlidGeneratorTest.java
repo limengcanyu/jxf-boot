@@ -1,5 +1,6 @@
 package org.asura.common.util;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
@@ -164,5 +165,25 @@ class UlidGeneratorTest {
         assertEquals(time, UlidGenerator.parse(ulid));
         assertEquals(UlidGenerator.parse(ulid).atZone(UlidGenerator.DEFAULT_ZONE).toInstant(),
                 UlidGenerator.parseInstant(ulid));
+    }
+
+    @Test
+    @DisplayName("parse 遇到非法输入要抛，而且消息里看得出是哪个值——包括 null")
+    void parseRejectsIllegalInputWithReadableMessage() {
+        // 变异测试（PIT）在这里抓到：把异常消息里的 `ulid == null ? "null" : ulid` 取反，
+        // 所有测试仍然全绿——因为根本没有一条测试进过 requireValid 的抛错分支。
+        // 那个分支是这个类唯一的防线：Ulid.from("IIII...") 不抛异常、会解析出公元 3120 年，
+        // 脏数据就这样"看起来很正常"地流到下游。
+        IllegalArgumentException malformed = assertThrows(IllegalArgumentException.class,
+                () -> UlidGenerator.parse("IIIIIIIIIIIIIIIIIIIIIIIIII"));
+        assertTrue(malformed.getMessage().contains("不是合法的 ULID"), malformed.getMessage());
+        assertTrue(malformed.getMessage().contains("IIII"), "消息要带上出问题的值：" + malformed.getMessage());
+
+        IllegalArgumentException nullCase = assertThrows(IllegalArgumentException.class,
+                () -> UlidGenerator.parse((String) null));
+        assertTrue(nullCase.getMessage().contains("null"), "null 输入要显示成 null，不能变成空串：" + nullCase.getMessage());
+
+        // parseInstant 走同一个校验，别在另一个入口上漏掉
+        assertThrows(IllegalArgumentException.class, () -> UlidGenerator.parseInstant("too-short"));
     }
 }

@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 /**
  * 动态列导出的三个纯函数：取列、拼表头、拼数据行。
@@ -185,6 +186,36 @@ class DynamicFieldObjectRespVOTest {
         assertThat(head.get(3)).containsExactly("biw001");
         assertThat(head.get(4)).as("null 列名当空表头，不能 List.of(null) 炸掉整张表").containsExactly("");
         assertThat(head.get(5)).containsExactly("biw002");
+    }
+
+    // ---------- 下面两条是变异测试（PIT）抓出来的空洞 ----------
+
+    @Test
+    @DisplayName("空结果必须是可变列表：调用方拿到后往里补行是正常用法")
+    void emptyDataIsMutable() {
+        // PIT 把 `return rowList` 换成 `Collections.emptyList()`，所有测试仍然全绿——
+        // `isEmpty()` 对两者一样。差别在调用方：不可变列表在 add 时抛
+        // UnsupportedOperationException，而且栈里看不出是这个静态方法返回的。
+        List<List<Object>> data = DynamicFieldObjectRespVO.getData(List.of("biw001"), List.of());
+
+        assertThatCode(() -> data.add(List.of("x"))).doesNotThrowAnyException();
+        assertThat(data).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("列名是 null 时该列必须为空串，不能把 bodyNumber 为 null 的条目配上去")
+    void nullColumnNameNeverMatchesNullBodyNumber() {
+        // PIT 把 filter 里的 `bodyNumber != null` 改成恒 true，测试全绿——因为 collect 用的是
+        // LinkedHashMap，允许 null 键，而那之后没有任何列名是 null，多出来的 null 键永远不会被查到。
+        // 一旦列名里混了一个 null（上游导出的动态列是从 Map key 来的，很容易出现），
+        // 这一列就会显示某个 bodyNumber 丢失的条目的数量：张冠李戴，比空着更糟。
+        List<DynamicFieldObjectRespVO> rows = List.of(
+                row("project001", "stage001", "bli001", quantity(null, 7), quantity("biw001", 1)));
+
+        List<List<Object>> data = DynamicFieldObjectRespVO.getData(
+                java.util.Arrays.asList("biw001", null), rows);
+
+        assertThat(data.get(0)).containsExactly("project001", "stage001", "bli001", 1, "");
     }
 
 }
