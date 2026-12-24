@@ -1,5 +1,6 @@
 package org.asura.postgresql.web;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -159,7 +160,10 @@ class CompanyControllerTest {
                         .content("""
                                 {"name":"新名字"}
                                 """))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                // 响应体必须回显 service 返回的对象：写成 return null 时 200 + 空 body 也算过
+                .andExpect(jsonPath("$.name").value("阿斯"))
+                .andExpect(jsonPath("$.version").value(0));
     }
 
     @Test
@@ -246,11 +250,22 @@ class CompanyControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .header("X-Tenant-Id", "tenant_a")
                         .content("""
-                                [{"name":"A","industry":"软件","salaryBudget":1.00},
+                                [{"name":"A","industry":"软件","salaryBudget":1.00,
+                                  "address":{"province":"浙江","city":"杭州","street":"文三路 1 号"}},
                                  {"name":"B","industry":"软件","salaryBudget":2.00}]
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.inserted").value(2));
+
+        // 四个 setter 逐个断言：只断言 inserted 条数时，删掉任一个都绿（service 是 mock，不校验内容）
+        org.mockito.ArgumentCaptor<List<Company>> captor = org.mockito.ArgumentCaptor.captor();
+        then(companyService).should().importBatch(captor.capture());
+        Company first = captor.getValue().get(0);
+        assertThat(first.getName()).isEqualTo("A");
+        assertThat(first.getIndustry()).isEqualTo("软件");
+        assertThat(first.getSalaryBudget()).isEqualByComparingTo("1.00");
+        assertThat(first.getAddress()).isEqualTo(new org.asura.postgresql.domain.Address("浙江", "杭州", "文三路 1 号"));
+        assertThat(captor.getValue().get(1).getName()).isEqualTo("B");
     }
 
     @Test

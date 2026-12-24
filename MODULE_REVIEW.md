@@ -6486,6 +6486,43 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.252 asura-postgresql 进白名单（37 → 38）
+
+**首跑探针**：84.1%（111/132），21 个存活。补完 129/132 = **97.7%**，剩 3 条（全部等价，已登记）。
+
+**这一批的存活形态高度集中**：14 个是 `Company`/`Employee` 的 setter（`VoidMethodCallMutator`），
+来自「service 是 mock，只断言了条数/状态码，没断言传进去的对象」。这是**最容易漏的一类**——
+Controller 里四个 setter 逐个删、只要有 `importBatch(any())` 就绿。
+
+**service 层（-11）**：
+- `CompanyService.create`：`insert` 的入参没人看。测试里加 `AtomicReference<Company>` 作为
+  `insert` 的 answer 存下入参，逐个断言 name/industry/salaryBudget/address 四个字段。
+- `CompanyService.update`：原来只覆盖「部分字段给了、部分没给」，`industry`/`salaryBudget`/`address`
+  三条 patch 语句从未被执行到差异。补一条「三个字段全给」的用例，并断言返回实体。
+- `EmployeeService.hire` / `transfer`：同样用 `AtomicReference` 抓 `insert` 入参断言
+  companyId/name/salary；`transfer` 的 `patch.getId()` 补断言（写不写就是动错人）。
+
+**web 层（-5）**：
+- `CompanyController.importBatch`：原来请求体里根本没有 `address`，删掉 `setAddress` 无语义差异。
+  请求体补一个完整 `address` 对象，captor 断言反序列化出来的 record 四个字段。
+- `CompanyController.update`：只断言了状态码与 id，补 `name` 与 `version` 的响应体断言。
+
+**工具类（-2）**：
+- `AddressTypeHandler.abbreviate`：日志截断逻辑完全没断言。用 Logback `ListAppender` attach 到
+  `AddressTypeHandler` 的 logger，两条输入钉住边界——长度**恰好 120** 的非法 JSON 必须原样出现且不带
+  省略号，500 个字符的脏值必须截成「引号 + 119 字符 + ...」。注意日志第二段是 Jackson 的
+  `getOriginalMessage()`，它会带完整脏值，**断言只能盯「原始值」那一段**，否则 `doesNotContain` 必然失败。
+- `TenantFilter.rejectInvalidTenant`：400 分支补 `getCharacterEncoding()` 断言。
+
+**3 条等价（人工验证后登记）**：
+- `CompanyService.requireForUpdate` 返回值改成 null：`delete()` 里是 `requireForUpdate(id);`，
+  只取行锁不用返回值，没有消费方。
+- `TenantFilter.setCharacterEncoding`：外层 `CharacterEncodingFilter`（`force=true`）已把响应编码钉成
+  UTF-8，**人工删这一行跑 10 条全绿**（实测一次），不是断言缺口。
+- `MybatisPlusConfig.setOverflow(false)`：MyBatis-Plus **3.5.19** 的
+  `PaginationInnerInterceptor(DbType.POSTGRE_SQL).isOverflow()` 默认就是 `false`（`javap` + 独立
+  `javac`/`java` 探针实测）。代码注释里「默认值容易让人误判」的说法与实际默认值相反，保留这行只为可读契约。
+
 ### 4.6.251 asura-redisson / asura-mongodb 进白名单（35 → 37）
 
 **首跑探针**：redisson 95.2%（120/126）、mongodb 95.6%（152/159）。13 个存活，补完剩 1 个（等价）。

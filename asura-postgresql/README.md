@@ -155,7 +155,7 @@ warn 供排查：公司的名称、行业、预算照常可用，坏数据在响
 mvn -pl asura-postgresql -am verify -Pintegration
 ```
 
-115 条单元测试（行 258/258 = 100%，分支 75/75 = 100%）+ 31 条集成测试。集成测试继承
+117 条单元测试（行 258/258 = 100%，分支 75/75 = 100%）+ 31 条集成测试。集成测试继承
 `AbstractPostgresIntegrationTest`（Testcontainers 起 `postgres:18-alpine`，Flyway 自动建表）：
 - `HttpErrorShapeIT`（6）：真起 Tomcat 验 404/405/415/400 与业务 404 的**状态码 + problem+json 内容**
   ——只断言状态码挡不住"状态对、文案漂"（本模块的兜底一直能保状态码，漂的是 title/detail 的语言）；
@@ -168,9 +168,9 @@ mvn -pl asura-postgresql -am verify -Pintegration
   外加两个并发方向（删除先提交 → hire 404；入职先提交 → delete 409），摘掉行锁立刻红
 - `TenantIsolationIT`（3）：跨租户不可见、跨租户改不动、缺租户上下文报错
 
-单元测试按层分布：`CompanyServiceTest`（16）、`CompanyControllerTest`（18）、`EmployeeControllerTest`（5）、
+单元测试按层分布：`CompanyServiceTest`（17）、`CompanyControllerTest`（18）、`EmployeeControllerTest`（5）、
 `EmployeeServiceTest`（9）、`ApiExceptionHandlerTest`（20）、`TenantFilterTest`（10）、`TenantContextTest`（3）、
-`AuditMetaObjectHandlerTest`（6）、`AsuraTenantLineHandlerTest`（4）、`AddressTypeHandlerTest`（8）、
+`AuditMetaObjectHandlerTest`（6）、`AsuraTenantLineHandlerTest`（4）、`AddressTypeHandlerTest`（9）、
 `MybatisPlusConfigTest`（5）、`LikePatternsTest`（5）、`AsuraPostgresApplicationTest`（6）。
 
 ## 6. 上生产前请自查

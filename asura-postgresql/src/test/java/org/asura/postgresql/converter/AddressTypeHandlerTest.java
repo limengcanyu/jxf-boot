@@ -10,6 +10,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.sql.CallableStatement;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -19,6 +22,7 @@ import org.apache.ibatis.type.JdbcType;
 import org.asura.postgresql.domain.Address;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.postgresql.util.PGobject;
 
 /**
@@ -115,6 +119,35 @@ class AddressTypeHandlerTest {
         assertThat(handler.getNullableResult(rs, "broken")).isNull();
         // 超长脏值只截断日志，不影响返回
         assertThat(handler.getNullableResult(rs, "huge")).isNull();
+    }
+
+    @Test
+    @DisplayName("坏 JSON 的日志只留前 120 字符加省略号；恰好 120 字符时不截断、也不加省略号")
+    void abbreviatesLongInvalidJsonInLog() throws SQLException {
+        Logger logger = (Logger) LoggerFactory.getLogger(AddressTypeHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            // 长度恰好 120 的非法 JSON：边界是「<= 120 不截断」，差一个字符就会多出省略号
+            String exact = "{" + "x".repeat(118) + "}";
+            String huge = "\"" + "y".repeat(500) + "\"";
+            ResultSet rs = mock(ResultSet.class);
+            when(rs.getString("exact")).thenReturn(exact);
+            when(rs.getString("huge")).thenReturn(huge);
+
+            assertThat(handler.getNullableResult(rs, "exact")).isNull();
+            assertThat(handler.getNullableResult(rs, "huge")).isNull();
+
+            assertThat(appender.list).hasSize(2);
+            String exactLog = appender.list.get(0).getFormattedMessage();
+            String hugeLog = appender.list.get(1).getFormattedMessage();
+            assertThat(exactLog).contains(exact).doesNotContain("...");
+            // 只校验「原始值」那一段：日志后半段是 Jackson 自己的原文消息，会带完整脏值
+            assertThat(hugeLog).contains("（原始值 \"" + "y".repeat(119) + "...）");
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     @Test
