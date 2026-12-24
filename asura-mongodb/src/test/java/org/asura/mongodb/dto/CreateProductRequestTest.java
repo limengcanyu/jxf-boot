@@ -55,6 +55,15 @@ class CreateProductRequestTest {
     }
 
     @Test
+    @DisplayName("name 为 null 时归一成 null 而不是空串：空串会绕过 @NotBlank 的语义，落库得到 \"\" 这种值")
+    void nullNameStaysNull() {
+        CreateProductRequest request = new CreateProductRequest(null, null, new BigDecimal("1.00"), 1, null);
+
+        assertThat(request.name()).isNull();
+        assertThat(messages(request)).containsExactly("name:商品名称不能为空");
+    }
+
+    @Test
     @DisplayName("全空白的名称 trim 成 null，由 @NotBlank 报「商品名称不能为空」")
     void blankNameBecomesNull() {
         CreateProductRequest request = new CreateProductRequest("    ", null, new BigDecimal("1.00"), 1, null);

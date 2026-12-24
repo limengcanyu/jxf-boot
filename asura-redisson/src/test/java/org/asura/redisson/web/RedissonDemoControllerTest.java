@@ -201,7 +201,12 @@ class RedissonDemoControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.serverTime").value(now))
                 // 本地调用往返接近 0，偏差应该是毫秒级的小数，不能是秒级
-                .andExpect(jsonPath("$.roundTripMillis").value(org.hamcrest.Matchers.lessThan(1000)));
+                .andExpect(jsonPath("$.roundTripMillis").value(org.hamcrest.Matchers.lessThan(1000)))
+                // 偏差的公式是 server - (before + after) / 2。只断言往返耗时的话，
+                // 把 "+" 改成 "-"、把 "/" 改成 "*" 都照样绿——两种改法算出的都是天文数字
+                .andExpect(jsonPath("$.clockSkewMillis").value(org.hamcrest.Matchers.allOf(
+                        org.hamcrest.Matchers.greaterThan(-1000),
+                        org.hamcrest.Matchers.lessThan(1000))));
     }
 
     @Test

@@ -60,10 +60,12 @@ MUTATION_MODULES=(
   asura-log
   asura-logstash
   asura-modulith-structure
+  asura-mongodb
   asura-monitor
   asura-neo4j
   asura-rabbitmq
   asura-redis-jedis
+  asura-redisson
   asura-redisson-interface
   asura-resilience
   asura-sse
