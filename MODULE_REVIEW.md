@@ -6486,6 +6486,37 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.230 把体检表里 21 个"数字待复核"清零，顺带挖出 failsafe 的 profile 坑
+
+`HEALTHCHECK.md` 从 1.6.2 之后一直挂着 21 个模块的"数字待复核"。起初以为是迁移期改测试时
+把条数改歪了，逐个数对完发现**数字全是对的**——README 写的 12 条就是 12 条，17 就是 17。
+真正的原因是另一个：这些模块的 `target/failsafe-reports/*.xml` 还停在 12-21 / 12-22，
+比迁移期改过的测试源码 old，`check-doc-numbers.sh` 的"报告 mtime 早于 src"规则于是判它过期。
+
+**为什么报告不更新？** 因为 `maven-failsafe-plugin` 只声明在 `integration` profile 里。
+前几批迁移时用的命令是 `mvn verify -Dtest='*IT'`，**没带 `-Pintegration`**——
+`surefire` 的 `<exclude>**/*IT.java</exclude>` 被 `-Dtest` 覆盖，于是 IT 由 surefire 在 `test`
+阶段跑掉，日志全绿、条数也对，但 failsafe 压根没执行，报告目录一个字节没动。
+一个"绿得没问题"的构建，和一份永远停在两周前的报告，同时成立。
+
+**修法与结果。** 逐批用 `-Pintegration` 重跑那 21 个模块（5 批并行度控制住，每批跑完清容器）：
+
+| 批 | 模块（IT 条数） |
+| :--- | :--- |
+| 1 | admin 12、auto-configuration 7、basic 21、configuration-processor 7 |
+| 2 | consul 6、fastexcel 18、i18n 14、kafka 15、logstash 8 |
+| 3 | monitor 13、mongodb 31、multi-datasource-transaction 28、netty 11 |
+| 4 | postgresql 31、redis-jedis 21、redisson 15、resilience 18 |
+| 5 | restful 20、sse 20、ssl 4、webflux 22、knife4j 11 |
+
+合计 **21 个模块、343 条 IT 全绿**（admin~logstash 等 `-pl` 一次多模块、`-Pintegration`
+让 failsafe 真正执行）。重生成 `HEALTHCHECK.md` 后"数字待复核"从 21 降到 **0**，
+全仓 `check-doc-numbers.sh` 报"34 个已核对、40 个整模块跳过、问题 0 处"。
+
+**知识进文档**：`TESTING.md` 第 2 节的约定后面补了这段——不加 `-Pintegration` 时 failsafe 不执行，
+`-Dtest='*IT'` 只是让 surefire 代跑，报告不更新会让体检表永久报"过期"；并给出刷新报告的两条正确命令。
+这条坑比"某模块数字写错"值钱得多，因为它会让任何一次"验证通过"变成假阳性。
+
 ### 4.6.229 Spring Boot 4.2.0 → 4.2.1，连带 springdoc 3.3.1 / cosid 5.1.2
 
 跑了一遍全量版本巡检（172 个受管第三方坐标逐个比对 Central 的 `maven-metadata.xml`），
