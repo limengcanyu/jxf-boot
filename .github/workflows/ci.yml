@@ -80,6 +80,38 @@ jobs:
       - name: 脚本自检
         run: ./scripts/check-script-safety.sh --strict
 
+  mutation:
+    name: 变异测试（断言强度）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: 配置 Maven 镜像
+        run: |
+          mkdir -p ~/.m2
+          cp .github/maven-settings.xml ~/.m2/settings.xml
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: '**/pom.xml'
+
+      # 覆盖率只证明"执行过"，证明不了"断言住"。这个 job 把白名单模块的字节码故意改坏，
+      # 看测试红不红——存活变异就是"跑了代码但没人检查结果"。约 2 分钟，独立 job 并行跑。
+      # 门槛：scripts/mutation-baseline.txt（棘轮）+ 脚本内默认 80% 及格线。
+      - name: 跑变异测试
+        run: ./scripts/mutation-check.sh --all
+
+      - name: 失败摘要
+        if: failure()
+        run: |
+          echo "存活变异指向的行，就是断言没管住的地方。本地复现："
+          echo "  ./scripts/mutation-check.sh --all --show 20"
+          echo "确属等价变异（改不改都一样）时，登记到 scripts/mutation-equivalents.txt 并写明理由。"
+
   full:
     name: 全量验证（单测 + 集成测试 + 覆盖率）
     runs-on: ubuntu-latest

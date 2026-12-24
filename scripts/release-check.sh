@@ -14,12 +14,14 @@
 #   4. 覆盖率门槛：全局 ≥75%（与 CI 同一门槛）+ 71 个模块逐个不跌破
 #      scripts/coverage-baseline.txt 的基线（--skip-it 也跑这条，口径均为仅单测）
 #   5. 全仓体检 13 项（--with-deps 时再加依赖巡检，需要联网）
-#   6. 清理 Testcontainers 容器（只清 label=org.testcontainers=true）
+#   6. 变异测试（仅 --with-mutation）：白名单模块断言强度不跌破基线
+#   7. 清理 Testcontainers 容器（只清 label=org.testcontainers=true）
 #
 # 用法：
 #   ./scripts/release-check.sh              # 完整回归（要 Docker，约 60-90 分钟）
 #   ./scripts/release-check.sh --skip-it    # 只跑单测 + 体检（无 Docker 时用）
 #   ./scripts/release-check.sh --with-deps  # 再加依赖最新版巡检（联网，约 40 秒）
+#   ./scripts/release-check.sh --with-mutation  # 再加变异测试（约 2 分钟，抓"断言被写弱"）
 #   ./scripts/release-check.sh --offline    # 强制离线（依赖都已在本地仓库时更快）
 #
 # 退出码：0 全部通过；1 有步骤失败（表格里会点名是哪一个）。
@@ -31,11 +33,13 @@ cd "$ROOT" || exit 2
 
 SKIP_IT=0
 WITH_DEPS=0
+WITH_MUTATION=0
 OFFLINE=0
 for arg in "$@"; do
   case "$arg" in
     --skip-it) SKIP_IT=1 ;;
     --with-deps) WITH_DEPS=1 ;;
+    --with-mutation) WITH_MUTATION=1 ;;
     --offline) OFFLINE=1 ;;
     -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "未知参数：${arg}（--help 看用法）" >&2; exit 2 ;;
@@ -178,7 +182,20 @@ else
   echo "  日志：$HC_LOG"
 fi
 
-step "6. 清理测试容器"
+if [[ $WITH_MUTATION -eq 1 ]]; then
+  step "6. 变异测试（断言强度，不是覆盖率）"
+  MUT_LOG=/tmp/release-check-mutation.log
+  if bash scripts/mutation-check.sh --all > "$MUT_LOG" 2>&1; then
+    MUT_LINE="$(grep -E '^  asura-' "$MUT_LOG" | awk '{print $1" "$2}' | tr '\n' ' ' | cut -c1-90)"
+    record PASS "变异测试" "${MUT_LINE:-见 $MUT_LOG}"
+  else
+    SURV_LINE="$(grep -E '存活 [1-9]' "$MUT_LOG" | head -3 | tr -s ' ' | tr '\n' ';' | cut -c1-90)"
+    record FAIL "变异测试" "${SURV_LINE:-见 $MUT_LOG}"
+    echo "  日志：$MUT_LOG"
+  fi
+fi
+
+step "7. 清理测试容器"
 # 固定步骤：只清 Testcontainers 的，绝不碰 asura-mysql / yc-* / yichen-* 等业务容器。
 LEFT="$(docker ps -aq --filter "label=org.testcontainers=true" 2>/dev/null | wc -l | tr -d ' ')"
 if [[ "$LEFT" -gt 0 ]]; then
