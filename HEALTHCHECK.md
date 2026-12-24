@@ -1,8 +1,10 @@
 # 模块体检总表
 
-生成时间：2026-12-24 10:10　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-24 10:37　|　生成命令：`./scripts/healthcheck-report.sh`
 
 本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，全仓一次跑完约 50 秒（纯文本扫描，不起容器）。
+
+第 14 项「依赖最新版」是唯一需要联网的检查，因此不并入默认 13 项：`./scripts/healthcheck.sh --all --with-deps` 才会跑（约 20 秒，只读 Central，不改任何文件）。
 
 ## 一、13 项体检
 
@@ -21,6 +23,8 @@
 | 11 | H2 残留 | `check-h2-residue.sh` | 没有 H2 依赖、jdbc:h2 连接串 |
 | 12 | 文档数字 | `check-doc-numbers.sh` | README 写的测试条数与报告一致 |
 | 13 | 测试卫生 | `check-test-hygiene.sh` | 没有 @MockBean、方法内新建 HTTP 客户端 |
+
+| 14 | 依赖最新版（可选，联网） | `check-deps-latest.sh` | 受管第三方坐标 vs Central 最新版；同时查同一坐标多 pom 版本分裂 |
 
 ## 二、当前基线
 

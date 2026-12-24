@@ -150,7 +150,7 @@
             <dependency>
                 <groupId>org.springframework.cloud</groupId>
                 <artifactId>spring-cloud-dependencies</artifactId>
-                <version>2026.0.0</version>
+                <version>2026.0.1</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -705,7 +705,7 @@
             <dependency>
                 <groupId>com.fasterxml.uuid</groupId>
                 <artifactId>java-uuid-generator</artifactId>
-                <version>5.2.0</version>
+                <version>5.2.1</version>
             </dependency>
 
             <dependency>
@@ -946,11 +946,10 @@
                 <version>10.4.0</version>
             </dependency>
 
-            <dependency>
-                <groupId>org.springdoc</groupId>
-                <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
-                <version>3.3.0</version>
-            </dependency>
+            <!-- springdoc 的 starter 不在这里 pin 版本：上面 import 的 springdoc-openapi-bom
+                 已经管了它。4.6.229 把 BOM 升到 3.3.1 时，这行还留着 3.3.0——
+                 dependencyManagement 里后声明的赢，于是全仓实际仍在 3.3.0，
+                 升级白做一轮。4.6.231 由 check-deps-latest.sh 抓出来。 -->
 
             <dependency>
                 <groupId>org.springframework.statemachine</groupId>
