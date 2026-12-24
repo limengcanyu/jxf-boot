@@ -2518,8 +2518,12 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ```
 
 脚本默认给 Maven 加 `-o`（本地依赖都在 `~/.m2`，省掉每次查远端）。CI 的 runner 是空仓库，
-带 `-o` 会直接 `ProjectBuildingException` 退出，所以 `.github/workflows/ci.yml` 里是
-`MAVEN_OFFLINE= ./scripts/mutation-check.sh --all`——变量清空即不加 `-o`，走在线解析。
+本地能跑的两个前提在 runner 上都不成立，所以 `.github/workflows/ci.yml` 里是两步：
+
+1. `mvn -DskipTests -Dmaven.test.skip=true install` —— 脚本对每个模块用 `-pl <模块>` 单跑、不带 `-am`，
+   上游 SNAPSHOT 依赖必须先在本地仓库里，否则 `-o` 下第一个模块就 `ProjectBuildingException`（实测 2 秒失败）；
+2. `MAVEN_OFFLINE= ./scripts/mutation-check.sh --all --threads 4` —— pitest 插件不在 `install` 的 goal 链上，
+   空仓库里必须能在线解析，变量清空即不加 `-o`；runner 核少，显式给 4 线程。
 
 每行存活变异都直接给到 `类.方法:行号`，照着补断言即可。
 

@@ -83,7 +83,7 @@ jobs:
   mutation:
     name: 变异测试（断言强度）
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
 
@@ -102,9 +102,17 @@ jobs:
       # 覆盖率只证明"执行过"，证明不了"断言住"。这个 job 把白名单模块的字节码故意改坏，
       # 看测试红不红——存活变异就是"跑了代码但没人检查结果"。约 2 分钟，独立 job 并行跑。
       # 门槛：scripts/mutation-baseline.txt（棘轮）+ 脚本内默认 80% 及格线。
-      # runner 的 ~/.m2 是空的，脚本默认带 -o（本地加速），这里必须显式清空走在线解析。
+      # 两件 runner 上才有的坑（本地都因为 ~/.m2 已暖过而看不到）：
+      #  1) 脚本对每个模块是 `-pl <模块>` 单跑，不带 -am，上游 SNAPSHOT 依赖必须在本地仓库里
+      #     ——否则 `-o` 下第一个模块就 ProjectBuildingException（实测 2 秒失败）。
+      #  2) pitest 插件不在 install 的 goal 链上，空仓库里必须能在线解析。
+      # 所以：先 install 依赖，再清空 MAVEN_OFFLINE 让脚本在线解析插件；runner 只有 2-4 核，
+      # 显式给 --threads 4，否则默认"核数一半"会把 40 个模块拖到一小时。
+      - name: 依赖先装进本地仓库
+        run: mvn -B -ntp -DskipTests -Dmaven.test.skip=true install
+
       - name: 跑变异测试
-        run: MAVEN_OFFLINE= ./scripts/mutation-check.sh --all
+        run: MAVEN_OFFLINE= ./scripts/mutation-check.sh --all --threads 4
 
       - name: 失败摘要
         if: failure()
