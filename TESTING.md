@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单三个模块，约 100 秒
+./scripts/mutation-check.sh --all                # 白名单六个模块，约 3 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2522,7 +2522,8 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 三条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   现在的白名单是 `asura-cosid` / `asura-tree` / `asura-common`——纯单测、毫秒级、有真实断言。
+   现在的白名单是 `asura-cosid` / `asura-tree` / `asura-common` / `asura-http-client` /
+   `asura-custom-starter-test` / `asura-neo4j`——纯单测、毫秒级、有真实断言。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **口径是 killed / (全部变异 − NO_COVERAGE)**，与 PIT 的 "Test strength" 一致。
    "代码没被测到"归覆盖率管，"测到了却没断言住"归它管，两个分母不能混。
@@ -2562,10 +2563,29 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-cosid` | 100.0% | 36 | 补完边界断言后满分 |
 | `asura-tree` | 98.3% | 118 | 2 个等价变异已登记 |
 | `asura-common` | 100.0% | 52 | — |
+| `asura-http-client` | 98.6% | 74 | 89.2% → 98.6%（静态单例不隔离造成 7 个假存活），1 个等价变异 |
+| `asura-custom-starter-test` | 100.0% | 30 | 一次通过 |
+| `asura-neo4j` | 100.0% | 5 | 类少、面窄，一次通过 |
 
-**还没做的**：白名单只有 3 个模块（占 75 个模块的 4%）。扩白名单是下一步，
+**还没做的**：白名单 6 个模块（占 75 个模块的 8%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
+
+### 一个必须提前排除的坑：测试之间共享静态状态
+
+`asura-http-client` 第一次跑出 89.2%（8 个存活），手工把 `initHttpClient()` 那行注释掉，
+`mvn test` 当场 4 条 NPE——说明断言是有的，是 PIT 那边"没跑到"。
+
+原因是 PIT 按"哪条测试覆盖了这个变异所在的块"来决定跑谁（`testsInOrder` 只有一条），
+而这条测试之所以"覆盖"到初始化块，只是因为它恰好第一个调用了 `getHttpClient()`。
+静态字段一旦被填过，后续测试和后续变异体的测试都直接走缓存分支，初始化那几行根本不再执行——
+于是"把初始化删掉"这个变异轻轻松松活下来。
+
+修法不是补断言，是**每个测试前把静态状态清干净**（`@BeforeEach` 反射置空单例字段 + 清缓存）。
+改完 8 个存活降到 1 个，剩下的那个是真等价变异。
+
+由此得出一条进白名单的前置条件：**被测类持有静态单例/静态缓存的，测试必须在 `@BeforeEach`
+里重置**，否则变异测试的结论不可信——它报的"存活"可能是假的，报的"被杀"也可能是别的测试顺手杀的。
 
 ## 10. 模块体检：13 项与一条命令
 

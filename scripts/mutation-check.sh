@@ -38,6 +38,9 @@ MUTATION_MODULES=(
   asura-cosid
   asura-tree
   asura-common
+  asura-http-client
+  asura-custom-starter-test
+  asura-neo4j
 )
 
 THRESHOLD=80

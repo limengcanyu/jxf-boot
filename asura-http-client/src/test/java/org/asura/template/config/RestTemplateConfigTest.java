@@ -25,6 +25,16 @@ class RestTemplateConfigTest {
     }
 
     @Test
+    @DisplayName("@Bean 方法本身能产出可用实例：返回 null 时容器照样启动，第一次请求才炸")
+    void beanMethodProducesUsableInstance() {
+        RestTemplate template = new RestTemplateConfig().restTemplate();
+
+        assertThat(template).isNotNull();
+        assertThat(template.getRequestFactory()).isNotNull();
+        assertThat(template.getMessageConverters()).isNotEmpty();
+    }
+
+    @Test
     @DisplayName("构造出来的 RestTemplate 带请求工厂和 Jackson 转换器，能直接用")
     void buildProducesUsableTemplate() {
         RestTemplate template = RestTemplateConfig.build(Duration.ofMillis(200), Duration.ofMillis(300));
