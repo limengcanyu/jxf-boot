@@ -1,0 +1,29 @@
+# Redis 存储 profile：`java -jar ... --spring.profiles.active=redis`
+#
+# 这一份存在的意义是**验证"换存储只改配置"**，而不是多一个部署选项：
+# 机器号槽位与号段全部搬到 Redis，整个应用不再需要 MySQL（spring.datasource 留着但没人连，
+# cosid 的 redis store 自带 lettuce、走 options.uri，不复用 Spring 的 RedisConnectionFactory）。
+#
+# 三个必须知道的差异：
+#   1. `uri` 是**裸连接串**，不是 Spring 的 spring.data.redis.*。写错前缀（redis:// 里少个 ://）
+#      报的是 lettuce 的 URI 解析异常，看起来跟配置八竿子打不着。
+#   2. 没有 initSchema 这回事：Redis 不需要建表，槽位与号段的 key 第一次用到时才创建。
+#      cosid_slot 那套"预建 1024 行"在 Redis 里不存在，`/api/ids/machine` 返回的是同一份语义，
+#      但 `slot` 的分配顺序可能与 JDBC 不同。
+#   3. 换存储**不影响已发出的号**：号段值也在同一个存储里，所以从 jdbc 切到 redis 等于换了一套
+#      号源，老的号段重新从 1 开始——生产环境切存储要挑业务低峰，或者先迁数据。
+cosid:
+  stores:
+    redis:
+      type: redis
+      timeout: 2s
+      options:
+        # 用 Spring 的属性占位符接 Testcontainers 注入的 host/port：
+        # 它在绑定时解析，而 @DynamicPropertySource 的值就在属性源里，所以 IT 不用手拼连接串。
+        uri: redis://${spring.data.redis.host:127.0.0.1}:${spring.data.redis.port:6379}
+  machine:
+    leased:
+      store: redis
+  generators:
+    order:
+      store: redis

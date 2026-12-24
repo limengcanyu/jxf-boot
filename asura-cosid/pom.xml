@@ -30,6 +30,13 @@
             <groupId>me.ahoo.cosid</groupId>
             <artifactId>cosid-store-jdbc</artifactId>
         </dependency>
+        <!-- 第二个存储实现：redis profile 用它，用来验证"换存储只改配置"到底成不成立。
+             它自带 lettuce-core（自己建连接、走 options.uri），不复用 Spring 的 RedisConnectionFactory，
+             所以 redis profile 下整个应用不需要 MySQL。 -->
+        <dependency>
+            <groupId>me.ahoo.cosid</groupId>
+            <artifactId>cosid-store-redis</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>

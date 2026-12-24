@@ -152,6 +152,34 @@ cosid:
         - prefix: "O-"
 ```
 
+### 9.1 存储可替换（D6，已用 IT 验证，不只是"设计上可以"）
+
+配置拆成三份，存储只在 profile 文件里出现：
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `application.yaml` | 端口、数据源、namespace、两个生成器的策略与 codec（**不含 store**） |
+| `application-jdbc.yaml` | 默认 profile：`stores.db` + `machine.leased.store=db` + `order.store=db` |
+| `application-redis.yaml` | redis profile：`stores.redis` + `machine.leased.store=redis` + `order.store=redis` |
+
+为什么不把两套 store 都塞进 `application.yaml` 再用条件开关：
+cosid 的 `stores` 是 Map，声明了不代表使用，但**被引用的 jdbc store 会在启动时执行 `initSchema`**——
+只要它还挂在 `machine.leased.store` 上，redis profile 就仍然需要 MySQL，"不依赖 MySQL"这句话就成空话。
+把引用关系搬进 profile 文件，才做到"切 profile = 切存储"。
+
+三条必须记住的差异：
+
+1. `uri` 是裸连接串（`redis://host:port`），不是 `spring.data.redis.*`；redis store 自带 lettuce，
+   不复用 Spring 的 `RedisConnectionFactory`。IT 里用占位符 `redis://${spring.data.redis.host}:${spring.data.redis.port}`
+   接 Testcontainers 注入的属性——绑定时解析，不需要在测试里手拼字符串。
+2. Redis 没有"预建 1024 个槽位行"这回事，`/api/ids/machine` 语义不变但分配顺序与 JDBC 不同，
+   所以 IT **不断言槽号具体值**，只断言"有槽、区间合理、namespace 正确"。
+3. 切存储不迁数据：号段值存在存储里，jdbc→redis 等于换号源，号段号从 1 重新开始。
+
+验证方式（`RedisStoreEndpointsIT`，6 条）：真起 `redis:7-alpine`，同时把 `spring.datasource.url`
+指到 `127.0.0.1:1`（必然连不上）。如果 cosid 在 redis profile 下还引用 DataSource，
+`initSchema` 会失败、上下文起不来；能启动并正常发号，就证明"换存储只改配置"成立。
+
 ## 10. 验收标准
 
 一个组件做完要过四关，缺一条都算没做完：

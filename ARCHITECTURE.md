@@ -78,7 +78,7 @@ Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支
 | `asura-redisson` | Redisson 4.8 | 分布式锁（模板 + 注解 + 看门狗）、令牌桶限流、`RMapCache`、分布式任务、远程服务（端口 8093，与 `asura-mongodb` 共用） |
 | `asura-redisson-interface` | 无依赖（仅 JDK） | Redisson 远程服务共享契约：`HelloService` + 类型化 DTO（record 自校验），调用方只依赖它、不引入服务端实现 |
 | `asura-caffeine` | Caffeine 3.3 | 四个缓存空间各自策略（`SimpleCacheManager` 逐个建）、`@Cacheable`/`@CachePut`/`@CacheEvict`、原生 `Cache#get(key,loader)` 单飞、命中率监控（端口 8178） |
-| `asura-cosid` | CosId 5.1.2（cosid-spring-boot-starter + cosid-store-jdbc）、MySQL 8.4 | 分布式 ID：雪花号（租约机器号，槽位从 `cosid_slot` 租、TTL 到期回收，重启不重号）+ 号段号（`cosid_range` 一次领 step 个，本地分配）；同一个号的两个视图（long + base62 文本）由同一 codec 编码，不是两次取号（端口 8192） |
+| `asura-cosid` | CosId 5.1.2（starter + store-jdbc / store-redis）、MySQL 8.4、Redis 7 | 分布式 ID：雪花号（租约机器号，槽位按 TTL 租用、到期回收，重启不重号）+ 号段号（一次领 step 个，本地分配）；同一个号的两个视图（long + base62 文本）由同一 codec 编码，不是两次取号；存储可切（`jdbc` 默认 / `redis` profile，切了就不需要 MySQL）（端口 8192） |
 | `asura-hazelcast` | Hazelcast 5.7 | 分布式计数器：`IMap.merge` 原子自增、双节点 `tcp-ip` 组集群（A 写 B 读、`member` 区分节点）、`/api/cluster` 看成员数（端口：单机 8180，双节点 8181 + 8182，集群间 5701/5702） |
 
 ### 2.7 消息队列

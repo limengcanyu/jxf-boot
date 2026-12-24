@@ -1,0 +1,21 @@
+# JDBC 存储 profile（默认）：机器号槽位与号段都落在 MySQL 的 cosid_slot / cosid_range。
+#
+# 为什么单独一个文件：Spring Boot 的 profile 文件按层合并，application.yaml 里的
+# generators.order 只有策略与编码，store 在这里补上——换存储就是换这一行，
+# 而不是把整个 cosid 块复制两份（复制的那两份必然有一天漂移）。
+cosid:
+  stores:
+    db:
+      type: jdbc
+      timeout: 2s
+      options:
+        # 复用 spring.datasource 的连接池，不在这里再写一份 url/username/password。
+        initSchema: true  # demo 用：启动时建三张表。生产关掉，跑 doc/schema-mysql.sql（见 D5）
+  machine:
+    leased:
+      # 机器号从 db 租：TTL 到期自动回收，实例崩了下一个实例能接管，重启也不会发重号。
+      # 这是本模块最值得看的一处——手写 machineId 在多副本下必然撞号。
+      store: db
+  generators:
+    order:
+      store: db
