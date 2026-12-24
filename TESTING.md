@@ -2415,9 +2415,17 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `--top N` | 只看最差的 N 个模块 |
 | `--min-lines N` | 忽略代码行数少于 N 的模块（避免几十行的小模块刷屏） |
 | `--fail-under N` | 全局行覆盖率低于 N% 时退出码为 1，CI 用这个卡门槛 |
+| `--check-baseline` | 与 `scripts/coverage-baseline.txt` 逐模块比对，任一模块跌破 0.5 点退出码为 1 |
+| `--write-baseline` | 合并写基线：只更新本次有报告的模块，保留其它模块旧值 |
+| `--reset-baseline` | 丢弃旧基线，完全按本次报告重写（口径变更时用） |
+| `--tolerance N` | 比对容差，默认 0.5 点 |
 | `--verbose` | 额外打印分支覆盖率与方法覆盖率两列 |
 
 ### 门槛规则
+
+两道门槛同时生效：**全局行覆盖率 ≥ 75%**（防整体崩盘）和**逐模块不跌破基线**
+（防单模块退化被全局均值稀释）。前者在 CI 与 `release-check.sh` 里都卡，后者在
+`release-check.sh` 与 CI 的 `full` job 里都卡。
 
 现值和门槛都在 `MODULE_REVIEW` 4.25 节记账。规则两条：
 

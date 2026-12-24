@@ -75,6 +75,11 @@ jobs:
       - name: 结构检查
         run: mvn -B -ntp -N -DskipTests verify
 
+      # 关卡脚本自己炸掉时退出码也可能是 0（4.6.235 的 $VAR（ 事故），
+      # 所以先花两秒确认 scripts/ 里没有一个脚本是坏的。
+      - name: 脚本自检
+        run: ./scripts/check-script-safety.sh --strict
+
   full:
     name: 全量验证（单测 + 集成测试 + 覆盖率）
     runs-on: ubuntu-latest
@@ -129,6 +134,19 @@ jobs:
           # 护栏，不是目标：1.3.0 起点是 76.43%，这里留一个多点的余量容忍
           # 执行顺序带来的抖动。只许往上抬，抬之前先看 MODULE_REVIEW 第 4.25 节。
           ./scripts/coverage-summary.sh --fail-under 75
+
+      # 全局门槛挡不住"某个模块从 100 掉到 85"：全局 98% 时它被稀释成 0.2 个点。
+      # 基线文件是"仅单测"口径，这里报告是"单测 + IT"口径，数字只会更高，不会误报下跌。
+      - name: 模块级覆盖率基线
+        if: success()
+        run: |
+          ./scripts/coverage-summary.sh --check-baseline | tee /tmp/baseline.txt
+          {
+            echo "### 模块级覆盖率基线"
+            echo '```'
+            cat /tmp/baseline.txt
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
 
       - name: 上传覆盖率数据
         if: always()
