@@ -61,8 +61,9 @@ class UserRepositoryImplTest {
     @Test
     void saveInsertsNewUser() {
         when(mapper.selectById("u1")).thenReturn(null);
+        User user = user();
 
-        repository.save(user());
+        assertThat(repository.save(user)).isSameAs(user);
 
         org.mockito.ArgumentCaptor<UserEntity> inserted = org.mockito.ArgumentCaptor.forClass(UserEntity.class);
         verify(mapper).insert(inserted.capture());
@@ -73,10 +74,15 @@ class UserRepositoryImplTest {
 
     @Test
     void saveUpdatesExistingUser() {
-        when(mapper.selectById("u1")).thenReturn(entity(true));
+        UserEntity existing = entity(true);
+        // 既有行的邮箱与城市故意与内存对象不同：否则「没 copy」也能通过断言
+        existing.setEmail("stale@example.com");
+        existing.setAddressCity("宁波市");
+        when(mapper.selectById("u1")).thenReturn(existing);
         when(mapper.updateById(any(UserEntity.class))).thenReturn(1);
 
-        repository.save(user());
+        User user = user();
+        assertThat(repository.save(user)).isSameAs(user);
 
         org.mockito.ArgumentCaptor<UserEntity> updated = org.mockito.ArgumentCaptor.forClass(UserEntity.class);
         verify(mapper).updateById(updated.capture());

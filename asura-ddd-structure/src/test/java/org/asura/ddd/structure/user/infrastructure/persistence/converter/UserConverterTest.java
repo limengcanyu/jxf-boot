@@ -48,6 +48,9 @@ class UserConverterTest {
     void copyKeepsIdentityAndOverwritesMutableFields() {
         UserEntity entity = entity(true);
         entity.setVersion(7L);
+        // 用户名与创建时间故意改成与内存对象不同的值：否则「没 copy」也能通过断言
+        entity.setUsername("stale-name");
+        entity.setCreatedAt(Instant.parse("2020-01-01T00:00:00Z"));
         User updated = User.reconstruct("u1", "alice", "alice2@example.com",
                 org.asura.ddd.structure.user.domain.model.PhoneNumber.ofChina("13900139000"),
                 new org.asura.ddd.structure.user.domain.model.Address("江苏省", "南京市", "鼓楼区",
@@ -60,9 +63,14 @@ class UserConverterTest {
         assertThat(entity.getVersion()).isEqualTo(7L);
         assertThat(entity.getEmail()).isEqualTo("alice2@example.com");
         assertThat(entity.getPhoneNumber()).isEqualTo("13900139000");
+        assertThat(entity.getUsername()).isEqualTo("alice");
         assertThat(entity.getAddressProvince()).isEqualTo("江苏省");
+        assertThat(entity.getAddressCity()).isEqualTo("南京市");
+        assertThat(entity.getAddressDistrict()).isEqualTo("鼓楼区");
         assertThat(entity.getAddressZipCode()).isEqualTo("210000");
         assertThat(entity.getEnabled()).isFalse();
+        assertThat(entity.getCreatedAt()).isEqualTo(Instant.parse("2026-01-01T00:00:00Z"));
+        assertThat(entity.getUpdatedAt()).isEqualTo(Instant.parse("2026-02-01T00:00:00Z"));
     }
 
     private static UserEntity entity(boolean enabled) {

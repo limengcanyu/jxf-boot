@@ -16,6 +16,8 @@ asura-completablefuture	100.0	67
 asura-configuration-processor	100.0	32
 asura-cosid	100.0	36
 asura-custom-starter-test	100.0	30
+asura-database-samples	100.0	157
+asura-ddd-structure	100.0	358
 asura-disruptor	100.0	48
 asura-flaw	100.0	17
 asura-graphql	98.6	141
@@ -27,10 +29,12 @@ asura-jackson	98.0	49
 asura-knife4j	100.0	49
 asura-log	96.6	88
 asura-logstash	100.0	65
+asura-modulith-structure	100.0	92
 asura-monitor	100.0	7
 asura-neo4j	100.0	5
 asura-redisson-interface	100.0	13
 asura-resilience	100.0	51
 asura-sse	99.4	173
+asura-ssl	92.0	25
 asura-statemachine	100.0	121
 asura-tree	98.3	118

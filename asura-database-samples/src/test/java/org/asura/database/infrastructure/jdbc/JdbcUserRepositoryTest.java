@@ -7,6 +7,7 @@ import java.util.Optional;
 
 import org.asura.database.domain.User;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.RowMapper;
@@ -74,6 +75,13 @@ class JdbcUserRepositoryTest {
     }
 
     @Test
+    void findByEmailReturnsRow() {
+        when(usersQuery.optional()).thenReturn(Optional.of(user(1L)));
+
+        assertThat(repository.findByEmail("u1@example.com")).contains(user(1L));
+    }
+
+    @Test
     void insertBindsAllFourColumns() {
         when(statement.update()).thenReturn(1);
 
@@ -90,6 +98,14 @@ class JdbcUserRepositoryTest {
         assertThat(repository.update(user(1L))).isZero();
         verify(statement).param("name", "张三");
         verify(statement).param("id", 1L);
+    }
+
+    @Test
+    @DisplayName("改到 1 行就返回 1：返回 0 会被上层当成「用户不存在」")
+    void updateReportsAffectedRows() {
+        when(statement.update()).thenReturn(1);
+
+        assertThat(repository.update(user(1L))).isEqualTo(1);
     }
 
     @Test

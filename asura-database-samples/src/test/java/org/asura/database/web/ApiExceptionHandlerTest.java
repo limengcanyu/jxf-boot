@@ -98,6 +98,7 @@ class ApiExceptionHandlerTest {
         ProblemDetail problem = handler.handleIllegalArgument(new IllegalArgumentException("年龄不合法"));
 
         assertThat(problem.getStatus()).isEqualTo(400);
+        assertThat(problem.getTitle()).isEqualTo("请求参数不合法");
         assertThat(problem.getDetail()).isEqualTo("年龄不合法");
     }
 
@@ -169,9 +170,10 @@ class ApiExceptionHandlerTest {
                 null, new HttpHeaders(), HttpStatus.NOT_FOUND, mock(WebRequest.class)));
         assertThat(notFound.getDetail()).isEqualTo("资源不存在：/api/x");
 
-        assertThat(body(handler.handleExceptionInternal(new IllegalStateException("x"),
-                null, new HttpHeaders(), HttpStatus.BAD_REQUEST, mock(WebRequest.class))).getTitle())
-                .isEqualTo("请求参数不合法");
+        ProblemDetail badRequest = body(handler.handleExceptionInternal(new IllegalStateException("x"),
+                null, new HttpHeaders(), HttpStatus.BAD_REQUEST, mock(WebRequest.class)));
+        assertThat(badRequest.getTitle()).isEqualTo("请求参数不合法");
+        assertThat(badRequest.getDetail()).isEqualTo("请求未能完成：HTTP 400");
         assertThat(body(handler.handleExceptionInternal(new IllegalStateException("x"),
                 null, new HttpHeaders(), HttpStatus.CONFLICT, mock(WebRequest.class))).getTitle())
                 .isEqualTo("数据冲突");

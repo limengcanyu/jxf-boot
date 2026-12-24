@@ -45,6 +45,8 @@ MUTATION_MODULES=(
   asura-configuration-processor
   asura-cosid
   asura-custom-starter-test
+  asura-database-samples
+  asura-ddd-structure
   asura-disruptor
   asura-flaw
   asura-graphql
@@ -56,11 +58,13 @@ MUTATION_MODULES=(
   asura-knife4j
   asura-log
   asura-logstash
+  asura-modulith-structure
   asura-monitor
   asura-neo4j
   asura-redisson-interface
   asura-resilience
   asura-sse
+  asura-ssl
   asura-statemachine
   asura-tree
 )

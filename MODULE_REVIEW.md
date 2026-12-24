@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.249 asura-ssl / asura-modulith-structure / asura-database-samples / asura-ddd-structure 进白名单
+
+**首跑探针**：ssl 88.0%（22/25）、modulith-structure 94.5%（86/92）、database-samples 93.0%（146/157）、
+ddd-structure 88.0%（315/358）。共 62 个存活，补完剩 2 个（ssl 的两条等价），其余全部杀掉。
+
+**这一批和前四批不一样的地方**：存活不是散在「某个漏测的类」，而是集中成四类系统性空转——
+①**转换器的 setter 只断言了一半字段**；②**仓储 `save` 的返回值没人看**；③**状态机只测了其中一个迁移**；
+④**值对象的多段文本只测了第一段**。这四类在所有分层示例模块里都会复现。
+
+**asura-ssl（88.0% → 92.0%）**：
+- `RestConfig.restTemplate` 只验了「读超时时请求会失败」，`setConnectTimeout` 完全没人管。
+  连不上和连上不回包是两种不同的失败模式，只测后者等于没测连接超时。
+  补一条反射读 `SimpleClientHttpRequestFactory` 的 `connectTimeout` / `readTimeout` 私有字段（都是 int 毫秒）。
+- 两条等价：`connector.setSecure(false)` 与 `connector.setScheme("http")` 删掉后
+  `getSecure()` / `getScheme()` 返回值不变（Tomcat `Connector` 的默认值就是 false / "http"），
+  人工删除后 4 条用例全绿。这两行是把「这是明文口」写成可读契约，已在等价表登记。
+
+**asura-modulith-structure（94.5% → 100%）**：
+- 406 分支只断言了 title 与 content-type，`detailOf` 返回空串没人发现 → 补 detail 精确断言。
+- 两个仓储的 `findById` / `findName` 只测了「查不到返回空」，**命中分支完全没测**：
+  把 `.optional()` 换成 `Optional.empty()` 照样绿，而这正是「用户登录报不存在」「拒绝原因写成 商品 null」的成因。
+- `OrderSettlementListener` 的两个 `updated == 0` 取反：原用例只断言「不抛异常」，
+  取反后也只是多打一条日志，所以杀不掉。补 Logback `ListAppender` 断言——
+  影响 0 行时必须只有「忽略」一条，不能出现「已确认」/「已拒绝」。
+
+**asura-database-samples（93.0% → 100%）**：
+- `UserApiTest` 的校验失败用例只断言了字段属性存在，没断言 `title`/`detail`；
+  `update` 只断言 200、没断言响应体（返回 null 时 body 为空仍是 200）；`delete` 没 `verify` 服务调用
+  （把 `userService.delete(id)` 删掉，接口照样 204）。
+- `User` 的三个长度/区间边界只测了越界值，合法边界（name 30、age 0/150、email 120）没人测。
+- `JdbcUserRepository` 的 `findByEmail` 只有「查不到」，`update` 只有「影响 0 行」。
+- `detailOf` 的兜底文案（`请求未能完成：HTTP xxx`）没断言。
+
+**asura-ddd-structure（88.0% → 100%，43 个存活全部杀掉）**：
+- **三个 Converter 的 setter 逐个补断言**（Order 7 条、User 5 条、Inventory 1 条、`toItemEntity` 3 条）。
+  关键手法：**既有实体的值必须与内存对象不同**。原来 `entity(true)` 的 username 就是 `alice`、
+  收货地址就是杭州，所以「没 copy」也能通过断言；把既有行改成 `stale-name` / 宁波市 / 旧名称之后，
+  `setUsername`、`setAddressCity`、`setProductName` 这些删除才真的会红。
+- **三个仓储 `save` 的两个分支都断言返回值 `isSameAs(入参)`**，且更新分支的既有行状态/金额故意设成不同值
+  （Order 既有行 PAID/1.00、Inventory 既有行 旧名称/999），否则 `copy` 删掉也不会被发现。
+- **`Order` 的四个迁移各自的前置状态**：原来只测了 `pay` 在 PENDING 下失败。
+  补成一条链：PENDING 下 ship/complete 抛 → confirm → 重复 confirm 抛 → pay → 重复 pay 抛 → ship → 重复 ship 抛 → complete。
+- **`Inventory` 三个变更入口都拒非正数**：原来只测了 `restock(0)`，
+  `reserve(-1)` 等于凭空放出库存、`release(-1)` 等于反向占用，都是实际可被触发的缺陷。
+- **值对象的多段文本**：`Address` / `ShippingAddress` 四个文本字段各有一条 `requireText`，
+  原来只测了省份，补城市/区县/详情三条。
+- **合法边界**：`Inventory.create` 的 0 元 / 0 库存、`reserve` 恰好用满可用量、
+  `OrderItem` 的 0 元赠品行、`Order.createdAt/updatedAt` 非 null。
+- `BadRequestException.title()` 返回空串：领域异常的标题从没被断言过（400 的 title 断言走的是框架兜底分支）。
+
+**踩坑两条**：
+- `LambdaQueryWrapper` 的 `getSqlSegment()` 在纯单测里要手工注册 `TableInfo`
+  （`TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), OrderEntity.class)`），
+  否则报 `can not find lambda cache for this entity`。`getParamNameValuePairs()` 在未渲染 SQL 时是空的，不能用来断言。
+- `OrderTest` 里把 `confirm()` 当成「PENDING 下的非法迁移」写错过一次：PENDING→CONFIRMED 正是第一个合法迁移。
+
 ### 4.6.248 asura-monitor / asura-knife4j / asura-logstash / asura-graphql 进白名单
 
 **首跑探针**：monitor 100%（7/7，一次通过）、knife4j 98.0%（48/49）、logstash 92.3%（60/65）、

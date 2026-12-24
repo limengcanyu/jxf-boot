@@ -118,6 +118,20 @@ class UserTest {
     }
 
     @Test
+    void addressRejectsEveryBlankPart() {
+        // 四个文本字段各有一次校验：只测省份的话，把城市/区县/详情的校验删掉也照样绿
+        assertThatThrownBy(() -> new Address("浙江省", " ", "西湖区", "文三路 100 号", "310000"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("城市不能为空");
+        assertThatThrownBy(() -> new Address("浙江省", "杭州市", " ", "文三路 100 号", "310000"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("区县不能为空");
+        assertThatThrownBy(() -> new Address("浙江省", "杭州市", "西湖区", " ", "310000"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("详细地址不能为空");
+    }
+
+    @Test
     void registerRejectsNullUsernamePhoneOrAddress() {
         assertThatThrownBy(() -> User.register(null, "alice@example.com", PhoneNumber.ofChina("13800138000"), ADDRESS))
                 .isInstanceOf(BadRequestException.class)

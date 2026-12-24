@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 28 个模块，约 11 分钟
+./scripts/mutation-check.sh --all                # 白名单 32 个模块，约 13 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2522,16 +2522,17 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 三条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 28 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   白名单现在 32 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
    `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
-   `asura-disruptor` / `asura-flaw` / `asura-graphql` / `asura-guava` /
-   `asura-http-client` / `asura-hutool` / `asura-i18n` / `asura-jackson` /
-   `asura-knife4j` / `asura-log` / `asura-logstash` / `asura-monitor` / `asura-neo4j` /
-   `asura-redisson-interface` / `asura-resilience` / `asura-sse` /
+   `asura-database-samples` / `asura-ddd-structure` / `asura-disruptor` / `asura-flaw` /
+   `asura-graphql` / `asura-guava` / `asura-http-client` / `asura-hutool` / `asura-i18n` /
+   `asura-jackson` / `asura-knife4j` / `asura-log` / `asura-logstash` /
+   `asura-modulith-structure` / `asura-monitor` / `asura-neo4j` /
+   `asura-redisson-interface` / `asura-resilience` / `asura-sse` / `asura-ssl` /
    `asura-statemachine` / `asura-tree`
-   ——纯单测、有真实断言。`--all` 28 个模块、1500 多个变异约 11 分钟
+   ——纯单测、有真实断言。`--all` 32 个模块、1900 多个变异约 13 分钟
    （带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **口径是 killed / (全部变异 − NO_COVERAGE)**，与 PIT 的 "Test strength" 一致。
@@ -2609,8 +2610,12 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-knife4j` | 100.0% | 49 | 首跑 98.0%，补 `OpenApiConfig` 的 title/version/description/contact/license/servers 断言后满分 |
 | `asura-logstash` | 100.0% | 65 | 首跑 92.3%，补「`Retry-After` 透传」「接口不存在带 title」「count 1/1000 边界」「日志真进 appender（条数/首条文案/MDC）」后满分 |
 | `asura-graphql` | 98.6% | 141 | 首跑 92.2%，补「inline 套娃 4 层仍算自省、6 层不算」「year 1000/2100」「size 1/20」「批量取书/取作者真过滤」「save 返回入参」「Bean 工厂非 null」后 98.6%，2 个存活（见下，其中一条是 PIT 测试选择问题） |
+| `asura-ssl` | 92.0% | 25 | 首跑 88.0%，补「connectTimeout/readTimeout 真的写进工厂」后 92.0%，2 个等价变异（`setSecure(false)`/`setScheme("http")` 与 Tomcat `Connector` 默认值相同） |
+| `asura-modulith-structure` | 100.0% | 92 | 首跑 94.5%，补「406 的 detail」「findById/findName 命中要返回行」「影响 0 行时不能打已确认/已拒绝」后满分（1 个 NO_COVERAGE 不计分母） |
+| `asura-database-samples` | 100.0% | 157 | 首跑 93.0%，补「校验失败带 title/detail」「update 响应体」「delete 真的调到 service」「findByEmail 命中」「update 返回 1」「name 30 / age 0-150 / email 120 边界」「兜底 detail」后满分 |
+| `asura-ddd-structure` | 100.0% | 358 | 首跑 88.0%（43 个存活），补「三个 Converter 每个 setter 都写对」「save 两分支返回值 + 既有行值故意不同」「四个状态迁移各自的前置检查」「库存三个变更入口都拒非正数」「reserve 恰好用满可用量」「地址四段文本各自校验」「0 元行/0 元商品合法」「时间戳非 null」后满分 |
 
-**还没做的**：白名单 28 个模块（占 75 个模块的 37%）。扩白名单是下一步，
+**还没做的**：白名单 32 个模块（占 75 个模块的 43%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

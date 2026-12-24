@@ -81,6 +81,38 @@ class OrderConverterTest {
         assertThat(entity.getQuantity()).isEqualTo(2);
     }
 
+    @Test
+    void copyWritesEveryColumnOfAddressAndTimestamps() {
+        OrderEntity entity = new OrderEntity();
+        entity.setId("o1");
+        Instant created = Instant.parse("2026-02-01T00:00:00Z");
+        Instant updated = Instant.parse("2026-02-02T00:00:00Z");
+        Order order = Order.reconstruct("o1", "u1",
+                new ShippingAddress("浙江省", "杭州市", "西湖区", "文三路 100 号", "310000"),
+                OrderStatus.PENDING,
+                List.of(OrderItem.reconstruct("l1", "p1", "机械键盘", new BigDecimal("399.00"), 2)),
+                created, updated);
+
+        OrderConverter.copy(order, entity);
+
+        // 收货地址是拆成五列存的：省市区任一列漏写，用户看到的地址就是错的，但金额与状态照样对
+        assertThat(entity.getShippingProvince()).isEqualTo("浙江省");
+        assertThat(entity.getShippingDistrict()).isEqualTo("西湖区");
+        assertThat(entity.getShippingDetail()).isEqualTo("文三路 100 号");
+        // 时间戳漏写会让「按更新时间排序」直接失效，也不影响主流程
+        assertThat(entity.getCreatedAt()).isEqualTo(created);
+        assertThat(entity.getUpdatedAt()).isEqualTo(updated);
+    }
+
+    @Test
+    void toItemEntityWritesEveryColumnOfLine() {
+        OrderItemEntity entity = OrderConverter.toItemEntity("o1", order().items().get(0));
+
+        assertThat(entity.getId()).isEqualTo("l1");
+        assertThat(entity.getProductName()).isEqualTo("机械键盘");
+        assertThat(entity.getUnitPrice()).isEqualByComparingTo("399.00");
+    }
+
     private static OrderEntity orderEntity() {
         OrderEntity entity = new OrderEntity();
         entity.setId("o1");

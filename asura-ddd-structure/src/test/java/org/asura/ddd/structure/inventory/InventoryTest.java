@@ -80,6 +80,44 @@ class InventoryTest {
     }
 
     @Test
+    void everyMutationRejectsNonPositiveAmount() {
+        Inventory inventory = inventory(5);
+
+        // 数量 <= 0 必须在三个入口都挡住：负数会反向改数字（reserve(-1) 等于凭空放出库存），
+        // 0 则是无意义的空写。只测 restock 一条的话，另外三个入口删掉校验也照样绿。
+        assertThatThrownBy(() -> inventory.reserve(0))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("必须为正数");
+        assertThatThrownBy(() -> inventory.release(-1))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("必须为正数");
+        assertThatThrownBy(() -> inventory.confirmShipment(0))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("必须为正数");
+    }
+
+    @Test
+    void reserveExactlyAvailableSucceeds() {
+        Inventory inventory = inventory(5);
+        inventory.reserve(2);
+
+        // 可用量 3：占用 3 必须成功（边界是「不够才拒」，不是「必须留一件」）
+        inventory.reserve(3);
+
+        assertThat(inventory.available()).isZero();
+        assertThat(inventory.reservedQuantity()).isEqualTo(5);
+    }
+
+    @Test
+    void createAcceptsZeroPriceAndZeroStock() {
+        Inventory inventory = Inventory.create("p1", "赠品", BigDecimal.ZERO, 0);
+
+        assertThat(inventory.unitPrice()).isEqualByComparingTo("0");
+        assertThat(inventory.quantity()).isZero();
+        assertThat(inventory.available()).isZero();
+    }
+
+    @Test
     void createRejectsBadFields() {
         assertThatThrownBy(() -> Inventory.create(" ", "机械键盘", BigDecimal.ONE, 1))
                 .isInstanceOf(BadRequestException.class)

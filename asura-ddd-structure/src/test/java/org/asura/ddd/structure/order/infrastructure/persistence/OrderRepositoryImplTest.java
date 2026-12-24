@@ -7,6 +7,10 @@ import org.asura.ddd.structure.order.domain.model.OrderItem;
 import org.asura.ddd.structure.order.domain.model.ShippingAddress;
 import org.asura.ddd.structure.shared.exception.ConflictException;
 import org.asura.ddd.structure.shared.model.PageResult;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -32,6 +36,14 @@ class OrderRepositoryImplTest {
     private OrderMapper orderMapper;
     private OrderItemMapper orderItemMapper;
     private OrderRepositoryImpl repository;
+
+    @BeforeAll
+    static void registerTableInfo() {
+        // LambdaQueryWrapper 要把方法引用解析成列名，需要 TableInfo 缓存；
+        // 纯单测不启 MyBatis-Plus 上下文，这里手工注册一次。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""),
+                OrderEntity.class);
+    }
 
     @BeforeEach
     void setUp() {
@@ -63,8 +75,9 @@ class OrderRepositoryImplTest {
     @Test
     void saveInsertsOrderAndItemsOnlyOnce() {
         when(orderMapper.selectById("o1")).thenReturn(null);
+        Order order = order();
 
-        repository.save(order());
+        assertThat(repository.save(order)).isSameAs(order);
 
         verify(orderMapper).insert(any(OrderEntity.class));
         verify(orderItemMapper, times(1)).insert(any(OrderItemEntity.class));
@@ -74,10 +87,15 @@ class OrderRepositoryImplTest {
 
     @Test
     void saveUpdatesExistingOrder() {
-        when(orderMapper.selectById("o1")).thenReturn(orderEntity());
+        OrderEntity existing = orderEntity();
+        // 既有行的状态与总数故意与内存里的订单不同，否则「没 copy」也能通过断言
+        existing.setStatus("PAID");
+        existing.setTotalAmount(new java.math.BigDecimal("1.00"));
+        when(orderMapper.selectById("o1")).thenReturn(existing);
         when(orderMapper.updateById(any(OrderEntity.class))).thenReturn(1);
 
-        repository.save(order());
+        Order order = order();
+        assertThat(repository.save(order)).isSameAs(order);
 
         org.mockito.ArgumentCaptor<OrderEntity> updated = org.mockito.ArgumentCaptor.forClass(OrderEntity.class);
         verify(orderMapper).updateById(updated.capture());
@@ -94,6 +112,46 @@ class OrderRepositoryImplTest {
                 .isInstanceOf(ConflictException.class)
                 .hasMessageContaining("并发修改");
         verify(orderItemMapper, never()).delete(any());
+    }
+
+    @Test
+    void searchFiltersByUserAndStatusWhenGiven() {
+        Page<OrderEntity> page = new Page<>(1, 20);
+        page.setRecords(List.of());
+        page.setTotal(0);
+        when(orderMapper.selectPage(any(), any())).thenReturn(page);
+        org.mockito.ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<OrderEntity>>
+                captor = org.mockito.ArgumentCaptor.forClass(
+                        com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper.class);
+
+        repository.search("u1", OrderStatus.PENDING, 1, 20);
+
+        verify(orderMapper).selectPage(any(), captor.capture());
+        String sql = captor.getValue().getSqlSegment().toLowerCase(java.util.Locale.ROOT);
+        assertThat(sql)
+                .as("订单列表不按用户过滤会把别人的订单返回给当前用户")
+                .contains("user_id");
+        assertThat(sql)
+                .as("状态过滤失效时「待支付」列表里会混进已支付订单")
+                .contains("status");
+    }
+
+    @Test
+    void searchDoesNotFilterWhenConditionsAreBlank() {
+        Page<OrderEntity> page = new Page<>(1, 20);
+        page.setRecords(List.of());
+        page.setTotal(0);
+        when(orderMapper.selectPage(any(), any())).thenReturn(page);
+        org.mockito.ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<OrderEntity>>
+                captor = org.mockito.ArgumentCaptor.forClass(
+                        com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper.class);
+
+        repository.search("  ", null, 1, 20);
+
+        verify(orderMapper).selectPage(any(), captor.capture());
+        assertThat(captor.getValue().getSqlSegment().toLowerCase(java.util.Locale.ROOT))
+                .doesNotContain("user_id")
+                .doesNotContain("status");
     }
 
     @Test
