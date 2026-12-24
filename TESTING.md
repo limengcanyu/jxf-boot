@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单十个模块，约 5 分钟
+./scripts/mutation-check.sh --all                # 白名单 28 个模块，约 11 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2522,15 +2522,16 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 三条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 24 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   白名单现在 28 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
    `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
-   `asura-disruptor` / `asura-flaw` / `asura-guava` / `asura-http-client` /
-   `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-log` / `asura-neo4j` /
+   `asura-disruptor` / `asura-flaw` / `asura-graphql` / `asura-guava` /
+   `asura-http-client` / `asura-hutool` / `asura-i18n` / `asura-jackson` /
+   `asura-knife4j` / `asura-log` / `asura-logstash` / `asura-monitor` / `asura-neo4j` /
    `asura-redisson-interface` / `asura-resilience` / `asura-sse` /
    `asura-statemachine` / `asura-tree`
-   ——纯单测、有真实断言。`--all` 24 个模块、1400 多个变异约 10 分钟
+   ——纯单测、有真实断言。`--all` 28 个模块、1500 多个变异约 11 分钟
    （带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **口径是 killed / (全部变异 − NO_COVERAGE)**，与 PIT 的 "Test strength" 一致。
@@ -2538,6 +2539,18 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 3. **等价变异必须登记**。有些字节码改动在语义上与原文完全一致（`HashMap` 初始容量乘 2 改除 2、
    `>` 改 `>=` 而结果只用于比较），任何测试都杀不掉——除非去读实现细节，那就变成脆弱测试。
    这类登记在 `scripts/mutation-equivalents.txt`，逐条写理由。登记不是豁免扣分，是解释。
+
+   登记时要分清两种「杀不掉」：**语义等价**（改法真的不改变行为）与 **PIT 漏选测试**
+   （改法会改变行为、现有测试也真能红，但 PIT 判它存活）。后者的代表是
+   `asura-graphql` 的 `DepthLimitInstrumentation.beginExecuteOperation:73`：
+   人工把 `return limiter.beginExecuteOperation(...)` 改成 `return null`，
+   `abortsDeepQueryWithCode` 与 `introspectionBypassesStrictLimit` 两条真执行用例立刻变红，
+   而同批 141 个变异里其余 139 个都能正常选中并杀死，只有这一个被判存活。
+   想绕开 PIT 用直接单调用例钉住返回值也走不通：`MaxQueryDepthInstrumentation` 要求
+   `ExecutionContext` 的 schema / document / executionInput / coercedVariables / graphQLContext
+   全部非空，还要拿到对应类型的 `InstrumentationState`，单测里凑不出这套上下文。
+   这类条目在理由里必须写明「人工变异可红、PIT 未选到该测试」，并注明改动这行要补一次真执行验收 ——
+   否则下一个人会把「PIT 说存活」误读成「这行没人测」。
 
 ### 与覆盖率的关系
 
@@ -2592,8 +2605,12 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-resilience` | 100.0% | 51 | 首跑 94.1%，补「池线程是 daemon」「bulkhead 真的睡 500ms」「打断后中断标记回填」后满分 |
 | `asura-caffeine` | 98.8% | 85 | 首跑 94.1%，补「clearCache 真的清空」「商品返回真实字段」「回源真的等 latencyMillis」后 98.8%，1 个等价变异（`sleep(0)`） |
 | `asura-async` | 98.8% | 82 | 首跑 87.8%，补「校验失败带 title」「兜底 detail 带状态码」「下游延迟真的睡」「costMillis 量级」「关池等任务两项」「审计前先设租户」后 98.8%，1 个等价变异（默认 AbortPolicy） |
+| `asura-monitor` | 100.0% | 7 | 一次通过（类少、面窄） |
+| `asura-knife4j` | 100.0% | 49 | 首跑 98.0%，补 `OpenApiConfig` 的 title/version/description/contact/license/servers 断言后满分 |
+| `asura-logstash` | 100.0% | 65 | 首跑 92.3%，补「`Retry-After` 透传」「接口不存在带 title」「count 1/1000 边界」「日志真进 appender（条数/首条文案/MDC）」后满分 |
+| `asura-graphql` | 98.6% | 141 | 首跑 92.2%，补「inline 套娃 4 层仍算自省、6 层不算」「year 1000/2100」「size 1/20」「批量取书/取作者真过滤」「save 返回入参」「Bean 工厂非 null」后 98.6%，2 个存活（见下，其中一条是 PIT 测试选择问题） |
 
-**还没做的**：白名单 24 个模块（占 75 个模块的 32%）。扩白名单是下一步，
+**还没做的**：白名单 28 个模块（占 75 个模块的 37%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

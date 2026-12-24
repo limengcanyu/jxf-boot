@@ -47,12 +47,16 @@ MUTATION_MODULES=(
   asura-custom-starter-test
   asura-disruptor
   asura-flaw
+  asura-graphql
   asura-guava
   asura-http-client
   asura-hutool
   asura-i18n
   asura-jackson
+  asura-knife4j
   asura-log
+  asura-logstash
+  asura-monitor
   asura-neo4j
   asura-redisson-interface
   asura-resilience

@@ -48,6 +48,25 @@ class InMemoryAuthorRepositoryTest {
     }
 
     @Test
+    @DisplayName("批量取作者要真的过滤：不在 id 集合里的作者不能混进来")
+    void batchLookupFiltersByIds() {
+        List<Author> authors = repository.findByIdIn(List.of("a1"));
+
+        assertThat(authors).isNotEmpty();
+        assertThat(authors).allSatisfy(author -> assertThat(author.id()).isEqualTo("a1"));
+        assertThat(authors).hasSizeLessThan(repository.count());
+    }
+
+    @Test
+    @DisplayName("save 返回刚存进去的作者：返回 null 会让 @Mutation 的响应体是空")
+    void saveReturnsStoredAuthor() {
+        Author author = new Author("a-new", "新作者", "中国");
+
+        assertThat(repository.save(author)).isSameAs(author);
+        assertThat(repository.existsById("a-new")).isTrue();
+    }
+
+    @Test
     @DisplayName("existsById 不进入计数：它不该污染 stats")
     void existsByIdDoesNotCount() {
         assertThat(repository.existsById("a1")).isTrue();

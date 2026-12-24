@@ -106,6 +106,8 @@ class LogstashControllerTest {
 
 		assertThat(response.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
 		assertThat(response.getResponseBody()).contains("接口不存在").contains("/nope");
+		// title 要单独断言：detail 里也带"接口不存在"，只看 contains 的话 title 被换成空串照样过
+		assertThat(response.getResponseBody()).contains("\"title\":\"接口不存在\"");
 		assertThat(response.getResponseBody()).doesNotContain("\"error\"");
 	}
 
@@ -129,6 +131,42 @@ class LogstashControllerTest {
 		EntityExchangeResult<String> tooBig = get("/printLog?count=1001", String.class);
 		assertThat(tooBig.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
 		assertThat(tooBig.getResponseBody()).contains("收到 1001");
+	}
+
+	@Test
+	@DisplayName("count 的两个合法边界 1 与 1000 都能通过，不是只有越界才被测过")
+	void acceptsBothCountBoundaries() {
+		// 用 trace：root 是 INFO，trace 被过滤掉，所以不会真打 1000 行日志
+		LogstashController.LogRecord one = new LogstashController().printLog("trace", 1);
+		assertThat(one.count()).isEqualTo(1);
+
+		LogstashController.LogRecord max = new LogstashController().printLog("trace", 1000);
+		assertThat(max.count()).isEqualTo(1000);
+		assertThat(max.written()).isZero();
+	}
+
+	@Test
+	@DisplayName("日志真的写到了 logger：不能只把 written 加一，容器里什么都没有")
+	void printLogReallyWritesToLogger() {
+		ch.qos.logback.classic.Logger logger =
+				(ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(LogstashController.class);
+		ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+				new ch.qos.logback.core.read.ListAppender<>();
+		appender.start();
+		logger.addAppender(appender);
+		try {
+			LogstashController.LogRecord record = new LogstashController().printLog("info", 3);
+
+			assertThat(record.written()).isEqualTo(3);
+			assertThat(appender.list)
+					.as("删掉 level.log / action.log 之后这里一条都收不到")
+					.hasSize(3);
+			assertThat(appender.list.get(0).getFormattedMessage()).isEqualTo("第 1 / 3 条日志");
+			assertThat(appender.list.get(0).getMDCPropertyMap()).containsEntry("traceId", record.traceId());
+		}
+		finally {
+			logger.detachAppender(appender);
+		}
 	}
 
 	@Test

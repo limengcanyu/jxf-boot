@@ -52,6 +52,18 @@ class ApiExceptionHandlerTest {
 	}
 
 	@Test
+	@DisplayName("调用方给的自定义响应头必须原样透传（Retry-After 丢了，客户端只能立刻重试）")
+	void passesThroughCallerHeaders() {
+		HttpHeaders requestHeaders = new HttpHeaders();
+		requestHeaders.set("Retry-After", "3");
+
+		ResponseEntity<Object> response = handler.handleExceptionInternal(
+				new IllegalStateException("x"), null, requestHeaders, HttpStatus.TOO_MANY_REQUESTS, null);
+
+		assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo("3");
+	}
+
+	@Test
 	@DisplayName("406：显式声明 problem+json，否则内容协商已失败时响应体是空的")
 	void notAcceptableSetsProblemJson() {
 		HttpMediaTypeNotAcceptableException ex =

@@ -125,7 +125,7 @@ curl "http://localhost:8154/printLog?level=trace&count=3"
 ## 7. 测试
 
 ```bash
-# 38 条单元（含真起 Tomcat 的接口测试）
+# 41 条单元（含真起 Tomcat 的接口测试）
 mvn -pl asura-logstash -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 
 # 8 条集成

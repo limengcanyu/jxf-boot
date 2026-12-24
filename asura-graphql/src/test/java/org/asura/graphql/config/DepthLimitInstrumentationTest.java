@@ -81,6 +81,26 @@ class DepthLimitInstrumentationTest {
     }
 
     @Test
+    @DisplayName("inline fragment 套娃超过 4 层也算业务查询：深度不递增就会一路跟到底，把自省上限开后门")
+    void deeplyNestedInlineFragmentsAreNotIntrospection() {
+        assertThat(isIntrospection("""
+                { ... on Query { ... on Query { ... on Query { ... on Query { ... on Query {
+                    ... on Query { __schema { types { name } } }
+                } } } } } }
+                """)).isFalse();
+    }
+
+    @Test
+    @DisplayName("恰好用满 4 层 fragment 仍按自省处理：上限是「超过 4 层才停」，不是「到第 4 层就停」")
+    void fourNestedInlineFragmentsAreStillIntrospection() {
+        assertThat(isIntrospection("""
+                { ... on Query { ... on Query { ... on Query { ... on Query {
+                    __schema { types { name } }
+                } } } } }
+                """)).isTrue();
+    }
+
+    @Test
     @DisplayName("fragment 找不到、套娃超过 4 层、没传 operation 都按业务查询处理")
     void unknownOrTooDeepFragmentFallsBackToStrictLimit() {
         assertThat(isIntrospection("query Q { ...Missing }")).isFalse();

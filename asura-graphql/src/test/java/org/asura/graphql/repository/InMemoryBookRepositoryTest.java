@@ -60,6 +60,27 @@ class InMemoryBookRepositoryTest {
     }
 
     @Test
+    @DisplayName("批量按作者取书要真的过滤：不属于这些作者的书不能混进来")
+    void batchLookupFiltersByAuthor() {
+        repository.save(new Book("b-other", "别的作者的书", "a9", 2000, 100));
+
+        List<Book> books = repository.findByAuthorIdIn(List.of("a1"));
+
+        assertThat(books).isNotEmpty();
+        assertThat(books).allSatisfy(book -> assertThat(book.authorId()).isEqualTo("a1"));
+        assertThat(books).extracting(Book::id).doesNotContain("b-other");
+    }
+
+    @Test
+    @DisplayName("save 返回刚存进去的那本书，返回 null 会让上层拿到空对象")
+    void saveReturnsStoredBook() {
+        Book book = new Book("b-new", "新书", "a1", 2020, 100);
+
+        assertThat(repository.save(book)).isSameAs(book);
+        assertThat(repository.findById("b-new")).contains(book);
+    }
+
+    @Test
     @DisplayName("页码大到乘法溢出时返回空页，不能把 IndexOutOfBoundsException 漏给调用方")
     void hugePageNumberDoesNotOverflow() {
         BookPage page = repository.findPage(Integer.MAX_VALUE, 20);

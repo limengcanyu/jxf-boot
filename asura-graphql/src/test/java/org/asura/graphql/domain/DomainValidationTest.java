@@ -76,6 +76,13 @@ class DomainValidationTest {
     }
 
     @Test
+    @DisplayName("year 的两个合法边界 1000 与 2100 都要放行，别把边界值当成越界")
+    void acceptsYearBoundaries() {
+        assertThat(new Book("b1", "书", "a1", 1000, 100).year()).isEqualTo(1000);
+        assertThat(new Book("b2", "书", "a1", 2100, 100).year()).isEqualTo(2100);
+    }
+
+    @Test
     @DisplayName("Book 是 record，按值相等：@BatchMapping 靠它把结果分发回父对象")
     void bookEqualsByValue() {
         assertThat(new Book("b1", "书", "a1", 2000, 100))
