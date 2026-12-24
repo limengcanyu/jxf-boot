@@ -1,20 +1,17 @@
 package org.asura.caffeine;
 
-import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -28,34 +25,56 @@ import static org.assertj.core.api.Assertions.assertThat;
  * {@code ResponseEntityExceptionHandler} 处理，自己写了兜底就会抢先。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@AutoConfigureTestRestTemplate
 class HttpErrorShapeIT {
 
-    @Autowired
-    private TestRestTemplate rest;
+    @LocalServerPort
+    private int port;
+
+    private RestTestClient client;
+
+    @BeforeEach
+    void setUp() {
+        client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+    }
+
+    private EntityExchangeResult<Map> get(String path) {
+        return client.get().uri(path).exchange().expectBody(Map.class).returnResult();
+    }
+
+    /** 原样发一个请求：method + 可选 body + 可选 Content-Type / Accept。 */
+    private <T> EntityExchangeResult<T> exchange(HttpMethod method, String path, Object body,
+                                                 MediaType contentType, MediaType accept, Class<T> type) {
+        RestTestClient.RequestBodySpec spec = client.method(method).uri(path);
+        if (contentType != null) {
+            spec = spec.contentType(contentType);
+        }
+        if (accept != null) {
+            spec = spec.accept(accept);
+        }
+        RestTestClient.RequestHeadersSpec<?> ready = body == null ? spec : spec.body(body);
+        return ready.exchange().expectBody(type).returnResult();
+    }
 
     @Test
     @DisplayName("路径不存在：404 + {error,status,details}，不是 500")
     void unknownPathIs404() {
-        ResponseEntity<Map> response = rest.getForEntity("/no-such-endpoint", Map.class);
+        EntityExchangeResult<Map> response = get("/no-such-endpoint");
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(response.getBody()).containsEntry("error", "not-found");
-        assertThat(response.getBody()).containsEntry("status", 404);
+        assertThat(response.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getResponseBody()).containsEntry("error", "not-found");
+        assertThat(response.getResponseBody()).containsEntry("status", 404);
     }
 
     @Test
     @DisplayName("小数给 age：400 + integer-required 点名，而不是 malformed-json")
     void fractionalAgeUsesIntegerRequired() {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        ResponseEntity<Map> response = rest.exchange("/api/users", HttpMethod.POST,
-                new HttpEntity<>("{\"userId\":1,\"userName\":\"a\",\"age\":-0.5}", headers), Map.class);
+        EntityExchangeResult<Map> response = exchange(HttpMethod.POST, "/api/users",
+                "{\"userId\":1,\"userName\":\"a\",\"age\":-0.5}", MediaType.APPLICATION_JSON, null, Map.class);
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(response.getBody()).containsEntry("error", "integer-required");
-        assertThat(response.getBody().get("details").toString()).contains("字段 age 只能是整数");
-        assertThat(response.getBody()).doesNotContainKey("trace");
+        assertThat(response.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getResponseBody()).containsEntry("error", "integer-required");
+        assertThat(response.getResponseBody().get("details").toString()).contains("字段 age 只能是整数");
+        assertThat(response.getResponseBody()).doesNotContainKey("trace");
     }
 
     @Test
@@ -63,64 +82,54 @@ class HttpErrorShapeIT {
     void wrongMethodIs405() {
         // GET 打一个只接受 POST/DELETE 的路径；注意这里不能拿 /api/cache/users/{id} 试，
         // 它支持 POST，走到 Content-Type 解析就不是 405 了
-        ResponseEntity<Map> response = rest.exchange("/api/users", HttpMethod.DELETE, null, Map.class);
+        EntityExchangeResult<Map> response = exchange(HttpMethod.DELETE, "/api/users", null, null, null, Map.class);
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
-        assertThat(response.getBody()).containsEntry("error", "method-not-allowed");
+        assertThat(response.getStatus()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(response.getResponseBody()).containsEntry("error", "method-not-allowed");
     }
 
     @Test
     @DisplayName("Content-Type 不支持：415 + unsupported-media-type，不是 500")
     void wrongContentTypeIs415() {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.TEXT_PLAIN);
-        ResponseEntity<Map> response = rest.exchange(
-                "/api/users", HttpMethod.POST, new HttpEntity<>("hi", headers), Map.class);
+        EntityExchangeResult<Map> response = exchange(HttpMethod.POST, "/api/users",
+                "hi", MediaType.TEXT_PLAIN, null, Map.class);
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
-        assertThat(response.getBody()).containsEntry("error", "unsupported-media-type");
+        assertThat(response.getStatus()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(response.getResponseBody()).containsEntry("error", "unsupported-media-type");
         // getContentType() 带 charset，断言子串就够
-        assertThat(String.valueOf(response.getBody().get("details"))).contains("text/plain");
+        assertThat(String.valueOf(response.getResponseBody().get("details"))).contains("text/plain");
     }
 
     @Test
     @DisplayName("字段校验失败：400 + invalid-argument，并且 details 落到具体字段")
     void invalidBodyIs400() {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        ResponseEntity<Map> response = rest.exchange("/api/users", HttpMethod.POST,
-                new HttpEntity<>("{\"userId\":0,\"userName\":\"  \"}", headers), Map.class);
+        EntityExchangeResult<Map> response = exchange(HttpMethod.POST, "/api/users",
+                "{\"userId\":0,\"userName\":\"  \"}", MediaType.APPLICATION_JSON, null, Map.class);
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(response.getBody()).containsEntry("error", "invalid-argument");
-        assertThat(String.valueOf(response.getBody().get("details"))).contains("userId");
+        assertThat(response.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getResponseBody()).containsEntry("error", "invalid-argument");
+        assertThat(String.valueOf(response.getResponseBody().get("details"))).contains("userId");
     }
 
     @Test
     @DisplayName("Accept 只认 XML：406 + JSON body，不是 500 + 0 字节")
     void notAcceptableIs406() {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setAccept(List.of(MediaType.APPLICATION_XML));
-
-        ResponseEntity<Map> response = rest.exchange("/api/users/1", HttpMethod.GET,
-                new HttpEntity<>(headers), Map.class);
+        EntityExchangeResult<Map> response = exchange(HttpMethod.GET, "/api/users/1",
+                null, null, MediaType.APPLICATION_XML, Map.class);
 
         // 改前这里是 500 + Content-Length: 0：写 body 时又按 Accept 协商一次，失败后转 sendError(500)
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
-        assertThat(response.getBody()).containsEntry("error", "not-acceptable");
+        assertThat(response.getStatus()).isEqualTo(HttpStatus.NOT_ACCEPTABLE);
+        assertThat(response.getResponseBody()).containsEntry("error", "not-acceptable");
     }
 
     @Test
     @DisplayName("Accept 只认 XML 时 404 也不能退化成 500：错误体的格式不该由调用方决定")
     void notFoundSurvivesXmlAccept() {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setAccept(List.of(MediaType.APPLICATION_XML));
-
-        ResponseEntity<Map> response = rest.exchange("/api/users/999", HttpMethod.GET,
-                new HttpEntity<>(headers), Map.class);
+        EntityExchangeResult<Map> response = exchange(HttpMethod.GET, "/api/users/999",
+                null, null, MediaType.APPLICATION_XML, Map.class);
 
         // 改前 handleNotFound 报 Failure in @ExceptionHandler，客户端收到 500 + 0 字节
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(response.getBody()).containsEntry("error", "user-not-found");
+        assertThat(response.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getResponseBody()).containsEntry("error", "user-not-found");
     }
 }

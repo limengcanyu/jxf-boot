@@ -2480,11 +2480,86 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | 12 | 文档数字 | `check-doc-numbers.sh` | README 写的测试条数与报告不符 |
 | 13 | 测试卫生 | `check-test-hygiene.sh` | `@MockBean`/`@SpyBean`，或方法内新建 HTTP 客户端 |
 
-已知缺口（4.6.219 登记）：Boot 4.2 已把 `org.springframework.boot.resttestclient.TestRestTemplate` 与
+已知缺口（4.6.219 登记，4.6.226 起迁移中）：Boot 4.2 已把 `org.springframework.boot.resttestclient.TestRestTemplate` 与
 `@AutoConfigureTestRestTemplate` 标为 `@Deprecated(forRemoval = true)`——编译时 8 条警告/模块。
-全仓 36 个测试类都用它，替代品是 spring-test 的 `RestTestClient`（绑 `RANDOM_PORT` 需要 `@LocalServerPort`）。
-这是**一次全仓性迁移**，不在单模块轮次里做：单独排一轮把 36 处换掉，同步改 `TESTING.md` 的范式说明与本节三条相关经验。
-在那一轮之前，新写 IT 仍按现范式用 `TestRestTemplate`，不要在一个模块里混两套。
+替代品是 spring-test 7 的 `RestTestClient`（`org.springframework.test.web.servlet.client.RestTestClient`）。
+**从 4.6.226 起新写 IT 一律用 `RestTestClient`，不再新增 `TestRestTemplate`**；存量按模块分批迁移，
+每批跑通该模块的 IT 再提交，不在一个模块里混两套。
+
+标准写法（三件套）：
+
+```java
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class XxxIT {
+    @LocalServerPort private int port;
+    private RestTestClient client;
+
+    @BeforeEach
+    void setUp() {
+        client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+    }
+}
+```
+
+断言写进链上，不要事后取值：
+
+```java
+Map<String, Object> body = client.get().uri("/aop/compute?tenantId=t1")
+        .exchange()
+        .expectStatus().isEqualTo(400)          // 这才是断言；getStatusCode() 只是取值
+        .expectBody(new ParameterizedTypeReference<Map<String, Object>>() {})
+        .returnResult().getResponseBody();
+assertThat(body.get("msg")).isEqualTo("缺少必填参数：companyId");
+```
+
+多用例文件（一条用例一次请求）抽两个私有 helper（`get(uri, expectedStatus)` / `postJson(uri, body, expectedStatus)`），
+调用点回到一行；单用例的 IT 直接链式写，别包 helper。
+
+与 `TestRestTemplate` 的差异，迁移时会撞上的：
+
+1. `.uri(String, Object...)` 走模板变量、只编码一次，`?name={name}` 可以照搬；但手工 encode 过的串再交给它会被二次编码。
+2. 没有 `getForEntity`/`postForEntity`：`post` 是 `.post().uri(..).contentType(..).body(..)`；不带 `contentType` 时
+   `body(String)` 按 `text/plain` 发，415 那条用例仍成立。
+3. `expectStatus()` 失败抛 `AssertionError` 并带上实际响应体，比 `assertEquals` 好排查；代价是"看状态码"必须写在链上。
+4. 自己 new 的 client 没有 `TestRestTemplate` 的 cookie/会话复用语义，需要会话的用例自己带 header 或 cookie。
+5. 406/405/413/畸形 multipart 这类低层语义原来靠裸 `java.net.http.HttpClient` 绕开模板的"内容协商掩盖"，
+   迁移时先确认 `RestTestClient` 没把语义抹平，抹平了就继续用裸客户端（先例 `asura-guava/HttpEnvelopeIT`）。
+6. 表单与 multipart 都能直接过：`contentType(APPLICATION_FORM_URLENCODED).body(MultiValueMap<String,String>)`、
+   `contentType(MULTIPART_FORM_DATA).body(MultiValueMap<String,Object>)`（文件用 `ByteArrayResource` 重写 `getFilename()`），
+   默认转换器里有 form 转换器，不需要额外配。`asura-code-executor` 的 14 条用例就是这么过的。
+7. 要"先拿结果再断言"（比如统一判信封形状）就用 `EntityExchangeResult<T>` 代替 `ResponseEntity`：
+   `getStatus()` / `getResponseHeaders()` / `getResponseBody()` 一一对应。
+8. 链式类型会断：`client.method(HttpMethod)` 返回 `RequestBodySpec`，而 `body(Object)` 返回的是
+   `RequestHeadersSpec<?>`，之后不能再点 `contentType`。写 `raw(method, path, contentType, body, accept)` 这类 helper 时，
+   把中间态声明成 `RestTestClient.RequestBodySpec`，最后一步 `body` 的返回值接成 `RequestHeadersSpec<?>` 再 `exchange()`。
+   注意 helper 里 body 可为 null（"连 Content-Type 都不带"的用例），要写成
+   `RequestHeadersSpec<?> ready = body == null ? spec : spec.body(body);`，否则会发出空字符串体、把 415 变成 400。
+   `accept` 用 `spec.accept(MediaType.parseMediaType(accept))`，不要手搓 header。
+
+进度：4.6.226 **全仓已清零**——33 个测试类 / 225 条（31 个 IT 共 207 条 + 2 个 `*Test` 共 18 条），`grep -rn "resttestclient.TestRestTemplate"` 结果为 0。分布：`asura-netty`（3 个 / 8 条）、`asura-basic`（3 个 / 21 条）、
+`asura-monitor`（3 个 / 13 条）、`asura-code-executor`（2 个 / 16 条）、`asura-auto-configuration`（2 个 / 7 条）、
+`asura-admin`（2 个 / 12 条）、`asura-configuration-processor`（1 个 / 7 条）、`asura-deploy`（1 个 / 4 条）、
+`asura-resilience`（2 个 / 8 条）、`asura-restful`（2 个 / 20 条）、`asura-i18n`（1 个 / 14 条）、
+`asura-log`（1 个 / 9 条）、`asura-fastexcel`（2 个 / 18 条）、`asura-ai-alibaba`（1 个 / 10 条）、
+`asura-caffeine`（1 个 / 7 条）、`asura-tree`（1 个 / 5 条）、`asura-knife4j`（1 个 / 11 条）、
+`asura-logstash`（`LogstashHealthGroupsIT` 3 条 + `LogstashControllerTest` 15 条）、`asura-skywalking`（1 个 / 9 条）、
+`asura-http-client`（`RestTemplateTest` 3 条）。
+剩余清单与"哪几个不该迁"的判定见 `MODULE_REVIEW.md` 4.6.226。
+
+两条只有迁到 `asura-restful`/`asura-resilience` 才会撞上的：
+
+- **context-path 不会自动带上**。`restTemplate.getRootUri()` 以前帮忙拼了 `server.servlet.context-path`，
+  `RestTestClient` 只认你给的 baseUrl。有 context-path 的应用要写成
+  `bindToServer().baseUrl("http://localhost:" + port + "/api")`，否则每条请求都打到 `/` 上、全成 404。
+- **413 仍然测不出来**，原因没变：`RestTestClient` 底层也是 JDK HttpClient，multipart 走 chunked，
+  服务端读到上限就断连，客户端只看到 I/O error。要验 `MaxUploadSizeExceededException` 的 413，
+  继续用 `RestTemplate` + `SimpleClientHttpRequestFactory`（定长 Content-Length）——被弃用的是
+  `TestRestTemplate` 那层封装，`RestTemplate` 本身没弃用。`asura-restful/UploadLimitIT` 就是这么留的，
+  只把"取根地址"从前置 bean 换成 `@LocalServerPort`。
+
+需要 Basic 认证的用例（`asura-admin`）：`RestTestClient` 没有"构造时带用户名口令"的重载，
+用 `.defaultHeader("Authorization", "Basic " + Base64...)` 预置，等价且更好读；只有"错口令"这类用例
+才需要按不同凭据另建一个客户端。自己起上下文（非 `@SpringBootTest`）的用例可以不绑 baseUrl，直接打绝对 URL。
 
 已知缺口：脚本只认 `N 条单元` / `N 条集成` 的语序；写成 `单元 N 条` 的 README 会被判"没有可校验的数字"而静默跳过（`asura-webflux` 就因此长期没被发现 102 条对不上 105 条）。轮到某个模块时顺手把 README 改成前者，让它真正进入校验。
 

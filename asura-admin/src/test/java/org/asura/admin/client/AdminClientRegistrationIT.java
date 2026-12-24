@@ -8,12 +8,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.builder.SpringApplicationBuilder;
-import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.context.ConfigurableApplicationContext;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -52,8 +49,28 @@ class AdminClientRegistrationIT {
     private static int serverPort;
     private static int clientPort;
 
-    private static final TestRestTemplate ADMIN = new TestRestTemplate(USERNAME, PASSWORD);
+    private static final String BASIC = "Basic " + Base64.getEncoder()
+            .encodeToString((USERNAME + ":" + PASSWORD).getBytes(StandardCharsets.UTF_8));
+
+    /** 带凭据的客户端：Basic 认证靠默认请求头预置，等价于以前"构造时就带上用户名口令"的写法。 */
+    private static final RestTestClient ADMIN = RestTestClient.bindToServer()
+            .defaultHeader("Authorization", BASIC)
+            .build();
+
+    /** 匿名：验"没有凭据时会被拒"。 */
+    private static final RestTestClient ANONYMOUS = RestTestClient.bindToServer().build();
+
     private static final JsonMapper MAPPER = JsonMapper.shared();
+
+    private static int status(RestTestClient client, String url) {
+        return client.get().uri(url).exchange()
+                .expectBody(String.class).returnResult().getStatus().value();
+    }
+
+    private static String asText(RestTestClient client, String url) {
+        return client.get().uri(url).exchange()
+                .expectBody(String.class).returnResult().getResponseBody();
+    }
 
     /**
      * 控制台侧的请求客户端。
@@ -122,24 +139,20 @@ class AdminClientRegistrationIT {
     @DisplayName("被监控端自家不是监控端：带凭据访问 /instances 和 / 都是 404")
     void clientIsNotAnAdminServerItself() {
         // 早期版本用同一个启动类加 profile=client 起，8159 上是一个完整的 Spring Boot Admin
-        assertThat(ADMIN.getForEntity("http://localhost:" + clientPort + "/instances", String.class)
-                .getStatusCode().value()).isEqualTo(404);
-        assertThat(ADMIN.getForEntity("http://localhost:" + clientPort + "/", String.class)
-                .getStatusCode().value()).isEqualTo(404);
+        assertThat(status(ADMIN, "http://localhost:" + clientPort + "/instances")).isEqualTo(404);
+        assertThat(status(ADMIN, "http://localhost:" + clientPort + "/")).isEqualTo(404);
     }
 
     @Test
     @DisplayName("被监控端的 actuator 不再裸奔：匿名 GET/POST 都是 401，带凭据才行")
     void clientActuatorRequiresCredentials() {
-        TestRestTemplate anonymous = new TestRestTemplate();
-        assertThat(anonymous.getForEntity("http://localhost:" + clientPort + "/actuator/loggers", String.class)
-                .getStatusCode().value()).isEqualTo(401);
+        assertThat(status(ANONYMOUS, "http://localhost:" + clientPort + "/actuator/loggers")).isEqualTo(401);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        int post = anonymous.exchange("http://localhost:" + clientPort + "/actuator/loggers/org.asura",
-                        HttpMethod.POST, new HttpEntity<>("{\"configuredLevel\":\"DEBUG\"}", headers), String.class)
-                .getStatusCode().value();
+        int post = ANONYMOUS.post().uri("http://localhost:" + clientPort + "/actuator/loggers/org.asura")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"configuredLevel\":\"DEBUG\"}")
+                .exchange()
+                .expectBody(String.class).returnResult().getStatus().value();
         assertThat(post).isEqualTo(401);
     }
 
@@ -176,15 +189,14 @@ class AdminClientRegistrationIT {
         assertThat(post.statusCode()).isEqualTo(204);
 
         // 3. 被监控端真的是 DEBUG 了，不是"接口返回成功但没生效"
-        String loggers = ADMIN.getForObject(
-                "http://localhost:" + clientPort + "/actuator/loggers/org.asura", String.class);
+        String loggers = asText(ADMIN, "http://localhost:" + clientPort + "/actuator/loggers/org.asura");
         assertThat(loggers).contains("DEBUG");
     }
 
     @Test
     @DisplayName("被监控端自己的业务接口可访问")
     void clientServesItsOwnApi() {
-        String body = ADMIN.getForObject("http://localhost:" + clientPort + "/api/hello/rock", String.class);
+        String body = asText(ADMIN, "http://localhost:" + clientPort + "/api/hello/rock");
         assertThat(body).contains("hello from asura-admin client").contains("rock");
     }
 
@@ -197,14 +209,14 @@ class AdminClientRegistrationIT {
     private JsonNode awaitRegisteredInstance() throws Exception {
         long deadline = System.currentTimeMillis() + 30_000;
         String url = "http://localhost:" + serverPort + "/instances";
-        HttpHeaders headers = new HttpHeaders();
-        // 不带 Accept: application/json 时 SBA 会返回控制台的 HTML，解析 JSON 直接报 Unexpected character '<'
-        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
-        HttpEntity<Void> request = new HttpEntity<>(headers);
 
         JsonNode last = null;
         while (System.currentTimeMillis() < deadline) {
-            String body = ADMIN.exchange(url, HttpMethod.GET, request, String.class).getBody();
+            // 不带 Accept: application/json 时 SBA 会返回控制台的 HTML，解析 JSON 直接报 Unexpected character '<'
+            String body = ADMIN.get().uri(url)
+                    .accept(MediaType.APPLICATION_JSON)
+                    .exchange()
+                    .expectBody(String.class).returnResult().getResponseBody();
             if (body != null && body.length() > 2) {
                 JsonNode instances = MAPPER.readTree(body);
                 if (instances.isArray() && !instances.isEmpty()) {

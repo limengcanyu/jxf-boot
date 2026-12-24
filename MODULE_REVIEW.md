@@ -6486,6 +6486,102 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.226 IT 客户端换掉弃用的 TestRestTemplate：先迁 2 个模块 6 个 IT，把写法定成范式（4.6.226）
+
+Boot 4.2 把 `org.springframework.boot.resttestclient.TestRestTemplate` 与 `@AutoConfigureTestRestTemplate` 标成
+`@Deprecated(forRemoval = true)`，编译时每个用到的模块 8 条警告。替代品是 spring-test 7 的 `RestTestClient`
+（`org.springframework.test.web.servlet.client.RestTestClient`），它不靠 `@AutoConfigureXxx` 注册 bean，
+绑 `RANDOM_PORT` 时要自己拿 `@LocalServerPort` 拼 baseUrl。全仓 36 个测试类引用了这个类，属于一次性全仓迁移，
+但 74 个模块的 IT 加起来要跑很久，所以按模块分批迁、每批跑通再提交，不在一个模块里混两套写法。
+
+这一轮迁了 6 个 IT：`asura-netty` 的 `NettyRoundTripIT`/`NettyErrorEnvelopeIT`/`NettyTimeoutEnvelopeIT`，
+`asura-basic` 的 `AspectOrderIT`/`AuditAspectIT`/`ValidationEndpointIT`。修完实跑：netty 4+3+1=8 条、
+basic 3+3+15=21 条全绿，测试容器清零。
+
+**两个模块各暴露了一个写法问题，都写进了 `TESTING.md` 的范式。**
+
+一是"状态码不是断言"。`TestRestTemplate` 给你一个 `ResponseEntity`，`assertThat(response.getStatusCode().value()).isEqualTo(400)`
+是断言；换到 `RestTestClient` 后如果照抄成 `.exchange().returnResult()` 再比状态码，就等于放弃了框架自带的失败信息
+（`expectStatus()` 挂掉时会打印实际响应体）。所以状态码一律写进链上：`.exchange().expectStatus().isEqualTo(400)`，
+用例名里的"400/405/415/406"才真的被验住。
+
+二是多用例文件别逐行摊开。`ValidationEndpointIT` 有 15 条用例、每条都要"发请求 + 点状态码 + 取 body"，
+逐条写链会让文件翻一倍。改成两个私有 helper（`get(uri, expectedStatus)` / `postJson(uri, body, expectedStatus)`，
+`expectBody(MAP)` 用 `ParameterizedTypeReference<Map<String,Object>>`），调用点回到一行，断言仍是原来的 AssertJ 断言。
+单用例的 IT（两个切面模块）反过来不要 helper，直接链式读起来更清楚。
+
+**两个文件不该迁，已核对不算漏项**：`asura-guava/HttpEnvelopeIT`、`asura-redis-jedis/HttpErrorShapeIT`
+用的是裸 `java.net.http.HttpClient`（注释里提到 `TestRestTemplate` 只是解释为什么不能用它），
+406/405/413/畸形 multipart 这类低层语义必须留着裸客户端。另有两个是测客户端包装器本身的单测
+（`asura-http-client/RestTemplateTest`、`asura-logstash/LogstashControllerTest`），按各自被测对象决定，不跟着 IT 迁。
+
+**后续三批（同属 4.6.226）**：`asura-monitor` 3 个 IT / 13 条（`status(uri)`/`body(uri)` 两个 helper，
+这一组验的是端点暴露与否，只取状态码）；`asura-code-executor` 2 个 IT / 16 条（表单 + multipart 上传 + 一个
+`raw(method, path, contentType, body, accept)` 的错误信封 helper）；`asura-auto-configuration` 2 个 IT / 7 条
+（503 开关态 + 自动配置生效态）。至此 13 个类 / 65 条 IT 迁移完毕、逐批实跑全绿。
+
+**这一批新踩到的三件事，已补进 `TESTING.md` 差异清单**：表单与 multipart 用 `contentType(...).body(MultiValueMap)`
+可直接过（默认转换器里有 form 转换器，文件用重写 `getFilename()` 的 `ByteArrayResource`）；
+"统一判信封形状"的 helper 要把 `ResponseEntity` 换成 `EntityExchangeResult<T>`；链式类型会断——
+`method(HttpMethod)` 给 `RequestBodySpec`，而 `body(Object)` 返回 `RequestHeadersSpec<?>`，helper 里必须把中间态
+显式声明成 `RequestBodySpec`，最后一步接 `RequestHeadersSpec<?>`。
+
+**第四批**：`asura-admin`（2 个 IT / 12 条：客户端注册、监控端安全）、`asura-configuration-processor`（1 个 / 7 条）、
+`asura-deploy`（1 个 / 4 条）。admin 这组暴露出 `TestRestTemplate` 独有的"构造时带用户名口令"没有对应 API——
+改用 `.defaultHeader("Authorization", "Basic " + Base64...)` 预置，错口令那条另建一个客户端；`asura-deploy`
+是自己起上下文、一个类跑两套 profile 的形态，client 不绑 baseUrl 直接打绝对 URL 即可。至此 17 个类 / 88 条 IT 迁完。
+
+**第五批**：`asura-resilience`（`ResilienceApiIT` 5 条 + `SentinelFlowControlIT` 3 条；`HttpEnvelopeIT` 本来就用裸
+`HttpClient`，不迁）、`asura-restful`（`AsuraRestfulIT` 18 条 + `UploadLimitIT` 2 条）。这批有两处"迁了会坏"，
+都是踩过才知道的：
+
+1. **context-path**：`restTemplate.getRootUri()` 以前替我们拼了 `server.servlet.context-path`，`RestTestClient` 不会读。
+   `asura-restful` 的 baseUrl 必须写成 `http://localhost:{port}/api`，漏掉就是"整套用例全 404"。
+2. **413 依然测不出来**：`RestTestClient` 底层同样是 JDK HttpClient、multipart 走 chunked，服务端读到上限断连，
+   客户端只见 I/O error。`UploadLimitIT` 因此保留 `RestTemplate` + `SimpleClientHttpRequestFactory`（定长 Content-Length）——
+   被弃用的是 `TestRestTemplate` 这层封装，`RestTemplate` 本身没弃用；只把"取根地址"改成 `@LocalServerPort`。
+   顺带：`ResilienceApiIT`/`SentinelFlowControlIT` 原来靠 `byte[]` + 手工解码绕开"字符串转换器只认 text/plain"，
+   迁后仍是 `expectBody(byte[].class)`，`Retry-After` 这类响应头从 `getResponseHeaders()` 取。
+3. 迁移时补上"创建成功"的状态码断言（原来是 `postForEntity` 后不看状态码），实测是 **201 CREATED**，不是 200。
+
+**第六批（`asura-i18n` / `asura-log` / `asura-fastexcel`，4 个类 41 条）：**
+
+- `asura-i18n/I18nEndpointsIT`（14 条）：抽 `get(path, acceptLanguage)` / `statusOf(...)` / `body(...)` 三个 helper，
+  `Accept-Language` 走 `.header(...)` 而不是 `setAcceptLanguage`（`RestTestClient` 没这个便捷方法）；
+  `DELETE` 这类非 GET 方法用 `client.method(DELETE).uri(...).header(...)`。
+- `asura-log/RequestMonitorIT`（9 条）：三条 helper 分别对应"只关心有没有响应"（`read(uri)`，返回
+  `EntityExchangeResult<byte[]>` 不解析）、"只关心状态码"（`get(uri, HttpStatus)`）、"要 traceId 头"（`getWithTrace`）。
+  `postForEntity(..., Map.of("a", 1))` 改成 `client.post().contentType(JSON).body(Map.of(...))`——`body(Object)`
+  自动走 Jackson 转换器，不需要手写 JSON 字符串。
+- `asura-fastexcel/ExcelImportIT`（15 条）+ `ExportIT`（3 条）：multipart 抽成 `multipart(content, fileName)` 返回
+  `MultiValueMap<String,Object>`（文件仍是重写 `getFilename()` 的 `ByteArrayResource`），
+  `upload(...)` 再包一层 `.contentType(MULTIPART_FORM_DATA).body(form)`；`ResponseEntity<Map>` 整体换成
+  `EntityExchangeResult<Map>`（**保留裸 `Map`**，不写 `Map<String,Object>`，这样 `body.get("msg").toString()`
+  这类既有断言一个字都不用改）。`raw(method, path, body, contentType, accept)` 是这批唯一的坑：
+  `body` 允许为 null（"连 Content-Type 都不带 → 415"用例），写成 `spec.body(null)` 会退化成空字符串体、
+  服务端当成有体无类型，415 变 400；必须 `RequestHeadersSpec<?> ready = body == null ? spec : spec.body(body);`。
+  导出侧 `expectBody(byte[].class)` 照旧，只把 `getStatusCode()/getBody()/getHeaders()` 换成
+  `getStatus()/getResponseBody()/getResponseHeaders()`。
+
+**第七、八批（收尾，全仓清零）：** `asura-ai-alibaba/AsuraAiAlibabaIT`（10 条）、`asura-caffeine/HttpErrorShapeIT`（7 条）、
+`asura-tree/TreeErrorShapeIT`（5 条）、`asura-knife4j/AsuraKnife4jIT`（11 条）、`asura-logstash/LogstashHealthGroupsIT`（3 条）、
+`asura-skywalking/AsuraSkywalkingIT`（9 条），以及原先被判"不迁"的两支 `*Test`：`asura-http-client/RestTemplateTest`（3 条）、
+`asura-logstash/LogstashControllerTest`（15 条）——复查发现它们不是"注释里提到"，而是真把 `TestRestTemplate` 当客户端用，
+目标既然是全仓去掉弃用 API 就必须一起迁，否则编译警告永远剩这两处。
+
+这两批新增两条经验：
+
+1. `rest.getForEntity(path, Map.class, vars)` 里的 `Map.class` 是**响应类型**，不是 uri 变量。批量换成
+   `client.get().uri(path, vars)` 时如果忘了删掉它，会被当成第一个 uri 变量塞进 `{q}`，
+   表现是"查询结果为空"而不是编译错——`AsuraAiAlibabaIT.storeThenSearch` 就是这么红了一次。
+   迁移脚本按 `httpMethod(..., X.class)` 正则替换后，务必再 grep 一遍 `, Map.class` 的残留。
+2. `getForObject(path, T.class)` 一律换成 `expectBody(T.class).returnResult().getResponseBody()`；
+   `LogstashControllerTest` 那种"只取业务 DTO"的用例，抽一个 `body(path, type)` 比每条写全链更接近原意。
+
+**收官状态：**`grep -rn "resttestclient.TestRestTemplate\|AutoConfigureTestRestTemplate" --include=*.java .` 返回 0 条。
+合计 33 个测试类 / 225 条（31 个 IT 共 207 条 + 2 个 `*Test` 共 18 条）。`asura-guava`/`asura-redis-jedis` 的
+`HttpEnvelopeIT`/`HttpErrorShapeIT` 原本就用裸 `java.net.http.HttpClient`，无需改动。
+
 ### 4.6.225 依赖升到最新稳定版：26 项升、2 项按住、一堆"假更新"不碰（4.6.225）
 
 上一轮把 74 个模块的代码与测试收口了，这一轮只动**版本号**，验证方式是全仓编译 + 5365 条单测。

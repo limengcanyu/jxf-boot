@@ -1,19 +1,15 @@
 package org.asura.admin.server;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -37,41 +33,55 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 看起来"匿名也能访问"——这正是最初把这条断言写错的原因。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@AutoConfigureTestRestTemplate
 @ActiveProfiles("server")
 class AdminServerSecurityIT {
 
     @LocalServerPort
     private int port;
 
-    /** 需要看 Set-Cookie 的用例用它：TestRestTemplate 不方便原样读响应头。 */
+    /** 需要看 Set-Cookie 的用例用它：封装好的测试客户端不原样暴露 Set-Cookie 列表。 */
     private static final HttpClient RAW = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(Duration.ofSeconds(5))
             .build();
 
-    @Autowired
-    private TestRestTemplate anonymous;
+    private RestTestClient anonymous;
 
-    private ResponseEntity<String> getAsJson(TestRestTemplate template, String path) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setAccept(java.util.List.of(MediaType.APPLICATION_JSON));
-        return template.exchange("http://localhost:" + port + path, HttpMethod.GET,
-                new HttpEntity<>(headers), String.class);
+    @BeforeEach
+    void setUp() {
+        anonymous = client(null, null);
+    }
+
+    /** 用户名传 null 表示匿名；否则预置 Basic 认证头。 */
+    private RestTestClient client(String username, String password) {
+        RestTestClient.Builder<?> builder = RestTestClient.bindToServer().baseUrl("http://localhost:" + port);
+        if (username != null) {
+            builder = builder.defaultHeader("Authorization", "Basic " + Base64.getEncoder()
+                    .encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8)));
+        }
+        return builder.build();
+    }
+
+    private EntityExchangeResult<String> getAsJson(RestTestClient client, String path) {
+        return client.get().uri(path)
+                .accept(MediaType.APPLICATION_JSON)
+                .exchange()
+                .expectBody(String.class).returnResult();
     }
 
     @Test
     @DisplayName("匿名读 /instances 返回 401")
     void anonymousCannotReadInstances() {
-        assertThat(getAsJson(anonymous, "/instances").getStatusCode())
+        assertThat(getAsJson(anonymous, "/instances").getStatus())
                 .isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
     @Test
     @DisplayName("匿名打开控制台首页只会得到登录页，不会拿到 SPA")
     void anonymousDoesNotSeeTheConsole() {
-        ResponseEntity<String> response = anonymous.getForEntity("http://localhost:" + port + "/", String.class);
-        String body = response.getBody() == null ? "" : response.getBody();
+        String responseBody = anonymous.get().uri("/").exchange()
+                .expectBody(String.class).returnResult().getResponseBody();
+        String body = responseBody == null ? "" : responseBody;
         // 匿名时要么被重定向到登录页，要么直接 401；无论如何不该出现控制台自己的标题
         assertThat(body).doesNotContain("<title>Spring Boot Admin</title>");
     }
@@ -79,28 +89,29 @@ class AdminServerSecurityIT {
     @Test
     @DisplayName("密码错误返回 401")
     void wrongPasswordIsRejected() {
-        TestRestTemplate wrong = new TestRestTemplate("admin", "not-the-password");
-        assertThat(getAsJson(wrong, "/instances").getStatusCode())
+        RestTestClient wrong = client("admin", "not-the-password");
+        assertThat(getAsJson(wrong, "/instances").getStatus())
                 .isEqualTo(HttpStatus.UNAUTHORIZED);
     }
 
     @Test
     @DisplayName("注册指向内网或云元数据的实例被 SSRF 防护拦下")
     void registeringInternalAddressIsBlocked() {
-        TestRestTemplate admin = new TestRestTemplate("admin", "asura");
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setAccept(java.util.List.of(MediaType.APPLICATION_JSON));
-        String body = "{\"name\":\"evil\",\"healthUrl\":\"http://10.0.0.1/actuator/health\","
+        RestTestClient admin = client("admin", "asura");
+        String payload = "{\"name\":\"evil\",\"healthUrl\":\"http://10.0.0.1/actuator/health\","
                 + "\"serviceUrl\":\"http://10.0.0.1/\"}";
 
-        ResponseEntity<String> response = admin.exchange("http://localhost:" + port + "/instances",
-                HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
+        EntityExchangeResult<String> response = admin.post().uri("/instances")
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON)
+                .body(payload)
+                .exchange()
+                .expectBody(String.class).returnResult();
 
         // SsrfProtectionException 没被 SBA 映射成 4xx，直接抛成 500；只要不是 2xx 就说明拦住了
-        assertThat(response.getStatusCode().is5xxServerError()).isTrue();
+        assertThat(response.getStatus().is5xxServerError()).isTrue();
         // 被拦下的实例不会进列表
-        assertThat(getAsJson(admin, "/instances").getBody()).isEqualTo("[]");
+        assertThat(getAsJson(admin, "/instances").getResponseBody()).isEqualTo("[]");
     }
 
     @Test
@@ -151,10 +162,10 @@ class AdminServerSecurityIT {
     @Test
     @DisplayName("带凭据能读到 /instances，尚未注册任何实例时是空数组")
     void authenticatedReadsEmptyInstanceList() {
-        TestRestTemplate admin = new TestRestTemplate("admin", "asura");
-        ResponseEntity<String> response = getAsJson(admin, "/instances");
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).isEqualTo("[]");
+        RestTestClient admin = client("admin", "asura");
+        EntityExchangeResult<String> response = getAsJson(admin, "/instances");
+        assertThat(response.getStatus()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getResponseBody()).isEqualTo("[]");
     }
 
 }

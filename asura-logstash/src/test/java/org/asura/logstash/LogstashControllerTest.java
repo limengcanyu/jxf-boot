@@ -3,14 +3,14 @@ package org.asura.logstash;
 import java.util.List;
 import java.util.Locale;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 import org.springframework.web.server.ResponseStatusException;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,31 +22,45 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * <p>"日志真的发出去了"由 {@link LogstashAppenderIT} 负责，这里不重复测网络。
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@AutoConfigureTestRestTemplate
 class LogstashControllerTest {
 
-	@Autowired
-	private TestRestTemplate rest;
+	@LocalServerPort
+	private int port;
+
+	private RestTestClient client;
+
+	@BeforeEach
+	void setUp() {
+		client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+	}
+
+	private <T> EntityExchangeResult<T> get(String path, Class<T> type) {
+		return client.get().uri(path).exchange().expectBody(type).returnResult();
+	}
+
+	private <T> T body(String path, Class<T> type) {
+		return get(path, type).getResponseBody();
+	}
 
 	@Test
 	@DisplayName("默认打一条 INFO，并返回 traceId")
 	void printsInfoByDefault() {
-		ResponseEntity<LogstashController.LogRecord> response =
-				rest.getForEntity("/printLog", LogstashController.LogRecord.class);
+		EntityExchangeResult<LogstashController.LogRecord> response =
+				get("/printLog", LogstashController.LogRecord.class);
 
-		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-		assertThat(response.getBody()).isNotNull();
-		assertThat(response.getBody().level()).isEqualTo("INFO");
-		assertThat(response.getBody().count()).isEqualTo(1);
-		assertThat(response.getBody().written()).isEqualTo(1);
-		assertThat(response.getBody().traceId()).hasSize(16);
+		assertThat(response.getStatus()).isEqualTo(HttpStatus.OK);
+		assertThat(response.getResponseBody()).isNotNull();
+		assertThat(response.getResponseBody().level()).isEqualTo("INFO");
+		assertThat(response.getResponseBody().count()).isEqualTo(1);
+		assertThat(response.getResponseBody().written()).isEqualTo(1);
+		assertThat(response.getResponseBody().traceId()).hasSize(16);
 	}
 
 	@Test
 	@DisplayName("级别和条数都能指定")
 	void honoursLevelAndCount() {
 		LogstashController.LogRecord body =
-				rest.getForObject("/printLog?level=warn&count=3", LogstashController.LogRecord.class);
+				body("/printLog?level=warn&count=3", LogstashController.LogRecord.class);
 
 		assertThat(body).isNotNull();
 		assertThat(body.level()).isEqualTo("WARN");
@@ -56,19 +70,19 @@ class LogstashControllerTest {
 	@Test
 	@DisplayName("级别拼错返回 400，而不是静默什么都不打")
 	void rejectsUnknownLevel() {
-		ResponseEntity<String> response = rest.getForEntity("/printLog?level=verbose", String.class);
+		EntityExchangeResult<String> response = get("/printLog?level=verbose", String.class);
 
-		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+		assertThat(response.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
 		// 整改前这里只有一个英文 "Bad Request"，中文原因躺在 message 里没人看得见
-		assertThat(response.getBody()).contains("不支持的日志级别：verbose");
-		assertThat(response.getBody()).contains("trace/debug/info/warn/error");
+		assertThat(response.getResponseBody()).contains("不支持的日志级别：verbose");
+		assertThat(response.getResponseBody()).contains("trace/debug/info/warn/error");
 	}
 
 	@Test
 	@DisplayName("运行时级别过滤掉的条数如实报告：level=trace 时 written=0，而不是假装打了 count 条")
 	void reportsWrittenZeroWhenFiltered() {
 		LogstashController.LogRecord body =
-				rest.getForObject("/printLog?level=trace&count=5", LogstashController.LogRecord.class);
+				body("/printLog?level=trace&count=5", LogstashController.LogRecord.class);
 
 		assertThat(body).isNotNull();
 		assertThat(body.count()).as("请求条数").isEqualTo(5);
@@ -79,7 +93,7 @@ class LogstashControllerTest {
 	@DisplayName("没被过滤的级别 written 等于 count")
 	void reportsWrittenEqualToCountWhenNotFiltered() {
 		LogstashController.LogRecord body =
-				rest.getForObject("/printLog?level=warn&count=3", LogstashController.LogRecord.class);
+				body("/printLog?level=warn&count=3", LogstashController.LogRecord.class);
 
 		assertThat(body).isNotNull();
 		assertThat(body.written()).isEqualTo(3);
@@ -88,44 +102,45 @@ class LogstashControllerTest {
 	@Test
 	@DisplayName("不存在的路径回中文信封，而不是 Spring 的 error=Not Found")
 	void unknownPathHasChineseEnvelope() {
-		ResponseEntity<String> response = rest.getForEntity("/nope", String.class);
+		EntityExchangeResult<String> response = get("/nope", String.class);
 
-		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-		assertThat(response.getBody()).contains("接口不存在").contains("/nope");
-		assertThat(response.getBody()).doesNotContain("\"error\"");
+		assertThat(response.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+		assertThat(response.getResponseBody()).contains("接口不存在").contains("/nope");
+		assertThat(response.getResponseBody()).doesNotContain("\"error\"");
 	}
 
 	@Test
 	@DisplayName("POST 打到只接受 GET 的接口回 405 中文信封")
 	void wrongMethodHasChineseEnvelope() {
-		ResponseEntity<String> response = rest.postForEntity("/printLog", null, String.class);
+		EntityExchangeResult<String> response = client.post().uri("/printLog").exchange()
+				.expectBody(String.class).returnResult();
 
-		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
-		assertThat(response.getBody()).contains("请求方法不支持").contains("GET");
+		assertThat(response.getStatus()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+		assertThat(response.getResponseBody()).contains("请求方法不支持").contains("GET");
 	}
 
 	@Test
 	@DisplayName("count 越界返回 400，并说明合法区间")
 	void rejectsOutOfRangeCount() {
-		ResponseEntity<String> zero = rest.getForEntity("/printLog?count=0", String.class);
-		assertThat(zero.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-		assertThat(zero.getBody()).contains("count 必须在 1 ~ 1000 之间").contains("收到 0");
+		EntityExchangeResult<String> zero = get("/printLog?count=0", String.class);
+		assertThat(zero.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+		assertThat(zero.getResponseBody()).contains("count 必须在 1 ~ 1000 之间").contains("收到 0");
 
-		ResponseEntity<String> tooBig = rest.getForEntity("/printLog?count=1001", String.class);
-		assertThat(tooBig.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-		assertThat(tooBig.getBody()).contains("收到 1001");
+		EntityExchangeResult<String> tooBig = get("/printLog?count=1001", String.class);
+		assertThat(tooBig.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+		assertThat(tooBig.getResponseBody()).contains("收到 1001");
 	}
 
 	@Test
 	@DisplayName("count 不是数字时回 400 中文信封，而不是框架的 Failed to convert value of type")
 	void rejectsNonNumericCount() {
-		ResponseEntity<String> response = rest.getForEntity("/printLog?count=abc", String.class);
+		EntityExchangeResult<String> response = get("/printLog?count=abc", String.class);
 
-		assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-		assertThat(response.getBody()).contains("请求不合法");
+		assertThat(response.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+		assertThat(response.getResponseBody()).contains("请求不合法");
 		// 响应体是 JSON，引号被转义成 \" —— 分段断言，不拼整串
-		assertThat(response.getBody()).contains("参数 count 的值").contains("abc").contains("需要 int");
-		assertThat(response.getBody()).doesNotContain("Failed to convert", "MethodArgumentTypeMismatchException");
+		assertThat(response.getResponseBody()).contains("参数 count 的值").contains("abc").contains("需要 int");
+		assertThat(response.getResponseBody()).doesNotContain("Failed to convert", "MethodArgumentTypeMismatchException");
 	}
 
 	@Test
@@ -133,7 +148,7 @@ class LogstashControllerTest {
 	void supportsAllFiveLevels() {
 		for (String level : List.of("trace", "debug", "info", "warn", "error")) {
 			LogstashController.LogRecord body =
-					rest.getForObject("/printLog?level=" + level + "&count=1", LogstashController.LogRecord.class);
+					body("/printLog?level=" + level + "&count=1", LogstashController.LogRecord.class);
 
 			assertThat(body).as("level=" + level).isNotNull();
 			assertThat(body.level()).isEqualTo(level.toUpperCase(Locale.ROOT));
@@ -144,7 +159,7 @@ class LogstashControllerTest {
 	@DisplayName("级别大小写不敏感")
 	void levelIsCaseInsensitive() {
 		LogstashController.LogRecord body =
-				rest.getForObject("/printLog?level=ErRoR", LogstashController.LogRecord.class);
+				body("/printLog?level=ErRoR", LogstashController.LogRecord.class);
 
 		assertThat(body).isNotNull();
 		assertThat(body.level()).isEqualTo("ERROR");
@@ -170,7 +185,7 @@ class LogstashControllerTest {
 	@DisplayName("count=1 是合法下界，一条也照打")
 	void acceptsLowerBound() {
 		LogstashController.LogRecord body =
-				rest.getForObject("/printLog?level=debug&count=1", LogstashController.LogRecord.class);
+				body("/printLog?level=debug&count=1", LogstashController.LogRecord.class);
 
 		assertThat(body.count()).isEqualTo(1);
 	}
@@ -179,9 +194,9 @@ class LogstashControllerTest {
 	@DisplayName("每次请求的 traceId 都不一样，长度固定 16")
 	void traceIdIsFreshPerRequest() {
 		LogstashController.LogRecord first =
-				rest.getForObject("/printLog", LogstashController.LogRecord.class);
+				body("/printLog", LogstashController.LogRecord.class);
 		LogstashController.LogRecord second =
-				rest.getForObject("/printLog", LogstashController.LogRecord.class);
+				body("/printLog", LogstashController.LogRecord.class);
 
 		assertThat(first.traceId()).hasSize(16).isNotEqualTo(second.traceId());
 	}

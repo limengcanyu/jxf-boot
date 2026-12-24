@@ -31,7 +31,7 @@ mvn -pl asura-camunda spring-boot:run
 
 # 或打包后启动
 mvn -pl asura-camunda -am clean package
-java -jar asura-camunda/target/asura-camunda-1.6.2-SNAPSHOT.jar
+java -jar asura-camunda/target/asura-camunda-1.6.3-SNAPSHOT.jar
 ```
 
 示例账号在 `src/main/resources/db/security-data.sql`，四个用户 **admin / manager / director / worker**，密码统一 **`pass123`**（BCrypt）。`admin` 额外有 `ROLE_WORKFLOW_ADMIN`。

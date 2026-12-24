@@ -28,7 +28,7 @@ kill -9 <pid>
 mvn -pl asura-ai-alibaba -am -DskipTests=true clean package
 
 # 无 Key
-java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.6.2-SNAPSHOT.jar \
+java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.6.3-SNAPSHOT.jar \
      --spring.profiles.active=local > /tmp/ai.log 2>&1 &
 
 sleep 20
@@ -132,7 +132,7 @@ asura:vector:smoke:doc:5dc978f4-…
 
 ```bash
 docker stop <redis-container>
-java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.6.2-SNAPSHOT.jar --spring.profiles.active=local > /tmp/ai-noredis.log 2>&1 &
+java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.6.3-SNAPSHOT.jar --spring.profiles.active=local > /tmp/ai-noredis.log 2>&1 &
 grep "存储介质" /tmp/ai-noredis.log
 # 存储介质: MEMORY（Redis 不可用，数据随进程消失）
 ```
@@ -151,7 +151,7 @@ Redis 操作失败，切换到 MEMORY 存储: ...
 
 ```bash
 AI_DASHSCOPE_API_KEY=sk-xxxx \
-java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.6.2-SNAPSHOT.jar > /tmp/ai-key.log 2>&1 &
+java -jar asura-ai-alibaba/target/asura-ai-alibaba-1.6.3-SNAPSHOT.jar > /tmp/ai-key.log 2>&1 &
 
 curl -s http://localhost:8176/api/health
 # 期望 dashscope: CONFIGURED

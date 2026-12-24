@@ -3,20 +3,18 @@ package org.asura.sentinel;
 import com.alibaba.csp.sentinel.slots.block.RuleConstant;
 import com.alibaba.csp.sentinel.slots.block.flow.FlowRule;
 import com.alibaba.csp.sentinel.slots.block.flow.FlowRuleManager;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -44,12 +42,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "spring.profiles.active=sentinel")
-@AutoConfigureTestRestTemplate
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class SentinelFlowControlIT {
 
-    @Autowired
-    private TestRestTemplate restTemplate;
+    @LocalServerPort
+    private int port;
+
+    private RestTestClient client;
+
+    @BeforeEach
+    void setUp() {
+        client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+    }
 
     @Test
     @Order(1)
@@ -65,7 +69,7 @@ class SentinelFlowControlIT {
     @Test
     @Order(2)
     void singleRequestPassesThrough() {
-        String body = restTemplate.getForObject("/hello/jessica", String.class);
+        String body = bodyOf(read("/hello/jessica"));
         assertTrue(body != null && body.startsWith("Hello, jessica"), "未触限流时应返回正常问候，实际：" + body);
     }
 
@@ -73,10 +77,17 @@ class SentinelFlowControlIT {
      * 显式 Accept：不写的话客户端会协商到 application/json，{@code String} 返回值变成带引号的
      * JSON 字符串；把通配符放进 Accept 又回到同样结果。只接受 text/plain 与 problem+json。
      */
-    private static HttpHeaders textOrProblem() {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setAccept(List.of(MediaType.TEXT_PLAIN, MediaType.APPLICATION_PROBLEM_JSON));
-        return headers;
+    /** 用字节读、自己转字符串：429 的 body 是 problem+json，而本模块字符串转换器只认 text/plain。 */
+    private EntityExchangeResult<byte[]> read(String path) {
+        return client.method(HttpMethod.GET).uri(path)
+                .accept(MediaType.TEXT_PLAIN, MediaType.APPLICATION_PROBLEM_JSON)
+                .exchange()
+                .expectBody(byte[].class).returnResult();
+    }
+
+    private static String bodyOf(EntityExchangeResult<byte[]> result) {
+        byte[] bytes = result.getResponseBody();
+        return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
     }
 
     @Test
@@ -85,31 +96,26 @@ class SentinelFlowControlIT {
         int concurrency = 10;
         ExecutorService pool = Executors.newFixedThreadPool(concurrency);
         try {
-            List<Callable<ResponseEntity<byte[]>>> tasks = java.util.stream.IntStream.range(0, concurrency)
-                    .mapToObj(i -> (Callable<ResponseEntity<byte[]>>) () ->
-                            restTemplate.exchange("/hello/user" + i, HttpMethod.GET,
-                                    new HttpEntity<>(textOrProblem()), byte[].class))
+            List<Callable<EntityExchangeResult<byte[]>>> tasks = java.util.stream.IntStream.range(0, concurrency)
+                    .mapToObj(i -> (Callable<EntityExchangeResult<byte[]>>) () -> read("/hello/user" + i))
                     .toList();
-            List<Future<ResponseEntity<byte[]>>> futures = pool.invokeAll(tasks);
+            List<Future<EntityExchangeResult<byte[]>>> futures = pool.invokeAll(tasks);
             long blocked = 0;
-            for (Future<ResponseEntity<byte[]>> future : futures) {
-                ResponseEntity<byte[]> raw = future.get();
-                // 429 的 body 是 problem+json，不能用 String.class 提取（本模块字符串转换器只认 text/plain）
-                String body = raw.getBody() == null ? "" : new String(raw.getBody(), StandardCharsets.UTF_8);
-                ResponseEntity<String> response = ResponseEntity.status(raw.getStatusCode())
-                        .headers(raw.getHeaders()).body(body);
-                if (response.getStatusCode().value() == HttpStatus.TOO_MANY_REQUESTS.value()) {
+            for (Future<EntityExchangeResult<byte[]>> future : futures) {
+                EntityExchangeResult<byte[]> raw = future.get();
+                String body = bodyOf(raw);
+                if (raw.getStatus().value() == HttpStatus.TOO_MANY_REQUESTS.value()) {
                     blocked++;
                     // 被限流必须带退避时长，否则调用方只能盲目重试
-                    assertEquals("1", response.getHeaders().getFirst("Retry-After"),
+                    assertEquals("1", raw.getResponseHeaders().getFirst("Retry-After"),
                             "429 必须带 Retry-After 头");
-                    assertTrue(response.getBody() != null && response.getBody().contains("请求被限流"),
-                            "429 的 body 应是统一信封，实际：" + response.getBody());
+                    assertTrue(body != null && body.contains("请求被限流"),
+                            "429 的 body 应是统一信封，实际：" + body);
                 } else {
                     // 没被拦的必须是真·成功，不能是"200 + 系统繁忙文案"
-                    assertEquals(HttpStatus.OK, HttpStatus.valueOf(response.getStatusCode().value()));
-                    assertTrue(response.getBody() != null && response.getBody().startsWith("Hello, user"),
-                            "未被限流的请求应是正常问候，实际：" + response.getBody());
+                    assertEquals(HttpStatus.OK, HttpStatus.valueOf(raw.getStatus().value()));
+                    assertTrue(body != null && body.startsWith("Hello, user"),
+                            "未被限流的请求应是正常问候，实际：" + body);
                 }
             }
             // QPS 阈值 2，10 个并发里必然有超出部分的被 blockHandler 拦下

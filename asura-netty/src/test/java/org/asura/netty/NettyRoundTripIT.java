@@ -3,11 +3,9 @@ package org.asura.netty;
 import org.asura.netty.dto.SendResult;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.http.ResponseEntity;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -21,11 +19,17 @@ import static org.assertj.core.api.Assertions.assertThat;
                 "netty.server.port=19023",
                 "netty.client.port=19023"
         })
-@AutoConfigureTestRestTemplate
 class NettyRoundTripIT {
 
-    @Autowired
-    private TestRestTemplate rest;
+    @LocalServerPort
+    private int port;
+
+    private RestTestClient client;
+
+    @org.junit.jupiter.api.BeforeEach
+    void setUp() {
+        client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+    }
 
     @Test
     @DisplayName("临时连接：路由到对应 handler 并拿到带地址的回包")
@@ -40,8 +44,10 @@ class NettyRoundTripIT {
     @DisplayName("长连接连发三次都成功，且不是靠重连蒙过去的")
     void persistentConnectionReusesOneChannel() {
         for (int i = 0; i < 3; i++) {
-            SendResult result = rest.getForObject("/netty/send/persistent?name={name}",
-                    SendResult.class, "张三");
+            SendResult result = client.get().uri("/netty/send/persistent?name={name}", "张三")
+                    .exchange()
+                    .expectStatus().isOk()
+                    .expectBody(SendResult.class).returnResult().getResponseBody();
 
             assertThat(result)
                     .as("第 %d 次发送", i + 1)
@@ -54,7 +60,10 @@ class NettyRoundTripIT {
     @Test
     @DisplayName("返回的是服务端真实回包，不是硬编码的成功文案")
     void replyComesFromServer() {
-        SendResult result = rest.getForObject("/netty/send?name={name}", SendResult.class, "赵四");
+        SendResult result = client.get().uri("/netty/send?name={name}", "赵四")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody(SendResult.class).returnResult().getResponseBody();
 
         assertThat(result).isNotNull();
         assertThat(result.name()).isEqualTo("赵四");
@@ -65,19 +74,20 @@ class NettyRoundTripIT {
     @Test
     @DisplayName("默认名字是张三，不传 name 也能用")
     void nameDefaultsToZhangsan() {
-        ResponseEntity<String> response = rest.getForEntity("/netty/send", String.class);
+        String body = client.get().uri("/netty/send")
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody(String.class).returnResult().getResponseBody();
 
-        assertThat(response.getBody()).contains("\"name\":\"张三\"");
+        assertThat(body).contains("\"name\":\"张三\"");
     }
 
     private String send(String path, String name) {
         // 用模板变量而不是手工拼 URL：手工 encode 出来的字符串再交给 RestTemplate
         // 会被二次编码，服务端拿到的 name 变成 %E5%BC%A0%E4%B8%89
-        ResponseEntity<String> response = rest.getForEntity(path + "?name={name}", String.class, name);
-
-        assertThat(response.getStatusCode().is2xxSuccessful())
-                .as("响应体：%s", response.getBody())
-                .isTrue();
-        return response.getBody();
+        return client.get().uri(path + "?name={name}", name)
+                .exchange()
+                .expectStatus().is2xxSuccessful()
+                .expectBody(String.class).returnResult().getResponseBody();
     }
 }

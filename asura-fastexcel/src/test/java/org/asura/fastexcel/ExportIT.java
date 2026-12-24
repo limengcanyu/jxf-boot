@@ -1,13 +1,13 @@
 package org.asura.fastexcel;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 import java.util.List;
 import java.util.Map;
@@ -15,31 +15,38 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@AutoConfigureTestRestTemplate
 @DisplayName("Excel 导出：两个 sheet + 正确的响应头")
 class ExportIT {
 
-    @Autowired
-    private TestRestTemplate rest;
+    @LocalServerPort
+    private int port;
 
-    private ResponseEntity<byte[]> export() {
-        return rest.getForEntity("/export/export-excel", byte[].class);
+    private RestTestClient client;
+
+    @BeforeEach
+    void setUp() {
+        client = RestTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
+    }
+
+    private EntityExchangeResult<byte[]> export() {
+        return client.get().uri("/export/export-excel").exchange()
+                .expectBody(byte[].class).returnResult();
     }
 
     @Test
     @DisplayName("产出的确实是 xlsx，Content-Type 不是 .xls 的老类型")
     void contentType() {
-        ResponseEntity<byte[]> response = export();
+        EntityExchangeResult<byte[]> response = export();
 
-        assertThat(response.getStatusCode().value()).isEqualTo(200);
-        assertThat(response.getHeaders().getFirst(HttpHeaders.CONTENT_TYPE))
+        assertThat(response.getStatus().value()).isEqualTo(200);
+        assertThat(response.getResponseHeaders().getFirst(HttpHeaders.CONTENT_TYPE))
                 .isEqualTo("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     }
 
     @Test
     @DisplayName("中文文件名同时给 filename 与 filename*，老新浏览器都不乱码")
     void contentDisposition() {
-        String disposition = export().getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION);
+        String disposition = export().getResponseHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION);
 
         assertThat(disposition).contains("attachment");
         assertThat(disposition).contains("filename=\"export.xlsx\"");
@@ -51,7 +58,7 @@ class ExportIT {
     @Test
     @DisplayName("文件能被读回来：sheet1 是动态列，sheet2 是固定列")
     void bothSheetsReadable() {
-        byte[] xlsx = export().getBody();
+        byte[] xlsx = export().getResponseBody();
         assertThat(xlsx).isNotNull();
 
         // sheet1 连表头一起读（headRowNumber=0），才能看到动态列名

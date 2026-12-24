@@ -17,7 +17,7 @@ Caffeine 本身只有"一个 Map + 淘汰策略"。真正容易写错的是它�
 
 ```bash
 mvn -pl asura-caffeine -am -DskipTests=true clean package
-java -jar asura-caffeine/target/asura-caffeine-1.6.2-SNAPSHOT.jar
+java -jar asura-caffeine/target/asura-caffeine-1.6.3-SNAPSHOT.jar
 ```
 
 端口 **8178**（原来是 8080，本机有个常驻 surefire 进程一直占着 8080，起不来）。
