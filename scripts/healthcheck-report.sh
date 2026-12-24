@@ -156,6 +156,29 @@ def todos_of(mod):
     return '；'.join(items) if items else '—'
 
 
+def read_prev_snapshot():
+    """读上一份 HEALTHCHECK.md 的 单测/集成 两列，作为本次报告缺失时的回退。
+
+    为什么需要：`release-check.sh` 完整模式在构建**之前**清掉所有 `target/failsafe-reports`
+    （否则"本轮没跑 IT"和"跑了全过"分不出来）。之后如果只跑单测就重生成这张表，
+    几十个模块的集成列会一起变成 `—`——那不是"没有集成测试"，只是报告被清了。
+    上一份快照里的数字仍是最后一次真跑的结果，保留它并标 `*`，比抹成 `—` 诚实。
+    """
+    prev = {}
+    if not os.path.isfile('HEALTHCHECK.md'):
+        return prev
+    for line in open('HEALTHCHECK.md', encoding='utf-8'):
+        if not line.startswith('|'):
+            continue
+        cells = [c.strip() for c in line.strip().strip('|').split('|')]
+        if len(cells) < 7 or not cells[1].startswith('`'):
+            continue
+        prev[cells[1].strip('`')] = (cells[5].rstrip('*'), cells[6].rstrip('*'))
+    return prev
+
+
+prev_snapshot = read_prev_snapshot()
+
 rows = []
 for mod in modules:
     port = code_port(mod)
@@ -164,6 +187,11 @@ for mod in modules:
     row = doc_rows.get(mod, ('', '', '', '', '-', '-'))
     u_act = row[1] or '—'
     i_act = row[3] or '—'
+    p_unit, p_int = prev_snapshot.get(mod, ('—', '—'))
+    if u_act == '—' and p_unit not in ('—', '', '-'):
+        u_act = p_unit + '*'
+    if i_act == '—' and p_int not in ('—', '', '-'):
+        i_act = p_int + '*'
     rows.append((mod, group_of(mod), kind, port, u_act, i_act, it_count, docker, todos_of(mod)))
 
 # ---------- 输出 ----------
@@ -227,7 +255,9 @@ for i, (mod, grp, kind, port, u_act, i_act, it_count, docker, todo) in enumerate
     lines.append(f'| {i} | `{mod}` | {grp} | {kind} | {port} | {u_act} | {i_act} | {it_count} | {docker} | {todo} |')
 lines.append('')
 lines.append('> 单测/集成列是**报告里的实际条数**，不是 README 写的。'
-             '标"—"表示该模块还没有可信报告（未跑或已过期），P1~P4 闭环时会重新生成。')
+             '标"—"表示该模块还没有可信报告（从未跑过），P1~P4 闭环时会重新生成；'
+             '标"`*`"表示本次没重跑该模块（报告被 `release-check.sh` 清掉了），'
+             '沿用上一份快照的条数，要拿新鲜值就单跑一次该模块。')
 lines.append('')
 lines.append('## 四、执行顺序')
 lines.append('')

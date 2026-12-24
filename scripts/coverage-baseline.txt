@@ -22,7 +22,7 @@ asura-common	100.00	91
 asura-completablefuture	100.00	167
 asura-configuration-processor	100.00	56
 asura-consul	100.00	6
-asura-cosid	46.84	79
+asura-cosid	100.00	79
 asura-custom-starter	95.24	42
 asura-custom-starter-test	96.10	77
 asura-database-samples	100.00	319
