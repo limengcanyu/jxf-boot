@@ -1,10 +1,15 @@
 package org.asura.modulith.structure.order;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.asura.modulith.structure.shared.event.StockReservedEvent;
 import org.asura.modulith.structure.shared.event.StockShortageEvent;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -26,6 +31,39 @@ class OrderSettlementListenerTest {
 
     private final OrderRepository repository = mock(OrderRepository.class);
     private final OrderSettlementListener listener = new OrderSettlementListener(repository);
+
+    private ListAppender<ILoggingEvent> attachAppender() {
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(OrderSettlementListener.class)).addAppender(appender);
+        return appender;
+    }
+
+    @Test
+    @DisplayName("确认事件影响 0 行时只打「忽略」，不能打「已确认」——否则运维看到订单已确认、状态却没变")
+    void doesNotClaimConfirmedWhenNothingUpdated() {
+        when(repository.settle(anyLong(), any(), any())).thenReturn(0);
+        ListAppender<ILoggingEvent> appender = attachAppender();
+
+        listener.onStockReserved(new StockReservedEvent(1L));
+
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .anyMatch(message -> message.contains("忽略库存确认事件"))
+                .noneMatch(message -> message.contains("已确认"));
+    }
+
+    @Test
+    @DisplayName("库存不足事件影响 0 行时只打「忽略」，不能打「已拒绝」——同一个订单重复投递不能被记两次")
+    void doesNotClaimRejectedWhenNothingUpdated() {
+        when(repository.settle(anyLong(), any(), any())).thenReturn(0);
+        ListAppender<ILoggingEvent> appender = attachAppender();
+
+        listener.onStockShortage(new StockShortageEvent(1L, 2L, 9, 2, "库存不足"));
+
+        assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .anyMatch(message -> message.contains("忽略库存不足事件"))
+                .noneMatch(message -> message.contains("已拒绝"));
+    }
 
     @Test
     @DisplayName("库存确认：订单从 PENDING 变 CONFIRMED，不写拒绝原因")

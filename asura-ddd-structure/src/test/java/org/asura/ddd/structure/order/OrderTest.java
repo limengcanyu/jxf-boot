@@ -58,6 +58,34 @@ class OrderTest {
     }
 
     @Test
+    void everyTransitionChecksItsPrecondition() {
+        Order pending = newOrder();
+        // 四个迁移各有各的入口状态：只测 pay 一条的话，另外三个删掉 requireStatus 照样绿
+        assertThatThrownBy(pending::ship).isInstanceOf(IllegalOrderTransitionException.class);
+        assertThatThrownBy(pending::complete).isInstanceOf(IllegalOrderTransitionException.class);
+
+        pending.confirm();
+        assertThatThrownBy(pending::confirm).isInstanceOf(IllegalOrderTransitionException.class);
+
+        pending.pay();
+        assertThatThrownBy(pending::pay).isInstanceOf(IllegalOrderTransitionException.class);
+
+        pending.ship();
+        assertThatThrownBy(pending::ship).isInstanceOf(IllegalOrderTransitionException.class);
+
+        pending.complete();
+        assertThat(pending.status()).isEqualTo(OrderStatus.COMPLETED);
+    }
+
+    @Test
+    void timestampsAreAlwaysPresent() {
+        Order order = newOrder();
+
+        assertThat(order.createdAt()).isNotNull();
+        assertThat(order.updatedAt()).isNotNull();
+    }
+
+    @Test
     void cannotCancelAfterShipping() {
         Order order = newOrder();
         order.confirm();
@@ -162,6 +190,29 @@ class OrderTest {
         assertThatThrownBy(() -> new ShippingAddress("浙江省", "杭州市", "西湖区", "文三路 100 号", null))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("邮编应为 6 位数字");
+    }
+
+    @Test
+    void shippingAddressRejectsEveryBlankPart() {
+        // 四个文本字段各有一次校验：只测省份的话，把城市/区县/详情的校验删掉也照样绿
+        assertThatThrownBy(() -> new ShippingAddress("浙江省", " ", "西湖区", "文三路 100 号", "310000"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("城市不能为空");
+        assertThatThrownBy(() -> new ShippingAddress("浙江省", "杭州市", " ", "文三路 100 号", "310000"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("区县不能为空");
+        assertThatThrownBy(() -> new ShippingAddress("浙江省", "杭州市", "西湖区", " ", "310000"))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("详细地址不能为空");
+    }
+
+    @Test
+    void orderItemAcceptsZeroPrice() {
+        // 赠品行、补发品行的单价就是 0：边界是「负价才拒」，不是「0 也拒」
+        OrderItem item = OrderItem.create("p1", "赠品", BigDecimal.ZERO, 1);
+
+        assertThat(item.unitPrice()).isEqualByComparingTo("0");
+        assertThat(item.subtotal()).isEqualByComparingTo("0");
     }
 
     @Test

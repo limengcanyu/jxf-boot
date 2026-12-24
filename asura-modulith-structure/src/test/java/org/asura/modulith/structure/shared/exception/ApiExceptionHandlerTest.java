@@ -119,6 +119,8 @@ class ApiExceptionHandlerTest {
                 null, new HttpHeaders(), HttpStatus.NOT_ACCEPTABLE, null);
 
         assertThat(bodyOf(response).getTitle()).isEqualTo("无法满足 Accept");
+        assertThat(bodyOf(response).getDetail())
+                .isEqualTo("Accept 无法满足：该路径只提供 application/json");
         assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
     }
 

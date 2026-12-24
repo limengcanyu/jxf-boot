@@ -97,6 +97,17 @@ class UserRepositoryTest {
     }
 
     @Test
+    @DisplayName("按 id 查到人时必须把 Optional 里那一行还回去：返回空 Optional 会让登录接口报「用户不存在」")
+    void findByIdReturnsRow() throws Exception {
+        @SuppressWarnings("unchecked")
+        JdbcClient.MappedQuerySpec<UserAccount> mapped = mock(JdbcClient.MappedQuerySpec.class);
+        when(spec.query(any(RowMapper.class))).thenReturn(mapped);
+        when(mapped.optional()).thenReturn(Optional.of(new UserAccount(9L, "alice", "爱丽丝")));
+
+        assertThat(repository.findById(9L)).contains(new UserAccount(9L, "alice", "爱丽丝"));
+    }
+
+    @Test
     @DisplayName("按 id 查：列映射字段顺序正确，查不到返回空 Optional")
     void findByIdMapsColumns() throws Exception {
         @SuppressWarnings("unchecked")

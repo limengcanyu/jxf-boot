@@ -83,10 +83,15 @@ class InventoryRepositoryImplTest {
 
     @Test
     void saveUpdatesWhenRowExists() {
-        when(mapper.selectById("i1")).thenReturn(entity("i1"));
+        InventoryEntity existing = entity("i1");
+        // 既有行的名称与数量故意与内存对象不同：否则「没 copy」也能通过断言
+        existing.setProductName("旧名称");
+        existing.setQuantity(999);
+        when(mapper.selectById("i1")).thenReturn(existing);
         when(mapper.updateById(any(InventoryEntity.class))).thenReturn(1);
 
-        repository.save(inventory());
+        Inventory inventory = inventory();
+        assertThat(repository.save(inventory)).isSameAs(inventory);
 
         org.mockito.ArgumentCaptor<InventoryEntity> updated =
                 org.mockito.ArgumentCaptor.forClass(InventoryEntity.class);

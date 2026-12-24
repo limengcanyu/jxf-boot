@@ -123,6 +123,13 @@ class ApiExceptionHandlerTest {
                 .allSatisfy(problem -> assertThat(problem.getTitle()).doesNotContain("Not Found", "Not Allowed"));
     }
 
+    @Test
+    void badRequestExceptionCarriesItsTitle() {
+        // 领域层抛 400 时标题来自异常自己：返回空串会让前端只看到一段没有标题的错误
+        assertThat(new org.asura.ddd.structure.shared.exception.BadRequestException("x").title())
+                .isEqualTo("请求不合法");
+    }
+
     private ProblemDetail internal(Exception ex, HttpStatus status) {
         return (ProblemDetail) handler.handleExceptionInternal(ex, null, new HttpHeaders(), status, request()).getBody();
     }

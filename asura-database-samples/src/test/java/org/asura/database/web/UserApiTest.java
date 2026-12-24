@@ -17,6 +17,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -83,6 +84,8 @@ class UserApiTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"\",\"age\":999,\"email\":\"bad\"}"))
                 .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.title").value("参数校验失败"))
+                .andExpect(jsonPath("$.detail").value("请求参数校验失败"))
                 .andExpect(jsonPath("$.name").exists())
                 .andExpect(jsonPath("$.age").exists())
                 .andExpect(jsonPath("$.email").exists());
@@ -105,9 +108,12 @@ class UserApiTest {
         mockMvc.perform(put("/api/users/1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"李四\",\"age\":31,\"email\":\"u1@example.com\"}"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(1));
         mockMvc.perform(delete("/api/users/1"))
                 .andExpect(status().isNoContent());
+
+        verify(userService).delete(1L);
     }
 
     @Test

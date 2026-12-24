@@ -67,6 +67,7 @@ class InventoryConverterTest {
         assertThat(entity.getProductId()).isEqualTo("p2");
         assertThat(entity.getProductName()).isEqualTo("显示器");
         assertThat(entity.getUnitPrice()).isEqualByComparingTo("1299.00");
+        assertThat(entity.getCreatedAt()).isEqualTo(Instant.parse("2026-01-01T00:00:00Z"));
         assertThat(entity.getUpdatedAt()).isEqualTo(Instant.parse("2026-02-01T00:00:00Z"));
     }
 }

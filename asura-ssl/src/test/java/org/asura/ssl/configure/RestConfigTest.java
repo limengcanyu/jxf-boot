@@ -44,6 +44,22 @@ class RestConfigTest {
     }
 
     @Test
+    @DisplayName("连接超时与读取超时都真的写进工厂：只验行为的话，删掉 setConnectTimeout 照样绿")
+    void bothTimeoutsAreWrittenIntoFactory() throws Exception {
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(null, null, null);
+
+        RestTemplate restTemplate = new RestConfig()
+                .restTemplate(context, Duration.ofMillis(1234), Duration.ofMillis(5678));
+
+        Object factory = ReflectionTestUtils.getField(restTemplate, "requestFactory");
+        assertThat(ReflectionTestUtils.getField(factory, "connectTimeout"))
+                .as("连接超时是独立的失败模式：连不上和连上不回包不是一回事")
+                .isEqualTo(1234);
+        assertThat(ReflectionTestUtils.getField(factory, "readTimeout")).isEqualTo(5678);
+    }
+
+    @Test
     @Timeout(20)
     @DisplayName("读超时真的生效：对端接了连接不回包，请求按配置的时间失败而不是永久挂住")
     void readTimeoutActuallyFires() throws Exception {

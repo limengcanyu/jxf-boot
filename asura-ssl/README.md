@@ -113,11 +113,11 @@ public void checkServerTrusted(X509Certificate[] certs, String authType) {
 ## 7. 测试
 
 ```bash
-mvn -B -o -pl asura-ssl -Dtest='!*IT' verify -Pcoverage   # 16 条纯单元 + 覆盖率
+mvn -B -o -pl asura-ssl -Dtest='!*IT' verify -Pcoverage   # 17 条纯单元 + 覆盖率
 mvn -B -o -pl asura-ssl -Dtest='*IT' test                  # 4 条集成，真起 Tomcat 做 TLS 握手
 ```
 
-16 条单元 + 4 条集成，单测行覆盖 **42/42 = 100%**（分支 8/8、方法 13/13、类 5/5）：
+17 条单元 + 4 条集成，单测行覆盖 **42/42 = 100%**（分支 8/8、方法 13/13、类 5/5）：
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |

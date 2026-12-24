@@ -65,6 +65,17 @@ class InventoryRepositoryTest {
     }
 
     @Test
+    @DisplayName("查名称：查到时必须返回名字，返回空 Optional 会让拒绝原因写成「商品 null」")
+    void findNameReturnsName() {
+        @SuppressWarnings("unchecked")
+        JdbcClient.MappedQuerySpec<String> mapped = mock(JdbcClient.MappedQuerySpec.class);
+        when(spec.query(String.class)).thenReturn(mapped);
+        when(mapped.optional()).thenReturn(Optional.of("机械键盘"));
+
+        assertThat(repository.findName(1L)).contains("机械键盘");
+    }
+
+    @Test
     @DisplayName("查名称：查不到返回空 Optional")
     void findNameMapsOptional() {
         @SuppressWarnings("unchecked")
