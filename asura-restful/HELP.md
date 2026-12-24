@@ -172,7 +172,7 @@ mvn spring-boot:run
 
 ```bash
 mvn clean package
-java -jar target/asura-restful-1.6.3-SNAPSHOT.jar
+java -jar target/asura-restful-1.6.4-SNAPSHOT.jar
 ```
 
 ---

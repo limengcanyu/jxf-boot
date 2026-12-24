@@ -25,7 +25,7 @@
 
 ```bash
 mvn -B -pl asura-deploy -am -DskipTests=true clean package
-java -jar asura-deploy/target/asura-deploy-1.6.3-SNAPSHOT.jar
+java -jar asura-deploy/target/asura-deploy-1.6.4-SNAPSHOT.jar
 curl http://localhost:8160/hello
 # {"env":"dev","at":"2026-12-10T18:02:37.591294+08:00"}
 ```
