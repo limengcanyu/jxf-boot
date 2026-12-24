@@ -47,7 +47,7 @@ asura-flowable
 ```bash
 # 在仓库根目录
 mvn -pl asura-flowable -am -DskipTests=true package
-java -jar asura-flowable/target/asura-flowable-1.6.5-SNAPSHOT.jar
+java -jar asura-flowable/target/asura-flowable-1.6.6-SNAPSHOT.jar
 ```
 
 - 端口 **8098**，默认 profile `dev` 连本机真实 MySQL（库名 `asura_flowable`，首次启动自动建库建 `ACT_*` 表）。没有可用实例时先起一个：
