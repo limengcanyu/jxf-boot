@@ -6486,6 +6486,62 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.248 asura-monitor / asura-knife4j / asura-logstash / asura-graphql 进白名单
+
+**首跑探针**：monitor 100%（7/7，一次通过）、knife4j 98.0%（48/49）、logstash 92.3%（60/65）、
+graphql 92.2%（130/141）。共 17 个存活，补完剩 2 个，均登记（其中一条不是语义等价，是 PIT 漏选）。
+
+**monitor（100%，一次通过）**：Java 类少、分支浅，探针直接满分，不需要补。
+这类模块的价值不在难度而在「挡住顺手改坏」——指标名称、单位、空值兜底都在断言里。
+
+**knife4j（98.0% → 100%）**：
+- `OpenApiConfig` 只有链路层覆盖（MockMvc 拿到 `/v3/api-docs` 200），没人断言文档元信息本身。
+  新增 `OpenApiConfigTest` 直接取 `OpenAPI` bean，钉住 title / version / description /
+  contact.email / license.name / servers 的 url `"/"`。改这些字段不会让任何接口测试变红，
+  但会让对接方的代码生成结果整体变样。
+
+**logstash（92.3% → 100%）**：
+- `ApiExceptionHandler` 只断言了 body，没断言响应头。补 `passesThroughCallerHeaders`：
+  `Retry-After` 必须原样透传。**踩坑**：`handleExceptionInternal` 的参数序是
+  `(ex, body, headers, statusCode, request)`，第一次把 headers 传进 body 位，断言拿到的是 null。
+- `unknownPathHasChineseEnvelope` 原来只 `contains("接口不存在")`，detail 里也含这几个字，
+  把 title 整段删掉仍然绿。改为精确断言 `"title":"接口不存在"`。
+- `printLog` 的数量参数只测了中间值。补 `acceptsBothCountBoundaries`（1 与 1000，
+  用 trace 级别避免刷屏）：`count < 1` 与 `count > 1000` 两个边界原来都没人碰。
+- 「打印日志」这个能力原先没有任何测试证明日志真的发出去了。补 `printLogReallyWritesToLogger`：
+  给 `LogstashController` 的 logger 挂 Logback `ListAppender`，断言 3 条、首条文案
+  `第 1 / 3 条日志`、MDC 里带 traceId。只断言返回值的话，把 `log.info` 删掉也是绿的。
+
+**graphql（92.2% → 98.6%，11 个存活 → 2 个）**：
+- `DepthLimitInstrumentation.allMetaFields:93`（`depth > MAX` 的边界）与 `:104`（inline 分支
+  `depth + 1`）原先完全没测：既有用例只用了平铺的 `__schema` 和具名 fragment spread。
+  补两条 inline 套娃用例——6 层必须判「不是自省」、恰好 4 层必须判「是自省」。
+  两条一起钉住「上限是超过 4 层才停，不是到第 4 层就停」。
+- `Book.<init>` 的 year 边界（1000 / 2100）两个合法值原来没测，补 `acceptsYearBoundaries`。
+- `InMemoryBookRepository.findByAuthorIdIn` / `InMemoryAuthorRepository.findByIdIn` 的批量过滤
+  原先只断言「非空」，把过滤条件删掉照样绿。补「结果里每条的 authorId/id 都在入参集合里」
+  + 「不在集合里的那条不能出现」。
+- 两个仓储的 `save` 原来只断言「存进去了」，没断言返回值。补 `isSameAs(入参)`：
+  返回 null 时 `@Mutation` 的响应体是空，而入库照样成功。
+- `LibraryService.books` 的 size 合法边界 1 与 20 没测（只有 0 和 21 的拒绝用例），
+  `GraphQlQueryLimitConfig.maxQueryDepthInstrumentation` 的 Bean 工厂方法也没人直接调过
+  （返回 null 时容器照样起，深度限制彻底没了）。各补一条。
+
+**两条存活的区别要分清**：
+- `InMemoryBookRepository.findPage:51`（`from >= total` → `from > total`）是**真等价**：
+  from == total 时 `subList(total, total)` 也是空页。
+- `DepthLimitInstrumentation.beginExecuteOperation:73` 是 **PIT 漏选测试**，不是等价：
+  人工把这行改成 `return null`，`abortsDeepQueryWithCode` 与 `introspectionBypassesStrictLimit`
+  两条真执行用例立刻变红；同批 141 个变异里其余 139 个都能正常选中并杀死，只有这一个判存活。
+  想改用直接单调用例钉住返回值也走不通：`MaxQueryDepthInstrumentation` 要求 `ExecutionContext` 的
+  schema / document / executionInput / coercedVariables / graphQLContext 全部非空，还要拿到
+  对应类型的 `InstrumentationState`，单测里凑不出这套上下文（一步步补到 `NoSuchElementException`）。
+  已登记并在 TESTING.md 9.5 写明：改动这行必须补一次真执行验收。
+
+**这一批的结论**：「覆盖率 100% 但断言空转」的形态主要出现在**文档元信息**（knife4j）、
+**响应头**（logstash）、**返回值与被过滤集合**（graphql 两个仓储）这三类——它们都不影响主流程
+成功率，所以链路测试永远是绿的。
+
 ### 4.6.247 asura-jackson / asura-resilience / asura-caffeine / asura-async 进白名单
 
 **首跑探针**：jackson 91.8%（45/49）、resilience 94.1%（48/51）、caffeine 94.1%（80/85）、

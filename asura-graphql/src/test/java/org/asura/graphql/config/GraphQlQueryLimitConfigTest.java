@@ -34,6 +34,15 @@ class GraphQlQueryLimitConfigTest {
     }
 
     @Test
+    @DisplayName("Bean 工厂方法必须真的返回实例：返回 null 时容器也能起，限制却彻底没了")
+    void beanFactoryReturnsInstance() {
+        DepthLimitInstrumentation instrumentation = (DepthLimitInstrumentation)
+                new GraphQlQueryLimitConfig().maxQueryDepthInstrumentation();
+
+        assertThat(instrumentation).isNotNull();
+    }
+
+    @Test
     @DisplayName("自省上限必须高于 GraphiQL 自省查询的实际深度 13")
     void introspectionLimitCoversGraphiql() {
         assertThat(GraphQlQueryLimitConfig.INTROSPECTION_MAX_QUERY_DEPTH)

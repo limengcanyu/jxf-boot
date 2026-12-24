@@ -18,12 +18,16 @@ asura-cosid	100.0	36
 asura-custom-starter-test	100.0	30
 asura-disruptor	100.0	48
 asura-flaw	100.0	17
+asura-graphql	98.6	141
 asura-guava	100.0	43
 asura-http-client	98.6	74
 asura-hutool	100.0	54
 asura-i18n	99.1	116
 asura-jackson	98.0	49
+asura-knife4j	100.0	49
 asura-log	96.6	88
+asura-logstash	100.0	65
+asura-monitor	100.0	7
 asura-neo4j	100.0	5
 asura-redisson-interface	100.0	13
 asura-resilience	100.0	51

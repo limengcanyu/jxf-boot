@@ -49,6 +49,14 @@ class LibraryServiceTest {
     }
 
     @Test
+    @DisplayName("size 的两个合法边界 1 与 20 都要放行，别把边界值当成越界")
+    void acceptsBothSizeBoundaries() {
+        assertThat(service.books(1, 1).size()).isEqualTo(1);
+        assertThat(service.books(1, LibraryService.MAX_PAGE_SIZE).size())
+                .isEqualTo(LibraryService.MAX_PAGE_SIZE);
+    }
+
+    @Test
     @DisplayName("size 上限是 20：不设上限等于给客户端一个打爆内存的入口")
     void rejectsOversizedPage() {
         assertThatIllegalArgumentException()

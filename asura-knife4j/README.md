@@ -212,7 +212,7 @@ OpenAPI 允许 `servers[].url` 是相对地址，Swagger UI 按"文档所在页�
 ## 7. 测试
 
 ```bash
-# 纯单元（含 MockMvc，不启真实端口）：49 条单元
+# 纯单元（含 MockMvc，不启真实端口）：50 条单元
 mvn -B -ntp -pl asura-knife4j -o -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 # 覆盖率：133/133 = 100%（分支 12/12，方法 65/65，类 10/10）
 mvn -B -ntp -pl asura-knife4j -o -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
