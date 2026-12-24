@@ -9,6 +9,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -45,6 +46,21 @@ class AsyncTaskConfigTest {
 
                     assertThat(threadName).startsWith("check-");
                 });
+    }
+
+    @Test
+    @DisplayName("关闭时要把在跑的任务等完：这个开关没有 getter，只能读字段确认没被删掉")
+    void shutdownWaitsForRunningTasks() {
+        runner.run(context -> {
+            ThreadPoolTaskExecutor executor =
+                    context.getBean(AsyncTaskConfig.EXECUTOR_BEAN_NAME, ThreadPoolTaskExecutor.class);
+
+            assertThat(ReflectionTestUtils.getField(executor, "waitForTasksToCompleteOnShutdown"))
+                    .as("false 时容器一关就把任务拦腰截断")
+                    .isEqualTo(Boolean.TRUE);
+            assertThat(ReflectionTestUtils.getField(executor, "awaitTerminationMillis"))
+                    .isEqualTo(10_000L);
+        });
     }
 
     @Test

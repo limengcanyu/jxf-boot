@@ -55,6 +55,26 @@ class DisruptorPipelineTest {
     }
 
     @Test
+    @DisplayName("入环的事件要带齐 type / payload / receivedAt：漏一个，消费端拿到的就是上一条的残留值")
+    void publishFillsEveryEventField() throws InterruptedException {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        disruptor = createDisruptor(16, (event, sequence, endOfBatch) ->
+                seen.add(event.getType() + "|" + event.getPayload() + "|" + event.getReceivedAt()));
+        MessagePublisher publisher = new MessagePublisher(disruptor.getRingBuffer());
+        long before = System.currentTimeMillis();
+
+        long id = publisher.publish("order", "payload-1");
+
+        await(() -> seen.size() == 1);
+        String[] parts = seen.getFirst().split("\\|", 3);
+        assertThat(parts[0]).isEqualTo("order");
+        assertThat(parts[1]).isEqualTo("payload-1");
+        long receivedAt = Long.parseLong(parts[2]);
+        assertThat(receivedAt).isBetween(before, System.currentTimeMillis());
+        assertThat(id).isPositive();
+    }
+
+    @Test
     @DisplayName("环满后发布被拒绝，而不是把请求线程卡住")
     void rejectsWhenFull() {
         CountDownLatch gate = new CountDownLatch(1);

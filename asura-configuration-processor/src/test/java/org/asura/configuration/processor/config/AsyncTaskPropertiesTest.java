@@ -40,6 +40,14 @@ class AsyncTaskPropertiesTest {
     }
 
     @Test
+    @DisplayName("core-pool-size=0 是合法配置：不留常驻线程，来一个任务才建一个")
+    void zeroCorePoolSizeIsAllowed() {
+        runner.withPropertyValues("async.task.core-pool-size=0", "async.task.max-pool-size=5")
+                .run(context -> assertThat(context.getBean(AsyncTaskProperties.class).corePoolSize())
+                        .isZero());
+    }
+
+    @Test
     @DisplayName("queue-capacity=0 是合法配置：不排队，直接扩到 max-pool-size")
     void zeroQueueIsAllowed() {
         runner.withPropertyValues("async.task.queue-capacity=0")

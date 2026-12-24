@@ -42,6 +42,10 @@ class AggregationControllerTest {
         assertThat(detail.reviews()).hasSize(2);
         assertThat(detail.reviews().get(0).score()).isEqualTo(5);
         assertThat(detail.reviews().get(1).user()).isEqualTo("u2");
+        // 耗时是"现在 - 开始"的差值：写成加法会变成一个以 epoch 毫秒计的天文数字
+        assertThat(detail.costMillis())
+                .as("聚合耗时必须是正的小数值（并行三段约 100ms），不是 epoch 相加")
+                .isBetween(0L, 2_000L);
     }
 
     @Test

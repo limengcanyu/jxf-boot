@@ -7,10 +7,15 @@
 # 检查：./scripts/mutation-check.sh --all
 # 写基线：./scripts/mutation-check.sh --all --write-baseline
 asura-arthas	98.7	78
+asura-auto-configuration	100.0	11
 asura-basic	98.2	57
 asura-common	100.0	52
+asura-completablefuture	100.0	67
+asura-configuration-processor	100.0	32
 asura-cosid	100.0	36
 asura-custom-starter-test	100.0	30
+asura-disruptor	100.0	48
+asura-flaw	100.0	17
 asura-guava	100.0	43
 asura-http-client	98.6	74
 asura-hutool	100.0	54

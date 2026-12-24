@@ -6486,6 +6486,58 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.246 asura-completablefuture / asura-configuration-processor / asura-disruptor / asura-flaw / asura-auto-configuration 进白名单
+
+**首跑探针**：flaw 100%（17/17）、auto-configuration 100%（11/11）一次通过；
+configuration-processor 87.1%（27/32 + 1 NO_COVERAGE）、disruptor 87.5%（42/48）、
+completablefuture 84.6%（55/65）。共 20 个存活，补完后 0 个（无新增等价登记）。
+
+**两个模块被判定不进白名单**：`asura-deploy`、`asura-consul` 各跑出 100%，但它们是
+"一个 Controller + 一个被排除的 `*Application`"，变异基数只有 1 个。单个变异的 100% 不构成质量结论，
+写进基线反而制造"已守住"的错觉；它们的正确验收是"配置能起、端点能通"的 IT。这个决定已写进 TESTING.md 9.5。
+
+**configuration-processor（87.1% → 100%，1 个 NO_COVERAGE）**：
+- `TaskController.run:45` 的 `count < 1 || count > 20`：只测了 0 与 21 两个越界值，
+  合法边界 1 与 20 从没走过，`<` 改 `<=` 杀不掉。补 `acceptsLowerBoundary` / `acceptsUpperBoundary`。
+  坑：`futureReturning()` helper 内部自带 `when(...)`，塞进 `thenReturn` 会 `UnfinishedStubbingException`，
+  必须先造 future 再 stub。
+- `AsyncTaskProperties.<init>:35` 的 `corePoolSize < 0`：补 `core-pool-size=0` 合法用例（0 是允许的，负才是错）。
+- `AsyncTaskConfig:25/26`：`waitForTasksToCompleteOnShutdown` 与 `awaitTerminationMillis` 两个 setter 没人管，
+  删掉照样启动。补一条断言 `== TRUE` 与 `== 10_000L`。
+
+**disruptor（87.5% → 100%）**：
+- `MessagePublisher.publish:63/64/65` 三个字段 setter（type/payload/receivedAt）无人断言。
+  补"入环事件带齐三段"，在消费端拼快照字符串，`receivedAt` 断在 before ~ now 之间。
+- `messageDisruptor:41` 的 `bufferSize < 2`：只测了 1 被拒，没测 2 是合法下限。
+- `messageDisruptor:56` 删 `setDefaultExceptionHandler`：只判 `exceptionHandler` 非 null **杀不掉**，
+  因为 `start()` 会自己塞一个 `FatalExceptionHandler`。必须读 `ExceptionHandlerWrapper` 的 `delegate`
+  字段断言是 `LoggingExceptionHandler`。
+- `messageRingBuffer:66` 返回 null → 断言 `isSameAs(disruptor.getRingBuffer())`。
+
+**completablefuture（84.6% → 100%）——这一批唯一动生产代码的模块**：
+- `parallel` 的超时分支原先只断言"抛了异常"，任务到底有没有被中断没人管。改成两个任务
+  `sleepUntilInterrupted` + latch，断言"任务线程真收到中断"。
+- `anyOf` 的 `cancelOthers` 与 `lambda$anyOf$0:129/130`：补 `anyOfCancelsLosersOnceWinnerArrives`。
+- `parallelRethrowsInterruption` / `callRethrowsInterruption`：补 `worker.isInterrupted()`，
+  中断标记没回填时线程池状态是脏的。
+- `DemoRemoteServiceTest.eachDownstreamKeepsItsOwnLatency`：单侧断言 70/90/50ms 三个下游各算各的。
+- `AggregationControllerTest`：断言 `costMillis` 落在 `[0, 2000]`——加法变异会把它变成 epoch 天文数字。
+- **生产代码缺陷**：`parallelFailureCancelsTheRest` 一直稳定失败（等 7 秒、latch 不触发）。用
+  `/tmp/DebugAllOf2.java` 实测证明 JDK 25 下 `CompletableFuture.allOf(...).get()` **不会**因其中一个 future
+  异常完成而提前完成（输出 `fail 完成? true` / `all 完成? false`）——原 `parallel()` 在"一个下游立刻失败"时
+  仍要陪跑最慢的下游，`catch` 里的 `cancelAll` 只有超时才走到。改成自建 `CompletableFuture<Void> allDone`
+  + `AtomicInteger remaining` 聚合（全成功才 `complete`、任一失败立刻 `completeExceptionally`）。
+  `AsyncOrchestratorTest` 整类耗时 10.4s → 1.4s。改完带出新变异 `lambda$parallel$0:103`
+  （`remaining.decrementAndGet() == 0` 取反）——它会让"快任务先完成"就把 `allDone` 放行，
+  导致整体超时失效。补 `parallelTimeoutCoversAllTasksNotJustTheFirst`（快 10ms + 慢 600ms、超时 200ms
+  必须抛 `AsyncTimeoutException`）当场杀掉。
+- 那 1 个 NO_COVERAGE 变异从分母里扣除，得分按 `killed / (总 - NO_COVERAGE)` 算满。
+
+**结果**：五模块全部 100%，行覆盖全部 100%（completablefuture 783 行 / 46 分支、
+configuration-processor 242/20、disruptor 651/41、flaw 135/2、auto-configuration 111/10）。
+
+**白名单**：20/75 个模块（27%），`--all` 20 模块约 6 分钟，存活 11 个全部有登记。
+
 ### 4.6.245 asura-basic / asura-guava / asura-statemachine / asura-sse / asura-i18n 进白名单
 
 **结果**：五个模块首跑共 23 个存活（basic 2、guava 1、statemachine 3、sse 7、i18n 10），

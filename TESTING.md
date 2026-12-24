@@ -2522,9 +2522,13 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 三条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   现在的白名单是 `asura-cosid` / `asura-tree` / `asura-common` / `asura-http-client` /
-   `asura-custom-starter-test` / `asura-neo4j` / `asura-hutool` / `asura-log` /
-   `asura-arthas` / `asura-redisson-interface`——纯单测、毫秒级、有真实断言。
+   白名单现在 20 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   `asura-arthas` / `asura-auto-configuration` / `asura-basic` / `asura-common` /
+   `asura-completablefuture` / `asura-configuration-processor` / `asura-cosid` /
+   `asura-custom-starter-test` / `asura-disruptor` / `asura-flaw` / `asura-guava` /
+   `asura-http-client` / `asura-hutool` / `asura-i18n` / `asura-log` / `asura-neo4j` /
+   `asura-redisson-interface` / `asura-sse` / `asura-statemachine` / `asura-tree`
+   ——纯单测、毫秒级、有真实断言。`--all` 20 个模块、1200 多个变异约 6 分钟。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **口径是 killed / (全部变异 − NO_COVERAGE)**，与 PIT 的 "Test strength" 一致。
    "代码没被测到"归覆盖率管，"测到了却没断言住"归它管，两个分母不能混。
@@ -2576,10 +2580,21 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-statemachine` | 100.0% | 121 | 首跑 97.5%，补兜底 detail 文案、响应头透传、`stateMachineService` 非 null 后满分 |
 | `asura-sse` | 99.4% | 173 | 首跑 96.0%，补「超前 vs 缺口两条告警可区分」「心跳只为存活连接打日志」「线程是命名 daemon」「reset 真清空」后 99.4%，1 个等价变异（见下） |
 | `asura-i18n` | 99.1% | 116 | 首跑 91.4%，补两个线程池的池参数（线程数/前缀/关闭等待）后 99.1%，1 个等价变异（`parse` 的分隔符下标） |
+| `asura-flaw` | 100.0% | 17 | 一次通过（类少、面窄） |
+| `asura-auto-configuration` | 100.0% | 11 | 一次通过 |
+| `asura-configuration-processor` | 100.0% | 32 | 首跑 87.1%，补 `count` 的 1/20 合法边界、`core-pool-size=0`、关闭等待两项后满分（1 个 NO_COVERAGE 不计入分母） |
+| `asura-disruptor` | 100.0% | 48 | 首跑 87.5%，补「入环事件字段齐全」「2 是最小合法环」「`messageRingBuffer` 是同一个对象」「默认异常处理器真的装上」后满分 |
+| `asura-completablefuture` | 100.0% | 67 | 首跑 84.6%，补中断标记回填、各下游独立耗时、`costMillis` 量级、整体超时不被快任务提前放行后满分——过程中改了一处生产代码（见下） |
 
-**还没做的**：白名单 15 个模块（占 75 个模块的 20%）。扩白名单是下一步，
+**还没做的**：白名单 20 个模块（占 75 个模块的 27%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
+
+**两个模块被明确挡在白名单外**：`asura-deploy` 与 `asura-consul`。它们的 `src/main/java` 里
+只有一个 Controller 加一个被 `excludedClasses` 排除掉的 `*Application`，跑出来变异基数是 1 个。
+一个变异的"100%"没有任何统计意义——它只能告诉你那唯一一行的断言在不在，不能代表模块质量，
+写进基线反而会让人误以为这两个模块已经被守住了。这类"薄壳模块"要守住的是接线本身（配置能起、
+端点能通），那属于 IT 的活，不是变异测试的活。
 
 **这一批学到的一条新东西：变异"存活"有时不是你漏测，而是框架已经把这件事做了。**
 `asura-sse` 的 `SseBroadcaster.lambda$connect$1:78`（超时回调里的 `emitter.complete()`）怎么补都杀不掉，
@@ -2587,6 +2602,17 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 就把 `complete` 字段置成了 true，所以单测里读这个字段，删不删那行都一样。显式 `complete()` 真正多做的是
 `handler.complete()`（结束异步请求），而单测里 emitter 没有 handler。这类"只在真实容器里才有语义"的行，
 正确处置是登记进 `mutation-equivalents.txt` 并注明**验收要走 IT**，而不是硬造一条只能读实现字段的脆弱测试。
+
+**第三种情况（这一批真正值钱的发现）：变异测试会把生产代码的语义缺陷翻出来。**
+`asura-completablefuture` 的 `parallel()` 原本这么写：`CompletableFuture.allOf(futures).get(timeout)` 之后
+`catch` 里 `cancelAll`。看起来"任一失败就取消其余"，但 `allOf` 返回的 future 只有在**全部** future 完成时才完成
+——用 `/tmp/DebugAllOf2.java` 在 JDK 25 上实测确认：`fail 完成? true` 而 `all 完成? false`，`get()` 一直阻塞到超时。
+也就是说一个下游 10 毫秒就报错，`parallel()` 仍要陪跑最慢的那个下游，那句 `cancelAll` 是安慰剂。
+
+端到端跑出来的症状是"失败用例要等 7 秒才返回"，一开始被当成测试写得不好；补断言补不掉，因为缺陷在生产代码里。
+改成自建 `CompletableFuture<Void> allDone` + `AtomicInteger remaining` 聚合（全成功才 `complete`，
+任一失败立刻 `completeExceptionally`）之后，`AsyncOrchestratorTest` 整类从 10.4s 降到 1.4s。
+这件事的教训是：**变异存活先分三类**——测漏了、等价变异、生产代码真有问题。第三类不修，补多少断言都是把一个错误的行为钉死。
 
 ### 一个必须提前排除的坑：测试之间共享静态状态
 

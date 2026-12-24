@@ -75,6 +75,35 @@ class TaskControllerTest {
     }
 
     @Test
+    @DisplayName("count=1 是合法下界：写成 <=1 就变成「一个任务也不许提交」")
+    void acceptsLowerBoundary() throws Exception {
+        // 先造好 future 再 stub：futureReturning 内部也有 when(...)，塞进 thenReturn 会 UnfinishedStubbing
+        Future<String> only = futureReturning("samuro-1");
+        when(executor.submit(any(Callable.class))).thenReturn(only);
+
+        ResponseEntity<List<String>> response = controller().run(1);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).containsExactly("samuro-1");
+    }
+
+    @Test
+    @DisplayName("count=20 是合法上界：写成 >20 之外的边界会把最大批量挡掉")
+    @SuppressWarnings("unchecked")
+    void acceptsUpperBoundary() throws Exception {
+        Future<String>[] futures = new Future[20];
+        for (int i = 0; i < 20; i++) {
+            futures[i] = futureReturning("samuro-" + i);
+        }
+        when(executor.submit(any(Callable.class))).thenReturn(futures[0], java.util.Arrays.copyOfRange(futures, 1, 20));
+
+        ResponseEntity<List<String>> response = controller().run(20);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).hasSize(20).startsWith("samuro-0").endsWith("samuro-19");
+    }
+
+    @Test
     @DisplayName("正常提交：返回每条任务实际所在线程，顺序与提交顺序一致")
     void returnsThreadNamesInOrder() throws Exception {
         // 先造好三条 future 再传：helper 内部自带 stubbing，塞进 thenReturn 会让前一个悬空

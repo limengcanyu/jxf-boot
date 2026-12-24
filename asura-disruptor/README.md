@@ -157,7 +157,7 @@ org.asura.disruptor
 ## 7. 测试
 
 ```bash
-mvn -pl asura-disruptor -am test                       # 42 条单元
+mvn -pl asura-disruptor -am test                       # 46 条单元
 mvn -pl asura-disruptor -am verify -Pintegration       # + 10 条集成
 ```
 
@@ -167,9 +167,9 @@ mvn -pl asura-disruptor -am verify -Pintegration       # + 10 条集成
 
 | 测试 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `DisruptorConfigTest` | 6 | 非 2 的幂 / 0 / 1 拒绝启动；合法值建出对应大小的环；三种等待策略映射到三个 `WaitStrategy` 实现，且每个都能真跑通；消费线程名带 `asura-disruptor-` 前缀 |
+| `DisruptorConfigTest` | 9 | 非 2 的幂 / 0 / 1 拒绝启动；**2 是最小合法环**；合法值建出对应大小的环；三种等待策略映射到三个 `WaitStrategy` 实现，且每个都能真跑通；消费线程名带 `asura-disruptor-` 前缀；**默认异常处理器真的装进 `ExceptionHandlerWrapper`（不是靠 `start()` 兜底的那个）**、`messageRingBuffer` 返回的必须是正在跑的那个环 |
 | `DisruptorControllerTest` | 7 | 202 + id、`type` 空白 400、**缺 `type` 字段也是 400**（null 走另一条分支）、stats 四字段、环满映射 429、**缺请求体与坏 JSON 都是统一信封** |
-| `DisruptorPipelineTest` | 7 | 50 条有序消费、环满拒绝而不是卡住请求线程、消费异常后链路继续、**超长 payload/type 在环外被拒且不占槽不消耗 id**、64KB 与 64 字符的边界值放行、**环满被拒的那一次也不消耗 id（下一条成功的 id 紧接上一条）** |
+| `DisruptorPipelineTest` | 8 | 50 条有序消费、环满拒绝而不是卡住请求线程、消费异常后链路继续、**超长 payload/type 在环外被拒且不占槽不消耗 id**、64KB 与 64 字符的边界值放行、**环满被拒的那一次也不消耗 id（下一条成功的 id 紧接上一条）**、**入环事件带齐 type/payload/receivedAt 三段**（receivedAt 落在发之前与收到之后之间）|
 | `AsuraDisruptorApplicationTest` | 4 | `Disruptor` 与 `RingBuffer` 同一个环、`buffer-size` 绑定、**bean 声明了 `destroyMethod=shutdown`**、`main` 委托 `SpringApplication.run` |
 | `MessageProcessingTest` | 3 | 事件复用与 reset、正常消费计数、失败计数 |
 | `LoggingExceptionHandlerTest` | 3 | 消费/启动/停止三处异常都只记录不重抛，日志里带 sequence/id/type |
