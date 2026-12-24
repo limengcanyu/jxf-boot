@@ -8,6 +8,10 @@ on:
     branches: [spring-boot-4.x, main]
   pull_request:
     branches: [spring-boot-4.x, main]
+  # 依赖版本巡检不进 push/PR：上游哪天发了新版不是这次提交的错，
+  # 让它把 PR 判红只会训练人忽略红灯。每周一跑一次，红了就去升级。
+  schedule:
+    - cron: '0 1 * * 1'
   workflow_dispatch:
 
 # 同一个分支连续 push 时，取消上一轮还在跑的构建
@@ -23,6 +27,28 @@ env:
   MAVEN_OPTS: -Xmx1g
 
 jobs:
+  deps:
+    # 只由定时任务或手动触发；push/PR 时这个 job 直接跳过。
+    name: 依赖版本巡检（每周一 01:00 UTC）
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      # 纯 python3 读 pom + 打 Central 的 maven-metadata.xml，不需要 JDK 与 Maven，
+      # 十秒级出结果。--strict：有过时就退出 1，让这次运行标红。
+      - name: 比对 Central 最新版
+        run: |
+          python3 --version
+          bash scripts/check-deps-latest.sh --strict --no-cache | tee /tmp/deps.txt
+          {
+            echo "### 依赖版本巡检"
+            echo '```'
+            cat /tmp/deps.txt
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
+
   structure:
     name: 结构检查（骨架包 / 端口 / BOM 覆盖 / 空壳）
     runs-on: ubuntu-latest
