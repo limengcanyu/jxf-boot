@@ -13,3 +13,4 @@ asura-tree	TreeBuilder.checkDepth:167	`if (value > deepest)` 改成 `>=`：deepe
 asura-log	SensitiveDataUtils.normalizeKey:153	`lastDot >= 0` 改成 `> 0`：只影响 key 以点开头（lastDot == 0）这一种情形。截不截断都无所谓——isSensitiveKey 先做 contains 再做 endsWith，`.password` 与 `password` 两种写法命中结果相同。实测把该行改成 `> 0` 后 asura-log 56 条单测全绿。
 asura-log	SensitiveDataUtils.normalizeKey:153	`lastDot >= 0` 取反：同理，截不截前缀都不影响"尾部是否命中敏感词"，而 isSensitiveKey 的判据只有 contains 与 endsWith。实测改成 `lastDot < 0` 后 56 条单测全绿。
 asura-log	RequestMonitorInterceptor.afterCompletion:86	`costMs > slowThresholdMs` 改成 `>=`：costMs 是 System.nanoTime() 差值换算出的 double（纳秒 / 1e6），要让它恰好等于阈值只能构造特定的纳秒差；类里也没有注入时钟的口子。实测改成 `>=` 后 56 条单测全绿。
+asura-arthas	PricingService.simulateLatency:75	`latencyMillis > 0` 改成 `>= 0`：唯一的分歧点在 latencyMillis == 0，而那时变异体执行 `LockSupport.parkNanos(0)`，规范上立即返回、不产生任何等待，与原实现"什么都不做"完全一样。

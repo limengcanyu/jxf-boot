@@ -165,6 +165,11 @@ class ApiExceptionHandlerTest {
         assertThat(body(handler.handleExceptionInternal(new IllegalStateException("x"),
                 null, new HttpHeaders(), HttpStatus.INTERNAL_SERVER_ERROR, mock(WebRequest.class))).getTitle())
                 .isEqualTo("服务端错误");
+
+        // detail 也要有内容：只断 title 时，detail 被换成空串也照样绿
+        assertThat(body(handler.handleExceptionInternal(new IllegalStateException("x"),
+                null, new HttpHeaders(), HttpStatus.CONFLICT, mock(WebRequest.class))).getDetail())
+                .isEqualTo("请求未能完成：HTTP 409");
     }
 
     @Test

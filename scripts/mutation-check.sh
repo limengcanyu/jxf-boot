@@ -43,6 +43,8 @@ MUTATION_MODULES=(
   asura-neo4j
   asura-hutool
   asura-log
+  asura-arthas
+  asura-redisson-interface
 )
 
 THRESHOLD=80

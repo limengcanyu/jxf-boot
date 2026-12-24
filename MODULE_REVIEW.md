@@ -6486,7 +6486,34 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
-### 4.6.243 asura-hutool / asura-log 进白名单
+### 4.6.244 asura-arthas / asura-redisson-interface 进白名单
+
+**结果**：arthas 首跑 88.5%（69/78），redisson-interface 首跑 92.3%（12/13）。
+
+**补的断言**（arthas 六个存活里有五个是同一类：断言了 500 的"外壳"，没断言里面的字）：
+- `DiagnosticsController.uptimeSeconds`：只写了 `>= 0`，返回常量 0 也过。改成 `> 0`——
+  JVM 跑到测试时早已超过 1 秒，返回 0 只可能是算了个常量。
+- `ApiExceptionHandler.frameworkDetail` 的兜底分支：`otherStatusesFallBackToChinese` 只断言了 title，
+  detail 被换成空串照样绿。补断言 `请求未能完成：HTTP 409`。
+- `Money.times`：`quantity < 0` 写成 `<= 0` 时"空购物车"直接抛异常。补 `times(0)` 返回 0。
+- `OrderLine`：`quantity < 1` 写成 `<= 1` 时"只买一件"整单失败。补 quantity=1 合法。
+- `HelloRequest`：repeat 只测了越界 0 / 11，没测边界 1 与 10 合法。
+
+**第五个是真问题——延迟模拟没人管**：`PricingService.quote` 调 `simulateLatency()`，
+后者按 `demoProperties.latencyMillis()` 用 `LockSupport.parkNanos` 等待。这条路径没有返回值、
+不改状态，唯一观测手段是墙钟，所以 4 个变异（删调用、延迟算术改除法、删 parkNanos、条件取反）
+全部存活。补了一条**只断单侧**的计时用例：配 50ms 就断言至少等 45ms（`parkNanos` 保证不少于 50ms，
+留 10% 余量抗调度抖动；反方向"不许超过"才会 flaky）。4 个变异当场被杀。
+
+**1 个等价变异**：`simulateLatency:75` 的 `latencyMillis > 0` → `>= 0`。分歧点只在 latencyMillis == 0，
+而那时变异体跑 `parkNanos(0)`，规范上立即返回，与原实现"什么都不做"一致。
+
+**结果**：arthas 88.5% → 98.7%（77/78），redisson-interface 92.3% → 100%（13/13）。
+两模块覆盖率仍 100%（arthas 147 行 / 66 分支，redisson-interface 14 行 / 16 分支）。
+
+**白名单**：10/75 个模块，`--all` 约 5 分钟。
+
+## 4.6.243 asura-hutool / asura-log 进白名单
 
 **结果**：hutool 首跑 96.3%（52/54），log 首跑 93.2%（82/88）。
 

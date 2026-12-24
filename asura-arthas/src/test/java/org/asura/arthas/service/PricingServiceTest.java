@@ -6,6 +6,7 @@ import org.asura.arthas.config.DemoProperties;
 import org.asura.arthas.domain.Money;
 import org.asura.arthas.domain.OrderLine;
 import org.asura.arthas.domain.Quote;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,6 +28,23 @@ class PricingServiceTest {
         assertThat(quote.discountPercent()).isZero();
         assertThat(quote.subtotal().cents()).isEqualTo(3998);
         assertThat(quote.total().cents()).isEqualTo(3998);
+    }
+
+    @Test
+    @DisplayName("配了延迟就真的等：延迟算术改成除法、或干脆不 park，只有计时能发现")
+    void quoteHonoursConfiguredLatency() {
+        // 这个配置项的唯一作用就是让请求变慢（给 trace/stack 演示看的），没有返回值也没有状态，
+        // 所以观测手段只有墙钟。只断言"至少 45ms"这一侧：parkNanos 保证不少于 50ms，
+        // 留 10% 余量抗调度抖动；反方向断言"不许超过多少"才会 flaky。
+        PricingService slow = new PricingService(new DemoProperties(50));
+
+        long start = System.nanoTime();
+        slow.quote(List.of(new OrderLine("A-1", new Money(1999), 1)));
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+
+        assertThat(elapsedMs)
+                .as("配了 50ms 延迟，实际只等了 %d ms，说明延迟没生效", elapsedMs)
+                .isGreaterThanOrEqualTo(45);
     }
 
     @Test
