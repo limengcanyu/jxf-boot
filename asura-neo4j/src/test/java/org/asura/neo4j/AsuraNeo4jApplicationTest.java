@@ -1,6 +1,9 @@
 package org.asura.neo4j;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.mockStatic;
 
 import java.util.List;
 import org.asura.neo4j.repository.ActorRepository;
@@ -11,6 +14,8 @@ import org.asura.neo4j.repository.Node2Repository;
 import org.asura.neo4j.repository.Node3Repository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.data.neo4j.repository.config.EnableNeo4jRepositories;
 import org.springframework.data.repository.Repository;
@@ -72,5 +77,20 @@ class AsuraNeo4jApplicationTest {
         assertThat(AsuraNeo4jApplication.class.getPackageName()).isEqualTo("org.asura.neo4j");
         assertThat(org.asura.neo4j.entity.Actor.class.getPackageName()).startsWith("org.asura.neo4j");
         assertThat(REPOSITORY_PACKAGE).startsWith("org.asura.neo4j");
+    }
+
+    @Test
+    @DisplayName("main 只做一件事：把主类与 args 原样交给 SpringApplication.run")
+    void mainDelegatesToSpringApplication() {
+        // 不真的启动：这个模块的上下文要连 Neo4j。用 mockStatic 把 run 拦下来，
+        // 断言"交给谁、传了什么"——写错成别的类（老代码里很常见，从别的模块复制过来）
+        // 时，启动参数还在、日志也正常，现象是"配置项不生效"，排查成本极高。
+        String[] args = {"--spring.profiles.active=dev"};
+
+        try (MockedStatic<SpringApplication> spring = mockStatic(SpringApplication.class)) {
+            AsuraNeo4jApplication.main(args);
+
+            spring.verify(() -> SpringApplication.run(eq(AsuraNeo4jApplication.class), same(args)));
+        }
     }
 }
