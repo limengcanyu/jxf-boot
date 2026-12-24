@@ -32,6 +32,23 @@ class GuavaLimiterAopTest {
             return "ok";
         }
 
+        /** 第二个不写 key 的方法：用来验证"缺省 key 按方法名区分"。 */
+        @GuavaLimiter(permitsPerSecond = 1, timeout = 0)
+        public String withoutKeyAnother() {
+            return "ok";
+        }
+
+        /** 与 {@link #sharedB()} 共用同一个显式 key，令牌要互相抢。 */
+        @GuavaLimiter(key = "aop-shared", permitsPerSecond = 1, timeout = 0)
+        public String sharedA() {
+            return "ok";
+        }
+
+        @GuavaLimiter(key = "aop-shared", permitsPerSecond = 1, timeout = 0)
+        public String sharedB() {
+            return "ok";
+        }
+
         /** 没有 @GuavaLimiter：切面必须原样放行，且不能凭空建桶。 */
         public String plain() {
             return "plain";
@@ -82,6 +99,26 @@ class GuavaLimiterAopTest {
 
         aop.around(pointcutFor("handle"));
         assertThat(registry.size()).as("显式 key 与缺省 key 各自成桶").isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("两个都没写 key 的方法各自成桶：退化成同一个空串桶时，A 用完 B 就被误限")
+    void blankKeysGetDistinctBucketsPerMethod() throws Throwable {
+        aop.around(pointcutFor("withoutKey"));
+
+        assertThat(aop.around(pointcutFor("withoutKeyAnother")))
+                .as("另一个不写 key 的方法不该被前一个抢走令牌")
+                .isEqualTo("ok");
+    }
+
+    @Test
+    @DisplayName("显式写同一个 key 的两个方法共用一个桶：key 没生效时它们会各自放行")
+    void explicitKeysAreSharedAcrossMethods() throws Throwable {
+        aop.around(pointcutFor("sharedA"));
+
+        assertThatThrownBy(() -> aop.around(pointcutFor("sharedB")))
+                .as("同一个 key 的桶已经空了，第二个方法必须被拒")
+                .isInstanceOf(RateLimitExceededException.class);
     }
 
     @Test

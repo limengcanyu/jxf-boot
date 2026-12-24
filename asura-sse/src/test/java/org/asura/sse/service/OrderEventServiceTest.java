@@ -8,9 +8,11 @@ import org.asura.sse.service.SseBroadcaster.PublishOutcome;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -118,6 +120,19 @@ class OrderEventServiceTest {
                 .singleElement()
                 .extracting(OrderStatusEvent::remark)
                 .isEqualTo("客户超时未付");
+    }
+
+    @Test
+    @DisplayName("reset 真的清空，再放回两条种子：演示接口不该把调用方自己塞进去的订单留下")
+    @SuppressWarnings("unchecked")
+    void resetClearsInsteadOfOverwritingOnlySeeds() {
+        Map<String, OrderEventService.OrderState> orders =
+                (Map<String, OrderEventService.OrderState>) ReflectionTestUtils.getField(service, "orders");
+        orders.put("ORD-EXTRA", new OrderEventService.OrderState(OrderStatus.CREATED, null, Instant.now()));
+
+        service.reset();
+
+        assertThat(service.findAll()).extracting(OrderStatusEvent::orderNo).containsExactly("ORD-1", "ORD-2");
     }
 
     @Test

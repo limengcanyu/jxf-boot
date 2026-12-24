@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.i18n.LocaleContextHolder;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
@@ -86,6 +87,34 @@ class NonWebI18nConfigTest {
 
         assertThat(localeInTask.get()).isEqualTo(NonWebI18nConfig.NON_WEB_LOCALE);
         assertThat(threadName.get()).isEqualTo("async-i18n-task");
+    }
+
+    @Test
+    @DisplayName("池参数要钉住：线程数、线程名前缀、关闭时等多久，改错了线上只会表现为「日志里线程名变了」")
+    void poolTuningIsPinned() {
+        ThreadPoolTaskScheduler scheduler = config.taskScheduler();
+        try {
+            assertThat(scheduler.getPoolSize()).isEqualTo(2);
+            assertThat(scheduler.getThreadNamePrefix()).isEqualTo("scheduled-i18n-");
+            // 这两个开关没有 getter，只能读字段：它们决定容器关闭时会不会把在跑的任务拦腰截断
+            assertThat(ReflectionTestUtils.getField(scheduler, "waitForTasksToCompleteOnShutdown"))
+                    .isEqualTo(Boolean.TRUE);
+            assertThat(ReflectionTestUtils.getField(scheduler, "awaitTerminationMillis")).isEqualTo(30_000L);
+        } finally {
+            scheduler.shutdown();
+        }
+
+        ThreadPoolTaskExecutor executor = (ThreadPoolTaskExecutor) config.asyncConfigurer().getAsyncExecutor();
+        try {
+            assertThat(executor.getCorePoolSize()).isEqualTo(4);
+            assertThat(executor.getMaxPoolSize()).isEqualTo(8);
+            assertThat(executor.getThreadNamePrefix()).isEqualTo("async-i18n-");
+            assertThat(ReflectionTestUtils.getField(executor, "waitForTasksToCompleteOnShutdown"))
+                    .isEqualTo(Boolean.TRUE);
+            assertThat(ReflectionTestUtils.getField(executor, "awaitTerminationMillis")).isEqualTo(30_000L);
+        } finally {
+            executor.shutdown();
+        }
     }
 
     @Test

@@ -35,16 +35,21 @@ cd "$ROOT" || exit 2
 # 白名单：无 Spring 上下文启动、单测毫秒级、且有真实断言的模块。
 # 加新模块前先单独跑一次看耗时，超过 2 分钟的不进。
 MUTATION_MODULES=(
-  asura-cosid
-  asura-tree
-  asura-common
-  asura-http-client
-  asura-custom-starter-test
-  asura-neo4j
-  asura-hutool
-  asura-log
   asura-arthas
+  asura-basic
+  asura-common
+  asura-cosid
+  asura-custom-starter-test
+  asura-guava
+  asura-http-client
+  asura-hutool
+  asura-i18n
+  asura-log
+  asura-neo4j
   asura-redisson-interface
+  asura-sse
+  asura-statemachine
+  asura-tree
 )
 
 THRESHOLD=80

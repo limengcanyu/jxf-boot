@@ -1,5 +1,9 @@
 package org.asura.sse.service;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.asura.sse.config.SseProperties;
 import org.asura.sse.connection.ClientConnection;
 import org.asura.sse.connection.ConnectionRegistry;
@@ -10,6 +14,7 @@ import org.asura.sse.service.SseBroadcaster.ConnectedPayload;
 import org.asura.sse.service.SseBroadcaster.PublishOutcome;
 import org.asura.sse.service.SseBroadcaster.ReplayGapPayload;
 import org.junit.jupiter.api.DisplayName;
+import org.slf4j.LoggerFactory;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter;
@@ -357,6 +362,31 @@ class SseBroadcasterTest {
     }
 
     @Test
+    @DisplayName("水位超前与真有缺口必须给出不同告警：一个要全量刷新，一个是漏了若干条")
+    void replayWarnsDifferentlyForAheadAndGap() {
+        ListAppender<ILoggingEvent> appender = attachLogAppender();
+        try {
+            // 容量 10：发 15 条把前 5 条挤掉，水位 1 才真的落在"已淘汰"区间里
+            for (int i = 1; i <= 15; i++) {
+                broadcaster.publish("orders", "order-status", new TestPayload("P" + i));
+            }
+            SseEmitter emitter = broadcaster.connect("c1", "orders", null);
+
+            ClientConnection connection = ClientConnection.open("s-replay", "c1", "orders", emitter);
+            broadcaster.replay(connection, 1L);
+            List<String> gapMessages = messages(appender);
+            broadcaster.replay(connection, 99L);
+            List<String> aheadMessages = messages(appender);
+
+            assertThat(gapMessages).anySatisfy(message -> assertThat(message).contains("断线补发有缺口"));
+            assertThat(aheadMessages).anySatisfy(message -> assertThat(message).contains("超过本实例最大序号"));
+            assertThat(gapMessages).noneSatisfy(message -> assertThat(message).contains("超过本实例最大序号"));
+        } finally {
+            detachLogAppender(appender);
+        }
+    }
+
+    @Test
     @DisplayName("补发时通道已断：replay 返回 0 并注销，不抛异常")
     void replayDropsConnectionWhenSendFails() {
         // 水位 1 之后还有一条要补，才有"发送失败"的机会
@@ -414,6 +444,25 @@ class SseBroadcasterTest {
 
     private static String wireText(List<Object> sent) {
         return sent.stream().filter(String.class::isInstance).map(String.class::cast).collect(Collectors.joining());
+    }
+
+    private static ListAppender<ILoggingEvent> attachLogAppender() {
+        Logger logger = (Logger) LoggerFactory.getLogger(SseBroadcaster.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
+        return appender;
+    }
+
+    private static void detachLogAppender(ListAppender<ILoggingEvent> appender) {
+        Logger logger = (Logger) LoggerFactory.getLogger(SseBroadcaster.class);
+        logger.detachAppender(appender);
+        logger.setLevel(null);
+    }
+
+    private static List<String> messages(ListAppender<ILoggingEvent> appender) {
+        return appender.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
     }
 
     private static boolean isCompleted(SseEmitter emitter) {

@@ -67,11 +67,11 @@ curl -i http://localhost:8188/limit/annotated
 ## 测试
 
 ```bash
-mvn -pl asura-guava -am verify -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false   # 29 条单元，不起 Spring
+mvn -pl asura-guava -am verify -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false   # 31 条单元，不起 Spring
 mvn -pl asura-guava -am verify -Pintegration                                          # + 6 条集成（MockMvc + 真端口）
 ```
 
-29 条单元 + 6 条集成，单测行覆盖 **121/121 = 100%**（方法 34/34、类 8/8、分支 30/36）：
+31 条单元 + 6 条集成，单测行覆盖 **121/121 = 100%**（方法 34/34、类 8/8、分支 30/36）：
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |

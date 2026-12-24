@@ -11,6 +11,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.Signature;
 import org.slf4j.LoggerFactory;
@@ -111,6 +113,19 @@ class OperationalAuditAspectTest {
                 .contains("方法：updateRecord")
                 .contains("类型：更新")
                 .contains("异常结束"));
+
+        // 异常分支也要把耗时算对：`now - begin` 写成 `now + begin` 时，
+        // 日志里会出现"耗时 3480000000000 毫秒"，只看有没有"异常结束"是发现不了的
+        assertThat(costOf(messages().stream().filter(m -> m.contains("异常结束")).findFirst().orElseThrow()))
+                .as("异常分支的耗时算成两倍时间戳，说明减法方向写错了")
+                .isLessThan(1000L);
+    }
+
+    /** 从"……，耗时 N 毫秒"里取出 N。 */
+    private static long costOf(String message) {
+        Matcher matcher = Pattern.compile("耗时 (\\d+) 毫秒").matcher(message);
+        assertThat(matcher.find()).as("审计日志必须带耗时：%s", message).isTrue();
+        return Long.parseLong(matcher.group(1));
     }
 
     @Test
