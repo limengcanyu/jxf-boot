@@ -46,6 +46,19 @@ class RedisConfigTest {
     }
 
     @Test
+    @DisplayName("value / hashValue 两个字段本身必须被显式设置：只靠 defaultSerializer 兜底时，"
+            + "getValueSerializer() 照样能返回 JSON 序列化器，看不出这一行被删了")
+    void valueFieldsAreSetExplicitly() {
+        RedisTemplate<String, Object> template = template();
+
+        assertThat(org.springframework.test.util.ReflectionTestUtils.getField(template, "valueSerializer"))
+                .as("删掉 setValueSerializer 后这个字段是 null，getValueSerializer() 会静默回落到 defaultSerializer")
+                .isNotNull();
+        assertThat(org.springframework.test.util.ReflectionTestUtils.getField(template, "hashValueSerializer"))
+                .isNotNull();
+    }
+
+    @Test
     @DisplayName("对象写进 Redis 是带 @class 的 JSON，不是 Java 序列化的二进制")
     @SuppressWarnings("unchecked")
     void objectsSerializeToTypedJson() {

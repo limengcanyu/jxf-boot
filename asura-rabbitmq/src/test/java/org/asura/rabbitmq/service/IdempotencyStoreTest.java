@@ -25,6 +25,8 @@ class IdempotencyStoreTest {
 
         assertThat(store.isProcessed("msg-1")).isTrue();
         assertThat(store.isProcessed("msg-2")).isFalse();
+        // 非零的 size 也要断言：只断言 isZero() 时，把 size() 写成 `return 0` 照样全绿
+        assertThat(store.size()).isEqualTo(1);
     }
 
     @Test

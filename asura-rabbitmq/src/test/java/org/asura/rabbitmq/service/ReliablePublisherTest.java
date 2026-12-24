@@ -155,7 +155,11 @@ class ReliablePublisherTest {
     }
 
     private static void verifyEnvelope(MessagePostProcessor processor, String messageId) {
-        Message processed = processor.postProcessMessage(new Message("body".getBytes(), new MessageProperties()));
+        // 入参故意设成 NON_PERSISTENT：MessageProperties 的默认值本来就是 PERSISTENT，
+        // 用默认值测不出「处理器有没有真的把投递模式改过来」
+        MessageProperties incoming = new MessageProperties();
+        incoming.setDeliveryMode(MessageDeliveryMode.NON_PERSISTENT);
+        Message processed = processor.postProcessMessage(new Message("body".getBytes(), incoming));
 
         assertThat(processed.getMessageProperties().getMessageId()).isEqualTo(messageId);
         assertThat(processed.getMessageProperties().getDeliveryMode())

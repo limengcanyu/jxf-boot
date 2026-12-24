@@ -184,6 +184,22 @@ class CounterServiceTest {
     }
 
     @Test
+    @DisplayName("自增：TTL 恰好等于 Redis 上限要放行——边界是 上限+1 才拒，不是到上限就拒")
+    void incrementAllowsTtlExactlyAtRedisLimit() {
+        stubExecute(7L);
+
+        assertThat(service.increment("hits", Duration.ofSeconds(Long.MAX_VALUE / 1000))).isEqualTo(7L);
+    }
+
+    @Test
+    @DisplayName("限流：limit 恰好为 1 是合法的——最严格的限流就是每秒 1 次，不能连它一起拒掉")
+    void tryAcquireAllowsLimitOfOne() {
+        stubExecuteTwoArgs(1L);
+
+        assertThat(service.tryAcquire("api", 1, Duration.ofSeconds(1))).isTrue();
+    }
+
+    @Test
     @DisplayName("限流：limit 为 0 或负数直接拒，否则这个 name 会被恒 429 封死")
     void tryAcquireRejectsNonPositiveLimit() {
         assertThatThrownBy(() -> service.tryAcquire("api", 0, Duration.ofSeconds(10)))

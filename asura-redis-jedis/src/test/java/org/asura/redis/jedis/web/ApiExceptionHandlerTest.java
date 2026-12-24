@@ -119,6 +119,7 @@ class ApiExceptionHandlerTest {
                         new NumberFormatException("For input string: \"abc\"")));
 
         assertEquals(HttpStatus.BAD_REQUEST.value(), detail.getStatus());
+        assertEquals("参数类型不对", detail.getTitle());
         assertEquals("参数 limit 的值无法解析：abc", detail.getDetail());
         assertEquals("limit", detail.getProperties().get("parameter"));
     }
@@ -129,6 +130,7 @@ class ApiExceptionHandlerTest {
         ProblemDetail detail = handler.onMissingParameter(
                 new MissingServletRequestParameterException("name", "String"));
 
+        assertEquals("缺少参数", detail.getTitle());
         assertEquals("缺少必填参数：name", detail.getDetail());
     }
 
@@ -141,6 +143,7 @@ class ApiExceptionHandlerTest {
                 new NoResourceFoundException(HttpMethod.GET, "static", "nope"));
 
         assertEquals(HttpStatus.NOT_FOUND.value(), withSlash.getStatus());
+        assertEquals("接口不存在", withSlash.getTitle());
         assertEquals("接口不存在：/nope", withSlash.getDetail());
         assertEquals("接口不存在：/nope", withoutSlash.getDetail());
 
@@ -157,6 +160,7 @@ class ApiExceptionHandlerTest {
                 new HttpRequestMethodNotSupportedException("POST"));
 
         assertEquals(HttpStatus.METHOD_NOT_ALLOWED.value(), detail.getStatus());
+        assertEquals("请求方法不支持", detail.getTitle());
         assertEquals("不支持 POST 方法", detail.getDetail());
     }
 
@@ -167,6 +171,7 @@ class ApiExceptionHandlerTest {
                 new HttpMediaTypeNotSupportedException("text/plain"));
 
         assertEquals(HttpStatus.UNSUPPORTED_MEDIA_TYPE.value(), detail.getStatus());
+        assertEquals("Content-Type 不支持", detail.getTitle());
         assertEquals("请用 application/json 提交请求体", detail.getDetail());
     }
 
@@ -178,6 +183,7 @@ class ApiExceptionHandlerTest {
 
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR.value(), detail.getStatus());
         assertEquals("服务器处理请求时出错，请稍后重试", detail.getDetail());
+        assertEquals("服务器内部错误", detail.getTitle());
         assertTrue(!detail.getDetail().contains("password"));
     }
 

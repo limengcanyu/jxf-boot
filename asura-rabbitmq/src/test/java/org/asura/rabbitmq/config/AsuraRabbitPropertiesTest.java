@@ -54,6 +54,15 @@ class AsuraRabbitPropertiesTest {
     }
 
     @Test
+    @DisplayName("下界 1ms 是合法的：边界只拒 0，不拒最短的正超时")
+    void acceptsOneMillisecond() {
+        assertThat(new AsuraRabbitProperties(Duration.ofMillis(1)).publishTimeout())
+                .isEqualTo(Duration.ofMillis(1));
+        assertThatThrownBy(() -> new AsuraRabbitProperties(Duration.ofMillis(0)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     @DisplayName("合法的短超时（500ms）照常绑定，校验只挡 0 与负数")
     void stillAcceptsShortPositiveTimeout() {
         assertThat(bind(Map.of("asura.rabbit.publish-timeout", "500ms")).publishTimeout())

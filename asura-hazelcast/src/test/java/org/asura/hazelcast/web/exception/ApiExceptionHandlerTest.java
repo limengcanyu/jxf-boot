@@ -15,6 +15,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 
 import java.util.List;
@@ -90,10 +91,32 @@ class ApiExceptionHandlerTest {
                 .handleExceptionInternal(new IllegalArgumentException("x"), null, new HttpHeaders(), HttpStatus.BAD_REQUEST, null)
                 .getBody();
         assertThat(client.getTitle()).isEqualTo("请求不合法");
+        assertThat(client.getDetail()).isEqualTo("请求无法处理，请检查请求参数");
 
         ProblemDetail server = (ProblemDetail) handler
                 .handleExceptionInternal(new IllegalStateException("y"), null, new HttpHeaders(), HttpStatus.INTERNAL_SERVER_ERROR, null)
                 .getBody();
         assertThat(server.getTitle()).isEqualTo("服务内部错误");
+        assertThat(server.getDetail()).isEqualTo("服务处理请求时发生内部错误");
+    }
+
+    @Test
+    @DisplayName("406 才显式写 problem+json，其它分支不能顺手带这个头；上游传入的响应头必须原样带出")
+    void onlyNotAcceptableForcesProblemJsonAndIncomingHeadersSurvive() {
+        ApiExceptionHandler handler = new ApiExceptionHandler();
+        HttpHeaders incoming = new HttpHeaders();
+        incoming.set("X-Trace", "abc");
+        incoming.set(HttpHeaders.RETRY_AFTER, "3");
+
+        ResponseEntity<Object> notAcceptable = handler.handleExceptionInternal(
+                new HttpMediaTypeNotAcceptableException(List.of(MediaType.APPLICATION_JSON)),
+                null, incoming, HttpStatus.NOT_ACCEPTABLE, null);
+        assertThat(notAcceptable.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+
+        ResponseEntity<Object> badRequest = handler.handleExceptionInternal(
+                new IllegalArgumentException("x"), null, incoming, HttpStatus.BAD_REQUEST, null);
+        assertThat(badRequest.getHeaders().getContentType()).isNull();
+        assertThat(badRequest.getHeaders().getFirst("X-Trace")).isEqualTo("abc");
+        assertThat(badRequest.getHeaders().getFirst(HttpHeaders.RETRY_AFTER)).isEqualTo("3");
     }
 }
