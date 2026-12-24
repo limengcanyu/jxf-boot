@@ -11,6 +11,8 @@ spring:
       minimum-idle: 10
       connection-timeout: 3000
       max-lifetime: 1800000
+      # 同 dev：Camunda 7.24 的 ENGINE-12019 要求 READ_COMMITTED
+      transaction-isolation: TRANSACTION_READ_COMMITTED
 
   jpa:
     hibernate:

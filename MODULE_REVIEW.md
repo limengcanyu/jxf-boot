@@ -6486,6 +6486,107 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.229 Spring Boot 4.2.0 → 4.2.1，连带 springdoc 3.3.1 / cosid 5.1.2
+
+跑了一遍全量版本巡检（172 个受管第三方坐标逐个比对 Central 的 `maven-metadata.xml`），
+只有三个真过时，都是一位补丁，合并成一轮：
+
+| 坐标 | 原 | 新 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `spring-boot-starter-parent` | 4.2.0 | **4.2.1** | 2026-12-17 发；Framework 仍 7.1.1，Jackson 3 3.1.8→3.1.9，spring-kafka 4.2.1，Tomcat 11.0.30 |
+| `springdoc-openapi-bom` | 3.3.0 | **3.3.1** | 2026-12-23 发；knife4j 5.0.0 的 boot4 starter 声明的是 3.3.0，由本 BOM 统一顶到 3.3.1 |
+| `cosid-spring-boot-starter` | 5.1.1 | **5.1.2** | 仅 BOM 管理位，当前无模块引用 |
+
+**没有跟着 Boot 走的东西。** 根 pom 里 Jackson 2 的 `jackson-bom` 2.23.1 与 Boot 管的 Jackson 3 分属两族，
+不受影响；Hibernate / spring-security / spring-kafka / Tomcat 本仓都没有显式钉版本，交给 Boot BOM 即可。
+巡检里另有几项"疑似过时"是 `<latest>` 排序造成的假阳性（`neo4j-ogm-bolt-driver` 的 `v3.2.13`、
+`jedis` 的怪 tag `jedis-3.6.2`、`spring-cloud-dependencies` 的 `Hoxton.SR9`），逐个人工核对后确认现用版本已是最新。
+
+**验证。**
+- 在线 `mvn install -DskipTests` 全仓 BUILD SUCCESS（新构件是拉下来的，不能带 `-o`）。
+- 全仓单测 **5365 条全绿**，与基线逐条对齐；跑完清掉 6 个 label=org.testcontainers 的容器（`yichen-*` 未动）。
+- 受 springdoc 影响的两个出口单独复跑 IT：`asura-knife4j/AsuraKnife4jIT` **11 条全绿**（`knife4j.enable=true`
+  下 `/v3/api-docs` 与 Next.js 静态资源都在 3.3.1 上正常）、`asura-restful` 的 `AsuraRestfulIT` 18 +
+  `UploadLimitIT` 2 = **20 条全绿**。这两处是 springdoc 补丁唯一可能打破的地方，重点盯过。
+
+文档：`README.md` / `PROJECT_CONTEXT.md` / `ARCHITECTURE.md`（父 POM 行、技术栈表、模块表）、
+`asura-bom/README.md` 平台 BOM 行、`asura-camunda/doc/{DEPLOYMENT,PROJECT_SUMMARY}.md`、
+`asura-knife4j/README.md` 开头的版本口径，统一改成 4.2.1 / springdoc 3.3.1。
+`HEALTHCHECK.md` 重生成，13 项体检 PASS 13 / FAIL 0。
+
+### 4.6.228 knife4j 4.5.0 → 5.0.0：上游终于出了 Boot 4 专用 starter，增强可以开了（4.6.228）
+
+上一轮把 knife4j 按在 4.5.0 的理由是"它按 springdoc 2.x 编译，`knife4j.enable=true` 必然
+`NoSuchMethodError`，而 Central 上没有支持 springdoc 3.x 的版本"。2026-12-13 上游发了 **5.0.0**，
+这件事直接解决了，但解法不是改版本号：
+
+```
+knife4j-openapi3-jakarta-spring-boot-starter  5.0.0 → springdoc 2.10.2   ← 仍是 Boot 3 线
+knife4j-openapi3-boot4-spring-boot-starter    5.0.0 → springdoc 3.3.0    ← Boot 4 线
+```
+
+父 pom 里 `springdoc.boot3.version=2.10.2`、`springdoc.boot4.version=3.3.0` 两个属性对应两个 starter。
+所以根 pom 的 dependencyManagement 与 `asura-knife4j/pom.xml` 换的都是 **artifactId**；只把版本写 5.0.0
+的话，`-jakarta-` 那支依旧把 springdoc 拉回 2.10.x，问题原样复现。
+
+**改了三处配置/代码：**
+
+1. `application.yaml` 的 `knife4j.enable` 从 `false` 改回 `true`。这是这一轮的核心验收点——
+   之前为了绕开崩溃只能关掉，现在必须真开，并靠 IT 钉住 `/v3/api-docs` 在增强生效时仍 200。
+2. `AsuraKnife4jIT` 两条 UI 断言按新 UI 改：5.0 把前端从 Vue2 + webpack 重写成 **Next.js/React**，
+   `doc.html` 引的不再是 `webjars/js/app.<hash>.js`，而是 `webjars/knife4j/5/_next/static/**`，
+   页面里还带 RSC 载荷。`knife4jUiServed` 改断言 `webjars/knife4j/5/_next/static` 与 `<title>Knife4j</title>`，
+   `docHtmlResourcesReachable` 改成现抓 `_next/static/chunks/webpack-<hash>.js` 再回取。
+3. `asura-restful` 保持裸 springdoc，只在 pom 注释与 README 里补一句"5.0 已可用，但本模块不需要那套 UI"。
+
+**验证**：`asura-knife4j` 单测 49 条、IT 11 条全绿（IT 里 `apiDocsGenerated`、`serversIsRelative`、
+`responsesDeclareJsonContentType`、`swaggerConfig`、`knife4jUiServed` 都在 `enable=true` 下跑的）。
+文档同步：`ARCHITECTURE.md` 的模块表、`asura-knife4j/README.md`（第 1 / 2 / 4 / 5 / 8 节重写，
+保留 4.5.0 时代的故障定位留档以便有人换回旧坐标时能对上号）。
+
+至此 `MODULE_REVIEW.md` 4.6.225 里按住的最后一项也落地了，两项都已闭环。
+
+### 4.6.227 Camunda 7.21.0 → 7.24.0：升到社区版最后一个 Central 发行版，撞上隔离级别硬校验（4.6.227）
+
+`camunda-bpm-spring-boot-starter` / `-webapp` 从 7.21.0 升到 **7.24.0**。这个版本号是终点不是起点：
+7.24.0 的 pom 里官方写明了 "7.24.0 is the last community edition release published on Maven Central"，
+之后只有企业版维护。所以这项按住项一旦升上去，就没有"再升一档"的余地，只能等换产品线。
+
+**升级本身零改动**：`camunda-engine-spring-6` 在 Spring Framework 7 下照常工作，148 条单测原样全绿，
+没有 API 变更要跟。
+
+**真正的坑在启动阶段，而且只在真库上出现。** 26 条 IT（Testcontainers MySQL 8.4）第一次跑全红，
+每个类都是 `Failed to load ApplicationContext`，根因是引擎初始化时抛：
+
+```
+ENGINE-12019 The transaction isolation level set for the database is 'REPEATABLE_READ'
+which differs from the recommended value. Please change the isolation level to 'READ_COMMITTED'
+or set property 'skipIsolationLevelCheck' to true.
+```
+
+7.21 对隔离级别只是"不推荐、照跑"，7.24 改成**硬校验、直接拒绝建引擎**；MySQL 的默认隔离级别正是
+`REPEATABLE_READ`，于是所有连 MySQL 的上下文一起挂。修法选的是把数据源调成引擎要的级别，而不是开
+`skipIsolationLevelCheck`：
+
+```yaml
+spring:
+  datasource:
+    hikari:
+      transaction-isolation: TRANSACTION_READ_COMMITTED
+```
+
+理由是 Camunda 的乐观锁与 job executor 抢锁本来就按 `READ_COMMITTED` 设计（`REPEATABLE_READ` 下行锁
+持有更久、更容易死锁），这台机器上"能启动"不是验收标准，跑得对才是。`application-dev.yml` 与
+`application-prod.yml` 都加上了，注释里写明是 `ENGINE-12019` 导致的、不要当调优参数随手删。
+
+**schema 升级**：dev 走 `camunda.bpm.database.schema-update: true`，7.21 → 7.24 的增量列由引擎自己
+`ALTER` 补齐；prod 仍是 `schema-update: false` + `ddl-auto: validate`，真实升级要单独出 DBA 脚本。
+
+**验证**：单测 148 条全绿；IT 26 条（`LeaveApprovalFlowIT` 5 + `HttpApiIT` 19 + `OrderProcessIT` 2）
+在 MySQL 8.4 容器上全绿，跑完按 label 清容器。文档同步：`ARCHITECTURE.md`、`asura-bom/README.md`、
+`asura-camunda/README.md`（补 `ENGINE-12019` 与隔离级别说明）、`asura-camunda/doc/{DEPLOYMENT,PROJECT_SUMMARY}.md`
+（里面还写着 Spring Boot 3.2.2，一并改成 4.2.0）。
+
 ### 4.6.226 IT 客户端换掉弃用的 TestRestTemplate：先迁 2 个模块 6 个 IT，把写法定成范式（4.6.226）
 
 Boot 4.2 把 `org.springframework.boot.resttestclient.TestRestTemplate` 与 `@AutoConfigureTestRestTemplate` 标成
@@ -6600,13 +6701,16 @@ zxing 3.5.4→3.6.0、aliyun-sdk-core 4.7.10→4.8.0、cosid 5.1.0→5.1.1、wir
 micrometer-registry-prometheus 1.18.0→1.18.1、jwks-rsa 0.24.2→0.24.3、java-uuid-generator 5.1.0→5.2.0、
 ulid-creator 5.2.3→5.2.4、r2dbc-postgresql 1.1.3→1.1.4.RELEASE、questdb 10.2.0→10.4.0、error_prone 2.53→2.54。
 
-**按住两项，理由写在这里而不是留在脑子里：**
+**按住两项，理由写在这里而不是留在脑子里（两项均已在后续轮次闭环）：**
 
 - `knife4j 4.5.0 -> 5.0.0`：major 版本，等于"按 springdoc 3.x 重写这套集成"，`asura-knife4j` 的 README 整篇都是围绕
   4.5.0 + springdoc 3.x 的实测结论（UI 能用、服务端增强 `NoSuchMethodError`），要重写要重测，单开一轮。
   本轮只把 springdoc 升到 3.3.0 之后**重新核对过结论仍然成立**：`javap` 3.3.0 的
   `SpringDocConfigProperties#getGroupConfigs()` 依旧返回 `Set`，knife4j 4.5.0 仍按 `List` 调用。
+  **→ 已在 4.6.228 完成**：5.0.0 出了 Boot 4 专用 starter（springdoc 3.3.0），换 artifact 而非版本号，
+  `knife4j.enable` 恢复 true，UI 由 Vue2 换成 Next.js。
 - `camunda 7.21.0 -> 7.24.0`：跨三个小版本，带数据库 schema 升级与 Boot 4 兼容性复核，适合单独一轮配真库验证。
+  **→ 已在 4.6.227 完成**，真库上撞到 `ENGINE-12019`（隔离级别硬校验），修法与验证见该节。
 
 **验证。** `mvn -DskipTests package` 全仓 BUILD SUCCESS（新构件都是在线拉下来的），随后
 `mvn -o -Dtest='!*IT' test` **5365 条单测全绿**，测试容器清零。文档同步：`ARCHITECTURE.md` 依赖表、

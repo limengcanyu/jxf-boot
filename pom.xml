@@ -8,7 +8,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.2.0</version>
+        <version>4.2.1</version>
     </parent>
 
     <groupId>io.github.jiangxingfeng</groupId>
@@ -116,7 +116,7 @@
         <maven.compiler.plugin.version>3.16.0</maven.compiler.plugin.version>
         <!-- 与 <parent> 里的 spring-boot-starter-parent 版本保持一致：
              annotationProcessorPaths 里的 path 不支持从 dependencyManagement 解析版本，只能引用属性 -->
-        <spring-boot.version>4.2.0</spring-boot.version>
+        <spring-boot.version>4.2.1</spring-boot.version>
         <maven.surefire.plugin.version>3.6.1</maven.surefire.plugin.version>
         <!-- 结构检查脚本的执行器：只在根模块跑一次，见 <profiles> 里的 structure-check -->
         <exec.maven.plugin.version>3.5.0</exec.maven.plugin.version>
@@ -220,7 +220,7 @@
             <dependency>
                 <groupId>org.springdoc</groupId>
                 <artifactId>springdoc-openapi-bom</artifactId>
-                <version>3.3.0</version>
+                <version>3.3.1</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
@@ -274,7 +274,7 @@
             <dependency>
                 <groupId>me.ahoo.cosid</groupId>
                 <artifactId>cosid-spring-boot-starter</artifactId>
-                <version>5.1.1</version>
+                <version>5.1.2</version>
                 <scope>compile</scope>
             </dependency>
 
@@ -728,8 +728,8 @@
 
             <dependency>
                 <groupId>com.github.xiaoymin</groupId>
-                <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
-                <version>4.5.0</version>
+                <artifactId>knife4j-openapi3-boot4-spring-boot-starter</artifactId>
+                <version>5.0.0</version>
             </dependency>
 
             <dependency>
@@ -901,13 +901,13 @@
             <dependency>
                 <groupId>org.camunda.bpm.springboot</groupId>
                 <artifactId>camunda-bpm-spring-boot-starter</artifactId>
-                <version>7.21.0</version>
+                <version>7.24.0</version>
             </dependency>
 
             <dependency>
                 <groupId>org.camunda.bpm.springboot</groupId>
                 <artifactId>camunda-bpm-spring-boot-starter-webapp</artifactId>
-                <version>7.21.0</version>
+                <version>7.24.0</version>
             </dependency>
 
             <dependency>

@@ -109,7 +109,11 @@ class AsuraKnife4jIT {
     void knife4jUiServed() {
         EntityExchangeResult<String> page = call(HttpMethod.GET, "/doc.html", null);
         assertThat(page.getStatus()).isEqualTo(HttpStatus.OK);
-        assertThat(page.getResponseBody()).contains("webjars/js/app");
+        // 5.0 把 UI 从 Vue2 重写成 Next.js：入口还是 doc.html，但资源全在 webjars/knife4j/5/_next/ 下，
+        // 老的 webjars/js/app.xxx.js 已经不存在了
+        assertThat(page.getResponseBody())
+                .contains("webjars/knife4j/5/_next/static")
+                .contains("<title>Knife4j</title>");
     }
 
     @Test
@@ -172,9 +176,10 @@ class AsuraKnife4jIT {
     void docHtmlResourcesReachable() {
         String html = text("/doc.html");
         assertThat(html).isNotNull();
+        // Next.js 的入口 chunk 名带内容哈希，从 HTML 里现抓一个再回取
         java.util.regex.Matcher matcher = java.util.regex.Pattern
-                .compile("(webjars/js/app\\.[a-z0-9]+\\.js)").matcher(html);
-        assertThat(matcher.find()).isTrue();
+                .compile("(webjars/knife4j/5/_next/static/chunks/webpack-[a-z0-9]+\\.js)").matcher(html);
+        assertThat(matcher.find()).as("doc.html 里应有 Next.js 入口 chunk").isTrue();
         EntityExchangeResult<String> js = call(HttpMethod.GET, "/" + matcher.group(1), null);
         assertThat(js.getStatus()).isEqualTo(HttpStatus.OK);
         assertThat(js.getResponseBody()).isNotBlank();

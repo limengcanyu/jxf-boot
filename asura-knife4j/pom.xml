@@ -18,17 +18,17 @@
             <type>pom</type>
         </dependency>
 
-        <!-- knife4j 4.5.0 的服务端增强（Knife4jOpenApiCustomizer）按 springdoc 2.x 编译，
-             调用 SpringDocConfigProperties.getGroupConfigs()Ljava/util/List;，
-             而 springdoc 3.2.1 里该方法已改成返回 Set。
-             所以 knife4j.enable 必须保持 false：UI 仍可用，增强一开 /v3/api-docs 就 NoSuchMethodError。
-             详见 README 第 5 节 -->
+        <!-- knife4j 5.0.0 起官方为 Boot 4 单独出了 starter（knife4j-openapi3-boot4-*），
+             它按 springdoc 3.3.0 编译，正是 BOM 里那版。旧的 -jakarta- starter 仍停在
+             springdoc 2.10.x，装到 Boot 4 上会让 knife4j.enable=true 时 /v3/api-docs 抛
+             NoSuchMethodError（SpringDocConfigProperties.getGroupConfigs 返回类型变过）。
+             所以这里换的是 artifact 而不只是版本号。详见 README 第 5 节 -->
         <dependency>
             <groupId>com.github.xiaoymin</groupId>
-            <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
+            <artifactId>knife4j-openapi3-boot4-spring-boot-starter</artifactId>
         </dependency>
 
-        <!-- 显式声明：knife4j 传递的是 springdoc 2.x 的坐标，靠 BOM 顶到 3.2.1 才与 Boot 4 兼容。
+        <!-- 显式声明：替读者钉住"springdoc 由 BOM 决定"这件事，版本与 knife4j 5.0.0 编译所用的 3.3.0 一致。
              写在这里是为了让"版本由谁决定"一眼可见，不要在这加 <version> -->
         <dependency>
             <groupId>org.springdoc</groupId>

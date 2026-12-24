@@ -8,6 +8,10 @@ spring:
     password: ${DB_PASSWORD:PassW0rd321}
     hikari:
       maximum-pool-size: 10
+      # Camunda 7.24 起对隔离级别做硬校验（ENGINE-12019）：MySQL 默认 REPEATABLE_READ 会直接
+      # 拒绝启动。引擎推荐的 READ_COMMITTED 也确实更适合它（行锁持有时间短、少死锁），
+      # 所以这里调隔离级别，而不是把 skipIsolationLevelCheck 打开把校验绕过去。
+      transaction-isolation: TRANSACTION_READ_COMMITTED
 
   jpa:
     hibernate:

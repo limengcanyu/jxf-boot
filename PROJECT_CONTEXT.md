@@ -4,7 +4,7 @@
 
 - **仓库 / 项目名**：`jxf-boot`（对外 artifact 前缀 `asura-`，根 POM `artifactId` 为 `asura-boot`）
 - **分支**：`spring-boot-4.x`
-- **父 POM**：Spring Boot **4.2.0**（Spring Framework 7）
+- **父 POM**：Spring Boot **4.2.1**（Spring Framework 7）
 - **Java**：25；Maven 3.9+
 - **版本**：`1.6.3-SNAPSHOT`（上一版发布为 tag `v1.6.2`）
 - **模块数**：74 个子模块（根 POM 里 74 个 `<module>`，含 `asura-bom`），全仓共 75 个 `pom.xml`
