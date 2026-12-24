@@ -15,6 +15,18 @@
 
 父 POM 已按此约定配置：surefire 默认排除 `**/*IT.java`，`integration` profile 用 failsafe 执行它们。
 
+**这条约定有个容易踩的后果**：`maven-failsafe-plugin` 只声明在 `integration` profile 里，
+所以**不加 `-Pintegration` 时 failsafe 根本不执行**。此时 `mvn verify -Dtest='*IT'` 会让 surefire
+把 `*IT` 跑起来（因为 `-Dtest` 覆盖了它自己的 exclude），日志一片绿，但 `target/failsafe-reports/`
+一个字节都不更新。`check-doc-numbers.sh` 拿不到新报告，就会一直标"报告可能过期"——
+不是文档错，是报告没跟上。刷新报告的正确姿势：
+
+```bash
+mvn -B -o -Pintegration -pl <模块>[,<模块>] verify          # 单测 + IT 全跑
+mvn -B -o -Pintegration -pl <模块> -Dsurefire.skip=true \
+    -Dit.test='<XxxIT>' verify                              # 只跑指定 IT
+```
+
 判断标准：如果一条测试需要 6379 端口活着才能过，它就不是单元测试，改名成 `*IT`。
 
 ## 3. 三种写法
