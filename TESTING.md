@@ -2639,17 +2639,47 @@ docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{
 16 项静态体检，一条没跑就把 tag 打了。CI 会跑，但那是**推上去之后**，
 如果 CI 红了，tag 已经在远端了。
 
-### 五个步骤与各自的失败含义
+### 六个步骤与各自的失败含义
 
 | # | 步骤 | 命令 | 失败意味着 |
 | --: | :--- | :--- | :--- |
-| 1 | 全仓 install（单测 + IT + 打包 + 覆盖率） | `mvn -B -ntp -fae install -Pintegration -Pcoverage` | 有模块编译不过或测试红；`-fae` 一次给全部清单 |
-| 2 | 集成测试跳过数 = 0 | 读 `*/target/failsafe-reports/TEST-*.xml` 的 `skipped` | **跳过不等于通过**：`disabledWithoutDocker=true` 在没有 Docker 的环境里让整类测试静默跳过，汇总行还是 SUCCESS |
-| 3 | 覆盖率 ≥ 75% | `coverage-summary.sh --fail-under 75` | 与 CI 同一个门槛；按模块的明细在日志里 |
-| 4 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字 等 13 项 |
-| 5 | 清容器 | `docker rm -f` 只清 `label=org.testcontainers=true` | 不清会占满 Docker 内存，后面的容器起不来（`io_setup() failed with EAGAIN`） |
+| 1 | 脚本自检 | `check-script-safety.sh --strict` | `scripts/` 里有脚本语法错误，或写了 `$VAR（` 这种"裸变量紧贴全角字符"——`set -u` 下会被当成变量名的一部分，脚本静默炸在半路 |
+| 2 | 全仓 install + 覆盖率 | `mvn -B -ntp -fae install -Pcoverage`（完整模式再加 `-Pintegration`） | 有模块编译不过或测试红；`-fae` 一次给全部清单 |
+| 3 | 集成测试跳过数 = 0 | 读 `*/target/failsafe-reports/TEST-*.xml` 的 `skipped` | **跳过不等于通过**：`disabledWithoutDocker=true` 在没有 Docker 的环境里让整类测试静默跳过，汇总行还是 SUCCESS |
+| 4 | 覆盖率：全局 ≥ 75% **且** 无模块跌破基线 | `coverage-summary.sh --fail-under 75` + `--check-baseline` | 全局门槛挡不住单模块退化，见下节。`--skip-it` 模式也跑这条 |
+| 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字 等 13 项 |
+| 6 | 清容器 | `docker rm -f` 只清 `label=org.testcontainers=true` | 不清会占满 Docker 内存，后面的容器起不来（`io_setup() failed with EAGAIN`） |
 
-### 第 2 步为什么不能省
+### 第 4 步为什么要两条：全局门槛 + 模块级基线
+
+全仓行覆盖率 99.20%（仅单测口径），而门槛是 75%。这个门槛从 1.6.x 早期设下就没动过，
+现在它是**装饰品**：把 `asura-admin` 的测试删掉一半，全仓还有 98.x%，照样过线。
+
+所以第 3 步有两条断言：
+
+| 断言 | 当前数字 | 挡什么 |
+| :--- | :--- | :--- |
+| 全局 ≥ 75% | 99.20%（单测）/ 98.46%（含 IT） | 整体崩盘（删除大块测试、注释掉整个 IT 类） |
+| 模块级无回退 | 71 个模块逐个记 | 单模块被稀释掉的退化 |
+
+`scripts/coverage-baseline.txt` 就是那 71 行数字，格式
+`模块<TAB>行覆盖率<TAB>代码行数`，带一段口径注释。规则四条：
+
+1. **只许升不许降**：低于基线 0.5 点即失败（容差只给浮点抖动，不给真实退化留空间）。
+2. **口径是"仅单测"**：`mvn -B verify -Pcoverage -Dtest='!*IT'`。
+   为什么不用"单测 + IT"：IT 要 Docker、要容器、全仓 60-90 分钟，没人会在每次改动后跑；
+   而基线是要天天用的地板，必须便宜到随手能跑。含 IT 的高值由全局 75% 门槛单独管。
+   反过来也安全 —— 含 IT 的覆盖率只会比基线高，完整模式比对不会误报下跌。
+3. **合并写，不整体重写**：`--write-baseline` 只更新"本次有报告"的模块，保留其它模块旧值。
+   否则只跑 `-pl 某模块` 就重写基线，会把其余 70 个模块的基线悄悄删成 `N/A` ——
+   看起来"没回退"，其实是没在查。要彻底重来用 `--reset-baseline`。
+4. **不在基线里的模块只提示不失败**：新增模块第一次跑必然不在基线里，`NEW` 行提示去更新；
+   `N/A` 行说明这次只跑了一部分模块，不是回退。
+
+模块覆盖率本来就低的（0%、个位数）也在基线里。基线的作用不是"要求 90%"，而是
+**"不许比昨天更差"** —— 对一个已有 71 个模块的仓库，这是唯一不会引发大规模返工的门槛。
+
+### 第 3 步为什么不能省
 
 `AbstractXxxIntegrationTest` 上的 `@Testcontainers(disabledWithoutDocker = true)` 是**必要**的：
 没装 Docker 的人不应该连编译都过不去。但它的副作用是"测试没跑却显示成功"。

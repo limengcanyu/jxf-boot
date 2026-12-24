@@ -12,6 +12,14 @@
 #   ./scripts/coverage-summary.sh --min-lines 100     # 忽略代码行少于 100 的模块
 #   ./scripts/coverage-summary.sh --fail-under 45      # 全局行覆盖率低于 45% 返回 1
 #   ./scripts/coverage-summary.sh --verbose           # 额外打印方法和分支
+#   ./scripts/coverage-summary.sh --check-baseline     # 与 scripts/coverage-baseline.txt 比对，
+#                                                     # 任一模块跌破基线 0.5 点即返回 1
+#   ./scripts/coverage-summary.sh --write-baseline     # 合并写基线（只更新本次有报告的模块，
+#                                                     # 保留其它模块的旧值；棘轮：只在确认提升后手工跑）
+#   ./scripts/coverage-summary.sh --reset-baseline     # 丢弃旧基线，完全按本次报告重写
+#
+# 为什么要有基线：全局一个 75% 的门槛挡不住"某个模块从 98% 掉到 80%"——全局还很高，
+# 单模块的退化被稀释掉了。基线按模块记数字，只许升不许降。
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -27,6 +35,11 @@ top = None
 min_lines = 0
 fail_under = None
 verbose = False
+check_baseline = False
+write_baseline = False
+reset_baseline = False
+tolerance = 0.5
+baseline_path = os.path.join(root, 'scripts', 'coverage-baseline.txt')
 i = 0
 while i < len(args):
     a = args[i]
@@ -41,6 +54,19 @@ while i < len(args):
         fail_under = float(args[i])
     elif a == '--verbose':
         verbose = True
+    elif a == '--check-baseline':
+        check_baseline = True
+    elif a == '--write-baseline':
+        write_baseline = True
+    elif a == '--reset-baseline':
+        write_baseline = True
+        reset_baseline = True
+    elif a == '--tolerance':
+        i += 1
+        tolerance = float(args[i])
+    elif a == '--baseline':
+        i += 1
+        baseline_path = args[i]
     elif a in ('-h', '--help'):
         print(__doc__ if '__doc__' in dir() else '见脚本头部注释')
         sys.exit(0)
@@ -127,4 +153,90 @@ if fail_under is not None:
         print(f'\n✗ 全局行覆盖率 {total_pct:.2f}% 低于门槛 {fail_under}%', file=sys.stderr)
         sys.exit(1)
     print(f'\n✓ 全局行覆盖率 {total_pct:.2f}% 不低于门槛 {fail_under}%')
+
+BASE_HEADER = '''# 模块级覆盖率基线（棘轮）：只许升不许降。
+# 口径：仅单测 —— mvn -B verify -Pcoverage -Dtest='!*IT'（不加 -Pintegration）。
+#   为什么不用"单测 + IT"：IT 要 Docker、要容器、全仓跑 60-90 分钟，没人会在每次改动后跑；
+#   基线是要天天用的地板，必须便宜到随手能跑。含 IT 的高值由 CI 的全局 75% 门槛单独管。
+#   反过来也安全：完整口径（含 IT）的覆盖率只会比基线高，比对不会误报下跌。
+# 格式：模块<TAB>行覆盖率<TAB>代码行数
+# 检查：scripts/coverage-summary.sh --check-baseline [--tolerance 0.5]
+# 合并写：scripts/coverage-summary.sh --write-baseline（只更新本次有报告的模块）
+# 全量重写：scripts/coverage-summary.sh --reset-baseline
+'''
+
+if write_baseline:
+    # 合并写：一次构建往往只覆盖一部分模块（只跑了 -pl 某模块），整文件重写会把其它模块的
+    # 基线悄悄删掉——下次 --check-baseline 就变成 N/A，看起来"没回退"其实是没在查。
+    existing = {}
+    if not reset_baseline and os.path.isfile(baseline_path):
+        with open(baseline_path, encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith('#'):
+                    continue
+                parts = line.split('\t')
+                if len(parts) >= 3:
+                    existing[parts[0]] = (float(parts[1]), int(float(parts[2])))
+    current = {r['module']: (r['line_pct'], r['line_total']) for r in rows}
+    kept = {m: v for m, v in existing.items() if m not in current}
+    merged = {**kept, **current}
+    with open(baseline_path, 'w', encoding='utf-8') as f:
+        f.write(BASE_HEADER)
+        for m in sorted(merged):
+            pct_v, total_v = merged[m]
+            f.write(f"{m}\t{pct_v:.2f}\t{total_v}\n")
+    action = '全量重写' if reset_baseline else '合并写入'
+    print(f'\n✓ {action}基线：本次报告 {len(current)} 个模块，保留旧值 {len(kept)} 个，'
+          f'共 {len(merged)} 个 → {os.path.relpath(baseline_path, root)}')
+    sys.exit(0)
+
+if check_baseline:
+    if not os.path.isfile(baseline_path):
+        print(f'\n✗ 基线文件不存在：{baseline_path}（先跑 --write-baseline）', file=sys.stderr)
+        sys.exit(2)
+    base = {}
+    with open(baseline_path, encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith('#'):
+                continue
+            parts = line.split('\t')
+            if len(parts) >= 2:
+                base[parts[0]] = float(parts[1])
+    cur = {r['module']: r['line_pct'] for r in rows}
+    dropped, improved, missing, added = [], [], [], []
+    for m, b in base.items():
+        if m not in cur:
+            missing.append(m)
+        elif cur[m] + 1e-9 < b - tolerance:
+            dropped.append((m, b, cur[m]))
+        elif cur[m] > b + tolerance:
+            improved.append((m, b, cur[m]))
+    for m in cur:
+        if m not in base:
+            added.append(m)
+
+    print('\n' + '=' * 62)
+    print(f'模块级基线比对（容差 {tolerance} 点，基线 {os.path.relpath(baseline_path, root)}）')
+    print('=' * 62)
+    for m, b, c in sorted(dropped, key=lambda x: x[2] - x[1]):
+        print(f'  DROP  {m:<38} {b:6.2f}% → {c:6.2f}%  ({c - b:+.2f})')
+    for m, b, c in sorted(improved, key=lambda x: x[1] - x[2]):
+        print(f'  UP    {m:<38} {b:6.2f}% → {c:6.2f}%  ({c - b:+.2f})')
+    if missing:
+        print(f'  N/A   {len(missing)} 个模块本次没有报告（只跑了部分模块？）：{", ".join(sorted(missing)[:5])}'
+              + (' ...' if len(missing) > 5 else ''))
+    if added:
+        print(f'  NEW   {len(added)} 个模块不在基线里：{", ".join(sorted(added)[:5])}'
+              + (' ...' if len(added) > 5 else '') + '，确认后跑 --write-baseline')
+    print(f'  基线 {len(base)} 个，本次 {len(cur)} 个；跌破 {len(dropped)}，提升 {len(improved)}')
+
+    if dropped:
+        print(f'\n✗ {len(dropped)} 个模块覆盖率跌破基线 {tolerance} 点以上', file=sys.stderr)
+        sys.exit(1)
+    if improved:
+        print(f'\n✓ 无回退；{len(improved)} 个模块有提升，可择机 --write-baseline 抬高棘轮')
+    else:
+        print('\n✓ 无模块跌破基线')
 PY
