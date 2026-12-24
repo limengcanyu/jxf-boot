@@ -169,6 +169,33 @@ class MultiTransactionAopTest {
     }
 
     @Test
+    void commitFailureLogsHowManyAlreadyCommitted() throws Throwable {
+        // 后开的先提交：mongo 成功、mysql 失败。日志里那句「已提交 N 个（...）」是运维事后核对
+        // "部分提交"的唯一线索——计数写成 -1 等于告诉人"什么都没提交"，比不写还糟
+        when(joinPoint.proceed()).thenReturn("ok");
+        org.mockito.Mockito.doThrow(new RuntimeException("mysql 提交失败"))
+                .when(mysqlManager).commit(mysqlStatus);
+
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                org.slf4j.LoggerFactory.getLogger(MultiTransactionAop.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertThrows(RuntimeException.class,
+                    () -> aop.invokeWithinMultipleTransactions(joinPoint, multiTransactional));
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).anySatisfy(event -> assertThat(event.getFormattedMessage())
+                .contains("已提交 1 个")
+                .contains("mongoTm"));
+        verify(mongoManager).commit(mongoStatus);
+    }
+
+    @Test
     void rejectsDuplicatedManagerName() throws Throwable {
         when(multiTransactional.transactionManager()).thenReturn(new String[]{"mysqlTm", "mysqlTm"});
 

@@ -83,7 +83,7 @@ jobs:
   mutation:
     name: 变异测试（断言强度）
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
@@ -102,8 +102,9 @@ jobs:
       # 覆盖率只证明"执行过"，证明不了"断言住"。这个 job 把白名单模块的字节码故意改坏，
       # 看测试红不红——存活变异就是"跑了代码但没人检查结果"。约 2 分钟，独立 job 并行跑。
       # 门槛：scripts/mutation-baseline.txt（棘轮）+ 脚本内默认 80% 及格线。
+      # runner 的 ~/.m2 是空的，脚本默认带 -o（本地加速），这里必须显式清空走在线解析。
       - name: 跑变异测试
-        run: ./scripts/mutation-check.sh --all
+        run: MAVEN_OFFLINE= ./scripts/mutation-check.sh --all
 
       - name: 失败摘要
         if: failure()

@@ -6486,6 +6486,24 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 集成 16 条全绿（`InventoryTransactionIT` 断言换 409）。真机复验：7 类错误分别落 400/404/409，
 12 并发冲突全部 409、数据守恒（源 7 / 目标 3 / 版本 3），缺 `name` 与缺 `price` 均 400，创建回 201。
 
+### 4.6.254 asura-multi-datasource-transaction 进白名单（39 → 40）
+
+**首跑探针**：96.7%（116/120），只有 4 个存活，补完 119/120 = **99.2%**，剩 1 条等价。
+这是白名单里"起点最高"的模块——它的测试本来就盯着编排顺序，漏的只有三处。
+
+**日志里的计数也是契约（-1）**：`MultiTransactionAop.commitAll` 的 `committed++` 写成 `committed--`
+不影响任何返回值，只影响失败时那一句「已提交 {} 个（{}），剩余 {} 个将回滚」。跨库没有 XA，
+"部分提交"只能靠这句日志人工核对，计数写错等于告诉运维「什么都没提交」。
+补一条用例：让**第二个**提交的管理器（mysql）失败，用 Logback `ListAppender` 钉住「已提交 1 个（mongoTm）」。
+原来只有「第一个失败」的用例，那种情况下 `committed` 恰好是 0，`++` 和 `--` 都是 0。
+
+**rename 的长度校验（-2）**：`create` 与 `rename` 各有一份 `requireLength` 调用，
+`rename` 的两行删掉照样绿——正常路径不受影响。补一条：超长 itemCode（21）与超长 itemName（201）
+必须在查库前抛 `IllegalArgumentException`，且 `updateById` 一次都不调。
+
+**1 条等价**：`ApiExceptionHandler.readableReason` 的 `sourceAt > 0`，与 `asura-mongodb` 的
+`unreadableDetail` 完全同构——真实 Jackson 报错不会以 `" at [Source"` 开头，输入不可达。
+
 ### 4.6.253 asura-skywalking 进白名单（38 → 39）
 
 **首跑探针**：82.1%（115/140），25 个存活。补完 137/140 = **97.9%**，剩 3 条（全部等价，实测过）。

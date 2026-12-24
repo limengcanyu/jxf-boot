@@ -131,6 +131,24 @@ class PlatformSalaryItemServiceTest {
     }
 
     @Test
+    @DisplayName("rename 超长编码/名称在查库前就拒掉：库列宽是 20/200，超长到 insert 时才炸只会变 500")
+    void renameRejectsOverlongFieldsBeforeHittingDatabase() {
+        // create 与 rename 各有一份 requireLength 调用，删掉 rename 这两行也照样绿——因为它们不影响正常路径
+        assertThatThrownBy(() -> service.rename("X".repeat(21), "新名称"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("itemCode")
+                .hasMessageContaining("20");
+
+        assertThatThrownBy(() -> service.rename("ITEM_003", "名".repeat(201)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("itemName")
+                .hasMessageContaining("200");
+
+        // 校验没过就不能查库、更不能改
+        verify(mapper, never()).updateById(any(PlatformSalaryItem.class));
+    }
+
+    @Test
     @DisplayName("rename 一个不存在的编码给出明确异常，而不是 NullPointerException")
     void renameRejectsUnknownItemCode() {
         when(mapper.selectOne(any(), eq(true))).thenReturn(null);
