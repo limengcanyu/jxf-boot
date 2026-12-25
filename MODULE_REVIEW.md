@@ -6683,6 +6683,26 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.284 asura-custom-starter 进白名单（65 → 66），100.0%
+
+首跑 94.1%（34 个变异，2 个存活）。这个模块代码少，但两条存活都很典型。
+
+- **`@Bean` 方法返回 null 时 `hasSingleBean` 照样绿**。`AcmeAutoConfiguration.acmeService` 被
+  `NullReturnValsMutator` 改成 `return null` 后，`assertThat(context).hasSingleBean(AcmeService.class)`
+  仍然通过——Spring 对返回 null 的 `@Bean` 注册的是 `NullBean`，而 `hasSingleBean` 只按
+  **BeanDefinition 的返回类型**判断，压根不去碰实例。补一句真的取出来用：
+  `context.getBean(AcmeService.class).baseUrl()`，null 立刻炸。这条对全仓所有"只断 hasSingleBean /
+  doesNotHaveBean"的装配测试都成立，值得当成默认习惯：**装配类测试至少要取一个 bean 用一次**。
+- `AcmeService.checkLocation` 只被 `isTrue()` 断言过：配置是 `true` 时写死 `return true` 也看不出来。
+  补 `acme.check-location=false` 的透出（`service("secret", false).checkLocation()` 为 false）。
+
+100.0%（34/34，零等价）。`AcmeAutoConfigurationTest` 4 → 4（原用例内加一条）、
+`AcmeServiceTest` 18 → 19，模块纯单元 22 → 23；`MUTATION_MODULES` 插在
+`asura-custom-starter-test` 之前（字母序 `asura-custom-starter` 在前）。
+
+改动文件：`asura-custom-starter/src/test/java/org/asura/custom/starter/{autoconfigure/AcmeAutoConfigurationTest,service/AcmeServiceTest}.java`、
+`asura-custom-starter/README.md`、`scripts/mutation-check.sh`、`scripts/mutation-baseline.txt`、`TESTING.md`。
+
 ### 4.6.283 asura-pulsar 进白名单（64 → 65），100.0%
 
 首跑 95.9%（121 个变异，5 个存活）。这五条不是"分支判不出来"，而是**校验和清理各写了一半**：

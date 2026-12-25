@@ -2504,7 +2504,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 65 个模块，约 30 分钟
+./scripts/mutation-check.sh --all                # 白名单 66 个模块，约 30 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2531,10 +2531,10 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 八条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 65 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   白名单现在 66 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
    `asura-ai` / `asura-ai-alibaba` / `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-camunda` / `asura-code-executor` / `asura-common` / `asura-completablefuture` /
-   `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
+   `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter` / `asura-custom-starter-test` /
    `asura-database-samples` / `asura-ddd-structure` / `asura-disruptor` / `asura-elasticsearch` / `asura-fastexcel` / `asura-flaw` / `asura-flowable` /
    `asura-graphql` / `asura-guava` / `asura-hazelcast` / `asura-http-client` /
    `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-jwt` / `asura-kafka` / `asura-knife4j` / `asura-liteflow` / `asura-log` /
@@ -2547,7 +2547,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    `asura-redisson-interface` / `asura-resilience` / `asura-restful` / `asura-rocketmq` / `asura-schedule` / `asura-security` /
    `asura-shardingsphere` / `asura-skywalking` / `asura-sse` /
    `asura-ssl` / `asura-statemachine` / `asura-temporal` / `asura-tree` / `asura-webflux`
-   ——纯单测、有真实断言。`--all` 65 个模块、8300 多个变异，Intel Mac 实测约 30 分钟
+   ——纯单测、有真实断言。`--all` 66 个模块、8300 多个变异，Intel Mac 实测约 30 分钟
    （40 个模块约 780 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **探针必须一个模块一个模块跑**。`--keep-going` 一次跑四个模块时，PIT 的 minion 与四个
@@ -2662,6 +2662,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-common` | 100.0% | 52 | — |
 | `asura-http-client` | 98.6% | 74 | 89.2% → 98.6%（静态单例不隔离造成 7 个假存活），1 个等价变异 |
 | `asura-custom-starter-test` | 100.0% | 30 | 一次通过 |
+| `asura-custom-starter` | 100.0% | 34 | 首跑 94.1%（2 个存活）：`@Bean acmeService` 返回 null 时 Spring 注册的是 NullBean，`hasSingleBean` 只看 BeanDefinition 的类型、照样绿——补一句真的 `getBean(...).baseUrl()` 才杀得掉；`AcmeService.checkLocation` 只测了 true，补 false 透出。100.0%，零等价。 |
 | `asura-neo4j` | 100.0% | 5 | 类少、面窄，一次通过 |
 | `asura-hutool` | 100.0% | 54 | 首跑 96.3%，补雪花节点 0/31 边界后满分 |
 | `asura-log` | 96.6% | 88 | 首跑 93.2%，补 45 字符 IP、`.password`、5000 边界后 96.6%，3 个等价变异 |
@@ -2727,7 +2728,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 | `asura-ai-alibaba` | 96.4% | 362 | 首跑 89.8%（37 个存活，全部是「只在存储里/只在返回值里」的断言缺口）：`Calculator` 六处 `skipSpaces()` 删掉五处都绿——只有 `parseUnary` 开头那处是必需的（`2 * - 3` 少了它就当成「缺少数字」），其余被 `parseTerm` 循环／`parsePrimary`／`parseNumber` 兜住，实测五处一起删仍全绿，登记等价；`TextVectorizer.vectorize` 的符号位三处（`&`→`|`、`>>`→`<<`、`== 0` 取反）与 `+=`→`-=` 一条都没杀，原因是测试只验「模长为 1」没验「落哪个桶、取什么符号」——补 4 维定长断言（`asura` 落 2 号位取正、`vector` 落 3 号位取负）；`isCjk` 两端边界靠单个字杀不掉（CJK 也满足 `isLetterOrDigit`，被排除后走英文分支产出同一个单字 token），改用两个字才看得出「单字+二字组」的差别；`vectorize` 的零向量分支没有 `hasSize` 断言（`i <= dimension` 多一个 0 元素、`i >= dimension` 空列表、`return result` 换空列表三种变异都能过）；`CosineSimilarity` 的 `dot / (sqrt*sqrt)` 在单位向量上乘除等价，补非单位长度（`[3,4]` 与 `[4,3]` 得 24/25）；`VectorStoreServiceImpl` 的删除/清空只验 `search` 看不见半截删除（id 索引没了本来就不会读文档），改为直接看底层存储的文档键与 id 集合；命中判据 `score > 0` 的开区间补「全零向量文档不算命中」；`AgentServiceImpl` 的等长候选（`1+1` 与 `2+2`）与噪声词回退（「搜索 杭州西湖」必须回 `杭州西湖` 而不是原串）、命中编号（`i - 1` 时 `-1. [` 里仍含 `1. [`，要连行首锚定）各补一条；`MemoryServiceImpl.getHistory` 的 `limit <= 0` 用 mock 盯 `rangeList` 一次都不许发生；`ChatController.chatWithMemory` 的返回值没人接；`EmbeddingServiceImpl` 此前完全没有测试类，`storeEmbeddings` 不写库也能「成功」（返回值自己算、日志自己打），补 `verify(addDocuments)`；`AiProperties.Vector(0)` 边界；`AiConfig.resilientStore` 是 `@Bean`，`return null` 在 PIT 下只被上下文加载覆盖，新建 `AiConfigTest` 直接调工厂方法并断言存储介质。13 条等价（`Calculator` 五处冗余 `skipSpaces`、`ResilientStore.ping` 的 `return true` no-op、`rangeList` 两个空列表边界、`search` 两个边界、`clear` 两个清理动作互为兜底、`tokenize` 空白提前返回）。 |
 
-**还没做的**：白名单 65 个模块（占 75 个模块的 87%）。扩白名单是下一步，
+**还没做的**：白名单 66 个模块（占 75 个模块的 88%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

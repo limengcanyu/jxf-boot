@@ -29,6 +29,9 @@ class AcmeAutoConfigurationTest {
     void backsOffWithDefaults() {
         runner.run(context -> {
             assertThat(context).hasSingleBean(AcmeService.class);
+            // 必须真的把 bean 取出来用一次：@Bean 方法返回 null 时 Spring 注册的是 NullBean，
+            // hasSingleBean 只看 BeanDefinition 的类型，照样是绿的
+            assertThat(context.getBean(AcmeService.class).baseUrl()).isEqualTo("https://acme.example.com");
             AcmeProperties properties = context.getBean(AcmeProperties.class);
             assertThat(properties.baseUrl()).hasToString("https://acme.example.com");
             assertThat(properties.checkLocation()).isTrue();

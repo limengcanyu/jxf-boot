@@ -48,6 +48,7 @@ MUTATION_MODULES=(
   asura-completablefuture
   asura-configuration-processor
   asura-cosid
+  asura-custom-starter
   asura-custom-starter-test
   asura-database-samples
   asura-ddd-structure

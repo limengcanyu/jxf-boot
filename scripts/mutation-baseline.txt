@@ -19,6 +19,7 @@ asura-common	100.0	52
 asura-completablefuture	100.0	67
 asura-configuration-processor	100.0	32
 asura-cosid	100.0	36
+asura-custom-starter	100.0	34
 asura-custom-starter-test	100.0	30
 asura-database-samples	100.0	157
 asura-ddd-structure	100.0	358
