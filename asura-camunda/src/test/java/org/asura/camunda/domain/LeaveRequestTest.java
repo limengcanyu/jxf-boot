@@ -19,6 +19,11 @@ class LeaveRequestTest {
         LeaveRequest request = new LeaveRequest("bk-1", "rock", 3, "看病");
 
         assertThat(request.getStatus()).isEqualTo("DRAFT");
+        // 三个业务字段必须有 getter 返回真实值：视图层按它们拼返回体，
+        // 一旦 getter 被改成返回 "" 或 0，接口仍 200、只是申请人变成空白、天数变成 0
+        assertThat(request.getApplicant()).isEqualTo("rock");
+        assertThat(request.getLeaveDays()).isEqualTo(3);
+        assertThat(request.getReason()).isEqualTo("看病");
         assertThat(request.getProcessInstanceId()).isNull();
         assertThat(request.getCreatedAt()).isNotNull();
         assertThat(request.getUpdatedAt()).isEqualTo(request.getCreatedAt());

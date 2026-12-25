@@ -400,4 +400,15 @@ class WorkflowTaskServiceTest {
 
         verify(query).taskAssignee("liu");
     }
+
+    @Test
+    @DisplayName("userId 恰好 255 字符是合法上界，原样交给引擎")
+    void userIdAtTheColumnWidthIsAccepted() {
+        stubTaskQuery(taskWithAssignee("t-23", "pi-23", null));
+        String exact255 = "u".repeat(255);
+
+        service.claim("t-23", exact255);
+
+        verify(taskService).claim("t-23", exact255);
+    }
 }

@@ -6683,6 +6683,43 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.266 asura-camunda 进白名单（52 → 53）
+
+**首跑探针**：89.1%（245/276），30 个存活 + 1 个未测到——迄今单模块存活最多的一次，而且成因高度集中。
+
+**19 个 Controller 方法只 verify 了 service，没看返回**：`ControllersTest` 里凡是 Void 动作
+（`suspend` / `activate` / `delete` / `claim` / `unclaim` / `delegate` / `resolve` / `complete` /
+`correlateMessage` / `broadcastSignal`）都写成 `controller.suspend("pi-1"); verify(service).suspend("pi-1");`，
+于是 `return ApiResponse.ok()` 换成 `return null` 全绿。这类缺口对外表现为 200 + 空 body，
+调用方按 `code == "OK"` 判断时直接失败。补一个 `assertOkEnvelope`（非 null + code/message + data 为 null）
+逐个走一遍；三个 `page` 与 `latest` 补 `data() isSameAs(service 返回值)`。
+
+**`SecurityConfig` 两条 `@Bean` 同理**：`@WebMvcTest` 那套 HTTP 断言在 PIT 里不构成判据
+（三条与 SecurityConfig 相关的变异全部存活，包括 `setRealmName`——它在 web 层已有
+`WWW-Authenticate` 断言却杀不掉）。改成直接调工厂方法：`HttpSecurity` 用
+**`Answers.RETURNS_SELF`**（不是 deep stubs——链式 setter 返回自身，deep stubs 每次另造 mock，
+`verify(http).httpBasic(...)` 就找不到记录了），再捕获 `httpBasic` 的 `Customizer` 手动 `customize`
+到 mock 的 `HttpBasicConfigurer` 上，断言 `authenticationEntryPoint` 收到的是
+`BasicAuthenticationEntryPoint` 且 realm 为 `asura-camunda`。
+
+**一个 NO_COVERAGE**：`LeaveRequestService.getByBusinessKey` 的正常路径从没被跑过（只有"查不到抛 404"），
+补 `isSameAs(existing)`。
+
+**"只读不测"的 getter**：`LeaveRequest` 的 `getApplicant`/`getLeaveDays`/`getReason` 从没被断言，
+返回 `""`/`0` 也能过——接口仍 200，只是申请人空白、天数 0。在新建实例的用例里补三个字段断言。
+
+**只测拒绝侧的边界**：`requireUserId` 的 255 列宽只有 300 字符拒绝，补恰好 255 合法。
+`startByMessage` 的幂等判重走 `findRunningInstance(null, businessKey)`，补
+`verify(query, never()).processDefinitionKey(null)`——否则"null 时才下推"的变异会让引擎
+按 `processDefinitionKey(null)` 过滤，幂等直接失效。
+
+**5 条等价**：`findRunningInstance` 的 `found.size() > 1` 两条（只影响 warn 日志）、
+`requireRunning` 与 `requireDefinition` 的返回值（调用方只用副作用）、
+`handleEngine` 的 `code == ENGINE_ERROR`（只影响日志级别）。
+
+**同步**：白名单 +1（53）、基线 +1 行（98.2 / 276）、等价表 +5 行、`TESTING.md`、模块 README（单测 148 → 154）。
+
+
 ### 4.6.258 asura-security 进白名单（44 → 45）
 
 **首跑探针**：91.6%（152/168），14 个存活 + 2 个无覆盖变异。补完 **166/168 = 100.0%**，零存活零等价。

@@ -40,6 +40,7 @@ MUTATION_MODULES=(
   asura-auto-configuration
   asura-basic
   asura-caffeine
+  asura-camunda
   asura-common
   asura-completablefuture
   asura-configuration-processor

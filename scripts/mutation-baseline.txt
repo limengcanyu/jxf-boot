@@ -11,6 +11,7 @@ asura-async	98.8	82
 asura-auto-configuration	100.0	11
 asura-basic	98.2	57
 asura-caffeine	98.8	85
+asura-camunda	98.2	276
 asura-common	100.0	52
 asura-completablefuture	100.0	67
 asura-configuration-processor	100.0	32

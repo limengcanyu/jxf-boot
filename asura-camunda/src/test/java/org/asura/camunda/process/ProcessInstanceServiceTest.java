@@ -167,6 +167,10 @@ class ProcessInstanceServiceTest {
 
         assertThat(view.id()).isEqualTo("pi-4");
         verify(runtimeService, never()).startProcessInstanceByMessage(anyString(), anyString(), any());
+        // 消息启动拿不到定义 key：判重只能按 businessKey，一旦把 null 塞进 processDefinitionKey，
+        // 引擎会按"定义 key 为 null"过滤，幂等直接失效（同一条消息能建出两个实例）
+        verify(query, never()).processDefinitionKey(org.mockito.ArgumentMatchers.isNull());
+        verify(query, never()).processDefinitionKey(anyString());
     }
 
     @Test

@@ -141,6 +141,15 @@ class LeaveRequestServiceTest {
     }
 
     @Test
+    @DisplayName("按 businessKey 查得到：原样返回实体，不能返回 null")
+    void getExistingReturnsEntity() {
+        LeaveRequest existing = new LeaveRequest("BK-1", "rock", 2, "回家");
+        when(repository.findByBusinessKey("BK-1")).thenReturn(Optional.of(existing));
+
+        assertThat(service.getByBusinessKey("BK-1")).isSameAs(existing);
+    }
+
+    @Test
     @DisplayName("按 businessKey 查不到：抛 BizException(INSTANCE_NOT_FOUND)，由全局处理器转 404")
     void getMissingThrowsBizException() {
         when(repository.findByBusinessKey("ghost")).thenReturn(Optional.empty());
