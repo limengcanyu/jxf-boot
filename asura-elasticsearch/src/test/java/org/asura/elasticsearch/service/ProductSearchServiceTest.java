@@ -347,6 +347,41 @@ class ProductSearchServiceTest {
     }
 
     @Test
+    @DisplayName("高亮查询真的挂到 ES 请求上：前后缀来自配置，字段是 name + description")
+    @SuppressWarnings("unchecked")
+    void searchCarriesHighlightQuery() {
+        SearchHits<Product> hits = hitsOf();
+        when(operations.search(any(Query.class), eq(Product.class))).thenReturn(hits);
+
+        service.search(request(0, 10, null));
+
+        ArgumentCaptor<Query> captor = ArgumentCaptor.forClass(Query.class);
+        verify(operations).search(captor.capture(), eq(Product.class));
+        // 返回 null 时 ES 只会返回纯文本、前端高亮整块消失——而 search 照样 200
+        var highlightQuery = captor.getValue().getHighlightQuery();
+        assertThat(highlightQuery).isPresent();
+        var highlight = highlightQuery.orElseThrow().getHighlight();
+        assertThat(highlight.getParameters().getPreTags()).containsExactly("<em>");
+        assertThat(highlight.getParameters().getPostTags()).containsExactly("</em>");
+        assertThat(highlight.getParameters().getNumberOfFragments()).isEqualTo(1);
+        assertThat(highlight.getFields()).extracting(field -> field.getName())
+                .containsExactly("name", "description");
+    }
+
+    @Test
+    @DisplayName("minPrice == maxPrice 是合法区间（正好一个价），不能顺手拒掉")
+    void acceptsSinglePriceRange() {
+        SearchHits<Product> hits = hitsOf();
+        when(operations.search(any(Query.class), eq(Product.class))).thenReturn(hits);
+
+        ProductSearchRequest same = new ProductSearchRequest(
+                null, null, null, 10.0, 10.0, null, 0, 10);
+
+        assertThat(service.search(same).content()).isEmpty();
+        verify(operations).search(any(Query.class), eq(Product.class));
+    }
+
+    @Test
     @DisplayName("minPrice > maxPrice 直接拒绝，不让 ES 跑一个永远空的查询")
     void rejectsInvertedPriceRange() {
         ProductSearchRequest bad = new ProductSearchRequest(

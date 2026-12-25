@@ -23,6 +23,7 @@ asura-custom-starter-test	100.0	30
 asura-database-samples	100.0	157
 asura-ddd-structure	100.0	358
 asura-disruptor	100.0	48
+asura-elasticsearch	98.8	164
 asura-fastexcel	100.0	210
 asura-flaw	100.0	17
 asura-flowable	99.1	229

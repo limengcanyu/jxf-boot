@@ -52,6 +52,7 @@ MUTATION_MODULES=(
   asura-database-samples
   asura-ddd-structure
   asura-disruptor
+  asura-elasticsearch
   asura-fastexcel
   asura-flaw
   asura-flowable

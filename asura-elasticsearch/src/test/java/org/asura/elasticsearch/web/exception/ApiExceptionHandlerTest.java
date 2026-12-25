@@ -1,5 +1,7 @@
 package org.asura.elasticsearch.web.exception;
 
+import tools.jackson.databind.json.JsonMapper;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.InputStream;
@@ -124,6 +126,32 @@ class ApiExceptionHandlerTest {
         assertThat(problem.getDetail())
                 .isEqualTo("Cannot deserialize value of type `double` from String \"abc\"")
                 .doesNotContain("at [Source");
+    }
+
+    @Test
+    @DisplayName("Jackson 3 的解析异常（类名 DatabindException）也按原话返回")
+    void unreadableFromJackson3UsesOriginalMessage() {
+        // HTTP 层跑的是 Jackson 3，真实抛的是 MismatchedInputException，父类链上有 DatabindException。
+        // 按简单名比对的两个分支必须都能命中——只测 Jackson 2 的 JsonMappingException 时，
+        // 「DatabindException」那一半取反了也没人发现。
+        Throwable jackson3 = org.assertj.core.api.Assertions.catchThrowable(() -> JsonMapper.builder().build()
+                .readValue("{\"price\":\"abc\"}", PriceOnly.class));
+
+        assertThat(jackson3).isNotNull();
+        ProblemDetail problem = handler.handleUnreadable(unreadable(jackson3), request).getBody();
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getDetail()).contains("abc").doesNotContain("at [Source");
+    }
+
+    @Test
+    @DisplayName("originalMessage 本身就以 at [Source 开头：没有可留的第一句，原样返回")
+    void unreadableWhereMessageStartsAtSourceMarker() {
+        ProblemDetail problem = handler.handleUnreadable(unreadable(
+                new com.fasterxml.jackson.databind.JsonMappingException(" at [Source: (String)\"{}\"")), request).getBody();
+
+        // cut == 0 时不能 substring(0, 0) 把整条消息砍成空串
+        assertThat(problem.getDetail()).isEqualTo(" at [Source: (String)\"{}\"");
     }
 
     @Test
@@ -284,6 +312,8 @@ class ApiExceptionHandlerTest {
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE.value());
         assertThat(problem.getTitle()).isEqualTo("请求体类型不支持");
         assertThat(problem.getDetail()).contains("application/json").contains("text/plain");
+        // 机器可读的那一份也要在：前端按 supported 决定改用什么 Content-Type
+        assertThat(problem.getProperties().get("supported").toString()).contains("[application/json]");
     }
 
     @Test
@@ -413,6 +443,38 @@ class ApiExceptionHandlerTest {
         }
     }
 
+
+    @Test
+    @DisplayName("原话取不到（getOriginalMessage 自己抛）时退回通用提示，不给空 detail")
+    void unreadableWhenOriginalMessageThrows() {
+        ProblemDetail problem = handler.handleUnreadable(
+                unreadable(new ThrowingGetter.JsonMappingException()), request).getBody();
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getDetail()).contains("字段类型不匹配").isNotBlank();
+    }
+
+    /** 给 Jackson 3 造一个"字符串填数字列"的解析错误用。 */
+    private record PriceOnly(Double price) {
+    }
+
+    /**
+     * 简单名恰好是 {@code JsonMappingException}（处理器按 {@code getSimpleName()} 比对，
+     * 外层类前缀会让匹配失败），但 {@code getOriginalMessage()} 自己抛。
+     */
+    private static final class ThrowingGetter {
+
+        private static final class JsonMappingException extends RuntimeException {
+
+            private JsonMappingException() {
+                super("原始消息取不到");
+            }
+
+            public String getOriginalMessage() {
+                throw new IllegalStateException("boom");
+            }
+        }
+    }
 
     /** cause 链自引用：验证 readableReason 的循环有出口。 */
     private static final class SelfCausedException extends RuntimeException {

@@ -166,22 +166,22 @@ mvn -pl asura-elasticsearch -am test                    # 单元测试，不需�
 mvn -pl asura-elasticsearch -am verify -Pintegration     # 集成测试，Testcontainers 起 ES 9.2.0
 ```
 
-96 条单元 + 19 条集成（行 283/283、分支 139/139、方法 87/87，**全 100%**）。
+106 条单元 + 19 条集成（行 100%（纯单测口径）；分支与方法见 `TESTING.md` 覆盖率基线）。
 
 跑 IT 前先 `export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`：macOS 上 `localhost` 优先解析成 IPv6 `::1`，
 而 Docker Desktop 的端口只发布在 `127.0.0.1`，不加这一行 19 条会全红且报错像"随机端口没人监听"。
 
 - `ProductMappingTest`（3）：索引名与分片副本、Text/Keyword 分工、`name.keyword` 子字段、日期格式——防“悄悄改坏 mapping”
-- `ProductSearchServiceTest`（32）：查询构造本身的契约——关键词进 `must`（参与打分）、
+- `ProductSearchServiceTest`（34）：查询构造本身的契约——关键词进 `must`（参与打分）、
   分类/标签/价格进 `filter`（可缓存）、range 单边边界、空条件不加子句、聚合请求 `size=0` 且带两个聚合；
   外加超时真的设上了、深翻页被拒、ES 的 unchecked 异常（`DataAccessException` 与客户端
   `ElasticsearchException` 两种）在**写入/查询/删除/刷新**上都包成 503、聚合桶缺失/类型不符/NaN/Infinity 的归一、
-  排序时 `NaN` 得分归一成 0
-- `ProductControllerTest`（16）/ `ApiExceptionHandlerTest`（25）/ `ProductSearchRequestTest`（3）/
-  `ProductIndexInitializerTest`（4）/ `AsuraElasticsearchPropertiesTest`（3）/ `ProductViewTest`（1）/ 启动类：
+  排序时 `NaN` 得分归一成 0、高亮查询真的挂到 ES 请求上（前后缀 + `name`/`description` 两字段）、`minPrice == maxPrice` 这种单点区间放行
+- `ProductControllerTest`（18）/ `ProductControllerDirectTest`（3，直接调 Controller 方法本体：`@WebMvcTest` 在 PIT 下不构成判据）/ `ApiExceptionHandlerTest`（34）/ `ProductSearchRequestTest`（3）/
+  `ProductIndexInitializerTest`（4）/ `AsuraElasticsearchPropertiesTest`（4）/ `ProductViewTest`（1）/ `ElasticsearchJsonMapperConfigTest`（1，直接调 `jsonpMapper()` 钉住 Jackson 3）/ 启动类：
   HTTP 状态码与错误体（含漏传 `price` 时点名 `price`、`sort` 小写可用、`sort` 拼错列可选值）、
   业务五类出口 + 框架四条（404/405/415/406）各自的 `title`/`detail`、信封三件套（problem+json / `type` / `instance`）、
-  `sort` 的解析约定、建索引幂等与失败快速退出、配置下界、tags 为 null 的视图
+  `sort` 的解析约定、建索引幂等与失败快速退出、配置下界与两个合法端点（1 / `MAX_PAGE_SIZE`）、tags 为 null 的视图、Jackson 2 与 Jackson 3 两套异常都能取到原话（含 `getOriginalMessage` 自己抛时的兜底、消息以 `at [Source` 开头的边界）
 - `ProductSearchIT`（12）：写入读回、关键词命中 + 高亮、分类 + 价格过滤、标签 terms 过滤、
   **客户端 JsonpMapper 是 Jackson 3**（`Jackson3JsonpMapper`，不是 Boot 默认的 `JacksonJsonpMapper`）、
   价格倒序分页、分类聚合与均价、查不到抛异常、区间参数传反被拒，

@@ -6683,6 +6683,42 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.280 asura-elasticsearch 进白名单（61 → 62），98.8%
+
+首跑 94.4%（164 个变异：9 个存活 + 2 个未测到）。两个未测到的都在「没人调过的方法」上，
+这类最容易误读成"这行没人测"：
+
+- `ElasticsearchJsonMapperConfig.jsonpMapper()` 是 `@Bean`：上下文起得来就算"覆盖"，`return null` 判存活。
+  但它是这个模块最关键的接线（换掉 Boot 自动配置的 Jackson 2 `JsonpMapper`），
+  新建 `ElasticsearchJsonMapperConfigTest` 直接调工厂方法，断 `isInstanceOf(Jackson3JsonpMapper)`。
+- `ApiExceptionHandler.originalJacksonMessage` 的 catch 里 `return null`（反射取原话失败）没人走过。
+  补「简单名恰好是 `JsonMappingException`、但 `getOriginalMessage()` 自己抛」——异常类必须放在嵌套类里，
+  因为处理器按 `getSimpleName()` 比对，外层类前缀会让匹配失败（本文件 4.6.277 也踩过同一个坑）。
+
+9 个存活里两条最值钱：
+
+- `highlightQuery()` 被换成 `return null`：原有用例只断 `highlights()` 被打平（那走的是**命中结果**里的
+  `getHighlightFields()`，与"请求里有没有高亮子句"完全是两回事）。补 `ArgumentCaptor<Query>` +
+  `getHighlightQuery()`，断前后缀 `<em>`/`</em>`、`numberOfFragments=1`、字段 `name`/`description`。
+- `ProductController.index:41` 的 `request.tags() == null ? List.of() : request.tags()` 取反判不出来：
+  `ProductControllerTest` 是 `@WebMvcTest` 切片，在 PIT 的 minion 里不构成判据（与 `asura-camunda` 同一成因）。
+  新建 `ProductControllerDirectTest` 直接 `new` 出 Controller、mock 掉 service，覆盖 tags 为空/非空两条路径
+  与另外四个纯透传方法。
+
+其余：`validateRange` 的 `minPrice > maxPrice` 只有"传反"一侧（补 `minPrice == maxPrice` 放行）；
+415 只断 `detail` 不断 `supported` 属性；`readableReason` 的 `cut > 0` 补「消息本身就以 ` at [Source` 开头」；
+`defaultPageSize` 补 `1` 与 `MAX_PAGE_SIZE` 两个合法端点；补一条 Jackson 3 的 `MismatchedInputException`
+（HTTP 层真实抛的就是它，不补则 `DatabindException` 那半条名字比对取反也发现不了）。
+
+98.8%（162/164），2 条等价：`originalJacksonMessage:280` 两个 `!` 各自取反后，只是换「由链上哪一层提供原话」，
+两个名字的类都实现了 `getOriginalMessage()`、返回同一条原文，detail 一模一样。
+
+改动文件：新增 `ProductControllerDirectTest`、`ElasticsearchJsonMapperConfigTest`；
+改动 `ProductSearchServiceTest`（+2）、`ApiExceptionHandlerTest`（+3）、`AsuraElasticsearchPropertiesTest`（+1）；
+`scripts/mutation-check.sh`（白名单 +1）、`scripts/mutation-baseline.txt`（+1 行）、
+`scripts/mutation-equivalents.txt`（+2 行）、`TESTING.md`（62 个 / 83% / 8000 多个 / 现状表 +1 行 / 模块条数）、
+`asura-elasticsearch/README.md`（单元 96 → 106）、本文件。
+
 ### 4.6.279 asura-fastexcel 进白名单（60 → 61），100.0%
 
 首跑 97.6%（211 个变异，5 个存活）。五条里有三条是「缓存清得干不干净」——这类行为在业务上
