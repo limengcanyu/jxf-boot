@@ -2725,6 +2725,17 @@ PIT 下测试选择出问题）。它没有进白名单的真正理由和白名�
 跑一次变异要起完整 Spring 上下文，收益（6 个变异）与耗时不成比例。等它的测试按 TESTING.md 的口径
 拆出纯单测部分，再单独评估。
 
+**待评估：`asura-batch`（还没进白名单，也不是排除，先把实测数据摆出来）**。
+探针跑出来 90.9%（162 个变异，killed 120、存活 12、未测到 30）。42 个没被杀掉的里，34 个集中在两类位置：
+`BatchConfiguration` 里 15 个 `@Bean` 工厂方法（`importPersonJob`、`scaleNumbersStep`、`cleanWorkDirStep` 等，
+纯单测根本没碰，PIT 记 `NO_COVERAGE`）、`BatchRepositoryConfiguration` / `BatchJobExplorerFactoryBean`
+的 6 个（`JdbcJobRepositoryFactoryBean.afterPropertiesSet()` 要真的读 DataSource 元数据，纯单测过不去）。
+剩下 8 个是 `JobController` / `PersonController` / `JdbcPersonRepository` / `PersonImportJobListener`
+的返回值与计数，补单测能杀。也就是说**纯单测模式下这个模块的天花板在 85% 上下**，
+它的得分主要取决于起不起 Spring 上下文和真实库，和白名单"纯单测 + 接近满分"的口径不同。
+要么给 `@Bean` 工厂补一批直接调工厂方法的装配冒烟测试（`asura-ai-alibaba` 的 `AiConfigTest` 是样板），
+要么像 `asura-admin` 那样等测试口径拆开再评估——这条先记着，别当成"已经守住了"。
+
 **这一批学到的一条新东西：变异"存活"有时不是你漏测，而是框架已经把这件事做了。**
 `asura-sse` 的 `SseBroadcaster.lambda$connect$1:78`（超时回调里的 `emitter.complete()`）怎么补都杀不掉，
 最后 `javap` 看出原因：Spring 7 的 `ResponseBodyEmitter$DefaultCallback.run()` 在调用注册的回调**之前**
