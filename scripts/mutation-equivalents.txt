@@ -43,3 +43,6 @@ asura-redis	LeaderboardService.top:45	EmptyObjectReturnValsMutator：`if (tuples
 asura-temporal	OrderWorkflowImpl.describe:113	ConditionalsBoundaryMutator：`message.length() > 200` 改成 `>=`，长度恰好 200 时 `substring(0, 200)` 返回的就是原串（已补「恰好 200 字必须原样」的用例，改后仍绿），行为等价。
 asura-temporal	OrderWorkflowImpl.processOrder:71	NegateConditionalsMutator：人工把 `!answered ||` 改成 `answered ||`，`largeOrderApprovedByRiskThenPays` 与 `duplicateSignalsAreIgnored` 立刻红（2F+1E，引擎内跑真实工作流），属于 PIT 未选到该测试而非语义等价；改这一行要补一次真执行验收。
 asura-temporal	OrderWorkflowImpl.processOrder:89	NegateConditionalsMutator：人工把 `answered &&` 改成 `!answered &&`，退款三条用例（确认退款、重复信号、记录型活动）全红（3F+1E），同属 PIT 未选到该测试；改这一行要补一次真执行验收。
+asura-webflux	ReadingStream.sample:190	MathMutator：`baselineCelsius() + jitter` 的 `+` 换成 `-`，jitter 是 `nextDouble(-1.5, 1.5)` 的对称均匀分布，`baseline - jitter` 与 `baseline + jitter` 同分布、同取值区间，任何一次采样的可观测值集合完全相同，等价。
+asura-webflux	RoomAggregator.expectedAlerts:56	ConditionalsBoundaryMutator：`over <= 0 ? 0L : ...` 的 `<=` 改成 `<`，over == 0 时走变异后的 `Math.round(0) * 2 = 0L`，与三元运算符 0L 分支同样的值，等价。
+asura-webflux	RoomAggregator.summarize:41	MathMutator：`Math.max(1, sensorLatencyMillis() / 2)` 的 `/ 2` 换成 `* 2` 只改告警流的 delay 毫秒，不影响 `expectedAlerts` 的返回值；nj-1（30ms → 15/60ms）两者都远低于 200ms 超时得 live，sh-1（800ms → 400/1600ms）两者都超 200ms 超时得 degraded，外部结果一致，只差挂钟时间，等价。
