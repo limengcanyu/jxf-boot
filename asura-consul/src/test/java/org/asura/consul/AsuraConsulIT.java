@@ -22,6 +22,7 @@ import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -93,9 +94,28 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
     @Order(2)
     @DisplayName("服务注册到 Consul，端口与当前实例一致")
     void serviceIsRegistered() throws IOException {
-        String body = get(consulHttpUrl() + "/v1/catalog/service/asura-consul");
-        List<Map<String, Object>> services = MAPPER.readValue(body, new TypeReference<>() {
-        });
+        // 注册是 WebServerInitializedEvent 之后由 ConsulAutoServiceRegistration 异步发的：
+        // 本机几乎瞬间完成，Linux runner 上容器/网络都慢，前一条用例跑完时 catalog 里还是空的。
+        // 直接用一次 GET 当结论会让这条用例在 CI 上偶发失败（GitHub run 7b114896 就是这么红的），
+        // 所以先轮询到出现条目，再断言字段。
+        AtomicReference<List<Map<String, Object>>> lastCatalog = new AtomicReference<>(List.of());
+        try {
+            Wait.until(() -> {
+                try {
+                    String body = get(consulHttpUrl() + "/v1/catalog/service/asura-consul");
+                    List<Map<String, Object>> services = MAPPER.readValue(body, new TypeReference<>() {
+                    });
+                    lastCatalog.set(services);
+                    return services.stream()
+                            .anyMatch(service -> "asura-consul".equals(service.get("ServiceName")));
+                } catch (IOException e) {
+                    return false;
+                }
+            }, Duration.ofSeconds(60), "60 秒内 catalog 里仍没有 asura-consul");
+        } catch (AssertionError e) {
+            throw new AssertionError("catalog 等不到注册条目，原始数据：" + lastCatalog.get(), e);
+        }
+        List<Map<String, Object>> services = lastCatalog.get();
 
         assertThat(services).anySatisfy(service -> {
             assertThat(service.get("ServiceName")).isEqualTo("asura-consul");
