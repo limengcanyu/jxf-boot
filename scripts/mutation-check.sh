@@ -56,6 +56,7 @@ MUTATION_MODULES=(
   asura-hutool
   asura-i18n
   asura-jackson
+  asura-jwt
   asura-knife4j
   asura-liteflow
   asura-log

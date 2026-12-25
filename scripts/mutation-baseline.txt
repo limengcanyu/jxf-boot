@@ -27,6 +27,7 @@ asura-http-client	98.6	74
 asura-hutool	100.0	54
 asura-i18n	99.1	116
 asura-jackson	98.0	49
+asura-jwt	100.0	52
 asura-knife4j	100.0	49
 asura-liteflow	98.6	145
 asura-log	96.6	88

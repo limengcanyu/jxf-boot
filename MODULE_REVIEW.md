@@ -6634,6 +6634,27 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（50）、基线 +1 行（99.1 / 211）、等价表 +2 行、`TESTING.md`、模块 README（单测 130 → 133）。
 
 
+### 4.6.264 asura-jwt 进白名单（50 → 51）
+
+**首跑探针**：94.2%（49/52），3 个存活。补完 52/52 = **100.0%**，零存活、零等价。
+
+**存活的三条全是"返回值被吞掉"**：
+
+- `TokenTtl.requireValid` 与 `TokenEntity.requireUserId` 把 `return ttl;` / `return this;` 换成 `return null` 都测不出。
+  这两处只在签发路径里被间接调用，调用方一律写成 `TokenTtl.requireValid(ttl);`、`entity.requireUserId()`，
+  返回值直接丢。所以"校验并透传"被悄悄换成"校验完把正常值也丢了"没有任何征兆；
+  真正出事是在有人改成 `Duration valid = requireValid(ttl)` 的那天，炸在 `now.plus(null)` 上，离改动点很远。
+  新建 `TokenTtlTest`，用 `isSameAs` 钉住"返回的就是传进来那个对象"。顺带补了 `null`→永不过期、
+  `1s` 闭区间下界、`999ms`/`0`/负数拒绝。
+- `getSecretKey` 的 `bytes.length < 32` 只有一条 9 字节的 "too-short" 样本，`<` 与 `<=` 分不出来。
+  补 32/31 这对边界（恰好 32 字节能签发也能验签、31 字节拒），再补一条 16 个汉字＝48 字节放行，
+  把"按 UTF-8 字节而不是字符数"这件事也钉住——若哪天改成 `secret.length()`，中文密钥会被误拒。
+- `describe` 的返回值被换成 `""`，异常消息退化成"RSA 私钥不可用："。它对排查有用正是因为有"长度 124，前缀 MFkwEw…"，
+  补长度与前缀断言。
+
+**同步**：白名单 +1（51）、基线 +1 行（100.0 / 52）、等价表无新增、`TESTING.md`、模块 README（单测 76 → 85）。
+
+
 ### 4.6.258 asura-security 进白名单（44 → 45）
 
 **首跑探针**：91.6%（152/168），14 个存活 + 2 个无覆盖变异。补完 **166/168 = 100.0%**，零存活零等价。

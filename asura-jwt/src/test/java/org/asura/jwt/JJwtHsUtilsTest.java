@@ -314,6 +314,33 @@ class JJwtHsUtilsTest {
     }
 
     @Test
+    @DisplayName("32 字节是闭区间下界：恰好 32 字节合法、31 字节拒，且签发验签都能走通")
+    void thirtyTwoBytesIsTheInclusiveLowerBound() {
+        String exact32 = "0123456789abcdef0123456789abcdef";
+        assertThat(exact32.getBytes(StandardCharsets.UTF_8)).hasSize(32);
+        assertThat(JJwtHsUtils.getSecretKey(exact32).getEncoded()).hasSize(32);
+
+        String token = JJwtHsUtils.creatJWS(tokenEntity(), Duration.ofMinutes(5), exact32);
+        assertThat(JJwtHsUtils.readJWS(token, exact32).get("user_id", String.class)).isEqualTo("user-1");
+
+        String only31 = "0123456789abcdef0123456789abcde";
+        assertThat(only31.getBytes(StandardCharsets.UTF_8)).hasSize(31);
+        assertThatThrownBy(() -> JJwtHsUtils.getSecretKey(only31))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("当前 31 字节");
+    }
+
+    @Test
+    @DisplayName("按 UTF-8 字节算长度，不是按字符数：16 个汉字只有 16 个字符但 48 字节，应当放行")
+    void lengthIsCountedInUtf8BytesNotChars() {
+        String cjk = "密钥密钥密钥密钥密钥密钥密钥密钥";
+
+        assertThat(cjk).hasSize(16);
+        assertThat(cjk.getBytes(StandardCharsets.UTF_8)).hasSize(48);
+        assertThat(JJwtHsUtils.getSecretKey(cjk).getEncoded()).hasSize(48);
+    }
+
+    @Test
     @DisplayName("空密钥与空白密钥都拒绝")
     void blankSecretIsRejected() {
         assertThatThrownBy(() -> JJwtHsUtils.getSecretKey((String) null))
