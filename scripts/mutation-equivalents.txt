@@ -9,7 +9,8 @@
 # 注意：登记不是豁免扣分，是解释。得分不变，只是不再有人以为那是漏测。
 
 asura-tree	TreeBuilder.checkDepth:132	`new HashMap<>(byId.size() * 2)` 改成 `/ 2`：初始容量是纯性能提示，容量小一点只是多一次扩容，任何输入下的返回值都一样。
-asura-tree	TreeBuilder.checkDepth:167	`if (value > deepest)` 改成 `>=`：deepest 只用于和 maxDepth 比较，相等时是否重新赋值不改变最终的比较结果。asura-http-client	ResourceService.readFromResourceLoader:76	`colon < 0` 改成 `<= 0`：indexOf 只返回 -1 或 >=0，colon == 0 是两个分支的唯一分歧点，而那时 `substring(0, 0)` 本来就是空串，所谓"走错分支"得到的 scheme 一模一样。
+asura-tree	TreeBuilder.checkDepth:167	`if (value > deepest)` 改成 `>=`：deepest 只用于和 maxDepth 比较，相等时是否重新赋值不改变最终的比较结果。
+asura-http-client	ResourceService.readFromResourceLoader:76	`colon < 0` 改成 `<= 0`：indexOf 只返回 -1 或 >=0，colon == 0 是两个分支的唯一分歧点，而那时 `substring(0, 0)` 本来就是空串，所谓"走错分支"得到的 scheme 一模一样。
 asura-log	SensitiveDataUtils.normalizeKey:153	`lastDot >= 0` 改成 `> 0`：只影响 key 以点开头（lastDot == 0）这一种情形。截不截断都无所谓——isSensitiveKey 先做 contains 再做 endsWith，`.password` 与 `password` 两种写法命中结果相同。实测把该行改成 `> 0` 后 asura-log 56 条单测全绿。
 asura-log	SensitiveDataUtils.normalizeKey:153	`lastDot >= 0` 取反：同理，截不截前缀都不影响"尾部是否命中敏感词"，而 isSensitiveKey 的判据只有 contains 与 endsWith。实测改成 `lastDot < 0` 后 56 条单测全绿。
 asura-log	RequestMonitorInterceptor.afterCompletion:86	`costMs > slowThresholdMs` 改成 `>=`：costMs 是 System.nanoTime() 差值换算出的 double（纳秒 / 1e6），要让它恰好等于阈值只能构造特定的纳秒差；类里也没有注入时钟的口子。实测改成 `>=` 后 56 条单测全绿。
@@ -86,3 +87,16 @@ asura-ai	AuthServiceImpl.logout:176	ConditionalsBoundaryMutator：`expiry > Syst
 asura-ai	DocumentProcessingServiceImpl.split:146	ConditionalsBoundaryMutator：`while (start < normalized.length())` 改成 `<=`。多出来的那一轮 start == length 时 `end = min(start+400, length) = length`、`substring(length, length) = ""`、`piece.isEmpty()` 直接跳过，接着 `end >= length` 就 break，切块结果逐字相同，等价。
 asura-ai	DocumentProcessingServiceImpl.split:163	MathMutator：`Math.max(end - CHUNK_OVERLAP, start + 1)` 的 `start + 1` 改成 `start - 1`。能走到这一行的前提是第 160 行没 break，即 `end < length`：要么 `end = start + 400`（end-80 = start+320），要么换行切断时 `end > start + 200`（end-80 > start+120），两种情况下第一个参数都远大于 `start + 1`/`start - 1`，`Math.max` 结果恒为 `end - 80`，等价。
 asura-ai	JwtAuthenticationFilter.getJwtFromRequest:139	EmptyObjectReturnValsMutator：`return null` 改成 `return ""`。唯一的调用点紧接着就是 `StringUtils.hasText(jwt)`，空串与 null 走同一条"视为没带 token"的分支；方法私有、无其它调用方，等价。
+asura-ai-alibaba	Calculator.evaluate:44	VoidMethodCallMutator（5 条同族之一）：删掉求值收尾处的 `skipSpaces()`。`parseExpression()` 是唯一出口，而它最后一步是 `parseTerm()`，`parseTerm()` 的循环每次判断前都会 `skipSpaces()`，返回时 pos 必然停在非空白上，所以收尾这一跳是空操作。实测把 evaluate／parseExpression／parsePrimary 两处／parseNumber 五处一起删掉，CalculatorTest 14 条与 AgentServiceImplTest 17 条全绿，等价。
+asura-ai-alibaba	Calculator.parseExpression:54	VoidMethodCallMutator：删掉加减循环判断前的 `skipSpaces()`。`parseTerm()` 返回时已把空白吃完（同上），这里再跳一次是冗余。
+asura-ai-alibaba	Calculator.parsePrimary:95	VoidMethodCallMutator：删掉认 `(` 前的 `skipSpaces()`。`parsePrimary` 的唯一调用点是 `parseUnary()`，它在第 84 行已经跳过空白；删掉这处后仍由 parseNumber 开头的跳过兜住。
+asura-ai-alibaba	Calculator.parsePrimary:98	VoidMethodCallMutator：删掉认 `)` 前的 `skipSpaces()`。括号内的 `parseExpression()` 返回时同样已把末尾空白吃完（见 54 行），这里再跳一次是冗余。
+asura-ai-alibaba	Calculator.parseNumber:108	VoidMethodCallMutator：删掉读数字前的 `skipSpaces()`。`parseNumber` 只由 `parsePrimary()` 调用，而 parsePrimary 开头已跳过空白。
+asura-ai-alibaba	ResilientStore.ping:70	BooleanTrueReturnValsMutator：把 `return true` 再替换成 true，变异体与原方法字节码等价（no-op）。它不是「能杀没杀掉」：`usesRedisWhenPingSucceeds` 钉住成功时必须是 REDIS，`pingFailureFallsBackToMemory` 与 `missingConnectionFactoryFallsBackToMemory` 钉住失败时必须是 MEMORY，两侧都断言过而变异体仍存活，只能说明它没改行为。
+asura-ai-alibaba	ResilientStore.rangeList:181	ConditionalsBoundaryMutator：`start >= all.size()` 改成 `>`。start == size 时继续往下走：`to = min(end + 1, size) = size`、`subList(size, size)` 仍是空列表，与提前返回 `List.of()` 同值，等价。
+asura-ai-alibaba	ResilientStore.rangeList:182	EmptyObjectReturnValsMutator：`return List.of()` 换成 `Collections.emptyList()`。两者都是不可变空列表，`isEmpty()`、`equals` 一致；调用方只判断「有没有命中」，等价。
+asura-ai-alibaba	VectorStoreServiceImpl.clear:137	VoidMethodCallMutator：删掉循环里的 `store.removeFromSet(idsKey(ns), id)`。循环结束后第 139 行 `store.delete(idsKey(ns))` 会把整个 id 索引键删掉，逐个 SREM 与否最终都读不到任何 id。实测只删这一行，`VectorStoreServiceImplTest` 19 条全绿。
+asura-ai-alibaba	VectorStoreServiceImpl.clear:139	VoidMethodCallMutator：删掉 `store.delete(idsKey(ns))`。循环里第 137 行已经把每个 id 从集合里 SREM 掉，集合最终为空（Redis 上空集合键自动消失，内存态留一个空 Set，`members` 同样返回空集）。实测只删这一行，19 条全绿；两行同时删才会留下孤儿索引，`deleteAndClearTouchUnderlyingStore` 会红。
+asura-ai-alibaba	VectorStoreServiceImpl.search:75	ConditionalsBoundaryMutator：`topK <= 0` 改成 `< 0`。topK=0 时继续往下走，最后的 `matches.size() > topK` 恒成立，`subList(0, 0)` 依旧返回空列表——只是多算了一遍相似度，对外同值，等价。
+asura-ai-alibaba	VectorStoreServiceImpl.search:105	ConditionalsBoundaryMutator：`matches.size() > topK` 改成 `>=`。两者只在 size == topK 时分支不同：真分支 `new ArrayList<>(subList(0, size))` 与原列表逐元素相同（只差是不是同一个对象），下游只读不改，等价。
+asura-ai-alibaba	TextVectorizer.tokenize:60	EmptyObjectReturnValsMutator：空白文本提前 `return tokens` 换成 `Collections.emptyList()`。此时 `tokens` 本就是刚 new 出来的空 ArrayList，两者都空；调用方只判 `isEmpty()` 或遍历，等价。

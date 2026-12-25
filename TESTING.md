@@ -1128,7 +1128,7 @@ mvn -B -o -Pintegration -pl <模块> -Dsurefire.skip=true \
   ⑦（第三轮新增）**写死的信息字段迟早骗人**。`/actuator/info` 里 `"profiles": "dev（全暴露）/ prod（只暴露需要的）"`
   不管跑哪个 profile 都长这样，排障时毫无价值；注入 `Environment`（测试用 `MockEnvironment`）后
   `activeProfiles` 才是运行时真值，断言也从"包含 dev 和 prod 两个字"变成 `List.of("prod")` 精确匹配。
-- `asura-ai-alibaba`：已整改完成（第四轮，1.3.0），167 条单元（行 677/677 = 100%，分支 346/346 = 100%，方法 162/162）+ 10 条集成（无容器，靠不可达 Redis 端口模拟外部依赖缺失）。
+- `asura-ai-alibaba`：已整改完成（第四轮，1.3.0；4.6.272 补变异断言），182 条单元（行 677/677 = 100%，分支 346/346 = 100%，方法 162/162）+ 10 条集成（无容器，靠不可达 Redis 端口模拟外部依赖缺失）。
   第三轮基线本来就是满格（161 条、659/659、336/336），所以是纯语义审计，四处真缺陷：
   ① `ChatServiceImpl` 把请求里的 `model` / `temperature` / `maxTokens` 只回显进响应、从不下发给模型，
   调用方以为换了模型、限了输出，实际还是 starter 默认值；现在用 `ChatOptions.builder()` 显式下发。
@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 58 个模块，约 27 分钟
+./scripts/mutation-check.sh --all                # 白名单 59 个模块，约 28 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2527,11 +2527,11 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 每行存活变异都直接给到 `类.方法:行号`，照着补断言即可。
 
-### 五条硬规矩
+### 六条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 58 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
-   `asura-ai` / `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
+   白名单现在 59 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   `asura-ai` / `asura-ai-alibaba` / `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-camunda` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
    `asura-database-samples` / `asura-ddd-structure` / `asura-disruptor` / `asura-flaw` / `asura-flowable` /
@@ -2546,7 +2546,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    `asura-redisson-interface` / `asura-resilience` / `asura-restful` / `asura-rocketmq` / `asura-schedule` / `asura-security` /
    `asura-shardingsphere` / `asura-skywalking` / `asura-sse` /
    `asura-ssl` / `asura-statemachine` / `asura-temporal` / `asura-tree` / `asura-webflux`
-   ——纯单测、有真实断言。`--all` 58 个模块、7000 多个变异，Intel Mac 实测约 27 分钟
+   ——纯单测、有真实断言。`--all` 59 个模块、7400 多个变异，Intel Mac 实测约 28 分钟
    （40 个模块约 780 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **探针必须一个模块一个模块跑**。`--keep-going` 一次跑四个模块时，PIT 的 minion 与四个
@@ -2579,6 +2579,15 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    调完 `initializeCaches()` 立刻变成配置的 5 分钟——配置没错，是测试少了容器那一步。
    排查顺序固定为：先反射确认配置真的进了对象，再补上初始化调用看行为是否变化，
    两步一对比就能分清是装配问题还是代码问题。
+
+6. **并发与时序相关的变异要用状态摆出确定的交错，不能靠线程抢占**。`asura-http-client` 的双重检查锁
+   （`getHttpsClient` 里第二道 `return raced`）就是这么在 CI 上翻车的：本机 16 线程抢锁能命中第二道检查、
+   得分 98.6%，2 核 runner 上线程基本串行，等锁的线程根本没机会走到第二道，改成 `return null` 也就存活，
+   得分掉到 97.3% 被棘轮判 FAIL（run `51727258826`）。
+   现在的写法不靠运气：主线程先 `synchronized` 住同一把锁 → 起线程 → 轮询到它 `Thread.State.BLOCKED`
+   （能卡在锁上，说明外层查询已确认未命中）→ 主线程在锁内（可重入）把缓存填上 → 放锁，
+   等锁的线程进同步块时必定命中第二道检查。人工把 `return raced` 改成 `return null`，这条用例必红。
+   凡是"靠多线程碰概率才盖到"的分支，都按这个思路改写；改不动就如实登记为 PIT 漏选，不要留运气。
 
 ### 与覆盖率的关系
 
@@ -2671,7 +2680,9 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 | `asura-ai` | 99.0% | 488 | 首跑 90.8%（45 个存活，是继 `asura-camunda` 之后存活第二多的一次）：`AuthServiceImpl.changePassword` 的新密码长度只测了 5 位被拒、恰好 6 位没测，`setUpdatedAt` 删掉也绿（补 6 位放行 + 改完 `updatedAt` 必须晚于 `createdAt`），`register` 的返回值没人接（改成 null 也绿，补 `isSameAs`），`requireMaxLength` 只有 101 的越界侧、没有恰好 100/255 的合法端点；`DocumentServiceImpl.uploadDocument` 的 `setUpdatedAt` 与 `advancedSearch` 的返回值（恒返回空列表也能过）各一条；`DocumentProcessingServiceImpl` 的 `split` 三处边界（正文恰好 400 字时不能回头找换行、换行正好落在半块 200 位时不切、`while (start < length)`），以及 `processPdfFile` 返回空列表也能过——原来拿空白页测「不抛异常」，而空白页解析出来本来就是空列表；`CategoryServiceImpl` 的 `buildTree` 递归删掉只测两层看不出来（补三层树）、根节点不排序也绿（补根层排序）、`updateCategory` 的 `setDescription`、以及兄弟节点比较器里「两边都没填返回 0」「左边没填返回 1」两句——只测 2~3 个兄弟时 TimSort 走二分插入，两句写反了结果一样，补 40 个兄弟让归并真的发生；`RAGServiceImpl` 的历史不排序（只断言「能答出来」）、日志摘要 `abbreviate` 的 30 字边界与返回空串（只能靠 logback `ListAppender` 抓 `问答完成` 那行）；`KeywordMatchingVectorStore` 的打分口径（整串 10 分 / 词 1 分 / 二元组 1 分、空片段不加分、`询A` 半汉字不算二元组）只能反射调 `countKeywordMatches` 逐项钉住，排序则用两个内容互换的库证明与哈希桶顺序无关，`add` 的计数只进日志；`JwtAuthenticationFilter` 两个分支的 `setDetails`、测试 Token 分支的 `doFilter`、开关打开时的启动警告（日志）；`PageResponse.requireValidPage` 的 `size=1` 与 `size=200` 两个合法端点；`JwtTokenProvider.validateSecret` 恰好 32 字节；`OperationLogServiceImpl.getAllLogs` 不校验分页参数；`AdminController.getLogsByUser` 返回 null 也 200；`ConversationMemory.getId` 返回空串。5 条等价（`isTokenInvalidated`/`logout` 的毫秒级等号无法确定性构造、`split` 的 `while <=` 多跑一轮不产出块、`split` 的 `Math.max` 第二个参数永远不生效、`getJwtFromRequest` 的 null→空串被 `hasText` 拦住）。另注：`SecurityConfig` 三个 `@Bean` 的 `return null` 在 PIT 下只被 `AsuraAiAgentApplicationTest` 覆盖（`@WebMvcTest` 的上下文装配不构成判据），单开一个不启 Spring 的 `SecurityBeansTest` 直接调方法本体才钉得住。 |
 
-**还没做的**：白名单 58 个模块（占 75 个模块的 77%）。扩白名单是下一步，
+| `asura-ai-alibaba` | 96.4% | 362 | 首跑 89.8%（37 个存活，全部是「只在存储里/只在返回值里」的断言缺口）：`Calculator` 六处 `skipSpaces()` 删掉五处都绿——只有 `parseUnary` 开头那处是必需的（`2 * - 3` 少了它就当成「缺少数字」），其余被 `parseTerm` 循环／`parsePrimary`／`parseNumber` 兜住，实测五处一起删仍全绿，登记等价；`TextVectorizer.vectorize` 的符号位三处（`&`→`|`、`>>`→`<<`、`== 0` 取反）与 `+=`→`-=` 一条都没杀，原因是测试只验「模长为 1」没验「落哪个桶、取什么符号」——补 4 维定长断言（`asura` 落 2 号位取正、`vector` 落 3 号位取负）；`isCjk` 两端边界靠单个字杀不掉（CJK 也满足 `isLetterOrDigit`，被排除后走英文分支产出同一个单字 token），改用两个字才看得出「单字+二字组」的差别；`vectorize` 的零向量分支没有 `hasSize` 断言（`i <= dimension` 多一个 0 元素、`i >= dimension` 空列表、`return result` 换空列表三种变异都能过）；`CosineSimilarity` 的 `dot / (sqrt*sqrt)` 在单位向量上乘除等价，补非单位长度（`[3,4]` 与 `[4,3]` 得 24/25）；`VectorStoreServiceImpl` 的删除/清空只验 `search` 看不见半截删除（id 索引没了本来就不会读文档），改为直接看底层存储的文档键与 id 集合；命中判据 `score > 0` 的开区间补「全零向量文档不算命中」；`AgentServiceImpl` 的等长候选（`1+1` 与 `2+2`）与噪声词回退（「搜索 杭州西湖」必须回 `杭州西湖` 而不是原串）、命中编号（`i - 1` 时 `-1. [` 里仍含 `1. [`，要连行首锚定）各补一条；`MemoryServiceImpl.getHistory` 的 `limit <= 0` 用 mock 盯 `rangeList` 一次都不许发生；`ChatController.chatWithMemory` 的返回值没人接；`EmbeddingServiceImpl` 此前完全没有测试类，`storeEmbeddings` 不写库也能「成功」（返回值自己算、日志自己打），补 `verify(addDocuments)`；`AiProperties.Vector(0)` 边界；`AiConfig.resilientStore` 是 `@Bean`，`return null` 在 PIT 下只被上下文加载覆盖，新建 `AiConfigTest` 直接调工厂方法并断言存储介质。13 条等价（`Calculator` 五处冗余 `skipSpaces`、`ResilientStore.ping` 的 `return true` no-op、`rangeList` 两个空列表边界、`search` 两个边界、`clear` 两个清理动作互为兜底、`tokenize` 空白提前返回）。 |
+
+**还没做的**：白名单 59 个模块（占 75 个模块的 79%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

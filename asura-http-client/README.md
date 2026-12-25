@@ -113,7 +113,7 @@ curl -sk "https://localhost:9527/template/getRequestParam?id=9"
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-http-client -am test                                  # 70 条单元
+mvn -B -pl asura-http-client -am test                                  # 71 条单元
 mvn -B -pl asura-http-client -am verify -Pintegration -DskipITs=false   # + 11 条集成
 ```
 
@@ -124,7 +124,7 @@ mvn -B -pl asura-http-client -am verify -Pintegration -DskipITs=false   # + 11 �
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
 | `ResourceServiceTest` | 19 | 纯单元 | 三种读取方式、`../` 穿越、软链接越界、软链接指向根内（放行）、成环/失效链接、1 MiB 上限与边界、缺失资源、空参数、IO 失败映射、**`file:` 越界被同一套检查拦下**、**`http:`/`ftp:` 协议被拒**、**裸路径按 classpath 处理**、`classpath:` 仍可读 |
-| `OkHttpClientUtilTest` | 12 | 纯单元 | 三个客户端的单例复用、超时、连接池参数（反射读 OkHttp 的私有字段）、SSL 工厂替换、空参数校验、`TrustManager` 结果校验、**换一张 CA 拿到另一个客户端**、**缓存建好后传 `null`/空证书/空白别名仍报错** |
+| `OkHttpClientUtilTest` | 17 | 纯单元 | 三个客户端的单例复用、超时、连接池参数（反射读 OkHttp 的私有字段）、SSL 工厂替换、空参数校验、`TrustManager` 结果校验、**换一张 CA 拿到另一个客户端**、**缓存建好后传 `null`/空证书/空白别名仍报错**、**等锁的线程复用别人刚建好的实例（用 `BLOCKED` 状态摆出确定的交错）** |
 | `JdControllerTest` | 10 | 纯单元 | 五种请求形态（查询参数、JSON、表单、裸流、多文件）、随机字段落在候选集内、缺参 400、**裸流超 1 MiB 抛 413**、**刚好 1 MiB 放行** |
 | `TemplateControllerTest` | 5 | 纯单元 | GET 回显、缺参 400、**动词不匹配 405**、POST body 合并 |
 | `ResourceControllerTest` | 5 | 纯单元 | 三端点路由与默认值、非法参数 400、缺参 400、超限 400 |

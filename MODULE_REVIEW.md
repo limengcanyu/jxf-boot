@@ -6683,6 +6683,77 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.273 asura-http-client 双重检查锁的变异在 CI 上假存活（修的是测试，不是代码）
+
+**现象**：run `51727258826`（sha `7ea19b19`）的变异 job 失败，`asura-http-client` 报 97.3%（72/74），
+比基线 98.6% 低，多出来的存活变异是 `OkHttpClientUtil.getHttpsClient:140`——第二道检查里的 `return raced`
+被改成 `return null`。本机同一份代码 98.6%（73/74），一直没复现。
+
+**根因是测试靠线程抢占，不是 PIT 的问题**：原来那条用例起 16 个线程同时首次调用，靠"抢锁"让某个线程
+在外层查询（未命中）之后再进同步块，从而命中第二道检查。本机核多、调度碎，能撞上；2 核 runner 上线程
+基本串行，16 个线程要么都走外层命中、要么都还没排上队，第二道检查一次都没进去过，`return null` 自然存活。
+
+**改法是把交错"摆"出来**：主线程先 `synchronized (缓存对象)` 占住同一把锁 → 起 worker 线程 →
+轮询到 `worker.getState() == BLOCKED`（能卡在锁上，说明它的外层查询已经确认未命中）→ 主线程在锁内
+（`synchronized` 可重入）调用同一个入口把缓存填上 → 放锁。worker 进同步块时第二道检查必定命中，
+返回的必须是主线程建好的那个实例。人工把 `return raced` 改成 `return null`，这条用例立刻红
+（`等锁的线程必须复用已建好的那个客户端… expected: <OkHttpClient@…> but was: <null>`）。
+
+**顺手修的一处数据错误**：`scripts/mutation-equivalents.txt` 里 `asura-tree` 与 `asura-http-client` 两条记录
+被拼在了同一行（`…比较结果。asura-http-client	ResourceService…`），`asura-http-client` 那条实际上没有独立成行，
+脚本按 `^模块\t` 统计登记数时会漏掉它。已拆成两行（等价表 91 → 92 行）。
+
+**同步**：`TESTING.md` 硬规矩加第 6 条（并发/时序变异要么用状态摆出确定交错，要么如实登记为 PIT 漏选）、
+模块 README（单测 70 → 71，`OkHttpClientUtilTest` 12 → 17）。
+
+
+### 4.6.272 asura-ai-alibaba 进白名单（58 → 59）
+
+**首跑探针**：89.8%（325/362），37 个存活。补完 **349/362 = 96.4%**，13 条等价。
+
+**只验「模长为 1」验不出哈希怎么落桶**：`TextVectorizer.vectorize` 的符号位三处（`&` → `|`、`>>>` → `<<`、`== 0` 取反）
+与 `+=` → `-=` 一条都没杀掉——`normalizedWithGivenDimension` 只断言"L2 归一化后模长 1"，符号全反、落桶全错，
+模长照样是 1。补一条 4 维定长断言：`asura vector` 两个 token 里 `asura` 的哈希高位为偶（取 +1）落 2 号桶、
+`vector` 为奇（取 -1）落 3 号桶，四个分量逐个钉住。
+
+**CJK 边界用单字杀不掉**：`isCjk` 的 `>=`/`<=` 两端各一条边界变异，用 `tokenize("一")` 断不出来——CJK 字符同时满足
+`Character.isLetterOrDigit`，被排除出 CJK 区间后走英文整词分支，产出的 token 一模一样。改成两个字
+（`"一一"`）：中文分支给"单字、二字组、单字"三个 token，英文分支只给一个，两条边界都杀掉。
+
+**零向量分支少了 `hasSize`**：`if (norm == 0.0)` 里那个补零循环，`i < dimension` 改 `<=`（多一个 0 元素）、取反（空列表）、
+`return result` 换成 `emptyList`，三种变异在 `allMatch(value == 0.0)` 下全绿。补 `hasSize(DIM)`。
+
+**单位向量让乘除等价**：`CosineSimilarity` 的 `dot / (sqrt(left) * sqrt(right))` 改成乘、或把分母的乘改成除，
+在"模长都是 1"的输入上结果不变。补非单位长度：`[3,4]` 与 `[4,3]` 点积 24、两个模长都是 5，得 24/25。
+
+**只验 `search` 看不见半截删除**：`deleteDocuments`/`clear` 的四个 `store.delete`/`removeFromSet` 删掉都绿，
+因为 id 索引里没有这个 id 时检索根本不会去读文档键。改为直接看底层存储：文档键必须为 null、id 集合里不许残留。
+另外 `clear` 的两个清理动作互为兜底——`removeFromSet` 逐个 SREM 与最后 `delete(idsKey)` 只删一行实测 19 条全绿，
+两行都删才会留下孤儿索引（这条写进了等价表，同时说明"等价"是相对而言的）。
+
+**命中判据是开区间**：`score > MIN_SCORE`（0.0）放宽成 `>=`，空白文本（全零向量）就被当成命中返回。
+补一条"全零向量文档不算命中"。
+
+**`i - 1` 藏在子串里**：`vectorSearch` 的编号 `i + 1` 改成 `i - 1` 后第一条是 `-1. [`，而 `-1. [` 里就含 `1. [`
+这个子串，`contains("1. [")` 杀不掉。要连行首锚定（`文档：\n1. [`）。
+
+**`@Bean` 的 `return null` 在 PIT 下几乎无感**：`AiConfig.resilientStore` 由上下文加载覆盖，改成 `return null` 只跑 1 个测试。
+容器里"有这个 Bean"不等于"它是对的"，新建 `AiConfigTest` 直接调工厂方法，并把返回值的存储介质（MEMORY）也断言掉。
+
+**`storeEmbeddings` 不写库也能「成功」**：返回值是自己算的 `documents.size()`、日志自己打"已写入 N 条"，
+`addDocuments` 删掉全绿。这个模块此前根本没有 `EmbeddingServiceImpl` 的测试类，新建一个用 `verify(addDocuments)` 盯住。
+
+**`Calculator` 六处 `skipSpaces()` 只有一处必需**：只有 `parseUnary` 开头那处不可删（`2 * - 3` 少了它就当"缺少数字"），
+其余五处被 `parseTerm` 循环／`parsePrimary`／`parseNumber` 兜住。实测把五处一起删掉，`CalculatorTest` 14 条与
+`AgentServiceImplTest` 17 条仍全绿，全部登记等价。
+
+**13 条等价**：`Calculator` 五处冗余 `skipSpaces`、`ResilientStore.ping` 的 `return true` 被再替换成 true（no-op，
+两侧都有断言而仍存活，说明它没改行为）、`rangeList` 的 `start >= size` 与 `List.of()` 换 `emptyList`、
+`search` 的 `topK <= 0` 与 `matches.size() > topK`、`clear` 两个清理动作互为兜底、`tokenize` 空白提前返回。
+
+**同步**：白名单 +1（59）、基线 +1 行（96.4 / 362）、等价表 +13 行、`TESTING.md`、模块 README（单测 167 → 182，新增 `AiConfigTest`/`EmbeddingServiceImplTest`）。
+
+
 ### 4.6.271 asura-ai 进白名单（57 → 58）
 
 **首跑探针**：90.8%（443/488），45 个存活——仅次于 `asura-camunda` 的一次。补完 **483/488 = 99.0%**，5 条等价。
