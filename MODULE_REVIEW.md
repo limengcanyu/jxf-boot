@@ -6504,6 +6504,28 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **1 条等价**：`ApiExceptionHandler.readableReason` 的 `sourceAt > 0`，与 `asura-mongodb` 的
 `unreadableDetail` 完全同构——真实 Jackson 报错不会以 `" at [Source"` 开头，输入不可达。
 
+### 4.6.257 asura-redis-reactive 进白名单（43 → 44）
+
+**首跑探针**：93.8%（180/192），12 个存活。补完 **192/192 = 100.0%**，零存活、零等价。
+
+**和 asura-webflux 同一类问题，但多出一条"错误码对了、监控计数错了"**：
+
+1. 10 处错误信封只断言了 `status` + `code` + `detail`，`setTitle` 删掉照样绿。补
+   `onUnreadableRedisValue`（数据无法解析）/ `onMethodNotAllowed`（请求方法不支持）/
+   `onUnsupportedMediaType`（请求内容类型不支持）/ `onNotAcceptable`（无法满足 Accept）/
+   `onUnreadable` 两个分支（请求参数不合法、请求体不合法）/ `onNumberFormat` / `onInvalidArgument` /
+   `onRedisCommandRejected`（数据无法解析）/ `onUnexpected`（服务内部错误）。
+2. `SessionService.lambda$find$0` 的 `filter(fields -> !fields.isEmpty())` 改成恒真——这条最值得记：
+   空 Hash 会被当成"有会话"送进 `fromHash`，抛 `IllegalStateException`，再被 `isUnreadable` 接住翻成
+   `Mono.empty()`，最后同样是 `SessionNotFoundException` → **404，接口层面完全看不出差别**；
+   差别在 `corruptSessionReads` 会凭空 +1，`/api/stats` 上"没登录过"和"数据坏了"从此分不开。
+   给 `findFailsWithNotFoundWhenKeyMissing` 补 `assertThat(corruptReads()).isZero()`。
+3. `ProfileService.loadSlowly` 的 20ms `parkNanos` 是"模拟 JDBC 回源慢"，删掉返回值不变。
+   补「回源耗时 ≥ 20ms」——这个示例的全部说服力就在"回源很慢、缓存挡住它"。
+
+**测试规模**：`asura-redis-reactive` 113 条单测（原 112 + 本轮 1；另 9 处为既有用例补断言），
+模块行覆盖保持 331/331 = 100%。
+
 ### 4.6.256 asura-webflux 进白名单（42 → 43）
 
 **首跑探针**：89.5%（162/181），19 个存活。补完 178/181 = **98.3%**，剩 3 条（等价，已登记）。

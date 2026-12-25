@@ -2283,7 +2283,7 @@ mvn -B -o -Pintegration -pl <模块> -Dsurefire.skip=true \
   ⑤启动类的 `main` 用 `mockConstruction(SpringApplication.class)`
   + `mockStatic(WorkerFactory.class)` 覆盖，顺手钉住"注册工作流与活动 + `factory.start()`"——
   少一行 `start()` 进程照样起、接口照样能调，只是所有工作流都没人消费。
-- `asura-redis-reactive`：第六轮语义审计完成（userId 归一 + `loginAt` 类型，4.6.161）。112 条纯单元
+- `asura-redis-reactive`：第六轮语义审计完成（userId 归一 + `loginAt` 类型，4.6.161）。113 条纯单元
   （行 331/331 = 100%，分支 142/142 = 100%，方法 96/96）+ 28 条 `SessionApiIT`（redis:7-alpine），
   可作为"响应式 Redis + WebFlux"的参考样例。
   **入库前先归一业务 id**：`" u2 "` 与 `"u2"` 各建一条会话、在 ZSet 里各占一个名次，
@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 43 个模块，约 16 分钟
+./scripts/mutation-check.sh --all                # 白名单 44 个模块，约 17 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2530,7 +2530,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 五条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 43 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   白名单现在 44 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
    `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
@@ -2539,11 +2539,11 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-knife4j` / `asura-log` /
    `asura-logstash` / `asura-modulith-structure` / `asura-mongodb` / `asura-monitor` /
    `asura-multi-datasource-transaction` / `asura-neo4j` / `asura-postgresql` /
-   `asura-rabbitmq` / `asura-redis` / `asura-redis-jedis` / `asura-redisson` /
+   `asura-rabbitmq` / `asura-redis` / `asura-redis-jedis` / `asura-redis-reactive` / `asura-redisson` /
    `asura-redisson-interface` / `asura-resilience` / `asura-skywalking` / `asura-sse` /
    `asura-ssl` / `asura-statemachine` / `asura-temporal` / `asura-tree` / `asura-webflux`
-   ——纯单测、有真实断言。`--all` 43 个模块、3700 多个变异，Intel Mac 实测约 16 分钟
-   （39 个模块 751 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
+   ——纯单测、有真实断言。`--all` 44 个模块、3900 多个变异，Intel Mac 实测约 17 分钟
+   （40 个模块约 780 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **探针必须一个模块一个模块跑**。`--keep-going` 一次跑四个模块时，PIT 的 minion 与四个
    Maven 进程抢 CPU/内存，会出现大量**假存活**（实测同一份代码：四模块并发报 `asura-postgresql`
@@ -2648,10 +2648,11 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-skywalking` | 97.9% | 140 | 首跑 82.1%，25 个存活：`AsyncConfig` 的 12 个 setter/`initialize`/线程工厂逐个回读（真的造两个线程看命名与 daemon）、`MyUserServiceImpl` 的五处 `ActiveSpan.error`/两处 `tag` 用 `mockStatic` 钉住、更新必须刷新 `updatedAt`、异步 `InterruptedException` 必须把中断标记还给调用线程，剩 3 条等价（`PageSupport.slice` 两条边界实测改后 9 条全绿、`setKeepAliveSeconds(60)` 与 Spring 7 默认值一致） |
 | `asura-multi-datasource-transaction` | 99.2% | 120 | 首跑 96.7%，4 个存活：提交阶段第二个管理器失败时日志「已提交 N 个」的计数（`committed++` 写成 `--` 会让运维以为什么都没提交）、`rename` 的两处 `requireLength`（超长编码/名称要在查库前拒），1 条等价（`readableReason` 的 `sourceAt > 0`，与 mongodb 同构） |
 | `asura-redis` | 98.2% | 165 | 首跑 92.1%（13 个存活）：`RedisConfig` 三处装配（hashValue 只用 `isNotNull` 断言、按 cache 名覆盖的 TTL、`addMessageListener`）、`RateLimiterService` 的脚本 location/resultType 与 `current <= limit` 边界、`LeaderboardService.trim(0)`、`OrderRepository` 的延迟为 0、`CacheInvalidationListener` 的空 cacheName 各自补断言后 98.2%，3 条等价（`awaitRebuild` 两条：纳秒等号边界与「睡等变忙等」；`top` 的两条空列表） |
+| `asura-redis-reactive` | 100.0% | 192 | 首跑 93.8%（12 个存活）：10 处错误信封只断言了 `status` + `code` + `detail`，补 `title`（`onUnreadableRedisValue` / `onMethodNotAllowed` / `onUnsupportedMediaType` / `onNotAcceptable` / `onUnreadable` 两个分支 / `onNumberFormat` / `onInvalidArgument` / `onRedisCommandRejected` / `onUnexpected`）；`SessionService.find` 的 `filter(fields -> !fields.isEmpty())` 被改成恒真时，空 Hash 会走进 `fromHash` 抛异常再被 `isUnreadable` 接住，**结果同样是 404，但 `corruptSessionReads` 会凭空 +1**（监控上分不出"没登录"和"数据坏了"），补「不存在时脏读计数为 0」；`ProfileService.loadSlowly` 的 20ms `parkNanos` 删掉返回值不变，但它正是这个示例要证明的"回源很慢"，补耗时 ≥ 20ms 断言 |
 | `asura-webflux` | 98.3% | 181 | 首跑 89.5%（19 个存活）：错误处理五处 `setTitle`/`setProperty`（`code`、`rejectedValue`）只断言了 `status` 与 `detail`，415/405/406/参数分支/请求体分支各自补标题断言；`SensorReading` 的 -50 与 200 两个闭区间端点、`RoomProfile` 的耗时 0、`RoomSummary.live/degraded` 恰等于阈值的边界、`WebfluxProperties` 的 `limit == default` 各补一条；`DiagnosisService` 补「真的阻塞了配置的 30ms」下界断言（只断言 `blockingMillis()==30` 时删掉 `parkNanos` 照样绿）。98.3%，3 条等价（采样抖动 `+`/`-` 同分布、`over == 0` 两种写法同为 0、告警流的 delay 减半/翻倍只差挂钟时间） |
 | `asura-temporal` | 96.7% | 91 | 首跑 92.3%（7 个存活）：补「金额恰好等于风控阈值不再等审批」「风控放行必须落 `RISK_APPROVED`」「确认退款必须真的调用 `initiateRefund`（记录型活动）」「`describe` 恰好 200 字不截断」「`parseAmount("0")` 合法」后 96.7%，3 条登记（`describe` 的 `>=` 是真等价；`processOrder:71/89` 两处取反是 PIT 漏选测试，人工改完实测 2F+1E / 3F+1E 立刻红） |
 
-**还没做的**：白名单 43 个模块（占 75 个模块的 57%）。扩白名单是下一步，
+**还没做的**：白名单 44 个模块（占 75 个模块的 59%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

@@ -170,6 +170,10 @@ class SessionServiceTest {
         StepVerifier.create(service.find("u404"))
                 .expectError(SessionNotFoundException.class)
                 .verify();
+
+        // key 不存在是"没登录过"，不是脏数据：filter 一恒真，空 Hash 会被当成有会话塞进 fromHash，
+        // 抛出来再被 isUnreadable 接住，结果同样是 404，但脏读计数会凭空 +1，监控上分不出"过期"和"数据坏了"
+        assertThat(corruptReads()).isZero();
     }
 
     @Test

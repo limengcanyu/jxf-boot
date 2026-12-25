@@ -39,6 +39,7 @@ asura-postgresql	97.7	132
 asura-rabbitmq	98.9	92
 asura-redis	98.2	165
 asura-redis-jedis	95.0	80
+asura-redis-reactive	100.0	192
 asura-redisson	100.0	126
 asura-redisson-interface	100.0	13
 asura-resilience	100.0	51

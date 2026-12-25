@@ -316,7 +316,7 @@ GET  /api/ranking   → [{"rank":1,"userId":"u2"}, …, {"rank":3,"userId":" u2 
 ## 7. 测试
 
 ```bash
-# 单元：不启 Spring，纯对象，112 条
+# 单元：不启 Spring，纯对象，113 条
 mvn -B -pl asura-redis-reactive -am test
 
 # 集成：起 redis:7-alpine 容器（基类在 asura-test 的 AbstractRedisIntegrationTest），28 条

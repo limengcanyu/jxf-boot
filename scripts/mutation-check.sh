@@ -68,6 +68,7 @@ MUTATION_MODULES=(
   asura-rabbitmq
   asura-redis
   asura-redis-jedis
+  asura-redis-reactive
   asura-redisson
   asura-redisson-interface
   asura-resilience
