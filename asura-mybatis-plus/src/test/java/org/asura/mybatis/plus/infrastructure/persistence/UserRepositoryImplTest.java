@@ -83,13 +83,17 @@ class UserRepositoryImplTest {
         User user = User.reconstruct(1L, "alice", 30, "alice2@example.com", UserStatus.ACTIVE, 3L,
                 LocalDateTime.of(2024, 1, 1, 0, 0), LocalDateTime.of(2024, 1, 1, 0, 0));
 
-        repository.save(user);
+        User updated = repository.save(user);
 
         // 必须是"先读回再改"：直接 new 一个只带主键的实体，@Version 条件会失效
         assertThat(existing.getAge()).isEqualTo(30);
         assertThat(existing.getEmail()).isEqualTo("alice2@example.com");
         assertThat(existing.getVersion()).isEqualTo(3L);
         verify(userMapper).updateById(existing);
+        // 更新后要返回回读结果，返回 null 会让上层 NPE（或把"改成功了"当成没改成）
+        assertThat(updated).isNotNull();
+        assertThat(updated.id()).isEqualTo(1L);
+        assertThat(updated.email()).isEqualTo("alice2@example.com");
     }
 
     @Test
@@ -236,7 +240,10 @@ class UserRepositoryImplTest {
         PageResult<UserRepository.UserSummary> result = repository.searchSummaries("ali", 1, 10);
 
         assertThat(result.items()).singleElement().satisfies(summary -> {
+            assertThat(summary.id()).isEqualTo(1L);
             assertThat(summary.username()).isEqualTo("alice");
+            // age 也要过一遍：join 投影行少读一列，前端列表上年龄就整列是 0
+            assertThat(summary.age()).isEqualTo(28);
             assertThat(summary.addressCount()).isEqualTo(2L);
         });
         assertThat(result.total()).isEqualTo(1);

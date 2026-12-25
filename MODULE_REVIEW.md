@@ -6683,6 +6683,64 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.269 asura-mybatis-plus-druid-multi-datasource 进白名单（55 → 56）
+
+**首跑探针**：94.6%（191/202），11 个存活。补完 **200/202 = 99.0%**，2 条等价。
+
+**闭区间又只测了越界侧**：`Order.orderNo` 的 `length() > 64`、`amount.compareTo(MAX_AMOUNT) > 0`，
+`OrderItem` 的 `productName.length() > 128`、`price.signum() < 0`、`price.precision() - scale > 10`，
+五处全部只有"超了就拒"，没有"恰好等于上限要放行"。补 64 字符订单号 + 金额恰好 9999999999.99
+（订单行 1 × 9999999999.99）、128 字符商品名、`price=0.00`、恰好 10 位整数单价。
+
+**`setLenientFallback(false)` 删掉也不报错**：这条最关键——宽松回退一旦打开，"上下文里的库没配数据源"
+不会抛，而是**悄悄落到主库**，等于写错库。原用例只验了 `getConnection()` 混到对的数据源。
+`isLenientFallback()` 是 protected，改用 `ReflectionTestUtils.getField(routing, "lenientFallback")` 读。
+
+**"先查最具体方法"的兜底分支没被测到**：`resolveAnnotation` 先按 `AopUtils.getMostSpecificMethod` 找注解、
+找不到再看接口方法。原来只在 `setProxyTargetClass(true)` 下测（method 与 specificMethod 是同一个方法，
+第一次就能找到），取反后行为不变。补「注解只标在实现类方法、代理是接口代理」——这正是 Spring 里的常见形态，
+只查接口方法会漏注解。
+
+**其余**：`OrderConverter.toEntity` 的 `setId` 没人看（补"已有主键必须透传"，否则取消订单会被当成插入）。
+
+**2 条等价**：`DataSourceContext.poll` 的 `HOLDER.remove()`（删掉后空栈 `peek()` 仍返回 null，只差线程本地留个空对象）；
+`OrderPlacementService.compensate` 的 `!decrementOrderCount()` 取反（两分支只差一条 warn 日志，补偿动作本身在条件外）。
+
+**同步**：白名单 +1（56）、基线 +1 行（99.0 / 202）、等价表 +2 行、`TESTING.md`、模块 README（单测 127）。
+
+
+### 4.6.268 asura-mybatis-plus 进白名单（54 → 55）
+
+**首跑探针**：94.4%（237/251），14 个存活。补完 **251/251 = 100.0%**，零存活零等价——
+继 `asura-jwt` 之后第二个满分模块。100% 行覆盖，所以全部是"执行过但没断言住"。
+
+**断言只盯了默认值**：`AddressConverter.toEntity` 的 `receiver`/`phone`/`detail` 三列删掉全绿，
+原来只对账 `id`／`userId`／两个时间戳。补逐列断言，外加"已持久化地址的 id 必须透传"（否则 update 退化成 insert）。
+
+**闭区间只测了越界侧**：`User.requireAge` 的 `1~150` 只有 `0` 与 `151` 两条拒绝，两个端点 1／150 都没测，
+`<` 改 `<=` 就漏。补两个端点都能注册。
+
+**哈希契约只测了相等侧**：`User.hashCode` 换成 `return 0` 能被 `hasSameHashCodeAs` 骗过——同 id 的两个对象
+哈希本来就该相等，0 也相等。补"不同 id 哈希必须不同"，否则所有用户挤进同一个 HashMap 桶。
+
+**更新分支的返回值没人接**：`UserRepositoryImpl.save` 更新路径 `return findById(...).orElseThrow(...)`
+换成 `return null` 也绿（用例只有 `repository.save(user);` 不接返回值）。补返回值断言。
+
+**审计判定：只看 mapper 交互是漏的**：`shouldAudit` 的 `type == INSERT || UPDATE || DELETE`
+整体换成 `true` 测不出。现有 `userSelectsAreNotAudited` 只 `verifyNoInteractions(auditLogMapper)`，
+而 `record()` 里 `statement.getBoundSql(...)`、`insert` 全包在 try-catch 里——误判后先碰的是
+`provider.getObject()`，异常被吞，`auditLogMapper` 一次都没被调用。补 `verify(provider, never()).getObject()`。
+
+**投影行少读一列**：`UserSummaryRow` 的 `getId`/`getAge` 换成 0 也能过，`searchSummariesMapsJoinRows`
+只断言了 `username` 与 `addressCount`——列表上 id 与年龄整列变成 0。补两列。
+
+**其余**：`UserEntity.getDeleted` 的 `deleted=1` 从没读过（新建 `UserEntityTest`）；
+`handleExceptionInternal` 的 `headers.putAll` 没测（补 405 的 `Allow` 透传，这决定客户端知道该用哪个方法）；
+`readableDetail` 的第三条兜底文案无人调用（补直接断言）。
+
+**同步**：白名单 +1（55）、基线 +1 行（100.0 / 251）、等价表 +0 行、`TESTING.md`、模块 README（单测 149）。
+
+
 ### 4.6.267 asura-shardingsphere 进白名单（53 → 54）
 
 **首跑探针**：94.5%（325/344），19 个存活。补完 **340/344 = 98.8%**，4 条等价。

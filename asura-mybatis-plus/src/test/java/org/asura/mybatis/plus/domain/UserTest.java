@@ -51,6 +51,13 @@ class UserTest {
                 .hasMessageContaining("邮箱格式");
     }
 
+    /** 1 与 150 是年龄闭区间的两个端点，必须都能注册成功。 */
+    @Test
+    void ageAcceptsBothEndpoints() {
+        assertThat(User.register("alice", 1, "alice@example.com").age()).isEqualTo(1);
+        assertThat(User.register("bob", 150, "bob@example.com").age()).isEqualTo(150);
+    }
+
     @Test
     void disablingTwiceIsConflict() {
         User user = User.register("alice", 28, "alice@example.com");
@@ -138,6 +145,8 @@ class UserTest {
 
         assertThat(first).isEqualTo(sameId).hasSameHashCodeAs(sameId);
         assertThat(first).isNotEqualTo(otherId).isNotEqualTo(null).isNotEqualTo("alice");
+        // hashCode 要跟着 id 变：一律返回常数的话所有用户挤进同一个 HashMap 桶，退化成链表
+        assertThat(first).doesNotHaveSameHashCodeAs(otherId);
     }
 
     @Test

@@ -93,6 +93,36 @@ class DataSourceAspectTest {
         return factory.getProxy();
     }
 
+    /**
+     * 注解写在实现类方法上、代理看到的是接口方法——这是 Spring 里最常见的形态。
+     * 只查接口方法会漏，必须先按"最具体方法"（实现类）找。
+     */
+    @Test
+    @DisplayName("注解只标在实现类方法上、而代理是接口代理时也要认出来")
+    void annotationOnImplementationMethodIsFoundThroughInterfaceProxy() {
+        AspectJProxyFactory factory = new AspectJProxyFactory(new PortImpl());
+        factory.setInterfaces(Port.class);
+        factory.addAspect(new DataSourceAspect());
+
+        Port proxy = factory.getProxy();
+
+        assertThat(proxy.current()).isEqualTo("ORDER");
+        assertThat(DataSourceContext.current()).isNull();
+    }
+
+    interface Port {
+        String current();
+    }
+
+    static class PortImpl implements Port {
+
+        @Override
+        @UseDataSource(Database.ORDER)
+        public String current() {
+            return String.valueOf(DataSourceContext.current());
+        }
+    }
+
     /** 只用来挂注解的示例目标。 */
     static class Target {
 

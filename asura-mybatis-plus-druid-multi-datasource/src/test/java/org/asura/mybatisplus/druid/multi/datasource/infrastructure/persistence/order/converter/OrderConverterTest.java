@@ -44,6 +44,8 @@ class OrderConverterTest {
                 Instant.EPOCH, 3);
 
         assertThat(converter.toEntity(order).getVersion()).isEqualTo(3);
+        // 已有主键必须带过去，否则"取消订单"这类更新会被当成插入
+        assertThat(converter.toEntity(order).getId()).isEqualTo(1L);
     }
 
     @Test

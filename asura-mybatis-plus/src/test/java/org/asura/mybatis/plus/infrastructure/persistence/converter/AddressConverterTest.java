@@ -40,8 +40,20 @@ class AddressConverterTest {
 
         assertThat(entity.getId()).isNull();
         assertThat(entity.getUserId()).isEqualTo(7L);
+        // 收件人 / 电话 / 详细地址逐列对账：漏一列，落库的地址就是"有人没地方"
+        assertThat(entity.getReceiver()).isEqualTo("张三");
+        assertThat(entity.getPhone()).isEqualTo("13800138000");
+        assertThat(entity.getDetail()).isEqualTo("文三路 100 号");
         // 时间由 MetaObjectHandler 填充，转换器不该自己写一遍
         assertThat(entity.getCreatedAt()).isNull();
         assertThat(entity.getUpdatedAt()).isNull();
+    }
+
+    /** 已持久化的地址再转回实体时主键必须带上，否则 update 会退化成 insert。 */
+    @Test
+    void toEntityKeepsExistingId() {
+        Address stored = Address.reconstruct(9L, 7L, "张三", "13800138000", "文三路 100 号", null, null);
+
+        assertThat(AddressConverter.toEntity(stored).getId()).isEqualTo(9L);
     }
 }

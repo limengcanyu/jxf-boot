@@ -69,6 +69,9 @@ class AuditLogInterceptorTest {
 
         assertThat(interceptor.intercept(invocation(statement, 1L))).isEqualTo("ok");
         verifyNoInteractions(auditLogMapper);
+        // 只看 auditLogMapper 不够：SELECT 被误判成"要审计"时，record() 会先碰 provider 再在
+        // getBoundSql/insert 上抛异常被吞掉，auditLogMapper 仍然一次都没被调用
+        verify(provider, never()).getObject();
     }
 
     @Test

@@ -118,6 +118,16 @@ class OrderTest {
                 .hasMessageContaining("64");
     }
 
+    /** 64 字符与 9999999999.99 金额都是闭区间端点，必须放行。 */
+    @Test
+    void acceptsTheColumnLimitOfOrderNoAndAmount() {
+        Order order = Order.create("X".repeat(64), 1L, 2L,
+                List.of(new OrderItem("贵", 1, new BigDecimal("9999999999.99"))));
+
+        assertThat(order.orderNo()).hasSize(64);
+        assertThat(order.amount()).isEqualByComparingTo("9999999999.99");
+    }
+
     @Test
     void rejectsAmountBeyondDecimalPrecision() {
         // 单价与数量各自合法，乘起来却超出 DECIMAL(12,2)：改前是 MySQL "Out of range value" → 500
