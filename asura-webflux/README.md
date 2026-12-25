@@ -292,7 +292,7 @@ WebFlux 默认按 RFC 9457 回 400，但 body 里只有 `type/title/status/detai
 ## 7. 测试
 
 ```bash
-# 111 条单元：不启 Spring、不连网络
+# 112 条单元：不启 Spring、不连网络
 mvn -B -pl asura-webflux -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # + 22 条集成：真起 Netty（RANDOM_PORT），全部走真实 HTTP
@@ -309,8 +309,8 @@ mvn -B -pl asura-webflux -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fals
 | `service/ReadingStreamTest` | 9 | 多播到每个订阅者、机房之间互不串流、背压丢尾（20 条 / 缓冲 8 / 丢 12）、活跃订阅计数、停止时 complete、无订阅时 publish 不炸、停机后 publish 计入 `publishFailures`、**一个机房抛异常不带停同一轮**、**连机房清单都拿不到时只记一次失败** |
 | `service/ReadingStreamProducerTest` | 8 | `start()` 后每个机房都在推、采样值在基准 ±1.5 且一位小数、`stop()` 真的 dispose、重复 stop 幂等、停机后 publish 无害、**单轮异常不杀循环且计数**、`producerAlive` 三态、interval 报错只记日志 |
 | `service/ReadingStreamHealthIndicatorTest` | 3 | 采样循环活着时 `UP` 且带五项 detail、`stop()` 之后 `DOWN`、**只丢包不判死**（慢客户端不是故障） |
-| `service/DiagnosisServiceTest` | 5 | 阻塞调用跑在 `boundedElastic-*` 而不是 `reactor-http-nio-*`、耗时被 1000ms 截断、未知机房直接抛、**真的阻塞了配置的 30ms（删掉 `parkNanos` 会瞬间返回，而 `blockingMillis` 仍是 30）** |
-| `service/RoomCatalogTest` | 5 | 三个机房的配置、`find` 空结果、`require` 抛 `RoomNotFoundException`、`all()` 排序 |
+| `service/DiagnosisServiceTest` | 5 | 阻塞调用跑在 `boundedElastic-*` 而不是 `reactor-http-nio-*`、耗时被 1000ms 截断、未知机房直接抛、**真的阻塞了配置的 30ms（先空跑热身，再连计 10 轮、总耗时 ≥ 240ms；单次 30ms 会被首轮冷启动开销盖住，删掉 `parkNanos` 也照样绿）** |
+| `service/RoomCatalogTest` | 6 | 三个机房的配置、`find` 空结果、`require` 抛 `RoomNotFoundException`、`all()` 排序、**倒序输入也必须排成升序（默认表是 `Map.of` 建的，迭代顺序按 JVM 随机加盐，碰巧有序时排序比较器被改成恒等比较也抓不到）** |
 | `web/RoomControllerTest` | 8 | `degradedExpected` 由「机房下游耗时 vs 全局超时」算出、单机房详情、聚合结果与配置表名称合并、降级 source 不被改写成 LIVE、诊断映射、**超时超过 int 范围时不许溢出成负数** |
 | `web/StreamControllerTest` | 10 | SSE 帧带 `id`/`event`、不传 `max` 取默认 10、`max` 超限截到 100、正常 `max`、未知机房在订阅前拒掉、stats 计数、`max=0` 与负数报错、**响应头 `no-cache` + `X-Accel-Buffering: no`**、**`X-Max-Events` 写生效条数（截断 / 显式 / 不传三种）** |
 | `web/ApiExceptionHandlerTest` | 24 | 404 + `ROOM_NOT_FOUND`、400 + `INVALID_ARGUMENT`、两个码不同；**第四轮补**：404/405/415/406 各自的中文信封与 `code`、405 无支持列表、415 无内容类型、406 无产出类型、参数类型错（有/无方法参数）、普通 `TypeMismatchException`、请求体读不出来（`INVALID_BODY`）、`NumberFormatException` 有/无消息、原因链自引用、路径与参数名的三种回退（含「名字拿不到」的两层回退）；**第五轮补**：405/406/415/参数分支/请求体分支的 `title` 与 `NumberFormatException` 的 `code`（此前只断言 `status` + `detail`，删掉 `setTitle` 也照样绿） |

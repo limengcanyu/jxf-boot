@@ -330,7 +330,7 @@ Redis 命令一条不发；真链路（序列化、TTL、ZSet 计分）由 `Sess
 | --- | --- | --- | --- |
 | `SessionServiceTest` | 25 | 纯单元 | `putAll → expire → zincr` 的订阅顺序、Hash 收拢成会话、查不到抛 404、登出直接摘成员且不再减分、一条 `DEL` 判存在、`DEL` 空结果按不存在、在线用户剥前缀并排序、stats 的 -1/-2 TTL 翻译；**第三轮补**：三类"读不出来的数据"统一翻 404 并计数、基础设施错误照样冒出去、`rawHash` 对空/脏会话 404；**第五轮补**：`login`/`find` 对 userId 归一（Hash/TTL/榜单一处都不许带空白）、`loginAt` 是字符串时同样翻 404 并计数 |
 | `RankingServiceTest` | 9 | 纯单元 | 名次从 1 开始、分数 ≤ 0 与 null 分过滤且不留空档、没传 top 时默认 10 且被 `ranking-size` 封顶、`top ≤ 0` 在发命令之前就报错、`of` 用 `ZREVRANK` 给真实名次、未上榜补 0 分与哨兵 rank 0；**第五轮补**：`of` 用归一后的成员名查，「 u1 」与「u1」是同一个人 |
-| `ProfileServiceTest` | 6 | 纯单元 | 命中缓存不回源、未命中才回源并按 TTL 写回、脏类型当未命中回源并覆盖、evict 把删除计数翻成布尔；`loadSlowly` 的 `parkNanos` 用**连续回源 10 次、总耗时 ≥ 150ms** 钉住（单次 20ms 的断言在 2 核 runner 上会被冷加载开销盖住，删掉 `parkNanos` 照样绿） |
+| `ProfileServiceTest` | 6 | 纯单元 | 命中缓存不回源、未命中才回源并按 TTL 写回、脏类型当未命中回源并覆盖、evict 把删除计数翻成布尔；`loadSlowly` 的 `parkNanos` 用**先空跑热身、再连续回源 10 次、总耗时 ≥ 150ms** 钉住（单次 20ms 的断言在 2 核 runner 上会被冷加载开销盖住，删掉 `parkNanos` 照样绿；首轮也不能算进计时，它一个人就背着全部冷启动开销） |
 | `SessionControllerTest` | 8 | 纯单元 | 登录/查询/登出/在线列表/原始 Hash/统计的 DTO 映射，错误向上冒；在线列表收拢成 List、中途出错在首字节前抛出 |
 | `RankingControllerTest` | 6 | 纯单元 | 榜单（收拢成 List）、`top` 没传时把 `null` 透传、成员读不出来时错误先于第一个元素、单用户分数、资料、缓存失效 |
 | `ApiExceptionHandlerTest` | 25 | 纯单元 | 404 + `SESSION_NOT_FOUND`、400 + `INVALID_ARGUMENT`、500 + `DATA_UNREADABLE` 的 `ProblemDetail`；**第四轮补**：404/405/415/406 五条框架错误各自的中文信封与 `code`、405 无支持列表、415 无内容类型、参数类型错（带/不带方法参数）、普通 `TypeMismatchException`、`NumberFormatException` 有/无消息、原因链自引用不死循环、路径摘取与参数名摘取的三种回退 |

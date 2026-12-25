@@ -25,14 +25,23 @@ class DiagnosisServiceTest {
 
     @Test
     void actuallyBlocksForConfiguredMillis() {
-        long before = System.nanoTime();
-
+        // nj-1 配 30ms：parkNanos(毫秒 × 1_000_000) 里少乘或多除，这里都会瞬间返回，
+        // 而响应体里的 blockingMillis 仍然是 30——只看数字看不出阻塞根本没发生。
+        //
+        // 两个坑都要躲开：① 只测一次 30ms 在 runner 上不牢，冷加载类/JIT/建 boundedElastic
+        // 调度器的开销单次就能顶到 30ms 以上；② 累计计时也不能把第一轮算进去——实测首次
+        // inspect 的冷启动要 400ms 左右，10 轮里它一个人就能顶过任何门槛。所以先空跑一次
+        // 热身（不计时），再连计 10 轮：真阻塞下限 300ms，删掉 parkNanos 只剩几毫秒一轮。
         StepVerifier.create(service.inspect("nj-1")).expectNextCount(1).verifyComplete();
 
-        // nj-1 配 30ms：parkNanos(毫秒 × 1_000_000) 里少乘或多除，这里都会瞬间返回，
-        // 而响应体里的 blockingMillis 仍然是 30——只看数字看不出阻塞根本没发生
+        int rounds = 10;
+        long before = System.nanoTime();
+        for (int i = 0; i < rounds; i++) {
+            StepVerifier.create(service.inspect("nj-1")).expectNextCount(1).verifyComplete();
+        }
         long elapsedMillis = (System.nanoTime() - before) / 1_000_000;
-        assertThat(elapsedMillis).isGreaterThanOrEqualTo(30L);
+
+        assertThat(elapsedMillis).isGreaterThanOrEqualTo(240L);
     }
 
     @Test

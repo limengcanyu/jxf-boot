@@ -64,4 +64,4 @@ asura-ssl	92.0	25
 asura-statemachine	100.0	121
 asura-temporal	96.7	91
 asura-tree	98.3	118
-asura-webflux	98.3	181
+asura-webflux	98.9	182

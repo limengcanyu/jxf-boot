@@ -34,17 +34,24 @@ class PricingServiceTest {
     @DisplayName("配了延迟就真的等：延迟算术改成除法、或干脆不 park，只有计时能发现")
     void quoteHonoursConfiguredLatency() {
         // 这个配置项的唯一作用就是让请求变慢（给 trace/stack 演示看的），没有返回值也没有状态，
-        // 所以观测手段只有墙钟。只断言"至少 45ms"这一侧：parkNanos 保证不少于 50ms，
-        // 留 10% 余量抗调度抖动；反方向断言"不许超过多少"才会 flaky。
+        // 所以观测手段只有墙钟。只断言"至少多少"这一侧：反方向断言"不许超过多少"才会 flaky。
+        //
+        // 但单次 50ms 的断言本身在 runner 上也不牢——首次调用的冷加载类、JIT 开销就能顶到 45ms，
+        // 删掉 parkNanos 也照样绿（asura-redis-reactive 就是这么漏的，见 run 51736287013）。
+        // 改成连续 6 次、看总耗时：真 park 时下限 300ms，变异后只剩框架开销，差一个数量级。
         PricingService slow = new PricingService(new DemoProperties(50));
+        List<OrderLine> lines = List.of(new OrderLine("A-1", new Money(1999), 1));
+        int rounds = 6;
 
         long start = System.nanoTime();
-        slow.quote(List.of(new OrderLine("A-1", new Money(1999), 1)));
+        for (int i = 0; i < rounds; i++) {
+            slow.quote(lines);
+        }
         long elapsedMs = (System.nanoTime() - start) / 1_000_000;
 
         assertThat(elapsedMs)
-                .as("配了 50ms 延迟，实际只等了 %d ms，说明延迟没生效", elapsedMs)
-                .isGreaterThanOrEqualTo(45);
+                .as("配了 50ms 延迟、连调 %d 次，实际只等了 %d ms，说明延迟没生效", rounds, elapsedMs)
+                .isGreaterThanOrEqualTo(250);
     }
 
     @Test
