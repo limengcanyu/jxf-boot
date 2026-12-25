@@ -100,3 +100,5 @@ asura-ai-alibaba	VectorStoreServiceImpl.clear:139	VoidMethodCallMutator：删掉
 asura-ai-alibaba	VectorStoreServiceImpl.search:75	ConditionalsBoundaryMutator：`topK <= 0` 改成 `< 0`。topK=0 时继续往下走，最后的 `matches.size() > topK` 恒成立，`subList(0, 0)` 依旧返回空列表——只是多算了一遍相似度，对外同值，等价。
 asura-ai-alibaba	VectorStoreServiceImpl.search:105	ConditionalsBoundaryMutator：`matches.size() > topK` 改成 `>=`。两者只在 size == topK 时分支不同：真分支 `new ArrayList<>(subList(0, size))` 与原列表逐元素相同（只差是不是同一个对象），下游只读不改，等价。
 asura-ai-alibaba	TextVectorizer.tokenize:60	EmptyObjectReturnValsMutator：空白文本提前 `return tokens` 换成 `Collections.emptyList()`。此时 `tokens` 本就是刚 new 出来的空 ArrayList，两者都空；调用方只判 `isEmpty()` 或遍历，等价。
+asura-code-executor	SystemUtils.isJdkEnvironment:39	BooleanTrueReturnValsMutator：`ToolProvider.getSystemJavaCompiler() != null` 换成直接 `return true`，在跑测试的 JVM 里不可区分——PIT 与被测环境都是装了 javac 的 JDK，编译器永远拿得到，那个 `false` 分支只可能在裁剪过的 JRE 里出现（真到那时这条用例本身就该红，属于环境前提而不是断言缺口）。
+asura-code-executor	JavaCodeValidator.validate:70	ConditionalsBoundaryMutator：截断阈值 `raw.length() > 300` 改成 `>= 300` 只在"解析器消息恰好 300 字"时可区分，而构造不出这种输入——JavaParser 的解析错误消息主体是那张"期望 token 列表"，同一类错误恒为 495 字（实测标识符从 200 加到 390 个字，长度一动不动），300 这个数只是防一屏垃圾的粗截断。

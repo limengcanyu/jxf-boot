@@ -30,7 +30,11 @@ class SystemUtilsTest {
     void jvmArgsAreAvailable() {
         List<String> args = SystemUtils.getJvmArgs();
 
-        assertThat(args).isNotNull().doesNotContainNull();
+        // 只断"不是 null、没空元素"是拦不住 `return Collections.emptyList()` 的：
+        // 这个方法的全部价值就是把 -Xmx/-Dxxx 这些真实参数透出去，所以要跟 RuntimeMXBean 对一遍
+        assertThat(args)
+                .isEqualTo(ManagementFactory.getRuntimeMXBean().getInputArguments())
+                .doesNotContainNull();
     }
 
     @Test
@@ -53,6 +57,16 @@ class SystemUtilsTest {
                 .contains("Process ID: ")
                 .contains("JDK Environment: true");
         assertThat(info).endsWith("\n");
+    }
+
+    @Test
+    @DisplayName("Max Memory 是 MB 数：两次除以 1024 变成乘，必须能被查出来")
+    void systemInfoReportsMaxMemoryInMegabytes() {
+        // `maxMemory() / 1024 / 1024` 里任何一个除法被换成乘法，量级就从几百 MB 变成几 TB 级，
+        // 但 "Max Memory: " 这个前缀照样在，上面那条 contains 抓不到
+        long expectedMb = Runtime.getRuntime().maxMemory() / 1024 / 1024;
+
+        assertThat(SystemUtils.getSystemInfo()).contains("Max Memory: " + expectedMb + "MB");
     }
 
     @Test
