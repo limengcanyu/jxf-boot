@@ -187,6 +187,18 @@ class ApiExceptionHandlerTest {
         assertThat(problem.getDetail()).isEqualTo("请求体不是合法 JSON，请检查引号、括号与逗号");
     }
 
+    /** {@code at [Source:} 就在整条消息的第 0 位时没有可裁的前缀，别把整条消息裁成空串。 */
+    @Test
+    void sourcePositionAtTheVeryStartIsNotTrimmedToNothing() {
+        ProblemDetail problem = body(handler.handleUnreadableBody(new HttpMessageNotReadableException(
+                " at [Source: (byte[])\"{\"; line: 1, column: 2]",
+                new IllegalArgumentException("boom"), null), request));
+
+        assertThat(problem.getDetail())
+                .startsWith("请求体字段类型与接口定义不一致：")
+                .contains("at [Source:", "line: 1");
+    }
+
     @Test
     void missingBodyIsExplainedWithoutTheControllerSignature() {
         ProblemDetail problem = body(handler.handleUnreadableBody(new HttpMessageNotReadableException(
@@ -275,6 +287,8 @@ class ApiExceptionHandlerTest {
         assertThat(problem.getStatus()).isEqualTo(415);
         assertThat(problem.getTitle()).isEqualTo("请求体类型不支持");
         assertThat(problem.getDetail()).isEqualTo("请求体只接受 application/json，收到 text/plain");
+        // 机器可读的 accepted 列表要带上，客户端据此改 Content-Type，不用去解析中文 detail
+        assertThat(problem.getProperties()).containsEntry("supported", List.of("application/json"));
     }
 
     @Test
@@ -293,6 +307,7 @@ class ApiExceptionHandlerTest {
 
         assertThat(problem.getStatus()).isEqualTo(406);
         assertThat(problem.getDetail()).isEqualTo("Accept 指定的类型无法产出，本接口只能产出 application/json");
+        assertThat(problem.getProperties()).containsEntry("producible", List.of("application/json"));
     }
 
     // ---------- 校验失败 ----------
@@ -334,6 +349,8 @@ class ApiExceptionHandlerTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         assertThat(body(response).getTitle()).isEqualTo("请求过于频繁");
         assertThat(body(response).getType()).hasToString("about:blank");
+        // instance 只为缺失时兜底：填成请求 URI，别让客户端拿到 null
+        assertThat(body(response).getInstance()).hasToString("/api/orders");
     }
 
     @Test

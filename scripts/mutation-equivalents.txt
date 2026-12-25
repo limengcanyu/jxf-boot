@@ -71,3 +71,7 @@ asura-camunda	ProcessInstanceService.findRunningInstance:236	NegateConditionalsM
 asura-camunda	ProcessInstanceService.requireRunning:179	NullReturnValsMutator：`return instance` 换成 null。四个调用方（suspend/activate/delete/terminate）都是 `requireRunning(id); engine.xxx(id);`——只用它抛异常的副作用，返回值从未被使用，等价。若哪天要拿实例做鉴权判断（比如比对 businessKey），这条会变成真缺口。
 asura-camunda	ProcessDefinitionService.requireDefinition:108	NullReturnValsMutator：同上，`return definition` 换成 null。suspend/activate 两个调用方只 `requireDefinition(id);` 取值不落地，等价。
 asura-camunda	GlobalExceptionHandler.handleEngine:123	NegateConditionalsMutator：`code == ErrorCode.ENGINE_ERROR` 取反。两个分支只有日志级别不同（error / warn），响应体与状态码都由后面的 switch 与 `code.status()` 决定，等价。
+asura-shardingsphere	PhysicalDataSourceRegistry.build:80	VoidMethodCallMutator：删掉 `setDriverClassName(config.getDriverClassName())`。用例里 url 是 `jdbc:mysql://...`，Druid 在 `init()` 时会按 url 反推并自己补上同一个 `com.mysql.cj.jdbc.Driver`，回读值不变；只有 url 是 Druid 不认识的协议、又显式给了 driver 时才不等价，那种组合当前没有配置面，等价。
+asura-shardingsphere	PhysicalDataSourceRegistry.build:84	VoidMethodCallMutator：删掉 `setInitialSize(config.getInitialSize())`。DEFAULT_INITIAL_SIZE = 0，配置值也是 0（非 0 会让单测在 `init()` 里裸连端口挂死），删掉后池状态一致，等价。
+asura-shardingsphere	PhysicalDataSourceRegistry.build:85	VoidMethodCallMutator：同上，`setMinIdle(config.getMinIdle())`。DEFAULT_MIN_IDLE = 0，同理等价。
+asura-shardingsphere	PrimaryReadHint.read:27	VoidMethodCallMutator：删掉 `hintManager.setWriteRouteOnly()`。HintManager 是 ShardingSphere 的静态单例，单测里没有可替换的注入点，无法 verify；而"主库读"这个语义只有在读写分离规格下才有对应规则，单分片规格下本就被忽略（类注释已写明调用点不必按 profile 分支）。真正的读写分离验证属 IT 覆盖，等价。

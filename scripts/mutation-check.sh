@@ -81,6 +81,7 @@ MUTATION_MODULES=(
   asura-rocketmq
   asura-schedule
   asura-security
+  asura-shardingsphere
   asura-skywalking
   asura-sse
   asura-ssl

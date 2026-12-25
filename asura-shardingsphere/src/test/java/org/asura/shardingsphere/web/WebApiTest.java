@@ -26,6 +26,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -181,6 +182,8 @@ class WebApiTest {
                 .andExpect(jsonPath("$.status").value("CANCELLED"));
         mockMvc.perform(delete("/api/orders/9"))
                 .andExpect(status().isNoContent());
+        // 2xx 不等于真删了：必须确认服务层被调到，否则删接口退化成空壳也没人发现
+        verify(orderService).delete(9L);
     }
 
     @Test

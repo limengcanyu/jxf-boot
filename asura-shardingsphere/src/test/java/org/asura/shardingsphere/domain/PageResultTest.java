@@ -29,6 +29,16 @@ class PageResultTest {
                 .hasMessageContaining("每页条数");
     }
 
+    /** 页码与每页条数的下界是 1（闭区间），size=1 必须能构造出来。 */
+    @Test
+    void acceptsTheLowerBoundOfBothAxes() {
+        PageResult<String> single = new PageResult<>(List.of(), 1, 1, 1);
+
+        assertThat(single.current()).isEqualTo(1);
+        assertThat(single.size()).isEqualTo(1);
+        assertThat(single.pages()).isEqualTo(1);
+    }
+
     @Test
     void keepsRecordsAsIs() {
         List<String> records = List.of("a", "b");

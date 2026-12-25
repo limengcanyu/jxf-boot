@@ -52,6 +52,7 @@ asura-resilience	100.0	51
 asura-rocketmq	96.9	194
 asura-schedule	96.8	187
 asura-security	100.0	168
+asura-shardingsphere	98.8	344
 asura-skywalking	97.9	140
 asura-sse	99.4	173
 asura-ssl	92.0	25

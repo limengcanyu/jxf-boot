@@ -6683,6 +6683,51 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.267 asura-shardingsphere 进白名单（53 → 54）
+
+**首跑探针**：94.5%（325/344），19 个存活。补完 **340/344 = 98.8%**，4 条等价。
+这个模块 100% 行覆盖，所以存活全部是"覆盖到了但没断言住"，成因与 `asura-mybatis-plus-sharding-jdbc` 同构。
+
+**建池参数又是「池建起来了就行」**：`PhysicalDataSourceRegistry.build` 六条 setter 存活。原来那条
+"真建一个 Druid 池"的用例只断言 `name`／`url`／`maxActive=8`（默认值）／`validationQuery`（默认值）——
+账号、口令、driver、`maxActive` 全都没回读。改为给非默认值（`shard_user`／`shard_pwd`／
+`com.mysql.cj.jdbc.Driver`／`maxActive=7`）逐项 `getter` 对账。漏设账号口令这种错，只有在真连库
+报 `Access denied` 时才暴露，那时已经分不清是哪一片库。
+
+**415/406 只钉了中文 detail、没钉 `properties`**：`problem.setProperty("supported" / "producible", ...)`
+删掉后 `detail` 一字不差，客户端拿不到机器可读的可接受/可产出列表，只能去正则抠中文。补
+`containsEntry`。
+
+**兜底补齐的三个字段，只测了两个**：`handleUnexpected` 在 `ErrorResponse` 缺 title/type/instance 时
+逐个补，原用例只断言 title 与 type。`setInstance` 删掉后响应仍是 500、只是没有 `instance`，
+`assertThat(status).isEqualTo(500)` 完全看不出来。补「填成请求 URI」。
+
+**边界只测了越界侧**：`OrderService.require` 的 `id <= 0` 只有 `-1`，`0` 没测（`<=` 变 `<` 就漏）；
+`OrderService.page` 与 `PageResult` 的 `current < 1` / `size < 1` 都只有 0 拒绝，`1` 这个合法端点没测；
+`Order.create` 的 `amount.signum() <= 0` 只测了 `-0.01`，`0.00` 没测。四处都补了闭区间端点。
+
+**`readableReason` 的 `sourceIndex > 0`**：整条消息就以 ` at [Source:` 开头（Jackson 某些包装会把
+message 拼在首位）时 `substring(0, 0)` 会截出空串、退化成兜底文案，把"字段类型不符"误报成
+"不是合法 JSON"。补一条 message 以 ` at [Source:` 开头的用例，断言仍带 `line: 1` 上下文。
+
+**`setCreatedAt` 删掉也能插入成功**：`OrderConverter.toEntity` 的 `setCreatedAt` 存活——库端列有默认值，
+插入照样过，但分片时间键与读回的时间就是两个值。补 `getCreatedAt()` 对账。
+
+**Delete 接口只断言 204**：`OrderController.delete` 的 `orderService.delete(id)` 删掉，MockMvc 仍返回 204，
+接口静默退化成空壳。补 `verify(orderService).delete(9L)`。
+
+**两个 DTO 的 `toCommand()` 全模块无人调用**：`CreateCustomerRequest` / `CreateAddressRequest`
+返回 `null` 也绿。新建两个测试类逐字段对账（`userId` 是分库键，必须原样带过去）。
+
+**4 条等价**：
+- `setDriverClassName`——url 是 `jdbc:mysql://`，Druid 在 `init()` 里会按 url 反推补上同一个 driver。
+- `setInitialSize` / `setMinIdle`——配置值与 Druid 默认值同为 0；非 0 会让单测在 `init()` 里裸连端口挂死。
+- `PrimaryReadHint.read` 的 `setWriteRouteOnly`——`HintManager` 是 ShardingSphere 静态单例、没有注入点
+  verify；且"主库读"只在读写分离规格下有对应规则，单分片规格下本就被忽略，真正的验证属 IT。
+
+**同步**：白名单 +1（54）、基线 +1 行（98.8 / 344）、等价表 +4 行、`TESTING.md`、模块 README（单测 197 → 203）。
+
+
 ### 4.6.266 asura-camunda 进白名单（52 → 53）
 
 **首跑探针**：89.1%（245/276），30 个存活 + 1 个未测到——迄今单模块存活最多的一次，而且成因高度集中。

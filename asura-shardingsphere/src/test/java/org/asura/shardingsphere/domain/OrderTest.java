@@ -51,6 +51,13 @@ class OrderTest {
         assertThatThrownBy(() -> Order.create("SO-3", 1L, new BigDecimal("-0.01")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("金额");
+        // 0.00 也是非正数：signum() == 0 必须一起挡（<= 0 的 <= 侧边界）
+        assertThatThrownBy(() -> Order.create("SO-3", 1L, new BigDecimal("0.00")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("金额");
+        // 0.01 是最小可接受金额，不会被当成 0 误拒
+        assertThat(Order.create("SO-3", 1L, new BigDecimal("0.01")).amount())
+                .isEqualByComparingTo("0.01");
     }
 
     @Test
