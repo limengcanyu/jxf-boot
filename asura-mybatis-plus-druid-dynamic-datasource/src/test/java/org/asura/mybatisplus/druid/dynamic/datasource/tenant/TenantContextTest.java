@@ -58,7 +58,15 @@ class TenantContextTest {
 
     @Test
     void runWithRestoresKeyForRunnable() {
-        TenantContext.runWith("tenant_b", () -> assertThat(TenantContext.current()).isEqualTo("tenant_b"));
+        java.util.concurrent.atomic.AtomicBoolean ran = new java.util.concurrent.atomic.AtomicBoolean();
+
+        TenantContext.runWith("tenant_b", () -> {
+            ran.set(true);
+            assertThat(TenantContext.current()).isEqualTo("tenant_b");
+        });
+
+        // Runnable 没被执行时 current() 断言根本不会跑，方法"看起来"还是绿的
+        assertThat(ran).isTrue();
 
         assertThat(TenantContext.current()).isNull();
     }

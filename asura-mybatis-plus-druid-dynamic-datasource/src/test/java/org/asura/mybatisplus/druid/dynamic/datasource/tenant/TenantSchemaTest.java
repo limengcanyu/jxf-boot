@@ -31,6 +31,7 @@ import static org.mockito.Mockito.when;
 class TenantSchemaTest {
 
     private DataSource dataSource;
+    private Statement statement;
     private PreparedStatement prepared;
     private ResultSet resultSet;
     private long existingRows;
@@ -39,7 +40,7 @@ class TenantSchemaTest {
     void setUp() throws Exception {
         dataSource = mock(DataSource.class);
         Connection connection = mock(Connection.class);
-        Statement statement = mock(Statement.class);
+        statement = mock(Statement.class);
         prepared = mock(PreparedStatement.class);
         resultSet = mock(ResultSet.class);
 
@@ -72,6 +73,12 @@ class TenantSchemaTest {
         existingRows = 0;
         new TenantSchema().initialize(dataSource, "platform");
         verify(prepared, times(2)).executeUpdate();
+
+        // schema.sql 的 DDL 走 ScriptUtils → Statement.execute(sql)。跳过它的话新租户库里没有 t_user，
+        // 后面两条 INSERT 只是打给 mock 的，真库上第一个请求就 Table not found
+        ArgumentCaptor<String> ddl = ArgumentCaptor.forClass(String.class);
+        verify(statement, org.mockito.Mockito.atLeastOnce()).execute(ddl.capture());
+        assertThat(ddl.getAllValues()).anySatisfy(sql -> assertThat(sql).containsIgnoringCase("CREATE TABLE"));
 
         new TenantSchema().initialize(dataSource, "tenant_a");
         verify(prepared, times(5)).executeUpdate();

@@ -63,6 +63,7 @@ MUTATION_MODULES=(
   asura-mongodb
   asura-monitor
   asura-multi-datasource-transaction
+  asura-mybatis-plus-druid-dynamic-datasource
   asura-neo4j
   asura-postgresql
   asura-rabbitmq
