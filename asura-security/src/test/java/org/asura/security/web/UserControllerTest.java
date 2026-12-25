@@ -44,4 +44,14 @@ class UserControllerTest {
 
         assertThat(controller.list()).isEmpty();
     }
+
+    @Test
+    @DisplayName("查列表：有数据时原样返回（返回 Collections.emptyList 的实现能骗过空表用例）")
+    void listReturnsAllRows() {
+        when(accountService.listAll()).thenReturn(List.of(
+                new AccountSummary("alice", "a@example.com", true),
+                new AccountSummary("bob", "b@example.com", false)));
+
+        assertThat(controller.list()).extracting(AccountSummary::username).containsExactly("alice", "bob");
+    }
 }

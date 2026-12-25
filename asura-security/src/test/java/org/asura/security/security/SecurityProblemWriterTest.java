@@ -37,6 +37,7 @@ class SecurityProblemWriterTest {
         assertThat(response.getHeader("WWW-Authenticate")).isEqualTo("Bearer");
         JsonNode body = read(response, objectMapper);
         assertThat(body.get("title").asString()).isEqualTo("未认证");
+        assertThat(body.get("detail").asString()).isEqualTo("该接口需要访问令牌，请在 Authorization 头中携带 Bearer 令牌");
         assertThat(body.get("status").asInt()).isEqualTo(401);
         assertThat(body.get("instance").asString()).isEqualTo("/api/users/alice");
     }
@@ -69,6 +70,9 @@ class SecurityProblemWriterTest {
         JsonNode body = read(response, objectMapper);
         assertThat(body.get("title").asString()).isEqualTo("凭据无效");
         assertThat(body.get("title").asString()).isNotEqualTo(AuthFailure.EXPIRED.title());
+        // detail 是给用户看的处置建议：两条原因各自钉住原文，不能只拿枚举自己的 detail() 互相比（同源变异会一起变空）
+        assertThat(AuthFailure.EXPIRED.detail()).isEqualTo("访问令牌已过期，请刷新或重新登录");
+        assertThat(AuthFailure.INVALID.detail()).isEqualTo("访问令牌格式错误、签名不匹配或签发方不符，请重新登录");
     }
 
     @Test
@@ -83,6 +87,8 @@ class SecurityProblemWriterTest {
         assertThat(response.getHeader("WWW-Authenticate")).isNull();
         JsonNode body = read(response, objectMapper);
         assertThat(body.get("title").asString()).isEqualTo("权限不足");
+        assertThat(body.get("detail").asString()).isEqualTo("当前身份没有访问该资源的权限");
+        assertThat(body.get("instance").asString()).isEqualTo("/api/admin/users");
         assertThat(body.get("status").asInt()).isEqualTo(403);
     }
 }

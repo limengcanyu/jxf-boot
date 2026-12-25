@@ -3,6 +3,7 @@ package org.asura.security.security;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.asura.security.config.SecurityProperties;
 import org.junit.jupiter.api.AfterEach;
@@ -13,6 +14,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.authentication.WebAuthenticationDetails;
 
 /**
  * 令牌恢复上下文：只挂失败原因、不写响应。
@@ -41,10 +43,15 @@ class JwtAuthenticationFilterTest {
     void noHeaderPassesThrough() throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest();
         AtomicReference<Authentication> seen = new AtomicReference<>();
+        AtomicBoolean chainCalled = new AtomicBoolean();
 
-        filter.doFilter(request, new MockHttpServletResponse(), (req, res) -> seen.set(
-                SecurityContextHolder.getContext().getAuthentication()));
+        filter.doFilter(request, new MockHttpServletResponse(), (req, res) -> {
+            chainCalled.set(true);
+            seen.set(SecurityContextHolder.getContext().getAuthentication());
+        });
 
+        // 不放行就是把所有匿名请求都卡在过滤器里——这条比"没设置认证"更要命
+        assertThat(chainCalled).isTrue();
         assertThat(seen.get()).isNull();
         assertThat(request.getAttribute(JwtAuthenticationFilter.AUTH_FAILURE_ATTRIBUTE)).isNull();
     }
@@ -79,6 +86,8 @@ class JwtAuthenticationFilterTest {
         assertThat(authentication.getAuthorities()).extracting(Object::toString)
                 .containsExactly("ROLE_ADMIN", "ROLE_USER");
         assertThat(authentication.isAuthenticated()).isTrue();
+        // details 里是本次请求的 WebAuthenticationDetails：审计与 session-fixation 保护都靠它
+        assertThat(authentication.getDetails()).isInstanceOf(WebAuthenticationDetails.class);
     }
 
     @Test

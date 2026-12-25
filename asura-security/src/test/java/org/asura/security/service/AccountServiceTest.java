@@ -72,6 +72,9 @@ class AccountServiceTest {
         AccountSnapshot snapshot = service.register("alice", "secret123", "a@example.com", "爱丽丝");
 
         assertThat(snapshot.username()).isEqualTo("alice");
+        // setEmail/setFullName 漏掉时 username 与角色照样对，只有资料字段是 null——注册接口会"成功"但资料丢一半
+        assertThat(snapshot.email()).isEqualTo("a@example.com");
+        assertThat(snapshot.fullName()).isEqualTo("爱丽丝");
         assertThat(snapshot.enabled()).isTrue();
         assertThat(snapshot.roles()).containsExactly("ROLE_USER");
     }
