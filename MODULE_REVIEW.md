@@ -6504,6 +6504,27 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **1 条等价**：`ApiExceptionHandler.readableReason` 的 `sourceAt > 0`，与 `asura-mongodb` 的
 `unreadableDetail` 完全同构——真实 Jackson 报错不会以 `" at [Source"` 开头，输入不可达。
 
+### 4.6.258 asura-security 进白名单（44 → 45）
+
+**首跑探针**：91.6%（152/168），14 个存活 + 2 个无覆盖变异。补完 **166/168 = 100.0%**，零存活零等价。
+
+**这批全是"安全语义只测了契约的一半"**：
+
+1. 三处 `ApiExceptionHandler` 只断言 `status`：`handleAccountNotFound` / `handleBadCredentials` /
+   `handleDisabled` 的 `setTitle` 删掉照样绿，补「用户不存在」「登录失败」「账号不可用」。
+2. `SecurityProblemWriter`：`forbidden` 的 `detail` 与 `instance`、`unauthorized` 无失败原因分支的 `detail`
+   都没断言——403 的响应体可能是空的，前端只剩一个状态码。
+3. `AuthFailure.detail` 返回 `""` 也能过，因为 writer 测试用 `AuthFailure.EXPIRED.detail()` 去比
+   `body.detail`：**同源**，变异后两边一起变空。改成钉住两条文案原文。
+4. `AccountService.register` 只断言了 username 与角色，`setEmail`/`setFullName` 漏掉时
+   snapshot 里两个字段是 null，注册接口"成功"但资料丢一半。
+5. `UserController.list` 只测了空表，返回 `Collections.emptyList()` 的实现能骗过——补两条数据。
+6. `JwtAuthenticationFilter.doFilterInternal:49` 是"没有 Authorization 头时 `chain.doFilter`"：
+   删掉它等于把所有匿名请求卡在过滤器里，而原来的断言只检查"没设置认证"，照样绿。补 `chainCalled`。
+   同一方法的 `setDetails` 补 `instanceOf(WebAuthenticationDetails.class)`。
+
+**测试规模**：`asura-security` 113 条单测（原 110 + 本轮 3），模块行覆盖保持 333/333 = 100%。
+
 ### 4.6.257 asura-redis-reactive 进白名单（43 → 44）
 
 **首跑探针**：93.8%（180/192），12 个存活。补完 **192/192 = 100.0%**，零存活、零等价。

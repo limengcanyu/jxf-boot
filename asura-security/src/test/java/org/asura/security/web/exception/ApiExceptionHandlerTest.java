@@ -56,6 +56,8 @@ class ApiExceptionHandlerTest {
         ProblemDetail problem = handler.handleAccountNotFound(new AccountNotFoundException("ghost"));
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.NOT_FOUND.value());
+        // title 是前端提示条的正文，只断言 status 时删掉 setTitle 只会退成 "Not Found"
+        assertThat(problem.getTitle()).isEqualTo("用户不存在");
     }
 
     @Test
@@ -64,6 +66,7 @@ class ApiExceptionHandlerTest {
         ProblemDetail problem = handler.handleBadCredentials(new BadCredentialsException("Bad credentials"));
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED.value());
+        assertThat(problem.getTitle()).isEqualTo("登录失败");
         assertThat(problem.getDetail()).isEqualTo("用户名或密码不正确");
     }
 
@@ -73,6 +76,7 @@ class ApiExceptionHandlerTest {
         ProblemDetail problem = handler.handleDisabled(new DisabledException("disabled"));
 
         assertThat(problem.getStatus()).isEqualTo(HttpStatus.FORBIDDEN.value());
+        assertThat(problem.getTitle()).isEqualTo("账号不可用");
         assertThat(problem.getDetail()).isEqualTo("该账号已被禁用");
     }
 
