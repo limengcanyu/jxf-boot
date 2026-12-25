@@ -112,7 +112,22 @@ jobs:
         run: mvn -B -ntp -DskipTests -Dmaven.test.skip=true install
 
       - name: 跑变异测试
-        run: MAVEN_OFFLINE= ./scripts/mutation-check.sh --all --threads 4
+        run: |
+          set -o pipefail
+          MAVEN_OFFLINE= ./scripts/mutation-check.sh --all --threads 4 2>&1 | tee /tmp/mut.log
+
+      # 变异 job 在 runner 上红过两次，但仓库里看不到原因（Actions 日志要 admin 权限才能下载）。
+      # 把尾部日志回显到 step summary：红了以后在这里就能看到是哪个模块、哪个变异、什么报错。
+      - name: 变异失败诊断
+        if: failure()
+        run: |
+          tail -200 /tmp/mut.log || true
+          {
+            echo '### 变异测试尾部日志'
+            echo '```'
+            tail -120 /tmp/mut.log || true
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
 
       - name: 失败摘要
         if: failure()
