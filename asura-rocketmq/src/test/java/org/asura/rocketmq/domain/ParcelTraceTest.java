@@ -45,6 +45,14 @@ class ParcelTraceTest {
     }
 
     @Test
+    @DisplayName("正好 64 个字符的运单号是合法的：上限写的是「不能超过 64」")
+    void shouldAcceptWaybillNoAtLimit() {
+        String atLimit = "W".repeat(64);
+
+        assertThat(new ParcelTrace(atLimit, 1, TraceStatus.PICKED_UP, "南阳", 1L).waybillNo()).hasSize(64);
+    }
+
+    @Test
     @DisplayName("序号小于 1 被拒绝")
     void shouldRejectNonPositiveSequence() {
         assertThatThrownBy(() -> trace(0, TraceStatus.PICKED_UP))

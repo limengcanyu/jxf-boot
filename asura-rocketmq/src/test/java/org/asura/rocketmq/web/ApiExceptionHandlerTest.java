@@ -73,6 +73,7 @@ class ApiExceptionHandlerTest {
         ProblemDetail detail = handler.onInvalidRequest(exception);
 
         assertThat(detail.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(detail.getTitle()).isEqualTo("请求参数不合法");
         assertThat(detail.getDetail())
                 .contains("sequence must be greater than 0")
                 .contains("location must not be blank");
@@ -173,6 +174,21 @@ class ApiExceptionHandlerTest {
 
         assertThat(handler.onUnreadable(wrapped).getDetail())
                 .startsWith("参数 未知 的取值不合法：BOGUS");
+    }
+
+    @Test
+    @DisplayName("引用链里只有空白名：跳过它写「未知」，不能把空格当字段名回给调用方")
+    void blankPropertyNamesAreSkipped() {
+        InvalidFormatException invalid = mock(InvalidFormatException.class);
+        org.mockito.Mockito.<Class<?>>when(invalid.getTargetType()).thenReturn(TraceStatus.class);
+        when(invalid.getValue()).thenReturn("BOGUS");
+        JacksonException.Reference blankOnly = reference("   ");
+        when(invalid.getPath()).thenReturn(List.of(blankOnly));
+
+        HttpMessageNotReadableException wrapped = mock(HttpMessageNotReadableException.class);
+        when(wrapped.getMostSpecificCause()).thenReturn(invalid);
+
+        assertThat(handler.onUnreadable(wrapped).getDetail()).startsWith("参数 未知 的取值不合法：BOGUS");
     }
 
     @Test

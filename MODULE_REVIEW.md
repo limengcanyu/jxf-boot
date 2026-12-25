@@ -6530,6 +6530,36 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 
 **测试规模**：94 条单测（原 91 + 本轮 3），模块行覆盖保持 370/370 = 100%。
 
+### 4.6.260 asura-rocketmq 进白名单（46 → 47）
+
+**首跑探针**：89.2%（173/194），21 个存活——到现在为止存活最多的一个模块。补完 188/194 = **96.9%**，剩 6 条等价。
+
+**两个"断言写对了、但恰好等于默认值"的坑**：
+
+- `RocketMqConfig.parcelProducer` 的测试用 3000 断言 `getSendMsgTimeout()`，而 3000 正是 `DefaultMQProducer`
+  的默认超时——`setSendMsgTimeout` 删掉照样读得出 3000。改成 4321 之后才杀得掉。同类：`setRetryTimesWhenSendFailed(2)`
+  也与 `DEFAULT_RETRY_TIMES = 2` 相同，这条**无法**在不改生产代码的前提下杀掉，登记等价。
+- `parcelProducer` 从没断言生产者真的 `start()` 过：只比参数的话删掉 `start()` 测试仍然绿，而没启动的生产者
+  第一次 `send` 就抛"服务未启动"。补 `getDefaultMQProducerImpl().getServiceState() == RUNNING`。
+
+**排序测试不能"碰巧对"**：`TraceProjection.all()` 按运单号字典序排，原来用 `WB-1`/`WB-2` 测顺序，
+而这两个键在 `HashMap` 里的桶序恰好等于字典序，`compareTo` 恒返 0 也过。换成 `WB-1`（桶 7）与 `a`（桶 1）——
+字典序 WB-1 在前、桶序反过来——才真正钉住排序。
+
+**其余是"只测了一半"**：`RocketMqProperties` 只测了 namesrv 与 trace-consumer-group 为空，另外三处 `requireText`
+删掉没人管，延迟级别也只测了 0/19 而没测闭区间端点 1/18；`ApiExceptionHandler.onInvalidRequest` 没断言 `title`，
+`fieldName` 的 `filter` 恒真时"路径里只有空白名"会回一个空格当字段名；`ParcelTracePublisher` 的
+`publishAlert`/`publishReminder` 只看标签不看返回回执；告警消费者漏了 `setNamesrvAddr`；`ParcelTrace` 只测了
+65 字符超限、64 的合法边界没测；`clear()` 漏清 `skippedOutOfOrder` 也没有断言。
+
+等价 6 条（`scripts/mutation-equivalents.txt` 有逐条理由）：`outcome` 初始值本就是 `DUPLICATE`（删掉 set 无差别）、
+`lastSequence() > sequence` 的等号被上一行 `==` 分支拦住、`setRetryTimesWhenSendFailed(2)` 与默认值相同、
+`delayLevel > 0` 的 0 在 broker 侧同样按立即投递、告警的 `delayMs` 与轨迹监听器的两行分支都只进日志。
+
+**同步**：`scripts/mutation-check.sh` 白名单 +1（47）、`scripts/mutation-baseline.txt` +1 行、
+`scripts/mutation-equivalents.txt` +6 行、`TESTING.md`、`asura-rocketmq/README.md`（单测 129 → 133）。
+
+
 ### 4.6.258 asura-security 进白名单（44 → 45）
 
 **首跑探针**：91.6%（152/168），14 个存活 + 2 个无覆盖变异。补完 **166/168 = 100.0%**，零存活零等价。

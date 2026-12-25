@@ -90,7 +90,8 @@ class ParcelTracePublisherTest {
         when(producer.send(any(Message.class), any(MessageQueueSelector.class), any(Object.class))).thenReturn(ok());
         ArgumentCaptor<Message> message = ArgumentCaptor.forClass(Message.class);
 
-        publisher.publishAlert(trace);
+        // 回执本身也要交代清楚：告警发出去后调用方要拿 msgId 去对账，返回 null 等于发完不知道发没发
+        assertThat(publisher.publishAlert(trace).msgId()).isEqualTo("MSG-1");
 
         verify(producer).send(message.capture(), any(MessageQueueSelector.class), any(Object.class));
         assertThat(message.getValue().getTags()).isEqualTo(MessageTags.ALERT);
@@ -102,7 +103,7 @@ class ParcelTracePublisherTest {
         when(producer.send(any(Message.class), any(MessageQueueSelector.class), any(Object.class))).thenReturn(ok());
         ArgumentCaptor<Message> message = ArgumentCaptor.forClass(Message.class);
 
-        publisher.publishReminder(trace);
+        assertThat(publisher.publishReminder(trace).msgId()).isEqualTo("MSG-1");
 
         verify(producer).send(message.capture(), any(MessageQueueSelector.class), any(Object.class));
         assertThat(message.getValue().getTags()).isEqualTo(MessageTags.REMINDER);

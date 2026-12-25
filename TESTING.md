@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 46 个模块，约 18 分钟
+./scripts/mutation-check.sh --all                # 白名单 47 个模块，约 19 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2530,7 +2530,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 五条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 46 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   白名单现在 47 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
    `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
@@ -2541,9 +2541,9 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    `asura-multi-datasource-transaction` / `asura-mybatis-plus-druid-dynamic-datasource` /
    `asura-neo4j` / `asura-postgresql` /
    `asura-rabbitmq` / `asura-redis` / `asura-redis-jedis` / `asura-redis-reactive` / `asura-redisson` /
-   `asura-redisson-interface` / `asura-resilience` / `asura-security` / `asura-skywalking` / `asura-sse` /
+   `asura-redisson-interface` / `asura-resilience` / `asura-rocketmq` / `asura-security` / `asura-skywalking` / `asura-sse` /
    `asura-ssl` / `asura-statemachine` / `asura-temporal` / `asura-tree` / `asura-webflux`
-   ——纯单测、有真实断言。`--all` 46 个模块、4200 多个变异，Intel Mac 实测约 18 分钟
+   ——纯单测、有真实断言。`--all` 47 个模块、4400 多个变异，Intel Mac 实测约 19 分钟
    （40 个模块约 780 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **探针必须一个模块一个模块跑**。`--keep-going` 一次跑四个模块时，PIT 的 minion 与四个
@@ -2654,8 +2654,9 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-redis-reactive` | 100.0% | 192 | 首跑 93.8%（12 个存活）：10 处错误信封只断言了 `status` + `code` + `detail`，补 `title`（`onUnreadableRedisValue` / `onMethodNotAllowed` / `onUnsupportedMediaType` / `onNotAcceptable` / `onUnreadable` 两个分支 / `onNumberFormat` / `onInvalidArgument` / `onRedisCommandRejected` / `onUnexpected`）；`SessionService.find` 的 `filter(fields -> !fields.isEmpty())` 被改成恒真时，空 Hash 会走进 `fromHash` 抛异常再被 `isUnreadable` 接住，**结果同样是 404，但 `corruptSessionReads` 会凭空 +1**（监控上分不出"没登录"和"数据坏了"），补「不存在时脏读计数为 0」；`ProfileService.loadSlowly` 的 20ms `parkNanos` 删掉返回值不变，但它正是这个示例要证明的"回源很慢"，补耗时 ≥ 20ms 断言 |
 | `asura-webflux` | 98.3% | 181 | 首跑 89.5%（19 个存活）：错误处理五处 `setTitle`/`setProperty`（`code`、`rejectedValue`）只断言了 `status` 与 `detail`，415/405/406/参数分支/请求体分支各自补标题断言；`SensorReading` 的 -50 与 200 两个闭区间端点、`RoomProfile` 的耗时 0、`RoomSummary.live/degraded` 恰等于阈值的边界、`WebfluxProperties` 的 `limit == default` 各补一条；`DiagnosisService` 补「真的阻塞了配置的 30ms」下界断言（只断言 `blockingMillis()==30` 时删掉 `parkNanos` 照样绿）。98.3%，3 条等价（采样抖动 `+`/`-` 同分布、`over == 0` 两种写法同为 0、告警流的 delay 减半/翻倍只差挂钟时间） |
 | `asura-temporal` | 96.7% | 91 | 首跑 92.3%（7 个存活）：补「金额恰好等于风控阈值不再等审批」「风控放行必须落 `RISK_APPROVED`」「确认退款必须真的调用 `initiateRefund`（记录型活动）」「`describe` 恰好 200 字不截断」「`parseAmount("0")` 合法」后 96.7%，3 条登记（`describe` 的 `>=` 是真等价；`processOrder:71/89` 两处取反是 PIT 漏选测试，人工改完实测 2F+1E / 3F+1E 立刻红） |
+| `asura-rocketmq` | 96.9% | 194 | 首跑 89.2%（21 个存活，是目前存活最多的一个）：`ApiExceptionHandler` 的 `onInvalidRequest` 只断言了 `detail`，漏掉 `title`，`fieldName` 的 `filter(name -> name != null && !name.isBlank())` 改成恒真时「路径里只有空白名」会回一个空格当字段名；`RocketMqProperties` 只测了 namesrv 与 trace-consumer-group 两个字段为空，producer-group / trace-topic / alert-consumer-group 三处 `requireText` 删掉照样绿，延迟级别也只测了 0 与 19，1 与 18 这两个闭区间端点没测；`RocketMqConfig` 的 `parcelProducer` 用 3000 做断言——那正是 `DefaultMQProducer` 的默认超时，`setSendMsgTimeout` 删掉也读得出 3000，且从没断言生产者真的 `start()` 过（改成断言 `ServiceState.RUNNING` 才杀得掉），告警消费者漏了 `setNamesrvAddr`；`ParcelTracePublisher` 的 `publishAlert`/`publishReminder` 只看了消息标签，没断言返回的回执；`ParcelTrace` 只测了 65 个字符超限，64 的合法边界没测；`TraceProjection.all()` 用两个哈希桶顺序恰好等于字典序的运单号测排序（`compareTo` 恒返 0 也能过），换成 `WB-1` 与 `a`（桶号 7 与 1，与字典序相反）才杀得掉，`clear` 漏清 `skippedOutOfOrder` 也没人管。96.9%，6 条等价（`outcome` 初始值本就是 DUPLICATE、`>` 的等号被上一分支拦住、`setRetryTimesWhenSendFailed(2)` 与默认值 2 相同、`delayLevel > 0` 的 0 在 broker 侧同样按立即投递、告警的 delayMs 与轨迹监听器的两行日志都只进日志） |
 
-**还没做的**：白名单 46 个模块（占 75 个模块的 61%）。扩白名单是下一步，
+**还没做的**：白名单 47 个模块（占 75 个模块的 63%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

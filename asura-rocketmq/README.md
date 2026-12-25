@@ -200,7 +200,7 @@ else                                     -> 追加
 ## 7. 测试
 
 ```bash
-# 单元 129 条：不启 Spring、不连 broker
+# 单元 133 条：不启 Spring、不连 broker
 mvn -B -pl asura-rocketmq -o -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
 
 # 集成 17 条：起 namesrv + broker 两个容器（首次拉镜像 370MB，broker 约 15 秒）
@@ -208,6 +208,13 @@ mvn -B -pl asura-rocketmq -o -DskipTests -DskipITs=false -Pintegration verify
 ```
 
 行覆盖 **383/383 = 100%**、分支 **108/108 = 100%**、方法 113/113、类 31/31。
+
+变异测试（`scripts/mutation-check.sh asura-rocketmq`）：首跑 89.2%（173/194，21 个存活），
+补断言后 **96.9%（188/194）**，6 条等价已登记在 `scripts/mutation-equivalents.txt`。
+两条最有价值的教训：①`ParcelTracePublisher`/`RocketMqConfig` 用 3000 当超时断言——那正是客户端默认值，
+`setSendMsgTimeout` 删掉照样读得出 3000，换成 4321 才杀得掉；②`TraceProjection.all()` 的排序用
+`WB-1`/`WB-2` 测是"碰巧对"（两个键的 HashMap 桶序恰好等于字典序），换成 `WB-1` 与 `a`
+（桶号 7 与 1，与字典序相反）后，`compareTo` 恒返 0 才会让测试红。
 
 两处曾经"只能靠真 broker"的覆盖缺口，这次靠抽工厂消掉了：`RocketMqConfig` 的
 `createConsumer(group)` 是包级方法，测试用匿名子类返回 mock，于是 `setNamesrvAddr` / `subscribe` /
@@ -228,13 +235,13 @@ mvn -B -pl asura-rocketmq -o -DskipTests -DskipITs=false -Pintegration verify
 | `ParcelTraceListenerTest` | 5 | 新轨迹 SUCCESS、重复也 SUCCESS、毒消息跳过不堵队列、业务失败 SUSPEND、一条坏消息不影响后一条 |
 | `ParcelAlertListenerTest` | 6 | ALERT/REMINDER 分流；重投延迟压到 10 秒级；未知 tag 重投；解析失败重投；订阅表达式 `ALERT \|\| REMINDER` |
 | `ParcelControllerTest` | 13 | 三个写接口都是 202 且 tag 对应；EXCEPTION 与 `/traces` 互斥（双向）；提醒的两道终态校验；列表/详情/告警/计数（含终态拒绝） |
-| `TraceProjection` 相关 | 11+7 | `TraceProjectionTest` 覆盖四类互斥结果（接收/重复/乱序/终态拒绝）与 `clear`，`countersAreMutuallyExclusive` 一条用例连发重复+乱序+终态各一次，断言三个跳过计数各为 1、接收为 2；`AlertInboxTest` 覆盖同 msgId 只入箱一次、不同 msgId 同内容各记一条 |
-| `ApiExceptionHandlerTest` | 15 | 400/404/503 的划分；校验错误逐条拼接；503 不泄露 namesrv；**枚举取值非法时点名字段、收到的值并列出全部合法取值**（不再和坏 JSON 共用一句话）、框架 404/405/415 与 406 的形状 |
+| `TraceProjection` 相关 | 12+7 | `TraceProjectionTest` 覆盖四类互斥结果（接收/重复/乱序/终态拒绝）与 `clear`，`countersAreMutuallyExclusive` 一条用例连发重复+乱序+终态各一次，断言三个跳过计数各为 1、接收为 2；`AlertInboxTest` 覆盖同 msgId 只入箱一次、不同 msgId 同内容各记一条 |
+| `ApiExceptionHandlerTest` | 18 | 400/404/503 的划分；校验错误逐条拼接；503 不泄露 namesrv；**枚举取值非法时点名字段、收到的值并列出全部合法取值**（不再和坏 JSON 共用一句话）、框架 404/405/415 与 406 的形状 |
 | `ResponseMappingTest` | 9 | 六个响应 DTO 的字段映射；地点去空白；时间缺省取当前；统计字段顺序 |
-| `RocketMqConfigTest` | 4 | 生产者 group/namesrv/超时/重试次数确实生效；消费者工厂被替换后 namesrv/订阅/监听器/start 全被调到（**不依赖本机有没有 broker**） |
+| `RocketMqConfigTest` | 4 | 生产者 group/namesrv/超时/重试次数确实生效，且断言 `ServiceState.RUNNING`（删掉 `start()` 才红）；消费者工厂被替换后 namesrv/订阅/监听器/start 全被调到（**不依赖本机有没有 broker**） |
 | `AsuraRocketmqApplicationTest` | 1 | `main` 把本类与参数交给 `SpringApplication.run` |
 | `ModuleExceptionTest` | 4 | 异常消息带运单号等定位要素，根因不被吞 |
-| 既有 7 个类 | 49 | `ParcelTrace` 校验、`ParcelTimeline` 不可变、判重与乱序计数、队列选择、配置绑定、请求校验、编解码往返 |
+| 既有 7 个类 | 52 | `ParcelTrace` 校验、`ParcelTimeline` 不可变、判重与乱序计数、队列选择、配置绑定、请求校验、编解码往返 |
 
 集成测试（容器基类在 `asura-test` 的 `AbstractRocketMqIntegrationTest`）：
 

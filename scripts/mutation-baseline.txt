@@ -44,6 +44,7 @@ asura-redis-reactive	100.0	192
 asura-redisson	100.0	126
 asura-redisson-interface	100.0	13
 asura-resilience	100.0	51
+asura-rocketmq	96.9	194
 asura-security	100.0	168
 asura-skywalking	97.9	140
 asura-sse	99.4	173
