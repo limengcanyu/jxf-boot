@@ -6609,6 +6609,31 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（49）、基线 +1 行（96.8 / 187）、等价表 +6 行、`TESTING.md`、`asura-schedule/README.md`（单测 104 → 107）。
 
 
+### 4.6.263 asura-mybatis-plus-sharding-jdbc 进白名单（49 → 50）
+
+**首跑探针**：92.9%（196/211），15 个存活。补完 209/211 = **99.1%**，剩 2 条等价。
+
+**这批最典型的是"建了一个真池，却只看了池的名字"**：`PhysicalDataSourceRegistry.build` 八条 setter
+（name / url / username / password / initialSize / minIdle / maxActive / validationQuery）全部存活。
+原因是有条用例确实调了 `build`（`initialSize=0`+`minIdle=0` 让 Druid 的 `init()` 不建物理连接），
+但只断言 `registry.names()`。八条 setter 少任何一条，池子都会带着空 URL、空口令、默认 `maxActive=8`
+建起来，直到第一次取连接才炸，而那时报的是"连不上"，与真正的原因对不上。补逐项回读，`maxActive` 用非默认值 7。
+
+**`sourceIndex > 0` 这个边界的语义**：`readableReason` 用 `indexOf(" at [Source:")` 砍 Jackson 的位置尾巴。
+消息整条以 ` at [Source:` 开头时下标是 0，`> 0` 与 `>= 0` 在这里分道：前者保留整条、后者截成空串，
+于是 detail 退化成兜底文案。补一条"位置尾巴在开头"的用例。
+
+**其余"只钉了一半"**：415 的 `supported`、406 的 `producible` 只断言了 `detail`（给人看的），属性（给程序判断的）删掉没人管；
+`handleUnexpected` 只测了"`ErrorResponse` 自带 instance 就保留"，没测"不带就补请求 URI"；
+`PageResult` 的 `size < 1` 只测 0 拒绝、`size=1` 的闭区间端点没测；`ShardKeys.tableOf` 只测 -1 与 null、0 没测；
+`CreateOrderRequest.toCommand()` 全模块没人调用过（新建 `CreateOrderRequestTest`）。
+
+**2 条等价**：`setInitialSize` / `setMinIdle` 的配置值与 Druid 字段默认值同为 0，删掉 setter 后 getter 与 init 行为都相同；
+把配置改成非 0 会让单测去裸连死端口（`maxWait=-1` 无限重试），那条差异只能在 IT 里看。
+
+**同步**：白名单 +1（50）、基线 +1 行（99.1 / 211）、等价表 +2 行、`TESTING.md`、模块 README（单测 130 → 133）。
+
+
 ### 4.6.258 asura-security 进白名单（44 → 45）
 
 **首跑探针**：91.6%（152/168），14 个存活 + 2 个无覆盖变异。补完 **166/168 = 100.0%**，零存活零等价。

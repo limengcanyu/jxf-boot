@@ -14,6 +14,8 @@ class PageResultTest {
         assertThat(new PageResult<>(List.of(), 5, 1, 2).pages()).isEqualTo(3);
         assertThat(new PageResult<>(List.of(), 4, 1, 2).pages()).isEqualTo(2);
         assertThat(new PageResult<>(List.of(), 0, 1, 10).pages()).isZero();
+        // size=1 是合法下界（闭区间）：写成 size <= 1 拒绝时这条会先炸
+        assertThat(new PageResult<>(List.of(), 3, 1, 1).pages()).isEqualTo(3);
     }
 
     @Test

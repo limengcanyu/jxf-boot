@@ -35,6 +35,9 @@ class ShardKeysTest {
                 .hasMessageContaining("分库键");
         assertThatThrownBy(() -> ShardKeys.databaseOf(0L))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ShardKeys.tableOf(0L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("分表键");
         assertThatThrownBy(() -> ShardKeys.tableOf(-1L))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("分表键");

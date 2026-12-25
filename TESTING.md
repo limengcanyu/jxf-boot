@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 49 个模块，约 19 分钟
+./scripts/mutation-check.sh --all                # 白名单 50 个模块，约 20 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2530,7 +2530,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 五条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 49 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   白名单现在 50 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
    `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
@@ -2539,11 +2539,12 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-knife4j` / `asura-liteflow` / `asura-log` /
    `asura-logstash` / `asura-modulith-structure` / `asura-mongodb` / `asura-monitor` /
    `asura-multi-datasource-transaction` / `asura-mybatis-plus-druid-dynamic-datasource` /
+   `asura-mybatis-plus-sharding-jdbc` /
    `asura-neo4j` / `asura-postgresql` /
    `asura-rabbitmq` / `asura-redis` / `asura-redis-jedis` / `asura-redis-reactive` / `asura-redisson` /
    `asura-redisson-interface` / `asura-resilience` / `asura-rocketmq` / `asura-schedule` / `asura-security` / `asura-skywalking` / `asura-sse` /
    `asura-ssl` / `asura-statemachine` / `asura-temporal` / `asura-tree` / `asura-webflux`
-   ——纯单测、有真实断言。`--all` 49 个模块、4800 多个变异，Intel Mac 实测约 19 分钟
+   ——纯单测、有真实断言。`--all` 50 个模块、5000 多个变异，Intel Mac 实测约 20 分钟
    （40 个模块约 780 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **探针必须一个模块一个模块跑**。`--keep-going` 一次跑四个模块时，PIT 的 minion 与四个
@@ -2657,8 +2658,9 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-rocketmq` | 96.9% | 194 | 首跑 89.2%（21 个存活，是目前存活最多的一个）：`ApiExceptionHandler` 的 `onInvalidRequest` 只断言了 `detail`，漏掉 `title`，`fieldName` 的 `filter(name -> name != null && !name.isBlank())` 改成恒真时「路径里只有空白名」会回一个空格当字段名；`RocketMqProperties` 只测了 namesrv 与 trace-consumer-group 两个字段为空，producer-group / trace-topic / alert-consumer-group 三处 `requireText` 删掉照样绿，延迟级别也只测了 0 与 19，1 与 18 这两个闭区间端点没测；`RocketMqConfig` 的 `parcelProducer` 用 3000 做断言——那正是 `DefaultMQProducer` 的默认超时，`setSendMsgTimeout` 删掉也读得出 3000，且从没断言生产者真的 `start()` 过（改成断言 `ServiceState.RUNNING` 才杀得掉），告警消费者漏了 `setNamesrvAddr`；`ParcelTracePublisher` 的 `publishAlert`/`publishReminder` 只看了消息标签，没断言返回的回执；`ParcelTrace` 只测了 65 个字符超限，64 的合法边界没测；`TraceProjection.all()` 用两个哈希桶顺序恰好等于字典序的运单号测排序（`compareTo` 恒返 0 也能过），换成 `WB-1` 与 `a`（桶号 7 与 1，与字典序相反）才杀得掉，`clear` 漏清 `skippedOutOfOrder` 也没人管。96.9%，6 条等价（`outcome` 初始值本就是 DUPLICATE、`>` 的等号被上一分支拦住、`setRetryTimesWhenSendFailed(2)` 与默认值 2 相同、`delayLevel > 0` 的 0 在 broker 侧同样按立即投递、告警的 delayMs 与轨迹监听器的两行日志都只进日志） |
 | `asura-liteflow` | 98.6% | 145 | 首跑 95.2%（7 个存活）：`ApiExceptionHandler` 的 `handlePaymentRejected` 只断言了 `singleLimit`、漏掉 `amount`（前端只知道限额、不知道被拒的是多少钱），框架兜底分支只断言 4xx/5xx 的两个 `title`，两条 `detail` 换个写也照样绿；`InsufficientStockException` 的 409 用它自己的 `getAvailable()` 当期望值（同源、恒返 0 也过）；`ValidateComponent` 只测了 100 件被拒，99 这个闭区间上界没测；`OrderContext.getOrderNo()` 从头到尾没人读——日志与审计全靠它把一次请求串起来，删掉返回空串也没人发现。98.6%，2 条等价（`place` 里算耗时的减法与除法都只拼进那行完成日志）。 |
 | `asura-schedule` | 96.8% | 187 | 首跑 92.0%（15 个存活）：三个 Controller 方法只断言返回体、不验证真的把动作交给了下游（`admin.runOnce()`/`pause()`/`resume()` 与 `settlementService.reset()` 删掉，接口靠 mock 的 `status()`/`countByStatus()` 仍返回同样的 JSON）；`JobExecutionRecorder.clear()` 的两行都没被观察到——`maxRunning.clear()` 与随后的 `running.forEach` 重放（新增「clear 时还有任务在跑，峰值基线要按当前并发重建」），以及 `finish` 只减 1 而不是归零（新增「并发 2 → finish → 再两次 start = 3」）；`InMemorySettlementRepository.reset` 的 `store.clear()` 只测了同 id 覆盖（补一条种子外的新记录 S-99）；`processBatch` 的 `limit < 0` 只测了负数，0 这个合法边界没测；`batch-size` 只测 0 与负数拒绝，1 没测。96.8%，6 条等价（`if (!batch.isEmpty())` 与 DEAD 判定只差日志、`settleOne` 两处 `return markFailed(...)` 恒为 false、`maxRunning.clear()` 会被下一行 forEach 完全覆盖、`autoRegister` 两分支只差日志）。 |
+| `asura-mybatis-plus-sharding-jdbc` | 99.1% | 211 | 首跑 92.9%（15 个存活）：`PhysicalDataSourceRegistry.build` 的八条建池 setter 全没被回读——那条"真建一个 Druid 池"的用例只断言了 `names()`，于是空 URL、空口令、默认 `maxActive=8` 都能过（补逐项回读，`maxActive` 用非默认的 7）；415 的 `supported` 与 406 的 `producible` 只钉了 `detail`、没钉属性；`handleUnexpected` 在 `ErrorResponse` 不带 instance 时补请求 URI 的分支没测；`readableReason` 的 `sourceIndex > 0` 边界（整条消息就以 ` at [Source:` 开头）没测，截成空串会退化成兜底文案；`PageResult` 的 `size < 1` 只测了 0 拒绝、`size=1` 合法没测；`ShardKeys.tableOf` 只测了 -1 与 null，0 没测；`CreateOrderRequest.toCommand()` 全模块无人调用（返回 null 也能过）。99.1%，2 条等价（`setInitialSize`/`setMinIdle` 的配置值与 Druid 默认值同为 0，非 0 会让单测裸连端口）。 |
 
-**还没做的**：白名单 49 个模块（占 75 个模块的 65%）。扩白名单是下一步，
+**还没做的**：白名单 50 个模块（占 75 个模块的 67%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

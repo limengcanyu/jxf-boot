@@ -174,6 +174,16 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    void sourcePositionAtTheVeryStartOfTheMessageIsNotCutToEmpty() {
+        // 极端形状：整条消息就以 " at [Source:" 开头（没有前半句）。截断点落在下标 0，
+        // 用 > 0 判断时"没有前半句"不能当成"已经截掉了"，否则 detail 会退化成兜底文案
+        ProblemDetail problem = body(handler.handleUnreadableBody(new HttpMessageNotReadableException(
+                " at [Source: (String)\"x\"; line: 1, column: 1]", null, null), request));
+
+        assertThat(problem.getDetail()).contains("[Source:");
+    }
+
+    @Test
     void missingBodyIsExplainedInTheOperatorsWords() {
         ProblemDetail problem = body(handler.handleUnreadableBody(new HttpMessageNotReadableException(
                 "Required request body is missing: public jakarta.servlet.http.HttpServletResponse "
@@ -302,6 +312,8 @@ class ApiExceptionHandlerTest {
         assertThat(problem.getStatus()).isEqualTo(415);
         assertThat(problem.getTitle()).isEqualTo("请求体类型不支持");
         assertThat(problem.getDetail()).isEqualTo("请求体只接受 application/json，收到 text/plain");
+        // detail 是给人看的，supported 是给程序判断的：只钉 detail 时，删掉这个属性前后端都发现不了
+        assertThat(problem.getProperties()).containsEntry("supported", List.of("application/json"));
     }
 
     @Test
@@ -319,6 +331,7 @@ class ApiExceptionHandlerTest {
 
         assertThat(problem.getStatus()).isEqualTo(406);
         assertThat(problem.getDetail()).isEqualTo("Accept 指定的类型无法产出，本接口只能产出 application/json");
+        assertThat(problem.getProperties()).containsEntry("producible", List.of("application/json"));
     }
 
     // ---------- 兜底 ----------
@@ -415,6 +428,16 @@ class ApiExceptionHandlerTest {
         ResponseEntity<ProblemDetail> response = handler.handleUnexpected(exception, request);
 
         assertThat(body(response).getInstance()).hasToString("/original/path");
+    }
+
+    @Test
+    void errorResponseWithoutInstanceGetsTheRequestUri() {
+        ErrorResponseException exception = new ErrorResponseException(HttpStatus.TOO_MANY_REQUESTS);
+
+        ResponseEntity<ProblemDetail> response = handler.handleUnexpected(exception, request);
+
+        // 框架自己抛的 ErrorResponse 有时不带 instance；不补的话前端拿不到"是哪条 URL 出的错"
+        assertThat(body(response).getInstance()).hasToString("/api/orders");
     }
 
     @Test
