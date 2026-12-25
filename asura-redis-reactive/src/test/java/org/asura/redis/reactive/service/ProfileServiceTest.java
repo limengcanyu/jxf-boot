@@ -80,6 +80,21 @@ class ProfileServiceTest {
     }
 
     @Test
+    @DisplayName("回源是真的慢（模拟 JDBC），不是瞬间返回")
+    void loadSlowlyActuallyBlocks() {
+        when(valueOps.get("asura:user:u1")).thenReturn(Mono.empty());
+        when(valueOps.set(eq("asura:user:u1"), any(), eq(TTL))).thenReturn(Mono.just(true));
+
+        long before = System.nanoTime();
+        StepVerifier.create(service.find("u1")).expectNextCount(1).verifyComplete();
+        long elapsedMillis = (System.nanoTime() - before) / 1_000_000;
+
+        // parkNanos 被删掉不会改变返回值，但"回源很慢"正是这个演示服务要证明的前提
+        // （Cache-Aside 的价值全在于挡住这次慢调用），删了它示例就退化成没有说服力的空壳
+        assertThat(elapsedMillis).isGreaterThanOrEqualTo(20L);
+    }
+
+    @Test
     @DisplayName("缓存里存了别的类型时当作未命中回源，不是 500")
     void findReloadsWhenCachedValueHasWrongType() {
         when(valueOps.get("asura:user:u1")).thenReturn(Mono.just("不是 UserProfile"));

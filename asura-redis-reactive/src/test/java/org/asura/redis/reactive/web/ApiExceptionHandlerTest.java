@@ -56,6 +56,8 @@ class ApiExceptionHandlerTest {
 
         assertThat(detail.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
         assertThat(detail.getProperties()).containsEntry("code", "INVALID_ARGUMENT");
+        // title 是客户端提示条的正文，删掉 setTitle 只会退成 "Bad Request"
+        assertThat(detail.getTitle()).isEqualTo("请求参数不合法");
         assertThat(detail.getDetail()).contains("ranking-size");
     }
 
@@ -67,6 +69,7 @@ class ApiExceptionHandlerTest {
 
         assertThat(detail.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
         assertThat(detail.getProperties()).containsEntry("code", "DATA_UNREADABLE");
+        assertThat(detail.getTitle()).isEqualTo("数据无法解析");
         assertThat(detail.getDetail()).contains("bad token");
     }
 
@@ -80,6 +83,7 @@ class ApiExceptionHandlerTest {
 
         assertThat(detail.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
         assertThat(detail.getProperties()).containsEntry("code", "DATA_UNREADABLE");
+        assertThat(detail.getTitle()).isEqualTo("数据无法解析");
         assertThat(detail.getDetail()).contains("人工确认后清理该 key", "WRONGTYPE");
     }
 
@@ -91,6 +95,7 @@ class ApiExceptionHandlerTest {
 
         assertThat(detail.getStatus()).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR.value());
         assertThat(detail.getProperties()).containsEntry("code", "INTERNAL_ERROR");
+        assertThat(detail.getTitle()).isEqualTo("服务内部错误");
         assertThat(detail.getDetail()).isEqualTo("服务内部错误，请稍后重试");
         assertThat(detail.getDetail()).doesNotContain("10.0.0.9", "secret");
     }
@@ -134,6 +139,7 @@ class ApiExceptionHandlerTest {
         assertThat(detail.getStatus()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED.value());
         assertThat(detail.getProperties()).containsEntry("code", "METHOD_NOT_ALLOWED");
         assertThat(detail.getProperties()).containsEntry("supportedMethods", "DELETE, GET");
+        assertThat(detail.getTitle()).isEqualTo("请求方法不支持");
         assertThat(detail.getDetail()).contains("PUT").contains("DELETE, GET");
     }
 
@@ -156,6 +162,7 @@ class ApiExceptionHandlerTest {
         assertThat(detail.getStatus()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE.value());
         assertThat(detail.getProperties()).containsEntry("code", "UNSUPPORTED_MEDIA_TYPE");
         assertThat(detail.getProperties()).containsEntry("contentType", "text/plain");
+        assertThat(detail.getTitle()).isEqualTo("请求内容类型不支持");
         assertThat(detail.getDetail()).contains("text/plain").contains("application/json");
     }
 
@@ -177,6 +184,7 @@ class ApiExceptionHandlerTest {
 
         assertThat(detail.getStatus()).isEqualTo(HttpStatus.NOT_ACCEPTABLE.value());
         assertThat(detail.getProperties()).containsEntry("code", "NOT_ACCEPTABLE");
+        assertThat(detail.getTitle()).isEqualTo("无法满足 Accept");
         assertThat(detail.getDetail()).contains("application/json");
     }
 
@@ -223,6 +231,7 @@ class ApiExceptionHandlerTest {
         assertThat(detail.getProperties()).containsEntry("code", "INVALID_ARGUMENT");
         assertThat(detail.getProperties()).containsEntry("parameter", "top");
         assertThat(detail.getProperties()).containsEntry("rejectedValue", "abc");
+        assertThat(detail.getTitle()).isEqualTo("请求参数不合法");
         assertThat(detail.getDetail()).isEqualTo("参数 top 的取值不合法：abc，需要 Integer");
     }
 
@@ -247,6 +256,7 @@ class ApiExceptionHandlerTest {
 
         assertThat(detail.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
         assertThat(detail.getProperties()).containsEntry("code", "INVALID_BODY");
+        assertThat(detail.getTitle()).isEqualTo("请求体不合法");
         assertThat(detail.getDetail()).startsWith("请求体不合法");
     }
 
@@ -274,6 +284,7 @@ class ApiExceptionHandlerTest {
         assertThat(detail.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
         assertThat(detail.getProperties()).containsEntry("code", "INVALID_ARGUMENT");
         assertThat(detail.getProperties()).containsEntry("rejectedValue", "abc");
+        assertThat(detail.getTitle()).isEqualTo("请求参数不合法");
         assertThat(detail.getDetail()).isEqualTo("参数取值不合法：abc，需要整数");
     }
 
