@@ -6683,6 +6683,54 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.276 asura-completablefuture 的"上界断言"挡不住提前失败（修的是测试，不是代码）
+
+**现象**：run `51748005511`（sha `9d888eff`）的变异 job 失败，`asura-completablefuture` 98.5%（66/67），
+基线 100.0%。存活的是 `AsyncOrchestrator.serial:172` 的 `MathMutator`：
+`long deadline = System.nanoTime() + timeout.toNanos()` 的 `+` 被换成 `-`。
+
+**为什么上界断言抓不住**：`deadline` 变成"过去的时间点"，`Math.max(1L, deadline - now)` 夹到 1ns，
+第二段的 `future.get(remaining.toMillis(), …)` 拿到 0ms——于是第二段**立刻超时**。
+`serialSharesTheTimeoutBudgetAcrossStages` 原本只断言"总耗时 < 1500ms（各段各算一份就会 ~5s）"，
+提前失败只会更快，这条上界永远成立。`serialChainsResult` 能不能抓到全看第二段那个 `value * 2`
+有没有在 `get(0ms)` 检查之前跑完——CI 上碰巧跑完了，本地碰巧没跑完，于是时红时绿。
+
+**改法是断"语义量"而不是"快不快"**：超时消息本身就是 `serial 超时：<Duration>`
+（`await` 里 `scene + " 超时：" + timeout`），把 Duration 解析出来断言落在 100~400ms：
+第一段睡 150ms、总预算 400ms，剩下应是 250ms 上下；变异后是 `PT0.000000001S`。
+人工把 `+` 改成 `-`，该用例必红（`第二段应拿到约 250ms 的剩余预算，实际 PT0.000000001S`）。
+探针回到 67/67 = 100.0%。
+
+**沉淀**：凡"预算/剩余额度/截止时间"一类算术，断言要落在最终暴露出来的时长或额度上，并且**上下界都要有**；
+只有上界的断言在"提前失败"面前等于没断。已作为第 7 条写进 `TESTING.md`。
+
+### 4.6.275 计时断言统一加固，并修掉一条按 JVM 随机顺序摆动的变异
+
+**背景**：4.6.274 修掉 `asura-redis-reactive` 的计时假存活后，顺手把白名单里同类写法都过了一遍。
+`System.nanoTime()` 出现在 16 个测试文件里，其中"断言至少等了 N 毫秒"这种下界断言只有三处：
+`asura-redis-reactive`（20ms）、`asura-webflux`（30ms）、`asura-arthas`（45ms，配 50ms）。
+三处的毛病一模一样——**下限太靠近框架开销**，而时限又比开销大不了多少。
+
+**webflux 还多踩了一个坑**：先按"10 轮累计"改完，实测删掉 `parkNanos` 这条用例仍然绿，
+耗时 486ms。原因是首次 `inspect` 的冷启动（建 `boundedElastic` 调度器、类加载、JIT）
+一轮就要 400ms 上下，一个人就顶过了任何门槛。改成**先空跑一次热身（不计时）**，再连计 10 轮、
+断言 `>= 240ms`：真阻塞下限 300ms，删掉 `parkNanos` 只剩几毫秒一轮。redis-reactive 也补上了热身。
+
+**顺手逮到一条真正的随机变异**：重跑 webflux 探针时得分从 98.3% 掉到 97.8%，
+多出来的是 `RoomCatalog.lambda$all$0:37`（`PrimitiveReturnsMutator`，把比较结果返回 0）。
+根因是默认机房表用 `Map.of` 建，而 `Map.of` 的迭代顺序**按 JVM 随机加盐**：
+排序比较器被换成恒等比较后，`all()` 退化成"原样输出 Map 顺序"，只要这次加盐碰巧把
+nj-1、nj-2、sh-1 排成升序，`containsExactly` 就抓不到，于是这个变异在 98.3% 与 97.8% 之间来回跳。
+这类"同一份代码、同一台机器，跑两次结论不同"的变异比假存活更麻烦——它会让棘轮时红时绿。
+
+**改法是给它一张顺序已知的输入**：`RoomCatalog` 增加一个包级构造器接 `Map<String, RoomProfile>`
+（内部转 `LinkedHashMap` 保序），测试喂一张倒序表 `sh-1、nj-2、nj-1`，`all()` 必须仍输出
+`nj-1、nj-2、sh-1`。比较器改成恒等比较时立刻红（`sortsRoomsEvenWhenIterationOrderIsReversed`）。
+webflux 探针随之 98.3% → **98.9%**（180/182，存活的两条都是已登记的等价项），基线同步上调。
+
+**同步**：`scripts/mutation-baseline.txt`（asura-webflux 98.3/181 → 98.9/182）、`TESTING.md` 第 6 条
+（补"热身"与"随机迭代顺序"两条子规则）、三个模块 README（webflux 单测 110 → 112、RoomCatalogTest 5 → 6）。
+
 ### 4.6.274 asura-redis-reactive 计时断言的变异在 CI 上假存活（修的是测试，不是代码）
 
 **现象**：run `51736287013`（sha `2b0cda5f`）的变异 job 失败，`asura-redis-reactive` 报 99.5%（191/192），

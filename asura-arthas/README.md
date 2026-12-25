@@ -255,7 +255,7 @@ mvn -pl asura-arthas -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false te
 | --- | --- | --- |
 | `domain/MoneyTest` | 5 | 加减乘无精度损失、负金额与负数量被拒、折扣向上取整到分、折扣区间 0~100、溢出抛错而不是出错价 |
 | `domain/OrderLineTest` | 4 | 行金额、空白 sku、数量 0、单价为空 |
-| `service/PricingServiceTest` | 7 | 三档折扣的 2/3/4/5 件边界、跨行累计件数、空行与 null、配了延迟仍算对 |
+| `service/PricingServiceTest` | 7 | 三档折扣的 2/3/4/5 件边界、跨行累计件数、空行与 null、配了延迟仍算对、**配的 50ms 延迟真的等了：连调 6 次、总耗时 ≥ 250ms（单次 45ms 的断言在 2 核 runner 上会被冷启动开销盖住）** |
 | `web/OrderControllerTest` | 4 | 入参逐字段转 `OrderLine`（分不换算）、多行保持顺序、响应同时给分与元、领域异常原样冒出 |
 | `web/ApiExceptionHandlerTest` | 14 | 400 带原因与空白 message 回落、500 只回"服务内部错误"、字段错误平铺、状态码沿用传入值、框架 404/405/406/415 中文、路径斜杠两种入参、坏 JSON 有无字段路径两种 |
 | `web/DiagnosticsControllerTest` | 5 | ping 固定 pong、uptime 是秒、未配 tunnel 时返回 null、配了才回显、state 读配置 |

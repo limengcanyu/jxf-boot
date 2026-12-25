@@ -253,7 +253,22 @@ class AsyncOrchestratorTest {
                 () -> { sleep(150); return "第一段"; },
                 value -> { sleep(5_000); return "第二段"; },
                 Duration.ofMillis(400)))
-                .isInstanceOf(AsyncTimeoutException.class);
+                .isInstanceOf(AsyncTimeoutException.class)
+                // 只断"总耗时 < 1500ms"是不够的：deadline 里的 `System.nanoTime() + timeout`
+                // 被改成减法后，剩余预算算成负数、被 Math.max(1L, …) 夹到 1ns，第二段立刻超时，
+                // 总耗时反而更短，上界断言照样绿（CI 上 run 51748005511 就是这么漏的，
+                // asura-completablefuture 98.5% < 基线 100.0%）。
+                // 真正的判据是"第二段拿到的预算是上一次剩下的那截"，它原样写在超时消息里：
+                // 第一段睡 150ms，剩余应在 250ms 上下；变异后这里会是 PT0.000000001S。
+                .satisfies(e -> {
+                    String prefix = "serial 超时：";
+                    assertThat(e.getMessage()).startsWith(prefix);
+                    Duration remaining = Duration.parse(e.getMessage().substring(prefix.length()));
+                    assertThat(remaining)
+                            .as("第二段应拿到约 250ms 的剩余预算，实际 %s", remaining)
+                            .isGreaterThanOrEqualTo(Duration.ofMillis(100))
+                            .isLessThan(Duration.ofMillis(400));
+                });
 
         long costMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
         assertThat(costMillis).as("总耗时不该超过预算太多（各段各算一份就会出现 ~5s）").isLessThan(1_500L);

@@ -89,12 +89,16 @@ class ProfileServiceTest {
         // 光这些开销就能把 20ms 盖过去——run 51736287013 就是这么漏的（本机 100%，
         // runner 上这条变异存活、整个 job 被判 FAIL）。改成连续回源 10 次、看总耗时：
         // 真 park 时下限是 10×20ms，变异后只剩 10 次框架开销，两者差一个数量级。
+        // 但首轮必须**空跑热身**再计时：第一次进这条响应式链路要背上全部冷启动开销，
+        // 算进去的话即使删掉 parkNanos 也能轻松越过门槛（asura-webflux 实测首轮 400ms）。
         int rounds = 10;
         for (int i = 0; i < rounds; i++) {
             String userId = "slow" + i;
             when(valueOps.get("asura:user:" + userId)).thenReturn(Mono.empty());
             when(valueOps.set(eq("asura:user:" + userId), any(), eq(TTL))).thenReturn(Mono.just(true));
         }
+
+        StepVerifier.create(service.find("slow0")).expectNextCount(1).verifyComplete();
 
         long before = System.nanoTime();
         for (int i = 0; i < rounds; i++) {

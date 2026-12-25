@@ -2594,6 +2594,23 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    照样绿（run `51736287013`，99.5% < 基线 100.0% 判 FAIL）。现在改成连续回源 10 个不同 userId、
    断言总耗时 `>= 150ms`：真 park 时下限 200ms，变异后只剩 10 次框架开销，差一个数量级。
    一条经验：**单次计时断言的下限必须比该代码路径的框架开销高一个数量级**，否则就改成多轮累计。
+   累计计时还要躲开第二个坑：**首轮不能算进去**。`asura-webflux` 实测首次 `inspect` 的冷启动
+   （建 `boundedElastic` 调度器、类加载、JIT）一轮就要 400ms 左右，把它算进 10 轮里，
+   删掉 `parkNanos` 也轻松越过门槛；正确写法是先空跑一次热身、再计时。
+   另外，**输入顺序由 JVM 随机决定时会造出随机变异**：`Map.of` 的迭代顺序按 JVM 随机加盐，
+   `asura-webflux` 的 `RoomCatalog.all()` 排序比较器被换成恒等比较后，只要那次加盐碰巧排成升序，
+   断言就抓不到，得分在 98.3% 与 97.8% 之间来回跳。凡是"证明某段排序/筛选真的生效"的用例，
+   都要喂一张顺序已知的输入（`LinkedHashMap` 手排倒序），不能指望现成的 `Map.of` 帮你摆出反例。
+
+7. **只断"不太慢/不太贵"这种上界，挡不住"提前失败"**。`asura-completablefuture` 的 `serial` 两段共用
+   一份超时预算，`deadline = System.nanoTime() + timeout.toNanos()` 被 `MathMutator` 改成减法后，
+   剩余预算算成负数、被 `Math.max(1L, …)` 夹到 1ns，第二段立刻超时——反而更快，于是
+   "总耗时 < 1500ms"这条上界断言照样绿，得分从 100.0% 掉到 98.5% 被判 FAIL（run `51748005511`）。
+   现在的做法是去读**异常里携带的业务量**：超时消息就是 `serial 超时：<Duration>`，解析出 Duration
+   断言它在 100~400ms（第一段睡 150ms、总预算 400ms，剩下应在 250ms 上下；变异后是
+   `PT0.000000001S`）。判据是"语义量对不对"，不是"快不快"，跟机器快慢无关。
+   推论：凡是"预算/剩余额度/截止时间"这类算术，断言要落在最终暴露出来的时长、额度或消息上，
+   并且同时约束下界与上界。
 
 ### 与覆盖率的关系
 
@@ -2707,6 +2724,17 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 PIT 下测试选择出问题）。它没有进白名单的真正理由和白名单标准一致：**这个模块的测试不是纯单测**，
 跑一次变异要起完整 Spring 上下文，收益（6 个变异）与耗时不成比例。等它的测试按 TESTING.md 的口径
 拆出纯单测部分，再单独评估。
+
+**待评估：`asura-batch`（还没进白名单，也不是排除，先把实测数据摆出来）**。
+探针跑出来 90.9%（162 个变异，killed 120、存活 12、未测到 30）。42 个没被杀掉的里，34 个集中在两类位置：
+`BatchConfiguration` 里 15 个 `@Bean` 工厂方法（`importPersonJob`、`scaleNumbersStep`、`cleanWorkDirStep` 等，
+纯单测根本没碰，PIT 记 `NO_COVERAGE`）、`BatchRepositoryConfiguration` / `BatchJobExplorerFactoryBean`
+的 6 个（`JdbcJobRepositoryFactoryBean.afterPropertiesSet()` 要真的读 DataSource 元数据，纯单测过不去）。
+剩下 8 个是 `JobController` / `PersonController` / `JdbcPersonRepository` / `PersonImportJobListener`
+的返回值与计数，补单测能杀。也就是说**纯单测模式下这个模块的天花板在 85% 上下**，
+它的得分主要取决于起不起 Spring 上下文和真实库，和白名单"纯单测 + 接近满分"的口径不同。
+要么给 `@Bean` 工厂补一批直接调工厂方法的装配冒烟测试（`asura-ai-alibaba` 的 `AiConfigTest` 是样板），
+要么像 `asura-admin` 那样等测试口径拆开再评估——这条先记着，别当成"已经守住了"。
 
 **这一批学到的一条新东西：变异"存活"有时不是你漏测，而是框架已经把这件事做了。**
 `asura-sse` 的 `SseBroadcaster.lambda$connect$1:78`（超时回调里的 `emitter.complete()`）怎么补都杀不掉，
