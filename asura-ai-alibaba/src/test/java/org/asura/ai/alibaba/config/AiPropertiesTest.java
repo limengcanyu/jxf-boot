@@ -35,6 +35,14 @@ class AiPropertiesTest {
     }
 
     @Test
+    @DisplayName("维度写成 0 这种边界值也要兜底成 256，不能留 0 维向量")
+    void zeroDimensionFallsBack() {
+        // 0 维会让 floorMod(hash, 0) 直接抛 ArithmeticException；边界必须包含 0 本身
+        assertThat(new AiProperties.Vector(0).dimension()).isEqualTo(256);
+        assertThat(new AiProperties.Memory(0).maxHistory()).isEqualTo(50);
+    }
+
+    @Test
     @DisplayName("配了值就原样生效，不被兜底覆盖")
     void keepsConfiguredValues() {
         AiProperties properties = new AiProperties("1.1.0", new AiProperties.Memory(20), new AiProperties.Vector(128));

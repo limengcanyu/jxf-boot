@@ -72,11 +72,21 @@ class AgentServiceImplTest {
     }
 
     @Test
-    @DisplayName("向量搜索工具真的检索，并带相似度")
+    @DisplayName("向量搜索工具真的检索，并带相似度，编号从 1 开始")
     void vectorSearchReturnsHits() {
         String result = agentService.chatWithTools("搜索 杭州西湖", "c1");
 
         assertThat(result).contains("杭州西湖门票价格").contains("命中");
+        // 编号用 i + 1；写成 i - 1 时第一条变成 "-1."，而 "-1. [" 里同样含 "1. ["
+        // 这个子串，所以断言要连行首一起锚定
+        assertThat(result).contains("文档：\n1. [").doesNotContain("-1. [").doesNotContain("0. [");
+    }
+
+    @Test
+    @DisplayName("两个一样长的表达式取先出现的那个，不会被后面的顶掉")
+    void firstOfEqualLengthExpressionsWins() {
+        // 1+1 与 2+2 同为三个字符；判据写成 >= 时后来者会覆盖前者，结果从 1+1=2 变成 2+2=4
+        assertThat(agentService.chatWithTools("计算 1+1 和 2+2", "c1")).contains("1+1 = 2");
     }
 
     @Test
@@ -141,8 +151,10 @@ class AgentServiceImplTest {
         AgentServiceImpl agent = new AgentServiceImpl(chatService, empty,
                 new AiProperties("test", null, new AiProperties.Vector(128)));
 
+        // 引号里必须是剔掉噪声词后的查询词，不能是原消息：把回退条件取反之后
+        // 这里会变成「搜索 杭州西湖」，多带一个"搜索"就改变检索语义
         assertThat(agent.chatWithTools("搜索 杭州西湖", "c1"))
-                .contains("没有匹配").contains("杭州西湖");
+                .contains("没有匹配").contains("「杭州西湖」").doesNotContain("「搜索");
     }
 
     @Test

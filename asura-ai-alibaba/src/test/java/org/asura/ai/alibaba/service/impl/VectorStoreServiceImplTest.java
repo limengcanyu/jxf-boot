@@ -102,6 +102,38 @@ class VectorStoreServiceImplTest {
     }
 
     @Test
+    @DisplayName("删除与清空真的落到存储里：文档键连带 id 索引一起删，不留孤儿")
+    void deleteAndClearTouchUnderlyingStore() {
+        // 只验 search 是不够的：ids 集合里没有这个 id 时 search 本来就不会读到文档，
+        // 所以"删文档不删索引""删索引不删文档"两种半截删除都能骗过检索断言，
+        // 留下的孤儿数据要等下次同名 id 写入才会被发现。这里直接看底层存储。
+        String idsKey = "asura:vector:default:ids";
+        String docKeyPrefix = "asura:vector:default:doc:";
+        List<VectorMatch> matches = store.search("default", "天气", 3);
+        String id = matches.getFirst().id();
+        assertThat(kv.get(docKeyPrefix + id)).isNotNull();
+
+        assertThat(store.deleteDocuments("default", List.of(id))).isEqualTo(1);
+        assertThat(kv.get(docKeyPrefix + id)).isNull();
+        assertThat(kv.members(idsKey)).doesNotContain(id);
+
+        String survivor = store.search("default", "上海", 3).getFirst().id();
+        assertThat(store.clear("default")).isPositive();
+        assertThat(kv.members(idsKey)).isEmpty();
+        assertThat(kv.get(docKeyPrefix + survivor)).isNull();
+    }
+
+    @Test
+    @DisplayName("全零向量的文档相似度就是 0，不算命中")
+    void zeroVectorDocumentIsNotAHit() {
+        // 空白文本的向量是全零，余弦相似度 0；命中判据是 score > 0（开区间），
+        // 放宽成 >= 就会把这种"什么都不是"的文档当命中返回
+        store.addDocuments("zero", List.of(new VectorDocument(null, "   ", null, null)));
+
+        assertThat(store.search("zero", "北京今天天气", 5)).isEmpty();
+    }
+
+    @Test
     @DisplayName("写入时 vector 为空会按内容现算，相同内容得分为 1")
     void computesVectorWhenMissing() {
         store.clear("default");

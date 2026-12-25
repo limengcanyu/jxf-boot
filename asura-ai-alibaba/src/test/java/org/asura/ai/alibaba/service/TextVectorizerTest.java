@@ -7,6 +7,7 @@ import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.asura.ai.alibaba.util.CosineSimilarity;
+import org.assertj.core.data.Offset;
 
 class TextVectorizerTest {
 
@@ -50,11 +51,40 @@ class TextVectorizerTest {
     }
 
     @Test
-    @DisplayName("空文本得到零向量，与任何向量相似度为 0")
+    @DisplayName("空文本得到零向量，维度仍是传入值，与任何向量相似度为 0")
     void blankTextGivesZeroVector() {
         List<Double> zero = TextVectorizer.vectorize("   ", DIM);
+        assertThat(zero).hasSize(DIM);
         assertThat(zero).allMatch(value -> value == 0.0);
         assertThat(CosineSimilarity.of(zero, TextVectorizer.vectorize("北京", DIM))).isZero();
+    }
+
+    @Test
+    @DisplayName("哈希决定落桶位置与符号：asura 落 2 号位取正、vector 落 3 号位取负")
+    void hashDrivesIndexAndSign() {
+        // 两个英文词各算一个 token：asura 的 HashMap 高位为偶（符号 +1），
+        // vector 为奇（符号 -1），128 维降到 4 维后分别落在 2、3 号桶。
+        // 这条断言把"取哪一位做符号""桶下标怎么算"钉死：把符号位取反、把
+        // 位移方向换成左移、把 & 换成 |，或者把累加改成都减，四个分量都会变。
+        List<Double> vector = TextVectorizer.vectorize("asura vector", 4);
+        double unit = Math.sqrt(0.5);
+
+        assertThat(vector).hasSize(4);
+        assertThat(vector.get(0)).isCloseTo(0.0, Offset.offset(1e-12));
+        assertThat(vector.get(1)).isCloseTo(0.0, Offset.offset(1e-12));
+        assertThat(vector.get(2)).isCloseTo(unit, Offset.offset(1e-12));
+        assertThat(vector.get(3)).isCloseTo(-unit, Offset.offset(1e-12));
+    }
+
+    @Test
+    @DisplayName("CJK 区间两端（一 U+4E00、鿿 U+9FFF）都算中文，按单字+二字组切")
+    void cjkRangeBoundariesAreInclusive() {
+        // 必须用两个字：CJK 字符同时满足 isLetterOrDigit，只给一个字时
+        // 即使被排除在 CJK 区间外，也会走英文整词分支产出同样的单字 token。
+        // 两个字才看得出差别——中文分支给"单字、二字组、单字"三个 token，英文分支只给一个。
+        assertThat(TextVectorizer.tokenize("\u4E00\u4E00")).containsExactly("\u4E00", "\u4E00\u4E00", "\u4E00");
+        assertThat(TextVectorizer.tokenize("\u9FFF\u9FFF"))
+                .containsExactly("\u9FFF", "\u9FFF\u9FFF", "\u9FFF");
     }
 
     @Test
