@@ -54,3 +54,11 @@ asura-rocketmq	RocketMqConfig.parcelProducer:39	VoidMethodCallMutator：删掉 `
 asura-rocketmq	ParcelTracePublisher.send:82	ConditionalsBoundaryMutator：`delayLevel > 0` 的 `>` 改成 `>=`。只有 delayLevel == 0 有分歧，此时会多给消息写一个 delayTimeLevel=0 的属性；broker 侧同样是 `delayLevel > 0` 才排延迟队列，0 照样立即投递，到达语义不变，等价。
 asura-rocketmq	ParcelAlertListener.consumeMessage:56	MathMutator：`System.currentTimeMillis() - raw.getBornTimestamp()` 的减法改成加法。结果只拼进一行 info 日志的 delayMs，既不进 `ReceivedAlert`（记的是收到时刻本身），也不参与重投判定，外部不可观测，等价。
 asura-rocketmq	ParcelTraceListener.consumeMessage:51	NegateConditionalsMutator：`if (projection.apply(trace))` 取反。两分支的差别只有 log.info 文案（"已入时间线" vs "重复轨迹已忽略"），`apply` 都在 if 前就已调用，返回值与 ConsumeOrderlyStatus 不受影响，等价。
+asura-liteflow	OrderFlowService.place:46	MathMutator：`(System.nanoTime() - startNanos) / 1_000_000` 的减法改成加法。算出来的 costMillis 只拼进下单完成那行日志，不进 `PlaceOrderResult`、也不参与任何判定，外部不可观测，等价。
+asura-liteflow	OrderFlowService.place:46	MathMutator：同上，`/ 1_000_000` 改成 `* 1_000_000`。只影响日志里的耗时数值（纳秒乘法会得到一个天文数字），响应与链路执行结果完全一致，等价。
+asura-schedule	SettlementService.processBatch:65	NegateConditionalsMutator：`if (!batch.isEmpty())` 取反。两分支只决定要不要打那行"结算批处理完成"的 info 日志，`BatchResult` 的四个字段与返回时机都不变，等价。
+asura-schedule	SettlementService.settleOne:84	BooleanFalseReturnValsMutator：`return markFailed(...)` 换成 `return false`。`markFailed` 的唯一返回路径就是 `false`（落库成功、落库失败都一样），换成常量与调用结果逐位相同，等价。
+asura-schedule	SettlementService.settleOne:90	BooleanFalseReturnValsMutator：同上，`catch (RuntimeException)` 分支的 `return markFailed(...)` 换成常量 `false`，等价。
+asura-schedule	SettlementService.markFailed:109	NegateConditionalsMutator：`if (updated.status() == SettlementStatus.DEAD)` 取反。两分支分别是"转人工处理"的 error 日志与"下一轮重试"的 warn 日志，返回值同为 `false`、记录状态早已写回，外部（计数、接口、重试行为）不可区分，等价。
+asura-schedule	JobExecutionRecorder.clear:76	VoidMethodCallMutator：删掉 `maxRunning.clear()`。`maxRunning` 的键集始终是 `running` 键集的子集（每次 `onStart` 两个 map 一起写），下一行 `running.forEach` 会把每个键重新放一遍，删掉 clear 与不删完全等效；要区分只能构造"只在 maxRunning 里的键"，而代码里不存在这种路径，等价。
+asura-schedule	QuartzJobConfig.lambda$settlementJobRegistrar$0:27	NegateConditionalsMutator：`if (properties.settlement().autoRegister())` 取反。两分支只打不同的 info 日志，`admin.ensureRegistered()` 在 if 之前就已调用，任务注册与调度状态不变，等价。

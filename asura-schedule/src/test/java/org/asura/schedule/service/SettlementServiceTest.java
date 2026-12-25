@@ -57,6 +57,18 @@ class SettlementServiceTest {
     }
 
     @Test
+    @DisplayName("limit=0 是合法的空转：什么都不捞，也不该像负数那样抛")
+    void zeroLimitIsNoOp() {
+        SettlementService.BatchResult result = service.processBatch(0);
+
+        assertThat(result.picked()).isZero();
+        assertThat(result.succeeded()).isZero();
+        assertThat(result.failed()).isZero();
+        assertThat(repository.findAll()).extracting(SettlementRecord::status)
+                .containsOnly(SettlementStatus.PENDING);
+    }
+
+    @Test
     @DisplayName("失败计数逐轮累加，达到上限转 DEAD 且不再被捞起")
     void failedRecordBecomesDeadAfterMaxRetry() {
         service.processBatch(10);

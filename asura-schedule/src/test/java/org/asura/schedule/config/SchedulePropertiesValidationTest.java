@@ -26,6 +26,13 @@ class SchedulePropertiesValidationTest {
     }
 
     @Test
+    @DisplayName("batch-size=1 是合法下界：一轮只处理一条")
+    void acceptsBatchSizeOne() {
+        assertThat(settlement("settlementJob", "0/2 * * * * ?", 1, 3, Duration.ZERO).batchSize())
+                .isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("max-retry=0 是合法配置（只跑一次不重试），负数才拒绝")
     void acceptsZeroMaxRetryButRejectsNegative() {
         assertThatCode(() -> settlement("settlementJob", "0/2 * * * * ?", 5, 0, Duration.ZERO))

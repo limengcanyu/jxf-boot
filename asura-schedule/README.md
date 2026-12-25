@@ -203,7 +203,7 @@ detail 用 `请求未能完成：HTTP xxx` 而不是父类塞进来的 `ex.getMe
 ## 5. 测试
 
 ```bash
-# 单元：104 条，不启 Spring、不连库
+# 单元：107 条，不启 Spring、不连库
 mvn -B -pl asura-schedule -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成：18 条（3 存储 + 3 执行行为 + 8 HTTP + 2 cron 自动触发/暂停语义 + 2 cron 时区）
@@ -220,7 +220,7 @@ mvn -B -pl asura-schedule -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fal
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-单元测试 104 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
+单元测试 107 条，覆盖到管理器的每条分支（任务/触发器不存在、Scheduler 异常翻译、
 多实例同时注册的 `ObjectAlreadyExistsException`、cron 变更重排 / 未变不动 / 非 CronTrigger 不碰、
 `auto-register=false` 摘残留触发器、任务在但没挂触发器时 409）、
 `Job` 成功与失败两条路径、四个 DTO 转换、两个 Controller 的 HTTP 契约、`ScheduleProperties` 默认值与启动注册器、

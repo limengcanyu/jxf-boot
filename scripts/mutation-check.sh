@@ -57,6 +57,7 @@ MUTATION_MODULES=(
   asura-i18n
   asura-jackson
   asura-knife4j
+  asura-liteflow
   asura-log
   asura-logstash
   asura-modulith-structure
@@ -74,6 +75,7 @@ MUTATION_MODULES=(
   asura-redisson-interface
   asura-resilience
   asura-rocketmq
+  asura-schedule
   asura-security
   asura-skywalking
   asura-sse

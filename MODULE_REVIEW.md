@@ -6560,6 +6560,55 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 `scripts/mutation-equivalents.txt` +6 行、`TESTING.md`、`asura-rocketmq/README.md`（单测 129 → 133）。
 
 
+### 4.6.261 asura-liteflow 进白名单（47 → 48）
+
+**首跑探针**：95.2%（138/145），7 个存活。补完 143/145 = **98.6%**，剩 2 条等价。
+
+**这批的共性是"拿被测量的对象自己当期望值"和"三个分支只测了标题"**：
+
+- `InsufficientStockException` 的 409 断言里 `available` 直接传了 0，正好等于 `PrimitiveReturnsMutator` 的产物——
+  把 `getAvailable()` 改成恒返 0 也过。改成"需要 5、可用 3"这种非 0 值。
+- 框架兜底分支只断言 4xx 是「请求不合法」、5xx 是「服务内部错误」两个标题，两条 `detail`
+  （「请求无法处理，请检查请求参数」/「服务处理请求时发生内部错误」）互换或都写成一句照样绿。
+- `handlePaymentRejected` 只钉了 `singleLimit`，`amount` 删掉没人管——前端此时只知道"限额 5000"、
+  不知道被拒的是多少钱。
+- `ValidateComponent` 只测了 100 件被拒，99（闭区间上界）没测；`OrderContext.getOrderNo()` 全模块无人读，
+  它是日志与审计串联一次请求的唯一线索，返回空串也能过。
+
+**2 条等价**：`OrderFlowService.place` 里 `(nanoTime - start) / 1_000_000` 的减法与除法，算出的 `costMillis`
+只进那行"下单完成"日志，不进 `PlaceOrderResult`。
+
+**同步**：白名单 +1（48）、基线 +1 行（98.6 / 145）、等价表 +2 行、`TESTING.md`、`asura-liteflow/README.md`（单测 84 → 86）。
+
+
+### 4.6.262 asura-schedule 进白名单（48 → 49）
+
+**首跑探针**：92.0%（172/187），15 个存活。补完 181/187 = **96.8%**，剩 6 条等价。
+
+**这批最值得记的是"Controller 只验返回体，不验动作"**：`JobController` 的 `runOnce`/`pause`/`resume` 与
+`SettlementController.reset` 都只断言了返回的 JSON。因为下游是 `@MockitoBean`，把
+`admin.runOnce()` / `admin.pause()` / `admin.resume()` / `settlementService.reset()` 整行删掉，
+接口照样返回 202 / PAUSED / NORMAL / 汇总——"收到请求但什么也没做"是最难从接口上发现的故障。
+四处各补一条 `verify`。
+
+**`JobExecutionRecorder` 的并发计数只能靠推演来测**：`running` 没有 getter，唯一出口是峰值 `maxConcurrent`。
+
+- `clear()` 里 `maxRunning.clear()` 删掉是等价的（`maxRunning` 的键集是 `running` 的子集，下一行 `forEach` 会全量重放），
+  但那个 `forEach` 本身不能删：clear 时还有任务在跑（`onStart` 后不 `onFinish`），峰值基线要从当前并发重建，
+  删了就显示成"从未并发过"。
+- `onFinish` 的 `Math.max(0, current - 1)` 改成恒返 0 也等价——除非把"减 1"用出来：
+  `start ×2 → finish → start ×2`，真实并发是 3，归零的实现只算到 2，重入告警从此不响。补这条才杀得掉。
+
+**其余"只测了一半"**：`InMemorySettlementRepository.reset` 的 `store.clear()` 只测了同 id 覆盖（种子本来就会覆盖它），
+补一条种子外的新记录 `S-99` 才算真测到清空；`processBatch` 的 `limit < 0` 只测了负数，0 是合法空转没测；
+`ScheduleProperties.Settlement` 的 `batch-size < 1` 只测了 0/负数，下界 1 没测。
+
+**6 条等价**：`if (!batch.isEmpty())` 与 DEAD 判定都只差日志分支；`settleOne` 两处 `return markFailed(...)`
+恒返 false，换成常量相同；`maxRunning.clear()` 被下一行覆盖；`autoRegister` 两分支只差日志。
+
+**同步**：白名单 +1（49）、基线 +1 行（96.8 / 187）、等价表 +6 行、`TESTING.md`、`asura-schedule/README.md`（单测 104 → 107）。
+
+
 ### 4.6.258 asura-security 进白名单（44 → 45）
 
 **首跑探针**：91.6%（152/168），14 个存活 + 2 个无覆盖变异。补完 **166/168 = 100.0%**，零存活零等价。

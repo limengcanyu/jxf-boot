@@ -80,9 +80,12 @@ class InMemorySettlementRepositoryTest {
     @DisplayName("reset 把数据恢复成种子状态")
     void resetRestoresSeed() {
         repository.save(record("S-1", SettlementStatus.DEAD, 9));
+        // 种子之外的新记录：只覆盖同 id 的话，删掉 store.clear() 也看不出来
+        repository.save(record("S-99", SettlementStatus.DONE, 0));
         repository.reset();
 
         assertThat(repository.find("S-1").orElseThrow().status()).isEqualTo(SettlementStatus.PENDING);
+        assertThat(repository.find("S-99")).as("reset 必须把非种子记录一起清掉").isEmpty();
         assertThat(repository.findAll()).hasSize(6);
     }
 

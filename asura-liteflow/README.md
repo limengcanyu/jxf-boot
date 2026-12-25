@@ -155,7 +155,7 @@ curl -s -X POST localhost:8100/api/orders/place \
 ## 5. 测试
 
 ```bash
-# 单元：84 条，不启 Spring、不需要 Docker，行覆盖 392/392 = 100%，分支 74/74、方法 117/117
+# 单元：86 条，不启 Spring、不需要 Docker，行覆盖 392/392 = 100%，分支 74/74、方法 117/117
 mvn -B -pl asura-liteflow -am test -Dtest='!*IT'
 
 # 集成：19 条（6 条链路行为 + 11 条 HTTP + 1 条旁路失败 + 1 条审计失败），约 12 秒，不需要 Docker
