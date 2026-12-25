@@ -6683,6 +6683,26 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.274 asura-redis-reactive 计时断言的变异在 CI 上假存活（修的是测试，不是代码）
+
+**现象**：run `51736287013`（sha `2b0cda5f`）的变异 job 失败，`asura-redis-reactive` 报 99.5%（191/192），
+基线是 100.0%/192。唯一存活的是 `ProfileService.lambda$loadSlowly$0:58`——`LockSupport.parkNanos(20_000_000L)`
+被 `VoidMethodCallMutator` 删掉。同一份代码在 `main` 的 run `51736318624` 里却是 success，本机也一直 100%。
+
+**根因是计时断言的噪声盖过了信号**：原用例只回源一次、断言 `elapsed >= 20ms`，而删掉 `parkNanos` 后
+这条链路的真实耗时不是 0——runner 上首次调用要冷加载类、JIT 编译、建 `boundedElastic` 调度器，
+这些开销在 2 核机器上单次就能超过 20ms，断言照样成立，变异自然活下来。和 4.6.273 是同一类病：
+**靠"碰"（碰线程调度、碰计时窗口）而不是靠状态**。
+
+**改法是把信号放大一个数量级**：连续回源 10 个不同 userId（`slow0`…`slow9`，各自 mock 未命中 + 写回），
+断言总耗时 `>= 150ms`。真 park 时下限是 10×20ms=200ms；变异后只剩 10 次框架开销，实测 55ms 量级，
+两者差一个数量级，噪声再大也盖不住。人工删掉 `parkNanos`，该用例必红在 `ProfileServiceTest.java:105`
+（`expecting actual: 55L to be greater than or equal to: 150L`）。源码已还原，模块单测 113 条全绿、
+探针 192/192 PASS（100.0%）。
+
+**沉淀的判据**：单次计时断言的下限必须比该路径的框架开销高一个数量级，否则改成多轮累计——
+已写进 `TESTING.md` 第 6 条硬规矩。
+
 ### 4.6.273 asura-http-client 双重检查锁的变异在 CI 上假存活（修的是测试，不是代码）
 
 **现象**：run `51727258826`（sha `7ea19b19`）的变异 job 失败，`asura-http-client` 报 97.3%（72/74），

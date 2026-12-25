@@ -2588,6 +2588,12 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    （能卡在锁上，说明外层查询已确认未命中）→ 主线程在锁内（可重入）把缓存填上 → 放锁，
    等锁的线程进同步块时必定命中第二道检查。人工把 `return raced` 改成 `return null`，这条用例必红。
    凡是"靠多线程碰概率才盖到"的分支，都按这个思路改写；改不动就如实登记为 PIT 漏选，不要留运气。
+   **计时型断言同理，要把信号放大到噪声盖不住**。`asura-redis-reactive` 的 `ProfileService.loadSlowly`
+   用 `LockSupport.parkNanos(20ms)` 演示"回源很慢"，原用例只回源一次、断言 `elapsed >= 20ms`；
+   runner 上首次调用的冷加载类、JIT、建 boundedElastic 调度器的开销就能超过 20ms，删掉 `parkNanos`
+   照样绿（run `51736287013`，99.5% < 基线 100.0% 判 FAIL）。现在改成连续回源 10 个不同 userId、
+   断言总耗时 `>= 150ms`：真 park 时下限 200ms，变异后只剩 10 次框架开销，差一个数量级。
+   一条经验：**单次计时断言的下限必须比该代码路径的框架开销高一个数量级**，否则就改成多轮累计。
 
 ### 与覆盖率的关系
 
