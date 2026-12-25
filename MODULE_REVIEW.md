@@ -6683,6 +6683,40 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.270 asura-restful 进白名单（56 → 57）
+
+**首跑探针**：91.8%（168/183），15 个存活。补完 **177/183 = 96.7%**，6 条等价。
+
+**密码只在存储里，测试只看了响应**：`hashPassword` 换成 `return ""` 全绿——响应体里本来就没有 password 字段，
+所以「密码不泄露」的断言永远成立，而账号建出来是空密码。补反射读 `userStorage`，断言存储值
+＝ SHA-256 十六进制、64 位、不等于明文，并且 `updateUser` 改完密码后存储值换成了新哈希
+（`setPassword` 删掉也绿，因为改密码接口只回 200）。
+
+**`setUpdatedAt` 两处删掉也绿**：`UserServiceImpl.updateUser` 与 `OrderServiceImpl.updateOrder`。
+补"改完 `updatedAt` 不再等于 `createdAt`"——不然"最后修改时间"永远停在创建那一刻。
+
+**删除接口只断言 200 + `body.code`**：`OrderController.deleteOrder` 的 `orderService.deleteOrder(id)` 删掉，
+接口照样 200（只是删了个寂寞）。这个测试类是 `@SpringBootTest`（真 service、不 mock），所以不能用 `verify`，
+改成"删完再查必须 404"。
+
+**三处边界只测了越界侧**：`handleUploadTooLarge` 的 `limit > 0`（补 `limit=0` 走简短提示，
+否则会拼出"上限 0 字节"）、`parameterName` 的 `lastDot >= 0`（补路径以点号开头 `.page` 仍取 `page`）、
+`safeName` 的 `slash >= 0`（补绝对路径 `/etc/passwd`、`\boot.ini` —— 分隔符在第 0 位时也必须剥掉）。
+
+**`OpenApiConfig.customOpenAPI` 没有测试类**：返回 null 也能过，等于 `/v3/api-docs` 整份变空。
+新建 `OpenApiConfigTest` 钉住标题、版本、`server url`（端口与 context-path 要拼进去，硬编码 `/api` 时
+Swagger UI 的"试一试"全打到 8080）。
+
+**6 条等价**：
+- `existsByUsername` / `existsByEmail` 的"排除自己"过滤各 2 条（取反 + 恒 true）。调用点 `updateUser`
+  已经先判 `!newValue.equals(user.getOldValue())` 才进来查重，所以走到这里时"自己"一定不命中新值，
+  排除与否都不影响结果。**若哪天去掉调用点的前置判断，这 4 条会立刻变成真缺口。**
+- `PageSupport.slice` 的两个边界（`size <= 0`、`from >= size`）：继续往下算，`from`/`to` 都会被夹到
+  同一个值，`subList(x, x)` 仍是空列表，与提前返回一致。
+
+**同步**：白名单 +1（57）、基线 +1 行（96.7 / 183）、等价表 +4 行、`TESTING.md`、模块 README（单测 119）。
+
+
 ### 4.6.269 asura-mybatis-plus-druid-multi-datasource 进白名单（55 → 56）
 
 **首跑探针**：94.6%（191/202），11 个存活。补完 **200/202 = 99.0%**，2 条等价。

@@ -219,7 +219,7 @@ pom 里删掉 `knife4j-openapi3-jakarta-spring-boot-starter`，改成 `springdoc
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-restful -am test                 # 116 条单元
+mvn -B -pl asura-restful -am test                 # 119 条单元
 mvn -B -pl asura-restful -am verify -Pintegration # + 20 条集成
 ```
 
@@ -231,9 +231,10 @@ mvn -B -pl asura-restful -am verify -Pintegration # + 20 条集成
 | `OrderControllerTest` | 13 | 创建、20 单订单号不重复、金额为 0 被拒、金额 3 位小数与 21 位整数被拒、备注 201 字被拒、越界分页、size>100 被拒、`sortDir` 大小写与非白名单值、状态流转、非法状态、删除 |
 | `UserServiceImplTest` | 14 | 改用户名/邮箱的唯一性复查（含"改成自己原来的值"、邮箱大小写不敏感、用户名仍敏感）、四列排序 × 两方向、SHA-256 拿不到时转 500、更新被拒时一个字段都不改、并发注册同名只成功一次、并发改同一用户响应与存储一致、**两个不同用户并发改成同一个用户名只成功一次** |
 | `OrderServiceImplTest` | 14 | 状态机 0→1→2→3、终态/跳级/回退/发货后取消被拒、同状态幂等、`status=null`、非法状态、排序白名单、订单号跨天归零、删除后列表为空、并发打同一单不出现"取消后又变已支付" |
-| `GlobalExceptionHandlerTest` | 26 | 十五个 handler 分支（新增 406）：业务码映射与 999 回落、字段/类级校验错误归集与同字段合并、`HandlerMethodValidationException`（含无名参数与跨参数约束）、约束违反（key 只留参数名）、**两条参数校验路径 key 形状一致**、缺参与类型不匹配、坏 JSON、404/405/415、上传超限 413（含上限未知）、缺 multipart 部件、multipart 解析失败、兜底 500；另两条钉住"406 带 body"与"每条出口都声明 `Content-Type`" |
+| `GlobalExceptionHandlerTest` | 28 | 十五个 handler 分支（新增 406）：业务码映射与 999 回落、字段/类级校验错误归集与同字段合并、`HandlerMethodValidationException`（含无名参数与跨参数约束）、约束违反（key 只留参数名）、**两条参数校验路径 key 形状一致**、缺参与类型不匹配、坏 JSON、404/405/415、上传超限 413（含上限未知）、缺 multipart 部件、multipart 解析失败、兜底 500；另两条钉住"406 带 body"与"每条出口都声明 `Content-Type`" |
 | `BusinessExceptionTest` | 2 | 四个工厂的码值、带 cause 的构造器 |
 | `FileUploadControllerTest` | 12 | 文件名清洗（穿越、Windows 路径、控制字符、`.`/`..`）、落盘、空文件、多文件 207、磁盘失败、空/null 数组、落盘路径越界被拒 |
+| `OpenApiConfigTest` | 1 | 文档元信息：标题、版本、server url 含端口与 context-path |
 | `HealthControllerTest` | 2 | 服务名/版本/UP 与时间戳、缺省回 unknown |
 | `IdExampleControllerTest` | 3 | hello、UUID v7 与 ULID 可反解时间 |
 | `AsuraRestfulApplicationTest` | 3 | 注解、构造器、`main` 委托 `SpringApplication.run` |

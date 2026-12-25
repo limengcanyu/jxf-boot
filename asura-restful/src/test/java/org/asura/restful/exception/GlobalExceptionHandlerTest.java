@@ -189,6 +189,22 @@ class GlobalExceptionHandlerTest {
         assertThat(response.getBody().data()).containsEntry("listUsers.", "不能为空");
     }
 
+    /** 点在第一位（path 以点开头）也是"能切出参数名"的合法情况，要把点去掉。 */
+    @Test
+    @DisplayName("约束路径以点号开头时仍取点后的部分")
+    void constraintPathStartingWithDotStillYieldsTheName() {
+        ConstraintViolation<?> violation = mock(ConstraintViolation.class);
+        Path path = mock(Path.class);
+        when(path.toString()).thenReturn(".page");
+        when(violation.getPropertyPath()).thenReturn(path);
+        when(violation.getMessage()).thenReturn("最小不能小于1");
+
+        ResponseEntity<ApiResponse<java.util.Map<String, String>>> response =
+                handler.handleConstraintViolationException(new ConstraintViolationException(Set.of(violation)));
+
+        assertThat(response.getBody().data()).containsEntry("page", "最小不能小于1");
+    }
+
     @Test
     @DisplayName("两条参数校验路径给出同一种 key：客户端不必区分走了哪条")
     void bothValidationPathsUseTheSameKeyShape() {
@@ -357,6 +373,16 @@ class GlobalExceptionHandlerTest {
                 handler.handleUploadTooLarge(new MaxUploadSizeExceededException(-1));
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONTENT_TOO_LARGE);
+        assertThat(response.getBody().message()).isEqualTo("上传文件超过大小限制");
+    }
+
+    /** 上限恰好是 0 也算"未知"（> 0 才是有效上限），不能拼出"上限 0 字节"。 */
+    @Test
+    @DisplayName("上限为 0 时同样走简短提示")
+    void uploadTooLargeWithZeroLimit() {
+        ResponseEntity<ApiResponse<Void>> response =
+                handler.handleUploadTooLarge(new MaxUploadSizeExceededException(0));
+
         assertThat(response.getBody().message()).isEqualTo("上传文件超过大小限制");
     }
 

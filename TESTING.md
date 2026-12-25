@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 56 个模块，约 25 分钟
+./scripts/mutation-check.sh --all                # 白名单 57 个模块，约 26 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2530,7 +2530,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 五条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 56 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   白名单现在 57 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
    `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-camunda` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
@@ -2543,10 +2543,10 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    `asura-mybatis-plus-sharding-jdbc` /
    `asura-neo4j` / `asura-postgresql` /
    `asura-rabbitmq` / `asura-redis` / `asura-redis-jedis` / `asura-redis-reactive` / `asura-redisson` /
-   `asura-redisson-interface` / `asura-resilience` / `asura-rocketmq` / `asura-schedule` / `asura-security` /
+   `asura-redisson-interface` / `asura-resilience` / `asura-restful` / `asura-rocketmq` / `asura-schedule` / `asura-security` /
    `asura-shardingsphere` / `asura-skywalking` / `asura-sse` /
    `asura-ssl` / `asura-statemachine` / `asura-temporal` / `asura-tree` / `asura-webflux`
-   ——纯单测、有真实断言。`--all` 56 个模块、6300 多个变异，Intel Mac 实测约 25 分钟
+   ——纯单测、有真实断言。`--all` 57 个模块、6500 多个变异，Intel Mac 实测约 26 分钟
    （40 个模块约 780 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **探针必须一个模块一个模块跑**。`--keep-going` 一次跑四个模块时，PIT 的 minion 与四个
@@ -2667,8 +2667,9 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-shardingsphere` | 98.8% | 344 | 首跑 94.5%（19 个存活），成因与 `asura-mybatis-plus-sharding-jdbc` 同构：`PhysicalDataSourceRegistry.build` 的六条建池 setter 只被"建了池、`names()` 对得上"覆盖（补 driver/username/password/`maxActive=7` 逐项回读）；415 的 `supported`、406 的 `producible` 只钉了中文 detail、没钉 `properties`；`handleUnexpected` 在 `ErrorResponse` 不带 instance 时补请求 URI 的分支没测——`setInstance` 删掉后仍是 500 而不是带 instance 的 500；`readableReason` 的 `sourceIndex > 0` 边界（整条消息以 ` at [Source:` 开头，截成空串会退化成兜底文案）；`OrderService.require` 只测了 -1、没测 0（`<= 0` 的 `<=` 侧），`page` 与 `PageResult` 都只有越界侧、没有 `current=1`/`size=1` 的合法端点；`Order.create` 的 `amount.signum() <= 0` 只测了 -0.01、0.00 没测；`OrderConverter.toEntity` 的 `setCreatedAt` 删掉也不会报错（补 `getCreatedAt()` 断言）；`OrderController.delete` 只断言 204、不 verify 服务层调用，删空壳也能过；两个 `CreateXxxRequest.toCommand()` 全模块无人调用（返回 null 也绿，新建两个测试类）。98.8%，4 条等价（`setDriverClassName` 会被 Druid 按 url 反推补上同值、`setInitialSize`/`setMinIdle` 配置值与 Druid 默认同为 0、`PrimaryReadHint` 的 `setWriteRouteOnly` 在单分片规格下无对应规则且 `HintManager` 是静态单例无法注入验证）。 |
 | `asura-mybatis-plus` | 100.0% | 251 | 首跑 94.4%（14 个存活），补完零存活零等价——第二个满分模块。成因集中在"断言只覆盖了默认值/正常侧"：`PhysicalDataSourceRegistry` 之外的 `AddressConverter.toEntity` 只断言 `id`/`userId` 与两个时间戳，`receiver`/`phone`/`detail` 三列删掉也绿（补逐列对账 + 已持久化地址的 id 透传）；`User.requireAge` 的 `1~150` 只有 0 reject 与 151 reject，两个端点 1／150 都没测；`User.hashCode` 返回常数能被 `hasSameHashCodeAs` 骗过（同 id 两个对象哈希本来就该相等，补"不同 id 哈希必须不同"）；`UserRepositoryImpl.save` 的更新分支返回值没人接（改成 null 也绿）；`AuditLogInterceptor.shouldAudit` 的 `type == INSERT||UPDATE||DELETE` 换成 `true` 测不出——`userSelectsAreNotAudited` 只 `verifyNoInteractions(auditLogMapper)`，而 `record()` 先把异常吞在 `getBoundSql`/`insert` 里，`auditLogMapper` 一次都不会被碰（补 `verify(provider, never()).getObject()`）；`UserSummaryRow.getId/getAge` 两个投影列没断言（补 id/age）；`UserEntity.getDeleted` 只测了 0，补 `deleted=1` 回读（新建 `UserEntityTest`）；`handleExceptionInternal` 的 `headers.putAll` 没测（补 405 的 `Allow` 透传）；`readableDetail` 的第三条兜底文案没人调用（补直接断言）。 |
 | `asura-mybatis-plus-druid-multi-datasource` | 99.0% | 202 | 首跑 94.6%（11 个存活）：`Order` 的 `orderNo.length() > 64` 与 `amount.compareTo(MAX_AMOUNT) > 0` 都只有越界侧（补 64 字符 + 金额恰好 9999999999.99 都放行）；`OrderItem` 三处同理（补 128 字符、`price=0.00` 不是负数、恰好 10 位整数）；`OrderConverter.toEntity` 的 `setId` 没人看（补"已有主键必须透传"，否则取消订单会变成插入）；`DataSourceConfig.dataSource` 的 `setLenientFallback(false)` 删掉也绿——宽松回退一开，上下文里的库没配数据源就**悄悄落到主库**（补反射读 `lenientFallback=false`，该方法 protected 拿不到 getter）；`DataSourceAspect.resolveAnnotation` 的"先查最具体方法"只在 `setProxyTargetClass(true)` 下测过（method 与 specificMethod 是同一个），补「注解只标在实现类方法、代理是接口代理」的场景。2 条等价（`poll` 的 `HOLDER.remove()` 删掉后空栈仍然返回 null、`compensate` 的 `!decrementOrderCount()` 取反只差一条 warn 日志）。 |
+| `asura-restful` | 96.7% | 183 | 首跑 91.8%（15 个存活）：`UserServiceImpl.hashPassword` 的返回值没人验（存储里改成空串也绿——账号建出来就有空密码；补"存储值＝SHA-256 十六进制、64 位、不等于明文"）；`updateUser` 的 `setPassword`/`setUpdatedAt` 两行删掉也绿（补改完密码确实是新哈希、`updatedAt` 不再等于 `createdAt`；通过反射读内存存储，密码不进响应体，只能从这里验）；`OrderServiceImpl.updateOrder` 的 `setUpdatedAt` 同理；`OrderController.deleteOrder` 只断言 200 + body.code（补"再查一次必须 404"，否则删接口退化成空壳）；`GlobalExceptionHandler.handleUploadTooLarge` 的 `limit > 0` 与 `parameterName` 的 `lastDot >= 0` 边界（补 `limit=0` 走简短提示、路径以点号开头仍取点后的名字）；`FileUploadController.safeName` 的 `slash >= 0`（补绝对路径 `/etc/passwd` 与 `\boot.ini`）；`OpenApiConfig.customOpenAPI` 返回 null 也能过（新建测试钉住标题/版本/server url）。6 条等价：`existsByUsername`/`existsByEmail` 的"排除自己"过滤各 2 条（调用点已先判新值≠旧值，排除逻辑冗余）、`PageSupport.slice` 两个边界（`size=0` 与 `from==size` 继续往下算得到的仍是空列表）。 |
 
-**还没做的**：白名单 56 个模块（占 75 个模块的 75%）。扩白名单是下一步，
+**还没做的**：白名单 57 个模块（占 75 个模块的 76%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

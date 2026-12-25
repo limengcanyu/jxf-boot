@@ -60,6 +60,18 @@ class OrderServiceImplTest {
         assertThat(service.updateOrder(order.id(), 1).statusDesc()).isEqualTo("已支付");
         assertThat(service.updateOrder(order.id(), 2).statusDesc()).isEqualTo("已发货");
         assertThat(service.updateOrder(order.id(), 3).statusDesc()).isEqualTo("已完成");
+        // 每次流转都要刷新 updatedAt，否则"最后更新时间"永远停在创建那一刻
+        assertThat(storedOrder(order.id()).getUpdatedAt()).isNotEqualTo(storedOrder(order.id()).getCreatedAt());
+    }
+
+    @SuppressWarnings("unchecked")
+    private java.util.Map<String, org.asura.restful.entity.Order> storage() {
+        return (java.util.Map<String, org.asura.restful.entity.Order>)
+                ReflectionTestUtils.getField(service, "orderStorage");
+    }
+
+    private org.asura.restful.entity.Order storedOrder(String id) {
+        return storage().get(id);
     }
 
     @Test
