@@ -5,6 +5,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 import org.apache.rocketmq.client.consumer.DefaultMQPushConsumer;
+import org.apache.rocketmq.common.ServiceState;
 import org.apache.rocketmq.client.producer.DefaultMQProducer;
 import org.asura.rocketmq.MessageTags;
 import org.asura.rocketmq.listener.ParcelAlertListener;
@@ -23,7 +24,9 @@ import org.junit.jupiter.api.Test;
 class RocketMqConfigTest {
 
     private static final RocketMqProperties PROPERTIES = new RocketMqProperties(
-            "127.0.0.1:9876", "producer-g", "trace-topic", "trace-cg", "alert-cg", 3000, 3);
+            // 超时刻意取一个不等于 DefaultMQProducer 默认值（3000）的数：
+            // 用 3000 的话，就算 setSendMsgTimeout 被删掉，getter 读到的还是 3000，断言形同虚设
+            "127.0.0.1:9876", "producer-g", "trace-topic", "trace-cg", "alert-cg", 4321, 3);
 
     private final RocketMqConfig config = new RocketMqConfig();
 
@@ -34,8 +37,12 @@ class RocketMqConfigTest {
         try {
             assertThat(producer.getProducerGroup()).isEqualTo("producer-g");
             assertThat(producer.getNamesrvAddr()).isEqualTo("127.0.0.1:9876");
-            assertThat(producer.getSendMsgTimeout()).isEqualTo(3000);
+            assertThat(producer.getSendMsgTimeout()).isEqualTo(4321);
             assertThat(producer.getRetryTimesWhenSendFailed()).isEqualTo(2);
+            // 起没起过是两回事：只断言参数的话，删掉 start() 测试照样绿，
+            // 而没启动的生产者第一次 send 就会抛「服务未启动」
+            assertThat(producer.getDefaultMQProducerImpl().getServiceState())
+                    .isEqualTo(ServiceState.RUNNING);
         } finally {
             producer.shutdown();
         }
@@ -84,6 +91,7 @@ class RocketMqConfigTest {
 
         assertThat(withMock.parcelAlertConsumer(PROPERTIES, listener)).isSameAs(consumer);
 
+        verify(consumer).setNamesrvAddr("127.0.0.1:9876");
         verify(consumer).subscribe("trace-topic", MessageTags.ALERT_SUBSCRIPTION);
         verify(consumer).registerMessageListener(listener);
         verify(consumer).start();

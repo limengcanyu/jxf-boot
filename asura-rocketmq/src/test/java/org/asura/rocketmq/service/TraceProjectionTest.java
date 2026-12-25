@@ -9,6 +9,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import org.asura.rocketmq.domain.ParcelTimeline;
 import org.asura.rocketmq.domain.ParcelTrace;
 import org.asura.rocketmq.domain.TraceStatus;
 import org.junit.jupiter.api.BeforeEach;
@@ -114,6 +115,10 @@ class TraceProjectionTest {
         projection.apply(trace("WB-2", 1));
 
         assertThat(projection.all()).hasSize(2);
+        // 顺序必须按运单号定，不能跟着 HashMap 的哈希顺序走：
+        // /api/parcels 的输出要稳定，否则同一个查询两次刷新顺序不同，前端分页和人工比对都会错
+        assertThat(projection.all()).extracting(ParcelTimeline::waybillNo)
+                .containsExactly("WB-1", "WB-2");
         assertThat(projection.acceptedCount()).isEqualTo(2);
     }
 
@@ -149,10 +154,29 @@ class TraceProjectionTest {
         assertThat(projection.acceptedCount()).isEqualTo(1);
     }
 
+    /**
+     * 排序不能是"碰巧对"。
+     *
+     * <p>"WB-1" 与 "a" 的字典序是 WB-1 在前，但它们在 HashMap 里的桶号分别是 7 和 1——
+     * 迭代顺序正好反着。用一对哈希顺序与字典序相反的运单号，
+     * sorted(...) 被去掉（comparator 恒返 0）时顺序立刻变，测试才会红。</p>
+     */
+    @Test
+    @DisplayName("all() 按运单号字典序排，与 HashMap 的桶顺序无关")
+    void allIsSortedByWaybillNoNotHashOrder() {
+        projection.apply(trace("WB-1", 1));
+        projection.apply(trace("a", 1));
+
+        assertThat(projection.all()).extracting(ParcelTimeline::waybillNo)
+                .containsExactly("WB-1", "a");
+    }
+
     @Test
     @DisplayName("clear 把时间线与计数一起重置")
     void shouldResetOnClear() {
-        projection.apply(trace("WB-1", 1));
+        projection.apply(trace("WB-1", 2));
+        projection.apply(trace("WB-1", 2));
+        // 顺带造一条乱序（序号 1 比已有的 2 小）：四个计数都非 0，才看得出 clear 有没有漏清某一项
         projection.apply(trace("WB-1", 1));
 
         projection.clear();
@@ -160,6 +184,8 @@ class TraceProjectionTest {
         assertThat(projection.find("WB-1")).isEmpty();
         assertThat(projection.acceptedCount()).isZero();
         assertThat(projection.skippedDuplicateCount()).isZero();
+        assertThat(projection.skippedOutOfOrderCount()).isZero();
+        assertThat(projection.rejectedAfterTerminalCount()).isZero();
     }
 
     /**

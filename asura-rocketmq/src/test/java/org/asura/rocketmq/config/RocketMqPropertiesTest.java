@@ -67,6 +67,29 @@ class RocketMqPropertiesTest {
     }
 
     @Test
+    @DisplayName("每个文本字段各自都要拦空白：只校验 namesrv 等于没校验")
+    void shouldRejectBlankOnEveryTextProperty() {
+        assertThatThrownBy(() -> new RocketMqProperties("127.0.0.1:9876", " ", "t", "g1", "g2", 3000, 3))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("producer-group 不能为空");
+        assertThatThrownBy(() -> new RocketMqProperties("127.0.0.1:9876", "p", " ", "g1", "g2", 3000, 3))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("trace-topic 不能为空");
+        assertThatThrownBy(() -> new RocketMqProperties("127.0.0.1:9876", "p", "t", "g1", " ", 3000, 3))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("alert-consumer-group 不能为空");
+    }
+
+    @Test
+    @DisplayName("延迟级别 1 与 18 是合法边界：区间是闭的")
+    void shouldAcceptDelayLevelAtBothEnds() {
+        assertThat(new RocketMqProperties("127.0.0.1:9876", "p", "t", "g1", "g2", 3000, 1).reminderDelayLevel())
+                .isEqualTo(1);
+        assertThat(new RocketMqProperties("127.0.0.1:9876", "p", "t", "g1", "g2", 3000, 18).reminderDelayLevel())
+                .isEqualTo(18);
+    }
+
+    @Test
     @DisplayName("延迟级别越界被拒绝：0 与 19 都要拦（broker 只认 1~18）")
     void shouldRejectDelayLevelOutOfRange() {
         assertThatThrownBy(() -> new RocketMqProperties("127.0.0.1:9876", "p", "t", "g1", "g2", 3000, 0))

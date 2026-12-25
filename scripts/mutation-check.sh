@@ -73,6 +73,7 @@ MUTATION_MODULES=(
   asura-redisson
   asura-redisson-interface
   asura-resilience
+  asura-rocketmq
   asura-security
   asura-skywalking
   asura-sse
