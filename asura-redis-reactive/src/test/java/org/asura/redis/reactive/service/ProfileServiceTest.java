@@ -82,16 +82,27 @@ class ProfileServiceTest {
     @Test
     @DisplayName("回源是真的慢（模拟 JDBC），不是瞬间返回")
     void loadSlowlyActuallyBlocks() {
-        when(valueOps.get("asura:user:u1")).thenReturn(Mono.empty());
-        when(valueOps.set(eq("asura:user:u1"), any(), eq(TTL))).thenReturn(Mono.just(true));
+        // parkNanos 被删掉不会改变返回值，但"回源很慢"正是这个演示服务要证明的前提
+        // （Cache-Aside 的价值全在于挡住这次慢调用），删了它示例就退化成没有说服力的空壳。
+        //
+        // 只测一次 20ms 是不稳的：CI 上首次调用要冷加载类、JIT、建 boundedElastic 调度器，
+        // 光这些开销就能把 20ms 盖过去——run 51736287013 就是这么漏的（本机 100%，
+        // runner 上这条变异存活、整个 job 被判 FAIL）。改成连续回源 10 次、看总耗时：
+        // 真 park 时下限是 10×20ms，变异后只剩 10 次框架开销，两者差一个数量级。
+        int rounds = 10;
+        for (int i = 0; i < rounds; i++) {
+            String userId = "slow" + i;
+            when(valueOps.get("asura:user:" + userId)).thenReturn(Mono.empty());
+            when(valueOps.set(eq("asura:user:" + userId), any(), eq(TTL))).thenReturn(Mono.just(true));
+        }
 
         long before = System.nanoTime();
-        StepVerifier.create(service.find("u1")).expectNextCount(1).verifyComplete();
+        for (int i = 0; i < rounds; i++) {
+            StepVerifier.create(service.find("slow" + i)).expectNextCount(1).verifyComplete();
+        }
         long elapsedMillis = (System.nanoTime() - before) / 1_000_000;
 
-        // parkNanos 被删掉不会改变返回值，但"回源很慢"正是这个演示服务要证明的前提
-        // （Cache-Aside 的价值全在于挡住这次慢调用），删了它示例就退化成没有说服力的空壳
-        assertThat(elapsedMillis).isGreaterThanOrEqualTo(20L);
+        assertThat(elapsedMillis).isGreaterThanOrEqualTo(150L);
     }
 
     @Test
