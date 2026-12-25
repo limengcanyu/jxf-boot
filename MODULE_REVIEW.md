@@ -6683,6 +6683,27 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.276 asura-completablefuture 的"上界断言"挡不住提前失败（修的是测试，不是代码）
+
+**现象**：run `51748005511`（sha `9d888eff`）的变异 job 失败，`asura-completablefuture` 98.5%（66/67），
+基线 100.0%。存活的是 `AsyncOrchestrator.serial:172` 的 `MathMutator`：
+`long deadline = System.nanoTime() + timeout.toNanos()` 的 `+` 被换成 `-`。
+
+**为什么上界断言抓不住**：`deadline` 变成"过去的时间点"，`Math.max(1L, deadline - now)` 夹到 1ns，
+第二段的 `future.get(remaining.toMillis(), …)` 拿到 0ms——于是第二段**立刻超时**。
+`serialSharesTheTimeoutBudgetAcrossStages` 原本只断言"总耗时 < 1500ms（各段各算一份就会 ~5s）"，
+提前失败只会更快，这条上界永远成立。`serialChainsResult` 能不能抓到全看第二段那个 `value * 2`
+有没有在 `get(0ms)` 检查之前跑完——CI 上碰巧跑完了，本地碰巧没跑完，于是时红时绿。
+
+**改法是断"语义量"而不是"快不快"**：超时消息本身就是 `serial 超时：<Duration>`
+（`await` 里 `scene + " 超时：" + timeout`），把 Duration 解析出来断言落在 100~400ms：
+第一段睡 150ms、总预算 400ms，剩下应是 250ms 上下；变异后是 `PT0.000000001S`。
+人工把 `+` 改成 `-`，该用例必红（`第二段应拿到约 250ms 的剩余预算，实际 PT0.000000001S`）。
+探针回到 67/67 = 100.0%。
+
+**沉淀**：凡"预算/剩余额度/截止时间"一类算术，断言要落在最终暴露出来的时长或额度上，并且**上下界都要有**；
+只有上界的断言在"提前失败"面前等于没断。已作为第 7 条写进 `TESTING.md`。
+
 ### 4.6.275 计时断言统一加固，并修掉一条按 JVM 随机顺序摆动的变异
 
 **背景**：4.6.274 修掉 `asura-redis-reactive` 的计时假存活后，顺手把白名单里同类写法都过了一遍。
