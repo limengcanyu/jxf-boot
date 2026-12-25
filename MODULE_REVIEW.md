@@ -6683,6 +6683,26 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.278 asura-webflux 计时断言改同机对照法，基线回落 98.4%
+
+CI run `51754499175` 的变异 job 红在 `asura-temporal` 之后的模块，而 `asura-webflux` 在那一版里是
+"10 轮累计 + 热身、断言 `>= 240ms`"的写法。本机复现：**删掉 `parkNanos` 后 10 轮仍实测 486ms**，
+判据本身就抓不住——首次 `inspect` 的冷启动（建 `boundedElastic`、类加载、JIT）一轮 400ms 上下，
+10 轮累计不过把它摊薄到 48ms/轮，仍高于任何"下界"门槛。
+
+改成**同机对照法**：用 `RoomCatalog` 新增的包级构造器注入一个 0ms 延迟的机房 `z-1`，
+两边各热身一次、各跑 20 轮，只断言两者的差值 `>= 400`。
+真阻塞时差值下限 20×30=600ms（实测 600 上下）；手打变异（删 `parkNanos`）实测
+"30ms 机房 3ms、0ms 机房 3ms"，差值 0 必红。机器快慢、CI 抖动、框架本底都被这一次减法消掉。
+
+顺带把棘轮取值口径钉死：`RoomAggregator.summarize:41`（告警流 delay 的 `/2` 改 `*2`）已登记等价，
+但 PIT 只要有任何测试报错就算 killed，这条会**偶尔被抖动杀掉**，得分在 98.9%/98.4% 之间摆。
+基线按已登记等价的**下限**写 `98.4 182`，两次实测（179/180 killed）都在基线之上。
+
+改动文件：`asura-webflux/src/test/java/org/asura/webflux/service/DiagnosisServiceTest.java`（对照法）、
+`scripts/mutation-baseline.txt`（`98.9 182` → `98.4 182`）、`TESTING.md`（第 6 条补同机对照法 +
+现状表口径）、本文件。
+
 ### 4.6.277 asura-code-executor 进白名单（59 → 60），98.7%
 
 **首跑 90.9%（155 个变异，15 个存活）**，没有一条是"代码写错了"，全是断言没落到值上：
