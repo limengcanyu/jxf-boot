@@ -75,6 +75,7 @@ MUTATION_MODULES=(
   asura-sse
   asura-ssl
   asura-statemachine
+  asura-temporal
   asura-tree
 )
 

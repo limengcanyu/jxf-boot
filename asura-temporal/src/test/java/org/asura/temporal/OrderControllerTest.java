@@ -169,6 +169,8 @@ class OrderControllerTest {
     void amountIsRoundedToCentsSoChargedAndStoredAgree() {
         assertThat(OrderController.parseAmount("88.555")).isEqualByComparingTo("88.56");
         assertThat(OrderController.parseAmount(0.1)).isEqualByComparingTo("0.10");
+        // 0 不是负数：signum() 的边界写成 <= 会把零元单也拒掉
+        assertThat(OrderController.parseAmount("0")).isEqualByComparingTo("0.00");
         assertThat(OrderController.parseAmount(null).scale()).isEqualTo(2);
         assertThat(OrderController.parseAmount("99999999.99")).isEqualByComparingTo("99999999.99");
     }

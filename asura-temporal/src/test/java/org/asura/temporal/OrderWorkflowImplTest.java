@@ -36,4 +36,12 @@ class OrderWorkflowImplTest {
         assertEquals(200, described.length());
         assertTrue(message.startsWith(described));
     }
+
+    @Test
+    void describeKeepsMessageOfExactlyReasonWidth() {
+        String message = "验".repeat(200);
+
+        // 恰好 200 必须原样保留：写成 >= 会白砍掉一个字，把「刚好放得下」的消息也截了
+        assertEquals(message, OrderWorkflowImpl.describe(new RuntimeException(message)));
+    }
 }

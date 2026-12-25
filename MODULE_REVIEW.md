@@ -6504,6 +6504,29 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **1 条等价**：`ApiExceptionHandler.readableReason` 的 `sourceAt > 0`，与 `asura-mongodb` 的
 `unreadableDetail` 完全同构——真实 Jackson 报错不会以 `" at [Source"` 开头，输入不可达。
 
+### 4.6.255 asura-temporal 进白名单（41 → 42）
+
+**首跑探针**：92.3%（84/91），7 个存活。补完 88/91 = **96.7%**，剩 3 条（1 等价 + 2 条 PIT 漏选）。
+
+**这批的教训是"终态对了不等于过程对"**——三个存活都来自只断言最终状态：
+- 风控放行：`largeOrderApprovedByRiskThenPays` 只断言终态 PAID/SUCCESS，删掉 `transition(RISK_APPROVED)`
+  照样绿。补 `persistedStatuses == [WAITING_RISK_APPROVAL, RISK_APPROVED, PROCESSING, PAID]`。
+- 退款：`paymentFailureEntersRefundBranch...` 只断言状态推进到 `REFUND_INITIATED`，
+  删掉 `activity.initiateRefund(orderId)` 照样绿——状态是自己改的，退款是活动干的。
+  新建 `RecordingActivity`（`processPayment` 直接抛、`initiateRefund` 往同步 List 里记），
+  断言 `refunded == ["order-refund-record"]`。
+- 边界：`amount > RISK_THRESHOLD`（1000.0）补「恰好等于阈值直接支付、不落 `WAITING_RISK_APPROVAL`」；
+  `parseAmount` 的 `signum() < 0` 补 `"0"` 合法；`describe` 补「恰好 200 字原样」。
+
+**3 条登记**：
+- `describe:113` 的 `>` → `>=` 是真等价：长度恰好 200 时 `substring(0, 200)` 返回原串（用例补了，改后仍绿）。
+- `processOrder:71` / `:89` 两处取反是 **PIT 漏选测试**，不是等价：人工把 `!answered ||` 改成 `answered ||`，
+  `largeOrderApprovedByRiskThenPays` + `duplicateSignalsAreIgnored` 立刻 2F+1E；把 `answered &&` 改成
+  `!answered &&`，退款三条用例（确认退款 / 重复信号 / 记录型活动）3F+1E。两条都在等价表里写明了
+  「人工变异可红、改这一行要补一次真执行验收」。
+
+**测试规模**：`asura-temporal` 65 条单测（原 62 + 本轮 3），模块行覆盖 224/224 保持 100%。
+
 ### 4.6.254 asura-redis 进白名单（40 → 41）
 
 **首跑探针**：92.1%（152/165），13 个存活。补完 162/165 = **98.2%**，剩 3 条（等价，已登记）。

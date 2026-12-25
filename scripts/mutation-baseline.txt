@@ -46,4 +46,5 @@ asura-skywalking	97.9	140
 asura-sse	99.4	173
 asura-ssl	92.0	25
 asura-statemachine	100.0	121
+asura-temporal	96.7	91
 asura-tree	98.3	118
