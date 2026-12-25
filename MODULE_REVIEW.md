@@ -6683,6 +6683,46 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.282 asura-netty 进白名单（63 → 64），100.0%
+
+首跑 91.2%（69 个变异，7 个未杀掉）；中途还有一次探针直接失败（`1 tests did not pass without
+mutation when calculating line coverage`），两次根因完全不同，分开说。
+
+**一、路由责任链的四个变异：回包看不出来是谁处理的。**
+`NameRouteHandler` 回的是 `msg.withAddress(REPLY_ADDRESS)`——`name` 来自请求，所以「张三走 Handler1、
+王五走兜底」这件事在回包上完全一样，原来那套 `EmbeddedChannel` 用例再细也判不出来。
+`acceptInboundMessage` 的两个变异（`expectedName == null` 取反、`return accepted` 恒 true）
+只能直接问方法本身：
+
+- 补 `acceptInboundMessageOnlyTakesItsOwnName`：自己的名字 true、别人的名字 false、
+  **兜底 handler 谁接都 true**（这条最要紧——兜底拒收就意味着没人处理的消息静默丢掉）、
+  非 `UserMessage`（字符串）false。
+- `label()` 是私有方法、只出现在日志里，四个变异里有两个（取反、返回空串）只能从日志侧钉：
+  Logback `ListAppender` 挂到 `NameRouteHandler` 的 logger 上，走两条消息，断日志里
+  既出现 `[张三]` 也出现 `[兜底]`。排查「消息为什么没被路由」全靠这个前缀。
+
+**二、`NettyProperties.requirePort` 的闭区间端点。**
+`port < 1 || port > 65535` 的两个边界各是一个变异。补 `portBoundariesAreInclusive`：
+1 与 65535 合法（`Server` 和 `Client` 各测一个）、65536 与 0 越界，且 message 里带出具体端口号。
+
+**三、`NettyClientController.send` 的 `getCause() == null` 从来没走过。**
+连接被拒时 Netty 抛的 `AnnotatedConnectException` 一定带根因，所以 `e.getMessage()` 这条
+回落分支此前是 NO_COVERAGE。补一条 `new NettyTransportException("连不上 127.0.0.1:8023", null)`，
+断 502 的 reason 正好是 `发送失败：连不上 127.0.0.1:8023`；把 `==` 取反就 NPE，必红。
+
+**四、探针失败是测试自己的抖动，不是代码问题。**
+`AsuraNettyApplicationTest` 先用 `freePort()` 拿一个空闲端口，再把它交给 Netty bind——
+两步之间有空窗，PIT 并行 8 个 minion 时会被别的进程抢走。表象很有迷惑性：
+单独跑 surefire 74 条全绿，PIT 却报「基线有 1 个测试不过」。改成撞端口就换端口重试 3 次
+（`assertStartsOnFreePort`），并把这个现象写进注释——这是本仓库第一条「PIT 专用抖动」。
+
+100.0%（69/69，零等价）。`NameRouteHandlerTest` 7 → 9、`NettyClientControllerTest` 5 → 6、
+`NettyPropertiesTest` 6 → 7，模块纯单元 74 → 78；`MUTATION_MODULES` 插在 `asura-neo4j` 与
+`asura-postgresql` 之间。
+
+改动文件：`asura-netty/src/test/java/org/asura/netty/{NameRouteHandlerTest,NettyPropertiesTest,AsuraNettyApplicationTest,controller/NettyClientControllerTest}.java`、
+`scripts/mutation-check.sh`、`scripts/mutation-baseline.txt`、`TESTING.md`、`asura-netty/README.md`。
+
 ### 4.6.281 asura-kafka 进白名单（62 → 63），100.0%
 
 首跑 95.1%（103 个变异，5 个存活）。五条的共同点：断言写在了「隔壁那条路径」上。

@@ -120,7 +120,7 @@ pipeline.addLast(NameRouteHandler.fallback());   // 其它 → 兜底
 ## 7. 测试
 
 ```bash
-# 74 条单元，不开端口、不起容器
+# 78 条单元，不开端口、不起容器
 mvn -B -pl asura-netty -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 # 11 条集成：真起服务端（19023 走应用内客户端、19025 用裸 Socket 造粘包/拆包）
 #            + 19123/19099 造"连不上"、19124 造"服务端丢弃消息"两条失败路径

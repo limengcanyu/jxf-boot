@@ -78,6 +78,7 @@ MUTATION_MODULES=(
   asura-mybatis-plus-druid-multi-datasource
   asura-mybatis-plus-sharding-jdbc
   asura-neo4j
+  asura-netty
   asura-postgresql
   asura-rabbitmq
   asura-redis

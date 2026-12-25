@@ -2,6 +2,7 @@ package org.asura.netty.controller;
 
 import org.asura.netty.client.NettyClientConnection;
 import org.asura.netty.dto.SendResult;
+import org.asura.netty.exception.NettyTransportException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -95,6 +96,19 @@ class NettyClientControllerTest {
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
                     assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
                     assertThat(e.getReason()).contains("发送失败：").contains("服务端已关闭连接");
+                });
+    }
+
+    @Test
+    @DisplayName("传输异常没有根因时，502 的原因回落到异常自己的 message")
+    void transportFailureWithoutCauseUsesOwnMessage() throws Exception {
+        when(connection.sendTemporary(anyString()))
+                .thenThrow(new NettyTransportException("连不上 127.0.0.1:8023", null));
+
+        assertThatThrownBy(() -> controller.sendTemporary("张三"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+                    assertThat(e.getReason()).isEqualTo("发送失败：连不上 127.0.0.1:8023");
                 });
     }
 

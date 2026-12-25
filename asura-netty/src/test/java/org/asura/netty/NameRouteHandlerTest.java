@@ -1,14 +1,19 @@
 package org.asura.netty;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.handler.codec.string.StringDecoder;
 import io.netty.handler.codec.string.StringEncoder;
+import org.asura.netty.dto.UserMessage;
 import org.asura.netty.server.JsonMessageDecoder;
 import org.asura.netty.server.NameRouteHandler;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.nio.charset.StandardCharsets;
 
@@ -106,6 +111,44 @@ class NameRouteHandlerTest {
         assertThat(readReply(channel)).contains("\"name\":\"张三\"");
         assertThat(readReply(channel)).contains("\"name\":\"赵四\"");
         assertThat(readReply(channel)).contains("\"name\":\"王五\"");
+    }
+
+    @Test
+    @DisplayName("acceptInboundMessage：只接自己的名字，兜底谁接，非 UserMessage 一律不接")
+    void acceptInboundMessageOnlyTakesItsOwnName() {
+        NameRouteHandler zhangsan = new NameRouteHandler("张三");
+        NameRouteHandler fallback = NameRouteHandler.fallback();
+
+        // 这三条是路由责任链的判据本体：只断"最后回包对不对"是看不出来的，
+        // 因为回包里的 name 来自请求，换个 handler 处理结果一模一样
+        assertThat(zhangsan.acceptInboundMessage(new UserMessage("张三", 21))).isTrue();
+        assertThat(zhangsan.acceptInboundMessage(new UserMessage("赵四", 21))).isFalse();
+        assertThat(fallback.acceptInboundMessage(new UserMessage("王五", 21)))
+                .as("兜底 handler 必须谁接都行，否则没人处理的消息就静默丢了")
+                .isTrue();
+        assertThat(zhangsan.acceptInboundMessage("不是 UserMessage")).isFalse();
+    }
+
+    @Test
+    @DisplayName("日志里的 label：具名 handler 打名字，兜底 handler 打「兜底」")
+    void labelShowsUpInLog() {
+        Logger logger = (Logger) LoggerFactory.getLogger(NameRouteHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            EmbeddedChannel channel = newChannel();
+            channel.writeInbound(buffer(ZHANGSAN));
+            channel.writeInbound(buffer(WANGWU));
+
+            // label() 是私有方法、只出现在日志里，只能从日志侧钉住；
+            // 排查"消息为什么没被路由"时全靠这个前缀，它变成空串或反了就白查了
+            assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .anySatisfy(message -> assertThat(message).contains("[张三]"))
+                    .anySatisfy(message -> assertThat(message).contains("[兜底]"));
+        } finally {
+            logger.detachAppender(appender);
+        }
     }
 
     private static EmbeddedChannel newChannel() {

@@ -23,6 +23,22 @@ class AsuraNettyApplicationTest {
     @Test
     @DisplayName("上下文能起来，服务端按配置的端口监听，客户端也连上了")
     void contextStarts() throws Exception {
+        // freePort() 拿到的端口在真正 bind 之前有一段空窗，PIT 并行 8 个 minion 时
+        // 别的进程可能正好抢走它——表现为"单独跑 surefire 全绿、PIT 却报
+        // 1 tests did not pass without mutation"。撞上了就换个端口重来，不当作失败。
+        Exception last = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                assertStartsOnFreePort();
+                return;
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw last;
+    }
+
+    private void assertStartsOnFreePort() throws Exception {
         int port = freePort();
 
         try (ConfigurableApplicationContext context = new SpringApplicationBuilder(AsuraNettyApplication.class)

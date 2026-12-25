@@ -48,6 +48,7 @@ asura-mybatis-plus	100.0	251
 asura-mybatis-plus-druid-dynamic-datasource	98.7	153
 asura-mybatis-plus-druid-multi-datasource	99.0	202
 asura-mybatis-plus-sharding-jdbc	99.1	211
+asura-netty	100.0	69
 asura-neo4j	100.0	5
 asura-postgresql	97.7	132
 asura-rabbitmq	98.9	92
