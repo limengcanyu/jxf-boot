@@ -201,6 +201,38 @@ class AuthServiceImplTest {
     }
 
     @Test
+    @DisplayName("改密要刷新 updatedAt：漏掉它「最后修改时间」永远停在注册那一刻")
+    void changePasswordStampsUpdatedAt() {
+        User stored = existingUser();
+        stored.setPassword(passwordEncoder.encode("old-pass"));
+        stored.setCreatedAt(java.time.LocalDateTime.of(2020, 1, 1, 0, 0));
+        stored.setUpdatedAt(java.time.LocalDateTime.of(2020, 1, 1, 0, 0));
+        when(userMapper.selectByUsername("rock")).thenReturn(stored);
+        authenticateAs("rock");
+
+        service.changePassword("old-pass", "new-pass-123");
+
+        assertThat(stored.getUpdatedAt())
+                .as("改完密码 updatedAt 还是创建时间，等于审计上看不出这次改动")
+                .isAfter(stored.getCreatedAt());
+    }
+
+    @Test
+    @DisplayName("新密码正好 6 位必须放行：边界是「小于 6」，不是「小于等于 6」")
+    void changePasswordAcceptsExactlySixChars() {
+        User stored = existingUser();
+        stored.setPassword(passwordEncoder.encode("old-pass"));
+        when(userMapper.selectByUsername("rock")).thenReturn(stored);
+        authenticateAs("rock");
+
+        assertThat(service.changePassword("old-pass", "123456")).isTrue();
+
+        ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
+        verify(userMapper).updateById(captor.capture());
+        assertThat(passwordEncoder.matches("123456", captor.getValue().getPassword())).isTrue();
+    }
+
+    @Test
     @DisplayName("用户已被删除、但手里 token 还没过期时，改密给明确提示而不是 NPE")
     void changePasswordFailsCleanlyWhenUserIsGone() {
         when(userMapper.selectByUsername("ghost")).thenReturn(null);
@@ -332,6 +364,34 @@ class AuthServiceImplTest {
                 userWith("alice", "pw123456", "a".repeat(250) + "@b.com")))
                 .hasMessageContaining("邮箱长度不能超过 255");
         verify(userMapper, never()).insert(any(User.class));
+    }
+
+    @Test
+    @DisplayName("长度校验是「超过」才拒：正好 100 的用户名、正好 255 的邮箱都要放行")
+    void registerAcceptsExactColumnWidth() {
+        String username = "u".repeat(100);
+        String email = "e".repeat(249) + "@b.com";
+        assertThat(username).hasSize(100);
+        assertThat(email).hasSize(255);
+        when(userMapper.selectByUsername(username)).thenReturn(null);
+        when(userMapper.selectByEmail(email)).thenReturn(null);
+
+        service.register(userWith(username, "pw123456", email));
+
+        verify(userMapper).insert(any(User.class));
+    }
+
+    @Test
+    @DisplayName("注册返回的就是落库那个对象：返回 null 会让调用方回填 id 时 NPE")
+    void registerReturnsSavedUser() {
+        when(userMapper.selectByUsername("alice")).thenReturn(null);
+        when(userMapper.selectByEmail("alice@example.com")).thenReturn(null);
+
+        User input = userWith("alice", "pw123456", "alice@example.com");
+        User returned = service.register(input);
+
+        assertThat(returned).isSameAs(input);
+        assertThat(returned.getPassword()).startsWith("$2");
     }
 
     @Test

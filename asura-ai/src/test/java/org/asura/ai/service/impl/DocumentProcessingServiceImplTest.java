@@ -367,6 +367,38 @@ class DocumentProcessingServiceImplTest {
     }
 
     @Test
+    @DisplayName("pdf 里真有文字：正文必须解析出来，不能被替换成空列表")
+    void pdfWithTextYieldsContent() throws IOException {
+        // 空白页解析后本来就是空列表，只断言"不抛异常"的话，
+        // processPdfFile 直接 return List.of() 也照样绿——等于 PDF 上传永远切不出块
+        byte[] bytes;
+        try (org.apache.pdfbox.pdmodel.PDDocument doc = new org.apache.pdfbox.pdmodel.PDDocument();
+             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            org.apache.pdfbox.pdmodel.PDPage page = new org.apache.pdfbox.pdmodel.PDPage();
+            doc.addPage(page);
+            try (org.apache.pdfbox.pdmodel.PDPageContentStream cs =
+                         new org.apache.pdfbox.pdmodel.PDPageContentStream(doc, page)) {
+                cs.beginText();
+                cs.setFont(new org.apache.pdfbox.pdmodel.font.PDType1Font(
+                        org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA), 12);
+                cs.newLineAtOffset(50, 700);
+                cs.showText("refund policy applies within 30 days");
+                cs.endText();
+            }
+            doc.save(out);
+            bytes = out.toByteArray();
+        }
+        MockMultipartFile pdf = new MockMultipartFile("file", "政策.pdf", "application/pdf", bytes);
+
+        List<Document> parsed = service.processFile(pdf);
+
+        assertThat(parsed).isNotEmpty();
+        // PDFBox 按字距排版，抽出来的词之间会有多个空格，这里折叠空白再比
+        assertThat(parsed.get(0).getText().replaceAll("\\s+", " ")).contains("refund policy");
+        assertThat(parsed.get(0).getMetadata()).containsEntry("filename", "政策.pdf");
+    }
+
+    @Test
     @DisplayName("坏 pdf：解析器抛异常而不是静默返回空，上传接口能看见失败")
     void brokenPdfFailsLoudly() {
         MockMultipartFile pdf = new MockMultipartFile("file", "坏文件.pdf", "application/pdf", "not a pdf".getBytes());

@@ -197,6 +197,21 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("位置串出现在消息第 0 位时不能把整条消息裁成空串")
+    void sourcePositionAtStartKeepsMessage() {
+        // 修掉 Jackson 位置串的写法是 substring(0, index)，index 为 0 时会切出 ""
+        ResponseEntity<Map<String, Object>> res = handler.handleUnreadableBody(new HttpMessageNotReadableException(
+                "JSON parse error",
+                new IllegalArgumentException(" at [Source: (String)\"{\"; line: 1, column: 2]"),
+                null));
+
+        assertThat(String.valueOf(res.getBody().get("error")))
+                .as("裁成空串时前端只看到 400 和一句空白，等于没提示")
+                .isNotBlank()
+                .contains("[Source:");
+    }
+
+    @Test
     @DisplayName("字段名拼错：400，文案点名并单独给出 field，不外漏全类名")
     void unknownFieldIsNamed() {
         ResponseEntity<Map<String, Object>> res = handler.handleUnreadableBody(unreadable(new UnrecognizedPropertyException("id")));

@@ -1,5 +1,6 @@
 package org.asura.ai.service.impl;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -58,5 +59,31 @@ class DocumentChunkSplitTest {
     @Test
     void trimsSurroundingWhitespace() {
         assertThat(service.split("  \n  内容  \n ")).containsExactly("内容");
+    }
+
+    @Test
+    @DisplayName("正文正好 400 字：末尾不能再回头找换行，否则整块被切短")
+    void exactChunkSizeIsNotShortenedByTrailingNewline() {
+        // 长度正好等于 CHUNK_SIZE，end == length；此时若还进"找换行"分支，
+        // 第 300 位的换行会把这一块切到 300 字，块大小从此随机
+        String text = "x".repeat(300) + "\n" + "y".repeat(99);
+        assertThat(text).hasSize(400);
+
+        List<String> chunks = service.split(text);
+
+        assertThat(chunks).hasSize(1);
+        assertThat(chunks.get(0)).hasSize(400);
+    }
+
+    @Test
+    @DisplayName("换行正好落在半块边界（200 位）时不算「后半段」，不切")
+    void newlineExactlyAtHalfChunkIsNotABreakPoint() {
+        // lastBreak == start + CHUNK_SIZE/2 时不能切：切了第一块只有半个块大小，
+        // 而且这是每篇文档都会碰到的确定性边界
+        String text = "x".repeat(200) + "\n" + "y".repeat(300);
+
+        List<String> chunks = service.split(text);
+
+        assertThat(chunks.get(0)).hasSize(400);
     }
 }

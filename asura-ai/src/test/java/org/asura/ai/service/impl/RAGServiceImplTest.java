@@ -275,4 +275,62 @@ class RAGServiceImplTest {
 
         assertThat(service.askWithContext("问题", "c-null")).isEqualTo("收到。");
     }
+
+    @Test
+    @DisplayName("历史按 createdAt 排序后再进提示词：mapper 乱序返回时不能把对话讲反")
+    void historyIsSortedBeforeBuildingPrompt() {
+        withChatModel("答。");
+        ConversationMemory later = memory("assistant", "后答");
+        later.setCreatedAt(LocalDateTime.of(2026, 1, 1, 0, 0, 2));
+        ConversationMemory earlier = memory("user", "先问");
+        earlier.setCreatedAt(LocalDateTime.of(2026, 1, 1, 0, 0, 1));
+        when(memoryMapper.selectByConversationId("c-order")).thenReturn(new ArrayList<>(List.of(later, earlier)));
+
+        service.askWithContext("新问题", "c-order");
+
+        ArgumentCaptor<Prompt> captor = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel).call(captor.capture());
+        String promptText = captor.getValue().getContents();
+        assertThat(promptText.indexOf("user: 先问"))
+                .as("不排序时提示词里的对话顺序取决于 mapper 返回顺序，模型会把回答当问题")
+                .isLessThan(promptText.indexOf("assistant: 后答"));
+    }
+
+    // ------------------------------------------------------------ 日志里的问题摘要
+
+    @Test
+    @DisplayName("日志摘要只截前 30 字：正好 30 字不加省略号，31 字才加")
+    void abbreviatesQuestionForLogOnly() {
+        when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+        String exactly30 = "一".repeat(30);
+        String exactly31 = "一".repeat(31);
+
+        assertThat(loggedQuestionFor(exactly30))
+                .as("正好 30 字不该被截，否则每次日志都少一个字还带省略号")
+                .isEqualTo(exactly30)
+                .doesNotEndWith("...");
+        assertThat(loggedQuestionFor(exactly31))
+                .isEqualTo("一".repeat(30) + "...");
+    }
+
+    /** 跑一次 ask，返回日志里打出来的"问题: xxx"摘要；空串说明摘要被换成了空值。 */
+    private String loggedQuestionFor(String question) {
+        ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger)
+                org.slf4j.LoggerFactory.getLogger(RAGServiceImpl.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> logs =
+                new ch.qos.logback.core.read.ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            service.ask(question);
+        } finally {
+            logger.detachAppender(logs);
+        }
+        return logs.list.stream()
+                .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                .filter(m -> m.contains("问答完成"))
+                .map(m -> m.replaceAll("^.*问题: ", "").replaceAll(", 回答长度: .*$", ""))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("没打出问答完成日志"));
+    }
 }

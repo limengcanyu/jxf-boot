@@ -6,6 +6,7 @@
 # 格式：模块<TAB>得分<TAB>变异数
 # 检查：./scripts/mutation-check.sh --all
 # 写基线：./scripts/mutation-check.sh --all --write-baseline
+asura-ai	99.0	488
 asura-arthas	98.7	78
 asura-async	98.8	82
 asura-auto-configuration	100.0	11

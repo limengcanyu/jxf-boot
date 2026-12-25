@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 分页响应。
@@ -35,6 +37,27 @@ class PageResponseTest {
         assertThat(new PageResponse<>(List.of("a"), 10, 0, 0).getTotalPages()).isZero();
         // content 传 null 时兜底成空列表，避免 getContent() 返回 null
         assertThat(new PageResponse<String>(null, 0, 0, 10).getContent()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("分页参数校验的两端：1 与 200 放行，0 与 201 拒绝，负数页码拒绝")
+    void requireValidPageBoundaries() {
+        // 边界只测越界侧时 "size < 1" 写成 "size <= 1" 也绿——size=1 会被误拒，
+        // 而 size=1 恰恰是"逐条翻"的合法请求
+        assertThatCode(() -> PageResponse.requireValidPage(0, 1)).doesNotThrowAnyException();
+        assertThatCode(() -> PageResponse.requireValidPage(0, PageResponse.MAX_PAGE_SIZE))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> PageResponse.requireValidPage(999, 20)).doesNotThrowAnyException();
+
+        assertThatThrownBy(() -> PageResponse.requireValidPage(0, 0))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("每页数量");
+        assertThatThrownBy(() -> PageResponse.requireValidPage(0, PageResponse.MAX_PAGE_SIZE + 1))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("每页数量");
+        assertThatThrownBy(() -> PageResponse.requireValidPage(-1, 20))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("页码不能为负");
+        assertThat(PageResponse.offsetOf(999_999, 200))
+                .as("page*size 用 int 相乘会溢出成负 offset")
+                .isEqualTo(199_999_800L);
     }
 
     @Test

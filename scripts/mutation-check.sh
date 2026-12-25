@@ -35,6 +35,7 @@ cd "$ROOT" || exit 2
 # 白名单：无 Spring 上下文启动、单测毫秒级、且有真实断言的模块。
 # 加新模块前先单独跑一次看耗时，超过 2 分钟的不进。
 MUTATION_MODULES=(
+  asura-ai
   asura-arthas
   asura-async
   asura-auto-configuration

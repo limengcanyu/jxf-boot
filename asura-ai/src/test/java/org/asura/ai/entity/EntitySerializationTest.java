@@ -79,4 +79,17 @@ class EntitySerializationTest {
         assertThat(chunk.getMetadata()).isEqualTo("{\"filename\":\"f.txt\"}");
         assertThat(json.writeValueAsString(chunk)).contains("metadata");
     }
+
+    @Test
+    @DisplayName("ConversationMemory：主键读得回来，空串会让历史记录共用同一个 id")
+    void conversationMemoryKeepsId() {
+        ConversationMemory memory = new ConversationMemory();
+        memory.setId("m-1");
+        memory.setConversationId("c-1");
+        memory.setRole("user");
+        memory.setContent("问题");
+
+        assertThat(memory.getId()).isEqualTo("m-1");
+        assertThat(json.writeValueAsString(memory)).contains("\"id\":\"m-1\"");
+    }
 }

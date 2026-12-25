@@ -6683,6 +6683,44 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.271 asura-ai 进白名单（57 → 58）
+
+**首跑探针**：90.8%（443/488），45 个存活——仅次于 `asura-camunda` 的一次。补完 **483/488 = 99.0%**，5 条等价。
+
+**改密的两处"软"校验**：`changePassword` 的新密码长度只测了 5 位被拒，恰好 6 位没人测（`< 6` 写成 `<= 6` 也绿，
+那 6 位密码就永远改不了）；`setUpdatedAt` 删掉照样绿，改完密码"最后修改时间"还停在注册那一刻。
+`register` 的返回值全模块没人接，改成 `return null` 也绿——调用方拿它回填 id 时会 NPE；
+`requireMaxLength` 只测了 101 的越界侧，恰好 100（用户名）/ 255（邮箱）这两个合法端点没测。
+
+**切块的三个边界**：正文恰好 400 字时 `end == length`，若还进"找换行"分支，第 300 位的换行会把整块切到 300 字；
+换行正好落在半块（200 位）时不能切；`while (start < length)` 改 `<=` 会多跑一轮空转（等价）。
+`processPdfFile` 返回空列表也能过——原来那条 PDF 用例拿空白页测"不抛异常"，空白页解析出来本来就是空列表，
+等于 PDF 上传永远切不出块也没人发现；改成造一页有文字的 PDF，断言正文与 `filename` 元数据。
+
+**两层树掩盖了递归**：`CategoryServiceImpl` 的 `buildTree` 递归调用删掉、根节点不排序，都只测两层/顺序恰好正确时看不出来
+（补三层树 + 根层乱序）。比较器里"两边都没填返回 0""左边没填返回 1"两句更难：2~3 个兄弟时 TimSort 走二分插入，
+0 与 1 同为非负、插入位置一致，写反了结果相同。补 40 个兄弟让归并真的发生——手工套上变异后，一个变成完全按 id 顺序返回，
+另一个把排序切成 `19..01 / 00..18 / 39..21` 两段。
+
+**日志才是唯一出口的三处**：`RAGServiceImpl.abbreviate` 的 30 字边界与返回空串、`JwtAuthenticationFilter.warnIfTestTokenEnabled`
+的开关警告、`KeywordMatchingVectorStore.add` 的入库条数——都只有日志能观察，用 logback `ListAppender` 抓那一行断言。
+
+**打分口径只能反射验**：`countKeywordMatches` 是私有的，命中/未命中看不出"整串 10 分、词 1 分、二元组 1 分、空片段不加分、
+`询A` 半汉字不算二元组"这些规则；逐项断言分数才杀得掉。排序则用两个"内容互换、key 相同"的库：`ConcurrentHashMap` 迭代顺序只取决于 key，
+比较器不看分数时必有一个库的顺序是反的（原来的用例靠两条文档恰好桶序等于分数序，纯属运气）。
+
+**`SecurityConfig` 三个 `@Bean` 的 PIT 盲区**：把 `passwordEncoder`/`authenticationManager`/`filterChain` 改成 `return null`，
+PIT 报告里每个变异只跑了 1 个测试（`AsuraAiAgentApplicationTest`）——`@WebMvcTest` 的上下文装配在 PIT 下不构成判据，
+手工把 `passwordEncoder` 改成 `return null`，`SecurityConfigTest` 6 条全红。所以单开一个不启 Spring 的 `SecurityBeansTest`，
+直接调方法本体（`filterChain` 用 `RETURNS_DEEP_STUBS` 的 `HttpSecurity` + `http.build()` 打桩）才钉得住。
+
+**5 条等价**：`isTokenInvalidated` 与 `logout` 的毫秒级等号（`System.currentTimeMillis()` 没有注入点，只能落在两侧）、
+`split` 的 `while (start <= length)` 多跑一轮不产出块、`split` 的 `Math.max` 第二个参数在能走到该行时永远不生效、
+`getJwtFromRequest` 的 `null → ""`（调用点先过 `StringUtils.hasText`）。
+
+**同步**：白名单 +1（58）、基线 +1 行（99.0 / 488）、等价表 +5 行、`TESTING.md`、模块 README（单测 285，新增 `SecurityBeansTest`）。
+
+
 ### 4.6.270 asura-restful 进白名单（56 → 57）
 
 **首跑探针**：91.8%（168/183），15 个存活。补完 **177/183 = 96.7%**，6 条等价。

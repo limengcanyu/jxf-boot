@@ -25,6 +25,7 @@ import org.springframework.web.context.WebApplicationContext;
 import java.util.List;
 import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
@@ -64,6 +65,24 @@ class SecurityConfigTest {
     private OperationLogService operationLogService;
 
     private MockMvc mvc;
+
+    @Autowired
+    private org.springframework.security.web.FilterChainProxy filterChainProxy;
+
+    @Autowired
+    private org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private org.springframework.security.authentication.AuthenticationManager authenticationManager;
+
+    @Test
+    @DisplayName("三个安全 Bean 必须真的建出来：返回 null 时启动不报错、运行期全部 500")
+    void securityBeansAreNotNull() {
+        assertThat(passwordEncoder).isInstanceOf(org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder.class);
+        assertThat(authenticationManager).isNotNull();
+        assertThat(filterChainProxy).isNotNull();
+        assertThat(filterChainProxy.getFilterChains()).isNotEmpty();
+    }
 
     /**
      * 只装 Security 的过滤链，不装 {@code @AutoConfigureMockMvc} 默认加进去的裸 Filter。

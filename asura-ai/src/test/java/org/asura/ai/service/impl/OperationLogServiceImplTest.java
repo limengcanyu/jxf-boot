@@ -13,6 +13,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -76,6 +77,22 @@ class OperationLogServiceImplTest {
         when(mapper.selectByOperation("LOGIN")).thenReturn(hits);
 
         assertThat(service.getLogsByOperation("LOGIN")).isSameAs(hits);
+    }
+
+    @Test
+    @DisplayName("全量分页先校验分页参数：非法 page/size 直接 400，不下发 SQL")
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void allLogsRejectsInvalidPaging() {
+        assertThatThrownBy(() -> service.getAllLogs(-1, 20))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("页码不能为负");
+        assertThatThrownBy(() -> service.getAllLogs(0, 0))
+                .hasMessageContaining("每页数量");
+        assertThatThrownBy(() -> service.getAllLogs(0, 201))
+                .hasMessageContaining("每页数量");
+
+        org.mockito.Mockito.verify(mapper, org.mockito.Mockito.never())
+                .selectPage(any(IPage.class), any(Wrapper.class));
     }
 
     @Test

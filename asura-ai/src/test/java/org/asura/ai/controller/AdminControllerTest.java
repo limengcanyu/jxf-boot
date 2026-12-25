@@ -164,10 +164,13 @@ class AdminControllerTest {
     @Test
     @DisplayName("按用户查日志走 userId，不是用户名")
     void logsByUser() throws Exception {
-        when(operationLogService.getLogsByUserId("u-1")).thenReturn(List.of());
+        OperationLog row = new OperationLog();
+        row.setId(7L);
+        when(operationLogService.getLogsByUserId("u-1")).thenReturn(List.of(row));
 
         mvc.perform(get("/api/admin/logs/user/u-1"))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(7));
 
         verify(operationLogService).getLogsByUserId(eq("u-1"));
     }
