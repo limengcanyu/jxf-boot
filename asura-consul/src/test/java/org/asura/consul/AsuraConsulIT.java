@@ -139,8 +139,10 @@ class AsuraConsulIT extends AbstractConsulIntegrationTest {
 
         // 健康检查间隔 10s，注册后第一次检查要等一会儿才出结果，不能拿"刚注册的那一瞬间"当结论
         try {
-            Wait.until(() -> !passingInstances().isEmpty(), Duration.ofSeconds(40),
-                    "40 秒内健康检查仍未 passing");
+            // 健康检查间隔 10 秒，首次检查本身要 10 秒左右；runner 上容器起得慢、IO 慢，
+            // 40 秒实测会红（CI 日志里 instanceIsPassingTheHealthCheck 就是超时），给到 120 秒。
+            Wait.until(() -> !passingInstances().isEmpty(), Duration.ofSeconds(120),
+                    "120 秒内健康检查仍未 passing");
         } catch (AssertionError e) {
             throw new AssertionError("按 passing 过滤拿不到实例，Consul 原始数据：" + get(consulHttpUrl() + "/v1/health/service/asura-consul"), e);
         }

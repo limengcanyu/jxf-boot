@@ -29,6 +29,12 @@ class RoomProfileTest {
     }
 
     @Test
+    void acceptsZeroLatency() {
+        // 0 表示「下游立刻返回」，是合法配置：写成 <= 会把不模拟延迟的机房直接判成配置错误
+        assertThat(new RoomProfile("nj-1", "机房", 28.0, 24.0, 0).sensorLatencyMillis()).isZero();
+    }
+
+    @Test
     void rejectsNegativeLatency() {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> new RoomProfile("nj-1", "机房", 28.0, 24.0, -1))

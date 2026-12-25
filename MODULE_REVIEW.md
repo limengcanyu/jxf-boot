@@ -6504,6 +6504,34 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **1 条等价**：`ApiExceptionHandler.readableReason` 的 `sourceAt > 0`，与 `asura-mongodb` 的
 `unreadableDetail` 完全同构——真实 Jackson 报错不会以 `" at [Source"` 开头，输入不可达。
 
+### 4.6.256 asura-webflux 进白名单（42 → 43）
+
+**首跑探针**：89.5%（162/181），19 个存活。补完 178/181 = **98.3%**，剩 3 条（等价，已登记）。
+
+**存活分三类**：
+
+1. **RFC 9457 错误体只断言了 `status` 与 `detail`，没断言 `title`/`code`**。`ApiExceptionHandler`
+   五处 `setTitle`（405 请求方法不支持 / 406 无法满足 Accept / 415 请求内容类型不支持 /
+   参数分支 / 请求体分支）与 `onNumberFormat` 的 `setProperty("code", ...)` 全被删掉照样绿。
+   `title` 是前端提示条直接显示的文案，`code` 是给程序判断的稳定标识，两者都不能只靠 `detail` 顶替。
+   逐个分支补断言（`mapsMethodNotAllowedTo405` / `mapsNotAcceptableTo406` / `mapsUnsupportedMediaTypeTo415` /
+   `mapsParameterTypeMismatchTo400` / `mapsUnreadableBodyTo400` / `mapsNumberFormatTo400`）。
+2. **闭区间端点没测**。`SensorReading` 的 `celsius < -50` / `celsius > 200`（补 -50 与 200 合法）、
+   `RoomProfile` 的 `sensorLatencyMillis < 0`（补 0 = 不模拟延迟）、`RoomSummary.live`/`degraded`
+   的 `celsius > thresholdCelsius`（补恰等于阈值不算过热，降级分支另用一个基准温度等于阈值的机房）、
+   `WebfluxProperties` 的 `maxEventsLimit < defaultMaxEvents`（补 `10/10` 合法）。
+3. **只断言了"配置的毫秒数"，没断言"真的等这么久"**。`DiagnosisService` 的
+   `blockingMillis() == 30` 在删掉 `LockSupport.parkNanos` 之后照样过，`parkNanos(blockingMillis * 1_000_000L)`
+   把乘改成除也一样。补「`inspect("nj-1")` 实际耗时 ≥ 30ms」下界断言。
+
+**3 条等价（已写进 `scripts/mutation-equivalents.txt`）**：
+- `ReadingStream.sample:190`：`baseline + jitter` 的 `+` 换 `-`，jitter 是 `nextDouble(-1.5, 1.5)` 对称均匀分布，同分布。
+- `RoomAggregator.expectedAlerts:56`：`over <= 0` 改 `<`，over == 0 时变异分支算出来同样是 0。
+- `RoomAggregator.summarize:41`：告警流 delay 的 `/ 2` 改 `* 2` 只差挂钟时间；nj-1（15/60ms）都在 200ms 超时内、
+  sh-1（400/1600ms）都超时转降级，外部结果一致。
+
+**测试规模**：`asura-webflux` 111 条单测（原 105 + 本轮 6），模块行覆盖保持 100%。
+
 ### 4.6.255 asura-temporal 进白名单（41 → 42）
 
 **首跑探针**：92.3%（84/91），7 个存活。补完 88/91 = **96.7%**，剩 3 条（1 等价 + 2 条 PIT 漏选）。

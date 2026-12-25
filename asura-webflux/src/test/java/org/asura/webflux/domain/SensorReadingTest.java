@@ -34,6 +34,13 @@ class SensorReadingTest {
     }
 
     @Test
+    void acceptsCelsiusAtBothLimits() {
+        // -50 与 200 是「合理范围」的闭区间端点：写成 < / > 会把端点值也判成越界
+        assertThat(new SensorReading("nj-1", -50.0, false, 1L).celsius()).isEqualTo(-50.0);
+        assertThat(new SensorReading("nj-1", 200.0, false, 1L).celsius()).isEqualTo(200.0);
+    }
+
+    @Test
     void rejectsNonPositiveTimestamp() {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> new SensorReading("nj-1", 20.0, false, 0L))

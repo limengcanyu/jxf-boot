@@ -77,6 +77,7 @@ MUTATION_MODULES=(
   asura-statemachine
   asura-temporal
   asura-tree
+  asura-webflux
 )
 
 THRESHOLD=80

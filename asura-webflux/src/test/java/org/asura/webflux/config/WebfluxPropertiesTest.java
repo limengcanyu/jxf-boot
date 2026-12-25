@@ -52,6 +52,12 @@ class WebfluxPropertiesTest {
     }
 
     @Test
+    void acceptsLimitEqualToDefault() {
+        // 默认条数与上限相等是合法配置（"不传 max 就推满上限"）：写成 <= 会把它当成配错
+        assertThat(new WebfluxProperties(100, 8, 200, 10, 10).maxEventsLimit()).isEqualTo(10);
+    }
+
+    @Test
     void rejectsLimitBelowDefault() {
         assertThatIllegalArgumentException()
                 .isThrownBy(() -> new WebfluxProperties(100, 8, 200, 50, 10))
