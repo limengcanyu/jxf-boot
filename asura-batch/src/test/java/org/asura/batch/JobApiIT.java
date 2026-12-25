@@ -163,8 +163,10 @@ class JobApiIT extends AbstractMySQLIntegrationTest {
         assertThat(response.status()).isEqualTo(200);
         assertThat(response.json().get("executionId").asLong()).isEqualTo(executionId);
         assertThat(response.text("status")).isEqualTo("COMPLETED");
-        // 时间戳必须带偏移，否则客户端按自己时区解析，"10:00 跑的"会被读成另一个时刻
-        assertThat(response.json().get("startTime").asString()).matches(".+[+-]\\d{2}:\\d{2}$");
+        // 时间戳必须带时区，否则客户端按自己时区解析，"10:00 跑的"会被读成另一个时刻。
+        // 偏移有两种合法写法：本地是 +08:00，CI 的 UTC 容器里是 Z——只认 +HH:MM 会让这条用例
+        // 在时区不同的机器上莫名其妙地红（实测 runner 上就是 Z 结尾）。
+        assertThat(response.json().get("startTime").asString()).matches(".+(Z|[+-]\\d{2}:\\d{2})$");
         // 两个字段必须存在（哪怕为空），客户端才不用做空判
         assertThat(response.json().get("failures").isArray()).isTrue();
         assertThat(response.json().get("jobContext").isObject()).isTrue();
