@@ -108,8 +108,24 @@ jobs:
       #  2) pitest 插件不在 install 的 goal 链上，空仓库里必须能在线解析。
       # 所以：先 install 依赖，再清空 MAVEN_OFFLINE 让脚本在线解析插件；runner 只有 2-4 核，
       # 显式给 --threads 4，否则默认"核数一半"会把 40 个模块拖到一小时。
+      # Maven Central 会间歇性返回 429（Too Many Requests）：run 51760947856 里两个 job 都是
+      # `Could not transfer artifact ... status code: 429` 直接红的，代码一行没错。只在命中
+      # 这类"拉包失败"特征时重试，测试/编译真的红了不重试（否则一次红灯要白等三轮）。
       - name: 依赖先装进本地仓库
-        run: mvn -B -ntp -DskipTests -Dmaven.test.skip=true install
+        run: |
+          set -o pipefail
+          for i in 1 2 3; do
+            if mvn -B -ntp -DskipTests -Dmaven.test.skip=true install 2>&1 | tee /tmp/install.log; then
+              exit 0
+            fi
+            if grep -qE "429|Could not transfer artifact|Could not resolve dependencies|Connection reset|Read timed out|Remote host terminated" /tmp/install.log; then
+              echo "第 ${i} 次 install 撞上仓库侧故障，30s 后重试"
+              sleep 30
+            else
+              exit 1
+            fi
+          done
+          exit 1
 
       - name: 跑变异测试
         run: |
@@ -135,11 +151,15 @@ jobs:
           # asura-temporal 就把额度吃完了，真正 FAIL 的那一行（字母序更靠后的模块）反而看不见
           # ——run 51754499175 就是这么变成"报了失败但看不出哪个模块"的。
           # 现在分两段：先把 FAIL/未达标 的行放前面，再附一小段上下文。
-          FAILED=$(grep -E "FAIL|✗|未达标|低于基线" /tmp/mut.log 2>/dev/null \
+          # 变异还没跑就红（install 阶段拉包 429 之类）时 /tmp/mut.log 不存在，
+          # 之前这种情况注记只剩"（没抓到 FAIL 行）"，看不出是仓库侧故障还是代码问题。
+          LOG=/tmp/mut.log
+          [ -f "$LOG" ] || LOG=/tmp/install.log
+          FAILED=$(grep -E "FAIL|✗|未达标|低于基线" "$LOG" 2>/dev/null \
             | grep -v "^  asura-.*PASS" | tail -20 | tr '\n' '|' | cut -c1-2500)
-          CONTEXT=$(grep -E "存活|Mutator|ERROR|BUILD FAILURE|Giving up" /tmp/mut.log 2>/dev/null \
+          CONTEXT=$(grep -E "存活|Mutator|ERROR|BUILD FAILURE|Giving up|429|Could not transfer" "$LOG" 2>/dev/null \
             | tail -20 | tr '\n' '|' | cut -c1-2500)
-          echo "::error::变异测试失败：${FAILED:-（没抓到 FAIL 行）}；上下文：${CONTEXT}"
+          echo "::error::变异测试失败（日志 ${LOG}）：${FAILED:-（没抓到 FAIL 行）}；上下文：${CONTEXT}"
 
       - name: 失败摘要
         if: failure()
@@ -183,7 +203,18 @@ jobs:
       - name: 全量 verify（含集成测试，采集覆盖率）
         run: |
           set -o pipefail
-          mvn -B -ntp -fae verify -Pintegration -Pcoverage 2>&1 | tee /tmp/verify.log
+          for i in 1 2 3; do
+            if mvn -B -ntp -fae verify -Pintegration -Pcoverage 2>&1 | tee /tmp/verify.log; then
+              exit 0
+            fi
+            if grep -qE "429|Could not transfer artifact|Could not resolve dependencies|Connection reset|Read timed out|Remote host terminated" /tmp/verify.log; then
+              echo "第 ${i} 次 verify 撞上仓库侧故障，60s 后重试"
+              sleep 60
+            else
+              exit 1
+            fi
+          done
+          exit 1
 
       # `disabledWithoutDocker=true` 让 IT 在容器起不来时整类**跳过**，BUILD 仍是 SUCCESS。
       # 只在有报告时才算"跑过了"：报告数为 0 直接失败（failsafe 没执行 / 忘了 -Pintegration）。
