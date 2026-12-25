@@ -98,10 +98,16 @@ class BillingProjectionTest {
     @DisplayName("clear 清空视图与计数")
     void shouldClear() {
         projection.apply(event("A1", 1, OrderEventType.CREATED, "10.00"));
+        projection.apply(event("A1", 1, OrderEventType.CREATED, "10.00"));
+        assertThat(projection.droppedCount()).as("重复事件要先真的记一笔，clear 才有东西可清").isEqualTo(1);
 
         projection.clear();
 
+        // 三个字段都要清：只清视图和 accepted、漏掉 dropped 的话，下一次跑测试的
+        // droppedCount 会带着上一轮的数字，报表上看着像"这批消息丢了一半"
         assertThat(projection.find("A1")).isNull();
         assertThat(projection.acceptedCount()).isZero();
+        assertThat(projection.droppedCount()).isZero();
+        assertThat(projection.all()).isEmpty();
     }
 }

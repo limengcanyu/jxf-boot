@@ -80,6 +80,13 @@ class BilledOrderTest {
         assertThatThrownBy(() -> BilledOrder.initial("A1").apply(event(1, OrderEventType.CREATED, "-1.00")))
                 .isInstanceOf(OrderEventRejectedException.class)
                 .hasMessageContaining("金额");
+
+        // 0 元是闭区间的端点：>= 0 放行的话，订单会带着 0 元总额进账，
+        // 记账侧对账时"有单无金额"，比直接拒收难查得多
+        assertThatThrownBy(() -> BilledOrder.initial("A1").apply(event(1, OrderEventType.CREATED, "0.00")))
+                .isInstanceOf(OrderEventRejectedException.class)
+                .hasMessageContaining("金额")
+                .hasMessageContaining("0.00");
     }
 
     @Test

@@ -33,6 +33,22 @@ class PulsarTopicsTest {
     }
 
     @Test
+    @DisplayName("死信 topic 为空也拒绝——四个字段各自都要校验，不是只看第一个")
+    void shouldRejectBlankDeadLetterTopic() {
+        assertThatThrownBy(() -> new PulsarTopics(ORDER, " ", "billing", "audit"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("dead-letter-topic");
+    }
+
+    @Test
+    @DisplayName("审计订阅名为空也拒绝")
+    void shouldRejectBlankAuditSubscription() {
+        assertThatThrownBy(() -> new PulsarTopics(ORDER, ORDER + "-dlq", "billing", " "))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("audit-subscription");
+    }
+
+    @Test
     @DisplayName("订阅名为空直接拒绝——订阅名就是位点存储的键")
     void shouldRejectBlankSubscription() {
         assertThatThrownBy(() -> new PulsarTopics(ORDER, ORDER + "-dlq", "", "audit"))

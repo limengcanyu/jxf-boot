@@ -80,6 +80,7 @@ MUTATION_MODULES=(
   asura-neo4j
   asura-netty
   asura-postgresql
+  asura-pulsar
   asura-rabbitmq
   asura-redis
   asura-redis-jedis

@@ -6683,6 +6683,31 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.283 asura-pulsar 进白名单（64 → 65），100.0%
+
+首跑 95.9%（121 个变异，5 个存活）。这五条不是"分支判不出来"，而是**校验和清理各写了一半**：
+测试只验了第一条字段、只验了"清完看起来是空的"，漏掉的恰好是最容易在运维现场出事的那一半。
+
+- `BilledOrder.apply:34` 的 `event.amount().signum() <= 0` 改 `< 0`：原用例测了 null 与 `-1.00`，
+  闭区间的端点 0 没测。0 元放行的后果是订单带着 0 元总额进账——记账侧对账时是"有单无金额"，
+  比直接拒收难查得多。补 `"0.00"` 用例，并在 message 里断出原始金额。
+- `BillingProjection.clear:84` 的 `dropped.set(0)` 被删掉：原用例只断"视图没了、accepted 是 0"，
+  dropped 是 0 是因为这一轮压根没丢弃过。改成先制造一次真实丢弃（重复序号），断言
+  `droppedCount() == 1`，再 `clear()` 断三个字段全归零 + `all()` 为空。
+- `OrderEventPublisher.resetCounters:63` 的 `published.set(0)` 被删掉：`@AfterEach` 确实调了
+  `resetCounters()`，但从来没人断言它的效果，属于"清了但没验"。补用例：发两条 → 断 2 →
+  reset → 断 0。监控面板按批次重新计数就靠这一句。
+- `PulsarTopics` 的四个 `requireText`（第 25/27 行两个变异）只被头尾两个字段的用例盖到：
+  `orderTopic` 为空、`billingSubscription` 为空都测了，`deadLetterTopic` 与 `auditSubscription`
+  没有。补两条对应用例，各自断 key 名——配置写错时运维看到的就是这个 key。
+
+100.0%（121/121，零等价）。`BilledOrderTest` 12 → 12（原用例内加一条）、`PulsarTopicsTest` 5 → 7、
+`BillingProjectionTest` 7 → 7（改写 `shouldClear`）、`OrderEventPublisherTest` +1，
+模块纯单元 90 → 93；`MUTATION_MODULES` 插在 `asura-postgresql` 与 `asura-rabbitmq` 之间。
+
+改动文件：`asura-pulsar/src/test/java/org/asura/pulsar/{domain/BilledOrderTest,config/PulsarTopicsTest,service/BillingProjectionTest,service/OrderEventPublisherTest}.java`、
+`asura-pulsar/README.md`、`scripts/mutation-check.sh`、`scripts/mutation-baseline.txt`、`TESTING.md`。
+
 ### 4.6.282 asura-netty 进白名单（63 → 64），100.0%
 
 首跑 91.2%（69 个变异，7 个未杀掉）；中途还有一次探针直接失败（`1 tests did not pass without

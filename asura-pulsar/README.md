@@ -167,7 +167,7 @@ builder.negativeAckRedeliveryDelay(500, TimeUnit.MILLISECONDS)
 ## 7. 测试
 
 ```bash
-# 纯单元：90 条，不启 Spring、不连 broker
+# 纯单元：93 条，不启 Spring、不连 broker
 mvn -B -pl asura-pulsar -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成：18 条，起 apachepulsar/pulsar:3.3.2 容器（首次 30~60 秒，镜像约 440MB）

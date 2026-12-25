@@ -65,6 +65,18 @@ class OrderEventPublisherTest {
     }
 
     @Test
+    @DisplayName("resetCounters 把已发布数清零——监控面板靠它按批次重新计数")
+    void shouldResetPublishedCount() {
+        publisher.publish(event(1, OrderEventType.CREATED, "9.90"));
+        publisher.publish(event(2, OrderEventType.PAID, "9.90"));
+        assertThat(publisher.publishedCount()).isEqualTo(2);
+
+        publisher.resetCounters();
+
+        assertThat(publisher.publishedCount()).isZero();
+    }
+
+    @Test
     @DisplayName("返回 broker 的 messageId，并计入已发布数")
     void shouldReturnMessageIdAndCount() {
         MessageId result = publisher.publish(event(1, OrderEventType.CREATED, "9.90"));
