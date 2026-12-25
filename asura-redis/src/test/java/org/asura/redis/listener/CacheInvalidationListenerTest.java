@@ -55,8 +55,10 @@ class CacheInvalidationListenerTest {
         CacheInvalidationListener listener = new CacheInvalidationListener(cacheManager);
 
         listener.onMessage(message("|O-1"), null);
-        listener.onMessage(message("order|"), null);
+        // cacheName 为空必须整条丢掉：don't 去查 ""（查下去也只是空转，还掩盖了格式错误）
+        verify(cacheManager, never()).getCache(org.mockito.ArgumentMatchers.anyString());
 
+        listener.onMessage(message("order|"), null);
         verify(cacheManager, never()).getCache("order");
     }
 

@@ -60,6 +60,32 @@ class RateLimiterServiceTest {
     }
 
     @Test
+    @DisplayName("恰好第 limit 次仍然放行：边界是「超过 limit 才拒」，写成 < 会把最后一个配额吞掉")
+    void exactlyAtLimitIsStillAllowed() {
+        stubReply(List.of(3L, 9000L));
+
+        assertThat(service.tryAcquire("user:U-1", 3, Duration.ofSeconds(10)).allowed()).isTrue();
+    }
+
+    @Test
+    @DisplayName("脚本必须挂上 lua 文件与 List 结果类型：少一样，真跑起来就是 execute 时报错或拿到 null")
+    void scriptIsBoundToLuaFileAndResultType() throws java.io.IOException {
+        org.springframework.data.redis.core.script.DefaultRedisScript<?> script =
+                (org.springframework.data.redis.core.script.DefaultRedisScript<?>)
+                        org.springframework.test.util.ReflectionTestUtils.getField(service, "fixedWindowScript");
+
+        org.springframework.scripting.ScriptSource source =
+                (org.springframework.scripting.ScriptSource) org.springframework.test.util.ReflectionTestUtils
+                        .getField(script, "scriptSource");
+        assertThat(source).isNotNull();
+        assertThat(source.getScriptAsString()).isNotBlank();
+        assertThat(((org.springframework.scripting.support.ResourceScriptSource) source)
+                .getResource().toString()).contains("lua/fixed_window.lua");
+        assertThat(org.springframework.test.util.ReflectionTestUtils.getField(script, "resultType"))
+                .isEqualTo(java.util.List.class);
+    }
+
+    @Test
     @DisplayName("超限：allowed=false，remaining 不会出现负数")
     void rejectedBeyondLimit() {
         stubReply(List.of(5L, 3000L));

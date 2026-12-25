@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 40 个模块，约 13 分钟
+./scripts/mutation-check.sh --all                # 白名单 41 个模块，约 14 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2527,10 +2527,10 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 每行存活变异都直接给到 `类.方法:行号`，照着补断言即可。
 
-### 三条硬规矩
+### 五条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 40 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   白名单现在 41 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
    `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
@@ -2539,10 +2539,10 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-knife4j` / `asura-log` /
    `asura-logstash` / `asura-modulith-structure` / `asura-mongodb` / `asura-monitor` /
    `asura-multi-datasource-transaction` / `asura-neo4j` / `asura-postgresql` /
-   `asura-rabbitmq` / `asura-redis-jedis` / `asura-redisson` /
+   `asura-rabbitmq` / `asura-redis` / `asura-redis-jedis` / `asura-redisson` /
    `asura-redisson-interface` / `asura-resilience` / `asura-skywalking` / `asura-sse` /
    `asura-ssl` / `asura-statemachine` / `asura-tree`
-   ——纯单测、有真实断言。`--all` 40 个模块、3200 多个变异，Intel Mac 实测约 13 分钟
+   ——纯单测、有真实断言。`--all` 41 个模块、3400 多个变异，Intel Mac 实测约 14 分钟
    （39 个模块 751 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **探针必须一个模块一个模块跑**。`--keep-going` 一次跑四个模块时，PIT 的 minion 与四个
@@ -2567,6 +2567,14 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    全部非空，还要拿到对应类型的 `InstrumentationState`，单测里凑不出这套上下文。
    这类条目在理由里必须写明「人工变异可红、PIT 未选到该测试」，并注明改动这行要补一次真执行验收 ——
    否则下一个人会把「PIT 说存活」误读成「这行没人测」。
+5. **装配类断言要按 Spring 的真实生命周期来**。手工 `new` 或 `builder()` 构造出来的 bean
+   没有走过容器那一步 `afterPropertiesSet()`，直接断言很容易把「测试没初始化」误判成「代码有缺陷」。
+   本轮 `asura-redis` 踩的就是这个：`RedisCacheManager.builder(writer).withInitialCacheConfigurations(perCache)`
+   的 per-cache TTL，在没调 `initializeCaches()` 时 `getCache("orders")` 拿到的是默认 30 分钟
+   （反射看 `initialCacheConfiguration` 里 orders 明明在，`getCacheConfigurations()` 却是空的），
+   调完 `initializeCaches()` 立刻变成配置的 5 分钟——配置没错，是测试少了容器那一步。
+   排查顺序固定为：先反射确认配置真的进了对象，再补上初始化调用看行为是否变化，
+   两步一对比就能分清是装配问题还是代码问题。
 
 ### 与覆盖率的关系
 
@@ -2639,8 +2647,9 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-postgresql` | 97.7% | 132 | 首跑 84.1%，21 个存活：`CompanyService`/`EmployeeService` 的 11 个 setter 靠 `AtomicReference` 抓入参逐个断言、`CompanyController.importBatch` 补 address 字段与 `update` 响应体、`AddressTypeHandler.abbreviate` 用 Logback `ListAppender` 钉住「120 字符不截断 / 500 字符截断加省略号」后 97.7%，3 条等价（`requireForUpdate` 返回值无消费方、`setCharacterEncoding` 被外层 `CharacterEncodingFilter` 兜底、`setOverflow(false)` 与 MP 3.5.19 默认值一致） |
 | `asura-skywalking` | 97.9% | 140 | 首跑 82.1%，25 个存活：`AsyncConfig` 的 12 个 setter/`initialize`/线程工厂逐个回读（真的造两个线程看命名与 daemon）、`MyUserServiceImpl` 的五处 `ActiveSpan.error`/两处 `tag` 用 `mockStatic` 钉住、更新必须刷新 `updatedAt`、异步 `InterruptedException` 必须把中断标记还给调用线程，剩 3 条等价（`PageSupport.slice` 两条边界实测改后 9 条全绿、`setKeepAliveSeconds(60)` 与 Spring 7 默认值一致） |
 | `asura-multi-datasource-transaction` | 99.2% | 120 | 首跑 96.7%，4 个存活：提交阶段第二个管理器失败时日志「已提交 N 个」的计数（`committed++` 写成 `--` 会让运维以为什么都没提交）、`rename` 的两处 `requireLength`（超长编码/名称要在查库前拒），1 条等价（`readableReason` 的 `sourceAt > 0`，与 mongodb 同构） |
+| `asura-redis` | 98.2% | 165 | 首跑 92.1%（13 个存活）：`RedisConfig` 三处装配（hashValue 只用 `isNotNull` 断言、按 cache 名覆盖的 TTL、`addMessageListener`）、`RateLimiterService` 的脚本 location/resultType 与 `current <= limit` 边界、`LeaderboardService.trim(0)`、`OrderRepository` 的延迟为 0、`CacheInvalidationListener` 的空 cacheName 各自补断言后 98.2%，3 条等价（`awaitRebuild` 两条：纳秒等号边界与「睡等变忙等」；`top` 的两条空列表） |
 
-**还没做的**：白名单 40 个模块（占 75 个模块的 53%）。扩白名单是下一步，
+**还没做的**：白名单 41 个模块（占 75 个模块的 55%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

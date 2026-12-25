@@ -63,6 +63,19 @@ class OrderRepositoryTest {
     }
 
     @Test
+    @DisplayName("延迟配成 0 时不加任何等待：即使线程带着中断标记，也要正常返回而不是抛中断异常")
+    void zeroLatencySkipsSleepEvenWhenInterrupted() {
+        OrderRepository repository = new OrderRepository(0);
+        try {
+            Thread.currentThread().interrupt();
+
+            assertThat(repository.findById("O-1001")).isPresent();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
     @DisplayName("线程中断时抛错并保留标记，不能把中断吞成一次正常返回")
     void interruptedLatencyThrows() {
         OrderRepository repository = new OrderRepository(5_000);
