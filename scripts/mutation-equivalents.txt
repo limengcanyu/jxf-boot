@@ -37,4 +37,6 @@ asura-skywalking	PageSupport.slice:25	`from >= list.size()` 改成 `from > list.
 asura-skywalking	PageSupport.slice:25	`size <= 0` 改成 `size < 0`：分歧只在 `size == 0`。此时 `from = (max(page,1)-1) * 0 = 0`，非空列表上 `0 >= size` 为 false，变异体继续走到 `to = min(0+0, size) = 0`，`subList(0,0)` 仍是空列表；空列表上 `0 >= 0` 直接返回空。人工改这一行跑 9 条全绿（实测）。
 asura-skywalking	AsyncConfig.asyncTaskExecutor:40	删掉 `setKeepAliveSeconds(60)`：Spring 7 的 `ThreadPoolTaskExecutor` 里 `keepAliveSeconds` 的字段默认值就是 60，删掉后 `getKeepAliveSeconds()` 仍返回 60（人工删这一行跑 `AsyncConfigTest` 2 条全绿，实测）。写出来是把"空闲线程 60 秒回收"变成可读契约，不改行为。
 asura-multi-datasource-transaction	ApiExceptionHandler.readableReason:276	`sourceAt > 0` 改成 `>= 0`：分歧只在 `sourceAt == 0`，也就是首行以 `" at [Source"` 开头（那时变异体 `substring(0, 0)` 得到空串）。Jackson 的真实报错总以描述文字开头（`Cannot deserialize value ...`、`Unexpected character ...`），位置尾巴永远在 `indexOf > 0` 处，这个输入在真实链路上不可达；用 mock 异常去命中它，只会把"位置尾巴不能当前缀"这个任意选择固化成测试。与 `asura-mongodb` 的 `unreadableDetail` 同构，同一结论。
-
+asura-redis	CacheAsideService.awaitRebuild:121	ConditionalsBoundaryMutator：`while (System.nanoTime() < deadline)` 把 `<` 改成 `<=`，只有在 nanoTime() 恰好等于 deadline 的那一个纳秒才可区分，测试里构造不出来，等价。
+asura-redis	CacheAsideService.awaitRebuild:130	VoidMethodCallMutator：删掉 `Thread.sleep(POLL_INTERVAL)` 只是把「睡等」变成「忙等」，循环仍在 deadline 到点返回 null，三条出口（命中缓存 / 命中空值标记 / 超时）的外部可观测结果一模一样，只差 CPU 占用，等价。
+asura-redis	LeaderboardService.top:45	EmptyObjectReturnValsMutator：`if (tuples == null) return result` 这个分支里 result 还是刚 new 出来的空 ArrayList，换成 `Collections.emptyList()` 同样是「空列表」，调用方只经 List 接口读，无法区分，等价。

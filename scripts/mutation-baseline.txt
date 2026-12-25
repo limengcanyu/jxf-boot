@@ -37,6 +37,7 @@ asura-multi-datasource-transaction	99.2	120
 asura-neo4j	100.0	5
 asura-postgresql	97.7	132
 asura-rabbitmq	98.9	92
+asura-redis	98.2	165
 asura-redis-jedis	95.0	80
 asura-redisson	100.0	126
 asura-redisson-interface	100.0	13

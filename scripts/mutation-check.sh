@@ -66,6 +66,7 @@ MUTATION_MODULES=(
   asura-neo4j
   asura-postgresql
   asura-rabbitmq
+  asura-redis
   asura-redis-jedis
   asura-redisson
   asura-redisson-interface

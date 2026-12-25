@@ -6504,6 +6504,38 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **1 条等价**：`ApiExceptionHandler.readableReason` 的 `sourceAt > 0`，与 `asura-mongodb` 的
 `unreadableDetail` 完全同构——真实 Jackson 报错不会以 `" at [Source"` 开头，输入不可达。
 
+### 4.6.254 asura-redis 进白名单（40 → 41）
+
+**首跑探针**：92.1%（152/165），13 个存活。补完 162/165 = **98.2%**，剩 3 条（等价，已登记）。
+
+**存活分三类，全在"装配对了但没人回读"**：
+
+- `RedisConfig` 三处（-4）：`template.setHashValueSerializer(json)` 原来只断言 `isNotNull()`——
+  删掉后 `afterPropertiesSet()` 会用 JDK 序列化器兜底，**同样非 null**，于是 hash 操作写进去是二进制；
+  `properties.getCaches()` 的 per-cache TTL 只断言了「cache 建得出来」；`addMessageListener` 只断言了
+  「容器不运行」。分别改成：hashValue 类名含 `Json`、`initializeCaches()` 后从 `getCacheConfigurations()`
+  取 TTL（orders 5 分钟 / 没配的 30 分钟）、反射读 `listenerTopics` 确认监听器挂在 `chan-x` 上。
+  `redisTemplate:58` 的 `afterPropertiesSet()` 用 `getDefaultSerializer()` 非 null 钉住——
+  不调它时模板是半初始化状态，defaultSerializer 还是 null。
+- `RateLimiterService`（-3）：脚本的 `setLocation` / `setResultType` 删掉后单测照样绿（template 是 mock，
+  脚本从不真解析）。反射读 `scriptSource` 断言 Lua 文件路径、`resultType` 必须是 `List`；
+  `current <= limit` 的边界补「恰好第 limit 次仍放行」（写成 `<` 会把最后一个配额吞掉）。
+- `LeaderboardService.trim` / `OrderRepository` / `CacheInvalidationListener`（-3）：`trim(0)` 是合法的
+  「清空整榜」，原来只测了负数；`OrderRepository` 延迟配 0 时即使带着中断标记也要正常返回
+  （变异体 `sleep(0)` 会抛 `InterruptedException`）；`CacheInvalidationListener` 原来对 `|O-1`
+  这种空 cacheName 只断言「没查 order」，变异后查的是 `""`，补 `never()).getCache(anyString())`。
+
+**测试写法上的一个坑（已写进 TESTING.md 9.5 第 5 条）**：手工 builder 出来的 `RedisCacheManager`
+不走容器生命周期，不调 `initializeCaches()` 时 `withInitialCacheConfigurations` 的 per-cache 配置根本没装载，
+`getCache("orders")` 拿到默认 30 分钟。第一次看到这里会误判成生产缺陷——实际反射看
+`initialCacheConfiguration` 里 orders 是在的，补上初始化调用就回到 5 分钟。
+
+**3 条等价**：`CacheAsideService.awaitRebuild:121`（`nanoTime() < deadline` 改 `<=`，纳秒等号不可构造）、
+`:130`（删 `Thread.sleep(POLL_INTERVAL)` 只是把睡等变忙等，三条出口结果一致）、
+`LeaderboardService.top:45`（`tuples == null` 分支里 result 还是空 ArrayList，换 `Collections.emptyList()` 同为空列表）。
+
+**测试规模**：`asura-redis` 98 条单测（原 91 + 本轮 7），模块行覆盖 100%。
+
 ### 4.6.253 asura-skywalking 进白名单（38 → 39）
 
 **首跑探针**：82.1%（115/140），25 个存活。补完 137/140 = **97.9%**，剩 3 条（全部等价，实测过）。

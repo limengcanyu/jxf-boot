@@ -128,6 +128,15 @@ class LeaderboardServiceTest {
     }
 
     @Test
+    @DisplayName("keep=0 是合法的：意思是清空整个榜，不该当成非法值拒绝")
+    void trimZeroClearsAll() {
+        service.trim("daily", 0);
+
+        // keep=0 → 删除区间 0..-1，正好是整个榜
+        verify(zset).removeRange(eq("asura:rank:daily"), eq(0L), eq(-1L));
+    }
+
+    @Test
     @DisplayName("trim 保留前 N 名：删除区间是 0 到 -(N+1)，即保留最大的 N 个")
     void trimRemovesLowest() {
         service.trim("daily", 3);
