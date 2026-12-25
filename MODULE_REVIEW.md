@@ -6683,6 +6683,37 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.287 修一个只在 runner 上出现的假存活（asura-code-executor 的工作目录）
+
+run `51781368252` 的 1/3 片红在 `asura-code-executor`：98.1%（152/155），比本地 98.7% 低一分，
+多出来的存活是 `JavaSourceRunner.run:131` 的 `deleteQuietly`（跑完删不删工作目录）。
+
+原因不是断言没写，是**断言写在了共享资源上**。那条用例原本是这么做的：
+数 `/tmp` 下 `asura-code-*` 的个数，跑一次前后对比。本地只有一个 JVM 在跑，差值稳定是 0；
+PIT 在 runner 上 fork 4 个 minion 并行跑同一批测试，别的 minion 建/删同名前缀目录会让计数抖动，
+于是"没删目录"也能凑出前后相等——**假存活**。这和 4.6.27x 那批"计时型断言在慢机器上抖动"
+是同一类问题：断言本身依赖了不受控的外部状态。
+
+修法是把外部状态收进可控范围，而不是把断言放宽（放宽就再也抓不到真回归了）：
+
+1. 生产代码加一个接缝：`JavaSourceRunner` 的工作目录创建从硬编码的
+   `Files.createTempDirectory("asura-code-")` 抽成包内可见的 `WorkDirFactory`，
+   无参构造器仍用 `Files::createTempDirectory`，行为完全不变。
+2. 用例注入一个私有目录：工作目录建在测试自己 `Files.createTempDirectory` 出来的
+   私有父目录下，断言"这个私有目录里跑完是空的"。看得见的只有自己建的东西，
+   minion 起多少个都不影响。
+
+抽接缝而不是把断言改成"至少删掉了自己的名字"之类，是因为后者在并发下同样不可靠；
+这个接缝本来也该有——"工作目录落在哪"是外部依赖，和时钟一样，不该被硬编码进可测性。
+
+变异数 155 → 156（多出的是构造器里 `Files::createTempDirectory` 那个方法引用的 lambda），
+得分仍是 98.7%，`scripts/mutation-baseline.txt` 里的条数同步改成 156。剩下 2 个存活是
+已登记等价项（`isJdkEnvironment` 恒 true、`validate` 的 300 字截断边界）。
+
+改动文件：`asura-code-executor/src/main/java/org/asura/code/executor/core/JavaSourceRunner.java`、
+`asura-code-executor/src/test/java/org/asura/code/executor/core/JavaSourceRunnerTest.java`、
+`scripts/mutation-baseline.txt`。
+
 ### 4.6.286 变异 job 拆 3 片（撞 60 分钟 timeout，结论显示 cancelled）
 
 不是代码问题，是 CI 容量问题。`mutation` job 的 `timeout-minutes: 60` 在白名单 62 个模块时刚好够，

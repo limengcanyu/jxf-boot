@@ -15,7 +15,7 @@ asura-basic	98.2	57
 asura-batch	100.0	162
 asura-caffeine	98.8	85
 asura-camunda	98.2	276
-asura-code-executor	98.7	155
+asura-code-executor	98.7	156
 asura-common	100.0	52
 asura-completablefuture	100.0	67
 asura-configuration-processor	100.0	32
