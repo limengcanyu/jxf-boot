@@ -46,4 +46,16 @@ class TenantUserConverterTest {
         assertThat(entity.getCreatedAt()).isEqualTo(user.createdAt());
         assertThat(converter.toDomain(entity).username()).isEqualTo("bob");
     }
+
+    @Test
+    @DisplayName("已有 id 的领域对象转实体时 id 要带上：漏了的话 update 会当成新增插一条")
+    void toEntityKeepsExistingId() {
+        TenantUser user = new TenantUser(9L, "carol", "卡罗", "tenant_b",
+                Instant.parse("2026-01-01T00:00:00Z"));
+
+        TenantUserEntity entity = converter.toEntity(user);
+
+        assertThat(entity.getId()).isEqualTo(9L);
+        assertThat(converter.toDomain(entity)).isEqualTo(user);
+    }
 }

@@ -6504,6 +6504,32 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **1 条等价**：`ApiExceptionHandler.readableReason` 的 `sourceAt > 0`，与 `asura-mongodb` 的
 `unreadableDetail` 完全同构——真实 Jackson 报错不会以 `" at [Source"` 开头，输入不可达。
 
+### 4.6.259 asura-mybatis-plus-druid-dynamic-datasource 进白名单（45 → 46）
+
+**首跑探针**：94.8%（145/153），8 个存活。补完 151/153 = **98.7%**，剩 2 条等价。
+
+**这批的教训是"建池参数只测了一半"**：
+
+- `TenantRegistry.register` 组装 `DataSourceProperty` 时只断言池名/URL/用户名：`setDriverClassName` 与
+  `setPassword` 删掉也绿。漏了驱动 Druid 会按 URL 猜（猜错到第一次 SQL 才炸），漏了口令是空串——
+  两者都在"连接不上"时才暴露，错误信息与真实原因对不上。补两个断言。
+- 回滚与下线两处 `closeQuietly` 从未验证。这里有个反直觉的点：**`DynamicRoutingDataSource.removeDataSource`
+  自己就会把池关掉**，所以真实调用次数是 2，写 `verify(x).close()` 会 `TooManyActualInvocations`；
+  用 `atLeastOnce()` 才既钉住"必须关"又不假设调用次数。
+- `TenantSchema.initialize` 的 `DatabasePopulatorUtils.execute` 删掉照样绿：mock 的 `PreparedStatement`
+  把种子 INSERT 全吃了，没人检查 `schema.sql` 的 DDL 有没有下发——真库上就是"种子插进不存在的表"。
+  补「`Statement.execute` 的参数里出现过 `CREATE TABLE`」。
+- `TenantContext.runWith`：`Runnable` 不执行，方法里那句 `assertThat(current())` 根本不会跑，
+  测试"看起来"还是绿的。补 `AtomicBoolean ran`。
+- `TenantUserConverter.toEntity` 只测了 `TenantUser.create(...)`（id 为 null），`setId` 删掉无区别；
+  补一个带 id 的往返（漏了 id，更新会当成新增插一条）。
+- 415 只断言 `detail` 文案，`supported` 数组属性被删无人察觉——机器判断靠的是数组。
+
+**2 条等价**：`register:103` 与 `remove:122` 的 `closeQuietly` 都是二次兜底，`removeDataSource` 已关过池，
+删掉后外部状态（池已关、key 已摘、异常已抛）一致。
+
+**测试规模**：94 条单测（原 91 + 本轮 3），模块行覆盖保持 370/370 = 100%。
+
 ### 4.6.258 asura-security 进白名单（44 → 45）
 
 **首跑探针**：91.6%（152/168），14 个存活 + 2 个无覆盖变异。补完 **166/168 = 100.0%**，零存活零等价。

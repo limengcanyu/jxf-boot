@@ -34,6 +34,7 @@ asura-modulith-structure	100.0	92
 asura-mongodb	99.4	159
 asura-monitor	100.0	7
 asura-multi-datasource-transaction	99.2	120
+asura-mybatis-plus-druid-dynamic-datasource	98.7	153
 asura-neo4j	100.0	5
 asura-postgresql	97.7	132
 asura-rabbitmq	98.9	92

@@ -93,6 +93,8 @@ class ApiExceptionHandlerTest {
 
         assertThat(detail.getStatus()).isEqualTo(415);
         assertThat(detail.getDetail()).contains("未知类型");
+        // supported 是给客户端程序读的：detail 里是拼好的句子，机器判断只能靠这个数组
+        assertThat(detail.getProperties()).containsEntry("supported", List.of("application/json"));
     }
 
     @Test

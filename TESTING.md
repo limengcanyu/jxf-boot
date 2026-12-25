@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 45 个模块，约 17 分钟
+./scripts/mutation-check.sh --all                # 白名单 46 个模块，约 18 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2530,7 +2530,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 五条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 45 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   白名单现在 46 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
    `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
@@ -2538,11 +2538,12 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    `asura-graphql` / `asura-guava` / `asura-hazelcast` / `asura-http-client` /
    `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-knife4j` / `asura-log` /
    `asura-logstash` / `asura-modulith-structure` / `asura-mongodb` / `asura-monitor` /
-   `asura-multi-datasource-transaction` / `asura-neo4j` / `asura-postgresql` /
+   `asura-multi-datasource-transaction` / `asura-mybatis-plus-druid-dynamic-datasource` /
+   `asura-neo4j` / `asura-postgresql` /
    `asura-rabbitmq` / `asura-redis` / `asura-redis-jedis` / `asura-redis-reactive` / `asura-redisson` /
    `asura-redisson-interface` / `asura-resilience` / `asura-security` / `asura-skywalking` / `asura-sse` /
    `asura-ssl` / `asura-statemachine` / `asura-temporal` / `asura-tree` / `asura-webflux`
-   ——纯单测、有真实断言。`--all` 45 个模块、4000 多个变异，Intel Mac 实测约 18 分钟
+   ——纯单测、有真实断言。`--all` 46 个模块、4200 多个变异，Intel Mac 实测约 18 分钟
    （40 个模块约 780 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **探针必须一个模块一个模块跑**。`--keep-going` 一次跑四个模块时，PIT 的 minion 与四个
@@ -2648,12 +2649,13 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-skywalking` | 97.9% | 140 | 首跑 82.1%，25 个存活：`AsyncConfig` 的 12 个 setter/`initialize`/线程工厂逐个回读（真的造两个线程看命名与 daemon）、`MyUserServiceImpl` 的五处 `ActiveSpan.error`/两处 `tag` 用 `mockStatic` 钉住、更新必须刷新 `updatedAt`、异步 `InterruptedException` 必须把中断标记还给调用线程，剩 3 条等价（`PageSupport.slice` 两条边界实测改后 9 条全绿、`setKeepAliveSeconds(60)` 与 Spring 7 默认值一致） |
 | `asura-multi-datasource-transaction` | 99.2% | 120 | 首跑 96.7%，4 个存活：提交阶段第二个管理器失败时日志「已提交 N 个」的计数（`committed++` 写成 `--` 会让运维以为什么都没提交）、`rename` 的两处 `requireLength`（超长编码/名称要在查库前拒），1 条等价（`readableReason` 的 `sourceAt > 0`，与 mongodb 同构） |
 | `asura-redis` | 98.2% | 165 | 首跑 92.1%（13 个存活）：`RedisConfig` 三处装配（hashValue 只用 `isNotNull` 断言、按 cache 名覆盖的 TTL、`addMessageListener`）、`RateLimiterService` 的脚本 location/resultType 与 `current <= limit` 边界、`LeaderboardService.trim(0)`、`OrderRepository` 的延迟为 0、`CacheInvalidationListener` 的空 cacheName 各自补断言后 98.2%，3 条等价（`awaitRebuild` 两条：纳秒等号边界与「睡等变忙等」；`top` 的两条空列表） |
+| `asura-mybatis-plus-druid-dynamic-datasource` | 98.7% | 153 | 首跑 94.8%（8 个存活）：`TenantRegistry.register` 只断言了池名/URL/用户名，漏掉 `setDriverClassName` 与 `setPassword`（Druid 会按 URL 猜驱动、口令为空，报错要到第一次 SQL 才出）；回滚与下线两处"关池"没验证（`removeDataSource` 自己也会关，实测 2 次 → 用 `atLeastOnce`）；`TenantSchema.initialize` 的 `DatabasePopulatorUtils.execute` 删掉后种子仍打给 mock（补"schema.sql 的 CREATE TABLE 真的下发了"）；`TenantContext.runWith` 的 `Runnable` 不执行也能过（补 `AtomicBoolean`）；`TenantUserConverter.toEntity` 的 `setId` 只测了 id 为 null 的新建（补带 id 往返）；415 的 `supported` 属性没断言。2 条等价：两处 `closeQuietly` 都是二次兜底，`removeDataSource` 已关过池 |
 | `asura-security` | 100.0% | 168 | 首跑 91.6%（14 个存活）：三处 `ApiExceptionHandler` 的 `title`（用户不存在/登录失败/账号不可用）只断言了 `status`；`SecurityProblemWriter` 的 `forbidden` 的 `detail`+`instance`、`unauthorized` 无失败原因分支的 `detail` 没断言；`AuthFailure` 的 `detail` 只拿枚举自己的 `detail()` 互相比（同源变异一起变空），改成钉住两条文案原文；`AccountService.register` 只断言了 username/角色，漏掉 `setEmail`/`setFullName`（注册"成功"但资料丢一半）；`UserController.list` 只测了空表（返回 `Collections.emptyList` 的实现能骗过）；`JwtAuthenticationFilter` 没断言"无 Authorization 时请求真的被放行给下游"（把匿名请求全卡住也能过）与认证对象的 `WebAuthenticationDetails` |
 | `asura-redis-reactive` | 100.0% | 192 | 首跑 93.8%（12 个存活）：10 处错误信封只断言了 `status` + `code` + `detail`，补 `title`（`onUnreadableRedisValue` / `onMethodNotAllowed` / `onUnsupportedMediaType` / `onNotAcceptable` / `onUnreadable` 两个分支 / `onNumberFormat` / `onInvalidArgument` / `onRedisCommandRejected` / `onUnexpected`）；`SessionService.find` 的 `filter(fields -> !fields.isEmpty())` 被改成恒真时，空 Hash 会走进 `fromHash` 抛异常再被 `isUnreadable` 接住，**结果同样是 404，但 `corruptSessionReads` 会凭空 +1**（监控上分不出"没登录"和"数据坏了"），补「不存在时脏读计数为 0」；`ProfileService.loadSlowly` 的 20ms `parkNanos` 删掉返回值不变，但它正是这个示例要证明的"回源很慢"，补耗时 ≥ 20ms 断言 |
 | `asura-webflux` | 98.3% | 181 | 首跑 89.5%（19 个存活）：错误处理五处 `setTitle`/`setProperty`（`code`、`rejectedValue`）只断言了 `status` 与 `detail`，415/405/406/参数分支/请求体分支各自补标题断言；`SensorReading` 的 -50 与 200 两个闭区间端点、`RoomProfile` 的耗时 0、`RoomSummary.live/degraded` 恰等于阈值的边界、`WebfluxProperties` 的 `limit == default` 各补一条；`DiagnosisService` 补「真的阻塞了配置的 30ms」下界断言（只断言 `blockingMillis()==30` 时删掉 `parkNanos` 照样绿）。98.3%，3 条等价（采样抖动 `+`/`-` 同分布、`over == 0` 两种写法同为 0、告警流的 delay 减半/翻倍只差挂钟时间） |
 | `asura-temporal` | 96.7% | 91 | 首跑 92.3%（7 个存活）：补「金额恰好等于风控阈值不再等审批」「风控放行必须落 `RISK_APPROVED`」「确认退款必须真的调用 `initiateRefund`（记录型活动）」「`describe` 恰好 200 字不截断」「`parseAmount("0")` 合法」后 96.7%，3 条登记（`describe` 的 `>=` 是真等价；`processOrder:71/89` 两处取反是 PIT 漏选测试，人工改完实测 2F+1E / 3F+1E 立刻红） |
 
-**还没做的**：白名单 45 个模块（占 75 个模块的 60%）。扩白名单是下一步，
+**还没做的**：白名单 46 个模块（占 75 个模块的 61%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

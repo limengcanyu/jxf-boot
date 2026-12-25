@@ -123,6 +123,10 @@ class TenantRegistryTest {
         assertThat(property.getValue().getPoolName()).isEqualTo("fresh_co");
         assertThat(property.getValue().getUrl()).endsWith("/fresh_co?createDatabaseIfNotExist=true");
         assertThat(property.getValue().getUsername()).isEqualTo("root");
+        // 驱动与口令漏传时 Druid 会按 URL 自己猜驱动、口令为空——连接会在第一次 SQL 才失败，
+        // 那时错误信息与"配置写错了"完全对不上
+        assertThat(property.getValue().getDriverClassName()).isEqualTo("com.mysql.cj.jdbc.Driver");
+        assertThat(property.getValue().getPassword()).isEqualTo("PassW0rd321");
         verify(schema).initialize(created, "fresh_co");
         assertThat(registry.exists("fresh_co")).isTrue();
     }
@@ -160,7 +164,8 @@ class TenantRegistryTest {
     @Test
     @DisplayName("建表失败要回滚：池子从路由里摘掉，不留下半开的库")
     void rollsBackWhenSchemaFails() {
-        DruidDataSource created = druid();
+        // 用 mock 而不是真实 Druid：真实池没 init 时 close() 是幂等空操作，只有 mock 才验证得到"真的关了"
+        DruidDataSource created = mock(DruidDataSource.class);
         when(creator.createDataSource(any(DataSourceProperty.class))).thenReturn(created);
         doThrow(new IllegalStateException("建表失败")).when(schema).initialize(any(), anyString());
 
@@ -170,6 +175,9 @@ class TenantRegistryTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("建表失败");
         assertThat(registry.exists("fresh_co")).isFalse();
+        // 池已经从路由里摘掉了，但连接还开在 Druid 里——不 close 就是每次失败泄漏一组连接。
+        // removeDataSource 自己也会关一次（ItemDataSource.close 转调真实池），所以是"至少一次"，不是"恰好一次"
+        verify(created, org.mockito.Mockito.atLeastOnce()).close();
     }
 
     @Test
@@ -186,6 +194,18 @@ class TenantRegistryTest {
         registry.remove("fresh_co");
 
         assertThat(registry.exists("fresh_co")).isFalse();
+    }
+
+    @Test
+    @DisplayName("下线租户要把池真的关掉：只从路由里摘掉，连接池还占着连接")
+    void removeClosesThePool() {
+        DruidDataSource victim = mock(DruidDataSource.class);
+        routing.addDataSource("fresh_co", victim);
+        TenantRegistry registry = registry();
+
+        registry.remove("fresh_co");
+
+        verify(victim, org.mockito.Mockito.atLeastOnce()).close();
     }
 
     @Test

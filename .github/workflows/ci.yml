@@ -130,8 +130,8 @@ jobs:
           } >> $GITHUB_STEP_SUMMARY
           # Summary 只能在网页上看；annotation 能用匿名 REST API 读到
           # （Actions 原始日志要 admin 权限，403）。把"哪一行红了"压成一条 error 注记。
-          MSG=$(grep -E "FAIL|阈值|ERROR|BUILD FAILURE|Exception|存活|Giving up" /tmp/mut.log 2>/dev/null \
-            | tail -40 | tr '\n' '|' | cut -c1-6000)
+          MSG=$(grep -E "FAIL|阈值|ERROR|BUILD FAILURE|Exception|存活|Giving up|Mutator" /tmp/mut.log 2>/dev/null \
+            | tail -60 | tr '\n' '|' | cut -c1-6000)
           echo "::error::变异测试失败：${MSG:-（没有拿到 /tmp/mut.log）}"
 
       - name: 失败摘要
