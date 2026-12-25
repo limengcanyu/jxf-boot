@@ -49,8 +49,12 @@ class ChatControllerTest {
     void chatWithMemorySavesMemory() {
         when(chatService.chatWithMemory(any(ChatRequest.class), eq("c1"), anyBoolean())).thenReturn(answer("c1"));
 
-        controller.chatWithMemory("c1", new ChatRequest("你好", null, null, null, null));
+        ChatResponse response = controller.chatWithMemory("c1", new ChatRequest("你好", null, null, null, null));
 
+        // 返回值必须原样透出去：只 verify 调用参数会漏掉"算完就 return null"这种写法
+        assertThat(response).isNotNull();
+        assertThat(response.content()).isEqualTo("回答");
+        assertThat(response.conversationId()).isEqualTo("c1");
         verify(chatService).chatWithMemory(any(ChatRequest.class), eq("c1"), eq(true));
     }
 

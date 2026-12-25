@@ -330,29 +330,33 @@ page=3: pg-5, pg-6      ← pg-6 重复，且 a.txt / b.txt 从未出现
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai -am test                          # 259 条单测，行/分支/方法 100%
+mvn -B -pl asura-ai -am test                          # 285 条单测，行/分支/方法 100%
 mvn -B -pl asura-ai -am -Pintegration verify           # 再加 20 条 IT（真 MySQL 容器）
 ```
 
-单测口径（1.4.0 第五轮 + 第七轮注册 DTO + 4.6.134 浮点截断 + 4.6.163 文档检索）：**259 条 / 行 1037 全中 / 分支 343 全中 / 方法 291 全中**。
+单测口径（1.4.0 第五轮 + 第七轮注册 DTO + 4.6.134 浮点截断 + 4.6.163 文档检索 + 4.6.271 变异补断言）：**285 条 / 行 1037 全中 / 分支 343 全中 / 方法 291 全中**。
+
+变异测试（`scripts/mutation-check.sh asura-ai`）：**99.0%（483/488）**，5 条等价登记在 `scripts/mutation-equivalents.txt`。
+`SecurityBeansTest`（3 条）是不启 Spring 的：`SecurityConfig` 三个 `@Bean` 改成 `return null` 时，
+PIT 只看得到 `AsuraAiAgentApplicationTest` 那一处覆盖，`@WebMvcTest` 的上下文装配不构成判据，所以直接调方法本体来钉。
 起点是 166 条、行 875/875 但分支 214/235——第一轮把行刷满了，分支还留着 21 个没走。
 
 - `DocumentServiceImplTest`（30 条）、`AdminControllerTest`（9 条）：分页是真分页。
   走 `selectByPage`/`countByCategory` 而不是「`selectList(null)` + 内存 subList」后，
   负数页、越界 size、`offset` 溢出、空白关键词都得单独钉住。
-- `DocumentProcessingServiceImplTest`（24 条）：切块 + 落表 + 写向量三件事同一份 id；
+- `DocumentProcessingServiceImplTest`（25 条）、`DocumentChunkSplitTest`（7 条）：切块 + 落表 + 写向量三件事同一份 id；
   事务回滚要删向量、提交不能删。
-- `CategoryServiceImplTest`（17 条）：父子环校验的每一半——挂自己、挂后代、空串当没填、
+- `CategoryServiceImplTest`（20 条）：父子环校验的每一半——挂自己、挂后代、空串当没填、
   祖先链本来就成环时靠 `visited` 兜住。
-- `AuthServiceImplTest`（22 条）：注册强制 USER、改密时用户已被删、登出黑名单带过期时间；
+- `AuthServiceImplTest`（26 条）：注册强制 USER、改密时用户已被删、登出黑名单带过期时间；
   第七轮补：用户名/邮箱 trim 后再查重、全空白用户名被拦、超列宽在入库前拒、
   `DuplicateKeyException → 409`、重复按 409 抛、密码不 trim。
 - `RegisterRequestTest`（8 条）：DTO 自身的契约——trim 发生在校验之前（`"  ab  "` 落库只有 2 个字符）、
   全空白/坏邮箱/短密码/超长各自拦得住、`toUser()` 只带三个字段。
-- `RAGServiceImplTest`（14 条）：问空问题抛 `IllegalArgumentException`（不再被吞成 200 + "查询失败"）、
+- `RAGServiceImplTest`（16 条）：问空问题抛 `IllegalArgumentException`（不再被吞成 200 + "查询失败"）、
   异常无 message 时退回类名。
-- `KeywordVectorStoreTest`（11 条）、`JwtAuthenticationFilterTest`（11 条）、
-  `JwtTokenProviderTest`（8 条）、`SecurityConfigTest`（5 条）、`GlobalExceptionHandlerTest`（22 条，
+- `KeywordVectorStoreTest`（14 条）、`JwtAuthenticationFilterTest`（13 条）、
+  `JwtTokenProviderTest`（9 条）、`SecurityConfigTest`（6 条）、`GlobalExceptionHandlerTest`（30 条，
   含 `details` 同字段多 violation 的取舍规则）、
   `MybatisPlusConfigTest`（1 条，断言拦截器链里有分页插件且方言是 MySQL）。
 - IT（`mapper/DocumentMapperIT` 9 条 + `service/impl/PagingIT` 3 条 + `HttpErrorShapeIT` 8 条）：

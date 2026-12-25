@@ -85,11 +85,73 @@ class CategoryServiceImplTest {
     }
 
     @Test
+    @DisplayName("40 个兄弟的排序：带 sortOrder 的按值升序在前、未填的保持原顺序垫底")
+    void manySiblingsAreFullySorted() {
+        // 元素多到 TimSort 走归并：只测 2~3 个兄弟时，比较器里
+        // "两边都没填返回 0"、"左边没填返回 1" 这两句写反了也看不出区别
+        List<DocumentCategory> all = new ArrayList<>();
+        all.add(category("root", "根", null, 0));
+        for (int i = 0; i < 40; i++) {
+            String id = "c" + (i < 10 ? "0" + i : String.valueOf(i));
+            all.add(category(id, id, "root", i % 2 == 0 ? null : 40 - i));
+        }
+        when(categoryMapper.selectList(isNull())).thenReturn(all);
+
+        List<String> sorted = service.getCategoryTree().get(0).getChildren().stream()
+                .map(DocumentCategory::getId).toList();
+
+        List<String> expected = new ArrayList<>();
+        // 值 = 40 - i，i 为奇数：c39(值 1) 排最前，c01(值 39) 排最后
+        for (int i = 39; i > 0; i -= 2) {
+            expected.add("c" + (i < 10 ? "0" + i : String.valueOf(i)));
+        }
+        // 未填的 i 为偶数，稳定排序保持原顺序
+        for (int i = 0; i < 40; i += 2) {
+            expected.add("c" + (i < 10 ? "0" + i : String.valueOf(i)));
+        }
+        assertThat(sorted).containsExactlyElementsOf(expected);
+    }
+
+    @Test
     @DisplayName("空表返回空列表，不抛异常")
     void emptyTreeIsEmptyList() {
         when(categoryMapper.selectList(isNull())).thenReturn(new ArrayList<>());
 
         assertThat(service.getCategoryTree()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("三层树：孙子节点也要挂在父节点上（递归少一层就只剩两层）")
+    void categoryTreeNestsGrandChildren() {
+        when(categoryMapper.selectList(isNull())).thenReturn(List.of(
+                category("root", "法务", null, 1),
+                category("child", "合同", "root", 1),
+                category("grand", "采购合同", "child", 1),
+                category("grand-2", "销售合同", "child", 2)));
+
+        List<DocumentCategory> tree = service.getCategoryTree();
+
+        assertThat(tree).extracting(DocumentCategory::getId).containsExactly("root");
+        DocumentCategory child = tree.get(0).getChildren().get(0);
+        assertThat(child.getId()).isEqualTo("child");
+        assertThat(child.getChildren())
+                .as("只递归一层时孙分类就在返回里彻底消失")
+                .extracting(DocumentCategory::getId)
+                .containsExactly("grand", "grand-2");
+    }
+
+    @Test
+    @DisplayName("根节点之间也按 sortOrder 排：不排就按 mapper 返回顺序给前端")
+    void rootCategoriesAreSorted() {
+        when(categoryMapper.selectList(isNull())).thenReturn(List.of(
+                category("root-3", "C", null, 3),
+                category("root-null", "D", null, null),
+                category("root-1", "A", null, 1),
+                category("root-2", "B", "", 2)));
+
+        assertThat(service.getCategoryTree())
+                .extracting(DocumentCategory::getId)
+                .containsExactly("root-1", "root-2", "root-3", "root-null");
     }
 
     @Test
@@ -107,6 +169,9 @@ class CategoryServiceImplTest {
         assertThat(captor.getValue().getName()).isEqualTo("新名");
         assertThat(captor.getValue().getParentId()).isEqualTo("parent-9");
         assertThat(captor.getValue().getSortOrder()).isEqualTo(7);
+        assertThat(captor.getValue().getDescription())
+                .as("描述漏掉赋值，前端改了就白改，回读还是旧描述")
+                .isEqualTo("新描述");
         assertThat(captor.getValue().getUpdatedAt()).isNotNull();
         assertThat(updated.getId()).isEqualTo("c-1");
 

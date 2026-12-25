@@ -48,13 +48,14 @@ class ApiExceptionHandlerTest {
     @Test
     @DisplayName("库存不足：409 + 带上 skuId / 需要数 / 可用数")
     void insufficientStock() {
-        ProblemDetail problem = handler.handleInsufficientStock(new InsufficientStockException("SKU-3", 2, 0));
+        // 可用数刻意取非 0：写 0 的话，把 available 属性删掉或恒返 0 都看不出来
+        ProblemDetail problem = handler.handleInsufficientStock(new InsufficientStockException("SKU-3", 5, 3));
 
         assertThat(problem.getStatus()).isEqualTo(409);
         assertThat(problem.getTitle()).isEqualTo("库存不足");
         assertThat(problem.getProperties()).containsEntry("skuId", "SKU-3")
-                .containsEntry("required", 2)
-                .containsEntry("available", 0);
+                .containsEntry("required", 5)
+                .containsEntry("available", 3);
     }
 
     @Test
@@ -65,7 +66,10 @@ class ApiExceptionHandlerTest {
 
         assertThat(problem.getStatus()).isEqualTo(409);
         assertThat(problem.getTitle()).isEqualTo("支付被拒");
-        assertThat(problem.getProperties()).containsEntry("singleLimit", new BigDecimal("5000"));
+        // 两个属性都要断言：只钉限额时，把 amount 删掉前端就只剩"限额 5000"、不知道被拒的是多少钱
+        assertThat(problem.getProperties())
+                .containsEntry("amount", new BigDecimal("6000"))
+                .containsEntry("singleLimit", new BigDecimal("5000"));
     }
 
     @Test
@@ -231,10 +235,15 @@ class ApiExceptionHandlerTest {
     @Test
     @DisplayName("其它 4xx 与 5xx 兜底文案：请求不合法 / 服务内部错误")
     void genericInternalUsesChineseFallback() {
-        assertThat(bodyOf(internal(new IllegalStateException("x"), HttpStatus.BAD_REQUEST)).getTitle())
-                .isEqualTo("请求不合法");
-        assertThat(bodyOf(internal(new IllegalStateException("x"), HttpStatus.INTERNAL_SERVER_ERROR)).getTitle())
-                .isEqualTo("服务内部错误");
+        ProblemDetail clientError = bodyOf(internal(new IllegalStateException("x"), HttpStatus.BAD_REQUEST));
+        assertThat(clientError.getTitle()).isEqualTo("请求不合法");
+        assertThat(clientError.getDetail()).isEqualTo("请求无法处理，请检查请求参数");
+
+        ProblemDetail serverError =
+                bodyOf(internal(new IllegalStateException("x"), HttpStatus.INTERNAL_SERVER_ERROR));
+        assertThat(serverError.getTitle()).isEqualTo("服务内部错误");
+        // 5xx 的 detail 不能露出内部异常信息，也不能和 4xx 共用一句
+        assertThat(serverError.getDetail()).isEqualTo("服务处理请求时发生内部错误");
     }
 
     private ResponseEntity<Object> internal(Exception ex, HttpStatusCode status) {

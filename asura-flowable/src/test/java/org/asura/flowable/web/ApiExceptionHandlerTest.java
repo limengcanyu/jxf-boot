@@ -104,4 +104,24 @@ class ApiExceptionHandlerTest {
         assertThat(response.getBody().getProperties().get("code")).isEqualTo("UNSUPPORTED_MEDIA_TYPE");
         assertThat(response.getBody().getDetail()).contains("text/plain");
     }
+
+    @Test
+    @DisplayName("title 一律用状态码的标准短语，不跟着 detail 走")
+    void titleIsTheStatusReasonPhrase() {
+        assertThat(handler.handleMediaTypeNotSupported(
+                        new HttpMediaTypeNotSupportedException(MediaType.TEXT_PLAIN, List.of()))
+                .getBody().getTitle()).isEqualTo("Unsupported Media Type");
+
+        assertThat(handler.handleMethodNotSupported(
+                        new HttpRequestMethodNotSupportedException("DELETE"))
+                .getBody().getTitle()).isEqualTo("Method Not Allowed");
+
+        assertThat(handler.handleNoResource(
+                        new NoResourceFoundException(HttpMethod.GET, "No static resource", "/api/nope"))
+                .getBody().getTitle()).isEqualTo("Not Found");
+
+        assertThat(handler.handleWorkflow(
+                        new WorkflowException("PROCESS_ALREADY_FINISHED", HttpStatus.CONFLICT, "已结束"))
+                .getBody().getTitle()).isEqualTo("Conflict");
+    }
 }

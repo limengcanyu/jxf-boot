@@ -6,8 +6,10 @@ import org.asura.camunda.dto.ApiResponse;
 import org.asura.camunda.dto.CompleteTaskRequest;
 import org.asura.camunda.dto.LeaveSubmitRequest;
 import org.asura.camunda.dto.PageResult;
+import org.asura.camunda.dto.ProcessDefinitionView;
 import org.asura.camunda.dto.ProcessInstanceView;
 import org.asura.camunda.dto.StartProcessRequest;
+import org.asura.camunda.dto.TaskView;
 import org.asura.camunda.process.HistoryQueryService;
 import org.asura.camunda.process.ProcessDefinitionService;
 import org.asura.camunda.process.ProcessInstanceService;
@@ -97,7 +99,7 @@ class ControllersTest {
         controller.suspend("pi-1");
         controller.activate("pi-1");
         controller.delete("pi-1", "manual");
-        controller.startByMessage("orderCreated", "ORD-1", Map.of());
+        assertThat(controller.startByMessage("orderCreated", "ORD-1", Map.of()).data()).isEqualTo(view);
         controller.correlateMessage("paymentReceived", "ORD-1", Map.of());
         controller.broadcastSignal("refresh", null);
 
@@ -134,6 +136,69 @@ class ControllersTest {
         verify(service).delegate("t-1", "bob");
         verify(service).resolve("t-1", Map.of("ok", true));
         verify(service).complete(eq("t-1"), any(CompleteTaskRequest.class));
+    }
+
+    @Test
+    @DisplayName("无返回值的动作也必须包一层 OK envelope：不能把 return ApiResponse.ok() 写成 return null")
+    void voidActionsStillReturnOkEnvelope() {
+        ProcessInstanceService instanceService = mock(ProcessInstanceService.class);
+        ProcessInstanceController instanceController = new ProcessInstanceController(instanceService);
+
+        assertOkEnvelope(instanceController.suspend("pi-1"));
+        assertOkEnvelope(instanceController.activate("pi-1"));
+        assertOkEnvelope(instanceController.delete("pi-1", "manual"));
+        assertOkEnvelope(instanceController.correlateMessage("paymentReceived", "ORD-1", Map.of()));
+        assertOkEnvelope(instanceController.broadcastSignal("refresh", Map.of()));
+
+        WorkflowTaskService taskService = mock(WorkflowTaskService.class);
+        TaskController taskController = new TaskController(taskService);
+
+        assertOkEnvelope(taskController.claim("t-1", "alice"));
+        assertOkEnvelope(taskController.unclaim("t-1"));
+        assertOkEnvelope(taskController.delegate("t-1", "bob"));
+        assertOkEnvelope(taskController.resolve("t-1", Map.of("ok", true)));
+        assertOkEnvelope(taskController.complete("t-1", new CompleteTaskRequest(Map.of(), "同意")));
+
+        ProcessDefinitionService definitionService = mock(ProcessDefinitionService.class);
+        ProcessDefinitionController definitionController = new ProcessDefinitionController(definitionService);
+
+        assertOkEnvelope(definitionController.suspend("id-1"));
+        assertOkEnvelope(definitionController.activate("id-1"));
+        assertOkEnvelope(definitionController.deleteDeployment("dep-1", false));
+    }
+
+    @Test
+    @DisplayName("三个分页端点把 service 的 PageResult 原样放进 data，latest 同理")
+    void pageAndLatestCarryServiceResult() {
+        PageResult<ProcessInstanceView> instances = PageResult.of(List.of(), 7, 2, 20);
+        ProcessInstanceService instanceService = mock(ProcessInstanceService.class);
+        when(instanceService.page(any(), any(), any(), anyInt(), anyInt())).thenReturn(instances);
+        assertThat(new ProcessInstanceController(instanceService).page(null, null, null, 2, 20).data())
+                .isSameAs(instances);
+
+        PageResult<TaskView> tasks = PageResult.of(List.of(), 3, 1, 50);
+        WorkflowTaskService taskService = mock(WorkflowTaskService.class);
+        when(taskService.page(any(), any(), any(), any(), any(), anyInt(), anyInt())).thenReturn(tasks);
+        assertThat(new TaskController(taskService).page(null, null, null, null, null, 1, 50).data())
+                .isSameAs(tasks);
+
+        PageResult<ProcessDefinitionView> definitions = PageResult.of(List.of(), 2, 1, 10);
+        ProcessDefinitionView latest = new ProcessDefinitionView("id-1", "leaveApproval", "请假", 3,
+                false, "dep-1", "leave-approval.bpmn");
+        ProcessDefinitionService definitionService = mock(ProcessDefinitionService.class);
+        when(definitionService.page(any(), any(), anyInt(), anyInt())).thenReturn(definitions);
+        when(definitionService.latest("leaveApproval")).thenReturn(latest);
+        ProcessDefinitionController definitionController = new ProcessDefinitionController(definitionService);
+
+        assertThat(definitionController.page(null, null, 1, 10).data()).isSameAs(definitions);
+        assertThat(definitionController.latest("leaveApproval").data()).isSameAs(latest);
+    }
+
+    private static void assertOkEnvelope(ApiResponse<Void> response) {
+        assertThat(response).isNotNull();
+        assertThat(response.code()).isEqualTo("OK");
+        assertThat(response.message()).isEqualTo("success");
+        assertThat(response.data()).isNull();
     }
 
     @Test

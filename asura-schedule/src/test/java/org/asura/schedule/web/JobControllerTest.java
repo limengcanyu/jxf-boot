@@ -16,6 +16,7 @@ import java.util.List;
 
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -79,6 +80,9 @@ class JobControllerTest {
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isAccepted())
                 .andExpect(jsonPath("$.jobName").value("settlementJob"))
                 .andExpect(jsonPath("$.triggeredAt").exists());
+
+        // 202 只说明"已提交"，还得确认真的把触发交给了调度器
+        verify(admin).runOnce();
     }
 
     @Test
@@ -93,6 +97,10 @@ class JobControllerTest {
         mockMvc.perform(post("/api/jobs/settlementJob/resume"))
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
                 .andExpect(jsonPath("$.triggerState").value("NORMAL"));
+
+        // 光看返回的状态不够：把 pause()/resume() 的调用删掉，接口靠 mock 的 status 仍会返回 PAUSED/NORMAL
+        verify(admin).pause();
+        verify(admin).resume();
     }
 
     @Test

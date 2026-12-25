@@ -230,27 +230,29 @@ private ChatClient requireClient() {
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-ai-alibaba -am test                 # 167 条
+mvn -B -pl asura-ai-alibaba -am test                 # 182 条
 mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 10 条
 ```
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `CalculatorTest` | 13 | 左结合、一元正负号、括号嵌套、小数、除零、非法字符、空串 |
-| `TextVectorizerTest` | 10 | 同文本同向量、维度固定、L2 归一化、空串零向量、中英边界截断、null 文本 |
-| `CosineSimilarityTest` | 3 | 维度不一致返回 0、零向量返回 0、自身相似度为 1 |
-| `MemoryServiceImplTest` | 10 | 追加、trim 上限、删除返回值、未知/空白会话返回空、坏 JSON 跳过、存储介质上报 |
-| `VectorStoreServiceImplTest` | 17 | 写入计数、namespace 隔离（含中文名不撞库）、排序、topK 截断、空库、显式 id/向量、null query、clear 计数 |
-| `AgentServiceImplTest` | 16 | 三个工具路由、最长算式、除零、小数、Infinity、超 long 范围不饱和、噪声词回退、空向量库、能力清单 |
+| `CalculatorTest` | 14 | 左结合、一元正负号、括号嵌套、小数、除零、非法字符、空串、运算符与符号之间的空格 |
+| `TextVectorizerTest` | 12 | 同文本同向量、维度固定、L2 归一化、空串零向量（含维度）、哈希落桶与符号、CJK 区间两端、中英边界截断、null 文本 |
+| `CosineSimilarityTest` | 4 | 维度不一致返回 0、零向量返回 0、自身相似度为 1、模长不为 1 的点积除法 |
+| `MemoryServiceImplTest` | 11 | 追加、trim 上限、删除返回值、未知/空白会话返回空、坏 JSON 跳过、存储介质上报、limit 非正不查存储 |
+| `VectorStoreServiceImplTest` | 19 | 写入计数、namespace 隔离（含中文名不撞库）、排序、topK 截断、空库、显式 id/向量、null query、clear 计数、删除/清空落到存储、零向量不算命中 |
+| `AgentServiceImplTest` | 17 | 三个工具路由、最长算式、等长取首个、除零、小数、Infinity、超 long 范围不饱和、噪声词回退、命中编号、空向量库、能力清单 |
 | `ChatServiceImplTest` | 14 | 无 Key 503、历史拼接、token 回填、model/temperature/maxTokens 真的下发、空结果、UUID 生成、Builder 失败回落 ChatModel |
 | `ResilientStoreTest` | 22 | Redis 三态（成功/异常降级/内存）、list/set/string 语义、trim/range/members 透传、内存 list 并发写不丢元素 |
+| `EmbeddingServiceImplTest` | 4 | 回显条数/维度/模型、落库时把文本与向量一起交出去、检索原样转发、空列表不炸 |
 | `GlobalExceptionHandlerTest` | 11 | 业务码透传、字段校验拼接与兜底、方法级校验、缺参、类型不符、405/415、500 固定文案 |
 | `BusinessExceptionTest` | 2 | 状态码与文案构造 |
 | `AgentControllerTest` | 4 | `/info` 与工具清单、缺会话 ID 时生成并回填 |
-| `ChatControllerTest` | 4 | POST/GET 两个入口、记忆开关、默认模型 |
+| `ChatControllerTest` | 4 | POST/GET 两个入口、记忆开关、默认模型、返回值原样透出 |
 | `HealthControllerTest` | 2 | Key 配置/缺失两种状态 |
 | `StubCapabilityControllerTest` | 6 | 图片/语音三入口的 501 透传与正常返回透传 |
-| `AiPropertiesTest` | 3 | 配置前缀与默认值 |
+| `AiPropertiesTest` | 4 | 配置前缀与默认值、0 值边界兜底 |
+| `AiConfigTest` | 2 | 没有/连不上 Redis 时 Bean 仍是可用的内存版存储 |
 | `RequestDefaultsTest` | 8 | 6 个请求 record 的紧凑构造器默认值、显式值保留、`jakarta.validation` 实际消息 |
 | `ResponseRecordsTest` | 4 | 响应 record 形态 |
 | `VectorDocumentTest` | 3 | id 为空生成 UUID、维度与元数据 |
@@ -259,6 +261,25 @@ mvn -B -pl asura-ai-alibaba -am verify -Pintegration # + 10 条
 | `AsuraAiAlibabaIT` | 10 | 真启动：health、store→search 端到端、中文 namespace 隔离、计算器两个算式、501、404、无 Key 503 |
 
 单测行覆盖 **677/677 = 100%**，分支 **346/346 = 100%**，方法 **162/162 = 100%**（`verify -Pcoverage`，排除 `*IT`）。
+
+变异测试（`scripts/mutation-check.sh asura-ai-alibaba`）：**96.4%（349/362）**，13 条等价登记在 `scripts/mutation-equivalents.txt`。
+起点是 89.8%（325/362，37 条存活），全部按"纯单测 + 100% 行覆盖"补齐：
+
+- **`skipSpaces()` 有一处冗余就有一条杀不掉的变异**：`Calculator` 里六处跳过空白，只有 `parseUnary` 开头那处是必需的
+  （`2 * - 3` 少了它就当成"缺少数字"）。其余五处被相邻的 `parseTerm` 循环／`parsePrimary`／`parseNumber` 兜住，删掉任一处
+  测试都绿，实测五处一起删掉仍绿，全部登记为等价。
+- **只验"是空"验不出返回什么**：`search` 的 `matches.size() > topK` 在 size == topK 时两个分支逐元素相同；`rangeList`
+  的 `start >= size` 在相等时 `subList(size, size)` 也是空。边界变异只有真正会改变返回内容的才值得补用例。
+- **`clear` 的两个清理动作互为兜底**：`removeFromSet` 逐个 SREM 与最后 `delete(idsKey)` 谁在都行，只删一行实测 19 条全绿；
+  两行都删才会留下孤儿索引。为此专门补了 `deleteAndClearTouchUnderlyingStore`——只验 `search` 是看不见半截删除的，
+  因为 id 索引里没有这个 id 时检索本来就不会去读文档。
+- **零向量文档不算命中**：命中判据是 `score > 0`（开区间），放宽成 `>=` 会把空白文本（全零向量）当命中返回。
+- **`formatted` 里的编号要连行首一起锚定**：`i + 1` 改成 `i - 1` 时第一条是 `-1. [`，而 `-1. [` 里同样含 `1. [`
+  这个子串，只断言 `contains("1. [")` 是杀不掉的。
+- **`@Bean` 方法体写成 `return null` 在 PIT 下几乎无感**：`AiConfig.resilientStore` 由上下文加载覆盖，但容器里"有这个 Bean"
+  不等于"它是对的"，所以 `AiConfigTest` 直接调工厂方法，再把存储介质（MEMORY）也断言掉。
+- **`storeEmbeddings` 不写库也能"成功"**：返回值是自己算的条数、日志自己打"已写入 N 条"，只有 `verify(addDocuments)`
+  能发现没落库。这个模块此前根本没有 `EmbeddingServiceImpl` 的测试类。
 
 `VectorStoreServiceImplTest` 和 `AsuraAiAlibabaIT` 是这一批里最值得抄的：前者钉住"分数必须按相似度降序，不相关的必须被过滤"，后者钉住"没有 API Key 时应用能起来，且对话类接口是 503 不是 500"——这两条正好是整改前最容易假装通过的地方。
 

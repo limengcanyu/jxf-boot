@@ -68,6 +68,19 @@ class JobExecutionRecorderTest {
     }
 
     @Test
+    @DisplayName("finish 只把并发数减 1，不能直接归零：否则重入的第三次会漏记")
+    void finishDecrementsByOne() {
+        recorder.onStart("job");
+        recorder.onStart("job");   // 并发 2，峰值 2
+        recorder.onFinish("job", Instant.now(), 1, 1, 0, null);   // 回落到 1
+        recorder.onStart("job");
+        recorder.onStart("job");   // 真实并发 3
+
+        // 归零的实现会把这两个 onStart 只算到 2，峰值失真 → 重入告警永远不响
+        assertThat(recorder.maxConcurrent("job")).isEqualTo(3);
+    }
+
+    @Test
     @DisplayName("clear 清历史但保留当前并发基线")
     void clearKeepsRunningBaseline() {
         recorder.onStart("job");
@@ -76,6 +89,18 @@ class JobExecutionRecorderTest {
 
         assertThat(recorder.recent("job")).isEmpty();
         assertThat(recorder.maxConcurrent("job")).isZero();
+    }
+
+    @Test
+    @DisplayName("clear 时还有任务在跑：峰值基线按当前并发重建，不能丢成 0")
+    void clearRebuildsBaselineFromRunning() {
+        recorder.onStart("job");   // 还没 finish，并发数仍是 1
+
+        recorder.clear();
+
+        // clear 只清历史；把 running 里"还在跑的那个 1"重放成峰值基线，
+        // 删掉这段重放的话，正在重入的任务会显示成"从未并发过"
+        assertThat(recorder.maxConcurrent("job")).isEqualTo(1);
     }
 
     @Test

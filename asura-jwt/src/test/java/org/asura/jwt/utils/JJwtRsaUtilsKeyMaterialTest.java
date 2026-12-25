@@ -51,7 +51,11 @@ class JJwtRsaUtilsKeyMaterialTest {
                 .isInstanceOf(JwtKeyException.class)
                 .hasMessageContaining("RSA 私钥不可用")
                 // 只给长度与前缀，完整材料不进异常消息（也就不会进日志）
-                .hasMessageNotContaining(NOT_A_KEY);
+                .hasMessageNotContaining(NOT_A_KEY)
+                // 但"给了多少、开头长什么样"必须留在消息里：只留一句"不可用"，排查时
+                // 分不清是粘错了字段、还是把整段 PEM 连同头尾一起贴进来了
+                .hasMessageContaining("长度 " + NOT_A_KEY.length())
+                .hasMessageContaining("前缀 " + NOT_A_KEY.substring(0, 6) + "…");
     }
 
     @Test

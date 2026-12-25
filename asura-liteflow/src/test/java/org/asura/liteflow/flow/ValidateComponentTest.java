@@ -58,6 +58,17 @@ class ValidateComponentTest {
     }
 
     @Test
+    @DisplayName("99 件是合法的上限：不动 stock 上限、也不报错")
+    void quantityAtUpperBoundIsAccepted() {
+        OrderContext context = new OrderContext("SO-1", "SKU-1", 99, false, null);
+        withContext(context);
+
+        component.process();
+
+        assertThat(context.getExecutedNodes()).containsExactly("validate");
+    }
+
+    @Test
     @DisplayName("单笔上限 99：100 件直接拒，不让它走到扣库存")
     void quantityHasUpperBound() {
         OrderContext context = new OrderContext("SO-1", "SKU-1", 100, false, null);

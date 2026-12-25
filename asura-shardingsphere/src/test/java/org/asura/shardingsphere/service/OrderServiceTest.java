@@ -184,6 +184,26 @@ class OrderServiceTest {
         assertThatThrownBy(() -> orderService.require(-1L))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("订单 id");
+        // 0 也会被拼成 t_order_0 之外的非法后缀，必须一起挡（<= 0 的 <= 侧边界）
+        assertThatThrownBy(() -> orderService.require(0L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("订单 id");
         verify(orderRepository, never()).findById(anyLong());
+    }
+
+    @Test
+    void requireAcceptsTheSmallestPositiveId() {
+        Order stored = order(1L, OrderStatus.CREATED);
+        when(orderRepository.findById(1L)).thenReturn(Optional.of(stored));
+
+        assertThat(orderService.require(1L)).isSameAs(stored);
+    }
+
+    @Test
+    void pageAcceptsTheLowerBoundOfBothAxes() {
+        PageResult<Order> page = new PageResult<>(List.of(order(1L, OrderStatus.CREATED)), 1, 1, 1);
+        when(orderRepository.page(1, 1)).thenReturn(page);
+
+        assertThat(orderService.page(1, 1)).isSameAs(page);
     }
 }

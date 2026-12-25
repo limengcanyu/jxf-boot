@@ -58,6 +58,15 @@ class CalculatorTest {
     }
 
     @Test
+    @DisplayName("一元符号与运算符之间隔了空格也认：2 * - 3 得 -6")
+    void unarySignAfterOperatorWithSpaces() {
+        // parseUnary 里先跳空格再认符号位。少了这一步，"2 * - 3" 到 parseNumber 时
+        // 光标还停在空格后面的 '-' 上，会当成"缺少数字"直接抛。
+        assertThat(Calculator.evaluate("2 * - 3")).isEqualTo(-6.0);
+        assertThat(Calculator.evaluate("1 - - 2")).isEqualTo(3.0);
+    }
+
+    @Test
     @DisplayName("一个小数里出现第二个小数点按非法字符处理")
     void rejectsSecondDot() {
         assertThatThrownBy(() -> Calculator.evaluate("1.2.3"))

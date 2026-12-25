@@ -40,6 +40,9 @@ class FileUploadControllerTest {
         assertEquals("passwd", FileUploadController.safeName("../../etc/passwd"));
         assertEquals("evil.txt", FileUploadController.safeName("C:\\Windows\\evil.txt"));
         assertEquals("a.txt", FileUploadController.safeName("a.txt"));
+        // 分隔符就在第 0 位（绝对路径）同样要剥掉，否则拿到的是完整绝对路径
+        assertEquals("passwd", FileUploadController.safeName("/etc/passwd"));
+        assertEquals("boot.ini", FileUploadController.safeName("\\boot.ini"));
     }
 
     @Test

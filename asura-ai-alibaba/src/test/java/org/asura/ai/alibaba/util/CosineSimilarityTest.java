@@ -28,6 +28,15 @@ class CosineSimilarityTest {
     }
 
     @Test
+    @DisplayName("模长不为 1 的向量也按点积除以模长之积算，结果为 24/25")
+    void handlesNonUnitLengthVectors() {
+        // 归一化向量的模长恒为 1，除法和乘法结果一样，所以只有非单位长度的输入
+        // 才能验出"分母是两个模长相乘"：3,4 与 4,3 的点积 24、两个模长都是 5，
+        // 24 / (5 * 5) = 0.96。分母写成 5 / 5 会得 24，写成 5 * 5 之外的乘除换位也对不上。
+        assertThat(CosineSimilarity.of(List.of(3.0, 4.0), List.of(4.0, 3.0))).isEqualTo(24.0 / 25.0);
+    }
+
+    @Test
     @DisplayName("空向量（空文本的产物）与长度不一致都返回 0，不返回 NaN")
     void degenerateInputsReturnZero() {
         assertThat(CosineSimilarity.of(List.of(), List.of())).isZero();

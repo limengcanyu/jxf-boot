@@ -187,7 +187,7 @@ curl -s -o leave.png localhost:8098/api/process-instances/<id>/diagram
 ## 5. 测试
 
 ```bash
-# 单元测试（141 条，无 Spring 上下文、秒级）
+# 单元测试（144 条，无 Spring 上下文、秒级）
 mvn -B -pl asura-flowable -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（24 条，完整上下文 + Testcontainers MySQL 8.4，约 2 分钟）
@@ -199,21 +199,22 @@ mvn -B -pl asura-flowable -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false 
 docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")
 ```
 
-单测行覆盖 **682/682 = 100%、分支 158/158 = 100%、方法 167/167 = 100%**。集成测试不需要本机 MySQL，Testcontainers 自己起库。
+单测行覆盖 **682/682 = 100%、分支 158/158 = 100%、方法 167/167 = 100%**；
+PIT 变异 **227/229 = 99.1%**（2 条等价已登记），已进 `scripts/mutation-check.sh` 白名单。集成测试不需要本机 MySQL，Testcontainers 自己起库。
 两个 IT 类**共用一个库 `it_flowable`**，每个类结束 `@DirtiesContext(AFTER_CLASS)` 关上下文：一类一库时
 第二个类起来会再跑一遍建库与 schema 探测，加上两套 Flowable 引擎各 30 张 `ACT_*` 表、各一个连接池，
 在这台还跑着其它容器的机器上实测会把 MySQL 掐掉（`Communications link failure` → `Connection refused`，
 HTTP 用例每条卡 30 秒后 500）。`reuseForks=false` 只作用于 surefire（单测），管不到 failsafe 里的 IT，
 不要拿它当隔离手段。
 
-- `PageResultTest`（6 条）：分页换算、first/last、参数越界、超大页码不溢出；`WorkflowViewConverterTest` 覆盖状态映射与 businessKey 回退。
+- `PageResultTest`（7 条）：分页换算、first/last、参数越界、超大页码不溢出、`page=1`/`size=1`/`size=100` 闭区间端点；`WorkflowViewConverterTest` 覆盖状态映射与 businessKey 回退。
 - `TaskActionTest`（2 条）：动作码解析，未知码返回空。
 - `FlowableProcessIT`（14 条）：全流程通过、经理驳回、意见落库、候选组、结束实例可查、
   人工终止、流程图片（含已结束实例的图）、挂起后不可发起、分页越界；以及三条只有真引擎才暴露的：
   审批失败意见回滚、挂起实例下签收不误报"已被签收"、委派 → 409 → 交回 → 委派人完成。
   断言落在业务结果上（轨迹、变量、状态），不是"没抛异常"。
-- `WorkflowTaskServiceTest`（新增 4 条）：`taskName` 元字符转义、`claim`/`delegate` 落库前 trim、
-  超 255 字符在调引擎前就 400。
+- `WorkflowTaskServiceTest`（新增 5 条）：`taskName` 元字符转义、`claim`/`delegate` 落库前 trim、
+  超 255 字符在调引擎前就 400、恰好 255 字符原样交给引擎。
 - `ProcessApiIT`（10 条）：201 + Location、400 校验错误体、404/未知路径错误码、分页越界、图片 Content-Type；
   以及 `" liu "` 签收后按 `liu` 能查回、300 字符 400 且任务仍无人签收、`taskName` 传 `%`/`_` 返回 0 条。
 

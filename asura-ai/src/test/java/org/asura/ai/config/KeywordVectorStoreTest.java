@@ -143,4 +143,63 @@ class KeywordVectorStoreTest {
         assertThat(store.similaritySearch(org.springframework.ai.vectorstore.SearchRequest.builder()
                 .query(",AI").topK(5).build())).isNotEmpty();
     }
+
+    @Test
+    @DisplayName("打分口径：整串 10 分、词命中 1 分、中文二元组每个 1 分，空片段不加分")
+    void scoreCompositionIsPinned() throws Exception {
+        // 只看"命中/未命中"是杀不掉打分变异的：分数只在排序里体现，
+        // 而排序差异在库里只有一两条文档时根本看不出来
+        assertThat(score("人工智能白皮书", ",AI"))
+                .as("空片段若被当成\"正文包含空串\"，会白送 1 分")
+                .isEqualTo(1);
+        assertThat(score("我们提供咨询与落地实施服务", "咨询"))
+                .as("整串 10 + 词 1 + 二元组 1；两个字的查询也必须产出二元组")
+                .isEqualTo(12);
+        assertThat(score("我们提供咨询AI落地", "咨询AI"))
+                .as("\"询A\" 半汉字不算中文二元组，算进去就是虚高分")
+                .isEqualTo(12);
+    }
+
+    @Test
+    @DisplayName("得分高的必须排前面：不受 ConcurrentHashMap 迭代顺序影响")
+    void higherScoreAlwaysComesFirst() {
+        // 两个库只是把同一对 key 的内容互换位置：ConcurrentHashMap 的迭代顺序只取决于 key，
+        // 所以比较器一旦不看分数（或干脆不排序），必然有一个库的顺序是反的
+        VectorStore highFirst = new VectorStoreConfig().keywordVectorStore();
+        highFirst.add(List.of(
+                doc("x", "本白皮书介绍微服务架构的拆分原则。"),
+                doc("y", "架构这个词经常被滥用。")));
+        VectorStore lowFirst = new VectorStoreConfig().keywordVectorStore();
+        lowFirst.add(List.of(
+                doc("x", "架构这个词经常被滥用。"),
+                doc("y", "本白皮书介绍微服务架构的拆分原则。")));
+
+        SearchRequest request = SearchRequest.builder().query("微服务架构").topK(2).build();
+
+        assertThat(highFirst.similaritySearch(request)).extracting(Document::getId).containsExactly("x", "y");
+        assertThat(lowFirst.similaritySearch(request)).extracting(Document::getId).containsExactly("y", "x");
+    }
+
+    private int score(String text, String query) throws Exception {
+        var method = store.getClass().getDeclaredMethod("countKeywordMatches", String.class, String.class);
+        method.setAccessible(true);
+        return (Integer) method.invoke(store, text, query);
+    }
+
+    @Test
+    @DisplayName("add 的日志条数等于本次入库条数：运维靠这行日志核对批量导入")
+    void addLogsAccurateCount() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(store.getClass());
+        var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            store.add(List.of(doc("1", "第一份"), doc("2", "第二份")));
+        } finally {
+            logger.detachAppender(logs);
+        }
+
+        assertThat(logs.list).extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                .anySatisfy(message -> assertThat(message).contains("新增文档: 2 条"));
+    }
 }

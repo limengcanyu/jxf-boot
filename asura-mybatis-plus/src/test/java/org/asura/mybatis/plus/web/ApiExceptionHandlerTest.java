@@ -212,6 +212,26 @@ class ApiExceptionHandlerTest {
         assertThat(body.getProperties()).containsEntry("field", "age");
     }
 
+    /** 连字段名都取不到时也要给一句能看的兜底说明，不能是空字符串。 */
+    @Test
+    void unreadableBodyWithoutFieldFallsBackToTheGenericSentence() {
+        assertThat(ApiExceptionHandler.readableDetail(new IllegalArgumentException("boom"), ""))
+                .isEqualTo("请求体无法解析，请检查 JSON 格式与字段类型");
+    }
+
+    /** 框架异常自带的响应头（405 的 Allow 等）必须原样带给客户端。 */
+    @Test
+    void frameworkHeadersArePassedThrough() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setAllow(java.util.Set.of(HttpMethod.POST));
+
+        ResponseEntity<Object> response = handler.handleExceptionInternal(
+                new HttpRequestMethodNotSupportedException("DELETE", List.of("POST")),
+                null, headers, HttpStatus.METHOD_NOT_ALLOWED, webRequest());
+
+        assertThat(response.getHeaders().getAllow()).containsExactly(HttpMethod.POST);
+    }
+
     @Test
     void nestedArrayPathIsRenderedWithIndex() {
         var mapper = JsonMapper.builder().build();

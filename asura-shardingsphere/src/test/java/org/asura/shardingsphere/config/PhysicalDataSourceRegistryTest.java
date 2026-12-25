@@ -140,18 +140,24 @@ class PhysicalDataSourceRegistryTest {
     @Test
     void buildConfiguresPoolAndDoesNotEagerlyConnect() throws Exception {
         ShardingProperties.PhysicalDataSource config = new ShardingProperties.PhysicalDataSource();
+        config.setDriverClassName("com.mysql.cj.jdbc.Driver");
         config.setUrl("jdbc:mysql://127.0.0.1:1/never_connected");
-        config.setUsername("root");
-        config.setPassword("x");
-        // initialSize=0 时 Druid 只校验参数、不建连接，所以这个用例不需要库
+        config.setUsername("shard_user");
+        config.setPassword("shard_pwd");
+        // initialSize=0、minIdle=0 时 Druid 只校验参数、不建连接，所以这个用例不需要库
         config.setInitialSize(0);
         config.setMinIdle(0);
+        config.setMaxActive(7);
 
         DruidDataSource built = PhysicalDataSourceRegistry.build("ds_0", config);
         try {
             assertThat(built.getName()).isEqualTo("ds_0");
+            // 逐个回读：漏设任何一项（尤其账号密码）都会在真连库时才炸，那时已经分不清是哪片库
+            assertThat(built.getDriverClassName()).isEqualTo("com.mysql.cj.jdbc.Driver");
             assertThat(built.getUrl()).isEqualTo("jdbc:mysql://127.0.0.1:1/never_connected");
-            assertThat(built.getMaxActive()).isEqualTo(8);
+            assertThat(built.getUsername()).isEqualTo("shard_user");
+            assertThat(built.getPassword()).isEqualTo("shard_pwd");
+            assertThat(built.getMaxActive()).isEqualTo(7);
             assertThat(built.getValidationQuery()).isEqualTo("SELECT 1");
         } finally {
             built.close();

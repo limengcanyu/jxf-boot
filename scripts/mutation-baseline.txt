@@ -6,11 +6,14 @@
 # 格式：模块<TAB>得分<TAB>变异数
 # 检查：./scripts/mutation-check.sh --all
 # 写基线：./scripts/mutation-check.sh --all --write-baseline
+asura-ai	99.0	488
+asura-ai-alibaba	96.4	362
 asura-arthas	98.7	78
 asura-async	98.8	82
 asura-auto-configuration	100.0	11
 asura-basic	98.2	57
 asura-caffeine	98.8	85
+asura-camunda	98.2	276
 asura-common	100.0	52
 asura-completablefuture	100.0	67
 asura-configuration-processor	100.0	32
@@ -20,6 +23,7 @@ asura-database-samples	100.0	157
 asura-ddd-structure	100.0	358
 asura-disruptor	100.0	48
 asura-flaw	100.0	17
+asura-flowable	99.1	229
 asura-graphql	98.6	141
 asura-guava	100.0	43
 asura-hazelcast	100.0	33
@@ -27,14 +31,19 @@ asura-http-client	98.6	74
 asura-hutool	100.0	54
 asura-i18n	99.1	116
 asura-jackson	98.0	49
+asura-jwt	100.0	52
 asura-knife4j	100.0	49
+asura-liteflow	98.6	145
 asura-log	96.6	88
 asura-logstash	100.0	65
 asura-modulith-structure	100.0	92
 asura-mongodb	99.4	159
 asura-monitor	100.0	7
 asura-multi-datasource-transaction	99.2	120
+asura-mybatis-plus	100.0	251
 asura-mybatis-plus-druid-dynamic-datasource	98.7	153
+asura-mybatis-plus-druid-multi-datasource	99.0	202
+asura-mybatis-plus-sharding-jdbc	99.1	211
 asura-neo4j	100.0	5
 asura-postgresql	97.7	132
 asura-rabbitmq	98.9	92
@@ -44,8 +53,11 @@ asura-redis-reactive	100.0	192
 asura-redisson	100.0	126
 asura-redisson-interface	100.0	13
 asura-resilience	100.0	51
+asura-restful	96.7	183
 asura-rocketmq	96.9	194
+asura-schedule	96.8	187
 asura-security	100.0	168
+asura-shardingsphere	98.8	344
 asura-skywalking	97.9	140
 asura-sse	99.4	173
 asura-ssl	92.0	25

@@ -234,7 +234,7 @@ RoutingDataSource.getConnection()  ← 读上下文，返回用户库连接
 ## 7. 测试
 
 ```bash
-# 单元测试（124 条，不连数据库）
+# 单元测试（127 条，不连数据库）
 mvn -B -pl asura-mybatis-plus-druid-multi-datasource -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（36 条，起真实 MySQL 容器 / Spring / 真实 HTTP）

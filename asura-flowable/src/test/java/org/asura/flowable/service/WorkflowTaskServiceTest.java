@@ -547,6 +547,18 @@ class WorkflowTaskServiceTest {
     }
 
     @Test
+    @DisplayName("assignee 恰好 255 字符是合法上界，原样交给引擎")
+    void claimAcceptsAssigneeAtTheColumnWidth() {
+        Task existing = task("t-1", "pi-1");
+        when(query.singleResult()).thenReturn(existing);
+        String exact255 = "u".repeat(255);
+
+        service.claim("t-1", exact255);
+
+        verify(taskService).claim("t-1", exact255);
+    }
+
+    @Test
     @DisplayName("委派同样 trim：被委派人标识带空格会让 resolve 后按人查不到任务")
     void delegateTrimsAssignee() {
         Task existing = task("t-1", "pi-1");

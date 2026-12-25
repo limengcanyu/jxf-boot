@@ -69,4 +69,15 @@ class OrderItemTest {
                 .hasMessageContaining("DECIMAL(12,2)");
     }
 
+    /**
+     * 三个上/下界：商品名恰好 128 字符、单价 0.00（不是负数）、单价恰好 10 位整数。
+     * 这几个是"等于上限还不该拒、等于下限还不该拒"的端点，边界变异只能靠它们杀。
+     */
+    @Test
+    void acceptsTheColumnAndRangeBoundaries() {
+        assertThat(new OrderItem("名".repeat(128), 1, new BigDecimal("1.00")).productName()).hasSize(128);
+        assertThat(new OrderItem("赠品", 1, new BigDecimal("0.00")).price()).isEqualByComparingTo("0.00");
+        assertThat(new OrderItem("键盘", 1, new BigDecimal("9999999999.99")).price())
+                .isEqualByComparingTo("9999999999.99");
+    }
 }

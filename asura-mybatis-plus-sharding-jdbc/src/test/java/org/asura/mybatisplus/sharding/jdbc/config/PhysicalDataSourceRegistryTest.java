@@ -195,6 +195,11 @@ class PhysicalDataSourceRegistryTest {
         ds.setInitialSize(0);
         // minIdle 也要给 0：Druid 的创建线程会按 minIdle 补连接，而它连不上时会一直重试
         ds.setMinIdle(0);
+        // 下面几项给非默认值：Druid 的默认 maxActive 是 8，用默认值做断言等于没断言
+        ds.setUsername("shard_user");
+        ds.setPassword("shard_pwd");
+        ds.setMaxActive(7);
+        ds.setValidationQuery("SELECT 1");
         ShardingProperties properties = new ShardingProperties();
         properties.setDataSources(Map.of("ds_0", ds));
 
@@ -203,6 +208,18 @@ class PhysicalDataSourceRegistryTest {
 
         try {
             assertThat(registry.names()).containsExactly("ds_0");
+            // 池参数要逐项回读：任何一条 setter 被删掉，这里立刻红。
+            // 只断言 names() 的话，池子会带着空 URL / 空口令 / 默认 maxActive 建起来，
+            // 直到第一次取连接才炸，而那时报的是"连不上"，跟真正的原因对不上
+            DruidDataSource pool = (DruidDataSource) registry.asDataSourceMap().get("ds_0");
+            assertThat(pool.getName()).isEqualTo("ds_0");
+            assertThat(pool.getUrl()).isEqualTo(ds.getUrl());
+            assertThat(pool.getUsername()).isEqualTo("shard_user");
+            assertThat(pool.getPassword()).isEqualTo("shard_pwd");
+            assertThat(pool.getInitialSize()).isZero();
+            assertThat(pool.getMinIdle()).isZero();
+            assertThat(pool.getMaxActive()).isEqualTo(7);
+            assertThat(pool.getValidationQuery()).isEqualTo("SELECT 1");
         } finally {
             registry.close();
         }

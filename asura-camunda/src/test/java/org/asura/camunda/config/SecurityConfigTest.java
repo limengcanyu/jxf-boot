@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.security.config.annotation.web.configurers.HttpBasicConfigurer;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -103,6 +105,61 @@ class SecurityConfigTest {
         String encoded = encoder.encode("pwd");
         org.assertj.core.api.Assertions.assertThat(encoder.matches("pwd", encoded)).isTrue();
         org.assertj.core.api.Assertions.assertThat(encoder.upgradeEncoding(encoded)).isFalse();
+    }
+
+    @Test
+    @DisplayName("两个 @Bean 方法必须返回非 null 的链，否则 Spring 会当成「没有安全配置」放空整条链")
+    void filterChainFactoriesReturnNonNullChains() throws Exception {
+        SecurityConfig config = new SecurityConfig();
+
+        org.assertj.core.api.Assertions.assertThat(
+                        config.apiFilterChain(deepStubHttp()))
+                .isNotNull();
+        org.assertj.core.api.Assertions.assertThat(
+                        config.webFilterChain(deepStubHttp()))
+                .isNotNull();
+    }
+
+    @Test
+    @DisplayName("api 链的 401 入口必须带上 realm 名：默认 realm 会让调用方拿不到可辨识的质询")
+    void apiEntryPointUsesConfiguredRealm() throws Exception {
+        HttpSecurity http = deepStubHttp();
+        new SecurityConfig().apiFilterChain(http);
+
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<org.springframework.security.config.Customizer<org.springframework.security.config.annotation.web.configurers.HttpBasicConfigurer<HttpSecurity>>> captor =
+                org.mockito.ArgumentCaptor.forClass(org.springframework.security.config.Customizer.class);
+        org.mockito.Mockito.verify(http).httpBasic(captor.capture());
+
+        HttpBasicConfigurer<HttpSecurity> configurer =
+                org.mockito.Mockito.mock(HttpBasicConfigurer.class);
+        captor.getValue().customize(configurer);
+
+        org.mockito.ArgumentCaptor<org.springframework.security.web.AuthenticationEntryPoint> entryPoint =
+                org.mockito.ArgumentCaptor.forClass(org.springframework.security.web.AuthenticationEntryPoint.class);
+        org.mockito.Mockito.verify(configurer).authenticationEntryPoint(entryPoint.capture());
+
+        org.assertj.core.api.Assertions.assertThat(entryPoint.getValue())
+                .isInstanceOf(org.springframework.security.web.authentication.www.BasicAuthenticationEntryPoint.class);
+        org.assertj.core.api.Assertions.assertThat(
+                        ((org.springframework.security.web.authentication.www.BasicAuthenticationEntryPoint) entryPoint.getValue())
+                                .getRealmName())
+                .isEqualTo("asura-camunda");
+    }
+
+    private static HttpSecurity deepStubHttp() {
+        // 必须用 RETURNS_SELF：HttpSecurity 的链式 setter 全都返回 HttpSecurity 自身，
+        // deep stubs 会给每次调用另造一个 mock，于是 httpBasic(...) 记在别的实例上、verify(http) 找不到。
+        HttpSecurity http = org.mockito.Mockito.mock(HttpSecurity.class,
+                org.mockito.Mockito.withSettings().defaultAnswer(org.mockito.Answers.RETURNS_SELF));
+        try {
+            org.mockito.Mockito.when(http.build())
+                    .thenReturn(org.mockito.Mockito.mock(
+                            org.springframework.security.web.DefaultSecurityFilterChain.class));
+        } catch (Exception e) {
+            throw new IllegalStateException("stub HttpSecurity.build() 失败", e);
+        }
+        return http;
     }
 
     private void stubUser(String authority) {

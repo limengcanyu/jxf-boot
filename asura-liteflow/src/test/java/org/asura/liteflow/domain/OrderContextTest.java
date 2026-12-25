@@ -108,4 +108,10 @@ class OrderContextTest {
         context.setStockDeducted(true);
         assertThat(context.isStockDeducted()).isTrue();
     }
+
+    @Test
+    @DisplayName("下单号原样带出：日志与审计都靠它把一次请求串起来")
+    void keepsOrderNo() {
+        assertThat(context().getOrderNo()).isEqualTo("SO-1");
+    }
 }

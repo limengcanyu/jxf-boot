@@ -21,16 +21,21 @@ class JwtAuthenticationFilterTest {
 
     private final JwtTokenProvider provider = mock(JwtTokenProvider.class);
 
+    /** 上一次 run() 用的过滤器链：用来判断"到底放行了没有" */
+    private MockFilterChain lastChain;
+
     @AfterEach
     void clearContext() {
         SecurityContextHolder.clearContext();
+        lastChain = null;
     }
 
     private MockHttpServletResponse run(JwtAuthenticationFilter filter, String token) throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/documents");
         request.addHeader("Authorization", "Bearer " + token);
         MockHttpServletResponse response = new MockHttpServletResponse();
-        filter.doFilter(request, response, new MockFilterChain());
+        lastChain = new MockFilterChain();
+        filter.doFilter(request, response, lastChain);
         return response;
     }
 
@@ -54,6 +59,34 @@ class JwtAuthenticationFilterTest {
 
         assertThat(SecurityContextHolder.getContext().getAuthentication()).isNotNull();
         assertThat(SecurityContextHolder.getContext().getAuthentication().getName()).isEqualTo("testuser");
+    }
+
+    @Test
+    @DisplayName("测试 Token 分支必须带上请求明细并放行：details 丢了审计就查不到来源 IP")
+    void testTokenBranchSetsDetailsAndContinuesChain() throws Exception {
+        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(provider, true);
+
+        run(filter, "asura-ai-test-token");
+
+        assertThat(SecurityContextHolder.getContext().getAuthentication().getDetails())
+                .isInstanceOf(org.springframework.security.web.authentication.WebAuthenticationDetails.class);
+        assertThat(lastChain.getRequest())
+                .as("不放行就 200 但业务代码根本没跑——前端看到空响应")
+                .isNotNull();
+    }
+
+    @Test
+    @DisplayName("正常 token 分支同样要带 details，否则登录审计里永远是匿名")
+    void validTokenBranchSetsDetails() throws Exception {
+        org.mockito.Mockito.when(provider.validateToken("good-token")).thenReturn(true);
+        org.mockito.Mockito.when(provider.getUsernameFromToken("good-token")).thenReturn("alice");
+        org.mockito.Mockito.when(provider.getRoleFromToken("good-token")).thenReturn("ADMIN");
+        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(provider, false);
+
+        run(filter, "good-token");
+
+        assertThat(SecurityContextHolder.getContext().getAuthentication().getDetails())
+                .isInstanceOf(org.springframework.security.web.authentication.WebAuthenticationDetails.class);
     }
 
     @Test
@@ -172,8 +205,22 @@ class JwtAuthenticationFilterTest {
     @Test
     @DisplayName("开关打开时启动阶段要打警告（否则没人知道白名单生效了）")
     void warnsWhenSwitchIsOn() {
-        // 只是确保这条路径被走到，真正的内容在日志里
-        new JwtAuthenticationFilter(provider, true).warnIfTestTokenEnabled();
-        new JwtAuthenticationFilter(provider, false).warnIfTestTokenEnabled();
+        var logger = (ch.qos.logback.classic.Logger)
+                org.slf4j.LoggerFactory.getLogger(JwtAuthenticationFilter.class);
+        var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            new JwtAuthenticationFilter(provider, true).warnIfTestTokenEnabled();
+            assertThat(logs.list).extracting(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                    .as("开关打开却不打警告，等于万能 key 静默上线")
+                    .anySatisfy(message -> assertThat(message).contains("测试Token白名单已开启"));
+
+            logs.list.clear();
+            new JwtAuthenticationFilter(provider, false).warnIfTestTokenEnabled();
+            assertThat(logs.list).as("默认配置（关闭）不该吓人").isEmpty();
+        } finally {
+            logger.detachAppender(logs);
+        }
     }
 }

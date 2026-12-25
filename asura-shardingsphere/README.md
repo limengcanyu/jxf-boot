@@ -250,7 +250,7 @@ Hikari 的 `jdbcUrl` 直接让 `StorageUnit` NPE。
 ## 7. 测试
 
 ```bash
-# 单元测试（197 条，不启 Spring、不连库）
+# 单元测试（203 条，不启 Spring、不连库）
 #   领域/异常/转换器/仓储/服务/三个控制器 + ShardController / 配置 / 两个加密算法 / main
 mvn -B -pl asura-shardingsphere -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 

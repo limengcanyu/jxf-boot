@@ -1,6 +1,7 @@
 package org.asura.jwt.entity;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -52,6 +53,30 @@ class TokenEntityTest {
         assertThat(left).isEqualTo(same).hasSameHashCodeAs(same).isNotEqualTo(other);
         assertThat(left.toString())
                 .contains("tenantId", "companyId", "userId", "loginUUID", "login-uuid");
+    }
+
+    @Test
+    @DisplayName("requireUserId 返回自身，链式调用不会拿到 null")
+    void requireUserIdReturnsSelfForChaining() {
+        TokenEntity entity = new TokenEntity();
+        entity.setUserId("user-1");
+
+        assertThat(entity.requireUserId()).isSameAs(entity);
+    }
+
+    @Test
+    @DisplayName("requireUserId 拦 null 与空白 userId")
+    void requireUserIdRejectsBlankUserId() {
+        TokenEntity missing = new TokenEntity();
+        assertThatThrownBy(missing::requireUserId)
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("userId 不能为空");
+
+        TokenEntity blank = new TokenEntity();
+        blank.setUserId("   ");
+        assertThatThrownBy(blank::requireUserId)
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("userId 不能为空");
     }
 
     @Test

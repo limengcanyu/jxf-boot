@@ -17,6 +17,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -88,6 +89,9 @@ class SettlementControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.total").value(6))
                 .andExpect(jsonPath("$.counts.PENDING").value(6));
+
+        // 汇总来自 mock，不看这一眼的话"reset 只返回汇总而不重置"也能过
+        verify(settlementService).reset();
     }
 
     private static SettlementRecord record(String id, SettlementStatus status) {

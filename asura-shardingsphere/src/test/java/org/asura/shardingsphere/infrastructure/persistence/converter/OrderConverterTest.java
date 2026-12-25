@@ -43,6 +43,8 @@ class OrderConverterTest {
         assertThat(entity.getOrderId()).isEqualTo(5L);
         assertThat(entity.getStatus()).isEqualTo("CANCELLED");
         assertThat(entity.getAmount()).isEqualByComparingTo("1.11");
+        // createdAt 必须先落到实体上再插入，否则生成列 / 分片时间键拿到的是库端默认值
+        assertThat(entity.getCreatedAt()).isEqualTo(order.createdAt());
     }
 
     @Test

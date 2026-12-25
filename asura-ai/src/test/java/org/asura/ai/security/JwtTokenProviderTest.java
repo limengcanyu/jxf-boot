@@ -58,6 +58,17 @@ class JwtTokenProviderTest {
     }
 
     @Test
+    @DisplayName("正好 32 字节的密钥是合法的：HS256 的底线是 256 位，不是 257 位")
+    void exactly32ByteSecretPasses() {
+        String secret = "0123456789abcdef0123456789abcdef";
+        assertThat(secret.getBytes(java.nio.charset.StandardCharsets.UTF_8)).hasSize(32);
+        JwtTokenProvider edge = new JwtTokenProvider();
+        ReflectionTestUtils.setField(edge, "jwtSecret", secret);
+
+        edge.validateSecret();
+    }
+
+    @Test
     @DisplayName("能读出令牌的过期时间，黑名单靠它决定什么时候可以回收")
     void exposesExpiration() {
         String token = provider.generateToken("user-1", "rock", "USER");

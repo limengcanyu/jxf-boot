@@ -101,6 +101,9 @@ class DocumentServiceImplTest {
         assertThat(saved.getFilename())
                 .matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-note\\.txt");
         assertThat(saved.getCreatedAt()).isNotNull();
+        assertThat(saved.getUpdatedAt())
+                .as("上传后 updatedAt 为空，后续按更新时间排序/展示会带 null")
+                .isNotNull();
 
         verify(documentMapper).insert(saved);
         // 关键：传的是刚生成的主键，不是 null
@@ -480,13 +483,18 @@ class DocumentServiceImplTest {
     @DisplayName("高级搜索的空条件不加任何 where，只按创建时间倒序")
     @SuppressWarnings({"unchecked", "rawtypes"})
     void advancedSearchWithEmptyRequestOnlySorts() {
-        service.advancedSearch(new AdvancedSearchRequest());
+        Document hit = document("doc-1", null);
+        when(documentMapper.selectList(any())).thenReturn(List.of(hit));
+
+        List<Document> found = service.advancedSearch(new AdvancedSearchRequest());
 
         ArgumentCaptor<com.baomidou.mybatisplus.core.conditions.Wrapper> captor =
                 ArgumentCaptor.forClass(com.baomidou.mybatisplus.core.conditions.Wrapper.class);
         verify(documentMapper).selectList(captor.capture());
         String sql = captor.getValue().getSqlSegment();
         assertThat(sql).doesNotContain("WHERE").contains("ORDER BY");
+        // 返回 mapper 的结果本身；恒返回空列表时接口"永远搜不到东西"却不报错
+        assertThat(found).containsExactly(hit);
     }
 
     @Test

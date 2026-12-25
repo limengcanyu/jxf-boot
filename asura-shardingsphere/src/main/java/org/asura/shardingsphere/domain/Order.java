@@ -2,6 +2,7 @@ package org.asura.shardingsphere.domain;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 
 import org.asura.shardingsphere.exception.ConflictException;
 
@@ -36,7 +37,11 @@ public record Order(Long id, Long userId, String orderNo, BigDecimal amount, Ord
     }
 
     public static Order create(String orderNo, Long userId, BigDecimal amount) {
-        return new Order(null, userId, orderNo, amount, OrderStatus.CREATED, LocalDateTime.now());
+        // 截到微秒：物理列是 DATETIME(6)。不截的话 Linux 上 LocalDateTime.now() 带纳秒尾数，
+        // 落库被 MySQL 截断，接口先返回带纳秒的值、再查一次变成截断后的值，两次不一样；
+        // macOS 的时钟精度本来就只到微秒，所以这个偏差只在 Linux runner 上暴露。
+        return new Order(null, userId, orderNo, amount, OrderStatus.CREATED,
+                LocalDateTime.now().truncatedTo(ChronoUnit.MICROS));
     }
 
     /**

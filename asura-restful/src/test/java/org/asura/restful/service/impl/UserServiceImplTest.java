@@ -112,6 +112,14 @@ class UserServiceImplTest {
         assertThat(updated.status()).isZero();
         // 密码只进实体不进响应，改完仍不可见
         assertThat(updated.toString()).doesNotContain("newpassword");
+        // 但存储里必须真的换成了新密码的哈希：setPassword 被漏掉时接口照样回 200，
+        // 用户以为改成了新密码，实际还能用旧密码登录
+        assertThat(storedPassword(created.id()))
+                .isEqualTo(sha256Hex("newpassword"))
+                .hasSize(64)
+                .isNotEqualTo("password123");
+        // updatedAt 也要跟着刷新，否则"最近修改时间"永远停在创建那一刻
+        assertThat(storedUser(created.id()).getUpdatedAt()).isNotEqualTo(storedUser(created.id()).getCreatedAt());
     }
 
     @Test
@@ -152,6 +160,10 @@ class UserServiceImplTest {
         assertThat(created.getClass().getRecordComponents())
                 .extracting(java.lang.reflect.RecordComponent::getName)
                 .doesNotContain("password");
+        // 响应里没有，但存储里必须是 SHA-256 十六进制：返回空串的话账号建出来就有了空密码
+        assertThat(storedPassword(created.id()))
+                .isEqualTo(sha256Hex("password123"))
+                .hasSize(64);
     }
 
     @Test
@@ -368,5 +380,29 @@ class UserServiceImplTest {
         create("alice", "cs1@example.com");
 
         assertThat(create("Alice", "cs2@example.com").username()).isEqualTo("Alice");
+    }
+
+    /** 直接看内存存储里的实体：密码这类字段不经过响应体，只能从这里验。 */
+    @SuppressWarnings("unchecked")
+    private java.util.Map<String, org.asura.restful.entity.User> storage() {
+        return (java.util.Map<String, org.asura.restful.entity.User>)
+                org.springframework.test.util.ReflectionTestUtils.getField(service, "userStorage");
+    }
+
+    private org.asura.restful.entity.User storedUser(String id) {
+        return storage().get(id);
+    }
+
+    private String storedPassword(String id) {
+        return storedUser(id).getPassword();
+    }
+
+    private static String sha256Hex(String raw) {
+        try {
+            return java.util.HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(raw.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 }

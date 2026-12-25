@@ -239,16 +239,16 @@ Servlet 容器一律按 ISO-8859-1 解码头值：客户端塞进去的 UTF-8 �
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-mybatis-plus -am test                                  # 单元 144 条，行 523/523、分支 130/130、方法 207/207
+mvn -B -pl asura-mybatis-plus -am test                                  # 单元 149 条，行 100%、分支 100%、方法 100%
 mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成 20 条，Testcontainers 起 MySQL
 ```
 
-- 纯单元（144 条）：领域规则（`UserTest` 12、`AddressTest` 6、`UserStatusTest` 2）、分页元数据（`PageResultTest` 4）、
-  异常族（`ApiExceptionsTest` 3）、转换器（`UserConverterTest` 5、`AddressConverterTest` 2）、
+- 纯单元（149 条）：领域规则（`UserTest` 13、`AddressTest` 6、`UserStatusTest` 2）、分页元数据（`PageResultTest` 4）、
+  异常族（`ApiExceptionsTest` 3）、转换器（`UserConverterTest` 5、`AddressConverterTest` 3、`UserEntityTest` 1）、
   仓储（`UserRepositoryImplTest` 17、`AddressRepositoryImplTest` 2、`AuditLogRepositoryImplTest` 2）、
   用例（`UserServiceTest` 11、`AddressServiceTest` 5、`AuditLogServiceTest` 1）、
-  审计链路（`AuditLogInterceptorTest` 10、`OperatorContextTest` 3、`OperatorContextFilterTest` 6、`HeaderTextTest` 5）、
-  装配（`MybatisPlusConfigTest` 4）、- Web 切片（`UserControllerTest` 14、`AddressControllerTest` 4、`AuditLogControllerTest` 2、`ApiExceptionHandlerTest` 15、`WebDtosTest` 4、`RequestSizeValidationTest` 3）、启动入口 1。
+  审计链路（`AuditLogInterceptorTest` 11、`OperatorContextTest` 3、`OperatorContextFilterTest` 6、`HeaderTextTest` 5）、
+  装配（`MybatisPlusConfigTest` 4）、- Web 切片（`UserControllerTest` 14、`AddressControllerTest` 4、`AuditLogControllerTest` 2、`ApiExceptionHandlerTest` 17、`WebDtosTest` 4、`RequestSizeValidationTest` 3）、启动入口 1。
 - `ApiExceptionHandlerTest` 后 10 条是这轮补的：`DataIntegrityViolationException` 只给中文且响应体不含 `INSERT`/表名、
   其它 `DataAccessException` 500 不含 SQL、404/405/415/406 四条框架出口、类型转换带 `field`、
   未知字段点名、`items[0].qty` 路径、根引用留空。

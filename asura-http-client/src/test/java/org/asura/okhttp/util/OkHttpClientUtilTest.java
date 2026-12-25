@@ -36,6 +36,7 @@ import javax.net.ssl.X509TrustManager;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -287,6 +288,58 @@ class OkHttpClientUtilTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    @DisplayName("等锁的线程复用别人刚建好的实例（双重检查的第二道），不再建第二个")
+    void secondCheckReusesClientBuiltWhileWaitingForLock() throws Exception {
+        // 这条必须把调用顺序"摆"出来，不能靠 16 个线程抢：CI 的 2 核 runner 上线程是一条条跑的，
+        // 等锁的线程根本没机会走到第二道检查，`return raced` 改成 `return null` 也就杀不掉
+        // （run 51727258826 就是这么漏的：本机 98.6%，runner 97.3%）。
+        // 做法：主线程先占住同一把锁 → 起线程 → 等它真的 BLOCKED（说明外层查询已确认未命中）
+        // → 主线程在锁内（可重入）把缓存填上 → 放锁，等锁的线程进同步块时必定命中第二道检查。
+        java.util.Map<String, OkHttpClient> cache = verifyCaCache();
+        cache.clear();
+
+        java.util.concurrent.atomic.AtomicReference<OkHttpClient> workerResult =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<Throwable> workerError =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        CountDownLatch workerAboutToCall = new CountDownLatch(1);
+        Thread worker = new Thread(() -> {
+            workerAboutToCall.countDown();
+            try {
+                workerResult.set(verifyCaClient("client/ds.crt", "asura-test"));
+            } catch (Throwable t) {
+                workerError.set(t);
+            }
+        }, "second-check-worker");
+
+        OkHttpClient winner;
+        synchronized (cache) {
+            worker.start();
+            assertTrue(workerAboutToCall.await(30, TimeUnit.SECONDS), "worker 没起来");
+            awaitBlockedOnLock(worker);
+            assertTrue(cache.isEmpty(), "worker 卡在锁上时，缓存必须还是空的（外层查询确实未命中）");
+            winner = verifyCaClient("client/ds.crt", "asura-test");
+            assertEquals(1, cache.size(), "锁内应当只建一个客户端");
+        }
+        worker.join(TimeUnit.SECONDS.toMillis(30));
+
+        assertNull(workerError.get(), "worker 抛异常了: " + workerError.get());
+        assertSame(winner, workerResult.get(), "等锁的线程必须复用已建好的那个客户端，而不是再建一个或返回 null");
+        assertEquals(1, cache.size(), "复用之后缓存里仍只有一条");
+    }
+
+    private static void awaitBlockedOnLock(Thread worker) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < deadline) {
+            if (worker.getState() == Thread.State.BLOCKED) {
+                return;
+            }
+            Thread.sleep(5);
+        }
+        throw new AssertionError("worker 没有进入 BLOCKED（没走到同步块），当前状态: " + worker.getState());
     }
 
     @SuppressWarnings("unchecked")

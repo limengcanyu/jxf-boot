@@ -62,7 +62,11 @@ public abstract class AbstractConsulIntegrationTest {
         // agent -dev -client 0.0.0.0，重复追加会在容器里起第二个 agent，
         // 报 "Failed to start RPC layer: listen tcp 127.0.0.1:8300: bind: address already in use".
         return ContainerSupport.tryStart(
-                () -> new ConsulContainer(DockerImageName.parse("hashicorp/consul:1.20")),
+                () -> new ConsulContainer(DockerImageName.parse("hashicorp/consul:1.20"))
+                        // Docker Desktop（macOS/Windows）自带 host.docker.internal，Linux 上默认没有，
+                        // 必须显式映射到宿主网关。缺了它 Consul 容器回连健康检查地址时会 DNS 失败，
+                        // 表现是"注册成功、健康检查永远 critical"——GitHub runner 就是这么红的。
+                        .withExtraHost("host.docker.internal", "host-gateway"),
                 "Consul 容器(hashicorp/consul:1.20)", log);
     }
 

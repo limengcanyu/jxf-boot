@@ -1,6 +1,11 @@
 package org.asura.ai.alibaba.service.impl;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import java.util.List;
 
@@ -131,5 +136,20 @@ class MemoryServiceImplTest {
     void blankConversationIdReturnsEmpty() {
         memoryService.save("   ", ConversationMemory.ROLE_USER, "不该落库");
         assertThat(memoryService.getHistory("   ", 10)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("limit 为 0 直接返回空，一次都不去查存储")
+    void nonPositiveLimitSkipsStoreEntirely() {
+        // 空结果靠"查了但是没查到"也能凑出来，所以要用 mock 盯住调用本身：
+        // limit <= 0 时不该产生任何一次 rangeList（真 Redis 上那就是一次网络往返）
+        ResilientStore mocked = mock(ResilientStore.class);
+        MemoryServiceImpl service = new MemoryServiceImpl(
+                mocked,
+                new ObjectMapper(),
+                new AiProperties("test", new AiProperties.Memory(5), new AiProperties.Vector(64)));
+
+        assertThat(service.getHistory("c1", 0)).isEmpty();
+        verify(mocked, never()).rangeList(anyString(), anyInt(), anyInt());
     }
 }

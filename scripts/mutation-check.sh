@@ -35,11 +35,14 @@ cd "$ROOT" || exit 2
 # 白名单：无 Spring 上下文启动、单测毫秒级、且有真实断言的模块。
 # 加新模块前先单独跑一次看耗时，超过 2 分钟的不进。
 MUTATION_MODULES=(
+  asura-ai
+  asura-ai-alibaba
   asura-arthas
   asura-async
   asura-auto-configuration
   asura-basic
   asura-caffeine
+  asura-camunda
   asura-common
   asura-completablefuture
   asura-configuration-processor
@@ -49,6 +52,7 @@ MUTATION_MODULES=(
   asura-ddd-structure
   asura-disruptor
   asura-flaw
+  asura-flowable
   asura-graphql
   asura-guava
   asura-hazelcast
@@ -56,14 +60,19 @@ MUTATION_MODULES=(
   asura-hutool
   asura-i18n
   asura-jackson
+  asura-jwt
   asura-knife4j
+  asura-liteflow
   asura-log
   asura-logstash
   asura-modulith-structure
   asura-mongodb
   asura-monitor
   asura-multi-datasource-transaction
+  asura-mybatis-plus
   asura-mybatis-plus-druid-dynamic-datasource
+  asura-mybatis-plus-druid-multi-datasource
+  asura-mybatis-plus-sharding-jdbc
   asura-neo4j
   asura-postgresql
   asura-rabbitmq
@@ -73,8 +82,11 @@ MUTATION_MODULES=(
   asura-redisson
   asura-redisson-interface
   asura-resilience
+  asura-restful
   asura-rocketmq
+  asura-schedule
   asura-security
+  asura-shardingsphere
   asura-skywalking
   asura-sse
   asura-ssl

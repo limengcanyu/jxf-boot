@@ -95,7 +95,7 @@ mvn -pl asura-jwt -am install -DskipTests
 java -jar asura-jwt/target/asura-jwt-1.6.6-SNAPSHOT.jar
 ```
 
-### 4.1 纯单元测试（77 条，秒级，不起容器）
+### 4.1 纯单元测试（85 条，秒级，不起容器）
 
 ```bash
 mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
@@ -106,10 +106,11 @@ mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false veri
 `JJwtRsaUtils.generateKeyPair` 里 `NoSuchAlgorithmException` 的 catch——JDK 一定带 RSA 实现，
 这条分支只能靠 mock 静态方法硬造，属于"永远走不到"的防御代码；它是 checked 异常，不写 catch 编译不过。
 其余所有分支（含非 RSA 密钥、空密钥、EC 密钥误用）都已覆盖。
+PIT 变异 **52/52 = 100%**（无等价变异），已进 `scripts/mutation-check.sh` 白名单。
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `JJwtHsUtilsTest` | 26 | `TokenEntity` / `Claims` 往返、篡改抛异常、过期抛 `ExpiredJwtException`、换密钥签的令牌被 `SignatureException` 拒、RS256 令牌送到 HS256 解析器被拒、**签发带 `iss` 且旧写法 `parseJWT(jwt, issuer)` 能验**、**异 issuer / 缺 issuer 一律拒**、`creatJWS(Claims)` 覆盖调用方 `iss`、**默认补 `iat/exp` 且保留调用方自带值**、**`ttl=null` 不补 `exp`**、**自定义密钥与内置密钥互不认**、**密钥不足 32 字节在签发前拒绝** |
+| `JJwtHsUtilsTest` | 28 | `TokenEntity` / `Claims` 往返、篡改抛异常、过期抛 `ExpiredJwtException`、换密钥签的令牌被 `SignatureException` 拒、RS256 令牌送到 HS256 解析器被拒、**签发带 `iss` 且旧写法 `parseJWT(jwt, issuer)` 能验**、**异 issuer / 缺 issuer 一律拒**、`creatJWS(Claims)` 覆盖调用方 `iss`、**默认补 `iat/exp` 且保留调用方自带值**、**`ttl=null` 不补 `exp`**、**自定义密钥与内置密钥互不认**、**密钥不足 32 字节在签发前拒绝**、**恰好 32 字节合法 / 31 字节拒 / 16 个汉字＝48 字节放行** |
 | `JJwtHsTest` | 4 | JJWT 原生 HS256：签发后能读 header、篡改失败、换密钥失败、过期抛异常 |
 | `JJwtRsaUtilsTest` | 9 | base64 私钥签发 + 公钥验签后四个字段一致、篡改抛异常、默认带 iat/exp、显式 null ttl 不写 exp、已过期令牌抛 `ExpiredJwtException`、**签发带 `iss`**、**签名正确但 `iss` 不对也要拒** |
 | `JJwtRsaUtilsKeyMaterialTest` | 12 | 非法/空/EC 公钥私钥一律抛 `JwtKeyException` 且消息不含密钥本体、下游 `readJWS`/`creatJWS` 同样抛 `JwtKeyException`、合法密钥解析出同模数公私钥、`genRsaKey(2048)` 可用、两次生成密钥不同、`genRsaKey()` 默认 4096 位、低于 2048 位直接拒绝 |
@@ -117,7 +118,8 @@ mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false veri
 | `JwtUtilsTest` | 11 | 旧写法往返、过期抛异常、负 ttl 不写 `exp`、ttl=0 即签即过期、密钥派生与 `JJwtHsUtils` 一致（交叉验证）、**签发时 `issuer` 为空直接拒绝** |
 | `JwtConstTest` | 4 | 静态初始化生成合法 UUID 作 jti、`SECRET_KEY` 与 `JWT_SECRET` 同串且 ≥32 字节、时间常量是毫秒且刷新令牌更长寿、私有构造器不可实例化 |
 | `TokenConstTest` | 2 | 五个 claim 名字面量、类可实例化 |
-| `TokenEntityTest` | 4 | builder 全字段、无参构造 + setter、`equals/hashCode/toString`、空实例字段为 null |
+| `TokenEntityTest` | 6 | builder 全字段、无参构造 + setter、`equals/hashCode/toString`、空实例字段为 null、**`requireUserId` 返回自身且拦 null/空白** |
+| `TokenTtlTest` | 4 | 合法有效期原样透传（`isSameAs`）、`null`＝永不过期、1 秒闭区间下界 / 999ms 拒、0 与负数拒 |
 | `AsuraJwtApplicationTest` | 3 | 带 `@SpringBootApplication`、构造器无副作用、`main` 把主类与 args 原样传给 `SpringApplication.run` |
 
 ### 4.2 集成测试（2 条，不启容器）

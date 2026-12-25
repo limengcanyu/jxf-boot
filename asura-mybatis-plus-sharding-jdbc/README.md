@@ -222,7 +222,7 @@ pool properties 而 NPE，不要用。
 ## 7. 测试
 
 ```bash
-# 单元测试（130 条，不启 Spring、不碰真库）
+# 单元测试（133 条，不启 Spring、不碰真库）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（34 条，Testcontainers 起 mysql:8.4，真实分片、真实 HTTP）
@@ -235,7 +235,7 @@ mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfN
 
 单测分布：`OrderTest` 9、`OrderStatusTest` 1、`PageResultTest` 3、`CreateOrderCommandTest` 7、
 `OrderConverterTest` 3、`OrderRepositoryImplTest` 10、`OrderServiceTest` 12、`ShardInspectionServiceTest` 3、`ShardKeysTest` 3、
-`ShardTransactionServiceTest` 1、`WebApiTest` 16、`ApiExceptionHandlerTest` 41、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
+`ShardTransactionServiceTest` 1、`WebApiTest` 16、`ApiExceptionHandlerTest` 43、`CreateOrderRequestTest` 1、`ShardingPropertiesTest` 3、`PersistenceConfigTest` 1、
 `PhysicalDataSourceRegistryTest` 12、`ShardingDataSourceConfigurationTest` 4、`AsuraShardingJdbcApplicationTest` 1。
 
 "建池成功"与"建表成功"这两条路径过去只有 `*IT` 能走（必须有真库），现在把建池动作与建表动作都做成

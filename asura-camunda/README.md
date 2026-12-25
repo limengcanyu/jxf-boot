@@ -144,7 +144,8 @@ curl -s -X POST localhost:8186/api/leave \
 ## 7. 测试
 
 ```bash
-# 单元测试（148 条，行覆盖 660/660 = 100%，分支 237/237 = 100%，方法 191/191）
+# 单元测试（154 条，行覆盖 660/660 = 100%，分支 237/237 = 100%，方法 191/191）；
+PIT 变异 **271/276 = 98.2%**（5 条等价已登记），已进 `scripts/mutation-check.sh` 白名单
 mvn -pl asura-camunda -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试（3 个类 26 条，Testcontainers 起 MySQL 8.4）

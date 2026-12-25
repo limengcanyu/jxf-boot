@@ -1128,7 +1128,7 @@ mvn -B -o -Pintegration -pl <模块> -Dsurefire.skip=true \
   ⑦（第三轮新增）**写死的信息字段迟早骗人**。`/actuator/info` 里 `"profiles": "dev（全暴露）/ prod（只暴露需要的）"`
   不管跑哪个 profile 都长这样，排障时毫无价值；注入 `Environment`（测试用 `MockEnvironment`）后
   `activeProfiles` 才是运行时真值，断言也从"包含 dev 和 prod 两个字"变成 `List.of("prod")` 精确匹配。
-- `asura-ai-alibaba`：已整改完成（第四轮，1.3.0），167 条单元（行 677/677 = 100%，分支 346/346 = 100%，方法 162/162）+ 10 条集成（无容器，靠不可达 Redis 端口模拟外部依赖缺失）。
+- `asura-ai-alibaba`：已整改完成（第四轮，1.3.0；4.6.272 补变异断言），182 条单元（行 677/677 = 100%，分支 346/346 = 100%，方法 162/162）+ 10 条集成（无容器，靠不可达 Redis 端口模拟外部依赖缺失）。
   第三轮基线本来就是满格（161 条、659/659、336/336），所以是纯语义审计，四处真缺陷：
   ① `ChatServiceImpl` 把请求里的 `model` / `temperature` / `maxTokens` 只回显进响应、从不下发给模型，
   调用方以为换了模型、限了输出，实际还是 starter 默认值；现在用 `ChatOptions.builder()` 显式下发。
@@ -2503,7 +2503,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 47 个模块，约 19 分钟
+./scripts/mutation-check.sh --all                # 白名单 59 个模块，约 28 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2527,23 +2527,26 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 每行存活变异都直接给到 `类.方法:行号`，照着补断言即可。
 
-### 五条硬规矩
+### 六条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 47 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
-   `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
-   `asura-caffeine` / `asura-common` / `asura-completablefuture` /
+   白名单现在 59 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   `asura-ai` / `asura-ai-alibaba` / `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
+   `asura-caffeine` / `asura-camunda` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
-   `asura-database-samples` / `asura-ddd-structure` / `asura-disruptor` / `asura-flaw` /
+   `asura-database-samples` / `asura-ddd-structure` / `asura-disruptor` / `asura-flaw` / `asura-flowable` /
    `asura-graphql` / `asura-guava` / `asura-hazelcast` / `asura-http-client` /
-   `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-knife4j` / `asura-log` /
+   `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-jwt` / `asura-knife4j` / `asura-liteflow` / `asura-log` /
    `asura-logstash` / `asura-modulith-structure` / `asura-mongodb` / `asura-monitor` /
-   `asura-multi-datasource-transaction` / `asura-mybatis-plus-druid-dynamic-datasource` /
+   `asura-multi-datasource-transaction` / `asura-mybatis-plus` /
+   `asura-mybatis-plus-druid-dynamic-datasource` / `asura-mybatis-plus-druid-multi-datasource` /
+   `asura-mybatis-plus-sharding-jdbc` /
    `asura-neo4j` / `asura-postgresql` /
    `asura-rabbitmq` / `asura-redis` / `asura-redis-jedis` / `asura-redis-reactive` / `asura-redisson` /
-   `asura-redisson-interface` / `asura-resilience` / `asura-rocketmq` / `asura-security` / `asura-skywalking` / `asura-sse` /
+   `asura-redisson-interface` / `asura-resilience` / `asura-restful` / `asura-rocketmq` / `asura-schedule` / `asura-security` /
+   `asura-shardingsphere` / `asura-skywalking` / `asura-sse` /
    `asura-ssl` / `asura-statemachine` / `asura-temporal` / `asura-tree` / `asura-webflux`
-   ——纯单测、有真实断言。`--all` 47 个模块、4400 多个变异，Intel Mac 实测约 19 分钟
+   ——纯单测、有真实断言。`--all` 59 个模块、7400 多个变异，Intel Mac 实测约 28 分钟
    （40 个模块约 780 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **探针必须一个模块一个模块跑**。`--keep-going` 一次跑四个模块时，PIT 的 minion 与四个
@@ -2576,6 +2579,15 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    调完 `initializeCaches()` 立刻变成配置的 5 分钟——配置没错，是测试少了容器那一步。
    排查顺序固定为：先反射确认配置真的进了对象，再补上初始化调用看行为是否变化，
    两步一对比就能分清是装配问题还是代码问题。
+
+6. **并发与时序相关的变异要用状态摆出确定的交错，不能靠线程抢占**。`asura-http-client` 的双重检查锁
+   （`getHttpsClient` 里第二道 `return raced`）就是这么在 CI 上翻车的：本机 16 线程抢锁能命中第二道检查、
+   得分 98.6%，2 核 runner 上线程基本串行，等锁的线程根本没机会走到第二道，改成 `return null` 也就存活，
+   得分掉到 97.3% 被棘轮判 FAIL（run `51727258826`）。
+   现在的写法不靠运气：主线程先 `synchronized` 住同一把锁 → 起线程 → 轮询到它 `Thread.State.BLOCKED`
+   （能卡在锁上，说明外层查询已确认未命中）→ 主线程在锁内（可重入）把缓存填上 → 放锁，
+   等锁的线程进同步块时必定命中第二道检查。人工把 `return raced` 改成 `return null`，这条用例必红。
+   凡是"靠多线程碰概率才盖到"的分支，都按这个思路改写；改不动就如实登记为 PIT 漏选，不要留运气。
 
 ### 与覆盖率的关系
 
@@ -2655,8 +2667,22 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-webflux` | 98.3% | 181 | 首跑 89.5%（19 个存活）：错误处理五处 `setTitle`/`setProperty`（`code`、`rejectedValue`）只断言了 `status` 与 `detail`，415/405/406/参数分支/请求体分支各自补标题断言；`SensorReading` 的 -50 与 200 两个闭区间端点、`RoomProfile` 的耗时 0、`RoomSummary.live/degraded` 恰等于阈值的边界、`WebfluxProperties` 的 `limit == default` 各补一条；`DiagnosisService` 补「真的阻塞了配置的 30ms」下界断言（只断言 `blockingMillis()==30` 时删掉 `parkNanos` 照样绿）。98.3%，3 条等价（采样抖动 `+`/`-` 同分布、`over == 0` 两种写法同为 0、告警流的 delay 减半/翻倍只差挂钟时间） |
 | `asura-temporal` | 96.7% | 91 | 首跑 92.3%（7 个存活）：补「金额恰好等于风控阈值不再等审批」「风控放行必须落 `RISK_APPROVED`」「确认退款必须真的调用 `initiateRefund`（记录型活动）」「`describe` 恰好 200 字不截断」「`parseAmount("0")` 合法」后 96.7%，3 条登记（`describe` 的 `>=` 是真等价；`processOrder:71/89` 两处取反是 PIT 漏选测试，人工改完实测 2F+1E / 3F+1E 立刻红） |
 | `asura-rocketmq` | 96.9% | 194 | 首跑 89.2%（21 个存活，是目前存活最多的一个）：`ApiExceptionHandler` 的 `onInvalidRequest` 只断言了 `detail`，漏掉 `title`，`fieldName` 的 `filter(name -> name != null && !name.isBlank())` 改成恒真时「路径里只有空白名」会回一个空格当字段名；`RocketMqProperties` 只测了 namesrv 与 trace-consumer-group 两个字段为空，producer-group / trace-topic / alert-consumer-group 三处 `requireText` 删掉照样绿，延迟级别也只测了 0 与 19，1 与 18 这两个闭区间端点没测；`RocketMqConfig` 的 `parcelProducer` 用 3000 做断言——那正是 `DefaultMQProducer` 的默认超时，`setSendMsgTimeout` 删掉也读得出 3000，且从没断言生产者真的 `start()` 过（改成断言 `ServiceState.RUNNING` 才杀得掉），告警消费者漏了 `setNamesrvAddr`；`ParcelTracePublisher` 的 `publishAlert`/`publishReminder` 只看了消息标签，没断言返回的回执；`ParcelTrace` 只测了 65 个字符超限，64 的合法边界没测；`TraceProjection.all()` 用两个哈希桶顺序恰好等于字典序的运单号测排序（`compareTo` 恒返 0 也能过），换成 `WB-1` 与 `a`（桶号 7 与 1，与字典序相反）才杀得掉，`clear` 漏清 `skippedOutOfOrder` 也没人管。96.9%，6 条等价（`outcome` 初始值本就是 DUPLICATE、`>` 的等号被上一分支拦住、`setRetryTimesWhenSendFailed(2)` 与默认值 2 相同、`delayLevel > 0` 的 0 在 broker 侧同样按立即投递、告警的 delayMs 与轨迹监听器的两行日志都只进日志） |
+| `asura-liteflow` | 98.6% | 145 | 首跑 95.2%（7 个存活）：`ApiExceptionHandler` 的 `handlePaymentRejected` 只断言了 `singleLimit`、漏掉 `amount`（前端只知道限额、不知道被拒的是多少钱），框架兜底分支只断言 4xx/5xx 的两个 `title`，两条 `detail` 换个写也照样绿；`InsufficientStockException` 的 409 用它自己的 `getAvailable()` 当期望值（同源、恒返 0 也过）；`ValidateComponent` 只测了 100 件被拒，99 这个闭区间上界没测；`OrderContext.getOrderNo()` 从头到尾没人读——日志与审计全靠它把一次请求串起来，删掉返回空串也没人发现。98.6%，2 条等价（`place` 里算耗时的减法与除法都只拼进那行完成日志）。 |
+| `asura-schedule` | 96.8% | 187 | 首跑 92.0%（15 个存活）：三个 Controller 方法只断言返回体、不验证真的把动作交给了下游（`admin.runOnce()`/`pause()`/`resume()` 与 `settlementService.reset()` 删掉，接口靠 mock 的 `status()`/`countByStatus()` 仍返回同样的 JSON）；`JobExecutionRecorder.clear()` 的两行都没被观察到——`maxRunning.clear()` 与随后的 `running.forEach` 重放（新增「clear 时还有任务在跑，峰值基线要按当前并发重建」），以及 `finish` 只减 1 而不是归零（新增「并发 2 → finish → 再两次 start = 3」）；`InMemorySettlementRepository.reset` 的 `store.clear()` 只测了同 id 覆盖（补一条种子外的新记录 S-99）；`processBatch` 的 `limit < 0` 只测了负数，0 这个合法边界没测；`batch-size` 只测 0 与负数拒绝，1 没测。96.8%，6 条等价（`if (!batch.isEmpty())` 与 DEAD 判定只差日志、`settleOne` 两处 `return markFailed(...)` 恒为 false、`maxRunning.clear()` 会被下一行 forEach 完全覆盖、`autoRegister` 两分支只差日志）。 |
+| `asura-mybatis-plus-sharding-jdbc` | 99.1% | 211 | 首跑 92.9%（15 个存活）：`PhysicalDataSourceRegistry.build` 的八条建池 setter 全没被回读——那条"真建一个 Druid 池"的用例只断言了 `names()`，于是空 URL、空口令、默认 `maxActive=8` 都能过（补逐项回读，`maxActive` 用非默认的 7）；415 的 `supported` 与 406 的 `producible` 只钉了 `detail`、没钉属性；`handleUnexpected` 在 `ErrorResponse` 不带 instance 时补请求 URI 的分支没测；`readableReason` 的 `sourceIndex > 0` 边界（整条消息就以 ` at [Source:` 开头）没测，截成空串会退化成兜底文案；`PageResult` 的 `size < 1` 只测了 0 拒绝、`size=1` 合法没测；`ShardKeys.tableOf` 只测了 -1 与 null，0 没测；`CreateOrderRequest.toCommand()` 全模块无人调用（返回 null 也能过）。99.1%，2 条等价（`setInitialSize`/`setMinIdle` 的配置值与 Druid 默认值同为 0，非 0 会让单测裸连端口）。 |
+| `asura-jwt` | 100.0% | 52 | 首跑 94.2%（3 个存活），补完零存活、零等价：`TokenTtl.requireValid` 与 `TokenEntity.requireUserId` 的 `return ttl;`/`return this;` 被换成 null 都测不出来——这两处只在签发路径里被间接调用、返回值全被调用方丢掉，于是「校验并透传」悄悄变成「校验完把值也丢了」（新建 `TokenTtlTest` 钉 `isSameAs`）；`getSecretKey` 的 `bytes.length < 32` 只有 9 字节的样本、没有 32/31 这对闭区间边界（补恰好 32 字节可签发可验签 + 31 字节拒 + 16 个汉字＝48 字节放行，证明按 UTF-8 字节而非字符数）；`describe` 的返回值被吞掉后异常消息只剩「不可用」（补长度与前缀断言）。 |
+| `asura-flowable` | 99.1% | 229 | 首跑 96.5%（8 个存活）：`ProcessInstanceService.get` 两条 `return converter.toView(...)` 换成 null 测不出（测试只 `verify(converter)`、不管 return）；`ApiExceptionHandler` 的 `setTitle`（等价，`forStatusAndDetail` 已设同值）；`WorkflowTaskService.requireAssignee` 的 255 只测了 300 拒绝、没测恰好 255 合法；`PageResult.requireValid` 只有越界侧、没有 `page=1`/`size=1`/`size=100` 的合法端点；`ProcessDefinitionService.parse`（等价，返回值只用于校验、deploy 用原文部署）；`LeaveArchiveDelegate` 的 `applicant == null` 取反——转换结果只进日志，只能靠 logback `ListAppender` 抓日志断言 `applicant=1001`/`applicant=null`。 |
+| `asura-camunda` | 98.2% | 276 | 首跑 89.1%（30 存活 + 1 未测到），是迄今单模块存活最多的一次，几乎全是同一类：19 个 Controller 方法（`suspend`/`activate`/`delete`/`claim`/`unclaim`/`delegate`/`resolve`/`complete`/`correlateMessage`/`broadcastSignal`/三个 `page`/`latest`/`startByMessage`…）测试只 `verify(service)` 不看返回的 `ApiResponse` → `return ApiResponse.ok()` 改成 `return null` 全绿；`SecurityConfig` 两条 `@Bean` 的 `return http.build()` 同理（@WebMvcTest 那套在 PIT 下不构成判据），改用 `RETURNS_SELF` mock + 捕获 `httpBasic` 回调验 `realm`；`getByBusinessKey` 只有查不到的那条（NO_COVERAGE，正常路径从没跑过）；`LeaveRequest` 的 applicant/leaveDays/reason 三个 getter 从没被读；`requireUserId`/`PageResult`/`assignee` 只测拒绝侧；`startByMessage` 的幂等判重要补 `never(processDefinitionKey(null))`。5 条等价（日志级别差异 2 条、返回值无人用 2 条、warn 分支 1 条）。 |
+| `asura-shardingsphere` | 98.8% | 344 | 首跑 94.5%（19 个存活），成因与 `asura-mybatis-plus-sharding-jdbc` 同构：`PhysicalDataSourceRegistry.build` 的六条建池 setter 只被"建了池、`names()` 对得上"覆盖（补 driver/username/password/`maxActive=7` 逐项回读）；415 的 `supported`、406 的 `producible` 只钉了中文 detail、没钉 `properties`；`handleUnexpected` 在 `ErrorResponse` 不带 instance 时补请求 URI 的分支没测——`setInstance` 删掉后仍是 500 而不是带 instance 的 500；`readableReason` 的 `sourceIndex > 0` 边界（整条消息以 ` at [Source:` 开头，截成空串会退化成兜底文案）；`OrderService.require` 只测了 -1、没测 0（`<= 0` 的 `<=` 侧），`page` 与 `PageResult` 都只有越界侧、没有 `current=1`/`size=1` 的合法端点；`Order.create` 的 `amount.signum() <= 0` 只测了 -0.01、0.00 没测；`OrderConverter.toEntity` 的 `setCreatedAt` 删掉也不会报错（补 `getCreatedAt()` 断言）；`OrderController.delete` 只断言 204、不 verify 服务层调用，删空壳也能过；两个 `CreateXxxRequest.toCommand()` 全模块无人调用（返回 null 也绿，新建两个测试类）。98.8%，4 条等价（`setDriverClassName` 会被 Druid 按 url 反推补上同值、`setInitialSize`/`setMinIdle` 配置值与 Druid 默认同为 0、`PrimaryReadHint` 的 `setWriteRouteOnly` 在单分片规格下无对应规则且 `HintManager` 是静态单例无法注入验证）。 |
+| `asura-mybatis-plus` | 100.0% | 251 | 首跑 94.4%（14 个存活），补完零存活零等价——第二个满分模块。成因集中在"断言只覆盖了默认值/正常侧"：`PhysicalDataSourceRegistry` 之外的 `AddressConverter.toEntity` 只断言 `id`/`userId` 与两个时间戳，`receiver`/`phone`/`detail` 三列删掉也绿（补逐列对账 + 已持久化地址的 id 透传）；`User.requireAge` 的 `1~150` 只有 0 reject 与 151 reject，两个端点 1／150 都没测；`User.hashCode` 返回常数能被 `hasSameHashCodeAs` 骗过（同 id 两个对象哈希本来就该相等，补"不同 id 哈希必须不同"）；`UserRepositoryImpl.save` 的更新分支返回值没人接（改成 null 也绿）；`AuditLogInterceptor.shouldAudit` 的 `type == INSERT||UPDATE||DELETE` 换成 `true` 测不出——`userSelectsAreNotAudited` 只 `verifyNoInteractions(auditLogMapper)`，而 `record()` 先把异常吞在 `getBoundSql`/`insert` 里，`auditLogMapper` 一次都不会被碰（补 `verify(provider, never()).getObject()`）；`UserSummaryRow.getId/getAge` 两个投影列没断言（补 id/age）；`UserEntity.getDeleted` 只测了 0，补 `deleted=1` 回读（新建 `UserEntityTest`）；`handleExceptionInternal` 的 `headers.putAll` 没测（补 405 的 `Allow` 透传）；`readableDetail` 的第三条兜底文案没人调用（补直接断言）。 |
+| `asura-mybatis-plus-druid-multi-datasource` | 99.0% | 202 | 首跑 94.6%（11 个存活）：`Order` 的 `orderNo.length() > 64` 与 `amount.compareTo(MAX_AMOUNT) > 0` 都只有越界侧（补 64 字符 + 金额恰好 9999999999.99 都放行）；`OrderItem` 三处同理（补 128 字符、`price=0.00` 不是负数、恰好 10 位整数）；`OrderConverter.toEntity` 的 `setId` 没人看（补"已有主键必须透传"，否则取消订单会变成插入）；`DataSourceConfig.dataSource` 的 `setLenientFallback(false)` 删掉也绿——宽松回退一开，上下文里的库没配数据源就**悄悄落到主库**（补反射读 `lenientFallback=false`，该方法 protected 拿不到 getter）；`DataSourceAspect.resolveAnnotation` 的"先查最具体方法"只在 `setProxyTargetClass(true)` 下测过（method 与 specificMethod 是同一个），补「注解只标在实现类方法、代理是接口代理」的场景。2 条等价（`poll` 的 `HOLDER.remove()` 删掉后空栈仍然返回 null、`compensate` 的 `!decrementOrderCount()` 取反只差一条 warn 日志）。 |
+| `asura-restful` | 96.7% | 183 | 首跑 91.8%（15 个存活）：`UserServiceImpl.hashPassword` 的返回值没人验（存储里改成空串也绿——账号建出来就有空密码；补"存储值＝SHA-256 十六进制、64 位、不等于明文"）；`updateUser` 的 `setPassword`/`setUpdatedAt` 两行删掉也绿（补改完密码确实是新哈希、`updatedAt` 不再等于 `createdAt`；通过反射读内存存储，密码不进响应体，只能从这里验）；`OrderServiceImpl.updateOrder` 的 `setUpdatedAt` 同理；`OrderController.deleteOrder` 只断言 200 + body.code（补"再查一次必须 404"，否则删接口退化成空壳）；`GlobalExceptionHandler.handleUploadTooLarge` 的 `limit > 0` 与 `parameterName` 的 `lastDot >= 0` 边界（补 `limit=0` 走简短提示、路径以点号开头仍取点后的名字）；`FileUploadController.safeName` 的 `slash >= 0`（补绝对路径 `/etc/passwd` 与 `\boot.ini`）；`OpenApiConfig.customOpenAPI` 返回 null 也能过（新建测试钉住标题/版本/server url）。6 条等价：`existsByUsername`/`existsByEmail` 的"排除自己"过滤各 2 条（调用点已先判新值≠旧值，排除逻辑冗余）、`PageSupport.slice` 两个边界（`size=0` 与 `from==size` 继续往下算得到的仍是空列表）。 |
 
-**还没做的**：白名单 47 个模块（占 75 个模块的 63%）。扩白名单是下一步，
+| `asura-ai` | 99.0% | 488 | 首跑 90.8%（45 个存活，是继 `asura-camunda` 之后存活第二多的一次）：`AuthServiceImpl.changePassword` 的新密码长度只测了 5 位被拒、恰好 6 位没测，`setUpdatedAt` 删掉也绿（补 6 位放行 + 改完 `updatedAt` 必须晚于 `createdAt`），`register` 的返回值没人接（改成 null 也绿，补 `isSameAs`），`requireMaxLength` 只有 101 的越界侧、没有恰好 100/255 的合法端点；`DocumentServiceImpl.uploadDocument` 的 `setUpdatedAt` 与 `advancedSearch` 的返回值（恒返回空列表也能过）各一条；`DocumentProcessingServiceImpl` 的 `split` 三处边界（正文恰好 400 字时不能回头找换行、换行正好落在半块 200 位时不切、`while (start < length)`），以及 `processPdfFile` 返回空列表也能过——原来拿空白页测「不抛异常」，而空白页解析出来本来就是空列表；`CategoryServiceImpl` 的 `buildTree` 递归删掉只测两层看不出来（补三层树）、根节点不排序也绿（补根层排序）、`updateCategory` 的 `setDescription`、以及兄弟节点比较器里「两边都没填返回 0」「左边没填返回 1」两句——只测 2~3 个兄弟时 TimSort 走二分插入，两句写反了结果一样，补 40 个兄弟让归并真的发生；`RAGServiceImpl` 的历史不排序（只断言「能答出来」）、日志摘要 `abbreviate` 的 30 字边界与返回空串（只能靠 logback `ListAppender` 抓 `问答完成` 那行）；`KeywordMatchingVectorStore` 的打分口径（整串 10 分 / 词 1 分 / 二元组 1 分、空片段不加分、`询A` 半汉字不算二元组）只能反射调 `countKeywordMatches` 逐项钉住，排序则用两个内容互换的库证明与哈希桶顺序无关，`add` 的计数只进日志；`JwtAuthenticationFilter` 两个分支的 `setDetails`、测试 Token 分支的 `doFilter`、开关打开时的启动警告（日志）；`PageResponse.requireValidPage` 的 `size=1` 与 `size=200` 两个合法端点；`JwtTokenProvider.validateSecret` 恰好 32 字节；`OperationLogServiceImpl.getAllLogs` 不校验分页参数；`AdminController.getLogsByUser` 返回 null 也 200；`ConversationMemory.getId` 返回空串。5 条等价（`isTokenInvalidated`/`logout` 的毫秒级等号无法确定性构造、`split` 的 `while <=` 多跑一轮不产出块、`split` 的 `Math.max` 第二个参数永远不生效、`getJwtFromRequest` 的 null→空串被 `hasText` 拦住）。另注：`SecurityConfig` 三个 `@Bean` 的 `return null` 在 PIT 下只被 `AsuraAiAgentApplicationTest` 覆盖（`@WebMvcTest` 的上下文装配不构成判据），单开一个不启 Spring 的 `SecurityBeansTest` 直接调方法本体才钉得住。 |
+
+| `asura-ai-alibaba` | 96.4% | 362 | 首跑 89.8%（37 个存活，全部是「只在存储里/只在返回值里」的断言缺口）：`Calculator` 六处 `skipSpaces()` 删掉五处都绿——只有 `parseUnary` 开头那处是必需的（`2 * - 3` 少了它就当成「缺少数字」），其余被 `parseTerm` 循环／`parsePrimary`／`parseNumber` 兜住，实测五处一起删仍全绿，登记等价；`TextVectorizer.vectorize` 的符号位三处（`&`→`|`、`>>`→`<<`、`== 0` 取反）与 `+=`→`-=` 一条都没杀，原因是测试只验「模长为 1」没验「落哪个桶、取什么符号」——补 4 维定长断言（`asura` 落 2 号位取正、`vector` 落 3 号位取负）；`isCjk` 两端边界靠单个字杀不掉（CJK 也满足 `isLetterOrDigit`，被排除后走英文分支产出同一个单字 token），改用两个字才看得出「单字+二字组」的差别；`vectorize` 的零向量分支没有 `hasSize` 断言（`i <= dimension` 多一个 0 元素、`i >= dimension` 空列表、`return result` 换空列表三种变异都能过）；`CosineSimilarity` 的 `dot / (sqrt*sqrt)` 在单位向量上乘除等价，补非单位长度（`[3,4]` 与 `[4,3]` 得 24/25）；`VectorStoreServiceImpl` 的删除/清空只验 `search` 看不见半截删除（id 索引没了本来就不会读文档），改为直接看底层存储的文档键与 id 集合；命中判据 `score > 0` 的开区间补「全零向量文档不算命中」；`AgentServiceImpl` 的等长候选（`1+1` 与 `2+2`）与噪声词回退（「搜索 杭州西湖」必须回 `杭州西湖` 而不是原串）、命中编号（`i - 1` 时 `-1. [` 里仍含 `1. [`，要连行首锚定）各补一条；`MemoryServiceImpl.getHistory` 的 `limit <= 0` 用 mock 盯 `rangeList` 一次都不许发生；`ChatController.chatWithMemory` 的返回值没人接；`EmbeddingServiceImpl` 此前完全没有测试类，`storeEmbeddings` 不写库也能「成功」（返回值自己算、日志自己打），补 `verify(addDocuments)`；`AiProperties.Vector(0)` 边界；`AiConfig.resilientStore` 是 `@Bean`，`return null` 在 PIT 下只被上下文加载覆盖，新建 `AiConfigTest` 直接调工厂方法并断言存储介质。13 条等价（`Calculator` 五处冗余 `skipSpaces`、`ResilientStore.ping` 的 `return true` no-op、`rangeList` 两个空列表边界、`search` 两个边界、`clear` 两个清理动作互为兜底、`tokenize` 空白提前返回）。 |
+
+**还没做的**：白名单 59 个模块（占 75 个模块的 79%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

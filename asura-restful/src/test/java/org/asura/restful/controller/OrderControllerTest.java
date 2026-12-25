@@ -158,6 +158,10 @@ class OrderControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.data").value(nullValue()));
+        // 200 不等于真删了：再查一次必须 404，否则删接口退化成空壳也没人发现
+        mockMvc.perform(get("/orders/{id}", orderId))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404));
     }
 
     @Test

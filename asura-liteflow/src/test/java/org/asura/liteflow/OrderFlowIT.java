@@ -41,8 +41,13 @@ class OrderFlowIT {
         assertThat(result.originalAmount()).isEqualByComparingTo("200.00");
         assertThat(result.discountAmount()).isEqualByComparingTo("0");
         assertThat(result.payableAmount()).isEqualByComparingTo("200.00");
+        // 前六个是 THEN 里的串行节点，顺序由规则文件定死；notify 与 audit 在 WHEN 里真并行，
+        // 谁先往 executedNodes 里写取决于线程调度——在 Linux runner（多核）上实测会出现 audit 在前，
+        // 所以只钉"都跑了、串行段顺序对"，不钉并行段先后。
         assertThat(result.executedNodes())
-                .containsExactly("validate", "price", "vip", "coupon", "stock", "payment", "notify", "audit");
+                .startsWith("validate", "price", "vip", "coupon", "stock", "payment")
+                .contains("notify", "audit")
+                .hasSize(8);
         assertThat(stockRepository.find("SKU-1").orElseThrow().available()).isEqualTo(8);
     }
 
