@@ -6683,6 +6683,48 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.285 asura-batch 进白名单（66 → 67），100.0%
+
+这一条推翻的是上一轮自己的结论。首跑 90.9% 时记的是"纯单测口径天花板 ≈85%，因为 34 个变异在
+Spring Batch 装配上、纯单测根本没碰"。实测下来那 34 个里有 15 个是 `BatchConfiguration` 的
+`@Bean` 工厂方法——**工厂方法本身是纯函数**，喂 mock 的 `JobRepository` /
+`PlatformTransactionManager` / `DataSource` 就能直接调，几毫秒一条，不需要 Spring 上下文、
+不需要真库。所谓"天花板"只是"没写装配测试"的另一种说法。
+
+补出来的东西（三轮探针 90.9% → 95.3% → 98.7% → 100.0%）：
+
+- **`BatchConfigurationTest`（新）**：三个 job 的装配契约。`personReader()` 真读一条 CSV 断
+  `Person` 字段（映射 lambda 改成 `return null` 时 job 会"成功但一行没导"）；`importPersonJob` /
+  `numberPipelineJob` / `cleanupJob` 断名字 + `SimpleJob#getStepNames()` 的顺序（`next()` 写反了
+  三个 step 仍都在 job 里，只有顺序断言看得出来）；`totalPromotionListener` 用行为断——
+  给它一个 `ExitStatus.COMPLETED` 的 `StepExecution`，断言 `total` 被提升到 job 级、
+  没登记的 `scratch` 不被顺手带走（**注意** Batch 6 里新 `StepExecution` 的退出状态是
+  `EXECUTING`，不显式置 `COMPLETED` 监听器什么都不做，第一次写就踩了这个）；
+  `cleanWorkDirStep` 反射读 tasklet 手里的 `Path`，钉住工作目录来自配置。
+- **`BatchRepositoryConfigurationTest`** 补两条：父类要的事务管理器就是构造器传进来的那个；
+  有 `DataSource`（mock）时 `jobRepository()` 与 `batchJobExplorer()` 都能真装出来——
+  `JdbcJobRepositoryFactoryBean#afterPropertiesSet()` 会断言必填项，漏 `setDataSource` /
+  `setTransactionManager` 在这里就炸，漏 `afterPropertiesSet` 则 `getObject()` 拿到半成品。
+- **`BatchJobExplorerFactoryBeanTest`（新）**：把 protected 扩展点暴露出来，断
+  `createJobExecutionDao()` 返回的 DAO 里 `jobInstanceDao` 真的注入了（父类漏了这一行，
+  症状是"执行列表能查、单条查 NPE"）。父方法要用 `afterPropertiesSet()` 建好的 `JdbcTemplate`，
+  所以得先喂 mock 的 `DataSource` + `PlatformTransactionManager` 走一遍初始化。
+- **`PersonImportJobListenerTest`（新）**：读/写/跳过三个计数是排查"导入少了几行"的第一手线索，
+  算错了比不打印更糟。用 `ListAppender` 抓格式化后的整句，断 `读=15 写=13 跳过=3 库内共 97 行`
+  （Batch 6 把跳过计数拆成读/写/处理三份，`setSkipCount` 已经没有了，要用 `setReadSkipCount`）。
+- **`PersonControllerTest`（新）**、`JobControllerTest` 补一条：查询接口的纯透传，
+  返回 `null`/空列表时"导入成功但页面什么都没有"看起来和真没数据一样。
+- `BatchPropertiesTest` 补三个下界端点：`chunk-size=1`、`skip-limit=0`、`generate-count=0` 都合法
+  （只测越界被拒挡不住 `<= 1` 这种边界写错）；`WorkDirCleanupTaskletTest` 补返回值断言。
+- `ApiExceptionHandlerTest` 补兜底 `detail`（只有标题、没有原因的 400 等于没有信息）。
+
+100.0%（158/162，4 个 NO_COVERAGE 全在 JDBC 层：`JdbcPersonRepository.findAll/count`、
+`personWriter` 的参数映射 lambda——要真库，归 IT；零等价）。模块纯单元 71 → 87；
+`MUTATION_MODULES` 插在 `asura-basic` 与 `asura-bom` 之前。
+
+改动文件：`asura-batch/src/test/java/org/asura/batch/{config/BatchConfigurationTest,config/BatchJobExplorerFactoryBeanTest,config/BatchPropertiesTest,config/BatchRepositoryConfigurationTest,job/person/PersonImportJobListenerTest,job/cleanup/WorkDirCleanupTaskletTest,web/PersonControllerTest,web/JobControllerTest,web/ApiExceptionHandlerTest}.java`、
+`asura-batch/README.md`、`scripts/mutation-check.sh`、`scripts/mutation-baseline.txt`、`TESTING.md`。
+
 ### 4.6.284 asura-custom-starter 进白名单（65 → 66），100.0%
 
 首跑 94.1%（34 个变异，2 个存活）。这个模块代码少，但两条存活都很典型。

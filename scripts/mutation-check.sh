@@ -41,6 +41,7 @@ MUTATION_MODULES=(
   asura-async
   asura-auto-configuration
   asura-basic
+  asura-batch
   asura-caffeine
   asura-camunda
   asura-code-executor

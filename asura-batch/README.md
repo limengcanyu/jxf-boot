@@ -265,7 +265,7 @@ step 结束时不提升，这个键就随着 step 上下文一起没了。
 ## 7. 测试
 
 ```bash
-# 单元测试（71 条，不启 Spring、不建库）
+# 单元测试（87 条，不启 Spring、不建库）
 mvn -pl asura-batch -am test
 #   PersonTest 5 / PersonItemProcessorTest 3 / PersonSkipListenerTest 1
 #   GenerateNumbersTaskletTest 2 / ScaleNumbersTaskletTest 3 / SummarizeTaskletTest 3

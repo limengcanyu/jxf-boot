@@ -2504,7 +2504,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 66 个模块，约 30 分钟
+./scripts/mutation-check.sh --all                # 白名单 67 个模块，约 30 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2531,8 +2531,8 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 八条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 66 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
-   `asura-ai` / `asura-ai-alibaba` / `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
+   白名单现在 67 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   `asura-ai` / `asura-ai-alibaba` / `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` / `asura-batch` /
    `asura-caffeine` / `asura-camunda` / `asura-code-executor` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter` / `asura-custom-starter-test` /
    `asura-database-samples` / `asura-ddd-structure` / `asura-disruptor` / `asura-elasticsearch` / `asura-fastexcel` / `asura-flaw` / `asura-flowable` /
@@ -2547,7 +2547,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    `asura-redisson-interface` / `asura-resilience` / `asura-restful` / `asura-rocketmq` / `asura-schedule` / `asura-security` /
    `asura-shardingsphere` / `asura-skywalking` / `asura-sse` /
    `asura-ssl` / `asura-statemachine` / `asura-temporal` / `asura-tree` / `asura-webflux`
-   ——纯单测、有真实断言。`--all` 66 个模块、8300 多个变异，Intel Mac 实测约 30 分钟
+   ——纯单测、有真实断言。`--all` 67 个模块、8400 多个变异，Intel Mac 实测约 30 分钟
    （40 个模块约 780 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **探针必须一个模块一个模块跑**。`--keep-going` 一次跑四个模块时，PIT 的 minion 与四个
@@ -2669,6 +2669,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-arthas` | 98.7% | 78 | 首跑 88.5%，补 uptime/detail/数量边界与一条计时断言后 98.7%，1 个等价变异 |
 | `asura-redisson-interface` | 100.0% | 13 | 首跑 92.3%，补 repeat 边界 1/10 后满分 |
 | `asura-basic` | 98.2% | 57 | 首跑 96.5%，补「异常分支耗时不得为负」后 98.2%，1 个等价变异（计时阈值碰不到恰好 1000） |
+| `asura-batch` | 100.0% | 162 | 90.9% → 100.0%：给 15 个 `@Bean` 工厂补直接调用测试（mock `JobRepository` / `PlatformTransactionManager`，装配是纯函数）——`hasSingleBean` 挡不住 `return null`、`getStepNames()` 挡不住串错顺序；`BatchProperties` 三个下界端点（1/0/0 合法）；`BatchRepositoryConfiguration` 用 mock 数据源把 JobRepository 与 JobExplorer 真装一遍；`PersonImportJobListener` 的读/写/跳过汇总用 `ListAppender` 钉住；`BatchJobExplorerFactoryBean` 把 protected 扩展点暴露出来断 `jobInstanceDao` 真的注入了。4 个 NO_COVERAGE 全在 JDBC 层（`JdbcPersonRepository`、`personWriter` 的参数映射），要真库，归 IT。零等价。 |
 | `asura-guava` | 100.0% | 43 | 首跑 97.7%，补「不写 key 各自成桶 / 同 key 跨方法共桶」后满分 |
 | `asura-statemachine` | 100.0% | 121 | 首跑 97.5%，补兜底 detail 文案、响应头透传、`stateMachineService` 非 null 后满分 |
 | `asura-sse` | 99.4% | 173 | 首跑 96.0%，补「超前 vs 缺口两条告警可区分」「心跳只为存活连接打日志」「线程是命名 daemon」「reset 真清空」后 99.4%，1 个等价变异（见下） |
@@ -2728,7 +2729,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 | `asura-ai-alibaba` | 96.4% | 362 | 首跑 89.8%（37 个存活，全部是「只在存储里/只在返回值里」的断言缺口）：`Calculator` 六处 `skipSpaces()` 删掉五处都绿——只有 `parseUnary` 开头那处是必需的（`2 * - 3` 少了它就当成「缺少数字」），其余被 `parseTerm` 循环／`parsePrimary`／`parseNumber` 兜住，实测五处一起删仍全绿，登记等价；`TextVectorizer.vectorize` 的符号位三处（`&`→`|`、`>>`→`<<`、`== 0` 取反）与 `+=`→`-=` 一条都没杀，原因是测试只验「模长为 1」没验「落哪个桶、取什么符号」——补 4 维定长断言（`asura` 落 2 号位取正、`vector` 落 3 号位取负）；`isCjk` 两端边界靠单个字杀不掉（CJK 也满足 `isLetterOrDigit`，被排除后走英文分支产出同一个单字 token），改用两个字才看得出「单字+二字组」的差别；`vectorize` 的零向量分支没有 `hasSize` 断言（`i <= dimension` 多一个 0 元素、`i >= dimension` 空列表、`return result` 换空列表三种变异都能过）；`CosineSimilarity` 的 `dot / (sqrt*sqrt)` 在单位向量上乘除等价，补非单位长度（`[3,4]` 与 `[4,3]` 得 24/25）；`VectorStoreServiceImpl` 的删除/清空只验 `search` 看不见半截删除（id 索引没了本来就不会读文档），改为直接看底层存储的文档键与 id 集合；命中判据 `score > 0` 的开区间补「全零向量文档不算命中」；`AgentServiceImpl` 的等长候选（`1+1` 与 `2+2`）与噪声词回退（「搜索 杭州西湖」必须回 `杭州西湖` 而不是原串）、命中编号（`i - 1` 时 `-1. [` 里仍含 `1. [`，要连行首锚定）各补一条；`MemoryServiceImpl.getHistory` 的 `limit <= 0` 用 mock 盯 `rangeList` 一次都不许发生；`ChatController.chatWithMemory` 的返回值没人接；`EmbeddingServiceImpl` 此前完全没有测试类，`storeEmbeddings` 不写库也能「成功」（返回值自己算、日志自己打），补 `verify(addDocuments)`；`AiProperties.Vector(0)` 边界；`AiConfig.resilientStore` 是 `@Bean`，`return null` 在 PIT 下只被上下文加载覆盖，新建 `AiConfigTest` 直接调工厂方法并断言存储介质。13 条等价（`Calculator` 五处冗余 `skipSpaces`、`ResilientStore.ping` 的 `return true` no-op、`rangeList` 两个空列表边界、`search` 两个边界、`clear` 两个清理动作互为兜底、`tokenize` 空白提前返回）。 |
 
-**还没做的**：白名单 66 个模块（占 75 个模块的 88%）。扩白名单是下一步，
+**还没做的**：白名单 67 个模块（占 75 个模块的 89%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 
@@ -2748,16 +2749,15 @@ PIT 下测试选择出问题）。它没有进白名单的真正理由和白名�
 跑一次变异要起完整 Spring 上下文，收益（6 个变异）与耗时不成比例。等它的测试按 TESTING.md 的口径
 拆出纯单测部分，再单独评估。
 
-**待评估：`asura-batch`（还没进白名单，也不是排除，先把实测数据摆出来）**。
-探针跑出来 90.9%（162 个变异，killed 120、存活 12、未测到 30）。42 个没被杀掉的里，34 个集中在两类位置：
-`BatchConfiguration` 里 15 个 `@Bean` 工厂方法（`importPersonJob`、`scaleNumbersStep`、`cleanWorkDirStep` 等，
-纯单测根本没碰，PIT 记 `NO_COVERAGE`）、`BatchRepositoryConfiguration` / `BatchJobExplorerFactoryBean`
-的 6 个（`JdbcJobRepositoryFactoryBean.afterPropertiesSet()` 要真的读 DataSource 元数据，纯单测过不去）。
-剩下 8 个是 `JobController` / `PersonController` / `JdbcPersonRepository` / `PersonImportJobListener`
-的返回值与计数，补单测能杀。也就是说**纯单测模式下这个模块的天花板在 85% 上下**，
-它的得分主要取决于起不起 Spring 上下文和真实库，和白名单"纯单测 + 接近满分"的口径不同。
-要么给 `@Bean` 工厂补一批直接调工厂方法的装配冒烟测试（`asura-ai-alibaba` 的 `AiConfigTest` 是样板），
-要么像 `asura-admin` 那样等测试口径拆开再评估——这条先记着，别当成"已经守住了"。
+**`asura-batch` 已进白名单（4.6.285）——原来的"天花板 85%"是没给装配补测试得出的结论**。
+首跑 90.9% 时 42 个没杀掉的位置被归成"纯单测过不去"，其中 15 个其实是 `BatchConfiguration` 的
+`@Bean` 工厂方法：工厂是纯函数，喂 mock 的 `JobRepository` / `PlatformTransactionManager` 就能直接调，
+不需要起 Spring、不需要真库。补完这些装配契约测试（外加 `BatchProperties` 三个下界端点、
+`BatchRepositoryConfiguration` 用 mock 数据源真装一遍、`PersonImportJobListener` 的汇总日志、
+`BatchJobExplorerFactoryBean` 的 `jobInstanceDao` 注入）之后到 100.0%，只剩 4 个 NO_COVERAGE 落在
+JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参数映射 lambda），
+那部分本来就该由真库 IT 覆盖。教训：**"纯单测口径天花板"这个判断本身要先被检验一次**——
+把"装配"当成不可测，多半只是没给工厂方法喂 mock。
 
 **这一批学到的一条新东西：变异"存活"有时不是你漏测，而是框架已经把这件事做了。**
 `asura-sse` 的 `SseBroadcaster.lambda$connect$1:78`（超时回调里的 `emitter.complete()`）怎么补都杀不掉，
