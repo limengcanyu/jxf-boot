@@ -168,6 +168,21 @@ jobs:
             | tail -20 | tr '\n' '|' | cut -c1-2500)
           echo "::error::变异测试失败（日志 ${LOG}）：${FAILED:-（没抓到 FAIL 行）}；上下文：${CONTEXT}"
 
+          # "构建或分析失败"这种结论在 mut.log 里只有一行 `✗ 构建或分析失败，日志：/tmp/mutation-<模块>.log`，
+          # 真正原因（PIT 的 PluginExecutionException / 覆盖率生成失败 / 测试抖动）在那个模块日志里。
+          # 日志本身下不下来（匿名 403），所以把尾部压进第二条注记。
+          MODLOG=$(grep -oE "/tmp/mutation-[A-Za-z0-9._-]+\.log" "$LOG" 2>/dev/null | tail -1)
+          if [ -n "$MODLOG" ] && [ -f "$MODLOG" ]; then
+            MODTAIL=$(tail -40 "$MODLOG" | tr '\n' '|' | cut -c1-2500)
+            echo "::error::失败模块日志 ${MODLOG} 尾部：${MODTAIL}"
+            {
+              echo "### 失败模块日志尾部（${MODLOG}）"
+              echo '```'
+              tail -60 "$MODLOG" || true
+              echo '```'
+            } >> $GITHUB_STEP_SUMMARY
+          fi
+
       - name: 失败摘要
         if: failure()
         run: |
