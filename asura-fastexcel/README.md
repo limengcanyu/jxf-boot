@@ -201,11 +201,11 @@ Excel 取出来的每一格都是字符串，而 `OrderExcelFixedColumnVO` 里 `
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-fastexcel -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test  # 101 条单元
+mvn -B -pl asura-fastexcel -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test  # 102 条单元
 mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # + 18 条集成
 ```
 
-101 条单元 + 18 条集成，行覆盖 **516/518 = 99.6%**、分支 **167/168 = 99.4%**、方法 **103/103**
+102 条单元 + 18 条集成，行覆盖 **516/518 = 99.6%**、分支 **167/168 = 99.4%**、方法 **103/103**
 （jacoco 只看 `src/main`）。剩的 2 行是 `FastFieldSetter#getFieldValue` 里
 `catch (IllegalAccessException)`——`setAccessible(true)` 之后 `field.get` 不可能抛，但方法声明了检查异常，删不掉。
 本模块不依赖任何容器。
@@ -213,7 +213,7 @@ mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=fa
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
 | `ExcelDataGenericAnalysisEventListenerTest` | 15 | 表头分固定列/动态列、缺固定列整份拒掉、**整张表没有表头时的专门提示、空表头列有数据时报"第几行第几列"、`1.0` 认作 1 与 `abc` 的定位提示**、固定列按名取、空单元格不生成明细、**表头范围之外的列有数据时报"第几行第几列"而不是静默丢掉**、行号按 Excel 计、超行上限、空行跳过、BOM 模板展开 |
-| `FastFieldSetterTest` | 29 | String/Long/Integer/Double/Boolean/BigDecimal 转换、**`1.0`/`1,000` 的文本数字、`1.5` 填整数列明确拒绝、非数字抛 IllegalArgumentException 而不是 NumberFormatException**、基本类型 int/long/double/boolean、空文本置 null、基本类型收 null 保留默认值、父类字段、批量赋值、未知字段报错、record final 字段拒绝、缓存清理 |
+| `FastFieldSetterTest` | 30 | String/Long/Integer/Double/Boolean/BigDecimal 转换、**`1.0`/`1,000` 的文本数字、`1.5` 填整数列明确拒绝、非数字抛 IllegalArgumentException 而不是 NumberFormatException**、基本类型 int/long/double/boolean、空文本置 null、基本类型收 null 保留默认值、父类字段、批量赋值、未知字段报错、record final 字段拒绝、缓存清理**（清 ChildVo 必须连父类条目一起清、别的类的条目一个都不许动）** |
 | `ExcelUploadControllerTest` | 8 | 两个模板的结果映射、空文件/无文件名/非 Excel 前置拒绝、后缀大小写、**老的 `.xls` 后缀放行**、IOException 透传 |
 | `ExcelImportServiceTest` | 4 | 两个模板读真 xlsx（现场造字节流）、行号、空单元格、缺固定列、取流失败 |
 | `ExcelColumnVoContractTest` | 6 | 四张映射表互逆、字段名都落在索引键集里、getter/setter 往返 |

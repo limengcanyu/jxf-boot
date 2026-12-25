@@ -6683,6 +6683,34 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.279 asura-fastexcel 进白名单（60 → 61），100.0%
+
+首跑 97.6%（211 个变异，5 个存活）。五条里有三条是「缓存清得干不干净」——这类行为在业务上
+完全不可观察，只能看内部状态：
+
+- `FastFieldSetter.batchSetFieldValues` 在循环前多调一次 `initClassFields(clazz)`：删掉毫无影响，
+  因为下面每个字段都走 `getField()`，而 `getField()` 自己就会 `initClassFields`。**直接从主代码删掉这行冗余**，
+  不留等价登记（留一行"删了也没人发现"的代码，下次还会被当成覆盖漏洞重查一遍）。
+- `clearCache` 的两处：递归清父类的 `clearCache(clazz.getSuperclass())` 少一行、`FIELD_CACHE` 的
+  `removeIf(key -> key.startsWith(className + "#"))` 谓词被换成 `true`，两者都只让缓存少几条/多清几个类，
+  重新赋值时全部会自动补回来，没有行为差别。补一条反射读 `FIELD_CACHE` 的用例 `clearCacheScopeIsClassAndItsSuperclasses`：
+  先填 ChildVo（含父类 ParentVo 的字段）与 TypedVo 三份条目，`clearCache(ChildVo.class)` 之后断言
+  「ChildVo 与 ParentVo 的条目全没了」+「TypedVo 的条目一个都不许动」，两句话各杀一条。
+- `GlobalExceptionHandler.declaredMediaType` 的 `semicolon < 0` 改 `<= 0`：分号正好在 0 号位时
+  整串被当成"没有分号"，返回 `"; charset=UTF-8"` 而不是空主类型；补一条 `"; charset=UTF-8" → isEmpty()`。
+- `DynamicColumnSampleData.quantity` 删掉 `setQuantity`：动态列还在、两行还在，只是每格数量变 null，
+  导出看着像"没填数"。补逐格 `biw001=1 / biw003=3 / biw002=2 / biw004=4` 与第二行 `=5/6/7` 的对账
+  （同时钉住演示数据里"列顺序不是字典序"这个刻意的乱序）。
+
+补完 100.0%（210/210，零存活零等价）。`FastFieldSetterTest` 29 → 30 条，模块纯单元 101 → 102 条；
+`mutation-baseline.txt` 加 `asura-fastexcel 100.0 210`，`MUTATION_MODULES` 插在 `asura-disruptor`
+与 `asura-flaw` 之间。
+
+改动文件：`asura-fastexcel/src/main/java/org/asura/fastexcel/util/FastFieldSetter.java`（删冗余调用）、
+三个测试类（`FastFieldSetterTest` / `GlobalExceptionHandlerTest` / `SampleDataTest`）、
+`scripts/mutation-check.sh`（白名单 +1）、`scripts/mutation-baseline.txt`（+1 行）、
+`TESTING.md`（61 个 / 81% / 7800 多个 / 现状表 +1 行 / 模块条数）、`asura-fastexcel/README.md`、本文件。
+
 ### 4.6.278 asura-webflux 计时断言改同机对照法，基线回落 98.4%
 
 CI run `51754499175` 的变异 job 红在 `asura-temporal` 之后的模块，而 `asura-webflux` 在那一版里是

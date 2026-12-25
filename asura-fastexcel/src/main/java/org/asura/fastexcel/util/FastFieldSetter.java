@@ -235,7 +235,8 @@ public class FastFieldSetter {
             return;
         }
         Class<?> clazz = target.getClass();
-        initClassFields(clazz);
+        // 不用在这里先 initClassFields：下面每个字段都走 getField()，它自己会初始化缓存。
+        // （早先这里多调一次，PIT 把它删掉后行为完全不变——没有测试能杀掉，属于纯冗余。）
 
         for (Map.Entry<String, Object> entry : fieldValues.entrySet()) {
             String fieldName = entry.getKey();

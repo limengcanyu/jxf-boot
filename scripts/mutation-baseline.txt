@@ -1,11 +1,11 @@
-# 模块级变异测试基线（棘轮）：得分只许升不许降。
-# 口径：killed / (全部变异 - NO_COVERAGE)，与 PIT 的 "Test strength" 一致。
-#   与 coverage-baseline.txt 分工不同：覆盖率管"这行被执行过"，变异测试管"这行被断言住"。
 #   100% 覆盖率 + 60% 变异得分完全可能，那就是"测试跑了代码但没检查结果"。
+#   与 coverage-baseline.txt 分工不同：覆盖率管"这行被执行过"，变异测试管"这行被断言住"。
+# 写基线：./scripts/mutation-check.sh --all --write-baseline
+# 口径：killed / (全部变异 - NO_COVERAGE)，与 PIT 的 "Test strength" 一致。
 # 杀不掉的等价变异登记在 scripts/mutation-equivalents.txt（逐条写明理由），不影响本文件。
 # 格式：模块<TAB>得分<TAB>变异数
 # 检查：./scripts/mutation-check.sh --all
-# 写基线：./scripts/mutation-check.sh --all --write-baseline
+# 模块级变异测试基线（棘轮）：得分只许升不许降。
 asura-ai	99.0	488
 asura-ai-alibaba	96.4	362
 asura-arthas	98.7	78
@@ -23,6 +23,7 @@ asura-custom-starter-test	100.0	30
 asura-database-samples	100.0	157
 asura-ddd-structure	100.0	358
 asura-disruptor	100.0	48
+asura-fastexcel	100.0	210
 asura-flaw	100.0	17
 asura-flowable	99.1	229
 asura-graphql	98.6	141

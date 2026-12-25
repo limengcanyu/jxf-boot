@@ -233,6 +233,8 @@ class GlobalExceptionHandlerTest {
         assertThat(GlobalExceptionHandler.declaredMediaType("   ")).isNull();
         assertThat(GlobalExceptionHandler.declaredMediaType("Multipart/Form-Data; boundary=----x"))
                 .isEqualTo("multipart/form-data");
+        // 分号正好落在 0 号位：`< 0` 改 `<= 0` 会把整串当"没有分号"，返回 "; charset=UTF-8" 而不是空主类型
+        assertThat(GlobalExceptionHandler.declaredMediaType("; charset=UTF-8")).isEmpty();
     }
 
     private static String text(ResponseEntity<byte[]> response) {
