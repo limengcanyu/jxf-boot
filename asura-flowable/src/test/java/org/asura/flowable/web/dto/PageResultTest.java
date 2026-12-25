@@ -68,4 +68,17 @@ class PageResultTest {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("size");
     }
+
+    @Test
+    @DisplayName("边界都是闭区间：page=1、size=1、size=100 全部放行")
+    void acceptsInclusiveBounds() {
+        PageResult.requireValid(1, 1);
+        PageResult.requireValid(1, 100);
+
+        // 不抛即通过；再确认越界那侧仍然拒，避免"整段校验被删掉"也能绿
+        assertThatThrownBy(() -> PageResult.requireValid(0, 100))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> PageResult.requireValid(1, 101))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

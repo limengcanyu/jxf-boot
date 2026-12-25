@@ -49,6 +49,7 @@ MUTATION_MODULES=(
   asura-ddd-structure
   asura-disruptor
   asura-flaw
+  asura-flowable
   asura-graphql
   asura-guava
   asura-hazelcast

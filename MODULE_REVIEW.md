@@ -6655,6 +6655,34 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（51）、基线 +1 行（100.0 / 52）、等价表无新增、`TESTING.md`、模块 README（单测 76 → 85）。
 
 
+### 4.6.265 asura-flowable 进白名单（51 → 52）
+
+**首跑探针**：96.5%（221/229），8 个存活。补完 227/229 = **99.1%**，剩 2 条等价。
+
+**"verify 了调用，却没管返回"**：`ProcessInstanceService.get` 的两个分支（运行中 / 已结束）
+都写成 `service.get("pi-1"); verify(converter).toView(running);`——转换器被调过就算过，
+方法自己 `return` 什么没人看，于是两处 `return null` 都活着。这类断言的盲区在"链路正确、结果丢失"：
+上层拿到的 `ProcessInstanceView` 变成 null，接口就是 200 + 空 body。改用 `when(...).thenReturn(view)`
++ `isSameAs`。
+
+**只测了拒绝侧、没测放行侧**：`requireAssignee` 的 255 列宽只有一条 300 字符拒绝，
+`PageResult.requireValid` 只有 `page=0`/`size=0`/`size=101` 三条拒绝。补恰好 255 合法、
+`page=1`/`size=1`/`size=100` 三个闭区间端点——否则整段上限校验被删掉也可能绿。
+
+**只进日志的值，只能抓日志**：`LeaveArchiveDelegate` 把 `applicant` 统一 `String.valueOf`
+（避免数字/对象触发 `ClassCastException`），转换结果只出现在那行 info 日志里。原来只断言
+`archived=true`，于是 `rawApplicant == null` 取反照样过。改为用 logback `ListAppender` 挂到
+`LeaveArchiveDelegate` 上抓一条日志，断言 `applicant=1001` 与 `applicant=null`。
+
+**2 条等价**：
+- `ApiExceptionHandler.build` 的 `problem.setTitle(status.getReasonPhrase())`——上一行
+  `ProblemDetail.forStatusAndDetail` 内部已经设了同一个 title，再设一次是同值覆盖。
+- `ProcessDefinitionService.parse` 的 `return model`——产物只用于"主流程存在 / 有 executable process"
+  两层校验，`deploy()` 部署用的是 `request.bpmnXml()` 原文，返回值不入库不落盘。
+
+**同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
+
+
 ### 4.6.258 asura-security 进白名单（44 → 45）
 
 **首跑探针**：91.6%（152/168），14 个存活 + 2 个无覆盖变异。补完 **166/168 = 100.0%**，零存活零等价。

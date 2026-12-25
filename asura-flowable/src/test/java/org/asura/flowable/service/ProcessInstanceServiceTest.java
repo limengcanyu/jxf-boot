@@ -129,16 +129,20 @@ class ProcessInstanceServiceTest {
     @DisplayName("查实例：运行中优先，其次历史，都没有才 404")
     void getFallsBackToHistory() {
         ProcessInstance running = instance(false);
+        ProcessInstanceView runningView = mock(ProcessInstanceView.class);
         when(runtimeQuery.singleResult()).thenReturn(running);
+        when(converter.toView(running)).thenReturn(runningView);
 
-        service.get("pi-1");
+        assertThat(service.get("pi-1")).isSameAs(runningView);
         verify(converter).toView(running);
 
         when(runtimeQuery.singleResult()).thenReturn(null);
         HistoricProcessInstance historic = mock(HistoricProcessInstance.class);
+        ProcessInstanceView historicView = mock(ProcessInstanceView.class);
         when(historicQuery.singleResult()).thenReturn(historic);
+        when(converter.toView(historic)).thenReturn(historicView);
 
-        service.get("pi-1");
+        assertThat(service.get("pi-1")).isSameAs(historicView);
         verify(converter).toView(historic);
 
         when(historicQuery.singleResult()).thenReturn(null);
