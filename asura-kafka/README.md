@@ -177,19 +177,19 @@ mvn -pl asura-kafka -am test                    # 单元测试，不需要 Docke
 mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broker
 ```
 
-76 条单元测试 + 15 条集成测试，单测 **指令 99.1%、分支 100%**（未覆盖的指令全在两处日志 lambda 的消息体里）：
+79 条单元测试 + 15 条集成测试，单测 **指令 99.1%、分支 100%**（未覆盖的指令全在两处日志 lambda 的消息体里）：
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `config/KafkaErrorHandlingConfigTest` | 7 | 死信转投器、500ms×2 退避、`commitRecovered`、`IllegalArgumentException`/`DeserializationException` 不重试、重试监听器日志、按 payload 类型选模板（`byte[]` 不走 JSON）、死信容器（`StringDeserializer` + `AckMode.RECORD` + 不重试不转投 + 剔掉 `spring.deserializer.*`） |
+| `config/KafkaErrorHandlingConfigTest` | 7 | 死信转投器、500ms×2 退避、`commitRecovered`、`IllegalArgumentException`/`DeserializationException` 不重试、重试监听器日志、按 payload 类型选模板（`byte[]` 不走 JSON）、死信容器（`StringDeserializer` + `AckMode.RECORD` + 不重试不转投 + 剔掉 `spring.deserializer.*`/`spring.json.*`，其余配置（`bootstrap.servers`）必须留着） |
 | `config/KafkaTopicConfigTest` | 3 | 三个 topic 的名字/分区数/副本数，死信名与 `-dlt` 后缀一致 |
 | `service/EventTrackerTest` | 5 | 按 orderId 去重、死信不去重、`clear()` 两个表都清、读出快照不可变、空表返回空列表 |
-| `web/OrderEventControllerTest` | 6 | POST 202、orderId 缺省补 UUID、校验 400、投递失败 503、两个 GET |
-| `web/ApiExceptionHandlerTest` | 28 | 信封三件套（problem+json / `about:blank` / `instance`）；503 投递失败；400 字段校验（`errors` 映射、只有全局错误时退回全局消息）；400 请求体三类文案（语法错、类型错、缺 body，均砍 `at [Source:` 且不回控制器签名）；404（`NoResourceFound` + `NoHandlerFound`）；405 带/不带 `supported`；415 带 `supported`；406 带 `producible`；`?page=abc`；缺必填参数；500 不漏内部文本；`ErrorResponse` 保留状态码且英文标题汉化；另三条走 MVC：类型不匹配与空 body 都是 400、拼错字段名 400 且 detail 点名；分支补足：字段错误无 message 退回「不合法」、415 无 Content-Type 写「未知类型」、ErrorResponse 自带中文标题不被覆盖、非标准状态码 999 保留原 body、无请求上下文不写 instance、JSON 提前结束、`cause` 自引用不死循环、类名匹配但取不到 `getPropertyName` 时退回通用文案 |
+| `web/OrderEventControllerTest` | 7 | POST 202、orderId 缺省补 UUID、校验 400、投递失败 503、两个 GET、已处理列表原样透传（不是恒空列表） |
+| `web/ApiExceptionHandlerTest` | 34 | 信封三件套（problem+json / `about:blank` / `instance`）；503 投递失败；400 字段校验（`errors` 映射、只有全局错误时退回全局消息）；400 请求体三类文案（语法错、类型错、缺 body，均砍 `at [Source:` 且不回控制器签名）；404（`NoResourceFound` + `NoHandlerFound`）；405 带/不带 `supported`；415 带 `supported`；406 带 `producible`；`?page=abc`；缺必填参数；500 不漏内部文本；`ErrorResponse` 保留状态码且英文标题汉化；另三条走 MVC：类型不匹配与空 body 都是 400、拼错字段名 400 且 detail 点名；分支补足：字段错误无 message 退回「不合法」、415 无 Content-Type 写「未知类型」、ErrorResponse 自带中文标题不被覆盖、非标准状态码 999 保留原 body、无请求上下文不写 instance、JSON 提前结束、`cause` 自引用不死循环、类名匹配但取不到 `getPropertyName` 时退回通用文案、真跑 Jackson 解析出来的未知字段要同时改 detail 并平铺 `field` 属性、消息本身就以 ` at [Source` 开头时不许砍成空串 |
 | `listener/OrderEventListenerTest` | 6 | 正常入账、`quantity<=0` 抛业务异常、`tracker` 只记成功、死信监听 reason 兜底 `unknown` |
 | `service/OrderEventPublisherTest` | 6 | 以 orderId 为 key 发送、超时/写入失败/中断三种失败都转 `OrderEventPublishException`；`send()` 同步抛 `KafkaException`（有无 cause）同样转换，不抛 NPE |
 | `config/KafkaStreamsConfigTest` | 1 | `orderStatsStream` 真把拓扑挂进 `StreamsBuilder` |
-| `streams/OrderStatsTopologyTest` | 5 | `TopologyTestDriver` 直接喂数据，按商品累计件数；`itemName` 为 null 或空白归 `unknown`；值为 `null` 的记录被跳过（不在 key mapper 里 NPE）；`quantity<=0` 不计入 |
+| `streams/OrderStatsTopologyTest` | 5 | `TopologyTestDriver` 直接喂数据，按商品累计件数；`itemName` 为 null 或空白归 `unknown`；值为 `null` 的记录被跳过（不在 key mapper 里 NPE）；`quantity<=0` 不计入（含「0 件换了商品名会凭空建 0 件分组」那条） |
 | `exception/OrderEventPublishExceptionTest` | 2 | 两个构造器（带/不带 cause） |
 | `AsuraKafkaApplicationTest` | 3 | 注解齐全、构造器无副作用、`main` 原样委托 |
 

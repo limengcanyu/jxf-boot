@@ -6683,6 +6683,29 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.281 asura-kafka 进白名单（62 → 63），100.0%
+
+首跑 95.1%（103 个变异，5 个存活）。五条的共同点：断言写在了「隔壁那条路径」上。
+
+- `handleUnreadableBody` 的 `setProperty("field", unknownField)`：MVC 用例里只断言了 detail，
+  因为 standalone 的 `ProblemDetail` 没有 Boot 注册的 mixin，`field` 落在 `properties` 下看不见。
+  补一条直接调处理器、真跑 Jackson 3 解析拿 `UnrecognizedPropertyException`，断 `properties["field"] = "itemNam"`。
+- `readableReason` 的 `sourceAt > 0` 改 `>= 0`：`substring(0, 0)` 得空串 → 落进 `isBlank` 分支变成通用兜底。
+  补「消息本身就以 ` at [Source` 开头」，断 detail 里仍带 `at [Source`。
+- `dltContainerFactory` 的 `removeIf(key -> key.startsWith("spring.deserializer.") || key.startsWith("spring.json."))`
+  谓词被换成 `true`：原来的断言是「keySet 里没有 `spring.*`」，全清之后照样绿。补断 `bootstrap.servers` 必须在——
+  这条真出问题时的表象是"容器起不来、报错像没配 Kafka 地址"，很难联想到是这行。
+- `OrderStatsTopology` 的 `filter(event != null && event.quantity() > 0)` 改 `>= 0`：同商品名 + 0 件时累计值不变，
+  只有「0 件换一个商品名」才看得出——它会凭空建出「鼠标 = 0」的分组，报表里多一行卖不动的商品。
+- `OrderEventController.processed` 返回 `Collections.emptyList()`：原用例 mock 的也是空列表。
+
+100.0%（103/103，零等价）。`OrderEventControllerTest` 6 → 7、`ApiExceptionHandlerTest` 28 → 34、
+模块纯单元 76 → 79；`MUTATION_MODULES` 插在 `asura-jwt` 与 `asura-knife4j` 之间。
+
+改动文件：`asura-kafka/src/test/java/org/asura/kafka/{web/ApiExceptionHandlerTest,web/OrderEventControllerTest,config/KafkaErrorHandlingConfigTest,streams/OrderStatsTopologyTest}.java`、
+`scripts/mutation-check.sh`、`scripts/mutation-baseline.txt`、`TESTING.md`（63 个 / 84% / 8100 多个 / 现状表 +1 行）、
+`asura-kafka/README.md`、本文件。
+
 ### 4.6.280 asura-elasticsearch 进白名单（61 → 62），98.8%
 
 首跑 94.4%（164 个变异：9 个存活 + 2 个未测到）。两个未测到的都在「没人调过的方法」上，

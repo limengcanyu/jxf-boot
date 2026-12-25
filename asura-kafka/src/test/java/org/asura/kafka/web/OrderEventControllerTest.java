@@ -119,6 +119,20 @@ class OrderEventControllerTest {
     }
 
     @Test
+    @DisplayName("GET 已处理列表原样透传 tracker 的内容（不是恒空列表）")
+    void listsProcessedPassesThrough() throws Exception {
+        OrderEvent event = new OrderEvent("o-1", "键盘", 1, new java.math.BigDecimal("9.90"));
+        when(tracker.processed()).thenReturn(List.of(event));
+
+        mockMvc.perform(get("/api/order-events"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].orderId").value("o-1"))
+                .andExpect(jsonPath("$[0].itemName").value("键盘"))
+                .andExpect(jsonPath("$[0].quantity").value(1));
+    }
+
+    @Test
     @DisplayName("GET dead-letters 返回事件与原因")
     void listsDeadLetters() throws Exception {
         when(tracker.deadLetters()).thenReturn(List.of(new EventTracker.DeadLetter(

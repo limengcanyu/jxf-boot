@@ -426,6 +426,37 @@ class ApiExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("真跑一遍 Jackson 解析：未知字段除了改 detail，还要平铺 field 属性")
+    void unknownFieldSetsFieldProperty() {
+        Throwable jackson = org.assertj.core.api.Assertions.catchThrowable(() ->
+                tools.jackson.databind.json.JsonMapper.builder()
+                        .enable(tools.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                        .build()
+                        .readValue("{\"itemNam\":\"键盘\",\"quantity\":1,\"amount\":9.9}", OrderEvent.class));
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException(
+                "JSON parse error", jackson, new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+
+        ProblemDetail problem = body(handlerFor().handleUnreadableBody(e, request));
+
+        assertThat(problem.getDetail()).isEqualTo("请求体包含未知字段：itemNam，请检查字段拼写");
+        // 前端要靠这个属性标红输入框；只改 detail 的话它能看见提示、找不到是哪个框
+        assertThat(problem.getProperties()).containsEntry("field", "itemNam");
+    }
+
+    @Test
+    @DisplayName("消息本身就以「 at [Source」开头时原样保留，不能砍成空串")
+    void messageStartingAtSourceMarkerIsKept() {
+        HttpMessageNotReadableException e = new HttpMessageNotReadableException(
+                "boom", new IllegalArgumentException(" at [Source: (String)\"{}\"; line: 1, column: 1]"),
+                new MockClientHttpResponse(new byte[0], HttpStatus.BAD_REQUEST));
+
+        ProblemDetail problem = body(handlerFor().handleUnreadableBody(e, request));
+
+        // `sourceAt > 0` 写成 `>= 0` 会 substring(0, 0) 得到空串，再落进 isBlank 分支变成通用兜底
+        assertThat(problem.getDetail()).contains("at [Source");
+    }
+
+    @Test
     @DisplayName("cause 链上没有未识别字段时，detail 保持通用文案、不带 field")
     void typeMismatchHasNoFieldProperty() {
         HttpMessageNotReadableException e = new HttpMessageNotReadableException(

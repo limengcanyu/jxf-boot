@@ -2504,7 +2504,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 62 个模块，约 30 分钟
+./scripts/mutation-check.sh --all                # 白名单 63 个模块，约 30 分钟
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2531,13 +2531,13 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 ### 六条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
-   白名单现在 62 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
+   白名单现在 63 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
    `asura-ai` / `asura-ai-alibaba` / `asura-arthas` / `asura-async` / `asura-auto-configuration` / `asura-basic` /
    `asura-caffeine` / `asura-camunda` / `asura-code-executor` / `asura-common` / `asura-completablefuture` /
    `asura-configuration-processor` / `asura-cosid` / `asura-custom-starter-test` /
    `asura-database-samples` / `asura-ddd-structure` / `asura-disruptor` / `asura-elasticsearch` / `asura-fastexcel` / `asura-flaw` / `asura-flowable` /
    `asura-graphql` / `asura-guava` / `asura-hazelcast` / `asura-http-client` /
-   `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-jwt` / `asura-knife4j` / `asura-liteflow` / `asura-log` /
+   `asura-hutool` / `asura-i18n` / `asura-jackson` / `asura-jwt` / `asura-kafka` / `asura-knife4j` / `asura-liteflow` / `asura-log` /
    `asura-logstash` / `asura-modulith-structure` / `asura-mongodb` / `asura-monitor` /
    `asura-multi-datasource-transaction` / `asura-mybatis-plus` /
    `asura-mybatis-plus-druid-dynamic-datasource` / `asura-mybatis-plus-druid-multi-datasource` /
@@ -2547,7 +2547,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    `asura-redisson-interface` / `asura-resilience` / `asura-restful` / `asura-rocketmq` / `asura-schedule` / `asura-security` /
    `asura-shardingsphere` / `asura-skywalking` / `asura-sse` /
    `asura-ssl` / `asura-statemachine` / `asura-temporal` / `asura-tree` / `asura-webflux`
-   ——纯单测、有真实断言。`--all` 62 个模块、8000 多个变异，Intel Mac 实测约 30 分钟
+   ——纯单测、有真实断言。`--all` 63 个模块、8100 多个变异，Intel Mac 实测约 30 分钟
    （40 个模块约 780 秒；带 Spring 上下文的 async / caffeine / jackson / resilience 各需 30-50 秒）。
    加新模块前先单跑一次看耗时，超过 2 分钟的不进。
 2. **探针必须一个模块一个模块跑**。`--keep-going` 一次跑四个模块时，PIT 的 minion 与四个
@@ -2707,6 +2707,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `asura-code-executor` | 98.7% | 155 | 首跑 90.9%（15 存活），全是"值/顺序/清理"三类没钉住：`SystemUtils.getJvmArgs` 只断非 null（`return Collections.emptyList()` 也绿，补与 `RuntimeMXBean` 逐项相等）、`getSystemInfo` 的 `maxMemory()/1024/1024` 两个除法（补查 `Max Memory: <算出来的MB>MB`）；`JavaCodeValidator` 的 `ObjectCreationExpr` 的 `super.visit` 删掉后"嵌在 new 参数里的危险类型"整层看不见（补 `new ArrayList<>(new ProcessBuilder(..))`）；`JavaSourceRunner` 的 `deleteQuietly` 少了 `sort(reverseOrder())` 就按父→子删、撞"目录非空"后静默留垃圾（补嵌套树 + 跑完 `asura-code-*` 计数不变），`elapsedMs` 的减/除两个方向（补 `isBetween(1, 60_000)`，"是正数"拦不住加法与乘法），`readLimited` 的 `kept.length() < limit` 边界（补 limit 与 limit+1 的精确截断）；`statusOf` 的 `code < 400`（补 `400 → BAD_REQUEST`）、`declaredMediaType` 的 `semicolon < 0`（补以分号开头 → 空主类型）；两个"文件/文本正好等于 `maxSourceBytes`"的边界（`>` 改 `>=` 会误拒合法输入）。2 条等价（`isJdkEnvironment` 恒 true 在 JDK 环境不可区分、`validate` 的 300 字阈值构造不出正好 300 的解析消息）。 |
 | `asura-fastexcel` | 100.0% | 210 | 首跑 97.6%（5 个存活），全是「缓存清得干不干净」只能看内部状态：`FastFieldSetter.batchSetFieldValues` 在循环前多调一次 `initClassFields(clazz)`，删掉毫无影响（下面每个字段都走 `getField()`，它自己会初始化）——直接从主代码删掉这行冗余；`clearCache` 的两处没有行为可观察：递归清父类的 `clearCache(clazz.getSuperclass())` 少一行、`FIELD_CACHE.keySet().removeIf(key -> key.startsWith(className + "#"))` 的谓词被换成 `true`，都只会让缓存少/多几条，重新赋值时都会自动补回来。补一条反射读 `FIELD_CACHE` 的用例，同时钉住「清 ChildVo 必须连 ParentVo 的条目一起清」和「别的类（TypedVo）的条目一个都不许动」；`GlobalExceptionHandler.declaredMediaType` 的 `semicolon < 0` 补「分号在 0 号位 → 空主类型」；`DynamicColumnSampleData.quantity` 删掉 `setQuantity` 后列还在、行还在、每格数量变 null，补逐格 `biw00x=<数量>` 对账。100.0%，零等价。 |
 | `asura-elasticsearch` | 98.8% | 164 | 首跑 94.4%（9 个存活 + 2 个未测到）。**未测到 2 个都在「没人调过的方法」上**：`ElasticsearchJsonMapperConfig.jsonpMapper()` 是 `@Bean`，上下文起得来就算覆盖，`return null` 判存活——新建 `ElasticsearchJsonMapperConfigTest` 直接调工厂方法断 `isInstanceOf(Jackson3JsonpMapper)`；`originalJacksonMessage` 的 catch 里 `return null`（反射取原话失败）没人走过——补「简单名恰好是 `JsonMappingException` 但 `getOriginalMessage()` 自己抛」，注意异常类必须放在嵌套类里（处理器按 `getSimpleName()` 比对，外层前缀会让匹配失败）。9 个存活里 2 个最典型：`highlightQuery()` 返回 null 也测不出——原有用例只断 `highlights()` 被打平，补 `ArgumentCaptor<Query>` 断 `getHighlightQuery()` 里真有前后缀与 `name`/`description` 两个字段；`validateRange` 的 `minPrice > maxPrice` 只有传反的一侧，补「`minPrice == maxPrice` 放行」。`ProductController.index:41` 的 `tags == null ? List.of()` 取反在 `@WebMvcTest` 里判不出来（切片在 PIT minion 里不构成判据），补 `ProductControllerDirectTest` 直接调方法本体。其余：415 的 `supported` 属性没断、`readableReason` 的 `cut > 0` 补「消息本身就以 ` at [Source` 开头」、`defaultPageSize` 补 1 与 `MAX_PAGE_SIZE` 两个合法端点、Jackson 3 的 `MismatchedInputException` 补一条（否则 `DatabindException` 那半条名字比对取反也没人发现）。98.8%，2 条等价（`originalJacksonMessage` 两个 `!` 取反后只是换「由链上哪层提供原话」，同名方法返回值一致）。 |
+| `asura-kafka` | 100.0% | 103 | 首跑 95.1%（5 个存活），全部是「断言只覆盖了 happy path 的邻居」：`handleUnreadableBody` 的 `setProperty("field", …)` 只在 MVC 用例里被断言过 detail（standalone 缺 ProblemDetail mixin，`field` 落进 properties 看不见），补一条直接调处理器、真跑 Jackson 3 解析拿 `UnrecognizedPropertyException`，断 `properties["field"]`；`readableReason` 的 `sourceAt > 0` 补「消息本身就以 ` at [Source` 开头」；`dltContainerFactory` 的 `removeIf` 谓词被换成 `true` 时，原来那句「没有 `spring.*` 键」照样绿——补断 `bootstrap.servers` 必须在；`OrderStatsTopology` 的 `quantity() > 0` 改 `>= 0` 在「同商品名 + 0 件」时累计值不变，补一条「0 件换个商品名」（会凭空建出「鼠标 = 0」的分组）；`OrderEventController.processed` 返回空列表曾经和 mock 的 `List.of()` 一样，补一条透传非空列表的用例。100.0%，零等价。 |
 | `asura-shardingsphere` | 98.8% | 344 | 首跑 94.5%（19 个存活），成因与 `asura-mybatis-plus-sharding-jdbc` 同构：`PhysicalDataSourceRegistry.build` 的六条建池 setter 只被"建了池、`names()` 对得上"覆盖（补 driver/username/password/`maxActive=7` 逐项回读）；415 的 `supported`、406 的 `producible` 只钉了中文 detail、没钉 `properties`；`handleUnexpected` 在 `ErrorResponse` 不带 instance 时补请求 URI 的分支没测——`setInstance` 删掉后仍是 500 而不是带 instance 的 500；`readableReason` 的 `sourceIndex > 0` 边界（整条消息以 ` at [Source:` 开头，截成空串会退化成兜底文案）；`OrderService.require` 只测了 -1、没测 0（`<= 0` 的 `<=` 侧），`page` 与 `PageResult` 都只有越界侧、没有 `current=1`/`size=1` 的合法端点；`Order.create` 的 `amount.signum() <= 0` 只测了 -0.01、0.00 没测；`OrderConverter.toEntity` 的 `setCreatedAt` 删掉也不会报错（补 `getCreatedAt()` 断言）；`OrderController.delete` 只断言 204、不 verify 服务层调用，删空壳也能过；两个 `CreateXxxRequest.toCommand()` 全模块无人调用（返回 null 也绿，新建两个测试类）。98.8%，4 条等价（`setDriverClassName` 会被 Druid 按 url 反推补上同值、`setInitialSize`/`setMinIdle` 配置值与 Druid 默认同为 0、`PrimaryReadHint` 的 `setWriteRouteOnly` 在单分片规格下无对应规则且 `HintManager` 是静态单例无法注入验证）。 |
 | `asura-mybatis-plus` | 100.0% | 251 | 首跑 94.4%（14 个存活），补完零存活零等价——第二个满分模块。成因集中在"断言只覆盖了默认值/正常侧"：`PhysicalDataSourceRegistry` 之外的 `AddressConverter.toEntity` 只断言 `id`/`userId` 与两个时间戳，`receiver`/`phone`/`detail` 三列删掉也绿（补逐列对账 + 已持久化地址的 id 透传）；`User.requireAge` 的 `1~150` 只有 0 reject 与 151 reject，两个端点 1／150 都没测；`User.hashCode` 返回常数能被 `hasSameHashCodeAs` 骗过（同 id 两个对象哈希本来就该相等，补"不同 id 哈希必须不同"）；`UserRepositoryImpl.save` 的更新分支返回值没人接（改成 null 也绿）；`AuditLogInterceptor.shouldAudit` 的 `type == INSERT||UPDATE||DELETE` 换成 `true` 测不出——`userSelectsAreNotAudited` 只 `verifyNoInteractions(auditLogMapper)`，而 `record()` 先把异常吞在 `getBoundSql`/`insert` 里，`auditLogMapper` 一次都不会被碰（补 `verify(provider, never()).getObject()`）；`UserSummaryRow.getId/getAge` 两个投影列没断言（补 id/age）；`UserEntity.getDeleted` 只测了 0，补 `deleted=1` 回读（新建 `UserEntityTest`）；`handleExceptionInternal` 的 `headers.putAll` 没测（补 405 的 `Allow` 透传）；`readableDetail` 的第三条兜底文案没人调用（补直接断言）。 |
 | `asura-mybatis-plus-druid-multi-datasource` | 99.0% | 202 | 首跑 94.6%（11 个存活）：`Order` 的 `orderNo.length() > 64` 与 `amount.compareTo(MAX_AMOUNT) > 0` 都只有越界侧（补 64 字符 + 金额恰好 9999999999.99 都放行）；`OrderItem` 三处同理（补 128 字符、`price=0.00` 不是负数、恰好 10 位整数）；`OrderConverter.toEntity` 的 `setId` 没人看（补"已有主键必须透传"，否则取消订单会变成插入）；`DataSourceConfig.dataSource` 的 `setLenientFallback(false)` 删掉也绿——宽松回退一开，上下文里的库没配数据源就**悄悄落到主库**（补反射读 `lenientFallback=false`，该方法 protected 拿不到 getter）；`DataSourceAspect.resolveAnnotation` 的"先查最具体方法"只在 `setProxyTargetClass(true)` 下测过（method 与 specificMethod 是同一个），补「注解只标在实现类方法、代理是接口代理」的场景。2 条等价（`poll` 的 `HOLDER.remove()` 删掉后空栈仍然返回 null、`compensate` 的 `!decrementOrderCount()` 取反只差一条 warn 日志）。 |
@@ -2716,7 +2717,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 | `asura-ai-alibaba` | 96.4% | 362 | 首跑 89.8%（37 个存活，全部是「只在存储里/只在返回值里」的断言缺口）：`Calculator` 六处 `skipSpaces()` 删掉五处都绿——只有 `parseUnary` 开头那处是必需的（`2 * - 3` 少了它就当成「缺少数字」），其余被 `parseTerm` 循环／`parsePrimary`／`parseNumber` 兜住，实测五处一起删仍全绿，登记等价；`TextVectorizer.vectorize` 的符号位三处（`&`→`|`、`>>`→`<<`、`== 0` 取反）与 `+=`→`-=` 一条都没杀，原因是测试只验「模长为 1」没验「落哪个桶、取什么符号」——补 4 维定长断言（`asura` 落 2 号位取正、`vector` 落 3 号位取负）；`isCjk` 两端边界靠单个字杀不掉（CJK 也满足 `isLetterOrDigit`，被排除后走英文分支产出同一个单字 token），改用两个字才看得出「单字+二字组」的差别；`vectorize` 的零向量分支没有 `hasSize` 断言（`i <= dimension` 多一个 0 元素、`i >= dimension` 空列表、`return result` 换空列表三种变异都能过）；`CosineSimilarity` 的 `dot / (sqrt*sqrt)` 在单位向量上乘除等价，补非单位长度（`[3,4]` 与 `[4,3]` 得 24/25）；`VectorStoreServiceImpl` 的删除/清空只验 `search` 看不见半截删除（id 索引没了本来就不会读文档），改为直接看底层存储的文档键与 id 集合；命中判据 `score > 0` 的开区间补「全零向量文档不算命中」；`AgentServiceImpl` 的等长候选（`1+1` 与 `2+2`）与噪声词回退（「搜索 杭州西湖」必须回 `杭州西湖` 而不是原串）、命中编号（`i - 1` 时 `-1. [` 里仍含 `1. [`，要连行首锚定）各补一条；`MemoryServiceImpl.getHistory` 的 `limit <= 0` 用 mock 盯 `rangeList` 一次都不许发生；`ChatController.chatWithMemory` 的返回值没人接；`EmbeddingServiceImpl` 此前完全没有测试类，`storeEmbeddings` 不写库也能「成功」（返回值自己算、日志自己打），补 `verify(addDocuments)`；`AiProperties.Vector(0)` 边界；`AiConfig.resilientStore` 是 `@Bean`，`return null` 在 PIT 下只被上下文加载覆盖，新建 `AiConfigTest` 直接调工厂方法并断言存储介质。13 条等价（`Calculator` 五处冗余 `skipSpaces`、`ResilientStore.ping` 的 `return true` no-op、`rangeList` 两个空列表边界、`search` 两个边界、`clear` 两个清理动作互为兜底、`tokenize` 空白提前返回）。 |
 
-**还没做的**：白名单 62 个模块（占 75 个模块的 83%）。扩白名单是下一步，
+**还没做的**：白名单 63 个模块（占 75 个模块的 84%）。扩白名单是下一步，
 判断标准是"这个模块的测试是否纯单测、是否已经 100% 行覆盖"——不满足的模块先补覆盖率，
 补变异测试没有意义（NO_COVERAGE 的变异本来就不该算进分母）。
 

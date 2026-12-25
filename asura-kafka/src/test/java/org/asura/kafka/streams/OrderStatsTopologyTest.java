@@ -109,6 +109,9 @@ class OrderStatsTopologyTest {
             input.pipeInput("o1", new OrderEvent("o1", "机械键盘", 2, new BigDecimal("599.00")));
             input.pipeInput("o-bad", new OrderEvent("o-bad", "机械键盘", -5, new BigDecimal("599.00")));
             input.pipeInput("o-zero", new OrderEvent("o-zero", "机械键盘", 0, new BigDecimal("599.00")));
+            // 0 件的记录换成另一个商品名：累计值同样是 0，但它会凭空建出一个「鼠标 = 0」的分组，
+            // 报表里就多一行卖不动的商品——`quantity > 0` 写成 `>= 0` 时只有这种输入能看出来
+            input.pipeInput("o-zero-2", new OrderEvent("o-zero-2", "鼠标", 0, new BigDecimal("99.00")));
 
             assertThat(output.readKeyValuesToMap()).containsExactly(Map.entry("机械键盘", 2L));
         }
