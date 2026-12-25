@@ -105,6 +105,20 @@ class OrderWorkflowTest {
 
         assertEquals("SUCCESS", resultOf(workflow));
         assertEquals("PAID", workflow.getStatus());
+        // 终态 PAID 对了不等于过程对：少了 RISK_APPROVED 这一跳，审计日志里看不到"风控放行"，
+        // 事后追责只剩"拒绝"和"超时"两种记录
+        assertEquals(List.of("WAITING_RISK_APPROVAL", "RISK_APPROVED", "PROCESSING", "PAID"),
+                persistedStatuses);
+    }
+
+    @Test
+    void amountExactlyAtThresholdSkipsRiskApproval() {
+        // 边界是「超过阈值才走风控」：写成 >= 会把等于阈值的单子也拦下来等审批
+        OrderWorkflow workflow = start("order-at-threshold", PaymentClient.RISK_THRESHOLD);
+
+        assertEquals("SUCCESS", resultOf(workflow));
+        assertEquals("PAID", workflow.getStatus());
+        assertEquals(List.of("PROCESSING", "PAID"), persistedStatuses);
     }
 
     @Test
@@ -185,6 +199,60 @@ class OrderWorkflowTest {
 
             assertEquals("SUCCESS", WorkflowStub.fromTyped(workflow).getResult(String.class));
             assertEquals("PAID", workflow.getStatus());
+        }
+    }
+
+    @Test
+    void refundConfirmationCallsRefundActivity() {
+        try (TestWorkflowEnvironment env = TestWorkflowEnvironment.newInstance()) {
+            String queue = "refund-record-queue";
+            List<String> refunded = Collections.synchronizedList(new ArrayList<>());
+            Worker worker = env.newWorker(queue);
+            worker.registerWorkflowImplementationTypes(OrderWorkflowImpl.class);
+            worker.registerActivitiesImplementations(new RecordingActivity(refunded));
+            env.start();
+
+            OrderWorkflow workflow = env.getWorkflowClient().newWorkflowStub(OrderWorkflow.class,
+                    WorkflowOptions.newBuilder()
+                            .setTaskQueue(queue)
+                            .setWorkflowId("wf-refund-record-" + UUID.randomUUID())
+                            .build());
+            WorkflowClient.start(workflow::processOrder, "order-refund-record", 99.0);
+
+            workflow.confirmRefund(true);
+
+            assertEquals("FAILED", WorkflowStub.fromTyped(workflow).getResult(String.class));
+            // 状态推进到 REFUND_INITIATED 不代表真的去发起退款了：活动调用被删掉也照样能改状态
+            assertEquals(List.of("order-refund-record"), refunded);
+        }
+    }
+
+    /** 记录每次退款活动调用，其他行为与正常实现一致。 */
+    private static final class RecordingActivity implements OrderActivity {
+
+        private final List<String> refunded;
+
+        private RecordingActivity(List<String> refunded) {
+            this.refunded = refunded;
+        }
+
+        @Override
+        public void initiateRefund(String orderId) {
+            refunded.add(orderId);
+        }
+
+        @Override
+        public String processPayment(String orderId, double amount) {
+            throw new IllegalStateException("支付网关拒绝交易");
+        }
+
+        @Override
+        public boolean validateOrder(String orderId) {
+            return true;
+        }
+
+        @Override
+        public void recordStatus(String orderId, String status, String reason) {
         }
     }
 

@@ -40,3 +40,6 @@ asura-multi-datasource-transaction	ApiExceptionHandler.readableReason:276	`sourc
 asura-redis	CacheAsideService.awaitRebuild:121	ConditionalsBoundaryMutator：`while (System.nanoTime() < deadline)` 把 `<` 改成 `<=`，只有在 nanoTime() 恰好等于 deadline 的那一个纳秒才可区分，测试里构造不出来，等价。
 asura-redis	CacheAsideService.awaitRebuild:130	VoidMethodCallMutator：删掉 `Thread.sleep(POLL_INTERVAL)` 只是把「睡等」变成「忙等」，循环仍在 deadline 到点返回 null，三条出口（命中缓存 / 命中空值标记 / 超时）的外部可观测结果一模一样，只差 CPU 占用，等价。
 asura-redis	LeaderboardService.top:45	EmptyObjectReturnValsMutator：`if (tuples == null) return result` 这个分支里 result 还是刚 new 出来的空 ArrayList，换成 `Collections.emptyList()` 同样是「空列表」，调用方只经 List 接口读，无法区分，等价。
+asura-temporal	OrderWorkflowImpl.describe:113	ConditionalsBoundaryMutator：`message.length() > 200` 改成 `>=`，长度恰好 200 时 `substring(0, 200)` 返回的就是原串（已补「恰好 200 字必须原样」的用例，改后仍绿），行为等价。
+asura-temporal	OrderWorkflowImpl.processOrder:71	NegateConditionalsMutator：人工把 `!answered ||` 改成 `answered ||`，`largeOrderApprovedByRiskThenPays` 与 `duplicateSignalsAreIgnored` 立刻红（2F+1E，引擎内跑真实工作流），属于 PIT 未选到该测试而非语义等价；改这一行要补一次真执行验收。
+asura-temporal	OrderWorkflowImpl.processOrder:89	NegateConditionalsMutator：人工把 `answered &&` 改成 `!answered &&`，退款三条用例（确认退款、重复信号、记录型活动）全红（3F+1E），同属 PIT 未选到该测试；改这一行要补一次真执行验收。
