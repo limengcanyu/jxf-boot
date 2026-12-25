@@ -2504,7 +2504,8 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 ```bash
 ./scripts/mutation-check.sh asura-cosid          # 一个模块，约 40 秒
-./scripts/mutation-check.sh --all                # 白名单 67 个模块，约 30 分钟
+./scripts/mutation-check.sh --all                # 白名单 67 个模块，约 30 分钟（本机 4 线程）
+./scripts/mutation-check.sh --all --shard 1/3    # 只跑第 1 片（CI 就这么拆）
 ./scripts/mutation-check.sh asura-tree --show 20 # 多列几处存活变异
 ./scripts/mutation-check.sh --all --write-baseline  # 抬高棘轮（只在确认提升后做）
 ```
@@ -2523,8 +2524,13 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 1. `mvn -DskipTests -Dmaven.test.skip=true install` —— 脚本对每个模块用 `-pl <模块>` 单跑、不带 `-am`，
    上游 SNAPSHOT 依赖必须先在本地仓库里，否则 `-o` 下第一个模块就 `ProjectBuildingException`（实测 2 秒失败）；
-2. `MAVEN_OFFLINE= ./scripts/mutation-check.sh --all --threads 4` —— pitest 插件不在 `install` 的 goal 链上，
-   空仓库里必须能在线解析，变量清空即不加 `-o`；runner 核少，显式给 4 线程。
+2. `MAVEN_OFFLINE= ./scripts/mutation-check.sh --all --shard <i/3> --threads 4` —— pitest 插件不在 `install`
+   的 goal 链上，空仓库里必须能在线解析，变量清空即不加 `-o`；runner 核少，显式给 4 线程。
+
+**为什么要分片**：白名单涨到 67 个模块后，runner 上单机串行跑不完 60 分钟，job 被 `timeout-minutes`
+掐成 `cancelled`（run 51772212790）。注意这个结论长得像"被新提交挤掉"，实际是超时——看到 `cancelled`
+先看是不是撞了 timeout。现在 `mutation` 是 3 片矩阵（`--shard 1/3`…`3/3`，按白名单顺序轮转分配，
+避免连续切片把重的模块堆在一片），`fail-fast: false` 让三片都跑完再下结论，每片约 25 分钟。
 
 每行存活变异都直接给到 `类.方法:行号`，照着补断言即可。
 
@@ -2975,7 +2981,7 @@ docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{
 | 3 | 集成测试不许静默跳过 | `check-it-not-skipped.sh`（读 failsafe 报告的 `tests/skipped/failures/errors`） | **跳过不等于通过**：`disabledWithoutDocker=true` 让整类测试静默跳过、汇总行还是 SUCCESS；报告数为 0 同样判失败 |
 | 4 | 覆盖率：全局 ≥ 75% **且** 无模块跌破基线 | `coverage-summary.sh --fail-under 75` + `--check-baseline` | 全局门槛挡不住单模块退化，见下节。`--skip-it` 模式也跑这条 |
 | 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字 等 13 项 |
-| 6 | 变异测试（仅 `--with-mutation`） | `mutation-check.sh --all` | 白名单模块的断言被写弱/被删，覆盖率看不出来（见 9.5 节），约 2 分钟 |
+| 6 | 变异测试（仅 `--with-mutation`） | `mutation-check.sh --all` | 白名单模块的断言被写弱/被删，覆盖率看不出来（见 9.5 节），CI 上拆 3 片各约 25 分钟 |
 | 7 | 清容器 | `docker rm -f` 只清 `label=org.testcontainers=true` | 不清会占满 Docker 内存，后面的容器起不来（`io_setup() failed with EAGAIN`） |
 
 ### 第 4 步为什么要两条：全局门槛 + 模块级基线

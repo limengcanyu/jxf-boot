@@ -6683,6 +6683,29 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.286 变异 job 拆 3 片（撞 60 分钟 timeout，结论显示 cancelled）
+
+不是代码问题，是 CI 容量问题。`mutation` job 的 `timeout-minutes: 60` 在白名单 62 个模块时刚好够，
+涨到 67 个就超了——run `51772212790`（sha `5a23e1f9`）的结论是 **cancelled**，而 `full` /
+`structure` 两个 job 都是 success。`cancelled` 这个结论很容易被当成"被后面新提交挤掉"
+（`concurrency: cancel-in-progress: true` 也真的会产生这种结论），所以先记一条排查顺序：
+**看到 cancelled 先看 job 的 `started_at` 到结束是不是整 60 分钟**，是就是撞 timeout。
+
+修法：给 `scripts/mutation-check.sh` 加 `--shard i/n`，按白名单顺序**轮转**分配
+（第 1 片拿第 1/4/7…个模块），不是连续切片——单个模块耗时从 3 秒到 40 秒不等，
+连续切会让某一片明显更重。`ci.yml` 里 `mutation` 变成 3 片矩阵：
+`shard: ['1/3','2/3','3/3']`、`name` 带上分片号、`fail-fast: false`（三片都跑完再下结论，
+不然一片红就把另外两片的结论也丢了）、`timeout-minutes` 从 60 降到 45（每片约 25 分钟，
+留一倍余量；同时它也不再需要 60，多余的时间只会让真卡死的 job 白占 runner）。
+
+`--shard` 参数本身做校验：`0/3`、`x/3`、`4/3` 都直接 exit 2 报用法错。实测
+`asura-cosid asura-tree --shard 1/2` 只跑了 `asura-cosid`（100.0%，36/36，5 秒），
+过滤逻辑不影响单模块断言。
+
+改动文件：`.github/workflows/ci.yml`、`scripts/mutation-check.sh`、`TESTING.md`
+（用法段加 `--shard`、CI 两步里的第 2 步改成带分片、新增"为什么要分片"一段、
+体检表第 6 行把"约 2 分钟"改成"CI 上拆 3 片各约 25 分钟"——那个 2 分钟是白名单只有十几个模块时的数字）。
+
 ### 4.6.285 asura-batch 进白名单（66 → 67），100.0%
 
 这一条推翻的是上一轮自己的结论。首跑 90.9% 时记的是"纯单测口径天花板 ≈85%，因为 34 个变异在

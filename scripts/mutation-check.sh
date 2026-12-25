@@ -14,6 +14,7 @@
 #   ./scripts/mutation-check.sh asura-cosid              # 跑一个模块
 #   ./scripts/mutation-check.sh asura-cosid asura-tree   # 跑多个
 #   ./scripts/mutation-check.sh --all                    # 跑 MUTATION_MODULES 白名单
+#   ./scripts/mutation-check.sh --all --shard 1/3         # 只跑白名单的第 1/3 片（CI 并行用）
 #   ./scripts/mutation-check.sh asura-cosid --show 10    # 多列几条存活变异
 #
 # 选项：
@@ -23,6 +24,7 @@
 #   --keep-going    某个模块失败后继续跑下一个（默认遇到失败就停）
 #   --write-baseline 把本次得分写进 scripts/mutation-baseline.txt（棘轮：只许升不许降）
 #   --no-baseline    不读基线，只看 --threshold
+#   --shard i/n      只跑第 i 片（共 n 片），按白名单顺序轮转分配
 #
 # 退出码：0 全部达标；1 有模块低于阈值或构建失败；2 用法/环境错误。
 #
@@ -110,6 +112,8 @@ THREADS=""
 KEEP_GOING=0
 WRITE_BASELINE=0
 NO_BASELINE=0
+SHARD_I=0
+SHARD_N=0
 MODULES=()
 
 while [ $# -gt 0 ]; do
@@ -121,6 +125,16 @@ while [ $# -gt 0 ]; do
     --keep-going) KEEP_GOING=1; shift ;;
     --write-baseline) WRITE_BASELINE=1; shift ;;
     --no-baseline) NO_BASELINE=1; shift ;;
+    --shard)
+      SHARD_SPEC="${2:-}"
+      SHARD_I="${SHARD_SPEC%%/*}"
+      SHARD_N="${SHARD_SPEC##*/}"
+      if ! [[ "$SHARD_I" =~ ^[0-9]+$ && "$SHARD_N" =~ ^[0-9]+$ ]] \
+         || [ "$SHARD_N" -lt 1 ] || [ "$SHARD_I" -lt 1 ] || [ "$SHARD_I" -gt "$SHARD_N" ]; then
+        echo "用法：--shard i/n（1 <= i <= n）" >&2
+        exit 2
+      fi
+      shift 2 ;;
     -h|--help) sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "未知选项：$1（--help 看用法）" >&2; exit 2 ;;
     *) MODULES+=("$1"); shift ;;
@@ -130,6 +144,21 @@ done
 if [ ${#MODULES[@]} -eq 0 ]; then
   echo "用法：./scripts/mutation-check.sh <模块>... | --all   （--help 看全部选项）" >&2
   exit 2
+fi
+
+# 分片：按白名单顺序轮转（第 1 片拿 1/4/7…），比连续切片更均衡——
+# 单个模块的耗时从 3 秒到 40 秒不等，连续切会让某一片明显更重。
+if [ "$SHARD_N" -gt 0 ]; then
+  SHARDED=()
+  idx=0
+  for MOD in "${MODULES[@]}"; do
+    if [ $(( idx % SHARD_N )) -eq $(( SHARD_I - 1 )) ]; then
+      SHARDED+=("$MOD")
+    fi
+    idx=$(( idx + 1 ))
+  done
+  MODULES=("${SHARDED[@]}")
+  echo "分片 ${SHARD_I}/${SHARD_N}：分到 ${#MODULES[@]} 个模块"
 fi
 
 if [ -z "$THREADS" ]; then
