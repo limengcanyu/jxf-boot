@@ -70,6 +70,13 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("400 就是 400：`code < 400` 改成 `<= 400` 会把唯一的 4xx 边界码吞成 500")
+    void badRequestCodeIsKeptAsIs() {
+        assertThat(GlobalExceptionHandler.statusOf(400)).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(GlobalExceptionHandler.statusOf(401)).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
     @DisplayName("安全异常 403")
     void securityExceptionIsForbidden() {
         ResponseEntity<ResultDTO<Void>> response =
@@ -256,5 +263,13 @@ class GlobalExceptionHandlerTest {
         assertThat(GlobalExceptionHandler.declaredMediaType("Multipart/Form-Data; boundary=----x"))
                 .as("带参数只要主类型，且统一小写")
                 .isEqualTo("multipart/form-data");
+    }
+
+    @Test
+    @DisplayName("以分号开头时主类型是空串：`semicolon < 0` 改成 `<= 0` 会把整串当成主类型")
+    void contentTypeStartingWithSemicolonHasEmptyMainType() {
+        assertThat(GlobalExceptionHandler.declaredMediaType("; charset=UTF-8"))
+                .as("第一个字符就是分号，分号前没有任何主类型")
+                .isEmpty();
     }
 }

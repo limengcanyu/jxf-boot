@@ -114,6 +114,21 @@ class JavaCodeValidatorTest {
     }
 
     @Test
+    @DisplayName("嵌套在 new 参数里的危险类型也要拦住：对象创建节点必须继续往下走")
+    void blockDangerousTypeNestedInsideCreation() {
+        // `new ArrayList<>(new ProcessBuilder("ls"))`：外层 ArrayList 是干净的，
+        // 只有继续 visit 进去才看得见里层的 ProcessBuilder。
+        // ObjectCreationExpr 的 super.visit 一删，里层就再也访问不到，黑名单等于只剩一层深。
+        assertThat(validator.validate("""
+                public class A {
+                    void m() {
+                        Object o = new java.util.ArrayList<>(new ProcessBuilder("ls"));
+                    }
+                }
+                """)).anySatisfy(problem -> assertThat(problem).contains("ProcessBuilder"));
+    }
+
+    @Test
     @DisplayName("解析器自己的期望列表太长时，消息截到 300 字并加省略号")
     void oversizedProblemIsTruncated() {
         // 400 个字符的标识符后面直接跟 = ;，JavaParser 会把整段非法 token 放进消息里

@@ -130,9 +130,16 @@ jobs:
           } >> $GITHUB_STEP_SUMMARY
           # Summary 只能在网页上看；annotation 能用匿名 REST API 读到
           # （Actions 原始日志要 admin 权限，403）。把"哪一行红了"压成一条 error 注记。
-          MSG=$(grep -E "FAIL|阈值|ERROR|BUILD FAILURE|Exception|存活|Giving up|Mutator" /tmp/mut.log 2>/dev/null \
-            | tail -60 | tr '\n' '|' | cut -c1-6000)
-          echo "::error::变异测试失败：${MSG:-（没有拿到 /tmp/mut.log）}"
+          #
+          # 注意注记有 6000 字上限：之前直接把"含 存活 的尾部 60 行"塞进去，结论表一路排到
+          # asura-temporal 就把额度吃完了，真正 FAIL 的那一行（字母序更靠后的模块）反而看不见
+          # ——run 51754499175 就是这么变成"报了失败但看不出哪个模块"的。
+          # 现在分两段：先把 FAIL/未达标 的行放前面，再附一小段上下文。
+          FAILED=$(grep -E "FAIL|✗|未达标|低于基线" /tmp/mut.log 2>/dev/null \
+            | grep -v "^  asura-.*PASS" | tail -20 | tr '\n' '|' | cut -c1-2500)
+          CONTEXT=$(grep -E "存活|Mutator|ERROR|BUILD FAILURE|Giving up" /tmp/mut.log 2>/dev/null \
+            | tail -20 | tr '\n' '|' | cut -c1-2500)
+          echo "::error::变异测试失败：${FAILED:-（没抓到 FAIL 行）}；上下文：${CONTEXT}"
 
       - name: 失败摘要
         if: failure()

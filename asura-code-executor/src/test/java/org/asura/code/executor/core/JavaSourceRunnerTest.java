@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
@@ -47,7 +49,67 @@ class JavaSourceRunnerTest {
         assertThat(result.success()).isTrue();
         assertThat(result.output()).contains("HELLO-FROM-EXECUTOR").contains("第二行 中文");
         assertThat(result.compileError()).isNull();
-        assertThat(result.elapsedMs()).isPositive();
+        // 只断"是正数"拦不住 `(nanoTime() - start) / 1_000_000` 的两个变异：
+        // 减法换加法、除法换乘法都会得到一个正数（前者约 1e9，后者约 1e14），耗时却完全不对。
+        // 编译 + 运行给到 60 秒预算，正常几秒内结束，这里给一个很宽但有意义的上界。
+        // 下界取 1 而不是 0：这里至少起过两个子进程，"0 毫秒"只可能是 return 0 那种变异。
+        assertThat(result.elapsedMs()).isBetween(1L, 60_000L);
+    }
+
+    @Test
+    @DisplayName("跑完必须把临时目录删掉：`finally` 里的 deleteQuietly 被删会留下垃圾")
+    void runRemovesTempWorkingDirectory() throws IOException {
+        Path tmp = Path.of(System.getProperty("java.io.tmpdir"));
+        long before = countWorkDirs(tmp);
+
+        ExecuteResult result = runner(Duration.ofSeconds(20), 16384).run("Hello", """
+                public class Hello {
+                    public static void main(String[] args) {
+                        System.out.println("cleanup");
+                    }
+                }
+                """);
+
+        assertThat(result.success()).isTrue();
+        assertThat(countWorkDirs(tmp))
+                .as("跑完临时目录必须清零（asura-code-* 是每次执行现建的）")
+                .isEqualTo(before);
+    }
+
+    private static long countWorkDirs(Path tmp) throws IOException {
+        try (var entries = Files.list(tmp)) {
+            return entries.filter(p -> p.getFileName().toString().startsWith("asura-code-")).count();
+        }
+    }
+
+    @Test
+    @DisplayName("deleteQuietly 能删掉带子目录的整棵树：删除顺序必须由深到浅")
+    void deleteQuietlyRemovesNestedTree() throws IOException {
+        Path root = Files.createTempDirectory("asura-code-nested-");
+        Path nested = Files.createDirectories(root.resolve("a/b"));
+        Files.writeString(nested.resolve("C.class"), "x");
+
+        // Files.walk 的顺序是父在前，不排序直接删会先撞上"目录非空"（异常被吞掉，目录留在原地）
+        JavaSourceRunner.deleteQuietly(root);
+
+        assertThat(Files.exists(root)).as("整棵临时目录树都应被删掉").isFalse();
+    }
+
+    @Test
+    @DisplayName("输出上限是「最多保留 limit 个字符」：正好多一个字就要截断并打标")
+    void readLimitedKeepsExactlyLimitCharacters() throws IOException {
+        int limit = 10;
+        InputStream in = new java.io.ByteArrayInputStream("0123456789X".getBytes(StandardCharsets.UTF_8));
+
+        JavaSourceRunner.Captured captured = runner(Duration.ofSeconds(5), 16384).readLimited(in, limit);
+
+        // `kept.length() < limit` 改成 `<= limit` 会多留一个字，而"输出远超上限"的用例
+        // （几千字）两种写法都截断、只差一个字符，看不出区别；这里卡死 limit 与 limit+1 的边界
+        assertThat(captured.text())
+                .startsWith("0123456789")
+                .contains("已截断")
+                .doesNotContain("X");
+        assertThat(captured.text()).startsWith("0123456789\n...");
     }
 
     @Test

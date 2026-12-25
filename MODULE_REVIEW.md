@@ -6683,6 +6683,37 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.277 asura-code-executor 进白名单（59 → 60），98.7%
+
+**首跑 90.9%（155 个变异，15 个存活）**，没有一条是"代码写错了"，全是断言没落到值上：
+
+- `SystemUtils.getJvmArgs` 只断 `isNotNull().doesNotContainNull()` → `return Collections.emptyList()`
+  照样绿；改成与 `RuntimeMXBean.getInputArguments()` 逐项相等。
+- `SystemUtils.getSystemInfo` 的 `maxMemory() / 1024 / 1024` 两处除法：变异成乘法后量级从几百 MB
+  变到 TB 级，但 `contains("Max Memory: ")` 只认前缀；补"算出期望 MB 数再查整串"。
+- `JavaCodeValidator` 的 `visit(ObjectCreationExpr)` 末尾 `super.visit(...)` 被删 → 递归断了，
+  嵌在 `new` 参数里的危险类型整层看不见。补 `new java.util.ArrayList<>(new ProcessBuilder("ls"))`。
+- `JavaSourceRunner.deleteQuietly` 少了 `ordered.sort(Comparator.reverseOrder())` → 按父→子删，
+  第一个 `deleteIfExists` 撞"目录非空"就抛 `IOException`（被 catch 吞掉），临时目录静默留下来。
+  补两条：带子目录的整棵树必须删干净；跑完一次 `run()` 后 `java.io.tmpdir` 下 `asura-code-*` 计数不变
+  （顺带把 `run` 的 `finally { deleteQuietly(workDir); }` 也钉住了）。
+- `elapsedMs` 的 `(nanoTime() - start) / 1_000_000`：减法换加法、除法换乘法都仍是正数，
+  `isPositive()` 拦不住；补 `isBetween(1L, 60_000L)`，下界取 1 是因为这里至少起过两个子进程。
+- `readLimited` 的 `kept.length() < limit`：`<= limit` 只多留一个字，几千字的截断用例看不出差别；
+  补 limit 与 limit+1 的精确边界（正文恰好 limit 个字符 + 截断标记）。
+- `statusOf` 的 `code < 400`：`<= 400` 会把唯一的 4xx 边界码 400 吞成 500，补 `400 → BAD_REQUEST`、
+  `declaredMediaType` 的 `semicolon < 0`：`<= 0` 会把 `"; charset=UTF-8"` 整串当主类型，补空主类型断言。
+- 两个"正好等于 `maxSourceBytes`"的边界（上传文件与文本提交各一条）：`>` 改 `>=` 会误拒合法输入，
+  而原来的"超限被拒"用例（20 字节上限）两个方向都是 400，抓不到边界。
+
+**2 条等价**：`SystemUtils.isJdkEnvironment` 恒 `true`（PIT 与被测环境都是装了 javac 的 JDK，
+`false` 分支只在裁剪过的 JRE 里出现，属环境前提）；`JavaCodeValidator` 的 300 字截断阈值
+`> 300` 改 `>= 300` 只在"解析消息恰好 300 字"时可区分，而 JavaParser 的消息主体是那张期望 token 列表，
+同一类错误恒为 495 字（实测标识符 200→390 字，长度一动不动），构造不出 300。
+
+**结果**：155 个变异 killed 153，98.7%，零未测到。同步白名单（59 → 60）、基线 +1 行、
+等价表 +2 行、`TESTING.md` 计数与现状表、模块 README（单元 109 → 118，五个测试类条数逐一对齐）。
+
 ### 4.6.276 asura-completablefuture 的"上界断言"挡不住提前失败（修的是测试，不是代码）
 
 **现象**：run `51748005511`（sha `9d888eff`）的变异 job 失败，`asura-completablefuture` 98.5%（66/67），

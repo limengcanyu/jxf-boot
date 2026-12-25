@@ -198,6 +198,33 @@ class JavaCodeExecuteControllerTest {
     }
 
     @Test
+    @DisplayName("上传文件正好等于上限时不拒：上限是「不超过」，不是「小于」")
+    void uploadExactlyAtLimitIsAccepted() {
+        byte[] bytes = HELLO.getBytes(StandardCharsets.UTF_8);
+        MultipartFile file = new MockMultipartFile("file", "Hello.java", null, bytes);
+        when(runner.run("Hello", HELLO)).thenReturn(ExecuteResult.ok("HI\n", 5));
+
+        // size == maxSourceBytes：`size > max` 改成 `>=` 就会把这一份合法文件误拒，
+        // 而"超限被拒"那条用例（20 字节上限）两个方向都是 400，抓不到边界
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(bytes.length).runByFile(file);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(response.getBody().code()).isEqualTo(200);
+        assertThat(response.getBody().data().output()).isEqualTo("HI\n");
+    }
+
+    @Test
+    @DisplayName("文本提交正好等于上限时不拒（同上，边界在 UTF-8 字节数上）")
+    void sourceExactlyAtByteLimitIsAccepted() {
+        int limit = HELLO.getBytes(StandardCharsets.UTF_8).length;
+        when(runner.run("Hello", HELLO)).thenReturn(ExecuteResult.ok("HI\n", 5));
+
+        ResponseEntity<ResultDTO<ExecuteResult>> response = controller(limit).runByCode(HELLO, null);
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+    }
+
+    @Test
     @DisplayName("读文件流失败给 400，不是 500")
     void uploadStreamFailureIsBadRequest() throws IOException {
         MultipartFile file = mock(MultipartFile.class);

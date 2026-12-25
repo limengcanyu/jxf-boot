@@ -178,7 +178,7 @@ Helper.java:2: 错误: 类 T3 是公共的, 应在名为 T3.java 的文件中声
 ## 7. 测试
 
 ```bash
-# 纯单元：109 条（其中 JavaSourceRunnerTest 会起真子进程，类约 20 秒）
+# 纯单元：118 条（其中 JavaSourceRunnerTest 会起真子进程，类约 20 秒）
 mvn -B -pl asura-code-executor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成：16 条，起真实 Web 服务（随机端口），不启任何容器
@@ -195,13 +195,13 @@ mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTest
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `core/JavaSourceRunnerTest` | 22 | 正常输出（含中文）、编译失败抹路径、package 类、输出截断、死循环超时、运行预算与编译预算互不侵占、非零退出、非法类名回结构化失败；**桩进程/桩流打的六条意外路径**：读输出被中断、进程退了但流迟迟不 EOF（文案不能出现 `null`）、超时强杀后拿不到尾巴、读流读到一半 IOException 保留前半段、`java.home` 下没有可执行 `javac` 退化成裸命令名、`deleteQuietly(null)`/`scrub(null, ...)` 空操作；**超时把尾巴带回来**（`tick0` + 标题）、**`args` 真传给 main**（`count=2 first=alpha`）、`args == null` 按无参、`withDiagnostics` 三态（空尾巴 / 真尾巴 / capture 合成文案） |
-| `core/JavaCodeValidatorTest` | 15 | 干净源码放过、方法/类型两类黑名单（**短名 `System.exit` 与全限定 `java.nio.file.Files.write` 两种写法**）、普通对象创建不误报、语法错误消息裁剪（>300 截断 / 短消息不截断 / 不带解析器堆栈）、空源码不算语法错、多违规去重 |
+| `core/JavaSourceRunnerTest` | 25 | 正常输出（含中文）、编译失败抹路径、package 类、输出截断、死循环超时、运行预算与编译预算互不侵占、非零退出、非法类名回结构化失败；**桩进程/桩流打的六条意外路径**：读输出被中断、进程退了但流迟迟不 EOF（文案不能出现 `null`）、超时强杀后拿不到尾巴、读流读到一半 IOException 保留前半段、`java.home` 下没有可执行 `javac` 退化成裸命令名、`deleteQuietly(null)`/`scrub(null, ...)` 空操作；**超时把尾巴带回来**（`tick0` + 标题）、**`args` 真传给 main**（`count=2 first=alpha`）、`args == null` 按无参、`withDiagnostics` 三态（空尾巴 / 真尾巴 / capture 合成文案）；**变异补强**：`elapsedMs` 夹在 1~60s（减法换加法、除法换乘法都过不去）、跑完 `asura-code-*` 临时目录计数必须不变、`deleteQuietly` 删得掉带子目录的整棵树（少了倒序排序就会撞"目录非空"）、`readLimited` 在 limit 与 limit+1 之间精确截断 |
+| `core/JavaCodeValidatorTest` | 16 | 干净源码放过、方法/类型两类黑名单（**短名 `System.exit` 与全限定 `java.nio.file.Files.write` 两种写法**）、普通对象创建不误报、语法错误消息裁剪（>300 截断 / 短消息不截断 / 不带解析器堆栈）、空源码不算语法错、多违规去重、**嵌在 `new` 参数里的危险类型也能拦**（对象创建节点要接着往下 visit） |
 | `util/ClassNameResolverTest` | 16 | 文件名去后缀、非 `.java`、`.java` 空名、源码取类名、带 package；**注释里的 `class` 不算、字符串字面量里的不算、嵌套类不算、语法错误直接报"语法错误"** |
-| `util/SystemUtilsTest` | 5 | 进程 ID 与 RuntimeMXBean 一致、JVM 参数、JDK 环境探测、系统信息字段完整 |
+| `util/SystemUtilsTest` | 6 | 进程 ID 与 RuntimeMXBean 一致、JVM 参数与 `RuntimeMXBean` 逐项相等（不只是"非 null"）、JDK 环境探测、系统信息字段完整、`Max Memory` 必须是 MB 数（两次除以 1024 任一处换成乘都会被查出来） |
 | `config/CodeExecutorPropertiesTest` | 5 | 显式值保留、三类兜底 |
-| `controller/JavaCodeExecuteControllerTest` | 17 | 文本/文件两条入口的全部早退分支：空白源码与 **null 源码**、UTF-8 字节数与字符数的差别、**空白类名回落解析**、校验拦截、编译失败与运行失败的文案区分、**非标准业务码按 500 出去**、上传的空/非 `.java`/超限/读流失败；**注释里先出现 `class` 时仍按真实类型建文件** |
-| `exception/GlobalExceptionHandlerTest` | 20 | 业务码与 HTTP 状态码相等（含非法业务码按 500）；404 未开启（并补回前导斜杠）；缺参数 400、方法不支持 405、缺 part 400、超限 413；非 multipart → 415（有/无 `Content-Type` 两种文案）、真 multipart 解析失败 → 400 且不回显英文、`consumes` 不匹配 → 415、`Accept` 不满足 → 406；每条都断 `Content-Type` 是 JSON；兜底只回 requestId 且不外泄异常消息；**`Content-Type` 为空白串按没指定处理** |
+| `controller/JavaCodeExecuteControllerTest` | 19 | 文本/文件两条入口的全部早退分支：空白源码与 **null 源码**、UTF-8 字节数与字符数的差别、**空白类名回落解析**、校验拦截、编译失败与运行失败的文案区分、**非标准业务码按 500 出去**、上传的空/非 `.java`/超限/读流失败；**注释里先出现 `class` 时仍按真实类型建文件**；**文件/文本正好等于 `maxSourceBytes` 时必须放行**（上限是"不超过"） |
+| `exception/GlobalExceptionHandlerTest` | 22 | 业务码与 HTTP 状态码相等（含非法业务码按 500）；404 未开启（并补回前导斜杠）；缺参数 400、方法不支持 405、缺 part 400、超限 413；非 multipart → 415（有/无 `Content-Type` 两种文案）、真 multipart 解析失败 → 400 且不回显英文、`consumes` 不匹配 → 415、`Accept` 不满足 → 406；每条都断 `Content-Type` 是 JSON；兜底只回 requestId 且不外泄异常消息；**`Content-Type` 为空白串按没指定处理**；**业务码 400 就是 400**（`code < 400` 的 `<=` 侧）、**以分号开头的 `Content-Type` 主类型是空串**（`semicolon < 0` 的 `<=` 侧） |
 | `dto/ResponseModelTest` | 4 | `ResultDTO` 三个工厂、requestId 唯一、`BusinessException` 三种构造 |
 | `AsuraCodeExecutorApplicationTest` | 5 | 启动类注解、`main` 委托给 `SpringApplication.run`、就绪日志的开关两态与端口取值 |
 
