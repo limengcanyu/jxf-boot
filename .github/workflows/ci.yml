@@ -173,7 +173,13 @@ jobs:
           # 日志本身下不下来（匿名 403），所以把尾部压进第二条注记。
           MODLOG=$(grep -oE "/tmp/mutation-[A-Za-z0-9._-]+\.log" "$LOG" 2>/dev/null | tail -1)
           if [ -n "$MODLOG" ] && [ -f "$MODLOG" ]; then
-            MODTAIL=$(tail -40 "$MODLOG" | tr '\n' '|' | cut -c1-2500)
+            # 先抓"像错误"的行再补尾部：只在末尾截 40 行时，日志往往还停在 minion 启动的
+            # 一堆 INFO 上（run 51876417650 就是），真正的原因被挤在中间。
+            MODTAIL=$({
+              grep -nE "ERROR|Exception|Killed|OutOfMemory|did not pass without mutation|MINION.*(died|timed out)" "$MODLOG" | tail -15
+              echo '...（尾部）'
+              tail -10 "$MODLOG"
+            } | tr '\n' '|' | cut -c1-2500)
             echo "::error::失败模块日志 ${MODLOG} 尾部：${MODTAIL}"
             {
               echo "### 失败模块日志尾部（${MODLOG}）"

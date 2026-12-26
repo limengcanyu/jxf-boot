@@ -224,16 +224,31 @@ PY
   # 必须先 test-compile：直接调 mutationCoverage goal 不会触发测试编译，
   # 结果就是"用上一版的测试类跑新代码"，补了测试也看不到分涨（这个坑实测踩过）。
   LOG="/tmp/mutation-$MOD.log"
-  if ! "$MVN" -B -ntp $MAVEN_OFFLINE -pl "$MOD" test-compile \
-        org.pitest:pitest-maven:mutationCoverage \
-        -DtargetClasses="${PKG}.*" \
-        -DtargetTests="${PKG}.*Test" \
-        -Dthreads="$THREADS" > "$LOG" 2>&1; then
+  # PIT 自身崩掉（minion 被 OOM 杀掉、minion 不退、插件异常）跟"分数不达标"是两件事：
+  # 前者重试一次是有意义的，后者重试一万次也一样。只在崩溃时重试，并且降到 1 线程——
+  # runner 只有 2-4 核，4 个 minion 各起一个 Spring 上下文时最先炸的是内存。
+  # （asura-netty 在 run 51876417650 的日志就是这么断在半路的：最后一行还停在 minion 启动。）
+  PIT_THREADS="$THREADS"
+  PIT_RETRY=0
+  while :; do
+    if "$MVN" -B -ntp $MAVEN_OFFLINE -pl "$MOD" test-compile \
+          org.pitest:pitest-maven:mutationCoverage \
+          -DtargetClasses="${PKG}.*" \
+          -DtargetTests="${PKG}.*Test" \
+          -Dthreads="$PIT_THREADS" > "$LOG" 2>&1; then
+      break
+    fi
+    if [ "$PIT_RETRY" -eq 0 ] && grep -qE "PluginExecutionException|MINION|Killed|OutOfMemory|did not pass without mutation" "$LOG"; then
+      PIT_RETRY=1
+      PIT_THREADS=1
+      echo "  ⚠ PIT 自身失败（非分数问题），降到 1 线程重试一次：$LOG"
+      continue
+    fi
     echo "  ✗ 构建或分析失败，日志：$LOG"
     tail -15 "$LOG" | sed 's/^/    /'
     FAILED=1
-    [ "$KEEP_GOING" -eq 1 ] && continue || break
-  fi
+    [ "$KEEP_GOING" -eq 1 ] && continue 2 || break 2
+  done
 
   XML="$MOD/target/pit-reports/mutations.xml"
   if [ ! -f "$XML" ]; then
