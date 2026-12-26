@@ -2534,7 +2534,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 每行存活变异都直接给到 `类.方法:行号`，照着补断言即可。
 
-### 八条硬规矩
+### 九条硬规矩
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
    白名单现在 67 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
@@ -2633,6 +2633,12 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    的写法天然有 TOCTOU）。修法是让测试自己容纳抖动：撞了端口就换一个重试 3 次，而不是把端口写死或
    `@Disabled`。判断顺序固定为：**单独 surefire 跑一遍 → 全绿就去看并行度/端口/时钟/固定 sleep**，
    只有单跑也红才动主代码。
+9. **PIT 自己崩了才重试，分数不达标不重试**。这两件事长得像、处理方式相反：前者（`PluginExecutionException`、
+   `MINION` 崩溃、`Killed`、`OutOfMemory`、`did not pass without mutation`）是环境问题，重试一次有意义，
+   `mutation-check.sh` 会**降到 1 线程**重试——runner 只有 2-4 核，4 个 minion 各起一个 Spring 上下文时最先
+   炸的是内存；后者（`98.1% < 99.39%`）是真实的断言漏洞，重试一万次也是同一个分数，必须去补断言。
+   另外 `cancelled` 也不等于"被新提交挤掉"：`concurrency: cancel-in-progress: true` 会产生这个结论，
+   `timeout-minutes` 撞上限也是这个结论——先看 job 的 `started_at` 到结束是不是整 60 分钟。
 
 ### 与覆盖率的关系
 
