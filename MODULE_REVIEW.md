@@ -6683,6 +6683,37 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.290 把"跑一次 IT"做成一条命令（`scripts/it-check.sh`）
+
+4.6.288 的教训只有一句：**单测绿不等于上下文起得来**。但那条教训当时只是写进文档的一句话，
+真正动手时会变成这么一串手工活——找模块、记得 `-Pintegration`、记得设
+`TESTCONTAINERS_HOST_OVERRIDE`、跑完还得清容器——太长了，于是没人跑。这轮把它压成一条命令。
+
+三处判据和 `check-it-not-skipped.sh` 完全一致，只是时机不同（日常随手验 / 发版闸门）：
+
+| 判据 | 为什么 | 实现 |
+| :--- | :--- | :--- |
+| Docker 不可用直接退 2 | `disabledWithoutDocker = true` 会把整个 IT 类**静默跳过**，构建照旧 SUCCESS | 跑之前 `docker info` 硬检查 |
+| `skipped > 0` 判失败 | 同上，跳过只可能来自"容器没起来"，那条断言根本没执行过 | 读完 failsafe 报告后汇总判断 |
+| `tests == 0` 判失败 | 忘了 `-Pintegration`、或模块里其实没有 `*IT.java` | 同上 |
+| 收尾清容器 | 孤儿容器占内存，下一轮容器起不来 | 只清 `label=org.testcontainers=true` |
+
+只跑 IT、不跑单测：命令直接调 `test-compile failsafe:integration-test failsafe:verify`，
+不走 `verify` 生命周期，所以不会把该模块的单测再跑一遍（那部分每天在跑，这里要的是快）。
+
+实测（本机 macOS Intel，`docker` 常驻）：
+
+| 模块 | IT 条数 | 耗时 | 收尾 |
+| :--- | --: | :--- | :--- |
+| `asura-batch` | 24 | 约 2 分钟（含 Testcontainers MySQL 起停） | 清掉 4 个测试容器 |
+| `asura-fastexcel` | 18 | 约 30 秒 | 无需清理 |
+
+负向分支也验过：无参数 → 用法 + 退 2；模块名不存在 → `✗ 没有这个目录` + 退 2。
+
+改动文件：新增 `scripts/it-check.sh`；`TESTING.md`（9.5 节十条→十一条硬规矩，第 10 条写这条规矩；
+"怎么跑"与七步表补入口）。`healthcheck.sh <模块> --with-it` 仍保留——体检要的是全量，
+本脚本要的是"改完一处随手验"。
+
 ### 4.6.289 试过让 PIT 跑 IT，结论是"不该跑"（附实测证据）
 
 `asura-batch` 最后剩的 4 个 `NO_COVERAGE` 都在 JDBC 层（`JdbcPersonRepository.findAll/count`、
