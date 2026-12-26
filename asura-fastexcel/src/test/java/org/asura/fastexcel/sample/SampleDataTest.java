@@ -27,6 +27,13 @@ class SampleDataTest {
         assertThat(rows).allSatisfy(row -> assertThat(row.getBiwSysVehicleBomQuantityList()).isNotEmpty());
         assertThat(DynamicFieldObjectRespVO.getDynamicFieldList(rows))
                 .containsExactlyInAnyOrder("biw001", "biw002", "biw003", "biw004");
+        // 数量本身也要钉：删掉 setQuantity 后列还在、行还在，只是每格数量变成 null/0，导出看着像"没填数"
+        assertThat(rows.get(0).getBiwSysVehicleBomQuantityList())
+                .extracting(item -> item.getBodyNumber() + "=" + item.getQuantity())
+                .containsExactly("biw001=1", "biw003=3", "biw002=2", "biw004=4");
+        assertThat(rows.get(1).getBiwSysVehicleBomQuantityList())
+                .extracting(item -> item.getBodyNumber() + "=" + item.getQuantity())
+                .containsExactly("biw001=5", "biw002=6", "biw003=7");
     }
 
     @Test

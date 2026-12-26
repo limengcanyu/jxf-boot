@@ -197,6 +197,10 @@ class ApiExceptionHandlerTest {
                 null, new HttpHeaders(), HttpStatus.NOT_FOUND, mock(WebRequest.class)));
         assertThat(notFound.getDetail()).isEqualTo("资源不存在：/api/x");
 
+        // detail 也要断：兜底文案被换成空串时，前端只会看到一个只有标题、没有原因的 400
+        assertThat(body(handler.handleExceptionInternal(new IllegalStateException("x"),
+                null, new HttpHeaders(), HttpStatus.BAD_REQUEST, mock(WebRequest.class))).getDetail())
+                .isEqualTo("请求未能完成：HTTP 400");
         assertThat(body(handler.handleExceptionInternal(new IllegalStateException("x"),
                 null, new HttpHeaders(), HttpStatus.BAD_REQUEST, mock(WebRequest.class))).getTitle())
                 .isEqualTo("请求参数不合法");

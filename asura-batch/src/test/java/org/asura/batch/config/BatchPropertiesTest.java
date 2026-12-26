@@ -1,5 +1,6 @@
 package org.asura.batch.config;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -60,5 +61,17 @@ class BatchPropertiesTest {
         assertThatThrownBy(() -> new BatchProperties(WORK_DIR, INPUT, 3, 5, -1))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("generate-count");
+    }
+
+    @Test
+    @DisplayName("三个数值的下界是闭区间：1 / 0 / 0 都能用")
+    void acceptsTheLowerBounds() {
+        // 只测"越界被拒"挡不住把边界写成 < 1 改成 <= 1：那样 chunk-size=1 也会被拒，
+        // 而它是最常见的"一次一条"调试配置
+        BatchProperties properties = new BatchProperties(WORK_DIR, INPUT, 1, 0, 0);
+
+        assertThat(properties.chunkSize()).isEqualTo(1);
+        assertThat(properties.skipLimit()).isZero();
+        assertThat(properties.generateCount()).isZero();
     }
 }

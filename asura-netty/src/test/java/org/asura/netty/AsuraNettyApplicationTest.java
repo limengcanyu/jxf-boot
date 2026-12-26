@@ -23,6 +23,44 @@ class AsuraNettyApplicationTest {
     @Test
     @DisplayName("上下文能起来，服务端按配置的端口监听，客户端也连上了")
     void contextStarts() throws Exception {
+        // freePort() 拿到的端口在真正 bind 之前有一段空窗，PIT 并行 8 个 minion 时
+        // 别的进程可能正好抢走它——表现为"单独跑 surefire 全绿、PIT 却报
+        // 1 tests did not pass without mutation"。撞上了就换个端口重来，不当作失败。
+        Exception last = null;
+        for (int attempt = 1; attempt <= 5; attempt++) {
+            try {
+                assertStartsOnFreePort();
+                return;
+            } catch (Exception e) {
+                // 只重试"端口被抢"这一类；真回归（接到别的 bean、配置没生效）要立刻红，
+                // 不能被重试吞掉——之前是无条件 catch 全部异常，等于把 5 次机会送给了真错误。
+                if (!isPortConflict(e)) {
+                    throw e;
+                }
+                last = e;
+                if (attempt > 1) {
+                    Thread.sleep(50L * attempt);
+                }
+            }
+        }
+        throw last;
+    }
+
+    /** 顺着 cause 链找 bind 冲突；Netty 用 java.net.BindException，Spring 会包两层。 */
+    private static boolean isPortConflict(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof java.net.BindException) {
+                return true;
+            }
+            String msg = t.getMessage();
+            if (msg != null && msg.contains("Address already in use")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void assertStartsOnFreePort() throws Exception {
         int port = freePort();
 
         try (ConfigurableApplicationContext context = new SpringApplicationBuilder(AsuraNettyApplication.class)

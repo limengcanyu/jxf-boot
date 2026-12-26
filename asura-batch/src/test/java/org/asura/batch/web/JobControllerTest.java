@@ -7,6 +7,7 @@ import java.util.Map;
 import org.asura.batch.service.JobService;
 import org.asura.batch.service.dto.LaunchCommand;
 import org.asura.batch.web.dto.JobExecutionResponse;
+import org.asura.batch.web.dto.JobInfoResponse;
 import org.asura.batch.web.dto.LaunchJobRequest;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -46,6 +47,14 @@ class JobControllerTest {
     }
 
     @Test
+    @DisplayName("launch 把服务层的结果原样返回（返回 null 等于触发成功却查不到执行号）")
+    void launchReturnsServiceResult() {
+        when(jobService.launch(eq("importPersonJob"), any(LaunchCommand.class))).thenReturn(response);
+
+        assertThat(controller.launch("importPersonJob", null)).isSameAs(response);
+    }
+
+    @Test
     @DisplayName("请求体里 runId 为 null → 服务端生成")
     void nullRunIdGeneratesRunId() {
         when(jobService.launch(eq("importPersonJob"), any(LaunchCommand.class))).thenReturn(response);
@@ -73,6 +82,23 @@ class JobControllerTest {
         controller.launch("importPersonJob", new LaunchJobRequest("nightly-20261217"));
 
         assertThat(capturedRunId()).isEqualTo("nightly-20261217");
+    }
+
+    @Test
+    @DisplayName("三个查询接口都是纯透传：返回 null 就等于前端永远看不到数据")
+    void queryEndpointsPassServiceResultsThrough() {
+        JobExecutionResponse another = new JobExecutionResponse(
+                2L, "numberPipelineJob", "run-2", "COMPLETED", "COMPLETED",
+                OffsetDateTime.now(), OffsetDateTime.now(), 3, 3, 0, List.of(), Map.of());
+        JobInfoResponse importJob = new JobInfoResponse("importPersonJob");
+        JobInfoResponse pipelineJob = new JobInfoResponse("numberPipelineJob");
+        when(jobService.listJobs()).thenReturn(List.of(importJob, pipelineJob));
+        when(jobService.executions("importPersonJob")).thenReturn(List.of(another));
+        when(jobService.execution(2L)).thenReturn(another);
+
+        assertThat(controller.list()).containsExactly(importJob, pipelineJob);
+        assertThat(controller.executions("importPersonJob")).containsExactly(another);
+        assertThat(controller.execution(2L)).isSameAs(another);
     }
 
     private String capturedRunId() {

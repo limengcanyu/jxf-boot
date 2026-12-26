@@ -125,6 +125,10 @@ class KafkaErrorHandlingConfigTest {
         // 主消费者的 delegate/default-type 不能漏到死信容器，否则坏报文在这里再炸一次
         assertThat(consumerFactory.getConfigurationProperties().keySet())
                 .noneMatch(key -> key.startsWith("spring.deserializer.") || key.startsWith("spring.json."));
+        // 只清 spring.* 那几条：谓词一旦写成"全清"，连 bootstrap.servers 也没了，
+        // 容器起不来且报错像"没配 Kafka 地址"，而上面那句 noneMatch 照样绿
+        assertThat(consumerFactory.getConfigurationProperties())
+                .containsKey(org.apache.kafka.clients.consumer.ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG);
 
         DefaultErrorHandler dltHandler = (DefaultErrorHandler)
                 ReflectionTestUtils.getField(factory, "commonErrorHandler");

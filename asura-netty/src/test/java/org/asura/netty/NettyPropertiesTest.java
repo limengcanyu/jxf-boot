@@ -60,6 +60,22 @@ class NettyPropertiesTest {
     }
 
     @Test
+    @DisplayName("1 和 65535 是两个合法端点，多一个少一个都不行")
+    void portBoundariesAreInclusive() {
+        // 边界写成 < 1 / <= 1 或 > 65535 / >= 65535 时，只有把两个端点都钉住才判得出来
+        assertThat(new NettyProperties.Server(1).port()).isEqualTo(1);
+        assertThat(new NettyProperties.Server(65535).port()).isEqualTo(65535);
+        assertThat(new NettyProperties.Client("127.0.0.1", 65535).port()).isEqualTo(65535);
+
+        assertThatThrownBy(() -> new NettyProperties.Server(65536))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("65536");
+        assertThatThrownBy(() -> new NettyProperties.Client("127.0.0.1", 0))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("netty.client.port");
+    }
+
+    @Test
     @DisplayName("主机名空白时回退到 127.0.0.1")
     void blankHostFallsBack() {
         NettyProperties properties = new NettyProperties(

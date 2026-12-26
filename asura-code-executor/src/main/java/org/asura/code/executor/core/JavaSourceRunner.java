@@ -3,6 +3,7 @@ package org.asura.code.executor.core;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.code.executor.config.CodeExecutorProperties;
 import org.asura.code.executor.dto.ExecuteResult;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.File;
@@ -50,8 +51,29 @@ public class JavaSourceRunner {
 
     private final CodeExecutorProperties properties;
 
+    /**
+     * 工作目录的创建方式。抽成字段是为了让"跑完删掉工作目录"能被确定性地测出来：
+     * 默认实现落在 {@code java.io.tmpdir}，而那个位置是全机器共享的，多个进程同时跑测试时
+     * 数目录会抖，"删除"这件事就没法用断言钉住（CI 上就假存活过一次）。
+     */
+    @FunctionalInterface
+    interface WorkDirFactory {
+        Path create(String prefix) throws IOException;
+    }
+
+    private final WorkDirFactory workDirFactory;
+
+    // 一旦有第二个构造器，Spring 就不再有"唯一构造器"可用，必须显式指认生产用的那个——
+    // 漏了它会报 `No default constructor found`，而且单元测试全绿（测试都是手工 new 的），
+    // 只有起上下文的 IT 才炸（run 51786628895 的 full job 就是 14 条 IT 全 ERROR）。
+    @Autowired
     public JavaSourceRunner(CodeExecutorProperties properties) {
+        this(properties, Files::createTempDirectory);
+    }
+
+    JavaSourceRunner(CodeExecutorProperties properties, WorkDirFactory workDirFactory) {
         this.properties = properties;
+        this.workDirFactory = workDirFactory;
     }
 
     /**
@@ -65,7 +87,7 @@ public class JavaSourceRunner {
         long start = System.nanoTime();
         Path workDir = null;
         try {
-            workDir = Files.createTempDirectory("asura-code-");
+            workDir = workDirFactory.create("asura-code-");
             Path sourceFile = workDir.resolve(className + ".java");
             Files.writeString(sourceFile, source, StandardCharsets.UTF_8);
 

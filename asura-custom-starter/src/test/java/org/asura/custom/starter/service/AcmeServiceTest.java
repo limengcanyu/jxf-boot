@@ -91,4 +91,10 @@ class AcmeServiceTest {
         assertThat(service.loginTimeout()).isEqualTo(Duration.ofSeconds(3));
         assertThat(service.checkLocation()).isTrue();
     }
+
+    @Test
+    @DisplayName("acme.check-location=false 要原样透出，别写死 true")
+    void checkLocationCanBeTurnedOff() {
+        assertThat(service("secret", false).checkLocation()).isFalse();
+    }
 }

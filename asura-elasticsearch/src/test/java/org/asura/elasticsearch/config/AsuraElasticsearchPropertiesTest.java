@@ -42,6 +42,18 @@ class AsuraElasticsearchPropertiesTest {
     }
 
     @Test
+    @DisplayName("页大小两个合法端点 1 与 MAX_PAGE_SIZE 都能绑定")
+    void acceptsBoundaryPageSizes() {
+        // `defaultPageSize < 1` 改 `<= 1` / `> MAX` 改 `>= MAX` 会把这两个合法值误拒，
+        // 而原来只测了 0、-5、MAX+1 三个越界侧，两个端点都空着
+        assertThat(new AsuraElasticsearchProperties(null, 1, Duration.ofSeconds(3)).defaultPageSize())
+                .isEqualTo(1);
+        assertThat(new AsuraElasticsearchProperties(
+                null, AsuraElasticsearchProperties.MAX_PAGE_SIZE, Duration.ofSeconds(3)).defaultPageSize())
+                .isEqualTo(AsuraElasticsearchProperties.MAX_PAGE_SIZE);
+    }
+
+    @Test
     @DisplayName("超时为 0 或负数时拒绝：设成 0 等于把每次查询都判死")
     void rejectsNonPositiveTimeout() {
         assertThatThrownBy(() -> new AsuraElasticsearchProperties(null, 10, Duration.ZERO))

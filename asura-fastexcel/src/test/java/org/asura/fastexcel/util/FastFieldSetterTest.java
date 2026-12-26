@@ -4,8 +4,10 @@ import org.asura.fastexcel.vo.OrderExcelFixedColumnVO;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.math.BigDecimal;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -397,5 +399,41 @@ class FastFieldSetterTest {
     @DisplayName("clearCache(null) 是空操作")
     void clearCacheNullIsNoOp() {
         FastFieldSetter.clearCache(null);
+    }
+
+    @Test
+    @DisplayName("clearCache 清的是「这一类 + 它的父类」，别的类的条目一个都不许动")
+    void clearCacheScopeIsClassAndItsSuperclasses() throws Exception {
+        FastFieldSetter.clearAllCache();
+        ChildVo child = new ChildVo();
+        FastFieldSetter.setFieldValue(child, "childField", "c");
+        FastFieldSetter.setFieldValue(child, "parentField", "p");
+        TypedVo other = new TypedVo();
+        FastFieldSetter.setFieldValue(other, "serial", 1L);
+
+        String childPrefix = ChildVo.class.getName() + "#";
+        String parentPrefix = ParentVo.class.getName() + "#";
+        String otherPrefix = TypedVo.class.getName() + "#";
+        assertThat(cachedFieldKeys()).anyMatch(key -> key.startsWith(childPrefix))
+                .anyMatch(key -> key.startsWith(parentPrefix))
+                .anyMatch(key -> key.startsWith(otherPrefix));
+
+        FastFieldSetter.clearCache(ChildVo.class);
+
+        // 少一行递归 -> 父类字段还留在缓存里；removeIf 的 startsWith 被换成 true -> 别的类也被清空
+        assertThat(cachedFieldKeys())
+                .as("清 ChildVo 应连父类条目一起清掉")
+                .noneMatch(key -> key.startsWith(childPrefix))
+                .noneMatch(key -> key.startsWith(parentPrefix))
+                .as("别的类的缓存不该被连带清掉")
+                .anyMatch(key -> key.startsWith(otherPrefix));
+    }
+
+    /** 缓存在私有静态字段里，只能反射看——它就是这个工具类对外承诺的"清干净"的实现面。 */
+    @SuppressWarnings("unchecked")
+    private static Set<String> cachedFieldKeys() throws Exception {
+        Field cache = FastFieldSetter.class.getDeclaredField("FIELD_CACHE");
+        cache.setAccessible(true);
+        return Set.copyOf(((Map<String, Field>) cache.get(null)).keySet());
     }
 }

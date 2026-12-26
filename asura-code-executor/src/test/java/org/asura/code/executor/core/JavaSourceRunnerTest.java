@@ -59,21 +59,30 @@ class JavaSourceRunnerTest {
     @Test
     @DisplayName("跑完必须把临时目录删掉：`finally` 里的 deleteQuietly 被删会留下垃圾")
     void runRemovesTempWorkingDirectory() throws IOException {
-        Path tmp = Path.of(System.getProperty("java.io.tmpdir"));
-        long before = countWorkDirs(tmp);
-
-        ExecuteResult result = runner(Duration.ofSeconds(20), 16384).run("Hello", """
-                public class Hello {
-                    public static void main(String[] args) {
-                        System.out.println("cleanup");
+        // 不能拿全局 java.io.tmpdir 做 before/after 计数：工作目录落在共用的 /tmp，
+        // 而 PIT 会 fork 多个 minion 同时跑测试，别的 minion 建/删目录会让计数抖——
+        // run 51781368252 的 1/3 片就是这么红的（"删除"那个变异在 runner 上假存活，
+        // 得分 98.1% 而不是本地的 98.7%）。改成注入一个私有目录，断言只看得见自己的东西。
+        Path privateTmp = Files.createTempDirectory("asura-code-private-");
+        JavaSourceRunner runner = new JavaSourceRunner(
+                new CodeExecutorProperties(true, Duration.ofSeconds(20), Duration.ofSeconds(60), 16384, 65536),
+                prefix -> Files.createDirectories(privateTmp.resolve(prefix + System.nanoTime())));
+        try {
+            ExecuteResult result = runner.run("Hello", """
+                    public class Hello {
+                        public static void main(String[] args) {
+                            System.out.println("cleanup");
+                        }
                     }
-                }
-                """);
+                    """);
 
-        assertThat(result.success()).isTrue();
-        assertThat(countWorkDirs(tmp))
-                .as("跑完临时目录必须清零（asura-code-* 是每次执行现建的）")
-                .isEqualTo(before);
+            assertThat(result.success()).isTrue();
+            assertThat(countWorkDirs(privateTmp))
+                    .as("跑完工作目录必须清零（asura-code-* 是每次执行现建的）")
+                    .isZero();
+        } finally {
+            JavaSourceRunner.deleteQuietly(privateTmp);
+        }
     }
 
     private static long countWorkDirs(Path tmp) throws IOException {

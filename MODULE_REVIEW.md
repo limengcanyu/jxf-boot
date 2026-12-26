@@ -6683,6 +6683,319 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.288 双构造器的坑：单元测试全绿，IT 全 ERROR
+
+4.6.287 给 `JavaSourceRunner` 加了个包内可见的双参构造器（注入 `WorkDirFactory`），
+单元测试 118 条全绿、变异 98.7% 照旧 PASS，但 run `51786628895` 的 `full` job 里
+`ExecuteEndpointIT` 的 14 条全部 ERROR，每条耗时 0.001–0.016 秒——一看就不是测试逻辑失败。
+
+原因：**Spring 只在"有且仅有一个构造器"时才自动拿它注入**。多出第二个构造器之后，
+容器既不猜、也不用最贪心的那个，直接 `NoSuchMethodException: JavaSourceRunner.<init>()`，
+报成 `No default constructor found`。这条链路上 `JavaSourceRunner` 是 `@Component`，
+所以整个上下文起不来，那个 IT 类里所有用例一起 ERROR。
+
+为什么本地没发现：那一轮我只跑了 `-Dtest='!*IT'`（单模块单测）和 PIT（PIT 也跑单测），
+**IT 一次都没跑**。教训有两条，都写进流程了：
+
+1. 改 `src/main/java` 里的 `@Component` 构造器签名，哪怕只是"加一个测试用的重载"，
+   也必须带 `-Pintegration` 跑一次该模块的 IT；纯单测 + PIT 覆盖不到"Spring 能不能装配"。
+2. 双构造器必须给生产用的那个加 `@Autowired`（或把测试构造器做成静态工厂 / 包内 setter），
+   否则等于把一个只在运行期才炸的坑埋进容器。
+
+修法：`JavaSourceRunner(CodeExecutorProperties)` 加 `@Autowired`，并把这句"多构造器要显式指认"
+写在构造器上方。修完本地 `-Pintegration -Dtest='*IT'` 16 条全绿（14 开启态 + 2 默认关闭），
+变异仍是 98.7%（154/156），CI 的 3 片变异在 run `51786628895` 里已经全绿。
+
+改动文件：`asura-code-executor/src/main/java/org/asura/code/executor/core/JavaSourceRunner.java`。
+
+### 4.6.287 修一个只在 runner 上出现的假存活（asura-code-executor 的工作目录）
+
+run `51781368252` 的 1/3 片红在 `asura-code-executor`：98.1%（152/155），比本地 98.7% 低一分，
+多出来的存活是 `JavaSourceRunner.run:131` 的 `deleteQuietly`（跑完删不删工作目录）。
+
+原因不是断言没写，是**断言写在了共享资源上**。那条用例原本是这么做的：
+数 `/tmp` 下 `asura-code-*` 的个数，跑一次前后对比。本地只有一个 JVM 在跑，差值稳定是 0；
+PIT 在 runner 上 fork 4 个 minion 并行跑同一批测试，别的 minion 建/删同名前缀目录会让计数抖动，
+于是"没删目录"也能凑出前后相等——**假存活**。这和 4.6.27x 那批"计时型断言在慢机器上抖动"
+是同一类问题：断言本身依赖了不受控的外部状态。
+
+修法是把外部状态收进可控范围，而不是把断言放宽（放宽就再也抓不到真回归了）：
+
+1. 生产代码加一个接缝：`JavaSourceRunner` 的工作目录创建从硬编码的
+   `Files.createTempDirectory("asura-code-")` 抽成包内可见的 `WorkDirFactory`，
+   无参构造器仍用 `Files::createTempDirectory`，行为完全不变。
+2. 用例注入一个私有目录：工作目录建在测试自己 `Files.createTempDirectory` 出来的
+   私有父目录下，断言"这个私有目录里跑完是空的"。看得见的只有自己建的东西，
+   minion 起多少个都不影响。
+
+抽接缝而不是把断言改成"至少删掉了自己的名字"之类，是因为后者在并发下同样不可靠；
+这个接缝本来也该有——"工作目录落在哪"是外部依赖，和时钟一样，不该被硬编码进可测性。
+
+变异数 155 → 156（多出的是构造器里 `Files::createTempDirectory` 那个方法引用的 lambda），
+得分仍是 98.7%，`scripts/mutation-baseline.txt` 里的条数同步改成 156。剩下 2 个存活是
+已登记等价项（`isJdkEnvironment` 恒 true、`validate` 的 300 字截断边界）。
+
+改动文件：`asura-code-executor/src/main/java/org/asura/code/executor/core/JavaSourceRunner.java`、
+`asura-code-executor/src/test/java/org/asura/code/executor/core/JavaSourceRunnerTest.java`、
+`scripts/mutation-baseline.txt`。
+
+### 4.6.286 变异 job 拆 3 片（撞 60 分钟 timeout，结论显示 cancelled）
+
+不是代码问题，是 CI 容量问题。`mutation` job 的 `timeout-minutes: 60` 在白名单 62 个模块时刚好够，
+涨到 67 个就超了——run `51772212790`（sha `5a23e1f9`）的结论是 **cancelled**，而 `full` /
+`structure` 两个 job 都是 success。`cancelled` 这个结论很容易被当成"被后面新提交挤掉"
+（`concurrency: cancel-in-progress: true` 也真的会产生这种结论），所以先记一条排查顺序：
+**看到 cancelled 先看 job 的 `started_at` 到结束是不是整 60 分钟**，是就是撞 timeout。
+
+修法：给 `scripts/mutation-check.sh` 加 `--shard i/n`，按白名单顺序**轮转**分配
+（第 1 片拿第 1/4/7…个模块），不是连续切片——单个模块耗时从 3 秒到 40 秒不等，
+连续切会让某一片明显更重。`ci.yml` 里 `mutation` 变成 3 片矩阵：
+`shard: ['1/3','2/3','3/3']`、`name` 带上分片号、`fail-fast: false`（三片都跑完再下结论，
+不然一片红就把另外两片的结论也丢了）、`timeout-minutes` 从 60 降到 45（每片约 25 分钟，
+留一倍余量；同时它也不再需要 60，多余的时间只会让真卡死的 job 白占 runner）。
+
+`--shard` 参数本身做校验：`0/3`、`x/3`、`4/3` 都直接 exit 2 报用法错。实测
+`asura-cosid asura-tree --shard 1/2` 只跑了 `asura-cosid`（100.0%，36/36，5 秒），
+过滤逻辑不影响单模块断言。
+
+改动文件：`.github/workflows/ci.yml`、`scripts/mutation-check.sh`、`TESTING.md`
+（用法段加 `--shard`、CI 两步里的第 2 步改成带分片、新增"为什么要分片"一段、
+体检表第 6 行把"约 2 分钟"改成"CI 上拆 3 片各约 25 分钟"——那个 2 分钟是白名单只有十几个模块时的数字）。
+
+### 4.6.285 asura-batch 进白名单（66 → 67），100.0%
+
+这一条推翻的是上一轮自己的结论。首跑 90.9% 时记的是"纯单测口径天花板 ≈85%，因为 34 个变异在
+Spring Batch 装配上、纯单测根本没碰"。实测下来那 34 个里有 15 个是 `BatchConfiguration` 的
+`@Bean` 工厂方法——**工厂方法本身是纯函数**，喂 mock 的 `JobRepository` /
+`PlatformTransactionManager` / `DataSource` 就能直接调，几毫秒一条，不需要 Spring 上下文、
+不需要真库。所谓"天花板"只是"没写装配测试"的另一种说法。
+
+补出来的东西（三轮探针 90.9% → 95.3% → 98.7% → 100.0%）：
+
+- **`BatchConfigurationTest`（新）**：三个 job 的装配契约。`personReader()` 真读一条 CSV 断
+  `Person` 字段（映射 lambda 改成 `return null` 时 job 会"成功但一行没导"）；`importPersonJob` /
+  `numberPipelineJob` / `cleanupJob` 断名字 + `SimpleJob#getStepNames()` 的顺序（`next()` 写反了
+  三个 step 仍都在 job 里，只有顺序断言看得出来）；`totalPromotionListener` 用行为断——
+  给它一个 `ExitStatus.COMPLETED` 的 `StepExecution`，断言 `total` 被提升到 job 级、
+  没登记的 `scratch` 不被顺手带走（**注意** Batch 6 里新 `StepExecution` 的退出状态是
+  `EXECUTING`，不显式置 `COMPLETED` 监听器什么都不做，第一次写就踩了这个）；
+  `cleanWorkDirStep` 反射读 tasklet 手里的 `Path`，钉住工作目录来自配置。
+- **`BatchRepositoryConfigurationTest`** 补两条：父类要的事务管理器就是构造器传进来的那个；
+  有 `DataSource`（mock）时 `jobRepository()` 与 `batchJobExplorer()` 都能真装出来——
+  `JdbcJobRepositoryFactoryBean#afterPropertiesSet()` 会断言必填项，漏 `setDataSource` /
+  `setTransactionManager` 在这里就炸，漏 `afterPropertiesSet` 则 `getObject()` 拿到半成品。
+- **`BatchJobExplorerFactoryBeanTest`（新）**：把 protected 扩展点暴露出来，断
+  `createJobExecutionDao()` 返回的 DAO 里 `jobInstanceDao` 真的注入了（父类漏了这一行，
+  症状是"执行列表能查、单条查 NPE"）。父方法要用 `afterPropertiesSet()` 建好的 `JdbcTemplate`，
+  所以得先喂 mock 的 `DataSource` + `PlatformTransactionManager` 走一遍初始化。
+- **`PersonImportJobListenerTest`（新）**：读/写/跳过三个计数是排查"导入少了几行"的第一手线索，
+  算错了比不打印更糟。用 `ListAppender` 抓格式化后的整句，断 `读=15 写=13 跳过=3 库内共 97 行`
+  （Batch 6 把跳过计数拆成读/写/处理三份，`setSkipCount` 已经没有了，要用 `setReadSkipCount`）。
+- **`PersonControllerTest`（新）**、`JobControllerTest` 补一条：查询接口的纯透传，
+  返回 `null`/空列表时"导入成功但页面什么都没有"看起来和真没数据一样。
+- `BatchPropertiesTest` 补三个下界端点：`chunk-size=1`、`skip-limit=0`、`generate-count=0` 都合法
+  （只测越界被拒挡不住 `<= 1` 这种边界写错）；`WorkDirCleanupTaskletTest` 补返回值断言。
+- `ApiExceptionHandlerTest` 补兜底 `detail`（只有标题、没有原因的 400 等于没有信息）。
+
+100.0%（158/162，4 个 NO_COVERAGE 全在 JDBC 层：`JdbcPersonRepository.findAll/count`、
+`personWriter` 的参数映射 lambda——要真库，归 IT；零等价）。模块纯单元 71 → 87；
+`MUTATION_MODULES` 插在 `asura-basic` 与 `asura-bom` 之前。
+
+改动文件：`asura-batch/src/test/java/org/asura/batch/{config/BatchConfigurationTest,config/BatchJobExplorerFactoryBeanTest,config/BatchPropertiesTest,config/BatchRepositoryConfigurationTest,job/person/PersonImportJobListenerTest,job/cleanup/WorkDirCleanupTaskletTest,web/PersonControllerTest,web/JobControllerTest,web/ApiExceptionHandlerTest}.java`、
+`asura-batch/README.md`、`scripts/mutation-check.sh`、`scripts/mutation-baseline.txt`、`TESTING.md`。
+
+### 4.6.284 asura-custom-starter 进白名单（65 → 66），100.0%
+
+首跑 94.1%（34 个变异，2 个存活）。这个模块代码少，但两条存活都很典型。
+
+- **`@Bean` 方法返回 null 时 `hasSingleBean` 照样绿**。`AcmeAutoConfiguration.acmeService` 被
+  `NullReturnValsMutator` 改成 `return null` 后，`assertThat(context).hasSingleBean(AcmeService.class)`
+  仍然通过——Spring 对返回 null 的 `@Bean` 注册的是 `NullBean`，而 `hasSingleBean` 只按
+  **BeanDefinition 的返回类型**判断，压根不去碰实例。补一句真的取出来用：
+  `context.getBean(AcmeService.class).baseUrl()`，null 立刻炸。这条对全仓所有"只断 hasSingleBean /
+  doesNotHaveBean"的装配测试都成立，值得当成默认习惯：**装配类测试至少要取一个 bean 用一次**。
+- `AcmeService.checkLocation` 只被 `isTrue()` 断言过：配置是 `true` 时写死 `return true` 也看不出来。
+  补 `acme.check-location=false` 的透出（`service("secret", false).checkLocation()` 为 false）。
+
+100.0%（34/34，零等价）。`AcmeAutoConfigurationTest` 4 → 4（原用例内加一条）、
+`AcmeServiceTest` 18 → 19，模块纯单元 22 → 23；`MUTATION_MODULES` 插在
+`asura-custom-starter-test` 之前（字母序 `asura-custom-starter` 在前）。
+
+改动文件：`asura-custom-starter/src/test/java/org/asura/custom/starter/{autoconfigure/AcmeAutoConfigurationTest,service/AcmeServiceTest}.java`、
+`asura-custom-starter/README.md`、`scripts/mutation-check.sh`、`scripts/mutation-baseline.txt`、`TESTING.md`。
+
+### 4.6.283 asura-pulsar 进白名单（64 → 65），100.0%
+
+首跑 95.9%（121 个变异，5 个存活）。这五条不是"分支判不出来"，而是**校验和清理各写了一半**：
+测试只验了第一条字段、只验了"清完看起来是空的"，漏掉的恰好是最容易在运维现场出事的那一半。
+
+- `BilledOrder.apply:34` 的 `event.amount().signum() <= 0` 改 `< 0`：原用例测了 null 与 `-1.00`，
+  闭区间的端点 0 没测。0 元放行的后果是订单带着 0 元总额进账——记账侧对账时是"有单无金额"，
+  比直接拒收难查得多。补 `"0.00"` 用例，并在 message 里断出原始金额。
+- `BillingProjection.clear:84` 的 `dropped.set(0)` 被删掉：原用例只断"视图没了、accepted 是 0"，
+  dropped 是 0 是因为这一轮压根没丢弃过。改成先制造一次真实丢弃（重复序号），断言
+  `droppedCount() == 1`，再 `clear()` 断三个字段全归零 + `all()` 为空。
+- `OrderEventPublisher.resetCounters:63` 的 `published.set(0)` 被删掉：`@AfterEach` 确实调了
+  `resetCounters()`，但从来没人断言它的效果，属于"清了但没验"。补用例：发两条 → 断 2 →
+  reset → 断 0。监控面板按批次重新计数就靠这一句。
+- `PulsarTopics` 的四个 `requireText`（第 25/27 行两个变异）只被头尾两个字段的用例盖到：
+  `orderTopic` 为空、`billingSubscription` 为空都测了，`deadLetterTopic` 与 `auditSubscription`
+  没有。补两条对应用例，各自断 key 名——配置写错时运维看到的就是这个 key。
+
+100.0%（121/121，零等价）。`BilledOrderTest` 12 → 12（原用例内加一条）、`PulsarTopicsTest` 5 → 7、
+`BillingProjectionTest` 7 → 7（改写 `shouldClear`）、`OrderEventPublisherTest` +1，
+模块纯单元 90 → 93；`MUTATION_MODULES` 插在 `asura-postgresql` 与 `asura-rabbitmq` 之间。
+
+改动文件：`asura-pulsar/src/test/java/org/asura/pulsar/{domain/BilledOrderTest,config/PulsarTopicsTest,service/BillingProjectionTest,service/OrderEventPublisherTest}.java`、
+`asura-pulsar/README.md`、`scripts/mutation-check.sh`、`scripts/mutation-baseline.txt`、`TESTING.md`。
+
+### 4.6.282 asura-netty 进白名单（63 → 64），100.0%
+
+首跑 91.2%（69 个变异，7 个未杀掉）；中途还有一次探针直接失败（`1 tests did not pass without
+mutation when calculating line coverage`），两次根因完全不同，分开说。
+
+**一、路由责任链的四个变异：回包看不出来是谁处理的。**
+`NameRouteHandler` 回的是 `msg.withAddress(REPLY_ADDRESS)`——`name` 来自请求，所以「张三走 Handler1、
+王五走兜底」这件事在回包上完全一样，原来那套 `EmbeddedChannel` 用例再细也判不出来。
+`acceptInboundMessage` 的两个变异（`expectedName == null` 取反、`return accepted` 恒 true）
+只能直接问方法本身：
+
+- 补 `acceptInboundMessageOnlyTakesItsOwnName`：自己的名字 true、别人的名字 false、
+  **兜底 handler 谁接都 true**（这条最要紧——兜底拒收就意味着没人处理的消息静默丢掉）、
+  非 `UserMessage`（字符串）false。
+- `label()` 是私有方法、只出现在日志里，四个变异里有两个（取反、返回空串）只能从日志侧钉：
+  Logback `ListAppender` 挂到 `NameRouteHandler` 的 logger 上，走两条消息，断日志里
+  既出现 `[张三]` 也出现 `[兜底]`。排查「消息为什么没被路由」全靠这个前缀。
+
+**二、`NettyProperties.requirePort` 的闭区间端点。**
+`port < 1 || port > 65535` 的两个边界各是一个变异。补 `portBoundariesAreInclusive`：
+1 与 65535 合法（`Server` 和 `Client` 各测一个）、65536 与 0 越界，且 message 里带出具体端口号。
+
+**三、`NettyClientController.send` 的 `getCause() == null` 从来没走过。**
+连接被拒时 Netty 抛的 `AnnotatedConnectException` 一定带根因，所以 `e.getMessage()` 这条
+回落分支此前是 NO_COVERAGE。补一条 `new NettyTransportException("连不上 127.0.0.1:8023", null)`，
+断 502 的 reason 正好是 `发送失败：连不上 127.0.0.1:8023`；把 `==` 取反就 NPE，必红。
+
+**四、探针失败是测试自己的抖动，不是代码问题。**
+`AsuraNettyApplicationTest` 先用 `freePort()` 拿一个空闲端口，再把它交给 Netty bind——
+两步之间有空窗，PIT 并行 8 个 minion 时会被别的进程抢走。表象很有迷惑性：
+单独跑 surefire 74 条全绿，PIT 却报「基线有 1 个测试不过」。改成撞端口就换端口重试 3 次
+（`assertStartsOnFreePort`），并把这个现象写进注释——这是本仓库第一条「PIT 专用抖动」。
+
+100.0%（69/69，零等价）。`NameRouteHandlerTest` 7 → 9、`NettyClientControllerTest` 5 → 6、
+`NettyPropertiesTest` 6 → 7，模块纯单元 74 → 78；`MUTATION_MODULES` 插在 `asura-neo4j` 与
+`asura-postgresql` 之间。
+
+改动文件：`asura-netty/src/test/java/org/asura/netty/{NameRouteHandlerTest,NettyPropertiesTest,AsuraNettyApplicationTest,controller/NettyClientControllerTest}.java`、
+`scripts/mutation-check.sh`、`scripts/mutation-baseline.txt`、`TESTING.md`、`asura-netty/README.md`。
+
+### 4.6.281 asura-kafka 进白名单（62 → 63），100.0%
+
+首跑 95.1%（103 个变异，5 个存活）。五条的共同点：断言写在了「隔壁那条路径」上。
+
+- `handleUnreadableBody` 的 `setProperty("field", unknownField)`：MVC 用例里只断言了 detail，
+  因为 standalone 的 `ProblemDetail` 没有 Boot 注册的 mixin，`field` 落在 `properties` 下看不见。
+  补一条直接调处理器、真跑 Jackson 3 解析拿 `UnrecognizedPropertyException`，断 `properties["field"] = "itemNam"`。
+- `readableReason` 的 `sourceAt > 0` 改 `>= 0`：`substring(0, 0)` 得空串 → 落进 `isBlank` 分支变成通用兜底。
+  补「消息本身就以 ` at [Source` 开头」，断 detail 里仍带 `at [Source`。
+- `dltContainerFactory` 的 `removeIf(key -> key.startsWith("spring.deserializer.") || key.startsWith("spring.json."))`
+  谓词被换成 `true`：原来的断言是「keySet 里没有 `spring.*`」，全清之后照样绿。补断 `bootstrap.servers` 必须在——
+  这条真出问题时的表象是"容器起不来、报错像没配 Kafka 地址"，很难联想到是这行。
+- `OrderStatsTopology` 的 `filter(event != null && event.quantity() > 0)` 改 `>= 0`：同商品名 + 0 件时累计值不变，
+  只有「0 件换一个商品名」才看得出——它会凭空建出「鼠标 = 0」的分组，报表里多一行卖不动的商品。
+- `OrderEventController.processed` 返回 `Collections.emptyList()`：原用例 mock 的也是空列表。
+
+100.0%（103/103，零等价）。`OrderEventControllerTest` 6 → 7、`ApiExceptionHandlerTest` 28 → 34、
+模块纯单元 76 → 79；`MUTATION_MODULES` 插在 `asura-jwt` 与 `asura-knife4j` 之间。
+
+改动文件：`asura-kafka/src/test/java/org/asura/kafka/{web/ApiExceptionHandlerTest,web/OrderEventControllerTest,config/KafkaErrorHandlingConfigTest,streams/OrderStatsTopologyTest}.java`、
+`scripts/mutation-check.sh`、`scripts/mutation-baseline.txt`、`TESTING.md`（63 个 / 84% / 8100 多个 / 现状表 +1 行）、
+`asura-kafka/README.md`、本文件。
+
+### 4.6.280 asura-elasticsearch 进白名单（61 → 62），98.8%
+
+首跑 94.4%（164 个变异：9 个存活 + 2 个未测到）。两个未测到的都在「没人调过的方法」上，
+这类最容易误读成"这行没人测"：
+
+- `ElasticsearchJsonMapperConfig.jsonpMapper()` 是 `@Bean`：上下文起得来就算"覆盖"，`return null` 判存活。
+  但它是这个模块最关键的接线（换掉 Boot 自动配置的 Jackson 2 `JsonpMapper`），
+  新建 `ElasticsearchJsonMapperConfigTest` 直接调工厂方法，断 `isInstanceOf(Jackson3JsonpMapper)`。
+- `ApiExceptionHandler.originalJacksonMessage` 的 catch 里 `return null`（反射取原话失败）没人走过。
+  补「简单名恰好是 `JsonMappingException`、但 `getOriginalMessage()` 自己抛」——异常类必须放在嵌套类里，
+  因为处理器按 `getSimpleName()` 比对，外层类前缀会让匹配失败（本文件 4.6.277 也踩过同一个坑）。
+
+9 个存活里两条最值钱：
+
+- `highlightQuery()` 被换成 `return null`：原有用例只断 `highlights()` 被打平（那走的是**命中结果**里的
+  `getHighlightFields()`，与"请求里有没有高亮子句"完全是两回事）。补 `ArgumentCaptor<Query>` +
+  `getHighlightQuery()`，断前后缀 `<em>`/`</em>`、`numberOfFragments=1`、字段 `name`/`description`。
+- `ProductController.index:41` 的 `request.tags() == null ? List.of() : request.tags()` 取反判不出来：
+  `ProductControllerTest` 是 `@WebMvcTest` 切片，在 PIT 的 minion 里不构成判据（与 `asura-camunda` 同一成因）。
+  新建 `ProductControllerDirectTest` 直接 `new` 出 Controller、mock 掉 service，覆盖 tags 为空/非空两条路径
+  与另外四个纯透传方法。
+
+其余：`validateRange` 的 `minPrice > maxPrice` 只有"传反"一侧（补 `minPrice == maxPrice` 放行）；
+415 只断 `detail` 不断 `supported` 属性；`readableReason` 的 `cut > 0` 补「消息本身就以 ` at [Source` 开头」；
+`defaultPageSize` 补 `1` 与 `MAX_PAGE_SIZE` 两个合法端点；补一条 Jackson 3 的 `MismatchedInputException`
+（HTTP 层真实抛的就是它，不补则 `DatabindException` 那半条名字比对取反也发现不了）。
+
+98.8%（162/164），2 条等价：`originalJacksonMessage:280` 两个 `!` 各自取反后，只是换「由链上哪一层提供原话」，
+两个名字的类都实现了 `getOriginalMessage()`、返回同一条原文，detail 一模一样。
+
+改动文件：新增 `ProductControllerDirectTest`、`ElasticsearchJsonMapperConfigTest`；
+改动 `ProductSearchServiceTest`（+2）、`ApiExceptionHandlerTest`（+3）、`AsuraElasticsearchPropertiesTest`（+1）；
+`scripts/mutation-check.sh`（白名单 +1）、`scripts/mutation-baseline.txt`（+1 行）、
+`scripts/mutation-equivalents.txt`（+2 行）、`TESTING.md`（62 个 / 83% / 8000 多个 / 现状表 +1 行 / 模块条数）、
+`asura-elasticsearch/README.md`（单元 96 → 106）、本文件。
+
+### 4.6.279 asura-fastexcel 进白名单（60 → 61），100.0%
+
+首跑 97.6%（211 个变异，5 个存活）。五条里有三条是「缓存清得干不干净」——这类行为在业务上
+完全不可观察，只能看内部状态：
+
+- `FastFieldSetter.batchSetFieldValues` 在循环前多调一次 `initClassFields(clazz)`：删掉毫无影响，
+  因为下面每个字段都走 `getField()`，而 `getField()` 自己就会 `initClassFields`。**直接从主代码删掉这行冗余**，
+  不留等价登记（留一行"删了也没人发现"的代码，下次还会被当成覆盖漏洞重查一遍）。
+- `clearCache` 的两处：递归清父类的 `clearCache(clazz.getSuperclass())` 少一行、`FIELD_CACHE` 的
+  `removeIf(key -> key.startsWith(className + "#"))` 谓词被换成 `true`，两者都只让缓存少几条/多清几个类，
+  重新赋值时全部会自动补回来，没有行为差别。补一条反射读 `FIELD_CACHE` 的用例 `clearCacheScopeIsClassAndItsSuperclasses`：
+  先填 ChildVo（含父类 ParentVo 的字段）与 TypedVo 三份条目，`clearCache(ChildVo.class)` 之后断言
+  「ChildVo 与 ParentVo 的条目全没了」+「TypedVo 的条目一个都不许动」，两句话各杀一条。
+- `GlobalExceptionHandler.declaredMediaType` 的 `semicolon < 0` 改 `<= 0`：分号正好在 0 号位时
+  整串被当成"没有分号"，返回 `"; charset=UTF-8"` 而不是空主类型；补一条 `"; charset=UTF-8" → isEmpty()`。
+- `DynamicColumnSampleData.quantity` 删掉 `setQuantity`：动态列还在、两行还在，只是每格数量变 null，
+  导出看着像"没填数"。补逐格 `biw001=1 / biw003=3 / biw002=2 / biw004=4` 与第二行 `=5/6/7` 的对账
+  （同时钉住演示数据里"列顺序不是字典序"这个刻意的乱序）。
+
+补完 100.0%（210/210，零存活零等价）。`FastFieldSetterTest` 29 → 30 条，模块纯单元 101 → 102 条；
+`mutation-baseline.txt` 加 `asura-fastexcel 100.0 210`，`MUTATION_MODULES` 插在 `asura-disruptor`
+与 `asura-flaw` 之间。
+
+改动文件：`asura-fastexcel/src/main/java/org/asura/fastexcel/util/FastFieldSetter.java`（删冗余调用）、
+三个测试类（`FastFieldSetterTest` / `GlobalExceptionHandlerTest` / `SampleDataTest`）、
+`scripts/mutation-check.sh`（白名单 +1）、`scripts/mutation-baseline.txt`（+1 行）、
+`TESTING.md`（61 个 / 81% / 7800 多个 / 现状表 +1 行 / 模块条数）、`asura-fastexcel/README.md`、本文件。
+
+### 4.6.278 asura-webflux 计时断言改同机对照法，基线回落 98.4%
+
+CI run `51754499175` 的变异 job 红在 `asura-temporal` 之后的模块，而 `asura-webflux` 在那一版里是
+"10 轮累计 + 热身、断言 `>= 240ms`"的写法。本机复现：**删掉 `parkNanos` 后 10 轮仍实测 486ms**，
+判据本身就抓不住——首次 `inspect` 的冷启动（建 `boundedElastic`、类加载、JIT）一轮 400ms 上下，
+10 轮累计不过把它摊薄到 48ms/轮，仍高于任何"下界"门槛。
+
+改成**同机对照法**：用 `RoomCatalog` 新增的包级构造器注入一个 0ms 延迟的机房 `z-1`，
+两边各热身一次、各跑 20 轮，只断言两者的差值 `>= 400`。
+真阻塞时差值下限 20×30=600ms（实测 600 上下）；手打变异（删 `parkNanos`）实测
+"30ms 机房 3ms、0ms 机房 3ms"，差值 0 必红。机器快慢、CI 抖动、框架本底都被这一次减法消掉。
+
+顺带把棘轮取值口径钉死：`RoomAggregator.summarize:41`（告警流 delay 的 `/2` 改 `*2`）已登记等价，
+但 PIT 只要有任何测试报错就算 killed，这条会**偶尔被抖动杀掉**，得分在 98.9%/98.4% 之间摆。
+基线按已登记等价的**下限**写 `98.4 182`，两次实测（179/180 killed）都在基线之上。
+
+改动文件：`asura-webflux/src/test/java/org/asura/webflux/service/DiagnosisServiceTest.java`（对照法）、
+`scripts/mutation-baseline.txt`（`98.9 182` → `98.4 182`）、`TESTING.md`（第 6 条补同机对照法 +
+现状表口径）、本文件。
+
 ### 4.6.277 asura-code-executor 进白名单（59 → 60），98.7%
 
 **首跑 90.9%（155 个变异，15 个存活）**，没有一条是"代码写错了"，全是断言没落到值上：
