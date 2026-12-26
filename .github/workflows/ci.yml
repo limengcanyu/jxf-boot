@@ -168,6 +168,16 @@ jobs:
             | tail -20 | tr '\n' '|' | cut -c1-2500)
           echo "::error::变异测试失败（日志 ${LOG}）：${FAILED:-（没抓到 FAIL 行）}；上下文：${CONTEXT}"
 
+          # 「上下文」那一条按 20 行截，存活变异一多就只剩末尾几条——run 51916847423 里
+          # asura-ai-alibaba 报 14 个存活，注记只露出 5 个 Calculator 的（本地复现是 13 个、
+          # 这 5 个排在最前），多出来的那个是哪一行完全看不出来。单独给一条注记，按
+          # 「缩进行 + Class.method:行号」的形态把存活变异整段捞出来，不再和别的匹配行抢额度。
+          SURVIVORS=$(grep -E "^ +[A-Za-z][A-Za-z0-9_.]*:[0-9]+" "$LOG" 2>/dev/null \
+            | head -60 | tr '\n' '|' | cut -c1-5000)
+          if [ -n "$SURVIVORS" ]; then
+            echo "::error::存活变异清单（${SURVIVORS}）"
+          fi
+
           # "构建或分析失败"这种结论在 mut.log 里只有一行 `✗ 构建或分析失败，日志：/tmp/mutation-<模块>.log`，
           # 真正原因（PIT 的 PluginExecutionException / 覆盖率生成失败 / 测试抖动）在那个模块日志里。
           # 日志本身下不下来（匿名 403），所以把尾部压进第二条注记。
