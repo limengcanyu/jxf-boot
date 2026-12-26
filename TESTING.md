@@ -2534,7 +2534,7 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 每行存活变异都直接给到 `类.方法:行号`，照着补断言即可。
 
-### 十条硬规矩
+### 十一条硬规矩
 
 0. **口径是"纯单测"，IT 不参与，也不该参与**。根 pom 里 pitest 配了 `excludedTestClasses` 为
    `**.*IT`，surefire 也 exclude 了 `**/*IT.java`——后者才是真正生效的那条（pitest-maven 会继承
@@ -2649,6 +2649,15 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    炸的是内存；后者（`98.1% < 99.39%`）是真实的断言漏洞，重试一万次也是同一个分数，必须去补断言。
    另外 `cancelled` 也不等于"被新提交挤掉"：`concurrency: cancel-in-progress: true` 会产生这个结论，
    `timeout-minutes` 撞上限也是这个结论——先看 job 的 `started_at` 到结束是不是整 60 分钟。
+10. **动了装配、SQL/DDL、配置绑定，必须跑一次该模块的 IT**：`./scripts/it-check.sh <模块>`。
+
+   判据是"单测口径根本看不到这类坏法"：`-Dtest='!*IT'` 不启动 Spring 上下文，
+   所以"bean 装不装得起来"、"这条 SQL 在真库上过不过"、"新加的配置项绑得上吗"三条它一条也覆盖不到。
+
+   4.6.288 是现成的例子：给 `JavaSourceRunner` 加了个测试用的第二构造器，118 条单测全绿、
+   PIT 98.7% 照旧 PASS，但 Spring 失去"唯一构造器"依据，容器里 `ExecuteEndpointIT` 14 条全 ERROR。
+   4.6.290 把这一步做成一条命令：Docker 不可用直接退 2（不让它静默跳过）、
+   跑完把每个模块的条数/失败/跳过摊开、`skipped > 0` 判失败、收尾只清 `org.testcontainers=true` 的容器。
 
 ### 与覆盖率的关系
 
@@ -2935,6 +2944,7 @@ Jackson 2 与 3 序列化普通 POJO 的输出一致；H2 兼容模式能跑通�
 ./scripts/healthcheck.sh asura-kafka            # 该模块 13 项 + 单测 + 覆盖率
 ./scripts/healthcheck.sh asura-kafka --with-it  # 再加 IT，结束后自动清容器
 ./scripts/healthcheck.sh asura-kafka --no-test  # 只跑静态
+./scripts/it-check.sh asura-kafka               # 只跑该模块的 IT（改完装配/SQL/配置随手验）
 ./scripts/healthcheck-report.sh                 # 重新生成 HEALTHCHECK.md
 ```
 
@@ -2999,6 +3009,9 @@ docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{
 | 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字 等 13 项 |
 | 6 | 变异测试（仅 `--with-mutation`） | `mutation-check.sh --all` | 白名单模块的断言被写弱/被删，覆盖率看不出来（见 9.5 节），CI 上拆 3 片各约 25 分钟 |
 | 7 | 清容器 | `docker rm -f` 只清 `label=org.testcontainers=true` | 不清会占满 Docker 内存，后面的容器起不来（`io_setup() failed with EAGAIN`） |
+
+第 3 步是发版闸门（扫全仓现存报告）；日常改一处用 `./scripts/it-check.sh <模块>` 顶上去，
+它把同一套判据（Docker 不可用退 2、`skipped > 0` 判失败、收尾清容器）压成一条命令。
 
 ### 第 4 步为什么要两条：全局门槛 + 模块级基线
 
