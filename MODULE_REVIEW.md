@@ -6683,6 +6683,38 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.289 试过让 PIT 跑 IT，结论是"不该跑"（附实测证据）
+
+`asura-batch` 最后剩的 4 个 `NO_COVERAGE` 都在 JDBC 层（`JdbcPersonRepository.findAll/count`、
+`personWriter` 的参数映射 lambda）。第一反应是"让 PIT 也跑 IT 不就行了"，于是做了个 spike：
+
+```
+mvn -pl asura-batch -Pintegration test-compile pitest:mutationCoverage \
+    -DtargetTests='org.asura.batch.*Test,org.asura.batch.*IT' -Dthreads=1
+```
+
+结果：`Sending 20 test classes to minion`、`Calculated coverage in 4 seconds`、`Mutations with no
+coverage 4`——**IT 一个都没进去**。再补 `-DexcludedTestClasses=`（根 pom 里那里写着 `**.*IT`）
+也没有变化。原因是 pitest-maven 会读**当前模块 surefire 的 excludes**（根 pom：
+`<exclude>**/*IT.java</exclude>`，注释写着"单元测试不允许依赖外部中间件"），而 IT 之所以慢
+也正是这条规则的初衷。
+
+同时确认了这 4 行**确实被 IT 断言住**，不是没人管：
+
+- `PersonImportJobIT.importsEveryRowAndUpperCaseNames` 用 `containsExactly(...)` 逐条比对
+  `findAll()` 的结果（列顺序、大小写都对）；
+- 同类的 `rejectsSameRunIdTwice` / `differentRunIdImportsAgain` 断 `count()` 是 5 和 10；
+- `PersonImportSkipIT` 断的是跳过后库里剩下什么。
+
+所以结论是**不改**：把 IT 塞进 PIT 意味着每个变异都要重启一次 Spring 上下文 + 一个
+Testcontainers MySQL，162 个变异就是 162 次容器起停；而能多保护的只有 4 个变异。收益/代价差三个数量级。
+
+留下的判据（写进 `TESTING.md` 9.5）：**变异测试的口径是"纯单测能不能断言住"，JDBC/SQL 这类
+只有真库才有的行为由 IT 负责，两边不重叠、也不互相替代**。看到 `NO_COVERAGE` 先问"这行是不是
+只有 IT 能跑到"，是就归 IT，不要为了消灭数字去改 PIT 的排除规则。
+
+改动文件：`TESTING.md`（9.5 节补一段"为什么 IT 不参与变异测试"+ 这次 spike 的实测数字）。
+
 ### 4.6.288 双构造器的坑：单元测试全绿，IT 全 ERROR
 
 4.6.287 给 `JavaSourceRunner` 加了个包内可见的双参构造器（注入 `WorkDirFactory`），

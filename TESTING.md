@@ -2534,7 +2534,17 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 
 每行存活变异都直接给到 `类.方法:行号`，照着补断言即可。
 
-### 九条硬规矩
+### 十条硬规矩
+
+0. **口径是"纯单测"，IT 不参与，也不该参与**。根 pom 里 pitest 配了 `excludedTestClasses` 为
+   `**.*IT`，surefire 也 exclude 了 `**/*IT.java`——后者才是真正生效的那条（pitest-maven 会继承
+   当前模块 surefire 的 excludes，所以命令行传 `-DexcludedTestClasses=` 也放不进来）。
+   实测（4.6.289）：带 `-Pintegration -DtargetTests='...Test,...IT'` 跑 `asura-batch`，
+   仍然是 `Sending 20 test classes`、`Calculated coverage in 4 seconds`，IT 一个没进。
+   代价也解释了为什么不该进：每个变异都要重启一次 Spring 上下文 + 一个 Testcontainers MySQL，
+   `asura-batch` 162 个变异就是 162 次容器起停，而 JDBC 层只多保护 4 个变异。
+   **判据**：看到 `NO_COVERAGE` 先问"这行是不是只有真库/真中间件才跑得到"——是就归 IT，
+   并在文档里写清它被哪条 IT 断言住，不要为了消灭数字去改排除规则。
 
 1. **只进白名单模块**。PIT 会把每个变异都重跑一遍测试，有 Spring 上下文启动的模块一分钟起步。
    白名单现在 67 个（`scripts/mutation-check.sh` 的 `MUTATION_MODULES`，字母序）：
