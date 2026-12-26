@@ -179,7 +179,7 @@ cosid:
 ## 7. 测试
 
 ```bash
-# 单测：28 条单元测试，不启 Spring、不连库
+# 单测：29 条单元测试，不启 Spring、不连库
 mvn -B -o -pl asura-cosid test
 
 # IT：15 条集成测试（jdbc 9 + redis 6），Testcontainers 起 mysql:8.4 / redis:7-alpine，走真实 HTTP
@@ -190,7 +190,7 @@ mvn -B -o -Pintegration -pl asura-cosid -Dsurefire.skip=true -DskipITs=false ver
 docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")
 ```
 
-28 条单元测试分成四组：`IdGeneratorServiceTest`（7 条，生成器怎么用、槽位字段映射、
+29 条单元测试分成四组：`IdGeneratorServiceTest`（8 条，生成器怎么用、槽位字段映射、
 剩余秒数钳零）、`IdGeneratorControllerTest`（6 条，五个端点 → Service 的委托 + 没有槽位抛 404）、
 `ApiExceptionHandlerTest`（12 条，业务 400/404/500 与框架 400/404/405/406/415/5xx 的三件套，
 以及 405 的 `Allow` 头不能被吞）、`AsuraCosidApplicationTest`（3 条，注解在、构造器无副作用、

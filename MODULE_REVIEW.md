@@ -6683,6 +6683,42 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.291 依赖巡检收口：107 个受管坐标全部在最新版（cosid 5.1.2 → 5.1.3）
+
+回归闸齐了之后，唯一还会"明天突然变红"的就是依赖。跑 `check-deps-latest.sh`（原来只在体检里作为
+第 14 项、需要 `--with-deps` 才开）：107 个受管第三方坐标里只过时 1 个。
+
+| 坐标 | 当前 | 最新 | 级别 |
+| :--- | :--- | :--- | :--- |
+| `me.ahoo.cosid:cosid-bom` | 5.1.2 | 5.1.3 | patch |
+
+`asura-cosid` 的 starter 与 `cosid-store-jdbc/-redis` 由 BOM 统一管版本，所以只动根 pom 一行。
+
+第一次升完 `install` 报 `cosid-spring-boot-autoconfigure:jar:5.1.3 was not found in
+https://maven.aliyun.com/... during a previous attempt`——是**本地仓库缓存了"上次没找到"这个否结论**
+（5.1.3 是 12-24 才发的，镜像当时还没同步），不是真的不存在：直接 `curl` 阿里云和 Central 的
+`5.1.3/cosid-spring-boot-autoconfigure-5.1.3.jar` 都是 200。加 `-U` 强制更新即通过。
+判据写在这里：**看到 `was not found ... during a previous attempt` 先直连仓库确认 200，再 `-U`，
+不要立刻怀疑版本号写错或降版本**。
+
+验完三件（依赖升级会同时动行为与断言强度，所以三件都要看）：
+
+| 项 | 结果 |
+| :--- | :--- |
+| `asura-cosid` 单测 | 29 条全绿 |
+| `./scripts/it-check.sh asura-cosid` | 15 条 IT 全绿（真库/Redis 容器，收尾清 3 个） |
+| 变异得分 | 100.0%（36/36），与基线一致 |
+
+复查 `--no-cache`：过时 0 处、无法查询 0 个（第一次那份报告里的
+`com.baomidou:mybatis-plus-jsqlparser URLError` 是瞬时网络问题，重查即消失）。
+
+顺手修了一处文档数字陈旧：`asura-cosid/README.md` 写"28 条单元测试 / `IdGeneratorServiceTest` 7 条"，
+实际是 29 / 8（`check-doc-numbers.sh` 判"问题 1 处"才发现）。这类偏差不影响构建，但会让"条数"这个
+最容易核对的信号失效。
+
+改动文件：`pom.xml`（`cosid-bom` 5.1.2 → 5.1.3）；`asura-cosid/README.md`（28→29、7→8 条）；
+`MODULE_REVIEW.md`（本条）。
+
 ### 4.6.290 把"跑一次 IT"做成一条命令（`scripts/it-check.sh`）
 
 4.6.288 的教训只有一句：**单测绿不等于上下文起得来**。但那条教训当时只是写进文档的一句话，
