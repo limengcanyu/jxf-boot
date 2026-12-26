@@ -3019,13 +3019,26 @@ docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{
 模块覆盖率本来就低的（0%、个位数）也在基线里。基线的作用不是"要求 90%"，而是
 **"不许比昨天更差"** —— 对一个已有 71 个模块的仓库，这是唯一不会引发大规模返工的门槛。
 
+**剩下那几个没到 100% 的模块，逐个看过，都不是缺口**（2026-12 复查）：
+
+| 模块 | 分数 | 没覆盖到的是什么 |
+| :--- | :--- | :--- |
+| `asura-custom-starter` | 95.24% | `AcmeService.sign` 的 `catch (GeneralSecurityException)`：`Mac.getInstance("HmacSHA256")` 与 `init` 在 JDK 上不会抛这个异常（空 key 抛的是 `IllegalArgumentException`），没有接缝能制造，属于不可达的防御分支 |
+| `asura-netty` | 97.50% | `AsuraNettyApplication.main`（起真进程）+ `NettyClientController` 的 `InterruptedException` / `ExecutionException` 两个出口——要构造这两种异常得给连接层加接缝，收益是把 97.5 变 100，代价是生产类多一个只为测试存在的注入点 |
+| `asura-pulsar` | 97.82% | 不是缺口，是 **JaCoCo 的行归属**：`BilledOrder.nextStatus` 里四个 `: illegal(type)` 每个 4 条指令记成未覆盖，但同一份报告里 `illegal()` 方法体（第 61 行）覆盖 12 条指令、对应测试也确实在断言异常消息；PIT 对该模块 121 个变异零 `NO_COVERAGE`，也印证这几行真的跑到了 |
+| `asura-batch` | 99.27% | `JdbcPersonRepository` 的 `findAll`/`count` 与 `personWriter` 的参数映射：要真库，归 `-Pintegration` 的 IT；PIT 口径（`-Dtest='!*IT'`）看不到它们，所以是 4 个 `NO_COVERAGE` |
+| `asura-test` | 75.10% | 测试工具模块，本身就是被别的模块用的"辅助代码"，结构上不会全被执行 |
+
+结论：行覆盖率这条线已经到底，**再往上要加的是接缝而不是测试**。判断标准固定在"这行到底有没有可能被执行"：
+不可达的防御分支留着并在表里写清楚，比为了 100% 往生产类里塞测试专用构造器更划算。
+
 ### 这几道闸挡不住什么（别把它们当万灵药）
 
 反向验收（`MODULE_REVIEW` 4.6.238）确认了它们会红，同时也确认了两条边界：
 
 | 挡不住 | 为什么 | 现在靠什么 |
 | :--- | :--- | :--- |
-| 删掉测试类、但保留原有调用路径 | 行覆盖率记的是"执行过"不是"断言过"：删掉 `TreeQueryServiceTest` 后 `TreeControllerTest` 仍把该类的每一行跑了一遍，覆盖率停在 100.00% | 变异测试（第 9.5 节）：改的是**生产的字节码**而不是测试，删掉断言后变异立刻存活。已覆盖 3 个白名单模块，其余模块靠 code review |
+| 删掉测试类、但保留原有调用路径 | 行覆盖率记的是"执行过"不是"断言过"：删掉 `TreeQueryServiceTest` 后 `TreeControllerTest` 仍把该类的每一行跑了一遍，覆盖率停在 100.00% | 变异测试（第 9.5 节）：改的是**生产的字节码**而不是测试，删掉断言后变异立刻存活。白名单 67 个模块（75 个里除 4 个纯 POM 聚合、4 个明确排除的全都在），其余靠 code review |
 | 断言被改弱（`assertThat(x).isEqualTo(1)` → 只要不为 null） | 同上，覆盖率不变，测试也照样绿 | 同上。变异测试对"弱断言"敏感，因为它改的是返回值/边界，弱断言挡不住 |
 | 白名单之外模块的断言强度 | 变异测试要重跑每个变异对应的测试，Spring 上下文模块一分钟起步，全仓跑不现实 | 只对 3 个纯单测模块把关；扩白名单的标准写在 9.5 节 |
 
