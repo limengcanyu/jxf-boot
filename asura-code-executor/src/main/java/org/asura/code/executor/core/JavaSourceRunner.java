@@ -3,6 +3,7 @@ package org.asura.code.executor.core;
 import lombok.extern.slf4j.Slf4j;
 import org.asura.code.executor.config.CodeExecutorProperties;
 import org.asura.code.executor.dto.ExecuteResult;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.File;
@@ -62,6 +63,10 @@ public class JavaSourceRunner {
 
     private final WorkDirFactory workDirFactory;
 
+    // 一旦有第二个构造器，Spring 就不再有"唯一构造器"可用，必须显式指认生产用的那个——
+    // 漏了它会报 `No default constructor found`，而且单元测试全绿（测试都是手工 new 的），
+    // 只有起上下文的 IT 才炸（run 51786628895 的 full job 就是 14 条 IT 全 ERROR）。
+    @Autowired
     public JavaSourceRunner(CodeExecutorProperties properties) {
         this(properties, Files::createTempDirectory);
     }

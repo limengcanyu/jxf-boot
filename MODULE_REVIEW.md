@@ -6683,6 +6683,31 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.288 双构造器的坑：单元测试全绿，IT 全 ERROR
+
+4.6.287 给 `JavaSourceRunner` 加了个包内可见的双参构造器（注入 `WorkDirFactory`），
+单元测试 118 条全绿、变异 98.7% 照旧 PASS，但 run `51786628895` 的 `full` job 里
+`ExecuteEndpointIT` 的 14 条全部 ERROR，每条耗时 0.001–0.016 秒——一看就不是测试逻辑失败。
+
+原因：**Spring 只在"有且仅有一个构造器"时才自动拿它注入**。多出第二个构造器之后，
+容器既不猜、也不用最贪心的那个，直接 `NoSuchMethodException: JavaSourceRunner.<init>()`，
+报成 `No default constructor found`。这条链路上 `JavaSourceRunner` 是 `@Component`，
+所以整个上下文起不来，那个 IT 类里所有用例一起 ERROR。
+
+为什么本地没发现：那一轮我只跑了 `-Dtest='!*IT'`（单模块单测）和 PIT（PIT 也跑单测），
+**IT 一次都没跑**。教训有两条，都写进流程了：
+
+1. 改 `src/main/java` 里的 `@Component` 构造器签名，哪怕只是"加一个测试用的重载"，
+   也必须带 `-Pintegration` 跑一次该模块的 IT；纯单测 + PIT 覆盖不到"Spring 能不能装配"。
+2. 双构造器必须给生产用的那个加 `@Autowired`（或把测试构造器做成静态工厂 / 包内 setter），
+   否则等于把一个只在运行期才炸的坑埋进容器。
+
+修法：`JavaSourceRunner(CodeExecutorProperties)` 加 `@Autowired`，并把这句"多构造器要显式指认"
+写在构造器上方。修完本地 `-Pintegration -Dtest='*IT'` 16 条全绿（14 开启态 + 2 默认关闭），
+变异仍是 98.7%（154/156），CI 的 3 片变异在 run `51786628895` 里已经全绿。
+
+改动文件：`asura-code-executor/src/main/java/org/asura/code/executor/core/JavaSourceRunner.java`。
+
 ### 4.6.287 修一个只在 runner 上出现的假存活（asura-code-executor 的工作目录）
 
 run `51781368252` 的 1/3 片红在 `asura-code-executor`：98.1%（152/155），比本地 98.7% 低一分，
