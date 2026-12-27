@@ -6703,7 +6703,9 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 `healthcheck.sh --with-it`。`healthcheck-report.sh` 生成的第六节文案同步改成新命令。
 
 顺手刷新了 `HEALTHCHECK.md`（上次生成是 12-24，`asura-batch` 还写着 71 条、实际 87 条等 65 行陈旧数据）。
-它是生成物，刷新比手改可靠；刷新后暴露出 `asura-basic` 的 README 数字与实际不符（文档侧待办，与本次无关）。
+它是生成物，刷新比手改可靠。刷新后 `asura-basic` 那行多了"数字待复核"——它的判定是
+"README 写了集成条数、但本地没有 `failsafe-reports`"（⏳，只代表报告不是本轮生成的），
+单独查该模块是 `✓ 61/61`、`⏳ 21/21`，README 没写错。
 
 验证：`it-check.sh asura-cosid` 收尾输出 `已清 3 个测试容器、0 个孤儿匿名卷 / 残留：容器 0，孤儿匿名卷 0`，
 15 条 IT 全绿。
