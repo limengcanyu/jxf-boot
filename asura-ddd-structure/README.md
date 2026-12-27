@@ -189,7 +189,7 @@ inventoryApi.reserve(pid, qty);                                // 占用；不�
 # 单元测试 145 条（不启 Spring、秒级）——行覆盖 747/747 = 100%，分支 137/137 = 100%
 mvn -B -pl asura-ddd-structure -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（13 条，Testcontainers 起真实 MySQL 8.4，约 30 秒）
+# 集成测试 13 条（Testcontainers 起真实 MySQL 8.4，约 30 秒）
 mvn -B -pl asura-ddd-structure -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 跑完清测试容器（只清 Testcontainers 标签，不动自己的库）

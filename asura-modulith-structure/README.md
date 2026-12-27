@@ -201,7 +201,7 @@ order.OrderSettlementListener
 # 单元测试 80 条（不连库、不启完整上下文），行覆盖 248/248 = 100%、分支 56/56 = 100%、方法 81/81
 mvn -B -pl asura-modulith-structure -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 15 条（Testcontainers 起真实 MySQL 8.4），IT 归 failsafe，必须在 integration profile 下 verify
+# 集成测试 15 条（Testcontainers 起真实 MySQL 8.4），IT 归 failsafe，必须在 integration profile 下 verify
 mvn -B -pl asura-modulith-structure -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pcoverage,integration
 
 # 跑完清测试容器（只清 Testcontainers 标签，不动自己的库）

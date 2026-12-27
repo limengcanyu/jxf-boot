@@ -6683,6 +6683,29 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.302 容器批次：`asura-ddd-structure` 与 `asura-modulith-structure` 的集成条数落地
+
+上一条把不需要容器的集成条数补完了，这轮开容器批次，先做两个"用 Testcontainers 起真实 MySQL 8.4"的模块：
+
+| 模块 | 单元 | 集成 | 起什么 |
+| --- | --- | --- | --- |
+| `asura-ddd-structure` | 145 | 13 | MySQL 8.4（Testcontainers），一条 IT 一个商品 `k1..k7`，不做用例间串场 |
+| `asura-modulith-structure` | 80 | 15 | MySQL 8.4（Testcontainers），IT 之间共用一个库，事件落地用 `Wait.until` 轮询 |
+
+两轮 `it-check.sh` 都是"条数对、失败 0、错误 0、跳过 0"，收尾各清掉 2 个测试容器、0 个孤儿匿名卷，
+`残留：容器 0，孤儿匿名卷 0`——按纪律只碰 `label=org.testcontainers=true`，用户自己的
+`asura-mysql` 那些一个没动。
+
+README 里这两处原本写着 `集成测试（13 条…）` 与 `# 集成 15 条`，条数是对的、语序不合规，
+本轮改成可校验的 `集成测试 13 条（…）` / `# 集成测试 15 条（…）`；单模块复查均
+"1 个数字已核对、问题 0 处"，集成一侧也从 `? -/-` 变成 `✓ 13/13`、`✓ 15/15`。
+
+这两个模块的坑记住：**MySQL 容器起来后要等初始化完成**，IT 里靠 `Wait.until` 轮询，
+不许 `Thread.sleep`；本地跑必须 `export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`，
+否则容器里的端口映射在本机连不上，报的还是一堆"连接被拒"，容易被误当成代码问题。
+
+改动文件：`asura-ddd-structure/README.md`、`asura-modulith-structure/README.md`、`MODULE_REVIEW.md`。
+
 ### 4.6.301 集成条数补一波：4 个模块从"提了没写"变成可校验，再清掉两类误报
 
 4.6.300 之后剩下 23 个缺口，这次先把**不需要容器**的集成条数补齐（`it-check.sh` 逐个跑）：
