@@ -95,7 +95,7 @@ mvn -pl asura-jwt -am install -DskipTests
 java -jar asura-jwt/target/asura-jwt-1.6.7-SNAPSHOT.jar
 ```
 
-### 4.1 纯单元测试（85 条，秒级，不起容器）
+### 4.1 纯单元测试 85 条（秒级，不起容器）
 
 ```bash
 mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o

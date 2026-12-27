@@ -104,7 +104,7 @@ Bean 却没装配，这种自相矛盾的状态迟早会被写进业务代码里
 23 条纯单元 + 7 条集成，行覆盖 **27/27 = 100%**，分支 10/10，方法 12/12，类 5/5。
 
 ```bash
-# 单元测试（不起服务器）
+# 单元测试 23 条（不起服务器）
 mvn -pl asura-auto-configuration -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 
 # 集成测试（真起 Tomcat，开关打开/关闭各一次）

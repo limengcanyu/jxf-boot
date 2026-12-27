@@ -104,7 +104,7 @@ mvn -pl asura-configuration-processor -am test
 32 条纯单元 + 7 条集成，行覆盖 **56/56 = 100%**，分支 20/20。
 
 ```bash
-# 单元测试（不起服务器）
+# 单元测试 36 条（不起服务器）
 mvn -pl asura-configuration-processor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 
 # 集成测试（真起 Tomcat，走 application.properties 里的值）

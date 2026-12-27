@@ -6683,6 +6683,38 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.300 补数字的第一批：9 个模块的单元条数进可校验口径，抓到三处漂移
+
+4.6.298 把"提到测试但没写条数"的模块列成了清单（26 个），这次先按"跑得动、不依赖容器"的顺序
+补第一批，顺带把单元条数写成语序可校验的 `单元测试 N 条`：
+
+| 模块 | README 原写法 | 实测单元条数 | 处理 |
+| --- | --- | --- | --- |
+| `asura-auto-configuration` | `# 单元测试（不起服务器）` | 23 | 补条数 |
+| `asura-configuration-processor` | 同上 | 36 | 补条数 |
+| `asura-jwt` | `纯单元测试（85 条…）` | 85 | 改成 `纯单元测试 85 条（…）` |
+| `asura-code-executor` | `纯单元：118 条`，正文另写 `单元 109 条` | 118 | 正文那处 **109 → 118**（漂移） |
+| `asura-ddd-structure` | `单元测试（132 条…）` | 145 | **132 → 145**（漂移） |
+| `asura-graphql` | `# 单元 97 条` | 106 | **97 → 106**（漂移） |
+| `asura-modulith-structure` | `# 单元 76 条` | 80 | **76 → 80**（漂移） |
+| `asura-arthas` | `# 单元 46 条` | 50 | 见 4.6.299 |
+| `asura-redisson-interface`、`asura-test` | 已是可校验语序 | 23 / 20 | 不动 |
+
+四张漂移表（109/132/97/76 对 118/145/106/80）都不是抄错一个字，是**模块加过测试、README 没跟**。
+这也解释了为什么这批模块此前一直"整模块跳过"：语序不合规 + 数字过期，两个问题互相掩护。
+
+跑这批单测没有引异常：9 个模块（含 `asura-graphql` 与 `asura-configuration-processor` 重跑）
+全绿，`asura-code-executor` 118 条里 `JavaSourceRunnerTest` 起真子进程、类约 20 秒，其余秒级。
+
+全仓复查：`75 个模块：40 个数字已核对，35 个整模块跳过，问题 0 处`，
+缺口模块从 26 降到 **23**（剩下的缺口基本都在"集成条数"这一侧，要起 Testcontainers 才能取数，
+按容器批次走，不和单元这批混）。`asura-graphql`、`asura-configuration-processor` 的孤儿 XML
+先 `rm -rf target/surefire-reports` 再重跑，报告才算本轮真值。
+
+改动文件：`asura-auto-configuration/README.md`、`asura-configuration-processor/README.md`、
+`asura-jwt/README.md`、`asura-code-executor/README.md`、`asura-ddd-structure/README.md`、
+`asura-graphql/README.md`、`asura-modulith-structure/README.md`、`MODULE_REVIEW.md`。
+
 ### 4.6.299 uptime 断言赌「JVM 已活过 1 秒」：本地必红、CI 必绿，改成时钟接缝
 
 为了给 26 个"README 提到测试但没写条数"的模块补数字，先跑了一批单测，
