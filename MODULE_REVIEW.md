@@ -6683,6 +6683,43 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.297 「先探后绑」的空窗铺到全仓三处，各按代价选修法
+
+`freePort()` 是"开一个 `ServerSocket(0)` 拿到端口、立刻关掉、再把这个端口交给别人 bind"，
+中间那段空窗就是 TOCTOU。CI 上已经因此红过一次（`AdminClientRegistrationIT`：
+`PortInUseException: Port 53977 is already in use`），当时只修了那一处，另外三处仍在：
+
+| 位置 | 端口用途 | 修法 |
+| --- | --- | --- |
+| `NettyServerBootstrapTest.bindsConfiguredPort` | Netty 直接 bind | 撞端口就换端口重试 5 次 |
+| `NettyServerBootstrapTest.closeReleasesPort` | bind → close → 再 rebind 验释放 | 同上 |
+| `ConnectorRedirectIT` | `server.port` 与 `asura.ssl.http-port` | 端口从类初始化挪进 `@DynamicPropertySource` |
+
+前两处便宜：单测级别、每次尝试都是新建 `NettyServerBootstrap`，重试等于重跑一遍
+`withFreePort(port -> ...)`——`cleanup()` 改成可重复调用（关完把字段置空），失败的那次先收拾干净
+再换端口。第三处不能照搬：`ConnectorRedirectIT` 的两个端口是 **Spring 上下文启动参数**，
+"重试"要重建整个 `@SpringBootTest` 上下文，代价与收益不对等，所以只把空窗压小——
+字段初始化到上下文创建之间还夹着类加载与装配，挪进 `@DynamicPropertySource` 后
+"取端口 → Tomcat bind"只剩相邻两步。这个缺口连同原因记在 `TESTING.md` 第 8 条，没有假装已经消掉。
+
+**为什么重试不会把真回归变绿**（这条比修法重要）：能被重试救活的只有"端口刚好被抢"一种，
+它每次尝试失败点不同、换端口就过；而真回归——端口没按配置生效、channel 没起来、
+`close()` 没真的释放端口——是确定性的，五次尝试在同一处失败，最后仍把异常抛出去。
+所以重试里只 catch `BindException` / `Address already in use`，其余异常立刻上抛。
+
+顺带说明两件事：
+
+- `isPortConflict` 沿 cause 链走，不只是看最外层：Netty 抛 `java.net.BindException`，
+  经 `ChannelFuture` 再经 AssertJ 可能被包两三层。
+- `closeReleasesPort` 里 rebind 抛 `BindException` 有两种解释——端口被别人抢了，或者自己没释放。
+  重试能把前者熬过去、把后者留到第五次上抛，所以既没掩盖缺陷、也没把抖动当缺陷。
+
+实测：`asura-netty` 单测 89 条全绿（先 `mvn -pl asura-netty test`）；
+`./scripts/it-check.sh asura-ssl` → 4 条 IT 全绿、跳过 0、收尾无残留容器与孤儿卷；
+变异 `asura-netty 100.0%（69/69）`、`asura-ssl 92.0%（23/25，2 条已登记为等价变异）`，均不低于基线。
+
+改动文件：`asura-netty/src/test/java/org/asura/netty/server/NettyServerBootstrapTest.java`、
+`asura-ssl/src/test/java/org/asura/ssl/ConnectorRedirectIT.java`、`TESTING.md`、`MODULE_REVIEW.md`。
 ### 4.6.296 清理口径收成一个脚本：容器带 `-v`，再扫孤儿匿名卷（实测回收 3.43G）
 
 4.6.293 那次 `error number 28` 的根因是"容器删了、卷没删"，当时的修法是给四处 `docker rm -f` 补 `-v`，

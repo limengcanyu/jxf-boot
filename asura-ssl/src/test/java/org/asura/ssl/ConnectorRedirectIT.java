@@ -37,8 +37,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.DEFINED_PORT)
 class ConnectorRedirectIT {
 
-    private static final int HTTPS_PORT = freePort();
-    private static final int HTTP_PORT = freePort();
+    /**
+     * 端口在 {@link #ports} 里现取，不放在类初始化。
+     *
+     * <p>`freePort()` 是先关掉探测 socket 再交给 Tomcat bind 的，两步之间那段空窗就是
+     * TOCTOU（`AdminClientRegistrationIT` 在 CI 上踩过：`PortInUseException`）。字段初始化到
+     * 上下文启动之间还夹着类加载、Spring 装配，几百毫秒都算在空窗里；挪进
+     * {@code @DynamicPropertySource}（紧挨着上下文创建）能把空窗压到最小。
+     * 这里没法像 netty 那样整段重试——端口是上下文启动参数，重试要重建整个上下文。
+     */
+    private static int HTTPS_PORT;
+    private static int HTTP_PORT;
 
     /** 明文请求用，字段复用（不在方法里 newHttpClient，见 TESTING.md 第 10 节）。 */
     private static final HttpClient PLAIN_CLIENT = HttpClient.newBuilder()
@@ -53,6 +62,8 @@ class ConnectorRedirectIT {
 
     @DynamicPropertySource
     static void ports(DynamicPropertyRegistry registry) {
+        HTTPS_PORT = freePort();
+        HTTP_PORT = freePort();
         registry.add("server.port", () -> HTTPS_PORT);
         registry.add("asura.ssl.http-port", () -> HTTP_PORT);
     }

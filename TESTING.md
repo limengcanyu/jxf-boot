@@ -2657,6 +2657,12 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    的写法天然有 TOCTOU）。修法是让测试自己容纳抖动：撞了端口就换一个重试 3 次，而不是把端口写死或
    `@Disabled`。判断顺序固定为：**单独 surefire 跑一遍 → 全绿就去看并行度/端口/时钟/固定 sleep**，
    只有单跑也红才动主代码。
+   后续把这条口径**铺满了全仓三处「先探后绑」**（4.6.297）：`AsuraNettyApplicationTest` 与
+   `NettyServerBootstrapTest` 的两个用例都换成"只在撞端口时换端口重试 5 次"（`withFreePort`），
+   `ConnectorRedirectIT` 则把两个端口从类初始化挪进 `@DynamicPropertySource`——它的端口是上下文启动参数，
+   整段重试要重建 Spring 上下文，代价不对等，只能把"取端口 → Tomcat bind"的空窗压到最小。
+   **重试不会把真回归变绿**：端口没生效、channel 没起、close 没释放端口，五次都是同样的失败，
+   最后仍把异常抛出去；能被重试救活的只有"端口刚好被抢"这一种。
 9. **PIT 自己崩了才重试，分数不达标不重试**。这两件事长得像、处理方式相反：前者（`PluginExecutionException`、
    `MINION` 崩溃、`Killed`、`OutOfMemory`、`did not pass without mutation`）是环境问题，重试一次有意义，
    `mutation-check.sh` 会**降到 1 线程**重试——runner 只有 2-4 核，4 个 minion 各起一个 Spring 上下文时最先
