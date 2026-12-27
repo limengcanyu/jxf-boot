@@ -2663,6 +2663,14 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
    整段重试要重建 Spring 上下文，代价不对等，只能把"取端口 → Tomcat bind"的空窗压到最小。
    **重试不会把真回归变绿**：端口没生效、channel 没起、close 没释放端口，五次都是同样的失败，
    最后仍把异常抛出去；能被重试救活的只有"端口刚好被抢"这一种。
+   同一类错误还有第二种长相：**把"时间已经过去"当成真值**。`asura-arthas` 的
+   `DiagnosticsControllerTest` 用 `isGreaterThan(0)` 钉 `uptimeSeconds()`，赌的是"这个测试类跑起来时
+   JVM 已经活过 1 秒"。机器快的时候整个类跑在前 1 秒内，真值本来就是 0 → **本地必红、CI 必绿**（4.6.299）。
+   修法不是 `Thread.sleep`，是给生产类开**时钟接缝**：`DiagnosticsController` 多一个
+   `LongSupplier uptimeMillis` 包级私有构造器，生产走 `ManagementFactory`，测试注入 0/999/1000/1500/86400000
+   毫秒五档，把"除以 1000"和"不是常量"一起钉死；另留一个用例断言生产构造器落在真 JVM uptime 的
+   `[before, after]` 区间内。开两个构造器后必须给 Spring 用的那个补 `@Autowired`，否则
+   `No default constructor found` 只在 IT 里炸——**只跑单测看不见，动装配就一定跑 IT**。
 9. **PIT 自己崩了才重试，分数不达标不重试**。这两件事长得像、处理方式相反：前者（`PluginExecutionException`、
    `MINION` 崩溃、`Killed`、`OutOfMemory`、`did not pass without mutation`）是环境问题，重试一次有意义，
    `mutation-check.sh` 会**降到 1 线程**重试——runner 只有 2-4 核，4 个 minion 各起一个 Spring 上下文时最先

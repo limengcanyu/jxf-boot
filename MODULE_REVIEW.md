@@ -6683,6 +6683,47 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.299 uptime 断言赌「JVM 已活过 1 秒」：本地必红、CI 必绿，改成时钟接缝
+
+为了给 26 个"README 提到测试但没写条数"的模块补数字，先跑了一批单测，
+`asura-arthas` 直接红了两条：
+
+```
+DiagnosticsControllerTest.answersPing:35
+DiagnosticsControllerTest.reportsConfiguredSettings:85 [JVM 跑到这里早已超过 1 秒，返回 0 说明算的是个常量]
+```
+
+这两条断言都是 `assertThat(uptimeSeconds()).isGreaterThan(0)`，而 `uptimeSeconds()` 是
+`ManagementFactory.getRuntimeMXBean().getUptime() / 1000`。判断没错、代码没错，**错在测试赌了一件事**：
+"这个测试类跑起来的时候 JVM 已经活过 1 秒"。本机 JDK 25 上整个类跑在前 1 秒内，
+真值本来就是 0，于是本地红；CI runner 慢，前 1 秒早就过去了，于是 CI 绿。
+一半绿一半红的断言，比没有断言更糟——它把"机器快"当成了缺陷。
+
+**不改主逻辑，改测试的可测性**：生产类开一个时钟接缝。
+
+| 改动 | 内容 |
+| --- | --- |
+| `DiagnosticsController` | 新增包级私有构造器，多收一个 `LongSupplier uptimeMillis`；公开构造器委托它并传 `ManagementFactory::getUptime`；`uptimeSeconds()` 改成实例方法读这个字段 |
+| `DiagnosticsControllerTest` | 全部用例走注入时钟；新增 0 / 999 / 1000 / 1500 / 86 400 000 毫秒五档，把"除以 1000"和"不是常量"一起钉死；另加一条用例断言生产构造器落在真 JVM uptime 的 `[before, after]` 区间内 |
+
+这样"秒不是毫秒"由输入决定，与机器快慢无关；而"不是常量"由五档里 999→0、1000→1 的边界保证，
+不依赖 `Thread.sleep`。变异实测没有退步：`asura-arthas 98.7%（78/79，1 条已登记等价变异）`，
+变异体数 78 → 79（多出来的是新构造器里的 lambda）。
+
+**踩到的一个真坑**：开两个构造器后 Spring 不会自己挑，启动报
+`Failed to instantiate [DiagnosticsController]: No default constructor found`——
+而这只在 IT 里炸，单测 50 条全绿一点提示都没有。补 `@Autowired` 到公开构造器后
+`./scripts/it-check.sh asura-arthas` 14 条 IT 全绿。教训写进 `TESTING.md` 第 8 条：
+**动装配就一定跑 IT**，单测绿不代表性。
+
+实测：`asura-arthas` 单元 50 条（原 46，脚本口径下此前一直没被核对）、IT 14 条、行覆盖
+151/151 = 100%、分支 66/66 = 100%、方法 45/45；README 的条数与覆盖数字同步，`check-doc-numbers.sh asura-arthas`
+从"没写条数"变成"数字已核对、问题 0 处"。基线文件两处计数同步：变异 78 → 79、覆盖 147 → 151。
+
+改动文件：`asura-arthas/src/main/java/org/asura/arthas/web/DiagnosticsController.java`、
+`asura-arthas/src/test/java/org/asura/arthas/web/DiagnosticsControllerTest.java`、`asura-arthas/README.md`、
+`scripts/mutation-baseline.txt`、`scripts/coverage-baseline.txt`、`TESTING.md`、`MODULE_REVIEW.md`。
+
 ### 4.6.298 文档数字检查器：两种语序都认，跳过的模块不再无声无息
 
 `check-doc-numbers.sh` 原来只认 `N 条单元` / `N 条集成` 这一种语序。README 写成

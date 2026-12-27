@@ -242,14 +242,14 @@ ts=2026-12-09 15:09:30.447;thread_name=http-nio-8091-exec-8
 ## 7. 测试
 
 ```bash
-# 单元 46 条，不启 Spring
+# 单元测试 50 条，不启 Spring
 mvn -pl asura-arthas -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 14 条，真起容器、真发 HTTP（RANDOM_PORT），不启任何 Testcontainers
+# 集成测试 14 条，真起容器、真发 HTTP（RANDOM_PORT），不启任何 Testcontainers
 mvn -pl asura-arthas -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **147/147 = 100%**、分支 **66/66 = 100%**、方法 43/43、类 15/15（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+行覆盖 **151/151 = 100%**、分支 **66/66 = 100%**、方法 45/45、类 15/15（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
@@ -258,7 +258,7 @@ mvn -pl asura-arthas -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false te
 | `service/PricingServiceTest` | 7 | 三档折扣的 2/3/4/5 件边界、跨行累计件数、空行与 null、配了延迟仍算对、**配的 50ms 延迟真的等了：连调 6 次、总耗时 ≥ 250ms（单次 45ms 的断言在 2 核 runner 上会被冷启动开销盖住）** |
 | `web/OrderControllerTest` | 4 | 入参逐字段转 `OrderLine`（分不换算）、多行保持顺序、响应同时给分与元、领域异常原样冒出 |
 | `web/ApiExceptionHandlerTest` | 14 | 400 带原因与空白 message 回落、500 只回"服务内部错误"、字段错误平铺、状态码沿用传入值、框架 404/405/406/415 中文、路径斜杠两种入参、坏 JSON 有无字段路径两种 |
-| `web/DiagnosticsControllerTest` | 5 | ping 固定 pong、uptime 是秒、未配 tunnel 时返回 null、配了才回显、state 读配置 |
+| `web/DiagnosticsControllerTest` | 6 | ping 固定 pong、uptime 走注入时钟（0/999/1000/1500/86400000 毫秒各一档，钉住"除以 1000"）、生产构造器落在真 JVM uptime 区间内、未配 tunnel 时返回 null、配了才回显、state 读配置 |
 | `config/ArthasSettingsTest` | 2 | null/空串/纯空白都算未启用、有地址才算启用 |
 | `web/dto/ResponseMappingTest` | 4 | `QuoteResponse` 六个字段各就各位、零元格式化成 `0.00`、请求与诊断记录 |
 | `AsuraArthasApplicationTest` | 3 | 两个配置类都登记、构造器无副作用、`main` 委托 `SpringApplication.run` |

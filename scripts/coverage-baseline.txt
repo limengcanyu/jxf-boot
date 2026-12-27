@@ -15,7 +15,7 @@
 asura-admin	100.00	49
 asura-ai	100.00	1037
 asura-ai-alibaba	100.00	677
-asura-arthas	100.00	147
+asura-arthas	100.00	151
 asura-async	100.00	207
 asura-auto-configuration	100.00	27
 asura-basic	100.00	179
