@@ -123,13 +123,11 @@ PY
 done
 echo
 
-# 清理测试容器：只按 label 过滤，绝不碰 asura-mysql / yc-* / yichen-* 这些自己的容器。
-# 中途 Ctrl-C 会留下孤儿容器占内存，导致下一轮容器起不来——这也是收尾必须做的一步。
-CLEANED=$(docker ps -aq --filter "label=org.testcontainers=true" 2>/dev/null | wc -l | tr -d ' ')
-if [ "${CLEANED:-0}" -gt 0 ]; then
-    docker rm -fv $(docker ps -aq --filter "label=org.testcontainers=true") >/dev/null 2>&1
-    echo "已清理 ${CLEANED} 个测试容器（label=org.testcontainers=true）"
-fi
+# 清理：容器按 label 清（带 -v 连卷一起删），再扫一次孤儿匿名卷。
+# 只删 label=org.testcontainers=true 的容器与"64 位十六进制名 + 无人引用"的匿名卷，
+# asura-mysql / yc-* / yichen-* 这些自己的容器与具名卷一律不碰。
+# 中途 Ctrl-C 会留下孤儿容器/卷占内存，攒多了会让下一轮容器起不来（4.6.293 的 error 28）。
+bash "$ROOT/scripts/clean-testcontainers.sh"
 
 if [ "${FAILED:-0}" -gt 0 ]; then
     echo "✗ ${FAILED} 条失败/错误"

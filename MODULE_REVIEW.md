@@ -6683,6 +6683,34 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.296 清理口径收成一个脚本：容器带 `-v`，再扫孤儿匿名卷（实测回收 3.43G）
+
+4.6.293 那次 `error number 28` 的根因是"容器删了、卷没删"，当时的修法是给四处 `docker rm -f` 补 `-v`，
+另外在报错时打印清理命令。**但 `-v` 只带走容器当前挂着的卷**：容器没起来就失败的那一轮、以及被 `kill -9`
+打断的构建，都会留下悬空卷。今早这台机器上就有 37 个（3.43G），而当时的清理命令写在四处、各写一遍。
+
+收成一个脚本 `scripts/clean-testcontainers.sh`，边界写死在代码里：
+
+| 对象 | 过滤条件 | 为什么 |
+| :--- | :--- | :--- |
+| 容器 | `label=org.testcontainers=true`，`docker rm -fv` | 只认 Testcontainers 的；`asura-mysql` / `yc-*` / `yichen-*` 一个不碰 |
+| 卷 | `dangling=true` **且** 名字匹配 `^[0-9a-f]{64}$` | 匿名卷的名字就是 Docker 生成的 64 位十六进制；具名卷哪怕悬空也不动（可能是自己的数据卷） |
+
+实测：`37 个孤儿匿名卷 → 0`，`Local Volumes 60 / 6.926GB`（可回收 3.434GB）→ `23 / 3.492GB`（可回收 0B），
+剩下的 23 个全是当前有容器在用的（用户自己的）。`--dry-run` 只报数不动手，`--quiet` 给脚本调用。
+
+三处收尾改成调它，不再各写一遍：`it-check.sh`（IT 跑完）、`release-check.sh`（第 7 步）、
+`healthcheck.sh --with-it`。`healthcheck-report.sh` 生成的第六节文案同步改成新命令。
+
+顺手刷新了 `HEALTHCHECK.md`（上次生成是 12-24，`asura-batch` 还写着 71 条、实际 87 条等 65 行陈旧数据）。
+它是生成物，刷新比手改可靠；刷新后暴露出 `asura-basic` 的 README 数字与实际不符（文档侧待办，与本次无关）。
+
+验证：`it-check.sh asura-cosid` 收尾输出 `已清 3 个测试容器、0 个孤儿匿名卷 / 残留：容器 0，孤儿匿名卷 0`，
+15 条 IT 全绿。
+
+改动文件：新增 `scripts/clean-testcontainers.sh`；`scripts/{it-check,release-check,healthcheck,healthcheck-report}.sh`；
+`TESTING.md`（容器段两处 + 七步表第 7 步）；`HEALTHCHECK.md`（重新生成）；`MODULE_REVIEW.md`（本条）。
+
 ### 4.6.295 切 SNAPSHOT 的那一轮红在 Central 限流（429），不是代码
 
 `787615c8`（只改了版本号字符串）的 `full` job 红在：

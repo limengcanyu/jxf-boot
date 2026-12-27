@@ -197,10 +197,8 @@ PY
             echo "  日志：$LOG_IT"
         fi
         echo
-        echo "清理测试容器（只清 label=org.testcontainers=true）..."
-        cleared=$(docker ps -aq --filter "label=org.testcontainers=true" 2>/dev/null | wc -l | tr -d ' ')
-        docker rm -fv $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}") >/dev/null 2>&1
-        echo "  已清理 $cleared 个"
+        echo "清理测试容器与孤儿匿名卷（容器按 label，卷只清无人引用的匿名卷）..."
+        bash "$ROOT/scripts/clean-testcontainers.sh" | sed 's/^/  /'
     fi
 
     # 放在单测与 IT 都跑完之后：两边报告齐全，README 的"N 条单元 / N 条集成"才都能核对

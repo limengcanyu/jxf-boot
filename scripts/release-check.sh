@@ -201,17 +201,16 @@ if [[ $WITH_MUTATION -eq 1 ]]; then
   fi
 fi
 
-step "7. 清理测试容器"
-# 固定步骤：只清 Testcontainers 的，绝不碰 asura-mysql / yc-* / yichen-* 等业务容器。
-LEFT="$(docker ps -aq --filter "label=org.testcontainers=true" 2>/dev/null | wc -l | tr -d ' ')"
-if [[ "$LEFT" -gt 0 ]]; then
-  docker rm -fv $(docker ps -aq --filter "label=org.testcontainers=true") >/dev/null 2>&1
-  sleep 1
-  LEFT="$(docker ps -aq --filter "label=org.testcontainers=true" 2>/dev/null | wc -l | tr -d ' ')"
-  record PASS "清理容器" "已清理，残留 $LEFT"
+step "7. 清理测试容器与孤儿匿名卷"
+# 固定步骤：只清 Testcontainers 的容器（带 -v）与无人引用的匿名卷，
+# 绝不碰 asura-mysql / yc-* / yichen-* 等业务容器，也不碰具名卷。
+CLEAN_LOG="$(mktemp -t clean-tc.XXXXXX)"
+if bash "$ROOT/scripts/clean-testcontainers.sh" | tee "$CLEAN_LOG"; then
+  record PASS "清理容器" "$(grep -E '已清|干净' "$CLEAN_LOG" | tail -1)"
 else
-  record PASS "清理容器" "无需清理"
+  record FAIL "清理容器" "见输出"
 fi
+rm -f "$CLEAN_LOG"
 
 TOTAL_ELAPSED=$(( $(date +%s) - START ))
 echo

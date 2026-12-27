@@ -84,8 +84,13 @@ mvn -B -o -Pintegration -pl <模块> -Dsurefire.skip=true \
   **`-v` 不能漏**（4.6.293 实锤）：Testcontainers 给容器挂的是匿名卷，`docker rm -f` 只删容器、
   卷会留下。日积月累把 Docker 虚拟盘的 58.4G 占满，接着所有容器起不来，容器日志里是
   `posix_fallocate ... error number 28` / `No space left on device` / `The table 'time_zone_transition' is full`，
-  而外层只看到"启动超时/容器为 null"。一次清理就回收了 20.8G（166 个孤儿卷）：
-  `docker volume ls -qf dangling=true | xargs -r docker volume rm`。
+  而外层只看到"启动超时/容器为 null"。一次清理就回收了 20.8G（166 个孤儿卷）。
+
+  这件事已经收成一个脚本：**`./scripts/clean-testcontainers.sh`**（`--dry-run` 只看不清）。
+  它做两件事，边界写死在代码里：容器只认 `label=org.testcontainers=true` 且带 `-v`；
+  卷只清**匿名**卷——名字是 64 位十六进制且 `dangling=true`（当前没有任何容器在用）。
+  具名卷哪怕悬空也不动（可能是自己的数据卷）。实测一次回收 3.43G / 37 个（`60 卷 → 23 卷，可回收 0B`）。
+  `it-check.sh`、`release-check.sh`、`healthcheck.sh --with-it` 的收尾都改成调它，不再各写一遍。
 - **容器启动超时要显式给，别用子类默认值**（4.6.294 实锤）：`PulsarContainer` 默认只等 30 秒，
   而 standalone 要起 broker + bookkeeper + zookeeper；同机还有别的构建与容器在抢 CPU 时，
   刚好卡在 30.60 秒超时 → `Wait strategy failed. Container is removed`，再被 `ContainerSupport`
@@ -2985,10 +2990,12 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 `--with-it` 在 IT 结束后立即清理：
 
 ```bash
-docker rm -fv $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")
+./scripts/clean-testcontainers.sh          # 容器按 label 清（带 -v），再扫孤儿匿名卷
+./scripts/clean-testcontainers.sh --dry-run    # 只看会清多少
 ```
 
-只清 `label=org.testcontainers=true`，不碰用户自己的容器（`asura-mysql`、`asura-consul-probe`、`yichen-*`、`yc-*` 等）。
+只清 `label=org.testcontainers=true` 与"64 位十六进制名 + 无人引用"的匿名卷，不碰用户自己的容器
+（`asura-mysql`、`asura-consul-probe`、`yichen-*`、`yc-*` 等）与具名卷。
 
 ### 单模块验收标准
 
@@ -3017,7 +3024,7 @@ docker rm -fv $(docker ps -a --filter "label=org.testcontainers=true" --format "
 | 4 | 覆盖率：全局 ≥ 75% **且** 无模块跌破基线 | `coverage-summary.sh --fail-under 75` + `--check-baseline` | 全局门槛挡不住单模块退化，见下节。`--skip-it` 模式也跑这条 |
 | 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字 等 13 项 |
 | 6 | 变异测试（仅 `--with-mutation`） | `mutation-check.sh --all` | 白名单模块的断言被写弱/被删，覆盖率看不出来（见 9.5 节），CI 上拆 3 片各约 25 分钟 |
-| 7 | 清容器 | `docker rm -f` 只清 `label=org.testcontainers=true` | 不清会占满 Docker 内存，后面的容器起不来（`io_setup() failed with EAGAIN`） |
+| 7 | 清容器与孤儿卷 | `clean-testcontainers.sh`：容器按 label（带 `-v`）+ 匿名悬空卷 | 不清会占满 Docker 内存与虚拟盘，后面的容器起不来（`io_setup() failed with EAGAIN` / `error number 28`） |
 
 第 3 步是发版闸门（扫全仓现存报告）；日常改一处用 `./scripts/it-check.sh <模块>` 顶上去，
 它把同一套判据（Docker 不可用退 2、`skipped > 0` 判失败、收尾清容器）压成一条命令。

@@ -282,13 +282,16 @@ lines.append('3. 该模块的 IT 全绿；跑完容器数归零')
 lines.append('4. 四份文档同步：模块 README、TESTING.md、MODULE_REVIEW.md、ARCHITECTURE.md')
 lines.append('5. 一个模块一个 commit，message 按缺陷分条')
 lines.append('')
-lines.append('## 六、跑完 IT 必须清容器（固定步骤）')
+lines.append('## 六、跑完 IT 必须清容器与孤儿卷（固定步骤）')
 lines.append('')
 lines.append('```bash')
-lines.append('docker rm -fv $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")')
+lines.append('./scripts/clean-testcontainers.sh            # 容器按 label 清（带 -v）+ 扫孤儿匿名卷')
+lines.append('./scripts/clean-testcontainers.sh --dry-run  # 只看会清多少')
 lines.append('```')
 lines.append('')
-lines.append('只清 `label=org.testcontainers=true` 的容器，`asura-mysql`、`asura-temporal-server`、'
+lines.append('只清 `label=org.testcontainers=true` 的容器与"64 位十六进制名 + 无人引用"的匿名卷'
+             '（`docker rm -f` 不带 `-v` 会漏下卷，攒满虚拟盘就是 4.6.293 的 `error number 28`），'
+             '`asura-mysql`、`asura-temporal-server`、'
              '`asura-consul-probe`、')
 lines.append('`asura-redis-reactive`、`yichen-*`、`yc-*`、`athena-mysql` 这些自己起的容器一个都不许碰。')
 lines.append('中途 `kill` 构建会留下孤儿容器占内存，下一轮容器就起不来——所以这条不是"顺手清一下"，'
