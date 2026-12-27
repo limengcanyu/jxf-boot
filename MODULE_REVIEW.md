@@ -6683,6 +6683,32 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.304 容器批次三：分库分表与数据源示例五个模块进可校验口径
+
+| 模块 | 单元 | 集成 | 容器 | 异常 |
+| --- | --- | --- | --- | --- |
+| `asura-mybatis-plus` | 149 | 20 | MySQL | 无 |
+| `asura-mybatis-plus-druid-multi-datasource` | 127 | 36 | MySQL（多数据源） | 无 |
+| `asura-mybatis-plus-sharding-jdbc` | 133 | 34 | mysql:8.4（真分片） | 无 |
+| `asura-shardingsphere` | 203 | 45 | mysql:8.4（分片 + 加密） | 无 |
+| `asura-database-samples` | **105**（原写 102） | 53 | mysql:8.4 | **漂移 3 条** |
+
+五条 `it-check.sh` 全绿、跳过 0，收尾都是"容器 0，孤儿匿名卷 0"。这五个模块原来都写成
+`# 单元测试（N 条，…)` 或 `# 单元 149 条` 这类**括号里带条数**的形态，检查器两种语序都不吃，
+于是长年被当成"没写条数"——本轮统一改成 `# 单元测试 N 条（…)`。
+
+`asura-database-samples` 那 3 条漂移值得记一笔：这个模块是"一站一示例"的合集，
+新增示例往往连带新增测试，而 README 只在开头的表格里加一行、忘了改测试条数。
+**示例型模块最容易这样烂**，因为它没有"业务改了就动这里"的强关联。
+
+缺口 14 → **9**：`asura-async`、`asura-batch`、`asura-camunda`、`asura-flowable`、`asura-liteflow`、
+`asura-neo4j`、`asura-pulsar`、`asura-rocketmq`、`asura-test`——全是中间件与基础设施模块，
+容器更重（Kafka/Pulsar/RocketMQ/Neo4j/Camunda/Flowable 各要一套），下一轮单独排。
+
+改动文件：`asura-mybatis-plus/README.md`、`asura-mybatis-plus-druid-multi-datasource/README.md`、
+`asura-mybatis-plus-sharding-jdbc/README.md`、`asura-shardingsphere/README.md`、
+`asura-database-samples/README.md`、`MODULE_REVIEW.md`。
+
 ### 4.6.303 容器批次二：三个模块进可校验口径，又抓到两处单元条数漂移
 
 | 模块 | 单元 | 集成 | 起什么 | 异常 |
