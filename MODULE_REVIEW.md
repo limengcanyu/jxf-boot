@@ -6683,6 +6683,80 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.306 收口：文档数字从"31 个模块被核对"到"55 个被核对、0 处缺口"
+
+这一串（4.6.298 → 4.6.306）只干一件事：**让"README 写的测试条数对不对"这件事真的能被机器验**。
+起点是"75 个模块里只有 31 个被核对、44 个整模块跳过"，终点是：
+
+```
+75 个模块：55 个数字已核对，20 个整模块跳过，问题 0 处
+```
+
+`--tsv` 的缺口列（"提到测试但没写条数"）从 **27 个降到 0**，`HEALTHCHECK.md` 待办列里此类条目归零。
+
+**过程里修掉的 14 处真漂移**（全部"删报告 → 重跑该模块 → 以实际为准"核实，不是推算）：
+
+| 模块 | 原写 | 实际 |
+| --- | --- | --- |
+| `asura-completablefuture` | 41 | 45 |
+| `asura-redis` | 94 | 98 |
+| `asura-schedule` | 107 | 108 |
+| `asura-code-executor` | 109 | 118 |
+| `asura-ddd-structure` | 132 | 145 |
+| `asura-graphql` | 97 | 106 |
+| `asura-modulith-structure` | 76 | 80 |
+| `asura-arthas` | 46 | 50 |
+| `asura-resilience` | 42 | 43 |
+| `asura-security` | 112 | 113 |
+| `asura-database-samples` | 102 | 105 |
+| `asura-async` | 49 | 52 |
+| `asura-neo4j` | 30 | 31 |
+| `asura-rocketmq` | 133 | 134 |
+
+**三条结构性教训**（比数字本身重要）：
+
+1. **语序不合规 = 检查器沉默**。`单元测试（94 条）`、`# 单元 46 条`、`23 条单元测试`、`纯单元：118 条`
+   这些写法，旧脚本一个都不吃，于是"没写条数"和"写了但没被认"混成一堆，44 个模块整月没人管。
+   现在两种语序都认，且**认不出来必须报出来**，不许静默跳过。
+2. **缺口清单里有一半是格式账**。`asura-jwt`、`asura-code-executor`、`asura-graphql` 的集成条数本来就是对的，
+   跑一遍 IT 改个语序就销账；不先跑测试就"补数字"，等于把没验证的猜测写进文档。
+3. **报告目录不干净时不下结论**。`asura-redis` 的 `TtlProbeTest`、`asura-batch` 的 `ScratchRepoTest`
+   都是删了测试类没清 `target/` 的孤儿 XML，脚本虽已把它们排除在总数之外，但判定前一律
+   `rm -rf <模块>/target/surefire-reports` 再重跑。
+
+**为什么值得花这一轮**：文档里的条数是"这个模块确实有这么多测试在跑"的唯一书面凭据。
+条数漂了，等于告诉维护者"这里不用看"；而实际测试可能已经加了 8 条、或者被删了一半。
+把它接进 `check-doc-numbers.sh` 之后，**任何模块以后改测试不改 README，`healthcheck.sh` 就会红**——
+这正是"已经好的功能不被下一次改坏"要的那种低成本、天天跑的护栏。
+
+改动文件：`scripts/check-doc-numbers.sh`、`scripts/healthcheck-report.sh`、`HEALTHCHECK.md`、
+`asura-neo4j/README.md`、`asura-rocketmq/README.md`、`asura-pulsar/README.md`、`asura-camunda/README.md`、
+`asura-flowable/README.md`、`MODULE_REVIEW.md`。
+
+### 4.6.305 容器批次四：基础设施四模块（test / async / batch / liteflow）
+
+| 模块 | 单元 | 集成 | 异常 |
+| --- | --- | --- | --- |
+| `asura-test` | 20 | **9**（原只写单元，没写集成） | 补一条集成行 |
+| `asura-async` | **52**（原写 49） | 12 | **漂移 3 条** |
+| `asura-batch` | 87 | 24 | 无（但发现一个 12-25 留下的孤儿 XML） |
+| `asura-liteflow` | 86 | 19 | 无 |
+
+四条 `it-check.sh` 全绿、跳过 0。`asura-batch` 单模块复查时行内标了
+`⚠单测 1 个孤儿 XML，数字不可信`——`ScratchRepoTest` 的 XML 停在 12-25，源文件早删了。
+处理办法照 4.6.298 的教训：`rm -rf asura-batch/target/surefire-reports` 再跑，87 条、无孤儿，判定才算干净。
+**孤儿 XML 不影响总数（脚本已排除），但它会让"这个目录是不是本轮结果"这个问题没法回答**，
+所以只要看到这个标记就先清再跑，不要拿带标记的报告下结论。
+
+`asura-async` 那 3 条漂移同样是"加了测试没改 README"；这个模块 README 的测试段还写着覆盖数字，
+条数改了但覆盖没变（行 207/207、分支 34/34、方法 67/67），说明新增的是**不新增行**的用例
+（参数化 / 断言补强），不是新代码路径。
+
+缺口 9 → **5**：`asura-camunda`、`asura-flowable`、`asura-neo4j`、`asura-pulsar`、`asura-rocketmq`。
+这五个各要一套重容器（Camunda/Flowable 带库、Neo4j 图库、Pulsar 与 RocketMQ 集群），下一轮单独跑。
+
+改动文件：`asura-test/README.md`、`asura-async/README.md`、`asura-batch/README.md`、`asura-liteflow/README.md`、`MODULE_REVIEW.md`。
+
 ### 4.6.304 容器批次三：分库分表与数据源示例五个模块进可校验口径
 
 | 模块 | 单元 | 集成 | 容器 | 异常 |

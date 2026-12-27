@@ -85,10 +85,10 @@ java -jar asura-neo4j/target/asura-neo4j-1.6.7-SNAPSHOT.jar
 ## 7. 测试
 
 ```bash
-# 纯单元：30 条，不需要 Docker
+# 单元测试 31 条，不需要 Docker
 mvn -B -pl asura-neo4j -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：9 条，Testcontainers 起 neo4j:5.26
+# 集成测试 9 条，Testcontainers 起 neo4j:5.26
 mvn -B -pl asura-neo4j -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 

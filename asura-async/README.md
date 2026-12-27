@@ -172,10 +172,10 @@ java.lang.IllegalStateException: 客户服务不可用`——除了状态码错�
 ## 5. 测试
 
 ```bash
-# 单元：49 条，行 207/207、分支 34/34、方法 67/67，全 100%，不启 Spring
+# 单元测试 52 条，行 207/207、分支 34/34、方法 67/67，全 100%，不启 Spring
 mvn -B -pl asura-async -am test
 
-# 集成：12 条（3 行为 + 7 HTTP + 1 降级 + 1 总闸），约 20 秒，不需要 Docker
+# 集成测试 12 条（3 行为 + 7 HTTP + 1 降级 + 1 总闸），约 20 秒，不需要 Docker
 mvn -B -pl asura-async -am verify -Pintegration
 ```
 

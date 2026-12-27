@@ -130,7 +130,8 @@ Testcontainers 已经配好的网络一起覆盖掉，容器起来了但不在�
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-test test                              # 20 条单元，不需要 Docker
+mvn -B -pl asura-test test                              # 单元测试 20 条，不需要 Docker
+mvn -B -pl asura-test verify -Pintegration               # 集成测试 9 条，Testcontainers 起 MySQL
 mvn -B -pl asura-test verify -Pintegration              # + ContainerBaseStartupIT 9 条，真起 11 类容器，约 100 秒
 ```
 
