@@ -1936,7 +1936,7 @@ curl 连打 `/ratelimiter/limiter1` 5 次 → 200/200/200/429/429；连打熔断
 `NoClassDefFoundError: Could not initialize class org.slf4j.MarkerFactory`
 → `NoSuchFieldError: AspectLogbackLayout does not have member field 'java.util.Map defaultConverterMap'`。
 
-tlog 2.0.0 的 `AspectLogbackLayout` 继承的是 logback 1.4 的 `PatternLayoutBase`，本项目跑 logback 1.6.6，
+tlog 2.0.0 的 `AspectLogbackLayout` 继承的是 logback 1.4 的 `PatternLayoutBase`，本项目跑 logback 1.6.7-SNAPSHOT，
 该基类已把 `defaultConverterMap` 字段换成 `getDefaultConverterSupplierMap()` 抽象方法。tlog 最新版就是 2.0.0，
 没有修复版本——**只要保留 tlog 的 logback 增强，这个模块在 logback 1.6 上永远起不来**。
 
@@ -8570,7 +8570,7 @@ CI 的 `full` job 虽然带着 Docker 跑 `-Pintegration`，却在"整个 IT 全
 
 **验证到什么程度。** `--skip-it --offline` 完整跑了一次：16 分 0 秒，四行全 PASS
 （Java 25.0.5 / 构建 15 分 10 秒 / 体检 13 项 PASS 0 FAIL / 容器残留 0）。完整模式（含 412 条 IT
-与覆盖率）留到 1.6.6 发版时真跑——它本身就是发版前那一步，没必要为验证而多跑一次 60 分钟。
+与覆盖率）留到 1.6.7-SNAPSHOT 发版时真跑——它本身就是发版前那一步，没必要为验证而多跑一次 60 分钟。
 
 `--skip-it` 时步骤 2/3 不执行，但表格里**留 SKIP 行**而不是消失：少了两行会被误读成"这两步也过了"。
 
