@@ -107,7 +107,7 @@ mvn -pl asura-configuration-processor -am test
 # 单元测试 36 条（不起服务器）
 mvn -pl asura-configuration-processor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 
-# 集成测试（真起 Tomcat，走 application.properties 里的值）
+# 集成测试 7 条（真起 Tomcat，走 application.properties 里的值）
 mvn -pl asura-configuration-processor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 ```
 

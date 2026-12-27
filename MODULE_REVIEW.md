@@ -6683,6 +6683,36 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.301 集成条数补一波：4 个模块从"提了没写"变成可校验，再清掉两类误报
+
+4.6.300 之后剩下 23 个缺口，这次先把**不需要容器**的集成条数补齐（`it-check.sh` 逐个跑）：
+
+| 模块 | IT 条数 | README 原写法 | 处理 |
+| --- | --- | --- | --- |
+| `asura-jwt` | 2 | `集成测试（2 条，不启容器）` | 改成 `集成测试 2 条（…）` |
+| `asura-code-executor` | 16 | `# 集成：16 条` | 改成 `# 集成测试 16 条` |
+| `asura-graphql` | 22 | `# 集成 22 条` | 改成 `# 集成测试 22 条` |
+| `asura-configuration-processor` | 7 | `集成测试（真起 Tomcat…）` | 补 `7 条` |
+
+四条 IT 全绿、跳过 0，收尾无残留容器与孤儿卷。README 里的条数本来是对的，**只是语序不合规**，
+所以此前一直被当成"没写"——这也说明缺口清单里有一部分是纯格式账，跑一遍 IT 就能销账。
+
+顺带修掉检查器两处**误报**（都会让待办列失真）：
+
+1. **没有 IT 类的模块不该被要求写集成条数**。`asura-redisson-interface` 一个 `*IT.java` 都没有，
+   但 README 正文讲"这类问题只能靠集成测试发现"，于是被标成"提了集成测试却没写条数"。
+   改成：模块里真存在 `*IT.java` 才检查集成这一侧。缺口 23 → 20。
+2. **纯 POM 模块**（4.6.298 已修）同理，不再要求写条数。
+
+再复查：`75 个模块：40 个数字已核对，35 个整模块跳过，问题 0 处`，缺口 26 → **19**，
+`HEALTHCHECK.md` 的待办列同步重生成（19 行"README 未写…测试条数"）。
+剩下的 19 个几乎都要起 Testcontainers（`asura-ddd-structure` 13 条 MySQL、`asura-modulith-structure` 15 条 MySQL、
+`asura-shardingsphere`、`asura-mybatis-plus-*` 三兄弟、`asura-pulsar`/`asura-rocketmq`/`asura-neo4j` 等），
+按容器批次另开一轮，跑完按纪律只清 `label=org.testcontainers=true` 的容器与孤儿匿名卷。
+
+改动文件：`asura-jwt/README.md`、`asura-code-executor/README.md`、`asura-graphql/README.md`、
+`asura-configuration-processor/README.md`、`scripts/check-doc-numbers.sh`、`HEALTHCHECK.md`、`MODULE_REVIEW.md`。
+
 ### 4.6.300 补数字的第一批：9 个模块的单元条数进可校验口径，抓到三处漂移
 
 4.6.298 把"提到测试但没写条数"的模块列成了清单（26 个），这次先按"跑得动、不依赖容器"的顺序

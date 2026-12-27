@@ -181,7 +181,7 @@ Helper.java:2: 错误: 类 T3 是公共的, 应在名为 T3.java 的文件中声
 # 单元测试 118 条（其中 JavaSourceRunnerTest 会起真子进程，类约 20 秒）
 mvn -B -pl asura-code-executor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：16 条，起真实 Web 服务（随机端口），不启任何容器
+# 集成测试 16 条，起真实 Web 服务（随机端口），不启任何容器
 mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
