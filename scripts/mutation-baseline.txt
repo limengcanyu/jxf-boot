@@ -8,7 +8,7 @@
 # 模块级变异测试基线（棘轮）：得分只许升不许降。
 asura-ai	99.0	488
 asura-ai-alibaba	96.4	362
-asura-arthas	98.7	78
+asura-arthas	98.7	79
 asura-async	98.8	82
 asura-auto-configuration	100.0	11
 asura-basic	98.2	57

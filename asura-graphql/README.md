@@ -198,10 +198,10 @@ curl -s localhost:8100/graphql -H 'Content-Type: application/json' -d '{"query":
 ## 7. 测试
 
 ```bash
-# 单元 97 条
+# 单元测试 106 条
 mvn -B -pl asura-graphql -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成 22 条（RANDOM_PORT + 原生 HttpClient），不启任何容器
+# 集成测试 22 条（RANDOM_PORT + 原生 HttpClient），不启任何容器
 mvn -B -pl asura-graphql -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 

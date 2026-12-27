@@ -116,10 +116,13 @@ for mod in modules:
     # README 提一句"单元测试"是正常的，不该算缺口。
     has_code = os.path.isdir(os.path.join(mod, 'src', 'main', 'java')) or \
         os.path.isdir(os.path.join(mod, 'src', 'test', 'java'))
+    # 一个 IT 类都没有的模块，README 正文提到"集成测试"是正常的（讲道理、讲规范），
+    # 不该被算成"写了集成测试却没写条数"。
+    has_it = bool(glob.glob(os.path.join(mod, 'src', 'test', 'java', '**', '*IT.java'), recursive=True))
     silent = []
     if has_code and '单元测试' in text and not doc_unit:
         silent.append('单元')
-    if has_code and '集成测试' in text and not doc_int:
+    if has_code and has_it and '集成测试' in text and not doc_int:
         silent.append('集成')
 
     if len(doc_unit) > 1:

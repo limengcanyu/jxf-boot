@@ -250,11 +250,11 @@ Hikari 的 `jdbcUrl` 直接让 `StorageUnit` NPE。
 ## 7. 测试
 
 ```bash
-# 单元测试（203 条，不启 Spring、不连库）
+# 单元测试 203 条（不启 Spring、不连库）
 #   领域/异常/转换器/仓储/服务/三个控制器 + ShardController / 配置 / 两个加密算法 / main
 mvn -B -pl asura-shardingsphere -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（45 条，起 Spring、真实分片、Testcontainers 的 mysql:8.4、真实 HTTP）
+# 集成测试 45 条（起 Spring、真实分片、Testcontainers 的 mysql:8.4、真实 HTTP）
 #   ShardingTableRoutingIT 7 / ShardingDatabaseRoutingIT 4 / ShardingDatabaseTableRoutingIT 2
 #   ReadWriteSplittingIT 3 / ReadWriteSplittingRoutingIT 2 / EncryptColumnIT 3 / OrderApiIT 8
 #   HttpEnvelopeIT 16

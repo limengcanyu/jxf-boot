@@ -142,8 +142,8 @@ Sentinel 侧 6 次连打 `/hello/{name}`（QPS = 2）：`200 429 429 429 429 429
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-resilience -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 42 条纯单元，约 9 秒
-mvn -B -pl asura-resilience -am verify -Pintegration                                          # + 18 条集成，不需要 Docker
+mvn -B -pl asura-resilience -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 单元测试 43 条，约 9 秒
+mvn -B -pl asura-resilience -am verify -Pintegration                                          # + 集成测试 18 条，不需要 Docker
 ```
 
 **行 158/158 = 100%、方法 58/58、类 15/15、分支 19/24。**

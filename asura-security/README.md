@@ -233,10 +233,10 @@ GET /api/users/alice   Authorization: Bearer <token>
 ## 6. 测试
 
 ```bash
-# 单元：112 条，不启 Spring、不连数据库，行覆盖 333/333 = 100%，分支 94/94 = 100%
+# 单元测试 113 条，不启 Spring、不连数据库，行覆盖 333/333 = 100%，分支 94/94 = 100%
 mvn -B -ntp -pl asura-security -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：27 条，Testcontainers 起 mysql:8.4，随机端口 + JDK HttpClient 走完整过滤器链
+# 集成测试 27 条，Testcontainers 起 mysql:8.4，随机端口 + JDK HttpClient 走完整过滤器链
 mvn -B -ntp -pl asura-security -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 跑完必须清掉测试容器（只清 testcontainers 标签，别动自己的库）

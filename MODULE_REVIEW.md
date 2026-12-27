@@ -6683,6 +6683,184 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.304 容器批次三：分库分表与数据源示例五个模块进可校验口径
+
+| 模块 | 单元 | 集成 | 容器 | 异常 |
+| --- | --- | --- | --- | --- |
+| `asura-mybatis-plus` | 149 | 20 | MySQL | 无 |
+| `asura-mybatis-plus-druid-multi-datasource` | 127 | 36 | MySQL（多数据源） | 无 |
+| `asura-mybatis-plus-sharding-jdbc` | 133 | 34 | mysql:8.4（真分片） | 无 |
+| `asura-shardingsphere` | 203 | 45 | mysql:8.4（分片 + 加密） | 无 |
+| `asura-database-samples` | **105**（原写 102） | 53 | mysql:8.4 | **漂移 3 条** |
+
+五条 `it-check.sh` 全绿、跳过 0，收尾都是"容器 0，孤儿匿名卷 0"。这五个模块原来都写成
+`# 单元测试（N 条，…)` 或 `# 单元 149 条` 这类**括号里带条数**的形态，检查器两种语序都不吃，
+于是长年被当成"没写条数"——本轮统一改成 `# 单元测试 N 条（…)`。
+
+`asura-database-samples` 那 3 条漂移值得记一笔：这个模块是"一站一示例"的合集，
+新增示例往往连带新增测试，而 README 只在开头的表格里加一行、忘了改测试条数。
+**示例型模块最容易这样烂**，因为它没有"业务改了就动这里"的强关联。
+
+缺口 14 → **9**：`asura-async`、`asura-batch`、`asura-camunda`、`asura-flowable`、`asura-liteflow`、
+`asura-neo4j`、`asura-pulsar`、`asura-rocketmq`、`asura-test`——全是中间件与基础设施模块，
+容器更重（Kafka/Pulsar/RocketMQ/Neo4j/Camunda/Flowable 各要一套），下一轮单独排。
+
+改动文件：`asura-mybatis-plus/README.md`、`asura-mybatis-plus-druid-multi-datasource/README.md`、
+`asura-mybatis-plus-sharding-jdbc/README.md`、`asura-shardingsphere/README.md`、
+`asura-database-samples/README.md`、`MODULE_REVIEW.md`。
+
+### 4.6.303 容器批次二：三个模块进可校验口径，又抓到两处单元条数漂移
+
+| 模块 | 单元 | 集成 | 起什么 | 异常 |
+| --- | --- | --- | --- | --- |
+| `asura-redis-reactive` | 113 | 28 | `redis:7-alpine`（基类在 `asura-test` 的 `AbstractRedisIntegrationTest`） | 无 |
+| `asura-resilience` | **43**（原写 42） | 18 | 不需要 Docker | **漂移 1 条** |
+| `asura-security` | **113**（原写 112） | 27 | `mysql:8.4` | **漂移 1 条** |
+
+三条 IT 全绿、跳过 0、收尾"容器 0，孤儿匿名卷 0"。两处漂移说明这类"整模块跳过"的模块里
+数字确实在走：**加了测试但 README 没跟**，而且因为语序不合规，检查器从来没比对过。
+
+`asura-redis-reactive` 第一轮 `it-check.sh` 直接报 `Could not find artifact org.asura.webflux.deps:asura-webflux-deps:pom:1.6.7-SNAPSHOT`
+——不是测试坏了，是本地 `~/.m2` 里没有这个 SNAPSHOT（切版本后只装过部分模块）。
+先 `mvn -pl asura-redis-reactive -am -DskipTests -Dstructure.check.skip=true install` 再跑，28 条 IT 全绿。
+**这属于"报错文案吓人、根因很平淡"的一类**：看到 `Could not resolve dependencies` 先想本地仓库，
+别急着怀疑代码或容器。
+
+覆盖数字按 `-Pcoverage verify` 重读，两个模块都是原值（`asura-resilience` 行 158/158、方法 58/58、分支 19/24；
+`asura-security` 行 333/333、分支 94/94、方法 108/108），所以只改条数、不动覆盖段落。
+
+缺口 17 → **14**，剩下的都在消息中间件与分库分表这一片
+（`asura-async`、`asura-batch`、`asura-camunda`、`asura-flowable`、`asura-liteflow`、`asura-neo4j`、
+`asura-pulsar`、`asura-rocketmq`、`asura-shardingsphere`、`asura-mybatis-plus` 三兄弟、`asura-database-samples`、`asura-test`）。
+
+改动文件：`asura-redis-reactive/README.md`、`asura-resilience/README.md`、`asura-security/README.md`、`MODULE_REVIEW.md`。
+
+### 4.6.302 容器批次：`asura-ddd-structure` 与 `asura-modulith-structure` 的集成条数落地
+
+上一条把不需要容器的集成条数补完了，这轮开容器批次，先做两个"用 Testcontainers 起真实 MySQL 8.4"的模块：
+
+| 模块 | 单元 | 集成 | 起什么 |
+| --- | --- | --- | --- |
+| `asura-ddd-structure` | 145 | 13 | MySQL 8.4（Testcontainers），一条 IT 一个商品 `k1..k7`，不做用例间串场 |
+| `asura-modulith-structure` | 80 | 15 | MySQL 8.4（Testcontainers），IT 之间共用一个库，事件落地用 `Wait.until` 轮询 |
+
+两轮 `it-check.sh` 都是"条数对、失败 0、错误 0、跳过 0"，收尾各清掉 2 个测试容器、0 个孤儿匿名卷，
+`残留：容器 0，孤儿匿名卷 0`——按纪律只碰 `label=org.testcontainers=true`，用户自己的
+`asura-mysql` 那些一个没动。
+
+README 里这两处原本写着 `集成测试（13 条…）` 与 `# 集成 15 条`，条数是对的、语序不合规，
+本轮改成可校验的 `集成测试 13 条（…）` / `# 集成测试 15 条（…）`；单模块复查均
+"1 个数字已核对、问题 0 处"，集成一侧也从 `? -/-` 变成 `✓ 13/13`、`✓ 15/15`。
+
+这两个模块的坑记住：**MySQL 容器起来后要等初始化完成**，IT 里靠 `Wait.until` 轮询，
+不许 `Thread.sleep`；本地跑必须 `export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`，
+否则容器里的端口映射在本机连不上，报的还是一堆"连接被拒"，容易被误当成代码问题。
+
+改动文件：`asura-ddd-structure/README.md`、`asura-modulith-structure/README.md`、`MODULE_REVIEW.md`。
+
+### 4.6.301 集成条数补一波：4 个模块从"提了没写"变成可校验，再清掉两类误报
+
+4.6.300 之后剩下 23 个缺口，这次先把**不需要容器**的集成条数补齐（`it-check.sh` 逐个跑）：
+
+| 模块 | IT 条数 | README 原写法 | 处理 |
+| --- | --- | --- | --- |
+| `asura-jwt` | 2 | `集成测试（2 条，不启容器）` | 改成 `集成测试 2 条（…）` |
+| `asura-code-executor` | 16 | `# 集成：16 条` | 改成 `# 集成测试 16 条` |
+| `asura-graphql` | 22 | `# 集成 22 条` | 改成 `# 集成测试 22 条` |
+| `asura-configuration-processor` | 7 | `集成测试（真起 Tomcat…）` | 补 `7 条` |
+
+四条 IT 全绿、跳过 0，收尾无残留容器与孤儿卷。README 里的条数本来是对的，**只是语序不合规**，
+所以此前一直被当成"没写"——这也说明缺口清单里有一部分是纯格式账，跑一遍 IT 就能销账。
+
+顺带修掉检查器两处**误报**（都会让待办列失真）：
+
+1. **没有 IT 类的模块不该被要求写集成条数**。`asura-redisson-interface` 一个 `*IT.java` 都没有，
+   但 README 正文讲"这类问题只能靠集成测试发现"，于是被标成"提了集成测试却没写条数"。
+   改成：模块里真存在 `*IT.java` 才检查集成这一侧。缺口 23 → 20。
+2. **纯 POM 模块**（4.6.298 已修）同理，不再要求写条数。
+
+再复查：`75 个模块：40 个数字已核对，35 个整模块跳过，问题 0 处`，缺口 26 → **19**，
+`HEALTHCHECK.md` 的待办列同步重生成（19 行"README 未写…测试条数"）。
+剩下的 19 个几乎都要起 Testcontainers（`asura-ddd-structure` 13 条 MySQL、`asura-modulith-structure` 15 条 MySQL、
+`asura-shardingsphere`、`asura-mybatis-plus-*` 三兄弟、`asura-pulsar`/`asura-rocketmq`/`asura-neo4j` 等），
+按容器批次另开一轮，跑完按纪律只清 `label=org.testcontainers=true` 的容器与孤儿匿名卷。
+
+改动文件：`asura-jwt/README.md`、`asura-code-executor/README.md`、`asura-graphql/README.md`、
+`asura-configuration-processor/README.md`、`scripts/check-doc-numbers.sh`、`HEALTHCHECK.md`、`MODULE_REVIEW.md`。
+
+### 4.6.300 补数字的第一批：9 个模块的单元条数进可校验口径，抓到三处漂移
+
+4.6.298 把"提到测试但没写条数"的模块列成了清单（26 个），这次先按"跑得动、不依赖容器"的顺序
+补第一批，顺带把单元条数写成语序可校验的 `单元测试 N 条`：
+
+| 模块 | README 原写法 | 实测单元条数 | 处理 |
+| --- | --- | --- | --- |
+| `asura-auto-configuration` | `# 单元测试（不起服务器）` | 23 | 补条数 |
+| `asura-configuration-processor` | 同上 | 36 | 补条数 |
+| `asura-jwt` | `纯单元测试（85 条…）` | 85 | 改成 `纯单元测试 85 条（…）` |
+| `asura-code-executor` | `纯单元：118 条`，正文另写 `单元 109 条` | 118 | 正文那处 **109 → 118**（漂移） |
+| `asura-ddd-structure` | `单元测试（132 条…）` | 145 | **132 → 145**（漂移） |
+| `asura-graphql` | `# 单元 97 条` | 106 | **97 → 106**（漂移） |
+| `asura-modulith-structure` | `# 单元 76 条` | 80 | **76 → 80**（漂移） |
+| `asura-arthas` | `# 单元 46 条` | 50 | 见 4.6.299 |
+| `asura-redisson-interface`、`asura-test` | 已是可校验语序 | 23 / 20 | 不动 |
+
+四张漂移表（109/132/97/76 对 118/145/106/80）都不是抄错一个字，是**模块加过测试、README 没跟**。
+这也解释了为什么这批模块此前一直"整模块跳过"：语序不合规 + 数字过期，两个问题互相掩护。
+
+跑这批单测没有引异常：9 个模块（含 `asura-graphql` 与 `asura-configuration-processor` 重跑）
+全绿，`asura-code-executor` 118 条里 `JavaSourceRunnerTest` 起真子进程、类约 20 秒，其余秒级。
+
+全仓复查：`75 个模块：40 个数字已核对，35 个整模块跳过，问题 0 处`，
+缺口模块从 26 降到 **23**（剩下的缺口基本都在"集成条数"这一侧，要起 Testcontainers 才能取数，
+按容器批次走，不和单元这批混）。`asura-graphql`、`asura-configuration-processor` 的孤儿 XML
+先 `rm -rf target/surefire-reports` 再重跑，报告才算本轮真值。
+
+改动文件：`asura-auto-configuration/README.md`、`asura-configuration-processor/README.md`、
+`asura-jwt/README.md`、`asura-code-executor/README.md`、`asura-ddd-structure/README.md`、
+`asura-graphql/README.md`、`asura-modulith-structure/README.md`、`MODULE_REVIEW.md`。
+
+### 4.6.299 uptime 断言赌「JVM 已活过 1 秒」：本地必红、CI 必绿，改成时钟接缝
+
+为了给 26 个"README 提到测试但没写条数"的模块补数字，先跑了一批单测，
+`asura-arthas` 直接红了两条：
+
+```
+DiagnosticsControllerTest.answersPing:35
+DiagnosticsControllerTest.reportsConfiguredSettings:85 [JVM 跑到这里早已超过 1 秒，返回 0 说明算的是个常量]
+```
+
+这两条断言都是 `assertThat(uptimeSeconds()).isGreaterThan(0)`，而 `uptimeSeconds()` 是
+`ManagementFactory.getRuntimeMXBean().getUptime() / 1000`。判断没错、代码没错，**错在测试赌了一件事**：
+"这个测试类跑起来的时候 JVM 已经活过 1 秒"。本机 JDK 25 上整个类跑在前 1 秒内，
+真值本来就是 0，于是本地红；CI runner 慢，前 1 秒早就过去了，于是 CI 绿。
+一半绿一半红的断言，比没有断言更糟——它把"机器快"当成了缺陷。
+
+**不改主逻辑，改测试的可测性**：生产类开一个时钟接缝。
+
+| 改动 | 内容 |
+| --- | --- |
+| `DiagnosticsController` | 新增包级私有构造器，多收一个 `LongSupplier uptimeMillis`；公开构造器委托它并传 `ManagementFactory::getUptime`；`uptimeSeconds()` 改成实例方法读这个字段 |
+| `DiagnosticsControllerTest` | 全部用例走注入时钟；新增 0 / 999 / 1000 / 1500 / 86 400 000 毫秒五档，把"除以 1000"和"不是常量"一起钉死；另加一条用例断言生产构造器落在真 JVM uptime 的 `[before, after]` 区间内 |
+
+这样"秒不是毫秒"由输入决定，与机器快慢无关；而"不是常量"由五档里 999→0、1000→1 的边界保证，
+不依赖 `Thread.sleep`。变异实测没有退步：`asura-arthas 98.7%（78/79，1 条已登记等价变异）`，
+变异体数 78 → 79（多出来的是新构造器里的 lambda）。
+
+**踩到的一个真坑**：开两个构造器后 Spring 不会自己挑，启动报
+`Failed to instantiate [DiagnosticsController]: No default constructor found`——
+而这只在 IT 里炸，单测 50 条全绿一点提示都没有。补 `@Autowired` 到公开构造器后
+`./scripts/it-check.sh asura-arthas` 14 条 IT 全绿。教训写进 `TESTING.md` 第 8 条：
+**动装配就一定跑 IT**，单测绿不代表性。
+
+实测：`asura-arthas` 单元 50 条（原 46，脚本口径下此前一直没被核对）、IT 14 条、行覆盖
+151/151 = 100%、分支 66/66 = 100%、方法 45/45；README 的条数与覆盖数字同步，`check-doc-numbers.sh asura-arthas`
+从"没写条数"变成"数字已核对、问题 0 处"。基线文件两处计数同步：变异 78 → 79、覆盖 147 → 151。
+
+改动文件：`asura-arthas/src/main/java/org/asura/arthas/web/DiagnosticsController.java`、
+`asura-arthas/src/test/java/org/asura/arthas/web/DiagnosticsControllerTest.java`、`asura-arthas/README.md`、
+`scripts/mutation-baseline.txt`、`scripts/coverage-baseline.txt`、`TESTING.md`、`MODULE_REVIEW.md`。
+
 ### 4.6.298 文档数字检查器：两种语序都认，跳过的模块不再无声无息
 
 `check-doc-numbers.sh` 原来只认 `N 条单元` / `N 条集成` 这一种语序。README 写成

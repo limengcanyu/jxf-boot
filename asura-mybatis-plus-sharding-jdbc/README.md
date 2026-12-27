@@ -222,10 +222,10 @@ pool properties 而 NPE，不要用。
 ## 7. 测试
 
 ```bash
-# 单元测试（133 条，不启 Spring、不碰真库）
+# 单元测试 133 条（不启 Spring、不碰真库）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（34 条，Testcontainers 起 mysql:8.4，真实分片、真实 HTTP）
+# 集成测试 34 条（Testcontainers 起 mysql:8.4，真实分片、真实 HTTP）
 mvn -B -pl asura-mybatis-plus-sharding-jdbc -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 #   ShardingRoutingIT 8 / OrderApiIT 9 / ShardTransactionIT 1 / HttpEnvelopeIT 14 / ConcurrentOrderNoIT 2
 

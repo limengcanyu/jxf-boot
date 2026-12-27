@@ -178,14 +178,14 @@ Helper.java:2: 错误: 类 T3 是公共的, 应在名为 T3.java 的文件中声
 ## 7. 测试
 
 ```bash
-# 纯单元：118 条（其中 JavaSourceRunnerTest 会起真子进程，类约 20 秒）
+# 单元测试 118 条（其中 JavaSourceRunnerTest 会起真子进程，类约 20 秒）
 mvn -B -pl asura-code-executor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成：16 条，起真实 Web 服务（随机端口），不启任何容器
+# 集成测试 16 条，起真实 Web 服务（随机端口），不启任何容器
 mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单元 109 条 + 集成 16 条，行覆盖 **328/330 = 99.4%**、分支 **134/136**、方法 72/72、类 13/13
+单元 118 条 + 集成 16 条，行覆盖 **328/330 = 99.4%**、分支 **134/136**、方法 72/72、类 13/13
 （`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。剩下 2 行 2 分支全是环境不可达：
 `main` 的 JRE 兜底（跑起来就会 `System.exit(1)` 关掉测试 JVM）与 `isJdkEnvironment()` 的 null 侧。
 

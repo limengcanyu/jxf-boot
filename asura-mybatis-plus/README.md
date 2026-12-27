@@ -239,8 +239,8 @@ Servlet 容器一律按 ISO-8859-1 解码头值：客户端塞进去的 UTF-8 �
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-mybatis-plus -am test                                  # 单元 149 条，行 100%、分支 100%、方法 100%
-mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成 20 条，Testcontainers 起 MySQL
+mvn -B -pl asura-mybatis-plus -am test                                  # 单元测试 149 条，行 100%、分支 100%、方法 100%
+mvn -B -pl asura-mybatis-plus -am verify -Pintegration                  # 集成测试 20 条，Testcontainers 起 MySQL
 ```
 
 - 纯单元（149 条）：领域规则（`UserTest` 13、`AddressTest` 6、`UserStatusTest` 2）、分页元数据（`PageResultTest` 4）、

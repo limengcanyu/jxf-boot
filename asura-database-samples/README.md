@@ -271,13 +271,13 @@ R2DBC 驱动的列名大小写由数据库决定：MySQL 给的是小写（`id`�
 ## 7. 测试
 
 ```bash
-# 单元测试（102 条，不启 Spring、不连库）
+# 单元测试 105 条（不启 Spring、不连库）
 mvn -B -pl asura-database-samples -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 #   领域/异常/请求体 15；两个 Service 22；两个 Controller + 异常处理 30；四个仓储 + 实体 33；启动类/工具 2
 #   仓储用 mock（JdbcClient / JpaRepository / DatabaseClient 链）和 jOOQ 自带 MockConnection，
 #   钉住"发了什么 SQL、按什么参数、怎么映射回来"，不靠真库
 
-# 集成测试（53 条，真起 Spring、真连 Testcontainers 的 mysql:8.4、真发 HTTP）
+# 集成测试 53 条（真起 Spring、真连 Testcontainers 的 mysql:8.4、真发 HTTP）
 mvn -B -pl asura-database-samples -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 #   JdbcEngineIT 7 / JpaEngineIT 7 / JooqEngineIT 7  （继承 AbstractUserRepositoryIT 的 7 条）
 #   R2dbcEngineIT 7 / UserApiIT 16 / ReactiveUserApiIT 9

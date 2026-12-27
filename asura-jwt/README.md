@@ -95,7 +95,7 @@ mvn -pl asura-jwt -am install -DskipTests
 java -jar asura-jwt/target/asura-jwt-1.6.7-SNAPSHOT.jar
 ```
 
-### 4.1 纯单元测试（85 条，秒级，不起容器）
+### 4.1 纯单元测试 85 条（秒级，不起容器）
 
 ```bash
 mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
@@ -122,7 +122,7 @@ PIT 变异 **52/52 = 100%**（无等价变异），已进 `scripts/mutation-chec
 | `TokenTtlTest` | 4 | 合法有效期原样透传（`isSameAs`）、`null`＝永不过期、1 秒闭区间下界 / 999ms 拒、0 与负数拒 |
 | `AsuraJwtApplicationTest` | 3 | 带 `@SpringBootApplication`、构造器无副作用、`main` 把主类与 args 原样传给 `SpringApplication.run` |
 
-### 4.2 集成测试（2 条，不启容器）
+### 4.2 集成测试 2 条（不启容器）
 
 ```bash
 mvn -pl asura-jwt -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
