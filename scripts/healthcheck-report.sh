@@ -109,6 +109,7 @@ def it_info(mod):
 
 # ---------- 测试条数与已知待办 ----------
 doc_rows = {}
+silent_rows = {}
 out = subprocess.run(['bash', 'scripts/check-doc-numbers.sh', '--tsv'],
                      capture_output=True, text=True).stdout
 for line in out.splitlines():
@@ -116,7 +117,11 @@ for line in out.splitlines():
     if len(parts) < 7:
         continue
     mod, u_doc, u_act, i_doc, i_act, u_mark, i_mark = parts[:7]
+    silent = parts[7] if len(parts) > 7 else ''
     doc_rows[mod] = (u_doc, u_act, i_doc, i_act, u_mark, i_mark)
+    # 第 8 列是"README 提到测试但没写条数"（单元/集成，逗号分隔），单独记一笔当待办。
+    if silent:
+        silent_rows[mod] = silent
 
 
 def read_baseline(path):
@@ -149,6 +154,8 @@ def todos_of(mod):
             items.append(f'集成条数 {i_doc}→{i_act}')
         if u_mark == '⏳' or i_mark == '⏳':
             items.append('数字待复核')
+    if mod in silent_rows:
+        items.append(f'README 未写{silent_rows[mod]}测试条数（无法校验）')
     if mod in hygiene_base:
         items.append(f'测试卫生 {len(hygiene_base[mod])} 处')
     if mod in jackson_base:

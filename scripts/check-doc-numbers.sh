@@ -34,8 +34,12 @@ import os
 import re
 import sys
 
+# 两种语序都要认：`61 条单元测试`（多数模块）与`单元测试 94 条`（asura-redis 这类）。
+# 只认前者时，后者会被当成"README 没写数字"而静默跳过——44 个模块里就有 4 个因此长期没被校验。
 UNIT = re.compile(r'(\d+)\s*条单元')
+UNIT_REV = re.compile(r'单元测试?\s*(\d+)\s*条')
 INTEG = re.compile(r'(\d+)\s*条集成')
+INTEG_REV = re.compile(r'集成测试?\s*(\d+)\s*条')
 TESTS_ATTR = re.compile(r'<testsuite[^>]*?\btests="(\d+)"')
 
 args = sys.argv[1:]
@@ -103,8 +107,20 @@ for mod in modules:
         continue
     text = open(readme, encoding='utf-8', errors='ignore').read()
 
-    doc_unit = sorted({int(x) for x in UNIT.findall(text)})
-    doc_int = sorted({int(x) for x in INTEG.findall(text)})
+    doc_unit = sorted({int(x) for x in UNIT.findall(text)} | {int(x) for x in UNIT_REV.findall(text)})
+    doc_int = sorted({int(x) for x in INTEG.findall(text)} | {int(x) for x in INTEG_REV.findall(text)})
+
+    # "提到测试但一个数字都没给"要显式记一笔：这类 README 看起来写了测试，实际无从校验，
+    # 静默跳过等于数字永远没人管（asura-webflux 就是 102 条对不上 105 条却长期没被发现）。
+    # 纯 POM 聚合模块（asura-bom / *-deps / asura-database-samples 这类）没有测试代码，
+    # README 提一句"单元测试"是正常的，不该算缺口。
+    has_code = os.path.isdir(os.path.join(mod, 'src', 'main', 'java')) or \
+        os.path.isdir(os.path.join(mod, 'src', 'test', 'java'))
+    silent = []
+    if has_code and '单元测试' in text and not doc_unit:
+        silent.append('单元')
+    if has_code and '集成测试' in text and not doc_int:
+        silent.append('集成')
 
     if len(doc_unit) > 1:
         problems.append(f'{mod}: README 里单元测试条数自相矛盾 {doc_unit}')
@@ -153,23 +169,23 @@ for mod in modules:
         orphans.append(f'集成 {int_orphans} 个孤儿 XML')
     rows.append((mod, u_mark, doc_unit[-1] if doc_unit else None, unit_actual if unit_files else None,
                  i_mark, doc_int[-1] if doc_int else None, int_actual if int_files else None,
-                 ','.join(stale), '；'.join(orphans)))
+                 ','.join(stale), '；'.join(orphans), ','.join(silent)))
 
 if not rows:
     print('没有找到带 README 的模块。')
     sys.exit(0)
 
 if '--tsv' in args:
-    # 机器可读：模块\t单元文档\t单元实际\t集成文档\t集成实际\t单元状态\t集成状态
-    for mod, u_mark, u_doc, u_act, i_mark, i_doc, i_act, _stale, _orphan in rows:
+    # 机器可读：模块\t单元文档\t单元实际\t集成文档\t集成实际\t单元状态\t集成状态\t静默(提到测试但没数字)
+    for mod, u_mark, u_doc, u_act, i_mark, i_doc, i_act, _stale, _orphan, _silent in rows:
         print('\t'.join(str(x) if x is not None else '' for x in
-                        (mod, u_doc, u_act, i_doc, i_act, u_mark, i_mark)))
+                        (mod, u_doc, u_act, i_doc, i_act, u_mark, i_mark, _silent)))
     sys.exit(0)
 
 width = max(len(r[0]) for r in rows) + 2
 print(f"{'模块':<{width}} {'单元(文档/实际)':<20} {'集成(文档/实际)':<20} 备注")
 print('-' * (width + 60))
-for mod, u_mark, u_doc, u_act, i_mark, i_doc, i_act, stale, orphan in rows:
+for mod, u_mark, u_doc, u_act, i_mark, i_doc, i_act, stale, orphan, silent in rows:
     u = f'{u_mark} {u_doc if u_doc is not None else "-"}/{u_act if u_act is not None else "-"}'
     i = f'{i_mark} {i_doc if i_doc is not None else "-"}/{i_act if i_act is not None else "-"}'
     note = []
@@ -177,11 +193,17 @@ for mod, u_mark, u_doc, u_act, i_mark, i_doc, i_act, stale, orphan in rows:
         note.append(f'报告可能过期({stale})')
     if orphan:
         note.append(f'⚠{orphan}，数字不可信')
+    if silent:
+        note.append(f'⚠{silent}提到测试但没写数字，无法校验')
     print(f'{mod:<{width}} {u:<20} {i:<20} {" ".join(note)}')
 
 verified = sum(1 for r in rows if r[1] in ('✓', '✗') or r[4] in ('✓', '✗'))
 skipped = sum(1 for r in rows if r[1] in ('-', '?', '⏳') and r[4] in ('-', '?', '⏳'))
+silent_rows = [r[0] for r in rows if r[9]]
 print(f'\n共 {len(rows)} 个模块：{verified} 个数字已核对，{skipped} 个整模块跳过，问题 {len(problems)} 处。')
+if silent_rows:
+    print(f'另有 {len(silent_rows)} 个模块 README 提到测试但没写条数（无从校验，不是错，是缺口）：')
+    print('  ' + '、'.join(silent_rows))
 
 if problems:
     print('\n不一致明细：')

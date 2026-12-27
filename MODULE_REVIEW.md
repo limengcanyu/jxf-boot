@@ -6683,6 +6683,80 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.298 文档数字检查器：两种语序都认，跳过的模块不再无声无息
+
+`check-doc-numbers.sh` 原来只认 `N 条单元` / `N 条集成` 这一种语序。README 写成
+`单元测试 94 条`（`asura-redis` 这类 4 个模块就这么写）时，脚本取不到文档数字，
+既不报错也不提示，直接当作"这个模块没写条数"跳过——**检查器沉默，比检查器报错更危险**：
+全仓当时 75 个模块里只有 31 个真被核对，44 个整模块跳过，跳过的那一堆里就埋着漂移。
+
+修法两层：
+
+1. **认两种语序**。加 `UNIT_REV = 单元测试?\s*(\d+)\s*条`、`INTEG_REV = 集成测试?\s*(\d+)\s*条`，
+   文档数字取正向、反向的并集；`--tsv` 输出多一列记"静默类别"。
+2. **沉默要报出来**。README 出现"单元测试"/"集成测试"字样但没有可解析的数字时，行内标
+   `⚠单元提到测试但没写数字，无法校验`，并在结论后单列清单。`healthcheck-report.sh` 读这一列，
+   写进 `HEALTHCHECK.md` 的待办列。纯 POM 模块（`*-deps`、`asura-database-samples` 这类没有
+   `src/*/java` 的）不算缺口——README 提一句"单元测试"是正常的。
+
+改完立刻抓到三处真漂移，都用"删报告目录 → 重跑该模块单测 → 以实际为准"核实，不靠推算：
+
+| 模块 | README | 实际 | 备注 |
+| --- | --- | --- | --- |
+| `asura-completablefuture` | 41 | **45** | 两处写着 41（`单元：41 条` 与 `单元测试 41 条：`） |
+| `asura-redis` | 94 | **98** | 旧报告里还留着一个孤儿 XML `org.asura.redis.config.TtlProbeTest`，源文件早已删除 |
+| `asura-schedule` | 107 | **108** | 两处写着 107 |
+
+三条 README 改完，单模块复查均"问题 0 处"；全仓 `75 个模块：35 个数字已核对，40 个整模块跳过，问题 0 处`，
+另列出 **26 个"提到测试但没写条数"的模块**（`asura-batch`、`asura-pulsar`、`asura-security` 等），
+这是缺口不是错，已进 `HEALTHCHECK.md` 待办列，按模块逐个补数字、跑测试后再消。
+
+一条教训记下来：**孤儿报告会让人以为数字是对的**。`asura-redis` 那份
+`TtlProbeTest` XML 是删测试类时没清 `target/` 留下的，脚本已经把它排除在总数外，
+但它的存在本身就说明"这个目录不是干净的本轮结果"，所以判定前先 `rm -rf target/surefire-reports`
+再重跑，别拿上几轮攒下来的报告当依据。
+
+改动文件：`scripts/check-doc-numbers.sh`、`scripts/healthcheck-report.sh`、`HEALTHCHECK.md`（重新生成）、
+`asura-completablefuture/README.md`、`asura-redis/README.md`、`asura-schedule/README.md`、`TESTING.md`、`MODULE_REVIEW.md`。
+
+### 4.6.297 「先探后绑」的空窗铺到全仓三处，各按代价选修法
+
+`freePort()` 是"开一个 `ServerSocket(0)` 拿到端口、立刻关掉、再把这个端口交给别人 bind"，
+中间那段空窗就是 TOCTOU。CI 上已经因此红过一次（`AdminClientRegistrationIT`：
+`PortInUseException: Port 53977 is already in use`），当时只修了那一处，另外三处仍在：
+
+| 位置 | 端口用途 | 修法 |
+| --- | --- | --- |
+| `NettyServerBootstrapTest.bindsConfiguredPort` | Netty 直接 bind | 撞端口就换端口重试 5 次 |
+| `NettyServerBootstrapTest.closeReleasesPort` | bind → close → 再 rebind 验释放 | 同上 |
+| `ConnectorRedirectIT` | `server.port` 与 `asura.ssl.http-port` | 端口从类初始化挪进 `@DynamicPropertySource` |
+
+前两处便宜：单测级别、每次尝试都是新建 `NettyServerBootstrap`，重试等于重跑一遍
+`withFreePort(port -> ...)`——`cleanup()` 改成可重复调用（关完把字段置空），失败的那次先收拾干净
+再换端口。第三处不能照搬：`ConnectorRedirectIT` 的两个端口是 **Spring 上下文启动参数**，
+"重试"要重建整个 `@SpringBootTest` 上下文，代价与收益不对等，所以只把空窗压小——
+字段初始化到上下文创建之间还夹着类加载与装配，挪进 `@DynamicPropertySource` 后
+"取端口 → Tomcat bind"只剩相邻两步。这个缺口连同原因记在 `TESTING.md` 第 8 条，没有假装已经消掉。
+
+**为什么重试不会把真回归变绿**（这条比修法重要）：能被重试救活的只有"端口刚好被抢"一种，
+它每次尝试失败点不同、换端口就过；而真回归——端口没按配置生效、channel 没起来、
+`close()` 没真的释放端口——是确定性的，五次尝试在同一处失败，最后仍把异常抛出去。
+所以重试里只 catch `BindException` / `Address already in use`，其余异常立刻上抛。
+
+顺带说明两件事：
+
+- `isPortConflict` 沿 cause 链走，不只是看最外层：Netty 抛 `java.net.BindException`，
+  经 `ChannelFuture` 再经 AssertJ 可能被包两三层。
+- `closeReleasesPort` 里 rebind 抛 `BindException` 有两种解释——端口被别人抢了，或者自己没释放。
+  重试能把前者熬过去、把后者留到第五次上抛，所以既没掩盖缺陷、也没把抖动当缺陷。
+
+实测：`asura-netty` 单测 78 条全绿（`mvn -pl asura-netty test`，本轮复跑同数）；
+`./scripts/it-check.sh asura-ssl` → 4 条 IT 全绿、跳过 0、收尾无残留容器与孤儿卷；
+变异 `asura-netty 100.0%（69/69）`、`asura-ssl 92.0%（23/25，2 条已登记为等价变异）`，均不低于基线。
+
+改动文件：`asura-netty/src/test/java/org/asura/netty/server/NettyServerBootstrapTest.java`、
+`asura-ssl/src/test/java/org/asura/ssl/ConnectorRedirectIT.java`、`TESTING.md`、`MODULE_REVIEW.md`。
+
 ### 4.6.296 清理口径收成一个脚本：容器带 `-v`，再扫孤儿匿名卷（实测回收 3.43G）
 
 4.6.293 那次 `error number 28` 的根因是"容器删了、卷没删"，当时的修法是给四处 `docker rm -f` 补 `-v`，
