@@ -6683,6 +6683,32 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.303 容器批次二：三个模块进可校验口径，又抓到两处单元条数漂移
+
+| 模块 | 单元 | 集成 | 起什么 | 异常 |
+| --- | --- | --- | --- | --- |
+| `asura-redis-reactive` | 113 | 28 | `redis:7-alpine`（基类在 `asura-test` 的 `AbstractRedisIntegrationTest`） | 无 |
+| `asura-resilience` | **43**（原写 42） | 18 | 不需要 Docker | **漂移 1 条** |
+| `asura-security` | **113**（原写 112） | 27 | `mysql:8.4` | **漂移 1 条** |
+
+三条 IT 全绿、跳过 0、收尾"容器 0，孤儿匿名卷 0"。两处漂移说明这类"整模块跳过"的模块里
+数字确实在走：**加了测试但 README 没跟**，而且因为语序不合规，检查器从来没比对过。
+
+`asura-redis-reactive` 第一轮 `it-check.sh` 直接报 `Could not find artifact org.asura.webflux.deps:asura-webflux-deps:pom:1.6.7-SNAPSHOT`
+——不是测试坏了，是本地 `~/.m2` 里没有这个 SNAPSHOT（切版本后只装过部分模块）。
+先 `mvn -pl asura-redis-reactive -am -DskipTests -Dstructure.check.skip=true install` 再跑，28 条 IT 全绿。
+**这属于"报错文案吓人、根因很平淡"的一类**：看到 `Could not resolve dependencies` 先想本地仓库，
+别急着怀疑代码或容器。
+
+覆盖数字按 `-Pcoverage verify` 重读，两个模块都是原值（`asura-resilience` 行 158/158、方法 58/58、分支 19/24；
+`asura-security` 行 333/333、分支 94/94、方法 108/108），所以只改条数、不动覆盖段落。
+
+缺口 17 → **14**，剩下的都在消息中间件与分库分表这一片
+（`asura-async`、`asura-batch`、`asura-camunda`、`asura-flowable`、`asura-liteflow`、`asura-neo4j`、
+`asura-pulsar`、`asura-rocketmq`、`asura-shardingsphere`、`asura-mybatis-plus` 三兄弟、`asura-database-samples`、`asura-test`）。
+
+改动文件：`asura-redis-reactive/README.md`、`asura-resilience/README.md`、`asura-security/README.md`、`MODULE_REVIEW.md`。
+
 ### 4.6.302 容器批次：`asura-ddd-structure` 与 `asura-modulith-structure` 的集成条数落地
 
 上一条把不需要容器的集成条数补完了，这轮开容器批次，先做两个"用 Testcontainers 起真实 MySQL 8.4"的模块：
