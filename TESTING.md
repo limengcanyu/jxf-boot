@@ -77,10 +77,19 @@ mvn -B -o -Pintegration -pl <模块> -Dsurefire.skip=true \
 - 连接信息不写死：基类用 `@DynamicPropertySource` 注入 host/port，禁止在测试里硬编码 `localhost:6379`。
 - Docker 不可用时自动跳过：基类上的 `@Testcontainers(disabledWithoutDocker = true)` 已处理，子类只需 `extends`。
 - **跑完必须销毁测试容器（固定步骤）**。每一轮 IT 结束执行
-  `docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")`，只清带 Testcontainers
+  `docker rm -fv $(docker ps -aq --filter "label=org.testcontainers=true")`，只清带 Testcontainers
   标签的容器，绝不碰 `asura-mysql`、`yc-*`、`yichen-*` 等业务容器。中途 kill 构建会留下孤儿容器，
   占满 Docker 内存与 InnoDB AIO，症状是后面的 MySQL 容器起不来（`io_setup() failed with EAGAIN`）。
   同一症状的预防手段是多容器模块在基座里加 `.withCommand("mysqld", "--innodb-use-native-aio=0")`。
+  **`-v` 不能漏**（4.6.293 实锤）：Testcontainers 给容器挂的是匿名卷，`docker rm -f` 只删容器、
+  卷会留下。日积月累把 Docker 虚拟盘的 58.4G 占满，接着所有容器起不来，容器日志里是
+  `posix_fallocate ... error number 28` / `No space left on device` / `The table 'time_zone_transition' is full`，
+  而外层只看到"启动超时/容器为 null"。一次清理就回收了 20.8G（166 个孤儿卷）：
+  `docker volume ls -qf dangling=true | xargs -r docker volume rm`。
+- **容器启动超时要显式给，别用子类默认值**（4.6.294 实锤）：`PulsarContainer` 默认只等 30 秒，
+  而 standalone 要起 broker + bookkeeper + zookeeper；同机还有别的构建与容器在抢 CPU 时，
+  刚好卡在 30.60 秒超时 → `Wait strategy failed. Container is removed`，再被 `ContainerSupport`
+  的兜底吞成"容器为 null"，看着像断言写错。ES / RocketMQ 早就是 `Duration.ofMinutes(3)`，Pulsar 同样处理。
 - 默认不开 integration profile。需要中间件的测试不能拖慢日常 `mvn test`。
 - **缓存类测试要确认写入是同步的**。Spring Data Redis 4.2 的 `RedisCacheWriter` 默认异步写，
   `clear()`/`evict()`/`put()` 提交后台任务就返回：`clear()` 之后立刻 `KEYS` 还能查到条目，1 秒后才空。
@@ -2976,7 +2985,7 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 `--with-it` 在 IT 结束后立即清理：
 
 ```bash
-docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")
+docker rm -fv $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")
 ```
 
 只清 `label=org.testcontainers=true`，不碰用户自己的容器（`asura-mysql`、`asura-consul-probe`、`yichen-*`、`yc-*` 等）。

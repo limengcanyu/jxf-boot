@@ -8,6 +8,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.pulsar.PulsarContainer;
 import org.testcontainers.utility.DockerImageName;
 
+import java.time.Duration;
+
 /**
  * Pulsar 容器测试基类。
  *
@@ -30,7 +32,14 @@ public abstract class AbstractPulsarIntegrationTest {
     private static final PulsarContainer PULSAR = startContainer();
 
     private static PulsarContainer startContainer() {
-        return ContainerSupport.tryStart(() -> new PulsarContainer(DockerImageName.parse(PULSAR_IMAGE)),
+        // 启动超时必须显式给：PulsarContainer 默认只等 30 秒，而 standalone 要起
+        // broker + bookkeeper + zookeeper 三个进程，空载 30 秒左右、和 Elasticsearch/Kafka/
+        // MongoDB 同时起时 40 秒以上。run 里实测：`Wait strategy failed. Container is removed`，
+        // 耗时正好 30.60 秒——超时被 ContainerSupport 的兜底吞掉，表现成"容器为 null"。
+        // 同目录的 Elasticsearch / RocketMQ 早已是 3 分钟，这里补上。
+        return ContainerSupport.tryStart(
+                () -> new PulsarContainer(DockerImageName.parse(PULSAR_IMAGE))
+                        .withStartupTimeout(Duration.ofMinutes(3)),
                 "Pulsar 容器(" + PULSAR_IMAGE + ")", log);
     }
 

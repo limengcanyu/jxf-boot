@@ -285,7 +285,7 @@ lines.append('')
 lines.append('## 六、跑完 IT 必须清容器（固定步骤）')
 lines.append('')
 lines.append('```bash')
-lines.append('docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")')
+lines.append('docker rm -fv $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")')
 lines.append('```')
 lines.append('')
 lines.append('只清 `label=org.testcontainers=true` 的容器，`asura-mysql`、`asura-temporal-server`、'

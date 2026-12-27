@@ -199,7 +199,7 @@ PY
         echo
         echo "清理测试容器（只清 label=org.testcontainers=true）..."
         cleared=$(docker ps -aq --filter "label=org.testcontainers=true" 2>/dev/null | wc -l | tr -d ' ')
-        docker rm -f $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}") >/dev/null 2>&1
+        docker rm -fv $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}") >/dev/null 2>&1
         echo "  已清理 $cleared 个"
     fi
 
