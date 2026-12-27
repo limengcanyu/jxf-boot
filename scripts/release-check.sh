@@ -124,6 +124,12 @@ else
   BRIEF="$(grep -E '<<< (FAILURE|ERROR)|BUILD FAILURE' "$LOG" | head -2 | tr '\n' ' ' | cut -c1-100)"
   record FAIL "构建与测试" "${BRIEF:-见 $LOG}"
   echo "  日志：$LOG"
+  # 容器起不来最容易被误判的一类：Docker 虚拟机磁盘满（容器日志里是 error 28）。
+  if grep -qE "No space left on device|error number 28|posix_fallocate" "$LOG"; then
+    echo "  ⚠ 判定：Docker 虚拟机磁盘满，不是测试或代码问题。腾地方后重跑："
+    echo "    docker volume ls -qf dangling=true | xargs -r docker volume rm"
+    echo "    docker builder prune -f; docker image prune -f"
+  fi
 fi
 
 if [[ $SKIP_IT -eq 1 ]]; then
@@ -199,7 +205,7 @@ step "7. 清理测试容器"
 # 固定步骤：只清 Testcontainers 的，绝不碰 asura-mysql / yc-* / yichen-* 等业务容器。
 LEFT="$(docker ps -aq --filter "label=org.testcontainers=true" 2>/dev/null | wc -l | tr -d ' ')"
 if [[ "$LEFT" -gt 0 ]]; then
-  docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true") >/dev/null 2>&1
+  docker rm -fv $(docker ps -aq --filter "label=org.testcontainers=true") >/dev/null 2>&1
   sleep 1
   LEFT="$(docker ps -aq --filter "label=org.testcontainers=true" 2>/dev/null | wc -l | tr -d ' ')"
   record PASS "清理容器" "已清理，残留 $LEFT"

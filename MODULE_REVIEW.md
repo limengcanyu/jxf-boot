@@ -1936,7 +1936,7 @@ curl 连打 `/ratelimiter/limiter1` 5 次 → 200/200/200/429/429；连打熔断
 `NoClassDefFoundError: Could not initialize class org.slf4j.MarkerFactory`
 → `NoSuchFieldError: AspectLogbackLayout does not have member field 'java.util.Map defaultConverterMap'`。
 
-tlog 2.0.0 的 `AspectLogbackLayout` 继承的是 logback 1.4 的 `PatternLayoutBase`，本项目跑 logback 1.6.6，
+tlog 2.0.0 的 `AspectLogbackLayout` 继承的是 logback 1.4 的 `PatternLayoutBase`，本项目跑 logback 1.6.7-SNAPSHOT，
 该基类已把 `defaultConverterMap` 字段换成 `getDefaultConverterSupplierMap()` 抽象方法。tlog 最新版就是 2.0.0，
 没有修复版本——**只要保留 tlog 的 logback 增强，这个模块在 logback 1.6 上永远起不来**。
 
@@ -6683,6 +6683,100 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.295 切 SNAPSHOT 的那一轮红在 Central 限流（429），不是代码
+
+`787615c8`（只改了版本号字符串）的 `full` job 红在：
+
+```
+[ERROR] Plugin org.apache.maven.plugins:maven-failsafe-plugin:3.6.1 or one of its dependencies
+        could not be resolved: ... Could not transfer artifact ...:pom:3.6.1 from/to central
+        (https://repo.maven.apache.org/maven2): status code: 429, reason phrase: Too Many Requests
+```
+
+同一个 `verify` 步骤本来就有"撞仓库侧故障重试 3 次、每次退避 60s"的循环，这次**三次全撞 429**
+——限流窗口是分钟级，60s 退避往往还在窗口里。上一棵树（release 提交 `2621c854`）是全绿的，
+这轮唯一变化是 pom 里 133 处版本号字符串，判定为仓库侧故障。
+
+修法：循环放到 5 次，且单独识别 `status code: 429 / Too Many Requests` 时退避到 120s
+（其余传输类故障仍是 60s）。最坏情况多发 8 分钟，比"白等一轮 45 分钟再重跑"划算。
+
+判据：**同一棵树的上一个提交全绿、这一轮唯一变化与构建无关时，先看注记里是不是仓库侧故障**
+（429 / Could not transfer / Connection reset），别急着翻代码。
+
+改动文件：`.github/workflows/ci.yml`（full job 的 verify 重试）；`MODULE_REVIEW.md`（本条）。
+
+### 4.6.293 发版闸门第一红：Docker 虚拟盘被匿名卷塞满（error 28）
+
+第一次跑 `release-check.sh --with-deps`，第 2 步就红在 `asura-test` 的
+`ContainerBaseStartupIT`：`Tests run: 9, Failures: 3, Errors: 1`，单这一步耗了 625 秒。
+里面埋着真正的结论：
+
+```
+[ERROR] tc.mysql:8.4 -- Could not start container
+[ERROR] [MY-012144] [InnoDB] posix_fallocate(): Failed to preallocate data for file mysql.ibd ...
+        Operating system error number 28
+[ERROR] [MY-012640] [InnoDB] Error number 28 means 'No space left on device'
+[ERROR] [MY-013132] [Server] The table 'time_zone_transition' is full!
+```
+
+Mongo 同时也在喊 `posix_file_write ... pwrite: failed ... error 28`。**不是测试代码、不是 MySQL 配置，
+是 Docker 虚拟盘满了**：`docker run --rm alpine df -h /` 显示 58.4G 已用满、可用 0。
+
+根因是清理口径：脚本一直用 `docker rm -f`。Testcontainers 的容器挂的是**匿名卷**，`rm -f` 只删容器不删卷，
+每轮 IT 都漏一批。`docker system df` 当时是：卷 `190 个 / 24.52G，可回收 20.82G`（84%）。
+清掉 166 个孤儿卷后虚拟盘可用从 0 → 30.3G，`asura-test` 的 9 条立即全绿。
+
+三处改动：
+1. `healthcheck.sh` / `it-check.sh` / `release-check.sh` / `healthcheck-report.sh` 的清理命令一律 `rm -fv`；
+2. `it-check.sh` 与 `release-check.sh` 失败时识别 `No space left on device` / `error number 28` /
+   `posix_fallocate`，直接把"这是 Docker 虚拟盘满、不是代码问题"和腾地方的两条命令打出来；
+3. `TESTING.md` 的容器段补上 `-v` 的来历与孤儿卷清理命令。
+
+判据：**容器起不来先看容器自己的日志**。`Could not start container` 只是外壳，`error number 28`
+才是结论——这和"容器启动超时"长得一样，处理方式完全不同。
+
+改动文件：`scripts/{healthcheck,it-check,release-check,healthcheck-report}.sh`；`TESTING.md`。
+
+### 4.6.294 发版闸门第二红：Pulsar 默认 30 秒启动超时，与 admin IT 的端口 TOCTOU
+
+盘腾出来之后重跑，`asura-test` 换成另一条红：
+
+```
+ContainerBaseStartupIT.pulsarStarts -- Time elapsed: 30.60 s
+[AbstractPulsarIntegrationTest.PULSAR 为 null：启动失败被 ContainerSupport 兜底吞掉了]
+```
+
+`30.60 秒` 这个数字就是答案：`PulsarContainer` 的默认启动超时是 30 秒，而 standalone 要起
+broker + bookkeeper + zookeeper 三个进程。空载时刚好压线过，和 ES（40 秒起）+ Kafka + Mongo + Neo4j +
+RocketMQ + MySQL 同时跑时必然超。超时后容器被移除，`ContainerSupport` 的兜底再把它吞成 `null`，
+于是测试看到的是"对象为 null"而不是"启动超时"。同目录 `AbstractElasticsearchIntegrationTest` /
+`AbstractRocketMqIntegrationTest` 早就是 `Duration.ofMinutes(3)`，Pulsar 漏了。
+
+修法：`.withStartupTimeout(Duration.ofMinutes(3))`，并把"为什么必须显式给"写在构造处。
+
+同一次跑还红了 `asura-admin` 的 `AdminClientRegistrationIT`：
+
+```
+PortInUseException: Port 53977 is already in use
+```
+
+被监控端必须**先知道自己的端口**（要写进注册给监控端的 service-url / management-base-url），
+所以只能 `freePort()` 先探再绑，天生有 TOCTOU 空窗；机器上同时跑着别的构建与容器时空窗被放大。
+修法与 4.6.246 修 `AsuraNettyApplicationTest` 一样：只对 bind 冲突重试（`isPortConflict` 顺着
+cause 链找 `BindException` / `Address already in use`），换端口重来 5 次，真回归立刻红。
+
+修完连跑两轮，第 4 次发版闸门全绿（39 分 38 秒）：
+
+| 步骤 | 结果 |
+| :--- | :--- |
+| 构建与测试 | 39 分 06 秒 |
+| 集成测试跳过 | **1089 条全部执行**（跳过 0） |
+| 覆盖率 | 全局行覆盖 99.51%，模块级无回退 |
+| 体检 | 14 项 PASS / 0 FAIL |
+
+改动文件：`asura-test/.../AbstractPulsarIntegrationTest.java`；
+`asura-admin/src/test/java/org/asura/admin/client/AdminClientRegistrationIT.java`；`TESTING.md`。
+
 ### 4.6.292 一次 CI 抖动：ai-alibaba 存活数 13 → 14，本地 8/4/2 线程都复现不出来
 
 run `51916847423` 的 2/3 片红了，只有 `asura-ai-alibaba`：**96.1%（348/362）< 基线 96.4**，
@@ -8498,7 +8592,7 @@ CI 的 `full` job 虽然带着 Docker 跑 `-Pintegration`，却在"整个 IT 全
 
 **验证到什么程度。** `--skip-it --offline` 完整跑了一次：16 分 0 秒，四行全 PASS
 （Java 25.0.5 / 构建 15 分 10 秒 / 体检 13 项 PASS 0 FAIL / 容器残留 0）。完整模式（含 412 条 IT
-与覆盖率）留到 1.6.6 发版时真跑——它本身就是发版前那一步，没必要为验证而多跑一次 60 分钟。
+与覆盖率）留到 1.6.7-SNAPSHOT 发版时真跑——它本身就是发版前那一步，没必要为验证而多跑一次 60 分钟。
 
 `--skip-it` 时步骤 2/3 不执行，但表格里**留 SKIP 行**而不是消失：少了两行会被误读成"这两步也过了"。
 

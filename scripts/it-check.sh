@@ -79,6 +79,16 @@ if ! "$MVN" -B -ntp $MAVEN_OFFLINE -pl "$MODLIST" -Pintegration \
     grep -E "Tests run:.*(Failures: [1-9]|Errors: [1-9])|<<< (FAILURE|ERROR)" "$LOG" | tail -20
     echo
     echo "定位：grep -nE 'Tests run|ERROR' ${LOG}"
+    # 容器起不来有一类特别容易被误判成"MySQL/测试代码有问题"的原因：Docker 虚拟机磁盘满。
+    # 症状是容器日志里 `posix_fallocate ... error 28` / `No space left on device` /
+    # `The table 'time_zone_transition' is full`，而外层只看到"启动超时"。
+    if grep -qE "No space left on device|error number 28|posix_fallocate" "$LOG"; then
+        echo
+        echo "⚠ 这是 Docker 虚拟机磁盘满了，不是代码问题。先腾地方再重跑："
+        echo "  docker volume ls -qf dangling=true | xargs -r docker volume rm   # 孤儿匿名卷（本次实测腾出 20.8G）"
+        echo "  docker builder prune -f; docker image prune -f                   # 构建缓存与悬空镜像"
+        echo "  看不到余量时确认：docker run --rm alpine:3.20 df -h /"
+    fi
     exit 1
 fi
 
@@ -117,7 +127,7 @@ echo
 # 中途 Ctrl-C 会留下孤儿容器占内存，导致下一轮容器起不来——这也是收尾必须做的一步。
 CLEANED=$(docker ps -aq --filter "label=org.testcontainers=true" 2>/dev/null | wc -l | tr -d ' ')
 if [ "${CLEANED:-0}" -gt 0 ]; then
-    docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true") >/dev/null 2>&1
+    docker rm -fv $(docker ps -aq --filter "label=org.testcontainers=true") >/dev/null 2>&1
     echo "已清理 ${CLEANED} 个测试容器（label=org.testcontainers=true）"
 fi
 

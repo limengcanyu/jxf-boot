@@ -92,15 +92,66 @@ class AdminClientRegistrationIT {
                 serverContext.getEnvironment().getProperty("local.server.port", "0"));
         assertThat(serverPort).isPositive();
 
-        clientPort = freePort();
-        clientContext = new SpringApplicationBuilder(AsuraAdminClientApplication.class)
-                .run("--spring.profiles.active=client",
-                        "--server.port=" + clientPort,
-                        "--spring.boot.admin.client.url=http://localhost:" + serverPort,
-                        "--spring.boot.admin.client.username=" + USERNAME,
-                        "--spring.boot.admin.client.password=" + PASSWORD,
-                        "--spring.boot.admin.client.instance.service-url=http://localhost:" + clientPort,
-                        "--spring.boot.admin.client.instance.management-base-url=http://localhost:" + clientPort);
+        clientContext = startClientOnFreePort();
+    }
+
+    /**
+     * 起被监控端，撞上端口被抢就换一个端口重来。
+     *
+     * <p>被监控端必须先知道自己的端口（要写进注册给监控端的 service-url / management-base-url），
+     * 所以只能用 {@code freePort()} 先探再绑，天生有 TOCTOU 空窗：探到 53977 之后、Tomcat 真正 bind
+     * 之前，这个端口可能被同机的其它进程拿走。机器上同时跑着别的构建与容器时，这个空窗会被放大——
+     * run 里就撞上了 {@code PortInUseException: Port 53977 is already in use}，一条 IT 直接 ERROR，
+     * 而代码一行没错。</p>
+     *
+     * <p>只重试 bind 冲突这一类；真回归（配置没生效、bean 接错）必须立刻红，不能被重试吞掉。</p>
+     */
+    private static ConfigurableApplicationContext startClientOnFreePort() throws IOException {
+        Exception last = null;
+        for (int attempt = 1; attempt <= 5; attempt++) {
+            int port = freePort();
+            try {
+                ConfigurableApplicationContext context = new SpringApplicationBuilder(
+                        AsuraAdminClientApplication.class)
+                        .run("--spring.profiles.active=client",
+                                "--server.port=" + port,
+                                "--spring.boot.admin.client.url=http://localhost:" + serverPort,
+                                "--spring.boot.admin.client.username=" + USERNAME,
+                                "--spring.boot.admin.client.password=" + PASSWORD,
+                                "--spring.boot.admin.client.instance.service-url=http://localhost:" + port,
+                                "--spring.boot.admin.client.instance.management-base-url=http://localhost:" + port);
+                clientPort = port;
+                return context;
+            } catch (RuntimeException e) {
+                if (!isPortConflict(e)) {
+                    throw e;
+                }
+                last = e;
+                if (attempt > 1) {
+                    try {
+                        Thread.sleep(50L * attempt);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw e;
+                    }
+                }
+            }
+        }
+        throw new IllegalStateException("连续 5 次都撞上端口冲突，端口 " + clientPort + " 一直被抢占", last);
+    }
+
+    /** 顺着 cause 链找 bind 冲突；Spring 把 Tomcat 的 BindException 包了三层。 */
+    private static boolean isPortConflict(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof java.net.BindException) {
+                return true;
+            }
+            String msg = t.getMessage();
+            if (msg != null && msg.contains("Address already in use")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @AfterAll
