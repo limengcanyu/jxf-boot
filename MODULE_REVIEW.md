@@ -6683,6 +6683,28 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.295 切 SNAPSHOT 的那一轮红在 Central 限流（429），不是代码
+
+`787615c8`（只改了版本号字符串）的 `full` job 红在：
+
+```
+[ERROR] Plugin org.apache.maven.plugins:maven-failsafe-plugin:3.6.1 or one of its dependencies
+        could not be resolved: ... Could not transfer artifact ...:pom:3.6.1 from/to central
+        (https://repo.maven.apache.org/maven2): status code: 429, reason phrase: Too Many Requests
+```
+
+同一个 `verify` 步骤本来就有"撞仓库侧故障重试 3 次、每次退避 60s"的循环，这次**三次全撞 429**
+——限流窗口是分钟级，60s 退避往往还在窗口里。上一棵树（release 提交 `2621c854`）是全绿的，
+这轮唯一变化是 pom 里 133 处版本号字符串，判定为仓库侧故障。
+
+修法：循环放到 5 次，且单独识别 `status code: 429 / Too Many Requests` 时退避到 120s
+（其余传输类故障仍是 60s）。最坏情况多发 8 分钟，比"白等一轮 45 分钟再重跑"划算。
+
+判据：**同一棵树的上一个提交全绿、这一轮唯一变化与构建无关时，先看注记里是不是仓库侧故障**
+（429 / Could not transfer / Connection reset），别急着翻代码。
+
+改动文件：`.github/workflows/ci.yml`（full job 的 verify 重试）；`MODULE_REVIEW.md`（本条）。
+
 ### 4.6.293 发版闸门第一红：Docker 虚拟盘被匿名卷塞满（error 28）
 
 第一次跑 `release-check.sh --with-deps`，第 2 步就红在 `asura-test` 的

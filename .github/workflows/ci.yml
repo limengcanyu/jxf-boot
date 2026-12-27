@@ -243,13 +243,22 @@ jobs:
       - name: 全量 verify（含集成测试，采集覆盖率）
         run: |
           set -o pipefail
-          for i in 1 2 3; do
+          # 5 次而不是 3 次：run 52058073641 连撞三次 429（`Could not transfer artifact
+          # org.apache.maven.plugins:maven-failsafe-plugin:pom:3.6.1 ... status code: 429`），
+          # 三次都失败，而同一棵树的上一个提交是全绿的——纯仓库侧限流，不该判代码红。
+          # 429 单独给更长退避（限流窗口是分钟级，60s 往往还在窗口里）。
+          for i in 1 2 3 4 5; do
             if mvn -B -ntp -fae verify -Pintegration -Pcoverage 2>&1 | tee /tmp/verify.log; then
               exit 0
             fi
             if grep -qE "429|Could not transfer artifact|Could not resolve dependencies|Connection reset|Read timed out|Remote host terminated" /tmp/verify.log; then
-              echo "第 ${i} 次 verify 撞上仓库侧故障，60s 后重试"
-              sleep 60
+              if grep -qE "status code: 429|Too Many Requests" /tmp/verify.log; then
+                echo "第 ${i} 次 verify 撞上 Central 限流（429），120s 后重试"
+                sleep 120
+              else
+                echo "第 ${i} 次 verify 撞上仓库侧故障，60s 后重试"
+                sleep 60
+              fi
             else
               exit 1
             fi
