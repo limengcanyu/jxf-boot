@@ -200,10 +200,10 @@ else                                     -> 追加
 ## 7. 测试
 
 ```bash
-# 单元 133 条：不启 Spring、不连 broker
+# 单元测试 134 条：不启 Spring、不连 broker
 mvn -B -pl asura-rocketmq -o -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage
 
-# 集成 17 条：起 namesrv + broker 两个容器（首次拉镜像 370MB，broker 约 15 秒）
+# 集成测试 17 条：起 namesrv + broker 两个容器（首次拉镜像 370MB，broker 约 15 秒）
 mvn -B -pl asura-rocketmq -o -DskipTests -DskipITs=false -Pintegration verify
 ```
 

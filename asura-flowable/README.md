@@ -187,10 +187,10 @@ curl -s -o leave.png localhost:8098/api/process-instances/<id>/diagram
 ## 5. 测试
 
 ```bash
-# 单元测试（144 条，无 Spring 上下文、秒级）
+# 单元测试 144 条（无 Spring 上下文、秒级）
 mvn -B -pl asura-flowable -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
-# 集成测试（24 条，完整上下文 + Testcontainers MySQL 8.4，约 2 分钟）
+# 集成测试 24 条（完整上下文 + Testcontainers MySQL 8.4，约 2 分钟）
 # IT 归 failsafe 管，必须在 integration profile 下 verify 才会执行
 mvn -B -pl asura-flowable -am -DskipTests install
 mvn -B -pl asura-flowable -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false -DskipITs=false verify -Pcoverage,integration
