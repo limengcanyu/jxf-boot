@@ -6714,12 +6714,13 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 - `closeReleasesPort` 里 rebind 抛 `BindException` 有两种解释——端口被别人抢了，或者自己没释放。
   重试能把前者熬过去、把后者留到第五次上抛，所以既没掩盖缺陷、也没把抖动当缺陷。
 
-实测：`asura-netty` 单测 89 条全绿（先 `mvn -pl asura-netty test`）；
+实测：`asura-netty` 单测 78 条全绿（`mvn -pl asura-netty test`，本轮复跑同数）；
 `./scripts/it-check.sh asura-ssl` → 4 条 IT 全绿、跳过 0、收尾无残留容器与孤儿卷；
 变异 `asura-netty 100.0%（69/69）`、`asura-ssl 92.0%（23/25，2 条已登记为等价变异）`，均不低于基线。
 
 改动文件：`asura-netty/src/test/java/org/asura/netty/server/NettyServerBootstrapTest.java`、
 `asura-ssl/src/test/java/org/asura/ssl/ConnectorRedirectIT.java`、`TESTING.md`、`MODULE_REVIEW.md`。
+
 ### 4.6.296 清理口径收成一个脚本：容器带 `-v`，再扫孤儿匿名卷（实测回收 3.43G）
 
 4.6.293 那次 `error number 28` 的根因是"容器删了、卷没删"，当时的修法是给四处 `docker rm -f` 补 `-v`，
