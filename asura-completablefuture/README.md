@@ -74,11 +74,11 @@ curl http://localhost:8187/api/products/1
 ## 测试
 
 ```bash
-mvn -pl asura-completablefuture -am test            # 单元：41 条，行覆盖 167/167 = 100%，分支 40/40
+mvn -pl asura-completablefuture -am test            # 单元：45 条，行覆盖 167/167 = 100%，分支 40/40
 mvn -pl asura-completablefuture -am -Dtest='*IT' test  # 集成：6 条
 ```
 
-单元测试 41 条：
+单元测试 45 条：
 
 - `AsyncOrchestratorTest`（18 条）：返回值、异常传播、超时中断、并行顺序、并行失败、整体超时、最快成功、跳过失败、全部失败、串行依赖，加上七条"边角语义"——空任务列表立刻拒绝、等待中被中断（并行/单任务各一条）、提交后开跑前被取消的任务直接跳过、两个都瞬间成功时只会有一个赢家、`anyOf` 超时后候选中被取消并收到中断、`serial` 超时中断正在跑的那一段、`serial` 两段共用总预算（还直接从超时消息里解析出剩余预算，断言它是上一段剩下的约 250ms，而不是被 `Math.max(1L, …)` 夹成 1ns）。
 - `AsyncExceptionHandlerTest`（13 条）：超时 504 + `ASYNC_TIMEOUT`、下游失败 502 + `ASYNC_TASK_FAILED`；

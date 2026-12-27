@@ -2870,6 +2870,13 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 | 12 | 文档数字 | `check-doc-numbers.sh` | README 写的测试条数与报告不符 |
 | 13 | 测试卫生 | `check-test-hygiene.sh` | `@MockBean`/`@SpyBean`，或方法内新建 HTTP 客户端 |
 
+`check-doc-numbers.sh` 认两种语序：`N 条单元` / `单元测试 N 条`（集成同理）。README 里出现
+"单元测试""集成测试"字样但写不出可解析条数的，行内标 `⚠…没写数字，无法校验`，并在结论后
+单列清单——**不许静默跳过**：4.6.298 之前只有 31 个模块真被核对，44 个整模块跳过，
+跳过的一堆里就埋着 `asura-completablefuture 41/45`、`asura-redis 94/98`、`asura-schedule 107/108` 三处漂移。
+纯 POM 模块（无 `src/*/java`）不计缺口。判定前先 `rm -rf <模块>/target/surefire-reports` 再重跑，
+孤儿 XML（删了测试类没清 `target/`）会让目录看起来"有报告"，但数字不是本轮的。
+
 已知缺口（4.6.219 登记，4.6.226 起迁移中）：Boot 4.2 已把 `org.springframework.boot.resttestclient.TestRestTemplate` 与
 `@AutoConfigureTestRestTemplate` 标为 `@Deprecated(forRemoval = true)`——编译时 8 条警告/模块。
 替代品是 spring-test 7 的 `RestTestClient`（`org.springframework.test.web.servlet.client.RestTestClient`）。

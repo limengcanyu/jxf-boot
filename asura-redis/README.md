@@ -81,7 +81,7 @@ Spring 绑定配置时就会失败，异常消息里带属性名。
 ## 5. 测试
 
 ```bash
-mvn -pl asura-redis -am test -Dtest='!*IT'                  # 单元测试 94 条，不连 Redis、不启容器
+mvn -pl asura-redis -am test -Dtest='!*IT'                  # 单元测试 98 条，不连 Redis、不启容器
 mvn -pl asura-redis -am test -Dtest='*IT'                   # 集成测试 17 条，Testcontainers 起 redis:7-alpine
 mvn -pl asura-redis -am verify -Pcoverage -Dtest='!*IT'     # 单元覆盖率，行 341/341、分支 116/116、方法 90/90
 ```

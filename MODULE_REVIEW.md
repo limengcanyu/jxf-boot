@@ -6683,6 +6683,42 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.298 文档数字检查器：两种语序都认，跳过的模块不再无声无息
+
+`check-doc-numbers.sh` 原来只认 `N 条单元` / `N 条集成` 这一种语序。README 写成
+`单元测试 94 条`（`asura-redis` 这类 4 个模块就这么写）时，脚本取不到文档数字，
+既不报错也不提示，直接当作"这个模块没写条数"跳过——**检查器沉默，比检查器报错更危险**：
+全仓当时 75 个模块里只有 31 个真被核对，44 个整模块跳过，跳过的那一堆里就埋着漂移。
+
+修法两层：
+
+1. **认两种语序**。加 `UNIT_REV = 单元测试?\s*(\d+)\s*条`、`INTEG_REV = 集成测试?\s*(\d+)\s*条`，
+   文档数字取正向、反向的并集；`--tsv` 输出多一列记"静默类别"。
+2. **沉默要报出来**。README 出现"单元测试"/"集成测试"字样但没有可解析的数字时，行内标
+   `⚠单元提到测试但没写数字，无法校验`，并在结论后单列清单。`healthcheck-report.sh` 读这一列，
+   写进 `HEALTHCHECK.md` 的待办列。纯 POM 模块（`*-deps`、`asura-database-samples` 这类没有
+   `src/*/java` 的）不算缺口——README 提一句"单元测试"是正常的。
+
+改完立刻抓到三处真漂移，都用"删报告目录 → 重跑该模块单测 → 以实际为准"核实，不靠推算：
+
+| 模块 | README | 实际 | 备注 |
+| --- | --- | --- | --- |
+| `asura-completablefuture` | 41 | **45** | 两处写着 41（`单元：41 条` 与 `单元测试 41 条：`） |
+| `asura-redis` | 94 | **98** | 旧报告里还留着一个孤儿 XML `org.asura.redis.config.TtlProbeTest`，源文件早已删除 |
+| `asura-schedule` | 107 | **108** | 两处写着 107 |
+
+三条 README 改完，单模块复查均"问题 0 处"；全仓 `75 个模块：35 个数字已核对，40 个整模块跳过，问题 0 处`，
+另列出 **26 个"提到测试但没写条数"的模块**（`asura-batch`、`asura-pulsar`、`asura-security` 等），
+这是缺口不是错，已进 `HEALTHCHECK.md` 待办列，按模块逐个补数字、跑测试后再消。
+
+一条教训记下来：**孤儿报告会让人以为数字是对的**。`asura-redis` 那份
+`TtlProbeTest` XML 是删测试类时没清 `target/` 留下的，脚本已经把它排除在总数外，
+但它的存在本身就说明"这个目录不是干净的本轮结果"，所以判定前先 `rm -rf target/surefire-reports`
+再重跑，别拿上几轮攒下来的报告当依据。
+
+改动文件：`scripts/check-doc-numbers.sh`、`scripts/healthcheck-report.sh`、`HEALTHCHECK.md`（重新生成）、
+`asura-completablefuture/README.md`、`asura-redis/README.md`、`asura-schedule/README.md`、`TESTING.md`、`MODULE_REVIEW.md`。
+
 ### 4.6.297 「先探后绑」的空窗铺到全仓三处，各按代价选修法
 
 `freePort()` 是"开一个 `ServerSocket(0)` 拿到端口、立刻关掉、再把这个端口交给别人 bind"，
