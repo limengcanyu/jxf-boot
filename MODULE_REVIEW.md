@@ -227,6 +227,42 @@ README 原写 200/209 = 95.7%，比基线 98.08/208 还旧一版——覆盖率�
 - `asura-jwt/README.md`：覆盖率段重写（146/146、53/53）、单测 85→86、表格补 `JJwtRsaUtilsFailoverTest`
 - `scripts/coverage-baseline.txt`：`asura-jwt 98.62 145` → `100.00 146`
 - `scripts/mutation-baseline.txt`：`asura-jwt 100.0 52` → `100.0 53`
+### 4.6.317 asura-elasticsearch 分支补到 100%：假分支删掉、空白原话补一测
+
+**问题**
+
+| 位置 | 缺口 | 性质 |
+| --- | --- | --- |
+| `ApiExceptionHandler.originalJacksonMessage` 循环条件 | 行 278 有 1 个分支未覆盖 | `type != null && type != Object.class` 里 `type != null` **永远为真**——`getSuperclass()` 链以 `Object` 为终点，`type != Object.class` 先判死，判不到 null。假分支，任何测试都杀不掉 |
+| 同一方法第 285 行 | 1 个分支未覆盖 | `message instanceof String text && !text.isBlank()` 的"空白串"一侧没有用例 |
+
+行覆盖原本已是 294/294 = 100%，卡的是分支 147/149 = 98.66%，基线一直停在 98.64/294，`--check-baseline` 每轮报 UP +1.36 却没抬。
+
+**修法**
+
+1. 循环条件去掉 `type != null &&`，只留 `type != Object.class`，并在代码里写明"走到 Object 必然结束，再判 null 是假分支"。行为完全等价（`cause` 非 null，链必然止于 Object）。
+2. 新增 `unreadableWhenOriginalMessageIsBlank` 与配套的 `BlankGetter.JsonMappingException`（`getOriginalMessage()` 返回三个空格），断言 `detail` 退回通用文案且非空白。
+3. `scripts/mutation-equivalents.txt` 里两条等价变异登记的行号随代码位移 `:280 → :282`，理由不变。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| 行覆盖 | 294/294 = 100% | **294/294 = 100%** |
+| 分支覆盖 | 147/149 = 98.66% | **147/147 = 100%** |
+| 方法 / 指令 | 90/90、1477 | **90/90、1475**（删掉一个恒真判定） |
+| 单元测试 | 106 条 | **107 条** |
+| 集成测试 | 20 条 | 20 条全绿（`it-check.sh asura-elasticsearch`，清 13 容器 0 孤儿卷） |
+| 变异测试 | 98.8%、164 变异体 | **98.8%、killed 161/163**（存活 2 个仍是已登记等价变异） |
+
+**改动文件**
+
+- `asura-elasticsearch/src/main/java/org/asura/elasticsearch/web/exception/ApiExceptionHandler.java`：循环条件去掉恒真的 `type != null`
+- `asura-elasticsearch/src/test/java/org/asura/elasticsearch/web/exception/ApiExceptionHandlerTest.java`：+1 条空白原话用例（`ApiExceptionHandlerTest` 34→35）
+- `asura-elasticsearch/README.md`：测试段改 107 条单元、行/分支 100%、变异 98.8%（161/163）
+- `scripts/coverage-baseline.txt`：`asura-elasticsearch 98.64 294` → `100.00 294`
+- `scripts/mutation-baseline.txt`：`asura-elasticsearch 98.8 164` → `98.8 163`
+- `scripts/mutation-equivalents.txt`：两条登记行号 `:280` → `:282`
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

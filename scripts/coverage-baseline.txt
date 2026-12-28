@@ -34,7 +34,7 @@ asura-database-samples	100.00	319
 asura-ddd-structure	100.00	747
 asura-deploy	100.00	8
 asura-disruptor	100.00	149
-asura-elasticsearch	98.64	294
+asura-elasticsearch	100.00	294
 asura-fastexcel	99.61	518
 asura-flaw	100.00	39
 asura-flowable	100.00	682
