@@ -103,6 +103,34 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
+    @DisplayName("reason 是空白串（不是 null）时同样走兜底文案，不能回一个空格")
+    void responseStatusWithBlankReasonStillHasMessage() {
+        assertThat(handler.handleStatus(new ResponseStatusException(HttpStatus.CONFLICT, "   ")).getBody())
+                .isEqualTo(new ApiErrorResponse("error-409", "请求失败：409 CONFLICT"));
+    }
+
+    @Test
+    @DisplayName("400：常用状态码各有一条固定错误码，未列出的按数字兜底")
+    void badRequestHasFixedCode() {
+        assertThat(handler.handleStatus(new ResponseStatusException(HttpStatus.BAD_REQUEST, "参数不合法")).getBody())
+                .isEqualTo(new ApiErrorResponse("bad-request", "参数不合法"));
+    }
+
+    @Test
+    @DisplayName("404：resourcePath 已经带前导斜杠时原样使用，不再补一次")
+    void notFoundKeepsLeadingSlash() {
+        assertThat(handler.handleNotFound(new NoResourceFoundException(HttpMethod.GET, "nope", "/netty/nope")).getBody())
+                .isEqualTo(new ApiErrorResponse("not-found", "资源不存在：/netty/nope"));
+    }
+
+    @Test
+    @DisplayName("404：resourcePath 是空白串时与 null 同待遇，补成 \"/\" 而不是 \"/   \"")
+    void notFoundWithBlankPath() {
+        assertThat(handler.handleNotFound(new NoResourceFoundException(HttpMethod.GET, "netty/blank", " ")).getBody())
+                .isEqualTo(new ApiErrorResponse("not-found", "资源不存在：/"));
+    }
+
+    @Test
     @DisplayName("其余异常兜底 500，不回堆栈细节")
     void unexpected() {
         assertThat(handler.handleOther(new IllegalStateException("boom")).getBody())

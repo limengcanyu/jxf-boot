@@ -5,7 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 
 import java.net.URI;
+import java.security.GeneralSecurityException;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+
+import javax.crypto.Mac;
 
 import org.asura.custom.starter.autoconfigure.AcmeProperties;
 import org.junit.jupiter.api.DisplayName;
@@ -43,6 +47,23 @@ class AcmeServiceTest {
     @DisplayName("payload 为 null 时抛 IllegalArgumentException")
     void signRejectsNullPayload() {
         assertThatIllegalArgumentException().isThrownBy(() -> service("secret", true).sign(null));
+    }
+
+    @Test
+    @DisplayName("算法在当前 JVM 上不可用：包成 IllegalStateException 并带上原因，不吞成 null 摘要")
+    void signWrapsSecurityException() {
+        AcmeService broken = new AcmeService(new AcmeProperties(BASE_URL, "secret", true, Duration.ofSeconds(3))) {
+            @Override
+            protected Mac newMac() throws GeneralSecurityException {
+                throw new NoSuchAlgorithmException("HmacSHA256 不可用");
+            }
+        };
+
+        assertThatIllegalStateException()
+                .isThrownBy(() -> broken.sign("hello"))
+                .withMessageContaining("HMAC 初始化失败")
+                .withMessageContaining("HmacSHA256 不可用")
+                .withCauseInstanceOf(NoSuchAlgorithmException.class);
     }
 
     @Test

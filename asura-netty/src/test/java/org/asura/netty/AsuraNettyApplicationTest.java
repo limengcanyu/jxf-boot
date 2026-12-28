@@ -3,13 +3,19 @@ package org.asura.netty;
 import org.asura.netty.properties.NettyProperties;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.springframework.boot.SpringApplication;
 import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 
 import java.net.ServerSocket;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * 整个应用能不能起来：Spring 上下文 + Netty 服务端 + 客户端连自己。
@@ -73,6 +79,25 @@ class AsuraNettyApplicationTest {
             assertThat(properties.server().port()).isEqualTo(port);
             assertThat(properties.client().port()).isEqualTo(port);
             assertThat(context.getBean(org.asura.netty.client.NettyClientConnection.class)).isNotNull();
+        }
+    }
+
+    @Test
+    @DisplayName("带 @SpringBootApplication，默认构造器可用")
+    void declaresBootApplication() {
+        assertThat(AsuraNettyApplication.class.getAnnotation(SpringBootApplication.class)).isNotNull();
+        assertThat(new AsuraNettyApplication()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("main 委托给 SpringApplication.run，主类与 args 原样传下去")
+    void delegatesMainToSpringApplication() {
+        String[] args = {"--server.port=0"};
+
+        try (MockedStatic<SpringApplication> spring = mockStatic(SpringApplication.class)) {
+            AsuraNettyApplication.main(args);
+
+            spring.verify(() -> SpringApplication.run(eq(AsuraNettyApplication.class), same(args)));
         }
     }
 

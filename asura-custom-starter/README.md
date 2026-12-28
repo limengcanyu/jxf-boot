@@ -113,14 +113,15 @@ acme:
 
 ## 7. 测试
 
-单元测试 23 条，全部不起 Spring Boot 应用；行覆盖 40/42，分支 38/38 = 100%，方法 13/13，类 3/3。
-未覆盖的 2 行是 `sign()` 里 `GeneralSecurityException` 的 catch——`HmacSHA256` 必然存在、
-空密钥又已被 `hasApiKey()` 挡住，这条分支实际不可达，刻意保留做防御而不为它造假路径。
+单元测试 24 条，全部不起 Spring Boot 应用；行覆盖 43/43 = 100%，分支 38/38 = 100%，方法 14/14，类 3/3。
+`sign()` 里 `GeneralSecurityException` 的 catch 原本永远执行不到（`HmacSHA256` 是 JCA 必备算法），
+所以把"建 Mac"抽成受保护的 `newMac()`，测试用子类覆盖它抛 `NoSuchAlgorithmException`，
+断言包装后的 `IllegalStateException` 带原因、带 cause——防御分支留着，但不再是"没人验证的代码"。
 
 - `AcmePropertiesTest`（11）：`base-url` 缺 host、缺 scheme（`//evil.com`）、为 null、`login-timeout` 非正数与 null、
   `api-key` 空白、展示地址去掉 userInfo（带端口/路径/查询串/纯裸地址四种形状）、属性类里没有 `enabled` 字段。
-- `AcmeServiceTest`（7）：签名确定性（期望值由 Python `hmac` 独立算出，不是从实现里抄的）、
-  无 key 报错、null payload、同源五分支（同源/大小写/子域/外部域/后缀伪装 `acme.example.com.evil.com`）、
+- `AcmeServiceTest`（8）：签名确定性（期望值由 Python `hmac` 独立算出，不是从实现里抄的）、
+  无 key 报错、null payload、算法不可用时包成带原因的 `IllegalStateException`、同源五分支（同源/大小写/子域/外部域/后缀伪装 `acme.example.com.evil.com`）、
   关闭开关后一律放行、`describe` 不泄露密钥且不带凭据。
 - `AcmeAutoConfigurationTest`（4）：默认装配、`acme.enabled=false` 只关能力不动属性、使用方自定义 Bean 时让位、
   非法配置启动失败并点名属性。

@@ -28,7 +28,7 @@ asura-completablefuture	100.00	167
 asura-configuration-processor	100.00	56
 asura-consul	100.00	6
 asura-cosid	100.00	79
-asura-custom-starter	95.24	42
+asura-custom-starter	100.00	43
 asura-custom-starter-test	100.00	77
 asura-database-samples	100.00	319
 asura-ddd-structure	100.00	747
@@ -60,7 +60,7 @@ asura-mybatis-plus-druid-dynamic-datasource	100.00	370
 asura-mybatis-plus-druid-multi-datasource	100.00	486
 asura-mybatis-plus-sharding-jdbc	100.00	418
 asura-neo4j	100.00	56
-asura-netty	97.50	240
+asura-netty	100.00	240
 asura-postgresql	100.00	258
 asura-pulsar	97.82	275
 asura-rabbitmq	100.00	207
