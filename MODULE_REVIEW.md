@@ -6683,6 +6683,64 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.311 `MODULE_REVIEW.md` 三处重号：一条整段被复制、两条撞号
+
+**问题**：304 条历史条目里有三处重号，且都没有检查器管：
+
+| 编号 | 实际情况 |
+| :--- | :--- |
+| `4.6.214` | **整段重复**：同一篇 asura-sse 条目贴了两遍（`sed` 取两段 35 行，`diff` 为空） |
+| `4.6.252` | 两条不同内容：`asura-postgresql 37 → 38` 与 `postgresql/skywalking 37 → 40 白名单去重` |
+| `4.6.254` | 两条不同内容：`multi-datasource-transaction 39 → 40` 与 `asura-redis 40 → 41` |
+
+重号的直接后果是"编号只增不改、可被引用"这条纪律失效：写"见 `4.6.252`"时读者不知道该看哪条。
+另有 `240 → 244` 一个断点（241–243 当年确实没有条目，不是丢内容）。
+
+**修法**：
+1. `4.6.214` 的重复段整段删除（内容逐字节相同，删的是副本，不是内容）；
+2. `4.6.252` / `4.6.254` 的第二条改成 `4.6.252a` / `4.6.254a`——补号而不是整体重排，
+   因为 305 条里被别处引用的编号不少，整体重排会让所有历史引用一起失效；
+3. `check-doc-numbers.sh` 新增条目编号唯一性判定：按 `### 4.6.N[可选字母]` 收集，同号同后缀出现两次即报
+   "MODULE_REVIEW.md:行号 条目编号重复"，`--strict` 下即便全仓扫描也判失败（与模块数同类，不依赖报告新旧）；
+   同时打印 `条目编号：MODULE_REVIEW.md 304 条，最新 4.6.310`，方便一眼看出"最新是多少"。
+
+**实测**：
+- `check-doc-numbers.sh --strict` → 退出码 **0**，明细 0 处，`304 条，最新 4.6.310`；
+- **反向验收**：临时在 `4.6.213` 前插一条同名标题 → 退出码 **1**，明细点名 `MODULE_REVIEW.md:9876 条目编号重复「### 4.6.213」`；还原后退出码 **0**。
+
+**改动文件**：`MODULE_REVIEW.md`（删重复段、两处补 `a` 后缀、本条）、`scripts/check-doc-numbers.sh`（条目编号唯一性）、
+`TESTING.md`（第 10 节补口径）。
+
+### 4.6.310 文档数字检查器扩到"模块数"，一并修掉三处真漂移
+
+**问题**：`check-doc-numbers.sh` 只管测试条数，模块数没人管，于是同一件事在四份文档里有三个说法：
+
+| 位置 | 原文 | 实际 |
+| :--- | :--- | :--- |
+| `README.md:6` | `76 个模块，一个技术点一个模块` | 根 POM **75** 个 `<module>`（76 是全仓 `pom.xml` 数，含根） |
+| `ARCHITECTURE.md:5` | `当前包含 76 个子模块` | 75 |
+| `ARCHITECTURE.md:196` | `等于把库硬塞给全部 74 个模块` | 75（合并模块后没跟着改） |
+
+**修法**：
+1. 脚本新增模块数对账：`根 POM <module> 数` 与 `全仓 pom.xml 数` 两个口径分开算，扫 `README.md` / `ARCHITECTURE.md` /
+   `PROJECT_CONTEXT.md` / `AGENTS.md` 四份根文档，命中即报"文档:行号 写「…」，根 POM 是 75 个 `<module>`"。
+2. **只认"明确断言总数"的两种写法**：`N 个子模块`、`全部 N 个模块`。第一版把 `N 个模块` 全收，立刻误报两处
+   ——`ARCHITECTURE.md` 的"黑名单 71 个模块 0 命中"是子集、"其中 74 个模块"是历史口径。子集不该被判成漂移，
+   否则检查器自己天天红，最后又变成"没人看的那条"。
+3. 模块数是全仓常量、不依赖报告新旧，所以 `--strict` 下**即便是全仓扫描也判失败**（测试条数仍只作线索）。
+4. 文档侧同时消歧：`README.md` 首段的回头数改成"当前子模块数与分组见 `PROJECT_CONTEXT.md`"，
+   让模块数只有一个权威出处；`ARCHITECTURE.md` 两处改成 75。
+
+**实测**：
+- `check-doc-numbers.sh` → `75 个模块：55 个已核对，20 个跳过，问题 0 处`；
+  `模块数口径：根 POM 75 个 <module>，全仓 76 个 pom.xml（含根）；文档里共 4 处出现模块/pom 数量`。
+- **反向验收**：把 `ARCHITECTURE.md` 的 75 临时改成 78 → `--strict` 退出码 **1**，明细一行点名 `ARCHITECTURE.md:5`；
+  还原后退出码 **0**（证明它真的会红，不是摆设）。
+- `healthcheck.sh --all` → `PASS 13 / FAIL 0`。
+
+**改动文件**：`scripts/check-doc-numbers.sh`（模块数/pom 数对账 + 严格模式判红）、`README.md`、`ARCHITECTURE.md`、
+`TESTING.md`（第 10 节补模块数口径）、`MODULE_REVIEW.md`（本条）。
+
 ### 4.6.309 开 `docs/reference/`：先收"配置项归属"这类资料
 
 **问题**：`4.6.308` 里那条"JaCoCo 没有 `argLine` 参数"的知识，改完之后只在提交信息和 `TESTING.md` 的一句夹注里，
@@ -8123,7 +8181,7 @@ message 拼在首位）时 `substring(0, 0)` 会截出空串、退化成兜底�
 
 **测试规模**：`asura-temporal` 65 条单测（原 62 + 本轮 3），模块行覆盖 224/224 保持 100%。
 
-### 4.6.254 asura-redis 进白名单（40 → 41）
+### 4.6.254a asura-redis 进白名单（40 → 41）
 
 **首跑探针**：92.1%（152/165），13 个存活。补完 162/165 = **98.2%**，剩 3 条（等价，已登记）。
 
@@ -8223,7 +8281,7 @@ Controller 里四个 setter 逐个删、只要有 `importBatch(any())` 就绿。
   `PaginationInnerInterceptor(DbType.POSTGRE_SQL).isOverflow()` 默认就是 `false`（`javap` + 独立
   `javac`/`java` 探针实测）。代码注释里「默认值容易让人误判」的说法与实际默认值相反，保留这行只为可读契约。
 
-### 4.6.252 asura-postgresql / asura-skywalking 进白名单（37 → 40，白名单去重）
+### 4.6.252a asura-postgresql / asura-skywalking 进白名单（37 → 40，白名单去重）
 
 **首跑探针（四模块并发）**：postgresql 84.1%（111/132，21 个存活）、skywalking 82.1%（115/140，25 个存活），
 存活全落在 `AsyncConfig`、`MyUserServiceImpl` 的 `ActiveSpan` 标注、`PageSupport.slice`。
@@ -9803,41 +9861,6 @@ P3 第五个模块。97 条单测 + 22 条 IT，行 100%、分支 100%、方法 
 将来若要支持 GET 查询，必须同时把 `GET` 加进 `allowedMethods`，否则浏览器永远 403 而 curl 一切正常。
 
 本轮无代码改动、无测试改动，只补了这条实测结论。**下轮该模块可跳过**，除非 schema 或依赖大版本变化。
-
-### 4.6.214 asura-sse：序号在锁内分配、发送在锁外，两个并发发布能把 1 和 2 发反
-
-P3 第四个模块。92 条单测 + 20 条 IT，行 347/347、分支 104/104、方法 108/108、类 28/28，全 100%。
-
-这个模块前几轮已经覆盖了错误信封、`Last-Event-ID` 为 0/负数、水位超前、缺口提示、连接泄漏……
-本轮从"并发"这一维切进去，抓到一处**会永久丢事件**的缺陷：
-
-**缺陷：`publish` 的序号分配和写出不在同一个临界区**
-
-`EventReplayBuffer.next()` 在 `synchronized` 里分配 id 并入缓冲，之后 `send(...)` 在锁外写 socket。
-两个线程同时发布时，拿到 id=1 的线程可能还没写出去，拿到 id=2 的线程已经写完：
-客户端按到达顺序记 `Last-Event-ID`，先记成 2，紧接着才收到 1。**重连时 `after(2)` 不会再补 1**
-——这条事件不是"重复"，是永久丢失，而且客户端毫无感知（它会以为自己看全了）。
-
-实测：用一个"第一次 send 就 await 住"的 `SseEmitter` 子类当连接，两个线程并发
-`publish("orders", ...)`，旧代码的帧顺序是 **`id:2` 在前**，新用例
-`concurrentPublishesArriveInIdOrder` 必红；修复后固定为 `id:1` 在前。
-
-修法：新增 `publishLock`，把"分配序号 + 遍历连接写出"整段放进去；`connect()` 的
-**欢迎事件 + 补发**也放进去——否则重连的客户端可能先收到一条编号更大的实时事件，
-补发随后把更老的几条塞进来，页面表现为"新状态之后又跳回旧状态"。
-`replay()` 自己也加锁（`synchronized` 可重入，`connect` 里已持有时不会死锁）。
-
-代价写进注释与 README 了：发布之间串行，某个客户端 socket 满会拖住其它发布。
-正确性优先——`SseEmitter.send` 只是写容器缓冲区，正常情况下微秒级；要真正隔离慢客户端
-得给每条连接配独立队列，那是消息队列的职责，不在本示例范围。
-
-**测试手法**（README 也记了）：`SseEventBuilderImpl` 没有 `toString`，要看 id 必须
-`builder.build()` 后挑 `id:` 前缀的字符串；`ResponseBodyEmitter.Handler` 是包级私有接口
-（实现了编译不过），只能 `extends SseEmitter` 覆盖 `send(SseEventBuilder)`。
-
-**顺带清掉最后两处 IT 卫生存量**：`SseTestClient` 每次 `open` 都 `new HttpClient()` 且从不 close，
-`SseStreamIT` 里两处同样。都改成 `private static final HttpClient HTTP`，
-`scripts/test-hygiene-baseline.txt` 删掉这两行——baseline 现在只剩 `asura-test` 一条。
 
 ### 4.6.214 asura-sse：序号在锁内分配、发送在锁外，两个并发发布能把 1 和 2 发反
 
