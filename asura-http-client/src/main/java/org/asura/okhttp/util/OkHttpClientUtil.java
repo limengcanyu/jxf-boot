@@ -171,14 +171,25 @@ public class OkHttpClientUtil {
      * 证书内容指纹，用作缓存键。取 SHA-256 而不是别名：别名由调用方随手起，
      * 两张不同证书完全可能叫同一个名字。
      */
-    private static String fingerprint(byte[] certificate) {
+    static String fingerprint(byte[] certificate) {
         try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            MessageDigest digest = newSha256Digest();
             return HexFormat.of().formatHex(digest.digest(certificate));
         } catch (NoSuchAlgorithmException e) {
             // SHA-256 是 JDK 必须支持的，走到这里说明 JRE 被裁过
             throw new IllegalStateException("SHA-256 not available", e);
         }
+    }
+
+    /**
+     * SHA-256 的取用口子。
+     *
+     * <p>正常 JRE 上 {@link MessageDigest#getInstance(String)} 不可能失败，上面那个 catch 于是在真机上永远走不到；
+     * 抽成包内可见的方法是为了让测试能用 {@code mockStatic(..., CALLS_REAL_METHODS)} 把它换成抛
+     * {@code NoSuchAlgorithmException}，从而验证兜底文案与 cause 保留，而不是靠"读一遍代码看着对"。
+     */
+    static MessageDigest newSha256Digest() throws NoSuchAlgorithmException {
+        return MessageDigest.getInstance("SHA-256");
     }
 
     /**
@@ -194,8 +205,7 @@ public class OkHttpClientUtil {
             verifyCaTrustManager = requireSingleX509TrustManager(trustManagerFactory.getTrustManagers());
 
             // 这里传TLS或SSL其实都可以的
-            SSLContext sslContext = SSLContext.getInstance("TLS");
-            sslContext.init(null, new TrustManager[]{verifyCaTrustManager}, new SecureRandom());
+            SSLContext sslContext = newTlsContext(verifyCaTrustManager);
             verifyCaSocketFactory = sslContext.getSocketFactory();
         } catch (CertificateException e) {
             // 证书本身不合法：原样抛出去，调用方传了坏证书要能一眼看出来
@@ -220,6 +230,20 @@ public class OkHttpClientUtil {
                 .connectionPool(pool())
                 .sslSocketFactory(verifyCaSocketFactory, verifyCaTrustManager)
                 .build();
+    }
+
+    /**
+     * 建"只信这一张 CA"的 TLS 上下文。
+     *
+     * <p>抽成包内可见的方法，同样是给 {@code catch (IOException | NoSuchAlgorithmException | KeyStoreException | KeyManagementException)}
+     * 留一个能被测到的口子：正常 JDK 上这四种异常都很难自然发生，测试把它替换成抛
+     * {@code KeyManagementException}，验证包装后的文案与 cause。
+     */
+    static SSLContext newTlsContext(TrustManager trustManager)
+            throws NoSuchAlgorithmException, KeyManagementException {
+        SSLContext sslContext = SSLContext.getInstance("TLS");
+        sslContext.init(null, new TrustManager[]{trustManager}, new SecureRandom());
+        return sslContext;
     }
 
     /**

@@ -1,6 +1,6 @@
 # 模块体检总表
 
-生成时间：2026-12-28 16:06　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-28 17:20　|　生成命令：`./scripts/healthcheck-report.sh`
 
 本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，全仓一次跑完约 50 秒（纯文本扫描，不起容器）。
 
@@ -69,7 +69,7 @@ PASS 13 / FAIL 0
 | 29 | `asura-guava` | P4 其余模块 | 应用 | 8188 | 31 | 6 | 2 | 嵌入式 | — |
 | 30 | `asura-hazelcast` | P4 其余模块 | 应用 | 8182 | 26 | 6 | 2 | 嵌入式 | — |
 | 31 | `asura-hutool` | P4 其余模块 | 应用 | 8183 | 48 | — | 0 | — | — |
-| 32 | `asura-http-client` | P3 注册配置与 Web 出口 | 应用 | 9527 | 71 | 11 | 2 | 嵌入式 | — |
+| 32 | `asura-http-client` | P3 注册配置与 Web 出口 | 应用 | 9527 | 73 | 11 | 2 | 嵌入式 | — |
 | 33 | `asura-i18n` | P4 其余模块 | 应用 | 8164 | 86 | 14 | 1 | 嵌入式 | — |
 | 34 | `asura-jackson` | P4 其余模块 | 应用 | 8184 | 63 | 2 | 1 | 嵌入式 | — |
 | 35 | `asura-jwt` | P1 安全与数据一致性 | 应用 | 8189 | 85 | 2 | 1 | 嵌入式 | — |
@@ -90,7 +90,7 @@ PASS 13 / FAIL 0
 | 50 | `asura-neo4j` | P4 其余模块 | 应用 | 8193 | 31 | 9 | 1 | 需 Docker | — |
 | 51 | `asura-netty` | P3 注册配置与 Web 出口 | 应用 | 8023 | 84 | 11 | 4 | 嵌入式 | 数字待复核 |
 | 52 | `asura-postgresql` | P1 安全与数据一致性 | 应用 | 8094 | 117 | 31 | 5 | 需 Docker | — |
-| 53 | `asura-pulsar` | P2 消息中间件 | 应用 | 8120 | 93 | 18 | 5 | 需 Docker | — |
+| 53 | `asura-pulsar` | P2 消息中间件 | 应用 | 8120 | 96 | 18 | 5 | 需 Docker | 数字待复核 |
 | 54 | `asura-rabbitmq` | P2 消息中间件 | 应用 | 5672 | 86 | 8 | 4 | 需 Docker | — |
 | 55 | `asura-redis` | P4 其余模块 | 应用 | 8091 | 98 | 17 | 6 | 需 Docker | — |
 | 56 | `asura-redis-jedis` | P4 其余模块 | 应用 | 6379 | 56 | 21 | 2 | 需 Docker | — |

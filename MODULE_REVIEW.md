@@ -152,6 +152,44 @@
 **改动文件**：`asura-pulsar/src/main/java/org/asura/pulsar/domain/BilledOrder.java`、
 `asura-pulsar/src/test/java/org/asura/pulsar/{AsuraPulsarApplicationTest,config/PulsarTopicsTest,domain/OrderEventTest}.java`、
 `asura-pulsar/README.md`、`scripts/coverage-baseline.txt`、`scripts/mutation-baseline.txt`。
+### 4.6.315 asura-http-client 覆盖到 100%：两个 catch 兜底靠抽接缝才测到
+
+**问题**
+
+| 位置 | 缺口 | 为什么之前没测 |
+| --- | --- | --- |
+| `OkHttpClientUtil.fingerprint` | 行 178–180 `catch (NoSuchAlgorithmException)` | SHA-256 是 JDK 必备算法，正常 JRE 上 `getInstance` 不会失败 |
+| `OkHttpClientUtil.buildVerifyCaClient` | 行 203–204 `catch (IOException \| NoSuchAlgorithmException \| KeyStoreException \| KeyManagementException)` | 同上，且 `SSLContext.getInstance/init` 正常也不失败 |
+
+README 原写 200/209 = 95.7%，比基线 98.08/208 还旧一版——覆盖率段整体重写。
+
+**修法**
+
+1. 抽两条包内可见接缝：`static MessageDigest newSha256Digest()`、`static SSLContext newTlsContext(TrustManager)`；
+   `fingerprint` 改为包内可见并在内部调用前者，`buildVerifyCaClient` 改为调用后者。
+2. 测试用 `mockStatic(OkHttpClientUtil.class, CALLS_REAL_METHODS)` + `thenThrow`：
+   分别抛 `NoSuchAlgorithmException` / `KeyManagementException`，断言包装后的 `IllegalStateException` 文案与 `assertSame(cause, ...)`。
+3. 正常路径零改动：缓存键仍是证书指纹、SSL 工厂、超时与连接池参数一律照旧，5 条既有客户端用例原样绿。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| 行覆盖 | 208/211（基线 98.08） | **211/211 = 100%** |
+| 分支 | 53/54 | **54/54 = 100%** |
+| 指令 | 841/871（README 旧数字） | **878/878** |
+| 单测 | 71 条 | **73 条** |
+| 集成测试 | 11 条 | 11 条全绿（清 2 容器 0 孤儿卷） |
+| 变异 | 98.6%（74 变异体） | **98.7%，killed 75/76，存活 1 为已登记等价变异** |
+
+**改动文件**
+
+- `asura-http-client/src/main/java/org/asura/okhttp/util/OkHttpClientUtil.java`：新增 `newSha256Digest()` / `newTlsContext(TrustManager)` 两条接缝，`fingerprint` 放宽为包内可见
+- `asura-http-client/src/test/java/org/asura/okhttp/util/OkHttpClientUtilTest.java`：+2 条兜底用例（19 条）
+- `asura-http-client/README.md`：覆盖率段重写、单测 73 条、`OkHttpClientUtilTest` 17→19、`RestTemplateConfigTest` 2→3
+- `scripts/coverage-baseline.txt`：`asura-http-client 98.08 208` → `100.00 211`
+- `scripts/mutation-baseline.txt`：`asura-http-client 98.6 74` → `98.7 76`
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

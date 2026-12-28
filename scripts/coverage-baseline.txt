@@ -41,7 +41,7 @@ asura-flowable	100.00	682
 asura-graphql	100.00	254
 asura-guava	100.00	121
 asura-hazelcast	100.00	84
-asura-http-client	98.08	208
+asura-http-client	100.00	211
 asura-hutool	100.00	96
 asura-i18n	100.00	248
 asura-jackson	100.00	147
