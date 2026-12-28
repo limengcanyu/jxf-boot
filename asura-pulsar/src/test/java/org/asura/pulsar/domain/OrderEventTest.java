@@ -30,6 +30,18 @@ class OrderEventTest {
                 .hasMessageContaining("orderId");
     }
 
+    /**
+     * 空白串与 null 走的是两条短路分支：只测空白串，"null 也要拦"这半边永远没人走过。
+     * 上游（别的系统）发来的 JSON 少一个字段，落在这里就是 null。
+     */
+    @Test
+    @DisplayName("orderId 为 null 也拒绝：别的系统少发字段时是 null，不是空白串")
+    void shouldRejectNullOrderId() {
+        assertThatThrownBy(() -> OrderEvent.of(null, 1, OrderEventType.CREATED, BigDecimal.ONE))
+                .isInstanceOf(OrderEventRejectedException.class)
+                .hasMessageContaining("orderId");
+    }
+
     @Test
     @DisplayName("序号必须从 1 开始")
     void shouldRejectNonPositiveSequence() {

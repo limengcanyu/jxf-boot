@@ -62,7 +62,7 @@ asura-mybatis-plus-sharding-jdbc	100.00	418
 asura-neo4j	100.00	56
 asura-netty	100.00	240
 asura-postgresql	100.00	258
-asura-pulsar	97.82	275
+asura-pulsar	100.00	275
 asura-rabbitmq	100.00	207
 asura-redis	100.00	341
 asura-redis-jedis	100.00	155

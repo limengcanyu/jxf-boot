@@ -32,6 +32,18 @@ class PulsarTopicsTest {
                 .hasMessageContaining("order-topic");
     }
 
+    /**
+     * 空白串与 null 是两条不同的判断（`value == null || value.isBlank()`）：只测空白串，
+     * "null 也要拦"这条短路分支永远没人走过。配置绑定时漏项给的就是 null。
+     */
+    @Test
+    @DisplayName("topic 为 null 也拒绝：配置漏项绑出来的是 null，不是空白串")
+    void shouldRejectNullTopic() {
+        assertThatThrownBy(() -> new PulsarTopics(null, ORDER + "-dlq", "billing", "audit"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("order-topic");
+    }
+
     @Test
     @DisplayName("死信 topic 为空也拒绝——四个字段各自都要校验，不是只看第一个")
     void shouldRejectBlankDeadLetterTopic() {

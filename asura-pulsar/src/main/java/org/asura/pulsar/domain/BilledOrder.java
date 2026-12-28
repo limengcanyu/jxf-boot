@@ -42,23 +42,35 @@ public record BilledOrder(String orderId, int lastSequence, OrderStatus status, 
 
     private OrderStatus nextStatus(OrderEventType type) {
         return switch (type) {
-            case CREATED -> status == OrderStatus.NEW
-                    ? OrderStatus.CREATED
-                    : illegal(type);
-            case PAID -> status == OrderStatus.CREATED
-                    ? OrderStatus.PAID
-                    : illegal(type);
-            case SHIPPED -> status == OrderStatus.PAID
-                    ? OrderStatus.SHIPPED
-                    : illegal(type);
-            case CANCELLED -> status == OrderStatus.SHIPPED
-                    ? illegal(type)
-                    : OrderStatus.CANCELLED;
+            case CREATED -> {
+                if (status != OrderStatus.NEW) {
+                    throw illegal(type);
+                }
+                yield OrderStatus.CREATED;
+            }
+            case PAID -> {
+                if (status != OrderStatus.CREATED) {
+                    throw illegal(type);
+                }
+                yield OrderStatus.PAID;
+            }
+            case SHIPPED -> {
+                if (status != OrderStatus.PAID) {
+                    throw illegal(type);
+                }
+                yield OrderStatus.SHIPPED;
+            }
+            case CANCELLED -> {
+                if (status == OrderStatus.SHIPPED) {
+                    throw illegal(type);
+                }
+                yield OrderStatus.CANCELLED;
+            }
         };
     }
 
-    private OrderStatus illegal(OrderEventType type) {
-        throw new OrderEventRejectedException(
+    private OrderEventRejectedException illegal(OrderEventType type) {
+        return new OrderEventRejectedException(
                 "订单 " + orderId + " 当前状态 " + status + " 不接受 " + type + " 事件");
     }
 }
