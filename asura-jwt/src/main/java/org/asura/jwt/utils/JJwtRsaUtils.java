@@ -80,17 +80,23 @@ public class JJwtRsaUtils {
     }
 
     /**
-     * 按位数生成密钥对。{@code NoSuchAlgorithmException} 那条分支 JDK 上永远走不到，
-     * 但它是 checked 异常，不写 catch 就编译不过——这是本模块唯一测不到的防御分支。
+     * 按位数生成密钥对。{@code NoSuchAlgorithmException} 在标准 JDK 上走不到（"RSA" 是必备算法），
+     * 但它是 checked 异常，不写 catch 就编译不过——所以把取 {@link KeyPairGenerator} 的动作抽成包内可见接缝，
+     * 让测试能把这条兜底当成行为来断言，而不是留在"测不到"里。
      */
     private static KeyPair generateKeyPair(int keySize) {
         try {
-            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            KeyPairGenerator generator = newRsaKeyPairGenerator();
             generator.initialize(keySize, new SecureRandom());
             return generator.generateKeyPair();
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("RSA 密钥生成失败", e);
         }
+    }
+
+    /** 取 {@code RSA} 的 {@link KeyPairGenerator}；抽成接缝只为让上面的 catch 可测。 */
+    static KeyPairGenerator newRsaKeyPairGenerator() throws NoSuchAlgorithmException {
+        return KeyPairGenerator.getInstance("RSA");
     }
 
     /**

@@ -454,8 +454,36 @@ class ApiExceptionHandlerTest {
         assertThat(problem.getDetail()).contains("字段类型不匹配").isNotBlank();
     }
 
+    @Test
+    @DisplayName("原话是空白串时也算取不到：不能把空 detail 回给调用方")
+    void unreadableWhenOriginalMessageIsBlank() {
+        ProblemDetail problem = handler.handleUnreadable(
+                unreadable(new BlankGetter.JsonMappingException()), request).getBody();
+
+        assertThat(problem.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertThat(problem.getDetail()).contains("字段类型不匹配").isNotBlank();
+    }
+
     /** 给 Jackson 3 造一个"字符串填数字列"的解析错误用。 */
     private record PriceOnly(Double price) {
+    }
+
+    /**
+     * 简单名恰好是 {@code JsonMappingException}，但 {@code getOriginalMessage()} 只返回空白——
+     * Jackson 在某些层级只给空串，这时按"取不到"处理，退回通用文案。
+     */
+    private static final class BlankGetter {
+
+        private static final class JsonMappingException extends RuntimeException {
+
+            private JsonMappingException() {
+                super("原始消息是空白");
+            }
+
+            public String getOriginalMessage() {
+                return "   ";
+            }
+        }
     }
 
     /**

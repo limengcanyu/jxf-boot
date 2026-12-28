@@ -275,7 +275,9 @@ public class ApiExceptionHandler {
      * 两个版本的异常都有 {@code getOriginalMessage()}，所以按类名认、反射调用，和 {@link #unknownFieldOf} 同一套路。
      */
     private static String originalJacksonMessage(Throwable cause) {
-        for (Class<?> type = cause.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+        // 走到 Object.class 必然结束（getSuperclass() 链以 Object 为终点），所以不必再判 type != null：
+        // 那个条件永远为真，留着只是一条测不掉的假分支
+        for (Class<?> type = cause.getClass(); type != Object.class; type = type.getSuperclass()) {
             String name = type.getSimpleName();
             if (!"JsonMappingException".equals(name) && !"DatabindException".equals(name)) {
                 continue;

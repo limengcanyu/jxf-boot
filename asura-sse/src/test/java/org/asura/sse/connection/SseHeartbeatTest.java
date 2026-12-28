@@ -22,6 +22,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -101,6 +102,25 @@ class SseHeartbeatTest {
 
         sleep(200);
         assertThat(heartbeat.count()).isEqualTo(afterShutdown);
+    }
+
+    @Test
+    @DisplayName("stop 之后再被触发一轮也不写心跳（闸门关了就彻底停）")
+    void beatAfterStopIsIgnored() {
+        when(broadcaster.heartbeat()).thenReturn(1);
+        SseHeartbeat heartbeat = new SseHeartbeat(broadcaster, PROPERTIES);
+        heartbeat.start();
+        Wait.until(() -> heartbeat.count() >= 1, Duration.ofSeconds(2), "应先跑起来");
+
+        heartbeat.stop();
+        long afterStop = heartbeat.count();
+        int callsAtStop = mockingDetails(broadcaster).getInvocations().size();
+
+        // 手工补一轮：模拟"调度器里还有一轮在飞、stop 之后才跑到 beat()"
+        heartbeat.beat();
+
+        assertThat(heartbeat.count()).isEqualTo(afterStop);
+        assertThat(mockingDetails(broadcaster).getInvocations()).hasSize(callsAtStop);
     }
 
     @Test

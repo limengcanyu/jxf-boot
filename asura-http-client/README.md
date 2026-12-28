@@ -13,7 +13,7 @@ Spring Boot 4 下使用 **RestTemplate**（官方同步客户端）与 **OkHttp*
 
 ```bash
 mvn -pl asura-http-client -am clean package -DskipTests=true
-java -jar asura-http-client/target/asura-http-client-1.6.8-SNAPSHOT.jar
+java -jar asura-http-client/target/asura-http-client-1.6.8.jar
 ```
 
 启动后同时监听两个端口：
@@ -113,24 +113,33 @@ curl -sk "https://localhost:9527/template/getRequestParam?id=9"
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-http-client -am test                                  # 71 条单元
+mvn -B -pl asura-http-client -am test                                  # 73 条单元
 mvn -B -pl asura-http-client -am verify -Pintegration -DskipITs=false   # + 11 条集成
 ```
 
-行覆盖 200/209 = 95.7%，分支 53/54 = 98.1%（指令 841/871）。没盖到的集中在两处：
-信任所有证书的 `checkServerTrusted` 空实现（只在 IT 真握手时执行），
-以及 `catch` 里的 `IllegalStateException` 兜底（JRE 连 SHA-256 都没有才可能进）。
+行覆盖 **211/211 = 100%**、分支 **54/54 = 100%**、方法 **56/56**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+
+最后 4 行是两个"正常 JRE 上不可能发生"的兜底，靠**抽接缝**才测到，不是靠读代码看着对：
+
+- `fingerprint` 的 `catch (NoSuchAlgorithmException)`：把取 SHA-256 的动作抽成包内可见的 `newSha256Digest()`，
+  测试用 `mockStatic(..., CALLS_REAL_METHODS)` 让它抛异常，验证包成 `IllegalStateException("SHA-256 not available")`
+  且原始异常留成 cause——JRE 被裁剪时才可能走到这里，排查时最需要的就是 cause。
+- `buildVerifyCaClient` 的 `catch (IOException | NoSuchAlgorithmException | KeyStoreException | KeyManagementException)`：
+  把"建 TLS 上下文"抽成 `newTlsContext(TrustManager)`，测试让它抛 `KeyManagementException`，
+  验证包装文案"初始化校验 CA 的 SSLContext 失败"与 cause。
+
+两条接缝都只是为了"让 catch 能被当成行为来断言"；正常路径一行没动，客户端缓存键、SSL 工厂、超时照旧。
 
 | 测试类 | 条数 | 类型 | 覆盖 |
 | --- | --- | --- | --- |
 | `ResourceServiceTest` | 19 | 纯单元 | 三种读取方式、`../` 穿越、软链接越界、软链接指向根内（放行）、成环/失效链接、1 MiB 上限与边界、缺失资源、空参数、IO 失败映射、**`file:` 越界被同一套检查拦下**、**`http:`/`ftp:` 协议被拒**、**裸路径按 classpath 处理**、`classpath:` 仍可读 |
-| `OkHttpClientUtilTest` | 17 | 纯单元 | 三个客户端的单例复用、超时、连接池参数（反射读 OkHttp 的私有字段）、SSL 工厂替换、空参数校验、`TrustManager` 结果校验、**换一张 CA 拿到另一个客户端**、**缓存建好后传 `null`/空证书/空白别名仍报错**、**等锁的线程复用别人刚建好的实例（用 `BLOCKED` 状态摆出确定的交错）** |
+| `OkHttpClientUtilTest` | 19 | 纯单元 | 三个客户端的单例复用、超时、连接池参数（反射读 OkHttp 的私有字段）、SSL 工厂替换、空参数校验、`TrustManager` 结果校验、**换一张 CA 拿到另一个客户端**、**缓存建好后传 `null`/空证书/空白别名仍报错**、**等锁的线程复用别人刚建好的实例（用 `BLOCKED` 状态摆出确定的交错）**、**SHA-256 取不到与 TLS 上下文建不起来两条兜底的包装文案与 cause** |
 | `JdControllerTest` | 10 | 纯单元 | 五种请求形态（查询参数、JSON、表单、裸流、多文件）、随机字段落在候选集内、缺参 400、**裸流超 1 MiB 抛 413**、**刚好 1 MiB 放行** |
 | `TemplateControllerTest` | 5 | 纯单元 | GET 回显、缺参 400、**动词不匹配 405**、POST body 合并 |
 | `ResourceControllerTest` | 5 | 纯单元 | 三端点路由与默认值、非法参数 400、缺参 400、超限 400 |
 | `FileTest` | 5 | 纯单元 | 四种 `Resource` 读同一份证书 |
 | `AsuraHttpClientApplicationTest` | 4 | 纯单元 | 明文端口开关与 scheme、默认值、`main` 委托给 `SpringApplication.run(本类)` |
-| `RestTemplateConfigTest` | 2 | 纯单元 | 超时常量、构造出的模板带请求工厂与 JSON 转换器 |
+| `RestTemplateConfigTest` | 3 | 纯单元 | 超时常量、构造出的模板带请求工厂与 JSON 转换器 |
 | `RestTemplateTest` | 3 | 集成 | `TestRestTemplate` 真打本应用的 `/template/*` |
 | `HttpClientIT` | 6 | 集成 | 真发请求：HTTP GET、**自签 HTTPS（并用默认客户端反向验证必然失败）**、OkHttp 读超时掐断、RestTemplate GET、RestTemplate 读超时、4xx → `HttpClientErrorException` |
 | `EndpointSafetyIT` | 5 | 集成 | 真容器上验：裸流 1 MiB+1 → **413**、刚好 1 MiB → 200、`/resource/loader?location=file:/etc/hosts` → **400 路径越界**、`http:` 前缀 → **400 不支持的协议**、`classpath:` 仍 200（`asura.http.enabled=false` 顺带验证附加端口能关） |

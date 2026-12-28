@@ -152,6 +152,205 @@
 **改动文件**：`asura-pulsar/src/main/java/org/asura/pulsar/domain/BilledOrder.java`、
 `asura-pulsar/src/test/java/org/asura/pulsar/{AsuraPulsarApplicationTest,config/PulsarTopicsTest,domain/OrderEventTest}.java`、
 `asura-pulsar/README.md`、`scripts/coverage-baseline.txt`、`scripts/mutation-baseline.txt`。
+### 4.6.315 asura-http-client 覆盖到 100%：两个 catch 兜底靠抽接缝才测到
+
+**问题**
+
+| 位置 | 缺口 | 为什么之前没测 |
+| --- | --- | --- |
+| `OkHttpClientUtil.fingerprint` | 行 178–180 `catch (NoSuchAlgorithmException)` | SHA-256 是 JDK 必备算法，正常 JRE 上 `getInstance` 不会失败 |
+| `OkHttpClientUtil.buildVerifyCaClient` | 行 203–204 `catch (IOException \| NoSuchAlgorithmException \| KeyStoreException \| KeyManagementException)` | 同上，且 `SSLContext.getInstance/init` 正常也不失败 |
+
+README 原写 200/209 = 95.7%，比基线 98.08/208 还旧一版——覆盖率段整体重写。
+
+**修法**
+
+1. 抽两条包内可见接缝：`static MessageDigest newSha256Digest()`、`static SSLContext newTlsContext(TrustManager)`；
+   `fingerprint` 改为包内可见并在内部调用前者，`buildVerifyCaClient` 改为调用后者。
+2. 测试用 `mockStatic(OkHttpClientUtil.class, CALLS_REAL_METHODS)` + `thenThrow`：
+   分别抛 `NoSuchAlgorithmException` / `KeyManagementException`，断言包装后的 `IllegalStateException` 文案与 `assertSame(cause, ...)`。
+3. 正常路径零改动：缓存键仍是证书指纹、SSL 工厂、超时与连接池参数一律照旧，5 条既有客户端用例原样绿。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| 行覆盖 | 208/211（基线 98.08） | **211/211 = 100%** |
+| 分支 | 53/54 | **54/54 = 100%** |
+| 指令 | 841/871（README 旧数字） | **878/878** |
+| 单测 | 71 条 | **73 条** |
+| 集成测试 | 11 条 | 11 条全绿（清 2 容器 0 孤儿卷） |
+| 变异 | 98.6%（74 变异体） | **98.7%，killed 75/76，存活 1 为已登记等价变异** |
+
+**改动文件**
+
+- `asura-http-client/src/main/java/org/asura/okhttp/util/OkHttpClientUtil.java`：新增 `newSha256Digest()` / `newTlsContext(TrustManager)` 两条接缝，`fingerprint` 放宽为包内可见
+- `asura-http-client/src/test/java/org/asura/okhttp/util/OkHttpClientUtilTest.java`：+2 条兜底用例（19 条）
+- `asura-http-client/README.md`：覆盖率段重写、单测 73 条、`OkHttpClientUtilTest` 17→19、`RestTemplateConfigTest` 2→3
+- `scripts/coverage-baseline.txt`：`asura-http-client 98.08 208` → `100.00 211`
+- `scripts/mutation-baseline.txt`：`asura-http-client 98.6 74` → `98.7 76`
+
+### 4.6.316 asura-jwt 覆盖到 100%：RSA 取不到的那条 catch 也变成可断言的行为
+
+**问题**
+
+| 位置 | 缺口 | 原来怎么记的 |
+| --- | --- | --- |
+| `JJwtRsaUtils.generateKeyPair` | 行 91–92 `catch (NoSuchAlgorithmException)` | README 写"只能靠 mock 静态方法硬造，属于永远走不到的防御代码" |
+
+差 2 行、行覆盖 143/145 = 98.62%，基线就停在 98.62/145 上不动。
+
+**修法**
+
+1. 把 `KeyPairGenerator.getInstance("RSA")` 提成包内可见的 `static KeyPairGenerator newRsaKeyPairGenerator()`，
+   `generateKeyPair` 在 try 里调它；正常路径（`initialize` + `generateKeyPair`）一行没改。
+2. 测试放在 `org.asura.jwt.utils` 包下（接缝故意不对外暴露，只有同包能调）：
+   `mockStatic(JJwtRsaUtils.class, CALLS_REAL_METHODS)` + `thenThrow(NoSuchAlgorithmException)`，
+   断言 `IllegalStateException`、文案「RSA 密钥生成失败」、cause 就是原异常。
+3. 原 `JJwtRsaUtilsTest`（`org.asura.jwt` 包）不动，新增 `JJwtRsaUtilsFailoverTest` 一条，避免把跨包可见性放宽到 public。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| 行覆盖 | 143/145 = 98.62% | **146/146 = 100%** |
+| 分支 / 方法 / 类 | 44/44、34/34、9/9 | **44/44、35/35、9/9** |
+| 指令 | 544/551 | **553/553** |
+| 单元测试 | 85 条 | **86 条** |
+| 集成测试 | 2 条 | 2 条全绿（`it-check.sh asura-jwt`，清 3 容器 0 孤儿卷） |
+| 变异测试 | 52 变异体 100% | **53/53 killed = 100%**（新增 1 个变异体，全部杀死） |
+
+**改动文件**
+
+- `asura-jwt/src/main/java/org/asura/jwt/utils/JJwtRsaUtils.java`：新增 `newRsaKeyPairGenerator()` 接缝，`generateKeyPair` 改调用它，Javadoc 从"测不到的防御分支"改成说明接缝用途
+- `asura-jwt/src/test/java/org/asura/jwt/utils/JJwtRsaUtilsFailoverTest.java`：新增，1 条兜底用例
+- `asura-jwt/README.md`：覆盖率段重写（146/146、53/53）、单测 85→86、表格补 `JJwtRsaUtilsFailoverTest`
+- `scripts/coverage-baseline.txt`：`asura-jwt 98.62 145` → `100.00 146`
+- `scripts/mutation-baseline.txt`：`asura-jwt 100.0 52` → `100.0 53`
+### 4.6.317 asura-elasticsearch 分支补到 100%：假分支删掉、空白原话补一测
+
+**问题**
+
+| 位置 | 缺口 | 性质 |
+| --- | --- | --- |
+| `ApiExceptionHandler.originalJacksonMessage` 循环条件 | 行 278 有 1 个分支未覆盖 | `type != null && type != Object.class` 里 `type != null` **永远为真**——`getSuperclass()` 链以 `Object` 为终点，`type != Object.class` 先判死，判不到 null。假分支，任何测试都杀不掉 |
+| 同一方法第 285 行 | 1 个分支未覆盖 | `message instanceof String text && !text.isBlank()` 的"空白串"一侧没有用例 |
+
+行覆盖原本已是 294/294 = 100%，卡的是分支 147/149 = 98.66%，基线一直停在 98.64/294，`--check-baseline` 每轮报 UP +1.36 却没抬。
+
+**修法**
+
+1. 循环条件去掉 `type != null &&`，只留 `type != Object.class`，并在代码里写明"走到 Object 必然结束，再判 null 是假分支"。行为完全等价（`cause` 非 null，链必然止于 Object）。
+2. 新增 `unreadableWhenOriginalMessageIsBlank` 与配套的 `BlankGetter.JsonMappingException`（`getOriginalMessage()` 返回三个空格），断言 `detail` 退回通用文案且非空白。
+3. `scripts/mutation-equivalents.txt` 里两条等价变异登记的行号随代码位移 `:280 → :282`，理由不变。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| 行覆盖 | 294/294 = 100% | **294/294 = 100%** |
+| 分支覆盖 | 147/149 = 98.66% | **147/147 = 100%** |
+| 方法 / 指令 | 90/90、1477 | **90/90、1475**（删掉一个恒真判定） |
+| 单元测试 | 106 条 | **107 条** |
+| 集成测试 | 20 条 | 20 条全绿（`it-check.sh asura-elasticsearch`，清 13 容器 0 孤儿卷） |
+| 变异测试 | 98.8%、164 变异体 | **98.8%、killed 161/163**（存活 2 个仍是已登记等价变异） |
+
+**改动文件**
+
+- `asura-elasticsearch/src/main/java/org/asura/elasticsearch/web/exception/ApiExceptionHandler.java`：循环条件去掉恒真的 `type != null`
+- `asura-elasticsearch/src/test/java/org/asura/elasticsearch/web/exception/ApiExceptionHandlerTest.java`：+1 条空白原话用例（`ApiExceptionHandlerTest` 34→35）
+- `asura-elasticsearch/README.md`：测试段改 107 条单元、行/分支 100%、变异 98.8%（161/163）
+- `scripts/coverage-baseline.txt`：`asura-elasticsearch 98.64 294` → `100.00 294`
+- `scripts/mutation-baseline.txt`：`asura-elasticsearch 98.8 164` → `98.8 163`
+- `scripts/mutation-equivalents.txt`：两条登记行号 `:280` → `:282`
+
+### 4.6.318 发版闸门抓到 asura-sse 心跳偶发多 1 次：stop() 先关闸门再关调度器
+
+**问题**
+
+发版闸门第 2 段（全仓 install + 覆盖率，含集成测试）偶发红：
+
+```
+SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
+```
+
+`stop()` 原来只有一句 `scheduler.shutdownNow()`。中断只是"请求"：已经在跑的那一轮 `beat()` 照样会把
+`broadcaster.heartbeat()` 和 `heartbeats.incrementAndGet()` 做完，于是 `stop()` 返回之后 `count()` 还会自己加 1。
+测试先 `stop()` 再读 `count()` 当基准，读到的是"还没落地的那一轮快照"，200ms 后那一轮落地就多 1。
+不是测试写得刁，是**"stop 之后不再心跳"这条不变量本来就不成立**——容器关闭瞬间还可能有一次心跳写进已关闭的 emitter。
+
+**修法**
+
+1. `beat()` 与 `stop()` 共用一把 `gate` 锁 + 一个 `running` 标志：
+   `beat()` 进锁先看 `running`，false 直接返回；`stop()` 先拿锁把 `running` 置 false，再 `shutdownNow()`。
+   于是要么某一轮在 `stop()` 拿到锁之前已经结束，要么它看到 `running == false` 什么都不做，两种情况都不会在 `stop()` 返回后再写一次。
+2. `beat()` 从 `private` 放宽为包内可见（只为测试能手打一轮，验证闸门确实生效）。
+3. 新增 `beatAfterStopIsIgnored`：`stop()` 之后手工调 `beat()`，断言 `count()` 不变、`broadcaster` 一次都没被调用。
+4. 保留原来的 `stopStopsScheduling` / `contextClosedStopsScheduling`：现在它们的前置条件真的成立了，不再是"赌时间窗"。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| 行覆盖 | 347/347 = 100% | **356/356 = 100%** |
+| 分支覆盖 | 104/104 = 100% | **106/106 = 100%** |
+| 指令 | 1834/1834 | **1851/1851** |
+| 单元测试 | 96 条 | **97 条** |
+| 集成测试 | 20 条 | 20 条全绿（`it-check.sh asura-sse`，无容器） |
+| 变异测试 | 99.4%、174 变异体 | **99.4%、killed 173/174**（存活 1 仍是已登记等价变异） |
+
+**改动文件**
+
+- `asura-sse/src/main/java/org/asura/sse/connection/SseHeartbeat.java`：新增 `gate` + `running` 闸门，`beat()` 包内可见，`stop()` 先置 false 再关调度器
+- `asura-sse/src/test/java/org/asura/sse/connection/SseHeartbeatTest.java`：+1 条 `beatAfterStopIsIgnored`（`SseHeartbeatTest` 5→6）
+- `asura-sse/README.md`：单测 97 条、行 356/356、分支 106/106、`SseHeartbeatTest` 6 条
+- `scripts/coverage-baseline.txt`：`asura-sse 100.00 347` → `100.00 356`
+
+### 4.6.319 发版闸门连红两次查到底：MEMORY_ERROR 伪装成断言退步 + 一条靠写入顺序碰运气的排序用例
+
+**问题（两件事，先查错的那件）**
+
+1. 发版闸门第 6 段连续两次判 `asura-ai-alibaba` 96.1% < 基线 96.4%。单独跑却总是 96.4% PASS。
+   实测连跑三次得 `349 / 348 / 348` killed，**存活列表一模一样（13 条，全是已登记等价变异）**，
+   差额对不上任何存活变异——去翻 `mutations.xml` 才看到真相：
+
+   | status | 条数 | 脚本原来怎么算 |
+   | --- | --- | --- |
+   | `KILLED` | 340 | 算 killed |
+   | `TIMED_OUT` | 8 | 算 killed |
+   | `SURVIVED` | 13 | 算存活（已登记等价） |
+   | `MEMORY_ERROR` | 1 | **两个都不是，被静默丢掉** |
+
+   `MEMORY_ERROR` 是 minion 分到的堆不够、变异体根本没跑完。它是环境问题，却被记成"分数掉了 0.3 个点"。
+
+2. `VectorStoreServiceImpl.search` 的 `List::sort` 变异体时而存活（`search:104 removed call to List::sort`）。
+   原来的排序用例用默认 namespace 里 3 条文档，而 `members()` 的迭代顺序就是写入顺序（`LinkedHashSet`）：
+   写入顺序什么时候恰好等于"相似度降序"，删掉 `sort` 也能过。
+
+**修法**
+
+1. `mutation-check.sh`：解析时把 `MEMORY_ERROR` + `RUN_ERROR` 单独数出来（第 6 个字段），一旦 >0 且当前不是单线程，
+   就打印「N 个变异体因 minion 内存不足没跑完，降 1 线程重跑一次」并重跑；单线程下仍有则打出条数并说明
+   "这部分不是断言问题"。顺手把 mvn 调用抽成 `run_pit()`（原崩溃重试与新重试共用），`TESTING.md` 第 9 条补上这条口径。
+2. `VectorStoreServiceImplTest.sortedByScoreDescending` 换成独立 namespace、**按相似度升序写入**：
+   不排序就一定拿到升序结果，`sort` 被删必然红。第三条（Spring Boot）相似度低于阈值会被过滤，
+   所以断言是"≥2 条、严格降序、第一名是北京"。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| asura-ai-alibaba 变异（连跑 3 次） | 96.4 / 96.1 / 96.1（349/348/348） | **96.4 / 96.4 / 96.4（349/362，13 存活全为登记等价）** |
+| `search:104` sort 变异 | 时而存活 | **稳定被杀死** |
+| 单测条数 | `VectorStoreServiceImplTest` 19 条 | 19 条（改写而非新增） |
+| 集成测试 | 10 条 | 10 条全绿（`it-check.sh asura-ai-alibaba`，无容器残留） |
+| 脚本自检 | 23 个脚本 | 23 个脚本全过（`check-script-safety.sh`） |
+
+**改动文件**
+
+- `scripts/mutation-check.sh`：`run_pit()` 抽取；`MEMORY_ERROR`/`RUN_ERROR` 计数 + 降线程重跑一次
+- `asura-ai-alibaba/src/test/java/org/asura/ai/alibaba/service/impl/VectorStoreServiceImplTest.java`：排序用例改成独立 namespace + 升序写入
+- `TESTING.md`：第 9 条补"PIT 软失败（MEMORY_ERROR/RUN_ERROR）单独认"的口径
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

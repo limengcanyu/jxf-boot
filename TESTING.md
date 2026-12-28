@@ -611,6 +611,11 @@ JaCoCo 的 `prepare-agent` 会把 `-javaagent` **拼在这个值前面**，所�
    `MINION` 崩溃、`Killed`、`OutOfMemory`、`did not pass without mutation`）是环境问题，重试一次有意义，
    `mutation-check.sh` 会**降到 1 线程**重试——runner 只有 2-4 核，4 个 minion 各起一个 Spring 上下文时最先
    炸的是内存；后者（`98.1% < 99.39%`）是真实的断言漏洞，重试一万次也是同一个分数，必须去补断言。
+   还有一种**软失败**要单独认：PIT 退出码 0、但个别变异体状态是 `MEMORY_ERROR`/`RUN_ERROR`（minion 分到的堆
+   不够）。它既不是 KILLED 也不是 SURVIVED，会凭空把分数拉低 0.3 个点，看起来像"断言退步"——
+   4.6.319 实测同一份代码连跑三次得 349/348/348，只有 MEMORY_ERROR 的条数在变。`mutation-check.sh`
+   现在把这类状态单独解析出来，一旦出现就**降 1 线程重跑一次**；单线程下仍有就直接打出条数并说明
+   "这部分不是断言问题"，不让它伪装成断言退步。
    另外 `cancelled` 也不等于"被新提交挤掉"：`concurrency: cancel-in-progress: true` 会产生这个结论，
    `timeout-minutes` 撞上限也是这个结论——先看 job 的 `started_at` 到结束是不是整 60 分钟。
 10. **动了装配、SQL/DDL、配置绑定，必须跑一次该模块的 IT**：`./scripts/it-check.sh <模块>`。

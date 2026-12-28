@@ -166,7 +166,8 @@ mvn -pl asura-elasticsearch -am test                    # 单元测试，不需�
 mvn -pl asura-elasticsearch -am verify -Pintegration     # 集成测试，Testcontainers 起 ES 9.2.0
 ```
 
-106 条单元 + 20 条集成（行 100%（纯单测口径）；分支与方法见 `TESTING.md` 覆盖率基线）。
+107 条单元 + 20 条集成。纯单测口径行 **294/294 = 100%**、分支 **147/147 = 100%**、方法 90/90；
+PIT 变异 **98.8%（killed 161/163）**，存活 2 个都是 `originalJacksonMessage` 里两个 `!` 取反的等价变异（已逐条登记）。
 
 跑 IT 前先 `export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`：macOS 上 `localhost` 优先解析成 IPv6 `::1`，
 而 Docker Desktop 的端口只发布在 `127.0.0.1`，不加这一行 19 条会全红且报错像"随机端口没人监听"。
@@ -177,7 +178,7 @@ mvn -pl asura-elasticsearch -am verify -Pintegration     # 集成测试，Testco
   外加超时真的设上了、深翻页被拒、ES 的 unchecked 异常（`DataAccessException` 与客户端
   `ElasticsearchException` 两种）在**写入/查询/删除/刷新**上都包成 503、聚合桶缺失/类型不符/NaN/Infinity 的归一、
   排序时 `NaN` 得分归一成 0、高亮查询真的挂到 ES 请求上（前后缀 + `name`/`description` 两字段）、`minPrice == maxPrice` 这种单点区间放行
-- `ProductControllerTest`（18）/ `ProductControllerDirectTest`（3，直接调 Controller 方法本体：`@WebMvcTest` 在 PIT 下不构成判据）/ `ApiExceptionHandlerTest`（34）/ `ProductSearchRequestTest`（3）/
+- `ProductControllerTest`（18）/ `ProductControllerDirectTest`（3，直接调 Controller 方法本体：`@WebMvcTest` 在 PIT 下不构成判据）/ `ApiExceptionHandlerTest`（35）/ `ProductSearchRequestTest`（3）/
   `ProductIndexInitializerTest`（4）/ `AsuraElasticsearchPropertiesTest`（4）/ `ProductViewTest`（1）/ `ElasticsearchJsonMapperConfigTest`（1，直接调 `jsonpMapper()` 钉住 Jackson 3）/ 启动类：
   HTTP 状态码与错误体（含漏传 `price` 时点名 `price`、`sort` 小写可用、`sort` 拼错列可选值）、
   业务五类出口 + 框架四条（404/405/415/406）各自的 `title`/`detail`、信封三件套（problem+json / `type` / `instance`）、

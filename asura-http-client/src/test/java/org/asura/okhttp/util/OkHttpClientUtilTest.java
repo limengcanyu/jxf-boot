@@ -8,6 +8,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.core.io.ClassPathResource;
 
@@ -16,7 +17,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyManagementException;
 import java.security.KeyStore;
+import java.security.NoSuchAlgorithmException;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -40,6 +43,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * {@link OkHttpClientUtil} 的纯单元测试：只验证实例复用与超时/连接池配置，不发任何网络请求。
@@ -220,6 +226,45 @@ class OkHttpClientUtilTest {
             assertEquals(1, keyStore.size(), "仓库里只该有调用方给的那一张证书");
             assertTrue(keyStore.containsAlias("ds"), "别名必须用调用方传的那个");
             assertTrue(keyStore.getCertificate("ds") instanceof X509Certificate, "存进去的要是 X509 证书本身");
+        }
+    }
+
+    /**
+     * SHA-256 是 JDK 必须支持的算法，正常 JRE 上 {@code getInstance} 不会失败，这条 catch 在真机上永远走不到。
+     * 把取用口子换成"抛异常"再走一遍，验证的是**兜底行为**：包成 {@code IllegalStateException}、文案说明原因、
+     * 原始异常留成 cause（否则排查时看不出是 JRE 被裁剪）。
+     */
+    @Test
+    @DisplayName("SHA-256 取不到时包成 IllegalStateException 并保留 cause")
+    void fingerprintWrapsMissingSha256() throws Exception {
+        NoSuchAlgorithmException cause = new NoSuchAlgorithmException("SHA-256 not available");
+
+        try (MockedStatic<OkHttpClientUtil> util = mockStatic(OkHttpClientUtil.class, CALLS_REAL_METHODS)) {
+            util.when(OkHttpClientUtil::newSha256Digest).thenThrow(cause);
+
+            IllegalStateException error = assertThrows(IllegalStateException.class,
+                    () -> OkHttpClientUtil.fingerprint(new byte[]{1, 2, 3}));
+            assertEquals("SHA-256 not available", error.getMessage());
+            assertSame(cause, error.getCause(), "原始 NoSuchAlgorithmException 必须作为 cause 保留");
+        }
+    }
+
+    /**
+     * 同理：{@code SSLContext.getInstance / init} 在正常 JDK 上不该失败，这条多异常合并的 catch 也走不到。
+     * 换成抛 {@code KeyManagementException}，验证"初始化校验 CA 的 SSLContext 失败"这层包装。
+     */
+    @Test
+    @DisplayName("建 TLS 上下文失败要包成 IllegalStateException 并保留 cause")
+    void tlsContextFailureIsWrapped() throws Exception {
+        KeyManagementException cause = new KeyManagementException("init 失败");
+
+        try (MockedStatic<OkHttpClientUtil> util = mockStatic(OkHttpClientUtil.class, CALLS_REAL_METHODS)) {
+            util.when(() -> OkHttpClientUtil.newTlsContext(any(TrustManager.class))).thenThrow(cause);
+
+            IllegalStateException error = assertThrows(IllegalStateException.class,
+                    () -> verifyCaClient("client/ds.crt", "tls-failure"));
+            assertEquals("初始化校验 CA 的 SSLContext 失败", error.getMessage());
+            assertSame(cause, error.getCause());
         }
     }
 
