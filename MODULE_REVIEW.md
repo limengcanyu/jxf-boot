@@ -263,6 +263,7 @@ README 原写 200/209 = 95.7%，比基线 98.08/208 还旧一版——覆盖率�
 - `scripts/coverage-baseline.txt`：`asura-elasticsearch 98.64 294` → `100.00 294`
 - `scripts/mutation-baseline.txt`：`asura-elasticsearch 98.8 164` → `98.8 163`
 - `scripts/mutation-equivalents.txt`：两条登记行号 `:280` → `:282`
+
 ### 4.6.318 发版闸门抓到 asura-sse 心跳偶发多 1 次：stop() 先关闸门再关调度器
 
 **问题**
