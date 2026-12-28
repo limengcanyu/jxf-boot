@@ -230,12 +230,18 @@ PY
   # （asura-netty 在 run 51876417650 的日志就是这么断在半路的：最后一行还停在 minion 启动。）
   PIT_THREADS="$THREADS"
   PIT_RETRY=0
-  while :; do
-    if "$MVN" -B -ntp $MAVEN_OFFLINE -pl "$MOD" test-compile \
+  # PIT 把变异体跑挂也有"软"的一种：mvn 仍然退出 0，但个别变异体状态是 MEMORY_ERROR（minion 分到的堆不够）。
+  # 它既不是 KILLED 也不是 SURVIVED，会凭空把分数拉低 0.3 个点，看起来像"断言退步"——4.6.319 实测：
+  # 同一份代码连跑三次 349/348/348，只有 MEMORY_ERROR 的条数在变。所以这里单独认它，并降线程重跑一次。
+  run_pit() {
+    "$MVN" -B -ntp $MAVEN_OFFLINE -pl "$MOD" test-compile \
           org.pitest:pitest-maven:mutationCoverage \
           -DtargetClasses="${PKG}.*" \
           -DtargetTests="${PKG}.*Test" \
-          -Dthreads="$PIT_THREADS" > "$LOG" 2>&1; then
+          -Dthreads="$PIT_THREADS" > "$LOG" 2>&1
+  }
+  while :; do
+    if run_pit; then
       break
     fi
     if [ "$PIT_RETRY" -eq 0 ] && grep -qE "PluginExecutionException|MINION|Killed|OutOfMemory|did not pass without mutation" "$LOG"; then
@@ -259,6 +265,7 @@ PY
 
   # 口径与 PIT 的 "Test strength" 一致：分母去掉 NO_COVERAGE——"代码没被测到"是覆盖率的问题，
   # "测到了却没断言住"才是变异测试的问题，分开算才看得清各自该修什么。
+  refresh_stats() {
   STATS=$(python3 - "$XML" "$SHOW" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
@@ -279,7 +286,8 @@ covered = sum(v for k, v in buckets.items() if k not in ('NO_COVERAGE', 'NON_VIA
 total = sum(v for k, v in buckets.items() if k != 'NON_VIABLE')
 score = (100.0 * killed / covered) if covered else 0.0
 
-print(f'{score:.1f} {killed} {total} {buckets.get("SURVIVED", 0)} {buckets.get("NO_COVERAGE", 0)}')
+memerr = buckets.get('MEMORY_ERROR', 0) + buckets.get('RUN_ERROR', 0)
+print(f'{score:.1f} {killed} {total} {buckets.get("SURVIVED", 0)} {buckets.get("NO_COVERAGE", 0)} {memerr}')
 for m in survivors[:show]:
     line = m.findtext('lineNumber') or '?'
     cls = (m.findtext('mutatedClass') or '?').split('.')[-1]
@@ -290,7 +298,25 @@ for m in survivors[:show]:
 PY
 )
   FIRST=$(printf '%s\n' "$STATS" | head -1)
-  read -r SCORE KILLED TOTAL SURVIVED NOCOV <<< "$FIRST"
+  read -r SCORE KILLED TOTAL SURVIVED NOCOV MEMERR <<< "$FIRST"
+  }
+  refresh_stats
+
+  # minion 内存不足导致的 MEMORY_ERROR 不是"断言弱"，降 1 线程重跑一次；仍降不下来才算真问题。
+  if [ "${MEMERR:-0}" -gt 0 ] && [ "$PIT_THREADS" -gt 1 ]; then
+    echo "  ⚠ ${MEMERR} 个变异体因 minion 内存不足（MEMORY_ERROR）没跑完，降 1 线程重跑一次"
+    PIT_THREADS=1
+    if run_pit; then
+      refresh_stats
+    else
+      echo "  ✗ 降线程重跑失败，日志：$LOG"
+      FAILED=1
+      [ "$KEEP_GOING" -eq 1 ] && continue || break
+    fi
+  fi
+  if [ "${MEMERR:-0}" -gt 0 ]; then
+    echo "  ⚠ 单线程下仍有 ${MEMERR} 个变异体内存不足，得分按已跑完的算，这部分不是断言问题"
+  fi
 
   if [ "${TOTAL:-0}" = "0" ]; then
     echo "  ✗ 没有产生任何变异（targetClasses 可能没匹配到）"

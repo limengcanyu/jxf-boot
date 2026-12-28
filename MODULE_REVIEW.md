@@ -305,6 +305,52 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `asura-sse/src/test/java/org/asura/sse/connection/SseHeartbeatTest.java`：+1 条 `beatAfterStopIsIgnored`（`SseHeartbeatTest` 5→6）
 - `asura-sse/README.md`：单测 97 条、行 356/356、分支 106/106、`SseHeartbeatTest` 6 条
 - `scripts/coverage-baseline.txt`：`asura-sse 100.00 347` → `100.00 356`
+
+### 4.6.319 发版闸门连红两次查到底：MEMORY_ERROR 伪装成断言退步 + 一条靠写入顺序碰运气的排序用例
+
+**问题（两件事，先查错的那件）**
+
+1. 发版闸门第 6 段连续两次判 `asura-ai-alibaba` 96.1% < 基线 96.4%。单独跑却总是 96.4% PASS。
+   实测连跑三次得 `349 / 348 / 348` killed，**存活列表一模一样（13 条，全是已登记等价变异）**，
+   差额对不上任何存活变异——去翻 `mutations.xml` 才看到真相：
+
+   | status | 条数 | 脚本原来怎么算 |
+   | --- | --- | --- |
+   | `KILLED` | 340 | 算 killed |
+   | `TIMED_OUT` | 8 | 算 killed |
+   | `SURVIVED` | 13 | 算存活（已登记等价） |
+   | `MEMORY_ERROR` | 1 | **两个都不是，被静默丢掉** |
+
+   `MEMORY_ERROR` 是 minion 分到的堆不够、变异体根本没跑完。它是环境问题，却被记成"分数掉了 0.3 个点"。
+
+2. `VectorStoreServiceImpl.search` 的 `List::sort` 变异体时而存活（`search:104 removed call to List::sort`）。
+   原来的排序用例用默认 namespace 里 3 条文档，而 `members()` 的迭代顺序就是写入顺序（`LinkedHashSet`）：
+   写入顺序什么时候恰好等于"相似度降序"，删掉 `sort` 也能过。
+
+**修法**
+
+1. `mutation-check.sh`：解析时把 `MEMORY_ERROR` + `RUN_ERROR` 单独数出来（第 6 个字段），一旦 >0 且当前不是单线程，
+   就打印「N 个变异体因 minion 内存不足没跑完，降 1 线程重跑一次」并重跑；单线程下仍有则打出条数并说明
+   "这部分不是断言问题"。顺手把 mvn 调用抽成 `run_pit()`（原崩溃重试与新重试共用），`TESTING.md` 第 9 条补上这条口径。
+2. `VectorStoreServiceImplTest.sortedByScoreDescending` 换成独立 namespace、**按相似度升序写入**：
+   不排序就一定拿到升序结果，`sort` 被删必然红。第三条（Spring Boot）相似度低于阈值会被过滤，
+   所以断言是"≥2 条、严格降序、第一名是北京"。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| asura-ai-alibaba 变异（连跑 3 次） | 96.4 / 96.1 / 96.1（349/348/348） | **96.4 / 96.4 / 96.4（349/362，13 存活全为登记等价）** |
+| `search:104` sort 变异 | 时而存活 | **稳定被杀死** |
+| 单测条数 | `VectorStoreServiceImplTest` 19 条 | 19 条（改写而非新增） |
+| 集成测试 | 10 条 | 10 条全绿（`it-check.sh asura-ai-alibaba`，无容器残留） |
+| 脚本自检 | 23 个脚本 | 23 个脚本全过（`check-script-safety.sh`） |
+
+**改动文件**
+
+- `scripts/mutation-check.sh`：`run_pit()` 抽取；`MEMORY_ERROR`/`RUN_ERROR` 计数 + 降线程重跑一次
+- `asura-ai-alibaba/src/test/java/org/asura/ai/alibaba/service/impl/VectorStoreServiceImplTest.java`：排序用例改成独立 namespace + 升序写入
+- `TESTING.md`：第 9 条补"PIT 软失败（MEMORY_ERROR/RUN_ERROR）单独认"的口径
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

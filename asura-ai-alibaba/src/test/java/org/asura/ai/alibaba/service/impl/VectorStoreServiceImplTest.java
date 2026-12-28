@@ -51,12 +51,24 @@ class VectorStoreServiceImplTest {
     }
 
     @Test
-    @DisplayName("结果按相似度降序")
+    @DisplayName("结果按相似度降序：写入顺序从最不像到最像，排序被删掉就会露馅")
     void sortedByScoreDescending() {
-        List<VectorMatch> matches = store.search("default", "上海下雨", 3);
+        // 这一条原来用默认 namespace 的 3 条文档，而 members() 的迭代顺序就是写入顺序（LinkedHashSet）。
+        // 写入顺序什么时候恰好等于"降序"，删掉 sort 也能过——PIT 实测这个变异体时而存活时而被杀（4.6.319）。
+        // 所以这里换成独立 namespace，并且**故意按相似度升序写入**：不排序就一定拿到升序结果。
+        store.addDocuments("ordered", List.of(
+                document("Spring Boot 自动配置原理"),
+                document("上海明天有雨，记得带伞"),
+                document("北京今天天气晴，气温 25 度")));
+
+        // 第三条（Spring Boot）相似度低于阈值被过滤，剩下的正是"升序写入"的两条：
+        // 不排序就会先返回上海、再返回北京
+        List<VectorMatch> matches = store.search("ordered", "北京天气怎么样", 3);
+        assertThat(matches).hasSizeGreaterThanOrEqualTo(2);
         for (int i = 1; i < matches.size(); i++) {
-            assertThat(matches.get(i - 1).score()).isGreaterThanOrEqualTo(matches.get(i).score());
+            assertThat(matches.get(i - 1).score()).isGreaterThan(matches.get(i).score());
         }
+        assertThat(matches.getFirst().content()).contains("北京今天天气");
     }
 
     @Test
