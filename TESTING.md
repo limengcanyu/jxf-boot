@@ -3157,7 +3157,7 @@ CI 上即使整个 IT 全被跳过也只显示绿灯——这正是"只有发版
 结论行要贴进发版 commit message，例如：
 
 ```
-release: 1.6.7-SNAPSHOT
+release: 1.6.7
 
 发版前回归：release-check.sh 全绿（单测 57xx、IT xxx 条 skipped=0、覆盖 98.x%、体检 PASS 13/FAIL 0）
 ```
