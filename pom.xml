@@ -119,6 +119,11 @@
              annotationProcessorPaths 里的 path 不支持从 dependencyManagement 解析版本，只能引用属性 -->
         <spring-boot.version>4.2.1</spring-boot.version>
         <maven.surefire.plugin.version>3.6.1</maven.surefire.plugin.version>
+        <!-- 测试 JVM 堆上限（单元测试与集成测试共用这一个属性）。
+             surefire / failsafe 的 argLine 参数默认读这个属性；jacoco 开起来时会把
+             -javaagent 拼在它前面，所以这里不要再加 @{argLine} 之类的自引用。
+             注意别把它写进 jacoco 的 configuration：jacoco 只有 propertyName，没有 argLine。 -->
+        <argLine>-Xmx2g</argLine>
         <!-- 结构检查脚本的执行器：只在根模块跑一次，见 <profiles> 里的 structure-check -->
         <exec.maven.plugin.version>3.5.0</exec.maven.plugin.version>
         <!-- 结构检查默认开；-Dstructure.check.skip=true 可跳过（比如只改文档时） -->
@@ -1644,10 +1649,6 @@
                                 <goals>
                                     <goal>prepare-agent</goal>
                                 </goals>
-                                <!-- 若有人已在命令行传了 argLine，@{} 这个 late-binding 写法能保留它 -->
-                                <configuration>
-                                    <argLine>@{argLine} -Xmx1g</argLine>
-                                </configuration>
                             </execution>
                             <execution>
                                 <id>prepare-agent-integration</id>

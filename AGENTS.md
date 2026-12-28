@@ -13,6 +13,7 @@
 | 测试怎么写、反模式、十一条硬规矩 | `TESTING.md` |
 | 某个模块**改过什么、为什么、实测多少** | `MODULE_REVIEW.md`（按 `4.6.N` 编号，只增不改） |
 | 全仓当前体检快照 | `HEALTHCHECK.md`（**生成物**，`./scripts/healthcheck-report.sh` 重写，别手改） |
+| 某个配置项归哪个工具管、为什么改了不生效 | `docs/reference/`（目前有 `MAVEN-TEST-JVM-ARGS.md`：测试 JVM 参数与 JaCoCo 的关系） |
 
 技术基线：Java **25**、Spring Boot **4.2.1**（Spring Framework 7）、Maven 3.9+、版本 `1.6.7-SNAPSHOT`、
 75 个子模块、开发分支 `spring-boot-4.x`、发版线在 `main`。

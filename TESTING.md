@@ -2436,6 +2436,11 @@ mvn -B verify -Pcoverage -Pintegration      # 全量口径，要 Docker，约 1 
 | `--tolerance N` | 比对容差，默认 0.5 点 |
 | `--verbose` | 额外打印分支覆盖率与方法覆盖率两列 |
 
+测试 JVM 的堆上限统一在根 POM 的属性 `<argLine>-Xmx2g</argLine>`，surefire 与 failsafe 都默认读这个属性；
+JaCoCo 的 `prepare-agent` 会把 `-javaagent` **拼在这个值前面**，所以不要在插件配置里再写一份 `argLine`
+（`jacoco` 没有 `argLine` 参数，写了也不生效，只会让人以为堆上限设过了）。要临时放大只在命令行传
+`-DargLine="-Xmx4g"`，它会覆盖属性值。实测 `asura-shardingsphere` 45 条 IT 在 2g 下全绿。
+
 ### 门槛规则
 
 两道门槛同时生效：**全局行覆盖率 ≥ 75%**（防整体崩盘）和**逐模块不跌破基线**
