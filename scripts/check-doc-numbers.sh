@@ -147,6 +147,23 @@ for doc in DOC_FILES:
                     count_problems.append(
                         f'{doc}:{lineno} 写「{m.group(0)}」，全仓是 {actual_poms} 个 pom.xml')
 
+# 条目编号：MODULE_REVIEW.md 的 `### 4.6.N` 必须唯一。重号会让"编号只增不改"这条纪律失效——
+# 引用"见 4.6.252"时读者不知道该看哪条（历史上真出现过两条 4.6.252、两条 4.6.254，
+# 还有一整条 4.6.214 被整段复制粘贴）。补号允许 `4.6.252a` 这种后缀，但同号同后缀只许一次。
+REVIEW_ID = re.compile(r'^### (4\.6\.\d+[a-z]?)')
+review_ids = []
+review_dup = []
+if os.path.isfile('MODULE_REVIEW.md'):
+    with open('MODULE_REVIEW.md', encoding='utf-8', errors='ignore') as fh:
+        for lineno, line in enumerate(fh, 1):
+            m = REVIEW_ID.match(line)
+            if not m:
+                continue
+            rid = m.group(1)
+            if rid in review_ids:
+                review_dup.append(f'MODULE_REVIEW.md:{lineno} 条目编号重复「### {rid}」')
+            review_ids.append(rid)
+
 for mod in modules:
     readme = os.path.join(mod, 'README.md')
     if not os.path.isfile(readme):
@@ -249,13 +266,16 @@ for mod, u_mark, u_doc, u_act, i_mark, i_doc, i_act, stale, orphan, silent in ro
 verified = sum(1 for r in rows if r[1] in ('✓', '✗') or r[4] in ('✓', '✗'))
 skipped = sum(1 for r in rows if r[1] in ('-', '?', '⏳') and r[4] in ('-', '?', '⏳'))
 silent_rows = [r[0] for r in rows if r[9]]
-all_problems = count_problems + problems
+all_problems = count_problems + review_dup + problems
 print(f'\n共 {len(rows)} 个模块：{verified} 个数字已核对，{skipped} 个整模块跳过，问题 {len(all_problems)} 处。')
 if silent_rows:
     print(f'另有 {len(silent_rows)} 个模块 README 提到测试但没写条数（无从校验，不是错，是缺口）：')
     print('  ' + '、'.join(silent_rows))
 print(f'模块数口径：根 POM {actual_modules} 个 <module>，全仓 {actual_poms} 个 pom.xml（含根）；'
       f'文档里共 {len(count_rows)} 处出现模块/pom 数量')
+if review_ids:
+    latest = max(review_ids, key=lambda x: int(re.sub(r'[a-z]$', '', x.split('.')[-1])))
+    print(f'条目编号：MODULE_REVIEW.md {len(review_ids)} 条，最新 {latest}')
 
 if all_problems:
     print('\n不一致明细：')
@@ -265,7 +285,7 @@ if all_problems:
           '或补跑测试后重新核对。')
     # 模块数是全仓常量、不依赖报告新旧，--strict 下即便是全仓扫描也判失败；
     # 测试条数在全仓扫描时只作线索（报告可能陈旧）。
-    if strict and (count_problems or not is_full_scan):
+    if strict and (count_problems or review_dup or not is_full_scan):
         sys.exit(1)
     if is_full_scan:
         print('（全仓扫描时报告可能陈旧、或含已删除类的孤儿 XML，"实际值"只作线索；')

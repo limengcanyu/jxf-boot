@@ -2896,6 +2896,10 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 否则检查器自己会天天误报。模块数是全仓常量、不依赖报告新旧，所以 `--strict` 下**即便是全仓扫描也判失败**；
 测试条数在全仓扫描时仍只作线索（报告可能陈旧）。
 
+同一支脚本还管 `MODULE_REVIEW.md` 的条目编号唯一性（`4.6.311` 起）：`### 4.6.N` 重号会让
+"编号只增不改"这条纪律失效——引用"见 4.6.252"时读者不知道看哪条。历史遗留的补号允许 `4.6.252a`
+这种形式，但同号同后缀只许出现一次；重号与模块数一样是全仓常量，`--strict` 下即便全仓扫描也判失败。
+
 已知缺口（4.6.219 登记，4.6.226 起迁移中）：Boot 4.2 已把 `org.springframework.boot.resttestclient.TestRestTemplate` 与
 `@AutoConfigureTestRestTemplate` 标为 `@Deprecated(forRemoval = true)`——编译时 8 条警告/模块。
 替代品是 spring-test 7 的 `RestTestClient`（`org.springframework.test.web.servlet.client.RestTestClient`）。
