@@ -350,6 +350,6 @@ java -jar asura-redis/target/asura-redis-1.6.8-SNAPSHOT.jar
 
 **当前无待补模块。** 4.5 已把审计出的 9 个空壳模块全部处置完毕：`asura-arthas`、`asura-custom-starter` +
 `asura-custom-starter-test`、`asura-graphql`、`asura-pulsar`、`asura-rocketmq`、`asura-webflux` 补成可运行/生产级示例；
-`asura-kubernetes`、`asura-poi`、`asura-thrift` 直接删除。逐模块的原状实测、重写方案与取舍理由见 `MODULE_REVIEW.md` 4.5。
+`asura-kubernetes`、`asura-poi`、`asura-thrift` 直接删除。逐模块的原状实测、重写方案与取舍理由见归档卷 4.5（`docs/history/MODULE_REVIEW-vol1-4.1-4.6.312.md`）。
 
 新增模块若只有启动类、或只有"跑通框架"的空壳代码，请回到本清单登记，并按 `MODULE_REVIEW.md` 第 3 节六步流程整改。
