@@ -114,6 +114,44 @@
 **改动文件**：`TESTING.md`、`MODULE_REVIEW.md`、`docs/testing/MODULE-NOTES.md`（新增）、
 `docs/history/MODULE_REVIEW-vol1-4.1-4.6.312.md`（新增）、`scripts/check-doc-numbers.sh`、
 `README.md`、`AGENTS.md`、`PROJECT_CONTEXT.md`、`ARCHITECTURE.md`。
+### 4.6.314 asura-pulsar 97.82% → 100%：四个"归因假象"行是被结构坑的，不是被指标坑的
+
+**问题**：这是全仓最后一个"按行覆盖算还差六行"的模块。README 当时把它写成"JaCoCo 归因假象，永远显示 0"：
+
+| 缺口 | 当时判断 |
+| :--- | :--- |
+| `AsuraPulsarApplication:23-24`（`main`） | 长驻进程入口，真调用会留退不出的 JVM |
+| `BilledOrder:47,50,53,55` | 三元里 `: illegal(...)`；异常确实抛了、`illegal` 方法体覆盖 12 次，但 JaCoCo 归到被调方法行，"属于归因假象" |
+
+**修法**（关键：改结构，不是绕过指标）：
+
+1. `BilledOrder.nextStatus`：嵌套三元 `status == X ? Y : illegal(type)` 改成
+   `switch` 各分支 `if (...) throw illegal(type); yield ...`；`illegal()` 从"抛异常的 `OrderStatus`"
+   改成"返回 `OrderEventRejectedException`"。**改完四行立刻被记上**——所以原来那四行不是纯归因假象，
+   是"三元里的抛异常调用"这种写法让 JaCoCo 把整块算成未执行。行为一字未变（消息文本没改，5 条状态机用例原样绿）。
+2. `main`：照 `asura-netty` 的范式，`mockStatic(SpringApplication.class)` 调 `main(args)`，
+   断言 `SpringApplication.run(eq(AsuraPulsarApplication.class), same(args))`——不启端口、不留线程。
+3. 两个空值短路分支（`PulsarTopics` 的 `requireText`、`OrderEvent` 的 `orderId`）：
+   原来只测空白串，`value == null ||` 的左半边没人走；各补一条 `null` 用例（配置漏项、外部系统少发字段给的都是 `null`）。
+
+**实测数字**：
+
+| 指标 | 改前 | 改后 |
+| :--- | ---: | ---: |
+| 行覆盖 | 269/275 = 97.82% | **275/275 = 100%** |
+| 分支覆盖 | 75/80 = 93.75% | **80/80 = 100%** |
+| 方法 / 指令 | 85 方法、指令 1194/1200 | **85/85、1200/1200** |
+| 单元测试 | 93 条 | **96 条**（+main 委托 1、+两个 `null` 2） |
+| 集成测试 | 18 条 | 18 条（`it-check.sh asura-pulsar` 全绿，清 2 容器 3 孤儿卷） |
+| 变异测试 | 121 变异 | **118/118 killed = 100%**（重构后三元变异体变少，得分不降） |
+
+文档同步：`asura-pulsar/README.md` 重写覆盖率段（不再写"归因假象"），
+并按实际用例修正四行漂移的每类条数（`OrderEventTest` 6→7、`PublisherTest` 5→6、`PulsarTopicsTest` 5→8、`ApplicationTest` 3→4）；
+`scripts/coverage-baseline.txt` pulsar `97.82 → 100.00`、`scripts/mutation-baseline.txt` `121 → 118`（同为 100%，只跟实际变异体数）。
+
+**改动文件**：`asura-pulsar/src/main/java/org/asura/pulsar/domain/BilledOrder.java`、
+`asura-pulsar/src/test/java/org/asura/pulsar/{AsuraPulsarApplicationTest,config/PulsarTopicsTest,domain/OrderEventTest}.java`、
+`asura-pulsar/README.md`、`scripts/coverage-baseline.txt`、`scripts/mutation-baseline.txt`。
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

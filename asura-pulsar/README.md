@@ -167,28 +167,37 @@ builder.negativeAckRedeliveryDelay(500, TimeUnit.MILLISECONDS)
 ## 7. 测试
 
 ```bash
-# 单元测试 93 条，不启 Spring、不连 broker
+# 单元测试 96 条，不启 Spring、不连 broker
 mvn -B -pl asura-pulsar -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试 18 条，起 apachepulsar/pulsar:3.3.2 容器（首次 30~60 秒，镜像约 440MB）
 mvn -B -pl asura-pulsar -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **269/275 = 97.82%**、分支 **75/80 = 93.75%**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
-未覆盖的 6 行：`AsuraPulsarApplication:23-24` 是 `main`；
-`BilledOrder:47,50,53,55` 是三元表达式里 `: illegal(...)` 那四行——异常确实抛了
-（`illegal` 方法体第 61 行被覆盖 12 次），但 JaCoCo 把"抛异常的调用"归到被调方法所在行，
-这四行于是永远显示 0，属于归因假象。
+行覆盖 **275/275 = 100%**、分支 **80/80 = 100%**、方法 **85/85**（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。
+
+最后 6 行是这么补上的，两处都不是"补个断言"那么表面：
+
+- `AsuraPulsarApplication:23-24`（`main`）：长驻进程入口，真调用会留下退不出的 JVM。
+  用 `mockStatic(SpringApplication.class)` 调 `main(args)`，断言主类与 `args` 原样传给 `SpringApplication.run`
+  （`same(args)`，不是相等——参数对象被换掉也会被判红）。
+- `BilledOrder:47,50,53,55` 原来是"三元表达式里 `: illegal(...)`"，异常确实抛了、`illegal` 方法体也被覆盖，
+  但 JaCoCo 把抛异常的调用归到被调方法那一行，四行永远显示 0。**改结构而不是绕过指标**：
+  `nextStatus` 从嵌套三元改成 `switch` 各分支 `if (...) throw illegal(type); yield ...`，
+  `illegal()` 从"抛异常的 `OrderStatus`"改成"返回 `OrderEventRejectedException`"。
+  行为一模一样（消息文本未变，5 条状态机用例照样绿），可读性更好，四行也真的被记上了。
+- 两个空值分支（`PulsarTopics` 的订阅名、`OrderEvent` 的 `orderId`）原来只测了空白串，
+  `value == null ||` 这半边没人走过：各补一条 `null` 用例——配置漏项与外部系统少发字段给的都是 `null`。
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
-| `domain/OrderEventTest` | 6 | 结构校验（谁、第几件、什么事、时间戳）；金额故意不在结构层校验，留给消费端 |
+| `domain/OrderEventTest` | 7 | 结构校验（谁、第几件、什么事、时间戳）；`orderId` 的空白与 `null` 两条短路分支各一条；金额故意不在结构层校验，留给消费端 |
 | `domain/BilledOrderTest` | 12 | 金额只计一次、完整状态机、重复/迟到序号返回自身、四类非法跳转（重复下单、未下单就支付、重复支付、越过支付发货）、未下单直接取消 |
 | `service/IdempotencyStoreTest` | 6 | 重复与迟到丢弃、水位不回退、计数 |
 | `service/BillingProjectionTest` | 7 | 折叠、重复丢弃、**失败事件不被记为已处理**、乱序 |
 | `service/AuditTrailTest` | 5 | 顺序、去重、快照不可变 |
-| `service/OrderEventPublisherTest` | 5 | 返回 broker 的 messageId、topic 来自配置、schema 是 JSON 而非 BYTES、消息 key 是订单号、发送失败包成 `OrderPublishException` 且不计数 |
-| `config/PulsarTopicsTest` | 5 | 配置为空、死信 topic 与业务 topic 相同、记账与审计共用订阅名被拒 |
+| `service/OrderEventPublisherTest` | 6 | 返回 broker 的 messageId、topic 来自配置、schema 是 JSON 而非 BYTES、消息 key 是订单号、发送失败包成 `OrderPublishException` 且不计数 |
+| `config/PulsarTopicsTest` | 8 | 配置为空白与 `null` 两条分支、死信 topic 与业务 topic 相同、记账与审计共用订阅名被拒 |
 | `config/PulsarConsumerConfigTest` | 3 | 负确认延迟 500ms（不是默认 60 秒）、死信策略的最大重投次数与目标 topic 都来自配置 |
 | `listener/OrderListenersTest` | 5 | 两个消费者的注解契约（Shared/Exclusive、`AckMode.RECORD`、审计侧不挂错误处理器）、业务失败原样抛出、审计去重 |
 | `web/OrderControllerTest` | 8 | 202 而非 200、请求到领域事件的翻译、列表排序、单订单视图、404、`/audit` 去重与 `initial` 兜底、统计、清空视图 |
@@ -196,7 +205,7 @@ mvn -B -pl asura-pulsar -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false
 | `web/PlaceOrderRequestValidationTest` | 7 | 请求形状校验（`Validator`，不启 Spring）；事件类型要金额时 `amount` 必须为正（四种类型的空/零/负数组合），`SHIPPED` 可以不带 |
 | `web/dto/ResponseMappingTest` | 4 | 枚举输出用名字而不是序号、事件轨迹映射、空轨迹不给 null |
 | `exception/ModuleExceptionTest` | 4 | 三个异常的消息语义与 cause 保留、都是非受检 |
-| `AsuraPulsarApplicationTest` | 3 | `@ConfigurationPropertiesScan` 在位（record 否则不成 bean）、包层级、可实例化 |
+| `AsuraPulsarApplicationTest` | 4 | `@ConfigurationPropertiesScan` 在位（record 否则不成 bean）、包层级、可实例化、`main` 原样委托给 `SpringApplication.run` |
 
 | 集成测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
