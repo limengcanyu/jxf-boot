@@ -6683,6 +6683,28 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.307 补 `AGENTS.md`：给 AI 编码工具一个仓库入口
+
+**问题**：仓库有 6 份根文档，但没有一份是"AI 工具进仓库自动读到"的。`AGENTS.md` / `CLAUDE.md` /
+`.cursor/rules` /`GEMINI.md` 全部不存在，`grep -rl "AGENTS.md"` 在 md 里也零命中。结果是每次新会话都要靠人复述：
+先读哪几份、单测 IT 变异怎么敲、哪些基线不许动、容器只能清自己那批。
+
+**修法**：新增根 `AGENTS.md`（约 6 KB，压得住工具截断），只做索引与硬约束，不复述正文：
+
+1. 三十秒上下文表（每份文档回答什么问题）+ 技术基线一行；
+2. 开工前自检三条（工作区干净、分支、Maven 版本）；
+3. **四道闸**的可直接粘贴命令（单模块单测 / 覆盖率 / `it-check.sh` / `mutation-check.sh`，加 `healthcheck.sh --all` 与 `release-check.sh`）；
+4. **六条红线**：H2、改基线变绿、`@Disabled` 藏失败、IT 进 PIT、改 main 历史与删用户文件、碰用户容器；
+5. 提交与推送纪律：`<type>: <做了什么>`、长中文用 `git commit -F`、`cancel-in-progress: true` 导致连推会取消前一轮；
+6. 文档同步义务（README 条数 / `MODULE_REVIEW` 编号只增不改 / `TESTING.md` 口径 / `HEALTHCHECK.md` 是生成物）与最小交付闭环。
+
+同时 `README.md` 的"从哪份文档看起"表加一行指向 `AGENTS.md`，其余五份文档零改动——避免同一事实两处维护。
+
+**实测**：`check-script-safety.sh` → 23 个脚本全过；`check-doc-numbers.sh` → `75 个模块：55 个已核对，20 个跳过，问题 0 处`；
+`healthcheck.sh --all` → `PASS 13 / FAIL 0`，耗时 27s；`AGENTS.md` 6085 字节。
+
+**改动文件**：`AGENTS.md`（新增）、`README.md`（文档表 +1 行）、`MODULE_REVIEW.md`（本条）。
+
 ### 4.6.306 收口：文档数字从"31 个模块被核对"到"55 个被核对、0 处缺口"
 
 这一串（4.6.298 → 4.6.306）只干一件事：**让"README 写的测试条数对不对"这件事真的能被机器验**。
