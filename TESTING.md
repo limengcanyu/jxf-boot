@@ -2890,6 +2890,12 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 纯 POM 模块（无 `src/*/java`）不计缺口。判定前先 `rm -rf <模块>/target/surefire-reports` 再重跑，
 孤儿 XML（删了测试类没清 `target/`）会让目录看起来"有报告"，但数字不是本轮的。
 
+模块数也被同一支脚本管（`4.6.310` 起）：根 POM 的 `<module>` 数是唯一口径，`N 个子模块` 与
+`全部 N 个模块` 两种写法会被逐个对账；`N 个 pom.xml` 单独对全仓 pom 文件数（含根，比子模块多 1）。
+只认"明确断言总数"的写法——"黑名单 71 个模块""其中 74 个模块"这类子集/历史口径不算漂移，
+否则检查器自己会天天误报。模块数是全仓常量、不依赖报告新旧，所以 `--strict` 下**即便是全仓扫描也判失败**；
+测试条数在全仓扫描时仍只作线索（报告可能陈旧）。
+
 已知缺口（4.6.219 登记，4.6.226 起迁移中）：Boot 4.2 已把 `org.springframework.boot.resttestclient.TestRestTemplate` 与
 `@AutoConfigureTestRestTemplate` 标为 `@Deprecated(forRemoval = true)`——编译时 8 条警告/模块。
 替代品是 spring-test 7 的 `RestTestClient`（`org.springframework.test.web.servlet.client.RestTestClient`）。

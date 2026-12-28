@@ -41,6 +41,14 @@ UNIT_REV = re.compile(r'单元测试?\s*(\d+)\s*条')
 INTEG = re.compile(r'(\d+)\s*条集成')
 INTEG_REV = re.compile(r'集成测试?\s*(\d+)\s*条')
 TESTS_ATTR = re.compile(r'<testsuite[^>]*?\btests="(\d+)"')
+# 文档里的"模块数"只认**明确断言总数**的两种写法，避免把"黑名单 71 个模块""其中 74 个模块"
+# 这类子集/历史口径误判成漂移：
+#   - `N 个子模块`（"子模块"本身就指全体）
+#   - `全部 N 个模块`（把根依赖硬塞给谁时常用这个说法）
+# `N 个 pom.xml` 指全仓 pom 文件数（含根），与子模块数差 1，混着写就会自相矛盾。
+MODULE_CNT = re.compile(r'(\d+)\s*个子模块|全部\s*(\d+)\s*个模块')
+POM_CNT = re.compile(r'(\d+)\s*个\s*pom\.xml')
+DOC_FILES = ['README.md', 'ARCHITECTURE.md', 'PROJECT_CONTEXT.md', 'AGENTS.md']
 
 args = sys.argv[1:]
 strict = '--strict' in args
@@ -100,6 +108,44 @@ def newest_source(module):
 
 rows = []
 problems = []
+
+
+def count_root_modules():
+    txt = open('pom.xml', encoding='utf-8').read()
+    return len(re.findall(r'<module>', txt))
+
+
+def count_all_poms():
+    n = 0
+    for root, dirs, files in os.walk('.'):
+        dirs[:] = [d for d in dirs if d not in ('target', '.git', 'node_modules', 'build')]
+        if 'pom.xml' in files:
+            n += 1
+    return n
+
+
+# 模块数是全仓常量，与报告新旧无关，可以硬判（不像测试条数会被陈旧的报告骗）。
+actual_modules = count_root_modules()
+actual_poms = count_all_poms()
+count_rows = []       # (文档, 行号, 原文, 期望值)
+count_problems = []
+for doc in DOC_FILES:
+    if not os.path.isfile(doc):
+        continue
+    with open(doc, encoding='utf-8', errors='ignore') as fh:
+        for lineno, line in enumerate(fh, 1):
+            for m in MODULE_CNT.finditer(line):
+                got = int(m.group(1) or m.group(2))
+                count_rows.append((doc, lineno, m.group(0)))
+                if got != actual_modules:
+                    count_problems.append(
+                        f'{doc}:{lineno} 写「{m.group(0)}」，根 POM 是 {actual_modules} 个 <module>')
+            for m in POM_CNT.finditer(line):
+                got = int(m.group(1))
+                count_rows.append((doc, lineno, m.group(0)))
+                if got != actual_poms:
+                    count_problems.append(
+                        f'{doc}:{lineno} 写「{m.group(0)}」，全仓是 {actual_poms} 个 pom.xml')
 
 for mod in modules:
     readme = os.path.join(mod, 'README.md')
@@ -203,21 +249,27 @@ for mod, u_mark, u_doc, u_act, i_mark, i_doc, i_act, stale, orphan, silent in ro
 verified = sum(1 for r in rows if r[1] in ('✓', '✗') or r[4] in ('✓', '✗'))
 skipped = sum(1 for r in rows if r[1] in ('-', '?', '⏳') and r[4] in ('-', '?', '⏳'))
 silent_rows = [r[0] for r in rows if r[9]]
-print(f'\n共 {len(rows)} 个模块：{verified} 个数字已核对，{skipped} 个整模块跳过，问题 {len(problems)} 处。')
+all_problems = count_problems + problems
+print(f'\n共 {len(rows)} 个模块：{verified} 个数字已核对，{skipped} 个整模块跳过，问题 {len(all_problems)} 处。')
 if silent_rows:
     print(f'另有 {len(silent_rows)} 个模块 README 提到测试但没写条数（无从校验，不是错，是缺口）：')
     print('  ' + '、'.join(silent_rows))
+print(f'模块数口径：根 POM {actual_modules} 个 <module>，全仓 {actual_poms} 个 pom.xml（含根）；'
+      f'文档里共 {len(count_rows)} 处出现模块/pom 数量')
 
-if problems:
+if all_problems:
     print('\n不一致明细：')
-    for p in problems:
+    for p in all_problems:
         print(f'  - {p}')
-    print('\n修法：改 README 里的数字（以实际报告为准），或补跑测试后重新核对。')
-    if strict and not is_full_scan:
+    print('\n修法：改文档里的数字（测试条数以实际报告为准，模块数以根 POM 的 <module> 为准），'
+          '或补跑测试后重新核对。')
+    # 模块数是全仓常量、不依赖报告新旧，--strict 下即便是全仓扫描也判失败；
+    # 测试条数在全仓扫描时只作线索（报告可能陈旧）。
+    if strict and (count_problems or not is_full_scan):
         sys.exit(1)
     if is_full_scan:
         print('（全仓扫描时报告可能陈旧、或含已删除类的孤儿 XML，"实际值"只作线索；')
-        print('  判定请在单模块模式做：./scripts/healthcheck.sh <模块> —— 它会先清报告再跑测试）')
+        print('  测试条数的判定请在单模块模式做：./scripts/healthcheck.sh <模块> —— 它会先清报告再跑测试）')
 else:
     print('文档数字与实际测试条数一致。')
 

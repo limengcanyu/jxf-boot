@@ -2,7 +2,7 @@
 
 ## 1. 项目概述
 
-Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支为 `spring-boot-4.x`，当前包含 **76 个子模块**，覆盖依赖管理、Web 接口、数据访问、缓存、消息队列、工作流、可观测性、AI 集成等方向。
+Asura Boot 是一个基于 Spring Boot 4 的多模块工程模板，主干分支为 `spring-boot-4.x`，当前包含 **75 个子模块**，覆盖依赖管理、Web 接口、数据访问、缓存、消息队列、工作流、可观测性、AI 集成等方向。
 
 每个技术点一个模块、模块内自带可运行的启动类与示例代码，既是技术选型参考，也可作为新项目脚手架的取材来源。
 
@@ -193,7 +193,7 @@ Elasticsearch 客户端就是活例——`elasticsearch-java`（高层 API）和
 `check-bom-coverage.sh` 的第 5 项会拦下任何试图在根 pom 里管理它们的人。
 
 **根 pom 的 `<dependencies>` 只放框架基座。** 父 pom 的 `<dependencies>` 会被每个子模块继承成真实依赖，
-等于把库硬塞给全部 74 个模块和它们的消费者——历史上这里挂着 `fastjson2`、`feilong`、`xxl-tool`（全仓零使用）
+等于把库硬塞给全部 75 个模块和它们的消费者——历史上这里挂着 `fastjson2`、`feilong`、`xxl-tool`（全仓零使用）
 和 `guava`、`hutool-all`、`commons-lang3`、Jackson 2（各只有一两个模块用），引入任一模块就是"两套 JSON 库 +
 四个工具库"（4.6.183）。Jackson 2 的版本由 `com.fasterxml.jackson:jackson-bom` 统一决定（当前 2.23.1，
 4.6.184 升过一次），不再逐坐标手写。现在只留 `spring-boot-starter-actuator/aspectj/validation/test`、`devtools`、`lombok`；

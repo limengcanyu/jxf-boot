@@ -6683,6 +6683,36 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.310 文档数字检查器扩到"模块数"，一并修掉三处真漂移
+
+**问题**：`check-doc-numbers.sh` 只管测试条数，模块数没人管，于是同一件事在四份文档里有三个说法：
+
+| 位置 | 原文 | 实际 |
+| :--- | :--- | :--- |
+| `README.md:6` | `76 个模块，一个技术点一个模块` | 根 POM **75** 个 `<module>`（76 是全仓 `pom.xml` 数，含根） |
+| `ARCHITECTURE.md:5` | `当前包含 76 个子模块` | 75 |
+| `ARCHITECTURE.md:196` | `等于把库硬塞给全部 74 个模块` | 75（合并模块后没跟着改） |
+
+**修法**：
+1. 脚本新增模块数对账：`根 POM <module> 数` 与 `全仓 pom.xml 数` 两个口径分开算，扫 `README.md` / `ARCHITECTURE.md` /
+   `PROJECT_CONTEXT.md` / `AGENTS.md` 四份根文档，命中即报"文档:行号 写「…」，根 POM 是 75 个 `<module>`"。
+2. **只认"明确断言总数"的两种写法**：`N 个子模块`、`全部 N 个模块`。第一版把 `N 个模块` 全收，立刻误报两处
+   ——`ARCHITECTURE.md` 的"黑名单 71 个模块 0 命中"是子集、"其中 74 个模块"是历史口径。子集不该被判成漂移，
+   否则检查器自己天天红，最后又变成"没人看的那条"。
+3. 模块数是全仓常量、不依赖报告新旧，所以 `--strict` 下**即便是全仓扫描也判失败**（测试条数仍只作线索）。
+4. 文档侧同时消歧：`README.md` 首段的回头数改成"当前子模块数与分组见 `PROJECT_CONTEXT.md`"，
+   让模块数只有一个权威出处；`ARCHITECTURE.md` 两处改成 75。
+
+**实测**：
+- `check-doc-numbers.sh` → `75 个模块：55 个已核对，20 个跳过，问题 0 处`；
+  `模块数口径：根 POM 75 个 <module>，全仓 76 个 pom.xml（含根）；文档里共 4 处出现模块/pom 数量`。
+- **反向验收**：把 `ARCHITECTURE.md` 的 75 临时改成 78 → `--strict` 退出码 **1**，明细一行点名 `ARCHITECTURE.md:5`；
+  还原后退出码 **0**（证明它真的会红，不是摆设）。
+- `healthcheck.sh --all` → `PASS 13 / FAIL 0`。
+
+**改动文件**：`scripts/check-doc-numbers.sh`（模块数/pom 数对账 + 严格模式判红）、`README.md`、`ARCHITECTURE.md`、
+`TESTING.md`（第 10 节补模块数口径）、`MODULE_REVIEW.md`（本条）。
+
 ### 4.6.309 开 `docs/reference/`：先收"配置项归属"这类资料
 
 **问题**：`4.6.308` 里那条"JaCoCo 没有 `argLine` 参数"的知识，改完之后只在提交信息和 `TESTING.md` 的一句夹注里，
