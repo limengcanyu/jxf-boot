@@ -6683,6 +6683,30 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.309 开 `docs/reference/`：先收"配置项归属"这类资料
+
+**问题**：`4.6.308` 里那条"JaCoCo 没有 `argLine` 参数"的知识，改完之后只在提交信息和 `TESTING.md` 的一句夹注里，
+下次有人想给测试 JVM 加参数、或者发现覆盖率莫名变 0，还是得重新踩一遍。根目录六份文档都是叙述性的
+（仓库是什么 / 怎么测 / 改过什么），没有地方放"这个参数归哪个工具管、为什么写了不生效"。
+
+**修法**：新建 `docs/reference/`，定位为"外部规范归属速查"，与根文档分开放、同类多篇互不干扰。
+首篇 `MAVEN-TEST-JVM-ARGS.md`（约 90 行）：
+
+1. 四个角色的归属表：`-Xmx2g`（JVM 自带）/ `argLine`（Surefire·Failsafe 参数）/ `<properties>`（Maven 机制）/ `propertyName`（JaCoCo 参数）；
+2. 三步生效链 + 本仓库实测的 `Forking command line` 片段；
+3. JaCoCo 是拼接不是覆盖，所以不需要 `@{argLine}`；`${}` 与 `@{}` 各自什么时候非用不可；
+4. 覆盖与自查四种手法（`-DargLine`、`-X | grep "argLine ="`、`help:effective-pom`、`maxMemory()` 自证）；
+5. 反例：`4.6.308` 前那段写在 jacoco 里的 `argLine` 为什么被静默忽略；
+6. 换构建工具的对照（Gradle `maxHeapSize`，没有 `argLine`）。
+
+索引同步：`README.md` 的"从哪份文档看起"表加一行指向该文件；`AGENTS.md` 第 1 节索引加一行"配置项归哪个工具管"，
+避免新会话只看根文档找不到它。文件名用 `MAVEN-TEST-JVM-ARGS`（按事情命名）而不是 `ARGLINE`（按参数名命名）：
+工具换名或换构建工具时文件不用改。
+
+**实测**：`check-doc-numbers.sh` → `75 个模块：55 个已核对，20 个跳过，问题 0 处`；`healthcheck.sh --all` → `PASS 13 / FAIL 0`。
+
+**改动文件**：`docs/reference/MAVEN-TEST-JVM-ARGS.md`（新增）、`README.md`（文档表 +1 行）、`AGENTS.md`（索引 +1 行）、`MODULE_REVIEW.md`（本条）。
+
 ### 4.6.308 测试堆上限：把"写了但从不生效"的那行换成真生效的属性
 
 **问题**：根 POM 里唯一提到堆的地方是 JaCoCo `prepare-agent` 的
