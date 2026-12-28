@@ -95,18 +95,21 @@ mvn -pl asura-jwt -am install -DskipTests
 java -jar asura-jwt/target/asura-jwt-1.6.8-SNAPSHOT.jar
 ```
 
-### 4.1 纯单元测试 85 条（秒级，不起容器）
+### 4.1 纯单元测试 86 条（秒级，不起容器）
 
 ```bash
 mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test -o
 mvn -pl asura-jwt -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify -Pcoverage -o
 ```
 
-行覆盖 **143/145 = 98.62%**（分支 44/44 = 100%、方法 34/34、类 9/9）。未覆盖的 2 行是
-`JJwtRsaUtils.generateKeyPair` 里 `NoSuchAlgorithmException` 的 catch——JDK 一定带 RSA 实现，
-这条分支只能靠 mock 静态方法硬造，属于"永远走不到"的防御代码；它是 checked 异常，不写 catch 编译不过。
-其余所有分支（含非 RSA 密钥、空密钥、EC 密钥误用）都已覆盖。
-PIT 变异 **52/52 = 100%**（无等价变异），已进 `scripts/mutation-check.sh` 白名单。
+行覆盖 **146/146 = 100%**（分支 44/44 = 100%、方法 35/35、类 9/9、指令 553/553）。
+PIT 变异 **53/53 = 100%**（无等价变异），已进 `scripts/mutation-check.sh` 白名单。
+
+最后 2 行是 `JJwtRsaUtils.generateKeyPair` 里 `NoSuchAlgorithmException` 的 catch——JDK 一定带 RSA 实现，
+这条分支真机上走不到；它是 checked 异常，不写 catch 编译不过。原本 README 把它记成"只能靠 mock 静态方法硬造"，
+现在照 `asura-http-client` 的做法抽了一道缝：把 `KeyPairGenerator.getInstance("RSA")` 提成包内可见的
+`newRsaKeyPairGenerator()`，测试用 `mockStatic(JJwtRsaUtils.class, CALLS_REAL_METHODS)` 让它抛异常，
+断言包成 `IllegalStateException("RSA 密钥生成失败")` 且原始异常留成 cause。正常路径零改动。
 
 | 测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
@@ -121,6 +124,7 @@ PIT 变异 **52/52 = 100%**（无等价变异），已进 `scripts/mutation-chec
 | `TokenEntityTest` | 6 | builder 全字段、无参构造 + setter、`equals/hashCode/toString`、空实例字段为 null、**`requireUserId` 返回自身且拦 null/空白** |
 | `TokenTtlTest` | 4 | 合法有效期原样透传（`isSameAs`）、`null`＝永不过期、1 秒闭区间下界 / 999ms 拒、0 与负数拒 |
 | `AsuraJwtApplicationTest` | 3 | 带 `@SpringBootApplication`、构造器无副作用、`main` 把主类与 args 原样传给 `SpringApplication.run` |
+| `JJwtRsaUtilsFailoverTest` | 1 | `newRsaKeyPairGenerator()` 抛 `NoSuchAlgorithmException` 时包成 `IllegalStateException`、文案「RSA 密钥生成失败」、cause 是原异常 |
 
 ### 4.2 集成测试 2 条（不启容器）
 

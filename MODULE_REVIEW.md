@@ -190,6 +190,43 @@ README 原写 200/209 = 95.7%，比基线 98.08/208 还旧一版——覆盖率�
 - `scripts/coverage-baseline.txt`：`asura-http-client 98.08 208` → `100.00 211`
 - `scripts/mutation-baseline.txt`：`asura-http-client 98.6 74` → `98.7 76`
 
+### 4.6.316 asura-jwt 覆盖到 100%：RSA 取不到的那条 catch 也变成可断言的行为
+
+**问题**
+
+| 位置 | 缺口 | 原来怎么记的 |
+| --- | --- | --- |
+| `JJwtRsaUtils.generateKeyPair` | 行 91–92 `catch (NoSuchAlgorithmException)` | README 写"只能靠 mock 静态方法硬造，属于永远走不到的防御代码" |
+
+差 2 行、行覆盖 143/145 = 98.62%，基线就停在 98.62/145 上不动。
+
+**修法**
+
+1. 把 `KeyPairGenerator.getInstance("RSA")` 提成包内可见的 `static KeyPairGenerator newRsaKeyPairGenerator()`，
+   `generateKeyPair` 在 try 里调它；正常路径（`initialize` + `generateKeyPair`）一行没改。
+2. 测试放在 `org.asura.jwt.utils` 包下（接缝故意不对外暴露，只有同包能调）：
+   `mockStatic(JJwtRsaUtils.class, CALLS_REAL_METHODS)` + `thenThrow(NoSuchAlgorithmException)`，
+   断言 `IllegalStateException`、文案「RSA 密钥生成失败」、cause 就是原异常。
+3. 原 `JJwtRsaUtilsTest`（`org.asura.jwt` 包）不动，新增 `JJwtRsaUtilsFailoverTest` 一条，避免把跨包可见性放宽到 public。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| 行覆盖 | 143/145 = 98.62% | **146/146 = 100%** |
+| 分支 / 方法 / 类 | 44/44、34/34、9/9 | **44/44、35/35、9/9** |
+| 指令 | 544/551 | **553/553** |
+| 单元测试 | 85 条 | **86 条** |
+| 集成测试 | 2 条 | 2 条全绿（`it-check.sh asura-jwt`，清 3 容器 0 孤儿卷） |
+| 变异测试 | 52 变异体 100% | **53/53 killed = 100%**（新增 1 个变异体，全部杀死） |
+
+**改动文件**
+
+- `asura-jwt/src/main/java/org/asura/jwt/utils/JJwtRsaUtils.java`：新增 `newRsaKeyPairGenerator()` 接缝，`generateKeyPair` 改调用它，Javadoc 从"测不到的防御分支"改成说明接缝用途
+- `asura-jwt/src/test/java/org/asura/jwt/utils/JJwtRsaUtilsFailoverTest.java`：新增，1 条兜底用例
+- `asura-jwt/README.md`：覆盖率段重写（146/146、53/53）、单测 85→86、表格补 `JJwtRsaUtilsFailoverTest`
+- `scripts/coverage-baseline.txt`：`asura-jwt 98.62 145` → `100.00 146`
+- `scripts/mutation-baseline.txt`：`asura-jwt 100.0 52` → `100.0 53`
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
