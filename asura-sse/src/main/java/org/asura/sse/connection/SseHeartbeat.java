@@ -29,6 +29,19 @@ public class SseHeartbeat {
     private final SseBroadcaster broadcaster;
     private final SseProperties properties;
     private final AtomicLong heartbeats = new AtomicLong();
+
+    /**
+     * 心跳线程与 {@link #stop()} 之间的闸门。
+     * <p>
+     * 光靠 {@code scheduler.shutdownNow()} 不够：中断只是"请求"，已经在跑的那一轮 {@code beat()} 照样会把
+     * {@code broadcaster.heartbeat()} 和计数做完，于是 {@code stop()} 返回之后 {@code count()} 还会自己加 1
+     * （4.6.318 在发版闸门里实测到：断言"stop 后 count 不变"偶发 expected 1 但实际 2）。
+     * 现在 stop() 先拿锁把 {@code running} 置 false，再关调度器：要么某一轮在我拿到锁之前已经结束，
+     * 要么它看到 {@code running == false} 直接返回，两种情况都不会在 stop() 返回后再写一次。
+     */
+    private final Object gate = new Object();
+
+    private boolean running = true;
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "sse-heartbeat");
@@ -55,16 +68,22 @@ public class SseHeartbeat {
         log.info("SSE 心跳已启动，间隔 {}ms", interval);
     }
 
-    private void beat() {
-        try {
-            int alive = broadcaster.heartbeat();
-            heartbeats.incrementAndGet();
-            if (alive > 0) {
-                log.debug("心跳完成，存活连接 {}", alive);
+    /** 包内可见只是为了能在测试里手工触发一轮，验证 {@link #stop()} 之后的闸门确实生效。 */
+    void beat() {
+        synchronized (gate) {
+            if (!running) {
+                return;
             }
-        } catch (RuntimeException ex) {
-            // 心跳线程里抛异常会让 scheduleAtFixedRate 静默停止后续执行，必须自己兜住
-            log.warn("心跳执行异常，本次跳过", ex);
+            try {
+                int alive = broadcaster.heartbeat();
+                heartbeats.incrementAndGet();
+                if (alive > 0) {
+                    log.debug("心跳完成，存活连接 {}", alive);
+                }
+            } catch (RuntimeException ex) {
+                // 心跳线程里抛异常会让 scheduleAtFixedRate 静默停止后续执行，必须自己兜住
+                log.warn("心跳执行异常，本次跳过", ex);
+            }
         }
     }
 
@@ -74,6 +93,10 @@ public class SseHeartbeat {
 
     @jakarta.annotation.PreDestroy
     public void stop() {
+        // 先关闸门再关调度器：顺序反了的话，在飞的那一轮仍可能在 stop() 返回后补写一次心跳
+        synchronized (gate) {
+            running = false;
+        }
         scheduler.shutdownNow();
     }
 

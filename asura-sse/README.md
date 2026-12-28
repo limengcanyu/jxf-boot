@@ -211,11 +211,11 @@ data: {"requestedFrom":1,"oldestAvailable":11}
 ## 6. 测试
 
 ```bash
-mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 96 条单元
+mvn -B -pl asura-sse -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false verify   # 97 条单元
 mvn -B -pl asura-sse -am verify -Pintegration                                           # + 20 条集成（9 真流 + 11 HTTP）
 ```
 
-行覆盖 **347/347 = 100%**，分支 **104/104 = 100%**，方法 **108/108**，类 **28/28**（`verify -Pcoverage`）。
+行覆盖 **356/356 = 100%**，分支 **106/106 = 100%**，方法 **108/108**，类 **28/28**（`verify -Pcoverage`）。
 本模块不需要 Docker：集成测试起真实 Tomcat、用 JDK `HttpClient` 读真流。
 
 单元：
@@ -227,7 +227,7 @@ mvn -B -pl asura-sse -am verify -Pintegration                                   
 | `OrderEventServiceTest` | 7 | 订单状态流转与 404 语义、**`updatedAt` 是变更时刻不是查询时刻**、**`remark` 随状态落库** |
 | `EventReplayBufferTest` | 6 | id 单调递增、容量满淘汰最旧、`after(id)` 严格取之后、清空归零、**`hasGap` 识别已淘汰区间**、**`isAhead` 识别超前水位** |
 | `ClientConnectionTest` | 4 | `open` 时 blank channel 不入集合、`subscribedTo` 对 null/blank 视为全局 |
-| `SseHeartbeatTest` | 5 | 定时执行、异常不终止调度、`count()` 计数、`stop()` 后可重启容器、**间隔 ≤ 0 时只告警不调度（否则应用起不来）** |
+| `SseHeartbeatTest` | 6 | 定时执行、异常不终止调度、`count()` 计数、`stop()` 后可重启容器、**间隔 ≤ 0 时只告警不调度（否则应用起不来）**、**`stop()` 返回后再触发一轮也不写心跳（先关闸门再关调度器）** |
 | `SsePropertiesTest` | 4 | 四个字段缺省兜底（5 分钟 / 15 秒 / 100 / `*`） |
 | `SseConfigTest` | 2 | `SseProperties` 绑定、CORS 覆盖整个 `/api/**`（不含只给 events 开的口子） |
 | `SseControllerTest` | 5 | 订阅、退订、断开的返回体、**建流时设 `no-cache` + `X-Accel-Buffering: no`** |

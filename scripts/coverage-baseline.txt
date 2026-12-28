@@ -76,7 +76,7 @@ asura-schedule	100.00	404
 asura-security	100.00	333
 asura-shardingsphere	100.00	641
 asura-skywalking	100.00	278
-asura-sse	100.00	347
+asura-sse	100.00	356
 asura-ssl	100.00	42
 asura-statemachine	100.00	307
 asura-temporal	100.00	224

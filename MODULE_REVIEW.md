@@ -263,6 +263,47 @@ README 原写 200/209 = 95.7%，比基线 98.08/208 还旧一版——覆盖率�
 - `scripts/coverage-baseline.txt`：`asura-elasticsearch 98.64 294` → `100.00 294`
 - `scripts/mutation-baseline.txt`：`asura-elasticsearch 98.8 164` → `98.8 163`
 - `scripts/mutation-equivalents.txt`：两条登记行号 `:280` → `:282`
+### 4.6.318 发版闸门抓到 asura-sse 心跳偶发多 1 次：stop() 先关闸门再关调度器
+
+**问题**
+
+发版闸门第 2 段（全仓 install + 覆盖率，含集成测试）偶发红：
+
+```
+SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
+```
+
+`stop()` 原来只有一句 `scheduler.shutdownNow()`。中断只是"请求"：已经在跑的那一轮 `beat()` 照样会把
+`broadcaster.heartbeat()` 和 `heartbeats.incrementAndGet()` 做完，于是 `stop()` 返回之后 `count()` 还会自己加 1。
+测试先 `stop()` 再读 `count()` 当基准，读到的是"还没落地的那一轮快照"，200ms 后那一轮落地就多 1。
+不是测试写得刁，是**"stop 之后不再心跳"这条不变量本来就不成立**——容器关闭瞬间还可能有一次心跳写进已关闭的 emitter。
+
+**修法**
+
+1. `beat()` 与 `stop()` 共用一把 `gate` 锁 + 一个 `running` 标志：
+   `beat()` 进锁先看 `running`，false 直接返回；`stop()` 先拿锁把 `running` 置 false，再 `shutdownNow()`。
+   于是要么某一轮在 `stop()` 拿到锁之前已经结束，要么它看到 `running == false` 什么都不做，两种情况都不会在 `stop()` 返回后再写一次。
+2. `beat()` 从 `private` 放宽为包内可见（只为测试能手打一轮，验证闸门确实生效）。
+3. 新增 `beatAfterStopIsIgnored`：`stop()` 之后手工调 `beat()`，断言 `count()` 不变、`broadcaster` 一次都没被调用。
+4. 保留原来的 `stopStopsScheduling` / `contextClosedStopsScheduling`：现在它们的前置条件真的成立了，不再是"赌时间窗"。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| 行覆盖 | 347/347 = 100% | **356/356 = 100%** |
+| 分支覆盖 | 104/104 = 100% | **106/106 = 100%** |
+| 指令 | 1834/1834 | **1851/1851** |
+| 单元测试 | 96 条 | **97 条** |
+| 集成测试 | 20 条 | 20 条全绿（`it-check.sh asura-sse`，无容器） |
+| 变异测试 | 99.4%、174 变异体 | **99.4%、killed 173/174**（存活 1 仍是已登记等价变异） |
+
+**改动文件**
+
+- `asura-sse/src/main/java/org/asura/sse/connection/SseHeartbeat.java`：新增 `gate` + `running` 闸门，`beat()` 包内可见，`stop()` 先置 false 再关调度器
+- `asura-sse/src/test/java/org/asura/sse/connection/SseHeartbeatTest.java`：+1 条 `beatAfterStopIsIgnored`（`SseHeartbeatTest` 5→6）
+- `asura-sse/README.md`：单测 97 条、行 356/356、分支 106/106、`SseHeartbeatTest` 6 条
+- `scripts/coverage-baseline.txt`：`asura-sse 100.00 347` → `100.00 356`
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
