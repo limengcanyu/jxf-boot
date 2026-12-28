@@ -11,7 +11,8 @@
 | 仓库是什么、版本、模块分几组、快速命令 | `PROJECT_CONTEXT.md`（新会话第一份） |
 | 每个模块的端口、依赖关系、技术栈对照 | `ARCHITECTURE.md` |
 | 测试怎么写、反模式、十一条硬规矩 | `TESTING.md` |
-| 某个模块**改过什么、为什么、实测多少** | `MODULE_REVIEW.md`（按 `4.6.N` 编号，只增不改） |
+| 某个模块"当时是怎么测的、踩过什么坑"（冻结笔记，只读） | `docs/testing/MODULE-NOTES.md` |
+| 某个模块**改过什么、为什么、实测多少** | `MODULE_REVIEW.md`（按 `4.6.N` 编号，只增不改；`4.6.312` 及以前在 `docs/history/MODULE_REVIEW-vol1-4.1-4.6.312.md`） |
 | 全仓当前体检快照 | `HEALTHCHECK.md`（**生成物**，`./scripts/healthcheck-report.sh` 重写，别手改） |
 | 某个配置项归哪个工具管、为什么改了不生效 | `docs/reference/`（目前有 `MAVEN-TEST-JVM-ARGS.md`：测试 JVM 参数与 JaCoCo 的关系） |
 

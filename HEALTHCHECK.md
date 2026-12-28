@@ -1,6 +1,6 @@
 # 模块体检总表
 
-生成时间：2026-12-28 13:04　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-28 16:06　|　生成命令：`./scripts/healthcheck-report.sh`
 
 本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，全仓一次跑完约 50 秒（纯文本扫描，不起容器）。
 
@@ -56,7 +56,7 @@ PASS 13 / FAIL 0
 | 16 | `asura-configuration-processor` | P4 其余模块 | 应用 | 8152 | 36 | 7 | 1 | 嵌入式 | — |
 | 17 | `asura-consul` | P3 注册配置与 Web 出口 | 应用 | 8153 | 12 | 6 | 1 | 需 Docker | — |
 | 18 | `asura-cosid` | P4 其余模块 | 应用 | 8192 | 29 | 15 | 2 | 需 Docker | — |
-| 19 | `asura-custom-starter` | P4 其余模块 | 库 | — | 24 | — | 0 | — | — |
+| 19 | `asura-custom-starter` | P4 其余模块 | 库 | — | 24 | — | 0 | — | 数字待复核 |
 | 20 | `asura-custom-starter-test` | P4 其余模块 | 应用 | 8092 | 18 | 7 | 3 | 嵌入式 | — |
 | 21 | `asura-ddd-structure` | P4 其余模块 | 应用 | 8106 | 145 | 13 | 2 | 需 Docker | — |
 | 22 | `asura-deploy` | P4 其余模块 | 应用 | 8160 | 12 | 4 | 1 | 嵌入式 | — |
@@ -88,7 +88,7 @@ PASS 13 / FAIL 0
 | 48 | `asura-mybatis-plus-druid-multi-datasource` | P1 安全与数据一致性 | 应用 | 8109 | 127 | 36 | 7 | 需 Docker | — |
 | 49 | `asura-mybatis-plus-sharding-jdbc` | P1 安全与数据一致性 | 应用 | 8110 | 133 | 34 | 6 | 需 Docker | — |
 | 50 | `asura-neo4j` | P4 其余模块 | 应用 | 8193 | 31 | 9 | 1 | 需 Docker | — |
-| 51 | `asura-netty` | P3 注册配置与 Web 出口 | 应用 | 8023 | 84 | 11 | 4 | 嵌入式 | — |
+| 51 | `asura-netty` | P3 注册配置与 Web 出口 | 应用 | 8023 | 84 | 11 | 4 | 嵌入式 | 数字待复核 |
 | 52 | `asura-postgresql` | P1 安全与数据一致性 | 应用 | 8094 | 117 | 31 | 5 | 需 Docker | — |
 | 53 | `asura-pulsar` | P2 消息中间件 | 应用 | 8120 | 93 | 18 | 5 | 需 Docker | — |
 | 54 | `asura-rabbitmq` | P2 消息中间件 | 应用 | 5672 | 86 | 8 | 4 | 需 Docker | — |
@@ -160,7 +160,7 @@ PASS 13 / FAIL 0
 
 | 项 | 结果 |
 | :--- | :--- |
-| 模块覆盖 | **75 / 75**，每个模块在 `MODULE_REVIEW.md` 都有一条 `4.6.NNN` 记录 |
+| 模块覆盖 | **75 / 75**，每个模块在 `MODULE_REVIEW.md`（`4.6.313` 起）或归档卷 `docs/history/MODULE_REVIEW-vol1-4.1-4.6.312.md` 都有一条 `4.6.NNN` 记录 |
 | 13 项体检（全仓） | PASS 13 / FAIL 0 |
 | 单模块体检 | P1（13）、P2（6）、P3（10）逐个走完；P4 里 `common`、`fastexcel`、纯 pom 四兄弟、`redisson`、`elasticsearch` 在本轮复核，其余模块在更早的 `4.6.x` 轮次已闭环 |
 | 全仓回归 | `mvn -o -Dtest='!*IT' test`：70 个有测试的模块 **5365 条单测全绿**（2026-12-23） |

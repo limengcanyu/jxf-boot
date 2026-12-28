@@ -309,7 +309,8 @@ lines.append('## 七、闭环结论')
 lines.append('')
 lines.append('| 项 | 结果 |')
 lines.append('| :--- | :--- |')
-lines.append(f"| 模块覆盖 | **{len(rows)} / {len(rows)}**，每个模块在 `MODULE_REVIEW.md` 都有一条 `4.6.NNN` 记录 |")
+lines.append(f"| 模块覆盖 | **{len(rows)} / {len(rows)}**，每个模块在 `MODULE_REVIEW.md`（`4.6.313` 起）或归档卷 "
+             f"`docs/history/MODULE_REVIEW-vol1-4.1-4.6.312.md` 都有一条 `4.6.NNN` 记录 |")
 lines.append('| 13 项体检（全仓） | PASS 13 / FAIL 0 |')
 lines.append('| 单模块体检 | P1（13）、P2（6）、P3（10）逐个走完；P4 里 `common`、`fastexcel`、纯 pom 四兄弟、'
              '`redisson`、`elasticsearch` 在本轮复核，其余模块在更早的 `4.6.x` 轮次已闭环 |')

@@ -44,7 +44,7 @@
 - 父 POM：`pom.xml`
 - BOM：`asura-bom/pom.xml`
 - 架构与端口表：`ARCHITECTURE.md`
-- 逐模块整改记录（改了什么、为什么、实测结果）：`MODULE_REVIEW.md`
+- 逐模块整改记录（改了什么、为什么、实测结果）：`MODULE_REVIEW.md`（新条目；4.6.313 之前的历史在 `docs/history/MODULE_REVIEW-vol1-4.1-4.6.312.md`）
 - 测试范式与各模块测试现状：`TESTING.md`
 
 ## 引用父 POM 的写法
@@ -108,4 +108,4 @@ java -jar asura-restful/target/asura-restful-1.6.8-SNAPSHOT.jar
   `asura-activiti`、`asura-quartz`、`asura-xxl-job`、`asura-sentinel`、`asura-resilience4j`、`asura-kubernetes`、
   `asura-poi`、`asura-thrift`、`asura-kafka-streams`、`asura-tomcat`、`asura-web-basics`、`asura-rate-limit`。
   对应能力分别由 `asura-monitor`、`asura-flowable`、`asura-schedule`、`asura-resilience`、`asura-kafka`、
-  `asura-fastexcel`、`asura-basic` 承担，删除原因见 `MODULE_REVIEW.md` 4.5。
+  `asura-fastexcel`、`asura-basic` 承担，删除原因见归档卷 `docs/history/MODULE_REVIEW-vol1-4.1-4.6.312.md` 4.5。

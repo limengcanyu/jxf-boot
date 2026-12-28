@@ -150,18 +150,23 @@ for doc in DOC_FILES:
 # 条目编号：MODULE_REVIEW.md 的 `### 4.6.N` 必须唯一。重号会让"编号只增不改"这条纪律失效——
 # 引用"见 4.6.252"时读者不知道该看哪条（历史上真出现过两条 4.6.252、两条 4.6.254，
 # 还有一整条 4.6.214 被整段复制粘贴）。补号允许 `4.6.252a` 这种后缀，但同号同后缀只许一次。
+# 4.6.313 起正文拆成"主文件（新条目）+ docs/history/ 归档卷"，两处必须一起扫，
+# 否则重号可以从归档里"绕过去"。
 REVIEW_ID = re.compile(r'^### (4\.6\.\d+[a-z]?)')
+review_files = ['MODULE_REVIEW.md'] + sorted(glob.glob(os.path.join('docs', 'history', 'MODULE_REVIEW-*.md')))
 review_ids = []
 review_dup = []
-if os.path.isfile('MODULE_REVIEW.md'):
-    with open('MODULE_REVIEW.md', encoding='utf-8', errors='ignore') as fh:
+for review_file in review_files:
+    if not os.path.isfile(review_file):
+        continue
+    with open(review_file, encoding='utf-8', errors='ignore') as fh:
         for lineno, line in enumerate(fh, 1):
             m = REVIEW_ID.match(line)
             if not m:
                 continue
             rid = m.group(1)
             if rid in review_ids:
-                review_dup.append(f'MODULE_REVIEW.md:{lineno} 条目编号重复「### {rid}」')
+                review_dup.append(f'{review_file}:{lineno} 条目编号重复「### {rid}」')
             review_ids.append(rid)
 
 for mod in modules:
@@ -275,7 +280,8 @@ print(f'模块数口径：根 POM {actual_modules} 个 <module>，全仓 {actual
       f'文档里共 {len(count_rows)} 处出现模块/pom 数量')
 if review_ids:
     latest = max(review_ids, key=lambda x: int(re.sub(r'[a-z]$', '', x.split('.')[-1])))
-    print(f'条目编号：MODULE_REVIEW.md {len(review_ids)} 条，最新 {latest}')
+    scope = ' + '.join(f for f in review_files if os.path.isfile(f))
+    print(f'条目编号：{scope} 共 {len(review_ids)} 条，最新 {latest}')
 
 if all_problems:
     print('\n不一致明细：')
