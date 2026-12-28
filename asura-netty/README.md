@@ -17,7 +17,7 @@ Spring Boot 里内嵌一个 Netty TCP 服务，同时用一个 HTTP 接口去连
 
 ```bash
 mvn -pl asura-netty -am -DskipTests=true clean package
-java -jar asura-netty/target/asura-netty-1.6.7-SNAPSHOT.jar
+java -jar asura-netty/target/asura-netty-1.6.7.jar
 # Web 端口 8165，Netty TCP 端口 8023
 ```
 
@@ -120,17 +120,18 @@ pipeline.addLast(NameRouteHandler.fallback());   // 其它 → 兜底
 ## 7. 测试
 
 ```bash
-# 78 条单元，不开端口、不起容器
+# 84 条单元，不开端口、不起容器
 mvn -B -pl asura-netty -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 # 11 条集成：真起服务端（19023 走应用内客户端、19025 用裸 Socket 造粘包/拆包）
 #            + 19123/19099 造"连不上"、19124 造"服务端丢弃消息"两条失败路径
 mvn -B -pl asura-netty -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-行覆盖 **234/240 = 97.5%**、分支 **59/65 = 90.8%**、方法 72/73。
-未覆盖的 2 行是 `AsuraNettyApplication.main`——长驻进程入口，测试里去调用它会留下一个不退出的 JVM，
-所以不测，不是漏测；其余是异常处理里几条"再兜一层"的分支（如 `getCause()` 为 null、
-`getSupportedHttpMethods()` 为 null），逻辑上走不到，留着是防御。
+行覆盖 **240/240 = 100%**、分支 **65/65 = 100%**、方法 73/73、类 20/20。
+启动类的 `main` 用 `mockStatic(SpringApplication.class)` 钉住——只验"委托给 `SpringApplication.run`、
+主类与 args 原样传下去"，不真的跑起一个退不出的 JVM（`asura-caffeine` 等模块同一套写法）。
+异常处理里几条"再兜一层"的分支（`reason` 是空白串、`resourcePath` 为 null/空白/带前导斜杠、
+400 的固定错误码）各补了一条用例，不是为了让数字好看，是因为原来的断言确实没盖住这几个出口。
 
 | 测试类 | 条数 | 钉住的是什么 |
 | :--- | :--- | :--- |
@@ -148,9 +149,9 @@ mvn -B -pl asura-netty -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false 
 | `JsonUtilsTest` | 7 | 往返、缺字段、非法报文带原文、类型不匹配、序列化失败带对象、未知字段被忽略、`withAddress` 不改原对象 |
 | `NettyPropertiesTest` | 6 | 默认值、客户端端口跟随服务端、两端独立、越界端口快速失败、空白 host 回退、null host 也回退 |
 | `SendResultTest` | 2 | 出参字段就是 JSON key，同值相等 |
-| `AsuraNettyApplicationTest` | 1 | 整上下文能起：Spring + 服务端监听 + 客户端连上（端口全取空闲端口） |
+| `AsuraNettyApplicationTest` | 3 | 整上下文能起：Spring + 服务端监听 + 客户端连上（端口全取空闲端口）；`@SpringBootApplication` 声明；`main` 委托给 `SpringApplication.run` 且 args 原样透传 |
 | `NettyRoundTripIT` | 4 | 临时连接三个名字都拿到带地址的回包；长连接连发三次；回包来自服务端；不传 name 走默认值 |
-| `GlobalExceptionHandlerTest` | 7 | 502/503/504 的 reason 原样进 message、无 reason 时给可读兜底、404/405/415/400 同一套信封、406 回字节数组、兜底 500 不泄堆栈 |
+| `GlobalExceptionHandlerTest` | 11 | 502/503/504 的 reason 原样进 message、无 reason 与空白 reason 都给可读兜底、400 固定错误码、404 的 null/空白/带斜杠/不带斜杠四种路径、404/405/415/400 同一套信封、406 回字节数组、兜底 500 不泄堆栈 |
 | `NettyErrorEnvelopeIT` | 3 | 真端口上验信封：客户端端口指向没人监听的 19099 → **502 且带"发送失败：…"**、404、405 都不再是 Spring 默认体 |
 | `NettyTimeoutEnvelopeIT` | 1 | 服务端丢弃消息（name 是一个空格）→ **504 且带"3 秒内没有回包…"** |
 | `NettyFramingIT` | 3 | 裸 `Socket` 造真实 TCP 行为：单条正常回；**一次写两条回两条**；**一条分两段写仍能回**（端口 19025） |

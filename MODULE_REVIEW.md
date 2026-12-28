@@ -1936,7 +1936,7 @@ curl 连打 `/ratelimiter/limiter1` 5 次 → 200/200/200/429/429；连打熔断
 `NoClassDefFoundError: Could not initialize class org.slf4j.MarkerFactory`
 → `NoSuchFieldError: AspectLogbackLayout does not have member field 'java.util.Map defaultConverterMap'`。
 
-tlog 2.0.0 的 `AspectLogbackLayout` 继承的是 logback 1.4 的 `PatternLayoutBase`，本项目跑 logback 1.6.7-SNAPSHOT，
+tlog 2.0.0 的 `AspectLogbackLayout` 继承的是 logback 1.4 的 `PatternLayoutBase`，本项目跑 logback 1.6.7，
 该基类已把 `defaultConverterMap` 字段换成 `getDefaultConverterSupplierMap()` 抽象方法。tlog 最新版就是 2.0.0，
 没有修复版本——**只要保留 tlog 的 logback 增强，这个模块在 logback 1.6 上永远起不来**。
 
@@ -6683,6 +6683,43 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 **同步**：白名单 +1（52）、基线 +1 行（99.1 / 229）、等价表 +2 行、`TESTING.md`、模块 README（单测 141 → 144）。
 
 
+### 4.6.312 两只"差一点"的模块推到 100%：netty 97.50、custom-starter 95.24
+
+**问题**：全仓 71 个模块里只剩这两只没到 100%，各自差的不是"没写测试"，而是三条**不好测的出口**：
+
+| 模块 | 缺口 | 为什么一直没补 |
+| :--- | :--- | :--- |
+| `asura-netty` | `AsuraNettyApplication.main` 2 行 + `GlobalExceptionHandler` 的两处分支 | main 是长驻进程入口，真调用会留下退不出的 JVM；异常处理的空白 `reason`、`resourcePath` 的 null/空白/带斜杠三种形状没写用例 |
+| `asura-custom-starter` | `AcmeService.sign()` 的 `catch (GeneralSecurityException)` 2 行 | `HmacSHA256` 是 JCA 必备算法，正常 JVM 上永远成功，catch 永远到不了 |
+
+**修法**：
+1. **netty 的 main**：照 `asura-caffeine` 已有的范式，用 `mockStatic(SpringApplication.class)` 调 `main(args)`，
+   断言"委托给 `SpringApplication.run`、主类与 args 原样传下去（`same(args)`）"——不启端口、不建线程，也不会卡住。
+2. **netty 的异常出口**：补 5 条用例——400 的固定错误码 `bad-request`、`reason` 是空白串（不是 null）时仍走兜底文案、
+   `resourcePath` 的 null / 空白 / 带前导斜杠 / 不带前导斜杠四种形状。顺带发现 `NoResourceFoundException` 的三参构造器里
+   **第三个参数才是 resourcePath**（第二个是拼进 message 的原文），写用例时按 `javap -c` 核过，没靠猜。
+3. **custom-starter 的 catch**：把建 Mac 抽成 `protected Mac newMac() throws GeneralSecurityException`，
+   `sign()` 里改成 `newMac()`；测试用匿名子类覆盖它抛 `NoSuchAlgorithmException`，断言包成 `IllegalStateException`、
+   消息含"HMAC 初始化失败"与原因、`cause` 是原异常。防御分支保留，但不再"没人验证"。
+
+**实测**：
+
+| 模块 | 单测 | 行 | 分支 | 方法 | 类 | 变异 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `asura-netty` | 78 → **84** | 240/240 = 100% | 65/65 = 100% | 73/73 | 20/20 | 100.0%，69/69 killed（未变） |
+| `asura-custom-starter` | 23 → **24** | 43/43 = 100% | 38/38 = 100% | 14/14 | 3/3 | 100.0%，34 → **35** killed |
+
+- `it-check.sh asura-netty` → 11 条 IT 全绿；
+- 基线同步：`coverage-baseline.txt` 两只改 `100.00`（行数 240 / 43），`mutation-baseline.txt` 的 custom-starter 改 `35`；
+- `coverage-summary.sh --check-baseline` → 跌破 0、提升 1（`asura-elasticsearch 98.64 → 100.00`，是旧报告补齐，未动它）；
+- `check-doc-numbers.sh asura-netty asura-custom-starter` → 2 个模块数字已核对，问题 0 处。
+
+**改动文件**：`asura-netty/src/test/java/org/asura/netty/AsuraNettyApplicationTest.java`、
+`asura-netty/src/test/java/org/asura/netty/exception/GlobalExceptionHandlerTest.java`、`asura-netty/README.md`、
+`asura-custom-starter/src/main/java/org/asura/custom/starter/service/AcmeService.java`（`newMac()` 接缝）、
+`asura-custom-starter/src/test/java/org/asura/custom/starter/service/AcmeServiceTest.java`、`asura-custom-starter/README.md`、
+`scripts/coverage-baseline.txt`、`scripts/mutation-baseline.txt`、`MODULE_REVIEW.md`（本条）。
+
 ### 4.6.311 `MODULE_REVIEW.md` 三处重号：一条整段被复制、两条撞号
 
 **问题**：304 条历史条目里有三处重号，且都没有检查器管：
@@ -6922,7 +6959,7 @@ $ curl -s -X POST .../orders -d '{"userId":"u1","totalAmount":9.999}'
 三条 IT 全绿、跳过 0、收尾"容器 0，孤儿匿名卷 0"。两处漂移说明这类"整模块跳过"的模块里
 数字确实在走：**加了测试但 README 没跟**，而且因为语序不合规，检查器从来没比对过。
 
-`asura-redis-reactive` 第一轮 `it-check.sh` 直接报 `Could not find artifact org.asura.webflux.deps:asura-webflux-deps:pom:1.6.7-SNAPSHOT`
+`asura-redis-reactive` 第一轮 `it-check.sh` 直接报 `Could not find artifact org.asura.webflux.deps:asura-webflux-deps:pom:1.6.7`
 ——不是测试坏了，是本地 `~/.m2` 里没有这个 SNAPSHOT（切版本后只装过部分模块）。
 先 `mvn -pl asura-redis-reactive -am -DskipTests -Dstructure.check.skip=true install` 再跑，28 条 IT 全绿。
 **这属于"报错文案吓人、根因很平淡"的一类**：看到 `Could not resolve dependencies` 先想本地仓库，
@@ -9076,7 +9113,7 @@ CI 的 `full` job 虽然带着 Docker 跑 `-Pintegration`，却在"整个 IT 全
 
 **验证到什么程度。** `--skip-it --offline` 完整跑了一次：16 分 0 秒，四行全 PASS
 （Java 25.0.5 / 构建 15 分 10 秒 / 体检 13 项 PASS 0 FAIL / 容器残留 0）。完整模式（含 412 条 IT
-与覆盖率）留到 1.6.7-SNAPSHOT 发版时真跑——它本身就是发版前那一步，没必要为验证而多跑一次 60 分钟。
+与覆盖率）留到 1.6.7 发版时真跑——它本身就是发版前那一步，没必要为验证而多跑一次 60 分钟。
 
 `--skip-it` 时步骤 2/3 不执行，但表格里**留 SKIP 行**而不是消失：少了两行会被误读成"这两步也过了"。
 

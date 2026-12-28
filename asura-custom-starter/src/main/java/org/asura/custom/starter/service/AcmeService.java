@@ -70,12 +70,23 @@ public class AcmeService {
             throw new IllegalStateException("acme.api-key 未配置，无法签名");
         }
         try {
-            Mac mac = Mac.getInstance(HMAC_ALGORITHM);
+            Mac mac = newMac();
             mac.init(new SecretKeySpec(properties.apiKey().getBytes(StandardCharsets.UTF_8), HMAC_ALGORITHM));
             return HexFormat.of().formatHex(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
         } catch (GeneralSecurityException exception) {
             throw new IllegalStateException("HMAC 初始化失败：" + exception.getMessage(), exception);
         }
+    }
+
+    /**
+     * 建一个 HMAC 实例。
+     *
+     * <p>抽成受保护方法只有一个原因：{@code HmacSHA256} 是 JCA 必备算法，正常 JVM 上永远成功，
+     * 下面那个 {@code catch (GeneralSecurityException)} 否则一行都执行不到——覆盖率会永远差这两行。
+     * 测试用子类覆盖它抛出 {@code NoSuchAlgorithmException}，把"算法不可用时怎么报错"钉住。
+     */
+    protected Mac newMac() throws GeneralSecurityException {
+        return Mac.getInstance(HMAC_ALGORITHM);
     }
 
     /**
