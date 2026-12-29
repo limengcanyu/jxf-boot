@@ -351,6 +351,45 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `scripts/mutation-check.sh`：`run_pit()` 抽取；`MEMORY_ERROR`/`RUN_ERROR` 计数 + 降线程重跑一次
 - `asura-ai-alibaba/src/test/java/org/asura/ai/alibaba/service/impl/VectorStoreServiceImplTest.java`：排序用例改成独立 namespace + 升序写入
 - `TESTING.md`：第 9 条补"PIT 软失败（MEMORY_ERROR/RUN_ERROR）单独认"的口径
+
+### 4.6.320 asura-kafka 补到 100%：死信 handler「自己也失败」的兜底从来没被执行过
+
+**问题**
+
+单测口径 99.10%（221/223 行、指令 97.55%），缺口全在 `KafkaErrorHandlingConfig.dltErrorHandler()`
+里那个 recoverer lambda（114–115 行）：它只在"死信消费者处理死信也失败"（如 tracker 抛异常）时执行。
+原来的测试只断言了 handler 的退避参数与 `commitRecovered`，**从没真调一次**。
+
+这条路径正好是"死信风暴"的防线，两件事都只能在这里证：
+
+1. 这里若挂了 `DeadLetterPublishingRecoverer`，处理不了的消息会继续投下一级死信，主题自己长出来；
+2. 日志若不带 topic/partition/offset，出事后根本找不到是哪一条。
+
+**修法**
+
+1. 新增 `dltFailureItselfIsLoggedAndCommitted`：取 `dltContainerFactory` 的 `commonErrorHandler`，
+   走公开入口 `DefaultErrorHandler.handleOne(ex, record, consumer, container)` 真跑一次
+   （配置是 `FixedBackOff(0, 0)`，第一次就 recover），`Consumer` 与容器用 mock。
+2. 断言两条业务结果，而不是"没抛异常"：返回 `true`（已处理 → 偏移照常提交，不会原地重放）；
+   日志必须同时含「死信处理失败」+ topic + `partition=1` + `offset=77`。日志用 logback
+   `ListAppender` 抓，跑完 `detachAppender`，不污染其它用例。
+3. 主代码零改动，只补测试。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| asura-kafka 单测覆盖率 | 行 99.10%（221/223）、指令 97.55% | **行 / 分支 / 指令 / 方法 全 100%**（223 行、66 分支、1100 指令、65 方法） |
+| 单测条数 | 79 | 80（`KafkaErrorHandlingConfigTest` 7 → 8） |
+| 集成测试 | 15 条 | 15 条全绿（`it-check.sh asura-kafka`，无容器无孤儿卷） |
+| 变异 | 103/103 = 100.0% | 103/103 = 100.0% PASS（27 秒） |
+
+**改动文件**
+
+- `asura-kafka/src/test/java/org/asura/kafka/config/KafkaErrorHandlingConfigTest.java`：+1 条用例
+- `asura-kafka/README.md`：单测条数 79 → 80、覆盖率段改成四口径 100%、测试表补这条覆盖什么
+- `scripts/coverage-baseline.txt`：`asura-kafka 99.10 223` → `100.00 223`
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

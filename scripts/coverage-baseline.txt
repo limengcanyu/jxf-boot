@@ -46,7 +46,7 @@ asura-hutool	100.00	96
 asura-i18n	100.00	248
 asura-jackson	100.00	147
 asura-jwt	100.00	146
-asura-kafka	99.10	223
+asura-kafka	100.00	223
 asura-knife4j	100.00	131
 asura-liteflow	100.00	392
 asura-log	100.00	167
