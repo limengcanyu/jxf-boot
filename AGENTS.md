@@ -45,12 +45,16 @@ export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1
 # 4) 断言强度（改了被测逻辑或断言就跑）
 bash scripts/mutation-check.sh <模块> --show 5
 
-# 全仓体检（L1 十三项，30 秒）/ 发版前全量（60-90 分钟）
+# 全仓体检（L1 十三项，30 秒）
 ./scripts/healthcheck.sh --all
-./scripts/release-check.sh --with-deps
 ```
 
 `./scripts/healthcheck.sh --all` 必须 **PASS 13 / FAIL 0**；`check-doc-numbers.sh` 必须 **问题 0 处**。
+
+**按改动范围选闸门，全量是例外**：只动一个模块就跑上面 1~4 那四条（2~12 分钟），
+**不要**顺手跑全量。`./scripts/release-check.sh`（60-90 分钟）只在四种情况跑：打 tag 发版、
+改 CI workflow 或发版脚本本身、依赖大版本升级、距上次全绿已隔多轮改动且本次要对外交付。
+判据与各档清单见 `TESTING.md` 第 6.5 节。
 
 ## 4. 红线（踩了就退回）
 
