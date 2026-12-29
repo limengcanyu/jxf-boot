@@ -217,7 +217,7 @@ public class ExcelDataGenericAnalysisEventListener<T extends ExcelFixedColumnAbl
     private void rejectCellsOutsideHead(Map<Integer, String> rowData, int rowNum) {
         for (Map.Entry<Integer, String> cell : rowData.entrySet()) {
             Integer columnIndex = cell.getKey();
-            if (columnIndex == null || columnIndexToHead.containsKey(columnIndex)) {
+            if (!isOutsideHead(columnIndex, columnIndexToHead)) {
                 continue;
             }
             if (StringUtils.hasText(cell.getValue())) {
@@ -226,6 +226,18 @@ public class ExcelDataGenericAnalysisEventListener<T extends ExcelFixedColumnAbl
                         + cell.getValue() + "] 不会被导入，请补上表头或删掉该列");
             }
         }
+    }
+
+    /**
+     * 这一格算不算"表头范围之外"。
+     *
+     * <p>列号为 {@code null} 的格子不算越界：它不是"表头里没有"，而是"没有列号"。
+     * 这个判断必须放在拼报错文案之前——{@code columnIndex + 1} 在 null 上会 NPE，
+     * 越界检查会变成 500 而不是一条能读懂的行列提示。手工构造 {@code rowData} 才会出现这种键，
+     * 所以单独抽出来让单测钉住。</p>
+     */
+    static boolean isOutsideHead(Integer columnIndex, Map<Integer, String> headByIndex) {
+        return columnIndex != null && !headByIndex.containsKey(columnIndex);
     }
 
     private boolean isAllCellEmpty(Map<Integer, String> rowData) {

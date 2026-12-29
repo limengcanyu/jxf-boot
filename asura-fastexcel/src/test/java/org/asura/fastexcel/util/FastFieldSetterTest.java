@@ -11,6 +11,8 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 @DisplayName("FastFieldSetter：按字段名反射赋值")
 class FastFieldSetterTest {
@@ -428,6 +430,26 @@ class FastFieldSetterTest {
                 .as("别的类的缓存不该被连带清掉")
                 .anyMatch(key -> key.startsWith(otherPrefix));
     }
+
+    @Test
+    @DisplayName("字段读取抛 IllegalAccessException 时统一转 RuntimeException，不把检查异常漏给调用方")
+    void wrapsIllegalAccessException() throws Exception {
+        Field field = FastFieldSetterTest.class.getDeclaredField("probe");
+        IllegalAccessException blocked = new IllegalAccessException("blocked by module system");
+        // 这条分支正常 JDK 走不到（getField 已 setAccessible），靠接缝把它逼出来：
+        // 一旦兜底被删，调用方拿到的就是检查异常，签名跟着变，编译期才发现
+        try (var mocked = mockStatic(FastFieldSetter.class, CALLS_REAL_METHODS)) {
+            mocked.when(() -> FastFieldSetter.readField(field, this)).thenThrow(blocked);
+
+            assertThatThrownBy(() -> FastFieldSetter.getFieldValue(this, "probe"))
+                    .isInstanceOf(RuntimeException.class)
+                    .hasMessage("字段读取失败：probe")
+                    .hasCause(blocked);
+        }
+    }
+
+    /** 给 {@link #wrapsIllegalAccessException} 用的探测字段，不对应任何业务 VO。 */
+    private String probe;
 
     /** 缓存在私有静态字段里，只能反射看——它就是这个工具类对外承诺的"清干净"的实现面。 */
     @SuppressWarnings("unchecked")

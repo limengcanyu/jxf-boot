@@ -23,8 +23,12 @@
 #   ./scripts/release-check.sh --with-deps  # 再加依赖最新版巡检（联网，约 40 秒）
 #   ./scripts/release-check.sh --with-mutation  # 再加变异测试（约 2 分钟，抓"断言被写弱"）
 #   ./scripts/release-check.sh --offline    # 强制离线（依赖都已在本地仓库时更快）
+#   ./scripts/release-check.sh --yes        # 完整模式不再问"这次是不是发版"（自动化用）
 #
-# 退出码：0 全部通过；1 有步骤失败（表格里会点名是哪一个）。
+# 完整模式（60-90 分钟）要显式点头：--yes，或交互式输入 yes，或 RELEASE_CHECK_FORCE=1。
+# 只改一个模块别跑这一档，跑 TESTING.md 第 6.5 节的单模块四道闸；只想快查加 --skip-it。
+#
+# 退出码：0 全部通过；1 有步骤失败（表格里会点名是哪一个）；2 用法错误或没确认。
 
 set -uo pipefail
 
@@ -35,16 +39,38 @@ SKIP_IT=0
 WITH_DEPS=0
 WITH_MUTATION=0
 OFFLINE=0
+CONFIRM_FULL=0
 for arg in "$@"; do
   case "$arg" in
     --skip-it) SKIP_IT=1 ;;
     --with-deps) WITH_DEPS=1 ;;
     --with-mutation) WITH_MUTATION=1 ;;
     --offline) OFFLINE=1 ;;
-    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
+    --yes|-y) CONFIRM_FULL=1 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     *) echo "未知参数：${arg}（--help 看用法）" >&2; exit 2 ;;
   esac
 done
+
+# 完整模式（60-90 分钟）只在"这次要对外承诺"时才值得跑。
+# 1.6.8 那天为求心里踏实整跑了三次：104 分 + 41 分 + 82 分，其中前两轮是被偶发/工具误判打回的，
+# 而当天 80% 的改动只涉及一个模块。所以给完整档加一道确认：不是发版就退回去跑单模块闸门。
+if [[ $SKIP_IT -eq 0 && ${RELEASE_CHECK_FORCE:-0} != 1 && $CONFIRM_FULL -eq 0 ]]; then
+  echo "完整模式约 60-90 分钟（全仓 install + 集成测试 + 覆盖率 + 体检）。"
+  echo "  只改了一个模块      → 跑 TESTING.md 第 6.5 节的单模块四道闸，2~12 分钟，别在这里等 80 分钟"
+  echo "  只想快查编译/单测/覆盖率 → ./scripts/release-check.sh --skip-it（约 25 分钟）"
+  if [[ -t 0 ]]; then
+    printf '确认这次是发版 / 改发版脚本 / 大版本升级 / 对外交付，输入 yes 继续：'
+    read -r ANSWER
+    if [[ "$ANSWER" != "yes" ]]; then
+      echo "已取消（没有开始构建）。"
+      exit 2
+    fi
+  else
+    echo "非交互环境需要显式确认：加 --yes，或设 RELEASE_CHECK_FORCE=1。" >&2
+    exit 2
+  fi
+fi
 
 MVN="mvn"
 if [[ ! -x "$(command -v mvn 2>/dev/null)" ]]; then

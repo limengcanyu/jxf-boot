@@ -217,12 +217,23 @@ public class FastFieldSetter {
         try {
             Field field = getField(clazz, fieldName);
 
-            return field.get(target);
+            return readField(field, target);
         } catch (NoSuchFieldException e) {
             throw new RuntimeException("字段不存在：" + fieldName, e);
         } catch (IllegalAccessException e) {
             throw new RuntimeException("字段读取失败：" + fieldName, e);
         }
+    }
+
+    /**
+     * 读字段值。
+     *
+     * <p>抽成接缝是为了能测 {@code IllegalAccessException} 那条兜底：{@link #getField} 里已经
+     * {@code setAccessible(true)}，正常 JDK 不会走到 catch；但不包起来这个检查异常就得往外抛，
+     * 调用方拿到的会是 {@code IllegalAccessException} 而不是这一层统一的 {@code RuntimeException}。</p>
+     */
+    static Object readField(Field field, Object target) throws IllegalAccessException {
+        return field.get(target);
     }
 
     /**

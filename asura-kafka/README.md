@@ -177,11 +177,11 @@ mvn -pl asura-kafka -am test                    # 单元测试，不需要 Docke
 mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broker
 ```
 
-79 条单元测试 + 15 条集成测试，单测 **指令 99.1%、分支 100%**（未覆盖的指令全在两处日志 lambda 的消息体里）：
+80 条单元测试 + 15 条集成测试，单测 **行 / 分支 / 指令 / 方法 全 100%**（223 行、66 分支、1100 指令）：
 
 | 测试类 | 条数 | 覆盖什么 |
 | --- | --- | --- |
-| `config/KafkaErrorHandlingConfigTest` | 7 | 死信转投器、500ms×2 退避、`commitRecovered`、`IllegalArgumentException`/`DeserializationException` 不重试、重试监听器日志、按 payload 类型选模板（`byte[]` 不走 JSON）、死信容器（`StringDeserializer` + `AckMode.RECORD` + 不重试不转投 + 剔掉 `spring.deserializer.*`/`spring.json.*`，其余配置（`bootstrap.servers`）必须留着） |
+| `config/KafkaErrorHandlingConfigTest` | 8 | 死信转投器、500ms×2 退避、`commitRecovered`、`IllegalArgumentException`/`DeserializationException` 不重试、重试监听器日志、按 payload 类型选模板（`byte[]` 不走 JSON）、死信容器（`StringDeserializer` + `AckMode.RECORD` + 不重试不转投 + 剔掉 `spring.deserializer.*`/`spring.json.*`，其余配置（`bootstrap.servers`）必须留着）、死信 handler 自己也失败时只记日志并提交位移（真调一次 `handleOne`，断言返回「已处理」且日志带 topic/partition/offset） |
 | `config/KafkaTopicConfigTest` | 3 | 三个 topic 的名字/分区数/副本数，死信名与 `-dlt` 后缀一致 |
 | `service/EventTrackerTest` | 5 | 按 orderId 去重、死信不去重、`clear()` 两个表都清、读出快照不可变、空表返回空列表 |
 | `web/OrderEventControllerTest` | 7 | POST 202、orderId 缺省补 UUID、校验 400、投递失败 503、两个 GET、已处理列表原样透传（不是恒空列表） |
@@ -207,6 +207,9 @@ mvn -pl asura-kafka -am verify -Pintegration    # 集成测试，嵌入式 broke
 `FALSE` 来验证（登记进去的值本身就是"可重试 = false"），再顺手断言没登记过的异常是 `null`，
 防止有人把所有异常一棍子打成不重试。重试监听器是个 lambda，不真调一次
 `failedDelivery(record, ex, 2)` 就永远覆盖不到——而现在 `warn` 里的位移与次数是排查死信的唯一线索。
+死信的 `DefaultErrorHandler` 同理：它的 recoverer 就是"记日志 + 跳过"，只有死信自己也失败时才执行，
+不真调一次 `handleOne` 就永远走不到。这一条顺带钉住了"死信的死信"——返回值必须是「已处理」
+（偏移照常提交），日志必须带 topic/partition/offset，否则出事后找不到是哪条。
 
 Kafka 的集成测试**没有**继承 `asura-test` 里的 `AbstractKafkaIntegrationTest`（也不存在这个类），
 用的是 `@EmbeddedKafka` 的进程内 KRaft broker：不依赖 Docker，比 Testcontainers 快，是

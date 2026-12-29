@@ -142,6 +142,41 @@ class KafkaErrorHandlingConfigTest {
     }
 
     @Test
+    @DisplayName("死信消费者自己也失败时：只记日志 + 提交位移，绝不转投下一级（否则是死信风暴）")
+    @SuppressWarnings("unchecked")
+    void dltFailureItselfIsLoggedAndCommitted() {
+        var factory = new KafkaErrorHandlingConfig().dltContainerFactory(new KafkaProperties());
+        DefaultErrorHandler dltHandler = (DefaultErrorHandler)
+                ReflectionTestUtils.getField(factory, "commonErrorHandler");
+        assertThat(dltHandler).isNotNull();
+
+        ConsumerRecord<String, String> record =
+                new ConsumerRecord<>(KafkaTopic.ORDER_EVENTS_DLT, 1, 77L, "order-9", "not-json");
+        var logger = (ch.qos.logback.classic.Logger)
+                org.slf4j.LoggerFactory.getLogger(KafkaErrorHandlingConfig.class);
+        var appender = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            boolean handled = dltHandler.handleOne(new IllegalStateException("tracker 故障"),
+                    record, mock(org.apache.kafka.clients.consumer.Consumer.class),
+                    mock(org.springframework.kafka.listener.MessageListenerContainer.class));
+
+            // 返回 true 表示"已处理（recover 掉了）"，偏移照常提交，不会原地重放
+            assertThat(handled).isTrue();
+            // 日志里必须有定位信息：只写"死信处理失败"而不带 topic/partition/offset，
+            // 出事后根本找不到是哪条，等于没记
+            assertThat(appender.list).anySatisfy(event -> assertThat(event.getFormattedMessage())
+                    .contains("死信处理失败")
+                    .contains(KafkaTopic.ORDER_EVENTS_DLT)
+                    .contains("partition=1")
+                    .contains("offset=77"));
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
     @DisplayName("重试监听器会打出 topic/分区/位移与失败次数，且不因异常参数炸掉")
     void retryListenerLogsFailureContext() {
         Object tracker = ReflectionTestUtils.getField(handler, "failureTracker");

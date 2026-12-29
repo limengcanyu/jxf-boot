@@ -172,6 +172,41 @@ class JobExecutionResponseTest {
         assertThat(JobExecutionResponse.from(execution).jobName()).isEqualTo("cleanupJob");
     }
 
+    @Test
+    @DisplayName("失败原因集合为 null、元素为 null、同一实例重复：都不该让快照接口 500")
+    void toleratesNullFailureCollectionsAndNullElements() {
+        List<String> failures = new java.util.ArrayList<>();
+        java.util.Set<Throwable> seen =
+                java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+
+        // 自定义 JobExecution 实现可能返回 null 而不是空集合
+        JobExecutionResponse.collect(failures, seen, null);
+        assertThat(failures).isEmpty();
+
+        IllegalStateException boom = new IllegalStateException("写库失败");
+        JobExecutionResponse.collect(failures, seen, java.util.Arrays.asList(boom, null, boom));
+
+        // 同一实例只留一条，null 元素跳过而不是变 "NullPointerException: ..."
+        assertThat(failures).containsExactly("IllegalStateException: 写库失败");
+    }
+
+    @Test
+    @DisplayName("消息只有空白时也写「(无消息)」，不产出 X:    ")
+    void blankMessageIsTreatedAsMissing() {
+        JobExecution execution = execution(17L, "x", "r");
+        execution.addFailureException(new IllegalStateException("   "));
+
+        assertThat(JobExecutionResponse.from(execution).failures()).containsExactly("IllegalStateException: (无消息)");
+    }
+
+    @Test
+    @DisplayName("jobContext 的键为 null 时跳过：拼 batch. 前缀判断会 NPE")
+    void nullContextKeyIsInvisible() {
+        assertThat(JobExecutionResponse.isVisibleContextKey(null)).isFalse();
+        assertThat(JobExecutionResponse.isVisibleContextKey("batch.version")).isFalse();
+        assertThat(JobExecutionResponse.isVisibleContextKey("total")).isTrue();
+    }
+
     private static JobExecution execution(long id, String jobName, String runId) {
         return new JobExecution(id, new JobInstance(1L, jobName),
                 new JobParametersBuilder().addString("runId", runId).toJobParameters());

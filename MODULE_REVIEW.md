@@ -351,6 +351,206 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `scripts/mutation-check.sh`：`run_pit()` 抽取；`MEMORY_ERROR`/`RUN_ERROR` 计数 + 降线程重跑一次
 - `asura-ai-alibaba/src/test/java/org/asura/ai/alibaba/service/impl/VectorStoreServiceImplTest.java`：排序用例改成独立 namespace + 升序写入
 - `TESTING.md`：第 9 条补"PIT 软失败（MEMORY_ERROR/RUN_ERROR）单独认"的口径
+
+### 4.6.320 asura-kafka 补到 100%：死信 handler「自己也失败」的兜底从来没被执行过
+
+**问题**
+
+单测口径 99.10%（221/223 行、指令 97.55%），缺口全在 `KafkaErrorHandlingConfig.dltErrorHandler()`
+里那个 recoverer lambda（114–115 行）：它只在"死信消费者处理死信也失败"（如 tracker 抛异常）时执行。
+原来的测试只断言了 handler 的退避参数与 `commitRecovered`，**从没真调一次**。
+
+这条路径正好是"死信风暴"的防线，两件事都只能在这里证：
+
+1. 这里若挂了 `DeadLetterPublishingRecoverer`，处理不了的消息会继续投下一级死信，主题自己长出来；
+2. 日志若不带 topic/partition/offset，出事后根本找不到是哪一条。
+
+**修法**
+
+1. 新增 `dltFailureItselfIsLoggedAndCommitted`：取 `dltContainerFactory` 的 `commonErrorHandler`，
+   走公开入口 `DefaultErrorHandler.handleOne(ex, record, consumer, container)` 真跑一次
+   （配置是 `FixedBackOff(0, 0)`，第一次就 recover），`Consumer` 与容器用 mock。
+2. 断言两条业务结果，而不是"没抛异常"：返回 `true`（已处理 → 偏移照常提交，不会原地重放）；
+   日志必须同时含「死信处理失败」+ topic + `partition=1` + `offset=77`。日志用 logback
+   `ListAppender` 抓，跑完 `detachAppender`，不污染其它用例。
+3. 主代码零改动，只补测试。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| asura-kafka 单测覆盖率 | 行 99.10%（221/223）、指令 97.55% | **行 / 分支 / 指令 / 方法 全 100%**（223 行、66 分支、1100 指令、65 方法） |
+| 单测条数 | 79 | 80（`KafkaErrorHandlingConfigTest` 7 → 8） |
+| 集成测试 | 15 条 | 15 条全绿（`it-check.sh asura-kafka`，无容器无孤儿卷） |
+| 变异 | 103/103 = 100.0% | 103/103 = 100.0% PASS（27 秒） |
+
+**改动文件**
+
+- `asura-kafka/src/test/java/org/asura/kafka/config/KafkaErrorHandlingConfigTest.java`：+1 条用例
+- `asura-kafka/README.md`：单测条数 79 → 80、覆盖率段改成四口径 100%、测试表补这条覆盖什么
+- `scripts/coverage-baseline.txt`：`asura-kafka 99.10 223` → `100.00 223`
+
+### 4.6.321 asura-fastexcel 补到 100%：两处"正常走不到"的分支，一处是接缝、一处是 NPE 隐患
+
+**问题**
+
+1. `FastFieldSetter#getFieldValue` 的 `catch (IllegalAccessException)`（223–224 行）从未执行：
+   `getField` 里已经 `setAccessible(true)`，`field.get` 不会抛。但这条 catch 删不掉（方法声明了检查异常），
+   删了调用方拿到的就是 `IllegalAccessException`，签名跟着变。
+2. `ExcelDataGenericAnalysisEventListener#rejectCellsOutsideHead` 的 `columnIndex == null` 侧分支没走过。
+   它不是多余判断：列号为 null 的格子若放过去，拼报错文案时 `columnIndex + 1` 会 NPE，
+   越界检查就从"能读懂的行列提示"变成 500。
+
+**修法**
+
+1. `FastFieldSetter` 抽包内可见接缝 `static Object readField(Field, Object)`，`getFieldValue` 改调它；
+   测试用 `mockStatic(FastFieldSetter.class, CALLS_REAL_METHODS)` 让接缝抛 `IllegalAccessException`，
+   断言 `RuntimeException` + 文案「字段读取失败：probe」+ `hasCause(blocked)`。
+2. 越界判断抽成 `static boolean isOutsideHead(Integer columnIndex, Map<Integer, String> headByIndex)`，
+   语义写成 `columnIndex != null && !headByIndex.containsKey(columnIndex)`；测试三条：
+   null → `false`（不越界，也不许 NPE）、已知列 → `false`、未知列 → `true`。
+3. 主代码只做等价抽取，行为不变。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| asura-fastexcel 单测覆盖率 | 行 99.61%（515/517）、分支 167/168 = 99.4%、指令 99.63% | **行 / 分支 / 指令 / 方法 全 100%**（519 行、170 分支、2176 指令、105 方法） |
+| 单测条数 | 102 | 104（`FastFieldSetterTest` 30 → 31、`ExcelDataGenericAnalysisEventListenerTest` 15 → 16） |
+| 集成测试 | 18 条 | 18 条全绿（`it-check.sh asura-fastexcel`，无容器无孤儿卷） |
+| 变异 | 基线 210 条变异体 100.0% | 213/213 = 100.0% PASS（40 秒），新增的 3 条变异体全被杀死 |
+
+**改动文件**
+
+- `asura-fastexcel/src/main/java/org/asura/fastexcel/util/FastFieldSetter.java`：抽 `readField()` 接缝
+- `asura-fastexcel/src/main/java/org/asura/fastexcel/util/ExcelDataGenericAnalysisEventListener.java`：抽 `isOutsideHead()`
+- `asura-fastexcel/src/test/java/org/asura/fastexcel/util/FastFieldSetterTest.java`：+1 条（`wrapsIllegalAccessException`）
+- `asura-fastexcel/src/test/java/org/asura/fastexcel/util/ExcelDataGenericAnalysisEventListenerTest.java`：+1 条（`nullColumnIndexIsNotOutsideHead`）
+- `asura-fastexcel/README.md`：条数 102 → 104、覆盖率段改成四口径 100%
+- `scripts/coverage-baseline.txt`（`99.61 518` → `100.00 519`）、`scripts/mutation-baseline.txt`（`100.0 210` → `100.0 213`）
+
+### 4.6.322 asura-batch 补到 100%：兜底分支一直挂着"别为覆盖率伪造对象"的免死金牌
+
+**问题**
+
+1. `BatchJobExplorerFactoryBean#createJobExecutionDao` 的 `catch (Exception)`（27–28 行）从未执行。
+   README 原来写着"这个 catch 永远进不去，别为了覆盖率去伪造一个能过断言又创建不出 DAO 的 DataSource"——
+   结论对（不该伪造 DataSource），但因此把这条分支永久豁免了。
+2. `JobExecutionResponse` 三个分支从没走过：`collect` 的"集合为 null"；`if (throwable != null && seen.add(throwable))`
+   的 null 元素侧；`describe` 的"消息只有空白"侧。另外 `visibleContextOf` 的 null 键侧也没走过，
+   而它正是"拼 `batch.` 前缀时 NPE → 快照接口 500"的那条。
+
+**修法**
+
+1. `BatchJobExplorerFactoryBeanTest` 加 `BrokenInstanceDaoFactoryBean`：重写 `createJobInstanceDao()`
+   直接抛 `IllegalStateException`，再调一次 `createJobExecutionDao()`。绕开 `afterPropertiesSet()`
+   （它自己会先建一遍 DAO），只补一个 mock 的 `JdbcOperations`。断言 `IllegalStateException` +
+   文案「装配 JobExplorer 的 JobInstanceDao 失败」+ `hasRootCauseMessage`。**没有伪造 DataSource。**
+2. `JobExecutionResponse`：`collect(...)` 从 private 放开到包内可见（注释写明是为了能喂"框架造不出来"的输入）；
+   新增 `static boolean isVisibleContextKey(Object key)`，语义 `key instanceof String name && !name.startsWith("batch.")`。
+   顺带修掉一个真问题：原来 `key != null && !key.startsWith(...)` 在键是非 String 时会 CCE，现在一律不吐。
+3. 三条用例：null 集合 + null 元素 + 同实例重复（只留一条）；空白消息 → 「(无消息)」；null 键/非 String 键/`batch.*` 键都不可见。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| asura-batch 单测覆盖率 | 行 99.27%（408/411）、分支 121/125 = 96.8% | **行 / 分支 / 指令 / 方法 全 100%**（412 行、127 分支、1714 指令、104 方法） |
+| 合并口径（单测 + IT） | 行 398/400 = 99.5%（README 旧数） | **100%**（行 412、分支 127、方法 104、类 27/27） |
+| 单测条数 | 87 | 91（`JobExecutionResponseTest` 12 → 15、`BatchJobExplorerFactoryBeanTest` 1 → 2） |
+| 集成测试 | 24 条 | 24 条全绿（`it-check.sh asura-batch` 清 2 容器；合并口径复跑后清 7 容器，0 残留） |
+| 变异 | 基线 162 条 100.0% | 160/164 killed = 100.0% PASS（4 条 `NO_COVERAGE` 不计分，28 秒） |
+
+**改动文件**
+
+- `asura-batch/src/main/java/org/asura/batch/web/dto/JobExecutionResponse.java`：`collect` 放开包内可见、新增 `isVisibleContextKey`（并修掉非 String 键的 CCE）
+- `asura-batch/src/test/java/org/asura/batch/web/dto/JobExecutionResponseTest.java`：+3 条
+- `asura-batch/src/test/java/org/asura/batch/config/BatchJobExplorerFactoryBeanTest.java`：+1 条与 `BrokenInstanceDaoFactoryBean`
+- `asura-batch/README.md`：条数 87 → 91、覆盖率段改成四口径 100%、删掉已过期的"73.7% 不是缺口"段
+- `scripts/coverage-baseline.txt`（`99.27 411` → `100.00 412`）、`scripts/mutation-baseline.txt`（`100.0 162` → `100.0 164`）
+
+### 4.6.323 asura-code-executor 补到 100%：两处"环境不可达"其实一处该改成抛、一处只差一个 mockStatic
+
+**问题**
+
+1. `AsuraCodeExecutorApplication:19-21` 的 JRE 兜底（`log.error` + `System.exit(1)`）从没被执行过，
+   README 把它记成"测它就是关掉测试 JVM，故意不测"。这条判断是"整个模块的核心能力不成立"，
+   一个模块最要紧的判断反而永远没有构建去跑，是这份豁免真正的问题所在。
+2. `SystemUtils:39` 的 `getSystemJavaCompiler() != null` 的 false 侧同理被豁免，理由写成"要走到它就得换 JRE"。
+   `ToolProvider` 是静态方法，`mockStatic` 就能返回 null，根本不必真去换环境。
+3. 中间试过两条路线都不成，留个记录免得下次再走：
+   - 把退出拆成 `JvmExit.exit(int)` 接缝、单测 stub 它抛标记异常：`System.exit` *确实*没被调到，
+     但 `JvmExit.exit` 的方法体与调用行在 JaCoCo 里都不算覆盖（异常从调用行抛出，行尾探针不可达），
+     覆盖率反而从 99.40% 掉到 99.10%、方法 74/75；
+   - 再套一层"子进程探针 `ExitCodeProbe`"验退出码：子进程里跑的执行 JaCoCo 主进程记不到，同样白做。
+
+**修法**
+
+1. 启动类 JRE 分支改成 `throw new IllegalStateException("当前是 JRE 环境，没有 javac，无法编译代码；请换 JDK 25 运行")`。
+   **JVM 退出码仍然是 1**（未捕获异常 → 非零退出），但 `throw` 行每次构建都会被跑到，堆栈还直接给出死在哪一行。
+   顺带删掉同分支的 `log.error`：异常消息就是那条提示，不必打两遍（原来是两条一模一样的文案）。
+2. `AsuraCodeExecutorApplicationTest` 把 `jreEnvironmentExitsBeforeStartingSpring` 改成
+   `jreEnvironmentFailsBeforeStartingSpring`：`mockStatic(SystemUtils)` 走 false 侧，断言异常类型 + 消息含「没有 javac」「JDK 25」，
+   再 `spring.verifyNoInteractions()` 钉住"失败之前不许已经把上下文拉起来"；删掉子进程那条与两个接缝文件。
+3. `SystemUtilsTest` 加 `missingCompilerMeansJre`：`mockStatic(ToolProvider)` 让 `getSystemJavaCompiler()` 返回 null，断言判定为 false。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| asura-code-executor 单测覆盖率 | 行 328/330 = 99.4%、分支 134/136、方法 72/72 | **行 332/332、分支 136/136、指令 1668/1668、方法 74/74 全 100%** |
+| 合并口径（单测 + IT） | 未单独复核 | **100%**（行 332、分支 136、方法 74、类 13/13） |
+| 单测条数 | 118 | 120（`AsuraCodeExecutorApplicationTest` 5 → 6、`SystemUtilsTest` 6 → 7） |
+| 集成测试 | 16 条 | 16 条全绿（`it-check.sh asura-code-executor`：16/0/0/0，清 3 容器 1 孤儿卷，残留 0） |
+| 变异 | 基线 156 条 98.7% | 155/156 killed = 99.4% PASS（存活 1 条已在 `mutation-equivalents.txt` 登记，46 秒） |
+
+**改动文件**
+
+- `asura-code-executor/src/main/java/org/asura/code/executor/AsuraCodeExecutorApplication.java`：JRE 分支 `System.exit(1)` → `throw new IllegalStateException`，去掉重复的 `log.error`
+- `asura-code-executor/src/test/java/org/asura/code/executor/AsuraCodeExecutorApplicationTest.java`：JRE 用例改断言异常与 `verifyNoInteractions`，删子进程用例
+- `asura-code-executor/src/test/java/org/asura/code/executor/util/SystemUtilsTest.java`：+1 条 `missingCompilerMeansJre`
+- `asura-code-executor/README.md`：条数 118 → 120、覆盖率段改成四口径 100%、把"永久不可达"两段换成这次的改法记录
+- `scripts/coverage-baseline.txt`（`99.39 330` → `100.00 332`）、`scripts/mutation-baseline.txt`（`98.7 156` → `99.4 156`）
+
+### 4.6.324 asura-batch 基线记错了口径：4.6.322 写进去的 100% 是"单测 + IT"，不是基线口径
+
+**问题**
+
+1. 4.6.322 收尾时把 `scripts/coverage-baseline.txt` 的 `asura-batch` 改成 `100.00 412`，
+   README 也写成"单测与合并口径均 100%"。真实情况是**只有合并口径 100%**：
+   单测口径是 398/412 = 96.60%，缺的 14 行一行都跑不到。
+2. 成因是测量顺序：同一个 `target/` 里 `jacoco.exec` 默认 `append=true`，先跑过 `-Pintegration`
+   再跑 `-Dtest='!*IT'`，报告里混着上一轮 IT 的探针数据，读出来就是"单测 100%"。
+   这次发版闸门（全仓 `install -Pcoverage`）换了个干净的 `target`，才把这 14 行照出来：
+   `asura-batch 100.00% → 96.60% (-3.40)` 直接判 FAIL，红在"模块级基线"这一步。
+3. 这 14 行的性质要写清楚，免得下一轮有人去刷：
+   - `JdbcPersonRepository` 的构造器 + `findAll()` + `count()`（13 行）——要真 `JdbcClient` 连库；
+   - `BatchConfiguration.personWriter` 里那条参数映射 lambda（4 行，行号 85–88）——只有 writer 真往库里写才执行；
+   - `AsuraBatchApplication:10` 的隐式构造器（1 行）——单测只调静态 `main`，没人 new 它。
+   （行数相加是 18，实际未覆盖 14 行：构造器与 `count()` 的行区间有重叠。）
+
+**修法**
+
+1. 基线改回真值 `96.60 412`，并在 `scripts/coverage-baseline.txt` 头部的"已知的结构性低值"里
+   加一条说明它为什么天生到不了 100%（真库 IT 才能走到，合并口径 100%），以及"这一格掉下去才要管"。
+2. `asura-batch/README.md` 的覆盖率段改成两套数字分开写：单测 398/412 = 96.60%（分支 127/127、方法 98/104）、
+   合并口径 412/412 四口径 100%，并写明"要为这 14 行在单测里 mock JdbcClient / 伪造 ResultSet，是拿假对象换数字，不做"。
+3. 没有改任何生产代码或测试代码——这一轮只纠正数字的出处。
+
+**实测数字**
+
+| 项 | 改前（文件里写的） | 实测（干净 target 的单测口径） |
+| --- | --- | --- |
+| asura-batch 单测覆盖率 | 100.00%（412/412） | **96.60%（398/412）**，分支 127/127、方法 98/104 |
+| asura-batch 合并口径 | 100% | 100%（行 412、分支 127、方法 104、类 27/27） |
+| 单测条数 | 91 | 91（一条没少，只是这些行本来就只有 IT 走到） |
+| 发版闸门 | — | 预跑 `--skip-it` 21 分 06 秒，红在"模块级基线 asura-batch"这一步 |
+
+**改动文件**
+
+- `scripts/coverage-baseline.txt`：`asura-batch 100.00 412` → `96.60 412`，头部加"结构性低值"说明与 4.6.322 的口径记错备注
+- `asura-batch/README.md`：覆盖率段拆成单测 / 合并两套数字，写清 14 行是哪几处、为什么不去刷
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

@@ -12,6 +12,11 @@
 #                    这些抽象基类只在子类 IT 里执行，单测口径必然低；要刷就得在本模块单测里
 #                    同时起 consul/rabbit/rocketmq/pulsar/mysql/postgres/redis/mongo/neo4j/es
 #                    十种容器，纯为数字服务。这一格掉下去才要管。
+#   asura-batch 96.60 —— 未覆盖的 14 行全在"要真连库"的路径上（JdbcPersonRepository 13 行、
+#                    personWriter 的参数映射 lambda 4 行、启动类隐式构造器 1 行）。真库 24 条 IT
+#                    能把它们走到，合并口径是 100%；单测里只能靠 mock JdbcClient / 伪造 ResultSet
+#                    去凑，那是拿假对象换数字。这一格掉下去才要管。
+#                    （4.6.322 曾把合并口径的 100% 写进这里，是记错了口径，4.6.324 改回真值。）
 asura-admin	100.00	49
 asura-ai	100.00	1037
 asura-ai-alibaba	100.00	677
@@ -19,10 +24,10 @@ asura-arthas	100.00	151
 asura-async	100.00	207
 asura-auto-configuration	100.00	27
 asura-basic	100.00	179
-asura-batch	99.27	411
+asura-batch	96.60	412
 asura-caffeine	100.00	212
 asura-camunda	100.00	660
-asura-code-executor	99.39	330
+asura-code-executor	100.00	332
 asura-common	100.00	91
 asura-completablefuture	100.00	167
 asura-configuration-processor	100.00	56
@@ -35,7 +40,7 @@ asura-ddd-structure	100.00	747
 asura-deploy	100.00	8
 asura-disruptor	100.00	149
 asura-elasticsearch	100.00	294
-asura-fastexcel	99.61	518
+asura-fastexcel	100.00	519
 asura-flaw	100.00	39
 asura-flowable	100.00	682
 asura-graphql	100.00	254
@@ -46,7 +51,7 @@ asura-hutool	100.00	96
 asura-i18n	100.00	248
 asura-jackson	100.00	147
 asura-jwt	100.00	146
-asura-kafka	99.10	223
+asura-kafka	100.00	223
 asura-knife4j	100.00	131
 asura-liteflow	100.00	392
 asura-log	100.00	167

@@ -17,8 +17,10 @@ public class AsuraCodeExecutorApplication {
 
     public static void main(String[] args) {
         if (!SystemUtils.isJdkEnvironment()) {
-            log.error("当前是 JRE 环境，没有 javac，无法编译代码；请换 JDK 25 运行");
-            System.exit(1);
+            // 不用 System.exit(1)：退出码一样是 1，但那行在测试进程里执行就没人能跑到——
+            // 这个分支是"整个模块的核心能力不成立"，正该是一条会被每次构建跑到的用例。
+            // 抛出去由 JVM 以非零码退出，堆栈也把"死在哪一行"说清楚。
+            throw new IllegalStateException("当前是 JRE 环境，没有 javac，无法编译代码；请换 JDK 25 运行");
         }
         SpringApplication.run(AsuraCodeExecutorApplication.class, args);
     }

@@ -277,6 +277,17 @@ class ExcelDataGenericAnalysisEventListenerTest {
         assertThat(fixed.getIdentifier()).isEmpty();
     }
 
+    @Test
+    @DisplayName("列号为 null 的格子不算越界：否则拼报错文案时 columnIndex + 1 会 NPE，提示变成 500")
+    void nullColumnIndexIsNotOutsideHead() {
+        Map<Integer, String> headByIndex = new HashMap<>();
+        headByIndex.put(0, "零件号");
+
+        assertThat(ExcelDataGenericAnalysisEventListener.isOutsideHead(null, headByIndex)).isFalse();
+        assertThat(ExcelDataGenericAnalysisEventListener.isOutsideHead(0, headByIndex)).isFalse();
+        assertThat(ExcelDataGenericAnalysisEventListener.isOutsideHead(7, headByIndex)).isTrue();
+    }
+
     /** 故意把 identifier 映射到一个 getHeadToIndexName() 里没有的列名，模拟 VO 配置写错。 */
     static class GhostColumnVo extends ExcelFixedColumnVO {
 

@@ -87,7 +87,7 @@ curl -X POST localhost:8071/api/jobs/importPersonJob/launch \
 docker run -d --name asura-batch-mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=PassW0rd321 mysql:8.4
 
 mvn -pl asura-batch -am -DskipTests package
-java -jar asura-batch/target/asura-batch-1.6.9-SNAPSHOT.jar
+java -jar asura-batch/target/asura-batch-1.6.10-SNAPSHOT.jar
 ```
 
 默认连 `127.0.0.1:3306/asura_batch`，账号 `root` / `PassW0rd321`；换库改 `DB_URL` / `DB_USERNAME` / `DB_PASSWORD`。
@@ -265,25 +265,29 @@ step 结束时不提升，这个键就随着 step 上下文一起没了。
 ## 7. 测试
 
 ```bash
-# 单元测试 87 条（不启 Spring、不建库）
+# 单元测试 91 条（不启 Spring、不建库）
 mvn -pl asura-batch -am test
 #   PersonTest 5 / PersonItemProcessorTest 3 / PersonSkipListenerTest 1
 #   GenerateNumbersTaskletTest 2 / ScaleNumbersTaskletTest 3 / SummarizeTaskletTest 3
 #   WorkDirCleanupTaskletTest 2 / JobServiceTest 6 / JobControllerTest 4 / LaunchCommandTest 4
-#   JobExecutionResponseTest 12 / ApiExceptionHandlerTest 15 / ApiExceptionTest 3
-#   BatchPropertiesTest 4 / BatchRepositoryConfigurationTest 2
+#   JobExecutionResponseTest 15 / ApiExceptionHandlerTest 15 / ApiExceptionTest 3
+#   BatchPropertiesTest 4 / BatchRepositoryConfigurationTest 2 / BatchJobExplorerFactoryBeanTest 2
 
 # 集成测试 24 条（真起上下文、真跑 job、真发 HTTP）
 mvn -pl asura-batch -am verify -Pcoverage,integration
 #   PersonImportJobIT 4 / PersonImportSkipIT 1 / PersonImportSkipLimitIT 1 / PipelineJobIT 1 / JobApiIT 17
 #
-# 只跑单测（`verify -Pcoverage`）：行 303/411 = 73.7%，分支 119/125 = 95.2%
-# 合并口径（单测 + IT）：行 398/400 = 99.5%，分支 113/115 = 98.3%，方法 102/102，类 27/27
-# 单测口径下那 73.7% 不是缺口：BatchConfiguration（两个 job 的装配）0/61、PersonImportJobListener 0/15、
-# JdbcPersonRepository 0/10、PersonController 0/6 都只在真起上下文跑真 job 时有意义，由 24 条 IT 覆盖
-# 那 2 行是 BatchJobExplorerFactoryBean 里的 catch——父类的 DataSource 断言在它之前就失败，
-# 这个 catch 永远进不去。它是"父方法没声明 throws、子方法又要调一个抛受检异常的方法"逼出来的，
-# 别为了覆盖率去伪造一个"能过断言又创建不出 DAO"的 DataSource，那种测试只会自证。
+# 只跑单测（`verify -Pcoverage`，-Dtest='!*IT'）：行 398/412 = 96.60%、分支 127/127、方法 98/104
+#   差的 14 行全是"要真连库才走得到"的：JdbcPersonRepository 的构造与两条查询（13 行）、
+#   BatchConfiguration.personWriter 里那条参数映射 lambda（4 行）、启动类的隐式构造器（1 行）。
+#   要为这 14 行在单测里 mock JdbcClient / 伪造 ResultSet，是拿假对象换数字，不做。
+# 合并口径（单测 + IT，-Pcoverage,integration）：行 412/412、分支 127/127、方法 104/104、类 27/27 = 100%
+#   —— 真库那 24 条 IT 会把这些行走到。基线文件按"仅单测"口径记 96.60。
+# 单测口径能到的部分全靠两个接缝而不是伪造对象：
+#   BatchJobExplorerFactoryBean 的 catch：测试子类重写 createJobInstanceDao() 让它抛，
+#    再走一次 createJobExecutionDao()——不用去伪造"能过断言又建不出 DAO"的 DataSource
+#   JobExecutionResponse 的 collect/isVisibleContextKey：直接喂 null 集合、null 元素、
+#     null 键与 batch.* 键，这几种输入框架本身造不出来
 ```
 
 tasklet 的单测不需要 Spring：`ChunkContexts.forStep("...")` 造一个 `StepExecution` 就够，因为 tasklet 只通过

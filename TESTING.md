@@ -205,6 +205,55 @@ mvn -B -o -Pintegration -pl <模块> -Dsurefire.skip=true \
    判据：会被 `writeValue` + `readValue` 同一个类的链路（消息、缓存）里，凡有
    `public boolean isXxx()` 派生方法，都该标 `@JsonIgnore`（或类上 `@JsonIgnoreProperties`）。
 
+## 6.5 分层跑：全量只在必要的时候
+
+1.6.8 发版的实测账：一次完整 `release-check.sh --with-mutation` 是 **82 分钟**（全仓 install 含 1089 条 IT
+占 34 分钟），那天前两轮又被 `SseHeartbeat` 偶发与 PIT `MEMORY_ERROR` 各打回一次（104 分 + 41 分），
+一天里 **3.7 小时全花在"整跑"上**。而当天 80% 的改动是"只动一个模块"——整跑不会多给一条信息，
+只把反馈周期从 2 分钟拉到 80 分钟。所以定一条口径：**按改动范围选闸门，全量是例外不是默认。**
+
+### 三档，按改动范围选
+
+| 档 | 什么时候 | 跑什么 | 成本 |
+| :--- | :--- | :--- | :--- |
+| 单模块 | 只动了某个模块的主代码/测试/README | `mvn -pl <模块> -Dtest='!*IT' -Dstructure.check.skip=true test` → 同模块加 `-Pcoverage verify` → `./scripts/it-check.sh <模块>` → `./scripts/mutation-check.sh <模块>` → `./scripts/healthcheck.sh <模块>` | 2~12 分钟 |
+| 跨模块 | 动了根 pom / BOM、横切默认值与开关、公共 starter、`scripts/`、被多个模块调用的链 | 单模块那套逐模块跑 + `./scripts/healthcheck.sh --all` + 全仓 `mvn -DskipTests install` | 15~40 分钟 |
+| 全量 | 只有四种：① 打 tag 发版；② 改 CI workflow 或发版脚本本身；③ 依赖大版本升级；④ 距上次全绿已隔多轮改动且本次要对外交付 | `./scripts/release-check.sh`（发版再加 `--with-mutation --with-deps`） | 60~90 分钟 |
+
+"这次算不算必要"就问三条：**改了根 pom 吗？改了横切默认值吗？这次要对外承诺吗？**
+三条全"没有"，就停在单模块档。
+
+### 固定顺序：先便宜后贵
+
+`静态检查 → 单测 → 覆盖率 → IT → 变异 → 全量`。**哪一层红了就停**，不要"顺便把后面也跑跑"——
+后面的层只会在前面的错误上再叠 30 分钟，且失败点被埋在后面更难读。
+
+### 三件不许做的事
+
+1. 迭代途中跑完整 `release-check.sh` 求"心里踏实"：不发版就是白扔 80 分钟。
+2. 用全仓 `mvn install` 代替 `-pl <模块>`：一次 30+ 分钟，而单模块通常 1~3 分钟。
+3. 前台跑长任务：这台机器上 30 分钟的工具超时会把 PIT / failsafe 杀成孤儿进程和孤儿容器，
+   后面还得先清容器再重跑（见第 5 节与第 10 节"三层与资源约束"）。
+
+### 什么时候**不许**省 IT 和变异
+
+- 必跑 IT：动了 `spring.jackson.*` 一类 mapper 级开关、构造器注入、SQL/装配/端口、Testcontainers 配置
+  （判据见第 6 节第 19 条：单测里是裸 `ObjectMapper`，与容器读 yml 后那份配置是两套）。
+- 必跑变异：改了被测逻辑或断言。只改文档、注释、README 时不跑。
+
+### 发版当天怎么把"白跑 80 分钟"的概率压到最低
+
+先 `./scripts/release-check.sh --skip-it`（约 25 分钟，只跑单测 + 体检 + 覆盖率），绿了再上完整模式。
+两条命令的口径同源，`--skip-it` 能提前抓到的编译错、单测红、覆盖率跌破，不必等到 80 分钟那轮才暴露。
+
+### 这道口径有脚本兜着，不靠自觉
+
+完整模式必须先确认：交互终端里要输入 `yes`；非交互环境（脚本、Agent、CI 里跑）必须显式加 `--yes`
+或设 `RELEASE_CHECK_FORCE=1`，否则**在构建开始前就退出码 2 返回**并打印"如果你只改了一个模块，
+去跑单模块四道闸"。`--skip-it` 属迭代档，不需要确认。
+
+这个闸门本身是"没开始构建就退"——拒绝的成本是 0 秒，误跑的成本是 80 分钟，所以宁可多问一句。
+
 ## 7. 反模式
 
 - `@SpringBootTest` + 空 `contextLoads`：只证明能启动，成本是每次构建起一遍容器。
@@ -1085,11 +1134,14 @@ CI 上即使整个 IT 全被跳过也只显示绿灯——这正是"只有发版
 ### 用法
 
 ```bash
-./scripts/release-check.sh               # 完整回归（要 Docker，约 60-90 分钟）
+./scripts/release-check.sh               # 完整回归（要 Docker，约 60-90 分钟；要输入 yes 或加 --yes）
+./scripts/release-check.sh --yes         # 完整回归且不再确认（非交互环境必须这样跑）
 ./scripts/release-check.sh --skip-it     # 只跑单测 + 体检（无 Docker 时用，约 25 分钟）
 ./scripts/release-check.sh --with-deps   # 再跑依赖最新版巡检（联网）
 ./scripts/release-check.sh --offline     # 强制离线（依赖都在本地仓库时更快）
 ```
+
+完整模式为什么默认要确认，见第 6.5 节：不是发版就不该跑 80 分钟，脚本在构建开始前就拦。
 
 结论行要贴进发版 commit message，例如：
 
