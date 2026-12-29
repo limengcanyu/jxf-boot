@@ -201,13 +201,15 @@ Excel 取出来的每一格都是字符串，而 `OrderExcelFixedColumnVO` 里 `
 ## 7. 测试
 
 ```bash
-mvn -B -pl asura-fastexcel -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test  # 102 条单元
+mvn -B -pl asura-fastexcel -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test  # 104 条单元
 mvn -B -pl asura-fastexcel -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test   # + 18 条集成
 ```
 
-102 条单元 + 18 条集成，行覆盖 **516/518 = 99.6%**、分支 **167/168 = 99.4%**、方法 **103/103**
-（jacoco 只看 `src/main`）。剩的 2 行是 `FastFieldSetter#getFieldValue` 里
-`catch (IllegalAccessException)`——`setAccessible(true)` 之后 `field.get` 不可能抛，但方法声明了检查异常，删不掉。
+104 条单元 + 18 条集成，行 **519/519**、分支 **170/170**、方法 **105/105**，四口径全 100%
+（jacoco 只看 `src/main`）。两条原本"正常走不到"的分支现在都有接缝钉住：
+`FastFieldSetter#readField`（`catch (IllegalAccessException)`，`setAccessible(true)` 之后 `field.get`
+不可能抛）与 `ExcelDataGenericAnalysisEventListener#isOutsideHead` 的 `columnIndex == null` 侧
+（列号为 null 的格子不参与越界判定，否则拼报错文案时 `columnIndex + 1` 会 NPE，提示变 500）。
 本模块不依赖任何容器。
 
 | 测试类 | 条数 | 覆盖什么 |

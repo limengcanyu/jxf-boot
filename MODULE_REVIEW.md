@@ -390,6 +390,45 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `asura-kafka/README.md`：单测条数 79 → 80、覆盖率段改成四口径 100%、测试表补这条覆盖什么
 - `scripts/coverage-baseline.txt`：`asura-kafka 99.10 223` → `100.00 223`
 
+### 4.6.321 asura-fastexcel 补到 100%：两处"正常走不到"的分支，一处是接缝、一处是 NPE 隐患
+
+**问题**
+
+1. `FastFieldSetter#getFieldValue` 的 `catch (IllegalAccessException)`（223–224 行）从未执行：
+   `getField` 里已经 `setAccessible(true)`，`field.get` 不会抛。但这条 catch 删不掉（方法声明了检查异常），
+   删了调用方拿到的就是 `IllegalAccessException`，签名跟着变。
+2. `ExcelDataGenericAnalysisEventListener#rejectCellsOutsideHead` 的 `columnIndex == null` 侧分支没走过。
+   它不是多余判断：列号为 null 的格子若放过去，拼报错文案时 `columnIndex + 1` 会 NPE，
+   越界检查就从"能读懂的行列提示"变成 500。
+
+**修法**
+
+1. `FastFieldSetter` 抽包内可见接缝 `static Object readField(Field, Object)`，`getFieldValue` 改调它；
+   测试用 `mockStatic(FastFieldSetter.class, CALLS_REAL_METHODS)` 让接缝抛 `IllegalAccessException`，
+   断言 `RuntimeException` + 文案「字段读取失败：probe」+ `hasCause(blocked)`。
+2. 越界判断抽成 `static boolean isOutsideHead(Integer columnIndex, Map<Integer, String> headByIndex)`，
+   语义写成 `columnIndex != null && !headByIndex.containsKey(columnIndex)`；测试三条：
+   null → `false`（不越界，也不许 NPE）、已知列 → `false`、未知列 → `true`。
+3. 主代码只做等价抽取，行为不变。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| asura-fastexcel 单测覆盖率 | 行 99.61%（515/517）、分支 167/168 = 99.4%、指令 99.63% | **行 / 分支 / 指令 / 方法 全 100%**（519 行、170 分支、2176 指令、105 方法） |
+| 单测条数 | 102 | 104（`FastFieldSetterTest` 30 → 31、`ExcelDataGenericAnalysisEventListenerTest` 15 → 16） |
+| 集成测试 | 18 条 | 18 条全绿（`it-check.sh asura-fastexcel`，无容器无孤儿卷） |
+| 变异 | 基线 210 条变异体 100.0% | 213/213 = 100.0% PASS（40 秒），新增的 3 条变异体全被杀死 |
+
+**改动文件**
+
+- `asura-fastexcel/src/main/java/org/asura/fastexcel/util/FastFieldSetter.java`：抽 `readField()` 接缝
+- `asura-fastexcel/src/main/java/org/asura/fastexcel/util/ExcelDataGenericAnalysisEventListener.java`：抽 `isOutsideHead()`
+- `asura-fastexcel/src/test/java/org/asura/fastexcel/util/FastFieldSetterTest.java`：+1 条（`wrapsIllegalAccessException`）
+- `asura-fastexcel/src/test/java/org/asura/fastexcel/util/ExcelDataGenericAnalysisEventListenerTest.java`：+1 条（`nullColumnIndexIsNotOutsideHead`）
+- `asura-fastexcel/README.md`：条数 102 → 104、覆盖率段改成四口径 100%
+- `scripts/coverage-baseline.txt`（`99.61 518` → `100.00 519`）、`scripts/mutation-baseline.txt`（`100.0 210` → `100.0 213`）
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
