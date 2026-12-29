@@ -94,6 +94,9 @@ bash scripts/mutation-check.sh <模块> --show 5
 | 报告里出现已删除测试类的 XML | `target/` 里的孤儿报告，判定前先 `rm -rf <模块>/target/surefire-reports` 再重跑 |
 | `-Dserver.port` 没生效 | JVM 参数必须写在 `-jar` **之前**，写在后面会被当成程序参数 |
 
+改了打包配置（`pom.xml` 的 boot 插件 / `classifier`）、`application.yml`，或新增一个可启动模块时，
+再补一条：`./scripts/smoke-start.sh <模块>`（验"打出来的 jar 起得来"，见 `TESTING.md` 第 12 节）。
+
 ## 8. 交付一个改动的最小闭环
 
 1. 设计：先说清改什么、边界在哪（大改动先写进 `MODULE_REVIEW.md` 或对应模块 README 的"关键实现说明"）。

@@ -551,6 +551,61 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `scripts/coverage-baseline.txt`：`asura-batch 100.00 412` → `96.60 412`，头部加"结构性低值"说明与 4.6.322 的口径记错备注
 - `asura-batch/README.md`：覆盖率段拆成单测 / 合并两套数字，写清 14 行是哪几处、为什么不去刷
 
+### 4.6.325 启动冒烟：产物本身从来没有人碰过（`java -jar` 起不起得来）
+
+**问题**
+
+单测跑 `target/classes`、IT 跑 `target/test-classes`，两者都直接读源码树里的配置。
+于是这几样**从来没有被任何检查点走到**：`spring-boot-maven-plugin` 的 repackage 结果、
+`Main-Class` / `Start-Class`、嵌套 jar（`BOOT-INF/lib`）的类加载、被打进 jar 的 `application.yml`。
+换句话说"测试全绿但打出来的 jar 起不来"在这仓库里是空门——覆盖率 100%、变异 100%、体检 13 项 PASS 都拦不住它。
+
+**修法**
+
+1. 新增 `scripts/smoke-start.sh`：对名单里的模块逐个 `java -jar <当前版本的 jar> --server.port=0`，
+   等到日志出现 `Started <...> in <N> seconds`（超时 90s），再等 2 秒确认进程还活着，然后 TERM→KILL 收掉。
+   判据只有这两条：**验"起得来"，不验"对不对"**——后者是 IT 的活，掺进来只会让脚本又慢又脆。
+2. 新增 `scripts/smoke-baseline.txt`（棘轮）：21 个**不依赖任何外部服务**的模块，
+   本机没起 MySQL/Redis/Kafka/Nacos/Consul 也能到 `Started`。能进不能出，出一行要在本文件写原因。
+   不在名单的三类（要 MySQL 的 11 个、要 Consul/Camunda/Redis 的 3 个、根本没有 `Main-Class` 的 4 个库模块）
+   连同原因写进 `TESTING.md` 第 12 节。
+3. `release-check.sh` 插入第 6 步（`--skip-it` 也跑，install 已产出 jar，成本约 4 分钟），
+   变异顺延为第 7、清理为第 8；`TESTING.md` 第 11 节步骤表、第 12 节正文、`AGENTS.md`、
+   `PROJECT_CONTEXT.md` 同步。
+
+**过程中真踩到的三个坑（都写进了脚本注释与 TESTING 第 12 节）**
+
+1. **按 mtime 挑 jar 会挑到旧版本**：每个 `target/` 里躺着 1.3.0 起历次版本的 jar，
+   第一次试跑挑中的是 `1.6.9-SNAPSHOT`，等于在给一个已经不存在的版本做冒烟。
+   改成只认根 pom 当前 `version` 的产物，缺 jar 直接判 FAIL 并给出 `mvn -pl <模块> -am -DskipTests install`。
+2. **`<classifier>exec</classifier>`**：`asura-auto-configuration` 的主 jar 是纯库（无 `Main-Class`），
+   fat jar 是 `-exec.jar`。第一版脚本因此把它误判成"没起来"。现在按 `$m-$VERSION.jar` →
+   `$m-$VERSION-exec.jar` 顺序取第一个带 `Main-Class` 的；两个都没有则判"库模块"。
+3. **运行中的脚本不能改**：验证期间编辑了正在跑的 `smoke-start.sh`，bash 按字节偏移继续读文件，
+   直接 `syntax error near unexpected token`。这是操作事故不是脚本缺陷，但值得记一笔——
+   长跑脚本要么别动，要么先复制一份再改。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 名单 | 21 个模块（探测过全部 39 个带 boot 插件的模块：21 起得来、14 起不来、4 个是库模块） |
+| 终验（`1.6.10-SNAPSHOT` 产物） | **21/21 PASS，exit 0**，单个 2.7~11.0 秒，全程约 4 分钟 |
+| 反向验证 | `./scripts/smoke-start.sh asura-consul` → `FAIL`、`exit 1`，原因行给出 Consul 配置资源缺失；证明它真会红 |
+| 缺产物 | `asura-restful` 在建 1.6.10 产物前跑 → `NOJAR` + 明确的 install 命令，不再"通过" |
+| 库模块 | `asura-common` → `SKIP jar 里没有 Main-Class，是库模块不是应用` |
+| 脚本自检 | `check-script-safety.sh --strict`：24 个脚本全部通过（新增 1 个） |
+| 残留 | 跑完 `ps aux | grep asura-.*\.jar` 为 0 |
+
+**改动文件**
+
+- `scripts/smoke-start.sh`（新增）：启动冒烟主体，含 jar 选择、超时、存活复核、TERM→KILL、失败原因提取
+- `scripts/smoke-baseline.txt`（新增）：21 个模块 + 不在名单的三类及原因
+- `scripts/release-check.sh`：插入第 6 步"启动冒烟"，后续步骤号顺延
+- `TESTING.md`：第 11 节改成八步并把冒烟写进表；新增第 12 节（判据、baseline 规矩、三类排除、三个坑、用法）
+- `AGENTS.md`：第 7 节补一行——改打包配置 / `application.yml` / 新增可启动模块时加跑 `smoke-start.sh`
+- `PROJECT_CONTEXT.md`：快速命令加 `smoke-start.sh`，发版流程第 1 步补全 `--yes --with-deps --with-mutation`
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
