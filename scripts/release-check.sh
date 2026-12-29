@@ -214,8 +214,23 @@ else
   echo "  日志：$HC_LOG"
 fi
 
+step "6. 启动冒烟（java -jar 到底起不起得来）"
+# 单测与 IT 跑的是 test classpath；repackage、Main-Class、嵌套 jar、打进 jar 的 yml
+# 只有 `java -jar` 才走到。--skip-it 也跑：install 已经产出 jar，成本约 3 分钟。
+SMOKE_LOG=/tmp/release-check-smoke.log
+if [[ ! -f scripts/smoke-baseline.txt ]]; then
+  record SKIP "启动冒烟" "缺 scripts/smoke-baseline.txt"
+elif bash "$ROOT/scripts/smoke-start.sh" > "$SMOKE_LOG" 2>&1; then
+  SMOKE_LINE="$(grep -Eo '[0-9]+ 个模块全部起得来' "$SMOKE_LOG" | tail -1)"
+  record PASS "启动冒烟" "${SMOKE_LINE:-见 $SMOKE_LOG}"
+else
+  SMOKE_WHY="$(grep -E '^PASS [0-9]+ / FAIL' "$SMOKE_LOG" | tail -1 | cut -c1-90)"
+  record FAIL "启动冒烟" "${SMOKE_WHY:-见 $SMOKE_LOG}"
+  echo "  日志：${SMOKE_LOG}（单个模块的完整日志在 /tmp/asura-smoke-<模块>.log）"
+fi
+
 if [[ $WITH_MUTATION -eq 1 ]]; then
-  step "6. 变异测试（断言强度，不是覆盖率）"
+  step "7. 变异测试（断言强度，不是覆盖率）"
   MUT_LOG=/tmp/release-check-mutation.log
   if bash scripts/mutation-check.sh --all > "$MUT_LOG" 2>&1; then
     MUT_LINE="$(grep -E '^  asura-' "$MUT_LOG" | awk '{print $1" "$2}' | tr '\n' ' ' | cut -c1-90)"
@@ -227,7 +242,7 @@ if [[ $WITH_MUTATION -eq 1 ]]; then
   fi
 fi
 
-step "7. 清理测试容器与孤儿匿名卷"
+step "8. 清理测试容器与孤儿匿名卷"
 # 固定步骤：只清 Testcontainers 的容器（带 -v）与无人引用的匿名卷，
 # 绝不碰 asura-mysql / yc-* / yichen-* 等业务容器，也不碰具名卷。
 CLEAN_LOG="$(mktemp -t clean-tc.XXXXXX)"

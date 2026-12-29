@@ -1,0 +1,37 @@
+# 启动冒烟基线（棘轮：能进不能出，除非模块自己变成"要外部服务"）
+#
+# 这里的模块必须**不依赖外部服务**就能 `java -jar` 起来：本机没起 MySQL / Redis / Kafka /
+# Nacos / Consul 也必须到 "Started ... in N seconds"。检查：scripts/smoke-start.sh
+#
+# 加一行 = 承诺这个模块以后每次发版都能起得来。
+# 删一行 = 它开始依赖外部服务，或它不再是可启动应用；两种情况都要在 MODULE_REVIEW.md 写原因。
+#
+# 不在名单里的可启动模块（要外部服务，或根本不是应用），见 TESTING.md 第 12 节：
+#   要 MySQL：ai / ai-alibaba / ddd-structure / modulith-structure / database-samples /
+#            mybatis-plus / mybatis-plus-druid-dynamic-datasource /
+#            mybatis-plus-druid-multi-datasource / mybatis-plus-sharding-jdbc / shardingsphere / schedule
+#   要 Consul：consul          要 Camunda：camunda        要 Redis：cosid
+#   库模块（jar 里没有 Main-Class，不是应用）：common / custom-starter / redisson-interface / test
+#
+# 格式：模块名
+asura-admin
+asura-async
+asura-auto-configuration
+asura-basic
+asura-code-executor
+asura-completablefuture
+asura-configuration-processor
+asura-deploy
+asura-fastexcel
+asura-hazelcast
+asura-http-client
+asura-hutool
+asura-i18n
+asura-liteflow
+asura-monitor
+asura-netty
+asura-resilience
+asura-restful
+asura-skywalking
+asura-sse
+asura-statemachine

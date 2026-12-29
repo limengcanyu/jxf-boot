@@ -77,13 +77,16 @@ mvn -B -pl asura-restful -am -Pintegration -Dsurefire.skip=true -DskipITs=false 
 # 启动某个模块
 java -jar asura-restful/target/asura-restful-1.6.10-SNAPSHOT.jar
 
-# 发版前的一键回归（全仓单测 + 集成测试 + 覆盖率门槛 + 体检 + 清容器）
+# 打出来的 jar 到底起不起得来（21 个不依赖外部服务的模块，约 4 分钟）
+./scripts/smoke-start.sh
+
+# 发版前的一键回归（全仓单测 + 集成测试 + 覆盖率门槛 + 体检 + 启动冒烟 + 清容器）
 ./scripts/release-check.sh
 ```
 
 ## 发版流程（顺序固定，不许省步）
 
-1. `./scripts/release-check.sh --with-deps` 跑通（失败就别往下走）。
+1. `./scripts/release-check.sh --yes --with-deps --with-mutation` 跑通（失败就别往下走）。
 2. 批量改版本：76 个 pom 的 `<版本>-SNAPSHOT` → `<版本>`、57 份 md 里的 `-<版本>-SNAPSHOT.jar` → `-<版本>.jar`、
    `README.md` 与 `PROJECT_CONTEXT.md` 的版本行。
 3. `mvn -B install -DskipTests` 确认发布版能打包，然后 commit + `git tag -a v<版本>`。

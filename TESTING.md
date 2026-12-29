@@ -1036,7 +1036,7 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 16 项静态体检，一条没跑就把 tag 打了。CI 会跑，但那是**推上去之后**，
 如果 CI 红了，tag 已经在远端了。
 
-### 七个步骤与各自的失败含义
+### 八个步骤与各自的失败含义
 
 | # | 步骤 | 命令 | 失败意味着 |
 | --: | :--- | :--- | :--- |
@@ -1045,8 +1045,9 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 | 3 | 集成测试不许静默跳过 | `check-it-not-skipped.sh`（读 failsafe 报告的 `tests/skipped/failures/errors`） | **跳过不等于通过**：`disabledWithoutDocker=true` 让整类测试静默跳过、汇总行还是 SUCCESS；报告数为 0 同样判失败 |
 | 4 | 覆盖率：全局 ≥ 75% **且** 无模块跌破基线 | `coverage-summary.sh --fail-under 75` + `--check-baseline` | 全局门槛挡不住单模块退化，见下节。`--skip-it` 模式也跑这条 |
 | 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字 等 13 项 |
-| 6 | 变异测试（仅 `--with-mutation`） | `mutation-check.sh --all` | 白名单模块的断言被写弱/被删，覆盖率看不出来（见 9.5 节），CI 上拆 3 片各约 25 分钟 |
-| 7 | 清容器与孤儿卷 | `clean-testcontainers.sh`：容器按 label（带 `-v`）+ 匿名悬空卷 | 不清会占满 Docker 内存与虚拟盘，后面的容器起不来（`io_setup() failed with EAGAIN` / `error number 28`） |
+| 6 | 启动冒烟（完整模式与 `--skip-it` 都跑） | `smoke-start.sh`：对 baseline 里 21 个模块逐个 `java -jar`，等到 `Started ... in N seconds` 再确认进程还活着 | 打包出来起不来：repackage、`Main-Class`/`Start-Class`、嵌套 jar 类加载、打进 jar 的 `application.yml`——这些单测和 IT 都走不到（见第 12 节） |
+| 7 | 变异测试（仅 `--with-mutation`） | `mutation-check.sh --all` | 白名单模块的断言被写弱/被删，覆盖率看不出来（见 9.5 节），CI 上拆 3 片各约 25 分钟 |
+| 8 | 清容器与孤儿卷 | `clean-testcontainers.sh`：容器按 label（带 `-v`）+ 匿名悬空卷 | 不清会占满 Docker 内存与虚拟盘，后面的容器起不来（`io_setup() failed with EAGAIN` / `error number 28`） |
 
 第 3 步是发版闸门（扫全仓现存报告）；日常改一处用 `./scripts/it-check.sh <模块>` 顶上去，
 它把同一套判据（Docker 不可用退 2、`skipped > 0` 判失败、收尾清容器）压成一条命令。
@@ -1134,11 +1135,20 @@ CI 上即使整个 IT 全被跳过也只显示绿灯——这正是"只有发版
 ### 用法
 
 ```bash
-./scripts/release-check.sh               # 完整回归（要 Docker，约 60-90 分钟；要输入 yes 或加 --yes）
+./scripts/release-check.sh               # 完整回归（要 Docker，约 65-95 分钟；要输入 yes 或加 --yes）
 ./scripts/release-check.sh --yes         # 完整回归且不再确认（非交互环境必须这样跑）
-./scripts/release-check.sh --skip-it     # 只跑单测 + 体检（无 Docker 时用，约 25 分钟）
+./scripts/release-check.sh --skip-it     # 只跑单测 + 体检 + 冒烟（无 Docker 时用，约 30 分钟）
 ./scripts/release-check.sh --with-deps   # 再跑依赖最新版巡检（联网）
 ./scripts/release-check.sh --offline     # 强制离线（依赖都在本地仓库时更快）
+```
+
+启动冒烟单跑（发版闸门之外也常用，改完 `pom.xml` 的打包配置、`application.yml`、
+或新增一个可启动模块时）：
+
+```bash
+./scripts/smoke-start.sh                    # baseline 里全部模块，约 3 分钟
+./scripts/smoke-start.sh asura-restful      # 只冒烟一个模块（不在 baseline 也行）
+./scripts/smoke-start.sh --list             # 看 baseline 名单
 ```
 
 完整模式为什么默认要确认，见第 6.5 节：不是发版就不该跑 80 分钟，脚本在构建开始前就拦。
@@ -1152,3 +1162,59 @@ release: 1.6.7
 ```
 
 不要只写版本号——半年后回看这条 commit，唯一想知道的就是"当时跑过什么"。
+
+## 12. 启动冒烟：`java -jar` 到底起不起得来
+
+### 它补的是哪一段
+
+单测跑 `target/classes`，IT 跑 `target/test-classes`，两者都直接读源码树里的配置。
+**只有 `java -jar` 会走到这几样**：`spring-boot-maven-plugin` 的 repackage 结果、
+`Main-Class` / `Start-Class`、嵌套 jar（`BOOT-INF/lib`）的类加载、被打进 jar 的 `application.yml`。
+它补的正是"测试全绿、jar 起不来"这种形态：在此之前没有任何检查点碰过产物本身。
+
+`scripts/smoke-start.sh` 做的事很小：对名单里的每个模块起一次进程，等到
+`Started <...> in <N> seconds`，再等 2 秒确认进程还活着，然后关掉。判据只有这两条，
+因为再多就是 IT 的活了——**它验"起得来"，不验"对不对"**。
+
+### baseline 的规矩
+
+`scripts/smoke-baseline.txt` 一行一个模块，棘轮：**能进不能出**。
+
+- 进一个 = 承诺"这个模块以后每次发版都能起得来"。前提是它**不依赖任何外部服务**：
+  本机没起 MySQL / Redis / Kafka / Nacos / Consul 也能到 `Started`。
+- 出一行 = 它开始依赖外部服务，或不再是可启动应用；两种情况都要在 `MODULE_REVIEW.md` 写原因。
+
+现在名单 21 个模块，全部实测起得来（2.5~10 秒）。不在名单里的分三类：
+
+| 类别 | 模块 | 为什么不在 |
+| :--- | :--- | :--- |
+| 要 MySQL | `ai`、`ai-alibaba`、`ddd-structure`、`modulith-structure`、`database-samples`、`mybatis-plus`、`mybatis-plus-druid-dynamic-datasource`、`mybatis-plus-druid-multi-datasource`、`mybatis-plus-sharding-jdbc`、`shardingsphere`、`schedule` | 启动即建连（`UnsupportedOperationException` / `CJCommunicationsException`），没库就起不来 |
+| 要别的中间件 | `consul`（Consul 配置中心）、`camunda`（Camunda 库表）、`cosid`（Redis 发号） | 同上 |
+| 库模块 | `common`、`custom-starter`、`redisson-interface`、`test` | jar 里根本没有 `Main-Class`，不是应用 |
+
+这些模块真要冒烟，得先起依赖服务（Testcontainers 或 compose），那是 IT 的活，不掺到这里。
+
+### 三个容易踩的坑（脚本里已经处理）
+
+1. **挑错 jar**：每个模块的 `target/` 里都躺着 1.3.0 起历次版本的 jar。按 mtime 取最新那个，
+   冒烟通过的可能是一个早就不存在的版本。脚本只认根 pom 当前 `version` 的产物。
+2. **`<classifier>exec</classifier>`**：`asura-auto-configuration` 的主 jar 是纯库，fat jar 是
+   `-exec.jar`。脚本按 `$m-$VERSION.jar` → `$m-$VERSION-exec.jar` 顺序找第一个带 `Main-Class` 的。
+3. **端口**：一律 `--server.port=0` 让内核分配。40 多个应用各有固定端口，冒烟时撞端口是噪音不是缺陷。
+
+### 用法
+
+```bash
+./scripts/smoke-start.sh                    # 名单里全部，约 3 分钟
+./scripts/smoke-start.sh asura-restful      # 只冒一个（不在名单也行，用来验证"要外部服务"的模块）
+./scripts/smoke-start.sh --list             # 打印名单
+./scripts/smoke-start.sh --timeout 120      # 冷启动慢的机器加超时
+```
+
+失败时先看 `/tmp/asura-smoke-<模块>.log` 里 `Caused by:` 那一行——八成是"这个模块其实要外部服务"，
+而不是代码坏了；确认是代码问题再按模块闭环修。
+
+### 它和发版闸门的关系
+
+`release-check.sh` 第 6 步跑它（`--skip-it` 模式也跑，因为 install 已经产出 jar）。
+发版结论行里会多一句"21 个模块全部起得来"，这句就是"打出去的 jar 真的能跑"的凭据。
