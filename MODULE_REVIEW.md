@@ -469,6 +469,49 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `asura-batch/README.md`：条数 87 → 91、覆盖率段改成四口径 100%、删掉已过期的"73.7% 不是缺口"段
 - `scripts/coverage-baseline.txt`（`99.27 411` → `100.00 412`）、`scripts/mutation-baseline.txt`（`100.0 162` → `100.0 164`）
 
+### 4.6.323 asura-code-executor 补到 100%：两处"环境不可达"其实一处该改成抛、一处只差一个 mockStatic
+
+**问题**
+
+1. `AsuraCodeExecutorApplication:19-21` 的 JRE 兜底（`log.error` + `System.exit(1)`）从没被执行过，
+   README 把它记成"测它就是关掉测试 JVM，故意不测"。这条判断是"整个模块的核心能力不成立"，
+   一个模块最要紧的判断反而永远没有构建去跑，是这份豁免真正的问题所在。
+2. `SystemUtils:39` 的 `getSystemJavaCompiler() != null` 的 false 侧同理被豁免，理由写成"要走到它就得换 JRE"。
+   `ToolProvider` 是静态方法，`mockStatic` 就能返回 null，根本不必真去换环境。
+3. 中间试过两条路线都不成，留个记录免得下次再走：
+   - 把退出拆成 `JvmExit.exit(int)` 接缝、单测 stub 它抛标记异常：`System.exit` *确实*没被调到，
+     但 `JvmExit.exit` 的方法体与调用行在 JaCoCo 里都不算覆盖（异常从调用行抛出，行尾探针不可达），
+     覆盖率反而从 99.40% 掉到 99.10%、方法 74/75；
+   - 再套一层"子进程探针 `ExitCodeProbe`"验退出码：子进程里跑的执行 JaCoCo 主进程记不到，同样白做。
+
+**修法**
+
+1. 启动类 JRE 分支改成 `throw new IllegalStateException("当前是 JRE 环境，没有 javac，无法编译代码；请换 JDK 25 运行")`。
+   **JVM 退出码仍然是 1**（未捕获异常 → 非零退出），但 `throw` 行每次构建都会被跑到，堆栈还直接给出死在哪一行。
+   顺带删掉同分支的 `log.error`：异常消息就是那条提示，不必打两遍（原来是两条一模一样的文案）。
+2. `AsuraCodeExecutorApplicationTest` 把 `jreEnvironmentExitsBeforeStartingSpring` 改成
+   `jreEnvironmentFailsBeforeStartingSpring`：`mockStatic(SystemUtils)` 走 false 侧，断言异常类型 + 消息含「没有 javac」「JDK 25」，
+   再 `spring.verifyNoInteractions()` 钉住"失败之前不许已经把上下文拉起来"；删掉子进程那条与两个接缝文件。
+3. `SystemUtilsTest` 加 `missingCompilerMeansJre`：`mockStatic(ToolProvider)` 让 `getSystemJavaCompiler()` 返回 null，断言判定为 false。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| asura-code-executor 单测覆盖率 | 行 328/330 = 99.4%、分支 134/136、方法 72/72 | **行 332/332、分支 136/136、指令 1668/1668、方法 74/74 全 100%** |
+| 合并口径（单测 + IT） | 未单独复核 | **100%**（行 332、分支 136、方法 74、类 13/13） |
+| 单测条数 | 118 | 120（`AsuraCodeExecutorApplicationTest` 5 → 6、`SystemUtilsTest` 6 → 7） |
+| 集成测试 | 16 条 | 16 条全绿（`it-check.sh asura-code-executor`：16/0/0/0，清 3 容器 1 孤儿卷，残留 0） |
+| 变异 | 基线 156 条 98.7% | 155/156 killed = 99.4% PASS（存活 1 条已在 `mutation-equivalents.txt` 登记，46 秒） |
+
+**改动文件**
+
+- `asura-code-executor/src/main/java/org/asura/code/executor/AsuraCodeExecutorApplication.java`：JRE 分支 `System.exit(1)` → `throw new IllegalStateException`，去掉重复的 `log.error`
+- `asura-code-executor/src/test/java/org/asura/code/executor/AsuraCodeExecutorApplicationTest.java`：JRE 用例改断言异常与 `verifyNoInteractions`，删子进程用例
+- `asura-code-executor/src/test/java/org/asura/code/executor/util/SystemUtilsTest.java`：+1 条 `missingCompilerMeansJre`
+- `asura-code-executor/README.md`：条数 118 → 120、覆盖率段改成四口径 100%、把"永久不可达"两段换成这次的改法记录
+- `scripts/coverage-baseline.txt`（`99.39 330` → `100.00 332`）、`scripts/mutation-baseline.txt`（`98.7 156` → `99.4 156`）
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

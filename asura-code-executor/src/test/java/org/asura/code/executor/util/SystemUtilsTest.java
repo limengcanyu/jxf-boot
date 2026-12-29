@@ -44,6 +44,19 @@ class SystemUtilsTest {
     }
 
     @Test
+    @DisplayName("拿不到编译器实现时判为 JRE：不是看能不能加载 JavaCompiler 接口")
+    void missingCompilerMeansJre() {
+        try (org.mockito.MockedStatic<javax.tools.ToolProvider> toolProvider =
+                     org.mockito.Mockito.mockStatic(javax.tools.ToolProvider.class)) {
+            // 裁剪过的运行时里 JavaCompiler 接口能加载、getSystemJavaCompiler() 却返回 null，
+            // 这条分支就是为那种环境留的
+            toolProvider.when(javax.tools.ToolProvider::getSystemJavaCompiler).thenReturn(null);
+
+            assertThat(SystemUtils.isJdkEnvironment()).isFalse();
+        }
+    }
+
+    @Test
     @DisplayName("系统信息包含启动日志依赖的每一项")
     void systemInfoHasAllFields() {
         String info = SystemUtils.getSystemInfo();

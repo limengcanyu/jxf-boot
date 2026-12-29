@@ -178,16 +178,17 @@ Helper.java:2: 错误: 类 T3 是公共的, 应在名为 T3.java 的文件中声
 ## 7. 测试
 
 ```bash
-# 单元测试 118 条（其中 JavaSourceRunnerTest 会起真子进程，类约 20 秒）
+# 单元测试 120 条（其中 JavaSourceRunnerTest 会起真子进程，类约 20 秒）
 mvn -B -pl asura-code-executor -am -Dtest='!*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 
 # 集成测试 16 条，起真实 Web 服务（随机端口），不启任何容器
 mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTests=false test
 ```
 
-单元 118 条 + 集成 16 条，行覆盖 **328/330 = 99.4%**、分支 **134/136**、方法 72/72、类 13/13
-（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。剩下 2 行 2 分支全是环境不可达：
-`main` 的 JRE 兜底（跑起来就会 `System.exit(1)` 关掉测试 JVM）与 `isJdkEnvironment()` 的 null 侧。
+单元 120 条 + 集成 16 条，行 **332/332**、分支 **136/136**、指令 **1668/1668**、方法 **74/74**，四口径全 100%
+（`verify -Pcoverage` 读 `target/site/jacoco/jacoco.xml`）。原先记成"环境不可达"的两处都拿掉了：
+`main` 的 JRE 兜底改成抛 `IllegalStateException`（退出码一样是 1），`isJdkEnvironment()` 的 null 侧
+用 `mockStatic(ToolProvider)` 让 `getSystemJavaCompiler()` 返回 null。
 
 `JavaSourceRunner` 的中断、读取超时、读流 IOException、`toolPath` 退化这些，原来记成"要注入故障"，
 实际把 `capture`/`readLimited`/`toolPath`/`deleteQuietly`/`scrub` 放到包级之后，用桩 `Process`
@@ -198,24 +199,27 @@ mvn -B -pl asura-code-executor -am -Dtest='*IT' -Dsurefire.failIfNoSpecifiedTest
 | `core/JavaSourceRunnerTest` | 25 | 正常输出（含中文）、编译失败抹路径、package 类、输出截断、死循环超时、运行预算与编译预算互不侵占、非零退出、非法类名回结构化失败；**桩进程/桩流打的六条意外路径**：读输出被中断、进程退了但流迟迟不 EOF（文案不能出现 `null`）、超时强杀后拿不到尾巴、读流读到一半 IOException 保留前半段、`java.home` 下没有可执行 `javac` 退化成裸命令名、`deleteQuietly(null)`/`scrub(null, ...)` 空操作；**超时把尾巴带回来**（`tick0` + 标题）、**`args` 真传给 main**（`count=2 first=alpha`）、`args == null` 按无参、`withDiagnostics` 三态（空尾巴 / 真尾巴 / capture 合成文案）；**变异补强**：`elapsedMs` 夹在 1~60s（减法换加法、除法换乘法都过不去）、跑完 `asura-code-*` 临时目录计数必须不变、`deleteQuietly` 删得掉带子目录的整棵树（少了倒序排序就会撞"目录非空"）、`readLimited` 在 limit 与 limit+1 之间精确截断 |
 | `core/JavaCodeValidatorTest` | 16 | 干净源码放过、方法/类型两类黑名单（**短名 `System.exit` 与全限定 `java.nio.file.Files.write` 两种写法**）、普通对象创建不误报、语法错误消息裁剪（>300 截断 / 短消息不截断 / 不带解析器堆栈）、空源码不算语法错、多违规去重、**嵌在 `new` 参数里的危险类型也能拦**（对象创建节点要接着往下 visit） |
 | `util/ClassNameResolverTest` | 16 | 文件名去后缀、非 `.java`、`.java` 空名、源码取类名、带 package；**注释里的 `class` 不算、字符串字面量里的不算、嵌套类不算、语法错误直接报"语法错误"** |
-| `util/SystemUtilsTest` | 6 | 进程 ID 与 RuntimeMXBean 一致、JVM 参数与 `RuntimeMXBean` 逐项相等（不只是"非 null"）、JDK 环境探测、系统信息字段完整、`Max Memory` 必须是 MB 数（两次除以 1024 任一处换成乘都会被查出来） |
+| `util/SystemUtilsTest` | 7 | 进程 ID 与 RuntimeMXBean 一致、JVM 参数与 `RuntimeMXBean` 逐项相等（不只是"非 null"）、JDK 环境探测、**拿不到编译器就判定为 JRE**（`mockStatic(ToolProvider)`）、系统信息字段完整、`Max Memory` 必须是 MB 数（两次除以 1024 任一处换成乘都会被查出来） |
 | `config/CodeExecutorPropertiesTest` | 5 | 显式值保留、三类兜底 |
 | `controller/JavaCodeExecuteControllerTest` | 19 | 文本/文件两条入口的全部早退分支：空白源码与 **null 源码**、UTF-8 字节数与字符数的差别、**空白类名回落解析**、校验拦截、编译失败与运行失败的文案区分、**非标准业务码按 500 出去**、上传的空/非 `.java`/超限/读流失败；**注释里先出现 `class` 时仍按真实类型建文件**；**文件/文本正好等于 `maxSourceBytes` 时必须放行**（上限是"不超过"） |
 | `exception/GlobalExceptionHandlerTest` | 22 | 业务码与 HTTP 状态码相等（含非法业务码按 500）；404 未开启（并补回前导斜杠）；缺参数 400、方法不支持 405、缺 part 400、超限 413；非 multipart → 415（有/无 `Content-Type` 两种文案）、真 multipart 解析失败 → 400 且不回显英文、`consumes` 不匹配 → 415、`Accept` 不满足 → 406；每条都断 `Content-Type` 是 JSON；兜底只回 requestId 且不外泄异常消息；**`Content-Type` 为空白串按没指定处理**；**业务码 400 就是 400**（`code < 400` 的 `<=` 侧）、**以分号开头的 `Content-Type` 主类型是空串**（`semicolon < 0` 的 `<=` 侧） |
 | `dto/ResponseModelTest` | 4 | `ResultDTO` 三个工厂、requestId 唯一、`BusinessException` 三种构造 |
-| `AsuraCodeExecutorApplicationTest` | 5 | 启动类注解、`main` 委托给 `SpringApplication.run`、就绪日志的开关两态与端口取值 |
+| `AsuraCodeExecutorApplicationTest` | 6 | 启动类注解、`main` 委托给 `SpringApplication.run`、**JRE 环境下抛 `IllegalStateException` 且 `SpringApplication` 一次都没被调**、就绪日志的开关两态与端口取值 |
 
 | 集成测试类 | 条数 | 覆盖 |
 | --- | --- | --- |
 | `ExecuteEndpointIT` | 14 | 真跑起来、语法错误、`System.exit` 被拦、超时后接口仍可用、空源码（断 400 + body 400）、上传 `.java`、拒非 `.java`，**以及五条框架错误：JSON 打上传 → 415、未知路径 + `Accept: text/html` 仍是 JSON 404、方法错 + `Accept: application/xml` 仍有 body、缺参数 + `Accept: application/xml` 仍有 body、成功但 `Accept` 只收 XML → 406 且有 body**；**注释里带 `class` 照常跑通、超时响应的 `data.output` 里有超时前打印的内容** |
 | `ExecuteDisabledIT` | 2 | 默认关闭时 `/code` 返回 404、健康检查仍 UP |
 
-未覆盖只剩 2 行 2 分支，两类都是环境不可达：
+原先把这两处记成"永久不可达"，2026-12-29 那轮都消掉了，两处的改法值得留个记录：
 
-- `AsuraCodeExecutorApplication:20-21`：JRE 兜底分支里 `log.error` + `System.exit(1)`。测它就是关掉测试 JVM，
-  故意不测；`main` 的另一半（探到 JDK 后启动上下文）用 mock 的 `SpringApplication.run` 钉住了。
-- `SystemUtils:39` 的 `!= null` 的 false 侧：在 JDK 上跑测试 `getSystemJavaCompiler()` 永远非 null，
-  要走到它就得换 JRE——那时整个模块已经不成立了。
+- `AsuraCodeExecutorApplication:19-21`：JRE 兜底原来写 `log.error` + `System.exit(1)`，测它就是关掉测试 JVM。
+  现在改成 `throw new IllegalStateException(...)`——**JVM 退出码同样是 1**（未捕获异常 → 非零退出），
+  但这条判断从此每次构建都会跑到，堆栈里还直接指出死在哪一行；顺带把 `log.error` 也去掉了（异常消息就是那条提示，不必打两遍）。
+  测试用 `mockStatic(SystemUtils)` 让它走 false 侧，断言异常消息，再 `spring.verifyNoInteractions()`
+  钉住"失败之前不许已经把上下文拉起来"。
+- `SystemUtils:39` 的 `!= null` false 侧：`mockStatic(ToolProvider.class)` 让 `getSystemJavaCompiler()` 返回 `null` 即可，
+  不用真去换 JRE。
 
 4.6.136 那轮记的"读残留输出、捕获线程中断、读流失败、删临时目录失败"12 行，已靠把 `capture`/`readLimited`
 放开到包级 + 桩 `Process`/桩 `InputStream` 全部覆盖；`while(true)` 这类时序敏感的路径仍不写断言，
