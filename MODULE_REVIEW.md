@@ -429,6 +429,46 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `asura-fastexcel/README.md`：条数 102 → 104、覆盖率段改成四口径 100%
 - `scripts/coverage-baseline.txt`（`99.61 518` → `100.00 519`）、`scripts/mutation-baseline.txt`（`100.0 210` → `100.0 213`）
 
+### 4.6.322 asura-batch 补到 100%：兜底分支一直挂着"别为覆盖率伪造对象"的免死金牌
+
+**问题**
+
+1. `BatchJobExplorerFactoryBean#createJobExecutionDao` 的 `catch (Exception)`（27–28 行）从未执行。
+   README 原来写着"这个 catch 永远进不去，别为了覆盖率去伪造一个能过断言又创建不出 DAO 的 DataSource"——
+   结论对（不该伪造 DataSource），但因此把这条分支永久豁免了。
+2. `JobExecutionResponse` 三个分支从没走过：`collect` 的"集合为 null"；`if (throwable != null && seen.add(throwable))`
+   的 null 元素侧；`describe` 的"消息只有空白"侧。另外 `visibleContextOf` 的 null 键侧也没走过，
+   而它正是"拼 `batch.` 前缀时 NPE → 快照接口 500"的那条。
+
+**修法**
+
+1. `BatchJobExplorerFactoryBeanTest` 加 `BrokenInstanceDaoFactoryBean`：重写 `createJobInstanceDao()`
+   直接抛 `IllegalStateException`，再调一次 `createJobExecutionDao()`。绕开 `afterPropertiesSet()`
+   （它自己会先建一遍 DAO），只补一个 mock 的 `JdbcOperations`。断言 `IllegalStateException` +
+   文案「装配 JobExplorer 的 JobInstanceDao 失败」+ `hasRootCauseMessage`。**没有伪造 DataSource。**
+2. `JobExecutionResponse`：`collect(...)` 从 private 放开到包内可见（注释写明是为了能喂"框架造不出来"的输入）；
+   新增 `static boolean isVisibleContextKey(Object key)`，语义 `key instanceof String name && !name.startsWith("batch.")`。
+   顺带修掉一个真问题：原来 `key != null && !key.startsWith(...)` 在键是非 String 时会 CCE，现在一律不吐。
+3. 三条用例：null 集合 + null 元素 + 同实例重复（只留一条）；空白消息 → 「(无消息)」；null 键/非 String 键/`batch.*` 键都不可见。
+
+**实测数字**
+
+| 项 | 改前 | 改后 |
+| --- | --- | --- |
+| asura-batch 单测覆盖率 | 行 99.27%（408/411）、分支 121/125 = 96.8% | **行 / 分支 / 指令 / 方法 全 100%**（412 行、127 分支、1714 指令、104 方法） |
+| 合并口径（单测 + IT） | 行 398/400 = 99.5%（README 旧数） | **100%**（行 412、分支 127、方法 104、类 27/27） |
+| 单测条数 | 87 | 91（`JobExecutionResponseTest` 12 → 15、`BatchJobExplorerFactoryBeanTest` 1 → 2） |
+| 集成测试 | 24 条 | 24 条全绿（`it-check.sh asura-batch` 清 2 容器；合并口径复跑后清 7 容器，0 残留） |
+| 变异 | 基线 162 条 100.0% | 160/164 killed = 100.0% PASS（4 条 `NO_COVERAGE` 不计分，28 秒） |
+
+**改动文件**
+
+- `asura-batch/src/main/java/org/asura/batch/web/dto/JobExecutionResponse.java`：`collect` 放开包内可见、新增 `isVisibleContextKey`（并修掉非 String 键的 CCE）
+- `asura-batch/src/test/java/org/asura/batch/web/dto/JobExecutionResponseTest.java`：+3 条
+- `asura-batch/src/test/java/org/asura/batch/config/BatchJobExplorerFactoryBeanTest.java`：+1 条与 `BrokenInstanceDaoFactoryBean`
+- `asura-batch/README.md`：条数 87 → 91、覆盖率段改成四口径 100%、删掉已过期的"73.7% 不是缺口"段
+- `scripts/coverage-baseline.txt`（`99.27 411` → `100.00 412`）、`scripts/mutation-baseline.txt`（`100.0 162` → `100.0 164`）
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

@@ -93,7 +93,13 @@ public record JobExecutionResponse(
         return List.copyOf(failures);
     }
 
-    private static void collect(List<String> target, Set<Throwable> seen, Collection<Throwable> throwables) {
+    /**
+     * 收集一组失败原因。
+     *
+     * <p>包内可见是为了能直接喂三种"框架给不出来"的输入：集合为 {@code null}（自定义
+     * {@code JobExecution} 实现可能这么干）、集合里带 {@code null} 元素、同一个异常实例重复出现。</p>
+     */
+    static void collect(List<String> target, Set<Throwable> seen, Collection<Throwable> throwables) {
         if (throwables == null) {
             return;
         }
@@ -123,11 +129,24 @@ public record JobExecutionResponse(
     private static Map<String, Object> visibleContextOf(JobExecution execution) {
         Map<String, Object> visible = new LinkedHashMap<>();
         execution.getExecutionContext().toMap().forEach((key, value) -> {
-            if (key != null && !key.startsWith("batch.")) {
+            if (isVisibleContextKey(key)) {
                 visible.put(key, value);
             }
         });
         return Collections.unmodifiableMap(visible);
+    }
+
+    /**
+     * 这个 job 级上下文的键要不要吐给调用方。
+     *
+     * <p>两件都要挡：{@code batch.*} 是框架写的版本元数据，对调用方没有意义；
+     * 键为 {@code null} 说明上游塞了非字符串键，拼 {@code startsWith} 会直接 NPE，
+     * 一个快照接口不该因此 500。</p>
+     */
+    static boolean isVisibleContextKey(Object key) {
+        // 非 String 键（null 或上游塞错了类型）一律不吐：拼前缀会 NPE 或 ClassCastException，
+        // 一个只读快照接口不该因此 500
+        return key instanceof String name && !name.startsWith("batch.");
     }
 
     private static OffsetDateTime toOffset(LocalDateTime time) {

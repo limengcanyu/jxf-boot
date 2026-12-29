@@ -19,7 +19,7 @@ asura-arthas	100.00	151
 asura-async	100.00	207
 asura-auto-configuration	100.00	27
 asura-basic	100.00	179
-asura-batch	99.27	411
+asura-batch	100.00	412
 asura-caffeine	100.00	212
 asura-camunda	100.00	660
 asura-code-executor	99.39	330
