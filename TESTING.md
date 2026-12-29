@@ -246,6 +246,14 @@ mvn -B -o -Pintegration -pl <模块> -Dsurefire.skip=true \
 先 `./scripts/release-check.sh --skip-it`（约 25 分钟，只跑单测 + 体检 + 覆盖率），绿了再上完整模式。
 两条命令的口径同源，`--skip-it` 能提前抓到的编译错、单测红、覆盖率跌破，不必等到 80 分钟那轮才暴露。
 
+### 这道口径有脚本兜着，不靠自觉
+
+完整模式必须先确认：交互终端里要输入 `yes`；非交互环境（脚本、Agent、CI 里跑）必须显式加 `--yes`
+或设 `RELEASE_CHECK_FORCE=1`，否则**在构建开始前就退出码 2 返回**并打印"如果你只改了一个模块，
+去跑单模块四道闸"。`--skip-it` 属迭代档，不需要确认。
+
+这个闸门本身是"没开始构建就退"——拒绝的成本是 0 秒，误跑的成本是 80 分钟，所以宁可多问一句。
+
 ## 7. 反模式
 
 - `@SpringBootTest` + 空 `contextLoads`：只证明能启动，成本是每次构建起一遍容器。
@@ -1126,11 +1134,14 @@ CI 上即使整个 IT 全被跳过也只显示绿灯——这正是"只有发版
 ### 用法
 
 ```bash
-./scripts/release-check.sh               # 完整回归（要 Docker，约 60-90 分钟）
+./scripts/release-check.sh               # 完整回归（要 Docker，约 60-90 分钟；要输入 yes 或加 --yes）
+./scripts/release-check.sh --yes         # 完整回归且不再确认（非交互环境必须这样跑）
 ./scripts/release-check.sh --skip-it     # 只跑单测 + 体检（无 Docker 时用，约 25 分钟）
 ./scripts/release-check.sh --with-deps   # 再跑依赖最新版巡检（联网）
 ./scripts/release-check.sh --offline     # 强制离线（依赖都在本地仓库时更快）
 ```
+
+完整模式为什么默认要确认，见第 6.5 节：不是发版就不该跑 80 分钟，脚本在构建开始前就拦。
 
 结论行要贴进发版 commit message，例如：
 
