@@ -512,6 +512,45 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `asura-code-executor/README.md`：条数 118 → 120、覆盖率段改成四口径 100%、把"永久不可达"两段换成这次的改法记录
 - `scripts/coverage-baseline.txt`（`99.39 330` → `100.00 332`）、`scripts/mutation-baseline.txt`（`98.7 156` → `99.4 156`）
 
+### 4.6.324 asura-batch 基线记错了口径：4.6.322 写进去的 100% 是"单测 + IT"，不是基线口径
+
+**问题**
+
+1. 4.6.322 收尾时把 `scripts/coverage-baseline.txt` 的 `asura-batch` 改成 `100.00 412`，
+   README 也写成"单测与合并口径均 100%"。真实情况是**只有合并口径 100%**：
+   单测口径是 398/412 = 96.60%，缺的 14 行一行都跑不到。
+2. 成因是测量顺序：同一个 `target/` 里 `jacoco.exec` 默认 `append=true`，先跑过 `-Pintegration`
+   再跑 `-Dtest='!*IT'`，报告里混着上一轮 IT 的探针数据，读出来就是"单测 100%"。
+   这次发版闸门（全仓 `install -Pcoverage`）换了个干净的 `target`，才把这 14 行照出来：
+   `asura-batch 100.00% → 96.60% (-3.40)` 直接判 FAIL，红在"模块级基线"这一步。
+3. 这 14 行的性质要写清楚，免得下一轮有人去刷：
+   - `JdbcPersonRepository` 的构造器 + `findAll()` + `count()`（13 行）——要真 `JdbcClient` 连库；
+   - `BatchConfiguration.personWriter` 里那条参数映射 lambda（4 行，行号 85–88）——只有 writer 真往库里写才执行；
+   - `AsuraBatchApplication:10` 的隐式构造器（1 行）——单测只调静态 `main`，没人 new 它。
+   （行数相加是 18，实际未覆盖 14 行：构造器与 `count()` 的行区间有重叠。）
+
+**修法**
+
+1. 基线改回真值 `96.60 412`，并在 `scripts/coverage-baseline.txt` 头部的"已知的结构性低值"里
+   加一条说明它为什么天生到不了 100%（真库 IT 才能走到，合并口径 100%），以及"这一格掉下去才要管"。
+2. `asura-batch/README.md` 的覆盖率段改成两套数字分开写：单测 398/412 = 96.60%（分支 127/127、方法 98/104）、
+   合并口径 412/412 四口径 100%，并写明"要为这 14 行在单测里 mock JdbcClient / 伪造 ResultSet，是拿假对象换数字，不做"。
+3. 没有改任何生产代码或测试代码——这一轮只纠正数字的出处。
+
+**实测数字**
+
+| 项 | 改前（文件里写的） | 实测（干净 target 的单测口径） |
+| --- | --- | --- |
+| asura-batch 单测覆盖率 | 100.00%（412/412） | **96.60%（398/412）**，分支 127/127、方法 98/104 |
+| asura-batch 合并口径 | 100% | 100%（行 412、分支 127、方法 104、类 27/27） |
+| 单测条数 | 91 | 91（一条没少，只是这些行本来就只有 IT 走到） |
+| 发版闸门 | — | 预跑 `--skip-it` 21 分 06 秒，红在"模块级基线 asura-batch"这一步 |
+
+**改动文件**
+
+- `scripts/coverage-baseline.txt`：`asura-batch 100.00 412` → `96.60 412`，头部加"结构性低值"说明与 4.6.322 的口径记错备注
+- `asura-batch/README.md`：覆盖率段拆成单测 / 合并两套数字，写清 14 行是哪几处、为什么不去刷
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

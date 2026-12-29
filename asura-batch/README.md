@@ -277,9 +277,13 @@ mvn -pl asura-batch -am test
 mvn -pl asura-batch -am verify -Pcoverage,integration
 #   PersonImportJobIT 4 / PersonImportSkipIT 1 / PersonImportSkipLimitIT 1 / PipelineJobIT 1 / JobApiIT 17
 #
-# 只跑单测（`verify -Pcoverage`）：行 412/412、分支 127/127、方法 104/104，四口径全 100%
-# 合并口径（单测 + IT）：同样是 100%（行 412、分支 127、方法 104、类 27）
-# 单测口径要 100%，靠的是两个接缝而不是伪造对象：
+# 只跑单测（`verify -Pcoverage`，-Dtest='!*IT'）：行 398/412 = 96.60%、分支 127/127、方法 98/104
+#   差的 14 行全是"要真连库才走得到"的：JdbcPersonRepository 的构造与两条查询（13 行）、
+#   BatchConfiguration.personWriter 里那条参数映射 lambda（4 行）、启动类的隐式构造器（1 行）。
+#   要为这 14 行在单测里 mock JdbcClient / 伪造 ResultSet，是拿假对象换数字，不做。
+# 合并口径（单测 + IT，-Pcoverage,integration）：行 412/412、分支 127/127、方法 104/104、类 27/27 = 100%
+#   —— 真库那 24 条 IT 会把这些行走到。基线文件按"仅单测"口径记 96.60。
+# 单测口径能到的部分全靠两个接缝而不是伪造对象：
 #   BatchJobExplorerFactoryBean 的 catch：测试子类重写 createJobInstanceDao() 让它抛，
 #    再走一次 createJobExecutionDao()——不用去伪造"能过断言又建不出 DAO"的 DataSource
 #   JobExecutionResponse 的 collect/isVisibleContextKey：直接喂 null 集合、null 元素、
