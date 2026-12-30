@@ -1208,7 +1208,7 @@ release: 1.6.7
 ### 用法
 
 ```bash
-./scripts/smoke-start.sh                    # 名单里全部，本机约 4 分钟（CI 2 核约 8 分钟）
+./scripts/smoke-start.sh                    # 名单里全部，本机约 4 分钟（CI 实测 2.5 分钟）
 ./scripts/smoke-start.sh asura-restful      # 只冒一个（不在名单也行，用来验证"要外部服务"的模块）
 ./scripts/smoke-start.sh --list             # 打印名单
 ./scripts/smoke-start.sh --timeout 120      # 冷启动慢的机器加超时
@@ -1222,7 +1222,7 @@ release: 1.6.7
 两处都会跑，用的是同一份 baseline、同一个判据：
 
 1. **CI 的 `full` job**（每次 push / PR）：排在覆盖率基线之后、上传报告之前。`verify` 已经把 jar 产出来了，
-   这一步只花 4~8 分钟（runner 2 核，比本机慢一倍），零额外构建成本。失败会写进 job summary，
+   这一步 CI 实测 2.5 分钟（runner 2 核，比本机还快），零额外构建成本。失败会写进 job summary，
    并让整轮变红——这是"测试全绿但包起不来"唯一能在合并前被发现的地方。
 2. **`release-check.sh` 第 6 步**（`--skip-it` 模式也跑，因为 install 已经产出 jar）。
    发版结论行里会多一句"21 个模块全部起得来"，这句就是"打出去的 jar 真的能跑"的凭据。

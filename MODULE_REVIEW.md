@@ -673,7 +673,7 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 **修法**
 
 1. `full` job 里加一步"启动冒烟"，位置在覆盖率基线之后、上传报告之前：`verify -Pintegration -Pcoverage`
-   已经把 jar 产出来了，**零额外构建成本**，只多 4~8 分钟（runner 2 核比本机慢一倍）。
+   已经把 jar 产出来了，**零额外构建成本**，CI 实测只多 2.5 分钟（本机约 4 分钟）。
 2. `set -o pipefail` + `tee`：`| tee` 默认会把退出码吃掉，不写 pipefail 就等于"失败也不红"。
 3. job 名从"全量验证（单测 + 集成测试 + 覆盖率）"改成"…+ 启动冒烟"，summary 里多一段
    `### 启动冒烟（21 个模块起得来）` 附最后 30 行。
@@ -688,7 +688,7 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 | 统计模式 | `grep -c ' PASS '` 对 PASS 行返回 1、对汇总行 `PASS 21 / FAIL 0` 返回 0（不会重复计数） |
 | YAML | `yaml.safe_load` 通过；`full` job 12 步，冒烟排第 9 |
 | 自检 | `check-script-safety.sh --strict` 24 个脚本通过；`check-doc-numbers.sh` 0 处 |
-| CI | 见提交后的 run（`full` job 里新增步骤为 success） |
+| CI | run `52701308016`：`full` job 13 步全 success，第 10 步"启动冒烟" **2.5 分钟**（同 job 的 verify 58.6 分钟）；整轮四个 job 全绿 |
 
 **改动文件**
 

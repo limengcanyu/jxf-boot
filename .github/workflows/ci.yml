@@ -315,7 +315,7 @@ jobs:
       # repackage 结果、Main-Class / Start-Class、嵌套 jar（BOOT-INF/lib）的类加载、
       # 打进 jar 的 application.yml —— 这四样只有 `java -jar` 才走到。所以"测试全绿、
       # 打出来的包起不来"靠前面几步一条都拦不住，必须真起一次（见 TESTING.md 第 12 节）。
-      # 复用 verify 阶段已产出的 jar，不额外构建；21 个不依赖外部服务的模块，约 4~8 分钟。
+      # 复用 verify 阶段已产出的 jar，不额外构建；21 个不依赖外部服务的模块，CI 实测 2.5 分钟。
       - name: 启动冒烟（java -jar 起不起得来）
         if: success()
         run: |
