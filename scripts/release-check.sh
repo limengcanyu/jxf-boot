@@ -13,19 +13,21 @@
 #      在无 Docker 时让测试**跳过**而不是失败，汇总行里的 skipped 很容易被忽略
 #   4. 覆盖率门槛：全局 ≥75%（与 CI 同一门槛）+ 71 个模块逐个不跌破
 #      scripts/coverage-baseline.txt 的基线（--skip-it 也跑这条，口径均为仅单测）
-#   5. 全仓体检 13 项（--with-deps 时再加依赖巡检，需要联网）
-#   6. 变异测试（仅 --with-mutation）：白名单模块断言强度不跌破基线
-#   7. 清理 Testcontainers 容器（只清 label=org.testcontainers=true）
+#   5. 全仓体检 13 项（--with-deps 时再加依赖巡检，需要联网，约 20 秒）
+#   6. 启动冒烟：baseline 里 21 个模块逐个 java -jar，验"打出来的包起不起得来"
+#      （--skip-it 也跑，因为 install 已经产出 jar；约 4 分钟）
+#   7. 变异测试（仅 --with-mutation）：白名单 67 个模块断言强度不跌破基线（约 30 分钟）
+#   8. 清理 Testcontainers 容器（只清 label=org.testcontainers=true）
 #
 # 用法：
-#   ./scripts/release-check.sh              # 完整回归（要 Docker，约 60-90 分钟）
-#   ./scripts/release-check.sh --skip-it    # 只跑单测 + 体检（无 Docker 时用）
-#   ./scripts/release-check.sh --with-deps  # 再加依赖最新版巡检（联网，约 40 秒）
-#   ./scripts/release-check.sh --with-mutation  # 再加变异测试（约 2 分钟，抓"断言被写弱"）
+#   ./scripts/release-check.sh              # 完整回归（要 Docker，1.6.9 实测 125 分钟）
+#   ./scripts/release-check.sh --skip-it    # 只跑单测 + 体检 + 冒烟（无 Docker 时用，1.6.9 实测 18 分钟）
+#   ./scripts/release-check.sh --with-deps  # 再加依赖最新版巡检（联网，约 20 秒）
+#   ./scripts/release-check.sh --with-mutation  # 再加变异测试（约 30 分钟，抓"断言被写弱"）
 #   ./scripts/release-check.sh --offline    # 强制离线（依赖都已在本地仓库时更快）
 #   ./scripts/release-check.sh --yes        # 完整模式不再问"这次是不是发版"（自动化用）
 #
-# 完整模式（60-90 分钟）要显式点头：--yes，或交互式输入 yes，或 RELEASE_CHECK_FORCE=1。
+# 完整模式（约 2 小时）要显式点头：--yes，或交互式输入 yes，或 RELEASE_CHECK_FORCE=1。
 # 只改一个模块别跑这一档，跑 TESTING.md 第 6.5 节的单模块四道闸；只想快查加 --skip-it。
 #
 # 退出码：0 全部通过；1 有步骤失败（表格里会点名是哪一个）；2 用法错误或没确认。
@@ -47,18 +49,18 @@ for arg in "$@"; do
     --with-mutation) WITH_MUTATION=1 ;;
     --offline) OFFLINE=1 ;;
     --yes|-y) CONFIRM_FULL=1 ;;
-    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
     *) echo "未知参数：${arg}（--help 看用法）" >&2; exit 2 ;;
   esac
 done
 
-# 完整模式（60-90 分钟）只在"这次要对外承诺"时才值得跑。
+# 完整模式（约 2 小时）只在"这次要对外承诺"时才值得跑。
 # 1.6.8 那天为求心里踏实整跑了三次：104 分 + 41 分 + 82 分，其中前两轮是被偶发/工具误判打回的，
 # 而当天 80% 的改动只涉及一个模块。所以给完整档加一道确认：不是发版就退回去跑单模块闸门。
 if [[ $SKIP_IT -eq 0 && ${RELEASE_CHECK_FORCE:-0} != 1 && $CONFIRM_FULL -eq 0 ]]; then
-  echo "完整模式约 60-90 分钟（全仓 install + 集成测试 + 覆盖率 + 体检）。"
-  echo "  只改了一个模块      → 跑 TESTING.md 第 6.5 节的单模块四道闸，2~12 分钟，别在这里等 80 分钟"
-  echo "  只想快查编译/单测/覆盖率 → ./scripts/release-check.sh --skip-it（约 25 分钟）"
+  echo "完整模式约 2 小时（全仓 install + 集成测试 + 覆盖率 + 体检 + 启动冒烟）。"
+  echo "  只改了一个模块      → 跑 TESTING.md 第 6.5 节的单模块四道闸，2~12 分钟，别在这里等 2 小时"
+  echo "  只想快查编译/单测/覆盖率 → ./scripts/release-check.sh --skip-it（约 18 分钟）"
   if [[ -t 0 ]]; then
     printf '确认这次是发版 / 改发版脚本 / 大版本升级 / 对外交付，输入 yes 继续：'
     read -r ANSWER
@@ -216,7 +218,7 @@ fi
 
 step "6. 启动冒烟（java -jar 到底起不起得来）"
 # 单测与 IT 跑的是 test classpath；repackage、Main-Class、嵌套 jar、打进 jar 的 yml
-# 只有 `java -jar` 才走到。--skip-it 也跑：install 已经产出 jar，成本约 3 分钟。
+# 只有 `java -jar` 才走到。--skip-it 也跑：install 已经产出 jar，成本约 4 分钟。
 SMOKE_LOG=/tmp/release-check-smoke.log
 if [[ ! -f scripts/smoke-baseline.txt ]]; then
   record SKIP "启动冒烟" "缺 scripts/smoke-baseline.txt"
