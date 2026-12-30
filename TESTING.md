@@ -845,7 +845,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 由此得出一条进白名单的前置条件：**被测类持有静态单例/静态缓存的，测试必须在 `@BeforeEach`
 里重置**，否则变异测试的结论不可信——它报的"存活"可能是假的，报的"被杀"也可能是别的测试顺手杀的。
 
-## 10. 模块体检：13 项与一条命令
+## 10. 模块体检：14 项与一条命令
 
 ### 为什么要有这一层
 
@@ -853,7 +853,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 **漏一条就不会发现**。4.6.190 的 `HttpClient` 连接泄漏就是这么漏的——它不在任何一条命令的覆盖范围里，
 是改 consul IT 时顺手撞见的。质量不能取决于"这一轮有没有想起来查"。
 
-### 13 项
+### 14 项
 
 | # | 检查项 | 脚本 | 失败意味着 |
 | --: | :--- | :--- | :--- |
@@ -869,7 +869,8 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 | 10 | Jackson 代际 | `check-jackson2-residue.sh` | main 里还有 Jackson 2 的 `import`/依赖 |
 | 11 | H2 残留 | `check-h2-residue.sh` | 出现 H2 依赖或 `jdbc:h2` 连接串 |
 | 12 | 文档数字 | `check-doc-numbers.sh` | README 写的测试条数与报告不符 |
-| 13 | 测试卫生 | `check-test-hygiene.sh` | `@MockBean`/`@SpyBean`，或方法内新建 HTTP 客户端 |
+| 13 | 版本一致 | `check-version-consistency.sh` | 模块 pom 父版本或文档里的版本字面量 ≠ 根 pom 版本 |
+| 14 | 测试卫生 | `check-test-hygiene.sh` | `@MockBean`/`@SpyBean`，或方法内新建 HTTP 客户端 |
 
 `check-doc-numbers.sh` 认两种语序：`N 条单元` / `单元测试 N 条`（集成同理）。README 里出现
 "单元测试""集成测试"字样但写不出可解析条数的，行内标 `⚠…没写数字，无法校验`，并在结论后
@@ -972,15 +973,30 @@ assertThat(body.get("msg")).isEqualTo("缺少必填参数：companyId");
 
 已知缺口：脚本只认 `N 条单元` / `N 条集成` 的语序；写成 `单元 N 条` 的 README 会被判"没有可校验的数字"而静默跳过（`asura-webflux` 就因此长期没被发现 102 条对不上 105 条）。轮到某个模块时顺手把 README 改成前者，让它真正进入校验。
 
-第 10~13 项是 4.6.191 新增的。四项的共同点是：**测试全绿也发现不了**。
+`check-version-consistency.sh` 的真值只有一个：**根 pom 的 `<version>`**。它查三处：
+每个模块 pom 的 `<parent><version>`（模块自己声明 `<version>` 时也一并查）、文档里
+`asura-xxx-<版本>(-exec|-client)?.jar` 的版本段、以及 `版本 \`x.y.z\`` 这种"当前版本"声明；
+另外任何 `x.y.z-SNAPSHOT` 字面量都必须等于当前版本（本仓库只维护一个 SNAPSHOT 线）。
+`MODULE_REVIEW.md`、`docs/history/**`、`docs/testing/MODULE-NOTES.md` 是历史记录，整文件跳过；
+`tag \`v1.6.9\`` 这种"上一版发布"的写法按片段遮掉，不整行放过（否则同一行里的"当前版本"就查不到了）。
+
+它抓的是两类真实事故，都是**测试全绿也发现不了**的：
+
+- 发版批量改 jar 名时，`-1.6.0-exec.jar`、`-1.6.0-client.jar` 这种**带 classifier 的写法**没被覆盖：
+  `asura-auto-configuration/README.md` 把 `-1.6.0-exec.jar` 留到 1.6.10，
+  `asura-admin/README.md` 把 `-1.6.0-client.jar` 留到 1.6.10，照抄命令的人 `java -jar` 直接找不到文件。
+- 模块 pom 的 `<parent><version>` 漏改：构建时按父版本解析，报错信息指向"找不到 parent"，
+  与版本号本身没关系，排查成本远高于一条检查。
+
+第 10~12 项与第 14 项是 4.6.191 新增的，第 13 项是 4.6.328 新增的。它们的共同点是：**测试全绿也发现不了**。
 Jackson 2 与 3 序列化普通 POJO 的输出一致；H2 兼容模式能跑通大部分 SQL；
 文档数字没人会去数；测试里漏连接池的代价在中间件那边（429），不在断言这边。
 
 ### 怎么跑
 
 ```bash
-./scripts/healthcheck.sh                        # 全仓 13 项，50 秒，不起容器
-./scripts/healthcheck.sh asura-kafka            # 该模块 13 项 + 单测 + 覆盖率
+./scripts/healthcheck.sh                        # 全仓 14 项，30~50 秒，不起容器
+./scripts/healthcheck.sh asura-kafka            # 该模块 14 项 + 单测 + 覆盖率
 ./scripts/healthcheck.sh asura-kafka --with-it  # 再加 IT，结束后自动清容器
 ./scripts/healthcheck.sh asura-kafka --no-test  # 只跑静态
 ./scripts/it-check.sh asura-kafka               # 只跑该模块的 IT（改完装配/SQL/配置随手验）
@@ -1007,7 +1023,7 @@ Jackson 2 与 3 序列化普通 POJO 的输出一致；H2 兼容模式能跑通�
 
 | 层 | 内容 | 成本 | 起容器 |
 | :--- | :--- | :--- | :--- |
-| L1 | 13 项静态，全仓 | 50 秒 | 否 |
+| L1 | 14 项静态，全仓 | 30~50 秒 | 否 |
 | L2 | 单模块单测 + 覆盖率 | 1~3 分钟 | 否 |
 | L3 | 单模块 IT | 1~10 分钟 | 是 |
 
@@ -1024,7 +1040,7 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 
 ### 单模块验收标准
 
-1. `./scripts/healthcheck.sh <模块>` 13 项全 PASS；
+1. `./scripts/healthcheck.sh <模块>` 14 项全 PASS；
 2. 单测通过，分支覆盖率不低于 85%（低于时在 `MODULE_REVIEW` 写明理由）；
 3. 该模块 IT 全绿，跑完 `docker ps -a --filter label=org.testcontainers=true` 为空；
 4. 四份文档同步：模块 `README.md`、`TESTING.md`、`MODULE_REVIEW.md`、`ARCHITECTURE.md`；
@@ -1047,7 +1063,7 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 | 2 | 全仓 install + 覆盖率 | `mvn -B -ntp -fae install -Pcoverage`（完整模式再加 `-Pintegration`） | 有模块编译不过或测试红；`-fae` 一次给全部清单 |
 | 3 | 集成测试不许静默跳过 | `check-it-not-skipped.sh`（读 failsafe 报告的 `tests/skipped/failures/errors`） | **跳过不等于通过**：`disabledWithoutDocker=true` 让整类测试静默跳过、汇总行还是 SUCCESS；报告数为 0 同样判失败 |
 | 4 | 覆盖率：全局 ≥ 75% **且** 无模块跌破基线 | `coverage-summary.sh --fail-under 75` + `--check-baseline` | 全局门槛挡不住单模块退化，见下节。`--skip-it` 模式也跑这条 |
-| 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字 等 13 项 |
+| 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字/版本一致 等 14 项 |
 | 6 | 启动冒烟（完整模式与 `--skip-it` 都跑；CI 的 `full` job 也跑） | `smoke-start.sh`：对 baseline 里 21 个模块逐个 `java -jar`，等到 `Started ... in N seconds` 再确认进程还活着 | 打包出来起不来：repackage、`Main-Class`/`Start-Class`、嵌套 jar 类加载、打进 jar 的 `application.yml`——这些单测和 IT 都走不到（见第 12 节） |
 | 7 | 变异测试（仅 `--with-mutation`） | `mutation-check.sh --all` | 白名单模块的断言被写弱/被删，覆盖率看不出来（见 9.5 节），CI 上拆 3 片各约 25 分钟 |
 | 8 | 清容器与孤儿卷 | `clean-testcontainers.sh`：容器按 label（带 `-v`）+ 匿名悬空卷 | 不清会占满 Docker 内存与虚拟盘，后面的容器起不来（`io_setup() failed with EAGAIN` / `error number 28`） |

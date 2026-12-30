@@ -697,6 +697,64 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `README.md`：CI 表 `full` 行补冒烟
 - `AGENTS.md`：第 7 节末说明 CI 每次 push 也跑；第 8 节第 5 条补 `deps` job 与冒烟
 
+### 4.6.328 版本号一致性：发版要手工改 130 多个文件，没有任何一条命令会查它
+
+**问题**
+
+发版第 2 步是批改版本号：根 pom 与 75 个子模块的 `<parent><version>`，加上 58 份 md 里的 jar 名与
+"当前版本"声明，一次动 130 多个文件。改错不会让构建变红，只会让**读者照抄的命令指向不存在的文件**。
+26 个脚本里没有任何一个查这件事，于是漏改一直活着：
+
+- `asura-auto-configuration/README.md`：`asura-auto-configuration-1.6.0-exec.jar`（版本已到 1.6.10）
+- `asura-admin/README.md`：`asura-admin-1.6.0-client.jar`（同上）
+
+两处漏在同一类形态上：批量 sed 只匹配 `-<版本>-SNAPSHOT.jar`，而这两个是**带 classifier 的
+`-exec.jar` / `-client.jar`**。同一份发版清单里"主体 jar"被改到了、"旁路可执行包"没改到，
+这种漏法靠人眼逐行看 README 的概率极低。
+
+**修法**
+
+1. 新增 `scripts/check-version-consistency.sh`，真值只有一个：根 pom 的 `<version>`。查四类：
+   模块 pom 的 `<parent><version>`（模块自声明 `<version>` 时一并查）、文档里
+   `asura-xxx-<版本>(-exec|-client)?.jar` 的版本段、`版本 \`x.y.z\`` 这种"当前版本"声明、
+   以及任何 `x.y.z-SNAPSHOT` 字面量。XML 用 `ElementTree` 解析而非正则，避免 `<parent>` 与
+   模块自身 `<version>` 混淆。
+2. 历史记录整文件跳过：`MODULE_REVIEW.md`（条目只增不改）、`docs/history/**`、`docs/testing/MODULE-NOTES.md`。
+   `tag \`v1.6.9\`` 这类"上一版发布"按**片段**遮掉而不是整行跳过——第一版写成整行 `continue`，
+   结果 README 第 8 行"版本 `1.6.10-SNAPSHOT`（上一版发布为 tag `v1.6.9`）"两句话在同一行，
+   这条"当前版本"声明从此永远查不到，是反向验证时才发现的。
+3. 接进体检作**第 13 项**（原"测试卫生"顺延第 14，联网的"依赖最新版"顺延第 15）；发版闸门第 5 步
+   本来就跑 `healthcheck.sh --all`，所以 `release-check.sh` 不新增步骤即可覆盖发版场景。
+4. `healthcheck-report.sh` 的结论原先写死 `PASS 13 / FAIL 0`、清单也是手抄的一份。加项之后这份
+   "快照"还会继续说 13——同一事实存了三处。改成**实跑 `healthcheck.sh --all` 再取结论**，
+   顺带解决"体检红了报告还说全绿"的隐患。
+5. `healthcheck.sh --help` 的 `sed -n '2,32p'` 换成 `awk` 打到 `set -uo pipefail` 为止：
+   头部注释多一行就会截断，和 4.6.326 在 `release-check.sh` 里修的是同一个坑。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 首次扫描 | 命中 2 处（两处 classifier jar 名），修完转绿 |
+| 反向①：README 当前版本行回落 1.6.9 | `✗ README.md:8："当前版本"声明 ≠ 根版本`，exit 1 |
+| 反向②：模块 pom 父版本改 1.6.9 | `✗ asura-kafka/pom.xml <parent><version>`，exit 1 |
+| 反向③：`-client.jar` 名改回 1.6.0 | `✗ asura-admin/README.md:30`，exit 1 |
+| 反向④：任意 md 里塞 `1.6.9-SNAPSHOT` | `✗ PROJECT_CONTEXT.md:115：残留别的 SNAPSHOT 版本`，exit 1 |
+| 恢复后 | `✓ 版本一致`，exit 0；75 个 pom + 全仓 md 全对齐 |
+| 全仓体检 | **PASS 14 / FAIL 0**，28s |
+| 脚本自检 | `check-script-safety.sh`：**25 个脚本**语法与裸变量检查全过 |
+| 体检总表 | `healthcheck-report.sh` 重生成，结论 `PASS 14 / FAIL 0`（39s，其中 28s 是实跑体检） |
+
+**改动文件**
+
+- `scripts/check-version-consistency.sh`（新增）：四类判定 + 历史白名单 + `--strict`
+- `scripts/healthcheck.sh`：接入第 13 项、单模块分支加 `版本一致[全仓项]`、13→14 项、`--help` 去行号硬编码
+- `scripts/healthcheck-report.sh`：加"版本一致"行、结论与"14 项体检（全仓）"改为实跑派生
+- `asura-auto-configuration/README.md`、`asura-admin/README.md`：jar 名改回 `1.6.10-SNAPSHOT`
+- `TESTING.md`：§10 改 14 项、新增第 13 项与两段成因说明、§6.5/§7/§11 的 13 项口径同步
+- `AGENTS.md`：§3"L1 十四项"、`PASS 14 / FAIL 0`
+- `HEALTHCHECK.md`：生成物，重跑 `healthcheck-report.sh`
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

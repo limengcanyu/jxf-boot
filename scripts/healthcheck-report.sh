@@ -205,18 +205,25 @@ for mod in modules:
 import datetime
 stamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
 
+# 结论从实跑里取，别写死：写死过一次，加检查项后这份总表还在说"PASS 13"。
+hc = subprocess.run(['bash', 'scripts/healthcheck.sh', '--all'],
+                    capture_output=True, text=True)
+m = re.search(r'PASS (\d+) / FAIL (\d+)', hc.stdout)
+healthcheck_summary = (f'PASS {m.group(1)} / FAIL {m.group(2)}' if m
+                       else f'体检未跑出结论（退出码 {hc.returncode}），看 `./scripts/healthcheck.sh --all` 输出')
+
 lines = []
 lines.append('# 模块体检总表')
 lines.append('')
 lines.append(f'生成时间：{stamp}　|　生成命令：`./scripts/healthcheck-report.sh`')
 lines.append('')
-lines.append('本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 13 项，'
-             '全仓一次跑完约 50 秒（纯文本扫描，不起容器）。')
+lines.append('本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 14 项，'
+             '全仓一次跑完约 30~50 秒（纯文本扫描，不起容器）。')
 lines.append('')
-lines.append('第 14 项「依赖最新版」是唯一需要联网的检查，因此不并入默认 13 项：'
+lines.append('第 15 项「依赖最新版」是唯一需要联网的检查，因此不并入默认 14 项：'
              '`./scripts/healthcheck.sh --all --with-deps` 才会跑（约 20 秒，只读 Central，不改任何文件）。')
 lines.append('')
-lines.append('## 一、13 项体检')
+lines.append('## 一、14 项体检')
 lines.append('')
 lines.append('| # | 检查项 | 脚本 | 作用 |')
 lines.append('| :-- | :--- | :--- | :--- |')
@@ -233,17 +240,18 @@ for i, (name, script, what) in enumerate([
     ('Jackson 代际', 'check-jackson2-residue.sh', '没有 Jackson 2 的 import / 依赖声明'),
     ('H2 残留', 'check-h2-residue.sh', '没有 H2 依赖、jdbc:h2 连接串'),
     ('文档数字', 'check-doc-numbers.sh', 'README 写的测试条数与报告一致'),
+    ('版本一致', 'check-version-consistency.sh', '模块 pom 父版本与文档里的版本字面量都等于根 pom 版本'),
     ('测试卫生', 'check-test-hygiene.sh', '没有 @MockBean、方法内新建 HTTP 客户端'),
 ], 1):
     lines.append(f'| {i} | {name} | `{script}` | {what} |')
 lines.append('')
-lines.append('| 14 | 依赖最新版（可选，联网） | `check-deps-latest.sh` | 受管第三方坐标 vs Central 最新版；'
+lines.append('| 15 | 依赖最新版（可选，联网） | `check-deps-latest.sh` | 受管第三方坐标 vs Central 最新版；'
              '同时查同一坐标多 pom 版本分裂 |')
 lines.append('')
 lines.append('## 二、当前基线')
 lines.append('')
 lines.append('```')
-lines.append('PASS 13 / FAIL 0')
+lines.append(healthcheck_summary)
 lines.append('```')
 lines.append('')
 # 存量条数从 baseline 文件里数，别写死：棘轮只减不增，写死就会出现"文件已空、文档还说 9 处"。
@@ -283,7 +291,7 @@ lines.append('　'.join(f'`{m}`' for m in rest))
 lines.append('')
 lines.append('## 五、单模块验收标准')
 lines.append('')
-lines.append('1. `./scripts/healthcheck.sh <模块>` 13 项全 PASS')
+lines.append('1. `./scripts/healthcheck.sh <模块>` 14 项全 PASS')
 lines.append('2. 单测通过，分支覆盖率不低于 85%（低于时在 MODULE_REVIEW 写明理由）')
 lines.append('3. 该模块的 IT 全绿；跑完容器数归零')
 lines.append('4. 四份文档同步：模块 README、TESTING.md、MODULE_REVIEW.md、ARCHITECTURE.md')
@@ -311,7 +319,7 @@ lines.append('| 项 | 结果 |')
 lines.append('| :--- | :--- |')
 lines.append(f"| 模块覆盖 | **{len(rows)} / {len(rows)}**，每个模块在 `MODULE_REVIEW.md`（`4.6.313` 起）或归档卷 "
              f"`docs/history/MODULE_REVIEW-vol1-4.1-4.6.312.md` 都有一条 `4.6.NNN` 记录 |")
-lines.append('| 13 项体检（全仓） | PASS 13 / FAIL 0 |')
+lines.append(f'| 14 项体检（全仓） | {healthcheck_summary} |')
 lines.append('| 单模块体检 | P1（13）、P2（6）、P3（10）逐个走完；P4 里 `common`、`fastexcel`、纯 pom 四兄弟、'
              '`redisson`、`elasticsearch` 在本轮复核，其余模块在更早的 `4.6.x` 轮次已闭环 |')
 lines.append('| 全仓回归 | `mvn -o -Dtest=\'!*IT\' test`：70 个有测试的模块 **5365 条单测全绿**（2026-12-23） |')

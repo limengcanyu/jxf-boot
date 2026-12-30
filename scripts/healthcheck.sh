@@ -7,9 +7,9 @@
 #   流程不脚本化，质量就取决于"这一轮有没有想起来"。
 #
 # 两种模式：
-#   全仓（默认 / --all）：只跑 13 项静态检查，纯文本扫描，秒级，不起任何容器
-#                        加 --with-deps 才跑第 14 项「依赖最新版」（唯一联网的检查）
-#   单模块：13 项里能限定到模块的就限定，剩下 6 项是全仓脚本（BOM/空壳/4xx/
+#   全仓（默认 / --all）：只跑 14 项静态检查，纯文本扫描，秒级，不起任何容器
+#                        加 --with-deps 才跑第 15 项「依赖最新版」（唯一联网的检查）
+#   单模块：14 项里能限定到模块的就限定，剩下 6 项是全仓脚本（BOM/空壳/4xx/
 #          异常出口/信封/文案），照跑但标注"[全仓项]"，并额外跑单测与覆盖率
 #
 # 资源约束（用户明确要求）：
@@ -18,12 +18,12 @@
 #   绝不碰 asura-mysql / asura-consul-probe / yichen-* / yc-* 这些用户自己的容器。
 #
 # 用法：
-#   ./scripts/healthcheck.sh                          # 全仓 13 项
+#   ./scripts/healthcheck.sh                          # 全仓 14 项
 #   ./scripts/healthcheck.sh --all                    # 同上
 #   ./scripts/healthcheck.sh --all --with-deps         # 再加依赖版本巡检（联网）
-#   ./scripts/healthcheck.sh asura-kafka              # 该模块 13 项 + 单测 + 覆盖率
+#   ./scripts/healthcheck.sh asura-kafka              # 该模块 14 项 + 单测 + 覆盖率
 #   ./scripts/healthcheck.sh asura-kafka --with-it    # 再加集成测试（会起容器）
-#   ./scripts/healthcheck.sh asura-kafka --no-test    # 只跑静态 13 项
+#   ./scripts/healthcheck.sh asura-kafka --no-test    # 只跑静态 14 项
 #
 # 退出码：0 全绿；1 有 FAIL。
 set -uo pipefail
@@ -45,7 +45,7 @@ for arg in "$@"; do
         --with-it) WITH_IT=1 ;;
         --no-test) NO_TEST=1 ;;
         --with-deps) WITH_DEPS=1 ;;
-        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+        -h|--help) awk 'NR > 1 && /^set -uo pipefail/{exit} NR > 1' "$0"; exit 0 ;;
         -*) echo "未知参数：$arg" >&2; exit 2 ;;
         *) MODULE="$arg" ;;
     esac
@@ -85,7 +85,7 @@ run_check() { # $1=显示名 $2=脚本 $3...=参数
 
 echo "=============================================================="
 if [[ -z "$MODULE" ]]; then
-    echo "全仓静态体检（13 项）"
+    echo "全仓静态体检（14 项）"
 else
     echo "模块体检：$MODULE"
 fi
@@ -95,7 +95,7 @@ echo "=============================================================="
 T0=$(date +%s)
 
 if [[ -z "$MODULE" ]]; then
-    # 全仓：13 项一次跑完
+    # 全仓：14 项一次跑完
     run_check "包结构"        check-module-structure.sh
     run_check "端口标注"      check-doc-ports.sh
     run_check "BOM 覆盖"      check-bom-coverage.sh
@@ -108,8 +108,9 @@ if [[ -z "$MODULE" ]]; then
     run_check "Jackson 代际"  check-jackson2-residue.sh --strict
     run_check "H2 残留"       check-h2-residue.sh --strict
     run_check "文档数字"      check-doc-numbers.sh --strict
+    run_check "版本一致"      check-version-consistency.sh --strict
     run_check "测试卫生"      check-test-hygiene.sh --strict
-    # 第 14 项单独开关：它要打 repo1.maven.org，离线或断网时不该把整张体检表判红。
+    # 第 15 项单独开关：它要打 repo1.maven.org，离线或断网时不该把整张体检表判红。
     if [[ $WITH_DEPS -eq 1 ]]; then
         run_check "依赖最新版"  check-deps-latest.sh --strict
     fi
@@ -131,6 +132,8 @@ else
     run_check "错误信封[全仓项]"      check-error-envelope.sh --strict
     run_check "控制器 4xx[全仓项]"    check-controller-4xx.sh --strict
     run_check "框架文案[全仓项]"      check-framework-titles.sh
+    # 版本一致是根 pom 与全仓文档/模块 pom 的对照，单模块切不出范围，只能整仓判
+    run_check "版本一致[全仓项]"      check-version-consistency.sh --strict
 fi
 
 # ---- 单模块：单测 + 覆盖率 ----
