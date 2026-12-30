@@ -1048,7 +1048,7 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 | 3 | 集成测试不许静默跳过 | `check-it-not-skipped.sh`（读 failsafe 报告的 `tests/skipped/failures/errors`） | **跳过不等于通过**：`disabledWithoutDocker=true` 让整类测试静默跳过、汇总行还是 SUCCESS；报告数为 0 同样判失败 |
 | 4 | 覆盖率：全局 ≥ 75% **且** 无模块跌破基线 | `coverage-summary.sh --fail-under 75` + `--check-baseline` | 全局门槛挡不住单模块退化，见下节。`--skip-it` 模式也跑这条 |
 | 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字 等 13 项 |
-| 6 | 启动冒烟（完整模式与 `--skip-it` 都跑） | `smoke-start.sh`：对 baseline 里 21 个模块逐个 `java -jar`，等到 `Started ... in N seconds` 再确认进程还活着 | 打包出来起不来：repackage、`Main-Class`/`Start-Class`、嵌套 jar 类加载、打进 jar 的 `application.yml`——这些单测和 IT 都走不到（见第 12 节） |
+| 6 | 启动冒烟（完整模式与 `--skip-it` 都跑；CI 的 `full` job 也跑） | `smoke-start.sh`：对 baseline 里 21 个模块逐个 `java -jar`，等到 `Started ... in N seconds` 再确认进程还活着 | 打包出来起不来：repackage、`Main-Class`/`Start-Class`、嵌套 jar 类加载、打进 jar 的 `application.yml`——这些单测和 IT 都走不到（见第 12 节） |
 | 7 | 变异测试（仅 `--with-mutation`） | `mutation-check.sh --all` | 白名单模块的断言被写弱/被删，覆盖率看不出来（见 9.5 节），CI 上拆 3 片各约 25 分钟 |
 | 8 | 清容器与孤儿卷 | `clean-testcontainers.sh`：容器按 label（带 `-v`）+ 匿名悬空卷 | 不清会占满 Docker 内存与虚拟盘，后面的容器起不来（`io_setup() failed with EAGAIN` / `error number 28`） |
 
@@ -1208,7 +1208,7 @@ release: 1.6.7
 ### 用法
 
 ```bash
-./scripts/smoke-start.sh                    # 名单里全部，约 3 分钟
+./scripts/smoke-start.sh                    # 名单里全部，本机约 4 分钟（CI 2 核约 8 分钟）
 ./scripts/smoke-start.sh asura-restful      # 只冒一个（不在名单也行，用来验证"要外部服务"的模块）
 ./scripts/smoke-start.sh --list             # 打印名单
 ./scripts/smoke-start.sh --timeout 120      # 冷启动慢的机器加超时
@@ -1217,7 +1217,12 @@ release: 1.6.7
 失败时先看 `/tmp/asura-smoke-<模块>.log` 里 `Caused by:` 那一行——八成是"这个模块其实要外部服务"，
 而不是代码坏了；确认是代码问题再按模块闭环修。
 
-### 它和发版闸门的关系
+### 它和发版闸门、CI 的关系
 
-`release-check.sh` 第 6 步跑它（`--skip-it` 模式也跑，因为 install 已经产出 jar）。
-发版结论行里会多一句"21 个模块全部起得来"，这句就是"打出去的 jar 真的能跑"的凭据。
+两处都会跑，用的是同一份 baseline、同一个判据：
+
+1. **CI 的 `full` job**（每次 push / PR）：排在覆盖率基线之后、上传报告之前。`verify` 已经把 jar 产出来了，
+   这一步只花 4~8 分钟（runner 2 核，比本机慢一倍），零额外构建成本。失败会写进 job summary，
+   并让整轮变红——这是"测试全绿但包起不来"唯一能在合并前被发现的地方。
+2. **`release-check.sh` 第 6 步**（`--skip-it` 模式也跑，因为 install 已经产出 jar）。
+   发版结论行里会多一句"21 个模块全部起得来"，这句就是"打出去的 jar 真的能跑"的凭据。

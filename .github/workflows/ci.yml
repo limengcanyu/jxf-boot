@@ -210,9 +210,9 @@ jobs:
           echo "确属等价变异（改不改都一样）时，登记到 scripts/mutation-equivalents.txt 并写明理由。"
 
   full:
-    name: 全量验证（单测 + 集成测试 + 覆盖率）
+    name: 全量验证（单测 + 集成测试 + 覆盖率 + 启动冒烟）
     runs-on: ubuntu-latest
-    # 本地带插桩跑是 1 小时 02 分，runner 的 2 核比本机慢，留足余量
+    # 本地带插桩跑是 1 小时 02 分，加冒烟约 4 分钟；runner 的 2 核比本机慢，留足余量
     timeout-minutes: 130
     steps:
       - uses: actions/checkout@v5
@@ -308,6 +308,24 @@ jobs:
             echo "### 模块级覆盖率基线"
             echo '```'
             cat /tmp/baseline.txt
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
+
+      # 单测跑 target/classes、IT 跑 target/test-classes，两者都直接读源码树里的配置；
+      # repackage 结果、Main-Class / Start-Class、嵌套 jar（BOOT-INF/lib）的类加载、
+      # 打进 jar 的 application.yml —— 这四样只有 `java -jar` 才走到。所以"测试全绿、
+      # 打出来的包起不来"靠前面几步一条都拦不住，必须真起一次（见 TESTING.md 第 12 节）。
+      # 复用 verify 阶段已产出的 jar，不额外构建；21 个不依赖外部服务的模块，约 4~8 分钟。
+      - name: 启动冒烟（java -jar 起不起得来）
+        if: success()
+        run: |
+          set -o pipefail
+          chmod +x scripts/smoke-start.sh
+          ./scripts/smoke-start.sh | tee /tmp/smoke.txt
+          {
+            echo "### 启动冒烟（$(grep -c ' PASS ' /tmp/smoke.txt) 个模块起得来）"
+            echo '```'
+            tail -30 /tmp/smoke.txt
             echo '```'
           } >> $GITHUB_STEP_SUMMARY
 

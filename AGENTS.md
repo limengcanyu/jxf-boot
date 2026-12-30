@@ -97,6 +97,7 @@ bash scripts/mutation-check.sh <模块> --show 5
 
 改了打包配置（`pom.xml` 的 boot 插件 / `classifier`）、`application.yml`，或新增一个可启动模块时，
 再补一条：`./scripts/smoke-start.sh <模块>`（验"打出来的 jar 起得来"，见 `TESTING.md` 第 12 节）。
+CI 的 `full` job 每次 push 也会跑全量冒烟，本地先跑是为了不等一小时才发现。
 
 ## 8. 交付一个改动的最小闭环
 
@@ -104,4 +105,5 @@ bash scripts/mutation-check.sh <模块> --show 5
 2. 开发 + 测试：单测覆盖新增分支，装配类改动补 IT。
 3. 验收：第 3 节四道闸 + `./scripts/healthcheck.sh --all` + `check-script-safety.sh`（改了 `scripts/` 时）。
 4. 文档：第 6 节四项。
-5. 提交推送 → 看 CI 四个 job（结构检查 / 变异 3 分片 / 全量验证）全绿，再合并 `main`。
+5. 提交推送 → 看 CI 四个 job（`structure`、`mutation` 3 分片、`full`、`deps` 仅定时）全绿，再合并 `main`。
+   `full` 里含启动冒烟（21 个模块 `java -jar`），所以"包起不来"在合并前就会被拦。

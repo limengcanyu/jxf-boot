@@ -662,6 +662,41 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `docs/docker/docker-mysql.md`：端口映射、镜像固定 8.4、容器名、去掉 native_password
 - `docs/arthas/arthas.md`：历史横幅 + 改指 `asura-arthas`（8091）与其真实类名
 
+### 4.6.327 启动冒烟接进 CI：只在发版那档跑，等于一年跑十几次
+
+**问题**
+
+4.6.325 把冒烟做出来了，但当时只挂在 `release-check.sh` 第 6 步——那一档是"打 tag 才跑"的 2 小时闸门。
+于是"测试全绿、包起不来"这类问题，实际发现窗口是"发版那一刻"，而发版前一轮通常是几百个文件一起动，
+真红了也很难判断是哪次改动引入的。冒烟本来就是分钟级的东西，不该只在最贵的那一档出现。
+
+**修法**
+
+1. `full` job 里加一步"启动冒烟"，位置在覆盖率基线之后、上传报告之前：`verify -Pintegration -Pcoverage`
+   已经把 jar 产出来了，**零额外构建成本**，只多 4~8 分钟（runner 2 核比本机慢一倍）。
+2. `set -o pipefail` + `tee`：`| tee` 默认会把退出码吃掉，不写 pipefail 就等于"失败也不红"。
+3. job 名从"全量验证（单测 + 集成测试 + 覆盖率）"改成"…+ 启动冒烟"，summary 里多一段
+   `### 启动冒烟（21 个模块起得来）` 附最后 30 行。
+4. 不新开 job：新开一个就得重新 checkout + 装 JDK + 重新构建 60 分钟才有 jar，纯浪费。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 本地全量冒烟 | **21/21 PASS**，日志 `✓ 21 个模块全部起得来` |
+| 反向证据 | 上一轮 `smoke-start.sh asura-consul` → exit 1；本步靠 pipefail 把这个退出码透出去 |
+| 统计模式 | `grep -c ' PASS '` 对 PASS 行返回 1、对汇总行 `PASS 21 / FAIL 0` 返回 0（不会重复计数） |
+| YAML | `yaml.safe_load` 通过；`full` job 12 步，冒烟排第 9 |
+| 自检 | `check-script-safety.sh --strict` 24 个脚本通过；`check-doc-numbers.sh` 0 处 |
+| CI | 见提交后的 run（`full` job 里新增步骤为 success） |
+
+**改动文件**
+
+- `.github/workflows/ci.yml`：`full` job 加"启动冒烟"步骤、job 名与 timeout 注释同步
+- `TESTING.md`：第 12 节"它和发版闸门的关系"改成"和发版闸门、CI 的关系"（两处都跑、同一份 baseline）
+- `README.md`：CI 表 `full` 行补冒烟
+- `AGENTS.md`：第 7 节末说明 CI 每次 push 也跑；第 8 节第 5 条补 `deps` job 与冒烟
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
