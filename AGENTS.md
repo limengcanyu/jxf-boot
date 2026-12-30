@@ -52,7 +52,8 @@ bash scripts/mutation-check.sh <模块> --show 5
 `./scripts/healthcheck.sh --all` 必须 **PASS 13 / FAIL 0**；`check-doc-numbers.sh` 必须 **问题 0 处**。
 
 **按改动范围选闸门，全量是例外**：只动一个模块就跑上面 1~4 那四条（2~12 分钟），
-**不要**顺手跑全量。`./scripts/release-check.sh`（60-90 分钟）只在四种情况跑：打 tag 发版、
+**不要**顺手跑全量。改了打包配置、`application.yml` 或新增可启动模块时，第 7 节末还欠一条启动冒烟。
+`./scripts/release-check.sh`（约 2 小时，1.6.9 实测 125 分钟）只在四种情况跑：打 tag 发版、
 改 CI workflow 或发版脚本本身、依赖大版本升级、距上次全绿已隔多轮改动且本次要对外交付。
 判据与各档清单见 `TESTING.md` 第 6.5 节。
 

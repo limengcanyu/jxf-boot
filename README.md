@@ -17,7 +17,7 @@ Spring Boot 4 多模块示例仓库：**一个技术点一个模块**（当前�
 | `MODULE_REVIEW.md` | 每个模块**改了什么、为什么改、实测结果**：第 1–3 节是判定标准与六步流程，第 5 节是全局决策，第 4 节只留归档索引；`4.6.313` 起的新条目追加在本文件 |
 | `docs/history/MODULE_REVIEW-vol1-4.1-4.6.312.md` | 上面那份的**归档卷**：4.1–4.6.312 的全部逐模块记录，原样迁出、只读 |
 | `TESTING.md` | 测试怎么写：单元 / 集成 / 行为三类怎么选，各模块可抄的样例，以及反模式 |
-| `docs/testing/MODULE-NOTES.md` | 冻结的逐模块测试笔记（99 个模块当时的口径与坑），从 `TESTING.md` 第 8 节迁出，只读 |
+| `docs/testing/MODULE-NOTES.md` | 冻结的逐模块测试笔记（99 条，含已删除模块；口径与坑），从 `TESTING.md` 第 8 节迁出，只读 |
 | `PROJECT_CONTEXT.md` | 新会话快速参考：版本、模块分组、快速命令、三条全局硬约束、已废弃的旧设计 |
 | `docs/reference/MAVEN-TEST-JVM-ARGS.md` | 测试 JVM 的参数归谁管：`-Xmx` / `argLine` / JaCoCo `propertyName` 的归属、生效链与静默失效反例 |
 
@@ -96,14 +96,17 @@ mvn -B verify -Pcoverage -Pintegration             # 全量 + 覆盖率，约 1 
 
 | Job | 内容 | 触发 |
 | :--- | :--- | :--- |
+| `deps` | 依赖最新版巡检（只读 Central，不拦构建，结果进 job summary） | 定时 + 手动 |
 | `structure` | 四项结构检查，几十秒出结果 | 每次 push / PR |
+| `mutation` | 变异测试按白名单拆 3 片（`--shard 1/3`…`3/3`），卡断言强度基线 | 每次 push / PR |
 | `full` | 全量 `verify -Pintegration -Pcoverage`（单测 + Testcontainers 集成 + 覆盖率门槛，失败时上传报告） | 每次 push / PR |
 
 CI 用 ubuntu runner：它有原生 Docker，Testcontainers 的集成测试能真跑；本地 macOS 上
 `-Pintegration` 也能跑，但需要 Docker Desktop 在运行。
 
-当前基线：**180 个测试类 / 909 条用例**；全量口径（含集成）**302 类 / 1474 条**，
-行覆盖率 **76.43%**。覆盖率为什么有两个口径、门槛怎么抬，见 `TESTING.md` 第 9 节。
+当前基线：全仓行覆盖率 **99.65%**（含 IT，18609/18674 行）/ **99.58%**（仅单测）；
+逐模块的测试条数不在这里写死（每轮都在涨），看各模块 `README.md`，或用
+`./scripts/check-doc-numbers.sh --tsv` 一次看全仓。覆盖率为什么有两个口径、门槛怎么抬，见 `TESTING.md` 第 9 节。
 全仓命令带 `-fae` 时 `BUILD SUCCESS` 不代表全绿，要另查：
 
 ```bash

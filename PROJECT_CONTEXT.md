@@ -53,7 +53,7 @@
 <parent>
     <groupId>io.github.jiangxingfeng</groupId>
     <artifactId>asura-boot</artifactId>
-    <version>1.6.0</version>
+    <version>1.6.9</version>
 </parent>
 ```
 
@@ -87,7 +87,7 @@ java -jar asura-restful/target/asura-restful-1.6.10-SNAPSHOT.jar
 ## 发版流程（顺序固定，不许省步）
 
 1. `./scripts/release-check.sh --yes --with-deps --with-mutation` 跑通（失败就别往下走）。
-2. 批量改版本：76 个 pom 的 `<版本>-SNAPSHOT` → `<版本>`、57 份 md 里的 `-<版本>-SNAPSHOT.jar` → `-<版本>.jar`、
+2. 批量改版本：76 个 pom 的 `<版本>-SNAPSHOT` → `<版本>`、58 份 md 里的 `-<版本>-SNAPSHOT.jar` → `-<版本>.jar`、
    `README.md` 与 `PROJECT_CONTEXT.md` 的版本行。
 3. `mvn -B install -DskipTests` 确认发布版能打包，然后 commit + `git tag -a v<版本>`。
 4. 反向切下一个 `<下一版>-SNAPSHOT`（含文档版本行），再 install 一次，commit。

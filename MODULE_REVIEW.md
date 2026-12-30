@@ -606,6 +606,62 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `AGENTS.md`：第 7 节补一行——改打包配置 / `application.yml` / 新增可启动模块时加跑 `smoke-start.sh`
 - `PROJECT_CONTEXT.md`：快速命令加 `smoke-start.sh`，发版流程第 1 步补全 `--yes --with-deps --with-mutation`
 
+### 4.6.326 文档审计：把"写的时候是对的"和"现在还对"分开
+
+**问题**
+
+冒烟那一轮加进来以后没系统清过文档。逐条跟实物比对，找到 9 处**现在就是错的**（不是历史记录）：
+
+| 位置 | 文档说 | 实际 |
+| --- | --- | --- |
+| `README.md` 测试基线 | 180 个测试类 / 909 条用例；全量 302 类 / 1474 条；行覆盖率 76.43% | 单测 835 类 / 5694 条；行覆盖率 99.65%（含 IT）/ 99.58%（仅单测） |
+| `README.md` CI | 只有 `structure`、`full` 两个 job | 四个：`deps`（定时+手动）、`structure`、`mutation`（3 分片）、`full` |
+| `TESTING.md` §11 | "所以第 **3** 步有两条断言"；覆盖率 99.20% / 98.46% | 覆盖率两条断言在**第 4 步**；99.58% / 99.65% |
+| `TESTING.md` §6.5 | 全量 60~90 分钟 | 1.6.9 实测 125 分 02 秒（含冒烟与变异） |
+| `release-check.sh` 头注释 | 步骤只列到 7（无冒烟）；`--with-mutation` 约 2 分钟；`--skip-it` 约 25 分钟 | 八步（第 6 步冒烟）；变异本机约 30 分钟；`--skip-it` 实测 17 分 47 秒 |
+| `release-check.sh` `--help` | `sed -n '2,31p'` | 头部注释已到第 33 行，"退出码"那行被截掉 |
+| `AGENTS.md` §3 | release-check 60-90 分钟；四道闸不含冒烟 | 约 2 小时；补一句指向第 7 节末的冒烟条件 |
+| `PROJECT_CONTEXT.md` | 父 POM 示例 `<version>1.6.0</version>`；发版要改 57 份 md | 外部消费者照抄会拉老版本 → 改 1.6.9；1.6.9 实际是 76 pom + **58** 份 md |
+| `docs/docker/` | `Dockerfile` 用 17-jre-alpine + `-Djarmode=layertools` + `...loader.JarLauncher`；`Docker.md` 指向已删除的 `spring-boot-prometheus`；`docker-mysql.md` 写成 `-p 3307:3307`、`mysql_native_password` | Boot 4 已移除 layertools（实测报 `Unsupported jarmode`）、启动器换成 `...loader.launch.JarLauncher`、target 是 Java 25；3307 右边必须是容器内 3306；MySQL 8.4 默认没有 native_password 插件 |
+
+**修法**
+
+1. 能算的算、能跑的跑，不猜：测试条数从 surefire/failsafe 报告统计；`layertools` 是否可用直接
+   `java -Djarmode=layertools -jar ... list` 试；Dockerfile 改完**真构建 + 真起容器**。
+2. 会持续漂移的总数不写死在 README：改成覆盖率（可一条命令复核）+ 指向
+   `check-doc-numbers.sh --tsv`，避免下一轮又变成"76.43%"这种化石。
+3. `TESTING.md` §9.5 那张 66 行的变异表改标题为"各模块收口当天的实测"并加一句"权威值在
+   `scripts/mutation-baseline.txt`"——表里 9 个模块的变异数已随后续改动变化（batch 162→164、
+   fastexcel 210→213、code-executor 98.7%→99.4% 等），逐行改等于重写，标清口径更诚实。
+4. 引用已删除模块的两份旧笔记（`docs/arthas`、`docs/docker/Docker.md`）保留文件、加历史横幅、
+   把标识符换成现在真实存在的模块与包名，不删用户的笔记。
+5. `MODULE-NOTES.md` 的"99 个模块"改为"99 条（含已删除模块）"——仓库只有 75 个模块，原话会被读成矛盾。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| Dockerfile | `docker build` 成功；`docker run` 后日志 `Started AsuraBasicApplication in 9.744 seconds`；容器已删 |
+| 分层解压 | `-Djarmode=tools ... extract --layers` 解出 `dependencies/lib`、`application/app.jar`，按该布局本地 `java -jar` 起得来（5.097s） |
+| 反向证据 | 未加 `mkdir -p extracted/snapshot-dependencies/lib` 时 `docker build` 直接失败（`/build/extracted/snapshot-dependencies/lib: not found`）——无 SNAPSHOT 依赖的模块必踩 |
+| 文档数字 | `check-doc-numbers.sh`：319 条、最新 4.6.326、问题 0 处 |
+| 端口标注 | `check-doc-ports.sh`：75 个模块一致 |
+| 脚本自检 | `check-script-safety.sh --strict`：24 个脚本全过 |
+| 全仓体检 | `healthcheck.sh --all`：PASS 13 / FAIL 0（53s） |
+
+**改动文件**
+
+- `README.md`：测试基线换成覆盖率口径 + 指向 `--tsv`；CI 表补 `deps`/`mutation`；MODULE-NOTES 口径
+- `TESTING.md`：§11 步骤号与覆盖率数字；§6.5 全量耗时；§9.5 表标题与权威值说明；§8 迁出说明
+- `AGENTS.md`：§3 全量耗时 + 冒烟指针
+- `PROJECT_CONTEXT.md`：父 POM 示例版本 1.6.9；58 份 md
+- `scripts/release-check.sh`：头注释补第 6 步、时间估计、`--help` 行范围
+- `.github/workflows/ci.yml`：头注释补 `mutation` / `deps` 两个 job
+- `docs/docker/Dockerfile`：Boot 4 / Java 25 版（tools 分层、lib 布局、空 snapshot 层兜底）
+- `docs/docker/Docker.md`：换成当前可用的构建/运行示例（asura-basic:8174）
+- `docs/docker/docker-mysql.md`：端口映射、镜像固定 8.4、容器名、去掉 native_password
+- `docs/arthas/arthas.md`：历史横幅 + 改指 `asura-arthas`（8091）与其真实类名
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
