@@ -904,6 +904,46 @@ if [ -n "$BASE" ] && ...   # 查不到 → BASE 为空 → 退步校验整段跳
 - `AGENTS.md`：`L1 16 项`、`PASS 16 / FAIL 0`
 - `HEALTHCHECK.md`：生成物，跑两遍 `healthcheck-report.sh`
 
+### 4.6.332 16 项静态体检只有 4 项在 CI 跑：守门只守本地
+
+**问题**
+
+`structure` job 里只有两步：`mvn -B -ntp -N -DskipTests verify`（根 pom 的 verify 阶段绑了
+包结构 / 端口对账 / BOM 覆盖 / 空壳测试四项）和 `check-script-safety.sh`。
+而 `healthcheck.sh --all` 已经是 **16 项**——错误信封、控制器 4xx、框架文案、骨架包、
+Jackson 代际、H2 残留、文档数字、版本一致、配置键消费、基线对齐、测试卫生这些
+**从来没有在 CI 里跑过**。
+
+后果很具体：守门规则只在"人记得跑"的时候生效。push 前忘了 `./scripts/healthcheck.sh --all`，
+CI 照样四个 job 全绿；而 `AGENTS.md` 第 3 节把它写成"改完必须过"的硬要求——
+规则与执行是两件事。
+
+**修法**
+
+1. `structure` job 加一步"全仓静态体检"：`./scripts/healthcheck.sh --all`。
+   纯文本扫描、不起容器、不联网（依赖巡检是独立的 `deps` job，所以**不加** `--with-deps`，
+   避免 runner 出口 IP 被 Central 限流时把整张体检表判红）。
+2. job 名从"结构检查（骨架包 / 端口 / BOM 覆盖 / 空壳）"改为"结构检查（全仓静态体检）"——
+   原名只说四项，已经名不副实。
+3. 步骤名**不带数字**（"全仓静态体检"而不是"全仓静态体检（16 项）"）：数字写进 CI 又是一份
+   会漂移的副本，4.6.329 刚把这类副本清过一次，不在这里再造一个。
+4. 耗时可控：本机 28 秒；`structure` job 的 `timeout-minutes: 15` 不需要动。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 本地按 CI 顺序复现三步 | `mvn -N -DskipTests verify` → BUILD SUCCESS（4.8s）；`check-script-safety.sh --strict` → 27 个脚本全过；`healthcheck.sh --all` → **PASS 16 / FAIL 0**（28s） |
+| YAML | `yaml.safe_load` 通过；job 列表仍是 `deps / structure / mutation / full`；`structure` 5 步（checkout、镜像、setup-java、结构检查、脚本自检、全仓静态体检） |
+| 失败传导 | `healthcheck.sh` 有 FAIL 时本来就 `exit 1`（4.6.329 之前观察过 `PASS 14 / FAIL 1`），step 会直接红，不需要额外包装 |
+
+**改动文件**
+
+- `.github/workflows/ci.yml`：`structure` job 加"全仓静态体检"步骤、job 名改为"结构检查（全仓静态体检）"、注释写明为什么只有 4 项在跑时要补这一步
+- `README.md`：CI 表 `structure` 行改为"全仓静态体检（含根 pom 的四项结构检查 + 脚本自检）"
+- `TESTING.md`：§11 第 5 步补"CI 的 `structure` job 也跑这一条（不带 `--with-deps`）"
+- `AGENTS.md`：§7 末补"CI 的 `structure` job 每次 push 也跑 `healthcheck.sh --all`"
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

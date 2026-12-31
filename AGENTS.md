@@ -98,6 +98,8 @@ bash scripts/mutation-check.sh <模块> --show 5
 改了打包配置（`pom.xml` 的 boot 插件 / `classifier`）、`application.yml`，或新增一个可启动模块时，
 再补一条：`./scripts/smoke-start.sh <模块>`（验"打出来的 jar 起得来"，见 `TESTING.md` 第 12 节）。
 CI 的 `full` job 每次 push 也会跑全量冒烟，本地先跑是为了不等一小时才发现。
+CI 的 `structure` job 每次 push 也会跑 `./scripts/healthcheck.sh --all`（不带 `--with-deps`），
+所以"本地忘了跑体检"不再是漏网理由。
 
 ## 8. 交付一个改动的最小闭环
 

@@ -51,7 +51,7 @@ jobs:
           } >> $GITHUB_STEP_SUMMARY
 
   structure:
-    name: 结构检查（骨架包 / 端口 / BOM 覆盖 / 空壳）
+    name: 结构检查（全仓静态体检）
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -80,6 +80,14 @@ jobs:
       # 所以先花两秒确认 scripts/ 里没有一个脚本是坏的。
       - name: 脚本自检
         run: ./scripts/check-script-safety.sh --strict
+
+      # 这一步之前，16 项静态检查里只有 4 项在 CI 跑（根 pom 的 verify 阶段绑的那几项），
+      # 其余 12 项（错误信封 / 控制器 4xx / Jackson 代际 / H2 残留 / 文档数字 / 版本一致 /
+      # 配置键消费 / 基线对齐 / 测试卫生 …）**只在本地跑**——守门只守本地，
+      # push 时忘了跑体检，CI 照样绿。纯文本扫描 30 秒，不起容器、不联网
+      # （依赖巡检是独立的 deps job，这里不加 --with-deps）。
+      - name: 全仓静态体检
+        run: ./scripts/healthcheck.sh --all
 
   mutation:
     name: 变异测试（断言强度）${{ matrix.shard }}
