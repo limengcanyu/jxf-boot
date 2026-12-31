@@ -802,6 +802,59 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `AGENTS.md`：`L1 十四项` → `L1 14 项`
 - `HEALTHCHECK.md`：生成物，重跑 `healthcheck-report.sh`
 
+### 4.6.330 配置键写成"没人读"也不会报错：Boot 对未知键默认忽略
+
+**问题**
+
+`@ConfigurationProperties` 的未知键在 Spring Boot 里**默认被忽略**，只有显式
+`ignoreUnknownFields = false` 才在启动时报错。于是把 `asura.lock.lease-time-seconds` 写成
+`lease-time-second`，应用的启动、测试、启动冒烟全都正常，配置**永远不生效**：
+读者改了 yml 看不到任何变化，唯一的信号是"感觉行为不对"。这和第 15 项要防的东西同一族——
+不是代码错了，而是代码根本没看到这段配置。
+
+全仓 `asura.*` 配置键 76 个（叶子 51 个），此前没有任何脚本核对它们是否真的被读。
+
+**修法**
+
+1. 新增 `scripts/check-config-keys.sh`：只查本仓库命名空间 `asura.*`，只查**叶子键**
+   （`asura.task` 这类父级在 Spring 眼里不是配置项）。判"有消费者"要满足其一：
+   `${键}` / `${键:默认值}` 占位符、`"键"` 字面引用（`environment.getProperty(...)`、
+   `@ConditionalOnProperty(name=...)`）、命中某个 `@ConfigurationProperties(prefix=...)`。
+2. 自检必须做：`asura.*` 叶子少于 `MIN_KEYS=10`、或扫不到任何 main java → 直接报错。
+   否则 yml 目录结构一变，脚本会"永远全部通过"——这类守门脚本最危险的失效方式就是静默。
+3. 接进体检作**第 15 项**（联网的"依赖最新版"顺延第 16 项）。
+
+**踩坑（都是反向验证逼出来的）**
+
+- 第一版用 `key in blob` 判消费，`asura.task.worker`（拼错）是 `asura.task.workers` 的**前缀子串**，
+  被判成"有人读"；改整词后才发现更大的问题：`asura.task.workers` 出现在异常文案
+  `"asura.task.workers 必须大于 0"` 里，于是**把消费方删掉都发现不了**。
+  最终只认 `${...}` 占位符与 `"键"` 字面量两种引用形态。
+- 收紧之后正常态冒出 5 处假问题（`asura.graphql`、`asura.graphql.cors`、`asura.redisson`、
+  `asura.skywalking`、`asura.task`），逐个核对发现全是父级容器键——补"只查叶子"才归零。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 正常态 | `51 个 asura.* 叶子配置键都有消费者`，exit 0（扫描 1363 个 main java、36 个前缀、568 个 yml 键） |
+| 反向A：把 `@Value` 的键改成 `${asura.task.size:2}` | `✗ asura-redisson/src/main/resources/application.yml:13 配置键 asura.task.workers 没有消费者`，exit 1 |
+| 反向B：yml 里 `workers` 拼成 `worker` | 同一条路径点名 `asura.task.worker`，exit 1 |
+| 反向C：`asura` 块内新增 `ghost-flag: true` | 点名 `asura.task.ghost-flag`，exit 1 |
+| 反向D：把 `NAMESPACE` 改成 `asurax`（模拟扫描失效） | `✗ asurax.* 键只有 0 个（下限 10），扫描大概率失效`，exit 1 |
+| 全仓体检 | **PASS 15 / FAIL 0（共 15 项）**，26~29s |
+| 脚本自检 | `check-script-safety.sh`：**26 个脚本**全过 |
+| 项数口径 | `check-doc-numbers.sh`：15 项、12 处口径已核对、问题 0 处（加项后它先报红、照单改完转绿，一次走通） |
+
+**改动文件**
+
+- `scripts/check-config-keys.sh`（新增）：叶子键消费判定 + 自检下限 + `--strict`
+- `scripts/healthcheck.sh`：接入第 15 项、单模块加 `配置键消费[全仓项]`、14→15 项与第 16 项口径
+- `scripts/check-doc-numbers.sh`：§11 那句的匹配模式放宽成 `等 N 项 |`（原模式写死了中间那几个检查名，加项就失配）
+- `TESTING.md`：§10 表格加第 15 项、补成因与"加新项的固定动作"（含生成物要跑两遍的原因）
+- `AGENTS.md`：`L1 15 项`、`PASS 15 / FAIL 0`
+- `HEALTHCHECK.md`：生成物，跑两遍 `healthcheck-report.sh`
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
