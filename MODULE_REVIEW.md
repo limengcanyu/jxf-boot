@@ -855,6 +855,55 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `AGENTS.md`：`L1 15 项`、`PASS 15 / FAIL 0`
 - `HEALTHCHECK.md`：生成物，跑两遍 `healthcheck-report.sh`
 
+### 4.6.331 基线是"按模块名查表"的：模块一改名，棘轮就静默失效
+
+**问题**
+
+覆盖率与变异测试的棘轮都按模块名查基线：
+
+```bash
+BASE=$(awk -F'\t' -v m="$MOD" '$1 == m {print $2; exit}' "$BASELINE")
+if [ -n "$BASE" ] && ...   # 查不到 → BASE 为空 → 退步校验整段跳过
+```
+
+查不到**不报错**，只是退回 80% 及格线。于是模块改名或合并之后
+（本仓做过 `postgres` 改名、netty 三合一、redisson 合并、分库分表合并），
+旧名字那行成了永远读不到的孤儿：分数掉下来没人报，而基线文件里还留着那个名字，
+看起来"有基线"，比没写更容易让人放心。`coverage-summary.sh --check-baseline` 是同一套查表逻辑。
+
+这类问题和测试无关，`mvn verify` 永远绿；只有"有人刚好去数一下名字对不对"才会发现。
+
+**修法**
+
+新增 `scripts/check-baseline-modules.sh`：真值 = 根 pom 的 `<module>` 列表，查三件事。
+
+1. 五个基线文件（`coverage-baseline` / `mutation-baseline` / `mutation-equivalents` /
+   `smoke-baseline` / `test-hygiene-baseline`）里的模块名必须都在根 pom 里。
+2. 有 `src/main/java` 的模块必须都在 `coverage-baseline.txt` 里（否则它没有覆盖率门槛）。
+3. 自检：根 pom 模块数低于 60 → 直接报错（否则 pom 结构一变，脚本会永远通过）。
+
+接进体检作**第 16 项**（联网的"依赖最新版"顺延第 17 项）。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 正常态 | 模块 75 个、有 main 代码 71 个；覆盖率 71 条、变异 67 条、等价变异 96 条、冒烟 21 条，**孤儿全 0**，exit 0 |
+| 反向A：把覆盖率基线的 `asura-netty` 改成 `asura-netty-old` | 报 2 处（孤儿 `asura-netty-old` + `asura-netty` 缺基线），exit 1 |
+| 反向B：删掉 `asura-kafka` 的覆盖率基线 | `✗ asura-kafka 有 main 代码但不在 coverage-baseline.txt`，exit 1 |
+| 第一版反向B 失败的原因 | 用 `grep -v "^asura-kafka "`（空格）删不掉 tab 分隔的行，实际没删任何东西——不是脚本的问题，是验证手法错了，改用 python 按 `\t` 删才真正生效 |
+| 全仓体检 | **PASS 16 / FAIL 0（共 16 项）**，31s |
+| 项数口径 | `check-doc-numbers.sh` 先点名 12 处旧数字，照单改完转绿：16 项、12 处口径已核对、问题 0 处 |
+| 脚本自检 | `check-script-safety.sh`：**27 个脚本**全过 |
+
+**改动文件**
+
+- `scripts/check-baseline-modules.sh`（新增）：五个基线文件的孤儿 + 覆盖率覆盖缺口 + 模块数下限自检
+- `scripts/healthcheck.sh`：接入第 16 项、单模块加 `基线对齐[全仓项]`、15→16 项与第 17 项口径
+- `TESTING.md`：§10 表格加第 16 项、§6/§7/§11 口径同步
+- `AGENTS.md`：`L1 16 项`、`PASS 16 / FAIL 0`
+- `HEALTHCHECK.md`：生成物，跑两遍 `healthcheck-report.sh`
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
