@@ -755,6 +755,53 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `AGENTS.md`：§3"L1 十四项"、`PASS 14 / FAIL 0`
 - `HEALTHCHECK.md`：生成物，重跑 `healthcheck-report.sh`
 
+### 4.6.329 体检项数写在 5 个地方：加第 13 项时全靠手改
+
+**问题**
+
+4.6.328 加"版本一致"这一项，改完脚本要同步把"13 项"改成"14 项"，一共动了 5 处：
+`healthcheck.sh` 的表头与头注释、`TESTING.md` 里 7 句话、`AGENTS.md` 的"L1 十四项"、
+`healthcheck-report.sh` 的固定文案、`HEALTHCHECK.md` 生成物。这不是"这次麻烦了一下"，
+是**每次加项都会重演一遍**，而漏一处的后果是文档与实跑不一致，
+最坏情况是"文档说 13 项全 PASS、实际跑了 14 项还带着一个红的"。
+
+`healthcheck-report.sh` 更能说明问题：它的结论原先直接写死 `PASS 13 / FAIL 0`，
+加项之后它照样输出 13；甚至体检本身红了，这份"快照"也照样说全绿。
+
+**修法**
+
+1. `healthcheck.sh` 不再写死项数：表头只输出"全仓静态体检"，汇总行打印
+   `PASS ${PASS} / FAIL ${FAIL}（共 $((PASS + FAIL)) 项）`——项数就是实际记录条数。
+2. `healthcheck-report.sh` 的项数与结论都从**实跑输出**里取
+   （`PASS n / FAIL m`、`共 N 项`），"第 N+1 项依赖最新版"也据此生成，不再自己维护一份。
+3. `check-doc-numbers.sh` 增加第 4 个维度：真值 = `healthcheck.sh` 全仓分支里真正会跑的
+   `run_check` 条数（`--with-deps` 那条不计），与 `TESTING.md`（7 处）、`AGENTS.md`（2 处）、
+   `HEALTHCHECK.md`（3 处）共 12 处"N 项"口径逐一比对；口径找不到（措辞被改写）时打印
+   `⚠ 没找到口径` 清单，避免"改了措辞导致永远不被校验"。
+4. `AGENTS.md` 的"L1 十四项"改阿拉伯数字"L1 14 项"——中文数字没法机器校验。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 正常态 | `体检项数口径：healthcheck.sh 全仓分支实际 14 项；文档里 12 处口径已核对`，exit 0 |
+| 反向A：脚本里加一条 `run_check`、文档不改 | 12 处逐条点名（`TESTING.md:848/856/998/999/1026/1043/1066`、`AGENTS.md:48/52`、`HEALTHCHECK.md:5/9/165`），`实际 15 项` |
+| 反向B：只把 `TESTING.md` 的"全仓 14 项"改成 13 | `TESTING.md:998 怎么跑：全仓写 13 项，healthcheck.sh 实际 14 项`，**exit 1** |
+| 踩坑记录 | 解析器第一版取到了文件里第一个 `if [[ -z "$MODULE" ]]`（那是表头块，不含 `run_check`），算出 0 项、12 处全报；改成"取 `run_check` 最多的块"后正确 |
+| 踩坑记录 | 汇总行写 `$FAIL（共…` 时被 bash 当成变量名 `FAIL（共`，`set -u` 直接报 unbound——正是 `check-script-safety.sh` 查的"裸变量紧贴非 ASCII"，改成 `${FAIL}` |
+| 全仓体检 | `PASS 14 / FAIL 0（共 14 项）`，49s |
+| 体检总表 | 重生成后仍是 `PASS 14 / FAIL 0`、`## 一、14 项体检`，但这次是**派生**出来的 |
+| 脚本自检 | `check-script-safety.sh`：25 个脚本全过；`check-doc-numbers.sh`：问题 0 处 |
+
+**改动文件**
+
+- `scripts/check-doc-numbers.sh`：新增 `healthcheck_item_count()` / `check_healthcheck_items()` 与第 4 个维度，12 处口径表 `HC_PATTERNS`
+- `scripts/healthcheck.sh`：表头去项数、汇总行打印实际项数
+- `scripts/healthcheck-report.sh`：项数与结论改为实跑派生
+- `TESTING.md`：§10 补"体检项数怎么被校验"一段（含反向示例）
+- `AGENTS.md`：`L1 十四项` → `L1 14 项`
+- `HEALTHCHECK.md`：生成物，重跑 `healthcheck-report.sh`
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

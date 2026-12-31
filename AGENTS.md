@@ -45,7 +45,7 @@ export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1
 # 4) 断言强度（改了被测逻辑或断言就跑）
 bash scripts/mutation-check.sh <模块> --show 5
 
-# 全仓体检（L1 十四项，30 秒）
+# 全仓体检（L1 14 项，30 秒）
 ./scripts/healthcheck.sh --all
 ```
 

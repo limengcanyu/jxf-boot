@@ -211,19 +211,22 @@ hc = subprocess.run(['bash', 'scripts/healthcheck.sh', '--all'],
 m = re.search(r'PASS (\d+) / FAIL (\d+)', hc.stdout)
 healthcheck_summary = (f'PASS {m.group(1)} / FAIL {m.group(2)}' if m
                        else f'体检未跑出结论（退出码 {hc.returncode}），看 `./scripts/healthcheck.sh --all` 输出')
+# 项数也从实跑里取：写死过一次，加检查项后这份总表还在说旧数字（4.6.329）
+mi = re.search(r'共 (\d+) 项', hc.stdout)
+ITEM_COUNT = int(mi.group(1)) if mi else 0
 
 lines = []
 lines.append('# 模块体检总表')
 lines.append('')
 lines.append(f'生成时间：{stamp}　|　生成命令：`./scripts/healthcheck-report.sh`')
 lines.append('')
-lines.append('本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 14 项，'
+lines.append(f'本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 {ITEM_COUNT} 项，'
              '全仓一次跑完约 30~50 秒（纯文本扫描，不起容器）。')
 lines.append('')
-lines.append('第 15 项「依赖最新版」是唯一需要联网的检查，因此不并入默认 14 项：'
+lines.append(f'第 {ITEM_COUNT + 1} 项「依赖最新版」是唯一需要联网的检查，因此不并入默认 {ITEM_COUNT} 项：'
              '`./scripts/healthcheck.sh --all --with-deps` 才会跑（约 20 秒，只读 Central，不改任何文件）。')
 lines.append('')
-lines.append('## 一、14 项体检')
+lines.append(f'## 一、{ITEM_COUNT} 项体检')
 lines.append('')
 lines.append('| # | 检查项 | 脚本 | 作用 |')
 lines.append('| :-- | :--- | :--- | :--- |')
@@ -245,7 +248,7 @@ for i, (name, script, what) in enumerate([
 ], 1):
     lines.append(f'| {i} | {name} | `{script}` | {what} |')
 lines.append('')
-lines.append('| 15 | 依赖最新版（可选，联网） | `check-deps-latest.sh` | 受管第三方坐标 vs Central 最新版；'
+lines.append(f'| {ITEM_COUNT + 1} | 依赖最新版（可选，联网） | `check-deps-latest.sh` | 受管第三方坐标 vs Central 最新版；'
              '同时查同一坐标多 pom 版本分裂 |')
 lines.append('')
 lines.append('## 二、当前基线')
@@ -291,7 +294,7 @@ lines.append('　'.join(f'`{m}`' for m in rest))
 lines.append('')
 lines.append('## 五、单模块验收标准')
 lines.append('')
-lines.append('1. `./scripts/healthcheck.sh <模块>` 14 项全 PASS')
+lines.append(f'1. `./scripts/healthcheck.sh <模块>` {ITEM_COUNT} 项全 PASS')
 lines.append('2. 单测通过，分支覆盖率不低于 85%（低于时在 MODULE_REVIEW 写明理由）')
 lines.append('3. 该模块的 IT 全绿；跑完容器数归零')
 lines.append('4. 四份文档同步：模块 README、TESTING.md、MODULE_REVIEW.md、ARCHITECTURE.md')
@@ -319,7 +322,7 @@ lines.append('| 项 | 结果 |')
 lines.append('| :--- | :--- |')
 lines.append(f"| 模块覆盖 | **{len(rows)} / {len(rows)}**，每个模块在 `MODULE_REVIEW.md`（`4.6.313` 起）或归档卷 "
              f"`docs/history/MODULE_REVIEW-vol1-4.1-4.6.312.md` 都有一条 `4.6.NNN` 记录 |")
-lines.append(f'| 14 项体检（全仓） | {healthcheck_summary} |')
+lines.append(f'| {ITEM_COUNT} 项体检（全仓） | {healthcheck_summary} |')
 lines.append('| 单模块体检 | P1（13）、P2（6）、P3（10）逐个走完；P4 里 `common`、`fastexcel`、纯 pom 四兄弟、'
              '`redisson`、`elasticsearch` 在本轮复核，其余模块在更早的 `4.6.x` 轮次已闭环 |')
 lines.append('| 全仓回归 | `mvn -o -Dtest=\'!*IT\' test`：70 个有测试的模块 **5365 条单测全绿**（2026-12-23） |')

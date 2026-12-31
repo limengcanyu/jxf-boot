@@ -61,6 +61,73 @@ modules = targets or sorted(
 )
 
 
+# 体检项数：`healthcheck.sh` 跑多少项，文档就必须写多少项。
+# 这个数字原先有 5 处副本（脚本头注释、脚本输出、TESTING、AGENTS、HEALTHCHECK 生成物），
+# 4.6.328 加第 13 项时全靠手改，漏一处就是"文档说 13、实际跑 14"。
+# 真值从脚本里数，不写第二份。
+HC_PATTERNS = [
+    ('TESTING.md', r'## 10\. 模块体检：(\d+) 项与一条命令', '§10 标题'),
+    ('TESTING.md', r'^### (\d+) 项$', '§10 表格小标题'),
+    ('TESTING.md', r'全仓 (\d+) 项', '怎么跑：全仓'),
+    ('TESTING.md', r'该模块 (\d+) 项', '怎么跑：单模块'),
+    ('TESTING.md', r'\| L1 \| (\d+) 项静态', '§6 三档表'),
+    ('TESTING.md', r'healthcheck\.sh <模块>` (\d+) 项全 PASS', '单模块验收标准'),
+    ('TESTING.md', r'文档数字/版本一致 等 (\d+) 项', '§11 发版闸门表'),
+    ('AGENTS.md', r'L1 (\d+) 项', '§3 注释'),
+    ('AGENTS.md', r'PASS (\d+) / FAIL 0', '§3 必过判据'),
+    ('HEALTHCHECK.md', r'判定标准固定为 (\d+) 项', '生成物头部'),
+    ('HEALTHCHECK.md', r'## 一、(\d+) 项体检', '生成物小节'),
+    ('HEALTHCHECK.md', r'(\d+) 项体检（全仓）', '生成物结论表'),
+]
+
+
+def healthcheck_item_count():
+    """数 healthcheck.sh 全仓分支里真正会跑的 run_check 条数（不含 --with-deps 那条）。
+
+    文件里有两个 `if [[ -z "$MODULE" ]]`：第一个只决定表头怎么写（里面没有 run_check），
+    第二个才是真正跑检查的分支。取 run_check 最多的那一块，避免被表头块骗成 0 项。
+    """
+    blocks, cur, in_deps = [], None, False
+    for line in open('scripts/healthcheck.sh', encoding='utf-8'):
+        if line.startswith('if [[ -z "$MODULE" ]]; then'):
+            cur, in_deps = [], False
+            continue
+        if cur is None:
+            continue
+        if line.startswith('else') or line.startswith('fi'):
+            blocks.append(cur)
+            cur = None
+            continue
+        if 'if [[ $WITH_DEPS -eq 1 ]]' in line:
+            in_deps = True
+        elif in_deps and line.strip() == 'fi':
+            in_deps = False
+        elif line.strip().startswith('run_check') and not in_deps:
+            cur.append(line)
+    blocks.append(cur or [])
+    return max(len(b) for b in blocks)
+
+
+def check_healthcheck_items():
+    want = healthcheck_item_count()
+    problems, checked, unseen = [], 0, []
+    cache = {}
+    for doc, pat, label in HC_PATTERNS:
+        if not os.path.isfile(doc):
+            continue
+        cache.setdefault(doc, open(doc, encoding='utf-8').read().splitlines())
+        hits = 0
+        for lineno, line in enumerate(cache[doc], 1):
+            for m in re.finditer(pat, line):
+                hits += 1
+                checked += 1
+                if int(m.group(1)) != want:
+                    problems.append(f'{doc}:{lineno} {label}写 {m.group(1)} 项，'
+                                    f'healthcheck.sh 实际 {want} 项')
+        if hits == 0:
+            unseen.append(f'{doc}（{label}）')
+    return want, problems, checked, unseen
+
 def count_tests(pattern, module, want_it):
     """返回 (tests 总数, 有效报告数, 最新 mtime, 孤儿报告数)。
 
@@ -271,7 +338,8 @@ for mod, u_mark, u_doc, u_act, i_mark, i_doc, i_act, stale, orphan, silent in ro
 verified = sum(1 for r in rows if r[1] in ('✓', '✗') or r[4] in ('✓', '✗'))
 skipped = sum(1 for r in rows if r[1] in ('-', '?', '⏳') and r[4] in ('-', '?', '⏳'))
 silent_rows = [r[0] for r in rows if r[9]]
-all_problems = count_problems + review_dup + problems
+hc_want, hc_problems, hc_checked, hc_unseen = check_healthcheck_items()
+all_problems = count_problems + review_dup + problems + hc_problems
 print(f'\n共 {len(rows)} 个模块：{verified} 个数字已核对，{skipped} 个整模块跳过，问题 {len(all_problems)} 处。')
 if silent_rows:
     print(f'另有 {len(silent_rows)} 个模块 README 提到测试但没写条数（无从校验，不是错，是缺口）：')
@@ -282,6 +350,10 @@ if review_ids:
     latest = max(review_ids, key=lambda x: int(re.sub(r'[a-z]$', '', x.split('.')[-1])))
     scope = ' + '.join(f for f in review_files if os.path.isfile(f))
     print(f'条目编号：{scope} 共 {len(review_ids)} 条，最新 {latest}')
+print(f'体检项数口径：healthcheck.sh 全仓分支实际 {hc_want} 项；'
+      f'文档里 {hc_checked} 处口径已核对')
+if hc_unseen:
+    print(f'  ⚠ {len(hc_unseen)} 处没找到口径（措辞被改写？）：' + '、'.join(hc_unseen))
 
 if all_problems:
     print('\n不一致明细：')
@@ -291,7 +363,7 @@ if all_problems:
           '或补跑测试后重新核对。')
     # 模块数是全仓常量、不依赖报告新旧，--strict 下即便是全仓扫描也判失败；
     # 测试条数在全仓扫描时只作线索（报告可能陈旧）。
-    if strict and (count_problems or review_dup or not is_full_scan):
+    if strict and (count_problems or review_dup or hc_problems or not is_full_scan):
         sys.exit(1)
     if is_full_scan:
         print('（全仓扫描时报告可能陈旧、或含已删除类的孤儿 XML，"实际值"只作线索；')

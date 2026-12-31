@@ -879,6 +879,19 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 纯 POM 模块（无 `src/*/java`）不计缺口。判定前先 `rm -rf <模块>/target/surefire-reports` 再重跑，
 孤儿 XML（删了测试类没清 `target/`）会让目录看起来"有报告"，但数字不是本轮的。
 
+它同时校验**体检项数**这组数字（4.6.329）：真值不写死，而是数 `healthcheck.sh` 全仓分支里
+真正会跑的 `run_check` 条数（`--with-deps` 那条不计），再与 `TESTING.md` / `AGENTS.md` /
+`HEALTHCHECK.md` 里的 12 处"N 项"口径逐一比对。加一项检查却忘了改文档，会被逐处点名：
+
+```
+- TESTING.md:998 怎么跑：全仓写 13 项，healthcheck.sh 实际 14 项
+```
+
+`healthcheck.sh` 自己也已经不写死项数——表头只写"全仓静态体检"，汇总行打印
+`PASS 14 / FAIL 0（共 14 项）`，项数即实际记录条数；`healthcheck-report.sh` 从实跑输出里取
+`共 N 项`，不再自己维护一份。这条链上原来有 5 处副本（脚本头注释、脚本输出、`TESTING.md`、
+`AGENTS.md`、生成物），4.6.328 加第 13 项时全靠手改。
+
 模块数也被同一支脚本管（`4.6.310` 起）：根 POM 的 `<module>` 数是唯一口径，`N 个子模块` 与
 `全部 N 个模块` 两种写法会被逐个对账；`N 个 pom.xml` 单独对全仓 pom 文件数（含根，比子模块多 1）。
 只认"明确断言总数"的写法——"黑名单 71 个模块""其中 74 个模块"这类子集/历史口径不算漂移，
