@@ -944,6 +944,58 @@ CI 照样四个 job 全绿；而 `AGENTS.md` 第 3 节把它写成"改完必须�
 - `TESTING.md`：§11 第 5 步补"CI 的 `structure` job 也跑这一条（不带 `--with-deps`）"
 - `AGENTS.md`：§7 末补"CI 的 `structure` job 每次 push 也跑 `healthcheck.sh --all`"
 
+### 4.6.333 文档里的脚本命令传了脚本不认的参数（命令跑得通，闸门没打开）
+
+**问题**
+
+`TESTING.md` 第 16 条让跑 `./scripts/check-framework-titles.sh --strict`。那个脚本只认
+`--lenient`（从 2026-12 第六轮起默认就是严格模式，头注释里写着"不要提交带 --lenient 的调用"）。
+`--strict` 落在 `$1` 上，脚本的判断是 `[ "${1:-}" = "--lenient" ] && strict=0`，不匹配，安静地按严格跑。
+
+**bash 不校验未知参数**，所以这条命令跑完了、退出码 0、输出"严格模式：是"——看起来完全正常。
+失效形态是：文档承诺了一个参数，脚本没有这个参数；如果哪天有人把默认值改成 `--strict` 才严格，
+这条命令就会静默降级，而没有任何东西会红。
+
+全仓 134 处 `scripts/*.sh` 调用点，此前没有一处被核对过参数。文档是给人照抄的，
+照抄的命令必须能跑出它宣称的效果。
+
+**修法**
+
+1. 新增 `scripts/check-doc-script-args.sh`：扫全仓 `.md`（排除 `docs/history` 归档）里的
+   `scripts/<名字>.sh` 调用，两件事——**脚本必须存在**；调用片段里出现的 `--flag`
+   **必须在该脚本正文里出现过**（带值参数 `--show 5` 只看 flag 名，不看取值）。
+   片段边界取到行尾、遇到反引号或 `|` 截断，避免把后一句的参数算到前一条命令上。
+2. 自检两条：`scripts/` 下脚本少于 10 个、或解析到的调用点少于 50 处，一律报错退出。
+   否则正文读取路径一变，脚本会永远"全部通过"——和 4.6.330 的 `MIN_KEYS` 是同一个理由。
+3. 修文档那处：`check-framework-titles.sh` 去掉 `--strict`，并写明"默认就是严格模式，
+   没有 `--strict`；现场排查才用 `--lenient`"。
+4. 接入体检第 17 项（"依赖最新版"从第 17 顺延为第 18，仍是 `--with-deps` 单独开关）。
+
+写的时候自己被自己抓了一次：新加的成因说明段落里为了举反例，原样写了
+`./scripts/check-framework-titles.sh --strict`，第 17 项立刻判红（调用点从 134 变 135）。
+改成不带 `./scripts/` 前缀的反例写法。这说明判定是"照文档抄就会命中"，不是纸面规则。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 首次运行 | 134 处调用，报出 1 处：`./TESTING.md:180 传了 check-framework-titles.sh 不认的参数 --strict` |
+| 修文档后 | 134 处调用，0 处不符，exit 0 |
+| 反向 A：文档传脚本不认的参数（`check-test-hygiene.sh --nonsense`） | exit 1，报 `TESTING.md:1279 传了 … 不认的参数 --nonsense` |
+| 反向 B：文档引用不存在的脚本（`check-ghost-script.sh`） | exit 1，报 `调用了不存在的脚本 scripts/check-ghost-script.sh` |
+| 反向 C：把文档里 `healthcheck.sh --all` 改成 `--everything` | exit 1，报 `TESTING.md:221 传了 healthcheck.sh 不认的参数 --everything` |
+| 反向 D：`MIN_CALLS` 假想抬到 999（模拟解析失效） | exit 1，报 `只解析到 134 处 scripts 调用（下限 999）` |
+| 全仓体检 | `PASS 17 / FAIL 0（共 17 项）`，31 秒 |
+| 脚本自检 | `check-script-safety.sh`：28 个脚本全过（新脚本首版有一处裸变量紧贴中文，被它抓出后改成 `${arg}`） |
+
+**改动文件**
+
+- `scripts/check-doc-script-args.sh`（新增）
+- `scripts/healthcheck.sh`：全仓第 17 项"文档脚本参数"、单模块分支加 `文档脚本参数[全仓项]`、注释不再写死项数
+- `TESTING.md`：§10 标题/小标题改 17 项、表格新增第 17 行、新增该脚本的成因说明、§6/§11 等 7 处项数口径、第 16 条去掉假参数
+- `AGENTS.md`：§3 两处 16 → 17（`L1 17 项`、`PASS 17 / FAIL 0`）
+- `HEALTHCHECK.md`：生成物，重生成两遍到 `PASS 17 / FAIL 0`
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

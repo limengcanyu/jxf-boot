@@ -96,7 +96,7 @@ echo "=============================================================="
 T0=$(date +%s)
 
 if [[ -z "$MODULE" ]]; then
-    # 全仓：16 项一次跑完
+    # 全仓：一次跑完（项数由下方实际条数决定，注释不写数字，4.6.329）
     run_check "包结构"        check-module-structure.sh
     run_check "端口标注"      check-doc-ports.sh
     run_check "BOM 覆盖"      check-bom-coverage.sh
@@ -113,7 +113,8 @@ if [[ -z "$MODULE" ]]; then
     run_check "配置键消费"    check-config-keys.sh --strict
     run_check "基线对齐"      check-baseline-modules.sh --strict
     run_check "测试卫生"      check-test-hygiene.sh --strict
-    # 第 17 项单独开关：它要打 repo1.maven.org，离线或断网时不该把整张体检表判红。
+    run_check "文档脚本参数"  check-doc-script-args.sh --strict
+    # 依赖最新版（末项）单独开关：它要打 repo1.maven.org，离线或断网时不该把整张体检表判红。
     if [[ $WITH_DEPS -eq 1 ]]; then
         run_check "依赖最新版"  check-deps-latest.sh --strict
     fi
@@ -139,6 +140,8 @@ else
     run_check "版本一致[全仓项]"      check-version-consistency.sh --strict
     run_check "配置键消费[全仓项]"    check-config-keys.sh --strict
     run_check "基线对齐[全仓项]"      check-baseline-modules.sh --strict
+    # 文档里的脚本调用散在全仓 md 里，切不出单模块范围
+    run_check "文档脚本参数[全仓项]"  check-doc-script-args.sh --strict
 fi
 
 # ---- 单模块：单测 + 覆盖率 ----
