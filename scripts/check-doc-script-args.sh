@@ -60,7 +60,10 @@ fi
 calls=0
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-find . -name '*.md' -not -path './.git/*' -not -path '*/target/*' -not -path './docs/history/*' -print0 \
+# MODULE_REVIEW.md 是只增不改的台账，正文里会引用历史命令（含当时写错的反例），整文件跳过；
+# docs/history 是归档，同上。
+find . -name '*.md' -not -path './.git/*' -not -path '*/target/*' -not -path './docs/history/*' \
+    -not -path './MODULE_REVIEW.md' -print0 \
     | while IFS= read -r -d '' doc; do
         awk -v doc="$doc" '{ printf "%s\t%d\t%s\n", doc, NR, $0 }' "$doc"
     done > "$tmp"

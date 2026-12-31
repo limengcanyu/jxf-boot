@@ -1,12 +1,12 @@
 # 模块体检总表
 
-生成时间：2026-12-31 12:29　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2026-12-31 13:21　|　生成命令：`./scripts/healthcheck-report.sh`
 
-本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 17 项，全仓一次跑完约 30~50 秒（纯文本扫描，不起容器）。
+本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 18 项，全仓一次跑完约 30~50 秒（纯文本扫描，不起容器）。
 
-第 18 项「依赖最新版」是唯一需要联网的检查，因此不并入默认 17 项：`./scripts/healthcheck.sh --all --with-deps` 才会跑（约 20 秒，只读 Central，不改任何文件）。
+第 19 项「依赖最新版」是唯一需要联网的检查，因此不并入默认 18 项：`./scripts/healthcheck.sh --all --with-deps` 才会跑（约 20 秒，只读 Central，不改任何文件）。
 
-## 一、17 项体检
+## 一、18 项体检
 
 | # | 检查项 | 脚本 | 作用 |
 | :-- | :--- | :--- | :--- |
@@ -25,12 +25,12 @@
 | 13 | 版本一致 | `check-version-consistency.sh` | 模块 pom 父版本与文档里的版本字面量都等于根 pom 版本 |
 | 14 | 测试卫生 | `check-test-hygiene.sh` | 没有 @MockBean、方法内新建 HTTP 客户端 |
 
-| 18 | 依赖最新版（可选，联网） | `check-deps-latest.sh` | 受管第三方坐标 vs Central 最新版；同时查同一坐标多 pom 版本分裂 |
+| 19 | 依赖最新版（可选，联网） | `check-deps-latest.sh` | 受管第三方坐标 vs Central 最新版；同时查同一坐标多 pom 版本分裂 |
 
 ## 二、当前基线
 
 ```
-PASS 17 / FAIL 0
+PASS 17 / FAIL 1
 ```
 
 三项带 baseline 棘轮：Jackson 代际（1 条，asura-tree 已登记理由）、测试卫生（0 处存量）、文档数字（全仓模式只提示，单模块模式才判定）。
@@ -139,7 +139,7 @@ PASS 17 / FAIL 0
 
 ## 五、单模块验收标准
 
-1. `./scripts/healthcheck.sh <模块>` 17 项全 PASS
+1. `./scripts/healthcheck.sh <模块>` 18 项全 PASS
 2. 单测通过，分支覆盖率不低于 85%（低于时在 MODULE_REVIEW 写明理由）
 3. 该模块的 IT 全绿；跑完容器数归零
 4. 四份文档同步：模块 README、TESTING.md、MODULE_REVIEW.md、ARCHITECTURE.md
@@ -162,7 +162,7 @@ PASS 17 / FAIL 0
 | 项 | 结果 |
 | :--- | :--- |
 | 模块覆盖 | **75 / 75**，每个模块在 `MODULE_REVIEW.md`（`4.6.313` 起）或归档卷 `docs/history/MODULE_REVIEW-vol1-4.1-4.6.312.md` 都有一条 `4.6.NNN` 记录 |
-| 17 项体检（全仓） | PASS 17 / FAIL 0 |
+| 18 项体检（全仓） | PASS 17 / FAIL 1 |
 | 单模块体检 | P1（13）、P2（6）、P3（10）逐个走完；P4 里 `common`、`fastexcel`、纯 pom 四兄弟、`redisson`、`elasticsearch` 在本轮复核，其余模块在更早的 `4.6.x` 轮次已闭环 |
 | 全仓回归 | `mvn -o -Dtest='!*IT' test`：70 个有测试的模块 **5365 条单测全绿**（2026-12-23） |
 | 存量基线 | 测试卫生 **0 处**；Jackson 2 余 **1 条**（asura-tree，理由见 `scripts/jackson2-baseline.txt`） |

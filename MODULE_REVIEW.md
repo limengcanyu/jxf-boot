@@ -996,6 +996,74 @@ CI 照样四个 job 全绿；而 `AGENTS.md` 第 3 节把它写成"改完必须�
 - `AGENTS.md`：§3 两处 16 → 17（`L1 17 项`、`PASS 17 / FAIL 0`）
 - `HEALTHCHECK.md`：生成物，重生成两遍到 `PASS 17 / FAIL 0`
 
+### 4.6.334 测试类名不在 surefire/failsafe 拾取范围内：写了永远不跑
+
+**问题**
+
+Maven 跑不跑一个测试类，只看**文件名**匹不匹配插件配置的 `includes`/`excludes`，与类里写了什么无关。
+本仓库根 pom 的配置是：
+
+- `maven-surefire-plugin`：`<excludes><exclude>**/*IT.java</exclude></excludes>`（includes 走默认四条）
+- `maven-failsafe-plugin`（`integration` profile）：`<includes><include>**/*IT.java</include></includes>`
+
+第二条是**覆盖**默认值。failsafe 默认认三个模式（`**/IT*.java`、`**/*IT.java`、`**/*ITCase.java`），
+写死成一个之后，`ITRedisIT.java`……不，是 `ITFoo.java`、`FooITCase.java` 这类名字**再也不会被执行**。
+同理 surefire 侧写 `OrderSpec.java`、`OrderCheck.java` 也是白写。
+
+失效形态最难查：编译通过、`Tests run:` 总数不变、四个 job 全绿、覆盖率基线也没掉、
+`check-doc-numbers.sh` 核对的测试条数一个不少——因为报告里根本不会有这个类的名字。
+人以为"这个分支有测试"，其实那 200 行一个字节都没执行过。
+
+**修法**
+
+新增 `scripts/check-test-discovery.sh`：
+
+1. **不复刻硬编码**。从根 pom 解析 surefire 的 `includes`/`excludes` 与 failsafe 的 `includes`，
+   解析不到就按 Maven 默认值；某个模块 pom 自己声明了 `includes` 就按该模块的（模块级覆盖）。
+   这样哪天有人给 surefire 加 `**/*Spec.java`，脚本自动跟着认，不会误报。
+2. 逐个测试源文件（`src/test/java` 下带 `@Test`/`@ParameterizedTest`/`@RepeatedTest`/`@TestFactory`
+   的），按 Maven 通配规则（`**/` → 任意级目录、`*` → 不含 `/` 的任意串）匹配，
+   两边都不命中即报"永远不会执行"。
+3. 自检两条：根 pom 解析不到 `maven-surefire-plugin`（或 XML 坏了）、或扫到的测试源文件少于 500 个，
+   一律报错退出。
+
+接入体检第 18 项（"依赖最新版"从第 18 顺延为第 19，仍是 `--with-deps` 单独开关）。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 首次运行 | 1008 个测试类**全部**判为不匹配 → 自己的通配转换有 bug（`.replace('*', ...)` 把刚生成的 `(?:.*/)?` 里的星号也吃了），改逐字符转换后 **0 处** |
+| 现状 | 1038 个测试源文件、1008 个带测试注解，全部命中拾取范围，exit 0 |
+| 反向 A：造 `common/tmpchk/FooSpec.java`（带 `@Test`） | exit 1，点名该文件 |
+| 反向 B：造 `common/tmpchk/ITFoo.java`（failsafe 已不认 `IT*`） | exit 1，点名该文件 |
+| 反向 C：把根 pom 里 `maven-surefire-plugin` 改名（模拟解析失效） | exit 1，报"解析不到 maven-surefire-plugin，判定依据不成立" |
+| 反向 D：扫描下限抬到 99999 | exit 1，报"只扫到 1038 个测试源文件（下限 500）" |
+| 全仓体检 | `PASS 18 / FAIL 0（共 18 项）`，30 秒 |
+
+**踩到的一坑（为什么这条本该早发现）**
+
+4.6.333 单独推上去时，CI 的 `structure` job 红了——红的正是它自己：条目正文引用了当时的反例命令，
+被 `check-doc-script-args.sh` 判中。本地当时"绿"，是因为工作区里已经躺着这条的修正（跳过台账），
+而**提交里的版本没有**。而且当时用 `healthcheck.sh --all | grep "PASS 17"` 看结果，
+失败时 grep 无输出、被我读成"没有输出=正常"——把失败信号过滤掉了。
+结论：`healthcheck.sh --all` 的结论要在**干净检出**里拿（`git worktree add /tmp/x <sha>`），
+并且不要用 `grep` 收窄它的汇总行。这条已写进 `AGENTS.md` 第 3 节。
+
+顺带修了 4.6.333 引入的一处自伤：`check-doc-script-args.sh` 判红了 `MODULE_REVIEW.md`
+——4.6.333 的条目正文里引用了当时的反例命令（含 `check-ghost-script.sh`）。
+台账是只增不改的历史记录，整文件跳过（与 `check-version-consistency.sh` 的做法一致），
+调用点从 134 降到 104，仍高于 `MIN_CALLS=50`。改完复跑一条 README 反例仍能变红。
+
+**改动文件**
+
+- `scripts/check-test-discovery.sh`（新增）
+- `scripts/check-doc-script-args.sh`：跳过 `MODULE_REVIEW.md`
+- `scripts/healthcheck.sh`：全仓第 18 项"测试可发现"、单模块分支加 `测试可发现[全仓项]`
+- `TESTING.md`：§10 标题/小标题改 18 项、表格新增第 18 行、新增该脚本的成因说明（含"failsafe 覆盖默认值"这条）、7 处项数口径
+- `AGENTS.md`：§3 两处 17 → 18
+- `HEALTHCHECK.md`：生成物，重生成两遍到 `PASS 18 / FAIL 0`
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
