@@ -45,11 +45,11 @@ export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1
 # 4) 断言强度（改了被测逻辑或断言就跑）
 bash scripts/mutation-check.sh <模块> --show 5
 
-# 全仓体检（L1 15 项，30 秒）
+# 全仓体检（L1 16 项，30 秒）
 ./scripts/healthcheck.sh --all
 ```
 
-`./scripts/healthcheck.sh --all` 必须 **PASS 15 / FAIL 0**；`check-doc-numbers.sh` 必须 **问题 0 处**。
+`./scripts/healthcheck.sh --all` 必须 **PASS 16 / FAIL 0**；`check-doc-numbers.sh` 必须 **问题 0 处**。
 
 **按改动范围选闸门，全量是例外**：只动一个模块就跑上面 1~4 那四条（2~12 分钟），
 **不要**顺手跑全量。改了打包配置、`application.yml` 或新增可启动模块时，第 7 节末还欠一条启动冒烟。
@@ -98,6 +98,8 @@ bash scripts/mutation-check.sh <模块> --show 5
 改了打包配置（`pom.xml` 的 boot 插件 / `classifier`）、`application.yml`，或新增一个可启动模块时，
 再补一条：`./scripts/smoke-start.sh <模块>`（验"打出来的 jar 起得来"，见 `TESTING.md` 第 12 节）。
 CI 的 `full` job 每次 push 也会跑全量冒烟，本地先跑是为了不等一小时才发现。
+CI 的 `structure` job 每次 push 也会跑 `./scripts/healthcheck.sh --all`（不带 `--with-deps`），
+所以"本地忘了跑体检"不再是漏网理由。
 
 ## 8. 交付一个改动的最小闭环
 

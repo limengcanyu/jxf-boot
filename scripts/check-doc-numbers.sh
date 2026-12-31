@@ -72,7 +72,7 @@ HC_PATTERNS = [
     ('TESTING.md', r'该模块 (\d+) 项', '怎么跑：单模块'),
     ('TESTING.md', r'\| L1 \| (\d+) 项静态', '§6 三档表'),
     ('TESTING.md', r'healthcheck\.sh <模块>` (\d+) 项全 PASS', '单模块验收标准'),
-    ('TESTING.md', r'等 (\d+) 项 \|', '§11 发版闸门表'),
+    ('TESTING.md', r'等 (\d+) 项', '§11 发版闸门表'),
     ('AGENTS.md', r'L1 (\d+) 项', '§3 注释'),
     ('AGENTS.md', r'PASS (\d+) / FAIL 0', '§3 必过判据'),
     ('HEALTHCHECK.md', r'判定标准固定为 (\d+) 项', '生成物头部'),

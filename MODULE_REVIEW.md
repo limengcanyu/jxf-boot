@@ -855,6 +855,95 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `AGENTS.md`：`L1 15 项`、`PASS 15 / FAIL 0`
 - `HEALTHCHECK.md`：生成物，跑两遍 `healthcheck-report.sh`
 
+### 4.6.331 基线是"按模块名查表"的：模块一改名，棘轮就静默失效
+
+**问题**
+
+覆盖率与变异测试的棘轮都按模块名查基线：
+
+```bash
+BASE=$(awk -F'\t' -v m="$MOD" '$1 == m {print $2; exit}' "$BASELINE")
+if [ -n "$BASE" ] && ...   # 查不到 → BASE 为空 → 退步校验整段跳过
+```
+
+查不到**不报错**，只是退回 80% 及格线。于是模块改名或合并之后
+（本仓做过 `postgres` 改名、netty 三合一、redisson 合并、分库分表合并），
+旧名字那行成了永远读不到的孤儿：分数掉下来没人报，而基线文件里还留着那个名字，
+看起来"有基线"，比没写更容易让人放心。`coverage-summary.sh --check-baseline` 是同一套查表逻辑。
+
+这类问题和测试无关，`mvn verify` 永远绿；只有"有人刚好去数一下名字对不对"才会发现。
+
+**修法**
+
+新增 `scripts/check-baseline-modules.sh`：真值 = 根 pom 的 `<module>` 列表，查三件事。
+
+1. 五个基线文件（`coverage-baseline` / `mutation-baseline` / `mutation-equivalents` /
+   `smoke-baseline` / `test-hygiene-baseline`）里的模块名必须都在根 pom 里。
+2. 有 `src/main/java` 的模块必须都在 `coverage-baseline.txt` 里（否则它没有覆盖率门槛）。
+3. 自检：根 pom 模块数低于 60 → 直接报错（否则 pom 结构一变，脚本会永远通过）。
+
+接进体检作**第 16 项**（联网的"依赖最新版"顺延第 17 项）。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 正常态 | 模块 75 个、有 main 代码 71 个；覆盖率 71 条、变异 67 条、等价变异 96 条、冒烟 21 条，**孤儿全 0**，exit 0 |
+| 反向A：把覆盖率基线的 `asura-netty` 改成 `asura-netty-old` | 报 2 处（孤儿 `asura-netty-old` + `asura-netty` 缺基线），exit 1 |
+| 反向B：删掉 `asura-kafka` 的覆盖率基线 | `✗ asura-kafka 有 main 代码但不在 coverage-baseline.txt`，exit 1 |
+| 第一版反向B 失败的原因 | 用 `grep -v "^asura-kafka "`（空格）删不掉 tab 分隔的行，实际没删任何东西——不是脚本的问题，是验证手法错了，改用 python 按 `\t` 删才真正生效 |
+| 全仓体检 | **PASS 16 / FAIL 0（共 16 项）**，31s |
+| 项数口径 | `check-doc-numbers.sh` 先点名 12 处旧数字，照单改完转绿：16 项、12 处口径已核对、问题 0 处 |
+| 脚本自检 | `check-script-safety.sh`：**27 个脚本**全过 |
+
+**改动文件**
+
+- `scripts/check-baseline-modules.sh`（新增）：五个基线文件的孤儿 + 覆盖率覆盖缺口 + 模块数下限自检
+- `scripts/healthcheck.sh`：接入第 16 项、单模块加 `基线对齐[全仓项]`、15→16 项与第 17 项口径
+- `TESTING.md`：§10 表格加第 16 项、§6/§7/§11 口径同步
+- `AGENTS.md`：`L1 16 项`、`PASS 16 / FAIL 0`
+- `HEALTHCHECK.md`：生成物，跑两遍 `healthcheck-report.sh`
+
+### 4.6.332 16 项静态体检只有 4 项在 CI 跑：守门只守本地
+
+**问题**
+
+`structure` job 里只有两步：`mvn -B -ntp -N -DskipTests verify`（根 pom 的 verify 阶段绑了
+包结构 / 端口对账 / BOM 覆盖 / 空壳测试四项）和 `check-script-safety.sh`。
+而 `healthcheck.sh --all` 已经是 **16 项**——错误信封、控制器 4xx、框架文案、骨架包、
+Jackson 代际、H2 残留、文档数字、版本一致、配置键消费、基线对齐、测试卫生这些
+**从来没有在 CI 里跑过**。
+
+后果很具体：守门规则只在"人记得跑"的时候生效。push 前忘了 `./scripts/healthcheck.sh --all`，
+CI 照样四个 job 全绿；而 `AGENTS.md` 第 3 节把它写成"改完必须过"的硬要求——
+规则与执行是两件事。
+
+**修法**
+
+1. `structure` job 加一步"全仓静态体检"：`./scripts/healthcheck.sh --all`。
+   纯文本扫描、不起容器、不联网（依赖巡检是独立的 `deps` job，所以**不加** `--with-deps`，
+   避免 runner 出口 IP 被 Central 限流时把整张体检表判红）。
+2. job 名从"结构检查（骨架包 / 端口 / BOM 覆盖 / 空壳）"改为"结构检查（全仓静态体检）"——
+   原名只说四项，已经名不副实。
+3. 步骤名**不带数字**（"全仓静态体检"而不是"全仓静态体检（16 项）"）：数字写进 CI 又是一份
+   会漂移的副本，4.6.329 刚把这类副本清过一次，不在这里再造一个。
+4. 耗时可控：本机 28 秒；`structure` job 的 `timeout-minutes: 15` 不需要动。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 本地按 CI 顺序复现三步 | `mvn -N -DskipTests verify` → BUILD SUCCESS（4.8s）；`check-script-safety.sh --strict` → 27 个脚本全过；`healthcheck.sh --all` → **PASS 16 / FAIL 0**（28s） |
+| YAML | `yaml.safe_load` 通过；job 列表仍是 `deps / structure / mutation / full`；`structure` 5 步（checkout、镜像、setup-java、结构检查、脚本自检、全仓静态体检） |
+| 失败传导 | `healthcheck.sh` 有 FAIL 时本来就 `exit 1`（4.6.329 之前观察过 `PASS 14 / FAIL 1`），step 会直接红，不需要额外包装 |
+
+**改动文件**
+
+- `.github/workflows/ci.yml`：`structure` job 加"全仓静态体检"步骤、job 名改为"结构检查（全仓静态体检）"、注释写明为什么只有 4 项在跑时要补这一步
+- `README.md`：CI 表 `structure` 行改为"全仓静态体检（含根 pom 的四项结构检查 + 脚本自检）"
+- `TESTING.md`：§11 第 5 步补"CI 的 `structure` job 也跑这一条（不带 `--with-deps`）"
+- `AGENTS.md`：§7 末补"CI 的 `structure` job 每次 push 也跑 `healthcheck.sh --all`"
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

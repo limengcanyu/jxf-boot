@@ -97,7 +97,7 @@ mvn -B verify -Pcoverage -Pintegration             # 全量 + 覆盖率，约 1 
 | Job | 内容 | 触发 |
 | :--- | :--- | :--- |
 | `deps` | 依赖最新版巡检（只读 Central，不拦构建，结果进 job summary） | 定时 + 手动 |
-| `structure` | 四项结构检查，几十秒出结果 | 每次 push / PR |
+| `structure` | 全仓静态体检（含根 pom 的四项结构检查 + 脚本自检），纯文本扫描约 30 秒 | 每次 push / PR |
 | `mutation` | 变异测试按白名单拆 3 片（`--shard 1/3`…`3/3`），卡断言强度基线 | 每次 push / PR |
 | `full` | 全量 `verify -Pintegration -Pcoverage`（单测 + Testcontainers 集成 + 覆盖率门槛）+ 启动冒烟（21 个模块 `java -jar` 真起一次），失败时上传报告 | 每次 push / PR |
 
