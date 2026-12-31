@@ -697,6 +697,164 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `README.md`：CI 表 `full` 行补冒烟
 - `AGENTS.md`：第 7 节末说明 CI 每次 push 也跑；第 8 节第 5 条补 `deps` job 与冒烟
 
+### 4.6.328 版本号一致性：发版要手工改 130 多个文件，没有任何一条命令会查它
+
+**问题**
+
+发版第 2 步是批改版本号：根 pom 与 75 个子模块的 `<parent><version>`，加上 58 份 md 里的 jar 名与
+"当前版本"声明，一次动 130 多个文件。改错不会让构建变红，只会让**读者照抄的命令指向不存在的文件**。
+26 个脚本里没有任何一个查这件事，于是漏改一直活着：
+
+- `asura-auto-configuration/README.md`：`asura-auto-configuration-1.6.0-exec.jar`（版本已到 1.6.10）
+- `asura-admin/README.md`：`asura-admin-1.6.0-client.jar`（同上）
+
+两处漏在同一类形态上：批量 sed 只匹配 `-<版本>-SNAPSHOT.jar`，而这两个是**带 classifier 的
+`-exec.jar` / `-client.jar`**。同一份发版清单里"主体 jar"被改到了、"旁路可执行包"没改到，
+这种漏法靠人眼逐行看 README 的概率极低。
+
+**修法**
+
+1. 新增 `scripts/check-version-consistency.sh`，真值只有一个：根 pom 的 `<version>`。查四类：
+   模块 pom 的 `<parent><version>`（模块自声明 `<version>` 时一并查）、文档里
+   `asura-xxx-<版本>(-exec|-client)?.jar` 的版本段、`版本 \`x.y.z\`` 这种"当前版本"声明、
+   以及任何 `x.y.z-SNAPSHOT` 字面量。XML 用 `ElementTree` 解析而非正则，避免 `<parent>` 与
+   模块自身 `<version>` 混淆。
+2. 历史记录整文件跳过：`MODULE_REVIEW.md`（条目只增不改）、`docs/history/**`、`docs/testing/MODULE-NOTES.md`。
+   `tag \`v1.6.9\`` 这类"上一版发布"按**片段**遮掉而不是整行跳过——第一版写成整行 `continue`，
+   结果 README 第 8 行"版本 `1.6.10-SNAPSHOT`（上一版发布为 tag `v1.6.9`）"两句话在同一行，
+   这条"当前版本"声明从此永远查不到，是反向验证时才发现的。
+3. 接进体检作**第 13 项**（原"测试卫生"顺延第 14，联网的"依赖最新版"顺延第 15）；发版闸门第 5 步
+   本来就跑 `healthcheck.sh --all`，所以 `release-check.sh` 不新增步骤即可覆盖发版场景。
+4. `healthcheck-report.sh` 的结论原先写死 `PASS 13 / FAIL 0`、清单也是手抄的一份。加项之后这份
+   "快照"还会继续说 13——同一事实存了三处。改成**实跑 `healthcheck.sh --all` 再取结论**，
+   顺带解决"体检红了报告还说全绿"的隐患。
+5. `healthcheck.sh --help` 的 `sed -n '2,32p'` 换成 `awk` 打到 `set -uo pipefail` 为止：
+   头部注释多一行就会截断，和 4.6.326 在 `release-check.sh` 里修的是同一个坑。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 首次扫描 | 命中 2 处（两处 classifier jar 名），修完转绿 |
+| 反向①：README 当前版本行回落 1.6.9 | `✗ README.md:8："当前版本"声明 ≠ 根版本`，exit 1 |
+| 反向②：模块 pom 父版本改 1.6.9 | `✗ asura-kafka/pom.xml <parent><version>`，exit 1 |
+| 反向③：`-client.jar` 名改回 1.6.0 | `✗ asura-admin/README.md:30`，exit 1 |
+| 反向④：任意 md 里塞 `1.6.9-SNAPSHOT` | `✗ PROJECT_CONTEXT.md:115：残留别的 SNAPSHOT 版本`，exit 1 |
+| 恢复后 | `✓ 版本一致`，exit 0；75 个 pom + 全仓 md 全对齐 |
+| 全仓体检 | **PASS 14 / FAIL 0**，28s |
+| 脚本自检 | `check-script-safety.sh`：**25 个脚本**语法与裸变量检查全过 |
+| 体检总表 | `healthcheck-report.sh` 重生成，结论 `PASS 14 / FAIL 0`（39s，其中 28s 是实跑体检） |
+
+**改动文件**
+
+- `scripts/check-version-consistency.sh`（新增）：四类判定 + 历史白名单 + `--strict`
+- `scripts/healthcheck.sh`：接入第 13 项、单模块分支加 `版本一致[全仓项]`、13→14 项、`--help` 去行号硬编码
+- `scripts/healthcheck-report.sh`：加"版本一致"行、结论与"14 项体检（全仓）"改为实跑派生
+- `asura-auto-configuration/README.md`、`asura-admin/README.md`：jar 名改回 `1.6.10-SNAPSHOT`
+- `TESTING.md`：§10 改 14 项、新增第 13 项与两段成因说明、§6.5/§7/§11 的 13 项口径同步
+- `AGENTS.md`：§3"L1 十四项"、`PASS 14 / FAIL 0`
+- `HEALTHCHECK.md`：生成物，重跑 `healthcheck-report.sh`
+
+### 4.6.329 体检项数写在 5 个地方：加第 13 项时全靠手改
+
+**问题**
+
+4.6.328 加"版本一致"这一项，改完脚本要同步把"13 项"改成"14 项"，一共动了 5 处：
+`healthcheck.sh` 的表头与头注释、`TESTING.md` 里 7 句话、`AGENTS.md` 的"L1 十四项"、
+`healthcheck-report.sh` 的固定文案、`HEALTHCHECK.md` 生成物。这不是"这次麻烦了一下"，
+是**每次加项都会重演一遍**，而漏一处的后果是文档与实跑不一致，
+最坏情况是"文档说 13 项全 PASS、实际跑了 14 项还带着一个红的"。
+
+`healthcheck-report.sh` 更能说明问题：它的结论原先直接写死 `PASS 13 / FAIL 0`，
+加项之后它照样输出 13；甚至体检本身红了，这份"快照"也照样说全绿。
+
+**修法**
+
+1. `healthcheck.sh` 不再写死项数：表头只输出"全仓静态体检"，汇总行打印
+   `PASS ${PASS} / FAIL ${FAIL}（共 $((PASS + FAIL)) 项）`——项数就是实际记录条数。
+2. `healthcheck-report.sh` 的项数与结论都从**实跑输出**里取
+   （`PASS n / FAIL m`、`共 N 项`），"第 N+1 项依赖最新版"也据此生成，不再自己维护一份。
+3. `check-doc-numbers.sh` 增加第 4 个维度：真值 = `healthcheck.sh` 全仓分支里真正会跑的
+   `run_check` 条数（`--with-deps` 那条不计），与 `TESTING.md`（7 处）、`AGENTS.md`（2 处）、
+   `HEALTHCHECK.md`（3 处）共 12 处"N 项"口径逐一比对；口径找不到（措辞被改写）时打印
+   `⚠ 没找到口径` 清单，避免"改了措辞导致永远不被校验"。
+4. `AGENTS.md` 的"L1 十四项"改阿拉伯数字"L1 14 项"——中文数字没法机器校验。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 正常态 | `体检项数口径：healthcheck.sh 全仓分支实际 14 项；文档里 12 处口径已核对`，exit 0 |
+| 反向A：脚本里加一条 `run_check`、文档不改 | 12 处逐条点名（`TESTING.md:848/856/998/999/1026/1043/1066`、`AGENTS.md:48/52`、`HEALTHCHECK.md:5/9/165`），`实际 15 项` |
+| 反向B：只把 `TESTING.md` 的"全仓 14 项"改成 13 | `TESTING.md:998 怎么跑：全仓写 13 项，healthcheck.sh 实际 14 项`，**exit 1** |
+| 踩坑记录 | 解析器第一版取到了文件里第一个 `if [[ -z "$MODULE" ]]`（那是表头块，不含 `run_check`），算出 0 项、12 处全报；改成"取 `run_check` 最多的块"后正确 |
+| 踩坑记录 | 汇总行写 `$FAIL（共…` 时被 bash 当成变量名 `FAIL（共`，`set -u` 直接报 unbound——正是 `check-script-safety.sh` 查的"裸变量紧贴非 ASCII"，改成 `${FAIL}` |
+| 全仓体检 | `PASS 14 / FAIL 0（共 14 项）`，49s |
+| 体检总表 | 重生成后仍是 `PASS 14 / FAIL 0`、`## 一、14 项体检`，但这次是**派生**出来的 |
+| 脚本自检 | `check-script-safety.sh`：25 个脚本全过；`check-doc-numbers.sh`：问题 0 处 |
+
+**改动文件**
+
+- `scripts/check-doc-numbers.sh`：新增 `healthcheck_item_count()` / `check_healthcheck_items()` 与第 4 个维度，12 处口径表 `HC_PATTERNS`
+- `scripts/healthcheck.sh`：表头去项数、汇总行打印实际项数
+- `scripts/healthcheck-report.sh`：项数与结论改为实跑派生
+- `TESTING.md`：§10 补"体检项数怎么被校验"一段（含反向示例）
+- `AGENTS.md`：`L1 十四项` → `L1 14 项`
+- `HEALTHCHECK.md`：生成物，重跑 `healthcheck-report.sh`
+
+### 4.6.330 配置键写成"没人读"也不会报错：Boot 对未知键默认忽略
+
+**问题**
+
+`@ConfigurationProperties` 的未知键在 Spring Boot 里**默认被忽略**，只有显式
+`ignoreUnknownFields = false` 才在启动时报错。于是把 `asura.lock.lease-time-seconds` 写成
+`lease-time-second`，应用的启动、测试、启动冒烟全都正常，配置**永远不生效**：
+读者改了 yml 看不到任何变化，唯一的信号是"感觉行为不对"。这和第 15 项要防的东西同一族——
+不是代码错了，而是代码根本没看到这段配置。
+
+全仓 `asura.*` 配置键 76 个（叶子 51 个），此前没有任何脚本核对它们是否真的被读。
+
+**修法**
+
+1. 新增 `scripts/check-config-keys.sh`：只查本仓库命名空间 `asura.*`，只查**叶子键**
+   （`asura.task` 这类父级在 Spring 眼里不是配置项）。判"有消费者"要满足其一：
+   `${键}` / `${键:默认值}` 占位符、`"键"` 字面引用（`environment.getProperty(...)`、
+   `@ConditionalOnProperty(name=...)`）、命中某个 `@ConfigurationProperties(prefix=...)`。
+2. 自检必须做：`asura.*` 叶子少于 `MIN_KEYS=10`、或扫不到任何 main java → 直接报错。
+   否则 yml 目录结构一变，脚本会"永远全部通过"——这类守门脚本最危险的失效方式就是静默。
+3. 接进体检作**第 15 项**（联网的"依赖最新版"顺延第 16 项）。
+
+**踩坑（都是反向验证逼出来的）**
+
+- 第一版用 `key in blob` 判消费，`asura.task.worker`（拼错）是 `asura.task.workers` 的**前缀子串**，
+  被判成"有人读"；改整词后才发现更大的问题：`asura.task.workers` 出现在异常文案
+  `"asura.task.workers 必须大于 0"` 里，于是**把消费方删掉都发现不了**。
+  最终只认 `${...}` 占位符与 `"键"` 字面量两种引用形态。
+- 收紧之后正常态冒出 5 处假问题（`asura.graphql`、`asura.graphql.cors`、`asura.redisson`、
+  `asura.skywalking`、`asura.task`），逐个核对发现全是父级容器键——补"只查叶子"才归零。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 正常态 | `51 个 asura.* 叶子配置键都有消费者`，exit 0（扫描 1363 个 main java、36 个前缀、568 个 yml 键） |
+| 反向A：把 `@Value` 的键改成 `${asura.task.size:2}` | `✗ asura-redisson/src/main/resources/application.yml:13 配置键 asura.task.workers 没有消费者`，exit 1 |
+| 反向B：yml 里 `workers` 拼成 `worker` | 同一条路径点名 `asura.task.worker`，exit 1 |
+| 反向C：`asura` 块内新增 `ghost-flag: true` | 点名 `asura.task.ghost-flag`，exit 1 |
+| 反向D：把 `NAMESPACE` 改成 `asurax`（模拟扫描失效） | `✗ asurax.* 键只有 0 个（下限 10），扫描大概率失效`，exit 1 |
+| 全仓体检 | **PASS 15 / FAIL 0（共 15 项）**，26~29s |
+| 脚本自检 | `check-script-safety.sh`：**26 个脚本**全过 |
+| 项数口径 | `check-doc-numbers.sh`：15 项、12 处口径已核对、问题 0 处（加项后它先报红、照单改完转绿，一次走通） |
+
+**改动文件**
+
+- `scripts/check-config-keys.sh`（新增）：叶子键消费判定 + 自检下限 + `--strict`
+- `scripts/healthcheck.sh`：接入第 15 项、单模块加 `配置键消费[全仓项]`、14→15 项与第 16 项口径
+- `scripts/check-doc-numbers.sh`：§11 那句的匹配模式放宽成 `等 N 项 |`（原模式写死了中间那几个检查名，加项就失配）
+- `TESTING.md`：§10 表格加第 15 项、补成因与"加新项的固定动作"（含生成物要跑两遍的原因）
+- `AGENTS.md`：`L1 15 项`、`PASS 15 / FAIL 0`
+- `HEALTHCHECK.md`：生成物，跑两遍 `healthcheck-report.sh`
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
