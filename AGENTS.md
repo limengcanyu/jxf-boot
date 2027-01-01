@@ -16,7 +16,7 @@
 | 全仓当前体检快照 | `HEALTHCHECK.md`（**生成物**，`./scripts/healthcheck-report.sh` 重写，别手改） |
 | 某个配置项归哪个工具管、为什么改了不生效 | `docs/reference/`（目前有 `MAVEN-TEST-JVM-ARGS.md`：测试 JVM 参数与 JaCoCo 的关系） |
 
-技术基线：Java **25**、Spring Boot **4.2.1**（Spring Framework 7）、Maven 3.9+、版本 `1.6.10`、
+技术基线：Java **25**、Spring Boot **4.2.1**（Spring Framework 7）、Maven 3.9+、版本 `1.6.11-SNAPSHOT`、
 75 个子模块、开发分支 `spring-boot-4.x`、发版线在 `main`。
 
 ## 2. 开工前自检
@@ -45,11 +45,11 @@ export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1
 # 4) 断言强度（改了被测逻辑或断言就跑）
 bash scripts/mutation-check.sh <模块> --show 5
 
-# 全仓体检（L1 19 项，30 秒）
+# 全仓体检（L1 20 项，30 秒）
 ./scripts/healthcheck.sh --all
 ```
 
-`./scripts/healthcheck.sh --all` 必须 **PASS 19 / FAIL 0**；`check-doc-numbers.sh` 必须 **问题 0 处**。
+`./scripts/healthcheck.sh --all` 必须 **PASS 20 / FAIL 0**；`check-doc-numbers.sh` 必须 **问题 0 处**。
 
 **体检结论要在干净检出里拿**：本地工作区常有未提交的修正，`./scripts/healthcheck.sh --all` 在这里绿
 不代表提交内容绿。推之前用 `git worktree add /tmp/precheck <sha>` 开一份干净检出再跑一遍，
@@ -92,7 +92,7 @@ bash scripts/mutation-check.sh <模块> --show 5
 
 | 症状 | 真因 |
 | --- | --- |
-| `Could not find artifact ...:1.6.10` | 本地 `~/.m2` 没装该 SNAPSHOT，先 `mvn -pl <模块> -am -DskipTests install` |
+| `Could not find artifact ...:1.6.11-SNAPSHOT` | 本地 `~/.m2` 没装该 SNAPSHOT，先 `mvn -pl <模块> -am -DskipTests install` |
 | `posix_fallocate ... error number 28` / `No space left on device` | Docker 虚拟盘被匿名卷塞满，跑 `./scripts/clean-testcontainers.sh` |
 | 单测绿、IT 报 `No default constructor found` | 给类加了第二个构造器却没给 Spring 用的那个标 `@Autowired` |
 | 本地红、CI 绿（或反过来）的计时/端口断言 | 断言赌了"时间已过去 1 秒"或"端口没被别人抢"，要改成注入时钟 / 换端口重试 |
@@ -112,4 +112,4 @@ CI 的 `structure` job 每次 push 也会跑 `./scripts/healthcheck.sh --all`（
 3. 验收：第 3 节四道闸 + `./scripts/healthcheck.sh --all` + `check-script-safety.sh`（改了 `scripts/` 时）。
 4. 文档：第 6 节四项。
 5. 提交推送 → 看 CI 四个 job（`structure`、`mutation` 3 分片、`full`、`deps` 仅定时）全绿，再合并 `main`。
-   `full` 里含启动冒烟（21 个模块 `java -jar`），所以"包起不来"在合并前就会被拦。
+   `full` 里含启动冒烟（41 个模块 `java -jar`），所以"包起不来"在合并前就会被拦。

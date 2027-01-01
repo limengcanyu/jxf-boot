@@ -1,12 +1,12 @@
 # 模块体检总表
 
-生成时间：2027-01-01 09:49　|　生成命令：`./scripts/healthcheck-report.sh`
+生成时间：2027-01-01 16:43　|　生成命令：`./scripts/healthcheck-report.sh`
 
-本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 19 项，全仓一次跑完约 30~50 秒（纯文本扫描，不起容器）。
+本表是 `scripts/healthcheck.sh` 的持久化快照。判定标准固定为 20 项，全仓一次跑完约 30~50 秒（纯文本扫描，不起容器）。
 
-第 20 项「依赖最新版」是唯一需要联网的检查，因此不并入默认 19 项：`./scripts/healthcheck.sh --all --with-deps` 才会跑（约 20 秒，只读 Central，不改任何文件）。
+第 21 项「依赖最新版」是唯一需要联网的检查，因此不并入默认 20 项：`./scripts/healthcheck.sh --all --with-deps` 才会跑（约 20 秒，只读 Central，不改任何文件）。
 
-## 一、19 项体检
+## 一、20 项体检
 
 | # | 检查项 | 脚本 | 作用 |
 | :-- | :--- | :--- | :--- |
@@ -25,12 +25,12 @@
 | 13 | 版本一致 | `check-version-consistency.sh` | 模块 pom 父版本与文档里的版本字面量都等于根 pom 版本 |
 | 14 | 测试卫生 | `check-test-hygiene.sh` | 没有 @MockBean、方法内新建 HTTP 客户端 |
 
-| 20 | 依赖最新版（可选，联网） | `check-deps-latest.sh` | 受管第三方坐标 vs Central 最新版；同时查同一坐标多 pom 版本分裂 |
+| 21 | 依赖最新版（可选，联网） | `check-deps-latest.sh` | 受管第三方坐标 vs Central 最新版；同时查同一坐标多 pom 版本分裂 |
 
 ## 二、当前基线
 
 ```
-PASS 19 / FAIL 0
+PASS 20 / FAIL 0
 ```
 
 三项带 baseline 棘轮：Jackson 代际（1 条，asura-tree 已登记理由）、测试卫生（0 处存量）、文档数字（全仓模式只提示，单模块模式才判定）。
@@ -40,17 +40,17 @@ PASS 19 / FAIL 0
 | # | 模块 | 分组 | 类型 | 端口 | 单测 | 集成 | IT 文件 | IT 依赖 | 待办 |
 | --: | :--- | :--- | :--- | --: | --: | --: | --: | :--- | :--- |
 | 1 | `asura-admin` | P1 安全与数据一致性 | 应用 | 8158 | 24 | 12 | 2 | 嵌入式 | — |
-| 2 | `asura-ai` | P4 其余模块 | 应用 | 8132 | 285* | 20 | 3 | 需 Docker | — |
+| 2 | `asura-ai` | P4 其余模块 | 应用 | 8132 | 285 | 20 | 3 | 需 Docker | — |
 | 3 | `asura-ai-alibaba` | P4 其余模块 | 应用 | 8176 | 182 | 10 | 1 | 嵌入式 | — |
 | 4 | `asura-arthas` | P4 其余模块 | 应用 | 8091 | 50 | 14 | 1 | 嵌入式 | — |
 | 5 | `asura-async` | P2 消息中间件 | 应用 | 8101 | 52 | 12 | 4 | 嵌入式 | — |
 | 6 | `asura-auto-configuration` | P4 其余模块 | 应用 | 8151 | 23 | 7 | 2 | 嵌入式 | — |
 | 7 | `asura-basic` | P4 其余模块 | 应用 | 8174 | 61 | 21 | 3 | 嵌入式 | — |
-| 8 | `asura-batch` | P1 安全与数据一致性 | 应用 | 8071 | 91 | 24 | 5 | 需 Docker | 数字待复核 |
+| 8 | `asura-batch` | P1 安全与数据一致性 | 应用 | 8071 | 91 | 24 | 5 | 需 Docker | — |
 | 9 | `asura-bom` | P4 其余模块 | 纯 pom | — | — | — | 0 | — | — |
 | 10 | `asura-caffeine` | P4 其余模块 | 应用 | 8178 | 53 | 13 | 2 | 嵌入式 | — |
 | 11 | `asura-camunda` | P4 其余模块 | 应用 | 8186 | 154 | 26 | 4 | 嵌入式 | — |
-| 12 | `asura-code-executor` | P4 其余模块 | 应用 | 8170 | 120 | 16 | 2 | 嵌入式 | 数字待复核 |
+| 12 | `asura-code-executor` | P4 其余模块 | 应用 | 8170 | 120 | 16 | 2 | 嵌入式 | — |
 | 13 | `asura-database-samples` | P1 安全与数据一致性 | 应用 | 8112 | 105 | 53 | 8 | 需 Docker | — |
 | 14 | `asura-common` | P4 其余模块 | 库 | — | 50 | — | 0 | — | — |
 | 15 | `asura-completablefuture` | P4 其余模块 | 应用 | 8187 | 45 | 6 | 1 | 嵌入式 | — |
@@ -58,12 +58,12 @@ PASS 19 / FAIL 0
 | 17 | `asura-consul` | P3 注册配置与 Web 出口 | 应用 | 8153 | 12 | 6 | 1 | 需 Docker | — |
 | 18 | `asura-cosid` | P4 其余模块 | 应用 | 8192 | 29 | 15 | 2 | 需 Docker | — |
 | 19 | `asura-custom-starter` | P4 其余模块 | 库 | — | 24 | — | 0 | — | — |
-| 20 | `asura-custom-starter-test` | P4 其余模块 | 应用 | 8092 | 18* | 7* | 3 | 嵌入式 | — |
+| 20 | `asura-custom-starter-test` | P4 其余模块 | 应用 | 8092 | 18 | 7 | 3 | 嵌入式 | — |
 | 21 | `asura-ddd-structure` | P4 其余模块 | 应用 | 8106 | 145 | 13 | 2 | 需 Docker | — |
 | 22 | `asura-deploy` | P4 其余模块 | 应用 | 8160 | 12 | 4 | 1 | 嵌入式 | — |
 | 23 | `asura-disruptor` | P2 消息中间件 | 应用 | 8179 | 46 | 10 | 1 | 嵌入式 | — |
 | 24 | `asura-elasticsearch` | P4 其余模块 | 应用 | 8097 | 107 | 20 | 2 | 需 Docker | — |
-| 25 | `asura-fastexcel` | P4 其余模块 | 应用 | 8173 | 104 | 18 | 2 | 嵌入式 | 数字待复核 |
+| 25 | `asura-fastexcel` | P4 其余模块 | 应用 | 8173 | 104 | 18 | 2 | 嵌入式 | — |
 | 26 | `asura-flaw` | P4 其余模块 | 应用 | 8140 | 25 | 5 | 1 | 需 Docker | — |
 | 27 | `asura-flowable` | P4 其余模块 | 应用 | 8098 | 144 | 24 | 3 | 嵌入式 | — |
 | 28 | `asura-graphql` | P3 注册配置与 Web 出口 | 应用 | 8100 | 106 | 22 | 1 | 嵌入式 | — |
@@ -74,10 +74,10 @@ PASS 19 / FAIL 0
 | 33 | `asura-i18n` | P4 其余模块 | 应用 | 8164 | 86 | 14 | 1 | 嵌入式 | — |
 | 34 | `asura-jackson` | P4 其余模块 | 应用 | 8184 | 63 | 2 | 1 | 嵌入式 | — |
 | 35 | `asura-jwt` | P1 安全与数据一致性 | 应用 | 8189 | 86 | 2 | 1 | 嵌入式 | — |
-| 36 | `asura-kafka` | P2 消息中间件 | 应用 | 8096 | 80 | 15 | 2 | 嵌入式 | 数字待复核 |
+| 36 | `asura-kafka` | P2 消息中间件 | 应用 | 8096 | 80 | 15 | 2 | 嵌入式 | — |
 | 37 | `asura-knife4j` | P3 注册配置与 Web 出口 | 应用 | 8177 | 50 | 11 | 1 | 嵌入式 | — |
 | 38 | `asura-liteflow` | P4 其余模块 | 应用 | 8100 | 86 | 19 | 4 | 嵌入式 | — |
-| 39 | `asura-log` | P4 其余模块 | 应用 | 8155 | 56* | 9 | 1 | 嵌入式 | — |
+| 39 | `asura-log` | P4 其余模块 | 应用 | 8155 | 56 | 9 | 1 | 嵌入式 | — |
 | 40 | `asura-logstash` | P3 注册配置与 Web 出口 | 应用 | 8154 | 41 | 8 | 3 | 嵌入式 | — |
 | 41 | `asura-modulith-structure` | P4 其余模块 | 应用 | 8105 | 80 | 15 | 4 | 需 Docker | — |
 | 42 | `asura-monitor` | P3 注册配置与 Web 出口 | 应用 | 8156 | 17 | 13 | 3 | 嵌入式 | — |
@@ -96,7 +96,7 @@ PASS 19 / FAIL 0
 | 55 | `asura-redis` | P4 其余模块 | 应用 | 8091 | 98 | 17 | 6 | 需 Docker | — |
 | 56 | `asura-redis-jedis` | P4 其余模块 | 应用 | 6379 | 56 | 21 | 2 | 需 Docker | — |
 | 57 | `asura-redis-reactive` | P4 其余模块 | 应用 | 8131 | 113 | 28 | 1 | 需 Docker | — |
-| 58 | `asura-redisson` | P4 其余模块 | 应用 | 8093 | 89 | 15 | 5 | 需 Docker | 数字待复核 |
+| 58 | `asura-redisson` | P4 其余模块 | 应用 | 8093 | 89 | 15 | 5 | 需 Docker | — |
 | 59 | `asura-redisson-interface` | P4 其余模块 | 库 | — | 23 | — | 0 | — | — |
 | 60 | `asura-resilience` | P4 其余模块 | 应用 | 8142 | 43 | 18 | 4 | 嵌入式 | — |
 | 61 | `asura-restful` | P3 注册配置与 Web 出口 | 应用 | 8141 | 119 | 20 | 2 | 嵌入式 | — |
@@ -139,7 +139,7 @@ PASS 19 / FAIL 0
 
 ## 五、单模块验收标准
 
-1. `./scripts/healthcheck.sh <模块>` 19 项全 PASS
+1. `./scripts/healthcheck.sh <模块>` 20 项全 PASS
 2. 单测通过，分支覆盖率不低于 85%（低于时在 MODULE_REVIEW 写明理由）
 3. 该模块的 IT 全绿；跑完容器数归零
 4. 四份文档同步：模块 README、TESTING.md、MODULE_REVIEW.md、ARCHITECTURE.md
@@ -162,7 +162,7 @@ PASS 19 / FAIL 0
 | 项 | 结果 |
 | :--- | :--- |
 | 模块覆盖 | **75 / 75**，每个模块在 `MODULE_REVIEW.md`（`4.6.313` 起）或归档卷 `docs/history/MODULE_REVIEW-vol1-4.1-4.6.312.md` 都有一条 `4.6.NNN` 记录 |
-| 19 项体检（全仓） | PASS 19 / FAIL 0 |
+| 20 项体检（全仓） | PASS 20 / FAIL 0 |
 | 单模块体检 | P1（13）、P2（6）、P3（10）逐个走完；P4 里 `common`、`fastexcel`、纯 pom 四兄弟、`redisson`、`elasticsearch` 在本轮复核，其余模块在更早的 `4.6.x` 轮次已闭环 |
 | 全仓回归 | `mvn -o -Dtest='!*IT' test`：70 个有测试的模块 **5365 条单测全绿**（2026-12-23） |
 | 存量基线 | 测试卫生 **0 处**；Jackson 2 余 **1 条**（asura-tree，理由见 `scripts/jackson2-baseline.txt`） |

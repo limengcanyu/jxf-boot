@@ -10,8 +10,8 @@
 #      但这里直接 `java -jar app.jar`，不写类名，所以与类名无关。
 #
 # 用法（在模块目录下，先 mvn package）：
-#   docker build -f ../../docs/docker/Dockerfile -t asura-basic:1.6.10 .
-#   docker run --rm -p 8081:8081 asura-basic:1.6.10
+#   docker build -f ../../docs/docker/Dockerfile -t asura-basic:1.6.11-SNAPSHOT .
+#   docker run --rm -p 8081:8081 asura-basic:1.6.11-SNAPSHOT
 
 FROM eclipse-temurin:25-jdk AS builder
 WORKDIR /build

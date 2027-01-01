@@ -1,0 +1,44 @@
+# 启动冒烟豁免清单（"为什么这个可启动模块不在 smoke-baseline.txt 里"）
+#
+# 每一个**有 main 类 / @SpringBootApplication** 的模块，必须二选一：
+#   - 进 scripts/smoke-baseline.txt：承诺每次发版都能 `java -jar` 起来；
+#   - 进本文件：写明它为什么进不去，以及哪一次实测证明了这一点。
+#
+# 为什么要有这份清单（4.6.337）：baseline 原先是一份手维护的白名单，文档里说
+# "不在名单的只有三类（要 MySQL / 要别的中间件 / 库模块）"。实际数下来：67 个模块有 main 类，
+# baseline 只 21 个，文档解释的不到一半——剩下 30 多个模块**既没冒烟、也没人解释为什么**。
+# 新加一个可启动模块忘了进 baseline，`java -jar` 起不起得来从此无人验证，直到发版当天才发现。
+#
+# 规矩（scripts/check-smoke-coverage.sh 会查）：
+#   1. 原因码必须是白名单里的值，不许写"other"绕过；
+#   2. 本文件里的模块必须**仍然存在、并且仍然有 main 类**——模块被删/改名/退回库模块后
+#      这一行必须删掉，否则将来同名模块复用时会被这份陈旧豁免自动放行；
+#   3. 本文件与 smoke-baseline.txt 不许有交集。
+#
+# 格式：模块名<TAB>原因码<TAB>说明（说明里写清"实测看到什么"，别只写"要数据库"）
+asura-ai	mysql	securityConfig 依赖 DataSource，无库即 UnsatisfiedDependencyException
+asura-ai-alibaba	redis	ChatMemory 要 Redis，实测 RedisConnectionFailureException
+asura-batch	mysql	JobRepository 建表要 MySQL
+asura-camunda	camunda	Camunda 引擎启动要建 ACT_* 表
+asura-consul	consul	配置中心在启动前就要连上，实测 APPLICATION FAILED TO START
+asura-cosid	redis	发号器（CosId）要 Redis
+asura-database-samples	mysql	多数据源示例启动即建连
+asura-ddd-structure	mysql	聚合仓储启动即建连
+asura-elasticsearch	elasticsearch	启动即探 9200，实测 Connection refused
+asura-flowable	flowable	Flowable 引擎要建表
+asura-kafka	slow-start	不建连也能起，但要等 Kafka admin 重试到超时（实测 46.6s）；CI 2 核接近 90s 上限，为避免假红不入名单，需要时单独跑
+asura-modulith-structure	mysql	事件发布表在启动时要建
+asura-mongodb	mongo	启动即探 Mongo，实测 MongoSocketOpenException
+asura-mybatis-plus	mysql	启动即建连
+asura-mybatis-plus-druid-dynamic-datasource	mysql	启动即建连，实测 Communications link failure
+asura-mybatis-plus-druid-multi-datasource	mysql	启动即建连，实测 Communications link failure
+asura-mybatis-plus-sharding-jdbc	mysql	启动即建连，实测 Communications link failure
+asura-postgresql	postgresql	启动即建连 PostgreSQL
+asura-pulsar	pulsar	启动即建 producer/consumer
+asura-redis	redis	Redis 监听容器启动即连，实测 Unable to connect to Redis
+asura-redisson	redis	redissonCacheService 建 bean 即连 Redis
+asura-rocketmq	rocketmq	启动即建 producer
+asura-schedule	mysql	调度表在启动时要建
+asura-security	mysql	用户/权限表在启动时要读
+asura-shardingsphere	mysql	分片数据源启动即建连，实测 Communications link failure
+asura-temporal	temporal	Temporal Worker 启动即连 Frontend Service

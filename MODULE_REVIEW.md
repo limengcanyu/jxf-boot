@@ -1176,6 +1176,82 @@ Maven 跑不跑一个测试类，只看**文件名**匹不匹配插件配置的 
 - `TESTING.md`：§10 第 12 项表格行 + 一段成因说明
 - `README.md`：CI 表 `full` 行补上这一步
 
+### 4.6.337 启动冒烟：41 个模块能起却只有 21 个在名单里，剩下 26 个没人解释
+
+**问题**
+
+`scripts/smoke-baseline.txt` 是一份手维护的白名单。`TESTING.md` §12 原话是"现在名单 21 个模块，
+不在名单里的分三类"——要 MySQL 的 11 个、要别的中间件的 3 个、库模块 4 个，加起来 18 个，
+21 + 18 = 39。可实测一扫：**全仓 67 个模块有 `main` 方法或 `@SpringBootApplication`**。
+
+也就是说有 28 个模块既不在名单里、也没有任何一处解释"它为什么进不去"。它们从来没被 `java -jar`
+冒烟过，而名字本身看不出来——`asura-graphql`、`asura-arthas`、`asura-logstash`、`asura-flaw`、
+`asura-multi-datasource-transaction`、`asura-neo4j`、`asura-rabbitmq`、`asura-redis-jedis` 这些
+**其实是能直接起的**（实测 3~10 秒），却一直躺在"不在名单"里。
+
+失效形态与前面几轮不同：前几轮是"检查跑了但空转"，这次是**清单本身不完整且不可核对**。
+后果是新增一个可启动模块（或某个库模块加了 `main` 变成应用）时，没人会想到去动 baseline——
+`java -jar` 起不起得来从此无人验证，一直拖到发版当天手试才暴露。同时"要 MySQL"这种口头分类
+也拦不住写错模块名：豁免里写一个不存在或已退回库模块的名字，同样永远绿。
+
+**修法**
+
+1. **先摸清底数**：对 67 个可启动模块逐个实测 `smoke-start.sh --timeout 45`。
+   结果分三类：41 个能起（其中 20 个原先不在名单）、25 个真缺外部服务、1 个能起但慢（kafka）。
+2. `scripts/smoke-baseline.txt`：21 → **41** 个模块（字母序）。新增的 20 个都是"本地没起任何中间件
+   也能到 `Started`"的：纯自足 14 个 + 快速懒连接 6 个（`flaw`、`multi-datasource-transaction`、
+   `neo4j`、`rabbitmq`、`redis-jedis`、`redis-reactive`）。
+3. 新增 `scripts/smoke-exempt.txt`：**26 条**，格式 `模块<TAB>原因码<TAB>实测症状`。
+   原因码白名单 16 个（`mysql` / `postgresql` / `redis` / `mongo` / `elasticsearch` / `neo4j` /
+   `pulsar` / `rocketmq` / `rabbitmq` / `kafka` / `consul` / `nacos` / `temporal` / `camunda` /
+   `flowable` / `slow-start`），**写 `other` 会被判错**——豁免必须说清缺哪一类服务。
+   `asura-kafka` 走 `slow-start`：能起，但要等 Kafka admin 重试到超时，实测 **46.58 秒**，
+   CI 2 核上接近 90 秒上限，为避免假红不入名单。
+4. 新增 `scripts/check-smoke-coverage.sh`，作为体检**第 20 项**接入全仓与单模块（`[全仓项]`）两分支。
+   判定四条：A 每个可启动模块必须二选一（baseline 或 exempt，漏一个就点名）；B 两份清单不许有交集；
+   C 豁免必须仍然值得豁免（模块存在 + 仍有 `main` 类 + 原因码白名单）；D baseline 条目仍须存在且有
+   `main` 类。自检：根 pom `<module>` <60、baseline <20 行、可启动模块 <30 → 直接报错（防解析规则
+   失效后"全部通过"）。它只读文件和 pom，不跑 jar，秒级完成。
+5. 文档：`TESTING.md` §12 把"三类"表换成"41 个 + 26 条豁免按原因码归类"，并写清"67 = 41 + 26"；
+   §11 第 6 步、§6 三档表、§10 项数（19 → 20）、§10 表格新增第 20 行；`AGENTS.md` §3/§8 同步；
+   `README.md` CI 表 `full` 行 21 → 41。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 首轮实测 11 个"看起来自足"的模块 | 11/11 PASS（3.4~10.8 秒） |
+| 再实测 3 个（`graphql` / `arthas` / `logstash`） | 3/3 PASS（3.4~6.9 秒） |
+| 剩下 32 个逐个 `--timeout 45`（`/tmp/smoke-32.log`） | 7 个其实能起（`flaw` 5.77s、`kafka` 46.58s、`multi-datasource-transaction` 5.11s、`neo4j` 9.37s、`rabbitmq` 4.26s、`redis-jedis` 4.11s、`redis-reactive` 4.16s），25 个真失败 |
+| 25 个真失败的症状 | `elasticsearch`：`Connection refused` :9200；`redis`：`Unable to connect to Redis`；`redisson`：`redissonCacheService` 建 bean 失败；`ai`：`securityConfig` UnsatisfiedDependency；`consul`：`APPLICATION FAILED TO START`；`mongodb`：`MongoSocketOpenException`；三个 mybatis-plus / `shardingsphere`：`Communications link failure` |
+| 全量冒烟（41 个） | **41/41 PASS、退出码 0**，总计约 5 分钟（`/tmp/smoke-all2.log`） |
+| 反向 1：把 `asura-mongodb` 的豁免删掉 | 退出码 1：`asura-mongodb：有 main 类 / @SpringBootApplication，但既不在 smoke-baseline.txt，也不在 smoke-exempt.txt——java -jar 起不起得来从此无人验证` |
+| 反向 2：豁免里混进 `asura-admin`（已在 baseline） | 退出码 1：`asura-admin：既在 smoke-baseline.txt 里承诺冒烟，又出现在 smoke-exempt.txt 里——二选一` |
+| 反向 3：baseline 里加不存在的 `asura-ghost-app` | 退出码 1：`scripts/smoke-baseline.txt:55 名单里的模块 asura-ghost-app 不存在` |
+| 反向 4：把豁免原因码改成 `other` | 退出码 1：`asura-mongodb 的原因码「other」不在白名单里`（并列出 16 个可用值） |
+| 反向 5：临时移走 `AsuraMongodbApplication.java`（幽灵豁免） | 退出码 1：`asura-mongodb 已经没有 main 类，不再是可启动应用——这条豁免该删` |
+| 恢复后 | `可启动模块 67 个：冒烟 41 个，豁免 26 个`，✓ 退出码 0 |
+| 全仓体检 | `PASS 20 / FAIL 0`（共 20 项） |
+
+**踩到的坑**
+
+- `smoke-start.sh` 只认根 pom **当前** `version` 的产物。版本刚从 `1.6.10` 切到 `1.6.11-SNAPSHOT`，
+  老 21 个模块的 `target/` 里还是旧版本 jar，首轮全量跑出 `PASS 20 / FAIL 21`，失败原因清一色
+  "没有当前版本的 jar"（`/tmp/smoke-all.log`）。补跑一次全仓 `mvn -DskipTests package`（44.6 秒）
+  后复跑才是 41/41。**教训：切版本号之后、跑冒烟之前，必须先 package 一遍**，否则冒烟的失败
+  全是假红。
+
+**改动文件**
+
+- `scripts/smoke-baseline.txt`：21 → 41 个模块，头注释改指向 `smoke-exempt.txt` 与体检第 20 项
+- `scripts/smoke-exempt.txt`：新增，26 条（含 13 行头注释写清清单位二选一规则）
+- `scripts/check-smoke-coverage.sh`：新增，四条判定 + 三条自检
+- `scripts/healthcheck.sh`：全仓分支加第 20 项"冒烟覆盖"，单模块分支加 `冒烟覆盖[全仓项]`
+- `TESTING.md`：§10 标题/表格（19 → 20 项，新增第 20 行）、§6 三档表、§11 第 6 步、§12 重写
+  "baseline 的规矩"段（41 个 + 26 条豁免归类表 + 为什么必须存在）
+- `AGENTS.md`：§3 两处（L1 20 项 / PASS 20）、§8 启动冒烟 41 个模块
+- `README.md`：CI 表 `full` 行 21 → 41
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
