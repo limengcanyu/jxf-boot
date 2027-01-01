@@ -45,11 +45,11 @@ export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1
 # 4) 断言强度（改了被测逻辑或断言就跑）
 bash scripts/mutation-check.sh <模块> --show 5
 
-# 全仓体检（L1 19 项，30 秒）
+# 全仓体检（L1 20 项，30 秒）
 ./scripts/healthcheck.sh --all
 ```
 
-`./scripts/healthcheck.sh --all` 必须 **PASS 19 / FAIL 0**；`check-doc-numbers.sh` 必须 **问题 0 处**。
+`./scripts/healthcheck.sh --all` 必须 **PASS 20 / FAIL 0**；`check-doc-numbers.sh` 必须 **问题 0 处**。
 
 **体检结论要在干净检出里拿**：本地工作区常有未提交的修正，`./scripts/healthcheck.sh --all` 在这里绿
 不代表提交内容绿。推之前用 `git worktree add /tmp/precheck <sha>` 开一份干净检出再跑一遍，
@@ -112,4 +112,4 @@ CI 的 `structure` job 每次 push 也会跑 `./scripts/healthcheck.sh --all`（
 3. 验收：第 3 节四道闸 + `./scripts/healthcheck.sh --all` + `check-script-safety.sh`（改了 `scripts/` 时）。
 4. 文档：第 6 节四项。
 5. 提交推送 → 看 CI 四个 job（`structure`、`mutation` 3 分片、`full`、`deps` 仅定时）全绿，再合并 `main`。
-   `full` 里含启动冒烟（21 个模块 `java -jar`），所以"包起不来"在合并前就会被拦。
+   `full` 里含启动冒烟（41 个模块 `java -jar`），所以"包起不来"在合并前就会被拦。

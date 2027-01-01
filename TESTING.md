@@ -846,7 +846,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 由此得出一条进白名单的前置条件：**被测类持有静态单例/静态缓存的，测试必须在 `@BeforeEach`
 里重置**，否则变异测试的结论不可信——它报的"存活"可能是假的，报的"被杀"也可能是别的测试顺手杀的。
 
-## 10. 模块体检：19 项与一条命令
+## 10. 模块体检：20 项与一条命令
 
 ### 为什么要有这一层
 
@@ -854,7 +854,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 **漏一条就不会发现**。4.6.190 的 `HttpClient` 连接泄漏就是这么漏的——它不在任何一条命令的覆盖范围里，
 是改 consul IT 时顺手撞见的。质量不能取决于"这一轮有没有想起来查"。
 
-### 19 项
+### 20 项
 
 | # | 检查项 | 脚本 | 失败意味着 |
 | --: | :--- | :--- | :--- |
@@ -877,6 +877,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 | 17 | 文档脚本参数 | `check-doc-script-args.sh` | 文档里的脚本命令传了该脚本不认的参数（命令跑得通，闸门其实没打开） |
 | 18 | 测试可发现 | `check-test-discovery.sh` | 测试类名不在 surefire/failsafe 拾取范围内，写了永远不跑 |
 | 19 | 守门完整性 | `check-guardrail-integrity.sh` | 脚本没接入口 / 体检项只加了一边 / ci.yml 引用了不存在的脚本 |
+| 20 | 冒烟覆盖 | `check-smoke-coverage.sh` | 有 main 类的模块既不在 `smoke-baseline.txt` 也没在 `smoke-exempt.txt` 写明原因（"打出来的 jar 起不起得来"无人验证） |
 
 `check-doc-numbers.sh` 认两种语序：`N 条单元` / `单元测试 N 条`（集成同理）。README 里出现
 "单元测试""集成测试"字样但写不出可解析条数的，行内标 `⚠…没写数字，无法校验`，并在结论后
@@ -1067,8 +1068,8 @@ Jackson 2 与 3 序列化普通 POJO 的输出一致；H2 兼容模式能跑通�
 ### 怎么跑
 
 ```bash
-./scripts/healthcheck.sh                        # 全仓 19 项，30~50 秒，不起容器
-./scripts/healthcheck.sh asura-kafka            # 该模块 19 项 + 单测 + 覆盖率
+./scripts/healthcheck.sh                        # 全仓 20 项，30~50 秒，不起容器
+./scripts/healthcheck.sh asura-kafka            # 该模块 20 项 + 单测 + 覆盖率
 ./scripts/healthcheck.sh asura-kafka --with-it  # 再加 IT，结束后自动清容器
 ./scripts/healthcheck.sh asura-kafka --no-test  # 只跑静态
 ./scripts/it-check.sh asura-kafka               # 只跑该模块的 IT（改完装配/SQL/配置随手验）
@@ -1095,7 +1096,7 @@ Jackson 2 与 3 序列化普通 POJO 的输出一致；H2 兼容模式能跑通�
 
 | 层 | 内容 | 成本 | 起容器 |
 | :--- | :--- | :--- | :--- |
-| L1 | 19 项静态，全仓 | 30~50 秒 | 否 |
+| L1 | 20 项静态，全仓 | 30~50 秒 | 否 |
 | L2 | 单模块单测 + 覆盖率 | 1~3 分钟 | 否 |
 | L3 | 单模块 IT | 1~10 分钟 | 是 |
 
@@ -1112,7 +1113,7 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 
 ### 单模块验收标准
 
-1. `./scripts/healthcheck.sh <模块>` 19 项全 PASS；
+1. `./scripts/healthcheck.sh <模块>` 20 项全 PASS；
 2. 单测通过，分支覆盖率不低于 85%（低于时在 `MODULE_REVIEW` 写明理由）；
 3. 该模块 IT 全绿，跑完 `docker ps -a --filter label=org.testcontainers=true` 为空；
 4. 四份文档同步：模块 `README.md`、`TESTING.md`、`MODULE_REVIEW.md`、`ARCHITECTURE.md`；
@@ -1135,8 +1136,8 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 | 2 | 全仓 install + 覆盖率 | `mvn -B -ntp -fae install -Pcoverage`（完整模式再加 `-Pintegration`） | 有模块编译不过或测试红；`-fae` 一次给全部清单 |
 | 3 | 集成测试不许静默跳过 | `check-it-not-skipped.sh`（读 failsafe 报告的 `tests/skipped/failures/errors`） | **跳过不等于通过**：`disabledWithoutDocker=true` 让整类测试静默跳过、汇总行还是 SUCCESS；报告数为 0 同样判失败 |
 | 4 | 覆盖率：全局 ≥ 75% **且** 无模块跌破基线 | `coverage-summary.sh --fail-under 75` + `--check-baseline` | 全局门槛挡不住单模块退化，见下节。`--skip-it` 模式也跑这条 |
-| 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字/版本一致/配置键消费/基线对齐/测试可发现/守门完整性 等 19 项；**CI 的 `structure` job 也跑这一条**（不带 `--with-deps`，依赖巡检是独立 job） |
-| 6 | 启动冒烟（完整模式与 `--skip-it` 都跑；CI 的 `full` job 也跑） | `smoke-start.sh`：对 baseline 里 21 个模块逐个 `java -jar`，等到 `Started ... in N seconds` 再确认进程还活着 | 打包出来起不来：repackage、`Main-Class`/`Start-Class`、嵌套 jar 类加载、打进 jar 的 `application.yml`——这些单测和 IT 都走不到（见第 12 节） |
+| 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字/版本一致/配置键消费/基线对齐/测试可发现/守门完整性/冒烟覆盖 等 20 项；**CI 的 `structure` job 也跑这一条**（不带 `--with-deps`，依赖巡检是独立 job） |
+| 6 | 启动冒烟（完整模式与 `--skip-it` 都跑；CI 的 `full` job 也跑） | `smoke-start.sh`：对 baseline 里 41 个模块逐个 `java -jar`，等到 `Started ... in N seconds` 再确认进程还活着 | 打包出来起不来：repackage、`Main-Class`/`Start-Class`、嵌套 jar 类加载、打进 jar 的 `application.yml`——这些单测和 IT 都走不到（见第 12 节） |
 | 7 | 变异测试（仅 `--with-mutation`） | `mutation-check.sh --all` | 白名单模块的断言被写弱/被删，覆盖率看不出来（见 9.5 节），CI 上拆 3 片各约 25 分钟 |
 | 8 | 清容器与孤儿卷 | `clean-testcontainers.sh`：容器按 label（带 `-v`）+ 匿名悬空卷 | 不清会占满 Docker 内存与虚拟盘，后面的容器起不来（`io_setup() failed with EAGAIN` / `error number 28`） |
 
@@ -1275,15 +1276,37 @@ release: 1.6.7
   本机没起 MySQL / Redis / Kafka / Nacos / Consul 也能到 `Started`。
 - 出一行 = 它开始依赖外部服务，或不再是可启动应用；两种情况都要在 `MODULE_REVIEW.md` 写原因。
 
-现在名单 21 个模块，全部实测起得来（2.5~10 秒）。不在名单里的分三类：
+现在名单 **41 个模块**，全部实测起得来（2.5~11 秒）。
 
-| 类别 | 模块 | 为什么不在 |
-| :--- | :--- | :--- |
-| 要 MySQL | `ai`、`ai-alibaba`、`ddd-structure`、`modulith-structure`、`database-samples`、`mybatis-plus`、`mybatis-plus-druid-dynamic-datasource`、`mybatis-plus-druid-multi-datasource`、`mybatis-plus-sharding-jdbc`、`shardingsphere`、`schedule` | 启动即建连（`UnsupportedOperationException` / `CJCommunicationsException`），没库就起不来 |
-| 要别的中间件 | `consul`（Consul 配置中心）、`camunda`（Camunda 库表）、`cosid`（Redis 发号） | 同上 |
-| 库模块 | `common`、`custom-starter`、`redisson-interface`、`test` | jar 里根本没有 `Main-Class`，不是应用 |
+### 进不去名单的，必须写明原因（4.6.337）
+
+全仓有 **67 个模块带 `main` 方法或 `@SpringBootApplication`**。名单 41 个，剩下 26 个写在
+`scripts/smoke-exempt.txt`，一行 `模块<TAB>原因码<TAB>实测症状`：
+
+| 原因码 | 模块数 | 模块 |
+| :--- | --: | :--- |
+| `mysql` | 12 | `ai`、`batch`、`database-samples`、`ddd-structure`、`modulith-structure`、`mybatis-plus`、`mybatis-plus-druid-dynamic-datasource`、`mybatis-plus-druid-multi-datasource`、`mybatis-plus-sharding-jdbc`、`schedule`、`security`、`shardingsphere` |
+| `redis` | 4 | `ai-alibaba`、`cosid`、`redis`、`redisson` |
+| `postgresql` | 1 | `postgresql` |
+| `mongo` | 1 | `mongodb` |
+| `elasticsearch` | 1 | `elasticsearch` |
+| `camunda` / `flowable` | 2 | 引擎启动要建自己的表 |
+| `consul` | 1 | 配置中心在启动前就要连上 |
+| `pulsar` / `rocketmq` | 2 | 启动即建 producer |
+| `temporal` | 1 | Worker 启动即连 Frontend Service |
+| `slow-start` | 1 | `kafka`：不建连也能起，但要等 Kafka admin 重试到超时（实测 46.6 秒）；CI 2 核接近 90 秒上限，为避免假红不入名单，需要时单独跑 |
 
 这些模块真要冒烟，得先起依赖服务（Testcontainers 或 compose），那是 IT 的活，不掺到这里。
+
+**为什么这份清单必须存在**：原先只有 baseline 一份手维护白名单，本文档说"不在名单的只有三类"，
+可实测一数：41 个能直接起、26 个真缺服务，两者相加 67——**不多不少**。也就是说旧文档漏掉了
+30 多个模块，"它们为什么不在名单里"从来没有答案。新加一个可启动模块（或某个库模块加了 `main`
+变成应用）时没人会想到去动 baseline，"打出来的 jar 起不起得来"从此无人验证，一直到发版当天手试才暴露。
+
+第 20 项体检 `check-smoke-coverage.sh` 就是守这个：**每个可启动模块必须二选一**（进 baseline，
+或进 exempt 并写明原因码），且两份清单不许有交集、豁免必须仍然"值得豁免"（模块还在、还有
+`main` 类、原因码在白名单里，写 `other` 糊不过去）。它不跑 jar，只核对名单，秒级完成；
+真起进程仍是 `smoke-start.sh` 的事。
 
 ### 三个容易踩的坑（脚本里已经处理）
 
@@ -1296,7 +1319,7 @@ release: 1.6.7
 ### 用法
 
 ```bash
-./scripts/smoke-start.sh                    # 名单里全部，本机约 4 分钟（CI 实测 2.5 分钟）
+./scripts/smoke-start.sh                    # 名单里全部 41 个，本机约 6 分钟（CI 实测约 4 分钟）
 ./scripts/smoke-start.sh asura-restful      # 只冒一个（不在名单也行，用来验证"要外部服务"的模块）
 ./scripts/smoke-start.sh --list             # 打印名单
 ./scripts/smoke-start.sh --timeout 120      # 冷启动慢的机器加超时
@@ -1313,4 +1336,4 @@ release: 1.6.7
    这一步 CI 实测 2.5 分钟（runner 2 核，比本机还快），零额外构建成本。失败会写进 job summary，
    并让整轮变红——这是"测试全绿但包起不来"唯一能在合并前被发现的地方。
 2. **`release-check.sh` 第 6 步**（`--skip-it` 模式也跑，因为 install 已经产出 jar）。
-   发版结论行里会多一句"21 个模块全部起得来"，这句就是"打出去的 jar 真的能跑"的凭据。
+   发版结论行里会多一句"41 个模块全部起得来"，这句就是"打出去的 jar 真的能跑"的凭据。

@@ -6,32 +6,49 @@
 # 加一行 = 承诺这个模块以后每次发版都能起得来。
 # 删一行 = 它开始依赖外部服务，或它不再是可启动应用；两种情况都要在 MODULE_REVIEW.md 写原因。
 #
-# 不在名单里的可启动模块（要外部服务，或根本不是应用），见 TESTING.md 第 12 节：
-#   要 MySQL：ai / ai-alibaba / ddd-structure / modulith-structure / database-samples /
-#            mybatis-plus / mybatis-plus-druid-dynamic-datasource /
-#            mybatis-plus-druid-multi-datasource / mybatis-plus-sharding-jdbc / shardingsphere / schedule
-#   要 Consul：consul          要 Camunda：camunda        要 Redis：cosid
-#   库模块（jar 里没有 Main-Class，不是应用）：common / custom-starter / redisson-interface / test
+# 不在名单里的可启动模块逐条写在 scripts/smoke-exempt.txt（模块 + 原因码 + 实测症状），
+# 由 scripts/check-smoke-coverage.sh（体检第 20 项）保证"有 main 类的模块一定二选一"：
+# 要么在这里承诺冒烟，要么在豁免清单里写明为什么进不来。加模块忘了走这一步会被体检拦下。
 #
 # 格式：模块名
 asura-admin
+asura-arthas
 asura-async
 asura-auto-configuration
 asura-basic
+asura-caffeine
 asura-code-executor
 asura-completablefuture
 asura-configuration-processor
+asura-custom-starter-test
 asura-deploy
+asura-disruptor
 asura-fastexcel
+asura-flaw
+asura-graphql
+asura-guava
 asura-hazelcast
 asura-http-client
 asura-hutool
 asura-i18n
+asura-jackson
+asura-jwt
+asura-knife4j
 asura-liteflow
+asura-log
+asura-logstash
 asura-monitor
+asura-multi-datasource-transaction
+asura-neo4j
 asura-netty
+asura-rabbitmq
+asura-redis-jedis
+asura-redis-reactive
 asura-resilience
 asura-restful
 asura-skywalking
 asura-sse
+asura-ssl
 asura-statemachine
+asura-tree
+asura-webflux

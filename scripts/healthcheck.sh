@@ -116,6 +116,7 @@ if [[ -z "$MODULE" ]]; then
     run_check "文档脚本参数"  check-doc-script-args.sh --strict
     run_check "测试可发现"    check-test-discovery.sh --strict
     run_check "守门完整性"    check-guardrail-integrity.sh --strict
+    run_check "冒烟覆盖"      check-smoke-coverage.sh --strict
     # 依赖最新版（末项）单独开关：它要打 repo1.maven.org，离线或断网时不该把整张体检表判红。
     if [[ $WITH_DEPS -eq 1 ]]; then
         run_check "依赖最新版"  check-deps-latest.sh --strict
@@ -148,6 +149,8 @@ else
     run_check "测试可发现[全仓项]"    check-test-discovery.sh --strict
     # 体检项/脚本入口的完整性是全局属性，切不出单模块范围
     run_check "守门完整性[全仓项]"    check-guardrail-integrity.sh --strict
+    # 冒烟名单覆盖的是全仓"可启动模块"，单模块切不出范围
+    run_check "冒烟覆盖[全仓项]"      check-smoke-coverage.sh --strict
 fi
 
 # ---- 单模块：单测 + 覆盖率 ----
