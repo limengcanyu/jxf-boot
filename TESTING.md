@@ -846,7 +846,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 由此得出一条进白名单的前置条件：**被测类持有静态单例/静态缓存的，测试必须在 `@BeforeEach`
 里重置**，否则变异测试的结论不可信——它报的"存活"可能是假的，报的"被杀"也可能是别的测试顺手杀的。
 
-## 10. 模块体检：18 项与一条命令
+## 10. 模块体检：19 项与一条命令
 
 ### 为什么要有这一层
 
@@ -854,7 +854,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 **漏一条就不会发现**。4.6.190 的 `HttpClient` 连接泄漏就是这么漏的——它不在任何一条命令的覆盖范围里，
 是改 consul IT 时顺手撞见的。质量不能取决于"这一轮有没有想起来查"。
 
-### 18 项
+### 19 项
 
 | # | 检查项 | 脚本 | 失败意味着 |
 | --: | :--- | :--- | :--- |
@@ -876,6 +876,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 | 16 | 基线对齐 | `check-baseline-modules.sh` | 基线里的模块名已不存在（棘轮静默失效），或有代码的模块没覆盖率基线 |
 | 17 | 文档脚本参数 | `check-doc-script-args.sh` | 文档里的脚本命令传了该脚本不认的参数（命令跑得通，闸门其实没打开） |
 | 18 | 测试可发现 | `check-test-discovery.sh` | 测试类名不在 surefire/failsafe 拾取范围内，写了永远不跑 |
+| 19 | 守门完整性 | `check-guardrail-integrity.sh` | 脚本没接入口 / 体检项只加了一边 / ci.yml 引用了不存在的脚本 |
 
 `check-doc-numbers.sh` 认两种语序：`N 条单元` / `单元测试 N 条`（集成同理）。README 里出现
 "单元测试""集成测试"字样但写不出可解析条数的，行内标 `⚠…没写数字，无法校验`，并在结论后
@@ -924,6 +925,16 @@ excludes 显式设成 `**/*IT.java`，failsafe（`integration` profile）的 inc
 判定不复刻硬编码：从根 pom 解析 surefire includes/excludes 与 failsafe includes（模块自己声明了
 就按模块的），再逐个测试源文件按 Maven 通配规则匹配。自检两条：根 pom 解析不到插件、
 或扫到的测试源文件少于 500 个，一律报错。
+
+`check-guardrail-integrity.sh`（4.6.335）收口的是"守门器自己"：前面十几项校验代码/文档/测试，
+而体检器本身靠三条人工约定活着——每个 `scripts/*.sh` 都要被某个入口（`healthcheck` / `release-check` /
+`it-check` / `ci.yml` / 其它脚本）调用；`healthcheck.sh` 的全仓分支与单模块分支要跑同一批项；
+`ci.yml` 里 `run:` 引用的脚本要存在。漏掉的后果不是变红，而是**看起来更绿**：脚本写了永不执行、
+`healthcheck.sh <模块>` 少跑一项却照样 `PASS n / FAIL 0`。
+判定时把 `[全仓项]` 标签与 `NO_TEST` 变体归一后比较两个分支的项集合，唯一例外是"依赖最新版"
+（只挂在 `--with-deps` 下）。自检三条：脚本少于 10 个、分支解析出的项少于 5 个、`ci.yml` 里
+找不到任何脚本引用，一律报错——分支解析本身取"`run_check` 条数最多的那个 `if [[ -z "$MODULE" ]]` 块"，
+因为文件里有多个同名块（第一个只打印标题），这一点 4.6.329 踩过。
 
 
 `./scripts/healthcheck.sh --all`，`文档数字` 会把所有还写着旧项数的句子逐条点名 →
@@ -1047,8 +1058,8 @@ Jackson 2 与 3 序列化普通 POJO 的输出一致；H2 兼容模式能跑通�
 ### 怎么跑
 
 ```bash
-./scripts/healthcheck.sh                        # 全仓 18 项，30~50 秒，不起容器
-./scripts/healthcheck.sh asura-kafka            # 该模块 18 项 + 单测 + 覆盖率
+./scripts/healthcheck.sh                        # 全仓 19 项，30~50 秒，不起容器
+./scripts/healthcheck.sh asura-kafka            # 该模块 19 项 + 单测 + 覆盖率
 ./scripts/healthcheck.sh asura-kafka --with-it  # 再加 IT，结束后自动清容器
 ./scripts/healthcheck.sh asura-kafka --no-test  # 只跑静态
 ./scripts/it-check.sh asura-kafka               # 只跑该模块的 IT（改完装配/SQL/配置随手验）
@@ -1075,7 +1086,7 @@ Jackson 2 与 3 序列化普通 POJO 的输出一致；H2 兼容模式能跑通�
 
 | 层 | 内容 | 成本 | 起容器 |
 | :--- | :--- | :--- | :--- |
-| L1 | 18 项静态，全仓 | 30~50 秒 | 否 |
+| L1 | 19 项静态，全仓 | 30~50 秒 | 否 |
 | L2 | 单模块单测 + 覆盖率 | 1~3 分钟 | 否 |
 | L3 | 单模块 IT | 1~10 分钟 | 是 |
 
@@ -1092,7 +1103,7 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 
 ### 单模块验收标准
 
-1. `./scripts/healthcheck.sh <模块>` 18 项全 PASS；
+1. `./scripts/healthcheck.sh <模块>` 19 项全 PASS；
 2. 单测通过，分支覆盖率不低于 85%（低于时在 `MODULE_REVIEW` 写明理由）；
 3. 该模块 IT 全绿，跑完 `docker ps -a --filter label=org.testcontainers=true` 为空；
 4. 四份文档同步：模块 `README.md`、`TESTING.md`、`MODULE_REVIEW.md`、`ARCHITECTURE.md`；
@@ -1115,7 +1126,7 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 | 2 | 全仓 install + 覆盖率 | `mvn -B -ntp -fae install -Pcoverage`（完整模式再加 `-Pintegration`） | 有模块编译不过或测试红；`-fae` 一次给全部清单 |
 | 3 | 集成测试不许静默跳过 | `check-it-not-skipped.sh`（读 failsafe 报告的 `tests/skipped/failures/errors`） | **跳过不等于通过**：`disabledWithoutDocker=true` 让整类测试静默跳过、汇总行还是 SUCCESS；报告数为 0 同样判失败 |
 | 4 | 覆盖率：全局 ≥ 75% **且** 无模块跌破基线 | `coverage-summary.sh --fail-under 75` + `--check-baseline` | 全局门槛挡不住单模块退化，见下节。`--skip-it` 模式也跑这条 |
-| 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字/版本一致/配置键消费/基线对齐/测试可发现 等 18 项；**CI 的 `structure` job 也跑这一条**（不带 `--with-deps`，依赖巡检是独立 job） |
+| 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字/版本一致/配置键消费/基线对齐/测试可发现/守门完整性 等 19 项；**CI 的 `structure` job 也跑这一条**（不带 `--with-deps`，依赖巡检是独立 job） |
 | 6 | 启动冒烟（完整模式与 `--skip-it` 都跑；CI 的 `full` job 也跑） | `smoke-start.sh`：对 baseline 里 21 个模块逐个 `java -jar`，等到 `Started ... in N seconds` 再确认进程还活着 | 打包出来起不来：repackage、`Main-Class`/`Start-Class`、嵌套 jar 类加载、打进 jar 的 `application.yml`——这些单测和 IT 都走不到（见第 12 节） |
 | 7 | 变异测试（仅 `--with-mutation`） | `mutation-check.sh --all` | 白名单模块的断言被写弱/被删，覆盖率看不出来（见 9.5 节），CI 上拆 3 片各约 25 分钟 |
 | 8 | 清容器与孤儿卷 | `clean-testcontainers.sh`：容器按 label（带 `-v`）+ 匿名悬空卷 | 不清会占满 Docker 内存与虚拟盘，后面的容器起不来（`io_setup() failed with EAGAIN` / `error number 28`） |
