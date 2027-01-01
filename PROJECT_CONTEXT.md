@@ -6,7 +6,7 @@
 - **分支**：`spring-boot-4.x`
 - **父 POM**：Spring Boot **4.2.1**（Spring Framework 7）
 - **Java**：25；Maven 3.9+
-- **版本**：`1.6.10-SNAPSHOT`（上一版发布为 tag `v1.6.9`）
+- **版本**：`1.6.10`（上一版发布为 tag `v1.6.9`）
 - **模块数**：75 个子模块（根 POM 里 75 个 `<module>`，含 `asura-bom`），全仓共 76 个 `pom.xml`
 - **定位**：多模块示例仓库，一个技术点一个模块；多数是可独立启动的应用（各占一个端口），少数是纯库或依赖聚合包
 
@@ -75,7 +75,7 @@ mvn -B -pl asura-restful -am -Pintegration -Dsurefire.skip=true -DskipITs=false 
 # 只跑某个 IT 类：在上面基础上加 -Dit.test='XxxIT'
 
 # 启动某个模块
-java -jar asura-restful/target/asura-restful-1.6.10-SNAPSHOT.jar
+java -jar asura-restful/target/asura-restful-1.6.10.jar
 
 # 打出来的 jar 到底起不起得来（21 个不依赖外部服务的模块，约 4 分钟）
 ./scripts/smoke-start.sh
