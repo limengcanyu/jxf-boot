@@ -17,9 +17,18 @@
 #   rm -rf <模块>/target/surefire-reports <模块>/target/failsafe-reports
 #   （根本原因是 surefire 不清理已删除测试类的旧 XML，求和会把它们算进去）
 #
+# 4.6.336 补的空洞：这份检查在 CI 上原本是**空转**的。
+#   structure job 跑 `healthcheck.sh --all` 时是干净 checkout，一个 target/ 都没有，
+#   于是每个模块都落到"未跑测试"的 SKIP 分支，最后照样打印"文档数字与实际测试条数一致"、
+#   退出码 0——看着在守，实际一条数字都没比对过；而 CI 是唯一对 push/PR 强制的门禁。
+#   `--require-reports` 就是给这种场景用的：README 写了条数、模块有测试源码，
+#   却拿不到报告，就判失败，不许把"没核对"说成"一致"。CI 的 full job 在 verify 之后带它跑。
+#
 # 用法：
 #   ./scripts/check-doc-numbers.sh                 # 全仓报告
 #   ./scripts/check-doc-numbers.sh --strict        # 数字不一致即退出码 1
+#   ./scripts/check-doc-numbers.sh --require-reports
+#                                                  # 报告缺失也算失败（CI 用，本地别用）
 #   ./scripts/check-doc-numbers.sh asura-kafka      # 只看某几个模块
 #
 # 退出码：0 一致（或报告模式）；1 有不一致（仅 --strict）。
@@ -52,6 +61,7 @@ DOC_FILES = ['README.md', 'ARCHITECTURE.md', 'PROJECT_CONTEXT.md', 'AGENTS.md']
 
 args = sys.argv[1:]
 strict = '--strict' in args
+require_reports = '--require-reports' in args
 targets = [a for a in args if not a.startswith('-')]
 is_full_scan = not targets
 
@@ -175,6 +185,9 @@ def newest_source(module):
 
 rows = []
 problems = []
+# --require-reports 专用：该有报告却没有的模块。单独放，因为全仓模式下
+# problems 里的"条数不一致"只作线索（报告可能陈旧），而这批问题必须判红。
+report_problems = []
 
 
 def count_root_modules():
@@ -300,6 +313,13 @@ for mod in modules:
     if u_bad or i_bad:
         problems.append(f'{mod}: ' + '；'.join(x for x in (u_note, i_note) if x))
 
+    # 有源码、README 写了条数，却一条报告都没有：在 --require-reports 下算失败。
+    # 只查"单元"这一维——集成报告本来就只有部分模块有（不是每个模块都有 IT 类）。
+    if require_reports and has_code and doc_unit and not unit_files:
+        report_problems.append(
+            f'{mod}: README 写了「{doc_unit[-1]} 条单元测试」，但拿不到任何 surefire 报告'
+            f'（--require-reports：这一条数字实际上没被核对）')
+
     orphans = []
     if unit_orphans:
         orphans.append(f'单测 {unit_orphans} 个孤儿 XML')
@@ -340,6 +360,14 @@ skipped = sum(1 for r in rows if r[1] in ('-', '?', '⏳') and r[4] in ('-', '?'
 silent_rows = [r[0] for r in rows if r[9]]
 hc_want, hc_problems, hc_checked, hc_unseen = check_healthcheck_items()
 all_problems = count_problems + review_dup + problems + hc_problems
+
+# 全仓一个模块都没核对到 = 这份检查整体空转（CI 干净 checkout 就是这种状态），
+# 不能输出"一致"了事。
+if require_reports and verified == 0:
+    report_problems.insert(
+        0, f'全仓 {len(rows)} 个模块一个可用报告都没有，测试条数维度整段空转'
+           f'（先跑测试再核对；CI 上这一步必须排在 verify 之后）')
+
 print(f'\n共 {len(rows)} 个模块：{verified} 个数字已核对，{skipped} 个整模块跳过，问题 {len(all_problems)} 处。')
 if silent_rows:
     print(f'另有 {len(silent_rows)} 个模块 README 提到测试但没写条数（无从校验，不是错，是缺口）：')
@@ -355,6 +383,11 @@ print(f'体检项数口径：healthcheck.sh 全仓分支实际 {hc_want} 项；'
 if hc_unseen:
     print(f'  ⚠ {len(hc_unseen)} 处没找到口径（措辞被改写？）：' + '、'.join(hc_unseen))
 
+if report_problems:
+    print(f'\n报告缺失（{len(report_problems)} 处，仅 --require-reports 下判失败）：')
+    for p in report_problems:
+        print(f'  - {p}')
+
 if all_problems:
     print('\n不一致明细：')
     for p in all_problems:
@@ -363,11 +396,17 @@ if all_problems:
           '或补跑测试后重新核对。')
     # 模块数是全仓常量、不依赖报告新旧，--strict 下即便是全仓扫描也判失败；
     # 测试条数在全仓扫描时只作线索（报告可能陈旧）。
-    if strict and (count_problems or review_dup or hc_problems or not is_full_scan):
+    if strict and (count_problems or review_dup or hc_problems or not is_full_scan
+                   or (require_reports and report_problems)):
         sys.exit(1)
     if is_full_scan:
         print('（全仓扫描时报告可能陈旧、或含已删除类的孤儿 XML，"实际值"只作线索；')
         print('  测试条数的判定请在单模块模式做：./scripts/healthcheck.sh <模块> —— 它会先清报告再跑测试）')
+elif report_problems:
+    # 没有"不一致"，但有模块根本没核对过——这不是一致，是没查。
+    print('\n修法：跑完测试再核对（rm -rf <模块>/target/surefire-reports 后重跑该模块单测）。')
+    if strict:
+        sys.exit(1)
 else:
     print('文档数字与实际测试条数一致。')
 

@@ -1125,6 +1125,57 @@ Maven 跑不跑一个测试类，只看**文件名**匹不匹配插件配置的 
 - `AGENTS.md`：§3 两处 18 → 19
 - `HEALTHCHECK.md`：生成物，重生成两遍到 `PASS 19 / FAIL 0`
 
+### 4.6.336 文档测试条数：CI 上一直在空转，还打印"一致"
+
+**问题**
+
+第 12 项（`check-doc-numbers.sh`）比对的是"README 写的 N 条测试 vs 实际报告里的 N 条"，
+它的判定前提是**报告存在**：没有报告就落到"未跑测试"的 SKIP 分支，不算问题。
+
+而 CI 里它只被 `structure` job 的 `healthcheck.sh --all` 跑到，那一步是**干净 checkout**，
+一个 `target/` 都没有。实测（`git worktree add --detach` 出来的一棵树）：
+
+```
+共 75 个模块：0 个数字已核对，75 个整模块跳过，问题 0 处。
+文档数字与实际测试条数一致。            ← 退出码 0
+```
+
+也就是说：CI 是唯一对 push/PR 强制的门禁，而"测试条数对不对"这一维在 CI 上从来没比对过一条数字，
+还输出一句"一致"。本地能查出漂移，是因为本地 `target/` 里躺着上次跑的报告——**绿的理由不对**。
+
+性质与 4.6.332 那次（12 项静态检查从没在 CI 跑过）同族，但更隐蔽：那次是"没跑"，
+这次是"跑了，但前提不成立，于是每一条都跳过，还给了个正结论"。
+
+**修法**
+
+1. `check-doc-numbers.sh` 加 `--require-reports`：有测试源码、README 写了条数、却拿不到
+   surefire 报告的模块，逐条记为失败；全仓一个可用报告都没有时，额外报一条
+   "测试条数维度整段空转"。只查"单元"这一维——集成报告本来就只有部分模块有 IT 类。
+   不带这个开关时行为完全不变（本地没跑测试不该红），所以本地日常用法不受影响。
+2. `ci.yml` 的 `full` job 在"集成测试不许静默跳过"之后加一步
+   `./scripts/check-doc-numbers.sh --strict --require-reports`：那时 `verify` 刚跑完，
+   报告就在各模块 `target/` 下（本仓库 IT 报告也落 surefire-reports）。
+3. `README.md` 的 CI 表 `full` 行、`TESTING.md` §10 第 12 项与该段正文补口径。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 干净检出 + `--strict --require-reports`（= CI 改造前该步骤的状态） | 退出码 1，逐条点名 `asura-log` / `asura-shardingsphere` / `asura-sse` / `asura-ssl` / `asura-test` / `asura-webflux` 等"写了条数拿不到报告"的模块 |
+| 干净检出 + 不带开关（旧行为） | "文档数字与实际测试条数一致"，退出码 0 —— 同样是那棵树 |
+| 本地补跑 `asura-log` 单测（56 条）后带开关 | 退出码 0，`共 75 个模块：55 个数字已核对` |
+| 反向 1：`asura-jwt/README.md` 把"纯单元测试 86 条"改成 85 | 输出 `不一致明细：- asura-jwt: README 85 vs 实际 86` |
+| 反向 2：删掉 `asura-jwt/target/surefire-reports` | 该模块从"已核对"掉进"整模块跳过"（55 个已核对 / 20 个跳过），`--require-reports` 下点名"README 写了「86 条单元测试」，但拿不到任何 surefire 报告" |
+| 全仓体检 | `PASS 19 / FAIL 0（共 19 项）`，42 秒（项数不变，本轮是补已有项的漏洞） |
+| 文档脚本参数 | `check-doc-script-args.sh`：106 处调用全部被支持（新增那处 `--require-reports` 在脚本正文里存在） |
+
+**改动文件**
+
+- `scripts/check-doc-numbers.sh`：新增 `--require-reports`（头注释写清"CI 干净 checkout 会空转"）
+- `.github/workflows/ci.yml`：`full` job 新增"文档测试条数核对"步骤（排在 `verify` 之后、覆盖率之前）
+- `TESTING.md`：§10 第 12 项表格行 + 一段成因说明
+- `README.md`：CI 表 `full` 行补上这一步
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
