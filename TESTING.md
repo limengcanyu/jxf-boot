@@ -1055,8 +1055,8 @@ assertThat(body.get("msg")).isEqualTo("缺少必填参数：companyId");
 它抓的是两类真实事故，都是**测试全绿也发现不了**的：
 
 - 发版批量改 jar 名时，`-1.6.0-exec.jar`、`-1.6.0-client.jar` 这种**带 classifier 的写法**没被覆盖：
-  `asura-auto-configuration/README.md` 把 `-1.6.0-exec.jar` 留到 1.6.10，
-  `asura-admin/README.md` 把 `-1.6.0-client.jar` 留到 1.6.10，照抄命令的人 `java -jar` 直接找不到文件。
+  `asura-auto-configuration/README.md` 把 `-1.6.0-exec.jar` 留到 1.6.11-SNAPSHOT，
+  `asura-admin/README.md` 把 `-1.6.0-client.jar` 留到 1.6.11-SNAPSHOT，照抄命令的人 `java -jar` 直接找不到文件。
 - 模块 pom 的 `<parent><version>` 漏改：构建时按父版本解析，报错信息指向"找不到 parent"，
   与版本号本身没关系，排查成本远高于一条检查。
 
