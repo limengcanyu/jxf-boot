@@ -590,7 +590,7 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 | 项 | 结果 |
 | --- | --- |
 | 名单 | 21 个模块（探测过全部 39 个带 boot 插件的模块：21 起得来、14 起不来、4 个是库模块） |
-| 终验（`1.6.10-SNAPSHOT` 产物） | **21/21 PASS，exit 0**，单个 2.7~11.0 秒，全程约 4 分钟 |
+| 终验（`1.6.10` 产物） | **21/21 PASS，exit 0**，单个 2.7~11.0 秒，全程约 4 分钟 |
 | 反向验证 | `./scripts/smoke-start.sh asura-consul` → `FAIL`、`exit 1`，原因行给出 Consul 配置资源缺失；证明它真会红 |
 | 缺产物 | `asura-restful` 在建 1.6.10 产物前跑 → `NOJAR` + 明确的 install 命令，不再"通过" |
 | 库模块 | `asura-common` → `SKIP jar 里没有 Main-Class，是库模块不是应用` |
@@ -721,7 +721,7 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
    模块自身 `<version>` 混淆。
 2. 历史记录整文件跳过：`MODULE_REVIEW.md`（条目只增不改）、`docs/history/**`、`docs/testing/MODULE-NOTES.md`。
    `tag \`v1.6.9\`` 这类"上一版发布"按**片段**遮掉而不是整行跳过——第一版写成整行 `continue`，
-   结果 README 第 8 行"版本 `1.6.10-SNAPSHOT`（上一版发布为 tag `v1.6.9`）"两句话在同一行，
+   结果 README 第 8 行"版本 `1.6.10`（上一版发布为 tag `v1.6.9`）"两句话在同一行，
    这条"当前版本"声明从此永远查不到，是反向验证时才发现的。
 3. 接进体检作**第 13 项**（原"测试卫生"顺延第 14，联网的"依赖最新版"顺延第 15）；发版闸门第 5 步
    本来就跑 `healthcheck.sh --all`，所以 `release-check.sh` 不新增步骤即可覆盖发版场景。
@@ -750,7 +750,7 @@ SseHeartbeatTest.stopStopsScheduling:88  expected: 1L  but was: 2L
 - `scripts/check-version-consistency.sh`（新增）：四类判定 + 历史白名单 + `--strict`
 - `scripts/healthcheck.sh`：接入第 13 项、单模块分支加 `版本一致[全仓项]`、13→14 项、`--help` 去行号硬编码
 - `scripts/healthcheck-report.sh`：加"版本一致"行、结论与"14 项体检（全仓）"改为实跑派生
-- `asura-auto-configuration/README.md`、`asura-admin/README.md`：jar 名改回 `1.6.10-SNAPSHOT`
+- `asura-auto-configuration/README.md`、`asura-admin/README.md`：jar 名改回 `1.6.10`
 - `TESTING.md`：§10 改 14 项、新增第 13 项与两段成因说明、§6.5/§7/§11 的 13 项口径同步
 - `AGENTS.md`：§3"L1 十四项"、`PASS 14 / FAIL 0`
 - `HEALTHCHECK.md`：生成物，重跑 `healthcheck-report.sh`

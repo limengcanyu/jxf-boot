@@ -8,7 +8,7 @@
 #### 启动被测应用
 
 ```bash
-java -jar asura-arthas/target/asura-arthas-1.6.10-SNAPSHOT.jar
+java -jar asura-arthas/target/asura-arthas-1.6.10.jar
 ```
 
 #### 启动 arthas
