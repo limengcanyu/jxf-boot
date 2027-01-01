@@ -288,6 +288,23 @@ jobs:
             echo '```'
           } >> $GITHUB_STEP_SUMMARY
 
+      # 4.6.336：README 里"N 条单元测试"到底还对不对。
+      # 这一步以前**看似**在守——structure job 的 `healthcheck.sh --all` 里就含这个脚本——
+      # 但那个 job 是干净 checkout，一个 target/ 都没有，于是每个模块都落到"未跑测试"的
+      # SKIP 分支，最后照样打印"文档数字与实际测试条数一致"、退出码 0。真正的核对只能排在这里：
+      # verify 刚跑完，报告就在各模块 target 下（集成报告也落在 surefire-reports）。
+      # --require-reports：有源码、写了条数却拿不到报告的模块算失败，不许把"没核对"说成"一致"。
+      - name: 文档测试条数核对
+        if: success()
+        run: |
+          ./scripts/check-doc-numbers.sh --strict --require-reports | tee /tmp/docnum.txt
+          {
+            echo "### 文档测试条数（README 声明 vs 实际报告）"
+            echo '```'
+            cat /tmp/docnum.txt
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
+
       # 覆盖率不进 Maven 的失败判定（技术原因见 TESTING.md 第 9 节），
       # 而由脚本统一算全局数字：一是能按模块排出"谁只有浅层测试"，
       # 二是门槛值集中在一个地方，抬门槛时只改这里。

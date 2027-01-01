@@ -869,7 +869,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 | 9 | 骨架包 | `check-skeleton-packages.sh` | 出现明令禁止的包名 |
 | 10 | Jackson 代际 | `check-jackson2-residue.sh` | main 里还有 Jackson 2 的 `import`/依赖 |
 | 11 | H2 残留 | `check-h2-residue.sh` | 出现 H2 依赖或 `jdbc:h2` 连接串 |
-| 12 | 文档数字 | `check-doc-numbers.sh` | README 写的测试条数与报告不符 |
+| 12 | 文档数字 | `check-doc-numbers.sh` | README 写的测试条数与报告不符（CI 侧另有一条：`--require-reports` 不许"没报告"冒充"一致"，见下） |
 | 13 | 版本一致 | `check-version-consistency.sh` | 模块 pom 父版本或文档里的版本字面量 ≠ 根 pom 版本 |
 | 14 | 测试卫生 | `check-test-hygiene.sh` | `@MockBean`/`@SpyBean`，或方法内新建 HTTP 客户端 |
 | 15 | 配置键消费 | `check-config-keys.sh` | yml 里的 `asura.*` 叶子键在 main 代码里没人读 |
@@ -936,6 +936,15 @@ excludes 显式设成 `**/*IT.java`，failsafe（`integration` profile）的 inc
 找不到任何脚本引用，一律报错——分支解析本身取"`run_check` 条数最多的那个 `if [[ -z "$MODULE" ]]` 块"，
 因为文件里有多个同名块（第一个只打印标题），这一点 4.6.329 踩过。
 
+
+`check-doc-numbers.sh --require-reports`（4.6.336）补的是上面第 12 项**在 CI 上的空转**：
+`structure` job 跑 `healthcheck.sh --all` 时是干净 checkout，一个 `target/` 都没有，
+75 个模块全部落到"未跑测试"的 SKIP 分支，结论仍打印"文档数字与实际测试条数一致"、退出码 0
+——看着在守，实际比对过 0 条数字，而 CI 是唯一对 push/PR 强制的门禁。
+现在 `full` job 在 `verify` 之后加了一步 `./scripts/check-doc-numbers.sh --strict --require-reports`：
+有测试源码、README 写了条数、却拿不到 surefire 报告的模块，逐条判失败；全仓一个可用报告都没有时
+还会单独报一条"测试条数维度整段空转"。本地平常不带这个开关（没跑测试不该红），
+判断口径仍是"报告有才比对"。
 
 `./scripts/healthcheck.sh --all`，`文档数字` 会把所有还写着旧项数的句子逐条点名 →
 照单改成新数字 → `AGENTS.md` 两处 → `healthcheck-report.sh` **跑两遍**。
