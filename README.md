@@ -98,7 +98,7 @@ mvn -B verify -Pcoverage -Pintegration             # 全量 + 覆盖率，约 1 
 | :--- | :--- | :--- |
 | `deps` | 依赖最新版巡检（只读 Central，不拦构建，结果进 job summary） | 定时 + 手动 |
 | `structure` | 全仓静态体检（含根 pom 的四项结构检查 + 脚本自检），纯文本扫描约 30 秒 | 每次 push / PR |
-| `mutation` | 变异测试按白名单拆 3 片（`--shard 1/3`…`3/3`），卡断言强度基线 | 每次 push / PR |
+| `mutation` | 变异测试按白名单拆 3 片（`--shard 1/3`…`3/3`），卡断言强度基线；分片覆盖与白名单/基线一致性由体检第 21 项 `check-mutation-shards.sh` 守着 | 每次 push / PR |
 | `full` | 全量 `verify -Pintegration -Pcoverage`（单测 + Testcontainers 集成 + 覆盖率门槛）+ 文档测试条数核对（`check-doc-numbers.sh --strict --require-reports`）+ 启动冒烟（41 个模块 `java -jar` 真起一次），失败时上传报告 | 每次 push / PR |
 
 CI 用 ubuntu runner：它有原生 Docker，Testcontainers 的集成测试能真跑；本地 macOS 上
