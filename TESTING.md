@@ -532,6 +532,14 @@ JaCoCo 的 `prepare-agent` 会把 `-javaagent` **拼在这个值前面**，所�
 先看是不是撞了 timeout。现在 `mutation` 是 3 片矩阵（`--shard 1/3`…`3/3`，按白名单顺序轮转分配，
 避免连续切片把重的模块堆在一片），`fail-fast: false` 让三片都跑完再下结论，每片约 25 分钟。
 
+**分片覆盖由体检第 21 项守着（4.6.338）**。分片这套机制有三处"测试全绿也发现不了"的漏洞：
+matrix 里加了片却忘了凑齐（`1/4`、`2/4`、`3/4` 少一片）、某片手写错分母（`1/3` 配 `2/4`）、
+`MUTATION_MODULES` 与 `mutation-baseline.txt` 只动了一边。前两种的后果是**某一片模块从此不跑变异测试，
+而所有 job 都是绿的**；后一种的后果是"该模块得分掉下来没人知道"或"基线留一条永远不跑的死条目"。
+`scripts/check-mutation-shards.sh` 把 ci.yml 的 `matrix.shard` 与白名单一起读，复刻轮转算式，
+要求并集等于白名单全集、分母一致、分子恰好是 1..n，并要求白名单与变异基线是同一集合。
+它不跑 Maven，秒级完成。
+
 每行存活变异都直接给到 `类.方法:行号`，照着补断言即可。
 
 ### 十一条硬规矩
@@ -846,7 +854,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 由此得出一条进白名单的前置条件：**被测类持有静态单例/静态缓存的，测试必须在 `@BeforeEach`
 里重置**，否则变异测试的结论不可信——它报的"存活"可能是假的，报的"被杀"也可能是别的测试顺手杀的。
 
-## 10. 模块体检：20 项与一条命令
+## 10. 模块体检：21 项与一条命令
 
 ### 为什么要有这一层
 
@@ -854,7 +862,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 **漏一条就不会发现**。4.6.190 的 `HttpClient` 连接泄漏就是这么漏的——它不在任何一条命令的覆盖范围里，
 是改 consul IT 时顺手撞见的。质量不能取决于"这一轮有没有想起来查"。
 
-### 20 项
+### 21 项
 
 | # | 检查项 | 脚本 | 失败意味着 |
 | --: | :--- | :--- | :--- |
@@ -878,6 +886,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 | 18 | 测试可发现 | `check-test-discovery.sh` | 测试类名不在 surefire/failsafe 拾取范围内，写了永远不跑 |
 | 19 | 守门完整性 | `check-guardrail-integrity.sh` | 脚本没接入口 / 体检项只加了一边 / ci.yml 引用了不存在的脚本 |
 | 20 | 冒烟覆盖 | `check-smoke-coverage.sh` | 有 main 类的模块既不在 `smoke-baseline.txt` 也没在 `smoke-exempt.txt` 写明原因（"打出来的 jar 起不起得来"无人验证） |
+| 21 | 变异分片 | `check-mutation-shards.sh` | CI 的变异分片漏片/分母不一致（某片模块从此不跑变异测试，而所有 job 都绿），或白名单与 `mutation-baseline.txt` 集合脱节 |
 
 `check-doc-numbers.sh` 认两种语序：`N 条单元` / `单元测试 N 条`（集成同理）。README 里出现
 "单元测试""集成测试"字样但写不出可解析条数的，行内标 `⚠…没写数字，无法校验`，并在结论后
@@ -1068,8 +1077,8 @@ Jackson 2 与 3 序列化普通 POJO 的输出一致；H2 兼容模式能跑通�
 ### 怎么跑
 
 ```bash
-./scripts/healthcheck.sh                        # 全仓 20 项，30~50 秒，不起容器
-./scripts/healthcheck.sh asura-kafka            # 该模块 20 项 + 单测 + 覆盖率
+./scripts/healthcheck.sh                        # 全仓 21 项，30~50 秒，不起容器
+./scripts/healthcheck.sh asura-kafka            # 该模块 21 项 + 单测 + 覆盖率
 ./scripts/healthcheck.sh asura-kafka --with-it  # 再加 IT，结束后自动清容器
 ./scripts/healthcheck.sh asura-kafka --no-test  # 只跑静态
 ./scripts/it-check.sh asura-kafka               # 只跑该模块的 IT（改完装配/SQL/配置随手验）
@@ -1096,7 +1105,7 @@ Jackson 2 与 3 序列化普通 POJO 的输出一致；H2 兼容模式能跑通�
 
 | 层 | 内容 | 成本 | 起容器 |
 | :--- | :--- | :--- | :--- |
-| L1 | 20 项静态，全仓 | 30~50 秒 | 否 |
+| L1 | 21 项静态，全仓 | 30~50 秒 | 否 |
 | L2 | 单模块单测 + 覆盖率 | 1~3 分钟 | 否 |
 | L3 | 单模块 IT | 1~10 分钟 | 是 |
 
@@ -1113,7 +1122,7 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 
 ### 单模块验收标准
 
-1. `./scripts/healthcheck.sh <模块>` 20 项全 PASS；
+1. `./scripts/healthcheck.sh <模块>` 21 项全 PASS；
 2. 单测通过，分支覆盖率不低于 85%（低于时在 `MODULE_REVIEW` 写明理由）；
 3. 该模块 IT 全绿，跑完 `docker ps -a --filter label=org.testcontainers=true` 为空；
 4. 四份文档同步：模块 `README.md`、`TESTING.md`、`MODULE_REVIEW.md`、`ARCHITECTURE.md`；
@@ -1136,7 +1145,7 @@ L3 一律按模块串行，**不一次跑全仓**：这台机器 30+ 容器就�
 | 2 | 全仓 install + 覆盖率 | `mvn -B -ntp -fae install -Pcoverage`（完整模式再加 `-Pintegration`） | 有模块编译不过或测试红；`-fae` 一次给全部清单 |
 | 3 | 集成测试不许静默跳过 | `check-it-not-skipped.sh`（读 failsafe 报告的 `tests/skipped/failures/errors`） | **跳过不等于通过**：`disabledWithoutDocker=true` 让整类测试静默跳过、汇总行还是 SUCCESS；报告数为 0 同样判失败 |
 | 4 | 覆盖率：全局 ≥ 75% **且** 无模块跌破基线 | `coverage-summary.sh --fail-under 75` + `--check-baseline` | 全局门槛挡不住单模块退化，见下节。`--skip-it` 模式也跑这条 |
-| 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字/版本一致/配置键消费/基线对齐/测试可发现/守门完整性/冒烟覆盖 等 20 项；**CI 的 `structure` job 也跑这一条**（不带 `--with-deps`，依赖巡检是独立 job） |
+| 5 | 全仓体检 | `healthcheck.sh --all [--with-deps]` | 结构/端口/BOM/H2 残留/错误信封/空壳测试/文档数字/版本一致/配置键消费/基线对齐/测试可发现/守门完整性/冒烟覆盖/变异分片 等 21 项；**CI 的 `structure` job 也跑这一条**（不带 `--with-deps`，依赖巡检是独立 job） |
 | 6 | 启动冒烟（完整模式与 `--skip-it` 都跑；CI 的 `full` job 也跑） | `smoke-start.sh`：对 baseline 里 41 个模块逐个 `java -jar`，等到 `Started ... in N seconds` 再确认进程还活着 | 打包出来起不来：repackage、`Main-Class`/`Start-Class`、嵌套 jar 类加载、打进 jar 的 `application.yml`——这些单测和 IT 都走不到（见第 12 节） |
 | 7 | 变异测试（仅 `--with-mutation`） | `mutation-check.sh --all` | 白名单模块的断言被写弱/被删，覆盖率看不出来（见 9.5 节），CI 上拆 3 片各约 25 分钟 |
 | 8 | 清容器与孤儿卷 | `clean-testcontainers.sh`：容器按 label（带 `-v`）+ 匿名悬空卷 | 不清会占满 Docker 内存与虚拟盘，后面的容器起不来（`io_setup() failed with EAGAIN` / `error number 28`） |
