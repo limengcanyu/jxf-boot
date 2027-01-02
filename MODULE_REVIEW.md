@@ -1381,6 +1381,59 @@ run: MAVEN_OFFLINE= ./scripts/mutation-check.sh --all --shard "${{ matrix.shard 
   原"第 22 项依赖最新版"顺延为第 23 项
 - `AGENTS.md`：§3 两处（L1 22 项 / PASS 22）
 
+### 4.6.340 脚本参数检查只看了文档，管闸门自己的调用时一次没看
+
+**问题**
+
+4.6.333 建的 `check-doc-script-args.sh` 判的是"命令是假的"：`scripts/<名字>.sh` 后面传的
+`--flag` 必须在目标脚本正文里出现过。但它只扫 `.md`。真正**决定要不要判**的调用不在 `.md` 里：
+
+- `healthcheck.sh` 的 22 条 `run_check "名称" <脚本> --strict`——体检每一项到底以什么模式跑；
+- `release-check.sh` 的 8 步——发版闸门每一步到底查什么；
+- `it-check.sh`、`healthcheck-report.sh`——体检/IT 的口子；
+- `ci.yml` 的 7 处 `./scripts/*.sh`——CI 判不判。
+
+这几处传错参数的后果与文档里写错命令同源，但更重：bash 不校验未知参数，多写一个 `--strict`
+或把 `--strict` 写成 `--lenient`，脚本照常跑完、退出码 0，**体检项/发版步骤/CI 步骤静默换成
+另一个模式**，而人看到的是"这一项 PASS"。文档里那句假命令至少还能被人读到，闸门之间的假参数
+连人都读不到。
+
+**修法**
+
+1. `check-doc-script-args.sh` 抽出 `check_call()`（目标脚本必须存在 + 片段内 `--flag` 必须在正文出现过，
+   片段到 `|` `;` `` ` `` `>` `)` 为止），文档段改用它，行为不变。
+2. 新增第二段扫描：`healthcheck.sh` / `healthcheck-report.sh` / `release-check.sh` / `it-check.sh` /
+   `ci.yml`，跳过 `#` 开头注释行；除 `scripts/<名字>.sh` 形态外，额外识别 `healthcheck.sh` 里
+   `run_check "名称" <脚本> --flag` 那种**不带路径**的登记行（`$2` 拼进命令，正则抓不到前缀）。
+3. 自检：这一侧解析到的调用少于 25 处即报错——否则扫描路径或写法一变，第二段会"全部通过"。
+4. 体检第 18 项标签由"文档脚本参数"改为"脚本参数"（两分支同步改，`check-guardrail-integrity.sh`
+   的 B 项要求项集合归一；`[全仓项]` 行一起改）。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 现状 | `脚本参数检查通过：文档 107 处 + 脚本/CI 84 处调用，参数全部被对应脚本支持`，退出码 0 |
+| 反向 1：`healthcheck.sh` 给 `check-doc-numbers.sh` 多传 `--require-reports2` | 退出码 1：`scripts/healthcheck.sh:231 传了 check-doc-numbers.sh 不认的参数 --require-reports2` |
+| 反向 2：`release-check.sh` 把 `check-script-safety.sh --strict` 改成 `--lenient` | 退出码 1：`scripts/release-check.sh:131 传了 check-script-safety.sh 不认的参数 --lenient` |
+| 反向 3：`ci.yml` 给 `check-it-not-skipped.sh` 传 `--fail-on-skip` | 退出码 1：`.github/workflows/ci.yml:283 传了 check-it-not-skipped.sh 不认的参数 --fail-on-skip` |
+| 反向 3b：`ci.yml` 给 `smoke-start.sh` 传 `--strict` | 退出码 1：`.github/workflows/ci.yml:349 传了 smoke-start.sh 不认的参数 --strict` |
+| 反向 4：`it-check.sh` 里加一行 `bash scripts/check-ghost.sh --strict` | 退出码 1：`scripts/it-check.sh:146 调用了不存在的脚本 check-ghost.sh` |
+| 反向 5：`MIN_CODE_CALLS` 改成 999 | 退出码 1：`自检失败：脚本/CI 里只解析到 84 处调用（下限 999），解析规则可能失效了` |
+| 恢复后 | ✓ 退出码 0；全仓体检 `PASS 22 / FAIL 0` |
+
+**踩坑**
+
+反向 3 第一次喂的参数是 `--strict`，**没变红**——不是漏判，而是 `check-it-not-skipped.sh` 第 30 行
+真的写了 `--strict) : ;;`（"默认就是 1，留作显式声明"）。改喂 `--fail-on-skip` 才红。顺带确认了
+"正文出现过"这个判据对 python 内嵌参数的脚本（`check-doc-numbers.sh` 用 `'--strict' in args`）同样成立。
+
+**改动文件**
+
+- `scripts/check-doc-script-args.sh`：抽 `check_call()`、新增脚本/CI 扫描段与自检、头注释与汇总口径
+- `scripts/healthcheck.sh`：第 18 项标签与 `[全仓项]` 行改名（"文档脚本参数" → "脚本参数"）
+- `TESTING.md`：§10 表格第 17 行口径、"命令是假的"那段补 4.6.340 说明
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

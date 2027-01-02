@@ -113,7 +113,7 @@ if [[ -z "$MODULE" ]]; then
     run_check "配置键消费"    check-config-keys.sh --strict
     run_check "基线对齐"      check-baseline-modules.sh --strict
     run_check "测试卫生"      check-test-hygiene.sh --strict
-    run_check "文档脚本参数"  check-doc-script-args.sh --strict
+    run_check "脚本参数"      check-doc-script-args.sh --strict
     run_check "测试可发现"    check-test-discovery.sh --strict
     run_check "守门完整性"    check-guardrail-integrity.sh --strict
     run_check "冒烟覆盖"      check-smoke-coverage.sh --strict
@@ -146,7 +146,7 @@ else
     run_check "配置键消费[全仓项]"    check-config-keys.sh --strict
     run_check "基线对齐[全仓项]"      check-baseline-modules.sh --strict
     # 文档里的脚本调用散在全仓 md 里，切不出单模块范围
-    run_check "文档脚本参数[全仓项]"  check-doc-script-args.sh --strict
+    run_check "脚本参数[全仓项]"      check-doc-script-args.sh --strict
     # 拾取范围由根 pom 的 surefire/failsafe 配置决定，跨模块判
     run_check "测试可发现[全仓项]"    check-test-discovery.sh --strict
     # 体检项/脚本入口的完整性是全局属性，切不出单模块范围
