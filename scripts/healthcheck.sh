@@ -123,6 +123,8 @@ if [[ -z "$MODULE" ]]; then
     run_check "跳过测试"      check-skipped-tests.sh --strict
     # 删容器的范围：filter 写错就是删掉用户的 asura-mysql / yc-* / yichen-*，不可逆
     run_check "清理范围"      check-container-cleanup-scope.sh --strict
+    # 等价变异登记：登记了却不参与判定 = 分数被等价变异压穿基线，CI 随机红
+    run_check "等价登记"      check-mutation-equivalents.sh --strict
     # 依赖最新版（末项）单独开关：它要打 repo1.maven.org，离线或断网时不该把整张体检表判红。
     if [[ $WITH_DEPS -eq 1 ]]; then
         run_check "依赖最新版"  check-deps-latest.sh --strict
@@ -165,6 +167,8 @@ else
     run_check "跳过测试[全仓项]"      check-skipped-tests.sh --strict
     # 白名单是全仓脚本清单，单模块切不出范围
     run_check "清理范围[全仓项]"      check-container-cleanup-scope.sh --strict
+    # 等价登记要对着源码与白名单核对，切不出单模块范围
+    run_check "等价登记[全仓项]"      check-mutation-equivalents.sh --strict
 fi
 
 # ---- 单模块：单测 + 覆盖率 ----

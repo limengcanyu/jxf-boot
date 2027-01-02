@@ -287,7 +287,13 @@ total = sum(v for k, v in buckets.items() if k != 'NON_VIABLE')
 score = (100.0 * killed / covered) if covered else 0.0
 
 memerr = buckets.get('MEMORY_ERROR', 0) + buckets.get('RUN_ERROR', 0)
-print(f'{score:.1f} {killed} {total} {buckets.get("SURVIVED", 0)} {buckets.get("NO_COVERAGE", 0)} {memerr}')
+print(f'{score:.1f} {killed} {total} {buckets.get("SURVIVED", 0)} {buckets.get("NO_COVERAGE", 0)} {memerr} {covered}')
+# 全部存活变异的位置清单（不截断），供调用方与等价变异登记表逐条比对；
+# 上面的明细受 --show 限制，只用于人看。
+for m in survivors:
+    cls = (m.findtext('mutatedClass') or '?').split('.')[-1]
+    method = m.findtext('mutatedMethod') or '?'
+    print(f'__SURV__{cls}.{method}:{m.findtext("lineNumber") or "?"}')
 for m in survivors[:show]:
     line = m.findtext('lineNumber') or '?'
     cls = (m.findtext('mutatedClass') or '?').split('.')[-1]
@@ -298,7 +304,7 @@ for m in survivors[:show]:
 PY
 )
   FIRST=$(printf '%s\n' "$STATS" | head -1)
-  read -r SCORE KILLED TOTAL SURVIVED NOCOV MEMERR <<< "$FIRST"
+  read -r SCORE KILLED TOTAL SURVIVED NOCOV MEMERR CV <<< "$FIRST"
   }
   refresh_stats
 
@@ -324,8 +330,29 @@ PY
     [ "$KEEP_GOING" -eq 1 ] && continue || break
   fi
 
+  # 等价变异：登记在 mutation-equivalents.txt 的存活变异是「删掉这行调用也改不了程序行为」
+  # （逐条写明了理由），不属于「执行过但没人检查」。判定时按已杀死计入分子、分母不变，
+  # 所以换口径只会让分数持平或升高，历史基线仍可比。
+  EQ_HIT=0
+  EQ_LISTED=0
+  if [ -f "$EQUIVALENTS" ]; then
+    EQ_LISTED=$(awk -F'\t' -v m="$MOD" '$1 == m {n++} END{print n+0}' "$EQUIVALENTS")
+    if [ "$EQ_LISTED" -gt 0 ]; then
+      while IFS= read -r SP; do
+        [ -z "$SP" ] && continue
+        if awk -F'\t' -v m="$MOD" -v p="$SP" '$1 == m && $2 == p {f=1} END{exit !f}' "$EQUIVALENTS"; then
+          EQ_HIT=$((EQ_HIT + 1))
+        fi
+      done < <(printf '%s\n' "$STATS" | sed -n 's/^__SURV__//p')
+    fi
+  fi
+  JUDGE_SCORE="$SCORE"
+  if [ "$EQ_HIT" -gt 0 ] && [ "${CV:-0}" -gt 0 ]; then
+    JUDGE_SCORE=$(awk -v k="$((KILLED + EQ_HIT))" -v c="$CV" 'BEGIN{printf "%.1f", 100.0 * k / c}')
+  fi
+
   VERDICT="PASS"
-  if awk -v s="$SCORE" -v t="$THRESHOLD" 'BEGIN{exit !(s+0 < t+0)}'; then
+  if awk -v s="$JUDGE_SCORE" -v t="$THRESHOLD" 'BEGIN{exit !(s+0 < t+0)}'; then
     VERDICT="FAIL"
     FAILED=1
   fi
@@ -334,23 +361,25 @@ PY
   BASE=""
   if [ "$NO_BASELINE" -eq 0 ]; then
     BASE=$(baseline_of "$MOD")
-    if [ -n "$BASE" ] && awk -v s="$SCORE" -v b="$BASE" 'BEGIN{exit !(s+0 < b+0 - 0.1)}'; then
+    if [ -n "$BASE" ] && awk -v s="$JUDGE_SCORE" -v b="$BASE" 'BEGIN{exit !(s+0 < b+0 - 0.1)}'; then
       VERDICT="FAIL"
       FAILED=1
-      echo "  基线 ${BASE}% → 本次 ${SCORE}%，比上次低"
+      echo "  基线 ${BASE}% → 本次 ${JUDGE_SCORE}%，比上次低"
     fi
   fi
 
-  NEWROWS+=("${MOD}	${SCORE}	${TOTAL}")
-  SUMMARY+=("$(printf '%-26s %6s%%　killed %s/%s　存活 %s　%s' "$MOD" "$SCORE" "$KILLED" "$TOTAL" "$SURVIVED" "$VERDICT")")
+  NEWROWS+=("${MOD}	${JUDGE_SCORE}	${TOTAL}")
+  SUMMARY+=("$(printf '%-26s %6s%%　killed %s/%s　存活 %s　%s' "$MOD" "$JUDGE_SCORE" "$KILLED" "$TOTAL" "$SURVIVED" "$VERDICT")")
   echo "  变异得分 ${SCORE}%　killed ${KILLED}/${TOTAL}　存活 ${SURVIVED}　未测到 ${NOCOV}　${VERDICT}"
-  [ "$SHOW" -gt 0 ] && printf '%s\n' "$STATS" | tail -n +2
-  if [ "$SURVIVED" -gt 0 ] && [ -f "$EQUIVALENTS" ]; then
-    KNOWN=$(grep -c "^${MOD}	" "$EQUIVALENTS" 2>/dev/null)
-    KNOWN=${KNOWN:-0}
-    if [ "$KNOWN" -gt 0 ]; then
-      echo "  （${KNOWN} 个存活变异已在 ${EQUIVALENTS} 登记为等价变异，逐条写明了为什么杀不掉）"
-    fi
+  if [ "$EQ_HIT" -gt 0 ]; then
+    echo "  其中 ${EQ_HIT} 条存活已登记为等价变异，按已杀死计入：达标口径 ${JUDGE_SCORE}%"
+  fi
+  [ "$SHOW" -gt 0 ] && printf '%s\n' "$STATS" | tail -n +2 | grep -v '^__SURV__'
+  if [ "$EQ_LISTED" -gt 0 ] && [ "$EQ_HIT" -lt "$EQ_LISTED" ]; then
+    echo "  ⚠ ${EQUIVALENTS} 给本模块登记了 ${EQ_LISTED} 条，本次只匹配到 ${EQ_HIT} 条（其余这次没被判存活：可能已被补测试杀掉，或代码变了位置）"
+  fi
+  if [ "$SURVIVED" -gt 0 ]; then
+    echo "  （存活 ${SURVIVED} 条：${EQ_HIT} 条是登记过的等价变异，另外 $((SURVIVED - EQ_HIT)) 条才是真要补断言的行）"
   fi
   grep -oE 'Total  : [0-9]+ seconds' "$LOG" | tail -1 | sed 's/^/  /'
   echo

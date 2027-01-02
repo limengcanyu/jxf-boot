@@ -1565,6 +1565,60 @@ surefire 这一侧从来没有对应物。仓库里已存在 2 处 `assumeTrue`�
 - `TESTING.md`：§10 标题/表格（新增第 24 行）、§6 三档表、§7 怎么跑两处、单模块验收标准、§11 表格
 - `HEALTHCHECK.md`：重生成两遍
 
+### 4.6.343 等价变异登记了却不参与判定：守门随机红，人被训练成忽略红灯
+
+**问题**
+
+main 上 `3a6dbf9d` 的 CI（run `53256214426`）里 `变异测试（断言强度）2/3` 失败：`asura-ai-alibaba`
+得分 **96.1%（348/362，存活 14）**，低于基线 96.4%，判定 FAIL。而 `--show 5` 打出来的 5 条存活
+全是 `Calculator::skipSpaces` 那几处——它们**早就逐条登记在 `scripts/mutation-equivalents.txt`
+第 90-94 行**，理由写明「`parseTerm()` 返回时已把空白吃完，这处再跳是空操作」。
+
+问题就是：登记表在脚本里**只被 `grep -c` 数了个条数当提示**（348-354 行），判定照旧拿裸分数
+比阈值和基线。三个后果：
+
+1. 杀不掉的等价存活永久压着分数，基线是按某次"运气好"（少 1 个存活）冻结的 96.4%，
+   于是同一个提交**本地 349/362 过、CI 348/362 挂**，红灯与代码改动无关；
+2. 打印里写着"已登记为等价变异"，判定却还是 FAIL——看的人只会学到两件事：忽略这个红灯，
+   或者去调基线。守门当场失效；
+3. 登记表、`MODULE_REVIEW` 里那些"1 个等价变异已登记"的记录，都只是注释，没有任何机器力量。
+
+**修法**
+
+1. `scripts/mutation-check.sh` 让登记真正进入判定：
+   - PIT 的 XML 解析多输出一份**不截断**的存活位置清单（`__SURV__类.方法:行号`），
+     和 `--show` 控制的人读明细分开；
+   - 逐条与 `mutation-equivalents.txt` 按「模块 + 位置」两列等值比对（`awk -F'\t'`），
+     命中的按**已杀死**计入分子（`EQ_HIT`），分母不变——所以换口径只会让分数持平或升高，
+     历史基线仍然可比；
+   - 阈值、棘轮、`--write-baseline` 一律改用 `JUDGE_SCORE`，并打印
+     「其中 N 条存活已登记为等价变异，按已杀死计入：达标口径 X%」与
+     「存活 N 条：这几条是登记过的等价变异，另外 M 条才是真要补断言的行」；
+   - 某模块登记了 N 条、本次只匹配 M 条时提示"其余这次没被判存活"（可能已补测试杀掉，或代码挪了行号）。
+2. 新增 `scripts/check-mutation-equivalents.sh`（体检**第 25 项**），把登记表本身也管住：
+   判定链还在（`EQUIVALENTS=` + `grep -w EQ_HIT` / `JUDGE_SCORE`，防止退回"只打印条数"）、
+   格式为「模块<TAB>类.方法:行号<TAB>理由」、理由 ≥ 20 字（`TODO` 式登记等于没登记）、
+   模块在 `MUTATION_MODULES` 白名单里、类文件在该模块 `src/main/java` 下存在、方法名在文件里、
+   行号不超过文件行数（代码缩了行号过期就报，逼着登记跟着代码走）。自检下限 50 条。
+3. 接入 `healthcheck.sh` 两分支（单模块标 `[全仓项]`）；`TESTING.md` §9 第 4 条补"登记必须参与判定"
+   的口径与本次事故、§10 表格新增第 25 行、项数口径 24 → 25（7 处）；`AGENTS.md` 2 处；
+   `scripts/release-check.sh` 头注释 2 处。
+
+**实测**
+
+- `bash scripts/mutation-check.sh asura-ai-alibaba --show 3`：`96.4%（349/362，存活 13）`，
+  13 条全命中登记 → **达标口径 100.0% PASS**（改前：同样输入照样可能被基线判 FAIL）。
+- 反向 1（按位置而非按模块计数）：把登记表里 `Calculator.evaluate:44` 改成 `Calculator.evaluate:999`，
+  同一份代码 → `99.7%`，打印「登记了 13 条、本次只匹配到 12 条」与「另外 1 条才是真要补断言的行」。
+- 反向 2（新守卫能真红，5 条全中）：`EQ_HIT` 改名成 `EQ_HITS_OLD` → 判定链红；理由改成 `TODO` → 理由红；
+  模块改成 `asura-ghost-module` → 白名单红；`Calculator` 改成 `GhostClass` → 源码红；登记表清空 → 自检 exit 2。
+- 全仓体检 `PASS 25 / FAIL 0`（53s）；`check-doc-numbers.sh --strict` 数字一致（12 处项数口径全对上）。
+
+**改动文件**
+
+`scripts/mutation-check.sh`、`scripts/check-mutation-equivalents.sh`（新）、`scripts/healthcheck.sh`、
+`scripts/release-check.sh`、`TESTING.md`、`AGENTS.md`、`HEALTHCHECK.md`（生成物）、`MODULE_REVIEW.md`。
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
