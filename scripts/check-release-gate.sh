@@ -66,7 +66,11 @@ def indent(line):
 # ---------- 真值：体检项数 ----------
 groups, cur = [], []
 for line in hc_text.split('\n'):
-    if 'run_check' in line and not line.strip().startswith('#'):
+    # 注释行不打断分组：4.6.341 在两项之间加了一行说明，首版把组切成两段，
+    # 于是"体检项数"数出来是 22（真实 23），闸门自己反而先报错。
+    if line.strip().startswith('#'):
+        continue
+    if 'run_check' in line:
         if 'check-deps-latest.sh' in line:
             continue
         cur.append(line)

@@ -1434,6 +1434,72 @@ run: MAVEN_OFFLINE= ./scripts/mutation-check.sh --all --shard "${{ matrix.shard 
 - `scripts/healthcheck.sh`：第 18 项标签与 `[全仓项]` 行改名（"文档脚本参数" → "脚本参数"）
 - `TESTING.md`：§10 表格第 17 行口径、"命令是假的"那段补 4.6.340 说明
 
+### 4.6.341 单元测试被跳过没人管：红线只写了 IT，surefire 那侧一直空着
+
+**问题**
+
+`@Disabled` 和 `Assumptions.assumeTrue(...)` 的产物是 **skipped**，不是 failure。
+surefire 汇总行长这样：`Tests run: N, Failures: 0, Errors: 0, Skipped: M`——M 不影响退出码。
+于是一条测试被禁用之后：断言一次都没跑、**测试条数照算**（README 的"单元测试 N 条"仍然对得上，
+`check-doc-numbers.sh` 也判"一致"）、覆盖率可能因为少了分支反而好看、四个 job 全绿。
+
+`AGENTS.md` 第 4 节红线第 3 条只写了"**IT** 静默跳过由 `check-it-not-skipped.sh` 判失败"，
+surefire 这一侧从来没有对应物。仓库里已存在 2 处 `assumeTrue`（`asura-skywalking` 的
+`TraceIdsTest`、`asura-test` 的 `ContainerBaseStartupIT`），一直靠人记得它们是合理的。
+
+**修法**
+
+1. 新增 `scripts/check-skipped-tests.sh`（体检**第 23 项**），判三个维度：
+   - A 静态：`src/test/java` 下出现 `@Disabled` / `@EnabledIf` / `@DisabledIf` / `@DisabledOnOs` /
+     `@DisabledOnJre` / `@DisabledForTest` / `assumeTrue` / `assumeFalse`，必须在
+     `scripts/skipped-tests.txt` 登记（路径 TAB 符号 TAB 理由），且符号要对该文件登记的那个；
+   - B 报告：现存 surefire 报告里 `skipped>0` 的类同样必须登记；**没有报告时明确打印"未核对"**，
+     不把"没核对"说成"没跳过"（干净检出的 `structure` job 就是这种情况）；
+   - C 过期：登记表的路径必须还在、文件里还得看得到那个符号，删测试要顺手删登记。
+   自检三条：登记表一条有效行都没有 → 报错；全仓扫到的测试源文件 <50 → 报错；
+   全仓模式下一处跳过写法都没命中而表里有登记 → 报错。
+2. 新增 `scripts/skipped-tests.txt`，登记现存 2 处并写清"另一种环境另有覆盖"。
+3. 接入体检全仓与单模块两分支（单模块标 `[全仓项]`：登记表是全仓口径，传模块名会把别人的登记判成过期）。
+4. `ci.yml` 的 `full` job 在"集成测试不许静默跳过"之后加一步"单元测试不许被跳过"——那里刚跑完
+   verify，surefire 报告就在各模块 target 下。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 现状 | `2 处跳过写法全部登记在案；测试源文件 1038 个、surefire 报告目录 71 个`，退出码 0 |
+| 反向 1：给 `JJwtHsTest` 加 `@org.junit.jupiter.api.Disabled(...)` 不登记 | 退出码 1，点名 `JJwtHsTest.java:40 用了 @Disabled … 没有这个文件的登记` |
+| 反向 2：在已登记的 `TraceIdsTest` 里加 `assumeFalse(false)` | 退出码 1：`用了 assumeFalse，而登记表里这个文件登记的是：assumeTrue` |
+| 反向 3：登记表加一条不存在的路径 | 退出码 1：`登记的 asura-ghost/… 已经不存在` |
+| 反向 4：造 `tmp-fake-mod/.../TEST-org.asura.GhostTest.xml`（skipped=1） | 退出码 1：`有 1 条跳过，但没有 GhostTest 的登记` |
+| 反向 4b：同上但目录名以 `.` 开头 | 同样退出码 1（口径一致性反证） |
+| 反向 5：登记表清空只剩注释 | 退出码 2：`一条有效登记都没有` |
+| 单模块模式 `check-skipped-tests.sh --strict asura-jwt` | 退出码 0（0 处跳过、13 个源文件、1 个报告目录，自检下限自动降到 1） |
+| 全仓体检 | `PASS 23 / FAIL 0`（共 23 项，75 秒） |
+
+**踩坑（四处，都是反向验证逼出来的）**
+
+1. 首版正则只认裸 `@Disabled`，`@org.junit.jupiter.api.Disabled(...)` 这种带包名的写法直接漏过去——
+   反向 1 第一次没变红才发现。正则改成允许包名前缀，符号识别也改成按子串优先级判（`@DisabledOnOs`
+   不能被当成 `@Disabled`），过期检查改成"词边界匹配"，FQN 写法才算数。
+2. 报告维度原来用 `glob(**/target/surefire-reports/TEST-*.xml)`，而 `**` **不进以 `.` 开头的目录**，
+   同一脚本里 `find` 却会进——两个维度口径不一致，隐藏目录里的报告能整段漏掉。改成 `os.walk`。
+3. 新项插在"发版闸门"后面时带了一行注释，`check-release-gate.sh` 按"连续的 `run_check` 行"分组，
+   注释把组切成两段 → 体检项数数成 22（真值 23），第 22 项反过来先报红。改成分组时跳过注释行不打断。
+4. 单模块模式的源文件下限原来固定 50，`asura-jwt` 只有 13 个测试类会直接自检失败；
+   改成"传了模块名就降到 1"，同时把"一处都没命中"那条自检限定为全仓模式。
+
+**改动文件**
+
+- `scripts/check-skipped-tests.sh`：新增，三维度判定 + 三条自检
+- `scripts/skipped-tests.txt`：新增，2 条登记（skywalking 的无 agent 断言、`asura-test` 的 Docker 基类）
+- `scripts/healthcheck.sh`：全仓分支加第 23 项"跳过测试"，单模块分支加 `跳过测试[全仓项]`
+- `.github/workflows/ci.yml`：`full` job 加"单元测试不许被跳过"一步（含 step summary）
+- `scripts/check-release-gate.sh`：分组时注释行不打断（第 3 处踩坑）
+- `scripts/release-check.sh`：头注释 22 项 → 23 项（两处，`check-release-gate.sh` 的 C 项会立刻抓）
+- `TESTING.md`：§10 标题/表格（22 → 23 项，新增第 23 行）、§6 三档表、§7 怎么跑两处、
+  单模块验收标准、§11 发版闸门表；`AGENTS.md` §3 两处；`HEALTHCHECK.md` 重生成两遍
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
