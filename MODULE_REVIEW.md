@@ -1500,6 +1500,71 @@ surefire 这一侧从来没有对应物。仓库里已存在 2 处 `assumeTrue`�
 - `TESTING.md`：§10 标题/表格（22 → 23 项，新增第 23 行）、§6 三档表、§7 怎么跑两处、
   单模块验收标准、§11 发版闸门表；`AGENTS.md` §3 两处；`HEALTHCHECK.md` 重生成两遍
 
+### 4.6.342 清理脚本的 filter 是"不删别人容器"的唯一防线，而它没人看
+
+**问题**
+
+`scripts/clean-testcontainers.sh` 里两行是这台机器上**唯一会真删东西**的地方：
+`docker rm -fv $CONTAINERS` 与 `docker volume rm $ORPHANS`。它们不越界，靠的是两个 filter：
+容器取 `docker ps -aq --filter "label=org.testcontainers=true"`，卷取 `dangling=true` + `^[0-9a-f]{64}$`。
+
+问题在于这条边界**只写在头注释和 AGENTS 红线第 6 条里，没有任何机器检查**。三种改法都能让边界失效，
+而改的人当时完全看不出问题——脚本照样跑完、退出码 0、"已清 N 个容器"照样打印：
+
+1. 把 `--filter "label=org.testcontainers=true"` 删掉或抄漏 `=true` → 变成删**全部**容器；
+2. 图直观改成 `--filter "name=asura-"` → 名字前缀会匹配到 `asura-mysql`（用户自己的库）；
+3. 图省事换成 `docker system prune -f` → 连卷、网络、镜像一起清，且不看 label。
+
+卷那一侧同理：把 `grep -E '^[0-9a-f]{64}$'` 放宽成 `.*`，具名数据卷会被当成匿名卷删掉。
+这类事故**不可逆**，而且与"测试是否通过"毫无关系——四条 job 全绿，事后才发现某个库没了。
+
+**修法**
+
+1. 新增 `scripts/check-container-cleanup-scope.sh`（体检**第 24 项**），扫 `scripts/*.sh` 与
+   `.github/workflows/*.yml`（跳过注释行、`echo`/`say`/`printf` 提示行、以引号开头的字符串续行、脚本自身），判四条：
+   - A `docker rm` / `rmi` 的参数必须是变量，且该变量由 `docker ps … --filter "label=org.testcontainers=true"` 赋值；
+     写成 `$(docker ps -aq)`、字面容器名、或变量来源不含该 filter → 报错；
+   - B `docker volume rm` 的参数必须由 `dangling=true` 且 `^[0-9a-f]{64}$` 过滤的变量来；
+   - C `docker system|container|volume|network prune` 一律报错（不看 label，会波及用户容器与卷）；
+   - D 任何 `--filter name=` 报错（名字前缀会匹配用户容器）。
+   `image prune` / `builder prune` 允许，但必须登记在 `scripts/container-cleanup-allow.txt`。
+   自检：解析到的删除类命令少于 2 条 → 报错（脚本结构一变就"全部通过"）。
+2. 新增 `scripts/container-cleanup-allow.txt`：登记 `ci.yml` 的 `sudo docker image prune -af`
+   （CI runner 是临时机器，只清悬空镜像，不碰容器与卷）。
+3. 接入体检全仓与单模块两分支（单模块标 `[全仓项]`：白名单是全仓脚本清单）。
+4. 顺带补 `AGENTS.md` 红线第 3 条：单测侧的 `skipped` 由 4.6.341 的 `check-skipped-tests.sh` 管，
+   有理由的跳过要登记在 `scripts/skipped-tests.txt`——原来这句只提 IT。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 现状 | 解析到 3 条删除类命令（`clean-testcontainers.sh` 的 `rm -fv` / `volume rm`、`ci.yml` 的 `image prune -af`），全部合规，退出码 0 |
+| 反向 1：`docker rm -fv $(docker ps -aq)` | 退出码 1：`docker rm -fv $(docker ps -aq) … 直接删字面量/命令替换，没有经过 label 过滤的变量` |
+| 反向 2：`--filter "label=org.testcontainers=true"` 改成 `--filter "name=asura-"` | 退出码 1：`docker rm 的参数（$CONTAINERS）不是由 --filter "label=org.testcontainers=true" 得到的` |
+| 反向 3：卷过滤放宽成 `grep -E '.*'` | 退出码 1：`docker volume rm 的参数（$ORPHANS）不是 dangling + 64 位十六进制过滤过的匿名卷` |
+| 反向 4：`it-check.sh` 追加一行真执行的 `docker system prune -f` | 退出码 1：`it-check.sh:146 出现 docker system prune——它不看 label，会波及用户容器/卷，一律不许` |
+| 反向 5：自检下限 2 → 99 | 退出码 2：`只解析到 3 条删除类 docker 命令（下限 99），解析规则可能失效了` |
+| 全仓体检 | `PASS 24 / FAIL 0`（共 24 项，60 秒） |
+
+**踩坑（两处）**
+
+1. 首版把**自己正文里的反例说明**当成违规：脚本里写着"`docker volume rm` 直接删字面量…"这句文案，
+   以及 `healthcheck-report.sh` 里跨行的引号续行（`'（docker rm -f 不带 -v 会漏下卷…'`），
+   首跑直接报 4 条假问题。修法：跳过自身文件、跳过以引号开头的续行（它们和 `echo` 一样只是文案）。
+2. `problems=$(grep -vc … || echo 0)` 在"无匹配"时输出两行（`grep -vc` 打 `0` 且退出码 1，`||` 又打一个 `0`），
+   于是 `[ "0\n0" -gt 0 ]` 报 `integer expression expected`。改成 `problems=${problems:-0}`，不靠 `|| echo`。
+
+**改动文件**
+
+- `scripts/check-container-cleanup-scope.sh`：新增，四条判定 + 一条自检
+- `scripts/container-cleanup-allow.txt`：新增，登记 `ci.yml` 的 `image prune -af`
+- `scripts/healthcheck.sh`：全仓分支第 24 项"清理范围"，单模块分支 `清理范围[全仓项]`
+- `AGENTS.md`：§3 两处 24 项口径；红线第 3 条补单测侧闸门
+- `scripts/release-check.sh`：头注释 24 项（两处）
+- `TESTING.md`：§10 标题/表格（新增第 24 行）、§6 三档表、§7 怎么跑两处、单模块验收标准、§11 表格
+- `HEALTHCHECK.md`：重生成两遍
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5

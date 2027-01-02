@@ -121,6 +121,8 @@ if [[ -z "$MODULE" ]]; then
     run_check "发版闸门"      check-release-gate.sh --strict
     # 单测侧的 skipped：@Disabled / assumeTrue 不判失败，Maven 照样 SUCCESS（IT 侧有 check-it-not-skipped）
     run_check "跳过测试"      check-skipped-tests.sh --strict
+    # 删容器的范围：filter 写错就是删掉用户的 asura-mysql / yc-* / yichen-*，不可逆
+    run_check "清理范围"      check-container-cleanup-scope.sh --strict
     # 依赖最新版（末项）单独开关：它要打 repo1.maven.org，离线或断网时不该把整张体检表判红。
     if [[ $WITH_DEPS -eq 1 ]]; then
         run_check "依赖最新版"  check-deps-latest.sh --strict
@@ -161,6 +163,8 @@ else
     run_check "发版闸门[全仓项]"      check-release-gate.sh --strict
     # 登记表是全仓口径（过期检查要对着全仓路径），单模块传模块名会把别人的登记判成过期
     run_check "跳过测试[全仓项]"      check-skipped-tests.sh --strict
+    # 白名单是全仓脚本清单，单模块切不出范围
+    run_check "清理范围[全仓项]"      check-container-cleanup-scope.sh --strict
 fi
 
 # ---- 单模块：单测 + 覆盖率 ----

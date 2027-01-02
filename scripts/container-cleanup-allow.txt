@@ -1,0 +1,13 @@
+# 容器清理里"额外允许"的操作登记表（体检第 24 项 check-container-cleanup-scope.sh 读它）
+#
+# 默认只允许两种删法：
+#   1. docker rm -fv <来自 docker ps -aq --filter "label=org.testcontainers=true" 的变量>
+#   2. docker volume rm <dangling=true 且 ^[0-9a-f]{64}$ 的匿名卷变量>
+#
+# 其它 docker 清理命令要放行，就在这里登记一行：脚本路径[:行号] <TAB> 为什么安全。
+# 例如悬空镜像与构建缓存（不碰容器、不碰卷）可以登记：
+#   scripts/it-check.sh:89	docker image prune -f 只清悬空镜像，不涉容器与卷
+#
+# 目前一条都没有：仓库里真正执行清理的地方只有 clean-testcontainers.sh 的两条，
+# 其余脚本只是把建议命令 echo 出来给人看。
+image prune	只清悬空镜像（CI runner 是临时机器），不碰容器与卷
