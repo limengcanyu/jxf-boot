@@ -1,0 +1,15 @@
+# 被"跳过"的测试登记表（体检第 23 项 check-skipped-tests.sh 读它）
+#
+# 一条测试被跳过，报告里是 skipped，不是 failure：Maven 照样 BUILD SUCCESS，四个 job 全绿，
+# 测试条数照算，而那条断言一次都没跑。集成测试侧已有 check-it-not-skipped.sh 兜住
+# （有报告时 skipped>0 即失败）；**单元测试侧以前没人看**——这里就是那一侧的口子。
+#
+# 格式（TAB 分隔三列）：
+#   源码路径 <TAB> 符号 <TAB> 为什么保留跳过而不是改成断言/删掉
+# 符号取该行出现的关键字：@Disabled、assumeTrue、assumeFalse、@EnabledIf、@DisabledIf 等。
+#
+# 允许保留的只有"同一事实在另一种环境下不适用、且另一种环境另有测试覆盖"这一类；
+# 用它来躲一个不稳定的断言，属于把失败藏进 skipped。
+
+asura-skywalking/src/test/java/org/asura/skywalking/util/TraceIdsTest.java	assumeTrue	挂着 SkyWalking agent 跑测试时"无 agent"这条不适用；挂 agent 的情况由同类里的 statusIsInstrumented 覆盖，两边互斥
+asura-test/src/test/java/org/asura/test/container/ContainerBaseStartupIT.java	assumeTrue	本地没装 Docker 时整类 IT 不能起容器；CI 侧 check-it-not-skipped.sh 对有报告时的 skipped>0 判失败，跳过在 CI 上跑不掉

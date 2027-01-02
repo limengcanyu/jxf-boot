@@ -288,6 +288,21 @@ jobs:
             echo '```'
           } >> $GITHUB_STEP_SUMMARY
 
+      # 单测侧：@Disabled / Assumptions.assumeTrue 的产物是 skipped，不是 failure——surefire 的
+      # "Tests run: N, Failures: 0, Errors: 0, Skipped: M" 里 M 不影响退出码，测试条数照算，
+      # 断言一次都没跑也全绿。IT 侧由上一步兜住，这一步补 surefire 这一侧。
+      - name: 单元测试不许被跳过
+        if: success()
+        run: |
+          chmod +x scripts/check-skipped-tests.sh
+          ./scripts/check-skipped-tests.sh --strict | tee /tmp/skip.txt
+          {
+            echo "### 单元测试跳过核对"
+            echo '```'
+            tail -20 /tmp/skip.txt
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
+
       # 4.6.336：README 里"N 条单元测试"到底还对不对。
       # 这一步以前**看似**在守——structure job 的 `healthcheck.sh --all` 里就含这个脚本——
       # 但那个 job 是干净 checkout，一个 target/ 都没有，于是每个模块都落到"未跑测试"的
