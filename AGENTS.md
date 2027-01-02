@@ -45,11 +45,11 @@ export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1
 # 4) 断言强度（改了被测逻辑或断言就跑）
 bash scripts/mutation-check.sh <模块> --show 5
 
-# 全仓体检（L1 21 项，30 秒）
+# 全仓体检（L1 22 项，30 秒）
 ./scripts/healthcheck.sh --all
 ```
 
-`./scripts/healthcheck.sh --all` 必须 **PASS 21 / FAIL 0**；`check-doc-numbers.sh` 必须 **问题 0 处**。
+`./scripts/healthcheck.sh --all` 必须 **PASS 22 / FAIL 0**；`check-doc-numbers.sh` 必须 **问题 0 处**。
 
 **体检结论要在干净检出里拿**：本地工作区常有未提交的修正，`./scripts/healthcheck.sh --all` 在这里绿
 不代表提交内容绿。推之前用 `git worktree add /tmp/precheck <sha>` 开一份干净检出再跑一遍，

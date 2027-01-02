@@ -1315,6 +1315,72 @@ run: MAVEN_OFFLINE= ./scripts/mutation-check.sh --all --shard "${{ matrix.shard 
 - `AGENTS.md`：§3 两处（L1 21 项 / PASS 21）
 - `README.md`：CI 表 `mutation` 行补一句"分片覆盖由体检第 21 项守着"
 
+### 4.6.339 发版闸门：一行无条件 PASS、一个没有 else 的 if，闸门照样打印"通过"
+
+**问题**
+
+`release-check.sh` 把 8 个步骤串起来，每步用 `if 命令; then record PASS …; else record FAIL …; fi`
+记一行结论，最后 `exit $FAILED`。这套写法有三处**平时无人核对**的失效形态：
+
+1. **无条件 PASS**：第 0 步原文是
+
+   ```bash
+   JAVA_VER="$("$MVN" -v 2>/dev/null | awk …)"
+   record PASS "Java" "${JAVA_VER:-未知}"
+   ```
+
+   `mvn` 不可用、或输出解析不到版本时，表格里仍是 `PASS Java 未知`——"环境"这一行永远是绿的。
+   下游第 2 步会炸，但汇总表不会指向环境，人只会去翻构建日志。
+2. **漏 else**：任一步写成 `if 命令; then record PASS …; fi`，该步失败时汇总表**只是少一行**，
+   `FAILED` 仍是 0，闸门打印"发版前回归通过"。这比"不查"更坏：表格看起来每一项都查了。
+3. **注释数字漂移**：头注释长期写着"全仓体检 **13** 项""baseline 里 **21** 个模块"，
+   而实际早已是 21 项（本轮之后 22 项）和 41 个模块。这份头注释是发版时唯一会被人读的规模说明，
+   而 `check-doc-numbers.sh` 只核 TESTING / AGENTS / HEALTHCHECK 的 12 处口径，**不覆盖它**。
+
+**修法**
+
+1. 第 0 步改成 `if [[ -n "$JAVA_VER" ]]; then record PASS … else record FAIL … fi`。
+2. 头注释三处数字跟着实物改（22 项静态体检 / 全仓体检 22 项 / baseline 41 个模块）。
+3. 新增 `scripts/check-release-gate.sh`，作为体检**第 22 项**接入全仓与单模块（`[全仓项]`）两分支，
+   判定四条：
+   - A 每条 `record PASS`（排除函数定义与注释行）必须落在 `if` 块内，且该 `if … fi` 之间有 `record FAIL`；
+   - B `step "N. …"` 编号从 0 连续不重复，每个 step 到下一个 step 之间至少一条 `record`
+     （防"打印了步骤标题但里面什么都没判"）；
+   - C 头注释四个数字与实际一致：体检项数（数 `healthcheck.sh` 全仓分支的 `run_check`，不含 `--with-deps`）、
+     `smoke-baseline.txt` 行数、`MUTATION_MODULES` 条数；
+   - D `record()` 必须置 `FAILED=1`、脚本结尾必须 `exit $FAILED`。
+   自检：`record PASS` <8 条、`step` <5 个、任一数字匹配不到 → 直接报错。
+
+**实测数字**
+
+| 项 | 结果 |
+| --- | --- |
+| 首版跑（未修第 0 步前） | 退出码 1，点名 `release-check.sh:111 record PASS 不在任何 if 块里`（当时第 0 步还没改；改完后该条消失） |
+| 现状 | `闸门步骤 9 个（0..8）、record PASS 11 条；真值：体检 22 项 / 冒烟 41 个模块 / 变异白名单 67 个` → ✓ 退出码 0 |
+| 第 0 步三分支实测（截出该段单独跑） | 真 `mvn` → `PASS Java 25.0.5`、`FAILED=0`；`/nonexistent/mvn` → `FAIL Java 读不到 Java 版本`、`FAILED=1`；`/usr/bin/true`（输出为空）→ 同样 FAIL、`FAILED=1` |
+| 反向 1：删掉覆盖率那步的 `else … record FAIL` | 退出码 1：`第 193 行所在的 if 块（第 191 行起）没有 record FAIL——这一步失败时汇总表少一行，闸门仍判通过` |
+| 反向 2：把"体检"的 `record PASS` 挪到 if 外面 | 退出码 1：`record PASS 不在任何 if 块里（无条件记通过）` |
+| 反向 3：注释改回"全仓体检 13 项 / baseline 里 21 个模块" | 退出码 1，同时点名两处数字不符 |
+| 反向 4：`step "5. 全仓体检"` 改成 6 | 退出码 1：`step 编号不连续或重复：0、1、2、3、4、6、6、7、8` |
+| 反向 5：删掉 `record()` 里的 `FAILED=1` | 退出码 1：`record() 没有把 FAILED 置 1——表格里全是 FAIL 也可能退出 0` |
+| 恢复后 | ✓ 退出码 0 |
+| 全仓体检 | `PASS 22 / FAIL 0`（共 22 项） |
+
+**踩到的坑**
+
+- 首版把 `# … 原来这里无条件 record PASS …` 这行**注释**也当成了一条 `record PASS`，
+  报出"第 111 行不在任何 if 块里"。真实文件里注释经常提到 `record PASS` 这种字面量，
+  过滤条件必须排除 `#` 开头的行，否则新写的说明会把检查自己弄红。
+
+**改动文件**
+
+- `scripts/release-check.sh`：第 0 步 Java 改为有 `else record FAIL` 的判定；头注释三处数字对齐实物
+- `scripts/check-release-gate.sh`：新增，四条判定 + 三条自检
+- `scripts/healthcheck.sh`：全仓分支加第 22 项"发版闸门"，单模块分支加 `发版闸门[全仓项]`
+- `TESTING.md`：§10 标题/表格（21 → 22 项，新增第 22 行）、"闸门自身也归体检管"一段、§6/§11 口径、
+  原"第 22 项依赖最新版"顺延为第 23 项
+- `AGENTS.md`：§3 两处（L1 22 项 / PASS 22）
+
 ## 5. 全局待确认
 
 1. 空壳模块如何处理——已定：逐模块确认"删除/补示例"，见 4.5
