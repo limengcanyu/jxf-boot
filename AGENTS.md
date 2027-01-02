@@ -45,11 +45,11 @@ export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1
 # 4) 断言强度（改了被测逻辑或断言就跑）
 bash scripts/mutation-check.sh <模块> --show 5
 
-# 全仓体检（L1 23 项，30 秒）
+# 全仓体检（L1 24 项，30 秒）
 ./scripts/healthcheck.sh --all
 ```
 
-`./scripts/healthcheck.sh --all` 必须 **PASS 23 / FAIL 0**；`check-doc-numbers.sh` 必须 **问题 0 处**。
+`./scripts/healthcheck.sh --all` 必须 **PASS 24 / FAIL 0**；`check-doc-numbers.sh` 必须 **问题 0 处**。
 
 **体检结论要在干净检出里拿**：本地工作区常有未提交的修正，`./scripts/healthcheck.sh --all` 在这里绿
 不代表提交内容绿。推之前用 `git worktree add /tmp/precheck <sha>` 开一份干净检出再跑一遍，
@@ -66,7 +66,8 @@ bash scripts/mutation-check.sh <模块> --show 5
 1. **不许用 H2 冒充真库**。`main` 连真实库，IT 用 Testcontainers 起真实 MySQL/PostgreSQL；`check-h2-residue.sh` 会拦。
 2. **不许为了让构建变绿去改基线**。`coverage-baseline.txt`、`mutation-baseline.txt` 只能因为**真实提升**而上调；
    要降必须先在 `MODULE_REVIEW.md` 写明原因。
-3. **不许 `@Disabled` / `assumeTrue` 藏失败**。IT 静默跳过由 `check-it-not-skipped.sh` 判失败。
+3. **不许 `@Disabled` / `assumeTrue` 藏失败**。IT 静默跳过由 `check-it-not-skipped.sh` 判失败；
+   单测的 `skipped` 由 `check-skipped-tests.sh` 管，确有理由的跳过要登记在 `scripts/skipped-tests.txt` 并写清另一种环境怎么覆盖。
 4. **IT 不许进 PIT**。PIT 只跑纯单测，两次 spike 都证明跑 IT 会假死。
 5. **不许删别人的文件、不许改 `main` 历史**；`MODULE_REVIEW.md` 的旧条目只追加不修改。
 6. **只清自己的容器**：`docker rm -fv` 只针对 `label=org.testcontainers=true`，匿名卷只清 `^[0-9a-f]{64}$`；
