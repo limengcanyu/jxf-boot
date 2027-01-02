@@ -118,6 +118,7 @@ if [[ -z "$MODULE" ]]; then
     run_check "守门完整性"    check-guardrail-integrity.sh --strict
     run_check "冒烟覆盖"      check-smoke-coverage.sh --strict
     run_check "变异分片"      check-mutation-shards.sh --strict
+    run_check "发版闸门"      check-release-gate.sh --strict
     # 依赖最新版（末项）单独开关：它要打 repo1.maven.org，离线或断网时不该把整张体检表判红。
     if [[ $WITH_DEPS -eq 1 ]]; then
         run_check "依赖最新版"  check-deps-latest.sh --strict
@@ -154,6 +155,8 @@ else
     run_check "冒烟覆盖[全仓项]"      check-smoke-coverage.sh --strict
     # 分片配置在 ci.yml，白名单与基线都是全仓文件，切不出单模块范围
     run_check "变异分片[全仓项]"      check-mutation-shards.sh --strict
+    # 发版闸门是整仓串行的 8 步，切不出单模块范围
+    run_check "发版闸门[全仓项]"      check-release-gate.sh --strict
 fi
 
 # ---- 单模块：单测 + 覆盖率 ----

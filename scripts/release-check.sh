@@ -2,7 +2,7 @@
 # 发版前的一键回归：把"对外承诺的这一版"该跑的测试一次跑完。
 #
 # 为什么需要它：1.6.5 发版时只跑了 `mvn install -DskipTests`——全仓 5719 条单测、
-# 15 个模块的集成测试、16 项静态体检，一条都没跑，tag 就打出去了。发版是整个流程里
+# 15 个模块的集成测试、22 项静态体检，一条都没跑，tag 就打出去了。发版是整个流程里
 # 唯一一次"对外承诺质量"的动作，反而是回归最弱的一步。
 #
 # 它做的事（顺序固定，前面失败后面照跑，最后一次性给结论）：
@@ -13,8 +13,8 @@
 #      在无 Docker 时让测试**跳过**而不是失败，汇总行里的 skipped 很容易被忽略
 #   4. 覆盖率门槛：全局 ≥75%（与 CI 同一门槛）+ 71 个模块逐个不跌破
 #      scripts/coverage-baseline.txt 的基线（--skip-it 也跑这条，口径均为仅单测）
-#   5. 全仓体检 13 项（--with-deps 时再加依赖巡检，需要联网，约 20 秒）
-#   6. 启动冒烟：baseline 里 21 个模块逐个 java -jar，验"打出来的包起不起得来"
+#   5. 全仓体检 22 项（--with-deps 时再加依赖巡检，需要联网，约 20 秒）
+#   6. 启动冒烟：baseline 里 41 个模块逐个 java -jar，验"打出来的包起不起得来"
 #      （--skip-it 也跑，因为 install 已经产出 jar；约 4 分钟）
 #   7. 变异测试（仅 --with-mutation）：白名单 67 个模块断言强度不跌破基线（约 30 分钟）
 #   8. 清理 Testcontainers 容器（只清 label=org.testcontainers=true）
@@ -108,7 +108,13 @@ START=$(date +%s)
 
 step "0. 环境"
 JAVA_VER="$("$MVN" -v 2>/dev/null | awk -F'[ ,]' '/Java version/{print $3; exit}')"
-record PASS "Java" "${JAVA_VER:-未知}"
+# 4.6.339：原来这里无条件 `record PASS`，mvn 不可用 / 读不到版本时表格里仍是"PASS Java 未知"，
+# 第 0 步"环境"这一行永远是绿的。闸门的第一项检查形同虚设——第 2 步会炸，但表格不会指向环境。
+if [[ -n "$JAVA_VER" ]]; then
+  record PASS "Java" "$JAVA_VER"
+else
+  record FAIL "Java" "读不到 Java 版本（mvn 不可用？先跑 mvn -v）"
+fi
 if [[ $SKIP_IT -eq 0 ]]; then
   if docker info >/dev/null 2>&1; then
     record PASS "Docker" "可用（集成测试要起容器）"
