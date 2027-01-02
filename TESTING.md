@@ -882,7 +882,7 @@ JDBC 层（`JdbcPersonRepository` 的 `findAll`/`count`、`personWriter` 的参�
 | 14 | 测试卫生 | `check-test-hygiene.sh` | `@MockBean`/`@SpyBean`，或方法内新建 HTTP 客户端 |
 | 15 | 配置键消费 | `check-config-keys.sh` | yml 里的 `asura.*` 叶子键在 main 代码里没人读 |
 | 16 | 基线对齐 | `check-baseline-modules.sh` | 基线里的模块名已不存在（棘轮静默失效），或有代码的模块没覆盖率基线 |
-| 17 | 文档脚本参数 | `check-doc-script-args.sh` | 文档里的脚本命令传了该脚本不认的参数（命令跑得通，闸门其实没打开） |
+| 17 | 脚本参数 | `check-doc-script-args.sh` | 文档、`healthcheck.sh` / `release-check.sh` / `it-check.sh` / `ci.yml` 里给脚本传了它不认的参数（bash 不校验未知参数：命令照常跑完、退出码 0，闸门其实没打开） |
 | 18 | 测试可发现 | `check-test-discovery.sh` | 测试类名不在 surefire/failsafe 拾取范围内，写了永远不跑 |
 | 19 | 守门完整性 | `check-guardrail-integrity.sh` | 脚本没接入口 / 体检项只加了一边 / ci.yml 引用了不存在的脚本 |
 | 20 | 冒烟覆盖 | `check-smoke-coverage.sh` | 有 main 类的模块既不在 `smoke-baseline.txt` 也没在 `smoke-exempt.txt` 写明原因（"打出来的 jar 起不起得来"无人验证） |
@@ -926,6 +926,12 @@ bash **不校验未知参数**——`--strict` 落在 `$1` 上没人看，命令
 人却以为"严格模式跑过了"。判定：文档里的 `scripts/<名字>.sh` 必须存在，其后 `--flag`
 必须在该脚本正文里出现过（带值参数只看 flag 名）。自检两条：脚本清单少于 10 个、
 或解析到的调用点少于 50 处，一律报错——否则正文读取路径一变就会"全部通过"。
+
+4.6.340 把同一套判据扩到了**脚本之间与 CI**：`healthcheck.sh`（含 `run_check "名称" <脚本>
+--flag` 这种不带路径的登记行）、`healthcheck-report.sh`、`release-check.sh`、`it-check.sh`、
+`ci.yml`。这几处本身就是闸门，传错参数同样是"静默偏离"——体检项看起来在跑、实际跑的是
+另一个模式；发版某步看起来在守、实际什么都没守。这一侧自检下限 25 处调用。修法二选一：
+把调用改成脚本真正认的参数，或脚本补上这个参数并写清语义。
 
 `check-test-discovery.sh`（4.6.334）管的是"测试根本没跑"：Maven 决定跑不跑一个测试类，
 只看**文件名**匹不匹配插件配置的 includes/excludes，与类里写了什么无关。根 pom 把 surefire 的
